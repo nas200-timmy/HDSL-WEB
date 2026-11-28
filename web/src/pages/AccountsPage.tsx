@@ -490,7 +490,7 @@ export function AccountsPage() {
               />
             </div>
             <div className="form-row">
-              <span className="form-label">默认模型（自建供应商建议填）</span>
+              <span className="form-label">默认模型（品牌实例注入必填；自建供应商建议填）</span>
               <ModelSelect
                 value={form.model}
                 onChange={(v) => setForm((f) => ({ ...f, model: v }))}
@@ -538,7 +538,7 @@ export function AccountsPage() {
           />
         </div>
         <div className="form-row">
-          <span className="form-label">默认模型</span>
+          <span className="form-label">默认模型（品牌实例注入必填）</span>
           <ModelSelect
             value={editForm.model}
             onChange={(v) => setEditForm((f) => ({ ...f, model: v }))}

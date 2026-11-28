@@ -16,6 +16,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 import { useEffect, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { api } from "../api";
 import { I18N } from "../i18n";
 import { toast } from "../store";
@@ -26,16 +27,20 @@ import { errMsg } from "../utils";
 let cached: { at: number; list: Promise<Account[]> } | null = null;
 
 function loadAccounts(): Promise<Account[]> {
-  if (cached === null || Date.now() - cached.at > 30_000) {
-    cached = {
-      at: Date.now(),
-      list: api
-        .accounts()
-        .then((r) => r.accounts)
-        .catch(() => [] as Account[]),
-    };
+  if (cached !== null && Date.now() - cached.at <= 30_000) {
+    return cached.list;
   }
-  return cached.list;
+  const list = api
+    .accounts()
+    .then((r) => r.accounts)
+    // 不缓存失败：品牌页会先弹开发者提权，账户请求可能正好撞在它前面。
+    // 把 403 缓存成空列表 30 秒，会让下拉框看起来像“没有账户可用”。
+    .catch(() => {
+      cached = null;
+      return [] as Account[];
+    });
+  cached = { at: Date.now(), list };
+  return list;
 }
 
 /// 一行实例下面的「账户」条：选择 + 保存，以及服务器回报的注入状态。
@@ -51,6 +56,7 @@ export function BrandAccountBar({
   instance: ExternalInstance;
   onChanged: () => void;
 }) {
+  const navigate = useNavigate();
   const supported = instance.injection?.state !== "unsupported";
   const [accounts, setAccounts] = useState<Account[] | null>(null);
   const [value, setValue] = useState(instance.accountId ?? "");
@@ -98,6 +104,8 @@ export function BrandAccountBar({
         : state === "pending_restart"
           ? "warn"
           : "muted";
+  const selected = (accounts ?? []).find((account) => account.name === value);
+  const selectedNeedsModel = selected != null && !selected.model?.trim();
 
   const save = async () => {
     setSaving(true);
@@ -123,11 +131,14 @@ export function BrandAccountBar({
         onChange={(e) => setValue(e.target.value)}
       >
         <option value="">{I18N["dsh.brand.account.none"]}</option>
-        {(accounts ?? []).map((account) => (
-          <option key={account.name} value={account.name}>
-            {account.label || account.vendor || account.name}
-          </option>
-        ))}
+        {(accounts ?? [])
+          .filter((account) => account.kind !== "offline")
+          .map((account) => (
+            <option key={account.name} value={account.name}>
+              {account.label || account.vendor || account.name}
+              {account.model?.trim() ? "" : "（未设模型）"}
+            </option>
+          ))}
       </select>
       {dirty && (
         <button type="button" className="btn-text brand-account-save" disabled={saving} onClick={() => void save()}>
@@ -140,6 +151,17 @@ export function BrandAccountBar({
       >
         {label}
       </span>
+      {(state === "needs_model" || selectedNeedsModel) && (
+        <>
+          <button type="button" className="btn-text brand-account-fix"
+                  onClick={() => navigate("/accounts")}>
+            去填默认模型
+          </button>
+          <span className="brand-account-hint">
+            账户注入需要一个默认模型；在「账户」里给它填上模型名后，回来重启实例即可。
+          </span>
+        </>
+      )}
     </span>
   );
 }

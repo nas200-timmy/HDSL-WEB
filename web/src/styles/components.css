@@ -699,6 +699,17 @@ select.input {
 .brand-account-state.muted {
   opacity: 0.75;
 }
+.brand-account-fix {
+  flex: 0 0 auto;
+  padding: 2px 8px;
+  font-size: 12px;
+}
+.brand-account-hint {
+  flex: 0 0 100%;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--monet-error);
+}
 
 /* 行内操作按钮的文字标签：桌面只显示图标，窄屏才铺开成按钮。 */
 .action-label {
