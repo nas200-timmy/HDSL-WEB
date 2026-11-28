@@ -45,13 +45,19 @@ public record BrandInstance(
         @SerializedName("webEnabled") @Nullable Boolean webEnabled,
         /// A locked instance keeps the release it was created on when the brand
         /// moves to a newer verified pair. `null` means unlocked.
-        @SerializedName("versionLocked") @Nullable Boolean versionLocked) {
+        @SerializedName("versionLocked") @Nullable Boolean versionLocked,
+        /// The panel account this instance launches with, or `null` for none.
+        ///
+        /// The value is an account key (`vendorId` or `vendorId|label`), never
+        /// the key itself: the secret stays in the launcher's settings and only
+        /// reaches the instance's environment for the duration of a launch.
+        @SerializedName("accountId") @Nullable String accountId) {
 
     /// The pre-PI-WEB shape, kept for callers that do not care about the two
     /// new choices (tests and the other brands' manifests): web on, unlocked.
     public BrandInstance(String id, String brand, String name, String version, @Nullable String baseUrl,
                          int lastPort, long createdAt, @Nullable String nodeRuntime) {
-        this(id, brand, name, version, baseUrl, lastPort, createdAt, nodeRuntime, null, null);
+        this(id, brand, name, version, baseUrl, lastPort, createdAt, nodeRuntime, null, null, null);
     }
 
     /// Whether this instance starts its web process at all.
@@ -70,17 +76,17 @@ public record BrandInstance(
 
     public BrandInstance withName(String newName) {
         return new BrandInstance(id, brand, newName, version, baseUrl, lastPort, createdAt, nodeRuntime,
-                webEnabled, versionLocked);
+                webEnabled, versionLocked, accountId);
     }
 
     public BrandInstance withVersion(String newVersion) {
         return new BrandInstance(id, brand, name, newVersion, baseUrl, lastPort, createdAt, nodeRuntime,
-                webEnabled, versionLocked);
+                webEnabled, versionLocked, accountId);
     }
 
     public BrandInstance withLastPort(int newLastPort) {
         return new BrandInstance(id, brand, name, version, baseUrl, newLastPort, createdAt, nodeRuntime,
-                webEnabled, versionLocked);
+                webEnabled, versionLocked, accountId);
     }
 
     /// The endpoint the tool should talk to instead of its own default.
@@ -95,7 +101,7 @@ public record BrandInstance(
     /// @return the instance with the endpoint recorded
     public BrandInstance withBaseUrl(@Nullable String newBaseUrl) {
         return new BrandInstance(id, brand, name, version, newBaseUrl, lastPort, createdAt, nodeRuntime,
-                webEnabled, versionLocked);
+                webEnabled, versionLocked, accountId);
     }
 
     /// The Node.js selector this instance runs on, or `null` to follow the
@@ -106,7 +112,7 @@ public record BrandInstance(
     /// @return the instance with the selector recorded
     public BrandInstance withNodeRuntime(@Nullable String newRuntime) {
         return new BrandInstance(id, brand, name, version, baseUrl, lastPort, createdAt, newRuntime,
-                webEnabled, versionLocked);
+                webEnabled, versionLocked, accountId);
     }
 
     /// The terminal-only / terminal-and-web choice.
@@ -115,15 +121,24 @@ public record BrandInstance(
     /// @return the instance with the choice recorded
     public BrandInstance withWebEnabled(boolean enabled) {
         return new BrandInstance(id, brand, name, version, baseUrl, lastPort, createdAt, nodeRuntime,
-                enabled, versionLocked);
+                enabled, versionLocked, accountId);
     }
 
     /// Whether the instance follows the brand's verified pair or keeps its own.
     ///
+    /// The panel account this instance should launch with.
+    ///
+    /// @param newAccount the account key, or `null` to clear the binding
+    /// @return the instance with the binding recorded
+    public BrandInstance withAccount(@Nullable String newAccount) {
+        return new BrandInstance(id, brand, name, version, baseUrl, lastPort, createdAt, nodeRuntime,
+                webEnabled, versionLocked, newAccount);
+    }
+
     /// @param locked whether the current release is pinned
     /// @return the instance with the lock recorded
     public BrandInstance withVersionLocked(boolean locked) {
         return new BrandInstance(id, brand, name, version, baseUrl, lastPort, createdAt, nodeRuntime,
-                webEnabled, locked);
+                webEnabled, locked, accountId);
     }
 }

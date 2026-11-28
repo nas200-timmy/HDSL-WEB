@@ -9,6 +9,7 @@ import { CollapsibleNote } from "../components/CollapsibleNote";
 import { ConfirmDialog, Dialog } from "../components/Dialog";
 import { BrandIcon } from "../components/BrandIcon";
 import { HermesEndpointBar } from "../components/HermesEndpointBar";
+import { BrandAccountBar } from "../components/BrandAccountBar";
 import { PopupItem, PopupMenu, PopupSep } from "../components/PopupMenu";
 import { ProgressBar } from "../components/ProgressBar";
 import { ZcodeBuildButton } from "../components/ZcodeBuildDialog";
@@ -2004,6 +2005,7 @@ function InstancesCard({
                           : ""}
                       {inst.state === "error" && inst.error ? ` · ${inst.error}` : ""}
                     </span>
+                    <BrandAccountBar brand={brand} instance={inst} onChanged={() => void refreshExternal()} />
                     {/* Hermes 的 gateway 是个 OpenAI 兼容服务：端点与 key 就在这一行下面，
                         取一次就能拉进账户页当供应商用（docs/brands.md）。 */}
                     {brand === "hermes" && <HermesEndpointBar instanceId={inst.id} running={running} />}
@@ -2044,7 +2046,7 @@ function InstancesCard({
                       {!catalog.includes(version) && <option value={version}>{version}</option>}
                     </select>
                     <button
-                      className="icon-btn on-variant ripple-host"
+                      className="icon-btn on-variant ripple-host" action-btn
                       style={{ display: tuiBrand ? "none" : undefined }}
                       title={running ? I18N["dsh.stop"] : I18N["dsh.launch"]}
                       // "停止"对策略禁用的实例仍然要能点：后端明确允许把被禁用的实例关掉，
@@ -2065,9 +2067,10 @@ function InstancesCard({
                       }}
                     >
                       {running ? <CloseIcon size={18} /> : <RocketLaunchIcon size={18} />}
+                      <span className="action-label">{running ? I18N["dsh.stop"] : I18N["dsh.brand.start"]}</span>
                     </button>
                     <button
-                      className="icon-btn on-variant ripple-host"
+                      className="icon-btn on-variant ripple-host" action-btn
                       title={webShellEnabled ? I18N["terminal.open"] : I18N["terminal.unavailable"]}
                       disabled={!webShellEnabled || installing || disabled}
                       onClick={() => {
@@ -2080,22 +2083,25 @@ function InstancesCard({
                       }}
                     >
                       <TerminalIcon size={18} />
+                      <span className="action-label">{I18N["terminal.open"]}</span>
                     </button>
                     <button
-                      className="icon-btn on-variant ripple-host"
+                      className="icon-btn on-variant ripple-host" action-btn
                       style={{ display: terminalOnly ? "none" : undefined }}
                       title={I18N["dsh.brand.open"]}
                       disabled={!running || disabled}
                       onClick={() => doOpen(inst)}
                     >
                       <PublicIcon size={18} />
+                      <span className="action-label">{I18N["dsh.brand.open"]}</span>
                     </button>
                     <button
-                      className="icon-btn on-variant ripple-host"
+                      className="icon-btn on-variant ripple-host" action-btn
                       title={I18N["dsh.instance.menu"]}
                       onClick={(e) => setMenuAnchor({ el: e.currentTarget, inst })}
                     >
                       <MoreVertIcon size={18} />
+                      <span className="action-label">{I18N["dsh.instance.menu"]}</span>
                     </button>
                   </span>
                 </div>

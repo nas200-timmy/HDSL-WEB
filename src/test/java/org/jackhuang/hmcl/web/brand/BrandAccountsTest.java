@@ -1,0 +1,101 @@
+/*
+ * HDSL-web
+ * Copyright (C) 2026  HDSL-web contributors
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+package org.jackhuang.hmcl.web.brand;
+
+import org.jackhuang.hmcl.dsh.DshAccount;
+import org.junit.jupiter.api.Test;
+
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/// The account → environment mapping: which brands take one, which variables
+/// each reads, and the cases that must produce nothing rather than half a
+/// configuration.
+class BrandAccountsTest {
+
+    private static DshAccount account(String vendor, String model, String base) {
+        return new DshAccount(DshAccount.AccountKind.THIRD_PARTY, vendor, "sk-test", base,
+                "work", model, null);
+    }
+
+    @Test
+    void kimiGetsTheModelProviderContract() {
+        Map<String, String> env = BrandAccounts.environmentFor(Brand.KIMI, null,
+                account("deepseek", "deepseek-chat", "https://gateway.example.com/v1"));
+        assertEquals("deepseek-chat", env.get("KIMI_MODEL_NAME"));
+        assertEquals("sk-test", env.get("KIMI_MODEL_API_KEY"));
+        assertEquals("https://gateway.example.com/v1", env.get("KIMI_MODEL_BASE_URL"));
+        assertEquals("openai", env.get("KIMI_MODEL_PROVIDER_TYPE"));
+    }
+
+    @Test
+    void qwenPicksTheProtocolPrefix() {
+        Map<String, String> openai = BrandAccounts.environmentFor(Brand.QWEN, null,
+                account("deepseek", "deepseek-chat", null));
+        assertEquals("sk-test", openai.get("OPENAI_API_KEY"));
+        assertEquals("deepseek-chat", openai.get("OPENAI_MODEL"));
+        assertFalse(openai.containsKey("OPENAI_BASE_URL"));
+
+        Map<String, String> anthropic = BrandAccounts.environmentFor(Brand.QWEN, null,
+                account("anthropic", "claude-sonnet", "https://gw.example.com/anthropic"));
+        assertEquals("sk-test", anthropic.get("ANTHROPIC_API_KEY"));
+        assertEquals("claude-sonnet", anthropic.get("ANTHROPIC_MODEL"));
+        assertEquals("https://gw.example.com/anthropic", anthropic.get("ANTHROPIC_BASE_URL"));
+    }
+
+    @Test
+    void claudeWebPrefersTheInstanceEndpoint() {
+        Map<String, String> env = BrandAccounts.environmentFor(Brand.CLAUDE_WEB,
+                "https://instance.example.com/anthropic",
+                account("anthropic", "claude-sonnet", "https://account.example.com/anthropic"));
+        assertEquals("sk-test", env.get("ANTHROPIC_AUTH_TOKEN"));
+        assertEquals("claude-sonnet", env.get("ANTHROPIC_MODEL"));
+        assertEquals("https://instance.example.com/anthropic", env.get("ANTHROPIC_BASE_URL"));
+    }
+
+    @Test
+    void anAccountWithoutAModelInjectsNothing() {
+        assertTrue(BrandAccounts.environmentFor(Brand.KIMI, null,
+                account("deepseek", "", null)).isEmpty());
+    }
+
+    @Test
+    void brandsWithoutAContractStayUnsupported() {
+        assertFalse(BrandAccounts.supports(Brand.OCTOP));
+        assertFalse(BrandAccounts.supports(Brand.MINIMAX));
+        assertTrue(BrandAccounts.environmentFor(Brand.OCTOP, null,
+                account("anthropic", "claude-sonnet", null)).isEmpty());
+    }
+
+    @Test
+    void unboundInstancesReportNone() {
+        BrandInstance instance = new BrandInstance("abc", "kimi", "demo", "2.1.1", null, 0, 1, null);
+        assertEquals("none", BrandAccounts.status(Brand.KIMI, instance, false).state());
+        assertEquals("unsupported", BrandAccounts.status(Brand.OCTOP, instance, false).state());
+    }
+
+    @Test
+    void vanishedAccountsAreNamed() {
+        BrandInstance instance = new BrandInstance("abc", "kimi", "demo", "2.1.1", null, 0, 1, null)
+                .withAccount("deepseek|gone");
+        assertEquals("missing_account", BrandAccounts.status(Brand.KIMI, instance, false).state());
+    }
+}

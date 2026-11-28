@@ -2,6 +2,40 @@
 
 版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)；每条记录「改了什么」与「为什么」。
 
+## v0.6.97 — 未发布 · 品牌账户注入与实例卡片
+
+> 品牌实例可以绑定面板账户：启动时按品牌的文档契约注入环境变量，默认不绑定；
+> 实例行新增账户下拉与注入状态，窄屏操作改成带文字的按钮；手机终端补齐 Kimi
+> Code 的高频快捷键。OpenCode 的独立配置文件与 Hermes / Pi 的配置合并留到下一批。
+
+### 品牌账户注入（P1）
+
+- 实例可以绑定一个面板账户（`instance.json` 里的 `accountId`），默认空：不主动注入，
+  必须在实例行或设置里选择并保存。
+- **Kimi Code**：`KIMI_MODEL_NAME` / `KIMI_MODEL_API_KEY` /
+  `KIMI_MODEL_PROVIDER_TYPE` / `KIMI_MODEL_BASE_URL`（账户有端点时）。官方文档说明
+  这套变量会合成临时 provider，不改 `config.toml`。
+- **Qwen Code**：OpenAI 协议用 `OPENAI_API_KEY/BASE_URL/MODEL`，Anthropic 协议用
+  `ANTHROPIC_*`；按账户供应商的协议选择。
+- **Claude Web**：`ANTHROPIC_AUTH_TOKEN` / `ANTHROPIC_MODEL` / `ANTHROPIC_BASE_URL`；
+  实例自己的端点优先于账户端点。
+- 注入只发生在启动进程的环境变量里：不写实例 home、不进日志；运行中改绑定不会
+  自动重启，状态显示「重启后生效」。
+- 账户没有 model 时不注入（Kimi 的合成 provider 需要模型名）；账户被删、离线账户、
+  品牌没有注入契约时，状态行分别点名。
+- Octop / Hermes / PI WEB / MiMo / MiniMax 暂不支持；ZCode 继续走自己的
+  `provider_config.json`。
+
+### 实例卡片与手机端
+
+- 品牌实例行新增账户下拉、保存按钮与注入状态点（已注入 / 启动后生效 / 重启后生效 /
+  账户已删除）。
+- 窄屏下高频操作从图标改为带文字的按钮（启动 / 停止 / 终端 / 打开 / 更多），
+  账户行独占一行，版本选择器与操作组允许换行。
+- 手机终端功能键补齐 Kimi Code 高频键：`Ctrl+O`（工具输出）、`Ctrl+B`（转后台）、
+  `Ctrl+G`（外部编辑器，需宿主配置 `$EDITOR`）、`Ctrl+J/N/Q/S/E`、`Shift+Tab`、
+  `PgUp/PgDn`；功能键条横向可滚动。
+
 ## v0.6.96 — 2026-11-28 · 受控 ffmpeg 运行时、自举链与裸环境修复
 
 > 转码接入受控 ffmpeg 运行时：内置钉扎目录、7.1/8.1 版本线、下载镜像与

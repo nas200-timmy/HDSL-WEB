@@ -112,6 +112,26 @@ Claude Web 有两个内核（社区引擎 `claude-web-engine`、官方 `@anthrop
 那条政策里，账号风险自负。
 
 
+## 面板账户注入（kimi / qwen / claude-web）
+
+实例行下面的「账户」下拉把面板里的一个账户交给品牌实例。**默认不绑定**：必须主动选择再
+保存，避免把 key 悄悄写进一个用户没预期的实例。
+
+| 品牌 | 方式 | 变量 |
+|---|---|---|
+| Kimi Code | 环境变量 | `KIMI_MODEL_NAME` / `KIMI_MODEL_API_KEY` / `KIMI_MODEL_PROVIDER_TYPE` / `KIMI_MODEL_BASE_URL` |
+| Qwen Code | 环境变量 | openai 协议 `OPENAI_API_KEY/BASE_URL/MODEL`；anthropic 协议 `ANTHROPIC_*` |
+| Claude Web | 环境变量 | `ANTHROPIC_AUTH_TOKEN` / `ANTHROPIC_MODEL` / `ANTHROPIC_BASE_URL`（实例端点优先） |
+
+- 注入只在启动时生效。运行中改绑定不会自动重启实例，状态显示「重启后生效」。
+- 账户必须有 model：Kimi 的 `KIMI_MODEL_*` 合成 provider 需要模型名；空模型不注入，
+  状态显示「账户未指定模型」。
+- key 不写进实例 home，只存在于启动进程的环境变量里；账户被删时状态显示「账户已删除」。
+- Octop / Hermes / PI WEB / MiMo / MiniMax 没有稳定的文件或环境变量契约，面板不显示下拉；
+  ZCode 继续走自己的 `provider_config.json`（见 [zcode-experimental.md](zcode-experimental.md)）。
+- OpenCode 的独立配置文件（`OPENCODE_CONFIG` / 全局 `opencode.json`）留到下一批：v1 与 v2
+  的加载行为不同，需要先在实际安装的版本上验证。
+
 ## Hermes Agent（第四个品牌，实验）
 
 [Hermes Agent](https://github.com/NousResearch/hermes-agent)（Nous Research，MIT）是这批里第一个

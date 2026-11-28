@@ -823,7 +823,7 @@ export const api = {
 
   /** 运行中改 version → 409；未安装的 version → 400 */
   /** baseUrl 目前只有 claude-web 接受（ANTHROPIC_BASE_URL）；传空串表示清除 */
-  patchBrandInstance: (brand: BrandId, id: string, body: { name?: string; version?: string; baseUrl?: string; nodeRuntime?: string | null; webEnabled?: boolean; versionLocked?: boolean }) =>
+  patchBrandInstance: (brand: BrandId, id: string, body: { name?: string; version?: string; baseUrl?: string; nodeRuntime?: string | null; webEnabled?: boolean; versionLocked?: boolean; accountId?: string | null }) =>
     request<{ instance: BrandInstance }>(
       `/api/brands/${brand}/instances/${encodeURIComponent(id)}`,
       jsonInit("PATCH", body),

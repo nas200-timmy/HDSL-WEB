@@ -275,21 +275,21 @@ export async function refreshExternal(): Promise<void> {
   ]);
   const external: ExternalInstance[] = [];
   for (const i of kimi ?? []) {
-    external.push({ brand: "kimi", id: i.id, name: i.name, state: i.state, url: i.url, port: i.lastPort, version: i.version, error: i.error, disabled: i.disabled });
+    external.push({ brand: "kimi", id: i.id, name: i.name, state: i.state, url: i.url, port: i.lastPort, version: i.version, error: i.error, disabled: i.disabled, accountId: i.accountId, account: i.account, injection: i.injection });
   }
   for (const i of opencode ?? []) {
-    external.push({ brand: "opencode", id: i.id, name: i.name, state: i.state, url: i.url, port: i.lastPort, version: i.version, error: i.error, disabled: i.disabled });
+    external.push({ brand: "opencode", id: i.id, name: i.name, state: i.state, url: i.url, port: i.lastPort, version: i.version, error: i.error, disabled: i.disabled, accountId: i.accountId, account: i.account, injection: i.injection });
   }
   for (const i of claudeWeb ?? []) {
-    external.push({ brand: "claude-web", id: i.id, name: i.name, state: i.state, url: i.url, port: i.lastPort, version: i.version, error: i.error, disabled: i.disabled });
+    external.push({ brand: "claude-web", id: i.id, name: i.name, state: i.state, url: i.url, port: i.lastPort, version: i.version, error: i.error, disabled: i.disabled, accountId: i.accountId, account: i.account, injection: i.injection });
   }
   for (const i of octop ?? []) {
-    external.push({ brand: "octop", id: i.id, name: i.name, state: i.state, url: i.url, port: i.lastPort, version: i.version, error: i.error, disabled: i.disabled });
+    external.push({ brand: "octop", id: i.id, name: i.name, state: i.state, url: i.url, port: i.lastPort, version: i.version, error: i.error, disabled: i.disabled, accountId: i.accountId, account: i.account, injection: i.injection });
   }
   for (const i of hermes ?? []) {
     // terminalOpen 必须带上：Hermes 的网页与终端互斥，行内的启动按钮靠它决定
     // 要不要先弹窗（docs/brands.md「终端与网页互斥」）。
-    external.push({ brand: "hermes", id: i.id, name: i.name, state: i.state, url: i.url, port: i.lastPort, version: i.version, error: i.error, disabled: i.disabled, terminalOpen: i.terminalOpen });
+    external.push({ brand: "hermes", id: i.id, name: i.name, state: i.state, url: i.url, port: i.lastPort, version: i.version, error: i.error, disabled: i.disabled, terminalOpen: i.terminalOpen, accountId: i.accountId, account: i.account, injection: i.injection });
   }
   for (const i of piWeb ?? []) {
     external.push({
@@ -298,6 +298,7 @@ export async function refreshExternal(): Promise<void> {
       webEnabled: i.webEnabled, versionLocked: i.versionLocked,
       releaseWebAvailable: i.releaseWebAvailable, releasePtyAvailable: i.releasePtyAvailable,
       pairedSdk: i.pairedSdk,
+      accountId: i.accountId, account: i.account, injection: i.injection,
     });
   }
   for (const [brand, list] of [
@@ -310,6 +311,7 @@ export async function refreshExternal(): Promise<void> {
         brand, id: i.id, name: i.name, state: i.state, version: i.version,
         error: i.error, disabled: i.disabled, terminalOpen: i.terminalOpen,
         kind: i.kind ?? "tui",
+        accountId: i.accountId, account: i.account, injection: i.injection,
       });
     }
   }

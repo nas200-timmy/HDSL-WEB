@@ -191,6 +191,13 @@ public final class BrandApiServlet extends HttpServlet {
             if (reason != null) {
                 entry.addProperty("reason", reason);
             }
+            JsonObject account = new JsonObject();
+            account.addProperty("supported", BrandAccounts.supports(brand));
+            String mechanism = BrandAccounts.mechanism(brand);
+            if (mechanism != null) {
+                account.addProperty("mechanism", mechanism);
+            }
+            entry.add("accountInjection", account);
             array.add(entry);
         }
         JsonObject body = new JsonObject();
@@ -881,7 +888,37 @@ public final class BrandApiServlet extends HttpServlet {
             }
             patched = patched.withNodeRuntime(selector);
         }
+        if (body.has("accountId")) {
+            com.google.gson.JsonElement element = body.get("accountId");
+            String account = element.isJsonNull() ? null : element.getAsString().trim();
+            if (account != null && account.isBlank()) {
+                account = null;
+            }
+            if (account != null) {
+                if (!BrandAccounts.supports(brand)) {
+                    Json.error(response, HttpServletResponse.SC_BAD_REQUEST,
+                            brand.id() + " has no documented account injection");
+                    return;
+                }
+                org.jackhuang.hmcl.dsh.DshAccount bound = BrandAccounts.find(account);
+                if (bound == null) {
+                    Json.error(response, HttpServletResponse.SC_BAD_REQUEST,
+                            "unknown account: " + account);
+                    return;
+                }
+                if (bound.kind() == org.jackhuang.hmcl.dsh.DshAccount.AccountKind.OFFLINE) {
+                    Json.error(response, HttpServletResponse.SC_BAD_REQUEST,
+                            "an offline account carries no key to inject");
+                    return;
+                }
+            }
+            patched = patched.withAccount(account);
+        }
         ref.manager().update(patched);
+        if (body.has("accountId")) {
+            AuditLog.log(AuditLog.Channel.WEB, "brand.account", brand.id() + "/" + id, "success",
+                    actorOf(request), request.getRemoteAddr());
+        }
         if (body.has("nodeRuntime")) {
             AuditLog.log(AuditLog.Channel.WEB, "brand.node", brand.id() + "/" + id, "success",
                     actorOf(request), request.getRemoteAddr());
@@ -905,6 +942,7 @@ public final class BrandApiServlet extends HttpServlet {
         }
         instanceTerminal.close(brand.id(), id);
         ref.manager().delete(id);
+        BrandAccounts.forget(id);
         policy.reconcile(brand, ref.manager().list().stream().map(BrandInstance::id).toList());
         AuditLog.log(AuditLog.Channel.WEB, "brand.instance.delete", brand.id() + "/" + id,
                 AuthFilter.selfDirected(request, brand.id(), id) ? "self_delete" : "success",
@@ -1136,8 +1174,9 @@ public final class BrandApiServlet extends HttpServlet {
                     brand.terminalCoexistsWithWeb()
                             ? () -> { }
                             : () -> BrandRuntime.stop(id),
-                    resume -> tui.target(packageDir, ref.manager().homeDirectory(instance),
-                            ref.manager().workspaceDirectory(instance), id, resume));
+                    resume -> BrandAccounts.attach(brand, instance,
+                            tui.target(packageDir, ref.manager().homeDirectory(instance),
+                                    ref.manager().workspaceDirectory(instance), id, resume)));
             Json.write(response, body);
         } catch (InstanceTerminal.Refused e) {
             InstanceTerminal.write(request, response, e);
@@ -1814,13 +1853,49 @@ public final class BrandApiServlet extends HttpServlet {
         // Hermes' web mode and its terminal are exclusive; the UI asks before a
         // click ends the other mode, so it needs the server's answer (a browser
         // that never opened a terminal still has to know one is running).
-        body.addProperty("terminalOpen", instanceTerminal.isOpen(brand.id(), instance.id()));
+        boolean terminalOpen = instanceTerminal.isOpen(brand.id(), instance.id());
+        body.addProperty("terminalOpen", terminalOpen);
         if (status.error() != null) {
             body.addProperty("error", status.error());
         }
         if (status.state() == BrandRuntime.State.RUNNING) {
             body.addProperty("url", openUrl(brand, instance, request));
         }
+        String accountId = instance.accountId();
+        if (accountId == null || accountId.isBlank()) {
+            body.add("accountId", com.google.gson.JsonNull.INSTANCE);
+            body.add("account", com.google.gson.JsonNull.INSTANCE);
+        } else {
+            body.addProperty("accountId", accountId);
+            org.jackhuang.hmcl.dsh.DshAccount account = BrandAccounts.find(accountId);
+            if (account == null) {
+                body.add("account", com.google.gson.JsonNull.INSTANCE);
+            } else {
+                JsonObject bound = new JsonObject();
+                bound.addProperty("id", account.key());
+                bound.addProperty("vendor", account.vendorId());
+                bound.addProperty("label", account.label() == null || account.label().isBlank()
+                        ? account.vendorId() : account.label());
+                bound.addProperty("model", account.modelOrDefault());
+                org.jackhuang.hmcl.dsh.DshVendor vendor =
+                        org.jackhuang.hmcl.dsh.DshVendor.byId(account.vendorId());
+                if (vendor != null) {
+                    bound.addProperty("protocol", vendor.api());
+                }
+                body.add("account", bound);
+            }
+        }
+        boolean active = status.state() == BrandRuntime.State.RUNNING || terminalOpen;
+        BrandAccounts.Status injection = BrandAccounts.status(brand, instance, active);
+        JsonObject inj = new JsonObject();
+        inj.addProperty("state", injection.state());
+        if (injection.mechanism() != null) {
+            inj.addProperty("mechanism", injection.mechanism());
+        }
+        if (injection.target() != null) {
+            inj.addProperty("target", injection.target());
+        }
+        body.add("injection", inj);
         return body;
     }
 

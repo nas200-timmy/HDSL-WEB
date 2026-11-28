@@ -416,6 +416,18 @@ export const I18N = {
   "dsh.brand.open": "打开",
   "dsh.brand.delete.confirm": "确定删除「%s」？实例数据会一并删除。",
   "dsh.brand.installing.progress": "正在安装：%s",
+  "dsh.brand.account": "账户",
+  "dsh.brand.account.none": "未绑定",
+  "dsh.brand.account.save": "保存",
+  "dsh.brand.account.saved": "账户已保存，重启后生效",
+  "dsh.brand.account.applied": "已注入",
+  "dsh.brand.account.pendingStart": "启动后生效",
+  "dsh.brand.account.pendingRestart": "重启后生效",
+  "dsh.brand.account.missing": "账户已删除",
+  "dsh.brand.account.offline": "离线账户不可注入",
+  "dsh.brand.account.needsModel": "账户未指定模型",
+  "dsh.brand.account.how": "注入方式",
+  "dsh.brand.start": "启动",
 
   // ---- 品牌实例层（BrandsView）：实例是主对象，版本是共享构建 ----
   "dsh.brand.page.title": "品牌实例",

@@ -851,6 +851,30 @@ export interface BrandVersions {
 }
 
 /// 页签行用的平台能力，不触发任何网络请求。
+/// 品牌实例绑定的面板账户（脱敏：不含 key）。
+export interface BrandAccountBinding {
+  id: string;
+  vendor: string;
+  label: string;
+  model: string;
+  protocol?: string;
+}
+
+/// 账户注入的服务器状态；`unsupported` 表示该品牌没有注入契约。
+export interface BrandInjection {
+  state:
+    | "unsupported"
+    | "none"
+    | "missing_account"
+    | "offline_account"
+    | "needs_model"
+    | "pending_start"
+    | "pending_restart"
+    | "applied";
+  mechanism?: "env" | "file";
+  target?: string;
+}
+
 export interface BrandCapabilities {
   platform: string;
   brands: {
@@ -861,6 +885,8 @@ export interface BrandCapabilities {
     terminal?: boolean;
     installable: boolean;
     reason?: string;
+    /** 账户注入能力；缺省按不支持处理（旧后端） */
+    accountInjection?: { supported: boolean; mechanism?: "env" | "file" };
   }[];
 }
 
@@ -923,6 +949,12 @@ export interface BrandInstance {
   releasePtyAvailable?: boolean;
   /** 仅 pi-web：当前 release 配对的 Pi SDK */
   pairedSdk?: string;
+  /** 绑定的面板账户 key；null = 不注入 */
+  accountId?: string | null;
+  /** 绑定账户的脱敏视图 */
+  account?: BrandAccountBinding | null;
+  /** 账户注入的当前状态 */
+  injection?: BrandInjection;
 }
 
 /// 品牌/zcode 实例的**插件通道**（`GET …/instances/<id>/plugins`）。
@@ -987,6 +1019,12 @@ export interface ExternalInstance {
   releasePtyAvailable?: boolean;
   /** 仅 pi-web：当前 release 配对的 Pi SDK */
   pairedSdk?: string;
+  /** 绑定的面板账户 key；null = 不注入 */
+  accountId?: string | null;
+  /** 绑定账户的脱敏视图 */
+  account?: BrandAccountBinding | null;
+  /** 账户注入的当前状态 */
+  injection?: BrandInjection;
 }
 
 // ---------- 全局应用状态 ----------

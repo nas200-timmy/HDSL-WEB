@@ -362,6 +362,12 @@ public final class BrandRuntime {
                 // Brand-specific environment (Claude Web takes its port from
                 // PORT; it has no port flag).
                 builder.environment().putAll(plan.environment());
+                // A bound panel account arrives as environment variables and
+                // leaves with the process; the instance's home is not touched.
+                java.util.Map<String, String> accountEnv = BrandAccounts.environment(brand, instance);
+                if (!accountEnv.isEmpty()) {
+                    builder.environment().putAll(accountEnv);
+                }
                 // A brand whose tool is JavaScript is started through its own shim, and
                 // that shim asks PATH for `node`. Two failures wear the same shape, and both
                 // were real:
@@ -460,6 +466,9 @@ public final class BrandRuntime {
                 // that reads PYTHON.
                 org.jackhuang.hmcl.dsh.BootstrapEnvironment.apply(builder, !brand.providesPython());
                 process = builder.start();
+                if (!accountEnv.isEmpty()) {
+                    BrandAccounts.markApplied(instance.id(), instance.accountId());
+                }
             } catch (IOException e) {
                 STATES.put(id, State.ERROR);
                 String reason = "Failed to start the " + brand.id() + " process: " + e.getMessage();

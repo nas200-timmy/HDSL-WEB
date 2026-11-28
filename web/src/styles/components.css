@@ -655,6 +655,56 @@ select.input {
   white-space: nowrap;
 }
 
+/* 品牌实例的账户行：下拉 + 保存 + 注入状态。桌面不额外占一整行的高度感，
+   窄屏由 mobile.css 拉通。 */
+.brand-account {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--monet-on-surface-variant);
+}
+.brand-account-label {
+  flex: 0 0 auto;
+}
+.brand-account .brand-account-select {
+  height: 30px;
+  min-height: 30px;
+  padding: 0 6px;
+  max-width: 240px;
+  font-size: 12px;
+}
+.brand-account-save {
+  flex: 0 0 auto;
+  padding: 2px 8px;
+}
+.brand-account-state {
+  flex: 0 0 auto;
+  padding: 2px 8px;
+  border: 1px solid var(--monet-outline-variant);
+  border-radius: 999px;
+  font-size: 11px;
+}
+.brand-account-state.ok {
+  color: #1e7b34;
+}
+.brand-account-state.warn {
+  color: #9a6700;
+}
+.brand-account-state.bad {
+  color: #b3261e;
+}
+.brand-account-state.muted {
+  opacity: 0.75;
+}
+
+/* 行内操作按钮的文字标签：桌面只显示图标，窄屏才铺开成按钮。 */
+.action-label {
+  display: none;
+}
+
 .divider {
   height: 1px;
   background: var(--monet-outline-variant);
