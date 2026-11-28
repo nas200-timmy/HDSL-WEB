@@ -147,6 +147,7 @@ public final class OpenCodeSource {
             download("https://codeload.github.com/anomalyco/opencode/tar.gz/refs/tags/v" + version, archive);
 
             stage.accept("解包源码");
+            LOG.info("Downloaded OpenCode source archive: " + Files.size(archive) + " bytes");
             Path root = extract(archive, work);
             Path app = root.resolve("packages").resolve("app");
             if (!Files.isRegularFile(app.resolve("package.json"))) {
@@ -205,7 +206,7 @@ public final class OpenCodeSource {
 
     /// Extracts a GitHub tarball, stripping its single top-level directory.
     private static Path extract(Path archive, Path root) throws IOException {
-        Path first = null;
+        int entries = 0;
         try (InputStream in = Files.newInputStream(archive);
              TarArchiveInputStream tar = new TarArchiveInputStream(new GZIPInputStream(in))) {
             for (TarArchiveEntry entry = tar.getNextEntry(); entry != null; entry = tar.getNextEntry()) {
@@ -219,21 +220,25 @@ public final class OpenCodeSource {
                 if (target == null) {
                     continue;
                 }
+                entries++;
                 if (entry.isDirectory()) {
                     Files.createDirectories(target);
-                } else if (entry.isFile()) {
+                } else if (!entry.isSymbolicLink() && !entry.isLink()) {
+                    // GitHub's tarballs carry PAX headers and long names; asking
+                    // `isFile()` here missed every member on 2.4.2. Everything
+                    // that is neither a directory nor a link is a file.
                     Files.createDirectories(target.getParent());
                     Files.copy(tar, target, StandardCopyOption.REPLACE_EXISTING);
                 }
-                if (first == null) {
-                    first = root.resolve(name.substring(0, slash));
-                }
             }
         }
-        if (first == null || !Files.isDirectory(first)) {
-            throw new IOException("the archive has no top-level directory");
+        LOG.info("Extracted " + entries + " archive entries into " + root);
+        if (entries == 0 || !Files.isDirectory(root.resolve("packages"))) {
+            throw new IOException("the archive did not contain a package tree (" + entries + " entries)");
         }
-        return first;
+        // The top-level directory was stripped while extracting, so `root` is
+        // the repository root.
+        return root;
     }
 
     private static void run(Path workingDirectory, Path bun, Consumer<String> stage,

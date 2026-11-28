@@ -68,7 +68,7 @@ public final class BrandAccounts {
         return switch (brand) {
             // Kimi Code synthesizes a temporary provider from KIMI_MODEL_*;
             // Qwen Code selects its protocol from OPENAI_* / ANTHROPIC_*.
-            case KIMI, QWEN, CLAUDE_WEB -> "env";
+            case KIMI, QWEN, CLAUDE_WEB, OPENCODE -> "env";
             default -> null;
         };
     }
@@ -120,7 +120,7 @@ public final class BrandAccounts {
         if (account == null || account.kind() == DshAccount.AccountKind.OFFLINE) {
             return Map.of();
         }
-        return environmentFor(brand, instance.baseUrl(), account);
+        return environmentFor(brand, instance.baseUrl(), account, instance.version());
     }
 
     /// The variables one account yields for a brand, without looking anything up.
@@ -131,6 +131,13 @@ public final class BrandAccounts {
     /// @return the variables, empty when the account cannot drive this brand
     static Map<String, String> environmentFor(Brand brand, @Nullable String instanceBaseUrl,
                                               DshAccount account) {
+        return environmentFor(brand, instanceBaseUrl, account, null);
+    }
+
+    /// The variables one account yields for a brand, with the instance version
+    /// known so OpenCode can write the schema its major line reads.
+    static Map<String, String> environmentFor(Brand brand, @Nullable String instanceBaseUrl,
+                                              DshAccount account, @Nullable String version) {
         String model = account.modelOrDefault();
         if (model.isBlank()) {
             return Map.of();
@@ -155,6 +162,12 @@ public final class BrandAccounts {
                 if (base != null) {
                     env.put(prefix + "_BASE_URL", base);
                 }
+            }
+            case OPENCODE -> {
+                String endpoint = account.baseUrl() == null || account.baseUrl().isBlank()
+                        ? vendorBase(account) : account.baseUrl().trim();
+                env.put("OPENCODE_CONFIG_CONTENT",
+                        openCodeConfig(account, model, endpoint, version != null && OpenCodeSource.isSource(version)));
             }
             case CLAUDE_WEB -> {
                 env.put("ANTHROPIC_AUTH_TOKEN", account.apiKey());
@@ -252,8 +265,67 @@ public final class BrandAccounts {
             case KIMI -> "KIMI_MODEL_*";
             case QWEN -> "OPENAI_* / ANTHROPIC_*";
             case CLAUDE_WEB -> "ANTHROPIC_*";
+            case OPENCODE -> "OPENCODE_CONFIG_CONTENT";
             default -> null;
         };
+    }
+
+    /// The default address a vendor's catalog records, when the account names one.
+    private static @Nullable String vendorBase(DshAccount account) {
+        DshVendor vendor = DshVendor.byId(account.vendorId());
+        String base = vendor == null ? null : vendor.baseUrl();
+        return base == null || base.isBlank() ? null : base.trim();
+    }
+
+    /// The AI SDK package a protocol needs.
+    private static String openCodePackage(DshAccount account) {
+        DshVendor vendor = DshVendor.byId(account.vendorId());
+        String api = vendor == null ? "" : vendor.api().toLowerCase(Locale.ROOT);
+        if (api.contains("anthropic")) {
+            return "@ai-sdk/anthropic";
+        }
+        if (api.contains("responses")) {
+            return "@ai-sdk/openai";
+        }
+        return "@ai-sdk/openai-compatible";
+    }
+
+    /// The `OPENCODE_CONFIG_CONTENT` a launch adds.
+    ///
+    /// 1.x reads `provider.<id>.{npm,options}`; 2.x reads
+    /// `providers.<id>.{package,settings}`. Both take `model` as
+    /// `provider/model`, and both accept `{env:...}` substitutions — the key is
+    /// written directly because the whole document already lives in one launch's
+    /// environment and never reaches disk.
+    private static String openCodeConfig(DshAccount account, String model,
+                                         @Nullable String endpoint, boolean source) {
+        com.google.gson.JsonObject settings = new com.google.gson.JsonObject();
+        if (endpoint != null) {
+            settings.addProperty("baseURL", endpoint);
+        }
+        settings.addProperty("apiKey", account.apiKey());
+        com.google.gson.JsonObject models = new com.google.gson.JsonObject();
+        com.google.gson.JsonObject entry = new com.google.gson.JsonObject();
+        entry.addProperty("name", model);
+        models.add(model, entry);
+
+        com.google.gson.JsonObject provider = new com.google.gson.JsonObject();
+        provider.addProperty("name", "HDSL" + (account.label() == null ? "" : " · " + account.label()));
+        if (source) {
+            provider.addProperty("package", openCodePackage(account));
+            provider.add("settings", settings);
+        } else {
+            provider.addProperty("npm", openCodePackage(account));
+            provider.add("options", settings);
+        }
+        provider.add("models", models);
+
+        com.google.gson.JsonObject root = new com.google.gson.JsonObject();
+        com.google.gson.JsonObject map = new com.google.gson.JsonObject();
+        map.add("hdsl", provider);
+        root.add(source ? "providers" : "provider", map);
+        root.addProperty("model", "hdsl/" + model);
+        return root.toString();
     }
 
     /// The provider type Kimi's `KIMI_MODEL_PROVIDER_TYPE` accepts.

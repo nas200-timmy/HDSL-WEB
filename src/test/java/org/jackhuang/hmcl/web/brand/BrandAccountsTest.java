@@ -98,4 +98,32 @@ class BrandAccountsTest {
                 .withAccount("deepseek|gone");
         assertEquals("missing_account", BrandAccounts.status(Brand.KIMI, instance, false).state());
     }
+
+    @Test
+    void openCodeOneXGetsTheProviderSchema() {
+        Map<String, String> env = BrandAccounts.environmentFor(Brand.OPENCODE, null,
+                account("deepseek", "deepseek-chat", "https://gw.example.com/v1"), "1.19.6");
+        String json = env.get("OPENCODE_CONFIG_CONTENT");
+        assertTrue(json.contains("\"provider\""));
+        assertTrue(json.contains("\"npm\":\"@ai-sdk/openai-compatible\""));
+        assertTrue(json.contains("\"model\":\"hdsl/deepseek-chat\""));
+        assertTrue(json.contains("\"baseURL\":\"https://gw.example.com/v1\""));
+    }
+
+    @Test
+    void openCodeTwoXGetsTheProvidersSchema() {
+        Map<String, String> env = BrandAccounts.environmentFor(Brand.OPENCODE, null,
+                account("anthropic", "claude-sonnet", "https://gw.example.com/anthropic"), "2.4.2");
+        String json = env.get("OPENCODE_CONFIG_CONTENT");
+        assertTrue(json.contains("\"providers\""));
+        assertTrue(json.contains("\"package\":\"@ai-sdk/anthropic\""));
+        assertTrue(json.contains("\"settings\""));
+        assertTrue(json.contains("\"model\":\"hdsl/claude-sonnet\""));
+    }
+
+    @Test
+    void openCodeNeedsAModel() {
+        assertTrue(BrandAccounts.environmentFor(Brand.OPENCODE, null,
+                account("deepseek", "", "https://gw.example.com/v1"), "2.4.2").isEmpty());
+    }
 }

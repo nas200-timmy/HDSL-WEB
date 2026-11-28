@@ -966,6 +966,12 @@ public final class BrandInstaller {
         boolean installed = brand == Brand.PI_WEB
                 ? releaseUsable(brand, target, mode)
                 : Files.exists(target.resolve(brand.installMarker()));
+        if (installed && brand == Brand.OPENCODE && OpenCodeSource.isSource(version)
+                && OpenCodeSource.dist(target) == null) {
+            // A 2.x release whose UI build failed has the package marker but no
+            // app-dist; treat it as incomplete so a retry finishes the build.
+            installed = false;
+        }
         if (installed && brand == Brand.OCTOP) {
             // A source-built release has the same marker; asking for the
             // package layout must replace it, not report "already installed".
@@ -3247,9 +3253,15 @@ public final class BrandInstaller {
     /// @return the prefix, or `null`
     public static @Nullable Path packageDir(Brand brand, Path brandRoot, String version) {
         Path candidate = brandRoot.resolve(RELEASES_DIR).resolve(version);
-        return releaseUsable(brand, candidate)
-                ? candidate
-                : null;
+        if (!releaseUsable(brand, candidate)) {
+            return null;
+        }
+        // A 2.x release is only usable once its source-built UI exists: the
+        // package alone has no page the proxy could serve.
+        if (brand == Brand.OPENCODE && OpenCodeSource.isSource(version) && OpenCodeSource.dist(candidate) == null) {
+            return null;
+        }
+        return candidate;
     }
 
     /// The release a new instance should default to: the `current` link's
