@@ -81,15 +81,39 @@ public final class OpenCodeSource {
     private OpenCodeSource() {
     }
 
-    /// Whether a version is served by the source-built UI.
+    /// Whether a version belongs to the 2.x line.
     ///
     /// @param version the instance version
     /// @return whether the major is 2 or newer
-    public static boolean isSource(String version) {
+    public static boolean isV2(String version) {
         int dot = version.indexOf('.');
         String major = dot < 0 ? version : version.substring(0, dot);
         try {
             return Integer.parseInt(major.trim()) >= 2;
+        } catch (NumberFormatException e) {
+            return false;
+        }
+    }
+
+    /// Whether a version can be served under a path prefix.
+    ///
+    /// The app only learned to build under a base path in **2.4.0**
+    /// (`packages/app/src/runtime/platform/base-path.ts`). 2.0–2.3 read the
+    /// browser path directly, so a mount makes their router throw
+    /// `Unrecognised route!`. The panel refuses to install those rather than
+    /// fall back to rewriting.
+    ///
+    /// @param version the instance version
+    /// @return whether the major/minor is at least 2.4
+    public static boolean isSource(String version) {
+        if (!isV2(version)) {
+            return false;
+        }
+        String[] parts = version.trim().split("\\.");
+        try {
+            int major = Integer.parseInt(parts[0]);
+            int minor = parts.length > 1 ? Integer.parseInt(parts[1]) : 0;
+            return major > 2 || (major == 2 && minor >= 4);
         } catch (NumberFormatException e) {
             return false;
         }
@@ -100,7 +124,7 @@ public final class OpenCodeSource {
     /// @param version the instance version
     /// @return `@opencode/cli` for 2.x, `opencode-ai` otherwise
     public static String packageName(String version) {
-        return isSource(version) ? "@opencode/cli" : "opencode-ai";
+        return isV2(version) ? "@opencode/cli" : "opencode-ai";
     }
 
     /// The built SPA for a version, or `null` when it has not been built.

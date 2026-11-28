@@ -979,6 +979,13 @@ public final class BrandApiServlet extends HttpServlet {
                             + " instances are terminal-only; open the terminal instead of launching a web process");
             return;
         }
+        if (brand == Brand.OPENCODE && OpenCodeSource.isV2(instance.version())
+                && !OpenCodeSource.isSource(instance.version())) {
+            Json.error(response, HttpServletResponse.SC_CONFLICT,
+                    "unsupported_version: OpenCode " + instance.version()
+                            + " has no base-path support; install 2.4.0 or newer");
+            return;
+        }
         if (refuseDisabled(brand, id, response)) {
             return;
         }

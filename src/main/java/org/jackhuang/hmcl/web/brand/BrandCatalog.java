@@ -516,7 +516,12 @@ public final class BrandCatalog {
                 Snapshot next = fetchNpmSnapshot("@opencode/cli");
                 if (next != null) {
                     java.util.List<String> merged = new ArrayList<>(snapshot.versions());
-                    merged.addAll(next.versions());
+                    // 2.0–2.3 read the browser path directly and cannot be
+                    // mounted; the picker never offers what the installer
+                    // refuses.
+                    merged.addAll(next.versions().stream()
+                            .filter(OpenCodeSource::isSource)
+                            .toList());
                     merged.sort(NEWEST_FIRST);
                     snapshot = new Snapshot(java.util.List.copyOf(merged),
                             merged.isEmpty() ? "" : merged.get(0), System.currentTimeMillis());

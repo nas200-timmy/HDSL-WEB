@@ -94,6 +94,27 @@ public final class OpencodeTui implements BrandTui {
                 return candidate;
             }
         }
+        // pnpm's isolated layout keeps optional platform packages inside
+        // `.pnpm/@opencode+cli-<os>-<arch>@<version>/node_modules/...`, which
+        // the top-level candidates above do not see.
+        Path store = packageDir.resolve("node_modules").resolve(".pnpm");
+        if (Files.isDirectory(store)) {
+            try (var dirs = Files.list(store)) {
+                for (Path dir : dirs.toList()) {
+                    String name = dir.getFileName().toString();
+                    if (!name.startsWith("@opencode+cli-" + os + "-" + arch)) {
+                        continue;
+                    }
+                    for (String relative : List.of("@opencode/cli-" + os + "-" + arch + "/bin/opencode",
+                            "@opencode/cli-" + os + "-" + arch + "/bin/opencode.exe")) {
+                        Path candidate = dir.resolve("node_modules").resolve(relative);
+                        if (Files.isRegularFile(candidate)) {
+                            return candidate;
+                        }
+                    }
+                }
+            }
+        }
         throw new IOException("opencode native binary missing under " + packageDir
                 + " (expected node_modules/opencode-ai/bin/opencode.exe or opencode-"
                 + os + "-" + arch + "/bin/opencode)");

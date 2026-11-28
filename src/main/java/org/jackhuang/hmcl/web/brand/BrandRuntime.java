@@ -485,7 +485,7 @@ public final class BrandRuntime {
             CompletableFuture<Integer> ready = new CompletableFuture<>();
             READY.put(id, ready);
             Thread pump = new Thread(
-                    () -> pumpLines(brand, id, process, log, logFile, ready, OpenCodeSource.isSource(instance.version())), brand.id() + "-log-" + id);
+                    () -> pumpLines(brand, id, process, log, logFile, ready, OpenCodeSource.isV2(instance.version())), brand.id() + "-log-" + id);
             pump.setDaemon(true);
             pump.start();
 
@@ -791,7 +791,7 @@ public final class BrandRuntime {
             case OPENCODE -> {
                 int port = allocatePort();
                 command.add(entryPoint(packageDir.resolve(brand.installMarker())).toString());
-                if (OpenCodeSource.isSource(instance.version())) {
+                if (OpenCodeSource.isV2(instance.version())) {
                     // 2.x replaced `web` with `serve` and requires a password;
                     // the panel injects it as Basic auth on the proxy leg.
                     command.add("serve");

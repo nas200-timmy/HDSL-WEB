@@ -960,6 +960,10 @@ public final class BrandInstaller {
         if (mode != Mode.FULL && brand != Brand.PI_WEB) {
             throw new BrandException(brand.id() + " has no terminal-only release; only pi-web does");
         }
+        if (brand == Brand.OPENCODE && OpenCodeSource.isV2(version) && !OpenCodeSource.isSource(version)) {
+            throw new BrandException("OpenCode " + version + " predates base-path support (2.4.0);"
+                    + " install 2.4.0 or newer to run it under /i/<id>/");
+        }
         Sink message = new Sink(progress);
         Path releases = brandRoot.resolve(RELEASES_DIR);
         Path target = releases.resolve(version);
