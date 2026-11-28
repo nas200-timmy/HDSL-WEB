@@ -885,6 +885,11 @@ export const api = {
     request<{ taskId: string }>("/api/node/install", jsonInit("POST", body)),
   nodeUninstall: (version: string) =>
     request<{ ok: boolean }>("/api/node/uninstall", jsonInit("POST", { version })),
+  /** Bun 受管运行时：OpenCode 2.x 源码构建用，和 Node 一起管理。 */
+  bunInstall: (body: { version?: string } = {}) =>
+    request<{ taskId: string }>("/api/node/bun/install", jsonInit("POST", body)),
+  bunUninstall: (version: string) =>
+    request<{ ok: boolean }>("/api/node/bun/uninstall", jsonInit("POST", { version })),
   /** 预检一个选择：下拉框在应用前拿它显示「会解析到哪个版本、是否满足」。
    *  `needsPnpm` 为 true 时按安装器的要求判断——有 node 没 pnpm 算不可用。 */
   nodeResolve: (selector: string, brand?: string, needsPnpm?: boolean) =>
@@ -2331,6 +2336,8 @@ export interface NodeStatus {
   runtimes: NodeRuntimeInfo[];
   /** 谁在用哪个运行时 */
   consumers: NodeConsumer[];
+  /** Bun 受管运行时（OpenCode 源码构建用），和 Node 并列但互不影响 */
+  bun?: { pinned: string; installed: { version: string; path: string }[] };
 }
 
 export interface NodeChannel {
