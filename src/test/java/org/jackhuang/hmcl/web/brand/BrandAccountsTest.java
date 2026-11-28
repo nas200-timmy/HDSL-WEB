@@ -126,4 +126,18 @@ class BrandAccountsTest {
         assertTrue(BrandAccounts.environmentFor(Brand.OPENCODE, null,
                 account("deepseek", "", "https://gw.example.com/v1"), "2.4.2").isEmpty());
     }
+
+    /// 注入永远以账户里**显式写下的**模型为准：没有模型就不注入，也绝不去
+    /// `/models` 拉一份列表替用户挑一个。自动补全会把「账户没配好」变成一个
+    /// 看起来成功、实际用了另一个模型的启动。
+    @Test
+    void accountsWithoutAModelNeverInject() {
+        DshAccount noModel = account("deepseek", "", "https://gw.example.com/v1");
+        for (Brand brand : java.util.List.of(Brand.KIMI, Brand.QWEN, Brand.CLAUDE_WEB, Brand.OPENCODE)) {
+            for (String version : java.util.List.of("1.19.6", "2.4.2")) {
+                assertTrue(BrandAccounts.environmentFor(brand, null, noModel, version).isEmpty(),
+                        brand + " " + version + " injected an account with no model");
+            }
+        }
+    }
 }
