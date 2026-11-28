@@ -78,6 +78,10 @@ public final class OpencodeTui implements BrandTui {
         // postinstall always names it opencode.exe, POSIX included.
         candidates.add("opencode-ai/bin/opencode.exe");
         candidates.add("opencode-ai/bin/opencode");
+        // 2.x publishes the CLI as @opencode/cli and ships the same native
+        // binary inside it; this is the path the launcher itself ends up at.
+        candidates.add("@opencode/cli/bin/opencode.exe");
+        candidates.add("@opencode/cli/bin/opencode");
         for (String suffix : platformSuffixes(arch)) {
             // Unscoped platform packages: opencode-<os>-<arch>[-baseline][-musl].
             candidates.add("opencode-" + os + "-" + arch + suffix + "/bin/opencode");
