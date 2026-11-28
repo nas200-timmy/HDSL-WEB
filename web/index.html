@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="color-scheme" content="dark light" />
+  <meta name="referrer" content="same-origin" />
+  <title>HDSL-web</title>
+  <link rel="icon" type="image/svg+xml" href="/assets-img/favicon.svg" />
+  <script>
+    // Capability gate: a browser that cannot run this SPA is sent to the
+    // no-script surface before it ever parses the bundle. Modern surface
+    // requires fetch, WebSocket and flexbox; anything less lands on /plain.
+    (function () {
+      try {
+        var base = window.__HDSL_BASE__ || "";
+        var ok =
+          typeof window.fetch === "function" &&
+          typeof window.WebSocket === "function" &&
+          (document.createElement("div").style.flex !== undefined ||
+            document.createElement("div").style.webkitFlex !== undefined);
+        if (!ok) window.location.replace(base + "/plain");
+      } catch (e) {
+        window.location.replace("/plain");
+      }
+    })();
+  </script>
+</head>
+<body>
+  <div id="root">
+    <noscript>
+      <p style="font-family: sans-serif; padding: 2rem">
+        这个面板需要 JavaScript。无脚本环境请使用
+        <a href="plain">纯文本版</a>。
+      </p>
+    </noscript>
+  </div>
+  <script type="module" src="/src/main.tsx"></script>
+</body>
+</html>

@@ -65,7 +65,8 @@ COPY src/main/resources/assets/img /src/main/resources/assets/img
 RUN npm run build
 # 兜底断言：资源必须在 dist 里，缺了就当场构建失败，而不是等部署后才被发现。
 RUN test -f /web/dist/assets-img/wallpapers/2021-08-26.jpg
-# -> /web/dist (base "./", so it mounts at any path the proxy chooses)
+# -> /web/dist (root-absolute refs; StaticServlet rewrites them and injects
+#    <base href> + window.__HDSL_BASE__, so one dist mounts at any path)
 
 
 # =============================================================================

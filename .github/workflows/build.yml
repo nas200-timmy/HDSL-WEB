@@ -39,9 +39,10 @@ jobs:
           npm run typecheck
           npm run build
 
-      # 兼容底线闸门：JS 语法钉在 es2020（es-check）+ CSS 特性黑名单
-      # （scripts/compat-check.mjs）。底线定义见 docs/compatibility.md
-      # （Firefox 115 ESR，Windows 7/8.1 的最后一条 ESR 线）。
+      # 兼容底线闸门（scripts/compat-check.mjs）：产物 JS 用 esbuild 按
+      # es2020 重解析、CSS 过特性黑名单、index.html 的内联能力闸门必须是
+      # ES5。底线定义见 docs/compatibility.md（Firefox 115 ESR，
+      # Windows 7/8.1 的最后一条 ESR 线）。
       - name: Compatibility gate
         working-directory: web
         run: npm run compat

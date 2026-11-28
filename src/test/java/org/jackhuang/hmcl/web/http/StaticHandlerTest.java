@@ -86,7 +86,7 @@ class StaticHandlerTest {
                     HttpResponse.BodyHandlers.ofString());
             assertEquals(200, index.statusCode());
             assertTrue(index.headers().firstValue("content-type").orElse("").startsWith("text/html"));
-            assertTrue(index.body().contains("Hello DeepSeek"), "the panel shell must be served");
+            assertTrue(index.body().contains("HDSL-web"), "the panel shell must be served");
             assertTrue(index.body().contains("id=\"root\""), "the React mount point must be present");
 
             for (String route : new String[]{"/login", "/instances/3", "/some/deep/spa/route"}) {
