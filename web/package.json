@@ -1,5 +1,5 @@
 {
-  "name": "hdsl-panel-web",
+  "name": "hdsl-web-panel",
   "private": true,
   "version": "0.1.0",
   "type": "module",
@@ -7,22 +7,37 @@
     "dev": "vite dev",
     "prebuild": "node scripts/sync-assets.mjs",
     "build": "vite build",
-    "typecheck": "vue-tsc --noEmit",
+    "typecheck": "tsc --noEmit",
     "preview": "vite preview"
   },
+  "browserslist": [
+    "Firefox >= 115",
+    "Chrome >= 109",
+    "Edge >= 109",
+    "Safari >= 15.6",
+    "iOS >= 15.6"
+  ],
   "dependencies": {
+    "@material/material-color-utilities": "^0.4.0",
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/xterm": "^6.0.0",
+    "highlight.js": "^11.11.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "react-markdown": "^9.1.0",
+    "react-router-dom": "^6.30.0",
+    "rehype-highlight": "^7.0.2",
+    "rehype-sanitize": "^6.0.0",
+    "remark-gfm": "^4.0.1",
     "@noble/ciphers": "^1.3.0",
     "@noble/curves": "^1.9.7",
-    "@noble/hashes": "^1.8.0",
-    "@xterm/addon-fit": "^0.10.0",
-    "@xterm/xterm": "^5.5.0",
-    "vue": "^3.5.13",
-    "vue-router": "^4.5.0"
+    "@noble/hashes": "^1.8.0"
   },
   "devDependencies": {
-    "@vitejs/plugin-vue": "^5.2.1",
-    "typescript": "^5.7.2",
-    "vite": "^6.0.7",
-    "vue-tsc": "^2.2.0"
+    "@types/react": "^18.3.18",
+    "@types/react-dom": "^18.3.5",
+    "@vitejs/plugin-react": "^4.3.4",
+    "typescript": "~5.6.3",
+    "vite": "^6.3.5"
   }
 }
