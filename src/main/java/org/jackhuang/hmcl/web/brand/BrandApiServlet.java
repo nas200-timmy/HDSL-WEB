@@ -127,6 +127,7 @@ public final class BrandApiServlet extends HttpServlet {
         BrandCatalog.bind(config.dataDir);
         this.instanceTerminal = new InstanceTerminal(config, terminals, terminalTickets, auth,
                 developerAuth, developerElevation, tlsActive, emergency);
+        BrandPaths.bind(config.dataDir);
         Path base = config.dataDir.resolve("brands");
         for (Brand brand : Brand.values()) {
             Path root = base.resolve(brand.id());

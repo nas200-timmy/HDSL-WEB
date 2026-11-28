@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { launchBrandInstance, stopBrandInstance } from "../actions";
@@ -173,6 +174,54 @@ export function fallbackTuiBrand(external: ExternalInstance[]): BrandId {
 }
 
 /// 等一拍：停止态与安装进度都是「隔一秒问一次」，用 await 写比嵌套 setTimeout 直白
+/// Version options for a brand whose major lines ship different packages.
+///
+/// OpenCode 1.x installs `opencode-ai`; 2.x installs `@opencode/cli` but serves
+/// an SPA the panel builds from source, so choosing a 2.x version changes both
+/// the install path and the run mode. Grouping the picker keeps that visible.
+function VersionOptions({
+  brand,
+  versions,
+  render,
+}: {
+  brand: BrandKey;
+  versions: string[];
+  render: (version: string) => ReactNode;
+}) {
+  if (brand !== "opencode") {
+    return (
+      <>
+        {versions.map((version) => (
+          <option key={version} value={version}>
+            {render(version)}
+          </option>
+        ))}
+      </>
+    );
+  }
+  const major = (version: string) => Number.parseInt(version.split(".")[0] ?? "0", 10) || 0;
+  const one = versions.filter((version) => major(version) < 2);
+  const two = versions.filter((version) => major(version) >= 2);
+  return (
+    <>
+      {one.length > 0 && (
+        <optgroup label="1.x（opencode-ai）">
+          {one.map((version) => (
+            <option key={version} value={version}>{render(version)}</option>
+          ))}
+        </optgroup>
+      )}
+      {two.length > 0 && (
+        <optgroup label="2.x（源码构建 · 需 Bun）">
+          {two.map((version) => (
+            <option key={version} value={version}>{render(version)}</option>
+          ))}
+        </optgroup>
+      )}
+    </>
+  );
+}
+
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => window.setTimeout(resolve, ms));
 }
@@ -925,16 +974,17 @@ function VersionCard({
               value={selected}
               onChange={(e) => setPicked(e.target.value)}
             >
-              {catalog.map((v) => (
-                <option key={v} value={v}>
-                  {versionOption(
+              <VersionOptions
+                brand={brand}
+                versions={catalog}
+                render={(v) =>
+                  versionOption(
                     v,
                     v === versions?.latest,
                     installed.some((r) => r.version === v),
                     versions?.nodeRequirements?.[v],
                   )}
-                </option>
-              ))}
+              />
               {catalog.length === 0 && <option value="">{I18N["search.no_results_found"]}</option>}
             </select>
             <button
@@ -2036,17 +2086,18 @@ function InstancesCard({
                       title={locked ? I18N["dsh.brand.pi-web.lock.hint"] : undefined}
                       onChange={(e) => void pickVersion(inst, e.target.value)}
                     >
-                      {catalog.map((v) => (
-                        <option key={v} value={v}>
-                          {versionOption(v, false, installed.some((r) => r.version === v),
+                      <VersionOptions
+                        brand={brand}
+                        versions={catalog}
+                        render={(v) =>
+                          versionOption(v, false, installed.some((r) => r.version === v),
                             versions?.nodeRequirements?.[v])}
-                        </option>
-                      ))}
+                      />
                       {/* 上游撤掉的版本会不在目录里：补一条占位，免得选择器回落到别的版本 */}
                       {!catalog.includes(version) && <option value={version}>{version}</option>}
                     </select>
                     <button
-                      className="icon-btn on-variant ripple-host" action-btn
+                      className="icon-btn on-variant ripple-host action-btn"
                       style={{ display: tuiBrand ? "none" : undefined }}
                       title={running ? I18N["dsh.stop"] : I18N["dsh.launch"]}
                       // "停止"对策略禁用的实例仍然要能点：后端明确允许把被禁用的实例关掉，
@@ -2070,7 +2121,7 @@ function InstancesCard({
                       <span className="action-label">{running ? I18N["dsh.stop"] : I18N["dsh.brand.start"]}</span>
                     </button>
                     <button
-                      className="icon-btn on-variant ripple-host" action-btn
+                      className="icon-btn on-variant ripple-host action-btn"
                       title={webShellEnabled ? I18N["terminal.open"] : I18N["terminal.unavailable"]}
                       disabled={!webShellEnabled || installing || disabled}
                       onClick={() => {
@@ -2086,7 +2137,7 @@ function InstancesCard({
                       <span className="action-label">{I18N["terminal.open"]}</span>
                     </button>
                     <button
-                      className="icon-btn on-variant ripple-host" action-btn
+                      className="icon-btn on-variant ripple-host action-btn"
                       style={{ display: terminalOnly ? "none" : undefined }}
                       title={I18N["dsh.brand.open"]}
                       disabled={!running || disabled}
@@ -2096,7 +2147,7 @@ function InstancesCard({
                       <span className="action-label">{I18N["dsh.brand.open"]}</span>
                     </button>
                     <button
-                      className="icon-btn on-variant ripple-host" action-btn
+                      className="icon-btn on-variant ripple-host action-btn"
                       title={I18N["dsh.instance.menu"]}
                       onClick={(e) => setMenuAnchor({ el: e.currentTarget, inst })}
                     >

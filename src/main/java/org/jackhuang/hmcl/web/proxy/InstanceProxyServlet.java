@@ -240,6 +240,15 @@ public final class InstanceProxyServlet extends HttpServlet {
             return;
         }
 
+        // OpenCode 2.x serves an SPA built for a base the panel substitutes at
+        // request time. Everything outside /api and /auth comes from disk; the
+        // API and its WebSocket are proxied (with Basic auth) as before.
+        boolean openCodeSource = org.jackhuang.hmcl.web.brand.BrandPaths.isOpenCodeSource(instanceId);
+        if (openCodeSource && !isApiPath(restPath)) {
+            serveSourceUi(instanceId, restPath, response);
+            return;
+        }
+
         DshInstance instance = DshInstanceManager.find(instanceId);
         int port;
         if (instance != null) {
@@ -304,6 +313,11 @@ public final class InstanceProxyServlet extends HttpServlet {
 
         HttpRequest.Builder builder = HttpRequest.newBuilder(target);
         copyRequestHeaders(request, builder, prefixClient);
+        if (openCodeSource) {
+            builder.setHeader("Authorization", "Basic " + java.util.Base64.getEncoder().encodeToString(
+                    ("opencode:" + org.jackhuang.hmcl.web.brand.OpenCodeSource.password(instanceId))
+                            .getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        }
         if (prefixClient) {
             // `<basePath>/i/<id>` without the trailing slash: that is the form
             // upstream reads and echoes into its own references.
@@ -392,6 +406,72 @@ public final class InstanceProxyServlet extends HttpServlet {
     ///                  request — the methods a retry is legal for, and a body
     ///                  that could be replayed (see [service])
     /// @return the attempt, and the stage the pump waits on ([Upstream#answer])
+    /// Whether a mount path belongs to the v2 API or its sign-in routes.
+    private static boolean isApiPath(String path) {
+        return path.equals("/api") || path.startsWith("/api/")
+                || path.equals("/auth") || path.startsWith("/auth/");
+    }
+
+    /// Serves the OpenCode 2.x source build from disk, substituting the build's
+    /// placeholder base with this instance's mount.
+    ///
+    /// The build emits `/__hdsl_oc_base__/_assets/...` and a JS `basePath` of
+    /// `/__hdsl_oc_base__`; one token replacement covers both, so no upstream
+    /// bundle needs rewriting and no router shim is involved.
+    private void serveSourceUi(String instanceId, String restPath, HttpServletResponse response)
+            throws IOException {
+        java.nio.file.Path dist = org.jackhuang.hmcl.web.brand.BrandPaths.sourceDist(instanceId);
+        if (dist == null) {
+            Json.error(response, HttpServletResponse.SC_BAD_GATEWAY,
+                    "the OpenCode source UI is not built; reinstall the instance");
+            return;
+        }
+        String key = restPath.startsWith("/") ? restPath.substring(1) : restPath;
+        java.nio.file.Path file = key.isEmpty() ? null
+                : org.jackhuang.hmcl.util.io.SafePaths.resolveInside(dist, key);
+        if (file == null || !java.nio.file.Files.isRegularFile(file)) {
+            file = dist.resolve("index.html");
+        }
+        String name = file.getFileName().toString();
+        byte[] data = java.nio.file.Files.readAllBytes(file);
+        if (isTextAsset(name)) {
+            String mount = basePath + "/i/" + instanceId;
+            String replacement = mount.startsWith("/") ? mount.substring(1) : mount;
+            data = new String(data, java.nio.charset.StandardCharsets.UTF_8)
+                    .replace(org.jackhuang.hmcl.web.brand.OpenCodeSource.BASE_TOKEN, replacement)
+                    .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        }
+        response.setStatus(HttpServletResponse.SC_OK);
+        response.setContentType(mimeOf(name));
+        response.setHeader("Cache-Control",
+                name.equals("index.html") ? "no-cache" : "public, max-age=31536000, immutable");
+        response.setContentLength(data.length);
+        response.getOutputStream().write(data);
+    }
+
+    private static boolean isTextAsset(String name) {
+        return name.endsWith(".html") || name.endsWith(".js") || name.endsWith(".css")
+                || name.endsWith(".json") || name.endsWith(".svg") || name.endsWith(".txt")
+                || name.endsWith(".webmanifest") || name.endsWith(".xml");
+    }
+
+    private static String mimeOf(String name) {
+        if (name.endsWith(".html")) return "text/html; charset=utf-8";
+        if (name.endsWith(".js")) return "text/javascript; charset=utf-8";
+        if (name.endsWith(".css")) return "text/css; charset=utf-8";
+        if (name.endsWith(".json") || name.endsWith(".webmanifest")) return "application/json";
+        if (name.endsWith(".svg")) return "image/svg+xml";
+        if (name.endsWith(".wasm")) return "application/wasm";
+        if (name.endsWith(".woff2")) return "font/woff2";
+        if (name.endsWith(".woff")) return "font/woff";
+        if (name.endsWith(".ttf")) return "font/ttf";
+        if (name.endsWith(".png")) return "image/png";
+        if (name.endsWith(".jpg") || name.endsWith(".jpeg")) return "image/jpeg";
+        if (name.endsWith(".webp")) return "image/webp";
+        if (name.endsWith(".ico")) return "image/x-icon";
+        return "application/octet-stream";
+    }
+
     static Upstream attempt(HttpClient client, HttpRequest request, boolean retryable) {
         Upstream upstream = new Upstream(client.sendAsync(request, HttpResponse.BodyHandlers.ofInputStream()));
         upstream.answer = retryable

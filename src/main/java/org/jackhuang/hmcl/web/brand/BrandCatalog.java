@@ -511,7 +511,18 @@ public final class BrandCatalog {
                 LOG.warning("Registry answered " + response.statusCode() + " for " + brand.npmPackage());
                 return failed();
             }
-            return new FetchResult(parse(response.body()), null, -1, -1, 0,
+            Snapshot snapshot = parse(response.body());
+            if (brand == Brand.OPENCODE) {
+                Snapshot next = fetchNpmSnapshot("@opencode/cli");
+                if (next != null) {
+                    java.util.List<String> merged = new ArrayList<>(snapshot.versions());
+                    merged.addAll(next.versions());
+                    merged.sort(NEWEST_FIRST);
+                    snapshot = new Snapshot(java.util.List.copyOf(merged),
+                            merged.isEmpty() ? "" : merged.get(0), System.currentTimeMillis());
+                }
+            }
+            return new FetchResult(snapshot, null, -1, -1, 0,
                     false, false, false, null);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -520,6 +531,35 @@ public final class BrandCatalog {
             OutboundTls.Trouble trouble = recordIfTrustFailure(brand, URI.create(registry).getHost(), e);
             LOG.warning("Could not fetch versions of " + brand.npmPackage() + " from " + registry, e);
             return failedTrouble(trouble);
+        }
+    }
+
+    /// One npm document by package name, for a second line of the same brand.
+    ///
+    /// OpenCode keeps 1.x on `opencode-ai` and publishes 2.x as
+    /// `@opencode/cli`; the picker shows both, and the instance version decides
+    /// which install path and launch mode apply.
+    private static @Nullable Snapshot fetchNpmSnapshot(String packageName) {
+        String registry = NpmRegistry.effective().registry();
+        String encoded = packageName.replace("/", "%2f");
+        HttpRequest request = HttpRequest.newBuilder(URI.create(registry + "/" + encoded))
+                .timeout(TIMEOUT)
+                .header("Accept", "application/json")
+                .GET()
+                .build();
+        try {
+            HttpResponse<String> response = client().send(request, HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() / 100 != 2) {
+                LOG.warning("Registry answered " + response.statusCode() + " for " + packageName);
+                return null;
+            }
+            return parse(response.body());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return null;
+        } catch (Exception e) {
+            LOG.warning("Could not fetch versions of " + packageName + " from " + registry, e);
+            return null;
         }
     }
 
