@@ -1,0 +1,268 @@
+/*
+ * HDSL-web
+ * Copyright (C) 2026  HDSL-web contributors
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+package org.jackhuang.hmcl.web.brand;
+
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import kala.compress.archivers.tar.TarArchiveEntry;
+import kala.compress.archivers.tar.TarArchiveInputStream;
+import org.jackhuang.hmcl.dsh.BunRuntimeManager;
+import org.jackhuang.hmcl.util.io.FileUtils;
+import org.jackhuang.hmcl.util.io.NetworkUtils;
+import org.jackhuang.hmcl.util.io.SafePaths;
+import org.jetbrains.annotations.NotNullByDefault;
+import org.jetbrains.annotations.Nullable;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.function.Consumer;
+import java.util.zip.GZIPInputStream;
+
+import static org.jackhuang.hmcl.util.logging.Logger.LOG;
+
+/// The OpenCode 2.x web UI, built from the tag's source instead of shipped in
+/// the binary.
+///
+/// The 2.x CLI serves an SPA built for the root (`_assets/`, `icons/`, a
+/// `<base>`-less history router). Mounting that under `/i/<id>/` is what the
+/// panel used to do by rewriting every reference — the "fake root" that broke
+/// on every upstream asset change. The app's Vite build accepts a base, so the
+/// panel builds it once per version with a placeholder base and replaces that
+/// placeholder with the actual mount at request time.
+///
+/// Only `packages/app` is built. The API server is the published
+/// `@opencode/cli` binary; the source tree is deleted after `dist` is copied,
+/// so a version costs one 250 MB directory (33 MB gzipped), not a monorepo
+/// `node_modules`.
+@NotNullByDefault
+public final class OpenCodeSource {
+
+    /// The placeholder every generated URL carries until the proxy substitutes
+    /// the instance's mount. It must be a single path-ish token with no slashes:
+    /// the build emits `/__hdsl_oc_base__/_assets/...` and the JS base
+    /// `__hdsl_oc_base__`, and one string replacement covers both.
+    public static final String BASE_TOKEN = "__hdsl_oc_base__";
+
+    /// The directory under an instance's package root that holds the built SPA.
+    public static final String DIST_DIR = "app-dist";
+
+    /// The marker the panel uses to tell a built source UI from an unbuilt one.
+    public static final String MARKER = "opencode-source.json";
+
+    private OpenCodeSource() {
+    }
+
+    /// Whether a version is served by the source-built UI.
+    ///
+    /// @param version the instance version
+    /// @return whether the major is 2 or newer
+    public static boolean isSource(String version) {
+        int dot = version.indexOf('.');
+        String major = dot < 0 ? version : version.substring(0, dot);
+        try {
+            return Integer.parseInt(major.trim()) >= 2;
+        } catch (NumberFormatException e) {
+            return false;
+        }
+    }
+
+    /// The npm package that carries the API server for a version.
+    ///
+    /// @param version the instance version
+    /// @return `@opencode/cli` for 2.x, `opencode-ai` otherwise
+    public static String packageName(String version) {
+        return isSource(version) ? "@opencode/cli" : "opencode-ai";
+    }
+
+    /// The built SPA for an instance, or `null` when it has not been built.
+    ///
+    /// @param packageRoot the instance's package directory
+    /// @return the directory holding `index.html` and `_assets/`
+    public static @Nullable Path dist(Path packageRoot) {
+        Path dist = packageRoot.resolve(DIST_DIR);
+        return Files.isRegularFile(dist.resolve("index.html")) ? dist : null;
+    }
+
+    /// Builds the SPA for one version into `packageRoot/app-dist`.
+    ///
+    /// @param version     the upstream version
+    /// @param packageRoot the instance's package directory
+    /// @param stage       receives a short progress line
+    /// @throws BrandException when Bun is missing, the download fails, or the build fails
+    public static void build(String version, Path packageRoot, Consumer<String> stage) throws BrandException {
+        Path bun = BunRuntimeManager.executable(BunRuntimeManager.PINNED);
+        if (bun == null) {
+            throw new BrandException("Bun " + BunRuntimeManager.PINNED + " is not installed;"
+                    + " download it under 设置 → Node.js (Bun) first");
+        }
+
+        Path work = packageRoot.resolve(".opencode-source");
+        Path archive = packageRoot.resolve(".opencode-source.tar.gz");
+        try {
+            FileUtils.deleteQuietly(work);
+            Files.createDirectories(work);
+            stage.accept("下载 OpenCode " + version + " 源码");
+            download("https://codeload.github.com/anomalyco/opencode/tar.gz/refs/tags/v" + version, archive);
+
+            stage.accept("解包源码");
+            Path root = extract(archive, work);
+            Path app = root.resolve("packages").resolve("app");
+            if (!Files.isRegularFile(app.resolve("package.json"))) {
+                throw new BrandException("the OpenCode " + version + " archive has no packages/app");
+            }
+
+            stage.accept("bun install（只装 app）");
+            run(root, bun, stage, "install", "--frozen-lockfile", "--filter", "./packages/app");
+
+            stage.accept("vite build（token base）");
+            run(app, bun, stage, "run", "build", "--",
+                    "--base=/" + BASE_TOKEN + "/", "--sourcemap=false");
+
+            Path built = app.resolve("dist");
+            if (!Files.isRegularFile(built.resolve("index.html"))) {
+                throw new BrandException("the build finished without " + built.resolve("index.html"));
+            }
+
+            stage.accept("保存 dist");
+            Path target = packageRoot.resolve(DIST_DIR);
+            FileUtils.deleteQuietly(target);
+            copyTree(built, target);
+
+            JsonObject marker = new JsonObject();
+            marker.addProperty("version", version);
+            marker.addProperty("token", BASE_TOKEN);
+            marker.addProperty("builtAt", java.time.Instant.now().toString());
+            Files.writeString(packageRoot.resolve(MARKER), marker.toString(), StandardCharsets.UTF_8);
+            LOG.info("Built OpenCode " + version + " source UI into " + target);
+        } catch (IOException e) {
+            throw new BrandException("Failed to build the OpenCode " + version + " UI: " + e.getMessage(), e);
+        } finally {
+            FileUtils.deleteQuietly(archive);
+            FileUtils.deleteQuietly(work);
+        }
+    }
+
+    private static void download(String url, Path target) throws IOException {
+        HttpURLConnection connection = NetworkUtils.createHttpConnection(url);
+        connection.setInstanceFollowRedirects(true);
+        connection.setConnectTimeout(30_000);
+        connection.setReadTimeout(120_000);
+        try {
+            connection.connect();
+            int status = connection.getResponseCode();
+            if (status < 200 || status >= 300) {
+                throw new IOException("HTTP " + status + " for " + url);
+            }
+            try (InputStream in = connection.getInputStream()) {
+                Files.copy(in, target, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } finally {
+            connection.disconnect();
+        }
+    }
+
+    /// Extracts a GitHub tarball, stripping its single top-level directory.
+    private static Path extract(Path archive, Path root) throws IOException {
+        Path first = null;
+        try (InputStream in = Files.newInputStream(archive);
+             TarArchiveInputStream tar = new TarArchiveInputStream(new GZIPInputStream(in))) {
+            for (TarArchiveEntry entry = tar.getNextEntry(); entry != null; entry = tar.getNextEntry()) {
+                String name = entry.getName();
+                int slash = name.indexOf('/');
+                String inner = slash < 0 ? "" : name.substring(slash + 1);
+                if (inner.isEmpty()) {
+                    continue;
+                }
+                Path target = SafePaths.resolveArchiveEntry(root, inner);
+                if (target == null) {
+                    continue;
+                }
+                if (entry.isDirectory()) {
+                    Files.createDirectories(target);
+                } else if (entry.isFile()) {
+                    Files.createDirectories(target.getParent());
+                    Files.copy(tar, target, StandardCopyOption.REPLACE_EXISTING);
+                }
+                if (first == null) {
+                    first = root.resolve(name.substring(0, slash));
+                }
+            }
+        }
+        if (first == null || !Files.isDirectory(first)) {
+            throw new IOException("the archive has no top-level directory");
+        }
+        return first;
+    }
+
+    private static void run(Path workingDirectory, Path bun, Consumer<String> stage,
+                            String... args) throws IOException, BrandException {
+        List<String> command = new ArrayList<>();
+        command.add(bun.toString());
+        command.addAll(List.of(args));
+        ProcessBuilder builder = new ProcessBuilder(command);
+        builder.directory(workingDirectory.toFile());
+        builder.redirectErrorStream(true);
+        Path log = workingDirectory.resolve(".build.log");
+        builder.redirectOutput(ProcessBuilder.Redirect.appendTo(log.toFile()));
+        builder.environment().put("CI", "1");
+        builder.environment().put("NO_COLOR", "1");
+        Process process = builder.start();
+        try {
+            int code = process.waitFor();
+            if (code != 0) {
+                String tail = tail(log, 20);
+                throw new BrandException("`bun " + String.join(" ", args) + "` exited with " + code
+                        + (tail.isEmpty() ? "" : ":\n" + tail));
+            }
+        } catch (InterruptedException e) {
+            process.destroyForcibly();
+            Thread.currentThread().interrupt();
+            throw new BrandException("Interrupted while building the OpenCode UI", e);
+        }
+    }
+
+    private static String tail(Path log, int lines) {
+        try {
+            List<String> all = Files.readAllLines(log, StandardCharsets.UTF_8);
+            return String.join("\n", all.subList(Math.max(0, all.size() - lines), all.size()));
+        } catch (IOException e) {
+            return "";
+        }
+    }
+
+    private static void copyTree(Path source, Path target) throws IOException {
+        try (var stream = Files.walk(source)) {
+            for (Path path : stream.toList()) {
+                Path destination = target.resolve(source.relativize(path).toString());
+                if (Files.isDirectory(path)) {
+                    Files.createDirectories(destination);
+                } else {
+                    Files.createDirectories(destination.getParent());
+                    Files.copy(path, destination, StandardCopyOption.REPLACE_EXISTING);
+                }
+            }
+        }
+    }
+}
