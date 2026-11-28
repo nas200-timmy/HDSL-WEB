@@ -16,7 +16,7 @@ flowchart LR
     direction TB
     auth["auth"]
     developer["developer"]
-    dsh["dsh<br/>实例 · 进程 · 端口 · Node 运行时"]
+    dsh["dsh<br/>实例 · 进程 · 端口 · Node 运行时<br/>自举 · CPython · 构建工具链 · uv"]
     instance["instance<br/>InstanceRuntime 薄封装"]
     brand["brand"]
     minecraft["minecraft"]
@@ -24,7 +24,7 @@ flowchart LR
     terminal["terminal<br/>含 pty 子包"]
     proxy["proxy"]
     task["task"]
-    transcode["transcode<br/>FeatureState · Queue · CommandBuilder<br/>Presets · Tools · Quality<br/>Runtime · Installer"]
+    transcode["transcode<br/>FeatureState · Queue · CommandBuilder<br/>Presets · Quality<br/>runtime（Catalog · Selector · 源码构建）"]
     chat["chat<br/>ChatStore · TurnManager<br/>Attachments · Endpoints · Backup"]
   end
 
@@ -201,11 +201,11 @@ flowchart LR
 | 入口 | `server`（+ `web.Main`） | 装配 Jetty、Filter、Servlet、运行时；只做 wiring |
 | API | `http` | REST 路由、请求解析、错误 JSON、鉴权后的业务编排；另外导出 `Json`、`HostHeaders` 供各领域复用——图中那些虚线回边就是这一层 |
 | 认证 | `auth`、`developer` | 会话、用户、提权、Agent 票据、scope、PeerIdentity |
-| 实例 | `dsh`、`instance`、`brand`、`minecraft`、`zcode` | 五类运行时的领域模型与生命周期。`dsh` 是面板最早支持的运行时，也是最大的一类（实例、进程、端口、`NodeRuntimeManager`、`DshPaths`、`skin` 子包），`instance` 只有 `InstanceRuntime` 一层封装 |
+| 实例 | `dsh`、`instance`、`brand`、`minecraft`、`zcode` | 五类运行时的领域模型与生命周期。`dsh` 是面板最早支持的运行时，也是最大的一类（实例、进程、端口、`NodeRuntimeManager`、自举 `BootstrapRuntimeManager` / `PythonRuntimeManager` / `BuildToolchainManager` / `UvRuntime`、`DshPaths`、`skin` 子包），`instance` 只有 `InstanceRuntime` 一层封装 |
 | 终端 | `terminal`（含 `pty`） | TUI 适配、PTY、ticket、终端管理器 |
 | 反代 | `proxy` | `/i/*` HTTP/WS 中继、目标端口解析 |
 | 任务 | `task` | 长任务、进度、取消、审批 |
-| 转码 | `transcode` | 功能门与须知、ffmpeg 定位/探测/安装、媒体浏览、预设与命令生成、服务端队列与失败降级、工具与质量评测。子包按职责分：`queue` / `preset` / `command` / `runtime` / `tools` / `quality` / `media` |
+| 转码 | `transcode` | 功能门与须知、ffmpeg 运行时目录与源码构建、媒体浏览、预设与命令生成、服务端队列与失败降级、质量评测。子包按职责分：`queue` / `preset` / `command` / `runtime` / `tools` / `quality` / `media`；`runtime` 管目录、选择、能力探测、原子安装、回滚与 GC |
 | 聊天 | `chat` | SQLite 会话/助手/附件、turn 状态机、OpenAI/Anthropic 协议、端点解析与 probe、能力覆盖、备份与保留。只依赖 `config`/`event`/`http.Json`/`setting` 的账户记录，不碰实例运行时 |
 | 共享 / 遗留 | `setting` | `LauncherSettings`、`SettingsManager`、`GameDirectory`、`DshInstanceRepository`——HMCL 遗留，被 dsh 与品牌两侧共用 |
 | 基础设施 | `config`、`event`、`audit`、`logs`、`system`、`tls`、`ws`、`node`、`emergency`、`acp` | 配置、事件、审计、日志、指标（含 GPU）、TLS、WebSocket、Node 消费者视图、急停、ACP |
@@ -213,6 +213,7 @@ flowchart LR
 几个容易看错的地方：
 
 - **`node` 不是托管管理器。** `web/node/NodeEnvironment` 只回答“哪个实例 / 品牌实例 / ZCode 构建用哪个 Node”，是 Node 页的只读视图；下载与版本管理在 `dsh/NodeRuntimeManager`。这也是 `node → brand` 那条边存在的原因。
+- **自举管理器也在 `dsh` 包里，不在 `web` 下。** `BootstrapRuntimeManager`（闭包与 CA）、`PythonRuntimeManager`、`BuildToolchainManager`、`UvRuntime` 服务于 dsh、品牌与转码源码构建；`web/http/BootstrapApiServlet` 只是把缺口与安装任务暴露成 HTTP（`GET /api/bootstrap`、`POST /api/bootstrap/install`），不持有安装状态。
 - **`dsh` 不在 `web` 包下**，但它是 Web 面板的领域层，不是“第三方库”。改实例生命周期、端口池、Node 解析，先看 `org.jackhuang.hmcl.dsh`，不要从 `web/instance` 找。
 - **`transcode` 不碰任何实例运行时。** 它只在 `config` / `event` / `audit` 和 `http.Json` 上做自己的事：队列在 JVM 内，`ffmpeg` 是它拉起的普通子进程，媒体文件不在 `/data`。这也是“功能关闭时当它不存在”能成立的原因——关掉之后没有别的包依赖它的状态。
 - `desktop`（Windows 打开资源管理器 / 记事本）只被 `brand` 和 `http` 引用，太小，没有单独画成一个包。

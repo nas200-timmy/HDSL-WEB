@@ -13,7 +13,7 @@ sequenceDiagram
   participant F as TranscodeFeatureFilter
   participant S as TranscodeApiServlet
   participant Q as TranscodeQueue
-  participant R as TranscodeRuntime / FfmpegLocator
+  participant R as FfmpegRuntimeManager / FfmpegLocator
   participant P as ffmpeg
   participant E as EventBus / WS
 
@@ -38,7 +38,7 @@ sequenceDiagram
 
   B->>S: POST /api/transcode/queue/start
   S->>Q: startQueue() → RUNNING
-  Q->>R: info()（配置 → PATH → <data>/transcode/tools/ffmpeg/current）
+  Q->>R: info()（ffmpegPath → default_runtime：system / 已安装 id / auto 读 current 指针 → PATH）
   Q->>P: ProcessBuilder(argv)，先写 .part
   loop 进度（-progress 键值，500ms 节流）
     P-->>Q: out_time_us / speed / fps / bitrate / frame
@@ -103,6 +103,29 @@ flowchart LR
   amf["AMF · D3D12VA · Vulkan"] --> sw
 ```
 
+## ffmpeg 运行时目录与来源
+
+```mermaid
+flowchart LR
+  sel["选择器<br/>auto · 7.1 · 8.1"] --> cat["FfmpegCatalog<br/>内置钉扎目录 v2"]
+  cat --> filter["按宿主过滤<br/>kind · minGlibc · 平台"]
+  filter --> vendor["来源<br/>BtbN · gyan.dev · Jellyfin"]
+  filter --> recipe["源码构建<br/>full-gpl-9.1 / full-lgpl-9.1"]
+  vendor --> dl["统一下载器<br/>镜像前缀 → 目录镜像 → 官方<br/>每次重定向校验 · 拒绝私有地址"]
+  recipe --> tool["FfmpegToolchainManager<br/>系统 cc/cmake/nasm 或托管的<br/>Zig · w64devkit · 钉扎 cmake/nasm"]
+  dl --> install["原子安装<br/>解包 → 探测 → runtime.json<br/>tools/ffmpeg/版本 id/"]
+  tool --> install
+  install --> current["current 指针 / 默认运行时"]
+  current --> run["队列派发 ffmpegp<br/>作业记录实际二进制"]
+  install --> rollback["回滚与 GC"]
+```
+
+- **目录是内置的、可替换的**：`/bootstrap` 之外的 ffmpeg 条目也按 `kind / vendor / major / variant / minGlibc / mirrors / signatureUrl / buildRecipe` 描述，选择器只列本宿主装得下的来源；带 `minGlibc` 的条目在 glibc 不足时直接不出现，而不是装完跑不动。
+- **显式选择不回退**：`transcode.default_runtime` 设为已安装 id 时，缺了就报缺件；只有 `auto` 才按 `current` 指针、旧 `current` 目录、`PATH` 依次回落。
+- **系统 `PATH` 也占一行**：设置页的账本表格把系统 ffmpeg 与每个托管运行时并列，列里写明类型、下载源、源码源、版本、构建方、许可、常见编解码命中数与编译器；编解码按真实探针计算，不读 `-encoders` 列表。
+- **源码构建是任务**：下载与编译在 `TaskService` 里跑，输出实时流出；构建命令收敛在 `FfmpegFullBuildKit`，被替换的目录无法注入代码；Windows 只提供依赖宿主的最简源码构建。
+- **媒体根与运行时目录分开**：运行时在 `<data>/transcode/tools/ffmpeg/`，构建工具链在 `<data>/toolchains/build/`（root 拥有）；片源与产物在媒体根。
+
 ## 关键点
 
 - **三道门的顺序不能换**：`AuthFilter`（会话 / Agent 票据 + scope）→ `DeveloperGuardFilter`（E-Stop、启用的提权）→ `TranscodeFeatureFilter`（关闭时 404）。启用要 HTTPS + 已设开发者密码；`feature/*`、`settings/*`、`runtime/*` 对 Agent 票据一律禁止，队列 / 预设 / 工具要 `transcode` scope，媒体浏览（能枚举磁盘）与自定义命令的原始 argv 要 `transcode-raw`。
@@ -117,5 +140,5 @@ flowchart LR
 - **暂停记住原因**：等决定造成的暂停会在最后一个待决定任务被移除 / 取消 / 换预设时自动解除，剩余排队任务继续跑；`队列暂停` 是人为决定，不会被自动解除。
 - **硬件失败先实测再报错**：能力探测走 `capabilities/probe`，用 1 帧真实编码试 QSV/VAAPI/NVENC，而不是只看 `-encoders` 列表；QSV 带 `-low_power 1`，VAAPI 注入设备参数。拿不到编码器就直接标不可用，不静默换成软件编码。
 - **队列也跑工具**：合并 / 混流 / 抽流通过 `submitCommand` 入同一个队列，拿到同样的日志、进度、取消与 `.part` 改名；质量评测（PSNR / SSIM / XPSNR / VMAF，VMAF 需要 `libvmaf`）在 `tools/quality` 下单独起 job，逐帧曲线由前端画。
-- **ffmpeg 由面板自己装**：`FfmpegInstaller` 支持静态包（校验 SHA-256，可读 `.sha256` / `SHA256SUMS` 侧车）、apt / dnf / zypper、源码 `configure && make`，产物落在 `<data>/transcode/tools/ffmpeg/current`；装完 `runtime.refresh()` 重新探测，不需要重启面板。
+- **ffmpeg 由面板自己管**：受控运行时目录（内置钉扎，7.1 / 8.1 两条版本线，来源 BtbN / gyan.dev / Jellyfin · LZU），二进制下载走镜像前缀 → 目录镜像 → 官方地址，每次重定向都校验、拒绝私有地址；Linux 另有全编码源码构建（自带钉扎 cmake/nasm，缺编译器时用自举的 Zig）。安装是原子的：先解到 `.installing-*`，探测通过才落 `runtime.json` 与 `tools/ffmpeg/<id>/`，`current` 指针切换；旧版本可回滚，GC 只删没被引用的目录。装完 `runtime.refresh()` 重新探测，不需要重启面板。
 - **媒体根不在 `/data`**：`HDSL_MEDIA_ROOT` / `transcode.media_root`，裸部署回退 `<data>/video`；容器镜像指向 `/home/hdsl/video`（宿主影音库的挂载点）。所有输入输出路径都经 `MediaBrowser` 归一化并拒绝越界。

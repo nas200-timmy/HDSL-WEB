@@ -130,6 +130,7 @@ Kimi Code、OpenCode、Claude Web、Octop、Hermes、PI WEB、Qwen Code、MiMo C
 │  Java 领域层（自 HDSL 移植）：实例、版本、插件、账户、整合包   │
 │  dsh 实例进程池：node bin.js --profile web --port N …        │
 │  伪终端：kimi / opencode / dsh（dsh 需先装 TUI 插件）        │
+│  自举运行时（/data/toolchains）：闭包 · CA · CPython · uv     │
 │  容器内置 JDK 21 + Node 22 + pnpm + 构建工具链(go/rust/gcc)   │
 └───────────────────────────────────────────────────────────────┘
         │  卷：hdsl-data → /data（唯一需要持久化的目录）
@@ -139,9 +140,10 @@ Kimi Code、OpenCode、Claude Web、Octop、Hermes、PI WEB、Qwen Code、MiMo C
 面板与 dsh 是两个彼此独立的页面：面板负责启动和停止，使用在 dsh 自己的页面里。Kimi Code、
 OpenCode、Claude Web 与 ZCode 同理——各有自己的网页进程，用同一个 `/i/<id>/` 挂载点代理，
 终端也都走同一个 `TerminalManager`（见 [docs/brands.md](docs/brands.md)、
-[docs/zcode-experimental.md](docs/zcode-experimental.md)）。前面再放一层 nginx/Caddy 也支持，
-`Host` 必须原样透传。细节见 [docs/deployment.md](docs/deployment.md) 与
-[docs/design-notes.md](docs/design-notes.md)。
+[docs/zcode-experimental.md](docs/zcode-experimental.md)）。容器只带 JDK / Node 这类基础运行时；
+缺的运行库、CA、CPython、编译工具链与 uv 由面板自举到 `/data/toolchains`，不修改系统包。
+前面再放一层 nginx/Caddy 也支持，`Host` 必须原样透传。细节见
+[docs/deployment.md](docs/deployment.md) 与 [docs/design-notes.md](docs/design-notes.md)。
 
 > 架构图见 [docs/architecture/](docs/architecture/README.md)：`context.md` 是系统上下文，
 > `full.md` 是全量模块与数据布局，`flows/` 是 MC 安装、品牌启动、认证三条关键时序。

@@ -15,7 +15,7 @@ sequenceDiagram
 
   B->>U: POST /api/auth/login
   U->>U: 校验密码 / 用户
-  U-->>B: Set-Cookie hdsl_session
+  U-->>B: Set-Cookie hdsl_session_实例id_端口
   B->>U: GET /api/auth/status
   U-->>B: 已登录 / 首次设置状态
   B->>D: POST /api/developer/elevate（开发者密码）
@@ -76,6 +76,7 @@ sequenceDiagram
   | `/api/zcode/*`、`/api/brands/*`、`/api/tasks*` | `instances` |
   | `/api/plugins/*`、`/api/packs/*` | `plugins` |
   | `/api/accounts*`、`/api/models*`、`/api/settings*`、`/api/network*`、`/api/node*`、`/api/vendors*`、`/api/wallpapers*` | `config` |
+  | `/api/bootstrap/*` | GET 走默认 `read`；`POST install` 未列 → 拒绝（浏览器侧由 `DeveloperGuardFilter` 的 instanceMutation 门把守） |
   | `/api/transcode/media/*` | `transcode-raw`（能枚举磁盘、拿原始 argv） |
   | 其余 `/api/transcode/*` | `transcode`（队列、预设、工具、质量评测） |
   | `/api/transcode/feature*`、`/api/transcode/settings*`、`/api/transcode/runtime/*` | 无 → 拒绝（开关功能和无人值守策略只归操作员） |
@@ -83,6 +84,8 @@ sequenceDiagram
 
 - **`/i/*` 与 `/ws/*` 对 Agent 关闭**：这两类是浏览器通道（反代页面、事件流），`required` 对它们返回 `null`。唯一的终端通道是上面那条 ticket 路由。
 - **默认拒绝**：`AgentScopes.required` 没覆盖的路由返回 `null`，`AuthFilter` 直接按拒绝处理；新路由不会自动对 Agent 开放。
+- **会话 Cookie 按实例与端口命名**：每个安装有 `<data>/instance-id` 里的稳定 id，Cookie 名为 `hdsl_session_<id12>_<port>`，`SessionCookies.name()` 是唯一真源——WS 网关、终端、升级检查、`/plain` 都从它取名字，同一主机的两个面板不再互相覆盖登录。
+- **明文下的证书引导例外**：TLS 未生效、且请求也没有可信反代声明 HTTPS 时，`DeveloperGuardFilter` 对 `/api/settings/{tls,certificates,acme}` 不做开发者第二因子检查（`DeveloperGuardFilter.tlsBootstrapPath`），否则明文面板没法完成第一次 TLS 启用。代价与撤销方式见 [../../security.md §2.10](../../security.md#210-证书acme-凭据与-sni)；启用 TLS 后恢复完整门禁。
 - **自杀闸**：`PeerIdentity` 从内核连接信息推导调用者所在实例；无法定位时按保守策略处理（停、删、接管自己所在实例返回 `409 self_operation_refused`）。
 - **开发者提权**：`DeveloperGuardFilter` 加在 `AuthFilter` 之后，负责终端、E-Stop、敏感设置等路由的二次确认；未登录仍应先得到 401，而不是 guard 的拒绝。
 - **审计**：放行和拒绝都写 `audit.jsonl`；Agent 请求记录 `agent:<label>`、scopes、grant id，不记录票据本身。

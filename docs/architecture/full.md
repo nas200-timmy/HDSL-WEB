@@ -28,21 +28,23 @@ flowchart LR
 
   subgraph apilayer["API 层"]
     direction TB
-    api["System · Auth · Instances · Versions<br/>Tasks · Node · Plugins · Dsh<br/>Packs · Exports · Doctor · Accounts<br/>Vendors · Models · ZCode · Brands<br/>Developer · Settings · Network<br/>Wallpapers · MC · Transcode · Chat"]
+    api["System · Auth · Instances · Versions<br/>Tasks · Node · Bootstrap · Plugins · Dsh<br/>Packs · Exports · Doctor · Accounts<br/>Vendors · Models · ZCode · Brands<br/>Developer · Settings · Network<br/>Wallpapers · MC · Transcode · Chat"]
   end
 
   subgraph services["控制面服务"]
     direction TB
     task["TaskService<br/>安装 / 下载 / 构建任务"]
-    tx["TranscodeModule<br/>FeatureState · Queue · Presets<br/>Tools · Quality · Installer"]
+    tx["TranscodeModule<br/>FeatureState · Queue · Presets<br/>Quality · Installer"]
+    ffrt["FfmpegRuntimeManager<br/>Catalog · Selector · Capabilities<br/>Toolchain · FullBuild"]
+    boot["BootstrapRuntimeManager<br/>闭包 · CA · CPython · 构建工具链 · uv<br/>Catalog · Trace"]
     chat["ChatModule<br/>Store · TurnManager · Attachments<br/>EndpointResolver · Backup"]
     acme["AcmeService<br/>DNS-01 · Credentials · Renewal"]
     crypto["PasswordCrypto / ChatCryptoService<br/>X25519 · HKDF · ChaCha20-Poly1305"]
     event["EventBus"]
     audit["AuditLog"]
-    authsvc["AuthService / UserStore<br/>LoginThrottle"]
+    authsvc["AuthService / UserStore<br/>LoginThrottle · SessionCookies<br/>PanelIdentity"]
     elev["DeveloperAuth / DeveloperElevation<br/>AgentScopes"]
-    peer["PeerIdentity / SocketOwnerLookup"]
+    peer["PeerIdentity / SocketOwnerLookup<br/>ClientAddresses"]
     termmgr["TerminalManager / TerminalTickets"]
     sysm["SystemMetrics / GpuReader<br/>SystemActivity"]
   end
@@ -55,7 +57,7 @@ flowchart LR
     mcjava["McJavaRuntimes<br/>托管 JDK"]
     zcodert["ZcodeRuntime / ZcodeBuilder"]
     nodert["NodeRuntimeManager<br/>托管 Node"]
-    txrt["TranscodeRuntime / FfmpegLocator<br/>HardwareProbe / FfmpegInstaller"]
+    txrt["TranscodeRuntime / FfmpegLocator<br/>HardwareProbe<br/>FfmpegInstaller（旧版兼容）"]
   end
 
   subgraph procs["进程 / 伪终端"]
@@ -80,9 +82,11 @@ flowchart LR
     brandsd["brands/<brand>/<br/>releases · instances"]
     mcd["minecraft/<br/>cores · java · versions · backups<br/>sources.json · eula.json"]
     mcr["MC 存档根<br/>$HOME/mc 或 HDSL_MC_DIR / mc.dir"]
-    txd["transcode/<br/>feature.json · queue.json<br/>presets/ · logs/ · tools/"]
+    txd["transcode/<br/>feature.json · queue.json<br/>presets/ · logs/<br/>tools/ffmpeg（受控运行时 + current）"]
+    tcd["toolchains/<br/>runtime · ca · python · build · uv<br/>（root 拥有，agent 不可写）"]
     chatd["chat/<br/>chat.db · files/"]
     backupd["backup/<br/>chat-backup-*/"]
+    identity["instance-id<br/>会话 cookie 的实例键"]
     media["媒体根（不在 /data）<br/>HDSL_MEDIA_ROOT / transcode.media_root<br/>容器 /home/hdsl/video"]
     other["packs/ · plugins/ · exports/<br/>wallpapers/ · tmp/"]
   end
@@ -96,7 +100,11 @@ flowchart LR
     modrinth["Modrinth"]
     nodesrc["Node.js 下载源"]
     jdk["JDK 下载源"]
-    ffmpegdl["ffmpeg 静态包 · apt/dnf · 源码"]
+    ffcat["ffmpeg 目录镜像<br/>BtbN · gyan.dev · Jellyfin · LZU"]
+    debsnap["Debian snapshot"]
+    pbsrc["python-build-standalone"]
+    zigsrc["Zig · w64devkit 镜像"]
+    uvsrc["uv 发布包"]
     gpu["GPU 驱动<br/>/dev/dri · nvidia-smi"]
   end
 
@@ -117,6 +125,7 @@ flowchart LR
 
   api --> task
   api --> tx
+  api --> boot
   api --> chat
   api --> acme
   api --> crypto
@@ -138,10 +147,19 @@ flowchart LR
   task --> nodert
 
   tx --> txrt
+  tx --> ffrt
   tx --> ffmpegp
   txrt --> ffmpegp
+  ffrt --> ffmpegp
   tx --> txd
-  txrt --> ffmpegdl
+  ffrt --> ffcat
+  ffrt --> tcd
+  boot --> tcd
+  boot --> debsnap
+  boot --> pbsrc
+  boot --> zigsrc
+  boot --> uvsrc
+  task --> boot
   chat --> chatd
   chat --> backupd
   chat --> event
@@ -191,6 +209,8 @@ flowchart LR
   data --> brandsd
   data --> mcd
   data --> txd
+  data --> tcd
+  data --> identity
   data --> chatd
   data --> backupd
   data --> other
@@ -206,6 +226,7 @@ flowchart LR
 | `/api/versions` | `VersionsApiServlet` | 游戏版本清单 |
 | `/api/tasks/*` | `TasksApiServlet` | 任务列表、取消、进度 |
 | `/api/node/*` | `NodeApiServlet` | 托管 Node 运行时与消费者视图 |
+| `/api/bootstrap`、`/api/bootstrap/install` | `BootstrapApiServlet` | 自举缺口目录（闭包 / CA / CPython / 构建工具链 / uv）与安装任务；安装在 `TaskService` 里跑 |
 | `/api/plugins/*`、`/api/dsh/*` | `PluginsApiServlet`、`DshApiServlet` | 第一方 TUI 插件与 dsh 目录 |
 | `/api/packs/*`、`/api/exports/*` | `PacksApiServlet`、`ExportsApiServlet` | 整合包与实例导出 |
 | `/api/doctor`、`/api/accounts/*`、`/api/vendors`、`/api/models/*` | 对应 Servlet | 自检、账户、供应商、模型目录 |
@@ -218,7 +239,7 @@ flowchart LR
 | `/api/network/*` | `NetworkApiServlet` | 代理、超时、网络自检 |
 | `/api/wallpapers/*` | `WallpaperApiServlet` | 壁纸 |
 | `/api/mc/*` | `McApiServlet` | MC 实例、核心、Java、插件、世界、备份、控制台（受 `McFeatureFilter` 保护） |
-| `/api/transcode/*` | `TranscodeApiServlet` | 功能门、媒体浏览、预设/参数集、队列与任务、工具、质量评测、ffmpeg 安装（受 `TranscodeFeatureFilter` 保护） |
+| `/api/transcode/*` | `TranscodeApiServlet` | 功能门、媒体浏览、预设/参数集、队列与任务、运行时目录（安装/切换/删除/默认）、质量评测（受 `TranscodeFeatureFilter` 保护） |
 | `/api/chat/*` | `ChatApiServlet` | 会话/助手、发送/编辑/重生成/停止、附件、模型服务/能力/probe、设置与备份；agent 票按 `chat-read` / `chat-write` / `chat-search` scope 开放，设置/备份/删除仍提权 |
 | `/i/{id}/*` | `InstanceProxyServlet` | dsh / 品牌 / ZCode 的 HTTP + WebSocket 反代 |
 | `/ws/*`、`/ws/terminal/*` | `WsGateway`、`TerminalWebSocket` | 事件流、终端 PTY |
@@ -235,6 +256,7 @@ flowchart LR
 | `/i/{id}/` | 反代 | 只代理 dsh、品牌、ZCode；MC 不走这里 |
 | `/ws/terminal/{ticket}` | 终端 | 一次性 ticket 换取 PTY 连接 |
 | — | 转码 | 不监听端口：队列在面板 JVM 内，由它拉起 `ffmpeg` / `ffprobe` 子进程 |
+| — | 自举 / 源码构建 | 不监听端口：安装与编译都是 `TaskService` 里的任务，产物落 `/data/toolchains/` 与 `/data/transcode/tools/` |
 | — | 聊天 | 不监听端口：REST + 既有 `/ws`；SQLite 在 `<data>/chat/`，备份在 `/data/backup/` |
 
 ## 数据布局
@@ -273,7 +295,13 @@ flowchart LR
   tx --> txqueue["queue.json"]
   tx --> txpresets["presets/"]
   tx --> txlogs["logs/<job>.log"]
-  tx --> txtools["tools/ffmpeg · tools/quality"]
+  tx --> txtools["tools/ffmpeg/版本 id/<br/>bin · runtime.json · current<br/>tools/quality/"]
+  data --> tc["toolchains/"]
+  tc --> tcr["runtime/ · ca/"]
+  tc --> tcp["python/"]
+  tc --> tcb["build/<br/>zig · w64devkit · mingw"]
+  tc --> tcu["uv/"]
+  data --> iid["instance-id"]
   data --> other["packs/ · plugins/ · exports/<br/>wallpapers/ · tmp/"]
   data -.-> legacy["minecraft/instances/<br/>旧 MC 位置，只读兼容"]
   mcroot["MC 存档根<br/>$HOME/mc 或 HDSL_MC_DIR / mc.dir"] --> mcinst["instances/<id>/<br/>world · server.jar · logs"]
@@ -288,9 +316,10 @@ flowchart LR
 - `ptyp` 是终端复用的那一层：品牌 TUI、dsh TUI、MC 控制台都最终落到 PTY。
 - `mcfilter` 是 MC 的第一道门：功能关闭时 `/api/mc/*` 返回 **404**（不是 403），让“这里原本有东西”不可见。第二道门（第三方核心）在 `McApiServlet` 内部按同样口径 404，不出现在这条 Filter 链上。
 - `tcfilter` 是转码的同一道口径：关闭时除 `feature` / `terms` / `enable` / `decline` 外一律 404。启用要 HTTPS + 开发者密码 + 须知，状态落在 `<data>/transcode/feature.json`，不写 `server.yaml`。
-- `tx` 是自成一体的模块：队列、预设、工具、质量评测、ffmpeg 安装都挂在同一个 `TranscodeModule` 下，**不依赖** `dsh` / `brand` / `minecraft` 的运行时；`txrt` 负责定位与探测 ffmpeg，队列派发 `ffmpegp`。
+- `tx` 是自成一体的模块：队列、预设、质量评测、ffmpeg 运行时目录都挂在同一个 `TranscodeModule` 下，**不依赖** `dsh` / `brand` / `minecraft` 的运行时；`ffrt` 负责目录、选择、安装、回滚与源码构建，`txrt` 负责定位与硬件探测，队列派发 `ffmpegp`。
+- `boot` 是自举层：钉扎全部在 `/bootstrap/bootstrap.json`（schema 2），`HDSL_BOOTSTRAP_CATALOG` 可整体覆盖（必须钉全，否则回落内置并记日志）；产物装进 `/data/toolchains/` 后由 `Privileges` 清组写位、封父目录，agent 不能改。它只为 dsh / 品牌 / 转码源码构建提供运行时，不接管系统包。
 - `ffmpegp` 是面板拉起的外部进程，不是受管实例：读写 `media`，日志写 `<data>/transcode/logs/`，输出先落 `.part` 再原子改名；硬件失败走 `flows/transcode.md` 里的决策与降级链。
 - `chat` 是面板自己的功能，不绑定实例：SQLite 在 `<data>/chat/`，附件按 sha256 去重；token 流走既有 `/ws` 的 `chat:<sessionId>`，命令走 REST。它只依赖账户记录里的 key/base/model，不改主界面账户页；设置/备份/probe 要求开发者提权。见 `flows/chat.md`。
 - `sysm` 的 GPU 数据来自 `/sys/class/drm` 与 `nvidia-smi`，读不到就返回空列表——图上的 `gpu` 是宿主驱动，不是网络依赖。
 - `/ws/terminal/{ticket}` 在 `AuthFilter` 里是一条公开路径，但它自己就是门：握手时校验一次性 ticket **且** 校验签发票据的会话 Cookie 或 Agent 授权（见 `flows/auth.md`）。
-- `/data` 是面板的持久化边界（含 `transcode/`）；媒体根与 MC 存档根都可能不在 `/data` 下——前者看 `HDSL_MEDIA_ROOT` / `transcode.media_root`，后者看 `mc.dir` / `HDSL_MC_DIR`（后者优先）/ `$HOME/mc`。
+- `/data` 是面板的持久化边界（含 `transcode/`、`toolchains/` 与 `instance-id`）；媒体根与 MC 存档根都可能不在 `/data` 下——前者看 `HDSL_MEDIA_ROOT` / `transcode.media_root`，后者看 `mc.dir` / `HDSL_MC_DIR`（后者优先）/ `$HOME/mc`。
