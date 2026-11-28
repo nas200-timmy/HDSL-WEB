@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { Link } from "react-router-dom";
 import { instancesApi, versionsApi, accountsApi } from "../api";
 import type { Account, DshInstance } from "../api/types";
@@ -20,7 +21,13 @@ export function InstancesPage() {
   const { on, tasks } = useEvents();
   const [query, setQuery] = useState("");
   const debouncedQuery = useDebounced(query);
-  const [createOpen, setCreateOpen] = useState(false);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [createOpen, setCreateOpen] = useState(searchParams.get("create") === "1");
+  const initialVersion = searchParams.get("version") ?? "";
+
+  useEffect(() => {
+    if (searchParams.get("create") === "1") setCreateOpen(true);
+  }, [searchParams]);
   const [logsFor, setLogsFor] = useState<DshInstance | null>(null);
   const [terminalFor, setTerminalFor] = useState<DshInstance | null>(null);
   const [deleteFor, setDeleteFor] = useState<DshInstance | null>(null);
@@ -207,7 +214,11 @@ export function InstancesPage() {
 
       <CreateInstanceModal
         open={createOpen}
-        onClose={() => setCreateOpen(false)}
+        initialVersion={initialVersion}
+        onClose={() => {
+          setCreateOpen(false);
+          if (searchParams.has("create") || searchParams.has("version")) setSearchParams({}, { replace: true });
+        }}
         versions={versions.data ?? []}
         versionsError={versions.error}
         versionsLoading={versions.loading}
@@ -248,6 +259,7 @@ export function InstancesPage() {
 
 function CreateInstanceModal({
   open,
+  initialVersion,
   onClose,
   versions,
   versionsLoading,
@@ -256,6 +268,7 @@ function CreateInstanceModal({
   onCreated,
 }: {
   open: boolean;
+  initialVersion?: string;
   onClose: () => void;
   versions: VersionEntry[];
   versionsLoading: boolean;
@@ -277,8 +290,12 @@ function CreateInstanceModal({
   const suggested = installable[0]?.version ?? versions[0]?.version ?? "";
 
   useEffect(() => {
-    if (open && !version) setVersion(suggested);
-  }, [open, suggested, version]);
+    if (open && initialVersion) setVersion(initialVersion);
+  }, [open, initialVersion]);
+
+  useEffect(() => {
+    if (open && !initialVersion && !version) setVersion(suggested);
+  }, [open, initialVersion, suggested, version]);
 
   const submit = async () => {
     setError(null);
