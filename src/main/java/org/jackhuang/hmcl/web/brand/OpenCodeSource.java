@@ -105,6 +105,26 @@ public final class OpenCodeSource {
         return Files.isRegularFile(dist.resolve("index.html")) ? dist : null;
     }
 
+    /// The server password for one instance, derived rather than stored.
+    ///
+    /// The v2 server requires a password (it prints a random one otherwise) and
+    /// the panel injects it as Basic auth when it proxies. Deriving it from the
+    /// instance id keeps `instance.json` free of a secret that would have to be
+    /// rotated; the value never reaches the browser, and the server listens on
+    /// loopback only.
+    ///
+    /// @param instanceId the instance
+    /// @return a stable 32-character password
+    public static String password(String instanceId) {
+        try {
+            java.security.MessageDigest digest = java.security.MessageDigest.getInstance("SHA-256");
+            byte[] hash = digest.digest(("hdsl-opencode:" + instanceId).getBytes(StandardCharsets.UTF_8));
+            return java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(hash).substring(0, 32);
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is required", e);
+        }
+    }
+
     /// Builds the SPA for one version into `packageRoot/app-dist`.
     ///
     /// @param version     the upstream version

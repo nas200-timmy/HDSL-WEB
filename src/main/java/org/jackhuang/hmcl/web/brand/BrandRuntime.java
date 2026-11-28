@@ -135,6 +135,10 @@ public final class BrandRuntime {
     private static final Pattern OPENCODE_WEB_INTERFACE =
             Pattern.compile("Web interface:\\s+http://127\\.0\\.0\\.1:(\\d+)/");
 
+    /// OpenCode 2.x's `serve` announcement.
+    private static final Pattern OPENCODE_SERVE_LISTENING =
+            Pattern.compile("server listening on\\s+http://127\\.0\\.0\\.1:(\\d+)/?");
+
     /// Claude Web's readiness announcement (`claude-web <version> listening on
     /// http://127.0.0.1:<port>`, printed by its server entry).
     private static final Pattern CLAUDE_WEB_LISTENING =
@@ -481,7 +485,7 @@ public final class BrandRuntime {
             CompletableFuture<Integer> ready = new CompletableFuture<>();
             READY.put(id, ready);
             Thread pump = new Thread(
-                    () -> pumpLines(brand, id, process, log, logFile, ready), brand.id() + "-log-" + id);
+                    () -> pumpLines(brand, id, process, log, logFile, ready, OpenCodeSource.isSource(instance.version())), brand.id() + "-log-" + id);
             pump.setDaemon(true);
             pump.start();
 
@@ -787,6 +791,18 @@ public final class BrandRuntime {
             case OPENCODE -> {
                 int port = allocatePort();
                 command.add(entryPoint(packageDir.resolve(brand.installMarker())).toString());
+                if (OpenCodeSource.isSource(instance.version())) {
+                    // 2.x replaced `web` with `serve` and requires a password;
+                    // the panel injects it as Basic auth on the proxy leg.
+                    command.add("serve");
+                    command.add("--port");
+                    command.add(String.valueOf(port));
+                    command.add("--hostname");
+                    command.add("127.0.0.1");
+                    command.add("--print-logs");
+                    return new LaunchPlan(List.copyOf(command),
+                            Map.of("OPENCODE_SERVER_PASSWORD", OpenCodeSource.password(instance.id())), port);
+                }
                 command.add("web");
                 command.add("--port");
                 command.add(String.valueOf(port));
@@ -1178,10 +1194,10 @@ public final class BrandRuntime {
     }
 
     /// The readiness line each brand prints — matched on ANSI-stripped output.
-    private static Pattern readyPattern(Brand brand) {
+    private static Pattern readyPattern(Brand brand, boolean sourceUi) {
         return switch (brand) {
             case KIMI -> KIMI_LOCAL_PORT;
-            case OPENCODE -> OPENCODE_WEB_INTERFACE;
+            case OPENCODE -> sourceUi ? OPENCODE_SERVE_LISTENING : OPENCODE_WEB_INTERFACE;
             case CLAUDE_WEB -> CLAUDE_WEB_LISTENING;
             case OCTOP -> OCTOP_UVICORN;
             // Hermes announces nothing stable on stdout; readiness is its HTTP
@@ -1203,8 +1219,8 @@ public final class BrandRuntime {
     /// ANSI-stripped line for the readiness announcement; on EOF records the
     /// terminal state, with the log's tail as the reason for an unexpected exit.
     private static void pumpLines(Brand brand, String id, Process process, OutputStream log,
-                                  Path logFile, CompletableFuture<Integer> ready) {
-        Pattern readyPattern = readyPattern(brand);
+                                  Path logFile, CompletableFuture<Integer> ready, boolean sourceUi) {
+        Pattern readyPattern = readyPattern(brand, sourceUi);
         try (BufferedReader reader = new BufferedReader(
                 new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
             String line;

@@ -284,6 +284,17 @@ public enum Brand {
         return source == Source.NPM ? locator : null;
     }
 
+    /// The npm package for one version, when the major line changed its name.
+    ///
+    /// OpenCode 2.x publishes as `@opencode/cli`; the 1.x line stays on
+    /// `opencode-ai`. Everything else keeps a single package for all versions.
+    public @Nullable String npmPackage(String version) {
+        if (this == OPENCODE) {
+            return OpenCodeSource.packageName(version);
+        }
+        return npmPackage();
+    }
+
     /// The executable inside the installed prefix's `node_modules/.bin/`;
     /// `null` for GitHub brands, whose launch is not a single binary.
     public @Nullable String binName() {
