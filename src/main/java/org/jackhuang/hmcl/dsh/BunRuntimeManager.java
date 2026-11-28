@@ -19,6 +19,7 @@ package org.jackhuang.hmcl.dsh;
 
 import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jackhuang.hmcl.util.platform.Executables;
+import org.jackhuang.hmcl.util.platform.Privileges;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
@@ -170,20 +171,24 @@ public final class BunRuntimeManager {
             Files.createDirectories(ROOT);
             FileUtils.deleteQuietly(staging);
             Files.createDirectories(staging);
+            // npm's postinstall is third-party code: run it as the agent, not
+            // as the panel. The panel only copies the resulting binary into a
+            // tree it owns.
+            Privileges.prepareAgentDirectory(staging, Privileges.AGENT_SHARED_DIRECTORY);
         } catch (IOException e) {
             throw new DshException("Failed to prepare " + staging, e);
         }
 
         try {
             stage(stage, "Downloading Bun " + normalized + " from npm");
-            List<String> command = new ArrayList<>(Executables.startable(List.of(
+            List<String> command = new ArrayList<>(Executables.startable(Privileges.asAgent(List.of(
                     npm.get().toString(),
                     "install",
                     "bun@" + normalized,
                     "--prefix", staging.toString(),
                     "--no-audit",
                     "--no-fund",
-                    "--loglevel=error")));
+                    "--loglevel=error"))));
             ProcessBuilder builder = new ProcessBuilder(command);
             builder.redirectErrorStream(true);
             builder.redirectOutput(ProcessBuilder.Redirect.DISCARD);
@@ -218,6 +223,8 @@ public final class BunRuntimeManager {
             Files.copy(source, destination, StandardCopyOption.REPLACE_EXISTING);
             destination.toFile().setExecutable(true, false);
 
+            Privileges.keepRootOwnedDirectory(ROOT);
+            Privileges.keepRootExecutable(target);
             BunRuntime runtime = new BunRuntime(normalized, target);
             if (!runtime.isUsable()) {
                 throw new DshException("Bun " + normalized + " was installed but " + destination

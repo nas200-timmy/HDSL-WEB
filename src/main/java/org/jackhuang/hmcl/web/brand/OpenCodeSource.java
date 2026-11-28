@@ -25,6 +25,7 @@ import org.jackhuang.hmcl.dsh.BunRuntimeManager;
 import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jackhuang.hmcl.util.io.NetworkUtils;
 import org.jackhuang.hmcl.util.io.SafePaths;
+import org.jackhuang.hmcl.util.platform.Privileges;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
@@ -65,8 +66,14 @@ public final class OpenCodeSource {
     /// `__hdsl_oc_base__`, and one string replacement covers both.
     public static final String BASE_TOKEN = "__hdsl_oc_base__";
 
-    /// The directory under an instance's package root that holds the built SPA.
-    public static final String DIST_DIR = "app-dist";
+    /// Where a version's built SPA lives under the brand root.
+    ///
+    /// **Outside** the release directory on purpose: `handReleaseToAgent` gives
+    /// the release tree to uid 1000 so the tool can run from it, and the proxy
+    /// serves this SPA on the panel's own origin. A file an agent can rewrite
+    /// there would be script on the panel's origin, so the UI store stays
+    /// root-owned and sealed.
+    public static final String UI_DIR = "ui";
 
     /// The marker the panel uses to tell a built source UI from an unbuilt one.
     public static final String MARKER = "opencode-source.json";
@@ -96,12 +103,13 @@ public final class OpenCodeSource {
         return isSource(version) ? "@opencode/cli" : "opencode-ai";
     }
 
-    /// The built SPA for an instance, or `null` when it has not been built.
+    /// The built SPA for a version, or `null` when it has not been built.
     ///
-    /// @param packageRoot the instance's package directory
+    /// @param brandRoot the brand's directory
+    /// @param version   the upstream version
     /// @return the directory holding `index.html` and `_assets/`
-    public static @Nullable Path dist(Path packageRoot) {
-        Path dist = packageRoot.resolve(DIST_DIR);
+    public static @Nullable Path dist(Path brandRoot, String version) {
+        Path dist = brandRoot.resolve(UI_DIR).resolve(version);
         return Files.isRegularFile(dist.resolve("index.html")) ? dist : null;
     }
 
@@ -131,15 +139,16 @@ public final class OpenCodeSource {
     /// @param packageRoot the instance's package directory
     /// @param stage       receives a short progress line
     /// @throws BrandException when Bun is missing, the download fails, or the build fails
-    public static void build(String version, Path packageRoot, Consumer<String> stage) throws BrandException {
+    public static void build(String version, Path brandRoot, Consumer<String> stage) throws BrandException {
         Path bun = BunRuntimeManager.executable(BunRuntimeManager.PINNED);
         if (bun == null) {
             throw new BrandException("Bun " + BunRuntimeManager.PINNED + " is not installed;"
                     + " download it under 设置 → Node.js (Bun) first");
         }
 
-        Path work = packageRoot.resolve(".opencode-source");
-        Path archive = packageRoot.resolve(".opencode-source.tar.gz");
+        Path builds = brandRoot.resolve("ui-build");
+        Path work = builds.resolve(version);
+        Path archive = builds.resolve(version + ".tar.gz");
         try {
             FileUtils.deleteQuietly(work);
             Files.createDirectories(work);
@@ -147,6 +156,7 @@ public final class OpenCodeSource {
             download("https://codeload.github.com/anomalyco/opencode/tar.gz/refs/tags/v" + version, archive);
 
             stage.accept("解包源码");
+            Privileges.prepareAgentDirectory(work, Privileges.AGENT_SHARED_DIRECTORY);
             LOG.info("Downloaded OpenCode source archive: " + Files.size(archive) + " bytes");
             Path root = extract(archive, work);
             Path app = root.resolve("packages").resolve("app");
@@ -167,15 +177,19 @@ public final class OpenCodeSource {
             }
 
             stage.accept("保存 dist");
-            Path target = packageRoot.resolve(DIST_DIR);
+            Path target = brandRoot.resolve(UI_DIR).resolve(version);
             FileUtils.deleteQuietly(target);
             copyTree(built, target);
+            // The proxy serves this tree on the panel's origin: keep it out of
+            // the agent's reach even though the build ran as the agent.
+            Privileges.keepRootOwnedDirectory(brandRoot.resolve(UI_DIR));
+            Privileges.keepRootExecutable(target);
 
             JsonObject marker = new JsonObject();
             marker.addProperty("version", version);
             marker.addProperty("token", BASE_TOKEN);
             marker.addProperty("builtAt", java.time.Instant.now().toString());
-            Files.writeString(packageRoot.resolve(MARKER), marker.toString(), StandardCharsets.UTF_8);
+            Files.writeString(target.resolve(MARKER), marker.toString(), StandardCharsets.UTF_8);
             LOG.info("Built OpenCode " + version + " source UI into " + target);
         } catch (IOException e) {
             throw new BrandException("Failed to build the OpenCode " + version + " UI: " + e.getMessage(), e);
@@ -243,10 +257,10 @@ public final class OpenCodeSource {
 
     private static void run(Path workingDirectory, Path bun, Consumer<String> stage,
                             String... args) throws IOException, BrandException {
-        List<String> command = new ArrayList<>();
-        command.add(bun.toString());
-        command.addAll(List.of(args));
-        ProcessBuilder builder = new ProcessBuilder(command);
+        List<String> raw = new ArrayList<>();
+        raw.add(bun.toString());
+        raw.addAll(List.of(args));
+        ProcessBuilder builder = new ProcessBuilder(Privileges.asAgent(raw));
         builder.directory(workingDirectory.toFile());
         builder.redirectErrorStream(true);
         Path log = workingDirectory.resolve(".build.log");

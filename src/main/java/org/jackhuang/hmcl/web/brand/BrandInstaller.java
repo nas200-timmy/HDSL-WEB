@@ -967,7 +967,7 @@ public final class BrandInstaller {
                 ? releaseUsable(brand, target, mode)
                 : Files.exists(target.resolve(brand.installMarker()));
         if (installed && brand == Brand.OPENCODE && OpenCodeSource.isSource(version)
-                && OpenCodeSource.dist(target) == null) {
+                && OpenCodeSource.dist(brandRoot, version) == null) {
             // A 2.x release whose UI build failed has the package marker but no
             // app-dist; treat it as incomplete so a retry finishes the build.
             installed = false;
@@ -1117,7 +1117,7 @@ public final class BrandInstaller {
         }
         if (brand == Brand.OPENCODE && OpenCodeSource.isSource(version)) {
             message.accept("Building the OpenCode " + version + " web UI from source");
-            OpenCodeSource.build(version, target, message);
+            OpenCodeSource.build(version, brandRoot, message);
         }
         handReleaseToAgent(target);
         pointCurrentAt(brandRoot, target);
@@ -3258,7 +3258,7 @@ public final class BrandInstaller {
         }
         // A 2.x release is only usable once its source-built UI exists: the
         // package alone has no page the proxy could serve.
-        if (brand == Brand.OPENCODE && OpenCodeSource.isSource(version) && OpenCodeSource.dist(candidate) == null) {
+        if (brand == Brand.OPENCODE && OpenCodeSource.isSource(version) && OpenCodeSource.dist(brandRoot, version) == null) {
             return null;
         }
         return candidate;

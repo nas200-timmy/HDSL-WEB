@@ -75,8 +75,7 @@ public final class BrandPaths {
         if (instance == null || root == null || !OpenCodeSource.isSource(instance.version())) {
             return null;
         }
-        Path packageDir = BrandInstaller.packageDir(Brand.OPENCODE, root, instance.version());
-        return packageDir == null ? null : OpenCodeSource.dist(packageDir);
+        return OpenCodeSource.dist(root, instance.version());
     }
 
     /// Whether the instance runs the source-built OpenCode UI.
