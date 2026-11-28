@@ -1,27 +1,13 @@
 import { defineConfig } from "vite";
-import react from "@vitejs/plugin-react";
+import vue from "@vitejs/plugin-vue";
 
-// The panel is served at the mount point itself, so every runtime path is
-// root-absolute. In development the API and WebSocket gateway are proxied to
-// a locally running hdsl-web process.
-const target = process.env.HDSL_DEV_BACKEND ?? "http://127.0.0.1:3080";
-
+// The jar's StaticServlet serves this build from the classpath and rewrites
+// root-absolute asset URLs at serve time for subpath mounts, so the build
+// keeps Vite's default root-absolute references.
 export default defineConfig({
-  base: "/",
-  plugins: [react()],
-  server: {
-    port: 5173,
-    proxy: {
-      "/api": { target, changeOrigin: false },
-      "^/i/": { target, changeOrigin: false },
-      "/ws": { target, ws: true, changeOrigin: false },
-      "/plain": { target, changeOrigin: false },
-      "^/assets-img/": { target, changeOrigin: false },
-    },
-  },
+  plugins: [vue()],
   build: {
     target: "es2020",
-    outDir: "dist",
-    sourcemap: false,
+    chunkSizeWarningLimit: 1200,
   },
 });

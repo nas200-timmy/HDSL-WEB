@@ -1,142 +1,8 @@
-// Shared wire shapes, named after what the servlets actually write.
+// Shared shapes for the panel REST surface. Fields are optional where the
+// server marks them as such (older panels omit newer keys); the UI treats
+// absence as "not reported".
 
-export interface NodeResolution {
-  version: string | null;
-  source: string;
-  compatible: boolean;
-  reason: string | null;
-}
-
-export type InstanceState =
-  | "STOPPED"
-  | "STARTING"
-  | "RUNNING"
-  | "STOPPING"
-  | "INSTALLING"
-  | "FAILED"
-  | "NOT_INSTALLED";
-
-export interface DshInstance {
-  id: string;
-  name: string;
-  version: string;
-  nodeRuntime: string | null;
-  nodeResolved?: NodeResolution;
-  homeMode: string;
-  port: number | null;
-  portMode: string;
-  state: InstanceState | string;
-  error?: string | null;
-  url?: string;
-  uptimeSec?: number;
-  icon: string;
-  account: string | null;
-  installProgress?: TaskInfo | null;
-}
-
-export interface TaskApproval {
-  kind: string;
-  keys?: string[];
-  [key: string]: unknown;
-}
-
-export interface TaskInfo {
-  id: string;
-  kind: string;
-  state: string;
-  message: string | null;
-  fraction: number;
-  stage?: string | null;
-  stageKey?: string | null;
-  stageFraction?: number;
-  error?: string | null;
-  instance?: string | null;
-  approval?: TaskApproval | null;
-}
-
-export interface TerminalOpenResult {
-  mode: string;
-  protocol: number;
-  instance: string;
-  brand: string;
-  ticket: string;
-  ws: string;
-  hint?: string;
-}
-
-export interface BrandInstance {
-  id: string;
-  brand: string;
-  name: string;
-  version: string;
-  kind: string;
-  state: string;
-  webEnabled?: boolean;
-  port?: number | null;
-  lastPort?: number | null;
-  url?: string | null;
-  error?: string | null;
-  terminalOpen?: boolean;
-  disabled?: boolean;
-  nodeResolved?: NodeResolution;
-  createdAt?: string;
-  versionLocked?: boolean;
-  pairedSdk?: string;
-  releaseWebAvailable?: boolean;
-  releasePtyAvailable?: boolean;
-  [key: string]: unknown;
-}
-
-export interface BrandCapability {
-  id: string;
-  kind: string;
-  web: boolean;
-  terminal: boolean;
-  installable: boolean;
-  reason?: string;
-}
-
-export interface Account {
-  name: string;
-  vendor?: string;
-  vendorId?: string;
-  kind?: string | null;
-  label?: string | null;
-  model?: string | null;
-  endpoint?: string | null;
-  maskedKey?: string | null;
-  verified?: boolean;
-  verifyError?: string | null;
-  [key: string]: unknown;
-}
-
-export interface SystemSnapshot {
-  at: string;
-  intervalMs: number;
-  host: { os: string; environment: string };
-  capabilities: { perCore: boolean; diskIo: boolean; network: boolean; gpu: boolean };
-  cpu: { load: number; count: number; quotaCores: number; cores: number[]; loadAverage: number[] };
-  memory: { totalBytes: number; usedBytes: number; availableBytes: number; [key: string]: unknown };
-  disks: { name: string; readBytesPerSec: number; writeBytesPerSec: number }[];
-  mounts: { path: string; totalBytes: number; usedBytes: number }[];
-  networks: { name: string; rxBytesPerSec: number; txBytesPerSec: number }[];
-  gpus: {
-    index: number;
-    name: string;
-    vendor: string;
-    backend: string;
-    utilization: number;
-    encoderUtilization: number;
-    decoderUtilization: number;
-    memoryUsedBytes: number;
-    memoryTotalBytes: number;
-    temperatureC: number;
-    powerW: number;
-  }[];
-  panel: { cpuLoad: number; rssBytes: number; threads: number; uptimeSec: number };
-}
-
-export interface HealthInfo {
+export interface Health {
   status: string;
   version: string;
   java: string;
@@ -144,50 +10,129 @@ export interface HealthInfo {
   instance: string;
 }
 
-export interface DeveloperStatus {
-  elevated: boolean;
-  expiresAt?: string | null;
-  devPasswordSet: boolean;
-  webShellEnabled: boolean;
-  guardScope?: string;
-  https?: boolean;
-  emergency?: Record<string, unknown>;
-  [key: string]: unknown;
+export interface AuthStatus {
+  setupRequired: boolean;
 }
 
-export interface ChatSessionSummary {
+export interface WhoAmI {
+  username: string;
+}
+
+export interface TaskInfo {
   id: string;
-  assistantId?: string;
-  title?: string | null;
-  model?: string | null;
+  kind: string;
+  state: string; // running | success | failed | cancelled | ...
+  message: string;
+  fraction: number; // -1 = indeterminate
+  error?: string | null;
+}
+
+export interface NodeInfo {
+  version: string;
+  source: string;
+  compatible: boolean;
+  reason?: string;
+}
+
+export interface InstallProgress {
+  state: string; // installing | none | ...
+  message: string;
+  fraction: number;
+}
+
+export type InstanceState =
+  | "created"
+  | "starting"
+  | "running"
+  | "stopping"
+  | "stopped"
+  | "error"
+  | "installing"
+  | string;
+
+export interface DshInstance {
+  id: string;
+  name: string;
+  version: string;
+  nodeRuntime?: string;
+  node?: NodeInfo;
+  homeMode?: string;
+  port?: number | null;
+  portMode?: string;
+  state: InstanceState;
+  url?: string;
+  uptimeSec?: number;
+  icon?: string;
   account?: string | null;
-  updatedAt?: string | null;
-  createdAt?: string | null;
-  messageCount?: number;
-  lastMessage?: string | null;
+  install?: InstallProgress;
+  error?: string;
 }
 
-export interface ChatMessage {
+export interface BrandInstance {
   id: string;
-  nodeId: string;
-  variantIndex: number;
-  content: string;
-  reasoning?: string;
-  status?: string;
-  createdAt?: string;
+  name: string;
+  version?: string;
+  state: InstanceState;
+  url?: string;
+  lastPort?: number;
+  uptimeSec?: number;
+  error?: string;
+  terminalOpen?: boolean;
+  disabled?: boolean;
+}
+
+export interface VersionEntry {
+  version: string;
+  date?: string;
+}
+
+export interface VersionsResponse {
+  versions: VersionEntry[] | string[];
+  latest?: string;
+}
+
+export interface SystemStats {
+  cpu?: number; // 0..1
+  memory?: { total: number; used: number };
+  swap?: { total: number; used: number };
+  loadAverage?: number[];
+  disk?: { total: number; used: number; path?: string };
   [key: string]: unknown;
 }
 
-export interface ChatNode {
-  id: string;
-  ordinal: number;
-  role: string;
-  activeVariantId?: string | null;
-  createdAt?: string;
-  variants: ChatMessage[];
+export interface SystemInfo {
+  bind?: string;
+  port?: number;
+  basePath?: string;
+  dataDir?: string;
+  version?: string;
+  [key: string]: unknown;
 }
 
-export interface ChatSession extends ChatSessionSummary {
-  streaming?: boolean;
-  nodes?: ChatNode[];
+export interface DeveloperStatus {
+  devPasswordSet: boolean;
+  elevated: boolean;
+  expiresAt?: string;
+  webShellEnabled: boolean;
+  https: boolean;
+}
+
+export interface TerminalTicket {
+  mode: "pty" | "desktop" | string;
+  protocol?: number;
+  instance?: string;
+  brand?: string;
+  ticket?: string;
+  ws?: string;
+  hint?: string;
+}
+
+export interface WsEvent {
+  type: string;
+  instance?: string;
+  state?: string;
+  message?: string;
+  fraction?: number;
+  taskId?: string;
+  [key: string]: unknown;
 }
