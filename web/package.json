@@ -6,6 +6,7 @@
   "description": "HDSL-web panel frontend — rewritten console UI",
   "scripts": {
     "dev": "vite",
+    "prebuild": "node scripts/sync-assets.mjs",
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
     "preview": "vite preview"
