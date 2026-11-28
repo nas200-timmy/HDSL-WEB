@@ -1,7 +1,6 @@
-// The panel's fetch wrapper. Every data plane lives behind the session gate,
-// so a 401 anywhere means "back to login"; a 403 whose body says
-// `developer_elevation_required` means "ask for the developer password".
-// Both are broadcast as events so the shell can react globally.
+// The panel's one fetch wrapper. A 401 anywhere means "back to login"; a 403
+// with `developer_elevation_required` means "ask for the developer password".
+// Both are broadcast so the shell can react globally.
 
 import { httpUrl } from "./base";
 
@@ -30,13 +29,32 @@ export class ApiError extends Error {
     this.status = status;
     this.code = code;
   }
+
+  /// The server's `{"error":"code: message"}` convention.
+  get errorCode(): string {
+    const match = /^([a-z0-9_]+):\s/.exec(this.message);
+    return this.code ?? match?.[1] ?? "";
+  }
 }
 
-async function parseError(response: Response): Promise<ApiError> {
+export function errorMessage(error: unknown): string {
+  if (error instanceof ApiError) return error.message;
+  if (error instanceof Error) return error.message;
+  return String(error);
+}
+
+async function parseError(response: Response, decodeBody?: (body: unknown) => unknown): Promise<ApiError> {
   let message = `HTTP ${response.status}`;
   let code: string | undefined;
   try {
-    const body = await response.json();
+    let body = await response.json();
+    if (decodeBody) {
+      try {
+        body = decodeBody(body);
+      } catch {
+        /* keep the undecoded body */
+      }
+    }
     if (body && typeof body === "object") {
       if (typeof body.error === "string" && body.error) message = body.error;
       if (typeof body.code === "string") code = body.code;
@@ -49,9 +67,7 @@ async function parseError(response: Response): Promise<ApiError> {
       /* keep the status-line message */
     }
   }
-  if (response.status === 401) {
-    unauthorizedListeners.forEach((listener) => listener());
-  }
+  if (response.status === 401) unauthorizedListeners.forEach((listener) => listener());
   if (response.status === 403 && message.includes("developer_elevation_required")) {
     elevationListeners.forEach((listener) => listener());
   }
@@ -61,11 +77,12 @@ async function parseError(response: Response): Promise<ApiError> {
 export interface RequestOptions {
   method?: string;
   body?: unknown;
-  /// Extra headers, e.g. the chat envelope's `X-HDSL-Chat`.
   headers?: Record<string, string>;
   signal?: AbortSignal;
-  /// Answer 204/empty bodies without trying to parse JSON.
+  /// Answer 204 / empty bodies without parsing JSON.
   raw?: boolean;
+  /// Maps a JSON body before error fields are read (the chat envelope).
+  decodeBody?: (body: unknown) => unknown;
 }
 
 export async function apiFetch<T = unknown>(path: string, options: RequestOptions = {}): Promise<T> {
@@ -79,17 +96,13 @@ export async function apiFetch<T = unknown>(path: string, options: RequestOption
     if (options.body instanceof FormData) {
       init.body = options.body;
     } else {
-      init.headers = { "Content-Type": "application/json", ...(init.headers as object) };
+      init.headers = { "Content-Type": "application/json", ...(options.headers ?? {}) };
       init.body = JSON.stringify(options.body);
     }
   }
   const response = await fetch(httpUrl(path), init);
-  if (!response.ok) {
-    throw await parseError(response);
-  }
-  if (options.raw || response.status === 204) {
-    return undefined as T;
-  }
+  if (!response.ok) throw await parseError(response, options.decodeBody);
+  if (options.raw || response.status === 204) return undefined as T;
   const text = await response.text();
   if (!text) return undefined as T;
   try {
@@ -100,21 +113,17 @@ export async function apiFetch<T = unknown>(path: string, options: RequestOption
 }
 
 export const api = {
-  get: <T = unknown>(path: string, signal?: AbortSignal) =>
-    apiFetch<T>(path, { signal }),
+  get: <T = unknown>(path: string, signal?: AbortSignal) => apiFetch<T>(path, { signal }),
   post: <T = unknown>(path: string, body?: unknown, headers?: Record<string, string>) =>
     apiFetch<T>(path, { method: "POST", body, headers }),
-  put: <T = unknown>(path: string, body?: unknown) =>
-    apiFetch<T>(path, { method: "PUT", body }),
-  patch: <T = unknown>(path: string, body?: unknown) =>
-    apiFetch<T>(path, { method: "PATCH", body }),
-  del: <T = unknown>(path: string) =>
-    apiFetch<T>(path, { method: "DELETE" }),
+  put: <T = unknown>(path: string, body?: unknown) => apiFetch<T>(path, { method: "PUT", body }),
+  patch: <T = unknown>(path: string, body?: unknown) => apiFetch<T>(path, { method: "PATCH", body }),
+  del: <T = unknown>(path: string) => apiFetch<T>(path, { method: "DELETE" }),
   form: <T = unknown>(path: string, form: FormData, method = "POST") =>
     apiFetch<T>(path, { method, body: form }),
 };
 
-/// Encodes one path segment of an API URL (`|` in account names, spaces…).
+/// Encodes one path segment (`|`, spaces, slashes inside names…).
 export function seg(value: string | number): string {
   return encodeURIComponent(String(value));
 }

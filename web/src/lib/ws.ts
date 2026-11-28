@@ -1,20 +1,15 @@
-// Client of the /ws gateway (org.jackhuang.hmcl.web.ws.WsGateway). JSON text
-// frames both ways:
+// Client of the /ws gateway. JSON text frames both ways:
 //
 //   → {"type":"subscribe","topics":[...]} / {"type":"unsubscribe","topics":[...]}
-//   → {"type":"chat-hello","channelId":"…"}          (binds the chat key)
-//   → {"type":"acp-start"|"acp-prompt"|"acp-cancel"|"acp-stop", …}
-//   ← bus payloads: instance-state / log / task / instance-created /
-//     instance-updated / instance-deleted / accounts-changed / acp-* …
-//   ← {"type":"enc", n, ct}                          (chat topics, encrypted)
-//   ← {"type":"error","message":"…"} / {"type":"chat-hello-ok"}
+//   → {"type":"chat-hello","channelId":"…"}
+//   ← bus payloads (instance-state / log / task / instance-* / chat-* …)
+//   ← {"type":"enc", n, ct} for chat topics, encrypted with the bound channel
 //
 // A connection with no subscribe message receives everything, which is what
-// the panel keeps: one shared socket, per-`type` dispatch, automatic
-// reconnect with backoff, chat channel re-handshake on `chat_key_required`.
+// the console keeps: one shared socket, dispatch by `type`.
 
 import { wsUrl } from "./base";
-import { ChatChannel } from "./crypto";
+import { ChatChannel, type ChatEnvelope } from "./crypto";
 
 export type BusEvent = Record<string, unknown> & { type?: string };
 export type BusListener = (event: BusEvent) => void;
@@ -30,8 +25,9 @@ export class EventGateway {
   private channelOpener: (() => Promise<ChatChannel>) | null = null;
   private wantChat = false;
   private helloInFlight = false;
-  /// Subscriptions to (re-)declare after a reconnect; null = everything.
   private topics: string[] | null = null;
+  private statusListeners = new Set<(connected: boolean) => void>();
+  private connected = false;
 
   connect(): void {
     this.closedByCaller = false;
@@ -44,8 +40,19 @@ export class EventGateway {
       window.clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
+    this.setConnected(false);
     this.ws?.close();
     this.ws = null;
+  }
+
+  isConnected(): boolean {
+    return this.connected;
+  }
+
+  onStatus(listener: (connected: boolean) => void): () => void {
+    this.statusListeners.add(listener);
+    listener(this.connected);
+    return () => this.statusListeners.delete(listener);
   }
 
   /// Replaces the subscription set (null/omitted = everything).
@@ -54,25 +61,16 @@ export class EventGateway {
     this.send({ type: "subscribe", ...(this.topics ? { topics: this.topics } : {}) });
   }
 
-  unsubscribe(topics?: string[]): void {
-    this.send({ type: "unsubscribe", ...(topics ? { topics } : {}) });
-  }
-
-  /// Listens to every plaintext bus payload. Returns an off function.
   on(listener: BusListener): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
   }
 
-  /// Listens to decrypted chat payloads only. Returns an off function.
   onChat(listener: BusListener): () => void {
     this.chatListeners.add(listener);
     return () => this.chatListeners.delete(listener);
   }
 
-  /// Turns the chat plane on: opens a key channel (via the given opener, so
-  /// the API layer stays injectable), binds it with `chat-hello` and keeps it
-  /// bound across reconnects and `chat_key_required` answers.
   async enableChat(opener: () => Promise<ChatChannel>): Promise<void> {
     this.channelOpener = opener;
     this.wantChat = true;
@@ -93,9 +91,7 @@ export class EventGateway {
     if (!this.wantChat || !this.channelOpener || this.helloInFlight) return;
     this.helloInFlight = true;
     try {
-      if (!this.channel) {
-        this.channel = await this.channelOpener();
-      }
+      if (!this.channel) this.channel = await this.channelOpener();
       this.send({ type: "chat-hello", channelId: this.channel.channelId });
     } catch {
       this.channel = null;
@@ -104,10 +100,14 @@ export class EventGateway {
     }
   }
 
+  private setConnected(value: boolean): void {
+    if (this.connected === value) return;
+    this.connected = value;
+    this.statusListeners.forEach((listener) => listener(value));
+  }
+
   private open(): void {
-    if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
-      return;
-    }
+    if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) return;
     let ws: WebSocket;
     try {
       ws = new WebSocket(wsUrl("ws"));
@@ -118,21 +118,21 @@ export class EventGateway {
     this.ws = ws;
     ws.onopen = () => {
       this.reconnectDelay = 500;
-      if (this.topics) {
-        this.send({ type: "subscribe", topics: this.topics });
-      }
+      this.setConnected(true);
+      if (this.topics) this.send({ type: "subscribe", topics: this.topics });
       if (this.wantChat) {
-        this.channel = null; // a new socket needs a freshly bound channel
+        this.channel = null;
         void this.bindChatChannel();
       }
     };
     ws.onmessage = (event) => this.receive(typeof event.data === "string" ? event.data : "");
     ws.onclose = () => {
       if (this.ws === ws) this.ws = null;
+      this.setConnected(false);
       if (!this.closedByCaller) this.scheduleReconnect();
     };
     ws.onerror = () => {
-      // onclose follows; the reconnect lives there.
+      /* onclose follows */
     };
   }
 
@@ -146,9 +146,7 @@ export class EventGateway {
   }
 
   private send(message: unknown): void {
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      this.ws.send(JSON.stringify(message));
-    }
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(message));
   }
 
   private receive(raw: string): void {
@@ -160,12 +158,9 @@ export class EventGateway {
       return;
     }
     const type = typeof event.type === "string" ? event.type : "";
-    if (type === "chat-hello-ok") {
-      return;
-    }
+    if (type === "chat-hello-ok") return;
     if (type === "error") {
-      const message = typeof event.message === "string" ? event.message : "";
-      if (message === "chat_key_required") {
+      if (event.message === "chat_key_required") {
         this.channel = null;
         void this.bindChatChannel();
       }
@@ -176,9 +171,8 @@ export class EventGateway {
       if (!channel) return;
       let payload: BusEvent;
       try {
-        payload = JSON.parse(channel.decrypt(event as { n?: string; ct?: string })) as BusEvent;
+        payload = JSON.parse(channel.decrypt(event as ChatEnvelope)) as BusEvent;
       } catch {
-        // The key went stale mid-frame; rebind and let the next one through.
         this.channel = null;
         void this.bindChatChannel();
         return;

@@ -1,16 +1,13 @@
 {
-  "name": "hdsl-web-panel",
+  "name": "hdsl-web-console",
   "private": true,
-  "version": "0.7.0",
+  "version": "0.1.0",
   "type": "module",
-  "description": "HDSL-web panel SPA — a from-scratch frontend for the HDSL-web single-container panel.",
+  "description": "HDSL-web panel frontend — rewritten console UI",
   "scripts": {
     "dev": "vite",
-    "prebuild": "node scripts/sync-assets.mjs",
-    "build": "tsc --noEmit && vite build && npm run build:ssr",
+    "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
-    "compat": "node scripts/compat-check.mjs",
-    "build:ssr": "node scripts/build-ssr.mjs",
     "preview": "vite preview"
   },
   "dependencies": {
@@ -19,20 +16,17 @@
     "@noble/hashes": "^1.7.1",
     "@xterm/addon-fit": "^0.10.0",
     "@xterm/xterm": "^5.5.0",
-    "katex": "^0.16.21",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "react-markdown": "^9.0.3",
     "react-router-dom": "^6.30.0",
-    "rehype-katex": "^7.0.1",
-    "remark-gfm": "^4.0.0",
-    "remark-math": "^6.0.0"
+    "remark-gfm": "^4.0.0"
   },
   "devDependencies": {
+    "@types/node": "^26.6.11",
     "@types/react": "^18.3.18",
     "@types/react-dom": "^18.3.5",
     "@vitejs/plugin-react": "^4.3.4",
-    "esbuild": "^0.24.2",
     "typescript": "^5.7.3",
     "vite": "^6.0.11"
   }

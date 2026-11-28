@@ -1,7 +1,0 @@
-node_modules/
-public/assets-img/*
-!public/assets-img/favicon.svg
-dist/
-dist-ssr/
-.cache/
-*.tsbuildinfo

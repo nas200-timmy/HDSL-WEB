@@ -1,140 +1,133 @@
-// The task centre: every async job (installs, launches, exports…), live
-// progress from the `tasks` WS topic, cancel and the build-script approval.
-
-import React, { useCallback, useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { useEffect, useMemo, useState } from "react";
 import { tasksApi } from "../api";
 import type { TaskInfo } from "../api/types";
-import { Empty, ErrorNote, Progress, Spinner, StateBadge } from "../components/ui";
+import { useAsync } from "../lib/hooks";
+import { useEvents } from "../state/events";
 import { useToast } from "../state/toast";
-import { useBusEvents } from "../state/gateway";
+import { errorMessage } from "../lib/http";
+import { Badge, Button, Card, EmptyState, PageHeader, Progress, Spinner } from "../components/ui";
+import { Icon } from "../components/Icon";
 
-const STATE_LABEL: Record<string, string> = {
-  running: "RUNNING",
-  done: "STOPPED",
-  failed: "FAILED",
-  cancelled: "STOPPED",
-  waiting_approval: "INSTALLING",
+const stateTone: Record<string, "success" | "danger" | "accent" | "warning" | "muted"> = {
+  running: "accent",
+  succeeded: "success",
+  failed: "danger",
+  cancelled: "muted",
+  waiting_approval: "warning",
+  queued: "muted",
 };
 
 export function TasksPage() {
   const toast = useToast();
-  const [tasks, setTasks] = useState<TaskInfo[] | null>(null);
-  const [error, setError] = useState<unknown>(null);
+  const { tasks: live, on } = useEvents();
+  const [busy, setBusy] = useState<string | null>(null);
+  const tasks = useAsync(() => tasksApi.list(), []);
 
-  const reload = useCallback(async () => {
-    try {
-      const answer = await tasksApi.list();
-      const list = Array.isArray(answer) ? answer : answer.tasks ?? [];
-      // Merge live WS updates may be newer than the REST snapshot; a refetch
-      // after every event keeps one source of truth.
-      setTasks(list);
-      setError(null);
-    } catch (e) {
-      setError(e);
-    }
-  }, []);
+  useEffect(
+    () =>
+      on((event) => {
+        if (event.type === "task") void tasks.refresh();
+      }),
+    [on, tasks.refresh],
+  );
 
-  useEffect(() => { void reload(); }, [reload]);
-
-  useBusEvents((event) => {
-    if (event.type === "task") {
-      void reload();
-    }
+  const rows = useMemo(() => {
+    const raw = tasks.data;
+    const list = Array.isArray(raw) ? raw : raw?.tasks ?? [];
+    const merged = new Map(list.map((task) => [task.id, task]));
+    live.forEach((task, id) => {
+    const known = merged.get(id);
+    merged.set(id, { ...known, ...task, kind: known?.kind ?? task.kind });
   });
+    return [...merged.values()].sort((a, b) => (a.id < b.id ? 1 : -1));
+  }, [tasks.data, live]);
 
-  const act = async (action: () => Promise<unknown>, message: string) => {
+  const cancel = async (task: TaskInfo) => {
+    setBusy(`${task.id}:cancel`);
     try {
-      await action();
-      toast.success(message);
-      await reload();
-    } catch (e) {
-      toast.error(e);
+      await tasksApi.cancel(task.id);
+      toast.push("已请求取消任务", "info");
+      await tasks.refresh();
+    } catch (error) {
+      toast.push(errorMessage(error), "error");
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const approve = async (task: TaskInfo, allow: boolean) => {
+    setBusy(`${task.id}:approve`);
+    try {
+      await tasksApi.approve(task.id, allow);
+      toast.push(allow ? "已同意构建脚本" : "已拒绝构建脚本", allow ? "success" : "warning");
+      await tasks.refresh();
+    } catch (error) {
+      toast.push(errorMessage(error), "error");
+    } finally {
+      setBusy(null);
     }
   };
 
   return (
-    <div className="page">
-      <div className="page-head">
-        <h1>任务</h1>
-        <span className="spacer" />
-        <button className="btn" onClick={() => void reload()}>刷新</button>
-      </div>
-      {error != null && <ErrorNote error={error} onRetry={() => void reload()} />}
-      {!tasks && !error && <Spinner label="加载任务…" />}
-      {tasks && tasks.length === 0 && <Empty>没有任务。安装、启动、导出都会出现在这里。</Empty>}
+    <>
+      <PageHeader
+        title="任务"
+        description="安装、下载、构建与导出都走同一套任务队列；进度同时通过 WS 推送。"
+        actions={<Button variant="ghost" icon="refresh" onClick={() => void tasks.refresh()} loading={tasks.loading}>刷新</Button>}
+      />
 
-      {tasks && tasks.length > 0 && (
-        <div className="table-wrap">
-          <table className="table">
-            <thead>
-              <tr>
-                <th>任务</th><th>实例</th><th>状态</th><th>进度</th><th />
-              </tr>
-            </thead>
-            <tbody>
-              {tasks.map((task) => (
-                <tr key={task.id}>
-                  <td>
-                    <code>{task.kind}</code>
-                    {task.message && <div className="hint">{task.message}</div>}
-                    {task.error && <div className="error-note">{task.error}</div>}
-                  </td>
-                  <td>
-                    {task.instance
-                      ? <Link to={`/instances/${encodeURIComponent(task.instance)}`}>{task.instance}</Link>
-                      : "—"}
-                  </td>
-                  <td>
-                    <StateBadge state={STATE_LABEL[task.state] ?? task.state} />
-                    {task.stage && <div className="hint">{task.stage}</div>}
-                  </td>
-                  <td style={{ minWidth: 160 }}>
-                    {(task.state === "running" || task.state === "waiting_approval")
-                      ? <Progress fraction={task.fraction} label={task.message ?? undefined} />
-                      : task.state}
-                  </td>
-                  <td>
-                    <div className="row-tight">
-                      {task.state === "waiting_approval" && task.approval && (
-                        <>
-                          <button
-                            className="btn btn-sm btn-primary"
-                            onClick={() => void act(
-                              () => tasksApi.approve(task.id, true), "已批准")}
-                          >
-                            批准
-                          </button>
-                          <button
-                            className="btn btn-sm"
-                            onClick={() => void act(
-                              () => tasksApi.approve(task.id, false), "已拒绝")}
-                          >
-                            拒绝
-                          </button>
-                        </>
-                      )}
-                      {(task.state === "running" || task.state === "waiting_approval") && (
-                        <button
-                          className="btn btn-sm btn-danger"
-                          onClick={() => void act(() => tasksApi.cancel(task.id), "已取消")}
-                        >
-                          取消
-                        </button>
-                      )}
-                    </div>
-                    {task.approval && task.state === "waiting_approval" && (
-                      <div className="hint" style={{ marginTop: 4 }}>
-                        请求：{JSON.stringify(task.approval)}
+      <Card bodyClassName="flush">
+        {tasks.loading && !tasks.data ? (
+          <Spinner label="读取任务…" />
+        ) : tasks.error ? (
+          <EmptyState icon="error" title="任务读取失败" description={tasks.error} action={<Button onClick={() => void tasks.refresh()}>重试</Button>} />
+        ) : rows.length === 0 ? (
+          <EmptyState icon="clock" title="没有任务" description="安装版本、创建实例或导出时，任务会出现在这里。" />
+        ) : (
+          <ul className="task-cards">
+            {rows.map((task) => (
+              <li key={task.id} className="task-card">
+                <div className="task-card-head">
+                  <div>
+                    <span className="task-kind">{task.kind}</span>
+                    <span className="mono task-id">{task.id.slice(0, 8)}</span>
+                  </div>
+                  <Badge tone={stateTone[task.state] ?? "muted"} dot>{task.state}</Badge>
+                </div>
+                <div className="task-card-body">
+                  <div className="task-message">{task.message || (task.instance ? `实例 ${task.instance}` : "—")}</div>
+                  {task.stage && <div className="task-stage">{task.stage}{task.stageFraction != null && task.stageFraction >= 0 ? ` · ${Math.round(task.stageFraction * 100)}%` : ""}</div>}
+                  <Progress value={task.fraction} indeterminate={task.state === "running" && task.fraction < 0} />
+                  {task.error && <div className="field-error">{task.error}</div>}
+                  {task.approval && (
+                    <div className="note note-warning">
+                      <Icon name="warning" size={16} />
+                      <div>
+                        <strong>需要确认：{task.approval.kind}</strong>
+                        {Array.isArray(task.approval.keys) && (
+                          <ul className="approval-keys">
+                            {task.approval.keys.map((key) => <li key={key} className="mono">{key}</li>)}
+                          </ul>
+                        )}
+                        <div className="approval-actions">
+                          <Button size="sm" variant="ghost" loading={busy === `${task.id}:approve`} onClick={() => void approve(task, false)}>拒绝</Button>
+                          <Button size="sm" variant="primary" loading={busy === `${task.id}:approve`} onClick={() => void approve(task, true)}>允许并继续</Button>
+                        </div>
                       </div>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-    </div>
+                    </div>
+                  )}
+                </div>
+                <div className="task-card-foot">
+                  {task.instance && <span className="mono">实例 {task.instance}</span>}
+                  {(task.state === "running" || task.state === "waiting_approval" || task.state === "queued") && (
+                    <Button size="sm" variant="ghost" icon="stop" loading={busy === `${task.id}:cancel`} onClick={() => void cancel(task)}>取消</Button>
+                  )}
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Card>
+    </>
   );
 }

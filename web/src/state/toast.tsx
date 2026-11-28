@@ -1,51 +1,51 @@
-// Minimal toast stack: success / error / info, auto-dismiss.
+import { createContext, useCallback, useContext, useMemo, useRef, useState, type ReactNode } from "react";
 
-import React, { createContext, useCallback, useContext, useState } from "react";
+export type ToastKind = "info" | "success" | "error" | "warning";
 
-export interface Toast {
+interface Toast {
   id: number;
-  kind: "success" | "error" | "info";
+  kind: ToastKind;
   message: string;
 }
 
-interface ToastApi {
-  show: (kind: Toast["kind"], message: string) => void;
-  success: (message: string) => void;
-  error: (message: unknown) => void;
+interface ToastValue {
+  toasts: Toast[];
+  push: (message: string, kind?: ToastKind) => void;
+  dismiss: (id: number) => void;
 }
 
-const ToastContext = createContext<ToastApi | null>(null);
+const ToastContext = createContext<ToastValue | null>(null);
 
-let nextId = 1;
-
-export function ToastProvider({ children }: { children: React.ReactNode }) {
+export function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<Toast[]>([]);
+  const nextId = useRef(1);
 
   const dismiss = useCallback((id: number) => {
     setToasts((current) => current.filter((toast) => toast.id !== id));
   }, []);
 
-  const show = useCallback((kind: Toast["kind"], message: string) => {
-    const id = nextId++;
-    setToasts((current) => [...current.slice(-4), { id, kind, message }]);
-    window.setTimeout(() => dismiss(id), kind === "error" ? 8000 : 4000);
-  }, [dismiss]);
+  const push = useCallback(
+    (message: string, kind: ToastKind = "info") => {
+      const id = nextId.current++;
+      setToasts((current) => [...current.slice(-3), { id, kind, message }]);
+      window.setTimeout(() => dismiss(id), kind === "error" ? 7000 : 3500);
+    },
+    [dismiss],
+  );
 
-  const api = useContext(ToastContext);
-  const value: ToastApi = {
-    show,
-    success: (message: string) => show("success", message),
-    error: (error: unknown) =>
-      show("error", error instanceof Error && error.message ? error.message : String(error)),
-  };
-  void api;
+  const value = useMemo(() => ({ toasts, push, dismiss }), [toasts, push, dismiss]);
 
   return (
     <ToastContext.Provider value={value}>
       {children}
       <div className="toast-stack" role="status" aria-live="polite">
         {toasts.map((toast) => (
-          <button key={toast.id} className={`toast toast-${toast.kind}`} onClick={() => dismiss(toast.id)}>
+          <button
+            key={toast.id}
+            type="button"
+            className={`toast toast-${toast.kind}`}
+            onClick={() => dismiss(toast.id)}
+          >
             {toast.message}
           </button>
         ))}
@@ -54,14 +54,8 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
   );
 }
 
-export function useToast(): ToastApi {
-  const api = useContext(ToastContext);
-  if (!api) throw new Error("useToast outside ToastProvider");
-  return api;
-}
-
-/// Unwraps an unknown error into a displayable message.
-export function errorMessage(error: unknown): string {
-  if (error instanceof Error && error.message) return error.message;
-  return String(error);
+export function useToast(): ToastValue {
+  const value = useContext(ToastContext);
+  if (!value) throw new Error("useToast must be used inside ToastProvider");
+  return value;
 }

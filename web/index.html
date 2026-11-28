@@ -1,40 +1,22 @@
 <!doctype html>
-<html lang="zh-CN">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="color-scheme" content="dark light" />
-  <meta name="referrer" content="same-origin" />
-  <title>HDSL-web</title>
-  <link rel="icon" type="image/svg+xml" href="/assets-img/favicon.svg" />
-  <script>
-    // Capability gate: a browser that cannot run this SPA is sent to the
-    // no-script surface before it ever parses the bundle. Modern surface
-    // requires fetch, WebSocket and flexbox; anything less lands on /plain.
-    (function () {
-      try {
-        var base = window.__HDSL_BASE__ || "";
-        var ok =
-          typeof window.fetch === "function" &&
-          typeof window.WebSocket === "function" &&
-          (document.createElement("div").style.flex !== undefined ||
-            document.createElement("div").style.webkitFlex !== undefined);
-        if (!ok) window.location.replace(base + "/plain");
-      } catch (e) {
-        window.location.replace("/plain");
-      }
-    })();
-  </script>
-</head>
-<body>
-  <div id="root">
-    <noscript>
-      <p style="font-family: sans-serif; padding: 2rem">
-        这个面板需要 JavaScript。无脚本环境请使用
-        <a href="plain">纯文本版</a>。
-      </p>
-    </noscript>
-  </div>
-  <script type="module" src="/src/main.tsx"></script>
-</body>
+<html lang="zh-CN" data-theme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#0b0f1a" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%235c6bc0'/%3E%3Cpath d='M18 44V20h6v9h16v-9h6v24h-6v-9H24v9z' fill='%23f8f6ff'/%3E%3C/svg%3E" />
+    <link rel="manifest" href="manifest.json" />
+    <title>HDSL Console</title>
+  </head>
+  <body>
+    <div id="root">
+      <div class="boot-splash">
+        <div class="boot-mark">H</div>
+        <p>正在载入 HDSL Console…</p>
+      </div>
+    </div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
 </html>

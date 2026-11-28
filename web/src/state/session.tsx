@@ -1,64 +1,78 @@
-// The signed-in user. Booted from /api/auth/whoami; a 401 anywhere in the
-// API layer clears it and the shell falls back to the login route.
-
-import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from "react";
 import { authApi } from "../api";
 import { ApiError, onUnauthorized } from "../lib/http";
+import { forgetPasswordKey } from "../lib/crypto";
 
-export interface SessionState {
-  username: string | null;
+interface SessionValue {
+  ready: boolean;
   setupRequired: boolean;
-  loading: boolean;
+  username: string | null;
+  healthVersion: string | null;
   login: (username: string, password: string) => Promise<void>;
   setup: (username: string, password: string) => Promise<void>;
   logout: () => Promise<void>;
   refresh: () => Promise<void>;
 }
 
-const SessionContext = createContext<SessionState | null>(null);
+const SessionContext = createContext<SessionValue | null>(null);
 
-export function SessionProvider({ children }: { children: React.ReactNode }) {
-  const [username, setUsername] = useState<string | null>(null);
+export function SessionProvider({ children }: { children: ReactNode }) {
+  const [ready, setReady] = useState(false);
   const [setupRequired, setSetupRequired] = useState(false);
-  const [loading, setLoading] = useState(true);
+  const [username, setUsername] = useState<string | null>(null);
+  const [healthVersion, setHealthVersion] = useState<string | null>(null);
 
-  const refresh = useCallback(async () => {
-    try {
-      const status = await authApi.status();
-      setSetupRequired(status.setupRequired);
-      if (status.setupRequired) {
-        setUsername(null);
-        return;
-      }
-      const me = await authApi.whoami();
-      setUsername(me.username);
-    } catch (error) {
-      if (error instanceof ApiError && error.status === 401) {
-        setUsername(null);
+  const load = useCallback(async () => {
+    const [status, health] = await Promise.allSettled([authApi.status(), authApi.health()]);
+    if (status.status === "fulfilled") {
+      setSetupRequired(Boolean(status.value.setupRequired));
+      if (!status.value.setupRequired) {
+        try {
+          const who = await authApi.whoami();
+          setUsername(who.username);
+        } catch (error) {
+          if (!(error instanceof ApiError) || error.status !== 401) throw error;
+          setUsername(null);
+        }
       } else {
-        // The server may still be booting; the caller sees "loading" until
-        // a retry succeeds.
         setUsername(null);
       }
-    } finally {
-      setLoading(false);
     }
+    if (health.status === "fulfilled") setHealthVersion(health.value.version);
+    setReady(true);
   }, []);
 
   useEffect(() => {
-    void refresh();
-    return onUnauthorized(() => setUsername(null));
-  }, [refresh]);
+    void load();
+  }, [load]);
+
+  useEffect(
+    () =>
+      onUnauthorized(() => {
+        setUsername(null);
+        forgetPasswordKey();
+      }),
+    [],
+  );
 
   const login = useCallback(async (name: string, password: string) => {
     const answer = await authApi.login(name, password);
     setUsername(answer.username);
+    setSetupRequired(false);
   }, []);
 
   const setup = useCallback(async (name: string, password: string) => {
     const answer = await authApi.setup(name, password);
-    setSetupRequired(false);
     setUsername(answer.username);
+    setSetupRequired(false);
   }, []);
 
   const logout = useCallback(async () => {
@@ -66,20 +80,29 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
       await authApi.logout();
     } finally {
       setUsername(null);
+      forgetPasswordKey();
     }
   }, []);
 
-  return (
-    <SessionContext.Provider
-      value={{ username, setupRequired, loading, login, setup, logout, refresh }}
-    >
-      {children}
-    </SessionContext.Provider>
+  const value = useMemo<SessionValue>(
+    () => ({
+      ready,
+      setupRequired,
+      username,
+      healthVersion,
+      login,
+      setup,
+      logout,
+      refresh: load,
+    }),
+    [ready, setupRequired, username, healthVersion, login, setup, logout, load],
   );
+
+  return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;
 }
 
-export function useSession(): SessionState {
-  const state = useContext(SessionContext);
-  if (!state) throw new Error("useSession outside SessionProvider");
-  return state;
+export function useSession(): SessionValue {
+  const value = useContext(SessionContext);
+  if (!value) throw new Error("useSession must be used inside SessionProvider");
+  return value;
 }

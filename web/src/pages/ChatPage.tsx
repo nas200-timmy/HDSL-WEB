@@ -1,317 +1,381 @@
-// The panel chat: sessions on the left, the transcript in the middle.
-// REST carries the session data (ChatApiServlet); the token stream rides the
-// /ws gateway's encrypted `chat:<id>` topic — this page binds a key channel
-// on mount (enableChatPlane) and renders deltas as they arrive.
-
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useNavigate, useParams } from "react-router-dom";
 import { chatApi } from "../api";
-import type { ChatSessionSummary } from "../api/types";
-import { ErrorNote, Modal, Spinner } from "../components/ui";
-import { Markdown } from "../components/Markdown";
-import { useGateway, enableChatPlane, useBusEvents } from "../state/gateway";
+import type { ChatMessage, ChatNode, ChatSession, ChatSessionSummary } from "../api/types";
+import { useAsync } from "../lib/hooks";
+import { useEvents } from "../state/events";
 import { useToast } from "../state/toast";
-import { formatTime } from "../lib/format";
+import { errorMessage } from "../lib/http";
+import { timeAgo } from "../lib/format";
+import { Badge, Button, EmptyState, IconButton, Spinner } from "../components/ui";
+import { Icon } from "../components/Icon";
+import { Markdown } from "../components/Markdown";
 
-interface MessageVariant {
-  id: string;
+interface PendingTurn {
+  turnId: string;
   content: string;
-  reasoning?: string;
-  status?: string;
-  model?: string | null;
+  reasoning: string;
 }
 
-interface SessionNode {
+interface Attachment {
   id: string;
-  ordinal: number;
-  role: string;
-  activeVariantId?: string | null;
-  variants: MessageVariant[];
-}
-
-interface SessionDetail {
-  id: string;
-  title?: string | null;
-  model?: string | null;
-  account?: string | null;
-  streaming?: boolean;
-  nodes: SessionNode[];
-  [key: string]: unknown;
+  name: string;
+  size?: number;
+  kind?: string;
 }
 
 export function ChatPage() {
-  const gateway = useGateway();
+  const { sessionId } = useParams();
+  const navigate = useNavigate();
   const toast = useToast();
-  const [sessions, setSessions] = useState<ChatSessionSummary[] | null>(null);
-  const [activeId, setActiveId] = useState<string | null>(null);
-  const [detail, setDetail] = useState<SessionDetail | null>(null);
-  const [error, setError] = useState<unknown>(null);
+  const { onChat } = useEvents();
+  const [pending, setPending] = useState<PendingTurn | null>(null);
   const [input, setInput] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [streamText, setStreamText] = useState<string | null>(null);
-  const [turnId, setTurnId] = useState<string | null>(null);
+  const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const [sending, setSending] = useState(false);
   const [creating, setCreating] = useState(false);
+  const [searchEnabled, setSearchEnabled] = useState(false);
+  const [searchAvailable, setSearchAvailable] = useState(false);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const fileRef = useRef<HTMLInputElement | null>(null);
 
-  // Bind the encrypted chat plane once the gateway is up.
+  const sessions = useAsync(() => chatApi.sessions().then((r) => r.sessions), []);
+  const session = useAsync<ChatSession>(
+    () => (sessionId ? chatApi.session(sessionId) : Promise.resolve(null as unknown as ChatSession)),
+    [sessionId],
+  );
+  const status = useAsync(() => chatApi.searchStatus(), []);
+
   useEffect(() => {
-    if (gateway) {
-      void enableChatPlane(gateway).catch(() => undefined);
-    }
-  }, [gateway]);
+    if (status.data) setSearchAvailable(Boolean(status.data.configured ?? status.data.available ?? false));
+  }, [status.data]);
 
-  const reloadSessions = useCallback(async () => {
-    try {
-      const answer = await chatApi.sessions();
-      setSessions(answer.sessions ?? []);
-      setError(null);
-    } catch (e) {
-      setError(e);
+  useEffect(() => {
+    if (!sessionId && (sessions.data ?? []).length > 0) {
+      navigate(`/chat/${encodeURIComponent((sessions.data ?? [])[0].id)}`, { replace: true });
     }
-  }, []);
+  }, [sessionId, sessions.data, navigate]);
 
-  useEffect(() => { void reloadSessions(); }, [reloadSessions]);
+  const reloadAll = useCallback(async () => {
+    await sessions.refresh();
+    if (sessionId) await session.refresh();
+  }, [sessions.refresh, session.refresh, sessionId]);
 
-  const openSession = useCallback(async (id: string) => {
-    setActiveId(id);
-    setStreamText(null);
-    setTurnId(null);
-    try {
-      setDetail(await chatApi.session(id) as SessionDetail);
-    } catch (e) {
-      setError(e);
-    }
-  }, []);
+  useEffect(() => {
+    if (!sessionId) return;
+    setPending(null);
+    setAttachments([]);
+  }, [sessionId]);
 
-  // Chat-plane events: the gateway decrypts `enc` frames and hands the bus
-  // payload over here.
-  useBusEvents((event) => {
-    const type = String(event.type ?? "");
-    if (type === "chat-sessions-changed") {
-      void reloadSessions();
-      return;
-    }
-    if (event.sessionId !== activeId) return;
-    switch (type) {
-      case "chat-turn-started":
-        setTurnId(typeof event.turnId === "string" ? event.turnId : null);
-        setStreamText("");
-        break;
-      case "chat-delta":
-        setStreamText((current) => (current ?? "") + String(event.text ?? ""));
-        break;
-      case "chat-turn-finished":
-      case "chat-error":
-        setStreamText(null);
-        setTurnId(null);
-        setBusy(false);
-        if (type === "chat-error") {
-          toast.error(new Error(String(event.message ?? event.error ?? "生成失败")));
+  useEffect(
+    () =>
+      onChat((event) => {
+        const type = String(event.type ?? "");
+        const eventSession = String(event.sessionId ?? "");
+        if (eventSession && eventSession !== sessionId) {
+          if (type === "chat-sessions-changed") void sessions.refresh();
+          return;
         }
-        if (activeId) void openSession(activeId);
-        void reloadSessions();
-        break;
-      case "chat-title":
-        void reloadSessions();
-        break;
-      default:
-        break;
-    }
-  });
+        if (type === "chat-turn-started") {
+          const turnId = String(event.turnId ?? "");
+          setPending((current) => current ?? { turnId, content: "", reasoning: "" });
+          return;
+        }
+        if (type === "chat-delta") {
+          const text = String(event.text ?? "");
+          setPending((current) => (current ? { ...current, content: current.content + text } : { turnId: "", content: text, reasoning: "" }));
+          return;
+        }
+        if (type === "chat-reasoning") {
+          const text = String(event.text ?? "");
+          setPending((current) => (current ? { ...current, reasoning: current.reasoning + text } : { turnId: "", content: "", reasoning: text }));
+          return;
+        }
+        if (type === "chat-error") {
+          const message = String(event.message ?? event.error ?? "生成失败");
+          setPending(null);
+          setSending(false);
+          toast.push(message, "error");
+          void reloadAll();
+          return;
+        }
+        if (type === "chat-turn-finished") {
+          setPending(null);
+          setSending(false);
+          void reloadAll();
+          return;
+        }
+        if (type === "chat-sessions-changed" || type === "chat-title") {
+          void sessions.refresh();
+        }
+      }),
+    [onChat, sessionId, reloadAll, sessions.refresh, toast],
+  );
+
+  const messages = useMemo(() => flatten(session.data), [session.data]);
 
   useEffect(() => {
-    if (scrollRef.current) {
-      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-    }
-  }, [detail, streamText]);
+    const box = scrollRef.current;
+    if (box) box.scrollTop = box.scrollHeight;
+  }, [messages, pending]);
 
-  const send = async () => {
-    if (!activeId || !input.trim() || busy) return;
-    const text = input.trim();
-    setInput("");
-    setBusy(true);
-    setStreamText("");
-    // The user's own bubble appears immediately; the REST answer carries the
-    // turn identity used by cancel.
-    setDetail((current) => current && {
-      ...current,
-      nodes: [...current.nodes, {
-        id: `pending-${Date.now()}`, ordinal: current.nodes.length, role: "user",
-        variants: [{ id: "pending", content: text }],
-      }],
-    });
+  const createSession = async (): Promise<void> => {
+    setCreating(true);
     try {
-      const outcome = await chatApi.send(activeId, { text }) as Record<string, unknown>;
-      const id = outcome.turnId ?? outcome.id;
-      if (typeof id === "string") setTurnId(id);
-    } catch (e) {
-      toast.error(e);
-      setBusy(false);
-      setStreamText(null);
-      if (activeId) void openSession(activeId);
+      const created = await chatApi.createSession({ assistantId: "default" });
+      await sessions.refresh();
+      navigate(`/chat/${encodeURIComponent(created.id)}`);
+    } catch (error) {
+      toast.push(errorMessage(error), "error");
+    } finally {
+      setCreating(false);
     }
   };
 
+  const deleteSession = async (id: string): Promise<void> => {
+    if (!window.confirm("删除这个会话？消息与附件会一起删除。")) return;
+    try {
+      await chatApi.deleteSession(id);
+      await sessions.refresh();
+      if (id === sessionId) navigate("/chat");
+      toast.push("会话已删除", "success");
+    } catch (error) {
+      toast.push(errorMessage(error), "error");
+    }
+  };
+
+  const upload = async (file: File): Promise<void> => {
+    if (!sessionId) return;
+    try {
+      const answer = await chatApi.uploadAttachment(sessionId, file);
+      const attachment: Attachment = {
+        id: String(answer.id ?? ""),
+        name: String(answer.name ?? file.name),
+        size: typeof answer.size === "number" ? answer.size : file.size,
+        kind: typeof answer.kind === "string" ? answer.kind : undefined,
+      };
+      if (attachment.id) setAttachments((current) => [...current, attachment]);
+    } catch (error) {
+      toast.push(errorMessage(error), "error");
+    }
+  };
+
+  const send = async (): Promise<void> => {
+    if (!sessionId || sending) return;
+    const text = input.trim();
+    if (!text && attachments.length === 0) return;
+    setSending(true);
+    setInput("");
+    const sentAttachments = attachments;
+    setAttachments([]);
+    try {
+      const outcome = await chatApi.send(sessionId, {
+        text,
+        attachments: sentAttachments.map((item) => item.id),
+        search: searchEnabled && searchAvailable,
+      });
+      setPending({ turnId: String(outcome.turnId ?? ""), content: "", reasoning: "" });
+      await session.refresh();
+    } catch (error) {
+      toast.push(errorMessage(error), "error");
+      setSending(false);
+      setInput(text);
+      setAttachments(sentAttachments);
+    }
+  };
+
+  const stop = async (): Promise<void> => {
+    if (!pending?.turnId) return;
+    try {
+      await chatApi.cancelTurn(pending.turnId);
+      toast.push("已请求停止生成", "info");
+    } catch (error) {
+      toast.push(errorMessage(error), "error");
+    }
+  };
+
+  const list = sessions.data ?? [];
+
   return (
-    <div className="page" style={{ maxWidth: 1200 }}>
-      <div className="chat-layout">
-        <div className="chat-side">
-          <button className="btn btn-primary btn-sm" onClick={() => setCreating(true)}>
-            新会话
-          </button>
-          {!sessions && <Spinner />}
-          {sessions?.map((session) => (
-            <div
-              key={session.id}
-              className={`chat-session${session.id === activeId ? " chat-session-active" : ""}`}
-              onClick={() => void openSession(session.id)}
-            >
-              <div className="chat-session-title">{session.title || "（无标题）"}</div>
-              <div className="chat-session-meta">{formatTime(session.updatedAt)}</div>
-            </div>
-          ))}
-          {sessions && sessions.length === 0 && (
-            <p className="hint">还没有会话。</p>
-          )}
+    <div className="chat-layout">
+      <aside className="chat-sessions">
+        <div className="chat-sessions-head">
+          <strong>会话</strong>
+          <Button variant="tonal" size="sm" icon="plus" loading={creating} onClick={() => void createSession()}>新建</Button>
         </div>
+        {sessions.loading && !sessions.data ? (
+          <Spinner />
+        ) : sessions.error ? (
+          <EmptyState icon="error" title="会话读取失败" description={sessions.error} />
+        ) : list.length === 0 ? (
+          <EmptyState icon="chat" title="还没有会话" description="新建一个会话开始聊天。" />
+        ) : (
+          <ul className="chat-session-list">
+            {list.map((item: ChatSessionSummary) => (
+              <li key={item.id} className={item.id === sessionId ? "active" : ""}>
+                <button type="button" className="chat-session-main" onClick={() => navigate(`/chat/${encodeURIComponent(item.id)}`)}>
+                  <span className="chat-session-title">{item.title || "新会话"}</span>
+                  <span className="chat-session-sub">
+                    {item.messageCount != null ? `${item.messageCount} 条` : "—"} · {timeAgo(item.updatedAt)}
+                  </span>
+                </button>
+                <IconButton icon="trash" label="删除会话" onClick={() => void deleteSession(item.id)} />
+              </li>
+            ))}
+          </ul>
+        )}
+      </aside>
 
-        <div className="chat-main">
-          {error != null && <ErrorNote error={error} />}
-          {!activeId && (
-            <div className="empty" style={{ margin: "auto" }}>
-              选择左侧的一个会话，或新建一个。<br />
-              <span className="hint">模型与账户复用面板「账户」页里已有的配置。</span>
-            </div>
-          )}
-
-          {activeId && (
-            <>
-              <div className="chat-scroll" ref={scrollRef}>
-                {!detail && <Spinner label="加载会话…" />}
-                {detail?.nodes.map((node) => {
-                  const active = node.variants.find((variant) => variant.id === node.activeVariantId)
-                    ?? node.variants[node.variants.length - 1];
-                  if (!active) return null;
-                  const isUser = node.role === "user";
-                  return (
-                    <div
-                      key={node.id}
-                      className={`chat-msg ${isUser ? "chat-msg-user" : "chat-msg-assistant"}`}
-                    >
-                      <span className="chat-role">
-                        {isUser ? "我" : String(detail.model ?? "助手")}
-                      </span>
-                      <div className="chat-bubble">
-                        {isUser
-                          ? <div style={{ whiteSpace: "pre-wrap" }}>{active.content}</div>
-                          : <Markdown>{active.content || ""}</Markdown>}
-                        {active.reasoning && (
-                          <details className="hint">
-                            <summary>思考过程</summary>
-                            <div style={{ whiteSpace: "pre-wrap" }}>{active.reasoning}</div>
-                          </details>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-                {streamText !== null && (
-                  <div className="chat-msg chat-msg-assistant">
-                    <span className="chat-role">助手（流式）</span>
-                    <div className="chat-bubble">
-                      <Markdown>{streamText || "…"}</Markdown>
-                    </div>
-                  </div>
-                )}
+      <section className="chat-main">
+        {!sessionId ? (
+          <EmptyState
+            icon="chat"
+            title="面板聊天"
+            description="会话、附件、联网搜索与流式输出都走面板自己的账户。"
+            action={<Button variant="primary" icon="plus" onClick={() => void createSession()}>新建会话</Button>}
+          />
+        ) : session.loading && !session.data ? (
+          <Spinner label="读取会话…" />
+        ) : session.error ? (
+          <EmptyState icon="error" title="会话读取失败" description={session.error} action={<Button onClick={() => void session.refresh()}>重试</Button>} />
+        ) : (
+          <>
+            <header className="chat-head">
+              <div>
+                <h2>{session.data?.title || "新会话"}</h2>
+                <p>
+                  {session.data?.model ?? "默认模型"} · {session.data?.account ?? "默认账户"}
+                  {session.data?.streaming && <Badge tone="accent" dot>生成中</Badge>}
+                </p>
               </div>
+              <div className="chat-head-actions">
+                <Button variant="ghost" size="sm" icon="refresh" onClick={() => void reloadAll()}>刷新</Button>
+              </div>
+            </header>
 
-              <div className="chat-input-row">
+            <div className="chat-scroll" ref={scrollRef}>
+              {messages.length === 0 && !pending && (
+                <EmptyState icon="spark" title="开始对话" description="输入消息，token 会通过面板的事件流逐段返回。" />
+              )}
+              {messages.map((entry, index) => (
+                <MessageBubble
+                  key={entry.message.id || `${entry.message.nodeId}-${index}`}
+                  message={entry.message}
+                  role={entry.role}
+                />
+              ))}
+              {pending && (
+                <div className="bubble assistant streaming">
+                  <div className="bubble-role"><Icon name="spark" size={15} /> 助手</div>
+                  {pending.reasoning && <div className="bubble-reasoning">{pending.reasoning}</div>}
+                  {pending.content ? <Markdown>{pending.content}</Markdown> : <span className="typing"><span /><span /><span /></span>}
+                </div>
+              )}
+            </div>
+
+            <div className="composer">
+              {attachments.length > 0 && (
+                <div className="attachment-row">
+                  {attachments.map((attachment) => (
+                    <span key={attachment.id} className="attachment-chip">
+                      <Icon name="link" size={14} />
+                      {attachment.name}
+                      <button type="button" onClick={() => setAttachments((current) => current.filter((item) => item.id !== attachment.id))}>
+                        <Icon name="close" size={13} />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+              <div className="composer-box">
                 <textarea
-                  className="input"
-                  placeholder={busy ? "生成中…（Enter 发送，Shift+Enter 换行）" : "输入消息…"}
+                  className="composer-input"
                   value={input}
+                  placeholder="发送消息…（Enter 发送，Shift+Enter 换行）"
                   rows={2}
-                  onChange={(e) => setInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && !e.shiftKey) {
-                      e.preventDefault();
+                  onChange={(event) => setInput(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" && !event.shiftKey) {
+                      event.preventDefault();
                       void send();
                     }
                   }}
                 />
-                {busy && turnId ? (
-                  <button
-                    className="btn btn-danger"
-                    onClick={async () => {
-                      try {
-                        await chatApi.cancelTurn(turnId);
-                        setBusy(false);
-                      } catch (e) { toast.error(e); }
+                <div className="composer-tools">
+                  <input
+                    ref={fileRef}
+                    type="file"
+                    hidden
+                    onChange={(event) => {
+                      const file = event.target.files?.[0];
+                      if (file) void upload(file);
+                      event.target.value = "";
                     }}
-                  >
-                    停止
-                  </button>
-                ) : (
+                  />
+                  <IconButton icon="link" label="添加附件" onClick={() => fileRef.current?.click()} />
                   <button
-                    className="btn btn-primary"
-                    disabled={!activeId || busy || !input.trim()}
-                    onClick={() => void send()}
+                    type="button"
+                    className={`toggle-chip ${searchEnabled ? "on" : ""}`}
+                    disabled={!searchAvailable}
+                    title={searchAvailable ? "本轮开启联网搜索" : "搜索提供方未配置"}
+                    onClick={() => setSearchEnabled((value) => !value)}
                   >
-                    发送
+                    <Icon name="search" size={15} />
+                    联网搜索
                   </button>
-                )}
+                  <span className="composer-hint">Enter 发送 · Shift+Enter 换行</span>
+                  {pending ? (
+                    <Button variant="danger" size="sm" icon="stop" onClick={() => void stop()}>停止</Button>
+                  ) : (
+                    <Button variant="primary" size="sm" icon="send" loading={sending} onClick={() => void send()}>发送</Button>
+                  )}
+                </div>
               </div>
-            </>
-          )}
-        </div>
-      </div>
-
-      {creating && (
-        <NewSessionModal
-          onClose={() => setCreating(false)}
-          onCreated={async (id) => {
-            setCreating(false);
-            await reloadSessions();
-            await openSession(id);
-          }}
-        />
-      )}
+            </div>
+          </>
+        )}
+      </section>
     </div>
   );
 }
 
-function NewSessionModal({ onClose, onCreated }: {
-  onClose: () => void;
-  onCreated: (id: string) => Promise<void>;
-}) {
-  const toast = useToast();
-  const [title, setTitle] = useState("新会话");
-  const [busy, setBusy] = useState(false);
+interface ChatEntry {
+  message: ChatMessage;
+  role: string;
+}
+
+function flatten(session: ChatSession | null | undefined): ChatEntry[] {
+  if (!session?.nodes) return [];
+  const output: ChatEntry[] = [];
+  for (const node of [...session.nodes].sort((a, b) => a.ordinal - b.ordinal)) {
+    const message = activeVariant(node);
+    if (message.content || message.reasoning) output.push({ message, role: node.role });
+  }
+  return output;
+}
+
+function activeVariant(node: ChatNode): ChatMessage {
+  if (!node.variants || node.variants.length === 0) {
+    return { id: node.id, nodeId: node.id, variantIndex: 0, content: "", reasoning: "" };
+  }
+  return node.variants.find((message) => message.id === node.activeVariantId) ?? node.variants[node.variants.length - 1];
+}
+
+function MessageBubble({ message, role }: { message: ChatMessage; role: string }) {
+  const user = role === "user";
   return (
-    <Modal title="新建聊天会话" onClose={onClose}>
-      <form onSubmit={async (event) => {
-        event.preventDefault();
-        setBusy(true);
-        try {
-          const created = await chatApi.createSession({
-            assistantId: "default",
-            title: title.trim() || "新会话",
-          }) as Record<string, unknown>;
-          await onCreated(String(created.id));
-        } catch (e) {
-          toast.error(e);
-          setBusy(false);
-        }
-      }}>
-        <label className="field">
-          <span className="field-label">标题</span>
-          <input className="input" value={title} autoFocus
-            onChange={(e) => setTitle(e.target.value)} />
-        </label>
-        <div className="modal-actions">
-          <button type="button" className="btn" onClick={onClose}>取消</button>
-          <button className="btn btn-primary" disabled={busy}>{busy ? "创建中…" : "创建"}</button>
-        </div>
-      </form>
-    </Modal>
+    <div className={`bubble ${user ? "user" : "assistant"}`}>
+      <div className="bubble-role">
+        <Icon name={user ? "user" : "spark"} size={15} />
+        {user ? "你" : "助手"}
+        {message.status === "streaming" && <span className="typing small"><span /><span /><span /></span>}
+      </div>
+      {message.reasoning && <div className="bubble-reasoning">{message.reasoning}</div>}
+      <Markdown>{message.content}</Markdown>
+      <div className="bubble-foot">
+        {timeAgo(message.createdAt)}
+        {message.variantIndex > 0 && <span>变体 {message.variantIndex + 1}</span>}
+      </div>
+    </div>
   );
 }

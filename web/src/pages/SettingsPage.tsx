@@ -1,769 +1,624 @@
-// Settings, one route per tab: /settings/{general,tls,certificates,acme,
-// developer,brands,wallpapers,account}. Every mutation here is the same REST
-// call the desktop-style panel makes; the sensitive ones want elevation and
-// the credential ones additionally ask for the panel password server-side.
-
-import React, { useEffect, useRef, useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import {
-  authApi, registryApi, tlsApi, certificatesApi, acmeApi, brandSettingsApi,
-  logRetentionApi, plainSettingsApi, networkApi, wallpapersApi, developerApi,
+  authApi, developerApi, logRetentionApi, registryApi, systemApi, tlsApi, wallpaperApi, doctorApi,
 } from "../api";
+import type { DoctorCheck } from "../api/catalog";
 import type { RegistrySettings, TlsState } from "../api/settings";
-import { CopyButton, ErrorNote, Field, Spinner } from "../components/ui";
+import type { SystemInfo } from "../api/system";
+import { useAsync } from "../lib/hooks";
 import { useDeveloper } from "../state/developer";
 import { useSession } from "../state/session";
+import { useTheme, type ThemeMode } from "../state/theme";
 import { useToast } from "../state/toast";
+import { errorMessage } from "../lib/http";
+import { formatDateTime, formatUptime } from "../lib/format";
 import { httpUrl } from "../lib/base";
+import {
+  Badge, Button, Card, EmptyState, Field, Modal, PageHeader, Spinner, Tabs, Toggle,
+} from "../components/ui";
+import { Icon } from "../components/Icon";
 
-type Tab = "general" | "tls" | "certificates" | "acme" | "developer"
-  | "brands" | "wallpapers" | "account";
-
-const TABS: { id: Tab; label: string }[] = [
-  { id: "general", label: "通用" },
-  { id: "tls", label: "HTTPS / 证书" },
-  { id: "certificates", label: "证书库" },
-  { id: "acme", label: "ACME" },
-  { id: "developer", label: "开发者" },
-  { id: "brands", label: "品牌与下载源" },
-  { id: "wallpapers", label: "壁纸" },
-  { id: "account", label: "账户" },
-];
+type Section = "appearance" | "registry" | "security" | "tls" | "runtime" | "about";
 
 export function SettingsPage() {
-  const { tab } = useParams();
-  const navigate = useNavigate();
-  const active = (TABS.find((entry) => entry.id === tab)?.id ?? "general") as Tab;
-
+  const [section, setSection] = useState<Section>("appearance");
   return (
-    <div className="page">
-      <h1>设置</h1>
-      <div className="tabs">
-        {TABS.map((entry) => (
-          <button
-            key={entry.id}
-            className={`tab${active === entry.id ? " tab-active" : ""}`}
-            onClick={() => navigate(`/settings/${entry.id}`)}
-          >
-            {entry.label}
-          </button>
-        ))}
+    <>
+      <PageHeader title="设置" description="外观、下载源、安全门禁、HTTPS 与运行环境。" />
+      <div className="settings-layout">
+        <nav className="settings-nav">
+          {([
+            ["appearance", "外观", "sun"],
+            ["registry", "下载源", "download"],
+            ["security", "安全", "shield"],
+            ["tls", "HTTPS 证书", "lock"],
+            ["runtime", "运行环境", "cpu"],
+            ["about", "关于", "info"],
+          ] as [Section, string, string][]).map(([id, label, icon]) => (
+            <button key={id} type="button" className={`settings-nav-item ${section === id ? "active" : ""}`} onClick={() => setSection(id)}>
+              <Icon name={icon} size={17} />{label}
+            </button>
+          ))}
+        </nav>
+        <div className="settings-content">
+          {section === "appearance" && <AppearanceSection />}
+          {section === "registry" && <RegistrySection />}
+          {section === "security" && <SecuritySection />}
+          {section === "tls" && <TlsSection />}
+          {section === "runtime" && <RuntimeSection />}
+          {section === "about" && <AboutSection />}
+        </div>
       </div>
-      {active === "general" && <GeneralTab />}
-      {active === "tls" && <TlsTab />}
-      {active === "certificates" && <CertificatesTab />}
-      {active === "acme" && <AcmeTab />}
-      {active === "developer" && <DeveloperTab />}
-      {active === "brands" && <BrandsTab />}
-      {active === "wallpapers" && <WallpapersTab />}
-      {active === "account" && <AccountTab />}
-    </div>
+    </>
   );
 }
 
-// --------------------------------------------------------------- general ----
-
-function GeneralTab() {
+function AppearanceSection() {
+  const [theme, setTheme] = useTheme();
   const toast = useToast();
-  const [registry, setRegistry] = useState<RegistrySettings | null>(null);
+  const wallpapers = useAsync(() => wallpaperApi.list().then((r) => r.wallpapers), []);
+  const [active, setActive] = useState<string>(() => localStorage.getItem("hdsl.wallpaper") ?? "");
+
+  const applyWallpaper = (raw: string) => {
+    const url = raw ? httpUrl(raw) : "";
+    setActive(raw);
+    if (url) {
+      localStorage.setItem("hdsl.wallpaper", raw);
+      document.documentElement.style.setProperty("--wallpaper", `url("${url}")`);
+    } else {
+      localStorage.removeItem("hdsl.wallpaper");
+      document.documentElement.style.removeProperty("--wallpaper");
+    }
+  };
+
+  useEffect(() => {
+    if (active) document.documentElement.style.setProperty("--wallpaper", `url("${httpUrl(active)}")`);
+  }, [active]);
+
+  const upload = async (file: File) => {
+    try {
+      await wallpaperApi.upload(file);
+      toast.push("壁纸已上传", "success");
+      await wallpapers.refresh();
+    } catch (error) {
+      toast.push(errorMessage(error), "error");
+    }
+  };
+
+  return (
+    <>
+      <Card title="主题" subtitle="深色为默认；跟随系统会随 prefers-color-scheme 切换">
+        <div className="theme-grid">
+          {(["dark", "light", "system"] as ThemeMode[]).map((mode) => (
+            <button key={mode} type="button" className={`theme-card ${theme === mode ? "selected" : ""}`} onClick={() => setTheme(mode)}>
+              <span className={`theme-preview theme-${mode}`} />
+              <strong>{mode === "dark" ? "深色" : mode === "light" ? "浅色" : "跟随系统"}</strong>
+            </button>
+          ))}
+        </div>
+      </Card>
+
+      <Card
+        title="壁纸"
+        subtitle="面板会把它作为外壳背景；登录页保持默认渐变"
+        actions={
+          <label className="btn btn-ghost btn-sm">
+            <Icon name="upload" size={16} /><span>上传</span>
+            <input type="file" accept="image/*" hidden onChange={(event) => { const file = event.target.files?.[0]; if (file) void upload(file); event.target.value = ""; }} />
+          </label>
+        }
+      >
+        {wallpapers.loading ? <Spinner /> : wallpapers.error ? <p className="field-error">{wallpapers.error}</p> : (
+          <div className="wallpaper-grid">
+            <button type="button" className={`wallpaper-tile none ${!active ? "selected" : ""}`} onClick={() => applyWallpaper("")}>
+              <Icon name="close" size={18} /> 无壁纸
+            </button>
+            {(wallpapers.data ?? []).map((item) => (
+              <button key={item.id} type="button" className={`wallpaper-tile ${active === item.url ? "selected" : ""}`} onClick={() => applyWallpaper(item.url)}>
+                <img src={item.url} alt={item.name} loading="lazy" />
+                <span>{item.name}{item.builtin ? " · 内置" : ""}</span>
+              </button>
+            ))}
+          </div>
+        )}
+      </Card>
+    </>
+  );
+}
+
+function RegistrySection() {
+  const toast = useToast();
+  const registry = useAsync(() => registryApi.get(), []);
   const [preset, setPreset] = useState("");
   const [custom, setCustom] = useState("");
-  const [retention, setRetention] = useState<{ auditDays: number; panelDays: number } | null>(null);
-  const [plain, setPlain] = useState<{ enhanced: boolean } | null>(null);
-  const [trust, setTrust] = useState<Record<string, unknown> | null>(null);
-  const [error, setError] = useState<unknown>(null);
-  const [testing, setTesting] = useState(false);
-  const [testResult, setTestResult] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [test, setTest] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    registryApi.get()
-      .then((answer) => {
-        setRegistry(answer);
-        setPreset(answer.preset);
-        setCustom(answer.registry);
-      })
-      .catch(setError);
-    logRetentionApi.get().then((answer) =>
-      setRetention({ auditDays: answer.auditDays, panelDays: answer.panelDays })).catch(() => undefined);
-    plainSettingsApi.get().then(setPlain).catch(() => undefined);
-    networkApi.trust().then((answer) => setTrust(answer as Record<string, unknown>)).catch(() => undefined);
-  }, []);
+    if (!registry.data) return;
+    setPreset(registry.data.preset);
+    setCustom(registry.data.preset === "custom" ? registry.data.registry : "");
+  }, [registry.data]);
 
-  if (error) return <ErrorNote error={error} />;
-  if (!registry) return <Spinner label="加载设置…" />;
+  const isCustom = preset === "custom";
+  const validateCustom = (value: string): string | null => {
+    if (!value) return "请填写地址";
+    if (value.length > 200) return "地址不能超过 200 个字符";
+    let url: URL;
+    try {
+      url = new URL(value);
+    } catch {
+      return "不是合法 URL";
+    }
+    if (!["http:", "https:"].includes(url.protocol)) return "只允许 http/https";
+    if (url.username || url.password) return "不允许包含用户名或密码";
+    if (url.search || url.hash) return "不允许查询串或片段";
+    if (/[\s"'`\\#$;|&@]/.test(value)) return "包含不允许的字符";
+    return null;
+  };
+  const customError = isCustom ? validateCustom(custom) : null;
 
-  return (
-    <div>
-      <div className="card" style={{ marginBottom: 14 }}>
-        <h2>下载源（npm registry）</h2>
-        <Field label="预设镜像">
-          <select
-            className="input"
-            value={preset}
-            onChange={(e) => {
-              setPreset(e.target.value);
-              const found = registry.presets.find((entry) => String(entry.id ?? entry.name ?? "") === e.target.value);
-              const url = found?.url ?? found?.registry;
-              if (typeof url === "string" && url) setCustom(url);
-            }}
-          >
-            {registry.presets.map((entry) => {
-              const id = String(entry.id ?? entry.name);
-              return <option key={id} value={id}>{String(entry.label ?? entry.name ?? id)}</option>;
-            })}
-          </select>
-        </Field>
-        <Field label="当前生效" hint={`来源：${registry.source}；生效地址：${registry.effective}`}>
-          <input
-            className="input"
-            value={custom}
-            onChange={(e) => { setCustom(e.target.value); setPreset("custom"); }}
-          />
-        </Field>
-        <div className="row">
-          <button
-            className="btn btn-primary btn-sm"
-            onClick={async () => {
-              try {
-                setRegistry(await registryApi.save(
-                  preset === "custom" ? { preset: "custom", registry: custom } : { preset }));
-                toast.success("下载源已保存，立即生效");
-              } catch (e) { toast.error(e); }
-            }}
-          >
-            保存
-          </button>
-          <button
-            className="btn btn-sm"
-            disabled={testing}
-            onClick={async () => {
-              setTesting(true);
-              setTestResult(null);
-              try {
-                const answer = await registryApi.test(custom);
-                setTestResult(answer.ok ? `可达，${answer.millis} ms` : `失败（HTTP ${answer.status ?? "?"}）`);
-              } catch (e) {
-                setTestResult(e instanceof Error ? e.message : String(e));
-              } finally {
-                setTesting(false);
-              }
-            }}
-          >
-            {testing ? "测速中…" : "测速"}
-          </button>
-          {testResult && <span className="hint">{testResult}</span>}
-        </div>
-      </div>
-
-      <div className="card" style={{ marginBottom: 14 }}>
-        <h2>日志保留</h2>
-        {!retention ? <Spinner /> : (
-          <>
-            <div className="row">
-              <Field label="审计日志（天）">
-                <input
-                  className="input" style={{ maxWidth: 140 }} type="number" min={180} max={1460}
-                  value={retention.auditDays}
-                  onChange={(e) => setRetention({ ...retention, auditDays: Number(e.target.value) })}
-                />
-              </Field>
-              <Field label="面板日志（天）">
-                <input
-                  className="input" style={{ maxWidth: 140 }} type="number" min={180} max={1460}
-                  value={retention.panelDays}
-                  onChange={(e) => setRetention({ ...retention, panelDays: Number(e.target.value) })}
-                />
-              </Field>
-            </div>
-            <button
-              className="btn btn-sm"
-              onClick={async () => {
-                try {
-                  await logRetentionApi.save(retention);
-                  toast.success("已保存（需要开发者提权）");
-                } catch (e) { toast.error(e); }
-              }}
-            >
-              保存保留窗口
-            </button>
-          </>
-        )}
-      </div>
-
-      <div className="card" style={{ marginBottom: 14 }}>
-        <h2>纯文本版增强</h2>
-        {plain ? (
-          <>
-            <label className="row-tight">
-              <input
-                type="checkbox"
-                checked={plain.enhanced}
-                onChange={async (e) => {
-                  const next = e.target.checked;
-                  try {
-                    await plainSettingsApi.save(next);
-                    setPlain({ enhanced: next });
-                    toast.success("已保存");
-                  } catch (err) { toast.error(err); }
-                }}
-              />
-              /plain 增强模式（长轮询、ES5 poller、服务端 markdown）
-            </label>
-          </>
-        ) : <Spinner />}
-      </div>
-
-      <div className="card">
-        <h2>出站 TLS 信任</h2>
-        {trust ? (
-          <dl className="kv">
-            <dt>模式</dt><dd>{String(trust.mode ?? "—")}</dd>
-            <dt>接受至</dt><dd>{String(trust.acceptedUntil ?? "—")}</dd>
-            {trust.explanation ? <><dt>说明</dt><dd>{String(trust.explanation)}</dd></> : null}
-          </dl>
-        ) : <Spinner />}
-        <p className="hint">
-          仅当这台机器前面有你能信任的中间代理（杀毒软件 / 网关 / 加速器）时才打开这个窗口。
-        </p>
-        <div className="row">
-          <button
-            className="btn btn-sm btn-danger"
-            onClick={async () => {
-              const sentence = window.prompt(
-                "打开信任窗口需要原样输入确认句：\n我了解风险", "我了解风险");
-              if (sentence !== "我了解风险") return;
-              try {
-                setTrust(await networkApi.openTrust(60, sentence) as Record<string, unknown>);
-                toast.success("信任窗口已打开 60 分钟");
-              } catch (e) { toast.error(e); }
-            }}
-          >
-            打开 60 分钟信任窗口
-          </button>
-          <button
-            className="btn btn-sm"
-            onClick={async () => {
-              try {
-                await networkApi.closeTrust();
-                setTrust(await networkApi.trust() as Record<string, unknown>);
-                toast.success("信任窗口已关闭");
-              } catch (e) { toast.error(e); }
-            }}
-          >
-            关闭
-          </button>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-// ------------------------------------------------------------------- tls ----
-
-function TlsTab() {
-  const toast = useToast();
-  const [state, setState] = useState<TlsState | null>(null);
-  const [error, setError] = useState<unknown>(null);
-  const certRef = useRef<HTMLInputElement | null>(null);
-  const keyRef = useRef<HTMLInputElement | null>(null);
-  const p12Ref = useRef<HTMLInputElement | null>(null);
-  const [p12Password, setP12Password] = useState("");
-
-  const reload = () => tlsApi.get().then(setState).catch(setError);
-  useEffect(() => { reload(); }, []);
-
-  if (error) return <ErrorNote error={error} onRetry={reload} />;
-  if (!state) return <Spinner label="读取证书状态…" />;
-
-  const uploadPem = async () => {
-    const cert = certRef.current?.files?.[0];
-    const key = keyRef.current?.files?.[0];
-    if (!cert || !key) {
-      toast.error(new Error("同时选择证书文件和私钥文件"));
+  const save = async () => {
+    setError(null);
+    if (customError) {
+      setError(customError);
       return;
     }
-    const form = new FormData();
-    form.append("certFile", cert);
-    form.append("keyFile", key);
+    setBusy(true);
     try {
-      await tlsApi.upload(form);
-      toast.success("证书已应用（热重载）");
-      reload();
-    } catch (e) { toast.error(e); }
-  };
-
-  const uploadP12 = async () => {
-    const p12 = p12Ref.current?.files?.[0];
-    if (!p12) {
-      toast.error(new Error("选择 PKCS#12 / JKS 文件"));
-      return;
+      const answer = await registryApi.save(isCustom ? { preset, registry: custom } : { preset });
+      registry.setData(answer);
+      toast.push("下载源已保存", "success");
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(false);
     }
-    const form = new FormData();
-    form.append("p12File", p12);
-    if (p12Password) form.append("password", p12Password);
-    try {
-      await tlsApi.upload(form);
-      toast.success("密钥库已应用（热重载）");
-      reload();
-    } catch (e) { toast.error(e); }
   };
 
-  return (
-    <div>
-      <div className="card" style={{ marginBottom: 14 }}>
-        <h2>当前状态</h2>
-        <dl className="kv">
-          <dt>HTTPS</dt>
-          <dd>{state.https
-            ? <span className="badge badge-ok">已启用</span>
-            : <span className="badge badge-warn">明文 HTTP</span>}</dd>
-          <dt>来源</dt><dd>{String(state.source ?? "—")}</dd>
-          {state.subject && <><dt>主体</dt><dd>{state.subject}</dd></>}
-          {state.issuer && <><dt>签发者</dt><dd>{state.issuer}</dd></>}
-          {state.expires && <><dt>到期</dt><dd>{state.expires}</dd></>}
-          {state.fingerprintSha256 && (
-            <>
-              <dt>SHA-256</dt>
-              <dd><code>{state.fingerprintSha256}</code> <CopyButton text={state.fingerprintSha256} /></dd>
-            </>
-          )}
-          {state.sans && <><dt>SAN</dt><dd>{(state.sans as string[]).join("、")}</dd></>}
-        </dl>
-        <div className="card-actions">
-          <button
-            className="btn btn-sm"
-            onClick={async () => {
-              try {
-                await tlsApi.selfSigned();
-                toast.success("自签证书已生成并应用");
-                reload();
-              } catch (e) { toast.error(e); }
-            }}
-          >
-            生成自签证书
-          </button>
-        </div>
-      </div>
+  const probe = async () => {
+    setBusy(true);
+    setTest(null);
+    try {
+      const answer = await registryApi.test(isCustom ? custom : undefined);
+      setTest(`${answer.ok ? "可用" : "不可用"} · ${answer.millis} ms${answer.status ? ` · HTTP ${answer.status}` : ""}`);
+    } catch (e) {
+      setTest(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  };
 
-      <div className="card" style={{ marginBottom: 14 }}>
-        <h2>上传 PEM 证书对</h2>
-        <Field label="证书文件（.pem/.crt）">
-          <input className="input" type="file" ref={certRef} accept=".pem,.crt,.cer" />
-        </Field>
-        <Field label="私钥文件（.key/.pem）">
-          <input className="input" type="file" ref={keyRef} accept=".key,.pem" />
-        </Field>
-        <button className="btn btn-primary btn-sm" onClick={() => void uploadPem()}>上传并热应用</button>
-      </div>
-
-      <div className="card">
-        <h2>上传 PKCS#12 / JKS / JCEKS</h2>
-        <Field label="密钥库文件">
-          <input className="input" type="file" ref={p12Ref} accept=".p12,.pfx,.jks,.jceks" />
-        </Field>
-        <Field label="口令（可留空）">
-          <input className="input" type="password" value={p12Password}
-            onChange={(e) => setP12Password(e.target.value)} />
-        </Field>
-        <button className="btn btn-primary btn-sm" onClick={() => void uploadP12()}>上传并热应用</button>
-      </div>
-    </div>
-  );
-}
-
-// ---------------------------------------------------------- certificates ----
-
-function CertificatesTab() {
-  const toast = useToast();
-  const [data, setData] = useState<Record<string, unknown> | null>(null);
-  const [error, setError] = useState<unknown>(null);
-
-  const reload = () => certificatesApi.list()
-    .then((answer) => setData(answer as Record<string, unknown>))
-    .catch(setError);
-  useEffect(() => { reload(); }, []);
-
-  if (error) return <ErrorNote error={error} onRetry={reload} />;
-  if (!data) return <Spinner label="读取证书注册表…" />;
-
-  const groups = Array.isArray(data.groups) ? data.groups as Record<string, unknown>[] : [];
-  const items = Array.isArray(data.certificates) ? data.certificates as Record<string, unknown>[] : [];
-  const rows = groups.length > 0 ? groups : items;
+  const data: RegistrySettings | null = registry.data ?? null;
 
   return (
-    <div className="card">
-      <h2>证书库（按主域名分组，SNI）</h2>
-      {rows.length === 0 && <p className="hint">注册表是空的。上传或用 ACME 签发一张。</p>}
-      <div className="table-wrap">
-        <table className="table">
-          <thead><tr><th>条目</th><th>状态</th><th /></tr></thead>
-          <tbody>
-            {rows.map((row, index) => {
-              const id = String(row.id ?? row.apex ?? index);
-              return (
-                <tr key={id}>
-                  <td>
-                    <strong>{id}</strong>
-                    <pre className="hint" style={{ margin: "4px 0 0", whiteSpace: "pre-wrap" }}>
-                      {JSON.stringify(row, null, 1)}
-                    </pre>
-                  </td>
-                  <td>{row.active ? <span className="badge badge-ok">生效中</span> : <span className="badge badge-idle">备用</span>}</td>
-                  <td>
-                    <div className="row-tight">
-                      {!row.active && (
-                        <button className="btn btn-sm" onClick={async () => {
-                          try { await certificatesApi.activate(id); toast.success("已切换"); reload(); }
-                          catch (e) { toast.error(e); }
-                        }}>启用</button>
-                      )}
-                      <button className="btn btn-sm" onClick={async () => {
-                        try { await certificatesApi.issue(id); toast.success("签发任务已启动"); reload(); }
-                        catch (e) { toast.error(e); }
-                      }}>签发</button>
-                      <button className="btn btn-sm btn-danger" onClick={async () => {
-                        if (!window.confirm(`删除证书 ${id}？`)) return;
-                        try { await certificatesApi.remove(id); toast.success("已删除"); reload(); }
-                        catch (e) { toast.error(e); }
-                      }}>删除</button>
-                    </div>
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      </div>
-    </div>
-  );
-}
-
-// ------------------------------------------------------------------ acme ----
-
-function AcmeTab() {
-  const toast = useToast();
-  const [data, setData] = useState<Record<string, unknown> | null>(null);
-  const [error, setError] = useState<unknown>(null);
-
-  const reload = () => acmeApi.describe()
-    .then((answer) => setData(answer as Record<string, unknown>))
-    .catch(setError);
-  useEffect(() => { reload(); }, []);
-
-  if (error) return <ErrorNote error={error} onRetry={reload} />;
-  if (!data) return <Spinner label="读取 ACME 设置…" />;
-
-  return (
-    <div className="card">
-      <h2>ACME DNS-01 自动签发</h2>
-      <p className="hint">
-        支持 Cloudflare、阿里云、腾讯云 DNSPod API 3.0、GoDaddy、DigitalOcean、Vultr。
-        凭据写操作需要开发者提权 + 面板密码；凭据存 <code>auth/acme.json</code>（0600）。
-      </p>
-      <pre className="log-view" style={{ height: 300 }}>{JSON.stringify(data, null, 2)}</pre>
-      <div className="card-actions">
-        <button className="btn btn-sm" onClick={async () => {
-          try { await acmeApi.issueNow(); toast.success("签发已触发"); reload(); }
-          catch (e) { toast.error(e); }
-        }}>立即签发 / 续期</button>
-        <button className="btn btn-sm" onClick={async () => {
-          try { await acmeApi.testCredentials(); toast.success("凭据测试完成"); reload(); }
-          catch (e) { toast.error(e); }
-        }}>测试凭据</button>
-        <button className="btn btn-sm btn-danger" onClick={async () => {
-          try { await acmeApi.disable(); toast.success("ACME 已停用"); reload(); }
-          catch (e) { toast.error(e); }
-        }}>停用 ACME</button>
-      </div>
-      <p className="hint">
-        完整的 provider / 域名 / 凭据编辑请走 REST：<code>PUT api/settings/acme</code> 与
-        <code>PUT api/settings/acme/credentials</code>（本页展示当前生效值）。
-      </p>
-    </div>
-  );
-}
-
-// ------------------------------------------------------------- developer ----
-
-function DeveloperTab() {
-  const toast = useToast();
-  const { status, refresh, requestElevation } = useDeveloper();
-  const [password, setPassword] = useState("");
-  const [confirm, setConfirm] = useState("");
-  const [adminPassword, setAdminPassword] = useState("");
-  const [currentDev, setCurrentDev] = useState("");
-
-  if (!status) return <Spinner label="读取开发者状态…" />;
-
-  return (
-    <div>
-      <div className="card" style={{ marginBottom: 14 }}>
-        <h2>提权状态</h2>
-        <dl className="kv">
-          <dt>提权</dt>
-          <dd>{status.elevated
-            ? <span className="badge badge-ok">已提权{status.expiresAt ? `（至 ${status.expiresAt}）` : ""}</span>
-            : <span className="badge badge-idle">未提权</span>}</dd>
-          <dt>开发者密码</dt>
-          <dd>{status.devPasswordSet ? "已设置" : "未设置"}</dd>
-          <dt>Web Shell / 终端</dt>
-          <dd>{status.webShellEnabled
-            ? <span className="badge badge-ok">开启</span>
-            : <span className="badge badge-bad">关闭</span>}</dd>
-          <dt>HTTPS</dt>
-          <dd>{status.https ? "是" : "否（明文下终端不可用）"}</dd>
-          {status.guardScope && <><dt>guard 范围</dt><dd>{String(status.guardScope)}</dd></>}
-        </dl>
-        <div className="card-actions">
-          {!status.elevated && (
-            <button className="btn btn-primary btn-sm" onClick={() => void requestElevation()}>
-              提权（30 分钟滑动）
-            </button>
-          )}
-          {status.elevated && (
-            <>
-              <button className="btn btn-sm" onClick={async () => {
-                try { await developerApi.extend(); toast.success("已延长"); await refresh(); }
-                catch (e) { toast.error(e); }
-              }}>延长</button>
-              <button className="btn btn-sm" onClick={async () => {
-                try { await developerApi.revoke(); toast.success("已撤销提权"); await refresh(); }
-                catch (e) { toast.error(e); }
-              }}>撤销</button>
-            </>
-          )}
-          <button className="btn btn-sm" onClick={async () => {
-            try {
-              await developerApi.setWebShell(!status.webShellEnabled);
-              toast.success(status.webShellEnabled ? "终端已关闭" : "终端已开启");
-              await refresh();
-            } catch (e) { toast.error(e); }
-          }}>
-            {status.webShellEnabled ? "关闭 Web Shell" : "开启 Web Shell"}
-          </button>
-        </div>
-      </div>
-
-      <div className="card">
-        <h2>{status.devPasswordSet ? "修改开发者密码" : "设置开发者密码"}</h2>
-        <Field label="面板密码（确认身份）">
-          <input className="input" type="password" value={adminPassword}
-            onChange={(e) => setAdminPassword(e.target.value)} autoComplete="off" />
-        </Field>
-        {status.devPasswordSet && (
-          <Field label="当前开发者密码">
-            <input className="input" type="password" value={currentDev}
-              onChange={(e) => setCurrentDev(e.target.value)} autoComplete="off" />
-          </Field>
-        )}
-        <Field label="新开发者密码">
-          <input className="input" type="password" value={password}
-            onChange={(e) => setPassword(e.target.value)} autoComplete="new-password" />
-        </Field>
-        <Field label="确认新密码">
-          <input className="input" type="password" value={confirm}
-            onChange={(e) => setConfirm(e.target.value)} autoComplete="new-password" />
-        </Field>
-        <div className="row">
-          <button
-            className="btn btn-primary btn-sm"
-            disabled={!adminPassword || !password || password !== confirm
-              || (status.devPasswordSet && !currentDev)}
-            onClick={async () => {
-              try {
-                await developerApi.setPassword(adminPassword, password, confirm,
-                  status.devPasswordSet ? currentDev : undefined);
-                toast.success("开发者密码已保存");
-                setPassword(""); setConfirm(""); setCurrentDev(""); setAdminPassword("");
-                await refresh();
-              } catch (e) { toast.error(e); }
-            }}
-          >
-            保存密码
-          </button>
-          {status.devPasswordSet && (
-            <button className="btn btn-sm btn-danger" onClick={async () => {
-              if (!window.confirm("移除开发者密码？终端与敏感设置将失去第二因子。")) return;
-              try {
-                await developerApi.clearPassword(adminPassword, currentDev);
-                toast.success("开发者密码已移除");
-                await refresh();
-              } catch (e) { toast.error(e); }
-            }}>移除密码</button>
-          )}
-        </div>
-      </div>
-    </div>
-  );
-}
-
-// ---------------------------------------------------------------- brands ----
-
-function BrandsTab() {
-  const [data, setData] = useState<Record<string, unknown> | null>(null);
-  const [error, setError] = useState<unknown>(null);
-
-  useEffect(() => {
-    brandSettingsApi.page()
-      .then((answer) => setData(answer as Record<string, unknown>))
-      .catch(setError);
-  }, []);
-
-  if (error) return <ErrorNote error={error} />;
-  if (!data) return <Spinner label="加载品牌设置…" />;
-
-  return (
-    <div className="card">
-      <h2>品牌策略与下载源</h2>
-      <p className="hint">
-        只读视图：单实例 / 固定挂载 / 本地源码构建等策略开关走
-        <code>PUT api/settings/brands/policy/&lt;brand&gt;</code>（需提权），
-        PyPI / CPython / release 源走 <code>POST api/settings/brands/sources</code>。
-      </p>
-      <pre className="log-view" style={{ height: 420 }}>{JSON.stringify(data, null, 2)}</pre>
-    </div>
-  );
-}
-
-// ------------------------------------------------------------ wallpapers ----
-
-interface Wallpaper {
-  id: string; name: string; url: string; builtin: boolean;
-  width?: number; height?: number; bytes?: number;
-}
-
-function WallpapersTab() {
-  const toast = useToast();
-  const [items, setItems] = useState<Wallpaper[] | null>(null);
-  const [error, setError] = useState<unknown>(null);
-  const fileRef = useRef<HTMLInputElement | null>(null);
-
-  const reload = () => wallpapersApi.list()
-    .then((answer) => setItems(answer.wallpapers ?? []))
-    .catch(setError);
-  useEffect(() => { reload(); }, []);
-
-  if (error) return <ErrorNote error={error} onRetry={reload} />;
-  if (!items) return <Spinner label="加载壁纸…" />;
-
-  return (
-    <div className="card">
-      <h2>壁纸</h2>
-      <div className="row" style={{ marginBottom: 12 }}>
-        <button className="btn btn-sm" onClick={() => fileRef.current?.click()}>上传壁纸</button>
-        <span className="hint">只收静态位图（SVG 与动图会被拒）。</span>
-        <input
-          ref={fileRef} type="file" accept="image/*" style={{ display: "none" }}
-          onChange={async (event) => {
-            const file = event.target.files?.[0];
-            event.target.value = "";
-            if (!file) return;
-            try {
-              await wallpapersApi.upload(file);
-              toast.success("已上传");
-              reload();
-            } catch (e) { toast.error(e); }
-          }}
-        />
-      </div>
-      <div className="cards">
-        {items.map((item) => (
-          <div className="card" key={item.id}>
-            <h2>{item.name}</h2>
-            <img
-              src={httpUrl(item.url)}
-              alt={item.name}
-              loading="lazy"
-              style={{ width: "100%", height: 110, objectFit: "cover", borderRadius: 6, marginBottom: 6 }}
-            />
-            <div className="hint">
-              {item.width && item.height ? `${item.width}×${item.height} · ` : ""}
-              {item.builtin ? "内置" : "用户上传"}
-            </div>
-            {!item.builtin && (
-              <div className="card-actions">
-                <button className="btn btn-sm btn-danger" onClick={async () => {
-                  try { await wallpapersApi.remove(item.id); toast.success("已删除"); reload(); }
-                  catch (e) { toast.error(e); }
-                }}>删除</button>
-              </div>
+    <Card title="下载源" subtitle="保存后立即影响新的安装与构建；选择“跟随部署环境”即清空面板设置">
+      {registry.loading && !data ? <Spinner label="读取设置…" /> : registry.error ? <EmptyState icon="error" title="读取失败" description={registry.error} /> : data ? (
+        <>
+          <div className="form-grid">
+            <Field label="预设" hint="预设列表由服务端下发，界面不硬编码">
+              <select className="input" value={preset} onChange={(event) => setPreset(event.target.value)}>
+                <option value="environment">跟随部署环境（默认）</option>
+                {data.presets.map((item) => (
+                  <option key={String(item.id)} value={String(item.id)}>
+                    {String(item.name ?? item.id)}
+                  </option>
+                ))}
+                <option value="custom">自定义…</option>
+              </select>
+            </Field>
+            {isCustom && (
+              <Field label="自定义地址" error={customError ?? undefined} hint="只允许 http/https，不要带查询串或用户口令">
+                <input className="input mono" value={custom} onChange={(event) => setCustom(event.target.value)} placeholder="https://registry.example.com" />
+              </Field>
             )}
           </div>
-        ))}
-      </div>
-    </div>
+          {isCustom && customError ? null : (
+            <p className="muted small registry-note">
+              {data.presets.find((item) => String(item.id) === preset)?.note ?? "保存后对新安装的实例与构建生效。"}
+            </p>
+          )}
+          <div className="registry-current">
+            <span>当前生效</span>
+            <Badge tone="accent">{data.source}</Badge>
+            <span className="mono">{data.effective}</span>
+          </div>
+          {test && <div className="note note-info"><Icon name="info" size={16} /><span>{test}</span></div>}
+          {error && <div className="field-error">{error}</div>}
+          <div className="settings-actions">
+            <Button variant="ghost" icon="activity" loading={busy} onClick={() => void probe()}>测速</Button>
+            <Button variant="primary" icon="check" loading={busy} disabled={Boolean(customError)} onClick={() => void save()}>保存</Button>
+          </div>
+          <p className="muted small">优先级：面板设置 → NPM_CONFIG_REGISTRY → 官方默认。pnpm 11 还会重写全局 config.yaml 的 registry 行。</p>
+        </>
+      ) : null}
+    </Card>
   );
 }
 
-// --------------------------------------------------------------- account ----
-
-function AccountTab() {
+function SecuritySection() {
+  const dev = useDeveloper();
   const toast = useToast();
-  const { username, logout } = useSession();
-  const navigate = useNavigate();
-  const [currentPassword, setCurrentPassword] = useState("");
-  const [newPassword, setNewPassword] = useState("");
-  const [newUsername, setNewUsername] = useState(username ?? "");
+  const { username } = useSession();
+  const [adminPassword, setAdminPassword] = useState("");
+  const [devPassword, setDevPassword] = useState("");
+  const [confirm, setConfirm] = useState("");
+  const [currentDev, setCurrentDev] = useState("");
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [panelPassword, setPanelPassword] = useState({ current: "", next: "", confirm: "" });
+  const status = dev.status;
+  const [guardScope, setGuardScope] = useState(status?.guardScope ?? "off");
+
+  useEffect(() => {
+    if (status?.guardScope) setGuardScope(status.guardScope);
+  }, [status?.guardScope]);
+
+  const setDev = async () => {
+    setError(null);
+    if (devPassword !== confirm) {
+      setError("两次输入的开发者密码不一致");
+      return;
+    }
+    setBusy("dev-password");
+    try {
+      await developerApi.setPassword(adminPassword, devPassword, confirm, status?.devPasswordSet ? currentDev : undefined);
+      toast.push("开发者密码已更新", "success");
+      setAdminPassword(""); setDevPassword(""); setConfirm(""); setCurrentDev("");
+      await dev.refresh();
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const clearDev = async () => {
+    if (!window.confirm("清除开发者密码会同时清掉所有提权与 agent 票据。继续？")) return;
+    setBusy("dev-clear");
+    try {
+      await developerApi.clearPassword(adminPassword, currentDev);
+      toast.push("开发者密码已清除", "success");
+      await dev.refresh();
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const toggleShell = async (enabled: boolean) => {
+    setBusy("shell");
+    try {
+      await developerApi.setWebShell(enabled);
+      toast.push(enabled ? "Web Shell 已开启" : "Web Shell 已关闭", "success");
+      await dev.refresh();
+    } catch (e) {
+      toast.push(errorMessage(e), "error");
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const applyGuard = async () => {
+    setBusy("guard");
+    try {
+      await developerApi.setGuardScope(guardScope);
+      toast.push("守卫范围已更新", "success");
+      await dev.refresh();
+    } catch (e) {
+      toast.push(errorMessage(e), "error");
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const changePanelPassword = async () => {
+    if (panelPassword.next !== panelPassword.confirm) {
+      toast.push("两次输入的新密码不一致", "error");
+      return;
+    }
+    setBusy("panel-password");
+    try {
+      await authApi.changePassword(panelPassword.current, panelPassword.next);
+      setPanelPassword({ current: "", next: "", confirm: "" });
+      toast.push("面板密码已更新，其它会话已注销", "success");
+    } catch (e) {
+      toast.push(errorMessage(e), "error");
+    } finally {
+      setBusy(null);
+    }
+  };
 
   return (
-    <div>
-      <div className="card" style={{ marginBottom: 14 }}>
-        <h2>修改密码</h2>
-        <Field label="当前密码">
-          <input className="input" type="password" value={currentPassword}
-            onChange={(e) => setCurrentPassword(e.target.value)} autoComplete="current-password" />
-        </Field>
-        <Field label="新密码" hint="修改后其他设备的会话会被登出。">
-          <input className="input" type="password" value={newPassword}
-            onChange={(e) => setNewPassword(e.target.value)} autoComplete="new-password" />
-        </Field>
-        <button
-          className="btn btn-primary btn-sm"
-          disabled={!currentPassword || newPassword.length < 8}
-          onClick={async () => {
-            try {
-              await authApi.changePassword(currentPassword, newPassword);
-              toast.success("密码已修改");
-              setCurrentPassword(""); setNewPassword("");
-            } catch (e) { toast.error(e); }
-          }}
-        >
-          修改密码
-        </button>
-      </div>
+    <>
+      <Card title="开发者模式" subtitle="第二因子：30 分钟滑动，可延长一次到 3 小时">
+        <div className="security-status">
+          <div>
+            <span className="muted">当前</span>
+            <strong>{status?.elevated ? "已提权" : status?.devPasswordSet ? "未提权" : "未设置密码"}</strong>
+          </div>
+          <div>
+            <span className="muted">HTTPS</span>
+            <Badge tone={status?.https ? "success" : "warning"}>{status?.https ? "是" : "否"}</Badge>
+          </div>
+          <div>
+            <span className="muted">Web Shell</span>
+            <Badge tone={status?.webShellEnabled ? "success" : "muted"}>{status?.webShellEnabled ? "开启" : "关闭"}</Badge>
+          </div>
+          <div>
+            <span className="muted">守卫范围</span>
+            <Badge tone="muted">{status?.guardScope ?? "off"}</Badge>
+          </div>
+          {status?.expiresAt && <div><span className="muted">到期</span><span>{formatDateTime(status.expiresAt)}</span></div>}
+        </div>
+        <div className="settings-actions">
+          {status?.elevated ? (
+            <>
+              <Button variant="ghost" icon="clock" onClick={() => void dev.extend()}>延长</Button>
+              <Button variant="ghost" icon="lock" onClick={() => void dev.revoke()}>退出开发者模式</Button>
+            </>
+          ) : (
+            <Button variant="tonal" icon="shield" onClick={() => dev.askElevation()}>输入开发者密码</Button>
+          )}
+          {!status?.https && <span className="field-error">终端与提权只在 HTTPS 下可用</span>}
+        </div>
+        <Toggle
+          checked={Boolean(status?.webShellEnabled)}
+          onChange={(value) => void toggleShell(value)}
+          disabled={busy === "shell"}
+          label="实例终端（Web Shell）"
+          hint="关闭后终端接口一律 403；已打开的终端不受影响"
+        />
+        <div className="guard-row">
+          <div>
+            <div className="toggle-label">开发者守卫范围</div>
+            <div className="toggle-hint">把提权扩到反代、实例写操作或全部 API；只挡新进门，不动已经在跑的活</div>
+          </div>
+          <select className="input input-sm guard-select" value={guardScope} onChange={(event) => setGuardScope(event.target.value)}>
+            <option value="off">关闭（off）</option>
+            <option value="proxy">反代（proxy）</option>
+            <option value="instance">实例写操作（instance）</option>
+            <option value="all">全部 API（all）</option>
+          </select>
+          <Button size="sm" variant="tonal" loading={busy === "guard"} onClick={() => void applyGuard()}>应用</Button>
+        </div>
+      </Card>
 
-      <div className="card" style={{ marginBottom: 14 }}>
-        <h2>修改用户名</h2>
-        <Field label="新用户名" hint="当前会话保留，其他会话被登出。">
-          <input className="input" value={newUsername}
-            onChange={(e) => setNewUsername(e.target.value)} maxLength={32} />
-        </Field>
-        <button
-          className="btn btn-sm"
-          disabled={!newUsername.trim() || newUsername === username}
-          onClick={async () => {
-            try {
-              await authApi.changeUsername(newUsername.trim());
-              toast.success("用户名已修改");
-            } catch (e) { toast.error(e); }
-          }}
-        >
-          修改用户名
-        </button>
-      </div>
+      <Card title={status?.devPasswordSet ? "修改开发者密码" : "设置开发者密码"} subtitle="设置/修改需要面板密码证明身份">
+        <div className="form-grid">
+          <Field label="面板密码"><input className="input" type="password" value={adminPassword} onChange={(event) => setAdminPassword(event.target.value)} /></Field>
+          {status?.devPasswordSet && (
+            <Field label="当前开发者密码"><input className="input" type="password" value={currentDev} onChange={(event) => setCurrentDev(event.target.value)} /></Field>
+          )}
+          <Field label="新的开发者密码"><input className="input" type="password" value={devPassword} onChange={(event) => setDevPassword(event.target.value)} /></Field>
+          <Field label="确认新密码"><input className="input" type="password" value={confirm} onChange={(event) => setConfirm(event.target.value)} /></Field>
+        </div>
+        {error && <div className="field-error">{error}</div>}
+        <div className="settings-actions">
+          {status?.devPasswordSet && <Button variant="danger" loading={busy === "dev-clear"} onClick={() => void clearDev()}>清除开发者密码</Button>}
+          <Button variant="primary" loading={busy === "dev-password"} onClick={() => void setDev()}>保存开发者密码</Button>
+        </div>
+      </Card>
 
-      <div className="card">
-        <h2>会话</h2>
-        <button
-          className="btn btn-danger btn-sm"
-          onClick={async () => {
-            await logout();
-            navigate("/login");
-          }}
-        >
-          退出登录
-        </button>
-      </div>
-    </div>
+      <Card title="面板账户" subtitle={username ? `当前登录：${username}` : undefined}>
+        <div className="form-grid">
+          <Field label="当前面板密码"><input className="input" type="password" value={panelPassword.current} onChange={(event) => setPanelPassword((s) => ({ ...s, current: event.target.value }))} /></Field>
+          <Field label="新密码"><input className="input" type="password" value={panelPassword.next} onChange={(event) => setPanelPassword((s) => ({ ...s, next: event.target.value }))} /></Field>
+          <Field label="确认新密码"><input className="input" type="password" value={panelPassword.confirm} onChange={(event) => setPanelPassword((s) => ({ ...s, confirm: event.target.value }))} /></Field>
+        </div>
+        <div className="settings-actions">
+          <Button variant="primary" loading={busy === "panel-password"} onClick={() => void changePanelPassword()}>修改面板密码</Button>
+        </div>
+        <p className="muted small">修改后，同用户的其它浏览器会话会立即失效；当前会话保留。</p>
+      </Card>
+    </>
+  );
+}
+
+function TlsSection() {
+  const toast = useToast();
+  const dev = useDeveloper();
+  const tls = useAsync(() => tlsApi.get(), []);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [p12, setP12] = useState("");
+  const [certFile, setCertFile] = useState<File | null>(null);
+  const [keyFile, setKeyFile] = useState<File | null>(null);
+
+  const state: TlsState | null = tls.data ?? null;
+
+  const selfSign = async () => {
+    setBusy("self");
+    setError(null);
+    try {
+      const answer = await tlsApi.selfSigned({});
+      toast.push(answer.restartRequired ? "已写入配置，重启后生效" : "自签证书已生效", "success");
+      await tls.refresh();
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const upload = async () => {
+    setError(null);
+    if (!certFile || !keyFile) {
+      setError("请选择证书与私钥（PEM）");
+      return;
+    }
+    const form = new FormData();
+    form.append("certFile", certFile);
+    form.append("keyFile", keyFile);
+    if (p12) form.append("password", p12);
+    setBusy("upload");
+    try {
+      const answer = await tlsApi.upload(form);
+      toast.push(answer.restartRequired ? "证书已保存，重启后生效" : "证书已热切换", "success");
+      await tls.refresh();
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <Card
+      title="HTTPS 证书"
+      subtitle="证书上传是热切换；失败会回滚并提示重启"
+      actions={<Button variant="ghost" icon="refresh" onClick={() => void tls.refresh()}>刷新</Button>}
+    >
+      {tls.loading && !state ? <Spinner /> : tls.error ? <EmptyState icon="error" title="读取失败" description={tls.error} /> : state ? (
+        <>
+          <div className="security-status">
+            <div><span className="muted">状态</span><Badge tone={state.https ? "success" : "warning"}>{state.https ? "HTTPS" : "HTTP"}</Badge></div>
+            <div><span className="muted">来源</span><span>{state.source ?? "—"}</span></div>
+            {state.subject && <div><span className="muted">主题</span><span className="mono">{state.subject}</span></div>}
+            {state.issuer && <div><span className="muted">签发者</span><span className="mono">{state.issuer}</span></div>}
+            {state.expires && <div><span className="muted">到期</span><span>{formatDateTime(state.expires)}</span></div>}
+            {state.fingerprintSha256 && <div><span className="muted">指纹</span><span className="mono truncate">{state.fingerprintSha256}</span></div>}
+          </div>
+          {!state.https && <div className="note note-warning"><Icon name="warning" size={16} /><span>当前是明文 HTTP。远程访问时开发者守卫会被强制提升；终端能力不可用。</span></div>}
+          <div className="settings-actions">
+            <Button variant="tonal" icon="lock" loading={busy === "self"} onClick={() => void selfSign()}>生成自签证书</Button>
+            {!dev.status?.elevated && <span className="muted small">上传证书需要开发者提权</span>}
+          </div>
+
+          <div className="divider" />
+          <div className="form-grid">
+            <Field label="证书文件（PEM）">
+              <input className="input" type="file" accept=".pem,.crt,.cer" onChange={(event) => setCertFile(event.target.files?.[0] ?? null)} />
+            </Field>
+            <Field label="私钥文件（PEM）">
+              <input className="input" type="file" accept=".pem,.key" onChange={(event) => setKeyFile(event.target.files?.[0] ?? null)} />
+            </Field>
+            <Field label="PKCS#12 密码（可选）">
+              <input className="input" type="password" value={p12} onChange={(event) => setP12(event.target.value)} />
+            </Field>
+          </div>
+          {error && <div className="field-error">{error}</div>}
+          <div className="settings-actions">
+            <Button variant="primary" icon="upload" loading={busy === "upload"} onClick={() => void upload()}>上传并应用</Button>
+          </div>
+        </>
+      ) : null}
+    </Card>
+  );
+}
+
+function RuntimeSection() {
+  const toast = useToast();
+  const info = useAsync(() => systemApi.info(), []);
+  const retention = useAsync(() => logRetentionApi.get(), []);
+  const doctor = useAsync(() => doctorApi.run(), []);
+  const [auditDays, setAuditDays] = useState(0);
+  const [panelDays, setPanelDays] = useState(0);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (!retention.data) return;
+    setAuditDays(retention.data.auditDays);
+    setPanelDays(retention.data.panelDays);
+  }, [retention.data]);
+
+  const saveRetention = async () => {
+    setBusy(true);
+    try {
+      await logRetentionApi.save({ auditDays, panelDays });
+      toast.push("日志保留已保存", "success");
+      await retention.refresh();
+    } catch (error) {
+      toast.push(errorMessage(error), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <>
+      <Card title="面板进程" subtitle="运行时与数据目录">
+        {info.loading && !info.data ? <Spinner /> : info.error ? <EmptyState icon="error" title="读取失败" description={info.error} /> : info.data ? (
+          <dl className="kv">
+            <dt>版本</dt><dd className="mono">{info.data.version}</dd>
+            <dt>Java</dt><dd>{info.data.java}</dd>
+            <dt>监听</dt><dd className="mono">{info.data.bindHost}:{info.data.port}</dd>
+            <dt>HTTPS</dt><dd>{info.data.https ? "是" : "否"}</dd>
+            <dt>挂载点</dt><dd className="mono">{info.data.basePath || "/"}</dd>
+            <dt>数据目录</dt><dd className="mono">{info.data.dataDir}</dd>
+            <dt>启动时长</dt><dd>{formatUptime(info.data.startedAt ? (Date.now() - info.data.startedAt) / 1000 : undefined)}</dd>
+          </dl>
+        ) : null}
+      </Card>
+
+      <Card title="运行环境体检" subtitle="面板启动依赖、托管运行时与宿主能力" actions={<Link className="link" to="/doctor">完整报告 <Icon name="chevronRight" size={14} /></Link>}>
+        {doctor.loading && !doctor.data ? <Spinner /> : doctor.error ? <p className="field-error">{doctor.error}</p> : (
+          <div className="check-row">
+            {(doctor.data?.checks ?? []).slice(0, 6).map((check: DoctorCheck) => (
+              <span key={check.id} className={`check-chip status-${check.status}`}>
+                <Icon name={check.status === "ok" ? "check" : check.status === "warn" ? "warning" : "error"} size={14} />
+                {check.name}
+              </span>
+            ))}
+          </div>
+        )}
+      </Card>
+
+      <Card title="日志保留" subtitle="审计与面板日志的保留窗口；只能调大，不能低于下限">
+        {retention.loading && !retention.data ? <Spinner /> : retention.error ? <p className="field-error">{retention.error}</p> : retention.data ? (
+          <>
+            <div className="form-grid">
+              <Field label={`审计日志（${retention.data.floorDays}–${retention.data.ceilingDays} 天）`}>
+                <input className="input" type="number" min={retention.data.floorDays} max={retention.data.ceilingDays} value={auditDays} onChange={(event) => setAuditDays(Number(event.target.value))} />
+              </Field>
+              <Field label={`面板日志（${retention.data.floorDays}–${retention.data.ceilingDays} 天）`}>
+                <input className="input" type="number" min={retention.data.floorDays} max={retention.data.ceilingDays} value={panelDays} onChange={(event) => setPanelDays(Number(event.target.value))} />
+              </Field>
+            </div>
+            <div className="settings-actions">
+              <Button variant="primary" loading={busy} onClick={() => void saveRetention()}>保存</Button>
+            </div>
+          </>
+        ) : null}
+      </Card>
+    </>
+  );
+}
+
+function AboutSection() {
+  const { healthVersion } = useSession();
+  const info = useAsync(() => systemApi.info(), []);
+  const [licenseOpen, setLicenseOpen] = useState(false);
+  return (
+    <>
+      <Card title="HDSL Console">
+        <div className="about-hero">
+          <span className="brand-mark lg">H</span>
+          <div>
+            <h2>HDSL Console</h2>
+            <p>HDSL-web 面板的前端重写版本：实例、品牌、终端、聊天与运行环境。</p>
+          </div>
+        </div>
+        <dl className="kv">
+          <dt>面板版本</dt><dd className="mono">{healthVersion ?? "—"}</dd>
+          <dt>运行时</dt><dd>Java {info.data?.java ?? "—"}</dd>
+          <dt>前端</dt><dd>React 18 · TypeScript · Vite</dd>
+          <dt>协议</dt><dd>GPL-3.0（与 HDSL-web 一致）</dd>
+        </dl>
+        <div className="settings-actions">
+          <Button variant="ghost" icon="info" onClick={() => setLicenseOpen(true)}>第三方与商标声明</Button>
+          <a className="btn btn-ghost btn-md" href="https://github.com/nas200-timmy/HDSL-WEB" target="_blank" rel="noreferrer">
+            <Icon name="external" size={18} /><span>上游项目</span>
+          </a>
+        </div>
+      </Card>
+      <Modal open={licenseOpen} title="声明" onClose={() => setLicenseOpen(false)} wide>
+        <p>本前端是 HDSL-web 的独立界面实现，不包含上游前端代码。HDSL、dsh、Kimi Code、OpenCode、Claude Web、ZCode 等名称与标志归各自权利人所有。</p>
+        <p>后端以 GPL-3.0 发布；本前端同样以 GPL-3.0 使用与分发。完整声明见仓库根目录的 LICENSE 与 NOTICE。</p>
+      </Modal>
+    </>
   );
 }

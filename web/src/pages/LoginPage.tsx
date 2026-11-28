@@ -1,17 +1,12 @@
-// Login, and the first-run setup that creates the admin account. The
-// password travels in the v1 envelope (lib/crypto → PasswordCrypto).
-
-import React, { useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useState } from "react";
 import { useSession } from "../state/session";
-import { useHealth } from "../components/Layout";
+import { ApiError } from "../lib/http";
+import { Button, Field } from "../components/ui";
+import { Icon } from "../components/Icon";
 
 export function LoginPage() {
-  const { login, setup, setupRequired } = useSession();
-  const navigate = useNavigate();
-  const health = useHealth();
-
-  const [username, setUsername] = useState(setupRequired ? "admin" : "");
+  const { setupRequired, login, setup, healthVersion } = useSession();
+  const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
   const [busy, setBusy] = useState(false);
@@ -24,87 +19,96 @@ export function LoginPage() {
       setError("两次输入的密码不一致");
       return;
     }
+    if (password.length < 6) {
+      setError("密码至少 6 位");
+      return;
+    }
     setBusy(true);
     try {
-      if (setupRequired) {
-        await setup(username.trim(), password);
-      } else {
-        await login(username.trim(), password);
-      }
-      navigate("/", { replace: true });
+      if (setupRequired) await setup(username.trim(), password);
+      else await login(username.trim(), password);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      if (e instanceof ApiError && e.status === 429) {
+        setError("尝试次数过多，请稍后再试");
+      } else {
+        setError(e instanceof Error ? e.message : String(e));
+      }
+    } finally {
       setBusy(false);
     }
   };
 
   return (
-    <div className="login-screen">
-      <div className="login-card">
-        <div className="login-title">
-          <span className="nav-logo" aria-hidden="true">◈</span>
-          <h1>HDSL-web</h1>
+    <div className="login-page">
+      <div className="login-visual" aria-hidden="true">
+        <div className="orb orb-a" />
+        <div className="orb orb-b" />
+        <div className="grid-glow" />
+        <div className="login-statement">
+          <div className="login-logo">H</div>
+          <h1>一个面板，<br />管理所有 agent 实例。</h1>
+          <p>dsh、Kimi Code、OpenCode、Claude Web……同一个域名、端口与证书。启动、终端、日志、会话，都在这里。</p>
+          <div className="login-features">
+            <span><Icon name="terminal" size={15} /> 原地终端</span>
+            <span><Icon name="shield" size={15} /> 双层门禁</span>
+            <span><Icon name="activity" size={15} /> 实时状态</span>
+          </div>
         </div>
-        <p className="login-sub">
-          {setupRequired
-            ? "首次启动 —— 创建管理员账号"
-            : "登录面板"}
-          {health && !setupRequired ? ` · v${health.version}` : ""}
-        </p>
-        <form onSubmit={submit}>
-          <label className="field">
-            <span className="field-label">用户名</span>
+      </div>
+
+      <div className="login-panel">
+        <form className="login-card" onSubmit={submit}>
+          <div className="login-head">
+            <span className="brand-mark">H</span>
+            <div>
+              <h2>{setupRequired ? "初始化 HDSL-web" : "登录 HDSL-web"}</h2>
+              <p>{setupRequired ? "创建第一个管理员账户" : "使用面板账户继续"}</p>
+            </div>
+          </div>
+
+          <Field label="用户名">
             <input
               className="input"
-              value={username}
-              onChange={(e) => setUsername(e.target.value)}
               autoComplete="username"
               autoFocus
-              required
-              maxLength={32}
+              value={username}
+              onChange={(event) => setUsername(event.target.value)}
+              placeholder="admin"
             />
-            {setupRequired && (
-              <span className="field-hint">1–32 个字符，不能含空白。</span>
-            )}
-          </label>
-          <label className="field">
-            <span className="field-label">密码</span>
+          </Field>
+          <Field label="密码">
             <input
               className="input"
               type="password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
               autoComplete={setupRequired ? "new-password" : "current-password"}
-              required
+              value={password}
+              onChange={(event) => setPassword(event.target.value)}
+              placeholder="至少 6 位"
             />
-            {setupRequired && <span className="field-hint">至少 8 个字符。</span>}
-          </label>
+          </Field>
           {setupRequired && (
-            <label className="field">
-              <span className="field-label">确认密码</span>
+            <Field label="确认密码">
               <input
                 className="input"
                 type="password"
-                value={confirm}
-                onChange={(e) => setConfirm(e.target.value)}
                 autoComplete="new-password"
-                required
+                value={confirm}
+                onChange={(event) => setConfirm(event.target.value)}
+                placeholder="再输入一次"
               />
-            </label>
+            </Field>
           )}
-          {error && <p className="error-note">{error}</p>}
-          <div className="modal-actions">
-            <button className="btn btn-primary" type="submit" disabled={busy || !username || !password}>
-              {busy ? "请稍候…" : setupRequired ? "创建并登录" : "登录"}
-            </button>
+          {error && <div className="note note-error"><Icon name="error" size={16} /><span>{error}</span></div>}
+
+          <Button variant="primary" size="lg" type="submit" loading={busy} className="login-submit">
+            {setupRequired ? "创建并进入" : "登录"}
+          </Button>
+
+          <div className="login-foot">
+            <span>密码在传输前用 X25519 信封加密</span>
+            {healthVersion && <span className="mono">v{healthVersion}</span>}
           </div>
         </form>
-        {!setupRequired && (
-          <p className="hint" style={{ marginTop: 14 }}>
-            无脚本环境：<a href="plain" onClick={(e) => { e.preventDefault(); window.location.href = "plain"; }}>进入纯文本版</a>
-            （登录连续失败会被暂时锁定）。
-          </p>
-        )}
       </div>
     </div>
   );
