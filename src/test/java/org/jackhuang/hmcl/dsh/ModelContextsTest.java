@@ -28,9 +28,9 @@ class ModelContextsTest {
     void knownDomesticModelsGetTheirWindow() {
         assertEquals(1048576, ModelContexts.contextOf("kimi-k3"));
         assertEquals(262144, ModelContexts.contextOf("kimi-k2-0905"));
-        assertEquals(131072, ModelContexts.contextOf("deepseek-chat"));
-        assertEquals(262144, ModelContexts.contextOf("qwen3-coder-plus"));
-        assertEquals(200000, ModelContexts.contextOf("glm-4.6"));
+        assertEquals(1000000, ModelContexts.contextOf("deepseek-chat"));
+        assertEquals(1048576, ModelContexts.contextOf("qwen3-coder-plus"));
+        assertEquals(204800, ModelContexts.contextOf("glm-4.6"));
     }
 
     @Test

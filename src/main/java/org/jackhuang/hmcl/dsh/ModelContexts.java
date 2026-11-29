@@ -44,60 +44,111 @@ public final class ModelContexts {
     }
 
     /// Ordered: the first match wins, so put specific ids above families.
+    ///
+    /// Values are `[limit].context` from models.dev (anomalyco/models.dev,
+    /// 2026-11-29) for the lab model each id names. Re-check there when a
+    /// vendor ships a new generation; models.dev remains the source of truth
+    /// once the catalogue is wired in.
     private static final List<Rule> RULES = List.of(
             // Kimi / Moonshot
             new Rule("kimi-k3", 1048576),
-            new Rule("kimi-for-coding", 262144),
+            new Rule("kimi-k2.8", 1048576),
+            new Rule("kimi-k2-instruct", 131072),
             new Rule("kimi-k2", 262144),
-            new Rule("kimi-k1.5", 131072),
+            new Rule("kimi-for-coding", 262144),
             new Rule("moonshot-v1-128k", 131072),
             new Rule("moonshot-v1-32k", 32768),
             new Rule("moonshot", 131072),
             new Rule("kimi", 262144),
 
             // DeepSeek
-            new Rule("deepseek-reasoner", 131072),
-            new Rule("deepseek-chat", 131072),
+            new Rule("deepseek-chat-v3", 163840),
+            new Rule("deepseek-v4", 1000000),
+            new Rule("deepseek-chat", 1000000),
+            new Rule("deepseek-reasoner", 1000000),
+            new Rule("deepseek-v3.2", 128000),
+            new Rule("deepseek-v3.1", 131072),
             new Rule("deepseek-v3", 131072),
+            new Rule("deepseek-r1", 128000),
             new Rule("deepseek", 131072),
 
             // Alibaba Qwen
             new Rule("qwen-long", 1000000),
+            new Rule("qwen3-coder-plus", 1048576),
+            new Rule("qwen3-coder-flash", 1000000),
             new Rule("qwen3-coder", 262144),
             new Rule("qwen3-max", 262144),
-            new Rule("qwen3", 262144),
-            new Rule("qwen-max", 32768),
-            new Rule("qwen-plus", 131072),
+            new Rule("qwen3.5-flash", 1000000),
+            new Rule("qwen3.5-plus", 1000000),
+            new Rule("qwen3.6-flash", 1000000),
+            new Rule("qwen3.6-plus", 1000000),
+            new Rule("qwen3.7-flash", 1000000),
+            new Rule("qwen3.7-plus", 1000000),
+            new Rule("qwen3.8-flash", 1000000),
+            new Rule("qwen3.8-max", 1000000),
+            new Rule("qwen4", 1000000),
+            new Rule("qwen3.5", 262144),
+            new Rule("qwen3.6", 262144),
+            new Rule("qwen3.7", 262144),
+            new Rule("qwen3.8", 262144),
+            new Rule("qwen-flash", 1000000),
+            new Rule("qwen-plus", 1000000),
             new Rule("qwen-turbo", 1000000),
+            new Rule("qwen-max", 32768),
+            new Rule("qwq", 131072),
             new Rule("qwen", 131072),
 
             // Zhipu / GLM
-            new Rule("glm-5", 200000),
-            new Rule("glm-4.6", 200000),
+            new Rule("glm-5.2", 1000000),
+            new Rule("glm-5.3", 1000000),
+            new Rule("glm-5.4", 1000000),
+            new Rule("glm-5.1", 200000),
+            new Rule("glm-5", 204800),
+            new Rule("glm-4.7", 200000),
+            new Rule("glm-4.6", 204800),
             new Rule("glm-4.5", 131072),
             new Rule("glm-4", 131072),
             new Rule("glm", 131072),
 
-            // ByteDance Doubao
+            // ByteDance Seed / Doubao
+            new Rule("seed-2.1", 1024000),
+            new Rule("seed-evolving", 1024000),
+            new Rule("seed-2.0-code", 262144),
+            new Rule("seed-2.0", 256000),
+            new Rule("seed-1-6", 256000),
+            new Rule("seed-oss", 524288),
             new Rule("doubao-seed", 262144),
-            new Rule("doubao-1.6", 262144),
             new Rule("doubao", 131072),
+            new Rule("seed", 256000),
 
             // MiniMax
-            new Rule("minimax-m3", 204800),
+            new Rule("minimax-m3", 1048576),
             new Rule("minimax-m2", 204800),
+            new Rule("minimax-text", 1000000),
             new Rule("minimax", 204800),
 
-            // Tencent Hunyuan, StepFun, Baidu, iFlytek, 01.AI, Baichuan, InternLM
-            new Rule("hunyuan", 131072),
+            // Tencent Hunyuan, StepFun, Xiaomi MiMo
+            new Rule("hy4", 1048576),
+            new Rule("hy3", 256000),
+            new Rule("hunyuan", 256000),
+            new Rule("step-5", 1000000),
+            new Rule("step-3.5", 256000),
+            new Rule("step-3.7", 256000),
             new Rule("step-3", 262144),
-            new Rule("step-2", 262144),
+            new Rule("step-1o", 32768),
             new Rule("step", 131072),
+            new Rule("mimo-v2.5", 1048576),
+            new Rule("mimo-v2.6", 1048576),
+            new Rule("mimo-v2-pro", 1048576),
+            new Rule("mimo-v2", 262144),
+
+            // Baidu, Baichuan, InternLM, iFlytek, 01.AI
+            new Rule("ernie-4.5", 131072),
             new Rule("ernie", 131072),
+            new Rule("baichuan", 131072),
+            new Rule("internlm", 32768),
             new Rule("spark", 131072),
-            new Rule("yi-", 131072),
-            new Rule("baichuan", 32768),
-            new Rule("internlm", 32768)
+            new Rule("yi-", 131072)
     );
 
     private ModelContexts() {
