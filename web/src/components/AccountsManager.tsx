@@ -94,8 +94,11 @@ export function AccountsManager({ onClose }: { onClose?: () => void }) {
   );
   const visibleProviders = useMemo(() => {
     const text = providerQuery.trim().toLowerCase();
-    return providers.filter((item) => !text || `${item.id} ${item.name}`.toLowerCase().includes(text));
+    return providers.filter((item) => !text
+      || `${item.id} ${item.name} ${item.endpoint ?? ""}`.toLowerCase().includes(text));
   }, [providers, providerQuery]);
+  const preferredProviders = visibleProviders.filter((item) => item.preferred);
+  const otherProviders = visibleProviders.filter((item) => !item.preferred);
 
   const save = async () => {
     if (!account) return;
@@ -240,6 +243,33 @@ export function AccountsManager({ onClose }: { onClose?: () => void }) {
 
   const initial = (name: string) => (name.trim()[0] ?? "?").toUpperCase();
 
+  /// 一个供应商一行，搜索框只过滤不重排；再多的 models.dev 条目也只是滚动，
+  /// 不会铺成一屏按钮。
+  const providerRow = (provider: ModelProvider) => {
+    const active = picked !== CUSTOM_VENDOR && picked?.id === provider.id;
+    const unsupported = provider.protocol === null;
+    return (
+      <button
+        type="button"
+        key={provider.id}
+        className={`account-provider-option${active ? " selected" : ""}`}
+        disabled={unsupported}
+        title={unsupported ? "dsh 不支持该供应商的协议" : provider.name}
+        onClick={() => pickProvider(provider)}
+      >
+        <span className="account-provider-main">
+          <span className="account-provider-name">{provider.name}</span>
+          <span className="account-provider-id">{provider.id}</span>
+        </span>
+        <span className="account-provider-meta">
+          {provider.known ? "内置" : "models.dev"}
+          {provider.modelCount > 0 ? ` · ${provider.modelCount} 模型` : ""}
+          {unsupported ? " · 协议不支持" : ""}
+        </span>
+      </button>
+    );
+  };
+
   return (
     <div className="chat-providers account-manager">
       <aside className="chat-provider-list">
@@ -317,7 +347,7 @@ export function AccountsManager({ onClose }: { onClose?: () => void }) {
 
             <div className="chat-settings-card">
               <div className="chat-settings-card-title">连接</div>
-              <div className="chat-settings-form-grid">
+              <div className="chat-settings-form-grid account-connect-grid">
                 <label className="form-row">
                   <span className="form-label">显示名称</span>
                   <input
@@ -417,24 +447,36 @@ export function AccountsManager({ onClose }: { onClose?: () => void }) {
               onChange={(event) => setProviderQuery(event.target.value)}
             />
           </label>
-          <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+          <div className="account-provider-picker">
             <button
-              className={`btn btn-text${picked === CUSTOM_VENDOR ? " btn-raised" : ""}`}
+              type="button"
+              className={`account-provider-option${picked === CUSTOM_VENDOR ? " selected" : ""}`}
               onClick={() => pickProvider(CUSTOM_VENDOR)}
             >
-              自定义端点
+              <span className="account-provider-main">
+                <span className="account-provider-name">自定义端点</span>
+                <span className="account-provider-id">手填厂商名或 Endpoint</span>
+              </span>
+              <span className="account-provider-meta">自定义</span>
             </button>
-            {visibleProviders.map((provider) => (
-              <button
-                key={provider.id}
-                className={`btn btn-text${picked !== CUSTOM_VENDOR && picked?.id === provider.id ? " btn-raised" : ""}`}
-                disabled={provider.protocol === null}
-                title={provider.protocol === null ? "dsh 不支持该供应商的协议" : provider.name}
-                onClick={() => pickProvider(provider)}
-              >
-                {provider.name}
-              </button>
-            ))}
+            {preferredProviders.length > 0 && (
+              <div className="account-provider-group">推荐</div>
+            )}
+            {preferredProviders.map(providerRow)}
+            {otherProviders.length > 0 && (
+              <div className="account-provider-group">全部供应商</div>
+            )}
+            {otherProviders.map(providerRow)}
+            {visibleProviders.length === 0 && (
+              <div className="account-provider-empty">没有匹配的供应商。</div>
+            )}
+          </div>
+          <div className="account-provider-selected">
+            {picked === CUSTOM_VENDOR
+              ? "已选：自定义端点"
+              : picked
+                ? `已选：${picked.name}（${picked.id}）${picked.endpoint ? ` · ${picked.endpoint}` : ""}`
+                : "先选择一个供应商，或使用自定义端点。"}
           </div>
           <div className="chat-settings-form-grid">
             <label className="form-row">
@@ -456,7 +498,7 @@ export function AccountsManager({ onClose }: { onClose?: () => void }) {
               />
             </label>
             <label className="form-row">
-              <span className="form-label">默认模型（建议填写）</span>
+              <span className="form-label">默认模型（品牌注入必填）</span>
               <input
                 className="input"
                 value={addForm.model}
