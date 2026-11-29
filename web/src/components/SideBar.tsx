@@ -189,7 +189,7 @@ export function MainSideBar() {
               <TuneIcon size={20} />
             </span>
             <span className="side-text">
-              <span className="side-title">转码</span>
+              <span className="side-title">媒体与转码</span>
               <span className="side-subtitle">批量编码</span>
             </span>
           </button>

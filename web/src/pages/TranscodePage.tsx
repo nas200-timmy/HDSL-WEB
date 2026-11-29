@@ -81,7 +81,7 @@ export function TranscodePage() {
       <div className="page-content scroll" style={{ gap: 8 }}>
         <div className="section-caption">
           <TuneIcon size={16} />
-          转码 · {TABS.find((entry) => entry.key === tab)?.title}
+          媒体与转码 · {TABS.find((entry) => entry.key === tab)?.title}
         </div>
         {tab === "overview" && <OverviewPage onOpenTab={openTab} />}
         {tab === "prepare" && <PreparePage onOpenTab={openTab} />}
