@@ -19,6 +19,9 @@ export interface LaunchEntry {
     | "octop"
     | "hermes"
     | "pi-web"
+    | "comfy"
+    | "laohu"
+    | "open-design"
     | "qwen"
     | "mimo"
     | "minimax"
@@ -37,6 +40,9 @@ export const BRAND_LABEL: Record<string, string> = {
   octop: I18N["dsh.brand.octop"],
   hermes: I18N["dsh.brand.hermes.short"],
   "pi-web": I18N["dsh.brand.pi-web.short"],
+  comfy: I18N["dsh.brand.comfy.short"],
+  laohu: I18N["dsh.brand.laohu.short"],
+  "open-design": I18N["dsh.brand.open-design.short"],
   qwen: I18N["dsh.brand.qwen.short"],
   mimo: I18N["dsh.brand.mimo.short"],
   minimax: I18N["dsh.brand.minimax.short"],

@@ -381,6 +381,13 @@ public final class BrandCatalog {
         if (brand == Brand.OCTOP) {
             versions = versions.stream().filter(BrandInstaller::hasBundledOctopDashboard).toList();
             latest = versions.isEmpty() ? "" : versions.get(0);
+        } else if (brand == Brand.LAOHU || brand == Brand.OPEN_DESIGN) {
+            // Class-C clients only mount with the panel's patched build, so the
+            // picker offers exactly the versions this jar carries (docs/image-instance.md T0.3).
+            versions = versions.stream()
+                    .filter(version -> BrandInstaller.hasPatchArtifact(brand, version))
+                    .toList();
+            latest = versions.isEmpty() ? "" : versions.get(0);
         } else if (brand == Brand.PI_WEB) {
             versions = versions.stream().filter(brand::offersVersion).toList();
             latest = versions.isEmpty() ? "" : versions.get(0);

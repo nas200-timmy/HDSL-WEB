@@ -150,6 +150,17 @@ public final class BrandRuntime {
     private static final Pattern OCTOP_UVICORN =
             Pattern.compile("Uvicorn running on http://127\\.0\\.0\\.1:(\\d+)");
 
+    /// ComfyUI's readiness announcement (`To see the GUI go to:
+    /// http://127.0.0.1:<port>`, printed once the server is bound).
+    private static final Pattern COMFY_GUI =
+            Pattern.compile("To see the GUI go to: http://127\\.0\\.0\\.1:(\\d+)");
+
+    /// open-design's daemon has no single stable line across its workspace
+    /// entry points; match the common Node server announcements and let the
+    /// port pre-allocation keep the mount correct.
+    private static final Pattern OPEN_DESIGN_READY =
+            Pattern.compile("(?i)(listening on|ready in|started server|server running)");
+
     /// Where pre-allocated ports for brands that cannot pick their own are
     /// drawn from — outside the dsh pool (3081–4081) so the two never fight.
     private static final int ALLOC_RANGE_START = 20000;
@@ -340,7 +351,10 @@ public final class BrandRuntime {
                         ? hermesPlan(manager, instance, packageDir)
                         : brand == Brand.PI_WEB
                                 ? piWebPlan(manager, instance, packageDir)
-                                : plan(brand, packageDir, instance, publicHost);
+                                : plan(brand, packageDir, instance, publicHost,
+                                        brand == Brand.COMFY || brand == Brand.LAOHU || brand == Brand.OPEN_DESIGN
+                                                ? java.nio.file.Files.createDirectories(home.resolve("data"))
+                                                : null);
                 ProcessBuilder builder = new ProcessBuilder(
                         org.jackhuang.hmcl.util.platform.Privileges.asAgent(
                                 Executables.startable(plan.command())));
@@ -777,6 +791,13 @@ public final class BrandRuntime {
     /// bypass switch, port environment) is directly testable.
     static LaunchPlan plan(Brand brand, Path packageDir, BrandInstance instance,
                            @Nullable String publicHost) throws IOException {
+        return plan(brand, packageDir, instance, publicHost, null);
+    }
+
+    /// The same with the instance's data directory (`<home>/data`), which the
+    /// image brands use as their model/output root so a reinstall keeps it.
+    static LaunchPlan plan(Brand brand, Path packageDir, BrandInstance instance,
+                           @Nullable String publicHost, @Nullable Path dataDir) throws IOException {
         List<String> command = new ArrayList<>();
         switch (brand) {
             case KIMI -> {
@@ -881,6 +902,61 @@ public final class BrandRuntime {
                 java.util.Map<String, String> environment = new java.util.LinkedHashMap<>();
                 environment.put("OCTOP_PORT", String.valueOf(port));
                 environment.put("PYTHONDONTWRITEBYTECODE", "1");
+                return new LaunchPlan(List.copyOf(command), java.util.Map.copyOf(environment), port);
+            }
+            case COMFY -> {
+                int port = allocatePort();
+                Path main = packageDir.resolve("app/main.py");
+                if (!Files.isRegularFile(main)) {
+                    throw new IOException("ComfyUI entry not found: " + main);
+                }
+                command.add(packageDir.resolve("venv/bin/python").toString());
+                command.add(main.toString());
+                command.add("--cpu");
+                command.add("--listen");
+                command.add("127.0.0.1");
+                command.add("--port");
+                command.add(String.valueOf(port));
+                command.add("--base-directory");
+                command.add((dataDir != null ? dataDir : packageDir.resolve("data")).toString());
+                command.add("--disable-auto-launch");
+                return new LaunchPlan(List.copyOf(command), Map.of("PYTHONDONTWRITEBYTECODE", "1"), port);
+            }
+            case LAOHU -> {
+                int port = allocatePort();
+                Path serve = packageDir.resolve("app/serve.py");
+                if (!Files.isRegularFile(serve)) {
+                    throw new IOException("laohu bootstrap not found: " + serve);
+                }
+                command.add(packageDir.resolve("venv/bin/python").toString());
+                command.add(serve.toString());
+                java.util.Map<String, String> environment = new java.util.LinkedHashMap<>();
+                environment.put("HDSL_BRAND_PORT", String.valueOf(port));
+                environment.put("INFINITE_CANVAS_AUTO_RELOAD", "0");
+                environment.put("PYTHONDONTWRITEBYTECODE", "1");
+                environment.put("HDSL_DATA_DIR",
+                        (dataDir != null ? dataDir : packageDir.resolve("data")).toString());
+                return new LaunchPlan(List.copyOf(command), java.util.Map.copyOf(environment), port);
+            }
+            case OPEN_DESIGN -> {
+                int port = allocatePort();
+                Path entry = BrandInstaller.openDesignEntry(packageDir);
+                if (entry == null) {
+                    throw new IOException("open-design server entry not found under " + packageDir);
+                }
+                command.add("node");
+                command.add(entry.toString());
+                java.util.Map<String, String> environment = new java.util.LinkedHashMap<>();
+                environment.put("OD_PORT", String.valueOf(port));
+                environment.put("OD_BIND_HOST", "127.0.0.1");
+                environment.put("OD_DATA_DIR",
+                        (dataDir != null ? dataDir : packageDir.resolve("data")).toString());
+                String host = publicHost == null ? "" : publicHost.trim();
+                if (!host.isEmpty()) {
+                    // The daemon's own origin check: the browser arrives with the
+                    // panel's public origin, so that origin must be allowed.
+                    environment.put("OD_ALLOWED_ORIGINS", "https://" + host);
+                }
                 return new LaunchPlan(List.copyOf(command), java.util.Map.copyOf(environment), port);
             }
             case HERMES -> throw new IOException(
@@ -1217,6 +1293,9 @@ public final class BrandRuntime {
             case OPENCODE -> sourceUi ? OPENCODE_SERVE_LISTENING : OPENCODE_WEB_INTERFACE;
             case CLAUDE_WEB -> CLAUDE_WEB_LISTENING;
             case OCTOP -> OCTOP_UVICORN;
+            case COMFY -> COMFY_GUI;
+            case LAOHU -> OCTOP_UVICORN;
+            case OPEN_DESIGN -> OPEN_DESIGN_READY;
             // Hermes announces nothing stable on stdout; readiness is its HTTP
             // status endpoint (see awaitHermesHealth). A pattern that can never
             // match keeps the pump free of a second contract.

@@ -149,7 +149,47 @@ public enum Brand {
     /// MiniMax Code (npm package `@minimax-ai/code`): a standalone TUI with
     /// managed accounts, BYOK models, plugins and ACP. The public source has
     /// no HTTP/web UI, so this is a TUI-only brand.
-    MINIMAX("minimax", Source.NPM, "@minimax-ai/code", "mcode", false);
+    MINIMAX("minimax", Source.NPM, "@minimax-ai/code", "mcode", false),
+
+    /// ComfyUI (comfyanonymous/ComfyUI, GPL-3.0): a node-based image
+    /// generation workbench served by its own Python server.
+    ///
+    /// Installed from the tag's source zip into `app/` beside a uv-built
+    /// Python 3.12 venv — cp312 is the line whose CPU torch wheels are
+    /// complete. The client is class A: it derives every request from
+    /// `location.pathname`, so the standard mount needs no page rewrite and
+    /// no patch artifact. `main.py --cpu --listen 127.0.0.1 --port <port>`
+    /// is the whole launch; `--base-directory` keeps models and outputs under
+    /// the instance's data directory.
+    COMFY("comfy", Source.GITHUB, "https://github.com/comfyanonymous/ComfyUI", "v", false),
+
+    /// laohu-creative-studio (LaohuAD/laohu-creative-studio, MIT): a
+    /// FastAPI + static-HTML creative studio.
+    ///
+    /// It has no GitHub release, only source tags, and its interpreter is
+    /// pinned by `.python-version` (3.14.5 today) — `main.py` compares it
+    /// digit by digit and exits on a mismatch, so the venv must be built for
+    /// exactly that version. Its `main.py` also hardcodes `0.0.0.0:3000`;
+    /// the panel never runs it directly but through a generated `serve.py`
+    /// that imports the app and binds the pre-allocated loopback port.
+    ///
+    /// The client is class C (root-absolute assets/fetch/websockets), so a
+    /// patched build ships as `laohu-<version>.zip` inside the jar and is
+    /// overlaid onto the source tree at install time.
+    LAOHU("laohu", Source.GITHUB, "https://github.com/LaohuAD/laohu-creative-studio", "v", false),
+
+    /// open-design (nexu-io/open-design): a design-tool workbench whose web
+    /// client is a static Next.js export.
+    ///
+    /// Upstream publishes only macOS/Windows desktop installers — there is no
+    /// Linux or headless artifact — so the panel builds the web app from the
+    /// tag's source with Node 24 + pnpm. The daemon honours `OD_PORT` and
+    /// `OD_BIND_HOST`; bound to loopback it needs no API token. The static
+    /// export references `/_next/…` and `/api/…` absolutely, and its 1400+
+    /// `localStorage` accesses would collide across instances, so a patched
+    /// build (`open-design-<version>.zip`) ships in the jar and is overlaid
+    /// after the build.
+    OPEN_DESIGN("open-design", Source.GITHUB, "https://github.com/nexu-io/open-design", "v", false);
 
     /// Where a brand's releases come from: an npm registry package, a GitHub
     /// repository's release tags (source zip over HTTPS, no git), or a GitHub
@@ -158,6 +198,17 @@ public enum Brand {
         NPM,
         GITHUB,
         GITHUB_RELEASE
+    }
+
+    /// What the brand runs on. `Brand` used to mean "an npm package or a
+    /// GitHub product"; the image instances brought Python and a pinned
+    /// Node major along, so the installer and the runtime pick their
+    /// toolchain from this instead of assuming Node.
+    public enum Runtime {
+        /// Every existing brand: an npm package or a prebuilt Node product.
+        NODE,
+        /// ComfyUI / laohu: a uv-built venv with its own interpreter.
+        PYTHON
     }
 
     /// The shape of a brand's instance, which decides what the panel offers:
@@ -220,6 +271,17 @@ public enum Brand {
     /// Where this brand's releases come from.
     public Source source() {
         return source;
+    }
+
+    /// What this brand runs on: a Node product or a uv-built Python venv.
+    ///
+    /// The default is [Runtime#NODE] so every existing brand keeps its
+    /// behaviour; the image instances opt into [Runtime#PYTHON].
+    public Runtime runtime() {
+        return switch (this) {
+            case COMFY, LAOHU -> Runtime.PYTHON;
+            default -> Runtime.NODE;
+        };
     }
 
     /// The shape of this brand's instances.
@@ -354,6 +416,11 @@ public enum Brand {
             // so one marker proves either layout is complete.
             return "octop-install.json";
         }
+        if (this == COMFY || this == LAOHU || this == OPEN_DESIGN) {
+            // Written last by each installer, after the venv or the web build
+            // and the patch overlay, so one marker proves the whole layout.
+            return "install.json";
+        }
         return source == Source.NPM ? "node_modules/.bin/" + aux : "web/dist/index.html";
     }
 
@@ -450,6 +517,9 @@ public enum Brand {
             case QWEN -> ">=22.0.0";
             case MIMO -> ">=20.10.0";
             case MINIMAX -> ">=22.19.0 <23 || >=24.2.0 <27";
+            // The web app is a Next.js build whose toolchain (pnpm workspace,
+            // TypeScript 5.9) requires Node 24; the daemon runs on the same.
+            case OPEN_DESIGN -> ">=24";
             case HERMES -> version == null || version.isBlank()
                     ? null
                     : (org.jackhuang.hmcl.dsh.NodeSemver.satisfies(version, ">=" + HERMES_NODE_26_FROM)
@@ -484,7 +554,7 @@ public enum Brand {
     /// Whether the installer builds a Python environment from source (uv) rather
     /// than unpacking an npm package or a portable archive.
     public boolean pythonSource() {
-        return this == HERMES;
+        return this == HERMES || this == COMFY || this == LAOHU;
     }
 
     /// Whether this brand runs on a Python it brings itself.
@@ -496,7 +566,7 @@ public enum Brand {
     ///
     /// @return whether the launch owns its interpreter
     public boolean providesPython() {
-        return this == OCTOP || this == HERMES;
+        return this == OCTOP || this == HERMES || this == COMFY || this == LAOHU;
     }
 
     /// Whether the brand runs as two supervised processes behind one wrapper

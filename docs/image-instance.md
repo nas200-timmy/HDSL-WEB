@@ -1,8 +1,8 @@
 # 图文实例：施工稿
 
-> **状态：计划中，未实现。** 这一页是照着做事的依据。目标是**一次性把三个实例接进来**：
-> ComfyUI、laohu-creative-studio、open-design。
-> 判断依据与实测数据在[附录](#附录-a2026-11-29-的实测依据)，正文只写要动什么、怎么验收。
+> **状态：面板侧已实现（T0–T5 代码与单测就位）。** T1 ComfyUI 可直接安装；
+> T2 laohu、T3 open-design 需要先跑 `integrations/<brand>/build-<brand>.sh`
+> 生成补丁产物并随 jar 发布，版本选择器只列出本面板带产物的版本。
 
 ## 1. 范围
 

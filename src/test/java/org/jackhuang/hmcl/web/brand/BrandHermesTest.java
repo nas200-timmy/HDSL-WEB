@@ -48,7 +48,9 @@ class BrandHermesTest {
                 continue;
             }
             assertFalse(other.serverSidePrefix(), other + " is proxied by the panel's rewriting");
-            assertFalse(other.pythonSource(), other.name());
+            // The image instances build a venv from source too (docs/image-instance.md);
+            // every other brand still arrives as an npm package or a portable archive.
+            assertEquals(other == Brand.COMFY || other == Brand.LAOHU, other.pythonSource(), other.name());
             assertFalse(other.companionProcess(), other.name());
             assertEquals(10, other.stopWaitSeconds(), other.name());
         }

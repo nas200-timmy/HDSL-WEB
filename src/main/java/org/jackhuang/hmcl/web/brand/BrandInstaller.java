@@ -1013,6 +1013,30 @@ public final class BrandInstaller {
             LOG.info("Installed " + brand.sourceLabel() + " " + version + " into " + target);
             return;
         }
+        if (brand == Brand.COMFY) {
+            installComfy(brand, version, brandRoot, target, message);
+            handReleaseToAgent(target);
+            pointCurrentAt(brandRoot, target);
+            message.accept("Installed " + brand.sourceLabel() + " " + version);
+            LOG.info("Installed " + brand.sourceLabel() + " " + version + " into " + target);
+            return;
+        }
+        if (brand == Brand.LAOHU) {
+            installLaohu(brand, version, brandRoot, target, message);
+            handReleaseToAgent(target);
+            pointCurrentAt(brandRoot, target);
+            message.accept("Installed " + brand.sourceLabel() + " " + version);
+            LOG.info("Installed " + brand.sourceLabel() + " " + version + " into " + target);
+            return;
+        }
+        if (brand == Brand.OPEN_DESIGN) {
+            installOpenDesign(brand, version, brandRoot, target, message);
+            handReleaseToAgent(target);
+            pointCurrentAt(brandRoot, target);
+            message.accept("Installed " + brand.sourceLabel() + " " + version);
+            LOG.info("Installed " + brand.sourceLabel() + " " + version + " into " + target);
+            return;
+        }
         if (brand.source() == Brand.Source.GITHUB) {
             installGitHub(brand, version, brandRoot, target, message);
             handReleaseToAgent(target);
@@ -1434,6 +1458,326 @@ public final class BrandInstaller {
             throw new BrandException(brand.sourceLabel() + " " + version + " built without its web app ("
                     + target.resolve(brand.installMarker()) + ") — see " + log);
         }
+    }
+
+    // ------------------------------------------------------------------
+    // Image instances (ComfyUI / laohu / open-design) — docs/image-instance.md
+    // ------------------------------------------------------------------
+
+    /// The CPU torch wheel index ComfyUI installs from. The Aliyun mirror is
+    /// the measured-fast default; override with `HDSL_PYTORCH_INDEX`.
+    private static final String PYTORCH_CPU_INDEX = System.getenv()
+            .getOrDefault("HDSL_PYTORCH_INDEX", "https://mirrors.aliyun.com/pytorch-wheels/cpu/");
+
+    /// The torch/torchvision pair measured on 2026-11-29 (appendix A): the
+    /// `+cpu` wheels come from [#PYTORCH_CPU_INDEX], and torchvision 0.24.1
+    /// pairs with torch 2.9.1.
+    private static final String COMFY_TORCH = "torch==2.9.1+cpu";
+    private static final String COMFY_TORCHVISION = "torchvision==0.24.1+cpu";
+
+    /// Downloads and unpacks a GitHub tag's source zip into `destination`,
+    /// three attempts, keeping the HTTP status in the failure.
+    private static void fetchTarball(Brand brand, String version, Path destination, Sink message)
+            throws BrandException {
+        String archive = BrandSources.archive().url();
+        String url = archive.replaceAll("/$", "") + "/" + brand.githubSlug()
+                + "/zip/refs/tags/" + brand.releaseTag(version);
+        BrandException failure = null;
+        for (int attempt = 1; attempt <= 3; attempt++) {
+            if (attempt > 1) {
+                message.accept("Download did not finish; retrying (attempt " + attempt + " of 3)");
+            }
+            try {
+                message.accept("Downloading " + url);
+                LOG.info("Downloading " + url + " (attempt " + attempt + " of 3)");
+                extractZip(download(url), destination, message::cancelled);
+                return;
+            } catch (BrandException e) {
+                failure = e;
+            }
+        }
+        throw failure != null ? failure : new BrandException("Download failed: " + url);
+    }
+
+    /// The environment every uv invocation shares: one cache per brand root,
+    /// copy links (the data volume is not guaranteed to support hardlinks),
+    /// the configured PyPI mirror and the pinned CPython mirror. uv may fetch
+    /// the requested interpreter from that mirror — these brands pin versions
+    /// the host cannot be expected to have (3.12, 3.14.5).
+    private static Map<String, String> uvEnvironment(Path brandRoot) {
+        Map<String, String> environment = new HashMap<>();
+        environment.put("UV_CACHE_DIR", brandRoot.resolve("cache/uv").toString());
+        environment.put("UV_LINK_MODE", "copy");
+        environment.put("UV_NO_PROGRESS", "1");
+        environment.put("UV_DEFAULT_INDEX", BrandSources.pypi().url());
+        environment.put("PIP_INDEX_URL", BrandSources.pypi().url());
+        BrandSources.Effective python = BrandSources.python();
+        if (!BrandSources.PYTHON_DEFAULT.equals(python.url())) {
+            environment.put("UV_PYTHON_INSTALL_MIRROR", python.url());
+        }
+        return environment;
+    }
+
+    /// Builds `venvDir` with the panel's uv for exactly `pythonVersion`.
+    private static Path uvVenv(Path venvDir, String pythonVersion, Path brandRoot, Sink message, Path log)
+            throws BrandException {
+        Path uv = ensureSharedUv(message);
+        try {
+            Files.createDirectories(venvDir.getParent());
+        } catch (IOException e) {
+            throw new BrandException("Failed to prepare " + venvDir.getParent(), e);
+        }
+        runChecked(List.of(uv.toString(), "venv", "--python", pythonVersion, venvDir.toString()),
+                venvDir.getParent(), uvEnvironment(brandRoot), log, message,
+                "creating the Python " + pythonVersion + " venv");
+        Path python = venvDir.resolve("bin/python");
+        if (!Files.isRegularFile(python)) {
+            throw new BrandException("uv created no interpreter at " + python);
+        }
+        return python;
+    }
+
+    /// `uv pip install` into an existing venv with the shared mirror/cache env.
+    private static void runUv(Path brandRoot, Path venvDir, Sink message, Path log, String what, String... args)
+            throws BrandException {
+        Path uv = ensureSharedUv(message);
+        List<String> command = new ArrayList<>(List.of(uv.toString(), "pip", "install",
+                "--python", venvDir.resolve("bin/python").toString()));
+        command.addAll(List.of(args));
+        runChecked(command, venvDir.getParent(), uvEnvironment(brandRoot), log, message, what);
+    }
+
+    /// Overlays the panel's patched class-C client onto the source tree.
+    ///
+    /// The artifact is produced by `integrations/<brand>/build-<brand>.sh` and
+    /// shipped inside the jar. Without it the client would mount as a white
+    /// screen, so the install fails here with the build instruction instead.
+    static void applyPatchArtifact(Brand brand, String version, Path appDir, Sink message)
+            throws BrandException {
+        String resource = "/" + brand.id() + "/" + brand.id() + "-" + version + ".zip";
+        try (java.io.InputStream in = BrandInstaller.class.getResourceAsStream(resource)) {
+            if (in == null) {
+                throw new BrandException(brand.id() + " " + version
+                        + " needs the panel's patched client build (" + resource
+                        + "), and this jar does not carry it; build it with integrations/"
+                        + brand.id() + "/build-" + brand.id() + ".sh and rebuild the panel");
+            }
+            message.accept("Applying the patched " + brand.id() + " client");
+            extractZip(in, appDir);
+        } catch (IOException e) {
+            throw new BrandException("Failed to apply " + resource, e);
+        }
+    }
+
+    /// Whether this jar carries the patched client for one version. The
+    /// version picker offers only those for the class-C image brands.
+    public static boolean hasPatchArtifact(Brand brand, String version) {
+        return BrandInstaller.class.getResource("/" + brand.id() + "/" + brand.id() + "-" + version + ".zip")
+                != null;
+    }
+
+    /// Writes the marker the install is judged by, last, with the versions the
+    /// install actually resolved.
+    private static void writeInstallJson(Path target, String... keyValues) throws BrandException {
+        JsonObject json = new JsonObject();
+        for (int i = 0; i + 1 < keyValues.length; i += 2) {
+            json.addProperty(keyValues[i], keyValues[i + 1]);
+        }
+        try {
+            Files.writeString(target.resolve("install.json"), json + "\n", StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            throw new BrandException("Failed to write install.json in " + target, e);
+        }
+    }
+
+    /// ComfyUI: source zip + uv venv (Python 3.12) + the pinned CPU torch stack.
+    private static void installComfy(Brand brand, String version, Path brandRoot, Path target, Sink message)
+            throws BrandException {
+        Path log = brandRoot.resolve(INSTALL_LOG);
+        if (Files.exists(target)) {
+            FileUtils.deleteDirectoryQuietly(target);
+        }
+        Path app = target.resolve("app");
+        Path venv = target.resolve("venv");
+        try {
+            Files.createDirectories(target);
+        } catch (IOException e) {
+            throw new BrandException("Failed to prepare " + target, e);
+        }
+        fetchTarball(brand, version, app, message);
+        uvVenv(venv, "3.12", brandRoot, message, log);
+        // torch first, from the CPU wheel mirror: letting requirements.txt pull
+        // torch from PyPI would fetch the multi-GB CUDA build.
+        message.accept("Installing the CPU torch stack (" + COMFY_TORCH + ")");
+        runUv(brandRoot, venv, message, log, "installing the CPU torch stack",
+                "--index-url", PYTORCH_CPU_INDEX, COMFY_TORCH, COMFY_TORCHVISION);
+        Path requirements = app.resolve("requirements.txt");
+        try {
+            runUv(brandRoot, venv, message, log, "installing ComfyUI requirements",
+                    "-r", requirements.toString());
+        } catch (BrandException e) {
+            // comfyui-workflow-templates is allowed to fail (docs/image-instance.md
+            // 9.3); retry without it rather than failing the whole install.
+            message.accept("Some requirements failed; retrying without comfyui-workflow-templates");
+            Path filtered = target.resolve("requirements-filtered.txt");
+            try {
+                List<String> kept = new ArrayList<>();
+                for (String line : Files.readAllLines(requirements, StandardCharsets.UTF_8)) {
+                    if (!line.strip().startsWith("comfyui-workflow-templates")) {
+                        kept.add(line);
+                    }
+                }
+                Files.write(filtered, kept, StandardCharsets.UTF_8);
+            } catch (IOException io) {
+                throw new BrandException("Failed to filter " + requirements, io);
+            }
+            runUv(brandRoot, venv, message, log, "installing ComfyUI requirements",
+                    "-r", filtered.toString());
+        }
+        writeInstallJson(target, "brand", brand.id(), "version", version,
+                "python", "3.12", "torch", "2.9.1+cpu", "torchvision", "0.24.1+cpu");
+    }
+
+    /// laohu: source zip + the interpreter its `.python-version` pins + the
+    /// patched client + the generated loopback bootstrap.
+    private static void installLaohu(Brand brand, String version, Path brandRoot, Path target, Sink message)
+            throws BrandException {
+        Path log = brandRoot.resolve(INSTALL_LOG);
+        if (Files.exists(target)) {
+            FileUtils.deleteDirectoryQuietly(target);
+        }
+        Path app = target.resolve("app");
+        Path venv = target.resolve("venv");
+        try {
+            Files.createDirectories(target);
+        } catch (IOException e) {
+            throw new BrandException("Failed to prepare " + target, e);
+        }
+        fetchTarball(brand, version, app, message);
+        String pythonVersion;
+        try {
+            pythonVersion = Files.readString(app.resolve(".python-version"), StandardCharsets.UTF_8).trim();
+        } catch (IOException e) {
+            throw new BrandException("laohu source has no .python-version under " + app, e);
+        }
+        if (pythonVersion.isEmpty()) {
+            throw new BrandException("laohu's .python-version is empty under " + app);
+        }
+        uvVenv(venv, pythonVersion, brandRoot, message, log);
+        runUv(brandRoot, venv, message, log, "installing laohu requirements",
+                "-r", app.resolve("requirements.txt").toString());
+        applyPatchArtifact(brand, version, app, message);
+        writeLaohuServeScript(app);
+        writeInstallJson(target, "brand", brand.id(), "version", version, "python", pythonVersion);
+    }
+
+    /// `main.py` hardcodes `0.0.0.0:3000`; the generated `serve.py` imports the
+    /// app (its `__main__` guard makes that safe) and binds the panel's
+    /// pre-allocated loopback port from `HDSL_BRAND_PORT`.
+    private static void writeLaohuServeScript(Path app) throws BrandException {
+        String script = """
+                import os, sys, uvicorn
+                sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+                from main import app
+                uvicorn.run(app, host="127.0.0.1", port=int(os.environ["HDSL_BRAND_PORT"]), log_level="info")
+                """;
+        try {
+            Files.writeString(app.resolve("serve.py"), script, StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            throw new BrandException("Failed to write serve.py in " + app, e);
+        }
+    }
+
+    /// open-design: the only Linux artifact is the source build. Node 24 +
+    /// pnpm, then the patched static export on top.
+    private static void installOpenDesign(Brand brand, String version, Path brandRoot, Path target, Sink message)
+            throws BrandException {
+        Path log = brandRoot.resolve(INSTALL_LOG);
+        if (Files.exists(target)) {
+            FileUtils.deleteDirectoryQuietly(target);
+        }
+        Path app = target.resolve("app");
+        try {
+            Files.createDirectories(target);
+        } catch (IOException e) {
+            throw new BrandException("Failed to prepare " + target, e);
+        }
+        fetchTarball(brand, version, app, message);
+        DshNodeRuntime node = DshNodeRuntime.detectManaged()
+                .or(DshNodeRuntime::detect)
+                .filter(candidate -> org.jackhuang.hmcl.dsh.NodeSemver.satisfies(candidate.nodeVersion(), ">=24"))
+                .orElseThrow(() -> new BrandException("Node.js 24 was not found; building open-design needs it. "
+                        + "Open Settings -> Node.js for a one-click managed runtime."));
+        if (!node.canManagePlugins()) {
+            throw new BrandException(node.pnpmMissing("building open-design").getMessage());
+        }
+        Map<String, String> environment = new HashMap<>(node.pathEnvironment());
+        environment.put("npm_config_registry", NpmRegistry.effective().registry());
+        BuildToolchainManager.Toolchain toolchain = ensureSourceBuildToolchain("open-design", message);
+        toolchain.applyTo(environment);
+        String pnpm = node.pnpm().toString();
+        message.accept("Installing open-design dependencies (pnpm install)");
+        runChecked(List.of(pnpm, "install"), app, environment, log, message,
+                "installing open-design dependencies");
+        // The production build script is not settled upstream; the default
+        // builds every workspace and HDSL_OPEN_DESIGN_BUILD overrides it.
+        String build = System.getenv().getOrDefault("HDSL_OPEN_DESIGN_BUILD", "pnpm -r build");
+        message.accept("Building open-design web (" + build + ")");
+        runChecked(List.of("sh", "-c", build), app, environment, log, message, "building open-design");
+        applyPatchArtifact(brand, version, app, message);
+        Path entry = findOpenDesignEntry(app);
+        if (entry == null) {
+            throw new BrandException("open-design built without a server entry under " + app
+                    + "; set HDSL_OPEN_DESIGN_ENTRY to the built daemon entry and retry");
+        }
+        writeInstallJson(target, "brand", brand.id(), "version", version,
+                "entry", app.relativize(entry).toString(), "node", node.nodeVersion());
+    }
+
+    /// The built daemon entry, from `HDSL_OPEN_DESIGN_ENTRY` or the known
+    /// workspace layouts.
+    static @Nullable Path findOpenDesignEntry(Path app) {
+        String override = System.getenv("HDSL_OPEN_DESIGN_ENTRY");
+        if (override != null && !override.isBlank()) {
+            Path candidate = app.resolve(override);
+            return Files.isRegularFile(candidate) ? candidate : null;
+        }
+        String[] candidates = {
+                "apps/daemon/dist/index.js",
+                "apps/server/dist/index.js",
+                "packages/daemon/dist/index.js",
+                "apps/web/dist/server.js",
+                "dist/server.js",
+                "dist/index.js"
+        };
+        for (String candidate : candidates) {
+            Path path = app.resolve(candidate);
+            if (Files.isRegularFile(path)) {
+                return path;
+            }
+        }
+        return null;
+    }
+
+    /// The daemon entry recorded at install time, falling back to a fresh
+    /// search of the built tree.
+    static @Nullable Path openDesignEntry(Path packageDir) {
+        Path marker = packageDir.resolve("install.json");
+        try {
+            if (Files.isRegularFile(marker)) {
+                JsonObject json = JsonParser.parseString(Files.readString(marker, StandardCharsets.UTF_8))
+                        .getAsJsonObject();
+                if (json.has("entry")) {
+                    Path entry = packageDir.resolve("app").resolve(json.get("entry").getAsString());
+                    if (Files.isRegularFile(entry)) {
+                        return entry;
+                    }
+                }
+            }
+        } catch (IOException | RuntimeException ignored) {
+            // Fall through to the search below.
+        }
+        return findOpenDesignEntry(packageDir.resolve("app"));
     }
 
     /// The Octop install: a prebuilt portable archive from the GitHub release,

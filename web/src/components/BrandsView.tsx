@@ -112,7 +112,8 @@ function nodeRangeLabel(range: string): string {
 /// `BrandKey` 保留全部 id；两个视图各自用下面的白名单，互不串门。
 export type BrandKey = "zcode" | BrandId;
 
-/// 原「品牌实例」栏：网页品牌（含 ZCode）。这七个保持原样。
+/// 原「品牌实例」栏：网页品牌（含 ZCode）。图文实例（ComfyUI / laohu /
+/// open-design）也走这条 /api/brands/<brand>/* 通道。
 export const BRAND_KEYS: BrandKey[] = [
   "zcode",
   "kimi",
@@ -121,6 +122,9 @@ export const BRAND_KEYS: BrandKey[] = [
   "octop",
   "hermes",
   "pi-web",
+  "comfy",
+  "laohu",
+  "open-design",
 ];
 
 /// 新的「TUI 品牌实例」栏：纯终端品牌，独立导航项、独立视图。
@@ -134,6 +138,9 @@ const BRAND_TITLE: Record<BrandKey, string> = {
   octop: I18N["dsh.brand.octop"],
   hermes: I18N["dsh.brand.hermes"],
   "pi-web": I18N["dsh.brand.pi-web"],
+  comfy: I18N["dsh.brand.comfy"],
+  laohu: I18N["dsh.brand.laohu"],
+  "open-design": I18N["dsh.brand.open-design"],
   qwen: I18N["dsh.brand.qwen"],
   mimo: I18N["dsh.brand.mimo"],
   minimax: I18N["dsh.brand.minimax"],
@@ -149,6 +156,9 @@ const BRAND_SHORT: Record<BrandKey, string> = {
   octop: I18N["dsh.brand.octop.short"],
   hermes: I18N["dsh.brand.hermes.short"],
   "pi-web": I18N["dsh.brand.pi-web.short"],
+  comfy: I18N["dsh.brand.comfy.short"],
+  laohu: I18N["dsh.brand.laohu.short"],
+  "open-design": I18N["dsh.brand.open-design.short"],
   qwen: I18N["dsh.brand.qwen.short"],
   mimo: I18N["dsh.brand.mimo.short"],
   minimax: I18N["dsh.brand.minimax.short"],
