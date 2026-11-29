@@ -462,7 +462,10 @@ code, pre, kbd { font-family: var(--pi-mono); }
 }
 
 .pi-settings {
-  width: min(760px, 96vw); height: min(620px, 88vh);
+  /* The backdrop already spends 20px on each side; 96vw would overflow it. */
+  width: min(760px, calc(100vw - 40px));
+  height: min(620px, 88vh);
+  height: min(620px, calc(100dvh - 40px));
   display: flex; flex-direction: column;
   background: var(--pi-surface);
   border: 1px solid var(--pi-border);
@@ -684,6 +687,10 @@ code, pre, kbd { font-family: var(--pi-mono); }
   .pi-sidebar-toggle { display: inline-flex; align-items: center; }
   .pi-main, .pi-main.with-inspector, .pi-main.with-inspector.collapsed { grid-template-columns: minmax(0, 1fr); }
   .pi-inspector { display: none; }
+  .pi-inspector-toggle { display: none; }
+  .pi-topbar { gap: 4px; padding: 0 6px; }
+  .pi-brand-name { max-width: 84px; }
+  .pi-icon-btn { min-width: 26px; padding: 0 5px; }
   .pi-main .pi-sidebar {
     position: absolute; z-index: 30; top: 46px; bottom: 26px; left: 0; width: 270px;
     transform: translateX(-100%);
@@ -697,10 +704,49 @@ code, pre, kbd { font-family: var(--pi-mono); }
   .pi-brand-meta { display: none; }
   .pi-back { display: none; }
   .pi-timeline, .pi-composer-wrap { padding-left: 12px; padding-right: 12px; }
-  .pi-settings { grid-template-columns: 1fr; height: 92vh; }
-  .pi-settings-body { grid-template-columns: 1fr; }
-  .pi-settings-tabs { flex-direction: row; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--pi-border); }
-  .pi-settings-tabs button { white-space: nowrap; }
+/* 手机上的设置是整页 sheet，不是一张居中的桌面卡片：不再和 backdrop 的
+     20px 内边距抢宽度，也不给 92vh 留上下两条缝。 */
+  .pi-modal-backdrop { padding: 0; }
+  .pi-settings {
+    width: 100vw;
+    height: 100vh;
+    height: 100dvh;
+    max-height: none;
+    border: 0;
+    border-radius: 0;
+  }
+  .pi-settings-head { padding: 12px 14px; }
+  .pi-settings-head p { overflow-wrap: anywhere; }
+  .pi-settings-body {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  .pi-settings-tabs {
+    flex: none; flex-direction: row; gap: 4px;
+    overflow-x: auto; padding: 6px 8px;
+    border-right: 0; border-bottom: 1px solid var(--pi-border);
+    scrollbar-width: none;
+  }
+  .pi-settings-tabs::-webkit-scrollbar { display: none; }
+  .pi-settings-tabs button {
+    flex: 0 0 auto; padding: 6px 10px;
+    white-space: nowrap; font-size: 12px;
+  }
+  .pi-settings-content {
+    min-height: 0;
+    padding: 12px 14px calc(20px + env(safe-area-inset-bottom));
+    overscroll-behavior: contain;
+  }
+  .pi-field { flex-direction: column; align-items: stretch; gap: 4px; }
+  .pi-field select, .pi-field input { width: 100%; min-width: 0; }
+  .pi-field-row { flex-direction: column; align-items: stretch; gap: 6px; }
+  .pi-model-row { flex-direction: column; align-items: stretch; gap: 6px; }
+  .pi-model-row .pi-btn { align-self: flex-start; }
+  .pi-kv { flex-direction: column; gap: 2px; }
+  .pi-kv > span { width: auto; }
+  .pi-shortcuts td { padding: 5px 4px; }
+  .pi-dialog, .pi-palette { width: 100vw; max-height: 100dvh; border-radius: 0; }
+  .pi-dialog { padding: 14px; }
   .pi-form-row { flex-wrap: wrap; }
   .pi-form-row select { flex: 1 1 100%; }
   .pi-form-grid { grid-template-columns: 1fr; }

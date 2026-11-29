@@ -65,7 +65,10 @@ export default function PiApp() {
   const [thinkingPickerOpen, setThinkingPickerOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteQuery, setPaletteQuery] = useState("");
-  const [sidebarOpen, setSidebarOpen] = useState(true);
+  // 桌面保留会话栏；手机上它是覆盖式抽屉，默认展开会盖住聊天区。
+  const [sidebarOpen, setSidebarOpen] = useState(
+    () => typeof window === "undefined" || !window.matchMedia("(max-width: 860px)").matches,
+  );
   // 右侧“运行信息”是诊断抽屉，不是聊天页的常驻栏。默认收起，
   // 只有明确打开过（值为 "1"）的浏览器才恢复成展开。
   const [inspectorOpen, setInspectorOpen] = useState(
@@ -485,6 +488,12 @@ export default function PiApp() {
     }
   };
 
+  const closeSidebarOnNarrow = () => {
+    if (window.matchMedia("(max-width: 860px)").matches) {
+      setSidebarOpen(false);
+    }
+  };
+
   const newSession = async () => {
     if (!instanceId) return;
     try {
@@ -499,6 +508,7 @@ export default function PiApp() {
       setActiveSession(null);
       await refresh();
       composerRef.current?.focus();
+      closeSidebarOnNarrow();
     } catch (e) {
       notify("error", messageOf(e));
     }
@@ -517,6 +527,7 @@ export default function PiApp() {
       }
       setActiveSession(session.path);
       await refresh();
+      closeSidebarOnNarrow();
     } catch (e) {
       notify("error", messageOf(e));
     }
@@ -924,7 +935,7 @@ export default function PiApp() {
         </button>
         <button
           type="button"
-          className={`pi-icon-btn${inspectorOpen ? " active" : ""}`}
+          className={`pi-icon-btn pi-inspector-toggle${inspectorOpen ? " active" : ""}`}
           title="运行信息"
           aria-label="运行信息"
           aria-pressed={inspectorOpen}
