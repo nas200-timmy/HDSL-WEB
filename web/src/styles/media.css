@@ -36,12 +36,12 @@
 .music-actions { display: flex; align-items: center; gap: 1px; flex: none; }
 .music-controls { display: flex; align-items: center; justify-content: center; gap: 1px; }
 .music-btn {
-  width: 28px; height: 28px; border: 0; border-radius: 50%;
+  width: 32px; height: 32px; border: 0; border-radius: 50%;
   background: transparent; color: var(--monet-on-surface); cursor: pointer;
-  font-size: 14px; line-height: 1;
+  font-size: 15px; line-height: 1;
 }
 .music-btn:hover { background: var(--monet-surface-container-highest); }
-.music-btn.primary { width: 32px; height: 32px; background: var(--monet-primary); color: var(--monet-on-primary); }
+.music-btn.primary { width: 36px; height: 36px; background: var(--monet-primary); color: var(--monet-on-primary); }
 .music-btn.wide { width: auto; padding: 0 6px; border-radius: 5px; font-size: 11px; }
 .music-progress { display: flex; align-items: center; gap: 5px; width: 100%; color: var(--monet-on-surface-variant); font-size: 11px; }
 .music-progress input { flex: 1; min-width: 0; }

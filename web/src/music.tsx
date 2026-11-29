@@ -66,6 +66,107 @@ const EMPTY: MusicState = {
   error: "",
 };
 
+const MUSIC_STATE_KEY = "hdsl.music.state";
+const MAX_PERSIST_TRACKS = 2000;
+
+interface PersistedMusic {
+  queue: MusicTrack[];
+  index: number;
+  progress: number;
+  duration: number;
+  volume: number;
+  repeat: RepeatMode;
+  shuffle: boolean;
+}
+
+function restoredTrack(value: unknown): MusicTrack | null {
+  if (!value || typeof value !== "object") return null;
+  const item = value as Record<string, unknown>;
+  if (typeof item.path !== "string" || typeof item.name !== "string") return null;
+  const number = (key: string) => typeof item[key] === "number" && Number.isFinite(item[key]) ? item[key] as number : 0;
+  const text = (key: string) => typeof item[key] === "string" ? item[key] as string : "";
+  return {
+    path: item.path,
+    name: item.name,
+    title: text("title"),
+    artist: text("artist"),
+    album: text("album"),
+    duration: number("duration"),
+    coverUrl: text("coverUrl"),
+  };
+}
+
+/// Reads the last queue/position so a refresh keeps the player control visible.
+/// Playback itself is not resumed (browsers require a gesture); the bar comes
+/// back paused at the saved position and the first play re-prepares the URL.
+function loadPersistedMusic(): PersistedMusic | null {
+  try {
+    const raw = localStorage.getItem(MUSIC_STATE_KEY);
+    if (!raw) return null;
+    const value = JSON.parse(raw) as Record<string, unknown>;
+    if (!value || !Array.isArray(value.queue)) return null;
+    const queue = value.queue.slice(0, MAX_PERSIST_TRACKS)
+      .map(restoredTrack)
+      .filter((track): track is MusicTrack => track != null);
+    if (queue.length === 0) return null;
+    const index = typeof value.index === "number" && Number.isInteger(value.index)
+      ? Math.max(0, Math.min(value.index, queue.length - 1)) : 0;
+    const volume = typeof value.volume === "number" && Number.isFinite(value.volume)
+      ? Math.max(0, Math.min(1, value.volume)) : 0.8;
+    const repeat: RepeatMode = value.repeat === "all" || value.repeat === "one" || value.repeat === "off"
+      ? value.repeat : "off";
+    return {
+      queue,
+      index,
+      progress: typeof value.progress === "number" && Number.isFinite(value.progress)
+        ? Math.max(0, value.progress) : 0,
+      duration: typeof value.duration === "number" && Number.isFinite(value.duration)
+        ? Math.max(0, value.duration) : 0,
+      volume,
+      repeat,
+      shuffle: value.shuffle === true,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function persistMusic(state: MusicState) {
+  try {
+    if (state.queue.length === 0) {
+      localStorage.removeItem(MUSIC_STATE_KEY);
+      return;
+    }
+    const queue = state.queue.slice(0, MAX_PERSIST_TRACKS);
+    const index = Math.min(state.index, queue.length - 1);
+    localStorage.setItem(MUSIC_STATE_KEY, JSON.stringify({
+      queue,
+      index,
+      progress: state.progress,
+      duration: state.duration,
+      volume: state.volume,
+      repeat: state.repeat,
+      shuffle: state.shuffle,
+    } satisfies PersistedMusic));
+  } catch {
+    // Quota/unavailable storage is not a playback failure.
+  }
+}
+
+function initialMusicState(): MusicState {
+  const restored = loadPersistedMusic();
+  return {
+    ...EMPTY,
+    ...(restored ?? {}),
+    volume: restored?.volume ?? Number(localStorage.getItem("hdsl.music.volume") ?? 0.8),
+    repeat: restored?.repeat ?? ((localStorage.getItem("hdsl.music.repeat") as RepeatMode) || "off"),
+    shuffle: restored?.shuffle ?? localStorage.getItem("hdsl.music.shuffle") === "1",
+    status: restored ? "paused" : "idle",
+    prepareProgress: 0,
+    error: "",
+  };
+}
+
 const MusicContext = createContext<MusicApi | null>(null);
 
 function coverOf(path: string): string {
@@ -86,20 +187,37 @@ function trackOf(entry: { path: string; name: string }, meta?: TranscodeMediaMet
 
 export function MusicProvider({ children }: { children: ReactNode }) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
-  const stateRef = useRef<MusicState>({
-    ...EMPTY,
-    volume: Number(localStorage.getItem("hdsl.music.volume") ?? 0.8),
-    repeat: (localStorage.getItem("hdsl.music.repeat") as RepeatMode) || "off",
-    shuffle: localStorage.getItem("hdsl.music.shuffle") === "1",
-  });
-  const [state, setState] = useState<MusicState>(stateRef.current);
+  const [state, setState] = useState<MusicState>(() => initialMusicState());
+  const stateRef = useRef(state);
   const tokenRef = useRef(0);
+  const pendingSeekRef = useRef(0);
   const metaCache = useRef(new Map<string, TranscodeMediaMetadata>());
 
   const update = useCallback((patch: Partial<MusicState>) => {
     stateRef.current = { ...stateRef.current, ...patch };
     setState(stateRef.current);
   }, []);
+
+  // Progress changes every few hundred ms; persist on state transitions and a
+  // coarse interval, not on every `timeupdate`.
+  useEffect(() => {
+    const save = () => persistMusic(stateRef.current);
+    const timer = window.setInterval(save, 5000);
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") save();
+    };
+    window.addEventListener("beforeunload", save);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("beforeunload", save);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, []);
+
+  useEffect(() => {
+    persistMusic(stateRef.current);
+  }, [state.queue, state.index, state.status, state.volume, state.repeat, state.shuffle, state.duration]);
 
   const setSource = useCallback((url: string) => {
     const audio = audioRef.current;
@@ -108,12 +226,14 @@ export function MusicProvider({ children }: { children: ReactNode }) {
     audio.load();
   }, []);
 
-  const playIndex = useCallback(async (index: number, autoplay = true) => {
+  const playIndex = useCallback(async (index: number, autoplay = true, startAt = 0) => {
     const queue = stateRef.current.queue;
     if (index < 0 || index >= queue.length) return;
     const token = ++tokenRef.current;
     const track = queue[index];
-    update({ index, status: "loading", progress: 0, duration: track.duration, prepareProgress: 0, error: "" });
+    pendingSeekRef.current = startAt > 0 ? startAt : 0;
+    update({ index, status: "loading", progress: startAt > 0 ? startAt : 0,
+      duration: track.duration, prepareProgress: 0, error: "" });
     try {
       let meta = metaCache.current.get(track.path);
       if (!meta) {
@@ -179,7 +299,11 @@ export function MusicProvider({ children }: { children: ReactNode }) {
     const { index } = stateRef.current;
     if (index <= 0) {
       const audio = audioRef.current;
-      if (audio) audio.currentTime = 0;
+      if (audio && audio.currentSrc) {
+        audio.currentTime = 0;
+      } else {
+        void playIndex(0, true, 0);
+      }
       return;
     }
     void playIndex(index - 1);
@@ -205,19 +329,33 @@ export function MusicProvider({ children }: { children: ReactNode }) {
 
   const toggle = useCallback(() => {
     const audio = audioRef.current;
-    if (!audio || stateRef.current.queue.length === 0) return;
+    const current = stateRef.current;
+    if (!audio || current.queue.length === 0 || current.status === "loading") return;
+    // 刷新后控制条还在，但 audio 没有 src：第一次点播放要重新准备 URL，
+    // 并从上次的进度继续。
+    if (!audio.currentSrc || audio.readyState === 0) {
+      void playIndex(current.index, true, current.progress);
+      return;
+    }
     if (audio.paused) {
       void audio.play().catch(() => update({ status: "paused" }));
     } else {
       audio.pause();
     }
-  }, [update]);
+  }, [playIndex, update]);
 
   const seek = useCallback((seconds: number) => {
     const audio = audioRef.current;
-    if (audio && Number.isFinite(seconds)) {
-      audio.currentTime = Math.max(0, seconds);
+    if (!Number.isFinite(seconds)) return;
+    const target = Math.max(0, seconds);
+    if (audio && audio.currentSrc && audio.readyState > 0) {
+      audio.currentTime = target;
       update({ progress: audio.currentTime });
+    } else {
+      // Restored-after-refresh state has no media source yet; remember the
+      // target so the next play starts there.
+      pendingSeekRef.current = target;
+      update({ progress: target });
     }
   }, [update]);
 
@@ -248,6 +386,7 @@ export function MusicProvider({ children }: { children: ReactNode }) {
       audio.removeAttribute("src");
       audio.load();
     }
+    pendingSeekRef.current = 0;
     update({ ...EMPTY, volume: stateRef.current.volume, repeat: stateRef.current.repeat, shuffle: stateRef.current.shuffle });
   }, [update]);
 
@@ -273,8 +412,19 @@ export function MusicProvider({ children }: { children: ReactNode }) {
       next();
     };
     const onError = () => update({ status: "error", error: "这个音频无法播放" });
+    const onLoadedMetadata = () => {
+      const pending = pendingSeekRef.current;
+      if (pending > 0) {
+        const limit = Number.isFinite(audio.duration)
+          ? Math.max(0, audio.duration - 0.25) : pending;
+        audio.currentTime = Math.min(pending, limit);
+        pendingSeekRef.current = 0;
+        update({ progress: audio.currentTime, duration: audio.duration || stateRef.current.duration });
+      }
+    };
     audio.addEventListener("timeupdate", onTime);
     audio.addEventListener("durationchange", onDuration);
+    audio.addEventListener("loadedmetadata", onLoadedMetadata);
     audio.addEventListener("play", onPlay);
     audio.addEventListener("pause", onPause);
     audio.addEventListener("ended", onEnded);
@@ -282,6 +432,7 @@ export function MusicProvider({ children }: { children: ReactNode }) {
     return () => {
       audio.removeEventListener("timeupdate", onTime);
       audio.removeEventListener("durationchange", onDuration);
+      audio.removeEventListener("loadedmetadata", onLoadedMetadata);
       audio.removeEventListener("play", onPlay);
       audio.removeEventListener("pause", onPause);
       audio.removeEventListener("ended", onEnded);
