@@ -30,6 +30,13 @@ class ModelContextsTest {
         assertEquals(262144, ModelContexts.contextOf("kimi-k2-0905"));
         assertEquals(1000000, ModelContexts.contextOf("deepseek-chat"));
         assertEquals(1048576, ModelContexts.contextOf("qwen3-coder-plus"));
+        assertEquals(1000000, ModelContexts.contextOf("qwen3.8-max"));
+        assertEquals(1000000, ModelContexts.contextOf("qwen3.5-flash"));
+        assertEquals(1000000, ModelContexts.contextOf("qwen3.7-plus"));
+        assertEquals(262144, ModelContexts.contextOf("qwen3.8-flash-next"));
+        assertEquals(262144, ModelContexts.contextOf("qwen3.8-27b"));
+        assertEquals(32768, ModelContexts.contextOf("qwen3-8b"));
+        assertEquals(32768, ModelContexts.contextOf("qwen-max"));
         assertEquals(204800, ModelContexts.contextOf("glm-4.6"));
     }
 
