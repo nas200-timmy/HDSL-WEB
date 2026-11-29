@@ -12,6 +12,7 @@ import {
   TuneIcon,
 } from "../components/icons";
 import { refreshTranscodeFeature, useTranscodeFeature } from "../transcodeFeature";
+import { MediaLibraryPage } from "./transcode/MediaLibraryPage";
 import { MediaInfoPage } from "./transcode/MediaInfoPage";
 import { OverviewPage } from "./transcode/OverviewPage";
 import { PreparePage } from "./transcode/PreparePage";
@@ -21,10 +22,11 @@ import { ToolsPage } from "./transcode/ToolsPage";
 import { TranscodeSettingsPage } from "./transcode/TranscodeSettingsPage";
 import { TranscodeWorkspaceProvider } from "./transcode/TranscodeWorkspace";
 
-type TranscodeTab = "overview" | "prepare" | "queue" | "presets" | "mediainfo" | "tools" | "settings";
+type TranscodeTab = "overview" | "library" | "prepare" | "queue" | "presets" | "mediainfo" | "tools" | "settings";
 
 const TABS: Array<{ key: TranscodeTab; title: string; icon: ReactNode; iconActive?: ReactNode }> = [
   { key: "overview", title: "概览", icon: <HomeIcon size={20} /> },
+  { key: "library", title: "媒体库", icon: <FolderOpenIcon size={20} /> },
   { key: "prepare", title: "准备文件", icon: <FolderOpenIcon size={20} /> },
   { key: "queue", title: "编码队列", icon: <FormatListBulletedIcon size={20} /> },
   { key: "presets", title: "参数面板", icon: <TuneIcon size={20} /> },
@@ -84,6 +86,7 @@ export function TranscodePage() {
           媒体与转码 · {TABS.find((entry) => entry.key === tab)?.title}
         </div>
         {tab === "overview" && <OverviewPage onOpenTab={openTab} />}
+        {tab === "library" && <MediaLibraryPage />}
         {tab === "prepare" && <PreparePage onOpenTab={openTab} />}
         {tab === "queue" && <QueuePage onOpenTab={openTab} />}
         {tab === "presets" && <PresetsPage />}

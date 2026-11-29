@@ -56,6 +56,16 @@ export function OverviewPage({ onOpenTab }: { onOpenTab: (tab: string) => void }
       )}
 
       <div className="card tc-guide">
+        <div className="tc-card-title">媒体库</div>
+        <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap", padding: "4px 8px 0" }}>
+          <span style={{ color: "var(--monet-on-surface-variant)", fontSize: 12 }}>
+            直接播放媒体根里的视频和音乐；音乐按文件夹建队列，主界面底部会保留播放条。
+          </span>
+          <button className="btn btn-raised" onClick={() => onOpenTab("library")}>打开媒体库</button>
+        </div>
+      </div>
+
+      <div className="card tc-guide">
         <div className="tc-card-title">开始转码</div>
         <div className="tc-guide-steps">
           <button className="tc-guide-step" onClick={() => onOpenTab("prepare")}>

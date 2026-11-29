@@ -1,0 +1,154 @@
+/* 媒体库、视频播放器与全局音乐条。沿用面板的 Monet 变量，不引入第二套主题。 */
+
+.music-bar {
+  position: fixed;
+  z-index: 70;
+  left: 50%;
+  bottom: 12px;
+  transform: translateX(-50%);
+  width: min(1120px, calc(100vw - 24px));
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  background: color-mix(in srgb, var(--monet-surface-container-high) 92%, transparent);
+  border: 1px solid var(--monet-outline-variant);
+  border-radius: 10px;
+  box-shadow: 0 10px 34px rgba(0, 0, 0, 0.35);
+  backdrop-filter: blur(16px) saturate(1.1);
+}
+.music-cover {
+  position: relative;
+  width: 44px; height: 44px; flex: none;
+  display: grid; place-items: center;
+  border-radius: 6px; overflow: hidden;
+  background: var(--monet-secondary-container);
+  color: var(--monet-on-secondary-container);
+  font-size: 18px;
+}
+.music-cover img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.music-meta { min-width: 120px; max-width: 260px; flex: 0 1 260px; overflow: hidden; }
+.music-title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.music-artist { color: var(--monet-on-surface-variant); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.music-controls { display: flex; align-items: center; gap: 2px; flex: none; }
+.music-btn {
+  width: 30px; height: 30px; border: 0; border-radius: 50%;
+  background: transparent; color: var(--monet-on-surface); cursor: pointer;
+  font-size: 14px; line-height: 1;
+}
+.music-btn:hover { background: var(--monet-surface-container-highest); }
+.music-btn.primary { width: 34px; height: 34px; background: var(--monet-primary); color: var(--monet-on-primary); }
+.music-btn.wide { width: auto; padding: 0 6px; border-radius: 5px; font-size: 11px; }
+.music-progress { flex: 1; min-width: 140px; display: flex; align-items: center; gap: 6px; color: var(--monet-on-surface-variant); font-size: 11px; }
+.music-progress input, .music-volume input { accent-color: var(--monet-primary); }
+.music-progress input { flex: 1; min-width: 60px; }
+.music-volume { display: flex; align-items: center; gap: 4px; flex: 0 1 120px; color: var(--monet-on-surface-variant); font-size: 11px; }
+.music-volume input { width: 78px; }
+.music-prepare { color: var(--monet-on-surface-variant); font-size: 11px; white-space: nowrap; }
+.music-error { color: var(--monet-error); font-size: 11px; white-space: nowrap; }
+
+@media (max-width: 860px) {
+  .music-bar { bottom: 6px; width: calc(100vw - 12px); gap: 6px; padding: 6px; }
+  .music-cover { width: 38px; height: 38px; }
+  .music-meta { max-width: 130px; flex: 1 1 auto; }
+  .music-volume { display: none; }
+  .music-progress span { display: none; }
+  .music-progress { min-width: 50px; }
+  .music-btn { width: 27px; height: 27px; }
+}
+
+/* --------------------------------------------------------------- library */
+.media-library { display: flex; flex-direction: column; gap: 10px; min-height: 0; }
+.media-toolbar {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 8px 10px;
+  background: color-mix(in srgb, var(--monet-surface-container-low) 88%, transparent);
+  border: 1px solid var(--monet-outline-variant);
+  border-radius: 6px;
+}
+.media-crumbs { display: flex; align-items: center; gap: 2px; min-width: 0; overflow: hidden; }
+.media-crumb {
+  border: 0; background: transparent; color: var(--monet-on-surface-variant);
+  padding: 2px 4px; cursor: pointer; white-space: nowrap;
+}
+.media-crumb:hover { color: var(--monet-on-surface); }
+.media-spacer { flex: 1; }
+.media-search { width: 200px; height: 28px; }
+.media-segmented { display: inline-flex; border: 1px solid var(--monet-outline-variant); border-radius: 5px; overflow: hidden; }
+.media-segmented button {
+  border: 0; background: transparent; padding: 5px 10px; cursor: pointer;
+  color: var(--monet-on-surface-variant); font-size: 12px;
+}
+.media-segmented button.active { background: var(--monet-secondary-container); color: var(--monet-on-secondary-container); }
+.media-error { color: var(--monet-error); font-size: 12px; padding: 0 4px; }
+.media-loading { color: var(--monet-on-surface-variant); font-size: 12px; padding: 20px; }
+.media-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 10px;
+  align-content: start;
+  overflow: auto;
+  padding-bottom: 16px;
+}
+.media-card {
+  display: flex; flex-direction: column; gap: 4px;
+  padding: 7px; border: 1px solid var(--monet-outline-variant); border-radius: 7px;
+  background: var(--monet-surface-container-low); color: inherit;
+  text-align: left; cursor: pointer; min-width: 0;
+}
+.media-card:hover { border-color: var(--monet-primary); }
+.media-card.folder, .media-card.other { cursor: pointer; }
+.media-card.playing { border-color: var(--monet-primary); background: color-mix(in srgb, var(--monet-primary) 10%, var(--monet-surface-container-low)); }
+.media-card-art {
+  position: relative; aspect-ratio: 16 / 9; width: 100%;
+  display: grid; place-items: center;
+  border-radius: 5px; overflow: hidden;
+  background: var(--monet-surface-container-high);
+  color: var(--monet-on-surface-variant);
+}
+.media-card.folder .media-card-art { aspect-ratio: 16 / 7; }
+.media-card-art img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.media-card-art.audio { aspect-ratio: 1 / 1; max-height: 190px; }
+.media-card-play {
+  position: absolute; z-index: 1;
+  width: 34px; height: 34px; border-radius: 50%;
+  display: grid; place-items: center;
+  background: rgba(0, 0, 0, 0.55); color: #fff; font-size: 13px;
+}
+.media-card-name { font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.media-card-meta { color: var(--monet-on-surface-variant); font-size: 11px; }
+
+/* --------------------------------------------------------------- player */
+.media-player-backdrop {
+  position: fixed; inset: 0; z-index: 80;
+  display: grid; place-items: center;
+  padding: 16px;
+  background: rgba(0, 0, 0, 0.6);
+  backdrop-filter: blur(3px);
+}
+.media-player {
+  width: min(1100px, 96vw); max-height: 92vh;
+  display: flex; flex-direction: column;
+  background: var(--monet-surface-container-low);
+  border: 1px solid var(--monet-outline-variant);
+  border-radius: 10px; overflow: hidden;
+  box-shadow: 0 22px 70px rgba(0, 0, 0, 0.5);
+}
+.media-player header {
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 10px;
+  padding: 10px 12px; border-bottom: 1px solid var(--monet-outline-variant);
+}
+.media-player-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.media-player-meta { color: var(--monet-on-surface-variant); font-size: 11px; margin-top: 2px; }
+.media-player-body { min-height: 0; background: #000; display: grid; place-items: center; }
+.media-player-body video { width: 100%; max-height: 76vh; background: #000; }
+.media-player-loading { display: flex; align-items: center; gap: 10px; padding: 60px 20px; color: var(--monet-on-surface-variant); }
+.media-player-error { display: flex; flex-direction: column; gap: 6px; padding: 40px 20px; color: var(--monet-on-surface-variant); text-align: center; }
+.media-player-error strong { color: var(--monet-error); }
+.media-player-footer { padding: 6px 12px; color: var(--monet-on-surface-variant); font-size: 11px; }
+
+@media (max-width: 860px) {
+  .media-search { width: 100%; }
+  .media-grid { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
+  .media-player-body video { max-height: 64vh; }
+}

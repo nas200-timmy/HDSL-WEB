@@ -1232,6 +1232,23 @@ export const api = {
       request<TranscodeMediaScan>(
         `/api/transcode/media/scan?path=${encodeURIComponent(path)}&recursive=${recursive ? 1 : 0}&limit=${limit}`,
       ),
+    mediaMetadata: (path: string) =>
+      request<TranscodeMediaMetadata>(
+        `/api/transcode/media/metadata?path=${encodeURIComponent(path)}`,
+      ),
+    mediaPlay: (path: string) =>
+      request<TranscodePlayback>(
+        `/api/transcode/media/play?path=${encodeURIComponent(path)}`,
+      ),
+    mediaPlayStatus: (id: string) =>
+      request<TranscodePlayback>(
+        `/api/transcode/media/play/status?id=${encodeURIComponent(id)}`,
+      ),
+    mediaPlayCancel: (id: string) =>
+      request<{ ok: boolean }>(
+        `/api/transcode/media/play/cancel?id=${encodeURIComponent(id)}`,
+        jsonInit("POST", {}),
+      ),
     plan: (body: { preset?: TranscodePreset; presetId?: string; inputs: string[]; outputDir?: string }) =>
       request<TranscodePlan>("/api/transcode/plan", jsonInit("POST", body)),
     presets: () => request<{ presets: TranscodePresetSummary[] }>("/api/transcode/presets"),
@@ -1570,6 +1587,42 @@ export interface TranscodeMediaListing {
   offset: number;
   total: number;
   entries: TranscodeMediaEntry[];
+}
+
+export interface TranscodeMediaMetadata {
+  path: string;
+  name: string;
+  kind: "video" | "audio" | string;
+  size: number;
+  modified: string;
+  durationSeconds?: number;
+  container?: string;
+  bitrate?: number;
+  title?: string;
+  artist?: string;
+  album?: string;
+  album_artist?: string;
+  track?: string;
+  disc?: string;
+  date?: string;
+  genre?: string;
+  comment?: string;
+  videoCodec: string;
+  audioCodec: string;
+  width: number;
+  height: number;
+  audioChannels: number;
+  hasCover: boolean;
+}
+
+export interface TranscodePlayback {
+  mode?: "direct" | "preparing" | "ready";
+  state?: string;
+  progress?: number;
+  id?: string;
+  url?: string;
+  mime?: string;
+  error?: string;
 }
 
 export interface TranscodeMediaScan {

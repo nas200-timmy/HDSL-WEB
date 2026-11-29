@@ -21,6 +21,8 @@ import org.jackhuang.hmcl.dsh.BuildToolchainManager;
 import org.jackhuang.hmcl.web.config.ServerConfig;
 import org.jackhuang.hmcl.web.event.EventBus;
 import org.jackhuang.hmcl.web.transcode.media.MediaBrowser;
+import org.jackhuang.hmcl.web.transcode.media.MediaLibrary;
+import org.jackhuang.hmcl.web.transcode.media.MediaPlayback;
 import org.jackhuang.hmcl.web.transcode.preset.PresetStore;
 import org.jackhuang.hmcl.web.transcode.quality.QualityService;
 import org.jackhuang.hmcl.web.transcode.queue.TranscodeQueue;
@@ -50,6 +52,8 @@ public final class TranscodeModule {
     private final TranscodeFeatureState feature;
     private final TranscodeRuntime runtime;
     private final MediaBrowser media;
+    private final MediaLibrary library;
+    private final MediaPlayback playback;
     private final PresetStore presets;
     private final TranscodeQueue queue;
     private final TranscodeTools tools;
@@ -67,6 +71,8 @@ public final class TranscodeModule {
         this.feature = new TranscodeFeatureState(TranscodePaths.featureFile(config));
         this.runtime = new TranscodeRuntime(config);
         this.media = new MediaBrowser(runtime);
+        this.library = new MediaLibrary(runtime, TranscodePaths.dataDir(config).resolve("media-cache"));
+        this.playback = new MediaPlayback(runtime, TranscodePaths.dataDir(config).resolve("media-playback"));
         this.presets = new PresetStore(TranscodePaths.dataDir(config).resolve("presets"));
         this.queue = new TranscodeQueue(this, eventBus);
         this.tools = new TranscodeTools(this);
@@ -110,6 +116,14 @@ public final class TranscodeModule {
 
     public MediaBrowser media() {
         return media;
+    }
+
+    public MediaLibrary library() {
+        return library;
+    }
+
+    public MediaPlayback playback() {
+        return playback;
     }
 
     public PresetStore presets() {

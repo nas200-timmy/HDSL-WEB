@@ -13,7 +13,8 @@
 打开网页 → 登录 → 建实例 → 点「启动」，在同一个域名、端口与证书下用 agent 自己的界面。除 dsh 外，
 Kimi Code、OpenCode、Claude Web、Octop、Hermes、PI WEB、Qwen Code、MiMo Code、MiniMax Code、ZCode
 也能一起装；能开终端的实例都配一个**原地终端**。
-转码是同一容器里的另一件一等功能：默认关闭，开启后在面板里批量编码、硬件加速与 GPU 监控。
+转码是同一容器里的另一件一等功能：默认关闭，开启后在面板里批量编码、硬件加速与 GPU 监控，
+媒体根同时提供视频/音乐播放与文件夹歌单。
 面板还自带**聊天页**：多助手、流式输出、附件、联网搜索与会话导入/导出，账户与 key 直接复用面板里已有的。
 
 界面按桌面版复刻（HMCL 视觉语言、Material You 主题、同款图标与动画）：实例、版本、插件、账户、
@@ -109,7 +110,7 @@ Kimi Code、OpenCode、Claude Web、Octop、Hermes、PI WEB、Qwen Code、MiMo C
 | 品牌实例 | 安装、版本共享与实验性边界见 [docs/brands.md](docs/brands.md)；Pi 的原生界面（RPC，不再依赖 pi-web 网关）见 [docs/pi-native.md](docs/pi-native.md)；Octop 见 [docs/octop.md](docs/octop.md)；ZCode 见 [docs/zcode-experimental.md](docs/zcode-experimental.md)（版本目录、按实例的最低版本/凭据格式闸门、3.18.x credential-secret 与密钥轮换）。Qwen / MiMo / MiniMax 是纯终端品牌（无网页进程、端口与 `/i/` 挂载） |
 | Minecraft | 默认关闭的第三方功能；开关在「设置 → 品牌实例」，需开发者密码并阅读 Mojang EULA 与服务条款。存档在 `/home/hdsl/mc`，容器部署必须挂出来。Java 运行时支持清华 TUNA / 华为云镜像下载，目录与 SHA-256 仍用官方值，下载前测速、校验不一致自动回官方。见 [docs/minecraft.md](docs/minecraft.md) |
 | 种子地图 | MC 实例页签或独立页面 `/mc/preview`：填版本 + 种子出群系/结构/史莱姆俯视图；Java 内核（cubiomes 移植，秒级大范围）与真服务端（逐格精确）两种引擎，1.12.2 到最新版；支持历史、缩放拖动、结构搜索/过滤/测距与 agent 文本报告。精度差异见 [docs/seedmap-deviations.md](docs/seedmap-deviations.md)。见 [docs/seed-preview.md](docs/seed-preview.md) / [docs/seedmap.md](docs/seedmap.md) |
-| 转码 | 默认关闭的第三方功能；开关同样在「设置 → 品牌实例」，需开发者密码并阅读须知。服务端队列批量编码，硬件失败按 QSV → VAAPI → CPU 每次降一档（或完全自动化），参数面板对齐 3FUI；准备文件是跨页工作区，工具改成批量工作台，队列带实时遥测与持续日志，每个作业记录实际启动的 ffmpeg。媒体根是 `/home/hdsl/video`。ffmpeg 走受控运行时：内置 7.1 / 8.1 目录与镜像、BtbN / gyan.dev / Jellyfin 二进制来源、系统 PATH 与 Linux 全编码源码构建，安装/切换/回滚/GC 都在「设置 → 转码」的账本表格里。见 [docs/transcode.md](docs/transcode.md) |
+| 媒体与转码 | 默认关闭的功能；开关同样在「设置 → 品牌实例」，需开发者密码并阅读须知。媒体根同时是播放器的来源：视频支持直接播放、H.264 remux 与 HEVC/AC3 转码缓存，音乐按文件夹建队列并在主界面保留全局播放条；服务端队列批量编码，硬件失败按 QSV → VAAPI → CPU 每次降一档（或完全自动化），参数面板对齐 3FUI；准备文件是跨页工作区，工具改成批量工作台，队列带实时遥测与持续日志，每个作业记录实际启动的 ffmpeg。媒体根是 `/home/hdsl/video`。ffmpeg 走受控运行时：内置 7.1 / 8.1 目录与镜像、BtbN / gyan.dev / Jellyfin 二进制来源、系统 PATH 与 Linux 全编码源码构建，安装/切换/回滚/GC 都在「设置 → 转码」的账本表格里。见 [docs/transcode.md](docs/transcode.md) |
 | 下载源 | 设置页可选预设镜像（npmmirror / 中科大 / 腾讯云 / 华为云 / 官方）或手填 URL；保存即生效。见 [docs/deployment.md](docs/deployment.md) |
 | 安全 | 威胁模型、误配自查与免责统一在 [docs/security.md](docs/security.md)；裸 HTTP 的密码/聊天信封只防被动嗅探，`/plain` + IE11 是已知明文洞（§6.1） |
 | 从零重建 | [docs/build-from-scratch-prompt.md](docs/build-from-scratch-prompt.md) 是一份完整任务提示词，**只在新仓库用** |

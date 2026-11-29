@@ -2,6 +2,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { BrowserRouter } from "react-router-dom";
 import App from "./App";
+import { MusicBar, MusicProvider } from "./music";
 import { installRipple } from "./components/Ripple";
 import { bindSystemThemeListener, initTheme } from "./theme";
 import { basePath } from "./base";
@@ -11,6 +12,7 @@ import "./styles/components.css";
 import "./styles/layout.css";
 import "./styles/transcode.css";
 import "./styles/chat.css";
+import "./styles/media.css";
 import "./styles/mobile.css";
 import "katex/dist/katex.min.css";
 
@@ -24,8 +26,11 @@ if (!rootEl) throw new Error("找不到 #root 挂载点");
 
 createRoot(rootEl).render(
   <StrictMode>
-    <BrowserRouter basename={basePath() || undefined}>
-      <App />
-    </BrowserRouter>
+    <MusicProvider>
+      <BrowserRouter basename={basePath() || undefined}>
+        <App />
+        <MusicBar />
+      </BrowserRouter>
+    </MusicProvider>
   </StrictMode>,
 );

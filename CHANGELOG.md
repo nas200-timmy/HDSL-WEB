@@ -70,6 +70,19 @@
 - 已知边界：一个实例一个活动会话；附件、文件侧栏、Pi 包管理 UI、pi-web 插件
   迁移留到下一批。详见 [docs/pi-native.md](docs/pi-native.md)。
 
+### 媒体与转码：媒体库与播放
+
+- 「媒体与转码」新增媒体库页签：文件夹浏览、视频/音乐筛选、搜索、面包屑、
+  ffmpeg 缩略图与封面；视频支持直接播放、H.264 remux 和 HEVC/AC3 转 H.264/AAC
+  缓存，全部走 HTTP Range。
+- 主界面底部新增全局音乐播放条：文件夹即队列，支持上一首/下一首、进度、音量、
+  随机、单曲/全部循环；状态机 idle/loading/playing/paused/error，跨页面保持。
+- 新增 `/media/stream|metadata|cover|thumb|play|play/status|play/cancel|playback/stream`
+  API；播放缓存位于 `<data>/transcode/media-playback`，7 天清理，准备任务限 2 并发。
+- 媒体库与播放仍受「媒体与转码」功能开关约束；关闭时和转码 API 一样 404。
+- 已知边界：没有 HLS、字幕/音轨选择、最近观看数据库；长片首次播放需要等待
+  转码/remux 完成。详见 [docs/transcode.md](docs/transcode.md)。
+
 ### PI WEB 启动修复
 
 - 强杀留下的 `~/.pi-web/sessiond-owner.json.lock` 会在下次启动前清掉：上游用

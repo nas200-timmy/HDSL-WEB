@@ -1,0 +1,386 @@
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import { api, type TranscodeMediaMetadata } from "./api";
+import { withBase } from "./base";
+import { errMsg } from "./utils";
+
+/// One audio file in a folder queue.
+export interface MusicTrack {
+  path: string;
+  name: string;
+  title: string;
+  artist: string;
+  album: string;
+  duration: number;
+  coverUrl: string;
+}
+
+type MusicStatus = "idle" | "loading" | "playing" | "paused" | "error";
+type RepeatMode = "off" | "all" | "one";
+
+interface MusicState {
+  queue: MusicTrack[];
+  index: number;
+  status: MusicStatus;
+  progress: number;
+  duration: number;
+  volume: number;
+  repeat: RepeatMode;
+  shuffle: boolean;
+  prepareProgress: number;
+  error: string;
+}
+
+interface MusicApi extends MusicState {
+  current: MusicTrack | null;
+  playFolder: (folder: string, startPath?: string) => Promise<void>;
+  toggle: () => void;
+  next: () => void;
+  previous: () => void;
+  seek: (seconds: number) => void;
+  setVolume: (value: number) => void;
+  toggleRepeat: () => void;
+  toggleShuffle: () => void;
+  stop: () => void;
+}
+
+const EMPTY: MusicState = {
+  queue: [],
+  index: 0,
+  status: "idle",
+  progress: 0,
+  duration: 0,
+  volume: 0.8,
+  repeat: "off",
+  shuffle: false,
+  prepareProgress: 0,
+  error: "",
+};
+
+const MusicContext = createContext<MusicApi | null>(null);
+
+function coverOf(path: string): string {
+  return withBase(`/api/transcode/media/cover?path=${encodeURIComponent(path)}`);
+}
+
+function trackOf(entry: { path: string; name: string }, meta?: TranscodeMediaMetadata): MusicTrack {
+  return {
+    path: entry.path,
+    name: entry.name,
+    title: meta?.title || entry.name.replace(/\.[^.]+$/, ""),
+    artist: meta?.artist || meta?.album_artist || "",
+    album: meta?.album || "",
+    duration: meta?.durationSeconds ?? 0,
+    coverUrl: meta?.hasCover ? coverOf(entry.path) : "",
+  };
+}
+
+export function MusicProvider({ children }: { children: ReactNode }) {
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const stateRef = useRef<MusicState>({
+    ...EMPTY,
+    volume: Number(localStorage.getItem("hdsl.music.volume") ?? 0.8),
+    repeat: (localStorage.getItem("hdsl.music.repeat") as RepeatMode) || "off",
+    shuffle: localStorage.getItem("hdsl.music.shuffle") === "1",
+  });
+  const [state, setState] = useState<MusicState>(stateRef.current);
+  const tokenRef = useRef(0);
+  const metaCache = useRef(new Map<string, TranscodeMediaMetadata>());
+
+  const update = useCallback((patch: Partial<MusicState>) => {
+    stateRef.current = { ...stateRef.current, ...patch };
+    setState(stateRef.current);
+  }, []);
+
+  const setSource = useCallback((url: string) => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    audio.src = withBase(url);
+    audio.load();
+  }, []);
+
+  const playIndex = useCallback(async (index: number, autoplay = true) => {
+    const queue = stateRef.current.queue;
+    if (index < 0 || index >= queue.length) return;
+    const token = ++tokenRef.current;
+    const track = queue[index];
+    update({ index, status: "loading", progress: 0, duration: track.duration, prepareProgress: 0, error: "" });
+    try {
+      let meta = metaCache.current.get(track.path);
+      if (!meta) {
+        meta = await api.transcode.mediaMetadata(track.path);
+        metaCache.current.set(track.path, meta);
+      }
+      if (token !== tokenRef.current) return;
+      const queueNext = stateRef.current.queue.slice();
+      queueNext[index] = trackOf(track, meta);
+      update({
+        queue: queueNext,
+        duration: meta.durationSeconds ?? track.duration,
+      });
+
+      let playback = await api.transcode.mediaPlay(track.path);
+      if (token !== tokenRef.current) return;
+      let attempts = 0;
+      while (playback.mode === "preparing" && playback.id && attempts++ < 900) {
+        await new Promise((resolve) => setTimeout(resolve, 800));
+        if (token !== tokenRef.current) return;
+        playback = await api.transcode.mediaPlayStatus(playback.id);
+        update({ prepareProgress: playback.progress ?? 0 });
+      }
+      if (token !== tokenRef.current) return;
+      if (!playback.url) {
+        throw new Error(playback.error || "这个文件无法播放");
+      }
+      setSource(playback.url);
+      update({ status: "loading", prepareProgress: 1 });
+      if (autoplay) {
+        const audio = audioRef.current;
+        if (audio) {
+          await audio.play().catch(() => {
+            update({ status: "paused" });
+          });
+        }
+      }
+    } catch (e) {
+      if (token === tokenRef.current) {
+        update({ status: "error", error: errMsg(e) });
+      }
+    }
+  }, [setSource, update]);
+
+  const next = useCallback(() => {
+    const { queue, index, repeat, shuffle } = stateRef.current;
+    if (queue.length === 0) return;
+    let nextIndex = index + 1;
+    if (shuffle) {
+      nextIndex = queue.length === 1 ? 0 : Math.floor(Math.random() * (queue.length - 1));
+      if (nextIndex >= index) nextIndex += 1;
+    } else if (repeat === "all" && nextIndex >= queue.length) {
+      nextIndex = 0;
+    }
+    if (nextIndex >= queue.length) {
+      update({ status: "paused", progress: 0 });
+      return;
+    }
+    void playIndex(nextIndex);
+  }, [playIndex, update]);
+
+  const previous = useCallback(() => {
+    const { index } = stateRef.current;
+    if (index <= 0) {
+      const audio = audioRef.current;
+      if (audio) audio.currentTime = 0;
+      return;
+    }
+    void playIndex(index - 1);
+  }, [playIndex]);
+
+  const playFolder = useCallback(async (folder: string, startPath?: string) => {
+    try {
+      const scan = await api.transcode.mediaScan(folder, true, 5000);
+      const tracks = scan.entries
+        .filter((entry) => entry.kind === "audio")
+        .sort((a, b) => a.path.localeCompare(b.path))
+        .map((entry) => trackOf(entry));
+      if (tracks.length === 0) {
+        throw new Error("这个文件夹里没有音乐");
+      }
+      const start = Math.max(0, tracks.findIndex((track) => track.path === startPath));
+      update({ queue: tracks, index: start, status: "loading", error: "" });
+      await playIndex(start);
+    } catch (e) {
+      update({ status: "error", error: errMsg(e) });
+    }
+  }, [playIndex, update]);
+
+  const toggle = useCallback(() => {
+    const audio = audioRef.current;
+    if (!audio || stateRef.current.queue.length === 0) return;
+    if (audio.paused) {
+      void audio.play().catch(() => update({ status: "paused" }));
+    } else {
+      audio.pause();
+    }
+  }, [update]);
+
+  const seek = useCallback((seconds: number) => {
+    const audio = audioRef.current;
+    if (audio && Number.isFinite(seconds)) {
+      audio.currentTime = Math.max(0, seconds);
+      update({ progress: audio.currentTime });
+    }
+  }, [update]);
+
+  const setVolume = useCallback((value: number) => {
+    const volume = Math.max(0, Math.min(1, value));
+    localStorage.setItem("hdsl.music.volume", String(volume));
+    if (audioRef.current) audioRef.current.volume = volume;
+    update({ volume });
+  }, [update]);
+
+  const toggleRepeat = useCallback(() => {
+    const order: RepeatMode[] = ["off", "all", "one"];
+    const repeat = order[(order.indexOf(stateRef.current.repeat) + 1) % order.length];
+    localStorage.setItem("hdsl.music.repeat", repeat);
+    update({ repeat });
+  }, [update]);
+
+  const toggleShuffle = useCallback(() => {
+    const shuffle = !stateRef.current.shuffle;
+    localStorage.setItem("hdsl.music.shuffle", shuffle ? "1" : "0");
+    update({ shuffle });
+  }, [update]);
+
+  const stop = useCallback(() => {
+    const audio = audioRef.current;
+    if (audio) {
+      audio.pause();
+      audio.removeAttribute("src");
+      audio.load();
+    }
+    update({ ...EMPTY, volume: stateRef.current.volume, repeat: stateRef.current.repeat, shuffle: stateRef.current.shuffle });
+  }, [update]);
+
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    audio.volume = stateRef.current.volume;
+    const onTime = () => update({ progress: audio.currentTime });
+    const onDuration = () => update({ duration: audio.duration || stateRef.current.duration });
+    const onPlay = () => update({ status: "playing" });
+    const onPause = () => {
+      if (stateRef.current.status !== "loading" && stateRef.current.status !== "error") {
+        update({ status: "paused" });
+      }
+    };
+    const onEnded = () => {
+      const { repeat } = stateRef.current;
+      if (repeat === "one") {
+        audio.currentTime = 0;
+        void audio.play();
+        return;
+      }
+      next();
+    };
+    const onError = () => update({ status: "error", error: "这个音频无法播放" });
+    audio.addEventListener("timeupdate", onTime);
+    audio.addEventListener("durationchange", onDuration);
+    audio.addEventListener("play", onPlay);
+    audio.addEventListener("pause", onPause);
+    audio.addEventListener("ended", onEnded);
+    audio.addEventListener("error", onError);
+    return () => {
+      audio.removeEventListener("timeupdate", onTime);
+      audio.removeEventListener("durationchange", onDuration);
+      audio.removeEventListener("play", onPlay);
+      audio.removeEventListener("pause", onPause);
+      audio.removeEventListener("ended", onEnded);
+      audio.removeEventListener("error", onError);
+    };
+  }, [next, update]);
+
+  const current = state.queue[state.index] ?? null;
+  const apiValue = useMemo<MusicApi>(() => ({
+    ...state,
+    current,
+    playFolder,
+    toggle,
+    next,
+    previous,
+    seek,
+    setVolume,
+    toggleRepeat,
+    toggleShuffle,
+    stop,
+  }), [current, next, playFolder, previous, seek, setVolume, state, stop, toggle, toggleRepeat, toggleShuffle]);
+
+  return (
+    <MusicContext.Provider value={apiValue}>
+      {children}
+      <audio ref={audioRef} preload="metadata" />
+    </MusicContext.Provider>
+  );
+}
+
+export function useMusic(): MusicApi {
+  const value = useContext(MusicContext);
+  if (!value) throw new Error("useMusic must be used inside MusicProvider");
+  return value;
+}
+
+export function MusicBar() {
+  const music = useMusic();
+  if (music.status === "idle" || music.queue.length === 0 || !music.current) return null;
+  const track = music.current;
+  const total = music.duration || track.duration || 0;
+  return (
+    <div className="music-bar">
+      <div className="music-cover">
+        {track.coverUrl ? <img src={track.coverUrl} alt="" onError={(e) => { e.currentTarget.style.display = "none"; }} /> : null}
+        <span>♪</span>
+      </div>
+      <div className="music-meta">
+        <div className="music-title" title={track.path}>{track.title || track.name}</div>
+        <div className="music-artist">{[track.artist, track.album].filter(Boolean).join(" · ") || "未知艺术家"}</div>
+      </div>
+      <div className="music-controls">
+        <button type="button" className="music-btn wide" title="随机" onClick={music.toggleShuffle}
+                style={{ opacity: music.shuffle ? 1 : 0.45 }}>随机</button>
+        <button type="button" className="music-btn" title="上一首" onClick={music.previous}>⏮</button>
+        <button type="button" className="music-btn primary" title={music.status === "playing" ? "暂停" : "播放"} onClick={music.toggle}>
+          {music.status === "loading" ? "…" : music.status === "playing" ? "⏸" : "▶"}
+        </button>
+        <button type="button" className="music-btn" title="下一首" onClick={music.next}>⏭</button>
+        <button type="button" className="music-btn wide" title={`循环：${music.repeat}`} onClick={music.toggleRepeat}
+                style={{ opacity: music.repeat === "off" ? 0.45 : 1 }}>
+          {music.repeat === "one" ? "单曲" : "循环"}
+        </button>
+      </div>
+      <div className="music-progress">
+        <span>{formatTime(music.progress)}</span>
+        <input
+          type="range"
+          min={0}
+          max={Math.max(1, total)}
+          step={0.5}
+          value={Math.min(music.progress, total || 1)}
+          onChange={(event) => music.seek(Number(event.target.value))}
+        />
+        <span>{formatTime(total)}</span>
+      </div>
+      <div className="music-volume">
+        <span>音量</span>
+        <input
+          type="range"
+          min={0}
+          max={1}
+          step={0.01}
+          value={music.volume}
+          onChange={(event) => music.setVolume(Number(event.target.value))}
+        />
+      </div>
+      {music.status === "loading" && music.prepareProgress > 0 && music.prepareProgress < 1 && (
+        <span className="music-prepare">准备 {Math.round(music.prepareProgress * 100)}%</span>
+      )}
+      {music.status === "error" && <span className="music-error" title={music.error}>播放失败</span>}
+      <button type="button" className="music-btn" title="关闭" onClick={music.stop}>✕</button>
+    </div>
+  );
+}
+
+function formatTime(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return "0:00";
+  const total = Math.floor(seconds);
+  const m = Math.floor(total / 60);
+  const s = total % 60;
+  return `${m}:${String(s).padStart(2, "0")}`;
+}
