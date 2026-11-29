@@ -26,8 +26,11 @@ registry 拉包（pnpm store 跨实例去重）；git 源品牌（Claude Web）�
 
 **没做（刻意）**：
 - **插件管理**：各家都没有可用生态，不做。
-- **凭据注入**：账号、API key、模型供应商都在工具自己的网页里配。每个实例的状态目录
-  （Kimi Code 的 `~/.kimi-code`、OpenCode 的 `~/.config/opencode`、Claude Web 的 `~/.claude-web`）
+- **凭据注入**：早期版本一律由使用者在工具自己的网页里配。现在 Kimi / Qwen / Claude Web /
+  OpenCode / Pi 可以在实例行绑定面板账户（见「面板账户注入」），由面板写环境变量或配置文件；
+  其余品牌仍在工具自己的网页里配。每个实例的状态目录
+  （Kimi Code 的 `~/.kimi-code`、OpenCode 的 `~/.config/opencode`、Claude Web 的 `~/.claude-web`、
+  Pi 的 `~/.pi`）
   落在实例自己的 `home/` 里、随 `/data` 卷持久化——凭据明文在容器文件系统里，与 ZCode 品类同等待遇。
 - **行为担保**：第三方工具；面板仅负责安装、启动与网页反代，其功能、安全与行为归各自官方/社区。
   上游周更，旗标随时可能漂移。
@@ -112,7 +115,7 @@ Claude Web 有两个内核（社区引擎 `claude-web-engine`、官方 `@anthrop
 那条政策里，账号风险自负。
 
 
-## 面板账户注入（kimi / qwen / claude-web / opencode）
+## 面板账户注入（kimi / qwen / claude-web / opencode / pi）
 
 实例行下面的「账户」下拉把面板里的一个账户交给品牌实例。**默认不绑定**：必须主动选择再
 保存，避免把 key 悄悄写进一个用户没预期的实例。
@@ -124,26 +127,44 @@ Claude Web 有两个内核（社区引擎 `claude-web-engine`、官方 `@anthrop
 | Claude Web | 环境变量 | `ANTHROPIC_AUTH_TOKEN` / `ANTHROPIC_MODEL` / `ANTHROPIC_BASE_URL`（实例端点优先） |
 | OpenCode 1.x | 环境变量 | `OPENCODE_CONFIG_CONTENT`：`provider.hdsl.{npm,options}` + 顶层 `model=hdsl/<model>` |
 | OpenCode 2.x（含源码 UI） | 环境变量 | `OPENCODE_CONFIG_CONTENT`：`providers.hdsl.{package,settings}` + 顶层 `model=hdsl/<model>` |
+| PI WEB（Pi TUI 与网页） | 配置文件 + 环境变量 | `~/.pi/agent/models.json` 的 `providers.hdsl`（`baseUrl` / `api` / `apiKey=$HDSL_ACCOUNT_KEY` / `models[]`）；`settings.json` 的 `defaultProvider` / `defaultModel`；key 只在环境里 |
 
 - 注入只在启动时生效。运行中改绑定不会自动重启实例，状态显示「重启后生效」。
 - Kimi 写配置文件时会先把原文件备份成 `config.toml.hdsl-orig`，用标记块
   (`# >>> hdsl account injection`) 包住追加内容，停止实例时还原；进程崩溃留下的
   块会在下次启动前先还原，不会叠加。密钥只放在子进程环境里（`api_key_env`）。
 - 没有目录时 Kimi 回落到 `KIMI_MODEL_*` 单模型环境变量；Qwen 目前仍是单模型
-  环境变量，多模型目录只对 OpenCode 与 Kimi 生效。
+  环境变量，多模型目录只对 OpenCode、Kimi 与 Pi 生效。
 - 上下文长度先由内置表 `ModelContexts` 提供（kimi-k3 1M、kimi-k2 / qwen3 256K、
   deepseek / glm-4.6 等按厂商公开值，未知模型 256K）；Kimi 写 `max_context_size`，
-  OpenCode 写 `limit.context`。接 models.dev 后以目录值为准。
-- 账户必须**显式**有 model：Kimi 的 `KIMI_MODEL_*` 合成 provider 需要模型名；空模型不注入，
-  状态显示「账户未指定模型」。面板不会替用户去 `/models` 拉列表再自动挑一个——自动补全
-  会把「账户没配好」变成一个看起来成功、实际用了别的模型的启动。
-- key 不写进实例 home，只存在于启动进程的环境变量里；账户被删时状态显示「账户已删除」。
-- Octop / Hermes / PI WEB / MiMo / MiniMax 没有稳定的文件或环境变量契约，面板不显示下拉；
+  OpenCode 写 `limit.context`，Pi 写 `contextWindow`。输出上限（`ModelContexts.outputOf`）
+  分别写 `max_output_size` / `limit.output` / `maxTokens`。接 models.dev 后以目录值为准。
+- 思考档位来自 `ModelTraits`：Kimi 写 `capabilities` / `support_efforts` /
+  `default_effort`，Pi 写 `reasoning` 与 `thinkingLevelMap`（未声明的档位写 `null`，
+  Pi 会隐藏而不是发一个供应商不收的值）。Pi 的国内供应商另带 `compat`：
+  `maxTokensField=max_tokens` 修 `max_completion_tokens` 越界，`thinkingFormat` 选
+  `qwen` / `deepseek` / `zai`。
+- 账户必须**显式**有 model，或者至少拉取过一次模型目录（目录的第一个 id 作为默认）；
+  两者都没有时不注入，状态显示「账户未指定模型」。面板不会替用户去 `/models`
+  拉列表再自动挑一个——自动补全会把「账户没配好」变成一个看起来成功、实际用了
+  别的模型的启动。
+- key 不写进实例 home 的配置文件，只存在于启动进程的环境变量里；账户被删时状态
+  显示「账户已删除」。
+- Octop / Hermes / MiMo / MiniMax 没有稳定的文件或环境变量契约，面板不显示下拉；
   ZCode 继续走自己的 `provider_config.json`（见 [zcode-experimental.md](zcode-experimental.md)）。
 - OpenCode 不写实例 home：1.x 的 `provider.<id>.{npm,options}` 与 2.x 的
   `providers.<id>.{package,settings}` 都通过 `OPENCODE_CONFIG_CONTENT` 交给进程，顶层
   `model=hdsl/<model>`。2.4.2 已实测 `/api/config`、`/api/provider`、`/api/model/default`
   都能看到注入的 provider；模型 id 仍必须是供应商真实提供的名字。
+- Pi 写的是 Pi 自己的 agent 目录：`models.json` 保留使用者已有的 provider，只
+  upsert `providers.hdsl`；`settings.json` 只在默认模型还不是本次写入的 `hdsl/*` 时
+  补默认值，使用者在 TUI 里选的、仍在目录里的模型不会被下一次连接覆盖。
+  两个文件都先备份（`models.json.hdsl-orig` / `settings.json.hdsl-state`），停止时
+  `models.json` 整体还原，`settings.json` 只还原仍是我们写的那两个键。Pi 的
+  `/model` 每次打开都重读 `models.json`，会话中改文件即可生效。
+- PI WEB 的网页端按项目复制一次全局 `models.json`（`~/.pi-web/projects/<hash>/`，
+  `COPYFILE_EXCL`）。因此注入对**新注册的项目**生效；已经打开过的项目要等下一批
+  做项目副本补丁，TUI 不受这条限制。
 - 状态为「账户未指定模型」时，实例行的账户条会给「去填默认模型」入口；账户页的模型名是
   共享账户属性，不是每个会话的临时选择。空模型按设计不注入，避免把一条无法解析的路由
   写进品牌进程。
@@ -570,6 +591,23 @@ pi-web 的客户端用 `base: "./"` 构建，所有请求经 `appUrl.ts` 解析�
   `webAvailable=false`）、「换源重试」或取消；实例卡徽标与「运行与版本…」对话框展示
   `webAvailable` / `ptyAvailable` 与原因。降级实例可以被锁定，避免下一次升级又切到
   一个同样没有网页的 release。
+
+### 账户注入（TUI 优先）
+
+实例行绑定面板账户后，`BrandAccounts` 调 `PiAccountConfig` 写 Pi 自己的 agent 目录：
+
+| 文件 | 写入 | 停止时 |
+|---|---|---|
+| `~/.pi/agent/models.json` | upsert `providers.hdsl`：`baseUrl` / `api` / `apiKey: "$HDSL_ACCOUNT_KEY"` / 整套 `models[]`，每项带 `contextWindow`、`maxTokens`、`reasoning`、`thinkingLevelMap`；国内供应商带 `compat` | 整体还原（先备份成 `models.json.hdsl-orig`） |
+| `~/.pi/agent/settings.json` | `defaultProvider=hdsl`、`defaultModel=<账户模型>`，只在默认模型还不在本次写入的 `hdsl/*` 里时写 | 只还原仍是本次写入的两个键（`settings.json.hdsl-state` 记录旧值） |
+
+- key 只在启动/终端进程的环境里（`HDSL_ACCOUNT_KEY`），不落盘。
+- Pi 的 `/model` 每次打开都重读 `models.json`，所以在实例里改完账户后，**TUI 可以即时看到
+  新模型**；网页端要等 daemon 重启（面板的「重启」按钮即完成）。
+- 网页端按项目复制一次全局 `models.json`（`~/.pi-web/projects/<sha256(项目路径)>/`，
+  `COPYFILE_EXCL`）。新注册的项目会拿到注入的目录；已经打开过的项目保留旧副本，
+  项目副本补丁留到下一批。
+- 与 Kimi 相同：崩溃留下的备份/标记会在下一次连接前先还原，不会叠加。
 
 ### 已知边界
 

@@ -34,18 +34,20 @@ import java.util.concurrent.ConcurrentHashMap;
 
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
-/// Hands one panel account to a brand instance as **environment variables**.
+/// Hands one panel account to a brand instance.
 ///
 /// The account store is the launcher's (the same records dsh routes and the
 /// chat page use); a brand instance only records which account it wants, in
-/// `instance.json`. Nothing is written into the instance's home or its own
-/// config file: the values exist for the duration of one launch and disappear
-/// with the process.
+/// `instance.json`. Most brands receive environment variables that exist for
+/// the duration of one launch and disappear with the process. Two brands read
+/// a config file instead: Kimi's `config.toml` and Pi's `models.json`; those
+/// write into the instance home and are stashed/restored around the launch,
+/// while the API key itself still only travels in the environment.
 ///
-/// Only brands whose tool reads a documented environment override are listed
-/// here. Octop and MiniMax Code have no such contract, so they answer
-/// "unsupported" rather than being half-wired; ZCode has its own injected
-/// provider file and does not go through this class.
+/// Only brands whose tool reads a documented environment override or config
+/// file are listed here. Octop / Hermes / MiMo / MiniMax Code have no such
+/// contract, so they answer "unsupported" rather than being half-wired; ZCode
+/// has its own injected provider file and does not go through this class.
 @NotNullByDefault
 public final class BrandAccounts {
 
@@ -65,12 +67,15 @@ public final class BrandAccounts {
     /// The mechanism a brand supports, or `null` when it has none.
     ///
     /// @param brand the brand
-    /// @return `env` or `null`
+    /// @return `env`, `file`, or `null`
     public static @Nullable String mechanism(Brand brand) {
         return switch (brand) {
             // Kimi Code synthesizes a temporary provider from KIMI_MODEL_*;
             // Qwen Code selects its protocol from OPENAI_* / ANTHROPIC_*.
             case KIMI, QWEN, CLAUDE_WEB, OPENCODE -> "env";
+            // PI WEB's Pi SDK reads ~/.pi/agent/models.json; there is no
+            // environment variable that declares a provider.
+            case PI_WEB -> "file";
             default -> null;
         };
     }
@@ -110,6 +115,8 @@ public final class BrandAccounts {
     /// Empty when the instance has no binding, the brand is unsupported, the
     /// account disappeared, or the account does not name a model: Kimi's
     /// `KIMI_MODEL_*` family needs all three values to synthesize a provider.
+    /// Pi has no environment contract at all — [attach] writes its files and
+    /// returns only the key variable.
     ///
     /// @param brand    the brand being launched
     /// @param instance the instance
@@ -194,6 +201,11 @@ public final class BrandAccounts {
                     env.put("ANTHROPIC_BASE_URL", endpoint);
                 }
             }
+            // Pi reads one config file per agent directory; there is no
+            // environment variable that declares a provider. Its launch and
+            // terminal paths call PiAccountConfig and only add the key here.
+            case PI_WEB -> {
+            }
             default -> {
             }
         }
@@ -262,15 +274,19 @@ public final class BrandAccounts {
         return attach(brand, instance, target, null);
     }
 
-    /// [attach] with the instance HOME, so Kimi can write its config file.
+    /// [attach] with the instance HOME, so Kimi and Pi can write their config
+    /// files.
     public static TerminalTarget attach(Brand brand, BrandInstance instance, TerminalTarget target,
                                         @Nullable java.nio.file.Path home) {
         Map<String, String> extra;
-        if (brand == Brand.KIMI && home != null) {
+        if ((brand == Brand.KIMI || brand == Brand.PI_WEB) && home != null) {
             DshAccount account = find(instance.accountId());
             extra = account == null ? Map.of()
-                    : KimiAccountConfig.prepare(instance.id(), home, account,
-                            AccountModels.list(account.key()));
+                    : brand == Brand.KIMI
+                            ? KimiAccountConfig.prepare(instance.id(), home, account,
+                                    AccountModels.list(account.key()))
+                            : PiAccountConfig.prepare(instance.id(), home, account,
+                                    AccountModels.list(account.key()));
             if (extra.isEmpty()) {
                 extra = environment(brand, instance);
             }
@@ -297,6 +313,7 @@ public final class BrandAccounts {
             case QWEN -> "OPENAI_* / ANTHROPIC_*";
             case CLAUDE_WEB -> "ANTHROPIC_*";
             case OPENCODE -> "OPENCODE_CONFIG_CONTENT";
+            case PI_WEB -> "~/.pi/agent/models.json（providers / models）";
             default -> null;
         };
     }

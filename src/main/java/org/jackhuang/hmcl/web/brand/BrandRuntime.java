@@ -366,16 +366,19 @@ public final class BrandRuntime {
                 // Brand-specific environment (Claude Web takes its port from
                 // PORT; it has no port flag).
                 builder.environment().putAll(plan.environment());
-                // A bound panel account arrives as environment variables and
-                // leaves with the process; the instance's home is not touched.
+                // A bound panel account arrives as environment variables; Kimi
+                // and Pi additionally get a stashed config file in the instance
+                // home. The key itself stays in the process environment.
                 java.util.Map<String, String> accountEnv = BrandAccounts.environment(brand, instance);
-                if (brand == Brand.KIMI) {
+                if (brand == Brand.KIMI || brand == Brand.PI_WEB) {
                     org.jackhuang.hmcl.dsh.DshAccount account =
                             BrandAccounts.find(instance.accountId());
                     if (account != null) {
-                        java.util.Map<String, String> fileEnv = KimiAccountConfig.prepare(
-                                instance.id(), home, account,
-                                org.jackhuang.hmcl.dsh.AccountModels.list(account.key()));
+                        java.util.List<String> catalog =
+                                org.jackhuang.hmcl.dsh.AccountModels.list(account.key());
+                        java.util.Map<String, String> fileEnv = brand == Brand.KIMI
+                                ? KimiAccountConfig.prepare(instance.id(), home, account, catalog)
+                                : PiAccountConfig.prepare(instance.id(), home, account, catalog);
                         if (!fileEnv.isEmpty()) {
                             accountEnv = fileEnv;
                         }
@@ -712,6 +715,7 @@ public final class BrandRuntime {
     public static void stop(String id) {
         STOPPING.add(id);
         KimiAccountConfig.restore(id);
+        PiAccountConfig.restore(id);
         Process process = PROCESSES.get(id);
         if (process == null) {
             // No output pump is watching this instance, so nothing else will

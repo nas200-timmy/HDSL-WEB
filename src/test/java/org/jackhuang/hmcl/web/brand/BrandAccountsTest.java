@@ -91,6 +91,16 @@ class BrandAccountsTest {
                 account("anthropic", "claude-sonnet", null)).isEmpty());
     }
 
+    /// Pi has no environment contract: its provider is written to
+    /// `~/.pi/agent/models.json`, and the only variable is the key.
+    @Test
+    void piWebIsFileBacked() {
+        assertEquals("file", BrandAccounts.mechanism(Brand.PI_WEB));
+        assertTrue(BrandAccounts.supports(Brand.PI_WEB));
+        assertTrue(BrandAccounts.environmentFor(Brand.PI_WEB, null,
+                account("deepseek", "deepseek-chat", "https://gw.example.com/v1")).isEmpty());
+    }
+
     @Test
     void unboundInstancesReportNone() {
         BrandInstance instance = new BrandInstance("abc", "kimi", "demo", "2.1.1", null, 0, 1, null);

@@ -4,26 +4,41 @@
 
 ## v0.6.97 — 未发布 · 品牌账户注入与实例卡片
 
-> 品牌实例可以绑定面板账户：启动时按品牌的文档契约注入环境变量，默认不绑定；
-> 实例行新增账户下拉与注入状态，窄屏操作改成带文字的按钮；手机终端补齐 Kimi
-> Code 的高频快捷键。OpenCode 的独立配置文件与 Hermes / Pi 的配置合并留到下一批。
+> 品牌实例可以绑定面板账户：启动时按品牌的文档契约注入环境变量，Kimi 与 Pi 还会
+> 把整套模型目录写进各自配置文件；默认不绑定。实例行新增账户下拉与注入状态，
+> 窄屏操作改成带文字的按钮；手机终端补齐 Kimi Code 的高频快捷键。Hermes 的配置
+> 合并留到下一批。
 
 ### 品牌账户注入（P1）
 
 - 实例可以绑定一个面板账户（`instance.json` 里的 `accountId`），默认空：不主动注入，
   必须在实例行或设置里选择并保存。
-- **Kimi Code**：`KIMI_MODEL_NAME` / `KIMI_MODEL_API_KEY` /
-  `KIMI_MODEL_PROVIDER_TYPE` / `KIMI_MODEL_BASE_URL`（账户有端点时）。官方文档说明
-  这套变量会合成临时 provider，不改 `config.toml`。
+- **Kimi Code**：账户拉取过模型目录时写 `~/.kimi-code/config.toml` 的
+  `[providers.hdsl]` 与整套 `[models."hdsl/<id>"]`，key 走
+  `api_key_env = "HDSL_ACCOUNT_KEY"`；没有目录时回落
+  `KIMI_MODEL_NAME` / `KIMI_MODEL_API_KEY` / `KIMI_MODEL_PROVIDER_TYPE` /
+  `KIMI_MODEL_BASE_URL` 单模型变量。
 - **Qwen Code**：OpenAI 协议用 `OPENAI_API_KEY/BASE_URL/MODEL`，Anthropic 协议用
   `ANTHROPIC_*`；按账户供应商的协议选择。
 - **Claude Web**：`ANTHROPIC_AUTH_TOKEN` / `ANTHROPIC_MODEL` / `ANTHROPIC_BASE_URL`；
   实例自己的端点优先于账户端点。
-- 注入只发生在启动进程的环境变量里：不写实例 home、不进日志；运行中改绑定不会
-  自动重启，状态显示「重启后生效」。
-- 账户没有 model 时不注入（Kimi 的合成 provider 需要模型名）；账户被删、离线账户、
-  品牌没有注入契约时，状态行分别点名。
-- Octop / Hermes / PI WEB / MiMo / MiniMax 暂不支持；ZCode 继续走自己的
+- **OpenCode 1.x / 2.x**：`OPENCODE_CONFIG_CONTENT` 里的 `provider.hdsl`
+  （1.x 是 `npm/options`，2.x 是 `package/settings`）加顶层 `model=hdsl/<model>`；
+  目录里的每个模型都带 `limit.context` / `limit.output`，避免
+  `max_completion_tokens` 越界。
+- **PI WEB（Pi TUI 与网页）**：写 `~/.pi/agent/models.json` 的 `providers.hdsl`
+  （`baseUrl` / `api` / `apiKey=$HDSL_ACCOUNT_KEY` / 整套 `models[]`）与
+  `settings.json` 的 `defaultProvider` / `defaultModel`；每个模型带
+  `contextWindow` / `maxTokens` / `reasoning` / `thinkingLevelMap`，国内供应商另写
+  `compat`（`maxTokensField=max_tokens`、`thinkingFormat=qwen|deepseek|zai`）。
+  key 仍只在启动进程的环境里。
+- 配置文件先留底再改，停止实例时还原：Kimi 用标记块与 `config.toml.hdsl-orig`，
+  Pi 用 `models.json.hdsl-orig`（整体还原）与 `settings.json.hdsl-state`（只还原
+  仍是我们写的那两个键）。使用者在 TUI 里选的模型不会被下一次连接覆盖。
+- 注入在启动/打开终端时生效；运行中改绑定不会自动重启，状态显示「重启后生效」。
+- 账户既没有 model、也没有拉取过目录时不注入；账户被删、离线账户、品牌没有注入
+  契约时，状态行分别点名。
+- Octop / Hermes / MiMo / MiniMax 暂不支持；ZCode 继续走自己的
   `provider_config.json`。
 
 ### 实例卡片与手机端
