@@ -21,6 +21,7 @@ import org.jackhuang.hmcl.dsh.AccountModels;
 import org.jackhuang.hmcl.dsh.DshAccount;
 import org.jackhuang.hmcl.dsh.DshVendor;
 import org.jackhuang.hmcl.dsh.ModelContexts;
+import org.jackhuang.hmcl.dsh.ModelTraits;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
@@ -170,10 +171,39 @@ public final class KimiAccountConfig {
             out.append("provider = \"hdsl\"\n");
             out.append("model = ").append(quote(id)).append("\n");
             out.append("max_context_size = ").append(ModelContexts.contextOf(id)).append("\n");
+            ModelTraits.Traits traits = ModelTraits.of(id);
+            out.append("capabilities = ").append(capabilities(traits)).append("\n");
+            if (!traits.efforts().isEmpty()) {
+                out.append("support_efforts = [");
+                for (int i = 0; i < traits.efforts().size(); i++) {
+                    if (i > 0) {
+                        out.append(", ");
+                    }
+                    out.append(quote(traits.efforts().get(i)));
+                }
+                out.append("]\n");
+            }
+            if (!traits.defaultEffort().isBlank()) {
+                out.append("default_effort = ").append(quote(traits.defaultEffort())).append("\n");
+            }
             out.append("display_name = ").append(quote(id)).append("\n\n");
         }
         out.append(END).append("\n");
         return out.toString();
+    }
+
+    /// The capability list Kimi reads: `tool_use` always, `thinking` when the
+    /// provider declared reasoning, and `always_thinking` when it cannot be
+    /// toggled off.
+    private static String capabilities(ModelTraits.Traits traits) {
+        StringBuilder out = new StringBuilder("[\"tool_use\"");
+        if (traits.thinking()) {
+            out.append(", \"thinking\"");
+            if (traits.alwaysThinking()) {
+                out.append(", \"always_thinking\"");
+            }
+        }
+        return out.append("]").toString();
     }
 
     private static String stripManaged(String text) {

@@ -82,4 +82,36 @@ class KimiAccountConfigTest {
         assertTrue(KimiAccountConfig.prepare("inst-3", home, account(), List.of()).isEmpty());
         assertFalse(Files.exists(home.resolve(".kimi-code/config.toml")));
     }
+
+    @Test
+    void writesThinkingControlsPerVendor(@TempDir Path home) throws IOException {
+        String qwen = KimiAccountConfig.compose("", account(), "qwen3.8-max",
+                List.of("qwen3.8-max", "qwen3.7-max", "qwen-max"));
+        assertTrue(qwen.contains("support_efforts = [\"low\", \"medium\", \"xhigh\"]"));
+        assertTrue(qwen.contains("default_effort = \"xhigh\""));
+        assertTrue(qwen.contains("[models.\"hdsl/qwen3.7-max\"]\nprovider = \"hdsl\""));
+        assertFalse(qwen.contains("[models.\"hdsl/qwen3.7-max\"]\nprovider = \"hdsl\"\nmodel = \"qwen3.7-max\"\nmax_context_size = 262144\ncapabilities = [\"tool_use\", \"thinking\"]\nsupport_efforts"));
+
+        KimiAccountConfig.prepare("inst-traits", home, account(),
+                List.of("qwen3.8-max", "qwen3.7-max", "qwen-max"));
+        String written = Files.readString(home.resolve(".kimi-code/config.toml"));
+        assertTrue(written.contains("support_efforts = [\"low\", \"medium\", \"xhigh\"]"));
+        // qwen3.7 has no effort list; qwen-max has no thinking at all.
+        assertTrue(written.contains("[models.\"hdsl/qwen3.7-max\"]"));
+        assertTrue(written.contains("capabilities = [\"tool_use\", \"thinking\"]"));
+        assertTrue(written.contains("capabilities = [\"tool_use\"]"));
+        KimiAccountConfig.restore("inst-traits");
+    }
+
+    @Test
+    void deepSeekAndKimiDeclareTheirEfforts(@TempDir Path home) throws IOException {
+        KimiAccountConfig.prepare("inst-traits-2", home, account(),
+                List.of("deepseek-chat", "kimi-k3"));
+        String written = Files.readString(home.resolve(".kimi-code/config.toml"));
+        assertTrue(written.contains("[models.\"hdsl/deepseek-chat\"]"));
+        assertTrue(written.contains("support_efforts = [\"low\", \"high\", \"max\"]"));
+        assertTrue(written.contains("default_effort = \"high\""));
+        assertTrue(written.contains("default_effort = \"max\""));
+        KimiAccountConfig.restore("inst-traits-2");
+    }
 }
