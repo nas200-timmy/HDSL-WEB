@@ -1527,7 +1527,7 @@ public final class BrandInstaller {
         } catch (IOException e) {
             throw new BrandException("Failed to prepare " + venvDir.getParent(), e);
         }
-        runChecked(List.of(uv.toString(), "venv", "--python", pythonVersion, venvDir.toString()),
+        runChecked(List.of(uv.toString(), "venv", "--copies", "--python", pythonVersion, venvDir.toString()),
                 venvDir.getParent(), uvEnvironment(brandRoot), log, message,
                 "creating the Python " + pythonVersion + " venv");
         Path python = venvDir.resolve("bin/python");

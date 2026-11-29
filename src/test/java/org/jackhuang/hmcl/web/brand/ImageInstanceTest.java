@@ -163,6 +163,17 @@ class ImageInstanceTest {
     }
 
     @Test
+    void imageBrandsArePosixOnlyForNow() {
+        assertFalse(Brand.COMFY.installableOn(org.jackhuang.hmcl.util.platform.OperatingSystem.WINDOWS));
+        assertFalse(Brand.LAOHU.installableOn(org.jackhuang.hmcl.util.platform.OperatingSystem.WINDOWS));
+        assertFalse(Brand.OPEN_DESIGN.installableOn(org.jackhuang.hmcl.util.platform.OperatingSystem.WINDOWS));
+        assertTrue(Brand.COMFY.installableOn(org.jackhuang.hmcl.util.platform.OperatingSystem.LINUX));
+        assertTrue(Brand.LAOHU.installableOn(org.jackhuang.hmcl.util.platform.OperatingSystem.LINUX));
+        assertTrue(Brand.OPEN_DESIGN.installableOn(org.jackhuang.hmcl.util.platform.OperatingSystem.LINUX));
+        assertNotNull(Brand.COMFY.notInstallableReason(org.jackhuang.hmcl.util.platform.OperatingSystem.WINDOWS));
+    }
+
+    @Test
     void openDesignEntryFallsBackToTheBuiltTree() throws IOException {
         Path pkg = dir.resolve("open-design");
         Path entry = pkg.resolve("app/apps/server/dist/index.js");

@@ -124,6 +124,15 @@ class BrandHermesTest {
                     assertNotNull(other.notInstallableReason(os));
                     continue;
                 }
+                if ((other == Brand.COMFY || other == Brand.LAOHU || other == Brand.OPEN_DESIGN)
+                        && os == org.jackhuang.hmcl.util.platform.OperatingSystem.WINDOWS) {
+                    // The image instances need a POSIX venv and shell (docs/image-instance.md).
+                    assertFalse(other.installableOn(os), "no POSIX venv layout on Windows");
+                    String imageReason = other.notInstallableReason(os);
+                    assertNotNull(imageReason);
+                    assertTrue(imageReason.contains("WSL2"), "the way out has to be in the sentence: " + imageReason);
+                    continue;
+                }
                 assertTrue(other.installableOn(os), other + " on " + os);
                 assertNull(other.notInstallableReason(os));
             }

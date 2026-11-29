@@ -589,6 +589,11 @@ public enum Brand {
         if (this == HERMES) {
             return os != OperatingSystem.WINDOWS;
         }
+        // The image instances build a POSIX venv (`bin/python`, shell bootstrap,
+        // `sh -c` source build); none of that has a Windows layout yet.
+        if (this == COMFY || this == LAOHU || this == OPEN_DESIGN) {
+            return os != OperatingSystem.WINDOWS;
+        }
         // opencode's npm package is only a launcher: the real CLI arrives as a
         // per-platform optionalDependency and upstream publishes no FreeBSD build,
         // so its postinstall fails instead of falling back to a JS implementation.
@@ -612,6 +617,11 @@ public enum Brand {
         if (this == OPENCODE && os == OperatingSystem.FREEBSD) {
             return "opencode 没有 FreeBSD 构建：上游的可选依赖只有 Linux / macOS / Windows 的"
                     + "二进制包，安装会在 postinstall 阶段直接失败。";
+        }
+        if (this == COMFY || this == LAOHU || this == OPEN_DESIGN) {
+            return "图文实例目前只在 Linux / macOS 提供：安装要建 POSIX venv（bin/python），"
+                    + "启动与源码构建也走 shell。想在 Windows 上用：把**面板本身**装进 WSL2，"
+                    + "对面板来说那就是 Linux。";
         }
         return "Hermes 只能在 Linux / macOS 上安装：它要从源码建一套 Python 环境，"
                 + "并且用一个 shell 脚本同时看住 gateway 与 dashboard 两个进程，"

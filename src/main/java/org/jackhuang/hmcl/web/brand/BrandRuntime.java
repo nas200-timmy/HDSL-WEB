@@ -347,14 +347,22 @@ public final class BrandRuntime {
                 if (brand == Brand.OCTOP) {
                     ensureOctopInitialized(packageDir, home, logFile);
                 }
+                Path dataDir = home.resolve("data");
+                if (brand == Brand.COMFY || brand == Brand.LAOHU || brand == Brand.OPEN_DESIGN) {
+                    Files.createDirectories(dataDir);
+                }
+                if (brand == Brand.COMFY) {
+                    // With an explicit --base-directory ComfyUI lists custom_nodes
+                    // before it creates anything; the standard layout has to exist.
+                    for (String sub : List.of("custom_nodes", "models", "output", "input", "user")) {
+                        Files.createDirectories(dataDir.resolve(sub));
+                    }
+                }
                 plan = brand == Brand.HERMES
                         ? hermesPlan(manager, instance, packageDir)
                         : brand == Brand.PI_WEB
                                 ? piWebPlan(manager, instance, packageDir)
-                                : plan(brand, packageDir, instance, publicHost,
-                                        brand == Brand.COMFY || brand == Brand.LAOHU || brand == Brand.OPEN_DESIGN
-                                                ? java.nio.file.Files.createDirectories(home.resolve("data"))
-                                                : null);
+                                : plan(brand, packageDir, instance, publicHost, dataDir);
                 ProcessBuilder builder = new ProcessBuilder(
                         org.jackhuang.hmcl.util.platform.Privileges.asAgent(
                                 Executables.startable(plan.command())));
