@@ -140,6 +140,11 @@ public final class BrandAccounts {
     static Map<String, String> environmentFor(Brand brand, @Nullable String instanceBaseUrl,
                                               DshAccount account, @Nullable String version) {
         java.util.List<String> catalog = AccountModels.list(account.key());
+        if (brand == Brand.KIMI && !catalog.isEmpty()) {
+            // The config file carries the whole catalogue; the env route can
+            // only synthesise one model.
+            return Map.of();
+        }
         String model = account.modelOrDefault();
         if (model.isBlank() && !catalog.isEmpty()) {
             // Pulling a list is the save; the first id is the launch default
@@ -253,7 +258,24 @@ public final class BrandAccounts {
     /// @param target   the target the brand's TUI adapter built
     /// @return the same target, or one whose environment carries the account
     public static TerminalTarget attach(Brand brand, BrandInstance instance, TerminalTarget target) {
-        Map<String, String> extra = environment(brand, instance);
+        return attach(brand, instance, target, null);
+    }
+
+    /// [attach] with the instance HOME, so Kimi can write its config file.
+    public static TerminalTarget attach(Brand brand, BrandInstance instance, TerminalTarget target,
+                                        @Nullable java.nio.file.Path home) {
+        Map<String, String> extra;
+        if (brand == Brand.KIMI && home != null) {
+            DshAccount account = find(instance.accountId());
+            extra = account == null ? Map.of()
+                    : KimiAccountConfig.prepare(instance.id(), home, account,
+                            AccountModels.list(account.key()));
+            if (extra.isEmpty()) {
+                extra = environment(brand, instance);
+            }
+        } else {
+            extra = environment(brand, instance);
+        }
         if (extra.isEmpty()) {
             return target;
         }
@@ -270,7 +292,7 @@ public final class BrandAccounts {
     /// @return the variable family, or `null` when unsupported
     private static @Nullable String targetOf(Brand brand) {
         return switch (brand) {
-            case KIMI -> "KIMI_MODEL_*";
+            case KIMI -> "config.toml（providers / models）";
             case QWEN -> "OPENAI_* / ANTHROPIC_*";
             case CLAUDE_WEB -> "ANTHROPIC_*";
             case OPENCODE -> "OPENCODE_CONFIG_CONTENT";

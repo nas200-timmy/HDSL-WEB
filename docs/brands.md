@@ -119,13 +119,18 @@ Claude Web 有两个内核（社区引擎 `claude-web-engine`、官方 `@anthrop
 
 | 品牌 | 方式 | 变量 |
 |---|---|---|
-| Kimi Code | 环境变量 | `KIMI_MODEL_NAME` / `KIMI_MODEL_API_KEY` / `KIMI_MODEL_PROVIDER_TYPE` / `KIMI_MODEL_BASE_URL` |
+| Kimi Code | 配置文件 + 环境变量 | `~/.kimi-code/config.toml` 的 `[providers.hdsl]` 与整套 `[models."hdsl/<id>"]`；key 走 `api_key_env = "HDSL_ACCOUNT_KEY"`，不落盘 |
 | Qwen Code | 环境变量 | openai 协议 `OPENAI_API_KEY/BASE_URL/MODEL`；anthropic 协议 `ANTHROPIC_*` |
 | Claude Web | 环境变量 | `ANTHROPIC_AUTH_TOKEN` / `ANTHROPIC_MODEL` / `ANTHROPIC_BASE_URL`（实例端点优先） |
 | OpenCode 1.x | 环境变量 | `OPENCODE_CONFIG_CONTENT`：`provider.hdsl.{npm,options}` + 顶层 `model=hdsl/<model>` |
 | OpenCode 2.x（含源码 UI） | 环境变量 | `OPENCODE_CONFIG_CONTENT`：`providers.hdsl.{package,settings}` + 顶层 `model=hdsl/<model>` |
 
 - 注入只在启动时生效。运行中改绑定不会自动重启实例，状态显示「重启后生效」。
+- Kimi 写配置文件时会先把原文件备份成 `config.toml.hdsl-orig`，用标记块
+  (`# >>> hdsl account injection`) 包住追加内容，停止实例时还原；进程崩溃留下的
+  块会在下次启动前先还原，不会叠加。密钥只放在子进程环境里（`api_key_env`）。
+- 没有目录时 Kimi 回落到 `KIMI_MODEL_*` 单模型环境变量；Qwen 目前仍是单模型
+  环境变量，多模型目录只对 OpenCode 与 Kimi 生效。
 - 账户必须**显式**有 model：Kimi 的 `KIMI_MODEL_*` 合成 provider 需要模型名；空模型不注入，
   状态显示「账户未指定模型」。面板不会替用户去 `/models` 拉列表再自动挑一个——自动补全
   会把「账户没配好」变成一个看起来成功、实际用了别的模型的启动。

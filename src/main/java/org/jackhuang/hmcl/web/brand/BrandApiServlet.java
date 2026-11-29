@@ -1184,7 +1184,8 @@ public final class BrandApiServlet extends HttpServlet {
                             : () -> BrandRuntime.stop(id),
                     resume -> BrandAccounts.attach(brand, instance,
                             tui.target(packageDir, ref.manager().homeDirectory(instance),
-                                    ref.manager().workspaceDirectory(instance), id, resume)));
+                                    ref.manager().workspaceDirectory(instance), id, resume),
+                            ref.manager().homeDirectory(instance)));
             Json.write(response, body);
         } catch (InstanceTerminal.Refused e) {
             InstanceTerminal.write(request, response, e);

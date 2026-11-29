@@ -369,6 +369,18 @@ public final class BrandRuntime {
                 // A bound panel account arrives as environment variables and
                 // leaves with the process; the instance's home is not touched.
                 java.util.Map<String, String> accountEnv = BrandAccounts.environment(brand, instance);
+                if (brand == Brand.KIMI) {
+                    org.jackhuang.hmcl.dsh.DshAccount account =
+                            BrandAccounts.find(instance.accountId());
+                    if (account != null) {
+                        java.util.Map<String, String> fileEnv = KimiAccountConfig.prepare(
+                                instance.id(), home, account,
+                                org.jackhuang.hmcl.dsh.AccountModels.list(account.key()));
+                        if (!fileEnv.isEmpty()) {
+                            accountEnv = fileEnv;
+                        }
+                    }
+                }
                 if (!accountEnv.isEmpty()) {
                     builder.environment().putAll(accountEnv);
                 }
@@ -699,6 +711,7 @@ public final class BrandRuntime {
     /// @param id the instance id
     public static void stop(String id) {
         STOPPING.add(id);
+        KimiAccountConfig.restore(id);
         Process process = PROCESSES.get(id);
         if (process == null) {
             // No output pump is watching this instance, so nothing else will
