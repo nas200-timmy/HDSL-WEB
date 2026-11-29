@@ -41,6 +41,14 @@ class ModelContextsTest {
     }
 
     @Test
+    void outputCeilingsComeFromTheSameCatalogue() {
+        assertEquals(131072, ModelContexts.outputOf("qwen3.8-max"));
+        assertEquals(384000, ModelContexts.outputOf("deepseek-chat"));
+        assertEquals(8192, ModelContexts.outputOf("qwen-max"));
+        assertEquals(1048576, ModelContexts.outputOf("kimi-k3"));
+    }
+
+    @Test
     void unknownIdsFallBackConservatively() {
         assertTrue(ModelContexts.contextOf("some-unlisted-model") >= 65536);
         assertEquals(ModelContexts.FALLBACK, ModelContexts.contextOf("some-unlisted-model"));

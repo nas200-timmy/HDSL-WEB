@@ -349,6 +349,7 @@ public final class BrandAccounts {
             entry.addProperty("name", id);
             com.google.gson.JsonObject limit = new com.google.gson.JsonObject();
             limit.addProperty("context", ModelContexts.contextOf(id));
+            limit.addProperty("output", ModelContexts.outputOf(id));
             entry.add("limit", limit);
             models.add(id, entry);
         }

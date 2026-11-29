@@ -171,6 +171,7 @@ public final class KimiAccountConfig {
             out.append("provider = \"hdsl\"\n");
             out.append("model = ").append(quote(id)).append("\n");
             out.append("max_context_size = ").append(ModelContexts.contextOf(id)).append("\n");
+            out.append("max_output_size = ").append(ModelContexts.outputOf(id)).append("\n");
             ModelTraits.Traits traits = ModelTraits.of(id);
             out.append("capabilities = ").append(capabilities(traits)).append("\n");
             if (!traits.efforts().isEmpty()) {
