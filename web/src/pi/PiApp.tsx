@@ -1244,6 +1244,8 @@ const Composer = (() => {
     const fileRef = useRef<HTMLInputElement | null>(null);
     const [showCommands, setShowCommands] = useState(false);
     const [menuIndex, setMenuIndex] = useState(0);
+    const menuRef = useRef<HTMLDivElement | null>(null);
+    const activeMenuRef = useRef<HTMLButtonElement | null>(null);
     const term = props.value.split(" ")[0] ?? "";
     const candidates = props.value.startsWith("/")
       ? [
@@ -1260,6 +1262,10 @@ const Composer = (() => {
       node.style.height = "0px";
       node.style.height = `${Math.min(220, node.scrollHeight)}px`;
     }, [props.value]);
+
+    useEffect(() => {
+      activeMenuRef.current?.scrollIntoView({ block: "nearest" });
+    }, [menuIndex, props.value]);
 
     const choose = (command: { name: string }, execute: boolean) => {
       if (execute) {
@@ -1299,11 +1305,12 @@ const Composer = (() => {
         }}
       >
         {showCommands && matches.length > 0 && (
-          <div className="pi-command-menu">
-            {matches.slice(0, 8).map((command, index) => (
+          <div className="pi-command-menu" ref={menuRef}>
+            {matches.map((command, index) => (
               <button
                 key={command.name}
                 type="button"
+                ref={index === activeIndex ? activeMenuRef : undefined}
                 className={index === activeIndex ? "active" : ""}
                 onMouseEnter={() => setMenuIndex(index)}
                 onClick={() => choose(command, true)}
@@ -1662,12 +1669,17 @@ function ModelPicker({
 }) {
   const [query, setQuery] = useState("");
   const [index, setIndex] = useState(0);
+  const activeRow = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     if (!open) return;
     setQuery("");
     setIndex(0);
   }, [open]);
+
+  useEffect(() => {
+    activeRow.current?.scrollIntoView({ block: "nearest" });
+  }, [index, query, open]);
 
   if (!open) return null;
 
@@ -1695,12 +1707,18 @@ function ModelPicker({
             setIndex(0);
           }}
           onKeyDown={(event) => {
-            if (event.key === "ArrowDown") {
+            if (filtered.length > 0 && event.key === "ArrowDown") {
               event.preventDefault();
-              setIndex((value) => (value + 1) % Math.max(1, filtered.length));
-            } else if (event.key === "ArrowUp") {
+              setIndex((value) => (value + 1) % filtered.length);
+            } else if (filtered.length > 0 && event.key === "ArrowUp") {
               event.preventDefault();
-              setIndex((value) => (value - 1 + filtered.length) % Math.max(1, filtered.length));
+              setIndex((value) => (value - 1 + filtered.length) % filtered.length);
+            } else if (event.key === "Home" && filtered.length > 0) {
+              event.preventDefault();
+              setIndex(0);
+            } else if (event.key === "End" && filtered.length > 0) {
+              event.preventDefault();
+              setIndex(filtered.length - 1);
             } else if (event.key === "Enter" && filtered[active]) {
               event.preventDefault();
               onSelect(filtered[active]);
@@ -1721,6 +1739,7 @@ function ModelPicker({
                 {showHeader && <div className="pi-picker-group">{model.provider}</div>}
                 <button
                   type="button"
+                  ref={position === active ? activeRow : undefined}
                   className={`pi-picker-row${position === active ? " active" : ""}`}
                   onMouseEnter={() => setIndex(position)}
                   onClick={() => onSelect(model)}
@@ -1758,20 +1777,60 @@ function ThinkingPicker({
   onClose: () => void;
   onSelect: (level: string) => void;
 }) {
-  if (!open) return null;
   const options = levels.length > 0 ? levels : ["off"];
+  const [index, setIndex] = useState(0);
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const activeRow = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const start = Math.max(0, options.indexOf(current ?? "off"));
+    setIndex(start);
+    // The list itself owns the keyboard, not a search input: focus it so
+    // arrows work immediately after the picker opens.
+    listRef.current?.focus();
+  }, [open, current, options.length]);
+
+  useEffect(() => {
+    activeRow.current?.scrollIntoView({ block: "nearest" });
+  }, [index, open]);
+
+  if (!open) return null;
+  const active = Math.min(index, Math.max(0, options.length - 1));
+
   return (
     <div className="pi-modal-backdrop" onMouseDown={(event) => {
       if (event.target === event.currentTarget) onClose();
     }}>
       <div className="pi-picker small" role="dialog" aria-label="选择思考档位">
         <div className="pi-picker-title">思考档位</div>
-        <div className="pi-picker-list">
-          {options.map((level) => (
+        <div
+          ref={listRef}
+          className="pi-picker-list"
+          tabIndex={0}
+          onKeyDown={(event) => {
+            if (event.key === "ArrowDown") {
+              event.preventDefault();
+              setIndex((value) => (value + 1) % options.length);
+            } else if (event.key === "ArrowUp") {
+              event.preventDefault();
+              setIndex((value) => (value - 1 + options.length) % options.length);
+            } else if (event.key === "Enter" && options[active]) {
+              event.preventDefault();
+              onSelect(options[active]);
+            } else if (event.key === "Escape") {
+              event.preventDefault();
+              onClose();
+            }
+          }}
+        >
+          {options.map((level, position) => (
             <button
               key={level}
               type="button"
-              className={`pi-picker-row${level === current ? " active" : ""}`}
+              ref={position === active ? activeRow : undefined}
+              className={`pi-picker-row${position === active ? " active" : ""}`}
+              onMouseEnter={() => setIndex(position)}
               onClick={() => onSelect(level)}
             >
               <span className="pi-picker-name">{level}</span>
@@ -1779,6 +1838,7 @@ function ThinkingPicker({
             </button>
           ))}
         </div>
+        <div className="pi-command-foot">↑↓ 选择 · Enter 确认 · Esc 关闭</div>
       </div>
     </div>
   );
@@ -1854,6 +1914,19 @@ function CommandPalette({
   actions: { id: string; label: string; run: () => void }[];
   onClose: () => void;
 }) {
+  const [index, setIndex] = useState(0);
+  const activeRow = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    setIndex(0);
+  }, [query]);
+
+  useEffect(() => {
+    activeRow.current?.scrollIntoView({ block: "nearest" });
+  }, [index, query]);
+
+  const active = Math.min(index, Math.max(0, actions.length - 1));
+
   return (
     <div className="pi-modal-backdrop" onMouseDown={(event) => {
       if (event.target === event.currentTarget) onClose();
@@ -1865,17 +1938,30 @@ function CommandPalette({
           placeholder="输入命令…"
           onChange={(event) => onQuery(event.target.value)}
           onKeyDown={(event) => {
-            if (event.key === "Enter" && actions[0]) {
-              actions[0].run();
+            if (event.key === "ArrowDown" && actions.length > 0) {
+              event.preventDefault();
+              setIndex((value) => (value + 1) % actions.length);
+            } else if (event.key === "ArrowUp" && actions.length > 0) {
+              event.preventDefault();
+              setIndex((value) => (value - 1 + actions.length) % actions.length);
+            } else if (event.key === "Enter" && actions[active]) {
+              event.preventDefault();
+              actions[active].run();
+              onClose();
+            } else if (event.key === "Escape") {
+              event.preventDefault();
               onClose();
             }
           }}
         />
         <div className="pi-palette-list">
-          {actions.length === 0 ? <div className="pi-hint">没有匹配的命令</div> : actions.map((action) => (
+          {actions.length === 0 ? <div className="pi-hint">没有匹配的命令</div> : actions.map((action, position) => (
             <button
               key={action.id}
               type="button"
+              ref={position === active ? activeRow : undefined}
+              className={position === active ? "active" : ""}
+              onMouseEnter={() => setIndex(position)}
               onClick={() => {
                 action.run();
                 onClose();
@@ -1885,6 +1971,7 @@ function CommandPalette({
             </button>
           ))}
         </div>
+        <div className="pi-command-foot">↑↓ 选择 · Enter 执行 · Esc 关闭</div>
       </div>
     </div>
   );

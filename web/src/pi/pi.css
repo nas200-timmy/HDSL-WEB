@@ -606,7 +606,7 @@ code, pre, kbd { font-family: var(--pi-mono); }
   background: var(--pi-surface-2); border: 0; border-bottom: 1px solid var(--pi-border);
   outline: none; font-size: 14px;
 }
-.pi-picker-list { overflow: auto; padding: 6px; }
+.pi-picker-list { overflow: auto; padding: 6px; outline: none; }
 .pi-picker-group {
   padding: 8px 8px 4px;
   color: var(--pi-muted); font-size: 10px;
@@ -639,7 +639,9 @@ code, pre, kbd { font-family: var(--pi-mono); }
   width: 100%; padding: 9px 10px; text-align: left;
   background: transparent; border: 0; border-radius: 5px; cursor: pointer;
 }
-.pi-palette-list button:hover { background: color-mix(in srgb, var(--pi-accent) 14%, transparent); }
+.pi-palette-list button:hover, .pi-palette-list button.active {
+  background: color-mix(in srgb, var(--pi-accent) 14%, transparent);
+}
 
 /* ------------------------------------------------------------------ toasts */
 
