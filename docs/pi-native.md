@@ -86,6 +86,8 @@ React（pi.html） ⇄ HTTP/SSE ⇄ Java PiNativeManager ⇄ stdio JSONL ⇄ pi 
 | 命令 | 网页行为 |
 |---|---|
 | `/new` `/resume` `/tree` | 新建会话 / 打开左栏会话列表 |
+| `/undo` | 回到上一条用户消息之前（同文件、新分支），继续输入即形成分叉 |
+| `/delete` | 删除当前会话（先停 agent，再删 JSONL） |
 | `/name <name>` | `set_session_name` |
 | `/compact [说明]` | RPC `compact` |
 | `/clone` `/fork` | RPC `clone` / 从最近一条用户消息 `fork` |
@@ -101,6 +103,12 @@ React（pi.html） ⇄ HTTP/SSE ⇄ Java PiNativeManager ⇄ stdio JSONL ⇄ pi 
 | 其他 `/xxx` | 按普通 prompt 交给 Pi（扩展命令、技能、模板） |
 
 `/fork` 目前取最近一条用户消息作为分支点；更细的树形选择留给后续。
+`/undo` 由面板随实例安装的小扩展 `~/.pi/agent/extensions/hdsl-panel.ts` 提供：
+RPC 没有树导航命令，扩展用 `ctx.navigateTree` 把叶子移到上一条用户消息之前；
+TUI 也加载同一个扩展，所以两边行为一致。撤回要求当前空闲；没有 redo。
+
+会话列表每行有删除按钮（悬停出现），删除当前活动会话时会先停 agent；这与 TUI
+在 `/resume` 里 Ctrl+D 删除会话是同一件事。
 
 ## 前端
 

@@ -106,6 +106,11 @@ public final class PiNativeApiServlet extends HttpServlet {
                     Json.write(response, manager.removeProvider(instanceId, segments[2]));
                     return;
                 }
+                if ("sessions".equals(action)) {
+                    Json.write(response, manager.deleteSession(instanceId,
+                            request.getParameter("path")));
+                    return;
+                }
                 Json.error(response, HttpServletResponse.SC_NOT_FOUND, "not found");
                 return;
             }

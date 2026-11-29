@@ -61,6 +61,10 @@
 - 供应商与密钥使用 Pi 自己的体系：读写 `~/.pi/agent/auth.json`（API Key，0600）、
   追加 `models.json` 自定义供应商；OAuth 仍在终端里 `pi auth login`。
 - 默认工作区可在设置里指定实例工作区下的子目录；后端创建目录并重启 agent。
+- 会话列表支持删除（悬停 ×，删除活动会话先停 agent）；`/delete` 同效。
+- `/undo` 撤回上一条用户消息：面板随实例安装小扩展
+  `~/.pi/agent/extensions/hdsl-panel.ts`，用 `ctx.navigateTree` 在当前会话里回到
+  上一条用户消息之前，继续输入形成分支；TUI 加载同一扩展。
 - 已知边界：一个实例一个活动会话；附件、文件侧栏、Pi 包管理 UI、pi-web 插件
   迁移留到下一批。详见 [docs/pi-native.md](docs/pi-native.md)。
 

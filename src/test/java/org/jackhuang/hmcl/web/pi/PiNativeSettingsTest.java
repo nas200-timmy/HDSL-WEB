@@ -31,6 +31,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class PiNativeSettingsTest {
@@ -93,6 +94,22 @@ class PiNativeSettingsTest {
             assertTrue(text.contains("my-gw"), text);
             assertTrue(text.contains("models.json"), text);
             assertTrue(text.contains("workspaceRoot"), text);
+        }
+    }
+
+    @Test
+    void deletesASessionFile(@TempDir Path data) throws Exception {
+        BrandInstance instance = instance(data);
+        Path session = data.resolve("brands/pi-web/instances").resolve(instance.id())
+                .resolve("home/.pi/agent/sessions/--work--/a.jsonl");
+        Files.createDirectories(session.getParent());
+        Files.writeString(session, """
+                {"type":"session","version":3,"id":"a","timestamp":"2026-01-01T00:00:00Z","cwd":"/work"}
+                """, StandardCharsets.UTF_8);
+        try (PiNativeManager manager = new PiNativeManager(data)) {
+            JsonObject result = manager.deleteSession(instance.id(), session.toString());
+            assertTrue(result.get("deleted").getAsBoolean());
+            assertFalse(Files.exists(session));
         }
     }
 

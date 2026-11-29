@@ -342,6 +342,40 @@ public final class PiNativeManager implements AutoCloseable {
         return restart(instanceId);
     }
 
+    /// Deletes one session file. If it is the active session, the agent is
+    /// stopped first so the file is not being written while it disappears.
+    public JsonObject deleteSession(String instanceId, String path) {
+        Resolved resolved = resolve(instanceId);
+        if (!PiSessionStore.owns(resolved.home(), path)) {
+            throw new PiNativeException(HttpServletResponse.SC_BAD_REQUEST,
+                    "that session does not belong to this instance");
+        }
+        PiRpcProcess process = managed.get(instanceId) == null ? null : managed.get(instanceId).process;
+        boolean active = false;
+        if (process != null && process.isAlive()) {
+            JsonElement state = data(process, "get_state");
+            if (state != null && state.isJsonObject()) {
+                active = path.equals(string(state.getAsJsonObject(), "sessionFile"));
+            }
+        }
+        if (active) {
+            stop(instanceId);
+        }
+        boolean deleted = false;
+        try {
+            Path target = Path.of(path).toRealPath();
+            deleted = Files.deleteIfExists(target);
+        } catch (IOException e) {
+            throw new PiNativeException(HttpServletResponse.SC_INTERNAL_SERVER_ERROR,
+                    "could not delete the session: " + e.getMessage());
+        }
+        JsonObject body = new JsonObject();
+        body.addProperty("deleted", deleted);
+        body.addProperty("active", active);
+        body.add("sessions", sessions(instanceId));
+        return body;
+    }
+
     /// Sets the default working directory for new sessions. It must stay
     /// inside the instance workspace; a nested project directory is allowed.
     public JsonObject setWorkspace(String instanceId, String relative) {
@@ -538,6 +572,7 @@ public final class PiNativeManager implements AutoCloseable {
             try {
                 Privileges.prepareAgentDirectory(resolved.home(), Privileges.AGENT_SHARED_DIRECTORY);
                 Privileges.prepareAgentDirectory(resolved.workspace(), Privileges.AGENT_SHARED_DIRECTORY);
+                PiPanelExtension.install(resolved.home());
 
                 DshAccount account = BrandAccounts.find(resolved.instance().accountId());
                 Map<String, String> accountEnv = Map.of();

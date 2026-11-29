@@ -530,6 +530,25 @@ export default function PiApp() {
     }
   };
 
+  const removeSession = async (session: PiSession) => {
+    if (!instanceId) return;
+    if (!window.confirm(`删除会话「${session.name}」？此操作不可恢复。`)) return;
+    try {
+      const result = await piApi.deleteSession(instanceId, session.path);
+      setSessions(result.sessions);
+      if (result.active || session.path === activeSession) {
+        setMessages([]);
+        setDraft({ text: "", thinking: "" });
+        setTools(new Map());
+        setActiveSession(null);
+        await refresh();
+      }
+      notify("ok", "会话已删除。");
+    } catch (e) {
+      notify("error", messageOf(e));
+    }
+  };
+
   const changeModel = async (value: string) => {
     if (!instanceId || !value) return;
     const split = value.indexOf("::");
@@ -701,6 +720,23 @@ export default function PiApp() {
       }
       await navigator.clipboard.writeText(text);
       notify("ok", "已复制最后一条回复。");
+    } },
+    { name: "undo", description: "撤回上一条用户消息", run: async () => {
+      const response = await piApi.command<{ disposition?: string }>(instanceId ?? "",
+        { type: "prompt", message: "/undo" });
+      if (!response.success || response.data?.disposition !== "handled") {
+        notify("info", "当前 Pi 实例没有加载 /undo 扩展，无法撤回。");
+        return;
+      }
+      await refresh();
+    } },
+    { name: "delete", description: "删除当前会话", run: async () => {
+      const current = sessions.find((session) => session.path === activeSession);
+      if (!current) {
+        notify("info", "当前还没有可删除的会话。");
+        return;
+      }
+      await removeSession(current);
     } },
     { name: "export", description: "导出当前会话 HTML", run: () => exportSession() },
     { name: "session", description: "查看会话统计", run: () => {
@@ -913,16 +949,32 @@ export default function PiApp() {
               <div className="pi-sidebar-empty">{search ? "没有匹配的会话" : "还没有会话"}</div>
             ) : (
               filteredSessions.map((session) => (
-                <button
+                <div
                   key={session.path}
-                  type="button"
                   className={`pi-session${activeSession === session.path ? " active" : ""}`}
-                  onClick={() => void switchSession(session)}
-                  title={session.cwd}
                 >
-                  <span className="pi-session-name">{session.name}</span>
-                  <span className="pi-session-time">{relativeTime(session.updatedAt)}</span>
-                </button>
+                  <button
+                    type="button"
+                    className="pi-session-open"
+                    onClick={() => void switchSession(session)}
+                    title={session.cwd}
+                  >
+                    <span className="pi-session-name">{session.name}</span>
+                    <span className="pi-session-time">{relativeTime(session.updatedAt)}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="pi-session-del"
+                    title="删除会话"
+                    aria-label="删除会话"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      void removeSession(session);
+                    }}
+                  >
+                    ×
+                  </button>
+                </div>
               ))
             )}
           </div>

@@ -280,6 +280,11 @@ public final class BrandAccounts {
                                         @Nullable java.nio.file.Path home) {
         Map<String, String> extra;
         if ((brand == Brand.KIMI || brand == Brand.PI_WEB) && home != null) {
+            if (brand == Brand.PI_WEB) {
+                // /undo lives in a tiny Pi extension the panel owns; install it
+                // before the TUI starts so both surfaces behave the same.
+                org.jackhuang.hmcl.web.pi.PiPanelExtension.install(home);
+            }
             DshAccount account = find(instance.accountId());
             extra = account == null ? Map.of()
                     : brand == Brand.KIMI

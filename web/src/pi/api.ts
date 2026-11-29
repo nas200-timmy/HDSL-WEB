@@ -67,6 +67,12 @@ export const piApi = {
   sessions: (instance: string) =>
     request<PiSession[]>(`/api/pi-native/${encodeURIComponent(instance)}/sessions`),
 
+  deleteSession: (instance: string, path: string) =>
+    request<{ deleted: boolean; active: boolean; sessions: PiSession[] }>(
+      `/api/pi-native/${encodeURIComponent(instance)}/sessions?path=${encodeURIComponent(path)}`,
+      { method: "DELETE" },
+    ),
+
   command: <T = unknown>(instance: string, command: Record<string, unknown>) =>
     post<PiCommandResponse<T>>(`/api/pi-native/${encodeURIComponent(instance)}/command`, command),
 
