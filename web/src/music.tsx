@@ -335,13 +335,39 @@ export function MusicBar() {
   };
   return (
     <div className={`music-bar${mini ? " mini" : ""}`}>
-      <div className="music-cover">
-        {track.coverUrl ? <img src={track.coverUrl} alt="" onError={(e) => { e.currentTarget.style.display = "none"; }} /> : null}
-        <span>♪</span>
-      </div>
-      <div className="music-meta">
-        <div className="music-title" title={track.path}>{track.title || track.name}</div>
-        <div className="music-artist">{[track.artist, track.album].filter(Boolean).join(" · ") || "未知艺术家"}</div>
+      <div className="music-head">
+        <div className="music-cover">
+          {track.coverUrl ? <img src={track.coverUrl} alt="" onError={(e) => { e.currentTarget.style.display = "none"; }} /> : null}
+          <span>♪</span>
+        </div>
+        <div className="music-meta">
+          <div className="music-title" title={track.path}>{track.title || track.name}</div>
+          <div className="music-artist">{[track.artist, track.album].filter(Boolean).join(" · ") || "未知艺术家"}</div>
+        </div>
+        <div className="music-actions">
+          {mini && (
+            <button
+              type="button"
+              className="music-btn primary"
+              title={music.status === "playing" ? "暂停" : "播放"}
+              aria-label={music.status === "playing" ? "暂停" : "播放"}
+              onClick={music.toggle}
+            >
+              {music.status === "loading" ? "…" : music.status === "playing" ? "⏸" : "▶"}
+            </button>
+          )}
+          <button
+            type="button"
+            className="music-btn"
+            title={mini ? "展开播放器" : "收起为卡片"}
+            aria-label={mini ? "展开播放器" : "收起为卡片"}
+            aria-expanded={!mini}
+            onClick={() => setMiniMode(!mini)}
+          >
+            {mini ? "⤢" : "⤡"}
+          </button>
+          <button type="button" className="music-btn" title="关闭" aria-label="关闭播放器" onClick={music.stop}>✕</button>
+        </div>
       </div>
       <div className="music-controls">
         <button type="button" className="music-btn wide" title="随机" onClick={music.toggleShuffle}
@@ -383,17 +409,6 @@ export function MusicBar() {
         <span className="music-prepare">准备 {Math.round(music.prepareProgress * 100)}%</span>
       )}
       {music.status === "error" && <span className="music-error" title={music.error}>播放失败</span>}
-      <button
-        type="button"
-        className="music-btn"
-        title={mini ? "展开播放器" : "收起为卡片"}
-        aria-label={mini ? "展开播放器" : "收起为卡片"}
-        aria-expanded={!mini}
-        onClick={() => setMiniMode(!mini)}
-      >
-        {mini ? "⤢" : "⤡"}
-      </button>
-      <button type="button" className="music-btn" title="关闭" aria-label="关闭播放器" onClick={music.stop}>✕</button>
     </div>
   );
 }

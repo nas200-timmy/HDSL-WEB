@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 import { launchBrandInstance, launchInstance, stopBrandInstance, stopInstance } from "../actions";
 import { isTuiBrand } from "../brandKind";
@@ -32,13 +32,6 @@ function actionLabel(state: string): string {
  * 箭头 = 跨品牌实例选择弹出菜单。
  */
 export function LaunchPane() {
-  // The music bar is global and fixed; this lets its CSS leave room for the
-  // bottom-right launch pane without relying on :has() (Firefox 115).
-  useEffect(() => {
-    document.body.classList.add("has-launch-pane");
-    return () => document.body.classList.remove("has-launch-pane");
-  }, []);
-
   const nav = useNavigate();
   const [menuAnchor, setMenuAnchor] = useState<HTMLElement | null>(null);
   const current = useLaunchEntry();

@@ -2,7 +2,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { BrowserRouter } from "react-router-dom";
 import App from "./App";
-import { MusicBar, MusicProvider } from "./music";
+import { MusicProvider } from "./music";
 import { installRipple } from "./components/Ripple";
 import { bindSystemThemeListener, initTheme } from "./theme";
 import { basePath } from "./base";
@@ -29,7 +29,6 @@ createRoot(rootEl).render(
     <MusicProvider>
       <BrowserRouter basename={basePath() || undefined}>
         <App />
-        <MusicBar />
       </BrowserRouter>
     </MusicProvider>
   </StrictMode>,

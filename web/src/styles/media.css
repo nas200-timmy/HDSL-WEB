@@ -1,25 +1,28 @@
 /* 媒体库、视频播放器与全局音乐条。沿用面板的 Monet 变量，不引入第二套主题。 */
 
+/* 展开态是一张竖卡片：歌名/来源在顶部，媒体控制居中，短进度条在下。
+   它只出现在主界面，左下角对齐侧栏右边，右下角的启动面板留给实例操作。 */
 .music-bar {
-  position: fixed;
-  z-index: 70;
-  left: 50%;
-  bottom: 12px;
-  transform: translateX(-50%);
-  width: min(1120px, calc(100vw - 24px));
+  position: absolute;
+  z-index: 9;
+  left: 220px;
+  bottom: 20px;
+  width: 300px;
   display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 8px 10px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  padding: 10px 12px;
   background: color-mix(in srgb, var(--monet-surface-container-high) 92%, transparent);
   border: 1px solid var(--monet-outline-variant);
   border-radius: 10px;
   box-shadow: 0 10px 34px rgba(0, 0, 0, 0.35);
   backdrop-filter: blur(16px) saturate(1.1);
 }
+.music-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .music-cover {
   position: relative;
-  width: 44px; height: 44px; flex: none;
+  width: 40px; height: 40px; flex: none;
   display: grid; place-items: center;
   border-radius: 6px; overflow: hidden;
   background: var(--monet-secondary-container);
@@ -27,10 +30,11 @@
   font-size: 18px;
 }
 .music-cover img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
-.music-meta { min-width: 120px; max-width: 260px; flex: 0 1 260px; overflow: hidden; }
+.music-meta { min-width: 0; flex: 1; overflow: hidden; }
 .music-title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .music-artist { color: var(--monet-on-surface-variant); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.music-controls { display: flex; align-items: center; gap: 2px; flex: none; }
+.music-actions { display: flex; align-items: center; gap: 2px; flex: none; }
+.music-controls { display: flex; align-items: center; justify-content: center; gap: 2px; }
 .music-btn {
   width: 30px; height: 30px; border: 0; border-radius: 50%;
   background: transparent; color: var(--monet-on-surface); cursor: pointer;
@@ -39,62 +43,48 @@
 .music-btn:hover { background: var(--monet-surface-container-highest); }
 .music-btn.primary { width: 34px; height: 34px; background: var(--monet-primary); color: var(--monet-on-primary); }
 .music-btn.wide { width: auto; padding: 0 6px; border-radius: 5px; font-size: 11px; }
-.music-progress { flex: 1; min-width: 140px; display: flex; align-items: center; gap: 6px; color: var(--monet-on-surface-variant); font-size: 11px; }
+.music-progress { display: flex; align-items: center; gap: 6px; width: 100%; color: var(--monet-on-surface-variant); font-size: 11px; }
+.music-progress input { flex: 1; min-width: 0; }
+.music-volume { display: flex; align-items: center; gap: 6px; color: var(--monet-on-surface-variant); font-size: 11px; }
+.music-volume input { flex: 1; min-width: 0; width: auto; }
 .music-progress input, .music-volume input { accent-color: var(--monet-primary); }
-.music-progress input { flex: 1; min-width: 60px; }
-.music-volume { display: flex; align-items: center; gap: 4px; flex: 0 1 120px; color: var(--monet-on-surface-variant); font-size: 11px; }
-.music-volume input { width: 78px; }
 .music-prepare { color: var(--monet-on-surface-variant); font-size: 11px; white-space: nowrap; }
 .music-error { color: var(--monet-error); font-size: 11px; white-space: nowrap; }
 
-/* 收起后是一张左下角的小卡片，不占满底部，也不盖住右下角的启动面板。 */
+/* 收起后是一条小卡片，仍然避开右下角的启动面板。 */
 .music-bar.mini {
-  left: 12px;
-  transform: none;
   width: auto;
-  max-width: min(340px, calc(100vw - 24px));
+  max-width: min(340px, calc(100vw - 280px));
+  flex-direction: row;
+  align-items: center;
   gap: 6px;
   padding: 6px 8px;
 }
+.music-bar.mini .music-head { flex: 1; min-width: 0; }
 .music-bar.mini .music-cover { width: 36px; height: 36px; }
-.music-bar.mini .music-meta { flex: 1 1 auto; min-width: 0; max-width: 150px; }
-.music-bar.mini .music-controls .music-btn:not(.primary),
+.music-bar.mini .music-controls,
 .music-bar.mini .music-progress,
 .music-bar.mini .music-volume,
 .music-bar.mini .music-prepare,
 .music-bar.mini .music-error { display: none; }
 
-/* 启动面板在右下角（right/bottom 20px，宽 230px）。展开的播放条要给它让位，
-   否则会盖住「启动」按钮。只在支持 :has 的浏览器生效，旧浏览器退回居中。 */
-@media (min-width: 861px) {
-  body.has-launch-pane .music-bar:not(.mini) {
-    left: calc((100vw - 250px) / 2);
-    width: min(1120px, calc(100vw - 290px));
+@media (max-width: 760px) {
+  /* 手机主界面底部是启动面板；音乐条停在它上面，展开时占满一行。 */
+  .music-bar {
+    position: fixed;
+    left: 8px;
+    right: 8px;
+    bottom: calc(74px + env(safe-area-inset-bottom));
+    width: auto;
+    max-width: none;
   }
-}
-
-/* 中等宽度：体积先瘦身，再决定要不要收起；隐藏音量与时间文字，保留进度条。 */
-@media (min-width: 861px) and (max-width: 1200px) {
+  .music-bar.mini {
+    right: auto;
+    width: auto;
+    max-width: calc(100vw - 16px);
+    flex-direction: row;
+  }
   .music-bar:not(.mini) .music-volume { display: none; }
-  .music-bar:not(.mini) .music-meta { flex: 0 1 140px; max-width: 140px; }
-  .music-bar:not(.mini) .music-progress { min-width: 80px; }
-  .music-bar:not(.mini) .music-progress span { display: none; }
-}
-
-@media (max-width: 860px) {
-  .music-bar { bottom: 6px; width: calc(100vw - 12px); gap: 6px; padding: 6px; }
-  .music-cover { width: 38px; height: 38px; }
-  .music-meta { max-width: 130px; flex: 1 1 auto; }
-  .music-volume { display: none; }
-  .music-progress span { display: none; }
-  .music-progress { min-width: 50px; }
-  .music-btn { width: 27px; height: 27px; }
-  /* 窄屏展开态只留播放/暂停；上一首、下一首、随机和循环在卡片里不出现。 */
-  .music-bar:not(.mini) .music-controls .music-btn:not(.primary) { display: none; }
-}
-
-@media (max-width: 380px) {
-  .music-bar:not(.mini) .music-progress { display: none; }
 }
 
 /* --------------------------------------------------------------- library */
