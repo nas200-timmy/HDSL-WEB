@@ -1246,6 +1246,15 @@ public final class BrandApiServlet extends HttpServlet {
         if (refuseDisabled(brand, id, response)) {
             return;
         }
+        // PI WEB's primary surface is the panel-native page now. It does not
+        // need the pi-web gateway to be running: the page starts its own RPC
+        // child in the instance home.
+        if (brand == Brand.PI_WEB && nativeAvailable(brand, instance)) {
+            JsonObject body = new JsonObject();
+            body.addProperty("url", nativeUrl(instance));
+            Json.write(response, body);
+            return;
+        }
         if (brand.isTui()) {
             Json.error(response, HttpServletResponse.SC_CONFLICT,
                     "tui_only: " + brand.id() + " instances have no web mode");
@@ -1870,6 +1879,13 @@ public final class BrandApiServlet extends HttpServlet {
         if (status.state() == BrandRuntime.State.RUNNING) {
             body.addProperty("url", openUrl(brand, instance, request));
         }
+        if (brand == Brand.PI_WEB) {
+            boolean available = nativeAvailable(brand, instance);
+            body.addProperty("nativeAvailable", available);
+            if (available) {
+                body.addProperty("nativeUrl", nativeUrl(instance));
+            }
+        }
         String accountId = instance.accountId();
         if (accountId == null || accountId.isBlank()) {
             body.add("accountId", com.google.gson.JsonNull.INSTANCE);
@@ -1916,6 +1932,23 @@ public final class BrandApiServlet extends HttpServlet {
         return org.jackhuang.hmcl.dsh.NodeSelection.parse(brandDefault).isInherit()
                 ? org.jackhuang.hmcl.setting.SettingsManager.settings().defaultNodeRuntime()
                 : brandDefault;
+    }
+
+    /// Whether the installed release ships the Pi SDK's CLI, which is what the
+    /// native page runs. A terminal-only Pi release still qualifies.
+    private boolean nativeAvailable(Brand brand, BrandInstance instance) {
+        Path root = config.dataDir.resolve("brands").resolve(brand.id());
+        Path packageDir = BrandInstaller.packageDir(brand, root, instance.version());
+        return packageDir != null && java.nio.file.Files.isRegularFile(packageDir
+                .resolve("node_modules")
+                .resolve(Brand.PI_SDK_PACKAGE)
+                .resolve("dist/bundle/cli.js"));
+    }
+
+    /// `/pi/<id>` for this instance, mount-aware.
+    private String nativeUrl(BrandInstance instance) {
+        String base = config.basePath == null ? "" : config.basePath.replaceAll("/+$", "");
+        return base + "/pi/" + instance.id();
     }
 
     /// Where the browser reaches a running instance: the panel's own mount —

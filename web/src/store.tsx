@@ -298,6 +298,7 @@ export async function refreshExternal(): Promise<void> {
       webEnabled: i.webEnabled, versionLocked: i.versionLocked,
       releaseWebAvailable: i.releaseWebAvailable, releasePtyAvailable: i.releasePtyAvailable,
       pairedSdk: i.pairedSdk,
+      nativeUrl: i.nativeUrl, nativeAvailable: i.nativeAvailable,
       accountId: i.accountId, account: i.account, injection: i.injection,
     });
   }

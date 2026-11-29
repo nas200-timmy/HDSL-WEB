@@ -1,0 +1,1522 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { withBase } from "../base";
+import { instanceIdFromPath, piApi, PiApiError } from "./api";
+import { Markdown } from "./Markdown";
+import { SettingsDialog, type SettingsTab } from "./SettingsDialog";
+import type {
+  PiBootstrap,
+  PiCommandInfo,
+  PiContentBlock,
+  PiEvent,
+  PiExtensionRequest,
+  PiImage,
+  PiMessage,
+  PiModel,
+  PiSession,
+  PiState,
+  PiStats,
+  PiToolRun,
+} from "./types";
+
+type SendMode = "prompt" | "steer" | "follow_up";
+
+interface Toast {
+  id: number;
+  kind: "info" | "error" | "ok";
+  text: string;
+}
+
+export default function PiApp() {
+  const instanceId = instanceIdFromPath();
+  const [boot, setBoot] = useState<PiBootstrap | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [ready, setReady] = useState(false);
+
+  const [messages, setMessages] = useState<PiMessage[]>([]);
+  const [state, setState] = useState<PiState | null>(null);
+  const [models, setModels] = useState<PiModel[]>([]);
+  const [levels, setLevels] = useState<string[]>([]);
+  const [commands, setCommands] = useState<PiCommandInfo[]>([]);
+  const [sessions, setSessions] = useState<PiSession[]>([]);
+  const [stats, setStats] = useState<PiStats | null>(null);
+  const [defaultModel, setDefaultModel] = useState<{ provider?: string; model?: string }>({});
+
+  const [draft, setDraft] = useState({ text: "", thinking: "" });
+  const [streaming, setStreaming] = useState(false);
+  const [tools, setTools] = useState<Map<string, PiToolRun>>(new Map());
+  const [queue, setQueue] = useState({ steering: 0, followUp: 0 });
+  const [statusLine, setStatusLine] = useState<Record<string, string>>({});
+  const [connected, setConnected] = useState(true);
+
+  const [input, setInput] = useState("");
+  const [images, setImages] = useState<PiImage[]>([]);
+  const [sending, setSending] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>("general");
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [paletteQuery, setPaletteQuery] = useState("");
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [inspectorOpen, setInspectorOpen] = useState(
+    () => localStorage.getItem("hdsl.pi.inspector") !== "0",
+  );
+  const [search, setSearch] = useState("");
+  const [dialog, setDialog] = useState<PiExtensionRequest | null>(null);
+  const [incomingDialogs, setIncomingDialogs] = useState<PiExtensionRequest[]>([]);
+  const [dialogValue, setDialogValue] = useState("");
+  const [toasts, setToasts] = useState<Toast[]>([]);
+  const [activeSession, setActiveSession] = useState<string | null>(null);
+
+  const composerRef = useRef<HTMLTextAreaElement | null>(null);
+  const bottomRef = useRef<HTMLDivElement | null>(null);
+  const refreshRef = useRef<() => void>(() => {});
+  const toastId = useRef(1);
+
+  const notify = useCallback((kind: Toast["kind"], text: string) => {
+    const id = toastId.current++;
+    setToasts((prev) => [...prev, { id, kind, text }]);
+    window.setTimeout(() => setToasts((prev) => prev.filter((toast) => toast.id !== id)), 4200);
+  }, []);
+
+  const applyBoot = useCallback((next: PiBootstrap) => {
+    setBoot(next);
+    setMessages(next.messages?.messages ?? []);
+    setModels(next.models?.models ?? []);
+    setLevels(next.thinkingLevels?.levels ?? []);
+    setCommands(next.commands?.commands ?? []);
+    setState(next.state);
+    setStats(next.stats);
+    setSessions(next.sessions);
+    setDefaultModel(next.default ?? {});
+    setStreaming(next.state?.isStreaming ?? false);
+    setActiveSession(next.state?.sessionFile ?? null);
+    setDraft({ text: "", thinking: "" });
+    setTools(new Map());
+    setConnected(true);
+    setError(null);
+  }, []);
+
+  const refresh = useCallback(async () => {
+    if (!instanceId) return;
+    try {
+      applyBoot(await piApi.bootstrap(instanceId));
+    } catch (e) {
+      notify("error", messageOf(e));
+    }
+  }, [applyBoot, instanceId, notify]);
+  refreshRef.current = () => void refresh();
+
+  const refreshMeta = useCallback(async () => {
+    if (!instanceId) return;
+    try {
+      const [stateResponse, statsResponse, messagesResponse] = await Promise.all([
+        piApi.command<PiState>(instanceId, { type: "get_state" }),
+        piApi.command<PiStats>(instanceId, { type: "get_session_stats" }),
+        piApi.command<{ messages?: PiMessage[] }>(instanceId, { type: "get_messages" }),
+      ]);
+      if (stateResponse.success && stateResponse.data) setState(stateResponse.data);
+      if (statsResponse.success && statsResponse.data) setStats(statsResponse.data);
+      if (messagesResponse.success && messagesResponse.data?.messages) {
+        setMessages(messagesResponse.data.messages);
+      }
+    } catch {
+      // A concurrent stop is not worth a toast; the status event says it.
+    }
+  }, [instanceId]);
+
+  useEffect(() => {
+    if (!instanceId) {
+      setError("地址里没有实例 id：请从面板的实例卡片打开。");
+      setLoading(false);
+      return;
+    }
+    let alive = true;
+    piApi
+      .bootstrap(instanceId)
+      .then(async (next) => {
+        if (!alive) return;
+        applyBoot(next);
+        setReady(true);
+        // Like the TUI's resume: an empty agent with history opens the newest
+        // session instead of a blank page. A process another tab is already
+        // using has messages, so this does not steal it.
+        if ((next.state?.messageCount ?? 0) === 0 && next.sessions.length > 0) {
+          const newest = next.sessions[0];
+          if (newest.path !== next.state?.sessionFile) {
+            const switched = await piApi.command<{ cancelled?: boolean }>(instanceId, {
+              type: "switch_session",
+              sessionPath: newest.path,
+            }).catch(() => null);
+            if (alive && switched?.success && !switched.data?.cancelled) {
+              applyBoot(await piApi.bootstrap(instanceId));
+            }
+          }
+        }
+      })
+      .catch((e) => {
+        if (alive) setError(messageOf(e));
+      })
+      .finally(() => {
+        if (alive) setLoading(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [applyBoot, instanceId]);
+
+  // Events. RPC's `message_update` is delta-only; the authoritative messages
+  // arrive in `message_end` and on every reconnect we refetch, so a missed
+  // event cannot leave the transcript wrong.
+  useEffect(() => {
+    if (!instanceId || !ready) return;
+    const source = new EventSource(piApi.eventsUrl(instanceId));
+    source.onopen = () => {
+      setConnected(true);
+      refreshRef.current();
+    };
+    source.onerror = () => setConnected(false);
+    source.onmessage = (raw) => {
+      let event: PiEvent;
+      try {
+        event = JSON.parse(raw.data) as PiEvent;
+      } catch {
+        return;
+      }
+      dispatch(event);
+    };
+
+    const dispatch = (event: PiEvent) => {
+      switch (event.type) {
+        case "agent_start": {
+          setStreaming(true);
+          break;
+        }
+        case "message_start": {
+          const message = event.message as PiMessage | undefined;
+          if (message?.role === "assistant") {
+            setStreaming(true);
+            setDraft({ text: "", thinking: "" });
+          }
+          break;
+        }
+        case "message_update": {
+          const update = event.assistantMessageEvent as Record<string, unknown> | undefined;
+          if (!update) break;
+          const type = String(update.type ?? "");
+          if (type === "text_delta") {
+            setDraft((prev) => ({ ...prev, text: prev.text + String(update.delta ?? "") }));
+          } else if (type === "thinking_delta") {
+            setDraft((prev) => ({ ...prev, thinking: prev.thinking + String(update.delta ?? "") }));
+          } else if (type === "text_end") {
+            setDraft((prev) => ({ ...prev, text: String(update.content ?? prev.text) }));
+          } else if (type === "thinking_end") {
+            setDraft((prev) => ({ ...prev, thinking: String(update.content ?? prev.thinking) }));
+          }
+          break;
+        }
+        case "message_end": {
+          const message = event.message as PiMessage | undefined;
+          if (!message) break;
+          if (message.role === "assistant") {
+            setStreaming(false);
+            setDraft({ text: "", thinking: "" });
+          }
+          setMessages((prev) => appendMessage(prev, message));
+          break;
+        }
+        case "tool_execution_start": {
+          const id = String(event.toolCallId ?? "");
+          if (!id) break;
+          setTools((prev) => {
+            const next = new Map(prev);
+            next.set(id, {
+              id,
+              name: String(event.toolName ?? "tool"),
+              args: (event.args as Record<string, unknown>) ?? {},
+              status: "running",
+              output: "",
+              done: false,
+            });
+            return next;
+          });
+          break;
+        }
+        case "tool_execution_update": {
+          const id = String(event.toolCallId ?? "");
+          const text = toolText(event.partialResult);
+          if (!id) break;
+          setTools((prev) => {
+            const run = prev.get(id);
+            if (!run) return prev;
+            const next = new Map(prev);
+            next.set(id, { ...run, output: text });
+            return next;
+          });
+          break;
+        }
+        case "tool_execution_end": {
+          const id = String(event.toolCallId ?? "");
+          if (!id) break;
+          setTools((prev) => {
+            const run = prev.get(id);
+            if (!run) return prev;
+            const next = new Map(prev);
+            next.set(id, {
+              ...run,
+              status: event.isError ? "error" : "ok",
+              output: toolText(event.result) || run.output,
+              done: true,
+            });
+            return next;
+          });
+          break;
+        }
+        case "agent_settled": {
+          setStreaming(false);
+          setDraft({ text: "", thinking: "" });
+          void refreshMeta();
+          break;
+        }
+        case "queue_update": {
+          setQueue({
+            steering: Array.isArray(event.steering) ? event.steering.length : 0,
+            followUp: Array.isArray(event.followUp) ? event.followUp.length : 0,
+          });
+          break;
+        }
+        case "thinking_level_changed": {
+          setState((prev) => (prev ? { ...prev, thinkingLevel: String(event.level ?? "") } : prev));
+          break;
+        }
+        case "session_info_changed": {
+          setState((prev) => (prev ? { ...prev, sessionName: event.name as string | undefined } : prev));
+          void piApi.sessions(instanceId).then(setSessions).catch(() => {});
+          break;
+        }
+        case "compaction_start": {
+          setState((prev) => (prev ? { ...prev, isCompacting: true } : prev));
+          break;
+        }
+        case "compaction_end": {
+          setState((prev) => (prev ? { ...prev, isCompacting: false } : prev));
+          const error = event.errorMessage;
+          if (typeof error === "string" && error) {
+            notify("error", `上下文压缩失败：${error}`);
+          }
+          break;
+        }
+        case "auto_retry_start": {
+          setStatusLine((prev) => ({
+            ...prev,
+            retry: `重试 ${String(event.attempt ?? "?")}/${String(event.maxAttempts ?? "?")}…`,
+          }));
+          break;
+        }
+        case "auto_retry_end": {
+          setStatusLine((prev) => {
+            const next = { ...prev };
+            delete next.retry;
+            if (event.success === false && typeof event.finalError === "string") {
+              notify("error", `重试失败：${event.finalError}`);
+            }
+            return next;
+          });
+          break;
+        }
+        case "extension_error": {
+          notify("error", `扩展出错（${String(event.extensionPath ?? "unknown")}）：${String(event.error ?? "")}`);
+          break;
+        }
+        case "extension_ui_request": {
+          handleExtension(event as unknown as PiExtensionRequest);
+          break;
+        }
+        case "native_status": {
+          const status = String(event.status ?? "");
+          setConnected(status === "running");
+          if (status === "exited") {
+            setStreaming(false);
+            notify("error", "Pi 进程已退出，可以点「重新注入」恢复。");
+          }
+          break;
+        }
+        case "native_refresh": {
+          refreshRef.current();
+          break;
+        }
+        default:
+          break;
+      }
+    };
+
+    const handleExtension = (request: PiExtensionRequest) => {
+      if (request.method === "notify") {
+        notify(request.notifyType === "error" ? "error" : "info", request.message ?? request.title ?? "");
+        return;
+      }
+      if (request.method === "setStatus") {
+        const key = request.statusKey ?? "default";
+        setStatusLine((prev) => ({ ...prev, [key]: request.statusText ?? "" }));
+        return;
+      }
+      if (!["select", "confirm", "input", "editor"].includes(request.method)) {
+        return;
+      }
+      setIncomingDialogs((prev) => [...prev, request]);
+    };
+
+    return () => source.close();
+  }, [instanceId, notify, ready, refreshMeta]);
+
+  useEffect(() => {
+    if (dialog !== null || incomingDialogs.length === 0) return;
+    const [next, ...rest] = incomingDialogs;
+    setIncomingDialogs(rest);
+    setDialog(next);
+    setDialogValue(next.prefill ?? next.options?.[0] ?? "");
+  }, [dialog, incomingDialogs]);
+
+  const closeDialog = useCallback((payload: Record<string, unknown>) => {
+    const current = dialog;
+    setDialog(null);
+    if (current && instanceId) {
+      void piApi.command(instanceId, {
+        type: "extension_ui_response",
+        id: current.id,
+        ...payload,
+      }).catch((e) => notify("error", messageOf(e)));
+    }
+  }, [dialog, instanceId, notify]);
+
+  // Autoscroll while the user is near the bottom.
+  useEffect(() => {
+    const node = bottomRef.current;
+    if (!node) return;
+    const distance = node.getBoundingClientRect().bottom - window.innerHeight;
+    if (distance < 160) node.scrollIntoView({ block: "end" });
+  }, [messages, draft.text, draft.thinking]);
+
+  // Keyboard: the panel's own pages use Ctrl+K for search; here it is the
+  // command palette, which is the desktop convention this page follows.
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      const meta = event.ctrlKey || event.metaKey;
+      if (meta && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setPaletteOpen((value) => !value);
+      } else if (meta && event.key === ",") {
+        event.preventDefault();
+        setSettingsOpen(true);
+      } else if (meta && event.key.toLowerCase() === "l") {
+        event.preventDefault();
+        composerRef.current?.focus();
+      } else if (event.key === "Escape") {
+        setPaletteOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  const currentModel = state?.model;
+  const modelKey = currentModel ? `${currentModel.provider}::${currentModel.id}` : "";
+  const groupedModels = useMemo(() => {
+    const groups = new Map<string, PiModel[]>();
+    for (const model of models) {
+      const list = groups.get(model.provider) ?? [];
+      list.push(model);
+      groups.set(model.provider, list);
+    }
+    return [...groups.entries()].sort(([a], [b]) => a.localeCompare(b));
+  }, [models]);
+
+  const filteredSessions = useMemo(() => {
+    const term = search.trim().toLowerCase();
+    if (!term) return sessions;
+    return sessions.filter((session) =>
+      session.name.toLowerCase().includes(term) || session.cwd.toLowerCase().includes(term));
+  }, [search, sessions]);
+
+  const send = async (mode: SendMode) => {
+    const text = input.trim();
+    if (!text || !instanceId || sending) return;
+    setSending(true);
+    try {
+      const body: Record<string, unknown> = { type: mode, message: text };
+      if (images.length > 0) {
+        body.images = images;
+      }
+      const response = await piApi.command(instanceId, body);
+      if (!response.success) throw new Error(response.error ?? "发送失败");
+      setInput("");
+      setImages([]);
+      if (mode === "prompt") setStreaming(true);
+    } catch (e) {
+      notify("error", messageOf(e));
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const abort = async () => {
+    if (!instanceId) return;
+    try {
+      await piApi.command(instanceId, { type: "abort" });
+    } catch (e) {
+      notify("error", messageOf(e));
+    }
+  };
+
+  const newSession = async () => {
+    if (!instanceId) return;
+    try {
+      const response = await piApi.command<{ cancelled?: boolean }>(instanceId, { type: "new_session" });
+      if (response.success && response.data?.cancelled) {
+        notify("info", "扩展取消了新建会话。");
+        return;
+      }
+      setMessages([]);
+      setDraft({ text: "", thinking: "" });
+      setTools(new Map());
+      setActiveSession(null);
+      await refresh();
+      composerRef.current?.focus();
+    } catch (e) {
+      notify("error", messageOf(e));
+    }
+  };
+
+  const switchSession = async (session: PiSession) => {
+    if (!instanceId) return;
+    try {
+      const response = await piApi.command<{ cancelled?: boolean }>(instanceId, {
+        type: "switch_session",
+        sessionPath: session.path,
+      });
+      if (response.success && response.data?.cancelled) {
+        notify("info", "扩展取消了会话切换。");
+        return;
+      }
+      setActiveSession(session.path);
+      await refresh();
+    } catch (e) {
+      notify("error", messageOf(e));
+    }
+  };
+
+  const changeModel = async (value: string) => {
+    if (!instanceId || !value) return;
+    const split = value.indexOf("::");
+    const provider = value.slice(0, split);
+    const modelId = value.slice(split + 2);
+    try {
+      const response = await piApi.command<PiModel & { model?: PiModel }>(instanceId, {
+        type: "set_model",
+        provider,
+        modelId,
+      });
+      if (!response.success) throw new Error(response.error ?? "切换模型失败");
+      const model = response.data?.model ?? response.data;
+      if (model?.id) {
+        setState((prev) => (prev ? { ...prev, model } : prev));
+      }
+      await refreshMeta();
+    } catch (e) {
+      notify("error", messageOf(e));
+    }
+  };
+
+  const changeThinking = async (level: string) => {
+    if (!instanceId) return;
+    try {
+      await piApi.command(instanceId, { type: "set_thinking_level", level });
+      setState((prev) => (prev ? { ...prev, thinkingLevel: level } : prev));
+    } catch (e) {
+      notify("error", messageOf(e));
+    }
+  };
+
+  const setDefault = async (provider: string, modelId: string) => {
+    if (!instanceId) return;
+    try {
+      setDefaultModel(await piApi.defaultModel(instanceId, provider, modelId));
+      notify("ok", "已设为默认模型。");
+    } catch (e) {
+      notify("error", messageOf(e));
+    }
+  };
+
+  const restart = async () => {
+    if (!instanceId) return;
+    const previous = activeSession;
+    try {
+      const next = await piApi.restart(instanceId);
+      applyBoot(next);
+      // A restarted agent starts an empty session. Return to the conversation
+      // the person was reading instead of an empty page.
+      if ((next.state?.messageCount ?? 0) === 0) {
+        const target = next.sessions.find((session) => session.path === previous)
+          ?? next.sessions[0];
+        if (target && target.path !== next.state?.sessionFile) {
+          const switched = await piApi.command<{ cancelled?: boolean }>(instanceId, {
+            type: "switch_session",
+            sessionPath: target.path,
+          }).catch(() => null);
+          if (switched?.success && !switched.data?.cancelled) {
+            applyBoot(await piApi.bootstrap(instanceId));
+          }
+        }
+      }
+      notify("ok", "Pi 已重启并重新注入账户。");
+    } catch (e) {
+      notify("error", messageOf(e));
+    }
+  };
+
+  const exportSession = async () => {
+    if (!instanceId) return;
+    try {
+      const response = await piApi.command<{ path?: string }>(instanceId, { type: "export_html" });
+      if (!response.success) throw new Error(response.error ?? "导出失败");
+      notify("ok", `已导出：${response.data?.path ?? "Pi 会话目录"}`);
+    } catch (e) {
+      notify("error", messageOf(e));
+    }
+  };
+
+  const stopAgent = async () => {
+    if (!instanceId) return;
+    try {
+      await piApi.stop(instanceId);
+      setConnected(false);
+      notify("info", "Pi 进程已停止。");
+    } catch (e) {
+      notify("error", messageOf(e));
+    }
+  };
+
+  const legacyUrl = withBase(`/i/${instanceId ?? ""}/`);
+  const openLegacy = () => window.open(legacyUrl, "_blank", "noopener");
+  const openPanel = () => {
+    window.location.href = withBase("/");
+  };
+  const openAccounts = () => {
+    window.location.href = withBase("/accounts");
+  };
+
+  const paletteActions = [
+    { id: "new", label: "新建会话", run: () => void newSession() },
+    { id: "settings", label: "打开设置", run: () => { setSettingsTab("general"); setSettingsOpen(true); } },
+    { id: "models", label: "切换模型 / 思考档位", run: () => { setSettingsTab("models"); setSettingsOpen(true); } },
+    { id: "restart", label: "重新注入并重启 Pi", run: () => void restart() },
+    { id: "legacy", label: "打开旧版网页", run: openLegacy },
+    { id: "panel", label: "回到面板", run: openPanel },
+  ].filter((action) => {
+    const term = paletteQuery.trim().toLowerCase();
+    return !term || action.label.toLowerCase().includes(term);
+  });
+
+  if (loading) {
+    return (
+      <div className="pi-boot">
+        <div className="pi-spinner" />
+        <p>正在启动 Pi…</p>
+      </div>
+    );
+  }
+
+  if (error || !boot) {
+    return (
+      <div className="pi-boot">
+        <div className="pi-error-card">
+          <h1>打不开这个 Pi 实例</h1>
+          <p>{error ?? "实例不存在。"}</p>
+          <div className="pi-actions">
+            <button type="button" className="pi-btn" onClick={() => window.location.reload()}>重试</button>
+            <button type="button" className="pi-btn subtle" onClick={() => {
+              window.location.href = withBase("/instances?view=brands");
+            }}>回到品牌实例</button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const noModel = models.length === 0 || !currentModel || currentModel.id === "unknown";
+  const hasMessages = messages.some((message) => message.role !== "system");
+
+  return (
+    <div className="pi-app">
+      <header className="pi-topbar">
+        <button
+          type="button"
+          className="pi-icon-btn pi-sidebar-toggle"
+          aria-label="会话列表"
+          onClick={() => setSidebarOpen((value) => !value)}
+        >
+          ☰
+        </button>
+        <div className="pi-brand">
+          <span className="pi-brand-mark">π</span>
+          <div>
+            <div className="pi-brand-name">{boot.instance.name}</div>
+            <div className="pi-brand-meta">Pi {boot.sdkVersion || boot.instance.version}</div>
+          </div>
+        </div>
+        <div className="pi-topbar-spacer" />
+        <span className={`pi-connection ${connected ? "on" : "off"}`} title={connected ? "已连接" : "未连接"} />
+        <select
+          className="pi-select pi-model-select"
+          value={models.some((model) => `${model.provider}::${model.id}` === modelKey) ? modelKey : ""}
+          onChange={(event) => void changeModel(event.target.value)}
+          title="当前模型"
+        >
+          <option value="" disabled>{models.length === 0 ? "没有可用模型" : "选择模型"}</option>
+          {groupedModels.map(([provider, list]) => (
+            <optgroup key={provider} label={provider}>
+              {list.map((model) => (
+                <option key={`${provider}::${model.id}`} value={`${provider}::${model.id}`}>
+                  {model.name || model.id}
+                </option>
+              ))}
+            </optgroup>
+          ))}
+        </select>
+        <select
+          className="pi-select pi-thinking-select"
+          value={state?.thinkingLevel ?? "off"}
+          onChange={(event) => void changeThinking(event.target.value)}
+          title="思考档位"
+          disabled={levels.length === 0}
+        >
+          {(levels.length > 0 ? levels : ["off"]).map((level) => (
+            <option key={level} value={level}>{level}</option>
+          ))}
+        </select>
+        <button
+          type="button"
+          className="pi-icon-btn"
+          title="运行信息"
+          onClick={() => {
+            setInspectorOpen((value) => {
+              localStorage.setItem("hdsl.pi.inspector", value ? "0" : "1");
+              return !value;
+            });
+          }}
+        >
+          ▤
+        </button>
+        <button type="button" className="pi-icon-btn" title="命令面板（Ctrl/Cmd+K）" onClick={() => setPaletteOpen(true)}>
+          ⌘K
+        </button>
+        <button type="button" className="pi-icon-btn" title="设置（Ctrl/Cmd+,）" onClick={() => {
+          setSettingsTab("general");
+          setSettingsOpen(true);
+        }}>
+          ⚙
+        </button>
+        <button type="button" className="pi-btn subtle pi-back" onClick={openPanel}>面板</button>
+      </header>
+
+      <div className={`pi-main${sidebarOpen ? "" : " collapsed"}${inspectorOpen ? " with-inspector" : ""}`}>
+        <aside className="pi-sidebar">
+          <div className="pi-sidebar-head">
+            <span>会话</span>
+            <button type="button" className="pi-btn small" onClick={() => void newSession()}>新建</button>
+          </div>
+          <input
+            className="pi-search"
+            placeholder="搜索会话…"
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+          />
+          <div className="pi-session-list">
+            {filteredSessions.length === 0 ? (
+              <div className="pi-sidebar-empty">{search ? "没有匹配的会话" : "还没有会话"}</div>
+            ) : (
+              filteredSessions.map((session) => (
+                <button
+                  key={session.path}
+                  type="button"
+                  className={`pi-session${activeSession === session.path ? " active" : ""}`}
+                  onClick={() => void switchSession(session)}
+                  title={session.cwd}
+                >
+                  <span className="pi-session-name">{session.name}</span>
+                  <span className="pi-session-time">{relativeTime(session.updatedAt)}</span>
+                </button>
+              ))
+            )}
+          </div>
+          <div className="pi-sidebar-foot">
+            {boot.account ? (
+              <span title={`${boot.account.vendor} · ${boot.account.model || "未设模型"}`}>
+                账户：{boot.account.label}
+              </span>
+            ) : (
+              <span>未绑定面板账户</span>
+            )}
+          </div>
+        </aside>
+
+        <main className="pi-chat">
+          {noModel && (
+            <div className="pi-banner warn">
+              <div>
+                <strong>这个实例还没有可用的模型。</strong>
+                <span>绑定账户并填写默认模型后，这里才能开始对话。</span>
+              </div>
+              <div className="pi-banner-actions">
+                <button type="button" className="pi-btn small" onClick={openAccounts}>去账户页</button>
+                <button type="button" className="pi-btn small subtle" onClick={() => void restart()}>重新注入</button>
+              </div>
+            </div>
+          )}
+          {!connected && (
+            <div className="pi-banner">
+              <div>
+                <strong>Pi 进程没有响应。</strong>
+                <span>可能已退出，或被面板停止。</span>
+              </div>
+              <button type="button" className="pi-btn small" onClick={() => void restart()}>重启 Pi</button>
+            </div>
+          )}
+          <div className="pi-timeline">
+            {!hasMessages && !streaming && (
+              <div className="pi-welcome">
+                <div className="pi-welcome-mark">π</div>
+                <h1>开始和 {boot.instance.name} 对话</h1>
+                <p>这是面板原生的 Pi 界面。会话、模型和账户都在实例里，TUI 打开的是同一批历史。</p>
+                <ol className="pi-checklist">
+                  <li className={boot.workspace ? "done" : ""}>
+                    <span>工作区</span>
+                    <code>{boot.workspace}</code>
+                  </li>
+                  <li className={currentModel ? "done" : ""}>
+                    <span>模型</span>
+                    <code>{currentModel ? `${currentModel.provider}/${currentModel.id}` : "未配置"}</code>
+                  </li>
+                  <li>
+                    <span>下一步</span>
+                    <span>在下面的输入框里发第一条消息</span>
+                  </li>
+                </ol>
+                <button type="button" className="pi-btn" onClick={() => composerRef.current?.focus()}>
+                  开始输入
+                </button>
+              </div>
+            )}
+
+            {messages.map((message, index) => (
+              <MessageView key={`${message.role}-${message.timestamp ?? index}-${index}`} message={message} tools={tools} />
+            ))}
+
+            {(streaming || draft.text || draft.thinking) && (
+              <div className="pi-message assistant">
+                <div className="pi-message-role">Pi</div>
+                <div className="pi-message-body">
+                  {draft.thinking && (
+                    <details className="pi-thinking" open>
+                      <summary>思考</summary>
+                      <Markdown content={draft.thinking} streaming />
+                    </details>
+                  )}
+                  {draft.text ? <Markdown content={draft.text} streaming /> : (
+                    <div className="pi-working"><span className="pi-dot" />正在思考…</div>
+                  )}
+                  <RunningTools tools={tools} messages={messages} />
+                </div>
+              </div>
+            )}
+
+            {!streaming && <div ref={bottomRef} />}
+          </div>
+
+          <Composer
+            textareaRef={composerRef}
+            value={input}
+            onChange={setInput}
+            images={images}
+            onAddImages={(next) => setImages((prev) => [...prev, ...next])}
+            onRemoveImage={(index) => setImages((prev) => prev.filter((_, i) => i !== index))}
+            onError={(text) => notify("error", text)}
+            onSend={send}
+            onAbort={abort}
+            streaming={streaming}
+            sending={sending}
+            disabled={noModel}
+            queue={queue}
+            commands={commands}
+          />
+        </main>
+
+        {inspectorOpen && (
+          <Inspector
+            workspace={boot.workspace}
+            state={state}
+            stats={stats}
+            account={boot.account}
+            sessionName={state?.sessionName
+              ?? sessions.find((session) => session.path === activeSession)?.name}
+            sessionFile={state?.sessionFile}
+            sessions={sessions.length}
+            tools={tools}
+            queue={queue}
+            connected={connected}
+            streaming={streaming}
+            onOpenLegacy={openLegacy}
+          />
+        )}
+      </div>
+
+      <footer className="pi-statusbar">
+        <span className="pi-status-item" title={boot.workspace}>{shortPath(boot.workspace)}</span>
+        <span className="pi-status-item">{currentModel ? `${currentModel.provider}/${currentModel.id}` : "无模型"}</span>
+        <span className="pi-status-item">思考 {state?.thinkingLevel ?? "off"}</span>
+        {stats?.contextUsage?.percent != null && (
+          <span className="pi-status-item">上下文 {Math.round(stats.contextUsage.percent)}%</span>
+        )}
+        {state?.isCompacting && <span className="pi-status-item warn">压缩中…</span>}
+        {queue.followUp + queue.steering > 0 && (
+          <span className="pi-status-item">队列 {queue.followUp + queue.steering}</span>
+        )}
+        {Object.entries(statusLine).map(([key, text]) => (
+          text ? <span key={key} className="pi-status-item">{text}</span> : null
+        ))}
+        <span className="pi-status-spacer" />
+        <span className={`pi-status-item ${connected ? "ok" : "bad"}`}>{connected ? "已连接" : "已断开"}</span>
+        <span className="pi-status-item muted">Ctrl/Cmd+K 命令 · Ctrl/Cmd+, 设置</span>
+      </footer>
+
+      <SettingsDialog
+        open={settingsOpen}
+        initialTab={settingsTab}
+        onClose={() => setSettingsOpen(false)}
+        instanceName={boot.instance.name}
+        workspace={boot.workspace}
+        sdkVersion={boot.sdkVersion}
+        version={boot.instance.version}
+        account={boot.account}
+        models={models}
+        levels={levels}
+        state={state}
+        defaultModel={defaultModel}
+        legacyUrl={legacyUrl}
+        busy={sending}
+        onSetDefault={(provider, modelId) => void setDefault(provider, modelId)}
+        onRestart={() => void restart()}
+        onStop={() => void stopAgent()}
+        onOpenLegacy={openLegacy}
+        onOpenPanel={openPanel}
+        onExport={() => void exportSession()}
+      />
+
+      {dialog && (
+        <ExtensionDialog
+          request={dialog}
+          value={dialogValue}
+          onChange={setDialogValue}
+          onRespond={closeDialog}
+        />
+      )}
+
+      {paletteOpen && (
+        <CommandPalette
+          query={paletteQuery}
+          onQuery={setPaletteQuery}
+          actions={paletteActions}
+          onClose={() => {
+            setPaletteOpen(false);
+            setPaletteQuery("");
+          }}
+        />
+      )}
+
+      <div className="pi-toasts">
+        {toasts.map((toast) => (
+          <div key={toast.id} className={`pi-toast ${toast.kind}`}>{toast.text}</div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ chat -- */
+
+const Composer = (() => {
+  type Props = {
+    textareaRef: { current: HTMLTextAreaElement | null };
+    value: string;
+    onChange: (value: string) => void;
+    images: PiImage[];
+    onAddImages: (images: PiImage[]) => void;
+    onRemoveImage: (index: number) => void;
+    onError: (text: string) => void;
+    onSend: (mode: SendMode) => void;
+    onAbort: () => void;
+    streaming: boolean;
+    sending: boolean;
+    disabled: boolean;
+    queue: { steering: number; followUp: number };
+    commands: PiCommandInfo[];
+  };
+  return function ComposerInner({ ...props }: Props) {
+    const ref = props.textareaRef;
+    const fileRef = useRef<HTMLInputElement | null>(null);
+    const [showCommands, setShowCommands] = useState(false);
+    const matches = props.value.startsWith("/")
+      ? props.commands.filter((command) => `/${command.name}`.startsWith(props.value.split(" ")[0] ?? ""))
+      : [];
+
+    useEffect(() => {
+      const node = ref.current;
+      if (!node) return;
+      node.style.height = "0px";
+      node.style.height = `${Math.min(220, node.scrollHeight)}px`;
+    }, [props.value]);
+
+    const addFiles = async (files: FileList | File[]) => {
+      const accepted: PiImage[] = [];
+      for (const file of Array.from(files)) {
+        if (!file.type.startsWith("image/")) continue;
+        if (file.size > 5 * 1024 * 1024) {
+          props.onError(`${file.name} 超过 5 MB，未添加。`);
+          continue;
+        }
+        try {
+          accepted.push(await readImage(file));
+        } catch {
+          props.onError(`${file.name} 读取失败。`);
+        }
+      }
+      if (accepted.length > 0) props.onAddImages(accepted);
+    };
+
+    return (
+      <div
+        className="pi-composer-wrap"
+        onDragOver={(event) => event.preventDefault()}
+        onDrop={(event) => {
+          event.preventDefault();
+          if (event.dataTransfer.files.length > 0) void addFiles(event.dataTransfer.files);
+        }}
+      >
+        {showCommands && matches.length > 0 && (
+          <div className="pi-command-menu">
+            {matches.slice(0, 8).map((command) => (
+              <button
+                key={command.name}
+                type="button"
+                onClick={() => {
+                  props.onChange(`/${command.name} `);
+                  setShowCommands(false);
+                  ref.current?.focus();
+                }}
+              >
+                <span>/{command.name}</span>
+                <small>{command.description ?? command.source ?? ""}</small>
+              </button>
+            ))}
+          </div>
+        )}
+        {props.images.length > 0 && (
+          <div className="pi-attachments">
+            {props.images.map((image, index) => (
+              <span className="pi-attachment" key={index}>
+                <img src={`data:${image.mimeType};base64,${image.data}`} alt="待发送图片" />
+                <button type="button" aria-label="移除图片" onClick={() => props.onRemoveImage(index)}>×</button>
+              </span>
+            ))}
+          </div>
+        )}
+        <div className="pi-composer">
+          <input
+            ref={fileRef}
+            type="file"
+            accept="image/*"
+            multiple
+            hidden
+            onChange={(event) => {
+              if (event.target.files) void addFiles(event.target.files);
+              event.target.value = "";
+            }}
+          />
+          <button
+            type="button"
+            className="pi-icon-btn pi-attach"
+            title="添加图片"
+            disabled={props.disabled}
+            onClick={() => fileRef.current?.click()}
+          >
+            ＋
+          </button>
+          <textarea
+            ref={ref}
+            rows={1}
+            value={props.value}
+            placeholder={props.disabled ? "绑定模型后才能发送" : "给 Pi 发消息…  / 查看命令"}
+            disabled={props.disabled}
+            onChange={(event) => {
+              props.onChange(event.target.value);
+              setShowCommands(event.target.value.startsWith("/"));
+            }}
+            onPaste={(event) => {
+              const files = Array.from(event.clipboardData.items)
+                .filter((item) => item.kind === "file")
+                .map((item) => item.getAsFile())
+                .filter((file): file is File => file !== null);
+              if (files.length > 0) {
+                event.preventDefault();
+                void addFiles(files);
+              }
+            }}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && !event.shiftKey) {
+                event.preventDefault();
+                props.onSend(props.streaming ? "follow_up" : "prompt");
+                setShowCommands(false);
+              }
+            }}
+          />
+          <div className="pi-composer-actions">
+            {props.streaming && (
+              <>
+                <span className="pi-queue-hint">
+                  {props.queue.followUp > 0 ? `排队 ${props.queue.followUp} · ` : ""}
+                  正在运行
+                </span>
+                <button type="button" className="pi-btn small subtle" onClick={() => props.onSend("steer")}>
+                  插入
+                </button>
+                <button type="button" className="pi-btn small danger" onClick={props.onAbort}>
+                  停止
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              className="pi-btn primary"
+              disabled={props.disabled || props.sending || !props.value.trim()}
+              onClick={() => props.onSend(props.streaming ? "follow_up" : "prompt")}
+            >
+              {props.streaming ? "排队" : "发送"}
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  };
+})();
+
+function MessageView({ message, tools }: { message: PiMessage; tools: Map<string, PiToolRun> }) {
+  if (message.role === "system") return null;
+  if (message.role === "custom" && !message.display) return null;
+
+  if (message.role === "toolResult") {
+    const run = message.toolCallId ? tools.get(message.toolCallId) : undefined;
+    if (run) return null; // already drawn inside the assistant tool card
+    return (
+      <div className="pi-message tool">
+        <div className="pi-message-role">工具结果 · {message.toolName ?? ""}</div>
+        <pre className={`pi-tool-output${message.isError ? " error" : ""}`}>{contentText(message.content)}</pre>
+      </div>
+    );
+  }
+
+  if (message.role === "bashExecution") {
+    return (
+      <div className="pi-message tool">
+        <div className="pi-message-role">终端</div>
+        <pre className="pi-tool-output">{message.output ?? ""}</pre>
+      </div>
+    );
+  }
+
+  const assistant = message.role === "assistant";
+  return (
+    <div className={`pi-message ${assistant ? "assistant" : "user"}`}>
+      <div className="pi-message-role">{assistant ? "Pi" : "你"}</div>
+      <div className="pi-message-body">
+        {blocksOf(message).map((block, index) => {
+          if (block.type === "text") {
+            return <Markdown key={index} content={block.text ?? ""} />;
+          }
+          if (block.type === "thinking") {
+            return (
+              <details key={index} className="pi-thinking">
+                <summary>思考</summary>
+                <Markdown content={block.thinking ?? ""} />
+              </details>
+            );
+          }
+          if (block.type === "toolCall") {
+            return <ToolCard key={index} call={block} run={block.id ? tools.get(block.id) : undefined} />;
+          }
+          if (block.type === "image" && block.data) {
+            return (
+              <img
+                key={index}
+                className="pi-image"
+                src={`data:${block.mimeType ?? "image/png"};base64,${block.data}`}
+                alt="附件"
+              />
+            );
+          }
+          return null;
+        })}
+        {message.isError && <div className="pi-error-line">这条回复出错了。</div>}
+      </div>
+    </div>
+  );
+}
+
+function RunningTools({ tools, messages }: { tools: Map<string, PiToolRun>; messages: PiMessage[] }) {
+  const referenced = new Set<string>();
+  for (const message of messages) {
+    for (const block of blocksOf(message)) {
+      if (block.type === "toolCall" && block.id) referenced.add(block.id);
+    }
+  }
+  const running = [...tools.values()].filter((run) => !referenced.has(run.id) && run.status === "running");
+  if (running.length === 0) return null;
+  return (
+    <div className="pi-running-tools">
+      {running.map((run) => (
+        <ToolCard key={run.id} call={{ type: "toolCall", id: run.id, name: run.name, arguments: run.args }} run={run} />
+      ))}
+    </div>
+  );
+}
+
+function ToolCard({ call, run }: { call: PiContentBlock; run?: PiToolRun }) {
+  const [open, setOpen] = useState(false);
+  const name = run?.name ?? call.name ?? "tool";
+  const args = run?.args ?? call.arguments ?? {};
+  const output = run?.output ?? "";
+  const status = run?.status ?? "running";
+  const summary = toolSummary(name, args);
+  return (
+    <div className={`pi-tool ${status}`}>
+      <button type="button" className="pi-tool-head" onClick={() => setOpen((value) => !value)}>
+        <span className={`pi-tool-dot ${status}`} />
+        <span className="pi-tool-name">{name}</span>
+        <span className="pi-tool-summary">{summary}</span>
+        <span className="pi-tool-status">
+          {status === "running" ? "运行中" : status === "error" ? "失败" : "完成"}
+        </span>
+        <span className="pi-tool-chevron">{open ? "▾" : "▸"}</span>
+      </button>
+      {open && (
+        <div className="pi-tool-body">
+          <div className="pi-tool-section">
+            <span>参数</span>
+            <pre>{JSON.stringify(args, null, 2)}</pre>
+          </div>
+          {output && (
+            <div className="pi-tool-section">
+              <span>输出</span>
+              <pre className={status === "error" ? "error" : ""}>{output}</pre>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Inspector({
+  workspace,
+  state,
+  stats,
+  account,
+  sessionName,
+  sessionFile,
+  sessions,
+  tools,
+  queue,
+  connected,
+  streaming,
+  onOpenLegacy,
+}: {
+  workspace: string;
+  state: PiState | null;
+  stats: PiStats | null;
+  account: PiBootstrap["account"];
+  sessionName?: string;
+  sessionFile?: string;
+  sessions: number;
+  tools: Map<string, PiToolRun>;
+  queue: { steering: number; followUp: number };
+  connected: boolean;
+  streaming: boolean;
+  onOpenLegacy: () => void;
+}) {
+  const model = state?.model;
+  const runningTools = [...tools.values()].filter((run) => run.status === "running").length;
+  const percent = stats?.contextUsage?.percent;
+  return (
+    <aside className="pi-inspector">
+      <h3>运行</h3>
+      <div className="pi-kv"><span>状态</span><span className={connected ? "ok" : "bad"}>{connected ? "已连接" : "已断开"}</span></div>
+      <div className="pi-kv"><span>会话</span><span>{streaming ? "运行中" : state?.isCompacting ? "压缩中" : "空闲"}</span></div>
+      <div className="pi-kv"><span>队列</span><span>{queue.steering + queue.followUp > 0 ? `${queue.steering + queue.followUp} 条` : "空"}</span></div>
+      <div className="pi-kv"><span>工具</span><span>{runningTools > 0 ? `${runningTools} 个运行中` : "无"}</span></div>
+
+      <h3>模型</h3>
+      <div className="pi-kv"><span>当前</span><span>{model ? `${model.provider}/${model.id}` : "未选择"}</span></div>
+      <div className="pi-kv"><span>思考</span><span>{state?.thinkingLevel ?? "off"}</span></div>
+      {model?.contextWindow ? (
+        <div className="pi-kv"><span>上下文</span><span>{formatTokens(model.contextWindow)}</span></div>
+      ) : null}
+      {model?.maxTokens ? (
+        <div className="pi-kv"><span>输出上限</span><span>{formatTokens(model.maxTokens)}</span></div>
+      ) : null}
+      {percent != null && (
+        <div className="pi-meter" title={`上下文占用 ${Math.round(percent)}%`}>
+          <span style={{ width: `${Math.max(1, Math.min(100, percent))}%` }} />
+        </div>
+      )}
+      {stats?.tokens && (
+        <div className="pi-kv"><span>Token</span><span>{stats.tokens.total.toLocaleString()}</span></div>
+      )}
+      {typeof stats?.cost === "number" && stats.cost > 0 && (
+        <div className="pi-kv"><span>花费</span><span>{stats.cost.toFixed(4)}</span></div>
+      )}
+
+      <h3>账户</h3>
+      {account ? (
+        <div className="pi-card compact">
+          <div className="pi-card-title">{account.label}</div>
+          <div className="pi-card-meta">{account.vendor} · {account.model || "未设默认模型"}</div>
+          <div className="pi-card-meta">密钥只在 Pi 进程环境里</div>
+        </div>
+      ) : (
+        <div className="pi-empty-block">未绑定面板账户</div>
+      )}
+
+      <h3>工作区</h3>
+      <div className="pi-path">{workspace}</div>
+      <div className="pi-kv"><span>会话</span><span>{sessionName || "未命名"}</span></div>
+      <div className="pi-kv"><span>历史</span><span>{sessions} 个</span></div>
+      {sessionFile && (
+        <div className="pi-path small" title={sessionFile}>
+          {sessionFile.split("/").pop()}
+        </div>
+      )}
+
+      <div className="pi-inspector-foot">
+        <button type="button" className="pi-btn small subtle" onClick={onOpenLegacy}>旧版网页</button>
+      </div>
+    </aside>
+  );
+}
+
+function formatTokens(value: number): string {
+  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`;
+  if (value >= 1000) return `${Math.round(value / 1000)}K`;
+  return String(value);
+}
+
+/* --------------------------------------------------------------- dialogs -- */
+
+function ExtensionDialog({
+  request,
+  value,
+  onChange,
+  onRespond,
+}: {
+  request: PiExtensionRequest;
+  value: string;
+  onChange: (value: string) => void;
+  onRespond: (payload: Record<string, unknown>) => void;
+}) {
+  return (
+    <div className="pi-modal-backdrop">
+      <div className="pi-dialog" role="dialog" aria-label={request.title ?? "扩展请求"}>
+        <h2>{request.title ?? "Pi 需要确认"}</h2>
+        {request.message && <p>{request.message}</p>}
+        {request.method === "select" && (
+          <div className="pi-dialog-options">
+            {(request.options ?? []).map((option) => (
+              <button key={option} type="button" className="pi-btn" onClick={() => onRespond({ value: option })}>
+                {option}
+              </button>
+            ))}
+          </div>
+        )}
+        {request.method === "confirm" && (
+          <div className="pi-dialog-options row">
+            <button type="button" className="pi-btn" onClick={() => onRespond({ confirmed: true })}>确认</button>
+            <button type="button" className="pi-btn subtle" onClick={() => onRespond({ confirmed: false })}>取消</button>
+          </div>
+        )}
+        {(request.method === "input" || request.method === "editor") && (
+          <>
+            {request.method === "editor" ? (
+              <textarea className="pi-dialog-editor" value={value} onChange={(event) => onChange(event.target.value)} />
+            ) : (
+              <input
+                className="pi-dialog-input"
+                placeholder={request.placeholder}
+                value={value}
+                onChange={(event) => onChange(event.target.value)}
+              />
+            )}
+            <div className="pi-dialog-options row">
+              <button type="button" className="pi-btn" onClick={() => onRespond({ value })}>提交</button>
+              <button type="button" className="pi-btn subtle" onClick={() => onRespond({ cancelled: true })}>取消</button>
+            </div>
+          </>
+        )}
+        {request.method === "select" && (
+          <button type="button" className="pi-btn subtle" onClick={() => onRespond({ cancelled: true })}>取消</button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function CommandPalette({
+  query,
+  onQuery,
+  actions,
+  onClose,
+}: {
+  query: string;
+  onQuery: (value: string) => void;
+  actions: { id: string; label: string; run: () => void }[];
+  onClose: () => void;
+}) {
+  return (
+    <div className="pi-modal-backdrop" onMouseDown={(event) => {
+      if (event.target === event.currentTarget) onClose();
+    }}>
+      <div className="pi-palette">
+        <input
+          autoFocus
+          value={query}
+          placeholder="输入命令…"
+          onChange={(event) => onQuery(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && actions[0]) {
+              actions[0].run();
+              onClose();
+            }
+          }}
+        />
+        <div className="pi-palette-list">
+          {actions.length === 0 ? <div className="pi-hint">没有匹配的命令</div> : actions.map((action) => (
+            <button
+              key={action.id}
+              type="button"
+              onClick={() => {
+                action.run();
+                onClose();
+              }}
+            >
+              {action.label}
+            </button>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ----------------------------------------------------------------- utils -- */
+
+function blocksOf(message: PiMessage): PiContentBlock[] {
+  if (typeof message.content === "string") {
+    return message.content ? [{ type: "text", text: message.content }] : [];
+  }
+  return message.content ?? [];
+}
+
+function contentText(content: PiMessage["content"]): string {
+  if (typeof content === "string") return content;
+  if (!content) return "";
+  return content
+    .map((block) => (block.type === "text" ? block.text ?? "" : ""))
+    .filter(Boolean)
+    .join("\n");
+}
+
+function toolText(result: unknown): string {
+  if (result == null) return "";
+  if (typeof result === "string") return result;
+  if (typeof result === "object") {
+    const content = (result as { content?: unknown }).content;
+    if (Array.isArray(content)) {
+      return content
+        .map((item) => (item && typeof item === "object"
+          ? String((item as { text?: unknown }).text ?? "")
+          : ""))
+        .filter(Boolean)
+        .join("\n");
+    }
+    const details = (result as { details?: unknown }).details;
+    if (details != null) {
+      try {
+        return JSON.stringify(details, null, 2);
+      } catch {
+        return String(details);
+      }
+    }
+  }
+  try {
+    return JSON.stringify(result, null, 2);
+  } catch {
+    return String(result);
+  }
+}
+
+function appendMessage(previous: PiMessage[], message: PiMessage): PiMessage[] {
+  const key = (item: PiMessage) => `${item.role}:${item.timestamp ?? ""}:${item.toolCallId ?? ""}`;
+  if (previous.some((item) => key(item) === key(message))) {
+    return previous;
+  }
+  return [...previous, message];
+}
+
+function toolSummary(name: string, args: Record<string, unknown>): string {
+  if (name === "bash" && typeof args.command === "string") return args.command;
+  if ((name === "read" || name === "write" || name === "edit") && typeof args.path === "string") return args.path;
+  const value = args.path ?? args.file ?? args.query ?? args.pattern;
+  return typeof value === "string" ? value : "";
+}
+
+function relativeTime(value: number): string {
+  const diff = Date.now() - value;
+  if (diff < 60_000) return "刚刚";
+  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`;
+  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} 小时前`;
+  return new Date(value).toLocaleDateString();
+}
+
+function shortPath(path: string): string {
+  const parts = path.split("/").filter(Boolean);
+  return parts.length <= 2 ? path : `…/${parts.slice(-2).join("/")}`;
+}
+
+function readImage(file: File): Promise<PiImage> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(reader.error ?? new Error("read failed"));
+    reader.onload = () => {
+      const result = String(reader.result ?? "");
+      const comma = result.indexOf(",");
+      if (comma < 0) {
+        reject(new Error("not a data URL"));
+        return;
+      }
+      resolve({ data: result.slice(comma + 1), mimeType: file.type || "image/png" });
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+function messageOf(error: unknown): string {
+  if (error instanceof PiApiError) return error.message;
+  if (error instanceof Error) return error.message;
+  return String(error);
+}

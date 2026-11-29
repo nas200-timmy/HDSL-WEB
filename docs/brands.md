@@ -521,6 +521,10 @@ OpenCode / PI WEB 走 npm registry，TTL 30 分钟。同一品牌同时只有一
 
 ## PI WEB（第五个品牌，实验）
 
+> 面板现在的「打开」默认进**面板原生 Pi 界面**（`/pi/<id>`，见
+> [pi-native.md](pi-native.md)），不再启动 pi-web 网关。下面的 pi-web 安装、
+> 双进程、反代与已知边界仍然成立，作为「旧版网页」逃生口保留。
+
 ### 一个 release 是一个配对
 
 PI WEB 的网页守进程复用宿主的 Pi SDK，而同一个 release 里的 Pi TUI 就是那份 SDK 的

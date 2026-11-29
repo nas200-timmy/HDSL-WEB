@@ -41,6 +41,23 @@
 - Octop / Hermes / MiMo / MiniMax 暂不支持；ZCode 继续走自己的
   `provider_config.json`。
 
+### Pi 原生界面（面板自建，替代 pi-web 默认入口）
+
+- 新增 `/pi/<instanceId>`：面板原生的 Pi 页面（三栏桌面布局、会话列表、流式
+  Markdown、thinking、工具卡片、模型/思考选择器、状态栏、设置、首次引导、
+  `Ctrl/Cmd+K` 命令面板），不需要 pi-web 网关运行。
+- 后端新增 `PiNativeManager` / `PiRpcProcess` / `PiNativeApiServlet`：每个实例一个
+  `pi --mode rpc` 子进程，JSONL 命令与事件、SSE 扇出、30 分钟空闲回收；命令按
+  白名单转发，`switch_session` 只接受实例自己的会话文件。
+- 账户注入沿用 `PiAccountConfig`：`models.json` / `settings.json`、密钥只在
+  `HDSL_ACCOUNT_KEY`；未绑定账户时清理上一次注入的 marker。
+- 实例卡片「打开」在 PI WEB 上改为 `/pi/<id>`，不要求 pi-web 启动；旧版网页仍在
+  菜单/设置里作为逃生口。
+- 设置写入 `~/.pi/agent/settings.json` 的默认模型（保留其它键）；重启后回到原会话。
+- 输入框支持粘贴/拖拽/选择图片（单张 ≤ 5 MB），随消息的 `images` 字段发送。
+- 已知边界：一个实例一个活动会话；附件、文件侧栏、Pi 包管理 UI、pi-web 插件
+  迁移留到下一批。详见 [docs/pi-native.md](docs/pi-native.md)。
+
 ### PI WEB 启动修复
 
 - 强杀留下的 `~/.pi-web/sessiond-owner.json.lock` 会在下次启动前清掉：上游用

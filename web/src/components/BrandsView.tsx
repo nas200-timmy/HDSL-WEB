@@ -1690,6 +1690,12 @@ function InstancesCard({
   };
 
   const doOpen = (inst: ExternalInstance) => {
+    // PI WEB's primary surface is the panel-native page; it starts its own
+    // RPC child and does not need the pi-web gateway to be running.
+    if (inst.nativeUrl) {
+      window.open(inst.nativeUrl, "_blank", "noopener");
+      return;
+    }
     // inst.url 已由后端带挂载点前缀（open/list 端点统一在 REST 边界加 base），
     // 直接打开；只有兜底构造的本地路径才需要 withBase。
     if (!confirmCleartextOpen()) return;
@@ -2028,6 +2034,11 @@ function InstancesCard({
                           : ""}
                       </span>
                       {disabled && <span className="tag plain">策略禁用</span>}
+                      {brand === "pi-web" && inst.nativeAvailable && (
+                        <span className="tag plain" title="「打开」进入面板原生的 Pi 页面，不需要启动 pi-web">
+                          原生
+                        </span>
+                      )}
                       {tuiBrand && (
                         <span className="tag plain">{I18N["dsh.brand.tui.tag"]}</span>
                       )}
@@ -2099,7 +2110,9 @@ function InstancesCard({
                     <button
                       className="icon-btn on-variant ripple-host action-btn"
                       style={{ display: tuiBrand ? "none" : undefined }}
-                      title={running ? I18N["dsh.stop"] : I18N["dsh.launch"]}
+                      title={running
+                        ? (brand === "pi-web" ? "停止旧版 Pi Web 网关" : I18N["dsh.stop"])
+                        : (brand === "pi-web" ? "启动旧版 Pi Web 网关（原生界面不需要启动）" : I18N["dsh.launch"])}
                       // "停止"对策略禁用的实例仍然要能点：后端明确允许把被禁用的实例关掉，
                       // 否则政策切换（或面板外改了 policy.json）之后只能看着它跑。
                       disabled={
@@ -2139,8 +2152,8 @@ function InstancesCard({
                     <button
                       className="icon-btn on-variant ripple-host action-btn"
                       style={{ display: terminalOnly ? "none" : undefined }}
-                      title={I18N["dsh.brand.open"]}
-                      disabled={!running || disabled}
+                      title={inst.nativeUrl ? "打开面板原生 Pi" : I18N["dsh.brand.open"]}
+                      disabled={(!running && !inst.nativeUrl) || disabled}
                       onClick={() => doOpen(inst)}
                     >
                       <PublicIcon size={18} />

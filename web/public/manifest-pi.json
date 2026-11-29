@@ -1,0 +1,19 @@
+{
+  "name": "Pi · HDSL",
+  "short_name": "Pi",
+  "description": "HDSL 面板原生的 Pi 编码助手",
+  "lang": "zh-CN",
+  "start_url": "pi",
+  "scope": "pi/",
+  "display": "standalone",
+  "background_color": "#0b0b0e",
+  "theme_color": "#5C6BC0",
+  "icons": [
+    {
+      "src": "assets-img/icon.png",
+      "sizes": "32x32",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}

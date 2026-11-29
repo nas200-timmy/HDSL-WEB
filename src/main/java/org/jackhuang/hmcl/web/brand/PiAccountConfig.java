@@ -140,6 +140,20 @@ public final class PiAccountConfig {
         }
     }
 
+    /// Puts back any stash left in a home, even when this panel process never
+    /// prepared it (a restart between the crash and the next launch).
+    ///
+    /// @param home the instance HOME
+    public static void restoreFromHome(Path home) {
+        Path directory = home.resolve(AGENT);
+        try {
+            restoreModels(directory);
+            restoreSettings(directory);
+        } catch (IOException e) {
+            LOG.warning("Could not restore the Pi config in " + home, e);
+        }
+    }
+
     /// Puts the stashed files back when the instance stops.
     ///
     /// @param instanceId the instance

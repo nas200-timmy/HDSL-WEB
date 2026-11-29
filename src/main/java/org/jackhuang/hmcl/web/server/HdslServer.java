@@ -144,6 +144,9 @@ public final class HdslServer {
     /// missing native library). Chat is the only feature whose storage is a
     /// native dependency; a panel that cannot chat must still boot.
     private final @Nullable ChatModule chat;
+    /// The panel-native Pi agent (RPC), one child per instance. No pi-web
+    /// gateway or session daemon is involved.
+    private final org.jackhuang.hmcl.web.pi.PiNativeManager piNative;
     /// ACME issuance/renewal; set by `Main` after the server is built, before
     /// `start()`, so the settings servlet and the renewal loop share one
     /// instance. Null when the credential store could not be opened.
@@ -172,6 +175,7 @@ public final class HdslServer {
                        org.jackhuang.hmcl.web.minecraft.McRuntime mcRuntime,
                        org.jackhuang.hmcl.web.system.SystemMetrics systemMetrics,
                        @Nullable ChatModule chat,
+                       org.jackhuang.hmcl.web.pi.PiNativeManager piNative,
                        @Nullable org.jackhuang.hmcl.web.acme.CertificateStore certificateStore,
                        Logger logger, AtomicLong startedAtMillis) {
         this.server = server;
@@ -185,6 +189,7 @@ public final class HdslServer {
         this.mcRuntime = mcRuntime;
         this.systemMetrics = systemMetrics;
         this.chat = chat;
+        this.piNative = piNative;
         this.certificateStore = certificateStore;
         this.logger = logger;
         this.startedAtMillis = startedAtMillis;
@@ -468,6 +473,12 @@ public final class HdslServer {
         context.addServlet(new ServletHolder(new BrandApiServlet(
                 config, taskService, terminals, terminalTickets,
                 authService, developerAuth, developerElevation, tlsActive, emergencyStop)), "/api/brands/*");
+        // The panel-native Pi page (docs/pi-native.md): RPC over stdio, no
+        // pi-web gateway, no session daemon, no ownership marker.
+        org.jackhuang.hmcl.web.pi.PiNativeManager piNative =
+                new org.jackhuang.hmcl.web.pi.PiNativeManager(config.dataDir, emergencyStop);
+        context.addServlet(new ServletHolder(
+                new org.jackhuang.hmcl.web.pi.PiNativeApiServlet(piNative)), "/api/pi-native/*");
         context.addServlet(new ServletHolder(new org.jackhuang.hmcl.web.developer.DeveloperApiServlet(
                 developerAuth, agentAuth, developerElevation, authService, config, tlsActive,
                 emergencyStop, terminals, runtime, peerIdentity, mainConnector::getLocalPort,
@@ -709,7 +720,7 @@ public final class HdslServer {
 
         HdslServer built = new HdslServer(server, httpConfig, mainConnector, redirectConnector, ssl,
                 proxyWebSocketClient, acpSessions, terminals, mcRuntime, systemMetrics, chat,
-                certificateStore, logger, startedAtMillis);
+                piNative, certificateStore, logger, startedAtMillis);
         self.set(built);
         return built;
     }
@@ -1132,6 +1143,7 @@ public final class HdslServer {
         // manager takes their process groups with it.
         terminals.close();
         acpSessions.closeAll();
+        piNative.close();
         if (chat != null) {
             chat.close();
         }
