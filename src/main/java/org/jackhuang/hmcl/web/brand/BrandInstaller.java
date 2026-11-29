@@ -1527,9 +1527,27 @@ public final class BrandInstaller {
         } catch (IOException e) {
             throw new BrandException("Failed to prepare " + venvDir.getParent(), e);
         }
-        runChecked(List.of(uv.toString(), "venv", "--copies", "--python", pythonVersion, venvDir.toString()),
+        runChecked(List.of(uv.toString(), "venv", "--python", pythonVersion, venvDir.toString()),
                 venvDir.getParent(), uvEnvironment(brandRoot), log, message,
                 "creating the Python " + pythonVersion + " venv");
+        // uv links the interpreter into the venv, and the panel's
+        // Executables.startable canonicalises command[0] — the link would be
+        // resolved to uv's own interpreter and pyvenv.cfg (hence the venv's
+        // site-packages) lost. Replace the links with copies so the venv is
+        // self-contained however it is started.
+        try (java.util.stream.Stream<Path> entries = Files.list(venvDir.resolve("bin"))) {
+            for (Path link : entries.filter(Files::isSymbolicLink).toList()) {
+                Path target = link.toRealPath();
+                Files.delete(link);
+                Files.copy(target, link);
+                if (!link.toFile().setExecutable(true)) {
+                    throw new IOException("could not mark " + link + " executable");
+                }
+            }
+        } catch (IOException e) {
+            throw new BrandException("Failed to make the venv interpreter self-contained in "
+                    + venvDir, e);
+        }
         Path python = venvDir.resolve("bin/python");
         if (!Files.isRegularFile(python)) {
             throw new BrandException("uv created no interpreter at " + python);
