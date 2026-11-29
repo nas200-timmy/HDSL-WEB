@@ -408,9 +408,17 @@ public final class MarkdownSsr {
         if (current != null) {
             return current.orElse(null);
         }
-        Optional<Path> unpacked = Optional.ofNullable(unpackScript());
-        script.set(unpacked);
-        return unpacked.orElse(null);
+        // The first request and the turn-finish prefetch can race here; without
+        // the lock both unpack to the same staging path and one move fails,
+        // caching an empty result for the life of the server.
+        synchronized (this) {
+            current = script.get();
+            if (current == null) {
+                current = Optional.ofNullable(unpackScript());
+                script.set(current);
+            }
+            return current.orElse(null);
+        }
     }
 
     private @Nullable Path unpackScript() {
@@ -425,13 +433,17 @@ public final class MarkdownSsr {
             if (Files.isRegularFile(target) && Files.size(target) == bundle.length) {
                 return target;
             }
-            Path staging = cacheDir.resolve("render-markdown.cjs.tmp");
-            Files.write(staging, bundle);
+            Path staging = Files.createTempFile(cacheDir, "render-markdown", ".tmp");
             try {
-                Files.move(staging, target, StandardCopyOption.REPLACE_EXISTING,
-                        StandardCopyOption.ATOMIC_MOVE);
-            } catch (AtomicMoveNotSupportedException e) {
-                Files.move(staging, target, StandardCopyOption.REPLACE_EXISTING);
+                Files.write(staging, bundle);
+                try {
+                    Files.move(staging, target, StandardCopyOption.REPLACE_EXISTING,
+                            StandardCopyOption.ATOMIC_MOVE);
+                } catch (AtomicMoveNotSupportedException e) {
+                    Files.move(staging, target, StandardCopyOption.REPLACE_EXISTING);
+                }
+            } finally {
+                Files.deleteIfExists(staging);
             }
             return target;
         } catch (IOException e) {
@@ -442,13 +454,17 @@ public final class MarkdownSsr {
 
     private void writeCache(Path cache, String rendered) throws IOException {
         Files.createDirectories(cacheDir);
-        Path staging = cacheDir.resolve(cache.getFileName() + ".tmp");
-        Files.write(staging, rendered.getBytes(StandardCharsets.UTF_8));
+        Path staging = Files.createTempFile(cacheDir, cache.getFileName().toString(), ".tmp");
         try {
-            Files.move(staging, cache, StandardCopyOption.REPLACE_EXISTING,
-                    StandardCopyOption.ATOMIC_MOVE);
-        } catch (AtomicMoveNotSupportedException e) {
-            Files.move(staging, cache, StandardCopyOption.REPLACE_EXISTING);
+            Files.write(staging, rendered.getBytes(StandardCharsets.UTF_8));
+            try {
+                Files.move(staging, cache, StandardCopyOption.REPLACE_EXISTING,
+                        StandardCopyOption.ATOMIC_MOVE);
+            } catch (AtomicMoveNotSupportedException e) {
+                Files.move(staging, cache, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } finally {
+            Files.deleteIfExists(staging);
         }
         prune();
     }

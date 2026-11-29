@@ -263,11 +263,9 @@ class PlainLegacyTest {
                     && org.jackhuang.hmcl.util.platform.Executables.resolve("node").isPresent();
             // Rendering is asynchronous (turn-finish prefetch): wait for the
             // rendered fragment, not for the raw text that appears first.
-            // The prefetch runs on a worker and CI's JDK 17 runner is slower;
-            // 15 s produced a flaky failure on that leg while JDK 21 passed.
             String page = waitFor(TestSupport.client(), running.baseUrl(), sessionId,
                     ssrShipped ? "<strong>render</strong>" : "**render**",
-                    Duration.ofSeconds(45));
+                    Duration.ofSeconds(15));
             assertTrue(page.contains("class=\"turn-sep\""), page);
             if (ssrShipped) {
                 assertTrue(page.contains("chat-markdown legacy-md"), page);

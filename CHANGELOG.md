@@ -138,6 +138,16 @@
 - 本地面板 + 系统 ffmpeg：MP4 直接播放、MKV remux、HEVC 转码、Range/206、
   媒体库缩略图、音乐文件夹队列与主界面播放卡片。
 
+### 发布后补记（2026-11-29）
+
+- 修纯文本版 SSR 的渲染器解包竞态：首次请求与轮次结束的预渲染同时要渲染器时，
+  两个线程写同一个 `render-markdown.cjs.tmp`，后一个 `move` 抛
+  `NoSuchFileException`，并把「没有渲染器」缓存到进程结束——页面从此永久退回
+  `<pre>`。现在解包加锁、临时文件用 `createTempFile` 唯一命名；新增
+  `MarkdownSsrTest.concurrentFirstUseUnpacksTheRendererOnce` 复现（旧代码 1 秒内必红）。
+- 之前把 `PlainLegacyTest` 的等待从 15 s 放宽到 45 s 是误判（不是慢，是渲染器没
+  起来），已恢复 15 s。
+
 ## v0.6.96 — 2026-11-28 · 受控 ffmpeg 运行时、自举链与裸环境修复
 
 > 转码接入受控 ffmpeg 运行时：内置钉扎目录、7.1/8.1 版本线、下载镜像与
