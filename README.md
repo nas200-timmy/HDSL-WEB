@@ -1,4 +1,3 @@
-
 # HDSL-web
 
 [![build](https://github.com/nas200-timmy/HDSL-WEB/actions/workflows/build.yml/badge.svg)](https://github.com/nas200-timmy/HDSL-WEB/actions/workflows/build.yml)
@@ -160,7 +159,7 @@ Linux / macOS：
 cd web && npm install && cd ..
 ./gradlew shadowJar
 # → build/libs/hdsl-web-0.1.0-dev.jar
-# 正式版本号：./gradlew shadowJar -PreleaseVersion=0.6.95
+# 正式版本号：./gradlew shadowJar -PreleaseVersion=0.6.97
 ```
 
 Windows（PowerShell）：
