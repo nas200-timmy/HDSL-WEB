@@ -2,12 +2,26 @@
 
 版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)；每条记录「改了什么」与「为什么」。
 
-## v0.6.97 — 未发布 · 品牌账户注入与实例卡片
+## v0.6.97 — 2026-11-29 · 面板原生 Pi、媒体库与品牌账户注入
 
-> 品牌实例可以绑定面板账户：启动时按品牌的文档契约注入环境变量，Kimi 与 Pi 还会
-> 把整套模型目录写进各自配置文件；默认不绑定。实例行新增账户下拉与注入状态，
-> 窄屏操作改成带文字的按钮；手机终端补齐 Kimi Code 的高频快捷键。Hermes 的配置
-> 合并留到下一批。
+> 品牌实例可以绑定面板账户：启动时按品牌的文档契约注入环境变量，Kimi / Pi 还会
+> 把整套模型目录写进各自配置文件；默认不绑定。PI WEB 的「打开」改为面板原生的
+> Pi 页面（RPC，不再依赖 pi-web 网关）；「媒体与转码」新增视频/音乐播放与全局
+> 音乐卡片。账户页改成聊天式两栏与独立页面，实例行、手机终端同步调整。本分支
+> 自 v0.6.96 起积攒 38 个提交。
+
+### 账户管理与模型目录
+
+- 账户页改成与聊天页一致的两栏体系：左侧账户列表、右侧供应商/连接卡片；头像直达
+  独立账户页面，窄屏保留同一套选择与编辑流程。
+- 拉取模型即落盘：连接测试成功后把目录写入 `<data>/accounts-models.json`，注入
+  整份模型目录而不是单个模型；账户没有 model 且没有目录时明确显示「未指定模型」，
+  面板不自动挑一个代替用户选择。
+- 内置上下文表覆盖 Kimi/DeepSeek/GLM/Qwen 全家族与常见模型；OpenCode 写
+  `limit.context` / `limit.output`，Kimi 写 `max_context_size` / `max_output_size`。
+- 思考档位来自 models.dev 的 provider 声明：Kimi 写 `capabilities` /
+  `support_efforts` / `default_effort`，OpenCode/Pi 写 reasoning 与档位映射，修
+  `Range of max_completion_tokens` 与 qwen `reasoning_effort` 两类 400。
 
 ### 品牌账户注入（P1）
 
@@ -40,6 +54,18 @@
   契约时，状态行分别点名。
 - Octop / Hermes / MiMo / MiniMax 暂不支持；ZCode 继续走自己的
   `provider_config.json`。
+
+### OpenCode 2.x 与受管 Bun
+
+- 受管 Bun 运行时：Node 页下载/删除，安装到 `<data>/hdsl/runtimes/bun/<version>`，
+  供 OpenCode 2.x 的源码前端与安装使用；钉扎版本，不与系统 Bun 混用。
+- OpenCode 2.x 改为源码 UI：只构建 `packages/app`，`--base=/__hdsl_oc_base__/`、
+  `--sourcemap=false`，安装后只保留 dist；面板按实例替换 token 并反代资源/API/WS。
+- 2.x 只支持 >= 2.4.0（base path 从该版本才有），版本选择器按 1.x / 2.x 分组；
+  1.x 仍走 `OPENCODE_CONFIG_CONTENT` 的 `provider.hdsl`，2.x 走
+  `providers.hdsl.{package,settings}`。终端二进制从 `@opencode/cli/bin` 查找。
+- Bun 安装与源码构建降到 agent uid；dist 移到共享 release 的 `ui/<version>` 并
+  root 封印，解决容器内 EACCES 与跨实例写权限。
 
 ### Pi 原生界面（面板自建，替代 pi-web 默认入口）
 
@@ -75,8 +101,10 @@
 - 「媒体与转码」新增媒体库页签：文件夹浏览、视频/音乐筛选、搜索、面包屑、
   ffmpeg 缩略图与封面；视频支持直接播放、H.264 remux 和 HEVC/AC3 转 H.264/AAC
   缓存，全部走 HTTP Range。
-- 主界面底部新增全局音乐播放条：文件夹即队列，支持上一首/下一首、进度、音量、
-  随机、单曲/全部循环；状态机 idle/loading/playing/paused/error，跨页面保持。
+- 音乐：主界面/媒体库左下角的播放卡片（其他页面继续播放但不占位置），可收起为
+  小卡片；文件夹即队列，支持上一首/下一首、进度、音量、随机、单曲/全部循环；
+  状态机 idle/loading/playing/paused/error；`Space` / `←→` / `↑↓` / `N` / `P`
+  快捷键；刷新后恢复队列、曲目与位置。
 - 新增 `/media/stream|metadata|cover|thumb|play|play/status|play/cancel|playback/stream`
   API；播放缓存位于 `<data>/transcode/media-playback`，7 天清理，准备任务限 2 并发。
 - 媒体库与播放仍受「媒体与转码」功能开关约束；关闭时和转码 API 一样 404。
@@ -99,6 +127,16 @@
 - 手机终端功能键补齐 Kimi Code 高频键：`Ctrl+O`（工具输出）、`Ctrl+B`（转后台）、
   `Ctrl+G`（外部编辑器，需宿主配置 `$EDITOR`）、`Ctrl+J/N/Q/S/E`、`Shift+Tab`、
   `PgUp/PgDn`；功能键条横向可滚动。
+
+### 验证
+
+- `./gradlew test --rerun-tasks`：1978 例，0 失败，0 错误，28 跳过。
+- `npm run typecheck` / `npm run build` 通过；`shadowJar -PreleaseVersion=0.6.97`
+  产物包含 `pi.html`、`web/` 资源与全部后端类。
+- 本地面板 + 真实 Pi 1.4.0 RPC + Playwright：原生 Pi 页面、账户注入、
+  `/model`/`/thinking` 选择器、`/undo`、会话删除、供应商密钥与工作区；
+- 本地面板 + 系统 ffmpeg：MP4 直接播放、MKV remux、HEVC 转码、Range/206、
+  媒体库缩略图、音乐文件夹队列与主界面播放卡片。
 
 ## v0.6.96 — 2026-11-28 · 受控 ffmpeg 运行时、自举链与裸环境修复
 
