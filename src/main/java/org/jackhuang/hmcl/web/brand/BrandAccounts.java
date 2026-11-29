@@ -20,6 +20,7 @@ package org.jackhuang.hmcl.web.brand;
 import org.jackhuang.hmcl.dsh.AccountModels;
 import org.jackhuang.hmcl.dsh.DshAccount;
 import org.jackhuang.hmcl.dsh.DshVendor;
+import org.jackhuang.hmcl.dsh.ModelContexts;
 import org.jackhuang.hmcl.setting.SettingsManager;
 import org.jackhuang.hmcl.web.terminal.TerminalTarget;
 import org.jetbrains.annotations.NotNullByDefault;
@@ -346,6 +347,9 @@ public final class BrandAccounts {
         for (String id : ids) {
             com.google.gson.JsonObject entry = new com.google.gson.JsonObject();
             entry.addProperty("name", id);
+            com.google.gson.JsonObject limit = new com.google.gson.JsonObject();
+            limit.addProperty("context", ModelContexts.contextOf(id));
+            entry.add("limit", limit);
             models.add(id, entry);
         }
 

@@ -20,6 +20,7 @@ package org.jackhuang.hmcl.web.brand;
 import org.jackhuang.hmcl.dsh.AccountModels;
 import org.jackhuang.hmcl.dsh.DshAccount;
 import org.jackhuang.hmcl.dsh.DshVendor;
+import org.jackhuang.hmcl.dsh.ModelContexts;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
@@ -63,11 +64,6 @@ public final class KimiAccountConfig {
 
     /// The environment variable the provider reads its key from.
     public static final String KEY_ENV = "HDSL_ACCOUNT_KEY";
-
-    /// The context window written for a model Kimi's catalogue does not
-    /// describe. Kimi requires the field; 256 K is the conservative value its
-    /// own examples use.
-    private static final int DEFAULT_CONTEXT = 262144;
 
     private static final Map<String, Path> HOMES = new ConcurrentHashMap<>();
 
@@ -173,7 +169,7 @@ public final class KimiAccountConfig {
             out.append("[models.").append(quote("hdsl/" + id)).append("]\n");
             out.append("provider = \"hdsl\"\n");
             out.append("model = ").append(quote(id)).append("\n");
-            out.append("max_context_size = ").append(DEFAULT_CONTEXT).append("\n");
+            out.append("max_context_size = ").append(ModelContexts.contextOf(id)).append("\n");
             out.append("display_name = ").append(quote(id)).append("\n\n");
         }
         out.append(END).append("\n");

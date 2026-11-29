@@ -131,6 +131,9 @@ Claude Web 有两个内核（社区引擎 `claude-web-engine`、官方 `@anthrop
   块会在下次启动前先还原，不会叠加。密钥只放在子进程环境里（`api_key_env`）。
 - 没有目录时 Kimi 回落到 `KIMI_MODEL_*` 单模型环境变量；Qwen 目前仍是单模型
   环境变量，多模型目录只对 OpenCode 与 Kimi 生效。
+- 上下文长度先由内置表 `ModelContexts` 提供（kimi-k3 1M、kimi-k2 / qwen3 256K、
+  deepseek / glm-4.6 等按厂商公开值，未知模型 256K）；Kimi 写 `max_context_size`，
+  OpenCode 写 `limit.context`。接 models.dev 后以目录值为准。
 - 账户必须**显式**有 model：Kimi 的 `KIMI_MODEL_*` 合成 provider 需要模型名；空模型不注入，
   状态显示「账户未指定模型」。面板不会替用户去 `/models` 拉列表再自动挑一个——自动补全
   会把「账户没配好」变成一个看起来成功、实际用了别的模型的启动。
