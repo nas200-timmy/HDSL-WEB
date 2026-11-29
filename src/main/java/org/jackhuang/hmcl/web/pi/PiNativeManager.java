@@ -94,8 +94,14 @@ public final class PiNativeManager implements AutoCloseable {
             "export_html", "extension_ui_response");
 
     private record Resolved(BrandInstance instance, Path home, Path workspace,
-                            Path packageDir, Path cli) {
+                            Path workspaceRoot, Path packageDir, Path cli) {
     }
+
+    private static final String WORKSPACE_FILE = ".hdsl-pi/workspace";
+    private static final java.util.regex.Pattern PROVIDER_ID =
+            java.util.regex.Pattern.compile("[a-z0-9][a-z0-9-]{1,40}");
+    private static final Set<String> APIS = Set.of(
+            "openai-completions", "openai-responses", "anthropic-messages");
 
     private static final class Client {
         final java.util.concurrent.BlockingQueue<String> queue =
@@ -186,7 +192,178 @@ public final class PiNativeManager implements AutoCloseable {
         body.add("stats", data(process, "get_session_stats"));
         body.add("sessions", sessions(instanceId));
         body.add("default", defaultModel(resolved.home()));
+        body.addProperty("workspaceRoot", resolved.workspaceRoot().toString());
+        body.addProperty("workspaceRelative",
+                resolved.workspaceRoot().equals(resolved.workspace())
+                        ? "" : resolved.workspaceRoot().relativize(resolved.workspace()).toString());
+        body.add("providers", providers(instanceId));
         return body;
+    }
+
+    /// The provider/auth view: Pi's built-in catalog, the credentials already
+    /// in `auth.json`, and the custom providers in `models.json`.
+    public JsonObject providers(String instanceId) {
+        Resolved resolved = resolve(instanceId);
+        JsonObject auth = readObject(resolved.home().resolve(".pi").resolve("agent")
+                .resolve("auth.json"));
+        JsonObject models = readObject(resolved.home().resolve(".pi").resolve("agent")
+                .resolve("models.json"));
+        JsonObject customProviders = models.has("providers") && models.get("providers").isJsonObject()
+                ? models.getAsJsonObject("providers") : new JsonObject();
+
+        JsonArray providers = new JsonArray();
+        Set<String> seen = new java.util.LinkedHashSet<>();
+        for (PiProviderCatalog.Provider known : PiProviderCatalog.PROVIDERS) {
+            seen.add(known.id());
+            providers.add(providerEntry(resolved.home(), known.id(), known.name(), known.env(),
+                    auth, customProviders));
+        }
+        for (String id : customProviders.keySet()) {
+            if (!seen.add(id)) {
+                continue;
+            }
+            JsonObject entry = new JsonObject();
+            entry.addProperty("id", id);
+            entry.addProperty("label", id);
+            entry.addProperty("configured", true);
+            entry.addProperty("source", "models.json");
+            JsonObject provider = customProviders.getAsJsonObject(id);
+            if (provider.has("baseUrl")) entry.addProperty("baseUrl", string(provider, "baseUrl"));
+            if (provider.has("api")) entry.addProperty("api", string(provider, "api"));
+            if (provider.has("models") && provider.get("models").isJsonArray()) {
+                entry.addProperty("models", provider.getAsJsonArray("models").size());
+            }
+            providers.add(entry);
+        }
+        for (String id : auth.keySet()) {
+            if (!seen.add(id)) {
+                continue;
+            }
+            providers.add(providerEntry(resolved.home(), id, id, "", auth, customProviders));
+        }
+
+        JsonObject body = new JsonObject();
+        body.add("providers", providers);
+        body.addProperty("workspaceRoot", resolved.workspaceRoot().toString());
+        body.addProperty("workspaceRelative", resolved.workspaceRoot().equals(resolved.workspace())
+                ? "" : resolved.workspaceRoot().relativize(resolved.workspace()).toString());
+        return body;
+    }
+
+    /// Adds or replaces an API key in Pi's `auth.json`, then restarts so the
+    /// model list is rebuilt from the new credentials.
+    public JsonObject setProviderKey(String instanceId, String provider, String key) {
+        validateProvider(provider);
+        if (key == null || key.isBlank()) {
+            throw new PiNativeException(HttpServletResponse.SC_BAD_REQUEST, "API key is required");
+        }
+        Resolved resolved = resolve(instanceId);
+        synchronized (this) {
+            Path file = resolved.home().resolve(".pi").resolve("agent").resolve("auth.json");
+            JsonObject auth = readObject(file);
+            JsonObject entry = new JsonObject();
+            entry.addProperty("type", "api_key");
+            entry.addProperty("key", key.trim());
+            auth.add(provider, entry);
+            writeJson(file, auth, true);
+        }
+        return restart(instanceId);
+    }
+
+    /// Removes one credential from `auth.json`. Environment variables and
+    /// `models.json` are untouched, matching `pi auth logout`.
+    public JsonObject removeProvider(String instanceId, String provider) {
+        validateProvider(provider);
+        Resolved resolved = resolve(instanceId);
+        synchronized (this) {
+            Path file = resolved.home().resolve(".pi").resolve("agent").resolve("auth.json");
+            JsonObject auth = readObject(file);
+            if (auth.has(provider)) {
+                auth.remove(provider);
+                writeJson(file, auth, true);
+            }
+        }
+        return restart(instanceId);
+    }
+
+    /// Writes one custom provider (and one model) into Pi's `models.json`.
+    public JsonObject addCustomProvider(String instanceId, JsonObject body) {
+        String id = string(body, "id").trim();
+        validateProvider(id);
+        if ("hdsl".equals(id)) {
+            throw new PiNativeException(HttpServletResponse.SC_BAD_REQUEST,
+                    "`hdsl` is reserved for the panel account injection");
+        }
+        String baseUrl = string(body, "baseUrl").trim();
+        if (!baseUrl.startsWith("http://") && !baseUrl.startsWith("https://")) {
+            throw new PiNativeException(HttpServletResponse.SC_BAD_REQUEST,
+                    "baseUrl must start with http:// or https://");
+        }
+        String api = string(body, "api").isBlank() ? "openai-completions" : string(body, "api");
+        if (!APIS.contains(api)) {
+            throw new PiNativeException(HttpServletResponse.SC_BAD_REQUEST,
+                    "unsupported api: " + api);
+        }
+        String model = string(body, "model").trim();
+        if (model.isBlank()) {
+            throw new PiNativeException(HttpServletResponse.SC_BAD_REQUEST, "model is required");
+        }
+        String keyEnv = string(body, "apiKeyEnv").trim();
+        String key = string(body, "apiKey").trim();
+        Resolved resolved = resolve(instanceId);
+        synchronized (this) {
+            Path file = resolved.home().resolve(".pi").resolve("agent").resolve("models.json");
+            JsonObject root = readObject(file);
+            JsonObject providers = root.has("providers") && root.get("providers").isJsonObject()
+                    ? root.getAsJsonObject("providers") : new JsonObject();
+            JsonObject provider = new JsonObject();
+            provider.addProperty("baseUrl", baseUrl);
+            provider.addProperty("api", api);
+            if (!keyEnv.isBlank()) {
+                provider.addProperty("apiKey", "$" + keyEnv);
+            } else if (!key.isBlank()) {
+                provider.addProperty("apiKey", key);
+            }
+            JsonArray models = new JsonArray();
+            JsonObject entry = new JsonObject();
+            entry.addProperty("id", model);
+            entry.addProperty("name", model);
+            if (body.has("reasoning") && body.get("reasoning").isJsonPrimitive()) {
+                entry.addProperty("reasoning", body.get("reasoning").getAsBoolean());
+            }
+            entry.addProperty("contextWindow", positive(body, "contextWindow", 128000));
+            entry.addProperty("maxTokens", positive(body, "maxTokens", 16384));
+            models.add(entry);
+            provider.add("models", models);
+            providers.add(id, provider);
+            root.add("providers", providers);
+            writeJson(file, root, !key.isBlank());
+        }
+        return restart(instanceId);
+    }
+
+    /// Sets the default working directory for new sessions. It must stay
+    /// inside the instance workspace; a nested project directory is allowed.
+    public JsonObject setWorkspace(String instanceId, String relative) {
+        Resolved resolved = resolve(instanceId);
+        String value = relative == null ? "" : relative.trim().replace('\\', '/');
+        Path root = resolved.workspaceRoot().normalize();
+        Path target = value.isBlank() ? root : root.resolve(value).normalize();
+        if (!target.startsWith(root)) {
+            throw new PiNativeException(HttpServletResponse.SC_BAD_REQUEST,
+                    "workspace must stay inside " + root);
+        }
+        try {
+            Files.createDirectories(target);
+            Path file = resolved.home().resolve(WORKSPACE_FILE);
+            Files.createDirectories(file.getParent());
+            Files.writeString(file, value, StandardCharsets.UTF_8);
+            Privileges.handToAgent(file, Privileges.AGENT_SHARED_FILE);
+        } catch (IOException e) {
+            throw new PiNativeException(HttpServletResponse.SC_INTERNAL_SERVER_ERROR,
+                    "could not set the workspace: " + e.getMessage());
+        }
+        return restart(instanceId);
     }
 
     /// Lists the instance's session files, newest first.
@@ -447,8 +624,35 @@ public final class PiNativeManager implements AutoCloseable {
             throw new PiNativeException(HttpServletResponse.SC_CONFLICT,
                     "this release has no Pi CLI at node_modules/" + SDK + "/" + CLI);
         }
-        return new Resolved(instance, instances.homeDirectory(instance),
-                instances.workspaceDirectory(instance), packageDir, cli);
+        Path home = instances.homeDirectory(instance);
+        Path workspaceRoot = instances.workspaceDirectory(instance);
+        return new Resolved(instance, home, workspaceOf(home, workspaceRoot),
+                workspaceRoot, packageDir, cli);
+    }
+
+    private static Path workspaceOf(Path home, Path root) {
+        Path normalizedRoot = root.toAbsolutePath().normalize();
+        Path file = home.resolve(WORKSPACE_FILE);
+        if (Files.isRegularFile(file)) {
+            try {
+                String relative = Files.readString(file, StandardCharsets.UTF_8).trim();
+                Path target = relative.isBlank() ? normalizedRoot
+                        : normalizedRoot.resolve(relative).normalize();
+                if (target.startsWith(normalizedRoot)) {
+                    Files.createDirectories(target);
+                    return target;
+                }
+                LOG.warning("Ignoring a Pi workspace outside " + normalizedRoot + ": " + relative);
+            } catch (IOException e) {
+                LOG.warning("Could not read the Pi workspace override", e);
+            }
+        }
+        try {
+            Files.createDirectories(normalizedRoot);
+        } catch (IOException e) {
+            LOG.warning("Could not create the Pi workspace " + normalizedRoot, e);
+        }
+        return normalizedRoot;
     }
 
     private Managed managed(String instanceId) {
@@ -568,6 +772,114 @@ public final class PiNativeManager implements AutoCloseable {
     private static String string(JsonObject object, String key) {
         JsonElement value = object.get(key);
         return value != null && value.isJsonPrimitive() ? value.getAsString() : "";
+    }
+
+    private JsonObject providerEntry(Path home, String id, String label, String env,
+                                     JsonObject auth, JsonObject custom) {
+        JsonObject entry = new JsonObject();
+        entry.addProperty("id", id);
+        entry.addProperty("label", label);
+        if (!env.isBlank()) {
+            entry.addProperty("env", env);
+        }
+        JsonObject credential = auth.has(id) && auth.get(id).isJsonObject()
+                ? auth.getAsJsonObject(id) : null;
+        if (credential != null) {
+            String type = string(credential, "type");
+            entry.addProperty("configured", true);
+            entry.addProperty("source", "auth.json");
+            entry.addProperty("type", type);
+            if ("api_key".equals(type)) {
+                String key = string(credential, "key");
+                entry.addProperty("masked", mask(key));
+            } else {
+                entry.addProperty("masked", "OAuth");
+            }
+        } else if (!env.isBlank() && System.getenv(env) != null
+                && !System.getenv(env).isBlank()) {
+            entry.addProperty("configured", true);
+            entry.addProperty("source", "env");
+            entry.addProperty("masked", "环境变量 " + env);
+        } else if (custom.has(id)) {
+            JsonObject provider = custom.getAsJsonObject(id);
+            entry.addProperty("configured", true);
+            entry.addProperty("source", "models.json");
+            if (provider.has("baseUrl")) entry.addProperty("baseUrl", string(provider, "baseUrl"));
+            if (provider.has("api")) entry.addProperty("api", string(provider, "api"));
+            if (provider.has("models") && provider.get("models").isJsonArray()) {
+                entry.addProperty("models", provider.getAsJsonArray("models").size());
+            }
+        } else {
+            entry.addProperty("configured", false);
+        }
+        return entry;
+    }
+
+    private static void validateProvider(String provider) {
+        if (provider == null || !PROVIDER_ID.matcher(provider.trim()).matches()) {
+            throw new PiNativeException(HttpServletResponse.SC_BAD_REQUEST,
+                    "provider must be a lowercase id such as `deepseek`");
+        }
+    }
+
+    private static String mask(String key) {
+        if (key == null || key.isBlank()) {
+            return "已配置";
+        }
+        if (key.startsWith("$")) {
+            return "环境变量 " + key.substring(1);
+        }
+        if (key.length() <= 8) {
+            return "已配置";
+        }
+        return key.substring(0, 3) + "…" + key.substring(key.length() - 4);
+    }
+
+    private static int positive(JsonObject body, String key, int fallback) {
+        try {
+            if (body.has(key) && body.get(key).isJsonPrimitive()) {
+                int value = body.get(key).getAsInt();
+                return value > 0 ? value : fallback;
+            }
+        } catch (RuntimeException ignored) {
+        }
+        return fallback;
+    }
+
+    private static JsonObject readObject(Path file) {
+        if (!Files.isRegularFile(file)) {
+            return new JsonObject();
+        }
+        try {
+            JsonElement parsed = JsonParser.parseString(Files.readString(file, StandardCharsets.UTF_8));
+            return parsed.isJsonObject() ? parsed.getAsJsonObject() : new JsonObject();
+        } catch (IOException | RuntimeException e) {
+            LOG.warning("Could not read " + file + ": " + e.getMessage());
+            return new JsonObject();
+        }
+    }
+
+    private static void writeJson(Path file, JsonObject object, boolean privateFile) {
+        try {
+            Files.createDirectories(file.getParent());
+            Path temp = file.resolveSibling(file.getFileName() + ".hdsl-tmp");
+            Files.writeString(temp, PRETTY.toJson(object) + "\n", StandardCharsets.UTF_8);
+            Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING);
+            if (privateFile) {
+                try {
+                    Files.setPosixFilePermissions(file,
+                            java.nio.file.attribute.PosixFilePermissions.fromString("rw-------"));
+                } catch (UnsupportedOperationException ignored) {
+                    // Windows has no POSIX modes; the panel's data dir is the boundary.
+                }
+                Privileges.handToAgent(file, Privileges.AGENT_PRIVATE_FILE);
+            } else {
+                Privileges.handToAgent(file, Privileges.AGENT_SHARED_FILE);
+            }
+        } catch (IOException e) {
+            throw new PiNativeException(HttpServletResponse.SC_INTERNAL_SERVER_ERROR,
+                    "could not write " + file + ": " + e.getMessage());
+        }
     }
 
     /// A refusal the servlet turns into a JSON error with the given status.

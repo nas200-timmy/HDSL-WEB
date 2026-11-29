@@ -530,6 +530,27 @@ code, pre, kbd { font-family: var(--pi-mono); }
 .pi-kv > span { width: 64px; color: var(--pi-muted); flex: none; }
 .pi-kv code { word-break: break-all; }
 .pi-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
+.pi-provider-list { border: 1px solid var(--pi-border); border-radius: var(--pi-radius); margin-bottom: 8px; }
+.pi-provider-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 7px 9px; border-bottom: 1px solid var(--pi-border);
+}
+.pi-provider-row:last-child { border-bottom: 0; }
+.pi-form-row { display: flex; gap: 6px; align-items: center; }
+.pi-form-row select, .pi-form-row input {
+  height: 28px; min-width: 0; padding: 0 8px;
+  background: var(--pi-surface-2); border: 1px solid var(--pi-border); border-radius: 5px;
+}
+.pi-form-row select { flex: 0 0 220px; }
+.pi-form-row input { flex: 1; }
+.pi-form-grid {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px;
+}
+.pi-form-grid input, .pi-form-grid select {
+  height: 28px; min-width: 0; padding: 0 8px;
+  background: var(--pi-surface-2); border: 1px solid var(--pi-border); border-radius: 5px;
+}
+.pi-inline-check { display: flex; align-items: center; gap: 6px; color: var(--pi-muted); font-size: 12px; }
 
 .pi-dialog {
   width: min(520px, 94vw);
@@ -628,5 +649,8 @@ code, pre, kbd { font-family: var(--pi-mono); }
   .pi-settings-body { grid-template-columns: 1fr; }
   .pi-settings-tabs { flex-direction: row; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--pi-border); }
   .pi-settings-tabs button { white-space: nowrap; }
+  .pi-form-row { flex-wrap: wrap; }
+  .pi-form-row select { flex: 1 1 100%; }
+  .pi-form-grid { grid-template-columns: 1fr; }
   .pi-statusbar .pi-status-item.muted { display: none; }
 }

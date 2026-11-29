@@ -101,6 +101,19 @@ export interface PiCommandInfo {
   source?: string;
 }
 
+export interface PiProviderInfo {
+  id: string;
+  label: string;
+  env?: string;
+  configured?: boolean;
+  source?: "auth.json" | "env" | "models.json";
+  type?: string;
+  masked?: string;
+  baseUrl?: string;
+  api?: string;
+  models?: number;
+}
+
 export interface PiBootstrap {
   instance: PiInstanceInfo;
   workspace: string;
@@ -114,6 +127,9 @@ export interface PiBootstrap {
   stats: PiStats | null;
   sessions: PiSession[];
   default: { provider?: string; model?: string };
+  workspaceRoot?: string;
+  workspaceRelative?: string;
+  providers?: { providers: PiProviderInfo[] };
 }
 
 export interface PiCommandResponse<T = unknown> {

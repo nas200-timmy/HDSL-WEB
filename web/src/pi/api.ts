@@ -82,6 +82,25 @@ export const piApi = {
       { provider, model },
     ),
 
+  setProviderKey: (instance: string, provider: string, key: string) =>
+    post<PiBootstrap>(`/api/pi-native/${encodeURIComponent(instance)}/auth`,
+      { provider, key }),
+
+  removeProvider: (instance: string, provider: string) =>
+    request<PiBootstrap>(
+      `/api/pi-native/${encodeURIComponent(instance)}/auth/${encodeURIComponent(provider)}`,
+      { method: "DELETE" },
+    ),
+
+  addCustomProvider: (instance: string, body: Record<string, unknown>) =>
+    post<PiBootstrap>(
+      `/api/pi-native/${encodeURIComponent(instance)}/custom-provider`,
+      body,
+    ),
+
+  setWorkspace: (instance: string, path: string) =>
+    post<PiBootstrap>(`/api/pi-native/${encodeURIComponent(instance)}/workspace`, { path }),
+
   eventsUrl: (instance: string) =>
     withBase(`/api/pi-native/${encodeURIComponent(instance)}/events`),
 };

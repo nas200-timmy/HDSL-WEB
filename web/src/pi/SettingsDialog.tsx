@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { getThemeMode, setThemeMode, type ThemeMode } from "../theme";
-import type { PiAccountInfo, PiModel, PiState } from "./types";
+import type { PiAccountInfo, PiModel, PiProviderInfo, PiState } from "./types";
 
 export type SettingsTab = "general" | "models" | "tools" | "shortcuts" | "advanced";
 
@@ -19,6 +19,13 @@ export interface SettingsProps {
   defaultModel: { provider?: string; model?: string };
   legacyUrl: string;
   busy: boolean;
+  providers: PiProviderInfo[];
+  workspaceRoot: string;
+  workspaceRelative: string;
+  onSaveProviderKey: (provider: string, key: string) => void;
+  onRemoveProvider: (provider: string) => void;
+  onAddCustomProvider: (body: Record<string, unknown>) => void;
+  onSetWorkspace: (path: string) => void;
   onSetDefault: (provider: string, modelId: string) => void;
   onRestart: () => void;
   onStop: () => void;
@@ -50,12 +57,27 @@ const SHORTCUTS: [string, string][] = [
 export function SettingsDialog(props: SettingsProps) {
   const [tab, setTab] = useState<SettingsTab>(props.initialTab ?? "general");
   const [theme, setThemeState] = useState<ThemeMode>(getThemeMode());
+  const [providerId, setProviderId] = useState("deepseek");
+  const [providerKey, setProviderKey] = useState("");
+  const [workspace, setWorkspace] = useState(props.workspaceRelative);
+  const [custom, setCustom] = useState({
+    id: "",
+    baseUrl: "",
+    api: "openai-completions",
+    model: "",
+    contextWindow: "128000",
+    maxTokens: "16384",
+    apiKeyEnv: "",
+    apiKey: "",
+    reasoning: false,
+  });
 
   useEffect(() => {
     if (!props.open) return;
     setThemeState(getThemeMode());
     if (props.initialTab) setTab(props.initialTab);
-  }, [props.open, props.initialTab]);
+    setWorkspace(props.workspaceRelative);
+  }, [props.open, props.initialTab, props.workspaceRelative]);
 
   useEffect(() => {
     if (!props.open) return;
@@ -124,6 +146,28 @@ export function SettingsDialog(props: SettingsProps) {
                   打开页面会恢复最近的会话；需要新的上下文时用左栏的「新建」。
                   Pi 会话由实例 home 维护，TUI 与这里共用同一批历史。
                 </p>
+
+                <h3>默认工作区</h3>
+                <div className="pi-hint mono">{props.workspaceRoot}</div>
+                <label className="pi-field">
+                  <span>相对子目录</span>
+                  <input
+                    value={workspace}
+                    placeholder="留空 = 实例工作区根目录，例如 my-project"
+                    onChange={(event) => setWorkspace(event.target.value)}
+                  />
+                </label>
+                <div className="pi-actions">
+                  <button
+                    type="button"
+                    className="pi-btn"
+                    disabled={props.busy}
+                    onClick={() => props.onSetWorkspace(workspace.trim())}
+                  >
+                    保存并重启
+                  </button>
+                  <span className="pi-hint">新会话的 cwd；会创建该目录，不能跑出实例工作区。</span>
+                </div>
 
                 <h3>语言</h3>
                 <div className="pi-readonly">简体中文（界面） · 模型回复保持原文</div>
@@ -204,6 +248,119 @@ export function SettingsDialog(props: SettingsProps) {
                       {level}
                     </span>
                   ))}
+                </div>
+
+                <h3>Pi 供应商密钥</h3>
+                <p className="pi-hint">
+                  写入 <code>~/.pi/agent/auth.json</code>，由 Pi 自己的 provider 体系解析；
+                  环境变量与 <code>models.json</code> 不动。OAuth 登录仍需在终端里执行
+                  <code>pi auth login &lt;provider&gt;</code>。
+                </p>
+                <div className="pi-provider-list">
+                  {props.providers.filter((provider) => provider.configured).length === 0 ? (
+                    <div className="pi-empty-block">还没有配置 Pi 供应商。</div>
+                  ) : props.providers.filter((provider) => provider.configured).map((provider) => (
+                    <div className="pi-provider-row" key={provider.id}>
+                      <div>
+                        <div className="pi-model-name">
+                          {provider.label}
+                          <span className="pi-tag">{provider.source}</span>
+                        </div>
+                        <div className="pi-model-meta">
+                          {provider.id}
+                          {provider.masked ? ` · ${provider.masked}` : ""}
+                          {provider.baseUrl ? ` · ${provider.baseUrl}` : ""}
+                          {provider.models ? ` · ${provider.models} 个模型` : ""}
+                        </div>
+                      </div>
+                      {provider.source === "auth.json" && provider.type === "api_key" && (
+                        <button
+                          type="button"
+                          className="pi-btn small danger"
+                          disabled={props.busy}
+                          onClick={() => props.onRemoveProvider(provider.id)}
+                        >
+                          移除
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+                <div className="pi-form-row">
+                  <select value={providerId} onChange={(event) => setProviderId(event.target.value)}>
+                    {props.providers.map((provider) => (
+                      <option key={provider.id} value={provider.id}>
+                        {provider.label}（{provider.id}）
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    type="password"
+                    placeholder="API Key"
+                    value={providerKey}
+                    onChange={(event) => setProviderKey(event.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="pi-btn"
+                    disabled={props.busy || !providerKey.trim()}
+                    onClick={() => {
+                      props.onSaveProviderKey(providerId, providerKey.trim());
+                      setProviderKey("");
+                    }}
+                  >
+                    保存并重启
+                  </button>
+                </div>
+
+                <h3>自定义模型（写入 Pi 的 models.json）</h3>
+                <p className="pi-hint">
+                  面板账户注入的 <code>hdsl</code> 是保留 id；这里用于没有走面板账户的供应商。
+                </p>
+                <div className="pi-form-grid">
+                  <input placeholder="provider id（如 my-gw）" value={custom.id}
+                         onChange={(event) => setCustom({ ...custom, id: event.target.value })} />
+                  <input placeholder="Base URL（含 /v1）" value={custom.baseUrl}
+                         onChange={(event) => setCustom({ ...custom, baseUrl: event.target.value })} />
+                  <select value={custom.api}
+                          onChange={(event) => setCustom({ ...custom, api: event.target.value })}>
+                    <option value="openai-completions">openai-completions</option>
+                    <option value="openai-responses">openai-responses</option>
+                    <option value="anthropic-messages">anthropic-messages</option>
+                  </select>
+                  <input placeholder="模型 id（如 deepseek-chat）" value={custom.model}
+                         onChange={(event) => setCustom({ ...custom, model: event.target.value })} />
+                  <input placeholder="上下文窗口（token）" value={custom.contextWindow}
+                         onChange={(event) => setCustom({ ...custom, contextWindow: event.target.value })} />
+                  <input placeholder="输出上限（token）" value={custom.maxTokens}
+                         onChange={(event) => setCustom({ ...custom, maxTokens: event.target.value })} />
+                  <input placeholder="密钥环境变量名（可选）" value={custom.apiKeyEnv}
+                         onChange={(event) => setCustom({ ...custom, apiKeyEnv: event.target.value })} />
+                  <input type="password" placeholder="API Key（可选）" value={custom.apiKey}
+                         onChange={(event) => setCustom({ ...custom, apiKey: event.target.value })} />
+                  <label className="pi-inline-check">
+                    <input type="checkbox" checked={custom.reasoning}
+                           onChange={(event) => setCustom({ ...custom, reasoning: event.target.checked })} />
+                    支持思考
+                  </label>
+                  <button
+                    type="button"
+                    className="pi-btn"
+                    disabled={props.busy || !custom.id.trim() || !custom.baseUrl.trim() || !custom.model.trim()}
+                    onClick={() => props.onAddCustomProvider({
+                      id: custom.id.trim(),
+                      baseUrl: custom.baseUrl.trim(),
+                      api: custom.api,
+                      model: custom.model.trim(),
+                      contextWindow: Number(custom.contextWindow) || 128000,
+                      maxTokens: Number(custom.maxTokens) || 16384,
+                      apiKeyEnv: custom.apiKeyEnv.trim(),
+                      apiKey: custom.apiKey.trim(),
+                      reasoning: custom.reasoning,
+                    })}
+                  >
+                    添加并重启
+                  </button>
                 </div>
               </section>
             )}

@@ -65,6 +65,7 @@ public final class PiNativeApiServlet extends HttpServlet {
                 switch (action) {
                     case "" , "bootstrap" -> Json.write(response, manager.bootstrap(instanceId));
                     case "sessions" -> Json.write(response, manager.sessions(instanceId));
+                    case "providers" -> Json.write(response, manager.providers(instanceId));
                     case "events" -> manager.events(instanceId, response);
                     default -> Json.error(response, HttpServletResponse.SC_NOT_FOUND, "not found");
                 }
@@ -85,8 +86,27 @@ public final class PiNativeApiServlet extends HttpServlet {
                         Json.write(response, manager.setDefaultModel(instanceId,
                                 string(body, "provider"), string(body, "model")));
                     }
+                    case "auth" -> {
+                        JsonObject body = body(request);
+                        Json.write(response, manager.setProviderKey(instanceId,
+                                string(body, "provider"), string(body, "key")));
+                    }
+                    case "custom-provider" ->
+                            Json.write(response, manager.addCustomProvider(instanceId, body(request)));
+                    case "workspace" -> {
+                        JsonObject body = body(request);
+                        Json.write(response, manager.setWorkspace(instanceId, string(body, "path")));
+                    }
                     default -> Json.error(response, HttpServletResponse.SC_NOT_FOUND, "not found");
                 }
+                return;
+            }
+            if ("DELETE".equals(method)) {
+                if ("auth".equals(action) && segments.length > 2) {
+                    Json.write(response, manager.removeProvider(instanceId, segments[2]));
+                    return;
+                }
+                Json.error(response, HttpServletResponse.SC_NOT_FOUND, "not found");
                 return;
             }
             Json.error(response, HttpServletResponse.SC_METHOD_NOT_ALLOWED, "method not allowed");

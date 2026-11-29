@@ -31,6 +31,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class PiNativeSettingsTest {
 
@@ -68,6 +69,51 @@ class PiNativeSettingsTest {
         BrandInstance instance = instance(data);
         try (PiNativeManager manager = new PiNativeManager(data)) {
             assertEquals(0, manager.sessions(instance.id()).size());
+        }
+    }
+
+    @Test
+    void reportsPiOwnedCredentialsAndCustomProviders(@TempDir Path data) throws Exception {
+        BrandInstance instance = instance(data);
+        Path agent = data.resolve("brands/pi-web/instances").resolve(instance.id())
+                .resolve("home/.pi/agent");
+        Files.createDirectories(agent);
+        Files.writeString(agent.resolve("auth.json"),
+                "{\"deepseek\":{\"type\":\"api_key\",\"key\":\"sk-test-123456\"}}",
+                StandardCharsets.UTF_8);
+        Files.writeString(agent.resolve("models.json"), """
+                {"providers":{"my-gw":{"baseUrl":"https://gw.example.com/v1","api":"openai-completions","models":[{"id":"m1"}]}}}
+                """, StandardCharsets.UTF_8);
+
+        try (PiNativeManager manager = new PiNativeManager(data)) {
+            JsonObject providers = manager.providers(instance.id());
+            String text = providers.toString();
+            assertTrue(text.contains("\"deepseek\""), text);
+            assertTrue(text.contains("auth.json"), text);
+            assertTrue(text.contains("my-gw"), text);
+            assertTrue(text.contains("models.json"), text);
+            assertTrue(text.contains("workspaceRoot"), text);
+        }
+    }
+
+    @Test
+    void refusesWorkspacesOutsideTheInstance(@TempDir Path data) throws Exception {
+        BrandInstance instance = instance(data);
+        try (PiNativeManager manager = new PiNativeManager(data)) {
+            PiNativeManagerTestSupport.assertRefused(() -> manager.setWorkspace(instance.id(), "../escape"));
+            PiNativeManagerTestSupport.assertRefused(() -> manager.setWorkspace(instance.id(), "/etc"));
+        }
+    }
+
+    @Test
+    void refusesCustomProvidersWithAnUnsafeBaseUrl(@TempDir Path data) throws Exception {
+        BrandInstance instance = instance(data);
+        try (PiNativeManager manager = new PiNativeManager(data)) {
+            JsonObject body = new JsonObject();
+            body.addProperty("id", "my-gw");
+            body.addProperty("baseUrl", "file:///etc/passwd");
+            body.addProperty("model", "m1");
+            PiNativeManagerTestSupport.assertRefused(() -> manager.addCustomProvider(instance.id(), body));
         }
     }
 }

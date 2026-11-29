@@ -52,10 +52,55 @@ React（pi.html） ⇄ HTTP/SSE ⇄ Java PiNativeManager ⇄ stdio JSONL ⇄ pi 
 | POST | `/api/pi-native/{id}/command` | 一条白名单内的 RPC 命令 |
 | POST | `/api/pi-native/{id}/stop` | 停止 agent |
 | POST | `/api/pi-native/{id}/restart` | 停止、重新注入、启动，返回 bootstrap |
+| GET | `/api/pi-native/{id}/providers` | Pi 供应商、`auth.json` 凭据与 `models.json` 自定义项 |
+| POST | `/api/pi-native/{id}/auth` | `{provider, key}` 写入 `auth.json` |
+| DELETE | `/api/pi-native/{id}/auth/{provider}` | 移除 `auth.json` 里的凭据 |
+| POST | `/api/pi-native/{id}/custom-provider` | 追加一个 `models.json` 自定义供应商/模型 |
+| POST | `/api/pi-native/{id}/workspace` | `{path}` 设置默认工作区（相对实例工作区） |
 | POST | `/api/pi-native/{id}/default-model` | `{provider, model}` 写入 Pi 的 `settings.json` |
 
 命令白名单在 `PiNativeManager.COMMANDS`。`switch_session` 的 `sessionPath` 必须
 落在实例自己的 sessions 目录里。
+
+## Pi 自己的模型、密钥与工作区
+
+原生页面不另造一套供应商体系：
+
+- **API Key**：写入 `~/.pi/agent/auth.json` 的 `{provider: {type:"api_key", key}}`，
+  由 Pi 自己的 provider 解析；`auth.json` 以 0600 交给 agent。页面会列出已配置的
+  provider（`auth.json`、环境变量、`models.json` 三种来源）并打码显示。
+- **自定义供应商**：写入 `~/.pi/agent/models.json` 的 `providers`，字段与 Pi 的
+  `models.json` 契约一致（`baseUrl` / `api` / `apiKey` 或 `$ENV` / `models[]`）；
+  面板账户注入的 `hdsl` 是保留 id。字面密钥写入 0600 文件并交给 agent。
+- **OAuth**：仍用 Pi 自己的交互式登录（`pi auth login <provider>`）；网页端只负责
+  写 API Key，不伪造 OAuth 流程。
+- **默认工作区**：默认是实例的 `workspace/`；在设置里填一个相对子目录即可，后端会
+  创建它、限制在实例工作区内，并重启 agent 让新会话使用该 cwd。会话列表会按 cwd
+  分别归档，切换工作区后旧会话仍在列表里。
+
+## Pi 命令
+
+输入框输入 `/` 会同时列出 Pi 的内置命令和 `get_commands` 返回的扩展/技能/模板命令；
+`Ctrl/Cmd+K` 的命令面板也有同一组。网页端映射：
+
+| 命令 | 网页行为 |
+|---|---|
+| `/new` `/resume` `/tree` | 新建会话 / 打开左栏会话列表 |
+| `/name <name>` | `set_session_name` |
+| `/compact [说明]` | RPC `compact` |
+| `/clone` `/fork` | RPC `clone` / 从最近一条用户消息 `fork` |
+| `/copy` | `get_last_assistant_text` 并复制 |
+| `/export` | `export_html` |
+| `/session` | 会话统计与上下文占用 |
+| `/model` `/thinking` | 打开模型与思考设置 |
+| `/settings` `/hotkeys` | 设置 / 快捷键 |
+| `/login` `/logout` | 供应商密钥与凭据管理 |
+| `/bash <cmd>` | RPC `bash`，输出以终端卡片进入时间线 |
+| `/reload` `/quit` | 重启 / 停止 Pi 进程 |
+| `/help` | 打开命令面板 |
+| 其他 `/xxx` | 按普通 prompt 交给 Pi（扩展命令、技能、模板） |
+
+`/fork` 目前取最近一条用户消息作为分支点；更细的树形选择留给后续。
 
 ## 前端
 
@@ -95,7 +140,8 @@ React（pi.html） ⇄ HTTP/SSE ⇄ Java PiNativeManager ⇄ stdio JSONL ⇄ pi 
   和 TUI 的「一个 agent 一个当前会话」一致。
 - TUI 与原生页面共用一个 home；同时打开同一个 session 文件写入不是受支持场景。
 - 文件/变更侧栏、Pi 包管理 UI 还没有进第一版；工具输出和 diff 已在时间线里展示；
-  图片附件已支持。
+  图片附件已支持。Pi 包安装仍可在终端里 `pi install`，或直接编辑 `settings.json`。
+- OAuth 登录需要在终端里做；网页端只管理 API Key 与自定义供应商。
 - 扩展的 TUI 专属 UI（`ctx.ui.custom` 等）在 RPC 下不可用；支持的是
   `select/confirm/input/editor/notify/setStatus`。
 - 旧版 pi-web 的插件配置不迁移；Pi 包在设置里管理（后续）。

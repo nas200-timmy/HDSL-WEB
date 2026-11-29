@@ -26,6 +26,13 @@ interface Toast {
   text: string;
 }
 
+interface BuiltinCommand {
+  name: string;
+  description: string;
+  insertOnly?: boolean;
+  run: (args: string) => void | Promise<void>;
+}
+
 export default function PiApp() {
   const instanceId = instanceIdFromPath();
   const [boot, setBoot] = useState<PiBootstrap | null>(null);
@@ -72,6 +79,7 @@ export default function PiApp() {
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const refreshRef = useRef<() => void>(() => {});
+  const builtinsRef = useRef<BuiltinCommand[]>([]);
   const toastId = useRef(1);
 
   const notify = useCallback((kind: Toast["kind"], text: string) => {
@@ -442,6 +450,22 @@ export default function PiApp() {
   const send = async (mode: SendMode) => {
     const text = input.trim();
     if (!text || !instanceId || sending) return;
+    if (text.startsWith("/")) {
+      const match = /^\/([a-zA-Z0-9:_-]+)(?:\s+([\s\S]*))?$/.exec(text);
+      if (match) {
+        const command = builtinsRef.current.find((item) => item.name === match[1]);
+        if (command) {
+          setInput("");
+          setImages([]);
+          try {
+            await command.run((match[2] ?? "").trim());
+          } catch (e) {
+            notify("error", messageOf(e));
+          }
+          return;
+        }
+      }
+    }
     setSending(true);
     try {
       const body: Record<string, unknown> = { type: mode, message: text };
@@ -548,32 +572,170 @@ export default function PiApp() {
     }
   };
 
-  const restart = async () => {
+  /// Applies a restarted agent and returns to the conversation the person was
+  /// reading. A fresh RPC process always starts an empty session.
+  const applyRestart = async (next: PiBootstrap) => {
     if (!instanceId) return;
     const previous = activeSession;
-    try {
-      const next = await piApi.restart(instanceId);
-      applyBoot(next);
-      // A restarted agent starts an empty session. Return to the conversation
-      // the person was reading instead of an empty page.
-      if ((next.state?.messageCount ?? 0) === 0) {
-        const target = next.sessions.find((session) => session.path === previous)
-          ?? next.sessions[0];
-        if (target && target.path !== next.state?.sessionFile) {
-          const switched = await piApi.command<{ cancelled?: boolean }>(instanceId, {
-            type: "switch_session",
-            sessionPath: target.path,
-          }).catch(() => null);
-          if (switched?.success && !switched.data?.cancelled) {
-            applyBoot(await piApi.bootstrap(instanceId));
-          }
+    applyBoot(next);
+    if ((next.state?.messageCount ?? 0) === 0) {
+      const target = next.sessions.find((session) => session.path === previous)
+        ?? next.sessions[0];
+      if (target && target.path !== next.state?.sessionFile) {
+        const switched = await piApi.command<{ cancelled?: boolean }>(instanceId, {
+          type: "switch_session",
+          sessionPath: target.path,
+        }).catch(() => null);
+        if (switched?.success && !switched.data?.cancelled) {
+          applyBoot(await piApi.bootstrap(instanceId));
         }
       }
+    }
+  };
+
+  const restart = async () => {
+    if (!instanceId) return;
+    try {
+      await applyRestart(await piApi.restart(instanceId));
       notify("ok", "Pi 已重启并重新注入账户。");
     } catch (e) {
       notify("error", messageOf(e));
     }
   };
+
+  const saveProviderKey = async (provider: string, key: string) => {
+    if (!instanceId) return;
+    try {
+      await applyRestart(await piApi.setProviderKey(instanceId, provider, key));
+      notify("ok", `已保存 ${provider} 的密钥，模型已刷新。`);
+    } catch (e) {
+      notify("error", messageOf(e));
+    }
+  };
+
+  const removeProviderKey = async (provider: string) => {
+    if (!instanceId) return;
+    try {
+      await applyRestart(await piApi.removeProvider(instanceId, provider));
+      notify("ok", `已移除 ${provider} 的凭据。`);
+    } catch (e) {
+      notify("error", messageOf(e));
+    }
+  };
+
+  const addCustomProvider = async (body: Record<string, unknown>) => {
+    if (!instanceId) return;
+    try {
+      await applyRestart(await piApi.addCustomProvider(instanceId, body));
+      notify("ok", "已写入 models.json 并重启。");
+    } catch (e) {
+      notify("error", messageOf(e));
+    }
+  };
+
+  const changeWorkspace = async (path: string) => {
+    if (!instanceId) return;
+    try {
+      applyBoot(await piApi.setWorkspace(instanceId, path));
+      notify("ok", "默认工作区已保存，新会话会使用它。");
+    } catch (e) {
+      notify("error", messageOf(e));
+    }
+  };
+
+  const builtinCommands: BuiltinCommand[] = [
+    { name: "new", description: "新建会话", run: () => newSession() },
+    { name: "resume", description: "在左栏选择会话", run: () => setSidebarOpen(true) },
+    { name: "tree", description: "打开会话列表", run: () => setSidebarOpen(true) },
+    { name: "name", description: "设置会话名称", insertOnly: true, run: async (args) => {
+      if (!args) {
+        notify("info", `当前会话：${state?.sessionName || "未命名"}`);
+        return;
+      }
+      await piApi.command(instanceId ?? "", { type: "set_session_name", name: args });
+      await refreshMeta();
+    } },
+    { name: "compact", description: "压缩上下文（可带说明）", insertOnly: true, run: async (args) => {
+      const response = await piApi.command(instanceId ?? "", {
+        type: "compact",
+        ...(args ? { customInstructions: args } : {}),
+      });
+      if (!response.success) throw new Error(response.error ?? "压缩失败");
+      notify("ok", "上下文已压缩。");
+      await refreshMeta();
+    } },
+    { name: "clone", description: "复制当前分支到新会话", run: async () => {
+      const response = await piApi.command<{ cancelled?: boolean }>(instanceId ?? "", { type: "clone" });
+      if (response.success && !response.data?.cancelled) {
+        applyBoot(await piApi.bootstrap(instanceId ?? ""));
+        notify("ok", "已复制当前会话。");
+      }
+    } },
+    { name: "fork", description: "从最近一条用户消息创建分支", run: async () => {
+      const entries = await piApi.command<{ entries?: Array<Record<string, unknown>> }>(
+        instanceId ?? "", { type: "get_entries" });
+      const list = entries.data?.entries ?? [];
+      const lastUser = [...list].reverse().find((entry) => {
+        const message = entry.message as { role?: string } | undefined;
+        return entry.type === "message" && message?.role === "user";
+      });
+      if (!lastUser || typeof lastUser.id !== "string") {
+        notify("info", "还没有可 fork 的用户消息。");
+        return;
+      }
+      const response = await piApi.command<{ cancelled?: boolean }>(instanceId ?? "", {
+        type: "fork", entryId: lastUser.id,
+      });
+      if (response.success && !response.data?.cancelled) {
+        applyBoot(await piApi.bootstrap(instanceId ?? ""));
+        notify("ok", "已创建分支会话。");
+      }
+    } },
+    { name: "copy", description: "复制最后一条回复", run: async () => {
+      const response = await piApi.command<{ text?: string }>(instanceId ?? "",
+        { type: "get_last_assistant_text" });
+      const text = response.data?.text ?? "";
+      if (!text) {
+        notify("info", "没有可复制的回复。");
+        return;
+      }
+      await navigator.clipboard.writeText(text);
+      notify("ok", "已复制最后一条回复。");
+    } },
+    { name: "export", description: "导出当前会话 HTML", run: () => exportSession() },
+    { name: "session", description: "查看会话统计", run: () => {
+      const usage = stats?.contextUsage;
+      notify("info", `会话 ${state?.sessionName || "未命名"} · ${messages.length} 条消息`
+        + (usage?.percent != null ? ` · 上下文 ${Math.round(usage.percent)}%` : ""));
+    } },
+    { name: "model", description: "选择模型", run: () => { setSettingsTab("models"); setSettingsOpen(true); } },
+    { name: "thinking", description: "设置思考档位", run: () => { setSettingsTab("models"); setSettingsOpen(true); } },
+    { name: "settings", description: "打开设置", run: () => { setSettingsTab("general"); setSettingsOpen(true); } },
+    { name: "hotkeys", description: "查看快捷键", run: () => { setSettingsTab("shortcuts"); setSettingsOpen(true); } },
+    { name: "login", description: "配置 Pi 供应商密钥", run: () => { setSettingsTab("models"); setSettingsOpen(true); } },
+    { name: "logout", description: "管理 Pi 供应商凭据", run: () => { setSettingsTab("models"); setSettingsOpen(true); } },
+    { name: "quit", description: "停止 Pi 进程", run: () => stopAgent() },
+    { name: "reload", description: "重启 Pi 进程（重载扩展与设置）", run: () => restart() },
+    { name: "bash", description: "在当前工作区执行命令", insertOnly: true, run: async (args) => {
+      if (!args) {
+        notify("info", "用法：/bash <命令>");
+        return;
+      }
+      const response = await piApi.command<{ output?: string; exitCode?: number }>(
+        instanceId ?? "", { type: "bash", command: args });
+      if (!response.success) throw new Error(response.error ?? "命令执行失败");
+      const data = response.data ?? {};
+      setMessages((prev) => [...prev, {
+        role: "bashExecution",
+        command: args,
+        output: data.output ?? "",
+        exitCode: data.exitCode,
+        timestamp: Date.now(),
+      }]);
+    } },
+    { name: "help", description: "打开命令面板", run: () => setPaletteOpen(true) },
+  ];
+  builtinsRef.current = builtinCommands;
 
   const exportSession = async () => {
     if (!instanceId) return;
@@ -613,6 +775,18 @@ export default function PiApp() {
     { id: "restart", label: "重新注入并重启 Pi", run: () => void restart() },
     { id: "legacy", label: "打开旧版网页", run: openLegacy },
     { id: "panel", label: "回到面板", run: openPanel },
+    ...builtinCommands.map((command) => ({
+      id: `cmd-${command.name}`,
+      label: `/${command.name} · ${command.description}`,
+      run: () => {
+        if (command.insertOnly) {
+          setInput(`/${command.name} `);
+          composerRef.current?.focus();
+        } else {
+          void Promise.resolve(command.run("")).catch((e) => notify("error", messageOf(e)));
+        }
+      },
+    })),
   ].filter((action) => {
     const term = paletteQuery.trim().toLowerCase();
     return !term || action.label.toLowerCase().includes(term);
@@ -844,6 +1018,7 @@ export default function PiApp() {
             onAddImages={(next) => setImages((prev) => [...prev, ...next])}
             onRemoveImage={(index) => setImages((prev) => prev.filter((_, i) => i !== index))}
             onError={(text) => notify("error", text)}
+            builtins={builtinCommands.map(({ name, description }) => ({ name, description }))}
             onSend={send}
             onAbort={abort}
             streaming={streaming}
@@ -911,6 +1086,13 @@ export default function PiApp() {
         onOpenLegacy={openLegacy}
         onOpenPanel={openPanel}
         onExport={() => void exportSession()}
+        providers={boot.providers?.providers ?? []}
+        workspaceRoot={boot.workspaceRoot ?? boot.workspace}
+        workspaceRelative={boot.workspaceRelative ?? ""}
+        onSaveProviderKey={(provider, key) => void saveProviderKey(provider, key)}
+        onRemoveProvider={(provider) => void removeProviderKey(provider)}
+        onAddCustomProvider={(body) => void addCustomProvider(body)}
+        onSetWorkspace={(path) => void changeWorkspace(path)}
       />
 
       {dialog && (
@@ -954,6 +1136,7 @@ const Composer = (() => {
     onAddImages: (images: PiImage[]) => void;
     onRemoveImage: (index: number) => void;
     onError: (text: string) => void;
+    builtins: { name: string; description: string }[];
     onSend: (mode: SendMode) => void;
     onAbort: () => void;
     streaming: boolean;
@@ -966,9 +1149,14 @@ const Composer = (() => {
     const ref = props.textareaRef;
     const fileRef = useRef<HTMLInputElement | null>(null);
     const [showCommands, setShowCommands] = useState(false);
-    const matches = props.value.startsWith("/")
-      ? props.commands.filter((command) => `/${command.name}`.startsWith(props.value.split(" ")[0] ?? ""))
+    const term = props.value.split(" ")[0] ?? "";
+    const candidates = props.value.startsWith("/")
+      ? [
+          ...props.builtins,
+          ...props.commands.map((command) => ({ name: command.name, description: command.description ?? command.source ?? "" })),
+        ].filter((command, index, all) => all.findIndex((item) => item.name === command.name) === index)
       : [];
+    const matches = candidates.filter((command) => `/${command.name}`.startsWith(term));
 
     useEffect(() => {
       const node = ref.current;
@@ -1016,7 +1204,7 @@ const Composer = (() => {
                 }}
               >
                 <span>/{command.name}</span>
-                <small>{command.description ?? command.source ?? ""}</small>
+                <small>{command.description ?? ""}</small>
               </button>
             ))}
           </div>

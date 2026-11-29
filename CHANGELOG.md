@@ -55,6 +55,12 @@
   菜单/设置里作为逃生口。
 - 设置写入 `~/.pi/agent/settings.json` 的默认模型（保留其它键）；重启后回到原会话。
 - 输入框支持粘贴/拖拽/选择图片（单张 ≤ 5 MB），随消息的 `images` 字段发送。
+- Pi 自己的命令可在网页端操作：`/new` `/resume` `/name` `/compact` `/clone` `/fork`
+  `/copy` `/export` `/session` `/model` `/thinking` `/settings` `/hotkeys`
+  `/login` `/logout` `/bash` `/reload` `/quit`，以及 `get_commands` 返回的扩展/技能/模板命令。
+- 供应商与密钥使用 Pi 自己的体系：读写 `~/.pi/agent/auth.json`（API Key，0600）、
+  追加 `models.json` 自定义供应商；OAuth 仍在终端里 `pi auth login`。
+- 默认工作区可在设置里指定实例工作区下的子目录；后端创建目录并重启 agent。
 - 已知边界：一个实例一个活动会话；附件、文件侧栏、Pi 包管理 UI、pi-web 插件
   迁移留到下一批。详见 [docs/pi-native.md](docs/pi-native.md)。
 
