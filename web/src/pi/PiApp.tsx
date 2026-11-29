@@ -61,6 +61,8 @@ export default function PiApp() {
   const [sending, setSending] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("general");
+  const [modelPickerOpen, setModelPickerOpen] = useState(false);
+  const [thinkingPickerOpen, setThinkingPickerOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteQuery, setPaletteQuery] = useState("");
   const [sidebarOpen, setSidebarOpen] = useState(true);
@@ -429,16 +431,6 @@ export default function PiApp() {
   }, []);
 
   const currentModel = state?.model;
-  const modelKey = currentModel ? `${currentModel.provider}::${currentModel.id}` : "";
-  const groupedModels = useMemo(() => {
-    const groups = new Map<string, PiModel[]>();
-    for (const model of models) {
-      const list = groups.get(model.provider) ?? [];
-      list.push(model);
-      groups.set(model.provider, list);
-    }
-    return [...groups.entries()].sort(([a], [b]) => a.localeCompare(b));
-  }, [models]);
 
   const filteredSessions = useMemo(() => {
     const term = search.trim().toLowerCase();
@@ -744,8 +736,34 @@ export default function PiApp() {
       notify("info", `会话 ${state?.sessionName || "未命名"} · ${messages.length} 条消息`
         + (usage?.percent != null ? ` · 上下文 ${Math.round(usage.percent)}%` : ""));
     } },
-    { name: "model", description: "选择模型", run: () => { setSettingsTab("models"); setSettingsOpen(true); } },
-    { name: "thinking", description: "设置思考档位", run: () => { setSettingsTab("models"); setSettingsOpen(true); } },
+    { name: "model", description: "选择模型", run: async (args) => {
+      if (!args) {
+        setModelPickerOpen(true);
+        return;
+      }
+      const value = args.trim();
+      const target = models.find((model) =>
+        `${model.provider}/${model.id}` === value || model.id === value || model.name === value);
+      if (!target) {
+        notify("error", `没有找到模型 ${value}`);
+        setModelPickerOpen(true);
+        return;
+      }
+      await changeModel(`${target.provider}::${target.id}`);
+    } },
+    { name: "thinking", description: "设置思考档位", run: async (args) => {
+      if (!args) {
+        setThinkingPickerOpen(true);
+        return;
+      }
+      const value = args.trim();
+      if (!levels.includes(value)) {
+        notify("error", `当前模型没有 ${value} 档；可用：${levels.join(" / ") || "off"}`);
+        setThinkingPickerOpen(true);
+        return;
+      }
+      await changeThinking(value);
+    } },
     { name: "settings", description: "打开设置", run: () => { setSettingsTab("general"); setSettingsOpen(true); } },
     { name: "hotkeys", description: "查看快捷键", run: () => { setSettingsTab("shortcuts"); setSettingsOpen(true); } },
     { name: "login", description: "配置 Pi 供应商密钥", run: () => { setSettingsTab("models"); setSettingsOpen(true); } },
@@ -772,6 +790,17 @@ export default function PiApp() {
     { name: "help", description: "打开命令面板", run: () => setPaletteOpen(true) },
   ];
   builtinsRef.current = builtinCommands;
+
+  const chooseCommand = (name: string) => {
+    const command = builtinCommands.find((item) => item.name === name);
+    if (command && !command.insertOnly) {
+      setInput("");
+      void Promise.resolve(command.run("")).catch((e) => notify("error", messageOf(e)));
+      return;
+    }
+    setInput(`/${name} `);
+    composerRef.current?.focus();
+  };
 
   const exportSession = async () => {
     if (!instanceId) return;
@@ -807,7 +836,7 @@ export default function PiApp() {
   const paletteActions = [
     { id: "new", label: "新建会话", run: () => void newSession() },
     { id: "settings", label: "打开设置", run: () => { setSettingsTab("general"); setSettingsOpen(true); } },
-    { id: "models", label: "切换模型 / 思考档位", run: () => { setSettingsTab("models"); setSettingsOpen(true); } },
+    { id: "models", label: "切换模型", run: () => setModelPickerOpen(true) },
     { id: "restart", label: "重新注入并重启 Pi", run: () => void restart() },
     { id: "legacy", label: "打开旧版网页", run: openLegacy },
     { id: "panel", label: "回到面板", run: openPanel },
@@ -877,34 +906,22 @@ export default function PiApp() {
         </div>
         <div className="pi-topbar-spacer" />
         <span className={`pi-connection ${connected ? "on" : "off"}`} title={connected ? "已连接" : "未连接"} />
-        <select
+        <button
+          type="button"
           className="pi-select pi-model-select"
-          value={models.some((model) => `${model.provider}::${model.id}` === modelKey) ? modelKey : ""}
-          onChange={(event) => void changeModel(event.target.value)}
-          title="当前模型"
+          onClick={() => setModelPickerOpen(true)}
+          title="切换模型（/model）"
         >
-          <option value="" disabled>{models.length === 0 ? "没有可用模型" : "选择模型"}</option>
-          {groupedModels.map(([provider, list]) => (
-            <optgroup key={provider} label={provider}>
-              {list.map((model) => (
-                <option key={`${provider}::${model.id}`} value={`${provider}::${model.id}`}>
-                  {model.name || model.id}
-                </option>
-              ))}
-            </optgroup>
-          ))}
-        </select>
-        <select
+          {currentModel ? (currentModel.name || currentModel.id) : "选择模型"}
+        </button>
+        <button
+          type="button"
           className="pi-select pi-thinking-select"
-          value={state?.thinkingLevel ?? "off"}
-          onChange={(event) => void changeThinking(event.target.value)}
-          title="思考档位"
-          disabled={levels.length === 0}
+          onClick={() => setThinkingPickerOpen(true)}
+          title="思考档位（/thinking）"
         >
-          {(levels.length > 0 ? levels : ["off"]).map((level) => (
-            <option key={level} value={level}>{level}</option>
-          ))}
-        </select>
+          {state?.thinkingLevel ?? "off"}
+        </button>
         <button
           type="button"
           className={`pi-icon-btn${inspectorOpen ? " active" : ""}`}
@@ -1071,6 +1088,7 @@ export default function PiApp() {
             onRemoveImage={(index) => setImages((prev) => prev.filter((_, i) => i !== index))}
             onError={(text) => notify("error", text)}
             builtins={builtinCommands.map(({ name, description }) => ({ name, description }))}
+            onChooseCommand={chooseCommand}
             onSend={send}
             onAbort={abort}
             streaming={streaming}
@@ -1147,6 +1165,29 @@ export default function PiApp() {
         onSetWorkspace={(path) => void changeWorkspace(path)}
       />
 
+      <ModelPicker
+        open={modelPickerOpen}
+        models={models}
+        current={currentModel}
+        defaultModel={defaultModel}
+        onClose={() => setModelPickerOpen(false)}
+        onSelect={(model) => {
+          setModelPickerOpen(false);
+          void changeModel(`${model.provider}::${model.id}`);
+        }}
+      />
+
+      <ThinkingPicker
+        open={thinkingPickerOpen}
+        levels={levels}
+        current={state?.thinkingLevel}
+        onClose={() => setThinkingPickerOpen(false)}
+        onSelect={(level) => {
+          setThinkingPickerOpen(false);
+          void changeThinking(level);
+        }}
+      />
+
       {dialog && (
         <ExtensionDialog
           request={dialog}
@@ -1189,6 +1230,7 @@ const Composer = (() => {
     onRemoveImage: (index: number) => void;
     onError: (text: string) => void;
     builtins: { name: string; description: string }[];
+    onChooseCommand: (name: string) => void;
     onSend: (mode: SendMode) => void;
     onAbort: () => void;
     streaming: boolean;
@@ -1201,6 +1243,7 @@ const Composer = (() => {
     const ref = props.textareaRef;
     const fileRef = useRef<HTMLInputElement | null>(null);
     const [showCommands, setShowCommands] = useState(false);
+    const [menuIndex, setMenuIndex] = useState(0);
     const term = props.value.split(" ")[0] ?? "";
     const candidates = props.value.startsWith("/")
       ? [
@@ -1209,6 +1252,7 @@ const Composer = (() => {
         ].filter((command, index, all) => all.findIndex((item) => item.name === command.name) === index)
       : [];
     const matches = candidates.filter((command) => `/${command.name}`.startsWith(term));
+    const activeIndex = Math.min(menuIndex, Math.max(0, matches.length - 1));
 
     useEffect(() => {
       const node = ref.current;
@@ -1216,6 +1260,17 @@ const Composer = (() => {
       node.style.height = "0px";
       node.style.height = `${Math.min(220, node.scrollHeight)}px`;
     }, [props.value]);
+
+    const choose = (command: { name: string }, execute: boolean) => {
+      if (execute) {
+        props.onChooseCommand(command.name);
+      } else {
+        props.onChange(`/${command.name} `);
+        ref.current?.focus();
+      }
+      setShowCommands(false);
+      setMenuIndex(0);
+    };
 
     const addFiles = async (files: FileList | File[]) => {
       const accepted: PiImage[] = [];
@@ -1245,20 +1300,19 @@ const Composer = (() => {
       >
         {showCommands && matches.length > 0 && (
           <div className="pi-command-menu">
-            {matches.slice(0, 8).map((command) => (
+            {matches.slice(0, 8).map((command, index) => (
               <button
                 key={command.name}
                 type="button"
-                onClick={() => {
-                  props.onChange(`/${command.name} `);
-                  setShowCommands(false);
-                  ref.current?.focus();
-                }}
+                className={index === activeIndex ? "active" : ""}
+                onMouseEnter={() => setMenuIndex(index)}
+                onClick={() => choose(command, true)}
               >
                 <span>/{command.name}</span>
                 <small>{command.description ?? ""}</small>
               </button>
             ))}
+            <div className="pi-command-foot">↑↓ 选择 · Enter 执行 · Tab 补全 · Esc 关闭</div>
           </div>
         )}
         {props.images.length > 0 && (
@@ -1300,7 +1354,8 @@ const Composer = (() => {
             disabled={props.disabled}
             onChange={(event) => {
               props.onChange(event.target.value);
-              setShowCommands(event.target.value.startsWith("/"));
+              setMenuIndex(0);
+              setShowCommands(event.target.value.startsWith("/") && !event.target.value.includes(" "));
             }}
             onPaste={(event) => {
               const files = Array.from(event.clipboardData.items)
@@ -1313,6 +1368,33 @@ const Composer = (() => {
               }
             }}
             onKeyDown={(event) => {
+              if (showCommands && matches.length > 0) {
+                if (event.key === "ArrowDown") {
+                  event.preventDefault();
+                  setMenuIndex((index) => (index + 1) % matches.length);
+                  return;
+                }
+                if (event.key === "ArrowUp") {
+                  event.preventDefault();
+                  setMenuIndex((index) => (index - 1 + matches.length) % matches.length);
+                  return;
+                }
+                if (event.key === "Tab") {
+                  event.preventDefault();
+                  choose(matches[activeIndex], false);
+                  return;
+                }
+                if (event.key === "Enter" && !event.shiftKey) {
+                  event.preventDefault();
+                  choose(matches[activeIndex], true);
+                  return;
+                }
+                if (event.key === "Escape") {
+                  event.preventDefault();
+                  setShowCommands(false);
+                  return;
+                }
+              }
               if (event.key === "Enter" && !event.shiftKey) {
                 event.preventDefault();
                 props.onSend(props.streaming ? "follow_up" : "prompt");
@@ -1559,6 +1641,147 @@ function formatTokens(value: number): string {
   if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`;
   if (value >= 1000) return `${Math.round(value / 1000)}K`;
   return String(value);
+}
+
+/* --------------------------------------------------------------- pickers -- */
+
+function ModelPicker({
+  open,
+  models,
+  current,
+  defaultModel,
+  onClose,
+  onSelect,
+}: {
+  open: boolean;
+  models: PiModel[];
+  current?: PiModel;
+  defaultModel: { provider?: string; model?: string };
+  onClose: () => void;
+  onSelect: (model: PiModel) => void;
+}) {
+  const [query, setQuery] = useState("");
+  const [index, setIndex] = useState(0);
+
+  useEffect(() => {
+    if (!open) return;
+    setQuery("");
+    setIndex(0);
+  }, [open]);
+
+  if (!open) return null;
+
+  const term = query.trim().toLowerCase();
+  const filtered = models.filter((model) => {
+    if (!term) return true;
+    return model.id.toLowerCase().includes(term)
+      || (model.name ?? "").toLowerCase().includes(term)
+      || model.provider.toLowerCase().includes(term);
+  });
+  const active = Math.min(index, Math.max(0, filtered.length - 1));
+
+  return (
+    <div className="pi-modal-backdrop" onMouseDown={(event) => {
+      if (event.target === event.currentTarget) onClose();
+    }}>
+      <div className="pi-picker" role="dialog" aria-label="选择模型">
+        <input
+          autoFocus
+          className="pi-picker-search"
+          placeholder="搜索 provider / 模型…"
+          value={query}
+          onChange={(event) => {
+            setQuery(event.target.value);
+            setIndex(0);
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "ArrowDown") {
+              event.preventDefault();
+              setIndex((value) => (value + 1) % Math.max(1, filtered.length));
+            } else if (event.key === "ArrowUp") {
+              event.preventDefault();
+              setIndex((value) => (value - 1 + filtered.length) % Math.max(1, filtered.length));
+            } else if (event.key === "Enter" && filtered[active]) {
+              event.preventDefault();
+              onSelect(filtered[active]);
+            } else if (event.key === "Escape") {
+              onClose();
+            }
+          }}
+        />
+        <div className="pi-picker-list">
+          {filtered.length === 0 && <div className="pi-sidebar-empty">没有匹配的模型</div>}
+          {filtered.map((model, position) => {
+            const isCurrent = current?.provider === model.provider && current?.id === model.id;
+            const isDefault = defaultModel.provider === model.provider
+              && defaultModel.model === model.id;
+            const showHeader = position === 0 || filtered[position - 1].provider !== model.provider;
+            return (
+              <div key={`${model.provider}/${model.id}`}>
+                {showHeader && <div className="pi-picker-group">{model.provider}</div>}
+                <button
+                  type="button"
+                  className={`pi-picker-row${position === active ? " active" : ""}`}
+                  onMouseEnter={() => setIndex(position)}
+                  onClick={() => onSelect(model)}
+                >
+                  <span className="pi-picker-name">
+                    {model.name || model.id}
+                    {isCurrent && <span className="pi-tag">当前</span>}
+                    {isDefault && <span className="pi-tag default">默认</span>}
+                  </span>
+                  <span className="pi-picker-meta">
+                    {model.id}
+                    {model.contextWindow ? ` · ${formatTokens(model.contextWindow)}` : ""}
+                    {model.reasoning ? " · 思考" : ""}
+                  </span>
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ThinkingPicker({
+  open,
+  levels,
+  current,
+  onClose,
+  onSelect,
+}: {
+  open: boolean;
+  levels: string[];
+  current?: string;
+  onClose: () => void;
+  onSelect: (level: string) => void;
+}) {
+  if (!open) return null;
+  const options = levels.length > 0 ? levels : ["off"];
+  return (
+    <div className="pi-modal-backdrop" onMouseDown={(event) => {
+      if (event.target === event.currentTarget) onClose();
+    }}>
+      <div className="pi-picker small" role="dialog" aria-label="选择思考档位">
+        <div className="pi-picker-title">思考档位</div>
+        <div className="pi-picker-list">
+          {options.map((level) => (
+            <button
+              key={level}
+              type="button"
+              className={`pi-picker-row${level === current ? " active" : ""}`}
+              onClick={() => onSelect(level)}
+            >
+              <span className="pi-picker-name">{level}</span>
+              {level === current && <span className="pi-tag">当前</span>}
+            </button>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
 }
 
 /* --------------------------------------------------------------- dialogs -- */

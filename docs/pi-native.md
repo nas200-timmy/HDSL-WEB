@@ -94,7 +94,8 @@ React（pi.html） ⇄ HTTP/SSE ⇄ Java PiNativeManager ⇄ stdio JSONL ⇄ pi 
 | `/copy` | `get_last_assistant_text` 并复制 |
 | `/export` | `export_html` |
 | `/session` | 会话统计与上下文占用 |
-| `/model` `/thinking` | 打开模型与思考设置 |
+| `/model [provider/model]` | 打开模型选择器；带参数时直接切换 |
+| `/thinking [level]` | 打开思考档位选择器；带参数时直接设置 |
 | `/settings` `/hotkeys` | 设置 / 快捷键 |
 | `/login` `/logout` | 供应商密钥与凭据管理 |
 | `/bash <cmd>` | RPC `bash`，输出以终端卡片进入时间线 |
@@ -122,6 +123,9 @@ TUI 也加载同一个扩展，所以两边行为一致。撤回要求当前空�
   才展开；第一次打开时按两栏聊天页呈现，不给诊断信息留常驻位置。
 - 首次进入：没有会话时是三步引导（工作区、模型、发第一条消息）；没有模型时
   顶部横幅给「去账户页」「重新注入」。
+- 顶部模型/思考按钮打开原生选择器（搜索、↑↓、Enter、Esc），不跳设置页。
+- 输入框的 `/` 菜单支持 ↑↓ 选择、Enter 执行、Tab 补全、Esc 关闭；命令名之外的
+  参数用对应选择器或自由文本完成。
 - 设置：齿轮或 `Ctrl/Cmd+,`，含通用、模型与思考、工具与权限、快捷键、高级
   （重启、停止、旧版网页）。`Ctrl/Cmd+K` 是命令面板。
 - 消息：流式 Markdown、thinking、工具卡片（参数/输出/状态）、图片；会话切换、

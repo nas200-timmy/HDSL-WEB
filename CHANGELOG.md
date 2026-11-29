@@ -62,6 +62,8 @@
   追加 `models.json` 自定义供应商；OAuth 仍在终端里 `pi auth login`。
 - 默认工作区可在设置里指定实例工作区下的子目录；后端创建目录并重启 agent。
 - 会话列表支持删除（悬停 ×，删除活动会话先停 agent）；`/delete` 同效。
+- 顶部模型/思考按钮与 `/model` `/thinking` 打开原生选择器（搜索、键盘上下、
+  Enter、Esc），不再跳到设置页；输入框 `/` 菜单支持 ↑↓、Enter、Tab 补全、Esc。
 - `/undo` 撤回上一条用户消息：面板随实例安装小扩展
   `~/.pi/agent/extensions/hdsl-panel.ts`，用 `ctx.navigateTree` 在当前会话里回到
   上一条用户消息之前，继续输入形成分支；TUI 加载同一扩展。
