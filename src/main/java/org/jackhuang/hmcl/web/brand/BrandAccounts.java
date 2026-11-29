@@ -17,6 +17,7 @@
  */
 package org.jackhuang.hmcl.web.brand;
 
+import org.jackhuang.hmcl.dsh.AccountModels;
 import org.jackhuang.hmcl.dsh.DshAccount;
 import org.jackhuang.hmcl.dsh.DshVendor;
 import org.jackhuang.hmcl.setting.SettingsManager;
@@ -138,7 +139,13 @@ public final class BrandAccounts {
     /// known so OpenCode can write the schema its major line reads.
     static Map<String, String> environmentFor(Brand brand, @Nullable String instanceBaseUrl,
                                               DshAccount account, @Nullable String version) {
+        java.util.List<String> catalog = AccountModels.list(account.key());
         String model = account.modelOrDefault();
+        if (model.isBlank() && !catalog.isEmpty()) {
+            // Pulling a list is the save; the first id is the launch default
+            // until the operator picks another one.
+            model = catalog.get(0);
+        }
         if (model.isBlank()) {
             return Map.of();
         }
@@ -167,7 +174,8 @@ public final class BrandAccounts {
                 String endpoint = account.baseUrl() == null || account.baseUrl().isBlank()
                         ? vendorBase(account) : account.baseUrl().trim();
                 env.put("OPENCODE_CONFIG_CONTENT",
-                        openCodeConfig(account, model, endpoint, version != null && OpenCodeSource.isSource(version)));
+                        openCodeConfig(account, model, endpoint, catalog,
+                                version != null && OpenCodeSource.isSource(version)));
             }
             case CLAUDE_WEB -> {
                 env.put("ANTHROPIC_AUTH_TOKEN", account.apiKey());
@@ -209,7 +217,7 @@ public final class BrandAccounts {
         if (account.kind() == DshAccount.AccountKind.OFFLINE) {
             return new Status("offline_account", mechanism, target);
         }
-        if (account.modelOrDefault().isBlank()) {
+        if (account.modelOrDefault().isBlank() && AccountModels.list(account.key()).isEmpty()) {
             return new Status("needs_model", mechanism, target);
         }
         if (!active) {
@@ -298,16 +306,26 @@ public final class BrandAccounts {
     /// written directly because the whole document already lives in one launch's
     /// environment and never reaches disk.
     private static String openCodeConfig(DshAccount account, String model,
-                                         @Nullable String endpoint, boolean source) {
+                                         @Nullable String endpoint, java.util.List<String> catalog,
+                                         boolean source) {
         com.google.gson.JsonObject settings = new com.google.gson.JsonObject();
         if (endpoint != null) {
             settings.addProperty("baseURL", endpoint);
         }
         settings.addProperty("apiKey", account.apiKey());
         com.google.gson.JsonObject models = new com.google.gson.JsonObject();
-        com.google.gson.JsonObject entry = new com.google.gson.JsonObject();
-        entry.addProperty("name", model);
-        models.add(model, entry);
+        java.util.List<String> ids = new java.util.ArrayList<>();
+        if (!catalog.isEmpty()) {
+            ids.addAll(catalog);
+        }
+        if (!ids.contains(model)) {
+            ids.add(0, model);
+        }
+        for (String id : ids) {
+            com.google.gson.JsonObject entry = new com.google.gson.JsonObject();
+            entry.addProperty("name", id);
+            models.add(id, entry);
+        }
 
         com.google.gson.JsonObject provider = new com.google.gson.JsonObject();
         provider.addProperty("name", "HDSL" + (account.label() == null ? "" : " · " + account.label()));

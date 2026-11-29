@@ -233,6 +233,8 @@ export interface Account {
   kind: string | null;
   label: string | null;
   model: string | null;
+  /** The catalogue the last pull returned; the first id is the launch default. */
+  models?: string[];
   endpoint: string | null;
   maskedKey: string;
   skinSet?: boolean;

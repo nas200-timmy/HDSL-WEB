@@ -17,6 +17,7 @@
  */
 package org.jackhuang.hmcl.web.brand;
 
+import org.jackhuang.hmcl.dsh.AccountModels;
 import org.jackhuang.hmcl.dsh.DshAccount;
 import org.junit.jupiter.api.Test;
 
@@ -30,6 +31,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /// each reads, and the cases that must produce nothing rather than half a
 /// configuration.
 class BrandAccountsTest {
+
+    @org.junit.jupiter.api.BeforeEach
+    void bindModelStore(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) {
+        AccountModels.bind(dir.resolve("accounts-models.json"));
+    }
 
     private static DshAccount account(String vendor, String model, String base) {
         return new DshAccount(DshAccount.AccountKind.THIRD_PARTY, vendor, "sk-test", base,
@@ -139,5 +145,18 @@ class BrandAccountsTest {
                         brand + " " + version + " injected an account with no model");
             }
         }
+    }
+
+    /// 拉取过的模型目录要整体带进 OpenCode：默认模型为空时用目录第一个，
+    /// provider 的 models map 里是全部 id，而不是只有一个。
+    @Test
+    void openCodeInjectsTheWholeCatalogue() {
+        DshAccount account = account("deepseek", "", "https://gw.example.com/v1");
+        AccountModels.remember(account.key(), java.util.List.of("deepseek-chat", "deepseek-reasoner"));
+        Map<String, String> env = BrandAccounts.environmentFor(Brand.OPENCODE, null, account, "2.4.2");
+        String json = env.get("OPENCODE_CONFIG_CONTENT");
+        assertTrue(json.contains("\"deepseek-chat\":{"));
+        assertTrue(json.contains("\"deepseek-reasoner\":{"));
+        assertTrue(json.contains("\"model\":\"hdsl/deepseek-chat\""));
     }
 }

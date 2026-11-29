@@ -136,6 +136,7 @@ export function BrandAccountBar({
           .map((account) => (
             <option key={account.name} value={account.name}>
               {account.label || account.vendor || account.name}
+            {!account.model && !(account.models?.length ?? 0) ? "（未设模型）" : ""}
               {account.model?.trim() ? "" : "（未设模型）"}
             </option>
           ))}

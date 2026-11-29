@@ -80,7 +80,7 @@ export function AccountsManager({ onClose }: { onClose?: () => void }) {
       return;
     }
     setForm({ label: account.label ?? "", model: account.model ?? "", apiKey: "" });
-    setModels(account.model ? [account.model] : []);
+    setModels(account.models?.length ? account.models : account.model ? [account.model] : []);
     setModelQuery("");
     setProbe(null);
   }, [account]);
@@ -121,6 +121,15 @@ export function AccountsManager({ onClose }: { onClose?: () => void }) {
     try {
       const result = await api.verifyAccount(account.name);
       if (result.models) setModels(result.models);
+      if (result.ok && (result.models?.length ?? 0) > 0) {
+        // Pulling is the save: the catalogue is persisted server-side. Give the
+        // account a default as well when it has none, so the injection can
+        // start without a second trip to the form.
+        await loadAccounts(true);
+        if (!form.model.trim()) {
+          await chooseModel(result.models![0]);
+        }
+      }
       if (!result.ok) {
         setProbe({ ok: false, text: result.error ?? "验证失败" });
         toast("error", `「${account.label || account.name}」验证失败：${result.error ?? "未知错误"}`);
@@ -261,12 +270,12 @@ export function AccountsManager({ onClose }: { onClose?: () => void }) {
               <span className="chat-provider-text">
                 <span className="chat-provider-name">{item.label || item.name}</span>
                 <span className="chat-provider-sub">
-                  {item.vendor} · {item.model ?? "未设模型"}
+                  {item.vendor} · {item.model ?? item.models?.[0] ?? "未设模型"}
                 </span>
               </span>
               <span
-                className={`chat-provider-dot${item.model ? " ok" : " warn"}`}
-                title={item.model ? "有默认模型" : "品牌注入前必须设置默认模型"}
+                className={`chat-provider-dot${item.model || item.models?.length ? " ok" : " warn"}`}
+                title={item.model || item.models?.length ? "有可用模型" : "品牌注入前必须先拉取模型"}
               />
             </button>
           ))}
