@@ -3,49 +3,49 @@
 /* 展开态是一张竖卡片：歌名/来源在顶部，媒体控制居中，短进度条在下。
    它只出现在主界面，左下角对齐侧栏右边，右下角的启动面板留给实例操作。 */
 .music-bar {
-  position: absolute;
-  z-index: 9;
+  position: fixed;
+  z-index: 30;
   left: 220px;
   bottom: 20px;
-  width: 300px;
+  width: 260px;
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  gap: 8px;
-  padding: 10px 12px;
+  gap: 5px;
+  padding: 8px 10px;
   background: color-mix(in srgb, var(--monet-surface-container-high) 92%, transparent);
   border: 1px solid var(--monet-outline-variant);
   border-radius: 10px;
   box-shadow: 0 10px 34px rgba(0, 0, 0, 0.35);
   backdrop-filter: blur(16px) saturate(1.1);
 }
-.music-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.music-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .music-cover {
   position: relative;
-  width: 40px; height: 40px; flex: none;
+  width: 32px; height: 32px; flex: none;
   display: grid; place-items: center;
-  border-radius: 6px; overflow: hidden;
+  border-radius: 5px; overflow: hidden;
   background: var(--monet-secondary-container);
   color: var(--monet-on-secondary-container);
-  font-size: 18px;
+  font-size: 15px;
 }
 .music-cover img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .music-meta { min-width: 0; flex: 1; overflow: hidden; }
-.music-title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.music-artist { color: var(--monet-on-surface-variant); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.music-actions { display: flex; align-items: center; gap: 2px; flex: none; }
-.music-controls { display: flex; align-items: center; justify-content: center; gap: 2px; }
+.music-title { font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.music-artist { color: var(--monet-on-surface-variant); font-size: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.music-actions { display: flex; align-items: center; gap: 1px; flex: none; }
+.music-controls { display: flex; align-items: center; justify-content: center; gap: 1px; }
 .music-btn {
-  width: 30px; height: 30px; border: 0; border-radius: 50%;
+  width: 26px; height: 26px; border: 0; border-radius: 50%;
   background: transparent; color: var(--monet-on-surface); cursor: pointer;
-  font-size: 14px; line-height: 1;
+  font-size: 13px; line-height: 1;
 }
 .music-btn:hover { background: var(--monet-surface-container-highest); }
-.music-btn.primary { width: 34px; height: 34px; background: var(--monet-primary); color: var(--monet-on-primary); }
-.music-btn.wide { width: auto; padding: 0 6px; border-radius: 5px; font-size: 11px; }
-.music-progress { display: flex; align-items: center; gap: 6px; width: 100%; color: var(--monet-on-surface-variant); font-size: 11px; }
+.music-btn.primary { width: 30px; height: 30px; background: var(--monet-primary); color: var(--monet-on-primary); }
+.music-btn.wide { width: auto; padding: 0 5px; border-radius: 5px; font-size: 10px; }
+.music-progress { display: flex; align-items: center; gap: 4px; width: 100%; color: var(--monet-on-surface-variant); font-size: 10px; }
 .music-progress input { flex: 1; min-width: 0; }
-.music-volume { display: flex; align-items: center; gap: 6px; color: var(--monet-on-surface-variant); font-size: 11px; }
+.music-volume { display: flex; align-items: center; gap: 4px; color: var(--monet-on-surface-variant); font-size: 10px; }
 .music-volume input { flex: 1; min-width: 0; width: auto; }
 .music-progress input, .music-volume input { accent-color: var(--monet-primary); }
 .music-prepare { color: var(--monet-on-surface-variant); font-size: 11px; white-space: nowrap; }
@@ -54,14 +54,14 @@
 /* 收起后是一条小卡片，仍然避开右下角的启动面板。 */
 .music-bar.mini {
   width: auto;
-  max-width: min(340px, calc(100vw - 280px));
+  max-width: min(300px, calc(100vw - 280px));
   flex-direction: row;
   align-items: center;
-  gap: 6px;
-  padding: 6px 8px;
+  gap: 4px;
+  padding: 5px 8px;
 }
 .music-bar.mini .music-head { flex: 1; min-width: 0; }
-.music-bar.mini .music-cover { width: 36px; height: 36px; }
+.music-bar.mini .music-cover { width: 28px; height: 28px; }
 .music-bar.mini .music-controls,
 .music-bar.mini .music-progress,
 .music-bar.mini .music-volume,
@@ -120,6 +120,8 @@
   overflow: auto;
   padding-bottom: 16px;
 }
+/* 音乐条固定左下角时，别让最后一行媒体卡片躲在它后面。 */
+.has-music-bar .media-grid { padding-bottom: 150px; }
 .media-card {
   display: flex; flex-direction: column; gap: 4px;
   padding: 7px; border: 1px solid var(--monet-outline-variant); border-radius: 7px;

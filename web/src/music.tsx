@@ -1,3 +1,4 @@
+import { useLocation } from "react-router-dom";
 import {
   createContext,
   useCallback,
@@ -319,6 +320,7 @@ export function useMusic(): MusicApi {
 
 export function MusicBar() {
   const music = useMusic();
+  const location = useLocation();
   const [mini, setMini] = useState<boolean>(() => {
     const saved = localStorage.getItem("hdsl.music.mini");
     if (saved === "1") return true;
@@ -326,6 +328,18 @@ export function MusicBar() {
     // 手机上默认就是一张小卡片；桌面第一次出现时展开。
     return typeof window !== "undefined" && window.matchMedia("(max-width: 860px)").matches;
   });
+  // 播放条只属于主界面与媒体库；其他页面保持播放，但不放控制条。
+  const onMain = location.pathname === "/";
+  const onLibrary = location.pathname === "/transcode"
+    && new URLSearchParams(location.search).get("tab") === "library";
+  const visibleRoute = onMain || onLibrary;
+  const hasTrack = music.status !== "idle" && music.queue.length > 0 && music.current != null;
+  useEffect(() => {
+    if (!visibleRoute || !hasTrack) return;
+    document.body.classList.add("has-music-bar");
+    return () => document.body.classList.remove("has-music-bar");
+  }, [visibleRoute, hasTrack]);
+  if (!visibleRoute) return null;
   if (music.status === "idle" || music.queue.length === 0 || !music.current) return null;
   const track = music.current;
   const total = music.duration || track.duration || 0;

@@ -8,7 +8,6 @@ import { SetupCard } from "../components/SetupCard";
 import { BRAND_LABEL, useLaunchEntry, type LaunchEntry } from "../launchEntry";
 import { BrandIcon } from "../components/BrandIcon";
 import { LogView } from "../components/LogView";
-import { MusicBar } from "../music";
 import { MainSideBar, InstanceGraphic } from "../components/SideBar";
 import { ProgressBar } from "../components/ProgressBar";
 import { StateBadge } from "../components/InstanceIcon";
@@ -248,7 +247,6 @@ export function MainPage() {
         <SetupCard />
       )}
       <LaunchPane />
-      <MusicBar />
       {showProgress && overlayInst && <LaunchProgress inst={overlayInst} />}
       {showRunning && overlayInst && <RunningPane inst={overlayInst} />}
       {brandOverlay && <RunningPaneBrand entry={brandOverlay} />}
