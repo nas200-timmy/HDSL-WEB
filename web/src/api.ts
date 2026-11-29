@@ -823,7 +823,7 @@ export const api = {
 
   /** 运行中改 version → 409；未安装的 version → 400 */
   /** baseUrl 目前只有 claude-web 接受（ANTHROPIC_BASE_URL）；传空串表示清除 */
-  patchBrandInstance: (brand: BrandId, id: string, body: { name?: string; version?: string; baseUrl?: string; nodeRuntime?: string | null; webEnabled?: boolean; versionLocked?: boolean }) =>
+  patchBrandInstance: (brand: BrandId, id: string, body: { name?: string; version?: string; baseUrl?: string; nodeRuntime?: string | null; webEnabled?: boolean; versionLocked?: boolean; accountId?: string | null }) =>
     request<{ instance: BrandInstance }>(
       `/api/brands/${brand}/instances/${encodeURIComponent(id)}`,
       jsonInit("PATCH", body),
@@ -885,6 +885,11 @@ export const api = {
     request<{ taskId: string }>("/api/node/install", jsonInit("POST", body)),
   nodeUninstall: (version: string) =>
     request<{ ok: boolean }>("/api/node/uninstall", jsonInit("POST", { version })),
+  /** Bun 受管运行时：OpenCode 2.x 源码构建用，和 Node 一起管理。 */
+  bunInstall: (body: { version?: string } = {}) =>
+    request<{ taskId: string }>("/api/node/bun/install", jsonInit("POST", body)),
+  bunUninstall: (version: string) =>
+    request<{ ok: boolean }>("/api/node/bun/uninstall", jsonInit("POST", { version })),
   /** 预检一个选择：下拉框在应用前拿它显示「会解析到哪个版本、是否满足」。
    *  `needsPnpm` 为 true 时按安装器的要求判断——有 node 没 pnpm 算不可用。 */
   nodeResolve: (selector: string, brand?: string, needsPnpm?: boolean) =>
@@ -1227,6 +1232,23 @@ export const api = {
       request<TranscodeMediaScan>(
         `/api/transcode/media/scan?path=${encodeURIComponent(path)}&recursive=${recursive ? 1 : 0}&limit=${limit}`,
       ),
+    mediaMetadata: (path: string) =>
+      request<TranscodeMediaMetadata>(
+        `/api/transcode/media/metadata?path=${encodeURIComponent(path)}`,
+      ),
+    mediaPlay: (path: string) =>
+      request<TranscodePlayback>(
+        `/api/transcode/media/play?path=${encodeURIComponent(path)}`,
+      ),
+    mediaPlayStatus: (id: string) =>
+      request<TranscodePlayback>(
+        `/api/transcode/media/play/status?id=${encodeURIComponent(id)}`,
+      ),
+    mediaPlayCancel: (id: string) =>
+      request<{ ok: boolean }>(
+        `/api/transcode/media/play/cancel?id=${encodeURIComponent(id)}`,
+        jsonInit("POST", {}),
+      ),
     plan: (body: { preset?: TranscodePreset; presetId?: string; inputs: string[]; outputDir?: string }) =>
       request<TranscodePlan>("/api/transcode/plan", jsonInit("POST", body)),
     presets: () => request<{ presets: TranscodePresetSummary[] }>("/api/transcode/presets"),
@@ -1565,6 +1587,42 @@ export interface TranscodeMediaListing {
   offset: number;
   total: number;
   entries: TranscodeMediaEntry[];
+}
+
+export interface TranscodeMediaMetadata {
+  path: string;
+  name: string;
+  kind: "video" | "audio" | string;
+  size: number;
+  modified: string;
+  durationSeconds?: number;
+  container?: string;
+  bitrate?: number;
+  title?: string;
+  artist?: string;
+  album?: string;
+  album_artist?: string;
+  track?: string;
+  disc?: string;
+  date?: string;
+  genre?: string;
+  comment?: string;
+  videoCodec: string;
+  audioCodec: string;
+  width: number;
+  height: number;
+  audioChannels: number;
+  hasCover: boolean;
+}
+
+export interface TranscodePlayback {
+  mode?: "direct" | "preparing" | "ready";
+  state?: string;
+  progress?: number;
+  id?: string;
+  url?: string;
+  mime?: string;
+  error?: string;
 }
 
 export interface TranscodeMediaScan {
@@ -2331,6 +2389,8 @@ export interface NodeStatus {
   runtimes: NodeRuntimeInfo[];
   /** 谁在用哪个运行时 */
   consumers: NodeConsumer[];
+  /** Bun 受管运行时（OpenCode 源码构建用），和 Node 并列但互不影响 */
+  bun?: { pinned: string; installed: { version: string; path: string }[] };
 }
 
 export interface NodeChannel {

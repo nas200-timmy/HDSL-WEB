@@ -233,6 +233,8 @@ export interface Account {
   kind: string | null;
   label: string | null;
   model: string | null;
+  /** The catalogue the last pull returned; the first id is the launch default. */
+  models?: string[];
   endpoint: string | null;
   maskedKey: string;
   skinSet?: boolean;
@@ -851,6 +853,30 @@ export interface BrandVersions {
 }
 
 /// 页签行用的平台能力，不触发任何网络请求。
+/// 品牌实例绑定的面板账户（脱敏：不含 key）。
+export interface BrandAccountBinding {
+  id: string;
+  vendor: string;
+  label: string;
+  model: string;
+  protocol?: string;
+}
+
+/// 账户注入的服务器状态；`unsupported` 表示该品牌没有注入契约。
+export interface BrandInjection {
+  state:
+    | "unsupported"
+    | "none"
+    | "missing_account"
+    | "offline_account"
+    | "needs_model"
+    | "pending_start"
+    | "pending_restart"
+    | "applied";
+  mechanism?: "env" | "file";
+  target?: string;
+}
+
 export interface BrandCapabilities {
   platform: string;
   brands: {
@@ -861,6 +887,8 @@ export interface BrandCapabilities {
     terminal?: boolean;
     installable: boolean;
     reason?: string;
+    /** 账户注入能力；缺省按不支持处理（旧后端） */
+    accountInjection?: { supported: boolean; mechanism?: "env" | "file" };
   }[];
 }
 
@@ -911,6 +939,10 @@ export interface BrandInstance {
   disabled?: boolean;
   /** state = running 时的反代地址（/i/<id>/） */
   url?: string;
+  /** 仅 pi-web：面板原生 Pi 页面（/pi/<id>），不要求 pi-web 网关在运行 */
+  nativeUrl?: string;
+  /** 仅 pi-web：当前 release 是否带 Pi SDK 的 CLI */
+  nativeAvailable?: boolean;
   /** 交互终端是否正开着（Hermes：网页与终端互斥，UI 先问再切换） */
   terminalOpen?: boolean;
   /** 仅 pi-web：这个实例起不起网页（false = 仅终端形态） */
@@ -923,6 +955,12 @@ export interface BrandInstance {
   releasePtyAvailable?: boolean;
   /** 仅 pi-web：当前 release 配对的 Pi SDK */
   pairedSdk?: string;
+  /** 绑定的面板账户 key；null = 不注入 */
+  accountId?: string | null;
+  /** 绑定账户的脱敏视图 */
+  account?: BrandAccountBinding | null;
+  /** 账户注入的当前状态 */
+  injection?: BrandInjection;
 }
 
 /// 品牌/zcode 实例的**插件通道**（`GET …/instances/<id>/plugins`）。
@@ -955,6 +993,10 @@ export interface ExternalInstance {
   /** web / tui / hybrid；缺省按 web 处理，兼容旧后端 */
   kind?: BrandKind;
   url?: string;
+  /** 面板原生的 Pi 页面（`/pi/<id>`）；不需要 pi-web 网关在运行 */
+  nativeUrl?: string;
+  /** 这个 release 是否带 Pi SDK 的 CLI（原生页面能否打开） */
+  nativeAvailable?: boolean;
   /** 最近一次启动播报的端口；0/缺省 = 未知（运行中浮层展示用） */
   port?: number;
   /** 品牌实例的版本号；zcode 现在也 pin 一个上游 ref */
@@ -987,6 +1029,12 @@ export interface ExternalInstance {
   releasePtyAvailable?: boolean;
   /** 仅 pi-web：当前 release 配对的 Pi SDK */
   pairedSdk?: string;
+  /** 绑定的面板账户 key；null = 不注入 */
+  accountId?: string | null;
+  /** 绑定账户的脱敏视图 */
+  account?: BrandAccountBinding | null;
+  /** 账户注入的当前状态 */
+  injection?: BrandInjection;
 }
 
 // ---------- 全局应用状态 ----------

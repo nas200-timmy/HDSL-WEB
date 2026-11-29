@@ -38,7 +38,7 @@ public final class TranscodeTerms {
     public static final int VERSION = 1;
 
     private static final String TEXT = """
-            转码功能使用须知
+            媒体与转码功能使用须知
 
             1. 转码会启动外部 ffmpeg 进程，占用本机的 CPU、GPU、内存与磁盘。队列并发、线程数和
                硬件编码器槽位由面板限制，但你仍应确认这台机器承受得住批量编码。

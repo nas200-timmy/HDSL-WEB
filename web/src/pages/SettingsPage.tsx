@@ -740,6 +740,32 @@ function NodeTab() {
     }
   };
 
+  const doInstallBun = async () => {
+    setBusy(true);
+    try {
+      const r = await api.bunInstall();
+      setInstalling(r.taskId);
+      setTaskMsg("running: …");
+    } catch (e) {
+      toast("error", `启动 Bun 下载失败：${errMsg(e)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const doUninstallBun = async (version: string) => {
+    setBusy(true);
+    try {
+      await api.bunUninstall(version);
+      toast("success", `已卸载 Bun ${version}`);
+      reload();
+    } catch (e) {
+      toast("error", `卸载 Bun 失败：${errMsg(e)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const doDefault = async (selection: string) => {
     setBusy(true);
     try {
@@ -1090,6 +1116,33 @@ function NodeTab() {
             打开 nodejs.org
           </button>
         </div>
+      </div>
+
+      <div className="card" style={{ display: "grid", gap: 8, padding: 12 }}>
+        <div className="toolbar-row" style={{ padding: "4px 0", flexWrap: "wrap" }}>
+          <span style={{ fontWeight: 600 }}>Bun（OpenCode 源码构建）</span>
+          <span className="tag plain">钉扎 {status?.bun?.pinned ?? "…"}</span>
+          <span className="spacer" />
+          <button
+            className="btn btn-raised ripple-host"
+            disabled={busy || installing !== null}
+            onClick={() => void doInstallBun()}
+          >
+            {installing ? "下载中…" : "下载 Bun"}
+          </button>
+        </div>
+        {(status?.bun?.installed ?? []).map((bun) => (
+          <div key={bun.version} className="toolbar-row" style={{ padding: "2px 0" }}>
+            <span className="mono">{bun.version}</span>
+            <span className="spacer" />
+            <button className="btn btn-text ripple-host" disabled={busy} onClick={() => void doUninstallBun(bun.version)}>
+              删除
+            </button>
+          </div>
+        ))}
+        <span style={{ fontSize: 12, color: "var(--monet-on-surface-variant)" }}>
+          只给 OpenCode 2.x 的源码模式构建前端用：不参与 dsh / 品牌启动，也不进自举链。安装前需要 Node.js 的 npm。
+        </span>
       </div>
 
     </>

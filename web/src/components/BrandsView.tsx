@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { launchBrandInstance, stopBrandInstance } from "../actions";
@@ -9,6 +10,7 @@ import { CollapsibleNote } from "../components/CollapsibleNote";
 import { ConfirmDialog, Dialog } from "../components/Dialog";
 import { BrandIcon } from "../components/BrandIcon";
 import { HermesEndpointBar } from "../components/HermesEndpointBar";
+import { BrandAccountBar } from "../components/BrandAccountBar";
 import { PopupItem, PopupMenu, PopupSep } from "../components/PopupMenu";
 import { ProgressBar } from "../components/ProgressBar";
 import { ZcodeBuildButton } from "../components/ZcodeBuildDialog";
@@ -172,6 +174,54 @@ export function fallbackTuiBrand(external: ExternalInstance[]): BrandId {
 }
 
 /// 等一拍：停止态与安装进度都是「隔一秒问一次」，用 await 写比嵌套 setTimeout 直白
+/// Version options for a brand whose major lines ship different packages.
+///
+/// OpenCode 1.x installs `opencode-ai`; 2.x installs `@opencode/cli` but serves
+/// an SPA the panel builds from source, so choosing a 2.x version changes both
+/// the install path and the run mode. Grouping the picker keeps that visible.
+function VersionOptions({
+  brand,
+  versions,
+  render,
+}: {
+  brand: BrandKey;
+  versions: string[];
+  render: (version: string) => ReactNode;
+}) {
+  if (brand !== "opencode") {
+    return (
+      <>
+        {versions.map((version) => (
+          <option key={version} value={version}>
+            {render(version)}
+          </option>
+        ))}
+      </>
+    );
+  }
+  const major = (version: string) => Number.parseInt(version.split(".")[0] ?? "0", 10) || 0;
+  const one = versions.filter((version) => major(version) < 2);
+  const two = versions.filter((version) => major(version) >= 2);
+  return (
+    <>
+      {one.length > 0 && (
+        <optgroup label="1.x（opencode-ai）">
+          {one.map((version) => (
+            <option key={version} value={version}>{render(version)}</option>
+          ))}
+        </optgroup>
+      )}
+      {two.length > 0 && (
+        <optgroup label="2.x（源码构建 · 需 Bun）">
+          {two.map((version) => (
+            <option key={version} value={version}>{render(version)}</option>
+          ))}
+        </optgroup>
+      )}
+    </>
+  );
+}
+
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => window.setTimeout(resolve, ms));
 }
@@ -924,16 +974,17 @@ function VersionCard({
               value={selected}
               onChange={(e) => setPicked(e.target.value)}
             >
-              {catalog.map((v) => (
-                <option key={v} value={v}>
-                  {versionOption(
+              <VersionOptions
+                brand={brand}
+                versions={catalog}
+                render={(v) =>
+                  versionOption(
                     v,
                     v === versions?.latest,
                     installed.some((r) => r.version === v),
                     versions?.nodeRequirements?.[v],
                   )}
-                </option>
-              ))}
+              />
               {catalog.length === 0 && <option value="">{I18N["search.no_results_found"]}</option>}
             </select>
             <button
@@ -1639,6 +1690,12 @@ function InstancesCard({
   };
 
   const doOpen = (inst: ExternalInstance) => {
+    // PI WEB's primary surface is the panel-native page; it starts its own
+    // RPC child and does not need the pi-web gateway to be running.
+    if (inst.nativeUrl) {
+      window.open(inst.nativeUrl, "_blank", "noopener");
+      return;
+    }
     // inst.url 已由后端带挂载点前缀（open/list 端点统一在 REST 边界加 base），
     // 直接打开；只有兜底构造的本地路径才需要 withBase。
     if (!confirmCleartextOpen()) return;
@@ -1977,6 +2034,11 @@ function InstancesCard({
                           : ""}
                       </span>
                       {disabled && <span className="tag plain">策略禁用</span>}
+                      {brand === "pi-web" && inst.nativeAvailable && (
+                        <span className="tag plain" title="「打开」进入面板原生的 Pi 页面，不需要启动 pi-web">
+                          原生
+                        </span>
+                      )}
                       {tuiBrand && (
                         <span className="tag plain">{I18N["dsh.brand.tui.tag"]}</span>
                       )}
@@ -2004,6 +2066,7 @@ function InstancesCard({
                           : ""}
                       {inst.state === "error" && inst.error ? ` · ${inst.error}` : ""}
                     </span>
+                    <BrandAccountBar brand={brand} instance={inst} onChanged={() => void refreshExternal()} />
                     {/* Hermes 的 gateway 是个 OpenAI 兼容服务：端点与 key 就在这一行下面，
                         取一次就能拉进账户页当供应商用（docs/brands.md）。 */}
                     {brand === "hermes" && <HermesEndpointBar instanceId={inst.id} running={running} />}
@@ -2034,19 +2097,22 @@ function InstancesCard({
                       title={locked ? I18N["dsh.brand.pi-web.lock.hint"] : undefined}
                       onChange={(e) => void pickVersion(inst, e.target.value)}
                     >
-                      {catalog.map((v) => (
-                        <option key={v} value={v}>
-                          {versionOption(v, false, installed.some((r) => r.version === v),
+                      <VersionOptions
+                        brand={brand}
+                        versions={catalog}
+                        render={(v) =>
+                          versionOption(v, false, installed.some((r) => r.version === v),
                             versions?.nodeRequirements?.[v])}
-                        </option>
-                      ))}
+                      />
                       {/* 上游撤掉的版本会不在目录里：补一条占位，免得选择器回落到别的版本 */}
                       {!catalog.includes(version) && <option value={version}>{version}</option>}
                     </select>
                     <button
-                      className="icon-btn on-variant ripple-host"
+                      className="icon-btn on-variant ripple-host action-btn"
                       style={{ display: tuiBrand ? "none" : undefined }}
-                      title={running ? I18N["dsh.stop"] : I18N["dsh.launch"]}
+                      title={running
+                        ? (brand === "pi-web" ? "停止旧版 Pi Web 网关" : I18N["dsh.stop"])
+                        : (brand === "pi-web" ? "启动旧版 Pi Web 网关（原生界面不需要启动）" : I18N["dsh.launch"])}
                       // "停止"对策略禁用的实例仍然要能点：后端明确允许把被禁用的实例关掉，
                       // 否则政策切换（或面板外改了 policy.json）之后只能看着它跑。
                       disabled={
@@ -2065,9 +2131,10 @@ function InstancesCard({
                       }}
                     >
                       {running ? <CloseIcon size={18} /> : <RocketLaunchIcon size={18} />}
+                      <span className="action-label">{running ? I18N["dsh.stop"] : I18N["dsh.brand.start"]}</span>
                     </button>
                     <button
-                      className="icon-btn on-variant ripple-host"
+                      className="icon-btn on-variant ripple-host action-btn"
                       title={webShellEnabled ? I18N["terminal.open"] : I18N["terminal.unavailable"]}
                       disabled={!webShellEnabled || installing || disabled}
                       onClick={() => {
@@ -2080,22 +2147,25 @@ function InstancesCard({
                       }}
                     >
                       <TerminalIcon size={18} />
+                      <span className="action-label">{I18N["terminal.open"]}</span>
                     </button>
                     <button
-                      className="icon-btn on-variant ripple-host"
+                      className="icon-btn on-variant ripple-host action-btn"
                       style={{ display: terminalOnly ? "none" : undefined }}
-                      title={I18N["dsh.brand.open"]}
-                      disabled={!running || disabled}
+                      title={inst.nativeUrl ? "打开面板原生 Pi" : I18N["dsh.brand.open"]}
+                      disabled={(!running && !inst.nativeUrl) || disabled}
                       onClick={() => doOpen(inst)}
                     >
                       <PublicIcon size={18} />
+                      <span className="action-label">{I18N["dsh.brand.open"]}</span>
                     </button>
                     <button
-                      className="icon-btn on-variant ripple-host"
+                      className="icon-btn on-variant ripple-host action-btn"
                       title={I18N["dsh.instance.menu"]}
                       onClick={(e) => setMenuAnchor({ el: e.currentTarget, inst })}
                     >
                       <MoreVertIcon size={18} />
+                      <span className="action-label">{I18N["dsh.instance.menu"]}</span>
                     </button>
                   </span>
                 </div>

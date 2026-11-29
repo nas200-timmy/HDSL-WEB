@@ -22,6 +22,7 @@ import com.google.gson.JsonObject;
 import jakarta.servlet.http.HttpServlet;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import org.jackhuang.hmcl.dsh.BunRuntimeManager;
 import org.jackhuang.hmcl.dsh.DshNodeRuntime;
 import org.jackhuang.hmcl.dsh.NodeChannels;
 import org.jackhuang.hmcl.dsh.NodeRelease;
@@ -83,6 +84,7 @@ public final class NodeApiServlet extends HttpServlet {
         body.add("channels", view.get("channels"));
         body.add("runtimes", view.get("runtimes"));
         body.add("consumers", view.get("consumers"));
+        body.add("bun", bunStatus());
         Json.writePreservingNulls(response, body);
     }
 
@@ -115,6 +117,14 @@ public final class NodeApiServlet extends HttpServlet {
         }
         if (path.equals("/gc")) {
             gc(request, response);
+            return;
+        }
+        if (path.equals("/bun/install")) {
+            installBun(request, response);
+            return;
+        }
+        if (path.equals("/bun/uninstall")) {
+            uninstallBun(request, response);
             return;
         }
         Json.error(response, HttpServletResponse.SC_NOT_FOUND, "unknown endpoint");
@@ -420,6 +430,61 @@ public final class NodeApiServlet extends HttpServlet {
 
     /// The status half: the system probe and the flat `managed` list the old
     /// SPA still reads, plus the fields the new page needs.
+    /// The Bun runtimes the panel manages, beside the Node.js ones.
+    ///
+    /// Bun is a build tool for the OpenCode source build, not a runtime every
+    /// instance needs: this list is shown on the Node.js page and nothing else
+    /// consumes it yet.
+    private static JsonObject bunStatus() {
+        JsonObject bun = new JsonObject();
+        bun.addProperty("pinned", BunRuntimeManager.PINNED);
+        JsonArray installed = new JsonArray();
+        for (BunRuntimeManager.BunRuntime runtime : BunRuntimeManager.listInstalled()) {
+            JsonObject entry = new JsonObject();
+            entry.addProperty("version", runtime.version());
+            entry.addProperty("path", runtime.directory().toString());
+            installed.add(entry);
+        }
+        bun.add("installed", installed);
+        return bun;
+    }
+
+    /// `POST /api/node/bun/install` `{version?}` — download one Bun through npm.
+    private void installBun(HttpServletRequest request, HttpServletResponse response) throws IOException {
+        JsonObject body = parseBody(request);
+        String requested = stringField(body, "version");
+        String version = requested == null || requested.isBlank()
+                ? BunRuntimeManager.PINNED : requested.trim();
+        TaskService.Task task = tasks.submit("bun-install", null, live -> {
+            live.update("Installing Bun " + version, -1);
+            BunRuntimeManager.BunRuntime installed = BunRuntimeManager.install(version,
+                    stage -> live.update(stage, -1));
+            return "Installed Bun " + installed.version();
+        });
+        Json.write(response, Map.of("taskId", task.id()));
+        AuditLog.log(AuditLog.Channel.WEB, "bun.install", version, "submitted",
+                actorOf(request), request.getRemoteAddr());
+    }
+
+    /// `POST /api/node/bun/uninstall` `{version}` — remove one Bun runtime.
+    private void uninstallBun(HttpServletRequest request, HttpServletResponse response) throws IOException {
+        JsonObject body = parseBody(request);
+        String version = stringField(body, "version");
+        if (version == null || version.isBlank()) {
+            Json.error(response, HttpServletResponse.SC_BAD_REQUEST, "version is required");
+            return;
+        }
+        try {
+            BunRuntimeManager.uninstall(version);
+        } catch (org.jackhuang.hmcl.dsh.DshException e) {
+            Json.error(response, HttpServletResponse.SC_BAD_REQUEST, e.getMessage());
+            return;
+        }
+        AuditLog.log(AuditLog.Channel.WEB, "bun.uninstall", version, "success",
+                actorOf(request), request.getRemoteAddr());
+        Json.write(response, Map.of("ok", true));
+    }
+
     private JsonObject status() {
         JsonObject body = new JsonObject();
         DshNodeRuntime system = DshNodeRuntime.detect().orElse(null);

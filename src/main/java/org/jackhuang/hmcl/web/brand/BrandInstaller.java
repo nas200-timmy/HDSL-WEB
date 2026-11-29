@@ -960,12 +960,22 @@ public final class BrandInstaller {
         if (mode != Mode.FULL && brand != Brand.PI_WEB) {
             throw new BrandException(brand.id() + " has no terminal-only release; only pi-web does");
         }
+        if (brand == Brand.OPENCODE && OpenCodeSource.isV2(version) && !OpenCodeSource.isSource(version)) {
+            throw new BrandException("OpenCode " + version + " predates base-path support (2.4.0);"
+                    + " install 2.4.0 or newer to run it under /i/<id>/");
+        }
         Sink message = new Sink(progress);
         Path releases = brandRoot.resolve(RELEASES_DIR);
         Path target = releases.resolve(version);
         boolean installed = brand == Brand.PI_WEB
                 ? releaseUsable(brand, target, mode)
                 : Files.exists(target.resolve(brand.installMarker()));
+        if (installed && brand == Brand.OPENCODE && OpenCodeSource.isSource(version)
+                && OpenCodeSource.dist(brandRoot, version) == null) {
+            // A 2.x release whose UI build failed has the package marker but no
+            // app-dist; treat it as incomplete so a retry finishes the build.
+            installed = false;
+        }
         if (installed && brand == Brand.OCTOP) {
             // A source-built release has the same marker; asking for the
             // package layout must replace it, not report "already installed".
@@ -1024,7 +1034,7 @@ public final class BrandInstaller {
                         .or(DshNodeRuntime::detectWithPnpm)
                 : DshNodeRuntime.detectWithPnpm())
                 .orElseThrow(() -> new BrandException("Node.js was not found on PATH and no panel-managed runtime "
-                        + "is installed; installing " + brand.npmPackage() + " needs one. "
+                        + "is installed; installing " + brand.npmPackage(version) + " needs one. "
                         + "Open Settings -> Node.js for a one-click managed runtime, or install Node.js yourself."));
         if (!runtime.canManagePlugins()) {
             throw new BrandException(runtime.pnpmMissing("installing " + brand.sourceLabel()).getMessage());
@@ -1052,7 +1062,7 @@ public final class BrandInstaller {
 
         List<String> command = new ArrayList<>(List.of(
                 pnpm, "add", "--dir", target.toString(),
-                brand.npmPackage() + "@" + version,
+                brand.npmPackage(version) + "@" + version,
                 "--reporter=append-only",
                 "--registry=" + registry,
                 "--config.dangerously-allow-all-builds=true"));
@@ -1068,8 +1078,8 @@ public final class BrandInstaller {
                 || brand.prefersHoistedNodeModules()) {
             command.add("--config.node-linker=hoisted");
         }
-        message.accept("Installing " + brand.npmPackage() + " " + version);
-        LOG.info("Installing " + brand.npmPackage() + " " + version + ": " + String.join(" ", command));
+        message.accept("Installing " + brand.npmPackage(version) + " " + version);
+        LOG.info("Installing " + brand.npmPackage(version) + " " + version + ": " + String.join(" ", command));
 
         Path log = brandRoot.resolve(INSTALL_LOG);
         try (OutputStreamAppend output = new OutputStreamAppend(log);
@@ -1089,14 +1099,14 @@ public final class BrandInstaller {
             }
             int code = output.exitCode();
             if (code != 0) {
-                throw new BrandException(brand.npmPackage() + " " + version + " failed to install (exit " + code
+                throw new BrandException(brand.npmPackage(version) + " " + version + " failed to install (exit " + code
                         + "): " + tail);
             }
         } catch (IOException e) {
-            throw new BrandException("Failed to run pnpm for " + brand.npmPackage(), e);
+            throw new BrandException("Failed to run pnpm for " + brand.npmPackage(version), e);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            throw new BrandException("Installing " + brand.npmPackage() + " was interrupted", e);
+            throw new BrandException("Installing " + brand.npmPackage(version) + " was interrupted", e);
         }
 
         // The extensionless `.bin/<tool>` is a POSIX shim; on Windows the
@@ -1105,14 +1115,18 @@ public final class BrandInstaller {
         // because only the `.cmd` exists there.
         if (!Files.exists(bin)
                 && org.jackhuang.hmcl.util.platform.Executables.resolve(bin.toString()).isEmpty()) {
-            throw new BrandException(brand.npmPackage() + " " + version
+            throw new BrandException(brand.npmPackage(version) + " " + version
                     + " installed without its executable (" + bin + "); the package's install scripts may have "
                     + "been skipped or failed — see " + log);
         }
+        if (brand == Brand.OPENCODE && OpenCodeSource.isSource(version)) {
+            message.accept("Building the OpenCode " + version + " web UI from source");
+            OpenCodeSource.build(version, brandRoot, message);
+        }
         handReleaseToAgent(target);
         pointCurrentAt(brandRoot, target);
-        message.accept("Installed " + brand.npmPackage() + " " + version);
-        LOG.info("Installed " + brand.npmPackage() + " " + version + " into " + target);
+        message.accept("Installed " + brand.npmPackage(version) + " " + version);
+        LOG.info("Installed " + brand.npmPackage(version) + " " + version + " into " + target);
     }
 
     /// The PI WEB install: one pnpm command adds the web app and the Pi SDK it
@@ -1134,7 +1148,7 @@ public final class BrandInstaller {
         }
         DshNodeRuntime runtime = DshNodeRuntime.detectWithPnpm()
                 .orElseThrow(() -> new BrandException("Node.js was not found on PATH and no panel-managed runtime "
-                        + "is installed; installing " + brand.npmPackage() + " needs one. "
+                        + "is installed; installing " + brand.npmPackage(version) + " needs one. "
                         + "Open Settings -> Node.js for a one-click managed runtime, or install Node.js yourself."));
         if (!runtime.canManagePlugins()) {
             throw new BrandException(runtime.pnpmMissing("installing " + brand.sourceLabel()).getMessage());
@@ -1158,7 +1172,7 @@ public final class BrandInstaller {
 
         List<String> command = new ArrayList<>(List.of(pnpm, "add", "--dir", target.toString()));
         if (mode == Mode.FULL) {
-            command.add(brand.npmPackage() + "@" + version);
+            command.add(brand.npmPackage(version) + "@" + version);
         }
         command.add(Brand.PI_SDK_PACKAGE + "@" + sdk);
         command.add("--reporter=append-only");
@@ -1169,7 +1183,7 @@ public final class BrandInstaller {
         }
 
         message.accept(mode == Mode.FULL
-                ? "Installing " + brand.npmPackage() + " " + version + " with Pi " + sdk
+                ? "Installing " + brand.npmPackage(version) + " " + version + " with Pi " + sdk
                 : "Installing only the Pi terminal (" + Brand.PI_SDK_PACKAGE + "@" + sdk + "), without the web app");
         LOG.info("Installing " + brand.sourceLabel() + " " + version + " (" + mode + "): "
                 + String.join(" ", command));
@@ -1212,7 +1226,7 @@ public final class BrandInstaller {
                     + ") is missing after the install; see " + log);
         }
         if (mode == Mode.FULL && !Files.exists(target.resolve("node_modules/.bin/pi-web"))) {
-            throw new BrandException(brand.npmPackage() + " " + version
+            throw new BrandException(brand.npmPackage(version) + " " + version
                     + " installed without its executable; see " + log);
         }
 
@@ -3243,9 +3257,15 @@ public final class BrandInstaller {
     /// @return the prefix, or `null`
     public static @Nullable Path packageDir(Brand brand, Path brandRoot, String version) {
         Path candidate = brandRoot.resolve(RELEASES_DIR).resolve(version);
-        return releaseUsable(brand, candidate)
-                ? candidate
-                : null;
+        if (!releaseUsable(brand, candidate)) {
+            return null;
+        }
+        // A 2.x release is only usable once its source-built UI exists: the
+        // package alone has no page the proxy could serve.
+        if (brand == Brand.OPENCODE && OpenCodeSource.isSource(version) && OpenCodeSource.dist(brandRoot, version) == null) {
+            return null;
+        }
+        return candidate;
     }
 
     /// The release a new instance should default to: the `current` link's

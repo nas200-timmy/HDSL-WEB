@@ -655,6 +655,155 @@ select.input {
   white-space: nowrap;
 }
 
+/* 品牌实例的账户行：下拉 + 保存 + 注入状态。桌面不额外占一整行的高度感，
+   窄屏由 mobile.css 拉通。 */
+.brand-account {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--monet-on-surface-variant);
+}
+.brand-account-label {
+  flex: 0 0 auto;
+}
+.brand-account .brand-account-select {
+  height: 30px;
+  min-height: 30px;
+  padding: 0 6px;
+  max-width: 240px;
+  font-size: 12px;
+}
+.brand-account-save {
+  flex: 0 0 auto;
+  padding: 2px 8px;
+}
+.brand-account-state {
+  flex: 0 0 auto;
+  padding: 2px 8px;
+  border: 1px solid var(--monet-outline-variant);
+  border-radius: 999px;
+  font-size: 11px;
+}
+.brand-account-state.ok {
+  color: #1e7b34;
+}
+.brand-account-state.warn {
+  color: #9a6700;
+}
+.brand-account-state.bad {
+  color: #b3261e;
+}
+.brand-account-state.muted {
+  opacity: 0.75;
+}
+.brand-account-fix {
+  flex: 0 0 auto;
+  padding: 2px 8px;
+  font-size: 12px;
+}
+.brand-account-hint {
+  flex: 0 0 100%;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--monet-error);
+}
+
+/* 账户 → 添加账户：供应商列表。搜索只过滤，列表自己滚动，不铺成标签云。 */
+.account-provider-picker {
+  display: flex;
+  flex-direction: column;
+  max-height: 260px;
+  overflow-y: auto;
+  border: 1px solid var(--monet-outline-variant);
+  border-radius: 6px;
+  background: var(--monet-surface-container-lowest);
+}
+.account-provider-group {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 6px 10px 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--monet-on-surface-variant);
+  background: var(--monet-surface-container-lowest);
+  border-bottom: 1px solid color-mix(in srgb, var(--monet-outline-variant) 55%, transparent);
+}
+.account-provider-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding: 7px 10px;
+  text-align: left;
+  border-bottom: 1px solid color-mix(in srgb, var(--monet-outline-variant) 45%, transparent);
+}
+.account-provider-option:hover {
+  background: var(--monet-on-surface-variant-transparent-38);
+}
+.account-provider-option.selected {
+  background: var(--monet-secondary-container-transparent-50);
+}
+.account-provider-option:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.account-provider-main {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.account-provider-name {
+  font-size: 12px;
+  font-weight: 600;
+}
+.account-provider-id {
+  font-family: var(--mono-font, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 10px;
+  color: var(--monet-on-surface-variant);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.account-provider-meta {
+  flex: none;
+  font-size: 10px;
+  color: var(--monet-on-surface-variant);
+  white-space: nowrap;
+}
+.account-provider-empty {
+  padding: 16px 10px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--monet-on-surface-variant);
+}
+.account-provider-selected {
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--monet-on-surface-variant);
+  overflow-wrap: anywhere;
+}
+
+/* 账户详情：三个字段一行，避免“默认模型”右边留一块空白。 */
+.account-connect-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+@media (max-width: 900px) {
+  .account-connect-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* 行内操作按钮的文字标签：桌面只显示图标，窄屏才铺开成按钮。 */
+.action-label {
+  display: none;
+}
+
 .divider {
   height: 1px;
   background: var(--monet-outline-variant);
@@ -1973,5 +2122,20 @@ select.input {
 
   .seed-variant-actions {
     justify-content: flex-end;
+  }
+}
+
+/* 账户管理：复用聊天的两栏 provider 样式，弹窗里给一个最小高度 */
+.account-manager {
+  min-height: 320px;
+}
+
+@media (max-width: 760px) {
+  .account-manager .chat-provider-list {
+    width: auto;
+    min-width: 0;
+  }
+  .account-manager .chat-provider-items {
+    max-height: 34vh;
   }
 }

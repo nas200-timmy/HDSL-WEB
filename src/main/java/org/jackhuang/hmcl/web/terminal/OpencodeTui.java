@@ -78,6 +78,10 @@ public final class OpencodeTui implements BrandTui {
         // postinstall always names it opencode.exe, POSIX included.
         candidates.add("opencode-ai/bin/opencode.exe");
         candidates.add("opencode-ai/bin/opencode");
+        // 2.x publishes the CLI as @opencode/cli and ships the same native
+        // binary inside it; this is the path the launcher itself ends up at.
+        candidates.add("@opencode/cli/bin/opencode.exe");
+        candidates.add("@opencode/cli/bin/opencode");
         for (String suffix : platformSuffixes(arch)) {
             // Unscoped platform packages: opencode-<os>-<arch>[-baseline][-musl].
             candidates.add("opencode-" + os + "-" + arch + suffix + "/bin/opencode");
@@ -92,6 +96,27 @@ public final class OpencodeTui implements BrandTui {
             Path candidate = packageDir.resolve("node_modules").resolve(relative);
             if (Files.isRegularFile(candidate)) {
                 return candidate;
+            }
+        }
+        // pnpm's isolated layout keeps optional platform packages inside
+        // `.pnpm/@opencode+cli-<os>-<arch>@<version>/node_modules/...`, which
+        // the top-level candidates above do not see.
+        Path store = packageDir.resolve("node_modules").resolve(".pnpm");
+        if (Files.isDirectory(store)) {
+            try (var dirs = Files.list(store)) {
+                for (Path dir : dirs.toList()) {
+                    String name = dir.getFileName().toString();
+                    if (!name.startsWith("@opencode+cli-" + os + "-" + arch)) {
+                        continue;
+                    }
+                    for (String relative : List.of("@opencode/cli-" + os + "-" + arch + "/bin/opencode",
+                            "@opencode/cli-" + os + "-" + arch + "/bin/opencode.exe")) {
+                        Path candidate = dir.resolve("node_modules").resolve(relative);
+                        if (Files.isRegularFile(candidate)) {
+                            return candidate;
+                        }
+                    }
+                }
             }
         }
         throw new IOException("opencode native binary missing under " + packageDir

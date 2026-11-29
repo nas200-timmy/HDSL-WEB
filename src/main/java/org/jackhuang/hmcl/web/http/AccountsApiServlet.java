@@ -27,6 +27,7 @@ import com.google.gson.JsonPrimitive;
 import jakarta.servlet.http.HttpServlet;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import org.jackhuang.hmcl.dsh.AccountModels;
 import org.jackhuang.hmcl.dsh.DshAccount;
 import org.jackhuang.hmcl.dsh.DshException;
 import org.jackhuang.hmcl.dsh.DshInstance;
@@ -333,6 +334,12 @@ public final class AccountsApiServlet extends HttpServlet {
                 models.add(model);
             }
             body.add("models", models);
+            // Pulling is the save: what the endpoint listed is what the next
+            // launch hands the instance. An empty answer keeps the previous
+            // list — a transient failure must not erase a good catalogue.
+            if (!answer.empty()) {
+                AccountModels.remember(account.key(), answer.models());
+            }
             if (answer.empty() && answer.failure() != null) {
                 body.addProperty("note", answer.failure());
             }
@@ -438,6 +445,7 @@ public final class AccountsApiServlet extends HttpServlet {
         // choices and the launcher-wide one. An instance left pointing at a
         // gone account would launch with no key and only a log line to say why.
         String key = account.key();
+        AccountModels.forget(key);
         for (DshInstance instance : DshInstanceManager.list()) {
             if (key.equals(DshInstanceSettings.accountKey(instance))) {
                 DshInstanceSettings.setAccountKey(instance, null);
@@ -492,6 +500,11 @@ public final class AccountsApiServlet extends HttpServlet {
         json.add("endpoint", account.endpoint() == null ? JsonNull.INSTANCE : new JsonPrimitive(account.endpoint()));
         String key = account.apiKey() == null ? "" : account.apiKey().trim();
         json.add("maskedKey", key.isEmpty() ? JsonNull.INSTANCE : new JsonPrimitive(maskKey(key)));
+        JsonArray models = new JsonArray();
+        for (String model : AccountModels.list(account.key())) {
+            models.add(model);
+        }
+        json.add("models", models);
         if (account.skin() != null) {
             json.addProperty("skinSet", true);
         }

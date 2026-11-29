@@ -127,6 +127,7 @@ public final class BrandApiServlet extends HttpServlet {
         BrandCatalog.bind(config.dataDir);
         this.instanceTerminal = new InstanceTerminal(config, terminals, terminalTickets, auth,
                 developerAuth, developerElevation, tlsActive, emergency);
+        BrandPaths.bind(config.dataDir);
         Path base = config.dataDir.resolve("brands");
         for (Brand brand : Brand.values()) {
             Path root = base.resolve(brand.id());
@@ -191,6 +192,13 @@ public final class BrandApiServlet extends HttpServlet {
             if (reason != null) {
                 entry.addProperty("reason", reason);
             }
+            JsonObject account = new JsonObject();
+            account.addProperty("supported", BrandAccounts.supports(brand));
+            String mechanism = BrandAccounts.mechanism(brand);
+            if (mechanism != null) {
+                account.addProperty("mechanism", mechanism);
+            }
+            entry.add("accountInjection", account);
             array.add(entry);
         }
         JsonObject body = new JsonObject();
@@ -881,7 +889,37 @@ public final class BrandApiServlet extends HttpServlet {
             }
             patched = patched.withNodeRuntime(selector);
         }
+        if (body.has("accountId")) {
+            com.google.gson.JsonElement element = body.get("accountId");
+            String account = element.isJsonNull() ? null : element.getAsString().trim();
+            if (account != null && account.isBlank()) {
+                account = null;
+            }
+            if (account != null) {
+                if (!BrandAccounts.supports(brand)) {
+                    Json.error(response, HttpServletResponse.SC_BAD_REQUEST,
+                            brand.id() + " has no documented account injection");
+                    return;
+                }
+                org.jackhuang.hmcl.dsh.DshAccount bound = BrandAccounts.find(account);
+                if (bound == null) {
+                    Json.error(response, HttpServletResponse.SC_BAD_REQUEST,
+                            "unknown account: " + account);
+                    return;
+                }
+                if (bound.kind() == org.jackhuang.hmcl.dsh.DshAccount.AccountKind.OFFLINE) {
+                    Json.error(response, HttpServletResponse.SC_BAD_REQUEST,
+                            "an offline account carries no key to inject");
+                    return;
+                }
+            }
+            patched = patched.withAccount(account);
+        }
         ref.manager().update(patched);
+        if (body.has("accountId")) {
+            AuditLog.log(AuditLog.Channel.WEB, "brand.account", brand.id() + "/" + id, "success",
+                    actorOf(request), request.getRemoteAddr());
+        }
         if (body.has("nodeRuntime")) {
             AuditLog.log(AuditLog.Channel.WEB, "brand.node", brand.id() + "/" + id, "success",
                     actorOf(request), request.getRemoteAddr());
@@ -905,6 +943,7 @@ public final class BrandApiServlet extends HttpServlet {
         }
         instanceTerminal.close(brand.id(), id);
         ref.manager().delete(id);
+        BrandAccounts.forget(id);
         policy.reconcile(brand, ref.manager().list().stream().map(BrandInstance::id).toList());
         AuditLog.log(AuditLog.Channel.WEB, "brand.instance.delete", brand.id() + "/" + id,
                 AuthFilter.selfDirected(request, brand.id(), id) ? "self_delete" : "success",
@@ -938,6 +977,13 @@ public final class BrandApiServlet extends HttpServlet {
             Json.error(response, HttpServletResponse.SC_CONFLICT,
                     "tui_only: " + brand.id()
                             + " instances are terminal-only; open the terminal instead of launching a web process");
+            return;
+        }
+        if (brand == Brand.OPENCODE && OpenCodeSource.isV2(instance.version())
+                && !OpenCodeSource.isSource(instance.version())) {
+            Json.error(response, HttpServletResponse.SC_CONFLICT,
+                    "unsupported_version: OpenCode " + instance.version()
+                            + " has no base-path support; install 2.4.0 or newer");
             return;
         }
         if (refuseDisabled(brand, id, response)) {
@@ -1136,8 +1182,10 @@ public final class BrandApiServlet extends HttpServlet {
                     brand.terminalCoexistsWithWeb()
                             ? () -> { }
                             : () -> BrandRuntime.stop(id),
-                    resume -> tui.target(packageDir, ref.manager().homeDirectory(instance),
-                            ref.manager().workspaceDirectory(instance), id, resume));
+                    resume -> BrandAccounts.attach(brand, instance,
+                            tui.target(packageDir, ref.manager().homeDirectory(instance),
+                                    ref.manager().workspaceDirectory(instance), id, resume),
+                            ref.manager().homeDirectory(instance)));
             Json.write(response, body);
         } catch (InstanceTerminal.Refused e) {
             InstanceTerminal.write(request, response, e);
@@ -1196,6 +1244,15 @@ public final class BrandApiServlet extends HttpServlet {
             return;
         }
         if (refuseDisabled(brand, id, response)) {
+            return;
+        }
+        // PI WEB's primary surface is the panel-native page now. It does not
+        // need the pi-web gateway to be running: the page starts its own RPC
+        // child in the instance home.
+        if (brand == Brand.PI_WEB && nativeAvailable(brand, instance)) {
+            JsonObject body = new JsonObject();
+            body.addProperty("url", nativeUrl(instance));
+            Json.write(response, body);
             return;
         }
         if (brand.isTui()) {
@@ -1814,13 +1871,56 @@ public final class BrandApiServlet extends HttpServlet {
         // Hermes' web mode and its terminal are exclusive; the UI asks before a
         // click ends the other mode, so it needs the server's answer (a browser
         // that never opened a terminal still has to know one is running).
-        body.addProperty("terminalOpen", instanceTerminal.isOpen(brand.id(), instance.id()));
+        boolean terminalOpen = instanceTerminal.isOpen(brand.id(), instance.id());
+        body.addProperty("terminalOpen", terminalOpen);
         if (status.error() != null) {
             body.addProperty("error", status.error());
         }
         if (status.state() == BrandRuntime.State.RUNNING) {
             body.addProperty("url", openUrl(brand, instance, request));
         }
+        if (brand == Brand.PI_WEB) {
+            boolean available = nativeAvailable(brand, instance);
+            body.addProperty("nativeAvailable", available);
+            if (available) {
+                body.addProperty("nativeUrl", nativeUrl(instance));
+            }
+        }
+        String accountId = instance.accountId();
+        if (accountId == null || accountId.isBlank()) {
+            body.add("accountId", com.google.gson.JsonNull.INSTANCE);
+            body.add("account", com.google.gson.JsonNull.INSTANCE);
+        } else {
+            body.addProperty("accountId", accountId);
+            org.jackhuang.hmcl.dsh.DshAccount account = BrandAccounts.find(accountId);
+            if (account == null) {
+                body.add("account", com.google.gson.JsonNull.INSTANCE);
+            } else {
+                JsonObject bound = new JsonObject();
+                bound.addProperty("id", account.key());
+                bound.addProperty("vendor", account.vendorId());
+                bound.addProperty("label", account.label() == null || account.label().isBlank()
+                        ? account.vendorId() : account.label());
+                bound.addProperty("model", account.modelOrDefault());
+                org.jackhuang.hmcl.dsh.DshVendor vendor =
+                        org.jackhuang.hmcl.dsh.DshVendor.byId(account.vendorId());
+                if (vendor != null) {
+                    bound.addProperty("protocol", vendor.api());
+                }
+                body.add("account", bound);
+            }
+        }
+        boolean active = status.state() == BrandRuntime.State.RUNNING || terminalOpen;
+        BrandAccounts.Status injection = BrandAccounts.status(brand, instance, active);
+        JsonObject inj = new JsonObject();
+        inj.addProperty("state", injection.state());
+        if (injection.mechanism() != null) {
+            inj.addProperty("mechanism", injection.mechanism());
+        }
+        if (injection.target() != null) {
+            inj.addProperty("target", injection.target());
+        }
+        body.add("injection", inj);
         return body;
     }
 
@@ -1832,6 +1932,23 @@ public final class BrandApiServlet extends HttpServlet {
         return org.jackhuang.hmcl.dsh.NodeSelection.parse(brandDefault).isInherit()
                 ? org.jackhuang.hmcl.setting.SettingsManager.settings().defaultNodeRuntime()
                 : brandDefault;
+    }
+
+    /// Whether the installed release ships the Pi SDK's CLI, which is what the
+    /// native page runs. A terminal-only Pi release still qualifies.
+    private boolean nativeAvailable(Brand brand, BrandInstance instance) {
+        Path root = config.dataDir.resolve("brands").resolve(brand.id());
+        Path packageDir = BrandInstaller.packageDir(brand, root, instance.version());
+        return packageDir != null && java.nio.file.Files.isRegularFile(packageDir
+                .resolve("node_modules")
+                .resolve(Brand.PI_SDK_PACKAGE)
+                .resolve("dist/bundle/cli.js"));
+    }
+
+    /// `/pi/<id>` for this instance, mount-aware.
+    private String nativeUrl(BrandInstance instance) {
+        String base = config.basePath == null ? "" : config.basePath.replaceAll("/+$", "");
+        return base + "/pi/" + instance.id();
     }
 
     /// Where the browser reaches a running instance: the panel's own mount —

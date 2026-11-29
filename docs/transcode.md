@@ -1145,3 +1145,64 @@ B 才是“全编码源码构建”的完整形态，已在 Linux 落地（`full
 
 - Linux 的 ffmpeg 获取顺序：本文按「镜像自带 → apt/dnf → 教程 → 源码编译」写；静态包下载是否也作为 Linux 可选源，待实现前确认。
 - `.3fui` 导入导出为可选适配器，不是首发阻塞项；是否首发送，取决于全量预设的字段映射成本。
+## 媒体库与播放（v0.6.97）
+
+「媒体与转码」不只是批量编码，也直接消费媒体根里的文件。实现刻意复用已有的
+`MediaBrowser`（路径越界/symlink 校验）和 `TranscodeRuntime`（ffprobe/ffmpeg），
+不引入第二套媒体服务。
+
+### 播放决策
+
+| 文件 | 处理 |
+|---|---|
+| 浏览器支持的容器/编码（MP4/H.264/AAC、WebM、MP3/FLAC/WAV…） | 直接 `GET /media/stream`，支持 Range |
+| H.264 + AAC/MP3 但在 MKV/AVI/MOV 等容器 | ffmpeg `-c copy` remux 到 MP4 缓存，秒级 |
+| HEVC/AC3/其他编码 | ffmpeg 转 H.264/AAC MP4 缓存（veryfast / crf 23） |
+| 不支持的音频编码 | ffmpeg 转 AAC `.m4a` 缓存 |
+
+没有 HLS：准备好的文件用普通 Range 播放，因此可以像本地文件一样拖动进度；
+代价是第一次打开要等准备完成。播放缓存位于 `<data>/transcode/media-playback/`，
+键包含路径、大小、mtime 与模式；超过 7 天的文件在启动时清理。转码/remux 限 2 个
+并发，前端轮询 `/media/play/status` 显示百分比，关闭播放器会取消未完成的作业。
+
+### API
+
+```
+GET  /api/transcode/media/stream?path=…           原始文件，Range/HEAD
+GET  /api/transcode/media/metadata?path=…         归一化元数据（时长/编码/标签/封面标记）
+GET  /api/transcode/media/cover?path=…            内嵌封面或同目录 cover/folder/front 图
+GET  /api/transcode/media/thumb?path=…&w=640      视频缩略图（10% 处一帧，缓存）
+GET  /api/transcode/media/play?path=…             播放决策；需要准备时返回 id
+GET  /api/transcode/media/play/status?id=…        准备进度/ready URL/错误
+POST /api/transcode/media/play/cancel?id=…        取消准备
+GET  /api/transcode/media/playback/stream?id=…    已准备好的 MP4/M4A，Range
+```
+
+所有媒体接口都在 `TranscodeFeatureFilter` 后面，功能关闭时和别的转码 API 一样 404。
+
+### 前端
+
+- 侧栏「媒体与转码 → 媒体库」：文件夹浏览、视频/音乐筛选、搜索、面包屑、刷新。
+- 视频卡片使用 ffmpeg 缩略图；点击打开播放器，准备中转圈显示百分比，完成后用原生
+  `<video controls>` 播放；失败时提示可用「准备文件」生成副本。
+- 音乐：文件夹为单位的队列（`scan` 递归、按路径排序），跨页面保持播放；状态机
+  idle → loading → playing ↔ paused → error，支持上一首/下一首、进度、音量、随机、
+  单曲/全部循环；封面来自 `metadata.hasCover`。
+- 播放条只出现在主界面（`/`）与媒体库（`/transcode?tab=library`），其余页面保持
+  播放但不放控制条。展开时是左下角一块紧凑的竖卡片（300px）：顶部封面/歌名/来源，
+  中部媒体控制，底部短进度条和音量；左边缘对齐左侧栏右侧（220px），右下角的启动
+  面板保持独立，互不遮挡。
+- 刷新页面不丢队列：队列、当前曲目、进度、音量、循环/随机写入
+  `hdsl.music.state`，恢复后控制条停在原位置并显示「暂停」；点播放会重新准备
+  播放 URL，从上次进度继续。音频本身按浏览器策略不会自动续播。
+- 键盘操作（只在播放条出现的页面生效，输入框/弹窗内不抢键）：空格播放/暂停，
+  ←/→ 快退/快进 5 秒，↑/↓ 音量 ±5%，N/P 下一首/上一首；卡片底部直接显示这些键位。
+- 播放条可收起为小卡片（封面/标题/播放/展开/关闭），状态记在 `hdsl.music.mini`；
+  手机首次出现默认卡片，展开态停在底部启动栏上方并隐藏音量。
+
+### 已知边界
+
+- 不做 HLS、字幕轨选择、音频轨选择、播放列表数据库或“最近观看”；文件夹就是队列。
+- 转码/remux 第一次打开要等整份文件准备完；长片可能几十秒到几分钟。
+- 缩略图/封面是同步生成并缓存的，大量并发首次访问会排队。
+- 播放缓存和转码队列是两套并发限制；播放不会占批处理队列槽。

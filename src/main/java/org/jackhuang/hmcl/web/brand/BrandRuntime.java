@@ -135,6 +135,10 @@ public final class BrandRuntime {
     private static final Pattern OPENCODE_WEB_INTERFACE =
             Pattern.compile("Web interface:\\s+http://127\\.0\\.0\\.1:(\\d+)/");
 
+    /// OpenCode 2.x's `serve` announcement.
+    private static final Pattern OPENCODE_SERVE_LISTENING =
+            Pattern.compile("server listening on\\s+http://127\\.0\\.0\\.1:(\\d+)/?");
+
     /// Claude Web's readiness announcement (`claude-web <version> listening on
     /// http://127.0.0.1:<port>`, printed by its server entry).
     private static final Pattern CLAUDE_WEB_LISTENING =
@@ -362,6 +366,27 @@ public final class BrandRuntime {
                 // Brand-specific environment (Claude Web takes its port from
                 // PORT; it has no port flag).
                 builder.environment().putAll(plan.environment());
+                // A bound panel account arrives as environment variables; Kimi
+                // and Pi additionally get a stashed config file in the instance
+                // home. The key itself stays in the process environment.
+                java.util.Map<String, String> accountEnv = BrandAccounts.environment(brand, instance);
+                if (brand == Brand.KIMI || brand == Brand.PI_WEB) {
+                    org.jackhuang.hmcl.dsh.DshAccount account =
+                            BrandAccounts.find(instance.accountId());
+                    if (account != null) {
+                        java.util.List<String> catalog =
+                                org.jackhuang.hmcl.dsh.AccountModels.list(account.key());
+                        java.util.Map<String, String> fileEnv = brand == Brand.KIMI
+                                ? KimiAccountConfig.prepare(instance.id(), home, account, catalog)
+                                : PiAccountConfig.prepare(instance.id(), home, account, catalog);
+                        if (!fileEnv.isEmpty()) {
+                            accountEnv = fileEnv;
+                        }
+                    }
+                }
+                if (!accountEnv.isEmpty()) {
+                    builder.environment().putAll(accountEnv);
+                }
                 // A brand whose tool is JavaScript is started through its own shim, and
                 // that shim asks PATH for `node`. Two failures wear the same shape, and both
                 // were real:
@@ -460,6 +485,9 @@ public final class BrandRuntime {
                 // that reads PYTHON.
                 org.jackhuang.hmcl.dsh.BootstrapEnvironment.apply(builder, !brand.providesPython());
                 process = builder.start();
+                if (!accountEnv.isEmpty()) {
+                    BrandAccounts.markApplied(instance.id(), instance.accountId());
+                }
             } catch (IOException e) {
                 STATES.put(id, State.ERROR);
                 String reason = "Failed to start the " + brand.id() + " process: " + e.getMessage();
@@ -472,7 +500,7 @@ public final class BrandRuntime {
             CompletableFuture<Integer> ready = new CompletableFuture<>();
             READY.put(id, ready);
             Thread pump = new Thread(
-                    () -> pumpLines(brand, id, process, log, logFile, ready), brand.id() + "-log-" + id);
+                    () -> pumpLines(brand, id, process, log, logFile, ready, OpenCodeSource.isV2(instance.version())), brand.id() + "-log-" + id);
             pump.setDaemon(true);
             pump.start();
 
@@ -686,6 +714,8 @@ public final class BrandRuntime {
     /// @param id the instance id
     public static void stop(String id) {
         STOPPING.add(id);
+        KimiAccountConfig.restore(id);
+        PiAccountConfig.restore(id);
         Process process = PROCESSES.get(id);
         if (process == null) {
             // No output pump is watching this instance, so nothing else will
@@ -778,6 +808,18 @@ public final class BrandRuntime {
             case OPENCODE -> {
                 int port = allocatePort();
                 command.add(entryPoint(packageDir.resolve(brand.installMarker())).toString());
+                if (OpenCodeSource.isV2(instance.version())) {
+                    // 2.x replaced `web` with `serve` and requires a password;
+                    // the panel injects it as Basic auth on the proxy leg.
+                    command.add("serve");
+                    command.add("--port");
+                    command.add(String.valueOf(port));
+                    command.add("--hostname");
+                    command.add("127.0.0.1");
+                    command.add("--print-logs");
+                    return new LaunchPlan(List.copyOf(command),
+                            Map.of("OPENCODE_SERVER_PASSWORD", OpenCodeSource.password(instance.id())), port);
+                }
                 command.add("web");
                 command.add("--port");
                 command.add(String.valueOf(port));
@@ -1169,10 +1211,10 @@ public final class BrandRuntime {
     }
 
     /// The readiness line each brand prints — matched on ANSI-stripped output.
-    private static Pattern readyPattern(Brand brand) {
+    private static Pattern readyPattern(Brand brand, boolean sourceUi) {
         return switch (brand) {
             case KIMI -> KIMI_LOCAL_PORT;
-            case OPENCODE -> OPENCODE_WEB_INTERFACE;
+            case OPENCODE -> sourceUi ? OPENCODE_SERVE_LISTENING : OPENCODE_WEB_INTERFACE;
             case CLAUDE_WEB -> CLAUDE_WEB_LISTENING;
             case OCTOP -> OCTOP_UVICORN;
             // Hermes announces nothing stable on stdout; readiness is its HTTP
@@ -1194,8 +1236,8 @@ public final class BrandRuntime {
     /// ANSI-stripped line for the readiness announcement; on EOF records the
     /// terminal state, with the log's tail as the reason for an unexpected exit.
     private static void pumpLines(Brand brand, String id, Process process, OutputStream log,
-                                  Path logFile, CompletableFuture<Integer> ready) {
-        Pattern readyPattern = readyPattern(brand);
+                                  Path logFile, CompletableFuture<Integer> ready, boolean sourceUi) {
+        Pattern readyPattern = readyPattern(brand, sourceUi);
         try (BufferedReader reader = new BufferedReader(
                 new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
             String line;
@@ -1491,6 +1533,14 @@ public final class BrandRuntime {
     /// command line is checked before killing, because a pid may have been
     /// reused since the marker was written.
     ///
+    /// The marker is guarded by a second, short-lived mutex directory
+    /// (`sessiond-owner.json.lock`). Upstream creates it with `mkdir` and
+    /// removes it in a `finally`, and **never** reclaims it by age. A daemon
+    /// killed inside that window therefore poisons every later start with
+    /// `EEXIST` after a five-second wait. The panel is the only launcher for
+    /// this home, so it removes that mutex once the marker proves no live
+    /// daemon remains.
+    ///
     /// The web gateway is a sibling, not a descendant, and is deliberately not
     /// guessed at here: the port allocator simply will not hand out the port it
     /// still holds.
@@ -1498,45 +1548,111 @@ public final class BrandRuntime {
     /// @param instance the instance being launched
     /// @param home     its home, where the marker lives
     private static void reclaimPiWebState(BrandInstance instance, Path home) {
-        Path marker = home.resolve(".pi-web").resolve("sessiond-owner.json");
-        if (!Files.isRegularFile(marker)) {
-            return;
+        Path directory = home.resolve(".pi-web");
+        Path marker = directory.resolve("sessiond-owner.json");
+        Path lock = directory.resolve("sessiond-owner.json.lock");
+        boolean liveOwner = false;
+        boolean confidentStale = false;
+        if (Files.isRegularFile(marker)) {
+            long pid = ownedPid(marker);
+            if (pid > 0) {
+                java.util.Optional<ProcessHandle> live =
+                        ProcessHandle.of(pid).filter(ProcessHandle::isAlive);
+                if (live.isEmpty()) {
+                    deleteOwnershipMarker(marker);
+                    confidentStale = true;
+                } else {
+                    ProcessHandle handle = live.get();
+                    String command = handle.info().commandLine().orElse("");
+                    if (command.contains("pi-web-cn") && command.contains("sessiond")) {
+                        LOG.info("Stopping the orphaned PI WEB session daemon (pid " + pid
+                                + ") of instance " + instance.id() + " before launching");
+                        handle.descendants().forEach(ProcessHandle::destroyForcibly);
+                        handle.destroyForcibly();
+                        if (awaitExit(handle, 5)) {
+                            deleteOwnershipMarker(marker);
+                            confidentStale = true;
+                        } else {
+                            liveOwner = true;
+                        }
+                    } else {
+                        // The pid was reused by something that is not a session
+                        // daemon. The marker is stale; upstream compares process
+                        // start times and takes it over once the mutex is free.
+                        confidentStale = true;
+                    }
+                }
+            }
         }
-        long pid;
+        if (!liveOwner) {
+            // A missing or unreadable marker cannot name the owner, so only an
+            // old mutex is treated as abandoned there; a readable marker that
+            // names no live daemon is proof enough.
+            removeStaleOwnershipLock(lock, !confidentStale);
+        }
+    }
+
+    /// The pid an ownership marker records, or `0` when it cannot be read.
+    private static long ownedPid(Path marker) {
         try {
             java.util.regex.Matcher matcher = Pattern.compile("\"pid\"\\s*:\\s*(\\d+)")
                     .matcher(Files.readString(marker, StandardCharsets.UTF_8));
-            pid = matcher.find() ? Long.parseLong(matcher.group(1)) : 0;
+            return matcher.find() ? Long.parseLong(matcher.group(1)) : 0;
         } catch (IOException | NumberFormatException e) {
             LOG.warning("Could not read the PI WEB session daemon pid from " + marker, e);
-            return;
+            return 0;
         }
-        if (pid <= 0) {
-            return;
+    }
+
+    private static void deleteOwnershipMarker(Path marker) {
+        try {
+            Files.deleteIfExists(marker);
+        } catch (IOException e) {
+            LOG.info("Could not remove the PI WEB ownership marker " + marker + ": " + e.getMessage());
         }
-        ProcessHandle.of(pid).filter(ProcessHandle::isAlive).ifPresent(handle -> {
-            String command = handle.info().commandLine().orElse("");
-            if (!command.contains("pi-web-cn") || !command.contains("sessiond")) {
-                return;
+    }
+
+    private static boolean awaitExit(ProcessHandle handle, int seconds) {
+        try {
+            handle.onExit().get(seconds, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException e) {
+            // Still running.
+        }
+        return !handle.isAlive();
+    }
+
+    /// How long a mutex may sit around before it is assumed abandoned when the
+    /// owner cannot be identified. A live claimant holds it for milliseconds.
+    private static final long STALE_LOCK_AGE_MILLIS = 10_000;
+
+    /// Removes pi-web's short-lived ownership mutex when no owner can hold it.
+    ///
+    /// @param lock       the `sessiond-owner.json.lock` directory
+    /// @param requireAge when the owner could not be identified, only remove a
+    ///                   lock older than [#STALE_LOCK_AGE_MILLIS]
+    /// @return whether the directory was removed
+    static boolean removeStaleOwnershipLock(Path lock, boolean requireAge) {
+        if (!Files.isDirectory(lock)) {
+            return false;
+        }
+        try {
+            if (requireAge) {
+                long age = System.currentTimeMillis() - Files.getLastModifiedTime(lock).toMillis();
+                if (age < STALE_LOCK_AGE_MILLIS) {
+                    return false;
+                }
             }
-            LOG.info("Stopping the orphaned PI WEB session daemon (pid " + pid
-                    + ") of instance " + instance.id() + " before launching");
-            handle.descendants().forEach(ProcessHandle::destroyForcibly);
-            handle.destroyForcibly();
-            try {
-                handle.onExit().get(5, TimeUnit.SECONDS);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException e) {
-                // Still running: leave the marker alone rather than pretend.
-            }
-        });
-        if (ProcessHandle.of(pid).filter(ProcessHandle::isAlive).isEmpty()) {
-            try {
-                Files.deleteIfExists(marker);
-            } catch (IOException e) {
-                LOG.info("Could not remove the PI WEB ownership marker " + marker + ": " + e.getMessage());
-            }
+            Files.delete(lock);
+            LOG.info("Removed a stale PI WEB ownership lock " + lock);
+            return true;
+        } catch (java.nio.file.DirectoryNotEmptyException e) {
+            // Something is writing inside it: not the empty mutex `mkdir` makes.
+            return false;
+        } catch (IOException e) {
+            LOG.warning("Could not remove the PI WEB ownership lock " + lock, e);
+            return false;
         }
     }
 

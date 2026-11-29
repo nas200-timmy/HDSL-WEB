@@ -51,12 +51,15 @@ public final class StaticServlet extends HttpServlet {
 
     private static final String RESOURCE_ROOT = "web/";
     private static final String INDEX = "index.html";
+    /// The panel-native Pi page's own entry. Its assets share `/assets/`.
+    private static final String PI_ENTRY = "pi.html";
 
     /// The mount the panel is served under ("" = root, "/panel" = subpath).
     private final String basePath;
     /// The rewritten shell, computed once per servlet (the base never changes
     /// at runtime and the jar's index.html is immutable).
     private volatile @org.jetbrains.annotations.Nullable String rewrittenIndex;
+    private volatile @org.jetbrains.annotations.Nullable String rewrittenPi;
 
     public StaticServlet() {
         this("");
@@ -86,12 +89,21 @@ public final class StaticServlet extends HttpServlet {
     @Override
     protected void doGet(HttpServletRequest request, HttpServletResponse response) throws IOException {
         String path = normalize(requestPath(request));
+        boolean piPage = isPiPage(path);
         URL resource = find(path);
         if (resource == null) {
-            resource = find(INDEX); // SPA fallback
-            // The content type follows what is actually sent, so client-side
-            // routes (e.g. `/login`) still come back as text/html.
-            path = INDEX;
+            // Client-side routes fall back to their own entry: `/pi/<id>` is
+            // the standalone Pi page, everything else is the panel SPA.
+            path = piPage ? PI_ENTRY : INDEX;
+            resource = find(path);
+        }
+        if (resource == null && piPage) {
+            org.jackhuang.hmcl.util.logging.Logger.LOG.warning(
+                    "web/pi.html is not on the classpath — this build predates the native Pi page; "
+                            + "use a release jar (shadowJar) instead");
+            response.setStatus(HttpServletResponse.SC_NOT_FOUND);
+            response.getWriter().write("not found");
+            return;
         }
         if (resource == null) {
             // This is the build's own defect, not a client mistake: a jar
@@ -124,7 +136,7 @@ public final class StaticServlet extends HttpServlet {
         response.setContentType(contentType(path));
         // 入口 HTML 必须每次重新拿，否则浏览器会一直用它缓存的那份、继续引用旧
         // hash 的 JS，部署了新版本页面却还是旧 UI。带 hash 的 assets 反过来可以长缓存。
-        if (INDEX.equals(path)) {
+        if (INDEX.equals(path) || PI_ENTRY.equals(path)) {
             response.setHeader("Cache-Control", "no-store");
         } else if (path.startsWith("assets/")) {
             response.setHeader("Cache-Control", "public, max-age=31536000, immutable");
@@ -135,8 +147,8 @@ public final class StaticServlet extends HttpServlet {
         response.setHeader("X-Content-Type-Options", "nosniff");
         response.setHeader("X-Frame-Options", "DENY");
         response.setHeader("Referrer-Policy", "same-origin");
-        if (INDEX.equals(path)) {
-            byte[] body = indexHtml(resource);
+        if (INDEX.equals(path) || PI_ENTRY.equals(path)) {
+            byte[] body = entryHtml(resource, PI_ENTRY.equals(path));
             response.setContentLengthLong(body.length);
             response.getOutputStream().write(body);
             return;
@@ -181,8 +193,8 @@ public final class StaticServlet extends HttpServlet {
     /// in the build output; under a subpath mount those URLs are prefixed
     /// here, and `<base href>` makes the frontend's relative runtime paths
     /// (fetch("api/…"), "assets-img/…") resolve inside the mount as well.
-    private byte[] indexHtml(URL resource) throws IOException {
-        String cached = rewrittenIndex;
+    private byte[] entryHtml(URL resource, boolean pi) throws IOException {
+        String cached = pi ? rewrittenPi : rewrittenIndex;
         if (cached == null) {
             try (InputStream in = resource.openStream()) {
                 cached = new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
@@ -193,9 +205,19 @@ public final class StaticServlet extends HttpServlet {
             if (!basePath.isEmpty()) {
                 cached = cached.replace("=\"/assets", "=\"" + basePath + "/assets");
             }
-            rewrittenIndex = cached;
+            if (pi) {
+                rewrittenPi = cached;
+            } else {
+                rewrittenIndex = cached;
+            }
         }
         return cached.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+    }
+
+    /// Whether a request belongs to the standalone Pi entry. `/pi` itself and
+    /// everything below it; a real file still wins before the fallback.
+    private static boolean isPiPage(String path) {
+        return path.equals("pi") || path.startsWith("pi/");
     }
 
     /// JSON-string escaping for the injected script literal (config

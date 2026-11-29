@@ -72,5 +72,6 @@ sequenceDiagram
 - **终端**：浏览器先拿一次性 ticket，再升级 WebSocket；PTY 在面板进程内，浏览器只是查看器。
 - **自杀闸**：Agent 票据如果目标是调用者自己所在的实例，`PeerIdentity` 会拒绝并返回 `409 self_operation_refused`，避免把发请求的进程杀掉。
 - **启动前先解析运行时**：Node 走品牌 lock 里的 pnpm（pnpm 12 是原生分发，入口不再是 `pnpm.cjs`），发布包 `engines.node` 不满足时回退到兼容的托管 Node；Python 走 `PythonResolver`（操作员值 → 能力探测通过的系统解释器 → 托管）；闭包与构建工具链只在宿主缺库或缺 `setpriv` 时注入 PATH。应用自带解释器时不注入 Python，ZCode 在工具链应用后再组合 PATH。
+- **账户注入：环境变量为主，Kimi / Pi 写配置文件**：kimi / qwen / claude-web / opencode / pi 的实例可以绑定一个面板账户（`instance.json` 的 `accountId`），启动或打开终端时由 `BrandAccounts` 交付（Kimi 的 `KIMI_MODEL_*` / `config.toml`、Qwen 的 `OPENAI_*` / `ANTHROPIC_*`、Claude Web 的 `ANTHROPIC_*`、OpenCode 的 `OPENCODE_CONFIG_CONTENT`、Pi 的 `~/.pi/agent/models.json` + `settings.json`）。配置文件带 `.hdsl-orig` 备份、停止时还原；key 只在子进程环境里，不写日志。运行中改绑定不重启，状态显示「重启后生效」。
 - **裸环境的错误要说人话**：品牌归档里的中文文件名在缺 locale 的镜像上会抛 `unmappable characters`，面板把它翻译成点名 `sun.jnu.encoding`、`LANG=C.UTF-8` 与安装 locales 的提示；版本目录与 Node 版本列表在冷启动时退避重试，而不是停在「无法获取版本列表」直到手动刷新。
 - **Hermes 互斥**：终端和网页共用同一个 gateway 时，`BrandApiServlet` 会先关闭终端 / 释放 detached gateway，再启动网页模式。

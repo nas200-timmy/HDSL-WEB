@@ -67,7 +67,7 @@ export function TranscodeFeatureCard() {
       );
       setTranscodeFeature(next);
       setDialog(false);
-      toast("success", "转码功能已开启：入口在左侧「转码」");
+      toast("success", "媒体与转码功能已开启：入口在左侧「媒体与转码」");
       await refreshTranscodeFeature();
     } catch (e) {
       setEnableError(errMsg(e));
@@ -88,12 +88,12 @@ export function TranscodeFeatureCard() {
   };
 
   const disable = async () => {
-    if (!window.confirm("关闭转码功能？正在运行的任务会停止，已完成的输出和预设保留。")) return;
+    if (!window.confirm("关闭媒体与转码功能？正在运行的任务会停止，已完成的输出和预设保留。")) return;
     setBusy(true);
     try {
       const next = await withElevation(() => api.transcode.disable());
       setTranscodeFeature(next);
-      toast("success", "转码功能已关闭");
+      toast("success", "媒体与转码功能已关闭");
       await refreshTranscodeFeature();
     } catch (e) {
       toast("error", errMsg(e));
@@ -113,7 +113,7 @@ export function TranscodeFeatureCard() {
   return (
     <div className="card">
       <div className="comp-row">
-        <span className="comp-label">转码（批量编码）</span>
+        <span className="comp-label">媒体与转码（批量编码）</span>
         <span className="comp-value">
           {enabled ? <span className="tag running">已开启</span> : <span className="tag plain">默认关闭</span>}
         </span>
@@ -149,7 +149,7 @@ export function TranscodeFeatureCard() {
         {enabled ? (
           <>
             <button className="btn btn-raised" onClick={() => nav("/transcode")}>
-              打开转码
+              打开媒体与转码
             </button>
             <button className="btn btn-text danger" disabled={busy} onClick={() => void disable()}>
               关闭功能
@@ -164,7 +164,7 @@ export function TranscodeFeatureCard() {
               开启功能
             </button>
             <span style={{ fontSize: 12, color: "var(--monet-on-surface-variant)" }}>
-              需要开发者密码（且面板在 HTTPS 下）；开启前请阅读转码须知。
+              需要开发者密码（且面板在 HTTPS 下）；开启前请阅读媒体与转码须知。
             </span>
           </>
         )}
@@ -172,7 +172,7 @@ export function TranscodeFeatureCard() {
 
       <Dialog
         open={dialog}
-        title="开启转码功能"
+        title="开启媒体与转码"
         onClose={busy ? undefined : () => void decline()}
         closeOnBackdrop={!busy}
         wide

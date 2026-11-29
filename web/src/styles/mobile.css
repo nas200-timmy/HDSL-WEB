@@ -536,6 +536,37 @@
     flex: 1 1 100%;
     gap: 2px;
   }
+  /* 账户行：下拉吃掉剩余宽度；保存按钮与下拉同高，手指好点 */
+  .brand-instance-list .brand-account {
+    flex: 1 1 100%;
+    margin-top: 2px;
+  }
+  .brand-instance-list .brand-account-select {
+    flex: 1 1 auto;
+    max-width: none;
+    min-height: 40px;
+  }
+  .brand-instance-list .brand-account-save {
+    min-height: 40px;
+    padding: 0 12px;
+  }
+
+  /* 高频操作改成带文字的按钮：卡片里放得下，别让用户猜图标 */
+  .brand-instance-list .row-actions {
+    flex-wrap: wrap;
+  }
+  .brand-instance-list .row-actions .icon-btn.action-btn {
+    width: auto;
+    min-width: 44px;
+    height: 40px;
+    padding: 0 12px;
+    border-radius: 20px;
+    gap: 4px;
+  }
+  .brand-instance-list .row-actions .action-label {
+    display: inline;
+    font-size: 13px;
+  }
 
   .brand-instance-list .row-actions > .icon-btn:first-of-type {
     margin-left: auto;

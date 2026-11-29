@@ -50,6 +50,9 @@ import org.jackhuang.hmcl.web.transcode.runtime.FfmpegRuntimeManager;
 import org.jackhuang.hmcl.web.transcode.runtime.FfmpegSelector;
 import org.jackhuang.hmcl.web.transcode.runtime.HardwareProbe;
 import org.jackhuang.hmcl.web.transcode.command.CommandBuilder;
+import org.jackhuang.hmcl.web.transcode.media.MediaLibrary;
+import org.jackhuang.hmcl.web.transcode.media.MediaPlayback;
+import org.jackhuang.hmcl.web.transcode.media.MediaStreamer;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
@@ -124,6 +127,34 @@ public final class TranscodeApiServlet extends HttpServlet {
         }
         if ("/media/scan".equals(path)) {
             mediaScan(request, response);
+            return;
+        }
+        if ("/media/metadata".equals(path)) {
+            mediaMetadata(request, response);
+            return;
+        }
+        if ("/media/cover".equals(path)) {
+            mediaCover(request, response);
+            return;
+        }
+        if ("/media/thumb".equals(path)) {
+            mediaThumb(request, response);
+            return;
+        }
+        if ("/media/play".equals(path)) {
+            mediaPlay(request, response);
+            return;
+        }
+        if ("/media/play/status".equals(path)) {
+            mediaPlayStatus(request, response);
+            return;
+        }
+        if ("/media/stream".equals(path)) {
+            mediaStream(request, response);
+            return;
+        }
+        if ("/media/playback/stream".equals(path)) {
+            mediaPlaybackStream(request, response);
             return;
         }
         if ("/presets".equals(path)) {
@@ -221,6 +252,16 @@ public final class TranscodeApiServlet extends HttpServlet {
             case "/runtime/select" -> runtimeSelect(request, response);
             case "/runtime/rollback" -> runtimeRollback(request, response);
             case "/capabilities/probe" -> capabilityProbe(request, response);
+            case "/media/play/cancel" -> {
+                try {
+                    module.playback().cancel(request.getParameter("id"));
+                    JsonObject body = new JsonObject();
+                    body.addProperty("ok", true);
+                    Json.write(response, body);
+                } catch (RuntimeException e) {
+                    Json.error(response, HttpServletResponse.SC_BAD_REQUEST, e.getMessage());
+                }
+            }
             default -> {
                 if (path.startsWith("/queue/jobs/")) {
                     queueJobAction(request, response, path.substring("/queue/jobs/".length()));
@@ -485,6 +526,127 @@ public final class TranscodeApiServlet extends HttpServlet {
             Thread.currentThread().interrupt();
             Json.error(response, HttpServletResponse.SC_INTERNAL_SERVER_ERROR, "probe interrupted");
         }
+    }
+
+    private void mediaMetadata(HttpServletRequest request, HttpServletResponse response) throws IOException {
+        String relative = request.getParameter("path");
+        if (relative == null || relative.isBlank()) {
+            Json.error(response, HttpServletResponse.SC_BAD_REQUEST, "path is required");
+            return;
+        }
+        try {
+            Json.write(response, module.library().metadata(module.mediaRoot(), relative));
+        } catch (IOException e) {
+            Json.error(response, HttpServletResponse.SC_BAD_REQUEST, e.getMessage());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            Json.error(response, HttpServletResponse.SC_INTERNAL_SERVER_ERROR, "probe interrupted");
+        }
+    }
+
+    private void mediaCover(HttpServletRequest request, HttpServletResponse response) throws IOException {
+        String relative = request.getParameter("path");
+        if (relative == null || relative.isBlank()) {
+            Json.error(response, HttpServletResponse.SC_BAD_REQUEST, "path is required");
+            return;
+        }
+        try {
+            Path cover = module.library().cover(module.mediaRoot(), relative);
+            if (cover == null) {
+                Json.error(response, HttpServletResponse.SC_NOT_FOUND, "no cover");
+                return;
+            }
+            MediaStreamer.serve(cover, MediaStreamer.mimeOf(cover.getFileName().toString()),
+                    request, response);
+        } catch (IOException e) {
+            Json.error(response, HttpServletResponse.SC_BAD_REQUEST, e.getMessage());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            Json.error(response, HttpServletResponse.SC_INTERNAL_SERVER_ERROR, "cover interrupted");
+        }
+    }
+
+    private void mediaThumb(HttpServletRequest request, HttpServletResponse response) throws IOException {
+        String relative = request.getParameter("path");
+        if (relative == null || relative.isBlank()) {
+            Json.error(response, HttpServletResponse.SC_BAD_REQUEST, "path is required");
+            return;
+        }
+        int width = intParameter(request, "w", 480);
+        try {
+            Path thumb = module.library().thumbnail(module.mediaRoot(), relative, width);
+            MediaStreamer.serve(thumb, "image/jpeg", request, response);
+        } catch (IOException e) {
+            Json.error(response, HttpServletResponse.SC_BAD_REQUEST, e.getMessage());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            Json.error(response, HttpServletResponse.SC_INTERNAL_SERVER_ERROR, "thumbnail interrupted");
+        }
+    }
+
+    private void mediaPlay(HttpServletRequest request, HttpServletResponse response) throws IOException {
+        String relative = request.getParameter("path");
+        if (relative == null || relative.isBlank()) {
+            Json.error(response, HttpServletResponse.SC_BAD_REQUEST, "path is required");
+            return;
+        }
+        try {
+            Json.write(response, module.playback().play(module.mediaRoot(), relative));
+        } catch (IOException e) {
+            Json.error(response, HttpServletResponse.SC_BAD_REQUEST, e.getMessage());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            Json.error(response, HttpServletResponse.SC_INTERNAL_SERVER_ERROR, "probe interrupted");
+        }
+    }
+
+    private void mediaPlayStatus(HttpServletRequest request, HttpServletResponse response) throws IOException {
+        String id = request.getParameter("id");
+        if (id == null || id.isBlank()) {
+            Json.error(response, HttpServletResponse.SC_BAD_REQUEST, "id is required");
+            return;
+        }
+        JsonObject status = module.playback().status(id);
+        if (status == null) {
+            Json.error(response, HttpServletResponse.SC_NOT_FOUND, "no such playback");
+            return;
+        }
+        Json.write(response, status);
+    }
+
+    private void mediaStream(HttpServletRequest request, HttpServletResponse response) throws IOException {
+        String relative = request.getParameter("path");
+        if (relative == null || relative.isBlank()) {
+            Json.error(response, HttpServletResponse.SC_BAD_REQUEST, "path is required");
+            return;
+        }
+        try {
+            Path file = module.playback().original(module.mediaRoot(), relative);
+            String kind = MediaLibrary.kind(file.getFileName().toString());
+            if (!"video".equals(kind) && !"audio".equals(kind)) {
+                Json.error(response, HttpServletResponse.SC_BAD_REQUEST, "not a media file");
+                return;
+            }
+            MediaStreamer.serve(file, MediaStreamer.mimeOf(file.getFileName().toString()),
+                    request, response);
+        } catch (IOException e) {
+            Json.error(response, HttpServletResponse.SC_BAD_REQUEST, e.getMessage());
+        }
+    }
+
+    private void mediaPlaybackStream(HttpServletRequest request, HttpServletResponse response) throws IOException {
+        String id = request.getParameter("id");
+        if (id == null || id.isBlank()) {
+            Json.error(response, HttpServletResponse.SC_BAD_REQUEST, "id is required");
+            return;
+        }
+        Path file = module.playback().prepared(id);
+        if (file == null) {
+            Json.error(response, HttpServletResponse.SC_NOT_FOUND, "playback is not ready");
+            return;
+        }
+        MediaStreamer.serve(file, MediaStreamer.mimeOf(file.getFileName().toString()),
+                request, response);
     }
 
     private void mediaScan(HttpServletRequest request, HttpServletResponse response) throws IOException {

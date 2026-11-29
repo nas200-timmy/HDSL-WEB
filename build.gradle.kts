@@ -213,7 +213,7 @@ val buildWeb by tasks.registering(Exec::class) {
     commandLine(npmExecutable ?: "npm", "run", "build")
 
     inputs.dir(webDir.dir("src"))
-    inputs.files(webDir.file("package.json"), webDir.file("index.html"))
+    inputs.files(webDir.file("package.json"), webDir.file("index.html"), webDir.file("pi.html"))
     outputs.dir(webDir.dir("dist"))
 
     doFirst { logger.lifecycle("Building panel SPA with npm…") }

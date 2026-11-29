@@ -1,5 +1,6 @@
-import { defineConfig } from "vite";
+import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
+import { resolve } from "node:path";
 
 // base 必须是绝对根路径：SPA 用 BrowserRouter、API/WS/静态资源也都是绝对根路径，
 // 面板只挂在根下（HdslServer 的 contextPath 就是 "/"；README 里那个「剥前缀」指的是
@@ -10,10 +11,16 @@ import react from "@vitejs/plugin-react";
 // 手机端刷新页面、把某个实例的链接加到主屏幕都会踩到，所以改成绝对路径。
 export default defineConfig({
   base: "/",
-  plugins: [react()],
+  plugins: [react(), piEntry()],
   build: {
     outDir: "dist",
     target: "es2020",
+    rollupOptions: {
+      input: {
+        main: resolve(__dirname, "index.html"),
+        pi: resolve(__dirname, "pi.html"),
+      },
+    },
     // 不要压缩输出：esbuild 的语法压缩会破坏 xterm 6.0.0 里
     // `return f=…, p=…; var f,p` 这种写法，使 DECRQM（CSI ? Ps $ p）抛
     // ReferenceError，xterm 的写入队列随即停摆——opencode 启动时会连发 6 个
@@ -42,3 +49,23 @@ export default defineConfig({
     },
   },
 });
+
+/// `/pi/<instanceId>` is a client-side route of the standalone entry. The
+/// production server serves pi.html for it (StaticServlet); the dev server has
+/// no such fallback, so rewrite the request to the entry while the browser URL
+/// keeps the instance id the app reads.
+function piEntry(): Plugin {
+  return {
+    name: "hdsl-pi-entry",
+    configureServer(server) {
+      server.middlewares.use((req, _res, next) => {
+        const url = req.url ?? "";
+        if (/^\/pi(\/|$|\?)/.test(url) && !/\./.test(url.split("?")[0] ?? "")) {
+          const query = url.includes("?") ? url.slice(url.indexOf("?")) : "";
+          req.url = "/pi.html" + query;
+        }
+        next();
+      });
+    },
+  };
+}
