@@ -36,13 +36,16 @@
 .music-actions { display: flex; align-items: center; gap: 1px; flex: none; }
 .music-controls { display: flex; align-items: center; justify-content: center; gap: 1px; }
 .music-btn {
-  width: 32px; height: 32px; border: 0; border-radius: 50%;
+  width: 32px; height: 32px; padding: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: 0; border-radius: 50%;
   background: transparent; color: var(--monet-on-surface); cursor: pointer;
   font-size: 15px; line-height: 1;
 }
 .music-btn:hover { background: var(--monet-surface-container-highest); }
 .music-btn.primary { width: 36px; height: 36px; background: var(--monet-primary); color: var(--monet-on-primary); }
 .music-btn.wide { width: auto; padding: 0 6px; border-radius: 5px; font-size: 11px; }
+.music-loading { font-size: 16px; line-height: 1; }
 .music-progress { display: flex; align-items: center; gap: 5px; width: 100%; color: var(--monet-on-surface-variant); font-size: 11px; }
 .music-progress input { flex: 1; min-width: 0; }
 .music-volume { display: flex; align-items: center; gap: 5px; color: var(--monet-on-surface-variant); font-size: 11px; }
@@ -50,6 +53,18 @@
 .music-progress input, .music-volume input { accent-color: var(--monet-primary); }
 .music-prepare { color: var(--monet-on-surface-variant); font-size: 11px; white-space: nowrap; }
 .music-error { color: var(--monet-error); font-size: 11px; white-space: nowrap; }
+.music-hints {
+  display: flex; flex-wrap: wrap; gap: 2px 8px;
+  color: var(--monet-on-surface-variant); font-size: 10px; line-height: 1.5;
+}
+.music-hints span { display: inline-flex; align-items: center; gap: 2px; white-space: nowrap; }
+.music-hints kbd {
+  min-width: 14px; padding: 0 3px;
+  border: 1px solid var(--monet-outline-variant); border-radius: 3px;
+  font: 10px/1.4 var(--mono-font, ui-monospace, SFMono-Regular, Menlo, monospace);
+  text-align: center; color: var(--monet-on-surface-variant);
+  background: var(--monet-surface-container-low);
+}
 
 /* 收起后是一条小卡片，仍然避开右下角的启动面板。 */
 .music-bar.mini {
@@ -65,6 +80,7 @@
 .music-bar.mini .music-controls,
 .music-bar.mini .music-progress,
 .music-bar.mini .music-volume,
+.music-bar.mini .music-hints,
 .music-bar.mini .music-prepare,
 .music-bar.mini .music-error { display: none; }
 

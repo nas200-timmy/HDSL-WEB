@@ -469,6 +469,34 @@ export function useMusic(): MusicApi {
   return value;
 }
 
+function PlayPauseIcon({ playing }: { playing: boolean }) {
+  return playing ? (
+    <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+      <path fill="currentColor" d="M6 5h4v14H6zM14 5h4v14h-4z" />
+    </svg>
+  ) : (
+    <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+      <path fill="currentColor" d="M8 5v14l11-7z" />
+    </svg>
+  );
+}
+
+function PreviousIcon() {
+  return (
+    <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+      <path fill="currentColor" d="M6 6h2v12H6zm3.5 6 8.5 6V6z" />
+    </svg>
+  );
+}
+
+function NextIcon() {
+  return (
+    <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+      <path fill="currentColor" d="M16 6h2v12h-2zM6 6l8.5 6L6 18z" />
+    </svg>
+  );
+}
+
 export function MusicBar() {
   const music = useMusic();
   const location = useLocation();
@@ -490,6 +518,60 @@ export function MusicBar() {
     document.body.classList.add("has-music-bar");
     return () => document.body.classList.remove("has-music-bar");
   }, [visibleRoute, hasTrack]);
+
+  // 键盘操作只在播放条出现的页面上生效；输入框、选择器和弹窗里不抢键。
+  const musicRef = useRef(music);
+  musicRef.current = music;
+  useEffect(() => {
+    if (!visibleRoute) return;
+    const onKey = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target && (target.isContentEditable
+        || target.tagName === "INPUT"
+        || target.tagName === "TEXTAREA"
+        || target.tagName === "SELECT")) return;
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      if (document.querySelector(".pi-modal-backdrop, .dialog-backdrop, [role='dialog']")) return;
+      const m = musicRef.current;
+      if (m.queue.length === 0) return;
+      switch (event.code) {
+        case "Space": {
+          if (target?.tagName === "BUTTON" || target?.tagName === "A" || event.repeat) return;
+          event.preventDefault();
+          m.toggle();
+          break;
+        }
+        case "ArrowLeft":
+          event.preventDefault();
+          m.seek(Math.max(0, m.progress - 5));
+          break;
+        case "ArrowRight":
+          event.preventDefault();
+          m.seek(Math.min(m.duration || Infinity, m.progress + 5));
+          break;
+        case "ArrowUp":
+          event.preventDefault();
+          m.setVolume(Math.min(1, m.volume + 0.05));
+          break;
+        case "ArrowDown":
+          event.preventDefault();
+          m.setVolume(Math.max(0, m.volume - 0.05));
+          break;
+        case "KeyN":
+          if (event.repeat) return;
+          event.preventDefault();
+          m.next();
+          break;
+        case "KeyP":
+          if (event.repeat) return;
+          event.preventDefault();
+          m.previous();
+          break;
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [visibleRoute]);
   if (!visibleRoute) return null;
   if (music.status === "idle" || music.queue.length === 0 || !music.current) return null;
   const track = music.current;
@@ -518,7 +600,8 @@ export function MusicBar() {
               aria-label={music.status === "playing" ? "暂停" : "播放"}
               onClick={music.toggle}
             >
-              {music.status === "loading" ? "…" : music.status === "playing" ? "⏸" : "▶"}
+              {music.status === "loading" ? <span className="music-loading">…</span>
+                : <PlayPauseIcon playing={music.status === "playing"} />}
             </button>
           )}
           <button
@@ -537,11 +620,19 @@ export function MusicBar() {
       <div className="music-controls">
         <button type="button" className="music-btn wide" title="随机" onClick={music.toggleShuffle}
                 style={{ opacity: music.shuffle ? 1 : 0.45 }}>随机</button>
-        <button type="button" className="music-btn" title="上一首" onClick={music.previous}>⏮</button>
-        <button type="button" className="music-btn primary" title={music.status === "playing" ? "暂停" : "播放"} onClick={music.toggle}>
-          {music.status === "loading" ? "…" : music.status === "playing" ? "⏸" : "▶"}
+        <button type="button" className="music-btn" title="上一首（P）" aria-label="上一首" onClick={music.previous}>
+          <PreviousIcon />
         </button>
-        <button type="button" className="music-btn" title="下一首" onClick={music.next}>⏭</button>
+        <button type="button" className="music-btn primary"
+                title={music.status === "playing" ? "暂停（空格）" : "播放（空格）"}
+                aria-label={music.status === "playing" ? "暂停" : "播放"}
+                onClick={music.toggle}>
+          {music.status === "loading" ? <span className="music-loading">…</span>
+            : <PlayPauseIcon playing={music.status === "playing"} />}
+        </button>
+        <button type="button" className="music-btn" title="下一首（N）" aria-label="下一首" onClick={music.next}>
+          <NextIcon />
+        </button>
         <button type="button" className="music-btn wide" title={`循环：${music.repeat}`} onClick={music.toggleRepeat}
                 style={{ opacity: music.repeat === "off" ? 0.45 : 1 }}>
           {music.repeat === "one" ? "单曲" : "循环"}
@@ -569,6 +660,12 @@ export function MusicBar() {
           value={music.volume}
           onChange={(event) => music.setVolume(Number(event.target.value))}
         />
+      </div>
+      <div className="music-hints">
+        <span><kbd>空格</kbd>播放</span>
+        <span><kbd>←</kbd><kbd>→</kbd>快进/退</span>
+        <span><kbd>↑</kbd><kbd>↓</kbd>音量</span>
+        <span><kbd>N</kbd>/<kbd>P</kbd>切歌</span>
       </div>
       {music.status === "loading" && music.prepareProgress > 0 && music.prepareProgress < 1 && (
         <span className="music-prepare">准备 {Math.round(music.prepareProgress * 100)}%</span>
