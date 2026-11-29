@@ -28,6 +28,23 @@ Win7 的最后一版）、Safari/iOS 15.6。基准声明在 `web/package.json` �
 > 声明」，这是错的（BCD：FF65 起支持 `env()` 与 `safe-area-inset-*`）。据此加的 5 处
 > 常量兜底与 env() 配对闸门已撤掉；留下的闸门只挡真正超纲的特性。
 
+### 面板原生 Pi 页（`/pi/`，v0.6.97）
+
+按 Firefox 117 复核（2026-11-29）：
+
+- **CSS**：`color-mix()` FF113、`100dvh` FF101、`backdrop-filter` FF103、`:focus-visible`
+  FF85、`accent-color` FF92、flex `gap` FF63、`scrollbar-width` FF64，全部 ≤117；
+  产物里的 `pi-*.css` 经 `doiuse --browsers "firefox 117"` 无阻断项。`:has()`、
+  `text-wrap`、`[popover]` 未出现在 Pi 页样式里。
+- **JS**：`npm run compat` 的 ES2020 闸门覆盖 Pi 模块；未使用 `Object.groupBy`、
+  `Promise.withResolvers`、`Array.fromAsync`、`toSorted`、`URL.canParse`、
+  `structuredClone`、`AbortSignal.timeout` 等 117 之前的 API。
+- **限制**：以上是静态特性审计加 Chromium E2E，未在真实 Firefox 117 里跑交互；
+  已无任何超出 Firefox 115 底线的用法。
+
+> 复核记录（2026-11-29）：用户要求确认 Pi 页满足 Firefox 117，同时 JDK 17 的 CI 腿
+> 因 `PlainLegacyTest` 等待时间过短偶发失败，测试等待由 15 s 放宽到 45 s。
+
 ## 守门体系（CI，`build.yml` 的 Compatibility gate / `npm run compat`）
 
 1. **JS 语法**：`es-check es2020` 扫描产物，超纲语法直接红。
