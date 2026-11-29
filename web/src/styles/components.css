@@ -2036,3 +2036,18 @@ select.input {
     justify-content: flex-end;
   }
 }
+
+/* 账户管理：复用聊天的两栏 provider 样式，弹窗里给一个最小高度 */
+.account-manager {
+  min-height: 320px;
+}
+
+@media (max-width: 760px) {
+  .account-manager .chat-provider-list {
+    width: auto;
+    min-width: 0;
+  }
+  .account-manager .chat-provider-items {
+    max-height: 34vh;
+  }
+}
