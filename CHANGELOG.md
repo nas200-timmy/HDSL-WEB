@@ -41,6 +41,13 @@
 - Octop / Hermes / MiMo / MiniMax 暂不支持；ZCode 继续走自己的
   `provider_config.json`。
 
+### PI WEB 启动修复
+
+- 强杀留下的 `~/.pi-web/sessiond-owner.json.lock` 会在下次启动前清掉：上游用
+  `mkdir` 做所有权互斥且从不按时间回收，守护进程恰好死在临界区时，之后每次启动
+  都会在 5 秒后以 `EEXIST` 失败。面板确认 marker 没有活着的 owner 后删除这个空
+  目录；owner 读不出来时只删超过 10 秒的锁。
+
 ### 实例卡片与手机端
 
 - 品牌实例行新增账户下拉、保存按钮与注入状态点（已注入 / 启动后生效 / 重启后生效 /

@@ -570,6 +570,11 @@ PI_WEB_SKIP_VERSION_CHECK=1
 `PI_WEB_SKIP_VERSION_CHECK` 是刻意的：版本由面板管，`pi-web update` 会替换实例 TUI
 正在执行的目录。
 
+所有权标记由另建的 `sessiond-owner.json.lock` 目录保护（上游用 `mkdir` 建、`finally`
+删，且从不按时间回收）。守护进程恰好被强杀在临界区时，这个空目录会留下，之后每次
+启动都在 5 秒后以 `EEXIST` 失败。面板在启动前确认 marker 里没有活着的 owner 后会
+清掉它；owner 读不出来时只清超过 10 秒的锁，避免误删正在用的互斥。
+
 ### 反代：相对客户端，零改写
 
 pi-web 的客户端用 `base: "./"` 构建，所有请求经 `appUrl.ts` 解析一次到
