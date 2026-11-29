@@ -87,6 +87,7 @@ code, pre, kbd { font-family: var(--pi-mono); }
   color: var(--pi-muted); cursor: pointer;
 }
 .pi-icon-btn:hover { background: var(--pi-surface-2); color: var(--pi-text); }
+.pi-icon-btn.active { background: var(--pi-surface-3); color: var(--pi-text); }
 
 .pi-btn {
   height: 28px; padding: 0 11px;

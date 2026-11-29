@@ -57,8 +57,10 @@ export default function PiApp() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteQuery, setPaletteQuery] = useState("");
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  // 右侧“运行信息”是诊断抽屉，不是聊天页的常驻栏。默认收起，
+  // 只有明确打开过（值为 "1"）的浏览器才恢复成展开。
   const [inspectorOpen, setInspectorOpen] = useState(
-    () => localStorage.getItem("hdsl.pi.inspector") !== "0",
+    () => localStorage.getItem("hdsl.pi.inspector") === "1",
   );
   const [search, setSearch] = useState("");
   const [dialog, setDialog] = useState<PiExtensionRequest | null>(null);
@@ -695,8 +697,10 @@ export default function PiApp() {
         </select>
         <button
           type="button"
-          className="pi-icon-btn"
+          className={`pi-icon-btn${inspectorOpen ? " active" : ""}`}
           title="运行信息"
+          aria-label="运行信息"
+          aria-pressed={inspectorOpen}
           onClick={() => {
             setInspectorOpen((value) => {
               localStorage.setItem("hdsl.pi.inspector", value ? "0" : "1");
@@ -871,10 +875,8 @@ export default function PiApp() {
 
       <footer className="pi-statusbar">
         <span className="pi-status-item" title={boot.workspace}>{shortPath(boot.workspace)}</span>
-        <span className="pi-status-item">{currentModel ? `${currentModel.provider}/${currentModel.id}` : "无模型"}</span>
-        <span className="pi-status-item">思考 {state?.thinkingLevel ?? "off"}</span>
         {stats?.contextUsage?.percent != null && (
-          <span className="pi-status-item">上下文 {Math.round(stats.contextUsage.percent)}%</span>
+          <span className="pi-status-item">上下文占用 {Math.round(stats.contextUsage.percent)}%</span>
         )}
         {state?.isCompacting && <span className="pi-status-item warn">压缩中…</span>}
         {queue.followUp + queue.steering > 0 && (
@@ -1258,7 +1260,7 @@ function Inspector({
     <aside className="pi-inspector">
       <h3>运行</h3>
       <div className="pi-kv"><span>状态</span><span className={connected ? "ok" : "bad"}>{connected ? "已连接" : "已断开"}</span></div>
-      <div className="pi-kv"><span>会话</span><span>{streaming ? "运行中" : state?.isCompacting ? "压缩中" : "空闲"}</span></div>
+      <div className="pi-kv"><span>活动</span><span>{streaming ? "运行中" : state?.isCompacting ? "压缩中" : "空闲"}</span></div>
       <div className="pi-kv"><span>队列</span><span>{queue.steering + queue.followUp > 0 ? `${queue.steering + queue.followUp} 条` : "空"}</span></div>
       <div className="pi-kv"><span>工具</span><span>{runningTools > 0 ? `${runningTools} 个运行中` : "无"}</span></div>
 
@@ -1266,7 +1268,7 @@ function Inspector({
       <div className="pi-kv"><span>当前</span><span>{model ? `${model.provider}/${model.id}` : "未选择"}</span></div>
       <div className="pi-kv"><span>思考</span><span>{state?.thinkingLevel ?? "off"}</span></div>
       {model?.contextWindow ? (
-        <div className="pi-kv"><span>上下文</span><span>{formatTokens(model.contextWindow)}</span></div>
+        <div className="pi-kv"><span>上下文窗口</span><span>{formatTokens(model.contextWindow)}</span></div>
       ) : null}
       {model?.maxTokens ? (
         <div className="pi-kv"><span>输出上限</span><span>{formatTokens(model.maxTokens)}</span></div>
@@ -1277,10 +1279,12 @@ function Inspector({
         </div>
       )}
       {stats?.tokens && (
-        <div className="pi-kv"><span>Token</span><span>{stats.tokens.total.toLocaleString()}</span></div>
+        <div className="pi-kv"><span>累计 Token</span><span>{stats.tokens.total.toLocaleString()}</span></div>
       )}
       {typeof stats?.cost === "number" && stats.cost > 0 && (
-        <div className="pi-kv"><span>花费</span><span>{stats.cost.toFixed(4)}</span></div>
+        <div className="pi-kv" title="Pi 按模型价格估算的累计花费">
+          <span>花费（估算）</span><span>{stats.cost.toFixed(4)}</span>
+        </div>
       )}
 
       <h3>账户</h3>
@@ -1296,7 +1300,7 @@ function Inspector({
 
       <h3>工作区</h3>
       <div className="pi-path">{workspace}</div>
-      <div className="pi-kv"><span>会话</span><span>{sessionName || "未命名"}</span></div>
+      <div className="pi-kv"><span>当前会话</span><span>{sessionName || "未命名"}</span></div>
       <div className="pi-kv"><span>历史</span><span>{sessions} 个</span></div>
       {sessionFile && (
         <div className="pi-path small" title={sessionFile}>
