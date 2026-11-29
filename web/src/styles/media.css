@@ -7,45 +7,45 @@
   z-index: 30;
   left: 220px;
   bottom: 20px;
-  width: 260px;
+  width: 300px;
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  gap: 5px;
-  padding: 8px 10px;
+  gap: 6px;
+  padding: 9px 11px;
   background: color-mix(in srgb, var(--monet-surface-container-high) 92%, transparent);
   border: 1px solid var(--monet-outline-variant);
   border-radius: 10px;
   box-shadow: 0 10px 34px rgba(0, 0, 0, 0.35);
   backdrop-filter: blur(16px) saturate(1.1);
 }
-.music-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.music-head { display: flex; align-items: center; gap: 7px; min-width: 0; }
 .music-cover {
   position: relative;
-  width: 32px; height: 32px; flex: none;
+  width: 36px; height: 36px; flex: none;
   display: grid; place-items: center;
-  border-radius: 5px; overflow: hidden;
+  border-radius: 6px; overflow: hidden;
   background: var(--monet-secondary-container);
   color: var(--monet-on-secondary-container);
-  font-size: 15px;
+  font-size: 17px;
 }
 .music-cover img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .music-meta { min-width: 0; flex: 1; overflow: hidden; }
-.music-title { font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.music-artist { color: var(--monet-on-surface-variant); font-size: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.music-title { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.music-artist { color: var(--monet-on-surface-variant); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .music-actions { display: flex; align-items: center; gap: 1px; flex: none; }
 .music-controls { display: flex; align-items: center; justify-content: center; gap: 1px; }
 .music-btn {
-  width: 26px; height: 26px; border: 0; border-radius: 50%;
+  width: 28px; height: 28px; border: 0; border-radius: 50%;
   background: transparent; color: var(--monet-on-surface); cursor: pointer;
-  font-size: 13px; line-height: 1;
+  font-size: 14px; line-height: 1;
 }
 .music-btn:hover { background: var(--monet-surface-container-highest); }
-.music-btn.primary { width: 30px; height: 30px; background: var(--monet-primary); color: var(--monet-on-primary); }
-.music-btn.wide { width: auto; padding: 0 5px; border-radius: 5px; font-size: 10px; }
-.music-progress { display: flex; align-items: center; gap: 4px; width: 100%; color: var(--monet-on-surface-variant); font-size: 10px; }
+.music-btn.primary { width: 32px; height: 32px; background: var(--monet-primary); color: var(--monet-on-primary); }
+.music-btn.wide { width: auto; padding: 0 6px; border-radius: 5px; font-size: 11px; }
+.music-progress { display: flex; align-items: center; gap: 5px; width: 100%; color: var(--monet-on-surface-variant); font-size: 11px; }
 .music-progress input { flex: 1; min-width: 0; }
-.music-volume { display: flex; align-items: center; gap: 4px; color: var(--monet-on-surface-variant); font-size: 10px; }
+.music-volume { display: flex; align-items: center; gap: 5px; color: var(--monet-on-surface-variant); font-size: 11px; }
 .music-volume input { flex: 1; min-width: 0; width: auto; }
 .music-progress input, .music-volume input { accent-color: var(--monet-primary); }
 .music-prepare { color: var(--monet-on-surface-variant); font-size: 11px; white-space: nowrap; }
@@ -54,14 +54,14 @@
 /* 收起后是一条小卡片，仍然避开右下角的启动面板。 */
 .music-bar.mini {
   width: auto;
-  max-width: min(300px, calc(100vw - 280px));
+  max-width: min(340px, calc(100vw - 280px));
   flex-direction: row;
   align-items: center;
   gap: 4px;
   padding: 5px 8px;
 }
 .music-bar.mini .music-head { flex: 1; min-width: 0; }
-.music-bar.mini .music-cover { width: 28px; height: 28px; }
+.music-bar.mini .music-cover { width: 32px; height: 32px; }
 .music-bar.mini .music-controls,
 .music-bar.mini .music-progress,
 .music-bar.mini .music-volume,

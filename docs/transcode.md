@@ -1189,7 +1189,7 @@ GET  /api/transcode/media/playback/stream?id=…    已准备好的 MP4/M4A，Ra
   idle → loading → playing ↔ paused → error，支持上一首/下一首、进度、音量、随机、
   单曲/全部循环；封面来自 `metadata.hasCover`。
 - 播放条只出现在主界面（`/`）与媒体库（`/transcode?tab=library`），其余页面保持
-  播放但不放控制条。展开时是左下角一块紧凑的竖卡片（260px）：顶部封面/歌名/来源，
+  播放但不放控制条。展开时是左下角一块紧凑的竖卡片（300px）：顶部封面/歌名/来源，
   中部媒体控制，底部短进度条和音量；左边缘对齐左侧栏右侧（220px），右下角的启动
   面板保持独立，互不遮挡。
 - 播放条可收起为小卡片（封面/标题/播放/展开/关闭），状态记在 `hdsl.music.mini`；
