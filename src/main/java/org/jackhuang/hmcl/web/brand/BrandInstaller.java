@@ -1607,10 +1607,12 @@ public final class BrandInstaller {
         fetchTarball(brand, version, app, message);
         uvVenv(venv, "3.12", brandRoot, message, log);
         // torch first, from the CPU wheel mirror: letting requirements.txt pull
-        // torch from PyPI would fetch the multi-GB CUDA build.
+        // torch from PyPI would fetch the multi-GB CUDA build. The Aliyun page is
+        // a flat wheel listing, not a PEP 503 index, so it goes in as find-links
+        // while torch's own dependencies still resolve through the PyPI mirror.
         message.accept("Installing the CPU torch stack (" + COMFY_TORCH + ")");
         runUv(brandRoot, venv, message, log, "installing the CPU torch stack",
-                "--index-url", PYTORCH_CPU_INDEX, COMFY_TORCH, COMFY_TORCHVISION);
+                "--find-links", PYTORCH_CPU_INDEX, COMFY_TORCH, COMFY_TORCHVISION);
         Path requirements = app.resolve("requirements.txt");
         try {
             runUv(brandRoot, venv, message, log, "installing ComfyUI requirements",
