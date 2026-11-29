@@ -319,11 +319,22 @@ export function useMusic(): MusicApi {
 
 export function MusicBar() {
   const music = useMusic();
+  const [mini, setMini] = useState<boolean>(() => {
+    const saved = localStorage.getItem("hdsl.music.mini");
+    if (saved === "1") return true;
+    if (saved === "0") return false;
+    // 手机上默认就是一张小卡片；桌面第一次出现时展开。
+    return typeof window !== "undefined" && window.matchMedia("(max-width: 860px)").matches;
+  });
   if (music.status === "idle" || music.queue.length === 0 || !music.current) return null;
   const track = music.current;
   const total = music.duration || track.duration || 0;
+  const setMiniMode = (next: boolean) => {
+    localStorage.setItem("hdsl.music.mini", next ? "1" : "0");
+    setMini(next);
+  };
   return (
-    <div className="music-bar">
+    <div className={`music-bar${mini ? " mini" : ""}`}>
       <div className="music-cover">
         {track.coverUrl ? <img src={track.coverUrl} alt="" onError={(e) => { e.currentTarget.style.display = "none"; }} /> : null}
         <span>♪</span>
@@ -372,7 +383,17 @@ export function MusicBar() {
         <span className="music-prepare">准备 {Math.round(music.prepareProgress * 100)}%</span>
       )}
       {music.status === "error" && <span className="music-error" title={music.error}>播放失败</span>}
-      <button type="button" className="music-btn" title="关闭" onClick={music.stop}>✕</button>
+      <button
+        type="button"
+        className="music-btn"
+        title={mini ? "展开播放器" : "收起为卡片"}
+        aria-label={mini ? "展开播放器" : "收起为卡片"}
+        aria-expanded={!mini}
+        onClick={() => setMiniMode(!mini)}
+      >
+        {mini ? "⤢" : "⤡"}
+      </button>
+      <button type="button" className="music-btn" title="关闭" aria-label="关闭播放器" onClick={music.stop}>✕</button>
     </div>
   );
 }

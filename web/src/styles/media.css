@@ -47,6 +47,40 @@
 .music-prepare { color: var(--monet-on-surface-variant); font-size: 11px; white-space: nowrap; }
 .music-error { color: var(--monet-error); font-size: 11px; white-space: nowrap; }
 
+/* 收起后是一张左下角的小卡片，不占满底部，也不盖住右下角的启动面板。 */
+.music-bar.mini {
+  left: 12px;
+  transform: none;
+  width: auto;
+  max-width: min(340px, calc(100vw - 24px));
+  gap: 6px;
+  padding: 6px 8px;
+}
+.music-bar.mini .music-cover { width: 36px; height: 36px; }
+.music-bar.mini .music-meta { flex: 1 1 auto; min-width: 0; max-width: 150px; }
+.music-bar.mini .music-controls .music-btn:not(.primary),
+.music-bar.mini .music-progress,
+.music-bar.mini .music-volume,
+.music-bar.mini .music-prepare,
+.music-bar.mini .music-error { display: none; }
+
+/* 启动面板在右下角（right/bottom 20px，宽 230px）。展开的播放条要给它让位，
+   否则会盖住「启动」按钮。只在支持 :has 的浏览器生效，旧浏览器退回居中。 */
+@media (min-width: 861px) {
+  body.has-launch-pane .music-bar:not(.mini) {
+    left: calc((100vw - 250px) / 2);
+    width: min(1120px, calc(100vw - 290px));
+  }
+}
+
+/* 中等宽度：体积先瘦身，再决定要不要收起；隐藏音量与时间文字，保留进度条。 */
+@media (min-width: 861px) and (max-width: 1200px) {
+  .music-bar:not(.mini) .music-volume { display: none; }
+  .music-bar:not(.mini) .music-meta { flex: 0 1 140px; max-width: 140px; }
+  .music-bar:not(.mini) .music-progress { min-width: 80px; }
+  .music-bar:not(.mini) .music-progress span { display: none; }
+}
+
 @media (max-width: 860px) {
   .music-bar { bottom: 6px; width: calc(100vw - 12px); gap: 6px; padding: 6px; }
   .music-cover { width: 38px; height: 38px; }
@@ -55,6 +89,12 @@
   .music-progress span { display: none; }
   .music-progress { min-width: 50px; }
   .music-btn { width: 27px; height: 27px; }
+  /* 窄屏展开态只留播放/暂停；上一首、下一首、随机和循环在卡片里不出现。 */
+  .music-bar:not(.mini) .music-controls .music-btn:not(.primary) { display: none; }
+}
+
+@media (max-width: 380px) {
+  .music-bar:not(.mini) .music-progress { display: none; }
 }
 
 /* --------------------------------------------------------------- library */
