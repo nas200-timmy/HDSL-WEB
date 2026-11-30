@@ -291,6 +291,21 @@ public final class DshCommand {
         return RUNNING.size();
     }
 
+    /// Registers a child started **outside** this class so [#stopRunning] can kill it too.
+    ///
+    /// [org.jackhuang.hmcl.web.brand.BrandInstaller] starts `npm` / `uv` / `pip` with a bare
+    /// `ProcessBuilder`, and an install task cancelled while that child is blocked on a socket
+    /// read outlives its task: the interrupt only reaches the thread waiting on the pipe, never
+    /// the program holding it. Measured 2026-11-30 — a cancelled ComfyUI install kept a stalled
+    /// `uv` alive for another twenty minutes, still holding the install lock.
+    ///
+    /// @param process the child to register against the calling thread
+    public static void track(Process process) {
+        RUNNING.put(process, Thread.currentThread());
+        // Self-cleaning: a finished child must not keep the map (and the Thread) reachable.
+        process.onExit().thenRun(() -> RUNNING.remove(process));
+    }
+
     /// The `HOME` a child needs when the launcher was started without one.
     ///
     /// systemd does not inject `HOME` into a service environment, and a bare

@@ -3948,6 +3948,10 @@ public final class BrandInstaller {
         org.jackhuang.hmcl.dsh.BootstrapEnvironment.apply(builder);
         builder.redirectErrorStream(true);
         Process process = builder.start();
+        // Registered so a cancelled install can actually stop it. Interrupting the thread that
+        // waits on the pipe leaves the program alive — and `uv pip install` spends most of its
+        // life blocked on a socket read, where the interrupt never lands.
+        org.jackhuang.hmcl.dsh.DshCommand.track(process);
         output.attach(process);
         return new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8));
     }
