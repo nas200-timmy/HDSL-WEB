@@ -462,12 +462,19 @@ public final class BrandApiServlet extends HttpServlet {
                 return;
             }
         }
+        // The `current` pointer is the panel's own bookkeeping, so deleting the release it names is
+        // allowed — refusing it forced "install something else first", which is busywork when all the
+        // operator wants is the disk back. The pointer moves to the newest remaining release, or goes
+        // away when this was the last one.
+        boolean wasCurrent = false;
+        Path successor = null;
         for (BrandInstaller.Release release : BrandInstaller.releases(brand, ref.root())) {
-            if (release.version().equals(version) && release.current()) {
-                Json.error(response, HttpServletResponse.SC_CONFLICT,
-                        "release_is_current: install another version first, so \"current\""
-                                + " keeps pointing at something that exists");
-                return;
+            if (release.version().equals(version)) {
+                wasCurrent = release.current();
+            } else if (successor == null) {
+                // releases() is newest-first and skips half-finished trees, so the first other
+                // entry is the newest usable one.
+                successor = Path.of(release.path());
             }
         }
         long freed = directorySize(target);
@@ -476,6 +483,21 @@ public final class BrandApiServlet extends HttpServlet {
             Json.error(response, HttpServletResponse.SC_INTERNAL_SERVER_ERROR,
                     "delete_failed: " + target + " is still there");
             return;
+        }
+        if (wasCurrent) {
+            Path current = ref.root().resolve("current");
+            try {
+                if (successor != null) {
+                    org.jackhuang.hmcl.util.io.Links.pointAt(current, successor);
+                } else {
+                    java.nio.file.Files.deleteIfExists(current);
+                }
+            } catch (IOException e) {
+                // The release is gone either way; a stale pointer only means the brand page shows
+                // "no version installed" until the next install fixes it.
+                LOG.warning("Could not move the current pointer of " + brand.id() + " off "
+                        + version, e);
+            }
         }
         AuditLog.log(AuditLog.Channel.WEB, "brand.release.delete",
                 brand.id() + " " + version + " freed=" + freed, "success", null,
