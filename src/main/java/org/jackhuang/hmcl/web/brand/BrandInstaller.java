@@ -1042,14 +1042,6 @@ public final class BrandInstaller {
             LOG.info("Installed " + brand.sourceLabel() + " " + version + " into " + target);
             return;
         }
-        if (brand == Brand.LAOHU) {
-            installLaohu(brand, version, brandRoot, target, message);
-            handReleaseToAgent(target);
-            pointCurrentAt(brandRoot, target);
-            message.accept("Installed " + brand.sourceLabel() + " " + version);
-            LOG.info("Installed " + brand.sourceLabel() + " " + version + " into " + target);
-            return;
-        }
         if (brand == Brand.OPEN_DESIGN) {
             installOpenDesign(brand, version, brandRoot, target, message);
             handReleaseToAgent(target);
@@ -1482,7 +1474,7 @@ public final class BrandInstaller {
     }
 
     // ------------------------------------------------------------------
-    // Image instances (ComfyUI / laohu / open-design) — docs/image-instance.md
+    // Image instances (ComfyUI / open-design) — docs/image-instance.md
     // ------------------------------------------------------------------
 
     /// The CPU torch wheel index ComfyUI installs from. The Aliyun mirror is
@@ -1519,8 +1511,12 @@ public final class BrandInstaller {
     private static void fetchTarball(Brand brand, String version, Path destination, Sink message)
             throws BrandException {
         String archive = BrandSources.archive().url();
-        String url = archive.replaceAll("/$", "") + "/" + brand.githubSlug()
-                + "/zip/refs/tags/" + brand.releaseTag(version);
+        // A twelve-hex version is a commit — an upstream that never tags. Anything else is a tag
+        // and keeps the configured prefix.
+        String ref = version.matches("[0-9a-f]{7,40}")
+                ? "/zip/" + version
+                : "/zip/refs/tags/" + brand.releaseTag(version);
+        String url = archive.replaceAll("/$", "") + "/" + brand.githubSlug() + ref;
         BrandException failure = null;
         for (int attempt = 1; attempt <= 3; attempt++) {
             if (attempt > 1) {
@@ -1870,55 +1866,6 @@ public final class BrandInstaller {
                 "torch", "2.9.1+cpu", "torchvision", "0.24.1+cpu");
     }
 
-    /// laohu: source zip + the interpreter its `.python-version` pins + the
-    /// patched client + the generated loopback bootstrap.
-    private static void installLaohu(Brand brand, String version, Path brandRoot, Path target, Sink message)
-            throws BrandException {
-        Path log = brandRoot.resolve(INSTALL_LOG);
-        if (Files.exists(target)) {
-            FileUtils.deleteDirectoryQuietly(target);
-        }
-        Path app = target.resolve("app");
-        Path venv = target.resolve("venv");
-        try {
-            Files.createDirectories(target);
-        } catch (IOException e) {
-            throw new BrandException("Failed to prepare " + target, e);
-        }
-        fetchTarball(brand, version, app, message);
-        String pythonVersion;
-        try {
-            pythonVersion = Files.readString(app.resolve(".python-version"), StandardCharsets.UTF_8).trim();
-        } catch (IOException e) {
-            throw new BrandException("laohu source has no .python-version under " + app, e);
-        }
-        if (pythonVersion.isEmpty()) {
-            throw new BrandException("laohu's .python-version is empty under " + app);
-        }
-        uvVenv(venv, pythonVersion, brandRoot, message, log);
-        runUv(brandRoot, venv, message, log, "installing laohu requirements",
-                "-r", app.resolve("requirements.txt").toString());
-        applyPatchArtifact(brand, version, app, message);
-        writeLaohuServeScript(app);
-        writeInstallJson(target, "brand", brand.id(), "version", version, "python", pythonVersion);
-    }
-
-    /// `main.py` hardcodes `0.0.0.0:3000`; the generated `serve.py` imports the
-    /// app (its `__main__` guard makes that safe) and binds the panel's
-    /// pre-allocated loopback port from `HDSL_BRAND_PORT`.
-    private static void writeLaohuServeScript(Path app) throws BrandException {
-        String script = """
-                import os, sys, uvicorn
-                sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-                from main import app
-                uvicorn.run(app, host="127.0.0.1", port=int(os.environ["HDSL_BRAND_PORT"]), log_level="info")
-                """;
-        try {
-            Files.writeString(app.resolve("serve.py"), script, StandardCharsets.UTF_8);
-        } catch (IOException e) {
-            throw new BrandException("Failed to write serve.py in " + app, e);
-        }
-    }
 
     /// open-design: the only Linux artifact is the source build. Node 24 +
     /// pnpm, then the patched static export on top.

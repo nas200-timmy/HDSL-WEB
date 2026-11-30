@@ -350,7 +350,7 @@ public final class BrandRuntime {
                     ensureOctopInitialized(packageDir, home, logFile);
                 }
                 Path dataDir = home.resolve("data");
-                if (brand == Brand.COMFY || brand == Brand.LAOHU || brand == Brand.OPEN_DESIGN) {
+                if (brand == Brand.COMFY || brand == Brand.OPEN_DESIGN) {
                     Files.createDirectories(dataDir);
                 }
                 if (brand == Brand.COMFY) {
@@ -962,22 +962,6 @@ public final class BrandRuntime {
                 command.add("--disable-auto-launch");
                 return new LaunchPlan(List.copyOf(command), Map.of("PYTHONDONTWRITEBYTECODE", "1"), port);
             }
-            case LAOHU -> {
-                int port = allocatePort();
-                Path serve = packageDir.resolve("app/serve.py");
-                if (!Files.isRegularFile(serve)) {
-                    throw new IOException("laohu bootstrap not found: " + serve);
-                }
-                command.add(packageDir.resolve("venv/bin/python").toString());
-                command.add(serve.toString());
-                java.util.Map<String, String> environment = new java.util.LinkedHashMap<>();
-                environment.put("HDSL_BRAND_PORT", String.valueOf(port));
-                environment.put("INFINITE_CANVAS_AUTO_RELOAD", "0");
-                environment.put("PYTHONDONTWRITEBYTECODE", "1");
-                environment.put("HDSL_DATA_DIR",
-                        (dataDir != null ? dataDir : packageDir.resolve("data")).toString());
-                return new LaunchPlan(List.copyOf(command), java.util.Map.copyOf(environment), port);
-            }
             case OPEN_DESIGN -> {
                 int port = allocatePort();
                 Path entry = BrandInstaller.openDesignEntry(packageDir);
@@ -1334,7 +1318,6 @@ public final class BrandRuntime {
             case CLAUDE_WEB -> CLAUDE_WEB_LISTENING;
             case OCTOP -> OCTOP_UVICORN;
             case COMFY -> COMFY_GUI;
-            case LAOHU -> OCTOP_UVICORN;
             case OPEN_DESIGN -> OPEN_DESIGN_READY;
             // Hermes announces nothing stable on stdout; readiness is its HTTP
             // status endpoint (see awaitHermesHealth). A pattern that can never

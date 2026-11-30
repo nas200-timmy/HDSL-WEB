@@ -381,7 +381,7 @@ public final class BrandCatalog {
         if (brand == Brand.OCTOP) {
             versions = versions.stream().filter(BrandInstaller::hasBundledOctopDashboard).toList();
             latest = versions.isEmpty() ? "" : versions.get(0);
-        } else if (brand == Brand.LAOHU || brand == Brand.OPEN_DESIGN) {
+        } else if (brand == Brand.OPEN_DESIGN) {
             // Class-C clients only mount with the panel's patched build, so the
             // picker offers exactly the versions this jar carries (docs/image-instance.md T0.3).
             versions = versions.stream()
@@ -628,8 +628,20 @@ public final class BrandCatalog {
                             true, false, false, null);
                 }
                 if (status / 100 == 2) {
-                    return new FetchResult(parseGitHubTags(response.body(), brand.tagPrefix(),
-                                    brand::isReleaseVersion),
+                    Snapshot snapshot = parseGitHubTags(response.body(), brand.tagPrefix(),
+                            brand::isReleaseVersion);
+                    if (snapshot.versions().isEmpty()) {
+                        // Some upstreams never tag a release, so `/tags` answers `[]` however
+                        // healthy the repository is, and the brand page stays permanently blank.
+                        // A commit is installable too
+                        // (`codeload` resolves `/zip/<sha>`), so fall back to the default branch.
+                        List<String> commits = fetchGitHubCommits(brand);
+                        if (!commits.isEmpty()) {
+                            snapshot = new Snapshot(commits, commits.get(0),
+                                    System.currentTimeMillis());
+                        }
+                    }
+                    return new FetchResult(snapshot,
                             header(response.headers(), "ETag"),
                             rate.limit(), rate.remaining(), rate.resetAt(),
                             false, false, false, null);
@@ -768,8 +780,8 @@ public final class BrandCatalog {
                 // An empty list is refetched, never served from disk: the
                 // emptiness may be an old parser's artifact (see
                 // [revalidationEtag]), and only a fresh body can tell. The one
-                // legitimately empty brand (laohu has no tags) costs a single
-                // extra GitHub call per restart.
+                // brand that really has no releases costs a single extra GitHub
+                // call per restart.
                 if (versions.isEmpty()) {
                     continue;
                 }

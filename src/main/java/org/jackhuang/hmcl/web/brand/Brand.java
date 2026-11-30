@@ -163,20 +163,6 @@ public enum Brand {
     /// the instance's data directory.
     COMFY("comfy", Source.GITHUB, "https://github.com/comfyanonymous/ComfyUI", "v", false),
 
-    /// laohu-creative-studio (LaohuAD/laohu-creative-studio, MIT): a
-    /// FastAPI + static-HTML creative studio.
-    ///
-    /// It has no GitHub release, only source tags, and its interpreter is
-    /// pinned by `.python-version` (3.14.5 today) — `main.py` compares it
-    /// digit by digit and exits on a mismatch, so the venv must be built for
-    /// exactly that version. Its `main.py` also hardcodes `0.0.0.0:3000`;
-    /// the panel never runs it directly but through a generated `serve.py`
-    /// that imports the app and binds the pre-allocated loopback port.
-    ///
-    /// The client is class C (root-absolute assets/fetch/websockets), so a
-    /// patched build ships as `laohu-<version>.zip` inside the jar and is
-    /// overlaid onto the source tree at install time.
-    LAOHU("laohu", Source.GITHUB, "https://github.com/LaohuAD/laohu-creative-studio", "v", false),
 
     /// open-design (nexu-io/open-design): a design-tool workbench whose web
     /// client is a static Next.js export.
@@ -207,7 +193,7 @@ public enum Brand {
     public enum Runtime {
         /// Every existing brand: an npm package or a prebuilt Node product.
         NODE,
-        /// ComfyUI / laohu: a uv-built venv with its own interpreter.
+        /// ComfyUI: a uv-built venv with its own interpreter.
         PYTHON
     }
 
@@ -279,7 +265,7 @@ public enum Brand {
     /// behaviour; the image instances opt into [Runtime#PYTHON].
     public Runtime runtime() {
         return switch (this) {
-            case COMFY, LAOHU -> Runtime.PYTHON;
+            case COMFY -> Runtime.PYTHON;
             default -> Runtime.NODE;
         };
     }
@@ -416,7 +402,7 @@ public enum Brand {
             // so one marker proves either layout is complete.
             return "octop-install.json";
         }
-        if (this == COMFY || this == LAOHU || this == OPEN_DESIGN) {
+        if (this == COMFY || this == OPEN_DESIGN) {
             // Written last by each installer, after the venv or the web build
             // and the patch overlay, so one marker proves the whole layout.
             return "install.json";
@@ -554,7 +540,7 @@ public enum Brand {
     /// Whether the installer builds a Python environment from source (uv) rather
     /// than unpacking an npm package or a portable archive.
     public boolean pythonSource() {
-        return this == HERMES || this == COMFY || this == LAOHU;
+        return this == HERMES || this == COMFY;
     }
 
     /// Whether this brand runs on a Python it brings itself.
@@ -566,7 +552,7 @@ public enum Brand {
     ///
     /// @return whether the launch owns its interpreter
     public boolean providesPython() {
-        return this == OCTOP || this == HERMES || this == COMFY || this == LAOHU;
+        return this == OCTOP || this == HERMES || this == COMFY;
     }
 
     /// Whether the brand runs as two supervised processes behind one wrapper
@@ -591,7 +577,7 @@ public enum Brand {
         }
         // The image instances build a POSIX venv (`bin/python`, shell bootstrap,
         // `sh -c` source build); none of that has a Windows layout yet.
-        if (this == COMFY || this == LAOHU || this == OPEN_DESIGN) {
+        if (this == COMFY || this == OPEN_DESIGN) {
             return os != OperatingSystem.WINDOWS;
         }
         // opencode's npm package is only a launcher: the real CLI arrives as a
@@ -618,7 +604,7 @@ public enum Brand {
             return "opencode 没有 FreeBSD 构建：上游的可选依赖只有 Linux / macOS / Windows 的"
                     + "二进制包，安装会在 postinstall 阶段直接失败。";
         }
-        if (this == COMFY || this == LAOHU || this == OPEN_DESIGN) {
+        if (this == COMFY || this == OPEN_DESIGN) {
             return "图文实例目前只在 Linux / macOS 提供：安装要建 POSIX venv（bin/python），"
                     + "启动与源码构建也走 shell。想在 Windows 上用：把**面板本身**装进 WSL2，"
                     + "对面板来说那就是 Linux。";

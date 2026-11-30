@@ -44,7 +44,7 @@ Kimi Code、OpenCode、Claude Web、Octop、Hermes、PI WEB、Qwen Code、MiMo C
 - [种子预览](docs/seed-preview.md) · [种子地图内核](docs/seedmap.md)
 - [转码模块（批量编码、硬件加速、GPU 监控）](docs/transcode.md)
 - [面板聊天（多助手、流式、附件、联网搜索）](docs/chat.md)
-- [图文实例施工稿（ComfyUI · laohu · open-design 接入 · 反代方案）](docs/image-instance.md)
+- [图文实例施工稿（ComfyUI · open-design 接入 · 反代方案）](docs/image-instance.md)
 - [许可](#许可)
 
 ## 亮点

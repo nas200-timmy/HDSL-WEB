@@ -1,7 +1,11 @@
 # 图文实例：施工稿
 
+> **2026-11-30 更新：laohu 已从面板移除。** 上游一个 tag 都没打过、`engines.node ~24` 与
+> 面板托管运行时冲突、静态资源 1324 处根绝对引用需要源码级补丁 —— 三件叠加，接入成本远高于
+> 收益，决定不集成。下面第 6 章保留为过程记录，不再执行。
+
 > **状态：面板侧已实现（T0–T5 代码与单测就位）。** T1 ComfyUI 可直接安装；
-> T2 laohu 仍需先定 pinned source ref（上游无 tag，暂缓）；T3 open-design
+> T3 open-design
 > 的 0.27.2 补丁产物已随 jar 发布，版本选择器只列出本面板带产物的版本。
 > 新增 open-design 版本时仍需跑 `integrations/open-design/build-open-design.sh <version>`。
 
