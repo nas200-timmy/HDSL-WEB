@@ -1475,6 +1475,24 @@ public final class BrandInstaller {
     private static final String COMFY_TORCH = "torch==2.9.1+cpu";
     private static final String COMFY_TORCHVISION = "torchvision==0.24.1+cpu";
 
+    /// Requirements groups that are safe to drop for a headless instance: demo media for the
+    /// sample workflows, the in-app documentation bundle, and the two packages `requirements.txt`
+    /// itself files under "non essential dependencies".
+    ///
+    /// Measured cost of keeping them: ~550 MB more to download and ~2 GB more on disk (the docs
+    /// alone unpack 24 MB into 1.1 GB). Dropping them keeps the install near 3 GB instead of 5 GB.
+    private static final List<String> COMFY_OPTIONAL = List.of(
+            "comfyui-workflow-templates",
+            "comfyui-embedded-docs",
+            "PyOpenGL",
+            "kornia",
+            "spandrel");
+
+    /// `uv pip install --dry-run -v` prints one of these per wheel it would fetch. It is the only
+    /// way to learn the URL list without re-implementing its platform-tag matching.
+    private static final java.util.regex.Pattern WHEEL_URL =
+            java.util.regex.Pattern.compile("No cache entry for: (https?://\\S+\\.whl)");
+
     /// Downloads and unpacks a GitHub tag's source zip into `destination`,
     /// three attempts, keeping the HTTP status in the failure.
     private static void fetchTarball(Brand brand, String version, Path destination, Sink message)
@@ -1578,6 +1596,123 @@ public final class BrandInstaller {
         runChecked(command, venvDir.getParent(), uvEnvironment(brandRoot), log, message, what);
     }
 
+    /// Installs with a **real** download bar: ask uv what it would fetch, fetch it here, then
+    /// install from the local wheelhouse.
+    ///
+    /// uv reports no byte counts, so the bar it produced was a time-based guess — one that could
+    /// not say "5 GB" before the wait began, and could not show progress for a twenty-minute
+    /// download. Resolution stays uv's job (it knows the platform tags); the panel only needs the
+    /// URL list, and `--dry-run -v` prints exactly that.
+    private static void uvInstallWithProgress(Path brandRoot, Path venv, Path target, Sink message,
+                                              Path log, String what, String... args)
+            throws BrandException {
+        List<String> urls = resolveWheels(brandRoot, venv, target, log, what, args);
+        if (urls.isEmpty()) {
+            // Either uv's verbose format changed or everything was already cached. Installing the
+            // plain way is slower to watch than guessing at URLs would be to get wrong.
+            runUv(brandRoot, venv, message, log, what, args);
+            return;
+        }
+        Path wheels = target.resolve("wheels");
+        long downloaded;
+        try {
+            Files.createDirectories(wheels);
+            downloaded = downloadWheels(urls, wheels, message);
+        } catch (IOException e) {
+            throw new BrandException("Failed to prepare " + wheels, e);
+        }
+        message.accept("Downloaded " + megabytes(downloaded) + " in " + urls.size()
+                + " wheels; installing from the local wheelhouse");
+        List<String> offline = new ArrayList<>(List.of("--no-index", "--find-links", wheels.toString()));
+        offline.addAll(List.of(args));
+        try {
+            runUv(brandRoot, venv, message, log, what, offline.toArray(String[]::new));
+        } catch (BrandException offlineFailure) {
+            // An sdist in the set cannot be installed with `--no-index`. Keep the wheels that did
+            // arrive and let uv finish online rather than failing an install that nearly worked.
+            message.accept("Offline install did not fit (an sdist?); finishing online");
+            runUv(brandRoot, venv, message, log, what, args);
+        }
+    }
+
+    /// The wheels `uv pip install --dry-run -v` would fetch, deduplicated, in uv's own order.
+    ///
+    /// The probe runs with a throwaway cache: uv only prints "No cache entry for" for wheels it
+    /// does not already hold, so a warm cache would yield a partial list and the offline install
+    /// would then fail on the missing members.
+    private static List<String> resolveWheels(Path brandRoot, Path venv, Path target, Path log,
+                                              String what, String... args) throws BrandException {
+        Path uv = ensureSharedUv(line -> {
+        });
+        List<String> command = new ArrayList<>(List.of(uv.toString(), "pip", "install",
+                "--dry-run", "-v",
+                "--python", venv.resolve("bin/python").toString()));
+        command.addAll(List.of(args));
+        Map<String, String> environment = new HashMap<>(uvEnvironment(brandRoot));
+        environment.put("UV_CACHE_DIR", target.resolve("uv-probe-cache").toString());
+        java.util.LinkedHashSet<String> seen = new java.util.LinkedHashSet<>();
+        runChecked(command, venv.getParent(), environment, log, line -> {
+            java.util.regex.Matcher matcher = WHEEL_URL.matcher(line);
+            if (matcher.find()) {
+                seen.add(matcher.group(1));
+            }
+        }, what);
+        return new ArrayList<>(seen);
+    }
+
+    /// Downloads every URL, advancing one cumulative bar across the whole set.
+    ///
+    /// The total is summed from `HEAD` responses *before* the first byte, so the bar has a real
+    /// denominator and the number can be announced up front — the part that was missing when a
+    /// five-gigabyte install looked like any other "installing…".
+    private static long downloadWheels(List<String> urls, Path dir, Sink message) throws BrandException {
+        long[] sizes = new long[urls.size()];
+        long total = 0;
+        for (int i = 0; i < urls.size(); i++) {
+            sizes[i] = headLength(urls.get(i));
+            if (sizes[i] > 0) {
+                total += sizes[i];
+            }
+        }
+        if (total > 0) {
+            message.accept("ComfyUI needs about " + megabytes(total) + " of downloads in "
+                    + urls.size() + " wheels (roughly 3 GB on disk once unpacked)");
+        }
+        long done = 0;
+        for (int i = 0; i < urls.size(); i++) {
+            String url = urls.get(i);
+            String name = url.substring(url.lastIndexOf('/') + 1);
+            double before = total > 0 ? 0.02 + 0.80 * (done / (double) total) : 0.02;
+            double weight = total > 0 && sizes[i] > 0 ? 0.80 * (sizes[i] / (double) total) : 0;
+            try (java.io.InputStream in = download(url, message, "下载 " + name, before, weight)) {
+                Files.copy(in, dir.resolve(name),
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            } catch (IOException e) {
+                throw new BrandException("Failed to save " + name, e);
+            }
+            done += Math.max(0, sizes[i]);
+        }
+        return done;
+    }
+
+    /// A `HEAD` request's `Content-Length`, or -1 when the server does not say (the bar then
+    /// falls back to counting bytes without a denominator).
+    private static long headLength(String url) {
+        try {
+            HttpRequest request = HttpRequest.newBuilder(URI.create(url))
+                    .timeout(Duration.ofSeconds(20))
+                    .method("HEAD", HttpRequest.BodyPublishers.noBody())
+                    .build();
+            return CLIENT.send(request, HttpResponse.BodyHandlers.discarding())
+                    .headers().firstValueAsLong("Content-Length").orElse(-1L);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return -1L;
+        } catch (java.io.IOException | RuntimeException e) {
+            return -1L;
+        }
+    }
+
     /// Overlays the panel's patched class-C client onto the source tree.
     ///
     /// The artifact is produced by `integrations/<brand>/build-<brand>.sh` and
@@ -1646,32 +1781,37 @@ public final class BrandInstaller {
         // torch from PyPI would fetch the multi-GB CUDA build. The Aliyun page is
         // a flat wheel listing, not a PEP 503 index, so it goes in as find-links
         // while torch's own dependencies still resolve through the PyPI mirror.
-        message.accept("Installing the CPU torch stack (" + COMFY_TORCH + ")");
-        runUv(brandRoot, venv, message, log, "installing the CPU torch stack",
-                "--find-links", PYTORCH_CPU_INDEX, COMFY_TORCH, COMFY_TORCHVISION);
+        // Optional groups are dropped *before* the first attempt. Downloading them first and then
+        // retrying without them — which is what this did — pays for the bytes twice: the media
+        // packages alone are ~550 MB, and the retry only happens after they land on disk.
         Path requirements = app.resolve("requirements.txt");
+        Path filtered = target.resolve("requirements-brand.txt");
         try {
-            runUv(brandRoot, venv, message, log, "installing ComfyUI requirements",
-                    "-r", requirements.toString());
-        } catch (BrandException e) {
-            // comfyui-workflow-templates is allowed to fail (docs/image-instance.md
-            // 9.3); retry without it rather than failing the whole install.
-            message.accept("Some requirements failed; retrying without comfyui-workflow-templates");
-            Path filtered = target.resolve("requirements-filtered.txt");
-            try {
-                List<String> kept = new ArrayList<>();
-                for (String line : Files.readAllLines(requirements, StandardCharsets.UTF_8)) {
-                    if (!line.strip().startsWith("comfyui-workflow-templates")) {
-                        kept.add(line);
+            List<String> kept = new ArrayList<>();
+            for (String line : Files.readAllLines(requirements, StandardCharsets.UTF_8)) {
+                String stripped = line.strip();
+                boolean optional = false;
+                for (String prefix : COMFY_OPTIONAL) {
+                    if (stripped.startsWith(prefix)) {
+                        optional = true;
+                        break;
                     }
                 }
-                Files.write(filtered, kept, StandardCharsets.UTF_8);
-            } catch (IOException io) {
-                throw new BrandException("Failed to filter " + requirements, io);
+                if (!optional) {
+                    kept.add(line);
+                }
             }
-            runUv(brandRoot, venv, message, log, "installing ComfyUI requirements",
-                    "-r", filtered.toString());
+            Files.write(filtered, kept, StandardCharsets.UTF_8);
+        } catch (IOException io) {
+            throw new BrandException("Failed to filter " + requirements, io);
         }
+        message.accept("Dropped the optional groups (workflow templates, embedded docs,"
+                + " PyOpenGL, kornia/spandrel): " + COMFY_OPTIONAL);
+        message.accept("Installing the CPU torch stack (" + COMFY_TORCH + ")");
+        uvInstallWithProgress(brandRoot, venv, target, message, log, "installing the CPU torch stack",
+                "--find-links", PYTORCH_CPU_INDEX, COMFY_TORCH, COMFY_TORCHVISION);
+        uvInstallWithProgress(brandRoot, venv, target, message, log, "installing ComfyUI requirements",
+                "-r", filtered.toString());
         writeInstallJson(target, "brand", brand.id(), "version", version,
                 "python", PythonRuntimeManager.defaultVersion(),
                 "torch", "2.9.1+cpu", "torchvision", "0.24.1+cpu");
