@@ -10,7 +10,9 @@ import type {
   CreateAccountBody,
   CreateInstanceBody,
   DeveloperGuardScope,
+  DeveloperInstall,
   DeveloperStatus,
+  ForceStopResult,
   DoctorReport,
   BootstrapReport,
   EmergencyStopPreview,
@@ -353,6 +355,14 @@ export const api = {
     request<{ elevated: boolean; expiresAt: string }>("/api/developer/extend", { method: "POST" }),
   /** 立即停止当前会话的提权（不需要当前处于提权状态，幂等） */
   revokeDeveloper: () => request<{ elevated: boolean }>("/api/developer/revoke", { method: "POST" }),
+  /// 正在进行的安装；「强制停止」列表读它。
+  developerInstalls: () => request<{ installs: DeveloperInstall[] }>("/api/developer/installs"),
+  /// 取消所有在飞安装并杀掉安装器。密码要当场重输 —— 提权不算数。
+  forceStopInstalls: async (password: string, cleanup: boolean) =>
+    request<ForceStopResult>(
+      "/api/developer/installs/force-stop",
+      jsonInit("POST", { password: await encryptPassword(password), cleanup }),
+    ),
   /** 开发者模式下翻转 Web Shell 开关；需要先提权 */
   setWebShell: (enabled: boolean) =>
     request<{ ok: boolean; enabled: boolean }>("/api/developer/web-shell", jsonInit("POST", { enabled })),

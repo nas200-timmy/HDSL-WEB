@@ -715,6 +715,24 @@ export interface EmergencyStopState {
 }
 
 /// GET /api/developer/estop/preview：按下之前先看会杀掉什么。
+/// 正在进行的安装（`GET /api/developer/installs`）。
+export interface DeveloperInstall {
+  id: string;
+  instanceId: string | null;
+  state: string;
+  message: string;
+  fraction: number;
+}
+
+/// `POST /api/developer/installs/force-stop` 的结果。**幸存者也一并返回**：杀不掉的进程带
+/// pid 与进程名，操作员可以自己到任务管理器里结束它 —— Windows 上这往往是唯一的路。
+export interface ForceStopResult {
+  cancelled: string[];
+  killed: number[];
+  survivors: { pid: number; name: string; command: string }[];
+  cleaned: string[];
+}
+
 export interface EmergencyStopPreview {
   engagable: boolean;
   estop: EmergencyStopState;

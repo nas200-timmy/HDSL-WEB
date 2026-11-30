@@ -71,6 +71,8 @@ import type {
   RegistryTestResult,
   TlsSettings,
   TlsUploadResult,
+  DeveloperInstall,
+  ForceStopResult,
 } from "../types";
 import { errMsg, formatDateTime, formatUptime, registryError } from "../utils";
 
@@ -4006,6 +4008,54 @@ function DeveloperTab() {
   const [estopBusy, setEstopBusy] = useState(false);
   const [estopError, setEstopError] = useState<string | null>(null);
 
+  /// 「强制停止实例创建」：列表 → 风险弹窗 → 重输密码。杀不掉的进程会连 pid 和进程名一起
+  /// 回来，操作员可以自己去结束它。
+  const [installs, setInstalls] = useState<DeveloperInstall[] | null>(null);
+  const [installsBusy, setInstallsBusy] = useState(false);
+  const [forceOpen, setForceOpen] = useState(false);
+  const [forcePassword, setForcePassword] = useState("");
+  const [forceCleanup, setForceCleanup] = useState(true);
+  const [forceBusy, setForceBusy] = useState(false);
+  const [forceError, setForceError] = useState<string | null>(null);
+  const [forceResult, setForceResult] = useState<ForceStopResult | null>(null);
+
+  const loadInstalls = async () => {
+    setInstallsBusy(true);
+    try {
+      setInstalls((await api.developerInstalls()).installs);
+    } catch {
+      setInstalls([]);
+    } finally {
+      setInstallsBusy(false);
+    }
+  };
+
+  const openForceStop = () => {
+    setForceResult(null);
+    setForceError(null);
+    setForcePassword("");
+    setForceOpen(true);
+    void loadInstalls();
+  };
+
+  const runForceStop = async () => {
+    if (!forcePassword) return;
+    setForceBusy(true);
+    setForceError(null);
+    try {
+      const result = await api.forceStopInstalls(forcePassword, forceCleanup);
+      setForceResult(result);
+      setForcePassword("");
+      setForceCleanup(true);
+      void loadInstalls();
+      toast("success", `已取消 ${result.cancelled.length} 个任务，杀掉 ${result.killed.length} 个进程`);
+    } catch (e) {
+      setForceError(developerError(e));
+    } finally {
+      setForceBusy(false);
+    }
+  };
+
   const [unlockPassword, setUnlockPassword] = useState("");
   const [setupAdmin, setSetupAdmin] = useState("");
   const [setupPassword, setSetupPassword] = useState("");
@@ -4026,6 +4076,7 @@ function DeveloperTab() {
 
   useEffect(() => {
     void load();
+    void loadInstalls();
   }, []);
 
   const unlock = async () => {
@@ -4510,6 +4561,161 @@ function DeveloperTab() {
         </div>
         {estopError && <div className="form-error">{estopError}</div>}
       </div>
+
+      <div className="card">
+        <div className="comp-row">
+          <span className="comp-label">强制停止实例创建</span>
+          <span className="comp-value" style={{ display: "flex", gap: 8, alignItems: "center" }}>
+            <button className="btn btn-text dim" disabled={installsBusy} onClick={() => void loadInstalls()}>
+              刷新
+            </button>
+            <button className="btn btn-text danger" onClick={openForceStop}>
+              强制停止…
+            </button>
+          </span>
+        </div>
+        {installs === null ? (
+          <div className="comp-row">
+            <span className="comp-value">
+              <span className="spinner" /> 正在读取…
+            </span>
+          </div>
+        ) : installs.length === 0 ? (
+          <div className="comp-row">
+            <span
+              className="comp-value"
+              style={{ fontSize: 12, color: "var(--monet-on-surface-variant)" }}
+            >
+              此刻没有正在创建的实例。
+            </span>
+          </div>
+        ) : (
+          installs.map((row) => (
+            <div className="comp-row" key={row.id}>
+              <span className="comp-value mono" style={{ fontSize: 12, wordBreak: "break-all" }}>
+                {row.instanceId ?? "（全局）"} · {row.state}
+                {row.message ? ` · ${row.message}` : ""}
+              </span>
+            </div>
+          ))
+        )}
+        <div className="comp-row" style={{ borderBottom: "none" }}>
+          <span
+            className="comp-value"
+            style={{ fontSize: 12, color: "var(--monet-on-surface-variant)" }}
+          >
+            用在「取消无效、面板看起来卡住了」的时候：它会杀掉安装进程（uv / pip / npm）。
+            杀不掉的不假装成功 —— 会列出 pid 和进程名，由你手动结束。
+          </span>
+        </div>
+      </div>
+
+      <Dialog
+        open={forceOpen}
+        title="强制停止实例创建"
+        onClose={() => {
+          if (!forceBusy) {
+            setForceOpen(false);
+            setForceResult(null);
+          }
+        }}
+      >
+        <div style={{ maxWidth: 560, lineHeight: 1.7 }}>
+          {forceResult ? (
+            <>
+              <p>已经做了这些：</p>
+              <ul style={{ paddingLeft: 18, margin: "6px 0" }}>
+                <li>取消任务 {forceResult.cancelled.length} 个；</li>
+                <li>
+                  杀掉进程 {forceResult.killed.length} 个
+                  {forceResult.killed.length > 0 ? `（${forceResult.killed.join("、")}）` : ""}；
+                </li>
+                <li>清理半成品目录 {forceResult.cleaned.length} 个。</li>
+              </ul>
+              {forceResult.survivors.length > 0 && (
+                <>
+                  <p style={{ fontWeight: 600, color: "var(--monet-error)" }}>
+                    还有 {forceResult.survivors.length} 个进程杀不掉，请手动结束：
+                  </p>
+                  {forceResult.survivors.map((row) => (
+                    <div
+                      key={row.pid}
+                      className="mono"
+                      style={{ fontSize: 12, wordBreak: "break-all" }}
+                    >
+                      · pid {row.pid}（{row.name}）{row.command ? ` ${row.command}` : ""}
+                    </div>
+                  ))}
+                  <p style={{ fontSize: 12, color: "var(--monet-on-surface-variant)" }}>
+                    Windows：任务管理器 → 详细信息 → 找到这个 pid → 结束任务。 Linux：
+                    <span className="mono">kill -9 {forceResult.survivors[0].pid}</span>
+                  </p>
+                </>
+              )}
+            </>
+          ) : (
+            <>
+              <p>按下之后立刻发生：</p>
+              <ul style={{ paddingLeft: 18, margin: "6px 0" }}>
+                <li>正在进行的安装任务被取消，安装进程被强制杀死，不等优雅退出；</li>
+                <li>该实例的 release 目录可能不完整，需要重新安装；</li>
+                <li>共享的 <span className="mono">cache/uv</span> 不动，重装能省掉大部分下载。</li>
+              </ul>
+              <p style={{ fontSize: 12, color: "var(--monet-on-surface-variant)" }}>
+                需要重新输入开发者密码：提权是 30 分钟的滑动窗口，而这件动作不可逆。
+              </p>
+              <label className="field">
+                <span>开发者密码</span>
+                <input
+                  type="password"
+                  value={forcePassword}
+                  autoComplete="current-password"
+                  onChange={(e) => setForcePassword(e.target.value)}
+                />
+              </label>
+              <label style={{ display: "flex", gap: 8, alignItems: "center", margin: "8px 0" }}>
+                <input
+                  type="checkbox"
+                  checked={forceCleanup}
+                  onChange={(e) => setForceCleanup(e.target.checked)}
+                />
+                <span style={{ fontSize: 13 }}>顺便清理没有装完的 release 目录</span>
+              </label>
+            </>
+          )}
+          {forceError && <div className="form-error">{forceError}</div>}
+          <div className="dialog-actions">
+            {forceResult ? (
+              <button
+                className="btn btn-text"
+                onClick={() => {
+                  setForceOpen(false);
+                  setForceResult(null);
+                }}
+              >
+                关闭
+              </button>
+            ) : (
+              <>
+                <button
+                  className="btn btn-text dim"
+                  disabled={forceBusy}
+                  onClick={() => setForceOpen(false)}
+                >
+                  取消
+                </button>
+                <button
+                  className="btn btn-text danger"
+                  disabled={forceBusy || !forcePassword}
+                  onClick={() => void runForceStop()}
+                >
+                  {forceBusy ? "正在停止…" : "确认强制停止"}
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      </Dialog>
 
       <Dialog
         open={estopOpen}

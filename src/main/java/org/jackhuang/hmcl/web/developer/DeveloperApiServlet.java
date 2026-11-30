@@ -1128,7 +1128,15 @@ public final class DeveloperApiServlet extends HttpServlet {
             return;
         }
         JsonObject input = readJson(request);
-        String password = stringField(input, "password");
+        // The browser sends the same envelope the elevate form does (PasswordCrypto), so the
+        // password never crosses the wire in the clear even on plain HTTP.
+        String password;
+        try {
+            password = passwordCrypto.decode(input.get("password"));
+        } catch (IllegalArgumentException e) {
+            Json.error(response, HttpServletResponse.SC_BAD_REQUEST, e.getMessage());
+            return;
+        }
         if (password == null || !devAuth.verify(password)) {
             AuditLog.log(AuditLog.Channel.WEB, "install.force_stop", "bad password", "failure",
                     actorOf(request), request.getRemoteAddr());
