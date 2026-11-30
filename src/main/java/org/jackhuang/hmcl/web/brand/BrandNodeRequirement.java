@@ -62,11 +62,60 @@ public final class BrandNodeRequirement {
     /// @param version the installed release version
     /// @return the range, or `null` when the release declares none
     public static @Nullable String of(Path dataDir, Brand brand, String version) {
-        Path file = dataDir.resolve("brands")
+        Path release = dataDir.resolve("brands")
                 .resolve(brand.id())
                 .resolve("releases")
-                .resolve(version)
-                .resolve("package.json");
+                .resolve(version);
+        // What the release was **built** with outranks what it declares: native modules are bound
+        // to the build's ABI. Measured 2026-11-30 — open-design's better-sqlite3 was compiled under
+        // Node 26 (NODE_MODULE_VERSION 147) and died with ERR_DLOPEN_FAILED under the Node 22 the
+        // launch path had picked, because nothing connected the two. install.json records the
+        // build's Node for exactly this reason.
+        String built = installedNode(release.resolve("install.json"));
+        if (built != null) {
+            return built;
+        }
+        // Then the declaration the release carries. A source tree that nests its app keeps it one
+        // level down — open-design has app/package.json, not package.json.
+        Path[] candidates = {
+            release.resolve("package.json"),
+            release.resolve("app").resolve("package.json"),
+        };
+        for (Path candidate : candidates) {
+            String range = cachedRange(candidate);
+            if (range != null) {
+                return range;
+            }
+        }
+        return null;
+    }
+
+    /// The Node version a release was built with, as the installer recorded it.
+    ///
+    /// @param file the release's `install.json`
+    /// @return an exact version range, or `null`
+    private static @Nullable String installedNode(Path file) {
+        if (!Files.isRegularFile(file)) {
+            return null;
+        }
+        try {
+            JsonElement parsed = JsonParser.parseString(Files.readString(file));
+            if (!parsed.isJsonObject()) {
+                return null;
+            }
+            JsonElement node = parsed.getAsJsonObject().get("node");
+            if (node == null || !node.isJsonPrimitive()) {
+                return null;
+            }
+            String version = node.getAsString().trim();
+            return version.isEmpty() ? null : version;
+        } catch (IOException | RuntimeException e) {
+            LOG.warning("Could not read the build Node of " + file, e);
+            return null;
+        }
+    }
+
+    private static @Nullable String cachedRange(Path file) {
         if (!Files.isRegularFile(file)) {
             return null;
         }
