@@ -357,6 +357,16 @@ public final class BrandInstaller {
     /// "still busy" to the quiet check) — so a four-minute download showed 0%.
     static java.io.InputStream download(String url, Sink message, String label, double before, double weight)
             throws BrandException {
+        return download(url, message, label, before, weight, 0, 1);
+    }
+
+    /// 同上，并指定这一份下载在**步骤条**里的位置。
+    ///
+    /// 一次安装要下几十个 wheel，若每次都让步骤条从 0 走到 1，看起来就是"进度条不停重置"。
+    /// 传 `stageBase`/`stageScale`，整个下载阶段共用一个步骤条。
+    static java.io.InputStream download(String url, Sink message, String label, double before,
+                                        double weight, double stageBase, double stageScale)
+            throws BrandException {
         HttpRequest request = HttpRequest.newBuilder(URI.create(url))
                 .timeout(Duration.ofMinutes(5))
                 .header("Accept", "*/*")
@@ -369,7 +379,8 @@ public final class BrandInstaller {
                 throw new BrandException("Download answered " + response.statusCode() + ": " + url);
             }
             long total = response.headers().firstValueAsLong("Content-Length").orElse(-1L);
-            ProgressStream stream = new ProgressStream(response.body(), message, label, total, before, weight);
+            ProgressStream stream = new ProgressStream(
+                    response.body(), message, label, total, before, weight, stageBase, stageScale);
             stream.watchCancellation();
             return stream;
         } catch (InterruptedException e) {
@@ -391,15 +402,25 @@ public final class BrandInstaller {
 
         private final double before;
         private final double weight;
+        /// 步骤条的这一段在整段下载里的位置：70 个 wheel 共用一个进度条，而不是每个都从 0 开始。
+        private final double stageBase;
+        private final double stageScale;
 
         ProgressStream(java.io.InputStream in, Sink message, String label, long total,
                        double before, double weight) {
+            this(in, message, label, total, before, weight, 0, 1);
+        }
+
+        ProgressStream(java.io.InputStream in, Sink message, String label, long total,
+                       double before, double weight, double stageBase, double stageScale) {
             super(in);
             this.message = message;
             this.label = label;
             this.total = total;
             this.before = before;
             this.weight = weight;
+            this.stageBase = stageBase;
+            this.stageScale = stageScale;
         }
 
         @Override
@@ -442,7 +463,7 @@ public final class BrandInstaller {
             String rate = speed > 1024 ? " · " + speedText(speed) : "";
             if (total > 0) {
                 double done = Math.min(0.99, read / (double) total);
-                message.stage(label, done);
+                message.stage(label, Math.min(0.99, stageBase + stageScale * done));
                 long remaining = speed > 1024 ? (long) ((total - read) / speed) : -1;
                 String line = label + "：" + megabytes(read) + " / " + megabytes(total) + rate
                         + (remaining >= 0 ? " · 剩约 " + durationText(remaining) : "");
@@ -1604,7 +1625,8 @@ public final class BrandInstaller {
     /// download. Resolution stays uv's job (it knows the platform tags); the panel only needs the
     /// URL list, and `--dry-run -v` prints exactly that.
     private static void uvInstallWithProgress(Path brandRoot, Path venv, Path target, Sink message,
-                                              Path log, String what, String... args)
+                                              Path log, String what, double base, double span,
+                                              String... args)
             throws BrandException {
         List<String> urls = resolveWheels(brandRoot, venv, target, log, what, args);
         if (urls.isEmpty()) {
@@ -1617,12 +1639,12 @@ public final class BrandInstaller {
         long downloaded;
         try {
             Files.createDirectories(wheels);
-            downloaded = downloadWheels(urls, wheels, message);
+            downloaded = downloadWheels(urls, wheels, message, base, span * 0.9);
         } catch (IOException e) {
             throw new BrandException("Failed to prepare " + wheels, e);
         }
-        message.accept("Downloaded " + megabytes(downloaded) + " in " + urls.size()
-                + " wheels; installing from the local wheelhouse");
+        message.report("Downloaded " + megabytes(downloaded) + " in " + urls.size()
+                + " wheels; installing from the local wheelhouse", base + span * 0.95);
         List<String> offline = new ArrayList<>(List.of("--no-index", "--find-links", wheels.toString()));
         offline.addAll(List.of(args));
         try {
@@ -1665,7 +1687,8 @@ public final class BrandInstaller {
     /// The total is summed from `HEAD` responses *before* the first byte, so the bar has a real
     /// denominator and the number can be announced up front — the part that was missing when a
     /// five-gigabyte install looked like any other "installing…".
-    private static long downloadWheels(List<String> urls, Path dir, Sink message) throws BrandException {
+    private static long downloadWheels(List<String> urls, Path dir, Sink message,
+                                       double base, double span) throws BrandException {
         long[] sizes = new long[urls.size()];
         long total = 0;
         for (int i = 0; i < urls.size(); i++) {
@@ -1682,9 +1705,14 @@ public final class BrandInstaller {
         for (int i = 0; i < urls.size(); i++) {
             String url = urls.get(i);
             String name = url.substring(url.lastIndexOf('/') + 1);
-            double before = total > 0 ? 0.02 + 0.80 * (done / (double) total) : 0.02;
-            double weight = total > 0 && sizes[i] > 0 ? 0.80 * (sizes[i] / (double) total) : 0;
-            try (java.io.InputStream in = download(url, message, "下载 " + name, before, weight)) {
+            double share = total > 0 ? done / (double) total : 0;
+            double before = base + span * share;
+            double weight = total > 0 && sizes[i] > 0 ? span * (sizes[i] / (double) total) : 0;
+            // 整个下载阶段共用一个步骤条：第 70 个 wheel 应该接着第 69 个走，而不是从 0 重来。
+            double stageScale = total > 0 && sizes[i] > 0 ? sizes[i] / (double) total : 0;
+            String label = "下载 " + (i + 1) + "/" + urls.size() + " " + name;
+            try (java.io.InputStream in = download(url, message, label, before, weight,
+                    share, stageScale)) {
                 Files.copy(in, dir.resolve(name),
                         java.nio.file.StandardCopyOption.REPLACE_EXISTING);
             } catch (IOException e) {
@@ -1834,9 +1862,9 @@ public final class BrandInstaller {
                 + " PyOpenGL, kornia/spandrel): " + COMFY_OPTIONAL);
         message.accept("Installing the CPU torch stack (" + COMFY_TORCH + ")");
         uvInstallWithProgress(brandRoot, venv, target, message, log, "installing the CPU torch stack",
-                "--find-links", PYTORCH_CPU_INDEX, COMFY_TORCH, COMFY_TORCHVISION);
+                0.02, 0.28, "--find-links", PYTORCH_CPU_INDEX, COMFY_TORCH, COMFY_TORCHVISION);
         uvInstallWithProgress(brandRoot, venv, target, message, log, "installing ComfyUI requirements",
-                "-r", filtered.toString());
+                0.30, 0.50, "-r", filtered.toString());
         writeInstallJson(target, "brand", brand.id(), "version", version,
                 "python", PythonRuntimeManager.defaultVersion(),
                 "torch", "2.9.1+cpu", "torchvision", "0.24.1+cpu");
