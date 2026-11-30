@@ -1521,15 +1521,28 @@ public final class BrandInstaller {
     /// Builds `venvDir` with the panel's uv for exactly `pythonVersion`.
     private static Path uvVenv(Path venvDir, String pythonVersion, Path brandRoot, Sink message, Path log)
             throws BrandException {
+        return uvVenv(venvDir, pythonVersion, "Python " + pythonVersion, brandRoot, message, log);
+    }
+
+    /// Builds `venvDir` from an already resolved interpreter, so uv does not
+    /// resolve or download a patch release of its own.
+    private static Path uvVenv(Path venvDir, Path python, Path brandRoot, Sink message, Path log)
+            throws BrandException {
+        return uvVenv(venvDir, python.toString(), "managed CPython", brandRoot, message, log);
+    }
+
+    private static Path uvVenv(Path venvDir, String pythonSpec, String display,
+                               Path brandRoot, Sink message, Path log)
+            throws BrandException {
         Path uv = ensureSharedUv(message);
         try {
             Files.createDirectories(venvDir.getParent());
         } catch (IOException e) {
             throw new BrandException("Failed to prepare " + venvDir.getParent(), e);
         }
-        runChecked(List.of(uv.toString(), "venv", "--python", pythonVersion, venvDir.toString()),
+        runChecked(List.of(uv.toString(), "venv", "--python", pythonSpec, venvDir.toString()),
                 venvDir.getParent(), uvEnvironment(brandRoot), log, message,
-                "creating the Python " + pythonVersion + " venv");
+                "creating the " + display + " venv");
         // uv links the interpreter into the venv, and the panel's
         // Executables.startable canonicalises command[0] — the link would be
         // resolved to uv's own interpreter and pyvenv.cfg (hence the venv's
@@ -1623,7 +1636,12 @@ public final class BrandInstaller {
             throw new BrandException("Failed to prepare " + target, e);
         }
         fetchTarball(brand, version, app, message);
-        uvVenv(venv, "3.12", brandRoot, message, log);
+        // Use the panel's pinned CPython 3.12 build instead of letting uv resolve
+        // `--python 3.12` on its own. uv's default patch (3.12.11 at the time of
+        // writing) is absent from the NJU mirror, so the download 404s before a
+        // single dependency is installed (measured 2026-11-30).
+        Path python = buildPython(PythonRuntimeManager.defaultVersion(), message);
+        uvVenv(venv, python, brandRoot, message, log);
         // torch first, from the CPU wheel mirror: letting requirements.txt pull
         // torch from PyPI would fetch the multi-GB CUDA build. The Aliyun page is
         // a flat wheel listing, not a PEP 503 index, so it goes in as find-links
@@ -1655,7 +1673,8 @@ public final class BrandInstaller {
                     "-r", filtered.toString());
         }
         writeInstallJson(target, "brand", brand.id(), "version", version,
-                "python", "3.12", "torch", "2.9.1+cpu", "torchvision", "0.24.1+cpu");
+                "python", PythonRuntimeManager.defaultVersion(),
+                "torch", "2.9.1+cpu", "torchvision", "0.24.1+cpu");
     }
 
     /// laohu: source zip + the interpreter its `.python-version` pins + the
