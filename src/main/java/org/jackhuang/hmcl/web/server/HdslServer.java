@@ -482,7 +482,7 @@ public final class HdslServer {
         context.addServlet(new ServletHolder(new org.jackhuang.hmcl.web.developer.DeveloperApiServlet(
                 developerAuth, agentAuth, developerElevation, authService, config, tlsActive,
                 emergencyStop, terminals, runtime, peerIdentity, mainConnector::getLocalPort,
-                passwordCrypto)),
+                passwordCrypto, taskService)),
                 "/api/developer/*");
         // Registered before the `/api/settings/*` holder below and matched by its longer prefix:
         // the download source is a launcher setting, and TLS is the other thing this path serves.
