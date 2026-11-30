@@ -142,12 +142,17 @@ COMFY("comfy", Source.GITHUB, "comfyanonymous/ComfyUI", "main.py", false),
 顺序不能换：
 
 1. `fetchTarball("comfyanonymous/ComfyUI", tag, target/app)`
-2. `uvVenv(target/venv, "3.12")` —— cp312 的 torch wheel 才齐全
+2. `uvVenv(target/venv, "3.12")` —— cp312 的 torch wheel 才齐全。
+   **必须显式传解释器路径**（`/data/toolchains/python/<ver>/bin/python3`）并禁止 uv 自己下载：
+   `uv` 会先试 `python-build-standalone` 的镜像，那个版本常不在镜像里（实测
+   `mirror.nju.edu.cn/.../cpython-3.12.11+20250612/...tar.gz` 直接 **404**），
+   白等一轮才回落到本地 toolchain。
 3. **先装 torch 栈**：阿里云镜像 `pytorch-wheels/cpu/`，`torch 2.9.1+cpu` ↔ `torchvision 0.24.1+cpu`
    **必须配对**（0.29.1 要 torch≥2.14）。先装这两个，再装 requirements —— 否则后者会从 PyPI
    拉 2.5 GB 的 CUDA 版
-4. `uv pip install -r requirements.txt`，**允许 `comfyui-workflow-templates` 失败**
-5. 写 `install.json`（torch / torchvision / 前端包版本）
+4. **`uv pip install -r requirements.txt`，但主动排除可选包**（见 [T1.6](#t16-安装体积与要排除的可选包)）。
+   不是"允许失败"—— 是**不要让它们被解析**，否则会多下 ~550 MB、多占约 2 GB
+5. 写 `install.json`（torch / torchvision / 前端包版本，以及**实测安装体积**）
 
 ### T1.3 运行时
 
@@ -174,6 +179,43 @@ COMFY("comfy", Source.GITHUB, "comfyanonymous/ComfyUI", "main.py", false),
 - [ ] 刷新页面仍正常
 
 ---
+
+### T1.6 · 安装体积与要排除的可选包
+
+完整装一遍是 **5 GB 以上**，其中约一半是可选的。实测（装完 `du -sh site-packages/*`）：
+
+| 包 | 占用 | 下载 | 可排除 | 依据 |
+| --- | --- | --- | --- | --- |
+| `torch` | 1.4 GB | 176 MB | ❌ | 推理内核 |
+| `comfyui_embedded_docs` | **1.1 GB** | 24 MB | ✅ | `app/frontend_management.py` 里那句 `import comfyui_embedded_docs` 包在 `try/except ImportError` 中，缺了只打一行日志 |
+| `transformers` | 234 MB | 12.9 MB | ❌ | 文本编码器 |
+| `comfyui_frontend_package` | 231 MB | 28.7 MB | ❌ | 它就是这个界面 |
+| `comfy_kitchen` | 222 MB | 66 MB | ❌ | 被 `comfy/ldm/modules/attention.py` 直接 import |
+| `OpenGL`（PyOpenGL） | 204 MB | 3 MB | ✅ | 只有 `comfy_extras/nodes_glsl.py` 用它；requirements 里归在 non essential |
+| `scipy` + `sympy` | 333 MB | 40 MB | ❌ | 采样器与 torch 依赖 |
+| `kornia` + `spandrel` | 70 MB+ | 2.1 MB | ✅ | requirements 明确列在 non essential |
+| `comfyui-workflow-templates*` | ~600 MB | **~550 MB** | ✅ | 示例工作流的媒体资源 |
+
+**排除这四类，安装从 ~5.1 GB 降到 ~3 GB，下载少约 580 MB。**
+
+排除方式是用过滤后的 requirements，而不是「装完允许失败」：
+
+```sh
+grep -vE "comfyui-workflow-templates|comfyui-embedded-docs|PyOpenGL|kornia|spandrel" \
+  requirements.txt > requirements.brand.txt
+uv pip install -r requirements.brand.txt
+```
+
+> 注意：`comfyui-workflow-templates` 的媒体包**是能装上的**（`media-other` 85 MB、
+> `media-image` 85 MB、`media-video` 99 MB、`assets-01/02` 177 MB、`media-api` 95 MB）。
+> 早先那次失败是**镜像索引不全**，不是包不存在 —— 所以「允许失败」这个写法会让一半的机器
+> 白下 550 MB 再报错。
+
+**验收：**
+
+- [ ] 排除后 `du -sh venv` 在 3 GB 量级
+- [ ] 启动日志里 `comfyui-embedded-docs package not found` 只有一行 `INFO`，不影响服务
+- [ ] 界面能正常出来（GLSL 节点缺失属于预期）
 
 ## 6. T2 · laohu-creative-studio（档位 3，补丁）
 
