@@ -512,8 +512,23 @@ public final class BrandRuntime {
                 // runtime while the process ran on the system one. Measured 2026-11-30 —
                 // better-sqlite3 built on Node 26 (ABI 147) died under Node 22 (ABI 127) with
                 // ERR_DLOPEN_FAILED, and the log said "with exact Node.js 26.13.1" all along.
-                builder.command(org.jackhuang.hmcl.util.platform.Privileges.asAgent(
-                        Executables.startable(plan.command(), builder.environment().get("PATH"))));
+                List<String> resolvedCommand = Executables.startable(
+                        plan.command(), builder.environment().get("PATH"));
+                // The invariant this whole file depends on: when a managed runtime was chosen, the
+                // program that starts must live inside it. It is written as a warning rather than a
+                // refusal because some brands name a script on purpose — but a bare program name
+                // that resolves outside the runtime is how open-design ran on the system Node while
+                // the line above announced the managed one (2026-11-30).
+                if (resolvedNode != null && !resolvedCommand.isEmpty()
+                        && !resolvedCommand.get(0)
+                                .startsWith(resolvedNode.binDirectory().toString())) {
+                    LOG.warning("brand launch " + brand.id() + "/" + id + ": "
+                            + resolvedCommand.get(0) + " is outside the managed runtime "
+                            + resolvedNode.binDirectory() + " (Node "
+                            + resolvedNode.nodeVersion() + "); the process will run on whatever"
+                            + " that path is");
+                }
+                builder.command(org.jackhuang.hmcl.util.platform.Privileges.asAgent(resolvedCommand));
                 process = builder.start();
                 if (!accountEnv.isEmpty()) {
                     BrandAccounts.markApplied(instance.id(), instance.accountId());
