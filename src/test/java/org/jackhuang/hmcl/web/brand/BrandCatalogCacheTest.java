@@ -119,4 +119,48 @@ class BrandCatalogCacheTest {
         assertFalse(status.toString().contains("ghp_secret"),
                 "the status record must not carry the token");
     }
+
+    /// The open-design poisoning of 2026-11-30: a jar with the wrong tag
+    /// prefix cached "zero versions + tags ETag"; every later refresh sent
+    /// `If-None-Match`, got a 304, and kept the empty list — even after the
+    /// parser was fixed. An empty list must force a full answer.
+    @Test
+    void anEmptyCachedListIsNeverRevalidated() {
+        BrandCatalog.Entry poisoned = new BrandCatalog.Entry(
+                "W/\"abc\"", List.of(), "", 1, 1, 60, 50, 0, 0, 0, 0, 0, "disk");
+        assertEquals(null, BrandCatalog.revalidationEtag(poisoned),
+                "an empty list must not send If-None-Match: a 304 can never repair it");
+
+        BrandCatalog.Entry healthy = new BrandCatalog.Entry(
+                "W/\"abc\"", List.of("0.27.2"), "0.27.2", 1, 1, 60, 50, 0, 0, 0, 0, 0, "disk");
+        assertEquals("W/\"abc\"", BrandCatalog.revalidationEtag(healthy));
+
+        BrandCatalog.Entry noEtag = new BrandCatalog.Entry(
+                "", List.of("0.27.2"), "0.27.2", 1, 1, 60, 50, 0, 0, 0, 0, 0, "disk");
+        assertEquals(null, BrandCatalog.revalidationEtag(noEtag));
+        assertEquals(null, BrandCatalog.revalidationEtag(null));
+    }
+
+    /// The same poisoning, seen from disk: an empty cached list must not
+    /// survive a restart — not even a fresh one — or the fixed parser waits
+    /// out the TTL before it gets to run.
+    @Test
+    void anEmptyDiskEntryIsRefetchedInsteadOfServed() throws IOException {
+        long now = System.currentTimeMillis();
+        writeCache("""
+                {"open-design":{"etag":"W/\\"abc\\"","versions":[],"latest":"",
+                 "fetchedAt":%d,"checkedAt":%d,"limit":60,"remaining":50,"resetAt":0,
+                 "failures":0,"backoffUntil":0,"lastAttemptAt":0,"rateLimitedUntil":0},
+                 "comfy":{"etag":"W/\\"def\\"","versions":["0.46.4"],"latest":"0.46.4",
+                 "fetchedAt":%d,"checkedAt":%d,"limit":60,"remaining":50,"resetAt":0,
+                 "failures":0,"backoffUntil":0,"lastAttemptAt":0,"rateLimitedUntil":0}}"""
+                .formatted(now, now, now, now));
+
+        BrandCatalog.bind(dataDir);
+
+        assertEquals(0, BrandCatalog.status(Brand.OPEN_DESIGN).fetchedAt(),
+                "an empty disk entry is dropped so the next load refetches in full");
+        assertEquals(List.of("0.46.4"), BrandCatalog.versions(Brand.COMFY),
+                "non-empty neighbours still come from the disk cache");
+    }
 }

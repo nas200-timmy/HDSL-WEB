@@ -575,6 +575,24 @@ public final class BrandCatalog {
         }
     }
 
+    /// The ETag worth sending as `If-None-Match`, or `null` to force a full
+    /// answer.
+    ///
+    /// An empty cached list never revalidates: a 304 only says "the body did
+    /// not change", and that can never repair an empty list produced by an
+    /// older parser. Measured 2026-11-30: the open-design tag-prefix fix
+    /// (`open-design-v`, fc231cf0) shipped while the disk cache still held the
+    /// broken parse — zero versions plus the tags ETag — so every refresh got
+    /// a 304, kept the empty list, and the picker showed nothing with no
+    /// error logged anywhere.
+    static @Nullable String revalidationEtag(@Nullable Entry cached) {
+        if (cached == null || cached.etag() == null || cached.etag().isBlank()
+                || cached.versions().isEmpty()) {
+            return null;
+        }
+        return cached.etag();
+    }
+
     /// One GitHub REST call for a GitHub brand: `/repos/<slug>/tags`.
     ///
     /// The ETag from the previous answer is sent back so a healthy list is a
@@ -595,8 +613,9 @@ public final class BrandCatalog {
             if (token != null) {
                 builder.header("Authorization", "Bearer " + token);
             }
-            if (cached != null && cached.etag() != null && !cached.etag().isBlank()) {
-                builder.header("If-None-Match", cached.etag());
+            String revalidation = revalidationEtag(cached);
+            if (revalidation != null) {
+                builder.header("If-None-Match", revalidation);
             }
             try {
                 HttpResponse<String> response = client().send(builder.build(),
@@ -745,6 +764,14 @@ public final class BrandCatalog {
                             versions.add(version.getAsString());
                         }
                     }
+                }
+                // An empty list is refetched, never served from disk: the
+                // emptiness may be an old parser's artifact (see
+                // [revalidationEtag]), and only a fresh body can tell. The one
+                // legitimately empty brand (laohu has no tags) costs a single
+                // extra GitHub call per restart.
+                if (versions.isEmpty()) {
+                    continue;
                 }
                 Entry cached = new Entry(
                         string(value, "etag", ""),
