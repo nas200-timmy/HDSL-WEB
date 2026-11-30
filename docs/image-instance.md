@@ -1,8 +1,9 @@
 # 图文实例：施工稿
 
 > **状态：面板侧已实现（T0–T5 代码与单测就位）。** T1 ComfyUI 可直接安装；
-> T2 laohu、T3 open-design 需要先跑 `integrations/<brand>/build-<brand>.sh`
-> 生成补丁产物并随 jar 发布，版本选择器只列出本面板带产物的版本。
+> T2 laohu 仍需先定 pinned source ref（上游无 tag，暂缓）；T3 open-design
+> 的 0.27.2 补丁产物已随 jar 发布，版本选择器只列出本面板带产物的版本。
+> 新增 open-design 版本时仍需跑 `integrations/open-design/build-open-design.sh <version>`。
 
 ## 1. 范围
 

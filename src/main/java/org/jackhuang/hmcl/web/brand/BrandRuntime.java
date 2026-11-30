@@ -155,11 +155,13 @@ public final class BrandRuntime {
     private static final Pattern COMFY_GUI =
             Pattern.compile("To see the GUI go to: http://127\\.0\\.0\\.1:(\\d+)");
 
-    /// open-design's daemon has no single stable line across its workspace
-    /// entry points; match the common Node server announcements and let the
-    /// port pre-allocation keep the mount correct.
+    /// open-design's daemon prints `[od] listening on
+    /// http://127.0.0.1:<port>` after its database and plugins are ready.
+    /// The pump needs a capture group: a pattern that matches without a port
+    /// kills the reader thread on `group(1)`, leaving the instance stuck in
+    /// `starting` even though the daemon is serving.
     private static final Pattern OPEN_DESIGN_READY =
-            Pattern.compile("(?i)(listening on|ready in|started server|server running)");
+            Pattern.compile("(?i)listening on http://127\\.0\\.0\\.1:(\\d+)");
 
     /// Where pre-allocated ports for brands that cannot pick their own are
     /// drawn from — outside the dsh pool (3081–4081) so the two never fight.

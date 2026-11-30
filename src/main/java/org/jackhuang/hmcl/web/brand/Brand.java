@@ -189,7 +189,7 @@ public enum Brand {
     /// `localStorage` accesses would collide across instances, so a patched
     /// build (`open-design-<version>.zip`) ships in the jar and is overlaid
     /// after the build.
-    OPEN_DESIGN("open-design", Source.GITHUB, "https://github.com/nexu-io/open-design", "v", false);
+    OPEN_DESIGN("open-design", Source.GITHUB, "https://github.com/nexu-io/open-design", "open-design-v", false);
 
     /// Where a brand's releases come from: an npm registry package, a GitHub
     /// repository's release tags (source zip over HTTPS, no git), or a GitHub

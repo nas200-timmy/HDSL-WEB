@@ -156,10 +156,19 @@ class ImageInstanceTest {
     }
 
     @Test
+    void openDesignUsesTheTagPrefixUpstreamPublishes() {
+        // The repository tags are `open-design-v0.27.2`, not `v0.27.2`.
+        assertEquals("open-design-v", Brand.OPEN_DESIGN.tagPrefix());
+        assertEquals("open-design-v0.27.2", Brand.OPEN_DESIGN.releaseTag("0.27.2"));
+    }
+
+    @Test
     void patchArtifactPresenceIsThePickerFilter() {
         // No artifact is bundled for a made-up version, so the picker would hide it.
         assertFalse(BrandInstaller.hasPatchArtifact(Brand.LAOHU, "0.0.0-test"));
         assertFalse(BrandInstaller.hasPatchArtifact(Brand.OPEN_DESIGN, "0.0.0-test"));
+        // 0.27.2 is the one open-design release this jar carries.
+        assertTrue(BrandInstaller.hasPatchArtifact(Brand.OPEN_DESIGN, "0.27.2"));
     }
 
     @Test
@@ -171,6 +180,19 @@ class ImageInstanceTest {
         assertTrue(Brand.LAOHU.installableOn(org.jackhuang.hmcl.util.platform.OperatingSystem.LINUX));
         assertTrue(Brand.OPEN_DESIGN.installableOn(org.jackhuang.hmcl.util.platform.OperatingSystem.LINUX));
         assertNotNull(Brand.COMFY.notInstallableReason(org.jackhuang.hmcl.util.platform.OperatingSystem.WINDOWS));
+    }
+
+    @Test
+    void openDesignEntryFindsTheDaemonCliBuild() throws IOException {
+        Path pkg = dir.resolve("open-design-cli");
+        Path entry = pkg.resolve("app/apps/daemon/dist/cli.js");
+        Files.createDirectories(entry.getParent());
+        Files.writeString(entry, "// cli\n");
+
+        Path found = BrandInstaller.openDesignEntry(pkg);
+
+        assertNotNull(found);
+        assertEquals(entry.toRealPath(), found.toRealPath());
     }
 
     @Test

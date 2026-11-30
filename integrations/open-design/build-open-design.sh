@@ -17,13 +17,13 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 WORK="${OPEN_DESIGN_BUILD_DIR:-$(mktemp -d)}"
 SOURCE="${WORK}/open-design-${VERSION}"
 OUT="${ROOT}/src/main/resources/open-design/open-design-${VERSION}.zip"
-BUILD_CMD="${HDSL_OPEN_DESIGN_BUILD:-pnpm -r build}"
+BUILD_CMD="${HDSL_OPEN_DESIGN_BUILD:-pnpm --filter '@open-design/daemon...' --filter '@open-design/web...' build}"
 
 mkdir -p "${ROOT}/src/main/resources/open-design"
 if [ ! -d "${SOURCE}" ]; then
   echo "[open-design] downloading open-design ${VERSION}"
   mkdir -p "${WORK}"
-  curl -fsSL "https://codeload.github.com/nexu-io/open-design/zip/refs/tags/v${VERSION}" \
+  curl -fsSL "https://codeload.github.com/nexu-io/open-design/zip/refs/tags/open-design-v${VERSION}" \
     -o "${WORK}/open-design.zip"
   unzip -q "${WORK}/open-design.zip" -d "${WORK}"
 fi
@@ -51,6 +51,10 @@ if [ -z "${WEB}" ] || [ ! -d "${WEB}" ]; then
   echo "[open-design] cannot find the static export; set HDSL_OPEN_DESIGN_WEB" >&2
   exit 2
 fi
+
+# Source maps are development-only and are ~half the export size; the panel
+# serves the production app, not Next.js devtools.
+find "${WEB}" -name '*.map' -delete
 
 echo "[open-design] stripping leading slashes in ${WEB}"
 find "${WEB}" \( -name '*.html' -o -name '*.js' \) -print0 \

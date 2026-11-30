@@ -1754,15 +1754,48 @@ public final class BrandInstaller {
         environment.put("npm_config_registry", NpmRegistry.effective().registry());
         BuildToolchainManager.Toolchain toolchain = ensureSourceBuildToolchain("open-design", message);
         toolchain.applyTo(environment);
+        // open-design pins pnpm 10.33.x in package.json, while the panel's
+        // managed Node ships pnpm 11. Use corepack so the project's own
+        // packageManager wins. Its pnpm 10 also refuses the pnpm 11 store
+        // (SQLite `attempt to write a readonly database`), so keep a store
+        // beside the release instead of sharing <data>/pnpm-store.
+        Path pnpmStore = brandRoot.resolve("pnpm-store");
+        try {
+            Files.createDirectories(pnpmStore);
+        } catch (IOException e) {
+            throw new BrandException("Failed to prepare the open-design pnpm store " + pnpmStore, e);
+        }
+        environment.put("npm_config_store_dir", pnpmStore.toString());
+        environment.put("PNPM_STORE_DIR", pnpmStore.toString());
+        Path corepack = org.jackhuang.hmcl.util.platform.Executables
+                .resolve("corepack", environment.get("PATH")).orElse(null);
         String pnpm = node.pnpm().toString();
         message.accept("Installing open-design dependencies (pnpm install)");
-        runChecked(List.of(pnpm, "install"), app, environment, log, message,
-                "installing open-design dependencies");
-        // The production build script is not settled upstream; the default
-        // builds every workspace and HDSL_OPEN_DESIGN_BUILD overrides it.
-        String build = System.getenv().getOrDefault("HDSL_OPEN_DESIGN_BUILD", "pnpm -r build");
-        message.accept("Building open-design web (" + build + ")");
-        runChecked(List.of("sh", "-c", build), app, environment, log, message, "building open-design");
+        if (corepack != null) {
+            runChecked(List.of(corepack.toString(), "pnpm", "install"), app, environment, log, message,
+                    "installing open-design dependencies");
+        } else {
+            runChecked(List.of(pnpm, "install"), app, environment, log, message,
+                    "installing open-design dependencies");
+        }
+        // Only the daemon and the static web export are needed at runtime.
+        // Building every workspace pulls in desktop/Electron targets the panel
+        // never runs; HDSL_OPEN_DESIGN_BUILD still overrides this.
+        String override = System.getenv("HDSL_OPEN_DESIGN_BUILD");
+        List<String> build;
+        if (override != null && !override.isBlank()) {
+            build = List.of("sh", "-c", override);
+        } else if (corepack != null) {
+            build = List.of(corepack.toString(), "pnpm",
+                    "--filter", "@open-design/daemon...",
+                    "--filter", "@open-design/web...", "build");
+        } else {
+            build = List.of(pnpm,
+                    "--filter", "@open-design/daemon...",
+                    "--filter", "@open-design/web...", "build");
+        }
+        message.accept("Building open-design web (" + String.join(" ", build) + ")");
+        runChecked(build, app, environment, log, message, "building open-design");
         applyPatchArtifact(brand, version, app, message);
         Path entry = findOpenDesignEntry(app);
         if (entry == null) {
@@ -1782,6 +1815,7 @@ public final class BrandInstaller {
             return Files.isRegularFile(candidate) ? candidate : null;
         }
         String[] candidates = {
+                "apps/daemon/dist/cli.js",
                 "apps/daemon/dist/index.js",
                 "apps/server/dist/index.js",
                 "packages/daemon/dist/index.js",
