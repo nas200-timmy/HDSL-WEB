@@ -1064,7 +1064,7 @@ public final class BrandInstaller {
             throw new BrandException(runtime.pnpmMissing("installing " + brand.sourceLabel()).getMessage());
         }
         String pnpm = runtime.pnpm().toString();
-        String registry = NpmRegistry.effective().registry();
+        String registry = npmRegistry(message);
 
         try {
             Files.createDirectories(target);
@@ -1178,7 +1178,7 @@ public final class BrandInstaller {
             throw new BrandException(runtime.pnpmMissing("installing " + brand.sourceLabel()).getMessage());
         }
         String pnpm = runtime.pnpm().toString();
-        String registry = NpmRegistry.effective().registry();
+        String registry = npmRegistry(message);
 
         try {
             Files.createDirectories(target);
@@ -1388,7 +1388,7 @@ public final class BrandInstaller {
                 .orElseThrow(() -> new BrandException("Node.js was not found on PATH and no panel-managed runtime "
                         + "is installed; installing " + brand.sourceLabel() + " needs one. "
                         + "Open Settings -> Node.js for a one-click managed runtime, or install Node.js yourself."));
-        String registry = NpmRegistry.effective().registry();
+        String registry = npmRegistry(message);
         Path log = brandRoot.resolve(INSTALL_LOG);
 
         // A leftover half-unpacked attempt would mix with the new sources.
@@ -1713,6 +1713,31 @@ public final class BrandInstaller {
         }
     }
 
+    /// Announces the npm registry an install will use, and names the fix when it is the slow one.
+    ///
+    /// A brand install that takes an hour is otherwise unexplainable: the panel's default preset is
+    /// "follow the deployment", and a deployment that exports
+    /// `NPM_CONFIG_REGISTRY=https://registry.npmjs.org/` gets the public registry — measured at
+    /// ~28 KB/s on this machine, against npmmirror's ~25 MB/s (both numbers are the ones the
+    /// preset list already carries). The panel honours an explicit environment value, because that
+    /// is what "follow the deployment" means, so the line that matters is the one telling the
+    /// operator that the setting overrides it.
+    ///
+    /// @param message the install's sink
+    /// @return the registry URL to pass to pnpm/npm
+    private static String npmRegistry(Sink message) {
+        NpmRegistry.Effective effective = NpmRegistry.effective();
+        message.accept("npm registry: " + effective.registry() + " (" + effective.source() + ")");
+        boolean fromDeployment = "environment".equals(effective.source())
+                || "default".equals(effective.source());
+        if (fromDeployment && NpmRegistry.DEFAULT.equals(effective.registry())) {
+            message.accept("  ^ this is the public registry, measured at ~28 KB/s here;"
+                    + " settings -> download source -> npm source -> npmmirror measures ~25 MB/s."
+                    + " The setting wins over NPM_CONFIG_REGISTRY, so it is safe to change.");
+        }
+        return effective.registry();
+    }
+
     /// Overlays the panel's patched class-C client onto the source tree.
     ///
     /// The artifact is produced by `integrations/<brand>/build-<brand>.sh` and
@@ -1891,7 +1916,7 @@ public final class BrandInstaller {
             throw new BrandException(node.pnpmMissing("building open-design").getMessage());
         }
         Map<String, String> environment = new HashMap<>(node.pathEnvironment());
-        environment.put("npm_config_registry", NpmRegistry.effective().registry());
+        environment.put("npm_config_registry", npmRegistry(message));
         BuildToolchainManager.Toolchain toolchain = ensureSourceBuildToolchain("open-design", message);
         toolchain.applyTo(environment);
         // open-design pins pnpm 10.33.x in package.json, while the panel's
@@ -2131,7 +2156,7 @@ public final class BrandInstaller {
                     target, Map.of(), log, message, "applying the dashboard patch");
         });
 
-        String registry = NpmRegistry.effective().registry();
+        String registry = npmRegistry(message);
         Path dashboard = target.resolve("dashboard");
         Map<String, String> npmEnv = new HashMap<>();
         npmEnv.put("NPM_CONFIG_REGISTRY", registry);
