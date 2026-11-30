@@ -741,6 +741,13 @@ public final class BrandRuntime {
         KimiAccountConfig.restore(id);
         PiAccountConfig.restore(id);
         Process process = PROCESSES.get(id);
+        // The handle, not the port: what this method can reach is whatever was started under
+        // `process`. A shim that already exited, or a child that daemonized, is invisible here —
+        // and that is precisely the case where "stop" looks like it did nothing.
+        LOG.info("stopping brand instance " + id + ": "
+                + (process == null ? "no process handle"
+                        : "pid " + process.pid() + (process.isAlive() ? "" : " (already exited)"))
+                + ", stopWait=" + stopWaitSecondsOf(id) + "s");
         if (process == null) {
             // No output pump is watching this instance, so nothing else will
             // consume the flag.
@@ -760,6 +767,8 @@ public final class BrandRuntime {
         // process actually holding the port is its child: take the tree down, not
         // just the handle we kept.
         ProcessTree.terminate(process, stopWaitSecondsOf(id));
+        LOG.info("stopped brand instance " + id
+                + ": state=STOPPED (this records the request, not that the port was released)");
         PROCESSES.remove(id);
         // Deliberately leave STOPPING in place: the pump reaches EOF only after
         // the last process holding the pipe is gone, which can be after this

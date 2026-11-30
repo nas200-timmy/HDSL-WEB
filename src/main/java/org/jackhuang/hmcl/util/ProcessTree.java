@@ -18,6 +18,8 @@
 package org.jackhuang.hmcl.util;
 
 import org.jackhuang.hmcl.util.platform.OperatingSystem;
+
+import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 import org.jetbrains.annotations.NotNullByDefault;
 
 import java.nio.file.Path;
@@ -51,6 +53,12 @@ public final class ProcessTree {
     /// @param graceSeconds how long to wait for a polite exit before forcing it
     public static void terminate(Process process, long graceSeconds) {
         List<ProcessHandle> descendants = process.descendants().toList();
+
+        // Logged **before** the kill: this snapshot is the only record of what the stop was able
+        // to reach. Once the parent goes its children are re-parented and `descendants()` reports
+        // nothing, so a stop that missed the real server would otherwise leave no trace at all.
+        LOG.info("Stopping process tree " + process.pid() + " (grace " + graceSeconds + "s): "
+                + descendants.size() + " descendant(s)" + describe(descendants));
 
         process.destroy();
         try {
@@ -88,6 +96,45 @@ public final class ProcessTree {
                 descendant.destroyForcibly();
             }
         }
+
+        // Survivors are the only evidence that a stop did not do what it reported: the polite and
+        // the forced signal both went out, and these are still here.
+        int alive = 0;
+        StringBuilder survived = new StringBuilder();
+        for (ProcessHandle descendant : descendants) {
+            if (descendant.isAlive()) {
+                alive++;
+                survived.append(' ').append(descendant.pid());
+            }
+        }
+        if (alive == 0) {
+            LOG.info("Stopped process tree " + process.pid() + ": "
+                    + descendants.size() + " descendant(s) gone");
+        } else {
+            LOG.warning("Stopped process tree " + process.pid() + ": " + alive
+                    + " descendant(s) survived forced destroy:" + survived);
+        }
+    }
+
+    /// `pid=command` for the first few handles, for the log line that has to say what the stop
+    /// was aiming at.
+    private static String describe(List<ProcessHandle> handles) {
+        if (handles.isEmpty()) {
+            return "";
+        }
+        StringBuilder text = new StringBuilder(":");
+        int shown = 0;
+        for (ProcessHandle handle : handles) {
+            if (shown == 4) {
+                text.append(" …");
+                break;
+            }
+            String command = handle.info().commandLine().orElse("?");
+            text.append(' ').append(handle.pid()).append('=')
+                    .append(command.length() > 70 ? command.substring(0, 70) + "…" : command);
+            shown++;
+        }
+        return text.toString();
     }
 
     /// Whether a command line names something **inside** `directory`.
