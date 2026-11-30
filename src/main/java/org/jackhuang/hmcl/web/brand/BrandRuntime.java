@@ -365,9 +365,7 @@ public final class BrandRuntime {
                         : brand == Brand.PI_WEB
                                 ? piWebPlan(manager, instance, packageDir)
                                 : plan(brand, packageDir, instance, publicHost, dataDir);
-                ProcessBuilder builder = new ProcessBuilder(
-                        org.jackhuang.hmcl.util.platform.Privileges.asAgent(
-                                Executables.startable(plan.command())));
+                ProcessBuilder builder = new ProcessBuilder(plan.command());
                 builder.directory(workspace.toFile());
                 builder.redirectErrorStream(true);
                 // The tool's own state lives under its HOME, which is the
@@ -508,6 +506,14 @@ public final class BrandRuntime {
                 // or `.venv`); naming the panel's would shadow it for any child
                 // that reads PYTHON.
                 org.jackhuang.hmcl.dsh.BootstrapEnvironment.apply(builder, !brand.providesPython());
+                // Resolved **after** the environment is final, against the PATH the child will
+                // actually see. Resolving earlier used the panel's own PATH, where the system Node
+                // (`/opt/node/bin`, 22.x) usually comes first: the launch then reported the managed
+                // runtime while the process ran on the system one. Measured 2026-11-30 —
+                // better-sqlite3 built on Node 26 (ABI 147) died under Node 22 (ABI 127) with
+                // ERR_DLOPEN_FAILED, and the log said "with exact Node.js 26.13.1" all along.
+                builder.command(org.jackhuang.hmcl.util.platform.Privileges.asAgent(
+                        Executables.startable(plan.command(), builder.environment().get("PATH"))));
                 process = builder.start();
                 if (!accountEnv.isEmpty()) {
                     BrandAccounts.markApplied(instance.id(), instance.accountId());
