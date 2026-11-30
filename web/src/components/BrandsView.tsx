@@ -869,14 +869,30 @@ function VersionCard({
                   key={r.version}
                   className={`tag${r.current ? " running" : " plain"}`}
                   title={`删除已安装的 ${r.version}（释放磁盘；使用中的实例会被拒绝）`}
-                  style={{ cursor: "pointer" }}
+                  style={{ cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 6 }}
                   onClick={() => void removeRelease(r.version)}
                 >
                   {r.version}
+                  <span aria-hidden="true" style={{ opacity: 0.55, fontWeight: 600 }}>
+                    ×
+                  </span>
                 </button>
               ))
           )}
           {/* 装得多了就折成 +N，别让摘要行撑高（展开后能看到全部） */}
+          {installed.length > 0 && (
+            <span
+              style={{
+                fontSize: 11,
+                color: "var(--monet-on-surface-variant)",
+                whiteSpace: "nowrap",
+                flex: "none",
+              }}
+              title="点版本号（带 ×）可删除磁盘上的这个版本"
+            >
+              点 × 删除版本
+            </span>
+          )}
           {installed.length > 3 && (
             <span
               style={{
