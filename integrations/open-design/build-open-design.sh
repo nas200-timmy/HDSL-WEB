@@ -26,6 +26,14 @@ if [ ! -d "${SOURCE}" ]; then
   curl -fsSL "https://codeload.github.com/nexu-io/open-design/zip/refs/tags/open-design-v${VERSION}" \
     -o "${WORK}/open-design.zip"
   unzip -q "${WORK}/open-design.zip" -d "${WORK}"
+  # GitHub names the archive's root after the **ref** (`open-design-open-design-v0.27.2`), not after
+  # the repo, so the directory this script expects does not exist until the root is renamed.
+  if [ ! -d "${SOURCE}" ]; then
+    inner="$(find "${WORK}" -maxdepth 1 -mindepth 1 -type d | head -1)"
+    if [ -n "${inner}" ]; then
+      mv "${inner}" "${SOURCE}"
+    fi
+  fi
 fi
 
 for patch in "${ROOT}/integrations/open-design/patches/"*.patch; do
