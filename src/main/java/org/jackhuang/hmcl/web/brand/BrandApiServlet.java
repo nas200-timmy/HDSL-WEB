@@ -217,6 +217,11 @@ public final class BrandApiServlet extends HttpServlet {
             releases(brand, ref, response);
             return;
         }
+        if (segments.length == 2 && "releases".equals(segments[0])
+                && "DELETE".equals(request.getMethod())) {
+            deleteRelease(brand, ref, segments[1], request, response);
+            return;
+        }
         if (segments.length >= 1 && "install".equals(segments[0])) {
             if (segments.length == 1) {
                 switch (request.getMethod()) {
@@ -427,6 +432,73 @@ public final class BrandApiServlet extends HttpServlet {
         JsonObject body = new JsonObject();
         body.add("releases", array);
         Json.write(response, body);
+    }
+
+    /// Removes an installed release from disk.
+    ///
+    /// The panel could install a release but never delete one: a build that turned out broken stayed
+    /// for good, and the only way out was a shell on the host. Two states are refused because
+    /// removing the directory would leave an instance that can never start again — an instance still
+    /// pinned to that version, and the `current` pointer.
+    private void deleteRelease(Brand brand, PathRef ref, String version,
+                               HttpServletRequest request, HttpServletResponse response)
+            throws IOException {
+        Path releases = ref.root().resolve("releases").normalize();
+        Path target = releases.resolve(version).normalize();
+        if (!target.startsWith(releases) || target.equals(releases)) {
+            Json.error(response, HttpServletResponse.SC_BAD_REQUEST, "invalid version");
+            return;
+        }
+        if (!Files.isDirectory(target)) {
+            Json.error(response, HttpServletResponse.SC_NOT_FOUND,
+                    "release_not_installed: " + version);
+            return;
+        }
+        for (BrandInstance instance : ref.manager().list()) {
+            if (brand.id().equals(instance.brand()) && version.equals(instance.version())) {
+                Json.error(response, HttpServletResponse.SC_CONFLICT,
+                        "release_in_use: instance " + instance.id() + " is on " + version
+                                + "; delete or move it first");
+                return;
+            }
+        }
+        for (BrandInstaller.Release release : BrandInstaller.releases(brand, ref.root())) {
+            if (release.version().equals(version) && release.current()) {
+                Json.error(response, HttpServletResponse.SC_CONFLICT,
+                        "release_is_current: install another version first, so \"current\""
+                                + " keeps pointing at something that exists");
+                return;
+            }
+        }
+        long freed = directorySize(target);
+        org.jackhuang.hmcl.util.io.FileUtils.deleteDirectoryQuietly(target);
+        if (Files.exists(target)) {
+            Json.error(response, HttpServletResponse.SC_INTERNAL_SERVER_ERROR,
+                    "delete_failed: " + target + " is still there");
+            return;
+        }
+        AuditLog.log(AuditLog.Channel.WEB, "brand.release.delete",
+                brand.id() + " " + version + " freed=" + freed, "success", null,
+                request.getRemoteAddr());
+        JsonObject body = new JsonObject();
+        body.addProperty("deleted", version);
+        body.addProperty("freedBytes", freed);
+        Json.write(response, body);
+    }
+
+    /// Bytes under `directory`, for the "this freed N GB" line.
+    private static long directorySize(Path directory) {
+        try (var walk = Files.walk(directory)) {
+            return walk.filter(Files::isRegularFile).mapToLong(path -> {
+                try {
+                    return Files.size(path);
+                } catch (IOException e) {
+                    return 0L;
+                }
+            }).sum();
+        } catch (IOException e) {
+            return 0L;
+        }
     }
 
     /// The `engines.node` a release declares, for the page's version card.

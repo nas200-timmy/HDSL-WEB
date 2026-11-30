@@ -778,6 +778,13 @@ export const api = {
 
   /** 已安装的发行包（构造器装出来的那些） */
   zcodeReleases: () => request<{ releases: ZcodeRelease[] }>("/api/zcode/releases"),
+  /// 删除磁盘上已安装的一个版本。正在使用它的实例、以及 current 指向的版本会被后端拒绝。
+  deleteBrandRelease: (brand: string, version: string) =>
+    request<{ deleted: string; freedBytes: number }>(
+      `/api/brands/${brand}/releases/${encodeURIComponent(version)}`,
+      { method: "DELETE" },
+    ),
+
 
   /** 面板内构建：当前状态 */
   zcodeBuild: () => request<ZcodeBuildStatus>("/api/zcode/build"),

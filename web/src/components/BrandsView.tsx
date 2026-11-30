@@ -561,6 +561,29 @@ function VersionCard({
   const [picked, setPicked] = useState<string | null>(null);
   // 证书不受信任时的"我确认"：点了只会开一个限时窗口，不是永久开关。
   const [trusting, setTrusting] = useState(false);
+  /// 删除一个已安装的版本：只移除磁盘上的目录，不碰任何实例的配置。
+  const removeRelease = async (version: string) => {
+    if (
+      !window.confirm(
+        `删除已安装的 ${version}？\n\n只移除磁盘上的这个版本目录，其他版本和实例配置都不动。` +
+          `\n正在使用它的实例会被后端拒绝删除。`,
+      )
+    ) {
+      return;
+    }
+    try {
+      const result = await api.deleteBrandRelease(brand, version);
+      toast(
+        "success",
+        `已删除 ${result.deleted}，释放 ${(result.freedBytes / 1024 / 1024).toFixed(0)} MB`,
+      );
+      void reload();
+    } catch (e) {
+      toast("error", errMsg(e));
+    }
+  };
+
+
 
   /// 让操作者确认一次：窗口开在服务端（限时、可撤销），前端只把服务端要求的那句话
   /// 原样回传，确认后重新拉一次版本列表——成功的话错误块自己消失。
@@ -840,9 +863,17 @@ function VersionCard({
             installed
               .slice(0, 3)
               .map((r) => (
-                <span key={r.version} className={`tag${r.current ? " running" : " plain"}`}>
+                // 装错了版本以前只能上宿主机删目录 —— 点一下这个标签就删，删的是磁盘上的这个
+                // 版本目录，不动别的版本；正在使用它的实例会被后端拒绝（409 release_in_use）。
+                <button
+                  key={r.version}
+                  className={`tag${r.current ? " running" : " plain"}`}
+                  title={`删除已安装的 ${r.version}（释放磁盘；使用中的实例会被拒绝）`}
+                  style={{ cursor: "pointer" }}
+                  onClick={() => void removeRelease(r.version)}
+                >
                   {r.version}
-                </span>
+                </button>
               ))
           )}
           {/* 装得多了就折成 +N，别让摘要行撑高（展开后能看到全部） */}
