@@ -785,7 +785,6 @@ export type BrandId =
   | "hermes"
   | "pi-web"
   | "comfy"
-  | "open-design"
   | "qwen"
   | "mimo"
   | "minimax";
@@ -1004,7 +1003,6 @@ export interface ExternalInstance {
     | "hermes"
     | "pi-web"
     | "comfy"
-    | "open-design"
     | "qwen"
     | "mimo"
     | "minimax"

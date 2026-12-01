@@ -161,21 +161,7 @@ public enum Brand {
     /// no patch artifact. `main.py --cpu --listen 127.0.0.1 --port <port>`
     /// is the whole launch; `--base-directory` keeps models and outputs under
     /// the instance's data directory.
-    COMFY("comfy", Source.GITHUB, "https://github.com/comfyanonymous/ComfyUI", "v", false),
-
-
-    /// open-design (nexu-io/open-design): a design-tool workbench whose web
-    /// client is a static Next.js export.
-    ///
-    /// Upstream publishes only macOS/Windows desktop installers — there is no
-    /// Linux or headless artifact — so the panel builds the web app from the
-    /// tag's source with Node 24 + pnpm. The daemon honours `OD_PORT` and
-    /// `OD_BIND_HOST`; bound to loopback it needs no API token. The static
-    /// export references `/_next/…` and `/api/…` absolutely, and its 1400+
-    /// `localStorage` accesses would collide across instances, so a patched
-    /// build (`open-design-<version>.zip`) ships in the jar and is overlaid
-    /// after the build.
-    OPEN_DESIGN("open-design", Source.GITHUB, "https://github.com/nexu-io/open-design", "open-design-v", false);
+    COMFY("comfy", Source.GITHUB, "https://github.com/comfyanonymous/ComfyUI", "v", false);
 
     /// Where a brand's releases come from: an npm registry package, a GitHub
     /// repository's release tags (source zip over HTTPS, no git), or a GitHub
@@ -402,7 +388,7 @@ public enum Brand {
             // so one marker proves either layout is complete.
             return "octop-install.json";
         }
-        if (this == COMFY || this == OPEN_DESIGN) {
+        if (this == COMFY) {
             // Written last by each installer, after the venv or the web build
             // and the patch overlay, so one marker proves the whole layout.
             return "install.json";
@@ -503,9 +489,6 @@ public enum Brand {
             case QWEN -> ">=22.0.0";
             case MIMO -> ">=20.10.0";
             case MINIMAX -> ">=22.19.0 <23 || >=24.2.0 <27";
-            // The web app is a Next.js build whose toolchain (pnpm workspace,
-            // TypeScript 5.9) requires Node 24; the daemon runs on the same.
-            case OPEN_DESIGN -> ">=24";
             case HERMES -> version == null || version.isBlank()
                     ? null
                     : (org.jackhuang.hmcl.dsh.NodeSemver.satisfies(version, ">=" + HERMES_NODE_26_FROM)
@@ -536,6 +519,7 @@ public enum Brand {
     public boolean supportsLastResort() {
         return this == OCTOP || this == OPENCODE;
     }
+
 
     /// Whether the installer builds a Python environment from source (uv) rather
     /// than unpacking an npm package or a portable archive.
@@ -577,7 +561,7 @@ public enum Brand {
         }
         // The image instances build a POSIX venv (`bin/python`, shell bootstrap,
         // `sh -c` source build); none of that has a Windows layout yet.
-        if (this == COMFY || this == OPEN_DESIGN) {
+        if (this == COMFY) {
             return os != OperatingSystem.WINDOWS;
         }
         // opencode's npm package is only a launcher: the real CLI arrives as a
@@ -604,7 +588,7 @@ public enum Brand {
             return "opencode 没有 FreeBSD 构建：上游的可选依赖只有 Linux / macOS / Windows 的"
                     + "二进制包，安装会在 postinstall 阶段直接失败。";
         }
-        if (this == COMFY || this == OPEN_DESIGN) {
+        if (this == COMFY) {
             return "图文实例目前只在 Linux / macOS 提供：安装要建 POSIX venv（bin/python），"
                     + "启动与源码构建也走 shell。想在 Windows 上用：把**面板本身**装进 WSL2，"
                     + "对面板来说那就是 Linux。";

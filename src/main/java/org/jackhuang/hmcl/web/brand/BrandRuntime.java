@@ -155,13 +155,6 @@ public final class BrandRuntime {
     private static final Pattern COMFY_GUI =
             Pattern.compile("To see the GUI go to: http://127\\.0\\.0\\.1:(\\d+)");
 
-    /// open-design's daemon prints `[od] listening on
-    /// http://127.0.0.1:<port>` after its database and plugins are ready.
-    /// The pump needs a capture group: a pattern that matches without a port
-    /// kills the reader thread on `group(1)`, leaving the instance stuck in
-    /// `starting` even though the daemon is serving.
-    private static final Pattern OPEN_DESIGN_READY =
-            Pattern.compile("(?i)listening on http://127\\.0\\.0\\.1:(\\d+)");
 
     /// Where pre-allocated ports for brands that cannot pick their own are
     /// drawn from — outside the dsh pool (3081–4081) so the two never fight.
@@ -350,7 +343,7 @@ public final class BrandRuntime {
                     ensureOctopInitialized(packageDir, home, logFile);
                 }
                 Path dataDir = home.resolve("data");
-                if (brand == Brand.COMFY || brand == Brand.OPEN_DESIGN) {
+                if (brand == Brand.COMFY) {
                     Files.createDirectories(dataDir);
                 }
                 if (brand == Brand.COMFY) {
@@ -517,7 +510,7 @@ public final class BrandRuntime {
                 // The invariant this whole file depends on: when a managed runtime was chosen, the
                 // program that starts must live inside it. It is written as a warning rather than a
                 // refusal because some brands name a script on purpose — but a bare program name
-                // that resolves outside the runtime is how open-design ran on the system Node while
+                // that resolves outside the runtime is how a brand ran on the system Node while
                 // the line above announced the managed one (2026-11-30).
                 if (resolvedNode != null && !resolvedCommand.isEmpty()
                         && !resolvedCommand.get(0)
@@ -962,27 +955,6 @@ public final class BrandRuntime {
                 command.add("--disable-auto-launch");
                 return new LaunchPlan(List.copyOf(command), Map.of("PYTHONDONTWRITEBYTECODE", "1"), port);
             }
-            case OPEN_DESIGN -> {
-                int port = allocatePort();
-                Path entry = BrandInstaller.openDesignEntry(packageDir);
-                if (entry == null) {
-                    throw new IOException("open-design server entry not found under " + packageDir);
-                }
-                command.add("node");
-                command.add(entry.toString());
-                java.util.Map<String, String> environment = new java.util.LinkedHashMap<>();
-                environment.put("OD_PORT", String.valueOf(port));
-                environment.put("OD_BIND_HOST", "127.0.0.1");
-                environment.put("OD_DATA_DIR",
-                        (dataDir != null ? dataDir : packageDir.resolve("data")).toString());
-                String host = publicHost == null ? "" : publicHost.trim();
-                if (!host.isEmpty()) {
-                    // The daemon's own origin check: the browser arrives with the
-                    // panel's public origin, so that origin must be allowed.
-                    environment.put("OD_ALLOWED_ORIGINS", "https://" + host);
-                }
-                return new LaunchPlan(List.copyOf(command), java.util.Map.copyOf(environment), port);
-            }
             case HERMES -> throw new IOException(
                     "Hermes is launched through its generated wrapper; see hermesPlan");
             case PI_WEB -> throw new IOException(
@@ -1318,7 +1290,6 @@ public final class BrandRuntime {
             case CLAUDE_WEB -> CLAUDE_WEB_LISTENING;
             case OCTOP -> OCTOP_UVICORN;
             case COMFY -> COMFY_GUI;
-            case OPEN_DESIGN -> OPEN_DESIGN_READY;
             // Hermes announces nothing stable on stdout; readiness is its HTTP
             // status endpoint (see awaitHermesHealth). A pattern that can never
             // match keeps the pump free of a second contract.

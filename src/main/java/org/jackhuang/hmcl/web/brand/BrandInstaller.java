@@ -1042,14 +1042,6 @@ public final class BrandInstaller {
             LOG.info("Installed " + brand.sourceLabel() + " " + version + " into " + target);
             return;
         }
-        if (brand == Brand.OPEN_DESIGN) {
-            installOpenDesign(brand, version, brandRoot, target, message);
-            handReleaseToAgent(target);
-            pointCurrentAt(brandRoot, target);
-            message.accept("Installed " + brand.sourceLabel() + " " + version);
-            LOG.info("Installed " + brand.sourceLabel() + " " + version + " into " + target);
-            return;
-        }
         if (brand.source() == Brand.Source.GITHUB) {
             installGitHub(brand, version, brandRoot, target, message);
             handReleaseToAgent(target);
@@ -1474,7 +1466,7 @@ public final class BrandInstaller {
     }
 
     // ------------------------------------------------------------------
-    // Image instances (ComfyUI / open-design) — docs/image-instance.md
+    // Image instances (ComfyUI) — docs/image-instance.md
     // ------------------------------------------------------------------
 
     /// The CPU torch wheel index ComfyUI installs from. The Aliyun mirror is
@@ -1762,35 +1754,6 @@ public final class BrandInstaller {
         return effective.registry();
     }
 
-    /// Overlays the panel's patched class-C client onto the source tree.
-    ///
-    /// The artifact is produced by `integrations/<brand>/build-<brand>.sh` and
-    /// shipped inside the jar. Without it the client would mount as a white
-    /// screen, so the install fails here with the build instruction instead.
-    static void applyPatchArtifact(Brand brand, String version, Path appDir, Sink message)
-            throws BrandException {
-        String resource = "/" + brand.id() + "/" + brand.id() + "-" + version + ".zip";
-        try (java.io.InputStream in = BrandInstaller.class.getResourceAsStream(resource)) {
-            if (in == null) {
-                throw new BrandException(brand.id() + " " + version
-                        + " needs the panel's patched client build (" + resource
-                        + "), and this jar does not carry it; build it with integrations/"
-                        + brand.id() + "/build-" + brand.id() + ".sh and rebuild the panel");
-            }
-            message.accept("Applying the patched " + brand.id() + " client");
-            extractZip(in, appDir);
-        } catch (IOException e) {
-            throw new BrandException("Failed to apply " + resource, e);
-        }
-    }
-
-    /// Whether this jar carries the patched client for one version. The
-    /// version picker offers only those for the class-C image brands.
-    public static boolean hasPatchArtifact(Brand brand, String version) {
-        return BrandInstaller.class.getResource("/" + brand.id() + "/" + brand.id() + "-" + version + ".zip")
-                != null;
-    }
-
     /// Writes the marker the install is judged by, last, with the versions the
     /// install actually resolved.
     private static void writeInstallJson(Path target, String... keyValues) throws BrandException {
@@ -1867,131 +1830,7 @@ public final class BrandInstaller {
     }
 
 
-    /// open-design: the only Linux artifact is the source build. Node 24 +
-    /// pnpm, then the patched static export on top.
-    private static void installOpenDesign(Brand brand, String version, Path brandRoot, Path target, Sink message)
-            throws BrandException {
-        Path log = brandRoot.resolve(INSTALL_LOG);
-        if (Files.exists(target)) {
-            FileUtils.deleteDirectoryQuietly(target);
-        }
-        Path app = target.resolve("app");
-        try {
-            Files.createDirectories(target);
-        } catch (IOException e) {
-            throw new BrandException("Failed to prepare " + target, e);
-        }
-        fetchTarball(brand, version, app, message);
-        DshNodeRuntime node = DshNodeRuntime.detectManaged()
-                .or(DshNodeRuntime::detect)
-                .filter(candidate -> org.jackhuang.hmcl.dsh.NodeSemver.satisfies(candidate.nodeVersion(), ">=24"))
-                .orElseThrow(() -> new BrandException("Node.js 24 was not found; building open-design needs it. "
-                        + "Open Settings -> Node.js for a one-click managed runtime."));
-        if (!node.canManagePlugins()) {
-            throw new BrandException(node.pnpmMissing("building open-design").getMessage());
-        }
-        Map<String, String> environment = new HashMap<>(node.pathEnvironment());
-        environment.put("npm_config_registry", npmRegistry(message));
-        BuildToolchainManager.Toolchain toolchain = ensureSourceBuildToolchain("open-design", message);
-        toolchain.applyTo(environment);
-        // open-design pins pnpm 10.33.x in package.json, while the panel's
-        // managed Node ships pnpm 11. Use corepack so the project's own
-        // packageManager wins. Its pnpm 10 also refuses the pnpm 11 store
-        // (SQLite `attempt to write a readonly database`), so keep a store
-        // beside the release instead of sharing <data>/pnpm-store.
-        Path pnpmStore = brandRoot.resolve("pnpm-store");
-        try {
-            Files.createDirectories(pnpmStore);
-        } catch (IOException e) {
-            throw new BrandException("Failed to prepare the open-design pnpm store " + pnpmStore, e);
-        }
-        environment.put("npm_config_store_dir", pnpmStore.toString());
-        environment.put("PNPM_STORE_DIR", pnpmStore.toString());
-        Path corepack = org.jackhuang.hmcl.util.platform.Executables
-                .resolve("corepack", environment.get("PATH")).orElse(null);
-        String pnpm = node.pnpm().toString();
-        message.accept("Installing open-design dependencies (pnpm install)");
-        if (corepack != null) {
-            runChecked(List.of(corepack.toString(), "pnpm", "install"), app, environment, log, message,
-                    "installing open-design dependencies");
-        } else {
-            runChecked(List.of(pnpm, "install"), app, environment, log, message,
-                    "installing open-design dependencies");
-        }
-        // Only the daemon and the static web export are needed at runtime.
-        // Building every workspace pulls in desktop/Electron targets the panel
-        // never runs; HDSL_OPEN_DESIGN_BUILD still overrides this.
-        String override = System.getenv("HDSL_OPEN_DESIGN_BUILD");
-        List<String> build;
-        if (override != null && !override.isBlank()) {
-            build = List.of("sh", "-c", override);
-        } else if (corepack != null) {
-            build = List.of(corepack.toString(), "pnpm",
-                    "--filter", "@open-design/daemon...",
-                    "--filter", "@open-design/web...", "build");
-        } else {
-            build = List.of(pnpm,
-                    "--filter", "@open-design/daemon...",
-                    "--filter", "@open-design/web...", "build");
-        }
-        message.accept("Building open-design web (" + String.join(" ", build) + ")");
-        runChecked(build, app, environment, log, message, "building open-design");
-        applyPatchArtifact(brand, version, app, message);
-        Path entry = findOpenDesignEntry(app);
-        if (entry == null) {
-            throw new BrandException("open-design built without a server entry under " + app
-                    + "; set HDSL_OPEN_DESIGN_ENTRY to the built daemon entry and retry");
-        }
-        writeInstallJson(target, "brand", brand.id(), "version", version,
-                "entry", app.relativize(entry).toString(), "node", node.nodeVersion());
-    }
 
-    /// The built daemon entry, from `HDSL_OPEN_DESIGN_ENTRY` or the known
-    /// workspace layouts.
-    static @Nullable Path findOpenDesignEntry(Path app) {
-        String override = System.getenv("HDSL_OPEN_DESIGN_ENTRY");
-        if (override != null && !override.isBlank()) {
-            Path candidate = app.resolve(override);
-            return Files.isRegularFile(candidate) ? candidate : null;
-        }
-        String[] candidates = {
-                "apps/daemon/dist/cli.js",
-                "apps/daemon/dist/index.js",
-                "apps/server/dist/index.js",
-                "packages/daemon/dist/index.js",
-                "apps/web/dist/server.js",
-                "dist/server.js",
-                "dist/index.js"
-        };
-        for (String candidate : candidates) {
-            Path path = app.resolve(candidate);
-            if (Files.isRegularFile(path)) {
-                return path;
-            }
-        }
-        return null;
-    }
-
-    /// The daemon entry recorded at install time, falling back to a fresh
-    /// search of the built tree.
-    static @Nullable Path openDesignEntry(Path packageDir) {
-        Path marker = packageDir.resolve("install.json");
-        try {
-            if (Files.isRegularFile(marker)) {
-                JsonObject json = JsonParser.parseString(Files.readString(marker, StandardCharsets.UTF_8))
-                        .getAsJsonObject();
-                if (json.has("entry")) {
-                    Path entry = packageDir.resolve("app").resolve(json.get("entry").getAsString());
-                    if (Files.isRegularFile(entry)) {
-                        return entry;
-                    }
-                }
-            }
-        } catch (IOException | RuntimeException ignored) {
-            // Fall through to the search below.
-        }
-        return findOpenDesignEntry(packageDir.resolve("app"));
-    }
 
     /// The Octop install: a prebuilt portable archive from the GitHub release,
     /// then the patched dashboard on top.

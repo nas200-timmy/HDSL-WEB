@@ -381,13 +381,6 @@ public final class BrandCatalog {
         if (brand == Brand.OCTOP) {
             versions = versions.stream().filter(BrandInstaller::hasBundledOctopDashboard).toList();
             latest = versions.isEmpty() ? "" : versions.get(0);
-        } else if (brand == Brand.OPEN_DESIGN) {
-            // Class-C clients only mount with the panel's patched build, so the
-            // picker offers exactly the versions this jar carries (docs/image-instance.md T0.3).
-            versions = versions.stream()
-                    .filter(version -> BrandInstaller.hasPatchArtifact(brand, version))
-                    .toList();
-            latest = versions.isEmpty() ? "" : versions.get(0);
         } else if (brand == Brand.PI_WEB) {
             versions = versions.stream().filter(brand::offersVersion).toList();
             latest = versions.isEmpty() ? "" : versions.get(0);
@@ -580,11 +573,10 @@ public final class BrandCatalog {
     ///
     /// An empty cached list never revalidates: a 304 only says "the body did
     /// not change", and that can never repair an empty list produced by an
-    /// older parser. Measured 2026-11-30: the open-design tag-prefix fix
-    /// (`open-design-v`, fc231cf0) shipped while the disk cache still held the
-    /// broken parse — zero versions plus the tags ETag — so every refresh got
-    /// a 304, kept the empty list, and the picker showed nothing with no
-    /// error logged anywhere.
+    /// older parser. Measured 2026-11-30: a tag-prefix fix shipped while the
+    /// disk cache still held the broken parse — zero versions plus the tags
+    /// ETag — so every refresh got a 304, kept the empty list, and the picker
+    /// showed nothing with no error logged anywhere.
     static @Nullable String revalidationEtag(@Nullable Entry cached) {
         if (cached == null || cached.etag() == null || cached.etag().isBlank()
                 || cached.versions().isEmpty()) {

@@ -1112,7 +1112,11 @@ public final class BrandApiServlet extends HttpServlet {
         BrandRuntime.releaseTerminalGateway(ref.manager(), instance);
         BrandRuntime.Status status = BrandRuntime.launch(
                 brand, ref.manager(), instance,
-                org.jackhuang.hmcl.web.http.HostHeaders.stripPort(request.getHeader("Host")), packageDir);
+                // The **raw** Host, port included: a brand's own origin check compares the
+                // browser's Origin verbatim, and behind a panel on :3080 that origin is
+                // `https://host:3080`, not `https://host`. Brands that want a bare host strip it
+                // themselves (Kimi's --allowed-host).
+                request.getHeader("Host"), packageDir);
         AuditLog.log(AuditLog.Channel.WEB, "brand.instance.launch", brand.id() + "/" + id,
                 AuthFilter.selfDirected(request, brand.id(), id) ? "self_launch" : "success",
                 actorOf(request), request.getRemoteAddr());

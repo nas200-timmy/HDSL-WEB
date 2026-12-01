@@ -4,14 +4,11 @@
 > 面板托管运行时冲突、静态资源 1324 处根绝对引用需要源码级补丁 —— 三件叠加，接入成本远高于
 > 收益，决定不集成。下面第 6 章保留为过程记录，不再执行。
 
-> **状态：面板侧已实现（T0–T5 代码与单测就位）。** T1 ComfyUI 可直接安装；
-> T3 open-design
-> 的 0.27.2 补丁产物已随 jar 发布，版本选择器只列出本面板带产物的版本。
-> 新增 open-design 版本时仍需跑 `integrations/open-design/build-open-design.sh <version>`。
+> **状态：ComfyUI 可直接安装。** laohu 与 open-design 均已移除（见各自章节）。
 
 ## 1. 范围
 
-**做：** 三个 `Brand`（均 `Kind.WEB`），能在面板里安装、启动、停止，从 `/i/<id>/` 打开，
+**做：** 图文实例 `Brand`（`Kind.WEB`），能在面板里安装、启动、停止，从 `/i/<id>/` 打开，
 复用现有会话与开发者守卫。**`InstanceProxyServlet` 一行不改** —— 三个里有两个需要改的是
 **上游产物**，不是面板的代理。
 
@@ -26,7 +23,7 @@
 
 这张表决定了施工顺序 —— 三者的**安装成本**差了一个量级，不能按同一个模板套。
 
-| | ComfyUI | laohu | open-design |
+| | ComfyUI |
 | --- | --- | --- | --- |
 | 上游产物 | 源码 tar.gz | 源码 tar.gz，**无 release** | 只有 macOS/Windows 桌面安装包，**Linux 必须源码构建** |
 | 运行时 | Python venv **3.12** | Python venv **3.14.5**（`.python-version` 钉死） | Node **24** + pnpm |
@@ -41,7 +38,6 @@
 ```text
 T0 共享基础设施  ──┬── T1 ComfyUI（最简单，先跑通整条链路）
                    ├── T2 laohu（补丁 + 引导脚本）
-                   └── T3 open-design（补丁 + 存储 + 构建）
 T4 前端（三个品牌一次加） → T5 总验收
 ```
 
@@ -115,7 +111,7 @@ T2、T3 都要发布**打过补丁的上游产物**。沿用 Octop 已经验证�
 
 ### T0.4 · 实例数据目录
 
-统一约定：ComfyUI 的 `--base-directory`、laohu 的输出目录、open-design 的 `OD_DATA_DIR`
+统一约定：ComfyUI 的 `--base-directory`、laohu 的输出目录
 一律落在 `<instanceHome>/data`，与 `releases/` 分开 —— 重装程序不能丢数据。
 
 **验收：**
@@ -250,7 +246,7 @@ uvicorn.run(app, host="127.0.0.1", port=int(os.environ["HDSL_BRAND_PORT"]), log_
 
 ### T2.3 挂载补丁 —— 两条机械规则覆盖大头
 
-它的引用模式高度统一，这是它比 open-design 便宜的原因：
+它的引用模式高度统一：
 
 | 现状 | 改法 | 规模 |
 | --- | --- | --- |
@@ -274,66 +270,11 @@ uvicorn.run(app, host="127.0.0.1", port=int(os.environ["HDSL_BRAND_PORT"]), log_
 
 ---
 
-## 7. T3 · open-design（档位 3 + 存储 shim）
+## 7. T3 · open-design（已移除）
 
-三个里最重的一个。
-
-### T3.1 安装 —— 没有 Linux 产物，只能构建
-
-它的 GitHub release **只有 `.dmg` 和 `.exe`**（mac/win 桌面安装包），没有 Linux / headless 包。
-所以 Linux 上必须：
-
-1. `fetchTarball("nexu-io/open-design", tag, target/app)`
-2. `corepack enable && pnpm install`（monorepo，磁盘与时间都要预留）
-3. `pnpm tools-dev run web` 之外的生产构建（下一步再确认具体脚本）
-4. **套用补丁产物**
-
-> **这一步要实测记录耗时与磁盘占用**，写进 `install.json`。它是三个里唯一可能"装到一半磁盘满"的。
-
-### T3.2 启动与 origin
-
-| 项 | 值 |
-| --- | --- |
-| 命令 | 生产的 `od` / `tools-serve` 入口（构建后确认） |
-| `OD_PORT` | `LaunchPlan.port` |
-| `OD_BIND_HOST` | `127.0.0.1` —— **保持回环**，否则它会强制要求 `OD_API_TOKEN` |
-| `OD_ALLOWED_ORIGINS` | **`https://<面板公网域名>`** —— 浏览器发来的是面板 origin，不配就被它自己的同源校验拒掉 |
-| `OD_DATA_DIR` | `<instanceHome>/data` |
-
-**这是三个品牌里唯一需要按部署环境注入配置的一处**：面板得知道自己的公网地址
-（`publicHost`，`plan()` 已经拿到这个参数了）。
-
-### T3.3 挂载补丁
-
-它的 web 是 **静态导出**（`next.config.ts` 的 `output: 'export'`，且 daemon 有静态兜底），
-所以补丁方式和 laohu 同构，只是要处理 Next 的资源前缀：
-
-| 现状 | 改法 | 规模 |
-| --- | --- | --- |
-| `fetch('/api/…')` | 去前导斜杠 | 168 |
-| `/_next/static/…`（HTML 与 JS 里的绝对引用） | 去前导斜杠 → `_next/static/…` | 需实测统计 |
-| 其他 `src="/…"` | 去前导斜杠 | 44 |
-
-### T3.4 存储 shim
-
-1413 处 `localStorage` / `sessionStorage` 访问。只要允许两个实例并存就必须处理，否则
-A 的登录态顶掉 B、A 的草稿在 B 里被发出去。
-
-**沿用 Octop 的做法**：在 `index.html` 里注入一小段脚本，在 `Storage.prototype` 的
-`getItem` / `setItem` / `removeItem` / `clear` / `key` / `length` 上统一加
-`<brand>:<mount>:` 前缀。一次覆盖所有键（含以后新增的），不逐键补。
-
-**已知覆盖不到：** `Object.keys(localStorage)` 这类自有键枚举，以及 IndexedDB / CacheStorage。
-README 里要写明这个边界。
-
-### T3.5 验收
-
-- [ ] 构建产物能在 `127.0.0.1:<port>` 起来
-- [ ] `/i/<id>/` 打开后界面能出内容，`_next/` 资源无 404
-- [ ] `OD_ALLOWED_ORIGINS` 未配时能复现被拒；配上后通过（证明这条配置是必需的）
-- [ ] 建两个实例：各自登录态独立，互不顶掉
-
----
+open-design 已从面板彻底移除（2026-12-01）。它是 Next.js 静态导出，假设自己拥有 origin
+根；构建期 basePath、面板 router shim、固定门三种挂法都试过，仍有内部链接丢失挂载点。
+相关代码、构建脚本与随包产物均已删除。
 
 ## 8. T4 · 前端（三个品牌一次加）
 
@@ -341,7 +282,7 @@ README 里要写明这个边界。
 
 | 文件 | 改什么 |
 | --- | --- |
-| `web/src/types.ts` | `BrandId` 联合类型加 `"comfy"` / `"laohu"` / `"open-design"` |
+| `web/src/types.ts` | `BrandId` 联合类型加 `"comfy"` |
 | `web/src/components/BrandsView.tsx` | `BRAND_KEYS` 加三项；`BRAND_TITLE` / `BRAND_SHORT` 各加三条 |
 | `web/src/store.tsx` | `refreshExternal()` 补三项 —— **漏了的表现是实例建出来不显示、按钮一直转** |
 | `web/src/i18n.ts` | 品牌名、副标题、第三方免责声明文案 |
@@ -383,7 +324,6 @@ README 里要写明这个边界。
 - ComfyUI：启动日志里 `comfyui-workflow-templates is not installed` 的 `ERROR` 段；
   界面 "2 issues found"；`/api/userdata?dir=workflows` 等 404
 - laohu：首启时 `custom_nodes` 之类的空目录告警（如上游有）
-- open-design：未装 coding agent 时它会提示检测不到（面板已装了 kimi / opencode / claude / zcode，
   这条大概率不会出现）
 
 ---
@@ -392,7 +332,6 @@ README 里要写明这个边界。
 
 | 风险 | 处置 |
 | --- | --- |
-| open-design 源码构建吃满磁盘/时间 | 安装前检查剩余空间；`install.json` 记录实测耗时 |
 | 依赖随时间漂移（torch、前端包、pnpm） | 安装时写死版本清单；必要时出 lock |
 | 上游更新导致挂载补丁失效 | `check-mount-escapes.sh` 构建期闸门 + 升级时重跑 T2/T3 验收 |
 | laohu 的 Python 版本被上游改 | 安装时读 `.python-version`，不硬编码；不符就在安装阶段失败并说明 |
@@ -428,7 +367,6 @@ if loopback and host_domain != origin_domain: return 403
 
 **dsh 与 ComfyUI 是同一道栅栏、同一个解法** —— 这正是「`Host` 原样透传」必须保留的原因。
 
-其它实测数字：laohu 静态 16 MB（27 个 HTML / 45 个 JS）；open-design 浅克隆 1.4 GB、
 laohu 438 MB、ComfyUI 144 MB。
 
 ## 附录 B：客户端三分类与四档待遇（判断依据）
@@ -439,7 +377,7 @@ laohu 438 MB、ComfyUI 144 MB。
 | --- | --- | --- | --- |
 | **A** | 从 `location.pathname` 自推基址 | `grep -rn "location.pathname" src` | ComfyUI |
 | **B** | 根绝对，但只有资源与路由 | 运行时改写能覆盖 | Kimi Code、OpenCode |
-| **C** | 根绝对 **+ fetch / 跳转 / 手拼 ws / 存储** | 三条 grep 命中 | laohu、open-design、Octop |
+| **C** | 根绝对 **+ fetch / 跳转 / 手拼 ws / 存储** | 三条 grep 命中 | laohu、Octop |
 
 ```sh
 grep -rhoE "fetch\(\`?[\"']/" frontend --include=*.ts --include=*.js | wc -l   # 根绝对 fetch
