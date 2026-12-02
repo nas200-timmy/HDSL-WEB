@@ -331,11 +331,19 @@ public interface JobHandle {
 | `media_model` | 读/写会话默认媒体模型（`action=get\|set`），切换后输入条同步 | 否 |
 | `job_status` | 按 `jobId`/`batchId` 查状态、进度、估价/实付、错误与产物 | 否 |
 | `estimate` | 提交前 dry-run 估价，不建任务、不扣费 | 否 |
-| `style_apply` / `character_apply` | 风格档案 / 角色卡引用 | 否 |
+| `style_apply` / `character_apply` | 按名称/id/别名取风格档案或角色卡，合并片段并返回 references（style/subject） | 否 |
+| `character_create` | 从素材库图片建角色卡（references 固定 role=subject） | 否 |
 | `asset_search` / `asset_view` | 检索；看图（有视觉能力时附缩略图，否则声明看不到） | 否 |
 | `shell_exec` | 在实例 workspace 执行命令（默认关闭；off / 首词白名单 / 全部放行） | 否 |
 | MCP 外部工具 | 联网搜索、读文件…… | 视工具声明 |
 | 同伴工具（§4.6） | 调 ComfyUI 出图、把复杂任务交给其他 agent | 视同伴 |
+
+**内置风格预设**（`builtin=true`，随 v10 迁移播种；可停用、可改内容，不可删除）：
+「二次元设定板」（三视图 + 8 表情 + 4 服装 + 7 道具的横版设定板，1:1 像素、
+补全推定）、「官方立绘」（全身、赛璐璐、纯色背景）、「Q 版」（二头身、厚涂
+高光）、「角色卡锚定」（以参考图主体为锚，只换姿势/场景）。每条都带中文
+positive/negative 与建议尺寸。用户可直接用「预设名/角色名」点名，agent 先
+`style_apply`/`character_apply` 取回片段与参考图，再交给生成工具。
 
 工具名用下划线（OpenAI 工具名禁点号）。
 
@@ -427,9 +435,16 @@ asset(id, project_id, job_id, owner_id,
       tags_json, favorite,
       created_at, deleted_at)                 -- deleted_at 即回收站
 
-style_profile(id, project_id, name, prompt_fragment, negative_fragment,
-              refs_json, params_override_json, created_at)
-character(id, project_id, name, refs_json, description, created_at)
+style_profile(id, project_id, name, description,
+              prompt_fragment, negative_fragment,
+              refs_json,                -- [{assetId, role: style|subject}]
+              params_override_json, aliases_json, appearance,
+              default_size, default_quality, enabled, builtin, created_at)
+character(id, project_id, name, description,
+          prompt_fragment, negative_fragment,
+          refs_json,                   -- 角色卡 references 固定 role=subject
+          params_override_json, aliases_json, appearance,
+          default_size, default_quality, enabled, builtin, created_at)
 prompt_template(id, scene, name, body, builtin, created_at)
 
 provider_key(id, provider, label, key_enc, key_tail, base_url,
@@ -483,7 +498,8 @@ Studio 的接口都挂在实例挂载点下（面板反代）：
 | `POST` | `assets/{id}/favorite` | 收藏 |
 | `POST` | `assets-batch` | 批量打标 / 入板 / 删除 / 导出 |
 | `POST` | `import` | 批量导入；解析内嵌配方 |
-| `GET/POST` | `styles`、`characters` | 风格档案 / 角色卡 |
+| `GET/POST` | `styles`、`characters` | 风格档案 / 角色卡列表与新建 |
+| `GET/PUT/DELETE` | `styles/{id}`、`characters/{id}` | 详情 / 局部更新 / 删除（内置预设删除返回 409） |
 | `GET/POST` | `prompts` | 模板库 |
 | `GET` | `export` | zip：命名模板 + 标识选项 |
 | `GET` | `providers`、`POST providers/{id}/test` | 供应商、模型、价格、连通性 |
