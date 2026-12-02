@@ -101,6 +101,18 @@ public final class Main {
                             new org.hdsl.studio.llm.LlmService.Inherited(
                                     account.id(), account.label(), account.baseUrl(),
                                     account.model(), account.apiKey())).toList());
+                    // 同一个 DashScope key 也能调图片/视频：面板里有百炼账户时，
+                    // 自动把它接成 bailian / qianwen 的媒体 key（用户自己配过就不动）。
+                    for (var account : accounts) {
+                        boolean dashscope = "dashscope-aliyuncs-com".equals(account.vendor())
+                                || (account.baseUrl() != null
+                                    && account.baseUrl().contains("dashscope.aliyuncs.com"));
+                        if (!dashscope) continue;
+                        seedMediaKey(mediaKeys, "qianwen", account.apiKey(),
+                                "https://dashscope.aliyuncs.com");
+                        seedMediaKey(mediaKeys, "bailian", account.apiKey(),
+                                "https://dashscope.aliyuncs.com");
+                    }
                     Log.info("[studio] inherited " + accounts.size() + " panel account(s)");
                 } catch (Exception e) {
                     Log.warn("[studio] panel accounts unavailable: " + e.getMessage());
@@ -211,5 +223,20 @@ public final class Main {
 
         String scheme = config.tls() ? "https" : "http";
         Log.info("[studio] listening on " + scheme + "://" + config.host() + ":" + server.port());
+    }
+
+    /// 只有在用户没有自己配过该供应商的 key 时才写入（label 固定为「面板账户」）。
+    private static void seedMediaKey(org.hdsl.studio.provider.ProviderKeys keys,
+                                     String provider, String apiKey, String baseUrl) {
+        try {
+            boolean userOwned = keys.list(provider).stream()
+                    .anyMatch(entry -> !"面板账户".equals(entry.label()));
+            if (!userOwned) {
+                keys.add(provider, apiKey, baseUrl, "面板账户");
+                Log.info("[studio] media key seeded from panel account: " + provider);
+            }
+        } catch (Exception e) {
+            Log.warn("[studio] cannot seed media key for " + provider + ": " + e.getMessage());
+        }
     }
 }

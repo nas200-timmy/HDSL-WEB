@@ -30,7 +30,8 @@ import java.util.List;
 public final class PanelAccounts {
 
     /** 一条面板账户。`id` 已加 `panel:` 前缀，避免与本地 profile 撞名。 */
-    public record Account(String id, String label, String baseUrl, String model, String apiKey) {}
+    public record Account(String id, String vendor, String label, String baseUrl, String model,
+                          String apiKey) {}
 
     /** 面板上正在跑的同伴实例（带 loopback 端口）。 */
     public record Peer(String kind, String brand, String instanceId, String name, int port) {}
@@ -67,7 +68,7 @@ public final class PanelAccounts {
             String label = text(item, "label");
             String model = text(item, "model");
             String display = (label != null && !label.isBlank() ? label : vendor);
-            out.add(new Account("panel:" + id,
+            out.add(new Account("panel:" + id, vendor,
                     (display == null ? "面板账户" : display) + (model == null ? "" : " · " + model),
                     text(item, "baseUrl"), model, key));
         }
