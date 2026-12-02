@@ -88,64 +88,93 @@ public final class Main {
                 return null;
             }
         });
-        // 账户继承：面板启动时通过环境变量给出 loopback 地址与实例 id，令牌在
-        // 命令行参数里。key 只在内存，不落盘、不进日志。
+        // 账户继承：面板启动 Studio 时把账户与同伴通过 stdin 一次性交过来
+        // （HDSL_STUDIO_HANDOFF=1）。不走网络、不落盘；老面板没有交接时才
+        // 回退到 loopback 请求。
         if (config.mode() == DeploymentContext.Mode.MANAGED) {
-            String panelUrl = System.getenv("HDSL_PANEL_URL");
-            String instanceId = System.getenv("HDSL_STUDIO_INSTANCE");
-            if (panelUrl != null && instanceId != null) {
+            String handoff = null;
+            if ("1".equals(System.getenv("HDSL_STUDIO_HANDOFF"))) {
                 try {
-                    var accounts = org.hdsl.studio.llm.PanelAccounts.fetch(
-                            panelUrl, instanceId, config.launchToken());
-                    llm.setInherited(accounts.stream().map(account ->
-                            new org.hdsl.studio.llm.LlmService.Inherited(
-                                    account.id(), account.label(), account.baseUrl(),
-                                    account.model(), account.apiKey())).toList());
-                    // 面板里的百炼 / Token Plan 账户也能调媒体：自动接成媒体 key。
-                    // 视频优先用 Token Plan（订阅内已含 wan3.0-video），图片走百炼。
-                    org.hdsl.studio.llm.PanelAccounts.Account videoSource = null;
-                    org.hdsl.studio.llm.PanelAccounts.Account imageSource = null;
-                    for (var account : accounts) {
-                        String base = account.baseUrl() == null ? "" : account.baseUrl();
-                        boolean tokenPlan = "alibaba-token-plan".equals(account.vendor())
-                                || base.contains("token-plan.");
-                        boolean dashscope = "dashscope-aliyuncs-com".equals(account.vendor())
-                                || base.contains("dashscope.aliyuncs.com");
-                        if (tokenPlan) {
-                            videoSource = account;          // 订阅优先
-                        } else if (dashscope && videoSource == null) {
-                            videoSource = account;          // 没有订阅时退回按量
-                        }
-                        if (dashscope) imageSource = account;
-                    }
-                    if (videoSource != null) {
-                        seedMediaKey(mediaKeys, "qianwen", videoSource.apiKey(),
-                                hostOf(videoSource.baseUrl()));
-                    }
-                    if (imageSource != null) {
-                        seedMediaKey(mediaKeys, "bailian", imageSource.apiKey(),
-                                hostOf(imageSource.baseUrl()));
-                    }
-                    Log.info("[studio] inherited " + accounts.size() + " panel account(s)");
+                    handoff = new String(System.in.readAllBytes(),
+                            java.nio.charset.StandardCharsets.UTF_8);
                 } catch (Exception e) {
-                    Log.warn("[studio] panel accounts unavailable: " + e.getMessage());
+                    Log.warn("[studio] cannot read handoff: " + e.getMessage());
                 }
-                // 重活交给 ComfyUI：面板里有运行中的 ComfyUI 实例时，直接把它的
-                // loopback 地址写成 comfyui 供应商的 base_url（只写"面板实例"
-                // 这一条，用户自己配过的地址不动）。
+            }
+            java.util.List<org.hdsl.studio.llm.PanelAccounts.Account> accounts = java.util.List.of();
+            java.util.List<org.hdsl.studio.llm.PanelAccounts.Peer> peers = java.util.List.of();
+            if (handoff != null && !handoff.isBlank()) {
                 try {
-                    for (var peer : org.hdsl.studio.llm.PanelAccounts.fetchPeers(
-                            panelUrl, instanceId, config.launchToken())) {
-                        if (!"comfyui".equals(peer.kind()) || peer.port() <= 0) continue;
-                        boolean userOwned = mediaKeys.list("comfyui").stream()
-                                .anyMatch(entry -> !"面板实例".equals(entry.label()));
-                        if (!userOwned) {
-                            mediaKeys.add("comfyui", "", "http://127.0.0.1:" + peer.port(), "面板实例");
-                            Log.info("[studio] comfyui peer bound: 127.0.0.1:" + peer.port());
-                        }
+                    accounts = org.hdsl.studio.llm.PanelAccounts.parseAccounts(handoff);
+                    peers = org.hdsl.studio.llm.PanelAccounts.parsePeers(handoff);
+                } catch (Exception e) {
+                    Log.warn("[studio] bad handoff: " + e.getMessage());
+                }
+            } else {
+                String panelUrl = System.getenv("HDSL_PANEL_URL");
+                String instanceId = System.getenv("HDSL_STUDIO_INSTANCE");
+                if (panelUrl != null && instanceId != null) {
+                    try {
+                        accounts = org.hdsl.studio.llm.PanelAccounts.fetch(
+                                panelUrl, instanceId, config.launchToken());
+                    } catch (Exception e) {
+                        Log.warn("[studio] panel accounts unavailable: " + e.getMessage());
+                    }
+                    try {
+                        peers = org.hdsl.studio.llm.PanelAccounts.fetchPeers(
+                                panelUrl, instanceId, config.launchToken());
+                    } catch (Exception e) {
+                        Log.warn("[studio] peers unavailable: " + e.getMessage());
+                    }
+                }
+            }
+
+            if (!accounts.isEmpty()) {
+                llm.setInherited(accounts.stream().map(account ->
+                        new org.hdsl.studio.llm.LlmService.Inherited(
+                                account.id(), account.label(), account.baseUrl(),
+                                account.model(), account.apiKey())).toList());
+                // 面板里的百炼 / Token Plan 账户也能调媒体：自动接成媒体 key。
+                // 视频优先用 Token Plan（订阅内已含 wan3.0-video），图片走百炼。
+                org.hdsl.studio.llm.PanelAccounts.Account videoSource = null;
+                org.hdsl.studio.llm.PanelAccounts.Account imageSource = null;
+                for (var account : accounts) {
+                    String base = account.baseUrl() == null ? "" : account.baseUrl();
+                    boolean tokenPlan = "alibaba-token-plan".equals(account.vendor())
+                            || base.contains("token-plan.");
+                    boolean dashscope = "dashscope-aliyuncs-com".equals(account.vendor())
+                            || base.contains("dashscope.aliyuncs.com");
+                    if (tokenPlan) {
+                        videoSource = account;          // 订阅优先
+                    } else if (dashscope && videoSource == null) {
+                        videoSource = account;          // 没有订阅时退回按量
+                    }
+                    if (dashscope) imageSource = account;
+                }
+                if (videoSource != null) {
+                    seedMediaKey(mediaKeys, "qianwen", videoSource.apiKey(),
+                            hostOf(videoSource.baseUrl()));
+                }
+                if (imageSource != null) {
+                    seedMediaKey(mediaKeys, "bailian", imageSource.apiKey(),
+                            hostOf(imageSource.baseUrl()));
+                }
+                Log.info("[studio] inherited " + accounts.size() + " panel account(s)");
+            }
+
+            // 重活交给 ComfyUI：把运行中的实例地址写成 comfyui 的 base_url
+            // （只写"面板实例"这一条，用户自己配过的地址不动）。
+            for (var peer : peers) {
+                if (!"comfyui".equals(peer.kind()) || peer.port() <= 0) continue;
+                try {
+                    boolean userOwned = mediaKeys.list("comfyui").stream()
+                            .anyMatch(entry -> !"面板实例".equals(entry.label()));
+                    if (!userOwned) {
+                        mediaKeys.add("comfyui", "", "http://127.0.0.1:" + peer.port(), "面板实例");
+                        Log.info("[studio] comfyui peer bound: 127.0.0.1:" + peer.port());
                     }
                 } catch (Exception e) {
-                    Log.warn("[studio] peers unavailable: " + e.getMessage());
+                    Log.warn("[studio] cannot bind comfyui peer: " + e.getMessage());
                 }
             }
         }

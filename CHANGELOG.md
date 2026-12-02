@@ -15,6 +15,10 @@
   Studio 前端，build 阶段去掉 `-PstudioNoWeb` 与 dist COPY。
 - **账户与同伴**：新增 `/api/studio/accounts`、`/api/studio/peers`；设置页能看面板
   账户与可代打的实例。后端消费面板 key 仍是下一步（当前仍用自己的保险库）。
+- **账户交接改走 stdin，不再回环请求**：面板启动 Studio 时把账户与同伴写成
+  JSON 塞进子进程 stdin 后关闭，Studio 读一次即用；同时修复回环兜底的
+  `certificate_unknown`（证书 SAN 是域名、连接地址是 127.0.0.1，改用
+  HttpsURLConnection 只对内部请求放开主机名校验）。
 - **Token Plan 图/视频接入**：`qianwen` 供应商新增同步图片生成
   （`/services/aigc/multimodal-generation/generation`，`qwen-image-3.0-pro` 等），
   与异步视频（`wan3.0-video`）共用一个供应商；媒体 key 优先从面板

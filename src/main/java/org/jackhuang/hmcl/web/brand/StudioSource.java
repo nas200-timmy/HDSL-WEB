@@ -17,10 +17,17 @@
  */
 package org.jackhuang.hmcl.web.brand;
 
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+import org.jackhuang.hmcl.dsh.DshAccount;
+import org.jackhuang.hmcl.dsh.DshVendor;
+import org.jackhuang.hmcl.setting.SettingsManager;
+
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.Base64;
+import java.util.List;
 
 import org.jetbrains.annotations.Nullable;
 
@@ -102,6 +109,56 @@ public final class StudioSource {
 
     public static @Nullable String panelBase() {
         return panelPort > 0 ? panelScheme + "://127.0.0.1:" + panelPort : null;
+    }
+
+    /// 启动时代理给 Studio 的一次性数据：账户（含 key）与运行中的同伴端口。
+    /// 面板把它写进子进程的 stdin 后立即关闭，Studio 启动时读一次。
+    /// **不走网络、不落盘、不进环境变量**。
+    public static String handoffJson(String instanceId) {
+        JsonObject root = new JsonObject();
+
+        JsonArray accounts = new JsonArray();
+        for (DshAccount account : SettingsManager.settings().getAccounts()) {
+            if (account.kind() == DshAccount.AccountKind.OFFLINE) continue;
+            String key = account.apiKey();
+            if (key == null || key.isBlank()) continue;
+            String baseUrl = account.baseUrl();
+            if (baseUrl == null || baseUrl.isBlank()) {
+                DshVendor vendor = DshVendor.byId(account.vendorId());
+                if (vendor != null) baseUrl = vendor.baseUrl();
+            }
+            JsonObject item = new JsonObject();
+            item.addProperty("id", account.vendorId()
+                    + (account.label() == null ? "" : "|" + account.label()));
+            item.addProperty("vendor", account.vendorId());
+            item.addProperty("label", account.label());
+            item.addProperty("baseUrl", baseUrl);
+            item.addProperty("model", account.model());
+            item.addProperty("apiKey", key);
+            accounts.add(item);
+        }
+        root.add("accounts", accounts);
+
+        JsonArray peers = new JsonArray();
+        for (Brand brand : List.of(Brand.COMFY, Brand.KIMI, Brand.OPENCODE, Brand.CLAUDE_WEB)) {
+            Path rootDir = BrandPaths.root(brand);
+            if (rootDir == null) continue;
+            for (BrandInstance instance : new BrandInstanceManager(
+                    brand, rootDir.resolve("instances")).list()) {
+                if (BrandRuntime.status(instance.id()).state() != BrandRuntime.State.RUNNING) continue;
+                int port = instance.lastPort();
+                if (port <= 0) continue;
+                JsonObject item = new JsonObject();
+                item.addProperty("kind", brand == Brand.COMFY ? "comfyui" : "agent");
+                item.addProperty("brand", brand.id());
+                item.addProperty("instanceId", instance.id());
+                item.addProperty("name", instance.name());
+                item.addProperty("port", port);
+                peers.add(item);
+            }
+        }
+        root.add("peers", peers);
+        return root.toString();
     }
 
     /// The java executable to launch the jar with: the panel's own JVM — the

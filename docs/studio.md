@@ -304,14 +304,14 @@ public interface JobHandle {
 
 **账户来源**：managed 启动时继承面板账户。
 
-1. 面板启动 Studio 时注入 `HDSL_PANEL_URL`（loopback 基址）与 `HDSL_STUDIO_INSTANCE`，
-   启动令牌仍在命令行；
-2. Studio 以 `X-Studio-Instance` + `X-Studio-Token` 调面板的内部端点
-   `GET /internal/studio/accounts`（不挂 `/api`，不过登录门；只接受 loopback，
-   且令牌必须与该运行中实例一致）；
-3. 面板返回非 offline 账户的完整 key（baseUrl 空时用供应商默认值补全）；
-4. Studio 把它们注册成 `panel:<id>` 的内存 profile，`LlmService` 优先解析它们；
-   **不落盘、不进日志**。本地旧 `llm_key` 只作为回退。
+1. 面板启动 Studio 时，把账户与同伴实例（含 loopback 端口）序列化成一段 JSON，
+   **写进子进程的 stdin 后立即关闭**（`HDSL_STUDIO_HANDOFF=1`）；
+2. Studio 启动时读一次 stdin，把账户注册成 `panel:<id>` 的内存 profile，
+   `LlmService` 优先解析它们；**不走网络、不落盘、不进环境变量、不进日志**；
+3. 媒体供应商 key 也从这段 JSON 播种（Token Plan → 视频，百炼 → 图片）；
+4. 只有老面板（没有交接）才回退到 loopback 请求
+   `/internal/studio/accounts`；该兜底用 `HttpsURLConnection` 并只对这一次请求
+   关闭主机名校验（面板证书签给域名，而连接地址是 127.0.0.1）。
 
 > 威胁模型：能读到 Studio 进程环境/参数的同一 uid 进程可以拿到启动令牌，从而取到
 > 账户；这与"把 key 交给 Studio 进程"是同一级别的信任。单用户自托管接受这一点；

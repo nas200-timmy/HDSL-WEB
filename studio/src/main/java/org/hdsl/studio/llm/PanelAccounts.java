@@ -4,16 +4,18 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
+import javax.net.ssl.HttpsURLConnection;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.TrustManager;
 import javax.net.ssl.X509TrustManager;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
 import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
+import java.net.URL;
+import java.net.URLConnection;
+import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.security.cert.X509Certificate;
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -39,24 +41,13 @@ public final class PanelAccounts {
     private PanelAccounts() {
     }
 
-    public static List<Peer> fetchPeers(String panelBaseUrl, String instanceId, String launchToken)
-            throws Exception {
-        JsonObject root = getJson(panelBaseUrl, instanceId, launchToken, "/peers");
-        JsonArray array = root.has("peers") ? root.getAsJsonArray("peers") : new JsonArray();
-        List<Peer> out = new ArrayList<>();
-        for (var element : array) {
-            JsonObject item = element.getAsJsonObject();
-            int port = item.has("port") ? item.get("port").getAsInt() : 0;
-            if (port <= 0) continue;
-            out.add(new Peer(text(item, "kind"), text(item, "brand"),
-                    text(item, "instanceId"), text(item, "name"), port));
-        }
-        return out;
-    }
-
     public static List<Account> fetch(String panelBaseUrl, String instanceId, String launchToken)
             throws Exception {
-        JsonObject root = getJson(panelBaseUrl, instanceId, launchToken, "/accounts");
+        return parseAccounts(getJson(panelBaseUrl, instanceId, launchToken, "/accounts").toString());
+    }
+
+    public static List<Account> parseAccounts(String json) throws Exception {
+        JsonObject root = JsonParser.parseString(json).getAsJsonObject();
         JsonArray array = root.has("accounts") ? root.getAsJsonArray("accounts") : new JsonArray();
         List<Account> out = new ArrayList<>();
         for (var element : array) {
@@ -75,24 +66,50 @@ public final class PanelAccounts {
         return out;
     }
 
+    public static List<Peer> fetchPeers(String panelBaseUrl, String instanceId, String launchToken)
+            throws Exception {
+        return parsePeers(getJson(panelBaseUrl, instanceId, launchToken, "/peers").toString());
+    }
+
+    public static List<Peer> parsePeers(String json) throws Exception {
+        JsonObject root = JsonParser.parseString(json).getAsJsonObject();
+        JsonArray array = root.has("peers") ? root.getAsJsonArray("peers") : new JsonArray();
+        List<Peer> out = new ArrayList<>();
+        for (var element : array) {
+            JsonObject item = element.getAsJsonObject();
+            int port = item.has("port") ? item.get("port").getAsInt() : 0;
+            if (port <= 0) continue;
+            out.add(new Peer(text(item, "kind"), text(item, "brand"),
+                    text(item, "instanceId"), text(item, "name"), port));
+        }
+        return out;
+    }
+
     private static JsonObject getJson(String panelBaseUrl, String instanceId, String launchToken,
                                       String path) throws Exception {
-        HttpClient client = HttpClient.newBuilder()
-                .connectTimeout(Duration.ofSeconds(5))
-                .sslContext(trustAll())
-                .build();
-        HttpRequest request = HttpRequest.newBuilder()
-                .uri(URI.create(panelBaseUrl.replaceAll("/+$", "") + "/internal/studio" + path))
-                .timeout(Duration.ofSeconds(10))
-                .header("X-Studio-Instance", instanceId)
-                .header("X-Studio-Token", launchToken)
-                .GET()
-                .build();
-        HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
-        if (response.statusCode() != 200) {
-            throw new IllegalStateException("panel " + path + " HTTP " + response.statusCode());
+        // 用 HttpsURLConnection 而不是 HttpClient：面板证书签给域名（如 nas200.top），
+        // 而这里连的是 127.0.0.1，JDK HttpClient 的主机名校验无法按连接关闭，
+        // 会报 certificate_unknown（SAN 不匹配）。只对这几次内部请求放开主机名校验，
+        // 不影响 Studio 调外部供应商时的校验。
+        URL url = URI.create(panelBaseUrl.replaceAll("/+$", "") + "/internal/studio" + path).toURL();
+        URLConnection connection = url.openConnection();
+        if (connection instanceof HttpsURLConnection https) {
+            https.setSSLSocketFactory(trustAll().getSocketFactory());
+            https.setHostnameVerifier((host, session) -> true);
         }
-        return JsonParser.parseString(response.body()).getAsJsonObject();
+        connection.setConnectTimeout(5000);
+        connection.setReadTimeout(10000);
+        connection.setRequestProperty("X-Studio-Instance", instanceId);
+        connection.setRequestProperty("X-Studio-Token", launchToken);
+
+        HttpURLConnection http = (HttpURLConnection) connection;
+        int status = http.getResponseCode();
+        InputStream stream = status == 200 ? http.getInputStream() : http.getErrorStream();
+        String body = stream == null ? "" : new String(stream.readAllBytes(), StandardCharsets.UTF_8);
+        if (status != 200) {
+            throw new IllegalStateException("panel " + path + " HTTP " + status + ": " + body);
+        }
+        return JsonParser.parseString(body).getAsJsonObject();
     }
 
     private static String text(JsonObject object, String field) {

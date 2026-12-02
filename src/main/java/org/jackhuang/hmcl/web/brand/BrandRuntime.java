@@ -539,6 +539,16 @@ public final class BrandRuntime {
                 }
                 builder.command(org.jackhuang.hmcl.util.platform.Privileges.asAgent(resolvedCommand));
                 process = builder.start();
+                if (brand == Brand.STUDIO) {
+                    // 启动即交接：写 JSON 到子进程 stdin 后关闭，Studio 读一次。
+                    try (var stdin = process.getOutputStream()) {
+                        stdin.write(StudioSource.handoffJson(instance.id())
+                                .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                        stdin.flush();
+                    } catch (Exception e) {
+                        LOG.warning("Studio handoff failed for " + id + ": " + e.getMessage());
+                    }
+                }
                 if (!accountEnv.isEmpty()) {
                     BrandAccounts.markApplied(instance.id(), instance.accountId());
                 }
@@ -1003,6 +1013,9 @@ public final class BrandRuntime {
                 // 由启动令牌 + 实例 id 校验）。地址绑定在主连接器启动之后。
                 Map<String, String> environment = new LinkedHashMap<>();
                 environment.put("HDSL_STUDIO_INSTANCE", instance.id());
+                // 账户与同伴走 stdin 一次性交接（见 StudioSource.handoffJson），
+                // 不需要 Studio 再回头请求面板。
+                environment.put("HDSL_STUDIO_HANDOFF", "1");
                 String panelBase = StudioSource.panelBase();
                 if (panelBase != null) {
                     environment.put("HDSL_PANEL_URL", panelBase);
