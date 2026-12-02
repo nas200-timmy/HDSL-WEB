@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { useStudio } from "../StudioContext";
 import { api as panelApi } from "../../api";
-import { providerLabel, type ProviderInfo } from "../studioApi";
+import { providerLabel, type LlmProfileInfo, type ProviderInfo } from "../studioApi";
 import { AddIcon, DeleteIcon, RefreshIcon } from "../../components/icons";
 
 interface AccountInfo {
@@ -40,6 +40,8 @@ const EMPTY_DRAFT: Draft = { key: "", baseUrl: "" };
 export default function StudioSettingsPage() {
   const { api } = useStudio();
   const [providers, setProviders] = useState<ProviderInfo[]>([]);
+  const [services, setServices] = useState<LlmProfileInfo[]>([]);
+  const [serviceNote, setServiceNote] = useState<Record<string, Feedback>>({});
   const [accounts, setAccounts] = useState<AccountInfo[]>([]);
   const [peers, setPeers] = useState<PeerInfo[]>([]);
   const [loading, setLoading] = useState(true);
@@ -54,18 +56,51 @@ export default function StudioSettingsPage() {
       .then((list) => setProviders(Array.isArray(list) ? list : []))
       .catch(() => setProviders([]));
 
+  const loadServices = () =>
+    api
+      .get<LlmProfileInfo[]>("llm/services")
+      .then((list) => setServices(Array.isArray(list) ? list : []))
+      .catch(() => setServices([]));
+
   useEffect(() => {
     Promise.all([
       loadProviders(),
+      loadServices(),
       panelApi.studioAccounts().then((r) => r.accounts).catch(() => [] as AccountInfo[]),
       panelApi.studioPeers().then((r) => r.peers).catch(() => [] as PeerInfo[]),
     ])
-      .then(([, accs, prs]) => {
+      .then(([, , accs, prs]) => {
         setAccounts(accs);
         setPeers(prs);
       })
       .finally(() => setLoading(false));
   }, [api]);
+
+  const testService = async (service: LlmProfileInfo) => {
+    setBusy((current) => ({ ...current, [`llm:${service.id}`]: true }));
+    try {
+      const result = await api.post<{ ok?: boolean; latencyMs?: number; reply?: string }>(
+        "llm/services/test",
+        { id: service.id }
+      );
+      setServiceNote((current) => ({
+        ...current,
+        [service.id]: {
+          tone: "ok",
+          text: `连接正常${result.latencyMs ? ` · ${result.latencyMs}ms` : ""}${
+            result.reply ? ` · 回复「${result.reply.slice(0, 8)}」` : ""
+          }`,
+        },
+      }));
+    } catch (error) {
+      setServiceNote((current) => ({
+        ...current,
+        [service.id]: { tone: "error", text: `测试失败：${(error as Error).message}` },
+      }));
+    } finally {
+      setBusy((current) => ({ ...current, [`llm:${service.id}`]: false }));
+    }
+  };
 
   const draftFor = (id: string): Draft => drafts[id] ?? EMPTY_DRAFT;
 
@@ -154,6 +189,55 @@ export default function StudioSettingsPage() {
 
   return (
     <div className="studio-settings">
+      {/* 语言模型（继承自面板） */}
+      <section className="card studio-section">
+        <header className="studio-section-head">
+          <div>
+            <h3>语言模型（继承自面板）</h3>
+            <p className="studio-muted">
+              账户与 key 统一在面板里管理，Studio 启动时继承；这里可以测试连通性。
+            </p>
+          </div>
+          <a className="btn btn-text" href="/accounts" target="_blank" rel="noreferrer">
+            管理面板账户
+          </a>
+        </header>
+
+        {services.filter((service) => service.configured).length === 0 ? (
+          <div className="studio-empty">
+            面板还没有可用账户。到面板「账户」里添加后，重启 Studio 实例即可继承。
+          </div>
+        ) : (
+          <div className="studio-list">
+            {services.filter((service) => service.configured).map((service) => (
+              <div className="studio-row" key={service.id}>
+                <div className="studio-row-main">
+                  <span className="studio-row-title">{service.label || service.id}</span>
+                  <span className="studio-row-sub">
+                    {service.baseUrl || "默认端点"} · {service.model || "默认模型"}
+                  </span>
+                  {serviceNote[service.id] && (
+                    <span className={`studio-note is-${serviceNote[service.id].tone}`}>
+                      {serviceNote[service.id].text}
+                    </span>
+                  )}
+                </div>
+                <span className="studio-row-side">
+                  <span className="studio-key-tail">{service.keyTail || "—"}</span>
+                  <button
+                    className="btn btn-text"
+                    disabled={busy[`llm:${service.id}`]}
+                    onClick={() => void testService(service)}
+                  >
+                    测试连接
+                  </button>
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
       {/* 媒体供应商 */}
       <section className="card studio-section">
         <header className="studio-section-head">
