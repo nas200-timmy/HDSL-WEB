@@ -452,16 +452,38 @@ export default function StudioCreatePage() {
           quality,
         },
         (event, data) => {
-          if (event !== "data") return;
           const d = data as Record<string, unknown>;
-          if (typeof d.delta === "string" && d.delta) {
+          if (event === "meta" && typeof d.conversationId === "string") {
+            // 第一次发送时后端才建会话；记住它，否则每条消息都会另起一个会话。
+            setSessionId(d.conversationId);
+            return;
+          }
+          if (event === "reasoning" && typeof d.text === "string") {
             setMessages((prev) => {
               const last = prev[prev.length - 1];
               if (last?.role !== "assistant") return prev;
-              return [...prev.slice(0, -1), { ...last, content: last.content + d.delta }];
+              return [...prev.slice(0, -1), { ...last, reasoning: (last.reasoning ?? "") + d.text }];
             });
+            return;
           }
-          if (d.tool) {
+          if (event === "delta" && typeof d.text === "string") {
+            setMessages((prev) => {
+              const last = prev[prev.length - 1];
+              if (last?.role !== "assistant") return prev;
+              return [...prev.slice(0, -1), { ...last, content: last.content + d.text }];
+            });
+            return;
+          }
+          if (event === "error") {
+            const message = typeof d.message === "string" ? d.message : "生成失败";
+            setMessages((prev) => {
+              const last = prev[prev.length - 1];
+              if (last?.role !== "assistant") return prev;
+              return [...prev.slice(0, -1), { ...last, content: `生成失败：${message}` }];
+            });
+            return;
+          }
+          if (event === "tool" && d.tool) {
             const tool = d.tool as { name: string; result: Record<string, unknown> };
             const jobId = typeof tool.result?.jobId === "string" ? tool.result.jobId : null;
             if (jobId) pollJobMedia(asstId, jobId);
@@ -638,6 +660,12 @@ export default function StudioCreatePage() {
                 </div>
                 <div className="chat-msg-body">
                   <div className="chat-msg-name">{msg.role === "user" ? "你" : "美术 agent"}</div>
+                  {msg.role === "assistant" && msg.reasoning && (
+                    <details className="chat-reasoning">
+                      <summary>思考过程</summary>
+                      <div className="chat-reasoning-body">{msg.reasoning}</div>
+                    </details>
+                  )}
                   {msg.content ? (
                     <div className="chat-bubble">
                       <Markdown content={msg.content} />

@@ -310,6 +310,7 @@ export function streamChat(
         const decoder = new TextDecoder();
         let buffer = "";
         let conversationId = "";
+        let currentEvent = "message";
 
         while (true) {
           const { done, value } = await reader.read();
@@ -320,16 +321,16 @@ export function streamChat(
 
           for (const line of lines) {
             if (line.startsWith("event:")) {
-              const event = line.slice(6).trim();
-              onEvent("event", event);
+              currentEvent = line.slice(6).trim();
             } else if (line.startsWith("data:")) {
               const data = line.slice(5).trim();
               try {
                 const parsed = JSON.parse(data);
                 if (parsed.conversationId) conversationId = parsed.conversationId;
-                onEvent("data", parsed);
+                // 把 SSE 事件名一起交给回调：delta / reasoning / tool / meta / error。
+                onEvent(currentEvent, parsed);
               } catch {
-                onEvent("data", data);
+                onEvent(currentEvent, data);
               }
             }
           }
