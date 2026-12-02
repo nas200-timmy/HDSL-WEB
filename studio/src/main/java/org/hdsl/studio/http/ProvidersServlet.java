@@ -184,11 +184,6 @@ public final class ProvidersServlet extends HttpServlet {
                             body.has("label") ? body.get("label").getAsString() : null);
                     Json.ok(res, new JsonObject());
                 }
-                case "/install-cli" -> {
-                    var out = org.hdsl.studio.provider.wan.WanCliProvider.install(
-                            dataDir.resolve("tools"));
-                    Json.ok(res, out);
-                }
                 case "/keys/delete" -> {
                     keys.remove(Json.body(req).get("id").getAsString());
                     Json.ok(res, new JsonObject());
@@ -196,41 +191,17 @@ public final class ProvidersServlet extends HttpServlet {
                 case "/test" -> {
                     String pid = Json.body(req).get("provider").getAsString();
                     MediaProvider p = providers.get(pid);
-                    if ("wan-cli".equals(pid)) {
-                        String bin = org.hdsl.studio.provider.wan.WanCliProvider
-                                .resolveBin(dataDir.resolve("tools"));
-                        var probe = org.hdsl.studio.provider.wan.WanCliProvider.probe(bin);
-                        var resolved = keys.resolve("wan-cli");
-                        var auth = org.hdsl.studio.provider.wan.WanCliProvider.authStatus(bin,
-                                resolved == null ? null : resolved.apiKey(),
-                                org.hdsl.studio.provider.wan.WanCliProvider.site(resolved));
-                        JsonObject o = new JsonObject();
-                        o.addProperty("ok", probe.get("available").getAsBoolean()
-                                && auth.get("ok").getAsBoolean());
-                        o.add("probe", probe);
-                        o.add("auth", auth);
-                        o.addProperty("latencyMs", 0);
-                        String authMsg = "";
-                        try {
-                            if (auth.has("status") && auth.get("status").isJsonObject()) {
-                                var st = auth.getAsJsonObject("status");
-                                if (st.has("details") && st.get("details").isJsonObject()) {
-                                    var d = st.getAsJsonObject("details");
-                                    authMsg = d.has("errorMsg") ? d.get("errorMsg").getAsString()
-                                            : (d.has("errorCode") ? d.get("errorCode").getAsString() : "");
-                                } else if (st.has("errorMsg")) {
-                                    authMsg = st.get("errorMsg").getAsString();
-                                }
-                            }
-                        } catch (Exception ignored) {
+                    if ("qianwen".equals(pid)) {
+                        var resolved = keys.resolve("qianwen");
+                        if (resolved == null || resolved.apiKey() == null || resolved.apiKey().isBlank()) {
+                            JsonObject o = new JsonObject();
+                            o.addProperty("ok", false);
+                            o.addProperty("hint", "先填 API Key");
+                            Json.ok(res, o);
+                        } else {
+                            Json.ok(res, org.hdsl.studio.provider.qianwen.QianwenVideoProvider
+                                    .probe(resolved.apiKey(), resolved.baseUrl()));
                         }
-                        o.addProperty("hint", probe.get("available").getAsBoolean()
-                                ? (auth.get("ok").getAsBoolean()
-                                        ? "CLI 与 AccessKey 都正常"
-                                        : "CLI 在，AccessKey 验证失败：" + authMsg
-                                          + "（去 设置 → 模型管理 填 Wan AccessKey；站点默认 cn）")
-                                : "容器里没有 wan 命令：点「安装 CLI」或重建镜像（镜像内置 @wan-ai/cli）");
-                        Json.ok(res, o);
                     } else if (p instanceof org.hdsl.studio.provider.siliconflow.SiliconFlowProvider sf) {
                         long start = System.currentTimeMillis();
                         sf.test();

@@ -32,10 +32,10 @@ class ProviderKeysTest {
 
     @Test
     void savingTheSameKeyTwiceOverwritesInsteadOfFailing() throws Exception {
-        keys.add("wan-cli", "wan-sk.same-key-1234", null, null);
-        assertDoesNotThrow(() -> keys.add("wan-cli", "wan-sk.same-key-1234", null, null));
-        assertEquals(1, keys.list("wan-cli").size());
-        assertEquals("…1234", keys.list("wan-cli").get(0).keyTail());
+        keys.add("qianwen", "wan-sk.same-key-1234", null, null);
+        assertDoesNotThrow(() -> keys.add("qianwen", "wan-sk.same-key-1234", null, null));
+        assertEquals(1, keys.list("qianwen").size());
+        assertEquals("…1234", keys.list("qianwen").get(0).keyTail());
     }
 
     @Test

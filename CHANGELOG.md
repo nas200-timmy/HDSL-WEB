@@ -15,6 +15,12 @@
   Studio 前端，build 阶段去掉 `-PstudioNoWeb` 与 dist COPY。
 - **账户与同伴**：新增 `/api/studio/accounts`、`/api/studio/peers`；设置页能看面板
   账户与可代打的实例。后端消费面板 key 仍是下一步（当前仍用自己的保险库）。
+- **万相视频改为原生实现，删掉 wan-cli**：新增 `qianwen` 供应商，直接调
+  千问 AI 平台 `video-synthesis`（建任务 → 轮询 `/tasks/{id}` → 下载 mp4），
+  首帧/尾帧用素材字节内联成 base64 data URL；支持 T2V/I2V/FLF2V。
+  删除 `WanCliProvider`、其测试与 `/install-cli` 接口，Dockerfile 不再
+  `npm install -g @wan-ai/cli`——容器重建不再下载 CLI。设置页「测试连接」走
+  `/tasks/<不存在>` 的鉴权探活（401/403 判无效）。
 - **定位收敛：agent + 顺手生成，重度交给 ComfyUI**。Studio 启动时从面板内部
   端点取运行中的 ComfyUI 实例，把 `127.0.0.1:<port>` 写成 `comfyui` 供应商地址
   （只维护 label 为「面板实例」的一条，用户自配的不动）；`/internal/studio/*`

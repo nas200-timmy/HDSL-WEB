@@ -277,10 +277,13 @@ public interface JobHandle {
 ```
 
 已接入：`placeholder`（无 key 演示）、`siliconflow`（Kolors/FLUX）、`fal`
-（kling T2V/I2V、flux）、`wan-cli`（万相官方 CLI）、`bailian`（DashScope 原生异步）、
+（kling T2V/I2V、flux）、`qianwen`（万相视频，原生 HTTP）、`bailian`（DashScope 原生异步）、
 `comfyui`（面板里跑的节点工作台）。
 
-> 百炼 key（`sk-…`）与 Wan AccessKey（`wan-sk.…`）是两套凭据，必须分别配置。
+> `qianwen` 直接用千问 AI 平台的 API Key 调 `video-synthesis`
+> （`POST /services/aigc/video-generation/video-synthesis` 建任务，
+> `GET /tasks/{id}` 轮询），**不再安装 npm 的 wan-cli**；首帧/尾帧以 base64
+> data URL 内联，素材不必公开可访问。
 
 #### 密钥池与路由
 

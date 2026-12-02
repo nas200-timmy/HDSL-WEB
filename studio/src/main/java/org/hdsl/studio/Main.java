@@ -39,19 +39,19 @@ public final class Main {
         org.hdsl.studio.prompt.BuiltinPrompts.seed(db); // 幂等：内置中文场景模板（§9.6）
         ArtifactStore artifacts = new ArtifactStore(config.data());
         ProviderRegistry providers = new ProviderRegistry();
-        // INPAINT 需要读已有素材的字节：注入资产解析器（§2.1 最小 mask 重绘）
-        providers.register(new org.hdsl.studio.provider.placeholder.PlaceholderProvider(
-                assetId -> {
-                    try (var ps = db.conn().prepareStatement(
-                            "SELECT path FROM asset WHERE id = ? AND deleted_at IS NULL")) {
-                        ps.setString(1, assetId);
-                        try (var rs = ps.executeQuery()) {
-                            if (!rs.next()) return null;
-                            return java.nio.file.Files.readAllBytes(
-                                    artifacts.resolve(rs.getString(1)));
-                        }
-                    }
-                }));
+        // INPAINT / 图生视频需要读已有素材的字节：注入资产解析器。
+        org.hdsl.studio.provider.AssetResolver assetResolver = assetId -> {
+            try (var ps = db.conn().prepareStatement(
+                    "SELECT path FROM asset WHERE id = ? AND deleted_at IS NULL")) {
+                ps.setString(1, assetId);
+                try (var rs = ps.executeQuery()) {
+                    if (!rs.next()) return null;
+                    return java.nio.file.Files.readAllBytes(
+                            artifacts.resolve(rs.getString(1)));
+                }
+            }
+        };
+        providers.register(new org.hdsl.studio.provider.placeholder.PlaceholderProvider(assetResolver));
         JobEvents events = new JobEvents();
         JobEngine jobs = new JobEngine(db, providers, artifacts, events,
                 config.jobConcurrency(),
@@ -68,9 +68,9 @@ public final class Main {
                 mediaKeys, org.hdsl.studio.provider.siliconflow.SiliconFlowProvider.HTTP));
         providers.register(new org.hdsl.studio.provider.fal.FalProvider(
                 mediaKeys, org.hdsl.studio.provider.fal.FalProvider.HTTP));
-        // 商业化 CLI 对接：万相官方 CLI（@wan-ai/cli）当后端（docs/studio.md §4.1）。
-        providers.register(new org.hdsl.studio.provider.wan.WanCliProvider(
-                mediaKeys, config.data()));
+        // 万相视频（千问 AI 平台 MaaS）：原生 HTTP，不再依赖 npm 的 wan-cli。
+        providers.register(new org.hdsl.studio.provider.qianwen.QianwenVideoProvider(
+                mediaKeys, assetResolver, org.hdsl.studio.provider.qianwen.QianwenVideoProvider.HTTP));
         // 阿里云百炼（DashScope，OpenAI 兼容图片接口）；模型列表可由实例实时拉取。
         providers.register(new org.hdsl.studio.provider.bailian.BailianProvider(
                 mediaKeys, org.hdsl.studio.provider.bailian.BailianProvider.HTTP));

@@ -1,0 +1,423 @@
+package org.hdsl.studio.provider.qianwen;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.List;
+import java.util.Set;
+import org.hdsl.studio.job.JobState;
+import org.hdsl.studio.provider.AssetResolver;
+import org.hdsl.studio.provider.Capability;
+import org.hdsl.studio.provider.GenerateRequest;
+import org.hdsl.studio.provider.JobHandle;
+import org.hdsl.studio.provider.MediaProvider;
+import org.hdsl.studio.provider.ModelSpec;
+import org.hdsl.studio.provider.ProviderException;
+import org.hdsl.studio.provider.ProviderKeys;
+
+/**
+ * 千问 AI 平台（MaaS）的万相视频生成，原生 HTTP 实现。
+ *
+ * <p>替代原来的 `wan-cli`：不再依赖 npm 包，容器重建也不需要联网装 CLI。
+ * 接口是 DashScope 原生异步式：
+ *
+ * <ul>
+ *   <li>{@code POST {base}/services/aigc/video-generation/video-synthesis}
+ *       （{@code X-DashScope-Async: enable}）→ {@code output.task_id}</li>
+ *   <li>{@code GET {base}/tasks/{task_id}} → {@code output.task_status} /
+ *       {@code output.video_url}</li>
+ * </ul>
+ *
+ * <p>{@code base} 默认 {@code https://maas.qianwenaiapi.com/api/v1}；只填主机名时
+ * 自动补 `/api/v1`。首帧/尾帧直接用 Studio 素材的字节内联成 data URL，素材不必
+ * 公开可访问（官方支持 base64 输入）。
+ */
+public final class QianwenVideoProvider implements MediaProvider {
+
+    public static final String DEFAULT_BASE = "https://maas.qianwenaiapi.com/api/v1";
+
+    public interface Transport {
+        JsonObject post(String url, String key, JsonObject body) throws Exception;
+        JsonObject get(String url, String key) throws Exception;
+        byte[] download(String url) throws Exception;
+    }
+
+    public static final Transport HTTP = new Transport() {
+        private final HttpClient client = HttpClient.newHttpClient();
+
+        @Override
+        public JsonObject post(String url, String key, JsonObject body) throws Exception {
+            HttpRequest request = HttpRequest.newBuilder(URI.create(url))
+                    .header("Authorization", "Bearer " + key)
+                    .header("Content-Type", "application/json")
+                    .header("X-DashScope-Async", "enable")
+                    .POST(HttpRequest.BodyPublishers.ofString(body.toString()))
+                    .build();
+            HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() != 200) {
+                throw new IllegalStateException("千问视频 HTTP " + response.statusCode() + ": "
+                        + response.body().substring(0, Math.min(240, response.body().length())));
+            }
+            return JsonParser.parseString(response.body()).getAsJsonObject();
+        }
+
+        @Override
+        public JsonObject get(String url, String key) throws Exception {
+            HttpRequest request = HttpRequest.newBuilder(URI.create(url))
+                    .header("Authorization", "Bearer " + key)
+                    .GET()
+                    .build();
+            HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() != 200) {
+                throw new IllegalStateException("千问视频 HTTP " + response.statusCode());
+            }
+            return JsonParser.parseString(response.body()).getAsJsonObject();
+        }
+
+        @Override
+        public byte[] download(String url) throws Exception {
+            HttpRequest request = HttpRequest.newBuilder(URI.create(url)).GET().build();
+            HttpResponse<byte[]> response = client.send(request, HttpResponse.BodyHandlers.ofByteArray());
+            if (response.statusCode() != 200) {
+                throw new IllegalStateException("下载视频失败 HTTP " + response.statusCode());
+            }
+            return response.body();
+        }
+    };
+
+    private final ProviderKeys keys;
+    private final AssetResolver assets;
+    private final Transport transport;
+
+    public QianwenVideoProvider(ProviderKeys keys, AssetResolver assets, Transport transport) {
+        this.keys = keys;
+        this.assets = assets;
+        this.transport = transport;
+    }
+
+    @Override
+    public String id() {
+        return "qianwen";
+    }
+
+    @Override
+    public Set<Capability> capabilities() {
+        return Set.of(Capability.T2V, Capability.I2V, Capability.FLF2V);
+    }
+
+    @Override
+    public List<ModelSpec> models() {
+        // 兜底清单；真实可用模型以平台控制台为准，设置页可改地址/拉取。
+        return List.of(
+                spec("wan2.7-t2v", "2.7", 60),
+                spec("wan2.6-t2v", "2.6", 50),
+                spec("wan2.5-t2v-preview", "2.5", 40),
+                spec("wan2.7-i2v", "2.7", 60),
+                spec("wan2.6-i2v-flash", "2.6", 30),
+                spec("wan2.6-i2v", "2.6", 50),
+                spec("wan2.5-i2v-preview", "2.5", 40),
+                spec("wan2.2-i2v-plus", "2.2", 50));
+    }
+
+    private static ModelSpec spec(String id, String version, long centsPerSecond) {
+        JsonObject schema = JsonParser.parseString("""
+                {"type":"object","properties":{
+                  "prompt":{"type":"string","title":"提示词"},
+                  "duration":{"type":"integer","title":"时长（秒）","minimum":2,"maximum":15,"default":5},
+                  "resolution":{"type":"string","title":"分辨率","enum":["480P","720P","1080P"],"default":"720P"}
+                }}
+                """).getAsJsonObject();
+        return new ModelSpec(id, version, schema, new JsonObject(),
+                new ModelSpec.Pricing(centsPerSecond, "second"), true, true, null);
+    }
+
+    @Override
+    public long estimateCents(GenerateRequest r) {
+        int seconds = duration(r.params());
+        String resolution = resolution(r.params());
+        long rate = switch (resolution) {
+            case "1080P" -> 20;
+            case "720P" -> 10;
+            default -> 5;
+        };
+        return rate * seconds;
+    }
+
+    private static int duration(JsonObject params) {
+        if (params.has("duration")) return Math.max(2, Math.min(15, params.get("duration").getAsInt()));
+        if (params.has("seconds")) return Math.max(2, Math.min(15, params.get("seconds").getAsInt()));
+        return 5;
+    }
+
+    private static String resolution(JsonObject params) {
+        if (params.has("resolution")) return params.get("resolution").getAsString();
+        if (params.has("size")) {
+            String size = params.get("size").getAsString();
+            if (size.contains("x")) {
+                String[] parts = size.toLowerCase().split("x");
+                try {
+                    long pixels = Long.parseLong(parts[0].trim()) * Long.parseLong(parts[1].trim());
+                    if (pixels >= 1_900_000) return "1080P";
+                    if (pixels >= 800_000) return "720P";
+                    return "480P";
+                } catch (NumberFormatException ignored) {
+                }
+            }
+        }
+        return "720P";
+    }
+
+    @Override
+    public JobHandle submit(GenerateRequest r) throws ProviderException {
+        String key;
+        String base;
+        try {
+            ProviderKeys.Resolved resolved = keys.resolve("qianwen");
+            if (resolved == null || resolved.apiKey() == null || resolved.apiKey().isBlank()) {
+                throw new ProviderException("invalid_params",
+                        "还没有配置千问视频 API Key（设置 → 媒体供应商 → 千问视频）");
+            }
+            key = resolved.apiKey();
+            base = normalizeBase(resolved.baseUrl());
+        } catch (ProviderException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new ProviderException("internal", "读取千问视频配置失败", e);
+        }
+
+        JsonObject input = new JsonObject();
+        if (r.params().has("prompt")) {
+            input.addProperty("prompt", r.params().get("prompt").getAsString());
+        }
+        if (r.params().has("negative")) {
+            input.addProperty("negative_prompt", r.params().get("negative").getAsString());
+        }
+
+        boolean wan27 = r.model().startsWith("wan2.7");
+        String first = frameDataUrl(r, "first");
+        String last = frameDataUrl(r, "last");
+        if (first != null && last != null) {
+            if (!wan27) {
+                throw new ProviderException("invalid_params",
+                        "尾帧需要 wan2.7-i2v；当前模型不支持首尾帧");
+            }
+            JsonArray media = new JsonArray();
+            media.add(mediaItem("first_frame", first));
+            media.add(mediaItem("last_frame", last));
+            input.add("media", media);
+        } else if (first != null) {
+            if (wan27) {
+                JsonArray media = new JsonArray();
+                media.add(mediaItem("first_frame", first));
+                input.add("media", media);
+            } else {
+                input.addProperty("img_url", first);
+            }
+        } else if (r.capability() == Capability.I2V || r.capability() == Capability.FLF2V) {
+            throw new ProviderException("invalid_params", "图生视频缺少首帧素材");
+        }
+
+        if (r.params().has("audioUrl")) {
+            input.addProperty("audio_url", r.params().get("audioUrl").getAsString());
+        }
+
+        JsonObject parameters = new JsonObject();
+        parameters.addProperty("resolution", resolution(r.params()));
+        parameters.addProperty("duration", duration(r.params()));
+        parameters.addProperty("prompt_extend", true);
+        parameters.addProperty("watermark", false);
+        if (r.params().has("seed") && !r.params().get("seed").isJsonNull()) {
+            parameters.addProperty("seed", r.params().get("seed").getAsInt());
+        }
+        if (r.params().has("audio")) {
+            parameters.addProperty("audio", r.params().get("audio").getAsBoolean());
+        }
+        if (r.params().has("shotType")) {
+            parameters.addProperty("shot_type", r.params().get("shotType").getAsString());
+        }
+
+        JsonObject body = new JsonObject();
+        body.addProperty("model", r.model());
+        body.add("input", input);
+        body.add("parameters", parameters);
+
+        try {
+            JsonObject response = transport.post(
+                    base + "/services/aigc/video-generation/video-synthesis", key, body);
+            JsonObject output = response.has("output")
+                    ? response.getAsJsonObject("output") : new JsonObject();
+            String taskId = output.has("task_id") ? output.get("task_id").getAsString() : null;
+            if (taskId == null) {
+                throw new ProviderException("provider_unavailable", "千问视频没有返回 task_id：" + response);
+            }
+            return new Handle(base, key, taskId, r, transport);
+        } catch (ProviderException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new ProviderException("provider_unavailable", "千问视频调用失败：" + e.getMessage(), e);
+        }
+    }
+
+    private static JsonObject mediaItem(String type, String url) {
+        JsonObject item = new JsonObject();
+        item.addProperty("type", type);
+        item.addProperty("url", url);
+        return item;
+    }
+
+    private String frameDataUrl(GenerateRequest r, String which) throws ProviderException {
+        for (Reference reference : r.references()) {
+            String role = reference.role() == null ? "" : reference.role();
+            boolean match = switch (which) {
+                case "first" -> role.equals("first") || role.equals("first_frame");
+                case "last" -> role.equals("last") || role.equals("last_frame");
+                default -> false;
+            };
+            if (!match) continue;
+            if (assets == null) {
+                throw new ProviderException("invalid_params", "服务没有提供素材读取器，无法内联首帧");
+            }
+            try {
+                byte[] bytes = assets.resolve(reference.assetId());
+                if (bytes == null || bytes.length == 0) {
+                    throw new ProviderException("invalid_params", "素材不存在：" + reference.assetId());
+                }
+                return "data:" + mimeOf(bytes) + ";base64,"
+                        + Base64.getEncoder().encodeToString(bytes);
+            } catch (ProviderException e) {
+                throw e;
+            } catch (Exception e) {
+                throw new ProviderException("internal", "读取素材失败：" + e.getMessage(), e);
+            }
+        }
+        return null;
+    }
+
+    private static String mimeOf(byte[] bytes) {
+        if (bytes.length > 8 && (bytes[0] & 0xff) == 0x89 && bytes[1] == 'P') return "image/png";
+        if (bytes.length > 3 && (bytes[0] & 0xff) == 0xff && (bytes[1] & 0xff) == 0xd8) return "image/jpeg";
+        if (bytes.length > 12 && bytes[8] == 'W' && bytes[9] == 'E' && bytes[10] == 'B' && bytes[11] == 'P') {
+            return "image/webp";
+        }
+        return "image/png";
+    }
+
+    /// 轻量探活：用一个必然不存在的任务号发 GET。
+    /// 401/403 说明 key 不认；其它状态说明鉴权已通过（任务不存在属正常）。
+    public static JsonObject probe(String apiKey, String baseUrl) {
+        JsonObject result = new JsonObject();
+        String base = normalizeBase(baseUrl);
+        try {
+            HttpRequest request = HttpRequest.newBuilder(
+                            URI.create(base + "/tasks/00000000-0000-0000-0000-000000000000"))
+                    .header("Authorization", "Bearer " + apiKey)
+                    .GET()
+                    .build();
+            HttpResponse<String> response = HttpClient.newHttpClient()
+                    .send(request, HttpResponse.BodyHandlers.ofString());
+            boolean rejected = response.statusCode() == 401 || response.statusCode() == 403;
+            result.addProperty("ok", !rejected);
+            result.addProperty("latencyMs", 0);
+            result.addProperty("hint", rejected
+                    ? "API Key 无效或未授权（HTTP " + response.statusCode() + "）"
+                    : "API Key 已通过鉴权（任务号不存在属正常）");
+        } catch (Exception e) {
+            result.addProperty("ok", false);
+            result.addProperty("hint", "连不上千问视频接口：" + e.getMessage());
+        }
+        return result;
+    }
+
+    public static String normalizeBase(String raw) {
+        if (raw == null || raw.isBlank()) return DEFAULT_BASE;
+        String base = raw.trim().replaceAll("/+$", "");
+        if (!base.contains("/api/")) base = base + "/api/v1";
+        return base;
+    }
+
+    private static final class Handle implements JobHandle {
+        private final String base;
+        private final String key;
+        private final String taskId;
+        private final GenerateRequest request;
+        private final Transport transport;
+        private volatile boolean cancelled;
+
+        Handle(String base, String key, String taskId, GenerateRequest request,
+               Transport transport) {
+            this.base = base;
+            this.key = key;
+            this.taskId = taskId;
+            this.request = request;
+            this.transport = transport;
+        }
+
+        @Override
+        public String externalId() {
+            return taskId;
+        }
+
+        @Override
+        public PollResult poll() throws ProviderException {
+            if (cancelled) return new PollResult(JobState.CANCELLED, 0, null, null, null);
+            try {
+                JsonObject output = output();
+                String status = output.has("task_status")
+                        ? output.get("task_status").getAsString() : "";
+                return switch (status) {
+                    case "SUCCEEDED" -> new PollResult(JobState.DONE, 1, null, null, null);
+                    case "FAILED", "CANCELED", "UNKNOWN" -> new PollResult(JobState.FAILED, 0, null,
+                            "provider_unavailable",
+                            output.has("message") ? output.get("message").getAsString()
+                                    : "千问视频任务失败");
+                    case "PENDING" -> new PollResult(JobState.RUNNING, 0.1, null, null, null);
+                    default -> new PollResult(JobState.RUNNING, 0.5, null, null, null);
+                };
+            } catch (Exception e) {
+                return new PollResult(JobState.RUNNING, 0.5, null, null, null);
+            }
+        }
+
+        @Override
+        public void cancel() {
+            cancelled = true;
+        }
+
+        @Override
+        public List<ArtifactDraft> collect() throws ProviderException {
+            try {
+                JsonObject output = output();
+                String url = output.has("video_url") ? output.get("video_url").getAsString() : null;
+                if (url == null) {
+                    throw new ProviderException("provider_unavailable", "千问视频没有返回 video_url");
+                }
+                byte[] bytes = transport.download(url);
+                String prompt = request.params().has("prompt")
+                        ? request.params().get("prompt").getAsString() : null;
+                Long seed = request.params().has("seed") && !request.params().get("seed").isJsonNull()
+                        ? request.params().get("seed").getAsLong() : null;
+                List<ArtifactDraft> drafts = new ArrayList<>();
+                drafts.add(new ArtifactDraft(bytes, "video/mp4", prompt, seed,
+                        request.params().deepCopy()));
+                return drafts;
+            } catch (ProviderException e) {
+                throw e;
+            } catch (Exception e) {
+                throw new ProviderException("provider_unavailable", "收集千问视频产物失败：" + e.getMessage(), e);
+            }
+        }
+
+        private JsonObject output() throws Exception {
+            JsonObject response = transport.get(base + "/tasks/" + taskId, key);
+            return response.has("output") ? response.getAsJsonObject("output") : new JsonObject();
+        }
+    }
+}

@@ -33,7 +33,7 @@ MCP 工具，以及调用面板里的同伴实例（ComfyUI / 其他 agent）代
 | **账户继承**：启动时从面板取账户（内存态），语言模型不再单独配 key | |
 | **LLM 对话 + Agent 工具循环**（SSE） | 风格页：列表与编辑 |
 | **审批门**：agent 花钱挂起等批准，对话流内出审批卡 | 视频链路完善（FLF2V/I2V/音频驱动） |
-| Provider SPI + placeholder + siliconflow / fal / wan-cli / bailian / comfyui | 分镜导演、音频链路（P2） |
+| Provider SPI + placeholder + siliconflow / fal / qianwen / bailian / comfyui | 分镜导演、音频链路（P2） |
 | JobEngine：幂等、审批门、取消、重试、重启对账、**seed 扫描** | 多关键帧/运镜/对口型（P3） |
 | 素材库：内容寻址、缩略图、主色、phash 相似图、回收站 | |
 | 板（normal/**smart 规则**）+ 批量 + 检查器 | |

@@ -469,13 +469,6 @@ RUN set -eux; \
     mkdir -p /opt/corepack-seed; \
     cp -a /data/corepack/. /opt/corepack-seed/
 
-# 万相官方 CLI（@wan-ai/cli）：studio 的 wan-cli 供应商把它当生成后端
-# （docs/studio.md §4.1「商业化 CLI」）。版本用 ARG 钉住，升级时显式改。
-ARG WAN_CLI_VERSION=0.0.3
-RUN set -eux; \
-    npm install -g "@wan-ai/cli@${WAN_CLI_VERSION}" --no-audit --no-fund; \
-    wan --version
-
 # The account everything above runs as. uid/gid 1000 is what a bind-mounted
 # host directory usually expects; a named volume inherits the ownership of
 # whatever is under the mount point in this image — which is why /data and the
