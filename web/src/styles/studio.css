@@ -903,3 +903,19 @@
   max-height: 240px;
   overflow: auto;
 }
+
+.studio-approval {
+  width: 100%;
+  margin: 4px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--monet-outline-variant);
+  border-radius: 6px;
+  background: var(--monet-surface-container-low);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.studio-approval-title { font-weight: 600; font-size: 12.5px; }
+.studio-approval-prompt { font-size: 12.5px; white-space: pre-wrap; max-height: 140px; overflow: auto; }
+.studio-approval-meta { font-size: 11.5px; color: var(--monet-on-surface-variant); }
+.studio-approval-actions { display: flex; gap: 8px; }

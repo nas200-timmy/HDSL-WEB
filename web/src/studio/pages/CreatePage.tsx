@@ -37,6 +37,7 @@ interface DisplayMessage {
   /// 直出结果不写会话，所以刷新后靠请求里的 direct- 前缀重建，这里标记出来给用户看。
   mode?: "agent" | "direct";
   reasoning?: string;
+  approval?: { jobId: string; prompt?: string; model?: string };
   tools?: { name: string; result: Record<string, unknown> }[];
   images?: string[];
   videos?: string[];
@@ -380,7 +381,18 @@ export default function StudioCreatePage() {
             : current.state === "RUNNING" ? "生成中…"
             : current.state === "AWAITING_APPROVAL" ? "等待审批…"
             : current.state;
-          setMessages((prev) => prev.map((m) => m.id === asstId ? { ...m, content: label } : m));
+          setMessages((prev) => prev.map((m) => {
+            if (m.id !== asstId) return m;
+            if (current.state === "AWAITING_APPROVAL") {
+              let prompt = "";
+              try {
+                prompt = (JSON.parse(current.requestJson) as { prompt?: string }).prompt ?? "";
+              } catch { /* 非 JSON 配方 */ }
+              return { ...m, content: "等待批准…", approval: {
+                jobId: current.id, prompt, model: current.model ?? undefined } };
+            }
+            return { ...m, content: label };
+          }));
           if (current.state === "DONE") {
             window.clearInterval(timer);
             const res = await api.get<Asset[] | { assets?: Asset[] }>(`assets?job=${job.id}`);
@@ -523,19 +535,35 @@ export default function StudioCreatePage() {
     }
   };
 
+  // 图片和视频模型一起列出来（分组标注），选中视频模型会自动切到视频模式。
   const mediaModels = providers.flatMap((provider) => {
-    const want = mode === "image" ? "image" : "video";
-    // 拉取过的模型按 kind 过滤（百炼/Token Plan 的 /models 混着文本与语音）；
-    // 没拉过就退回静态清单的关键词判断。
-    const pulled = (provider.pulled ?? []).filter((model) => model.kind === want);
-    const ids = pulled.length > 0
-      ? pulled.map((model) => model.id)
-      : modelsFor(provider, mode === "image" ? "T2I" : "T2V").map((model) => model.id);
-    return ids.map((id) => ({
-      key: `${provider.id}|${id}`,
-      label: `${providerLabel(provider.id)} / ${id}`,
-    }));
+    const pulledImage = (provider.pulled ?? []).filter((model) => model.kind === "image");
+    const pulledVideo = (provider.pulled ?? []).filter((model) => model.kind === "video");
+    const imageIds = pulledImage.length > 0
+      ? pulledImage.map((model) => model.id)
+      : modelsFor(provider, "T2I").map((model) => model.id);
+    const videoIds = pulledVideo.length > 0
+      ? pulledVideo.map((model) => model.id)
+      : modelsFor(provider, "T2V").map((model) => model.id);
+    return [
+      ...imageIds.map((id) => ({
+        key: `${provider.id}|${id}`,
+        label: `${providerLabel(provider.id)} / ${id} · 图片`,
+        kind: "image" as const,
+      })),
+      ...videoIds.map((id) => ({
+        key: `${provider.id}|${id}`,
+        label: `${providerLabel(provider.id)} / ${id} · 视频`,
+        kind: "video" as const,
+      })),
+    ];
   });
+
+  const pickMedia = (key: string) => {
+    setMediaPick(key);
+    const option = mediaModels.find((model) => model.key === key);
+    if (option) setMode(option.kind);
+  };
 
   // ------------------------------------------------------------ 渲染
 
@@ -660,6 +688,39 @@ export default function StudioCreatePage() {
                 </div>
                 <div className="chat-msg-body">
                   <div className="chat-msg-name">{msg.role === "user" ? "你" : "美术 agent"}</div>
+                  {msg.approval && (
+                    <div className="studio-approval">
+                      <div className="studio-approval-title">准备提交生成任务</div>
+                      {msg.approval.prompt && (
+                        <div className="studio-approval-prompt">{msg.approval.prompt}</div>
+                      )}
+                      <div className="studio-approval-meta">
+                        模型：{msg.approval.model ?? "—"} · 任务 {msg.approval.jobId.slice(0, 8)}
+                      </div>
+                      <div className="studio-approval-actions">
+                        <button
+                          className="btn btn-primary"
+                          onClick={async () => {
+                            await api.post(`jobs/${msg.approval!.jobId}/approve`, {});
+                            setMessages((prev) => prev.map((m) => m.id === msg.id
+                              ? { ...m, content: "已批准，生成中…", approval: undefined } : m));
+                          }}
+                        >
+                          批准
+                        </button>
+                        <button
+                          className="btn btn-text"
+                          onClick={async () => {
+                            await api.post(`jobs/${msg.approval!.jobId}/reject`, {});
+                            setMessages((prev) => prev.map((m) => m.id === msg.id
+                              ? { ...m, content: "已拒绝", approval: undefined } : m));
+                          }}
+                        >
+                          拒绝
+                        </button>
+                      </div>
+                    </div>
+                  )}
                   {msg.role === "assistant" && msg.reasoning && (
                     <details className="chat-reasoning">
                       <summary>思考过程</summary>
@@ -785,7 +846,7 @@ export default function StudioCreatePage() {
 
             <label className="studio-field">
               <span>媒体模型</span>
-              <select value={mediaPick} onChange={(event) => setMediaPick(event.target.value)}>
+              <select value={mediaPick} onChange={(event) => pickMedia(event.target.value)}>
                 <option value="">默认{mode === "image" ? "图片" : "视频"}模型</option>
                 {mediaModels.map((model) => (
                   <option key={model.key} value={model.key}>
