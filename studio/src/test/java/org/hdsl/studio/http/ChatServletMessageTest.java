@@ -10,6 +10,7 @@ import java.io.StringWriter;
 import java.lang.reflect.Proxy;
 import java.nio.file.Path;
 import java.sql.PreparedStatement;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import jakarta.servlet.http.HttpServletRequest;
@@ -158,20 +159,125 @@ class ChatServletMessageTest {
         result.addProperty("prompt", "一只柴犬");
         result.addProperty("model", "placeholder-1");
         result.addProperty("costCents", 12);
+        List<JsonObject> approvals = approvalEvents(runApprovalEvents(result));
+        assertEquals(1, approvals.size());
+        JsonObject approval = approvals.get(0);
+        assertEquals("job-approve-1", approval.get("jobId").getAsString());
+        assertEquals("一只柴犬", approval.get("prompt").getAsString());
+        assertEquals(12, approval.get("costEstimate").getAsLong());
+        assertEquals(1, approval.get("index").getAsInt());
+        assertEquals(1, approval.get("total").getAsInt());
+    }
+
+    @Test
+    void storyboardScenesEmitOneApprovalPerPendingScene() throws Exception {
+        JsonObject result = new JsonObject();
+        JsonArray scenes = new JsonArray();
+        scenes.add(scene("job-scene-1", 1, "AWAITING_APPROVAL", "第一镜", 10));
+        scenes.add(scene("job-scene-2", 2, "AWAITING_APPROVAL", "第二镜", 20));
+        scenes.add(scene("job-scene-3", 3, "DONE", "第三镜", 30));
+        result.add("scenes", scenes);
+
+        List<JsonObject> approvals = approvalEvents(runApprovalEvents(result));
+        assertEquals(2, approvals.size(), "DONE 的镜头不应出审批卡");
+        assertEquals("job-scene-1", approvals.get(0).get("jobId").getAsString());
+        assertEquals(1, approvals.get(0).get("index").getAsInt());
+        assertEquals(2, approvals.get(0).get("total").getAsInt());
+        assertEquals(1, approvals.get(0).get("shot").getAsInt());
+        assertEquals("第一镜", approvals.get(0).get("prompt").getAsString());
+        assertEquals("job-scene-2", approvals.get(1).get("jobId").getAsString());
+        assertEquals(2, approvals.get(1).get("index").getAsInt());
+        assertEquals(2, approvals.get(1).get("shot").getAsInt());
+        assertEquals(20, approvals.get(1).get("costEstimate").getAsLong());
+    }
+
+    @Test
+    void jobIdsOnlyResultsLookUpJobStateAndDedupe() throws Exception {
+        JobEngine.JobView a = engine.submit(null, "u1", "agent", "T2I", "placeholder",
+                "placeholder-1", params(), List.of(), "batch-approval-a");
+        JobEngine.JobView b = engine.submit(null, "u1", "agent", "T2I", "placeholder",
+                "placeholder-1", params(), List.of(), "batch-approval-b");
+        assertEquals(JobState.AWAITING_APPROVAL, engine.get(a.id()).state());
+        assertEquals(JobState.AWAITING_APPROVAL, engine.get(b.id()).state());
+
+        JsonObject result = new JsonObject();
+        JsonArray ids = new JsonArray();
+        ids.add(a.id());
+        ids.add(b.id());
+        ids.add(a.id());
+        result.add("jobIds", ids);
+
+        List<JsonObject> approvals = approvalEvents(runApprovalEvents(result));
+        assertEquals(2, approvals.size(), "同一 jobId 只发一次");
+        assertEquals(2, approvals.get(0).get("total").getAsInt());
+        assertEquals("一只在雪地里跑的柴犬", approvals.get(0).get("prompt").getAsString());
+        assertEquals("placeholder-1", approvals.get(0).get("model").getAsString());
+        assertEquals(a.id(), approvals.get(0).get("jobId").getAsString());
+        assertEquals(b.id(), approvals.get(1).get("jobId").getAsString());
+    }
+
+    @Test
+    void staleAwaitingStateIsIgnoredWhenDatabaseMovedOn() throws Exception {
+        JobEngine.JobView job = engine.submit(null, "u1", "agent", "T2I", "placeholder",
+                "placeholder-1", params(), List.of(), "stale-approval-a");
+        assertEquals(JobState.AWAITING_APPROVAL, engine.get(job.id()).state());
+        engine.approve(job.id(), "u1");
+
+        JsonObject result = new JsonObject();
+        result.addProperty("jobId", job.id());
+        result.addProperty("state", "AWAITING_APPROVAL");
+        result.addProperty("prompt", "旧快照");
+        assertTrue(approvalEvents(runApprovalEvents(result)).isEmpty(),
+                "数据库里已不是 AWAITING_APPROVAL 时不应再出卡");
+    }
+
+    @Test
+    void entriesOnlyEmitForAwaitingAndIgnoreRunningAndDone() throws Exception {
+        JsonObject result = new JsonObject();
+        JsonArray entries = new JsonArray();
+        entries.add(scene("job-entry-1", 1, "RUNNING", "跑着", 1));
+        entries.add(scene("job-entry-2", 2, "AWAITING_APPROVAL", "等着", 2));
+        entries.add(scene("job-entry-3", 3, "DONE", "好了", 3));
+        result.add("entries", entries);
+
+        List<JsonObject> approvals = approvalEvents(runApprovalEvents(result));
+        assertEquals(1, approvals.size());
+        assertEquals("job-entry-2", approvals.get(0).get("jobId").getAsString());
+        assertEquals(1, approvals.get(0).get("index").getAsInt());
+        assertEquals(1, approvals.get(0).get("total").getAsInt());
+    }
+
+    private static JsonObject scene(String jobId, int shot, String state, String prompt, long cents) {
+        JsonObject scene = new JsonObject();
+        scene.addProperty("jobId", jobId);
+        scene.addProperty("shot", shot);
+        scene.addProperty("state", state);
+        scene.addProperty("prompt", prompt);
+        scene.addProperty("model", "placeholder-1");
+        scene.addProperty("costCents", cents);
+        return scene;
+    }
+
+    private String runApprovalEvents(JsonObject result) throws Exception {
         StringWriter out = new StringWriter();
         var method = ChatServlet.class.getDeclaredMethod(
                 "sendApprovalEvents", PrintWriter.class, JsonObject.class);
         method.setAccessible(true);
-        method.invoke(null, new PrintWriter(out), result);
-        String sse = out.toString();
-        assertTrue(sse.contains("event: approval"), sse);
-        String data = sse.lines()
-                .filter((line) -> line.startsWith("data:"))
-                .findFirst().orElseThrow();
-        JsonObject approval = JsonParser.parseString(data.substring(5).trim()).getAsJsonObject();
-        assertEquals("job-approve-1", approval.get("jobId").getAsString());
-        assertEquals("一只柴犬", approval.get("prompt").getAsString());
-        assertEquals(12, approval.get("costEstimate").getAsLong());
+        method.invoke(new ChatServlet(db, null), new PrintWriter(out), result);
+        return out.toString();
+    }
+
+    private static List<JsonObject> approvalEvents(String sse) {
+        List<JsonObject> out = new ArrayList<>();
+        for (String block : sse.split("\n\n")) {
+            if (!block.contains("event: approval")) continue;
+            String data = null;
+            for (String line : block.split("\n")) {
+                if (line.startsWith("data:")) data = line.substring(5).trim();
+            }
+            if (data != null) out.add(JsonParser.parseString(data).getAsJsonObject());
+        }
+        return out;
     }
 
     private JsonArray history(ChatServlet servlet, String conversationId) throws Exception {

@@ -49,6 +49,19 @@ import {
 import { Markdown } from "../../pages/chat/Markdown";
 import { ModelPicker, type ModelGroup } from "../../pages/chat/ModelPicker";
 
+/// 一条待审批任务：单任务时 index/total 都是 1；分镜/批量工具会一次推多条。
+interface ApprovalTask {
+  jobId: string;
+  prompt?: string;
+  model?: string;
+  costEstimate?: number;
+  /// 批量结果里的位置（1 起）与总数，用来合成批量审批卡。
+  index?: number;
+  total?: number;
+  /// 分镜号（storyboard_plan 的场景序号）；没有时退回 index。
+  shot?: number;
+}
+
 interface DisplayMessage {
   id: string;
   role: "user" | "assistant";
@@ -57,12 +70,20 @@ interface DisplayMessage {
   /// 直出消息现在也落会话，读回来靠 tool_calls_json 里的 direct 标记识别。
   mode?: "agent" | "direct";
   reasoning?: string;
-  approval?: { jobId: string; prompt?: string; model?: string };
+  /// 同一消息里的待审批任务合成一张卡；逐条批准/拒绝后从这里移除。
+  approvals?: ApprovalTask[];
   tools?: { name: string; result: Record<string, unknown> }[];
   images?: string[];
   videos?: string[];
   /// 直出任务 id：既用于刷新后从 directHistory 兜底去重，也方便排查。
   directJobId?: string;
+}
+
+/// 审批卡里的提示词摘要：压平空白并截断，完整内容留在 title 里。
+function promptSummary(text: string | undefined, max = 80): string {
+  const flat = (text ?? "").replace(/\s+/g, " ").trim();
+  if (!flat) return "（无提示词）";
+  return flat.length <= max ? flat : `${flat.slice(0, max)}…`;
 }
 
 /// 直出消息写在 tool_calls_json 里的标记：{"direct":true,"jobId":...,"assets":[...]}
@@ -143,6 +164,8 @@ export default function StudioCreatePage() {
   const [directHistory, setDirectHistory] = useState<DisplayMessage[]>([]);
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
+  /// 正在提交批准/拒绝的任务 id：按钮据此禁用，避免连点重复请求。
+  const [approvalBusy, setApprovalBusy] = useState<Set<string>>(new Set());
   const [mode, setMode] = useState<"image" | "video">("image");
   const [genMode, setGenMode] = useState<"agent" | "direct">("agent");
   /// 附件沿用面板 Contract：ChatAttachment（id 就是素材 id）。
@@ -178,6 +201,8 @@ export default function StudioCreatePage() {
   const timers = useRef<number[]>([]);
   /// jobId → 轮询定时器：批准/拒绝时能精确停掉对应任务，不用碰别的消息。
   const jobTimers = useRef<Map<string, number>>(new Map());
+  /// 已批准/拒绝的 jobId：同一条流里迟到的重复 approval 事件不再把卡加回来。
+  const settledApprovals = useRef<Set<string>>(new Set());
 
   const stopJobPoll = (jobId: string) => {
     const timer = jobTimers.current.get(jobId);
@@ -624,6 +649,132 @@ export default function StudioCreatePage() {
     trackJobPoll(jobId, timer);
   };
 
+  // ------------------------------------------------- 审批卡（单条 / 批量）
+
+  const markApprovalBusy = (ids: string[], busy: boolean) => {
+    setApprovalBusy((prev) => {
+      const next = new Set(prev);
+      for (const id of ids) {
+        if (busy) next.add(id); else next.delete(id);
+      }
+      return next;
+    });
+  };
+
+  /// 逐条批准：成功后从审批卡移除该任务，并立即接上产物轮询。
+  const approveTask = async (msg: DisplayMessage, task: ApprovalTask) => {
+    markApprovalBusy([task.jobId], true);
+    try {
+      await api.post(`jobs/${task.jobId}/approve`, {});
+      settledApprovals.current.add(task.jobId);
+      setMessages((prev) => prev.map((m) => {
+        if (m.id !== msg.id) return m;
+        const remaining = (m.approvals ?? []).filter((item) => item.jobId !== task.jobId);
+        return {
+          ...m,
+          approvals: remaining.length > 0 ? remaining : undefined,
+          content: remaining.length > 0 ? m.content : "已批准，生成中…",
+        };
+      }));
+      pollJobMedia(msg.id, task.jobId);
+    } catch (error) {
+      setMessages((prev) => prev.map((m) => m.id === msg.id
+        ? { ...m, content: `批准失败：${(error as Error).message}` } : m));
+    } finally {
+      markApprovalBusy([task.jobId], false);
+    }
+  };
+
+  /// 逐条拒绝：停掉该任务的轮询；直出模式还要解锁发送按钮。
+  const rejectTask = async (msg: DisplayMessage, task: ApprovalTask) => {
+    markApprovalBusy([task.jobId], true);
+    try {
+      await api.post(`jobs/${task.jobId}/reject`, {});
+      settledApprovals.current.add(task.jobId);
+      stopJobPoll(task.jobId);
+      if (msg.mode === "direct") setSending(false);
+      setMessages((prev) => prev.map((m) => {
+        if (m.id !== msg.id) return m;
+        const remaining = (m.approvals ?? []).filter((item) => item.jobId !== task.jobId);
+        return {
+          ...m,
+          approvals: remaining.length > 0 ? remaining : undefined,
+          content: remaining.length > 0 ? m.content : "已拒绝",
+        };
+      }));
+    } catch (error) {
+      setMessages((prev) => prev.map((m) => m.id === msg.id
+        ? { ...m, content: `拒绝失败：${(error as Error).message}` } : m));
+    } finally {
+      markApprovalBusy([task.jobId], false);
+    }
+  };
+
+  /// 全部批准：并行提交，只把成功的任务从卡片里拿掉；失败的留在卡上可重试。
+  const approveAll = async (msg: DisplayMessage) => {
+    const tasks = msg.approvals ?? [];
+    if (tasks.length === 0) return;
+    const ids = tasks.map((task) => task.jobId);
+    markApprovalBusy(ids, true);
+    const results = await Promise.allSettled(
+      tasks.map((task) => api.post(`jobs/${task.jobId}/approve`, {}))
+    );
+    const done = new Set<string>();
+    results.forEach((result, index) => {
+      if (result.status === "fulfilled") done.add(tasks[index].jobId);
+    });
+    for (const jobId of done) {
+      settledApprovals.current.add(jobId);
+      pollJobMedia(msg.id, jobId);
+    }
+    setMessages((prev) => prev.map((m) => {
+      if (m.id !== msg.id) return m;
+      const remaining = (m.approvals ?? []).filter((task) => !done.has(task.jobId));
+      const failed = tasks.length - done.size;
+      return {
+        ...m,
+        approvals: remaining.length > 0 ? remaining : undefined,
+        content: failed > 0
+          ? `批准成功 ${done.size} 个，失败 ${failed} 个；剩余任务可重试`
+          : "已全部批准，生成中…",
+      };
+    }));
+    markApprovalBusy(ids, false);
+  };
+
+  /// 全部拒绝：失败的留在卡上；成功的停轮询，直出模式解锁发送按钮。
+  const rejectAll = async (msg: DisplayMessage) => {
+    const tasks = msg.approvals ?? [];
+    if (tasks.length === 0) return;
+    const ids = tasks.map((task) => task.jobId);
+    markApprovalBusy(ids, true);
+    const results = await Promise.allSettled(
+      tasks.map((task) => api.post(`jobs/${task.jobId}/reject`, {}))
+    );
+    const done = new Set<string>();
+    results.forEach((result, index) => {
+      if (result.status === "fulfilled") done.add(tasks[index].jobId);
+    });
+    for (const jobId of done) {
+      settledApprovals.current.add(jobId);
+      stopJobPoll(jobId);
+    }
+    if (msg.mode === "direct" && done.size > 0) setSending(false);
+    setMessages((prev) => prev.map((m) => {
+      if (m.id !== msg.id) return m;
+      const remaining = (m.approvals ?? []).filter((task) => !done.has(task.jobId));
+      const failed = tasks.length - done.size;
+      return {
+        ...m,
+        approvals: remaining.length > 0 ? remaining : undefined,
+        content: failed > 0
+          ? `拒绝成功 ${done.size} 个，失败 ${failed} 个；剩余任务可重试`
+          : "已全部拒绝",
+      };
+    }));
+    markApprovalBusy(ids, false);
+  };
+
   /// 直接生成：不经过语言模型，按输入条的参数建任务，轮询到完成后把产物拉回对话。
   /// 用户提示词与最终结果各写一条 message——刷新后从会话里读回，不再只靠 directHistory。
   const directSend = async (
@@ -680,8 +831,8 @@ export default function StudioCreatePage() {
               try {
                 requestPrompt = (JSON.parse(current.requestJson) as { prompt?: string }).prompt ?? "";
               } catch { /* 非 JSON 配方 */ }
-              return { ...m, content: "等待批准…", approval: {
-                jobId: current.id, prompt: requestPrompt, model: current.model ?? undefined } };
+              return { ...m, content: "等待批准…", approvals: [{
+                jobId: current.id, prompt: requestPrompt, model: current.model ?? undefined }] };
             }
             return { ...m, content: label };
           }));
@@ -818,19 +969,31 @@ export default function StudioCreatePage() {
             return;
           }
           // 审批统一由 JobEngine 产生：tool 事件之后紧跟 approval。
-          // 审批卡只认这个事件，不再从工具返回里猜。
+          // 分镜/批量工具会连续推多条 approval，这里按 jobId 去重后合并进
+          // 同一条助手消息的审批列表；渲染时合成一张批量审批卡。
           if (event === "approval") {
             const jobId = typeof d.jobId === "string" ? d.jobId : null;
-            if (!jobId) return;
-            setMessages((prev) => prev.map((m) => m.id === asstId ? {
-              ...m,
-              content: m.content || "已提交任务，等待批准…",
-              approval: {
-                jobId,
-                prompt: typeof d.prompt === "string" ? d.prompt : "",
-                model: typeof d.model === "string" ? d.model : undefined,
-              },
-            } : m));
+            if (!jobId || settledApprovals.current.has(jobId)) return;
+            const task: ApprovalTask = {
+              jobId,
+              prompt: typeof d.prompt === "string" ? d.prompt : "",
+              model: typeof d.model === "string" ? d.model : undefined,
+              costEstimate: typeof d.costEstimate === "number" ? d.costEstimate : undefined,
+              index: typeof d.index === "number" ? d.index : undefined,
+              total: typeof d.total === "number" ? d.total : undefined,
+              shot: typeof d.shot === "number" ? d.shot : undefined,
+            };
+            setMessages((prev) => prev.map((m) => {
+              if (m.id !== asstId) return m;
+              const list = m.approvals ?? [];
+              if (list.some((item) => item.jobId === jobId)) return m;
+              return {
+                ...m,
+                content: m.content || ((task.total ?? 1) > 1
+                  ? "已提交批量任务，等待批准…" : "已提交任务，等待批准…"),
+                approvals: [...list, task],
+              };
+            }));
             pollJobMedia(asstId, jobId);
             return;
           }
@@ -1050,57 +1213,82 @@ export default function StudioCreatePage() {
                 </div>
                 <div className="chat-msg-body">
                   <div className="chat-msg-name">{msg.role === "user" ? "你" : "美术 agent"}</div>
-                  {msg.approval && (
-                    <div className="studio-approval">
-                      <div className="studio-approval-title">准备提交生成任务</div>
-                      {msg.approval.prompt && (
-                        <div className="studio-approval-prompt">{msg.approval.prompt}</div>
-                      )}
-                      <div className="studio-approval-meta">
-                        模型：{msg.approval.model ?? "—"} · 任务 {msg.approval.jobId.slice(0, 8)}
+                  {msg.approvals && msg.approvals.length > 0 && (() => {
+                    // 同一消息的多条审批合成一张卡；按 index 排，分镜顺序不乱。
+                    const tasks = [...msg.approvals].sort(
+                      (a, b) => (a.index ?? 0) - (b.index ?? 0)
+                    );
+                    const batchTotal = Math.max(
+                      tasks.length, ...tasks.map((task) => task.total ?? 1)
+                    );
+                    const isBatch = batchTotal > 1;
+                    const busyAny = tasks.some((task) => approvalBusy.has(task.jobId));
+                    return (
+                      <div className="studio-approval">
+                        <div className="studio-approval-title">
+                          {isBatch
+                            ? `批量审批 · ${tasks.length}/${batchTotal} 个任务`
+                            : "准备提交生成任务"}
+                        </div>
+                        <div className="studio-approval-list">
+                          {tasks.map((task, position) => {
+                            const shot = task.shot ?? task.index ?? position + 1;
+                            const busy = approvalBusy.has(task.jobId);
+                            return (
+                              <div className="studio-approval-item" key={task.jobId}>
+                                <div className="studio-approval-item-head">
+                                  <span className="studio-approval-shot">
+                                    {isBatch ? `镜 ${shot}` : `任务 ${task.jobId.slice(0, 8)}`}
+                                  </span>
+                                  <span className="studio-approval-model">{task.model || "—"}</span>
+                                  <span className="studio-approval-cost">
+                                    {task.costEstimate != null ? fmtCents(task.costEstimate) : "—"}
+                                  </span>
+                                </div>
+                                <div className="studio-approval-prompt" title={task.prompt}>
+                                  {promptSummary(task.prompt)}
+                                </div>
+                                <div className="studio-approval-item-actions">
+                                  <button
+                                    className="btn btn-primary"
+                                    disabled={busy}
+                                    onClick={() => void approveTask(msg, task)}
+                                  >
+                                    {busy ? "处理中…" : "批准"}
+                                  </button>
+                                  <button
+                                    className="btn btn-text"
+                                    disabled={busy}
+                                    onClick={() => void rejectTask(msg, task)}
+                                  >
+                                    拒绝
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                        {isBatch && (
+                          <div className="studio-approval-actions">
+                            <button
+                              className="btn btn-primary"
+                              disabled={busyAny}
+                              onClick={() => void approveAll(msg)}
+                            >
+                              全部批准
+                            </button>
+                            <button
+                              className="btn btn-text"
+                              disabled={busyAny}
+                              onClick={() => void rejectAll(msg)}
+                            >
+                              全部拒绝
+                            </button>
+                          </div>
+                        )}
                       </div>
-                      <div className="studio-approval-actions">
-                        <button
-                          className="btn btn-primary"
-                          onClick={async () => {
-                            const jobId = msg.approval!.jobId;
-                            try {
-                              await api.post(`jobs/${jobId}/approve`, {});
-                              // 先清审批卡；轮询在批准前就在跑，若已超时则在这里重新接上。
-                              setMessages((prev) => prev.map((m) => m.id === msg.id
-                                ? { ...m, content: "已批准，生成中…", approval: undefined } : m));
-                              pollJobMedia(msg.id, jobId);
-                            } catch (error) {
-                              setMessages((prev) => prev.map((m) => m.id === msg.id
-                                ? { ...m, content: `批准失败：${(error as Error).message}` } : m));
-                            }
-                          }}
-                        >
-                          批准
-                        </button>
-                        <button
-                          className="btn btn-text"
-                          onClick={async () => {
-                            const jobId = msg.approval!.jobId;
-                            try {
-                              await api.post(`jobs/${jobId}/reject`, {});
-                              // 拒绝后任务不会再产出：停掉这条任务的轮询，别留长命定时器。
-                              stopJobPoll(jobId);
-                              // 直出模式用 sending 锁发送按钮；拒绝后必须解锁。
-                              if (msg.mode === "direct") setSending(false);
-                              setMessages((prev) => prev.map((m) => m.id === msg.id
-                                ? { ...m, content: "已拒绝", approval: undefined } : m));
-                            } catch (error) {
-                              setMessages((prev) => prev.map((m) => m.id === msg.id
-                                ? { ...m, content: `拒绝失败：${(error as Error).message}` } : m));
-                            }
-                          }}
-                        >
-                          拒绝
-                        </button>
-                      </div>
-                    </div>
-                  )}
+                    );
+                  })()}
                   {msg.role === "assistant" && msg.reasoning && (
                     <details className="chat-reasoning">
                       <summary>思考过程</summary>

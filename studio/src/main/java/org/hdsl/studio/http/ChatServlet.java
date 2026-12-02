@@ -11,7 +11,9 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import org.hdsl.studio.Identity;
 import org.hdsl.studio.agent.AgentLoop;
@@ -861,42 +863,165 @@ public final class ChatServlet extends HttpServlet {
         out.flush();
     }
 
-    /** 工具结果里处于 AWAITING_APPROVAL 的任务：紧跟 tool 事件补 approval 事件。 */
-    private static void sendApprovalEvents(java.io.PrintWriter out, JsonObject result) {
+    /**
+     * 工具结果里处于 AWAITING_APPROVAL 的任务：紧跟 tool 事件逐个补 approval 事件。
+     *
+     * <p>分镜/批量工具一次会建多个任务，结果里可能是 {@code scenes[]}、
+     * {@code entries[].jobId}，也可能只回 {@code jobIds[]}。凡是能认出任务的都
+     * 逐个发；只回 id 的从 job 表补状态、提示词、模型和估价。批量时 index/total
+     * 让前端合成一张批量审批卡，同一 jobId 在一条工具结果里只发一次。
+     */
+    private void sendApprovalEvents(java.io.PrintWriter out, JsonObject result) {
+        if (result == null) return;
+        List<ApprovalCandidate> found = new ArrayList<>();
+        collectApprovalCandidates(found, result);
+        if (found.isEmpty()) return;
+
+        // 同一 jobId 只留一条（jobIds 与 entries 可能重复列同一个任务）。
+        Map<String, ApprovalCandidate> unique = new LinkedHashMap<>();
+        for (ApprovalCandidate candidate : found) {
+            if (candidate.jobId() != null && !candidate.jobId().isBlank()) {
+                unique.putIfAbsent(candidate.jobId(), candidate);
+            }
+        }
+        List<ApprovalCandidate> pending = new ArrayList<>();
+        for (ApprovalCandidate candidate : unique.values()) {
+            ApprovalCandidate resolved = resolvePending(candidate);
+            if (resolved != null) pending.add(resolved);
+        }
+        // 只有真在等审批的任务计入 total：已 DONE/RUNNING 的不出卡，也不占进度。
+        int total = pending.size();
+        for (int i = 0; i < total; i++) {
+            ApprovalCandidate c = pending.get(i);
+            JsonObject data = new JsonObject();
+            data.addProperty("jobId", c.jobId());
+            data.addProperty("prompt", c.prompt() == null ? "" : c.prompt());
+            data.addProperty("model", c.model() == null ? "" : c.model());
+            data.addProperty("costEstimate", c.costEstimate() == null ? 0 : c.costEstimate());
+            data.addProperty("index", i + 1);
+            data.addProperty("total", total);
+            if (c.shot() != null) data.addProperty("shot", c.shot());
+            send(out, "approval", data);
+        }
+    }
+
+    /** 一次审批事件的原始信息；用 record 保持收集/过滤两段逻辑简单。 */
+    private record ApprovalCandidate(String jobId, String prompt, String model,
+                                     Long costEstimate, String state, Integer shot) {}
+
+    private static void collectApprovalCandidates(List<ApprovalCandidate> out, JsonObject result) {
         if (result == null) return;
         if (result.has("scenes") && result.get("scenes").isJsonArray()) {
             for (var el : result.getAsJsonArray("scenes")) {
-                if (el.isJsonObject()) sendApprovalFor(out, el.getAsJsonObject(), result);
+                if (el.isJsonObject()) addCandidate(out, el.getAsJsonObject(), result);
             }
-            return;
         }
-        sendApprovalFor(out, result, result);
+        if (result.has("entries") && result.get("entries").isJsonArray()) {
+            for (var el : result.getAsJsonArray("entries")) {
+                if (el.isJsonObject()) addCandidate(out, el.getAsJsonObject(), result);
+            }
+        }
+        if (result.has("jobIds") && result.get("jobIds").isJsonArray()) {
+            for (var el : result.getAsJsonArray("jobIds")) {
+                if (el.isJsonPrimitive()) {
+                    out.add(new ApprovalCandidate(el.getAsString(), null, null, null, null, null));
+                } else if (el.isJsonObject()) {
+                    JsonObject item = el.getAsJsonObject();
+                    if (!item.has("jobId") && item.has("id") && item.get("id").isJsonPrimitive()) {
+                        item = item.deepCopy();
+                        item.addProperty("jobId", item.get("id").getAsString());
+                    }
+                    addCandidate(out, item, result);
+                }
+            }
+        }
+        if (result.has("jobId") && !result.get("jobId").isJsonNull()) {
+            addCandidate(out, result, result);
+        }
+        // 少数工具把真正的结果再包一层 {"result":{...}}。
+        if (result.has("result") && result.get("result").isJsonObject()) {
+            collectApprovalCandidates(out, result.getAsJsonObject("result"));
+        }
     }
 
-    private static void sendApprovalFor(java.io.PrintWriter out, JsonObject item,
-                                        JsonObject parent) {
-        if (item == null || !item.has("jobId") || item.get("jobId").isJsonNull()) return;
+    private static void addCandidate(List<ApprovalCandidate> out, JsonObject item, JsonObject parent) {
+        if (item == null) return;
         JsonObject state = item.has("result") && item.get("result").isJsonObject()
                 ? item.getAsJsonObject("result") : item;
-        if (!"AWAITING_APPROVAL".equals(opt(state, "state"))) return;
-        String model = opt(state, "model");
-        if (model == null) model = opt(parent, "model");
+        String jobId = opt(state, "jobId");
+        if (jobId == null) jobId = opt(item, "jobId");
+        if (jobId == null || jobId.isBlank()) return;
         String prompt = opt(state, "prompt");
-        if (prompt == null) prompt = opt(parent, "prompt");
-        JsonObject data = new JsonObject();
-        data.addProperty("jobId", state.get("jobId").getAsString());
-        data.addProperty("prompt", prompt == null ? "" : prompt);
-        data.addProperty("model", model == null ? "" : model);
-        long cost = 0;
-        String costKey = state.has("costCents") ? "costCents"
-                : state.has("costEstimate") ? "costEstimate" : null;
-        if (costKey != null) {
-            try {
-                cost = state.get(costKey).getAsLong();
-            } catch (Exception ignored) {
+        if (prompt == null) prompt = opt(item, "prompt");
+        if (prompt == null && parent != item) prompt = opt(parent, "prompt");
+        String model = opt(state, "model");
+        if (model == null) model = opt(item, "model");
+        if (model == null && parent != item) model = opt(parent, "model");
+        Long cost = costOf(state);
+        if (cost == null) cost = costOf(item);
+        if (cost == null && parent != item) cost = costOf(parent);
+        String stateName = opt(state, "state");
+        if (stateName == null) stateName = opt(item, "state");
+        out.add(new ApprovalCandidate(jobId, prompt, model, cost, stateName, intOf(item, "shot")));
+    }
+
+    private static Long costOf(JsonObject o) {
+        if (o == null) return null;
+        for (String key : new String[]{"costCents", "costEstimate"}) {
+            if (o.has(key) && !o.get(key).isJsonNull() && o.get(key).isJsonPrimitive()) {
+                try {
+                    return o.get(key).getAsLong();
+                } catch (Exception ignored) {
+                }
             }
         }
-        data.addProperty("costEstimate", cost);
-        send(out, "approval", data);
+        return null;
     }
+
+    private static Integer intOf(JsonObject o, String key) {
+        if (o == null || !o.has(key) || o.get(key).isJsonNull()
+                || !o.get(key).isJsonPrimitive()) return null;
+        try {
+            return o.get(key).getAsInt();
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    /**
+     * 结果自带 state 且明确不是 AWAITING 时直接忽略；能查到任务行时以数据库里的
+     * 真实状态为准（结果里的 state 可能来自批量调用开始时的快照），DONE/RUNNING
+     * 一律不出卡。查不到任务行（单测的假 jobId）才回退到结果里的 state。
+     */
+    private ApprovalCandidate resolvePending(ApprovalCandidate candidate) {
+        boolean explicitlyPending = "AWAITING_APPROVAL".equals(candidate.state());
+        if (candidate.state() != null && !explicitlyPending) return null;
+        try (PreparedStatement ps = db.conn().prepareStatement(
+                "SELECT state, model, request_json, cost_estimate FROM job WHERE id=?")) {
+            ps.setString(1, candidate.jobId());
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) return explicitlyPending ? candidate : null;
+                if (!"AWAITING_APPROVAL".equals(rs.getString(1))) return null;
+                String model = candidate.model() == null ? rs.getString(2) : candidate.model();
+                Long cost = candidate.costEstimate() == null
+                        ? rs.getLong(4) : candidate.costEstimate();
+                String prompt = candidate.prompt() == null
+                        ? promptOfRequest(rs.getString(3)) : candidate.prompt();
+                return new ApprovalCandidate(candidate.jobId(), prompt, model, cost,
+                        "AWAITING_APPROVAL", candidate.shot());
+            }
+        } catch (SQLException e) {
+            return explicitlyPending ? candidate : null;
+        }
+    }
+
+    private static String promptOfRequest(String requestJson) {
+        if (requestJson == null || requestJson.isBlank()) return null;
+        try {
+            return opt(JsonParser.parseString(requestJson).getAsJsonObject(), "prompt");
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
 }
