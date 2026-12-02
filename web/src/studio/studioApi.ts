@@ -222,6 +222,12 @@ export interface ChatSessionDetail {
   messages: ChatMessage[];
 }
 
+/** `/api/assets` 直接返回数组；历史实现也有 `{assets}` 的包法，两种都收。 */
+export function assetList(res: Asset[] | { assets?: Asset[] } | null | undefined): Asset[] {
+  if (Array.isArray(res)) return res;
+  return res?.assets ?? [];
+}
+
 export function fmtCents(cents: number): string {
   return `¥${(cents / 100).toFixed(2)}`;
 }

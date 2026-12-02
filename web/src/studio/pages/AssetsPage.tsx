@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useStudio } from "../StudioContext";
-import type { Asset } from "../studioApi";
+import { assetList, type Asset } from "../studioApi";
 import { ArchiveIcon, DeleteIcon, DownloadIcon, StarIcon } from "../../components/icons";
 
 type KindFilter = "all" | "image" | "video";
@@ -24,8 +24,8 @@ export default function StudioAssetsPage() {
     const query = new URLSearchParams({ limit: "200" });
     if (filter !== "all") query.set("kind", filter);
     api
-      .get<{ assets: Asset[] }>(`assets?${query.toString()}`)
-      .then((res) => setAssets(res.assets ?? []))
+      .get<Asset[] | { assets?: Asset[] }>(`assets?${query.toString()}`)
+      .then((res) => setAssets(assetList(res)))
       .catch((e: unknown) => {
         setAssets([]);
         setError((e as Error).message || "读取素材失败");

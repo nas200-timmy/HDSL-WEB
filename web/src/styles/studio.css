@@ -779,3 +779,27 @@
   color: var(--monet-on-surface-variant);
   user-select: none;
 }
+
+/* 用户头像上的模式标识：A = Agent，直 = 直接生成 */
+.studio-avatar.is-agent {
+  background: var(--monet-primary-container);
+  color: var(--monet-primary);
+}
+
+.studio-avatar.is-direct {
+  background: var(--monet-tertiary-container, #ffe0b2);
+  color: var(--monet-tertiary, #8a4b00);
+}
+
+.studio-mode-tag {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 0 5px;
+  border-radius: 3px;
+  border: 1px solid currentColor;
+  font-family: var(--mono-font, ui-monospace, monospace);
+  font-size: 10px;
+  line-height: 16px;
+  vertical-align: 1px;
+  opacity: 0.75;
+}

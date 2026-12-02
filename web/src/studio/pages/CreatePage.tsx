@@ -4,6 +4,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useStudio } from "../StudioContext";
 import {
+  assetList,
   fmtCents,
   modelsFor,
   providerLabel,
@@ -148,10 +149,10 @@ export default function StudioCreatePage() {
         }
         out.push({ id: `hist-u-${job.id}`, role: "user", content: prompt, mode: "direct" });
         if (job.state === "DONE") {
-          const res = await api.get<{ assets: Asset[] }>(`assets?job=${job.id}`);
+          const res = await api.get<Asset[] | { assets?: Asset[] }>(`assets?job=${job.id}`);
           const images: string[] = [];
           const videos: string[] = [];
-          for (const asset of res.assets ?? []) {
+          for (const asset of assetList(res)) {
             const url = api.assetUrl(`api/assets/${asset.id}/file`);
             if (asset.kind === "video") videos.push(url); else images.push(url);
           }
@@ -286,8 +287,8 @@ export default function StudioCreatePage() {
     const started = Date.now();
     const timer = window.setInterval(async () => {
       try {
-        const res = await api.get<{ assets: Asset[] }>(`assets?job=${jobId}`);
-        const list = res.assets ?? [];
+        const res = await api.get<Asset[] | { assets?: Asset[] }>(`assets?job=${jobId}`);
+        const list = assetList(res);
         if (list.length > 0) {
           setMessages((prev) => prev.map((m) => {
             if (m.id !== msgId) return m;
@@ -351,10 +352,10 @@ export default function StudioCreatePage() {
           setMessages((prev) => prev.map((m) => m.id === asstId ? { ...m, content: label } : m));
           if (current.state === "DONE") {
             window.clearInterval(timer);
-            const res = await api.get<{ assets: Asset[] }>(`assets?job=${job.id}`);
+            const res = await api.get<Asset[] | { assets?: Asset[] }>(`assets?job=${job.id}`);
             const images: string[] = [];
             const videos: string[] = [];
-            for (const asset of res.assets ?? []) {
+            for (const asset of assetList(res)) {
               const url = api.assetUrl(`api/assets/${asset.id}/file`);
               if (asset.kind === "video") videos.push(url); else images.push(url);
             }
@@ -583,7 +584,14 @@ export default function StudioCreatePage() {
             (messages.length > 0 ? messages : directHistory).map((msg) => (
               <div key={msg.id} className={`chat-msg ${msg.role}`}>
                 <div className="chat-msg-avatar">
-                  <span className="studio-avatar">{msg.role === "user" ? "你" : <StyleIcon size={18} />}</span>
+                  <span
+                    className={`studio-avatar${msg.role === "user" && msg.mode ? ` is-${msg.mode}` : ""}`}
+                    title={msg.role === "user" && msg.mode
+                      ? (msg.mode === "agent" ? "Agent 模式提交" : "直接生成提交")
+                      : undefined}
+                  >
+                    {msg.role === "user" ? (msg.mode === "direct" ? "直" : "A") : <StyleIcon size={18} />}
+                  </span>
                 </div>
                 <div className="chat-msg-body">
                   <div className="chat-msg-name">{msg.role === "user" ? "你" : "美术 agent"}</div>
