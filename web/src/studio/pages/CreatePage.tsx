@@ -743,11 +743,16 @@ export default function StudioCreatePage() {
                     <div className="studio-steps">
                       <div className="studio-steps-head">执行步骤 · {msg.tools.length}</div>
                       {msg.tools.map((tool, index) => (
-                        <div className="studio-step" key={index}>
-                          <span className="studio-step-index">{index + 1}</span>
-                          <span className="studio-step-name">{TOOL_LABEL[tool.name] ?? tool.name}</span>
-                          <span className="studio-step-state">已完成</span>
-                        </div>
+                        <details className="studio-step" key={index}>
+                          <summary>
+                            <span className="studio-step-index">{index + 1}</span>
+                            <span className="studio-step-name">{TOOL_LABEL[tool.name] ?? tool.name}</span>
+                            <span className="studio-step-state">完成 · 查看结果</span>
+                          </summary>
+                          <pre className="studio-step-result">
+                            {JSON.stringify(tool.result ?? {}, null, 2)}
+                          </pre>
+                        </details>
                       ))}
                     </div>
                   )}
