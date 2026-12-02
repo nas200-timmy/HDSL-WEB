@@ -3,6 +3,7 @@
 // 所有 API 调用都通过面板的 Jetty 反代到 Studio 的进程。
 
 import { withBase } from "../base";
+import { isElevationRequired, requestDeveloperPassword } from "../elevation";
 
 export class StudioApiError extends Error {
   code: string;
@@ -19,7 +20,7 @@ export class StudioApiError extends Error {
 export function createStudioApi(instanceId: string) {
   const prefix = `/i/${instanceId}/`;
 
-  async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  async function fetchOnce<T>(method: string, path: string, body?: unknown): Promise<T> {
     const url = withBase(`${prefix}api/${path}`);
     const res = await fetch(url, {
       method,
@@ -29,8 +30,26 @@ export function createStudioApi(instanceId: string) {
     });
     const text = await res.text();
     const data = text ? JSON.parse(text) : {};
-    if (!res.ok) throw new StudioApiError(res.status, data.error ?? "internal", data.message ?? res.statusText);
+    if (!res.ok) {
+      const code = data.error ?? "internal";
+      const message = data.message ?? res.statusText;
+      // 把 code 带进 message：面板的 isElevationRequired 按文案识别提权要求。
+      throw new StudioApiError(res.status, code, `${code}: ${message}`);
+    }
     return data as T;
+  }
+
+  async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+    try {
+      return await fetchOnce<T>(method, path, body);
+    } catch (error) {
+      // 开发者守卫（scope=all）会连 /i/* 读一起拦下。既然 Studio 已经是面板的
+      // 一部分，就沿用面板的提权弹窗：输一次密码，重试这一条请求。
+      if (isElevationRequired(error) && (await requestDeveloperPassword())) {
+        return await fetchOnce<T>(method, path, body);
+      }
+      throw error;
+    }
   }
 
   return {
