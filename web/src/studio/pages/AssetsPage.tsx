@@ -16,9 +16,11 @@ export default function StudioAssetsPage() {
 
   const loadAssets = () => {
     setLoading(true);
-    const kind = filter === "all" ? "" : filter;
+    // 只在选了具体类型时带 kind；空字符串会被后端当成「kind = ''」的筛选条件。
+    const query = new URLSearchParams({ limit: "200" });
+    if (filter !== "all") query.set("kind", filter);
     api
-      .get<{ assets: Asset[] }>(`assets?limit=200&kind=${encodeURIComponent(kind)}`)
+      .get<{ assets: Asset[] }>(`assets?${query.toString()}`)
       .then((res) => setAssets(res.assets ?? []))
       .catch(() => setAssets([]))
       .finally(() => setLoading(false));

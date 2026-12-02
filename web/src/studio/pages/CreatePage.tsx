@@ -70,6 +70,7 @@ export default function StudioCreatePage() {
   const [sessions, setSessions] = useState<ChatSession[]>([]);
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [messages, setMessages] = useState<DisplayMessage[]>([]);
+  const [directHistory, setDirectHistory] = useState<DisplayMessage[]>([]);
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
   const [mode, setMode] = useState<"image" | "video">("image");
@@ -125,9 +126,55 @@ export default function StudioCreatePage() {
       }
     });
 
+  // 直出结果不写会话，刷新后靠任务记录重建（clientRequestId 以 direct- 开头）。
+  const loadDirectHistory = async () => {
+    try {
+      const jobs = await api.get<Job[]>("jobs?limit=50");
+      const list = (Array.isArray(jobs) ? jobs : [])
+        .filter((job) => (job.clientRequestId ?? "").startsWith("direct-"))
+        .slice(0, 20)
+        .reverse();
+      const out: DisplayMessage[] = [];
+      for (const job of list) {
+        let prompt = "";
+        try {
+          const parsed = JSON.parse(job.requestJson) as { prompt?: string };
+          prompt = parsed.prompt ?? "";
+        } catch {
+          /* 配方不是 JSON 就留空 */
+        }
+        out.push({ id: `hist-u-${job.id}`, role: "user", content: prompt });
+        if (job.state === "DONE") {
+          const res = await api.get<{ assets: Asset[] }>(`assets?job=${job.id}`);
+          const images: string[] = [];
+          const videos: string[] = [];
+          for (const asset of res.assets ?? []) {
+            const url = api.assetUrl(`api/assets/${asset.id}/file`);
+            if (asset.kind === "video") videos.push(url); else images.push(url);
+          }
+          out.push({
+            id: `hist-a-${job.id}`,
+            role: "assistant",
+            content: `已完成（${fmtCents(job.costActual ?? job.costEstimate)}）`,
+            images: images.length > 0 ? images : undefined,
+            videos: videos.length > 0 ? videos : undefined,
+          });
+        } else if (["FAILED", "BLOCKED", "CANCELLED", "REJECTED"].includes(job.state)) {
+          out.push({ id: `hist-a-${job.id}`, role: "assistant", content: `失败：${job.errorMessage ?? job.state}` });
+        } else {
+          out.push({ id: `hist-a-${job.id}`, role: "assistant", content: job.state });
+        }
+      }
+      setDirectHistory(out);
+    } catch {
+      /* 实例没起时忽略 */
+    }
+  };
+
   useEffect(() => {
     void loadSessions();
     void loadConfig();
+    void loadDirectHistory();
   }, [api]);
 
   useEffect(() => {
@@ -247,7 +294,7 @@ export default function StudioCreatePage() {
       const params: Record<string, unknown> = { prompt, size, quality };
       if (mode === "image") params.n = count;
       const job = await api.post<Job>("jobs", {
-        clientRequestId: crypto.randomUUID(),
+        clientRequestId: `direct-${crypto.randomUUID()}`,
         kind: mode === "image" ? "T2I" : "T2V",
         provider,
         model,
@@ -475,7 +522,7 @@ export default function StudioCreatePage() {
       {/* 右：消息流 + 输入条 */}
       <div className="studio-main" style={{ flex: 1 }}>
         <div className="chat-scroll" ref={scrollRef} style={{ flex: 1, overflow: "auto", padding: "16px 0" }}>
-          {messages.length === 0 ? (
+          {(messages.length > 0 ? messages : directHistory).length === 0 ? (
             <div className="chat-session-empty" style={{ paddingTop: 64 }}>
               <span className="chat-session-empty-icon">
                 <StyleIcon size={40} />
@@ -486,7 +533,7 @@ export default function StudioCreatePage() {
               </span>
             </div>
           ) : (
-            messages.map((msg) => (
+            (messages.length > 0 ? messages : directHistory).map((msg) => (
               <div key={msg.id} className={`chat-msg ${msg.role}`}>
                 <div className="chat-msg-avatar">
                   <span className="studio-avatar">{msg.role === "user" ? "你" : <StyleIcon size={18} />}</span>

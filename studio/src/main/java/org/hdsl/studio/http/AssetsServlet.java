@@ -88,7 +88,7 @@ public final class AssetsServlet extends HttpServlet {
             args.add("%" + q + "%");
         }
         String kind = req.getParameter("kind");
-        if (kind != null) {
+        if (kind != null && !kind.isBlank()) {
             sql.append(" AND kind = ?");
             args.add(kind);
         }
