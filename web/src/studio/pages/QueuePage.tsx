@@ -10,7 +10,7 @@ type Filter = "all" | "active" | "completed" | "failed";
 const STATE: Record<string, { label: string; icon: React.ReactNode; color: string }> = {
   QUEUED: { label: "排队中", icon: <KeepIcon size={14} />, color: "var(--monet-on-surface-variant)" },
   RUNNING: { label: "运行中", icon: <ArrowForwardIcon size={14} />, color: "var(--monet-primary)" },
-  COMPLETED: { label: "已完成", icon: <CheckCircleIcon size={14} />, color: "var(--monet-primary)" },
+  DONE: { label: "已完成", icon: <CheckCircleIcon size={14} />, color: "var(--monet-primary)" },
   FAILED: { label: "失败", icon: <ErrorIcon size={14} />, color: "var(--monet-error)" },
   CANCELLED: { label: "已取消", icon: <CancelIcon size={14} />, color: "var(--monet-on-surface-variant)" },
   AWAITING_APPROVAL: { label: "待审批", icon: <KeepIcon size={14} />, color: "var(--monet-warning, #b26a00)" },
@@ -63,13 +63,13 @@ export default function StudioQueuePage() {
   const stats = {
     total: jobs.length,
     active: jobs.filter((j) => ["QUEUED", "RUNNING", "AWAITING_APPROVAL"].includes(j.state)).length,
-    completed: jobs.filter((j) => j.state === "COMPLETED").length,
+    completed: jobs.filter((j) => j.state === "DONE" || j.state === "COMPLETED").length,
     failed: jobs.filter((j) => j.state === "FAILED").length,
   };
 
   const visible = jobs.filter((j) => {
     if (filter === "active") return ["QUEUED", "RUNNING", "AWAITING_APPROVAL"].includes(j.state);
-    if (filter === "completed") return j.state === "COMPLETED";
+    if (filter === "completed") return j.state === "DONE" || j.state === "COMPLETED";
     if (filter === "failed") return j.state === "FAILED";
     return true;
   });

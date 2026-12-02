@@ -4,11 +4,14 @@
 import { useEffect, useRef, useState } from "react";
 import { useStudio } from "../StudioContext";
 import {
+  fmtCents,
   modelsFor,
   providerLabel,
   streamChat,
+  type Asset,
   type ChatMessage,
   type ChatSession,
+  type Job,
   type LlmProfileInfo,
   type ProviderInfo,
 } from "../studioApi";
@@ -70,6 +73,7 @@ export default function StudioCreatePage() {
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
   const [mode, setMode] = useState<"image" | "video">("image");
+  const [genMode, setGenMode] = useState<"agent" | "direct">("agent");
 
   const [services, setServices] = useState<LlmProfileInfo[]>([]);
   const [providers, setProviders] = useState<ProviderInfo[]>([]);
@@ -86,6 +90,11 @@ export default function StudioCreatePage() {
 
   const abortRef = useRef<AbortController | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const timers = useRef<number[]>([]);
+
+  useEffect(() => () => {
+    for (const timer of timers.current) window.clearInterval(timer);
+  }, []);
 
   const size = RATIOS.find((item) => item.key === ratio)?.size ?? "1024x1024";
 
@@ -219,9 +228,80 @@ export default function StudioCreatePage() {
     }
   };
 
+  /// 直接生成：不经过语言模型，按输入条的参数建任务，轮询到完成后把产物拉回对话。
+  const directSend = async (prompt: string) => {
+    const [provider, model] = mediaPick ? mediaPick.split("|") : [];
+    const asstId = `direct-${Date.now()}`;
+    const userMsg: DisplayMessage = { id: `user-${Date.now()}`, role: "user", content: prompt };
+    if (!provider || !model) {
+      setMessages((prev) => [...prev, userMsg, { id: asstId, role: "assistant", content: "先在下面选一个媒体模型，再点生成。" }]);
+      return;
+    }
+    setSending(true);
+    setText("");
+    setMessages((prev) => [...prev, userMsg, {
+      id: asstId, role: "assistant",
+      content: `已提交任务（${providerLabel(provider)} / ${model}）…`,
+    }]);
+    try {
+      const params: Record<string, unknown> = { prompt, size, quality };
+      if (mode === "image") params.n = count;
+      const job = await api.post<Job>("jobs", {
+        clientRequestId: crypto.randomUUID(),
+        kind: mode === "image" ? "T2I" : "T2V",
+        provider,
+        model,
+        params,
+      });
+      const timer = window.setInterval(async () => {
+        try {
+          const current = await api.get<Job>(`jobs/${job.id}`);
+          const label = current.state === "QUEUED" ? "排队中…"
+            : current.state === "RUNNING" ? "生成中…"
+            : current.state === "AWAITING_APPROVAL" ? "等待审批…"
+            : current.state;
+          setMessages((prev) => prev.map((m) => m.id === asstId ? { ...m, content: label } : m));
+          if (current.state === "DONE") {
+            window.clearInterval(timer);
+            const res = await api.get<{ assets: Asset[] }>(`assets?job=${job.id}`);
+            const images: string[] = [];
+            const videos: string[] = [];
+            for (const asset of res.assets ?? []) {
+              const url = api.assetUrl(`api/assets/${asset.id}/file`);
+              if (asset.kind === "video") videos.push(url); else images.push(url);
+            }
+            setMessages((prev) => prev.map((m) => m.id === asstId ? {
+              ...m,
+              content: `生成完成（${fmtCents(current.costActual ?? current.costEstimate)}）`,
+              images: images.length > 0 ? images : undefined,
+              videos: videos.length > 0 ? videos : undefined,
+            } : m));
+            setSending(false);
+          } else if (["FAILED", "CANCELLED", "BLOCKED"].includes(current.state)) {
+            window.clearInterval(timer);
+            setMessages((prev) => prev.map((m) => m.id === asstId
+              ? { ...m, content: `生成失败：${current.errorMessage ?? current.state}` } : m));
+            setSending(false);
+          }
+        } catch {
+          /* 暂时读不到就继续轮询 */
+        }
+      }, 2500);
+      timers.current.push(timer);
+    } catch (error) {
+      setMessages((prev) => prev.map((m) => m.id === asstId
+        ? { ...m, content: `提交失败：${(error as Error).message}` } : m));
+      setSending(false);
+    }
+  };
+
   const send = async () => {
     const prompt = text.trim();
     if (!prompt || sending) return;
+    if (genMode === "direct") {
+      await directSend(prompt);
+      return;
+    }
     setSending(true);
     setText("");
 
@@ -307,7 +387,7 @@ export default function StudioCreatePage() {
   return (
     <div style={{ display: "flex", height: "100%", minHeight: 0 }}>
       {/* 左：会话栏 */}
-      <div className="chat-sidebar-wrap" style={{ width: 252, flexShrink: 0 }}>
+      <div className="chat-sidebar-wrap" style={{ width: 176, flexShrink: 0 }}>
         <aside className="chat-sidebar">
           <div className="chat-sidebar-head">
             <button
@@ -457,6 +537,27 @@ export default function StudioCreatePage() {
 
         {/* 输入条：标签 + 参数 chips + 估价 + 发送 */}
         <div className="studio-composer">
+          <div className="studio-composer-top">
+            <div className="studio-mode-switch" role="group" aria-label="生成方式">
+              <button
+                type="button"
+                className={genMode === "agent" ? "is-active" : ""}
+                onClick={() => setGenMode("agent")}
+              >
+                Agent 模式
+              </button>
+              <button
+                type="button"
+                className={genMode === "direct" ? "is-active" : ""}
+                onClick={() => setGenMode("direct")}
+              >
+                直接生成
+              </button>
+            </div>
+            <span className="studio-muted" style={{ fontSize: 12 }}>
+              {genMode === "agent" ? "语言模型拆解需求，自动选模型并调用工具" : "不经过语言模型，按下面的参数直接出图 / 视频"}
+            </span>
+          </div>
           <textarea
             className="studio-composer-input"
             value={text}
@@ -477,6 +578,7 @@ export default function StudioCreatePage() {
           />
 
           <div className="studio-composer-row">
+            {genMode === "agent" && (
             <label className="studio-field">
               <span>语言模型</span>
               <select
@@ -500,6 +602,8 @@ export default function StudioCreatePage() {
               </select>
             </label>
 
+            )}
+            {genMode === "agent" && (
             <label className="studio-field">
               <span>思考强度</span>
               <select value={effort} onChange={(event) => setEffort(event.target.value)}>
@@ -509,6 +613,7 @@ export default function StudioCreatePage() {
                 <option value="high">高</option>
               </select>
             </label>
+            )}
 
             <label className="studio-field">
               <span>媒体模型</span>
@@ -576,7 +681,7 @@ export default function StudioCreatePage() {
             </span>
 
             <button className="btn btn-raised studio-send" onClick={() => void send()} disabled={sending || !text.trim()}>
-              {sending ? "生成中…" : "发送"}
+              {sending ? "生成中…" : genMode === "direct" ? "生成" : "发送"}
               {!sending && <ArrowForwardIcon size={16} />}
             </button>
           </div>

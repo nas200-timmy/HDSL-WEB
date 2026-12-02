@@ -8,14 +8,15 @@
 
 .studio-shell {
   display: flex;
-  flex: 1;
+  height: 100vh;
+  height: 100dvh;
   min-height: 0;
   /* 实色底：Studio 是干活的界面，不拿壁纸当底图（那样字看不清）。 */
   background: var(--monet-surface);
 }
 
 .studio-rail {
-  width: 152px;
+  width: 108px;
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
@@ -27,14 +28,14 @@
 }
 
 .studio-rail-brand {
-  height: 40px;
-  margin-bottom: 6px;
-  padding: 0 10px;
+  height: 38px;
+  margin-bottom: 4px;
+  padding: 0 8px;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   font-weight: 600;
-  font-size: 13.5px;
+  font-size: 12.5px;
   color: var(--monet-primary);
   white-space: nowrap;
   overflow: hidden;
@@ -42,15 +43,15 @@
 
 .studio-rail-item {
   position: relative;
-  height: 36px;
-  padding: 0 10px;
+  height: 34px;
+  padding: 0 8px;
   border-radius: 4px;
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   color: var(--monet-on-surface-variant);
   text-decoration: none;
-  font-size: 13.5px;
+  font-size: 12.5px;
   transition: background 120ms var(--ease), color 120ms var(--ease);
 }
 
@@ -696,5 +697,39 @@
   background: var(--monet-primary-container);
   color: var(--monet-primary);
   font-size: 13px;
+  font-weight: 600;
+}
+
+/* 输入条顶部的生成方式切换 */
+.studio-composer-top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.studio-mode-switch {
+  display: inline-flex;
+  border: 1px solid var(--monet-outline-variant);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.studio-mode-switch button {
+  border: 0;
+  background: transparent;
+  padding: 4px 12px;
+  font-size: 12.5px;
+  color: var(--monet-on-surface-variant);
+  cursor: pointer;
+}
+
+.studio-mode-switch button + button {
+  border-left: 1px solid var(--monet-outline-variant);
+}
+
+.studio-mode-switch button.is-active {
+  background: var(--monet-primary-container);
+  color: var(--monet-primary);
   font-weight: 600;
 }

@@ -322,6 +322,14 @@ export default function App() {
           }
         />
         <Route element={<RequireAuth />}>
+          {/* Studio 是独立页签：不套面板的 Shell/Decorator，也就没有返回面板的顶栏。 */}
+          <Route path="/studio/:instanceId" element={<StudioPage />}>
+            <Route index element={<StudioCreatePage />} />
+            <Route path="assets" element={<StudioAssetsPage />} />
+            <Route path="queue" element={<StudioQueuePage />} />
+            <Route path="styles" element={<StudioStylesPage />} />
+            <Route path="settings" element={<StudioSettingsPage />} />
+          </Route>
           <Route element={<Shell />}>
             <Route path="/" element={<MainPage />} />
             <Route path="/instances" element={<InstancesPage />} />
@@ -341,14 +349,6 @@ export default function App() {
             <Route path="/transcode" element={<TranscodePage />} />
             <Route path="/chat" element={<ChatPage />} />
             <Route path="/chat/settings" element={<ChatSettingsPage />} />
-            {/* Studio 整合页面——作为面板的一部分，不再独立部署 */}
-            <Route path="/studio/:instanceId" element={<StudioPage />}>
-              <Route index element={<StudioCreatePage />} />
-              <Route path="assets" element={<StudioAssetsPage />} />
-              <Route path="queue" element={<StudioQueuePage />} />
-              <Route path="styles" element={<StudioStylesPage />} />
-              <Route path="settings" element={<StudioSettingsPage />} />
-            </Route>
             {/* 旧版路径兼容 */}
             <Route path="/packs" element={<Navigate to="/download?tab=modpack" replace />} />
             <Route path="/plugins" element={<Navigate to="/download?tab=plugin" replace />} />
