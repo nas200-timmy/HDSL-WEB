@@ -86,6 +86,24 @@ public final class StudioSource {
         }
     }
 
+    /// The loopback base the Studio process can reach the panel on, bound once
+    /// the main connector has a real port. Used only for the account hand-off
+    /// (`/internal/studio/accounts`), never printed or persisted.
+    private static volatile String panelScheme = "http";
+    private static volatile int panelPort = -1;
+
+    public static void bindPanelScheme(String scheme) {
+        panelScheme = scheme;
+    }
+
+    public static void bindPanelPort(int port) {
+        panelPort = port;
+    }
+
+    public static @Nullable String panelBase() {
+        return panelPort > 0 ? panelScheme + "://127.0.0.1:" + panelPort : null;
+    }
+
     /// The java executable to launch the jar with: the panel's own JVM — the
     /// instance contract asks for Java 21, and so does the panel itself.
     public static Path javaExecutable() {

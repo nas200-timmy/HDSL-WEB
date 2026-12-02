@@ -75,6 +75,7 @@ export default function StudioCreatePage() {
   const [providers, setProviders] = useState<ProviderInfo[]>([]);
   const [llmService, setLlmService] = useState("");
   const [llmModel, setLlmModel] = useState("");
+  const [effort, setEffort] = useState("");
   const [mediaPick, setMediaPick] = useState("");
 
   // 生成参数（对应旧 Studio 输入条上的 chips）
@@ -239,6 +240,7 @@ export default function StudioCreatePage() {
           content: prompt,
           llm: llmService || undefined,
           model: llmModel || undefined,
+          reasoningEffort: effort || undefined,
           mediaProvider,
           mediaModel,
           size,
@@ -495,6 +497,16 @@ export default function StudioCreatePage() {
                       {service.label || service.id}
                     </option>
                   ))}
+              </select>
+            </label>
+
+            <label className="studio-field">
+              <span>思考强度</span>
+              <select value={effort} onChange={(event) => setEffort(event.target.value)}>
+                <option value="">默认</option>
+                <option value="low">低</option>
+                <option value="medium">中</option>
+                <option value="high">高</option>
               </select>
             </label>
 

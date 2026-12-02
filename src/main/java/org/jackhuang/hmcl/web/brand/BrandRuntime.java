@@ -999,7 +999,15 @@ public final class BrandRuntime {
                 command.add("managed");
                 command.add("--launch-token");
                 command.add(StudioSource.token(instance.id()));
-                return new LaunchPlan(List.copyOf(command), Map.of(), port);
+                // 账户继承：Studio 启动时回到 loopback 上取面板账户（只此一项，
+                // 由启动令牌 + 实例 id 校验）。地址绑定在主连接器启动之后。
+                Map<String, String> environment = new LinkedHashMap<>();
+                environment.put("HDSL_STUDIO_INSTANCE", instance.id());
+                String panelBase = StudioSource.panelBase();
+                if (panelBase != null) {
+                    environment.put("HDSL_PANEL_URL", panelBase);
+                }
+                return new LaunchPlan(List.copyOf(command), Map.copyOf(environment), port);
             }
             case QWEN, MIMO, MINIMAX -> throw new IOException(
                     brand.id() + " is a TUI brand; it has no web process to launch");

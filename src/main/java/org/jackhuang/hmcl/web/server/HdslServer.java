@@ -207,6 +207,9 @@ public final class HdslServer {
     public static HdslServer build(ServerConfig config, AuthService authService,
                                    @Nullable CertificateManager certificates, Logger logger,
                                    @Nullable org.jackhuang.hmcl.web.acme.CertificateStore certificateStore) {
+        // Studio 启动时要回到 loopback 取面板账户，scheme 由配置决定、端口 start() 后绑定。
+        org.jackhuang.hmcl.web.brand.StudioSource.bindPanelScheme(
+                config.https.enabled ? "https" : "http");
         AuditLog.init(config.dataDir.resolve("logs"));
         Server server = new Server();
         // The stop sequence is owned by our own shutdown hook (below); Jetty's
@@ -476,6 +479,11 @@ public final class HdslServer {
         // Studio 集成 API——让 Studio 实例复用面板的账户体系和发现同伴实例
         context.addServlet(new ServletHolder(new org.jackhuang.hmcl.web.studio.StudioIntegrationServlet()),
                 "/api/studio/*");
+        // 只给 Studio 进程的账户交接：不挂 /api，不经过登录门，靠 loopback +
+        // 启动令牌 + 实例 id 校验（见 StudioAccountFeedServlet）。
+        context.addServlet(new ServletHolder(
+                new org.jackhuang.hmcl.web.studio.StudioAccountFeedServlet()),
+                "/internal/studio/accounts");
         // The panel-native Pi page (docs/pi-native.md): RPC over stdio, no
         // pi-web gateway, no session daemon, no ownership marker.
         org.jackhuang.hmcl.web.pi.PiNativeManager piNative =
@@ -857,6 +865,8 @@ public final class HdslServer {
     public void start() throws Exception {
         proxyWebSocketClient.start();
         server.start();
+        // 端口定下来之后才能告诉 Studio 去哪儿取面板账户（仅 loopback 内部端点）。
+        org.jackhuang.hmcl.web.brand.StudioSource.bindPanelPort(mainConnector.getLocalPort());
         startedAtMillis.set(System.currentTimeMillis());
         // Do not touch the registries here: startup must print its banner and
         // answer health checks without waiting for GitHub. The idle loop reads

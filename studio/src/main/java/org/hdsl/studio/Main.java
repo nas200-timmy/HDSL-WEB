@@ -88,6 +88,26 @@ public final class Main {
                 return null;
             }
         });
+        // 账户继承：面板启动时通过环境变量给出 loopback 地址与实例 id，令牌在
+        // 命令行参数里。key 只在内存，不落盘、不进日志。
+        if (config.mode() == DeploymentContext.Mode.MANAGED) {
+            String panelUrl = System.getenv("HDSL_PANEL_URL");
+            String instanceId = System.getenv("HDSL_STUDIO_INSTANCE");
+            if (panelUrl != null && instanceId != null) {
+                try {
+                    var accounts = org.hdsl.studio.llm.PanelAccounts.fetch(
+                            panelUrl, instanceId, config.launchToken());
+                    llm.setInherited(accounts.stream().map(account ->
+                            new org.hdsl.studio.llm.LlmService.Inherited(
+                                    account.id(), account.label(), account.baseUrl(),
+                                    account.model(), account.apiKey())).toList());
+                    Log.info("[studio] inherited " + accounts.size() + " panel account(s)");
+                } catch (Exception e) {
+                    Log.warn("[studio] panel accounts unavailable: " + e.getMessage());
+                }
+            }
+        }
+
         org.hdsl.studio.agent.ToolRegistry tools = new org.hdsl.studio.agent.ToolRegistry();
         tools.register(new org.hdsl.studio.agent.PromptEnhanceTool(llm));
         tools.register(new org.hdsl.studio.agent.ImageGenerateTool(jobs));

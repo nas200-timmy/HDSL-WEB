@@ -86,11 +86,27 @@ public final class LlmService {
                               String protocol, String modelsPath, String chatPath,
                               boolean configured, String model, String keyTail) {}
 
+    /// 从面板继承的账户（内存态，不落盘）：id 已带 `panel:` 前缀。
+    public record Inherited(String id, String label, String baseUrl, String model, String apiKey) {}
+
     private final Db db;
     private final KeyVault vault;
     private final Transport transport;
+    private volatile List<Inherited> inherited = List.of();
     /// 「默认语言模型」来源（设置页保存的 profile id）；null/不可用就退回首个已配置。
     private java.util.function.Supplier<String> defaultProfile = () -> null;
+
+    /// 面板账户在启动时由 [PanelAccounts] 取回并注入；之后所有解析都先看它们。
+    public void setInherited(List<Inherited> accounts) {
+        this.inherited = List.copyOf(accounts);
+    }
+
+    private @Nullable Inherited inheritedById(String id) {
+        for (Inherited account : inherited) {
+            if (account.id().equals(id)) return account;
+        }
+        return null;
+    }
 
     public LlmService(Db db, KeyVault vault, Transport transport) {
         this.db = db;
@@ -165,6 +181,10 @@ public final class LlmService {
                         rs.getString(3), rs.getString(4), rs.getString(5)));
             }
         }
+        for (Inherited account : inherited) {
+            out.add(new ConfiguredKey(account.id(), account.label(), account.baseUrl(),
+                    account.model(), KeyVault.tail(account.apiKey())));
+        }
         return out;
     }
 
@@ -172,6 +192,11 @@ public final class LlmService {
 
     public List<ServiceInfo> listServices() throws Exception {
         List<ServiceInfo> out = new ArrayList<>();
+        for (Inherited account : inherited) {
+            out.add(new ServiceInfo(account.id(), account.label(), false, account.baseUrl(),
+                    "openai-completions", "/models", "/chat/completions",
+                    true, account.model(), KeyVault.tail(account.apiKey())));
+        }
         var configured = new java.util.HashMap<String, ConfiguredKey>();
         for (ConfiguredKey k : listKeys()) configured.put(k.profile(), k);
         for (LlmProfile p : LlmProfile.BUILTIN.values()) {
@@ -372,6 +397,10 @@ public final class LlmService {
         List<ConfiguredKey> keys = listKeys();
         if (keys.isEmpty()) return null;
         String pid = profileId;
+        if (pid == null && !inherited.isEmpty()) {
+            // 面板账户是用户显式配置的来源，优先于本地旧 key。
+            pid = inherited.get(0).id();
+        }
         if (pid == null) {
             String preferred = defaultProfile.get();
             if (preferred != null && keys.stream().anyMatch(k -> k.profile().equals(preferred))) {
@@ -379,6 +408,11 @@ public final class LlmService {
             }
         }
         if (pid == null) pid = keys.get(0).profile();
+        Inherited panelAccount = inheritedById(pid);
+        if (panelAccount != null) {
+            return new Resolved(panelAccount.apiKey(), panelAccount.baseUrl(), panelAccount.model(),
+                    "/chat/completions", "/models");
+        }
         if (!LlmProfile.BUILTIN.containsKey(pid)) {
             // 自定义服务：自带 base_url / paths / 默认模型。
             try (PreparedStatement ps = db.conn().prepareStatement(
@@ -440,6 +474,9 @@ public final class LlmService {
         Resolved r = resolve(profileId);
         if (r == null) {
             throw new LlmException("unauthorized", "还没有配置语言模型 key（设置页添加）");
+        }
+        if (r.baseUrl() == null || r.baseUrl().isBlank()) {
+            throw new LlmException("invalid_params", "该语言模型账户缺少 API 地址");
         }
         JsonObject body = new JsonObject();
         body.addProperty("model", modelOverride != null && !modelOverride.isBlank()

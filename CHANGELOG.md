@@ -15,6 +15,11 @@
   Studio 前端，build 阶段去掉 `-PstudioNoWeb` 与 dist COPY。
 - **账户与同伴**：新增 `/api/studio/accounts`、`/api/studio/peers`；设置页能看面板
   账户与可代打的实例。后端消费面板 key 仍是下一步（当前仍用自己的保险库）。
+- **账户继承（P1.5 落地）**：面板启动 Studio 时注入 loopback 地址与实例 id，
+  Studio 用启动令牌调 `GET /internal/studio/accounts`（不挂 `/api`、不过登录门，
+  只认 loopback + 令牌 + 实例状态），把非 offline 账户注册成 `panel:<id>` 内存
+  profile；`LlmService` 优先解析它们，key 不落盘。baseUrl 为空时面板侧用供应商
+  默认值补全。创作页因此直接列出面板账户（含模型名）与思考强度。
 - **Studio 侧栏与输入条**：导航从纯图标改成 152px 带文字（创作/素材/风格/队列/
   设置），全部用面板图标，Studio 页面里不再有 emoji；创作页输入条恢复旧 Studio 的
   结构——语言模型 / 媒体模型带标签，画幅（1:1/16:9/9:16/3:4）、张数（×1–×4）、

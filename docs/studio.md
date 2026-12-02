@@ -48,7 +48,7 @@
 | 维度 | 面板负责 | Studio 负责 |
 |---|---|---|
 | 身份 | 登录、会话、开发者守卫（`scope=all` 时连读都要提权） | 不再有自己的登录页；managed 下只认 loopback + 启动令牌 |
-| 语言模型账户 | **单一事实来源**：账户列表、key、base_url、默认模型 | 读取面板账户来编排（现状：设置页可见；消费在 §10 待办） |
+| 语言模型账户 | **单一事实来源**：账户列表、key、base_url、默认模型 | 启动时继承面板账户（内存态，不落盘），用它们编排 |
 | 媒体供应商 key | 不参与 | **自己管**：图片/视频/音频供应商的 key、base_url、模型目录 |
 | TLS | 面板终止 TLS（ACME / 上传证书） | managed 下不关心 TLS；独立后端调试时可自签 |
 | 端口与入口 | 分配端口、反代 `/i/<id>/api/*`、给出打开地址 `/studio/<id>` | 只听 `127.0.0.1:<port>` |
@@ -79,7 +79,7 @@
 
 | 方向 | 内容 |
 |---|---|
-| 启动 | `java -jar studio.jar --port <p> --data <dir> --mode managed --launch-token <t>` |
+| 启动 | `java -jar studio.jar --port <p> --data <dir> --mode managed --launch-token <t>`；另注入 `HDSL_PANEL_URL` 与 `HDSL_STUDIO_INSTANCE` 供账户继承 |
 | 就绪 | `GET /api/health` → `{status, version, uptimeMs}` |
 | 自述 | `GET /api/manifest` → 版本、能力集、审批阈值、供应商是否已配置 |
 | 请求 | 面板反代到 `127.0.0.1:<p>`，剥 `/i/<id>` 前缀，注入 `X-Studio-Token` |
@@ -291,12 +291,20 @@ public interface JobHandle {
 
 统一 **OpenAI 兼容**协议。Profile 只是 base_url + model id 的组合。
 
-**账户来源**：
+**账户来源**：managed 启动时继承面板账户。
 
-| 阶段 | 行为 |
-|---|---|
-| 现状 | 设置页展示面板账户（`/api/studio/accounts`，只回尾号）；Studio 仍读自己的 `llm_key` |
-| 目标 | managed 启动时从面板继承账户（端点/key/模型），`LlmService` 用一份**临时 profile** 走它们；Studio 自己不再保存语言模型 key |
+1. 面板启动 Studio 时注入 `HDSL_PANEL_URL`（loopback 基址）与 `HDSL_STUDIO_INSTANCE`，
+   启动令牌仍在命令行；
+2. Studio 以 `X-Studio-Instance` + `X-Studio-Token` 调面板的内部端点
+   `GET /internal/studio/accounts`（不挂 `/api`，不过登录门；只接受 loopback，
+   且令牌必须与该运行中实例一致）；
+3. 面板返回非 offline 账户的完整 key（baseUrl 空时用供应商默认值补全）；
+4. Studio 把它们注册成 `panel:<id>` 的内存 profile，`LlmService` 优先解析它们；
+   **不落盘、不进日志**。本地旧 `llm_key` 只作为回退。
+
+> 威胁模型：能读到 Studio 进程环境/参数的同一 uid 进程可以拿到启动令牌，从而取到
+> 账户；这与"把 key 交给 Studio 进程"是同一级别的信任。单用户自托管接受这一点；
+> 多租户部署应改为面板侧代理 LLM 请求，key 不出面板。
 
 聊天路径与生成路径共用同一份 `reasoning_effort`、模型能力标签（`vision` /
 `reasoning` / `tool_call`，来自 models.dev）。
@@ -570,7 +578,7 @@ Enter 生成，Shift+Enter 换行；生成中显示停止方块。价格在顶�
 |---|---|---|
 | **P0** | 面板页（创作/素材/队列/设置）+ 实例进程 + Provider SPI + JobEngine（审批门/取消/对账）+ 素材库（内容寻址/血缘/导入导出/批量）+ 审核 + 审计 + 用量 | ✅ 已落地 |
 | **P1** | LLM 对话 + Agent 工具循环 + 提示词增强 + 风格/角色 + MCP 出/进 + models.dev 目录 + 草稿/正式 | ✅ 已落地（风格页仅入口） |
-| **P1.5** | **面板账户继承**：managed 启动时把账户交给 `LlmService`，Studio 不再存语言模型 key | ⏳ 待做 |
+| **P1.5** | **面板账户继承**：managed 启动时把账户交给 `LlmService`，Studio 不再存语言模型 key | ✅ 已落地 |
 | **P1.5** | **同伴代打**：把 `/api/studio/peers` 的结果注册成工具（ComfyUI 出图、agent 委托） | ⏳ 待做 |
 | **P2** | 视频链路完善（FLF2V/I2V/音频驱动）、分镜导演、相似图、参数扫描、智能板 UI | 部分 |
 | **P3** | 多关键帧/运镜/对口型、配额与团队、导出流水线、可撤销分享链接 | 未开始 |
@@ -615,7 +623,7 @@ Studio 是**一种品牌实例**，加一个**面板页**。没有新机制。
 | 面板侧 | 内容 |
 |---|---|
 | 安装 | 内嵌资源解出到 `<data>/brands/studio/releases/<version>/` |
-| 启动 | `java -jar studio.jar --port <p> --data <dir> --mode managed --launch-token <t>` |
+| 启动 | `java -jar studio.jar --port <p> --data <dir> --mode managed --launch-token <t>`；另注入 `HDSL_PANEL_URL` 与 `HDSL_STUDIO_INSTANCE` 供账户继承 |
 | 就绪 | `GET /api/health` |
 | **打开** | **`/studio/<instanceId>`**（面板 SPA 路由） |
 | 旧挂载 | `/i/<id>/` 的非 `/api` 请求 → 302 `/studio/<id>`；`/api/*` 照常反代 |

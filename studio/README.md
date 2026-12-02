@@ -27,8 +27,9 @@ MCP 工具，以及调用面板里的同伴实例（ComfyUI / 其他 agent）代
 
 | 已落地 | 在路上 |
 |---|---|
-| **面板页**：`/studio/<id>`（创作/素材/队列/设置），复用面板聊天布局 | 账户继承：Studio 后端消费面板账户（当前仅展示） |
+| **面板页**：`/studio/<id>`（创作/素材/队列/设置），复用面板聊天布局 | 同伴代打：把 `/api/studio/peers` 注册成工具 |
 | **实例进程**：managed + 启动令牌，面板启停/升级 | 同伴代打：把 `/api/studio/peers` 注册成工具 |
+| **账户继承**：启动时从面板取账户（内存态），语言模型不再单独配 key | |
 | **LLM 对话 + Agent 工具循环**（SSE） | 风格页：列表与编辑 |
 | **审批门**：agent 花钱挂起等批准，对话流内出审批卡 | 视频链路完善（FLF2V/I2V/音频驱动） |
 | Provider SPI + placeholder + siliconflow / fal / wan-cli / bailian / comfyui | 分镜导演、音频链路（P2） |
