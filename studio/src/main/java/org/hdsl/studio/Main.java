@@ -217,22 +217,39 @@ public final class Main {
         org.hdsl.studio.agent.AgentLoop agentLoop =
                 new org.hdsl.studio.agent.AgentLoop(llm, tools, db, settings, approvals, catalog,
                         (assetId, thumb) -> {
+                            String rel;
+                            String thumbRel;
+                            String mime;
                             try (var ps = db.conn().prepareStatement(
-                                    "SELECT " + (thumb ? "thumb_path" : "path")
-                                            + ", mime FROM asset WHERE id = ?"
-                                            + " AND deleted_at IS NULL")) {
+                                    "SELECT path, thumb_path, mime FROM asset"
+                                            + " WHERE id = ? AND deleted_at IS NULL")) {
                                 ps.setString(1, assetId);
                                 try (var rs = ps.executeQuery()) {
                                     if (!rs.next()) {
                                         throw new java.io.IOException("素材不存在: " + assetId);
                                     }
-                                    String rel = rs.getString(1);
-                                    if (rel == null) throw new java.io.IOException("没有可读的缩略图");
-                                    return new org.hdsl.studio.agent.AgentLoop.ImagePart(
-                                            Files.readAllBytes(artifacts.resolve(rel)),
-                                            rs.getString(2));
+                                    rel = rs.getString(1);
+                                    thumbRel = rs.getString(2);
+                                    mime = rs.getString(3);
                                 }
                             }
+                            boolean video = mime != null && mime.startsWith("video/");
+                            if (video) {
+                                // 模型看不了视频流：抽首帧（有缓存就复用）当图片附上。
+                                var poster = org.hdsl.studio.asset.AssetThumbs
+                                        .ensureVideoPoster(db, artifacts, assetId,
+                                                artifacts.resolve(rel));
+                                if (poster.path() == null) {
+                                    throw new java.io.IOException(
+                                            "视频首帧缩略图不可用（ffmpeg 可能未安装）");
+                                }
+                                return new org.hdsl.studio.agent.AgentLoop.ImagePart(
+                                        Files.readAllBytes(poster.path()), "image/png");
+                            }
+                            String chosen = thumb && thumbRel != null ? thumbRel : rel;
+                            String type = thumb && thumbRel != null ? "image/png" : mime;
+                            return new org.hdsl.studio.agent.AgentLoop.ImagePart(
+                                    Files.readAllBytes(artifacts.resolve(chosen)), type);
                         });
 
         AuthGate gate;

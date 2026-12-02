@@ -22,7 +22,9 @@ public final class AssetSearchTool implements Tool {
 
     @Override
     public String description() {
-        return "在素材库检索：按提示词关键词、类型、收藏过滤，返回 id 与配方摘要。";
+        return "在素材库检索：按提示词关键词、类型、收藏过滤，返回 id 与配方摘要。"
+                + "不填条件时按创建时间倒序返回最新 10 个——刚生成完不知道 assetId 时"
+                + "用它找最新产物，再用 asset_view 看画面。";
     }
 
     @Override
@@ -38,7 +40,7 @@ public final class AssetSearchTool implements Tool {
     @Override
     public JsonObject execute(ToolContext ctx, JsonObject args) throws Exception {
         StringBuilder sql = new StringBuilder(
-                "SELECT id, kind, prompt, model, seed, favorite, rating FROM asset"
+                "SELECT id, kind, prompt, model, seed, favorite, rating, job_id FROM asset"
                         + " WHERE deleted_at IS NULL");
         java.util.List<Object> params = new java.util.ArrayList<>();
         if (args.has("q") && !args.get("q").getAsString().isBlank()) {
@@ -68,6 +70,9 @@ public final class AssetSearchTool implements Tool {
                             ? rs.getLong("seed") : null);
                     o.addProperty("favorite", rs.getInt("favorite") == 1);
                     o.addProperty("rating", rs.getInt("rating"));
+                    if (rs.getString("job_id") != null) {
+                        o.addProperty("jobId", rs.getString("job_id"));
+                    }
                     items.add(o);
                 }
             }

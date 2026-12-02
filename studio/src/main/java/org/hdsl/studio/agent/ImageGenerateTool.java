@@ -109,6 +109,8 @@ public final class ImageGenerateTool implements Tool {
         out.addProperty("costCents", job.costEstimate());
         out.addProperty("note", job.state() == org.hdsl.studio.job.JobState.AWAITING_APPROVAL
                 ? "已挂起等待人工审批（审批门 §4.4），批准后开始生成" : "已入队");
+        out.addProperty("howToView", "任务完成后可用 asset_view(jobId=\"" + job.id()
+                + "\") 查看产物，或 asset_search 找最新素材。");
         return out;
     }
 }

@@ -13,14 +13,13 @@ import java.nio.file.Path;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import org.hdsl.studio.Identity;
 import org.hdsl.studio.asset.ArtifactStore;
+import org.hdsl.studio.asset.AssetThumbs;
 import org.hdsl.studio.asset.AttachmentTypes;
-import org.hdsl.studio.asset.VideoThumb;
 import org.hdsl.studio.server.Json;
 
 /**
@@ -32,8 +31,6 @@ import org.hdsl.studio.server.Json;
  * 回 415，前端退回 &lt;video&gt; 元素自己显示首帧。
  */
 public final class AssetsServlet extends HttpServlet {
-
-    private static final Duration FFMPEG_TIMEOUT = Duration.ofSeconds(20);
 
     private final org.hdsl.studio.db.Db db;
     private final ArtifactStore store;
@@ -404,7 +401,7 @@ public final class AssetsServlet extends HttpServlet {
             type = "image/png";
         } else if (mime != null && mime.startsWith("video/")) {
             // 视频没有随上传生成缩略图（ffmpeg 可能不在），按需抽首帧并缓存。
-            ThumbResult generated = videoThumb(id, file);
+            AssetThumbs.Poster generated = AssetThumbs.ensureVideoPoster(db, store, id, file);
             if (generated.path() == null) {
                 // 没有 ffmpeg → 415；前端 onError 后退回 <video> 自己显示首帧。
                 // 有 ffmpeg 但抽帧失败 → 404（这个视频确实没有可用的缩略图）。
@@ -423,41 +420,6 @@ public final class AssetsServlet extends HttpServlet {
         res.setContentLengthLong(Files.size(payload));
         try (OutputStream out = res.getOutputStream()) {
             Files.copy(payload, out);
-        }
-    }
-
-    private record ThumbResult(Path path, boolean noFfmpeg) {}
-
-    /** 视频首帧缩略图：缓存到 assets/.thumbs/ffmpeg/&lt;assetId&gt;.png，并回写 thumb_path。 */
-    private ThumbResult videoThumb(String assetId, Path video) throws SQLException {
-        Path cacheDir = store.root().resolve(".thumbs/ffmpeg");
-        Path cached = cacheDir.resolve(assetId + ".png");
-        try {
-            if (Files.isRegularFile(cached) && Files.size(cached) > 0) {
-                return new ThumbResult(cached, false);
-            }
-            Files.createDirectories(cacheDir);
-            Path temp = Files.createTempFile(store.root().resolve(".thumbs"), "video-", ".png");
-            try {
-                VideoThumb.Status status = VideoThumb.extract(video, temp, FFMPEG_TIMEOUT);
-                if (status == VideoThumb.Status.NO_FFMPEG) {
-                    return new ThumbResult(null, true);
-                }
-                if (status != VideoThumb.Status.OK) return new ThumbResult(null, false);
-                // 同名并发请求：文件系统层面的原子替换，谁后到谁赢，内容一样。
-                Files.move(temp, cached, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-            } finally {
-                Files.deleteIfExists(temp);
-            }
-            try (PreparedStatement ps = db.conn().prepareStatement(
-                    "UPDATE asset SET thumb_path = ? WHERE id = ?")) {
-                ps.setString(1, ".thumbs/ffmpeg/" + assetId + ".png");
-                ps.setString(2, assetId);
-                ps.executeUpdate();
-            }
-            return new ThumbResult(cached, false);
-        } catch (IOException e) {
-            return new ThumbResult(null, false);
         }
     }
 

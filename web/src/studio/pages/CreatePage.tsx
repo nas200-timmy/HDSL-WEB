@@ -868,8 +868,9 @@ export default function StudioCreatePage() {
     }
   };
 
-  // 图片和视频模型一起列出来（分组标注），选中视频模型会自动切到视频模式。
-  const mediaModels = providers.flatMap((provider) => {
+  // 图片/视频模型分开列：当前是图片创作就只给图片模型，视频创作只给视频模型，
+  // 避免「进了视频创作还在挑图片模型」。
+  const allMediaModels = providers.flatMap((provider) => {
     const pulledImage = (provider.pulled ?? []).filter((model) => model.kind === "image");
     const pulledVideo = (provider.pulled ?? []).filter((model) => model.kind === "video");
     const imageIds = pulledImage.length > 0
@@ -892,9 +893,21 @@ export default function StudioCreatePage() {
     ];
   });
 
+  const mediaModels = allMediaModels.filter((model) => model.kind === mode);
+
+  /// 切换图片/视频创作时清掉不属于目标类型的媒体模型选择。
+  const switchMode = (next: "image" | "video") => {
+    setMode(next);
+    setMediaPick((current) => {
+      if (!current) return current;
+      const option = allMediaModels.find((model) => model.key === current);
+      return option && option.kind !== next ? "" : current;
+    });
+  };
+
   const pickMedia = (key: string) => {
     setMediaPick(key);
-    const option = mediaModels.find((model) => model.key === key);
+    const option = allMediaModels.find((model) => model.key === key);
     if (option) setMode(option.kind);
   };
 
@@ -918,7 +931,7 @@ export default function StudioCreatePage() {
           <div className="chat-sidebar-head">
             <button
               className="chat-assistant-switch"
-              onClick={() => setMode(mode === "image" ? "video" : "image")}
+              onClick={() => switchMode(mode === "image" ? "video" : "image")}
               title="切换图片 / 视频"
             >
               <span className="chat-avatar-ring">
@@ -989,7 +1002,7 @@ export default function StudioCreatePage() {
           <div className="chat-sidebar-foot">
             <button
               className="chat-foot-btn ripple-host"
-              onClick={() => setMode(mode === "image" ? "video" : "image")}
+              onClick={() => switchMode(mode === "image" ? "video" : "image")}
             >
               {mode === "image" ? <TuneIcon size={16} /> : <EditIcon size={16} />}
               {mode === "image" ? "切到视频" : "切到图片"}
