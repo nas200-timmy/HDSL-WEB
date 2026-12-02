@@ -1,5 +1,9 @@
 # REST 接口契约
 
+> **路径说明**：面板里的页面永远通过实例挂载点访问——把下表的 `/api/…`
+> 读作 `/i/<instanceId>/api/…`（面板剥掉 `/i/<id>` 再转发给进程）。
+> 直接跑 `studio.jar` 调试时才是裸 `/api/…`。
+
 > 已实现子集。完整契约（含未实现部分）以 [docs/studio.md](studio.md) §6 为准；
 > 本文是「现在就能调」的清单。所有错误返回 `{error, message}`，`error` 是分类码
 > （决定能否重试）：`rate_limited` `provider_unavailable` `moderation_blocked`

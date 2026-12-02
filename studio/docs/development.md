@@ -9,7 +9,7 @@
 ## 常用命令
 
 ```bash
-./gradlew jar          # 全量构建：前端 + 后端 + 测试 → build/libs/studio.jar
+./gradlew jar          # 只编后端 + 测试 → build/libs/studio.jar
 ./gradlew test         # 只跑后端测试
 ./gradlew compileJava  # 最快的后端语法检查回路
 ```
@@ -35,19 +35,9 @@ src/main/java/org/hdsl/studio/
 ├── server/                    # Jetty 装配、GateFilter、Json
 └── http/                      # /api/* servlets
 
-（界面在面板仓库 HDSL-WEB/web/src/studio/，本仓库没有前端）
-├── src/theme.css              #   设计 token 唯一出处
-├── src/api.ts                 #   相对路径 API 客户端
-└── src/pages/                 #   创作 / 素材 / 队列 / 设置 / 登录 / 初始化
-
 docs/studio.md                 # 设计契约——改行为前先改它
+（界面在面板仓库 HDSL-WEB/web/src/studio/，本仓库没有前端）
 ```
-
-## 与面板的关系（项目中的项目）
-
-**测试态**（高频重建看效果）：面板带 `HDSL_STUDIO_TEST=1` 跑时，`install()` 永不
-「已安装」、启动自动重解最新内嵌 jar——重建容器/jar 后停→启实例即得新效果。
-前端构建靠 inputs/outputs 增量检测，网页跟着源码走，没有「dist 还在就当最新」的坑。
 
 ## 与面板的关系（项目中的项目）
 
@@ -55,6 +45,10 @@ docs/studio.md                 # 设计契约——改行为前先改它
 默认 `-PstudioDir=studio`（树内），构建面板 jar 时顺手跑本目录的 `./gradlew jar`
 并打包产物。分离不是常驻第二仓库，而是**定期剥离 sync**（本目录自含
 build.gradle.kts / gradlew / 测试 / Dockerfile，拷出去就是一个完整项目）。
+
+**测试态**（高频重建看效果）：面板带 `HDSL_STUDIO_TEST=1` 跑时，`install()` 永不
+「已安装」、启动自动重解最新内嵌 jar——重建容器/jar 后停→启实例即得新效果。
+界面在面板 SPA 里，跟着面板前端构建走，没有「dist 还在就当最新」的坑。
 
 ## 分支与提交
 

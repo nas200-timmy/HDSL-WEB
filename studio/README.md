@@ -7,37 +7,40 @@
 
 ## 定位
 
-**是**：一个带 Agent 的 API 客户端。它不跑模型，只调别人的 API（图像/视频/语言/音频）。
-**不是**：别人写的工作台。不嵌入第三方 UI，不托管节点图——画布与编辑自己写。
+**是**：**面板里的一页 + 一个纯 API 后端进程**。界面在 HDSL-WEB 的
+`web/src/studio/`（路由 `/studio/<id>`）；本仓库的 `studio.jar` 只提供 REST/SSE，
+由面板按品牌实例启停。它不跑模型，只调别人的 API（图像/视频/语言/音频）。
+
+**不是**：独立 Web 应用。没有自己的 SPA、登录页、主题或导航壳。
 
 三条边界（写死，[docs/studio.md](docs/studio.md) §0）：
 
-1. **不接第三方前端**——只接 API
-2. **自己拥有 origin 根**——前端全部相对路径 + hash 路由，任何挂载点天然可用
+1. **界面只有面板这一份**——Studio 自己的 React SPA 已删除
+2. **进程只出接口**——根路径 404；非 `/api` 的旧挂载由面板 302 回 `/studio/<id>`
 3. **每个产物必须有完整 provenance**——什么模型/什么参数/哪个种子，全部落库
 
-Agent 是一等公民（三层）：Studio 自己就是 agent（DeepSeek/千问/GLM 编排生成）；
-面板上的 agent 实例（Kimi Code、dsh 等）能经 MCP/REST 驱动它；它的 agent 也能吃外部 MCP 工具。
+Agent 是一等公民（三层）：Studio 自己就是 agent（用面板账户的语言模型编排生成）；
+面板上的 agent 实例（Kimi Code、dsh 等）能经 MCP/REST 驱动它；它的 agent 也能吃外部
+MCP 工具，以及调用面板里的同伴实例（ComfyUI / 其他 agent）代打。
 
 ## 特性现状
 
 | 已落地 | 在路上 |
 |---|---|
-| 双部署形态（独立 / 面板托管） | fal / kling 供应商与视频链路（P2） |
-| 自签 TLS + 本地账号 + 登录限流 | 分镜导演、音频链路（P2） |
-| **LLM 对话 + Agent 工具循环**（DeepSeek/千问/GLM，SSE） | MCP 进向（agent 吃外部工具，P2） |
-| **审批门**：agent 花钱挂起等批准，对话流内出审批卡 | 多关键帧/运镜/对口型（P3） |
-| Provider SPI + placeholder + **siliconflow**（Kolors/FLUX.1） | |
-| JobEngine：幂等、审批门、取消、重试、重启对账、**seed 扫描** | |
+| **面板页**：`/studio/<id>`（创作/素材/队列/设置），复用面板聊天布局 | 账户继承：Studio 后端消费面板账户（当前仅展示） |
+| **实例进程**：managed + 启动令牌，面板启停/升级 | 同伴代打：把 `/api/studio/peers` 注册成工具 |
+| **LLM 对话 + Agent 工具循环**（SSE） | 风格页：列表与编辑 |
+| **审批门**：agent 花钱挂起等批准，对话流内出审批卡 | 视频链路完善（FLF2V/I2V/音频驱动） |
+| Provider SPI + placeholder + siliconflow / fal / wan-cli / bailian / comfyui | 分镜导演、音频链路（P2） |
+| JobEngine：幂等、审批门、取消、重试、重启对账、**seed 扫描** | 多关键帧/运镜/对口型（P3） |
 | 素材库：内容寻址、缩略图、主色、phash 相似图、回收站 | |
-| 板（normal/**smart 规则**）+ 批量 + 检查器 + **对比视图** | |
+| 板（normal/**smart 规则**）+ 批量 + 检查器 | |
 | **导入**（PNG 内嵌配方解析回填）/ **导出**（zip + manifest） | |
 | **最小 mask 重绘**（涂抹画布，血缘成树） | |
-| **风格档案 / 角色卡**（agent 点名即用的风格与角色一致性） | |
+| **风格档案 / 角色卡**（后端与工具已通） | |
 | **审核双端**（本地关键词兜底 + 供应商映射，全程 audit） | |
 | **MCP server**：面板 agent 实例的驱动入口 | |
-| 密钥保险库（AES-GCM 落盘、只回显尾号）+ 用量汇总页 | |
-| 草稿/正式两档 + 首次向导 + 中文场景模板 | |
+| 媒体密钥保险库（AES-GCM 落盘、只回显尾号）+ 用量汇总页 | |
 
 完整分阶段定义见 [docs/studio.md](docs/studio.md) §10。
 
