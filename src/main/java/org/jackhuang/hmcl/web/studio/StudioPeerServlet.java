@@ -26,6 +26,7 @@ import org.jackhuang.hmcl.web.brand.Brand;
 import org.jackhuang.hmcl.web.brand.BrandInstance;
 import org.jackhuang.hmcl.web.brand.BrandInstanceManager;
 import org.jackhuang.hmcl.web.brand.BrandPaths;
+import org.jackhuang.hmcl.web.brand.BrandRuntime;
 import org.jackhuang.hmcl.web.server.HdslServer;
 
 import java.io.IOException;
@@ -65,12 +66,12 @@ public final class StudioPeerServlet extends HttpServlet {
         JsonArray peers = new JsonArray();
 
         // 1. ComfyUI 实例（图片/视频生成后端）
-        Path comfyRoot = BrandPaths.root(Brand.COMFYUI);
+        Path comfyRoot = BrandPaths.root(Brand.COMFY);
         if (comfyRoot != null) {
-            BrandInstanceManager manager = new BrandInstanceManager(Brand.COMFYUI, comfyRoot.resolve("instances"));
+            BrandInstanceManager manager = new BrandInstanceManager(Brand.COMFY, comfyRoot.resolve("instances"));
             List<BrandInstance> instances = manager.list();
             for (BrandInstance instance : instances) {
-                if (instance.state() == BrandInstance.State.RUNNING) {
+                if (BrandRuntime.status(instance.id()).state() == BrandRuntime.State.RUNNING) {
                     JsonObject peer = new JsonObject();
                     peer.addProperty("kind", "comfyui");
                     peer.addProperty("instanceId", instance.id());
@@ -89,7 +90,7 @@ public final class StudioPeerServlet extends HttpServlet {
             BrandInstanceManager manager = new BrandInstanceManager(brand, brandRoot.resolve("instances"));
             List<BrandInstance> instances = manager.list();
             for (BrandInstance instance : instances) {
-                if (instance.state() == BrandInstance.State.RUNNING) {
+                if (BrandRuntime.status(instance.id()).state() == BrandRuntime.State.RUNNING) {
                     JsonObject peer = new JsonObject();
                     peer.addProperty("kind", "agent");
                     peer.addProperty("brand", brand.id());
