@@ -499,6 +499,13 @@ export default function StudioCreatePage() {
             const tool = d.tool as { name: string; result: Record<string, unknown> };
             const jobId = typeof tool.result?.jobId === "string" ? tool.result.jobId : null;
             if (jobId) pollJobMedia(asstId, jobId);
+            if (jobId && tool.result?.state === "AWAITING_APPROVAL") {
+              setMessages((prev) => prev.map((m) => m.id === asstId ? { ...m, approval: {
+                jobId,
+                prompt: typeof tool.result?.prompt === "string" ? tool.result.prompt : "",
+                model: typeof tool.result?.model === "string" ? tool.result.model : undefined,
+              } } : m));
+            }
             setMessages((prev) => {
               const last = prev[prev.length - 1];
               if (last?.role !== "assistant") return prev;
