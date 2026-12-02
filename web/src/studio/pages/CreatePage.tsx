@@ -7,7 +7,6 @@ import { useStudio } from "../StudioContext";
 import {
   assetList,
   fmtCents,
-  llmModelCaps,
   llmModels,
   modelsFor,
   providerLabel,
@@ -16,7 +15,7 @@ import {
   type ChatMessage,
   type ChatSession,
   type Job,
-  type LlmCapabilities,
+
   type LlmProfileInfo,
   type ProviderInfo,
 } from "../studioApi";
@@ -83,18 +82,6 @@ const TOOL_LABEL: Record<string, string> = {
   shell_exec: "执行命令",
 };
 
-/// 后端已经给出完整能力；旧实例只回 vision/reasoning/tools 时补保守默认值。
-function normalizeCapabilities(caps?: Partial<LlmCapabilities>): LlmCapabilities {
-  return {
-    vision: caps?.vision ?? false,
-    files: caps?.files ?? false,
-    reasoning: caps?.reasoning ?? false,
-    tools: caps?.tools ?? false,
-    maxContext: caps?.maxContext ?? 0,
-    maxOutput: caps?.maxOutput ?? 0,
-    source: caps?.source ?? "unknown",
-  };
-}
 
 /// 任务轮询上限：视频可能跑几分钟，但挂死的任务不能留下永久定时器。
 const JOB_POLL_TIMEOUT_MS = 10 * 60_000;
@@ -220,9 +207,18 @@ export default function StudioCreatePage() {
         setLlmService((current) => current || configured.id);
         setLlmModel((current) => current || configured.model || "");
       }
-      // 面板式选择器：每个账户一组，模型列表按需拉取（读缓存，空才走网络）。
-      const groups: ModelGroup[] = [];
-      for (const service of all.filter((item) => item.configured)) {
+      const configuredServices = all.filter((item) => item.configured);
+      const capsOf = (service: LlmProfileInfo) => service.capabilities ?? {
+        vision: false, files: false, reasoning: false, tools: false,
+        maxContext: 0, maxOutput: 0, source: "unknown",
+      };
+      setLlmGroups(configuredServices.map((service) => ({
+        name: service.id,
+        label: service.label || service.id,
+        vendor: "panel",
+        models: service.model ? [{ id: service.model, capabilities: capsOf(service) }] : [],
+      })));
+      void Promise.all(configuredServices.map(async (service) => {
         let ids = modelCache.current[service.id];
         if (!ids) {
           try {
@@ -233,27 +229,14 @@ export default function StudioCreatePage() {
           if (!ids.length && service.model) ids = [service.model];
           modelCache.current[service.id] = ids;
         }
-        // 能力继承：逐模型查 models.dev（服务端已有 /llm/models/caps），
-        // 查不到时退回该服务默认模型的能力；仍没有就保守 unknown。
-        let capsByModel: Record<string, LlmCapabilities> = {};
-        try {
-          capsByModel = await llmModelCaps(api, service.id);
-        } catch {
-          capsByModel = {};
-        }
-        groups.push({
-          name: service.id,
-          label: service.label || service.id,
-          vendor: "panel",
-          models: ids.map((id) => ({
-            id,
-            capabilities: normalizeCapabilities(
-              capsByModel[id] ?? (id === service.model ? service.capabilities : undefined)
-            ),
-          })),
-        });
-      }
-      setLlmGroups(groups);
+        return { service, ids };
+      })).then((pairs) => setLlmGroups(pairs.map(({ service, ids }) => ({
+        name: service.id,
+        label: service.label || service.id,
+        vendor: "panel",
+        models: ids.map((id) => ({ id, capabilities: capsOf(service) })),
+      })))).catch(() => {});
+
     });
 
   // 直出结果不写会话，刷新后靠任务记录重建（clientRequestId 以 direct- 开头）。
