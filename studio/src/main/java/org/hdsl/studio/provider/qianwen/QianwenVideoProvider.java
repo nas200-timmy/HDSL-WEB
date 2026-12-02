@@ -159,6 +159,15 @@ public final class QianwenVideoProvider implements MediaProvider {
 
     @Override
     public List<ModelSpec> models() {
+        // 订阅实例（token-plan）只有目录里实际存在的四个媒体模型；
+        // 按量实例（qianwen-paid）才有 prime / 2.x 全系。
+        if ("qianwen".equals(id)) {
+            return List.of(
+                    spec("wan3.0-video", "3.0", 60),
+                    image("qwen-image-3.0-pro", "3.0", 30),
+                    image("wan2.7-image", "2.7", 25),
+                    image("wan2.7-image-pro", "2.7", 50));
+        }
         // 兜底清单；真实可用模型以平台控制台为准，设置页可改地址/拉取。
         return List.of(
                 spec("wan3.0-video-prime", "3.0", 80),
