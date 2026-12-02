@@ -257,7 +257,7 @@ public final class Main {
                 new AuthServlet(db, sessions, new LoginRateLimit(),
                         config.mode() == DeploymentContext.Mode.STANDALONE),
                 new AssetsServlet(db, artifacts),
-                new ChatServlet(db, agentLoop),
+                new ChatServlet(db, agentLoop, providers, mediaKeys),
                 new org.hdsl.studio.http.LlmServlet(llm, settings, catalog),
                 new org.hdsl.studio.http.BoardsServlet(db),
                 new org.hdsl.studio.http.BatchServlet(db),

@@ -178,11 +178,7 @@ public final class ModelsDevCatalog {
         if (modelId == null || modelId.isBlank()) return false;
         JsonObject root = data();
         if (root.size() == 0) return false;
-        String pid = switch (serviceId == null ? "" : serviceId) {
-            case "qwen" -> "alibaba";
-            case "glm" -> "zhipuai";
-            default -> serviceId;
-        };
+        String pid = providerAlias(serviceId);
         if (pid != null && root.has(pid) && root.get(pid).isJsonObject()) {
             Boolean direct = attachment(root.getAsJsonObject(pid), modelId);
             if (direct != null) return direct;
@@ -200,30 +196,77 @@ public final class ModelsDevCatalog {
     }
 
     /**
-     * 给模型选择器用的能力标签：vision / reasoning / tools。
+     * 给模型选择器用的能力标签：vision / files / reasoning / tools / 上下文 / 来源。
      * 只返回目录里查得到的模型；查不到的不编造。
      */
     public JsonObject modelFlags(String serviceId, java.util.List<String> modelIds) {
         JsonObject out = new JsonObject();
         JsonObject root = data();
         if (root.size() == 0) return out;
-        String pid = switch (serviceId == null ? "" : serviceId) {
-            case "qwen" -> "alibaba";
-            case "glm" -> "zhipuai";
-            default -> serviceId;
-        };
+        String pid = providerAlias(serviceId);
         JsonObject direct = pid != null && root.has(pid) && root.get(pid).isJsonObject()
                 ? root.getAsJsonObject(pid) : null;
         for (String id : modelIds) {
             JsonObject model = findModel(root, direct, id);
             if (model == null) continue;
-            JsonObject flags = new JsonObject();
-            flags.addProperty("vision", bool(model, "attachment"));
-            flags.addProperty("reasoning", bool(model, "reasoning"));
-            flags.addProperty("tools", bool(model, "tool_call"));
-            out.add(id, flags);
+            out.add(id, capabilitiesOf(model));
         }
         return out;
+    }
+
+    /**
+     * 某个服务默认模型的能力（`/api/llm/services` 的 capabilities）。
+     * 目录查不到时返回保守值：能力全 false、上下文 0、source=unknown。
+     */
+    public JsonObject capabilities(String serviceId, String modelId) {
+        JsonObject unknown = new JsonObject();
+        unknown.addProperty("vision", false);
+        unknown.addProperty("files", false);
+        unknown.addProperty("reasoning", false);
+        unknown.addProperty("tools", false);
+        unknown.addProperty("maxContext", 0);
+        unknown.addProperty("maxOutput", 0);
+        unknown.addProperty("source", "unknown");
+        if (modelId == null || modelId.isBlank()) return unknown;
+        JsonObject root = data();
+        if (root.size() == 0) return unknown;
+        String pid = providerAlias(serviceId);
+        JsonObject direct = pid != null && root.has(pid) && root.get(pid).isJsonObject()
+                ? root.getAsJsonObject(pid) : null;
+        JsonObject model = findModel(root, direct, modelId);
+        return model == null ? unknown : capabilitiesOf(model);
+    }
+
+    private static JsonObject capabilitiesOf(JsonObject model) {
+        JsonObject caps = new JsonObject();
+        caps.addProperty("vision", bool(model, "attachment"));
+        // models.dev 没有「原生文档块」这一维，和面板目录一样保守为 false。
+        caps.addProperty("files", false);
+        caps.addProperty("reasoning", bool(model, "reasoning"));
+        caps.addProperty("tools", bool(model, "tool_call"));
+        caps.addProperty("maxContext", limit(model, "context"));
+        caps.addProperty("maxOutput", limit(model, "output"));
+        caps.addProperty("source", "catalog");
+        return caps;
+    }
+
+    private static long limit(JsonObject model, String key) {
+        if (!model.has("limit") || !model.get("limit").isJsonObject()) return 0;
+        JsonObject limit = model.getAsJsonObject("limit");
+        return limit.has(key) && limit.get(key).isJsonPrimitive()
+                ? limit.get(key).getAsLong() : 0;
+    }
+
+    private static String providerAlias(String serviceId) {
+        if (serviceId == null) return null;
+        // 面板继承的 id 是 `panel:<account>`，账户组和 models.dev 的供应商 id
+        // 不是一套命名；交给 findModel 按模型 id 全目录兜底。
+        if (serviceId.startsWith("panel:")) return null;
+        return switch (serviceId) {
+            case "qwen" -> "alibaba";
+            case "glm" -> "zhipuai";
+            default -> serviceId;
+        };
     }
 
     private static JsonObject findModel(JsonObject root, JsonObject direct, String modelId) {

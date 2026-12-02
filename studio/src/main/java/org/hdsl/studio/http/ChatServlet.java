@@ -9,11 +9,18 @@ import java.io.IOException;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 import org.hdsl.studio.Identity;
 import org.hdsl.studio.agent.AgentLoop;
 import org.hdsl.studio.agent.Tool;
 import org.hdsl.studio.db.Db;
+import org.hdsl.studio.provider.MediaProvider;
+import org.hdsl.studio.provider.ModelKinds;
+import org.hdsl.studio.provider.ModelSpec;
+import org.hdsl.studio.provider.ProviderKeys;
+import org.hdsl.studio.provider.ProviderRegistry;
 import org.hdsl.studio.server.Json;
 
 /**
@@ -35,13 +42,24 @@ import org.hdsl.studio.server.Json;
 public final class ChatServlet extends HttpServlet {
 
     private static final int HISTORY_LIMIT = 60;
+    /// 给 agent 的媒体模型清单上限：太长会把系统提示撑爆，40 条足够覆盖。
+    private static final int MAX_MEDIA_MODELS = 40;
 
     private final Db db;
     private final AgentLoop agent;
+    private final ProviderRegistry providers;
+    private final ProviderKeys keys;
 
+    /** 兼容只有 db/agent 的旧装配（单测或嵌入式用法）：不带媒体模型清单。 */
     public ChatServlet(Db db, AgentLoop agent) {
+        this(db, agent, null, null);
+    }
+
+    public ChatServlet(Db db, AgentLoop agent, ProviderRegistry providers, ProviderKeys keys) {
         this.db = db;
         this.agent = agent;
+        this.providers = providers;
+        this.keys = keys;
     }
 
     // ------------------------------------------------------------------ GET
@@ -184,6 +202,33 @@ public final class ChatServlet extends HttpServlet {
 
     // ------------------------------------------------------------ POST /chat
 
+    /**
+     * 「可用媒体模型（provider/model，类型）：…」——只列已配置 key 的供应商的
+     * 图片/视频模型，最多 {@value #MAX_MEDIA_MODELS} 条。没有可用供应商时返回 null。
+     */
+    private String mediaModelsInstruction() {
+        if (providers == null || keys == null) return null;
+        List<String> items = new ArrayList<>();
+        for (MediaProvider provider : providers.all()) {
+            // 内置演示是本地占位图，不是正式模型，不进清单。
+            if ("placeholder".equals(provider.id())
+                    || !providers.isConfigured(provider.id(), keys)) {
+                continue;
+            }
+            for (ModelSpec model : provider.models()) {
+                String kind = ModelKinds.classify(model.id());
+                if (!ModelKinds.IMAGE.equals(kind) && !ModelKinds.VIDEO.equals(kind)) continue;
+                items.add(provider.id() + "/" + model.id()
+                        + (ModelKinds.IMAGE.equals(kind) ? "（图片）" : "（视频）"));
+                if (items.size() >= MAX_MEDIA_MODELS) break;
+            }
+            if (items.size() >= MAX_MEDIA_MODELS) break;
+        }
+        if (items.isEmpty()) return null;
+        return "可用媒体模型（provider/model，类型）：" + String.join("；", items)
+                + "。用户点名换模型时只能从这里选，不要编造不存在的模型。";
+    }
+
     private void streamChat(HttpServletRequest req, HttpServletResponse res) throws IOException {
         Identity identity = (Identity) req.getAttribute("identity");
         JsonObject body = Json.body(req);
@@ -251,6 +296,13 @@ public final class ChatServlet extends HttpServlet {
             if (quality != null) hint.append("quality=").append(quality).append("；");
             extraInstruction = extraInstruction == null
                     ? hint.toString() : extraInstruction + " " + hint;
+        }
+        // 已配置 key 的供应商才有可调用模型；把图片/视频清单直接给 agent，
+        // 选模型时不用猜 id（猜错会直接 4xx 或落到不存在的模型）。
+        String mediaModels = mediaModelsInstruction();
+        if (mediaModels != null) {
+            extraInstruction = extraInstruction == null
+                    ? mediaModels : extraInstruction + " " + mediaModels;
         }
 
         res.setStatus(200);

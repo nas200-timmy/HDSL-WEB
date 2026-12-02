@@ -197,6 +197,17 @@ export function modelsFor(provider: ProviderInfo, capability: "T2I" | "T2V"): Pr
   return (provider.models ?? []).filter((m) => modelSupports(capability, m.id));
 }
 
+/** 语言模型能力（对齐面板的 ChatModelCapabilities；来源 = models.dev 目录 / unknown）。 */
+export interface LlmCapabilities {
+  vision: boolean;
+  files: boolean;
+  reasoning: boolean;
+  tools: boolean;
+  maxContext: number;
+  maxOutput: number;
+  source: string;
+}
+
 export interface LlmProfileInfo {
   id: string;
   label: string;
@@ -205,6 +216,8 @@ export interface LlmProfileInfo {
   model: string;
   baseUrl: string;
   keyTail: string;
+  /** 服务默认模型的能力；目录查不到时后端返回保守值（全 false / source=unknown）。 */
+  capabilities?: LlmCapabilities;
 }
 
 export interface ChatSession {
@@ -247,11 +260,11 @@ export function newClientRequestId(): string {
   return crypto.randomUUID();
 }
 
-/** 模型能力标签（vision/reasoning/tools） */
+/** 模型能力标签（vision/reasoning/tools + 上下文），按模型 id 查 models.dev。 */
 export async function llmModelCaps(
   api: StudioApi,
   serviceId: string
-): Promise<Record<string, { vision?: boolean; reasoning?: boolean; tools?: boolean }>> {
+): Promise<Record<string, LlmCapabilities>> {
   return api.get(`llm/models/caps?service=${encodeURIComponent(serviceId)}`);
 }
 

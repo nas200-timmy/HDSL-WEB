@@ -55,7 +55,8 @@ public final class LlmServlet extends HttpServlet {
             Json.ok(res, catalog.modelFlags(service, llm.cachedModels(service)));
             return;
         }
-        if ("/services".equals(path)) {            try {
+        if ("/services".equals(path)) {
+            try {
                 JsonArray out = new JsonArray();
                 for (LlmService.ServiceInfo svc : llm.listServices()) {
                     JsonObject o = new JsonObject();
@@ -69,6 +70,8 @@ public final class LlmServlet extends HttpServlet {
                     o.addProperty("configured", svc.configured());
                     o.addProperty("model", svc.model());
                     o.addProperty("keyTail", svc.keyTail());
+                    // 能力继承：默认模型在 models.dev 目录里查表；查不到保守 false。
+                    o.add("capabilities", catalog.capabilities(svc.id(), svc.model()));
                     out.add(o);
                 }
                 Json.ok(res, out);

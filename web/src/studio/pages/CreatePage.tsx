@@ -7,6 +7,7 @@ import { useStudio } from "../StudioContext";
 import {
   assetList,
   fmtCents,
+  llmModelCaps,
   llmModels,
   modelsFor,
   providerLabel,
@@ -15,6 +16,7 @@ import {
   type ChatMessage,
   type ChatSession,
   type Job,
+  type LlmCapabilities,
   type LlmProfileInfo,
   type ProviderInfo,
 } from "../studioApi";
@@ -54,6 +56,22 @@ const TOOL_LABEL: Record<string, string> = {
   storyboard_plan: "拆解分镜",
   shell_exec: "执行命令",
 };
+
+/// 后端已经给出完整能力；旧实例只回 vision/reasoning/tools 时补保守默认值。
+function normalizeCapabilities(caps?: Partial<LlmCapabilities>): LlmCapabilities {
+  return {
+    vision: caps?.vision ?? false,
+    files: caps?.files ?? false,
+    reasoning: caps?.reasoning ?? false,
+    tools: caps?.tools ?? false,
+    maxContext: caps?.maxContext ?? 0,
+    maxOutput: caps?.maxOutput ?? 0,
+    source: caps?.source ?? "unknown",
+  };
+}
+
+/// 任务轮询上限：视频可能跑几分钟，但挂死的任务不能留下永久定时器。
+const JOB_POLL_TIMEOUT_MS = 10 * 60_000;
 
 const RATIOS: { key: string; label: string; size: string }[] = [
   { key: "1:1", label: "1:1", size: "1024x1024" },
@@ -102,9 +120,24 @@ export default function StudioCreatePage() {
   const abortRef = useRef<AbortController | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const timers = useRef<number[]>([]);
+  /// jobId → 轮询定时器：批准/拒绝时能精确停掉对应任务，不用碰别的消息。
+  const jobTimers = useRef<Map<string, number>>(new Map());
+
+  const stopJobPoll = (jobId: string) => {
+    const timer = jobTimers.current.get(jobId);
+    if (timer !== undefined) window.clearInterval(timer);
+    jobTimers.current.delete(jobId);
+  };
+
+  const trackJobPoll = (jobId: string, timer: number) => {
+    stopJobPoll(jobId);
+    jobTimers.current.set(jobId, timer);
+    timers.current.push(timer);
+  };
 
   useEffect(() => () => {
     for (const timer of timers.current) window.clearInterval(timer);
+    jobTimers.current.clear();
   }, []);
 
   const size = RATIOS.find((item) => item.key === ratio)?.size ?? "1024x1024";
@@ -146,16 +179,23 @@ export default function StudioCreatePage() {
           if (!ids.length && service.model) ids = [service.model];
           modelCache.current[service.id] = ids;
         }
+        // 能力继承：逐模型查 models.dev（服务端已有 /llm/models/caps），
+        // 查不到时退回该服务默认模型的能力；仍没有就保守 unknown。
+        let capsByModel: Record<string, LlmCapabilities> = {};
+        try {
+          capsByModel = await llmModelCaps(api, service.id);
+        } catch {
+          capsByModel = {};
+        }
         groups.push({
           name: service.id,
           label: service.label || service.id,
           vendor: "panel",
           models: ids.map((id) => ({
             id,
-            capabilities: {
-              vision: false, files: false, reasoning: false, tools: false,
-              maxContext: 0, maxOutput: 0, source: "unknown",
-            },
+            capabilities: normalizeCapabilities(
+              capsByModel[id] ?? (id === service.model ? service.capabilities : undefined)
+            ),
           })),
         });
       }
@@ -313,40 +353,57 @@ export default function StudioCreatePage() {
   };
 
   /// agent 的工具只回 `jobId`（提交即返回，见 ImageGenerateTool），产物要等任务跑完才有。
-  /// 这里按 jobId 轮询 `assets?job=`，把落地后的图补进那条助手消息 —— 直出模式本来就是
-  /// 这么做的，agent 之前漏了这一段，所以只有「已完成（¥1.20）」而没有图。
+  /// 先轮询任务状态：DONE 之后才去 `assets?job=` 取产物（用 assetList 兼容数组/包一层），
+  /// 把落地后的图/视频补进那条助手消息。审批期间保持轮询，批准后自然接着跑。
   const pollJobMedia = (msgId: string, jobId: string) => {
+    if (jobTimers.current.has(jobId)) return;
     const started = Date.now();
+    let finished = false;
+    const stop = () => {
+      finished = true;
+      stopJobPoll(jobId);
+    };
     const timer = window.setInterval(async () => {
+      if (finished) return;
       try {
-        const res = await api.get<Asset[] | { assets?: Asset[] }>(`assets?job=${jobId}`);
-        const list = assetList(res);
-        if (list.length > 0) {
-          setMessages((prev) => prev.map((m) => {
-            if (m.id !== msgId) return m;
-            const images = [...(m.images ?? [])];
-            const videos = [...(m.videos ?? [])];
-            for (const asset of list) {
-              const url = api.assetUrl(`api/assets/${asset.id}/file`);
-              const bucket = asset.kind === "video" ? videos : images;
-              if (!bucket.includes(url)) bucket.push(url);
+        const job = await api.get<Job>(`jobs/${jobId}`);
+        if (job.state === "DONE") {
+          try {
+            const res = await api.get<Asset[] | { assets?: Asset[] }>(`assets?job=${jobId}`);
+            const list = assetList(res);
+            if (list.length > 0) {
+              setMessages((prev) => prev.map((m) => {
+                if (m.id !== msgId) return m;
+                const images = [...(m.images ?? [])];
+                const videos = [...(m.videos ?? [])];
+                for (const asset of list) {
+                  const url = api.assetUrl(`api/assets/${asset.id}/file`);
+                  const bucket = asset.kind === "video" ? videos : images;
+                  if (!bucket.includes(url)) bucket.push(url);
+                }
+                return {
+                  ...m,
+                  images: images.length > 0 ? images : undefined,
+                  videos: videos.length > 0 ? videos : undefined,
+                };
+              }));
             }
-            return {
-              ...m,
-              images: images.length > 0 ? images : undefined,
-              videos: videos.length > 0 ? videos : undefined,
-            };
-          }));
-          window.clearInterval(timer);
+          } catch {
+            /* 产物落库有延迟；DONE 后读不到就放弃，最多留一条无图消息。 */
+          }
+          stop();
+          return;
+        }
+        if (["FAILED", "CANCELLED", "BLOCKED", "REJECTED"].includes(job.state)) {
+          stop();
           return;
         }
       } catch {
         /* 任务还没完成或实例暂时读不到，继续等 */
       }
-      // 视频可能几分钟；超过三分钟就放弃，避免留下长命定时器
-      if (Date.now() - started > 180_000) window.clearInterval(timer);
+      if (Date.now() - started > JOB_POLL_TIMEOUT_MS) stop();
     }, 2500);
-    timers.current.push(timer);
+    trackJobPoll(jobId, timer);
   };
 
   /// 直接生成：不经过语言模型，按输入条的参数建任务，轮询到完成后把产物拉回对话。
@@ -361,7 +418,7 @@ export default function StudioCreatePage() {
     setSending(true);
     setText("");
     setMessages((prev) => [...prev, userMsg, {
-      id: asstId, role: "assistant",
+      id: asstId, role: "assistant", mode: "direct",
       content: `已提交任务（${providerLabel(provider)} / ${model}）…`,
     }]);
     try {
@@ -394,7 +451,7 @@ export default function StudioCreatePage() {
             return { ...m, content: label };
           }));
           if (current.state === "DONE") {
-            window.clearInterval(timer);
+            stopJobPoll(job.id);
             const res = await api.get<Asset[] | { assets?: Asset[] }>(`assets?job=${job.id}`);
             const images: string[] = [];
             const videos: string[] = [];
@@ -409,8 +466,8 @@ export default function StudioCreatePage() {
               videos: videos.length > 0 ? videos : undefined,
             } : m));
             setSending(false);
-          } else if (["FAILED", "CANCELLED", "BLOCKED"].includes(current.state)) {
-            window.clearInterval(timer);
+          } else if (["FAILED", "CANCELLED", "BLOCKED", "REJECTED"].includes(current.state)) {
+            stopJobPoll(job.id);
             setMessages((prev) => prev.map((m) => m.id === asstId
               ? { ...m, content: `生成失败：${current.errorMessage ?? current.state}` } : m));
             setSending(false);
@@ -419,7 +476,7 @@ export default function StudioCreatePage() {
           /* 暂时读不到就继续轮询 */
         }
       }, 2500);
-      timers.current.push(timer);
+      trackJobPoll(job.id, timer);
     } catch (error) {
       setMessages((prev) => prev.map((m) => m.id === asstId
         ? { ...m, content: `提交失败：${(error as Error).message}` } : m));
@@ -708,9 +765,17 @@ export default function StudioCreatePage() {
                         <button
                           className="btn btn-primary"
                           onClick={async () => {
-                            await api.post(`jobs/${msg.approval!.jobId}/approve`, {});
-                            setMessages((prev) => prev.map((m) => m.id === msg.id
-                              ? { ...m, content: "已批准，生成中…", approval: undefined } : m));
+                            const jobId = msg.approval!.jobId;
+                            try {
+                              await api.post(`jobs/${jobId}/approve`, {});
+                              // 先清审批卡；轮询在批准前就在跑，若已超时则在这里重新接上。
+                              setMessages((prev) => prev.map((m) => m.id === msg.id
+                                ? { ...m, content: "已批准，生成中…", approval: undefined } : m));
+                              pollJobMedia(msg.id, jobId);
+                            } catch (error) {
+                              setMessages((prev) => prev.map((m) => m.id === msg.id
+                                ? { ...m, content: `批准失败：${(error as Error).message}` } : m));
+                            }
                           }}
                         >
                           批准
@@ -718,9 +783,19 @@ export default function StudioCreatePage() {
                         <button
                           className="btn btn-text"
                           onClick={async () => {
-                            await api.post(`jobs/${msg.approval!.jobId}/reject`, {});
-                            setMessages((prev) => prev.map((m) => m.id === msg.id
-                              ? { ...m, content: "已拒绝", approval: undefined } : m));
+                            const jobId = msg.approval!.jobId;
+                            try {
+                              await api.post(`jobs/${jobId}/reject`, {});
+                              // 拒绝后任务不会再产出：停掉这条任务的轮询，别留长命定时器。
+                              stopJobPoll(jobId);
+                              // 直出模式用 sending 锁发送按钮；拒绝后必须解锁。
+                              if (msg.mode === "direct") setSending(false);
+                              setMessages((prev) => prev.map((m) => m.id === msg.id
+                                ? { ...m, content: "已拒绝", approval: undefined } : m));
+                            } catch (error) {
+                              setMessages((prev) => prev.map((m) => m.id === msg.id
+                                ? { ...m, content: `拒绝失败：${(error as Error).message}` } : m));
+                            }
                           }}
                         >
                           拒绝
