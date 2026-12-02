@@ -537,11 +537,6 @@ public final class BrandRuntime {
                             + resolvedNode.nodeVersion() + "); the process will run on whatever"
                             + " that path is");
                 }
-                if (brand == Brand.STUDIO) {
-                    // 让 Studio 的日志页读面板收集的这份实例日志（stdout）。
-                    // 环境变量必须在 start 之前设置。
-                    builder.environment().put("HDSL_STUDIO_LOG_FILE", logFile.toString());
-                }
                 builder.command(org.jackhuang.hmcl.util.platform.Privileges.asAgent(resolvedCommand));
                 process = builder.start();
                 if (brand == Brand.STUDIO) {

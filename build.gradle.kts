@@ -178,6 +178,9 @@ val generateLanguageList by tasks.registering {
 
 sourceSets.main {
     resources.srcDir(generateLanguageList)
+    // 与 studio 子项目共用的少量源码（附件阈值、ffmpeg 抽帧命令）。
+    // 两个进程各自打包，但同一份源码保证行为与常量只有一套。
+    java.srcDir("shared/src/main/java")
 }
 
 // ------------------------------------------------------------------ web UI ---
@@ -287,6 +290,10 @@ val buildStudio by tasks.registering(Exec::class) {
     // Studio 只出 API 后端；界面在面板 SPA 里（web/src/studio/），不再有 npm 步骤。
     commandLine("sh", "-c", "./gradlew jar --console=plain")
     inputs.dir(File(studioDir, "src"))
+    // Studio 的 sourceSet 还编译根 shared/ 下的共用源码（附件阈值、抽帧命令）；
+    // 不把这里列成输入，改了 shared/ 却继续用上一个 studio.jar。
+    val sharedSource = File(project.rootDir, "shared/src")
+    if (sharedSource.isDirectory) inputs.dir(sharedSource)
     outputs.file(File(studioDir, "build/libs/studio.jar"))
     doLast { if (!studioBundled) logger.warn("hdsl-studio not beside the panel (or -PskipStudio); the jar ships without the Studio bundle") }
 }

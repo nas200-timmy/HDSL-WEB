@@ -79,13 +79,12 @@ public final class StudioIntegrationServlet extends HttpServlet {
 
         LauncherSettings settings = SettingsManager.settings();
         for (DshAccount account : settings.getAccounts()) {
-            JsonObject obj = new JsonObject();
-            obj.addProperty("id", account.vendorId() + (account.label() != null ? "|" + account.label() : ""));
-            obj.addProperty("vendor", account.vendorId());
-            obj.addProperty("label", account.label());
-            obj.addProperty("endpoint", account.baseUrl());
-            obj.addProperty("model", account.model());
-            // 只暴露 key 的尾部，不暴露完整 key（安全原则）
+            // 浏览器只读视图：不返回完整 key，但模型/能力与交接同源，
+            // 设置页不必再为了徽标去逐个账户拉 /models。
+            JsonObject obj = StudioModelFeed.accountJson(account, false);
+            // 浏览器视图沿用旧的 endpoint 字段（= 补全后的 baseUrl）。
+            obj.addProperty("endpoint", obj.has("baseUrl") && obj.get("baseUrl").isJsonPrimitive()
+                    ? obj.get("baseUrl").getAsString() : account.baseUrl());
             String key = account.apiKey();
             obj.addProperty("keyTail", key != null && key.length() > 4
                     ? "…" + key.substring(key.length() - 4) : "…");

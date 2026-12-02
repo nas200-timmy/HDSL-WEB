@@ -4,7 +4,9 @@
 
 import { withBase } from "../base";
 import { isElevationRequired, requestDeveloperPassword } from "../elevation";
-import type { ChatAttachment, ChatAttachmentText } from "../types";
+import type {
+  ChatAttachment, ChatAttachmentText, ChatModelCapabilities, ChatModelInfo,
+} from "../types";
 
 export class StudioApiError extends Error {
   code: string;
@@ -231,16 +233,8 @@ export function modelsFor(provider: ProviderInfo, capability: "T2I" | "T2V"): Pr
   return (provider.models ?? []).filter((m) => modelSupports(capability, m.id));
 }
 
-/** 语言模型能力（对齐面板的 ChatModelCapabilities；来源 = models.dev 目录 / unknown）。 */
-export interface LlmCapabilities {
-  vision: boolean;
-  files: boolean;
-  reasoning: boolean;
-  tools: boolean;
-  maxContext: number;
-  maxOutput: number;
-  source: string;
-}
+/** 语言模型能力：直接复用面板的 ChatModelCapabilities（来源由面板交接给出）。 */
+export type LlmCapabilities = ChatModelCapabilities;
 
 export interface LlmProfileInfo {
   id: string;
@@ -250,7 +244,11 @@ export interface LlmProfileInfo {
   model: string;
   baseUrl: string;
   keyTail: string;
-  /** 服务默认模型的能力；目录查不到时后端返回保守值（全 false / source=unknown）。 */
+  /** 是否面板继承账户；面板账户的 models 随启动交接到达，首屏不再拉 /models。 */
+  panel?: boolean;
+  /** 与面板聊天 ModelPicker 相同的形状：模型 + 能力徽标。 */
+  models?: ChatModelInfo[];
+  /** 服务默认模型的能力；查不到时后端返回保守值（全 false / source=unknown）。 */
   capabilities?: LlmCapabilities;
 }
 
@@ -353,7 +351,7 @@ export function newClientRequestId(): string {
   return crypto.randomUUID();
 }
 
-/** 模型能力标签（vision/reasoning/tools + 上下文），按模型 id 查 models.dev。 */
+/** 模型能力标签（vision/reasoning/tools + 上下文），来自面板交接的能力表。 */
 export async function llmModelCaps(
   api: StudioApi,
   serviceId: string
@@ -361,7 +359,7 @@ export async function llmModelCaps(
   return api.get(`llm/models/caps?service=${encodeURIComponent(serviceId)}`);
 }
 
-/** 拉取（或读缓存）某个语言模型服务的模型列表 */
+/** 拉取（或读缓存）某个语言模型服务的模型列表；面板账户直接读交接数据。 */
 export async function llmModels(
   api: StudioApi,
   serviceId: string,

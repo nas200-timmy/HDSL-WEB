@@ -31,6 +31,12 @@ java {
     }
 }
 
+// 与面板共用的少量源码（附件阈值、ffmpeg 抽帧命令）。面板与 Studio 是两个
+// 独立进程，但同一份源码随两个 jar 各编译一次，阈值和命令不会漂移。
+sourceSets.main {
+    java.srcDir("../shared/src/main/java")
+}
+
 dependencies {
     implementation(libs.gson)
     implementation(libs.jetbrains.annotations)

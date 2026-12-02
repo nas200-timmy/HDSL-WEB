@@ -6,6 +6,18 @@
 
 ### 界面并入面板，Studio 只剩 API 后端
 
+- **语言模型数据改为面板交接**：删掉 `ModelsDevCatalog` 与所有 models.dev 访问；
+  启动 stdin 交接（及老面板的 `/internal/studio/accounts` 兜底）现在同时给出
+  账户的模型清单与能力徽标，`/api/llm/services` 直接返回面板 `ModelPicker` 的
+  数据形状。Studio 启动与列表接口零外网，能力查不到保守 false。
+- **附件与视频抽帧共用面板实现**：附件阈值（图片 20MB / 其他 50MB / 单条 8 个 /
+  文本分页）移到根 `shared/`，面板 `ChatAttachments` 与 Studio
+  `ChatAttachmentsServlet` 编译同一份常量；ffmpeg 抽帧命令同样共享，面板转码库
+  与 Studio 素材页不再各写一套参数。`AttachmentChips`/`AttachmentPreview`/
+  `attachmentFiles`/`attachmentLimits` 本来就是面板组件，Studio 直接 import。
+- **日志页改读面板品牌日志接口**：删掉 Studio 的 `/api/logs` 读取器与
+  `HDSL_STUDIO_LOG_FILE` 注入，面板页调 `panelApi.brandLogs("studio", id, tail)`。
+
 - 删掉 `web/`（自己的 React SPA，约 8.7k 行）：聊天/素材/队列那套 UI 现在只有
   面板 SPA 的一份（`HDSL-WEB/web/src/studio/`）。`SpaServlet` 一并删除，
   进程根路径不再出页面；面板把 `/i/<id>/` 的非 API 请求 302 到 `/studio/<id>`。

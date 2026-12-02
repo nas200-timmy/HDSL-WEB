@@ -25,15 +25,17 @@ import {
   chatAttachmentUrl,
   uploadChatAttachment,
 } from "../studioApi";
-import type { ChatAttachment } from "../../types";
+import type { ChatAttachment, ChatModelCapabilities, ChatModelInfo } from "../../types";
 import { AttachmentChips } from "../../pages/chat/AttachmentChips";
 import { AttachmentPreview } from "../../pages/chat/AttachmentPreview";
 import { readAttachmentPreview } from "../../pages/chat/attachmentPreviewSetting";
-import { prepareImage } from "../../pages/chat/attachmentFiles";
+import { isImageFile, prepareImage } from "../../pages/chat/attachmentFiles";
 import {
   CHAT_ATTACHMENT_ACCEPT,
   LONG_TEXT_ATTACH_CHARS,
   MAX_ATTACHMENTS,
+  TEXT_PAGE_MAX_CHARS,
+  maxAttachmentBytes,
 } from "../../pages/chat/attachmentLimits";
 import {
   AddIcon,
@@ -116,6 +118,19 @@ function parseDirectMarker(raw: string | null | undefined): DirectMarker | null 
   } catch {
     return null;
   }
+}
+
+/// 面板没给能力时的保守值：布尔全 false，且与面板 unknown 同口径。
+const UNKNOWN_LLM_CAPS: ChatModelCapabilities = {
+  vision: false, files: false, reasoning: false, tools: false,
+  maxContext: 32768, maxOutput: 4096, source: "unknown",
+};
+
+/// 选择器数据：面板账户直接用交接里的模型 + 能力；本地服务退回默认模型。
+function modelsOf(service: LlmProfileInfo): ChatModelInfo[] {
+  if (service.models && service.models.length > 0) return service.models;
+  if (!service.model) return [];
+  return [{ id: service.model, capabilities: service.capabilities ?? UNKNOWN_LLM_CAPS }];
 }
 
 export default function StudioCreatePage() {
@@ -208,17 +223,20 @@ export default function StudioCreatePage() {
         setLlmModel((current) => current || configured.model || "");
       }
       const configuredServices = all.filter((item) => item.configured);
-      const capsOf = (service: LlmProfileInfo) => service.capabilities ?? {
-        vision: false, files: false, reasoning: false, tools: false,
-        maxContext: 0, maxOutput: 0, source: "unknown",
-      };
+      // 面板账户的模型与能力随启动交接到达，首屏直接渲染，不再逐个账户
+      // 请求 /models，也不查 models.dev。
       setLlmGroups(configuredServices.map((service) => ({
         name: service.id,
         label: service.label || service.id,
-        vendor: "panel",
-        models: service.model ? [{ id: service.model, capabilities: capsOf(service) }] : [],
+        vendor: service.panel ? "panel" : "local",
+        models: modelsOf(service),
       })));
-      void Promise.all(configuredServices.map(async (service) => {
+      // 只有 Studio 自己配置的服务在缓存清单为空时才后台补一次；补完合并
+      // 回对应分组，不覆盖面板账户已经渲染好的数据。
+      const localMissing = configuredServices.filter(
+        (service) => !service.panel && (service.models?.length ?? 0) === 0
+      );
+      void Promise.all(localMissing.map(async (service) => {
         let ids = modelCache.current[service.id];
         if (!ids) {
           try {
@@ -229,13 +247,16 @@ export default function StudioCreatePage() {
           if (!ids.length && service.model) ids = [service.model];
           modelCache.current[service.id] = ids;
         }
-        return { service, ids };
-      })).then((pairs) => setLlmGroups(pairs.map(({ service, ids }) => ({
-        name: service.id,
-        label: service.label || service.id,
-        vendor: "panel",
-        models: ids.map((id) => ({ id, capabilities: capsOf(service) })),
-      })))).catch(() => {});
+        return { id: service.id, ids };
+      })).then((pairs) => {
+        if (pairs.length === 0) return;
+        setLlmGroups((current) => current.map((group) => {
+          const pair = pairs.find((item) => item.id === group.name);
+          return pair
+            ? { ...group, models: pair.ids.map((id) => ({ id, capabilities: UNKNOWN_LLM_CAPS })) }
+            : group;
+        }));
+      }).catch(() => {});
 
     });
 
@@ -422,8 +443,10 @@ export default function StudioCreatePage() {
     setUploading(true);
     setAttachError(null);
     for (const file of Array.from(list)) {
-      if (file.size > 200 * 1024 * 1024) {
-        setAttachError(`「${file.name}」超过 200 MB`);
+      // 与面板聊天同一个阈值：图片 20MB、其他 50MB。
+      const maxBytes = maxAttachmentBytes(isImageFile(file) ? "image/*" : file.type);
+      if (file.size > maxBytes) {
+        setAttachError(`「${file.name}」超过 ${maxBytes / (1024 * 1024)} MB`);
         continue;
       }
       try {
@@ -477,7 +500,7 @@ export default function StudioCreatePage() {
       let value = attachmentTexts.current.get(item.id);
       if (value == null) {
         try {
-          value = (await chatAttachmentText(api, item.id, 0, 256 * 1024)).text;
+          value = (await chatAttachmentText(api, item.id, 0, TEXT_PAGE_MAX_CHARS)).text;
         } catch {
           value = "";
         }

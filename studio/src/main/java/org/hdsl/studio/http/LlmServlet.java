@@ -16,30 +16,15 @@ public final class LlmServlet extends HttpServlet {
 
     private final LlmService llm;
     private final org.hdsl.studio.db.SettingsStore settings;
-    private final org.hdsl.studio.llm.ModelsDevCatalog catalog;
 
-    public LlmServlet(LlmService llm, org.hdsl.studio.db.SettingsStore settings,
-                      org.hdsl.studio.llm.ModelsDevCatalog catalog) {
+    public LlmServlet(LlmService llm, org.hdsl.studio.db.SettingsStore settings) {
         this.llm = llm;
         this.settings = settings;
-        this.catalog = catalog;
     }
 
     @Override
     protected void doGet(HttpServletRequest req, HttpServletResponse res) throws IOException {
         String path = req.getPathInfo() == null ? "" : req.getPathInfo();
-        if ("/catalog".equals(path)) {
-            JsonObject o = new JsonObject();
-            o.add("providers", catalog.providers());
-            Json.ok(res, o);
-            return;
-        }
-        if (path.startsWith("/catalog/")) {
-            String id = java.net.URLDecoder.decode(path.substring("/catalog/".length()),
-                    java.nio.charset.StandardCharsets.UTF_8);
-            Json.ok(res, catalog.provider(id));
-            return;
-        }
         if ("/models".equals(path)) {
             String service = req.getParameter("service");
             JsonObject o = new JsonObject();
@@ -52,7 +37,7 @@ public final class LlmServlet extends HttpServlet {
         }
         if ("/models/caps".equals(path)) {
             String service = req.getParameter("service");
-            Json.ok(res, catalog.modelFlags(service, llm.cachedModels(service)));
+            Json.ok(res, llm.panelCatalog().modelFlags(service, llm.cachedModels(service)));
             return;
         }
         if ("/services".equals(path)) {
@@ -70,18 +55,19 @@ public final class LlmServlet extends HttpServlet {
                     o.addProperty("configured", svc.configured());
                     o.addProperty("model", svc.model());
                     o.addProperty("keyTail", svc.keyTail());
-                    // 能力继承：默认模型在 models.dev 目录里查表；查不到保守 false。
-                    // 列表接口不查目录（查不到时会阻塞首个请求），能力由
-                    // /api/llm/models/caps 异步拉；这里给保守值。
-                    com.google.gson.JsonObject caps = new com.google.gson.JsonObject();
-                    caps.addProperty("vision", false);
-                    caps.addProperty("files", false);
-                    caps.addProperty("reasoning", false);
-                    caps.addProperty("tools", false);
-                    caps.addProperty("maxContext", 0);
-                    caps.addProperty("maxOutput", 0);
-                    caps.addProperty("source", "unknown");
-                    o.add("capabilities", caps);
+                    o.addProperty("panel", svc.panel());
+                    // 选择器直接吃面板 ModelPicker 的形状：模型 + 能力徽标
+                    // 在同一个响应里，首屏不需要再逐个账户拉 /models。
+                    JsonArray models = new JsonArray();
+                    for (var model : svc.models()) {
+                        JsonObject item = new JsonObject();
+                        item.addProperty("id", model.id());
+                        item.add("capabilities", model.capabilities());
+                        models.add(item);
+                    }
+                    o.add("models", models);
+                    o.add("capabilities",
+                            llm.panelCatalog().capabilities(svc.id(), svc.model()));
                     out.add(o);
                 }
                 Json.ok(res, out);
@@ -159,6 +145,17 @@ public final class LlmServlet extends HttpServlet {
                     JsonObject body = Json.body(req);
                     String serviceId = body.get("id").getAsString();
                     boolean refresh = body.has("refresh") && body.get("refresh").getAsBoolean();
+                    // 面板账户：清单随交接到达，refresh 也只回同一份，绝不
+                    // 回头访问供应商 /models（Studio 启动/列表零外网）。
+                    if (llm.isInherited(serviceId)) {
+                        JsonArray out = new JsonArray();
+                        for (String m : llm.cachedModels(serviceId)) out.add(m);
+                        JsonObject o = new JsonObject();
+                        o.add("models", out);
+                        o.addProperty("fetchedAt", 0);
+                        Json.ok(res, o);
+                        return;
+                    }
                     List<String> models = refresh ? List.of() : llm.cachedModels(serviceId);
                     long fetchedAt = refresh ? 0 : llm.modelsFetchedAt(serviceId);
                     if (models.isEmpty()) {

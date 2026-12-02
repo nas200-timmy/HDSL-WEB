@@ -299,7 +299,7 @@ export default function StudioSettingsPage() {
         ) : (
           <div className="studio-list">
             {services.map((service) => {
-              const fromPanel = service.id.startsWith("panel:");
+              const fromPanel = service.panel ?? service.id.startsWith("panel:");
               return (
                 <div className="studio-row studio-row-block" key={service.id}>
                   <div className="studio-row-main">

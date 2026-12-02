@@ -76,7 +76,7 @@ public final class AgentLoop {
     private final ToolRegistry tools;
     private final @Nullable Db db;
     private final @Nullable SettingsStore settings;
-    private final @Nullable org.hdsl.studio.llm.ModelsDevCatalog catalog;
+    private final @Nullable org.hdsl.studio.llm.PanelCatalog catalog;
     private final @Nullable ImageReader imageReader;
 
     public AgentLoop(LlmService llm, ToolRegistry tools) {
@@ -102,7 +102,7 @@ public final class AgentLoop {
                      @Nullable Db db,
                      @Nullable SettingsStore settings,
                      @Nullable ApprovalGate.Registry approvals,
-                     @Nullable org.hdsl.studio.llm.ModelsDevCatalog catalog,
+                     @Nullable org.hdsl.studio.llm.PanelCatalog catalog,
                      @Nullable ImageReader imageReader) {
         this.llm = llm;
         this.tools = tools;
@@ -214,8 +214,8 @@ public final class AgentLoop {
     }
 
     /**
-     * asset_view 返回 attachAssetId 时：只有当前模型在 models.dev 里声明了
-     * 图片输入（attachment=true）才把缩略图作为多模态消息附上；否则在结果里
+     * asset_view 返回 attachAssetId 时：只有当前模型在面板交接的能力数据里
+     * 声明了图片输入（vision=true）才把缩略图作为多模态消息附上；否则在结果里
      * 写明看不到，让 agent 如实告诉用户。
      */
     private void maybeAttachImage(JsonObject result, JsonArray messages,

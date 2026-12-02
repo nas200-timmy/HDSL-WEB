@@ -20,7 +20,6 @@ package org.jackhuang.hmcl.web.brand;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import org.jackhuang.hmcl.dsh.DshAccount;
-import org.jackhuang.hmcl.dsh.DshVendor;
 import org.jackhuang.hmcl.setting.SettingsManager;
 
 import java.nio.charset.StandardCharsets;
@@ -122,20 +121,9 @@ public final class StudioSource {
             if (account.kind() == DshAccount.AccountKind.OFFLINE) continue;
             String key = account.apiKey();
             if (key == null || key.isBlank()) continue;
-            String baseUrl = account.baseUrl();
-            if (baseUrl == null || baseUrl.isBlank()) {
-                DshVendor vendor = DshVendor.byId(account.vendorId());
-                if (vendor != null) baseUrl = vendor.baseUrl();
-            }
-            JsonObject item = new JsonObject();
-            item.addProperty("id", account.vendorId()
-                    + (account.label() == null ? "" : "|" + account.label()));
-            item.addProperty("vendor", account.vendorId());
-            item.addProperty("label", account.label());
-            item.addProperty("baseUrl", baseUrl);
-            item.addProperty("model", account.model());
-            item.addProperty("apiKey", key);
-            accounts.add(item);
+            // 账户 + 模型 + 能力一起交接；Studio 不再自己访问 models.dev 或
+            // 逐个账户请求 /models。序列化只有 StudioModelFeed 一处。
+            accounts.add(org.jackhuang.hmcl.web.studio.StudioModelFeed.accountJson(account, true));
         }
         root.add("accounts", accounts);
 

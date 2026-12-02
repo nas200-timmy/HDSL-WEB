@@ -2,22 +2,23 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useStudio } from "../StudioContext";
+import { api as panelApi } from "../../api";
 import { RefreshIcon } from "../../components/icons";
 
 export default function StudioLogsPage() {
-  const { api } = useStudio();
+  const { instanceId } = useStudio();
   const [lines, setLines] = useState<string[]>([]);
-  const [file, setFile] = useState("");
   const [tail, setTail] = useState(300);
   const [auto, setAuto] = useState(true);
   const [loading, setLoading] = useState(true);
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
+  /// 直接读面板收集的实例日志（/api/brands/studio/instances/{id}/logs），
+  /// 不再维护 Studio 自己的 /api/logs 读取器。
   const load = async () => {
     try {
-      const data = await api.get<{ file?: string; lines?: string[] }>(`logs?tail=${tail}`);
+      const data = await panelApi.brandLogs("studio", instanceId, tail);
       setLines(Array.isArray(data.lines) ? data.lines : []);
-      setFile(data.file ?? "");
     } catch {
       /* 实例没起时保留上一份 */
     } finally {
@@ -30,7 +31,7 @@ export default function StudioLogsPage() {
     if (!auto) return;
     const timer = window.setInterval(() => void load(), 3000);
     return () => window.clearInterval(timer);
-  }, [api, tail, auto]);
+  }, [instanceId, tail, auto]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ block: "end" });
@@ -56,7 +57,7 @@ export default function StudioLogsPage() {
         </label>
         <span className="spacer" />
         <span className="studio-muted" style={{ fontSize: 12 }}>
-          {file || "暂无日志文件"}
+          面板实例日志（自动刷新 3s）
         </span>
       </div>
       <div className="studio-log">

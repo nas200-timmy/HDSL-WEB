@@ -189,9 +189,13 @@ class AgentLoopTest {
 
     @Test
     void assetViewAttachesThumbnailOnlyWhenModelDeclaresVision() throws Exception {
-        var catalog = new org.hdsl.studio.llm.ModelsDevCatalog(dir, url -> """
-                {"test":{"name":"T","models":{"vision-model":{"attachment":true},
-                 "text-model":{"attachment":false}}}}
+        var catalog = org.hdsl.studio.llm.PanelCatalog.fromHandoff("""
+                {"accounts":[{"id":"test","vendor":"test","label":"T",
+                  "baseUrl":"https://example.invalid","model":"vision-model",
+                  "apiKey":"sk-test","models":[
+                    {"id":"vision-model","capabilities":{"vision":true,"source":"catalog"}},
+                    {"id":"text-model","capabilities":{"vision":false,"source":"catalog"}}
+                  ]}]}
                 """);
         List<JsonObject> requests = new ArrayList<>();
         LlmService.Transport fake = (u, k, body, sink) -> {
@@ -247,8 +251,12 @@ class AgentLoopTest {
 
     @Test
     void assetViewDeclaresNoVisionWhenModelDoesNotSupportImages() throws Exception {
-        var catalog = new org.hdsl.studio.llm.ModelsDevCatalog(dir, url -> """
-                {"test":{"name":"T","models":{"text-model":{"attachment":false}}}}
+        var catalog = org.hdsl.studio.llm.PanelCatalog.fromHandoff("""
+                {"accounts":[{"id":"test","vendor":"test","label":"T",
+                  "baseUrl":"https://example.invalid","model":"text-model",
+                  "apiKey":"sk-test","models":[
+                    {"id":"text-model","capabilities":{"vision":false,"source":"catalog"}}
+                  ]}]}
                 """);
         List<JsonObject> requests = new ArrayList<>();
         LlmService.Transport fake = (u, k, body, sink) -> {

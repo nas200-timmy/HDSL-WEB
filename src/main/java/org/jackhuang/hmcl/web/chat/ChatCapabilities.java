@@ -56,10 +56,12 @@ public final class ChatCapabilities {
     private ChatCapabilities() {
     }
 
-    public static Capabilities resolve(ChatStore store, String accountName, String model,
+    /// 能力解析。`store` 可以为 null：Studio 的启动交接在面板聊天库尚未打开时
+    /// 也要给出保守能力（此时只有模型规则 / 模型目录，没有手动覆盖）。
+    public static Capabilities resolve(@Nullable ChatStore store, String accountName, String model,
                                        String protocol) throws SQLException {
         String cleaned = model == null ? "" : model.trim();
-        ChatStore.Capability saved = store.capability(accountName, cleaned);
+        ChatStore.Capability saved = store == null ? null : store.capability(accountName, cleaned);
         // 手动覆盖与「识图实测」都是用户/真实调用得出的结论，压过一切推断。
         if (saved != null && "manual".equals(saved.source())) {
             return of(saved);

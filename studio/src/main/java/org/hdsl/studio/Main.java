@@ -101,7 +101,9 @@ public final class Main {
         });
         // 账户继承：面板启动 Studio 时把账户与同伴通过 stdin 一次性交过来
         // （HDSL_STUDIO_HANDOFF=1）。不走网络、不落盘；老面板没有交接时才
-        // 回退到 loopback 请求。
+        // 回退到 loopback 请求。账户里同时带模型与能力，Studio 不再访问
+        // models.dev，也不在列表接口里逐个账户拉 /models。
+        org.hdsl.studio.llm.PanelCatalog panelCatalog = org.hdsl.studio.llm.PanelCatalog.empty();
         if (config.mode() == DeploymentContext.Mode.MANAGED) {
             String handoff = null;
             if ("1".equals(System.getenv("HDSL_STUDIO_HANDOFF"))) {
@@ -141,10 +143,12 @@ public final class Main {
             }
 
             if (!accounts.isEmpty()) {
+                panelCatalog = new org.hdsl.studio.llm.PanelCatalog(accounts);
+                llm.setPanelCatalog(panelCatalog);
                 llm.setInherited(accounts.stream().map(account ->
                         new org.hdsl.studio.llm.LlmService.Inherited(
                                 account.id(), account.label(), account.baseUrl(),
-                                account.model(), account.apiKey())).toList());
+                                account.model(), account.apiKey(), account.models())).toList());
                 // 面板里的百炼 / Token Plan 账户也能调媒体：自动接成媒体 key。
                 // 视频优先用 Token Plan（订阅内已含 wan3.0-video），图片走百炼。
                 org.hdsl.studio.llm.PanelAccounts.Account videoSource = null;
@@ -212,10 +216,8 @@ public final class Main {
         if (mcpTools > 0) Log.info("[studio] MCP 外部工具 " + mcpTools + " 个已注册");
         org.hdsl.studio.agent.ApprovalGate.Registry approvals =
                 new org.hdsl.studio.agent.ApprovalGate.Registry();
-        org.hdsl.studio.llm.ModelsDevCatalog catalog =
-                new org.hdsl.studio.llm.ModelsDevCatalog(config.data());
         org.hdsl.studio.agent.AgentLoop agentLoop =
-                new org.hdsl.studio.agent.AgentLoop(llm, tools, db, settings, approvals, catalog,
+                new org.hdsl.studio.agent.AgentLoop(llm, tools, db, settings, approvals, panelCatalog,
                         (assetId, thumb) -> {
                             String rel;
                             String thumbRel;
@@ -275,7 +277,7 @@ public final class Main {
                         config.mode() == DeploymentContext.Mode.STANDALONE),
                 new AssetsServlet(db, artifacts),
                 new ChatServlet(db, agentLoop, providers, mediaKeys),
-                new org.hdsl.studio.http.LlmServlet(llm, settings, catalog),
+                new org.hdsl.studio.http.LlmServlet(llm, settings),
                 new org.hdsl.studio.http.BoardsServlet(db),
                 new org.hdsl.studio.http.BatchServlet(db),
                 new org.hdsl.studio.http.ImportServlet(db, artifacts),

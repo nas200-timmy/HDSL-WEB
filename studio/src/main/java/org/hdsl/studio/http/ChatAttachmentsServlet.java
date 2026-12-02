@@ -8,6 +8,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.servlet.http.Part;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -16,11 +17,13 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.UUID;
+import org.hdsl.shared.ChatAttachmentLimits;
 import org.hdsl.studio.Identity;
 import org.hdsl.studio.asset.ArtifactStore;
 import org.hdsl.studio.asset.AttachmentTypes;
 import org.hdsl.studio.db.Db;
 import org.hdsl.studio.server.Json;
+import org.jetbrains.annotations.Nullable;
 
 /**
  * Studio 的聊天附件接口，契约与面板 /api/chat/attachments 一致（Composer、附件
@@ -42,8 +45,6 @@ public final class ChatAttachmentsServlet extends HttpServlet {
     public static final MultipartConfigElement MULTIPART_CONFIG =
             new MultipartConfigElement((String) null, 512L * 1024 * 1024,
                     1024L * 1024 * 1024, 8 * 1024 * 1024);
-
-    private static final int PREVIEW_CHARS = 2000;
 
     private final Db db;
     private final ArtifactStore store;
@@ -82,7 +83,20 @@ public final class ChatAttachmentsServlet extends HttpServlet {
             Json.error(res, 415, "attachment_refused", "不支持这个文件类型");
             return;
         }
-        byte[] bytes = part.getInputStream().readAllBytes();
+        String kind = AttachmentTypes.kindOf(mime);
+        // 与面板聊天同一套阈值（shared/ChatAttachmentLimits）：图片 20MB、
+        // 其他 50MB。容器自己的 multipart 上限只防请求体过大，不代替这里。
+        long max = "image".equals(kind)
+                ? ChatAttachmentLimits.MAX_IMAGE_BYTES : ChatAttachmentLimits.MAX_DOCUMENT_BYTES;
+        if (part.getSize() > max) {
+            Json.error(res, 413, "too_large", "附件超过 " + (max / (1024 * 1024)) + " MB");
+            return;
+        }
+        byte[] bytes = readCapped(part.getInputStream(), max);
+        if (bytes == null) {
+            Json.error(res, 413, "too_large", "附件超过 " + (max / (1024 * 1024)) + " MB");
+            return;
+        }
         if (bytes.length == 0) {
             Json.error(res, 400, "invalid_params", "文件为空");
             return;
@@ -187,8 +201,8 @@ public final class ChatAttachmentsServlet extends HttpServlet {
         o.addProperty("url", "/api/chat/attachments/" + id);
         if (AttachmentTypes.isTextLike(mime) && bytes.length <= 64 * 1024) {
             String text = new String(bytes, StandardCharsets.UTF_8);
-            o.addProperty("preview", text.length() <= PREVIEW_CHARS
-                    ? text : text.substring(0, PREVIEW_CHARS));
+            o.addProperty("preview", text.length() <= ChatAttachmentLimits.PREVIEW_CHARS
+                    ? text : text.substring(0, ChatAttachmentLimits.PREVIEW_CHARS));
         }
         return o;
     }
@@ -249,7 +263,8 @@ public final class ChatAttachmentsServlet extends HttpServlet {
         }
         String text = Files.readString(file, StandardCharsets.UTF_8);
         int offset = intParam(req, "offset", 0);
-        int limit = Math.max(1, Math.min(256 * 1024, intParam(req, "limit", 65536)));
+        int limit = Math.max(1, Math.min(ChatAttachmentLimits.TEXT_PAGE_MAX,
+                intParam(req, "limit", ChatAttachmentLimits.TEXT_PAGE_DEFAULT)));
         offset = Math.max(0, Math.min(offset, text.length()));
         int end = Math.min(text.length(), offset + limit);
         JsonObject o = new JsonObject();
@@ -260,6 +275,12 @@ public final class ChatAttachmentsServlet extends HttpServlet {
         o.addProperty("charset", "UTF-8");
         o.addProperty("extracted", false);
         Json.ok(res, o);
+    }
+
+    /// 读到 max 字节为止；超过上限返回 null（不把超大文件读进堆）。
+    private static byte @Nullable [] readCapped(InputStream input, long max) throws IOException {
+        byte[] bytes = input.readNBytes((int) Math.min(Integer.MAX_VALUE, max + 1));
+        return bytes.length > max ? null : bytes;
     }
 
     private static int intParam(HttpServletRequest req, String name, int def) {

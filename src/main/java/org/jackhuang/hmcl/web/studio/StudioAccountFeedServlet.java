@@ -87,23 +87,9 @@ public final class StudioAccountFeedServlet extends HttpServlet {
             if (key == null || key.isBlank()) {
                 continue;
             }
-            // 账户可以只填 key，端点走供应商默认值；Studio 没有供应商目录，
-            // 所以在这里补全，避免它拿到 null baseUrl。
-            String baseUrl = account.baseUrl();
-            if (baseUrl == null || baseUrl.isBlank()) {
-                org.jackhuang.hmcl.dsh.DshVendor vendor =
-                        org.jackhuang.hmcl.dsh.DshVendor.byId(account.vendorId());
-                if (vendor != null) baseUrl = vendor.baseUrl();
-            }
-            JsonObject item = new JsonObject();
-            item.addProperty("id", account.vendorId()
-                    + (account.label() == null ? "" : "|" + account.label()));
-            item.addProperty("vendor", account.vendorId());
-            item.addProperty("label", account.label());
-            item.addProperty("baseUrl", baseUrl);
-            item.addProperty("model", account.model());
-            item.addProperty("apiKey", key);
-            accounts.add(item);
+            // 与启动交接完全同源：账户 + 模型 + 能力。老面板若没有 stdin
+            // 交接，Studio 也从这里一次拿到，不会回头拉 models.dev。
+            accounts.add(StudioModelFeed.accountJson(account, true));
         }
 
         JsonObject body = new JsonObject();

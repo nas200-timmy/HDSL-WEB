@@ -31,9 +31,12 @@ import java.util.List;
  */
 public final class PanelAccounts {
 
+    /** 面板给出的一个模型 + 能力（形状与面板聊天 ModelPicker 的 ChatModelInfo 一致）。 */
+    public record ModelInfo(String id, JsonObject capabilities) {}
+
     /** 一条面板账户。`id` 已加 `panel:` 前缀，避免与本地 profile 撞名。 */
     public record Account(String id, String vendor, String label, String baseUrl, String model,
-                          String apiKey) {}
+                          String apiKey, List<ModelInfo> models) {}
 
     /** 面板上正在跑的同伴实例（带 loopback 端口）。 */
     public record Peer(String kind, String brand, String instanceId, String name, int port) {}
@@ -60,10 +63,43 @@ public final class PanelAccounts {
             String model = text(item, "model");
             String display = (label != null && !label.isBlank() ? label : vendor);
             out.add(new Account("panel:" + id, vendor,
-                    (display == null ? "面板账户" : display) + (model == null ? "" : " · " + model),
-                    text(item, "baseUrl"), model, key));
+                    display == null ? "面板账户" : display,
+                    text(item, "baseUrl"), model, key, modelsOf(item, model)));
         }
         return out;
+    }
+
+    /// 面板交接里的 `models` 数组：`[{id, capabilities}]`。老面板没有这个字段，
+    /// 就退回账户默认模型 + 保守能力（不联网补）。
+    private static List<ModelInfo> modelsOf(JsonObject account, String defaultModel) {
+        List<ModelInfo> out = new ArrayList<>();
+        if (account.has("models") && account.get("models").isJsonArray()) {
+            for (var element : account.getAsJsonArray("models")) {
+                if (!element.isJsonObject()) continue;
+                JsonObject item = element.getAsJsonObject();
+                String id = text(item, "id");
+                if (id == null || id.isBlank()) continue;
+                JsonObject caps = item.has("capabilities") && item.get("capabilities").isJsonObject()
+                        ? item.getAsJsonObject("capabilities") : unknownCapabilities();
+                out.add(new ModelInfo(id, caps));
+            }
+        }
+        if (out.isEmpty() && defaultModel != null && !defaultModel.isBlank()) {
+            out.add(new ModelInfo(defaultModel, unknownCapabilities()));
+        }
+        return out;
+    }
+
+    private static JsonObject unknownCapabilities() {
+        JsonObject caps = new JsonObject();
+        caps.addProperty("vision", false);
+        caps.addProperty("files", false);
+        caps.addProperty("reasoning", false);
+        caps.addProperty("tools", false);
+        caps.addProperty("maxContext", 32_768);
+        caps.addProperty("maxOutput", 4_096);
+        caps.addProperty("source", "unknown");
+        return caps;
     }
 
     public static List<Peer> fetchPeers(String panelBaseUrl, String instanceId, String launchToken)

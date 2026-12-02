@@ -2,9 +2,10 @@ import { useEffect, useMemo, useState } from "react";
 import type { ChatAttachment, ChatAttachmentText } from "../../types";
 import { api } from "../../api";
 import { CloseIcon, DownloadIcon } from "../../components/icons";
+import { TEXT_PAGE_CHARS, TEXT_PAGE_MAX_CHARS } from "./attachmentLimits";
 
-const PAGE_CHARS = 65536;
-const CSV_CHARS = 200_000;
+const PAGE_CHARS = TEXT_PAGE_CHARS;
+const CSV_CHARS = TEXT_PAGE_MAX_CHARS;
 const CSV_MAX_ROWS = 200;
 const CSV_MAX_COLUMNS = 30;
 

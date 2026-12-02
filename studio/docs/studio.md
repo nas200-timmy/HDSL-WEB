@@ -108,7 +108,6 @@ managed 模式的两道校验（替换掉原来的本地登录）：
 │   ├── studio.db            # 会话 / 消息 / job / asset / board / usage / audit
 │   ├── assets/              # 内容寻址的产物与缩略图
 │   ├── keys/master.key      # 媒体供应商 key 的主密钥（0600）
-│   ├── catalog/             # models.dev 缓存
 │   ├── appearance/          # 页面上传的背景图（面板页读取）
 │   └── logs/
 └── instance.json
@@ -304,21 +303,26 @@ public interface JobHandle {
 
 **账户来源**：managed 启动时继承面板账户。
 
-1. 面板启动 Studio 时，把账户与同伴实例（含 loopback 端口）序列化成一段 JSON，
-   **写进子进程的 stdin 后立即关闭**（`HDSL_STUDIO_HANDOFF=1`）；
+1. 面板启动 Studio 时，把账户、每个账户的模型清单与能力徽标（含同伴实例的
+   loopback 端口）序列化成一段 JSON，**写进子进程的 stdin 后立即关闭**
+   （`HDSL_STUDIO_HANDOFF=1`）；
 2. Studio 启动时读一次 stdin，把账户注册成 `panel:<id>` 的内存 profile，
-   `LlmService` 优先解析它们；**不走网络、不落盘、不进环境变量、不进日志**；
+   `LlmService` 优先解析它们；模型与能力直接喂给面板的 `ModelPicker`，
+   选择器首屏不等待网络；**不走网络、不落盘、不进环境变量、不进日志**；
 3. 媒体供应商 key 也从这段 JSON 播种（Token Plan → 视频，百炼 → 图片）；
 4. 只有老面板（没有交接）才回退到 loopback 请求
-   `/internal/studio/accounts`；该兜底用 `HttpsURLConnection` 并只对这一次请求
-   关闭主机名校验（面板证书签给域名，而连接地址是 127.0.0.1）。
+   `/internal/studio/accounts`；该响应同样带模型与能力，兜底也是零外网。
+   该请求用 `HttpsURLConnection` 并只对这一次请求关闭主机名校验（面板证书
+   签给域名，而连接地址是 127.0.0.1）。
 
 > 威胁模型：能读到 Studio 进程环境/参数的同一 uid 进程可以拿到启动令牌，从而取到
 > 账户；这与"把 key 交给 Studio 进程"是同一级别的信任。单用户自托管接受这一点；
 > 多租户部署应改为面板侧代理 LLM 请求，key 不出面板。
 
 聊天路径与生成路径共用同一份 `reasoning_effort`、模型能力标签（`vision` /
-`reasoning` / `tool_call`，来自 models.dev）。
+`reasoning` / `tool_call`）。能力只来自面板交接的数据（面板侧按手动覆盖 >
+识图实测 > 供应商预设 > 模型目录 > 内置规则解析）；**Studio 不访问
+models.dev，也不在启动/列表接口里逐个账户拉 `/models`**，查不到就保守 false。
 
 ### 4.3 Agent 工具
 
@@ -464,9 +468,9 @@ Studio 的接口都挂在实例挂载点下（面板反代）：
 | `GET` | `export` | zip：命名模板 + 标识选项 |
 | `GET` | `providers`、`POST providers/{id}/test` | 供应商、模型、价格、连通性 |
 | `GET/POST` | `providers/{id}/keys` | 媒体密钥池（只回尾号） |
-| `GET` | `llm/services` | 语言模型服务（内置 + 自定义） |
-| `POST` | `llm/services/models` | 拉取/读缓存模型列表 |
-| `GET` | `llm/models/caps?service=` | 能力标签（models.dev） |
+| `GET` | `llm/services` | 语言模型服务（面板继承 + 内置 + 自定义），带模型与能力徽标 |
+| `POST` | `llm/services/models` | 面板账户读交接清单；本地服务拉取/读缓存 |
+| `GET` | `llm/models/caps?service=` | 能力标签（面板交接数据） |
 | `POST` | `estimate` | 生成前预估价 |
 | `GET` | `usage` | 花销汇总 |
 | `POST` | `mcp` | MCP server（面板 agent 驱动入口） |
@@ -591,7 +595,7 @@ Enter 生成，Shift+Enter 换行；生成中显示停止方块。价格在顶�
 | 阶段 | 内容 | 状态 |
 |---|---|---|
 | **P0** | 面板页（创作/素材/队列/设置）+ 实例进程 + Provider SPI + JobEngine（审批门/取消/对账）+ 素材库（内容寻址/血缘/导入导出/批量）+ 审核 + 审计 + 用量 | ✅ 已落地 |
-| **P1** | LLM 对话 + Agent 工具循环 + 提示词增强 + 风格/角色 + MCP 出/进 + models.dev 目录 + 草稿/正式 | ✅ 已落地（风格页仅入口） |
+| **P1** | LLM 对话 + Agent 工具循环 + 提示词增强 + 风格/角色 + MCP 出/进 + 面板模型能力交接 + 草稿/正式 | ✅ 已落地（风格页仅入口） |
 | **P1.5** | **面板账户继承**：managed 启动时把账户交给 `LlmService`，Studio 不再存语言模型 key | ✅ 已落地 |
 | **P1.5** | **ComfyUI 同伴**：启动时自动接成供应商（heavy 出图交给它） | ✅ 已落地 |
 | **P1.5** | **agent 代打**：把同伴 agent 注册成工具 | ⏳ 待做 |

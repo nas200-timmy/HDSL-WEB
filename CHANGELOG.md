@@ -7,6 +7,11 @@
 > Studio 的界面现在是面板 SPA 的一页（`web/src/studio/`，路由 `/studio/<id>`）。
 > `studio/` 只保留 API 后端进程，品牌实例的「打开」不再进 `/i/<id>/`。
 
+- **Studio 模型数据全部来自面板**：删掉 Studio 的 `ModelsDevCatalog`（不再访问
+  models.dev）；面板在启动交接与 `/internal/studio/accounts` 里把账户、模型清单和
+  能力徽标一起给出，模型选择器直接吃面板 `ModelPicker` 的数据形状，首屏零网络等待。
+  附件阈值与 ffmpeg 抽帧命令抽到根 `shared/` 源码，由面板与 Studio 的 jar 各编译
+  一份，面板聊天与 Studio 输入条不再两套限制。
 - **打开入口**：`mountPath` 对 STUDIO 直接给 `/studio/<id>`；`/i/<studio-id>/` 的非
   `/api` 请求 302 回面板页，`/i/<id>/api/*` 继续给面板页反代。
 - **删掉 Studio 自己的 React SPA**（`studio/web/`，约 8.7k 行）与 `SpaServlet`：
@@ -15,9 +20,10 @@
   Studio 前端，build 阶段去掉 `-PstudioNoWeb` 与 dist COPY。
 - **账户与同伴**：新增 `/api/studio/accounts`、`/api/studio/peers`；设置页能看面板
   账户与可代打的实例。后端消费面板 key 仍是下一步（当前仍用自己的保险库）。
-- **Studio 日志页**：侧栏新增「日志」，通过 `GET /api/logs?tail=` 读面板收集的
-  实例日志（`HDSL_STUDIO_LOG_FILE` 由面板启动时注入，必须在 start 之前设），
-  3 秒自动刷新、可选行数、WARN/ERROR 着色；独立后端退回 `<data>/logs`。
+- **Studio 日志页**：侧栏「日志」直接读面板已有的
+  `GET /api/brands/studio/instances/{id}/logs`，不再在 Studio 里维护第二份
+  日志读取接口（删掉 `LogsServlet` 与 `HDSL_STUDIO_LOG_FILE` 注入），
+  3 秒自动刷新、可选行数、WARN/ERROR 着色。
 - **账户交接改走 stdin，不再回环请求**：面板启动 Studio 时把账户与同伴写成
   JSON 塞进子进程 stdin 后关闭，Studio 读一次即用；同时修复回环兜底的
   `certificate_unknown`（证书 SAN 是域名、连接地址是 127.0.0.1，改用

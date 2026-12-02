@@ -81,24 +81,38 @@ public final class LlmService {
     public record ConfiguredKey(String profile, String label, String baseUrl, String model,
                                 String keyTail) {}
 
-    /** 模型管理页用的服务描述：内置三家 + 自定义服务。 */
+    /** 模型管理页用的服务描述：内置三家 + 自定义服务 + 面板继承账户。 */
     public record ServiceInfo(String id, String label, boolean builtin, String baseUrl,
                               String protocol, String modelsPath, String chatPath,
-                              boolean configured, String model, String keyTail) {}
+                              boolean configured, String model, String keyTail,
+                              boolean panel, List<PanelAccounts.ModelInfo> models) {}
 
     /// 从面板继承的账户（内存态，不落盘）：id 已带 `panel:` 前缀。
-    public record Inherited(String id, String label, String baseUrl, String model, String apiKey) {}
+    /// `models` 与面板聊天 ModelPicker 的数据同形，能力徽标不再由 Studio 查目录。
+    public record Inherited(String id, String label, String baseUrl, String model, String apiKey,
+                            List<PanelAccounts.ModelInfo> models) {}
 
     private final Db db;
     private final KeyVault vault;
     private final Transport transport;
     private volatile List<Inherited> inherited = List.of();
+    /// 面板交接下来的模型能力表；没有交接时为空表，查不到就保守 false。
+    private volatile PanelCatalog panelCatalog = PanelCatalog.empty();
     /// 「默认语言模型」来源（设置页保存的 profile id）；null/不可用就退回首个已配置。
     private java.util.function.Supplier<String> defaultProfile = () -> null;
 
     /// 面板账户在启动时由 [PanelAccounts] 取回并注入；之后所有解析都先看它们。
     public void setInherited(List<Inherited> accounts) {
         this.inherited = List.copyOf(accounts);
+    }
+
+    /// 面板交接带来的模型能力表（不含 key，只是选择器徽标与看图判断的数据）。
+    public void setPanelCatalog(PanelCatalog catalog) {
+        this.panelCatalog = catalog == null ? PanelCatalog.empty() : catalog;
+    }
+
+    public PanelCatalog panelCatalog() {
+        return panelCatalog;
     }
 
     private @Nullable Inherited inheritedById(String id) {
@@ -195,29 +209,50 @@ public final class LlmService {
         for (Inherited account : inherited) {
             out.add(new ServiceInfo(account.id(), account.label(), false, account.baseUrl(),
                     "openai-completions", "/models", "/chat/completions",
-                    true, account.model(), KeyVault.tail(account.apiKey())));
+                    true, account.model(), KeyVault.tail(account.apiKey()), true,
+                    account.models()));
         }
         var configured = new java.util.HashMap<String, ConfiguredKey>();
         for (ConfiguredKey k : listKeys()) configured.put(k.profile(), k);
         for (LlmProfile p : LlmProfile.BUILTIN.values()) {
             ConfiguredKey k = configured.get(p.id());
+            String model = k != null ? k.model() : p.defaultModel();
             out.add(new ServiceInfo(p.id(), p.label(), true,
                     k != null && k.baseUrl() != null ? k.baseUrl() : p.defaultBaseUrl(),
                     "openai-completions", "/models", "/chat/completions",
-                    k != null, k != null ? k.model() : p.defaultModel(),
-                    k != null ? k.keyTail() : ""));
+                    k != null, model, k != null ? k.keyTail() : "", false,
+                    localModels(p.id(), model)));
         }
         try (PreparedStatement ps = db.conn().prepareStatement(
                 "SELECT id, label, base_url, protocol, models_path, chat_path, default_model,"
                         + " key_tail FROM llm_service ORDER BY created_at");
                 ResultSet rs = ps.executeQuery()) {
             while (rs.next()) {
-                out.add(new ServiceInfo(rs.getString(1), rs.getString(2), false,
+                String id = rs.getString(1);
+                String model = rs.getString(7);
+                out.add(new ServiceInfo(id, rs.getString(2), false,
                         rs.getString(3), rs.getString(4), rs.getString(5), rs.getString(6),
-                        true, rs.getString(7), rs.getString(8)));
+                        true, model, rs.getString(8), false, localModels(id, model)));
             }
         }
         return out;
+    }
+
+    /// Studio 本地配置（内置 / 自定义）的模型：读缓存，缺省带上默认模型；
+    /// 能力不在 Studio 侧编造，统一保守值。面板账户不在这里查库。
+    private List<PanelAccounts.ModelInfo> localModels(String serviceId, @Nullable String model) {
+        List<PanelAccounts.ModelInfo> out = new ArrayList<>();
+        for (String id : cachedModels(serviceId)) {
+            out.add(new PanelAccounts.ModelInfo(id, PanelCatalog.unknown()));
+        }
+        if (out.isEmpty() && model != null && !model.isBlank()) {
+            out.add(new PanelAccounts.ModelInfo(model, PanelCatalog.unknown()));
+        }
+        return out;
+    }
+
+    public boolean isInherited(String serviceId) {
+        return inheritedById(serviceId) != null;
     }
 
     /** Creates (id == null) or updates a custom service; blank key keeps the old one. */
@@ -327,6 +362,12 @@ public final class LlmService {
 
     /** Cached model ids for a service (empty when never pulled). */
     public List<String> cachedModels(String id) {
+        // 面板账户的模型清单随启动交接到达，不落 Studio 的 llm_model 表，
+        // 也不会在列表接口里回头访问供应商 /models。
+        Inherited account = inheritedById(id);
+        if (account != null) {
+            return account.models().stream().map(PanelAccounts.ModelInfo::id).toList();
+        }
         List<String> out = new ArrayList<>();
         try (PreparedStatement ps = db.conn().prepareStatement(
                 "SELECT model_id FROM llm_model WHERE service_id = ? ORDER BY model_id")) {

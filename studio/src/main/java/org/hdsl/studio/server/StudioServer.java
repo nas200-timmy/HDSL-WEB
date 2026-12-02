@@ -151,9 +151,8 @@ public final class StudioServer {
         handler.addServlet(new ServletHolder(StylesServlet.styles(wiring.db())), "/api/styles/*");
         handler.addServlet(new ServletHolder(StylesServlet.characters(wiring.db())), "/api/characters");
         handler.addServlet(new ServletHolder(StylesServlet.characters(wiring.db())), "/api/characters/*");
-        // 日志：面板页直接看实例自己的日志尾部，不再只靠 docker logs。
-        handler.addServlet(new ServletHolder(new org.hdsl.studio.http.LogsServlet(
-                ctx.dataRoot())), "/api/logs");
+        // 日志页直接读面板收集的实例日志（面板 /api/brands/studio/instances/{id}/logs），
+        // Studio 不再维护一份自己的日志读取接口。
         // 输入条附件走 /api/assets/upload（multipart）：这里给资产接口开上传配置，
         // 图片/视频都要能直接传；大小上限与 ImportServlet 一致。
         for (String mapping : new String[]{"/api/assets", "/api/assets/*"}) {

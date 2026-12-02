@@ -396,6 +396,9 @@ public final class HdslServer {
             logger.warning("Chat is disabled: the chat store could not be opened", e);
             chat = null;
         }
+        // Studio 的账户/模型/能力交接要读面板聊天库里的模型清单与手动能力
+        // 覆盖；没有聊天模块时传 null，交接仍能给出默认模型与保守能力。
+        org.jackhuang.hmcl.web.studio.StudioModelFeed.bind(chat == null ? null : chat.store());
 
         ServletContextHandler context = new ServletContextHandler();
         context.setContextPath("/");

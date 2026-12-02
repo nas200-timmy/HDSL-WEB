@@ -23,6 +23,7 @@ import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import jakarta.servlet.http.Part;
+import org.hdsl.shared.ChatAttachmentLimits;
 import org.jackhuang.hmcl.dsh.DshAccount;
 import org.jackhuang.hmcl.web.event.EventBus;
 import org.jetbrains.annotations.NotNullByDefault;
@@ -603,7 +604,7 @@ public final class ChatService {
         json.addProperty("url", "/api/chat/attachments/" + attachment.id());
         if (includeText) {
             String text = attachments.loadText(attachment);
-            if (text != null && text.length() <= 2000) {
+            if (text != null && text.length() <= ChatAttachmentLimits.PREVIEW_CHARS) {
                 json.addProperty("preview", text);
             }
         }
@@ -682,6 +683,17 @@ public final class ChatService {
 
     private JsonObject modelJson(String accountName, String model, String protocol,
                                  @Nullable String base) throws SQLException {
+        return modelJson(store, accountName, model, protocol, base);
+    }
+
+    /// One model + its capability badges，`{id, capabilities}`。
+    ///
+    /// <p>公开成静态方法，是因为 Studio 的启动交接要把同一份形状（含能力徽标）
+    /// 直接交给子进程——不是再写一份序列化。`store` 可为 null（交接早于聊天库
+    /// 打开时只能靠规则/目录，不能读手动覆盖）。
+    public static JsonObject modelJson(@Nullable ChatStore store, String accountName,
+                                       String model, String protocol,
+                                       @Nullable String base) throws SQLException {
         ChatCapabilities.Capabilities capability =
                 ChatCapabilities.resolve(store, accountName, model, protocol);
         JsonObject json = new JsonObject();
