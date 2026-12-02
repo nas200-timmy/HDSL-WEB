@@ -600,14 +600,9 @@
 /* 设置页的对话开关：说明文字要能换行，不能像列表行那样省略。 */
 .studio-chat-settings-row {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: 10px;
   padding: 10px 0;
-  cursor: pointer;
-}
-
-.studio-chat-settings-row input {
-  margin-top: 3px;
 }
 
 .studio-chat-settings-row .studio-row-sub {
@@ -688,38 +683,6 @@
   flex: 1;
 }
 
-.studio-chip-group {
-  display: inline-flex;
-  border: 1px solid var(--monet-outline-variant);
-  border-radius: 4px;
-  overflow: hidden;
-}
-
-.studio-chip-btn {
-  border: 0;
-  background: transparent;
-  color: var(--monet-on-surface-variant);
-  padding: 5px 9px;
-  font-size: 12px;
-  cursor: pointer;
-  line-height: 1.2;
-}
-
-.studio-chip-btn + .studio-chip-btn {
-  border-left: 1px solid var(--monet-outline-variant);
-}
-
-.studio-chip-btn:hover {
-  color: var(--monet-on-surface);
-  background: var(--monet-surface-container);
-}
-
-.studio-chip-btn.is-active {
-  background: var(--monet-primary-container);
-  color: var(--monet-primary);
-  font-weight: 600;
-}
-
 .studio-estimate {
   font-family: var(--mono-font, ui-monospace, monospace);
   font-variant-numeric: tabular-nums;
@@ -732,6 +695,83 @@
   align-items: center;
   gap: 6px;
   white-space: nowrap;
+}
+
+/* 生成中出现在发送按钮旁的「停止」；方块用 currentColor，不引入新图标。 */
+.studio-stop {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--monet-error);
+}
+
+.studio-stop-mark {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  background: currentColor;
+}
+
+/* 消息底部操作：最后一轮的重新生成/撤回，以及所有 assistant 消息的分叉菜单。 */
+.chat-msg-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.chat-msg-action {
+  border: 0;
+  background: transparent;
+  color: var(--monet-on-surface-variant);
+  font-size: 12px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.chat-msg-action:hover:not(:disabled) {
+  background: var(--monet-surface-container-high);
+  color: var(--monet-on-surface);
+}
+
+.chat-msg-action:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.chat-msg-menu {
+  margin-left: auto;
+  padding: 2px;
+  border-radius: 50%;
+  color: var(--monet-on-surface-variant);
+}
+
+.chat-msg-menu:hover {
+  background: var(--monet-surface-container-high);
+  color: var(--monet-on-surface);
+}
+
+.chat-msg-stopped {
+  margin-top: 6px;
+}
+
+/* 会话列表行内重命名：沿用输入框的表面/描边变量。 */
+.chat-session-rename {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 2px 4px;
+  border: 1px solid var(--monet-outline-variant);
+  border-radius: 3px;
+  background: var(--monet-surface);
+  color: var(--monet-on-surface);
+  font-size: 13px;
+  font-family: inherit;
+}
+
+.chat-session-rename:focus {
+  outline: 1px solid var(--monet-primary);
+  outline-offset: -1px;
 }
 
 /* 输入条附件按钮（chip 用面板聊天的 .chat-pending 组件，不另做一套）。 */
@@ -780,38 +820,12 @@
   font-weight: 600;
 }
 
-/* 输入条顶部的生成方式切换 */
+/* 输入条顶部：生成方式等分段控件沿用面板的 .media-segmented。 */
 .studio-composer-top {
   display: flex;
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
-}
-
-.studio-mode-switch {
-  display: inline-flex;
-  border: 1px solid var(--monet-outline-variant);
-  border-radius: 999px;
-  overflow: hidden;
-}
-
-.studio-mode-switch button {
-  border: 0;
-  background: transparent;
-  padding: 4px 12px;
-  font-size: 12.5px;
-  color: var(--monet-on-surface-variant);
-  cursor: pointer;
-}
-
-.studio-mode-switch button + button {
-  border-left: 1px solid var(--monet-outline-variant);
-}
-
-.studio-mode-switch button.is-active {
-  background: var(--monet-primary-container);
-  color: var(--monet-primary);
-  font-weight: 600;
 }
 
 /* 日志页 */

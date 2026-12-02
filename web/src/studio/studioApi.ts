@@ -408,6 +408,8 @@ export function streamChat(
       kind?: string;
       size?: number;
     }[];
+    /** 重新生成：沿用会话里最后一条 user 消息，不再追加重复的 user。 */
+    regenerate?: boolean;
     /** 输入条上的全部附件（含文本），只用于把附件与消息关联、刷新后显示。 */
     attachments?: {
       assetId: string;

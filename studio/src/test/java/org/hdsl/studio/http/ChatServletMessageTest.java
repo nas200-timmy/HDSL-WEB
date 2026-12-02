@@ -88,18 +88,38 @@ class ChatServletMessageTest {
         }
     }
 
-    private void insertMessage(String conversationId, String role, String content, String toolCalls)
-            throws Exception {
+    private String insertMessage(String conversationId, String role, String content,
+            String toolCalls) throws Exception {
+        return insertMessage(conversationId, role, content, toolCalls, null);
+    }
+
+    private String insertMessage(String conversationId, String role, String content,
+            String toolCalls, String attachmentsJson) throws Exception {
+        String id = java.util.UUID.randomUUID().toString();
         try (PreparedStatement ps = db.conn().prepareStatement(
                 "INSERT INTO message(id, conversation_id, role, content, reasoning,"
-                        + " tool_calls_json, created_at) VALUES(?,?,?,?,NULL,?,?)")) {
-            ps.setString(1, java.util.UUID.randomUUID().toString());
+                        + " tool_calls_json, attachments_json, created_at)"
+                        + " VALUES(?,?,?,?,NULL,?,?,?)")) {
+            ps.setString(1, id);
             ps.setString(2, conversationId);
             ps.setString(3, role);
             ps.setString(4, content);
             ps.setString(5, toolCalls);
-            ps.setLong(6, System.currentTimeMillis());
+            ps.setString(6, attachmentsJson);
+            ps.setLong(7, System.currentTimeMillis());
             ps.executeUpdate();
+        }
+        return id;
+    }
+
+    private int messageCount(String conversationId) throws Exception {
+        try (PreparedStatement ps = db.conn().prepareStatement(
+                "SELECT COUNT(*) FROM message WHERE conversation_id = ?")) {
+            ps.setString(1, conversationId);
+            try (java.sql.ResultSet rs = ps.executeQuery()) {
+                assertTrue(rs.next());
+                return rs.getInt(1);
+            }
         }
     }
 
@@ -390,6 +410,87 @@ class ChatServletMessageTest {
     }
 
     @Test
+    void renameEndpointUpdatesTitle() throws Exception {
+        insertConversation("c-rename");
+        ChatServlet servlet = new ChatServlet(db, null);
+
+        JsonObject renamed = postJson(servlet, "/conversations/c-rename/rename",
+                "{\"title\":\"新标题\"}");
+        assertEquals("新标题", renamed.get("title").getAsString());
+
+        JsonObject session = getJson(servlet, "/conversations/c-rename");
+        assertEquals("新标题", session.get("title").getAsString());
+    }
+
+    @Test
+    void truncateDeletesMessagesAndTouchesUpdatedAt() throws Exception {
+        insertConversation("c-truncate");
+        insertMessage("c-truncate", "user", "第一轮提问", null);
+        insertMessage("c-truncate", "assistant", "第一轮回答", null);
+        insertMessage("c-truncate", "user", "第二轮提问", null);
+        insertMessage("c-truncate", "assistant", "第二轮回答", null);
+        long old = System.currentTimeMillis() - 60_000;
+        try (PreparedStatement ps = db.conn().prepareStatement(
+                "UPDATE conversation SET updated_at = ? WHERE id = 'c-truncate'")) {
+            ps.setLong(1, old);
+            ps.executeUpdate();
+        }
+
+        ChatServlet servlet = new ChatServlet(db, null);
+        JsonObject result = postJson(servlet, "/conversations/c-truncate/truncate",
+                "{\"keepMessages\":2}");
+        assertEquals(2, result.get("deleted").getAsInt());
+        assertEquals(2, result.get("remaining").getAsInt());
+        long updatedAt = result.get("updatedAt").getAsLong();
+        assertTrue(updatedAt > old, "截断后必须更新会话 updated_at");
+        assertEquals(2, messageCount("c-truncate"));
+
+        JsonObject session = getJson(servlet, "/conversations/c-truncate");
+        assertEquals(updatedAt, session.get("updatedAt").getAsLong());
+        assertEquals(2, session.getAsJsonArray("messages").size());
+    }
+
+    @Test
+    void truncateByMessageIdDropsThatMessageAndAfter() throws Exception {
+        insertConversation("c-truncate-id");
+        insertMessage("c-truncate-id", "user", "第一轮提问", null);
+        String target = insertMessage("c-truncate-id", "assistant", "第一轮回答", null);
+        insertMessage("c-truncate-id", "user", "第二轮提问", null);
+
+        JsonObject result = postJson(new ChatServlet(db, null),
+                "/conversations/c-truncate-id/truncate",
+                "{\"messageId\":\"" + target + "\"}");
+        assertEquals(2, result.get("deleted").getAsInt());
+        assertEquals(1, messageCount("c-truncate-id"));
+    }
+
+    @Test
+    void forkCopiesMessagesUpToTargetAndRenamesTitle() throws Exception {
+        insertConversation("c-fork");
+        insertMessage("c-fork", "user", "第一轮提问", null);
+        String target = insertMessage("c-fork", "assistant", "第一轮回答", null,
+                "[{\"assetId\":\"a1\",\"name\":\"cat.png\"}]");
+        insertMessage("c-fork", "user", "第二轮提问", null);
+
+        ChatServlet servlet = new ChatServlet(db, null);
+        JsonObject forked = postJson(servlet, "/conversations/c-fork/fork",
+                "{\"messageId\":\"" + target + "\"}");
+        String newId = forked.get("id").getAsString();
+        assertEquals("测试 · 分叉", forked.get("title").getAsString());
+        assertEquals(2, forked.get("copiedMessages").getAsInt());
+        assertEquals(2, messageCount(newId));
+        assertEquals(3, messageCount("c-fork"), "原会话不能被分叉改坏");
+
+        JsonObject copied = getJson(servlet, "/conversations/" + newId);
+        JsonArray messages = copied.getAsJsonArray("messages");
+        assertEquals(2, messages.size());
+        assertEquals("第一轮回答", messages.get(1).getAsJsonObject().get("content").getAsString());
+        JsonArray attachments = messages.get(1).getAsJsonObject().getAsJsonArray("attachments");
+        assertNotNull(attachments, "分叉必须复制 v9 的 attachments_json");
+        assertEquals("a1", attachments.get(0).getAsJsonObject().get("assetId").getAsString());
+    }
+
+    @Test
     void userMessageAttachmentsArePersistedAndReadBack() throws Exception {
         insertConversation("c-attach");
         insertAsset("a1", "image/png", "image");
@@ -463,6 +564,62 @@ class ChatServletMessageTest {
                 String stored = rs.getString(1);
                 assertTrue(stored != null && stored.contains("a1"), String.valueOf(stored));
                 assertTrue(stored.contains("cat.png"), stored);
+            }
+        }
+    }
+
+    @Test
+    void regenerateReusesUserMessageWithoutDuplicatingIt() throws Exception {
+        insertConversation("c-regen");
+        insertMessage("c-regen", "user", "再画一次这只柴犬", null);
+        LlmService.Transport fake = (baseUrl, apiKey, body, sink) ->
+                sink.accept("""
+                        {"choices":[{"delta":{"content":"重画好了"}}]}
+                        """);
+        LlmService llm = new LlmService(db, new KeyVault(dir), fake);
+        llm.addKey("deepseek", "sk-test-1234567890", null, "vision-model");
+        var catalog = org.hdsl.studio.llm.PanelCatalog.fromHandoff("""
+                {"accounts":[{"id":"test","vendor":"test","label":"T",
+                  "baseUrl":"https://example.invalid","model":"vision-model",
+                  "apiKey":"sk-test","models":[
+                    {"id":"vision-model","capabilities":{"vision":true,"source":"catalog"}}
+                  ]}]}
+                """);
+        AgentLoop loop = new AgentLoop(llm, new ToolRegistry(), db, null, null, catalog,
+                (assetId, thumb) -> new AgentLoop.ImagePart("x".getBytes(), "image/png"));
+        ChatServlet servlet = new ChatServlet(db, loop);
+
+        String sse = postChat(servlet, """
+                {"conversationId":"c-regen","content":"再画一次这只柴犬",
+                 "llm":"deepseek","model":"vision-model","regenerate":true}
+                """);
+        assertTrue(sse.contains("event: done"), sse);
+        assertEquals(1, roleCount("c-regen", "user"),
+                "重新生成不能重复写一条 user 消息");
+        assertEquals(1, roleCount("c-regen", "assistant"));
+        assertEquals("重画好了", lastAssistantContent("c-regen"));
+    }
+
+    private int roleCount(String conversationId, String role) throws Exception {
+        try (PreparedStatement ps = db.conn().prepareStatement(
+                "SELECT COUNT(*) FROM message WHERE conversation_id=? AND role=?")) {
+            ps.setString(1, conversationId);
+            ps.setString(2, role);
+            try (java.sql.ResultSet rs = ps.executeQuery()) {
+                assertTrue(rs.next());
+                return rs.getInt(1);
+            }
+        }
+    }
+
+    private String lastAssistantContent(String conversationId) throws Exception {
+        try (PreparedStatement ps = db.conn().prepareStatement(
+                "SELECT content FROM message WHERE conversation_id=? AND role='assistant'"
+                        + " ORDER BY created_at DESC, rowid DESC LIMIT 1")) {
+            ps.setString(1, conversationId);
+            try (java.sql.ResultSet rs = ps.executeQuery()) {
+                assertTrue(rs.next());
+                return rs.getString(1);
             }
         }
     }

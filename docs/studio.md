@@ -466,8 +466,11 @@ Studio 的接口都挂在实例挂载点下（面板反代）：
 | `POST` | `chat/conversations` | 新建空会话 |
 | `GET` | `chat/conversations/{id}` | 会话详情 + 消息（含 `reasoning`、`toolCalls`） |
 | `POST` | `chat/conversations/{id}/media` | 更新会话默认媒体模型（`provider`+`model`），输入条回读 |
+| `POST` | `chat/conversations/{id}/rename` | 重命名会话（`title`） |
+| `POST` | `chat/conversations/{id}/truncate` | 截断消息：`{keepMessages:n}` 或 `{messageId}`，删消息并更新会话 `updated_at` |
+| `POST` | `chat/conversations/{id}/fork` | 从 `{messageId}` 分叉：复制该消息及之前所有消息到新会话，标题加「· 分叉」 |
 | `DELETE` | `chat/conversations/{id}` | 删除会话（素材不动） |
-| `POST` | `chat` | SSE：`meta` / `reasoning` / `tool_start` / `tool` / `approval` / `delta` / `done` / `error` |
+| `POST` | `chat` | SSE：`meta` / `reasoning` / `tool_start` / `tool` / `approval` / `delta` / `done` / `error`；`regenerate:true` 复用最后一条 user，不重复落库 |
 | `POST` | `jobs` | 直接建任务（须带 `clientRequestId`） |
 | `GET` | `jobs`、`jobs/{id}` | 队列与状态（含 `queuePosition`） |
 | `POST` | `jobs/{id}/cancel` | 取消 |

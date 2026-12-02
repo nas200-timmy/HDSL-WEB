@@ -1,5 +1,5 @@
 // Studio 创作页——面板聊天布局：左侧会话栏、右侧消息流、底部结构化输入条。
-// 输入条保留旧 Studio 的“画幅 / 张数 / 草稿正式 / 估价”chips，并带标签说明。
+// 输入条保留旧 Studio 的“画幅 / 张数 / 草稿正式 / 估价”，分段控件沿用面板样式。
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
@@ -41,11 +41,12 @@ import {
   AddIcon,
   ArrowForwardIcon,
   AttachFileIcon,
-  DeleteIcon,
   EditIcon,
+  MoreVertIcon,
   StyleIcon,
   TuneIcon,
 } from "../../components/icons";
+import { PopupItem, PopupMenu } from "../../components/PopupMenu";
 import { Markdown } from "../../pages/chat/Markdown";
 import { ModelPicker, type ModelGroup } from "../../pages/chat/ModelPicker";
 
@@ -79,6 +80,20 @@ interface DisplayMessage {
   videos?: string[];
   /// 直出任务 id：既用于刷新后从 directHistory 兜底去重，也方便排查。
   directJobId?: string;
+  /// 用户主动停止：保留已生成的部分，单独标「已停止」，不再当生成中。
+  stopped?: boolean;
+}
+
+/// 服务端落库的消息 id 是 UUID；前端乐观消息用 `user-`/`assistant-`/`direct-` 前缀。
+function isServerMessageId(id: string): boolean {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
+}
+
+function lastIndexWhere<T>(items: T[], match: (item: T) => boolean): number {
+  for (let i = items.length - 1; i >= 0; i--) {
+    if (match(items[i])) return i;
+  }
+  return -1;
 }
 
 /// 审批卡里的提示词摘要：压平空白并截断，完整内容留在 title 里。
@@ -203,7 +218,30 @@ export default function StudioCreatePage() {
   const [quality, setQuality] = useState<"draft" | "final">("final");
   const [estimate, setEstimate] = useState<number | null>(null);
 
+  /// 会话操作（重命名/撤回/分叉/重新生成）失败时的提示；成功时自动清掉。
+  const [actionError, setActionError] = useState<string | null>(null);
+  /// 会话列表里的行内重命名。
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
+  /// 消息「更多」菜单：锚点是那条消息的按钮，弹出后由 PopupMenu 定位。
+  const [messageMenu, setMessageMenu] = useState<{ msgId: string; anchor: HTMLElement } | null>(null);
+  /// 会话列表项的「更多」菜单（重命名 / 删除）。
+  const [sessionMenu, setSessionMenu] = useState<{ sessionId: string; anchor: HTMLElement } | null>(null);
+  /// 行内重命名的一次性提交锁：Enter 与 blur 都会触发，不能重名提交两次。
+  const renameDone = useRef(false);
+
   const abortRef = useRef<AbortController | null>(null);
+  /// 当前这一轮生成：停止时据此 abort 流或停掉直出轮询，并标记对应消息。
+  const activeRef = useRef<{
+    kind: "agent" | "direct";
+    msgId: string;
+    jobId?: string;
+    conversationId?: string | null;
+  } | null>(null);
+  /// 已点过「停止」的消息：直出轮询/异步回调看到后不再覆盖「已停止」。
+  const stoppedMessages = useRef<Set<string>>(new Set());
+  /// 直出的「已停止」消息只落库一次，避免停止与轮询回调重复写入。
+  const stoppedPersisted = useRef<Set<string>>(new Set());
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
   /// 直出新建的会话要跳过紧接着的那次消息重载：本地已经先把用户消息和
@@ -355,6 +393,108 @@ export default function StudioCreatePage() {
     }
   }, [sessionId]);
 
+  /// 工具结果里的图片/视频地址（刷新/实时都走同一套 asset URL）。
+  const extractMedia = (tools: { name: string; result: Record<string, unknown> }[]) => {
+    const images: string[] = [];
+    const videos: string[] = [];
+    for (const tool of tools) {
+      const assetId = typeof tool.result?.assetId === "string" ? tool.result.assetId : null;
+      if (!assetId) continue;
+      if (tool.name === "image_generate") images.push(api.assetUrl(`api/assets/${assetId}/file`));
+      if (tool.name === "video_generate") videos.push(api.assetUrl(`api/assets/${assetId}/file`));
+    }
+    return { images, videos };
+  };
+
+  /// 服务端会话详情 → 本地消息列表；撤回/分叉/重新生成后都靠它回到服务端真值。
+  const applySessionDetail = (detail: ChatSessionDetail) => {
+    // 会话自己记住的媒体模型要回填输入条：agent 用 media_model 切换过、
+    // 或用户上次在这个会话里选过，重新打开时不丢。
+    if (detail.mediaProvider && detail.mediaModel) {
+      setMediaPick(`${detail.mediaProvider}|${detail.mediaModel}`);
+      if (detail.mediaKind === "video") setMode("video");
+      else if (detail.mediaKind === "image") setMode("image");
+    }
+    setMessages(
+      (detail.messages ?? [])
+        .filter((m) => m.role === "user" || m.role === "assistant")
+        .map((m) => {
+          const tools = parseTools(m.toolCalls);
+          const media = extractMedia(tools);
+          const direct = parseDirectMarker(m.toolCalls);
+          // 服务端落库的附件关联：刷新/切会话后气泡里仍有缩略图。
+          const attachments = (m.attachments ?? [])
+            .map((raw) => {
+              const id = raw.assetId ?? raw.id ?? "";
+              if (!id) return null;
+              return {
+                id,
+                name: raw.name ?? id,
+                mime: raw.mime ?? "",
+                kind: raw.kind ?? "image",
+                size: raw.size ?? 0,
+                extractStatus: "skipped",
+                url: chatAttachmentUrl(api, id),
+              } as ChatAttachment;
+            })
+            .filter((item): item is ChatAttachment => item !== null);
+          const urlOf = (asset: { id: string }) =>
+            api.assetUrl(`api/assets/${asset.id}/file`);
+          // 服务端按 jobId 对账出的 assets 是刷新后的主来源；marker/assets
+          // 只是旧数据的兜底，同一 URL 去重。
+          const serverMedia = (m.assets ?? []).map((asset) => ({
+            kind: asset.kind,
+            url: urlOf(asset),
+          }));
+          // 服务端已经按 jobId 对账过就以它为准（含空结果，避免展示已删素材）；
+          // 只有在服务端没给 assets 字段时才用 marker 里的旧兜底。
+          const directMedia = m.assets == null
+            ? (direct?.assets ?? []).map((asset) => ({
+                kind: asset.kind ?? "image",
+                url: urlOf(asset),
+              }))
+            : [];
+          const allMedia = [...media.images.map((url) => ({ kind: "image", url })),
+            ...media.videos.map((url) => ({ kind: "video", url })),
+            ...serverMedia, ...directMedia];
+          const images = Array.from(new Set(
+            allMedia.filter((item) => item.kind !== "video").map((item) => item.url)
+          ));
+          const videos = Array.from(new Set(
+            allMedia.filter((item) => item.kind === "video").map((item) => item.url)
+          ));
+          const failed = m.jobError != null
+            && ["FAILED", "BLOCKED", "REJECTED", "CANCELLED"].includes(m.jobState ?? "");
+          const content = failed && !(m.content ?? "").includes(m.jobError!)
+            ? `${m.content ?? ""}
+
+生成失败：${m.jobError}`.trim()
+            : (m.content ?? "");
+          return {
+            id: m.id,
+            role: m.role as "user" | "assistant",
+            mode: m.role === "user" ? (direct ? "direct" as const : "agent" as const) : undefined,
+            content,
+            reasoning: m.reasoning ?? undefined,
+            tools: tools.length > 0 ? tools : undefined,
+            attachments: attachments.length > 0 ? attachments : undefined,
+            images: images.length > 0 ? images : undefined,
+            videos: videos.length > 0 ? videos : undefined,
+            directJobId: direct?.jobId ?? (direct ? m.jobId ?? undefined : undefined),
+          };
+        })
+    );
+  };
+
+  const reloadSession = async (id: string) => {
+    try {
+      const detail = await api.get<ChatSessionDetail>(`chat/conversations/${id}`);
+      applySessionDetail(detail);
+    } catch {
+      setMessages([]);
+    }
+  };
+
   useEffect(() => {
     if (!sessionId) {
       setMessages([]);
@@ -365,85 +505,9 @@ export default function StudioCreatePage() {
     if (directSessionRef.current === sessionId) {
       return;
     }
-    api
-      .get<ChatSessionDetail>(`chat/conversations/${sessionId}`)
-      .then((detail) => {
-        // 会话自己记住的媒体模型要回填输入条：agent 用 media_model 切换过、
-        // 或用户上次在这个会话里选过，重新打开时不丢。
-        if (detail.mediaProvider && detail.mediaModel) {
-          setMediaPick(`${detail.mediaProvider}|${detail.mediaModel}`);
-          if (detail.mediaKind === "video") setMode("video");
-          else if (detail.mediaKind === "image") setMode("image");
-        }
-        setMessages(
-          (detail.messages ?? [])
-            .filter((m) => m.role === "user" || m.role === "assistant")
-            .map((m) => {
-              const tools = parseTools(m.toolCalls);
-              const media = extractMedia(tools);
-              const direct = parseDirectMarker(m.toolCalls);
-              // 服务端落库的附件关联：刷新/切会话后气泡里仍有缩略图。
-              const attachments = (m.attachments ?? [])
-                .map((raw) => {
-                  const id = raw.assetId ?? raw.id ?? "";
-                  if (!id) return null;
-                  return {
-                    id,
-                    name: raw.name ?? id,
-                    mime: raw.mime ?? "",
-                    kind: raw.kind ?? "image",
-                    size: raw.size ?? 0,
-                    extractStatus: "skipped",
-                    url: chatAttachmentUrl(api, id),
-                  } as ChatAttachment;
-                })
-                .filter((item): item is ChatAttachment => item !== null);
-              const urlOf = (asset: { id: string }) =>
-                api.assetUrl(`api/assets/${asset.id}/file`);
-              // 服务端按 jobId 对账出的 assets 是刷新后的主来源；marker/assets
-              // 只是旧数据的兜底，同一 URL 去重。
-              const serverMedia = (m.assets ?? []).map((asset) => ({
-                kind: asset.kind,
-                url: urlOf(asset),
-              }));
-              // 服务端已经按 jobId 对账过就以它为准（含空结果，避免展示已删素材）；
-              // 只有在服务端没给 assets 字段时才用 marker 里的旧兜底。
-              const directMedia = m.assets == null
-                ? (direct?.assets ?? []).map((asset) => ({
-                    kind: asset.kind ?? "image",
-                    url: urlOf(asset),
-                  }))
-                : [];
-              const allMedia = [...media.images.map((url) => ({ kind: "image", url })),
-                ...media.videos.map((url) => ({ kind: "video", url })),
-                ...serverMedia, ...directMedia];
-              const images = Array.from(new Set(
-                allMedia.filter((item) => item.kind !== "video").map((item) => item.url)
-              ));
-              const videos = Array.from(new Set(
-                allMedia.filter((item) => item.kind === "video").map((item) => item.url)
-              ));
-              const failed = m.jobError != null
-                && ["FAILED", "BLOCKED", "REJECTED", "CANCELLED"].includes(m.jobState ?? "");
-              const content = failed && !(m.content ?? "").includes(m.jobError!)
-                ? `${m.content ?? ""}\n\n生成失败：${m.jobError}`.trim()
-                : (m.content ?? "");
-              return {
-                id: m.id,
-                role: m.role as "user" | "assistant",
-                mode: m.role === "user" ? (direct ? "direct" as const : "agent" as const) : undefined,
-                content,
-                reasoning: m.reasoning ?? undefined,
-                tools: tools.length > 0 ? tools : undefined,
-                attachments: attachments.length > 0 ? attachments : undefined,
-                images: images.length > 0 ? images : undefined,
-                videos: videos.length > 0 ? videos : undefined,
-                directJobId: direct?.jobId ?? (direct ? m.jobId ?? undefined : undefined),
-              };
-            })
-        );
-      })
-      .catch(() => setMessages([]));
+    void reloadSession(sessionId);
+    // reloadSession 只依赖 sessionId/api；这里保持与旧逻辑一致的重载时机。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionId, api]);
 
   useEffect(() => {
@@ -476,18 +540,6 @@ export default function StudioCreatePage() {
       cancelled = true;
     };
   }, [api, mediaPick, size, count, mode]);
-
-  const extractMedia = (tools: { name: string; result: Record<string, unknown> }[]) => {
-    const images: string[] = [];
-    const videos: string[] = [];
-    for (const tool of tools) {
-      const assetId = typeof tool.result?.assetId === "string" ? tool.result.assetId : null;
-      if (!assetId) continue;
-      if (tool.name === "image_generate") images.push(api.assetUrl(`api/assets/${assetId}/file`));
-      if (tool.name === "video_generate") videos.push(api.assetUrl(`api/assets/${assetId}/file`));
-    }
-    return { images, videos };
-  };
 
   // ------------------------------------------------------------ 附件
 
@@ -537,16 +589,6 @@ export default function StudioCreatePage() {
     else window.open(chatAttachmentUrl(api, attachment.id), "_blank", "noopener,noreferrer");
   };
 
-  /// 附件作为参考素材传给生成：视频当首帧（first），图片当主体（subject）。
-  /// 名称/类型也带上，后端落库时消息气泡能显示附件；缺了会从 asset 表补。
-  const attachmentReferences = () =>
-    pending
-      .filter((item) => item.kind === "image" || item.kind === "video")
-      .map((item) => ({
-        role: item.kind === "video" ? "first" : "subject",
-        ...attachmentPayload(item),
-      }));
-
   /// 消息/请求里的附件元数据：与后端 message.attachments_json 同形状。
   const attachmentPayload = (item: ChatAttachment) => ({
     assetId: item.id,
@@ -555,6 +597,17 @@ export default function StudioCreatePage() {
     kind: item.kind,
     size: item.size,
   });
+
+  /// 附件作为参考素材传给生成：视频当首帧（first），图片当主体（subject）。
+  const referencesFrom = (items: ChatAttachment[]) =>
+    items
+      .filter((item) => item.kind === "image" || item.kind === "video")
+      .map((item) => ({
+        role: item.kind === "video" ? "first" : "subject",
+        ...attachmentPayload(item),
+      }));
+
+  const attachmentReferences = () => referencesFrom(pending);
 
   /// 文本附件的内容：发送时并进 prompt，历史里也就带得走。
   const loadAttachmentText = useCallback(
@@ -824,38 +877,86 @@ export default function StudioCreatePage() {
     markApprovalBusy(ids, false);
   };
 
+  /// 直出停止后补一条「已停止」消息：任务本身不取消（用户可去任务队列处理），
+  /// 但这一轮的轮询已经停掉，刷新后仍能看到停止状态。
+  const persistDirectStopped = async (
+    conversationId: string,
+    msgId: string,
+    jobId?: string
+  ) => {
+    if (stoppedPersisted.current.has(msgId)) return;
+    stoppedPersisted.current.add(msgId);
+    const content = jobId
+      ? "已停止（任务继续在后台运行，可在任务队列查看）"
+      : "已停止";
+    await persistMessage(conversationId, "assistant", content,
+      { direct: true, ...(jobId ? { jobId } : {}), assets: [] });
+  };
+
   /// 直接生成：不经过语言模型，按输入条的参数建任务，轮询到完成后把产物拉回对话。
   /// 用户提示词与最终结果各写一条 message——刷新后从会话里读回，不再只靠 directHistory。
+  /// appendUser=false 用于「重新生成」：沿用会话里已有的 user 消息，只补新 assistant。
   const directSend = async (
     prompt: string,
-    references: { assetId: string; role: string }[]
+    references: { assetId: string; role: string }[],
+    options: {
+      appendUser?: boolean;
+      attachments?: ChatAttachment[];
+      conversationId?: string | null;
+    } = {}
   ) => {
+    const appendUser = options.appendUser ?? true;
     const [provider, model] = mediaPick ? mediaPick.split("|") : [];
     const asstId = `direct-${Date.now()}`;
     // 先把附件快照下来：下面清空输入条后，消息气泡与落库仍要带上这一轮的附件。
-    const outgoingAttachments = [...pending];
+    const outgoingAttachments = options.attachments ?? [...pending];
     const userMsg: DisplayMessage = {
       id: `user-${Date.now()}`, role: "user", content: prompt, mode: "direct",
       attachments: outgoingAttachments.length > 0 ? outgoingAttachments : undefined,
     };
     if (!provider || !model) {
-      setMessages((prev) => [...prev, userMsg, { id: asstId, role: "assistant", content: "先在下面选一个媒体模型，再点生成。" }]);
+      setMessages((prev) => [
+        ...prev,
+        ...(appendUser ? [userMsg] : []),
+        { id: asstId, role: "assistant", content: "先在下面选一个媒体模型，再点生成。" },
+      ]);
       return;
     }
     setSending(true);
-    setText("");
-    setPending([]);
-    attachmentTexts.current.clear();
-    setAttachError(null);
-    setMessages((prev) => [...prev, userMsg, {
-      id: asstId, role: "assistant", mode: "direct",
-      content: `已提交任务（${providerLabel(provider)} / ${model}）…`,
-    }]);
+    activeRef.current = {
+      kind: "direct", msgId: asstId, conversationId: options.conversationId ?? sessionId,
+    };
+    if (appendUser) {
+      setText("");
+      setPending([]);
+      attachmentTexts.current.clear();
+      setAttachError(null);
+    }
+    setMessages((prev) => [
+      ...prev,
+      ...(appendUser ? [userMsg] : []),
+      {
+        id: asstId, role: "assistant", mode: "direct",
+        content: `已提交任务（${providerLabel(provider)} / ${model}）…`,
+      },
+    ]);
 
-    const conversationId = await ensureDirectSession(prompt);
+    const conversationId = options.conversationId ?? await ensureDirectSession(prompt);
     if (conversationId) {
-      await persistMessage(conversationId, "user", prompt, { direct: true },
-        outgoingAttachments);
+      if (activeRef.current?.msgId === asstId) {
+        activeRef.current = { ...activeRef.current, conversationId };
+      }
+      if (appendUser) {
+        await persistMessage(conversationId, "user", prompt, { direct: true },
+          outgoingAttachments);
+      }
+    }
+    // 用户在建会话/提交任务之前就点了停止：不再提交新任务，只补一条停止记录。
+    if (stoppedMessages.current.has(asstId)) {
+      if (conversationId) await persistDirectStopped(conversationId, asstId);
+      if (activeRef.current?.msgId === asstId) activeRef.current = null;
+      directSessionRef.current = null;
+      return;
     }
 
     try {
@@ -869,12 +970,37 @@ export default function StudioCreatePage() {
         params,
         ...(references.length > 0 ? { references } : {}),
       });
+      if (activeRef.current?.msgId === asstId) {
+        activeRef.current = { kind: "direct", msgId: asstId, jobId: job.id, conversationId };
+      }
       setMessages((prev) => prev.map((m) => (m.id === asstId ? { ...m, directJobId: job.id } : m)));
+      if (stoppedMessages.current.has(asstId)) {
+        stopJobPoll(job.id);
+        if (conversationId) await persistDirectStopped(conversationId, asstId, job.id);
+        if (activeRef.current?.msgId === asstId) activeRef.current = null;
+        directSessionRef.current = null;
+        return;
+      }
       let finalized = false;
       const timer = window.setInterval(async () => {
         if (finalized) return;
+        // 停止之后不再轮询、不再改文案：任务本身没取消，结果去任务队列看。
+        if (stoppedMessages.current.has(asstId)) {
+          finalized = true;
+          stopJobPoll(job.id);
+          if (conversationId) await persistDirectStopped(conversationId, asstId, job.id);
+          if (activeRef.current?.msgId === asstId) activeRef.current = null;
+          directSessionRef.current = null;
+          return;
+        }
         try {
           const current = await api.get<Job>(`jobs/${job.id}`);
+          // 停止请求可能在这次请求飞行途中到达：拿到结果也不能再改这条消息。
+          if (stoppedMessages.current.has(asstId)) {
+            finalized = true;
+            stopJobPoll(job.id);
+            return;
+          }
           const label = current.state === "QUEUED" ? "排队中…"
             : current.state === "RUNNING" ? "生成中…"
             : current.state === "AWAITING_APPROVAL" ? "等待审批…"
@@ -915,8 +1041,11 @@ export default function StudioCreatePage() {
               await persistMessage(conversationId, "assistant", content,
                 { direct: true, jobId: job.id, assets });
             }
+            if (activeRef.current?.msgId === asstId) activeRef.current = null;
             directSessionRef.current = null;
             void loadSessions();
+            // 用服务端消息 id 同步本地乐观消息，之后才能撤回/分叉/重新生成。
+            if (conversationId) await reloadSession(conversationId);
           } else if (["FAILED", "CANCELLED", "BLOCKED", "REJECTED"].includes(current.state)) {
             finalized = true;
             stopJobPoll(job.id);
@@ -928,8 +1057,10 @@ export default function StudioCreatePage() {
               await persistMessage(conversationId, "assistant", content,
                 { direct: true, jobId: job.id, assets: [] });
             }
+            if (activeRef.current?.msgId === asstId) activeRef.current = null;
             directSessionRef.current = null;
             void loadSessions();
+            if (conversationId) await reloadSession(conversationId);
           }
         } catch {
           /* 暂时读不到就继续轮询 */
@@ -937,56 +1068,57 @@ export default function StudioCreatePage() {
       }, 2500);
       trackJobPoll(job.id, timer);
     } catch (error) {
-      const content = `提交失败：${(error as Error).message}`;
-      setMessages((prev) => prev.map((m) => m.id === asstId
-        ? { ...m, content } : m));
-      setSending(false);
-      if (conversationId) {
-        await persistMessage(conversationId, "assistant", content, { direct: true });
+      if (stoppedMessages.current.has(asstId)) {
+        if (conversationId) await persistDirectStopped(conversationId, asstId);
+      } else {
+        const content = `提交失败：${(error as Error).message}`;
+        setMessages((prev) => prev.map((m) => m.id === asstId
+          ? { ...m, content } : m));
+        if (conversationId) {
+          await persistMessage(conversationId, "assistant", content, { direct: true });
+        }
       }
+      setSending(false);
+      if (activeRef.current?.msgId === asstId) activeRef.current = null;
       directSessionRef.current = null;
     }
   };
 
-  const send = async () => {
-    const prompt = text.trim();
-    if ((!prompt && pending.length === 0) || sending) return;
-    const composed = prompt + (await collectAttachmentText());
-    if (!composed.trim()) return;
-    const references = attachmentReferences();
-    // 输入条附件快照：气泡立即显示，同时随 /api/chat 落库，刷新后还能读回。
-    const outgoingAttachments = [...pending];
-    const attachmentBodies = outgoingAttachments.map(attachmentPayload);
-    if (genMode === "direct") {
-      await directSend(composed, references);
-      return;
-    }
+  /// agent 流式发送。appendUser=false 是「重新生成」：后端 regenerate 标记会复用
+  /// 最后一条 user，不再重复落库。
+  const runAgentChat = async (
+    prompt: string,
+    outgoingAttachments: ChatAttachment[],
+    references: { assetId: string; role: string }[],
+    options: { appendUser: boolean; conversationId: string | null }
+  ) => {
     setSending(true);
-    setText("");
-    setPending([]);
-    attachmentTexts.current.clear();
-    setAttachError(null);
-
     const asstId = `assistant-${Date.now()}`;
+    const attachmentBodies = outgoingAttachments.map(attachmentPayload);
     setMessages((prev) => [
       ...prev,
-      {
-        id: `user-${Date.now()}`, role: "user", content: composed, mode: "agent",
+      ...(options.appendUser ? [{
+        id: `user-${Date.now()}`, role: "user" as const, content: prompt,
+        mode: "agent" as const,
         attachments: outgoingAttachments.length > 0 ? outgoingAttachments : undefined,
-      },
-      { id: asstId, role: "assistant", content: "" },
+      }] : []),
+      { id: asstId, role: "assistant" as const, content: "" },
     ]);
 
     const abort = new AbortController();
     abortRef.current = abort;
+    let activeConversationId = options.conversationId;
+    activeRef.current = {
+      kind: "agent", msgId: asstId, conversationId: options.conversationId,
+    };
 
     try {
       const [mediaProvider, mediaModel] = mediaPick ? mediaPick.split("|") : [undefined, undefined];
       await streamChat(
         api.apiUrl,
         {
-          conversationId: sessionId,
-          content: composed,
+          conversationId: options.conversationId,
+          content: prompt,
           llm: llmService || undefined,
           model: llmModel || undefined,
           reasoningEffort: effort || undefined,
@@ -995,6 +1127,7 @@ export default function StudioCreatePage() {
           size,
           n: mode === "image" ? count : undefined,
           quality,
+          ...(!options.appendUser ? { regenerate: true } : {}),
           ...(references.length > 0 ? { references } : {}),
           ...(attachmentBodies.length > 0 ? { attachments: attachmentBodies } : {}),
         },
@@ -1002,6 +1135,7 @@ export default function StudioCreatePage() {
           const d = data as Record<string, unknown>;
           if (event === "meta" && typeof d.conversationId === "string") {
             // 第一次发送时后端才建会话；记住它，否则每条消息都会另起一个会话。
+            activeConversationId = d.conversationId;
             setSessionId(d.conversationId);
             return;
           }
@@ -1095,7 +1229,7 @@ export default function StudioCreatePage() {
         abort.signal
       );
     } catch (err) {
-      if ((err as Error).name !== "AbortError") {
+      if ((err as Error).name !== "AbortError" && !stoppedMessages.current.has(asstId)) {
         setMessages((prev) => {
           const last = prev[prev.length - 1];
           if (last?.role === "assistant" && !last.content) {
@@ -1107,7 +1241,170 @@ export default function StudioCreatePage() {
     } finally {
       setSending(false);
       abortRef.current = null;
+      if (activeRef.current?.msgId === asstId) activeRef.current = null;
       void loadSessions();
+      // 正常结束后把本地乐观消息换成服务端 id，撤回/分叉/重新生成才拿得到真 id。
+      if (!stoppedMessages.current.has(asstId) && activeConversationId) {
+        await reloadSession(activeConversationId);
+      }
+    }
+  };
+
+  const send = async () => {
+    const prompt = text.trim();
+    if ((!prompt && pending.length === 0) || sending) return;
+    const composed = prompt + (await collectAttachmentText());
+    if (!composed.trim()) return;
+    const references = attachmentReferences();
+    // 输入条附件快照：气泡立即显示，同时随 /api/chat 落库，刷新后还能读回。
+    const outgoingAttachments = [...pending];
+    if (genMode === "direct") {
+      await directSend(composed, references, {
+        appendUser: true, attachments: outgoingAttachments,
+      });
+      return;
+    }
+    setText("");
+    setPending([]);
+    attachmentTexts.current.clear();
+    setAttachError(null);
+    await runAgentChat(composed, outgoingAttachments, references, {
+      appendUser: true,
+      conversationId: sessionId,
+    });
+  };
+
+  /// 停止：agent abort 当前 fetch；直出只停任务轮询，不调用 /jobs/{id}/cancel。
+  /// 已提交的直出任务继续在后台跑，用户可去任务队列处理。
+  const stopGeneration = () => {
+    const active = activeRef.current;
+    if (!active) {
+      abortRef.current = null;
+      setSending(false);
+      return;
+    }
+    stoppedMessages.current.add(active.msgId);
+    if (active.kind === "agent") {
+      abortRef.current?.abort();
+      abortRef.current = null;
+    } else {
+      if (active.jobId) stopJobPoll(active.jobId);
+      if (active.conversationId) {
+        void persistDirectStopped(active.conversationId, active.msgId, active.jobId);
+      }
+    }
+    setMessages((prev) => prev.map((m) => (m.id === active.msgId
+      ? { ...m, stopped: true, content: m.content || "已停止" }
+      : m)));
+    activeRef.current = null;
+    setSending(false);
+  };
+
+  /// 重新生成：删掉最后一条 assistant，用同一轮 user 内容重发（旧回复被新回复替换）。
+  const regenerateLast = async () => {
+    if (sending || !sessionId) return;
+    const assistantIdx = messages.length - 1;
+    if (assistantIdx < 0 || messages[assistantIdx]?.role !== "assistant") return;
+    const userIdx = lastIndexWhere(messages.slice(0, assistantIdx), (m) => m.role === "user");
+    if (userIdx < 0) return;
+    const userMsg = messages[userIdx];
+    const kept = messages.slice(0, assistantIdx);
+    setActionError(null);
+    try {
+      await api.post(`chat/conversations/${sessionId}/truncate`, {
+        keepMessages: assistantIdx,
+      });
+      setMessages(kept);
+      await loadSessions();
+      const attachments = userMsg.attachments ?? [];
+      const references = referencesFrom(attachments);
+      if (userMsg.mode === "direct") {
+        await directSend(userMsg.content, references, {
+          appendUser: false, attachments, conversationId: sessionId,
+        });
+      } else {
+        await runAgentChat(userMsg.content, attachments, references, {
+          appendUser: false, conversationId: sessionId,
+        });
+      }
+    } catch (error) {
+      setActionError(`重新生成失败：${(error as Error).message}`);
+      await reloadSession(sessionId);
+    }
+  };
+
+  /// 撤回：删除最后一条 assistant 所在的那一轮（user + assistant 起）。
+  const undoLastRound = async () => {
+    if (sending || !sessionId) return;
+    const assistantIdx = messages.length - 1;
+    if (assistantIdx < 0 || messages[assistantIdx]?.role !== "assistant") return;
+    const userIdx = lastIndexWhere(messages.slice(0, assistantIdx), (m) => m.role === "user");
+    if (userIdx < 0) return;
+    setActionError(null);
+    try {
+      await api.post(`chat/conversations/${sessionId}/truncate`, {
+        keepMessages: userIdx,
+      });
+      await reloadSession(sessionId);
+      await loadSessions();
+    } catch (error) {
+      setActionError(`撤回失败：${(error as Error).message}`);
+    }
+  };
+
+  /// 从某条 assistant 消息分叉：后端复制该消息及之前的所有消息，前端切到新会话。
+  const forkFrom = async (messageId: string) => {
+    setMessageMenu(null);
+    if (!sessionId) return;
+    setActionError(null);
+    try {
+      const forked = await api.post<ChatSession>(
+        `chat/conversations/${sessionId}/fork`, { messageId }
+      );
+      setMessages([]);
+      setSessionId(forked.id);
+      await loadSessions();
+    } catch (error) {
+      setActionError(`分叉失败：${(error as Error).message}`);
+    }
+  };
+
+  const startRename = (session: ChatSession) => {
+    setActionError(null);
+    setSessionMenu(null);
+    renameDone.current = false;
+    setRenamingId(session.id);
+    setRenameDraft(session.title || "新创作");
+  };
+
+  const cancelRename = () => {
+    renameDone.current = true;
+    setRenamingId(null);
+    setRenameDraft("");
+  };
+
+  /// 行内重命名：先本地更新列表，再以服务端结果为准；失败时回读列表。
+  const commitRename = async (id: string) => {
+    if (renameDone.current) return;
+    renameDone.current = true;
+    const title = renameDraft.trim();
+    setRenamingId(null);
+    setRenameDraft("");
+    if (!title) {
+      setActionError("会话标题不能为空");
+      return;
+    }
+    setActionError(null);
+    setSessions((prev) => prev.map((s) => (
+      s.id === id ? { ...s, title, updatedAt: Date.now() } : s
+    )));
+    try {
+      const saved = await api.post<ChatSession>(`chat/conversations/${id}/rename`, { title });
+      setSessions((prev) => prev.map((s) => (s.id === id ? { ...s, ...saved } : s)));
+      await loadSessions();
+    } catch (error) {
+      setActionError(`重命名失败：${(error as Error).message}`);
+      await loadSessions();
     }
   };
 
@@ -1165,6 +1462,13 @@ export default function StudioCreatePage() {
     return !persistedDirectJobs.has(jobId);
   });
   const shownMessages = messages.length > 0 ? messages : fallbackMessages;
+  const lastMessage = messages[messages.length - 1];
+  /// 只有最后一条 assistant 才显示「重新生成 / 撤回」；历史消息只给分叉菜单。
+  const lastAssistantId = lastMessage?.role === "assistant" ? lastMessage.id : null;
+  const menuMessage = messageMenu
+    ? messages.find((msg) => msg.id === messageMenu.msgId) ?? null
+    : null;
+  const menuIsLastAssistant = menuMessage != null && menuMessage.id === lastAssistantId;
 
   return (
     <div style={{ display: "flex", height: "100%", minHeight: 0 }}>
@@ -1212,6 +1516,10 @@ export default function StudioCreatePage() {
                   key={session.id}
                   className={`chat-session-item${session.id === sessionId ? " selected" : ""}`}
                   onClick={() => setSessionId(session.id)}
+                  onDoubleClick={(event) => {
+                    event.preventDefault();
+                    if (renamingId !== session.id) startRename(session);
+                  }}
                   role="button"
                   tabIndex={0}
                   onKeyDown={(event) => {
@@ -1222,20 +1530,45 @@ export default function StudioCreatePage() {
                   }}
                 >
                   <div className="chat-session-main">
-                    <div className="chat-session-title">{session.title || "新创作"}</div>
+                    {renamingId === session.id ? (
+                      <input
+                        className="chat-session-rename"
+                        value={renameDraft}
+                        autoFocus
+                        aria-label="重命名会话"
+                        onClick={(event) => event.stopPropagation()}
+                        onDoubleClick={(event) => event.stopPropagation()}
+                        onChange={(event) => setRenameDraft(event.target.value)}
+                        onBlur={() => {
+                          if (!renameDone.current) void commitRename(session.id);
+                        }}
+                        onKeyDown={(event) => {
+                          if (event.key === "Enter") {
+                            event.preventDefault();
+                            event.currentTarget.blur();
+                          } else if (event.key === "Escape") {
+                            event.preventDefault();
+                            cancelRename();
+                          }
+                        }}
+                      />
+                    ) : (
+                      <div className="chat-session-title">{session.title || "新创作"}</div>
+                    )}
                     <div className="chat-session-preview">
                       {session.updatedAt ? new Date(session.updatedAt).toLocaleString() : ""}
                     </div>
                   </div>
                   <button
                     className="chat-session-more"
-                    title="删除会话"
+                    title="重命名 / 删除会话"
                     onClick={(event) => {
                       event.stopPropagation();
-                      void deleteSession(session.id);
+                      setSessionMenu({ sessionId: session.id, anchor: event.currentTarget });
                     }}
+                    onDoubleClick={(event) => event.stopPropagation()}
                   >
-                    <DeleteIcon size={16} />
+                    <MoreVertIcon size={16} />
                   </button>
                 </div>
               ))
@@ -1447,6 +1780,49 @@ export default function StudioCreatePage() {
                       ))}
                     </div>
                   )}
+                  {msg.stopped && (
+                    <div className="chat-msg-stopped">
+                      <span className="studio-chip">已停止</span>
+                    </div>
+                  )}
+                  {msg.role === "assistant" && (
+                    <div className="chat-msg-actions">
+                      {msg.id === lastAssistantId && (
+                        <>
+                          <button
+                            type="button"
+                            className="chat-msg-action"
+                            disabled={sending}
+                            onClick={() => void regenerateLast()}
+                          >
+                            重新生成
+                          </button>
+                          <button
+                            type="button"
+                            className="chat-msg-action"
+                            disabled={sending}
+                            onClick={() => void undoLastRound()}
+                          >
+                            撤回
+                          </button>
+                        </>
+                      )}
+                      {isServerMessageId(msg.id) && (
+                        <button
+                          type="button"
+                          className="chat-msg-menu"
+                          title="消息操作"
+                          aria-label="消息操作"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            setMessageMenu({ msgId: msg.id, anchor: event.currentTarget });
+                          }}
+                        >
+                          <MoreVertIcon size={16} />
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
             ))
@@ -1456,17 +1832,19 @@ export default function StudioCreatePage() {
         {/* 输入条：标签 + 参数 chips + 估价 + 发送 */}
         <div className="studio-composer">
           <div className="studio-composer-top">
-            <div className="studio-mode-switch" role="group" aria-label="生成方式">
+            <div className="media-segmented" role="group" aria-label="生成方式">
               <button
                 type="button"
-                className={genMode === "agent" ? "is-active" : ""}
+                className={genMode === "agent" ? "active" : ""}
+                aria-pressed={genMode === "agent"}
                 onClick={() => setGenMode("agent")}
               >
                 Agent 模式
               </button>
               <button
                 type="button"
-                className={genMode === "direct" ? "is-active" : ""}
+                className={genMode === "direct" ? "active" : ""}
+                aria-pressed={genMode === "direct"}
                 onClick={() => setGenMode("direct")}
               >
                 直接生成
@@ -1504,6 +1882,7 @@ export default function StudioCreatePage() {
             onPreview={openAttachment}
           />
           {attachError && <div className="studio-note is-error">{attachError}</div>}
+          {actionError && <div className="studio-note is-error">{actionError}</div>}
           <textarea
             className="studio-composer-input"
             value={text}
@@ -1584,56 +1963,82 @@ export default function StudioCreatePage() {
             <span className="studio-composer-spacer" />
 
             {mode === "image" && (
-              <div className="studio-chip-group" role="group" aria-label="画幅">
-                {RATIOS.map((item) => (
-                  <button
-                    key={item.key}
-                    type="button"
-                    className={`studio-chip-btn${ratio === item.key ? " is-active" : ""}`}
-                    onClick={() => setRatio(item.key)}
-                  >
-                    {item.label}
-                  </button>
-                ))}
+              <div className="studio-field">
+                <span>画幅</span>
+                <div className="media-segmented" role="group" aria-label="画幅">
+                  {RATIOS.map((item) => (
+                    <button
+                      key={item.key}
+                      type="button"
+                      className={ratio === item.key ? "active" : ""}
+                      aria-pressed={ratio === item.key}
+                      onClick={() => setRatio(item.key)}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
               </div>
             )}
 
             {mode === "image" && (
-              <div className="studio-chip-group" role="group" aria-label="张数">
-                {[1, 2, 3, 4].map((value) => (
-                  <button
-                    key={value}
-                    type="button"
-                    className={`studio-chip-btn${count === value ? " is-active" : ""}`}
-                    onClick={() => setCount(value)}
-                  >
-                    ×{value}
-                  </button>
-                ))}
+              <div className="studio-field">
+                <span>张数</span>
+                <div className="media-segmented" role="group" aria-label="张数">
+                  {[1, 2, 3, 4].map((value) => (
+                    <button
+                      key={value}
+                      type="button"
+                      className={count === value ? "active" : ""}
+                      aria-pressed={count === value}
+                      onClick={() => setCount(value)}
+                    >
+                      ×{value}
+                    </button>
+                  ))}
+                </div>
               </div>
             )}
 
-            <div className="studio-chip-group" role="group" aria-label="档位">
-              <button
-                type="button"
-                className={`studio-chip-btn${quality === "draft" ? " is-active" : ""}`}
-                onClick={() => setQuality("draft")}
-              >
-                草稿
-              </button>
-              <button
-                type="button"
-                className={`studio-chip-btn${quality === "final" ? " is-active" : ""}`}
-                onClick={() => setQuality("final")}
-              >
-                正式
-              </button>
+            <div className="studio-field">
+              <span>档位</span>
+              <div className="media-segmented" role="group" aria-label="生成档位">
+                <button
+                  type="button"
+                  className={quality === "draft" ? "active" : ""}
+                  aria-pressed={quality === "draft"}
+                  onClick={() => setQuality("draft")}
+                >
+                  草稿
+                </button>
+                <button
+                  type="button"
+                  className={quality === "final" ? "active" : ""}
+                  aria-pressed={quality === "final"}
+                  onClick={() => setQuality("final")}
+                >
+                  正式
+                </button>
+              </div>
             </div>
 
             <span className="studio-estimate" title="按所选模型与参数预估">
               ≈ {estimate != null ? `¥${(estimate / 100).toFixed(2)}` : "—"}
             </span>
 
+            {sending && (
+              <button
+                type="button"
+                className="btn btn-text studio-stop"
+                onClick={stopGeneration}
+                title={genMode === "direct"
+                  ? "停止轮询任务（已提交的任务不会取消）"
+                  : "停止生成"}
+              >
+                <span className="studio-stop-mark" aria-hidden="true" />
+                停止
+              </button>
+            )}
             <button
               className="btn btn-raised studio-send"
               onClick={() => void send()}
@@ -1655,6 +2060,70 @@ export default function StudioCreatePage() {
           loadText={loadAttachmentText}
         />
       )}
+
+      {/* 会话列表项菜单：重命名 / 删除（双击标题也能重命名）。 */}
+      <PopupMenu
+        open={sessionMenu != null}
+        anchor={sessionMenu?.anchor ?? null}
+        onClose={() => setSessionMenu(null)}
+      >
+        <PopupItem
+          onClick={() => {
+            const id = sessionMenu?.sessionId;
+            const session = sessions.find((item) => item.id === id);
+            setSessionMenu(null);
+            if (session) startRename(session);
+          }}
+        >
+          重命名
+        </PopupItem>
+        <PopupItem
+          danger
+          onClick={() => {
+            const id = sessionMenu?.sessionId;
+            setSessionMenu(null);
+            if (id) void deleteSession(id);
+          }}
+        >
+          删除会话
+        </PopupItem>
+      </PopupMenu>
+
+      {/* assistant 消息菜单：从这条消息分叉；最后一条还带重新生成 / 撤回。 */}
+      <PopupMenu
+        open={messageMenu != null}
+        anchor={messageMenu?.anchor ?? null}
+        onClose={() => setMessageMenu(null)}
+      >
+        <PopupItem
+          onClick={() => {
+            if (messageMenu) void forkFrom(messageMenu.msgId);
+          }}
+        >
+          从这里分叉
+        </PopupItem>
+        {menuIsLastAssistant && (
+          <>
+            <PopupItem
+              onClick={() => {
+                setMessageMenu(null);
+                void regenerateLast();
+              }}
+            >
+              重新生成
+            </PopupItem>
+            <PopupItem
+              danger
+              onClick={() => {
+                setMessageMenu(null);
+                void undoLastRound();
+              }}
+            >
+              撤回
+            </PopupItem>
+          </>
+        )}
+      </PopupMenu>
     </div>
   );
 }

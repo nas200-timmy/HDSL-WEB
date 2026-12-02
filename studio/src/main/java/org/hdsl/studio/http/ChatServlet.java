@@ -38,6 +38,8 @@ import org.jetbrains.annotations.Nullable;
  *   <li>POST /api/chat/conversations          新建空会话</li>
  *   <li>GET  /api/chat/conversations/{id}     会话详情 + 全部消息</li>
  *   <li>POST /api/chat/conversations/{id}/rename  重命名</li>
+ *   <li>POST /api/chat/conversations/{id}/truncate 截断消息（撤回最后一轮）</li>
+ *   <li>POST /api/chat/conversations/{id}/fork    从某条消息分叉出新会话</li>
  *   <li>POST /api/chat/conversations/{id}/messages 追加一条消息（直出结果落档）</li>
  *   <li>DELETE /api/chat/conversations/{id}   删除</li>
  *   <li>GET/POST /api/chat/settings           对话设置（直出结果是否进入上下文）</li>
@@ -232,6 +234,122 @@ public final class ChatServlet extends HttpServlet {
                         .updateMedia(provider, model);
                 JsonObject o = loadSession(id);
                 o.add("messages", loadMessages(id));
+                Json.ok(res, o);
+                return;
+            }
+            if (path.startsWith("/conversations/") && path.endsWith("/truncate")) {
+                String id = path.substring("/conversations/".length(),
+                        path.length() - "/truncate".length());
+                if (loadSession(id) == null) {
+                    Json.error(res, 404, "not_found", "会话不存在");
+                    return;
+                }
+                List<String> messageIds = messageIds(id);
+                int keep;
+                if (body.has("keepMessages") && body.get("keepMessages").isJsonPrimitive()) {
+                    keep = body.get("keepMessages").getAsInt();
+                    if (keep < 0) {
+                        Json.error(res, 400, "invalid_params", "keepMessages 不能为负数");
+                        return;
+                    }
+                } else if (body.has("messageId") && !body.get("messageId").isJsonNull()) {
+                    String messageId = body.get("messageId").getAsString();
+                    keep = messageIds.indexOf(messageId);
+                    if (keep < 0) {
+                        Json.error(res, 404, "message_not_found", "消息不存在");
+                        return;
+                    }
+                } else {
+                    Json.error(res, 400, "invalid_params", "需要 keepMessages 或 messageId");
+                    return;
+                }
+                keep = Math.min(keep, messageIds.size());
+                int deleted = 0;
+                for (int i = keep; i < messageIds.size(); i++) {
+                    try (PreparedStatement ps = db.conn().prepareStatement(
+                            "DELETE FROM message WHERE id = ? AND conversation_id = ?")) {
+                        ps.setString(1, messageIds.get(i));
+                        ps.setString(2, id);
+                        deleted += ps.executeUpdate();
+                    }
+                }
+                long updatedAt = System.currentTimeMillis();
+                try (PreparedStatement ps = db.conn().prepareStatement(
+                        "UPDATE conversation SET updated_at = ? WHERE id = ?")) {
+                    ps.setLong(1, updatedAt);
+                    ps.setString(2, id);
+                    ps.executeUpdate();
+                }
+                JsonObject o = new JsonObject();
+                o.addProperty("ok", true);
+                o.addProperty("deleted", deleted);
+                o.addProperty("remaining", messageIds.size() - deleted);
+                o.addProperty("updatedAt", updatedAt);
+                Json.ok(res, o);
+                return;
+            }
+            if (path.startsWith("/conversations/") && path.endsWith("/fork")) {
+                String id = path.substring("/conversations/".length(),
+                        path.length() - "/fork".length());
+                JsonObject source = loadSession(id);
+                if (source == null) {
+                    Json.error(res, 404, "not_found", "会话不存在");
+                    return;
+                }
+                String messageId = str(body, "messageId");
+                if (messageId == null || messageId.isBlank()) {
+                    Json.error(res, 400, "invalid_params", "messageId 不能为空");
+                    return;
+                }
+                List<MessageRow> rows = messageRows(id);
+                int cut = -1;
+                for (int i = 0; i < rows.size(); i++) {
+                    if (rows.get(i).id().equals(messageId)) {
+                        cut = i;
+                        break;
+                    }
+                }
+                if (cut < 0) {
+                    Json.error(res, 404, "message_not_found", "消息不存在");
+                    return;
+                }
+                String newId = UUID.randomUUID().toString();
+                String sourceTitle = source.has("title") && !source.get("title").isJsonNull()
+                        ? source.get("title").getAsString() : "新会话";
+                String title = (sourceTitle.isBlank() ? "新会话" : sourceTitle) + " · 分叉";
+                long now = System.currentTimeMillis();
+                try (PreparedStatement ps = db.conn().prepareStatement("""
+                        INSERT INTO conversation(id, project_id, title, created_at, updated_at,
+                            llm_service, llm_model, media_provider, media_model, reasoning_effort)
+                        SELECT ?, project_id, ?, ?, ?, llm_service, llm_model, media_provider,
+                            media_model, reasoning_effort
+                        FROM conversation WHERE id = ?""")) {
+                    ps.setString(1, newId);
+                    ps.setString(2, title);
+                    ps.setLong(3, now);
+                    ps.setLong(4, now);
+                    ps.setString(5, id);
+                    ps.executeUpdate();
+                }
+                for (int i = 0; i <= cut; i++) {
+                    MessageRow row = rows.get(i);
+                    try (PreparedStatement ps = db.conn().prepareStatement(
+                            "INSERT INTO message(id, conversation_id, role, content, reasoning,"
+                                    + " tool_calls_json, attachments_json, created_at)"
+                                    + " VALUES(?,?,?,?,?,?,?,?)")) {
+                        ps.setString(1, UUID.randomUUID().toString());
+                        ps.setString(2, newId);
+                        ps.setString(3, row.role());
+                        ps.setString(4, row.content());
+                        ps.setString(5, row.reasoning());
+                        ps.setString(6, row.toolCallsJson());
+                        ps.setString(7, row.attachmentsJson());
+                        ps.setLong(8, row.createdAt());
+                        ps.executeUpdate();
+                    }
+                }
+                JsonObject o = loadSession(newId);
+                o.addProperty("copiedMessages", cut + 1);
                 Json.ok(res, o);
                 return;
             }
@@ -430,6 +548,13 @@ public final class ChatServlet extends HttpServlet {
             return;
         }
         String conversationId = str(body, "conversationId");
+        // 重新生成：沿用最后一条 user 消息，不再写一条重复的 user；必须是已有会话。
+        boolean regenerate = body.has("regenerate") && body.get("regenerate").isJsonPrimitive()
+                && body.get("regenerate").getAsBoolean();
+        if (regenerate && conversationId == null) {
+            Json.error(res, 400, "invalid_params", "重新生成需要 conversationId");
+            return;
+        }
         String projectId = str(body, "projectId");
         String llmService = str(body, "llm");
         String llmModel = str(body, "model");
@@ -518,7 +643,7 @@ public final class ChatServlet extends HttpServlet {
             } else {
                 rememberChoices(conversationId, llmService, llmModel, mediaProvider, mediaModel,
                         reasoningEffort);
-                retitleIfPlaceholder(conversationId, text);
+                if (!regenerate) retitleIfPlaceholder(conversationId, text);
             }
             JsonObject meta = new JsonObject();
             meta.addProperty("conversationId", conversationId);
@@ -527,9 +652,11 @@ public final class ChatServlet extends HttpServlet {
             send(out, "meta", meta);
             // 输入条附件与这条 user 消息一起落库：刷新会话能看到缩略图，
             // AgentLoop 读历史时也能按 assetId 把图片附给视觉模型。
-            JsonArray attachments = collectAttachments(body);
-            saveMessage(conversationId, "user", text, null, null,
-                    serializeAttachments(attachments));
+            if (!regenerate) {
+                JsonArray attachments = collectAttachments(body);
+                saveMessage(conversationId, "user", text, null, null,
+                        serializeAttachments(attachments));
+            }
 
             JsonArray history = loadHistory(conversationId);
             AgentLoop.Sink sink = new AgentLoop.Sink() {
@@ -676,6 +803,39 @@ public final class ChatServlet extends HttpServlet {
                 ? null : ModelKinds.classify(rs.getString(8)));
         o.addProperty("reasoningEffort", rs.getString(9));
         return o;
+    }
+
+    /** 会话内按落库顺序（created_at, rowid）排列的消息 id。 */
+    private List<String> messageIds(String conversationId) throws SQLException {
+        List<String> out = new ArrayList<>();
+        try (PreparedStatement ps = db.conn().prepareStatement(
+                "SELECT id FROM message WHERE conversation_id = ? ORDER BY created_at, rowid")) {
+            ps.setString(1, conversationId);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) out.add(rs.getString(1));
+            }
+        }
+        return out;
+    }
+
+    /** 分叉复制用的完整消息行（含 v9 的 attachments_json，不能丢）。 */
+    private record MessageRow(String id, String role, String content, String reasoning,
+                              String toolCallsJson, String attachmentsJson, long createdAt) {}
+
+    private List<MessageRow> messageRows(String conversationId) throws SQLException {
+        List<MessageRow> out = new ArrayList<>();
+        try (PreparedStatement ps = db.conn().prepareStatement("""
+                SELECT id, role, content, reasoning, tool_calls_json, attachments_json, created_at
+                FROM message WHERE conversation_id = ? ORDER BY created_at, rowid""")) {
+            ps.setString(1, conversationId);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    out.add(new MessageRow(rs.getString(1), rs.getString(2), rs.getString(3),
+                            rs.getString(4), rs.getString(5), rs.getString(6), rs.getLong(7)));
+                }
+            }
+        }
+        return out;
     }
 
     private JsonArray loadMessages(String conversationId) throws SQLException {

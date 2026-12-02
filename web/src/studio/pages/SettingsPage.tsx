@@ -477,13 +477,7 @@ export default function StudioSettingsPage() {
           </div>
         </header>
 
-        <label className="studio-chat-settings-row">
-          <input
-            type="checkbox"
-            checked={chatSettings?.directInContext ?? false}
-            disabled={savingChat || !chatSettings}
-            onChange={(event) => void toggleDirectInContext(event.target.checked)}
-          />
+        <div className="studio-chat-settings-row">
           <span className="studio-row-main">
             <span className="studio-row-title">直出结果进入模型上下文</span>
             <span className="studio-row-sub">
@@ -491,7 +485,23 @@ export default function StudioSettingsPage() {
               避免「直接生成」的内容被模型当成对话上下文。
             </span>
           </span>
-        </label>
+          <span className="studio-row-side">
+            <span className="studio-muted" style={{ fontSize: 12 }}>
+              {(chatSettings?.directInContext ?? false) ? "已开启" : "已关闭"}
+            </span>
+            <button
+              type="button"
+              className={`switch${chatSettings?.directInContext ? " on" : ""}`}
+              role="switch"
+              aria-checked={chatSettings?.directInContext ?? false}
+              aria-label="直出结果进入模型上下文"
+              title={(chatSettings?.directInContext ?? false) ? "当前：开" : "当前：关"}
+              style={{ border: 0, padding: 0 }}
+              disabled={savingChat || !chatSettings}
+              onClick={() => void toggleDirectInContext(!(chatSettings?.directInContext ?? false))}
+            />
+          </span>
+        </div>
         {feedback.chat && <div className={`studio-note is-${feedback.chat.tone}`}>{feedback.chat.text}</div>}
       </section>
 
