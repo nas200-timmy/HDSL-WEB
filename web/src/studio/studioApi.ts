@@ -143,7 +143,7 @@ export function providerLabel(id: string): string {
     placeholder: "内置演示",
     siliconflow: "硅基流动",
     fal: "fal.ai",
-    qianwen: "千问视频（万相）",
+    qianwen: "千问 MaaS（图/视频）",
     bailian: "阿里云百炼",
     comfyui: "ComfyUI",
   };

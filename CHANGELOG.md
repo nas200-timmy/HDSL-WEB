@@ -15,6 +15,11 @@
   Studio 前端，build 阶段去掉 `-PstudioNoWeb` 与 dist COPY。
 - **账户与同伴**：新增 `/api/studio/accounts`、`/api/studio/peers`；设置页能看面板
   账户与可代打的实例。后端消费面板 key 仍是下一步（当前仍用自己的保险库）。
+- **Token Plan 图/视频接入**：`qianwen` 供应商新增同步图片生成
+  （`/services/aigc/multimodal-generation/generation`，`qwen-image-3.0-pro` 等），
+  与异步视频（`wan3.0-video`）共用一个供应商；媒体 key 优先从面板
+  `alibaba-token-plan` 账户播种（base=token-plan 主机），没有订阅时退回百炼按量。
+  同步图片请求不带 `X-DashScope-Async`（带了会被 Token Plan 网关 403）。
 - **万相视频改为原生实现，删掉 wan-cli**：新增 `qianwen` 供应商，直接调
   千问 AI 平台 `video-synthesis`（建任务 → 轮询 `/tasks/{id}` → 下载 mp4），
   首帧/尾帧用素材字节内联成 base64 data URL；支持 T2V/I2V/FLF2V。

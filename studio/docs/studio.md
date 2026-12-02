@@ -280,10 +280,14 @@ public interface JobHandle {
 （kling T2V/I2V、flux）、`qianwen`（万相视频，原生 HTTP）、`bailian`（DashScope 原生异步）、
 `comfyui`（面板里跑的节点工作台）。
 
-> `qianwen` 直接用千问 AI 平台的 API Key 调 `video-synthesis`
-> （`POST /services/aigc/video-generation/video-synthesis` 建任务，
-> `GET /tasks/{id}` 轮询），**不再安装 npm 的 wan-cli**；首帧/尾帧以 base64
-> data URL 内联，素材不必公开可访问。
+> `qianwen` 直接用千问 AI 平台 / Token Plan 的 API Key：
+> **视频**走 `POST /services/aigc/video-generation/video-synthesis`（`X-DashScope-Async: enable`）
+> 建任务、`GET /tasks/{id}` 轮询，`wan3.0-video` / wan2.7 / 2.6 / 2.5 都可选；
+> **图片**走同步接口 `POST /services/aigc/multimodal-generation/generation`
+> （`qwen-image-3.0-pro` / `wan2.7-image`），**不能带异步头**——Token Plan 网关会以
+> `current user api does not support asynchronous calls` 拒绝。
+> 首帧/尾帧以 base64 data URL 内联，素材不必公开可访问；**不再安装 npm 的 wan-cli**。
+> 面板里的 Token Plan 账户会被自动接成该供应商的媒体 key（视频/图片都走订阅额度）。
 
 #### 密钥池与路由
 

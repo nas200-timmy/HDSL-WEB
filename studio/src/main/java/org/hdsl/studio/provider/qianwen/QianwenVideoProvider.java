@@ -61,6 +61,13 @@ public final class QianwenVideoProvider implements MediaProvider {
 
     public interface Transport {
         JsonObject post(String url, String key, JsonObject body) throws Exception;
+
+        /// 同步接口（图片生成）不能带 X-DashScope-Async：Token Plan 网关会以
+        /// "current user api does not support asynchronous calls" 拒绝。
+        default JsonObject postSync(String url, String key, JsonObject body) throws Exception {
+            return post(url, key, body);
+        }
+
         JsonObject get(String url, String key) throws Exception;
         byte[] download(String url) throws Exception;
     }
@@ -74,6 +81,20 @@ public final class QianwenVideoProvider implements MediaProvider {
                     .header("Authorization", "Bearer " + key)
                     .header("Content-Type", "application/json")
                     .header("X-DashScope-Async", "enable")
+                    .POST(HttpRequest.BodyPublishers.ofString(body.toString()))
+                    .build();
+            HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() != 200) {
+                throw apiError(response.statusCode(), response.body());
+            }
+            return JsonParser.parseString(response.body()).getAsJsonObject();
+        }
+
+        @Override
+        public JsonObject postSync(String url, String key, JsonObject body) throws Exception {
+            HttpRequest request = HttpRequest.newBuilder(URI.create(url))
+                    .header("Authorization", "Bearer " + key)
+                    .header("Content-Type", "application/json")
                     .POST(HttpRequest.BodyPublishers.ofString(body.toString()))
                     .build();
             HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
@@ -124,13 +145,17 @@ public final class QianwenVideoProvider implements MediaProvider {
 
     @Override
     public Set<Capability> capabilities() {
-        return Set.of(Capability.T2V, Capability.I2V, Capability.FLF2V);
+        return Set.of(Capability.T2I, Capability.T2V, Capability.I2V, Capability.FLF2V);
     }
 
     @Override
     public List<ModelSpec> models() {
         // 兜底清单；真实可用模型以平台控制台为准，设置页可改地址/拉取。
         return List.of(
+                image("qwen-image-3.0-pro", "3.0", 30),
+                image("wan2.7-image", "2.7", 25),
+                image("wan2.7-image-pro", "2.7", 50),
+                spec("wan3.0-video", "3.0", 60),
                 spec("wan2.7-t2v", "2.7", 60),
                 spec("wan2.6-t2v", "2.6", 50),
                 spec("wan2.5-t2v-preview", "2.5", 40),
@@ -139,6 +164,18 @@ public final class QianwenVideoProvider implements MediaProvider {
                 spec("wan2.6-i2v", "2.6", 50),
                 spec("wan2.5-i2v-preview", "2.5", 40),
                 spec("wan2.2-i2v-plus", "2.2", 50));
+    }
+
+    private static ModelSpec image(String id, String version, long cents) {
+        JsonObject schema = JsonParser.parseString("""
+                {"type":"object","properties":{
+                  "prompt":{"type":"string","title":"提示词"},
+                  "size":{"type":"string","title":"尺寸","default":"1024*1024"},
+                  "n":{"type":"integer","title":"张数","minimum":1,"maximum":4,"default":1}
+                }}
+                """).getAsJsonObject();
+        return new ModelSpec(id, version, schema, new JsonObject(),
+                new ModelSpec.Pricing(cents, "image"), true, false, null);
     }
 
     private static ModelSpec spec(String id, String version, long centsPerSecond) {
@@ -155,6 +192,14 @@ public final class QianwenVideoProvider implements MediaProvider {
 
     @Override
     public long estimateCents(GenerateRequest r) {
+        if (r.capability() == Capability.T2I || r.model().contains("image")) {
+            int n = r.params().has("n") ? Math.max(1, r.params().get("n").getAsInt()) : 1;
+            long unit = 30;
+            for (ModelSpec spec : models()) {
+                if (spec.id().equals(r.model())) unit = spec.pricing().unitCents();
+            }
+            return unit * n;
+        }
         int seconds = duration(r.params());
         String resolution = resolution(r.params());
         long rate = switch (resolution) {
@@ -191,6 +236,9 @@ public final class QianwenVideoProvider implements MediaProvider {
 
     @Override
     public JobHandle submit(GenerateRequest r) throws ProviderException {
+        if (r.capability() == Capability.T2I || r.model().contains("image")) {
+            return submitImage(r);
+        }
         String key;
         String base;
         try {
@@ -310,15 +358,125 @@ public final class QianwenVideoProvider implements MediaProvider {
     /// 给用户看的一句话。
     static String messageOf(ApiException error) {
         String detail = error.detail == null || error.detail.isBlank() ? "" : "：" + error.detail;
-        if (error.status == 401 || error.status == 403) {
-            return "千问视频鉴权失败（" + (error.code == null ? "HTTP " + error.status : error.code)
+        if (error.status == 401 || (error.status == 403
+                && (error.code == null || error.code.toLowerCase().contains("apikey")))) {
+            return "千问鉴权失败（" + (error.code == null ? "HTTP " + error.status : error.code)
                     + "）" + detail + "。请用千问 AI 平台的 API Key，不是 wan-sk. 开头的 Wan AccessKey";
+        }
+        if (error.status == 403) {
+            return "千问接口拒绝（403 " + (error.code == null ? "" : error.code) + "）" + detail;
         }
         if (error.status == 429) {
             return "千问视频限流（HTTP 429）" + detail;
         }
         return "千问视频调用失败（HTTP " + error.status
                 + (error.code == null ? "" : " " + error.code) + "）" + detail;
+    }
+
+    /// 同步图片生成：`/services/aigc/multimodal-generation/generation` 直接返回图片 URL。
+    private JobHandle submitImage(GenerateRequest r) throws ProviderException {
+        String key;
+        String base;
+        try {
+            ProviderKeys.Resolved resolved = keys.resolve("qianwen");
+            if (resolved == null || resolved.apiKey() == null || resolved.apiKey().isBlank()) {
+                throw new ProviderException("invalid_params",
+                        "还没有配置千问 API Key（设置 → 媒体供应商）");
+            }
+            key = resolved.apiKey();
+            base = normalizeBase(resolved.baseUrl());
+        } catch (ProviderException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new ProviderException("internal", "读取千问配置失败", e);
+        }
+
+        String prompt = r.params().has("prompt") ? r.params().get("prompt").getAsString() : "";
+        String size = r.params().has("size") ? r.params().get("size").getAsString() : "1024*1024";
+        size = size.replace('x', '*');   // 官方图片接口用 1024*1024，输入条给的是 1024x1024
+        int n = r.params().has("n") ? Math.max(1, Math.min(4, r.params().get("n").getAsInt())) : 1;
+
+        JsonObject text = new JsonObject();
+        text.addProperty("text", prompt);
+        JsonArray content = new JsonArray();
+        content.add(text);
+        JsonObject message = new JsonObject();
+        message.addProperty("role", "user");
+        message.add("content", content);
+        JsonArray messages = new JsonArray();
+        messages.add(message);
+
+        JsonObject input = new JsonObject();
+        input.add("messages", messages);
+        JsonObject parameters = new JsonObject();
+        parameters.addProperty("size", size);
+        parameters.addProperty("n", n);
+
+        JsonObject body = new JsonObject();
+        body.addProperty("model", r.model());
+        body.add("input", input);
+        body.add("parameters", parameters);
+
+        try {
+            JsonObject response = transport.postSync(
+                    base + "/services/aigc/multimodal-generation/generation", key, body);
+            String url = firstImageUrl(response);
+            if (url == null) {
+                throw new ProviderException("provider_unavailable", "千问图片没有返回图片 URL：" + response);
+            }
+            byte[] bytes = transport.download(url);
+            Long seed = r.params().has("seed") && !r.params().get("seed").isJsonNull()
+                    ? r.params().get("seed").getAsLong() : null;
+            List<ArtifactDraft> drafts = new ArrayList<>();
+            drafts.add(new ArtifactDraft(bytes, "image/png", prompt, seed,
+                    r.params().deepCopy()));
+            return new CompletedHandle(drafts, r);
+        } catch (ProviderException e) {
+            throw e;
+        } catch (ApiException e) {
+            throw new ProviderException(codeOf(e), messageOf(e), e);
+        } catch (Exception e) {
+            throw new ProviderException("provider_unavailable", "千问图片调用失败：" + e.getMessage(), e);
+        }
+    }
+
+    private static String firstImageUrl(JsonObject response) {
+        try {
+            JsonArray choices = response.getAsJsonObject("output").getAsJsonArray("choices");
+            for (JsonElement choice : choices) {
+                JsonArray content = choice.getAsJsonObject()
+                        .getAsJsonObject("message").getAsJsonArray("content");
+                for (JsonElement part : content) {
+                    JsonObject object = part.getAsJsonObject();
+                    if (object.has("image")) return object.get("image").getAsString();
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
+    }
+
+    /// 同步供应商（图片）也包成异步句柄：提交即完成。
+    private static final class CompletedHandle implements JobHandle {
+        private final List<ArtifactDraft> drafts;
+        private final GenerateRequest request;
+
+        CompletedHandle(List<ArtifactDraft> drafts, GenerateRequest request) {
+            this.drafts = drafts;
+            this.request = request;
+        }
+
+        @Override public String externalId() { return "sync"; }
+
+        @Override
+        public PollResult poll() {
+            return new PollResult(JobState.DONE, 1, null, null, null);
+        }
+
+        @Override
+        public List<ArtifactDraft> collect() {
+            return drafts;
+        }
     }
 
     private static JsonObject mediaItem(String type, String url) {
