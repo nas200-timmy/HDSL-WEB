@@ -44,6 +44,21 @@ public final class QianwenVideoProvider implements MediaProvider {
 
     public static final String DEFAULT_BASE = "https://maas.qianwenaiapi.com/api/v1";
 
+    /// 平台返回的结构化错误（HTTP 非 200）。保留 code 以便分类重试。
+    public static final class ApiException extends Exception {
+        public final int status;
+        public final String code;
+        public final String detail;
+
+        ApiException(int status, String code, String detail) {
+            super((code == null ? "HTTP " + status : code)
+                    + (detail == null || detail.isBlank() ? "" : ": " + detail));
+            this.status = status;
+            this.code = code;
+            this.detail = detail;
+        }
+    }
+
     public interface Transport {
         JsonObject post(String url, String key, JsonObject body) throws Exception;
         JsonObject get(String url, String key) throws Exception;
@@ -63,8 +78,7 @@ public final class QianwenVideoProvider implements MediaProvider {
                     .build();
             HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
             if (response.statusCode() != 200) {
-                throw new IllegalStateException("千问视频 HTTP " + response.statusCode() + ": "
-                        + response.body().substring(0, Math.min(240, response.body().length())));
+                throw apiError(response.statusCode(), response.body());
             }
             return JsonParser.parseString(response.body()).getAsJsonObject();
         }
@@ -77,7 +91,7 @@ public final class QianwenVideoProvider implements MediaProvider {
                     .build();
             HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
             if (response.statusCode() != 200) {
-                throw new IllegalStateException("千问视频 HTTP " + response.statusCode());
+                throw apiError(response.statusCode(), response.body());
             }
             return JsonParser.parseString(response.body()).getAsJsonObject();
         }
@@ -261,9 +275,50 @@ public final class QianwenVideoProvider implements MediaProvider {
             return new Handle(base, key, taskId, r, transport);
         } catch (ProviderException e) {
             throw e;
+        } catch (ApiException e) {
+            throw new ProviderException(codeOf(e), messageOf(e), e);
         } catch (Exception e) {
             throw new ProviderException("provider_unavailable", "千问视频调用失败：" + e.getMessage(), e);
         }
+    }
+
+    private static ApiException apiError(int status, String body) {
+        String code = null;
+        String message = null;
+        try {
+            JsonObject json = JsonParser.parseString(body).getAsJsonObject();
+            if (json.has("code")) code = json.get("code").getAsString();
+            if (json.has("message")) message = json.get("message").getAsString();
+        } catch (Exception ignored) {
+            message = body == null ? null : body.substring(0, Math.min(200, body.length()));
+        }
+        return new ApiException(status, code, message);
+    }
+
+    /// 平台错误 → 任务错误码（决定能不能重试）。
+    static String codeOf(ApiException error) {
+        if (error.status == 401 || error.status == 403) return "unauthorized";
+        if (error.status == 429) return "rate_limited";
+        String code = error.code == null ? "" : error.code.toLowerCase();
+        if (code.contains("balance") || code.contains("arrear") || code.contains("quota")
+                || error.status == 402) {
+            return "insufficient_balance";
+        }
+        return "provider_unavailable";
+    }
+
+    /// 给用户看的一句话。
+    static String messageOf(ApiException error) {
+        String detail = error.detail == null || error.detail.isBlank() ? "" : "：" + error.detail;
+        if (error.status == 401 || error.status == 403) {
+            return "千问视频鉴权失败（" + (error.code == null ? "HTTP " + error.status : error.code)
+                    + "）" + detail + "。请用千问 AI 平台的 API Key，不是 wan-sk. 开头的 Wan AccessKey";
+        }
+        if (error.status == 429) {
+            return "千问视频限流（HTTP 429）" + detail;
+        }
+        return "千问视频调用失败（HTTP " + error.status
+                + (error.code == null ? "" : " " + error.code) + "）" + detail;
     }
 
     private static JsonObject mediaItem(String type, String url) {
@@ -326,9 +381,12 @@ public final class QianwenVideoProvider implements MediaProvider {
             boolean rejected = response.statusCode() == 401 || response.statusCode() == 403;
             result.addProperty("ok", !rejected);
             result.addProperty("latencyMs", 0);
-            result.addProperty("hint", rejected
-                    ? "API Key 无效或未授权（HTTP " + response.statusCode() + "）"
-                    : "API Key 已通过鉴权（任务号不存在属正常）");
+            if (rejected) {
+                ApiException error = apiError(response.statusCode(), response.body());
+                result.addProperty("hint", messageOf(error));
+            } else {
+                result.addProperty("hint", "API Key 已通过鉴权（任务号不存在属正常）");
+            }
         } catch (Exception e) {
             result.addProperty("ok", false);
             result.addProperty("hint", "连不上千问视频接口：" + e.getMessage());
@@ -381,6 +439,8 @@ public final class QianwenVideoProvider implements MediaProvider {
                     case "PENDING" -> new PollResult(JobState.RUNNING, 0.1, null, null, null);
                     default -> new PollResult(JobState.RUNNING, 0.5, null, null, null);
                 };
+            } catch (ApiException e) {
+                return new PollResult(JobState.FAILED, 0, null, codeOf(e), messageOf(e));
             } catch (Exception e) {
                 return new PollResult(JobState.RUNNING, 0.5, null, null, null);
             }
@@ -410,6 +470,8 @@ public final class QianwenVideoProvider implements MediaProvider {
                 return drafts;
             } catch (ProviderException e) {
                 throw e;
+            } catch (ApiException e) {
+                throw new ProviderException(codeOf(e), messageOf(e), e);
             } catch (Exception e) {
                 throw new ProviderException("provider_unavailable", "收集千问视频产物失败：" + e.getMessage(), e);
             }
