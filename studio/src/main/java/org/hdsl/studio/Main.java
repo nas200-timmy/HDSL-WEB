@@ -71,6 +71,11 @@ public final class Main {
         // 万相视频（千问 AI 平台 MaaS）：原生 HTTP，不再依赖 npm 的 wan-cli。
         providers.register(new org.hdsl.studio.provider.qianwen.QianwenVideoProvider(
                 mediaKeys, assetResolver, org.hdsl.studio.provider.qianwen.QianwenVideoProvider.HTTP));
+        // 按量实例：wan3.0-video-prime 只认 DashScope/qianwenaiapi 的 key，
+        // 和订阅实例分开注册，避免互相覆盖。
+        providers.register(new org.hdsl.studio.provider.qianwen.QianwenVideoProvider(
+                mediaKeys, assetResolver, org.hdsl.studio.provider.qianwen.QianwenVideoProvider.HTTP,
+                "qianwen-paid"));
         // 预设视频供应商：Runway / 火山方舟（Seedance）/ Luma / Vidu。
         // 文档都是「建任务 → 轮询 → 下载」，没有 CLI 依赖。
         for (var style : org.hdsl.studio.provider.preset.PresetVideoProvider.Style.values()) {
@@ -164,6 +169,9 @@ public final class Main {
                 if (imageSource != null) {
                     seedMediaKey(mediaKeys, "bailian", imageSource.apiKey(),
                             hostOf(imageSource.baseUrl()));
+                    // 按量实例：wan3.0-video-prime 只认 DashScope/qianwenaiapi 的 key。
+                    seedMediaKey(mediaKeys, "qianwen-paid", imageSource.apiKey(),
+                            "https://cn-beijing.maas.qianwenaiapi.com");
                 }
                 Log.info("[studio] inherited " + accounts.size() + " panel account(s)");
             }

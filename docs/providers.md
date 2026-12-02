@@ -13,7 +13,7 @@ Studio 的所有媒体供应商都是**原生 HTTP**，不依赖任何外部 CLI
 
 | 供应商 | 能力 | 建任务 | 轮询 | 鉴权 |
 |---|---|---|---|---|
-| 千问 MaaS（万相 / Qwen-Image） | T2I/T2V/I2V/FLF2V | `/api/v1/services/aigc/video-generation/video-synthesis`；图片 `/api/v1/services/aigc/multimodal-generation/generation` | `GET /api/v1/tasks/{id}` | `Bearer` |
+| 千问 MaaS（订阅 `qianwen` / 按量 `qianwen-paid`） | T2I/T2V/I2V/FLF2V | `/api/v1/services/aigc/video-generation/video-synthesis`；图片 `/api/v1/services/aigc/multimodal-generation/generation` | `GET /api/v1/tasks/{id}` | `Bearer` |
 | 阿里云百炼 | T2I | `/compatible-mode/v1/images/generations` | 同步 | `Bearer` |
 | 火山方舟（Seedance） | T2V | `/api/v3/contents/generations/tasks` | `GET .../tasks/{id}` | `Bearer` |
 | Runway | T2V/T2I | `/v1/text_to_video`、`/v1/text_to_image` | `GET /v1/tasks/{id}` | `Bearer` + `X-Runway-Version` |

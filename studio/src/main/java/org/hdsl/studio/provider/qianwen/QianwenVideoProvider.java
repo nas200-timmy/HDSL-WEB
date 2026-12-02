@@ -132,7 +132,16 @@ public final class QianwenVideoProvider implements MediaProvider {
     private final AssetResolver assets;
     private final Transport transport;
 
+    private final String id;
+
     public QianwenVideoProvider(ProviderKeys keys, AssetResolver assets, Transport transport) {
+        this(keys, assets, transport, "qianwen");
+    }
+
+    /// 同一套实现可以注册成两个供应商：订阅（token-plan）与按量（DashScope）。
+    public QianwenVideoProvider(ProviderKeys keys, AssetResolver assets, Transport transport,
+                                String id) {
+        this.id = id;
         this.keys = keys;
         this.assets = assets;
         this.transport = transport;
@@ -140,7 +149,7 @@ public final class QianwenVideoProvider implements MediaProvider {
 
     @Override
     public String id() {
-        return "qianwen";
+        return id;
     }
 
     @Override
@@ -152,6 +161,7 @@ public final class QianwenVideoProvider implements MediaProvider {
     public List<ModelSpec> models() {
         // 兜底清单；真实可用模型以平台控制台为准，设置页可改地址/拉取。
         return List.of(
+                spec("wan3.0-video-prime", "3.0", 80),
                 image("qwen-image-3.0-pro", "3.0", 30),
                 image("wan2.7-image", "2.7", 25),
                 image("wan2.7-image-pro", "2.7", 50),
@@ -242,7 +252,7 @@ public final class QianwenVideoProvider implements MediaProvider {
         String key;
         String base;
         try {
-            ProviderKeys.Resolved resolved = keys.resolve("qianwen");
+            ProviderKeys.Resolved resolved = keys.resolve(id);
             if (resolved == null || resolved.apiKey() == null || resolved.apiKey().isBlank()) {
                 throw new ProviderException("invalid_params",
                         "还没有配置千问视频 API Key（设置 → 媒体供应商 → 千问视频）");
@@ -378,7 +388,7 @@ public final class QianwenVideoProvider implements MediaProvider {
         String key;
         String base;
         try {
-            ProviderKeys.Resolved resolved = keys.resolve("qianwen");
+            ProviderKeys.Resolved resolved = keys.resolve(id);
             if (resolved == null || resolved.apiKey() == null || resolved.apiKey().isBlank()) {
                 throw new ProviderException("invalid_params",
                         "还没有配置千问 API Key（设置 → 媒体供应商）");
