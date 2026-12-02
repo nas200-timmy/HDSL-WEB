@@ -170,6 +170,38 @@ public final class Db implements AutoCloseable {
             }
             setUserVersion(9);
         }
+        if (version < 10) {
+            // v10：风格档案 / 角色卡成为可点名的实体（§2.3/§4.3）——补齐
+            // 描述、参考图角色、默认尺寸/档位、启用与内置标记；两张表用同一
+            // 套列，接口按 kind 区分。内置二次元预设随迁移播种。
+            try (Statement st = conn.createStatement()) {
+                for (String[] col : new String[][]{
+                        {"style_profile", "description", "TEXT NOT NULL DEFAULT ''"},
+                        {"style_profile", "aliases_json", "TEXT NOT NULL DEFAULT '[]'"},
+                        {"style_profile", "appearance", "TEXT NOT NULL DEFAULT ''"},
+                        {"style_profile", "default_size", "TEXT NOT NULL DEFAULT ''"},
+                        {"style_profile", "default_quality", "TEXT NOT NULL DEFAULT ''"},
+                        {"style_profile", "enabled", "INTEGER NOT NULL DEFAULT 1"},
+                        {"style_profile", "builtin", "INTEGER NOT NULL DEFAULT 0"},
+                        {"character", "prompt_fragment", "TEXT NOT NULL DEFAULT ''"},
+                        {"character", "negative_fragment", "TEXT NOT NULL DEFAULT ''"},
+                        {"character", "params_override_json", "TEXT NOT NULL DEFAULT '{}'"},
+                        {"character", "aliases_json", "TEXT NOT NULL DEFAULT '[]'"},
+                        {"character", "appearance", "TEXT NOT NULL DEFAULT ''"},
+                        {"character", "default_size", "TEXT NOT NULL DEFAULT ''"},
+                        {"character", "default_quality", "TEXT NOT NULL DEFAULT ''"},
+                        {"character", "enabled", "INTEGER NOT NULL DEFAULT 1"},
+                        {"character", "builtin", "INTEGER NOT NULL DEFAULT 0"},
+                }) {
+                    if (!hasColumn(col[0], col[1])) {
+                        st.executeUpdate("ALTER TABLE " + col[0] + " ADD COLUMN " + col[1]
+                                + " " + col[2]);
+                    }
+                }
+            }
+            StylePresets.seed(conn);
+            setUserVersion(10);
+        }
     }
 
     private boolean hasColumn(String table, String column) throws SQLException {

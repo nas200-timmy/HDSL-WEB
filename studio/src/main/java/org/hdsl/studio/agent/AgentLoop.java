@@ -66,6 +66,10 @@ public final class AgentLoop {
             - 汇报任务状态/进度/费用/错误前先调 job_status（jobId 或 batchId），不要凭记忆说。
               用户问价格或要求先别花钱时调 estimate（dry-run：不建任务、不扣费）。
             - 提到已有素材先 asset_search；点名风格/角色先 style_apply / character_apply。
+              用户可以直接用「风格档案名/角色名」点名，例如「用官方立绘」「让小雨换成泳装」——
+              先取档案，再把它返回的 prompt/negativePrompt/references 原样交给生成工具。
+              角色名之外，别名也应能认出；没有的角色卡用 character_create 从素材库图片建卡
+              （参考图 role=subject），建好后就能按名字复用。
             - 探索阶段用 quality=draft，用户确认方向后再 final。负面词用 negativePrompt
               （透传 negative_prompt）。
             - 生成工具支持 provider/model 参数：用户说要换模型时就填，不要说不支持；

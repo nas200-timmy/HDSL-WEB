@@ -146,6 +146,35 @@ export interface Asset {
   createdAt: number;
 }
 
+/** 风格档案/角色卡的一张参考图；role 决定它在生成配方里的位置。 */
+export interface StyleReference {
+  assetId: string;
+  role: "style" | "subject";
+}
+
+/** GET/POST /api/styles、/api/characters 的档案形状（kind 区分两张表）。 */
+export interface StyleProfile {
+  id: string;
+  kind: "style" | "character";
+  name: string;
+  description: string;
+  /** 风格片段 / 角色卡正向片段。 */
+  positive: string;
+  negative: string;
+  references: StyleReference[];
+  referenceAssetIds: string[];
+  aliases: string[];
+  /** 角色卡外观锚点（风格档案为空串）。 */
+  appearance: string;
+  defaultSize: string;
+  defaultQuality: "" | "draft" | "final" | string;
+  enabled: boolean;
+  /** 内置预设：可停用、可改内容，不可删除。 */
+  builtin: boolean;
+  paramsOverride?: Record<string, unknown>;
+  createdAt: number;
+}
+
 export interface ProviderModel {
   id: string;
   /** image / video / audio / text / unknown（后端按 id 判定）。 */
