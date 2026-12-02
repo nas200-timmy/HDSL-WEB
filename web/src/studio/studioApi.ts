@@ -315,6 +315,19 @@ export interface ChatMessage {
   jobId?: string | null;
   jobState?: string | null;
   jobError?: string | null;
+  /**
+   * 仍在等审批的任务。审批卡是瞬时 UI，流结束后会用服务端消息覆盖本地消息；
+   * 服务端把待审批任务一并带回，刷新/重载后审批卡才不会消失。
+   */
+  pendingApprovals?: {
+    jobId: string;
+    prompt?: string;
+    model?: string;
+    costEstimate?: number;
+    index?: number;
+    total?: number;
+    shot?: number;
+  }[];
   /** DONE 任务的产物（按 job_id 查 asset 表），刷新后直接渲染。 */
   assets?: {
     id: string;

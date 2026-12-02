@@ -205,6 +205,7 @@ public final class Main {
         tools.register(new org.hdsl.studio.agent.AssetSearchTool(db));
         tools.register(org.hdsl.studio.agent.ReferenceTool.style(db));
         tools.register(org.hdsl.studio.agent.ReferenceTool.character(db));
+        tools.register(new org.hdsl.studio.agent.StyleCreateTool(db));
         tools.register(new org.hdsl.studio.agent.CharacterCreateTool(db));
         tools.register(new org.hdsl.studio.agent.StoryboardTool(llm, jobs));
         tools.register(new org.hdsl.studio.agent.MediaModelTool(jobs));

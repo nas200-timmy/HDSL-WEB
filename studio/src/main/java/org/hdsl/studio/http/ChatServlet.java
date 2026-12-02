@@ -878,6 +878,10 @@ public final class ChatServlet extends HttpServlet {
      * 会话消息里的任务信息在读取时对账（reconcile）：消息只存 jobId，任务状态和
      * 产物在 job/asset 表里。DONE 的补 assets，失败态补 jobError，AWAITING/RUNNING
      * 保留 jobState——刷新后图/视频仍挂在同一条消息里，不依赖当次轮询。
+     *
+     * <p>等待审批的任务额外补 {@code pendingApprovals}：审批卡是前端瞬时状态，
+     * 流结束后前端会用服务端消息覆盖本地消息；只靠 SSE 的 approval 事件，卡会
+     * 在落库回读时消失。把待审批任务写进消息详情，刷新/重载后卡还在。
      */
     private void attachJobDetails(JsonArray messages) throws SQLException {
         for (var el : messages) {
@@ -885,31 +889,66 @@ public final class ChatServlet extends HttpServlet {
             JsonObject message = el.getAsJsonObject();
             String raw = message.has("toolCalls") && !message.get("toolCalls").isJsonNull()
                     ? message.get("toolCalls").getAsString() : null;
-            String jobId = jobIdOf(raw);
-            if (jobId == null) continue;
-            message.addProperty("jobId", jobId);
-            String state = null;
-            String error = null;
-            try (PreparedStatement ps = db.conn().prepareStatement(
-                    "SELECT state, error_message FROM job WHERE id = ?")) {
-                ps.setString(1, jobId);
-                try (ResultSet rs = ps.executeQuery()) {
-                    if (rs.next()) {
-                        state = rs.getString(1);
-                        error = rs.getString(2);
+            List<String> jobIds = jobIdsOf(raw);
+            if (jobIds.isEmpty()) continue;
+            message.addProperty("jobId", jobIds.get(0));
+            JsonArray pending = new JsonArray();
+            for (int index = 0; index < jobIds.size(); index++) {
+                String jobId = jobIds.get(index);
+                String state = null;
+                String error = null;
+                String model = null;
+                String requestJson = null;
+                long cost = 0;
+                try (PreparedStatement ps = db.conn().prepareStatement(
+                        "SELECT state, error_message, model, cost_estimate, request_json"
+                                + " FROM job WHERE id = ?")) {
+                    ps.setString(1, jobId);
+                    try (ResultSet rs = ps.executeQuery()) {
+                        if (rs.next()) {
+                            state = rs.getString(1);
+                            error = rs.getString(2);
+                            model = rs.getString(3);
+                            cost = rs.getLong(4);
+                            requestJson = rs.getString(5);
+                        }
                     }
                 }
+                if (state == null) continue;
+                // 保持旧行为：jobState/assets/jobError 以消息里的第一个任务为准。
+                if (index == 0) {
+                    message.addProperty("jobState", state);
+                    if ("DONE".equals(state)) {
+                        message.add("assets", assetsForJob(jobId));
+                    } else if (isJobFailure(state) && error != null) {
+                        message.addProperty("jobError", error);
+                    }
+                }
+                if ("AWAITING_APPROVAL".equals(state)) {
+                    JsonObject approval = new JsonObject();
+                    approval.addProperty("jobId", jobId);
+                    String prompt = promptOfRequest(requestJson);
+                    approval.addProperty("prompt", prompt == null ? "" : prompt);
+                    approval.addProperty("model", model == null ? "" : model);
+                    approval.addProperty("costEstimate", cost);
+                    pending.add(approval);
+                }
             }
-            if (state == null) continue;
-            message.addProperty("jobState", state);
-            if ("DONE".equals(state)) {
-                message.add("assets", assetsForJob(jobId));
-            } else if (("FAILED".equals(state) || "BLOCKED".equals(state)
-                    || "REJECTED".equals(state) || "CANCELLED".equals(state))
-                    && error != null) {
-                message.addProperty("jobError", error);
+            if (!pending.isEmpty()) {
+                int total = pending.size();
+                for (int i = 0; i < total; i++) {
+                    JsonObject approval = pending.get(i).getAsJsonObject();
+                    approval.addProperty("index", i + 1);
+                    approval.addProperty("total", total);
+                }
+                message.add("pendingApprovals", pending);
             }
         }
+    }
+
+    private static boolean isJobFailure(String state) {
+        return "FAILED".equals(state) || "BLOCKED".equals(state)
+                || "REJECTED".equals(state) || "CANCELLED".equals(state);
     }
 
     private JsonArray assetsForJob(String jobId) throws SQLException {
@@ -936,29 +975,46 @@ public final class ChatServlet extends HttpServlet {
     }
 
     /**
-     * 消息标记里的 jobId：新版是 {"direct":bool,"jobId":...}；旧数据是工具结果
-     * 数组；分镜结果把 jobId 放在 scenes 里。三种都认。
+     * 消息标记里的全部 jobId：新版 direct 标记只有一个 jobId；工具结果是工具数组，
+     * 分镜/批量把 jobId 放在 scenes[]/entries[]/jobIds[]，旧数据还可能嵌在 result
+     * 里。审批卡需要全部任务（不能只取第一个），这里统一递归收集并去重。
      */
-    private static String jobIdOf(String raw) {
-        if (raw == null || raw.isBlank()) return null;
+    private static List<String> jobIdsOf(String raw) {
+        if (raw == null || raw.isBlank()) return List.of();
+        java.util.LinkedHashSet<String> ids = new java.util.LinkedHashSet<>();
         try {
-            var el = JsonParser.parseString(raw);
-            if (el.isJsonArray()) return jobIdInArray(el.getAsJsonArray());
-            if (!el.isJsonObject()) return null;
-            JsonObject o = el.getAsJsonObject();
-            if (o.has("jobId") && o.get("jobId").isJsonPrimitive()) {
-                return o.get("jobId").getAsString();
-            }
-            if (o.has("scenes") && o.get("scenes").isJsonArray()) {
-                String sceneJob = jobIdInArray(o.getAsJsonArray("scenes"));
-                if (sceneJob != null) return sceneJob;
-            }
-            if (o.has("tools") && o.get("tools").isJsonArray()) {
-                return jobIdInArray(o.getAsJsonArray("tools"));
-            }
+            collectJobIds(JsonParser.parseString(raw), ids);
         } catch (Exception ignored) {
         }
-        return null;
+        return new ArrayList<>(ids);
+    }
+
+    private static void collectJobIds(com.google.gson.JsonElement el,
+                                      java.util.Set<String> out) {
+        if (el == null || el.isJsonNull()) return;
+        if (el.isJsonArray()) {
+            for (var item : el.getAsJsonArray()) collectJobIds(item, out);
+            return;
+        }
+        if (!el.isJsonObject()) return;
+        JsonObject o = el.getAsJsonObject();
+        if (o.has("jobId") && o.get("jobId").isJsonPrimitive()) {
+            String id = o.get("jobId").getAsString();
+            if (!id.isBlank()) out.add(id);
+        }
+        if (o.has("jobIds") && o.get("jobIds").isJsonArray()) {
+            for (var item : o.getAsJsonArray("jobIds")) {
+                if (item.isJsonPrimitive()) {
+                    String id = item.getAsString();
+                    if (!id.isBlank()) out.add(id);
+                } else {
+                    collectJobIds(item, out);
+                }
+            }
+        }
+        for (String key : new String[]{"scenes", "entries", "tools", "result"}) {
+            if (o.has(key)) collectJobIds(o.get(key), out);
+        }
     }
 
     private static String jobIdInArray(JsonArray array) {

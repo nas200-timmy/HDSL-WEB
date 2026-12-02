@@ -27,6 +27,7 @@ class ReferenceToolTest {
     ReferenceTool styleApply;
     ReferenceTool characterApply;
     CharacterCreateTool characterCreate;
+    StyleCreateTool styleCreate;
 
     @BeforeEach
     void setUp() throws Exception {
@@ -35,6 +36,7 @@ class ReferenceToolTest {
         styleApply = ReferenceTool.style(db);
         characterApply = ReferenceTool.character(db);
         characterCreate = new CharacterCreateTool(db);
+        styleCreate = new StyleCreateTool(db);
     }
 
     @AfterEach
@@ -159,8 +161,59 @@ class ReferenceToolTest {
     }
 
     @Test
-    void characterCreateRequiresAtLeastOneAsset() throws Exception {
-        JsonObject result = characterCreate.execute(context(), args("{\"name\":\"无图角色\"}"));
-        assertEquals("invalid_params", result.get("error").getAsString());
+    void characterCreateWithoutAssetsMakesATextCardWithWarning() throws Exception {
+        JsonObject created = characterCreate.execute(context(), args("""
+                {"name":"无图角色","appearance":"黑发红瞳","aliases":["小黑"]}
+                """));
+        assertNull(created.get("error"), created.toString());
+        assertFalse(created.get("builtin").getAsBoolean());
+        assertEquals(0, created.getAsJsonArray("references").size());
+        assertTrue(created.get("warning").getAsString().contains("没有参考图"));
+        // 文字卡也能按别名取回，外观片段仍会并入 prompt。
+        JsonObject applied = characterApply.execute(context(), args("{\"name\":\"小黑\"}"));
+        assertEquals("黑发红瞳", applied.get("appearance").getAsString());
+    }
+
+    @Test
+    void styleCreatePersistsAndIsImmediatelyApplicable() throws Exception {
+        JsonObject created = styleCreate.execute(context(), args("""
+                {"name":"日系赛璐璐","positive":"日系赛璐璐，干净线稿，平涂阴影",
+                 "negative":"3D 渲染感，油光皮肤","defaultSize":"1536x1024",
+                 "defaultQuality":"final",
+                 "references":[{"assetId":"a-style","role":"style"},
+                 {"assetId":"a-subject","role":"subject"}]}
+                """));
+        assertNull(created.get("error"), created.toString());
+        String id = created.get("id").getAsString();
+        assertFalse(created.get("builtin").getAsBoolean());
+        assertEquals(2, created.getAsJsonArray("references").size());
+
+        try (PreparedStatement ps = db.conn().prepareStatement(
+                "SELECT builtin, enabled, prompt_fragment FROM style_profile WHERE id = ?")) {
+            ps.setString(1, id);
+            try (ResultSet rs = ps.executeQuery()) {
+                assertTrue(rs.next(), "style_create 必须落库");
+                assertEquals(0, rs.getInt("builtin"));
+                assertEquals(1, rs.getInt("enabled"));
+                assertTrue(rs.getString("prompt_fragment").contains("日系赛璐璐"));
+            }
+        }
+
+        JsonObject applied = styleApply.execute(context(), args(
+                "{\"name\":\"日系赛璐璐\",\"prompt\":\"雨夜街头\",\"negativePrompt\":\"过曝\"}"));
+        assertEquals("雨夜街头，日系赛璐璐，干净线稿，平涂阴影", applied.get("prompt").getAsString());
+        assertEquals(2, applied.getAsJsonArray("references").size());
+    }
+
+    @Test
+    void styleCreateWithoutReferencesWarnsButStillWorks() throws Exception {
+        JsonObject created = styleCreate.execute(context(), args("""
+                {"name":"纯文字水彩","positive":"水彩，纸纹"}
+                """));
+        assertNull(created.get("error"), created.toString());
+        assertEquals(0, created.getAsJsonArray("referenceAssetIds").size());
+        assertTrue(created.get("warning").getAsString().contains("没有参考图"));
+        JsonObject applied = styleApply.execute(context(), args("{\"name\":\"纯文字水彩\"}"));
+        assertEquals("水彩，纸纹", applied.get("prompt").getAsString());
     }
 }

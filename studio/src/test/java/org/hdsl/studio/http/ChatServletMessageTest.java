@@ -290,6 +290,55 @@ class ChatServletMessageTest {
         assertEquals(1, approvals.get(0).get("total").getAsInt());
     }
 
+    @Test
+    void reloadedConversationCarriesPendingApprovals() throws Exception {
+        JobEngine.JobView a = engine.submit(null, "u1", "agent", "T2I", "placeholder",
+                "placeholder-1", params(), List.of(), "reload-approval-a");
+        JobEngine.JobView b = engine.submit(null, "u1", "agent", "T2I", "placeholder",
+                "placeholder-1", params(), List.of(), "reload-approval-b");
+        assertEquals(JobState.AWAITING_APPROVAL, engine.get(a.id()).state());
+        assertEquals(JobState.AWAITING_APPROVAL, engine.get(b.id()).state());
+
+        insertConversation("c-reload-approvals");
+        insertMessage("c-reload-approvals", "user", "画两张", null);
+        JsonObject marker = new JsonObject();
+        marker.addProperty("direct", false);
+        JsonArray tools = new JsonArray();
+        JsonObject tool = new JsonObject();
+        tool.addProperty("name", "image_generate");
+        JsonObject result = new JsonObject();
+        JsonArray jobIds = new JsonArray();
+        jobIds.add(a.id());
+        jobIds.add(b.id());
+        result.add("jobIds", jobIds);
+        tool.add("result", result);
+        tools.add(tool);
+        marker.add("tools", tools);
+        insertMessage("c-reload-approvals", "assistant", "已提交审批", marker.toString());
+
+        ChatServlet servlet = new ChatServlet(db, null);
+        JsonObject session = getJson(servlet, "/conversations/c-reload-approvals");
+        JsonObject assistant = session.getAsJsonArray("messages").get(1).getAsJsonObject();
+        JsonArray pending = assistant.getAsJsonArray("pendingApprovals");
+        assertNotNull(pending, "回读会话时必须带回待审批任务，审批卡才能重建");
+        assertEquals(2, pending.size());
+        assertEquals(a.id(), pending.get(0).getAsJsonObject().get("jobId").getAsString());
+        assertEquals("一只在雪地里跑的柴犬",
+                pending.get(0).getAsJsonObject().get("prompt").getAsString());
+        assertEquals("placeholder-1",
+                pending.get(0).getAsJsonObject().get("model").getAsString());
+        assertEquals(2, pending.get(0).getAsJsonObject().get("total").getAsInt());
+        assertEquals(1, pending.get(0).getAsJsonObject().get("index").getAsInt());
+
+        // 批准一个后重读：只剩另一个，已批准的不再出卡。
+        engine.approve(a.id(), "u1");
+        JsonObject after = getJson(servlet, "/conversations/c-reload-approvals");
+        JsonArray remaining = after.getAsJsonArray("messages").get(1).getAsJsonObject()
+                .getAsJsonArray("pendingApprovals");
+        assertEquals(1, remaining.size());
+        assertEquals(b.id(), remaining.get(0).getAsJsonObject().get("jobId").getAsString());
+    }
+
     private static JsonObject scene(String jobId, int shot, String state, String prompt, long cents) {
         JsonObject scene = new JsonObject();
         scene.addProperty("jobId", jobId);

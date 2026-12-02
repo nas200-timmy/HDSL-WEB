@@ -16,8 +16,9 @@ import org.jetbrains.annotations.Nullable;
  * character_create（docs/studio.md §4.3）：从素材库图片建角色卡。
  *
  * <p>角色卡的参考图固定 role=subject——生成时作为主体锚点，用来保持发型/
- * 瞳色/服装一致。素材 id 不存在时仍然建卡（便于先把卡建好再补图），但返回
- * 的 {@code missingAssetIds} 会点出来，agent 应当转告用户。
+ * 瞳色/服装一致。没有素材图也能先建文字卡（名称/外观锚点/别名），之后再补
+ * subject 参考；素材 id 不存在时仍然建卡并返回 {@code missingAssetIds}，让
+ * agent 转告用户。
  */
 public final class CharacterCreateTool implements Tool {
 
@@ -35,16 +36,18 @@ public final class CharacterCreateTool implements Tool {
 
     @Override
     public String description() {
-        return "从素材库图片创建角色卡：给角色名与 1 张以上参考图 assetId，"
-                + "可选别名、外观锚点、描述与默认尺寸/档位；建好后可用角色名点名复用。";
+        return "创建角色卡：给角色名与可选素材图 assetId（1 张以上，作 subject 参考），"
+                + "以及别名、外观锚点、描述与默认尺寸/档位；没有图也能先建文字卡。"
+                + "建好后可用角色名/别名点名复用。";
     }
 
     @Override
     public JsonObject parametersSchema() {
-        JsonObject schema = Tool.objectSchema("name", "assetIds");
+        JsonObject schema = Tool.objectSchema("name");
         JsonObject props = schema.getAsJsonObject("properties");
         props.add("name", Tool.stringProp("角色名，≤64 字"));
-        props.add("assetIds", stringArrayProp("素材库图片 assetId 列表（1 张以上），作 subject 参考"));
+        props.add("assetIds", stringArrayProp(
+                "素材库图片 assetId 列表（可选，作 subject 参考；没有图也能先建文字卡）"));
         props.add("aliases", stringArrayProp("角色别名/外号，可用中文逗号分隔的字符串"));
         props.add("description", Tool.stringProp("角色描述"));
         props.add("appearance", Tool.stringProp("外观锚点：发型、瞳色、服装、配饰等不变特征"));
@@ -60,9 +63,6 @@ public final class CharacterCreateTool implements Tool {
         String name = text(args, "name");
         if (name == null) return error("invalid_params", "角色名必填");
         List<String> assetIds = assetIds(args);
-        if (assetIds.isEmpty()) {
-            return error("invalid_params", "至少给一张素材库图片的 assetId（作 subject 参考）");
-        }
 
         JsonObject body = new JsonObject();
         body.addProperty("name", name);
@@ -92,13 +92,18 @@ public final class CharacterCreateTool implements Tool {
         }
 
         JsonObject out = saved.toJson();
-        List<String> missing = missingAssets(assetIds);
-        if (!missing.isEmpty()) {
-            JsonArray arr = new JsonArray();
-            for (String id : missing) arr.add(id);
-            out.add("missingAssetIds", arr);
-            out.addProperty("warning", "这些素材不在素材库（或已删除），角色卡已建，"
-                    + "但生成前请换成有效参考图");
+        if (assetIds.isEmpty()) {
+            out.addProperty("warning", "没有参考图：已先建文字角色卡，生成一致性无法保证；"
+                    + "之后到素材库补一张 subject 参考图即可");
+        } else {
+            List<String> missing = missingAssets(assetIds);
+            if (!missing.isEmpty()) {
+                JsonArray arr = new JsonArray();
+                for (String id : missing) arr.add(id);
+                out.add("missingAssetIds", arr);
+                out.addProperty("warning", "这些素材不在素材库（或已删除），角色卡已建，"
+                        + "但生成前请换成有效参考图");
+            }
         }
         out.addProperty("usage", "角色卡已保存；之后用 character_apply(name=\"" + saved.name()
                 + "\") 取回 references（role=subject）与外观片段，再传给 image_generate。");

@@ -127,6 +127,8 @@ const TOOL_LABEL: Record<string, string> = {
   asset_view: "查看素材",
   style_apply: "套用风格",
   character_apply: "套用角色",
+  style_create: "创建风格档案",
+  character_create: "创建角色卡",
   storyboard_plan: "拆解分镜",
   shell_exec: "执行命令",
 };
@@ -470,6 +472,26 @@ export default function StudioCreatePage() {
 
 生成失败：${m.jobError}`.trim()
             : (m.content ?? "");
+          // 审批卡不能只靠流里的 approval 事件：流结束后这里会用服务端消息
+          // 覆盖本地消息，卡会跟着消失。服务端在 pendingApprovals 里补回
+          // 仍在 AWAITING_APPROVAL 的任务；本页刚批准/拒绝的任务按 settled 跳过。
+          // 老消息只有 jobId/jobState 时也兜底出一张单任务卡。
+          const pendingForMessage = m.pendingApprovals && m.pendingApprovals.length > 0
+            ? m.pendingApprovals
+            : m.jobState === "AWAITING_APPROVAL" && m.jobId
+              ? [{ jobId: m.jobId }]
+              : [];
+          const approvals = pendingForMessage
+            .filter((item) => item.jobId && !settledApprovals.current.has(item.jobId))
+            .map((item) => ({
+              jobId: item.jobId,
+              prompt: item.prompt ?? "",
+              model: item.model || undefined,
+              costEstimate: item.costEstimate,
+              index: item.index,
+              total: item.total,
+              shot: item.shot,
+            }));
           return {
             id: m.id,
             role: m.role as "user" | "assistant",
@@ -480,6 +502,7 @@ export default function StudioCreatePage() {
             attachments: attachments.length > 0 ? attachments : undefined,
             images: images.length > 0 ? images : undefined,
             videos: videos.length > 0 ? videos : undefined,
+            approvals: approvals.length > 0 ? approvals : undefined,
             directJobId: direct?.jobId ?? (direct ? m.jobId ?? undefined : undefined),
           };
         })

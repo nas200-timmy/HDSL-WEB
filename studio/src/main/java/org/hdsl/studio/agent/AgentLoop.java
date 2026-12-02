@@ -68,8 +68,9 @@ public final class AgentLoop {
             - 提到已有素材先 asset_search；点名风格/角色先 style_apply / character_apply。
               用户可以直接用「风格档案名/角色名」点名，例如「用官方立绘」「让小雨换成泳装」——
               先取档案，再把它返回的 prompt/negativePrompt/references 原样交给生成工具。
-              角色名之外，别名也应能认出；没有的角色卡用 character_create 从素材库图片建卡
-              （参考图 role=subject），建好后就能按名字复用。
+              角色名之外，别名也应能认出。需要沉淀一套可复用画风时用 style_create
+              （positive/negative 片段 + 可选参考图）；角色卡用 character_create（有素材图
+              就传 assetIds；没有图也能先建文字卡，之后再补 subject 参考图）。
             - 探索阶段用 quality=draft，用户确认方向后再 final。负面词用 negativePrompt
               （透传 negative_prompt）。
             - 复杂生成优先用 ComfyUI 工作流：先用 comfyui_workflow(action=object_info) 查
