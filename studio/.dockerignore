@@ -1,6 +1,4 @@
-# 前端构建中间产物
-web/node_modules
-web/dist
+# 构建中间产物
 # 后端构建
 build
 .gradle

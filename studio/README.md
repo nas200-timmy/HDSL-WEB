@@ -43,45 +43,38 @@ Agent 是一等公民（三层）：Studio 自己就是 agent（DeepSeek/千问/
 
 ## 快速开始
 
-容器（推荐，一条命令）：
+**界面在面板里。** Studio 现在是 HDSL-WEB 的一页（`/studio/<实例id>`），本仓库只出
+API 后端进程：面板安装内嵌的 `studio.jar`、按品牌实例启停它，页面通过
+`/i/<id>/api/*` 与它通信。
+
+从源码构建（只需要 JDK 21，没有 npm 步骤）：
 
 ```bash
-docker compose up -d --build      # 或：docker build -t hdsl-studio . && docker run -d -p 3080:3080 -v studio-data:/data hdsl-studio
+./gradlew jar      # -> build/libs/studio.jar
 ```
 
-打开 `https://localhost:3080/`（自签证书需确认例外），首启走初始化向导。开发试跑可在
-compose 里打开 `command: ["--port", "3080", "--no-tls"]` 用纯 HTTP。
-
-裸机需要 JDK 21+。构建（前端会自动装好打进 jar，目标机不需要 Node）：
-
-```bash
-./gradlew jar
-```
-
-运行（独立部署）：
+想单独跑后端调试（没有界面，只有接口）：
 
 ```bash
 java -jar build/libs/studio.jar --port 3080 --data ~/.hdsl-studio
 ```
-
-首启生成自签证书并在控制台打印 SHA-256 指纹；浏览器打开 `https://localhost:3080/`，
-确认证书例外后走初始化向导建管理员账号。开发模式可加 `--no-tls` 免证书确认。
 
 内置 `placeholder` 演示供应商（确定性渐变图），不配任何 API key 就能把
 生成 → 队列 → 素材库全链路跑通。
 
 ## 部署形态
 
-同一份 jar，三种跑法（[docs/studio.md](docs/studio.md) §1、§12）：
+Studio 只有一种用户可见形态：**面板里的品牌实例**。进程层面有两种跑法
+（[docs/studio.md](docs/studio.md) §1）：
 
 | 形态 | 启动 | 认证 |
 |---|---|---|
-| 独立部署 | `java -jar studio.jar --port 3080 --data <目录>` | 本地账号 + 会话 + 限流 |
-| 面板托管 | 面板传入 `--port --data --mode managed --launch-token <t>` | loopback + 启动令牌 |
-| 面板自带 | studio.jar 打进面板 jar，解出即装（未来） | 同上 |
+| 面板托管（唯一界面形态） | 面板传入 `--port --data --mode managed --launch-token <t>` | loopback + 启动令牌 |
+| 独立后端（调试用，无界面） | `java -jar studio.jar --port 3080 --data <目录>` | 本地账号 + 会话 + 限流 |
 
 被托管时面板反代到 `127.0.0.1:<port>`、剥掉 `/i/<id>` 前缀、注入 `X-Studio-Token`；
-就绪探测走 `GET /api/health`，自述能力走 `GET /api/manifest`。
+就绪探测走 `GET /api/health`，自述能力走 `GET /api/manifest`。面板把
+`/i/<id>/` 的非 API 请求 302 到 `/studio/<id>`，旧 SPA 已经删除。
 
 ## 环境变量 / 命令行
 
@@ -117,7 +110,7 @@ SQLite（元数据）+ 内容寻址文件库（产物/缩略图）
 ```bash
 ./gradlew test                 # 后端测试
 # 界面在面板仓库的 web/src/studio/：改那边，跑面板的 npm run dev
-cd web && npm run typecheck    # 前端类型检查
+# 前端类型检查在面板仓库：cd HDSL-WEB/web && npx tsc --noEmit
 ```
 
 详见 [docs/development.md](docs/development.md)；REST 接口见

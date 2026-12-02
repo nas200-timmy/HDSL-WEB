@@ -3,8 +3,7 @@
 ## 环境
 
 - **JDK 21+**（后端与构建；虚拟线程是运行时特性，不是语法糖）
-- **Node 20+** 只在构建前端时需要；`./gradlew jar` 会自动 `npm install && npm run build`
-  并把产物打进 jar，目标机器不需要 Node
+- 不需要 Node：本仓库只出 API 后端，`./gradlew jar` 只编 Java
 - Gradle 走 wrapper（Gradle Wrapper Neo，源码式 wrapper，首次自行编译下载）
 
 ## 常用命令
@@ -36,7 +35,7 @@ src/main/java/org/hdsl/studio/
 ├── server/                    # Jetty 装配、GateFilter、Json
 └── http/                      # /api/* servlets
 
-web/                           # Vite + React + TS，暗房设计系统（§9）
+（界面在面板仓库 HDSL-WEB/web/src/studio/，本仓库没有前端）
 ├── src/theme.css              #   设计 token 唯一出处
 ├── src/api.ts                 #   相对路径 API 客户端
 └── src/pages/                 #   创作 / 素材 / 队列 / 设置 / 登录 / 初始化
