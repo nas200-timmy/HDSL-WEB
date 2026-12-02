@@ -42,7 +42,9 @@ function StudioShell() {
         .get<Job[]>("jobs?limit=100")
         .then((js) =>
           setActiveJobs(
-            js.filter((j) => ["QUEUED", "RUNNING", "AWAITING_APPROVAL"].includes(j.state)).length
+            (Array.isArray(js) ? js : []).filter((j) =>
+              ["QUEUED", "RUNNING", "AWAITING_APPROVAL"].includes(j.state)
+            ).length
           )
         )
         .catch(() => {});

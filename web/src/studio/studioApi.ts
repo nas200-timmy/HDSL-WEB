@@ -110,12 +110,72 @@ export interface Asset {
   createdAt: number;
 }
 
+export interface ProviderModel {
+  id: string;
+  version?: string;
+  inputSchema?: Record<string, unknown>;
+  pricing?: { unitCents: number; unit: string };
+  supportsChinesePrompt?: boolean;
+  chineseTextRender?: boolean;
+  deprecatedAt?: string | null;
+}
+
 export interface ProviderInfo {
   id: string;
-  label: string;
+  /** 后端的 provider 只有 id；显示名走 providerLabel()。 */
+  label?: string;
   configured: boolean;
   capabilities: string[];
-  models: { id: string; label: string; capabilities: string[] }[];
+  models: ProviderModel[];
+}
+
+/** 供应商中文名；后端只给 id。 */
+export function providerLabel(id: string): string {
+  const names: Record<string, string> = {
+    placeholder: "内置演示",
+    siliconflow: "硅基流动",
+    fal: "fal.ai",
+    "wan-cli": "万相 CLI",
+    bailian: "阿里云百炼",
+    comfyui: "ComfyUI",
+  };
+  return names[id] ?? id;
+}
+
+/**
+ * 模型能不能干这类活。后端 ModelSpec 不带 capability，只能按模型 id 判断——
+ * 与老 Studio 的 modelSupports 同一套规则（视频/音频/重绘关键词）。
+ */
+export function modelSupports(capability: string, modelId: string): boolean {
+  const id = modelId.toLowerCase();
+  const video = /t2v|i2v|flf|frame|video|kling|hailuo|seedance/.test(id);
+  const audio = /tts|music|sfx|audio/.test(id);
+  const inpaint = /inpaint/.test(id);
+  switch (capability) {
+    case "T2I":
+      return !video && !audio && !inpaint;
+    case "T2V":
+    case "I2V":
+    case "V2V":
+      return video;
+    case "FLF2V":
+      return /flf|frame/.test(id);
+    case "INPAINT":
+      return inpaint;
+    case "TTS":
+    case "MUSIC":
+    case "SFX":
+      return audio;
+    default:
+      return false;
+  }
+}
+
+/** 某供应商在某个能力下可用的模型（provider 声明能力 + 模型 id 规则）。 */
+export function modelsFor(provider: ProviderInfo, capability: "T2I" | "T2V"): ProviderModel[] {
+  const caps = provider.capabilities ?? [];
+  if (!caps.includes(capability)) return [];
+  return (provider.models ?? []).filter((m) => modelSupports(capability, m.id));
 }
 
 export interface LlmProfileInfo {

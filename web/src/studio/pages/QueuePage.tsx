@@ -34,7 +34,7 @@ export default function StudioQueuePage() {
   const loadJobs = () => {
     api
       .get<Job[]>("jobs?limit=100")
-      .then(setJobs)
+      .then((list) => setJobs(Array.isArray(list) ? list : []))
       .catch(() => setJobs([]))
       .finally(() => setLoading(false));
   };

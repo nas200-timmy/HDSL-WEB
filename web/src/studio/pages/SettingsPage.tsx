@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { useStudio } from "../StudioContext";
 import { api as panelApi } from "../../api";
-import type { ProviderInfo } from "../studioApi";
+import { providerLabel, type ProviderInfo } from "../studioApi";
 
 interface AccountInfo {
   id: string;
@@ -157,9 +157,11 @@ export default function StudioSettingsPage() {
             alignItems: "center",
           }}>
             <div>
-              <div style={{ fontWeight: 500 }}>{p.label}</div>
+              <div style={{ fontWeight: 500 }}>{providerLabel(p.id)}</div>
               <div className="studio-muted" style={{ fontSize: 12 }}>
-                {p.capabilities.join(", ")}
+                {(p.capabilities ?? []).join(", ") || "无声明能力"}
+                {" · "}
+                {(p.models ?? []).length} 个模型
               </div>
             </div>
             <span className={`btn ${p.configured ? "btn-raised" : "btn-text"}`} style={{ pointerEvents: "none" }}>

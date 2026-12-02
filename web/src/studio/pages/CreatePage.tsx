@@ -4,6 +4,8 @@
 import { useEffect, useRef, useState } from "react";
 import { useStudio } from "../StudioContext";
 import {
+  modelsFor,
+  providerLabel,
   streamChat,
   type ChatMessage,
   type ChatSession,
@@ -71,8 +73,9 @@ export default function StudioCreatePage() {
     api
       .get<ChatSession[]>("chat/conversations")
       .then((list) => {
-        setSessions(list);
-        setSessionId((current) => current ?? list[0]?.id ?? null);
+        const items = Array.isArray(list) ? list : [];
+        setSessions(items);
+        setSessionId((current) => current ?? items[0]?.id ?? null);
       })
       .catch(() => {});
 
@@ -81,9 +84,10 @@ export default function StudioCreatePage() {
       api.get<LlmProfileInfo[]>("llm/services").catch(() => [] as LlmProfileInfo[]),
       api.get<ProviderInfo[]>("providers").catch(() => [] as ProviderInfo[]),
     ]).then(([ss, ps]) => {
-      const configured = ss.filter((s) => s.configured);
+      const services = Array.isArray(ss) ? ss : [];
+      const configured = services.filter((s) => s.configured);
       setServices(configured);
-      setProviders(ps);
+      setProviders(Array.isArray(ps) ? ps : []);
       setLlmService((current) => current || configured[0]?.id || "");
       setLlmModel((current) => current || configured[0]?.model || "");
     });
@@ -103,7 +107,7 @@ export default function StudioCreatePage() {
       .get<{ messages: ChatMessage[] }>(`chat/conversations/${sessionId}`)
       .then((detail) => {
         setMessages(
-          detail.messages
+          (detail.messages ?? [])
             .filter((m) => m.role === "user" || m.role === "assistant")
             .map((m) => {
               const tools = parseTools(m.toolCalls);
@@ -133,7 +137,7 @@ export default function StudioCreatePage() {
     const images: string[] = [];
     const videos: string[] = [];
     for (const t of tools) {
-      const assetId = typeof t.result.assetId === "string" ? t.result.assetId : null;
+      const assetId = typeof t.result?.assetId === "string" ? t.result.assetId : null;
       if (!assetId) continue;
       if (t.name === "image_generate") images.push(api.assetUrl(`api/assets/${assetId}/file`));
       if (t.name === "video_generate") videos.push(api.assetUrl(`api/assets/${assetId}/file`));
@@ -424,17 +428,11 @@ export default function StudioCreatePage() {
                 >
                   <option value="">默认{mode === "image" ? "图片" : "视频"}模型</option>
                   {providers.flatMap((p) =>
-                    p.models
-                      .filter((m) =>
-                        mode === "image"
-                          ? m.capabilities.some((c) => c.includes("T2I"))
-                          : m.capabilities.some((c) => c.includes("T2V"))
-                      )
-                      .map((m) => (
-                        <option key={`${p.id}|${m.id}`} value={`${p.id}|${m.id}`}>
-                          {p.label} / {m.label}
-                        </option>
-                      ))
+                    modelsFor(p, mode === "image" ? "T2I" : "T2V").map((m) => (
+                      <option key={`${p.id}|${m.id}`} value={`${p.id}|${m.id}`}>
+                        {providerLabel(p.id)} / {m.id}
+                      </option>
+                    ))
                   )}
                 </select>
               </div>

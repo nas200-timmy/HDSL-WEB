@@ -15,6 +15,11 @@
   Studio 前端，build 阶段去掉 `-PstudioNoWeb` 与 dist COPY。
 - **账户与同伴**：新增 `/api/studio/accounts`、`/api/studio/peers`；设置页能看面板
   账户与可代打的实例。后端消费面板 key 仍是下一步（当前仍用自己的保险库）。
+- **修复：Studio 页 `Cannot read properties of undefined (reading 'some')`**。
+  `/api/providers` 的模型对象只有 `id/version/inputSchema/pricing/…`，没有
+  `capabilities`；页面却对 `m.capabilities.some(...)` 取值。改为按老 Studio 的
+  `modelSupports` 规则（供应商能力 + 模型 id 关键词）筛选，供应商显示名用
+  `providerLabel()`；同时对会话/消息/队列/素材接口的返回加数组兜底。
 
 ## 未发布 · Studio 品牌实例（已树内化 + 测试态）
 
