@@ -11,7 +11,8 @@
 `web/src/studio/`（路由 `/studio/<id>`）；本仓库的 `studio.jar` 只提供 REST/SSE，
 由面板按品牌实例启停。它不跑模型，只调别人的 API（图像/视频/语言/音频）。
 
-**不是**：独立 Web 应用。没有自己的 SPA、登录页、主题或导航壳。
+**不是**：独立 Web 应用。没有自己的 SPA、登录页、主题或导航壳，也不是重度音视频
+工作台——工作流与批量交给面板里的 ComfyUI（Studio 启动时自动把它的地址接成供应商）。
 
 三条边界（写死，[docs/studio.md](docs/studio.md) §0）：
 

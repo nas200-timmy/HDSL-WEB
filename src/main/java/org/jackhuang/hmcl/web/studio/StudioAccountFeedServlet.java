@@ -24,6 +24,10 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.jackhuang.hmcl.dsh.DshAccount;
 import org.jackhuang.hmcl.setting.SettingsManager;
+import org.jackhuang.hmcl.web.brand.Brand;
+import org.jackhuang.hmcl.web.brand.BrandInstance;
+import org.jackhuang.hmcl.web.brand.BrandInstanceManager;
+import org.jackhuang.hmcl.web.brand.BrandPaths;
 import org.jackhuang.hmcl.web.brand.BrandRuntime;
 import org.jackhuang.hmcl.web.brand.StudioSource;
 
@@ -64,6 +68,16 @@ public final class StudioAccountFeedServlet extends HttpServlet {
             return;
         }
 
+        String path = req.getPathInfo() == null ? "" : req.getPathInfo();
+        if ("/peers".equals(path)) {
+            writePeers(resp);
+            return;
+        }
+        if (!"/accounts".equals(path)) {
+            resp.sendError(HttpServletResponse.SC_NOT_FOUND);
+            return;
+        }
+
         JsonArray accounts = new JsonArray();
         for (DshAccount account : SettingsManager.settings().getAccounts()) {
             if (account.kind() == DshAccount.AccountKind.OFFLINE) {
@@ -98,6 +112,39 @@ public final class StudioAccountFeedServlet extends HttpServlet {
         resp.setCharacterEncoding("UTF-8");
         resp.setHeader("Cache-Control", "no-store");
         resp.getWriter().write(body.toString());
+    }
+
+    /// 面板上正在跑的同伴实例（带 loopback 端口）。Studio 用 ComfyUI 的端口
+    /// 直接连它的 API，不走浏览器代理——这样重活（工作流、批量）都落在 ComfyUI。
+    private static void writePeers(HttpServletResponse resp) throws IOException {
+        JsonArray peers = new JsonArray();
+        addPeers(peers, Brand.COMFY);
+        addPeers(peers, Brand.KIMI);
+        addPeers(peers, Brand.OPENCODE);
+        addPeers(peers, Brand.CLAUDE_WEB);
+        JsonObject body = new JsonObject();
+        body.add("peers", peers);
+        resp.setContentType("application/json");
+        resp.setCharacterEncoding("UTF-8");
+        resp.setHeader("Cache-Control", "no-store");
+        resp.getWriter().write(body.toString());
+    }
+
+    private static void addPeers(JsonArray peers, Brand brand) {
+        java.nio.file.Path root = BrandPaths.root(brand);
+        if (root == null) return;
+        for (BrandInstance instance : new BrandInstanceManager(brand, root.resolve("instances")).list()) {
+            if (BrandRuntime.status(instance.id()).state() != BrandRuntime.State.RUNNING) continue;
+            int port = instance.lastPort();
+            if (port <= 0) continue;
+            JsonObject item = new JsonObject();
+            item.addProperty("kind", brand == Brand.COMFY ? "comfyui" : "agent");
+            item.addProperty("brand", brand.id());
+            item.addProperty("instanceId", instance.id());
+            item.addProperty("name", instance.name());
+            item.addProperty("port", port);
+            peers.add(item);
+        }
     }
 
     private static boolean loopback(HttpServletRequest req) {

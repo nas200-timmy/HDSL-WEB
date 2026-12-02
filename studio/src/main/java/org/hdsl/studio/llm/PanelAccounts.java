@@ -32,27 +32,30 @@ public final class PanelAccounts {
     /** 一条面板账户。`id` 已加 `panel:` 前缀，避免与本地 profile 撞名。 */
     public record Account(String id, String label, String baseUrl, String model, String apiKey) {}
 
+    /** 面板上正在跑的同伴实例（带 loopback 端口）。 */
+    public record Peer(String kind, String brand, String instanceId, String name, int port) {}
+
     private PanelAccounts() {
+    }
+
+    public static List<Peer> fetchPeers(String panelBaseUrl, String instanceId, String launchToken)
+            throws Exception {
+        JsonObject root = getJson(panelBaseUrl, instanceId, launchToken, "/peers");
+        JsonArray array = root.has("peers") ? root.getAsJsonArray("peers") : new JsonArray();
+        List<Peer> out = new ArrayList<>();
+        for (var element : array) {
+            JsonObject item = element.getAsJsonObject();
+            int port = item.has("port") ? item.get("port").getAsInt() : 0;
+            if (port <= 0) continue;
+            out.add(new Peer(text(item, "kind"), text(item, "brand"),
+                    text(item, "instanceId"), text(item, "name"), port));
+        }
+        return out;
     }
 
     public static List<Account> fetch(String panelBaseUrl, String instanceId, String launchToken)
             throws Exception {
-        HttpClient client = HttpClient.newBuilder()
-                .connectTimeout(Duration.ofSeconds(5))
-                .sslContext(trustAll())
-                .build();
-        HttpRequest request = HttpRequest.newBuilder()
-                .uri(URI.create(panelBaseUrl.replaceAll("/+$", "") + "/internal/studio/accounts"))
-                .timeout(Duration.ofSeconds(10))
-                .header("X-Studio-Instance", instanceId)
-                .header("X-Studio-Token", launchToken)
-                .GET()
-                .build();
-        HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
-        if (response.statusCode() != 200) {
-            throw new IllegalStateException("panel accounts HTTP " + response.statusCode());
-        }
-        JsonObject root = JsonParser.parseString(response.body()).getAsJsonObject();
+        JsonObject root = getJson(panelBaseUrl, instanceId, launchToken, "/accounts");
         JsonArray array = root.has("accounts") ? root.getAsJsonArray("accounts") : new JsonArray();
         List<Account> out = new ArrayList<>();
         for (var element : array) {
@@ -69,6 +72,26 @@ public final class PanelAccounts {
                     text(item, "baseUrl"), model, key));
         }
         return out;
+    }
+
+    private static JsonObject getJson(String panelBaseUrl, String instanceId, String launchToken,
+                                      String path) throws Exception {
+        HttpClient client = HttpClient.newBuilder()
+                .connectTimeout(Duration.ofSeconds(5))
+                .sslContext(trustAll())
+                .build();
+        HttpRequest request = HttpRequest.newBuilder()
+                .uri(URI.create(panelBaseUrl.replaceAll("/+$", "") + "/internal/studio" + path))
+                .timeout(Duration.ofSeconds(10))
+                .header("X-Studio-Instance", instanceId)
+                .header("X-Studio-Token", launchToken)
+                .GET()
+                .build();
+        HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
+        if (response.statusCode() != 200) {
+            throw new IllegalStateException("panel " + path + " HTTP " + response.statusCode());
+        }
+        return JsonParser.parseString(response.body()).getAsJsonObject();
     }
 
     private static String text(JsonObject object, String field) {

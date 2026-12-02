@@ -483,7 +483,7 @@ public final class HdslServer {
         // 启动令牌 + 实例 id 校验（见 StudioAccountFeedServlet）。
         context.addServlet(new ServletHolder(
                 new org.jackhuang.hmcl.web.studio.StudioAccountFeedServlet()),
-                "/internal/studio/accounts");
+                "/internal/studio/*");
         // The panel-native Pi page (docs/pi-native.md): RPC over stdio, no
         // pi-web gateway, no session daemon, no ownership marker.
         org.jackhuang.hmcl.web.pi.PiNativeManager piNative =

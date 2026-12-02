@@ -20,6 +20,10 @@
 - ❌ 不是节点图工作台——画布与编辑自己写，规模见 §13
 - ❌ 不接第三方前端——只接 API
 
+**目标用户**：需要一个 agent、顺手生成图片/视频的人——说一句想法，出图/出视频，
+产物自动归档。**不追求重度音视频生产**：工作流、批量、精细控参留给面板里的
+ComfyUI；Studio 只把它的 loopback 地址接成供应商（§4.6），重活落在 ComfyUI 上。
+
 ### 0.1 三条边界（写死）
 
 1. **界面只有面板这一份**。Studio 自己的 React SPA 已删除；聊天、素材、队列、设置
@@ -345,9 +349,12 @@ public interface JobHandle {
 
 面板上的其他实例是 Studio 的"手"：
 
-- **ComfyUI**：直接当生成后端（`comfyui` 供应商），地址可由面板发现得到
-- **其他 agent**（Kimi Code / OpenCode / Claude Web）：当 Studio 的 agent 不够用时，
-  把复杂任务交给它们（CLI 代打），产物仍回 Studio 归档
+- **ComfyUI（已接）**：Studio 启动时从面板内部端点取运行中的 ComfyUI 实例，
+  把它的 `127.0.0.1:<port>` 写成 `comfyui` 供应商的 base_url（只维护 label 为
+  「面板实例」的那一条，用户自己配过的地址不动）。于是"重度出图/工作流"由
+  ComfyUI 承担，Studio 只负责发起与归档。
+- **其他 agent（待接）**：Kimi Code / OpenCode / Claude Web，当 Studio 的 agent
+  不够用时，把复杂任务交给它们（CLI 代打），产物仍回 Studio 归档
 
 面板侧提供发现接口：
 
@@ -579,7 +586,8 @@ Enter 生成，Shift+Enter 换行；生成中显示停止方块。价格在顶�
 | **P0** | 面板页（创作/素材/队列/设置）+ 实例进程 + Provider SPI + JobEngine（审批门/取消/对账）+ 素材库（内容寻址/血缘/导入导出/批量）+ 审核 + 审计 + 用量 | ✅ 已落地 |
 | **P1** | LLM 对话 + Agent 工具循环 + 提示词增强 + 风格/角色 + MCP 出/进 + models.dev 目录 + 草稿/正式 | ✅ 已落地（风格页仅入口） |
 | **P1.5** | **面板账户继承**：managed 启动时把账户交给 `LlmService`，Studio 不再存语言模型 key | ✅ 已落地 |
-| **P1.5** | **同伴代打**：把 `/api/studio/peers` 的结果注册成工具（ComfyUI 出图、agent 委托） | ⏳ 待做 |
+| **P1.5** | **ComfyUI 同伴**：启动时自动接成供应商（heavy 出图交给它） | ✅ 已落地 |
+| **P1.5** | **agent 代打**：把同伴 agent 注册成工具 | ⏳ 待做 |
 | **P2** | 视频链路完善（FLF2V/I2V/音频驱动）、分镜导演、相似图、参数扫描、智能板 UI | 部分 |
 | **P3** | 多关键帧/运镜/对口型、配额与团队、导出流水线、可撤销分享链接 | 未开始 |
 

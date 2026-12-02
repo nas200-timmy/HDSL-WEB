@@ -105,6 +105,23 @@ public final class Main {
                 } catch (Exception e) {
                     Log.warn("[studio] panel accounts unavailable: " + e.getMessage());
                 }
+                // 重活交给 ComfyUI：面板里有运行中的 ComfyUI 实例时，直接把它的
+                // loopback 地址写成 comfyui 供应商的 base_url（只写"面板实例"
+                // 这一条，用户自己配过的地址不动）。
+                try {
+                    for (var peer : org.hdsl.studio.llm.PanelAccounts.fetchPeers(
+                            panelUrl, instanceId, config.launchToken())) {
+                        if (!"comfyui".equals(peer.kind()) || peer.port() <= 0) continue;
+                        boolean userOwned = mediaKeys.list("comfyui").stream()
+                                .anyMatch(entry -> !"面板实例".equals(entry.label()));
+                        if (!userOwned) {
+                            mediaKeys.add("comfyui", "", "http://127.0.0.1:" + peer.port(), "面板实例");
+                            Log.info("[studio] comfyui peer bound: 127.0.0.1:" + peer.port());
+                        }
+                    }
+                } catch (Exception e) {
+                    Log.warn("[studio] peers unavailable: " + e.getMessage());
+                }
             }
         }
 

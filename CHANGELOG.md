@@ -15,6 +15,10 @@
   Studio 前端，build 阶段去掉 `-PstudioNoWeb` 与 dist COPY。
 - **账户与同伴**：新增 `/api/studio/accounts`、`/api/studio/peers`；设置页能看面板
   账户与可代打的实例。后端消费面板 key 仍是下一步（当前仍用自己的保险库）。
+- **定位收敛：agent + 顺手生成，重度交给 ComfyUI**。Studio 启动时从面板内部
+  端点取运行中的 ComfyUI 实例，把 `127.0.0.1:<port>` 写成 `comfyui` 供应商地址
+  （只维护 label 为「面板实例」的一条，用户自配的不动）；`/internal/studio/*`
+  同时提供账户与同伴，契约 §0/§4.6/§10 同步更新。
 - **账户继承（P1.5 落地）**：面板启动 Studio 时注入 loopback 地址与实例 id，
   Studio 用启动令牌调 `GET /internal/studio/accounts`（不挂 `/api`、不过登录门，
   只认 loopback + 令牌 + 实例状态），把非 offline 账户注册成 `panel:<id>` 内存
