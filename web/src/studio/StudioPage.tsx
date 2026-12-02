@@ -1,5 +1,6 @@
 // Studio 主页面——面板 SPA 里的一个功能页。
-// 复用面板的 token 与布局习惯：左侧 Studio 二级导航 + 右侧内容区。
+// 导航收成 56px 图标按钮栏：创作/素材/风格/队列 不是每页都需要独立地位，
+// 把横向空间让给会话栏与内容。
 
 import { useEffect, useState } from "react";
 import { NavLink, Outlet, useLocation, useParams } from "react-router-dom";
@@ -8,12 +9,11 @@ import { ErrorBoundary } from "../components/ErrorBoundary";
 import { ArchiveIcon, EditIcon, SettingsIcon, StyleIcon, TuneIcon } from "../components/icons";
 import { fmtCents, type Job } from "./studioApi";
 
-// Studio 内部导航（面板的左栏是每页自己画的，这里同样自画一条）
 const STUDIO_NAV: { to: string; label: string; icon: React.ReactNode }[] = [
-  { to: "", label: "创作", icon: <EditIcon size={18} /> },
-  { to: "assets", label: "素材", icon: <ArchiveIcon size={18} /> },
-  { to: "styles", label: "风格", icon: <StyleIcon size={18} /> },
-  { to: "queue", label: "队列", icon: <TuneIcon size={18} /> },
+  { to: "", label: "创作", icon: <EditIcon size={20} /> },
+  { to: "assets", label: "素材", icon: <ArchiveIcon size={20} /> },
+  { to: "styles", label: "风格", icon: <StyleIcon size={20} /> },
+  { to: "queue", label: "队列", icon: <TuneIcon size={20} /> },
 ];
 
 /** Studio 入口——从面板路由 /studio/:instanceId 进来 */
@@ -28,14 +28,13 @@ export function StudioPage() {
   );
 }
 
-/** Studio 布局壳——左侧二级导航 + 右侧内容区 */
 function StudioShell() {
   const { api, instanceName } = useStudio();
   const location = useLocation();
   const [activeJobs, setActiveJobs] = useState(0);
   const [budget, setBudget] = useState<{ today: number; cap: number } | null>(null);
 
-  // 队列角标：活动任务数（排队/运行/待审批）。SSE 推送时重取。
+  // 队列角标：活动任务数。SSE 推送时重取。
   useEffect(() => {
     const count = () =>
       api
@@ -54,12 +53,12 @@ function StudioShell() {
       source = new EventSource(api.assetUrl("api/job-events/anything?topic=jobs"));
       source.onmessage = () => count();
     } catch {
-      /* 实例没起时 EventSource 也会建连失败，页面自身会显示错误 */
+      /* 实例没起时页面自身会显示错误 */
     }
     return () => source?.close();
   }, [api]);
 
-  // 预算用量（顶栏右侧）
+  // 预算用量
   useEffect(() => {
     Promise.all([
       api
@@ -75,27 +74,38 @@ function StudioShell() {
     });
   }, [api]);
 
-  // 当前页面标题：取 /studio/<id>/<page> 的 <page>
   const rest = location.pathname.replace(/^.*\/studio\/[^/]+\/?/, "");
   const page = rest.split("/")[0] ?? "";
   const title = STUDIO_NAV.find((n) => n.to === page)?.label ?? (page === "settings" ? "设置" : "创作");
 
   return (
     <div className="studio-shell">
-      <nav className="studio-nav">
-        <div className="studio-nav-brand">
-          <StyleIcon size={18} />
-          <span>{instanceName}</span>
-        </div>
-        {STUDIO_NAV.map((n) => (
-          <StudioNavItem key={n.to} to={n.to} icon={n.icon} badge={n.to === "queue" ? activeJobs : 0}>
-            {n.label}
-          </StudioNavItem>
+      <nav className="studio-rail" aria-label="Studio 导航">
+        <span className="studio-rail-brand" title={instanceName}>
+          <StyleIcon size={20} />
+        </span>
+        {STUDIO_NAV.map((item) => (
+          <NavLink
+            key={item.to}
+            to={item.to}
+            end
+            title={item.label}
+            aria-label={item.label}
+            className={({ isActive }) => `studio-rail-item${isActive ? " is-active" : ""}`}
+          >
+            {item.icon}
+            {item.to === "queue" && activeJobs > 0 && <span className="studio-rail-badge" />}
+          </NavLink>
         ))}
-        <div style={{ flex: 1 }} />
-        <StudioNavItem to="settings" icon={<SettingsIcon size={18} />}>
-          设置
-        </StudioNavItem>
+        <span className="studio-rail-spacer" />
+        <NavLink
+          to="settings"
+          title="设置"
+          aria-label="设置"
+          className={({ isActive }) => `studio-rail-item${isActive ? " is-active" : ""}`}
+        >
+          <SettingsIcon size={20} />
+        </NavLink>
       </nav>
 
       <div className="studio-main">
@@ -119,29 +129,5 @@ function StudioShell() {
         </main>
       </div>
     </div>
-  );
-}
-
-function StudioNavItem({
-  to,
-  icon,
-  badge,
-  children,
-}: {
-  to: string;
-  icon: React.ReactNode;
-  badge?: number;
-  children: React.ReactNode;
-}) {
-  return (
-    <NavLink
-      to={to}
-      end
-      className={({ isActive }) => `studio-nav-item${isActive ? " is-active" : ""}`}
-    >
-      {icon}
-      <span>{children}</span>
-      {badge != null && badge > 0 && <span className="studio-nav-badge">{badge}</span>}
-    </NavLink>
   );
 }

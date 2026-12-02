@@ -14,57 +14,74 @@
   background: var(--monet-surface);
 }
 
-.studio-nav {
-  width: 200px;
+.studio-rail {
+  width: 56px;
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 0;
   border-right: 1px solid var(--monet-outline-variant);
   background: var(--monet-surface-container-low);
 }
 
-.studio-nav-brand {
-  padding: 16px 12px 8px;
-  font-weight: 600;
-  font-size: 14px;
+.studio-rail-brand {
+  width: 40px;
+  height: 40px;
+  margin-bottom: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   color: var(--monet-primary);
-  display: flex;
-  align-items: center;
-  gap: 8px;
 }
 
-.studio-nav-item {
+.studio-rail-item {
+  position: relative;
+  width: 40px;
+  height: 40px;
+  border-radius: 4px;
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 10px 12px;
+  justify-content: center;
+  color: var(--monet-on-surface-variant);
   text-decoration: none;
-  color: var(--monet-on-surface);
-  border-left: 3px solid transparent;
-  font-size: 14px;
-  transition: background 120ms var(--ease);
+  transition: background 120ms var(--ease), color 120ms var(--ease);
 }
 
-.studio-nav-item:hover {
+.studio-rail-item:hover {
+  color: var(--monet-on-surface);
   background: var(--monet-surface-container);
 }
 
-.studio-nav-item.is-active {
+.studio-rail-item.is-active {
   color: var(--monet-primary);
   background: var(--monet-primary-container);
-  border-left-color: var(--monet-primary);
 }
 
-.studio-nav-badge {
-  margin-left: auto;
+.studio-rail-item.is-active::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 8px;
+  bottom: 8px;
+  width: 3px;
+  border-radius: 0 2px 2px 0;
+  background: var(--monet-primary);
+}
+
+.studio-rail-badge {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
   background: var(--monet-error);
-  color: var(--monet-on-error, #fff);
-  border-radius: 10px;
-  padding: 0 6px;
-  font-size: 11px;
-  min-width: 18px;
-  text-align: center;
-  line-height: 18px;
+}
+
+.studio-rail-spacer {
+  flex: 1;
 }
 
 .studio-main {
@@ -321,13 +338,6 @@
 }
 
 @media (max-width: 900px) {
-  .studio-nav {
-    width: 64px;
-  }
-  .studio-nav-brand span,
-  .studio-nav-item span:not(.studio-nav-badge) {
-    display: none;
-  }
   .studio-inspector {
     width: 260px;
   }
