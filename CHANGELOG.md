@@ -2,6 +2,20 @@
 
 版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)；每条记录「改了什么」与「为什么」。
 
+## 未发布 · Studio 界面并入面板，旧 SPA 下线
+
+> Studio 的界面现在是面板 SPA 的一页（`web/src/studio/`，路由 `/studio/<id>`）。
+> `studio/` 只保留 API 后端进程，品牌实例的「打开」不再进 `/i/<id>/`。
+
+- **打开入口**：`mountPath` 对 STUDIO 直接给 `/studio/<id>`；`/i/<studio-id>/` 的非
+  `/api` 请求 302 回面板页，`/i/<id>/api/*` 继续给面板页反代。
+- **删掉 Studio 自己的 React SPA**（`studio/web/`，约 8.7k 行）与 `SpaServlet`：
+  聊天/素材/队列只留面板这份 UI；`studio.jar` 只出接口，进程根路径 404。
+- **构建简化**：Studio 不再有 npm 步骤；面板 Dockerfile 的 web 阶段不再构建
+  Studio 前端，build 阶段去掉 `-PstudioNoWeb` 与 dist COPY。
+- **账户与同伴**：新增 `/api/studio/accounts`、`/api/studio/peers`；设置页能看面板
+  账户与可代打的实例。后端消费面板 key 仍是下一步（当前仍用自己的保险库）。
+
 ## 未发布 · Studio 品牌实例（已树内化 + 测试态）
 
 > HDSL Studio 以品牌实例形态进入面板，**源码就在树内 studio/ 目录**（项目中的项目）：

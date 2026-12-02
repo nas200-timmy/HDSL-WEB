@@ -67,17 +67,8 @@ RUN npm run build
 RUN test -f /web/dist/assets-img/wallpapers/2021-08-26.jpg
 # -> /web/dist (base "./", so it mounts at any path the proxy chooses)
 
-# HDSL Studio 的 SPA 也在本阶段构建：只有这里带 Node（build 阶段是纯 JDK）。
-# 产物 /studio-web/dist 交给 build 阶段打包进 studio.jar（-PstudioNoWeb 跳过
-# studio 侧自己的 npm 步骤）——docs/studio.md §12.1 的「面板自带」形态。
-WORKDIR /studio-web
-COPY studio/web/package.json studio/web/package-lock.json ./
-RUN --mount=type=cache,target=/root/.npm \
-    npm ci --no-audit --no-fund --registry="${NPM_REGISTRY}"
-COPY studio/web/ ./
-RUN npm run build
-# 兜底断言：SPA 必须在 dist 里，缺了宁可构建失败，也别装出个白屏实例。
-RUN test -f /studio-web/dist/index.html
+# HDSL Studio 的界面已并入面板 SPA（web/src/studio/），不再单独构建；
+# studio.jar 只出 API 后端，build 阶段不需要 Studio 的前端产物。
 
 
 # =============================================================================
@@ -106,10 +97,9 @@ COPY plugins ./plugins
 # HDSL Studio 源码（项目中的项目）：面板自带分发形态，shadowJar 顺手出
 # studio.jar 打进 jar 的 /studio/ 下（docs/studio.md §12.1）。**没有这段
 # COPY，studioBundled=false，构建照样成功但产物里没有 studio —— 面板上
-# 「尚未安装任何版本」就是这么来的。** SPA 用 web 阶段构建好的 dist，
-# -PstudioNoWeb 让 studio 侧跳过 npm（本阶段没有 Node）。
+# 「尚未安装任何版本」就是这么来的。** Studio 只出 API 后端，界面在面板
+# SPA 里，所以本阶段不需要它的前端产物。
 COPY studio ./studio
-COPY --from=web /studio-web/dist ./studio/web/dist
 RUN chmod +x studio/gradlew
 RUN chmod +x ./gradlew
 
@@ -138,7 +128,7 @@ RUN printf '%s\n' \
 # of cold downloads and recompiles only what changed. The first fill is what
 # the mirror above accelerates.
 RUN --mount=type=cache,target=/root/.gradle \
-    ./gradlew --no-daemon --console=plain -I /tmp/mirror.gradle "-PreleaseVersion=${RELEASE_VERSION}" -PstudioNoWeb shadowJar
+    ./gradlew --no-daemon --console=plain -I /tmp/mirror.gradle "-PreleaseVersion=${RELEASE_VERSION}" shadowJar
 # -> /src/build/libs/hdsl-web-<version>.jar
 
 # 兜底断言：第一方终端必须以 tarball 形式真的进了 jar。索引为空时面板会「假装」

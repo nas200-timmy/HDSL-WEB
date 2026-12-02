@@ -284,11 +284,9 @@ val buildStudio by tasks.registering(Exec::class) {
     group = "build"
     description = "Builds HDSL Studio (gradlew jar in the adjacent studio repo)."
     workingDir(studioDir)
-    // -PstudioNoWeb：SPA 已由外层（Docker 的 web 阶段）构建好，跳过 studio 的 npm。
-    val noWeb = if (project.hasProperty("studioNoWeb")) " -PstudioNoWeb" else ""
-    commandLine("sh", "-c", "./gradlew jar --console=plain$noWeb")
+    // Studio 只出 API 后端；界面在面板 SPA 里（web/src/studio/），不再有 npm 步骤。
+    commandLine("sh", "-c", "./gradlew jar --console=plain")
     inputs.dir(File(studioDir, "src"))
-    inputs.dir(File(studioDir, "web/src"))
     outputs.file(File(studioDir, "build/libs/studio.jar"))
     doLast { if (!studioBundled) logger.warn("hdsl-studio not beside the panel (or -PskipStudio); the jar ships without the Studio bundle") }
 }

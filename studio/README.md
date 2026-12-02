@@ -100,9 +100,9 @@ java -jar build/libs/studio.jar --port 3080 --data ~/.hdsl-studio
 ## 架构
 
 ```
-React SPA（相对路径 + hash 路由）
-  │  同源 /api/*
-Java 21 + Jetty 12 · 单 jar · 虚拟线程
+面板 SPA 的 /studio/<id> 页面（HDSL-WEB/web/src/studio/）
+  │  /i/<id>/api/*（面板反代）
+Java 21 + Jetty 12 · 单 jar（纯 API 后端）· 虚拟线程
   ChatService ─► AgentLoop ─► ToolRegistry ─► JobEngine ─► Provider SPI
                      │            │              │
                      │            │              └─► ArtifactStore（内容寻址）
@@ -116,7 +116,7 @@ SQLite（元数据）+ 内容寻址文件库（产物/缩略图）
 
 ```bash
 ./gradlew test                 # 后端测试
-cd web && npm run dev          # 前端热更新（/api 代理到 3080）
+# 界面在面板仓库的 web/src/studio/：改那边，跑面板的 npm run dev
 cd web && npm run typecheck    # 前端类型检查
 ```
 

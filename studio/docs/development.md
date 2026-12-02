@@ -15,15 +15,8 @@
 ./gradlew compileJava  # 最快的后端语法检查回路
 ```
 
-前端热更新（代理 `/api` 到本地 3080，需要先 `java -jar ... --no-tls` 起着后端）：
-
-```bash
-cd web
-npm install
-npm run dev            # http://localhost:5180
-```
-
-前端只改不动后端时，jar 构建会复用 `web/dist`；加 `-PforceWeb` 强制重打前端。
+界面已经并入面板 SPA（`HDSL-WEB/web/src/studio/`）：改界面去面板仓库，
+按面板的前端流程开发。本仓库只出 API 后端，没有 npm 步骤。
 
 ## 目录结构
 
@@ -40,7 +33,7 @@ src/main/java/org/hdsl/studio/
 │   └── placeholder/           # 内置演示供应商
 ├── job/                       # JobEngine（幂等/审批门/重试/对账）、JobEvents（SSE pub/sub）
 ├── asset/ArtifactStore        # 内容寻址文件库
-├── server/                    # Jetty 装配、GateFilter、SPA 静态服务、Json
+├── server/                    # Jetty 装配、GateFilter、Json
 └── http/                      # /api/* servlets
 
 web/                           # Vite + React + TS，暗房设计系统（§9）

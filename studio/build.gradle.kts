@@ -1,8 +1,8 @@
 // HDSL Studio — a self-hosted, Chinese-first AI art production bench, as one jar.
 //
-// Pure API client: it runs no models and embeds no third-party frontend
-// (docs/studio.md §0). The React SPA is built under web/ and packed into the
-// jar, so the target machine needs nothing but a JVM.
+// Pure API client: it runs no models. The UI lives in the panel SPA
+// (HDSL-WEB/web/src/studio/); this jar is the API/agent backend the panel
+// page talks to through /i/<id>/api/*.
 
 import com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar
 
@@ -66,30 +66,8 @@ tasks.test {
 }
 
 // --- Web frontend -----------------------------------------------------------
-
-val webDist = layout.projectDirectory.dir("web/dist")
-
-val buildWeb = tasks.register<Exec>("buildWeb") {
-    description = "Builds the React SPA into web/dist (npm)."
-    group = "build"
-    workingDir = layout.projectDirectory.dir("web").asFile
-    // `npm run build` alone is not enough on a fresh checkout; install first.
-    commandLine("sh", "-c", "npm install --no-audit --no-fund && npm run build")
-    inputs.dir(layout.projectDirectory.dir("web/src"))
-    inputs.file(layout.projectDirectory.dir("web/package.json"))
-    outputs.dir(webDist)
-    // 靠 inputs/outputs 的增量检测决定重跑——不允许「dist 还在就当最新」：
-    // 面板对 studio 开测试态时，每次重建都要拿到最新网页效果。
-    onlyIf { !project.hasProperty("studioNoWeb") }
-}
-
-tasks.processResources {
-    // The SPA lands at classpath /webapp and is served by SpaServlet with a
-    // relative <base>, so the same jar works under any mount point
-    // (docs/studio.md §0 boundary 2).
-    from(webDist) { into("webapp") }
-    dependsOn(buildWeb)
-}
+// 界面已经并入面板 SPA（HDSL-WEB 的 web/src/studio/）。这个 jar 只出后端接口，
+// 不再构建、也不再打包自己的 React SPA——少一份重复的聊天界面，也少一次 npm。
 
 tasks.named<ShadowJar>("shadowJar") {
     archiveFileName.set("studio.jar")

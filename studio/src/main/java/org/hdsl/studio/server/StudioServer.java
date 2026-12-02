@@ -143,7 +143,8 @@ public final class StudioServer {
         handler.addServlet(new ServletHolder(StylesServlet.characters(wiring.db())), "/api/characters/*");
         handler.addServlet(new ServletHolder(wiring.assetsServlet()), "/api/assets");
         handler.addServlet(new ServletHolder(wiring.assetsServlet()), "/api/assets/*");
-        handler.addServlet(new ServletHolder(new SpaServlet()), "/*");
+        // 界面已经搬进面板 SPA（/studio/<id>），这里只留 REST/SSE 接口。
+        // 进程直接访问根路径返回 404，面板侧也不会把浏览器送到这里。
 
         server.setHandler(handler);
     }

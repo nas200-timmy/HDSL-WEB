@@ -4,6 +4,14 @@
 
 ## 未发布 · v0.1.0-dev
 
+### 界面并入面板，Studio 只剩 API 后端
+
+- 删掉 `web/`（自己的 React SPA，约 8.7k 行）：聊天/素材/队列那套 UI 现在只有
+  面板 SPA 的一份（`HDSL-WEB/web/src/studio/`）。`SpaServlet` 一并删除，
+  进程根路径不再出页面；面板把 `/i/<id>/` 的非 API 请求 302 到 `/studio/<id>`。
+- 构建不再有 npm 步骤：`./gradlew jar` 只编 Java；面板 Dockerfile 也不再构建
+  Studio 的前端产物。
+
 > P0 地基 + P1 前段：单 jar 骨架端到端可跑，agent 能力与美术资产管理已落地。
 > 设计契约见 docs/studio.md——本文只记实现侧落了什么、为什么。
 
