@@ -1,18 +1,19 @@
-// Studio 主页面——整合进面板的 SPA，不再有自己的登录/主题/布局壳。
-// 复用面板的 Decorator、认证、壁纸等基础设施，只保留 Studio 自己的导航和内容区。
+// Studio 主页面——整合进面板，复用面板的视觉风格
+// 不再有自己的登录/主题/布局壳，完全融入面板
 
 import { useEffect, useState } from "react";
-import { NavLink, Outlet, useLocation, useNavigate, useParams } from "react-router-dom";
+import { NavLink, Outlet, useLocation, useParams } from "react-router-dom";
 import { StudioProvider, useStudio } from "./StudioContext";
 import { ErrorBoundary } from "../components/ErrorBoundary";
 import { fmtCents, type Job } from "./studioApi";
+import { ArchiveIcon, EditIcon, SettingsIcon, StyleIcon } from "../components/icons";
 
-// Studio 内部导航（用 emoji 代替图标，避免依赖 Studio 原版的 Icon 组件）
-const STUDIO_NAV: { to: string; label: string; icon: string }[] = [
-  { to: "", label: "创作", icon: "✏️" },
-  { to: "assets", label: "素材", icon: "🖼️" },
-  { to: "styles", label: "风格", icon: "🏷️" },
-  { to: "queue", label: "队列", icon: "📋" },
+// Studio 内部导航
+const STUDIO_NAV: { to: string; label: string; icon: React.ReactNode }[] = [
+  { to: "", label: "创作", icon: <EditIcon size={18} /> },
+  { to: "assets", label: "素材", icon: <ArchiveIcon size={18} /> },
+  { to: "styles", label: "风格", icon: <StyleIcon size={18} /> },
+  { to: "queue", label: "队列", icon: <ArchiveIcon size={18} /> },
 ];
 
 /** Studio 入口——从面板路由 /studio/:instanceId 进来 */
@@ -27,10 +28,9 @@ export function StudioPage() {
   );
 }
 
-/** Studio 布局壳——左侧导航 + 右侧内容区 */
+/** Studio 布局壳——左侧导航 + 右侧内容区，复用面板的视觉风格 */
 function StudioShell() {
   const { api, instanceName } = useStudio();
-  const navigate = useNavigate();
   const location = useLocation();
   const [activeJobs, setActiveJobs] = useState(0);
   const [budget, setBudget] = useState<{ today: number; cap: number } | null>(null);
@@ -67,18 +67,23 @@ function StudioShell() {
   const title = STUDIO_NAV.find((n) => n.to === currentPath)?.label ?? "创作";
 
   return (
-    <div className="studio-shell" style={{ display: "flex", flex: 1, minHeight: 0 }}>
-      {/* 左侧导航 */}
-      <nav className="studio-nav" style={{
+    <div style={{ display: "flex", flex: 1, minHeight: 0 }}>
+      {/* 左侧导航 - 复用面板的侧栏风格 */}
+      <nav style={{
         width: 200,
         flexShrink: 0,
         display: "flex",
         flexDirection: "column",
-        borderRight: "1px solid var(--monet-outline-variant, #ccc)",
-        background: "var(--monet-surface-container, #f5f5f5)",
+        borderRight: "1px solid var(--monet-outline-variant)",
+        background: "var(--monet-surface-container)",
       }}>
-        <div style={{ padding: "16px 12px 8px", fontWeight: 600, fontSize: 14 }}>
-          {instanceName}
+        <div style={{
+          padding: "16px 12px 8px",
+          fontWeight: 600,
+          fontSize: 14,
+          color: "var(--monet-primary)",
+        }}>
+          🎨 {instanceName}
         </div>
         {STUDIO_NAV.map((n) => (
           <StudioNavItem key={n.to} to={n.to} icon={n.icon} badge={n.to === "queue" ? activeJobs : 0}>
@@ -86,7 +91,7 @@ function StudioShell() {
           </StudioNavItem>
         ))}
         <div style={{ flex: 1 }} />
-        <StudioNavItem to="settings" icon="⚙️">设置</StudioNavItem>
+        <StudioNavItem to="settings" icon={<SettingsIcon size={18} />}>设置</StudioNavItem>
       </nav>
 
       {/* 右侧内容区 */}
@@ -98,19 +103,22 @@ function StudioShell() {
           display: "flex",
           alignItems: "center",
           padding: "0 16px",
-          borderBottom: "1px solid var(--monet-outline-variant, #ccc)",
+          borderBottom: "1px solid var(--monet-outline-variant)",
         }}>
           <span style={{ fontWeight: 500 }}>{title}</span>
           <span style={{ flex: 1 }} />
           {budget && (
-            <span style={{ fontSize: 13, color: budget.today > budget.cap * 0.8 ? "var(--monet-error)" : undefined }}>
+            <span style={{
+              fontSize: 13,
+              color: budget.today > budget.cap * 0.8 ? "var(--monet-error)" : "var(--monet-on-surface-variant)",
+            }}>
               今日 <span style={{ fontFamily: "monospace" }}>{fmtCents(budget.today)}</span> / {fmtCents(budget.cap)}
             </span>
           )}
         </header>
 
         {/* 内容 */}
-        <main style={{ flex: 1, minHeight: 0, overflow: "auto" }}>
+        <main style={{ flex: 1, minHeight: 0, overflow: "hidden" }}>
           <ErrorBoundary>
             <Outlet />
           </ErrorBoundary>
@@ -127,7 +135,7 @@ function StudioNavItem({
   children,
 }: {
   to: string;
-  icon: string;
+  icon: React.ReactNode;
   badge?: number;
   children: React.ReactNode;
 }) {
@@ -135,22 +143,21 @@ function StudioNavItem({
     <NavLink
       to={to}
       end
-      className={({ isActive }) =>
-        `studio-nav-item${isActive ? " is-active" : ""}`
-      }
+      className={({ isActive }) => `studio-nav-item${isActive ? " is-active" : ""}`}
       style={({ isActive }) => ({
         display: "flex",
         alignItems: "center",
         gap: 8,
-        padding: "8px 12px",
+        padding: "10px 12px",
         textDecoration: "none",
         color: isActive ? "var(--monet-primary)" : "var(--monet-on-surface)",
-        background: isActive ? "var(--monet-primary-container, rgba(0,0,0,0.05))" : "transparent",
+        background: isActive ? "var(--monet-primary-container)" : "transparent",
         borderLeft: isActive ? "3px solid var(--monet-primary)" : "3px solid transparent",
         fontSize: 14,
+        transition: "background 0.2s",
       })}
     >
-      <span>{icon}</span>
+      {icon}
       <span>{children}</span>
       {badge != null && badge > 0 && (
         <span style={{
