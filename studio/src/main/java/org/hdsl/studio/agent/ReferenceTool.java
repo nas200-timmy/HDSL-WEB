@@ -76,8 +76,25 @@ public final class ReferenceTool implements Tool {
             return error("internal", "读取" + label() + "失败");
         }
         if (profile == null) {
-            return error("not_found", "没有" + (StyleStore.STYLE.equals(kind) ? "风格档案「" : "角色「")
-                    + (id != null ? id : name) + "」，先到风格页创建或启用");
+            JsonObject out = error("not_found",
+                    "没有" + (StyleStore.STYLE.equals(kind) ? "风格档案「" : "角色「")
+                            + (id != null ? id : name) + "」，先到风格页创建或启用");
+            // 点名失败时带上可用清单：agent 不用再靠猜名字，也能把「没有」说具体。
+            JsonArray available = new JsonArray();
+            try {
+                for (StyleStore.Profile item : store.list(kind)) {
+                    if (!item.enabled()) continue;
+                    JsonObject o = new JsonObject();
+                    o.addProperty("id", item.id());
+                    o.addProperty("name", item.name());
+                    o.addProperty("description", item.description());
+                    o.addProperty("builtin", item.builtin());
+                    available.add(o);
+                }
+            } catch (SQLException ignored) {
+            }
+            out.add("available", available);
+            return out;
         }
         if (!profile.enabled()) {
             JsonObject out = error("disabled",

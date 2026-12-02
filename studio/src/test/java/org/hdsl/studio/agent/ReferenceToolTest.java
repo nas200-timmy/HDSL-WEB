@@ -121,6 +121,8 @@ class ReferenceToolTest {
     void unknownNameReturnsNotFound() throws Exception {
         JsonObject result = styleApply.execute(context(), args("{\"name\":\"不存在\"}"));
         assertEquals("not_found", result.get("error").getAsString());
+        assertEquals(4, result.getAsJsonArray("available").size(),
+                "点名失败要带可用预设清单，避免 agent 靠猜名字");
     }
 
     @Test
