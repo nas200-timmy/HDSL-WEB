@@ -1,6 +1,7 @@
 package org.hdsl.studio.job;
 
 import com.google.gson.Gson;
+import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -84,6 +85,52 @@ public final class JobEngine {
         Thread.ofVirtual().name("job-dispatcher").start(this::dispatchLoop);
     }
 
+    /** 工具做参数校验时读供应商；不暴露注册表本身，避免工具绕过 JobEngine。 */
+    public @Nullable MediaProvider provider(String id) {
+        return providers.get(id);
+    }
+
+    public List<String> providerIds() {
+        return providers.all().stream().map(MediaProvider::id).toList();
+    }
+
+    /** 提交前估价（dry-run）：复用供应商 estimateCents，绝不建任务/扣费。 */
+    public long estimateCents(String kind, String providerId, String model, JsonObject params)
+            throws JobException {
+        MediaProvider provider = providers.get(providerId);
+        if (provider == null) throw new JobException("invalid_params", "未知供应商: " + providerId);
+        try {
+            return provider.estimateCents(new GenerateRequest(
+                    org.hdsl.studio.provider.Capability.valueOf(kind), model,
+                    params == null ? new JsonObject() : params, List.of()));
+        } catch (IllegalArgumentException e) {
+            throw new JobException("invalid_params", "任务类型不合法: " + kind);
+        }
+    }
+
+    public long agentApproveAboveCents() {
+        return agentApproveAboveCents;
+    }
+
+    public long agentDailyCapCents() {
+        return agentDailyCapCents;
+    }
+
+    /** 批次查询：storyboard 的 client_request_id 是 batchId+"-"+镜号。 */
+    public List<JobView> findByClientRequestIdPrefix(String prefix, int limit) throws SQLException {
+        try (PreparedStatement ps = db.conn().prepareStatement(
+                "SELECT * FROM job WHERE client_request_id LIKE ? ORDER BY created_at, rowid"
+                        + " LIMIT ?")) {
+            ps.setString(1, prefix + "%");
+            ps.setInt(2, Math.max(1, Math.min(200, limit)));
+            List<JobView> out = new ArrayList<>();
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) out.add(row(rs));
+            }
+            return out;
+        }
+    }
+
     // ---------------------------------------------------------------- submit
 
     /** @return the job; when `clientRequestId` was seen before, the existing one. */
@@ -120,6 +167,9 @@ public final class JobEngine {
 
         String id = UUID.randomUUID().toString();
         long now = System.currentTimeMillis();
+        // references 既要进 reference 表（供应商提交时按角色读取），也要写进
+        // request_json——任务详情的配方、导出和幂等重放都能看到用了哪些素材。
+        String requestJson = GSON.toJson(requestJson(params, references));
         if (hit != null) {
             db.writeLock().lock();
             try (PreparedStatement ps = db.conn().prepareStatement(
@@ -134,7 +184,7 @@ public final class JobEngine {
                 ps.setString(5, kind);
                 ps.setString(6, providerId);
                 ps.setString(7, model);
-                ps.setString(8, GSON.toJson(params));
+                ps.setString(8, requestJson);
                 ps.setString(9, "提示词命中审核，未扣费");
                 ps.setLong(10, 0);
                 ps.setString(11, clientRequestId);
@@ -161,7 +211,7 @@ public final class JobEngine {
             ps.setString(5, kind);
             ps.setString(6, providerId);
             ps.setString(7, model);
-            ps.setString(8, GSON.toJson(params));
+            ps.setString(8, requestJson);
             ps.setString(9, initial.name());
             ps.setLong(10, estimate);
             ps.setString(11, clientRequestId);
@@ -617,6 +667,27 @@ public final class JobEngine {
         } finally {
             db.writeLock().unlock();
         }
+    }
+
+    /**
+     * request_json 里带上 references（assetId/role/weight/sort）。reference 表负责
+     * 供应商提交时读取，request_json 负责配方可追溯；两处都写才不是"只存了一半"。
+     */
+    private static JsonObject requestJson(JsonObject params,
+                                          @Nullable List<MediaProvider.Reference> references) {
+        JsonObject json = params == null ? new JsonObject() : params.deepCopy();
+        if (references == null || references.isEmpty()) return json;
+        JsonArray arr = new JsonArray();
+        for (MediaProvider.Reference r : references) {
+            JsonObject o = new JsonObject();
+            o.addProperty("assetId", r.assetId());
+            o.addProperty("role", r.role());
+            o.addProperty("weight", r.weight());
+            o.addProperty("sort", r.sort());
+            arr.add(o);
+        }
+        json.add("references", arr);
+        return json;
     }
 
     private void insertReferences(String jobId, List<MediaProvider.Reference> references)

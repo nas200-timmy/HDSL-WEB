@@ -205,6 +205,33 @@ public final class ChatServlet extends HttpServlet {
                 Json.ok(res, o);
                 return;
             }
+            if (path.startsWith("/conversations/") && path.endsWith("/media")) {
+                String id = path.substring("/conversations/".length(),
+                        path.length() - "/media".length());
+                if (loadSession(id) == null) {
+                    Json.error(res, 404, "not_found", "会话不存在");
+                    return;
+                }
+                String provider = str(body, "provider");
+                if (provider == null) provider = str(body, "mediaProvider");
+                String model = str(body, "model");
+                if (model == null) model = str(body, "mediaModel");
+                if (provider == null || provider.isBlank() || model == null || model.isBlank()) {
+                    Json.error(res, 400, "invalid_params", "provider 与 model 必须同时提供");
+                    return;
+                }
+                String invalid = validateMediaChoice(provider, model);
+                if (invalid != null) {
+                    Json.error(res, 400, "invalid_params", invalid);
+                    return;
+                }
+                new ConversationMediaSession(db, id, provider, model)
+                        .updateMedia(provider, model);
+                JsonObject o = loadSession(id);
+                o.add("messages", loadMessages(id));
+                Json.ok(res, o);
+                return;
+            }
             if (path.startsWith("/conversations/") && path.endsWith("/rename")) {
                 String id = path.substring("/conversations/".length(),
                         path.length() - "/rename".length());
@@ -465,8 +492,13 @@ public final class ChatServlet extends HttpServlet {
                     send(out, "error", o);
                 }
             };
+            // 媒体模型选择做成可变会话句柄：media_model 工具切换后，同一轮
+            // agent 循环里的后续工具立即读到新值，DB 里也同步更新。
+            Tool.MediaSession mediaSession = new ConversationMediaSession(
+                    db, conversationId, mediaProvider, mediaModel);
             agent.run(llmService, history,
-                    new Tool.ToolContext(identity, projectId, null, mediaProvider, mediaModel),
+                    new Tool.ToolContext(identity, projectId, null, mediaProvider, mediaModel,
+                            mediaSession),
                     sink, extraInstruction, reasoningEffort, llmModel);
             saveMessage(conversationId, "assistant", full.toString(),
                     reasoning.isEmpty() ? null : reasoning.toString(),
@@ -493,6 +525,22 @@ public final class ChatServlet extends HttpServlet {
         } finally {
             out.flush();
         }
+    }
+
+    /** 会话媒体模型更新的共用校验：供应商存在、模型是图片/视频。 */
+    private String validateMediaChoice(String provider, String model) {
+        if (providers != null) {
+            MediaProvider media = providers.get(provider);
+            if (media == null) return "未知供应商：" + provider;
+            if (keys != null && !providers.isConfigured(provider, keys)) {
+                return "供应商 " + provider + " 还没有配置 API Key";
+            }
+        }
+        String kind = ModelKinds.classify(model);
+        if (!ModelKinds.IMAGE.equals(kind) && !ModelKinds.VIDEO.equals(kind)) {
+            return "模型 " + model + " 不是图片或视频模型";
+        }
+        return null;
     }
 
     private String[] defaultMediaModel() {
@@ -539,6 +587,8 @@ public final class ChatServlet extends HttpServlet {
         o.addProperty("llmModel", rs.getString(6));
         o.addProperty("mediaProvider", rs.getString(7));
         o.addProperty("mediaModel", rs.getString(8));
+        o.addProperty("mediaKind", rs.getString(8) == null
+                ? null : ModelKinds.classify(rs.getString(8)));
         o.addProperty("reasoningEffort", rs.getString(9));
         return o;
     }

@@ -326,8 +326,11 @@ public interface JobHandle {
 |---|---|---|
 | `prompt_enhance` | 中文口语 → 结构化提示词 | 否 |
 | `image_generate` | 生成 / 改图；`provider`/`model` 可显式指定，缺省用会话选中的媒体模型 | ✅ |
-| `video_generate` | T2V / I2V / 首尾帧 | ✅✅ |
-| `storyboard_plan` | 需求 → 分镜 → 逐镜生成 | ✅✅ |
+| `video_generate` | 单条视频（T2V / 首帧 / 尾帧）；`duration`/`size`/`quality`/`references`/`seed` | ✅✅ |
+| `storyboard_plan` | 需求 → 分镜 → 逐镜生成；支持显式逐镜脚本与逐镜/整批时长 | ✅✅ |
+| `media_model` | 读/写会话默认媒体模型（`action=get\|set`），切换后输入条同步 | 否 |
+| `job_status` | 按 `jobId`/`batchId` 查状态、进度、估价/实付、错误与产物 | 否 |
+| `estimate` | 提交前 dry-run 估价，不建任务、不扣费 | 否 |
 | `style_apply` / `character_apply` | 风格档案 / 角色卡引用 | 否 |
 | `asset_search` / `asset_view` | 检索；看图（有视觉能力时附缩略图，否则声明看不到） | 否 |
 | `shell_exec` | 在实例 workspace 执行命令（默认关闭；off / 首词白名单 / 全部放行） | 否 |
@@ -335,6 +338,23 @@ public interface JobHandle {
 | 同伴工具（§4.6） | 调 ComfyUI 出图、把复杂任务交给其他 agent | 视同伴 |
 
 工具名用下划线（OpenAI 工具名禁点号）。
+
+生成工具共用参数（写进每个 job 的 `request_json`，并随 `GenerateRequest`
+传给供应商）：
+
+| 参数 | 说明 |
+|---|---|
+| `provider` / `model` | 必须成对出现；都不填才沿用会话 `media_provider`/`media_model` |
+| `duration` / `durationSeconds` | 视频秒数；storyboard 是单镜秒数 |
+| `totalDuration` | storyboard 整批总秒数，按镜头均分，返回实际求和值 |
+| `size` / `quality` | `size` 如 `1024x1024`/`1280x720`；`quality=draft\|final` |
+| `negativePrompt` | 负面词，透传供应商 `negative_prompt`（兼容 `negative`） |
+| `references` | `[{assetId, role: first\|subject}]`；同时写 `reference` 表与 `request_json` |
+| `seed` | 种子；不填/`-1` 随机 |
+
+模型类型必须与任务一致：`image_generate` 只收图片模型，`video_generate` 只收视频模型，
+`storyboard_plan` 按模型类型逐镜出图/出视频；不匹配返回 `invalid_params` 且不建任务。
+工具返回 `resolvedProvider`/`resolvedModel` 表示实际采用的模型。
 
 ### 4.4 审批门（agent 花钱的刹车）
 
@@ -445,6 +465,7 @@ Studio 的接口都挂在实例挂载点下（面板反代）：
 | `GET` | `chat/conversations` | 会话列表 |
 | `POST` | `chat/conversations` | 新建空会话 |
 | `GET` | `chat/conversations/{id}` | 会话详情 + 消息（含 `reasoning`、`toolCalls`） |
+| `POST` | `chat/conversations/{id}/media` | 更新会话默认媒体模型（`provider`+`model`），输入条回读 |
 | `DELETE` | `chat/conversations/{id}` | 删除会话（素材不动） |
 | `POST` | `chat` | SSE：`meta` / `reasoning` / `tool_start` / `tool` / `approval` / `delta` / `done` / `error` |
 | `POST` | `jobs` | 直接建任务（须带 `clientRequestId`） |

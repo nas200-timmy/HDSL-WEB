@@ -200,10 +200,14 @@ public final class Main {
         org.hdsl.studio.agent.ToolRegistry tools = new org.hdsl.studio.agent.ToolRegistry();
         tools.register(new org.hdsl.studio.agent.PromptEnhanceTool(llm));
         tools.register(new org.hdsl.studio.agent.ImageGenerateTool(jobs));
+        tools.register(new org.hdsl.studio.agent.VideoGenerateTool(jobs));
         tools.register(new org.hdsl.studio.agent.AssetSearchTool(db));
         tools.register(org.hdsl.studio.agent.ReferenceTool.style(db));
         tools.register(org.hdsl.studio.agent.ReferenceTool.character(db));
         tools.register(new org.hdsl.studio.agent.StoryboardTool(llm, jobs));
+        tools.register(new org.hdsl.studio.agent.MediaModelTool(jobs));
+        tools.register(new org.hdsl.studio.agent.JobStatusTool(jobs, db));
+        tools.register(new org.hdsl.studio.agent.EstimateTool(jobs));
         // 看图：模型有视觉能力时由 AgentLoop 附缩略图，没有则在结果里声明看不到。
         tools.register(new org.hdsl.studio.agent.AssetViewTool(db));
         // shell 的「手」：默认关闭，权限在 设置 → Agent 权限（§4.3 / §4.4）。

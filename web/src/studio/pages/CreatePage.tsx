@@ -12,8 +12,8 @@ import {
   providerLabel,
   streamChat,
   type Asset,
-  type ChatMessage,
   type ChatSession,
+  type ChatSessionDetail,
   type Job,
 
   type LlmProfileInfo,
@@ -91,6 +91,15 @@ interface DirectMarker {
   direct?: boolean;
   jobId?: string;
   assets?: { id: string; kind?: string }[];
+}
+
+/// 审批占位文案（等待批准/已批准…）不应盖掉 agent 的正文；只有正文为空
+/// 或本来就是占位时，才把它换成结果提示。
+function isApprovalPlaceholder(content: string): boolean {
+  const text = content.trim();
+  return text === "" || text.startsWith("等待批准")
+    || text.startsWith("已批准，生成中") || text.startsWith("已全部批准")
+    || text.startsWith("已拒绝") || text.startsWith("已全部拒绝");
 }
 
 const TOOL_LABEL: Record<string, string> = {
@@ -355,8 +364,15 @@ export default function StudioCreatePage() {
       return;
     }
     api
-      .get<{ messages: ChatMessage[] }>(`chat/conversations/${sessionId}`)
+      .get<ChatSessionDetail>(`chat/conversations/${sessionId}`)
       .then((detail) => {
+        // 会话自己记住的媒体模型要回填输入条：agent 用 media_model 切换过、
+        // 或用户上次在这个会话里选过，重新打开时不丢。
+        if (detail.mediaProvider && detail.mediaModel) {
+          setMediaPick(`${detail.mediaProvider}|${detail.mediaModel}`);
+          if (detail.mediaKind === "video") setMode("video");
+          else if (detail.mediaKind === "image") setMode("image");
+        }
         setMessages(
           (detail.messages ?? [])
             .filter((m) => m.role === "user" || m.role === "assistant")
@@ -673,7 +689,7 @@ export default function StudioCreatePage() {
         return {
           ...m,
           approvals: remaining.length > 0 ? remaining : undefined,
-          content: remaining.length > 0 ? m.content : "已批准，生成中…",
+          content: isApprovalPlaceholder(m.content) ? "已批准，生成中…" : m.content,
         };
       }));
       pollJobMedia(msg.id, task.jobId);
@@ -699,7 +715,7 @@ export default function StudioCreatePage() {
         return {
           ...m,
           approvals: remaining.length > 0 ? remaining : undefined,
-          content: remaining.length > 0 ? m.content : "已拒绝",
+          content: isApprovalPlaceholder(m.content) ? "已拒绝" : m.content,
         };
       }));
     } catch (error) {
@@ -735,8 +751,8 @@ export default function StudioCreatePage() {
         ...m,
         approvals: remaining.length > 0 ? remaining : undefined,
         content: failed > 0
-          ? `批准成功 ${done.size} 个，失败 ${failed} 个；剩余任务可重试`
-          : "已全部批准，生成中…",
+          ? `${m.content}\n\n> 批准成功 ${done.size} 个，失败 ${failed} 个；剩余任务可重试`
+          : (isApprovalPlaceholder(m.content) ? "已全部批准，生成中…" : m.content),
       };
     }));
     markApprovalBusy(ids, false);
@@ -768,8 +784,8 @@ export default function StudioCreatePage() {
         ...m,
         approvals: remaining.length > 0 ? remaining : undefined,
         content: failed > 0
-          ? `拒绝成功 ${done.size} 个，失败 ${failed} 个；剩余任务可重试`
-          : "已全部拒绝",
+          ? `${m.content}\n\n> 拒绝成功 ${done.size} 个，失败 ${failed} 个；剩余任务可重试`
+          : (isApprovalPlaceholder(m.content) ? "已全部拒绝" : m.content),
       };
     }));
     markApprovalBusy(ids, false);
@@ -999,6 +1015,18 @@ export default function StudioCreatePage() {
           }
           if (event === "tool" && d.tool) {
             const tool = d.tool as { name: string; result: Record<string, unknown> };
+            // media_model 切换会写会话字段；输入条立即跟着切，后续发送就用新模型。
+            if (tool.name === "media_model" && tool.result?.updated === true) {
+              const provider = typeof tool.result.provider === "string"
+                ? tool.result.provider : null;
+              const model = typeof tool.result.model === "string" ? tool.result.model : null;
+              const kind = typeof tool.result.kind === "string" ? tool.result.kind : null;
+              if (provider && model) {
+                setMediaPick(`${provider}|${model}`);
+                if (kind === "video") setMode("video");
+                else if (kind === "image") setMode("image");
+              }
+            }
             const jobId = typeof tool.result?.jobId === "string" ? tool.result.jobId : null;
             if (jobId) pollJobMedia(asstId, jobId);
             setMessages((prev) => {

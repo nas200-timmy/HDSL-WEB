@@ -123,6 +123,24 @@ class ChatServletMessageTest {
     }
 
     @Test
+    void conversationMediaUpdateEndpointWritesSessionFields() throws Exception {
+        insertConversation("c-media");
+        ChatServlet servlet = new ChatServlet(db, null);
+
+        JsonObject updated = postJson(servlet, "/conversations/c-media/media",
+                "{\"provider\":\"placeholder\",\"model\":\"placeholder-video\"}");
+        assertEquals("placeholder", updated.get("mediaProvider").getAsString());
+        assertEquals("placeholder-video", updated.get("mediaModel").getAsString());
+        assertEquals("video", updated.get("mediaKind").getAsString());
+
+        // GET 会话详情回读同一组字段（输入条据此恢复）
+        JsonObject session = getJson(servlet, "/conversations/c-media");
+        assertEquals("placeholder", session.get("mediaProvider").getAsString());
+        assertEquals("placeholder-video", session.get("mediaModel").getAsString());
+        assertEquals("video", session.get("mediaKind").getAsString());
+    }
+
+    @Test
     void failedJobReadBackCarriesError() throws Exception {
         insertConversation("c2");
         // 不存在的 job：reconcile 至少不能把消息弄坏。
@@ -284,6 +302,41 @@ class ChatServletMessageTest {
         var method = ChatServlet.class.getDeclaredMethod("loadHistory", String.class);
         method.setAccessible(true);
         return (JsonArray) method.invoke(servlet, conversationId);
+    }
+
+    private JsonObject postJson(ChatServlet servlet, String path, String body)
+            throws Exception {
+        StringWriter text = new StringWriter();
+        PrintWriter writer = new PrintWriter(text);
+        AtomicInteger status = new AtomicInteger(200);
+        HttpServletRequest req = (HttpServletRequest) Proxy.newProxyInstance(
+                getClass().getClassLoader(), new Class<?>[]{HttpServletRequest.class},
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "getPathInfo" -> path;
+                    case "getReader" -> new java.io.BufferedReader(
+                            new java.io.StringReader(body));
+                    case "getAttribute" -> null;
+                    case "toString" -> "request";
+                    default -> defaultValue(method.getReturnType());
+                });
+        HttpServletResponse res = (HttpServletResponse) Proxy.newProxyInstance(
+                getClass().getClassLoader(), new Class<?>[]{HttpServletResponse.class},
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "getWriter" -> writer;
+                    case "setStatus" -> {
+                        status.set((Integer) args[0]);
+                        yield null;
+                    }
+                    case "sendError" -> {
+                        status.set((Integer) args[0]);
+                        yield null;
+                    }
+                    case "toString" -> "response";
+                    default -> defaultValue(method.getReturnType());
+                });
+        servlet.doPost(req, res);
+        assertEquals(200, status.get(), "POST " + path + " failed: " + text);
+        return JsonParser.parseString(text.toString()).getAsJsonObject();
     }
 
     private JsonObject getJson(ChatServlet servlet, String path) throws Exception {

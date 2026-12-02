@@ -457,16 +457,20 @@ public final class QianwenVideoProvider implements MediaProvider {
         try {
             JsonObject response = transport.postSync(
                     base + "/services/aigc/multimodal-generation/generation", key, body);
-            String url = firstImageUrl(response);
-            if (url == null) {
+            // n=4 时平台把 4 张图放在 output.choices[].message.content[] 里；
+            // 只取第一张会让 3 张白花钱还看不到（bug：批次 n=4 只入库 1 张）。
+            List<String> urls = imageUrls(response);
+            if (urls.isEmpty()) {
                 throw new ProviderException("provider_unavailable", "千问图片没有返回图片 URL：" + response);
             }
-            byte[] bytes = transport.download(url);
             Long seed = r.params().has("seed") && !r.params().get("seed").isJsonNull()
                     ? r.params().get("seed").getAsLong() : null;
             List<ArtifactDraft> drafts = new ArrayList<>();
-            drafts.add(new ArtifactDraft(bytes, "image/png", prompt, seed,
-                    r.params().deepCopy()));
+            for (String url : urls) {
+                byte[] bytes = transport.download(url);
+                drafts.add(new ArtifactDraft(bytes, "image/png", prompt, seed,
+                        r.params().deepCopy()));
+            }
             return new CompletedHandle(drafts, r);
         } catch (ProviderException e) {
             throw e;
@@ -477,7 +481,9 @@ public final class QianwenVideoProvider implements MediaProvider {
         }
     }
 
-    private static String firstImageUrl(JsonObject response) {
+    /** 收集响应里的全部图片 URL（choices → message.content[] 的 image 字段）。 */
+    private static List<String> imageUrls(JsonObject response) {
+        List<String> urls = new ArrayList<>();
         try {
             JsonArray choices = response.getAsJsonObject("output").getAsJsonArray("choices");
             for (JsonElement choice : choices) {
@@ -485,12 +491,15 @@ public final class QianwenVideoProvider implements MediaProvider {
                         .getAsJsonObject("message").getAsJsonArray("content");
                 for (JsonElement part : content) {
                     JsonObject object = part.getAsJsonObject();
-                    if (object.has("image")) return object.get("image").getAsString();
+                    if (object.has("image") && !object.get("image").isJsonNull()) {
+                        String url = object.get("image").getAsString();
+                        if (url != null && !url.isBlank()) urls.add(url);
+                    }
                 }
             }
         } catch (Exception ignored) {
         }
-        return null;
+        return urls;
     }
 
     /// 同步供应商（图片）也包成异步句柄：提交即完成。

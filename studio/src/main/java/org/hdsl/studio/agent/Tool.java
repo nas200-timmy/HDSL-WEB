@@ -21,16 +21,58 @@ public interface Tool {
 
     JsonObject execute(ToolContext ctx, JsonObject args) throws Exception;
 
+    /**
+     * 当前会话的媒体模型选择（会话字段 media_provider/media_model）。
+     *
+     * <p>工具（尤其 media_model）改的是会话默认值：既要落库，也要让同一轮
+     * agent 循环里后续的工具调用读到新值。所以持有的是可变对象，而不是把
+     * provider/model 作为不可变字符串抄一份。
+     */
+    interface MediaSession {
+        @Nullable String conversationId();
+
+        @Nullable String provider();
+
+        @Nullable String model();
+
+        /** 写会话字段；实现方负责更新 provider()/model() 的返回值。 */
+        void updateMedia(String provider, String model) throws Exception;
+    }
+
     record ToolContext(Identity identity, @Nullable String projectId,
                        @Nullable ApprovalGate.Gate approvals,
-                       @Nullable String mediaProvider, @Nullable String mediaModel) {
+                       @Nullable String mediaProvider, @Nullable String mediaModel,
+                       @Nullable MediaSession session) {
         public ToolContext(Identity identity, @Nullable String projectId) {
-            this(identity, projectId, null, null, null);
+            this(identity, projectId, null, null, null, null);
         }
 
         public ToolContext(Identity identity, @Nullable String projectId,
                            @Nullable ApprovalGate.Gate approvals) {
-            this(identity, projectId, approvals, null, null);
+            this(identity, projectId, approvals, null, null, null);
+        }
+
+        public ToolContext(Identity identity, @Nullable String projectId,
+                           @Nullable ApprovalGate.Gate approvals,
+                           @Nullable String mediaProvider, @Nullable String mediaModel) {
+            this(identity, projectId, approvals, mediaProvider, mediaModel, null);
+        }
+
+        /** 有会话时以会话里的实时选择为准（media_model 切换后立刻生效）。 */
+        @Override
+        public @Nullable String mediaProvider() {
+            String live = session == null ? null : session.provider();
+            return live != null && !live.isBlank() ? live : mediaProvider;
+        }
+
+        @Override
+        public @Nullable String mediaModel() {
+            String live = session == null ? null : session.model();
+            return live != null && !live.isBlank() ? live : mediaModel;
+        }
+
+        public @Nullable String conversationId() {
+            return session == null ? null : session.conversationId();
         }
     }
 

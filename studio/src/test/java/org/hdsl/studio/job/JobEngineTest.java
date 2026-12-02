@@ -8,10 +8,15 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import org.hdsl.studio.asset.ArtifactStore;
 import org.hdsl.studio.db.Db;
 import org.hdsl.studio.job.JobEngine.JobView;
+import org.hdsl.studio.provider.Capability;
+import org.hdsl.studio.provider.GenerateRequest;
+import org.hdsl.studio.provider.JobHandle;
 import org.hdsl.studio.provider.MediaProvider;
+import org.hdsl.studio.provider.ModelSpec;
 import org.hdsl.studio.provider.ProviderRegistry;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -26,13 +31,18 @@ class JobEngineTest {
 
     Db db;
     JobEngine engine;
+    ProviderRegistry providers;
+    RecordingProvider recorder;
 
     @BeforeEach
     void setUp() throws Exception {
         db = new Db(dir.resolve("studio.db"));
+        providers = new ProviderRegistry();
+        recorder = new RecordingProvider();
+        providers.register(recorder);
         // approveAbove=0: every agent job must pass the approval gate (§4.4)
         // 并发 1：取消测试可以无竞争地把后续任务留在 QUEUED
-        engine = new JobEngine(db, new ProviderRegistry(), new ArtifactStore(dir),
+        engine = new JobEngine(db, providers, new ArtifactStore(dir),
                 new JobEvents(), 1, 0, 10_000,
                 new org.hdsl.studio.moderation.ModerationService(dir));
         engine.reconcile();
@@ -106,6 +116,47 @@ class JobEngineTest {
                 assertTrue(rs.next());
                 assertEquals(2, rs.getInt(1), "n=2 → two assets");
                 assertEquals(2, rs.getInt(2), "every asset carries its full recipe (§0)");
+            }
+        }
+    }
+
+    @Test
+    void referencesArePersistedAndPassedToProvider() throws Exception {
+        List<MediaProvider.Reference> refs = List.of(
+                new MediaProvider.Reference("asset-first", "first", 1.0, 0),
+                new MediaProvider.Reference("asset-subject", "subject", 1.0, 1));
+        JobView job = engine.submit(null, "u1", "agent", "T2I", "recorder",
+                "recorder-image", params(1), refs, "refs-1");
+        assertEquals(JobState.AWAITING_APPROVAL, job.state(),
+                "agent 任务先过审批门");
+        engine.approve(job.id(), "u1");
+        JobView done = awaitState(job.id(), JobState.DONE, 20_000);
+
+        // request_json 里要能看到 references（配方可追溯）
+        assertTrue(done.requestJson().contains("\"references\""), done.requestJson());
+        assertTrue(done.requestJson().contains("asset-first"), done.requestJson());
+        assertTrue(done.requestJson().contains("\"role\":\"first\""), done.requestJson());
+
+        // 供应商提交时拿到同一组 reference（首帧/主体参考真的传下去了）
+        assertNotNull(recorder.lastRequest, "provider.submit 必须被调用");
+        assertEquals(2, recorder.lastRequest.references().size());
+        assertEquals("first", recorder.lastRequest.references().get(0).role());
+        assertEquals("asset-first", recorder.lastRequest.references().get(0).assetId());
+        assertEquals("subject", recorder.lastRequest.references().get(1).role());
+        assertEquals("一只在雪地里跑的柴犬",
+                recorder.lastRequest.params().get("prompt").getAsString());
+    }
+
+    @Test
+    void imageBatchOfFourPersistsAllFourAssets() throws Exception {
+        JobView job = submit("user", "req-n4", 4);
+        JobView done = awaitState(job.id(), JobState.DONE, 20_000);
+        try (PreparedStatement ps = db.conn().prepareStatement(
+                "SELECT COUNT(*) FROM asset WHERE job_id = ? AND deleted_at IS NULL")) {
+            ps.setString(1, done.id());
+            try (ResultSet rs = ps.executeQuery()) {
+                assertTrue(rs.next());
+                assertEquals(4, rs.getInt(1), "n=4 必须 4 张全部入库并关联同一 job");
             }
         }
     }
@@ -209,5 +260,36 @@ class JobEngineTest {
         assertEquals(JobState.CANCELLED, engine.get(queued.id()).state(),
                 "排队中的任务取消即终态");
         awaitState(a.id(), JobState.DONE, 30_000);
+    }
+
+    /** 记录提交时收到的 GenerateRequest；立即完成并产出一张假图。 */
+    private static final class RecordingProvider implements MediaProvider {
+        volatile GenerateRequest lastRequest;
+
+        @Override public String id() { return "recorder"; }
+
+        @Override public Set<Capability> capabilities() { return Set.of(Capability.T2I); }
+
+        @Override public List<ModelSpec> models() {
+            return List.of(new ModelSpec("recorder-image", "1", new JsonObject(),
+                    new JsonObject(), new ModelSpec.Pricing(1, "image"), true, false, null));
+        }
+
+        @Override public long estimateCents(GenerateRequest r) { return 1; }
+
+        @Override public JobHandle submit(GenerateRequest r) {
+            lastRequest = r;
+            return new JobHandle() {
+                @Override public String externalId() { return "recorder-" + System.nanoTime(); }
+                @Override public PollResult poll() {
+                    return new PollResult(JobState.DONE, 1, null, null, null);
+                }
+                @Override public void cancel() {}
+                @Override public List<ArtifactDraft> collect() {
+                    return List.of(new ArtifactDraft(new byte[]{1, 2, 3}, "image/png",
+                            "一只在雪地里跑的柴犬", 42L, r.params().deepCopy()));
+                }
+            };
+        }
     }
 }

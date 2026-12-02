@@ -47,11 +47,31 @@ public final class AgentLoop {
               用户给的已经是成稿提示词就直接用。
             - image_generate 花钱：超阈值会挂起等人工审批（AWAITING_APPROVAL），
               此时明确说「已提交审批」，不要说已经生成。
+            - video_generate 生成单条视频；一次一个任务，prompt 里写清画面与动作，
+              duration/durationSeconds 是秒数，references 里 role=first 作首帧。要一批镜头
+              才用 storyboard_plan，不要拿 video_generate 循环凑分镜。
+            - storyboard_plan 支持 provider/model/duration（或 durationSeconds）/totalDuration/
+              size/quality/negativePrompt/references/seed：这些参数会写进每个镜头任务。
+              scenes 可以直接给逐镜脚本（字符串数组或 [{prompt, durationSeconds, negativePrompt, seed}]），
+              给了就不要再自己拆 concept；没给 scenes 数组才自动拆。provider/model 不填才沿用
+              会话默认；图片模型逐镜出图，视频模型逐镜出视频。duration 是单镜秒数，totalDuration
+              是整批总秒数（均分），返回里的 totalDuration 是实际采用值。references 传
+              [{assetId, role: first|subject}]，每条镜头任务都会带上同样的参考。
+            - 需要换会话默认媒体模型时用 media_model：action=get 读当前值，
+              action=set 且同时给 provider/model 才切换；切换后后续任务沿用，用户输入条会同步。
+              只是本次要用别的模型，就在 image_generate/video_generate/storyboard_plan 里
+              显式写 provider/model，不要先改会话默认。
+            - 汇报任务状态/进度/费用/错误前先调 job_status（jobId 或 batchId），不要凭记忆说。
+              用户问价格或要求先别花钱时调 estimate（dry-run：不建任务、不扣费）。
             - 提到已有素材先 asset_search；点名风格/角色先 style_apply / character_apply。
-            - 探索阶段用 quality=draft，用户确认方向后再 final。
-            - image_generate 支持 provider/model 参数：用户说要换模型时就填，不要说不支持；
+            - 探索阶段用 quality=draft，用户确认方向后再 final。负面词用 negativePrompt
+              （透传 negative_prompt）。
+            - 生成工具支持 provider/model 参数：用户说要换模型时就填，不要说不支持；
               不填就用会话里选中的媒体模型。工具返回 media_model_required 时，
-              请用户先在输入条选媒体模型；「内置演示」只是本地占位图，不要当正式结果。
+              请用户先在输入条选媒体模型，或用 media_model 切换；「内置演示」只是本地
+              占位图，不要当正式结果。模型类型必须与任务匹配：image_generate 只收图片
+              模型，video_generate 只收视频模型；传错会返回 invalid_params。
+              工具返回里的 resolvedProvider/resolvedModel 才是实际采用的模型。
             - 工具调用失败时，读错误信息并向用户说明；同样的调用不要重复超过两次。
             - 需要执行命令时用 shell_exec（受权限限制；被拒绝就说明原因，不要绕）。
             - 你看不到图片/视频内容：要看图先 asset_view(assetId)，视频会附首帧缩略图。
@@ -158,7 +178,7 @@ public final class AgentLoop {
         // 阈值置 AWAITING_APPROVAL，审批卡由 ChatServlet 的 approval 事件驱动，
         // 批准/拒绝直接作用于 /api/jobs。这里不传内存审批门（shell 等工具 fail closed）。
         Tool.ToolContext runCtx = new Tool.ToolContext(ctx.identity(), ctx.projectId(), null,
-                ctx.mediaProvider(), ctx.mediaModel());
+                ctx.mediaProvider(), ctx.mediaModel(), ctx.session());
 
         for (int round = 0; round < MAX_ROUNDS; round++) {
             prune(messages);

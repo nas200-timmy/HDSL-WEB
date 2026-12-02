@@ -261,6 +261,8 @@ export interface ChatSession {
   llmModel: string | null;
   mediaProvider: string | null;
   mediaModel: string | null;
+  /** 服务端按模型 id 分类出的图片/视频类型；用于切回会话时恢复输入条模式。 */
+  mediaKind?: string | null;
 }
 
 export interface ChatMessage {
@@ -288,6 +290,9 @@ export interface ChatMessage {
 export interface ChatSessionDetail {
   id: string;
   title: string;
+  mediaProvider?: string | null;
+  mediaModel?: string | null;
+  mediaKind?: string | null;
   messages: ChatMessage[];
 }
 
