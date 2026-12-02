@@ -31,6 +31,7 @@ import StudioAssetsPage from "./studio/pages/AssetsPage";
 import StudioQueuePage from "./studio/pages/QueuePage";
 import StudioStylesPage from "./studio/pages/StylesPage";
 import StudioSettingsPage from "./studio/pages/SettingsPage";
+import StudioLogsPage from "./studio/pages/LogsPage";
 import { bootstrap, useAppState } from "./store";
 import { refreshWallpapers, useWallpaperUrl } from "./wallpaper";
 import { api } from "./api";
@@ -329,6 +330,7 @@ export default function App() {
             <Route path="queue" element={<StudioQueuePage />} />
             <Route path="styles" element={<StudioStylesPage />} />
             <Route path="settings" element={<StudioSettingsPage />} />
+            <Route path="logs" element={<StudioLogsPage />} />
           </Route>
           <Route element={<Shell />}>
             <Route path="/" element={<MainPage />} />

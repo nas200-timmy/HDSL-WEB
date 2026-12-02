@@ -733,3 +733,32 @@
   color: var(--monet-primary);
   font-weight: 600;
 }
+
+/* 日志页 */
+.studio-logs {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+.studio-log {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px 16px;
+  background: var(--monet-surface-container-low);
+  font-family: var(--mono-font, ui-monospace, monospace);
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.studio-log .is-warn {
+  color: var(--monet-tertiary, #8a6d00);
+}
+
+.studio-log .is-error {
+  color: var(--monet-error);
+}

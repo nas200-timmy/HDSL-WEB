@@ -141,6 +141,9 @@ public final class StudioServer {
         handler.addServlet(new ServletHolder(StylesServlet.styles(wiring.db())), "/api/styles/*");
         handler.addServlet(new ServletHolder(StylesServlet.characters(wiring.db())), "/api/characters");
         handler.addServlet(new ServletHolder(StylesServlet.characters(wiring.db())), "/api/characters/*");
+        // 日志：面板页直接看实例自己的日志尾部，不再只靠 docker logs。
+        handler.addServlet(new ServletHolder(new org.hdsl.studio.http.LogsServlet(
+                ctx.dataRoot())), "/api/logs");
         handler.addServlet(new ServletHolder(wiring.assetsServlet()), "/api/assets");
         handler.addServlet(new ServletHolder(wiring.assetsServlet()), "/api/assets/*");
         // 界面已经搬进面板 SPA（/studio/<id>），这里只留 REST/SSE 接口。

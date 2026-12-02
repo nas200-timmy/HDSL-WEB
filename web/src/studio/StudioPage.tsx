@@ -6,7 +6,7 @@ import { useEffect, useState } from "react";
 import { NavLink, Outlet, useLocation, useParams } from "react-router-dom";
 import { StudioProvider, useStudio } from "./StudioContext";
 import { ErrorBoundary } from "../components/ErrorBoundary";
-import { ArchiveIcon, EditIcon, SettingsIcon, StyleIcon, TuneIcon } from "../components/icons";
+import { ArchiveIcon, EditIcon, SettingsIcon, StyleIcon, TerminalIcon, TuneIcon } from "../components/icons";
 import { fmtCents, type Job } from "./studioApi";
 
 const STUDIO_NAV: { to: string; label: string; icon: React.ReactNode }[] = [
@@ -14,6 +14,7 @@ const STUDIO_NAV: { to: string; label: string; icon: React.ReactNode }[] = [
   { to: "assets", label: "素材", icon: <ArchiveIcon size={20} /> },
   { to: "styles", label: "风格", icon: <StyleIcon size={20} /> },
   { to: "queue", label: "队列", icon: <TuneIcon size={20} /> },
+  { to: "logs", label: "日志", icon: <TerminalIcon size={20} /> },
 ];
 
 /** Studio 入口——从面板路由 /studio/:instanceId 进来 */
