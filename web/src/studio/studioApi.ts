@@ -120,12 +120,20 @@ export interface ProviderModel {
   deprecatedAt?: string | null;
 }
 
+export interface ProviderKey {
+  id: string;
+  label: string;
+  keyTail: string;
+  baseUrl: string | null;
+}
+
 export interface ProviderInfo {
   id: string;
   /** 后端的 provider 只有 id；显示名走 providerLabel()。 */
   label?: string;
   configured: boolean;
   capabilities: string[];
+  keys?: ProviderKey[];
   models: ProviderModel[];
 }
 

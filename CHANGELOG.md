@@ -15,6 +15,10 @@
   Studio 前端，build 阶段去掉 `-PstudioNoWeb` 与 dist COPY。
 - **账户与同伴**：新增 `/api/studio/accounts`、`/api/studio/peers`；设置页能看面板
   账户与可代打的实例。后端消费面板 key 仍是下一步（当前仍用自己的保险库）。
+- **Studio 页布局与设置重做**：Studio 区域改实色底（壁纸只留在面板外壳，页面里
+  不再透图）；`.studio-body` 改为可滚动（设置/队列这类长页能滚了）；设置页按面板
+  卡片风格重做——媒体供应商逐个卡片：填 key/baseUrl、保存、测试连接、拉取模型、
+  删除密钥，面板账户与同伴实例分节只读展示。
 - **修复：Studio 页 `Cannot read properties of undefined (reading 'some')`**。
   `/api/providers` 的模型对象只有 `id/version/inputSchema/pricing/…`，没有
   `capabilities`；页面却对 `m.capabilities.some(...)` 取值。改为按老 Studio 的
