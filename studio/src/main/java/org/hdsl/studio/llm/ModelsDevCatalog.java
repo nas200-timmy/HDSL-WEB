@@ -30,10 +30,10 @@ public final class ModelsDevCatalog {
 
     public static final Fetch HTTP = (url) -> {
         HttpClient client = HttpClient.newBuilder()
-                .connectTimeout(Duration.ofSeconds(8))
+                .connectTimeout(Duration.ofSeconds(2))
                 .build();
         HttpRequest req = HttpRequest.newBuilder(URI.create(url))
-                .timeout(Duration.ofSeconds(20))
+                .timeout(Duration.ofSeconds(3))
                 .GET()
                 .build();
         HttpResponse<String> res = client.send(req, HttpResponse.BodyHandlers.ofString());
@@ -85,6 +85,9 @@ public final class ModelsDevCatalog {
                     }
                 }
                 if (data == null) data = new JsonObject();
+                // 失败也要退避：否则每个请求都去连一次，设置页会一直转圈。
+                long backoff = Math.max(0, TTL_MS - 5 * 60_000L);
+                fetchedAt = System.currentTimeMillis() - backoff;
             }
             return data;
         }
