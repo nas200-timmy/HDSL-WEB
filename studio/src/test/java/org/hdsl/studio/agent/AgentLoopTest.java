@@ -403,4 +403,212 @@ class AgentLoopTest {
         assertEquals(JobState.AWAITING_APPROVAL.name(),
                 JobState.AWAITING_APPROVAL.name()); // sanity: enum intact
     }
+
+    @Test
+    void historyWithMissingToolResultIsRepairedBeforeTheRequest() throws Exception {
+        // assistant 带 2 个 tool_calls，历史里只有 1 条 tool 消息：发请求前必须补
+        // 第 2 条，且顺序紧跟 assistant，否则严格网关会 400。
+        List<JsonObject> requests = new ArrayList<>();
+        LlmService.Transport fake = (baseUrl, apiKey, body, sink) -> {
+            requests.add(body);
+            sink.accept("""
+                    {"choices":[{"delta":{"content":"好了"}}]}
+                    """);
+        };
+        LlmService llm = new LlmService(db, new KeyVault(dir), fake);
+        llm.addKey("deepseek", "sk-test-1234567890", null, null);
+
+        JsonArray history = new JsonArray();
+        JsonObject user = new JsonObject();
+        user.addProperty("role", "user");
+        user.addProperty("content", "查两件事");
+        history.add(user);
+        JsonObject assistant = new JsonObject();
+        assistant.addProperty("role", "assistant");
+        assistant.addProperty("content", "");
+        JsonArray calls = new JsonArray();
+        for (String id : new String[]{"call_1", "call_2"}) {
+            JsonObject call = new JsonObject();
+            call.addProperty("id", id);
+            call.addProperty("type", "function");
+            JsonObject fn = new JsonObject();
+            fn.addProperty("name", "search");
+            fn.addProperty("arguments", "{}");
+            call.add("function", fn);
+            calls.add(call);
+        }
+        assistant.add("tool_calls", calls);
+        history.add(assistant);
+        JsonObject partial = new JsonObject();
+        partial.addProperty("role", "tool");
+        partial.addProperty("tool_call_id", "call_1");
+        partial.addProperty("content", "{\"hits\":[]}");
+        history.add(partial);
+
+        AgentLoop loop = new AgentLoop(llm, new ToolRegistry());
+        loop.run(null, history,
+                new Tool.ToolContext(new Identity("u1", "admin"), null),
+                new AgentLoop.Sink() {
+                    @Override public void onText(String delta) {}
+                    @Override public void onToolCall(String name, JsonObject result) {}
+                });
+
+        JsonArray sent = requests.get(0).getAsJsonArray("messages");
+        int assistantIndex = -1;
+        for (int i = 0; i < sent.size(); i++) {
+            JsonObject message = sent.get(i).getAsJsonObject();
+            if (message.has("tool_calls")) {
+                assistantIndex = i;
+                break;
+            }
+        }
+        assertTrue(assistantIndex >= 0, "the assistant tool_calls message must be sent");
+        JsonObject first = sent.get(assistantIndex + 1).getAsJsonObject();
+        JsonObject second = sent.get(assistantIndex + 2).getAsJsonObject();
+        assertEquals("tool", first.get("role").getAsString());
+        assertEquals("call_1", first.get("tool_call_id").getAsString());
+        assertEquals("tool", second.get("role").getAsString());
+        assertEquals("call_2", second.get("tool_call_id").getAsString());
+        assertTrue(second.get("content").getAsString().contains("tool result missing"),
+                second.toString());
+    }
+
+    @Test
+    void toolExceptionStillWritesAToolMessageForTheNextRound() throws Exception {
+        // 工具抛异常也要把错误作为 tool 结果回给模型，不能留下半截轮次。
+        List<JsonObject> requests = new ArrayList<>();
+        LlmService.Transport fake = (baseUrl, apiKey, body, sink) -> {
+            requests.add(body);
+            if (requests.size() == 1) {
+                sink.accept("""
+                        {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_boom",
+                        "function":{"name":"boom","arguments":"{}"}}]}}]}
+                        """);
+            } else {
+                sink.accept("""
+                        {"choices":[{"delta":{"content":"工具失败了"}}]}
+                        """);
+            }
+        };
+        LlmService llm = new LlmService(db, new KeyVault(dir), fake);
+        llm.addKey("deepseek", "sk-test-1234567890", null, null);
+        Tool boom = new Tool() {
+            @Override public String name() { return "boom"; }
+            @Override public String description() { return "always fails"; }
+            @Override public JsonObject parametersSchema() { return Tool.objectSchema(); }
+            @Override public boolean costsMoney() { return false; }
+            @Override public JsonObject execute(ToolContext ctx, JsonObject args) {
+                throw new IllegalStateException("模拟工具崩溃");
+            }
+        };
+        ToolRegistry tools = new ToolRegistry();
+        tools.register(boom);
+        AgentLoop loop = new AgentLoop(llm, tools);
+
+        String answer = loop.run(null, new JsonArray(),
+                new Tool.ToolContext(new Identity("u1", "admin"), null),
+                new AgentLoop.Sink() {
+                    @Override public void onText(String delta) {}
+                    @Override public void onToolCall(String name, JsonObject result) {}
+                });
+
+        assertEquals("工具失败了", answer);
+        String secondRound = requests.get(1).toString();
+        assertTrue(secondRound.contains("\"role\":\"tool\""), secondRound);
+        assertTrue(secondRound.contains("call_boom"), secondRound);
+        assertTrue(secondRound.contains("tool_failed"), secondRound);
+    }
+
+    @Test
+    void userReferencesAttachImageWhenModelHasVision() throws Exception {
+        var catalog = visionCatalog(true);
+        List<JsonObject> requests = new ArrayList<>();
+        LlmService.Transport fake = (baseUrl, apiKey, body, sink) -> {
+            requests.add(body);
+            sink.accept("""
+                    {"choices":[{"delta":{"content":"我看到了"}}]}
+                    """);
+        };
+        LlmService llm = new LlmService(db, new KeyVault(dir), fake);
+        llm.addKey("deepseek", "sk-test-1234567890", null, "vision-model");
+        AgentLoop loop = new AgentLoop(llm, new ToolRegistry(), db, null, null, catalog,
+                (assetId, thumb) -> new AgentLoop.ImagePart("x".getBytes(), "image/png"));
+
+        JsonArray history = new JsonArray();
+        JsonObject user = new JsonObject();
+        user.addProperty("role", "user");
+        user.addProperty("content", "看看这张图");
+        JsonArray attachments = new JsonArray();
+        JsonObject attachment = new JsonObject();
+        attachment.addProperty("assetId", "a1");
+        attachment.addProperty("name", "cat.png");
+        attachment.addProperty("mime", "image/png");
+        attachment.addProperty("kind", "image");
+        attachments.add(attachment);
+        user.add("attachments", attachments);
+        history.add(user);
+
+        loop.run(null, history,
+                new Tool.ToolContext(new Identity("u1", "admin"), null),
+                new AgentLoop.Sink() {
+                    @Override public void onText(String delta) {}
+                    @Override public void onToolCall(String name, JsonObject result) {}
+                }, null, null, "vision-model");
+
+        String firstRequest = requests.get(0).toString();
+        assertTrue(firstRequest.contains("\"type\":\"image_url\""), firstRequest);
+        assertTrue(firstRequest.contains("data:image/png;base64,eA=="), firstRequest);
+        assertFalse(firstRequest.contains("\"attachments\""),
+                "attachments 是内部字段，不能原样发给供应商");
+    }
+
+    @Test
+    void userReferencesWithoutVisionAreExplainedInsteadOfAttached() throws Exception {
+        var catalog = visionCatalog(false);
+        List<JsonObject> requests = new ArrayList<>();
+        LlmService.Transport fake = (baseUrl, apiKey, body, sink) -> {
+            requests.add(body);
+            sink.accept("""
+                    {"choices":[{"delta":{"content":"看不到图片"}}]}
+                    """);
+        };
+        LlmService llm = new LlmService(db, new KeyVault(dir), fake);
+        llm.addKey("deepseek", "sk-test-1234567890", null, "text-model");
+        AgentLoop loop = new AgentLoop(llm, new ToolRegistry(), db, null, null, catalog,
+                (assetId, thumb) -> new AgentLoop.ImagePart("x".getBytes(), "image/png"));
+
+        JsonArray history = new JsonArray();
+        JsonObject user = new JsonObject();
+        user.addProperty("role", "user");
+        user.addProperty("content", "看看这张图");
+        JsonArray attachments = new JsonArray();
+        JsonObject attachment = new JsonObject();
+        attachment.addProperty("assetId", "a1");
+        attachment.addProperty("kind", "image");
+        attachments.add(attachment);
+        user.add("attachments", attachments);
+        history.add(user);
+
+        loop.run(null, history,
+                new Tool.ToolContext(new Identity("u1", "admin"), null),
+                new AgentLoop.Sink() {
+                    @Override public void onText(String delta) {}
+                    @Override public void onToolCall(String name, JsonObject result) {}
+                }, null, null, "text-model");
+
+        String firstRequest = requests.get(0).toString();
+        assertFalse(firstRequest.contains("\"image_url\""), firstRequest);
+        assertTrue(firstRequest.contains("没有声明图片输入能力"), firstRequest);
+    }
+
+    private static org.hdsl.studio.llm.PanelCatalog visionCatalog(boolean vision) throws Exception {
+        return org.hdsl.studio.llm.PanelCatalog.fromHandoff("""
+                {"accounts":[{"id":"test","vendor":"test","label":"T",
+                  "baseUrl":"https://example.invalid","model":"%s",
+                  "apiKey":"sk-test","models":[
+                    {"id":"vision-model","capabilities":{"vision":%s,"source":"catalog"}},
+                    {"id":"text-model","capabilities":{"vision":%s,"source":"catalog"}}
+                  ]}]}
+                """.formatted(vision ? "vision-model" : "text-model", vision, vision));
+    }
 }

@@ -29,7 +29,7 @@ class DbMigrationTest {
                     var rs = st.executeQuery("PRAGMA user_version")) {
                 version = rs.next() ? rs.getInt(1) : 0;
             }
-            assertEquals(8, version);
+            assertEquals(9, version);
         }
     }
 }

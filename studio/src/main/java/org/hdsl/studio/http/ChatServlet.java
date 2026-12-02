@@ -18,6 +18,7 @@ import java.util.UUID;
 import org.hdsl.studio.Identity;
 import org.hdsl.studio.agent.AgentLoop;
 import org.hdsl.studio.agent.Tool;
+import org.hdsl.studio.asset.AttachmentTypes;
 import org.hdsl.studio.db.Db;
 import org.hdsl.studio.db.SettingsStore;
 import org.hdsl.studio.provider.MediaProvider;
@@ -26,6 +27,7 @@ import org.hdsl.studio.provider.ModelSpec;
 import org.hdsl.studio.provider.ProviderKeys;
 import org.hdsl.studio.provider.ProviderRegistry;
 import org.hdsl.studio.server.Json;
+import org.jetbrains.annotations.Nullable;
 
 /**
  * 对话（移植面板 chat 的会话模型，docs/studio.md §6）。
@@ -197,8 +199,9 @@ public final class ChatServlet extends HttpServlet {
                 }
                 // toolCallsJson 也承载直出标记 {"direct":true,...}：message 表没有
                 // source 列，用这一列的 JSON 对象标记，读历史时按标记过滤。
+                // attachments：直出/补录消息也把附件与消息关联起来。
                 saveMessage(id, role, content, str(body, "reasoning"),
-                        str(body, "toolCallsJson"));
+                        str(body, "toolCallsJson"), serializeAttachments(collectAttachments(body)));
                 JsonObject o = new JsonObject();
                 o.addProperty("conversationId", id);
                 o.addProperty("ok", true);
@@ -313,6 +316,84 @@ public final class ChatServlet extends HttpServlet {
         if (items.isEmpty()) return null;
         return "可用媒体模型（provider/model，类型）：" + String.join("；", items)
                 + "。用户点名换模型时只能从这里选，不要编造不存在的模型。";
+    }
+
+    /**
+     * 把请求里的 attachments（输入条上传的全部附件）与 references（直出/生成
+     * 用的参考素材）合并成落库形状。id 就是 asset 表主键；名称/类型优先用前端
+     * 给的，缺了再从 asset 表补。已删除或不存在的 asset 直接跳过。
+     */
+    private JsonArray collectAttachments(JsonObject body) throws SQLException {
+        Map<String, JsonObject> merged = new LinkedHashMap<>();
+        mergeAttachmentSources(merged, body.get("attachments"));
+        mergeAttachmentSources(merged, body.get("references"));
+        JsonArray out = new JsonArray();
+        for (JsonObject raw : merged.values()) {
+            String assetId = opt(raw, "assetId");
+            if (assetId == null) assetId = opt(raw, "id");
+            if (assetId == null || assetId.isBlank()) continue;
+            AssetMeta meta = assetMeta(assetId);
+            if (meta == null) continue;
+            String mime = opt(raw, "mime");
+            if (mime == null || mime.isBlank()) mime = meta.mime();
+            String kind = opt(raw, "kind");
+            if (kind == null || kind.isBlank()) kind = meta.kind();
+            String name = opt(raw, "name");
+            if (name == null || name.isBlank()) {
+                name = AttachmentTypes.safeFileName(assetId, mime);
+            }
+            JsonObject o = new JsonObject();
+            o.addProperty("assetId", assetId);
+            o.addProperty("id", assetId);
+            o.addProperty("name", name);
+            o.addProperty("mime", mime);
+            o.addProperty("kind", kind);
+            String role = opt(raw, "role");
+            if (role != null && !role.isBlank()) o.addProperty("role", role);
+            if (raw.has("size") && raw.get("size").isJsonPrimitive()) {
+                o.add("size", raw.get("size"));
+            }
+            out.add(o);
+        }
+        return out;
+    }
+
+    private static void mergeAttachmentSources(Map<String, JsonObject> out,
+                                               com.google.gson.JsonElement source) {
+        if (source == null || !source.isJsonArray()) return;
+        for (var element : source.getAsJsonArray()) {
+            if (!element.isJsonObject()) continue;
+            JsonObject item = element.getAsJsonObject().deepCopy();
+            String id = opt(item, "assetId");
+            if (id == null) id = opt(item, "id");
+            if (id == null || id.isBlank()) continue;
+            out.merge(id, item, (existing, incoming) -> {
+                // 先到的字段优先（先 attachments 后 references）；只补空缺。
+                for (var entry : incoming.entrySet()) {
+                    if (!existing.has(entry.getKey())) {
+                        existing.add(entry.getKey(), entry.getValue());
+                    }
+                }
+                return existing;
+            });
+        }
+    }
+
+    private @Nullable String serializeAttachments(JsonArray attachments) {
+        return attachments == null || attachments.isEmpty() ? null : attachments.toString();
+    }
+
+    private record AssetMeta(String mime, String kind) {}
+
+    private @Nullable AssetMeta assetMeta(String assetId) throws SQLException {
+        try (PreparedStatement ps = db.conn().prepareStatement(
+                "SELECT mime, kind FROM asset WHERE id = ? AND deleted_at IS NULL")) {
+            ps.setString(1, assetId);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) return null;
+                return new AssetMeta(rs.getString(1), rs.getString(2));
+            }
+        }
     }
 
     /**
@@ -444,7 +525,11 @@ public final class ChatServlet extends HttpServlet {
             String title = titleOf(conversationId);
             if (title != null) meta.addProperty("title", title);
             send(out, "meta", meta);
-            saveMessage(conversationId, "user", text, null, null);
+            // 输入条附件与这条 user 消息一起落库：刷新会话能看到缩略图，
+            // AgentLoop 读历史时也能按 assetId 把图片附给视觉模型。
+            JsonArray attachments = collectAttachments(body);
+            saveMessage(conversationId, "user", text, null, null,
+                    serializeAttachments(attachments));
 
             JsonArray history = loadHistory(conversationId);
             AgentLoop.Sink sink = new AgentLoop.Sink() {
@@ -502,7 +587,7 @@ public final class ChatServlet extends HttpServlet {
                     sink, extraInstruction, reasoningEffort, llmModel);
             saveMessage(conversationId, "assistant", full.toString(),
                     reasoning.isEmpty() ? null : reasoning.toString(),
-                    toolMarker(toolLines));
+                    toolMarker(toolLines), null);
             touch(conversationId);
             send(out, "done", new JsonObject());
         } catch (Exception e) {
@@ -513,7 +598,7 @@ public final class ChatServlet extends HttpServlet {
                 try {
                     saveMessage(conversationId, "assistant", full.toString(),
                             reasoning.isEmpty() ? null : reasoning.toString(),
-                            toolMarker(toolLines));
+                            toolMarker(toolLines), null);
                 } catch (SQLException ignored) {
                 }
             }
@@ -596,7 +681,8 @@ public final class ChatServlet extends HttpServlet {
     private JsonArray loadMessages(String conversationId) throws SQLException {
         JsonArray out = new JsonArray();
         try (PreparedStatement ps = db.conn().prepareStatement("""
-                SELECT id, role, content, reasoning, tool_calls_json, created_at
+                SELECT id, role, content, reasoning, tool_calls_json, created_at,
+                       attachments_json
                 FROM message WHERE conversation_id = ? ORDER BY created_at, rowid""")) {
             ps.setString(1, conversationId);
             try (ResultSet rs = ps.executeQuery()) {
@@ -608,11 +694,24 @@ public final class ChatServlet extends HttpServlet {
                     o.addProperty("reasoning", rs.getString(4));
                     o.addProperty("toolCalls", rs.getString(5));
                     o.addProperty("createdAt", rs.getLong(6));
+                    JsonArray attachments = parseAttachments(rs.getString(7));
+                    if (!attachments.isEmpty()) o.add("attachments", attachments);
                     out.add(o);
                 }
             }
         }
         return out;
+    }
+
+    /** 消息行里的附件 JSON：损坏/空值按无附件处理，不能拖垮整个会话读取。 */
+    private static JsonArray parseAttachments(@Nullable String raw) {
+        if (raw == null || raw.isBlank()) return new JsonArray();
+        try {
+            var parsed = JsonParser.parseString(raw);
+            return parsed.isJsonArray() ? parsed.getAsJsonArray() : new JsonArray();
+        } catch (Exception ignored) {
+            return new JsonArray();
+        }
     }
 
     /**
@@ -736,7 +835,8 @@ public final class ChatServlet extends HttpServlet {
         int scanLimit = includeDirect ? HISTORY_LIMIT : HISTORY_LIMIT * 4;
         JsonArray recent = new JsonArray();
         try (PreparedStatement ps = db.conn().prepareStatement(
-                "SELECT role, content, tool_calls_json FROM message WHERE conversation_id = ?"
+                "SELECT role, content, tool_calls_json, attachments_json"
+                        + " FROM message WHERE conversation_id = ?"
                         + " AND role IN ('user','assistant') ORDER BY created_at DESC, rowid DESC LIMIT ?")) {
             ps.setString(1, conversationId);
             ps.setInt(2, scanLimit);
@@ -747,6 +847,10 @@ public final class ChatServlet extends HttpServlet {
                     JsonObject o = new JsonObject();
                     o.addProperty("role", rs.getString(1));
                     o.addProperty("content", rs.getString(2));
+                    // 附件也进发给模型的历史；AgentLoop 组装请求时会把它读成
+                    // image_url（视觉模型）或说明（无视觉能力），并在发请求前移除该字段。
+                    JsonArray attachments = parseAttachments(rs.getString(4));
+                    if (!attachments.isEmpty()) o.add("attachments", attachments);
                     recent.add(o);
                 }
             }
@@ -874,17 +978,20 @@ public final class ChatServlet extends HttpServlet {
     }
 
     private void saveMessage(String conversationId, String role, String content,
-                             String reasoning, String toolCallsJson) throws SQLException {
+                             String reasoning, String toolCallsJson,
+                             @Nullable String attachmentsJson) throws SQLException {
         try (PreparedStatement ps = db.conn().prepareStatement(
                 "INSERT INTO message(id, conversation_id, role, content, reasoning,"
-                        + " tool_calls_json, created_at) VALUES(?,?,?,?,?,?,?)")) {
+                        + " tool_calls_json, attachments_json, created_at)"
+                        + " VALUES(?,?,?,?,?,?,?,?)")) {
             ps.setString(1, UUID.randomUUID().toString());
             ps.setString(2, conversationId);
             ps.setString(3, role);
             ps.setString(4, content);
             ps.setString(5, reasoning);
             ps.setString(6, toolCallsJson);
-            ps.setLong(7, System.currentTimeMillis());
+            ps.setString(7, attachmentsJson);
+            ps.setLong(8, System.currentTimeMillis());
             ps.executeUpdate();
         }
         touch(conversationId);

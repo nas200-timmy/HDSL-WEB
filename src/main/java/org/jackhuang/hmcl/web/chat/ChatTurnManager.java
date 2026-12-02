@@ -715,6 +715,11 @@ public final class ChatTurnManager {
             List<ChatProtocol.ChatMessage> messages = new ArrayList<>(messages(context, turn.resolved));
             String system = systemWithSearch(turn);
             for (int round = 0; round <= MAX_TOOL_ROUNDS; round++) {
+                // 历史里可能存在半截工具轮次：assistant 带 tool_calls，但对应 tool
+                // 消息因为早期工具异常/中断/旧版本落库缺陷而缺失。严格网关会直接
+                // 400（"An assistant message with 'tool_calls' must be followed by
+                // tool messages ..."）。发请求前统一补齐，只修本次请求的副本，不改库。
+                ensureToolResultPairs(messages);
                 ChatProtocol.ChatRequest request = new ChatProtocol.ChatRequest(
                         turn.resolved.model(), system, messages, turn.temperature,
                         turn.maxTokens == null ? Math.min(turn.resolved.capability.maxOutput(), 8192)
@@ -1101,7 +1106,14 @@ public final class ChatTurnManager {
         }
         for (ChatProtocol.ToolCall call : calls) {
             long startedAt = System.currentTimeMillis();
-            String result = executeTool(turn, call);
+            String result;
+            try {
+                result = executeTool(turn, call);
+            } catch (RuntimeException e) {
+                // 工具抛异常也必须留下 tool 消息：半截轮次一旦落进 parts_json，
+                // 下一轮历史就会缺 tool 结果、被供应商 400 拒绝。
+                result = "工具执行失败：" + message(e) + "。请向用户说明，不要重复同样的调用。";
+            }
             long endedAt = System.currentTimeMillis();
             messages.add(new ChatProtocol.ChatMessage("tool", result, List.of(), List.of(),
                     call.id()));
@@ -1529,9 +1541,53 @@ public final class ChatTurnManager {
         text.append("]");
     }
 
+    /// 缺失工具结果的占位内容：协议层把它当成一条合法 tool 消息，模型据此知道
+    /// 那次调用没有结果，而不是继续等一条永远不会来的消息。
+    static final String MISSING_TOOL_RESULT =
+            "{\"status\":\"interrupted\",\"error\":\"tool result missing\"}";
+
+    /// 发请求前修复工具轮次的结构：每个带 tool_calls 的 assistant 后面必须紧跟
+    /// 每个 tool_call_id 的 tool 消息。缺失的按调用顺序补占位结果；不属于任何
+    /// 调用的孤儿 tool 消息丢掉（孤儿同样会被严格网关拒绝）。只改内存请求副本。
+    static void ensureToolResultPairs(List<ChatProtocol.ChatMessage> messages) {
+        if (messages == null || messages.isEmpty()) {
+            return;
+        }
+        List<ChatProtocol.ChatMessage> repaired = new ArrayList<>(messages.size() + 2);
+        int index = 0;
+        while (index < messages.size()) {
+            ChatProtocol.ChatMessage message = messages.get(index);
+            if ("tool".equals(message.role())) {
+                // 不在 assistant(tool_calls) 紧邻位置的 tool 消息：孤儿，丢弃。
+                index++;
+                continue;
+            }
+            repaired.add(message);
+            index++;
+            if (!"assistant".equals(message.role()) || !message.hasToolCalls()) {
+                continue;
+            }
+            Map<String, ChatProtocol.ChatMessage> results = new LinkedHashMap<>();
+            while (index < messages.size() && "tool".equals(messages.get(index).role())) {
+                ChatProtocol.ChatMessage tool = messages.get(index++);
+                String id = tool.toolCallId();
+                if (id != null && !id.isBlank()) {
+                    results.putIfAbsent(id, tool);
+                }
+            }
+            for (ChatProtocol.ToolCall call : message.toolCalls()) {
+                ChatProtocol.ChatMessage tool = results.remove(call.id());
+                repaired.add(tool != null ? tool : new ChatProtocol.ChatMessage("tool",
+                        MISSING_TOOL_RESULT, List.of(), List.of(), call.id()));
+            }
+        }
+        messages.clear();
+        messages.addAll(repaired);
+    }
+
     /// 把存下来的工具链路还原成协议消息：text → assistant，tool_calls → assistant 的
     /// toolCalls，tool → tool 消息。这样追问时模型看得到上一轮搜过什么、抓过什么。
-    private void appendRecordedParts(List<ChatProtocol.ChatMessage> messages, String partsJson) {
+    static void appendRecordedParts(List<ChatProtocol.ChatMessage> messages, String partsJson) {
         JsonArray parts;
         try {
             com.google.gson.JsonElement parsed =

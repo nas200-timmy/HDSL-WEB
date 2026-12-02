@@ -2,8 +2,10 @@ package org.hdsl.studio.agent;
 
 import com.google.gson.Gson;
 import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
 import org.hdsl.studio.db.Db;
@@ -91,6 +93,11 @@ public final class AgentLoop {
 
     private static final int MAX_TOOL_RESULT_CHARS = 8_000;
     private static final int PRUNE_AFTER_MESSAGES = 60;
+    /// 一次请求最多附几张历史参考图：缩略图也会吃 token，当前消息优先进预算。
+    private static final int MAX_REFERENCE_IMAGES = 4;
+    /// 历史里工具结果缺失时的占位内容；结构合法，模型也能看出那次调用没结果。
+    static final String MISSING_TOOL_RESULT =
+            "{\"status\":\"interrupted\",\"error\":\"tool result missing\"}";
 
     private final LlmService llm;
     private final ToolRegistry tools;
@@ -173,6 +180,10 @@ public final class AgentLoop {
                 : SYSTEM_PROMPT + "\n本次会话的额外约束：\n" + extraInstruction);
         messages.add(sys);
         messages.addAll(history);
+        // 输入条附件（assetId）随消息落库；这里在发请求前统一把它们读成
+        // image_url 附在对应的 user 消息上。模型没有声明视觉能力时只加说明，
+        // 不能假装看到了图片。
+        attachUserReferences(messages, profileId, modelOverride);
         java.util.Map<String, Integer> callCounts = new java.util.HashMap<>();
         // 生成任务的审批不再在 agent 线程里 await 120s：JobEngine 一创建任务就按
         // 阈值置 AWAITING_APPROVAL，审批卡由 ChatServlet 的 approval 事件驱动，
@@ -182,6 +193,7 @@ public final class AgentLoop {
 
         for (int round = 0; round < MAX_ROUNDS; round++) {
             prune(messages);
+            repairToolCallHistory(messages);
             LlmService.LlmReply reply = llm.chat(profileId, messages, tools.toOpenAi(),
                     sink::onText, reasoningEffort, sink::onReasoning, modelOverride);
 
@@ -217,20 +229,207 @@ public final class AgentLoop {
                 } catch (Exception ignored) {
                 }
                 sink.onToolStart(tc.name(), displayArgs);
-                JsonObject result = executeOne(runCtx, tc, callCounts);
-                if (result.has("attachAssetId")) {
-                    maybeAttachImage(result, messages, profileId, modelOverride);
+                JsonObject result;
+                try {
+                    result = executeOne(runCtx, tc, callCounts);
+                } catch (RuntimeException e) {
+                    // executeOne 自己已经兜了工具异常；这里再兜一层，保证任何
+                    // 情况下都会写下一条 tool 消息，历史不留半截。
+                    result = new JsonObject();
+                    result.addProperty("error", "tool_failed");
+                    result.addProperty("message", String.valueOf(e.getMessage()));
                 }
-                sink.onToolCall(tc.name(), result);
+                // tool 消息必须紧跟在 assistant(tool_calls) 之后；asset_view 的
+                // 图片消息只能排在它后面，否则会出现「tool_calls → user → tool」
+                // 的非法顺序，严格网关直接 400。
                 JsonObject toolMsg = new JsonObject();
                 toolMsg.addProperty("role", "tool");
                 toolMsg.addProperty("tool_call_id", tc.id());
                 toolMsg.addProperty("content", GSON.toJson(result));
                 messages.add(toolMsg);
+                if (result.has("attachAssetId")) {
+                    maybeAttachImage(result, messages, profileId, modelOverride);
+                }
+                sink.onToolCall(tc.name(), result);
             }
         }
         sink.onError("internal", "工具循环超过 " + MAX_ROUNDS + " 轮，已停止");
         return "";
+    }
+
+    /**
+     * 历史里可能有半截工具轮次：assistant 带 tool_calls，但对应 tool 消息因为
+     * 工具异常 / 审批中断 / 进程重启 / 旧版本落库缺陷而缺失。严格网关会直接
+     * 400（"An assistant message with 'tool_calls' must be followed by tool
+     * messages ..."）。发请求前统一补齐：缺失的按调用顺序补 interrupted 结果，
+     * 孤儿 tool 消息丢弃。只改本次请求的 messages，不改库里的历史。
+     */
+    static void repairToolCallHistory(JsonArray messages) {
+        if (messages == null || messages.isEmpty()) return;
+        JsonArray repaired = new JsonArray();
+        int index = 0;
+        while (index < messages.size()) {
+            JsonElement element = messages.get(index);
+            if (!element.isJsonObject()) {
+                repaired.add(element);
+                index++;
+                continue;
+            }
+            JsonObject message = element.getAsJsonObject();
+            String role = stringOf(message, "role");
+            if ("tool".equals(role)) {
+                // 不在 assistant(tool_calls) 紧邻位置的 tool 消息是孤儿，丢弃。
+                index++;
+                continue;
+            }
+            repaired.add(message);
+            index++;
+            if (!"assistant".equals(role) || !message.has("tool_calls")
+                    || !message.get("tool_calls").isJsonArray()) {
+                continue;
+            }
+            JsonArray calls = message.getAsJsonArray("tool_calls");
+            java.util.LinkedHashMap<String, JsonObject> results = new java.util.LinkedHashMap<>();
+            while (index < messages.size() && messages.get(index).isJsonObject()
+                    && "tool".equals(stringOf(messages.get(index).getAsJsonObject(), "role"))) {
+                JsonObject tool = messages.get(index++).getAsJsonObject();
+                String id = stringOf(tool, "tool_call_id");
+                if (id != null && !id.isBlank()) {
+                    results.putIfAbsent(id, tool);
+                }
+            }
+            for (JsonElement callElement : calls) {
+                if (!callElement.isJsonObject()) continue;
+                String id = stringOf(callElement.getAsJsonObject(), "id");
+                JsonObject tool = id == null ? null : results.remove(id);
+                if (tool == null) {
+                    tool = new JsonObject();
+                    tool.addProperty("role", "tool");
+                    tool.addProperty("tool_call_id", id == null ? "" : id);
+                    tool.addProperty("content", MISSING_TOOL_RESULT);
+                }
+                repaired.add(tool);
+            }
+        }
+        while (messages.size() > 0) messages.remove(0);
+        for (JsonElement element : repaired) messages.add(element);
+    }
+
+    /**
+     * 把 user 消息上的 attachments（上传附件时落库的 assetId/名称/类型）读成
+     * 多模态内容：图片/视频首帧附为 image_url；模型未声明视觉能力时只附说明。
+     * 从最新消息往前处理，最多附 {@value #MAX_REFERENCE_IMAGES} 张。
+     */
+    private void attachUserReferences(JsonArray messages, String profileId,
+                                      @Nullable String modelOverride) {
+        boolean vision = supportsVision(profileId, modelOverride);
+        String model = null;
+        try {
+            model = llm.effectiveModel(profileId, modelOverride);
+        } catch (Exception ignored) {
+        }
+        int attached = 0;
+        for (int i = messages.size() - 1; i >= 0; i--) {
+            JsonElement element = messages.get(i);
+            if (!element.isJsonObject()) continue;
+            JsonObject message = element.getAsJsonObject();
+            if (!"user".equals(stringOf(message, "role"))) continue;
+            if (!message.has("attachments") || !message.get("attachments").isJsonArray()) {
+                continue;
+            }
+            JsonArray attachments = message.getAsJsonArray("attachments");
+            // attachments 是内部字段，不能原样发给供应商。
+            message.remove("attachments");
+            List<JsonObject> images = new ArrayList<>();
+            List<String> failed = new ArrayList<>();
+            for (JsonElement attachmentElement : attachments) {
+                if (!attachmentElement.isJsonObject()) continue;
+                JsonObject attachment = attachmentElement.getAsJsonObject();
+                String kind = stringOf(attachment, "kind");
+                if (!"image".equals(kind) && !"video".equals(kind)) continue;
+                String assetId = stringOf(attachment, "assetId");
+                if (assetId == null && stringOf(attachment, "id") != null) {
+                    assetId = stringOf(attachment, "id");
+                }
+                if (assetId == null || assetId.isBlank()) continue;
+                if (!vision) {
+                    failed.add(assetId);
+                    continue;
+                }
+                if (attached >= MAX_REFERENCE_IMAGES || imageReader == null) {
+                    failed.add(assetId);
+                    continue;
+                }
+                try {
+                    ImagePart part = imageReader.read(assetId, true);
+                    String url = "data:" + part.mime() + ";base64,"
+                            + java.util.Base64.getEncoder().encodeToString(part.bytes());
+                    JsonObject image = new JsonObject();
+                    image.addProperty("type", "image_url");
+                    JsonObject imageUrl = new JsonObject();
+                    imageUrl.addProperty("url", url);
+                    image.add("image_url", imageUrl);
+                    images.add(image);
+                    attached++;
+                } catch (Exception e) {
+                    failed.add(assetId);
+                }
+            }
+            if (images.isEmpty()) {
+                if (!failed.isEmpty()) {
+                    appendReferenceNote(message, failed, model);
+                }
+                continue;
+            }
+            String text = primitiveText(message);
+            JsonArray content = new JsonArray();
+            JsonObject textPart = new JsonObject();
+            textPart.addProperty("type", "text");
+            textPart.addProperty("text", text.isEmpty() ? "（用户附上了参考图）" : text);
+            content.add(textPart);
+            for (JsonObject image : images) content.add(image);
+            message.add("content", content);
+            if (!failed.isEmpty()) {
+                JsonObject note = new JsonObject();
+                note.addProperty("type", "text");
+                note.addProperty("text", referenceNote(failed, model));
+                content.add(note);
+            }
+        }
+    }
+
+    private void appendReferenceNote(JsonObject message, List<String> assetIds, String model) {
+        String text = primitiveText(message);
+        String note = referenceNote(assetIds, model);
+        message.addProperty("content", text.isEmpty() ? note : text + "\n\n" + note);
+    }
+
+    private static String referenceNote(List<String> assetIds, String model) {
+        return "[参考附件：" + String.join("、", assetIds)
+                + "。当前语言模型（" + (model == null ? "未配置" : model)
+                + "）没有声明图片输入能力，或附件读取失败；你看不到画面，只能拿 assetId"
+                + " 当 references 交给生成工具。请如实告诉用户这一点，不要描述、也不要"
+                + "编造图片内容。]";
+    }
+
+    private static String primitiveText(JsonObject message) {
+        JsonElement content = message.get("content");
+        return content != null && content.isJsonPrimitive() ? content.getAsString() : "";
+    }
+
+    private boolean supportsVision(String profileId, @Nullable String modelOverride) {
+        if (catalog == null) return false;
+        try {
+            return catalog.supportsImageInput(profileId,
+                    llm.effectiveModel(profileId, modelOverride));
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private static String stringOf(JsonObject object, String key) {
+        JsonElement value = object.get(key);
+        return value != null && value.isJsonPrimitive() ? value.getAsString() : null;
     }
 
     /**

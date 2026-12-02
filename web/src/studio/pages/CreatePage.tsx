@@ -73,6 +73,8 @@ interface DisplayMessage {
   /// 同一消息里的待审批任务合成一张卡；逐条批准/拒绝后从这里移除。
   approvals?: ApprovalTask[];
   tools?: { name: string; result: Record<string, unknown> }[];
+  /// 输入条附件（图片/视频/文本）与这条消息的关联；刷新后由服务端读回。
+  attachments?: ChatAttachment[];
   images?: string[];
   videos?: string[];
   /// 直出任务 id：既用于刷新后从 directHistory 兜底去重，也方便排查。
@@ -380,6 +382,22 @@ export default function StudioCreatePage() {
               const tools = parseTools(m.toolCalls);
               const media = extractMedia(tools);
               const direct = parseDirectMarker(m.toolCalls);
+              // 服务端落库的附件关联：刷新/切会话后气泡里仍有缩略图。
+              const attachments = (m.attachments ?? [])
+                .map((raw) => {
+                  const id = raw.assetId ?? raw.id ?? "";
+                  if (!id) return null;
+                  return {
+                    id,
+                    name: raw.name ?? id,
+                    mime: raw.mime ?? "",
+                    kind: raw.kind ?? "image",
+                    size: raw.size ?? 0,
+                    extractStatus: "skipped",
+                    url: chatAttachmentUrl(api, id),
+                  } as ChatAttachment;
+                })
+                .filter((item): item is ChatAttachment => item !== null);
               const urlOf = (asset: { id: string }) =>
                 api.assetUrl(`api/assets/${asset.id}/file`);
               // 服务端按 jobId 对账出的 assets 是刷新后的主来源；marker/assets
@@ -417,6 +435,7 @@ export default function StudioCreatePage() {
                 content,
                 reasoning: m.reasoning ?? undefined,
                 tools: tools.length > 0 ? tools : undefined,
+                attachments: attachments.length > 0 ? attachments : undefined,
                 images: images.length > 0 ? images : undefined,
                 videos: videos.length > 0 ? videos : undefined,
                 directJobId: direct?.jobId ?? (direct ? m.jobId ?? undefined : undefined),
@@ -519,13 +538,23 @@ export default function StudioCreatePage() {
   };
 
   /// 附件作为参考素材传给生成：视频当首帧（first），图片当主体（subject）。
+  /// 名称/类型也带上，后端落库时消息气泡能显示附件；缺了会从 asset 表补。
   const attachmentReferences = () =>
     pending
       .filter((item) => item.kind === "image" || item.kind === "video")
       .map((item) => ({
-        assetId: item.id,
         role: item.kind === "video" ? "first" : "subject",
+        ...attachmentPayload(item),
       }));
+
+  /// 消息/请求里的附件元数据：与后端 message.attachments_json 同形状。
+  const attachmentPayload = (item: ChatAttachment) => ({
+    assetId: item.id,
+    name: item.name,
+    mime: item.mime,
+    kind: item.kind,
+    size: item.size,
+  });
 
   /// 文本附件的内容：发送时并进 prompt，历史里也就带得走。
   const loadAttachmentText = useCallback(
@@ -556,13 +585,17 @@ export default function StudioCreatePage() {
     conversationId: string,
     role: "user" | "assistant",
     content: string,
-    marker?: DirectMarker
+    marker?: DirectMarker,
+    attachments?: ChatAttachment[]
   ) => {
     try {
       await api.post(`chat/conversations/${conversationId}/messages`, {
         role,
         content,
         ...(marker ? { toolCallsJson: JSON.stringify(marker) } : {}),
+        ...(attachments && attachments.length > 0
+          ? { attachments: attachments.map(attachmentPayload) }
+          : {}),
       });
     } catch {
       /* 落档失败不影响本地展示；directHistory 仍能兜底 */
@@ -799,7 +832,12 @@ export default function StudioCreatePage() {
   ) => {
     const [provider, model] = mediaPick ? mediaPick.split("|") : [];
     const asstId = `direct-${Date.now()}`;
-    const userMsg: DisplayMessage = { id: `user-${Date.now()}`, role: "user", content: prompt, mode: "direct" };
+    // 先把附件快照下来：下面清空输入条后，消息气泡与落库仍要带上这一轮的附件。
+    const outgoingAttachments = [...pending];
+    const userMsg: DisplayMessage = {
+      id: `user-${Date.now()}`, role: "user", content: prompt, mode: "direct",
+      attachments: outgoingAttachments.length > 0 ? outgoingAttachments : undefined,
+    };
     if (!provider || !model) {
       setMessages((prev) => [...prev, userMsg, { id: asstId, role: "assistant", content: "先在下面选一个媒体模型，再点生成。" }]);
       return;
@@ -816,7 +854,8 @@ export default function StudioCreatePage() {
 
     const conversationId = await ensureDirectSession(prompt);
     if (conversationId) {
-      await persistMessage(conversationId, "user", prompt, { direct: true });
+      await persistMessage(conversationId, "user", prompt, { direct: true },
+        outgoingAttachments);
     }
 
     try {
@@ -915,6 +954,9 @@ export default function StudioCreatePage() {
     const composed = prompt + (await collectAttachmentText());
     if (!composed.trim()) return;
     const references = attachmentReferences();
+    // 输入条附件快照：气泡立即显示，同时随 /api/chat 落库，刷新后还能读回。
+    const outgoingAttachments = [...pending];
+    const attachmentBodies = outgoingAttachments.map(attachmentPayload);
     if (genMode === "direct") {
       await directSend(composed, references);
       return;
@@ -928,7 +970,10 @@ export default function StudioCreatePage() {
     const asstId = `assistant-${Date.now()}`;
     setMessages((prev) => [
       ...prev,
-      { id: `user-${Date.now()}`, role: "user", content: composed, mode: "agent" },
+      {
+        id: `user-${Date.now()}`, role: "user", content: composed, mode: "agent",
+        attachments: outgoingAttachments.length > 0 ? outgoingAttachments : undefined,
+      },
       { id: asstId, role: "assistant", content: "" },
     ]);
 
@@ -951,6 +996,7 @@ export default function StudioCreatePage() {
           n: mode === "image" ? count : undefined,
           quality,
           ...(references.length > 0 ? { references } : {}),
+          ...(attachmentBodies.length > 0 ? { attachments: attachmentBodies } : {}),
         },
         (event, data) => {
           const d = data as Record<string, unknown>;
@@ -1322,6 +1368,40 @@ export default function StudioCreatePage() {
                       <summary>思考过程</summary>
                       <div className="chat-reasoning-body">{msg.reasoning}</div>
                     </details>
+                  )}
+                  {msg.attachments && msg.attachments.length > 0 && (
+                    <div className="chat-attachments">
+                      {msg.attachments.map((attachment) => (
+                        attachment.kind === "image" ? (
+                          <button
+                            key={attachment.id}
+                            type="button"
+                            className="chat-attach-image"
+                            onClick={() => openAttachment(attachment)}
+                            title={attachment.name}
+                          >
+                            <img
+                              src={chatAttachmentUrl(api, attachment.id)}
+                              alt={attachment.name}
+                              loading="lazy"
+                            />
+                          </button>
+                        ) : (
+                          <button
+                            key={attachment.id}
+                            type="button"
+                            className="chat-attach-chip"
+                            onClick={() => openAttachment(attachment)}
+                            title={attachment.name}
+                          >
+                            <span className="chat-attach-kind">
+                              {attachment.kind === "document" ? "DOC" : attachment.kind.toUpperCase()}
+                            </span>
+                            <span className="chat-attach-name">{attachment.name}</span>
+                          </button>
+                        )
+                      ))}
+                    </div>
                   )}
                   {msg.content ? (
                     <div className="chat-bubble">

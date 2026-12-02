@@ -272,6 +272,16 @@ export interface ChatMessage {
   reasoning: string | null;
   toolCalls: string | null;
   createdAt: number;
+  /** 输入条附件与消息的关联（图片/视频/文本），刷新后仍能显示缩略图。 */
+  attachments?: {
+    assetId?: string;
+    id?: string;
+    name?: string;
+    mime?: string;
+    kind?: string;
+    size?: number;
+    role?: string;
+  }[] | null;
   /** 会话读取时按 tool_calls_json 里的 jobId 对账出来的任务信息。 */
   jobId?: string | null;
   jobState?: string | null;
@@ -389,7 +399,23 @@ export function streamChat(
     n?: number;
     quality?: string;
     clientRequestId?: string;
-    references?: { role: string; assetId: string }[];
+    /** 生成参考：直出/生成工具用的 image/video（role=subject/first）。 */
+    references?: {
+      role: string;
+      assetId: string;
+      name?: string;
+      mime?: string;
+      kind?: string;
+      size?: number;
+    }[];
+    /** 输入条上的全部附件（含文本），只用于把附件与消息关联、刷新后显示。 */
+    attachments?: {
+      assetId: string;
+      name?: string;
+      mime?: string;
+      kind?: string;
+      size?: number;
+    }[];
   },
   onEvent: (event: string, data: unknown) => void,
   signal?: AbortSignal

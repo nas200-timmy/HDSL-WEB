@@ -15,8 +15,13 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import org.hdsl.studio.Identity;
+import org.hdsl.studio.agent.AgentLoop;
+import org.hdsl.studio.agent.ToolRegistry;
 import org.hdsl.studio.asset.ArtifactStore;
+import org.hdsl.studio.crypto.KeyVault;
 import org.hdsl.studio.db.Db;
+import org.hdsl.studio.llm.LlmService;
 import org.hdsl.studio.db.SettingsStore;
 import org.hdsl.studio.job.JobEngine;
 import org.hdsl.studio.job.JobEvents;
@@ -382,5 +387,137 @@ class ChatServletMessageTest {
         if (type == byte.class) return (byte) 0;
         if (type == char.class) return (char) 0;
         return null;
+    }
+
+    @Test
+    void userMessageAttachmentsArePersistedAndReadBack() throws Exception {
+        insertConversation("c-attach");
+        insertAsset("a1", "image/png", "image");
+
+        ChatServlet servlet = new ChatServlet(db, null);
+        postJson(servlet, "/conversations/c-attach/messages", """
+                {"role":"user","content":"看看这张图","attachments":[
+                  {"assetId":"a1","name":"cat.png","mime":"image/png","kind":"image","size":123}
+                ]}""");
+
+        JsonObject session = getJson(servlet, "/conversations/c-attach");
+        JsonObject message = session.getAsJsonArray("messages").get(0).getAsJsonObject();
+        JsonArray attachments = message.getAsJsonArray("attachments");
+        assertNotNull(attachments, "附件必须跟着消息落库并在回读时返回");
+        assertEquals(1, attachments.size());
+        assertEquals("a1", attachments.get(0).getAsJsonObject().get("assetId").getAsString());
+        assertEquals("cat.png", attachments.get(0).getAsJsonObject().get("name").getAsString());
+    }
+
+    @Test
+    void chatWithReferencesPersistsAttachmentAndSendsImageToVisionModel() throws Exception {
+        insertAsset("a1", "image/png", "image");
+
+        List<JsonObject> requests = new ArrayList<>();
+        LlmService.Transport fake = (baseUrl, apiKey, body, sink) -> {
+            requests.add(body);
+            sink.accept("""
+                    {"choices":[{"delta":{"content":"我看到了"}}]}
+                    """);
+        };
+        LlmService llm = new LlmService(db, new KeyVault(dir), fake);
+        llm.addKey("deepseek", "sk-test-1234567890", null, "vision-model");
+        var catalog = org.hdsl.studio.llm.PanelCatalog.fromHandoff("""
+                {"accounts":[{"id":"test","vendor":"test","label":"T",
+                  "baseUrl":"https://example.invalid","model":"vision-model",
+                  "apiKey":"sk-test","models":[
+                    {"id":"vision-model","capabilities":{"vision":true,"source":"catalog"}}
+                  ]}]}
+                """);
+        AgentLoop loop = new AgentLoop(llm, new ToolRegistry(), db, null, null, catalog,
+                (assetId, thumb) -> new AgentLoop.ImagePart("x".getBytes(), "image/png"));
+        ChatServlet servlet = new ChatServlet(db, loop);
+
+        JsonObject body = new JsonObject();
+        body.addProperty("content", "看看这张图");
+        body.addProperty("llm", "deepseek");
+        body.addProperty("model", "vision-model");
+        JsonArray references = new JsonArray();
+        JsonObject reference = new JsonObject();
+        reference.addProperty("assetId", "a1");
+        reference.addProperty("role", "subject");
+        reference.addProperty("name", "cat.png");
+        reference.addProperty("mime", "image/png");
+        reference.addProperty("kind", "image");
+        references.add(reference);
+        body.add("references", references);
+        String sse = postChat(servlet, body.toString());
+        assertTrue(sse.contains("event: done"), sse);
+
+        assertFalse(requests.isEmpty(), "the LLM transport must be called");
+        String sent = requests.get(0).toString();
+        assertTrue(sent.contains("\"type\":\"image_url\""), sent);
+        assertTrue(sent.contains("data:image/png;base64,eA=="), sent);
+
+        String conversationId = firstConversationId();
+        try (PreparedStatement ps = db.conn().prepareStatement(
+                "SELECT attachments_json FROM message WHERE conversation_id=? AND role='user'")) {
+            ps.setString(1, conversationId);
+            try (java.sql.ResultSet rs = ps.executeQuery()) {
+                assertTrue(rs.next());
+                String stored = rs.getString(1);
+                assertTrue(stored != null && stored.contains("a1"), String.valueOf(stored));
+                assertTrue(stored.contains("cat.png"), stored);
+            }
+        }
+    }
+
+    private void insertAsset(String id, String mime, String kind) throws Exception {
+        try (PreparedStatement ps = db.conn().prepareStatement("""
+                INSERT INTO asset(id, project_id, job_id, owner_id, kind, sha256, path,
+                    thumb_path, mime, width, height, dominant_color, phash, source, created_at)
+                VALUES(?,NULL,NULL,'u1',?,?,?,?,?,NULL,NULL,NULL,NULL,'uploaded',?)""")) {
+            ps.setString(1, id);
+            ps.setString(2, kind);
+            ps.setString(3, "sha-" + id);
+            ps.setString(4, "files/" + id + ".png");
+            ps.setString(5, "files/" + id + "-thumb.png");
+            ps.setString(6, mime);
+            ps.setLong(7, System.currentTimeMillis());
+            ps.executeUpdate();
+        }
+    }
+
+    private String firstConversationId() throws Exception {
+        try (PreparedStatement ps = db.conn().prepareStatement(
+                "SELECT id FROM conversation ORDER BY created_at DESC LIMIT 1");
+                java.sql.ResultSet rs = ps.executeQuery()) {
+            assertTrue(rs.next());
+            return rs.getString(1);
+        }
+    }
+
+    private String postChat(ChatServlet servlet, String body) throws Exception {
+        StringWriter text = new StringWriter();
+        PrintWriter writer = new PrintWriter(text);
+        Identity identity = new Identity("u1", "admin");
+        HttpServletRequest req = (HttpServletRequest) Proxy.newProxyInstance(
+                getClass().getClassLoader(), new Class<?>[]{HttpServletRequest.class},
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "getPathInfo" -> "";
+                    case "getReader" -> new java.io.BufferedReader(
+                            new java.io.StringReader(body));
+                    case "getAttribute" -> "identity".equals(args[0]) ? identity : null;
+                    case "toString" -> "request";
+                    default -> defaultValue(method.getReturnType());
+                });
+        HttpServletResponse res = (HttpServletResponse) Proxy.newProxyInstance(
+                getClass().getClassLoader(), new Class<?>[]{HttpServletResponse.class},
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "getWriter" -> writer;
+                    case "setStatus" -> null;
+                    case "setContentType" -> null;
+                    case "setHeader" -> null;
+                    case "sendError" -> null;
+                    case "toString" -> "response";
+                    default -> defaultValue(method.getReturnType());
+                });
+        servlet.doPost(req, res);
+        return text.toString();
     }
 }

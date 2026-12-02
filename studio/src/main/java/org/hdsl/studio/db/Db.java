@@ -160,6 +160,16 @@ public final class Db implements AutoCloseable {
             }
             setUserVersion(8);
         }
+        if (version < 9) {
+            // v9：消息附件关联——输入条上传的图片/视频/文本附件要跟着 user
+            // 消息落库，刷新会话时才能显示缩略图，AgentLoop 也能按 assetId 附图。
+            try (Statement st = conn.createStatement()) {
+                if (!hasColumn("message", "attachments_json")) {
+                    st.executeUpdate("ALTER TABLE message ADD COLUMN attachments_json TEXT");
+                }
+            }
+            setUserVersion(9);
+        }
     }
 
     private boolean hasColumn(String table, String column) throws SQLException {
