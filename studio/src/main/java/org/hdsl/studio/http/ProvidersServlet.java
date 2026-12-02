@@ -71,9 +71,11 @@ public final class ProvidersServlet extends HttpServlet {
                 mo.addProperty("supportsChinesePrompt", m.supportsChinesePrompt());
                 mo.addProperty("chineseTextRender", m.chineseTextRender());
                 mo.addProperty("deprecatedAt", m.deprecatedAt());
+                mo.addProperty("kind", org.hdsl.studio.provider.ModelKinds.classify(m.id()));
                 models.add(mo);
             }
             o.add("models", models);
+            o.add("pulled", loadPulled(p.id()));
             out.add(o);
         }
         Json.ok(res, out);
@@ -98,6 +100,13 @@ public final class ProvidersServlet extends HttpServlet {
                 String url = org.hdsl.studio.provider.bailian.BailianProvider.MODELS_URL;
                 ids = fetchOpenAiModels(url, key);
                 source = "cloud";
+            } else if ("qianwen".equals(providerId)) {
+                // Token Plan / 千问 MaaS：模型目录在 compatible-mode 下，和聊天同源。
+                String host = base == null || base.isBlank()
+                        ? "https://token-plan.cn-beijing.maas.aliyuncs.com" : base;
+                host = host.replaceAll("/compatible-mode/.*$", "").replaceAll("/+$", "");
+                ids = fetchOpenAiModels(host + "/compatible-mode/v1/models", key);
+                source = "cloud";
             } else if ("siliconflow".equals(providerId)) {
                 ids = fetchOpenAiModels((base == null ? "https://api.siliconflow.cn/v1" : base)
                         + "/models", key);
@@ -114,18 +123,48 @@ public final class ProvidersServlet extends HttpServlet {
             for (ModelSpec m : p.models()) ids.add(m.id());
             source = "static";
         }
-        JsonObject out = new JsonObject();
-        out.addProperty("provider", providerId);
-        out.addProperty("source", source);
-        out.addProperty("fetchedAt", System.currentTimeMillis());
+        long fetchedAt = System.currentTimeMillis();
         JsonArray models = new JsonArray();
         for (String id : ids) {
             JsonObject o = new JsonObject();
             o.addProperty("id", id);
+            o.addProperty("kind", org.hdsl.studio.provider.ModelKinds.classify(id));
             models.add(o);
         }
+        JsonObject out = new JsonObject();
+        out.addProperty("provider", providerId);
+        out.addProperty("source", source);
+        out.addProperty("fetchedAt", fetchedAt);
         out.add("models", models);
+        savePulled(providerId, source, fetchedAt, models);
         Json.ok(res, out);
+    }
+
+    /// 拉取结果落盘：刷新页面后媒体选择器仍然能看到真实模型（含分类）。
+    private void savePulled(String providerId, String source, long fetchedAt, JsonArray models) {
+        try {
+            java.nio.file.Path dir = dataDir.resolve("provider-models");
+            java.nio.file.Files.createDirectories(dir);
+            JsonObject cache = new JsonObject();
+            cache.addProperty("source", source);
+            cache.addProperty("fetchedAt", fetchedAt);
+            cache.add("models", models);
+            java.nio.file.Files.writeString(dir.resolve(providerId + ".json"), cache.toString());
+        } catch (Exception e) {
+            org.hdsl.studio.server.Log.warn("[studio] cannot cache models for " + providerId + ": " + e.getMessage());
+        }
+    }
+
+    private JsonArray loadPulled(String providerId) {
+        try {
+            java.nio.file.Path file = dataDir.resolve("provider-models").resolve(providerId + ".json");
+            if (!java.nio.file.Files.isRegularFile(file)) return new JsonArray();
+            JsonObject cache = com.google.gson.JsonParser.parseString(
+                    java.nio.file.Files.readString(file)).getAsJsonObject();
+            return cache.has("models") ? cache.getAsJsonArray("models") : new JsonArray();
+        } catch (Exception e) {
+            return new JsonArray();
+        }
     }
 
     private static java.util.List<String> fetchOpenAiModels(String url, String key)

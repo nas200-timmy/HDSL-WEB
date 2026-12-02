@@ -501,12 +501,19 @@ export default function StudioCreatePage() {
     }
   };
 
-  const mediaModels = providers.flatMap((provider) =>
-    modelsFor(provider, mode === "image" ? "T2I" : "T2V").map((model) => ({
-      key: `${provider.id}|${model.id}`,
-      label: `${providerLabel(provider.id)} / ${model.id}`,
-    }))
-  );
+  const mediaModels = providers.flatMap((provider) => {
+    const want = mode === "image" ? "image" : "video";
+    // 拉取过的模型按 kind 过滤（百炼/Token Plan 的 /models 混着文本与语音）；
+    // 没拉过就退回静态清单的关键词判断。
+    const pulled = (provider.pulled ?? []).filter((model) => model.kind === want);
+    const ids = pulled.length > 0
+      ? pulled.map((model) => model.id)
+      : modelsFor(provider, mode === "image" ? "T2I" : "T2V").map((model) => model.id);
+    return ids.map((id) => ({
+      key: `${provider.id}|${id}`,
+      label: `${providerLabel(provider.id)} / ${id}`,
+    }));
+  });
 
   // ------------------------------------------------------------ 渲染
 

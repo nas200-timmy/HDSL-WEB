@@ -27,6 +27,23 @@ interface Feedback {
 
 const EMPTY_DRAFT: Draft = { key: "", baseUrl: "" };
 
+const KIND_LABEL: Record<string, string> = {
+  image: "图片", video: "视频", audio: "语音", text: "文本", unknown: "未知",
+};
+
+/// 拉取过的按 kind 统计；没拉过就用静态模型的 kind。
+function kindCounts(provider: ProviderInfo): Record<string, number> {
+  const list = provider.pulled && provider.pulled.length > 0
+    ? provider.pulled
+    : (provider.models ?? []).map((model) => ({ id: model.id, kind: model.kind }));
+  const counts: Record<string, number> = {};
+  for (const model of list) {
+    const kind = model.kind ?? "unknown";
+    counts[kind] = (counts[kind] ?? 0) + 1;
+  }
+  return counts;
+}
+
 export default function StudioSettingsPage() {
   const { api } = useStudio();
   const [providers, setProviders] = useState<ProviderInfo[]>([]);
@@ -154,14 +171,24 @@ export default function StudioSettingsPage() {
 
   const pullModels = (provider: ProviderInfo) =>
     run(provider.id, async () => {
-      const result = await api.get<{ source?: string; models?: { id: string }[] }>(
+      const result = await api.get<{ source?: string; models?: { id: string; kind?: string }[] }>(
         `providers/${provider.id}/models`
       );
       const models = result.models ?? [];
+      const counts: Record<string, number> = {};
+      for (const model of models) {
+        const kind = model.kind ?? "unknown";
+        counts[kind] = (counts[kind] ?? 0) + 1;
+      }
+      const breakdown = Object.entries(counts)
+        .filter(([kind]) => kind !== "unknown")
+        .map(([kind, count]) => `${KIND_LABEL[kind] ?? kind} ${count}`)
+        .join(" / ");
       setPulled((current) => ({ ...current, [provider.id]: result.source ?? "static" }));
+      await loadProviders();
       setFeedbackFor(provider.id, {
         tone: "info",
-        text: `拉到 ${models.length} 个模型（来源：${result.source ?? "static"}）`,
+        text: `拉到 ${models.length} 个模型${breakdown ? `（${breakdown}）` : ""}，来源：${result.source ?? "static"}`,
       });
     });
 
@@ -249,7 +276,18 @@ export default function StudioSettingsPage() {
                   {provider.configured ? "已配置" : "未配置"}
                 </span>
                 <span className="studio-chip">{(provider.capabilities ?? []).join(" / ") || "无声明能力"}</span>
-                <span className="studio-chip">{(provider.models ?? []).length} 个模型</span>
+                <span className="studio-chip">
+                  {(provider.pulled && provider.pulled.length > 0
+                    ? provider.pulled.length
+                    : (provider.models ?? []).length)} 个模型
+                </span>
+                {Object.entries(kindCounts(provider))
+                  .filter(([kind]) => kind !== "unknown")
+                  .map(([kind, count]) => (
+                    <span className="studio-chip" key={kind}>
+                      {KIND_LABEL[kind] ?? kind} {count}
+                    </span>
+                  ))}
                 {suffix && <span className="studio-chip">目录：{suffix}</span>}
                 <span className="spacer" />
                 <button className="btn btn-text" disabled={busy[provider.id]} onClick={() => void testProvider(provider)}>

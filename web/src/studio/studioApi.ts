@@ -112,6 +112,8 @@ export interface Asset {
 
 export interface ProviderModel {
   id: string;
+  /** image / video / audio / text / unknown（后端按 id 判定）。 */
+  kind?: string;
   version?: string;
   inputSchema?: Record<string, unknown>;
   pricing?: { unitCents: number; unit: string };
@@ -135,6 +137,8 @@ export interface ProviderInfo {
   capabilities: string[];
   keys?: ProviderKey[];
   models: ProviderModel[];
+  /** 最近一次「拉取模型」的结果（含 kind），落盘在实例数据目录。 */
+  pulled?: { id: string; kind?: string }[];
 }
 
 /** 供应商中文名；后端只给 id。 */
