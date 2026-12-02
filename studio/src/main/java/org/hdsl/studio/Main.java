@@ -99,10 +99,11 @@ public final class Main {
                 return null;
             }
         });
-        // 账户继承：面板启动 Studio 时把账户与同伴通过 stdin 一次性交过来
-        // （HDSL_STUDIO_HANDOFF=1）。不走网络、不落盘；老面板没有交接时才
-        // 回退到 loopback 请求。账户里同时带模型与能力，Studio 不再访问
+        // 账户继承：面板启动 Studio 时把账户与运行中的 ComfyUI 端口通过 stdin
+        // 一次性交过来（HDSL_STUDIO_HANDOFF=1）。不走网络、不落盘；老面板没有
+        // 交接时才回退到 loopback 请求。账户里同时带模型与能力，Studio 不再访问
         // models.dev，也不在列表接口里逐个账户拉 /models。
+        // CLI 代打已经移除：同伴只可能是 ComfyUI。
         org.hdsl.studio.llm.PanelCatalog panelCatalog = org.hdsl.studio.llm.PanelCatalog.empty();
         if (config.mode() == DeploymentContext.Mode.MANAGED) {
             String handoff = null;
@@ -209,6 +210,9 @@ public final class Main {
         tools.register(new org.hdsl.studio.agent.MediaModelTool(jobs));
         tools.register(new org.hdsl.studio.agent.JobStatusTool(jobs, db));
         tools.register(new org.hdsl.studio.agent.EstimateTool(jobs));
+        // ComfyUI 工作流：agent 自己查 /object_info、拼节点图并提交（含轮询产物）。
+        tools.register(new org.hdsl.studio.agent.ComfyUiWorkflowTool(
+                mediaKeys, org.hdsl.studio.provider.comfyui.ComfyUiProvider.HTTP));
         // 看图：模型有视觉能力时由 AgentLoop 附缩略图，没有则在结果里声明看不到。
         tools.register(new org.hdsl.studio.agent.AssetViewTool(db));
         // shell 的「手」：默认关闭，权限在 设置 → Agent 权限（§4.3 / §4.4）。

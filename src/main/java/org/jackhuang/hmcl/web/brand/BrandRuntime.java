@@ -229,6 +229,26 @@ public final class BrandRuntime {
         return process != null && process.isAlive();
     }
 
+    /// Test seam: pretend an instance is running on a port without spawning a
+    /// process. The handoff tests need a running ComfyUI instance and a running
+    /// agent instance, and launching either is not what they are about.
+    static void bindRunningForTests(String id, int port) {
+        STATES.put(id, State.RUNNING);
+        PORTS.put(id, port);
+    }
+
+    /// Test seam: forget every in-memory trace of an instance.
+    static void clearForTests(String id) {
+        PROCESSES.remove(id);
+        STATES.remove(id);
+        ERRORS.remove(id);
+        READY.remove(id);
+        BRANDS.remove(id);
+        STOPPING.remove(id);
+        LOCKS.remove(id);
+        PORTS.remove(id);
+    }
+
     /// One live brand web process as the panel's caller identification sees it
     /// ([org.jackhuang.hmcl.web.auth.PeerIdentity]).
     ///
@@ -1024,7 +1044,7 @@ public final class BrandRuntime {
                 // 由启动令牌 + 实例 id 校验）。地址绑定在主连接器启动之后。
                 Map<String, String> environment = new LinkedHashMap<>();
                 environment.put("HDSL_STUDIO_INSTANCE", instance.id());
-                // 账户与同伴走 stdin 一次性交接（见 StudioSource.handoffJson），
+                // 账户与 ComfyUI 实例走 stdin 一次性交接（见 StudioSource.handoffJson），
                 // 不需要 Studio 再回头请求面板。
                 environment.put("HDSL_STUDIO_HANDOFF", "1");
                 String panelBase = StudioSource.panelBase();

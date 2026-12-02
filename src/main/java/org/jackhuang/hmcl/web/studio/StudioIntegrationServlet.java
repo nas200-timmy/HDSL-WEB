@@ -25,32 +25,23 @@ import jakarta.servlet.http.HttpServletResponse;
 import org.jackhuang.hmcl.dsh.DshAccount;
 import org.jackhuang.hmcl.setting.LauncherSettings;
 import org.jackhuang.hmcl.setting.SettingsManager;
-import org.jackhuang.hmcl.web.brand.Brand;
-import org.jackhuang.hmcl.web.brand.BrandInstance;
-import org.jackhuang.hmcl.web.brand.BrandInstanceManager;
-import org.jackhuang.hmcl.web.brand.BrandPaths;
-import org.jackhuang.hmcl.web.brand.BrandRuntime;
 
 import java.io.IOException;
-import java.nio.file.Path;
-import java.util.List;
 
 /**
- * Studio 集成 API——让 Studio 实例复用面板的账户体系和发现同伴实例。
+ * Studio 集成 API——让 Studio 实例复用面板的账户体系。
  *
  * <p>端点：
  * <ul>
  *   <li>{@code GET /api/studio/accounts} — 返回面板的账户列表（只读，不暴露完整 key）</li>
- *   <li>{@code GET /api/studio/peers} — 返回 Studio 可用的同伴实例：
- *     <ul>
- *       <li>ComfyUI 实例（图片/视频生成后端）</li>
- *       <li>Agent 实例（Kimi Code、OpenCode、Claude Web 等，可用于 CLI 代打）</li>
- *     </ul>
- *   </li>
  * </ul>
  *
  * <p>设计理念：Studio 完全融入面板后，不再需要独立的 LLM 账户管理。
  * 面板的账户体系是单一事实来源，Studio 只保留媒体供应商的独立 key 管理。
+ *
+ * <p>运行中的 ComfyUI 实例不走这个浏览器端点，而是由面板在启动 Studio 时
+ * 通过 stdin 交接（见 {@code StudioSource.handoffJson}）；本端点不再下发
+ * 同伴实例，也不再有任何 agent 代打条目。
  */
 public final class StudioIntegrationServlet extends HttpServlet {
 
@@ -65,8 +56,6 @@ public final class StudioIntegrationServlet extends HttpServlet {
 
         if ("/accounts".equals(path)) {
             writeAccounts(resp);
-        } else if ("/peers".equals(path)) {
-            writePeers(resp);
         } else {
             resp.setStatus(HttpServletResponse.SC_NOT_FOUND);
             resp.getWriter().write("{\"error\":\"not_found\"}");
@@ -93,49 +82,6 @@ public final class StudioIntegrationServlet extends HttpServlet {
         }
 
         result.add("accounts", array);
-        resp.getWriter().write(result.toString());
-    }
-
-    private void writePeers(HttpServletResponse resp) throws IOException {
-        JsonObject result = new JsonObject();
-        JsonArray peers = new JsonArray();
-
-        // 1. ComfyUI 实例（图片/视频生成后端）
-        Path comfyRoot = BrandPaths.root(Brand.COMFY);
-        if (comfyRoot != null) {
-            BrandInstanceManager manager = new BrandInstanceManager(Brand.COMFY, comfyRoot.resolve("instances"));
-            for (BrandInstance instance : manager.list()) {
-                if (BrandRuntime.status(instance.id()).state() == BrandRuntime.State.RUNNING) {
-                    JsonObject peer = new JsonObject();
-                    peer.addProperty("kind", "comfyui");
-                    peer.addProperty("instanceId", instance.id());
-                    peer.addProperty("name", instance.name());
-                    peer.addProperty("endpoint", "/i/" + instance.id() + "/");
-                    peer.addProperty("capabilities", "T2I,I2V,FLF2V");
-                    peers.add(peer);
-                }
-            }
-        }
-
-        // 2. Agent 实例（CLI 代打）
-        for (Brand brand : List.of(Brand.KIMI, Brand.OPENCODE, Brand.CLAUDE_WEB)) {
-            Path brandRoot = BrandPaths.root(brand);
-            if (brandRoot == null) continue;
-            BrandInstanceManager manager = new BrandInstanceManager(brand, brandRoot.resolve("instances"));
-            for (BrandInstance instance : manager.list()) {
-                if (BrandRuntime.status(instance.id()).state() == BrandRuntime.State.RUNNING) {
-                    JsonObject peer = new JsonObject();
-                    peer.addProperty("kind", "agent");
-                    peer.addProperty("brand", brand.id());
-                    peer.addProperty("instanceId", instance.id());
-                    peer.addProperty("name", instance.name());
-                    peer.addProperty("endpoint", "/i/" + instance.id() + "/");
-                    peers.add(peer);
-                }
-            }
-        }
-
-        result.add("peers", peers);
         resp.getWriter().write(result.toString());
     }
 }

@@ -131,21 +131,25 @@ public final class ComfyUiProvider implements MediaProvider {
         return 0; // 本地部署：不按次计费
     }
 
-    @Override
-    public JobHandle submit(GenerateRequest r) throws ProviderException {
-        String baseUrl;
+    /** 读 comfyui 的 base_url（面板实例地址或用户手填地址）。 */
+    public static String resolveBaseUrl(ProviderKeys keys) throws ProviderException {
         try {
             ProviderKeys.Resolved resolved = keys.resolve("comfyui");
             if (resolved == null || resolved.baseUrl() == null || resolved.baseUrl().isBlank()) {
                 throw new ProviderException("invalid_params",
                         "还没有配置 ComfyUI 地址（设置 → 模型管理 → comfyui 填 base_url）");
             }
-            baseUrl = resolved.baseUrl().replaceAll("/+$", "");
+            return resolved.baseUrl().replaceAll("/+$", "");
         } catch (ProviderException e) {
             throw e;
         } catch (Exception e) {
             throw new ProviderException("internal", "读取 ComfyUI 配置失败", e);
         }
+    }
+
+    @Override
+    public JobHandle submit(GenerateRequest r) throws ProviderException {
+        String baseUrl = resolveBaseUrl(keys);
 
         JsonObject params = r.params();
         String prompt = params.has("prompt") ? params.get("prompt").getAsString() : "";

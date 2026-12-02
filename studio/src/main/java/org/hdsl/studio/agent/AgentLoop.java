@@ -72,6 +72,11 @@ public final class AgentLoop {
               （参考图 role=subject），建好后就能按名字复用。
             - 探索阶段用 quality=draft，用户确认方向后再 final。负面词用 negativePrompt
               （透传 negative_prompt）。
+            - 复杂生成优先用 ComfyUI 工作流：先用 comfyui_workflow(action=object_info) 查
+              节点与模型（checkpoint/lora 等枚举），再用 action=submit 提交 API 或 UI 格式
+              工作流；工具会校验节点/连线/必填输入并轮询 history 返回产物。不要凭空猜
+              节点类型或模型文件名；提交超时（pending）后继续用 action=history 查同一个
+              promptId，不要重复提交。
             - 生成工具支持 provider/model 参数：用户说要换模型时就填，不要说不支持；
               不填就用会话里选中的媒体模型。工具返回 media_model_required 时，
               请用户先在输入条选媒体模型，或用 media_model 切换；「内置演示」只是本地

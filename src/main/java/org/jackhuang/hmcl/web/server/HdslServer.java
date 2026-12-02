@@ -479,7 +479,7 @@ public final class HdslServer {
         context.addServlet(new ServletHolder(new BrandApiServlet(
                 config, taskService, terminals, terminalTickets,
                 authService, developerAuth, developerElevation, tlsActive, emergencyStop)), "/api/brands/*");
-        // Studio 集成 API——让 Studio 实例复用面板的账户体系和发现同伴实例
+        // Studio 集成 API——让 Studio 实例复用面板的账户体系
         context.addServlet(new ServletHolder(new org.jackhuang.hmcl.web.studio.StudioIntegrationServlet()),
                 "/api/studio/*");
         // 只给 Studio 进程的账户交接：不挂 /api，不经过登录门，靠 loopback +

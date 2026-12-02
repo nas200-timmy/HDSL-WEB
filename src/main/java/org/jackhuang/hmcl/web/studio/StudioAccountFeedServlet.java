@@ -100,37 +100,35 @@ public final class StudioAccountFeedServlet extends HttpServlet {
         resp.getWriter().write(body.toString());
     }
 
-    /// 面板上正在跑的同伴实例（带 loopback 端口）。Studio 用 ComfyUI 的端口
-    /// 直接连它的 API，不走浏览器代理——这样重活（工作流、批量）都落在 ComfyUI。
+    /// 面板上正在跑的 ComfyUI 实例（带 loopback 端口）。Studio 用它直接连
+    /// ComfyUI 的 API，不走浏览器代理——这样重活（工作流、批量）都落在 ComfyUI。
+    ///
+    /// 只交接 ComfyUI：CLI 代打（Kimi Code / OpenCode / Claude Web）已移除，
+    /// 不再下发 agent 类同伴。
     private static void writePeers(HttpServletResponse resp) throws IOException {
         JsonArray peers = new JsonArray();
-        addPeers(peers, Brand.COMFY);
-        addPeers(peers, Brand.KIMI);
-        addPeers(peers, Brand.OPENCODE);
-        addPeers(peers, Brand.CLAUDE_WEB);
+        java.nio.file.Path root = BrandPaths.root(Brand.COMFY);
+        if (root != null) {
+            for (BrandInstance instance : new BrandInstanceManager(
+                    Brand.COMFY, root.resolve("instances")).list()) {
+                if (BrandRuntime.status(instance.id()).state() != BrandRuntime.State.RUNNING) continue;
+                int port = instance.lastPort();
+                if (port <= 0) continue;
+                JsonObject item = new JsonObject();
+                item.addProperty("kind", "comfyui");
+                item.addProperty("brand", Brand.COMFY.id());
+                item.addProperty("instanceId", instance.id());
+                item.addProperty("name", instance.name());
+                item.addProperty("port", port);
+                peers.add(item);
+            }
+        }
         JsonObject body = new JsonObject();
         body.add("peers", peers);
         resp.setContentType("application/json");
         resp.setCharacterEncoding("UTF-8");
         resp.setHeader("Cache-Control", "no-store");
         resp.getWriter().write(body.toString());
-    }
-
-    private static void addPeers(JsonArray peers, Brand brand) {
-        java.nio.file.Path root = BrandPaths.root(brand);
-        if (root == null) return;
-        for (BrandInstance instance : new BrandInstanceManager(brand, root.resolve("instances")).list()) {
-            if (BrandRuntime.status(instance.id()).state() != BrandRuntime.State.RUNNING) continue;
-            int port = instance.lastPort();
-            if (port <= 0) continue;
-            JsonObject item = new JsonObject();
-            item.addProperty("kind", brand == Brand.COMFY ? "comfyui" : "agent");
-            item.addProperty("brand", brand.id());
-            item.addProperty("instanceId", instance.id());
-            item.addProperty("name", instance.name());
-            item.addProperty("port", port);
-            peers.add(item);
-        }
     }
 
     private static boolean loopback(HttpServletRequest req) {

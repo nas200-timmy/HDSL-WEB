@@ -38,7 +38,8 @@ public final class PanelAccounts {
     public record Account(String id, String vendor, String label, String baseUrl, String model,
                           String apiKey, List<ModelInfo> models) {}
 
-    /** 面板上正在跑的同伴实例（带 loopback 端口）。 */
+    /// 面板交接里的运行中 ComfyUI 实例（带 loopback 端口）。CLI 代打已移除，
+    /// 老面板即使还下发 kind=agent 的条目，Studio 也只会拿它做兼容解析、不会绑定。
     public record Peer(String kind, String brand, String instanceId, String name, int port) {}
 
     private PanelAccounts() {

@@ -4,6 +4,25 @@
 
 ## 未发布 · v0.1.0-dev
 
+### 移除 CLI 代打，ComfyUI 工作流交给 agent 自己拼
+
+- **删除 CLI 代打**：面板启动交接与 `/internal/studio/peers` 只再下发运行中的
+  ComfyUI 实例，不再把 Kimi Code / OpenCode / Claude Web 当 agent 同伴；Studio
+  侧从未注册、现在也明确不再注册任何 peer agent 工具。设置页删掉「同伴实例
+  （代打）」整段及 `studioPeers` API/类型文案。旧实例数据与 ComfyUI 配置全部保留，
+  只是不再展示、不再下发。
+- **新增 `comfyui_workflow` 工具**：`action=object_info` 按节点名过滤
+  `/object_info`，返回精简输入、输出槽位与 checkpoint/lora 等 COMBO 枚举；
+  `action=submit` 接受 API 格式或 ComfyUI 导出的 UI 格式（`nodes`/`links`，按
+  object_info 补 widget 名并转换），提交前校验节点类型、必填输入、断链、输出
+  槽位与循环依赖，再 POST `/prompt` 并轮询 `/history/{prompt_id}` 解析产物；
+  `action=history` 用于超时后续查。工具说明内置文生图与图生视频示例，系统提示
+  要求复杂生成优先走 ComfyUI 工作流。
+- **测试**：新增 `ComfyWorkflowTest`（缺节点/断链/缺必填/UI 转换+seed 控制值）、
+  `ComfyUiWorkflowToolTest`（object_info 过滤、提交校验、轮询产物）、
+  `StudioHandoffTest`（handoff 只含 ComfyUI，运行中的 Kimi/OpenCode/Claude Web
+  不下发）。
+
 ### 界面并入面板，Studio 只剩 API 后端
 
 - **语言模型数据改为面板交接**：删掉 `ModelsDevCatalog` 与所有 models.dev 访问；

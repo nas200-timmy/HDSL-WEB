@@ -1,19 +1,9 @@
-// Studio 设置页——面板账户只读展示 + 媒体供应商管理（填 key、测连接、拉模型）+ 同伴实例。
+// Studio 设置页——面板账户只读展示 + 媒体供应商管理（填 key、测连接、拉模型）。
 
 import { useEffect, useState } from "react";
 import { useStudio } from "../StudioContext";
-import { api as panelApi } from "../../api";
 import { providerLabel, type ChatSettings, type LlmProfileInfo, type ProviderInfo } from "../studioApi";
 import { AddIcon, DeleteIcon, RefreshIcon } from "../../components/icons";
-
-interface PeerInfo {
-  kind: string;
-  brand: string | null;
-  instanceId: string;
-  name: string;
-  endpoint: string;
-  capabilities: string | null;
-}
 
 interface Draft {
   key: string;
@@ -53,7 +43,6 @@ export default function StudioSettingsPage() {
   const [editKey, setEditKey] = useState("");
   const [editModel, setEditModel] = useState("");
   const [editBase, setEditBase] = useState("");
-  const [peers, setPeers] = useState<PeerInfo[]>([]);
   const [chatSettings, setChatSettings] = useState<ChatSettings | null>(null);
   const [savingChat, setSavingChat] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -79,11 +68,9 @@ export default function StudioSettingsPage() {
       loadProviders(),
       loadServices(),
       api.get<ChatSettings>("chat/settings").catch(() => null),
-      panelApi.studioPeers().then((r) => r.peers).catch(() => [] as PeerInfo[]),
     ])
-      .then(([, , settings, prs]) => {
+      .then(([, , settings]) => {
         setChatSettings(settings);
-        setPeers(prs);
       })
       .finally(() => setLoading(false));
   }, [api]);
@@ -503,39 +490,6 @@ export default function StudioSettingsPage() {
           </span>
         </div>
         {feedback.chat && <div className={`studio-note is-${feedback.chat.tone}`}>{feedback.chat.text}</div>}
-      </section>
-
-      {/* 同伴实例 */}
-      <section className="card studio-section">
-        <header className="studio-section-head">
-          <div>
-            <h3>同伴实例（代打）</h3>
-            <p className="studio-muted">
-              Studio 可以调用面板上的其他实例：ComfyUI 当生成后端，其他 agent 接管复杂任务。
-            </p>
-          </div>
-        </header>
-
-        {peers.length === 0 ? (
-          <div className="studio-empty">暂无运行的同伴实例</div>
-        ) : (
-          <div className="studio-list">
-            {peers.map((peer) => (
-              <div className="studio-row" key={peer.instanceId}>
-                <div className="studio-row-main">
-                  <span className="studio-row-title">
-                    {peer.kind === "comfyui" ? "ComfyUI" : peer.brand} · {peer.name}
-                  </span>
-                  <span className="studio-row-sub">
-                    {peer.endpoint}
-                    {peer.capabilities ? ` · ${peer.capabilities}` : ""}
-                  </span>
-                </div>
-                <span className="studio-chip is-on">运行中</span>
-              </div>
-            ))}
-          </div>
-        )}
       </section>
     </div>
   );

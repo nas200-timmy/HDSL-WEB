@@ -42,7 +42,8 @@ ComfyUI；Studio 只把它的 loopback 地址接成供应商（§4.6），重活
 2. **面板上的 agent 实例能驱动它**：`/api/mcp` 暴露受控工具子集，
    Kimi Code、dsh 等实例在终端里直接出图、检索素材——产物照样带配方入库。
 3. **Studio 的 agent 也能吃外部工具**：MCP client（联网搜索、读文件等），
-   以及**面板里的同伴实例**（ComfyUI / 其他 agent，见 §4.6）。
+   以及**面板里运行中的 ComfyUI**（工作流控制，见 §4.6）。CLI 代打已移除，
+   不把其他 agent 实例注册成工具。
 
 **约束**：agent 调用花钱工具必过**审批门**（§4.4）与**预算**（§8）。
 自托管要证明"一句话到交付"，同时证明"失控刹得住"。
@@ -234,7 +235,7 @@ Studio jar（Java 21 + Jetty 12，单进程，虚拟线程）
                      │            │              │
                      │            │              └─► ArtifactStore（内容寻址）
                      │            ├─► McpClient（外部工具进循环）
-                     │            └─► PeerTool（面板同伴代打，§4.6）
+                     │            └─► ComfyUiWorkflowTool（ComfyUI 节点图，§4.6）
                      └─► LlmProvider（OpenAI 兼容编排层）
   McpServer ◄── 面板里的 agent 实例经反代驱动
 SQLite（元数据）+ 内容寻址文件库（产物/缩略图）
@@ -304,7 +305,7 @@ public interface JobHandle {
 
 **账户来源**：managed 启动时继承面板账户。
 
-1. 面板启动 Studio 时，把账户与同伴实例（含 loopback 端口）序列化成一段 JSON，
+1. 面板启动 Studio 时，把账户与运行中的 ComfyUI 实例（含 loopback 端口）序列化成一段 JSON，
    **写进子进程的 stdin 后立即关闭**（`HDSL_STUDIO_HANDOFF=1`）；
 2. Studio 启动时读一次 stdin，把账户注册成 `panel:<id>` 的内存 profile，
    `LlmService` 优先解析它们；**不走网络、不落盘、不进环境变量、不进日志**；
@@ -336,7 +337,7 @@ public interface JobHandle {
 | `asset_search` / `asset_view` | 检索；看图（有视觉能力时附缩略图，否则声明看不到） | 否 |
 | `shell_exec` | 在实例 workspace 执行命令（默认关闭；off / 首词白名单 / 全部放行） | 否 |
 | MCP 外部工具 | 联网搜索、读文件…… | 视工具声明 |
-| 同伴工具（§4.6） | 调 ComfyUI 出图、把复杂任务交给其他 agent | 视同伴 |
+| `comfyui_workflow`（§4.6） | 查 ComfyUI 节点/模型，提交 API/UI 工作流并轮询产物 | 否（本地） |
 
 **内置风格预设**（`builtin=true`，随 v10 迁移播种；可停用、可改内容，不可删除）：
 「二次元设定板」（三视图 + 8 表情 + 4 服装 + 7 道具的横版设定板，1:1 像素、
@@ -380,27 +381,28 @@ positive/negative 与建议尺寸。用户可直接用「预设名/角色名」�
   走同一 managed 门禁、审批门与预算
 - **进**：MCP client——外部工具进 `ToolRegistry`；声明"是否花钱"决定过不过审批门
 
-### 4.6 同伴代打（面板生态独有）
+### 4.6 ComfyUI 工作流（面板生态独有）
 
-面板上的其他实例是 Studio 的"手"：
+面板里运行的 ComfyUI 是 Studio 的重活后端，也是 agent 能亲自编排的节点图：
 
-- **ComfyUI（已接）**：Studio 启动时从面板内部端点取运行中的 ComfyUI 实例，
+- **自动绑定供应商**：Studio 启动时从面板 stdin 交接里取运行中的 ComfyUI 实例，
   把它的 `127.0.0.1:<port>` 写成 `comfyui` 供应商的 base_url（只维护 label 为
-  「面板实例」的那一条，用户自己配过的地址不动）。于是"重度出图/工作流"由
-  ComfyUI 承担，Studio 只负责发起与归档。
-- **其他 agent（待接）**：Kimi Code / OpenCode / Claude Web，当 Studio 的 agent
-  不够用时，把复杂任务交给它们（CLI 代打），产物仍回 Studio 归档
+  「面板实例」的那一条，用户自己配过的地址不动）。"重度出图/工作流"由 ComfyUI
+  承担，Studio 只负责发起与归档。
+- **agent 工具 `comfyui_workflow`**：
+  - `action=object_info`：读 `/object_info`，按节点名过滤，返回精简的必填/可选
+    输入、输出槽位和 COMBO 枚举（checkpoint / lora / vae 等模型文件名）；
+  - `action=submit`：接受 API 格式 `{"节点id":{"class_type","inputs"}}`，也接受
+    ComfyUI 导出的 UI 格式 `{"nodes","links"}`（按 object_info 补 widget 名并转
+    成 API 格式）。提交前校验节点类型、必填输入、连线目标与输出槽位、循环依赖；
+    通过后 POST `/prompt` 拿 `prompt_id`，轮询 `/history/{prompt_id}` 解析产物；
+  - `action=history`：轮询超时后用同一个 `prompt_id` 继续查，避免重复提交。
+- 工具说明内置文生图与图生视频两套工作流示例，要求 agent 先查 object_info，
+  不凭空猜节点类型和模型文件名。
 
-面板侧提供发现接口：
-
-```http
-GET /api/studio/peers
-→ {"peers":[{"kind":"comfyui","instanceId":"…","name":"…","endpoint":"/i/…/",
-             "capabilities":"T2I,I2V,FLF2V"},
-            {"kind":"agent","brand":"kimi","instanceId":"…","name":"…","endpoint":"/i/…/"}]}
-```
-
-现状：设置页已展示可用同伴；**把同伴注册成工具是 §10 待办**。
+同伴发现**只走面板启动时的 stdin 交接**（`/internal/studio/peers` 也只回
+ComfyUI）；浏览器不再有 `/api/studio/peers`。CLI 代打（Kimi Code / OpenCode /
+Claude Web）已移除：旧实例数据保留，但不再展示、不再下发给 Studio。
 
 ---
 
@@ -517,7 +519,6 @@ Studio 的接口都挂在实例挂载点下（面板反代）：
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | `GET` | `/api/studio/accounts` | 面板账户列表（只回尾号） |
-| `GET` | `/api/studio/peers` | 可代打的同伴实例 |
 
 错误码必须分类，前端据此决定是否重试：
 
@@ -633,8 +634,7 @@ Enter 生成，Shift+Enter 换行；生成中显示停止方块。价格在顶�
 | **P0** | 面板页（创作/素材/队列/设置）+ 实例进程 + Provider SPI + JobEngine（审批门/取消/对账）+ 素材库（内容寻址/血缘/导入导出/批量）+ 审核 + 审计 + 用量 | ✅ 已落地 |
 | **P1** | LLM 对话 + Agent 工具循环 + 提示词增强 + 风格/角色 + MCP 出/进 + models.dev 目录 + 草稿/正式 | ✅ 已落地（风格页仅入口） |
 | **P1.5** | **面板账户继承**：managed 启动时把账户交给 `LlmService`，Studio 不再存语言模型 key | ✅ 已落地 |
-| **P1.5** | **ComfyUI 同伴**：启动时自动接成供应商（heavy 出图交给它） | ✅ 已落地 |
-| **P1.5** | **agent 代打**：把同伴 agent 注册成工具 | ⏳ 待做 |
+| **P1.5** | **ComfyUI 集成**：自动接成供应商 + `comfyui_workflow` 查节点、提交工作流 | ✅ 已落地 |
 | **P2** | 视频链路完善（FLF2V/I2V/音频驱动）、分镜导演、相似图、参数扫描、智能板 UI | 部分 |
 | **P3** | 多关键帧/运镜/对口型、配额与团队、导出流水线、可撤销分享链接 | 未开始 |
 
@@ -716,7 +716,6 @@ Studio 是**一种品牌实例**，加一个**面板页**。没有新机制。
 | 路由 | `/studio/:instanceId`（空 → 创作；`assets` / `styles` / `queue` / `settings`） |
 | API 前缀 | `/i/<instanceId>/api/*`；静态文件（缩略图/产物）同样走 `/i/<id>/api/assets/...` |
 | 账户 | `/api/studio/accounts`（面板账户，只回尾号） |
-| 同伴 | `/api/studio/peers`（ComfyUI / 其他 agent 实例） |
 | 守卫 | 403 `developer_elevation_required` → 弹面板提权 → 重试一次 |
 | 主题 | 只用面板 token；不引入第二套主题 |
 
@@ -753,6 +752,5 @@ Studio 是**一种品牌实例**，加一个**面板页**。没有新机制。
 
 - ~~是否做分层画布~~ → **已定**：只做「参考板 + 重绘」轻画布，不做分层合成
 - 媒体 key 与面板账户的边界：图片/视频 key 是否也允许"面板统一填、实例继承"（当前：实例自管）
-- 同伴代打的审批与计费归属：走 Studio 审批门，还是各自实例的门
 - 多用户模型深度（P3 还是 P1）
 - 是否内置社区/分享（社区不做；P3 只给可撤销链接）

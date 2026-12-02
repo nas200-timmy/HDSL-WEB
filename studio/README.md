@@ -22,14 +22,16 @@
 
 Agent 是一等公民（三层）：Studio 自己就是 agent（用面板账户的语言模型编排生成）；
 面板上的 agent 实例（Kimi Code、dsh 等）能经 MCP/REST 驱动它；它的 agent 也能吃外部
-MCP 工具，以及调用面板里的同伴实例（ComfyUI / 其他 agent）代打。
+MCP 工具，并通过 `comfyui_workflow` 直接查节点、拼工作流、提交面板里运行中的 ComfyUI。
+CLI 代打（把其他 agent 实例当工具自动执行）已移除。
 
 ## 特性现状
 
 | 已落地 | 在路上 |
 |---|---|
-| **面板页**：`/studio/<id>`（创作/素材/队列/设置），复用面板聊天布局 | 同伴代打：把 `/api/studio/peers` 注册成工具 |
-| **实例进程**：managed + 启动令牌，面板启停/升级 | 同伴代打：把 `/api/studio/peers` 注册成工具 |
+| **面板页**：`/studio/<id>`（创作/素材/队列/设置），复用面板聊天布局 | |
+| **实例进程**：managed + 启动令牌，面板启停/升级 | |
+| **ComfyUI 工作流**：`comfyui_workflow` 查 object_info、校验并提交 API/UI 工作流、轮询产物 | |
 | **账户继承**：启动时从面板取账户（内存态），语言模型不再单独配 key | |
 | **LLM 对话 + Agent 工具循环**（SSE） | 风格页：列表与编辑 |
 | **审批门**：agent 花钱挂起等批准，对话流内出审批卡 | 视频链路完善（FLF2V/I2V/音频驱动） |

@@ -31,7 +31,6 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Base64;
 import java.util.HexFormat;
-import java.util.List;
 import java.util.Locale;
 
 import org.jetbrains.annotations.Nullable;
@@ -192,9 +191,12 @@ public final class StudioSource {
         return panelPort > 0 ? panelScheme + "://127.0.0.1:" + panelPort : null;
     }
 
-    /// 启动时代理给 Studio 的一次性数据：账户（含 key）与运行中的同伴端口。
+    /// 启动时代理给 Studio 的一次性数据：账户（含 key）与运行中的 ComfyUI 端口。
     /// 面板把它写进子进程的 stdin 后立即关闭，Studio 启动时读一次。
     /// **不走网络、不落盘、不进环境变量**。
+    ///
+    /// 同伴只交接 ComfyUI：CLI 代打（Kimi Code / OpenCode / Claude Web）已移除，
+    /// 不是运行中也不下发 agent 类条目。
     public static String handoffJson(String instanceId) {
         JsonObject root = new JsonObject();
 
@@ -210,17 +212,16 @@ public final class StudioSource {
         root.add("accounts", accounts);
 
         JsonArray peers = new JsonArray();
-        for (Brand brand : List.of(Brand.COMFY, Brand.KIMI, Brand.OPENCODE, Brand.CLAUDE_WEB)) {
-            Path rootDir = BrandPaths.root(brand);
-            if (rootDir == null) continue;
+        Path comfyRoot = BrandPaths.root(Brand.COMFY);
+        if (comfyRoot != null) {
             for (BrandInstance instance : new BrandInstanceManager(
-                    brand, rootDir.resolve("instances")).list()) {
+                    Brand.COMFY, comfyRoot.resolve("instances")).list()) {
                 if (BrandRuntime.status(instance.id()).state() != BrandRuntime.State.RUNNING) continue;
                 int port = instance.lastPort();
                 if (port <= 0) continue;
                 JsonObject item = new JsonObject();
-                item.addProperty("kind", brand == Brand.COMFY ? "comfyui" : "agent");
-                item.addProperty("brand", brand.id());
+                item.addProperty("kind", "comfyui");
+                item.addProperty("brand", Brand.COMFY.id());
                 item.addProperty("instanceId", instance.id());
                 item.addProperty("name", instance.name());
                 item.addProperty("port", port);
