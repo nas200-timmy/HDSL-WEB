@@ -473,6 +473,9 @@ public final class HdslServer {
         context.addServlet(new ServletHolder(new BrandApiServlet(
                 config, taskService, terminals, terminalTickets,
                 authService, developerAuth, developerElevation, tlsActive, emergencyStop)), "/api/brands/*");
+        // Studio 集成 API——让 Studio 实例复用面板的账户体系和发现同伴实例
+        context.addServlet(new ServletHolder(new org.jackhuang.hmcl.web.studio.StudioIntegrationServlet()),
+                "/api/studio/*");
         // The panel-native Pi page (docs/pi-native.md): RPC over stdio, no
         // pi-web gateway, no session daemon, no ownership marker.
         org.jackhuang.hmcl.web.pi.PiNativeManager piNative =
