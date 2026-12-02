@@ -1,6 +1,12 @@
 package org.hdsl.studio.provider;
 
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
 import java.util.Locale;
+import java.util.Map;
 import java.util.regex.Pattern;
 
 /**
@@ -31,14 +37,47 @@ public final class ModelKinds {
             "qwen(?!.*(image|audio|video))|gpt|claude|deepseek|kimi|moonshot|glm|llama|mistral|gemini|"
             + "yi[-.]|ernie|hunyuan|doubao|step|minimax|mimo|longcat|chat|instruct|reasoner|coder|auto|decision|embedding");
 
+    /// 内置表：models.dev 全量条目 + 主流图/视频/语音家族（431 条）。
+    /// 表里没有的才走下面的模式规则——表是权威的，规则只兜底新模型。
+    private static final Map<String, String> TABLE = loadTable();
+
     private ModelKinds() {
+    }
+
+    private static Map<String, String> loadTable() {
+        try (InputStream in = ModelKinds.class.getResourceAsStream("/model-kinds.json")) {
+            if (in == null) return Map.of();
+            JsonObject root = JsonParser.parseString(
+                    new String(in.readAllBytes(), StandardCharsets.UTF_8)).getAsJsonObject();
+            JsonObject kinds = root.getAsJsonObject("kinds");
+            Map<String, String> map = new HashMap<>();
+            for (var entry : kinds.entrySet()) {
+                map.put(entry.getKey().toLowerCase(Locale.ROOT), entry.getValue().getAsString());
+            }
+            return Map.copyOf(map);
+        } catch (Exception e) {
+            return Map.of();
+        }
+    }
+
+    /** 内置表里是否有这个 id（诊断用）。 */
+    public static boolean inTable(String id) {
+        return id != null && TABLE.containsKey(id.toLowerCase(Locale.ROOT));
     }
 
     public static String classify(String id) {
         if (id == null || id.isBlank()) return UNKNOWN;
-        String leaf = id.toLowerCase(Locale.ROOT);
+        String lower = id.toLowerCase(Locale.ROOT);
+        String exact = TABLE.get(lower);
+        if (exact != null) return exact;
+
+        String leaf = lower;
         int slash = leaf.lastIndexOf('/');
         if (slash >= 0) leaf = leaf.substring(slash + 1);
+        // 表里也可能按叶子存（例如 fal 的多段路径）
+        exact = TABLE.get(leaf);
+        if (exact != null) return exact;
+
         if (AUDIO_RE.matcher(leaf).find()) return AUDIO;
         if (VIDEO_RE.matcher(leaf).find()) return VIDEO;
         if (IMAGE_RE.matcher(leaf).find()) return IMAGE;
