@@ -100,6 +100,10 @@ COPY plugins ./plugins
 # 「尚未安装任何版本」就是这么来的。** Studio 只出 API 后端，界面在面板
 # SPA 里，所以本阶段不需要它的前端产物。
 COPY studio ./studio
+# 根 shared/ 是两个进程共同编译的少量源码（附件阈值、ffmpeg 抽帧命令）：
+# 根项目和 studio 子项目的 sourceSet 都把它加进来，缺了这段 COPY 两处都
+# 会以 “package org.hdsl.shared does not exist” 编译失败。
+COPY shared ./shared
 RUN chmod +x studio/gradlew
 RUN chmod +x ./gradlew
 
