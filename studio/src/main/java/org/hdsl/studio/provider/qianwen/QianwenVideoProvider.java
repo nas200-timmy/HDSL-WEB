@@ -276,26 +276,33 @@ public final class QianwenVideoProvider implements MediaProvider {
         boolean wan27 = r.model().startsWith("wan2.7");
         String first = frameDataUrl(r, "first");
         String last = frameDataUrl(r, "last");
+        JsonArray media = new JsonArray();
         if (first != null && last != null) {
             if (!wan27) {
                 throw new ProviderException("invalid_params",
                         "尾帧需要 wan2.7-i2v；当前模型不支持首尾帧");
             }
-            JsonArray media = new JsonArray();
             media.add(mediaItem("first_frame", first));
             media.add(mediaItem("last_frame", last));
-            input.add("media", media);
         } else if (first != null) {
             if (wan27) {
-                JsonArray media = new JsonArray();
                 media.add(mediaItem("first_frame", first));
-                input.add("media", media);
             } else {
                 input.addProperty("img_url", first);
             }
         } else if (r.capability() == Capability.I2V || r.capability() == Capability.FLF2V) {
             throw new ProviderException("invalid_params", "图生视频缺少首帧素材");
         }
+        // 音频驱动（wan2.7-i2v）：media 里加一段 driving_audio，和首帧并列。
+        String driving = audioDataUrl(r);
+        if (driving != null) {
+            if (wan27) {
+                media.add(mediaItem("driving_audio", driving));
+            } else {
+                input.addProperty("audio_url", driving);
+            }
+        }
+        if (!media.isEmpty()) input.add("media", media);
 
         if (r.params().has("audioUrl")) {
             input.addProperty("audio_url", r.params().get("audioUrl").getAsString());
@@ -496,6 +503,33 @@ public final class QianwenVideoProvider implements MediaProvider {
         return item;
     }
 
+    private String audioDataUrl(GenerateRequest r) throws ProviderException {
+        for (Reference reference : r.references()) {
+            String role = reference.role() == null ? "" : reference.role();
+            if (!role.equals("audio") && !role.equals("driving_audio")) continue;
+            return dataUrl(reference, "音频");
+        }
+        return null;
+    }
+
+    private String dataUrl(Reference reference, String label) throws ProviderException {
+        if (assets == null) {
+            throw new ProviderException("invalid_params", "服务没有提供素材读取器，无法内联" + label);
+        }
+        try {
+            byte[] bytes = assets.resolve(reference.assetId());
+            if (bytes == null || bytes.length == 0) {
+                throw new ProviderException("invalid_params", "素材不存在：" + reference.assetId());
+            }
+            return "data:" + mimeOfMedia(bytes) + ";base64,"
+                    + Base64.getEncoder().encodeToString(bytes);
+        } catch (ProviderException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new ProviderException("internal", "读取素材失败：" + e.getMessage(), e);
+        }
+    }
+
     private String frameDataUrl(GenerateRequest r, String which) throws ProviderException {
         for (Reference reference : r.references()) {
             String role = reference.role() == null ? "" : reference.role();
@@ -522,6 +556,18 @@ public final class QianwenVideoProvider implements MediaProvider {
             }
         }
         return null;
+    }
+
+    private static String mimeOfMedia(byte[] bytes) {
+        if (bytes.length > 2 && bytes[0] == 'I' && bytes[1] == 'D' && bytes[2] == '3') return "audio/mpeg";
+        if (bytes.length > 1 && (bytes[0] & 0xff) == 0xff && (bytes[1] & 0xe0) == 0xe0) return "audio/mpeg";
+        if (bytes.length > 11 && bytes[8] == 'W' && bytes[9] == 'A' && bytes[10] == 'V' && bytes[11] == 'E') {
+            return "audio/wav";
+        }
+        if (bytes.length > 3 && bytes[0] == 'O' && bytes[1] == 'g' && bytes[2] == 'g' && bytes[3] == 'S') {
+            return "audio/ogg";
+        }
+        return mimeOf(bytes);
     }
 
     private static String mimeOf(byte[] bytes) {
