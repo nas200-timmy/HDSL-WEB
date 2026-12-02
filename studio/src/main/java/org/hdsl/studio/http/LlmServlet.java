@@ -71,7 +71,17 @@ public final class LlmServlet extends HttpServlet {
                     o.addProperty("model", svc.model());
                     o.addProperty("keyTail", svc.keyTail());
                     // 能力继承：默认模型在 models.dev 目录里查表；查不到保守 false。
-                    o.add("capabilities", catalog.capabilities(svc.id(), svc.model()));
+                    // 列表接口不查目录（查不到时会阻塞首个请求），能力由
+                    // /api/llm/models/caps 异步拉；这里给保守值。
+                    com.google.gson.JsonObject caps = new com.google.gson.JsonObject();
+                    caps.addProperty("vision", false);
+                    caps.addProperty("files", false);
+                    caps.addProperty("reasoning", false);
+                    caps.addProperty("tools", false);
+                    caps.addProperty("maxContext", 0);
+                    caps.addProperty("maxOutput", 0);
+                    caps.addProperty("source", "unknown");
+                    o.add("capabilities", caps);
                     out.add(o);
                 }
                 Json.ok(res, out);
