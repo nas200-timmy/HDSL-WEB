@@ -421,16 +421,29 @@ OpenCode / PI WEB 走 npm registry，TTL 30 分钟。同一品牌同时只有一
 `resetAt` / `refreshCooldownUntil` / `rateLimitedUntil` / `backoffUntil` /
 `failures` / `tokenConfigured` / `tokenLogin`）；`?refresh=1` 是手动刷新。
 
-## 设置 → 品牌实例（下载源与最后手段）
+## 设置 → 品牌实例（下载源与实例策略）
 
 品牌安装慢，几乎都不是"网速"问题，是**默认从境外源下载**。这一页把这些源显式化：
 
-### 最后手段只属于 Octop 和 OpenCode
+### 单实例：Studio 的产品默认，Octop/OpenCode 的最后手段
 
-单实例 + 固定反代（`/i/octop/`、`/i/opencode/`）不是通用功能：只有这两个工具的 agent
-卡死时，面板还需要一扇固定的门能进去（`Brand#supportsLastResort`）。其余品牌的策略卡只剩
-默认 Node.js；API 也会拒绝它们的 `singleInstance`/`lockedRoute`，老 `policy.json` 里残留的
-这两个字段在读取时被丢弃，不会让实例一直灰着又没有开关可关。
+`singleInstance` 现在有两类使用者，语义要分开看：
+
+- **Studio（默认开启）**：正式版把 Studio 当一个工作台——一个部署一个实例，数据（`studio.db`、
+  素材、媒体 key）都在实例目录里。再建第二个实例会被 API 以 409 `single_instance` 拒绝，
+  页面把创建入口置灰并引导打开已有实例。这个开关**可以显式关闭**变成多实例模式（一个部署
+  服务多个项目/租户），关闭状态会落盘，不会被默认值重新打开。
+- **Octop / OpenCode（最后手段）**：只有这两个工具的 agent 卡死时，面板还需要一扇固定的门
+  能进去（`Brand#supportsLastResort`），所以它们额外有 `lockedRoute`（`/i/octop/`、
+  `/i/opencode/`）。其余品牌没有 `lockedRoute`；老 `policy.json` 里残留的字段在读取时被丢弃，
+  不会让实例一直灰着又没有开关可关。
+
+两类共同的约束：**已有多个实例时不会自动删除、也不会替用户选择**。页面提示选择保留哪个；
+选中前每个实例都还能用，选中后其余实例只被禁用（数据保留），随时可以重新选为保留实例。
+
+Studio 的旧版 `policy.json` 里可能有开发期的 `testMode` 字段和 `singleInstance:false`
+（当时页面还没有单实例开关）——读取时按正式默认（单实例开启）处理；新页面保存后
+`testMode` 字段消失，显式的关闭才会被当成多实例选择。
 
 固定路径不是另一套反代：它只是把挂载名从 `/i/<token>/` 换成 `/i/<brand>/`，OpenCode 的
 路由补丁、Cookie 路径、`Location` 改写和 WebSocket 中继都按同一个挂载串处理。保留实例同时

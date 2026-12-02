@@ -332,6 +332,9 @@ public final class BrandRuntime {
             // Declared here so the readiness half (after the catch) can record the
             // runtime this launch actually used.
             org.jackhuang.hmcl.dsh.DshNodeRuntime resolvedNode = null;
+            // May be moved to the embedded Studio version by the developer
+            // reload below; the launch and its bookkeeping must agree.
+            BrandInstance selected = instance;
             try {
                 Files.createDirectories(logFile.getParent());
                 Files.createDirectories(workspace);
@@ -346,22 +349,29 @@ public final class BrandRuntime {
                 if (brand == Brand.COMFY) {
                     Files.createDirectories(dataDir);
                 }
-                if (brand == Brand.STUDIO && StudioSource.testMode()) {
-                    // 测试态（HDSL_STUDIO_TEST=1）：studio 与面板一体更新——
-                    // 重建容器/重建 jar 后，旧解出物在启动前必须换成最新内嵌的那份。
+                if (brand == Brand.STUDIO && StudioSource.devReload()) {
+                    // 隐藏的开发者开关（HDSL_STUDIO_DEV_RELOAD=1）：不面向用户，
+                    // 只为高频重建面板 jar 看效果。默认关闭；正式升级走显式的
+                    // 安装/升级流程（release.json 绑定的版本 + 哈希）。
                     Path brandRoot = packageDir.getParent().getParent();
                     String embeddedVersion = StudioSource.embeddedVersion();
                     if (embeddedVersion != null) {
                         try {
-                            BrandInstaller.install(brand, embeddedVersion, brandRoot,
-                                    (message, fraction) -> {
-                                    });
+                            packageDir = BrandInstaller.refreshEmbeddedStudio(
+                                    embeddedVersion, brandRoot);
+                            if (!embeddedVersion.equals(instance.version())) {
+                                selected = instance.withVersion(embeddedVersion);
+                                manager.update(selected);
+                            }
                         } catch (BrandException e) {
-                            throw new IOException("test-mode studio re-install failed: "
+                            throw new IOException("developer Studio reload failed: "
                                     + e.getMessage(), e);
                         }
                     }
                 }
+                // The rest of the launch uses the instance the developer reload
+                // may have just moved to the embedded version.
+                final BrandInstance launchInstance = selected;
                 if (brand == Brand.COMFY) {
                     // With an explicit --base-directory ComfyUI lists custom_nodes
                     // before it creates anything; the standard layout has to exist.
@@ -370,10 +380,10 @@ public final class BrandRuntime {
                     }
                 }
                 plan = brand == Brand.HERMES
-                        ? hermesPlan(manager, instance, packageDir)
+                        ? hermesPlan(manager, launchInstance, packageDir)
                         : brand == Brand.PI_WEB
-                                ? piWebPlan(manager, instance, packageDir)
-                                : plan(brand, packageDir, instance, publicHost, dataDir);
+                                ? piWebPlan(manager, launchInstance, packageDir)
+                                : plan(brand, packageDir, launchInstance, publicHost, dataDir);
                 ProcessBuilder builder = new ProcessBuilder(plan.command());
                 builder.directory(workspace.toFile());
                 builder.redirectErrorStream(true);
@@ -400,16 +410,16 @@ public final class BrandRuntime {
                 // A bound panel account arrives as environment variables; Kimi
                 // and Pi additionally get a stashed config file in the instance
                 // home. The key itself stays in the process environment.
-                java.util.Map<String, String> accountEnv = BrandAccounts.environment(brand, instance);
+                java.util.Map<String, String> accountEnv = BrandAccounts.environment(brand, launchInstance);
                 if (brand == Brand.KIMI || brand == Brand.PI_WEB) {
                     org.jackhuang.hmcl.dsh.DshAccount account =
-                            BrandAccounts.find(instance.accountId());
+                            BrandAccounts.find(launchInstance.accountId());
                     if (account != null) {
                         java.util.List<String> catalog =
                                 org.jackhuang.hmcl.dsh.AccountModels.list(account.key());
                         java.util.Map<String, String> fileEnv = brand == Brand.KIMI
-                                ? KimiAccountConfig.prepare(instance.id(), home, account, catalog)
-                                : PiAccountConfig.prepare(instance.id(), home, account, catalog);
+                                ? KimiAccountConfig.prepare(launchInstance.id(), home, account, catalog)
+                                : PiAccountConfig.prepare(launchInstance.id(), home, account, catalog);
                         if (!fileEnv.isEmpty()) {
                             accountEnv = fileEnv;
                         }
@@ -442,7 +452,7 @@ public final class BrandRuntime {
                 // behaviour, because a brand that does not need Node must not
                 // be blocked by it.
                 org.jackhuang.hmcl.dsh.NodeSelection selection =
-                        org.jackhuang.hmcl.dsh.NodeSelection.parse(instance.nodeRuntime());
+                        org.jackhuang.hmcl.dsh.NodeSelection.parse(launchInstance.nodeRuntime());
                 String fallback = nodeFallback(brand);
                 org.jackhuang.hmcl.dsh.NodeSelection effective = selection.isInherit()
                         ? org.jackhuang.hmcl.dsh.NodeSelection.parse(fallback)
@@ -465,7 +475,7 @@ public final class BrandRuntime {
                 if (resolvedNode != null) {
                     String declared = dataDir == null
                             ? null
-                            : BrandNodeRequirement.of(dataDir, brand, instance.version());
+                            : BrandNodeRequirement.of(dataDir, brand, launchInstance.version());
                     if (declared != null
                             && !org.jackhuang.hmcl.dsh.NodeSemver.satisfies(
                                     resolvedNode.nodeVersion(), declared)
@@ -542,7 +552,7 @@ public final class BrandRuntime {
                 if (brand == Brand.STUDIO) {
                     // 启动即交接：写 JSON 到子进程 stdin 后关闭，Studio 读一次。
                     try (var stdin = process.getOutputStream()) {
-                        stdin.write(StudioSource.handoffJson(instance.id())
+                        stdin.write(StudioSource.handoffJson(launchInstance.id())
                                 .getBytes(java.nio.charset.StandardCharsets.UTF_8));
                         stdin.flush();
                     } catch (Exception e) {
@@ -550,7 +560,7 @@ public final class BrandRuntime {
                     }
                 }
                 if (!accountEnv.isEmpty()) {
-                    BrandAccounts.markApplied(instance.id(), instance.accountId());
+                    BrandAccounts.markApplied(launchInstance.id(), launchInstance.accountId());
                 }
             } catch (IOException e) {
                 STATES.put(id, State.ERROR);
@@ -560,11 +570,12 @@ public final class BrandRuntime {
                 return new Status(State.ERROR, reason);
             }
 
+            final BrandInstance launched = selected;
             PROCESSES.put(id, process);
             CompletableFuture<Integer> ready = new CompletableFuture<>();
             READY.put(id, ready);
             Thread pump = new Thread(
-                    () -> pumpLines(brand, id, process, log, logFile, ready, OpenCodeSource.isV2(instance.version())), brand.id() + "-log-" + id);
+                    () -> pumpLines(brand, id, process, log, logFile, ready, OpenCodeSource.isV2(launched.version())), brand.id() + "-log-" + id);
             pump.setDaemon(true);
             pump.start();
 
@@ -581,7 +592,7 @@ public final class BrandRuntime {
             if (port != null) {
                 PORTS.put(id, port);
                 try {
-                    manager.update(instance.withLastPort(port));
+                    manager.update(launched.withLastPort(port));
                 } catch (BrandException e) {
                     LOG.warning("Instance " + id + " came up but its port could not be saved", e);
                 }

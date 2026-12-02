@@ -539,6 +539,24 @@ public enum Brand {
         return this == OCTOP || this == OPENCODE;
     }
 
+    /// Whether the brand may be limited to a single instance.
+    ///
+    /// The last-resort brands carry it because their own agent can wedge the
+    /// tool; Studio carries it as a product decision — the normal deployment
+    /// has one workspace, and creating a second one by accident splits where
+    /// the data lives. Unlike the last-resort brands, Studio's switch is on by
+    /// default ([BrandPolicy#defaultFor]) and can be turned off for a
+    /// multi-workspace deployment.
+    public boolean supportsSingleInstance() {
+        return supportsLastResort() || this == STUDIO;
+    }
+
+    /// Whether the brand may publish the fixed `/i/<brand>/` alias. Studio has
+    /// its own client route (`/studio/<id>`), so it never takes this door.
+    public boolean supportsLockedRoute() {
+        return supportsLastResort();
+    }
+
 
     /// Whether the installer builds a Python environment from source (uv) rather
     /// than unpacking an npm package or a portable archive.

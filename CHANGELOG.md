@@ -2,6 +2,39 @@
 
 版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)；每条记录「改了什么」与「为什么」。
 
+## 未发布 · Studio 正式化：版本化安装 / 升级 / 单实例
+
+> Studio 随面板正式发布：不再有「测试态」和「每次启动重解内嵌 jar」的开发语义。
+> 安装记录已安装版本，启动用已安装的 release，升级是一等动作；Studio 默认单实例。
+
+- **移除测试态**：`BrandPolicy` 删除 `testMode`，设置页去掉「测试态」复选框，
+  `brands/policy.json` 里旧字段读取时忽略、下次写入自然消失；旧 Studio 策略里开发期
+  写下的 `singleInstance:false` 按正式默认（开启）解释。开发期热重载改为隐藏环境变量
+  `HDSL_STUDIO_DEV_RELOAD=1`，默认关闭、界面不出现，只在启动前强制重解当前内嵌 jar。
+- **安装 = 版本 + 哈希**：解出内嵌 jar 时写 `releases/<version>/release.json`
+  （`version` / `sha256` / `installedAt` / `source: embedded`）。只有 manifest 与当前
+  面板 jar 完全一致的 release 才算「已安装」，启动只用它；缺 manifest 的旧目录由下次
+  安装修复。`/api/brands/studio/versions` 增加 `studio.embeddedVersion`、
+  `studio.embeddedSha256`、`studio.embeddedInstalled`、`studio.updateAvailable`。
+- **显式升级路径**：新增 `POST /api/brands/studio/instances/<id>/upgrade`；实例卡在
+  内嵌版本变化时显示「有新版本 → 升级」。升级保留 `home/data`（studio.db、assets、
+  媒体 key），旧 release 保留供回滚；运行中的实例升级后自动重启，安装失败会重启旧版本。
+- **旧实例平滑迁移**：面板启动时把 pin 了 `0.1.0-dev` 一类开发版本的 Studio 实例迁到
+  内嵌正式 release——只改实例 manifest 的版本，数据目录不动，旧 release 不删；安装失败
+  则保持原样并记日志。
+- **单实例模式（默认开启）**：Studio 只允许一个实例，API 层拒绝第二个（409
+  `single_instance`），前端创建入口置灰并引导打开已有实例；可在「设置 → 品牌实例」
+  显式关闭变成多实例模式。已有多个实例（开发期遗留）时不自动删除、也不替用户选择：
+  页面提示选择保留哪个，选中后其余只禁用、数据保留。
+- **面板文案与状态**：实例状态统一为「运行中 / 已停止 / 启动中 / 错误」，错误行补充
+  「看日志、重启、升级」的可操作提示；Studio 不再显示第三方工具警示，改为第一方介绍
+  （数据在实例内、账户继承面板、媒体 key 从面板账户播种）。没有实例时显示
+  「创建一个 Studio 实例」引导；实例行始终展示入口 `/studio/<id>`，运行时并列显示端口；
+  `InfoDialog` 的 Studio 兜底地址也改为 `/studio/<id>`。
+- **测试**：新增 `StudioBrandTest`（安装 manifest、升级保留数据、旧 `-dev` 实例迁移、
+  第二个实例被拒）；`BrandPolicyTest` / `BrandSettingsApiTest` 覆盖正式默认、旧策略
+  迁移与多实例选择。根 `./gradlew test`、web `tsc` + `vite build`、根 `shadowJar` 全绿。
+
 ## 未发布 · Studio 界面并入面板，旧 SPA 下线
 
 > Studio 的界面现在是面板 SPA 的一页（`web/src/studio/`，路由 `/studio/<id>`）。
@@ -62,7 +95,7 @@
   `modelSupports` 规则（供应商能力 + 模型 id 关键词）筛选，供应商显示名用
   `providerLabel()`；同时对会话/消息/队列/素材接口的返回加数组兜底。
 
-## 未发布 · Studio 品牌实例（已树内化 + 测试态）
+## 未发布 · Studio 品牌实例（已树内化）
 
 > HDSL Studio 以品牌实例形态进入面板，**源码就在树内 studio/ 目录**（项目中的项目）：
 > 构建面板时顺手把它的 studio.jar 打进面板 jar（docs/studio.md §12.1「面板自带」），
@@ -80,13 +113,8 @@
   HTML/JS 改写**——open-design 死在这，Studio 因为契约对所以活。
 - 构建：`-PstudioDir=` 可指别的位置；`-PskipStudio` 或仓库不在旁边时静默跳过，
   面板 CI 与 Studio 的独立开发互不绑架——分离出去的能力就这么留着。
-- **测试态**（设置 → 品牌实例管理 → studio 的「测试态」复选框，存
-  `brands/policy.json`；环境变量 `HDSL_STUDIO_TEST=1` 也认）：高频重建容器看效果的
-  开关。开起来后 studio 不再是「独立品牌」——`install()` 永不「已安装」，每次启动
-  都在 plan 之前自动重解最新内嵌 jar；持久卷里的旧解出物必让位。内嵌版本目录的短路
-  移到 `usable()` 早退之前，磁盘缓存里的上一轮陈嵌入不顶班。studio 自己的
-  `buildWeb` 也去了「dist 还在就当最新」的坑——inputs/outputs 增量检测说了算，
-  网页效果跟着源码走。写策略要走 HTTPS 提权（面板既有规则）。
+- **开发期热重载**（原「测试态」，已随正式化移除）：现在只有隐藏的
+  `HDSL_STUDIO_DEV_RELOAD=1`，默认关闭；正式安装/升级见上一节。
 - 端到端已验：安装 → 建实例 → 启动（health 就绪）→ `/i/<id>/` 打开，
   manifest/providers/auth/me 全通，SPA 经挂载正常渲染；改 studio 前端文案重建后，
   停→启实例即换新 jar，挂载出来的 bundle 里已是新文案。

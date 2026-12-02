@@ -22,11 +22,17 @@ import com.google.gson.JsonObject;
 import org.jackhuang.hmcl.dsh.DshAccount;
 import org.jackhuang.hmcl.setting.SettingsManager;
 
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.Base64;
+import java.util.HexFormat;
 import java.util.List;
+import java.util.Locale;
 
 import org.jetbrains.annotations.Nullable;
 
@@ -37,28 +43,118 @@ public final class StudioSource {
     private StudioSource() {
     }
 
-    /// The brand policy the test-mode switch lives in (`<data>/brands/policy.json`).
-    private static volatile @Nullable BrandPolicy policy;
-
-    public static void bindPolicy(BrandPolicy brandPolicy) {
-        policy = brandPolicy;
-    }
-
-    /// Whether the panel is in Studio test mode: env `HDSL_STUDIO_TEST=1`, or the
-    /// persisted switch in the brand policy (品牌实例管理里的「测试态」复选框）。
-    /// 开了它，studio 就失去独立性、跟面板一体更新——安装永不「已安装」，每次
-    /// 启动都重解最新内嵌 jar（docs/studio.md §12）。
-    public static boolean testMode() {
-        String v = System.getenv("HDSL_STUDIO_TEST");
-        if (v != null && (v.equalsIgnoreCase("true") || v.equals("1"))) {
-            return true;
-        }
-        return policy != null && policy.get(Brand.STUDIO).testMode();
-    }
-
     /// The classpath path of the embedded Studio artifacts.
     public static final String JAR_RESOURCE = "/studio/studio.jar";
     public static final String VERSION_RESOURCE = "/studio/studio-version.txt";
+
+    /// A hidden developer-only switch: re-extract the embedded jar before every
+    /// launch, so a rebuilt panel jar is visible without touching the install
+    /// state. It is deliberately an environment variable rather than a page
+    /// checkbox: production installs are versioned and upgraded explicitly.
+    public static final String DEV_RELOAD_ENV = "HDSL_STUDIO_DEV_RELOAD";
+
+    /// Whether this process should refresh the installed Studio release from the
+    /// panel jar before each launch. Developer-only, off by default.
+    public static boolean devReload() {
+        String value = System.getenv(DEV_RELOAD_ENV);
+        return value != null && (value.equals("1") || value.equalsIgnoreCase("true"));
+    }
+
+    /// The version of the embedded Studio build, or `null` when this panel jar
+    /// was built without it (`-PskipStudio` 或仓库不在旁边）.
+    public static @Nullable String embeddedVersion() {
+        EmbeddedOverride override = OVERRIDE;
+        if (override != null) {
+            return override.version();
+        }
+        try (InputStream in = StudioSource.class.getResourceAsStream(VERSION_RESOURCE)) {
+            if (in == null) {
+                return null;
+            }
+            return normalizeVersion(new String(in.readAllBytes(), StandardCharsets.UTF_8));
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
+    /// The SHA-256 of the embedded jar, or `null` when there is no bundle.
+    ///
+    /// The hash is what binds an installed release to the panel build: a
+    /// manifest either names this exact jar or it is stale, even when the
+    /// version string did not change (a locally rebuilt panel jar). It is
+    /// computed once per process; the resource lives inside the panel jar and
+    /// cannot change under a running process.
+    public static @Nullable String embeddedSha256() {
+        EmbeddedOverride override = OVERRIDE;
+        if (override != null) {
+            return override.sha256();
+        }
+        String cached = CACHED_SHA256;
+        if (cached != null) {
+            return cached;
+        }
+        synchronized (StudioSource.class) {
+            cached = CACHED_SHA256;
+            if (cached != null) {
+                return cached;
+            }
+            try (InputStream in = StudioSource.class.getResourceAsStream(JAR_RESOURCE)) {
+                if (in == null) {
+                    return null;
+                }
+                String hash = sha256(in);
+                CACHED_SHA256 = hash;
+                return hash;
+            } catch (IOException e) {
+                return null;
+            }
+        }
+    }
+
+    /// Opens the embedded jar for extraction. The caller owns the stream.
+    ///
+    /// @return the jar stream, or `null` when this panel carries no bundle
+    public static @Nullable InputStream openEmbeddedJar() {
+        EmbeddedOverride override = OVERRIDE;
+        if (override != null) {
+            return new ByteArrayInputStream(override.jar());
+        }
+        return StudioSource.class.getResourceAsStream(JAR_RESOURCE);
+    }
+
+    /// Whether a version was produced by the development builds before Studio
+    /// became a versioned release. Those instances pin a string like
+    /// `0.1.0-dev`; the panel migrates them to the embedded release and keeps
+    /// their data directory untouched.
+    public static boolean isLegacyVersion(@Nullable String version) {
+        if (version == null) {
+            return false;
+        }
+        String normalized = version.trim().toLowerCase(Locale.ROOT);
+        return normalized.endsWith("-dev") || normalized.contains("-dev.") || normalized.contains("-dev+");
+    }
+
+    public static String sha256(byte[] bytes) {
+        return HexFormat.of().formatHex(digest().digest(bytes));
+    }
+
+    private static String sha256(InputStream in) throws IOException {
+        MessageDigest digest = digest();
+        byte[] buffer = new byte[64 * 1024];
+        int read;
+        while ((read = in.read(buffer)) > 0) {
+            digest.update(buffer, 0, read);
+        }
+        return HexFormat.of().formatHex(digest.digest());
+    }
+
+    private static MessageDigest digest() {
+        try {
+            return MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is required", e);
+        }
+    }
 
     /// The per-instance launch token, derived rather than stored (同
     /// OpenCodeSource.password 的思路）: the panel hands it to the process as
@@ -75,20 +171,6 @@ public final class StudioSource {
             return Base64.getUrlEncoder().withoutPadding().encodeToString(hash).substring(0, 32);
         } catch (java.security.NoSuchAlgorithmException e) {
             throw new IllegalStateException("SHA-256 is required", e);
-        }
-    }
-
-    /// The version of the embedded Studio build, or `null` when this panel jar
-    /// was built without it (`-PskipStudio` 或仓库不在旁边）.
-    public static @Nullable String embeddedVersion() {
-        try (var in = StudioSource.class.getResourceAsStream(VERSION_RESOURCE)) {
-            if (in == null) {
-                return null;
-            }
-            String v = new String(in.readAllBytes(), StandardCharsets.UTF_8).trim();
-            return v.isEmpty() ? null : v;
-        } catch (java.io.IOException e) {
-            return null;
         }
     }
 
@@ -153,5 +235,33 @@ public final class StudioSource {
     /// instance contract asks for Java 21, and so does the panel itself.
     public static Path javaExecutable() {
         return Path.of(System.getProperty("java.home"), "bin", "java");
+    }
+
+    // -------------------------------------------------------------- test seam --
+
+    private static volatile @Nullable EmbeddedOverride OVERRIDE;
+    private static volatile @Nullable String CACHED_SHA256;
+
+    /// One test-provided embedded bundle, replacing the classpath resource.
+    private record EmbeddedOverride(String version, byte[] jar, String sha256) {
+    }
+
+    /// Test seam: pretend this panel carries the given jar. Production always
+    /// reads the classpath resource; this exists so install/upgrade/migration
+    /// can be tested without building a 24 MB Studio jar.
+    public static void bindEmbeddedForTests(String version, byte[] jar) {
+        OVERRIDE = new EmbeddedOverride(version, jar.clone(), sha256(jar));
+        CACHED_SHA256 = null;
+    }
+
+    /// Test seam: back to the real classpath resource.
+    public static void clearEmbeddedForTests() {
+        OVERRIDE = null;
+        CACHED_SHA256 = null;
+    }
+
+    private static @Nullable String normalizeVersion(String value) {
+        String trimmed = value.trim();
+        return trimmed.isEmpty() ? null : trimmed;
     }
 }

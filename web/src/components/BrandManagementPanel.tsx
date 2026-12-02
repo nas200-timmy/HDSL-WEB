@@ -50,6 +50,15 @@ const KIND_HINT: Record<Kind, string> = {
   release: "品牌安装的预编译包从这里取。portable 包没有官方国内镜像，自建一份填在「自定义」里。",
 };
 
+/// 策略卡里的实例状态与主实例列表同一套文案：运行中 / 已停止 / 启动中 / 错误。
+const INSTANCE_STATE_LABEL: Record<string, string> = {
+  created: "已停止",
+  starting: "启动中",
+  running: "运行中",
+  stopped: "已停止",
+  error: "错误",
+};
+
 const CAPABILITY_LABEL: Record<string, string> = {
   lockedRoute: "固定反代路径",
   sourceBuild: "本地源码编译",
@@ -529,7 +538,6 @@ function BrandPolicyCard({
   const [survivor, setSurvivor] = useState<string | null>(entry.survivor);
   const [lockedRoute, setLockedRoute] = useState(entry.lockedRoute);
   const [sourceBuild, setSourceBuild] = useState(entry.sourceBuild);
-  const [testMode, setTestMode] = useState(entry.testMode);
   const [nodeRuntime, setNodeRuntime] = useState(entry.nodeRuntime ?? "");
   const [saving, setSaving] = useState(false);
 
@@ -538,31 +546,38 @@ function BrandPolicyCard({
     setSurvivor(entry.survivor);
     setLockedRoute(entry.lockedRoute);
     setSourceBuild(entry.sourceBuild);
-    setTestMode(entry.testMode);
     setNodeRuntime(entry.nodeRuntime ?? "");
   }, [entry]);
 
   const capabilities = entry.capabilities ?? [];
   const instances = entry.instances;
-  /// 单实例/固定反代只在这两个品牌上出现：它们的 agent 卡死时，这是唯一还开着的门。
-  const lastResort = capabilities.includes("singleInstance");
-  /// 测试态只在 studio 上出现：开发期跟面板一体更新的开关。
-  const hasTestMode = capabilities.includes("testMode");
+  /// 单实例：Octop/OpenCode 是卡死时留的门，Studio 是产品默认（一个工作区）。
+  const canSingleInstance = capabilities.includes("singleInstance");
+  /// 固定反代只属于 Octop/OpenCode；Studio 有 /studio/<id>，不需要它。
+  const canLockedRoute = capabilities.includes("lockedRoute");
+  const needsChoice = canSingleInstance && singleInstance && !survivor && instances.length > 1;
 
   const save = async () => {
-    if (lastResort && singleInstance && !survivor) {
-      toast("error", "单实例模式必须先选择保留实例");
-      return;
+    if (canSingleInstance && singleInstance && !survivor) {
+      // Studio 允许「单实例 + 还没选」：只有一个实例时后端会自动收养，
+      // 没有实例时保存开关也合法。Octop/OpenCode 的最后手段必须点名实例。
+      if (needsChoice) {
+        toast("error", "请选择保留哪个实例");
+        return;
+      }
+      if (canLockedRoute) {
+        toast("error", "单实例模式必须先选择保留实例");
+        return;
+      }
     }
     setSaving(true);
     try {
       await withElevation(() =>
         api.setBrandPolicy(entry.brand, {
-          singleInstance: lastResort && singleInstance,
-          survivor: lastResort && singleInstance ? survivor : null,
-          lockedRoute: lastResort && singleInstance && lockedRoute,
+          singleInstance: canSingleInstance && singleInstance,
+          survivor: canSingleInstance && singleInstance ? survivor : null,
+          lockedRoute: canLockedRoute && singleInstance && lockedRoute,
           sourceBuild,
-          testMode: hasTestMode && testMode,
           nodeRuntime: nodeRuntime || null,
         }),
       );
@@ -595,11 +610,13 @@ function BrandPolicyCard({
       <div className="comp-row">
         <span className="comp-label">{entry.brand} 策略</span>
         <span className="comp-value">
-          <span className="tag plain">{lastResort ? "最后手段" : "Node.js 运行时"}</span>
+          <span className="tag plain">
+            {canLockedRoute ? "最后手段" : canSingleInstance ? "单实例" : "Node.js 运行时"}
+          </span>
         </span>
       </div>
       <div style={{ display: "grid", gap: 10, padding: "10px 8px 4px" }}>
-        {lastResort && (
+        {canSingleInstance && (
           <>
             <label className="input-check">
               <input
@@ -609,11 +626,13 @@ function BrandPolicyCard({
                 onChange={(e) => {
                   const on = e.target.checked;
                   setSingleInstance(on);
-                  if (on && !survivor && instances.length > 0) setSurvivor(instances[0].id);
+                  // 多个实例时不替用户选：单实例开关打开后先让下拉空着，
+                  // 保存会被拦下并提示选择保留哪个。
+                  if (on && !survivor && instances.length === 1) setSurvivor(instances[0].id);
                   if (!on) setLockedRoute(false);
                 }}
               />
-              单实例模式：只保留一个实例，其余灰掉并禁用
+              单实例模式：只允许一个实例；已有多个时选择一个保留，其余只禁用、不删除
             </label>
 
             <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13 }}>
@@ -634,7 +653,13 @@ function BrandPolicyCard({
               </select>
             </label>
 
-            {capabilities.includes("lockedRoute") && (
+            {needsChoice && (
+              <span style={{ fontSize: 12, color: "var(--monet-error)" }}>
+                当前有 {instances.length} 个实例：请选择一个保留，保存后其余实例会被禁用（数据保留）。
+              </span>
+            )}
+
+            {canLockedRoute && (
               <label className="input-check" style={{ opacity: singleInstance ? 1 : 0.55 }}>
                 <input
                   type="checkbox"
@@ -657,19 +682,6 @@ function BrandPolicyCard({
               onChange={(e) => setSourceBuild(e.target.checked)}
             />
             {CAPABILITY_LABEL.sourceBuild}（Linux；下载源码 + uv + 前端，首次较慢）
-          </label>
-        )}
-
-        {hasTestMode && (
-          <label className="input-check">
-            <input
-              type="checkbox"
-              checked={testMode}
-              disabled={!editable}
-              onChange={(e) => setTestMode(e.target.checked)}
-            />
-            测试态——studio 与面板一体更新：安装永不「已安装」，每次启动重解最新内嵌
-            jar。开发期高频重建容器看效果用；生产部署别开。
           </label>
         )}
 
@@ -713,9 +725,11 @@ function BrandPolicyCard({
             {saving ? "保存中…" : "保存策略"}
           </button>
           <span style={{ fontSize: 12, color: "var(--monet-on-surface-variant)" }}>
-            {lastResort
+            {canLockedRoute
               ? "固定路径只对保留实例生效；关闭策略不会删除数据。"
-              : "只影响这个品牌的默认 Node.js，不改动实例数据。"}
+              : canSingleInstance
+                ? "单实例模式不会删除任何实例；已有多个时先选择保留哪个，其余只禁用不删除。"
+                : "只影响这个品牌的默认 Node.js，不改动实例数据。"}
           </span>
         </div>
 
@@ -739,7 +753,7 @@ function BrandPolicyCard({
               >
                 <span className="mono">{i.id}</span>
                 <span>{i.name}</span>
-                <span className="tag plain">{i.state}</span>
+                <span className="tag plain">{INSTANCE_STATE_LABEL[i.state] ?? i.state}</span>
                 <span className="tag plain">{i.version}</span>
                 {i.id === survivor && singleInstance && <span className="tag running">保留</span>}
                 {i.disabled && <span className="tag plain">禁用</span>}

@@ -223,12 +223,6 @@ export const api = {
     request<{ accounts: { id: string; vendor: string; label: string | null; endpoint: string | null; model: string | null; keyTail: string | null; kind: string }[] }>(
       "/api/studio/accounts",
     ),
-  /** Studio 集成：可代打的同伴实例（ComfyUI、其他 agent）。 */
-  studioPeers: () =>
-    request<{ peers: { kind: string; brand: string | null; instanceId: string; name: string; endpoint: string; capabilities: string | null }[] }>(
-      "/api/studio/peers",
-    ),
-
   /** 平台能力与已知差异（FreeBSD 等未纳入发布验收的平台会在设置页展示）。 */
   platformCompatibility: () => request<PlatformCompatibility>("/api/system/platform"),
   /** 数据目录占用；refresh=true 强制重新遍历（后端默认缓存 60 秒）。 */
@@ -390,7 +384,6 @@ export const api = {
       survivor: string | null;
       lockedRoute: boolean;
       sourceBuild: boolean;
-      testMode?: boolean;
       nodeRuntime?: string | null;
     },
   ) => request<{ ok: boolean }>(`/api/settings/brands/policy/${brand}`, jsonInit("PUT", body)),
@@ -856,6 +849,22 @@ export const api = {
     request<{ instance: BrandInstance }>(
       `/api/brands/${brand}/instances/${encodeURIComponent(id)}`,
       jsonInit("PATCH", body),
+    ),
+
+  /** 仅 studio：升级到面板 jar 内嵌的版本；实例数据（studio.db/assets/keys）原地保留 */
+  upgradeBrandInstance: (brand: BrandId, id: string) =>
+    request<{
+      instance: BrandInstance;
+      upgraded: boolean;
+      fromVersion: string;
+      toVersion: string;
+      sha256: string;
+      restarted: boolean;
+      dataPreserved: boolean;
+      port?: number;
+    }>(
+      `/api/brands/${brand}/instances/${encodeURIComponent(id)}/upgrade`,
+      jsonInit("POST", {}),
     ),
 
   /** 运行中删除 → 409 */

@@ -338,15 +338,24 @@ export function BrandsView({
         }}
       >
         {/* 移动端长警示收成一行 + 详情展开（CollapsibleNote 内部分支），桌面端原样 */}
-        <div className="hint warning" style={{ flexShrink: 0, display: "grid", gap: 4 }}>
-          <CollapsibleNote summary={<span>{warning}</span>}>
-            <span>{warning}</span>
-            {/* OpenCode 是实验性接入：面板已经到极限，剩下的是上游的事——见 i18n 里的说明。 */}
-            {brand === "opencode" && <span>{I18N["dsh.brand.opencode.limit"]}</span>}
-            {/* Claude Web 同为实验性接入：社区引擎/中转/凭据都归上游与服务商。 */}
-            {brand === "claude-web" && <span>{I18N["dsh.brand.claude-web.limit"]}</span>}
-          </CollapsibleNote>
-        </div>
+        {brand === "studio" ? (
+          // Studio 是面板自己的功能，不是第三方工具：这里说清数据、账户与 key 的归属。
+          <div className="hint" style={{ flexShrink: 0, display: "grid", gap: 4 }}>
+            <CollapsibleNote summary={<span>HDSL Studio · 面板自带的美术生产台</span>}>
+              <span>{I18N["dsh.brand.studio.intro"]}</span>
+            </CollapsibleNote>
+          </div>
+        ) : (
+          <div className="hint warning" style={{ flexShrink: 0, display: "grid", gap: 4 }}>
+            <CollapsibleNote summary={<span>{warning}</span>}>
+              <span>{warning}</span>
+              {/* OpenCode 是实验性接入：面板已经到极限，剩下的是上游的事——见 i18n 里的说明。 */}
+              {brand === "opencode" && <span>{I18N["dsh.brand.opencode.limit"]}</span>}
+              {/* Claude Web 同为实验性接入：社区引擎/中转/凭据都归上游与服务商。 */}
+              {brand === "claude-web" && <span>{I18N["dsh.brand.claude-web.limit"]}</span>}
+            </CollapsibleNote>
+          </div>
+        )}
 
         {brand === "zcode" ? (
           <>
@@ -1608,6 +1617,8 @@ function InstancesCard({
     version: string;
     status: BrandInstallStatus | null;
   } | null>(null);
+  /// 正在升级的 Studio 实例（升级会重解内嵌 jar，运行中的实例随后重启）
+  const [upgradingId, setUpgradingId] = useState<string | null>(null);
   const [terminalTarget, setTerminalTarget] = useState<TerminalTargetInfo | null>(null);
   /// Hermes：网页与终端互斥（docs/brands.md）。替换另一个模式之前先问一句——
   /// 说清会关掉什么、什么不会丢，确认了再换。
@@ -1673,6 +1684,14 @@ function InstancesCard({
     return rec && installed.some((r) => r.version === rec) ? rec : (installed[0]?.version ?? "");
   })();
   const createVersion = form.version || defaultVersion;
+  /// Studio 只有一个发行来源：面板 jar 里那份。旧实例可以一键升到它。
+  const studioTarget = brand === "studio" ? versions?.studio?.embeddedVersion ?? null : null;
+  /// 单实例模式已生效且已有实例：创建入口置灰，改为引导打开已有实例。
+  const singleBlocked = !!versions?.singleInstance && instances.length > 0;
+  const openExisting = () => {
+    const existing = instances.find((i) => i.id === versions?.survivor) ?? instances[0];
+    if (existing) void doLaunch(existing);
+  };
 
   // 名称预填品牌名：该品牌一个实例都没有时，点一下「创建」就能有一个能跑的实例
   useEffect(() => {
@@ -1712,6 +1731,10 @@ function InstancesCard({
   }, [s.external]);
 
   const doCreate = async () => {
+    if (singleBlocked) {
+      toast("info", brand === "studio" ? I18N["dsh.brand.studio.single.hint"] : "单实例模式：请打开已有实例");
+      return;
+    }
     const name = form.name.trim();
     if (!name || !createVersion) return;
     setBusy(true);
@@ -1736,6 +1759,23 @@ function InstancesCard({
       }
     } finally {
       setBusy(false);
+    }
+  };
+
+  const doUpgrade = async (inst: ExternalInstance) => {
+    const target = studioTarget;
+    if (!target) return;
+    if (!window.confirm(I18N["dsh.brand.studio.upgrade.confirm"].replace("%s", target))) return;
+    setUpgradingId(inst.id);
+    try {
+      const result = await api.upgradeBrandInstance("studio", inst.id);
+      toast("success", I18N["dsh.brand.studio.upgrade.done"].replace("%s", result.toVersion));
+      await reload();
+      await refreshExternal();
+    } catch (e) {
+      toast("error", `升级失败：${errMsg(e)}`);
+    } finally {
+      setUpgradingId(null);
     }
   };
 
@@ -2043,27 +2083,74 @@ function InstancesCard({
             <button
               className="btn btn-outline ripple-host"
               disabled={
-                busy || unsupported || !form.name.trim() || !createVersion
+                busy || unsupported || singleBlocked || !form.name.trim() || !createVersion
                 || (brand === "pi-web" && form.web
                   && installed.find((r) => r.version === createVersion)?.webAvailable === false)
               }
-              title={unsupported ? unsupportedReason : undefined}
+              title={unsupported
+                ? unsupportedReason
+                : singleBlocked
+                  ? (brand === "studio" ? I18N["dsh.brand.studio.single.hint"] : "单实例模式：请打开已有实例")
+                  : undefined}
               onClick={() => void doCreate()}
             >
               {I18N["dsh.brand.create"]}
             </button>
+            {singleBlocked && (
+              <button className="btn btn-text ripple-host" onClick={openExisting}>
+                {I18N["dsh.brand.open"]}
+              </button>
+            )}
           </>
         )}
       </div>
 
       <div className="list-body scroll-hover brand-instance-list">
-        {instances.length === 0 ? (
-          <div className="empty-state" style={{ padding: "6px 12px" }}>
-            <span>还没有 {shortName} 实例</span>
-            {installed.length === 0 && (
-              <span className="empty-sub">{I18N["dsh.brand.none_installed"]}</span>
-            )}
+        {brand === "studio" && versions?.needsSurvivorChoice && (
+          <div className="hint warning" style={{ margin: "6px 12px" }}>
+            {I18N["dsh.brand.studio.single.choose"]}
           </div>
+        )}
+        {singleBlocked && instances.length > 0 && (
+          <div className="hint" style={{ margin: "6px 12px", display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+            <span style={{ flex: 1, minWidth: 180 }}>
+              {brand === "studio" ? I18N["dsh.brand.studio.single.hint"] : "单实例模式：请打开已有实例；可在设置里关闭。"}
+            </span>
+            <button className="btn btn-text ripple-host" onClick={openExisting}>
+              {I18N["dsh.brand.open"]}
+            </button>
+          </div>
+        )}
+        {instances.length === 0 ? (
+          brand === "studio" ? (
+            <div className="empty-state" style={{ padding: "10px 12px", gap: 6 }}>
+              <span style={{ fontSize: 13, fontWeight: 600 }}>{I18N["dsh.brand.studio.create"]}</span>
+              <span className="empty-sub">{I18N["dsh.brand.studio.empty.hint"]}</span>
+              {versions?.studio && versions.studio.embeddedVersion === null && (
+                <span className="empty-sub" style={{ color: "var(--monet-error)" }}>
+                  {I18N["dsh.brand.studio.embedded.missing"]}
+                </span>
+              )}
+              <button
+                className="btn btn-raised ripple-host"
+                disabled={busy || unsupported || !createVersion}
+                title={unsupported ? unsupportedReason : undefined}
+                onClick={() => {
+                  if (installed.length === 0) onOpenVersions();
+                  else void doCreate();
+                }}
+              >
+                {installed.length === 0 ? I18N["dsh.brand.install_new"] : I18N["dsh.brand.studio.create"]}
+              </button>
+            </div>
+          ) : (
+            <div className="empty-state" style={{ padding: "6px 12px" }}>
+              <span>还没有 {shortName} 实例</span>
+              {installed.length === 0 && (
+                <span className="empty-sub">{I18N["dsh.brand.none_installed"]}</span>
+              )}
+            </div>
+          )
         ) : (
           instances.map((inst, idx) => {
             const running = !tuiBrand && inst.state === "running";
@@ -2126,15 +2213,27 @@ function InstancesCard({
                     </span>
                     <span className="tlli-subtitle">
                       {inst.id} · {version}
-                      {tuiBrand
-                        ? ` · ${inst.terminalOpen ? I18N["dsh.brand.terminal.running"] : I18N["dsh.brand.tui.tag"]}`
-                        : running
-                          ? ` · ${I18N["dsh.instance.port"]} ${
-                              inst.port ? inst.port : I18N["dsh.instance.port.auto.none"]
-                            } · ${inst.url ?? withBase(`/i/${inst.id}/`)}`
-                          : ""}
+                      {brand === "studio"
+                        ? ` · 入口 ${inst.url ?? withBase(`/studio/${inst.id}`)}`
+                          + (running
+                            ? ` · ${I18N["dsh.instance.port"]} ${
+                                inst.port ? inst.port : I18N["dsh.instance.port.auto.none"]
+                              }`
+                            : "")
+                        : tuiBrand
+                          ? ` · ${inst.terminalOpen ? I18N["dsh.brand.terminal.running"] : I18N["dsh.brand.tui.tag"]}`
+                          : running
+                            ? ` · ${I18N["dsh.instance.port"]} ${
+                                inst.port ? inst.port : I18N["dsh.instance.port.auto.none"]
+                              } · ${inst.url ?? withBase(`/i/${inst.id}/`)}`
+                            : ""}
                       {inst.state === "error" && inst.error ? ` · ${inst.error}` : ""}
                     </span>
+                    {inst.state === "error" && (
+                      <span className="tlli-subtitle" style={{ color: "var(--monet-error)" }}>
+                        {I18N["dsh.brand.state.error.hint"]}
+                      </span>
+                    )}
                     <BrandAccountBar brand={brand} instance={inst} onChanged={() => void refreshExternal()} />
                     {/* Hermes 的 gateway 是个 OpenAI 兼容服务：端点与 key 就在这一行下面，
                         取一次就能拉进账户页当供应商用（docs/brands.md）。 */}
@@ -2157,6 +2256,26 @@ function InstancesCard({
                     )}
                   </span>
                   <span className="row-actions">
+                    {/* Studio 只有一个内嵌发行来源：旧实例在这里一键升到面板 jar 里那份 */}
+                    {brand === "studio" && studioTarget
+                      && (inst.version !== studioTarget || versions?.studio?.embeddedInstalled === false) && (
+                        <>
+                          <span className="tag running" title={versions?.studio?.embeddedSha256 ?? ""}>
+                            {(inst.version === studioTarget
+                              ? I18N["dsh.brand.studio.reinstall"]
+                              : I18N["dsh.brand.studio.update"]).replace("%s", studioTarget)}
+                          </span>
+                          <button
+                            className="btn btn-text ripple-host"
+                            disabled={busy || upgradingId === inst.id}
+                            onClick={() => void doUpgrade(inst)}
+                          >
+                            {upgradingId === inst.id
+                              ? "升级中…"
+                              : I18N["dsh.brand.studio.upgrade"]}
+                          </button>
+                        </>
+                      )}
                     {/* 全量版本目录：已装/未装都列出来，切到未装的会先把它装上 */}
                     <select
                       className="input"
@@ -2532,7 +2651,9 @@ function InfoDialog({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [brand, inst?.id]);
 
-  const url = inst ? (inst.url ?? withBase(`/i/${inst.id}/`)) : "";
+  const url = inst
+    ? (inst.url ?? withBase(brand === "studio" ? `/studio/${inst.id}` : `/i/${inst.id}/`))
+    : "";
   const port = detail?.lastPort ?? inst?.port ?? 0;
   const copy = () => {
     void navigator.clipboard.writeText(url).then(
@@ -2564,6 +2685,11 @@ function InfoDialog({
           {inst?.state === "error" && inst.error ? (
             <span style={{ fontSize: 12 }}>{inst.error}</span>
           ) : null}
+          {inst?.state === "error" && (
+            <span style={{ fontSize: 12, color: "var(--monet-error)" }}>
+              {I18N["dsh.brand.state.error.hint"]}
+            </span>
+          )}
         </span>
       </div>
       <div className="comp-row">

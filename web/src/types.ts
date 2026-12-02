@@ -628,8 +628,6 @@ export interface BrandPolicyEntry {
   survivor: string | null;
   lockedRoute: boolean;
   sourceBuild: boolean;
-  /** studio 的开发态：开了它，studio 失去独立性跟面板一体更新（重建即装新）。 */
-  testMode: boolean;
   /** 品牌默认 Node.js 选择：null = 跟随全局默认；auto / 大版本 / 精确版本 */
   nodeRuntime: string | null;
   instances: {
@@ -842,6 +840,10 @@ export interface BrandVersions {
   releases: {
     version: string;
     current: boolean;
+    /** 仅 studio：这个 release 是否就是面板 jar 里那份（版本 + 哈希都匹配） */
+    embedded?: boolean;
+    /** 仅 studio：安装时记录的 jar SHA-256 */
+    sha256?: string;
     /** 仅 pi-web：这个 release 配对的 Pi SDK 版本 */
     pairedSdk?: string;
     /** 仅 pi-web：这个 release 能不能起网页（false = 只装了终端的降级 release） */
@@ -867,6 +869,21 @@ export interface BrandVersions {
   catalog?: BrandCatalogStatus;
   /** 新建实例的推荐默认版本；一个版本都没装时为 null */
   default: string | null;
+  /** 仅 studio：内嵌发行包的版本与哈希（面板 jar 自带） */
+  studio?: {
+    embeddedVersion: string | null;
+    embeddedSha256: string | null;
+    /** 内嵌版本是否已经按当前面板 jar 装好 */
+    embeddedInstalled: boolean;
+    /** 需要升级/重新解出（内嵌 jar 变了，或还没装） */
+    updateAvailable: boolean;
+  };
+  /** 该品牌是否处于单实例模式（Studio 默认开） */
+  singleInstance?: boolean;
+  /** 单实例保留的实例 id；未选择时为 null */
+  survivor?: string | null;
+  /** 单实例已开但存在多个实例、还没选保留哪个 */
+  needsSurvivorChoice?: boolean;
   /// 这个平台上能不能装（目前只有 Hermes 在 Windows 上为 false）。
   /// 为 false 时 `versions` 是空的、`reason` 说清为什么——面板不隐藏这一栏，
   /// 而是把安装入口置灰并把原因摆出来

@@ -664,27 +664,50 @@ Enter 生成，Shift+Enter 换行；生成中显示停止方块。价格在顶�
 
 Studio 是**一种品牌实例**，加一个**面板页**。没有新机制。
 
-### 12.1 分发
+### 12.1 分发与安装状态
 
 | 形态 | 内容 | 用途 |
 |---|---|---|
 | 面板自带 | `studio.jar` 作为资源打进面板 jar；安装 = 解出到 `releases/<version>/` | 默认，零下载 |
-| 下载归档 | 从 Releases 拉 `studio-<version>.zip` | 在线换版本（可选） |
+| 下载归档 | 从 Releases 拉 `studio-<version>.zip` | 在线换版本（可选，尚未开放） |
 
-版本管理沿用品牌机制：`releases/<version>/` + `current` 软链；升级 = 解新版 + 挪软链 + 重启实例。
+安装不是"把文件拷过去"就完：每份 release 在解出后写
+`releases/<version>/release.json`：
+
+```json
+{"product":"studio","version":"0.2.1","sha256":"…","source":"embedded","installedAt":1760000000000}
+```
+
+**已安装 = 目录里的 manifest 与当前面板 jar 的 `studio-version.txt` + jar 的 SHA-256 都一致。**
+只存在 `studio.jar` 的旧目录（正式版之前解出的）不算已安装，下一次安装会补写 manifest
+并重新解出。启动永远用已安装 release 里的 `studio.jar`，不在启动时重解内嵌资源。
+
+正式升级路径：
+
+1. 面板升级后内嵌 jar 变化 → `GET /api/brands/studio/versions` 的
+   `studio.embeddedVersion` / `studio.embeddedSha256` 与实例版本不一致；
+2. 实例卡显示「有新版本 → 升级」，调用
+   `POST /api/brands/studio/instances/<id>/upgrade`；
+3. 面板解出新 release、把实例的 `version` 指向它（需要时先停、升完再启）；
+4. 旧 release 目录保留，供审计/回滚；实例数据（`home/data`）不动。
+
+开发期热重载不再是页面开关：面板带 `HDSL_STUDIO_DEV_RELOAD=1` 启动时，每次启动实例前
+强制重解当前内嵌 jar（隐藏开关，默认关闭，不面向用户）。正式部署用版本化安装/升级。
 
 ### 12.2 实例契约（面板侧）
 
 | 面板侧 | 内容 |
 |---|---|
-| 安装 | 内嵌资源解出到 `<data>/brands/studio/releases/<version>/` |
-| 启动 | `java -jar studio.jar --port <p> --data <dir> --mode managed --launch-token <t>`；另注入 `HDSL_PANEL_URL` 与 `HDSL_STUDIO_INSTANCE` 供账户继承 |
+| 安装 | 内嵌资源解出到 `<data>/brands/studio/releases/<version>/`，写 `release.json`（版本 + SHA-256） |
+| 安装状态 | manifest 与内嵌 jar 完全一致才算「已安装」；缺 manifest 的旧目录由下次安装修复 |
+| 启动 | `java -jar <release>/studio.jar --port <p> --data <dir> --mode managed --launch-token <t>`；另注入 `HDSL_PANEL_URL` 与 `HDSL_STUDIO_INSTANCE` 供账户继承 |
 | 就绪 | `GET /api/health` |
 | **打开** | **`/studio/<instanceId>`**（面板 SPA 路由） |
 | 旧挂载 | `/i/<id>/` 的非 `/api` 请求 → 302 `/studio/<id>`；`/api/*` 照常反代 |
 | 代理 | 剥前缀 + `Host` 透传 + 注入 `X-Studio-Token`；不改写页面（没有页面） |
 | 停止 | `SIGTERM`，等 `stopWaitSeconds` |
-| 升级 | 换 release 目录 + 挪软链 + 重启实例 |
+| 升级 | `POST /api/brands/studio/instances/<id>/upgrade`：解出新 release → 改实例 version → 运行中则重启；数据不迁移、不删除 |
+| 单实例 | 默认开启；`POST /api/brands/studio/instances` 在已有实例时返回 409 `single_instance` |
 
 ### 12.3 页面契约（面板 SPA 侧）
 
@@ -698,6 +721,33 @@ Studio 是**一种品牌实例**，加一个**面板页**。没有新机制。
 | 主题 | 只用面板 token；不引入第二套主题 |
 
 ---
+
+### 12.4 正式版的安装、升级与旧实例迁移
+
+- **安装即记录版本**：`release.json` 绑定内嵌 jar 的版本 + SHA-256；面板重建但版本号没变时，
+  哈希变化同样会被识别为需要重新解出。
+- **升级保留数据**：升级只换 release 目录和实例 manifest 的 `version`，`home/data` 里的
+  `studio.db`、`assets/`、`keys/master.key`（媒体供应商 key）原地不动；旧 release 保留，
+  不自动删除。升级失败会重启旧 release，实例不会停在半升级状态。
+- **旧实例迁移**：正式版之前创建的实例 pin 的是 `0.1.0-dev` 一类的开发版本。面板启动时
+  若发现 Studio 实例的版本号带 `-dev`，会先确保内嵌正式 release 已安装，再把实例 manifest
+  改到正式版本；`home/data` 一个字节都不动，旧 release 也保留。安装失败则实例保持原样
+  （旧 release 仍可启动），日志里写明原因。
+
+### 12.5 单实例模式（默认）与多实例模式
+
+| 模式 | 行为 | 适用 |
+|---|---|---|
+| 单实例（默认） | 只允许一个 Studio 实例；再建返回 409，页面置灰并引导打开已有实例 | 正常的个人/团队工作台 |
+| 多实例（显式关闭） | 可建多个实例，各自独立端口、独立数据目录 | 一个部署服务多个项目/租户 |
+
+- 开关在「设置 → 品牌实例 → studio 策略」；显式保存的关闭状态会保留，不会被默认值覆盖。
+  旧版 `policy.json` 里 Studio 的 `singleInstance:false` + 已删除的 `testMode` 字段是开发期
+  写下的，读取时按正式默认（开启）处理；新页面写入后 `testMode` 字段消失。
+- **已有多个实例时不自动删除、也不自动禁用**：页面显示「请选择保留哪个」。选定并保存后，
+  其余实例只被禁用（数据保留），随时可以重新选为保留实例。
+- 多实例模式下数据仍按实例隔离：`<data>/brands/studio/instances/<id>/home/data/`；
+  备份和迁移都以单个实例目录为单位。单实例模式不改变数据位置，只是限制实例数量。
 
 ## 13. 待定
 

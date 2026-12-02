@@ -48,13 +48,14 @@ class BrandPolicyTest {
     }
 
     @Test
-    void singleInstanceRequiresASurvivorAndDisablesTheRest(@TempDir Path dataDir) throws Exception {
+    void singleInstanceDisablesEverythingButTheSurvivor(@TempDir Path dataDir) throws Exception {
         BrandPolicy policy = new BrandPolicy(dataDir);
-        assertThrows(IllegalArgumentException.class,
-                () -> policy.set(Brand.OCTOP,
-                        new BrandPolicy.Entry(true, null, false, false, null, false)));
+        // No survivor is a valid *stored* state (the page may not know the
+        // instances yet); the API still asks for one when it can list them.
+        policy.set(Brand.OCTOP, new BrandPolicy.Entry(true, null, false, false, null));
+        assertFalse(policy.disabled(Brand.OCTOP, "any"), "nothing is disabled before a survivor is chosen");
 
-        policy.set(Brand.OCTOP, new BrandPolicy.Entry(true, "keep-me", false, false, null, false));
+        policy.set(Brand.OCTOP, new BrandPolicy.Entry(true, "keep-me", false, false, null));
         assertFalse(policy.disabled(Brand.OCTOP, "keep-me"));
         assertTrue(policy.disabled(Brand.OCTOP, "other"));
         // Other brands are independent.
@@ -65,7 +66,7 @@ class BrandPolicyTest {
     @Test
     void aMissingSurvivorIsAdoptedInsteadOfDisablingEverything(@TempDir Path dataDir) throws Exception {
         BrandPolicy policy = new BrandPolicy(dataDir);
-        policy.set(Brand.OCTOP, new BrandPolicy.Entry(true, "gone", false, false, null, false));
+        policy.set(Brand.OCTOP, new BrandPolicy.Entry(true, "gone", false, false, null));
         assertTrue(policy.disabled(Brand.OCTOP, "a"), "修复前一切都被禁用");
 
         BrandPolicy.Entry healed = policy.reconcile(Brand.OCTOP, java.util.List.of("a", "b"));
@@ -85,16 +86,16 @@ class BrandPolicyTest {
         BrandPolicy policy = new BrandPolicy(dataDir);
         assertThrows(IllegalArgumentException.class,
                 () -> policy.set(Brand.OCTOP,
-                        new BrandPolicy.Entry(false, null, true, false, null, false)));
+                        new BrandPolicy.Entry(false, null, true, false, null)));
         assertThrows(IllegalArgumentException.class,
                 () -> policy.set(Brand.OCTOP,
-                        new BrandPolicy.Entry(true, null, true, false, null, false)));
+                        new BrandPolicy.Entry(true, null, true, false, null)));
     }
 
     @Test
     void lockedRouteSurvivesAReadBack(@TempDir Path dataDir) throws Exception {
         BrandPolicy policy = new BrandPolicy(dataDir);
-        policy.set(Brand.OCTOP, new BrandPolicy.Entry(true, "keep-me", true, false, null, false));
+        policy.set(Brand.OCTOP, new BrandPolicy.Entry(true, "keep-me", true, false, null));
         assertEquals("keep-me", policy.lockedSurvivor(Brand.OCTOP));
         assertEquals("keep-me", new BrandPolicy(dataDir).lockedSurvivor(Brand.OCTOP));
     }
@@ -102,8 +103,8 @@ class BrandPolicyTest {
     @Test
     void writerKeepsOtherBrands(@TempDir Path dataDir) throws Exception {
         BrandPolicy policy = new BrandPolicy(dataDir);
-        policy.set(Brand.OPENCODE, new BrandPolicy.Entry(true, "oc-one", true, false, null, false));
-        policy.set(Brand.OCTOP, new BrandPolicy.Entry(true, "octop-one", false, false, null, false));
+        policy.set(Brand.OPENCODE, new BrandPolicy.Entry(true, "oc-one", true, false, null));
+        policy.set(Brand.OCTOP, new BrandPolicy.Entry(true, "octop-one", false, false, null));
         assertEquals("oc-one", policy.get(Brand.OPENCODE).survivor());
         assertEquals("octop-one", policy.get(Brand.OCTOP).survivor());
     }
@@ -116,9 +117,9 @@ class BrandPolicyTest {
     void theLastResortSwitchesBelongToOctopAndOpencode(@TempDir Path dataDir) throws Exception {
         BrandPolicy policy = new BrandPolicy(dataDir);
         assertThrows(IllegalArgumentException.class,
-                () -> policy.set(Brand.KIMI, new BrandPolicy.Entry(true, "kimi-one", false, false, null, false)));
+                () -> policy.set(Brand.KIMI, new BrandPolicy.Entry(true, "kimi-one", false, false, null)));
         assertThrows(IllegalArgumentException.class,
-                () -> policy.set(Brand.HERMES, new BrandPolicy.Entry(false, null, true, false, null, false)));
+                () -> policy.set(Brand.HERMES, new BrandPolicy.Entry(false, null, true, false, null)));
 
         Files.createDirectories(dataDir.resolve("brands"));
         Files.writeString(dataDir.resolve("brands").resolve("policy.json"), """
@@ -130,6 +131,65 @@ class BrandPolicyTest {
         assertFalse(kimi.lockedRoute());
         assertFalse(new BrandPolicy(dataDir).disabled(Brand.KIMI, "other"));
         assertNull(new BrandPolicy(dataDir).lockedSurvivor(Brand.KIMI));
+    }
+
+    @Test
+    void studioDefaultsToSingleInstanceAndTheSwitchCanBeTurnedOff(@TempDir Path dataDir) throws Exception {
+        BrandPolicy policy = new BrandPolicy(dataDir);
+        BrandPolicy.Entry studio = policy.get(Brand.STUDIO);
+        assertTrue(studio.singleInstance(), "Studio ships as one workspace by default");
+        assertNull(studio.survivor());
+        assertFalse(policy.disabled(Brand.STUDIO, "first"), "no survivor yet: the first instance stays usable");
+
+        // One instance is adopted automatically, so the state is explicit.
+        BrandPolicy.Entry adopted = policy.reconcile(Brand.STUDIO, java.util.List.of("first"));
+        assertEquals("first", adopted.survivor());
+        assertFalse(policy.disabled(Brand.STUDIO, "first"));
+        assertTrue(policy.disabled(Brand.STUDIO, "second"));
+
+        // Turning it off is a real multi-instance mode: both stay enabled.
+        policy.set(Brand.STUDIO, studio.withSingleInstance(false));
+        assertFalse(new BrandPolicy(dataDir).get(Brand.STUDIO).singleInstance());
+        assertFalse(new BrandPolicy(dataDir).disabled(Brand.STUDIO, "second"));
+        assertNull(new BrandPolicy(dataDir).get(Brand.STUDIO).survivor());
+
+        // The fixed route is not a Studio capability.
+        assertThrows(IllegalArgumentException.class,
+                () -> policy.set(Brand.STUDIO, new BrandPolicy.Entry(true, "first", true, false, null)));
+    }
+
+    @Test
+    void aPreReleaseStudioPolicyIsReadAsTheFormalDefault(@TempDir Path dataDir) throws Exception {
+        Files.createDirectories(dataDir.resolve("brands"));
+        // What the pre-release page wrote when its Studio card was saved: the
+        // removed test switch plus singleInstance=false (a switch that did not
+        // exist for Studio yet), not a multi-workspace choice.
+        Files.writeString(dataDir.resolve("brands").resolve("policy.json"), """
+                {"studio":{"singleInstance":false,"survivor":null,"lockedRoute":false,
+                "sourceBuild":false,"testMode":true}}
+                """);
+        BrandPolicy policy = new BrandPolicy(dataDir);
+        assertTrue(policy.get(Brand.STUDIO).singleInstance());
+        policy.set(Brand.STUDIO, policy.get(Brand.STUDIO));
+        String rewritten = Files.readString(dataDir.resolve("brands").resolve("policy.json"));
+        assertFalse(rewritten.contains("testMode"), rewritten);
+        assertTrue(rewritten.contains("\"singleInstance\":true"), rewritten);
+    }
+
+    @Test
+    void aLegacyMultiInstanceStudioAsksBeforeDisablingAnything(@TempDir Path dataDir) throws Exception {
+        BrandPolicy policy = new BrandPolicy(dataDir);
+        BrandPolicy.Entry entry = policy.reconcile(Brand.STUDIO,
+                java.util.List.of("one", "two"));
+        assertNull(entry.survivor(), "do not pick a survivor for the user");
+        assertFalse(policy.disabled(Brand.STUDIO, "one"));
+        assertFalse(policy.disabled(Brand.STUDIO, "two"));
+        assertTrue(policy.needsSurvivorChoice(Brand.STUDIO, java.util.List.of("one", "two")));
+
+        // Once the page saves a choice, the others are disabled but not deleted.
+        policy.set(Brand.STUDIO, entry.withSurvivor("two"));
+        assertTrue(policy.disabled(Brand.STUDIO, "one"));
+        assertFalse(policy.disabled(Brand.STUDIO, "two"));
     }
 
     @Test

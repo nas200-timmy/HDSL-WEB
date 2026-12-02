@@ -52,8 +52,12 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.security.DigestInputStream;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -63,7 +67,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
 import java.util.stream.Stream;
-import java.security.MessageDigest;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
@@ -134,6 +137,20 @@ public final class BrandInstaller {
     public record ReleaseInfo(String version, String pairedSdk, boolean webAvailable,
                               boolean ptyAvailable, long installedAt) {
     }
+
+    /// A Studio release's audit, written next to it as `release.json`.
+    ///
+    /// Unlike the other brands, Studio is not downloaded: the jar is a resource
+    /// inside the panel jar. The manifest records the panel build it came from
+    /// (version plus SHA-256), so "installed" means *this exact jar is on disk*
+    /// rather than "a directory with the right name exists". That is what makes
+    /// upgrades visible and re-extraction detectable when a dev panel rebuilds
+    /// without changing the version string.
+    public record StudioReleaseInfo(String version, String sha256, long installedAt) {
+    }
+
+    /// The manifest file that binds an extracted Studio release to the panel jar.
+    public static final String STUDIO_RELEASE_FILE = "release.json";
 
     /// Where an install reports progress: one human line and a 0–1 fraction.
     ///
@@ -991,9 +1008,12 @@ public final class BrandInstaller {
         boolean installed = brand == Brand.PI_WEB
                 ? releaseUsable(brand, target, mode)
                 : Files.exists(target.resolve(brand.installMarker()));
-        if (brand == Brand.STUDIO && StudioSource.testMode()) {
-            // 测试态：重建 = 装新，持久卷里的旧解出物必须让位——永不「已安装」。
-            installed = false;
+        if (brand == Brand.STUDIO) {
+            // "Installed" for Studio means this exact embedded jar, not a
+            // directory named after a version. A legacy release without a
+            // manifest, or a panel jar rebuilt with the same version string,
+            // is re-extracted by the install that follows.
+            installed = studioReleaseCurrent(target);
         }
         if (installed && brand == Brand.OPENCODE && OpenCodeSource.isSource(version)
                 && OpenCodeSource.dist(brandRoot, version) == null) {
@@ -1181,11 +1201,15 @@ public final class BrandInstaller {
     /// check (`pi-web-sessiond --check-runtime`, which loads the bundled
     /// terminal provider) instead of guessing from file names.
     /// The embedded Studio jar travels inside the panel jar; installing it is
-    /// extracting, not downloading (docs/studio.md §12.1 面板自带）. The
+    /// extracting, not downloading (docs/studio.md §12.1 面板自带). The
     /// version picker shows exactly this one version, so "install" can never
     /// mismatch what was bundled.
+    ///
+    /// The extraction is recorded in `release.json` with the jar's SHA-256.
+    /// That manifest is the install state: a release whose manifest does not
+    /// name the embedded build is stale even if the directory exists.
     private static void installStudio(Brand brand, String version, Path brandRoot, Path target,
-                                       Sink message) throws BrandException {
+                                      Sink message) throws BrandException {
         String embeddedVersion = StudioSource.embeddedVersion();
         if (embeddedVersion == null) {
             throw new BrandException("This panel jar was built without the Studio bundle"
@@ -1197,18 +1221,129 @@ public final class BrandInstaller {
             throw new BrandException("This panel bundle carries Studio " + embeddedVersion
                     + ", not " + version + "; upgrade the panel to get a newer Studio.");
         }
-        try (var in = BrandInstaller.class.getResourceAsStream(StudioSource.JAR_RESOURCE)) {
-            if (in == null) {
-                throw new BrandException("Embedded " + StudioSource.JAR_RESOURCE
-                        + " is missing from this panel jar");
-            }
+        String expectedHash = StudioSource.embeddedSha256();
+        if (expectedHash == null) {
+            throw new BrandException("Embedded " + StudioSource.JAR_RESOURCE
+                    + " is missing from this panel jar");
+        }
+        Path jar = target.resolve(brand.installMarker());
+        Path temp = target.resolve(brand.installMarker() + ".tmp");
+        try {
             Files.createDirectories(target);
-            Files.copy(in, target.resolve("studio.jar"),
-                    java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            String actualHash;
+            try (InputStream source = StudioSource.openEmbeddedJar()) {
+                if (source == null) {
+                    throw new BrandException("Embedded " + StudioSource.JAR_RESOURCE
+                            + " is missing from this panel jar");
+                }
+                MessageDigest digest = MessageDigest.getInstance("SHA-256");
+                try (DigestInputStream hashing = new DigestInputStream(source, digest);
+                     OutputStream out = Files.newOutputStream(temp,
+                             StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING,
+                             StandardOpenOption.WRITE)) {
+                    hashing.transferTo(out);
+                }
+                actualHash = HexFormat.of().formatHex(digest.digest());
+            }
+            if (!expectedHash.equals(actualHash)) {
+                throw new BrandException("The embedded Studio jar changed while it was being"
+                        + " extracted (expected " + expectedHash + ", read " + actualHash + ")");
+            }
+            try {
+                Files.move(temp, jar, StandardCopyOption.REPLACE_EXISTING,
+                        StandardCopyOption.ATOMIC_MOVE);
+            } catch (java.nio.file.AtomicMoveNotSupportedException e) {
+                Files.move(temp, jar, StandardCopyOption.REPLACE_EXISTING);
+            }
+            writeStudioRelease(target, new StudioReleaseInfo(version, actualHash,
+                    System.currentTimeMillis()));
             Privileges.prepareAgentDirectory(target, Privileges.AGENT_SHARED_DIRECTORY);
             message.accept("Extracted embedded studio.jar " + version);
-        } catch (java.io.IOException e) {
+        } catch (BrandException e) {
+            try {
+                Files.deleteIfExists(temp);
+            } catch (IOException ignored) {
+            }
+            throw e;
+        } catch (IOException | NoSuchAlgorithmException e) {
+            try {
+                Files.deleteIfExists(temp);
+            } catch (IOException ignored) {
+            }
             throw new BrandException("Failed to extract the embedded studio.jar", e);
+        }
+    }
+
+    /// Re-extracts the embedded jar even when the installed release already
+    /// matches. Only the hidden developer switch (`HDSL_STUDIO_DEV_RELOAD`)
+    /// uses it: a dev panel rebuilds the jar without bumping the version, so
+    /// the manifest hash is the only thing that changes.
+    ///
+    /// @param version   the embedded version to extract
+    /// @param brandRoot the brand's directory under the data directory
+    /// @return the refreshed release directory
+    /// @throws BrandException when the bundle is missing or cannot be extracted
+    public static Path refreshEmbeddedStudio(String version, Path brandRoot) throws BrandException {
+        Path target = brandRoot.resolve(RELEASES_DIR).resolve(version);
+        installStudio(Brand.STUDIO, version, brandRoot, target, new Sink((message, fraction) -> {
+        }));
+        handReleaseToAgent(target);
+        pointCurrentAt(brandRoot, target);
+        LOG.info("Refreshed the embedded Studio release " + version + " (developer reload)");
+        return target;
+    }
+
+    /// Reads a Studio release's manifest, or `null` when the directory has none
+    /// (an install from before the formal release flow).
+    public static @Nullable StudioReleaseInfo studioReleaseInfo(Path target) {
+        Path file = target.resolve(STUDIO_RELEASE_FILE);
+        if (!Files.isRegularFile(file)) {
+            return null;
+        }
+        try {
+            JsonObject json = JsonParser.parseString(Files.readString(file, StandardCharsets.UTF_8))
+                    .getAsJsonObject();
+            return new StudioReleaseInfo(
+                    json.has("version") ? json.get("version").getAsString() : "",
+                    json.has("sha256") ? json.get("sha256").getAsString() : "",
+                    json.has("installedAt") ? json.get("installedAt").getAsLong() : 0L);
+        } catch (RuntimeException | IOException e) {
+            LOG.warning("Could not read " + file, e);
+            return null;
+        }
+    }
+
+    /// Whether a release directory contains exactly the embedded jar this panel
+    /// build carries. A missing manifest means "not current" so a legacy
+    /// extraction is repaired by the next install.
+    static boolean studioReleaseCurrent(Path target) {
+        StudioReleaseInfo info = studioReleaseInfo(target);
+        String version = StudioSource.embeddedVersion();
+        String hash = StudioSource.embeddedSha256();
+        return info != null && version != null && hash != null
+                && version.equals(info.version()) && hash.equals(info.sha256())
+                && Files.isRegularFile(target.resolve(Brand.STUDIO.installMarker()));
+    }
+
+    private static void writeStudioRelease(Path target, StudioReleaseInfo info) throws BrandException {
+        JsonObject json = new JsonObject();
+        json.addProperty("product", "studio");
+        json.addProperty("version", info.version());
+        json.addProperty("sha256", info.sha256());
+        json.addProperty("source", "embedded");
+        json.addProperty("installedAt", info.installedAt());
+        Path file = target.resolve(STUDIO_RELEASE_FILE);
+        Path temp = target.resolve(STUDIO_RELEASE_FILE + ".tmp");
+        try {
+            Files.writeString(temp, json + "\n", StandardCharsets.UTF_8);
+            try {
+                Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING,
+                        StandardCopyOption.ATOMIC_MOVE);
+            } catch (java.nio.file.AtomicMoveNotSupportedException e) {
+                Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } catch (IOException e) {
+            throw new BrandException("Failed to record the Studio release in " + file, e);
         }
     }
 

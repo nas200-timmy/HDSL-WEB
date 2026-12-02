@@ -289,7 +289,6 @@ public final class BrandSettingsApiServlet extends HttpServlet {
             }
             body.addProperty("lockedRoute", entry.lockedRoute());
             body.addProperty("sourceBuild", entry.sourceBuild());
-            body.addProperty("testMode", entry.testMode());
             if (entry.nodeRuntime() == null) {
                 body.add("nodeRuntime", JsonNull.INSTANCE);
             } else {
@@ -317,19 +316,19 @@ public final class BrandSettingsApiServlet extends HttpServlet {
     /// The switches a brand actually has. Data, not a special case in the page: a brand that grows
     /// one later only changes this method.
     ///
-    /// `singleInstance`/`lockedRoute` exist only where the tool's own agent can wedge the product
-    /// ([Brand#supportsLastResort]); `sourceBuild` stays Octop's.
+    /// `singleInstance` exists for the last-resort brands and for Studio (a
+    /// product default: one workspace, explicitly disableable). `lockedRoute`
+    /// stays the last-resort brands' fixed door; `sourceBuild` stays Octop's.
     private static List<String> capabilities(Brand brand) {
         List<String> capabilities = new java.util.ArrayList<>();
-        if (brand.supportsLastResort()) {
+        if (brand.supportsSingleInstance()) {
             capabilities.add("singleInstance");
+        }
+        if (brand.supportsLockedRoute()) {
             capabilities.add("lockedRoute");
         }
         if (brand == Brand.OCTOP) {
             capabilities.add("sourceBuild");
-        }
-        if (brand == Brand.STUDIO) {
-            capabilities.add("testMode");
         }
         return capabilities;
     }
@@ -346,6 +345,7 @@ public final class BrandSettingsApiServlet extends HttpServlet {
         if (body == null) {
             return;
         }
+        BrandPolicy.Entry current = policy.get(brand);
         Boolean single = booleanField(body, "singleInstance");
         Boolean locked = booleanField(body, "lockedRoute");
         Boolean source = booleanField(body, "sourceBuild");
@@ -353,9 +353,18 @@ public final class BrandSettingsApiServlet extends HttpServlet {
         if (survivor != null && survivor.isBlank()) {
             survivor = null;
         }
-        boolean singleInstance = single != null && single;
-        boolean lockedRoute = locked != null && locked;
-        boolean sourceBuild = source != null && source;
+        // An omitted switch keeps its current value: the page sends the whole
+        // card, but older clients and one-field updates must not silently turn
+        // Studio's default single-instance mode off.
+        boolean singleInstance = single != null ? single : current.singleInstance();
+        boolean lockedRoute = locked != null ? locked : current.lockedRoute();
+        boolean sourceBuild = source != null ? source : current.sourceBuild();
+        if (body.has("testMode")) {
+            // A pre-release page still open in a tab sends `testMode` and the
+            // `singleInstance:false` it had to send for Studio. That was not a
+            // multi-workspace choice; keep the formal default on.
+            singleInstance = true;
+        }
         // Omitted means "leave it as it is": this PUT replaces the whole entry,
         // and an older client that knows nothing about the field must not clear
         // a brand default somebody set in the new UI.
@@ -394,12 +403,26 @@ public final class BrandSettingsApiServlet extends HttpServlet {
                     "sourceBuild is not supported for " + brand.id());
             return;
         }
-        if (singleInstance && survivor == null) {
-            Json.error(response, HttpServletResponse.SC_BAD_REQUEST,
-                    "singleInstance requires a survivor instance");
-            return;
-        }
         BrandInstanceManager manager = manager(brand);
+        java.util.List<BrandInstance> existing = manager.list();
+        if (singleInstance && survivor == null) {
+            if (brand.supportsLastResort()) {
+                Json.error(response, HttpServletResponse.SC_BAD_REQUEST,
+                        "singleInstance requires a survivor instance");
+                return;
+            }
+            if (existing.size() > 1) {
+                // Do not pick one for the user: the page must ask which instance
+                // to keep, and nothing is disabled until that choice is saved.
+                Json.error(response, HttpServletResponse.SC_BAD_REQUEST,
+                        "choose which " + brand.id() + " instance to keep before enabling"
+                                + " single-instance mode");
+                return;
+            }
+            if (existing.size() == 1) {
+                survivor = existing.get(0).id();
+            }
+        }
         if (survivor != null && manager.find(survivor) == null) {
             Json.error(response, HttpServletResponse.SC_BAD_REQUEST,
                     "survivor is not an instance of " + brand.id());
@@ -413,15 +436,8 @@ public final class BrandSettingsApiServlet extends HttpServlet {
                     }
                 }
             }
-            boolean testMode = booleanField(body, "testMode") != null
-                    && booleanField(body, "testMode");
-            if (testMode && !capabilities.contains("testMode")) {
-                Json.error(response, HttpServletResponse.SC_BAD_REQUEST,
-                        "testMode is not supported for " + brand.id());
-                return;
-            }
             policy.set(brand, new BrandPolicy.Entry(singleInstance, survivor, lockedRoute,
-                    sourceBuild, nodeRuntime, testMode));
+                    sourceBuild, nodeRuntime));
             if (body.has("nodeRuntime")) {
                 AuditLog.log(AuditLog.Channel.WEB, "brand.node", brand.id(), "success",
                         actorOf(request), request.getRemoteAddr());
