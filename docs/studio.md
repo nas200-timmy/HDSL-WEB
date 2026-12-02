@@ -333,7 +333,8 @@ public interface JobHandle {
 | `job_status` | 按 `jobId`/`batchId` 查状态、进度、估价/实付、错误与产物 | 否 |
 | `estimate` | 提交前 dry-run 估价，不建任务、不扣费 | 否 |
 | `style_apply` / `character_apply` | 按名称/id/别名取风格档案或角色卡，合并片段并返回 references（style/subject） | 否 |
-| `character_create` | 从素材库图片建角色卡（references 固定 role=subject） | 否 |
+| `style_create` | 创建风格档案：positive/negative 片段 + 可选参考图 + 默认尺寸/档位 | 否 |
+| `character_create` | 创建角色卡：素材图作 subject 参考（可选，无图也可先建文字卡） | 否 |
 | `asset_search` / `asset_view` | 检索；看图（有视觉能力时附缩略图，否则声明看不到） | 否 |
 | `shell_exec` | 在实例 workspace 执行命令（默认关闭；off / 首词白名单 / 全部放行） | 否 |
 | MCP 外部工具 | 联网搜索、读文件…… | 视工具声明 |
@@ -344,7 +345,9 @@ public interface JobHandle {
 补全推定）、「官方立绘」（全身、赛璐璐、纯色背景）、「Q 版」（二头身、厚涂
 高光）、「角色卡锚定」（以参考图主体为锚，只换姿势/场景）。每条都带中文
 positive/negative 与建议尺寸。用户可直接用「预设名/角色名」点名，agent 先
-`style_apply`/`character_apply` 取回片段与参考图，再交给生成工具。
+`style_apply`/`character_apply` 取回片段与参考图，再交给生成工具。没有现成
+档案时，agent 可用 `style_create` 沉淀画风、`character_create` 建角色卡
+（无参考图也能先建文字卡，之后补 subject 图）。
 
 工具名用下划线（OpenAI 工具名禁点号）。
 
@@ -481,7 +484,7 @@ Studio 的接口都挂在实例挂载点下（面板反代）：
 |---|---|---|
 | `GET` | `chat/conversations` | 会话列表 |
 | `POST` | `chat/conversations` | 新建空会话 |
-| `GET` | `chat/conversations/{id}` | 会话详情 + 消息（含 `reasoning`、`toolCalls`） |
+| `GET` | `chat/conversations/{id}` | 会话详情 + 消息（含 `reasoning`、`toolCalls`、`pendingApprovals`） |
 | `POST` | `chat/conversations/{id}/media` | 更新会话默认媒体模型（`provider`+`model`），输入条回读 |
 | `POST` | `chat/conversations/{id}/rename` | 重命名会话（`title`） |
 | `POST` | `chat/conversations/{id}/truncate` | 截断消息：`{keepMessages:n}` 或 `{messageId}`，删消息并更新会话 `updated_at` |
