@@ -96,6 +96,16 @@ public final class StudioServer {
                 "/api/job-events/*");
         handler.addServlet(new ServletHolder(wiring.chatServlet()), "/api/chat");
         handler.addServlet(new ServletHolder(wiring.chatServlet()), "/api/chat/*");
+        // 聊天附件（输入条文件/图片/视频/长文本）：接口形状与面板一致。
+        for (String mapping : new String[]{"/api/chat/attachments",
+                "/api/chat/attachments/*"}) {
+            ServletHolder chatAttachments = new ServletHolder(
+                    new org.hdsl.studio.http.ChatAttachmentsServlet(wiring.db(),
+                            wiring.artifacts()));
+            chatAttachments.getRegistration().setMultipartConfig(
+                    org.hdsl.studio.http.ChatAttachmentsServlet.MULTIPART_CONFIG);
+            handler.addServlet(chatAttachments, mapping);
+        }
         handler.addServlet(new ServletHolder(wiring.llmServlet()), "/api/llm/*");
         handler.addServlet(new ServletHolder(wiring.boardsServlet()), "/api/boards");
         handler.addServlet(new ServletHolder(wiring.boardsServlet()), "/api/boards/*");
@@ -144,8 +154,15 @@ public final class StudioServer {
         // 日志：面板页直接看实例自己的日志尾部，不再只靠 docker logs。
         handler.addServlet(new ServletHolder(new org.hdsl.studio.http.LogsServlet(
                 ctx.dataRoot())), "/api/logs");
-        handler.addServlet(new ServletHolder(wiring.assetsServlet()), "/api/assets");
-        handler.addServlet(new ServletHolder(wiring.assetsServlet()), "/api/assets/*");
+        // 输入条附件走 /api/assets/upload（multipart）：这里给资产接口开上传配置，
+        // 图片/视频都要能直接传；大小上限与 ImportServlet 一致。
+        for (String mapping : new String[]{"/api/assets", "/api/assets/*"}) {
+            ServletHolder assetsHolder = new ServletHolder(wiring.assetsServlet());
+            assetsHolder.getRegistration().setMultipartConfig(new MultipartConfigElement(
+                    config.data().toString(), 512L * 1024 * 1024,
+                    1024L * 1024 * 1024, 8 * 1024 * 1024));
+            handler.addServlet(assetsHolder, mapping);
+        }
         // 界面已经搬进面板 SPA（/studio/<id>），这里只留 REST/SSE 接口。
         // 进程直接访问根路径返回 404，面板侧也不会把浏览器送到这里。
 
@@ -165,7 +182,8 @@ public final class StudioServer {
     }
 
     /** Everything the HTTP layer needs, assembled once in Main. */
-    public record Wiring(Db db, org.hdsl.studio.provider.ProviderRegistry providers,
+    public record Wiring(Db db, org.hdsl.studio.asset.ArtifactStore artifacts,
+                         org.hdsl.studio.provider.ProviderRegistry providers,
                          org.hdsl.studio.provider.ProviderKeys mediaKeys,
                          JobEngine jobs, JobEvents events,
                          org.hdsl.studio.db.SettingsStore settings, org.hdsl.studio.llm.LlmService llm,

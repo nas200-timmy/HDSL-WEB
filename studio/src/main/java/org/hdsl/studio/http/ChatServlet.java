@@ -2,6 +2,7 @@ package org.hdsl.studio.http;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import jakarta.servlet.http.HttpServlet;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -16,6 +17,7 @@ import org.hdsl.studio.Identity;
 import org.hdsl.studio.agent.AgentLoop;
 import org.hdsl.studio.agent.Tool;
 import org.hdsl.studio.db.Db;
+import org.hdsl.studio.db.SettingsStore;
 import org.hdsl.studio.provider.MediaProvider;
 import org.hdsl.studio.provider.ModelKinds;
 import org.hdsl.studio.provider.ModelSpec;
@@ -32,18 +34,27 @@ import org.hdsl.studio.server.Json;
  *   <li>POST /api/chat/conversations          新建空会话</li>
  *   <li>GET  /api/chat/conversations/{id}     会话详情 + 全部消息</li>
  *   <li>POST /api/chat/conversations/{id}/rename  重命名</li>
+ *   <li>POST /api/chat/conversations/{id}/messages 追加一条消息（直出结果落档）</li>
  *   <li>DELETE /api/chat/conversations/{id}   删除</li>
+ *   <li>GET/POST /api/chat/settings           对话设置（直出结果是否进入上下文）</li>
  * </ul>
  *
  * <p>POST /api/chat 仍是 SSE 流：`meta`、`delta`、`reasoning`、`tool`、`approval`、
  * `done`、`error`。会话记住自己选择的语言模型（服务 + 模型 id）与媒体模型，
  * 下次打开会话沿用——agent 不会偷偷换回默认模型。
+ *
+ * <p>直出（直接生成）产生的消息也在 message 表里留档，tool_calls_json 里写
+ * {@code {"direct":true,...}} 作为标记；组装模型历史时默认跳过这些消息，
+ * 只有设置项 {@value #DIRECT_IN_CONTEXT} 打开才纳入。
  */
 public final class ChatServlet extends HttpServlet {
 
     private static final int HISTORY_LIMIT = 60;
     /// 给 agent 的媒体模型清单上限：太长会把系统提示撑爆，40 条足够覆盖。
     private static final int MAX_MEDIA_MODELS = 40;
+    /// 直出结果是否进入模型上下文（默认关）：直出没有经过语言模型，回灌历史
+    /// 容易让模型把「直接生成」误当成对话上下文，默认不进。
+    public static final String DIRECT_IN_CONTEXT = "chat.directInContext";
 
     private final Db db;
     private final AgentLoop agent;
@@ -68,6 +79,12 @@ public final class ChatServlet extends HttpServlet {
     protected void doGet(HttpServletRequest req, HttpServletResponse res) throws IOException {
         String path = req.getPathInfo() == null ? "" : req.getPathInfo();
         try {
+            if ("/settings".equals(path)) {
+                JsonObject o = new JsonObject();
+                o.addProperty("directInContext", directInContext());
+                Json.ok(res, o);
+                return;
+            }
             if (path.startsWith("/conversations/")) {
                 String id = path.substring("/conversations/".length());
                 JsonObject session = loadSession(id);
@@ -75,7 +92,9 @@ public final class ChatServlet extends HttpServlet {
                     Json.error(res, 404, "not_found", "会话不存在");
                     return;
                 }
-                session.add("messages", loadMessages(id));
+                JsonArray messages = loadMessages(id);
+                attachJobDetails(messages);
+                session.add("messages", messages);
                 Json.ok(res, session);
                 return;
             }
@@ -126,6 +145,16 @@ public final class ChatServlet extends HttpServlet {
             body = new JsonObject();
         }
         try {
+            if ("/settings".equals(path)) {
+                if (body.has("directInContext")) {
+                    boolean on = body.get("directInContext").getAsBoolean();
+                    new SettingsStore(db).put(DIRECT_IN_CONTEXT, on ? "1" : "0");
+                }
+                JsonObject o = new JsonObject();
+                o.addProperty("directInContext", directInContext());
+                Json.ok(res, o);
+                return;
+            }
             if ("/conversations".equals(path)) {
                 String id = UUID.randomUUID().toString();
                 String title = body.has("title") && !body.get("title").isJsonNull()
@@ -143,6 +172,34 @@ public final class ChatServlet extends HttpServlet {
                 }
                 JsonObject o = loadSession(id);
                 o.add("messages", new JsonArray());
+                Json.ok(res, o);
+                return;
+            }
+            if (path.startsWith("/conversations/") && path.endsWith("/messages")) {
+                String id = path.substring("/conversations/".length(),
+                        path.length() - "/messages".length());
+                if (loadSession(id) == null) {
+                    Json.error(res, 404, "not_found", "会话不存在");
+                    return;
+                }
+                String role = str(body, "role");
+                if (!"user".equals(role) && !"assistant".equals(role)) {
+                    Json.error(res, 400, "invalid_params", "role 只能是 user 或 assistant");
+                    return;
+                }
+                String content = body.has("content") && !body.get("content").isJsonNull()
+                        ? body.get("content").getAsString() : "";
+                if (content.isBlank()) {
+                    Json.error(res, 400, "invalid_params", "消息不能为空");
+                    return;
+                }
+                // toolCallsJson 也承载直出标记 {"direct":true,...}：message 表没有
+                // source 列，用这一列的 JSON 对象标记，读历史时按标记过滤。
+                saveMessage(id, role, content, str(body, "reasoning"),
+                        str(body, "toolCallsJson"));
+                JsonObject o = new JsonObject();
+                o.addProperty("conversationId", id);
+                o.addProperty("ok", true);
                 Json.ok(res, o);
                 return;
             }
@@ -229,6 +286,29 @@ public final class ChatServlet extends HttpServlet {
                 + "。用户点名换模型时只能从这里选，不要编造不存在的模型。";
     }
 
+    /**
+     * 把输入条附件的 assetId 写进给 agent 的说明，保证 agent 调生成工具时带上
+     * references——否则附件只是进了素材库，模型完全不知道要用它。
+     */
+    private static String referenceInstruction(JsonObject body) {
+        if (!body.has("references") || !body.get("references").isJsonArray()) return null;
+        JsonArray refs = body.getAsJsonArray("references");
+        if (refs.isEmpty()) return null;
+        List<String> items = new ArrayList<>();
+        for (var el : refs) {
+            if (!el.isJsonObject()) continue;
+            JsonObject r = el.getAsJsonObject();
+            String assetId = r.has("assetId") ? r.get("assetId").getAsString() : null;
+            if (assetId == null || assetId.isBlank()) continue;
+            String role = r.has("role") ? r.get("role").getAsString() : "subject";
+            // role 可能是前端分组用的 first/subject；工具 schema 认这些词。
+            items.add("{assetId=\"" + assetId + "\", role=\"" + role + "\"}");
+        }
+        if (items.isEmpty()) return null;
+        return "用户附加了参考素材（必须原样放进生成工具的 references 参数，"
+                + "不要编造别的 assetId）：" + String.join("，", items) + "。";
+    }
+
     private void streamChat(HttpServletRequest req, HttpServletResponse res) throws IOException {
         Identity identity = (Identity) req.getAttribute("identity");
         JsonObject body = Json.body(req);
@@ -297,6 +377,13 @@ public final class ChatServlet extends HttpServlet {
             extraInstruction = extraInstruction == null
                     ? hint.toString() : extraInstruction + " " + hint;
         }
+        // 输入条上挂的附件：把 assetId 告诉 agent，生成时作为 references 原样传入
+        // （image_generate / video_generate 的 schema 里已经有 references）。
+        String referenceHint = referenceInstruction(body);
+        if (referenceHint != null) {
+            extraInstruction = extraInstruction == null
+                    ? referenceHint : extraInstruction + " " + referenceHint;
+        }
         // 已配置 key 的供应商才有可调用模型；把图片/视频清单直接给 agent，
         // 选模型时不用猜 id（猜错会直接 4xx 或落到不存在的模型）。
         String mediaModels = mediaModelsInstruction();
@@ -363,6 +450,10 @@ public final class ChatServlet extends HttpServlet {
                     line.add("result", result);
                     toolLines.add(line);
                     send(out, "tool", line);
+                    // 审批已统一到 JobEngine：工具一创建任务就可能已经是
+                    // AWAITING_APPROVAL，紧跟 tool 事件补一条 approval，前端据此
+                    // 立即出审批卡（不用等下一轮轮询/刷新）。
+                    sendApprovalEvents(out, result);
                 }
 
                 @Override public void onError(String code, String message) {
@@ -377,7 +468,7 @@ public final class ChatServlet extends HttpServlet {
                     sink, extraInstruction, reasoningEffort, llmModel);
             saveMessage(conversationId, "assistant", full.toString(),
                     reasoning.isEmpty() ? null : reasoning.toString(),
-                    toolLines.isEmpty() ? null : toolLines.toString());
+                    toolMarker(toolLines));
             touch(conversationId);
             send(out, "done", new JsonObject());
         } catch (Exception e) {
@@ -388,7 +479,7 @@ public final class ChatServlet extends HttpServlet {
                 try {
                     saveMessage(conversationId, "assistant", full.toString(),
                             reasoning.isEmpty() ? null : reasoning.toString(),
-                            toolLines.isEmpty() ? null : toolLines.toString());
+                            toolMarker(toolLines));
                 } catch (SQLException ignored) {
                 }
             }
@@ -472,15 +563,135 @@ public final class ChatServlet extends HttpServlet {
         return out;
     }
 
-    private JsonArray loadHistory(String conversationId) throws SQLException {
-        JsonArray recent = new JsonArray();
-        try (PreparedStatement ps = db.conn().prepareStatement(
-                "SELECT role, content FROM message WHERE conversation_id = ?"
-                        + " AND role IN ('user','assistant') ORDER BY created_at DESC, rowid DESC LIMIT ?")) {
-            ps.setString(1, conversationId);
-            ps.setInt(2, HISTORY_LIMIT);
+    /**
+     * 会话消息里的任务信息在读取时对账（reconcile）：消息只存 jobId，任务状态和
+     * 产物在 job/asset 表里。DONE 的补 assets，失败态补 jobError，AWAITING/RUNNING
+     * 保留 jobState——刷新后图/视频仍挂在同一条消息里，不依赖当次轮询。
+     */
+    private void attachJobDetails(JsonArray messages) throws SQLException {
+        for (var el : messages) {
+            if (!el.isJsonObject()) continue;
+            JsonObject message = el.getAsJsonObject();
+            String raw = message.has("toolCalls") && !message.get("toolCalls").isJsonNull()
+                    ? message.get("toolCalls").getAsString() : null;
+            String jobId = jobIdOf(raw);
+            if (jobId == null) continue;
+            message.addProperty("jobId", jobId);
+            String state = null;
+            String error = null;
+            try (PreparedStatement ps = db.conn().prepareStatement(
+                    "SELECT state, error_message FROM job WHERE id = ?")) {
+                ps.setString(1, jobId);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (rs.next()) {
+                        state = rs.getString(1);
+                        error = rs.getString(2);
+                    }
+                }
+            }
+            if (state == null) continue;
+            message.addProperty("jobState", state);
+            if ("DONE".equals(state)) {
+                message.add("assets", assetsForJob(jobId));
+            } else if (("FAILED".equals(state) || "BLOCKED".equals(state)
+                    || "REJECTED".equals(state) || "CANCELLED".equals(state))
+                    && error != null) {
+                message.addProperty("jobError", error);
+            }
+        }
+    }
+
+    private JsonArray assetsForJob(String jobId) throws SQLException {
+        JsonArray out = new JsonArray();
+        try (PreparedStatement ps = db.conn().prepareStatement("""
+                SELECT id, kind, mime, width, height, prompt, created_at FROM asset
+                WHERE job_id = ? AND deleted_at IS NULL ORDER BY created_at, rowid""")) {
+            ps.setString(1, jobId);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
+                    JsonObject o = new JsonObject();
+                    o.addProperty("id", rs.getString(1));
+                    o.addProperty("kind", rs.getString(2));
+                    o.addProperty("mime", rs.getString(3));
+                    o.addProperty("width", (Integer) rs.getObject(4));
+                    o.addProperty("height", (Integer) rs.getObject(5));
+                    o.addProperty("prompt", rs.getString(6));
+                    o.addProperty("createdAt", rs.getLong(7));
+                    out.add(o);
+                }
+            }
+        }
+        return out;
+    }
+
+    /**
+     * 消息标记里的 jobId：新版是 {"direct":bool,"jobId":...}；旧数据是工具结果
+     * 数组；分镜结果把 jobId 放在 scenes 里。三种都认。
+     */
+    private static String jobIdOf(String raw) {
+        if (raw == null || raw.isBlank()) return null;
+        try {
+            var el = JsonParser.parseString(raw);
+            if (el.isJsonArray()) return jobIdInArray(el.getAsJsonArray());
+            if (!el.isJsonObject()) return null;
+            JsonObject o = el.getAsJsonObject();
+            if (o.has("jobId") && o.get("jobId").isJsonPrimitive()) {
+                return o.get("jobId").getAsString();
+            }
+            if (o.has("scenes") && o.get("scenes").isJsonArray()) {
+                String sceneJob = jobIdInArray(o.getAsJsonArray("scenes"));
+                if (sceneJob != null) return sceneJob;
+            }
+            if (o.has("tools") && o.get("tools").isJsonArray()) {
+                return jobIdInArray(o.getAsJsonArray("tools"));
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
+    }
+
+    private static String jobIdInArray(JsonArray array) {
+        for (var item : array) {
+            if (!item.isJsonObject()) continue;
+            JsonObject o = item.getAsJsonObject();
+            if (o.has("jobId") && o.get("jobId").isJsonPrimitive()) {
+                return o.get("jobId").getAsString();
+            }
+            if (o.has("result") && o.get("result").isJsonObject()) {
+                JsonObject result = o.getAsJsonObject("result");
+                if (result.has("jobId") && result.get("jobId").isJsonPrimitive()) {
+                    return result.get("jobId").getAsString();
+                }
+            }
+        }
+        return null;
+    }
+
+    /** 工具调用结果里带 jobId 的落库标记；工具步骤（tools）也一起保留给前端展示。 */
+    private static String toolMarker(JsonArray toolLines) {
+        if (toolLines == null || toolLines.isEmpty()) return null;
+        JsonObject marker = new JsonObject();
+        marker.addProperty("direct", false);
+        String jobId = jobIdInArray(toolLines);
+        if (jobId != null) marker.addProperty("jobId", jobId);
+        marker.add("tools", toolLines);
+        return marker.toString();
+    }
+
+    private JsonArray loadHistory(String conversationId) throws SQLException {
+        boolean includeDirect = directInContext();
+        // 直出不进上下文时要先读再过滤：多读一些，保证过滤后仍能凑满上限。
+        int scanLimit = includeDirect ? HISTORY_LIMIT : HISTORY_LIMIT * 4;
+        JsonArray recent = new JsonArray();
+        try (PreparedStatement ps = db.conn().prepareStatement(
+                "SELECT role, content, tool_calls_json FROM message WHERE conversation_id = ?"
+                        + " AND role IN ('user','assistant') ORDER BY created_at DESC, rowid DESC LIMIT ?")) {
+            ps.setString(1, conversationId);
+            ps.setInt(2, scanLimit);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (recent.size() < HISTORY_LIMIT && rs.next()) {
+                    String toolCalls = rs.getString(3);
+                    if (!includeDirect && isDirectMessage(toolCalls)) continue;
                     JsonObject o = new JsonObject();
                     o.addProperty("role", rs.getString(1));
                     o.addProperty("content", rs.getString(2));
@@ -491,6 +702,33 @@ public final class ChatServlet extends HttpServlet {
         JsonArray chronological = new JsonArray();
         for (int i = recent.size() - 1; i >= 0; i--) chronological.add(recent.get(i));
         return chronological;
+    }
+
+    /** 设置项 {@value #DIRECT_IN_CONTEXT} 是否打开（默认关）。 */
+    private boolean directInContext() {
+        try {
+            String v = new SettingsStore(db).get(DIRECT_IN_CONTEXT);
+            return "1".equals(v) || "true".equalsIgnoreCase(v);
+        } catch (SQLException e) {
+            return false;
+        }
+    }
+
+    /**
+     * 直出消息的标记写在 tool_calls_json 里：JSON 对象且 direct=true。
+     * agent 消息这里是工具调用数组，不会误判；历史库里脏数据也按非直出处理。
+     */
+    static boolean isDirectMessage(String toolCallsJson) {
+        if (toolCallsJson == null || toolCallsJson.isBlank()) return false;
+        try {
+            var el = JsonParser.parseString(toolCallsJson);
+            if (!el.isJsonObject()) return false;
+            JsonObject o = el.getAsJsonObject();
+            return o.has("direct") && o.get("direct").isJsonPrimitive()
+                    && o.get("direct").getAsBoolean();
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     private String createConversation(String projectId, String firstMessage, String llmService,
@@ -621,5 +859,44 @@ public final class ChatServlet extends HttpServlet {
         out.write("event: " + event + "\n");
         out.write("data: " + data + "\n\n");
         out.flush();
+    }
+
+    /** 工具结果里处于 AWAITING_APPROVAL 的任务：紧跟 tool 事件补 approval 事件。 */
+    private static void sendApprovalEvents(java.io.PrintWriter out, JsonObject result) {
+        if (result == null) return;
+        if (result.has("scenes") && result.get("scenes").isJsonArray()) {
+            for (var el : result.getAsJsonArray("scenes")) {
+                if (el.isJsonObject()) sendApprovalFor(out, el.getAsJsonObject(), result);
+            }
+            return;
+        }
+        sendApprovalFor(out, result, result);
+    }
+
+    private static void sendApprovalFor(java.io.PrintWriter out, JsonObject item,
+                                        JsonObject parent) {
+        if (item == null || !item.has("jobId") || item.get("jobId").isJsonNull()) return;
+        JsonObject state = item.has("result") && item.get("result").isJsonObject()
+                ? item.getAsJsonObject("result") : item;
+        if (!"AWAITING_APPROVAL".equals(opt(state, "state"))) return;
+        String model = opt(state, "model");
+        if (model == null) model = opt(parent, "model");
+        String prompt = opt(state, "prompt");
+        if (prompt == null) prompt = opt(parent, "prompt");
+        JsonObject data = new JsonObject();
+        data.addProperty("jobId", state.get("jobId").getAsString());
+        data.addProperty("prompt", prompt == null ? "" : prompt);
+        data.addProperty("model", model == null ? "" : model);
+        long cost = 0;
+        String costKey = state.has("costCents") ? "costCents"
+                : state.has("costEstimate") ? "costEstimate" : null;
+        if (costKey != null) {
+            try {
+                cost = state.get(costKey).getAsLong();
+            } catch (Exception ignored) {
+            }
+        }
+        data.addProperty("costEstimate", cost);
+        send(out, "approval", data);
     }
 }

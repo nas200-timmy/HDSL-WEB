@@ -1,7 +1,7 @@
 // Studio 创作页——面板聊天布局：左侧会话栏、右侧消息流、底部结构化输入条。
 // 输入条保留旧 Studio 的“画幅 / 张数 / 草稿正式 / 估价”chips，并带标签说明。
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useStudio } from "../StudioContext";
 import {
@@ -21,8 +21,25 @@ import {
   type ProviderInfo,
 } from "../studioApi";
 import {
+  chatAttachmentDownloadUrl,
+  chatAttachmentText,
+  chatAttachmentUrl,
+  uploadChatAttachment,
+} from "../studioApi";
+import type { ChatAttachment } from "../../types";
+import { AttachmentChips } from "../../pages/chat/AttachmentChips";
+import { AttachmentPreview } from "../../pages/chat/AttachmentPreview";
+import { readAttachmentPreview } from "../../pages/chat/attachmentPreviewSetting";
+import { prepareImage } from "../../pages/chat/attachmentFiles";
+import {
+  CHAT_ATTACHMENT_ACCEPT,
+  LONG_TEXT_ATTACH_CHARS,
+  MAX_ATTACHMENTS,
+} from "../../pages/chat/attachmentLimits";
+import {
   AddIcon,
   ArrowForwardIcon,
+  AttachFileIcon,
   DeleteIcon,
   EditIcon,
   StyleIcon,
@@ -36,13 +53,22 @@ interface DisplayMessage {
   role: "user" | "assistant";
   content: string;
   /// 这条用户输入走的是哪条路：Agent 对话还是直接生成。
-  /// 直出结果不写会话，所以刷新后靠请求里的 direct- 前缀重建，这里标记出来给用户看。
+  /// 直出消息现在也落会话，读回来靠 tool_calls_json 里的 direct 标记识别。
   mode?: "agent" | "direct";
   reasoning?: string;
   approval?: { jobId: string; prompt?: string; model?: string };
   tools?: { name: string; result: Record<string, unknown> }[];
   images?: string[];
   videos?: string[];
+  /// 直出任务 id：既用于刷新后从 directHistory 兜底去重，也方便排查。
+  directJobId?: string;
+}
+
+/// 直出消息写在 tool_calls_json 里的标记：{"direct":true,"jobId":...,"assets":[...]}
+interface DirectMarker {
+  direct?: boolean;
+  jobId?: string;
+  assets?: { id: string; kind?: string }[];
 }
 
 const TOOL_LABEL: Record<string, string> = {
@@ -82,11 +108,26 @@ const RATIOS: { key: string; label: string; size: string }[] = [
 
 function parseTools(raw: string | null): { name: string; result: Record<string, unknown> }[] {
   if (!raw) return [];
+  type ToolLine = { name: string; result: Record<string, unknown> };
   try {
-    const arr = JSON.parse(raw) as { name: string; result: Record<string, unknown> }[];
-    return Array.isArray(arr) ? arr : [];
+    const parsed = JSON.parse(raw) as ToolLine[] | { tools?: ToolLine[] };
+    if (Array.isArray(parsed)) return parsed;
+    // 新版 assistant 消息把工具步骤放进 {"direct":false,"jobId":...,"tools":[...]}。
+    return Array.isArray(parsed?.tools) ? parsed.tools : [];
   } catch {
     return [];
+  }
+}
+
+/// 直出消息的标记是 JSON 对象（agent 消息的 toolCalls 是数组），两者不会混淆。
+function parseDirectMarker(raw: string | null | undefined): DirectMarker | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as DirectMarker;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    return parsed.direct ? parsed : null;
+  } catch {
+    return null;
   }
 }
 
@@ -102,6 +143,15 @@ export default function StudioCreatePage() {
   const [sending, setSending] = useState(false);
   const [mode, setMode] = useState<"image" | "video">("image");
   const [genMode, setGenMode] = useState<"agent" | "direct">("agent");
+  /// 附件沿用面板 Contract：ChatAttachment（id 就是素材 id）。
+  const [pending, setPending] = useState<ChatAttachment[]>([]);
+  const [preview, setPreview] = useState<ChatAttachment | null>(null);
+  const [previewEnabled] = useState(readAttachmentPreview);
+  const [uploading, setUploading] = useState(false);
+  const [composing, setComposing] = useState(false);
+  const [attachError, setAttachError] = useState<string | null>(null);
+  /// 长文本转附件时把原文留在本地，发送时并进 prompt（面板是把附件交给聊天后端）。
+  const attachmentTexts = useRef<Map<string, string>>(new Map());
 
   const [llmGroups, setLlmGroups] = useState<ModelGroup[]>([]);
   const modelCache = useRef<Record<string, string[]>>({});
@@ -119,6 +169,10 @@ export default function StudioCreatePage() {
 
   const abortRef = useRef<AbortController | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const fileRef = useRef<HTMLInputElement | null>(null);
+  /// 直出新建的会话要跳过紧接着的那次消息重载：本地已经先把用户消息和
+  /// 「已提交」占位画出来了，而服务端此刻可能才只写了一条用户消息。
+  const directSessionRef = useRef<string | null>(null);
   const timers = useRef<number[]>([]);
   /// jobId → 轮询定时器：批准/拒绝时能精确停掉对应任务，不用碰别的消息。
   const jobTimers = useRef<Map<string, number>>(new Map());
@@ -253,9 +307,22 @@ export default function StudioCreatePage() {
     void loadDirectHistory();
   }, [api]);
 
+  // 直出任务还在跑时切到别的会话：取消「刚建的会话」标记，回来时正常从
+  // 服务端读，而不是继续用内存里别的会话的消息。
+  useEffect(() => {
+    if (directSessionRef.current && directSessionRef.current !== sessionId) {
+      directSessionRef.current = null;
+    }
+  }, [sessionId]);
+
   useEffect(() => {
     if (!sessionId) {
       setMessages([]);
+      return;
+    }
+    // 直出刚建出来的会话且任务还在跑：本地消息是准的，别让还来不及落库的
+    // 服务端结果盖掉（StrictMode 下 effect 会跑两次，不能只跳过一次）。
+    if (directSessionRef.current === sessionId) {
       return;
     }
     api
@@ -267,15 +334,47 @@ export default function StudioCreatePage() {
             .map((m) => {
               const tools = parseTools(m.toolCalls);
               const media = extractMedia(tools);
+              const direct = parseDirectMarker(m.toolCalls);
+              const urlOf = (asset: { id: string }) =>
+                api.assetUrl(`api/assets/${asset.id}/file`);
+              // 服务端按 jobId 对账出的 assets 是刷新后的主来源；marker/assets
+              // 只是旧数据的兜底，同一 URL 去重。
+              const serverMedia = (m.assets ?? []).map((asset) => ({
+                kind: asset.kind,
+                url: urlOf(asset),
+              }));
+              // 服务端已经按 jobId 对账过就以它为准（含空结果，避免展示已删素材）；
+              // 只有在服务端没给 assets 字段时才用 marker 里的旧兜底。
+              const directMedia = m.assets == null
+                ? (direct?.assets ?? []).map((asset) => ({
+                    kind: asset.kind ?? "image",
+                    url: urlOf(asset),
+                  }))
+                : [];
+              const allMedia = [...media.images.map((url) => ({ kind: "image", url })),
+                ...media.videos.map((url) => ({ kind: "video", url })),
+                ...serverMedia, ...directMedia];
+              const images = Array.from(new Set(
+                allMedia.filter((item) => item.kind !== "video").map((item) => item.url)
+              ));
+              const videos = Array.from(new Set(
+                allMedia.filter((item) => item.kind === "video").map((item) => item.url)
+              ));
+              const failed = m.jobError != null
+                && ["FAILED", "BLOCKED", "REJECTED", "CANCELLED"].includes(m.jobState ?? "");
+              const content = failed && !(m.content ?? "").includes(m.jobError!)
+                ? `${m.content ?? ""}\n\n生成失败：${m.jobError}`.trim()
+                : (m.content ?? "");
               return {
                 id: m.id,
                 role: m.role as "user" | "assistant",
-                mode: m.role === "user" ? ("agent" as const) : undefined,
-                content: m.content ?? "",
+                mode: m.role === "user" ? (direct ? "direct" as const : "agent" as const) : undefined,
+                content,
                 reasoning: m.reasoning ?? undefined,
                 tools: tools.length > 0 ? tools : undefined,
-                images: media.images.length > 0 ? media.images : undefined,
-                videos: media.videos.length > 0 ? media.videos : undefined,
+                images: images.length > 0 ? images : undefined,
+                videos: videos.length > 0 ? videos : undefined,
+                directJobId: direct?.jobId ?? (direct ? m.jobId ?? undefined : undefined),
               };
             })
         );
@@ -324,6 +423,119 @@ export default function StudioCreatePage() {
       if (tool.name === "video_generate") videos.push(api.assetUrl(`api/assets/${assetId}/file`));
     }
     return { images, videos };
+  };
+
+  // ------------------------------------------------------------ 附件
+
+  const removePending = (id: string) => {
+    setPending((prev) => prev.filter((item) => item.id !== id));
+    attachmentTexts.current.delete(id);
+  };
+
+  /// 附件上传复用面板的 /api/chat/attachments 契约（见 studioApi.uploadChatAttachment）：
+  /// 图片先按面板规则压到 2048，返回的 id 直接就是 Studio 素材 id。
+  const addFiles = async (list: FileList | File[] | null) => {
+    if (!list) return;
+    setUploading(true);
+    setAttachError(null);
+    for (const file of Array.from(list)) {
+      if (file.size > 200 * 1024 * 1024) {
+        setAttachError(`「${file.name}」超过 200 MB`);
+        continue;
+      }
+      try {
+        const uploaded = await uploadChatAttachment(api, await prepareImage(file));
+        setPending((prev) => (prev.length >= MAX_ATTACHMENTS ? prev : [...prev, uploaded]));
+      } catch (error) {
+        setAttachError(`「${file.name}」上传失败：${(error as Error).message}`);
+      }
+    }
+    setUploading(false);
+  };
+
+  /// 长文本粘贴与面板同一条规则：超过 1800 字包成 .txt 附件。
+  const uploadText = async (value: string) => {
+    const name = `粘贴文本-${value.length}字.txt`;
+    const file = new File([value], name, { type: "text/plain" });
+    try {
+      const uploaded = await uploadChatAttachment(api, file);
+      attachmentTexts.current.set(uploaded.id, value);
+      setPending((prev) => (prev.length >= MAX_ATTACHMENTS ? prev : [...prev, uploaded]));
+    } catch (error) {
+      setAttachError(`长文本转附件失败：${(error as Error).message}`);
+    }
+  };
+
+  const openAttachment = (attachment: ChatAttachment) => {
+    if (previewEnabled) setPreview(attachment);
+    else window.open(chatAttachmentUrl(api, attachment.id), "_blank", "noopener,noreferrer");
+  };
+
+  /// 附件作为参考素材传给生成：视频当首帧（first），图片当主体（subject）。
+  const attachmentReferences = () =>
+    pending
+      .filter((item) => item.kind === "image" || item.kind === "video")
+      .map((item) => ({
+        assetId: item.id,
+        role: item.kind === "video" ? "first" : "subject",
+      }));
+
+  /// 文本附件的内容：发送时并进 prompt，历史里也就带得走。
+  const loadAttachmentText = useCallback(
+    (id: string, offset: number, limit: number) =>
+      chatAttachmentText(api, id, offset, limit),
+    [api]
+  );
+
+  const collectAttachmentText = async (): Promise<string> => {
+    const parts: string[] = [];
+    for (const item of pending) {
+      if (item.kind !== "text") continue;
+      let value = attachmentTexts.current.get(item.id);
+      if (value == null) {
+        try {
+          value = (await chatAttachmentText(api, item.id, 0, 256 * 1024)).text;
+        } catch {
+          value = "";
+        }
+      }
+      if (value) parts.push(`\n\n【附件：${item.name}】\n${value}`);
+    }
+    return parts.join("");
+  };
+
+  /// 直出消息落会话（message 表），刷新后还能看到。
+  const persistMessage = async (
+    conversationId: string,
+    role: "user" | "assistant",
+    content: string,
+    marker?: DirectMarker
+  ) => {
+    try {
+      await api.post(`chat/conversations/${conversationId}/messages`, {
+        role,
+        content,
+        ...(marker ? { toolCallsJson: JSON.stringify(marker) } : {}),
+      });
+    } catch {
+      /* 落档失败不影响本地展示；directHistory 仍能兜底 */
+    }
+  };
+
+  /// 直出第一次发送时才建会话；已有会话直接复用。
+  const ensureDirectSession = async (prompt: string): Promise<string | null> => {
+    if (sessionId) return sessionId;
+    try {
+      const created = await api.post<{ id: string }>("chat/conversations", {
+        title: prompt.slice(0, 24) || "新创作",
+      });
+      directSessionRef.current = created.id;
+      setSessionId(created.id);
+      await loadSessions();
+      return created.id;
+    } catch {
+      return null;
+    }
   };
 
   // ------------------------------------------------------------ 交互
@@ -407,7 +619,11 @@ export default function StudioCreatePage() {
   };
 
   /// 直接生成：不经过语言模型，按输入条的参数建任务，轮询到完成后把产物拉回对话。
-  const directSend = async (prompt: string) => {
+  /// 用户提示词与最终结果各写一条 message——刷新后从会话里读回，不再只靠 directHistory。
+  const directSend = async (
+    prompt: string,
+    references: { assetId: string; role: string }[]
+  ) => {
     const [provider, model] = mediaPick ? mediaPick.split("|") : [];
     const asstId = `direct-${Date.now()}`;
     const userMsg: DisplayMessage = { id: `user-${Date.now()}`, role: "user", content: prompt, mode: "direct" };
@@ -417,10 +633,19 @@ export default function StudioCreatePage() {
     }
     setSending(true);
     setText("");
+    setPending([]);
+    attachmentTexts.current.clear();
+    setAttachError(null);
     setMessages((prev) => [...prev, userMsg, {
       id: asstId, role: "assistant", mode: "direct",
       content: `已提交任务（${providerLabel(provider)} / ${model}）…`,
     }]);
+
+    const conversationId = await ensureDirectSession(prompt);
+    if (conversationId) {
+      await persistMessage(conversationId, "user", prompt, { direct: true });
+    }
+
     try {
       const params: Record<string, unknown> = { prompt, size, quality };
       if (mode === "image") params.n = count;
@@ -430,8 +655,12 @@ export default function StudioCreatePage() {
         provider,
         model,
         params,
+        ...(references.length > 0 ? { references } : {}),
       });
+      setMessages((prev) => prev.map((m) => (m.id === asstId ? { ...m, directJobId: job.id } : m)));
+      let finalized = false;
       const timer = window.setInterval(async () => {
+        if (finalized) return;
         try {
           const current = await api.get<Job>(`jobs/${job.id}`);
           const label = current.state === "QUEUED" ? "排队中…"
@@ -441,36 +670,54 @@ export default function StudioCreatePage() {
           setMessages((prev) => prev.map((m) => {
             if (m.id !== asstId) return m;
             if (current.state === "AWAITING_APPROVAL") {
-              let prompt = "";
+              let requestPrompt = "";
               try {
-                prompt = (JSON.parse(current.requestJson) as { prompt?: string }).prompt ?? "";
+                requestPrompt = (JSON.parse(current.requestJson) as { prompt?: string }).prompt ?? "";
               } catch { /* 非 JSON 配方 */ }
               return { ...m, content: "等待批准…", approval: {
-                jobId: current.id, prompt, model: current.model ?? undefined } };
+                jobId: current.id, prompt: requestPrompt, model: current.model ?? undefined } };
             }
             return { ...m, content: label };
           }));
           if (current.state === "DONE") {
+            finalized = true;
             stopJobPoll(job.id);
             const res = await api.get<Asset[] | { assets?: Asset[] }>(`assets?job=${job.id}`);
             const images: string[] = [];
             const videos: string[] = [];
+            const assets: { id: string; kind: string }[] = [];
             for (const asset of assetList(res)) {
               const url = api.assetUrl(`api/assets/${asset.id}/file`);
               if (asset.kind === "video") videos.push(url); else images.push(url);
+              assets.push({ id: asset.id, kind: asset.kind });
             }
+            const content = `生成完成（${fmtCents(current.costActual ?? current.costEstimate)}）· 任务 ${job.id}`;
             setMessages((prev) => prev.map((m) => m.id === asstId ? {
               ...m,
-              content: `生成完成（${fmtCents(current.costActual ?? current.costEstimate)}）`,
+              content,
               images: images.length > 0 ? images : undefined,
               videos: videos.length > 0 ? videos : undefined,
             } : m));
             setSending(false);
+            if (conversationId) {
+              await persistMessage(conversationId, "assistant", content,
+                { direct: true, jobId: job.id, assets });
+            }
+            directSessionRef.current = null;
+            void loadSessions();
           } else if (["FAILED", "CANCELLED", "BLOCKED", "REJECTED"].includes(current.state)) {
+            finalized = true;
             stopJobPoll(job.id);
+            const content = `生成失败：${current.errorMessage ?? current.state}`;
             setMessages((prev) => prev.map((m) => m.id === asstId
-              ? { ...m, content: `生成失败：${current.errorMessage ?? current.state}` } : m));
+              ? { ...m, content } : m));
             setSending(false);
+            if (conversationId) {
+              await persistMessage(conversationId, "assistant", content,
+                { direct: true, jobId: job.id, assets: [] });
+            }
+            directSessionRef.current = null;
+            void loadSessions();
           }
         } catch {
           /* 暂时读不到就继续轮询 */
@@ -478,26 +725,37 @@ export default function StudioCreatePage() {
       }, 2500);
       trackJobPoll(job.id, timer);
     } catch (error) {
+      const content = `提交失败：${(error as Error).message}`;
       setMessages((prev) => prev.map((m) => m.id === asstId
-        ? { ...m, content: `提交失败：${(error as Error).message}` } : m));
+        ? { ...m, content } : m));
       setSending(false);
+      if (conversationId) {
+        await persistMessage(conversationId, "assistant", content, { direct: true });
+      }
+      directSessionRef.current = null;
     }
   };
 
   const send = async () => {
     const prompt = text.trim();
-    if (!prompt || sending) return;
+    if ((!prompt && pending.length === 0) || sending) return;
+    const composed = prompt + (await collectAttachmentText());
+    if (!composed.trim()) return;
+    const references = attachmentReferences();
     if (genMode === "direct") {
-      await directSend(prompt);
+      await directSend(composed, references);
       return;
     }
     setSending(true);
     setText("");
+    setPending([]);
+    attachmentTexts.current.clear();
+    setAttachError(null);
 
     const asstId = `assistant-${Date.now()}`;
     setMessages((prev) => [
       ...prev,
-      { id: `user-${Date.now()}`, role: "user", content: prompt, mode: "agent" },
+      { id: `user-${Date.now()}`, role: "user", content: composed, mode: "agent" },
       { id: asstId, role: "assistant", content: "" },
     ]);
 
@@ -510,7 +768,7 @@ export default function StudioCreatePage() {
         api.apiUrl,
         {
           conversationId: sessionId,
-          content: prompt,
+          content: composed,
           llm: llmService || undefined,
           model: llmModel || undefined,
           reasoningEffort: effort || undefined,
@@ -519,6 +777,7 @@ export default function StudioCreatePage() {
           size,
           n: mode === "image" ? count : undefined,
           quality,
+          ...(references.length > 0 ? { references } : {}),
         },
         (event, data) => {
           const d = data as Record<string, unknown>;
@@ -552,17 +811,27 @@ export default function StudioCreatePage() {
             });
             return;
           }
+          // 审批统一由 JobEngine 产生：tool 事件之后紧跟 approval。
+          // 审批卡只认这个事件，不再从工具返回里猜。
+          if (event === "approval") {
+            const jobId = typeof d.jobId === "string" ? d.jobId : null;
+            if (!jobId) return;
+            setMessages((prev) => prev.map((m) => m.id === asstId ? {
+              ...m,
+              content: m.content || "已提交任务，等待批准…",
+              approval: {
+                jobId,
+                prompt: typeof d.prompt === "string" ? d.prompt : "",
+                model: typeof d.model === "string" ? d.model : undefined,
+              },
+            } : m));
+            pollJobMedia(asstId, jobId);
+            return;
+          }
           if (event === "tool" && d.tool) {
             const tool = d.tool as { name: string; result: Record<string, unknown> };
             const jobId = typeof tool.result?.jobId === "string" ? tool.result.jobId : null;
             if (jobId) pollJobMedia(asstId, jobId);
-            if (jobId && tool.result?.state === "AWAITING_APPROVAL") {
-              setMessages((prev) => prev.map((m) => m.id === asstId ? { ...m, approval: {
-                jobId,
-                prompt: typeof tool.result?.prompt === "string" ? tool.result.prompt : "",
-                model: typeof tool.result?.model === "string" ? tool.result.model : undefined,
-              } } : m));
-            }
             setMessages((prev) => {
               const last = prev[prev.length - 1];
               if (last?.role !== "assistant") return prev;
@@ -630,6 +899,16 @@ export default function StudioCreatePage() {
   };
 
   // ------------------------------------------------------------ 渲染
+
+  // directHistory 只是兜底：会话里已经落档的直出任务不再重复显示。
+  const persistedDirectJobs = new Set(
+    messages.map((msg) => msg.directJobId).filter((id): id is string => Boolean(id))
+  );
+  const fallbackMessages = directHistory.filter((msg) => {
+    const jobId = msg.id.replace(/^hist-[ua]-/, "");
+    return !persistedDirectJobs.has(jobId);
+  });
+  const shownMessages = messages.length > 0 ? messages : fallbackMessages;
 
   return (
     <div style={{ display: "flex", height: "100%", minHeight: 0 }}>
@@ -722,7 +1001,7 @@ export default function StudioCreatePage() {
       {/* 右：消息流 + 输入条 */}
       <div className="studio-main" style={{ flex: 1 }}>
         <div className="chat-scroll" ref={scrollRef} style={{ flex: 1, overflow: "auto", padding: "16px 0" }}>
-          {(messages.length > 0 ? messages : directHistory).length === 0 ? (
+          {shownMessages.length === 0 ? (
             <div className="chat-session-empty" style={{ paddingTop: 64 }}>
               <span className="chat-session-empty-icon">
                 <StyleIcon size={40} />
@@ -733,7 +1012,7 @@ export default function StudioCreatePage() {
               </span>
             </div>
           ) : (
-            (messages.length > 0 ? messages : directHistory).map((msg) => (
+            shownMessages.map((msg) => (
               <div key={msg.id} className={`chat-msg ${msg.role}`}>
                 <div className="chat-msg-avatar studio-avatar-wrap">
                   <span
@@ -881,7 +1160,35 @@ export default function StudioCreatePage() {
             <span className="studio-muted" style={{ fontSize: 12 }}>
               {genMode === "agent" ? "语言模型拆解需求，自动选模型并调用工具" : "不经过语言模型，按下面的参数直接出图 / 视频"}
             </span>
+            <span className="studio-composer-spacer" />
+            <input
+              ref={fileRef}
+              type="file"
+              accept={CHAT_ATTACHMENT_ACCEPT}
+              multiple
+              hidden
+              onChange={(event) => {
+                void addFiles(event.target.files);
+                event.target.value = "";
+              }}
+            />
+            <button
+              type="button"
+              className="btn btn-text studio-attach-btn"
+              title="添加图片 / 视频 / 文本附件"
+              disabled={sending || uploading}
+              onClick={() => fileRef.current?.click()}
+            >
+              <AttachFileIcon size={16} /> {uploading ? "上传中…" : "附件"}
+            </button>
           </div>
+          <AttachmentChips
+            attachments={pending}
+            resolveUrl={(id) => chatAttachmentUrl(api, id)}
+            onRemove={removePending}
+            onPreview={openAttachment}
+          />
+          {attachError && <div className="studio-note is-error">{attachError}</div>}
           <textarea
             className="studio-composer-input"
             value={text}
@@ -893,8 +1200,24 @@ export default function StudioCreatePage() {
             }
             disabled={sending}
             onChange={(event) => setText(event.target.value)}
+            onPaste={(event) => {
+              const files = Array.from(event.clipboardData.files);
+              if (files.length > 0) {
+                event.preventDefault();
+                void addFiles(files);
+                return;
+              }
+              // 与面板 Composer 同一条规则：超长粘贴转 .txt 附件，不灌满输入框。
+              const pasted = event.clipboardData.getData("text/plain");
+              if (pasted.length > LONG_TEXT_ATTACH_CHARS) {
+                event.preventDefault();
+                void uploadText(pasted);
+              }
+            }}
+            onCompositionStart={() => setComposing(true)}
+            onCompositionEnd={() => setComposing(false)}
             onKeyDown={(event) => {
-              if (event.key === "Enter" && !event.shiftKey) {
+              if (event.key === "Enter" && !event.shiftKey && !composing) {
                 event.preventDefault();
                 void send();
               }
@@ -996,13 +1319,27 @@ export default function StudioCreatePage() {
               ≈ {estimate != null ? `¥${(estimate / 100).toFixed(2)}` : "—"}
             </span>
 
-            <button className="btn btn-raised studio-send" onClick={() => void send()} disabled={sending || !text.trim()}>
+            <button
+              className="btn btn-raised studio-send"
+              onClick={() => void send()}
+              disabled={sending || (!text.trim() && pending.length === 0)}
+            >
               {sending ? "生成中…" : genMode === "direct" ? "生成" : "发送"}
               {!sending && <ArrowForwardIcon size={16} />}
             </button>
           </div>
         </div>
       </div>
+      {preview && (
+        <AttachmentPreview
+          key={preview.id}
+          attachment={preview}
+          onClose={() => setPreview(null)}
+          resolveUrl={(id) => chatAttachmentUrl(api, id)}
+          downloadUrl={(id) => chatAttachmentDownloadUrl(api, id)}
+          loadText={loadAttachmentText}
+        />
+      )}
     </div>
   );
 }

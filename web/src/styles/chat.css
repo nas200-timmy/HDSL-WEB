@@ -1315,6 +1315,14 @@
   max-width: 260px;
 }
 
+.chat-pending-chip.is-clickable {
+  cursor: pointer;
+}
+
+.chat-pending-chip.is-clickable:hover {
+  background: var(--monet-surface-container-highest, var(--monet-surface-container-high));
+}
+
 .chat-pending-kind {
   font-family: var(--font-mono);
   font-size: 9px;

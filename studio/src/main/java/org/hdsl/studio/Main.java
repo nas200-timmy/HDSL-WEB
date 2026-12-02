@@ -253,7 +253,7 @@ public final class Main {
         };
 
         StudioServer server = new StudioServer(ctx, config, new StudioServer.Wiring(
-                db, providers, mediaKeys, jobs, events, settings, llm, approvals,
+                db, artifacts, providers, mediaKeys, jobs, events, settings, llm, approvals,
                 new AuthServlet(db, sessions, new LoginRateLimit(),
                         config.mode() == DeploymentContext.Mode.STANDALONE),
                 new AssetsServlet(db, artifacts),

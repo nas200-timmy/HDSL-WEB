@@ -4,41 +4,11 @@ import { PopupItem, PopupMenu, PopupSep } from "../../components/PopupMenu";
 import { toast } from "../../store";
 import type { ChatAttachment } from "../../types";
 import { api } from "../../api";
+import { AttachmentChips } from "./AttachmentChips";
+import { isImageFile, prepareImage } from "./attachmentFiles";
+import { CHAT_ATTACHMENT_ACCEPT, LONG_TEXT_ATTACH_CHARS, MAX_ATTACHMENTS } from "./attachmentLimits";
 import { ModelPicker, type ModelGroup } from "./ModelPicker";
 import { ThinkingPicker } from "./ThinkingPicker";
-
-const IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif"];
-
-/** 大图在浏览器里压到最长边 2048、JPEG 0.85；GIF 与不支持 canvas 的环境原样上传。 */
-async function prepareImage(file: File): Promise<File> {
-  if (!file.type.startsWith("image/") || file.type === "image/gif"
-      || typeof createImageBitmap !== "function") {
-    return file;
-  }
-  try {
-    const bitmap = await createImageBitmap(file);
-    const max = 2048;
-    if (bitmap.width <= max && bitmap.height <= max && file.size <= 2 * 1024 * 1024) {
-      bitmap.close?.();
-      return file;
-    }
-    const scale = Math.min(1, max / Math.max(bitmap.width, bitmap.height));
-    const canvas = document.createElement("canvas");
-    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
-    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
-    const context = canvas.getContext("2d");
-    if (!context) return file;
-    context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-    bitmap.close?.();
-    const blob = await new Promise<Blob | null>((resolve) =>
-      canvas.toBlob(resolve, "image/jpeg", 0.85));
-    if (!blob) return file;
-    const stem = file.name.replace(/\.[^.]+$/, "") || "image";
-    return new File([blob], stem + ".jpg", { type: "image/jpeg" });
-  } catch {
-    return file;
-  }
-}
 
 /** 输入区：多行、附件、模型选择、发送/停止一体。 */
 export function Composer({
@@ -115,11 +85,11 @@ export function Composer({
   const addFiles = async (files: FileList | File[] | null) => {
     if (!files) return;
     for (const file of Array.from(files)) {
-      if (pending.length >= 8) {
-        toast("error", "单条消息最多 8 个附件");
+      if (pending.length >= MAX_ATTACHMENTS) {
+        toast("error", `单条消息最多 ${MAX_ATTACHMENTS} 个附件`);
         break;
       }
-      const image = IMAGE_TYPES.includes(file.type) || /\.(png|jpe?g|webp|gif)$/i.test(file.name);
+      const image = isImageFile(file);
       if (image && !canVision) {
         toast("error", "当前模型没有声明图片能力，先到聊天设置里打开或换模型");
         continue;
@@ -167,26 +137,11 @@ export function Composer({
         </div>
       )}
       {dragging && <div className="chat-drop-hint">松开上传附件</div>}
-      {pending.length > 0 && (
-        <div className="chat-pending">
-          {pending.map((attachment) => (
-            <span className="chat-pending-chip" key={attachment.id}>
-              {attachment.kind === "image" ? (
-                <img className="chat-pending-thumb" src={api.chat.attachmentUrl(attachment.id)} alt={attachment.name} />
-              ) : (
-                <span className="chat-pending-kind">{attachment.kind === "document" ? "DOC" : attachment.kind.toUpperCase()}</span>
-              )}
-              <span className="chat-pending-name">{attachment.name}</span>
-              {attachment.extractStatus === "failed" && (
-                <span className="chat-pending-warn" title={attachment.extractError ?? "文本抽取失败"}>!</span>
-              )}
-              <button className="chat-pending-remove" onClick={() => onRemove(attachment.id)} title="移除">
-                <CloseIcon size={12} />
-              </button>
-            </span>
-          ))}
-        </div>
-      )}
+      <AttachmentChips
+        attachments={pending}
+        resolveUrl={(id) => api.chat.attachmentUrl(id)}
+        onRemove={onRemove}
+      />
 
       {quickPhrases.length > 0 && !draft && (
         <div className="chat-quick">
@@ -215,7 +170,7 @@ export function Composer({
           }
           // 长文本粘贴不该灌满输入框：超过 1800 字直接转成 .txt 附件，模型看到的是附件
           const text = event.clipboardData.getData("text/plain");
-          if (text.length > 1800) {
+          if (text.length > LONG_TEXT_ATTACH_CHARS) {
             event.preventDefault();
             onUploadText(text);
           }
@@ -250,7 +205,7 @@ export function Composer({
             type="file"
             hidden
             multiple
-            accept=".png,.jpg,.jpeg,.webp,.gif,.pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.txt,.md,.csv,.json,.log,.yml,.yaml,.xml,.mp3,.wav,.mp4,.webm"
+            accept={CHAT_ATTACHMENT_ACCEPT}
             onChange={(event) => {
               void addFiles(event.target.files);
               event.target.value = "";

@@ -101,6 +101,8 @@ public final class StoryboardTool implements Tool {
             s.addProperty("prompt", shot.get("prompt").getAsString());
             s.addProperty("jobId", job.id());
             s.addProperty("state", job.state().name());
+            s.addProperty("model", model);
+            s.addProperty("costCents", job.costEstimate());
             out.add(s);
         }
         JsonObject result = new JsonObject();

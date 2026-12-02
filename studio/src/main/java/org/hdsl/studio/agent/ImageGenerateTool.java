@@ -99,6 +99,7 @@ public final class ImageGenerateTool implements Tool {
                 "agent-" + java.util.UUID.randomUUID());
         JsonObject out = new JsonObject();
         out.addProperty("jobId", job.id());
+        out.addProperty("prompt", params.get("prompt").getAsString());
         out.addProperty("n", params.get("n").getAsInt());
         out.addProperty("size", params.get("size").getAsString());
         out.addProperty("quality", params.has("quality") ? params.get("quality").getAsString() : "final");

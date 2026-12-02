@@ -78,9 +78,20 @@ public final class ArtifactStore {
             case "image/png" -> ".png";
             case "image/jpeg" -> ".jpg";
             case "image/webp" -> ".webp";
+            case "image/gif" -> ".gif";
             case "video/mp4" -> ".mp4";
+            case "video/webm" -> ".webm";
+            case "video/quicktime" -> ".mov";
+            case "video/x-matroska" -> ".mkv";
             case "audio/mpeg" -> ".mp3";
             case "audio/wav" -> ".wav";
+            case "audio/mp4", "audio/x-m4a" -> ".m4a";
+            case "audio/ogg" -> ".ogg";
+            case "text/plain" -> ".txt";
+            case "text/markdown" -> ".md";
+            case "text/csv" -> ".csv";
+            case "application/json" -> ".json";
+            case "application/pdf" -> ".pdf";
             default -> ".bin";
         };
     }

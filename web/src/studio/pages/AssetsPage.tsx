@@ -15,6 +15,7 @@ export default function StudioAssetsPage() {
   /// 任何失败（401、代理 502、超时）都显示成「0 个素材」，用户没有任何线索。
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
+  const [playing, setPlaying] = useState<Asset | null>(null);
   const [filter, setFilter] = useState<KindFilter>("all");
 
   const loadAssets = () => {
@@ -34,6 +35,15 @@ export default function StudioAssetsPage() {
   };
 
   useEffect(loadAssets, [api, filter]);
+
+  useEffect(() => {
+    if (!playing) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setPlaying(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [playing]);
 
   const selectedAsset = assets.find((a) => a.id === selected) ?? null;
 
@@ -109,10 +119,29 @@ export default function StudioAssetsPage() {
                 <div
                   key={asset.id}
                   className={`studio-asset-card${selected === asset.id ? " is-selected" : ""}`}
-                  onClick={() => setSelected(asset.id)}
+                  onClick={() => {
+                    // 视频点开直接播（与面板媒体库一致），详情仍可点右侧检查器。
+                    if (asset.kind === "video") setPlaying(asset);
+                    else setSelected(asset.id);
+                  }}
                 >
                   <div className="studio-asset-thumb">
-                    <img src={api.assetUrl(`api/assets/${asset.id}/thumb`)} alt={asset.prompt ?? ""} loading="lazy" />
+                    {asset.kind === "video" ? (
+                      <>
+                        <video
+                          src={api.assetUrl(`api/assets/${asset.id}/file`)}
+                          poster={api.assetUrl(`api/assets/${asset.id}/thumb`)}
+                          preload="metadata"
+                          muted
+                          playsInline
+                        />
+                        <span className="studio-asset-play">▶</span>
+                      </>
+                    ) : asset.kind === "audio" ? (
+                      <div className="studio-asset-play">♪</div>
+                    ) : (
+                      <img src={api.assetUrl(`api/assets/${asset.id}/thumb`)} alt={asset.prompt ?? ""} loading="lazy" />
+                    )}
                     {asset.favorite && (
                       <span className="studio-asset-star">
                         <StarIcon size={12} />
@@ -137,11 +166,29 @@ export default function StudioAssetsPage() {
             <button className="btn btn-text" onClick={() => setSelected(null)}>关闭</button>
           </div>
           <div style={{ padding: 16, flex: 1, overflow: "auto" }}>
-            <img
-              src={api.assetUrl(`api/assets/${selectedAsset.id}/file`)}
-              alt={selectedAsset.prompt ?? ""}
-              style={{ width: "100%", borderRadius: 4, border: "1px solid var(--monet-outline-variant)" }}
-            />
+            {selectedAsset.kind === "video" ? (
+              // 点开就用 controls 播放；poster 是后端 ffmpeg 抽的首帧，没有也能自己出帧。
+              <video
+                className="studio-inspector-media"
+                src={api.assetUrl(`api/assets/${selectedAsset.id}/file`)}
+                poster={api.assetUrl(`api/assets/${selectedAsset.id}/thumb`)}
+                controls
+                autoPlay
+                playsInline
+              />
+            ) : selectedAsset.kind === "audio" ? (
+              <audio
+                className="studio-inspector-media"
+                src={api.assetUrl(`api/assets/${selectedAsset.id}/file`)}
+                controls
+              />
+            ) : (
+              <img
+                src={api.assetUrl(`api/assets/${selectedAsset.id}/file`)}
+                alt={selectedAsset.prompt ?? ""}
+                style={{ width: "100%", borderRadius: 4, border: "1px solid var(--monet-outline-variant)" }}
+              />
+            )}
             <dl style={{ fontSize: 13, marginTop: 16, display: "grid", gridTemplateColumns: "72px 1fr", gap: "8px 12px" }}>
               <dt style={{ color: "var(--monet-on-surface-variant)" }}>提示词</dt>
               <dd style={{ margin: 0, whiteSpace: "pre-wrap" }}>{selectedAsset.prompt || "无"}</dd>
@@ -172,6 +219,38 @@ export default function StudioAssetsPage() {
             </button>
           </div>
         </aside>
+      )}
+
+      {playing && (
+        <div
+          className="media-player-backdrop"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setPlaying(null);
+          }}
+        >
+          <div className="media-player">
+            <header>
+              <div>
+                <div className="media-player-title">{playing.prompt || "视频预览"}</div>
+                <div className="media-player-meta">
+                  {[playing.provider, playing.model].filter(Boolean).join(" · ")}
+                </div>
+              </div>
+              <button type="button" className="icon-btn on-variant" onClick={() => setPlaying(null)} aria-label="关闭">
+                ✕
+              </button>
+            </header>
+            <div className="media-player-body">
+              <video
+                src={api.assetUrl(`api/assets/${playing.id}/file`)}
+                poster={api.assetUrl(`api/assets/${playing.id}/thumb`)}
+                controls
+                autoPlay
+                playsInline
+              />
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

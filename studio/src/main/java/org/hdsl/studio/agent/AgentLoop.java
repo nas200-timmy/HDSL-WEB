@@ -75,7 +75,6 @@ public final class AgentLoop {
     private final ToolRegistry tools;
     private final @Nullable Db db;
     private final @Nullable SettingsStore settings;
-    private final @Nullable ApprovalGate.Registry approvals;
     private final @Nullable org.hdsl.studio.llm.ModelsDevCatalog catalog;
     private final @Nullable ImageReader imageReader;
 
@@ -93,7 +92,9 @@ public final class AgentLoop {
                      @Nullable Db db,
                      @Nullable SettingsStore settings,
                      @Nullable ApprovalGate.Registry approvals) {
-        this(llm, tools, db, settings, approvals, null, null);
+        // 审批已统一到 JobEngine（agent 创建的生成任务直接进 AWAITING_APPROVAL）；
+        // approvals 参数保留只为装配兼容，agent 循环不再使用内存审批门。
+        this(llm, tools, db, settings, null, null, null);
     }
 
     public AgentLoop(LlmService llm, ToolRegistry tools,
@@ -106,7 +107,6 @@ public final class AgentLoop {
         this.tools = tools;
         this.db = db;
         this.settings = settings;
-        this.approvals = approvals;
         this.catalog = catalog;
         this.imageReader = imageReader;
     }
@@ -153,24 +153,10 @@ public final class AgentLoop {
         messages.add(sys);
         messages.addAll(history);
         java.util.Map<String, Integer> callCounts = new java.util.HashMap<>();
-        ApprovalGate.Gate gate = (tool, summary, context) -> {
-            if (approvals == null) return new ApprovalGate.Decision(false, "");
-            if (approvals.isSessionApproved(tool, context)) {
-                return new ApprovalGate.Decision(true, "");
-            }
-            ApprovalGate.Registry.Pending pending = approvals.open(tool, summary, context);
-            JsonObject info = new JsonObject();
-            info.addProperty("id", pending.id());
-            info.addProperty("tool", tool);
-            info.addProperty("summary", summary);
-            info.add("context", context);
-            info.addProperty("timeoutSeconds", 120);
-            sink.onApproval(info);
-            return approvals.await(pending.id(), 120_000);
-        };
-        // 媒体选择必须带进工具：之前只传了 identity/project/gate，mediaProvider/mediaModel
-        // 在 agent 里永远是 null，image_generate 每次都静默落到内置演示。
-        Tool.ToolContext runCtx = new Tool.ToolContext(ctx.identity(), ctx.projectId(), gate,
+        // 生成任务的审批不再在 agent 线程里 await 120s：JobEngine 一创建任务就按
+        // 阈值置 AWAITING_APPROVAL，审批卡由 ChatServlet 的 approval 事件驱动，
+        // 批准/拒绝直接作用于 /api/jobs。这里不传内存审批门（shell 等工具 fail closed）。
+        Tool.ToolContext runCtx = new Tool.ToolContext(ctx.identity(), ctx.projectId(), null,
                 ctx.mediaProvider(), ctx.mediaModel());
 
         for (int round = 0; round < MAX_ROUNDS; round++) {

@@ -1,9 +1,11 @@
 package org.hdsl.studio.http;
 
 import com.google.gson.JsonObject;
+import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServlet;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import jakarta.servlet.http.Part;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.file.Files;
@@ -11,17 +13,27 @@ import java.nio.file.Path;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
+import org.hdsl.studio.Identity;
 import org.hdsl.studio.asset.ArtifactStore;
+import org.hdsl.studio.asset.AttachmentTypes;
+import org.hdsl.studio.asset.VideoThumb;
 import org.hdsl.studio.server.Json;
 
 /**
  * /api/assets — search (q/kind/board/favorite/rating/color), file and thumb
- * download, meta update (favorite/rating/tags), recycle bin via deleted_at
- * (docs/studio.md §5/§6).
+ * download, meta update (favorite/rating/tags), multipart upload for the
+ * composer's attachments, recycle bin via deleted_at (docs/studio.md §5/§6).
+ *
+ * <p>视频没有现成缩略图时，/thumb 用 ffmpeg 抽首帧并缓存；ffmpeg 不存在
+ * 回 415，前端退回 &lt;video&gt; 元素自己显示首帧。
  */
 public final class AssetsServlet extends HttpServlet {
+
+    private static final Duration FFMPEG_TIMEOUT = Duration.ofSeconds(20);
 
     private final org.hdsl.studio.db.Db db;
     private final ArtifactStore store;
@@ -53,7 +65,14 @@ public final class AssetsServlet extends HttpServlet {
     }
 
     @Override
-    protected void doPost(HttpServletRequest req, HttpServletResponse res) throws IOException {
+    protected void doPost(HttpServletRequest req, HttpServletResponse res)
+            throws IOException, ServletException {
+        String path = req.getPathInfo() == null ? "" : req.getPathInfo();
+        // 输入条附件：multipart 上传落到资产目录，返回素材（assetId 即 id）。
+        if ("/upload".equals(path) || "/upload/".equals(path)) {
+            upload(req, res);
+            return;
+        }
         String id = pathId(req);
         if (id == null) {
             Json.error(res, 404, "invalid_params", "未知接口");
@@ -69,6 +88,109 @@ public final class AssetsServlet extends HttpServlet {
             }
         } catch (SQLException e) {
             Json.error(res, 500, "internal", "更新失败");
+        }
+    }
+
+    /**
+     * POST /api/assets/upload（multipart，字段名 file）— 图片 / 视频 / 音频 / 文本都收。
+     * 内容寻址：同一份内容已在库里就直接返回旧素材，不重复落盘。
+     */
+    private void upload(HttpServletRequest req, HttpServletResponse res)
+            throws IOException, ServletException {
+        Identity identity = (Identity) req.getAttribute("identity");
+        if (identity == null) {
+            Json.error(res, 401, "unauthorized", "未登录");
+            return;
+        }
+        Part part = null;
+        for (Part candidate : req.getParts()) {
+            if (candidate.getSubmittedFileName() == null) continue;
+            if ("file".equals(candidate.getName()) || part == null) part = candidate;
+            if ("file".equals(candidate.getName())) break;
+        }
+        if (part == null) {
+            Json.error(res, 400, "invalid_params", "缺少文件");
+            return;
+        }
+        String mime = AttachmentTypes.mimeOf(part.getSubmittedFileName(), part.getContentType());
+        if (mime == null) {
+            Json.error(res, 415, "unsupported_media_type", "只支持图片、视频或音频文件");
+            return;
+        }
+        byte[] bytes = part.getInputStream().readAllBytes();
+        if (bytes.length == 0) {
+            Json.error(res, 400, "invalid_params", "文件为空");
+            return;
+        }
+        try {
+            ArtifactStore.Stored stored = store.put(bytes, mime);
+            try (PreparedStatement ps = db.conn().prepareStatement(
+                    "SELECT id, kind, mime FROM asset WHERE sha256 = ? AND deleted_at IS NULL")) {
+                ps.setString(1, stored.sha256());
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (rs.next()) {
+                        Json.ok(res, uploadedJson(rs.getString(1), rs.getString(2),
+                                rs.getString(3), stored, true));
+                        return;
+                    }
+                }
+            }
+            String id = UUID.randomUUID().toString();
+            String kind = AttachmentTypes.kindOf(mime);
+            db.writeLock().lock();
+            try (PreparedStatement ps = db.conn().prepareStatement("""
+                    INSERT INTO asset(id, project_id, job_id, owner_id, kind, sha256, path,
+                        thumb_path, mime, width, height, dominant_color, phash, source, created_at)
+                    VALUES(?,NULL,NULL,?,?,?,?,?,?,?,?,?,?,'uploaded',?)""")) {
+                ps.setString(1, id);
+                ps.setString(2, identity.id());
+                ps.setString(3, kind);
+                ps.setString(4, stored.sha256());
+                ps.setString(5, stored.relPath());
+                ps.setString(6, stored.relThumbPath());
+                ps.setString(7, mime);
+                if (stored.width() != null) ps.setInt(8, stored.width()); else ps.setNull(8, 0);
+                if (stored.height() != null) ps.setInt(9, stored.height()); else ps.setNull(9, 0);
+                ps.setString(10, stored.dominantColor());
+                if (stored.phash() != null) ps.setLong(11, stored.phash()); else ps.setNull(11, 0);
+                ps.setLong(12, System.currentTimeMillis());
+                ps.executeUpdate();
+            } finally {
+                db.writeLock().unlock();
+            }
+            audit(identity, id);
+            Json.ok(res, uploadedJson(id, kind, mime, stored, false));
+        } catch (SQLException e) {
+            Json.error(res, 500, "internal", "保存素材失败");
+        } catch (IOException e) {
+            Json.error(res, 500, "internal", "写入素材文件失败");
+        }
+    }
+
+    private static JsonObject uploadedJson(String id, String kind, String mime,
+                                           ArtifactStore.Stored stored, boolean deduplicated) {
+        JsonObject o = new JsonObject();
+        o.addProperty("id", id);
+        o.addProperty("assetId", id);
+        o.addProperty("kind", kind);
+        o.addProperty("mime", mime);
+        o.addProperty("width", stored.width());
+        o.addProperty("height", stored.height());
+        o.addProperty("deduplicated", deduplicated);
+        return o;
+    }
+
+    private void audit(Identity identity, String assetId) {
+        try (PreparedStatement ps = db.conn().prepareStatement(
+                "INSERT INTO audit(id, owner_id, action, subject, detail_json, ip, created_at)"
+                        + " VALUES(?,?,?,?,NULL,NULL,?)")) {
+            ps.setString(1, UUID.randomUUID().toString());
+            ps.setString(2, identity.id());
+            ps.setString(3, "asset.upload");
+            ps.setString(4, assetId);
+            ps.setLong(5, System.currentTimeMillis());
+            ps.executeUpdate();
+        } catch (SQLException ignored) {
         }
     }
 
@@ -91,6 +213,10 @@ public final class AssetsServlet extends HttpServlet {
         if (kind != null && !kind.isBlank()) {
             sql.append(" AND kind = ?");
             args.add(kind);
+        } else {
+            // 输入条的长文本附件也存进 asset（kind=text）以便按 id 引用；它们不是
+            // 作品，默认不进素材库列表。
+            sql.append(" AND kind != 'text'");
         }
         if ("1".equals(req.getParameter("favorite"))) {
             sql.append(" AND favorite = 1");
@@ -246,19 +372,21 @@ public final class AssetsServlet extends HttpServlet {
 
     private void sendFile(HttpServletRequest req, HttpServletResponse res, String id, boolean thumb)
             throws SQLException, IOException {
-        String col = thumb ? "thumb_path" : "path";
         String rel;
+        String thumbRel;
         String mime;
         try (PreparedStatement ps = db.conn().prepareStatement(
-                "SELECT " + col + ", mime FROM asset WHERE id = ? AND deleted_at IS NULL")) {
+                "SELECT path, thumb_path, mime FROM asset"
+                        + " WHERE id = ? AND deleted_at IS NULL")) {
             ps.setString(1, id);
             try (ResultSet rs = ps.executeQuery()) {
-                if (!rs.next() || rs.getString(1) == null) {
+                if (!rs.next()) {
                     res.sendError(404);
                     return;
                 }
                 rel = rs.getString(1);
-                mime = thumb ? "image/png" : rs.getString(2);
+                thumbRel = rs.getString(2);
+                mime = rs.getString(3);
             }
         }
         Path file = store.resolve(rel);
@@ -266,12 +394,70 @@ public final class AssetsServlet extends HttpServlet {
             res.sendError(404);
             return;
         }
-        res.setContentType(mime);
+        String type;
+        Path payload;
+        if (!thumb) {
+            payload = file;
+            type = mime;
+        } else if (thumbRel != null && Files.exists(store.resolve(thumbRel))) {
+            payload = store.resolve(thumbRel);
+            type = "image/png";
+        } else if (mime != null && mime.startsWith("video/")) {
+            // 视频没有随上传生成缩略图（ffmpeg 可能不在），按需抽首帧并缓存。
+            ThumbResult generated = videoThumb(id, file);
+            if (generated.path() == null) {
+                // 没有 ffmpeg → 415；前端 onError 后退回 <video> 自己显示首帧。
+                // 有 ffmpeg 但抽帧失败 → 404（这个视频确实没有可用的缩略图）。
+                res.sendError(generated.noFfmpeg() ? 415 : 404);
+                return;
+            }
+            payload = generated.path();
+            type = "image/png";
+        } else {
+            res.sendError(404);
+            return;
+        }
+        res.setContentType(type);
         res.setHeader("Cache-Control", "private, max-age=31536000, immutable");
         res.setHeader("X-Content-Type-Options", "nosniff");
-        res.setContentLengthLong(Files.size(file));
+        res.setContentLengthLong(Files.size(payload));
         try (OutputStream out = res.getOutputStream()) {
-            Files.copy(file, out);
+            Files.copy(payload, out);
+        }
+    }
+
+    private record ThumbResult(Path path, boolean noFfmpeg) {}
+
+    /** 视频首帧缩略图：缓存到 assets/.thumbs/ffmpeg/&lt;assetId&gt;.png，并回写 thumb_path。 */
+    private ThumbResult videoThumb(String assetId, Path video) throws SQLException {
+        Path cacheDir = store.root().resolve(".thumbs/ffmpeg");
+        Path cached = cacheDir.resolve(assetId + ".png");
+        try {
+            if (Files.isRegularFile(cached) && Files.size(cached) > 0) {
+                return new ThumbResult(cached, false);
+            }
+            Files.createDirectories(cacheDir);
+            Path temp = Files.createTempFile(store.root().resolve(".thumbs"), "video-", ".png");
+            try {
+                VideoThumb.Status status = VideoThumb.extract(video, temp, FFMPEG_TIMEOUT);
+                if (status == VideoThumb.Status.NO_FFMPEG) {
+                    return new ThumbResult(null, true);
+                }
+                if (status != VideoThumb.Status.OK) return new ThumbResult(null, false);
+                // 同名并发请求：文件系统层面的原子替换，谁后到谁赢，内容一样。
+                Files.move(temp, cached, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            } finally {
+                Files.deleteIfExists(temp);
+            }
+            try (PreparedStatement ps = db.conn().prepareStatement(
+                    "UPDATE asset SET thumb_path = ? WHERE id = ?")) {
+                ps.setString(1, ".thumbs/ffmpeg/" + assetId + ".png");
+                ps.setString(2, assetId);
+                ps.executeUpdate();
+            }
+            return new ThumbResult(cached, false);
+        } catch (IOException e) {
+            return new ThumbResult(null, false);
         }
     }
 

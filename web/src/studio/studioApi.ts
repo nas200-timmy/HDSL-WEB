@@ -4,6 +4,7 @@
 
 import { withBase } from "../base";
 import { isElevationRequired, requestDeveloperPassword } from "../elevation";
+import type { ChatAttachment, ChatAttachmentText } from "../types";
 
 export class StudioApiError extends Error {
   code: string;
@@ -39,6 +40,24 @@ export function createStudioApi(instanceId: string) {
     return data as T;
   }
 
+  /** multipart 上传（输入条附件）：不走 JSON，也要跟普通请求一样处理提权重试。 */
+  async function uploadOnce<T>(path: string, form: FormData): Promise<T> {
+    const url = withBase(`${prefix}api/${path}`);
+    const res = await fetch(url, {
+      method: "POST",
+      body: form,
+      credentials: "same-origin",
+    });
+    const text = await res.text();
+    const data = text ? JSON.parse(text) : {};
+    if (!res.ok) {
+      const code = data.error ?? "internal";
+      const message = data.message ?? res.statusText;
+      throw new StudioApiError(res.status, code, `${code}: ${message}`);
+    }
+    return data as T;
+  }
+
   async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
     try {
       return await fetchOnce<T>(method, path, body);
@@ -52,11 +71,26 @@ export function createStudioApi(instanceId: string) {
     }
   }
 
+  async function upload<T>(path: string, file: File): Promise<T> {
+    const form = new FormData();
+    form.append("file", file);
+    try {
+      return await uploadOnce<T>(path, form);
+    } catch (error) {
+      if (isElevationRequired(error) && (await requestDeveloperPassword())) {
+        return await uploadOnce<T>(path, form);
+      }
+      throw error;
+    }
+  }
+
   return {
     get: <T>(path: string) => request<T>("GET", path),
     post: <T>(path: string, body?: unknown) => request<T>("POST", path, body),
     put: <T>(path: string, body?: unknown) => request<T>("PUT", path, body),
     delete: <T>(path: string) => request<T>("DELETE", path),
+    /** multipart 上传单个文件（输入条附件） */
+    upload: <T>(path: string, file: File) => upload<T>(path, file),
     /** 获取实例代理下的资源 URL（缩略图、产物文件等） */
     assetUrl: (path: string) => withBase(`${prefix}${path}`),
     /** 实例代理下的 API URL（给 SSE/fetch 用） */
@@ -238,12 +272,71 @@ export interface ChatMessage {
   reasoning: string | null;
   toolCalls: string | null;
   createdAt: number;
+  /** 会话读取时按 tool_calls_json 里的 jobId 对账出来的任务信息。 */
+  jobId?: string | null;
+  jobState?: string | null;
+  jobError?: string | null;
+  /** DONE 任务的产物（按 job_id 查 asset 表），刷新后直接渲染。 */
+  assets?: {
+    id: string;
+    kind: string;
+    mime?: string | null;
+    width?: number | null;
+    height?: number | null;
+    prompt?: string | null;
+  }[];
 }
 
 export interface ChatSessionDetail {
   id: string;
   title: string;
   messages: ChatMessage[];
+}
+
+/** 附件上传结果（POST /api/assets/upload）；`id` 与 `assetId` 同值。 */
+export interface UploadedAsset {
+  id: string;
+  assetId?: string;
+  kind: string;
+  mime: string;
+  width?: number | null;
+  height?: number | null;
+  deduplicated?: boolean;
+}
+
+/** GET/POST /api/chat/settings */
+export interface ChatSettings {
+  directInContext: boolean;
+}
+
+/**
+ * 输入条附件：与面板同一个接口契约（POST /api/chat/attachments，multipart
+ * 字段 file），返回的 `id` 同时就是 Studio 素材 id，可当 references 的 assetId。
+ */
+export function uploadChatAttachment(api: StudioApi, file: File): Promise<ChatAttachment> {
+  return api.upload<ChatAttachment>("chat/attachments", file);
+}
+
+/** 附件的原文件 URL（图片/视频/PDF 预览、文本读取都走它）。 */
+export function chatAttachmentUrl(api: StudioApi, id: string): string {
+  return api.assetUrl(`api/chat/attachments/${encodeURIComponent(id)}`);
+}
+
+/** 附件下载 URL（Content-Disposition: attachment）。 */
+export function chatAttachmentDownloadUrl(api: StudioApi, id: string): string {
+  return api.assetUrl(`api/chat/attachments/${encodeURIComponent(id)}?download=1`);
+}
+
+/** 文本附件分页读取（AttachmentPreview 复用面板组件时用）。 */
+export function chatAttachmentText(
+  api: StudioApi,
+  id: string,
+  offset: number,
+  limit: number
+): Promise<ChatAttachmentText> {
+  return api.get<ChatAttachmentText>(
+    `chat/attachments/${encodeURIComponent(id)}/text?offset=${offset}&limit=${limit}`
+  );
 }
 
 /** `/api/assets` 直接返回数组；历史实现也有 `{assets}` 的包法，两种都收。 */

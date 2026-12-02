@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { useStudio } from "../StudioContext";
 import { api as panelApi } from "../../api";
-import { providerLabel, type LlmProfileInfo, type ProviderInfo } from "../studioApi";
+import { providerLabel, type ChatSettings, type LlmProfileInfo, type ProviderInfo } from "../studioApi";
 import { AddIcon, DeleteIcon, RefreshIcon } from "../../components/icons";
 
 interface PeerInfo {
@@ -54,6 +54,8 @@ export default function StudioSettingsPage() {
   const [editModel, setEditModel] = useState("");
   const [editBase, setEditBase] = useState("");
   const [peers, setPeers] = useState<PeerInfo[]>([]);
+  const [chatSettings, setChatSettings] = useState<ChatSettings | null>(null);
+  const [savingChat, setSavingChat] = useState(false);
   const [loading, setLoading] = useState(true);
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const [busy, setBusy] = useState<Record<string, boolean>>({});
@@ -76,13 +78,32 @@ export default function StudioSettingsPage() {
     Promise.all([
       loadProviders(),
       loadServices(),
+      api.get<ChatSettings>("chat/settings").catch(() => null),
       panelApi.studioPeers().then((r) => r.peers).catch(() => [] as PeerInfo[]),
     ])
-      .then(([, , prs]) => {
+      .then(([, , settings, prs]) => {
+        setChatSettings(settings);
         setPeers(prs);
       })
       .finally(() => setLoading(false));
   }, [api]);
+
+  const toggleDirectInContext = async (next: boolean) => {
+    const previous = chatSettings;
+    setChatSettings({ directInContext: next });
+    setSavingChat(true);
+    setFeedbackFor("chat", null);
+    try {
+      const saved = await api.post<ChatSettings>("chat/settings", { directInContext: next });
+      setChatSettings(saved);
+      setFeedbackFor("chat", { tone: "ok", text: "已保存" });
+    } catch (error) {
+      setChatSettings(previous);
+      setFeedbackFor("chat", { tone: "error", text: `保存失败：${(error as Error).message}` });
+    } finally {
+      setSavingChat(false);
+    }
+  };
 
   const testService = async (service: LlmProfileInfo) => {
     setBusy((current) => ({ ...current, [`llm:${service.id}`]: true }));
@@ -443,6 +464,35 @@ export default function StudioSettingsPage() {
             </div>
           );
         })}
+      </section>
+
+      {/* 对话与上下文 */}
+      <section className="card studio-section">
+        <header className="studio-section-head">
+          <div>
+            <h3>对话与上下文</h3>
+            <p className="studio-muted">
+              「直接生成」产生的提示词和结果会留档在会话里，但默认不回灌给语言模型。
+            </p>
+          </div>
+        </header>
+
+        <label className="studio-chat-settings-row">
+          <input
+            type="checkbox"
+            checked={chatSettings?.directInContext ?? false}
+            disabled={savingChat || !chatSettings}
+            onChange={(event) => void toggleDirectInContext(event.target.checked)}
+          />
+          <span className="studio-row-main">
+            <span className="studio-row-title">直出结果进入模型上下文</span>
+            <span className="studio-row-sub">
+              打开后，同一会话里直出产生的消息会作为历史发给语言模型；默认关闭，
+              避免「直接生成」的内容被模型当成对话上下文。
+            </span>
+          </span>
+        </label>
+        {feedback.chat && <div className={`studio-note is-${feedback.chat.tone}`}>{feedback.chat.text}</div>}
       </section>
 
       {/* 同伴实例 */}

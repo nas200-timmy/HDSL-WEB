@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import type { ChatAttachment } from "../../types";
+import type { ChatAttachment, ChatAttachmentText } from "../../types";
 import { api } from "../../api";
 import { CloseIcon, DownloadIcon } from "../../components/icons";
 
@@ -106,16 +106,25 @@ function kindLabel(kind: string): string {
 export function AttachmentPreview({
   attachment,
   onClose,
+  resolveUrl,
+  downloadUrl,
+  loadText,
 }: {
   attachment: ChatAttachment;
   onClose: () => void;
+  /** 资源 URL：Studio 走 /i/<id>/api/chat/attachments/{id}，面板走自己的 API。 */
+  resolveUrl?: (id: string) => string;
+  downloadUrl?: (id: string, name: string) => string;
+  /** 文本分页读取；不传就用面板的 /api/chat/attachments/{id}/text。 */
+  loadText?: (id: string, offset: number, limit: number) => Promise<ChatAttachmentText>;
 }) {
   const isPdf = attachment.mime === "application/pdf";
   const textual = !isPdf && (attachment.kind === "text" || attachment.kind === "document");
   const isCsv = attachment.kind === "text"
     && (attachment.mime === "text/csv" || attachment.name.toLowerCase().endsWith(".csv"));
   const pageSize = isCsv ? CSV_CHARS : PAGE_CHARS;
-  const url = api.chat.attachmentUrl(attachment.id);
+  const url = resolveUrl ? resolveUrl(attachment.id) : api.chat.attachmentUrl(attachment.id);
+  const fetchText = loadText ?? api.chat.attachmentText;
 
   const [view, setView] = useState<"table" | "raw">("table");
   const [text, setText] = useState("");
@@ -142,7 +151,7 @@ export function AttachmentPreview({
     setCharset("");
     setError(null);
     setLoading(true);
-    api.chat.attachmentText(attachment.id, 0, pageSize)
+    fetchText(attachment.id, 0, pageSize)
       .then((page) => {
         if (cancelled) return;
         setText(page.text);
@@ -159,13 +168,13 @@ export function AttachmentPreview({
     return () => {
       cancelled = true;
     };
-  }, [attachment.id, textual, pageSize]);
+  }, [attachment.id, textual, pageSize, fetchText]);
 
   const loadMore = async () => {
     if (loading || !hasMore) return;
     setLoading(true);
     try {
-      const page = await api.chat.attachmentText(attachment.id, nextOffset, pageSize);
+      const page = await fetchText(attachment.id, nextOffset, pageSize);
       setText((current) => current + page.text);
       setHasMore(page.hasMore);
       setNextOffset(page.nextOffset);
@@ -206,7 +215,8 @@ export function AttachmentPreview({
         </a>
         <a
           className="chat-preview-action"
-          href={api.chat.attachmentDownloadUrl(attachment.id)}
+          href={downloadUrl ? downloadUrl(attachment.id, attachment.name)
+            : api.chat.attachmentDownloadUrl(attachment.id)}
           download={attachment.name}
         >
           <DownloadIcon size={15} />
