@@ -1,0 +1,233 @@
+// Studio API 客户端——走面板的实例代理（/i/<instanceId>/api/...）
+// Studio 的后端仍然独立运行，但前端已经合并进面板 SPA，
+// 所有 API 调用都通过面板的 Jetty 反代到 Studio 的进程。
+
+import { withBase } from "../base";
+
+export class StudioApiError extends Error {
+  code: string;
+  status: number;
+  constructor(status: number, code: string, message: string) {
+    super(message);
+    this.status = status;
+    this.code = code;
+    this.name = "StudioApiError";
+  }
+}
+
+/** 创建一个绑定到特定实例的 Studio API 客户端 */
+export function createStudioApi(instanceId: string) {
+  const prefix = `/i/${instanceId}/`;
+
+  async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+    const url = withBase(`${prefix}api/${path}`);
+    const res = await fetch(url, {
+      method,
+      headers: body ? { "Content-Type": "application/json" } : undefined,
+      body: body ? JSON.stringify(body) : undefined,
+      credentials: "same-origin",
+    });
+    const text = await res.text();
+    const data = text ? JSON.parse(text) : {};
+    if (!res.ok) throw new StudioApiError(res.status, data.error ?? "internal", data.message ?? res.statusText);
+    return data as T;
+  }
+
+  return {
+    get: <T>(path: string) => request<T>("GET", path),
+    post: <T>(path: string, body?: unknown) => request<T>("POST", path, body),
+    put: <T>(path: string, body?: unknown) => request<T>("PUT", path, body),
+    delete: <T>(path: string) => request<T>("DELETE", path),
+    /** 获取实例代理下的资源 URL（缩略图、产物文件等） */
+    assetUrl: (path: string) => withBase(`${prefix}${path}`),
+    /** 实例代理下的 API URL（给 SSE/fetch 用） */
+    apiUrl: (path: string) => withBase(`${prefix}api/${path}`),
+  };
+}
+
+export type StudioApi = ReturnType<typeof createStudioApi>;
+
+// ============ 类型定义（从 Studio 原版 api.ts 搬过来）============
+
+export interface Job {
+  id: string;
+  projectId: string | null;
+  actor: string;
+  kind: string;
+  provider: string;
+  model: string;
+  requestJson: string;
+  state: string;
+  progress: number;
+  queuePosition: number | null;
+  costEstimate: number;
+  costActual: number | null;
+  errorCode: string | null;
+  errorMessage: string | null;
+  clientRequestId: string;
+  attempts: number;
+  createdAt: number;
+  startedAt: number | null;
+  finishedAt: number | null;
+}
+
+export interface Asset {
+  id: string;
+  kind: string;
+  mime: string;
+  width: number | null;
+  height: number | null;
+  dominantColor: string | null;
+  prompt: string | null;
+  model: string | null;
+  provider: string | null;
+  seed: number | null;
+  paramsJson: string | null;
+  parentAssetId: string | null;
+  jobId: string | null;
+  favorite: boolean;
+  rating: number;
+  tags: string;
+  createdAt: number;
+}
+
+export interface ProviderInfo {
+  id: string;
+  label: string;
+  configured: boolean;
+  capabilities: string[];
+  models: { id: string; label: string; capabilities: string[] }[];
+}
+
+export interface LlmProfileInfo {
+  id: string;
+  label: string;
+  builtin: boolean;
+  configured: boolean;
+  model: string;
+  baseUrl: string;
+  keyTail: string;
+}
+
+export interface ChatSession {
+  id: string;
+  title: string;
+  createdAt: number;
+  updatedAt: number;
+  llmService: string | null;
+  llmModel: string | null;
+  mediaProvider: string | null;
+  mediaModel: string | null;
+}
+
+export interface ChatMessage {
+  id: string;
+  role: "user" | "assistant" | "system";
+  content: string | null;
+  reasoning: string | null;
+  toolCalls: string | null;
+  createdAt: number;
+}
+
+export interface ChatSessionDetail {
+  id: string;
+  title: string;
+  messages: ChatMessage[];
+}
+
+export function fmtCents(cents: number): string {
+  return `¥${(cents / 100).toFixed(2)}`;
+}
+
+export function newClientRequestId(): string {
+  return crypto.randomUUID();
+}
+
+/** 模型能力标签（vision/reasoning/tools） */
+export async function llmModelCaps(
+  api: StudioApi,
+  serviceId: string
+): Promise<Record<string, { vision?: boolean; reasoning?: boolean; tools?: boolean }>> {
+  return api.get(`llm/models/caps?service=${encodeURIComponent(serviceId)}`);
+}
+
+/** 拉取（或读缓存）某个语言模型服务的模型列表 */
+export async function llmModels(
+  api: StudioApi,
+  serviceId: string,
+  refresh = false
+): Promise<{ models: string[]; fetchedAt: number }> {
+  return api.post("llm/services/models", { id: serviceId, refresh });
+}
+
+/** 流式聊天（SSE） */
+export function streamChat(
+  apiUrl: (path: string) => string,
+  body: {
+    conversationId: string | null;
+    content: string;
+    llm?: string;
+    model?: string;
+    reasoningEffort?: string;
+    mediaProvider?: string;
+    mediaModel?: string;
+    clientRequestId?: string;
+    references?: { role: string; assetId: string }[];
+  },
+  onEvent: (event: string, data: unknown) => void,
+  signal?: AbortSignal
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const url = apiUrl("chat");
+    const fetchPromise = fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      credentials: "same-origin",
+      signal,
+    });
+
+    fetchPromise
+      .then(async (res) => {
+        if (!res.ok) {
+          const text = await res.text();
+          reject(new Error(`HTTP ${res.status}: ${text}`));
+          return;
+        }
+        const reader = res.body?.getReader();
+        if (!reader) {
+          reject(new Error("No response body"));
+          return;
+        }
+        const decoder = new TextDecoder();
+        let buffer = "";
+        let conversationId = "";
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split("\n");
+          buffer = lines.pop() || "";
+
+          for (const line of lines) {
+            if (line.startsWith("event:")) {
+              const event = line.slice(6).trim();
+              onEvent("event", event);
+            } else if (line.startsWith("data:")) {
+              const data = line.slice(5).trim();
+              try {
+                const parsed = JSON.parse(data);
+                if (parsed.conversationId) conversationId = parsed.conversationId;
+                onEvent("data", parsed);
+              } catch {
+                onEvent("data", data);
+              }
+            }
+          }
+        }
+        resolve(conversationId);
+      })
+      .catch(reject);
+  });
+}

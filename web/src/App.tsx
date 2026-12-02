@@ -25,6 +25,12 @@ import { McSeedPreviewPage } from "./pages/McSeedPreviewPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { SetupPage } from "./pages/SetupPage";
 import { TranscodePage } from "./pages/TranscodePage";
+import { StudioPage } from "./studio/StudioPage";
+import StudioCreatePage from "./studio/pages/CreatePage";
+import StudioAssetsPage from "./studio/pages/AssetsPage";
+import StudioQueuePage from "./studio/pages/QueuePage";
+import StudioStylesPage from "./studio/pages/StylesPage";
+import StudioSettingsPage from "./studio/pages/SettingsPage";
 import { bootstrap, useAppState } from "./store";
 import { refreshWallpapers, useWallpaperUrl } from "./wallpaper";
 import { api } from "./api";
@@ -335,6 +341,14 @@ export default function App() {
             <Route path="/transcode" element={<TranscodePage />} />
             <Route path="/chat" element={<ChatPage />} />
             <Route path="/chat/settings" element={<ChatSettingsPage />} />
+            {/* Studio 整合页面——作为面板的一部分，不再独立部署 */}
+            <Route path="/studio/:instanceId" element={<StudioPage />}>
+              <Route index element={<StudioCreatePage />} />
+              <Route path="assets" element={<StudioAssetsPage />} />
+              <Route path="queue" element={<StudioQueuePage />} />
+              <Route path="styles" element={<StudioStylesPage />} />
+              <Route path="settings" element={<StudioSettingsPage />} />
+            </Route>
             {/* 旧版路径兼容 */}
             <Route path="/packs" element={<Navigate to="/download?tab=modpack" replace />} />
             <Route path="/plugins" element={<Navigate to="/download?tab=plugin" replace />} />
