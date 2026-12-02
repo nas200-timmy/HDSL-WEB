@@ -2,10 +2,12 @@
 // 输入条保留旧 Studio 的“画幅 / 张数 / 草稿正式 / 估价”chips，并带标签说明。
 
 import { useEffect, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { useStudio } from "../StudioContext";
 import {
   assetList,
   fmtCents,
+  llmModels,
   modelsFor,
   providerLabel,
   streamChat,
@@ -25,6 +27,7 @@ import {
   TuneIcon,
 } from "../../components/icons";
 import { Markdown } from "../../pages/chat/Markdown";
+import { ModelPicker, type ModelGroup } from "../../pages/chat/ModelPicker";
 
 interface DisplayMessage {
   id: string;
@@ -69,7 +72,8 @@ function parseTools(raw: string | null): { name: string; result: Record<string, 
 }
 
 export default function StudioCreatePage() {
-  const { api } = useStudio();
+  const { api, instanceId } = useStudio();
+  const navigate = useNavigate();
 
   const [sessions, setSessions] = useState<ChatSession[]>([]);
   const [sessionId, setSessionId] = useState<string | null>(null);
@@ -80,7 +84,8 @@ export default function StudioCreatePage() {
   const [mode, setMode] = useState<"image" | "video">("image");
   const [genMode, setGenMode] = useState<"agent" | "direct">("agent");
 
-  const [services, setServices] = useState<LlmProfileInfo[]>([]);
+  const [llmGroups, setLlmGroups] = useState<ModelGroup[]>([]);
+  const modelCache = useRef<Record<string, string[]>>({});
   const [providers, setProviders] = useState<ProviderInfo[]>([]);
   const [llmService, setLlmService] = useState("");
   const [llmModel, setLlmModel] = useState("");
@@ -119,15 +124,41 @@ export default function StudioCreatePage() {
     Promise.all([
       api.get<LlmProfileInfo[]>("llm/services").catch(() => [] as LlmProfileInfo[]),
       api.get<ProviderInfo[]>("providers").catch(() => [] as ProviderInfo[]),
-    ]).then(([ss, ps]) => {
+    ]).then(async ([ss, ps]) => {
       const all = Array.isArray(ss) ? ss : [];
-      setServices(all);
       setProviders(Array.isArray(ps) ? ps : []);
       const configured = all.find((s) => s.configured);
       if (configured) {
         setLlmService((current) => current || configured.id);
         setLlmModel((current) => current || configured.model || "");
       }
+      // 面板式选择器：每个账户一组，模型列表按需拉取（读缓存，空才走网络）。
+      const groups: ModelGroup[] = [];
+      for (const service of all.filter((item) => item.configured)) {
+        let ids = modelCache.current[service.id];
+        if (!ids) {
+          try {
+            ids = (await llmModels(api, service.id)).models;
+          } catch {
+            ids = [];
+          }
+          if (!ids.length && service.model) ids = [service.model];
+          modelCache.current[service.id] = ids;
+        }
+        groups.push({
+          name: service.id,
+          label: service.label || service.id,
+          vendor: "panel",
+          models: ids.map((id) => ({
+            id,
+            capabilities: {
+              vision: false, files: false, reasoning: false, tools: false,
+              maxContext: 0, maxOutput: 0, source: "unknown",
+            },
+          })),
+        });
+      }
+      setLlmGroups(groups);
     });
 
   // 直出结果不写会话，刷新后靠任务记录重建（clientRequestId 以 direct- 开头）。
@@ -686,29 +717,21 @@ export default function StudioCreatePage() {
 
           <div className="studio-composer-row">
             {genMode === "agent" && (
-            <label className="studio-field">
-              <span>语言模型</span>
-              <select
-                value={llmService}
-                onChange={(event) => {
-                  const id = event.target.value;
-                  setLlmService(id);
-                  setLlmModel(services.find((service) => service.id === id)?.model ?? "");
-                }}
-              >
-                {services.filter((service) => service.configured).length === 0 && (
-                  <option value="">未配置（见设置说明）</option>
-                )}
-                {services
-                  .filter((service) => service.configured)
-                  .map((service) => (
-                    <option key={service.id} value={service.id}>
-                      {service.label || service.id}
-                    </option>
-                  ))}
-              </select>
-            </label>
-
+              <div className="studio-field">
+                <span>语言模型</span>
+                <ModelPicker
+                  groups={llmGroups}
+                  account={llmService || null}
+                  model={llmModel || null}
+                  disabled={sending}
+                  onPick={(account, model) => {
+                    setLlmService(account);
+                    setLlmModel(model);
+                  }}
+                  onManage={() => navigate(`/studio/${instanceId}/settings`)}
+                  onAdd={() => navigate(`/studio/${instanceId}/settings`)}
+                />
+              </div>
             )}
             {genMode === "agent" && (
             <label className="studio-field">

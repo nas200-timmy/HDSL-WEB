@@ -6,16 +6,6 @@ import { api as panelApi } from "../../api";
 import { providerLabel, type LlmProfileInfo, type ProviderInfo } from "../studioApi";
 import { AddIcon, DeleteIcon, RefreshIcon } from "../../components/icons";
 
-interface AccountInfo {
-  id: string;
-  vendor: string;
-  label: string | null;
-  endpoint: string | null;
-  model: string | null;
-  keyTail: string | null;
-  kind: string;
-}
-
 interface PeerInfo {
   kind: string;
   brand: string | null;
@@ -42,7 +32,6 @@ export default function StudioSettingsPage() {
   const [providers, setProviders] = useState<ProviderInfo[]>([]);
   const [services, setServices] = useState<LlmProfileInfo[]>([]);
   const [serviceNote, setServiceNote] = useState<Record<string, Feedback>>({});
-  const [accounts, setAccounts] = useState<AccountInfo[]>([]);
   const [peers, setPeers] = useState<PeerInfo[]>([]);
   const [loading, setLoading] = useState(true);
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
@@ -66,11 +55,9 @@ export default function StudioSettingsPage() {
     Promise.all([
       loadProviders(),
       loadServices(),
-      panelApi.studioAccounts().then((r) => r.accounts).catch(() => [] as AccountInfo[]),
       panelApi.studioPeers().then((r) => r.peers).catch(() => [] as PeerInfo[]),
     ])
-      .then(([, , accs, prs]) => {
-        setAccounts(accs);
+      .then(([, , prs]) => {
         setPeers(prs);
       })
       .finally(() => setLoading(false));
@@ -315,42 +302,6 @@ export default function StudioSettingsPage() {
             </div>
           );
         })}
-      </section>
-
-      {/* 面板账户 */}
-      <section className="card studio-section">
-        <header className="studio-section-head">
-          <div>
-            <h3>面板账户（语言模型）</h3>
-            <p className="studio-muted">
-              语言模型直接复用面板账户，Studio 不再单独存 key。在面板「设置 → 账户」里增删。
-            </p>
-          </div>
-        </header>
-
-        {accounts.length === 0 ? (
-          <div className="studio-empty">面板暂无账户</div>
-        ) : (
-          <div className="studio-list">
-            {accounts.map((account) => (
-              <div className="studio-row" key={account.id}>
-                <div className="studio-row-main">
-                  <span className="studio-row-title">
-                    {account.vendor}
-                    {account.label ? ` · ${account.label}` : ""}
-                  </span>
-                  <span className="studio-row-sub">
-                    {account.endpoint || "默认端点"} · {account.model || "默认模型"}
-                  </span>
-                </div>
-                <span className="studio-row-side">
-                  <span className="studio-key-tail">{account.keyTail || "未配置"}</span>
-                  <span className="studio-chip">{account.kind}</span>
-                </span>
-              </div>
-            ))}
-          </div>
-        )}
       </section>
 
       {/* 同伴实例 */}
