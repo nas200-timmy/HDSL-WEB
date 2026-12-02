@@ -187,7 +187,9 @@ public final class ChatServlet extends HttpServlet {
     private void streamChat(HttpServletRequest req, HttpServletResponse res) throws IOException {
         Identity identity = (Identity) req.getAttribute("identity");
         JsonObject body = Json.body(req);
-        String text = body.has("message") ? body.get("message").getAsString().strip() : "";
+        // 前端历史上用 message，后来改成 content；两种都收，避免"消息不能为空"。
+        String text = body.has("message") ? body.get("message").getAsString().strip()
+                : body.has("content") ? body.get("content").getAsString().strip() : "";
         if (text.isEmpty()) {
             Json.error(res, 400, "invalid_params", "消息不能为空");
             return;
