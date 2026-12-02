@@ -71,6 +71,12 @@ public final class Main {
         // 万相视频（千问 AI 平台 MaaS）：原生 HTTP，不再依赖 npm 的 wan-cli。
         providers.register(new org.hdsl.studio.provider.qianwen.QianwenVideoProvider(
                 mediaKeys, assetResolver, org.hdsl.studio.provider.qianwen.QianwenVideoProvider.HTTP));
+        // 预设视频供应商：Runway / 火山方舟（Seedance）/ Luma / Vidu。
+        // 文档都是「建任务 → 轮询 → 下载」，没有 CLI 依赖。
+        for (var style : org.hdsl.studio.provider.preset.PresetVideoProvider.Style.values()) {
+            providers.register(new org.hdsl.studio.provider.preset.PresetVideoProvider(
+                    style, mediaKeys));
+        }
         // 阿里云百炼（DashScope，OpenAI 兼容图片接口）；模型列表可由实例实时拉取。
         providers.register(new org.hdsl.studio.provider.bailian.BailianProvider(
                 mediaKeys, org.hdsl.studio.provider.bailian.BailianProvider.HTTP));

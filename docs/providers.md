@@ -1,0 +1,52 @@
+# 图像 / 视频 API 对接
+
+Studio 的所有媒体供应商都是**原生 HTTP**，不依赖任何外部 CLI。市面上的 API
+形态基本是三类：
+
+1. **OpenAI 兼容同步**：`POST /v1/images/generations`，一次返回图片（百炼、
+   SiliconFlow、OpenAI、多数聚合网关）。
+2. **异步任务**：`POST` 建任务拿 id → `GET` 轮询 → 下载 URL（阿里万相、
+   火山方舟、Runway、Luma、Vidu、MiniMax、PixVerse）。
+3. **队列 / 特殊鉴权**：fal 的 `queue.fal.run`、可灵的 AK/SK + JWT 签名。
+
+## 已原生接入
+
+| 供应商 | 能力 | 建任务 | 轮询 | 鉴权 |
+|---|---|---|---|---|
+| 千问 MaaS（万相 / Qwen-Image） | T2I/T2V/I2V/FLF2V | `/api/v1/services/aigc/video-generation/video-synthesis`；图片 `/api/v1/services/aigc/multimodal-generation/generation` | `GET /api/v1/tasks/{id}` | `Bearer` |
+| 阿里云百炼 | T2I | `/compatible-mode/v1/images/generations` | 同步 | `Bearer` |
+| 火山方舟（Seedance） | T2V | `/api/v3/contents/generations/tasks` | `GET .../tasks/{id}` | `Bearer` |
+| Runway | T2V/T2I | `/v1/text_to_video`、`/v1/text_to_image` | `GET /v1/tasks/{id}` | `Bearer` + `X-Runway-Version` |
+| Luma（Ray） | T2V | `/dream-machine/v1/generations` | `GET .../generations/{id}` | `Bearer` |
+| Vidu | T2V | `/ent/v2/text2video` | `GET /ent/v2/tasks/{id}/creations` | `Token` |
+| fal | T2I/T2V | `queue.fal.run/{model}` | 队列状态 / 结果 | `Key` |
+| SiliconFlow | T2I | OpenAI 兼容图片接口 | 同步 | `Bearer` |
+| ComfyUI | 工作流 | 面板实例的 `/prompt` | `/history` | 无（loopback） |
+
+对应实现：`studio/src/main/java/org/hdsl/studio/provider/`（`qianwen`、`bailian`、
+`preset`、`fal`、`siliconflow`、`comfyui`）。
+
+## 待接
+
+| 供应商 | 形态 | 备注 |
+|---|---|---|
+| 可灵 Kling | 异步 + JWT | 需要 AK/SK 签名（`jwt` + `HS256`），不是 Bearer |
+| MiniMax 海螺 | 异步 | v2 `/v2/video_generation`，查询后还要 `files/retrieve` 拿下载地址 |
+| PixVerse | 异步 | `app-api.pixverse.ai/openapi/v2/video/text/generate`，`API-KEY` 头 |
+| Google Veo | 长任务 | `:predictLongRunning` + `operations/{id}` |
+| OpenAI 图像 | 同步 | `gpt-image-1` 返回 b64，已有 OpenAI 兼容供应商可覆盖 |
+| Replicate | 异步 | `/v1/predictions` + `output` 数组 |
+| Stability / Ideogram / Recraft | 同步 | OpenAI 风格或自定义 JSON |
+
+## 新增一家要多少代码
+
+`PresetVideoProvider` 把差异收在一个 `Style` 分支里（建任务路径、请求体、
+轮询路径、状态字段、结果字段），新增一家 ≈ 40 行；不需要装 SDK 或 CLI。
+
+## 参考文档
+
+- 火山方舟创建任务：https://docs.volcengine.com/docs/ark/create-video-generation-task-api?lang=zh
+- Runway API：https://docs.dev.runwayml.com/guides/using-the-api
+- Luma：https://docs.lumalabs.ai/docs/video-generation
+- MiniMax 视频：https://platform.minimaxi.com/docs/guides/video-generation
+- fal 队列：https://fal.ai/docs/documentation/model-apis/inference/queue

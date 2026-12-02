@@ -148,6 +148,10 @@ export function providerLabel(id: string): string {
     siliconflow: "硅基流动",
     fal: "fal.ai",
     qianwen: "千问 MaaS（图/视频）",
+    runway: "Runway",
+    ark: "火山方舟（Seedance）",
+    luma: "Luma（Ray）",
+    vidu: "Vidu",
     bailian: "阿里云百炼",
     comfyui: "ComfyUI",
   };
@@ -160,7 +164,7 @@ export function providerLabel(id: string): string {
  */
 export function modelSupports(capability: string, modelId: string): boolean {
   const id = modelId.toLowerCase();
-  const video = /t2v|i2v|flf|frame|video|kling|hailuo|seedance/.test(id);
+  const video = /t2v|i2v|flf|frame|video|kling|hailuo|seedance|gen4(?!_image)|ray-|veo|sora|pika|luma|vidu|pixverse/.test(id);
   const audio = /tts|music|sfx|audio/.test(id);
   const inpaint = /inpaint/.test(id);
   switch (capability) {
