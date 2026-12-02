@@ -20,6 +20,7 @@ export interface LaunchEntry {
     | "hermes"
     | "pi-web"
     | "comfy"
+    | "studio"
     | "qwen"
     | "mimo"
     | "minimax"
@@ -39,6 +40,7 @@ export const BRAND_LABEL: Record<string, string> = {
   hermes: I18N["dsh.brand.hermes.short"],
   "pi-web": I18N["dsh.brand.pi-web.short"],
   comfy: I18N["dsh.brand.comfy.short"],
+  studio: I18N["dsh.brand.studio.short"],
   qwen: I18N["dsh.brand.qwen.short"],
   mimo: I18N["dsh.brand.mimo.short"],
   minimax: I18N["dsh.brand.minimax.short"],

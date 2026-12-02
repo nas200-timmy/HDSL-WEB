@@ -1,39 +1,37 @@
-// Studio 素材页——复用面板样式，专注素材管理
+// Studio 素材页——面板样式的素材库：左网格、右检查器。
 
 import { useEffect, useState } from "react";
 import { useStudio } from "../StudioContext";
 import type { Asset } from "../studioApi";
-import { ArchiveIcon, DownloadIcon, DeleteIcon, StarIcon } from "../../components/icons";
+import { ArchiveIcon, DeleteIcon, DownloadIcon, StarIcon } from "../../components/icons";
+
+type KindFilter = "all" | "image" | "video";
 
 export default function StudioAssetsPage() {
   const { api } = useStudio();
   const [assets, setAssets] = useState<Asset[]>([]);
   const [loading, setLoading] = useState(true);
   const [selected, setSelected] = useState<string | null>(null);
-  const [filter, setFilter] = useState<"all" | "image" | "video">("all");
+  const [filter, setFilter] = useState<KindFilter>("all");
 
-  useEffect(() => {
-    loadAssets();
-  }, [api, filter]);
-
-  const loadAssets = async () => {
+  const loadAssets = () => {
     setLoading(true);
-    try {
-      const kind = filter === "all" ? "" : filter;
-      const res = await api.get<{ assets: Asset[] }>(`assets?limit=100&kind=${kind}`);
-      setAssets(res.assets ?? []);
-    } catch {
-      setAssets([]);
-    } finally {
-      setLoading(false);
-    }
+    const kind = filter === "all" ? "" : filter;
+    api
+      .get<{ assets: Asset[] }>(`assets?limit=200&kind=${encodeURIComponent(kind)}`)
+      .then((res) => setAssets(res.assets ?? []))
+      .catch(() => setAssets([]))
+      .finally(() => setLoading(false));
   };
 
-  const download = async (asset: Asset) => {
-    const url = api.assetUrl(`api/assets/${asset.id}/file`);
+  useEffect(loadAssets, [api, filter]);
+
+  const selectedAsset = assets.find((a) => a.id === selected) ?? null;
+
+  const download = (asset: Asset) => {
     const a = document.createElement("a");
-    a.href = url;
-    a.download = `${asset.prompt?.slice(0, 20) || asset.id}.${asset.mime.split("/")[1] || "png"}`;
+    a.href = api.assetUrl(`api/assets/${asset.id}/file`);
+    a.download = `${(asset.prompt ?? asset.id).slice(0, 24)}.${asset.mime.split("/")[1] || "png"}`;
     a.click();
   };
 
@@ -41,118 +39,69 @@ export default function StudioAssetsPage() {
     try {
       await api.post(`assets/${asset.id}/favorite`, { favorite: !asset.favorite });
       loadAssets();
-    } catch { /* 忽略 */ }
+    } catch {
+      /* 实例未起时由页面本身报错 */
+    }
   };
 
-  const deleteAsset = async (asset: Asset) => {
-    if (!confirm("确定删除这个素材？")) return;
+  const remove = async (asset: Asset) => {
+    if (!window.confirm("确定删除这个素材？")) return;
     try {
       await api.delete(`assets/${asset.id}`);
+      if (selected === asset.id) setSelected(null);
       loadAssets();
-    } catch { /* 忽略 */ }
+    } catch {
+      /* 同上 */
+    }
   };
 
-  const selectedAsset = assets.find((a) => a.id === selected);
-
   return (
-    <div style={{ display: "flex", height: "100%" }}>
-      {/* 左侧素材网格 */}
-      <div style={{ flex: 1, display: "flex", flexDirection: "column", minWidth: 0 }}>
-        {/* 工具栏 */}
-        <div style={{
-          padding: "12px 16px",
-          borderBottom: "1px solid var(--monet-outline-variant)",
-          display: "flex",
-          gap: 8,
-          alignItems: "center",
-        }}>
-          <button
-            className={`btn btn-text${filter === "all" ? " is-active" : ""}`}
-            onClick={() => setFilter("all")}
-          >
+    <div style={{ display: "flex", height: "100%", minHeight: 0 }}>
+      <div className="studio-main">
+        <div className="studio-filter-row">
+          <button className={`btn btn-text${filter === "all" ? " is-active" : ""}`} onClick={() => setFilter("all")}>
             全部
           </button>
-          <button
-            className={`btn btn-text${filter === "image" ? " is-active" : ""}`}
-            onClick={() => setFilter("image")}
-          >
-            <ArchiveIcon size={16} /> 图片
+          <button className={`btn btn-text${filter === "image" ? " is-active" : ""}`} onClick={() => setFilter("image")}>
+            图片
           </button>
-          <button
-            className={`btn btn-text${filter === "video" ? " is-active" : ""}`}
-            onClick={() => setFilter("video")}
-          >
+          <button className={`btn btn-text${filter === "video" ? " is-active" : ""}`} onClick={() => setFilter("video")}>
             视频
           </button>
-          <span style={{ flex: 1 }} />
-          <span style={{ fontSize: 13, color: "var(--monet-on-surface-variant)" }}>
-            {assets.length} 个素材
-          </span>
+          <span className="spacer" />
+          <span className="studio-filter-count">{assets.length} 个素材</span>
         </div>
 
-        {/* 素材网格 */}
-        <div style={{ flex: 1, overflow: "auto", padding: 16 }}>
+        <div style={{ flex: 1, minHeight: 0, overflow: "auto", padding: 16 }}>
           {loading ? (
-            <div className="loading-block" />
+            <div className="studio-loading"><span className="spinner" />加载中…</div>
           ) : assets.length === 0 ? (
-            <div style={{ textAlign: "center", padding: 48, color: "var(--monet-on-surface-variant)" }}>
-              <ArchiveIcon size={48} style={{ opacity: 0.3 }} />
-              <p>暂无素材</p>
-              <p style={{ fontSize: 13 }}>生成的图片和视频会出现在这里</p>
+            <div className="chat-session-empty" style={{ paddingTop: 64 }}>
+              <span className="chat-session-empty-icon">
+                <ArchiveIcon size={40} />
+              </span>
+              <span>暂无素材</span>
+              <span className="chat-session-empty-hint">在「创作」里生成图片或视频，产物会自动归档到这里。</span>
             </div>
           ) : (
-            <div style={{
-              display: "grid",
-              gridTemplateColumns: "repeat(auto-fill, minmax(160px, 1fr))",
-              gap: 12,
-            }}>
-              {assets.map((a) => (
+            <div className="studio-asset-grid">
+              {assets.map((asset) => (
                 <div
-                  key={a.id}
-                  className={`asset-card${selected === a.id ? " is-selected" : ""}`}
-                  onClick={() => setSelected(a.id)}
-                  style={{
-                    border: selected === a.id 
-                      ? "2px solid var(--monet-primary)" 
-                      : "1px solid var(--monet-outline-variant)",
-                    borderRadius: 8,
-                    overflow: "hidden",
-                    cursor: "pointer",
-                    transition: "border-color 0.2s",
-                  }}
+                  key={asset.id}
+                  className={`studio-asset-card${selected === asset.id ? " is-selected" : ""}`}
+                  onClick={() => setSelected(asset.id)}
                 >
-                  <div style={{ position: "relative", aspectRatio: "1", background: "#000" }}>
-                    <img
-                      src={api.assetUrl(`api/assets/${a.id}/thumb`)}
-                      alt={a.prompt ?? ""}
-                      style={{ width: "100%", height: "100%", objectFit: "cover" }}
-                      loading="lazy"
-                    />
-                    {a.favorite && (
-                      <div style={{
-                        position: "absolute",
-                        top: 4,
-                        right: 4,
-                        background: "rgba(0,0,0,0.6)",
-                        borderRadius: "50%",
-                        padding: 4,
-                      }}>
-                        <StarIcon size={14} style={{ color: "#ffd700" }} />
-                      </div>
+                  <div className="studio-asset-thumb">
+                    <img src={api.assetUrl(`api/assets/${asset.id}/thumb`)} alt={asset.prompt ?? ""} loading="lazy" />
+                    {asset.favorite && (
+                      <span className="studio-asset-star">
+                        <StarIcon size={12} />
+                      </span>
                     )}
                   </div>
-                  <div style={{ padding: 8, fontSize: 12 }}>
-                    <div style={{
-                      overflow: "hidden",
-                      textOverflow: "ellipsis",
-                      whiteSpace: "nowrap",
-                      color: "var(--monet-on-surface)",
-                    }}>
-                      {a.prompt ?? "无提示词"}
-                    </div>
-                    <div style={{ color: "var(--monet-on-surface-variant)", marginTop: 4, fontSize: 11 }}>
-                      {a.model ?? a.provider ?? "未知"}
-                    </div>
+                  <div className="studio-asset-meta">
+                    <div className="studio-asset-prompt">{asset.prompt ?? "无提示词"}</div>
+                    <div className="studio-asset-model">{asset.model ?? asset.provider ?? "未知模型"}</div>
                   </div>
                 </div>
               ))}
@@ -161,67 +110,48 @@ export default function StudioAssetsPage() {
         </div>
       </div>
 
-      {/* 右侧详情面板 */}
       {selectedAsset && (
-        <div style={{
-          width: 320,
-          flexShrink: 0,
-          borderLeft: "1px solid var(--monet-outline-variant)",
-          display: "flex",
-          flexDirection: "column",
-          overflow: "auto",
-        }}>
-          <div style={{ padding: 16, borderBottom: "1px solid var(--monet-outline-variant)" }}>
-            <h3 style={{ margin: 0, fontSize: 16 }}>素材详情</h3>
+        <aside className="studio-inspector">
+          <div className="studio-filter-row" style={{ justifyContent: "space-between" }}>
+            <strong>素材详情</strong>
+            <button className="btn btn-text" onClick={() => setSelected(null)}>关闭</button>
           </div>
-          <div style={{ padding: 16, flex: 1 }}>
+          <div style={{ padding: 16, flex: 1, overflow: "auto" }}>
             <img
               src={api.assetUrl(`api/assets/${selectedAsset.id}/file`)}
               alt={selectedAsset.prompt ?? ""}
-              style={{ width: "100%", borderRadius: 8, marginBottom: 16 }}
+              style={{ width: "100%", borderRadius: 4, border: "1px solid var(--monet-outline-variant)" }}
             />
-            <div style={{ fontSize: 13 }}>
-              <div style={{ marginBottom: 12 }}>
-                <div style={{ color: "var(--monet-on-surface-variant)", marginBottom: 4 }}>提示词</div>
-                <div style={{ whiteSpace: "pre-wrap" }}>{selectedAsset.prompt || "无"}</div>
-              </div>
-              <div style={{ marginBottom: 12 }}>
-                <div style={{ color: "var(--monet-on-surface-variant)", marginBottom: 4 }}>模型</div>
-                <div>{selectedAsset.model || selectedAsset.provider || "未知"}</div>
-              </div>
-              <div style={{ marginBottom: 12 }}>
-                <div style={{ color: "var(--monet-on-surface-variant)", marginBottom: 4 }}>尺寸</div>
-                <div>{selectedAsset.width} × {selectedAsset.height}</div>
-              </div>
-              <div style={{ marginBottom: 12 }}>
-                <div style={{ color: "var(--monet-on-surface-variant)", marginBottom: 4 }}>创建时间</div>
-                <div>{new Date(selectedAsset.createdAt).toLocaleString()}</div>
-              </div>
+            <dl style={{ fontSize: 13, marginTop: 16, display: "grid", gridTemplateColumns: "72px 1fr", gap: "8px 12px" }}>
+              <dt style={{ color: "var(--monet-on-surface-variant)" }}>提示词</dt>
+              <dd style={{ margin: 0, whiteSpace: "pre-wrap" }}>{selectedAsset.prompt || "无"}</dd>
+              <dt style={{ color: "var(--monet-on-surface-variant)" }}>模型</dt>
+              <dd style={{ margin: 0 }}>{selectedAsset.model || selectedAsset.provider || "未知"}</dd>
+              <dt style={{ color: "var(--monet-on-surface-variant)" }}>尺寸</dt>
+              <dd style={{ margin: 0 }}>{selectedAsset.width ?? "?"} × {selectedAsset.height ?? "?"}</dd>
               {selectedAsset.seed != null && (
-                <div style={{ marginBottom: 12 }}>
-                  <div style={{ color: "var(--monet-on-surface-variant)", marginBottom: 4 }}>种子</div>
-                  <div style={{ fontFamily: "monospace" }}>{selectedAsset.seed}</div>
-                </div>
+                <>
+                  <dt style={{ color: "var(--monet-on-surface-variant)" }}>种子</dt>
+                  <dd style={{ margin: 0, fontFamily: "monospace" }}>{selectedAsset.seed}</dd>
+                </>
               )}
-            </div>
+              <dt style={{ color: "var(--monet-on-surface-variant)" }}>创建</dt>
+              <dd style={{ margin: 0 }}>{new Date(selectedAsset.createdAt).toLocaleString()}</dd>
+            </dl>
           </div>
-          <div style={{
-            padding: 16,
-            borderTop: "1px solid var(--monet-outline-variant)",
-            display: "flex",
-            gap: 8,
-          }}>
+          <div className="studio-filter-row" style={{ borderTop: "1px solid var(--monet-outline-variant)", borderBottom: 0 }}>
             <button className="btn btn-text" onClick={() => download(selectedAsset)}>
               <DownloadIcon size={16} /> 下载
             </button>
-            <button className="btn btn-text" onClick={() => toggleFavorite(selectedAsset)}>
+            <button className="btn btn-text" onClick={() => void toggleFavorite(selectedAsset)}>
               <StarIcon size={16} /> {selectedAsset.favorite ? "取消收藏" : "收藏"}
             </button>
-            <button className="btn btn-text btn-danger" onClick={() => deleteAsset(selectedAsset)}>
+            <span className="spacer" />
+            <button className="btn btn-text danger" onClick={() => void remove(selectedAsset)}>
               <DeleteIcon size={16} /> 删除
             </button>
           </div>
-        </div>
+        </aside>
       )}
     </div>
   );

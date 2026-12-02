@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { useStudio } from "../StudioContext";
 import { api as panelApi } from "../../api";
-import type { LlmProfileInfo, ProviderInfo } from "../studioApi";
+import type { ProviderInfo } from "../studioApi";
 
 interface AccountInfo {
   id: string;
@@ -26,7 +26,6 @@ interface PeerInfo {
 
 export default function StudioSettingsPage() {
   const { api } = useStudio();
-  const [services, setServices] = useState<LlmProfileInfo[]>([]);
   const [providers, setProviders] = useState<ProviderInfo[]>([]);
   const [accounts, setAccounts] = useState<AccountInfo[]>([]);
   const [peers, setPeers] = useState<PeerInfo[]>([]);
@@ -34,14 +33,12 @@ export default function StudioSettingsPage() {
 
   useEffect(() => {
     Promise.all([
-      api.get<LlmProfileInfo[]>("llm/services"),
-      api.get<ProviderInfo[]>("providers"),
+      api.get<ProviderInfo[]>("providers").catch(() => [] as ProviderInfo[]),
       // 从面板直接读取账户和同伴（不走 Studio 实例代理）
-      panelApi.get<{ accounts: AccountInfo[] }>("/api/studio/accounts").then(r => r.accounts).catch(() => []),
-      panelApi.get<{ peers: PeerInfo[] }>("/api/studio/peers").then(r => r.peers).catch(() => []),
+      panelApi.studioAccounts().then((r) => r.accounts).catch(() => [] as AccountInfo[]),
+      panelApi.studioPeers().then((r) => r.peers).catch(() => [] as PeerInfo[]),
     ])
-      .then(([ss, ps, accs, prs]) => {
-        setServices(ss);
+      .then(([ps, accs, prs]) => {
         setProviders(ps);
         setAccounts(accs);
         setPeers(prs);
@@ -50,7 +47,14 @@ export default function StudioSettingsPage() {
       .finally(() => setLoading(false));
   }, [api]);
 
-  if (loading) return <div className="page-content" style={{ padding: 16 }}>加载中...</div>;
+  if (loading) {
+    return (
+      <div className="page-content studio-loading">
+        <span className="spinner" />
+        加载中…
+      </div>
+    );
+  }
 
   return (
     <div className="page-content" style={{ padding: 16, maxWidth: 1000 }}>
@@ -59,7 +63,7 @@ export default function StudioSettingsPage() {
         <h3 style={{ marginBottom: 16, display: "flex", alignItems: "center", gap: 8 }}>
           <span>🔑</span> 面板账户（LLM）
         </h3>
-        <p className="text-secondary" style={{ fontSize: 13, marginBottom: 12 }}>
+        <p className="studio-muted" style={{ fontSize: 13, marginBottom: 12 }}>
           Studio 复用面板的账户体系，无需独立配置 API key。
         </p>
         {accounts.length === 0 ? (
@@ -79,15 +83,15 @@ export default function StudioSettingsPage() {
                   <div style={{ fontWeight: 500 }}>
                     {acc.vendor}{acc.label ? ` · ${acc.label}` : ""}
                   </div>
-                  <div className="text-secondary" style={{ fontSize: 12, marginTop: 4 }}>
+                  <div className="studio-muted" style={{ fontSize: 12, marginTop: 4 }}>
                     {acc.endpoint || "默认端点"} · {acc.model || "默认模型"}
                   </div>
                 </div>
                 <div style={{ textAlign: "right" }}>
-                  <div className="text-secondary" style={{ fontSize: 12 }}>
+                  <div className="studio-muted" style={{ fontSize: 12 }}>
                     {acc.keyTail || "未配置"}
                   </div>
-                  <div className="text-secondary" style={{ fontSize: 11, marginTop: 2 }}>
+                  <div className="studio-muted" style={{ fontSize: 11, marginTop: 2 }}>
                     {acc.kind}
                   </div>
                 </div>
@@ -102,7 +106,7 @@ export default function StudioSettingsPage() {
         <h3 style={{ marginBottom: 16, display: "flex", alignItems: "center", gap: 8 }}>
           <span>🤝</span> 同伴实例（代打）
         </h3>
-        <p className="text-secondary" style={{ fontSize: 13, marginBottom: 12 }}>
+        <p className="studio-muted" style={{ fontSize: 13, marginBottom: 12 }}>
           Studio 可以调用面板上的其他实例来代打（ComfyUI 生成图片/视频，其他 agent 执行复杂任务）。
         </p>
         {peers.length === 0 ? (
@@ -122,7 +126,7 @@ export default function StudioSettingsPage() {
                   <div style={{ fontWeight: 500 }}>
                     {peer.kind === "comfyui" ? "🎨" : "🤖"} {peer.name}
                   </div>
-                  <div className="text-secondary" style={{ fontSize: 12, marginTop: 4 }}>
+                  <div className="studio-muted" style={{ fontSize: 12, marginTop: 4 }}>
                     {peer.kind === "comfyui" ? "ComfyUI" : peer.brand}
                     {peer.capabilities && ` · ${peer.capabilities}`}
                   </div>
@@ -141,7 +145,7 @@ export default function StudioSettingsPage() {
         <h3 style={{ marginBottom: 16, display: "flex", alignItems: "center", gap: 8 }}>
           <span>🖼️</span> 媒体供应商（图片/视频生成）
         </h3>
-        <p className="text-secondary" style={{ fontSize: 13, marginBottom: 12 }}>
+        <p className="studio-muted" style={{ fontSize: 13, marginBottom: 12 }}>
           媒体供应商需要独立配置 API key（用于图片/视频生成）。
         </p>
         {providers.map((p) => (
@@ -154,7 +158,7 @@ export default function StudioSettingsPage() {
           }}>
             <div>
               <div style={{ fontWeight: 500 }}>{p.label}</div>
-              <div className="text-secondary" style={{ fontSize: 12 }}>
+              <div className="studio-muted" style={{ fontSize: 12 }}>
                 {p.capabilities.join(", ")}
               </div>
             </div>

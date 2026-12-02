@@ -218,6 +218,17 @@ export const api = {
   /** 面板自己的坐标：监听地址、真实端口、数据目录、版本。 */
   panelInfo: () => request<PanelInfo>("/api/system/info"),
 
+  /** Studio 集成：面板账户列表（只读，key 只回尾号）。 */
+  studioAccounts: () =>
+    request<{ accounts: { id: string; vendor: string; label: string | null; endpoint: string | null; model: string | null; keyTail: string | null; kind: string }[] }>(
+      "/api/studio/accounts",
+    ),
+  /** Studio 集成：可代打的同伴实例（ComfyUI、其他 agent）。 */
+  studioPeers: () =>
+    request<{ peers: { kind: string; brand: string | null; instanceId: string; name: string; endpoint: string; capabilities: string | null }[] }>(
+      "/api/studio/peers",
+    ),
+
   /** 平台能力与已知差异（FreeBSD 等未纳入发布验收的平台会在设置页展示）。 */
   platformCompatibility: () => request<PlatformCompatibility>("/api/system/platform"),
   /** 数据目录占用；refresh=true 强制重新遍历（后端默认缓存 60 秒）。 */

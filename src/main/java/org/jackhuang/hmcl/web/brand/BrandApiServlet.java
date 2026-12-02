@@ -2069,11 +2069,19 @@ public final class BrandApiServlet extends HttpServlet {
     /// Only the brands with a last-resort door ([Brand#supportsLastResort])
     /// can take the alias; every other brand always gets its token path.
     ///
+    /// Studio is the exception: it is part of the panel now (its UI lives in
+    /// the panel SPA at `/studio/<id>`), so its "open" hands out that client
+    /// route instead of the `/i/<id>/` proxy surface. The proxy keeps serving
+    /// `/i/<id>/api/*` — that is what the panel page talks to.
+    ///
     /// Package-private and pure so both cases can be asserted without a
     /// running instance.
     static String mountPath(String basePath, Brand brand, String instanceId, @Nullable String lockedSurvivor) {
         // Browser-consumed URL: carries the mount base so a subpath-mounted
         // panel hands out /panel/i/<id>/ instead of a root path that 404s.
+        if (brand == Brand.STUDIO) {
+            return basePath + "/studio/" + instanceId;
+        }
         if (brand.supportsLastResort() && lockedSurvivor != null && lockedSurvivor.equals(instanceId)) {
             return basePath + "/i/" + brand.id() + "/";
         }

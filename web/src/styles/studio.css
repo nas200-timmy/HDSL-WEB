@@ -1,0 +1,331 @@
+/*
+ * Studio 模块的补充样式。
+ *
+ * 复用面板已有 token（--monet-*）与聊天样式（chat.css）。这里只补面板
+ * 聊天没有的两块：生成结果的媒体网格、以及 Studio 侧栏底部的小分段按钮。
+ * 类名统一带 studio- 前缀，避免和面板聊天互相影响。
+ */
+
+.studio-shell {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+.studio-nav {
+  width: 200px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid var(--monet-outline-variant);
+  background: var(--monet-surface-container-low);
+}
+
+.studio-nav-brand {
+  padding: 16px 12px 8px;
+  font-weight: 600;
+  font-size: 14px;
+  color: var(--monet-primary);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.studio-nav-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  text-decoration: none;
+  color: var(--monet-on-surface);
+  border-left: 3px solid transparent;
+  font-size: 14px;
+  transition: background 120ms var(--ease);
+}
+
+.studio-nav-item:hover {
+  background: var(--monet-surface-container);
+}
+
+.studio-nav-item.is-active {
+  color: var(--monet-primary);
+  background: var(--monet-primary-container);
+  border-left-color: var(--monet-primary);
+}
+
+.studio-nav-badge {
+  margin-left: auto;
+  background: var(--monet-error);
+  color: var(--monet-on-error, #fff);
+  border-radius: 10px;
+  padding: 0 6px;
+  font-size: 11px;
+  min-width: 18px;
+  text-align: center;
+  line-height: 18px;
+}
+
+.studio-main {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+}
+
+.studio-topbar {
+  height: 48px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--monet-outline-variant);
+}
+
+.studio-topbar-title {
+  font-weight: 500;
+}
+
+.studio-topbar-spacer {
+  flex: 1;
+}
+
+.studio-budget {
+  font-size: 13px;
+  color: var(--monet-on-surface-variant);
+}
+
+.studio-budget.is-near-cap {
+  color: var(--monet-error);
+}
+
+.studio-body {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* 生成结果的媒体网格（面板聊天没有这个组件） */
+.studio-media-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.studio-media-image,
+.studio-media-video {
+  width: 100%;
+  border-radius: 4px;
+  border: 1px solid var(--monet-outline-variant);
+  background: var(--monet-surface-container-low);
+  object-fit: cover;
+}
+
+.studio-media-image {
+  aspect-ratio: 1;
+}
+
+/* 素材页 */
+.studio-asset-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
+  gap: 12px;
+}
+
+.studio-asset-card {
+  border: 1px solid var(--monet-outline-variant);
+  border-radius: 4px;
+  overflow: hidden;
+  cursor: pointer;
+  background: var(--monet-surface-container-low);
+  transition: border-color 120ms var(--ease);
+}
+
+.studio-asset-card.is-selected {
+  border-color: var(--monet-primary);
+  box-shadow: 0 0 0 1px var(--monet-primary);
+}
+
+.studio-asset-thumb {
+  position: relative;
+  aspect-ratio: 1;
+  background: var(--monet-surface-container);
+}
+
+.studio-asset-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.studio-asset-star {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  color: var(--monet-warning, #f2b01e);
+  background: color-mix(in srgb, var(--monet-surface) 80%, transparent);
+  border-radius: 50%;
+  padding: 3px;
+  display: flex;
+}
+
+.studio-asset-meta {
+  padding: 8px;
+  font-size: 12px;
+}
+
+.studio-asset-prompt {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.studio-asset-model {
+  color: var(--monet-on-surface-variant);
+  margin-top: 4px;
+  font-size: 11px;
+}
+
+.studio-inspector {
+  width: 320px;
+  flex-shrink: 0;
+  border-left: 1px solid var(--monet-outline-variant);
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+}
+
+/* 队列页 */
+.studio-job-card {
+  border: 1px solid var(--monet-outline-variant);
+  border-radius: 4px;
+  padding: 16px;
+  margin-bottom: 12px;
+  background: var(--monet-surface-container-low);
+}
+
+.studio-job-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+
+.studio-job-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 13px;
+}
+
+.studio-job-time {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--monet-on-surface-variant);
+}
+
+.studio-job-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  font-size: 13px;
+  margin-bottom: 8px;
+}
+
+.studio-job-facts .label {
+  color: var(--monet-on-surface-variant);
+}
+
+.studio-job-progress {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--monet-surface-container-high);
+  overflow: hidden;
+  margin-bottom: 8px;
+}
+
+.studio-job-progress > span {
+  display: block;
+  height: 100%;
+  background: var(--monet-primary);
+  transition: width 300ms var(--ease);
+}
+
+.studio-job-error {
+  padding: 8px;
+  border-radius: 4px;
+  font-size: 12px;
+  color: var(--monet-error);
+  background: color-mix(in srgb, var(--monet-error) 10%, transparent);
+  margin-bottom: 8px;
+}
+
+.studio-job-actions {
+  display: flex;
+  gap: 8px;
+}
+
+/* 工具条上的筛选 chips */
+.studio-filter-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--monet-outline-variant);
+  flex-wrap: wrap;
+}
+
+.studio-filter-row .spacer {
+  flex: 1;
+}
+
+.studio-filter-row .btn.is-active {
+  color: var(--monet-primary);
+  background: var(--monet-primary-container);
+}
+
+.studio-filter-count {
+  font-size: 13px;
+  color: var(--monet-on-surface-variant);
+}
+
+.studio-muted {
+  color: var(--monet-on-surface-variant);
+}
+
+.studio-price {
+  font-family: var(--mono-font, ui-monospace, monospace);
+  font-variant-numeric: tabular-nums;
+}
+
+.studio-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 48px 0;
+  color: var(--monet-on-surface-variant);
+  font-size: 13px;
+}
+
+/* 选择器沿用面板原生下拉的配色 */
+.studio-filter-row select,
+.chat-bar-picks select.chat-select {
+  color: var(--monet-on-surface);
+}
+
+@media (max-width: 900px) {
+  .studio-nav {
+    width: 64px;
+  }
+  .studio-nav-brand span,
+  .studio-nav-item span:not(.studio-nav-badge) {
+    display: none;
+  }
+  .studio-inspector {
+    width: 260px;
+  }
+}
