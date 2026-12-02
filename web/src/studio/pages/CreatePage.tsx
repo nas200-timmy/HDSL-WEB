@@ -583,27 +583,25 @@ export default function StudioCreatePage() {
           ) : (
             (messages.length > 0 ? messages : directHistory).map((msg) => (
               <div key={msg.id} className={`chat-msg ${msg.role}`}>
-                <div className="chat-msg-avatar">
+                <div className="chat-msg-avatar studio-avatar-wrap">
                   <span
                     className={`studio-avatar${msg.role === "user" && msg.mode ? ` is-${msg.mode}` : ""}`}
                     title={msg.role === "user" && msg.mode
                       ? (msg.mode === "agent" ? "Agent 模式提交" : "直接生成提交")
                       : undefined}
                   >
-                    {msg.role === "user" ? (msg.mode === "direct" ? "直" : "A") : <StyleIcon size={18} />}
+                    {msg.role === "user" ? "你" : <StyleIcon size={18} />}
                   </span>
+                  {msg.role === "user" && msg.mode && (
+                    <span className={`studio-avatar-mode is-${msg.mode}`}>
+                      {msg.mode === "agent" ? "Agent" : "直出"}
+                    </span>
+                  )}
                 </div>
                 <div className="chat-msg-body">
                   <div className="chat-msg-name">{msg.role === "user" ? "你" : "美术 agent"}</div>
                   {msg.content ? (
                     <div className="chat-bubble">
-                      {msg.role === "user" && msg.mode && (
-                        <span className="studio-mode-tag" title={
-                          msg.mode === "agent" ? "这条输入交给了 agent：它会自己拆需求、选模型" : "直接生成：按输入条参数建任务"
-                        }>
-                          {msg.mode === "agent" ? "AGENT" : "直出"}
-                        </span>
-                      )}
                       <Markdown content={msg.content} />
                     </div>
                   ) : (

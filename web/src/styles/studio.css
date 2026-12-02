@@ -687,6 +687,31 @@
   white-space: nowrap;
 }
 
+.chat-msg-avatar.studio-avatar-wrap {
+  width: auto;
+  height: auto;
+  background: transparent;
+  border-radius: 0;
+  flex-direction: column;
+  gap: 3px;
+  margin-top: 14px;
+}
+
+.studio-avatar-mode {
+  font-size: 10px;
+  line-height: 1;
+  white-space: nowrap;
+  color: var(--monet-on-surface-variant);
+}
+
+.studio-avatar-mode.is-agent {
+  color: var(--monet-primary);
+}
+
+.studio-avatar-mode.is-direct {
+  color: var(--monet-tertiary, #8a4b00);
+}
+
 .studio-avatar {
   width: 34px;
   height: 34px;
@@ -766,19 +791,7 @@
 /* 用户气泡右上角的模式标签：等宽小字、退到次要层，不抢内容。
    agent 与直出是两条不同的路（一个会自己拆需求选模型，一个按输入条参数直接建任务），
    消息本身必须带得走，否则刷新后无从判断。 */
-.studio-mode-tag {
-  float: right;
-  margin: -2px 0 4px 10px;
-  padding: 1px 5px;
-  border: 1px solid var(--monet-outline-variant);
-  border-radius: 3px;
-  font-family: var(--monet-mono, ui-monospace, monospace);
-  font-size: 10px;
-  letter-spacing: 0.08em;
-  line-height: 1.5;
-  color: var(--monet-on-surface-variant);
-  user-select: none;
-}
+
 
 /* 用户头像上的模式标识：A = Agent，直 = 直接生成 */
 .studio-avatar.is-agent {
