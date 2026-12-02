@@ -246,7 +246,18 @@ public final class QianwenVideoProvider implements MediaProvider {
 
     @Override
     public JobHandle submit(GenerateRequest r) throws ProviderException {
-        if (r.capability() == Capability.T2I || r.model().contains("image")) {
+        boolean imageModel = r.model().contains("image");
+        boolean videoModel = r.model().contains("video") || r.model().contains("t2v")
+                || r.model().contains("i2v");
+        if (r.capability() == Capability.T2I && videoModel) {
+            throw new ProviderException("invalid_params",
+                    r.model() + " 是视频模型，不能用于文生图；请改用图片模型或切到视频模式");
+        }
+        if (r.capability() == Capability.T2V && imageModel) {
+            throw new ProviderException("invalid_params",
+                    r.model() + " 是图片模型，不能用于文生视频");
+        }
+        if (r.capability() == Capability.T2I || imageModel) {
             return submitImage(r);
         }
         String key;

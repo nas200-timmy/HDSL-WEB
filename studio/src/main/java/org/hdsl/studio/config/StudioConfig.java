@@ -27,7 +27,7 @@ public record StudioConfig(
         String token = env("LAUNCH_TOKEN", "");
         boolean tls = true;
         int concurrency = 2;
-        long approveAbove = 100;   // ¥1.00 — docs/studio.md §4.4
+        long approveAbove = 0;     // agent 任务一律等人工批准 — docs/studio.md §4.4
         long dailyCap = 5000;      // ¥50.00
         for (int i = 0; i < args.length; i++) {
             switch (args[i]) {
