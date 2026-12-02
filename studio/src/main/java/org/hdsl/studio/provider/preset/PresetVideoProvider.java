@@ -37,7 +37,11 @@ public final class PresetVideoProvider implements MediaProvider {
         LUMA("luma", "Luma（Ray）", "https://api.lumalabs.ai",
                 List.of("ray-2", "ray-flash-2"), false),
         VIDU("vidu", "Vidu", "https://api.vidu.cn",
-                List.of("vidu-q1", "vidu-2.0"), false);
+                List.of("vidu-q1", "vidu-2.0"), false),
+        KLING("kling", "可灵 Kling", "https://api-beijing.klingai.com",
+                List.of("kling-4.0", "kling-2.6", "kling-2.5-turbo"), false),
+        MINIMAX("minimax", "MiniMax（海螺）", "https://api.minimax.cn",
+                List.of("MiniMax-Hailuo-2.3", "MiniMax-Hailuo-02", "T2V-01"), false);
 
         final String id;
         final String label;
@@ -140,10 +144,10 @@ public final class PresetVideoProvider implements MediaProvider {
                 ? r.params().get("aspect_ratio").getAsString() : "16:9";
 
         JsonObject body = new JsonObject();
-        body.addProperty("model", r.model());
         String path;
         switch (style) {
             case RUNWAY -> {
+                body.addProperty("model", r.model());
                 boolean image = r.capability() == Capability.T2I;
                 path = image ? "/v1/text_to_image" : "/v1/text_to_video";
                 body.addProperty("promptText", prompt);
@@ -151,6 +155,7 @@ public final class PresetVideoProvider implements MediaProvider {
                 if (!image) body.addProperty("duration", duration);
             }
             case ARK -> {
+                body.addProperty("model", r.model());
                 path = "/api/v3/contents/generations/tasks";
                 JsonObject text = new JsonObject();
                 text.addProperty("type", "text");
@@ -163,24 +168,65 @@ public final class PresetVideoProvider implements MediaProvider {
                 body.addProperty("watermark", false);
             }
             case LUMA -> {
+                body.addProperty("model", r.model());
                 path = "/dream-machine/v1/generations";
                 body.addProperty("prompt", prompt);
                 body.addProperty("aspect_ratio", ratio);
                 body.addProperty("loop", false);
             }
             case VIDU -> {
+                body.addProperty("model", r.model());
                 path = "/ent/v2/text2video";
                 body.addProperty("prompt", prompt);
                 body.addProperty("duration", duration);
                 body.addProperty("resolution", "720p");
                 body.addProperty("aspect_ratio", ratio);
             }
+            case KLING -> {
+                // 新版可灵把模型版本放在路径里，鉴权就是 Bearer API Key。
+                String model = r.model() == null || r.model().isBlank()
+                        ? "kling-4.0" : r.model();
+                path = "/text-to-video/" + model;
+                JsonObject settings = new JsonObject();
+                settings.addProperty("resolution", "1080p");
+                settings.addProperty("aspect_ratio", ratio);
+                settings.addProperty("duration", duration);
+                body.add("settings", settings);
+                JsonObject watermark = new JsonObject();
+                watermark.addProperty("enabled", false);
+                JsonObject options = new JsonObject();
+                options.add("watermark_info", watermark);
+                body.add("options", options);
+            }
+            case MINIMAX -> {
+                body.addProperty("model", r.model());
+                path = "/v1/video_generation";
+                body.addProperty("prompt", prompt);
+                body.addProperty("duration", duration);
+                body.addProperty("resolution", "1080P");
+                body.addProperty("prompt_optimizer", true);
+            }
             default -> throw new ProviderException("internal", "unknown style");
         }
 
         JsonObject response = sendJson("POST", base + path, key, body);
+        if (style == Style.KLING && response.has("code")
+                && response.get("code").getAsInt() != 0) {
+            throw new ProviderException("provider_unavailable",
+                    "可灵返回错误：" + response);
+        }
+        if (style == Style.MINIMAX && response.has("base_resp")) {
+            JsonObject baseResp = response.getAsJsonObject("base_resp");
+            if (baseResp.has("status_code") && baseResp.get("status_code").getAsInt() != 0) {
+                throw new ProviderException("provider_unavailable",
+                        "MiniMax 返回错误：" + baseResp);
+            }
+        }
         String externalId = switch (style) {
             case VIDU -> response.has("task_id") ? response.get("task_id").getAsString() : null;
+            case KLING -> response.has("data") && response.getAsJsonObject("data").has("id")
+                    ? response.getAsJsonObject("data").get("id").getAsString() : null;
+            case MINIMAX -> response.has("task_id") ? response.get("task_id").getAsString() : null;
             default -> response.has("id") ? response.get("id").getAsString() : null;
         };
         if (externalId == null || externalId.isBlank()) {
@@ -252,6 +298,8 @@ public final class PresetVideoProvider implements MediaProvider {
                 case ARK -> base + "/api/v3/contents/generations/tasks/" + externalId;
                 case LUMA -> base + "/dream-machine/v1/generations/" + externalId;
                 case VIDU -> base + "/ent/v2/tasks/" + externalId + "/creations";
+                case KLING -> base + "/tasks?task_ids=" + externalId;
+                case MINIMAX -> base + "/v1/query/video_generation?task_id=" + externalId;
             };
             JsonObject response = sendJson("GET", url, key, null);
 
@@ -272,6 +320,41 @@ public final class PresetVideoProvider implements MediaProvider {
                 if ("completed".equalsIgnoreCase(status)) {
                     videoUrl = path(response, "assets", "video");
                 }
+            } else if (style == Style.KLING) {
+                JsonObject task = response.has("data") && response.getAsJsonArray("data").size() > 0
+                        ? response.getAsJsonArray("data").get(0).getAsJsonObject() : new JsonObject();
+                status = task.has("status") ? task.get("status").getAsString() : "";
+                if ("succeeded".equalsIgnoreCase(status) && task.has("outputs")) {
+                    for (var element : task.getAsJsonArray("outputs")) {
+                        JsonObject output = element.getAsJsonObject();
+                        if ("video".equals(output.has("type") ? output.get("type").getAsString() : "")) {
+                            videoUrl = output.has("url") ? output.get("url").getAsString() : null;
+                            break;
+                        }
+                    }
+                }
+                if ("failed".equalsIgnoreCase(status) && task.has("message")) {
+                    return new PollResult(JobState.FAILED, 1, null, "provider_error",
+                            task.get("message").getAsString());
+                }
+            } else if (style == Style.MINIMAX) {
+                status = response.has("status") ? response.get("status").getAsString() : "";
+                if ("Success".equalsIgnoreCase(status)) {
+                    String fileId = response.has("file_id")
+                            ? response.get("file_id").getAsString() : null;
+                    if (fileId != null) {
+                        // MiniMax 要先换 file_id 才能拿到下载地址（1 小时有效）。
+                        JsonObject file = sendJson("GET",
+                                base + "/v1/files/retrieve?file_id=" + fileId, key, null);
+                        if (file.has("file") && file.getAsJsonObject("file").has("download_url")) {
+                            videoUrl = file.getAsJsonObject("file").get("download_url").getAsString();
+                        }
+                    }
+                }
+                if ("Fail".equalsIgnoreCase(status) && response.has("base_resp")) {
+                    return new PollResult(JobState.FAILED, 1, null, "provider_error",
+                            "MiniMax 任务失败：" + response.getAsJsonObject("base_resp"));
+                }
             } else {
                 status = response.has("state") ? response.get("state").getAsString() : "";
                 if ("success".equalsIgnoreCase(status) && response.has("creations")) {
@@ -288,8 +371,9 @@ public final class PresetVideoProvider implements MediaProvider {
                     || lower.equals("completed")) {
                 return new PollResult(JobState.DONE, 1, null, null, null);
             }
-            if (lower.equals("failed") || lower.equals("cancelled")
-                    || lower.equals("canceled") || lower.equals("error")) {
+            if (lower.equals("failed") || lower.equals("fail")
+                    || lower.equals("cancelled") || lower.equals("canceled")
+                    || lower.equals("error")) {
                 return new PollResult(JobState.FAILED, 1, null, "provider_error",
                         style.label + " 任务失败：" + response);
             }

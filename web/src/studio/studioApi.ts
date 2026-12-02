@@ -152,6 +152,8 @@ export function providerLabel(id: string): string {
     ark: "火山方舟（Seedance）",
     luma: "Luma（Ray）",
     vidu: "Vidu",
+    kling: "可灵 Kling",
+    minimax: "MiniMax（海螺）",
     bailian: "阿里云百炼",
     comfyui: "ComfyUI",
   };

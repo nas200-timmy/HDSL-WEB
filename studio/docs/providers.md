@@ -19,6 +19,8 @@ Studio 的所有媒体供应商都是**原生 HTTP**，不依赖任何外部 CLI
 | Runway | T2V/T2I | `/v1/text_to_video`、`/v1/text_to_image` | `GET /v1/tasks/{id}` | `Bearer` + `X-Runway-Version` |
 | Luma（Ray） | T2V | `/dream-machine/v1/generations` | `GET .../generations/{id}` | `Bearer` |
 | Vidu | T2V | `/ent/v2/text2video` | `GET /ent/v2/tasks/{id}/creations` | `Token` |
+| 可灵 Kling | T2V | `/text-to-video/{model}`（新版，模型在路径） | `GET /tasks?task_ids={id}` | `Bearer` |
+| MiniMax（海螺） | T2V | `/v1/video_generation` | `GET /v1/query/video_generation` + `/v1/files/retrieve` | `Bearer` |
 | fal | T2I/T2V | `queue.fal.run/{model}` | 队列状态 / 结果 | `Key` |
 | SiliconFlow | T2I | OpenAI 兼容图片接口 | 同步 | `Bearer` |
 | ComfyUI | 工作流 | 面板实例的 `/prompt` | `/history` | 无（loopback） |
@@ -30,8 +32,6 @@ Studio 的所有媒体供应商都是**原生 HTTP**，不依赖任何外部 CLI
 
 | 供应商 | 形态 | 备注 |
 |---|---|---|
-| 可灵 Kling | 异步 + JWT | 需要 AK/SK 签名（`jwt` + `HS256`），不是 Bearer |
-| MiniMax 海螺 | 异步 | v2 `/v2/video_generation`，查询后还要 `files/retrieve` 拿下载地址 |
 | PixVerse | 异步 | `app-api.pixverse.ai/openapi/v2/video/text/generate`，`API-KEY` 头 |
 | Google Veo | 长任务 | `:predictLongRunning` + `operations/{id}` |
 | OpenAI 图像 | 同步 | `gpt-image-1` 返回 b64，已有 OpenAI 兼容供应商可覆盖 |
