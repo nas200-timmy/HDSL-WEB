@@ -816,3 +816,67 @@
   vertical-align: 1px;
   opacity: 0.75;
 }
+
+/* agent 多步骤：工具调用按时间线排，而不是一排小 chip */
+.studio-steps {
+  width: 100%;
+  margin: 2px 0 6px;
+  padding: 8px 12px;
+  border: 1px solid var(--monet-outline-variant);
+  border-radius: 6px;
+  background: var(--monet-surface-container-low);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.studio-steps-head {
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  color: var(--monet-on-surface-variant);
+}
+
+.studio-step {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+}
+
+.studio-step-index {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--monet-primary-container);
+  color: var(--monet-primary);
+  font-size: 11px;
+}
+
+.studio-step-name {
+  color: var(--monet-on-surface);
+}
+
+.studio-step-state {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--monet-on-surface-variant);
+}
+
+.studio-row-block {
+  align-items: flex-start;
+}
+
+.studio-svc-editor {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.studio-svc-editor .studio-input {
+  flex: 1 1 180px;
+}

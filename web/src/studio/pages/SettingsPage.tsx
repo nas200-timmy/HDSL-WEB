@@ -49,6 +49,10 @@ export default function StudioSettingsPage() {
   const [providers, setProviders] = useState<ProviderInfo[]>([]);
   const [services, setServices] = useState<LlmProfileInfo[]>([]);
   const [serviceNote, setServiceNote] = useState<Record<string, Feedback>>({});
+  const [editId, setEditId] = useState<string | null>(null);
+  const [editKey, setEditKey] = useState("");
+  const [editModel, setEditModel] = useState("");
+  const [editBase, setEditBase] = useState("");
   const [peers, setPeers] = useState<PeerInfo[]>([]);
   const [loading, setLoading] = useState(true);
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
@@ -103,6 +107,56 @@ export default function StudioSettingsPage() {
       }));
     } finally {
       setBusy((current) => ({ ...current, [`llm:${service.id}`]: false }));
+    }
+  };
+
+  const openService = (service: LlmProfileInfo) => {
+    setEditId(service.id);
+    setEditKey("");
+    setEditModel(service.model ?? "");
+    setEditBase(service.baseUrl ?? "");
+  };
+
+  const saveService = async (service: LlmProfileInfo) => {
+    setBusy((current) => ({ ...current, [`svc:${service.id}`]: true }));
+    try {
+      if (editKey.trim()) {
+        await api.post("llm/keys", {
+          profile: service.id,
+          key: editKey.trim(),
+          baseUrl: editBase.trim() || null,
+          model: editModel.trim() || null,
+        });
+      } else {
+        await api.post("llm/model", {
+          profile: service.id,
+          model: editModel.trim(),
+          baseUrl: editBase.trim() || null,
+        });
+      }
+      setServiceNote((current) => ({ ...current, [service.id]: { tone: "ok", text: "已保存" } }));
+      setEditId(null);
+      await loadServices();
+    } catch (error) {
+      setServiceNote((current) => ({
+        ...current,
+        [service.id]: { tone: "error", text: `保存失败：${(error as Error).message}` },
+      }));
+    } finally {
+      setBusy((current) => ({ ...current, [`svc:${service.id}`]: false }));
+    }
+  };
+
+  const deleteService = async (service: LlmProfileInfo) => {
+    if (!window.confirm(`删除 ${service.label || service.id} 的本地 key？`)) return;
+    try {
+      await api.post("llm/keys/delete", { profile: service.id });
+      await loadServices();
+    } catch (error) {
+      setServiceNote((current) => ({
+        ...current,
+        [service.id]: { tone: "error", text: `删除失败：${(error as Error).message}` },
+      }));
     }
   };
 
@@ -217,37 +271,86 @@ export default function StudioSettingsPage() {
           </a>
         </header>
 
-        {services.filter((service) => service.configured).length === 0 ? (
+        {services.length === 0 ? (
           <div className="studio-empty">
             面板还没有可用账户。到面板「账户」里添加后，重启 Studio 实例即可继承。
           </div>
         ) : (
           <div className="studio-list">
-            {services.filter((service) => service.configured).map((service) => (
-              <div className="studio-row" key={service.id}>
-                <div className="studio-row-main">
-                  <span className="studio-row-title">{service.label || service.id}</span>
-                  <span className="studio-row-sub">
-                    {service.baseUrl || "默认端点"} · {service.model || "默认模型"}
-                  </span>
-                  {serviceNote[service.id] && (
-                    <span className={`studio-note is-${serviceNote[service.id].tone}`}>
-                      {serviceNote[service.id].text}
+            {services.map((service) => {
+              const fromPanel = service.id.startsWith("panel:");
+              return (
+                <div className="studio-row studio-row-block" key={service.id}>
+                  <div className="studio-row-main">
+                    <span className="studio-row-title">
+                      {service.label || service.id}
+                      {fromPanel && <span className="studio-chip">面板</span>}
+                      {!service.configured && <span className="studio-chip">未配置</span>}
                     </span>
-                  )}
+                    <span className="studio-row-sub">
+                      {service.baseUrl || "默认端点"} · {service.model || "默认模型"}
+                    </span>
+                    {serviceNote[service.id] && (
+                      <span className={`studio-note is-${serviceNote[service.id].tone}`}>
+                        {serviceNote[service.id].text}
+                      </span>
+                    )}
+                    {editId === service.id && (
+                      <div className="studio-svc-editor">
+                        <input
+                          className="studio-input"
+                          placeholder="API Key（留空则只改模型）"
+                          value={editKey}
+                          onChange={(event) => setEditKey(event.target.value)}
+                        />
+                        <input
+                          className="studio-input"
+                          placeholder="模型 id"
+                          value={editModel}
+                          onChange={(event) => setEditModel(event.target.value)}
+                        />
+                        <input
+                          className="studio-input"
+                          placeholder="Base URL（可空）"
+                          value={editBase}
+                          onChange={(event) => setEditBase(event.target.value)}
+                        />
+                        <button
+                          className="btn btn-primary"
+                          disabled={busy[`svc:${service.id}`]}
+                          onClick={() => void saveService(service)}
+                        >
+                          保存
+                        </button>
+                        <button className="btn btn-text" onClick={() => setEditId(null)}>
+                          取消
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                  <span className="studio-row-side">
+                    <span className="studio-key-tail">{service.keyTail || "—"}</span>
+                    {!fromPanel && (
+                      <button className="btn btn-text" onClick={() => openService(service)}>
+                        {service.configured ? "编辑" : "配置"}
+                      </button>
+                    )}
+                    {!fromPanel && service.configured && (
+                      <button className="btn btn-text" onClick={() => void deleteService(service)}>
+                        删除
+                      </button>
+                    )}
+                    <button
+                      className="btn btn-text"
+                      disabled={busy[`llm:${service.id}`] || !service.configured}
+                      onClick={() => void testService(service)}
+                    >
+                      测试连接
+                    </button>
+                  </span>
                 </div>
-                <span className="studio-row-side">
-                  <span className="studio-key-tail">{service.keyTail || "—"}</span>
-                  <button
-                    className="btn btn-text"
-                    disabled={busy[`llm:${service.id}`]}
-                    onClick={() => void testService(service)}
-                  >
-                    测试连接
-                  </button>
-                </span>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </section>

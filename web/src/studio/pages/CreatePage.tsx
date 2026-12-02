@@ -650,12 +650,15 @@ export default function StudioCreatePage() {
                     </div>
                   )}
 
-                  {msg.tools && msg.tools.length > 0 && (
-                    <div className="chat-tools">
+                  {msg.role === "assistant" && msg.tools && msg.tools.length > 0 && (
+                    <div className="studio-steps">
+                      <div className="studio-steps-head">执行步骤 · {msg.tools.length}</div>
                       {msg.tools.map((tool, index) => (
-                        <span key={index} className="chat-tool-chip">
-                          {TOOL_LABEL[tool.name] ?? tool.name}
-                        </span>
+                        <div className="studio-step" key={index}>
+                          <span className="studio-step-index">{index + 1}</span>
+                          <span className="studio-step-name">{TOOL_LABEL[tool.name] ?? tool.name}</span>
+                          <span className="studio-step-state">已完成</span>
+                        </div>
                       ))}
                     </div>
                   )}
