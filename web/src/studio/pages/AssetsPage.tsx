@@ -11,18 +11,25 @@ export default function StudioAssetsPage() {
   const { api } = useStudio();
   const [assets, setAssets] = useState<Asset[]>([]);
   const [loading, setLoading] = useState(true);
+  /// 区分「真的没有素材」和「读失败了」：以前 catch 里直接 setAssets([])，
+  /// 任何失败（401、代理 502、超时）都显示成「0 个素材」，用户没有任何线索。
+  const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [filter, setFilter] = useState<KindFilter>("all");
 
   const loadAssets = () => {
     setLoading(true);
+    setError(null);
     // 只在选了具体类型时带 kind；空字符串会被后端当成「kind = ''」的筛选条件。
     const query = new URLSearchParams({ limit: "200" });
     if (filter !== "all") query.set("kind", filter);
     api
       .get<{ assets: Asset[] }>(`assets?${query.toString()}`)
       .then((res) => setAssets(res.assets ?? []))
-      .catch(() => setAssets([]))
+      .catch((e: unknown) => {
+        setAssets([]);
+        setError((e as Error).message || "读取素材失败");
+      })
       .finally(() => setLoading(false));
   };
 
@@ -77,6 +84,17 @@ export default function StudioAssetsPage() {
         <div style={{ flex: 1, minHeight: 0, overflow: "auto", padding: 16 }}>
           {loading ? (
             <div className="studio-loading"><span className="spinner" />加载中…</div>
+          ) : error ? (
+            <div className="chat-session-empty" style={{ paddingTop: 64 }}>
+              <span className="chat-session-empty-icon">
+                <ArchiveIcon size={40} />
+              </span>
+              <span>读不到素材</span>
+              <span className="chat-session-empty-hint">{error}</span>
+              <button className="btn btn-text" style={{ marginTop: 8 }} onClick={loadAssets}>
+                重试
+              </button>
+            </div>
           ) : assets.length === 0 ? (
             <div className="chat-session-empty" style={{ paddingTop: 64 }}>
               <span className="chat-session-empty-icon">

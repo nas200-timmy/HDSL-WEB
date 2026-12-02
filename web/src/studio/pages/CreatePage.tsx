@@ -29,6 +29,9 @@ interface DisplayMessage {
   id: string;
   role: "user" | "assistant";
   content: string;
+  /// 这条用户输入走的是哪条路：Agent 对话还是直接生成。
+  /// 直出结果不写会话，所以刷新后靠请求里的 direct- 前缀重建，这里标记出来给用户看。
+  mode?: "agent" | "direct";
   reasoning?: string;
   tools?: { name: string; result: Record<string, unknown> }[];
   images?: string[];
@@ -143,7 +146,7 @@ export default function StudioCreatePage() {
         } catch {
           /* 配方不是 JSON 就留空 */
         }
-        out.push({ id: `hist-u-${job.id}`, role: "user", content: prompt });
+        out.push({ id: `hist-u-${job.id}`, role: "user", content: prompt, mode: "direct" });
         if (job.state === "DONE") {
           const res = await api.get<{ assets: Asset[] }>(`assets?job=${job.id}`);
           const images: string[] = [];
@@ -194,6 +197,7 @@ export default function StudioCreatePage() {
               return {
                 id: m.id,
                 role: m.role as "user" | "assistant",
+                mode: m.role === "user" ? ("agent" as const) : undefined,
                 content: m.content ?? "",
                 reasoning: m.reasoning ?? undefined,
                 tools: tools.length > 0 ? tools : undefined,
@@ -275,11 +279,48 @@ export default function StudioCreatePage() {
     }
   };
 
+  /// agent 的工具只回 `jobId`（提交即返回，见 ImageGenerateTool），产物要等任务跑完才有。
+  /// 这里按 jobId 轮询 `assets?job=`，把落地后的图补进那条助手消息 —— 直出模式本来就是
+  /// 这么做的，agent 之前漏了这一段，所以只有「已完成（¥1.20）」而没有图。
+  const pollJobMedia = (msgId: string, jobId: string) => {
+    const started = Date.now();
+    const timer = window.setInterval(async () => {
+      try {
+        const res = await api.get<{ assets: Asset[] }>(`assets?job=${jobId}`);
+        const list = res.assets ?? [];
+        if (list.length > 0) {
+          setMessages((prev) => prev.map((m) => {
+            if (m.id !== msgId) return m;
+            const images = [...(m.images ?? [])];
+            const videos = [...(m.videos ?? [])];
+            for (const asset of list) {
+              const url = api.assetUrl(`api/assets/${asset.id}/file`);
+              const bucket = asset.kind === "video" ? videos : images;
+              if (!bucket.includes(url)) bucket.push(url);
+            }
+            return {
+              ...m,
+              images: images.length > 0 ? images : undefined,
+              videos: videos.length > 0 ? videos : undefined,
+            };
+          }));
+          window.clearInterval(timer);
+          return;
+        }
+      } catch {
+        /* 任务还没完成或实例暂时读不到，继续等 */
+      }
+      // 视频可能几分钟；超过三分钟就放弃，避免留下长命定时器
+      if (Date.now() - started > 180_000) window.clearInterval(timer);
+    }, 2500);
+    timers.current.push(timer);
+  };
+
   /// 直接生成：不经过语言模型，按输入条的参数建任务，轮询到完成后把产物拉回对话。
   const directSend = async (prompt: string) => {
     const [provider, model] = mediaPick ? mediaPick.split("|") : [];
     const asstId = `direct-${Date.now()}`;
-    const userMsg: DisplayMessage = { id: `user-${Date.now()}`, role: "user", content: prompt };
+    const userMsg: DisplayMessage = { id: `user-${Date.now()}`, role: "user", content: prompt, mode: "direct" };
     if (!provider || !model) {
       setMessages((prev) => [...prev, userMsg, { id: asstId, role: "assistant", content: "先在下面选一个媒体模型，再点生成。" }]);
       return;
@@ -352,8 +393,12 @@ export default function StudioCreatePage() {
     setSending(true);
     setText("");
 
-    setMessages((prev) => [...prev, { id: `user-${Date.now()}`, role: "user", content: prompt }]);
-    setMessages((prev) => [...prev, { id: `assistant-${Date.now()}`, role: "assistant", content: "" }]);
+    const asstId = `assistant-${Date.now()}`;
+    setMessages((prev) => [
+      ...prev,
+      { id: `user-${Date.now()}`, role: "user", content: prompt, mode: "agent" },
+      { id: asstId, role: "assistant", content: "" },
+    ]);
 
     const abort = new AbortController();
     abortRef.current = abort;
@@ -386,6 +431,8 @@ export default function StudioCreatePage() {
           }
           if (d.tool) {
             const tool = d.tool as { name: string; result: Record<string, unknown> };
+            const jobId = typeof tool.result?.jobId === "string" ? tool.result.jobId : null;
+            if (jobId) pollJobMedia(asstId, jobId);
             setMessages((prev) => {
               const last = prev[prev.length - 1];
               if (last?.role !== "assistant") return prev;
@@ -542,6 +589,13 @@ export default function StudioCreatePage() {
                   <div className="chat-msg-name">{msg.role === "user" ? "你" : "美术 agent"}</div>
                   {msg.content ? (
                     <div className="chat-bubble">
+                      {msg.role === "user" && msg.mode && (
+                        <span className="studio-mode-tag" title={
+                          msg.mode === "agent" ? "这条输入交给了 agent：它会自己拆需求、选模型" : "直接生成：按输入条参数建任务"
+                        }>
+                          {msg.mode === "agent" ? "AGENT" : "直出"}
+                        </span>
+                      )}
                       <Markdown content={msg.content} />
                     </div>
                   ) : (

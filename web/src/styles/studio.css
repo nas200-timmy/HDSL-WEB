@@ -762,3 +762,20 @@
 .studio-log .is-error {
   color: var(--monet-error);
 }
+
+/* 用户气泡右上角的模式标签：等宽小字、退到次要层，不抢内容。
+   agent 与直出是两条不同的路（一个会自己拆需求选模型，一个按输入条参数直接建任务），
+   消息本身必须带得走，否则刷新后无从判断。 */
+.studio-mode-tag {
+  float: right;
+  margin: -2px 0 4px 10px;
+  padding: 1px 5px;
+  border: 1px solid var(--monet-outline-variant);
+  border-radius: 3px;
+  font-family: var(--monet-mono, ui-monospace, monospace);
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  line-height: 1.5;
+  color: var(--monet-on-surface-variant);
+  user-select: none;
+}
