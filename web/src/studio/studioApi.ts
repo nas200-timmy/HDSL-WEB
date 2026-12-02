@@ -258,6 +258,10 @@ export function streamChat(
     reasoningEffort?: string;
     mediaProvider?: string;
     mediaModel?: string;
+    /** 输入条上的生成参数：画幅、张数、草稿/正式。 */
+    size?: string;
+    n?: number;
+    quality?: string;
     clientRequestId?: string;
     references?: { role: string; assetId: string }[];
   },

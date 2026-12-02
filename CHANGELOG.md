@@ -15,6 +15,10 @@
   Studio 前端，build 阶段去掉 `-PstudioNoWeb` 与 dist COPY。
 - **账户与同伴**：新增 `/api/studio/accounts`、`/api/studio/peers`；设置页能看面板
   账户与可代打的实例。后端消费面板 key 仍是下一步（当前仍用自己的保险库）。
+- **Studio 侧栏与输入条**：导航从纯图标改成 152px 带文字（创作/素材/风格/队列/
+  设置），全部用面板图标，Studio 页面里不再有 emoji；创作页输入条恢复旧 Studio 的
+  结构——语言模型 / 媒体模型带标签，画幅（1:1/16:9/9:16/3:4）、张数（×1–×4）、
+  草稿/正式 chips 与预估价并排，`/api/chat` 新增 `size`/`n`/`quality` 透传给 agent。
 - **Studio 页布局与设置重做**：Studio 区域改实色底（壁纸只留在面板外壳，页面里
   不再透图）；`.studio-body` 改为可滚动（设置/队列这类长页能滚了）；设置页按面板
   卡片风格重做——媒体供应商逐个卡片：填 key/baseUrl、保存、测试连接、拉取模型、

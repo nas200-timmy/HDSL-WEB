@@ -81,30 +81,31 @@ function StudioShell() {
   return (
     <div className="studio-shell">
       <nav className="studio-rail" aria-label="Studio 导航">
-        <span className="studio-rail-brand" title={instanceName}>
-          <StyleIcon size={20} />
-        </span>
+        <div className="studio-rail-brand" title={instanceName}>
+          <StyleIcon size={18} />
+          <span>Studio</span>
+        </div>
         {STUDIO_NAV.map((item) => (
           <NavLink
             key={item.to}
             to={item.to}
             end
-            title={item.label}
             aria-label={item.label}
             className={({ isActive }) => `studio-rail-item${isActive ? " is-active" : ""}`}
           >
             {item.icon}
-            {item.to === "queue" && activeJobs > 0 && <span className="studio-rail-badge" />}
+            <span className="studio-rail-label">{item.label}</span>
+            {item.to === "queue" && activeJobs > 0 && <span className="studio-rail-badge">{activeJobs}</span>}
           </NavLink>
         ))}
         <span className="studio-rail-spacer" />
         <NavLink
           to="settings"
-          title="设置"
           aria-label="设置"
           className={({ isActive }) => `studio-rail-item${isActive ? " is-active" : ""}`}
         >
           <SettingsIcon size={20} />
+          <span className="studio-rail-label">设置</span>
         </NavLink>
       </nav>
 

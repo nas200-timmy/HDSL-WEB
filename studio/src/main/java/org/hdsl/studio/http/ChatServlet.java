@@ -236,6 +236,21 @@ public final class ChatServlet extends HttpServlet {
         }
         if (promptEnhanceNote != null) extraInstruction = promptEnhanceNote;
 
+        // 输入条上的画幅/张数/档位是明确的用户选择，带给 agent 固定使用，
+        // 不让它自己猜（旧 Studio 的 chips 就是干这个的）。
+        String size = str(body, "size");
+        Integer count = body.has("n") && body.get("n").isJsonPrimitive()
+                ? body.get("n").getAsInt() : null;
+        String quality = str(body, "quality");
+        if (size != null || count != null || quality != null) {
+            StringBuilder hint = new StringBuilder("本次生成请固定使用：");
+            if (size != null) hint.append("size=").append(size).append("；");
+            if (count != null) hint.append("n=").append(count).append("；");
+            if (quality != null) hint.append("quality=").append(quality).append("；");
+            extraInstruction = extraInstruction == null
+                    ? hint.toString() : extraInstruction + " " + hint;
+        }
+
         res.setStatus(200);
         res.setContentType("text/event-stream; charset=utf-8");
         res.setHeader("Cache-Control", "no-cache");

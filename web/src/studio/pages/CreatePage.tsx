@@ -1,5 +1,5 @@
-// Studio 创作页——面板聊天同款布局：左侧会话栏、右侧消息流、底部固定输入条。
-// 直接复用面板 chat.css 的类，不自己发明样式。
+// Studio 创作页——面板聊天布局：左侧会话栏、右侧消息流、底部结构化输入条。
+// 输入条保留旧 Studio 的“画幅 / 张数 / 草稿正式 / 估价”chips，并带标签说明。
 
 import { useEffect, useRef, useState } from "react";
 import { useStudio } from "../StudioContext";
@@ -12,9 +12,15 @@ import {
   type LlmProfileInfo,
   type ProviderInfo,
 } from "../studioApi";
-import { AddIcon, ArrowForwardIcon, DeleteIcon } from "../../components/icons";
+import {
+  AddIcon,
+  ArrowForwardIcon,
+  DeleteIcon,
+  EditIcon,
+  StyleIcon,
+  TuneIcon,
+} from "../../components/icons";
 import { Markdown } from "../../pages/chat/Markdown";
-import { AvatarView } from "../../pages/chat/AvatarView";
 
 interface DisplayMessage {
   id: string;
@@ -37,6 +43,13 @@ const TOOL_LABEL: Record<string, string> = {
   storyboard_plan: "拆解分镜",
   shell_exec: "执行命令",
 };
+
+const RATIOS: { key: string; label: string; size: string }[] = [
+  { key: "1:1", label: "1:1", size: "1024x1024" },
+  { key: "16:9", label: "16:9", size: "1280x720" },
+  { key: "9:16", label: "9:16", size: "720x1280" },
+  { key: "3:4", label: "3:4", size: "864x1152" },
+];
 
 function parseTools(raw: string | null): { name: string; result: Record<string, unknown> }[] {
   if (!raw) return [];
@@ -64,8 +77,16 @@ export default function StudioCreatePage() {
   const [llmModel, setLlmModel] = useState("");
   const [mediaPick, setMediaPick] = useState("");
 
+  // 生成参数（对应旧 Studio 输入条上的 chips）
+  const [ratio, setRatio] = useState("1:1");
+  const [count, setCount] = useState(4);
+  const [quality, setQuality] = useState<"draft" | "final">("final");
+  const [estimate, setEstimate] = useState<number | null>(null);
+
   const abortRef = useRef<AbortController | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+
+  const size = RATIOS.find((item) => item.key === ratio)?.size ?? "1024x1024";
 
   // ------------------------------------------------------------ 数据加载
 
@@ -84,12 +105,14 @@ export default function StudioCreatePage() {
       api.get<LlmProfileInfo[]>("llm/services").catch(() => [] as LlmProfileInfo[]),
       api.get<ProviderInfo[]>("providers").catch(() => [] as ProviderInfo[]),
     ]).then(([ss, ps]) => {
-      const services = Array.isArray(ss) ? ss : [];
-      const configured = services.filter((s) => s.configured);
-      setServices(configured);
+      const all = Array.isArray(ss) ? ss : [];
+      setServices(all);
       setProviders(Array.isArray(ps) ? ps : []);
-      setLlmService((current) => current || configured[0]?.id || "");
-      setLlmModel((current) => current || configured[0]?.model || "");
+      const configured = all.find((s) => s.configured);
+      if (configured) {
+        setLlmService((current) => current || configured.id);
+        setLlmModel((current) => current || configured.model || "");
+      }
     });
 
   useEffect(() => {
@@ -97,7 +120,6 @@ export default function StudioCreatePage() {
     void loadConfig();
   }, [api]);
 
-  // 打开会话时读历史消息
   useEffect(() => {
     if (!sessionId) {
       setMessages([]);
@@ -127,20 +149,45 @@ export default function StudioCreatePage() {
       .catch(() => setMessages([]));
   }, [sessionId, api]);
 
-  // 新消息自动滚到底
   useEffect(() => {
     const el = scrollRef.current;
     if (el) el.scrollTop = el.scrollHeight;
   }, [messages]);
 
+  // 预估价：选了媒体模型才问供应商
+  useEffect(() => {
+    const [provider, model] = mediaPick ? mediaPick.split("|") : [];
+    if (!provider || !model) {
+      setEstimate(null);
+      return;
+    }
+    let cancelled = false;
+    api
+      .post<{ cents: number }>("estimate", {
+        provider,
+        model,
+        kind: mode === "image" ? "T2I" : "T2V",
+        params: mode === "image" ? { size, n: count } : { size },
+      })
+      .then((result) => {
+        if (!cancelled) setEstimate(typeof result.cents === "number" ? result.cents : null);
+      })
+      .catch(() => {
+        if (!cancelled) setEstimate(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [api, mediaPick, size, count, mode]);
+
   const extractMedia = (tools: { name: string; result: Record<string, unknown> }[]) => {
     const images: string[] = [];
     const videos: string[] = [];
-    for (const t of tools) {
-      const assetId = typeof t.result?.assetId === "string" ? t.result.assetId : null;
+    for (const tool of tools) {
+      const assetId = typeof tool.result?.assetId === "string" ? tool.result.assetId : null;
       if (!assetId) continue;
-      if (t.name === "image_generate") images.push(api.assetUrl(`api/assets/${assetId}/file`));
-      if (t.name === "video_generate") videos.push(api.assetUrl(`api/assets/${assetId}/file`));
+      if (tool.name === "image_generate") images.push(api.assetUrl(`api/assets/${assetId}/file`));
+      if (tool.name === "video_generate") videos.push(api.assetUrl(`api/assets/${assetId}/file`));
     }
     return { images, videos };
   };
@@ -154,7 +201,7 @@ export default function StudioCreatePage() {
       setMessages([]);
       await loadSessions();
     } catch {
-      /* 实例没起时忽略，页面会给出错误 */
+      /* 实例没起时页面自身报错 */
     }
   };
 
@@ -194,6 +241,9 @@ export default function StudioCreatePage() {
           model: llmModel || undefined,
           mediaProvider,
           mediaModel,
+          size,
+          n: mode === "image" ? count : undefined,
+          quality,
         },
         (event, data) => {
           if (event !== "data") return;
@@ -243,18 +293,29 @@ export default function StudioCreatePage() {
     }
   };
 
+  const mediaModels = providers.flatMap((provider) =>
+    modelsFor(provider, mode === "image" ? "T2I" : "T2V").map((model) => ({
+      key: `${provider.id}|${model.id}`,
+      label: `${providerLabel(provider.id)} / ${model.id}`,
+    }))
+  );
+
   // ------------------------------------------------------------ 渲染
 
   return (
     <div style={{ display: "flex", height: "100%", minHeight: 0 }}>
-      {/* 左：会话栏（面板聊天同款） */}
+      {/* 左：会话栏 */}
       <div className="chat-sidebar-wrap" style={{ width: 252, flexShrink: 0 }}>
         <aside className="chat-sidebar">
           <div className="chat-sidebar-head">
-            <button className="chat-assistant-switch" onClick={() => setMode(mode === "image" ? "video" : "image")}>
+            <button
+              className="chat-assistant-switch"
+              onClick={() => setMode(mode === "image" ? "video" : "image")}
+              title="切换图片 / 视频"
+            >
               <span className="chat-avatar-ring">
                 <span className="chat-avatar">
-                  <AvatarView value={mode === "image" ? "🖼️" : "🎬"} />
+                  <StyleIcon size={18} />
                 </span>
               </span>
               <span className="chat-assistant-text">
@@ -275,37 +336,39 @@ export default function StudioCreatePage() {
           <div className="chat-session-list scroll">
             {sessions.length === 0 ? (
               <div className="chat-session-empty">
-                <span className="chat-session-empty-icon">🎨</span>
+                <span className="chat-session-empty-icon">
+                  <StyleIcon size={22} />
+                </span>
                 <span>还没有创作会话</span>
                 <span className="chat-session-empty-hint">描述一句想法，或点上面的「新建创作」。</span>
               </div>
             ) : (
-              sessions.map((s) => (
+              sessions.map((session) => (
                 <div
-                  key={s.id}
-                  className={`chat-session-item${s.id === sessionId ? " selected" : ""}`}
-                  onClick={() => setSessionId(s.id)}
+                  key={session.id}
+                  className={`chat-session-item${session.id === sessionId ? " selected" : ""}`}
+                  onClick={() => setSessionId(session.id)}
                   role="button"
                   tabIndex={0}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") {
-                      e.preventDefault();
-                      setSessionId(s.id);
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" || event.key === " ") {
+                      event.preventDefault();
+                      setSessionId(session.id);
                     }
                   }}
                 >
                   <div className="chat-session-main">
-                    <div className="chat-session-title">{s.title || "新创作"}</div>
+                    <div className="chat-session-title">{session.title || "新创作"}</div>
                     <div className="chat-session-preview">
-                      {s.updatedAt ? new Date(s.updatedAt).toLocaleString() : ""}
+                      {session.updatedAt ? new Date(session.updatedAt).toLocaleString() : ""}
                     </div>
                   </div>
                   <button
                     className="chat-session-more"
                     title="删除会话"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      void deleteSession(s.id);
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      void deleteSession(session.id);
                     }}
                   >
                     <DeleteIcon size={16} />
@@ -320,7 +383,8 @@ export default function StudioCreatePage() {
               className="chat-foot-btn ripple-host"
               onClick={() => setMode(mode === "image" ? "video" : "image")}
             >
-              {mode === "image" ? "🖼️ 切到视频" : "🎬 切到图片"}
+              {mode === "image" ? <TuneIcon size={16} /> : <EditIcon size={16} />}
+              {mode === "image" ? "切到视频" : "切到图片"}
             </button>
           </div>
         </aside>
@@ -331,7 +395,9 @@ export default function StudioCreatePage() {
         <div className="chat-scroll" ref={scrollRef} style={{ flex: 1, overflow: "auto", padding: "16px 0" }}>
           {messages.length === 0 ? (
             <div className="chat-session-empty" style={{ paddingTop: 64 }}>
-              <span className="chat-session-empty-icon">{mode === "image" ? "🖼️" : "🎬"}</span>
+              <span className="chat-session-empty-icon">
+                <StyleIcon size={40} />
+              </span>
               <span>{mode === "image" ? "开始一张图" : "开始一段视频"}</span>
               <span className="chat-session-empty-hint">
                 描述画面、风格或镜头；agent 会先拆需求、选模型，产物自动进素材库。
@@ -341,7 +407,7 @@ export default function StudioCreatePage() {
             messages.map((msg) => (
               <div key={msg.id} className={`chat-msg ${msg.role}`}>
                 <div className="chat-msg-avatar">
-                  <AvatarView value={msg.role === "user" ? "👤" : "🎨"} />
+                  <span className="studio-avatar">{msg.role === "user" ? "你" : <StyleIcon size={18} />}</span>
                 </div>
                 <div className="chat-msg-body">
                   <div className="chat-msg-name">{msg.role === "user" ? "你" : "美术 agent"}</div>
@@ -359,9 +425,9 @@ export default function StudioCreatePage() {
 
                   {msg.tools && msg.tools.length > 0 && (
                     <div className="chat-tools">
-                      {msg.tools.map((t, i) => (
-                        <span key={i} className="chat-tool-chip">
-                          {TOOL_LABEL[t.name] ?? t.name}
+                      {msg.tools.map((tool, index) => (
+                        <span key={index} className="chat-tool-chip">
+                          {TOOL_LABEL[tool.name] ?? tool.name}
                         </span>
                       ))}
                     </div>
@@ -369,15 +435,15 @@ export default function StudioCreatePage() {
 
                   {msg.images && msg.images.length > 0 && (
                     <div className="studio-media-grid">
-                      {msg.images.map((url, i) => (
-                        <img key={i} className="studio-media-image" src={url} alt={`生成图 ${i + 1}`} loading="lazy" />
+                      {msg.images.map((url, index) => (
+                        <img key={index} className="studio-media-image" src={url} alt={`生成图 ${index + 1}`} loading="lazy" />
                       ))}
                     </div>
                   )}
                   {msg.videos && msg.videos.length > 0 && (
                     <div className="studio-media-grid">
-                      {msg.videos.map((url, i) => (
-                        <video key={i} className="studio-media-video" src={url} controls />
+                      {msg.videos.map((url, index) => (
+                        <video key={index} className="studio-media-video" src={url} controls />
                       ))}
                     </div>
                   )}
@@ -387,58 +453,119 @@ export default function StudioCreatePage() {
           )}
         </div>
 
-        <div className="chat-composer" style={{ flex: "0 0 auto" }}>
+        {/* 输入条：标签 + 参数 chips + 估价 + 发送 */}
+        <div className="studio-composer">
           <textarea
-            className="chat-input"
+            className="studio-composer-input"
             value={text}
-            rows={2}
-            placeholder={mode === "image" ? "描述画面…（Enter 生成，Shift+Enter 换行）" : "描述镜头与动作…（Enter 生成，Shift+Enter 换行）"}
+            rows={3}
+            placeholder={
+              mode === "image"
+                ? "描述画面…（Enter 生成，Shift+Enter 换行）"
+                : "描述镜头与动作…（Enter 生成，Shift+Enter 换行）"
+            }
             disabled={sending}
-            onChange={(e) => setText(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey) {
-                e.preventDefault();
+            onChange={(event) => setText(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && !event.shiftKey) {
+                event.preventDefault();
                 void send();
               }
             }}
           />
-          <div className="chat-composer-bar">
-            <div className="chat-bar-main">
-              <div className="chat-bar-picks">
-                <select
-                  className="chat-select"
-                  value={llmService}
-                  onChange={(e) => {
-                    const id = e.target.value;
-                    setLlmService(id);
-                    setLlmModel(services.find((s) => s.id === id)?.model ?? "");
-                  }}
-                  title="语言模型服务"
-                >
-                  {services.length === 0 && <option value="">面板未配置账户</option>}
-                  {services.map((s) => (
-                    <option key={s.id} value={s.id}>{s.label}</option>
+
+          <div className="studio-composer-row">
+            <label className="studio-field">
+              <span>语言模型</span>
+              <select
+                value={llmService}
+                onChange={(event) => {
+                  const id = event.target.value;
+                  setLlmService(id);
+                  setLlmModel(services.find((service) => service.id === id)?.model ?? "");
+                }}
+              >
+                {services.filter((service) => service.configured).length === 0 && (
+                  <option value="">未配置（见设置说明）</option>
+                )}
+                {services
+                  .filter((service) => service.configured)
+                  .map((service) => (
+                    <option key={service.id} value={service.id}>
+                      {service.label || service.id}
+                    </option>
                   ))}
-                </select>
-                <select
-                  className="chat-select"
-                  value={mediaPick}
-                  onChange={(e) => setMediaPick(e.target.value)}
-                  title="媒体模型"
-                >
-                  <option value="">默认{mode === "image" ? "图片" : "视频"}模型</option>
-                  {providers.flatMap((p) =>
-                    modelsFor(p, mode === "image" ? "T2I" : "T2V").map((m) => (
-                      <option key={`${p.id}|${m.id}`} value={`${p.id}|${m.id}`}>
-                        {providerLabel(p.id)} / {m.id}
-                      </option>
-                    ))
-                  )}
-                </select>
+              </select>
+            </label>
+
+            <label className="studio-field">
+              <span>媒体模型</span>
+              <select value={mediaPick} onChange={(event) => setMediaPick(event.target.value)}>
+                <option value="">默认{mode === "image" ? "图片" : "视频"}模型</option>
+                {mediaModels.map((model) => (
+                  <option key={model.key} value={model.key}>
+                    {model.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <span className="studio-composer-spacer" />
+
+            {mode === "image" && (
+              <div className="studio-chip-group" role="group" aria-label="画幅">
+                {RATIOS.map((item) => (
+                  <button
+                    key={item.key}
+                    type="button"
+                    className={`studio-chip-btn${ratio === item.key ? " is-active" : ""}`}
+                    onClick={() => setRatio(item.key)}
+                  >
+                    {item.label}
+                  </button>
+                ))}
               </div>
+            )}
+
+            {mode === "image" && (
+              <div className="studio-chip-group" role="group" aria-label="张数">
+                {[1, 2, 3, 4].map((value) => (
+                  <button
+                    key={value}
+                    type="button"
+                    className={`studio-chip-btn${count === value ? " is-active" : ""}`}
+                    onClick={() => setCount(value)}
+                  >
+                    ×{value}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <div className="studio-chip-group" role="group" aria-label="档位">
+              <button
+                type="button"
+                className={`studio-chip-btn${quality === "draft" ? " is-active" : ""}`}
+                onClick={() => setQuality("draft")}
+              >
+                草稿
+              </button>
+              <button
+                type="button"
+                className={`studio-chip-btn${quality === "final" ? " is-active" : ""}`}
+                onClick={() => setQuality("final")}
+              >
+                正式
+              </button>
             </div>
-            <button className="chat-send" onClick={() => void send()} disabled={sending || !text.trim()}>
-              {sending ? <span className="chat-stop-square" /> : <ArrowForwardIcon size={20} />}
+
+            <span className="studio-estimate" title="按所选模型与参数预估">
+              ≈ {estimate != null ? `¥${(estimate / 100).toFixed(2)}` : "—"}
+            </span>
+
+            <button className="btn btn-raised studio-send" onClick={() => void send()} disabled={sending || !text.trim()}>
+              {sending ? "生成中…" : "发送"}
+              {!sending && <ArrowForwardIcon size={16} />}
             </button>
           </div>
         </div>
