@@ -21,12 +21,26 @@ Studio 的所有媒体供应商都是**原生 HTTP**，不依赖任何外部 CLI
 | Vidu | T2V | `/ent/v2/text2video` | `GET /ent/v2/tasks/{id}/creations` | `Token` |
 | 可灵 Kling | T2V | `/text-to-video/{model}`（新版，模型在路径） | `GET /tasks?task_ids={id}` | `Bearer` |
 | MiniMax（海螺） | T2V | `/v1/video_generation` | `GET /v1/query/video_generation` + `/v1/files/retrieve` | `Bearer` |
+| MiniMax H3 Image（`minimax-image`） | T2I | `/v1/images/generations` | 同步 | `Bearer` |
 | fal | T2I/T2V | `queue.fal.run/{model}` | 队列状态 / 结果 | `Key` |
 | SiliconFlow | T2I | OpenAI 兼容图片接口 | 同步 | `Bearer` |
 | ComfyUI | 工作流 | 面板实例的 `/prompt` | `/history` | 无（loopback） |
 
 对应实现：`studio/src/main/java/org/hdsl/studio/provider/`（`qianwen`、`bailian`、
-`preset`、`fal`、`siliconflow`、`comfyui`）。
+`preset`、`minimax`、`fal`、`siliconflow`、`comfyui`）。
+
+## MiniMax H3 Image（面板账户自动继承）
+
+- 接口：`POST https://api.minimax.cn/v1/images/generations`（OpenAI 风格，同步）。
+- 请求体：`{model: "MiniMax-H3-Image" | "MiniMax-H3-Image-Highspeed", prompt,
+  size: "宽x高" | "auto", n: 1..10, response_format: "url", output_format:
+  "png"|"jpeg"|"webp"}`；`size=auto` 时用 `aspect_ratio` + `area`。
+- 返回：`{data:[{url, size, revised_prompt} | {error:{code,message}}], usage:
+  {generated_images,...}}`；部分失败仍返回 200，要逐项看 `data[].error`。
+- key：MiniMax Go 套餐含 H3 Image、不含 H3 视频。供应商 id 为
+  `minimax-image`（视频预设仍是独立的 `minimax`）。Studio 启动时若发现面板账户
+  vendor 以 `minimax` 开头或 base 指向 `api.minimax.cn`，自动把同一个 key 播种到
+  `media:minimax-image`，不要求用户再配一次。
 
 ## 待接
 

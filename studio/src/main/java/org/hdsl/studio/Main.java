@@ -85,6 +85,10 @@ public final class Main {
         // 阿里云百炼（DashScope，OpenAI 兼容图片接口）；模型列表可由实例实时拉取。
         providers.register(new org.hdsl.studio.provider.bailian.BailianProvider(
                 mediaKeys, org.hdsl.studio.provider.bailian.BailianProvider.HTTP));
+        // MiniMax 图片（H3 Image，OpenAI 风格的同步 /v1/images/generations）。
+        // 与预设的 MiniMax 视频供应商（id=minimax）分开：Go 套餐含图不含视频。
+        providers.register(new org.hdsl.studio.provider.minimax.MiniMaxImageProvider(
+                mediaKeys, org.hdsl.studio.provider.minimax.MiniMaxImageProvider.HTTP));
         // ComfyUI 对接（§2.7）：面板里跑的节点工作台就是供应商，工作流可传。
         providers.register(new org.hdsl.studio.provider.comfyui.ComfyUiProvider(
                 mediaKeys, org.hdsl.studio.provider.comfyui.ComfyUiProvider.HTTP));
@@ -150,22 +154,28 @@ public final class Main {
                         new org.hdsl.studio.llm.LlmService.Inherited(
                                 account.id(), account.label(), account.baseUrl(),
                                 account.model(), account.apiKey(), account.models())).toList());
-                // 面板里的百炼 / Token Plan 账户也能调媒体：自动接成媒体 key。
-                // 视频优先用 Token Plan（订阅内已含 wan3.0-video），图片走百炼。
+                // 面板里的百炼 / Token Plan / MiniMax 账户也能调媒体：自动接成媒体 key。
+                // 视频优先用 Token Plan（订阅内已含 wan3.0-video），图片走百炼；
+                // MiniMax 账户（Go 套餐含 H3 Image）单独接成图片供应商。
                 org.hdsl.studio.llm.PanelAccounts.Account videoSource = null;
                 org.hdsl.studio.llm.PanelAccounts.Account imageSource = null;
+                org.hdsl.studio.llm.PanelAccounts.Account minimaxSource = null;
                 for (var account : accounts) {
                     String base = account.baseUrl() == null ? "" : account.baseUrl();
                     boolean tokenPlan = "alibaba-token-plan".equals(account.vendor())
                             || base.contains("token-plan.");
                     boolean dashscope = "dashscope-aliyuncs-com".equals(account.vendor())
                             || base.contains("dashscope.aliyuncs.com");
+                    boolean minimax = (account.vendor() != null
+                            && account.vendor().startsWith("minimax"))
+                            || base.contains("api.minimax.cn");
                     if (tokenPlan) {
                         videoSource = account;          // 订阅优先
                     } else if (dashscope && videoSource == null) {
                         videoSource = account;          // 没有订阅时退回按量
                     }
                     if (dashscope) imageSource = account;
+                    if (minimax) minimaxSource = account;
                 }
                 if (videoSource != null) {
                     seedMediaKey(mediaKeys, "qianwen", videoSource.apiKey(),
@@ -177,6 +187,10 @@ public final class Main {
                     // 按量实例：wan3.0-video-prime 只认 DashScope/qianwenaiapi 的 key。
                     seedMediaKey(mediaKeys, "qianwen-paid", imageSource.apiKey(),
                             "https://cn-beijing.maas.qianwenaiapi.com");
+                }
+                if (minimaxSource != null) {
+                    seedMediaKey(mediaKeys, "minimax-image", minimaxSource.apiKey(),
+                            hostOf(minimaxSource.baseUrl(), "https://api.minimax.cn"));
                 }
                 Log.info("[studio] inherited " + accounts.size() + " panel account(s)");
             }
@@ -343,12 +357,16 @@ public final class Main {
     }
 
     private static String hostOf(String baseUrl) {
-        if (baseUrl == null || baseUrl.isBlank()) return "https://dashscope.aliyuncs.com";
+        return hostOf(baseUrl, "https://dashscope.aliyuncs.com");
+    }
+
+    private static String hostOf(String baseUrl, String fallback) {
+        if (baseUrl == null || baseUrl.isBlank()) return fallback;
         try {
             var uri = java.net.URI.create(baseUrl);
             return uri.getScheme() + "://" + uri.getAuthority();
         } catch (Exception e) {
-            return "https://dashscope.aliyuncs.com";
+            return fallback;
         }
     }
 }

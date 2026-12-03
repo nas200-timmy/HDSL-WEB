@@ -222,6 +222,7 @@ export function providerLabel(id: string): string {
     vidu: "Vidu",
     kling: "可灵 Kling",
     minimax: "MiniMax（海螺）",
+    "minimax-image": "MiniMax（H3 Image）",
     bailian: "阿里云百炼",
     comfyui: "ComfyUI",
   };
