@@ -109,4 +109,24 @@ class MarkdownSsrTest {
         Files.setLastModifiedTime(executable, FileTime.from(modified));
         return executable;
     }
+
+    /// A stopped server must not keep writing into its data directory: the
+    /// test harness deletes it right after `RunningServer.close()` and a
+    /// renderer that starts a fragment during that window makes the deletion
+    /// fail (the JDK 21 CI leg caught it via `ChatPromptSnapshotTest`).
+    @Test
+    void aClosedRendererStartsNoNewFragments(@TempDir Path dataDir) throws Exception {
+        assumeTrue(Executables.resolve("node").isPresent(), "needs node on PATH");
+        Path cacheDir = dataDir.resolve("plain-md");
+        MarkdownSsr ssr = new MarkdownSsr(dataDir, cacheDir);
+        ssr.close();
+        ssr.prefetch("m1", "**hi**", null);
+        Thread.sleep(300);
+        if (Files.isDirectory(cacheDir)) {
+            try (var files = Files.list(cacheDir)) {
+                assertTrue(files.noneMatch(p -> p.getFileName().toString().endsWith(".html")),
+                        "no fragment may be written after close");
+            }
+        }
+    }
 }

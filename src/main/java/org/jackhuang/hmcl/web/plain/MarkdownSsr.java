@@ -117,6 +117,8 @@ public final class MarkdownSsr {
     /// pools per HdslServer would leave threads behind in every test and reload.
     private volatile @Nullable ExecutorService workers;
     private volatile @Nullable ScheduledExecutorService watchdog;
+    /// Set by [close]: no new prefetch may start, and the pools are going away.
+    private volatile boolean closed;
 
     public MarkdownSsr(Path dataDir, Path cacheDir) {
         this(dataDir, cacheDir, DEFAULT_WORKERS);
@@ -167,7 +169,7 @@ public final class MarkdownSsr {
     /// Renders in the background unless the fragment is cached or already being
     /// rendered. Safe to call from a turn-finish callback and from a request.
     public void prefetch(String messageId, String content, @Nullable String sourcesJson) {
-        if (content == null || content.isBlank() || !available()) {
+        if (closed || content == null || content.isBlank() || !available()) {
             return;
         }
         Path cache = cacheFile(messageId, content, sourcesJson);
@@ -192,10 +194,10 @@ public final class MarkdownSsr {
                     return;
                 }
                 String rendered = invoke(content, sourcesJson);
-                if (rendered != null) {
+                if (rendered != null && !closed) {
                     writeCache(cache, rendered);
                     failed.remove(key);
-                } else {
+                } else if (rendered == null) {
                     failed.put(key, System.currentTimeMillis());
                 }
             } catch (IOException e) {
@@ -206,6 +208,31 @@ public final class MarkdownSsr {
                 slots.release();
             }
         });
+    }
+
+    /// Stops the renderer: no new prefetch starts, in-flight renderer processes
+    /// are killed, and the workers are joined before this returns.
+    ///
+    /// The panel calls this on shutdown. Without it a test (or a graceful stop)
+    /// that deletes the data directory races the worker's cache write and the
+    /// deletion fails — the JDK 21 leg of CI caught exactly that.
+    public void close() {
+        closed = true;
+        ExecutorService pool = workers;
+        if (pool != null) {
+            pool.shutdownNow();
+            try {
+                pool.awaitTermination(10, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        // After the workers: a renderer that hangs on its process is killed by
+        // the watchdog, which must still be alive while we wait above.
+        ScheduledExecutorService timer = watchdog;
+        if (timer != null) {
+            timer.shutdownNow();
+        }
     }
 
     /// `<cacheDir>/<messageId>-<sha256(content)>.html`, or `null` when the id

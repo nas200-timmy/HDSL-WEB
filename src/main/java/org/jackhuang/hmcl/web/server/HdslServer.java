@@ -147,6 +147,9 @@ public final class HdslServer {
     /// The panel-native Pi agent (RPC), one child per instance. No pi-web
     /// gateway or session daemon is involved.
     private final org.jackhuang.hmcl.web.pi.PiNativeManager piNative;
+    /// Closed on [stop] so no renderer worker writes into the data directory
+    /// after Jetty has drained.
+    private final org.jackhuang.hmcl.web.plain.MarkdownSsr plainSsr;
     /// ACME issuance/renewal; set by `Main` after the server is built, before
     /// `start()`, so the settings servlet and the renewal loop share one
     /// instance. Null when the credential store could not be opened.
@@ -176,6 +179,7 @@ public final class HdslServer {
                        org.jackhuang.hmcl.web.system.SystemMetrics systemMetrics,
                        @Nullable ChatModule chat,
                        org.jackhuang.hmcl.web.pi.PiNativeManager piNative,
+                       org.jackhuang.hmcl.web.plain.MarkdownSsr plainSsr,
                        @Nullable org.jackhuang.hmcl.web.acme.CertificateStore certificateStore,
                        Logger logger, AtomicLong startedAtMillis) {
         this.server = server;
@@ -190,6 +194,7 @@ public final class HdslServer {
         this.systemMetrics = systemMetrics;
         this.chat = chat;
         this.piNative = piNative;
+        this.plainSsr = plainSsr;
         this.certificateStore = certificateStore;
         this.logger = logger;
         this.startedAtMillis = startedAtMillis;
@@ -739,7 +744,7 @@ public final class HdslServer {
 
         HdslServer built = new HdslServer(server, httpConfig, mainConnector, redirectConnector, ssl,
                 proxyWebSocketClient, acpSessions, terminals, mcRuntime, systemMetrics, chat,
-                piNative, certificateStore, logger, startedAtMillis);
+                piNative, plainSsr, certificateStore, logger, startedAtMillis);
         self.set(built);
         return built;
     }
@@ -1168,6 +1173,7 @@ public final class HdslServer {
         if (chat != null) {
             chat.close();
         }
+        plainSsr.close();
         systemMetrics.close();
         server.stop();
         proxyWebSocketClient.stop();
