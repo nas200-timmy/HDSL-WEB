@@ -77,6 +77,12 @@
 - `npm run typecheck`、`npm run build`、`test:brand-groups` 通过。
 - `client/hdsl-tui`：`go build ./...`、`go test ./...` 通过（vendor、离线）。
 
+### 发布后补记（2026-12-04）
+
+- 修 `MarkdownSsr` 在服务器停止后仍可能写缓存：新增 `close()`，`HdslServer.stop()`
+  关闭渲染池并等待 worker 退出。JDK 21 的 CI 腿曾因测试 TempDir 删不掉 `plain-md`
+  失败；已发布 jar 的渲染行为不受影响，修复进入后续构建。
+
 ## v0.6.97 — 2026-11-29 · 面板原生 Pi、媒体库与品牌账户注入
 
 > 品牌实例可以绑定面板账户：启动时按品牌的文档契约注入环境变量，Kimi / Pi 还会
