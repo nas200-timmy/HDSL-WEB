@@ -1,0 +1,131 @@
+/* HDSL Studio — 暗房（Darkroom）设计系统，docs/studio.md §9。
+   禁止项见设计稿 §9.1：不要渐变光晕、玻璃拟态、大圆角、emoji 图标、
+   shimmer 骨架屏、弹性动画、图片圆角投影。 */
+
+:root {
+  --st-bg: #f4f1ea;
+  --st-surface: #ebe7df;
+  --st-raised: #ffffff;
+  --st-hairline: #d8d3c8;
+  --st-text: #141414;
+  --st-text-dim: #6b675f;
+  --st-accent: #b03a22;
+  --st-ok: #4f7a5b;
+  --st-warn: #c99a3e;
+  --st-mono: "SF Mono", "JetBrains Mono", Consolas, "Courier New", monospace;
+  --st-sans: "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei",
+    -apple-system, "Segoe UI", sans-serif;
+
+  --st-sp-1: 4px;
+  --st-sp-2: 8px;
+  --st-sp-3: 12px;
+  --st-sp-4: 16px;
+  --st-sp-5: 24px;
+  --st-sp-6: 32px;
+  --st-fs-xs: 12px;
+  --st-fs-sm: 13px;
+  --st-fs-md: 14px;
+  --st-fs-lg: 16px;
+  --st-fs-xl: 20px;
+  --st-radius: 3px;
+  color-scheme: light;
+}
+
+
+* { box-sizing: border-box; }
+
+html, body, #root { height: 100%; margin: 0; overflow: hidden; }
+
+body {
+  background: var(--st-bg);
+  color: var(--st-text);
+  font-family: var(--st-sans);
+  font-size: var(--st-fs-md);
+  line-height: 1.7; /* 中文排版：行高 1.7 */
+  -webkit-font-smoothing: antialiased;
+}
+
+a { color: inherit; text-decoration: none; }
+
+/* 键盘党焦点环：细线一圈，不用默认粗黑框 */
+:focus-visible {
+  outline: 1px solid var(--st-accent);
+  outline-offset: 1px;
+}
+
+button, input, select, textarea {
+  font: inherit;
+  color: inherit;
+  background: var(--st-raised);
+  border: 1px solid var(--st-hairline);
+  border-radius: var(--st-radius);
+  padding: 6px 10px;
+}
+input::placeholder, textarea::placeholder { color: var(--st-text-dim); }
+input:hover, select:hover, textarea:hover { border-color: var(--st-text-dim); }
+input:focus, select:focus, textarea:focus { outline: 1px solid var(--st-accent); outline-offset: 0; border-color: var(--st-accent); }
+input:disabled, select:disabled, textarea:disabled { opacity: 0.45; cursor: default; }
+
+button { cursor: pointer; }
+button:hover { border-color: var(--st-text-dim); }
+button:active { opacity: 0.85; }
+button:disabled { opacity: 0.45; cursor: default; }
+
+select { padding-right: 24px; }
+
+.mono, .price { font-family: var(--st-mono); font-variant-numeric: tabular-nums; }
+.price { color: var(--st-accent); }
+.dim { color: var(--st-text-dim); }
+
+.hairline { border-color: var(--st-hairline); }
+
+/* 弹层唯一允许的一层投影 */
+.popover {
+  box-shadow: 0 1px 0 var(--st-hairline), 0 8px 24px rgba(0, 0, 0, 0.35);
+}
+
+/* 图片满出血：无圆角、无投影 */
+img.bleed { display: block; width: 100%; height: 100%; object-fit: cover; }
+
+/* 加载用纯灰块，不用 shimmer */
+.loading-block { background: var(--st-raised); }
+
+/* 滚动条保持工具感 */
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-thumb { background: var(--st-hairline); }
+::-webkit-scrollbar-track { background: transparent; }
+
+/* 只允许 120ms ease-out */
+button, a, input, select, .nav-item, .cell-meta, .toast {
+  transition: border-color 120ms ease-out, color 120ms ease-out,
+    opacity 120ms ease-out, background-color 120ms ease-out;
+}
+
+/* 品牌区：唯一的「装饰」是字与发丝线（§9.1 禁止项不碰） */
+.brand { display: flex; align-items: baseline; gap: 10px; }
+.brand-mark { font-size: var(--st-fs-xl); font-weight: 600; }
+.brand-tag { color: var(--st-text-dim); font-size: var(--st-fs-xs); }
+.brand-rule { border: 0; border-top: 1px solid var(--st-hairline); margin: 0; }
+
+/* 灯箱条：真实素材缩略图的一排（暗房概念，不用假插画） */
+.light-table {
+  display: flex;
+  gap: 2px;
+  overflow: hidden;
+  height: 88px;
+}
+.light-table img {
+  flex: 0 0 auto;
+  height: 88px;
+  width: 88px;
+  object-fit: cover;
+  opacity: 0.55; /* 退到背景位，不抢表单 */
+}
+
+/* 表单标签：小字说明在输入框上方 */
+.field-label {
+  display: block;
+  color: var(--st-text-dim);
+  font-size: var(--st-fs-xs);
+  margin-bottom: var(--st-sp-1);
+}

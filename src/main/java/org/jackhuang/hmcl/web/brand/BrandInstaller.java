@@ -991,6 +991,10 @@ public final class BrandInstaller {
         boolean installed = brand == Brand.PI_WEB
                 ? releaseUsable(brand, target, mode)
                 : Files.exists(target.resolve(brand.installMarker()));
+        if (brand == Brand.STUDIO && StudioSource.testMode()) {
+            // 测试态：重建 = 装新，持久卷里的旧解出物必须让位——永不「已安装」。
+            installed = false;
+        }
         if (installed && brand == Brand.OPENCODE && OpenCodeSource.isSource(version)
                 && OpenCodeSource.dist(brandRoot, version) == null) {
             // A 2.x release whose UI build failed has the package marker but no
@@ -1039,6 +1043,14 @@ public final class BrandInstaller {
             handReleaseToAgent(target);
             pointCurrentAt(brandRoot, target);
             message.accept("Installed " + brand.sourceLabel() + " " + version);
+            LOG.info("Installed " + brand.sourceLabel() + " " + version + " into " + target);
+            return;
+        }
+        if (brand == Brand.STUDIO) {
+            installStudio(brand, version, brandRoot, target, message);
+            handReleaseToAgent(target);
+            pointCurrentAt(brandRoot, target);
+            message.accept("Installed " + brand.sourceLabel() + " " + version + " (embedded)");
             LOG.info("Installed " + brand.sourceLabel() + " " + version + " into " + target);
             return;
         }
@@ -1168,6 +1180,38 @@ public final class BrandInstaller {
     /// terminal does not. The audit therefore asks the package's own runtime
     /// check (`pi-web-sessiond --check-runtime`, which loads the bundled
     /// terminal provider) instead of guessing from file names.
+    /// The embedded Studio jar travels inside the panel jar; installing it is
+    /// extracting, not downloading (docs/studio.md §12.1 面板自带）. The
+    /// version picker shows exactly this one version, so "install" can never
+    /// mismatch what was bundled.
+    private static void installStudio(Brand brand, String version, Path brandRoot, Path target,
+                                       Sink message) throws BrandException {
+        String embeddedVersion = StudioSource.embeddedVersion();
+        if (embeddedVersion == null) {
+            throw new BrandException("This panel jar was built without the Studio bundle"
+                    + " (-PskipStudio or /data/hdsl-studio not beside it);"
+                    + " build the panel with the studio repo next to it, or install"
+                    + " Studio standalone (java -jar studio.jar).");
+        }
+        if (!embeddedVersion.equals(version)) {
+            throw new BrandException("This panel bundle carries Studio " + embeddedVersion
+                    + ", not " + version + "; upgrade the panel to get a newer Studio.");
+        }
+        try (var in = BrandInstaller.class.getResourceAsStream(StudioSource.JAR_RESOURCE)) {
+            if (in == null) {
+                throw new BrandException("Embedded " + StudioSource.JAR_RESOURCE
+                        + " is missing from this panel jar");
+            }
+            Files.createDirectories(target);
+            Files.copy(in, target.resolve("studio.jar"),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            Privileges.prepareAgentDirectory(target, Privileges.AGENT_SHARED_DIRECTORY);
+            message.accept("Extracted embedded studio.jar " + version);
+        } catch (java.io.IOException e) {
+            throw new BrandException("Failed to extract the embedded studio.jar", e);
+        }
+    }
+
     private static void installPiWeb(Brand brand, String version, Path brandRoot, Path target,
                                      Sink message, Mode mode) throws BrandException {
         String sdk = brand.pairedSdkVersion(version);

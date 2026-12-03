@@ -394,6 +394,15 @@ public final class BrandCatalog {
         if (force) {
             LAST_MANUAL.put(brand, now);
         }
+        // 内嵌分发（docs/studio.md §12.1）：版本只有一个——面板 jar 里那份，
+        // 零网络、零配额。不经过 FetchResult 的配额/失败语义；必须在 usable()
+        // 早退之前——否则磁盘缓存里上一轮的陈嵌入也能顶班。
+        if (brand == Brand.STUDIO) {
+            Entry next = embeddedEntry(StudioSource.embeddedVersion(), now);
+            CACHE.put(brand, next);
+            saveDisk();
+            return next;
+        }
         // A concurrent non-forced refresh may have finished while this one was
         // queued; don't spend a second request on it.
         if (!force && usable(cached, brand, now)) {
@@ -409,6 +418,15 @@ public final class BrandCatalog {
         CACHE.put(brand, next);
         saveDisk();
         return next;
+    }
+
+    /// The embedded Studio build's catalog entry: one version, no network, no
+    /// quota — `source` says "embedded" so the UI 时间行 stays honest.
+    private static Entry embeddedEntry(@Nullable String version, long now) {
+        boolean bundled = version != null && !version.isBlank();
+        List<String> versions = bundled ? List.of(version) : List.of();
+        return new Entry("embedded", versions, bundled ? version : "", now, now,
+                -1, -1, 0, bundled ? 0 : 1, 0, now, 0, "embedded");
     }
 
     /// Turns one network result into the next cache entry.

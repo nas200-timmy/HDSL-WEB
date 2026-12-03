@@ -379,6 +379,7 @@ export const api = {
       survivor: string | null;
       lockedRoute: boolean;
       sourceBuild: boolean;
+      testMode?: boolean;
       nodeRuntime?: string | null;
     },
   ) => request<{ ok: boolean }>(`/api/settings/brands/policy/${brand}`, jsonInit("PUT", body)),

@@ -40,3 +40,13 @@ hdsl-web-data/
 # Python bytecode (smoke scripts are run, not imported)
 __pycache__/
 *.pyc
+
+# Studio 打包产物：由树内 studio/ 经 stageStudio 生成（构建时重建）
+/src/main/resources/studio/
+
+# 树内 studio/ 子项目的构建产物
+/studio/build/
+/studio/.gradle/
+/studio/web/dist/
+/studio/web/dist-ssr/
+/studio/web/node_modules/

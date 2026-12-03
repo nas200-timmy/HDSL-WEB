@@ -12,7 +12,7 @@
 
 打开网页 → 登录 → 建实例 → 点「启动」，在同一个域名、端口与证书下用 agent 自己的界面。除 dsh 外，
 Kimi Code、OpenCode、Claude Web、Octop、Hermes、PI WEB、Qwen Code、MiMo Code、MiniMax Code、ZCode
-也能一起装；能开终端的实例都配一个**原地终端**。
+也能一起装；自家美术生产台 HDSL Studio 以品牌实例形态内置（面板 jar 自带，解出即用）。能开终端的实例都配一个**原地终端**。
 转码是同一容器里的另一件一等功能：默认关闭，开启后在面板里批量编码、硬件加速与 GPU 监控，
 媒体根同时提供视频/音乐播放与文件夹歌单。
 面板还自带**聊天页**：多助手、流式输出、附件、联网搜索与会话导入/导出，账户与 key 直接复用面板里已有的。
@@ -45,11 +45,12 @@ Kimi Code、OpenCode、Claude Web、Octop、Hermes、PI WEB、Qwen Code、MiMo C
 - [转码模块（批量编码、硬件加速、GPU 监控）](docs/transcode.md)
 - [面板聊天（多助手、流式、附件、联网搜索）](docs/chat.md)
 - [图文实例施工稿（ComfyUI 接入 · 反代方案）](docs/image-instance.md)
+- [HDSL Studio 设计稿（API 客户端 · 双运行态 · 暗房 UI）](docs/studio.md)
 - [许可](#许可)
 
 ## 亮点
 
-### 十一种 Agent，一个面板，想换就换
+### 十二种 Agent，一个面板，想换就换
 
 | Agent | 网页入口 | 终端 |
 |---|---|---|
@@ -64,6 +65,7 @@ Kimi Code、OpenCode、Claude Web、Octop、Hermes、PI WEB、Qwen Code、MiMo C
 | MiMo Code（TUI 品牌） | 无（纯终端） | 官方 TUI（原生二进制 / Node 启动器） |
 | MiniMax Code（TUI 品牌） | 无（纯终端） | 官方 TUI `mcode` |
 | ZCode（实验性品类） | `zcode --web` | 官方 TUI（发行包不带参数就是它） |
+| HDSL Studio（自家美术生产台） | 它自己的暗房界面 | 无（网页控制台） |
 
 同一个品牌的版本装一次、所有实例共用；点一下就在实例之间切换，不用重装、不用换端口、不用记第二套地址。dsh 这边还完整搬来了桌面版的账户、插件、整合包、会话、技能、体检与 ACP 控制台。Qwen / MiMo / MiniMax 是**纯终端品牌**：实例就是一个 PTY，没有网页进程、端口与 `/i/<id>/` 挂载，启动/停止/打开网页会被明确拒绝。
 

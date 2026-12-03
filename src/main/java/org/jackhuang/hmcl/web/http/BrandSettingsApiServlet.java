@@ -289,6 +289,7 @@ public final class BrandSettingsApiServlet extends HttpServlet {
             }
             body.addProperty("lockedRoute", entry.lockedRoute());
             body.addProperty("sourceBuild", entry.sourceBuild());
+            body.addProperty("testMode", entry.testMode());
             if (entry.nodeRuntime() == null) {
                 body.add("nodeRuntime", JsonNull.INSTANCE);
             } else {
@@ -326,6 +327,9 @@ public final class BrandSettingsApiServlet extends HttpServlet {
         }
         if (brand == Brand.OCTOP) {
             capabilities.add("sourceBuild");
+        }
+        if (brand == Brand.STUDIO) {
+            capabilities.add("testMode");
         }
         return capabilities;
     }
@@ -409,7 +413,15 @@ public final class BrandSettingsApiServlet extends HttpServlet {
                     }
                 }
             }
-            policy.set(brand, new BrandPolicy.Entry(singleInstance, survivor, lockedRoute, sourceBuild, nodeRuntime));
+            boolean testMode = booleanField(body, "testMode") != null
+                    && booleanField(body, "testMode");
+            if (testMode && !capabilities.contains("testMode")) {
+                Json.error(response, HttpServletResponse.SC_BAD_REQUEST,
+                        "testMode is not supported for " + brand.id());
+                return;
+            }
+            policy.set(brand, new BrandPolicy.Entry(singleInstance, survivor, lockedRoute,
+                    sourceBuild, nodeRuntime, testMode));
             if (body.has("nodeRuntime")) {
                 AuditLog.log(AuditLog.Channel.WEB, "brand.node", brand.id(), "success",
                         actorOf(request), request.getRemoteAddr());

@@ -1,0 +1,178 @@
+package org.hdsl.studio;
+
+import java.nio.file.Files;
+import org.hdsl.studio.asset.ArtifactStore;
+import org.hdsl.studio.auth.LocalAuthGate;
+import org.hdsl.studio.auth.LoginRateLimit;
+import org.hdsl.studio.auth.Sessions;
+import org.hdsl.studio.auth.TrustPanelGate;
+import org.hdsl.studio.config.StudioConfig;
+import org.hdsl.studio.db.Db;
+import org.hdsl.studio.http.AssetsServlet;
+import org.hdsl.studio.http.AuthServlet;
+import org.hdsl.studio.http.ChatServlet;
+import org.hdsl.studio.job.JobEngine;
+import org.hdsl.studio.job.JobEvents;
+import org.hdsl.studio.provider.ProviderRegistry;
+import org.hdsl.studio.server.Log;
+import org.hdsl.studio.server.StudioServer;
+import org.hdsl.studio.tls.SelfSigned;
+
+/**
+ * Entry point. Assembles the deployment context (docs/studio.md §1), opens the
+ * database, and starts the server. SIGTERM shuts everything down gracefully —
+ * the panel's stop button depends on it.
+ */
+public final class Main {
+
+    public static final String VERSION =
+            Main.class.getPackage().getImplementationVersion() != null
+                    ? Main.class.getPackage().getImplementationVersion()
+                    : "0.1.0-dev";
+
+    public static void main(String[] args) throws Exception {
+        StudioConfig config = StudioConfig.parse(args);
+        Files.createDirectories(config.data());
+        Log.info("[studio] mode=" + config.mode() + " data=" + config.data());
+
+        Db db = new Db(config.data().resolve("studio.db"));
+        org.hdsl.studio.prompt.BuiltinPrompts.seed(db); // 幂等：内置中文场景模板（§9.6）
+        ArtifactStore artifacts = new ArtifactStore(config.data());
+        ProviderRegistry providers = new ProviderRegistry();
+        // INPAINT 需要读已有素材的字节：注入资产解析器（§2.1 最小 mask 重绘）
+        providers.register(new org.hdsl.studio.provider.placeholder.PlaceholderProvider(
+                assetId -> {
+                    try (var ps = db.conn().prepareStatement(
+                            "SELECT path FROM asset WHERE id = ? AND deleted_at IS NULL")) {
+                        ps.setString(1, assetId);
+                        try (var rs = ps.executeQuery()) {
+                            if (!rs.next()) return null;
+                            return java.nio.file.Files.readAllBytes(
+                                    artifacts.resolve(rs.getString(1)));
+                        }
+                    }
+                }));
+        JobEvents events = new JobEvents();
+        JobEngine jobs = new JobEngine(db, providers, artifacts, events,
+                config.jobConcurrency(),
+                config.agentApproveAboveCents(), config.agentDailyCapCents(),
+                new org.hdsl.studio.moderation.ModerationService(config.data()));
+        jobs.reconcile();
+
+        // 媒体供应商密钥池 + 首批真实供应商（§4.1）。
+        org.hdsl.studio.crypto.KeyVault vault =
+                new org.hdsl.studio.crypto.KeyVault(config.data());
+        org.hdsl.studio.provider.ProviderKeys mediaKeys =
+                new org.hdsl.studio.provider.ProviderKeys(db, vault);
+        providers.register(new org.hdsl.studio.provider.siliconflow.SiliconFlowProvider(
+                mediaKeys, org.hdsl.studio.provider.siliconflow.SiliconFlowProvider.HTTP));
+        providers.register(new org.hdsl.studio.provider.fal.FalProvider(
+                mediaKeys, org.hdsl.studio.provider.fal.FalProvider.HTTP));
+        // 商业化 CLI 对接：万相官方 CLI（@wan-ai/cli）当后端（docs/studio.md §4.1）。
+        providers.register(new org.hdsl.studio.provider.wan.WanCliProvider(
+                mediaKeys, config.data()));
+        // 阿里云百炼（DashScope，OpenAI 兼容图片接口）；模型列表可由实例实时拉取。
+        providers.register(new org.hdsl.studio.provider.bailian.BailianProvider(
+                mediaKeys, org.hdsl.studio.provider.bailian.BailianProvider.HTTP));
+        // ComfyUI 对接（§2.7）：面板里跑的节点工作台就是供应商，工作流可传。
+        providers.register(new org.hdsl.studio.provider.comfyui.ComfyUiProvider(
+                mediaKeys, org.hdsl.studio.provider.comfyui.ComfyUiProvider.HTTP));
+
+        org.hdsl.studio.db.SettingsStore settings = new org.hdsl.studio.db.SettingsStore(db);
+        org.hdsl.studio.llm.LlmService llm =
+                new org.hdsl.studio.llm.LlmService(db, vault, org.hdsl.studio.llm.LlmService.HTTP);
+        llm.setDefaultProfileSupplier(() -> {
+            try {
+                return settings.get(org.hdsl.studio.http.ModelsServlet.LLM_DEFAULT);
+            } catch (Exception e) {
+                return null;
+            }
+        });
+        org.hdsl.studio.agent.ToolRegistry tools = new org.hdsl.studio.agent.ToolRegistry();
+        tools.register(new org.hdsl.studio.agent.PromptEnhanceTool(llm));
+        tools.register(new org.hdsl.studio.agent.ImageGenerateTool(jobs));
+        tools.register(new org.hdsl.studio.agent.AssetSearchTool(db));
+        tools.register(org.hdsl.studio.agent.ReferenceTool.style(db));
+        tools.register(org.hdsl.studio.agent.ReferenceTool.character(db));
+        tools.register(new org.hdsl.studio.agent.StoryboardTool(llm, jobs));
+        // 看图：模型有视觉能力时由 AgentLoop 附缩略图，没有则在结果里声明看不到。
+        tools.register(new org.hdsl.studio.agent.AssetViewTool(db));
+        // shell 的「手」：默认关闭，权限在 设置 → Agent 权限（§4.3 / §4.4）。
+        tools.register(new org.hdsl.studio.agent.ShellTool(db, settings,
+                config.data().resolve("workspace")));
+        // MCP 进向（§4.5）：外部 server 的工具注册进同一张表
+        org.hdsl.studio.agent.McpClient mcp =
+                new org.hdsl.studio.agent.McpClient(db, org.hdsl.studio.agent.McpClient.HTTP);
+        int mcpTools = mcp.registerAll(tools);
+        if (mcpTools > 0) Log.info("[studio] MCP 外部工具 " + mcpTools + " 个已注册");
+        org.hdsl.studio.agent.ApprovalGate.Registry approvals =
+                new org.hdsl.studio.agent.ApprovalGate.Registry();
+        org.hdsl.studio.llm.ModelsDevCatalog catalog =
+                new org.hdsl.studio.llm.ModelsDevCatalog(config.data());
+        org.hdsl.studio.agent.AgentLoop agentLoop =
+                new org.hdsl.studio.agent.AgentLoop(llm, tools, db, settings, approvals, catalog,
+                        (assetId, thumb) -> {
+                            try (var ps = db.conn().prepareStatement(
+                                    "SELECT " + (thumb ? "thumb_path" : "path")
+                                            + ", mime FROM asset WHERE id = ?"
+                                            + " AND deleted_at IS NULL")) {
+                                ps.setString(1, assetId);
+                                try (var rs = ps.executeQuery()) {
+                                    if (!rs.next()) {
+                                        throw new java.io.IOException("素材不存在: " + assetId);
+                                    }
+                                    String rel = rs.getString(1);
+                                    if (rel == null) throw new java.io.IOException("没有可读的缩略图");
+                                    return new org.hdsl.studio.agent.AgentLoop.ImagePart(
+                                            Files.readAllBytes(artifacts.resolve(rel)),
+                                            rs.getString(2));
+                                }
+                            }
+                        });
+
+        AuthGate gate;
+        Sessions sessions = new Sessions(db, config.tls());
+        if (config.mode() == DeploymentContext.Mode.MANAGED) {
+            gate = new TrustPanelGate(config.launchToken());
+        } else {
+            gate = new LocalAuthGate(sessions);
+        }
+
+        DeploymentContext.TlsConfig tls = config.tls() ? SelfSigned.ensure(config.data()) : null;
+        DeploymentContext ctx = new DeploymentContext() {
+            @Override public Mode mode() { return config.mode(); }
+            @Override public AuthGate auth() { return gate; }
+            @Override public java.nio.file.Path dataRoot() { return config.data(); }
+            @Override public DeploymentContext.TlsConfig tls() { return tls; }
+            @Override public String instanceId() { return "standalone"; }
+        };
+
+        StudioServer server = new StudioServer(ctx, config, new StudioServer.Wiring(
+                db, providers, mediaKeys, jobs, events, settings, llm, approvals,
+                new AuthServlet(db, sessions, new LoginRateLimit(),
+                        config.mode() == DeploymentContext.Mode.STANDALONE),
+                new AssetsServlet(db, artifacts),
+                new ChatServlet(db, agentLoop),
+                new org.hdsl.studio.http.LlmServlet(llm, settings, catalog),
+                new org.hdsl.studio.http.BoardsServlet(db),
+                new org.hdsl.studio.http.BatchServlet(db),
+                new org.hdsl.studio.http.ImportServlet(db, artifacts),
+                new org.hdsl.studio.http.ExportServlet(db, artifacts),
+                tools, mcp, VERSION));
+        server.start();
+
+        Runtime.getRuntime().addShutdownHook(Thread.ofVirtual().unstarted(() -> {
+            Log.info("[studio] stopping: cancelling jobs, closing db");
+            jobs.stop();
+            try {
+                server.stop();
+                db.close();
+            } catch (Exception e) {
+                Log.error("[studio] shutdown error", e);
+            }
+        }));
+
+        String scheme = config.tls() ? "https" : "http";
+        Log.info("[studio] listening on " + scheme + "://" + config.host() + ":" + server.port());
+    }
+}

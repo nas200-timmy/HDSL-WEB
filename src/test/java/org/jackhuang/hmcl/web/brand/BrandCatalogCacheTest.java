@@ -158,7 +158,7 @@ class BrandCatalogCacheTest {
 
         BrandCatalog.bind(dataDir);
 
-        assertEquals(0, BrandCatalog.status(Brand.OPEN_DESIGN).fetchedAt(),
+        assertEquals(0, BrandCatalog.status(Brand.OCTOP).fetchedAt(),
                 "an empty disk entry is dropped so the next load refetches in full");
         assertEquals(List.of("0.46.4"), BrandCatalog.versions(Brand.COMFY),
                 "non-empty neighbours still come from the disk cache");

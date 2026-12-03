@@ -2,6 +2,45 @@
 
 版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)；每条记录「改了什么」与「为什么」。
 
+## 未发布 · Studio 品牌实例（已树内化 + 测试态）
+
+> HDSL Studio 以品牌实例形态进入面板，**源码就在树内 studio/ 目录**（项目中的项目）：
+> 构建面板时顺手把它的 studio.jar 打进面板 jar（docs/studio.md §12.1「面板自带」），
+> 安装即解出，零下载、零网络。面板视角它就是一个实例——装、启、停、打开，与其它
+> 品牌同路。分离能力是「定期从面板剥离 sync」，不是一套常驻第二仓库。
+
+- `Brand.STUDIO` + `Source.EMBEDDED`：内嵌分发不碰 registry/GitHub 配额；版本目录只有
+  一个——面板 jar 里那份，`source` 如实标 `embedded`。
+- 安装：从 `/studio/studio.jar` 解出到 `releases/<version>/`，校验版本与内嵌一致。
+- 启动：`java -jar studio.jar --port <分配端口> --data <实例>/home/data --mode managed
+  --launch-token <t>`；就绪探测改走 HTTP 的 `GET /api/health`（docs/studio.md §1.1）。
+- 代理注入 `X-Studio-Token`：令牌按实例 id 派生（不落盘、不进日志），启动参数与反代
+  两侧永远是同一个；loopback + token 双门齐全。
+- `relativeClient` 名单加入 STUDIO：它的 SPA 全相对路径 + hash 路由，代理**不做任何
+  HTML/JS 改写**——open-design 死在这，Studio 因为契约对所以活。
+- 构建：`-PstudioDir=` 可指别的位置；`-PskipStudio` 或仓库不在旁边时静默跳过，
+  面板 CI 与 Studio 的独立开发互不绑架——分离出去的能力就这么留着。
+- **测试态**（设置 → 品牌实例管理 → studio 的「测试态」复选框，存
+  `brands/policy.json`；环境变量 `HDSL_STUDIO_TEST=1` 也认）：高频重建容器看效果的
+  开关。开起来后 studio 不再是「独立品牌」——`install()` 永不「已安装」，每次启动
+  都在 plan 之前自动重解最新内嵌 jar；持久卷里的旧解出物必让位。内嵌版本目录的短路
+  移到 `usable()` 早退之前，磁盘缓存里的上一轮陈嵌入不顶班。studio 自己的
+  `buildWeb` 也去了「dist 还在就当最新」的坑——inputs/outputs 增量检测说了算，
+  网页效果跟着源码走。写策略要走 HTTPS 提权（面板既有规则）。
+- 端到端已验：安装 → 建实例 → 启动（health 就绪）→ `/i/<id>/` 打开，
+  manifest/providers/auth/me 全通，SPA 经挂载正常渲染；改 studio 前端文案重建后，
+  停→启实例即换新 jar，挂载出来的 bundle 里已是新文案。
+- **修复：容器构建产物里没有 studio.jar**。Dockerfile 的 build 阶段没有 COPY
+  `studio/`，`studioBundled=false` 静默跳过——镜像构建成功，但面板上 HDSL Studio
+  永远「尚未安装任何版本」。现在 web 阶段（有 Node）顺手构建 studio 的 SPA，
+  build 阶段 COPY 源码 + dist 并以 `-PstudioNoWeb` 打包 studio.jar（嵌套 gradle
+  透传该属性）；两段都加了产物断言。`.dockerignore` 排除 studio 的本地依赖与产物。
+- **修复：品牌页看不到 studio 实例**。全局实例源 `refreshExternal` 逐品牌拉列表时
+  漏了 studio——实例创建成功、盘上有目录，但页面永远「还没有 Studio 实例」。
+  `ExternalInstance` 品牌联合补 `studio`，并入 5 秒轮询源；同时 `Brand.hasTerminal()`
+  对 STUDIO 返回 false（Java 进程 + SPA，没有 TUI），品牌页的终端按钮改由能力位
+  `terminal` 驱动，不再对 studio 显示一个点了就报错的入口。
+
 ## v0.6.97 — 2026-11-29 · 面板原生 Pi、媒体库与品牌账户注入
 
 > 品牌实例可以绑定面板账户：启动时按品牌的文档契约注入环境变量，Kimi / Pi 还会

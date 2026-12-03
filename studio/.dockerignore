@@ -1,0 +1,10 @@
+# 前端构建中间产物
+web/node_modules
+web/dist
+# 后端构建
+build
+.gradle
+# 版本库与本地产物
+.git
+data
+*.log

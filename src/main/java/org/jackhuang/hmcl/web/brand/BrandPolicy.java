@@ -62,30 +62,36 @@ public final class BrandPolicy {
 
     /// One brand's policy. `survivor` is an instance id (an opaque token), not
     /// a display name. `nodeRuntime` is the brand-wide Node.js selector a
-    /// `BrandInstance` follows when its own is `null`/`inherit`.
+    /// `BrandInstance` follows when its own is `null`/`inherit`. `testMode` 是
+    /// studio 的开发态：开了它，安装永不「已安装」，每次启动都重解最新内嵌 jar——
+    /// 高频重建容器看效果的开关（docs/studio.md §12）。
     public record Entry(boolean singleInstance, @Nullable String survivor,
                         boolean lockedRoute, boolean sourceBuild,
-                        @Nullable String nodeRuntime) {
-        public static final Entry DEFAULTS = new Entry(false, null, false, false, null);
+                        @Nullable String nodeRuntime, boolean testMode) {
+        public static final Entry DEFAULTS = new Entry(false, null, false, false, null, false);
 
         public Entry withSingleInstance(boolean value) {
-            return new Entry(value, survivor, lockedRoute, sourceBuild, nodeRuntime);
+            return new Entry(value, survivor, lockedRoute, sourceBuild, nodeRuntime, testMode);
         }
 
         public Entry withSurvivor(@Nullable String value) {
-            return new Entry(singleInstance, value, lockedRoute, sourceBuild, nodeRuntime);
+            return new Entry(singleInstance, value, lockedRoute, sourceBuild, nodeRuntime, testMode);
         }
 
         public Entry withLockedRoute(boolean value) {
-            return new Entry(singleInstance, survivor, value, sourceBuild, nodeRuntime);
+            return new Entry(singleInstance, survivor, value, sourceBuild, nodeRuntime, testMode);
         }
 
         public Entry withSourceBuild(boolean value) {
-            return new Entry(singleInstance, survivor, lockedRoute, value, nodeRuntime);
+            return new Entry(singleInstance, survivor, lockedRoute, value, nodeRuntime, testMode);
         }
 
         public Entry withNodeRuntime(@Nullable String value) {
-            return new Entry(singleInstance, survivor, lockedRoute, sourceBuild, value);
+            return new Entry(singleInstance, survivor, lockedRoute, sourceBuild, value, testMode);
+        }
+
+        public Entry withTestMode(boolean value) {
+            return new Entry(singleInstance, survivor, lockedRoute, sourceBuild, nodeRuntime, value);
         }
     }
 
@@ -205,7 +211,7 @@ public final class BrandPolicy {
             throw new IllegalArgumentException("unknown nodeRuntime selector: " + nodeRuntime);
         }
         Entry normalized = new Entry(entry.singleInstance(), survivor, entry.lockedRoute(),
-                entry.sourceBuild(), nodeRuntime);
+                entry.sourceBuild(), nodeRuntime, entry.testMode());
         Map<String, Entry> all = load();
         all.put(brand.id(), normalized);
         write(all);
@@ -235,7 +241,8 @@ public final class BrandPolicy {
                         survivor == null || survivor.isBlank() ? null : survivor,
                         bool(object, "lockedRoute"),
                         bool(object, "sourceBuild"),
-                        nodeRuntime == null || nodeRuntime.isBlank() ? null : nodeRuntime));
+                        nodeRuntime == null || nodeRuntime.isBlank() ? null : nodeRuntime,
+                        bool(object, "testMode")));
             }
         } catch (RuntimeException | IOException e) {
             LOG.warning("Could not read " + file + "; using default brand policy", e);
@@ -262,6 +269,7 @@ public final class BrandPolicy {
             }
             object.addProperty("lockedRoute", entry.lockedRoute());
             object.addProperty("sourceBuild", entry.sourceBuild());
+            object.addProperty("testMode", entry.testMode());
             if (entry.nodeRuntime() == null) {
                 object.add("nodeRuntime", null);
             } else {

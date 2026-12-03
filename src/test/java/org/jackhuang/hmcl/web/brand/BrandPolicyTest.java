@@ -52,9 +52,9 @@ class BrandPolicyTest {
         BrandPolicy policy = new BrandPolicy(dataDir);
         assertThrows(IllegalArgumentException.class,
                 () -> policy.set(Brand.OCTOP,
-                        new BrandPolicy.Entry(true, null, false, false, null)));
+                        new BrandPolicy.Entry(true, null, false, false, null, false)));
 
-        policy.set(Brand.OCTOP, new BrandPolicy.Entry(true, "keep-me", false, false, null));
+        policy.set(Brand.OCTOP, new BrandPolicy.Entry(true, "keep-me", false, false, null, false));
         assertFalse(policy.disabled(Brand.OCTOP, "keep-me"));
         assertTrue(policy.disabled(Brand.OCTOP, "other"));
         // Other brands are independent.
@@ -65,7 +65,7 @@ class BrandPolicyTest {
     @Test
     void aMissingSurvivorIsAdoptedInsteadOfDisablingEverything(@TempDir Path dataDir) throws Exception {
         BrandPolicy policy = new BrandPolicy(dataDir);
-        policy.set(Brand.OCTOP, new BrandPolicy.Entry(true, "gone", false, false, null));
+        policy.set(Brand.OCTOP, new BrandPolicy.Entry(true, "gone", false, false, null, false));
         assertTrue(policy.disabled(Brand.OCTOP, "a"), "修复前一切都被禁用");
 
         BrandPolicy.Entry healed = policy.reconcile(Brand.OCTOP, java.util.List.of("a", "b"));
@@ -85,16 +85,16 @@ class BrandPolicyTest {
         BrandPolicy policy = new BrandPolicy(dataDir);
         assertThrows(IllegalArgumentException.class,
                 () -> policy.set(Brand.OCTOP,
-                        new BrandPolicy.Entry(false, null, true, false, null)));
+                        new BrandPolicy.Entry(false, null, true, false, null, false)));
         assertThrows(IllegalArgumentException.class,
                 () -> policy.set(Brand.OCTOP,
-                        new BrandPolicy.Entry(true, null, true, false, null)));
+                        new BrandPolicy.Entry(true, null, true, false, null, false)));
     }
 
     @Test
     void lockedRouteSurvivesAReadBack(@TempDir Path dataDir) throws Exception {
         BrandPolicy policy = new BrandPolicy(dataDir);
-        policy.set(Brand.OCTOP, new BrandPolicy.Entry(true, "keep-me", true, false, null));
+        policy.set(Brand.OCTOP, new BrandPolicy.Entry(true, "keep-me", true, false, null, false));
         assertEquals("keep-me", policy.lockedSurvivor(Brand.OCTOP));
         assertEquals("keep-me", new BrandPolicy(dataDir).lockedSurvivor(Brand.OCTOP));
     }
@@ -102,8 +102,8 @@ class BrandPolicyTest {
     @Test
     void writerKeepsOtherBrands(@TempDir Path dataDir) throws Exception {
         BrandPolicy policy = new BrandPolicy(dataDir);
-        policy.set(Brand.OPENCODE, new BrandPolicy.Entry(true, "oc-one", true, false, null));
-        policy.set(Brand.OCTOP, new BrandPolicy.Entry(true, "octop-one", false, false, null));
+        policy.set(Brand.OPENCODE, new BrandPolicy.Entry(true, "oc-one", true, false, null, false));
+        policy.set(Brand.OCTOP, new BrandPolicy.Entry(true, "octop-one", false, false, null, false));
         assertEquals("oc-one", policy.get(Brand.OPENCODE).survivor());
         assertEquals("octop-one", policy.get(Brand.OCTOP).survivor());
     }
@@ -116,9 +116,9 @@ class BrandPolicyTest {
     void theLastResortSwitchesBelongToOctopAndOpencode(@TempDir Path dataDir) throws Exception {
         BrandPolicy policy = new BrandPolicy(dataDir);
         assertThrows(IllegalArgumentException.class,
-                () -> policy.set(Brand.KIMI, new BrandPolicy.Entry(true, "kimi-one", false, false, null)));
+                () -> policy.set(Brand.KIMI, new BrandPolicy.Entry(true, "kimi-one", false, false, null, false)));
         assertThrows(IllegalArgumentException.class,
-                () -> policy.set(Brand.HERMES, new BrandPolicy.Entry(false, null, true, false, null)));
+                () -> policy.set(Brand.HERMES, new BrandPolicy.Entry(false, null, true, false, null, false)));
 
         Files.createDirectories(dataDir.resolve("brands"));
         Files.writeString(dataDir.resolve("brands").resolve("policy.json"), """

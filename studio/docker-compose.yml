@@ -1,0 +1,16 @@
+# 最小 compose：一个服务、一个端口、一个数据卷（docs/studio.md §1/§8）。
+services:
+  studio:
+    build: .
+    image: hdsl-studio:0.1.0-dev
+    ports:
+      - "3080:3080"
+    volumes:
+      - studio-data:/data
+    restart: unless-stopped
+    # 开发试跑要纯 HTTP（跳过自签证书的浏览器确认）：
+    # command: ["--port", "3080", "--no-tls"]
+    # 面板托管不由这里启动：面板自己 java -jar --mode managed --launch-token …
+
+volumes:
+  studio-data:

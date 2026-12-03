@@ -628,6 +628,8 @@ export interface BrandPolicyEntry {
   survivor: string | null;
   lockedRoute: boolean;
   sourceBuild: boolean;
+  /** studio 的开发态：开了它，studio 失去独立性跟面板一体更新（重建即装新）。 */
+  testMode: boolean;
   /** 品牌默认 Node.js 选择：null = 跟随全局默认；auto / 大版本 / 精确版本 */
   nodeRuntime: string | null;
   instances: {
@@ -785,6 +787,7 @@ export type BrandId =
   | "hermes"
   | "pi-web"
   | "comfy"
+  | "studio"
   | "qwen"
   | "mimo"
   | "minimax";
@@ -1006,6 +1009,7 @@ export interface ExternalInstance {
     | "qwen"
     | "mimo"
     | "minimax"
+    | "studio"
     | "zcode";
   id: string;
   name: string;

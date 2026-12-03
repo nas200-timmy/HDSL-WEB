@@ -67,6 +67,18 @@ RUN npm run build
 RUN test -f /web/dist/assets-img/wallpapers/2021-08-26.jpg
 # -> /web/dist (base "./", so it mounts at any path the proxy chooses)
 
+# HDSL Studio 的 SPA 也在本阶段构建：只有这里带 Node（build 阶段是纯 JDK）。
+# 产物 /studio-web/dist 交给 build 阶段打包进 studio.jar（-PstudioNoWeb 跳过
+# studio 侧自己的 npm 步骤）——docs/studio.md §12.1 的「面板自带」形态。
+WORKDIR /studio-web
+COPY studio/web/package.json studio/web/package-lock.json ./
+RUN --mount=type=cache,target=/root/.npm \
+    npm ci --no-audit --no-fund --registry="${NPM_REGISTRY}"
+COPY studio/web/ ./
+RUN npm run build
+# 兜底断言：SPA 必须在 dist 里，缺了宁可构建失败，也别装出个白屏实例。
+RUN test -f /studio-web/dist/index.html
+
 
 # =============================================================================
 # Stage 2 — build: the single executable jar
@@ -91,6 +103,14 @@ COPY src ./src
 # the task has no input, the index comes out empty and the jar quietly has no
 # plugins at all — the panel then offers a terminal it cannot install.
 COPY plugins ./plugins
+# HDSL Studio 源码（项目中的项目）：面板自带分发形态，shadowJar 顺手出
+# studio.jar 打进 jar 的 /studio/ 下（docs/studio.md §12.1）。**没有这段
+# COPY，studioBundled=false，构建照样成功但产物里没有 studio —— 面板上
+# 「尚未安装任何版本」就是这么来的。** SPA 用 web 阶段构建好的 dist，
+# -PstudioNoWeb 让 studio 侧跳过 npm（本阶段没有 Node）。
+COPY studio ./studio
+COPY --from=web /studio-web/dist ./studio/web/dist
+RUN chmod +x studio/gradlew
 RUN chmod +x ./gradlew
 
 # The panel is built in the web stage and dropped in at web/dist. build.gradle.kts
@@ -118,7 +138,7 @@ RUN printf '%s\n' \
 # of cold downloads and recompiles only what changed. The first fill is what
 # the mirror above accelerates.
 RUN --mount=type=cache,target=/root/.gradle \
-    ./gradlew --no-daemon --console=plain -I /tmp/mirror.gradle "-PreleaseVersion=${RELEASE_VERSION}" shadowJar
+    ./gradlew --no-daemon --console=plain -I /tmp/mirror.gradle "-PreleaseVersion=${RELEASE_VERSION}" -PstudioNoWeb shadowJar
 # -> /src/build/libs/hdsl-web-<version>.jar
 
 # 兜底断言：第一方终端必须以 tarball 形式真的进了 jar。索引为空时面板会「假装」
@@ -458,6 +478,13 @@ RUN set -eux; \
     # 为空时用它播种，用命名卷的部署则完全走不到这一步。
     mkdir -p /opt/corepack-seed; \
     cp -a /data/corepack/. /opt/corepack-seed/
+
+# 万相官方 CLI（@wan-ai/cli）：studio 的 wan-cli 供应商把它当生成后端
+# （docs/studio.md §4.1「商业化 CLI」）。版本用 ARG 钉住，升级时显式改。
+ARG WAN_CLI_VERSION=0.0.3
+RUN set -eux; \
+    npm install -g "@wan-ai/cli@${WAN_CLI_VERSION}" --no-audit --no-fund; \
+    wan --version
 
 # The account everything above runs as. uid/gid 1000 is what a bind-mounted
 # host directory usually expects; a named volume inherits the ownership of

@@ -346,6 +346,22 @@ public final class BrandRuntime {
                 if (brand == Brand.COMFY) {
                     Files.createDirectories(dataDir);
                 }
+                if (brand == Brand.STUDIO && StudioSource.testMode()) {
+                    // 测试态（HDSL_STUDIO_TEST=1）：studio 与面板一体更新——
+                    // 重建容器/重建 jar 后，旧解出物在启动前必须换成最新内嵌的那份。
+                    Path brandRoot = packageDir.getParent().getParent();
+                    String embeddedVersion = StudioSource.embeddedVersion();
+                    if (embeddedVersion != null) {
+                        try {
+                            BrandInstaller.install(brand, embeddedVersion, brandRoot,
+                                    (message, fraction) -> {
+                                    });
+                        } catch (BrandException e) {
+                            throw new IOException("test-mode studio re-install failed: "
+                                    + e.getMessage(), e);
+                        }
+                    }
+                }
                 if (brand == Brand.COMFY) {
                     // With an explicit --base-directory ComfyUI lists custom_nodes
                     // before it creates anything; the standard layout has to exist.
@@ -546,9 +562,11 @@ public final class BrandRuntime {
                     ? awaitOctopHealth(id, process, plan.port())
                     : brand == Brand.HERMES
                             ? awaitHermesHealth(id, process, plan.port())
-                            : brand == Brand.PI_WEB
-                                    ? awaitPiWebReady(id, process, plan.port(), plan.companionPort())
-                                    : awaitReady(brand, id, process, ready);
+                            : brand == Brand.STUDIO
+                                    ? awaitStudioHealth(id, process, plan.port())
+                                    : brand == Brand.PI_WEB
+                                            ? awaitPiWebReady(id, process, plan.port(), plan.companionPort())
+                                            : awaitReady(brand, id, process, ready);
             READY.remove(id);
             if (port != null) {
                 PORTS.put(id, port);
@@ -841,8 +859,11 @@ public final class BrandRuntime {
                 command.add("0");
                 command.add("--host");
                 command.add("127.0.0.1");
-                String host = publicHost == null ? "" : publicHost.trim();
-                if (!host.isEmpty()) {
+                // stripPort("") answers null; a panel without a public host has no
+                // allowlist entry to add, which is the whole point of the null case.
+                String host = org.jackhuang.hmcl.web.http.HostHeaders.stripPort(
+                        publicHost == null ? "" : publicHost.trim());
+                if (host != null && !host.isEmpty()) {
                     // The DNS-rebinding guard: the browser reaches the instance
                     // through the panel's own host, so that host must be allowed.
                     command.add("--allowed-host");
@@ -959,6 +980,27 @@ public final class BrandRuntime {
                     "Hermes is launched through its generated wrapper; see hermesPlan");
             case PI_WEB -> throw new IOException(
                     "PI WEB is launched through its generated wrapper; see piWebPlan");
+            case STUDIO -> {
+                // docs/studio.md §1.1 实例契约：--port --data --mode managed
+                // --launch-token，监听 127.0.0.1，就绪探测 GET /api/health。
+                int port = allocatePort();
+                Path jar = packageDir.resolve(brand.installMarker());
+                if (!Files.isRegularFile(jar)) {
+                    throw new IOException("Studio jar not found: " + jar);
+                }
+                command.add(StudioSource.javaExecutable().toString());
+                command.add("-jar");
+                command.add(jar.toString());
+                command.add("--port");
+                command.add(String.valueOf(port));
+                command.add("--data");
+                command.add((dataDir != null ? dataDir : packageDir.resolve("data")).toString());
+                command.add("--mode");
+                command.add("managed");
+                command.add("--launch-token");
+                command.add(StudioSource.token(instance.id()));
+                return new LaunchPlan(List.copyOf(command), Map.of(), port);
+            }
             case QWEN, MIMO, MINIMAX -> throw new IOException(
                     brand.id() + " is a TUI brand; it has no web process to launch");
             default -> throw new IOException("unknown brand " + brand);
@@ -1298,6 +1340,9 @@ public final class BrandRuntime {
             // answer that matters is its health endpoint plus the daemon socket;
             // the launch path polls those (see awaitPiWebReady).
             case PI_WEB -> NEVER_READY;
+            // Studio 的就绪探测是 HTTP 的 GET /api/health（docs/studio.md §1.1），
+            // 不走 stdout 行匹配——见 awaitStudioHealth。
+            case STUDIO -> NEVER_READY;
             // TUI brands never reach this path: the API refuses to launch a web
             // process for them. Keeping a never-matching pattern makes that
             // explicit for the compiler and for a future caller.
@@ -2251,6 +2296,48 @@ public final class BrandRuntime {
             }
         }
         ERRORS.put(id, "hermes did not become ready within " + HERMES_READY_TIMEOUT_SECONDS
+                + " seconds (" + lastError + ")");
+        STATES.put(id, State.ERROR);
+        return null;
+    }
+
+    /// Studio 的就绪探测：GET /api/health，docs/studio.md §1.1 的实例契约。
+    /// health 免认证（面板反代本身带 X-Studio-Token，对外的门在面板侧）。
+    private static @Nullable Integer awaitStudioHealth(String id, Process process, int port) {
+        HttpClient client = loopbackClient();
+        HttpRequest request = HttpRequest.newBuilder(
+                        URI.create("http://127.0.0.1:" + port + "/api/health"))
+                .timeout(Duration.ofSeconds(3))
+                .GET()
+                .build();
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(READY_TIMEOUT_SECONDS);
+        String lastError = "no answer yet";
+        while (System.nanoTime() < deadline) {
+            if (!process.isAlive()) {
+                return null;
+            }
+            try {
+                HttpResponse<String> response = client.send(request,
+                        HttpResponse.BodyHandlers.ofString());
+                if (response.statusCode() / 100 == 2
+                        && response.body().contains("\"status\":\"ok\"")) {
+                    return port;
+                }
+                lastError = "HTTP " + response.statusCode();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return null;
+            } catch (IOException e) {
+                lastError = e.getMessage() == null ? e.toString() : e.getMessage();
+            }
+            try {
+                Thread.sleep(500);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return null;
+            }
+        }
+        ERRORS.put(id, "studio did not become ready within " + READY_TIMEOUT_SECONDS
                 + " seconds (" + lastError + ")");
         STATES.put(id, State.ERROR);
         return null;

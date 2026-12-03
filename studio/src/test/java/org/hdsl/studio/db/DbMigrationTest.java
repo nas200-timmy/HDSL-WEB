@@ -1,0 +1,35 @@
+package org.hdsl.studio.db;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import java.nio.file.Path;
+import java.sql.Statement;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+/** 迁移必须幂等：早期版本把 v4 写在 v3 前面，库可能停在 3 且已有 token 列。 */
+class DbMigrationTest {
+
+    @TempDir
+    Path dir;
+
+    @Test
+    void reopeningADatabaseThatAlreadyHasTheTokenColumnDoesNotThrow() throws Exception {
+        Path file = dir.resolve("studio.db");
+        try (Db db = new Db(file)) {
+            // 模拟旧版本：版本号退回 3，但 token 列已经加过。
+            try (Statement st = db.conn().createStatement()) {
+                st.execute("PRAGMA user_version=3");
+            }
+        }
+        // 再开一次就是升级路径：v4 必须发现列已存在并跳过 ALTER。
+        try (Db db = new Db(file)) {
+            int version;
+            try (Statement st = db.conn().createStatement();
+                    var rs = st.executeQuery("PRAGMA user_version")) {
+                version = rs.next() ? rs.getInt(1) : 0;
+            }
+            assertEquals(8, version);
+        }
+    }
+}

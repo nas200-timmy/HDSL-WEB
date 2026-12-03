@@ -338,6 +338,8 @@ export const I18N = {
   "dsh.brand.hermes.short": "Hermes",
   "dsh.brand.pi-web.short": "PI WEB",
   "dsh.brand.comfy.short": "ComfyUI",
+  "dsh.brand.studio": "HDSL Studio",
+  "dsh.brand.studio.short": "Studio",
   "dsh.brand.qwen.short": "Qwen Code",
   "dsh.brand.mimo.short": "MiMo Code",
   "dsh.brand.minimax.short": "MiniMax Code",

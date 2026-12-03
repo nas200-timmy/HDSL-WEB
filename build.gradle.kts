@@ -263,12 +263,44 @@ val syncWebLegacySsr by tasks.registering(Sync::class) {
 }
 
 tasks.named<ProcessResources>("processResources") {
-    dependsOn(syncWebDist, syncWebLegacySsr, syncKatexAssets)
+    dependsOn(syncWebDist, syncWebLegacySsr, syncKatexAssets, stageStudio)
     // 发行物要自带许可证与声明：GPLv3 §4/§5 要求随二进制一并传递许可证并保留声明，
     // HMCL 的附加条款（§7(b)）要求保留其版权与修改声明。依赖的 META-INF 里只有
     // 各自的 licence，没有本项目这一份，所以从仓库根显式带进 jar。
     from(layout.projectDirectory.file("LICENSE"))
     from(layout.projectDirectory.file("NOTICE"))
+}
+
+// ------------------------------------------------------------- HDSL Studio ---
+// 面板自带分发形态（docs/studio.md §12.1）：树内 studio/ 目录就是它的源码
+// （项目中的项目），构建面板时顺手出一份 studio.jar，打进 jar 的 /studio/ 下，
+// 安装 = 解出即完成（零下载）。-PstudioDir= 可指到树外的独立仓库（分离开发时用），
+// -PskipStudio 或目录缺失时静默跳过。
+val studioDir = File(providers.gradleProperty("studioDir").getOrElse("studio"))
+val studioBundled = studioDir.isDirectory && !project.hasProperty("skipStudio")
+
+val buildStudio by tasks.registering(Exec::class) {
+    onlyIf { studioBundled }
+    group = "build"
+    description = "Builds HDSL Studio (gradlew jar in the adjacent studio repo)."
+    workingDir(studioDir)
+    // -PstudioNoWeb：SPA 已由外层（Docker 的 web 阶段）构建好，跳过 studio 的 npm。
+    val noWeb = if (project.hasProperty("studioNoWeb")) " -PstudioNoWeb" else ""
+    commandLine("sh", "-c", "./gradlew jar --console=plain$noWeb")
+    inputs.dir(File(studioDir, "src"))
+    inputs.dir(File(studioDir, "web/src"))
+    outputs.file(File(studioDir, "build/libs/studio.jar"))
+    doLast { if (!studioBundled) logger.warn("hdsl-studio not beside the panel (or -PskipStudio); the jar ships without the Studio bundle") }
+}
+
+val stageStudio by tasks.registering(Copy::class) {
+    onlyIf { studioBundled }
+    dependsOn(buildStudio)
+    group = "build"
+    description = "Stages the Studio jar and its version file into the resources tree."
+    from(File(studioDir, "build/libs/studio.jar"))
+    from(File(studioDir, "build/studio-version.txt"))
+    into(layout.projectDirectory.dir("src/main/resources/studio"))
 }
 
 // ------------------------------------------------- first-party plugins -----

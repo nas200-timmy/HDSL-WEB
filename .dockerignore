@@ -37,3 +37,9 @@ hdsl-web-data/
 
 # 本机 .env（宿主路径/口令），永远不进构建上下文
 .env
+
+# ------------------------------------------------------------- studio -----
+# studio 的 SPA 在 web 阶段重建；本地依赖与产物不进构建上下文。
+studio/web/node_modules/
+studio/web/dist/
+studio/.gradle/

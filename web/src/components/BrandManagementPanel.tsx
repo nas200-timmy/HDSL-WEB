@@ -529,6 +529,7 @@ function BrandPolicyCard({
   const [survivor, setSurvivor] = useState<string | null>(entry.survivor);
   const [lockedRoute, setLockedRoute] = useState(entry.lockedRoute);
   const [sourceBuild, setSourceBuild] = useState(entry.sourceBuild);
+  const [testMode, setTestMode] = useState(entry.testMode);
   const [nodeRuntime, setNodeRuntime] = useState(entry.nodeRuntime ?? "");
   const [saving, setSaving] = useState(false);
 
@@ -537,6 +538,7 @@ function BrandPolicyCard({
     setSurvivor(entry.survivor);
     setLockedRoute(entry.lockedRoute);
     setSourceBuild(entry.sourceBuild);
+    setTestMode(entry.testMode);
     setNodeRuntime(entry.nodeRuntime ?? "");
   }, [entry]);
 
@@ -544,6 +546,8 @@ function BrandPolicyCard({
   const instances = entry.instances;
   /// 单实例/固定反代只在这两个品牌上出现：它们的 agent 卡死时，这是唯一还开着的门。
   const lastResort = capabilities.includes("singleInstance");
+  /// 测试态只在 studio 上出现：开发期跟面板一体更新的开关。
+  const hasTestMode = capabilities.includes("testMode");
 
   const save = async () => {
     if (lastResort && singleInstance && !survivor) {
@@ -558,6 +562,7 @@ function BrandPolicyCard({
           survivor: lastResort && singleInstance ? survivor : null,
           lockedRoute: lastResort && singleInstance && lockedRoute,
           sourceBuild,
+          testMode: hasTestMode && testMode,
           nodeRuntime: nodeRuntime || null,
         }),
       );
@@ -652,6 +657,19 @@ function BrandPolicyCard({
               onChange={(e) => setSourceBuild(e.target.checked)}
             />
             {CAPABILITY_LABEL.sourceBuild}（Linux；下载源码 + uv + 前端，首次较慢）
+          </label>
+        )}
+
+        {hasTestMode && (
+          <label className="input-check">
+            <input
+              type="checkbox"
+              checked={testMode}
+              disabled={!editable}
+              onChange={(e) => setTestMode(e.target.checked)}
+            />
+            测试态——studio 与面板一体更新：安装永不「已安装」，每次启动重解最新内嵌
+            jar。开发期高频重建容器看效果用；生产部署别开。
           </label>
         )}
 

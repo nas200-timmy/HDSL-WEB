@@ -151,6 +151,14 @@ public enum Brand {
     /// no HTTP/web UI, so this is a TUI-only brand.
     MINIMAX("minimax", Source.NPM, "@minimax-ai/code", "mcode", false),
 
+    /// HDSL Studio: the panel's own AI 美术生产台——与 Kimi Code、ComfyUI 一样
+    /// 的「网页型实例」，但 jar 直接打进面板 jar（docs/studio.md §12.1 的
+    /// 「面板自带」分发形态）。安装 = 从内嵌资源解出 `studio.jar` 到
+    /// `releases/<version>/`；启动 = `java -jar studio.jar --port <p> --data <dir>
+    /// --mode managed --launch-token <t>`。它的 SPA 全相对路径 + hash 路由，
+    /// 代理**不做任何改写**（见 [relativeClient]）。
+    STUDIO("studio", Source.EMBEDDED, "hdsl-studio", "studio.jar", false),
+
     /// ComfyUI (comfyanonymous/ComfyUI, GPL-3.0): a node-based image
     /// generation workbench served by its own Python server.
     ///
@@ -164,12 +172,15 @@ public enum Brand {
     COMFY("comfy", Source.GITHUB, "https://github.com/comfyanonymous/ComfyUI", "v", false);
 
     /// Where a brand's releases come from: an npm registry package, a GitHub
-    /// repository's release tags (source zip over HTTPS, no git), or a GitHub
-    /// release's prebuilt portable archive.
+    /// repository's release tags (source zip over HTTPS, no git), a GitHub
+    /// release's prebuilt portable archive, or the panel jar itself (embedded).
     public enum Source {
         NPM,
         GITHUB,
-        GITHUB_RELEASE
+        GITHUB_RELEASE,
+        /// Studio：面板构建时打进来的资源（docs/studio.md §12.1 面板自带），
+        /// 零下载、零网络，离线环境开箱即用。
+        EMBEDDED
     }
 
     /// What the brand runs on. `Brand` used to mean "an npm package or a
@@ -280,8 +291,9 @@ public enum Brand {
     }
 
     /// Whether this brand exposes an interactive terminal.
+    /// STUDIO 是纯网页实例（Java 进程 + SPA），没有 TUI 入口。
     public boolean hasTerminal() {
-        return true;
+        return this != STUDIO;
     }
 
     /// Whether the installer should use a hoisted `node_modules` layout on
@@ -393,6 +405,10 @@ public enum Brand {
             // and the patch overlay, so one marker proves the whole layout.
             return "install.json";
         }
+        if (this == STUDIO) {
+            // 安装即从面板 jar 里解出这一个文件；它本身就是启动产物与标记。
+            return "studio.jar";
+        }
         return source == Source.NPM ? "node_modules/.bin/" + aux : "web/dist/index.html";
     }
 
@@ -442,8 +458,11 @@ public enum Brand {
     /// string), so a mount under `/i/<id>/` needs no page rewrite, no runtime
     /// shim and no router patch — the references it builds are already inside
     /// the mount. The proxy uses this to leave its HTML and scripts untouched.
+    ///
+    /// Studio 同理（docs/studio.md §0 边界 2 / §12.2）：全相对路径 + hash 路由，
+    /// 代理**不做任何 HTML/JS 改写**——这正是 open-design 死掉而它活着的原因。
     public boolean relativeClient() {
-        return this == PI_WEB;
+        return this == PI_WEB || this == STUDIO;
     }
 
     /// Whether the brand's terminal and its web mode can run at the same time.

@@ -122,6 +122,7 @@ export const BRAND_KEYS: BrandKey[] = [
   "hermes",
   "pi-web",
   "comfy",
+  "studio",
 ];
 
 /// 新的「TUI 品牌实例」栏：纯终端品牌，独立导航项、独立视图。
@@ -136,6 +137,7 @@ const BRAND_TITLE: Record<BrandKey, string> = {
   hermes: I18N["dsh.brand.hermes"],
   "pi-web": I18N["dsh.brand.pi-web"],
   comfy: I18N["dsh.brand.comfy"],
+  studio: I18N["dsh.brand.studio"],
   qwen: I18N["dsh.brand.qwen"],
   mimo: I18N["dsh.brand.mimo"],
   minimax: I18N["dsh.brand.minimax"],
@@ -152,6 +154,7 @@ const BRAND_SHORT: Record<BrandKey, string> = {
   hermes: I18N["dsh.brand.hermes.short"],
   "pi-web": I18N["dsh.brand.pi-web.short"],
   comfy: I18N["dsh.brand.comfy.short"],
+  studio: I18N["dsh.brand.studio.short"],
   qwen: I18N["dsh.brand.qwen.short"],
   mimo: I18N["dsh.brand.mimo.short"],
   minimax: I18N["dsh.brand.minimax.short"],
@@ -1614,6 +1617,8 @@ function InstancesCard({
   } | null>(null);
   /// Web Shell 总开关（开发者模式里控制）；关着就不显示终端按钮
   const [webShellEnabled, setWebShellEnabled] = useState(true);
+  /// 该品牌是否暴露交互终端（能力位；缺省 true 兼容旧后端）
+  const [brandTerminal, setBrandTerminal] = useState(true);
 
   /// glm-5.2: 标记组件是否仍挂载；stopAndWait / installThenPatch 这类无界 async 循环
   /// 卸载后仍会继续发请求、更新状态（甚至静默 patchVersion），在循环里用它提前 return。
@@ -1641,6 +1646,20 @@ function InstancesCard({
       alive = false;
     };
   }, []);
+
+  useEffect(() => {
+    let alive = true;
+    api
+      .brandCapabilities()
+      .then((c) => {
+        const cap = c.brands.find((b) => b.id === brand);
+        if (alive) setBrandTerminal(cap?.terminal !== false);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [brand]);
 
   const shortName = BRAND_SHORT[brand];
   const tuiBrand = isTuiBrand(brand);
@@ -2185,6 +2204,7 @@ function InstancesCard({
                     </button>
                     <button
                       className="icon-btn on-variant ripple-host action-btn"
+                      style={{ display: brandTerminal ? undefined : "none" }}
                       title={webShellEnabled ? I18N["terminal.open"] : I18N["terminal.unavailable"]}
                       disabled={!webShellEnabled || installing || disabled}
                       onClick={() => {

@@ -1,0 +1,370 @@
+package org.hdsl.studio.http;
+
+import com.google.gson.JsonObject;
+import jakarta.servlet.http.HttpServlet;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.List;
+import org.hdsl.studio.asset.ArtifactStore;
+import org.hdsl.studio.server.Json;
+
+/**
+ * /api/assets — search (q/kind/board/favorite/rating/color), file and thumb
+ * download, meta update (favorite/rating/tags), recycle bin via deleted_at
+ * (docs/studio.md §5/§6).
+ */
+public final class AssetsServlet extends HttpServlet {
+
+    private final org.hdsl.studio.db.Db db;
+    private final ArtifactStore store;
+
+    public AssetsServlet(org.hdsl.studio.db.Db db, ArtifactStore store) {
+        this.db = db;
+        this.store = store;
+    }
+
+    @Override
+    protected void doGet(HttpServletRequest req, HttpServletResponse res) throws IOException {
+        String id = pathId(req);
+        try {
+            if (id != null) {
+                String action = action(req);
+                switch (action) {
+                    case "file" -> sendFile(req, res, id, false);
+                    case "thumb" -> sendFile(req, res, id, true);
+                    case "lineage" -> lineage(res, id);
+                    case "similar" -> similar(req, res, id);
+                    default -> getOne(res, id);
+                }
+                return;
+            }
+            list(req, res);
+        } catch (SQLException e) {
+            Json.error(res, 500, "internal", "查询失败");
+        }
+    }
+
+    @Override
+    protected void doPost(HttpServletRequest req, HttpServletResponse res) throws IOException {
+        String id = pathId(req);
+        if (id == null) {
+            Json.error(res, 404, "invalid_params", "未知接口");
+            return;
+        }
+        JsonObject body = Json.body(req);
+        try {
+            switch (action(req)) {
+                case "meta" -> updateMeta(res, id, body);
+                case "delete" -> softDelete(res, id);
+                case "restore" -> restore(res, id);
+                default -> Json.error(res, 404, "invalid_params", "未知操作");
+            }
+        } catch (SQLException e) {
+            Json.error(res, 500, "internal", "更新失败");
+        }
+    }
+
+    private void list(HttpServletRequest req, HttpServletResponse res)
+            throws SQLException, IOException {
+        StringBuilder sql = new StringBuilder("SELECT * FROM asset WHERE 1=1");
+        List<Object> args = new ArrayList<>();
+        if (!"1".equals(req.getParameter("trash"))) {
+            sql.append(" AND deleted_at IS NULL");
+        } else {
+            sql.append(" AND deleted_at IS NOT NULL");
+        }
+        String q = req.getParameter("q");
+        if (q != null && !q.isBlank()) {
+            sql.append(" AND (prompt LIKE ? OR tags_json LIKE ?)");
+            args.add("%" + q + "%");
+            args.add("%" + q + "%");
+        }
+        String kind = req.getParameter("kind");
+        if (kind != null) {
+            sql.append(" AND kind = ?");
+            args.add(kind);
+        }
+        if ("1".equals(req.getParameter("favorite"))) {
+            sql.append(" AND favorite = 1");
+        }
+        String job = req.getParameter("job");
+        if (job != null && !job.isBlank()) {
+            sql.append(" AND job_id = ?");
+            args.add(job);
+        }
+        String rating = req.getParameter("rating");
+        if (rating != null) {
+            sql.append(" AND rating >= ?");
+            args.add(Integer.parseInt(rating));
+        }
+        String color = req.getParameter("color");
+        if (color != null) {
+            sql.append(" AND dominant_color = ?");
+            args.add(color);
+        }
+        String board = req.getParameter("board");
+        if (board != null) {
+            // smart 板 = 保存的搜索规则，现查现算；normal 板 = 成员子查询（§5）
+            String boardKind = null;
+            String rule = null;
+            try (PreparedStatement ps = db.conn().prepareStatement(
+                    "SELECT kind, rule_json FROM board WHERE id = ?")) {
+                ps.setString(1, board);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (rs.next()) {
+                        boardKind = rs.getString(1);
+                        rule = rs.getString(2);
+                    }
+                }
+            }
+            if ("smart".equals(boardKind) && rule != null) {
+                org.hdsl.studio.asset.SmartBoard.appendRule(rule, sql, args);
+            } else {
+                sql.append(" AND id IN (SELECT asset_id FROM board_asset WHERE board_id = ?)");
+                args.add(board);
+            }
+        }
+        sql.append(" ORDER BY created_at DESC LIMIT ? OFFSET ?");
+        args.add(Math.min(500, intParam(req, "limit", 200)));
+        args.add(intParam(req, "offset", 0));
+
+        try (PreparedStatement ps = db.conn().prepareStatement(sql.toString())) {
+            for (int i = 0; i < args.size(); i++) ps.setObject(i + 1, args.get(i));
+            List<JsonObject> out = new ArrayList<>();
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) out.add(row(rs));
+            }
+            Json.ok(res, out);
+        }
+    }
+
+    /** 相似图（§2.12）：aHash 汉明距离，默认阈值 10；目标缺 phash 时现场补算。 */
+    private void similar(HttpServletRequest req, HttpServletResponse res, String id)
+            throws SQLException, IOException {
+        Long target = null;
+        try (PreparedStatement ps = db.conn().prepareStatement(
+                "SELECT phash, path, mime FROM asset WHERE id = ? AND deleted_at IS NULL")) {
+            ps.setString(1, id);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    Json.error(res, 404, "invalid_params", "素材不存在");
+                    return;
+                }
+                target = rs.getObject(1) != null ? rs.getLong(1) : null;
+                if (target == null && rs.getString(3).startsWith("image/")) {
+                    // 老数据没有 phash：现场补算并回写
+                    java.nio.file.Path file = store.resolve(rs.getString(2));
+                    if (java.nio.file.Files.exists(file)) {
+                        var img = javax.imageio.ImageIO.read(file.toFile());
+                        if (img != null) {
+                            target = org.hdsl.studio.asset.ArtifactStore.aHash(img);
+                            try (PreparedStatement up = db.conn().prepareStatement(
+                                    "UPDATE asset SET phash = ? WHERE id = ?")) {
+                                up.setLong(1, target);
+                                up.setString(2, id);
+                                up.executeUpdate();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (target == null) {
+            Json.ok(res, new java.util.ArrayList<>());
+            return;
+        }
+        int threshold = 10;
+        if (req.getParameter("threshold") != null) {
+            threshold = Integer.parseInt(req.getParameter("threshold"));
+        }
+        List<JsonObject> out = new ArrayList<>();
+        try (PreparedStatement ps = db.conn().prepareStatement(
+                "SELECT * FROM asset WHERE phash IS NOT NULL AND id != ?"
+                        + " AND deleted_at IS NULL")) {
+            ps.setString(1, id);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    int dist = Long.bitCount(rs.getLong("phash") ^ target);
+                    if (dist <= threshold) {
+                        JsonObject o = row(rs);
+                        o.addProperty("distance", dist);
+                        out.add(o);
+                    }
+                }
+            }
+        }
+        out.sort((a, b) -> Integer.compare(a.get("distance").getAsInt(),
+                b.get("distance").getAsInt()));
+        Json.ok(res, out);
+    }
+
+    private void getOne(HttpServletResponse res, String id) throws SQLException, IOException {
+        try (PreparedStatement ps = db.conn().prepareStatement(
+                "SELECT * FROM asset WHERE id = ?")) {
+            ps.setString(1, id);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    Json.error(res, 404, "invalid_params", "素材不存在");
+                    return;
+                }
+                Json.ok(res, row(rs));
+            }
+        }
+    }
+
+    /** 血缘（§5 关键点 2）：父链 + 直接子代，前后各一跳，可逐级走下去。 */
+    private void lineage(HttpServletResponse res, String id) throws SQLException, IOException {
+        JsonObject out = new JsonObject();
+        try (PreparedStatement ps = db.conn().prepareStatement(
+                "SELECT * FROM asset WHERE id = (SELECT parent_asset_id FROM asset"
+                        + " WHERE id = ?) AND deleted_at IS NULL")) {
+            ps.setString(1, id);
+            try (ResultSet rs = ps.executeQuery()) {
+                out.add("parent", rs.next() ? row(rs) : null);
+            }
+        }
+        com.google.gson.JsonArray children = new com.google.gson.JsonArray();
+        try (PreparedStatement ps = db.conn().prepareStatement(
+                "SELECT * FROM asset WHERE parent_asset_id = ? AND deleted_at IS NULL"
+                        + " ORDER BY created_at")) {
+            ps.setString(1, id);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) children.add(row(rs));
+            }
+        }
+        out.add("children", children);
+        Json.ok(res, out);
+    }
+
+    private void sendFile(HttpServletRequest req, HttpServletResponse res, String id, boolean thumb)
+            throws SQLException, IOException {
+        String col = thumb ? "thumb_path" : "path";
+        String rel;
+        String mime;
+        try (PreparedStatement ps = db.conn().prepareStatement(
+                "SELECT " + col + ", mime FROM asset WHERE id = ? AND deleted_at IS NULL")) {
+            ps.setString(1, id);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next() || rs.getString(1) == null) {
+                    res.sendError(404);
+                    return;
+                }
+                rel = rs.getString(1);
+                mime = thumb ? "image/png" : rs.getString(2);
+            }
+        }
+        Path file = store.resolve(rel);
+        if (!file.startsWith(store.root()) || !Files.exists(file)) {
+            res.sendError(404);
+            return;
+        }
+        res.setContentType(mime);
+        res.setHeader("Cache-Control", "private, max-age=31536000, immutable");
+        res.setHeader("X-Content-Type-Options", "nosniff");
+        res.setContentLengthLong(Files.size(file));
+        try (OutputStream out = res.getOutputStream()) {
+            Files.copy(file, out);
+        }
+    }
+
+    private void updateMeta(HttpServletResponse res, String id, JsonObject body)
+            throws SQLException, IOException {
+        List<String> sets = new ArrayList<>();
+        List<Object> args = new ArrayList<>();
+        if (body.has("favorite")) {
+            sets.add("favorite = ?");
+            args.add(body.get("favorite").getAsBoolean() ? 1 : 0);
+        }
+        if (body.has("rating")) {
+            sets.add("rating = ?");
+            args.add(Math.max(0, Math.min(5, body.get("rating").getAsInt())));
+        }
+        if (body.has("tags")) {
+            sets.add("tags_json = ?");
+            args.add(body.getAsJsonArray("tags").toString());
+        }
+        if (sets.isEmpty()) {
+            Json.error(res, 400, "invalid_params", "没有要更新的字段");
+            return;
+        }
+        db.writeLock().lock();
+        try (PreparedStatement ps = db.conn().prepareStatement(
+                "UPDATE asset SET " + String.join(", ", sets) + " WHERE id = ?")) {
+            for (int i = 0; i < args.size(); i++) ps.setObject(i + 1, args.get(i));
+            ps.setString(args.size() + 1, id);
+            ps.executeUpdate();
+        } finally {
+            db.writeLock().unlock();
+        }
+        getOne(res, id);
+    }
+
+    private void softDelete(HttpServletResponse res, String id) throws SQLException, IOException {
+        try (PreparedStatement ps = db.conn().prepareStatement(
+                "UPDATE asset SET deleted_at = ? WHERE id = ?")) {
+            ps.setLong(1, System.currentTimeMillis());
+            ps.setString(2, id);
+            ps.executeUpdate();
+        }
+        Json.ok(res, new JsonObject());
+    }
+
+    private void restore(HttpServletResponse res, String id) throws SQLException, IOException {
+        try (PreparedStatement ps = db.conn().prepareStatement(
+                "UPDATE asset SET deleted_at = NULL WHERE id = ?")) {
+            ps.setString(1, id);
+            ps.executeUpdate();
+        }
+        Json.ok(res, new JsonObject());
+    }
+
+    private static JsonObject row(ResultSet rs) throws SQLException {
+        JsonObject o = new JsonObject();
+        o.addProperty("id", rs.getString("id"));
+        o.addProperty("kind", rs.getString("kind"));
+        o.addProperty("sha256", rs.getString("sha256"));
+        o.addProperty("mime", rs.getString("mime"));
+        o.addProperty("width", (Integer) rs.getObject("width"));
+        o.addProperty("height", (Integer) rs.getObject("height"));
+        o.addProperty("durationMs", (Integer) rs.getObject("duration_ms"));
+        o.addProperty("dominantColor", rs.getString("dominant_color"));
+        o.addProperty("prompt", rs.getString("prompt"));
+        o.addProperty("negativePrompt", rs.getString("negative_prompt"));
+        o.addProperty("model", rs.getString("model"));
+        o.addProperty("provider", rs.getString("provider"));
+        o.addProperty("seed", rs.getObject("seed") != null ? rs.getLong("seed") : null);
+        o.addProperty("paramsJson", rs.getString("params_json"));
+        o.addProperty("parentAssetId", rs.getString("parent_asset_id"));
+        o.addProperty("source", rs.getString("source"));
+        o.addProperty("rating", rs.getInt("rating"));
+        o.addProperty("favorite", rs.getInt("favorite") == 1);
+        o.addProperty("tags", rs.getString("tags_json"));
+        o.addProperty("createdAt", rs.getLong("created_at"));
+        return o;
+    }
+
+    private static String pathId(HttpServletRequest req) {
+        String p = req.getPathInfo();
+        if (p == null || p.equals("/")) return null;
+        String[] parts = p.split("/");
+        return parts.length >= 2 ? parts[1] : null;
+    }
+
+    private static String action(HttpServletRequest req) {
+        String[] parts = req.getPathInfo() != null ? req.getPathInfo().split("/") : new String[0];
+        return parts.length >= 3 ? parts[2] : "";
+    }
+
+    private static int intParam(HttpServletRequest req, String name, int def) {
+        String v = req.getParameter(name);
+        return v == null ? def : Integer.parseInt(v);
+    }
+}

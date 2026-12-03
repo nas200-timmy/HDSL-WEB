@@ -318,6 +318,12 @@ public final class InstanceProxyServlet extends HttpServlet {
                     ("opencode:" + org.jackhuang.hmcl.web.brand.OpenCodeSource.password(instanceId))
                             .getBytes(java.nio.charset.StandardCharsets.UTF_8)));
         }
+        if (brand == org.jackhuang.hmcl.web.brand.Brand.STUDIO) {
+            // docs/studio.md §1.2 TrustPanelGate：loopback + 启动令牌，两道都要。
+            // 令牌由启动参数给进程、由反代给请求，两侧永远是同一个（派生而非存储）。
+            builder.setHeader("X-Studio-Token",
+                    org.jackhuang.hmcl.web.brand.StudioSource.token(instanceId));
+        }
         if (prefixClient) {
             // `<basePath>/i/<id>` without the trailing slash: that is the form
             // upstream reads and echoes into its own references.

@@ -122,6 +122,7 @@ public final class BrandApiServlet extends HttpServlet {
         // carries them; bind the same instance rather than reading the file a
         // second time per launch.
         BrandRuntime.bindPolicy(this.policy, config.dataDir);
+        StudioSource.bindPolicy(this.policy);
         // The version catalog keeps its cache and the GitHub token under the
         // panel's data directory; bind them once before any request can ask.
         BrandCatalog.bind(config.dataDir);
