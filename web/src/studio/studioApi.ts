@@ -140,6 +140,8 @@ export interface Asset {
   paramsJson: string | null;
   parentAssetId: string | null;
   jobId: string | null;
+  /** generated / uploaded / derived；上传的参考图不能被当成任务产物。 */
+  source?: string | null;
   favorite: boolean;
   rating: number;
   tags: string;
@@ -317,6 +319,8 @@ export interface ChatMessage {
   }[] | null;
   /** 会话读取时按 tool_calls_json 里的 jobId 对账出来的任务信息。 */
   jobId?: string | null;
+  /** 一条消息里的全部任务（分镜/批量），轮询到的产物按 jobId 归位。 */
+  jobIds?: string[] | null;
   jobState?: string | null;
   jobError?: string | null;
   /**

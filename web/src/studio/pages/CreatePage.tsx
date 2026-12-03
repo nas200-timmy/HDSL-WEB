@@ -3,7 +3,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { useStudio } from "../StudioContext";
+import { StudioSecondary, useStudio, useStudioMobile } from "../StudioContext";
 import {
   assetList,
   fmtCents,
@@ -28,6 +28,8 @@ import {
 import type {
   ChatAttachment, ChatModelCapabilities, ChatModelInfo, ChatSearchHit,
 } from "../../types";
+import { isJobArtifact, mediaFromAssets, messageMedia, type JobMedia } from "../jobMedia";
+import { MediaViewer, type MediaViewerItem } from "../MediaViewer";
 import { AttachmentChips } from "../../pages/chat/AttachmentChips";
 import { AttachmentPreview } from "../../pages/chat/AttachmentPreview";
 import { readAttachmentPreview } from "../../pages/chat/attachmentPreviewSetting";
@@ -45,7 +47,6 @@ import {
   AttachFileIcon,
   CloseIcon,
   EditIcon,
-  MenuIcon,
   MoreVertIcon,
   SearchIcon,
   StyleIcon,
@@ -87,6 +88,10 @@ interface DisplayMessage {
   directJobId?: string;
   /// 用户主动停止：保留已生成的部分，单独标「已停止」，不再当生成中。
   stopped?: boolean;
+  /// 这条消息涉及的全部任务（流式 tool/approval 事件累积；刷新后由服务端带回）。
+  jobIds?: string[];
+  /// jobId → 该任务 DONE 后的产物；一个任务一组，轮询完成时整组替换。
+  jobMedia?: Record<string, JobMedia>;
 }
 
 /// 服务端落库的消息 id 是 UUID；前端乐观消息用 `user-`/`assistant-`/`direct-` 前缀。
@@ -236,14 +241,96 @@ function modelsOf(service: LlmProfileInfo): ChatModelInfo[] {
   return [{ id: service.model, capabilities: service.capabilities ?? UNKNOWN_LLM_CAPS }];
 }
 
+/// 消息里的图片/视频：桌面网格，窄屏多图横向 scroll-snap 轮播 + 页码。
+function MessageImageGrid({
+  urls,
+  mobile,
+  onOpen,
+}: {
+  urls: string[];
+  mobile: boolean;
+  onOpen: (index: number) => void;
+}) {
+  const trackRef = useRef<HTMLDivElement | null>(null);
+  const [active, setActive] = useState(0);
+  // 新一批产物 / 切换桌面/手机版式时回到第一张，别让页码停在上一次的 4/4。
+  useEffect(() => {
+    setActive(0);
+    if (trackRef.current) trackRef.current.scrollLeft = 0;
+  }, [mobile, urls.join("|")]);
+  if (urls.length === 0) return null;
+  const trackIndex = () => {
+    const el = trackRef.current;
+    if (!el) return;
+    const center = el.scrollLeft + el.clientWidth / 2;
+    let best = 0;
+    let bestDistance = Number.POSITIVE_INFINITY;
+    for (let index = 0; index < el.children.length; index += 1) {
+      const tile = el.children[index] as HTMLElement;
+      const tileCenter = tile.offsetLeft + tile.offsetWidth / 2;
+      const distance = Math.abs(tileCenter - center);
+      if (distance < bestDistance) {
+        bestDistance = distance;
+        best = index;
+      }
+    }
+    setActive(best);
+  };
+  return (
+    <div className="studio-media-carousel">
+      <div
+        ref={trackRef}
+        className={`studio-media-grid${mobile && urls.length > 1 ? " is-carousel" : ""}${
+          urls.length === 1 ? " is-single" : ""
+        }`}
+        onScroll={mobile && urls.length > 1 ? trackIndex : undefined}
+      >
+        {urls.map((url, index) => (
+          <button
+            key={url}
+            type="button"
+            className="studio-media-tile"
+            title={`查看第 ${index + 1} 张`}
+            onClick={() => onOpen(index)}
+          >
+            <img
+              className="studio-media-image"
+              src={url}
+              alt={`生成图 ${index + 1}`}
+              loading="lazy"
+            />
+          </button>
+        ))}
+      </div>
+      {mobile && urls.length > 1 && (
+        <span className="studio-media-page">{active + 1}/{urls.length}</span>
+      )}
+    </div>
+  );
+}
+
+function assetIdFromUrl(url: string): string | null {
+  const match = url.match(/\/api\/assets\/([^/?#]+)\/file/);
+  return match ? decodeURIComponent(match[1]) : null;
+}
+
+function itemFallbackId(url: string): string {
+  return assetIdFromUrl(url) ?? url;
+}
+
 export default function StudioCreatePage() {
   const { api, instanceId } = useStudio();
   const navigate = useNavigate();
+  const isMobile = useStudioMobile();
 
   const [sessions, setSessions] = useState<ChatSession[]>([]);
   const [sessionId, setSessionId] = useState<string | null>(null);
-  /// 窄屏会话抽屉：默认收起，不常驻占屏；选会话后自动关闭。
-  const [sessionsOpen, setSessionsOpen] = useState(false);
+  /// 手机端：生成参数收进右侧滑出抽屉。
+  const [paramsOpen, setParamsOpen] = useState(false);
+  /// 消息里的图片/视频用与素材页同一个全屏查看器打开。
+  const [messageViewer, setMessageViewer] = useState<{ items: MediaViewerItem[]; index: number } | null>(null);
+  /// 素材详情缓存：同一张图反复点开不重复请求。
+  const assetDetailCache = useRef<Map<string, Asset | null>>(new Map());
   /// 会话级联网搜索开关；agent 在这个会话里据此看到 web_search。
   const [webSearch, setWebSearch] = useState(false);
   const [messages, setMessages] = useState<DisplayMessage[]>([]);
@@ -445,6 +532,11 @@ export default function StudioCreatePage() {
     void loadDirectHistory();
   }, [api]);
 
+  // 回到桌面宽度时收起手机参数抽屉，避免状态残留。
+  useEffect(() => {
+    if (!isMobile) setParamsOpen(false);
+  }, [isMobile]);
+
   // 直出任务还在跑时切到别的会话：取消「刚建的会话」标记，回来时正常从
   // 服务端读，而不是继续用内存里别的会话的消息。
   useEffect(() => {
@@ -552,6 +644,20 @@ export default function StudioCreatePage() {
               total: item.total,
               shot: item.shot,
             }));
+          // 任务 id 全量保留：流式轮询在 reloadSession 之后还要靠它认领消息
+          // （乐观消息 id 会被服务端 UUID 换掉）。
+          const jobIds = m.jobIds && m.jobIds.length > 0
+            ? m.jobIds
+            : m.jobId ? [m.jobId] : [];
+          // 服务端只按第一个 jobId 对账 assets；其余任务由前端轮询补齐。
+          const jobMedia = m.assets != null && jobIds.length > 0
+            ? {
+                [jobIds[0]]: mediaFromAssets(
+                  m.assets.map((asset) => ({ ...asset, createdAt: 0 })),
+                  urlOf
+                ),
+              }
+            : undefined;
           return {
             id: m.id,
             role: m.role as "user" | "assistant",
@@ -564,6 +670,8 @@ export default function StudioCreatePage() {
             videos: videos.length > 0 ? videos : undefined,
             approvals: approvals.length > 0 ? approvals : undefined,
             directJobId: direct?.jobId ?? (direct ? m.jobId ?? undefined : undefined),
+            jobIds: jobIds.length > 0 ? jobIds : undefined,
+            jobMedia,
           };
         })
     );
@@ -775,7 +883,6 @@ export default function StudioCreatePage() {
       setSessionId(res.id);
       setMessages([]);
       setWebSearch(false);
-      setSessionsOpen(false);
       await loadSessions();
     } catch {
       /* 实例没起时页面自身报错 */
@@ -798,11 +905,12 @@ export default function StudioCreatePage() {
 
   /// agent 的工具只回 `jobId`（提交即返回，见 ImageGenerateTool），产物要等任务跑完才有。
   /// 先轮询任务状态：DONE 之后才去 `assets?job=` 取产物（用 assetList 兼容数组/包一层），
-  /// 把落地后的图/视频补进那条助手消息。审批期间保持轮询，批准后自然接着跑。
+  /// 把落地后的图/视频补进那条助手消息。媒体按 jobId 归组，DONE 时整组替换。
   const pollJobMedia = (msgId: string, jobId: string) => {
     if (jobTimers.current.has(jobId)) return;
     const started = Date.now();
     let finished = false;
+    let emptyTries = 0;
     const stop = () => {
       finished = true;
       stopJobPoll(jobId);
@@ -812,29 +920,45 @@ export default function StudioCreatePage() {
       try {
         const job = await api.get<Job>(`jobs/${jobId}`);
         if (job.state === "DONE") {
+          let list: Asset[] = [];
           try {
             const res = await api.get<Asset[] | { assets?: Asset[] }>(`assets?job=${jobId}`);
-            const list = assetList(res);
-            if (list.length > 0) {
-              setMessages((prev) => prev.map((m) => {
-                if (m.id !== msgId) return m;
-                const images = [...(m.images ?? [])];
-                const videos = [...(m.videos ?? [])];
-                for (const asset of list) {
-                  const url = api.assetUrl(`api/assets/${asset.id}/file`);
-                  const bucket = asset.kind === "video" ? videos : images;
-                  if (!bucket.includes(url)) bucket.push(url);
-                }
-                return {
-                  ...m,
-                  images: images.length > 0 ? images : undefined,
-                  videos: videos.length > 0 ? videos : undefined,
-                };
-              }));
-            }
+            list = assetList(res).filter((asset) => isJobArtifact(asset, jobId));
           } catch {
-            /* 产物落库有延迟；DONE 后读不到就放弃，最多留一条无图消息。 */
+            // 产物落库/读库时序可能晚一拍：读失败不放弃，等下一轮。
+            if (Date.now() - started > JOB_POLL_TIMEOUT_MS) stop();
+            return;
           }
+          // DONE 时资产已先写入（JobEngine.complete 先插 asset 再置 DONE），
+          // 但读连接偶尔晚一拍；空结果再拉两次，避免停在无图状态。
+          if (list.length === 0 && emptyTries < 2) {
+            emptyTries += 1;
+            return;
+          }
+          const media = mediaFromAssets(
+            list,
+            (asset) => api.assetUrl(`api/assets/${asset.id}/file`),
+            jobId
+          );
+          setMessages((prev) => prev.map((m) => {
+            // reloadSession 会把乐观消息 id 换成服务端 UUID；按 jobId 认领，
+            // 否则轮询结果找不到那条消息，会话就永远停在旧图上。
+            const owns = m.id === msgId
+              || m.directJobId === jobId
+              || (m.jobIds ?? []).includes(jobId);
+            if (!owns) return m;
+            const jobIds = (m.jobIds ?? []).includes(jobId)
+              ? m.jobIds
+              : [...(m.jobIds ?? []), jobId];
+            return {
+              ...m,
+              jobIds,
+              jobMedia: { ...(m.jobMedia ?? {}), [jobId]: media },
+              // 产物统一从 jobMedia 渲染；清掉可能残留的上一轮/工具预览 URL。
+              images: undefined,
+              videos: undefined,
+            };
+          }));
           stop();
           return;
         }
@@ -1288,6 +1412,9 @@ export default function StudioCreatePage() {
                 content: m.content || ((task.total ?? 1) > 1
                   ? "已提交批量任务，等待批准…" : "已提交任务，等待批准…"),
                 approvals: [...list, task],
+                jobIds: (m.jobIds ?? []).includes(jobId)
+                  ? m.jobIds
+                  : [...(m.jobIds ?? []), jobId],
               };
             }));
             pollJobMedia(asstId, jobId);
@@ -1319,6 +1446,10 @@ export default function StudioCreatePage() {
                 {
                   ...last,
                   tools,
+                  // 工具结果只带 jobId；这里记下任务归属，产物由轮询按 jobId 归组。
+                  jobIds: jobId && !(last.jobIds ?? []).includes(jobId)
+                    ? [...(last.jobIds ?? []), jobId]
+                    : last.jobIds,
                   images: media.images.length > 0 ? media.images : last.images,
                   videos: media.videos.length > 0 ? media.videos : last.videos,
                 },
@@ -1570,24 +1701,253 @@ export default function StudioCreatePage() {
     : null;
   const menuIsLastAssistant = menuMessage != null && menuMessage.id === lastAssistantId;
 
-  return (
-    <div className="studio-create" style={{ display: "flex", height: "100%", minHeight: 0 }}>
-      {/* 左：会话栏。桌面常驻；≤768px 变成抽屉（默认收起，不占屏）。 */}
-      {sessionsOpen && (
-        <div className="studio-session-scrim" onClick={() => setSessionsOpen(false)} />
+  /// 审批卡统一放在消息流末尾（所有消息之后），不再插在每条消息的思考过程前面。
+  const renderApprovalCard = (msg: DisplayMessage) => {
+    if (!msg.approvals || msg.approvals.length === 0) return null;
+                // 同一消息的多条审批合成一张卡；按 index 排，分镜顺序不乱。
+                const tasks = [...msg.approvals].sort(
+                  (a, b) => (a.index ?? 0) - (b.index ?? 0)
+                );
+                const batchTotal = Math.max(
+                  tasks.length, ...tasks.map((task) => task.total ?? 1)
+                );
+                const isBatch = batchTotal > 1;
+                const busyAny = tasks.some((task) => approvalBusy.has(task.jobId));
+                return (
+                  <div className="studio-approval">
+                    <div className="studio-approval-title">
+                      {isBatch
+                        ? `批量审批 · ${tasks.length}/${batchTotal} 个任务`
+                        : "准备提交生成任务"}
+                    </div>
+                    <div className="studio-approval-list">
+                      {tasks.map((task, position) => {
+                        const shot = task.shot ?? task.index ?? position + 1;
+                        const busy = approvalBusy.has(task.jobId);
+                        return (
+                          <div className="studio-approval-item" key={task.jobId}>
+                            <div className="studio-approval-item-head">
+                              <span className="studio-approval-shot">
+                                {isBatch ? `镜 ${shot}` : `任务 ${task.jobId.slice(0, 8)}`}
+                              </span>
+                              <span className="studio-approval-model">{task.model || "—"}</span>
+                              <span className="studio-approval-cost">
+                                {task.costEstimate != null ? fmtCents(task.costEstimate) : "—"}
+                              </span>
+                            </div>
+                            <div className="studio-approval-prompt" title={task.prompt}>
+                              {promptSummary(task.prompt)}
+                            </div>
+                            <div className="studio-approval-item-actions">
+                              <button
+                                className="btn btn-primary"
+                                disabled={busy}
+                                onClick={() => void approveTask(msg, task)}
+                              >
+                                {busy ? "处理中…" : "批准"}
+                              </button>
+                              <button
+                                className="btn btn-outline"
+                                disabled={busy}
+                                onClick={() => void rejectTask(msg, task)}
+                              >
+                                拒绝
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                    {isBatch && (
+                      <div className="studio-approval-actions">
+                        <button
+                          className="btn btn-primary"
+                          disabled={busyAny}
+                          onClick={() => void approveAll(msg)}
+                        >
+                          全部批准
+                        </button>
+                        <button
+                          className="btn btn-outline"
+                          disabled={busyAny}
+                          onClick={() => void rejectAll(msg)}
+                        >
+                          全部拒绝
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+  };
+
+  /// 点消息里的图片/视频：拉一次素材详情，用同一个 MediaViewer 打开，上下张可翻整条消息。
+  const openMessageMedia = async (
+    urls: string[],
+    kinds: ("image" | "video")[],
+    index: number
+  ) => {
+    const items = await Promise.all(urls.map(async (url, position) => {
+      const assetId = assetIdFromUrl(url);
+      let asset: Asset | null = null;
+      if (assetId) {
+        if (assetDetailCache.current.has(assetId)) {
+          asset = assetDetailCache.current.get(assetId) ?? null;
+        } else {
+          asset = await api.get<Asset>(`assets/${assetId}`).catch(() => null);
+          // 只缓存成功结果：一次网络抖动不该让这张图永远没有信息面板。
+          if (asset) assetDetailCache.current.set(assetId, asset);
+        }
+      }
+      const kind: MediaViewerItem["kind"] = asset?.kind === "video"
+        ? "video"
+        : asset?.kind === "audio"
+          ? "audio"
+          : kinds[position] ?? "image";
+      const item: MediaViewerItem = {
+        id: assetId ?? url,
+        kind,
+        src: url,
+        poster: kind === "video"
+          ? api.assetUrl(`api/assets/${asset ? asset.id : assetId ?? itemFallbackId(url)}/thumb`)
+          : undefined,
+        title: asset?.prompt || `生成结果 ${position + 1}`,
+        subtitle: [asset?.provider, asset?.model].filter(Boolean).join(" · "),
+        prompt: asset?.prompt ?? "",
+        fields: asset
+          ? [
+              {
+                label: "模型",
+                value: [asset.provider, asset.model].filter(Boolean).join(" / ") || "—",
+              },
+              {
+                label: "尺寸",
+                value: asset.width != null && asset.height != null
+                  ? `${asset.width} × ${asset.height}`
+                  : "—",
+              },
+              { label: "Seed", value: asset.seed != null ? String(asset.seed) : "—", mono: true },
+              { label: "任务号", value: asset.jobId ?? "—", mono: true },
+              { label: "生成时间", value: new Date(asset.createdAt).toLocaleString() },
+            ]
+          : undefined,
+      };
+      return item;
+    }));
+    setMessageViewer({ items, index });
+  };
+
+  /// 生成方式 / 思考强度 / 画幅 / 张数 / 档位 / 估价：桌面内联，手机收进右侧抽屉。
+  const modeControls = (
+    <div className="studio-composer-top">
+      <div className="media-segmented" role="group" aria-label="生成方式">
+        <button
+          type="button"
+          className={genMode === "agent" ? "active" : ""}
+          aria-pressed={genMode === "agent"}
+          onClick={() => setGenMode("agent")}
+        >
+          Agent 模式
+        </button>
+        <button
+          type="button"
+          className={genMode === "direct" ? "active" : ""}
+          aria-pressed={genMode === "direct"}
+          onClick={() => setGenMode("direct")}
+        >
+          直接生成
+        </button>
+      </div>
+      <span className="studio-muted" style={{ fontSize: 12 }}>
+        {genMode === "agent" ? "语言模型拆解需求，自动选模型并调用工具" : "不经过语言模型，按下面的参数直接出图 / 视频"}
+      </span>
+    </div>
+  );
+
+  const paramFields = (
+    <>
+      {genMode === "agent" && (
+        <label className="studio-field">
+          <span>思考强度</span>
+          <select value={effort} onChange={(event) => setEffort(event.target.value)}>
+            <option value="">默认</option>
+            <option value="low">低</option>
+            <option value="medium">中</option>
+            <option value="high">高</option>
+          </select>
+        </label>
       )}
-      <div className={`chat-sidebar-wrap studio-session-sidebar${sessionsOpen ? " is-open" : ""}`}>
-        <aside className="chat-sidebar">
-          <div className="chat-sidebar-head">
-            <button
-              type="button"
-              className="studio-drawer-close icon-btn"
-              aria-label="关闭会话列表"
-              title="关闭会话列表"
-              onClick={() => setSessionsOpen(false)}
-            >
-              <CloseIcon size={18} />
-            </button>
+
+      {mode === "image" && (
+        <div className="studio-field">
+          <span>画幅</span>
+          <div className="media-segmented" role="group" aria-label="画幅">
+            {RATIOS.map((item) => (
+              <button
+                key={item.key}
+                type="button"
+                className={ratio === item.key ? "active" : ""}
+                aria-pressed={ratio === item.key}
+                onClick={() => setRatio(item.key)}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {mode === "image" && (
+        <div className="studio-field">
+          <span>张数</span>
+          <div className="media-segmented" role="group" aria-label="张数">
+            {[1, 2, 3, 4].map((value) => (
+              <button
+                key={value}
+                type="button"
+                className={count === value ? "active" : ""}
+                aria-pressed={count === value}
+                onClick={() => setCount(value)}
+              >
+                ×{value}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      <div className="studio-field">
+        <span>档位</span>
+        <div className="media-segmented" role="group" aria-label="生成档位">
+          <button
+            type="button"
+            className={quality === "draft" ? "active" : ""}
+            aria-pressed={quality === "draft"}
+            onClick={() => setQuality("draft")}
+          >
+            草稿
+          </button>
+          <button
+            type="button"
+            className={quality === "final" ? "active" : ""}
+            aria-pressed={quality === "final"}
+            onClick={() => setQuality("final")}
+          >
+            正式
+          </button>
+        </div>
+      </div>
+
+      <span className="studio-estimate" title="按所选模型与参数预估">
+        ≈ {estimate != null ? `¥${(estimate / 100).toFixed(2)}` : "—"}
+      </span>
+    </>
+  );
+
+  return (
+    <>
+      <StudioSecondary>
+        <div className="studio-secondary-panel studio-session-panel">
+          <div className="studio-secondary-section">
             <button
               className="chat-assistant-switch"
               onClick={() => switchMode(mode === "image" ? "video" : "image")}
@@ -1606,8 +1966,8 @@ export default function StudioCreatePage() {
             </button>
           </div>
 
-          <div className="chat-sidebar-actions">
-            <button className="chat-new-btn ripple-host" onClick={newSession}>
+          <div className="studio-secondary-actions">
+            <button className="chat-new-btn ripple-host" onClick={() => void newSession()}>
               <AddIcon size={16} />
               新建创作
             </button>
@@ -1627,10 +1987,7 @@ export default function StudioCreatePage() {
                 <div
                   key={session.id}
                   className={`chat-session-item${session.id === sessionId ? " selected" : ""}`}
-                  onClick={() => {
-                    setSessionId(session.id);
-                    setSessionsOpen(false);
-                  }}
+                  onClick={() => setSessionId(session.id)}
                   onDoubleClick={(event) => {
                     event.preventDefault();
                     if (renamingId !== session.id) startRename(session);
@@ -1641,7 +1998,6 @@ export default function StudioCreatePage() {
                     if (event.key === "Enter" || event.key === " ") {
                       event.preventDefault();
                       setSessionId(session.id);
-                      setSessionsOpen(false);
                     }
                   }}
                 >
@@ -1691,7 +2047,7 @@ export default function StudioCreatePage() {
             )}
           </div>
 
-          <div className="chat-sidebar-foot">
+          <div className="studio-secondary-foot">
             <button
               className="chat-foot-btn ripple-host"
               onClick={() => switchMode(mode === "image" ? "video" : "image")}
@@ -1700,35 +2056,10 @@ export default function StudioCreatePage() {
               {mode === "image" ? "切到视频" : "切到图片"}
             </button>
           </div>
-        </aside>
-      </div>
-
-      {/* 右：消息流 + 输入条 */}
-      <div className="studio-main studio-chat-main" style={{ flex: 1 }}>
-        {/* 窄屏专用：汉堡打开会话抽屉，标题跟着当前会话走。 */}
-        <div className="studio-mobile-bar">
-          <button
-            type="button"
-            className="icon-btn"
-            aria-label="打开会话列表"
-            title="打开会话列表"
-            onClick={() => setSessionsOpen(true)}
-          >
-            <MenuIcon size={20} />
-          </button>
-          <span className="studio-mobile-title">
-            {sessions.find((session) => session.id === sessionId)?.title || "创作"}
-          </span>
-          <button
-            type="button"
-            className="icon-btn"
-            aria-label="新建创作"
-            title="新建创作"
-            onClick={() => void newSession()}
-          >
-            <AddIcon size={20} />
-          </button>
         </div>
+      </StudioSecondary>
+
+      <div className="studio-create">
         <div className="chat-scroll" ref={scrollRef} style={{ flex: 1, overflow: "auto", padding: "16px 0" }}>
           {shownMessages.length === 0 ? (
             <div className="chat-session-empty" style={{ paddingTop: 64 }}>
@@ -1745,101 +2076,24 @@ export default function StudioCreatePage() {
               const searchSources = msg.role === "assistant"
                 ? searchSourcesOf(msg.tools) : [];
               const citations = citationMap(searchSources);
+              const media = messageMedia(msg);
               return (
               <div key={msg.id} className={`chat-msg ${msg.role}`}>
                 <div className="chat-msg-avatar studio-avatar-wrap">
-                  <span
-                    className={`studio-avatar${msg.role === "user" && msg.mode ? ` is-${msg.mode}` : ""}`}
-                    title={msg.role === "user" && msg.mode
-                      ? (msg.mode === "agent" ? "Agent 模式提交" : "直接生成提交")
-                      : undefined}
-                  >
+                  <span className="studio-avatar">
                     {msg.role === "user" ? "你" : <StyleIcon size={18} />}
                   </span>
                   {msg.role === "user" && msg.mode && (
-                    <span className={`studio-avatar-mode is-${msg.mode}`}>
+                    <span
+                      className={`studio-avatar-mode is-${msg.mode}`}
+                      title={msg.mode === "agent" ? "Agent 模式提交" : "直接生成提交"}
+                    >
                       {msg.mode === "agent" ? "Agent" : "直出"}
                     </span>
                   )}
                 </div>
                 <div className="chat-msg-body">
                   <div className="chat-msg-name">{msg.role === "user" ? "你" : "美术 agent"}</div>
-                  {msg.approvals && msg.approvals.length > 0 && (() => {
-                    // 同一消息的多条审批合成一张卡；按 index 排，分镜顺序不乱。
-                    const tasks = [...msg.approvals].sort(
-                      (a, b) => (a.index ?? 0) - (b.index ?? 0)
-                    );
-                    const batchTotal = Math.max(
-                      tasks.length, ...tasks.map((task) => task.total ?? 1)
-                    );
-                    const isBatch = batchTotal > 1;
-                    const busyAny = tasks.some((task) => approvalBusy.has(task.jobId));
-                    return (
-                      <div className="studio-approval">
-                        <div className="studio-approval-title">
-                          {isBatch
-                            ? `批量审批 · ${tasks.length}/${batchTotal} 个任务`
-                            : "准备提交生成任务"}
-                        </div>
-                        <div className="studio-approval-list">
-                          {tasks.map((task, position) => {
-                            const shot = task.shot ?? task.index ?? position + 1;
-                            const busy = approvalBusy.has(task.jobId);
-                            return (
-                              <div className="studio-approval-item" key={task.jobId}>
-                                <div className="studio-approval-item-head">
-                                  <span className="studio-approval-shot">
-                                    {isBatch ? `镜 ${shot}` : `任务 ${task.jobId.slice(0, 8)}`}
-                                  </span>
-                                  <span className="studio-approval-model">{task.model || "—"}</span>
-                                  <span className="studio-approval-cost">
-                                    {task.costEstimate != null ? fmtCents(task.costEstimate) : "—"}
-                                  </span>
-                                </div>
-                                <div className="studio-approval-prompt" title={task.prompt}>
-                                  {promptSummary(task.prompt)}
-                                </div>
-                                <div className="studio-approval-item-actions">
-                                  <button
-                                    className="btn btn-primary"
-                                    disabled={busy}
-                                    onClick={() => void approveTask(msg, task)}
-                                  >
-                                    {busy ? "处理中…" : "批准"}
-                                  </button>
-                                  <button
-                                    className="btn btn-text"
-                                    disabled={busy}
-                                    onClick={() => void rejectTask(msg, task)}
-                                  >
-                                    拒绝
-                                  </button>
-                                </div>
-                              </div>
-                            );
-                          })}
-                        </div>
-                        {isBatch && (
-                          <div className="studio-approval-actions">
-                            <button
-                              className="btn btn-primary"
-                              disabled={busyAny}
-                              onClick={() => void approveAll(msg)}
-                            >
-                              全部批准
-                            </button>
-                            <button
-                              className="btn btn-text"
-                              disabled={busyAny}
-                              onClick={() => void rejectAll(msg)}
-                            >
-                              全部拒绝
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })()}
                   {msg.role === "assistant" && msg.reasoning && (
                     <details className="chat-reasoning">
                       <summary>思考过程</summary>
@@ -1914,17 +2168,53 @@ export default function StudioCreatePage() {
                     </div>
                   )}
 
-                  {msg.images && msg.images.length > 0 && (
-                    <div className="studio-media-grid">
-                      {msg.images.map((url, index) => (
-                        <img key={index} className="studio-media-image" src={url} alt={`生成图 ${index + 1}`} loading="lazy" />
-                      ))}
-                    </div>
+                  {media.images.length > 0 && (
+                    <MessageImageGrid
+                      urls={media.images}
+                      mobile={isMobile}
+                      onOpen={(index) => {
+                        void openMessageMedia(
+                          [...media.images, ...media.videos],
+                          [
+                            ...media.images.map(() => "image" as const),
+                            ...media.videos.map(() => "video" as const),
+                          ],
+                          index
+                        );
+                      }}
+                    />
                   )}
-                  {msg.videos && msg.videos.length > 0 && (
+                  {media.videos.length > 0 && (
                     <div className="studio-media-grid">
-                      {msg.videos.map((url, index) => (
-                        <video key={index} className="studio-media-video" src={url} controls />
+                      {media.videos.map((url, index) => (
+                        <button
+                          key={url}
+                          type="button"
+                          className="studio-media-tile is-video"
+                          title="打开视频查看器"
+                          onClick={() => {
+                            void openMessageMedia(
+                              [...media.images, ...media.videos],
+                              [
+                                ...media.images.map(() => "image" as const),
+                                ...media.videos.map(() => "video" as const),
+                              ],
+                              media.images.length + index
+                            );
+                          }}
+                        >
+                          <video
+                            src={url}
+                            poster={(() => {
+                              const assetId = assetIdFromUrl(url);
+                              return assetId ? api.assetUrl(`api/assets/${assetId}/thumb`) : undefined;
+                            })()}
+                            preload="metadata"
+                            muted
+                            playsInline
+                          />
+                          <span className="studio-media-play">▶</span>
+                        </button>
                       ))}
                     </div>
                   )}
@@ -2004,33 +2294,19 @@ export default function StudioCreatePage() {
               );
             })
           )}
+          {/* 审批卡统一放在消息流末尾：所有消息之后，不再插在思考过程前面。 */}
+          {shownMessages
+            .filter((msg) => msg.approvals && msg.approvals.length > 0)
+            .map((msg) => (
+              <div className="studio-approval-end" key={`approval-${msg.id}`}>
+                {renderApprovalCard(msg)}
+              </div>
+            ))}
         </div>
 
-        {/* 输入条：标签 + 参数 chips + 估价 + 发送 */}
+        {/* 输入条：桌面内联全部参数；手机只留输入框 + 工具/两个模型 + 发送。 */}
         <div className="studio-composer">
-          <div className="studio-composer-top">
-            <div className="media-segmented" role="group" aria-label="生成方式">
-              <button
-                type="button"
-                className={genMode === "agent" ? "active" : ""}
-                aria-pressed={genMode === "agent"}
-                onClick={() => setGenMode("agent")}
-              >
-                Agent 模式
-              </button>
-              <button
-                type="button"
-                className={genMode === "direct" ? "active" : ""}
-                aria-pressed={genMode === "direct"}
-                onClick={() => setGenMode("direct")}
-              >
-                直接生成
-              </button>
-            </div>
-            <span className="studio-muted" style={{ fontSize: 12 }}>
-              {genMode === "agent" ? "语言模型拆解需求，自动选模型并调用工具" : "不经过语言模型，按下面的参数直接出图 / 视频"}
-            </span>
-          </div>
+          {!isMobile && modeControls}
           <AttachmentChips
             attachments={pending}
             resolveUrl={(id) => chatAttachmentUrl(api, id)}
@@ -2109,6 +2385,17 @@ export default function StudioCreatePage() {
               >
                 <SearchIcon size={16} /> 联网搜索
               </button>
+              {isMobile && (
+                <button
+                  type="button"
+                  className="studio-tool-btn studio-params-toggle"
+                  title="生成参数（思考强度 / 画幅 / 张数 / 档位 / 估价）"
+                  aria-expanded={paramsOpen}
+                  onClick={() => setParamsOpen(true)}
+                >
+                  <TuneIcon size={16} /> 参数
+                </button>
+              )}
             </div>
             {genMode === "agent" && (
               <div className="studio-field">
@@ -2127,17 +2414,6 @@ export default function StudioCreatePage() {
                 />
               </div>
             )}
-            {genMode === "agent" && (
-            <label className="studio-field">
-              <span>思考强度</span>
-              <select value={effort} onChange={(event) => setEffort(event.target.value)}>
-                <option value="">默认</option>
-                <option value="low">低</option>
-                <option value="medium">中</option>
-                <option value="high">高</option>
-              </select>
-            </label>
-            )}
 
             <label className="studio-field">
               <span>媒体模型</span>
@@ -2151,71 +2427,9 @@ export default function StudioCreatePage() {
               </select>
             </label>
 
+            {!isMobile && paramFields}
+
             <span className="studio-composer-spacer" />
-
-            {mode === "image" && (
-              <div className="studio-field">
-                <span>画幅</span>
-                <div className="media-segmented" role="group" aria-label="画幅">
-                  {RATIOS.map((item) => (
-                    <button
-                      key={item.key}
-                      type="button"
-                      className={ratio === item.key ? "active" : ""}
-                      aria-pressed={ratio === item.key}
-                      onClick={() => setRatio(item.key)}
-                    >
-                      {item.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {mode === "image" && (
-              <div className="studio-field">
-                <span>张数</span>
-                <div className="media-segmented" role="group" aria-label="张数">
-                  {[1, 2, 3, 4].map((value) => (
-                    <button
-                      key={value}
-                      type="button"
-                      className={count === value ? "active" : ""}
-                      aria-pressed={count === value}
-                      onClick={() => setCount(value)}
-                    >
-                      ×{value}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            <div className="studio-field">
-              <span>档位</span>
-              <div className="media-segmented" role="group" aria-label="生成档位">
-                <button
-                  type="button"
-                  className={quality === "draft" ? "active" : ""}
-                  aria-pressed={quality === "draft"}
-                  onClick={() => setQuality("draft")}
-                >
-                  草稿
-                </button>
-                <button
-                  type="button"
-                  className={quality === "final" ? "active" : ""}
-                  aria-pressed={quality === "final"}
-                  onClick={() => setQuality("final")}
-                >
-                  正式
-                </button>
-              </div>
-            </div>
-
-            <span className="studio-estimate" title="按所选模型与参数预估">
-              ≈ {estimate != null ? `¥${(estimate / 100).toFixed(2)}` : "—"}
-            </span>
 
             {sending && (
               <button
@@ -2240,6 +2454,39 @@ export default function StudioCreatePage() {
             </button>
           </div>
         </div>
+
+        {isMobile && paramsOpen && (
+          <>
+            <div className="studio-params-scrim" onClick={() => setParamsOpen(false)} />
+            <aside
+              className="studio-params-drawer"
+              role="dialog"
+              aria-modal="true"
+              aria-label="生成参数"
+            >
+              <header className="studio-params-head">
+                <span>生成参数</span>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  aria-label="关闭生成参数"
+                  onClick={() => setParamsOpen(false)}
+                >
+                  <CloseIcon size={18} />
+                </button>
+              </header>
+              <div className="studio-params-body">
+                {modeControls}
+                {paramFields}
+              </div>
+              <footer className="studio-params-foot">
+                <button className="btn btn-primary" onClick={() => setParamsOpen(false)}>
+                  完成
+                </button>
+              </footer>
+            </aside>
+          </>
+        )}
       </div>
       {preview && (
         <AttachmentPreview
@@ -2315,6 +2562,23 @@ export default function StudioCreatePage() {
           </>
         )}
       </PopupMenu>
-    </div>
+
+      {messageViewer && (
+        <MediaViewer
+          items={messageViewer.items}
+          index={messageViewer.index}
+          onIndexChange={(index) => setMessageViewer((current) => (
+            current ? { ...current, index } : current
+          ))}
+          onClose={() => setMessageViewer(null)}
+          onDownload={(item) => {
+            const a = document.createElement("a");
+            a.href = item.src;
+            a.download = `${(item.title ?? item.id).slice(0, 24)}`;
+            a.click();
+          }}
+        />
+      )}
+    </>
   );
 }

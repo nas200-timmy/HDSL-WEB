@@ -1,7 +1,7 @@
 // Studio 日志页——直接看实例自己的日志尾部（面板页内，不用 docker logs）。
 
 import { useEffect, useRef, useState } from "react";
-import { useStudio } from "../StudioContext";
+import { StudioSecondary, useStudio } from "../StudioContext";
 import { api as panelApi } from "../../api";
 import { RefreshIcon } from "../../components/icons";
 
@@ -38,29 +38,42 @@ export default function StudioLogsPage() {
   }, [lines]);
 
   return (
-    <div className="studio-logs">
-      <div className="studio-filter-row">
-        <button className="btn btn-text" onClick={() => void load()}>
-          <RefreshIcon size={15} /> 刷新
-        </button>
-        <label className="studio-field">
-          <span>行数</span>
-          <select value={tail} onChange={(event) => setTail(Number(event.target.value))}>
-            <option value={200}>200</option>
-            <option value={500}>500</option>
-            <option value={1000}>1000</option>
-          </select>
-        </label>
-        <label className="studio-field">
-          <input type="checkbox" checked={auto} onChange={(event) => setAuto(event.target.checked)} />
-          <span>自动刷新（3s）</span>
-        </label>
-        <span className="spacer" />
-        <span className="studio-muted" style={{ fontSize: 12 }}>
-          面板实例日志（自动刷新 3s）
-        </span>
-      </div>
-      <div className="studio-log">
+    <>
+      <StudioSecondary>
+        <div className="studio-secondary-panel">
+          <div className="studio-secondary-section">
+            <div className="studio-secondary-label">日志行数</div>
+            {[200, 500, 1000].map((value) => (
+              <button
+                key={value}
+                type="button"
+                className={`studio-side-item${tail === value ? " is-active" : ""}`}
+                aria-pressed={tail === value}
+                onClick={() => setTail(value)}
+              >
+                <span>{value} 行</span>
+              </button>
+            ))}
+          </div>
+          <div className="studio-secondary-section">
+            <label className="studio-secondary-check">
+              <input
+                type="checkbox"
+                checked={auto}
+                onChange={(event) => setAuto(event.target.checked)}
+              />
+              <span>自动刷新（3s）</span>
+            </label>
+            <button className="btn btn-text" onClick={() => void load()}>
+              <RefreshIcon size={15} /> 立即刷新
+            </button>
+          </div>
+          <div className="studio-secondary-hint">面板收集的实例日志，滚动到底部自动跟随。</div>
+        </div>
+      </StudioSecondary>
+
+      <div className="studio-logs">
+        <div className="studio-log">
         {loading ? (
           <div className="studio-muted">加载中…</div>
         ) : lines.length === 0 ? (
@@ -79,7 +92,8 @@ export default function StudioLogsPage() {
           ))
         )}
         <div ref={bottomRef} />
+        </div>
       </div>
-    </div>
+    </>
   );
 }

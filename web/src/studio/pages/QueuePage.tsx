@@ -4,7 +4,7 @@
 
 import { useEffect, useState } from "react";
 import { ConfirmDialog } from "../../components/Dialog";
-import { useStudio } from "../StudioContext";
+import { StudioSecondary, useStudio } from "../StudioContext";
 import { fmtCents, type Job } from "../studioApi";
 import {
   CancelIcon, CheckCircleIcon, DeleteIcon, ErrorIcon, KeepIcon, ArrowForwardIcon,
@@ -193,24 +193,40 @@ export default function StudioQueuePage() {
     }
   };
 
-  return (
-    <div className="studio-queue" style={{ display: "flex", flexDirection: "column", height: "100%", minHeight: 0 }}>
-      <div className="studio-filter-row">
-        <button className={`btn btn-text${filter === "all" ? " is-active" : ""}`} onClick={() => setFilter("all")}>
-          全部 ({stats.total})
-        </button>
-        <button className={`btn btn-text${filter === "active" ? " is-active" : ""}`} onClick={() => setFilter("active")}>
-          进行中 ({stats.active})
-        </button>
-        <button className={`btn btn-text${filter === "completed" ? " is-active" : ""}`} onClick={() => setFilter("completed")}>
-          已完成 ({stats.completed})
-        </button>
-        <button className={`btn btn-text${filter === "failed" ? " is-active" : ""}`} onClick={() => setFilter("failed")}>
-          失败 ({stats.failed})
-        </button>
-      </div>
+  const FILTERS: { key: Filter; label: string; count: number }[] = [
+    { key: "all", label: "全部", count: stats.total },
+    { key: "active", label: "进行中", count: stats.active },
+    { key: "completed", label: "已完成", count: stats.completed },
+    { key: "failed", label: "失败", count: stats.failed },
+  ];
 
-      <div className="studio-filter-row studio-queue-actions">
+  return (
+    <>
+      <StudioSecondary>
+        <div className="studio-secondary-panel">
+          <div className="studio-secondary-section">
+            <div className="studio-secondary-label">任务状态</div>
+            {FILTERS.map((entry) => (
+              <button
+                key={entry.key}
+                type="button"
+                className={`studio-side-item${filter === entry.key ? " is-active" : ""}`}
+                aria-pressed={filter === entry.key}
+                onClick={() => setFilter(entry.key)}
+              >
+                <span>{entry.label}</span>
+                <span className="studio-side-count">{entry.count}</span>
+              </button>
+            ))}
+          </div>
+          <div className="studio-secondary-hint">
+            只删除任务记录，产物素材保留在素材库。
+          </div>
+        </div>
+      </StudioSecondary>
+
+      <div className="studio-queue">
+        <div className="studio-filter-row studio-queue-actions">
         <button
           className="btn btn-text"
           onClick={selectAll}
@@ -354,6 +370,7 @@ export default function StudioQueuePage() {
           if (!busy) setConfirm(null);
         }}
       />
-    </div>
+      </div>
+    </>
   );
 }

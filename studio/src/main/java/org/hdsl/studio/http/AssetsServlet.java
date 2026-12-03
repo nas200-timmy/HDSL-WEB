@@ -219,8 +219,11 @@ public final class AssetsServlet extends HttpServlet {
             sql.append(" AND favorite = 1");
         }
         String job = req.getParameter("job");
-        if (job != null && !job.isBlank()) {
-            sql.append(" AND job_id = ?");
+        boolean byJob = job != null && !job.isBlank();
+        if (byJob) {
+            // 任务产物按生成顺序返回（n=4 时顺序要和生成一致）；上传的参考图
+            // 不属于任务产物，即使脏数据带了 job_id 也排除。
+            sql.append(" AND job_id = ? AND source != 'uploaded'");
             args.add(job);
         }
         String rating = req.getParameter("rating");
@@ -255,7 +258,9 @@ public final class AssetsServlet extends HttpServlet {
                 args.add(board);
             }
         }
-        sql.append(" ORDER BY created_at DESC LIMIT ? OFFSET ?");
+        sql.append(byJob
+                ? " ORDER BY created_at ASC, rowid ASC LIMIT ? OFFSET ?"
+                : " ORDER BY created_at DESC LIMIT ? OFFSET ?");
         args.add(Math.min(500, intParam(req, "limit", 200)));
         args.add(intParam(req, "offset", 0));
 
@@ -491,6 +496,7 @@ public final class AssetsServlet extends HttpServlet {
         o.addProperty("seed", rs.getObject("seed") != null ? rs.getLong("seed") : null);
         o.addProperty("paramsJson", rs.getString("params_json"));
         o.addProperty("parentAssetId", rs.getString("parent_asset_id"));
+        o.addProperty("jobId", rs.getString("job_id"));
         o.addProperty("source", rs.getString("source"));
         o.addProperty("rating", rs.getInt("rating"));
         o.addProperty("favorite", rs.getInt("favorite") == 1);

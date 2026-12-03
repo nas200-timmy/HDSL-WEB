@@ -148,6 +148,24 @@ class ChatServletMessageTest {
     }
 
     @Test
+    void conversationReadBackExposesEveryJobIdForPolling() throws Exception {
+        // 批量/分镜一条消息里可能有多个 job；前端 DONE 后按 jobId 认领消息，
+        // 服务端只回第一个 jobId 会让第二个起的产物丢失。
+        insertConversation("c-jobids");
+        insertMessage("c-jobids", "assistant", "已提交任务",
+                "{\"direct\":false,\"tools\":[{\"name\":\"storyboard_generate\","
+                        + "\"result\":{\"jobIds\":[\"job-a\",\"job-b\"]}}]}");
+
+        JsonObject session = getJson(new ChatServlet(db, null), "/conversations/c-jobids");
+        JsonObject assistant = session.getAsJsonArray("messages").get(0).getAsJsonObject();
+        JsonArray jobIds = assistant.getAsJsonArray("jobIds");
+        assertNotNull(jobIds, "刷新后仍要能拿到全部任务 id");
+        assertEquals(2, jobIds.size());
+        assertEquals("job-a", jobIds.get(0).getAsString());
+        assertEquals("job-b", jobIds.get(1).getAsString());
+    }
+
+    @Test
     void conversationMediaUpdateEndpointWritesSessionFields() throws Exception {
         insertConversation("c-media");
         ChatServlet servlet = new ChatServlet(db, null);

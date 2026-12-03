@@ -1,7 +1,7 @@
 // Studio 设置页——面板账户只读展示 + 媒体供应商管理（填 key、测连接、拉模型）。
 
 import { useEffect, useState } from "react";
-import { useStudio } from "../StudioContext";
+import { StudioSecondary, useStudio } from "../StudioContext";
 import { providerLabel, type ChatSettings, type LlmProfileInfo, type ProviderInfo } from "../studioApi";
 import { AddIcon, DeleteIcon, RefreshIcon } from "../../components/icons";
 
@@ -263,10 +263,47 @@ export default function StudioSettingsPage() {
     );
   }
 
+  const jumpTo = (id: string) => {
+    document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
+
   return (
-    <div className="studio-settings">
+    <>
+      <StudioSecondary>
+        <div className="studio-secondary-panel">
+          <div className="studio-secondary-section">
+            <div className="studio-secondary-label">设置分区</div>
+            <button
+              type="button"
+              className="studio-side-item"
+              onClick={() => jumpTo("studio-settings-llm")}
+            >
+              <span>语言模型</span>
+            </button>
+            <button
+              type="button"
+              className="studio-side-item"
+              onClick={() => jumpTo("studio-settings-providers")}
+            >
+              <span>媒体供应商</span>
+            </button>
+            <button
+              type="button"
+              className="studio-side-item"
+              onClick={() => jumpTo("studio-settings-chat")}
+            >
+              <span>对话与上下文</span>
+            </button>
+          </div>
+          <div className="studio-secondary-hint">
+            账户与 key 统一在面板里管理，Studio 启动时继承。
+          </div>
+        </div>
+      </StudioSecondary>
+
+      <div className="studio-settings">
       {/* 语言模型（继承自面板） */}
-      <section className="card studio-section">
+      <section className="card studio-section" id="studio-settings-llm">
         <header className="studio-section-head">
           <div>
             <h3>语言模型（继承自面板）</h3>
@@ -364,7 +401,7 @@ export default function StudioSettingsPage() {
       </section>
 
       {/* 媒体供应商 */}
-      <section className="card studio-section">
+      <section className="card studio-section" id="studio-settings-providers">
         <header className="studio-section-head">
           <div>
             <h3>媒体供应商</h3>
@@ -454,7 +491,7 @@ export default function StudioSettingsPage() {
       </section>
 
       {/* 对话与上下文 */}
-      <section className="card studio-section">
+      <section className="card studio-section" id="studio-settings-chat">
         <header className="studio-section-head">
           <div>
             <h3>对话与上下文</h3>
@@ -491,6 +528,7 @@ export default function StudioSettingsPage() {
         </div>
         {feedback.chat && <div className={`studio-note is-${feedback.chat.tone}`}>{feedback.chat.text}</div>}
       </section>
-    </div>
+      </div>
+    </>
   );
 }

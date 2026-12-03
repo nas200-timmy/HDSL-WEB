@@ -927,6 +927,11 @@ public final class ChatServlet extends HttpServlet {
             List<String> jobIds = jobIdsOf(raw);
             if (jobIds.isEmpty()) continue;
             message.addProperty("jobId", jobIds.get(0));
+            // 前端流式轮询用 jobId 认领消息：reloadSession 后消息 id 会变，
+            // 只给第一个 jobId 会让批量/分镜任务（第 2 个起）的产物丢失。
+            JsonArray allJobIds = new JsonArray();
+            jobIds.forEach(allJobIds::add);
+            message.add("jobIds", allJobIds);
             JsonArray pending = new JsonArray();
             for (int index = 0; index < jobIds.size(); index++) {
                 String jobId = jobIds.get(index);
@@ -990,7 +995,8 @@ public final class ChatServlet extends HttpServlet {
         JsonArray out = new JsonArray();
         try (PreparedStatement ps = db.conn().prepareStatement("""
                 SELECT id, kind, mime, width, height, prompt, created_at FROM asset
-                WHERE job_id = ? AND deleted_at IS NULL ORDER BY created_at, rowid""")) {
+                WHERE job_id = ? AND source != 'uploaded' AND deleted_at IS NULL
+                ORDER BY created_at, rowid""")) {
             ps.setString(1, jobId);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
