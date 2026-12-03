@@ -31,6 +31,10 @@ sequenceDiagram
       R->>P: GET /api/health
     else Hermes
       R->>P: GET /api/status
+    else Studio
+      R->>P: GET /api/health（回环 + 启动令牌）
+    else ComfyUI
+      R->>P: 读 stdout 的 GUI 地址行
     end
     P-->>R: 200 / 端口 / 超时
   end
@@ -66,6 +70,9 @@ sequenceDiagram
 
 ## 关键点
 
+- **Studio / ComfyUI 的就绪**：Studio 是 `java -jar studio.jar`，走 `GET /api/health`（回环 +
+  启动令牌），界面已是面板页 `/studio/<id>`；ComfyUI 打印 `To see the GUI go to …` 行，面板按
+  该行确定端口，不猜。
 - **PI WEB 是双进程**：wrapper 先起 `sessiond`，等 `/health` 再起 web；面板的健康探测必须走 **HTTP/1.1**，否则 Fastify 会对 JDK 默认的 `Upgrade: h2c` 回 400，实例会被误判为没起来。
 - **失败清理**：就绪失败不会只杀 wrapper，而是 `ProcessTree.terminate` 收掉整棵树；PI WEB 还会在下次启动前清理 `sessiond-owner.json` 指向的旧 daemon，避免 `SessiondStateOwnershipConflictError`。
 - **反代目标**：`/i/{id}/` 只服务 dsh、品牌和 ZCode；Minecraft 没有 `/i/` 页面，控制台走 `/ws/terminal/{ticket}`。
