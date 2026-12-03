@@ -28,7 +28,10 @@ import {
 import type {
   ChatAttachment, ChatModelCapabilities, ChatModelInfo, ChatSearchHit,
 } from "../../types";
-import { isJobArtifact, mediaFromAssets, messageMedia, type JobMedia } from "../jobMedia";
+import {
+  isJobArtifact, jobMediaGroups, mediaFromAssets, messageMedia,
+  type JobMedia, type JobMediaGroup,
+} from "../jobMedia";
 import { MediaViewer, type MediaViewerItem } from "../MediaViewer";
 import { AttachmentChips } from "../../pages/chat/AttachmentChips";
 import { AttachmentPreview } from "../../pages/chat/AttachmentPreview";
@@ -317,6 +320,120 @@ function assetIdFromUrl(url: string): string | null {
 function itemFallbackId(url: string): string {
   return assetIdFromUrl(url) ?? url;
 }
+
+/// 单个任务（一个 job）的产物：图片网格/轮播 + 视频缩略图。
+function MessageMediaGroupView({
+  group,
+  mobile,
+  posterOf,
+  onOpen,
+}: {
+  group: JobMediaGroup;
+  mobile: boolean;
+  posterOf: (url: string) => string | undefined;
+  onOpen: (urls: string[], kinds: ("image" | "video")[], index: number) => void;
+}) {
+  const { images, videos } = group.media;
+  const urls = [...images, ...videos];
+  const kinds = [
+    ...images.map(() => "image" as const),
+    ...videos.map(() => "video" as const),
+  ];
+  return (
+    <>
+      {images.length > 0 && (
+        <MessageImageGrid
+          urls={images}
+          mobile={mobile}
+          onOpen={(index) => onOpen(urls, kinds, index)}
+        />
+      )}
+      {videos.length > 0 && (
+        <div className="studio-media-grid">
+          {videos.map((url, index) => (
+            <button
+              key={url}
+              type="button"
+              className="studio-media-tile is-video"
+              title="打开视频查看器"
+              onClick={() => onOpen(urls, kinds, images.length + index)}
+            >
+              <video
+                src={url}
+                poster={posterOf(url)}
+                preload="metadata"
+                muted
+                playsInline
+              />
+              <span className="studio-media-play">▶</span>
+            </button>
+          ))}
+        </div>
+      )}
+    </>
+  );
+}
+
+/// 一条消息的产物区：按 jobId 分段；最新一组展开，旧批次折叠进「历史生成」。
+function MessageMediaBlock({
+  msg,
+  mobile,
+  posterOf,
+  onOpen,
+}: {
+  msg: DisplayMessage;
+  mobile: boolean;
+  posterOf: (url: string) => string | undefined;
+  onOpen: (urls: string[], kinds: ("image" | "video")[], index: number) => void;
+}) {
+  const groups = jobMediaGroups(msg);
+  if (groups.length === 0) {
+    const legacy = messageMedia(msg);
+    if (legacy.images.length === 0 && legacy.videos.length === 0) return null;
+    return (
+      <MessageMediaGroupView
+        group={{ jobId: "legacy", order: 1, media: legacy }}
+        mobile={mobile}
+        posterOf={posterOf}
+        onOpen={onOpen}
+      />
+    );
+  }
+  const latest = groups[groups.length - 1];
+  const older = groups.slice(0, -1);
+  return (
+    <div className="studio-media-groups">
+      {older.length > 0 && (
+        <details className="studio-media-history">
+          <summary>历史生成 · {older.length} 批</summary>
+          {older.map((group) => (
+            <div className="studio-media-group" key={group.jobId}>
+              <div className="studio-media-group-head">第 {group.order} 次生成</div>
+              <MessageMediaGroupView
+                group={group}
+                mobile={mobile}
+                posterOf={posterOf}
+                onOpen={onOpen}
+              />
+            </div>
+          ))}
+        </details>
+      )}
+      <div className="studio-media-group is-latest">
+        {groups.length > 1 && (
+          <div className="studio-media-group-head">最新生成 · 第 {latest.order} 次</div>
+        )}
+        <MessageMediaGroupView
+          group={latest}
+          mobile={mobile}
+          posterOf={posterOf}
+          onOpen={onOpen}
+        />
+      </div>
+    </div>
+  );
+}
+
 
 export default function StudioCreatePage() {
   const { api, instanceId } = useStudio();
@@ -652,15 +769,28 @@ export default function StudioCreatePage() {
           const jobIds = m.jobIds && m.jobIds.length > 0
             ? m.jobIds
             : m.jobId ? [m.jobId] : [];
-          // 服务端只按第一个 jobId 对账 assets；其余任务由前端轮询补齐。
-          const jobMedia = m.assets != null && jobIds.length > 0
-            ? {
-                [jobIds[0]]: mediaFromAssets(
-                  m.assets.map((asset) => ({ ...asset, createdAt: 0 })),
-                  urlOf
-                ),
-              }
-            : undefined;
+          // 服务端 jobAssets 已按 jobId 分组；老响应只有第一个 job 的 assets
+          // 时退回单组。两者都只在该任务自己的组里渲染，绝不跨 job 混排。
+          const jobMedia = jobIds.length === 0
+            ? undefined
+            : m.jobAssets && Object.keys(m.jobAssets).length > 0
+              ? Object.fromEntries(
+                  Object.entries(m.jobAssets).map(([jobId, list]) => [
+                    jobId,
+                    mediaFromAssets(
+                      (list ?? []).map((asset) => ({ ...asset, createdAt: 0 })),
+                      urlOf
+                    ),
+                  ])
+                )
+              : m.assets != null
+                ? {
+                    [jobIds[0]]: mediaFromAssets(
+                      m.assets.map((asset) => ({ ...asset, createdAt: 0 })),
+                      urlOf
+                    ),
+                  }
+                : undefined;
           return {
             id: m.id,
             role: m.role as "user" | "assistant",
@@ -2148,7 +2278,6 @@ export default function StudioCreatePage() {
               const searchSources = msg.role === "assistant"
                 ? searchSourcesOf(msg.tools) : [];
               const citations = citationMap(searchSources);
-              const media = messageMedia(msg);
               const canRegenerateUser = msg.role === "user"
                 && msg.id === lastUserMessageId
                 && userRoundCanRegenerate
@@ -2238,56 +2367,17 @@ export default function StudioCreatePage() {
                     </div>
                   )}
 
-                  {media.images.length > 0 && (
-                    <MessageImageGrid
-                      urls={media.images}
-                      mobile={isMobile}
-                      onOpen={(index) => {
-                        void openMessageMedia(
-                          [...media.images, ...media.videos],
-                          [
-                            ...media.images.map(() => "image" as const),
-                            ...media.videos.map(() => "video" as const),
-                          ],
-                          index
-                        );
-                      }}
-                    />
-                  )}
-                  {media.videos.length > 0 && (
-                    <div className="studio-media-grid">
-                      {media.videos.map((url, index) => (
-                        <button
-                          key={url}
-                          type="button"
-                          className="studio-media-tile is-video"
-                          title="打开视频查看器"
-                          onClick={() => {
-                            void openMessageMedia(
-                              [...media.images, ...media.videos],
-                              [
-                                ...media.images.map(() => "image" as const),
-                                ...media.videos.map(() => "video" as const),
-                              ],
-                              media.images.length + index
-                            );
-                          }}
-                        >
-                          <video
-                            src={url}
-                            poster={(() => {
-                              const assetId = assetIdFromUrl(url);
-                              return assetId ? api.assetUrl(`api/assets/${assetId}/thumb`) : undefined;
-                            })()}
-                            preload="metadata"
-                            muted
-                            playsInline
-                          />
-                          <span className="studio-media-play">▶</span>
-                        </button>
-                      ))}
-                    </div>
-                  )}
+                  <MessageMediaBlock
+                    msg={msg}
+                    mobile={isMobile}
+                    posterOf={(url) => {
+                      const assetId = assetIdFromUrl(url);
+                      return assetId ? api.assetUrl(`api/assets/${assetId}/thumb`) : undefined;
+                    }}
+                    onOpen={(urls, kinds, index) => {
+                      void openMessageMedia(urls, kinds, index);
+                    }}
+                  />
                   {searchSources.length > 0 && (
                     <div className="studio-sources">
                       <div className="studio-sources-head">联网搜索 · {searchSources.length} 条来源</div>

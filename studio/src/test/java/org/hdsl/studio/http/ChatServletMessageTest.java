@@ -148,6 +148,32 @@ class ChatServletMessageTest {
     }
 
     @Test
+    void conversationReadBackGroupsAssetsByJob() throws Exception {
+        JobEngine.JobView first = engine.submit(null, "u1", "user", "T2I", "placeholder",
+                "placeholder-1", params(), List.of(), "req-group-1");
+        awaitDone(first.id());
+        JobEngine.JobView second = engine.submit(null, "u1", "user", "T2I", "placeholder",
+                "placeholder-1", params(), List.of(), "req-group-2");
+        awaitDone(second.id());
+
+        insertConversation("c-group");
+        insertMessage("c-group", "assistant", "两次生成",
+                "{\"direct\":false,\"tools\":[{\"jobId\":\"" + first.id()
+                        + "\"},{\"jobId\":\"" + second.id() + "\"}]}");
+
+        JsonObject session = getJson(new ChatServlet(db, null), "/conversations/c-group");
+        JsonObject assistant = session.getAsJsonArray("messages").get(0).getAsJsonObject();
+        JsonArray jobIds = assistant.getAsJsonArray("jobIds");
+        assertEquals(2, jobIds.size());
+        JsonObject jobAssets = assistant.getAsJsonObject("jobAssets");
+        assertNotNull(jobAssets, "按 job 分组的产物必须回读");
+        assertEquals(1, jobAssets.getAsJsonArray(first.id()).size());
+        assertEquals(1, jobAssets.getAsJsonArray(second.id()).size());
+        // 旧字段仍只保留第一个任务的产物，兼容旧前端。
+        assertEquals(1, assistant.getAsJsonArray("assets").size());
+    }
+
+    @Test
     void conversationReadBackExposesEveryJobIdForPolling() throws Exception {
         // 批量/分镜一条消息里可能有多个 job；前端 DONE 后按 jobId 认领消息，
         // 服务端只回第一个 jobId 会让第二个起的产物丢失。

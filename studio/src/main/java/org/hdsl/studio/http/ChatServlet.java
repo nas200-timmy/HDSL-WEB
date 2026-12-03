@@ -932,6 +932,7 @@ public final class ChatServlet extends HttpServlet {
             JsonArray allJobIds = new JsonArray();
             jobIds.forEach(allJobIds::add);
             message.add("jobIds", allJobIds);
+            JsonObject jobAssets = new JsonObject();
             JsonArray pending = new JsonArray();
             for (int index = 0; index < jobIds.size(); index++) {
                 String jobId = jobIds.get(index);
@@ -956,13 +957,15 @@ public final class ChatServlet extends HttpServlet {
                 }
                 if (state == null) continue;
                 // 保持旧行为：jobState/assets/jobError 以消息里的第一个任务为准。
-                if (index == 0) {
-                    message.addProperty("jobState", state);
-                    if ("DONE".equals(state)) {
-                        message.add("assets", assetsForJob(jobId));
-                    } else if (isJobFailure(state) && error != null) {
-                        message.addProperty("jobError", error);
-                    }
+                if (index == 0) message.addProperty("jobState", state);
+                if ("DONE".equals(state)) {
+                    JsonArray artifacts = assetsForJob(jobId);
+                    // 按 job 分组的产物：前端据此把每次生成分段展示，不能把
+                    // 多次任务的图混成一排。
+                    jobAssets.add(jobId, artifacts);
+                    if (index == 0) message.add("assets", artifacts);
+                } else if (index == 0 && isJobFailure(state) && error != null) {
+                    message.addProperty("jobError", error);
                 }
                 if ("AWAITING_APPROVAL".equals(state)) {
                     JsonObject approval = new JsonObject();
@@ -974,6 +977,7 @@ public final class ChatServlet extends HttpServlet {
                     pending.add(approval);
                 }
             }
+            if (!jobAssets.isEmpty()) message.add("jobAssets", jobAssets);
             if (!pending.isEmpty()) {
                 int total = pending.size();
                 for (int i = 0; i < total; i++) {

@@ -345,6 +345,15 @@ export interface ChatMessage {
     height?: number | null;
     prompt?: string | null;
   }[];
+  /** 按任务分组的产物（jobId → assets），用于同一条消息里多次生成的分段展示。 */
+  jobAssets?: Record<string, {
+    id: string;
+    kind: string;
+    mime?: string | null;
+    width?: number | null;
+    height?: number | null;
+    prompt?: string | null;
+  }[]> | null;
 }
 
 export interface ChatSessionDetail {

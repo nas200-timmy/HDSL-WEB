@@ -82,6 +82,35 @@ export function aggregateJobMedia(
   return { images, videos };
 }
 
+
+export interface JobMediaGroup {
+  jobId: string;
+  /** 这条消息里第几次生成（1 起，按 jobIds 顺序）。 */
+  order: number;
+  media: JobMedia;
+}
+
+/** 按任务分组：不同 job 的产物绝不合并，保持各自内部的图片/视频顺序。 */
+export function jobMediaGroups(source: MessageMediaSource): JobMediaGroup[] {
+  const jobMedia = source.jobMedia;
+  if (!jobMedia) return [];
+  const ids = source.jobIds ?? [];
+  const ordered = ids.filter((id) => jobMedia[id] != null);
+  for (const id of Object.keys(jobMedia)) {
+    if (!ordered.includes(id)) ordered.push(id);
+  }
+  return ordered
+    .map((jobId) => {
+      const index = ids.indexOf(jobId);
+      return {
+        jobId,
+        order: index >= 0 ? index + 1 : ordered.indexOf(jobId) + 1,
+        media: jobMedia[jobId],
+      };
+    })
+    .filter((group) => group.media.images.length > 0 || group.media.videos.length > 0);
+}
+
 /**
  * 渲染用媒体：有任务产物时只认 jobMedia（按 jobIds 排序），否则退回消息里
  * 直接带的 images/videos（旧数据、直出标记的兜底）。

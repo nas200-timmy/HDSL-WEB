@@ -1,6 +1,6 @@
-// Studio 全屏媒体查看器：图片可缩放/拖拽，视频用原生播放器（首帧封面）。
-// 视觉上沿用面板媒体库的 .media-player-backdrop 遮罩语义，内部按 Studio
-// 的需要重排：左侧舞台 + 右侧信息面板，顶部工具条，底部缩放条。
+// Studio 媒体查看器：居中模态窗（不是全屏），图片缩放/平移，视频用原生播放器。
+// 视觉上沿用面板媒体库的 .media-player-backdrop 遮罩语义，内部重排为
+// 顶部工具条 + 左侧舞台 + 右侧信息面板；100% 时在窗内滚动，不撑破页面。
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -42,15 +42,15 @@ interface Props {
   onDelete?: (item: MediaViewerItem) => void;
 }
 
-interface View {
-  scale: number;
-  x: number;
-  y: number;
-}
-
 type Gesture =
-  | { kind: "pan"; startX: number; startY: number; view: View }
-  | { kind: "pinch"; startDist: number; midX: number; midY: number; view: View };
+  | {
+      kind: "pan";
+      startX: number;
+      startY: number;
+      startScrollLeft: number;
+      startScrollTop: number;
+    }
+  | { kind: "pinch"; startDist: number; startScale: number };
 
 const MIN_SCALE = 0.05;
 const MAX_SCALE = 12;
@@ -77,20 +77,20 @@ export function MediaViewer({
 }: Props) {
   const item = items[index];
   const mobile = useStudioMobile();
-  const stageRef = useRef<HTMLDivElement | null>(null);
-  const viewRef = useRef<View>({ scale: 1, x: 0, y: 0 });
+  const scrollRef = useRef<HTMLDivElement | null>(null);
   const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const gestureRef = useRef<Gesture | null>(null);
+  const scaleRef = useRef(1);
 
-  const [view, setView] = useState<View>({ scale: 1, x: 0, y: 0 });
+  const [scale, setScale] = useState(1);
   const [fitMode, setFitMode] = useState(true);
   const [fitScale, setFitScale] = useState(1);
   const [natural, setNatural] = useState<{ w: number; h: number } | null>(null);
-  const [stage, setStage] = useState({ w: 0, h: 0 });
+  const [viewport, setViewport] = useState({ w: 0, h: 0 });
   const [dragging, setDragging] = useState(false);
   const [infoOpen, setInfoOpen] = useState(!mobile);
 
-  viewRef.current = view;
+  scaleRef.current = scale;
 
   // 窄屏默认把信息面板收起（工具栏上的「信息」按钮可再打开）。
   useEffect(() => {
@@ -133,79 +133,112 @@ export function MediaViewer({
 
   // 舞台尺寸：适应大小随窗口/信息面板变化重算。
   useEffect(() => {
-    const el = stageRef.current;
+    const el = scrollRef.current;
     if (!el) return;
-    const measure = () => {
-      const rect = el.getBoundingClientRect();
-      setStage({ w: rect.width, h: rect.height });
-    };
+    const measure = () => setViewport({ w: el.clientWidth, h: el.clientHeight });
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(el);
     return () => observer.disconnect();
   }, []);
 
-  // 切换素材：回到「适应」。
+  // 切换素材：回到「适应」，滚动归零。
   useEffect(() => {
     setFitMode(true);
     setNatural(null);
-    setView({ scale: 1, x: 0, y: 0 });
+    setScale(1);
+    scaleRef.current = 1;
     pointersRef.current.clear();
     gestureRef.current = null;
     setDragging(false);
+    const el = scrollRef.current;
+    if (el) {
+      el.scrollLeft = 0;
+      el.scrollTop = 0;
+    }
   }, [item?.id]);
 
-  // 适应比例 = 图片完整放进舞台（不放大超过 100%）。
+  // 适应比例 = 图片完整放进窗内（不放大超过 100%）。
   useEffect(() => {
-    if (!natural || stage.w <= 0 || stage.h <= 0) return;
-    const fit = Math.min(stage.w / natural.w, stage.h / natural.h, 1);
+    if (!natural || viewport.w <= 0 || viewport.h <= 0) return;
+    const fit = Math.min(viewport.w / natural.w, viewport.h / natural.h, 1);
     setFitScale(fit);
-    if (fitMode) setView({ scale: fit, x: 0, y: 0 });
-  }, [natural, stage.w, stage.h, fitMode]);
+    if (fitMode) {
+      setScale(fit);
+      scaleRef.current = fit;
+      const el = scrollRef.current;
+      if (el) {
+        el.scrollLeft = 0;
+        el.scrollTop = 0;
+      }
+    }
+  }, [natural, viewport.w, viewport.h, fitMode]);
 
-  // 滚轮缩放：以鼠标位置为锚点（原生的 passive:false 监听）。
+  /// 以锚点（窗内坐标）为中心缩放；不传锚点就围绕视口中心。
+  const zoomTo = (next: number, anchorX?: number, anchorY?: number) => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const from = scaleRef.current;
+    const to = clampScale(next);
+    if (Math.abs(to - from) < 0.000001) return;
+    const ax = anchorX ?? el.clientWidth / 2;
+    const ay = anchorY ?? el.clientHeight / 2;
+    const contentX = el.scrollLeft + ax;
+    const contentY = el.scrollTop + ay;
+    const ratio = to / from;
+    setFitMode(false);
+    setScale(to);
+    scaleRef.current = to;
+    requestAnimationFrame(() => {
+      const node = scrollRef.current;
+      if (!node) return;
+      node.scrollLeft = contentX * ratio - ax;
+      node.scrollTop = contentY * ratio - ay;
+    });
+  };
+
+  // 滚轮缩放：原生 passive:false 监听，按鼠标位置做锚点。
   useEffect(() => {
-    const el = stageRef.current;
+    const el = scrollRef.current;
     if (!el) return;
     const onWheel = (event: WheelEvent) => {
       if (!isImage) return;
       event.preventDefault();
       const rect = el.getBoundingClientRect();
-      const cx = event.clientX - rect.left - rect.width / 2;
-      const cy = event.clientY - rect.top - rect.height / 2;
-      const factor = Math.exp(-event.deltaY * 0.0015);
-      setFitMode(false);
-      setView((current) => {
-        const scale = clampScale(current.scale * factor);
-        const k = scale / current.scale;
-        return {
-          scale,
-          x: cx - k * (cx - current.x),
-          y: cy - k * (cy - current.y),
-        };
-      });
+      zoomTo(
+        scaleRef.current * Math.exp(-event.deltaY * 0.0015),
+        event.clientX - rect.left,
+        event.clientY - rect.top
+      );
     };
     el.addEventListener("wheel", onWheel, { passive: false });
     return () => el.removeEventListener("wheel", onWheel);
+    // zoomTo 只依赖 ref/state setter，不随渲染变化。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isImage, item?.id]);
 
-  const zoomBy = (factor: number) => {
-    setFitMode(false);
-    setView((current) => ({ ...current, scale: clampScale(current.scale * factor) }));
-  };
-
   const applyFit = () => {
+    const el = scrollRef.current;
     setFitMode(true);
-    setView({ scale: fitScale, x: 0, y: 0 });
+    setScale(fitScale);
+    scaleRef.current = fitScale;
+    if (el) {
+      el.scrollLeft = 0;
+      el.scrollTop = 0;
+    }
   };
 
   const applyActual = () => {
     setFitMode(false);
-    setView({ scale: 1, x: 0, y: 0 });
-  };
-
-  const onStageDown = (event: React.MouseEvent<HTMLDivElement>) => {
-    if (event.target === event.currentTarget) onClose();
+    setScale(1);
+    scaleRef.current = 1;
+    requestAnimationFrame(() => {
+      const el = scrollRef.current;
+      if (!el) return;
+      // 100% 时从图片中心开始看，超出部分在窗内滚动。
+      el.scrollLeft = (el.scrollWidth - el.clientWidth) / 2;
+      el.scrollTop = (el.scrollHeight - el.clientHeight) / 2;
+    });
   };
 
   // ---------------------------------------------------------- 拖拽 / 双指缩放
@@ -215,12 +248,14 @@ export function MediaViewer({
     event.preventDefault();
     event.currentTarget.setPointerCapture?.(event.pointerId);
     pointersRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    const el = scrollRef.current;
     if (pointersRef.current.size === 1) {
       gestureRef.current = {
         kind: "pan",
         startX: event.clientX,
         startY: event.clientY,
-        view: viewRef.current,
+        startScrollLeft: el?.scrollLeft ?? 0,
+        startScrollTop: el?.scrollTop ?? 0,
       };
       setDragging(true);
     } else if (pointersRef.current.size === 2) {
@@ -228,9 +263,7 @@ export function MediaViewer({
       gestureRef.current = {
         kind: "pinch",
         startDist: Math.max(pointerDistance(a, b), 1),
-        midX: (a.x + b.x) / 2,
-        midY: (a.y + b.y) / 2,
-        view: viewRef.current,
+        startScale: scaleRef.current,
       };
     }
   };
@@ -244,40 +277,47 @@ export function MediaViewer({
     if (pointersRef.current.size >= 2) {
       if (gesture.kind !== "pinch") return;
       const [a, b] = [...pointersRef.current.values()];
-      const scale = clampScale(
-        gesture.view.scale * (pointerDistance(a, b) / gesture.startDist)
+      const next = clampScale(
+        gesture.startScale * (pointerDistance(a, b) / gesture.startDist)
       );
-      const k = scale / gesture.view.scale;
-      const midX = (a.x + b.x) / 2;
-      const midY = (a.y + b.y) / 2;
+      const el = scrollRef.current;
+      if (el) {
+        const rect = el.getBoundingClientRect();
+        const ax = (a.x + b.x) / 2 - rect.left;
+        const ay = (a.y + b.y) / 2 - rect.top;
+        const from = scaleRef.current;
+        const contentX = el.scrollLeft + ax;
+        const contentY = el.scrollTop + ay;
+        const ratio = next / from;
+        el.scrollLeft = contentX * ratio - ax;
+        el.scrollTop = contentY * ratio - ay;
+      }
       setFitMode(false);
-      setView({
-        scale,
-        x: midX - (gesture.midX - gesture.view.x) * k,
-        y: midY - (gesture.midY - gesture.view.y) * k,
-      });
+      setScale(next);
+      scaleRef.current = next;
       return;
     }
 
     if (gesture.kind === "pan") {
-      setView({
-        scale: gesture.view.scale,
-        x: gesture.view.x + (event.clientX - gesture.startX),
-        y: gesture.view.y + (event.clientY - gesture.startY),
-      });
+      const el = scrollRef.current;
+      if (!el) return;
+      el.scrollLeft = gesture.startScrollLeft - (event.clientX - gesture.startX);
+      el.scrollTop = gesture.startScrollTop - (event.clientY - gesture.startY);
     }
   };
 
   const endPointer = (event: React.PointerEvent<HTMLImageElement>) => {
     pointersRef.current.delete(event.pointerId);
     event.currentTarget.releasePointerCapture?.(event.pointerId);
+    const el = scrollRef.current;
     if (pointersRef.current.size === 1) {
       const [point] = [...pointersRef.current.values()];
       gestureRef.current = {
         kind: "pan",
         startX: point.x,
         startY: point.y,
-        view: viewRef.current,
+        startScrollLeft: el?.scrollLeft ?? 0,
+        startScrollTop: el?.scrollTop ?? 0,
       };
     } else if (pointersRef.current.size === 0) {
       gestureRef.current = null;
@@ -287,8 +327,14 @@ export function MediaViewer({
 
   if (!item) return null;
 
-  const percent = Math.round(view.scale * 100);
-  const panning = view.scale > fitScale * 1.01;
+  const percent = Math.round(scale * 100);
+  const panning = scale > fitScale * 1.01;
+  const canvasStyle = isImage && natural
+    ? {
+        width: Math.max(viewport.w, natural.w * scale),
+        height: Math.max(viewport.h, natural.h * scale),
+      }
+    : undefined;
 
   return createPortal(
     <div
@@ -372,51 +418,63 @@ export function MediaViewer({
         </header>
 
         <div className="studio-viewer-main">
-          <div
-            className="studio-viewer-stage"
-            ref={stageRef}
-            onMouseDown={onStageDown}
-            style={{ cursor: isImage && panning ? (dragging ? "grabbing" : "grab") : "default" }}
-          >
-            {item.kind === "image" ? (
-              <img
-                key={item.id}
-                className="studio-viewer-image"
-                src={item.src}
-                alt={item.title || ""}
-                draggable={false}
-                style={{
-                  transform: `translate(-50%, -50%) translate(${view.x}px, ${view.y}px) scale(${view.scale})`,
+          <div className="studio-viewer-stage">
+            <div
+              className="studio-viewer-scroll"
+              ref={scrollRef}
+              style={{ cursor: isImage && panning ? (dragging ? "grabbing" : "grab") : "default" }}
+              onMouseDown={(event) => {
+                if (event.target === event.currentTarget) onClose();
+              }}
+            >
+              <div
+                className="studio-viewer-canvas"
+                style={canvasStyle}
+                onMouseDown={(event) => {
+                  if (event.target === event.currentTarget) onClose();
                 }}
-                onLoad={(event) => {
-                  const img = event.currentTarget;
-                  setNatural({ w: img.naturalWidth || 1, h: img.naturalHeight || 1 });
-                }}
-                onPointerDown={onPointerDown}
-                onPointerMove={onPointerMove}
-                onPointerUp={endPointer}
-                onPointerCancel={endPointer}
-                onDoubleClick={() => {
-                  if (fitMode) applyActual();
-                  else applyFit();
-                }}
-              />
-            ) : item.kind === "video" ? (
-              <video
-                key={item.id}
-                className="studio-viewer-video"
-                src={item.src}
-                poster={item.poster}
-                controls
-                playsInline
-                preload="metadata"
-              />
-            ) : (
-              <div className="studio-viewer-audio">
-                <span className="studio-viewer-audio-mark">♪</span>
-                <audio key={item.id} src={item.src} controls preload="metadata" />
+              >
+                {item.kind === "image" ? (
+                  <img
+                    key={item.id}
+                    className="studio-viewer-image"
+                    src={item.src}
+                    alt={item.title || ""}
+                    draggable={false}
+                    style={natural
+                      ? { width: natural.w * scale, height: natural.h * scale }
+                      : { maxWidth: "100%", maxHeight: "100%" }}
+                    onLoad={(event) => {
+                      const img = event.currentTarget;
+                      setNatural({ w: img.naturalWidth || 1, h: img.naturalHeight || 1 });
+                    }}
+                    onPointerDown={onPointerDown}
+                    onPointerMove={onPointerMove}
+                    onPointerUp={endPointer}
+                    onPointerCancel={endPointer}
+                    onDoubleClick={() => {
+                      if (fitMode) applyActual();
+                      else applyFit();
+                    }}
+                  />
+                ) : item.kind === "video" ? (
+                  <video
+                    key={item.id}
+                    className="studio-viewer-video"
+                    src={item.src}
+                    poster={item.poster}
+                    controls
+                    playsInline
+                    preload="metadata"
+                  />
+                ) : (
+                  <div className="studio-viewer-audio">
+                    <span className="studio-viewer-audio-mark">♪</span>
+                    <audio key={item.id} src={item.src} controls preload="metadata" />
+                  </div>
+                )}
               </div>
-            )}
+            </div>
 
             <button
               type="button"
@@ -450,7 +508,7 @@ export function MediaViewer({
                 </button>
                 <button
                   type="button"
-                  className={`studio-viewer-zoom-btn${!fitMode && Math.abs(view.scale - 1) < 0.001 ? " is-active" : ""}`}
+                  className={`studio-viewer-zoom-btn${!fitMode && Math.abs(scale - 1) < 0.001 ? " is-active" : ""}`}
                   onClick={applyActual}
                 >
                   100%
@@ -461,7 +519,7 @@ export function MediaViewer({
                   className="studio-viewer-zoom-btn square"
                   aria-label="缩小"
                   title="缩小"
-                  onClick={() => zoomBy(1 / 1.25)}
+                  onClick={() => zoomTo(scaleRef.current / 1.25)}
                 >
                   −
                 </button>
@@ -471,7 +529,7 @@ export function MediaViewer({
                   className="studio-viewer-zoom-btn square"
                   aria-label="放大"
                   title="放大"
-                  onClick={() => zoomBy(1.25)}
+                  onClick={() => zoomTo(scaleRef.current * 1.25)}
                 >
                   +
                 </button>

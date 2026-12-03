@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   aggregateJobMedia,
   isJobArtifact,
+  jobMediaGroups,
   mediaFromAssets,
   messageMedia,
   type MediaLikeAsset,
@@ -57,7 +58,54 @@ test("上传的参考图和 jobId 不匹配的资产不算任务产物", () => {
   assert.deepEqual(media.images, ["/api/assets/generated-1/file"]);
 });
 
-test("一条消息里多个任务按 jobIds 顺序合并产物，不遗漏任何一组", () => {
+test("一条消息里的多个任务按 jobId 分组，不把新旧批次混在一起", () => {
+  const groups = jobMediaGroups({
+    jobIds: ["job-old", "job-new"],
+    jobMedia: {
+      "job-old": mediaFromAssets(
+        [image("old-1", "job-old", 1), image("old-2", "job-old", 2)],
+        urlOf
+      ),
+      "job-new": mediaFromAssets(
+        [image("new-1", "job-new", 3), image("new-2", "job-new", 4)],
+        urlOf
+      ),
+    },
+  });
+  assert.equal(groups.length, 2);
+  assert.equal(groups[0].jobId, "job-old");
+  assert.equal(groups[0].order, 1);
+  assert.deepEqual(groups[0].media.images, [
+    "/api/assets/old-1/file",
+    "/api/assets/old-2/file",
+  ]);
+  assert.equal(groups[1].jobId, "job-new");
+  assert.equal(groups[1].order, 2);
+  assert.deepEqual(groups[1].media.images, [
+    "/api/assets/new-1/file",
+    "/api/assets/new-2/file",
+  ]);
+});
+
+test("不同任务的产物不会互相串组（旧图不会出现在新任务组里）", () => {
+  const groups = jobMediaGroups({
+    jobIds: ["job-old", "job-new"],
+    jobMedia: {
+      "job-old": mediaFromAssets([image("old-1", "job-old", 1)], urlOf),
+      "job-new": mediaFromAssets(
+        [image("new-1", "job-new", 2), image("new-2", "job-new", 3)],
+        urlOf
+      ),
+    },
+  });
+  assert.deepEqual(groups[1].media.images, [
+    "/api/assets/new-1/file",
+    "/api/assets/new-2/file",
+  ]);
+  assert.equal(groups[1].media.images.includes("/api/assets/old-1/file"), false);
+});
+
+test("同样的任务仍可用 aggregateJobMedia 合并（查看器跨组兜底）", () => {
   const media = aggregateJobMedia(
     {
       "job-a": mediaFromAssets([image("a-1", "job-a", 1), image("a-2", "job-a", 2)], urlOf),
