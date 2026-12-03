@@ -1,7 +1,7 @@
 import { useEffect, useMemo } from "react";
 import { useNavigate } from "react-router-dom";
 import { api } from "../api";
-import { isTuiBrand } from "../brandKind";
+import { brandViewOf, type BrandKey } from "../brandGroups";
 import { launchBrandInstance, launchInstance, openDsh, stopBrandInstance, stopInstance } from "../actions";
 import { LaunchPane } from "../components/LaunchPane";
 import { SetupCard } from "../components/SetupCard";
@@ -264,7 +264,7 @@ function MobileHomeBrand({ entry }: { entry: LaunchEntry }) {
   const busy = state === "STARTING" || state === "STOPPING";
   // ext.url 已由后端带挂载点前缀（REST 边界统一加 base），兜底路径才 withBase
   const openUrl = ext?.url ?? withBase(`/i/${entry.id}/`);
-  const manageTarget = `/instances?view=${isTuiBrand(entry.kind) ? "tui" : "brands"}&brand=${entry.kind}`;
+  const manageTarget = `/instances?view=${brandViewOf(entry.kind as BrandKey)}&brand=${entry.kind}`;
 
   const doOpen = () => {
     if (!confirmCleartextOpen()) return;

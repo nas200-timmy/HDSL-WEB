@@ -793,6 +793,11 @@ export type BrandId =
 /// 品牌实例的形态：网页进程 / 纯 TUI / 两者可选（PI WEB）。
 export type BrandKind = "web" | "tui" | "hybrid";
 
+/// 品牌分类（后端 `Brand.Category` 的 id）。实例列表、新建实例页与品牌页签
+/// 都按它归组；Studio / ComfyUI 是 `media-art`，不再算普通品牌实例。
+/// `dsh` 实例与 MC 服务器实例不属于品牌分类，由实例列表页单独分组。
+export type BrandCategory = "brand" | "tui" | "media-art";
+
 /// 终端内核（只有 Claude Web 有不止一个：社区引擎 claude-web-engine 或官方
 /// Claude Code 二进制）。`available` 为假时 `detail` 说明缺什么。
 export interface TerminalKernel {
@@ -922,6 +927,10 @@ export interface BrandCapabilities {
     id: BrandId;
     /** web / tui / hybrid：决定实例卡提供启动网页还是只提供终端 */
     kind?: BrandKind;
+    /** 品牌分类：品牌实例 / TUI 品牌实例 / 媒体·艺术实例（旧后端缺省） */
+    category?: BrandCategory;
+    /** 分类的英文名（服务端同源；中文界面用 i18n 文案） */
+    categoryLabel?: string;
     web?: boolean;
     terminal?: boolean;
     installable: boolean;

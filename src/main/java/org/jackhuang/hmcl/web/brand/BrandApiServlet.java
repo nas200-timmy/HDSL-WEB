@@ -223,6 +223,8 @@ public final class BrandApiServlet extends HttpServlet {
             JsonObject entry = new JsonObject();
             entry.addProperty("id", brand.id());
             entry.addProperty("kind", brand.kind().name().toLowerCase(java.util.Locale.ROOT));
+            entry.addProperty("category", brand.category().id());
+            entry.addProperty("categoryLabel", brand.category().label());
             entry.addProperty("web", brand.hasWeb());
             entry.addProperty("terminal", brand.hasTerminal());
             String reason = brand.notInstallableReason(OperatingSystem.CURRENT_OS);

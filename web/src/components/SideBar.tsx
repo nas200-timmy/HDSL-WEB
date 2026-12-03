@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useMobileLayout } from "../hooks";
-import { isTuiBrand } from "../brandKind";
+import { brandViewOf, type BrandKey } from "../brandGroups";
 import { BRAND_LABEL, useLaunchEntry, type LaunchEntry } from "../launchEntry";
 import { I18N } from "../i18n";
 import { closeSidebar, logout, useAppState } from "../store";
@@ -118,7 +118,7 @@ export function MainSideBar() {
           if (!current) return;
           goTo(current.kind === "dsh"
             ? `/instances/${current.id}`
-            : `/instances?view=${isTuiBrand(current.kind) ? "tui" : "brands"}&brand=${current.kind}`);
+            : `/instances?view=${brandViewOf(current.kind as BrandKey)}&brand=${current.kind}`);
         }}
       >
         {current?.kind === "dsh" && current.dsh ? (

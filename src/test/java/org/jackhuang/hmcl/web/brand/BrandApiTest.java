@@ -73,6 +73,9 @@ class BrandApiTest {
                 assertTrue(brand != null, entry.toString());
                 String reason = brand.notInstallableReason(OperatingSystem.CURRENT_OS);
                 assertEquals(reason == null, entry.get("installable").getAsBoolean(), entry.toString());
+                // 分类随能力一起下发：前端按它归组，不再各自维护品牌 id 白名单。
+                assertEquals(brand.category().id(), entry.get("category").getAsString(), entry.toString());
+                assertEquals(brand.category().label(), entry.get("categoryLabel").getAsString(), entry.toString());
                 if (reason != null) {
                     assertEquals(reason, entry.get("reason").getAsString());
                 }

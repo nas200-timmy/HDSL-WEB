@@ -38,6 +38,14 @@ import { isNodeMissing, requestNodeInstall, requireNode } from "../setupGate";
 import { I18N } from "../i18n";
 import { getSelectedInstanceId, setSelectedInstanceId, useSelectedInstanceId } from "../selection";
 import { getState, refreshExternal, refreshZcode, toast, useAppState } from "../store";
+import {
+  BRAND_CATEGORY_EN,
+  BRAND_KEYS,
+  MEDIA_ART_BRAND_KEYS,
+  TUI_BRAND_KEYS,
+  isMediaArtBrand,
+  type BrandKey,
+} from "../brandGroups";
 import type {
   BrandId,
   BrandInstallStatus,
@@ -108,25 +116,18 @@ function nodeRangeLabel(range: string): string {
   return range.startsWith(">=") ? `${range.slice(2).trim()}+` : range;
 }
 
-/// 品牌键：zcode 是实验品类（自己的 REST 族），其余共用 /api/brands/<brand>/*。
-/// `BrandKey` 保留全部 id；两个视图各自用下面的白名单，互不串门。
-export type BrandKey = "zcode" | BrandId;
-
-/// 原「品牌实例」栏：网页品牌（含 ZCode）。图文实例只有 ComfyUI。
-export const BRAND_KEYS: BrandKey[] = [
-  "zcode",
-  "kimi",
-  "opencode",
-  "claude-web",
-  "octop",
-  "hermes",
-  "pi-web",
-  "comfy",
-  "studio",
-];
-
-/// 新的「TUI 品牌实例」栏：纯终端品牌，独立导航项、独立视图。
-export const TUI_BRAND_KEYS: BrandId[] = ["qwen", "mimo", "minimax"];
+/// 品牌键与分类白名单都在 brandGroups.ts：三个品牌栏（品牌实例 / TUI /
+/// 媒体·艺术）共用一份分类定义，页面不再各自维护 id 列表。
+export {
+  BRAND_KEYS,
+  MEDIA_ART_BRAND_KEYS,
+  TUI_BRAND_KEYS,
+  brandViewOf,
+  categoryOfBrand,
+  fallbackMediaBrand,
+  isMediaArtBrand,
+  type BrandKey,
+} from "../brandGroups";
 
 const BRAND_TITLE: Record<BrandKey, string> = {
   zcode: I18N["dsh.brand.zcode"],
@@ -468,6 +469,159 @@ export function TuiBrandsView({
             <span>{I18N["dsh.brand.tui.warning"]}</span>
           </CollapsibleNote>
         </div>
+        <BrandPane brand={brand} />
+      </div>
+    </div>
+  );
+}
+
+/* ---------------------------------------------------------------------------
+ * 媒体 / 艺术实例（HDSL Studio / ComfyUI）：独立的一栏
+ * ------------------------------------------------------------------------- */
+
+/// 创建入口的文案按品牌分开：Studio 是「创作空间」，ComfyUI 是「工作流引擎」。
+/// 普通品牌仍用通用的「创建」。
+function createLabel(brand: BrandId): string {
+  if (brand === "studio") return I18N["dsh.brand.studio.create"];
+  if (brand === "comfy") return I18N["dsh.brand.comfy.create"];
+  return I18N["dsh.brand.create"];
+}
+
+/// 媒体 / 艺术实例的页签标题：带上前缀说明它是什么，而不只是一个品牌名。
+function mediaTabTitle(brand: BrandId, mobile: boolean): string {
+  if (mobile) return BRAND_SHORT[brand];
+  if (brand === "studio") return I18N["dsh.brand.studio.display"];
+  if (brand === "comfy") return I18N["dsh.brand.comfy.display"];
+  return BRAND_TITLE[brand];
+}
+
+/**
+ * 媒体 / 艺术实例视图：与「品牌实例」「TUI 品牌实例」并列的独立导航项，
+ * 只装 HDSL Studio 与 ComfyUI。组标题下写明它负责什么，空态给出第一条创作入口。
+ * 复用同一个 BrandPane（版本卡 + 实例卡），普通品牌与 TUI 视图完全不受影响。
+ */
+export function MediaBrandsView({
+  brand,
+  onSelect,
+}: {
+  brand: BrandId;
+  onSelect: (brand: BrandId) => void;
+}) {
+  const s = useAppState();
+  const mobile = useMobileLayout();
+  /// 第一份跨品牌快照落地前不判定「一个都没有」，免得空态一闪而过。
+  const [loaded, setLoaded] = useState(false);
+  const [capabilities, setCapabilities] = useState<
+    Record<string, { installable: boolean; reason?: string }>
+  >({});
+
+  useEffect(() => {
+    void refreshExternal().then(() => setLoaded(true));
+  }, []);
+
+  useEffect(() => {
+    let alive = true;
+    void api.brandCapabilities()
+      .then((answer) => {
+        if (!alive) return;
+        const next: Record<string, { installable: boolean; reason?: string }> = {};
+        for (const item of answer.brands) {
+          next[item.id] = { installable: item.installable, reason: item.reason };
+        }
+        setCapabilities(next);
+      })
+      .catch(() => {
+        // 能力查询失败不影响版本卡与创建表单；后端仍会拒绝不可用的安装。
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const total = s.external.filter((e) => isMediaArtBrand(e.brand)).length;
+  const empty = loaded && total === 0;
+  const warning = I18N["dsh.brand.thirdparty.warning"].replace("%s", BRAND_TITLE[brand]);
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: mobile ? 6 : 8, flex: 1, minHeight: 0 }}>
+      {/* 组标题 + 说明：这一栏与普通品牌实例分开，专职 AI 生图、生视频与美术生产 */}
+      <div className="card" style={{ flexShrink: 0, padding: mobile ? "8px 12px" : "10px 14px", display: "grid", gap: 2 }}>
+        <span style={{ display: "flex", alignItems: "baseline", gap: 8, flexWrap: "wrap" }}>
+          <b style={{ fontSize: 14 }}>{I18N["dsh.brand.media.section"]}</b>
+          <span style={{ fontSize: 11, color: "var(--monet-on-surface-variant)" }}>
+            {BRAND_CATEGORY_EN["media-art"]}
+          </span>
+        </span>
+        <span style={{ fontSize: 12, color: "var(--monet-on-surface-variant)", lineHeight: 1.6 }}>
+          {I18N["dsh.brand.media.description"]}
+        </span>
+        {empty && (
+          <span style={{ fontSize: 12, color: "var(--monet-on-surface-variant)", lineHeight: 1.6 }}>
+            {I18N["dsh.brand.media.empty"]}
+          </span>
+        )}
+      </div>
+
+      <div className="card toolbar-row brand-tabs" style={{ flexShrink: 0 }}>
+        {MEDIA_ART_BRAND_KEYS.map((k) => {
+          const count = s.external.filter((e) => e.brand === k).length;
+          const active = k === brand;
+          const capability = capabilities[k];
+          const blocked = capability?.installable === false;
+          return (
+            <button
+              key={k}
+              className="tool-btn ripple-host"
+              title={blocked ? capability?.reason : undefined}
+              style={
+                active
+                  ? { background: "var(--monet-secondary-container)", color: "var(--monet-on-secondary-container)" }
+                  : undefined
+              }
+              onClick={() => onSelect(k)}
+            >
+              <BrandIcon brand={k} size={mobile ? 14 : 16} />
+              {mediaTabTitle(k, mobile)}
+              {blocked && (
+                <span className="tag plain" style={{ marginLeft: mobile ? 2 : 4 }}>
+                  不可用
+                </span>
+              )}
+              {count > 0 && (
+                <span className="tag plain" style={{ marginLeft: mobile ? 2 : 4 }}>
+                  {count}
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </div>
+
+      <div
+        key={brand}
+        style={{
+          display: "flex",
+          flexDirection: "column",
+          gap: 8,
+          flex: 1,
+          minHeight: 0,
+          animation: "slide-up-fade-in 400ms var(--ease)",
+        }}
+      >
+        {brand === "studio" ? (
+          // Studio 是面板自己的功能，不是第三方工具：这里说清数据、账户与 key 的归属。
+          <div className="hint" style={{ flexShrink: 0, display: "grid", gap: 4 }}>
+            <CollapsibleNote summary={<span>HDSL Studio · 面板自带的美术生产台</span>}>
+              <span>{I18N["dsh.brand.studio.intro"]}</span>
+            </CollapsibleNote>
+          </div>
+        ) : (
+          <div className="hint warning" style={{ flexShrink: 0, display: "grid", gap: 4 }}>
+            <CollapsibleNote summary={<span>{warning}</span>}>
+              <span>{warning}</span>
+            </CollapsibleNote>
+          </div>
+        )}
         <BrandPane brand={brand} />
       </div>
     </div>
@@ -2094,7 +2248,7 @@ function InstancesCard({
                   : undefined}
               onClick={() => void doCreate()}
             >
-              {I18N["dsh.brand.create"]}
+              {createLabel(brand)}
             </button>
             {singleBlocked && (
               <button className="btn btn-text ripple-host" onClick={openExisting}>
@@ -2122,10 +2276,14 @@ function InstancesCard({
           </div>
         )}
         {instances.length === 0 ? (
-          brand === "studio" ? (
+          isMediaArtBrand(brand) ? (
             <div className="empty-state" style={{ padding: "10px 12px", gap: 6 }}>
-              <span style={{ fontSize: 13, fontWeight: 600 }}>{I18N["dsh.brand.studio.create"]}</span>
-              <span className="empty-sub">{I18N["dsh.brand.studio.empty.hint"]}</span>
+              <span style={{ fontSize: 13, fontWeight: 600 }}>{createLabel(brand)}</span>
+              <span className="empty-sub">
+                {brand === "studio"
+                  ? I18N["dsh.brand.studio.empty.hint"]
+                  : I18N["dsh.brand.comfy.empty.hint"]}
+              </span>
               {versions?.studio && versions.studio.embeddedVersion === null && (
                 <span className="empty-sub" style={{ color: "var(--monet-error)" }}>
                   {I18N["dsh.brand.studio.embedded.missing"]}
@@ -2140,7 +2298,7 @@ function InstancesCard({
                   else void doCreate();
                 }}
               >
-                {installed.length === 0 ? I18N["dsh.brand.install_new"] : I18N["dsh.brand.studio.create"]}
+                {installed.length === 0 ? I18N["dsh.brand.install_new"] : createLabel(brand)}
               </button>
             </div>
           ) : (

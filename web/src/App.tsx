@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { flushSync } from "react-dom";
 import { Navigate, Outlet, Route, Routes, useLocation, useParams } from "react-router-dom";
 import { isTuiBrand, setTuiBrands } from "./brandKind";
+import { isMediaBrandKey } from "./brandGroups";
 import { ErrorIcon, InfoIcon } from "./components/icons";
 import { Decorator } from "./components/Decorator";
 import { ErrorBoundary } from "./components/ErrorBoundary";
@@ -85,7 +86,8 @@ function RequireAuth() {
 function BrandDeepLink() {
   const { brand } = useParams();
   const encoded = encodeURIComponent(brand ?? "");
-  return <Navigate to={`/instances?view=${isTuiBrand(brand ?? "") ? "tui" : "brands"}&brand=${encoded}`} replace />;
+  const view = isMediaBrandKey(brand) ? "media" : isTuiBrand(brand ?? "") ? "tui" : "brands";
+  return <Navigate to={`/instances?view=${view}&brand=${encoded}`} replace />;
 }
 
 /** 已登录区域：浏览器内窗口（Decorator）+ 路由动画容器。

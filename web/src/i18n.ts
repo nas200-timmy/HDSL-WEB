@@ -340,11 +340,21 @@ export const I18N = {
   "dsh.brand.comfy.short": "ComfyUI",
   "dsh.brand.studio": "HDSL Studio",
   "dsh.brand.studio.short": "Studio",
+  // 媒体 / 艺术实例：与普通品牌实例分开的一栏，组内只有 Studio 与 ComfyUI。
+  "dsh.brand.media.section": "媒体 / 艺术实例",
+  "dsh.brand.media.section.en": "Media / Art",
+  "dsh.brand.media.description": "负责 AI 生图、生视频与美术生产",
+  "dsh.brand.media.empty": "还没有媒体 / 艺术实例，创建一个创作空间开始出图",
+  "dsh.brand.studio.display": "创作空间 · HDSL Studio",
+  "dsh.brand.comfy.display": "工作流引擎 · ComfyUI",
+  "dsh.brand.comfy.create": "接入工作流引擎",
+  "dsh.brand.comfy.empty.hint":
+    "ComfyUI 是节点式图像生成工作流引擎；接入后由面板安装、启动并反代。模型与产物保存在实例自己的数据目录里。",
   "dsh.brand.studio.intro":
     "HDSL Studio 是面板自带的美术生产台（第一方功能）：每个实例有独立的数据目录，"
     + "studio.db、assets 与媒体供应商 key 都在实例里；账户继承面板；媒体 key 首次启动"
     + "从面板账户播种，之后可在 Studio 的「设置」里修改。",
-  "dsh.brand.studio.create": "创建一个 Studio 实例",
+  "dsh.brand.studio.create": "创建创作空间",
   "dsh.brand.studio.empty.hint":
     "数据存在实例内（studio.db、assets、媒体 key）。面板账户会自动继承，媒体 key 从面板账户播种。",
   "dsh.brand.studio.single.hint":

@@ -11,6 +11,7 @@
     "build:ssr": "esbuild scripts/render-markdown.mjs --bundle --platform=node --format=cjs --target=node18 --outfile=dist-ssr/render-markdown.cjs",
     "typecheck": "tsc --noEmit",
     "test:studio-media": "node --test test/jobMedia.test.ts",
+    "test:brand-groups": "node --test test/brandGroups.test.ts",
     "preview": "vite preview",
     "compat": "node scripts/compat-check.mjs && es-check es2020 'dist/assets/*.js' --module && es-check es5 ../src/main/resources/web-legacy/poll.js"
   },

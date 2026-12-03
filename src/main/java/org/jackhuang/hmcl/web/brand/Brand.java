@@ -194,6 +194,42 @@ public enum Brand {
         PYTHON
     }
 
+    /// The user-facing classification of a brand. The panel groups instance
+    /// lists, the new-instance page and brand tabs by this instead of keeping a
+    /// separate id whitelist in every view.
+    ///
+    /// TUI brands already had their own group; [MEDIA_ART] splits HDSL Studio
+    /// and ComfyUI out of "brand instances", because the panel presents them as
+    /// the media/art production group (AI 生图、生视频与美术生产) rather than as
+    /// just another third-party brand.
+    public enum Category {
+        /// 常规网页品牌（Kimi Code / OpenCode / Claude Web / Octop / Hermes / PI WEB）。
+        BRAND("brand", "Brand"),
+        /// 纯终端品牌（Qwen Code / MiMo Code / MiniMax Code）。
+        TUI("tui", "TUI"),
+        /// 媒体 / 艺术实例：HDSL Studio 与 ComfyUI，负责 AI 生图、生视频与美术生产。
+        MEDIA_ART("media-art", "Media / Art");
+
+        private final String id;
+        private final String label;
+
+        Category(String id, String label) {
+            this.id = id;
+            this.label = label;
+        }
+
+        /// The stable category id used by the REST API and the web client.
+        public String id() {
+            return id;
+        }
+
+        /// The English category name (`Media / Art`); the Chinese UI keeps its
+        /// own i18n string, which is a sentence rather than a bare label.
+        public String label() {
+            return label;
+        }
+    }
+
     /// The shape of a brand's instance, which decides what the panel offers:
     /// a web process behind `/i/<id>/`, a terminal only, or both.
     public enum Kind {
@@ -264,6 +300,20 @@ public enum Brand {
         return switch (this) {
             case COMFY -> Runtime.PYTHON;
             default -> Runtime.NODE;
+        };
+    }
+
+    /// The category the panel groups this brand under.
+    ///
+    /// The server-side classification: capabilities report it and the web
+    /// client mirrors it when grouping. Studio and ComfyUI are
+    /// [Category#MEDIA_ART] even though they run like web brands, because the
+    /// panel presents them as the media/art production group.
+    public Category category() {
+        return switch (this) {
+            case STUDIO, COMFY -> Category.MEDIA_ART;
+            case QWEN, MIMO, MINIMAX -> Category.TUI;
+            default -> Category.BRAND;
         };
     }
 

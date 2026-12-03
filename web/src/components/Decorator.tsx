@@ -57,7 +57,7 @@ function parentLocation(pathname: string, search: string): string | null {
   }
   if (pathname === "/instances") {
     const view = new URLSearchParams(search).get("view");
-    if (view === "brands" || view === "tui" || view === "mc" || view === "mc-third") {
+    if (view === "brands" || view === "tui" || view === "media" || view === "mc" || view === "mc-third") {
       return "/instances";
     }
   }

@@ -49,6 +49,27 @@ class ImageInstanceTest {
         assertEquals(Brand.STUDIO, Brand.fromId("studio"));
     }
 
+    /// Studio and ComfyUI are the media/art category; the classification is
+    /// what the instance list, new-instance page and brand tabs group by.
+    @Test
+    void imageBrandsAreTheMediaArtCategory() {
+        assertEquals(Brand.Category.MEDIA_ART, Brand.STUDIO.category());
+        assertEquals(Brand.Category.MEDIA_ART, Brand.COMFY.category());
+        assertEquals("media-art", Brand.STUDIO.category().id());
+        assertEquals("Media / Art", Brand.Category.MEDIA_ART.label());
+
+        // The other groups keep their old classification: TUI brands stay TUI,
+        // every ordinary web brand stays BRAND.
+        assertEquals(Brand.Category.TUI, Brand.QWEN.category());
+        assertEquals(Brand.Category.TUI, Brand.MIMO.category());
+        assertEquals(Brand.Category.TUI, Brand.MINIMAX.category());
+        for (Brand brand : new Brand[]{
+                Brand.KIMI, Brand.OPENCODE, Brand.CLAUDE_WEB, Brand.OCTOP,
+                Brand.HERMES, Brand.PI_WEB}) {
+            assertEquals(Brand.Category.BRAND, brand.category(), brand.id());
+        }
+    }
+
     @Test
     void runtimeDimensionIsPythonOnlyForTheVenvBrands() {
         assertEquals(Brand.Runtime.PYTHON, Brand.COMFY.runtime());
