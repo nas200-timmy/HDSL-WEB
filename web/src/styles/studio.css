@@ -1496,20 +1496,27 @@
   margin-top: 14px;
 }
 
-/* 模式小字在头像旁边 / 气泡上沿，不塞进头像本身。 */
-.studio-shell .chat-msg-name {
+/* 用户行右侧（气泡之后）：状态小字 + 头像，同一水平线、间距 8px。
+   用户消息是 row-reverse，DOM 里把这个 tail 放在 body 前面，视觉顺序就是
+   气泡 → 状态 → 头像。 */
+.chat-msg-user-tail {
+  flex: none;
+  align-self: flex-start;
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 8px;
+  margin-top: 14px;
 }
 
+.chat-msg-user-tail .studio-avatar {
+  flex: none;
+}
+
+/* 状态小字只做文字，不塞进头像、也不放在名字行。 */
 .studio-avatar-mode {
-  font-size: 10px;
+  font-size: 10.5px;
   line-height: 1;
   white-space: nowrap;
-  padding: 2px 4px;
-  border-radius: 3px;
-  background: var(--monet-surface-container-high);
   color: var(--monet-on-surface-variant);
 }
 

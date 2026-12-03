@@ -2091,15 +2091,10 @@ export default function StudioCreatePage() {
               const media = messageMedia(msg);
               return (
               <div key={msg.id} className={`chat-msg ${msg.role}`}>
-                <div className="chat-msg-avatar studio-avatar-wrap">
-                  <span className="studio-avatar">
-                    {msg.role === "user" ? "你" : <StyleIcon size={18} />}
-                  </span>
-                </div>
-                <div className="chat-msg-body">
-                  <div className="chat-msg-name">
-                    <span>{msg.role === "user" ? "你" : "美术 agent"}</span>
-                    {msg.role === "user" && msg.mode && (
+                {msg.role === "user" ? (
+                  // 用户行（row-reverse）：从左到右 = 气泡 → 状态小字 → 头像。
+                  <div className="chat-msg-user-tail">
+                    {msg.mode && (
                       <span
                         className={`studio-avatar-mode is-${msg.mode}`}
                         title={msg.mode === "agent" ? "Agent 模式提交" : "直接生成提交"}
@@ -2107,7 +2102,17 @@ export default function StudioCreatePage() {
                         {msg.mode === "agent" ? "Agent" : "直出"}
                       </span>
                     )}
+                    <span className="studio-avatar">你</span>
                   </div>
+                ) : (
+                  <div className="chat-msg-avatar studio-avatar-wrap">
+                    <span className="studio-avatar">
+                      <StyleIcon size={18} />
+                    </span>
+                  </div>
+                )}
+                <div className="chat-msg-body">
+                  <div className="chat-msg-name">{msg.role === "user" ? "你" : "美术 agent"}</div>
                   {msg.role === "assistant" && msg.reasoning && (
                     <details className="chat-reasoning">
                       <summary>思考过程</summary>
