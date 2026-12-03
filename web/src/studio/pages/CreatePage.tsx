@@ -331,6 +331,9 @@ export default function StudioCreatePage() {
   const [messageViewer, setMessageViewer] = useState<{ items: MediaViewerItem[]; index: number } | null>(null);
   /// 素材详情缓存：同一张图反复点开不重复请求。
   const assetDetailCache = useRef<Map<string, Asset | null>>(new Map());
+  /// 用户消息操作行：复制后的短暂反馈。
+  const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null);
+  const composerRef = useRef<HTMLTextAreaElement | null>(null);
   /// 会话级联网搜索开关；agent 在这个会话里据此看到 web_search。
   const [webSearch, setWebSearch] = useState(false);
   const [messages, setMessages] = useState<DisplayMessage[]>([]);
@@ -1696,6 +1699,10 @@ export default function StudioCreatePage() {
   const lastMessage = messages[messages.length - 1];
   /// 只有最后一条 assistant 才显示「重新生成 / 撤回」；历史消息只给分叉菜单。
   const lastAssistantId = lastMessage?.role === "assistant" ? lastMessage.id : null;
+  /// 用户消息上的重新生成/撤回只对最后一轮生效。
+  const lastUserMessageId = [...shownMessages].reverse().find((msg) => msg.role === "user")?.id ?? null;
+  const userRoundCanRegenerate = messages.length > 0
+    && shownMessages[shownMessages.length - 1]?.role === "assistant";
   const menuMessage = messageMenu
     ? messages.find((msg) => msg.id === messageMenu.msgId) ?? null
     : null;
@@ -1834,6 +1841,59 @@ export default function StudioCreatePage() {
       return item;
     }));
     setMessageViewer({ items, index });
+  };
+
+  /// 用户消息操作行：复制、编辑、重新生成/撤回、更多/删除。
+  const copyMessageText = async (msg: DisplayMessage) => {
+    const value = msg.content ?? "";
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(value);
+      } else {
+        const area = document.createElement("textarea");
+        area.value = value;
+        area.style.position = "fixed";
+        area.style.opacity = "0";
+        document.body.appendChild(area);
+        area.select();
+        document.execCommand("copy");
+        area.remove();
+      }
+      setCopiedMessageId(msg.id);
+      const timer = window.setTimeout(() => {
+        setCopiedMessageId((current) => (current === msg.id ? null : current));
+      }, 1500);
+      timers.current.push(timer);
+    } catch {
+      setActionError("复制失败，请手动选择文本复制");
+    }
+  };
+
+  const editUserMessage = (msg: DisplayMessage) => {
+    setText(msg.content ?? "");
+    setPending(msg.attachments ?? []);
+    setMessageMenu(null);
+    requestAnimationFrame(() => {
+      const input = composerRef.current;
+      if (!input) return;
+      input.focus();
+      input.setSelectionRange(input.value.length, input.value.length);
+    });
+  };
+
+  /// 删除该用户消息及其后的所有消息（复用 truncate 的 messageId）。
+  const deleteUserMessage = async (msg: DisplayMessage) => {
+    if (!sessionId || sending || !isServerMessageId(msg.id)) return;
+    if (!window.confirm("删除这条消息及其后的所有内容？此操作不可撤销。")) return;
+    setMessageMenu(null);
+    setActionError(null);
+    try {
+      await api.post(`chat/conversations/${sessionId}/truncate`, { messageId: msg.id });
+      await reloadSession(sessionId);
+      await loadSessions();
+    } catch (error) {
+      setActionError(`删除失败：${(error as Error).message}`);
+    }
   };
 
   /// 手机端「参数」按钮上的当前值摘要（完整值在 title 里）。
@@ -2089,22 +2149,13 @@ export default function StudioCreatePage() {
                 ? searchSourcesOf(msg.tools) : [];
               const citations = citationMap(searchSources);
               const media = messageMedia(msg);
+              const canRegenerateUser = msg.role === "user"
+                && msg.id === lastUserMessageId
+                && userRoundCanRegenerate
+                && !sending;
               return (
               <div key={msg.id} className={`chat-msg ${msg.role}`}>
-                {msg.role === "user" ? (
-                  // 用户行（row-reverse）：从左到右 = 气泡 → 状态小字 → 头像。
-                  <div className="chat-msg-user-tail">
-                    {msg.mode && (
-                      <span
-                        className={`studio-avatar-mode is-${msg.mode}`}
-                        title={msg.mode === "agent" ? "Agent 模式提交" : "直接生成提交"}
-                      >
-                        {msg.mode === "agent" ? "Agent" : "直出"}
-                      </span>
-                    )}
-                    <span className="studio-avatar">你</span>
-                  </div>
-                ) : (
+                {msg.role === "assistant" && (
                   <div className="chat-msg-avatar studio-avatar-wrap">
                     <span className="studio-avatar">
                       <StyleIcon size={18} />
@@ -2112,7 +2163,7 @@ export default function StudioCreatePage() {
                   </div>
                 )}
                 <div className="chat-msg-body">
-                  <div className="chat-msg-name">{msg.role === "user" ? "你" : "美术 agent"}</div>
+                  {msg.role === "assistant" && <div className="chat-msg-name">美术 agent</div>}
                   {msg.role === "assistant" && msg.reasoning && (
                     <details className="chat-reasoning">
                       <summary>思考过程</summary>
@@ -2270,6 +2321,54 @@ export default function StudioCreatePage() {
                       <span className="studio-chip">已停止</span>
                     </div>
                   )}
+                  {msg.role === "user" && (
+                    <div className="chat-msg-actions studio-user-actions">
+                      <button
+                        type="button"
+                        className="chat-msg-action"
+                        onClick={() => void copyMessageText(msg)}
+                      >
+                        {copiedMessageId === msg.id ? "已复制" : "复制"}
+                      </button>
+                      <button
+                        type="button"
+                        className="chat-msg-action"
+                        onClick={() => editUserMessage(msg)}
+                      >
+                        编辑
+                      </button>
+                      <button
+                        type="button"
+                        className="chat-msg-action"
+                        disabled={!canRegenerateUser}
+                        title={canRegenerateUser ? "用这条消息重新生成" : "只有最后一轮可以重新生成"}
+                        onClick={() => void regenerateLast()}
+                      >
+                        重新生成
+                      </button>
+                      <button
+                        type="button"
+                        className="chat-msg-action"
+                        disabled={!canRegenerateUser}
+                        title={canRegenerateUser ? "撤回这一轮" : "只有最后一轮可以撤回"}
+                        onClick={() => void undoLastRound()}
+                      >
+                        撤回
+                      </button>
+                      <button
+                        type="button"
+                        className="chat-msg-action"
+                        disabled={!isServerMessageId(msg.id) || sending}
+                        title="更多操作（删除）"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          setMessageMenu({ msgId: msg.id, anchor: event.currentTarget });
+                        }}
+                      >
+                        更多
+                      </button>
+                    </div>
+                  )}
                   {msg.role === "assistant" && (
                     <div className="chat-msg-actions">
                       {msg.id === lastAssistantId && (
@@ -2309,6 +2408,24 @@ export default function StudioCreatePage() {
                     </div>
                   )}
                 </div>
+                {msg.role === "user" && (
+                  <div className="chat-msg-user-avatar">
+                    <div className="chat-msg-name chat-msg-user-name">
+                      {msg.mode && (
+                        <span
+                          className={`studio-user-status is-${msg.mode}`}
+                          title={msg.mode === "agent" ? "Agent 模式提交" : "直接生成提交"}
+                        >
+                          {isMobile
+                            ? (msg.mode === "agent" ? "A" : "直")
+                            : (msg.mode === "agent" ? "Agent" : "直出")}
+                        </span>
+                      )}
+                      <span>你</span>
+                    </div>
+                    <span className="studio-avatar">你</span>
+                  </div>
+                )}
               </div>
               );
             })
@@ -2340,6 +2457,7 @@ export default function StudioCreatePage() {
           {attachError && <div className="studio-note is-error">{attachError}</div>}
           {actionError && <div className="studio-note is-error">{actionError}</div>}
           <textarea
+            ref={composerRef}
             className="studio-composer-input"
             value={text}
             rows={3}
@@ -2554,38 +2672,60 @@ export default function StudioCreatePage() {
         </PopupItem>
       </PopupMenu>
 
-      {/* assistant 消息菜单：从这条消息分叉；最后一条还带重新生成 / 撤回。 */}
+      {/* 消息「更多」菜单：assistant 可从这里分叉；用户消息可编辑/删除。 */}
       <PopupMenu
         open={messageMenu != null}
         anchor={messageMenu?.anchor ?? null}
         onClose={() => setMessageMenu(null)}
       >
-        <PopupItem
-          onClick={() => {
-            if (messageMenu) void forkFrom(messageMenu.msgId);
-          }}
-        >
-          从这里分叉
-        </PopupItem>
-        {menuIsLastAssistant && (
+        {menuMessage?.role === "user" ? (
           <>
             <PopupItem
               onClick={() => {
-                setMessageMenu(null);
-                void regenerateLast();
+                if (menuMessage) editUserMessage(menuMessage);
               }}
             >
-              重新生成
+              编辑
             </PopupItem>
             <PopupItem
               danger
               onClick={() => {
-                setMessageMenu(null);
-                void undoLastRound();
+                if (menuMessage) void deleteUserMessage(menuMessage);
               }}
             >
-              撤回
+              删除此消息及之后
             </PopupItem>
+          </>
+        ) : (
+          <>
+            <PopupItem
+              onClick={() => {
+                if (messageMenu) void forkFrom(messageMenu.msgId);
+              }}
+            >
+              从这里分叉
+            </PopupItem>
+            {menuIsLastAssistant && (
+              <>
+                <PopupItem
+                  onClick={() => {
+                    setMessageMenu(null);
+                    void regenerateLast();
+                  }}
+                >
+                  重新生成
+                </PopupItem>
+                <PopupItem
+                  danger
+                  onClick={() => {
+                    setMessageMenu(null);
+                    void undoLastRound();
+                  }}
+                >
+                  撤回
+                </PopupItem>
+              </>
+            )}
           </>
         )}
       </PopupMenu>
