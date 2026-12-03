@@ -510,7 +510,7 @@ public enum Brand {
     /// the mount. The proxy uses this to leave its HTML and scripts untouched.
     ///
     /// Studio 同理（docs/studio.md §0 边界 2 / §12.2）：全相对路径 + hash 路由，
-    /// 代理**不做任何 HTML/JS 改写**——这正是 open-design 死掉而它活着的原因。
+    /// 代理**不做任何 HTML/JS 改写**——整页改写的接入方式正是死在这里。
     public boolean relativeClient() {
         return this == PI_WEB || this == STUDIO;
     }

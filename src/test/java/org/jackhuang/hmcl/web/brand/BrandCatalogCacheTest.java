@@ -120,7 +120,7 @@ class BrandCatalogCacheTest {
                 "the status record must not carry the token");
     }
 
-    /// The open-design poisoning of 2026-11-30: a jar with the wrong tag
+    /// The tag-prefix poisoning of 2026-11-30: a jar with the wrong tag
     /// prefix cached "zero versions + tags ETag"; every later refresh sent
     /// `If-None-Match`, got a 304, and kept the empty list — even after the
     /// parser was fixed. An empty list must force a full answer.
@@ -148,7 +148,7 @@ class BrandCatalogCacheTest {
     void anEmptyDiskEntryIsRefetchedInsteadOfServed() throws IOException {
         long now = System.currentTimeMillis();
         writeCache("""
-                {"open-design":{"etag":"W/\\"abc\\"","versions":[],"latest":"",
+                {"studio":{"etag":"W/\\"abc\\"","versions":[],"latest":"",
                  "fetchedAt":%d,"checkedAt":%d,"limit":60,"remaining":50,"resetAt":0,
                  "failures":0,"backoffUntil":0,"lastAttemptAt":0,"rateLimitedUntil":0},
                  "comfy":{"etag":"W/\\"def\\"","versions":["0.46.4"],"latest":"0.46.4",

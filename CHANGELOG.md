@@ -110,7 +110,7 @@
 - 代理注入 `X-Studio-Token`：令牌按实例 id 派生（不落盘、不进日志），启动参数与反代
   两侧永远是同一个；loopback + token 双门齐全。
 - `relativeClient` 名单加入 STUDIO：它的 SPA 全相对路径 + hash 路由，代理**不做任何
-  HTML/JS 改写**——open-design 死在这，Studio 因为契约对所以活。
+  HTML/JS 改写**——整页改写的接入方案死在这，Studio 因为契约对所以活。
 - 构建：`-PstudioDir=` 可指别的位置；`-PskipStudio` 或仓库不在旁边时静默跳过，
   面板 CI 与 Studio 的独立开发互不绑架——分离出去的能力就这么留着。
 - **开发期热重载**（原「测试态」，已随正式化移除）：现在只有隐藏的
