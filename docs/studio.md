@@ -301,7 +301,10 @@ public interface JobHandle {
 
 ### 4.2 语言模型
 
-统一 **OpenAI 兼容**协议。Profile 只是 base_url + model id 的组合。
+支持两种线协议：**OpenAI 兼容** `/chat/completions` 与 **Anthropic Messages**
+`/messages`。Profile 是 base_url + model id + 协议/鉴权/路径的组合；面板交接里
+带 `protocol`、`authStyle`、`chatPath`、`modelsPath`，Studio 不再用 OpenAI 的路径
+去猜 Anthropic 账户。
 
 **账户来源**：managed 启动时继承面板账户。
 
@@ -320,6 +323,15 @@ public interface JobHandle {
 
 聊天路径与生成路径共用同一份 `reasoning_effort`、模型能力标签（`vision` /
 `reasoning` / `tool_call`，来自 models.dev）。
+
+Anthropic 适配只在 `LlmService` 边界转换：AgentLoop 内部始终是 OpenAI 的工具形状，
+发请求时转成 `tool_use` / `tool_result`，流式响应里的 `content_block_delta` /
+`tool_use` 再转回来；鉴权支持 `x-api-key`（Claude，带 `anthropic-version`）与
+`Bearer`（兼容网关）。
+
+工具轮次（assistant 的 `tool_calls` + 对应 tool 结果）会随最终正文一起落库
+（`message.tool_history_json`，v12），`loadHistory` 按时间顺序回放：跨轮不再
+「模型不记得调用过什么」，严格网关也不会因为只有 tool 结果没有调用而 400。
 
 ### 4.3 Agent 工具
 

@@ -17,6 +17,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.hdsl.studio.Identity;
 import org.hdsl.studio.agent.AgentLoop;
+import org.hdsl.studio.agent.Tool;
 import org.hdsl.studio.agent.ToolRegistry;
 import org.hdsl.studio.asset.ArtifactStore;
 import org.hdsl.studio.crypto.KeyVault;
@@ -742,6 +743,104 @@ class ChatServletMessageTest {
                 "重新生成不能重复写一条 user 消息");
         assertEquals(1, roleCount("c-regen", "assistant"));
         assertEquals("重画好了", lastAssistantContent("c-regen"));
+    }
+
+    @Test
+    void toolRoundSurvivesHistoryReloadAndReachesTheNextTurn() throws Exception {
+        // 第一轮：模型调用 get_weather，工具返回 3C，模型再答一句。
+        // 第二轮：历史里必须仍带着 assistant(tool_calls) + tool 结果，否则模型
+        // 跨轮失忆；严格网关还会因为「结果没有对应的调用」直接 400。
+        List<JsonObject> requests = new ArrayList<>();
+        AtomicInteger calls = new AtomicInteger();
+        LlmService.Transport fake = (baseUrl, apiKey, body, sink) -> {
+            requests.add(body);
+            if (calls.getAndIncrement() == 0) {
+                sink.accept("""
+                        {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1",
+                        "function":{"name":"get_weather",
+                        "arguments":"{\\"city\\":\\"北京\\"}"}}]}}]}
+                        """);
+            } else if (calls.get() == 2) {
+                sink.accept("""
+                        {"choices":[{"delta":{"content":"北京晴 3°C"}}]}
+                        """);
+            } else {
+                sink.accept("""
+                        {"choices":[{"delta":{"content":"继续完成"}}]}
+                        """);
+            }
+        };
+        LlmService llm = new LlmService(db, new KeyVault(dir), fake);
+        llm.addKey("deepseek", "sk-test-1234567890", null, "deepseek-chat");
+        ToolRegistry tools = new ToolRegistry();
+        tools.register(new WeatherTool());
+        AgentLoop loop = new AgentLoop(llm, tools);
+        ChatServlet servlet = new ChatServlet(db, loop);
+
+        String first = postChat(servlet, """
+                {"content":"北京天气","llm":"deepseek","model":"deepseek-chat"}
+                """);
+        assertTrue(first.contains("event: done"), first);
+        String conversationId = firstConversationId();
+
+        // 回读历史：user → assistant(tool_calls) → tool → assistant(正文)
+        JsonArray history = history(servlet, conversationId);
+        assertEquals(4, history.size(), history.toString());
+        assertEquals("assistant", history.get(1).getAsJsonObject().get("role").getAsString());
+        assertTrue(history.get(1).getAsJsonObject().has("tool_calls"),
+                "assistant tool_calls 必须留在上下文里");
+        assertEquals("tool", history.get(2).getAsJsonObject().get("role").getAsString());
+        assertEquals("call_1", history.get(2).getAsJsonObject()
+                .get("tool_call_id").getAsString());
+        assertTrue(history.get(2).getAsJsonObject().get("content").getAsString()
+                .contains("3C"), history.get(2).toString());
+
+        assertNotNull(toolHistoryOf(conversationId),
+                "工具轮次必须落库，刷新/重启后还能回放");
+
+        String second = postChat(servlet, """
+                {"conversationId":"%s","content":"继续","llm":"deepseek",
+                 "model":"deepseek-chat"}
+                """.formatted(conversationId));
+        assertTrue(second.contains("event: done"), second);
+        assertEquals(3, requests.size(), "第二轮只应再调一次模型");
+
+        JsonObject next = requests.get(2);
+        boolean sawToolResult = false;
+        for (var element : next.getAsJsonArray("messages")) {
+            JsonObject message = element.getAsJsonObject();
+            if ("tool".equals(message.get("role").getAsString())) {
+                sawToolResult = true;
+                assertEquals("call_1", message.get("tool_call_id").getAsString());
+                assertTrue(message.get("content").getAsString().contains("3C"));
+            }
+        }
+        assertTrue(sawToolResult, "下一轮请求必须带上上一轮的工具结果：" + next);
+    }
+
+    private String toolHistoryOf(String conversationId) throws Exception {
+        try (PreparedStatement ps = db.conn().prepareStatement(
+                "SELECT tool_history_json FROM message WHERE conversation_id=?"
+                        + " AND role='assistant' ORDER BY created_at, rowid LIMIT 1")) {
+            ps.setString(1, conversationId);
+            try (java.sql.ResultSet rs = ps.executeQuery()) {
+                assertTrue(rs.next());
+                return rs.getString(1);
+            }
+        }
+    }
+
+    private static final class WeatherTool implements Tool {
+        @Override public String name() { return "get_weather"; }
+        @Override public String description() { return "查天气"; }
+        @Override public JsonObject parametersSchema() { return Tool.objectSchema("city"); }
+        @Override public boolean costsMoney() { return false; }
+        @Override public JsonObject execute(Tool.ToolContext ctx, JsonObject args) {
+            JsonObject out = new JsonObject();
+            out.addProperty("city", args.get("city").getAsString());
+            out.addProperty("temp", "3C");
+            return out;
+        }
     }
 
     private int roleCount(String conversationId, String role) throws Exception {

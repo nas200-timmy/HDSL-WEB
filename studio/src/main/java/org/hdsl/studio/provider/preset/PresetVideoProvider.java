@@ -84,6 +84,13 @@ public final class PresetVideoProvider implements MediaProvider {
 
     @Override
     public List<ModelSpec> models() {
+        // MiniMax 视频只在用户显式配置了 `minimax` 的视频 key 后才列出：
+        // 面板继承的 Go / 入门 Token Plan 没有视频权益（提交返回 2068），
+        // 默认列出来只会让用户选中后留一条失败任务。图片走独立的
+        // minimax-image 供应商，不受这里影响。
+        if (style == Style.MINIMAX && !configured()) {
+            return List.of();
+        }
         List<ModelSpec> out = new ArrayList<>();
         for (String id : style.videoModels) {
             out.add(new ModelSpec(id, "1.0", videoSchema(), new JsonObject(),
@@ -199,6 +206,12 @@ public final class PresetVideoProvider implements MediaProvider {
                 body.add("options", options);
             }
             case MINIMAX -> {
+                // TODO(视频套餐): Go / 入门 Token Plan 没有视频权益，提交会返回
+                //   base_resp.status_code=2068（已归一成 plan_unsupported）。
+                // TODO(过时参数): Hailuo-02 只接受 6/10 秒，当前 duration 默认 5
+                //   秒会被拒；H3 系列视频走 `/v2` 新端点，旧的
+                //   `/v1/video_generation` 只覆盖 Hailuo-02 / T2V-01。
+                //   等确认账号有视频权益后再按 model 分路径、分时长白名单。
                 body.addProperty("model", r.model());
                 path = "/v1/video_generation";
                 body.addProperty("prompt", prompt);
@@ -218,6 +231,13 @@ public final class PresetVideoProvider implements MediaProvider {
         if (style == Style.MINIMAX && response.has("base_resp")) {
             JsonObject baseResp = response.getAsJsonObject("base_resp");
             if (baseResp.has("status_code") && baseResp.get("status_code").getAsInt() != 0) {
+                if (planUnsupported(baseResp)) {
+                    // 2068：套餐等级不支持。不是可重试的供应商故障，
+                    // 否则 JobEngine 会按 provider_unavailable 重试三次。
+                    throw new ProviderException("plan_unsupported",
+                            "当前 MiniMax 套餐等级不支持该视频模型（2068）；"
+                                    + "Go / 入门 Token Plan 不含视频权益。原始响应：" + baseResp);
+                }
                 throw new ProviderException("provider_unavailable",
                         "MiniMax 返回错误：" + baseResp);
             }
@@ -265,6 +285,11 @@ public final class PresetVideoProvider implements MediaProvider {
     }
 
     private ProviderException mapError(int status, String body) {
+        if (planUnsupported(body)) {
+            return new ProviderException("plan_unsupported",
+                    "当前 MiniMax 套餐等级不支持该模型（2068）；Go / 入门 Token Plan"
+                            + " 不含视频权益。原始响应：" + body);
+        }
         String code = switch (status) {
             case 401, 403 -> "unauthorized";
             case 429 -> "rate_limited";
@@ -272,6 +297,23 @@ public final class PresetVideoProvider implements MediaProvider {
             default -> "provider_unavailable";
         };
         return new ProviderException(code, style.label + " HTTP " + status + "：" + body);
+    }
+
+    /// 2068 / 「套餐等级不支持」在 MiniMax 的 HTTP 与 JSON 里都可能出现。
+    static boolean planUnsupported(Object body) {
+        if (body == null) return false;
+        String text = String.valueOf(body);
+        return text.contains("2068") || text.contains("套餐等级不支持");
+    }
+
+    /// 供应商是否真的配了 key。MiniMax 视频默认不列模型，只有用户显式添加
+    /// 视频 key（说明套餐有视频权益）后才出现。
+    private boolean configured() {
+        try {
+            return keys.resolve(style.id) != null;
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     private final class Handle implements JobHandle {

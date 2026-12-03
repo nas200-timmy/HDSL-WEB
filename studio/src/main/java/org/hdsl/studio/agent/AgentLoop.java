@@ -31,6 +31,11 @@ public final class AgentLoop {
         default void onApproval(JsonObject info) {}
         default void onToolStart(String name, JsonObject args) {}
         default void onError(String code, String message) {}
+        /**
+         * 一轮工具调用的完整消息（assistant 的 tool_calls + 每条 tool 结果）。
+         * 宿主把它落库，下一轮请求才能把工具轮次原样带回模型。
+         */
+        default void onToolRound(JsonArray messages) {}
     }
 
     /** 一张图（缩略图优先）作为多模态消息附给模型。 */
@@ -233,6 +238,10 @@ public final class AgentLoop {
                 return reply.content();
             }
 
+            // 本轮工具消息（assistant + tool）单独交给宿主落库。只收这两类，
+            // asset_view 附带的图片消息不进历史（base64 不落库）。
+            JsonArray toolRound = new JsonArray();
+            toolRound.add(assistantMsg);
             for (LlmService.ToolCall tc : reply.toolCalls()) {
                 JsonObject displayArgs = new JsonObject();
                 try {
@@ -260,11 +269,13 @@ public final class AgentLoop {
                 toolMsg.addProperty("tool_call_id", tc.id());
                 toolMsg.addProperty("content", GSON.toJson(result));
                 messages.add(toolMsg);
+                toolRound.add(toolMsg);
                 if (result.has("attachAssetId")) {
                     maybeAttachImage(result, messages, profileId, modelOverride);
                 }
                 sink.onToolCall(tc.name(), result);
             }
+            sink.onToolRound(toolRound);
         }
         sink.onError("internal", "工具循环超过 " + MAX_ROUNDS + " 轮，已停止");
         return "";

@@ -41,6 +41,18 @@ Studio 的所有媒体供应商都是**原生 HTTP**，不依赖任何外部 CLI
   `minimax-image`（视频预设仍是独立的 `minimax`）。Studio 启动时若发现面板账户
   vendor 以 `minimax` 开头或 base 指向 `api.minimax.cn`，自动把同一个 key 播种到
   `media:minimax-image`，不要求用户再配一次。
+- 套餐限制：Go / 入门 Token Plan 选 `MiniMax-H3-Image-Highspeed` 会返回
+  HTTP 402 + `insufficient_balance_error` + 2068（「当前 Token Plan 套餐等级不支持
+  该模型」）。所以模型选择器默认只列标准 `MiniMax-H3-Image`；确认套餐支持后在设置里
+  打开 `media.minimax.highspeed`，才会列出 Highspeed。
+- 错误归一：HTTP 402 里的 2068 / `insufficient_balance_error`、200 响应里的
+  `base_resp.status_code=2068`、以及 `data[].error` 的 2068 都映射成
+  `plan_unsupported`（不可重试），文案明确说「套餐等级不支持」，不再显示成通用
+  provider 错误。
+- 视频预设 `minimax` 在用户显式配置视频 key 之前不列模型（面板继承的 Go 账户只播种
+  图片 key）；提交遇到 2068 同样落 `plan_unsupported`，不会按
+  `provider_unavailable` 重试。`MiniMax-Hailuo-02` 只支持 6/10 秒、H3 走 `/v2`
+  端点仍是 TODO，等有视频权益的账号再校准。
 
 ## 待接
 

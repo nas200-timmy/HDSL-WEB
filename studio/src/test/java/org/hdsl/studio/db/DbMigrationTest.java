@@ -29,7 +29,7 @@ class DbMigrationTest {
                     var rs = st.executeQuery("PRAGMA user_version")) {
                 version = rs.next() ? rs.getInt(1) : 0;
             }
-            assertEquals(11, version);
+            assertEquals(12, version);
             try (Statement st = db.conn().createStatement();
                     var rs = st.executeQuery("PRAGMA table_info(conversation)")) {
                 boolean hasWebSearch = false;
@@ -39,6 +39,16 @@ class DbMigrationTest {
                     }
                 }
                 assertTrue(hasWebSearch, "v11 必须补上会话级联网搜索开关");
+            }
+            try (Statement st = db.conn().createStatement();
+                    var rs = st.executeQuery("PRAGMA table_info(message)")) {
+                boolean hasToolHistory = false;
+                while (rs.next()) {
+                    if ("tool_history_json".equalsIgnoreCase(rs.getString("name"))) {
+                        hasToolHistory = true;
+                    }
+                }
+                assertTrue(hasToolHistory, "v12 必须补上工具轮次历史列");
             }
         }
     }

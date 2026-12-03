@@ -22,9 +22,11 @@ import org.hdsl.studio.server.Log;
 import org.jetbrains.annotations.Nullable;
 
 /**
- * OpenAI-compatible LLM access (docs/studio.md §4.2). Keys live in
- * provider_key, sealed by KeyVault; APIs echo back only the tail. Streaming is
- * plain SSE parsing — no SDK.
+ * LLM access for two wire protocols (docs/studio.md §4.2): OpenAI-compatible
+ * `/chat/completions` and Anthropic `/messages`. Keys live in provider_key,
+ * sealed by KeyVault; APIs echo back only the tail. Streaming is plain SSE
+ * parsing — no SDK. The agent loop keeps one internal shape (OpenAI tool
+ * messages); the Anthropic path converts at the boundary.
  */
 public final class LlmService {
 
@@ -38,6 +40,55 @@ public final class LlmService {
         /** POSTs body, feeding each SSE `data:` payload to sink; "[DONE]" excluded. */
         void stream(String baseUrl, String apiKey, JsonObject body, Consumer<String> sink)
                 throws Exception;
+    }
+
+    /**
+     * Anthropic Messages 协议的传输层。与 OpenAI 分开：URL 是完整的
+     * `…/messages`，鉴权是 `x-api-key`（Claude）或 `Bearer`（部分兼容网关），
+     * 请求体与 SSE 事件形状也不同。
+     */
+    public interface AnthropicTransport {
+        void stream(String chatUrl, String apiKey, String authStyle, JsonObject body,
+                    Consumer<String> sink) throws Exception;
+    }
+
+    /** 真正发 Anthropic 请求的传输层：完整 URL + x-api-key/Bearer + SSE。 */
+    public static final AnthropicTransport HTTP_ANTHROPIC = (chatUrl, apiKey, authStyle, body, sink) -> {
+        HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(chatUrl))
+                .header("Content-Type", "application/json")
+                .header("Accept", "text/event-stream")
+                // Anthropic 协议要求版本头；用 Bearer 的兼容网关也会忽略它。
+                .header("anthropic-version", "2023-06-01")
+                .POST(HttpRequest.BodyPublishers.ofString(body.toString()));
+        applyAnthropicAuth(builder, apiKey, authStyle);
+        HttpResponse<java.io.InputStream> res = HttpClient.newHttpClient().send(builder.build(),
+                HttpResponse.BodyHandlers.ofInputStream());
+        if (res.statusCode() != 200) {
+            String err = new String(res.body().readAllBytes(), StandardCharsets.UTF_8);
+            throw new LlmException("provider_unavailable",
+                    "LLM 接口 " + res.statusCode() + ": "
+                            + err.substring(0, Math.min(200, err.length())));
+        }
+        try (BufferedReader reader = new BufferedReader(
+                new InputStreamReader(res.body(), StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                if (!line.startsWith("data:")) continue;
+                String data = line.substring(5).strip();
+                if (data.equals("[DONE]")) break;
+                sink.accept(data);
+            }
+        }
+    };
+
+    private static void applyAnthropicAuth(HttpRequest.Builder builder, String apiKey,
+                                           @Nullable String authStyle) {
+        String style = authStyle == null ? "" : authStyle.trim().toLowerCase(java.util.Locale.ROOT);
+        if ("bearer".equals(style) || "authorization".equals(style)) {
+            builder.header("Authorization", "Bearer " + apiKey);
+        } else {
+            builder.header("x-api-key", apiKey);
+        }
     }
 
     /** The real transport: java.net.http against an OpenAI-compatible endpoint. */
@@ -89,12 +140,16 @@ public final class LlmService {
 
     /// 从面板继承的账户（内存态，不落盘）：id 已带 `panel:` 前缀。
     /// `models` 与面板聊天 ModelPicker 的数据同形，能力徽标不再由 Studio 查目录。
+    /// `protocol` / `authStyle` / `chatPath` / `modelsPath` 来自面板的端点解析，
+    /// Studio 不再用 OpenAI 的路径去猜 Anthropic 账户。
     public record Inherited(String id, String label, String baseUrl, String model, String apiKey,
-                            List<PanelAccounts.ModelInfo> models) {}
+                            List<PanelAccounts.ModelInfo> models, String protocol,
+                            String authStyle, String modelsPath, String chatPath) {}
 
     private final Db db;
     private final KeyVault vault;
     private final Transport transport;
+    private final AnthropicTransport anthropic;
     private volatile List<Inherited> inherited = List.of();
     /// 面板交接下来的模型能力表；没有交接时为空表，查不到就保守 false。
     private volatile PanelCatalog panelCatalog = PanelCatalog.empty();
@@ -123,9 +178,16 @@ public final class LlmService {
     }
 
     public LlmService(Db db, KeyVault vault, Transport transport) {
+        this(db, vault, transport, HTTP_ANTHROPIC);
+    }
+
+    /// 测试可注入 Anthropic 传输层，和 OpenAI 的 [Transport] 一样不碰真网络。
+    public LlmService(Db db, KeyVault vault, Transport transport,
+                      AnthropicTransport anthropic) {
         this.db = db;
         this.vault = vault;
         this.transport = transport;
+        this.anthropic = anthropic;
     }
 
     public void setDefaultProfileSupplier(java.util.function.Supplier<String> supplier) {
@@ -208,9 +270,9 @@ public final class LlmService {
         List<ServiceInfo> out = new ArrayList<>();
         for (Inherited account : inherited) {
             out.add(new ServiceInfo(account.id(), account.label(), false, account.baseUrl(),
-                    "openai-completions", "/models", "/chat/completions",
-                    true, account.model(), KeyVault.tail(account.apiKey()), true,
-                    account.models()));
+                    protocolOf(account.protocol()), modelsPathOf(account.modelsPath()),
+                    chatPathOf(account.chatPath()), true, account.model(),
+                    KeyVault.tail(account.apiKey()), true, account.models()));
         }
         var configured = new java.util.HashMap<String, ConfiguredKey>();
         for (ConfiguredKey k : listKeys()) configured.put(k.profile(), k);
@@ -332,9 +394,15 @@ public final class LlmService {
         if (r == null) throw new LlmException("unauthorized", "这个服务还没有配置 key");
         String url = join(r.baseUrl(), r.modelsPath());
         java.net.http.HttpClient client = java.net.http.HttpClient.newHttpClient();
-        java.net.http.HttpRequest req = java.net.http.HttpRequest.newBuilder(java.net.URI.create(url))
-                .header("Authorization", "Bearer " + r.apiKey())
-                .GET().build();
+        java.net.http.HttpRequest.Builder builder =
+                java.net.http.HttpRequest.newBuilder(java.net.URI.create(url));
+        if (PanelAccounts.ANTHROPIC_MESSAGES.equals(r.protocol())) {
+            builder.header("anthropic-version", "2023-06-01");
+            applyAnthropicAuth(builder, r.apiKey(), r.authStyle());
+        } else {
+            builder.header("Authorization", "Bearer " + r.apiKey());
+        }
+        java.net.http.HttpRequest req = builder.GET().build();
         java.net.http.HttpResponse<String> res = client.send(req,
                 java.net.http.HttpResponse.BodyHandlers.ofString());
         if (res.statusCode() != 200) {
@@ -432,7 +500,30 @@ public final class LlmService {
     }
 
     private record Resolved(String apiKey, String baseUrl, String model,
-                            String chatPath, String modelsPath) {}
+                            String chatPath, String modelsPath, String protocol,
+                            String authStyle) {}
+
+    private static String protocolOf(@Nullable String protocol) {
+        return PanelAccounts.ANTHROPIC_MESSAGES.equalsIgnoreCase(
+                protocol == null ? "" : protocol.trim())
+                ? PanelAccounts.ANTHROPIC_MESSAGES
+                : PanelAccounts.OPENAI_COMPLETIONS;
+    }
+
+    private static String authStyleOf(@Nullable String authStyle, String protocol) {
+        if (authStyle != null && !authStyle.isBlank()) {
+            return authStyle.trim().toLowerCase(java.util.Locale.ROOT);
+        }
+        return PanelAccounts.ANTHROPIC_MESSAGES.equals(protocol) ? "x-api-key" : "bearer";
+    }
+
+    private static String chatPathOf(@Nullable String chatPath) {
+        return chatPath == null || chatPath.isBlank() ? "/chat/completions" : chatPath;
+    }
+
+    private static String modelsPathOf(@Nullable String modelsPath) {
+        return modelsPath == null || modelsPath.isBlank() ? "/models" : modelsPath;
+    }
 
     private @Nullable Resolved resolve(@Nullable String profileId) throws Exception {
         List<ConfiguredKey> keys = listKeys();
@@ -451,8 +542,10 @@ public final class LlmService {
         if (pid == null) pid = keys.get(0).profile();
         Inherited panelAccount = inheritedById(pid);
         if (panelAccount != null) {
+            String protocol = protocolOf(panelAccount.protocol());
             return new Resolved(panelAccount.apiKey(), panelAccount.baseUrl(), panelAccount.model(),
-                    "/chat/completions", "/models");
+                    chatPathOf(panelAccount.chatPath()), modelsPathOf(panelAccount.modelsPath()),
+                    protocol, authStyleOf(panelAccount.authStyle(), protocol));
         }
         if (!LlmProfile.BUILTIN.containsKey(pid)) {
             // 自定义服务：自带 base_url / paths / 默认模型。
@@ -463,7 +556,8 @@ public final class LlmService {
                 try (ResultSet rs = ps.executeQuery()) {
                     if (rs.next()) {
                         return new Resolved(vault.open(rs.getString(1)), rs.getString(2),
-                                rs.getString(3), rs.getString(4), rs.getString(5));
+                                rs.getString(3), rs.getString(4), rs.getString(5),
+                                PanelAccounts.OPENAI_COMPLETIONS, "bearer");
                     }
                 }
             }
@@ -474,7 +568,8 @@ public final class LlmService {
             try (ResultSet rs = ps.executeQuery()) {
                 if (!rs.next()) return null;
                 return new Resolved(vault.open(rs.getString(1)), rs.getString(2), rs.getString(3),
-                        "/chat/completions", "/models");
+                        "/chat/completions", "/models",
+                        PanelAccounts.OPENAI_COMPLETIONS, "bearer");
             }
         }
     }
@@ -518,6 +613,11 @@ public final class LlmService {
         }
         if (r.baseUrl() == null || r.baseUrl().isBlank()) {
             throw new LlmException("invalid_params", "该语言模型账户缺少 API 地址");
+        }
+        if (PanelAccounts.ANTHROPIC_MESSAGES.equals(r.protocol())) {
+            // Anthropic 的请求/响应形状与 OpenAI 完全不同：单独走一条路径，
+            // 避免把 OpenAI 的 tool_calls 消息直接发给 /messages 得到 400。
+            return chatAnthropic(r, messages, tools, onText, onReasoning, modelOverride);
         }
         JsonObject body = new JsonObject();
         body.addProperty("model", modelOverride != null && !modelOverride.isBlank()
@@ -595,6 +695,335 @@ public final class LlmService {
             }
         }
         return new LlmReply(content.toString(), calls);
+    }
+
+    // ------------------------------------------------- anthropic messages
+
+    /**
+     * Anthropic Messages 一轮对话（流式）。AgentLoop 仍用 OpenAI 的
+     * `tool_calls` 形状做内部历史；发请求前转成 `tool_use` / `tool_result`，
+     * 响应里的 `tool_use` 再转回 OpenAI 形状，循环本身不用改。
+     */
+    private LlmReply chatAnthropic(Resolved r, JsonArray messages, @Nullable JsonArray tools,
+                                   Consumer<String> onText,
+                                   @Nullable Consumer<String> onReasoning,
+                                   @Nullable String modelOverride) throws Exception {
+        JsonObject body = new JsonObject();
+        body.addProperty("model", modelOverride != null && !modelOverride.isBlank()
+                ? modelOverride : r.model());
+        // Anthropic 的 max_tokens 必填；与面板聊天同口径取 4096，兼容旧
+        // Claude 模型的输出上限，也足够一轮工具调用 + 正文。
+        body.addProperty("max_tokens", 4096);
+        body.addProperty("stream", true);
+        String system = systemText(messages);
+        if (!system.isBlank()) {
+            body.addProperty("system", system);
+        }
+        body.add("messages", anthropicMessages(messages));
+        if (tools != null && !tools.isEmpty()) {
+            body.add("tools", anthropicTools(tools));
+            // tool_choice 省略即 auto（Anthropic 要对象形状，不能给 OpenAI 的 "auto"）。
+        }
+
+        StringBuilder content = new StringBuilder();
+        java.util.Map<Integer, ToolCallBuilder> pending = new java.util.TreeMap<>();
+        String[] error = {null};
+        anthropic.stream(join(r.baseUrl(), chatPathOf(r.chatPath())),
+                r.apiKey(), r.authStyle(), body, data -> {
+                    JsonObject event;
+                    try {
+                        event = JsonParser.parseString(data).getAsJsonObject();
+                    } catch (Exception e) {
+                        return; // ignore keep-alives / non-JSON
+                    }
+                    String type = stringOf(event, "type");
+                    switch (type == null ? "" : type) {
+                        case "content_block_start" -> {
+                            JsonObject block = objectOf(event, "content_block");
+                            if (block != null && "tool_use".equals(stringOf(block, "type"))) {
+                                ToolCallBuilder builder = new ToolCallBuilder();
+                                builder.id = stringOf(block, "id");
+                                builder.name.append(stringOf(block, "name") == null
+                                        ? "" : stringOf(block, "name"));
+                                pending.put(intOf(event, "index", pending.size()), builder);
+                            }
+                        }
+                        case "content_block_delta" -> {
+                            JsonObject delta = objectOf(event, "delta");
+                            if (delta == null) return;
+                            String deltaType = stringOf(delta, "type");
+                            if ("text_delta".equals(deltaType)) {
+                                String text = stringOf(delta, "text");
+                                if (text != null && !text.isEmpty()) {
+                                    content.append(text);
+                                    onText.accept(text);
+                                }
+                            } else if ("thinking_delta".equals(deltaType)) {
+                                String thinking = stringOf(delta, "thinking");
+                                if (onReasoning != null && thinking != null && !thinking.isEmpty()) {
+                                    onReasoning.accept(thinking);
+                                }
+                            } else if ("input_json_delta".equals(deltaType)) {
+                                ToolCallBuilder builder = pending.get(intOf(event, "index", 0));
+                                String partial = stringOf(delta, "partial_json");
+                                if (builder != null && partial != null && !partial.isEmpty()) {
+                                    builder.args.append(partial);
+                                }
+                            }
+                        }
+                        case "error" -> {
+                            JsonObject detail = objectOf(event, "error");
+                            String message = detail == null ? null : stringOf(detail, "message");
+                            error[0] = message == null || message.isBlank() ? data : message;
+                        }
+                        default -> {
+                            // message_start / ping / content_block_stop / message_delta
+                            // / message_stop 不需要在这里聚合。
+                        }
+                    }
+                });
+        if (error[0] != null) {
+            throw new LlmException("provider_error", "Anthropic 接口错误：" + error[0]);
+        }
+        List<ToolCall> calls = new ArrayList<>();
+        for (ToolCallBuilder builder : pending.values()) {
+            if (builder.name.length() == 0) continue;
+            calls.add(new ToolCall(
+                    builder.id != null ? builder.id : "toolu_" + UUID.randomUUID(),
+                    builder.name.toString(),
+                    builder.args.length() == 0 ? "{}" : builder.args.toString()));
+        }
+        return new LlmReply(content.toString(), calls);
+    }
+
+    /// OpenAI `messages` → Anthropic `messages`（system 单独返回给调用方）。
+    static JsonArray anthropicMessages(JsonArray messages) {
+        JsonArray out = new JsonArray();
+        for (var element : messages) {
+            if (!element.isJsonObject()) continue;
+            JsonObject message = element.getAsJsonObject();
+            String role = stringOf(message, "role");
+            JsonArray blocks = switch (role == null ? "" : role) {
+                case "assistant" -> anthropicAssistantBlocks(message);
+                case "tool" -> anthropicToolResultBlocks(message);
+                case "user" -> anthropicUserBlocks(message);
+                default -> new JsonArray();
+            };
+            if (blocks.isEmpty()) continue;
+            String outRole = "tool".equals(role) ? "user" : role;
+            JsonObject last = out.isEmpty() ? null : out.get(out.size() - 1).getAsJsonObject();
+            if (last != null && outRole.equals(stringOf(last, "role"))) {
+                // Anthropic 要求 user/assistant 交替；连续同角色合并成一条。
+                JsonArray merged = last.getAsJsonArray("content");
+                for (var block : blocks) merged.add(block);
+            } else {
+                JsonObject row = new JsonObject();
+                row.addProperty("role", outRole);
+                row.add("content", blocks);
+                out.add(row);
+            }
+        }
+        while (!out.isEmpty()
+                && "assistant".equals(stringOf(out.get(0).getAsJsonObject(), "role"))) {
+            out.remove(0);
+        }
+        if (out.isEmpty()) {
+            JsonObject row = new JsonObject();
+            row.addProperty("role", "user");
+            JsonArray blocks = new JsonArray();
+            JsonObject text = new JsonObject();
+            text.addProperty("type", "text");
+            text.addProperty("text", " ");
+            blocks.add(text);
+            row.add("content", blocks);
+            out.add(row);
+        }
+        return out;
+    }
+
+    static String systemText(JsonArray messages) {
+        StringBuilder system = new StringBuilder();
+        for (var element : messages) {
+            if (!element.isJsonObject()) continue;
+            JsonObject message = element.getAsJsonObject();
+            if (!"system".equals(stringOf(message, "role"))) continue;
+            String text = textOf(message.get("content"));
+            if (text == null || text.isBlank()) continue;
+            if (system.length() > 0) system.append("\n\n");
+            system.append(text);
+        }
+        return system.toString();
+    }
+
+    private static JsonArray anthropicAssistantBlocks(JsonObject message) {
+        JsonArray blocks = new JsonArray();
+        String text = textOf(message.get("content"));
+        if (text != null && !text.isBlank()) {
+            JsonObject block = new JsonObject();
+            block.addProperty("type", "text");
+            block.addProperty("text", text);
+            blocks.add(block);
+        }
+        if (message.has("tool_calls") && message.get("tool_calls").isJsonArray()) {
+            for (var element : message.getAsJsonArray("tool_calls")) {
+                if (!element.isJsonObject()) continue;
+                JsonObject call = element.getAsJsonObject();
+                JsonObject function = call.has("function") && call.get("function").isJsonObject()
+                        ? call.getAsJsonObject("function") : null;
+                if (function == null) continue;
+                String name = stringOf(function, "name");
+                if (name == null || name.isBlank()) continue;
+                JsonObject block = new JsonObject();
+                block.addProperty("type", "tool_use");
+                block.addProperty("id", stringOf(call, "id") == null
+                        ? "toolu_" + UUID.randomUUID() : stringOf(call, "id"));
+                block.addProperty("name", name);
+                block.add("input", argumentsObject(stringOf(function, "arguments")));
+                blocks.add(block);
+            }
+        }
+        return blocks;
+    }
+
+    private static JsonArray anthropicToolResultBlocks(JsonObject message) {
+        JsonArray blocks = new JsonArray();
+        JsonObject block = new JsonObject();
+        block.addProperty("type", "tool_result");
+        String id = stringOf(message, "tool_call_id");
+        block.addProperty("tool_use_id", id == null ? "" : id);
+        String content = textOf(message.get("content"));
+        block.addProperty("content", content == null ? "" : content);
+        blocks.add(block);
+        return blocks;
+    }
+
+    private static JsonArray anthropicUserBlocks(JsonObject message) {
+        JsonArray blocks = new JsonArray();
+        var content = message.get("content");
+        if (content != null && content.isJsonPrimitive()) {
+            String text = content.getAsString();
+            blockText(blocks, text.isBlank() ? " " : text);
+        } else if (content != null && content.isJsonArray()) {
+            for (var element : content.getAsJsonArray()) {
+                if (!element.isJsonObject()) continue;
+                JsonObject part = element.getAsJsonObject();
+                String type = stringOf(part, "type");
+                if ("image_url".equals(type) || part.has("image_url")) {
+                    String url = null;
+                    var image = part.get("image_url");
+                    if (image != null && image.isJsonObject()) {
+                        url = stringOf(image.getAsJsonObject(), "url");
+                    } else if (image != null && image.isJsonPrimitive()) {
+                        url = image.getAsString();
+                    }
+                    if (url != null && !url.isBlank()) {
+                        JsonObject block = imageBlock(url);
+                        if (block != null) blocks.add(block);
+                    }
+                } else {
+                    String text = stringOf(part, "text");
+                    if (text != null) blockText(blocks, text);
+                }
+            }
+        }
+        if (blocks.isEmpty()) blockText(blocks, " ");
+        return blocks;
+    }
+
+    private static void blockText(JsonArray blocks, String text) {
+        JsonObject block = new JsonObject();
+        block.addProperty("type", "text");
+        block.addProperty("text", text);
+        blocks.add(block);
+    }
+
+    private static @Nullable JsonObject imageBlock(String url) {
+        JsonObject block = new JsonObject();
+        block.addProperty("type", "image");
+        JsonObject source = new JsonObject();
+        if (url.startsWith("data:")) {
+            int comma = url.indexOf(',');
+            if (comma < 0) return null;
+            String meta = url.substring(5, comma);
+            String mime = meta.split(";")[0];
+            if (mime.isBlank()) mime = "image/png";
+            source.addProperty("type", "base64");
+            source.addProperty("media_type", mime);
+            source.addProperty("data", url.substring(comma + 1));
+        } else {
+            source.addProperty("type", "url");
+            source.addProperty("url", url);
+        }
+        block.add("source", source);
+        return block;
+    }
+
+    static JsonArray anthropicTools(JsonArray tools) {
+        JsonArray out = new JsonArray();
+        for (var element : tools) {
+            if (!element.isJsonObject()) continue;
+            JsonObject tool = element.getAsJsonObject();
+            JsonObject function = tool.has("function") && tool.get("function").isJsonObject()
+                    ? tool.getAsJsonObject("function") : tool;
+            String name = stringOf(function, "name");
+            if (name == null || name.isBlank()) continue;
+            JsonObject converted = new JsonObject();
+            converted.addProperty("name", name);
+            String description = stringOf(function, "description");
+            if (description != null) converted.addProperty("description", description);
+            JsonObject schema = function.has("parameters") && function.get("parameters").isJsonObject()
+                    ? function.getAsJsonObject("parameters") : new JsonObject();
+            if (!schema.has("type")) schema.addProperty("type", "object");
+            if (!schema.has("properties")) schema.add("properties", new JsonObject());
+            converted.add("input_schema", schema);
+            out.add(converted);
+        }
+        return out;
+    }
+
+    /// tool_use 的 input 必须是对象：模型偶尔给出非法 JSON，退回空对象而不是 400。
+    private static JsonObject argumentsObject(@Nullable String arguments) {
+        if (arguments != null && !arguments.isBlank()) {
+            try {
+                var parsed = JsonParser.parseString(arguments);
+                if (parsed.isJsonObject()) return parsed.getAsJsonObject();
+            } catch (RuntimeException ignored) {
+                // fall through
+            }
+        }
+        return new JsonObject();
+    }
+
+    private static @Nullable String textOf(com.google.gson.JsonElement content) {
+        if (content == null) return null;
+        if (content.isJsonPrimitive()) return content.getAsString();
+        if (!content.isJsonArray()) return null;
+        StringBuilder text = new StringBuilder();
+        for (var element : content.getAsJsonArray()) {
+            if (!element.isJsonObject()) continue;
+            JsonObject part = element.getAsJsonObject();
+            String type = stringOf(part, "type");
+            if (type != null && !"text".equals(type) && !part.has("text")) continue;
+            String value = stringOf(part, "text");
+            if (value != null) text.append(value);
+        }
+        return text.toString();
+    }
+
+    private static @Nullable JsonObject objectOf(JsonObject object, String key) {
+        var value = object.get(key);
+        return value != null && value.isJsonObject() ? value.getAsJsonObject() : null;
+    }
+
+    private static @Nullable String stringOf(JsonObject object, String key) {
+        var value = object.get(key);
+        return value != null && value.isJsonPrimitive() ? value.getAsString() : null;
+    }
+
+    private static int intOf(JsonObject object, String key, int fallback) {
+        var value = object.get(key);
+        return value != null && value.isJsonPrimitive() && value.getAsJsonPrimitive().isNumber()
+                ? value.getAsInt() : fallback;
     }
 
     /** 本次请求实际使用的模型 id（override 或服务默认）；解析不到返回 null。 */

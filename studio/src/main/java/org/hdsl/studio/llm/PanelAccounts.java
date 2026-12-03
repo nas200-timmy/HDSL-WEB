@@ -34,9 +34,17 @@ public final class PanelAccounts {
     /** 面板给出的一个模型 + 能力（形状与面板聊天 ModelPicker 的 ChatModelInfo 一致）。 */
     public record ModelInfo(String id, JsonObject capabilities) {}
 
-    /** 一条面板账户。`id` 已加 `panel:` 前缀，避免与本地 profile 撞名。 */
+    /**
+     * 一条面板账户。`id` 已加 `panel:` 前缀，避免与本地 profile 撞名。
+     *
+     * <p>`protocol` 是面板聊天页实际使用的协议（`openai-completions` /
+     * `anthropic-messages`）。老面板没有这个字段时，按供应商 / base 做最小
+     * 推断：只认明确带 Anthropic 语义的账户（Claude、Z.ai、MiniMax 的
+     * `/anthropic` 端点），其余保持 OpenAI 兼容，绝不把普通账户改错。
+     */
     public record Account(String id, String vendor, String label, String baseUrl, String model,
-                          String apiKey, List<ModelInfo> models) {}
+                          String apiKey, List<ModelInfo> models, String protocol,
+                          String authStyle, String modelsPath, String chatPath) {}
 
     /// 面板交接里的运行中 ComfyUI 实例（带 loopback 端口）。CLI 代打已移除，
     /// 老面板即使还下发 kind=agent 的条目，Studio 也只会拿它做兼容解析、不会绑定。
@@ -62,10 +70,15 @@ public final class PanelAccounts {
             String vendor = text(item, "vendor");
             String label = text(item, "label");
             String model = text(item, "model");
+            String baseUrl = text(item, "baseUrl");
+            String protocol = protocolOf(text(item, "protocol"), vendor, baseUrl);
             String display = (label != null && !label.isBlank() ? label : vendor);
             out.add(new Account("panel:" + id, vendor,
                     display == null ? "面板账户" : display,
-                    text(item, "baseUrl"), model, key, modelsOf(item, model)));
+                    baseUrl, model, key, modelsOf(item, model), protocol,
+                    authStyleOf(text(item, "authStyle"), protocol),
+                    modelsPathOf(text(item, "modelsPath"), protocol, baseUrl),
+                    chatPathOf(text(item, "chatPath"), protocol, baseUrl)));
         }
         return out;
     }
@@ -89,6 +102,62 @@ public final class PanelAccounts {
             out.add(new ModelInfo(defaultModel, unknownCapabilities()));
         }
         return out;
+    }
+
+    public static final String OPENAI_COMPLETIONS = "openai-completions";
+    public static final String ANTHROPIC_MESSAGES = "anthropic-messages";
+
+    /**
+     * 面板给的协议优先；老面板没给时只做保守推断。Studio 只实现两种协议，
+     * 其它（如 `openai-responses`）按 OpenAI completions 走。
+     */
+    static String protocolOf(String protocol, String vendor, String baseUrl) {
+        if (protocol != null && !protocol.isBlank()) {
+            String value = protocol.trim().toLowerCase(java.util.Locale.ROOT);
+            return ANTHROPIC_MESSAGES.equals(value) ? ANTHROPIC_MESSAGES : OPENAI_COMPLETIONS;
+        }
+        String v = vendor == null ? "" : vendor.trim().toLowerCase(java.util.Locale.ROOT);
+        String b = baseUrl == null ? "" : baseUrl.trim().toLowerCase(java.util.Locale.ROOT);
+        boolean anthropic = v.equals("anthropic") || v.startsWith("zai")
+                || b.contains("api.anthropic.com")
+                || (v.startsWith("minimax") && b.contains("/anthropic"))
+                || b.contains("/anthropic/v1");
+        return anthropic ? ANTHROPIC_MESSAGES : OPENAI_COMPLETIONS;
+    }
+
+    /// 面板 `authStyle`：`anthropic` / `x-api-key` 都是 x-api-key；其余 Bearer。
+    static String authStyleOf(String authStyle, String protocol) {
+        if (authStyle != null && !authStyle.isBlank()) {
+            return authStyle.trim().toLowerCase(java.util.Locale.ROOT);
+        }
+        return ANTHROPIC_MESSAGES.equals(protocol) ? "x-api-key" : "bearer";
+    }
+
+    static String modelsPathOf(String modelsPath, String protocol, String baseUrl) {
+        if (modelsPath != null && !modelsPath.isBlank()) return modelsPath.trim();
+        if (ANTHROPIC_MESSAGES.equals(protocol)) {
+            return baseEndsWithVersion(baseUrl) ? "/models" : "/v1/models?limit=1000";
+        }
+        return "/models";
+    }
+
+    static String chatPathOf(String chatPath, String protocol, String baseUrl) {
+        if (chatPath != null && !chatPath.isBlank()) return chatPath.trim();
+        if (ANTHROPIC_MESSAGES.equals(protocol)) {
+            return baseEndsWithVersion(baseUrl) ? "/messages" : "/v1/messages";
+        }
+        return "/chat/completions";
+    }
+
+    /// base 已带版本段（`…/anthropic/v1`、`…/v4`）时路径不再重复 `/v1`。
+    private static boolean baseEndsWithVersion(String baseUrl) {
+        if (baseUrl == null || baseUrl.isBlank()) return false;
+        try {
+            String path = URI.create(baseUrl.trim()).getPath();
+            return path != null && path.matches(".*/v[0-9]+$");
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
     }
 
     private static JsonObject unknownCapabilities() {

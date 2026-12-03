@@ -122,4 +122,70 @@ class MiniMaxImageProviderTest {
                 () -> provider.submit(request("1024x1024", 1)));
         assertEquals("unauthorized", e.code());
     }
+
+    @Test
+    void highspeedIsHiddenUntilExplicitlyEnabled() {
+        // Go / 入门 Token Plan 只含标准 H3：默认列表里不能出现 Highspeed，
+        // 否则用户选中后必然 402/2068，还留一条失败任务。
+        MiniMaxImageProvider provider = new MiniMaxImageProvider(keys, null);
+        assertEquals(List.of("MiniMax-H3-Image"),
+                provider.models().stream().map(m -> m.id()).toList());
+
+        MiniMaxImageProvider enabled = new MiniMaxImageProvider(keys, null, () -> true);
+        assertEquals(List.of("MiniMax-H3-Image", "MiniMax-H3-Image-Highspeed"),
+                enabled.models().stream().map(m -> m.id()).toList());
+    }
+
+    @Test
+    void planUnsupportedErrorIsClassifiedAndNotRetried() {
+        String body = """
+                {"type":"error","error":{"type":"insufficient_balance_error",
+                 "message":"当前 Token Plan 套餐等级不支持该模型，请升级套餐后使用。 (2068)",
+                 "http_code":"402"}}
+                """;
+        ProviderException e = MiniMaxImageProvider.classify(402, body);
+        assertEquals("plan_unsupported", e.code(), "2068 不能显示成通用供应商错误");
+        assertTrue(e.getMessage().contains("套餐等级不支持"));
+        assertFalse(ProviderException.retryable(e.code()),
+                "套餐不支持重试也没用，失败任务不能排队重试");
+    }
+
+    @Test
+    void baseResp2068FromSuccessfulHttpMapsToPlanUnsupported() throws Exception {
+        keys.add("minimax-image", "sk-cp-test-1234", null, "面板账户");
+        MiniMaxImageProvider provider = new MiniMaxImageProvider(keys,
+                new MiniMaxImageProvider.Transport() {
+                    @Override public String post(String url, String apiKey, JsonObject body) {
+                        return "{\"task_id\":\"\",\"base_resp\":{\"status_code\":2068,"
+                                + "\"status_msg\":\"当前 Token Plan 套餐等级不支持该模型\"}}";
+                    }
+
+                    @Override public byte[] download(String url) {
+                        throw new AssertionError("must not download");
+                    }
+                });
+        ProviderException e = assertThrows(ProviderException.class,
+                () -> provider.submit(request("1024x1024", 1)));
+        assertEquals("plan_unsupported", e.code());
+        assertFalse(ProviderException.retryable(e.code()));
+    }
+
+    @Test
+    void dataLevel2068AlsoMapsToPlanUnsupported() throws Exception {
+        keys.add("minimax-image", "sk-cp-test-1234", null, "面板账户");
+        MiniMaxImageProvider provider = new MiniMaxImageProvider(keys,
+                new MiniMaxImageProvider.Transport() {
+                    @Override public String post(String url, String apiKey, JsonObject body) {
+                        return "{\"data\":[{\"error\":{\"code\":2068,"
+                                + "\"message\":\"当前 Token Plan 套餐等级不支持该模型\"}}]}";
+                    }
+
+                    @Override public byte[] download(String url) {
+                        throw new AssertionError("must not download");
+                    }
+                });
+        ProviderException e = assertThrows(ProviderException.class,
+                () -> provider.submit(request("1024x1024", 1)));
+        assertEquals("plan_unsupported", e.code());
+    }
 }

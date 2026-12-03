@@ -204,7 +204,8 @@ public final class ChatServlet extends HttpServlet {
                 // source 列，用这一列的 JSON 对象标记，读历史时按标记过滤。
                 // attachments：直出/补录消息也把附件与消息关联起来。
                 saveMessage(id, role, content, str(body, "reasoning"),
-                        str(body, "toolCallsJson"), serializeAttachments(collectAttachments(body)));
+                        str(body, "toolCallsJson"), serializeAttachments(collectAttachments(body)),
+                        null);
                 JsonObject o = new JsonObject();
                 o.addProperty("conversationId", id);
                 o.addProperty("ok", true);
@@ -352,8 +353,8 @@ public final class ChatServlet extends HttpServlet {
                     MessageRow row = rows.get(i);
                     try (PreparedStatement ps = db.conn().prepareStatement(
                             "INSERT INTO message(id, conversation_id, role, content, reasoning,"
-                                    + " tool_calls_json, attachments_json, created_at)"
-                                    + " VALUES(?,?,?,?,?,?,?,?)")) {
+                                    + " tool_calls_json, attachments_json, tool_history_json,"
+                                    + " created_at) VALUES(?,?,?,?,?,?,?,?,?)")) {
                         ps.setString(1, UUID.randomUUID().toString());
                         ps.setString(2, newId);
                         ps.setString(3, row.role());
@@ -361,7 +362,8 @@ public final class ChatServlet extends HttpServlet {
                         ps.setString(5, row.reasoning());
                         ps.setString(6, row.toolCallsJson());
                         ps.setString(7, row.attachmentsJson());
-                        ps.setLong(8, row.createdAt());
+                        ps.setString(8, row.toolHistoryJson());
+                        ps.setLong(9, row.createdAt());
                         ps.executeUpdate();
                     }
                 }
@@ -665,6 +667,9 @@ public final class ChatServlet extends HttpServlet {
         StringBuilder full = new StringBuilder();
         StringBuilder reasoning = new StringBuilder();
         JsonArray toolLines = new JsonArray();
+        // 本轮所有工具轮次（assistant tool_calls + tool 结果），落库后下一轮
+        // 请求能带回模型；只存 OpenAI 形状，两条协议都由 LlmService 转换。
+        JsonArray toolHistory = new JsonArray();
         // webSearch 在读取会话默认值时被重新赋值过，这里固化成这一轮的工具开关。
         final boolean searchEnabled = webSearch;
         try {
@@ -689,7 +694,7 @@ public final class ChatServlet extends HttpServlet {
             if (!regenerate) {
                 JsonArray attachments = collectAttachments(body);
                 saveMessage(conversationId, "user", text, null, null,
-                        serializeAttachments(attachments));
+                        serializeAttachments(attachments), null);
             }
 
             JsonArray history = loadHistory(conversationId);
@@ -737,6 +742,10 @@ public final class ChatServlet extends HttpServlet {
                     o.addProperty("message", message);
                     send(out, "error", o);
                 }
+
+                @Override public void onToolRound(JsonArray round) {
+                    for (var element : round) toolHistory.add(element.deepCopy());
+                }
             };
             // 媒体模型选择做成可变会话句柄：media_model 工具切换后，同一轮
             // agent 循环里的后续工具立即读到新值，DB 里也同步更新。
@@ -748,7 +757,7 @@ public final class ChatServlet extends HttpServlet {
                     sink, extraInstruction, reasoningEffort, llmModel);
             saveMessage(conversationId, "assistant", full.toString(),
                     reasoning.isEmpty() ? null : reasoning.toString(),
-                    toolMarker(toolLines), null);
+                    toolMarker(toolLines), null, toolHistoryJson(toolHistory));
             touch(conversationId);
             send(out, "done", new JsonObject());
         } catch (Exception e) {
@@ -759,7 +768,7 @@ public final class ChatServlet extends HttpServlet {
                 try {
                     saveMessage(conversationId, "assistant", full.toString(),
                             reasoning.isEmpty() ? null : reasoning.toString(),
-                            toolMarker(toolLines), null);
+                            toolMarker(toolLines), null, toolHistoryJson(toolHistory));
                 } catch (SQLException ignored) {
                 }
             }
@@ -855,18 +864,21 @@ public final class ChatServlet extends HttpServlet {
 
     /** 分叉复制用的完整消息行（含 v9 的 attachments_json，不能丢）。 */
     private record MessageRow(String id, String role, String content, String reasoning,
-                              String toolCallsJson, String attachmentsJson, long createdAt) {}
+                              String toolCallsJson, String attachmentsJson,
+                              String toolHistoryJson, long createdAt) {}
 
     private List<MessageRow> messageRows(String conversationId) throws SQLException {
         List<MessageRow> out = new ArrayList<>();
         try (PreparedStatement ps = db.conn().prepareStatement("""
-                SELECT id, role, content, reasoning, tool_calls_json, attachments_json, created_at
+                SELECT id, role, content, reasoning, tool_calls_json, attachments_json,
+                       tool_history_json, created_at
                 FROM message WHERE conversation_id = ? ORDER BY created_at, rowid""")) {
             ps.setString(1, conversationId);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
                     out.add(new MessageRow(rs.getString(1), rs.getString(2), rs.getString(3),
-                            rs.getString(4), rs.getString(5), rs.getString(6), rs.getLong(7)));
+                            rs.getString(4), rs.getString(5), rs.getString(6), rs.getString(7),
+                            rs.getLong(8)));
                 }
             }
         }
@@ -904,6 +916,22 @@ public final class ChatServlet extends HttpServlet {
         try {
             var parsed = JsonParser.parseString(raw);
             return parsed.isJsonArray() ? parsed.getAsJsonArray() : new JsonArray();
+        } catch (Exception ignored) {
+            return new JsonArray();
+        }
+    }
+
+    /** 工具轮次 JSON（OpenAI 形状）；老会话没有该列时为 null，按空处理。 */
+    private static JsonArray parseToolHistory(@Nullable String raw) {
+        if (raw == null || raw.isBlank()) return new JsonArray();
+        try {
+            var parsed = JsonParser.parseString(raw);
+            if (!parsed.isJsonArray()) return new JsonArray();
+            JsonArray out = new JsonArray();
+            for (var element : parsed.getAsJsonArray()) {
+                if (element.isJsonObject()) out.add(element);
+            }
+            return out;
         } catch (Exception ignored) {
             return new JsonArray();
         }
@@ -1079,6 +1107,11 @@ public final class ChatServlet extends HttpServlet {
         return null;
     }
 
+    /** 工具轮次 JSON 为空时不落库，老会话保持 NULL。 */
+    private static @Nullable String toolHistoryJson(JsonArray toolHistory) {
+        return toolHistory == null || toolHistory.isEmpty() ? null : toolHistory.toString();
+    }
+
     /** 工具调用结果里带 jobId 的落库标记；工具步骤（tools）也一起保留给前端展示。 */
     private static String toolMarker(JsonArray toolLines) {
         if (toolLines == null || toolLines.isEmpty()) return null;
@@ -1096,7 +1129,7 @@ public final class ChatServlet extends HttpServlet {
         int scanLimit = includeDirect ? HISTORY_LIMIT : HISTORY_LIMIT * 4;
         JsonArray recent = new JsonArray();
         try (PreparedStatement ps = db.conn().prepareStatement(
-                "SELECT role, content, tool_calls_json, attachments_json"
+                "SELECT role, content, tool_calls_json, attachments_json, tool_history_json"
                         + " FROM message WHERE conversation_id = ?"
                         + " AND role IN ('user','assistant') ORDER BY created_at DESC, rowid DESC LIMIT ?")) {
             ps.setString(1, conversationId);
@@ -1113,6 +1146,13 @@ public final class ChatServlet extends HttpServlet {
                     JsonArray attachments = parseAttachments(rs.getString(4));
                     if (!attachments.isEmpty()) o.add("attachments", attachments);
                     recent.add(o);
+                    // 这轮 assistant 之前的工具轮次要一起回放，否则模型看不到
+                    // 「我调了什么、结果是什么」，跨轮就失忆。recent 是倒序构建的，
+                    // 所以历史消息也倒着塞，最后整体反转即按时间顺序。
+                    JsonArray rounds = parseToolHistory(rs.getString(5));
+                    for (int i = rounds.size() - 1; i >= 0; i--) {
+                        if (rounds.get(i).isJsonObject()) recent.add(rounds.get(i));
+                    }
                 }
             }
         }
@@ -1251,12 +1291,13 @@ public final class ChatServlet extends HttpServlet {
     }
 
     private void saveMessage(String conversationId, String role, String content,
-                             String reasoning, String toolCallsJson,
-                             @Nullable String attachmentsJson) throws SQLException {
+                             @Nullable String reasoning, @Nullable String toolCallsJson,
+                             @Nullable String attachmentsJson,
+                             @Nullable String toolHistoryJson) throws SQLException {
         try (PreparedStatement ps = db.conn().prepareStatement(
                 "INSERT INTO message(id, conversation_id, role, content, reasoning,"
-                        + " tool_calls_json, attachments_json, created_at)"
-                        + " VALUES(?,?,?,?,?,?,?,?)")) {
+                        + " tool_calls_json, attachments_json, tool_history_json, created_at)"
+                        + " VALUES(?,?,?,?,?,?,?,?,?)")) {
             ps.setString(1, UUID.randomUUID().toString());
             ps.setString(2, conversationId);
             ps.setString(3, role);
@@ -1264,7 +1305,8 @@ public final class ChatServlet extends HttpServlet {
             ps.setString(5, reasoning);
             ps.setString(6, toolCallsJson);
             ps.setString(7, attachmentsJson);
-            ps.setLong(8, System.currentTimeMillis());
+            ps.setString(8, toolHistoryJson);
+            ps.setLong(9, System.currentTimeMillis());
             ps.executeUpdate();
         }
         touch(conversationId);

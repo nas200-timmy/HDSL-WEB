@@ -213,6 +213,19 @@ public final class Db implements AutoCloseable {
             }
             setUserVersion(11);
         }
+        if (version < 12) {
+            // v12：agent 工具轮次进历史。以前只把 assistant 的最终正文落库，
+            // 下一轮请求就丢了 tool_calls / tool 结果，模型「跨轮失忆」；
+            // 严格网关还会因为历史里只有结果引用而 400。这里把本轮完整的
+            // assistant(tool_calls) + tool 消息按顺序存在最终 assistant 行上，
+            // loadHistory 展开回去（展示用的 tools 标记仍在 tool_calls_json）。
+            try (Statement st = conn.createStatement()) {
+                if (!hasColumn("message", "tool_history_json")) {
+                    st.executeUpdate("ALTER TABLE message ADD COLUMN tool_history_json TEXT");
+                }
+            }
+            setUserVersion(12);
+        }
     }
 
     private boolean hasColumn(String table, String column) throws SQLException {

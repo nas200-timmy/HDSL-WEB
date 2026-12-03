@@ -10,7 +10,9 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 import org.hdsl.studio.job.JobState;
 import org.hdsl.studio.provider.Capability;
 import org.hdsl.studio.provider.GenerateRequest;
@@ -36,6 +38,13 @@ public final class MiniMaxImageProvider implements MediaProvider {
 
     /** CN 站点的 origin；base 里即使带了 /anthropic/v1 也只取 origin。 */
     public static final String DEFAULT_BASE = "https://api.minimax.cn";
+
+    /**
+     * 是否在模型选择器里列出 Highspeed。MiniMax Go / 入门 Token Plan 套餐
+     * 只含标准 H3 Image，选 Highspeed 会 402/2068；默认不列，用户明确知道自己
+     * 的套餐支持时在设置里打开（`SettingsStore` 布尔值 1/true）。
+     */
+    public static final String HIGHSPEED_SETTING = "media.minimax.highspeed";
 
     public interface Transport {
         String post(String url, String apiKey, JsonObject body) throws Exception;
@@ -73,6 +82,9 @@ public final class MiniMaxImageProvider implements MediaProvider {
     };
 
     static ProviderException classify(int status, String body) {
+        if (planUnsupported(body)) {
+            return planUnsupportedError(body);
+        }
         String detail = body != null && body.length() > 200 ? body.substring(0, 200) : body;
         return switch (status) {
             case 401, 403 -> new ProviderException("unauthorized", "MiniMax key 无效或权限不足");
@@ -84,12 +96,39 @@ public final class MiniMaxImageProvider implements MediaProvider {
         };
     }
 
+    /**
+     * 2068 / `insufficient_balance_error` 是 MiniMax 的「当前套餐等级不支持」，
+     * 不是可重试的供应商故障。归一成 `plan_unsupported`：任务直接失败、
+     * 不重试，前端也能给出「套餐不支持」而不是通用错误。
+     */
+    static boolean planUnsupported(String body) {
+        if (body == null || body.isBlank()) return false;
+        return body.contains("2068")
+                || body.contains("套餐等级不支持")
+                || body.toLowerCase(Locale.ROOT).contains("insufficient_balance_error");
+    }
+
+    static ProviderException planUnsupportedError(String body) {
+        String detail = body != null && body.length() > 240 ? body.substring(0, 240) : body;
+        return new ProviderException("plan_unsupported",
+                "当前 MiniMax 套餐等级不支持该模型（2068），可改用 MiniMax-H3-Image"
+                        + " 或升级套餐；原始响应：" + detail);
+    }
+
     private final ProviderKeys keys;
     private final Transport transport;
+    private final BooleanSupplier highspeedEnabled;
 
     public MiniMaxImageProvider(ProviderKeys keys, Transport transport) {
+        this(keys, transport, () -> false);
+    }
+
+    /// @param highspeedEnabled 是否把 Highspeed 列进模型选择器；默认 false
+    public MiniMaxImageProvider(ProviderKeys keys, Transport transport,
+                                BooleanSupplier highspeedEnabled) {
         this.keys = keys;
         this.transport = transport;
+        this.highspeedEnabled = highspeedEnabled == null ? () -> false : highspeedEnabled;
     }
 
     @Override
@@ -104,9 +143,14 @@ public final class MiniMaxImageProvider implements MediaProvider {
 
     @Override
     public List<ModelSpec> models() {
-        return List.of(
-                model("MiniMax-H3-Image", "H3", 15),
-                model("MiniMax-H3-Image-Highspeed", "H3", 23));
+        // 默认只列标准 H3：Go / 入门 Token Plan 选 Highspeed 会 402/2068，
+        // 留一条失败任务比少一个选项更糟。套餐支持时用设置显式打开。
+        if (highspeedEnabled.getAsBoolean()) {
+            return List.of(
+                    model("MiniMax-H3-Image", "H3", 15),
+                    model("MiniMax-H3-Image-Highspeed", "H3", 23));
+        }
+        return List.of(model("MiniMax-H3-Image", "H3", 15));
     }
 
     private static ModelSpec model(String id, String version, long cents) {
@@ -176,6 +220,10 @@ public final class MiniMaxImageProvider implements MediaProvider {
                     ? parsed.getAsJsonObject("base_resp") : null;
             if (baseResp != null && baseResp.has("status_code")
                     && baseResp.get("status_code").getAsInt() != 0) {
+                if (baseResp.get("status_code").getAsInt() == 2068
+                        || planUnsupported(baseResp.toString())) {
+                    throw planUnsupportedError(baseResp.toString());
+                }
                 throw new ProviderException("provider_unavailable",
                         "MiniMax 返回错误：" + baseResp);
             }
@@ -193,6 +241,9 @@ public final class MiniMaxImageProvider implements MediaProvider {
                 }
             }
             if (images.isEmpty()) {
+                if (planUnsupported(firstError) || planUnsupported(raw)) {
+                    throw planUnsupportedError(firstError != null ? firstError : raw);
+                }
                 throw new ProviderException("provider_unavailable",
                         "MiniMax 没有返回可用图片" + (firstError == null ? "：" + raw
                                 : "：" + firstError));

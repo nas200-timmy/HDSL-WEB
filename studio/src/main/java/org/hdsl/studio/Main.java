@@ -36,6 +36,7 @@ public final class Main {
         Log.info("[studio] mode=" + config.mode() + " data=" + config.data());
 
         Db db = new Db(config.data().resolve("studio.db"));
+        org.hdsl.studio.db.SettingsStore settings = new org.hdsl.studio.db.SettingsStore(db);
         org.hdsl.studio.prompt.BuiltinPrompts.seed(db); // 幂等：内置中文场景模板（§9.6）
         ArtifactStore artifacts = new ArtifactStore(config.data());
         ProviderRegistry providers = new ProviderRegistry();
@@ -87,13 +88,15 @@ public final class Main {
                 mediaKeys, org.hdsl.studio.provider.bailian.BailianProvider.HTTP));
         // MiniMax 图片（H3 Image，OpenAI 风格的同步 /v1/images/generations）。
         // 与预设的 MiniMax 视频供应商（id=minimax）分开：Go 套餐含图不含视频。
+        // Highspeed 默认不列：Go / 入门套餐选它会 402/2068，用户确认套餐支持
+        // 后在设置里打开 media.minimax.highspeed。
         providers.register(new org.hdsl.studio.provider.minimax.MiniMaxImageProvider(
-                mediaKeys, org.hdsl.studio.provider.minimax.MiniMaxImageProvider.HTTP));
+                mediaKeys, org.hdsl.studio.provider.minimax.MiniMaxImageProvider.HTTP,
+                () -> truthy(settings, org.hdsl.studio.provider.minimax.MiniMaxImageProvider.HIGHSPEED_SETTING)));
         // ComfyUI 对接（§2.7）：面板里跑的节点工作台就是供应商，工作流可传。
         providers.register(new org.hdsl.studio.provider.comfyui.ComfyUiProvider(
                 mediaKeys, org.hdsl.studio.provider.comfyui.ComfyUiProvider.HTTP));
 
-        org.hdsl.studio.db.SettingsStore settings = new org.hdsl.studio.db.SettingsStore(db);
         org.hdsl.studio.llm.LlmService llm =
                 new org.hdsl.studio.llm.LlmService(db, vault, org.hdsl.studio.llm.LlmService.HTTP);
         llm.setDefaultProfileSupplier(() -> {
@@ -153,7 +156,9 @@ public final class Main {
                 llm.setInherited(accounts.stream().map(account ->
                         new org.hdsl.studio.llm.LlmService.Inherited(
                                 account.id(), account.label(), account.baseUrl(),
-                                account.model(), account.apiKey(), account.models())).toList());
+                                account.model(), account.apiKey(), account.models(),
+                                account.protocol(), account.authStyle(),
+                                account.modelsPath(), account.chatPath())).toList());
                 // 面板里的百炼 / Token Plan / MiniMax 账户也能调媒体：自动接成媒体 key。
                 // 视频优先用 Token Plan（订阅内已含 wan3.0-video），图片走百炼；
                 // MiniMax 账户（Go 套餐含 H3 Image）单独接成图片供应商。
@@ -353,6 +358,16 @@ public final class Main {
             Log.info("[studio] media key seeded from panel account: " + provider + " -> " + baseUrl);
         } catch (Exception e) {
             Log.warn("[studio] cannot seed media key for " + provider + ": " + e.getMessage());
+        }
+    }
+
+    /// 设置项读成布尔；读失败按关闭处理（安全默认）。
+    private static boolean truthy(org.hdsl.studio.db.SettingsStore settings, String key) {
+        try {
+            String value = settings.get(key);
+            return "1".equals(value) || "true".equalsIgnoreCase(value);
+        } catch (Exception e) {
+            return false;
         }
     }
 
