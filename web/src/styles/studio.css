@@ -18,13 +18,26 @@
 /* ---------------- 左区：标识 + 图标栏 + 二级列表 ---------------- */
 
 .studio-left {
+  position: relative;
   flex: none;
   display: flex;
   flex-direction: column;
   min-height: 0;
   background: var(--monet-surface-container-low);
-  /* 左区与主内容之间唯一的一条竖线：从 logo 右缘贯穿到底。 */
-  border-right: 1px solid var(--monet-outline-variant);
+}
+
+/* 左区与主内容之间的 2px 竖线：从 logo 右缘贯穿到底。用伪元素画，
+   不占布局宽度。 */
+.studio-left::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--monet-outline);
+  pointer-events: none;
+  z-index: 3;
 }
 
 .studio-brand {
@@ -62,6 +75,8 @@
   gap: 2px;
   padding: 8px 6px;
   background: transparent;
+  /* 图标栏与二级列表之间的 1px 分隔；inset 阴影不改变栏宽。 */
+  box-shadow: inset -1px 0 0 var(--monet-outline);
   transition: width 150ms var(--ease);
 }
 
@@ -2384,8 +2399,7 @@
     transition: transform 200ms var(--ease);
     padding-top: env(safe-area-inset-top);
     padding-bottom: env(safe-area-inset-bottom);
-    /* 抽屉边缘的竖线就是桌面那条左区右缘线。 */
-    border-right: 1px solid var(--monet-outline-variant);
+    /* 抽屉右缘沿用左区的 2px 竖线（.studio-left::after），这里只留投影。 */
     box-shadow: 2px 0 18px rgba(0, 0, 0, 0.3);
   }
 
