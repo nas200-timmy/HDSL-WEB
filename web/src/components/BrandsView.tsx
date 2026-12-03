@@ -33,6 +33,12 @@ import {
   TerminalIcon,
 } from "../components/icons";
 import { useMobileLayout } from "../hooks";
+import {
+  OPENCODE_VERSION_LINES,
+  splitOpencodeVersions,
+  visibleOpencodeVersions,
+  type OpencodeVersionLine,
+} from "../opencodeVersions";
 import { WINDOWS_TESTED_ZCODE, compareZcodeVersion, isNewerThanWindowsTested, isWindowsTestedZcode } from "../zcodeVersion";
 import { isNodeMissing, requestNodeInstall, requireNode } from "../setupGate";
 import { I18N } from "../i18n";
@@ -185,7 +191,9 @@ export function fallbackTuiBrand(external: ExternalInstance[]): BrandId {
 ///
 /// OpenCode 1.x installs `opencode-ai`; 2.x installs `@opencode/cli` but serves
 /// an SPA the panel builds from source, so choosing a 2.x version changes both
-/// the install path and the run mode. Grouping the picker keeps that visible.
+/// the install path and the run mode. Grouping the picker keeps that visible,
+/// and the 2.x line comes **first**: a user opening "install new version" wants
+/// the latest line, not a screen of old 1.x/0.x releases.
 function VersionOptions({
   brand,
   versions,
@@ -206,21 +214,19 @@ function VersionOptions({
       </>
     );
   }
-  const major = (version: string) => Number.parseInt(version.split(".")[0] ?? "0", 10) || 0;
-  const one = versions.filter((version) => major(version) < 2);
-  const two = versions.filter((version) => major(version) >= 2);
+  const lines = splitOpencodeVersions(versions);
   return (
     <>
-      {one.length > 0 && (
-        <optgroup label="1.x（opencode-ai）">
-          {one.map((version) => (
+      {lines["2.x"].length > 0 && (
+        <optgroup label="2.x（源码构建 · 需 Bun）">
+          {lines["2.x"].map((version) => (
             <option key={version} value={version}>{render(version)}</option>
           ))}
         </optgroup>
       )}
-      {two.length > 0 && (
-        <optgroup label="2.x（源码构建 · 需 Bun）">
-          {two.map((version) => (
+      {lines["1.x"].length > 0 && (
+        <optgroup label="1.x 及更早（opencode-ai）">
+          {lines["1.x"].map((version) => (
             <option key={version} value={version}>{render(version)}</option>
           ))}
         </optgroup>
@@ -721,6 +727,8 @@ function VersionCard({
 }) {
   const [query, setQuery] = useState("");
   const [picked, setPicked] = useState<string | null>(null);
+  /// 仅 OpenCode：可以按版本线隐藏整组（默认两条线都显示，2.x 在前）。
+  const [hiddenLines, setHiddenLines] = useState<ReadonlySet<OpencodeVersionLine>>(() => new Set());
   // 证书不受信任时的"我确认"：点了只会开一个限时窗口，不是永久开关。
   const [trusting, setTrusting] = useState(false);
   /// 删除一个已安装的版本：只移除磁盘上的目录，不碰任何实例的配置。
@@ -889,6 +897,12 @@ function VersionCard({
     if (!q) return all;
     return all.filter((v) => v.toLowerCase().includes(q));
   }, [versions, q]);
+  /// 搜索先筛目录，版本线开关再筛掉整组：两条线都有各自的安装包与运行方式。
+  const lineCatalog = useMemo(() => splitOpencodeVersions(catalog), [catalog]);
+  const selectable = useMemo(
+    () => (brand === "opencode" ? visibleOpencodeVersions(catalog, hiddenLines) : catalog),
+    [brand, catalog, hiddenLines],
+  );
 
   const installed = versions?.releases ?? [];
 
@@ -897,9 +911,26 @@ function VersionCard({
   const unsupported = versions?.supported === false;
   const unsupportedReason = versions?.reason ?? "";
 
-  /// 下拉当前值：默认选 /versions 的 latest
-  const selected = picked ?? versions?.latest ?? catalog[0] ?? "";
+  /// 下拉当前值：默认选 /versions 的 latest；OpenCode 隐藏某条线后，选择跟着落到
+  /// 仍可见的版本上，避免「下拉显示 2.x、实际提交却是被隐藏的 1.x」。
+  const selected = (() => {
+    if (brand !== "opencode") return picked ?? versions?.latest ?? catalog[0] ?? "";
+    if (picked && selectable.includes(picked)) return picked;
+    if (versions?.latest && selectable.includes(versions.latest)) return versions.latest;
+    return selectable[0] ?? "";
+  })();
   const selectedInstalled = installed.some((r) => r.version === selected);
+
+  /// 隐藏/显示一条 OpenCode 版本线；隐藏到当前选择时，把选择挪到仍可见的最新版本。
+  const toggleLine = (line: OpencodeVersionLine) => {
+    const next = new Set(hiddenLines);
+    if (next.has(line)) next.delete(line);
+    else next.add(line);
+    setHiddenLines(next);
+    if (brand !== "opencode") return;
+    const nextVisible = visibleOpencodeVersions(catalog, next);
+    if (selected && !nextVisible.includes(selected)) setPicked(nextVisible[0] ?? null);
+  };
   const hermesLatestRequirement = brand === "hermes"
     ? versions?.nodeRequirements?.[versions?.latest ?? ""]
     : undefined;
@@ -1183,6 +1214,39 @@ function VersionCard({
               value={query}
               onChange={(e) => setQuery(e.target.value)}
             />
+            {/* OpenCode 两条发行线都能整组隐藏：想装 2.x 的人不必再翻 1.x/0.x。 */}
+            {brand === "opencode" && (
+              <span
+                role="group"
+                aria-label="OpenCode 版本线"
+                style={{ display: "inline-flex", gap: 4, flex: "none" }}
+              >
+                {OPENCODE_VERSION_LINES.map((line) => {
+                  const shown = !hiddenLines.has(line);
+                  return (
+                    <button
+                      key={line}
+                      type="button"
+                      className="tool-btn ripple-host"
+                      aria-pressed={shown}
+                      title={`${shown ? "隐藏" : "显示"} OpenCode ${line} 版本组`}
+                      style={shown
+                        ? {
+                            background: "var(--monet-secondary-container)",
+                            color: "var(--monet-on-secondary-container)",
+                          }
+                        : undefined}
+                      onClick={() => toggleLine(line)}
+                    >
+                      {line}
+                      <span className="tag plain" style={{ marginLeft: 4 }}>
+                        {lineCatalog[line].length}
+                      </span>
+                    </button>
+                  );
+                })}
+              </span>
+            )}
             {/* 显式高度：不设时个别引擎对 auto 高度的 select 测量有偏差，会在行内上浮 */}
             <select
               className="input"
@@ -1192,7 +1256,7 @@ function VersionCard({
             >
               <VersionOptions
                 brand={brand}
-                versions={catalog}
+                versions={selectable}
                 render={(v) =>
                   versionOption(
                     v,
@@ -1201,7 +1265,7 @@ function VersionCard({
                     versions?.nodeRequirements?.[v],
                   )}
               />
-              {catalog.length === 0 && <option value="">{I18N["search.no_results_found"]}</option>}
+              {selectable.length === 0 && <option value="">{I18N["search.no_results_found"]}</option>}
             </select>
             <button
               className="btn btn-raised ripple-host"
@@ -1233,6 +1297,19 @@ function VersionCard({
               {cooling ? `冷却 ${fmtRemaining(cooldownUntil - clock)}` : I18N["button.refresh"]}
             </button>
           </div>
+          {brand === "opencode" && (
+            <p
+              style={{
+                margin: 0,
+                padding: "0 2px",
+                fontSize: 11,
+                lineHeight: 1.5,
+                color: "var(--monet-on-surface-variant)",
+              }}
+            >
+              2.x（源码构建）已置顶；点 2.x / 1.x 按钮可隐藏对应版本组。
+            </p>
+          )}
 
           {brand === "pi-web" && (
             <div className="hint" style={{ display: "grid", gap: 4, fontSize: 12, lineHeight: 1.6 }}>

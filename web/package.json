@@ -12,6 +12,7 @@
     "typecheck": "tsc --noEmit",
     "test:studio-media": "node --test test/jobMedia.test.ts",
     "test:brand-groups": "node --test test/brandGroups.test.ts",
+    "test:opencode-versions": "node --test test/opencodeVersions.test.ts",
     "preview": "vite preview",
     "compat": "node scripts/compat-check.mjs && es-check es2020 'dist/assets/*.js' --module && es-check es5 ../src/main/resources/web-legacy/poll.js"
   },
