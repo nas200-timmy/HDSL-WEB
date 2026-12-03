@@ -150,6 +150,12 @@ public final class BrandRuntime {
     private static final Pattern OCTOP_UVICORN =
             Pattern.compile("Uvicorn running on http://127\\.0\\.0\\.1:(\\d+)");
 
+    /// ComfyUI's readiness announcement (`To see the GUI go to:
+    /// http://127.0.0.1:<port>`, printed once the server is bound).
+    private static final Pattern COMFY_GUI =
+            Pattern.compile("To see the GUI go to: http://127\\.0\\.0\\.1:(\\d+)");
+
+
     /// Where pre-allocated ports for brands that cannot pick their own are
     /// drawn from — outside the dsh pool (3081–4081) so the two never fight.
     private static final int ALLOC_RANGE_START = 20000;
@@ -221,6 +227,26 @@ public final class BrandRuntime {
     public static boolean isRunning(String id) {
         Process process = PROCESSES.get(id);
         return process != null && process.isAlive();
+    }
+
+    /// Test seam: pretend an instance is running on a port without spawning a
+    /// process. The handoff tests need a running ComfyUI instance and a running
+    /// agent instance, and launching either is not what they are about.
+    static void bindRunningForTests(String id, int port) {
+        STATES.put(id, State.RUNNING);
+        PORTS.put(id, port);
+    }
+
+    /// Test seam: forget every in-memory trace of an instance.
+    static void clearForTests(String id) {
+        PROCESSES.remove(id);
+        STATES.remove(id);
+        ERRORS.remove(id);
+        READY.remove(id);
+        BRANDS.remove(id);
+        STOPPING.remove(id);
+        LOCKS.remove(id);
+        PORTS.remove(id);
     }
 
     /// One live brand web process as the panel's caller identification sees it
@@ -326,6 +352,9 @@ public final class BrandRuntime {
             // Declared here so the readiness half (after the catch) can record the
             // runtime this launch actually used.
             org.jackhuang.hmcl.dsh.DshNodeRuntime resolvedNode = null;
+            // May be moved to the embedded Studio version by the developer
+            // reload below; the launch and its bookkeeping must agree.
+            BrandInstance selected = instance;
             try {
                 Files.createDirectories(logFile.getParent());
                 Files.createDirectories(workspace);
@@ -336,14 +365,46 @@ public final class BrandRuntime {
                 if (brand == Brand.OCTOP) {
                     ensureOctopInitialized(packageDir, home, logFile);
                 }
+                Path dataDir = home.resolve("data");
+                if (brand == Brand.COMFY) {
+                    Files.createDirectories(dataDir);
+                }
+                if (brand == Brand.STUDIO && StudioSource.devReload()) {
+                    // 隐藏的开发者开关（HDSL_STUDIO_DEV_RELOAD=1）：不面向用户，
+                    // 只为高频重建面板 jar 看效果。默认关闭；正式升级走显式的
+                    // 安装/升级流程（release.json 绑定的版本 + 哈希）。
+                    Path brandRoot = packageDir.getParent().getParent();
+                    String embeddedVersion = StudioSource.embeddedVersion();
+                    if (embeddedVersion != null) {
+                        try {
+                            packageDir = BrandInstaller.refreshEmbeddedStudio(
+                                    embeddedVersion, brandRoot);
+                            if (!embeddedVersion.equals(instance.version())) {
+                                selected = instance.withVersion(embeddedVersion);
+                                manager.update(selected);
+                            }
+                        } catch (BrandException e) {
+                            throw new IOException("developer Studio reload failed: "
+                                    + e.getMessage(), e);
+                        }
+                    }
+                }
+                // The rest of the launch uses the instance the developer reload
+                // may have just moved to the embedded version.
+                final BrandInstance launchInstance = selected;
+                if (brand == Brand.COMFY) {
+                    // With an explicit --base-directory ComfyUI lists custom_nodes
+                    // before it creates anything; the standard layout has to exist.
+                    for (String sub : List.of("custom_nodes", "models", "output", "input", "user")) {
+                        Files.createDirectories(dataDir.resolve(sub));
+                    }
+                }
                 plan = brand == Brand.HERMES
-                        ? hermesPlan(manager, instance, packageDir)
+                        ? hermesPlan(manager, launchInstance, packageDir)
                         : brand == Brand.PI_WEB
-                                ? piWebPlan(manager, instance, packageDir)
-                                : plan(brand, packageDir, instance, publicHost);
-                ProcessBuilder builder = new ProcessBuilder(
-                        org.jackhuang.hmcl.util.platform.Privileges.asAgent(
-                                Executables.startable(plan.command())));
+                                ? piWebPlan(manager, launchInstance, packageDir)
+                                : plan(brand, packageDir, launchInstance, publicHost, dataDir);
+                ProcessBuilder builder = new ProcessBuilder(plan.command());
                 builder.directory(workspace.toFile());
                 builder.redirectErrorStream(true);
                 // The tool's own state lives under its HOME, which is the
@@ -369,16 +430,16 @@ public final class BrandRuntime {
                 // A bound panel account arrives as environment variables; Kimi
                 // and Pi additionally get a stashed config file in the instance
                 // home. The key itself stays in the process environment.
-                java.util.Map<String, String> accountEnv = BrandAccounts.environment(brand, instance);
+                java.util.Map<String, String> accountEnv = BrandAccounts.environment(brand, launchInstance);
                 if (brand == Brand.KIMI || brand == Brand.PI_WEB) {
                     org.jackhuang.hmcl.dsh.DshAccount account =
-                            BrandAccounts.find(instance.accountId());
+                            BrandAccounts.find(launchInstance.accountId());
                     if (account != null) {
                         java.util.List<String> catalog =
                                 org.jackhuang.hmcl.dsh.AccountModels.list(account.key());
                         java.util.Map<String, String> fileEnv = brand == Brand.KIMI
-                                ? KimiAccountConfig.prepare(instance.id(), home, account, catalog)
-                                : PiAccountConfig.prepare(instance.id(), home, account, catalog);
+                                ? KimiAccountConfig.prepare(launchInstance.id(), home, account, catalog)
+                                : PiAccountConfig.prepare(launchInstance.id(), home, account, catalog);
                         if (!fileEnv.isEmpty()) {
                             accountEnv = fileEnv;
                         }
@@ -411,7 +472,7 @@ public final class BrandRuntime {
                 // behaviour, because a brand that does not need Node must not
                 // be blocked by it.
                 org.jackhuang.hmcl.dsh.NodeSelection selection =
-                        org.jackhuang.hmcl.dsh.NodeSelection.parse(instance.nodeRuntime());
+                        org.jackhuang.hmcl.dsh.NodeSelection.parse(launchInstance.nodeRuntime());
                 String fallback = nodeFallback(brand);
                 org.jackhuang.hmcl.dsh.NodeSelection effective = selection.isInherit()
                         ? org.jackhuang.hmcl.dsh.NodeSelection.parse(fallback)
@@ -434,7 +495,7 @@ public final class BrandRuntime {
                 if (resolvedNode != null) {
                     String declared = dataDir == null
                             ? null
-                            : BrandNodeRequirement.of(dataDir, brand, instance.version());
+                            : BrandNodeRequirement.of(dataDir, brand, launchInstance.version());
                     if (declared != null
                             && !org.jackhuang.hmcl.dsh.NodeSemver.satisfies(
                                     resolvedNode.nodeVersion(), declared)
@@ -484,9 +545,42 @@ public final class BrandRuntime {
                 // or `.venv`); naming the panel's would shadow it for any child
                 // that reads PYTHON.
                 org.jackhuang.hmcl.dsh.BootstrapEnvironment.apply(builder, !brand.providesPython());
+                // Resolved **after** the environment is final, against the PATH the child will
+                // actually see. Resolving earlier used the panel's own PATH, where the system Node
+                // (`/opt/node/bin`, 22.x) usually comes first: the launch then reported the managed
+                // runtime while the process ran on the system one. Measured 2026-11-30 —
+                // better-sqlite3 built on Node 26 (ABI 147) died under Node 22 (ABI 127) with
+                // ERR_DLOPEN_FAILED, and the log said "with exact Node.js 26.13.1" all along.
+                List<String> resolvedCommand = Executables.startable(
+                        plan.command(), builder.environment().get("PATH"));
+                // The invariant this whole file depends on: when a managed runtime was chosen, the
+                // program that starts must live inside it. It is written as a warning rather than a
+                // refusal because some brands name a script on purpose — but a bare program name
+                // that resolves outside the runtime is how a brand ran on the system Node while
+                // the line above announced the managed one (2026-11-30).
+                if (resolvedNode != null && !resolvedCommand.isEmpty()
+                        && !resolvedCommand.get(0)
+                                .startsWith(resolvedNode.binDirectory().toString())) {
+                    LOG.warning("brand launch " + brand.id() + "/" + id + ": "
+                            + resolvedCommand.get(0) + " is outside the managed runtime "
+                            + resolvedNode.binDirectory() + " (Node "
+                            + resolvedNode.nodeVersion() + "); the process will run on whatever"
+                            + " that path is");
+                }
+                builder.command(org.jackhuang.hmcl.util.platform.Privileges.asAgent(resolvedCommand));
                 process = builder.start();
+                if (brand == Brand.STUDIO) {
+                    // 启动即交接：写 JSON 到子进程 stdin 后关闭，Studio 读一次。
+                    try (var stdin = process.getOutputStream()) {
+                        stdin.write(StudioSource.handoffJson(launchInstance.id())
+                                .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                        stdin.flush();
+                    } catch (Exception e) {
+                        LOG.warning("Studio handoff failed for " + id + ": " + e.getMessage());
+                    }
+                }
                 if (!accountEnv.isEmpty()) {
-                    BrandAccounts.markApplied(instance.id(), instance.accountId());
+                    BrandAccounts.markApplied(launchInstance.id(), launchInstance.accountId());
                 }
             } catch (IOException e) {
                 STATES.put(id, State.ERROR);
@@ -496,11 +590,12 @@ public final class BrandRuntime {
                 return new Status(State.ERROR, reason);
             }
 
+            final BrandInstance launched = selected;
             PROCESSES.put(id, process);
             CompletableFuture<Integer> ready = new CompletableFuture<>();
             READY.put(id, ready);
             Thread pump = new Thread(
-                    () -> pumpLines(brand, id, process, log, logFile, ready, OpenCodeSource.isV2(instance.version())), brand.id() + "-log-" + id);
+                    () -> pumpLines(brand, id, process, log, logFile, ready, OpenCodeSource.isV2(launched.version())), brand.id() + "-log-" + id);
             pump.setDaemon(true);
             pump.start();
 
@@ -508,14 +603,16 @@ public final class BrandRuntime {
                     ? awaitOctopHealth(id, process, plan.port())
                     : brand == Brand.HERMES
                             ? awaitHermesHealth(id, process, plan.port())
-                            : brand == Brand.PI_WEB
-                                    ? awaitPiWebReady(id, process, plan.port(), plan.companionPort())
-                                    : awaitReady(brand, id, process, ready);
+                            : brand == Brand.STUDIO
+                                    ? awaitStudioHealth(id, process, plan.port())
+                                    : brand == Brand.PI_WEB
+                                            ? awaitPiWebReady(id, process, plan.port(), plan.companionPort())
+                                            : awaitReady(brand, id, process, ready);
             READY.remove(id);
             if (port != null) {
                 PORTS.put(id, port);
                 try {
-                    manager.update(instance.withLastPort(port));
+                    manager.update(launched.withLastPort(port));
                 } catch (BrandException e) {
                     LOG.warning("Instance " + id + " came up but its port could not be saved", e);
                 }
@@ -609,10 +706,62 @@ public final class BrandRuntime {
     /// names its brand and has no instance of its own.
     public static @Nullable Brand brandForMount(String mountId) {
         Brand reserved = Brand.fromId(mountId);
-        if (reserved != null && reserved.supportsLastResort() && LOCKED_SURVIVORS.containsKey(reserved)) {
+        if (reserved != null && reserved.supportsLastResort()
+                && (LOCKED_SURVIVORS.containsKey(reserved) || soleInstanceOf(reserved) != null)) {
             return reserved;
         }
         return brandOf(mountId);
+    }
+
+    /// The instance a brand's fixed door names when nothing else picks one.
+    ///
+    /// A fixed-mount brand is limited to one instance (see `BrandApiServlet#createInstance`), so the
+    /// door can name it without a survivor having been configured first. `null` when there is no
+    /// instance, or — defensively — more than one, where the alias would be ambiguous.
+    ///
+    /// @param brand the brand behind the door
+    /// @return its only instance id, or `null`
+    static @Nullable String soleInstanceOf(Brand brand) {
+        String found = null;
+        for (java.util.Map.Entry<String, Brand> entry : BRANDS.entrySet()) {
+            if (entry.getValue() != brand) {
+                continue;
+            }
+            if (found != null) {
+                return null;
+            }
+            found = entry.getKey();
+        }
+        if (found != null) {
+            return found;
+        }
+        // `BRANDS` only knows what this process launched, and a fixed door has to answer while the
+        // instance is stopped too — otherwise opening it after a restart reports "instance not
+        // found" instead of the instance's own "not running" page. The directories are the durable
+        // answer.
+        Path root = dataDir;
+        if (root == null) {
+            return null;
+        }
+        Path instances = root.resolve("brands").resolve(brand.id()).resolve("instances");
+        if (!Files.isDirectory(instances)) {
+            return null;
+        }
+        try (java.util.stream.Stream<Path> entries = Files.list(instances)) {
+            for (Path instance : entries.filter(Files::isDirectory).toList()) {
+                if (!Files.isRegularFile(instance.resolve("instance.json"))) {
+                    continue;
+                }
+                if (found != null) {
+                    return null;
+                }
+                found = instance.getFileName().toString();
+            }
+        } catch (IOException e) {
+            LOG.warning("Could not list the " + brand.id() + " instances under " + instances, e);
+            return null;
+        }
+        return found;
     }
 
     /// The target a mount id resolves to: normally the instance id, but a
@@ -623,6 +772,10 @@ public final class BrandRuntime {
             String survivor = LOCKED_SURVIVORS.get(reserved);
             if (survivor != null) {
                 return survivor;
+            }
+            String sole = soleInstanceOf(reserved);
+            if (sole != null) {
+                return sole;
             }
         }
         return mountId;
@@ -717,6 +870,13 @@ public final class BrandRuntime {
         KimiAccountConfig.restore(id);
         PiAccountConfig.restore(id);
         Process process = PROCESSES.get(id);
+        // The handle, not the port: what this method can reach is whatever was started under
+        // `process`. A shim that already exited, or a child that daemonized, is invisible here —
+        // and that is precisely the case where "stop" looks like it did nothing.
+        LOG.info("stopping brand instance " + id + ": "
+                + (process == null ? "no process handle"
+                        : "pid " + process.pid() + (process.isAlive() ? "" : " (already exited)"))
+                + ", stopWait=" + stopWaitSecondsOf(id) + "s");
         if (process == null) {
             // No output pump is watching this instance, so nothing else will
             // consume the flag.
@@ -736,6 +896,8 @@ public final class BrandRuntime {
         // process actually holding the port is its child: take the tree down, not
         // just the handle we kept.
         ProcessTree.terminate(process, stopWaitSecondsOf(id));
+        LOG.info("stopped brand instance " + id
+                + ": state=STOPPED (this records the request, not that the port was released)");
         PROCESSES.remove(id);
         // Deliberately leave STOPPING in place: the pump reaches EOF only after
         // the last process holding the pipe is gone, which can be after this
@@ -777,6 +939,13 @@ public final class BrandRuntime {
     /// bypass switch, port environment) is directly testable.
     static LaunchPlan plan(Brand brand, Path packageDir, BrandInstance instance,
                            @Nullable String publicHost) throws IOException {
+        return plan(brand, packageDir, instance, publicHost, null);
+    }
+
+    /// The same with the instance's data directory (`<home>/data`), which the
+    /// image brands use as their model/output root so a reinstall keeps it.
+    static LaunchPlan plan(Brand brand, Path packageDir, BrandInstance instance,
+                           @Nullable String publicHost, @Nullable Path dataDir) throws IOException {
         List<String> command = new ArrayList<>();
         switch (brand) {
             case KIMI -> {
@@ -787,8 +956,11 @@ public final class BrandRuntime {
                 command.add("0");
                 command.add("--host");
                 command.add("127.0.0.1");
-                String host = publicHost == null ? "" : publicHost.trim();
-                if (!host.isEmpty()) {
+                // stripPort("") answers null; a panel without a public host has no
+                // allowlist entry to add, which is the whole point of the null case.
+                String host = org.jackhuang.hmcl.web.http.HostHeaders.stripPort(
+                        publicHost == null ? "" : publicHost.trim());
+                if (host != null && !host.isEmpty()) {
                     // The DNS-rebinding guard: the browser reaches the instance
                     // through the panel's own host, so that host must be allowed.
                     command.add("--allowed-host");
@@ -883,10 +1055,60 @@ public final class BrandRuntime {
                 environment.put("PYTHONDONTWRITEBYTECODE", "1");
                 return new LaunchPlan(List.copyOf(command), java.util.Map.copyOf(environment), port);
             }
+            case COMFY -> {
+                int port = allocatePort();
+                Path main = packageDir.resolve("app/main.py");
+                if (!Files.isRegularFile(main)) {
+                    throw new IOException("ComfyUI entry not found: " + main);
+                }
+                command.add(packageDir.resolve("venv/bin/python").toString());
+                command.add(main.toString());
+                command.add("--cpu");
+                command.add("--listen");
+                command.add("127.0.0.1");
+                command.add("--port");
+                command.add(String.valueOf(port));
+                command.add("--base-directory");
+                command.add((dataDir != null ? dataDir : packageDir.resolve("data")).toString());
+                command.add("--disable-auto-launch");
+                return new LaunchPlan(List.copyOf(command), Map.of("PYTHONDONTWRITEBYTECODE", "1"), port);
+            }
             case HERMES -> throw new IOException(
                     "Hermes is launched through its generated wrapper; see hermesPlan");
             case PI_WEB -> throw new IOException(
                     "PI WEB is launched through its generated wrapper; see piWebPlan");
+            case STUDIO -> {
+                // docs/studio.md §1.1 实例契约：--port --data --mode managed
+                // --launch-token，监听 127.0.0.1，就绪探测 GET /api/health。
+                int port = allocatePort();
+                Path jar = packageDir.resolve(brand.installMarker());
+                if (!Files.isRegularFile(jar)) {
+                    throw new IOException("Studio jar not found: " + jar);
+                }
+                command.add(StudioSource.javaExecutable().toString());
+                command.add("-jar");
+                command.add(jar.toString());
+                command.add("--port");
+                command.add(String.valueOf(port));
+                command.add("--data");
+                command.add((dataDir != null ? dataDir : packageDir.resolve("data")).toString());
+                command.add("--mode");
+                command.add("managed");
+                command.add("--launch-token");
+                command.add(StudioSource.token(instance.id()));
+                // 账户继承：Studio 启动时回到 loopback 上取面板账户（只此一项，
+                // 由启动令牌 + 实例 id 校验）。地址绑定在主连接器启动之后。
+                Map<String, String> environment = new LinkedHashMap<>();
+                environment.put("HDSL_STUDIO_INSTANCE", instance.id());
+                // 账户与 ComfyUI 实例走 stdin 一次性交接（见 StudioSource.handoffJson），
+                // 不需要 Studio 再回头请求面板。
+                environment.put("HDSL_STUDIO_HANDOFF", "1");
+                String panelBase = StudioSource.panelBase();
+                if (panelBase != null) {
+                    environment.put("HDSL_PANEL_URL", panelBase);
+                }
+                return new LaunchPlan(List.copyOf(command), Map.copyOf(environment), port);
+            }
             case QWEN, MIMO, MINIMAX -> throw new IOException(
                     brand.id() + " is a TUI brand; it has no web process to launch");
             default -> throw new IOException("unknown brand " + brand);
@@ -1217,6 +1439,7 @@ public final class BrandRuntime {
             case OPENCODE -> sourceUi ? OPENCODE_SERVE_LISTENING : OPENCODE_WEB_INTERFACE;
             case CLAUDE_WEB -> CLAUDE_WEB_LISTENING;
             case OCTOP -> OCTOP_UVICORN;
+            case COMFY -> COMFY_GUI;
             // Hermes announces nothing stable on stdout; readiness is its HTTP
             // status endpoint (see awaitHermesHealth). A pattern that can never
             // match keeps the pump free of a second contract.
@@ -1225,6 +1448,9 @@ public final class BrandRuntime {
             // answer that matters is its health endpoint plus the daemon socket;
             // the launch path polls those (see awaitPiWebReady).
             case PI_WEB -> NEVER_READY;
+            // Studio 的就绪探测是 HTTP 的 GET /api/health（docs/studio.md §1.1），
+            // 不走 stdout 行匹配——见 awaitStudioHealth。
+            case STUDIO -> NEVER_READY;
             // TUI brands never reach this path: the API refuses to launch a web
             // process for them. Keeping a never-matching pattern makes that
             // explicit for the compiler and for a future caller.
@@ -2178,6 +2404,48 @@ public final class BrandRuntime {
             }
         }
         ERRORS.put(id, "hermes did not become ready within " + HERMES_READY_TIMEOUT_SECONDS
+                + " seconds (" + lastError + ")");
+        STATES.put(id, State.ERROR);
+        return null;
+    }
+
+    /// Studio 的就绪探测：GET /api/health，docs/studio.md §1.1 的实例契约。
+    /// health 免认证（面板反代本身带 X-Studio-Token，对外的门在面板侧）。
+    private static @Nullable Integer awaitStudioHealth(String id, Process process, int port) {
+        HttpClient client = loopbackClient();
+        HttpRequest request = HttpRequest.newBuilder(
+                        URI.create("http://127.0.0.1:" + port + "/api/health"))
+                .timeout(Duration.ofSeconds(3))
+                .GET()
+                .build();
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(READY_TIMEOUT_SECONDS);
+        String lastError = "no answer yet";
+        while (System.nanoTime() < deadline) {
+            if (!process.isAlive()) {
+                return null;
+            }
+            try {
+                HttpResponse<String> response = client.send(request,
+                        HttpResponse.BodyHandlers.ofString());
+                if (response.statusCode() / 100 == 2
+                        && response.body().contains("\"status\":\"ok\"")) {
+                    return port;
+                }
+                lastError = "HTTP " + response.statusCode();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return null;
+            } catch (IOException e) {
+                lastError = e.getMessage() == null ? e.toString() : e.getMessage();
+            }
+            try {
+                Thread.sleep(500);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return null;
+            }
+        }
+        ERRORS.put(id, "studio did not become ready within " + READY_TIMEOUT_SECONDS
                 + " seconds (" + lastError + ")");
         STATES.put(id, State.ERROR);
         return null;

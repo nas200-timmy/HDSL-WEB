@@ -141,6 +141,44 @@ public final class BrandApiServlet extends HttpServlet {
             BrandRuntime.reconcile(manager);
             brands.put(brand, new PathRef(root, manager));
         }
+        // Instances created by a development panel pin `0.1.0-dev` (or another
+        // `-dev` string). The formal release has a versioned embedded jar, so
+        // move those instances to it once at boot, with their data directory
+        // untouched. A failed extraction leaves the legacy instance exactly as
+        // it was: the old release is still on disk and still launchable.
+        migrateLegacyStudioInstances();
+    }
+
+    /// Moves every Studio instance off a `-dev` version to the embedded release.
+    ///
+    /// Only the instance manifest changes; `home/data` (studio.db, assets,
+    /// provider keys) is never touched. The old release directory is kept for
+    /// rollback and for the audit trail — this is a migration, not a cleanup.
+    private void migrateLegacyStudioInstances() {
+        PathRef ref = brands.get(Brand.STUDIO);
+        String embedded = StudioSource.embeddedVersion();
+        if (ref == null || embedded == null) {
+            return;
+        }
+        for (BrandInstance instance : ref.manager().list()) {
+            if (!StudioSource.isLegacyVersion(instance.version())) {
+                continue;
+            }
+            if (BrandRuntime.isRunning(instance.id())) {
+                continue;
+            }
+            try {
+                BrandInstaller.install(Brand.STUDIO, embedded, ref.root(),
+                        (message, fraction) -> {
+                        });
+                ref.manager().update(instance.withVersion(embedded));
+                LOG.info("Migrated Studio instance " + instance.id() + " from "
+                        + instance.version() + " to " + embedded + " (data kept in place)");
+            } catch (BrandException e) {
+                LOG.warning("Could not migrate Studio instance " + instance.id() + " from "
+                        + instance.version() + ": " + e.getMessage());
+            }
+        }
     }
 
     @Override
@@ -185,6 +223,8 @@ public final class BrandApiServlet extends HttpServlet {
             JsonObject entry = new JsonObject();
             entry.addProperty("id", brand.id());
             entry.addProperty("kind", brand.kind().name().toLowerCase(java.util.Locale.ROOT));
+            entry.addProperty("category", brand.category().id());
+            entry.addProperty("categoryLabel", brand.category().label());
             entry.addProperty("web", brand.hasWeb());
             entry.addProperty("terminal", brand.hasTerminal());
             String reason = brand.notInstallableReason(OperatingSystem.CURRENT_OS);
@@ -215,6 +255,11 @@ public final class BrandApiServlet extends HttpServlet {
         }
         if (segments.length == 1 && "releases".equals(segments[0]) && "GET".equals(request.getMethod())) {
             releases(brand, ref, response);
+            return;
+        }
+        if (segments.length == 2 && "releases".equals(segments[0])
+                && "DELETE".equals(request.getMethod())) {
+            deleteRelease(brand, ref, segments[1], request, response);
             return;
         }
         if (segments.length >= 1 && "install".equals(segments[0])) {
@@ -256,6 +301,10 @@ public final class BrandApiServlet extends HttpServlet {
             }
             if (segments.length == 3 && "stop".equals(segments[2]) && "POST".equals(request.getMethod())) {
                 stop(brand, ref, request, response, id);
+                return;
+            }
+            if (segments.length == 3 && "upgrade".equals(segments[2]) && "POST".equals(request.getMethod())) {
+                upgradeStudio(brand, ref, request, response, id);
                 return;
             }
             if (segments.length == 3 && "open".equals(segments[2]) && "GET".equals(request.getMethod())) {
@@ -398,17 +447,64 @@ public final class BrandApiServlet extends HttpServlet {
             }
         }
         JsonArray installed = new JsonArray();
+        boolean embeddedInstalled = false;
+        String embeddedVersion = brand == Brand.STUDIO ? StudioSource.embeddedVersion() : null;
+        String embeddedSha256 = brand == Brand.STUDIO ? StudioSource.embeddedSha256() : null;
         for (BrandInstaller.Release release : BrandInstaller.releases(brand, ref.root())) {
             JsonObject item = new JsonObject();
             item.addProperty("version", release.version());
             item.addProperty("current", release.current());
             addReleaseAudit(item, brand, java.nio.file.Path.of(release.path()));
             addNodeRequirement(item, brand, ref, release.version());
+            if (brand == Brand.STUDIO) {
+                BrandInstaller.StudioReleaseInfo audit =
+                        BrandInstaller.studioReleaseInfo(java.nio.file.Path.of(release.path()));
+                boolean exact = audit != null && embeddedVersion != null
+                        && embeddedVersion.equals(audit.version())
+                        && embeddedSha256 != null && embeddedSha256.equals(audit.sha256());
+                if (exact) {
+                    embeddedInstalled = true;
+                }
+                item.addProperty("embedded", exact);
+                if (audit != null) {
+                    item.addProperty("sha256", audit.sha256());
+                }
+            }
             installed.add(item);
         }
         body.add("releases", installed);
         String def = defaultVersion(brand, ref);
         body.add("default", def == null ? JsonNull.INSTANCE : new com.google.gson.JsonPrimitive(def));
+        if (brand == Brand.STUDIO) {
+            JsonObject studio = new JsonObject();
+            if (embeddedVersion == null) {
+                studio.add("embeddedVersion", JsonNull.INSTANCE);
+            } else {
+                studio.addProperty("embeddedVersion", embeddedVersion);
+            }
+            if (embeddedSha256 == null) {
+                studio.add("embeddedSha256", JsonNull.INSTANCE);
+            } else {
+                studio.addProperty("embeddedSha256", embeddedSha256);
+            }
+            studio.addProperty("embeddedInstalled", embeddedInstalled);
+            studio.addProperty("updateAvailable", embeddedVersion != null && !embeddedInstalled);
+            body.add("studio", studio);
+        }
+        // Single-instance state travels with the version list because that is
+        // what the instance card already reads: the create row can then disable
+        // itself and explain why, without a second policy request.
+        List<BrandInstance> currentInstances = ref.manager().list();
+        BrandPolicy.Entry policyEntry = policy.reconcile(brand,
+                currentInstances.stream().map(BrandInstance::id).toList());
+        body.addProperty("singleInstance", policyEntry.singleInstance());
+        if (policyEntry.survivor() == null) {
+            body.add("survivor", JsonNull.INSTANCE);
+        } else {
+            body.addProperty("survivor", policyEntry.survivor());
+        }
+        body.addProperty("needsSurvivorChoice", policy.needsSurvivorChoice(brand,
+                currentInstances.stream().map(BrandInstance::id).toList()));
         body.addProperty("supported", true);
         Json.writePreservingNulls(response, body);
     }
@@ -427,6 +523,95 @@ public final class BrandApiServlet extends HttpServlet {
         JsonObject body = new JsonObject();
         body.add("releases", array);
         Json.write(response, body);
+    }
+
+    /// Removes an installed release from disk.
+    ///
+    /// The panel could install a release but never delete one: a build that turned out broken stayed
+    /// for good, and the only way out was a shell on the host. Two states are refused because
+    /// removing the directory would leave an instance that can never start again — an instance still
+    /// pinned to that version, and the `current` pointer.
+    private void deleteRelease(Brand brand, PathRef ref, String version,
+                               HttpServletRequest request, HttpServletResponse response)
+            throws IOException {
+        Path releases = ref.root().resolve("releases").normalize();
+        Path target = releases.resolve(version).normalize();
+        if (!target.startsWith(releases) || target.equals(releases)) {
+            Json.error(response, HttpServletResponse.SC_BAD_REQUEST, "invalid version");
+            return;
+        }
+        if (!Files.isDirectory(target)) {
+            Json.error(response, HttpServletResponse.SC_NOT_FOUND,
+                    "release_not_installed: " + version);
+            return;
+        }
+        for (BrandInstance instance : ref.manager().list()) {
+            if (brand.id().equals(instance.brand()) && version.equals(instance.version())) {
+                Json.error(response, HttpServletResponse.SC_CONFLICT,
+                        "release_in_use: instance " + instance.id() + " is on " + version
+                                + "; delete or move it first");
+                return;
+            }
+        }
+        // The `current` pointer is the panel's own bookkeeping, so deleting the release it names is
+        // allowed — refusing it forced "install something else first", which is busywork when all the
+        // operator wants is the disk back. The pointer moves to the newest remaining release, or goes
+        // away when this was the last one.
+        boolean wasCurrent = false;
+        Path successor = null;
+        for (BrandInstaller.Release release : BrandInstaller.releases(brand, ref.root())) {
+            if (release.version().equals(version)) {
+                wasCurrent = release.current();
+            } else if (successor == null) {
+                // releases() is newest-first and skips half-finished trees, so the first other
+                // entry is the newest usable one.
+                successor = Path.of(release.path());
+            }
+        }
+        long freed = directorySize(target);
+        org.jackhuang.hmcl.util.io.FileUtils.deleteDirectoryQuietly(target);
+        if (Files.exists(target)) {
+            Json.error(response, HttpServletResponse.SC_INTERNAL_SERVER_ERROR,
+                    "delete_failed: " + target + " is still there");
+            return;
+        }
+        if (wasCurrent) {
+            Path current = ref.root().resolve("current");
+            try {
+                if (successor != null) {
+                    org.jackhuang.hmcl.util.io.Links.pointAt(current, successor);
+                } else {
+                    java.nio.file.Files.deleteIfExists(current);
+                }
+            } catch (IOException e) {
+                // The release is gone either way; a stale pointer only means the brand page shows
+                // "no version installed" until the next install fixes it.
+                LOG.warning("Could not move the current pointer of " + brand.id() + " off "
+                        + version, e);
+            }
+        }
+        AuditLog.log(AuditLog.Channel.WEB, "brand.release.delete",
+                brand.id() + " " + version + " freed=" + freed, "success", null,
+                request.getRemoteAddr());
+        JsonObject body = new JsonObject();
+        body.addProperty("deleted", version);
+        body.addProperty("freedBytes", freed);
+        Json.write(response, body);
+    }
+
+    /// Bytes under `directory`, for the "this freed N GB" line.
+    private static long directorySize(Path directory) {
+        try (var walk = Files.walk(directory)) {
+            return walk.filter(Files::isRegularFile).mapToLong(path -> {
+                try {
+                    return Files.size(path);
+                } catch (IOException e) {
+                    return 0L;
+                }
+            }).sum();
+        } catch (IOException e) {
+            return 0L;
+        }
     }
 
     /// The `engines.node` a release declares, for the page's version card.
@@ -683,6 +868,19 @@ public final class BrandApiServlet extends HttpServlet {
         if (body == null) {
             return;
         }
+        // Single-instance enforcement lives here as well as in the page: the
+        // button is a hint, this is the rule. A second Studio instance would
+        // silently fork where studio.db, assets and provider keys live.
+        List<BrandInstance> existing = ref.manager().list();
+        BrandPolicy.Entry policyEntry = policy.reconcile(brand,
+                existing.stream().map(BrandInstance::id).toList());
+        if (policyEntry.singleInstance() && !existing.isEmpty()) {
+            Json.error(response, HttpServletResponse.SC_CONFLICT,
+                    "single_instance: " + brand.sourceLabel() + " is in single-instance mode and"
+                            + " already has an instance; open the existing instance, or turn"
+                            + " single-instance mode off in Settings -> Brand instances");
+            return;
+        }
         String name = stringField(body, "name");
         String version = stringField(body, "version");
         if (version != null) {
@@ -732,6 +930,18 @@ public final class BrandApiServlet extends HttpServlet {
             return;
         }
         BrandInstance created = ref.manager().create(name, version);
+        if (policyEntry.singleInstance()
+                && (policyEntry.survivor() == null || ref.manager().find(policyEntry.survivor()) == null)) {
+            // The first instance becomes the survivor, so the state the page
+            // reads next is explicit rather than "single mode, nobody chosen".
+            // A survivor deleted together with the last instance is repaired
+            // here too; otherwise the next instance would come back disabled.
+            try {
+                policy.set(brand, policyEntry.withSurvivor(created.id()));
+            } catch (IOException e) {
+                LOG.warning("Could not record the " + brand.id() + " survivor " + created.id(), e);
+            }
+        }
         if (!webEnabled) {
             created = created.withWebEnabled(false);
             ref.manager().update(created);
@@ -1018,11 +1228,120 @@ public final class BrandApiServlet extends HttpServlet {
         BrandRuntime.releaseTerminalGateway(ref.manager(), instance);
         BrandRuntime.Status status = BrandRuntime.launch(
                 brand, ref.manager(), instance,
-                org.jackhuang.hmcl.web.http.HostHeaders.stripPort(request.getHeader("Host")), packageDir);
+                // The **raw** Host, port included: a brand's own origin check compares the
+                // browser's Origin verbatim, and behind a panel on :3080 that origin is
+                // `https://host:3080`, not `https://host`. Brands that want a bare host strip it
+                // themselves (Kimi's --allowed-host).
+                request.getHeader("Host"), packageDir);
         AuditLog.log(AuditLog.Channel.WEB, "brand.instance.launch", brand.id() + "/" + id,
                 AuthFilter.selfDirected(request, brand.id(), id) ? "self_launch" : "success",
                 actorOf(request), request.getRemoteAddr());
         writeStatus(response, status);
+    }
+
+    /// Upgrades one Studio instance to the jar this panel build carries.
+    ///
+    /// Unlike the other brands, Studio has exactly one available release — the
+    /// embedded one. "Upgrade" therefore means: extract the new release (the
+    /// install state is version + hash), repoint the instance manifest, and
+    /// restart it if it was running. The instance's data directory is never
+    /// touched: studio.db, assets and provider keys stay where they were.
+    ///
+    /// A failed extraction restarts the old release, so an upgrade attempt does
+    /// not leave the instance down.
+    private void upgradeStudio(Brand brand, PathRef ref, HttpServletRequest request,
+                               HttpServletResponse response, String id) throws IOException, BrandException {
+        if (brand != Brand.STUDIO) {
+            Json.error(response, HttpServletResponse.SC_BAD_REQUEST,
+                    "upgrade is only available for studio; other brands switch releases by version");
+            return;
+        }
+        BrandInstance instance = ref.manager().find(id);
+        if (instance == null) {
+            Json.error(response, HttpServletResponse.SC_NOT_FOUND, "no such instance");
+            return;
+        }
+        if (refuseDisabled(brand, id, response)) {
+            return;
+        }
+        String embedded = StudioSource.embeddedVersion();
+        String embeddedHash = StudioSource.embeddedSha256();
+        if (embedded == null || embeddedHash == null) {
+            Json.error(response, HttpServletResponse.SC_CONFLICT,
+                    "this panel jar was built without the Studio bundle (-PskipStudio)");
+            return;
+        }
+        java.util.Optional<TaskService.TaskInfo> active = tasks.activeInstall(brand.id());
+        if (active.isPresent()) {
+            Json.error(response, HttpServletResponse.SC_CONFLICT,
+                    "an install for studio is already running (" + active.get().message() + ")");
+            return;
+        }
+        String fromVersion = instance.version();
+        boolean wasRunning = BrandRuntime.isRunning(id);
+        if (wasRunning) {
+            // Replacing studio.jar under a running JVM is safe on POSIX but not
+            // on Windows, and the process would keep the old classes anyway.
+            instanceTerminal.close(brand.id(), id);
+            BrandRuntime.stop(id);
+        }
+        try {
+            BrandInstaller.install(brand, embedded, ref.root(), (message, fraction) -> {
+                LOG.info("Studio upgrade " + id + ": " + message);
+            });
+        } catch (BrandException e) {
+            // Put the instance back the way it was: the old release is still on
+            // disk and was running a moment ago.
+            if (wasRunning) {
+                Path oldPackage = BrandInstaller.packageDir(brand, ref.root(), fromVersion);
+                if (oldPackage != null) {
+                    BrandRuntime.launch(brand, ref.manager(), instance, request.getHeader("Host"),
+                            oldPackage);
+                }
+            }
+            Json.error(response, HttpServletResponse.SC_INTERNAL_SERVER_ERROR,
+                    "upgrade failed: " + e.getMessage());
+            return;
+        }
+        Path release = ref.root().resolve(BrandInstaller.RELEASES_DIR).resolve(embedded);
+        if (!BrandInstaller.studioReleaseCurrent(release)) {
+            Json.error(response, HttpServletResponse.SC_INTERNAL_SERVER_ERROR,
+                    "upgrade failed: the extracted Studio release does not match the embedded jar");
+            return;
+        }
+        instance = instance.withVersion(embedded);
+        ref.manager().update(instance);
+        Integer port = instance.lastPort();
+        if (wasRunning) {
+            BrandRuntime.Status status = BrandRuntime.launch(brand, ref.manager(), instance,
+                    request.getHeader("Host"), release);
+            if (status.state() == BrandRuntime.State.ERROR) {
+                Json.error(response, HttpServletResponse.SC_INTERNAL_SERVER_ERROR,
+                        "Studio " + embedded + " is installed, but it did not start: "
+                                + status.error());
+                return;
+            }
+            BrandInstance reloaded = ref.manager().find(id);
+            if (reloaded != null) {
+                instance = reloaded;
+            }
+            port = instance.lastPort();
+        }
+        JsonObject body = new JsonObject();
+        body.add("instance", instanceJson(brand, instance, request));
+        body.addProperty("upgraded", !embedded.equals(fromVersion));
+        body.addProperty("fromVersion", fromVersion);
+        body.addProperty("toVersion", embedded);
+        body.addProperty("sha256", embeddedHash);
+        body.addProperty("restarted", wasRunning);
+        body.addProperty("dataPreserved", true);
+        if (port != null) {
+            body.addProperty("port", port);
+        }
+        AuditLog.log(AuditLog.Channel.WEB, "brand.instance.upgrade", brand.id() + "/" + id,
+                AuthFilter.selfDirected(request, brand.id(), id) ? "self_upgrade" : "success",
+                actorOf(request), request.getRemoteAddr());
+        Json.write(response, body);
     }
 
     private void stop(Brand brand, PathRef ref, HttpServletRequest request, HttpServletResponse response, String id)
@@ -1970,11 +2289,19 @@ public final class BrandApiServlet extends HttpServlet {
     /// Only the brands with a last-resort door ([Brand#supportsLastResort])
     /// can take the alias; every other brand always gets its token path.
     ///
+    /// Studio is the exception: it is part of the panel now (its UI lives in
+    /// the panel SPA at `/studio/<id>`), so its "open" hands out that client
+    /// route instead of the `/i/<id>/` proxy surface. The proxy keeps serving
+    /// `/i/<id>/api/*` — that is what the panel page talks to.
+    ///
     /// Package-private and pure so both cases can be asserted without a
     /// running instance.
     static String mountPath(String basePath, Brand brand, String instanceId, @Nullable String lockedSurvivor) {
         // Browser-consumed URL: carries the mount base so a subpath-mounted
         // panel hands out /panel/i/<id>/ instead of a root path that 404s.
+        if (brand == Brand.STUDIO) {
+            return basePath + "/studio/" + instanceId;
+        }
         if (brand.supportsLastResort() && lockedSurvivor != null && lockedSurvivor.equals(instanceId)) {
             return basePath + "/i/" + brand.id() + "/";
         }

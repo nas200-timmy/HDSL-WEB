@@ -53,9 +53,13 @@ class BrandMountPathTest {
         // Only the brands whose policy can name a survivor publish a fixed door;
         // every other brand keeps its token mount whatever the policy claims.
         for (Brand brand : Brand.values()) {
-            String expected = brand.supportsLastResort()
-                    ? "/i/" + brand.id() + "/"
-                    : "/i/abc123/";
+            // Studio's interface is a page in the panel SPA, not the generic
+            // instance proxy: its door is /studio/<id> whatever the policy says.
+            String expected = brand == Brand.STUDIO
+                    ? "/studio/abc123"
+                    : brand.supportsLastResort()
+                            ? "/i/" + brand.id() + "/"
+                            : "/i/abc123/";
             assertEquals(expected, BrandApiServlet.mountPath("", brand, "abc123", "abc123"),
                     brand.id());
         }

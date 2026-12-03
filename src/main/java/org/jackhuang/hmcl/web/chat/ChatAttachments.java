@@ -21,6 +21,7 @@ import jakarta.servlet.http.Part;
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.text.PDFTextStripper;
+import org.hdsl.shared.ChatAttachmentLimits;
 import org.apache.poi.hslf.usermodel.HSLFShape;
 import org.apache.poi.hslf.usermodel.HSLFSlideShow;
 import org.apache.poi.hslf.usermodel.HSLFTextShape;
@@ -73,9 +74,11 @@ import java.util.concurrent.TimeoutException;
 @NotNullByDefault
 public final class ChatAttachments {
 
-    public static final long MAX_IMAGE_BYTES = 20L * 1024 * 1024;
-    public static final long MAX_DOCUMENT_BYTES = 50L * 1024 * 1024;
-    public static final int MAX_PER_MESSAGE = 8;
+    /// 阈值来自与 Studio 共用的 {@link ChatAttachmentLimits}：同一个附件在
+    /// 面板聊天与 Studio 输入条必须得到同一个答案。
+    public static final long MAX_IMAGE_BYTES = ChatAttachmentLimits.MAX_IMAGE_BYTES;
+    public static final long MAX_DOCUMENT_BYTES = ChatAttachmentLimits.MAX_DOCUMENT_BYTES;
+    public static final int MAX_PER_MESSAGE = ChatAttachmentLimits.MAX_PER_MESSAGE;
     private static final long MAX_EXTRACTED_CHARS = 400_000;
     private static final int MAX_PDF_PAGES = 300;
 

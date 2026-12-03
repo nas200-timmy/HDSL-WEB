@@ -149,15 +149,85 @@ public enum Brand {
     /// MiniMax Code (npm package `@minimax-ai/code`): a standalone TUI with
     /// managed accounts, BYOK models, plugins and ACP. The public source has
     /// no HTTP/web UI, so this is a TUI-only brand.
-    MINIMAX("minimax", Source.NPM, "@minimax-ai/code", "mcode", false);
+    MINIMAX("minimax", Source.NPM, "@minimax-ai/code", "mcode", false),
+
+    /// HDSL Studio: the panel's own AI 美术生产台——与 Kimi Code、ComfyUI 一样
+    /// 的「网页型实例」，但 jar 直接打进面板 jar（docs/studio.md §12.1 的
+    /// 「面板自带」分发形态）。安装 = 从内嵌资源解出 `studio.jar` 到
+    /// `releases/<version>/`；启动 = `java -jar studio.jar --port <p> --data <dir>
+    /// --mode managed --launch-token <t>`。它的 SPA 全相对路径 + hash 路由，
+    /// 代理**不做任何改写**（见 [relativeClient]）。
+    STUDIO("studio", Source.EMBEDDED, "hdsl-studio", "studio.jar", false),
+
+    /// ComfyUI (comfyanonymous/ComfyUI, GPL-3.0): a node-based image
+    /// generation workbench served by its own Python server.
+    ///
+    /// Installed from the tag's source zip into `app/` beside a uv-built
+    /// Python 3.12 venv — cp312 is the line whose CPU torch wheels are
+    /// complete. The client is class A: it derives every request from
+    /// `location.pathname`, so the standard mount needs no page rewrite and
+    /// no patch artifact. `main.py --cpu --listen 127.0.0.1 --port <port>`
+    /// is the whole launch; `--base-directory` keeps models and outputs under
+    /// the instance's data directory.
+    COMFY("comfy", Source.GITHUB, "https://github.com/comfyanonymous/ComfyUI", "v", false);
 
     /// Where a brand's releases come from: an npm registry package, a GitHub
-    /// repository's release tags (source zip over HTTPS, no git), or a GitHub
-    /// release's prebuilt portable archive.
+    /// repository's release tags (source zip over HTTPS, no git), a GitHub
+    /// release's prebuilt portable archive, or the panel jar itself (embedded).
     public enum Source {
         NPM,
         GITHUB,
-        GITHUB_RELEASE
+        GITHUB_RELEASE,
+        /// Studio：面板构建时打进来的资源（docs/studio.md §12.1 面板自带），
+        /// 零下载、零网络，离线环境开箱即用。
+        EMBEDDED
+    }
+
+    /// What the brand runs on. `Brand` used to mean "an npm package or a
+    /// GitHub product"; the image instances brought Python and a pinned
+    /// Node major along, so the installer and the runtime pick their
+    /// toolchain from this instead of assuming Node.
+    public enum Runtime {
+        /// Every existing brand: an npm package or a prebuilt Node product.
+        NODE,
+        /// ComfyUI: a uv-built venv with its own interpreter.
+        PYTHON
+    }
+
+    /// The user-facing classification of a brand. The panel groups instance
+    /// lists, the new-instance page and brand tabs by this instead of keeping a
+    /// separate id whitelist in every view.
+    ///
+    /// TUI brands already had their own group; [MEDIA_ART] splits HDSL Studio
+    /// and ComfyUI out of "brand instances", because the panel presents them as
+    /// the media/art production group (AI 生图、生视频与美术生产) rather than as
+    /// just another third-party brand.
+    public enum Category {
+        /// 常规网页品牌（Kimi Code / OpenCode / Claude Web / Octop / Hermes / PI WEB）。
+        BRAND("brand", "Brand"),
+        /// 纯终端品牌（Qwen Code / MiMo Code / MiniMax Code）。
+        TUI("tui", "TUI"),
+        /// 媒体 / 艺术实例：HDSL Studio 与 ComfyUI，负责 AI 生图、生视频与美术生产。
+        MEDIA_ART("media-art", "Media / Art");
+
+        private final String id;
+        private final String label;
+
+        Category(String id, String label) {
+            this.id = id;
+            this.label = label;
+        }
+
+        /// The stable category id used by the REST API and the web client.
+        public String id() {
+            return id;
+        }
+
+        /// The English category name (`Media / Art`); the Chinese UI keeps its
+        /// own i18n string, which is a sentence rather than a bare label.
+        public String label() {
+            return label;
+        }
     }
 
     /// The shape of a brand's instance, which decides what the panel offers:
@@ -222,6 +292,31 @@ public enum Brand {
         return source;
     }
 
+    /// What this brand runs on: a Node product or a uv-built Python venv.
+    ///
+    /// The default is [Runtime#NODE] so every existing brand keeps its
+    /// behaviour; the image instances opt into [Runtime#PYTHON].
+    public Runtime runtime() {
+        return switch (this) {
+            case COMFY -> Runtime.PYTHON;
+            default -> Runtime.NODE;
+        };
+    }
+
+    /// The category the panel groups this brand under.
+    ///
+    /// The server-side classification: capabilities report it and the web
+    /// client mirrors it when grouping. Studio and ComfyUI are
+    /// [Category#MEDIA_ART] even though they run like web brands, because the
+    /// panel presents them as the media/art production group.
+    public Category category() {
+        return switch (this) {
+            case STUDIO, COMFY -> Category.MEDIA_ART;
+            case QWEN, MIMO, MINIMAX -> Category.TUI;
+            default -> Category.BRAND;
+        };
+    }
+
     /// The shape of this brand's instances.
     ///
     /// TUI brands are the panel's second brand family: the instance is a PTY,
@@ -246,8 +341,9 @@ public enum Brand {
     }
 
     /// Whether this brand exposes an interactive terminal.
+    /// STUDIO 是纯网页实例（Java 进程 + SPA），没有 TUI 入口。
     public boolean hasTerminal() {
-        return true;
+        return this != STUDIO;
     }
 
     /// Whether the installer should use a hoisted `node_modules` layout on
@@ -354,6 +450,15 @@ public enum Brand {
             // so one marker proves either layout is complete.
             return "octop-install.json";
         }
+        if (this == COMFY) {
+            // Written last by each installer, after the venv or the web build
+            // and the patch overlay, so one marker proves the whole layout.
+            return "install.json";
+        }
+        if (this == STUDIO) {
+            // 安装即从面板 jar 里解出这一个文件；它本身就是启动产物与标记。
+            return "studio.jar";
+        }
         return source == Source.NPM ? "node_modules/.bin/" + aux : "web/dist/index.html";
     }
 
@@ -403,8 +508,11 @@ public enum Brand {
     /// string), so a mount under `/i/<id>/` needs no page rewrite, no runtime
     /// shim and no router patch — the references it builds are already inside
     /// the mount. The proxy uses this to leave its HTML and scripts untouched.
+    ///
+    /// Studio 同理（docs/studio.md §0 边界 2 / §12.2）：全相对路径 + hash 路由，
+    /// 代理**不做任何 HTML/JS 改写**——整页改写的接入方式正是死在这里。
     public boolean relativeClient() {
-        return this == PI_WEB;
+        return this == PI_WEB || this == STUDIO;
     }
 
     /// Whether the brand's terminal and its web mode can run at the same time.
@@ -481,10 +589,29 @@ public enum Brand {
         return this == OCTOP || this == OPENCODE;
     }
 
+    /// Whether the brand may be limited to a single instance.
+    ///
+    /// The last-resort brands carry it because their own agent can wedge the
+    /// tool; Studio carries it as a product decision — the normal deployment
+    /// has one workspace, and creating a second one by accident splits where
+    /// the data lives. Unlike the last-resort brands, Studio's switch is on by
+    /// default ([BrandPolicy#defaultFor]) and can be turned off for a
+    /// multi-workspace deployment.
+    public boolean supportsSingleInstance() {
+        return supportsLastResort() || this == STUDIO;
+    }
+
+    /// Whether the brand may publish the fixed `/i/<brand>/` alias. Studio has
+    /// its own client route (`/studio/<id>`), so it never takes this door.
+    public boolean supportsLockedRoute() {
+        return supportsLastResort();
+    }
+
+
     /// Whether the installer builds a Python environment from source (uv) rather
     /// than unpacking an npm package or a portable archive.
     public boolean pythonSource() {
-        return this == HERMES;
+        return this == HERMES || this == COMFY;
     }
 
     /// Whether this brand runs on a Python it brings itself.
@@ -496,7 +623,7 @@ public enum Brand {
     ///
     /// @return whether the launch owns its interpreter
     public boolean providesPython() {
-        return this == OCTOP || this == HERMES;
+        return this == OCTOP || this == HERMES || this == COMFY;
     }
 
     /// Whether the brand runs as two supervised processes behind one wrapper
@@ -517,6 +644,11 @@ public enum Brand {
     /// @return whether an install is offered here
     public boolean installableOn(OperatingSystem os) {
         if (this == HERMES) {
+            return os != OperatingSystem.WINDOWS;
+        }
+        // The image instances build a POSIX venv (`bin/python`, shell bootstrap,
+        // `sh -c` source build); none of that has a Windows layout yet.
+        if (this == COMFY) {
             return os != OperatingSystem.WINDOWS;
         }
         // opencode's npm package is only a launcher: the real CLI arrives as a
@@ -542,6 +674,11 @@ public enum Brand {
         if (this == OPENCODE && os == OperatingSystem.FREEBSD) {
             return "opencode 没有 FreeBSD 构建：上游的可选依赖只有 Linux / macOS / Windows 的"
                     + "二进制包，安装会在 postinstall 阶段直接失败。";
+        }
+        if (this == COMFY) {
+            return "图文实例目前只在 Linux / macOS 提供：安装要建 POSIX venv（bin/python），"
+                    + "启动与源码构建也走 shell。想在 Windows 上用：把**面板本身**装进 WSL2，"
+                    + "对面板来说那就是 Linux。";
         }
         return "Hermes 只能在 Linux / macOS 上安装：它要从源码建一套 Python 环境，"
                 + "并且用一个 shell 脚本同时看住 gateway 与 dashboard 两个进程，"

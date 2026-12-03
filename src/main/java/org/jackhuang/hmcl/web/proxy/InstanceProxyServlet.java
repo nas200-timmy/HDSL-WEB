@@ -240,6 +240,19 @@ public final class InstanceProxyServlet extends HttpServlet {
             return;
         }
 
+        // Studio 已经是面板的一部分：它的界面在面板 SPA 的 /studio/<id>，
+        // /i/<id>/ 只留给那个页面调 /api/*。旧挂载（Studio 自己的 SPA）不再
+        // 对外——打开它的人一律送回面板页，避免"到底哪一份才是 Studio"。
+        if (org.jackhuang.hmcl.web.brand.BrandRuntime.brandForMount(instanceId)
+                == org.jackhuang.hmcl.web.brand.Brand.STUDIO
+                && !isApiPath(restPath)) {
+            String query = request.getQueryString();
+            response.setStatus(HttpServletResponse.SC_FOUND);
+            response.setHeader("Location", basePath + "/studio/" + instanceId
+                    + (query == null ? "" : "?" + query));
+            return;
+        }
+
         // OpenCode 2.x serves an SPA built for a base the panel substitutes at
         // request time. Everything outside /api and /auth comes from disk; the
         // API and its WebSocket are proxied (with Basic auth) as before.
@@ -317,6 +330,12 @@ public final class InstanceProxyServlet extends HttpServlet {
             builder.setHeader("Authorization", "Basic " + java.util.Base64.getEncoder().encodeToString(
                     ("opencode:" + org.jackhuang.hmcl.web.brand.OpenCodeSource.password(instanceId))
                             .getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        }
+        if (brand == org.jackhuang.hmcl.web.brand.Brand.STUDIO) {
+            // docs/studio.md §1.2 TrustPanelGate：loopback + 启动令牌，两道都要。
+            // 令牌由启动参数给进程、由反代给请求，两侧永远是同一个（派生而非存储）。
+            builder.setHeader("X-Studio-Token",
+                    org.jackhuang.hmcl.web.brand.StudioSource.token(instanceId));
         }
         if (prefixClient) {
             // `<basePath>/i/<id>` without the trailing slash: that is the form

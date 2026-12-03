@@ -18,6 +18,8 @@
 package org.jackhuang.hmcl.web.developer;
 
 import com.google.gson.JsonArray;
+import org.jackhuang.hmcl.web.brand.InstallForceStop;
+import org.jackhuang.hmcl.web.task.TaskService;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -93,6 +95,8 @@ public final class DeveloperApiServlet extends HttpServlet {
     /// sign-in gate uses.
     private final LoginThrottle agentPasswordThrottle = new LoginThrottle();
     private final PasswordCrypto passwordCrypto;
+    /// The task registry, for the force-stop list and the cancel it performs.
+    private final TaskService tasks;
 
     public DeveloperApiServlet(DeveloperAuth devAuth, DeveloperAuth agentAuth,
                                DeveloperElevation elevation,
@@ -100,7 +104,7 @@ public final class DeveloperApiServlet extends HttpServlet {
                                EmergencyStop emergency, TerminalManager terminals, InstanceRuntime runtime,
                                org.jackhuang.hmcl.web.auth.PeerIdentity identity,
                                java.util.function.IntSupplier panelPort,
-                               PasswordCrypto passwordCrypto) {
+                               PasswordCrypto passwordCrypto, TaskService tasks) {
         this.devAuth = devAuth;
         this.agentAuth = agentAuth;
         this.elevation = elevation;
@@ -113,6 +117,7 @@ public final class DeveloperApiServlet extends HttpServlet {
         this.identity = identity;
         this.panelPort = panelPort;
         this.passwordCrypto = passwordCrypto;
+        this.tasks = tasks;
     }
 
     @Override
@@ -150,6 +155,14 @@ public final class DeveloperApiServlet extends HttpServlet {
         }
         if ("/estop/release".equals(path) && "POST".equals(method)) {
             estopRelease(request, response);
+            return;
+        }
+        if ("/installs".equals(path) && "GET".equals(method)) {
+            listInstalls(response);
+            return;
+        }
+        if ("/installs/force-stop".equals(path) && "POST".equals(method)) {
+            forceStopInstalls(request, response);
             return;
         }
         if ("/elevate".equals(path) && "POST".equals(method)) {
@@ -1082,6 +1095,85 @@ public final class DeveloperApiServlet extends HttpServlet {
     }
 
     /// The brake: state first, then the work (see [EmergencyStop]).
+    /// The installs still running, for the developer page's force-stop list.
+    private void listInstalls(HttpServletResponse response) throws IOException {
+        JsonArray rows = new JsonArray();
+        for (TaskService.TaskInfo info : InstallForceStop.installs(tasks)) {
+            JsonObject row = new JsonObject();
+            row.addProperty("id", info.id());
+            row.addProperty("instanceId", info.instanceId());
+            row.addProperty("state", info.state());
+            row.addProperty("message", info.message());
+            row.addProperty("fraction", info.fraction());
+            rows.add(row);
+        }
+        JsonObject body = new JsonObject();
+        body.add("installs", rows);
+        Json.write(response, body);
+    }
+
+    /// Force-stops every install in flight.
+    ///
+    /// The developer password is required **again**, and elevation is not a substitute: elevation
+    /// is a thirty-minute sliding window, and this action kills processes. Being elevated a minute
+    /// ago is not evidence that the person at the keyboard now intends it.
+    private void forceStopInstalls(HttpServletRequest request, HttpServletResponse response)
+            throws IOException {
+        if (!requireTls(request, response)) {
+            return;
+        }
+        if (!devAuth.isSet()) {
+            Json.error(response, HttpServletResponse.SC_CONFLICT,
+                    "developer_password_not_set: set it before force-stopping an install");
+            return;
+        }
+        JsonObject input = readJson(request);
+        // The browser sends the same envelope the elevate form does (PasswordCrypto), so the
+        // password never crosses the wire in the clear even on plain HTTP.
+        String password;
+        try {
+            password = passwordCrypto.decode(input.get("password"));
+        } catch (IllegalArgumentException e) {
+            Json.error(response, HttpServletResponse.SC_BAD_REQUEST, e.getMessage());
+            return;
+        }
+        if (password == null || !devAuth.verify(password)) {
+            AuditLog.log(AuditLog.Channel.WEB, "install.force_stop", "bad password", "failure",
+                    actorOf(request), request.getRemoteAddr());
+            Json.error(response, HttpServletResponse.SC_FORBIDDEN,
+                    "developer_password_required: this action needs the password itself");
+            return;
+        }
+        boolean cleanup = input.has("cleanup") && input.get("cleanup").getAsBoolean();
+        InstallForceStop.Result result =
+                InstallForceStop.stop(tasks, config.dataDir.resolve("brands"), cleanup);
+        AuditLog.log(AuditLog.Channel.WEB, "install.force_stop",
+                "cancelled=" + result.cancelled().size() + " killed=" + result.killed().size()
+                        + " survivors=" + result.survivors().size()
+                        + " cleaned=" + result.cleaned().size(),
+                "success", actorOf(request), request.getRemoteAddr());
+        JsonObject body = new JsonObject();
+        JsonArray cancelled = new JsonArray();
+        result.cancelled().forEach(cancelled::add);
+        body.add("cancelled", cancelled);
+        JsonArray killed = new JsonArray();
+        result.killed().forEach(killed::add);
+        body.add("killed", killed);
+        JsonArray survivors = new JsonArray();
+        for (InstallForceStop.Survivor survivor : result.survivors()) {
+            JsonObject row = new JsonObject();
+            row.addProperty("pid", survivor.pid());
+            row.addProperty("name", survivor.name());
+            row.addProperty("command", survivor.command());
+            survivors.add(row);
+        }
+        body.add("survivors", survivors);
+        JsonArray cleaned = new JsonArray();
+        result.cleaned().forEach(cleaned::add);
+        body.add("cleaned", cleaned);
+        Json.write(response, body);
+    }
+
     private void estopEngage(HttpServletRequest request, HttpServletResponse response) throws IOException {
         if (!requireTls(request, response)) {
             return;

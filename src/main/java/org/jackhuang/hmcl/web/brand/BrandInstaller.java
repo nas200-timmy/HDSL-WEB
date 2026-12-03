@@ -52,8 +52,12 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.security.DigestInputStream;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -63,7 +67,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
 import java.util.stream.Stream;
-import java.security.MessageDigest;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
@@ -134,6 +137,20 @@ public final class BrandInstaller {
     public record ReleaseInfo(String version, String pairedSdk, boolean webAvailable,
                               boolean ptyAvailable, long installedAt) {
     }
+
+    /// A Studio release's audit, written next to it as `release.json`.
+    ///
+    /// Unlike the other brands, Studio is not downloaded: the jar is a resource
+    /// inside the panel jar. The manifest records the panel build it came from
+    /// (version plus SHA-256), so "installed" means *this exact jar is on disk*
+    /// rather than "a directory with the right name exists". That is what makes
+    /// upgrades visible and re-extraction detectable when a dev panel rebuilds
+    /// without changing the version string.
+    public record StudioReleaseInfo(String version, String sha256, long installedAt) {
+    }
+
+    /// The manifest file that binds an extracted Studio release to the panel jar.
+    public static final String STUDIO_RELEASE_FILE = "release.json";
 
     /// Where an install reports progress: one human line and a 0–1 fraction.
     ///
@@ -357,6 +374,16 @@ public final class BrandInstaller {
     /// "still busy" to the quiet check) — so a four-minute download showed 0%.
     static java.io.InputStream download(String url, Sink message, String label, double before, double weight)
             throws BrandException {
+        return download(url, message, label, before, weight, 0, 1);
+    }
+
+    /// 同上，并指定这一份下载在**步骤条**里的位置。
+    ///
+    /// 一次安装要下几十个 wheel，若每次都让步骤条从 0 走到 1，看起来就是"进度条不停重置"。
+    /// 传 `stageBase`/`stageScale`，整个下载阶段共用一个步骤条。
+    static java.io.InputStream download(String url, Sink message, String label, double before,
+                                        double weight, double stageBase, double stageScale)
+            throws BrandException {
         HttpRequest request = HttpRequest.newBuilder(URI.create(url))
                 .timeout(Duration.ofMinutes(5))
                 .header("Accept", "*/*")
@@ -369,7 +396,8 @@ public final class BrandInstaller {
                 throw new BrandException("Download answered " + response.statusCode() + ": " + url);
             }
             long total = response.headers().firstValueAsLong("Content-Length").orElse(-1L);
-            ProgressStream stream = new ProgressStream(response.body(), message, label, total, before, weight);
+            ProgressStream stream = new ProgressStream(
+                    response.body(), message, label, total, before, weight, stageBase, stageScale);
             stream.watchCancellation();
             return stream;
         } catch (InterruptedException e) {
@@ -391,15 +419,25 @@ public final class BrandInstaller {
 
         private final double before;
         private final double weight;
+        /// 步骤条的这一段在整段下载里的位置：70 个 wheel 共用一个进度条，而不是每个都从 0 开始。
+        private final double stageBase;
+        private final double stageScale;
 
         ProgressStream(java.io.InputStream in, Sink message, String label, long total,
                        double before, double weight) {
+            this(in, message, label, total, before, weight, 0, 1);
+        }
+
+        ProgressStream(java.io.InputStream in, Sink message, String label, long total,
+                       double before, double weight, double stageBase, double stageScale) {
             super(in);
             this.message = message;
             this.label = label;
             this.total = total;
             this.before = before;
             this.weight = weight;
+            this.stageBase = stageBase;
+            this.stageScale = stageScale;
         }
 
         @Override
@@ -442,7 +480,7 @@ public final class BrandInstaller {
             String rate = speed > 1024 ? " · " + speedText(speed) : "";
             if (total > 0) {
                 double done = Math.min(0.99, read / (double) total);
-                message.stage(label, done);
+                message.stage(label, Math.min(0.99, stageBase + stageScale * done));
                 long remaining = speed > 1024 ? (long) ((total - read) / speed) : -1;
                 String line = label + "：" + megabytes(read) + " / " + megabytes(total) + rate
                         + (remaining >= 0 ? " · 剩约 " + durationText(remaining) : "");
@@ -970,6 +1008,13 @@ public final class BrandInstaller {
         boolean installed = brand == Brand.PI_WEB
                 ? releaseUsable(brand, target, mode)
                 : Files.exists(target.resolve(brand.installMarker()));
+        if (brand == Brand.STUDIO) {
+            // "Installed" for Studio means this exact embedded jar, not a
+            // directory named after a version. A legacy release without a
+            // manifest, or a panel jar rebuilt with the same version string,
+            // is re-extracted by the install that follows.
+            installed = studioReleaseCurrent(target);
+        }
         if (installed && brand == Brand.OPENCODE && OpenCodeSource.isSource(version)
                 && OpenCodeSource.dist(brandRoot, version) == null) {
             // A 2.x release whose UI build failed has the package marker but no
@@ -1013,6 +1058,22 @@ public final class BrandInstaller {
             LOG.info("Installed " + brand.sourceLabel() + " " + version + " into " + target);
             return;
         }
+        if (brand == Brand.COMFY) {
+            installComfy(brand, version, brandRoot, target, message);
+            handReleaseToAgent(target);
+            pointCurrentAt(brandRoot, target);
+            message.accept("Installed " + brand.sourceLabel() + " " + version);
+            LOG.info("Installed " + brand.sourceLabel() + " " + version + " into " + target);
+            return;
+        }
+        if (brand == Brand.STUDIO) {
+            installStudio(brand, version, brandRoot, target, message);
+            handReleaseToAgent(target);
+            pointCurrentAt(brandRoot, target);
+            message.accept("Installed " + brand.sourceLabel() + " " + version + " (embedded)");
+            LOG.info("Installed " + brand.sourceLabel() + " " + version + " into " + target);
+            return;
+        }
         if (brand.source() == Brand.Source.GITHUB) {
             installGitHub(brand, version, brandRoot, target, message);
             handReleaseToAgent(target);
@@ -1040,7 +1101,7 @@ public final class BrandInstaller {
             throw new BrandException(runtime.pnpmMissing("installing " + brand.sourceLabel()).getMessage());
         }
         String pnpm = runtime.pnpm().toString();
-        String registry = NpmRegistry.effective().registry();
+        String registry = npmRegistry(message);
 
         try {
             Files.createDirectories(target);
@@ -1139,6 +1200,153 @@ public final class BrandInstaller {
     /// terminal does not. The audit therefore asks the package's own runtime
     /// check (`pi-web-sessiond --check-runtime`, which loads the bundled
     /// terminal provider) instead of guessing from file names.
+    /// The embedded Studio jar travels inside the panel jar; installing it is
+    /// extracting, not downloading (docs/studio.md §12.1 面板自带). The
+    /// version picker shows exactly this one version, so "install" can never
+    /// mismatch what was bundled.
+    ///
+    /// The extraction is recorded in `release.json` with the jar's SHA-256.
+    /// That manifest is the install state: a release whose manifest does not
+    /// name the embedded build is stale even if the directory exists.
+    private static void installStudio(Brand brand, String version, Path brandRoot, Path target,
+                                      Sink message) throws BrandException {
+        String embeddedVersion = StudioSource.embeddedVersion();
+        if (embeddedVersion == null) {
+            throw new BrandException("This panel jar was built without the Studio bundle"
+                    + " (-PskipStudio or /data/hdsl-studio not beside it);"
+                    + " build the panel with the studio repo next to it, or install"
+                    + " Studio standalone (java -jar studio.jar).");
+        }
+        if (!embeddedVersion.equals(version)) {
+            throw new BrandException("This panel bundle carries Studio " + embeddedVersion
+                    + ", not " + version + "; upgrade the panel to get a newer Studio.");
+        }
+        String expectedHash = StudioSource.embeddedSha256();
+        if (expectedHash == null) {
+            throw new BrandException("Embedded " + StudioSource.JAR_RESOURCE
+                    + " is missing from this panel jar");
+        }
+        Path jar = target.resolve(brand.installMarker());
+        Path temp = target.resolve(brand.installMarker() + ".tmp");
+        try {
+            Files.createDirectories(target);
+            String actualHash;
+            try (InputStream source = StudioSource.openEmbeddedJar()) {
+                if (source == null) {
+                    throw new BrandException("Embedded " + StudioSource.JAR_RESOURCE
+                            + " is missing from this panel jar");
+                }
+                MessageDigest digest = MessageDigest.getInstance("SHA-256");
+                try (DigestInputStream hashing = new DigestInputStream(source, digest);
+                     OutputStream out = Files.newOutputStream(temp,
+                             StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING,
+                             StandardOpenOption.WRITE)) {
+                    hashing.transferTo(out);
+                }
+                actualHash = HexFormat.of().formatHex(digest.digest());
+            }
+            if (!expectedHash.equals(actualHash)) {
+                throw new BrandException("The embedded Studio jar changed while it was being"
+                        + " extracted (expected " + expectedHash + ", read " + actualHash + ")");
+            }
+            try {
+                Files.move(temp, jar, StandardCopyOption.REPLACE_EXISTING,
+                        StandardCopyOption.ATOMIC_MOVE);
+            } catch (java.nio.file.AtomicMoveNotSupportedException e) {
+                Files.move(temp, jar, StandardCopyOption.REPLACE_EXISTING);
+            }
+            writeStudioRelease(target, new StudioReleaseInfo(version, actualHash,
+                    System.currentTimeMillis()));
+            Privileges.prepareAgentDirectory(target, Privileges.AGENT_SHARED_DIRECTORY);
+            message.accept("Extracted embedded studio.jar " + version);
+        } catch (BrandException e) {
+            try {
+                Files.deleteIfExists(temp);
+            } catch (IOException ignored) {
+            }
+            throw e;
+        } catch (IOException | NoSuchAlgorithmException e) {
+            try {
+                Files.deleteIfExists(temp);
+            } catch (IOException ignored) {
+            }
+            throw new BrandException("Failed to extract the embedded studio.jar", e);
+        }
+    }
+
+    /// Re-extracts the embedded jar even when the installed release already
+    /// matches. Only the hidden developer switch (`HDSL_STUDIO_DEV_RELOAD`)
+    /// uses it: a dev panel rebuilds the jar without bumping the version, so
+    /// the manifest hash is the only thing that changes.
+    ///
+    /// @param version   the embedded version to extract
+    /// @param brandRoot the brand's directory under the data directory
+    /// @return the refreshed release directory
+    /// @throws BrandException when the bundle is missing or cannot be extracted
+    public static Path refreshEmbeddedStudio(String version, Path brandRoot) throws BrandException {
+        Path target = brandRoot.resolve(RELEASES_DIR).resolve(version);
+        installStudio(Brand.STUDIO, version, brandRoot, target, new Sink((message, fraction) -> {
+        }));
+        handReleaseToAgent(target);
+        pointCurrentAt(brandRoot, target);
+        LOG.info("Refreshed the embedded Studio release " + version + " (developer reload)");
+        return target;
+    }
+
+    /// Reads a Studio release's manifest, or `null` when the directory has none
+    /// (an install from before the formal release flow).
+    public static @Nullable StudioReleaseInfo studioReleaseInfo(Path target) {
+        Path file = target.resolve(STUDIO_RELEASE_FILE);
+        if (!Files.isRegularFile(file)) {
+            return null;
+        }
+        try {
+            JsonObject json = JsonParser.parseString(Files.readString(file, StandardCharsets.UTF_8))
+                    .getAsJsonObject();
+            return new StudioReleaseInfo(
+                    json.has("version") ? json.get("version").getAsString() : "",
+                    json.has("sha256") ? json.get("sha256").getAsString() : "",
+                    json.has("installedAt") ? json.get("installedAt").getAsLong() : 0L);
+        } catch (RuntimeException | IOException e) {
+            LOG.warning("Could not read " + file, e);
+            return null;
+        }
+    }
+
+    /// Whether a release directory contains exactly the embedded jar this panel
+    /// build carries. A missing manifest means "not current" so a legacy
+    /// extraction is repaired by the next install.
+    static boolean studioReleaseCurrent(Path target) {
+        StudioReleaseInfo info = studioReleaseInfo(target);
+        String version = StudioSource.embeddedVersion();
+        String hash = StudioSource.embeddedSha256();
+        return info != null && version != null && hash != null
+                && version.equals(info.version()) && hash.equals(info.sha256())
+                && Files.isRegularFile(target.resolve(Brand.STUDIO.installMarker()));
+    }
+
+    private static void writeStudioRelease(Path target, StudioReleaseInfo info) throws BrandException {
+        JsonObject json = new JsonObject();
+        json.addProperty("product", "studio");
+        json.addProperty("version", info.version());
+        json.addProperty("sha256", info.sha256());
+        json.addProperty("source", "embedded");
+        json.addProperty("installedAt", info.installedAt());
+        Path file = target.resolve(STUDIO_RELEASE_FILE);
+        Path temp = target.resolve(STUDIO_RELEASE_FILE + ".tmp");
+        try {
+            Files.writeString(temp, json + "\n", StandardCharsets.UTF_8);
+            try {
+                Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING,
+                        StandardCopyOption.ATOMIC_MOVE);
+            } catch (java.nio.file.AtomicMoveNotSupportedException e) {
+                Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } catch (IOException e) {
+            throw new BrandException("Failed to record the Studio release in " + file, e);
+        }
+    }
+
     private static void installPiWeb(Brand brand, String version, Path brandRoot, Path target,
                                      Sink message, Mode mode) throws BrandException {
         String sdk = brand.pairedSdkVersion(version);
@@ -1154,7 +1362,7 @@ public final class BrandInstaller {
             throw new BrandException(runtime.pnpmMissing("installing " + brand.sourceLabel()).getMessage());
         }
         String pnpm = runtime.pnpm().toString();
-        String registry = NpmRegistry.effective().registry();
+        String registry = npmRegistry(message);
 
         try {
             Files.createDirectories(target);
@@ -1364,7 +1572,7 @@ public final class BrandInstaller {
                 .orElseThrow(() -> new BrandException("Node.js was not found on PATH and no panel-managed runtime "
                         + "is installed; installing " + brand.sourceLabel() + " needs one. "
                         + "Open Settings -> Node.js for a one-click managed runtime, or install Node.js yourself."));
-        String registry = NpmRegistry.effective().registry();
+        String registry = npmRegistry(message);
         Path log = brandRoot.resolve(INSTALL_LOG);
 
         // A leftover half-unpacked attempt would mix with the new sources.
@@ -1435,6 +1643,373 @@ public final class BrandInstaller {
                     + target.resolve(brand.installMarker()) + ") — see " + log);
         }
     }
+
+    // ------------------------------------------------------------------
+    // Image instances (ComfyUI) — docs/image-instance.md
+    // ------------------------------------------------------------------
+
+    /// The CPU torch wheel index ComfyUI installs from. The Aliyun mirror is
+    /// the measured-fast default; override with `HDSL_PYTORCH_INDEX`.
+    private static final String PYTORCH_CPU_INDEX = System.getenv()
+            .getOrDefault("HDSL_PYTORCH_INDEX", "https://mirrors.aliyun.com/pytorch-wheels/cpu/");
+
+    /// The torch/torchvision pair measured on 2026-11-29 (appendix A): the
+    /// `+cpu` wheels come from [#PYTORCH_CPU_INDEX], and torchvision 0.24.1
+    /// pairs with torch 2.9.1.
+    private static final String COMFY_TORCH = "torch==2.9.1+cpu";
+    private static final String COMFY_TORCHVISION = "torchvision==0.24.1+cpu";
+
+    /// Requirements groups that are safe to drop for a headless instance: demo media for the
+    /// sample workflows, the in-app documentation bundle, and the two packages `requirements.txt`
+    /// itself files under "non essential dependencies".
+    ///
+    /// Measured cost of keeping them: ~550 MB more to download and ~2 GB more on disk (the docs
+    /// alone unpack 24 MB into 1.1 GB). Dropping them keeps the install near 3 GB instead of 5 GB.
+    private static final List<String> COMFY_OPTIONAL = List.of(
+            "comfyui-workflow-templates",
+            "comfyui-embedded-docs",
+            "PyOpenGL",
+            "kornia",
+            "spandrel");
+
+    /// `uv pip install --dry-run -v` prints one of these per wheel it would fetch. It is the only
+    /// way to learn the URL list without re-implementing its platform-tag matching.
+    private static final java.util.regex.Pattern WHEEL_URL =
+            java.util.regex.Pattern.compile("No cache entry for: (https?://\\S+\\.whl)");
+
+    /// Downloads and unpacks a GitHub tag's source zip into `destination`,
+    /// three attempts, keeping the HTTP status in the failure.
+    private static void fetchTarball(Brand brand, String version, Path destination, Sink message)
+            throws BrandException {
+        String archive = BrandSources.archive().url();
+        // A twelve-hex version is a commit — an upstream that never tags. Anything else is a tag
+        // and keeps the configured prefix.
+        String ref = version.matches("[0-9a-f]{7,40}")
+                ? "/zip/" + version
+                : "/zip/refs/tags/" + brand.releaseTag(version);
+        String url = archive.replaceAll("/$", "") + "/" + brand.githubSlug() + ref;
+        BrandException failure = null;
+        for (int attempt = 1; attempt <= 3; attempt++) {
+            if (attempt > 1) {
+                message.accept("Download did not finish; retrying (attempt " + attempt + " of 3)");
+            }
+            try {
+                message.accept("Downloading " + url);
+                LOG.info("Downloading " + url + " (attempt " + attempt + " of 3)");
+                extractZip(download(url), destination, message::cancelled);
+                return;
+            } catch (BrandException e) {
+                failure = e;
+            }
+        }
+        throw failure != null ? failure : new BrandException("Download failed: " + url);
+    }
+
+    /// The environment every uv invocation shares: one cache per brand root,
+    /// copy links (the data volume is not guaranteed to support hardlinks),
+    /// the configured PyPI mirror and the pinned CPython mirror. uv may fetch
+    /// the requested interpreter from that mirror — these brands pin versions
+    /// the host cannot be expected to have (3.12, 3.14.5).
+    private static Map<String, String> uvEnvironment(Path brandRoot) {
+        Map<String, String> environment = new HashMap<>();
+        environment.put("UV_CACHE_DIR", brandRoot.resolve("cache/uv").toString());
+        environment.put("UV_LINK_MODE", "copy");
+        environment.put("UV_NO_PROGRESS", "1");
+        environment.put("UV_DEFAULT_INDEX", BrandSources.pypi().url());
+        environment.put("PIP_INDEX_URL", BrandSources.pypi().url());
+        BrandSources.Effective python = BrandSources.python();
+        if (!BrandSources.PYTHON_DEFAULT.equals(python.url())) {
+            environment.put("UV_PYTHON_INSTALL_MIRROR", python.url());
+        }
+        return environment;
+    }
+
+    /// Builds `venvDir` with the panel's uv for exactly `pythonVersion`.
+    private static Path uvVenv(Path venvDir, String pythonVersion, Path brandRoot, Sink message, Path log)
+            throws BrandException {
+        return uvVenv(venvDir, pythonVersion, "Python " + pythonVersion, brandRoot, message, log);
+    }
+
+    /// Builds `venvDir` from an already resolved interpreter, so uv does not
+    /// resolve or download a patch release of its own.
+    private static Path uvVenv(Path venvDir, Path python, Path brandRoot, Sink message, Path log)
+            throws BrandException {
+        return uvVenv(venvDir, python.toString(), "managed CPython", brandRoot, message, log);
+    }
+
+    private static Path uvVenv(Path venvDir, String pythonSpec, String display,
+                               Path brandRoot, Sink message, Path log)
+            throws BrandException {
+        Path uv = ensureSharedUv(message);
+        try {
+            Files.createDirectories(venvDir.getParent());
+        } catch (IOException e) {
+            throw new BrandException("Failed to prepare " + venvDir.getParent(), e);
+        }
+        runChecked(List.of(uv.toString(), "venv", "--python", pythonSpec, venvDir.toString()),
+                venvDir.getParent(), uvEnvironment(brandRoot), log, message,
+                "creating the " + display + " venv");
+        // uv links the interpreter into the venv, and the panel's
+        // Executables.startable canonicalises command[0] — the link would be
+        // resolved to uv's own interpreter and pyvenv.cfg (hence the venv's
+        // site-packages) lost. Replace the links with copies so the venv is
+        // self-contained however it is started.
+        try (java.util.stream.Stream<Path> entries = Files.list(venvDir.resolve("bin"))) {
+            for (Path link : entries.filter(Files::isSymbolicLink).toList()) {
+                Path target = link.toRealPath();
+                Files.delete(link);
+                Files.copy(target, link);
+                if (!link.toFile().setExecutable(true)) {
+                    throw new IOException("could not mark " + link + " executable");
+                }
+            }
+        } catch (IOException e) {
+            throw new BrandException("Failed to make the venv interpreter self-contained in "
+                    + venvDir, e);
+        }
+        Path python = venvDir.resolve("bin/python");
+        if (!Files.isRegularFile(python)) {
+            throw new BrandException("uv created no interpreter at " + python);
+        }
+        return python;
+    }
+
+    /// `uv pip install` into an existing venv with the shared mirror/cache env.
+    private static void runUv(Path brandRoot, Path venvDir, Sink message, Path log, String what, String... args)
+            throws BrandException {
+        Path uv = ensureSharedUv(message);
+        List<String> command = new ArrayList<>(List.of(uv.toString(), "pip", "install",
+                "--python", venvDir.resolve("bin/python").toString()));
+        command.addAll(List.of(args));
+        runChecked(command, venvDir.getParent(), uvEnvironment(brandRoot), log, message, what);
+    }
+
+    /// Installs with a **real** download bar: ask uv what it would fetch, fetch it here, then
+    /// install from the local wheelhouse.
+    ///
+    /// uv reports no byte counts, so the bar it produced was a time-based guess — one that could
+    /// not say "5 GB" before the wait began, and could not show progress for a twenty-minute
+    /// download. Resolution stays uv's job (it knows the platform tags); the panel only needs the
+    /// URL list, and `--dry-run -v` prints exactly that.
+    private static void uvInstallWithProgress(Path brandRoot, Path venv, Path target, Sink message,
+                                              Path log, String what, double base, double span,
+                                              String... args)
+            throws BrandException {
+        List<String> urls = resolveWheels(brandRoot, venv, target, log, what, args);
+        if (urls.isEmpty()) {
+            // Either uv's verbose format changed or everything was already cached. Installing the
+            // plain way is slower to watch than guessing at URLs would be to get wrong.
+            runUv(brandRoot, venv, message, log, what, args);
+            return;
+        }
+        Path wheels = target.resolve("wheels");
+        long downloaded;
+        try {
+            Files.createDirectories(wheels);
+            downloaded = downloadWheels(urls, wheels, message, base, span * 0.9);
+        } catch (IOException e) {
+            throw new BrandException("Failed to prepare " + wheels, e);
+        }
+        message.report("Downloaded " + megabytes(downloaded) + " in " + urls.size()
+                + " wheels; installing from the local wheelhouse", base + span * 0.95);
+        List<String> offline = new ArrayList<>(List.of("--no-index", "--find-links", wheels.toString()));
+        offline.addAll(List.of(args));
+        try {
+            runUv(brandRoot, venv, message, log, what, offline.toArray(String[]::new));
+        } catch (BrandException offlineFailure) {
+            // An sdist in the set cannot be installed with `--no-index`. Keep the wheels that did
+            // arrive and let uv finish online rather than failing an install that nearly worked.
+            message.accept("Offline install did not fit (an sdist?); finishing online");
+            runUv(brandRoot, venv, message, log, what, args);
+        }
+    }
+
+    /// The wheels `uv pip install --dry-run -v` would fetch, deduplicated, in uv's own order.
+    ///
+    /// The probe runs with a throwaway cache: uv only prints "No cache entry for" for wheels it
+    /// does not already hold, so a warm cache would yield a partial list and the offline install
+    /// would then fail on the missing members.
+    private static List<String> resolveWheels(Path brandRoot, Path venv, Path target, Path log,
+                                              String what, String... args) throws BrandException {
+        Path uv = ensureSharedUv(line -> {
+        });
+        List<String> command = new ArrayList<>(List.of(uv.toString(), "pip", "install",
+                "--dry-run", "-v",
+                "--python", venv.resolve("bin/python").toString()));
+        command.addAll(List.of(args));
+        Map<String, String> environment = new HashMap<>(uvEnvironment(brandRoot));
+        environment.put("UV_CACHE_DIR", target.resolve("uv-probe-cache").toString());
+        java.util.LinkedHashSet<String> seen = new java.util.LinkedHashSet<>();
+        runChecked(command, venv.getParent(), environment, log, line -> {
+            java.util.regex.Matcher matcher = WHEEL_URL.matcher(line);
+            if (matcher.find()) {
+                seen.add(matcher.group(1));
+            }
+        }, what);
+        return new ArrayList<>(seen);
+    }
+
+    /// Downloads every URL, advancing one cumulative bar across the whole set.
+    ///
+    /// The total is summed from `HEAD` responses *before* the first byte, so the bar has a real
+    /// denominator and the number can be announced up front — the part that was missing when a
+    /// five-gigabyte install looked like any other "installing…".
+    private static long downloadWheels(List<String> urls, Path dir, Sink message,
+                                       double base, double span) throws BrandException {
+        long[] sizes = new long[urls.size()];
+        long total = 0;
+        for (int i = 0; i < urls.size(); i++) {
+            sizes[i] = headLength(urls.get(i));
+            if (sizes[i] > 0) {
+                total += sizes[i];
+            }
+        }
+        if (total > 0) {
+            message.accept("ComfyUI needs about " + megabytes(total) + " of downloads in "
+                    + urls.size() + " wheels (roughly 3 GB on disk once unpacked)");
+        }
+        long done = 0;
+        for (int i = 0; i < urls.size(); i++) {
+            String url = urls.get(i);
+            String name = url.substring(url.lastIndexOf('/') + 1);
+            double share = total > 0 ? done / (double) total : 0;
+            double before = base + span * share;
+            double weight = total > 0 && sizes[i] > 0 ? span * (sizes[i] / (double) total) : 0;
+            // 整个下载阶段共用一个步骤条：第 70 个 wheel 应该接着第 69 个走，而不是从 0 重来。
+            double stageScale = total > 0 && sizes[i] > 0 ? sizes[i] / (double) total : 0;
+            String label = "下载 " + (i + 1) + "/" + urls.size() + " " + name;
+            try (java.io.InputStream in = download(url, message, label, before, weight,
+                    share, stageScale)) {
+                Files.copy(in, dir.resolve(name),
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            } catch (IOException e) {
+                throw new BrandException("Failed to save " + name, e);
+            }
+            done += Math.max(0, sizes[i]);
+        }
+        return done;
+    }
+
+    /// A `HEAD` request's `Content-Length`, or -1 when the server does not say (the bar then
+    /// falls back to counting bytes without a denominator).
+    private static long headLength(String url) {
+        try {
+            HttpRequest request = HttpRequest.newBuilder(URI.create(url))
+                    .timeout(Duration.ofSeconds(20))
+                    .method("HEAD", HttpRequest.BodyPublishers.noBody())
+                    .build();
+            return CLIENT.send(request, HttpResponse.BodyHandlers.discarding())
+                    .headers().firstValueAsLong("Content-Length").orElse(-1L);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return -1L;
+        } catch (java.io.IOException | RuntimeException e) {
+            return -1L;
+        }
+    }
+
+    /// Announces the npm registry an install will use, and names the fix when it is the slow one.
+    ///
+    /// A brand install that takes an hour is otherwise unexplainable: the panel's default preset is
+    /// "follow the deployment", and a deployment that exports
+    /// `NPM_CONFIG_REGISTRY=https://registry.npmjs.org/` gets the public registry — measured at
+    /// ~28 KB/s on this machine, against npmmirror's ~25 MB/s (both numbers are the ones the
+    /// preset list already carries). The panel honours an explicit environment value, because that
+    /// is what "follow the deployment" means, so the line that matters is the one telling the
+    /// operator that the setting overrides it.
+    ///
+    /// @param message the install's sink
+    /// @return the registry URL to pass to pnpm/npm
+    private static String npmRegistry(Sink message) {
+        NpmRegistry.Effective effective = NpmRegistry.effective();
+        message.accept("npm registry: " + effective.registry() + " (" + effective.source() + ")");
+        boolean fromDeployment = "environment".equals(effective.source())
+                || "default".equals(effective.source());
+        if (fromDeployment && NpmRegistry.DEFAULT.equals(effective.registry())) {
+            message.accept("  ^ this is the public registry, measured at ~28 KB/s here;"
+                    + " settings -> download source -> npm source -> npmmirror measures ~25 MB/s."
+                    + " The setting wins over NPM_CONFIG_REGISTRY, so it is safe to change.");
+        }
+        return effective.registry();
+    }
+
+    /// Writes the marker the install is judged by, last, with the versions the
+    /// install actually resolved.
+    private static void writeInstallJson(Path target, String... keyValues) throws BrandException {
+        JsonObject json = new JsonObject();
+        for (int i = 0; i + 1 < keyValues.length; i += 2) {
+            json.addProperty(keyValues[i], keyValues[i + 1]);
+        }
+        try {
+            Files.writeString(target.resolve("install.json"), json + "\n", StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            throw new BrandException("Failed to write install.json in " + target, e);
+        }
+    }
+
+    /// ComfyUI: source zip + uv venv (Python 3.12) + the pinned CPU torch stack.
+    private static void installComfy(Brand brand, String version, Path brandRoot, Path target, Sink message)
+            throws BrandException {
+        Path log = brandRoot.resolve(INSTALL_LOG);
+        if (Files.exists(target)) {
+            FileUtils.deleteDirectoryQuietly(target);
+        }
+        Path app = target.resolve("app");
+        Path venv = target.resolve("venv");
+        try {
+            Files.createDirectories(target);
+        } catch (IOException e) {
+            throw new BrandException("Failed to prepare " + target, e);
+        }
+        fetchTarball(brand, version, app, message);
+        // Use the panel's pinned CPython 3.12 build instead of letting uv resolve
+        // `--python 3.12` on its own. uv's default patch (3.12.11 at the time of
+        // writing) is absent from the NJU mirror, so the download 404s before a
+        // single dependency is installed (measured 2026-11-30).
+        Path python = buildPython(PythonRuntimeManager.defaultVersion(), message);
+        uvVenv(venv, python, brandRoot, message, log);
+        // torch first, from the CPU wheel mirror: letting requirements.txt pull
+        // torch from PyPI would fetch the multi-GB CUDA build. The Aliyun page is
+        // a flat wheel listing, not a PEP 503 index, so it goes in as find-links
+        // while torch's own dependencies still resolve through the PyPI mirror.
+        // Optional groups are dropped *before* the first attempt. Downloading them first and then
+        // retrying without them — which is what this did — pays for the bytes twice: the media
+        // packages alone are ~550 MB, and the retry only happens after they land on disk.
+        Path requirements = app.resolve("requirements.txt");
+        Path filtered = target.resolve("requirements-brand.txt");
+        try {
+            List<String> kept = new ArrayList<>();
+            for (String line : Files.readAllLines(requirements, StandardCharsets.UTF_8)) {
+                String stripped = line.strip();
+                boolean optional = false;
+                for (String prefix : COMFY_OPTIONAL) {
+                    if (stripped.startsWith(prefix)) {
+                        optional = true;
+                        break;
+                    }
+                }
+                if (!optional) {
+                    kept.add(line);
+                }
+            }
+            Files.write(filtered, kept, StandardCharsets.UTF_8);
+        } catch (IOException io) {
+            throw new BrandException("Failed to filter " + requirements, io);
+        }
+        message.accept("Dropped the optional groups (workflow templates, embedded docs,"
+                + " PyOpenGL, kornia/spandrel): " + COMFY_OPTIONAL);
+        message.accept("Installing the CPU torch stack (" + COMFY_TORCH + ")");
+        uvInstallWithProgress(brandRoot, venv, target, message, log, "installing the CPU torch stack",
+                0.02, 0.28, "--find-links", PYTORCH_CPU_INDEX, COMFY_TORCH, COMFY_TORCHVISION);
+        uvInstallWithProgress(brandRoot, venv, target, message, log, "installing ComfyUI requirements",
+                0.30, 0.50, "-r", filtered.toString());
+        writeInstallJson(target, "brand", brand.id(), "version", version,
+                "python", PythonRuntimeManager.defaultVersion(),
+                "torch", "2.9.1+cpu", "torchvision", "0.24.1+cpu");
+    }
+
+
+
 
     /// The Octop install: a prebuilt portable archive from the GitHub release,
     /// then the patched dashboard on top.
@@ -1574,7 +2149,7 @@ public final class BrandInstaller {
                     target, Map.of(), log, message, "applying the dashboard patch");
         });
 
-        String registry = NpmRegistry.effective().registry();
+        String registry = npmRegistry(message);
         Path dashboard = target.resolve("dashboard");
         Map<String, String> npmEnv = new HashMap<>();
         npmEnv.put("NPM_CONFIG_REGISTRY", registry);
@@ -3391,6 +3966,10 @@ public final class BrandInstaller {
         org.jackhuang.hmcl.dsh.BootstrapEnvironment.apply(builder);
         builder.redirectErrorStream(true);
         Process process = builder.start();
+        // Registered so a cancelled install can actually stop it. Interrupting the thread that
+        // waits on the pipe leaves the program alive — and `uv pip install` spends most of its
+        // life blocked on a socket read, where the interrupt never lands.
+        org.jackhuang.hmcl.dsh.DshCommand.track(process);
         output.attach(process);
         return new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8));
     }

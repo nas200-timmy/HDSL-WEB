@@ -33,11 +33,25 @@ import {
   TerminalIcon,
 } from "../components/icons";
 import { useMobileLayout } from "../hooks";
+import {
+  OPENCODE_VERSION_LINES,
+  splitOpencodeVersions,
+  visibleOpencodeVersions,
+  type OpencodeVersionLine,
+} from "../opencodeVersions";
 import { WINDOWS_TESTED_ZCODE, compareZcodeVersion, isNewerThanWindowsTested, isWindowsTestedZcode } from "../zcodeVersion";
 import { isNodeMissing, requestNodeInstall, requireNode } from "../setupGate";
 import { I18N } from "../i18n";
 import { getSelectedInstanceId, setSelectedInstanceId, useSelectedInstanceId } from "../selection";
 import { getState, refreshExternal, refreshZcode, toast, useAppState } from "../store";
+import {
+  BRAND_CATEGORY_EN,
+  BRAND_KEYS,
+  MEDIA_ART_BRAND_KEYS,
+  TUI_BRAND_KEYS,
+  isMediaArtBrand,
+  type BrandKey,
+} from "../brandGroups";
 import type {
   BrandId,
   BrandInstallStatus,
@@ -108,23 +122,18 @@ function nodeRangeLabel(range: string): string {
   return range.startsWith(">=") ? `${range.slice(2).trim()}+` : range;
 }
 
-/// 品牌键：zcode 是实验品类（自己的 REST 族），其余共用 /api/brands/<brand>/*。
-/// `BrandKey` 保留全部 id；两个视图各自用下面的白名单，互不串门。
-export type BrandKey = "zcode" | BrandId;
-
-/// 原「品牌实例」栏：网页品牌（含 ZCode）。这七个保持原样。
-export const BRAND_KEYS: BrandKey[] = [
-  "zcode",
-  "kimi",
-  "opencode",
-  "claude-web",
-  "octop",
-  "hermes",
-  "pi-web",
-];
-
-/// 新的「TUI 品牌实例」栏：纯终端品牌，独立导航项、独立视图。
-export const TUI_BRAND_KEYS: BrandId[] = ["qwen", "mimo", "minimax"];
+/// 品牌键与分类白名单都在 brandGroups.ts：三个品牌栏（品牌实例 / TUI /
+/// 媒体·艺术）共用一份分类定义，页面不再各自维护 id 列表。
+export {
+  BRAND_KEYS,
+  MEDIA_ART_BRAND_KEYS,
+  TUI_BRAND_KEYS,
+  brandViewOf,
+  categoryOfBrand,
+  fallbackMediaBrand,
+  isMediaArtBrand,
+  type BrandKey,
+} from "../brandGroups";
 
 const BRAND_TITLE: Record<BrandKey, string> = {
   zcode: I18N["dsh.brand.zcode"],
@@ -134,6 +143,8 @@ const BRAND_TITLE: Record<BrandKey, string> = {
   octop: I18N["dsh.brand.octop"],
   hermes: I18N["dsh.brand.hermes"],
   "pi-web": I18N["dsh.brand.pi-web"],
+  comfy: I18N["dsh.brand.comfy"],
+  studio: I18N["dsh.brand.studio"],
   qwen: I18N["dsh.brand.qwen"],
   mimo: I18N["dsh.brand.mimo"],
   minimax: I18N["dsh.brand.minimax"],
@@ -149,6 +160,8 @@ const BRAND_SHORT: Record<BrandKey, string> = {
   octop: I18N["dsh.brand.octop.short"],
   hermes: I18N["dsh.brand.hermes.short"],
   "pi-web": I18N["dsh.brand.pi-web.short"],
+  comfy: I18N["dsh.brand.comfy.short"],
+  studio: I18N["dsh.brand.studio.short"],
   qwen: I18N["dsh.brand.qwen.short"],
   mimo: I18N["dsh.brand.mimo.short"],
   minimax: I18N["dsh.brand.minimax.short"],
@@ -178,7 +191,9 @@ export function fallbackTuiBrand(external: ExternalInstance[]): BrandId {
 ///
 /// OpenCode 1.x installs `opencode-ai`; 2.x installs `@opencode/cli` but serves
 /// an SPA the panel builds from source, so choosing a 2.x version changes both
-/// the install path and the run mode. Grouping the picker keeps that visible.
+/// the install path and the run mode. Grouping the picker keeps that visible,
+/// and the 2.x line comes **first**: a user opening "install new version" wants
+/// the latest line, not a screen of old 1.x/0.x releases.
 function VersionOptions({
   brand,
   versions,
@@ -199,21 +214,19 @@ function VersionOptions({
       </>
     );
   }
-  const major = (version: string) => Number.parseInt(version.split(".")[0] ?? "0", 10) || 0;
-  const one = versions.filter((version) => major(version) < 2);
-  const two = versions.filter((version) => major(version) >= 2);
+  const lines = splitOpencodeVersions(versions);
   return (
     <>
-      {one.length > 0 && (
-        <optgroup label="1.x（opencode-ai）">
-          {one.map((version) => (
+      {lines["2.x"].length > 0 && (
+        <optgroup label="2.x（源码构建 · 需 Bun）">
+          {lines["2.x"].map((version) => (
             <option key={version} value={version}>{render(version)}</option>
           ))}
         </optgroup>
       )}
-      {two.length > 0 && (
-        <optgroup label="2.x（源码构建 · 需 Bun）">
-          {two.map((version) => (
+      {lines["1.x"].length > 0 && (
+        <optgroup label="1.x 及更早（opencode-ai）">
+          {lines["1.x"].map((version) => (
             <option key={version} value={version}>{render(version)}</option>
           ))}
         </optgroup>
@@ -332,15 +345,24 @@ export function BrandsView({
         }}
       >
         {/* 移动端长警示收成一行 + 详情展开（CollapsibleNote 内部分支），桌面端原样 */}
-        <div className="hint warning" style={{ flexShrink: 0, display: "grid", gap: 4 }}>
-          <CollapsibleNote summary={<span>{warning}</span>}>
-            <span>{warning}</span>
-            {/* OpenCode 是实验性接入：面板已经到极限，剩下的是上游的事——见 i18n 里的说明。 */}
-            {brand === "opencode" && <span>{I18N["dsh.brand.opencode.limit"]}</span>}
-            {/* Claude Web 同为实验性接入：社区引擎/中转/凭据都归上游与服务商。 */}
-            {brand === "claude-web" && <span>{I18N["dsh.brand.claude-web.limit"]}</span>}
-          </CollapsibleNote>
-        </div>
+        {brand === "studio" ? (
+          // Studio 是面板自己的功能，不是第三方工具：这里说清数据、账户与 key 的归属。
+          <div className="hint" style={{ flexShrink: 0, display: "grid", gap: 4 }}>
+            <CollapsibleNote summary={<span>HDSL Studio · 面板自带的美术生产台</span>}>
+              <span>{I18N["dsh.brand.studio.intro"]}</span>
+            </CollapsibleNote>
+          </div>
+        ) : (
+          <div className="hint warning" style={{ flexShrink: 0, display: "grid", gap: 4 }}>
+            <CollapsibleNote summary={<span>{warning}</span>}>
+              <span>{warning}</span>
+              {/* OpenCode 是实验性接入：面板已经到极限，剩下的是上游的事——见 i18n 里的说明。 */}
+              {brand === "opencode" && <span>{I18N["dsh.brand.opencode.limit"]}</span>}
+              {/* Claude Web 同为实验性接入：社区引擎/中转/凭据都归上游与服务商。 */}
+              {brand === "claude-web" && <span>{I18N["dsh.brand.claude-web.limit"]}</span>}
+            </CollapsibleNote>
+          </div>
+        )}
 
         {brand === "zcode" ? (
           <>
@@ -460,6 +482,159 @@ export function TuiBrandsView({
 }
 
 /* ---------------------------------------------------------------------------
+ * 媒体 / 艺术实例（HDSL Studio / ComfyUI）：独立的一栏
+ * ------------------------------------------------------------------------- */
+
+/// 创建入口的文案按品牌分开：Studio 是「创作空间」，ComfyUI 是「工作流引擎」。
+/// 普通品牌仍用通用的「创建」。
+function createLabel(brand: BrandId): string {
+  if (brand === "studio") return I18N["dsh.brand.studio.create"];
+  if (brand === "comfy") return I18N["dsh.brand.comfy.create"];
+  return I18N["dsh.brand.create"];
+}
+
+/// 媒体 / 艺术实例的页签标题：带上前缀说明它是什么，而不只是一个品牌名。
+function mediaTabTitle(brand: BrandId, mobile: boolean): string {
+  if (mobile) return BRAND_SHORT[brand];
+  if (brand === "studio") return I18N["dsh.brand.studio.display"];
+  if (brand === "comfy") return I18N["dsh.brand.comfy.display"];
+  return BRAND_TITLE[brand];
+}
+
+/**
+ * 媒体 / 艺术实例视图：与「品牌实例」「TUI 品牌实例」并列的独立导航项，
+ * 只装 HDSL Studio 与 ComfyUI。组标题下写明它负责什么，空态给出第一条创作入口。
+ * 复用同一个 BrandPane（版本卡 + 实例卡），普通品牌与 TUI 视图完全不受影响。
+ */
+export function MediaBrandsView({
+  brand,
+  onSelect,
+}: {
+  brand: BrandId;
+  onSelect: (brand: BrandId) => void;
+}) {
+  const s = useAppState();
+  const mobile = useMobileLayout();
+  /// 第一份跨品牌快照落地前不判定「一个都没有」，免得空态一闪而过。
+  const [loaded, setLoaded] = useState(false);
+  const [capabilities, setCapabilities] = useState<
+    Record<string, { installable: boolean; reason?: string }>
+  >({});
+
+  useEffect(() => {
+    void refreshExternal().then(() => setLoaded(true));
+  }, []);
+
+  useEffect(() => {
+    let alive = true;
+    void api.brandCapabilities()
+      .then((answer) => {
+        if (!alive) return;
+        const next: Record<string, { installable: boolean; reason?: string }> = {};
+        for (const item of answer.brands) {
+          next[item.id] = { installable: item.installable, reason: item.reason };
+        }
+        setCapabilities(next);
+      })
+      .catch(() => {
+        // 能力查询失败不影响版本卡与创建表单；后端仍会拒绝不可用的安装。
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const total = s.external.filter((e) => isMediaArtBrand(e.brand)).length;
+  const empty = loaded && total === 0;
+  const warning = I18N["dsh.brand.thirdparty.warning"].replace("%s", BRAND_TITLE[brand]);
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: mobile ? 6 : 8, flex: 1, minHeight: 0 }}>
+      {/* 组标题 + 说明：这一栏与普通品牌实例分开，专职 AI 生图、生视频与美术生产 */}
+      <div className="card" style={{ flexShrink: 0, padding: mobile ? "8px 12px" : "10px 14px", display: "grid", gap: 2 }}>
+        <span style={{ display: "flex", alignItems: "baseline", gap: 8, flexWrap: "wrap" }}>
+          <b style={{ fontSize: 14 }}>{I18N["dsh.brand.media.section"]}</b>
+          <span style={{ fontSize: 11, color: "var(--monet-on-surface-variant)" }}>
+            {BRAND_CATEGORY_EN["media-art"]}
+          </span>
+        </span>
+        <span style={{ fontSize: 12, color: "var(--monet-on-surface-variant)", lineHeight: 1.6 }}>
+          {I18N["dsh.brand.media.description"]}
+        </span>
+        {empty && (
+          <span style={{ fontSize: 12, color: "var(--monet-on-surface-variant)", lineHeight: 1.6 }}>
+            {I18N["dsh.brand.media.empty"]}
+          </span>
+        )}
+      </div>
+
+      <div className="card toolbar-row brand-tabs" style={{ flexShrink: 0 }}>
+        {MEDIA_ART_BRAND_KEYS.map((k) => {
+          const count = s.external.filter((e) => e.brand === k).length;
+          const active = k === brand;
+          const capability = capabilities[k];
+          const blocked = capability?.installable === false;
+          return (
+            <button
+              key={k}
+              className="tool-btn ripple-host"
+              title={blocked ? capability?.reason : undefined}
+              style={
+                active
+                  ? { background: "var(--monet-secondary-container)", color: "var(--monet-on-secondary-container)" }
+                  : undefined
+              }
+              onClick={() => onSelect(k)}
+            >
+              <BrandIcon brand={k} size={mobile ? 14 : 16} />
+              {mediaTabTitle(k, mobile)}
+              {blocked && (
+                <span className="tag plain" style={{ marginLeft: mobile ? 2 : 4 }}>
+                  不可用
+                </span>
+              )}
+              {count > 0 && (
+                <span className="tag plain" style={{ marginLeft: mobile ? 2 : 4 }}>
+                  {count}
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </div>
+
+      <div
+        key={brand}
+        style={{
+          display: "flex",
+          flexDirection: "column",
+          gap: 8,
+          flex: 1,
+          minHeight: 0,
+          animation: "slide-up-fade-in 400ms var(--ease)",
+        }}
+      >
+        {brand === "studio" ? (
+          // Studio 是面板自己的功能，不是第三方工具：这里说清数据、账户与 key 的归属。
+          <div className="hint" style={{ flexShrink: 0, display: "grid", gap: 4 }}>
+            <CollapsibleNote summary={<span>HDSL Studio · 面板自带的美术生产台</span>}>
+              <span>{I18N["dsh.brand.studio.intro"]}</span>
+            </CollapsibleNote>
+          </div>
+        ) : (
+          <div className="hint warning" style={{ flexShrink: 0, display: "grid", gap: 4 }}>
+            <CollapsibleNote summary={<span>{warning}</span>}>
+              <span>{warning}</span>
+            </CollapsibleNote>
+          </div>
+        )}
+        <BrandPane brand={brand} />
+      </div>
+    </div>
+  );
+}
+
+/* ---------------------------------------------------------------------------
  * 品牌（kimi / opencode / claude-web）：版本卡 + 实例卡
  * ------------------------------------------------------------------------- */
 
@@ -552,8 +727,33 @@ function VersionCard({
 }) {
   const [query, setQuery] = useState("");
   const [picked, setPicked] = useState<string | null>(null);
+  /// 仅 OpenCode：可以按版本线隐藏整组（默认两条线都显示，2.x 在前）。
+  const [hiddenLines, setHiddenLines] = useState<ReadonlySet<OpencodeVersionLine>>(() => new Set());
   // 证书不受信任时的"我确认"：点了只会开一个限时窗口，不是永久开关。
   const [trusting, setTrusting] = useState(false);
+  /// 删除一个已安装的版本：只移除磁盘上的目录，不碰任何实例的配置。
+  const removeRelease = async (version: string) => {
+    if (
+      !window.confirm(
+        `删除已安装的 ${version}？\n\n只移除磁盘上的这个版本目录，其他版本和实例配置都不动。` +
+          `\n正在使用它的实例会被后端拒绝删除。`,
+      )
+    ) {
+      return;
+    }
+    try {
+      const result = await api.deleteBrandRelease(brand, version);
+      toast(
+        "success",
+        `已删除 ${result.deleted}，释放 ${(result.freedBytes / 1024 / 1024).toFixed(0)} MB`,
+      );
+      void reload();
+    } catch (e) {
+      toast("error", errMsg(e));
+    }
+  };
+
+
 
   /// 让操作者确认一次：窗口开在服务端（限时、可撤销），前端只把服务端要求的那句话
   /// 原样回传，确认后重新拉一次版本列表——成功的话错误块自己消失。
@@ -697,6 +897,12 @@ function VersionCard({
     if (!q) return all;
     return all.filter((v) => v.toLowerCase().includes(q));
   }, [versions, q]);
+  /// 搜索先筛目录，版本线开关再筛掉整组：两条线都有各自的安装包与运行方式。
+  const lineCatalog = useMemo(() => splitOpencodeVersions(catalog), [catalog]);
+  const selectable = useMemo(
+    () => (brand === "opencode" ? visibleOpencodeVersions(catalog, hiddenLines) : catalog),
+    [brand, catalog, hiddenLines],
+  );
 
   const installed = versions?.releases ?? [];
 
@@ -705,9 +911,26 @@ function VersionCard({
   const unsupported = versions?.supported === false;
   const unsupportedReason = versions?.reason ?? "";
 
-  /// 下拉当前值：默认选 /versions 的 latest
-  const selected = picked ?? versions?.latest ?? catalog[0] ?? "";
+  /// 下拉当前值：默认选 /versions 的 latest；OpenCode 隐藏某条线后，选择跟着落到
+  /// 仍可见的版本上，避免「下拉显示 2.x、实际提交却是被隐藏的 1.x」。
+  const selected = (() => {
+    if (brand !== "opencode") return picked ?? versions?.latest ?? catalog[0] ?? "";
+    if (picked && selectable.includes(picked)) return picked;
+    if (versions?.latest && selectable.includes(versions.latest)) return versions.latest;
+    return selectable[0] ?? "";
+  })();
   const selectedInstalled = installed.some((r) => r.version === selected);
+
+  /// 隐藏/显示一条 OpenCode 版本线；隐藏到当前选择时，把选择挪到仍可见的最新版本。
+  const toggleLine = (line: OpencodeVersionLine) => {
+    const next = new Set(hiddenLines);
+    if (next.has(line)) next.delete(line);
+    else next.add(line);
+    setHiddenLines(next);
+    if (brand !== "opencode") return;
+    const nextVisible = visibleOpencodeVersions(catalog, next);
+    if (selected && !nextVisible.includes(selected)) setPicked(nextVisible[0] ?? null);
+  };
   const hermesLatestRequirement = brand === "hermes"
     ? versions?.nodeRequirements?.[versions?.latest ?? ""]
     : undefined;
@@ -833,12 +1056,36 @@ function VersionCard({
             installed
               .slice(0, 3)
               .map((r) => (
-                <span key={r.version} className={`tag${r.current ? " running" : " plain"}`}>
+                // 装错了版本以前只能上宿主机删目录 —— 点一下这个标签就删，删的是磁盘上的这个
+                // 版本目录，不动别的版本；正在使用它的实例会被后端拒绝（409 release_in_use）。
+                <button
+                  key={r.version}
+                  className={`tag${r.current ? " running" : " plain"}`}
+                  title={`删除已安装的 ${r.version}（释放磁盘；使用中的实例会被拒绝）`}
+                  style={{ cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 6 }}
+                  onClick={() => void removeRelease(r.version)}
+                >
                   {r.version}
-                </span>
+                  <span aria-hidden="true" style={{ opacity: 0.55, fontWeight: 600 }}>
+                    ×
+                  </span>
+                </button>
               ))
           )}
           {/* 装得多了就折成 +N，别让摘要行撑高（展开后能看到全部） */}
+          {installed.length > 0 && (
+            <span
+              style={{
+                fontSize: 11,
+                color: "var(--monet-on-surface-variant)",
+                whiteSpace: "nowrap",
+                flex: "none",
+              }}
+              title="点版本号（带 ×）可删除磁盘上的这个版本"
+            >
+              点 × 删除版本
+            </span>
+          )}
           {installed.length > 3 && (
             <span
               style={{
@@ -967,6 +1214,39 @@ function VersionCard({
               value={query}
               onChange={(e) => setQuery(e.target.value)}
             />
+            {/* OpenCode 两条发行线都能整组隐藏：想装 2.x 的人不必再翻 1.x/0.x。 */}
+            {brand === "opencode" && (
+              <span
+                role="group"
+                aria-label="OpenCode 版本线"
+                style={{ display: "inline-flex", gap: 4, flex: "none" }}
+              >
+                {OPENCODE_VERSION_LINES.map((line) => {
+                  const shown = !hiddenLines.has(line);
+                  return (
+                    <button
+                      key={line}
+                      type="button"
+                      className="tool-btn ripple-host"
+                      aria-pressed={shown}
+                      title={`${shown ? "隐藏" : "显示"} OpenCode ${line} 版本组`}
+                      style={shown
+                        ? {
+                            background: "var(--monet-secondary-container)",
+                            color: "var(--monet-on-secondary-container)",
+                          }
+                        : undefined}
+                      onClick={() => toggleLine(line)}
+                    >
+                      {line}
+                      <span className="tag plain" style={{ marginLeft: 4 }}>
+                        {lineCatalog[line].length}
+                      </span>
+                    </button>
+                  );
+                })}
+              </span>
+            )}
             {/* 显式高度：不设时个别引擎对 auto 高度的 select 测量有偏差，会在行内上浮 */}
             <select
               className="input"
@@ -976,7 +1256,7 @@ function VersionCard({
             >
               <VersionOptions
                 brand={brand}
-                versions={catalog}
+                versions={selectable}
                 render={(v) =>
                   versionOption(
                     v,
@@ -985,7 +1265,7 @@ function VersionCard({
                     versions?.nodeRequirements?.[v],
                   )}
               />
-              {catalog.length === 0 && <option value="">{I18N["search.no_results_found"]}</option>}
+              {selectable.length === 0 && <option value="">{I18N["search.no_results_found"]}</option>}
             </select>
             <button
               className="btn btn-raised ripple-host"
@@ -1017,6 +1297,19 @@ function VersionCard({
               {cooling ? `冷却 ${fmtRemaining(cooldownUntil - clock)}` : I18N["button.refresh"]}
             </button>
           </div>
+          {brand === "opencode" && (
+            <p
+              style={{
+                margin: 0,
+                padding: "0 2px",
+                fontSize: 11,
+                lineHeight: 1.5,
+                color: "var(--monet-on-surface-variant)",
+              }}
+            >
+              2.x（源码构建）已置顶；点 2.x / 1.x 按钮可隐藏对应版本组。
+            </p>
+          )}
 
           {brand === "pi-web" && (
             <div className="hint" style={{ display: "grid", gap: 4, fontSize: 12, lineHeight: 1.6 }}>
@@ -1555,6 +1848,8 @@ function InstancesCard({
     version: string;
     status: BrandInstallStatus | null;
   } | null>(null);
+  /// 正在升级的 Studio 实例（升级会重解内嵌 jar，运行中的实例随后重启）
+  const [upgradingId, setUpgradingId] = useState<string | null>(null);
   const [terminalTarget, setTerminalTarget] = useState<TerminalTargetInfo | null>(null);
   /// Hermes：网页与终端互斥（docs/brands.md）。替换另一个模式之前先问一句——
   /// 说清会关掉什么、什么不会丢，确认了再换。
@@ -1564,6 +1859,8 @@ function InstancesCard({
   } | null>(null);
   /// Web Shell 总开关（开发者模式里控制）；关着就不显示终端按钮
   const [webShellEnabled, setWebShellEnabled] = useState(true);
+  /// 该品牌是否暴露交互终端（能力位；缺省 true 兼容旧后端）
+  const [brandTerminal, setBrandTerminal] = useState(true);
 
   /// glm-5.2: 标记组件是否仍挂载；stopAndWait / installThenPatch 这类无界 async 循环
   /// 卸载后仍会继续发请求、更新状态（甚至静默 patchVersion），在循环里用它提前 return。
@@ -1592,6 +1889,20 @@ function InstancesCard({
     };
   }, []);
 
+  useEffect(() => {
+    let alive = true;
+    api
+      .brandCapabilities()
+      .then((c) => {
+        const cap = c.brands.find((b) => b.id === brand);
+        if (alive) setBrandTerminal(cap?.terminal !== false);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [brand]);
+
   const shortName = BRAND_SHORT[brand];
   const tuiBrand = isTuiBrand(brand);
   const instances = s.external.filter((e) => e.brand === brand);
@@ -1604,6 +1915,14 @@ function InstancesCard({
     return rec && installed.some((r) => r.version === rec) ? rec : (installed[0]?.version ?? "");
   })();
   const createVersion = form.version || defaultVersion;
+  /// Studio 只有一个发行来源：面板 jar 里那份。旧实例可以一键升到它。
+  const studioTarget = brand === "studio" ? versions?.studio?.embeddedVersion ?? null : null;
+  /// 单实例模式已生效且已有实例：创建入口置灰，改为引导打开已有实例。
+  const singleBlocked = !!versions?.singleInstance && instances.length > 0;
+  const openExisting = () => {
+    const existing = instances.find((i) => i.id === versions?.survivor) ?? instances[0];
+    if (existing) void doLaunch(existing);
+  };
 
   // 名称预填品牌名：该品牌一个实例都没有时，点一下「创建」就能有一个能跑的实例
   useEffect(() => {
@@ -1643,6 +1962,10 @@ function InstancesCard({
   }, [s.external]);
 
   const doCreate = async () => {
+    if (singleBlocked) {
+      toast("info", brand === "studio" ? I18N["dsh.brand.studio.single.hint"] : "单实例模式：请打开已有实例");
+      return;
+    }
     const name = form.name.trim();
     if (!name || !createVersion) return;
     setBusy(true);
@@ -1667,6 +1990,23 @@ function InstancesCard({
       }
     } finally {
       setBusy(false);
+    }
+  };
+
+  const doUpgrade = async (inst: ExternalInstance) => {
+    const target = studioTarget;
+    if (!target) return;
+    if (!window.confirm(I18N["dsh.brand.studio.upgrade.confirm"].replace("%s", target))) return;
+    setUpgradingId(inst.id);
+    try {
+      const result = await api.upgradeBrandInstance("studio", inst.id);
+      toast("success", I18N["dsh.brand.studio.upgrade.done"].replace("%s", result.toVersion));
+      await reload();
+      await refreshExternal();
+    } catch (e) {
+      toast("error", `升级失败：${errMsg(e)}`);
+    } finally {
+      setUpgradingId(null);
     }
   };
 
@@ -1974,27 +2314,78 @@ function InstancesCard({
             <button
               className="btn btn-outline ripple-host"
               disabled={
-                busy || unsupported || !form.name.trim() || !createVersion
+                busy || unsupported || singleBlocked || !form.name.trim() || !createVersion
                 || (brand === "pi-web" && form.web
                   && installed.find((r) => r.version === createVersion)?.webAvailable === false)
               }
-              title={unsupported ? unsupportedReason : undefined}
+              title={unsupported
+                ? unsupportedReason
+                : singleBlocked
+                  ? (brand === "studio" ? I18N["dsh.brand.studio.single.hint"] : "单实例模式：请打开已有实例")
+                  : undefined}
               onClick={() => void doCreate()}
             >
-              {I18N["dsh.brand.create"]}
+              {createLabel(brand)}
             </button>
+            {singleBlocked && (
+              <button className="btn btn-text ripple-host" onClick={openExisting}>
+                {I18N["dsh.brand.open"]}
+              </button>
+            )}
           </>
         )}
       </div>
 
       <div className="list-body scroll-hover brand-instance-list">
-        {instances.length === 0 ? (
-          <div className="empty-state" style={{ padding: "6px 12px" }}>
-            <span>还没有 {shortName} 实例</span>
-            {installed.length === 0 && (
-              <span className="empty-sub">{I18N["dsh.brand.none_installed"]}</span>
-            )}
+        {brand === "studio" && versions?.needsSurvivorChoice && (
+          <div className="hint warning" style={{ margin: "6px 12px" }}>
+            {I18N["dsh.brand.studio.single.choose"]}
           </div>
+        )}
+        {singleBlocked && instances.length > 0 && (
+          <div className="hint" style={{ margin: "6px 12px", display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+            <span style={{ flex: 1, minWidth: 180 }}>
+              {brand === "studio" ? I18N["dsh.brand.studio.single.hint"] : "单实例模式：请打开已有实例；可在设置里关闭。"}
+            </span>
+            <button className="btn btn-text ripple-host" onClick={openExisting}>
+              {I18N["dsh.brand.open"]}
+            </button>
+          </div>
+        )}
+        {instances.length === 0 ? (
+          isMediaArtBrand(brand) ? (
+            <div className="empty-state" style={{ padding: "10px 12px", gap: 6 }}>
+              <span style={{ fontSize: 13, fontWeight: 600 }}>{createLabel(brand)}</span>
+              <span className="empty-sub">
+                {brand === "studio"
+                  ? I18N["dsh.brand.studio.empty.hint"]
+                  : I18N["dsh.brand.comfy.empty.hint"]}
+              </span>
+              {versions?.studio && versions.studio.embeddedVersion === null && (
+                <span className="empty-sub" style={{ color: "var(--monet-error)" }}>
+                  {I18N["dsh.brand.studio.embedded.missing"]}
+                </span>
+              )}
+              <button
+                className="btn btn-raised ripple-host"
+                disabled={busy || unsupported || !createVersion}
+                title={unsupported ? unsupportedReason : undefined}
+                onClick={() => {
+                  if (installed.length === 0) onOpenVersions();
+                  else void doCreate();
+                }}
+              >
+                {installed.length === 0 ? I18N["dsh.brand.install_new"] : createLabel(brand)}
+              </button>
+            </div>
+          ) : (
+            <div className="empty-state" style={{ padding: "6px 12px" }}>
+              <span>还没有 {shortName} 实例</span>
+              {installed.length === 0 && (
+                <span className="empty-sub">{I18N["dsh.brand.none_installed"]}</span>
+              )}
+            </div>
+          )
         ) : (
           instances.map((inst, idx) => {
             const running = !tuiBrand && inst.state === "running";
@@ -2057,15 +2448,27 @@ function InstancesCard({
                     </span>
                     <span className="tlli-subtitle">
                       {inst.id} · {version}
-                      {tuiBrand
-                        ? ` · ${inst.terminalOpen ? I18N["dsh.brand.terminal.running"] : I18N["dsh.brand.tui.tag"]}`
-                        : running
-                          ? ` · ${I18N["dsh.instance.port"]} ${
-                              inst.port ? inst.port : I18N["dsh.instance.port.auto.none"]
-                            } · ${inst.url ?? withBase(`/i/${inst.id}/`)}`
-                          : ""}
+                      {brand === "studio"
+                        ? ` · 入口 ${inst.url ?? withBase(`/studio/${inst.id}`)}`
+                          + (running
+                            ? ` · ${I18N["dsh.instance.port"]} ${
+                                inst.port ? inst.port : I18N["dsh.instance.port.auto.none"]
+                              }`
+                            : "")
+                        : tuiBrand
+                          ? ` · ${inst.terminalOpen ? I18N["dsh.brand.terminal.running"] : I18N["dsh.brand.tui.tag"]}`
+                          : running
+                            ? ` · ${I18N["dsh.instance.port"]} ${
+                                inst.port ? inst.port : I18N["dsh.instance.port.auto.none"]
+                              } · ${inst.url ?? withBase(`/i/${inst.id}/`)}`
+                            : ""}
                       {inst.state === "error" && inst.error ? ` · ${inst.error}` : ""}
                     </span>
+                    {inst.state === "error" && (
+                      <span className="tlli-subtitle" style={{ color: "var(--monet-error)" }}>
+                        {I18N["dsh.brand.state.error.hint"]}
+                      </span>
+                    )}
                     <BrandAccountBar brand={brand} instance={inst} onChanged={() => void refreshExternal()} />
                     {/* Hermes 的 gateway 是个 OpenAI 兼容服务：端点与 key 就在这一行下面，
                         取一次就能拉进账户页当供应商用（docs/brands.md）。 */}
@@ -2088,6 +2491,26 @@ function InstancesCard({
                     )}
                   </span>
                   <span className="row-actions">
+                    {/* Studio 只有一个内嵌发行来源：旧实例在这里一键升到面板 jar 里那份 */}
+                    {brand === "studio" && studioTarget
+                      && (inst.version !== studioTarget || versions?.studio?.embeddedInstalled === false) && (
+                        <>
+                          <span className="tag running" title={versions?.studio?.embeddedSha256 ?? ""}>
+                            {(inst.version === studioTarget
+                              ? I18N["dsh.brand.studio.reinstall"]
+                              : I18N["dsh.brand.studio.update"]).replace("%s", studioTarget)}
+                          </span>
+                          <button
+                            className="btn btn-text ripple-host"
+                            disabled={busy || upgradingId === inst.id}
+                            onClick={() => void doUpgrade(inst)}
+                          >
+                            {upgradingId === inst.id
+                              ? "升级中…"
+                              : I18N["dsh.brand.studio.upgrade"]}
+                          </button>
+                        </>
+                      )}
                     {/* 全量版本目录：已装/未装都列出来，切到未装的会先把它装上 */}
                     <select
                       className="input"
@@ -2135,6 +2558,7 @@ function InstancesCard({
                     </button>
                     <button
                       className="icon-btn on-variant ripple-host action-btn"
+                      style={{ display: brandTerminal ? undefined : "none" }}
                       title={webShellEnabled ? I18N["terminal.open"] : I18N["terminal.unavailable"]}
                       disabled={!webShellEnabled || installing || disabled}
                       onClick={() => {
@@ -2462,7 +2886,9 @@ function InfoDialog({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [brand, inst?.id]);
 
-  const url = inst ? (inst.url ?? withBase(`/i/${inst.id}/`)) : "";
+  const url = inst
+    ? (inst.url ?? withBase(brand === "studio" ? `/studio/${inst.id}` : `/i/${inst.id}/`))
+    : "";
   const port = detail?.lastPort ?? inst?.port ?? 0;
   const copy = () => {
     void navigator.clipboard.writeText(url).then(
@@ -2494,6 +2920,11 @@ function InfoDialog({
           {inst?.state === "error" && inst.error ? (
             <span style={{ fontSize: 12 }}>{inst.error}</span>
           ) : null}
+          {inst?.state === "error" && (
+            <span style={{ fontSize: 12, color: "var(--monet-error)" }}>
+              {I18N["dsh.brand.state.error.hint"]}
+            </span>
+          )}
         </span>
       </div>
       <div className="comp-row">

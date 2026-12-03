@@ -394,6 +394,15 @@ public final class BrandCatalog {
         if (force) {
             LAST_MANUAL.put(brand, now);
         }
+        // 内嵌分发（docs/studio.md §12.1）：版本只有一个——面板 jar 里那份，
+        // 零网络、零配额。不经过 FetchResult 的配额/失败语义；必须在 usable()
+        // 早退之前——否则磁盘缓存里上一轮的陈嵌入也能顶班。
+        if (brand == Brand.STUDIO) {
+            Entry next = embeddedEntry(StudioSource.embeddedVersion(), now);
+            CACHE.put(brand, next);
+            saveDisk();
+            return next;
+        }
         // A concurrent non-forced refresh may have finished while this one was
         // queued; don't spend a second request on it.
         if (!force && usable(cached, brand, now)) {
@@ -409,6 +418,15 @@ public final class BrandCatalog {
         CACHE.put(brand, next);
         saveDisk();
         return next;
+    }
+
+    /// The embedded Studio build's catalog entry: one version, no network, no
+    /// quota — `source` says "embedded" so the UI 时间行 stays honest.
+    private static Entry embeddedEntry(@Nullable String version, long now) {
+        boolean bundled = version != null && !version.isBlank();
+        List<String> versions = bundled ? List.of(version) : List.of();
+        return new Entry("embedded", versions, bundled ? version : "", now, now,
+                -1, -1, 0, bundled ? 0 : 1, 0, now, 0, "embedded");
     }
 
     /// Turns one network result into the next cache entry.
@@ -568,6 +586,23 @@ public final class BrandCatalog {
         }
     }
 
+    /// The ETag worth sending as `If-None-Match`, or `null` to force a full
+    /// answer.
+    ///
+    /// An empty cached list never revalidates: a 304 only says "the body did
+    /// not change", and that can never repair an empty list produced by an
+    /// older parser. Measured 2026-11-30: a tag-prefix fix shipped while the
+    /// disk cache still held the broken parse — zero versions plus the tags
+    /// ETag — so every refresh got a 304, kept the empty list, and the picker
+    /// showed nothing with no error logged anywhere.
+    static @Nullable String revalidationEtag(@Nullable Entry cached) {
+        if (cached == null || cached.etag() == null || cached.etag().isBlank()
+                || cached.versions().isEmpty()) {
+            return null;
+        }
+        return cached.etag();
+    }
+
     /// One GitHub REST call for a GitHub brand: `/repos/<slug>/tags`.
     ///
     /// The ETag from the previous answer is sent back so a healthy list is a
@@ -588,8 +623,9 @@ public final class BrandCatalog {
             if (token != null) {
                 builder.header("Authorization", "Bearer " + token);
             }
-            if (cached != null && cached.etag() != null && !cached.etag().isBlank()) {
-                builder.header("If-None-Match", cached.etag());
+            String revalidation = revalidationEtag(cached);
+            if (revalidation != null) {
+                builder.header("If-None-Match", revalidation);
             }
             try {
                 HttpResponse<String> response = client().send(builder.build(),
@@ -602,8 +638,20 @@ public final class BrandCatalog {
                             true, false, false, null);
                 }
                 if (status / 100 == 2) {
-                    return new FetchResult(parseGitHubTags(response.body(), brand.tagPrefix(),
-                                    brand::isReleaseVersion),
+                    Snapshot snapshot = parseGitHubTags(response.body(), brand.tagPrefix(),
+                            brand::isReleaseVersion);
+                    if (snapshot.versions().isEmpty()) {
+                        // Some upstreams never tag a release, so `/tags` answers `[]` however
+                        // healthy the repository is, and the brand page stays permanently blank.
+                        // A commit is installable too
+                        // (`codeload` resolves `/zip/<sha>`), so fall back to the default branch.
+                        List<String> commits = fetchGitHubCommits(brand);
+                        if (!commits.isEmpty()) {
+                            snapshot = new Snapshot(commits, commits.get(0),
+                                    System.currentTimeMillis());
+                        }
+                    }
+                    return new FetchResult(snapshot,
                             header(response.headers(), "ETag"),
                             rate.limit(), rate.remaining(), rate.resetAt(),
                             false, false, false, null);
@@ -739,6 +787,14 @@ public final class BrandCatalog {
                         }
                     }
                 }
+                // An empty list is refetched, never served from disk: the
+                // emptiness may be an old parser's artifact (see
+                // [revalidationEtag]), and only a fresh body can tell. The one
+                // brand that really has no releases costs a single extra GitHub
+                // call per restart.
+                if (versions.isEmpty()) {
+                    continue;
+                }
                 Entry cached = new Entry(
                         string(value, "etag", ""),
                         List.copyOf(versions),
@@ -815,7 +871,63 @@ public final class BrandCatalog {
         }
     }
 
+    /// The default branch's recent commits, as installable versions.
+    ///
+    /// Some upstreams never tag a release, so their brand page would stay blank
+    /// forever. A commit is installable too (`codeload` resolves `/zip/<sha>`),
+    /// so the catalog falls back to these when `/tags` answers nothing.
+    private static List<String> fetchGitHubCommits(Brand brand) {
+        String url = "https://api.github.com/repos/" + brand.githubSlug() + "/commits?per_page=30";
+        try {
+            HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(url))
+                    .timeout(TIMEOUT)
+                    .header("Accept", "application/vnd.github+json")
+                    .GET();
+            @Nullable String token = GitHubToken.get();
+            if (token != null) {
+                builder.header("Authorization", "Bearer " + token);
+            }
+            HttpResponse<String> response = client().send(builder.build(),
+                    HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() / 100 != 2) {
+                return List.of();
+            }
+            return parseGitHubCommits(response.body());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return List.of();
+        } catch (java.io.IOException e) {
+            return List.of();
+        }
+    }
+
     // --------------------------------------------------------------- parsing --
+
+    /// Parses `/repos/<slug>/commits` into version strings (short SHAs).
+    ///
+    /// @param body the JSON body
+    /// @return the SHAs, newest first
+    static List<String> parseGitHubCommits(String body) {
+        List<String> versions = new ArrayList<>();
+        try {
+            for (JsonElement element : JsonParser.parseString(body).getAsJsonArray()) {
+                if (!element.isJsonObject()) {
+                    continue;
+                }
+                JsonObject commit = element.getAsJsonObject();
+                if (!commit.has("sha") || !commit.get("sha").isJsonPrimitive()) {
+                    continue;
+                }
+                String sha = commit.get("sha").getAsString();
+                if (sha.length() >= 12) {
+                    versions.add(sha.substring(0, 12));
+                }
+            }
+        } catch (RuntimeException e) {
+            LOG.warning("Could not parse the commits list", e);
+        }
+        return versions;
+    }
 
     /// Parses the `/repos/<slug>/tags` document into a snapshot: each entry's
     /// `name`, the brand's tag prefix stripped, only clean `x.y.z` kept,

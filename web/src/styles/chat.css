@@ -1315,6 +1315,14 @@
   max-width: 260px;
 }
 
+.chat-pending-chip.is-clickable {
+  cursor: pointer;
+}
+
+.chat-pending-chip.is-clickable:hover {
+  background: var(--monet-surface-container-highest, var(--monet-surface-container-high));
+}
+
 .chat-pending-kind {
   font-family: var(--font-mono);
   font-size: 9px;
@@ -2612,6 +2620,17 @@
   padding-bottom: 12px;
   margin-bottom: 12px;
   border-bottom: 1px solid var(--monet-outline-variant);
+  /* 250px 侧栏里「搜索 + 添加账户」放不下一行时会溢出被裁掉：
+     允许换行，搜索框可收缩，按钮保持完整。 */
+  flex-wrap: wrap;
+}
+.chat-provider-head .chat-search {
+  min-width: 0;
+  flex: 1 1 140px;
+}
+.chat-provider-head .btn {
+  flex: none;
+  white-space: nowrap;
 }
 
 .chat-provider-head-text h2 {

@@ -67,6 +67,9 @@ RUN npm run build
 RUN test -f /web/dist/assets-img/wallpapers/2021-08-26.jpg
 # -> /web/dist (base "./", so it mounts at any path the proxy chooses)
 
+# HDSL Studio 的界面已并入面板 SPA（web/src/studio/），不再单独构建；
+# studio.jar 只出 API 后端，build 阶段不需要 Studio 的前端产物。
+
 
 # =============================================================================
 # Stage 2 — build: the single executable jar
@@ -91,6 +94,17 @@ COPY src ./src
 # the task has no input, the index comes out empty and the jar quietly has no
 # plugins at all — the panel then offers a terminal it cannot install.
 COPY plugins ./plugins
+# HDSL Studio 源码（项目中的项目）：面板自带分发形态，shadowJar 顺手出
+# studio.jar 打进 jar 的 /studio/ 下（docs/studio.md §12.1）。**没有这段
+# COPY，studioBundled=false，构建照样成功但产物里没有 studio —— 面板上
+# 「尚未安装任何版本」就是这么来的。** Studio 只出 API 后端，界面在面板
+# SPA 里，所以本阶段不需要它的前端产物。
+COPY studio ./studio
+# 根 shared/ 是两个进程共同编译的少量源码（附件阈值、ffmpeg 抽帧命令）：
+# 根项目和 studio 子项目的 sourceSet 都把它加进来，缺了这段 COPY 两处都
+# 会以 “package org.hdsl.shared does not exist” 编译失败。
+COPY shared ./shared
+RUN chmod +x studio/gradlew
 RUN chmod +x ./gradlew
 
 # The panel is built in the web stage and dropped in at web/dist. build.gradle.kts

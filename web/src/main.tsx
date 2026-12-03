@@ -12,6 +12,7 @@ import "./styles/components.css";
 import "./styles/layout.css";
 import "./styles/transcode.css";
 import "./styles/chat.css";
+import "./styles/studio.css";
 import "./styles/media.css";
 import "./styles/mobile.css";
 import "katex/dist/katex.min.css";

@@ -25,6 +25,7 @@ import jakarta.servlet.http.HttpServlet;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.servlet.http.Part;
+import org.hdsl.shared.ChatAttachmentLimits;
 import org.jackhuang.hmcl.web.auth.AuthFilter;
 import org.jackhuang.hmcl.web.auth.AuthService;
 import org.jackhuang.hmcl.web.config.ServerConfig;
@@ -650,7 +651,8 @@ public final class ChatApiServlet extends HttpServlet {
             return;
         }
         int offset = intParameter(request, "offset", 0, 0, 10_000_000);
-        int limit = intParameter(request, "limit", 65_536, 1, 200_000);
+        int limit = intParameter(request, "limit", ChatAttachmentLimits.TEXT_PAGE_DEFAULT, 1,
+                ChatAttachmentLimits.TEXT_PAGE_MAX);
         StringBuilder text = new StringBuilder();
         boolean hasMore;
         try (Reader reader = Files.newBufferedReader(source, charset)) {

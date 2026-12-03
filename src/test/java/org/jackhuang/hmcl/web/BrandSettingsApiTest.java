@@ -199,6 +199,17 @@ class BrandSettingsApiTest {
             assertEquals(0, kimi.getAsJsonArray("capabilities").size(),
                     "an npm brand has none of those switches");
 
+            JsonObject studio = brandEntry(body.getAsJsonObject("policy"), Brand.STUDIO.id());
+            List<String> studioCapabilities = new ArrayList<>();
+            for (JsonElement element : studio.getAsJsonArray("capabilities")) {
+                studioCapabilities.add(element.getAsString());
+            }
+            assertEquals(List.of("singleInstance"), studioCapabilities,
+                    "Studio is single-instance by default and has no fixed route");
+            assertTrue(studio.get("singleInstance").getAsBoolean(),
+                    "the formal Studio experience is one workspace");
+            assertTrue(studio.get("survivor").isJsonNull(), studio.toString());
+
             // Read is open; the page still says where each source came from.
             assertTrue(List.of("environment", "default").contains(
                     sources.getAsJsonObject("pypi").get("source").getAsString()), body.toString());

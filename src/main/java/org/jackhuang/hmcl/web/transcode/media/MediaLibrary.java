@@ -20,6 +20,7 @@ package org.jackhuang.hmcl.web.transcode.media;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import org.hdsl.shared.VideoFrames;
 import org.jackhuang.hmcl.web.transcode.runtime.FfmpegProbe;
 import org.jackhuang.hmcl.web.transcode.runtime.TranscodeRuntime;
 import org.jetbrains.annotations.NotNullByDefault;
@@ -30,6 +31,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
@@ -169,11 +171,14 @@ public final class MediaLibrary {
         double seek = duration > 0 ? Math.min(60, duration * 0.1) : 0;
         Files.createDirectories(cache);
         Path temp = cached.resolveSibling(cached.getFileName() + ".part");
-        List<String> command = List.of(ffmpeg(), "-y", "-nostdin", "-hide_banner", "-loglevel", "error",
-                "-ss", String.format(Locale.ROOT, "%.3f", seek), "-i", file.toString(),
-                "-frames:v", "1", "-vf", "scale=" + w + ":-2", "-q:v", "3",
-                "-f", "image2", temp.toString());
-        run(command, 30, TimeUnit.SECONDS);
+        // 与 Studio 素材页共用同一条 ffmpeg 命令（shared/VideoFrames）。
+        VideoFrames.Status status = VideoFrames.extract(Path.of(ffmpeg()), file, temp, w,
+                seek, Duration.ofSeconds(30));
+        if (status != VideoFrames.Status.OK) {
+            Files.deleteIfExists(temp);
+            throw new IOException(status == VideoFrames.Status.NO_FFMPEG
+                    ? "ffmpeg is unavailable" : "ffmpeg could not extract a thumbnail");
+        }
         Files.move(temp, cached, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
         return cached;
     }

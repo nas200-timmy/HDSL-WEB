@@ -10,7 +10,9 @@ import type {
   CreateAccountBody,
   CreateInstanceBody,
   DeveloperGuardScope,
+  DeveloperInstall,
   DeveloperStatus,
+  ForceStopResult,
   DoctorReport,
   BootstrapReport,
   EmergencyStopPreview,
@@ -216,6 +218,11 @@ export const api = {
   /** 面板自己的坐标：监听地址、真实端口、数据目录、版本。 */
   panelInfo: () => request<PanelInfo>("/api/system/info"),
 
+  /** Studio 集成：面板账户列表（只读，key 只回尾号）。 */
+  studioAccounts: () =>
+    request<{ accounts: { id: string; vendor: string; label: string | null; endpoint: string | null; model: string | null; keyTail: string | null; kind: string }[] }>(
+      "/api/studio/accounts",
+    ),
   /** 平台能力与已知差异（FreeBSD 等未纳入发布验收的平台会在设置页展示）。 */
   platformCompatibility: () => request<PlatformCompatibility>("/api/system/platform"),
   /** 数据目录占用；refresh=true 强制重新遍历（后端默认缓存 60 秒）。 */
@@ -353,6 +360,14 @@ export const api = {
     request<{ elevated: boolean; expiresAt: string }>("/api/developer/extend", { method: "POST" }),
   /** 立即停止当前会话的提权（不需要当前处于提权状态，幂等） */
   revokeDeveloper: () => request<{ elevated: boolean }>("/api/developer/revoke", { method: "POST" }),
+  /// 正在进行的安装；「强制停止」列表读它。
+  developerInstalls: () => request<{ installs: DeveloperInstall[] }>("/api/developer/installs"),
+  /// 取消所有在飞安装并杀掉安装器。密码要当场重输 —— 提权不算数。
+  forceStopInstalls: async (password: string, cleanup: boolean) =>
+    request<ForceStopResult>(
+      "/api/developer/installs/force-stop",
+      jsonInit("POST", { password: await encryptPassword(password), cleanup }),
+    ),
   /** 开发者模式下翻转 Web Shell 开关；需要先提权 */
   setWebShell: (enabled: boolean) =>
     request<{ ok: boolean; enabled: boolean }>("/api/developer/web-shell", jsonInit("POST", { enabled })),
@@ -768,6 +783,13 @@ export const api = {
 
   /** 已安装的发行包（构造器装出来的那些） */
   zcodeReleases: () => request<{ releases: ZcodeRelease[] }>("/api/zcode/releases"),
+  /// 删除磁盘上已安装的一个版本。正在使用它的实例、以及 current 指向的版本会被后端拒绝。
+  deleteBrandRelease: (brand: string, version: string) =>
+    request<{ deleted: string; freedBytes: number }>(
+      `/api/brands/${brand}/releases/${encodeURIComponent(version)}`,
+      { method: "DELETE" },
+    ),
+
 
   /** 面板内构建：当前状态 */
   zcodeBuild: () => request<ZcodeBuildStatus>("/api/zcode/build"),
@@ -827,6 +849,22 @@ export const api = {
     request<{ instance: BrandInstance }>(
       `/api/brands/${brand}/instances/${encodeURIComponent(id)}`,
       jsonInit("PATCH", body),
+    ),
+
+  /** 仅 studio：升级到面板 jar 内嵌的版本；实例数据（studio.db/assets/keys）原地保留 */
+  upgradeBrandInstance: (brand: BrandId, id: string) =>
+    request<{
+      instance: BrandInstance;
+      upgraded: boolean;
+      fromVersion: string;
+      toVersion: string;
+      sha256: string;
+      restarted: boolean;
+      dataPreserved: boolean;
+      port?: number;
+    }>(
+      `/api/brands/${brand}/instances/${encodeURIComponent(id)}/upgrade`,
+      jsonInit("POST", {}),
     ),
 
   /** 运行中删除 → 409 */

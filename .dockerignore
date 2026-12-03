@@ -37,3 +37,8 @@ hdsl-web-data/
 
 # 本机 .env（宿主路径/口令），永远不进构建上下文
 .env
+
+# ------------------------------------------------------------- studio -----
+# studio 只出 API 后端（界面在 web/src/studio/），构建产物不进上下文。
+studio/build/
+studio/.gradle/

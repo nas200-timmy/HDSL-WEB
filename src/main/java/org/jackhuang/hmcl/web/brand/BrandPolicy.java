@@ -29,6 +29,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
@@ -36,16 +37,17 @@ import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 /// The per-brand fallback policy, stored next to the brand instances in
 /// `<data>/brands/policy.json`.
 ///
-/// Every switch defaults off, so an untouched panel behaves exactly like a
-/// normal multi-instance brand. The last-resort switches exist only for the
-/// brands whose own agent can wedge the tool hard enough that the panel needs
-/// a fixed door back in ([Brand#supportsLastResort] — Octop and OpenCode):
+/// Two unrelated switches live here:
 ///
-/// - `singleInstance`: only one instance of this brand may run. Enabling it
-///   requires naming the survivor; the others are disabled (not deleted) and
-///   the API refuses to launch, open or change them.
+/// - `singleInstance`: only one instance of this brand may exist. The switch is
+///   **on by default for Studio** (the first-party art bench ships as one
+///   workspace) and off for every other brand. When several Studio instances
+///   already exist from a dev build, nothing is deleted: the page asks which
+///   one to keep, and only after that choice are the others disabled.
 /// - `lockedRoute`: serve the survivor at the fixed `/i/<brand>/` mount. It
 ///   requires `singleInstance`, because a fixed path can only name one target.
+///   Only Octop and OpenCode offer it: for those two, the fixed door is the
+///   last way back in when their own agent wedges.
 /// - `sourceBuild`: install releases by compiling the upstream source instead
 ///   of using the prebuilt portable archive. Windows refuses it. (Octop only;
 ///   this is not a last-resort switch.)
@@ -95,23 +97,26 @@ public final class BrandPolicy {
         this.file = dataDir.resolve("brands").resolve("policy.json");
     }
 
+    /// The default entry for a brand with no saved policy.
+    ///
+    /// Studio defaults to single-instance: it is a finished product now, and
+    /// the normal deployment has one workspace. The switch stays editable so a
+    /// deployment that wants a Studio per project can turn it off.
+    public static Entry defaultFor(Brand brand) {
+        return brand == Brand.STUDIO
+                ? new Entry(true, null, false, false, null)
+                : Entry.DEFAULTS;
+    }
+
     /// The current policy for a brand; defaults when the file or entry is
     /// missing (a fresh panel, or a brand added after the file was written).
     ///
-    /// A brand that no longer offers the last-resort switches cannot carry
-    /// them: a file written before that capability was narrowed still names a
-    /// survivor, and honouring it would keep the instance disabled with no
-    /// switch in the page to turn it off.
+    /// Fields a brand does not support are dropped on read, so a file written
+    /// before a capability was narrowed cannot keep an instance disabled with
+    /// no switch in the page to turn it off.
     public Entry get(Brand brand) {
         Entry entry = load().get(brand.id());
-        if (entry == null) {
-            return Entry.DEFAULTS;
-        }
-        if (!brand.supportsLastResort()
-                && (entry.singleInstance() || entry.lockedRoute() || entry.survivor() != null)) {
-            return entry.withSingleInstance(false).withSurvivor(null).withLockedRoute(false);
-        }
-        return entry;
+        return normalize(brand, entry == null ? defaultFor(brand) : entry);
     }
 
     /// 生效的单实例条目，并在 survivor 已不存在时收养现有列表里的第一个。
@@ -121,10 +126,13 @@ public final class BrandPolicy {
     /// 界面上就是整排“策略禁用”，启动按钮全灰。收养第一个既保住了单实例语义，
     /// 又不会因为一个失效的 id 把整个品牌锁死；修复会写回文件，动作闸门才放行。
     ///
+    /// 没有 survivor 且只有一个实例时也一样收养；有多个实例时不替用户选：
+    /// 页面会提示选择保留哪个，选中之前每个实例都还能用。
+    ///
     /// @param brand       the brand
     /// @param instanceIds the instances that currently exist, in listing order
     /// @return the entry in effect (healed and persisted when it had to adopt)
-    public synchronized Entry reconcile(Brand brand, java.util.List<String> instanceIds) {
+    public synchronized Entry reconcile(Brand brand, List<String> instanceIds) {
         Entry entry = get(brand);
         if (!entry.singleInstance() || instanceIds.isEmpty()) {
             return entry;
@@ -132,11 +140,31 @@ public final class BrandPolicy {
         if (entry.survivor() != null && instanceIds.contains(entry.survivor())) {
             return entry;
         }
-        Entry healed = entry.withSurvivor(instanceIds.get(0));
+        // A legacy multi-instance deployment (or a survivor deleted while
+        // several siblings remain) must not be resolved silently: disabling
+        // all but the first would look like data loss to the person using the
+        // second one. Ask on the page instead.
+        if (instanceIds.size() > 1 && (entry.survivor() == null || brand == Brand.STUDIO)) {
+            if (entry.survivor() != null) {
+                // Studio: a stale survivor plus several live instances is the
+                // legacy multi-workspace case, not a reason to disable all but
+                // one. Clear the pointer; the page asks which one to keep.
+                Entry cleared = entry.withSurvivor(null);
+                try {
+                    set(brand, cleared);
+                } catch (IOException e) {
+                    LOG.warning("Could not clear the stale survivor of " + brand.id(), e);
+                }
+                return cleared;
+            }
+            return entry;
+        }
+        String adopted = instanceIds.get(0);
+        Entry healed = entry.withSurvivor(adopted);
         try {
             set(brand, healed);
             LOG.warning("Brand policy: survivor " + entry.survivor() + " of " + brand.id()
-                    + " no longer exists; adopted " + instanceIds.get(0));
+                    + " no longer exists; adopted " + adopted);
         } catch (IOException e) {
             LOG.warning("Could not repair the survivor of " + brand.id(), e);
         }
@@ -144,16 +172,26 @@ public final class BrandPolicy {
     }
 
     /// Whether an instance is disabled by the single-instance policy. The
-    /// survivor is always enabled; every other id is not.
+    /// survivor is always enabled; every other id is not. Before a survivor is
+    /// chosen, every instance stays enabled — the page asks first.
     public boolean disabled(Brand brand, String instanceId) {
         Entry entry = get(brand);
-        return entry.singleInstance() && !instanceId.equals(entry.survivor());
+        return entry.singleInstance() && entry.survivor() != null
+                && !instanceId.equals(entry.survivor());
+    }
+
+    /// Whether the brand has more than one instance and single-instance mode is
+    /// on without a chosen survivor. The page turns this into "choose which one
+    /// to keep"; nothing is disabled until that choice.
+    public boolean needsSurvivorChoice(Brand brand, List<String> instanceIds) {
+        Entry entry = get(brand);
+        return entry.singleInstance() && entry.survivor() == null && instanceIds.size() > 1;
     }
 
     /// The survivor that should answer `/i/<brand>/`, or `null` when the fixed
     /// route is off.
     public @Nullable String lockedSurvivor(Brand brand) {
-        if (!brand.supportsLastResort()) {
+        if (!brand.supportsLockedRoute()) {
             return null;
         }
         Entry entry = get(brand);
@@ -185,12 +223,13 @@ public final class BrandPolicy {
         if (survivor != null && survivor.isEmpty()) {
             survivor = null;
         }
-        if (!brand.supportsLastResort() && (entry.singleInstance() || entry.lockedRoute())) {
+        if (entry.singleInstance() && !brand.supportsSingleInstance()) {
             throw new IllegalArgumentException(
-                    "singleInstance and lockedRoute are only available for octop and opencode");
+                    "singleInstance is not supported for " + brand.id());
         }
-        if (entry.singleInstance() && survivor == null) {
-            throw new IllegalArgumentException("singleInstance requires a survivor instance");
+        if (entry.lockedRoute() && !brand.supportsLockedRoute()) {
+            throw new IllegalArgumentException(
+                    "lockedRoute is only available for octop and opencode");
         }
         if (entry.lockedRoute() && (!entry.singleInstance() || survivor == null)) {
             throw new IllegalArgumentException("lockedRoute requires singleInstance and a survivor");
@@ -204,11 +243,20 @@ public final class BrandPolicy {
                         == org.jackhuang.hmcl.dsh.NodeSelection.Kind.INVALID) {
             throw new IllegalArgumentException("unknown nodeRuntime selector: " + nodeRuntime);
         }
-        Entry normalized = new Entry(entry.singleInstance(), survivor, entry.lockedRoute(),
-                entry.sourceBuild(), nodeRuntime);
+        Entry normalized = normalize(brand, new Entry(entry.singleInstance(), survivor,
+                entry.lockedRoute(), entry.sourceBuild(), nodeRuntime));
         Map<String, Entry> all = load();
         all.put(brand.id(), normalized);
         write(all);
+    }
+
+    /// Drops fields the brand does not offer and combinations that do not make
+    /// sense (a survivor with single-instance off, a fixed route without one).
+    private static Entry normalize(Brand brand, Entry entry) {
+        boolean single = entry.singleInstance() && brand.supportsSingleInstance();
+        boolean locked = single && entry.lockedRoute() && brand.supportsLockedRoute();
+        String survivor = single ? entry.survivor() : null;
+        return new Entry(single, survivor, locked, entry.sourceBuild(), entry.nodeRuntime());
     }
 
     private Map<String, Entry> load() {
@@ -230,10 +278,17 @@ public final class BrandPolicy {
                 String nodeRuntime = object.has("nodeRuntime") && object.get("nodeRuntime").isJsonPrimitive()
                         ? object.get("nodeRuntime").getAsString()
                         : null;
+                // A pre-release Studio policy always carried the removed
+                // `testMode` key, and the old page wrote `singleInstance:false`
+                // for it because the switch did not exist yet. That was not a
+                // choice to run multiple workspaces; the formal default is on.
+                // New writes drop `testMode`, so an explicit off chosen in the
+                // current UI is honoured.
+                boolean legacyStudio = Brand.STUDIO.id().equals(id) && object.has("testMode");
                 entries.put(id, new Entry(
-                        bool(object, "singleInstance"),
+                        legacyStudio || bool(object, "singleInstance"),
                         survivor == null || survivor.isBlank() ? null : survivor,
-                        bool(object, "lockedRoute"),
+                        legacyStudio ? false : bool(object, "lockedRoute"),
                         bool(object, "sourceBuild"),
                         nodeRuntime == null || nodeRuntime.isBlank() ? null : nodeRuntime));
             }

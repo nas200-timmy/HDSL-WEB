@@ -113,6 +113,15 @@ public final class ChatSettings {
                     searchMaxResults, persistToolTrail, deepseekPresetEnabled,
                     agentChatMaxInputTokens);
         }
+
+        /// Studio 的 web_search 可以按次指定条数（1–10），不写回面板设置。
+        public Settings withSearchMaxResults(int results) {
+            return new Settings(retention, retentionDays, backupEnabled, backupTime, backupKeep,
+                    backupDir, privateEndpoints, privateAllowlist, longTextTokens,
+                    dailyTokenLimit, streamFlushMs, defaultAccount, defaultModel,
+                    searchProvider, searchKeys, Math.max(1, Math.min(10, results)),
+                    persistToolTrail, deepseekPresetEnabled, agentChatMaxInputTokens);
+        }
     }
 
     private ChatSettings() {

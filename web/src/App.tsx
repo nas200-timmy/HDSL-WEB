@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { flushSync } from "react-dom";
 import { Navigate, Outlet, Route, Routes, useLocation, useParams } from "react-router-dom";
 import { isTuiBrand, setTuiBrands } from "./brandKind";
+import { isMediaBrandKey } from "./brandGroups";
 import { ErrorIcon, InfoIcon } from "./components/icons";
 import { Decorator } from "./components/Decorator";
 import { ErrorBoundary } from "./components/ErrorBoundary";
@@ -25,6 +26,13 @@ import { McSeedPreviewPage } from "./pages/McSeedPreviewPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { SetupPage } from "./pages/SetupPage";
 import { TranscodePage } from "./pages/TranscodePage";
+import { StudioPage } from "./studio/StudioPage";
+import StudioCreatePage from "./studio/pages/CreatePage";
+import StudioAssetsPage from "./studio/pages/AssetsPage";
+import StudioQueuePage from "./studio/pages/QueuePage";
+import StudioStylesPage from "./studio/pages/StylesPage";
+import StudioSettingsPage from "./studio/pages/SettingsPage";
+import StudioLogsPage from "./studio/pages/LogsPage";
 import { bootstrap, useAppState } from "./store";
 import { refreshWallpapers, useWallpaperUrl } from "./wallpaper";
 import { api } from "./api";
@@ -78,7 +86,8 @@ function RequireAuth() {
 function BrandDeepLink() {
   const { brand } = useParams();
   const encoded = encodeURIComponent(brand ?? "");
-  return <Navigate to={`/instances?view=${isTuiBrand(brand ?? "") ? "tui" : "brands"}&brand=${encoded}`} replace />;
+  const view = isMediaBrandKey(brand) ? "media" : isTuiBrand(brand ?? "") ? "tui" : "brands";
+  return <Navigate to={`/instances?view=${view}&brand=${encoded}`} replace />;
 }
 
 /** 已登录区域：浏览器内窗口（Decorator）+ 路由动画容器。
@@ -316,6 +325,15 @@ export default function App() {
           }
         />
         <Route element={<RequireAuth />}>
+          {/* Studio 是独立页签：不套面板的 Shell/Decorator，也就没有返回面板的顶栏。 */}
+          <Route path="/studio/:instanceId" element={<StudioPage />}>
+            <Route index element={<StudioCreatePage />} />
+            <Route path="assets" element={<StudioAssetsPage />} />
+            <Route path="queue" element={<StudioQueuePage />} />
+            <Route path="styles" element={<StudioStylesPage />} />
+            <Route path="settings" element={<StudioSettingsPage />} />
+            <Route path="logs" element={<StudioLogsPage />} />
+          </Route>
           <Route element={<Shell />}>
             <Route path="/" element={<MainPage />} />
             <Route path="/instances" element={<InstancesPage />} />

@@ -48,7 +48,9 @@ class BrandHermesTest {
                 continue;
             }
             assertFalse(other.serverSidePrefix(), other + " is proxied by the panel's rewriting");
-            assertFalse(other.pythonSource(), other.name());
+            // The image instances build a venv from source too (docs/image-instance.md);
+            // every other brand still arrives as an npm package or a portable archive.
+            assertEquals(other == Brand.COMFY, other.pythonSource(), other.name());
             assertFalse(other.companionProcess(), other.name());
             assertEquals(10, other.stopWaitSeconds(), other.name());
         }
@@ -120,6 +122,15 @@ class BrandHermesTest {
                         && os == org.jackhuang.hmcl.util.platform.OperatingSystem.FREEBSD) {
                     assertFalse(other.installableOn(os), "no FreeBSD binary upstream");
                     assertNotNull(other.notInstallableReason(os));
+                    continue;
+                }
+                if (other == Brand.COMFY
+                        && os == org.jackhuang.hmcl.util.platform.OperatingSystem.WINDOWS) {
+                    // The image instances need a POSIX venv and shell (docs/image-instance.md).
+                    assertFalse(other.installableOn(os), "no POSIX venv layout on Windows");
+                    String imageReason = other.notInstallableReason(os);
+                    assertNotNull(imageReason);
+                    assertTrue(imageReason.contains("WSL2"), "the way out has to be in the sentence: " + imageReason);
                     continue;
                 }
                 assertTrue(other.installableOn(os), other + " on " + os);

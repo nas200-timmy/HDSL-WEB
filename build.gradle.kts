@@ -178,6 +178,9 @@ val generateLanguageList by tasks.registering {
 
 sourceSets.main {
     resources.srcDir(generateLanguageList)
+    // 与 studio 子项目共用的少量源码（附件阈值、ffmpeg 抽帧命令）。
+    // 两个进程各自打包，但同一份源码保证行为与常量只有一套。
+    java.srcDir("shared/src/main/java")
 }
 
 // ------------------------------------------------------------------ web UI ---
@@ -263,12 +266,46 @@ val syncWebLegacySsr by tasks.registering(Sync::class) {
 }
 
 tasks.named<ProcessResources>("processResources") {
-    dependsOn(syncWebDist, syncWebLegacySsr, syncKatexAssets)
+    dependsOn(syncWebDist, syncWebLegacySsr, syncKatexAssets, stageStudio)
     // 发行物要自带许可证与声明：GPLv3 §4/§5 要求随二进制一并传递许可证并保留声明，
     // HMCL 的附加条款（§7(b)）要求保留其版权与修改声明。依赖的 META-INF 里只有
     // 各自的 licence，没有本项目这一份，所以从仓库根显式带进 jar。
     from(layout.projectDirectory.file("LICENSE"))
     from(layout.projectDirectory.file("NOTICE"))
+}
+
+// ------------------------------------------------------------- HDSL Studio ---
+// 面板自带分发形态（docs/studio.md §12.1）：树内 studio/ 目录就是它的源码
+// （项目中的项目），构建面板时顺手出一份 studio.jar，打进 jar 的 /studio/ 下，
+// 安装 = 解出即完成（零下载）。-PstudioDir= 可指到树外的独立仓库（分离开发时用），
+// -PskipStudio 或目录缺失时静默跳过。
+val studioDir = File(providers.gradleProperty("studioDir").getOrElse("studio"))
+val studioBundled = studioDir.isDirectory && !project.hasProperty("skipStudio")
+
+val buildStudio by tasks.registering(Exec::class) {
+    onlyIf { studioBundled }
+    group = "build"
+    description = "Builds HDSL Studio (gradlew jar in the adjacent studio repo)."
+    workingDir(studioDir)
+    // Studio 只出 API 后端；界面在面板 SPA 里（web/src/studio/），不再有 npm 步骤。
+    commandLine("sh", "-c", "./gradlew jar --console=plain")
+    inputs.dir(File(studioDir, "src"))
+    // Studio 的 sourceSet 还编译根 shared/ 下的共用源码（附件阈值、抽帧命令）；
+    // 不把这里列成输入，改了 shared/ 却继续用上一个 studio.jar。
+    val sharedSource = File(project.rootDir, "shared/src")
+    if (sharedSource.isDirectory) inputs.dir(sharedSource)
+    outputs.file(File(studioDir, "build/libs/studio.jar"))
+    doLast { if (!studioBundled) logger.warn("hdsl-studio not beside the panel (or -PskipStudio); the jar ships without the Studio bundle") }
+}
+
+val stageStudio by tasks.registering(Copy::class) {
+    onlyIf { studioBundled }
+    dependsOn(buildStudio)
+    group = "build"
+    description = "Stages the Studio jar and its version file into the resources tree."
+    from(File(studioDir, "build/libs/studio.jar"))
+    from(File(studioDir, "build/studio-version.txt"))
+    into(layout.projectDirectory.dir("src/main/resources/studio"))
 }
 
 // ------------------------------------------------- first-party plugins -----

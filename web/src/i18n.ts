@@ -326,6 +326,7 @@ export const I18N = {
   "dsh.brand.hermes": "Hermes Agent（实验）",
   "dsh.brand.octop": "Octop（实验）",
   "dsh.brand.pi-web": "PI WEB（实验）",
+  "dsh.brand.comfy": "ComfyUI（实验）",
   "dsh.brand.qwen": "Qwen Code",
   "dsh.brand.mimo": "MiMo Code",
   "dsh.brand.minimax": "MiniMax Code",
@@ -336,6 +337,40 @@ export const I18N = {
   "dsh.brand.claude-web.short": "Claude Web",
   "dsh.brand.hermes.short": "Hermes",
   "dsh.brand.pi-web.short": "PI WEB",
+  "dsh.brand.comfy.short": "ComfyUI",
+  "dsh.brand.studio": "HDSL Studio",
+  "dsh.brand.studio.short": "Studio",
+  // 媒体 / 艺术实例：与普通品牌实例分开的一栏，组内只有 Studio 与 ComfyUI。
+  "dsh.brand.media.section": "媒体 / 艺术实例",
+  "dsh.brand.media.section.en": "Media / Art",
+  "dsh.brand.media.description": "负责 AI 生图、生视频与美术生产",
+  "dsh.brand.media.empty": "还没有媒体 / 艺术实例，创建一个创作空间开始出图",
+  "dsh.brand.studio.display": "创作空间 · HDSL Studio",
+  "dsh.brand.comfy.display": "工作流引擎 · ComfyUI",
+  "dsh.brand.comfy.create": "接入工作流引擎",
+  "dsh.brand.comfy.empty.hint":
+    "ComfyUI 是节点式图像生成工作流引擎；接入后由面板安装、启动并反代。模型与产物保存在实例自己的数据目录里。",
+  "dsh.brand.studio.intro":
+    "HDSL Studio 是面板自带的美术生产台（第一方功能）：每个实例有独立的数据目录，"
+    + "studio.db、assets 与媒体供应商 key 都在实例里；账户继承面板；媒体 key 首次启动"
+    + "从面板账户播种，之后可在 Studio 的「设置」里修改。",
+  "dsh.brand.studio.create": "创建创作空间",
+  "dsh.brand.studio.empty.hint":
+    "数据存在实例内（studio.db、assets、媒体 key）。面板账户会自动继承，媒体 key 从面板账户播种。",
+  "dsh.brand.studio.single.hint":
+    "单实例模式：只允许一个 Studio 实例。打开已有实例即可；需要多工作区时，到"
+    + "「设置 → 品牌实例 → studio 策略」关闭单实例模式。",
+  "dsh.brand.studio.single.choose":
+    "单实例模式已开启，但存在多个 Studio 实例。请到「设置 → 品牌实例」选择保留哪个；"
+    + "其余实例只会被禁用，不会自动删除。",
+  "dsh.brand.studio.update": "有新版本 %s",
+  "dsh.brand.studio.reinstall": "需重新解出 %s",
+  "dsh.brand.studio.upgrade": "升级",
+  "dsh.brand.studio.upgrade.confirm":
+    "升级到 Studio %s？实例数据（studio.db、assets、媒体供应商 key）会原地保留；"
+    + "运行中的实例会自动重启。",
+  "dsh.brand.studio.upgrade.done": "已升级到 Studio %s，实例数据已保留",
+  "dsh.brand.studio.embedded.missing": "面板 jar 里没有 Studio 发行包（-PskipStudio）",
   "dsh.brand.qwen.short": "Qwen Code",
   "dsh.brand.mimo.short": "MiMo Code",
   "dsh.brand.minimax.short": "MiniMax Code",
@@ -398,16 +433,17 @@ export const I18N = {
     + "「设置 → 供应商」里接第三方中转。面板对它的接入同样不保证可用性——只做到「克隆指定版本 → 构建 → 拉起"
     + " → 经 /i/<id>/ 反代出来」；引擎、模型供应商、凭据与计费的问题都属上游/服务商，面板修不了。",
   "dsh.brand.tab.zcode": "ZCode",
-  "dsh.brand.state.created": "未启动",
+  "dsh.brand.state.created": "已停止",
   "dsh.brand.state.starting": "启动中",
   "dsh.brand.state.running": "运行中",
   "dsh.brand.state.stopped": "已停止",
-  "dsh.brand.state.error": "出错",
+  "dsh.brand.state.error": "错误",
+  "dsh.brand.state.error.hint": "可查看日志定位原因，然后重启实例；Studio 还可以升级到面板内嵌的新版本。",
   "dsh.brand.versions": "版本",
   "dsh.brand.latest": "最新",
   "dsh.brand.installed": "已安装",
   "dsh.brand.current": "当前",
-  "dsh.brand.none_installed": "尚未安装任何版本",
+  "dsh.brand.none_installed": "未安装任何版本",
   "dsh.brand.new_instance": "新建实例",
   "dsh.brand.create": "创建",
   "dsh.brand.default_version": "默认（最新已装）",
@@ -437,7 +473,7 @@ export const I18N = {
   "dsh.brand.section.versions": "版本",
   "dsh.brand.installed_builds": "已安装的版本构建",
   "dsh.brand.version.shared": "版本构建按品牌共享：装过一次，该品牌其它实例都能直接切到它",
-  "dsh.brand.version.uninstalled": "未装",
+  "dsh.brand.version.uninstalled": "未安装",
   "dsh.brand.version.installed": "已装",
   "dsh.brand.version.install_and_switch": "先安装 %s 再切到它（版本构建按品牌共享）",
   "dsh.brand.version.stop_and_switch": "该实例正在运行，切换版本需要先停止它",

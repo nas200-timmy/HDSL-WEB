@@ -715,6 +715,24 @@ export interface EmergencyStopState {
 }
 
 /// GET /api/developer/estop/preview：按下之前先看会杀掉什么。
+/// 正在进行的安装（`GET /api/developer/installs`）。
+export interface DeveloperInstall {
+  id: string;
+  instanceId: string | null;
+  state: string;
+  message: string;
+  fraction: number;
+}
+
+/// `POST /api/developer/installs/force-stop` 的结果。**幸存者也一并返回**：杀不掉的进程带
+/// pid 与进程名，操作员可以自己到任务管理器里结束它 —— Windows 上这往往是唯一的路。
+export interface ForceStopResult {
+  cancelled: string[];
+  killed: number[];
+  survivors: { pid: number; name: string; command: string }[];
+  cleaned: string[];
+}
+
 export interface EmergencyStopPreview {
   engagable: boolean;
   estop: EmergencyStopState;
@@ -766,12 +784,19 @@ export type BrandId =
   | "octop"
   | "hermes"
   | "pi-web"
+  | "comfy"
+  | "studio"
   | "qwen"
   | "mimo"
   | "minimax";
 
 /// 品牌实例的形态：网页进程 / 纯 TUI / 两者可选（PI WEB）。
 export type BrandKind = "web" | "tui" | "hybrid";
+
+/// 品牌分类（后端 `Brand.Category` 的 id）。实例列表、新建实例页与品牌页签
+/// 都按它归组；Studio / ComfyUI 是 `media-art`，不再算普通品牌实例。
+/// `dsh` 实例与 MC 服务器实例不属于品牌分类，由实例列表页单独分组。
+export type BrandCategory = "brand" | "tui" | "media-art";
 
 /// 终端内核（只有 Claude Web 有不止一个：社区引擎 claude-web-engine 或官方
 /// Claude Code 二进制）。`available` 为假时 `detail` 说明缺什么。
@@ -820,6 +845,10 @@ export interface BrandVersions {
   releases: {
     version: string;
     current: boolean;
+    /** 仅 studio：这个 release 是否就是面板 jar 里那份（版本 + 哈希都匹配） */
+    embedded?: boolean;
+    /** 仅 studio：安装时记录的 jar SHA-256 */
+    sha256?: string;
     /** 仅 pi-web：这个 release 配对的 Pi SDK 版本 */
     pairedSdk?: string;
     /** 仅 pi-web：这个 release 能不能起网页（false = 只装了终端的降级 release） */
@@ -845,6 +874,21 @@ export interface BrandVersions {
   catalog?: BrandCatalogStatus;
   /** 新建实例的推荐默认版本；一个版本都没装时为 null */
   default: string | null;
+  /** 仅 studio：内嵌发行包的版本与哈希（面板 jar 自带） */
+  studio?: {
+    embeddedVersion: string | null;
+    embeddedSha256: string | null;
+    /** 内嵌版本是否已经按当前面板 jar 装好 */
+    embeddedInstalled: boolean;
+    /** 需要升级/重新解出（内嵌 jar 变了，或还没装） */
+    updateAvailable: boolean;
+  };
+  /** 该品牌是否处于单实例模式（Studio 默认开） */
+  singleInstance?: boolean;
+  /** 单实例保留的实例 id；未选择时为 null */
+  survivor?: string | null;
+  /** 单实例已开但存在多个实例、还没选保留哪个 */
+  needsSurvivorChoice?: boolean;
   /// 这个平台上能不能装（目前只有 Hermes 在 Windows 上为 false）。
   /// 为 false 时 `versions` 是空的、`reason` 说清为什么——面板不隐藏这一栏，
   /// 而是把安装入口置灰并把原因摆出来
@@ -883,6 +927,10 @@ export interface BrandCapabilities {
     id: BrandId;
     /** web / tui / hybrid：决定实例卡提供启动网页还是只提供终端 */
     kind?: BrandKind;
+    /** 品牌分类：品牌实例 / TUI 品牌实例 / 媒体·艺术实例（旧后端缺省） */
+    category?: BrandCategory;
+    /** 分类的英文名（服务端同源；中文界面用 i18n 文案） */
+    categoryLabel?: string;
     web?: boolean;
     terminal?: boolean;
     installable: boolean;
@@ -983,9 +1031,11 @@ export interface ExternalInstance {
     | "octop"
     | "hermes"
     | "pi-web"
+    | "comfy"
     | "qwen"
     | "mimo"
     | "minimax"
+    | "studio"
     | "zcode";
   id: string;
   name: string;

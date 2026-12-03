@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "../api";
 import { launchInstance, openDsh, stopInstance } from "../actions";
@@ -21,11 +21,13 @@ import {
   RocketLaunchIcon,
   SearchIcon,
   SettingsFillIcon,
+  StyleIcon,
   TerminalIcon,
 } from "../components/icons";
 import { PopupItem, PopupMenu, PopupSep } from "../components/PopupMenu";
 import {
   BrandsView,
+  MediaBrandsView,
   TuiBrandsView,
   fallbackBrand,
   fallbackTuiBrand,
@@ -33,6 +35,12 @@ import {
   isTuiBrandKey,
   type BrandKey,
 } from "../components/BrandsView";
+import {
+  INSTANCE_NAV_ORDER,
+  fallbackMediaBrand,
+  isMediaBrandKey,
+  type InstanceNavGroupId,
+} from "../brandGroups";
 import { McInstancesView } from "../components/McInstancesView";
 import { I18N } from "../i18n";
 import { refreshMcFeature, useMcFeature } from "../mcFeature";
@@ -44,9 +52,13 @@ import { withBase } from "../base";
 
 /** 实例列表页（InstancesPage.java 结构）。
  *
- *  内容区是**原地切换**的两层：左侧子侧栏选「instances」= dsh 实例列表，
- *  选「品牌实例」= 品牌实例视图（BrandsView）。切换只换查询串（`?view=brands&brand=kimi`），
- *  页面不跳转、不重挂载——品牌实例的一切操作都在这一页里完成。 */
+ *  内容区是**原地切换**的分栏：左侧子侧栏选「实例」= dsh 实例列表，
+ *  选「品牌实例」/「TUI 品牌实例」/「媒体 / 艺术实例」= 各自的品牌视图。
+ *  切换只换查询串（`?view=brands&brand=kimi`、`?view=media&brand=studio`），
+ *  页面不跳转、不重挂载——各组实例的操作都在这一页里完成。
+ *
+ *  分组顺序固定在 brandGroups.INSTANCE_NAV_ORDER：
+ *  DSH → 第三方品牌（品牌实例）→ TUI → 媒体 / 艺术 → MC 原版 → MC 第三方。 */
 export function InstancesPage() {
   const nav = useNavigate();
   const s = useAppState();
@@ -56,15 +68,19 @@ export function InstancesPage() {
   const [searchParams, setSearchParams] = useSearchParams();
 
   // 视图与品牌都从查询串来：`?view=brands` 开网页品牌视图；带 `?brand=` 的旧链接
-  // （以及 /brands/<品牌> 的重定向）一律按品牌视图处理，不再跳第二层页面。
+  // （以及 /brands/<品牌> 的重定向）一律按分类归到对应的一栏，不再跳第二层页面。
   const brandParam = searchParams.get("brand");
   const viewParam = searchParams.get("view");
   const brandView =
-    viewParam === "brands" || (viewParam == null && brandParam != null && !isTuiBrandKey(brandParam));
+    viewParam === "brands"
+    || (viewParam == null && brandParam != null && !isTuiBrandKey(brandParam) && !isMediaBrandKey(brandParam));
   // TUI 品牌是独立的一栏：`?view=tui`，只装 Qwen / MiMo / MiniMax，
   // 与原来的七个网页品牌（含 ZCode）彻底分开。没有 view 的旧 `?brand=qwen`
   // 也按 TUI 视图处理。
   const tuiView = viewParam === "tui" || (viewParam == null && isTuiBrandKey(brandParam));
+  // 媒体 / 艺术实例是独立的一栏：`?view=media`，只装 HDSL Studio 与 ComfyUI。
+  // 没有 view 的旧 `?brand=studio` / `?brand=comfy` 也按媒体一栏处理。
+  const mediaView = viewParam === "media" || (viewParam == null && isMediaBrandKey(brandParam));
   // MC 服务端也是这一层：`?view=mc` 把内容区换成 MC 实例列表（见 McInstancesView）。
   // 以前它是个独立页面（`/mc`），从实例列表点进去要"跳走再点返回"，和品牌实例割裂。
   const mcView = viewParam === "mc";
@@ -74,6 +90,7 @@ export function InstancesPage() {
   const mcThirdEnabled = mcFeature?.thirdParty === true;
   const activeBrand: BrandKey = isBrandKey(brandParam) ? brandParam : fallbackBrand(s.external);
   const activeTuiBrand = isTuiBrandKey(brandParam) ? brandParam : fallbackTuiBrand(s.external);
+  const activeMediaBrand = isMediaBrandKey(brandParam) ? brandParam : fallbackMediaBrand(s.external);
 
   // 品牌视图缺省/非法品牌：等第一份跨品牌快照落地再落到「第一个有实例的品牌」，
   // 顺便把结果写进 URL（否则刷新一次又会跳回 zcode）
@@ -96,10 +113,19 @@ export function InstancesPage() {
       { replace: true },
     );
   }, [tuiView, brandParam, externalLoaded, setSearchParams]);
+  useEffect(() => {
+    if (!mediaView || !externalLoaded || isMediaBrandKey(brandParam)) return;
+    setSearchParams(
+      { view: "media", brand: fallbackMediaBrand(getState().external) },
+      { replace: true },
+    );
+  }, [mediaView, brandParam, externalLoaded, setSearchParams]);
 
   const showBrands = (brand: BrandKey) => setSearchParams({ view: "brands", brand });
   const showTuiBrand = (brand: BrandId) => setSearchParams({ view: "tui", brand });
   const showTui = () => setSearchParams({ view: "tui", brand: activeTuiBrand });
+  const showMediaBrand = (brand: BrandId) => setSearchParams({ view: "media", brand });
+  const showMedia = () => setSearchParams({ view: "media", brand: activeMediaBrand });
   const showMc = () => setSearchParams({ view: "mc" });
   const showMcThird = () => setSearchParams({ view: "mc-third" });
   const showDsh = () => setSearchParams({});
@@ -187,60 +213,81 @@ export function InstancesPage() {
     else void launchInstance(inst, () => {});
   };
 
-  return (
-    <div className="page-with-sidebar">
-      {/* 子侧栏：两部分各是一次原地切换——「instances」（dsh 实例列表）与「品牌实例」。
-          底部操作框（限高 144）。分区标题自带的 1px 底线就是两层之间的分割线。 */}
-      <nav className="sidebar-sub">
-        <div className="side-category">{I18N["dsh.brand.side.category.dsh"]}</div>
-        <div
-          className={`side-item ripple-host${brandView ? "" : " selected"}`}
-          style={{ cursor: "pointer" }}
-          role="button"
-          onClick={showDsh}
-        >
-          <span className="side-graphic">
-            <BrandIcon brand="dsh" size={20} />
-          </span>
-          <span className="side-text">
-            <span className="side-title">DeepSeek Harness</span>
-            <span className="side-subtitle">服务端实例</span>
-          </span>
-        </div>
-        {/* 第三方品牌实例：同一页内的第二层视图，点它右侧内容区原地换成品牌区
-            （不再跳 /brands）。桌面靠 side-category 的 1px 底线分割，移动端靠
-            .sidebar-sub > div + div 的左边线——两边都不额外写 CSS */}
-        <div className="side-category">{I18N["dsh.brand.side.category"]}</div>
-        <button
-          className={`side-item ripple-host${brandView ? " selected" : ""}`}
-          onClick={() => showBrands(activeBrand)}
-        >
-          <span className="side-graphic">
-            <PublicIcon size={20} />
-          </span>
-          <span className="side-text">
-            <span className="side-title">{I18N["dsh.brand.page.title"]}</span>
-          </span>
-        </button>
-        {/* TUI 品牌实例：与网页品牌并列的独立一栏，只装 Qwen / MiMo / MiniMax。
-            原来的「品牌实例」保持七个不变，这里不混进去。 */}
-        <button
-          className={`side-item ripple-host${tuiView ? " selected" : ""}`}
-          onClick={showTui}
-        >
-          <span className="side-graphic">
-            <TerminalIcon size={20} />
-          </span>
-          <span className="side-text">
-            <span className="side-title">{I18N["dsh.brand.tui.section"]}</span>
-            <span className="side-subtitle">Qwen / MiMo / MiniMax · TUI</span>
-          </span>
-        </button>
-        {/* MC 服务端（第三方功能）：只有功能开启后才出现，而且挂在「品牌实例」
-            这一层下面——它和品牌实例是同一类东西（面板托管的另一套进程），
-            所以同样是原地切换（`?view=mc`），不是另一个页面。
-            开关在「设置 → 品牌实例」。 */}
-        {mcEnabled && (
+  /// 只有 dsh 实例列表这一层会把 DSH 项点亮；品牌 / TUI / 媒体 / MC 各自有自己的选中态。
+  const dshView = !brandView && !tuiView && !mediaView && !mcView && !mcThirdView;
+
+  /// 子侧栏每一项都按 INSTANCE_NAV_ORDER 的顺序渲染；MC 两项仍受功能开关约束。
+  const renderNavItem = (id: InstanceNavGroupId) => {
+    switch (id) {
+      case "dsh":
+        return (
+          <div
+            className={`side-item ripple-host${dshView ? " selected" : ""}`}
+            style={{ cursor: "pointer" }}
+            role="button"
+            onClick={showDsh}
+          >
+            <span className="side-graphic">
+              <BrandIcon brand="dsh" size={20} />
+            </span>
+            <span className="side-text">
+              <span className="side-title">DeepSeek Harness</span>
+              <span className="side-subtitle">服务端实例</span>
+            </span>
+          </div>
+        );
+      case "brand":
+        // 第三方品牌实例：同一页内的第二层视图，点它右侧内容区原地换成品牌区
+        // （不再跳 /brands）。Studio / ComfyUI 已从这里彻底拆到「媒体 / 艺术实例」。
+        return (
+          <button
+            className={`side-item ripple-host${brandView ? " selected" : ""}`}
+            onClick={() => showBrands(activeBrand)}
+          >
+            <span className="side-graphic">
+              <PublicIcon size={20} />
+            </span>
+            <span className="side-text">
+              <span className="side-title">{I18N["dsh.brand.page.title"]}</span>
+            </span>
+          </button>
+        );
+      case "tui":
+        // TUI 品牌实例：与网页品牌并列的独立一栏，只装 Qwen / MiMo / MiniMax。
+        return (
+          <button
+            className={`side-item ripple-host${tuiView ? " selected" : ""}`}
+            onClick={showTui}
+          >
+            <span className="side-graphic">
+              <TerminalIcon size={20} />
+            </span>
+            <span className="side-text">
+              <span className="side-title">{I18N["dsh.brand.tui.section"]}</span>
+              <span className="side-subtitle">Qwen / MiMo / MiniMax · TUI</span>
+            </span>
+          </button>
+        );
+      case "media":
+        // 媒体 / 艺术实例：Studio 与 ComfyUI 独立成组，负责 AI 生图、生视频与美术生产。
+        return (
+          <button
+            className={`side-item ripple-host${mediaView ? " selected" : ""}`}
+            title={I18N["dsh.brand.media.section.en"]}
+            onClick={showMedia}
+          >
+            <span className="side-graphic">
+              <StyleIcon size={20} />
+            </span>
+            <span className="side-text">
+              <span className="side-title">{I18N["dsh.brand.media.section"]}</span>
+              <span className="side-subtitle">{I18N["dsh.brand.media.description"]}</span>
+            </span>
+          </button>
+        );
+      case "mc":
+        // MC 服务端（第三方功能）：功能开启后才出现；同一页内原地切换（`?view=mc`）。
+        return mcEnabled ? (
           <button
             className={`side-item ripple-host${mcView ? " selected" : ""}`}
             onClick={showMc}
@@ -253,10 +300,11 @@ export function InstancesPage() {
               <span className="side-subtitle">原版服务端 · 实验性</span>
             </span>
           </button>
-        )}
-        {/* 第三方核心：原版功能开启、且第二道关也开启后才出现。独立一栏，
-            不复用原版列表——两条链路的下载、向导、设置都不该互相影响。 */}
-        {mcEnabled && mcThirdEnabled && (
+        ) : null;
+      case "mc-third":
+        // 第三方核心：原版功能开启、且第二道关也开启后才出现。独立一栏，
+        // 不复用原版列表——两条链路的下载、向导、设置都不该互相影响。
+        return mcEnabled && mcThirdEnabled ? (
           <button
             className={`side-item ripple-host${mcThirdView ? " selected" : ""}`}
             onClick={showMcThird}
@@ -269,7 +317,30 @@ export function InstancesPage() {
               <span className="side-subtitle">Paper / Fabric / Forge · 插件与模组</span>
             </span>
           </button>
-        )}
+        ) : null;
+    }
+  };
+
+  return (
+    <div className="page-with-sidebar">
+      {/* 子侧栏：每一栏都是一次原地切换；顺序见 INSTANCE_NAV_ORDER。
+          底部操作框（限高 144）。分区标题自带的 1px 底线就是两层之间的分割线。 */}
+      <nav className="sidebar-sub">
+        {/* 分组顺序来自 brandGroups.INSTANCE_NAV_ORDER，测试直接断言那一份：
+            DSH 实例 → 第三方品牌 → 品牌实例 → TUI 品牌实例 → 媒体 / 艺术实例
+            → MC 原版服务器实例 → MC 第三方服务器实例。 */}
+        {INSTANCE_NAV_ORDER.map((group) => (
+          <Fragment key={group.id}>
+            {group.heading && (
+              <div className="side-category">
+                {I18N[group.heading === "dsh"
+                  ? "dsh.brand.side.category.dsh"
+                  : "dsh.brand.side.category"]}
+              </div>
+            )}
+            {renderNavItem(group.id)}
+          </Fragment>
+        ))}
         <div className="sidebar-spacer" />
         <div className="side-actions">
             <button className="side-item ripple-host" onClick={() => nav("/instances/new")}>
@@ -312,6 +383,9 @@ export function InstancesPage() {
         ) : tuiView ? (
           /* TUI 品牌实例：独立一栏，只装 Qwen / MiMo / MiniMax */
           <TuiBrandsView brand={activeTuiBrand} onSelect={showTuiBrand} />
+        ) : mediaView ? (
+          /* 媒体 / 艺术实例：独立一栏，只装 HDSL Studio 与 ComfyUI */
+          <MediaBrandsView brand={activeMediaBrand} onSelect={showMediaBrand} />
         ) : brandView ? (
           /* 品牌实例视图：原地换内容（不跳页、不重挂载页面） */
           <BrandsView brand={activeBrand} onSelect={showBrands} />
