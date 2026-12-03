@@ -85,6 +85,8 @@ tasks.named<ShadowJar>("shadowJar") {
 
 // 面板打包时读这个文件得到版本（HDSL-WEB build.gradle.kts 的 stageStudio 任务）。
 val writeVersion = tasks.register("writeVersion") {
+    // 版本变了就要重写：面板用这个文件判断内嵌 release 是否已安装、能否升级。
+    inputs.property("version", version.toString())
     outputs.file(layout.buildDirectory.file("studio-version.txt"))
     doLast {
         val out = layout.buildDirectory.file("studio-version.txt").get().asFile

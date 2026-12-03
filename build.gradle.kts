@@ -288,7 +288,12 @@ val buildStudio by tasks.registering(Exec::class) {
     description = "Builds HDSL Studio (gradlew jar in the adjacent studio repo)."
     workingDir(studioDir)
     // Studio 只出 API 后端；界面在面板 SPA 里（web/src/studio/），不再有 npm 步骤。
-    commandLine("sh", "-c", "./gradlew jar --console=plain")
+    // 版本必须跟面板走：内嵌 release 的版本号与哈希是安装/升级的判据，留成默认的
+    // `0.1.0-dev` 会让每个正式版都自称开发版。
+    val releaseVersion = (findProperty("releaseVersion") as String?)?.takeIf { it.isNotBlank() }
+    val studioArgs = if (releaseVersion != null) " -PreleaseVersion=$releaseVersion" else ""
+    commandLine("sh", "-c", "./gradlew jar --console=plain$studioArgs")
+    inputs.property("releaseVersion", releaseVersion ?: "")
     inputs.dir(File(studioDir, "src"))
     // Studio 的 sourceSet 还编译根 shared/ 下的共用源码（附件阈值、抽帧命令）；
     // 不把这里列成输入，改了 shared/ 却继续用上一个 studio.jar。
