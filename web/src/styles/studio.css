@@ -1493,16 +1493,23 @@
   height: auto;
   background: transparent;
   border-radius: 0;
-  flex-direction: row;
+  margin-top: 14px;
+}
+
+/* 模式小字在头像旁边 / 气泡上沿，不塞进头像本身。 */
+.studio-shell .chat-msg-name {
+  display: flex;
   align-items: center;
   gap: 5px;
-  margin-top: 14px;
 }
 
 .studio-avatar-mode {
   font-size: 10px;
   line-height: 1;
   white-space: nowrap;
+  padding: 2px 4px;
+  border-radius: 3px;
+  background: var(--monet-surface-container-high);
   color: var(--monet-on-surface-variant);
 }
 
@@ -1835,6 +1842,25 @@
 .studio-tool-btn:disabled {
   opacity: 0.5;
   cursor: default;
+}
+
+/* 手机输入条的「参数」入口：带当前值摘要，点开右侧抽屉。 */
+.studio-params-toggle {
+  max-width: min(100%, 300px);
+}
+
+.studio-params-summary {
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--monet-on-surface-variant);
+}
+
+.studio-params-toggle:hover .studio-params-summary {
+  color: var(--monet-on-surface);
 }
 
 .studio-search-toggle.is-on {

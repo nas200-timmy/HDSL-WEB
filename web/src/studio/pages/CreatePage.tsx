@@ -1836,6 +1836,18 @@ export default function StudioCreatePage() {
     setMessageViewer({ items, index });
   };
 
+  /// 手机端「参数」按钮上的当前值摘要（完整值在 title 里）。
+  const effortLabel = effort === "low" ? "低" : effort === "medium" ? "中" : effort === "high" ? "高" : "默认";
+  const qualityLabel = quality === "draft" ? "草稿" : "正式";
+  const paramSummary = [
+    genMode === "agent" ? "Agent" : "直出",
+    genMode === "agent" ? `思考${effortLabel}` : null,
+    mode === "image" ? ratio : null,
+    mode === "image" ? `×${count}` : null,
+    qualityLabel,
+    estimate != null ? `≈¥${(estimate / 100).toFixed(2)}` : "估价—",
+  ].filter((part): part is string => Boolean(part)).join(" · ");
+
   /// 生成方式 / 思考强度 / 画幅 / 张数 / 档位 / 估价：桌面内联，手机收进右侧抽屉。
   const modeControls = (
     <div className="studio-composer-top">
@@ -2083,17 +2095,19 @@ export default function StudioCreatePage() {
                   <span className="studio-avatar">
                     {msg.role === "user" ? "你" : <StyleIcon size={18} />}
                   </span>
-                  {msg.role === "user" && msg.mode && (
-                    <span
-                      className={`studio-avatar-mode is-${msg.mode}`}
-                      title={msg.mode === "agent" ? "Agent 模式提交" : "直接生成提交"}
-                    >
-                      {msg.mode === "agent" ? "Agent" : "直出"}
-                    </span>
-                  )}
                 </div>
                 <div className="chat-msg-body">
-                  <div className="chat-msg-name">{msg.role === "user" ? "你" : "美术 agent"}</div>
+                  <div className="chat-msg-name">
+                    <span>{msg.role === "user" ? "你" : "美术 agent"}</span>
+                    {msg.role === "user" && msg.mode && (
+                      <span
+                        className={`studio-avatar-mode is-${msg.mode}`}
+                        title={msg.mode === "agent" ? "Agent 模式提交" : "直接生成提交"}
+                      >
+                        {msg.mode === "agent" ? "Agent" : "直出"}
+                      </span>
+                    )}
+                  </div>
                   {msg.role === "assistant" && msg.reasoning && (
                     <details className="chat-reasoning">
                       <summary>思考过程</summary>
@@ -2298,7 +2312,12 @@ export default function StudioCreatePage() {
           {shownMessages
             .filter((msg) => msg.approvals && msg.approvals.length > 0)
             .map((msg) => (
-              <div className="studio-approval-end" key={`approval-${msg.id}`}>
+              <div
+                className="studio-approval-end"
+                key={`approval-${msg.id}`}
+                data-position="stream-end"
+                aria-live="polite"
+              >
                 {renderApprovalCard(msg)}
               </div>
             ))}
@@ -2389,11 +2408,14 @@ export default function StudioCreatePage() {
                 <button
                   type="button"
                   className="studio-tool-btn studio-params-toggle"
-                  title="生成参数（思考强度 / 画幅 / 张数 / 档位 / 估价）"
+                  title={`生成参数：${paramSummary}（点开调整）`}
+                  aria-label={`生成参数：${paramSummary}`}
                   aria-expanded={paramsOpen}
                   onClick={() => setParamsOpen(true)}
                 >
-                  <TuneIcon size={16} /> 参数
+                  <TuneIcon size={16} />
+                  <span>参数</span>
+                  <span className="studio-params-summary">{paramSummary}</span>
                 </button>
               )}
             </div>
