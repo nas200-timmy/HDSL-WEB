@@ -2284,7 +2284,22 @@ export default function StudioCreatePage() {
                 && !sending;
               return (
               <div key={msg.id} className={`chat-msg ${msg.role}`}>
-                {msg.role === "assistant" && (
+                {msg.role === "user" ? (
+                  <div className="chat-msg-user-head">
+                    {msg.mode && (
+                      <span
+                        className={`studio-user-status is-${msg.mode}`}
+                        title={msg.mode === "agent" ? "Agent 模式提交" : "直接生成提交"}
+                      >
+                        {isMobile
+                          ? (msg.mode === "agent" ? "A" : "直")
+                          : (msg.mode === "agent" ? "Agent" : "直出")}
+                      </span>
+                    )}
+                    <span className="chat-msg-name">你</span>
+                    <span className="studio-avatar">你</span>
+                  </div>
+                ) : (
                   <div className="chat-msg-avatar studio-avatar-wrap">
                     <span className="studio-avatar">
                       <StyleIcon size={18} />
@@ -2498,24 +2513,6 @@ export default function StudioCreatePage() {
                     </div>
                   )}
                 </div>
-                {msg.role === "user" && (
-                  <div className="chat-msg-user-avatar">
-                    <div className="chat-msg-name chat-msg-user-name">
-                      {msg.mode && (
-                        <span
-                          className={`studio-user-status is-${msg.mode}`}
-                          title={msg.mode === "agent" ? "Agent 模式提交" : "直接生成提交"}
-                        >
-                          {isMobile
-                            ? (msg.mode === "agent" ? "A" : "直")
-                            : (msg.mode === "agent" ? "Agent" : "直出")}
-                        </span>
-                      )}
-                      <span>你</span>
-                    </div>
-                    <span className="studio-avatar">你</span>
-                  </div>
-                )}
               </div>
               );
             })

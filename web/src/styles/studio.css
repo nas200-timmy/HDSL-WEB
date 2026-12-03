@@ -1563,39 +1563,40 @@
 
 /* 用户消息：气泡右对齐，头像在最右；头像上方一行是「状态 + 你」。 */
 .studio-shell .chat-msg.user {
-  flex-direction: row;
-  justify-content: flex-end;
-}
-
-.chat-msg-user-avatar {
-  flex: none;
-  align-self: flex-start;
-  display: flex;
   flex-direction: column;
   align-items: flex-end;
+  justify-content: flex-start;
   gap: 4px;
 }
 
-.chat-msg-user-name {
+/* 用户消息头部行：状态 + 你 + 头像，同一水平线、整行右对齐，在气泡上方。 */
+.chat-msg-user-head {
+  flex: none;
   display: flex;
   align-items: center;
   justify-content: flex-end;
   gap: 6px;
-  padding: 0;
-  line-height: 16px;
   white-space: nowrap;
 }
 
-/* 状态小字只做文字：位于头像上方名字行的左侧，不贴整行左边、不塞头像。 */
+.chat-msg-user-head .chat-msg-name {
+  padding: 0;
+  font-size: 11px;
+}
+
+.chat-msg-user-head .studio-avatar {
+  width: 32px;
+  height: 32px;
+  flex: none;
+  font-size: 12px;
+}
+
+/* 状态小字只做文字，和「你」、头像排在同一行。 */
 .studio-user-status {
-  font-size: 10.5px;
+  font-size: 11px;
   line-height: 1;
   white-space: nowrap;
   color: var(--monet-on-surface-variant);
-}
-
-.chat-msg-user-avatar .studio-avatar {
-  flex: none;
 }
 
 .studio-avatar {
@@ -2595,18 +2596,14 @@
 
   /* 用户行：状态+名字在头像上方靠右；气泡吃掉剩余宽度，操作行横排不换行。 */
   .studio-shell .chat-msg.user .chat-msg-body {
-    flex: 1;
-    width: auto;
+    flex: none;
+    width: 100%;
     max-width: none;
     min-width: 0;
   }
 
-  .chat-msg-user-name {
+  .chat-msg-user-head {
     font-size: 11px;
-  }
-
-  .studio-user-status {
-    font-size: 10px;
   }
 
   .studio-shell .chat-msg.user .studio-user-actions {
