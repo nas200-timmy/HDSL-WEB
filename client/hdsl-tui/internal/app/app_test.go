@@ -522,3 +522,16 @@ func TestThinkingPreviewWrapsLongText(t *testing.T) {
 		}
 	}
 }
+
+func TestBrandsWithoutATerminalAreMarked(t *testing.T) {
+	noTerminal := map[string]bool{"studio": true, "octop": true}
+	if !brandHasNoTerminal(noTerminal, "studio") {
+		t.Fatal("studio has no terminal; attach would be refused")
+	}
+	if brandHasNoTerminal(noTerminal, "kimi") {
+		t.Fatal("an absent capability means the brand has a terminal")
+	}
+	if brandHasNoTerminal(nil, "studio") {
+		t.Fatal("an old panel must keep offering the terminal")
+	}
+}

@@ -17,6 +17,10 @@ type group struct {
 	// TUI is true for a terminal-only brand (Qwen Code / MiMo Code / MiniMax
 	// Code): there is no launch/stop and no web address, only the terminal.
 	TUI bool
+	// NoTerminal is true for a web brand that ships no terminal (Octop,
+	// Studio). The panel's capability says so; the action menu then offers
+	// launch/stop/detail and no attach, which would only be refused.
+	NoTerminal bool
 }
 
 // brandOrder is the menu order of the instance surfaces: the brand categories
@@ -48,6 +52,12 @@ func brandTitle(brand string) string {
 		return "MiMo Code 实例（TUI）"
 	case "minimax":
 		return "MiniMax Code 实例（TUI）"
+	case "comfy":
+		return "ComfyUI 实例"
+	case "studio":
+		return "HDSL Studio 实例"
+	case "octop":
+		return "Octop 实例"
 	default:
 		return brand + " 实例"
 	}
@@ -64,11 +74,15 @@ func (a *App) loadGroups(ctx context.Context) ([]group, bool) {
 	// Capabilities are optional: a panel older than TUI brands answers 404, and
 	// every brand it does know is a web brand.
 	kinds := map[string]string{}
+	noTerminal := map[string]bool{}
 	var caps []panel.BrandCapability
 	if list, err := a.client.BrandCapabilities(ctx); err == nil {
 		caps = list
 		for _, c := range list {
 			kinds[c.ID] = c.Kind
+			if !c.Terminal {
+				noTerminal[c.ID] = true
+			}
 		}
 	} else {
 		a.logf("读取品牌能力失败（按网页品牌处理）: %v", err)
@@ -83,10 +97,11 @@ func (a *App) loadGroups(ctx context.Context) ([]group, bool) {
 		}
 		tui := brandIsTUI(kinds, brand)
 		groups = append(groups, group{
-			Brand: brand,
-			Title: brandTitle(brand),
-			Items: items,
-			TUI:   tui,
+			Brand:      brand,
+			Title:      brandTitle(brand),
+			Items:      items,
+			TUI:        tui,
+			NoTerminal: !tui && brandHasNoTerminal(noTerminal, brand),
 		})
 	}
 	return groups, true
@@ -108,6 +123,13 @@ func brandSurfaces(caps []panel.BrandCapability) []string {
 		}
 	}
 	return ordered
+}
+
+// brandHasNoTerminal reports whether the panel says a web surface ships no
+// terminal (Octop, Studio). The capability list is optional: an older panel
+// answered 404 and knew only brands with a terminal, so absence means "yes".
+func brandHasNoTerminal(noTerminal map[string]bool, brand string) bool {
+	return noTerminal[brand]
 }
 
 // brandIsTUI reports whether a surface has no web process. The panel's
@@ -264,6 +286,15 @@ func (a *App) instanceActions(ctx context.Context, entry group, instance panel.I
 				{Label: "查看详情"},
 				{Label: "← 返回实例列表"},
 			}
+		} else if entry.NoTerminal {
+			// A web brand without a terminal (Octop, Studio): attach would be
+			// refused by the panel, and the web address is in the detail view.
+			items = []ui.Item{
+				{Label: "启动实例", Note: stateText(instance.State), Disabled: running},
+				{Label: "停止实例", Note: stateText(instance.State), Disabled: !running},
+				{Label: "查看详情", Note: "含网页地址"},
+				{Label: "← 返回实例列表"},
+			}
 		} else {
 			items = []ui.Item{
 				{Label: "进入终端", Note: "attach"},
@@ -290,6 +321,19 @@ func (a *App) instanceActions(ctx context.Context, entry group, instance panel.I
 				a.attach(ctx, entry.Brand, instance)
 			case 1:
 				a.stopTerminal(ctx, entry.Brand, instance)
+			case 2:
+				a.instanceDetail(entry, instance)
+			}
+			continue
+		}
+		if entry.NoTerminal {
+			switch index {
+			case 0:
+				a.launchInstance(ctx, entry, instance)
+				return
+			case 1:
+				a.stopInstance(ctx, entry, instance)
+				return
 			case 2:
 				a.instanceDetail(entry, instance)
 			}
@@ -343,6 +387,8 @@ func (a *App) instanceDetail(entry group, instance panel.Instance) {
 	}
 	if entry.TUI {
 		lines = append(lines, "形态：TUI（只有终端，没有网页进程）")
+	} else if entry.NoTerminal {
+		lines = append(lines, "形态：网页（没有原地终端）")
 	}
 	if instance.Version != "" {
 		lines = append(lines, "版本："+instance.Version)
