@@ -18,26 +18,11 @@
 /* ---------------- 左区：标识 + 图标栏 + 二级列表 ---------------- */
 
 .studio-left {
-  position: relative;
   flex: none;
   display: flex;
   flex-direction: column;
   min-height: 0;
   background: var(--monet-surface-container-low);
-}
-
-/* 左区与主内容之间的 2px 竖线：从 logo 右缘贯穿到底。用伪元素画，
-   不占布局宽度。 */
-.studio-left::after {
-  content: "";
-  position: absolute;
-  top: 0;
-  right: 0;
-  bottom: 0;
-  width: 2px;
-  background: var(--monet-outline);
-  pointer-events: none;
-  z-index: 3;
 }
 
 .studio-brand {
@@ -61,10 +46,25 @@
 }
 
 .studio-left-body {
+  position: relative;
   flex: 1;
   min-height: 0;
   display: flex;
   align-items: stretch;
+}
+
+/* 左区与主内容之间的 2px 竖线：从 logo 下缘贯穿到底（line 挂在 body 上，
+   logo 区内部没有）。用伪元素画，不占布局宽度。 */
+.studio-left-body::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--monet-outline);
+  pointer-events: none;
+  z-index: 3;
 }
 
 .studio-rail {
