@@ -706,10 +706,62 @@ public final class BrandRuntime {
     /// names its brand and has no instance of its own.
     public static @Nullable Brand brandForMount(String mountId) {
         Brand reserved = Brand.fromId(mountId);
-        if (reserved != null && reserved.supportsLastResort() && LOCKED_SURVIVORS.containsKey(reserved)) {
+        if (reserved != null && reserved.supportsLastResort()
+                && (LOCKED_SURVIVORS.containsKey(reserved) || soleInstanceOf(reserved) != null)) {
             return reserved;
         }
         return brandOf(mountId);
+    }
+
+    /// The instance a brand's fixed door names when nothing else picks one.
+    ///
+    /// A fixed-mount brand is limited to one instance (see `BrandApiServlet#createInstance`), so the
+    /// door can name it without a survivor having been configured first. `null` when there is no
+    /// instance, or — defensively — more than one, where the alias would be ambiguous.
+    ///
+    /// @param brand the brand behind the door
+    /// @return its only instance id, or `null`
+    static @Nullable String soleInstanceOf(Brand brand) {
+        String found = null;
+        for (java.util.Map.Entry<String, Brand> entry : BRANDS.entrySet()) {
+            if (entry.getValue() != brand) {
+                continue;
+            }
+            if (found != null) {
+                return null;
+            }
+            found = entry.getKey();
+        }
+        if (found != null) {
+            return found;
+        }
+        // `BRANDS` only knows what this process launched, and a fixed door has to answer while the
+        // instance is stopped too — otherwise opening it after a restart reports "instance not
+        // found" instead of the instance's own "not running" page. The directories are the durable
+        // answer.
+        Path root = dataDir;
+        if (root == null) {
+            return null;
+        }
+        Path instances = root.resolve("brands").resolve(brand.id()).resolve("instances");
+        if (!Files.isDirectory(instances)) {
+            return null;
+        }
+        try (java.util.stream.Stream<Path> entries = Files.list(instances)) {
+            for (Path instance : entries.filter(Files::isDirectory).toList()) {
+                if (!Files.isRegularFile(instance.resolve("instance.json"))) {
+                    continue;
+                }
+                if (found != null) {
+                    return null;
+                }
+                found = instance.getFileName().toString();
+            }
+        } catch (IOException e) {
+            LOG.warning("Could not list the " + brand.id() + " instances under " + instances, e);
+            return null;
+        }
+        return found;
     }
 
     /// The target a mount id resolves to: normally the instance id, but a
@@ -720,6 +772,10 @@ public final class BrandRuntime {
             String survivor = LOCKED_SURVIVORS.get(reserved);
             if (survivor != null) {
                 return survivor;
+            }
+            String sole = soleInstanceOf(reserved);
+            if (sole != null) {
+                return sole;
             }
         }
         return mountId;

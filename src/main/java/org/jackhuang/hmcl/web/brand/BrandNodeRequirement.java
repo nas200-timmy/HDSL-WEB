@@ -67,7 +67,7 @@ public final class BrandNodeRequirement {
                 .resolve("releases")
                 .resolve(version);
         // What the release was **built** with outranks what it declares: native modules are bound
-        // to the build's ABI. Measured 2026-11-30 — open-design's better-sqlite3 was compiled under
+        // to the build's ABI. Measured 2026-11-30 — a brand's better-sqlite3 was compiled under
         // Node 26 (NODE_MODULE_VERSION 147) and died with ERR_DLOPEN_FAILED under the Node 22 the
         // launch path had picked, because nothing connected the two. install.json records the
         // build's Node for exactly this reason.
@@ -76,7 +76,7 @@ public final class BrandNodeRequirement {
             return built;
         }
         // Then the declaration the release carries. A source tree that nests its app keeps it one
-        // level down — open-design has app/package.json, not package.json.
+        // level down — a source tree may keep app/package.json instead of package.json.
         Path[] candidates = {
             release.resolve("package.json"),
             release.resolve("app").resolve("package.json"),

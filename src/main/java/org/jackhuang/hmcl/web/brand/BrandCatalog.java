@@ -871,7 +871,63 @@ public final class BrandCatalog {
         }
     }
 
+    /// The default branch's recent commits, as installable versions.
+    ///
+    /// Some upstreams never tag a release, so their brand page would stay blank
+    /// forever. A commit is installable too (`codeload` resolves `/zip/<sha>`),
+    /// so the catalog falls back to these when `/tags` answers nothing.
+    private static List<String> fetchGitHubCommits(Brand brand) {
+        String url = "https://api.github.com/repos/" + brand.githubSlug() + "/commits?per_page=30";
+        try {
+            HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(url))
+                    .timeout(TIMEOUT)
+                    .header("Accept", "application/vnd.github+json")
+                    .GET();
+            @Nullable String token = GitHubToken.get();
+            if (token != null) {
+                builder.header("Authorization", "Bearer " + token);
+            }
+            HttpResponse<String> response = client().send(builder.build(),
+                    HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() / 100 != 2) {
+                return List.of();
+            }
+            return parseGitHubCommits(response.body());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return List.of();
+        } catch (java.io.IOException e) {
+            return List.of();
+        }
+    }
+
     // --------------------------------------------------------------- parsing --
+
+    /// Parses `/repos/<slug>/commits` into version strings (short SHAs).
+    ///
+    /// @param body the JSON body
+    /// @return the SHAs, newest first
+    static List<String> parseGitHubCommits(String body) {
+        List<String> versions = new ArrayList<>();
+        try {
+            for (JsonElement element : JsonParser.parseString(body).getAsJsonArray()) {
+                if (!element.isJsonObject()) {
+                    continue;
+                }
+                JsonObject commit = element.getAsJsonObject();
+                if (!commit.has("sha") || !commit.get("sha").isJsonPrimitive()) {
+                    continue;
+                }
+                String sha = commit.get("sha").getAsString();
+                if (sha.length() >= 12) {
+                    versions.add(sha.substring(0, 12));
+                }
+            }
+        } catch (RuntimeException e) {
+            LOG.warning("Could not parse the commits list", e);
+        }
+        return versions;
+    }
 
     /// Parses the `/repos/<slug>/tags` document into a snapshot: each entry's
     /// `name`, the brand's tag prefix stripped, only clean `x.y.z` kept,
