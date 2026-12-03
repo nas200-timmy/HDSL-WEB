@@ -1,0 +1,457 @@
+{
+  "schema": 1,
+  "updated": "2026-12-03",
+  "note": "install 字段是安装命令或上游引用；当前 /api/comfy/install 只把清单落盘到 <home>/components.json 并标记 pending，不执行这里的命令。",
+  "groups": [
+    {
+      "id": "runtime",
+      "label": "运行时",
+      "description": "torch 的加速后端；同一实例只能启用一个。"
+    },
+    {
+      "id": "framework",
+      "label": "推理框架",
+      "description": "torch 与提速库；wheel 版本跟随所选运行时。"
+    },
+    {
+      "id": "nodes",
+      "label": "自定义节点",
+      "description": "装进 custom_nodes/ 的 ComfyUI 扩展。"
+    },
+    {
+      "id": "models",
+      "label": "模型",
+      "description": "基础模型、LoRA、VAE 与放大模型，装进 models/。"
+    }
+  ],
+  "components": [
+    {
+      "id": "runtime.cuda126",
+      "label": "CUDA 12.6",
+      "group": "runtime",
+      "hardware": [
+        "nvidia"
+      ],
+      "requires": [],
+      "conflicts": [
+        "runtime.cuda124",
+        "runtime.rocm6",
+        "runtime.apple-mps",
+        "runtime.xpu",
+        "runtime.cpu"
+      ],
+      "sizeMb": 0,
+      "optional": false,
+      "description": "NVIDIA 驱动 ≥ 560。决定 torch 使用 cu126 wheel，本身不额外下载。",
+      "install": "reference:torch-index=https://download.pytorch.org/whl/cu126"
+    },
+    {
+      "id": "runtime.cuda124",
+      "label": "CUDA 12.4",
+      "group": "runtime",
+      "hardware": [
+        "nvidia"
+      ],
+      "requires": [],
+      "conflicts": [
+        "runtime.cuda126",
+        "runtime.rocm6",
+        "runtime.apple-mps",
+        "runtime.xpu",
+        "runtime.cpu"
+      ],
+      "sizeMb": 0,
+      "optional": false,
+      "description": "NVIDIA 驱动 ≥ 550。较旧的 12.x 驱动使用 cu124 wheel。",
+      "install": "reference:torch-index=https://download.pytorch.org/whl/cu124"
+    },
+    {
+      "id": "runtime.rocm6",
+      "label": "ROCm 6",
+      "group": "runtime",
+      "hardware": [
+        "amd"
+      ],
+      "requires": [],
+      "conflicts": [
+        "runtime.cuda126",
+        "runtime.cuda124",
+        "runtime.apple-mps",
+        "runtime.xpu",
+        "runtime.cpu"
+      ],
+      "sizeMb": 0,
+      "optional": false,
+      "description": "AMD GPU + ROCm 6 驱动，torch 使用 ROCm wheel。",
+      "install": "reference:torch-index=https://download.pytorch.org/whl/rocm6.2"
+    },
+    {
+      "id": "runtime.apple-mps",
+      "label": "Apple MPS",
+      "group": "runtime",
+      "hardware": [
+        "apple"
+      ],
+      "requires": [],
+      "conflicts": [
+        "runtime.cuda126",
+        "runtime.cuda124",
+        "runtime.rocm6",
+        "runtime.xpu",
+        "runtime.cpu"
+      ],
+      "sizeMb": 0,
+      "optional": false,
+      "description": "Apple Silicon 的 Metal Performance Shaders 后端。",
+      "install": "reference:torch-index=PyPI（macOS 默认轮子，MPS 后端）"
+    },
+    {
+      "id": "runtime.xpu",
+      "label": "Intel XPU",
+      "group": "runtime",
+      "hardware": [
+        "intel"
+      ],
+      "requires": [],
+      "conflicts": [
+        "runtime.cuda126",
+        "runtime.cuda124",
+        "runtime.rocm6",
+        "runtime.apple-mps",
+        "runtime.cpu"
+      ],
+      "sizeMb": 0,
+      "optional": false,
+      "description": "Intel Arc / 核显的 XPU 后端，需要新版驱动与 xpu wheel。",
+      "install": "reference:torch-index=https://download.pytorch.org/whl/xpu"
+    },
+    {
+      "id": "runtime.cpu",
+      "label": "CPU",
+      "group": "runtime",
+      "hardware": [
+        "nvidia",
+        "amd",
+        "apple",
+        "intel",
+        "cpu"
+      ],
+      "requires": [],
+      "conflicts": [
+        "runtime.cuda126",
+        "runtime.cuda124",
+        "runtime.rocm6",
+        "runtime.apple-mps",
+        "runtime.xpu"
+      ],
+      "sizeMb": 0,
+      "optional": false,
+      "description": "纯 CPU 兜底：不需要 GPU，任何机器都能跑，速度最慢。",
+      "install": "reference:torch-index=https://mirrors.aliyun.com/pytorch-wheels/cpu/"
+    },
+    {
+      "id": "framework.torch",
+      "label": "PyTorch 2.9.1",
+      "group": "framework",
+      "hardware": [
+        "nvidia",
+        "amd",
+        "apple",
+        "intel",
+        "cpu"
+      ],
+      "requires": [],
+      "conflicts": [],
+      "sizeMb": 2600,
+      "optional": false,
+      "description": "ComfyUI 的推理内核；具体 +cu126 / +rocm6 / +cpu wheel 由所选运行时决定。",
+      "install": "reference:torch-stack（wheel 由所选 runtime 的 torch-index 决定）"
+    },
+    {
+      "id": "framework.xformers",
+      "label": "xFormers",
+      "group": "framework",
+      "hardware": [
+        "nvidia"
+      ],
+      "requires": [
+        "framework.torch"
+      ],
+      "conflicts": [],
+      "sizeMb": 210,
+      "optional": true,
+      "description": "可选的 attention 加速，降低显存占用；仅 NVIDIA CUDA。",
+      "install": "uv pip install xformers"
+    },
+    {
+      "id": "framework.sageattention",
+      "label": "SageAttention",
+      "group": "framework",
+      "hardware": [
+        "nvidia"
+      ],
+      "requires": [
+        "framework.torch",
+        "framework.triton"
+      ],
+      "conflicts": [],
+      "sizeMb": 90,
+      "optional": true,
+      "description": "8-bit attention 加速，需要 Triton；适合 30/40 系显卡。",
+      "install": "uv pip install sageattention"
+    },
+    {
+      "id": "framework.triton",
+      "label": "Triton",
+      "group": "framework",
+      "hardware": [
+        "nvidia",
+        "amd"
+      ],
+      "requires": [
+        "framework.torch"
+      ],
+      "conflicts": [],
+      "sizeMb": 240,
+      "optional": true,
+      "description": "Triton 编译器；SageAttention 的前置，AMD 上也可用。",
+      "install": "uv pip install triton"
+    },
+    {
+      "id": "node.manager",
+      "label": "ComfyUI-Manager",
+      "group": "nodes",
+      "hardware": [
+        "nvidia",
+        "amd",
+        "apple",
+        "intel",
+        "cpu"
+      ],
+      "requires": [
+        "framework.torch"
+      ],
+      "conflicts": [],
+      "sizeMb": 12,
+      "optional": false,
+      "description": "节点与模型的管理器；其余节点和模型默认依赖它。",
+      "install": "git clone https://github.com/ltdrdata/ComfyUI-Manager custom_nodes/ComfyUI-Manager"
+    },
+    {
+      "id": "node.ipadapter",
+      "label": "IPAdapter Plus + InsightFace",
+      "group": "nodes",
+      "hardware": [
+        "nvidia",
+        "amd",
+        "apple",
+        "intel",
+        "cpu"
+      ],
+      "requires": [
+        "node.manager"
+      ],
+      "conflicts": [],
+      "sizeMb": 420,
+      "optional": true,
+      "description": "参考图生图 / 角色一致性；带 InsightFace 模型。",
+      "install": "git clone https://github.com/cubiq/ComfyUI_IPAdapter_plus custom_nodes/ComfyUI_IPAdapter_plus && uv pip install insightface onnxruntime"
+    },
+    {
+      "id": "node.controlnet",
+      "label": "ControlNet Aux",
+      "group": "nodes",
+      "hardware": [
+        "nvidia",
+        "amd",
+        "apple",
+        "intel",
+        "cpu"
+      ],
+      "requires": [
+        "node.manager"
+      ],
+      "conflicts": [],
+      "sizeMb": 260,
+      "optional": true,
+      "description": "预处理器集合：姿态、深度、线稿、分割等。",
+      "install": "git clone https://github.com/Fannovel16/comfyui_controlnet_aux custom_nodes/comfyui_controlnet_aux"
+    },
+    {
+      "id": "node.impact",
+      "label": "Impact Pack",
+      "group": "nodes",
+      "hardware": [
+        "nvidia",
+        "amd",
+        "apple",
+        "intel",
+        "cpu"
+      ],
+      "requires": [
+        "node.manager"
+      ],
+      "conflicts": [],
+      "sizeMb": 180,
+      "optional": true,
+      "description": "人脸修复、检测、细节增强等常用节点。",
+      "install": "git clone https://github.com/ltdrdata/ComfyUI-Impact-Pack custom_nodes/ComfyUI-Impact-Pack"
+    },
+    {
+      "id": "node.was",
+      "label": "WAS Node Suite",
+      "group": "nodes",
+      "hardware": [
+        "nvidia",
+        "amd",
+        "apple",
+        "intel",
+        "cpu"
+      ],
+      "requires": [
+        "node.manager"
+      ],
+      "conflicts": [],
+      "sizeMb": 60,
+      "optional": true,
+      "description": "文本、图像、遮罩工具集。",
+      "install": "git clone https://github.com/WASasquatch/was-node-suite-comfyui custom_nodes/was-node-suite-comfyui"
+    },
+    {
+      "id": "model.sdxl-base",
+      "label": "SDXL 1.0 基础模型",
+      "group": "models",
+      "hardware": [
+        "nvidia",
+        "amd",
+        "apple",
+        "intel",
+        "cpu"
+      ],
+      "requires": [
+        "node.manager"
+      ],
+      "conflicts": [],
+      "sizeMb": 6900,
+      "optional": false,
+      "description": "SDXL 生态的通用底模（fp16 safetensors）。",
+      "install": "download:https://huggingface.co/stabilityai/stable-diffusion-xl-base-1.0/resolve/main/sd_xl_base_1.0.safetensors -> models/checkpoints/"
+    },
+    {
+      "id": "model.flux-dev",
+      "label": "FLUX.1 dev（fp8）",
+      "group": "models",
+      "hardware": [
+        "nvidia",
+        "amd",
+        "apple"
+      ],
+      "requires": [
+        "node.manager"
+      ],
+      "conflicts": [],
+      "sizeMb": 11500,
+      "optional": true,
+      "description": "高质量文生图底模；建议 ≥ 12 GB 显存，CPU / Intel 核显不列为可选。",
+      "install": "download:https://huggingface.co/Comfy-Org/flux1-dev/resolve/main/flux1-dev-fp8.safetensors -> models/checkpoints/"
+    },
+    {
+      "id": "model.illustrious-xl",
+      "label": "Illustrious XL",
+      "group": "models",
+      "hardware": [
+        "nvidia",
+        "amd",
+        "apple",
+        "intel",
+        "cpu"
+      ],
+      "requires": [
+        "node.manager"
+      ],
+      "conflicts": [],
+      "sizeMb": 6800,
+      "optional": true,
+      "description": "偏二次元风格的 SDXL 底模。",
+      "install": "download:https://huggingface.co/OnomaAIResearch/Illustrious-xl-early-release-v0/resolve/main/Illustrious-XL-v0.1.safetensors -> models/checkpoints/"
+    },
+    {
+      "id": "model.lora-sdxl-detail",
+      "label": "SDXL 细节 LoRA（常用）",
+      "group": "models",
+      "hardware": [
+        "nvidia",
+        "amd",
+        "apple",
+        "intel",
+        "cpu"
+      ],
+      "requires": [
+        "model.sdxl-base"
+      ],
+      "conflicts": [],
+      "sizeMb": 220,
+      "optional": true,
+      "description": "常用的细节增强 LoRA，配合 SDXL 底模使用。",
+      "install": "download:https://huggingface.co/ostris/ikea-instructions-lora-sdxl/resolve/main/ikea_instructions_xl_v1_5.safetensors -> models/loras/"
+    },
+    {
+      "id": "model.lora-flux",
+      "label": "FLUX 风格 LoRA（常用）",
+      "group": "models",
+      "hardware": [
+        "nvidia",
+        "amd",
+        "apple"
+      ],
+      "requires": [
+        "model.flux-dev"
+      ],
+      "conflicts": [],
+      "sizeMb": 320,
+      "optional": true,
+      "description": "FLUX 的风格 LoRA，需先选 FLUX.1 dev。",
+      "install": "download:https://huggingface.co/XLabs-AI/flux-lora-collection/resolve/main/realism_lora.safetensors -> models/loras/"
+    },
+    {
+      "id": "model.vae-sdxl",
+      "label": "SDXL VAE（fp16 fix）",
+      "group": "models",
+      "hardware": [
+        "nvidia",
+        "amd",
+        "apple",
+        "intel",
+        "cpu"
+      ],
+      "requires": [
+        "model.sdxl-base"
+      ],
+      "conflicts": [],
+      "sizeMb": 335,
+      "optional": true,
+      "description": "修复 SDXL 直接输出时的偏色 / 灰雾。",
+      "install": "download:https://huggingface.co/stabilityai/sdxl-vae/resolve/main/sdxl_vae.safetensors -> models/vae/"
+    },
+    {
+      "id": "model.upscale-4x",
+      "label": "4x-UltraSharp 放大模型",
+      "group": "models",
+      "hardware": [
+        "nvidia",
+        "amd",
+        "apple",
+        "intel",
+        "cpu"
+      ],
+      "requires": [
+        "node.manager"
+      ],
+      "conflicts": [],
+      "sizeMb": 67,
+      "optional": true,
+      "description": "通用的 4 倍放大模型，配 Upscale 节点使用。",
+      "install": "download:https://huggingface.co/lokCX/4x-Ultrasharp/resolve/main/4x-UltraSharp.pth -> models/upscale_models/"
+    }
+  ]
+}

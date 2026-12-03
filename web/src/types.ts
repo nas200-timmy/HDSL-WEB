@@ -1011,6 +1011,106 @@ export interface BrandInstance {
   injection?: BrandInjection;
 }
 
+// ---------- ComfyUI 安装时的树形组件清单（/api/comfy/*） ----------
+
+/** GET /api/comfy/manifest 里的一台 GPU。memoryMb = 0 表示未知（不臆造）。 */
+export interface ComfyGpu {
+  name: string;
+  vendor: string;
+  driver: string;
+  memoryMb: number;
+}
+
+/** 后端探测到的硬件剖面：可用后端决定哪些组件置灰，recommendedRuntime 是默认勾选。 */
+export interface ComfyHardware {
+  os: string;
+  arch: string;
+  gpus: ComfyGpu[];
+  /** 可用硬件标签：nvidia / amd / apple / intel / cpu，cpu 恒在末尾 */
+  backends: string[];
+  recommendedRuntime: string;
+  note: string;
+}
+
+/** 可折叠的一层：runtime → framework → nodes → models。 */
+export interface ComfyGroup {
+  id: string;
+  label: string;
+  description: string;
+}
+
+export interface ComfyComponent {
+  id: string;
+  label: string;
+  /** 所属层（ComfyGroup.id） */
+  group: string;
+  hardware: string[];
+  requires: string[];
+  conflicts: string[];
+  sizeMb: number;
+  optional: boolean;
+  description: string;
+  /** 安装命令或上游引用；当前只落盘清单，不执行 */
+  install: string;
+}
+
+export interface ComfyManifest {
+  schema: number;
+  updated: string;
+  note: string;
+  groups: ComfyGroup[];
+  components: ComfyComponent[];
+  hardware: ComfyHardware;
+  recommended: string[];
+}
+
+export interface ComfyPlanConflict {
+  a: string;
+  b: string;
+  reason: string;
+}
+
+export interface ComfyPlanIncompatible {
+  id: string;
+  reason: string;
+}
+
+export interface ComfyPlanItem {
+  id: string;
+  label: string;
+  group: string;
+  sizeMb: number;
+  optional: boolean;
+}
+
+/** POST /api/comfy/plan 的结果；ok=false 时后端回 400，字段仍完整。 */
+export interface ComfyPlan {
+  ok: boolean;
+  requested: string[];
+  /** 勾选 + 递归依赖 */
+  closure: string[];
+  conflicts: ComfyPlanConflict[];
+  incompatible: ComfyPlanIncompatible[];
+  missing: string[];
+  unknown: string[];
+  problems: string[];
+  totalMb: number;
+  order: string[];
+  items: ComfyPlanItem[];
+  /** 400 时是后端给的一行原因（200 的响应不写这个字段） */
+  error?: string | null;
+}
+
+/** POST /api/comfy/install 的结果：components.json 已落盘并标记 pending。 */
+export interface ComfyInstallResult {
+  ok: boolean;
+  instanceId: string;
+  status: string;
+  path: string;
+  comfyVersion: string;
+  plan: ComfyPlan;
+}
+
 /// 品牌/zcode 实例的**插件通道**（`GET …/instances/<id>/plugins`）。
 /// 现在没有任何品牌支持插件，后端一律回答 `supported: false` + 空列表；
 /// 这个形状就是给未来留的位置：后端把 supported 置真并填 `plugins` 后，

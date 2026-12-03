@@ -71,3 +71,58 @@ uv pip install -r requirements.brand.txt
 - 排除可选包后 `du -sh venv` 在 3 GB 量级；启动日志只有一行
   `comfyui-embedded-docs package not found`，不影响服务
 - 界面正常出现；GLSL 节点缺失属于预期
+
+## 树形组件清单（安装时勾选）
+
+ComfyUI 的安装不再是「一个版本装完算数」：新建实例时要先勾选运行时、框架、节点和模型。
+清单的唯一数据源是 `src/main/resources/comfy/components.json`——放在后端 resources，而不是
+`web/public`：清单要由后端校验（id 唯一、`requires` / `conflicts` 指向已知项），
+`GET /api/comfy/manifest` 只是把同一份字节交给前端。若前端另存一份，选择器可能给出一个
+plan 端点随后拒绝的 id。
+
+### 结构
+
+四层，层的顺序就是安装顺序：
+
+- `runtime`：`cuda126` / `cuda124` / `rocm6` / `apple-mps` / `xpu` / `cpu`，单选。
+- `framework`：`torch`、`xformers`、`sageattention`、`triton`；torch 的具体 wheel
+  由所选运行时决定。
+- `nodes`：ComfyUI-Manager、IPAdapter Plus、ControlNet Aux、Impact Pack、WAS Node Suite。
+- `models`：SDXL 1.0、FLUX.1 dev、Illustrious XL、两个常用 LoRA、SDXL VAE、4x-UltraSharp。
+
+每个条目的字段：`id`、`label`、`group`、`hardware`、`requires`、`conflicts`、`sizeMb`、
+`optional`、`description`、`install`。`hardware` 只使用 `nvidia` / `amd` / `apple` /
+`intel` / `cpu` 五个标签；`install` 是真实安装器会执行的命令或上游引用，当前
+`/api/comfy/install` **不执行**它。
+
+### 接口
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/comfy/manifest` | 清单 + 本机 GPU（型号/驱动/显存）、可用后端、默认勾选 |
+| POST | `/api/comfy/plan` | `{selected:[id]}`：依赖闭包、冲突、不兼容、总大小、安装顺序；不执行 |
+| POST | `/api/comfy/install` | `{instanceId, selected}`：重新解析后写 `<home>/components.json`，`status=pending` |
+
+`plan` 和 `install` 在冲突、缺依赖、未知 id、没有运行时或硬件不兼容时回 **400**，
+响应体仍是完整的 plan（`error` 字段给人看，其余字段给页面定位）；不会静默丢掉一项。
+
+### 硬件映射
+
+`ComfyHardware.fromSamples` 是唯一的映射点，测试不需要真显卡：
+
+- `nvidia-smi` 有输出 → `nvidia`，驱动主版本 ≥ 560 推荐 `cuda126`，否则 `cuda124`。
+- DRM sysfs 的 vendor `0x1002` → `amd`（推荐 `rocm6`）；`0x8086` → `intel`（推荐 `xpu`）。
+- macOS → `apple` + `apple-mps`；其余无 GPU → `cpu`。`cpu` 始终可用作兜底。
+- 运行时不提供某项框架时（例如 CPU torch + xFormers）plan 也判 400。
+
+### 写回实例
+
+`<instance home>/components.json` 包含：manifest schema/日期、`status=pending`、实例 id、
+ComfyUI 版本、写入时间（epoch + ISO）、用户勾选的 `selected`、依赖展开后的 `resolved`、
+总大小、硬件剖面（GPU / 驱动 / 显存 / 可用后端 / 推荐运行时）、按安装顺序排列的组件与
+`order`。真实下载仍归 `BrandInstaller.installComfy`（torch / uv / venv 那套）；后续安装器
+可以直接接管这份 pending 清单。
+
+前端复用 `web/src/pages/chat/ModelPicker` 的树样式（`.chat-model-popup-tree`、
+`.chat-model-tree-row`、`.chat-model-tree-toggle`），不另造一套视觉；新建 ComfyUI 实例时
+弹出 `ComfyComponentPicker`，不兼容项置灰并给出原因，确认后创建实例并写清单。

@@ -57,6 +57,9 @@ import type {
   BrandInstallStatus,
   BrandInstance,
   BrandVersions,
+  ComfyInstallResult,
+  ComfyManifest,
+  ComfyPlan,
   BrandCapabilities,
   InstancePlugins,
   TerminalKernel,
@@ -829,6 +832,19 @@ export const api = {
 
   brandInstallLog: (brand: BrandId, tail = 300) =>
     request<{ lines: string[] }>(`/api/brands/${brand}/install/log?tail=${tail}`),
+
+  // ---------- ComfyUI 安装时的树形组件清单（/api/comfy/*） ----------
+
+  /** 组件树 + 本机硬件探测结果 + 默认勾选（推荐运行时 / torch / Manager）。 */
+  comfyManifest: () => request<ComfyManifest>("/api/comfy/manifest"),
+
+  /** 只解析、不执行；冲突/缺依赖时后端回 400，调用方从 error 里读原因。 */
+  comfyPlan: (selected: string[]) =>
+    request<ComfyPlan>("/api/comfy/plan", jsonInit("POST", { selected })),
+
+  /** 创建实例后写回 <home>/components.json（status=pending）。 */
+  comfyInstall: (instanceId: string, selected: string[]) =>
+    request<ComfyInstallResult>("/api/comfy/install", jsonInit("POST", { instanceId, selected })),
 
   brandInstances: (brand: BrandId) =>
     request<{ instances: BrandInstance[] }>(`/api/brands/${brand}/instances`),

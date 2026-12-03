@@ -479,6 +479,10 @@ public final class HdslServer {
         context.addServlet(new ServletHolder(new BrandApiServlet(
                 config, taskService, terminals, terminalTickets,
                 authService, developerAuth, developerElevation, tlsActive, emergencyStop)), "/api/brands/*");
+        // ComfyUI 安装时的树形组件清单（docs/image-instance.md）：清单来自
+        // src/main/resources/comfy/components.json，plan 只解析、install 写回实例 home。
+        context.addServlet(new ServletHolder(
+                new org.jackhuang.hmcl.web.comfy.ComfyApiServlet(config)), "/api/comfy/*");
         // Studio 集成 API——让 Studio 实例复用面板的账户体系
         context.addServlet(new ServletHolder(new org.jackhuang.hmcl.web.studio.StudioIntegrationServlet()),
                 "/api/studio/*");

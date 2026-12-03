@@ -11,6 +11,7 @@ import { ConfirmDialog, Dialog } from "../components/Dialog";
 import { BrandIcon } from "../components/BrandIcon";
 import { HermesEndpointBar } from "../components/HermesEndpointBar";
 import { BrandAccountBar } from "../components/BrandAccountBar";
+import { ComfyComponentPicker } from "../components/ComfyComponentPicker";
 import { PopupItem, PopupMenu, PopupSep } from "../components/PopupMenu";
 import { ProgressBar } from "../components/ProgressBar";
 import { ZcodeBuildButton } from "../components/ZcodeBuildDialog";
@@ -1857,6 +1858,8 @@ function InstancesCard({
     inst: ExternalInstance;
     mode: "terminal" | "web";
   } | null>(null);
+  /// ComfyUI 的树形组件选择（创建时勾选运行时/框架/节点/模型）
+  const [comfyPicker, setComfyPicker] = useState<{ name: string; version: string } | null>(null);
   /// Web Shell 总开关（开发者模式里控制）；关着就不显示终端按钮
   const [webShellEnabled, setWebShellEnabled] = useState(true);
   /// 该品牌是否暴露交互终端（能力位；缺省 true 兼容旧后端）
@@ -1991,6 +1994,17 @@ function InstancesCard({
     } finally {
       setBusy(false);
     }
+  };
+
+  /// ComfyUI 先选组件再创建：后端会把清单写进 <home>/components.json。
+  /// 其他品牌保持原来的「点一下创建」。
+  const startCreate = () => {
+    if (brand === "comfy") {
+      if (!form.name.trim() || !createVersion) return;
+      setComfyPicker({ name: form.name.trim(), version: createVersion });
+      return;
+    }
+    void doCreate();
   };
 
   const doUpgrade = async (inst: ExternalInstance) => {
@@ -2323,7 +2337,7 @@ function InstancesCard({
                 : singleBlocked
                   ? (brand === "studio" ? I18N["dsh.brand.studio.single.hint"] : "单实例模式：请打开已有实例")
                   : undefined}
-              onClick={() => void doCreate()}
+              onClick={startCreate}
             >
               {createLabel(brand)}
             </button>
@@ -2372,7 +2386,7 @@ function InstancesCard({
                 title={unsupported ? unsupportedReason : undefined}
                 onClick={() => {
                   if (installed.length === 0) onOpenVersions();
-                  else void doCreate();
+                  else startCreate();
                 }}
               >
                 {installed.length === 0 ? I18N["dsh.brand.install_new"] : createLabel(brand)}
@@ -2838,6 +2852,18 @@ function InstancesCard({
         busy={busy || busyId !== null}
         onConfirm={confirmSwitch}
         onCancel={() => setPendingSwitch(null)}
+      />
+
+      <ComfyComponentPicker
+        open={comfyPicker !== null}
+        name={comfyPicker?.name ?? ""}
+        version={comfyPicker?.version ?? ""}
+        onClose={() => setComfyPicker(null)}
+        onCreated={() => {
+          setComfyPicker(null);
+          setForm({ name: "", version: "", web: true });
+          void refreshExternal();
+        }}
       />
 
       <TerminalWindow
