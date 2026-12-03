@@ -74,6 +74,9 @@ class ChatForkTest {
             send.add("attachments", attachments);
             post(running, "/api/chat/sessions/" + sessionId + "/messages", send);
             assertEquals("hello there", waitForContent(running, sessionId, Duration.ofSeconds(15)));
+            // The transcript settles a tick before the turn's `streaming` flag
+            // clears; forking in that window is a legitimate 409 `chat_busy`.
+            waitUntilIdle(running, sessionId, Duration.ofSeconds(15));
 
             JsonObject target = new JsonObject();
             target.addProperty("name", "分叉目标");
@@ -208,6 +211,22 @@ class ChatForkTest {
                 HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
         assertEquals(200, response.statusCode(), response.body());
         return JsonParser.parseString(response.body()).getAsJsonObject();
+    }
+
+    /// Waits until the session stops reporting `streaming`. Operations that
+    /// mutate a session (fork, delete, regenerate) refuse while a reply runs,
+    /// so a test that only waited for the text can race the flag.
+    private static void waitUntilIdle(TestSupport.RunningServer running, String sessionId,
+                                     Duration timeout) throws Exception {
+        long deadline = System.nanoTime() + timeout.toNanos();
+        while (System.nanoTime() < deadline) {
+            JsonObject session = get(running, "/api/chat/sessions/" + sessionId);
+            if (!session.has("streaming") || !session.get("streaming").getAsBoolean()) {
+                return;
+            }
+            Thread.sleep(50);
+        }
+        throw new AssertionError("the session never became idle");
     }
 
     private static JsonObject post(TestSupport.RunningServer running, String path, JsonObject body)
