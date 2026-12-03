@@ -292,6 +292,10 @@ export interface ChatSession {
   mediaModel: string | null;
   /** 服务端按模型 id 分类出的图片/视频类型；用于切回会话时恢复输入条模式。 */
   mediaKind?: string | null;
+  /** 会话级联网搜索开关；输入条按钮据此恢复开启态。 */
+  webSearch?: boolean;
+  messageCount?: number;
+  lastMessage?: string | null;
 }
 
 export interface ChatMessage {
@@ -345,6 +349,8 @@ export interface ChatSessionDetail {
   mediaProvider?: string | null;
   mediaModel?: string | null;
   mediaKind?: string | null;
+  /** 会话级联网搜索开关。 */
+  webSearch?: boolean;
   messages: ChatMessage[];
 }
 
@@ -450,6 +456,8 @@ export function streamChat(
       kind?: string;
       size?: number;
     }[];
+    /** 会话级联网搜索开关：agent 据此决定是否下发 web_search 工具。 */
+    webSearch?: boolean;
     /** 重新生成：沿用会话里最后一条 user 消息，不再追加重复的 user。 */
     regenerate?: boolean;
     /** 输入条上的全部附件（含文本），只用于把附件与消息关联、刷新后显示。 */

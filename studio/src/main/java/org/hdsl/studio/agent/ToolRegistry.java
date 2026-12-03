@@ -1,9 +1,9 @@
 package org.hdsl.studio.agent;
 
 import com.google.gson.JsonArray;
-import com.google.gson.JsonObject;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import org.jetbrains.annotations.Nullable;
 
 /** All tools the agent can call (docs/studio.md §4.3). */
 public final class ToolRegistry {
@@ -23,8 +23,15 @@ public final class ToolRegistry {
     }
 
     public JsonArray toOpenAi() {
+        return toOpenAi(null);
+    }
+
+    /** 会话级开关生效后的工具清单：关掉联网搜索时模型看不到 web_search。 */
+    public JsonArray toOpenAi(@Nullable Tool.ToolContext ctx) {
         JsonArray arr = new JsonArray();
-        for (Tool t : tools.values()) arr.add(t.toOpenAi());
+        for (Tool t : tools.values()) {
+            if (t.enabled(ctx)) arr.add(t.toOpenAi());
+        }
         return arr;
     }
 }

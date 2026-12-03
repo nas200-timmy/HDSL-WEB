@@ -262,6 +262,119 @@ class JobEngineTest {
         awaitState(a.id(), JobState.DONE, 30_000);
     }
 
+    // ------------------------------------------------------------ 删除/清理
+
+    private void insertJob(String id, String state) throws Exception {
+        try (PreparedStatement ps = db.conn().prepareStatement("""
+                INSERT INTO job(id, project_id, owner_id, actor, kind, provider, model,
+                    request_json, state, progress, cost_estimate, client_request_id,
+                    attempts, created_at)
+                VALUES(?,NULL,'u1','user','T2I','placeholder','placeholder-1','{}',?,0,0,?,0,?)""")) {
+            ps.setString(1, id);
+            ps.setString(2, state);
+            ps.setString(3, "req-" + id);
+            ps.setLong(4, System.currentTimeMillis());
+            ps.executeUpdate();
+        }
+    }
+
+    private void insertAsset(String id, String jobId) throws Exception {
+        try (PreparedStatement ps = db.conn().prepareStatement("""
+                INSERT INTO asset(id, project_id, job_id, owner_id, kind, sha256, path, mime,
+                    source, created_at)
+                VALUES(?,NULL,?,'u1','image',?,?,?,'generated',?)""")) {
+            ps.setString(1, id);
+            ps.setString(2, jobId);
+            ps.setString(3, "sha-" + id);
+            ps.setString(4, "files/" + id + ".png");
+            ps.setString(5, "image/png");
+            ps.setLong(6, System.currentTimeMillis());
+            ps.executeUpdate();
+        }
+    }
+
+    private int count(String sql, String... params) throws Exception {
+        try (PreparedStatement ps = db.conn().prepareStatement(sql)) {
+            for (int i = 0; i < params.length; i++) ps.setString(i + 1, params[i]);
+            try (ResultSet rs = ps.executeQuery()) {
+                assertTrue(rs.next());
+                return rs.getInt(1);
+            }
+        }
+    }
+
+    @Test
+    void deleteTerminalJobKeepsItsAssets() throws Exception {
+        insertJob("job-done", "DONE");
+        insertAsset("asset-kept", "job-done");
+        try (PreparedStatement ps = db.conn().prepareStatement("""
+                INSERT INTO reference(id, job_id, asset_id, role, weight, sort)
+                VALUES('ref-1','job-done','asset-kept','subject',1.0,0)""")) {
+            ps.executeUpdate();
+        }
+
+        engine.delete("job-done");
+
+        assertNull(engine.get("job-done"), "任务记录应删除");
+        assertEquals(0, count("SELECT COUNT(*) FROM reference WHERE job_id = 'job-done'"));
+        assertEquals(1, count("SELECT COUNT(*) FROM asset WHERE id = 'asset-kept'"),
+                "产物素材必须保留");
+        assertEquals(0, count("SELECT COUNT(*) FROM asset WHERE id = 'asset-kept'"
+                + " AND job_id IS NOT NULL"), "只解除 job_id 关联");
+    }
+
+    @Test
+    void deleteRejectsRunningAndQueuedJobs() throws Exception {
+        insertJob("job-running", "RUNNING");
+        JobEngine.JobException running = assertThrows(JobEngine.JobException.class,
+                () -> engine.delete("job-running"));
+        assertEquals("job_not_terminal", running.code());
+        assertNotNull(engine.get("job-running"), "运行中的任务不能被删");
+
+        insertJob("job-queued", "QUEUED");
+        JobEngine.JobException queued = assertThrows(JobEngine.JobException.class,
+                () -> engine.delete("job-queued"));
+        assertEquals("job_not_terminal", queued.code());
+    }
+
+    @Test
+    void purgeDeletesOnlyTerminalStates() throws Exception {
+        insertJob("job-done", "DONE");
+        insertJob("job-failed", "FAILED");
+        insertJob("job-rejected", "REJECTED");
+        insertJob("job-running", "RUNNING");
+        insertJob("job-queued", "QUEUED");
+
+        int deleted = engine.purge(null, List.of("DONE", "FAILED", "REJECTED"));
+        assertEquals(3, deleted);
+        assertNull(engine.get("job-done"));
+        assertNull(engine.get("job-failed"));
+        assertNull(engine.get("job-rejected"));
+        assertNotNull(engine.get("job-running"), "清空失败/已完成不能波及运行中任务");
+        assertNotNull(engine.get("job-queued"));
+
+        JobEngine.JobException bad = assertThrows(JobEngine.JobException.class,
+                () -> engine.purge(null, List.of("RUNNING")));
+        assertEquals("invalid_params", bad.code());
+        assertNotNull(engine.get("job-running"));
+    }
+
+    @Test
+    void purgeByIdsRejectsTheWholeBatchWhenOneJobIsActive() throws Exception {
+        insertJob("job-a", "DONE");
+        insertJob("job-b", "RUNNING");
+
+        JobEngine.JobException error = assertThrows(JobEngine.JobException.class,
+                () -> engine.purge(List.of("job-a", "job-b"), null));
+        assertEquals("job_not_terminal", error.code());
+        assertNotNull(engine.get("job-a"), "整批拒绝时不能偷偷删掉已完成的那条");
+        assertNotNull(engine.get("job-b"));
+
+        int deleted = engine.purge(List.of("job-a", "missing"), null);
+        assertEquals(1, deleted, "不存在的 id 跳过，只数真正删掉的");
+        assertNull(engine.get("job-a"));
+    }
+
     /** 记录提交时收到的 GenerateRequest；立即完成并产出一张假图。 */
     private static final class RecordingProvider implements MediaProvider {
         volatile GenerateRequest lastRequest;

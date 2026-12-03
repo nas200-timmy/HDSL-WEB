@@ -905,6 +905,38 @@ public final class ChatService {
         return result.toJson();
     }
 
+    /// Studio 的 web_search 工具走这里：同一搜索服务、同一 settings（provider/key），
+    /// 不在 Studio 里另配一套搜索客户端。count/recency 只作用于本次请求，不写回设置。
+    public JsonObject searchForStudio(String query, int maxResults, @Nullable String recency)
+            throws ChatException {
+        ChatSettings.Settings current = settings;
+        ChatSettings.Settings effective = maxResults > 0
+                ? current.withSearchMaxResults(Math.min(10, maxResults))
+                : current;
+        String cleaned = applyRecency(query, current.searchProvider(), recency);
+        ChatSearchService.Result result = new ChatSearchService().search(effective, cleaned);
+        JsonObject json = result.toJson();
+        if (recency != null && !recency.isBlank()) {
+            json.addProperty("recency", recency);
+        }
+        return json;
+    }
+
+    /// 可选时间范围。DeepSeek 搜索原生支持 after: 运算符，其余服务商没有等价参数，
+    /// 只把查询词原样交给它们——不要伪造一个假过滤。
+    private static String applyRecency(String query, String provider, @Nullable String recency) {
+        if (recency == null || recency.isBlank() || !"deepseek".equals(provider)) return query;
+        long days = switch (recency.trim().toLowerCase(Locale.ROOT)) {
+            case "day", "1d", "today" -> 1;
+            case "week", "7d" -> 7;
+            case "month", "30d" -> 30;
+            case "year", "365d" -> 365;
+            default -> 0;
+        };
+        if (days <= 0) return query;
+        return query + " after:" + LocalDate.now().minusDays(days);
+    }
+
     public JsonObject updateSettings(JsonObject body) throws ChatException, SQLException, IOException {
         ChatSettings.Settings merged;
         try {

@@ -19,7 +19,20 @@ public interface Tool {
 
     boolean costsMoney();
 
+    /**
+     * 当前会话是否可用（默认可用）。联网搜索这类会话级开关的工具在这里
+     * 决定是否出现在模型看到的工具清单里。
+     */
+    default boolean enabled(@Nullable ToolContext ctx) {
+        return true;
+    }
+
     JsonObject execute(ToolContext ctx, JsonObject args) throws Exception;
+
+    /** 会话级联网搜索开关；输入条上的「联网搜索」按钮写入。 */
+    interface WebSearchSession {
+        boolean enabled();
+    }
 
     /**
      * 当前会话的媒体模型选择（会话字段 media_provider/media_model）。
@@ -42,20 +55,28 @@ public interface Tool {
     record ToolContext(Identity identity, @Nullable String projectId,
                        @Nullable ApprovalGate.Gate approvals,
                        @Nullable String mediaProvider, @Nullable String mediaModel,
-                       @Nullable MediaSession session) {
+                       @Nullable MediaSession session,
+                       @Nullable WebSearchSession webSearch) {
         public ToolContext(Identity identity, @Nullable String projectId) {
-            this(identity, projectId, null, null, null, null);
+            this(identity, projectId, null, null, null, null, null);
         }
 
         public ToolContext(Identity identity, @Nullable String projectId,
                            @Nullable ApprovalGate.Gate approvals) {
-            this(identity, projectId, approvals, null, null, null);
+            this(identity, projectId, approvals, null, null, null, null);
         }
 
         public ToolContext(Identity identity, @Nullable String projectId,
                            @Nullable ApprovalGate.Gate approvals,
                            @Nullable String mediaProvider, @Nullable String mediaModel) {
-            this(identity, projectId, approvals, mediaProvider, mediaModel, null);
+            this(identity, projectId, approvals, mediaProvider, mediaModel, null, null);
+        }
+
+        public ToolContext(Identity identity, @Nullable String projectId,
+                           @Nullable ApprovalGate.Gate approvals,
+                           @Nullable String mediaProvider, @Nullable String mediaModel,
+                           @Nullable MediaSession session) {
+            this(identity, projectId, approvals, mediaProvider, mediaModel, session, null);
         }
 
         /** 有会话时以会话里的实时选择为准（media_model 切换后立刻生效）。 */

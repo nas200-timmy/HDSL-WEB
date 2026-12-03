@@ -413,6 +413,38 @@ class ChatServletMessageTest {
         return JsonParser.parseString(text.toString()).getAsJsonObject();
     }
 
+    private JsonArray getArray(ChatServlet servlet, String path) throws Exception {
+        StringWriter text = new StringWriter();
+        PrintWriter writer = new PrintWriter(text);
+        AtomicInteger status = new AtomicInteger(200);
+        HttpServletRequest req = (HttpServletRequest) Proxy.newProxyInstance(
+                getClass().getClassLoader(), new Class<?>[]{HttpServletRequest.class},
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "getPathInfo" -> path;
+                    case "getAttribute" -> null;
+                    case "toString" -> "request";
+                    default -> defaultValue(method.getReturnType());
+                });
+        HttpServletResponse res = (HttpServletResponse) Proxy.newProxyInstance(
+                getClass().getClassLoader(), new Class<?>[]{HttpServletResponse.class},
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "getWriter" -> writer;
+                    case "setStatus" -> {
+                        status.set((Integer) args[0]);
+                        yield null;
+                    }
+                    case "sendError" -> {
+                        status.set((Integer) args[0]);
+                        yield null;
+                    }
+                    case "toString" -> "response";
+                    default -> defaultValue(method.getReturnType());
+                });
+        servlet.doGet(req, res);
+        assertEquals(200, status.get(), "GET " + path + " failed: " + text);
+        return JsonParser.parseString(text.toString()).getAsJsonArray();
+    }
+
     private JsonObject getJson(ChatServlet servlet, String path) throws Exception {
         StringWriter text = new StringWriter();
         PrintWriter writer = new PrintWriter(text);
@@ -456,6 +488,25 @@ class ChatServletMessageTest {
         if (type == byte.class) return (byte) 0;
         if (type == char.class) return (char) 0;
         return null;
+    }
+
+    @Test
+    void conversationWebSearchTogglePersists() throws Exception {
+        insertConversation("c-websearch");
+        ChatServlet servlet = new ChatServlet(db, null);
+
+        JsonObject on = postJson(servlet, "/conversations/c-websearch/search",
+                "{\"enabled\":true}");
+        assertTrue(on.get("webSearch").getAsBoolean());
+        assertEquals(true, getJson(servlet, "/conversations/c-websearch")
+                .get("webSearch").getAsBoolean());
+
+        postJson(servlet, "/conversations/c-websearch/search", "{\"enabled\":false}");
+        assertFalse(getJson(servlet, "/conversations/c-websearch")
+                .get("webSearch").getAsBoolean());
+        assertFalse(getArray(servlet, "/conversations")
+                .get(0).getAsJsonObject().get("webSearch").getAsBoolean(),
+                "会话列表也要带上 webSearch，切会话时输入条不必等详情");
     }
 
     @Test

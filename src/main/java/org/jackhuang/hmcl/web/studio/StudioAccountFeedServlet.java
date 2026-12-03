@@ -19,6 +19,7 @@ package org.jackhuang.hmcl.web.studio;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import jakarta.servlet.http.HttpServlet;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -30,6 +31,9 @@ import org.jackhuang.hmcl.web.brand.BrandInstanceManager;
 import org.jackhuang.hmcl.web.brand.BrandPaths;
 import org.jackhuang.hmcl.web.brand.BrandRuntime;
 import org.jackhuang.hmcl.web.brand.StudioSource;
+import org.jackhuang.hmcl.web.chat.ChatException;
+import org.jackhuang.hmcl.web.chat.ChatService;
+import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
 
@@ -50,20 +54,21 @@ import java.io.IOException;
  */
 public final class StudioAccountFeedServlet extends HttpServlet {
 
+    /// Studio 的 web_search 走面板同一搜索服务（provider/key 都在面板设置里）；
+    /// 没有聊天模块时为 null，端点在运行时回 503。
+    private final @Nullable ChatService chat;
+
+    public StudioAccountFeedServlet() {
+        this(null);
+    }
+
+    public StudioAccountFeedServlet(@Nullable ChatService chat) {
+        this.chat = chat;
+    }
+
     @Override
     protected void doGet(HttpServletRequest req, HttpServletResponse resp) throws IOException {
-        if (!loopback(req)) {
-            resp.sendError(HttpServletResponse.SC_FORBIDDEN);
-            return;
-        }
-        String instanceId = req.getHeader("X-Studio-Instance");
-        String token = req.getHeader("X-Studio-Token");
-        BrandRuntime.State state = instanceId == null ? null : BrandRuntime.status(instanceId).state();
-        // Studio 是在启动过程中取账户的，此时面板侧还是 STARTING；只拒绝明确
-        // 没在跑的实例（CREATED / STOPPED / ERROR）。
-        if (instanceId == null || token == null
-                || !token.equals(StudioSource.token(instanceId))
-                || (state != BrandRuntime.State.RUNNING && state != BrandRuntime.State.STARTING)) {
+        if (!authorized(req)) {
             resp.sendError(HttpServletResponse.SC_FORBIDDEN);
             return;
         }
@@ -98,6 +103,82 @@ public final class StudioAccountFeedServlet extends HttpServlet {
         resp.setCharacterEncoding("UTF-8");
         resp.setHeader("Cache-Control", "no-store");
         resp.getWriter().write(body.toString());
+    }
+
+    /// Studio 的 web_search：面板代搜，key 与 provider 全部沿用聊天设置。
+    /// 请求体 `{query, count?, recency?}`；返回 `{query, provider, hits:[...]}`。
+    @Override
+    protected void doPost(HttpServletRequest req, HttpServletResponse resp) throws IOException {
+        if (!authorized(req)) {
+            resp.sendError(HttpServletResponse.SC_FORBIDDEN);
+            return;
+        }
+        String path = req.getPathInfo() == null ? "" : req.getPathInfo();
+        if (!"/search".equals(path)) {
+            resp.sendError(HttpServletResponse.SC_NOT_FOUND);
+            return;
+        }
+        if (chat == null) {
+            writeError(resp, HttpServletResponse.SC_SERVICE_UNAVAILABLE,
+                    "chat_unavailable", "面板聊天模块未启用，联网搜索不可用");
+            return;
+        }
+        JsonObject body;
+        try {
+            StringBuilder raw = new StringBuilder();
+            String line;
+            try (var reader = req.getReader()) {
+                while ((line = reader.readLine()) != null) raw.append(line);
+            }
+            body = raw.isEmpty() ? new JsonObject()
+                    : JsonParser.parseString(raw.toString()).getAsJsonObject();
+        } catch (RuntimeException e) {
+            writeError(resp, 400, "invalid_request", "请求体不是合法 JSON");
+            return;
+        }
+        String query = body.has("query") && body.get("query").isJsonPrimitive()
+                ? body.get("query").getAsString().strip() : "";
+        if (query.isEmpty()) {
+            writeError(resp, 400, "empty_query", "搜索词不能为空");
+            return;
+        }
+        int count = body.has("count") && body.get("count").isJsonPrimitive()
+                ? Math.max(1, Math.min(10, body.get("count").getAsInt())) : 0;
+        String recency = body.has("recency") && body.get("recency").isJsonPrimitive()
+                ? body.get("recency").getAsString() : null;
+        try {
+            JsonObject result = chat.searchForStudio(query, count, recency);
+            resp.setContentType("application/json");
+            resp.setCharacterEncoding("UTF-8");
+            resp.setHeader("Cache-Control", "no-store");
+            resp.getWriter().write(result.toString());
+        } catch (ChatException e) {
+            writeError(resp, e.status(), e.code(), e.getMessage());
+        }
+    }
+
+    private static void writeError(HttpServletResponse resp, int status, String code, String message)
+            throws IOException {
+        resp.setStatus(status);
+        resp.setContentType("application/json");
+        resp.setCharacterEncoding("UTF-8");
+        JsonObject body = new JsonObject();
+        body.addProperty("error", code);
+        body.addProperty("message", message);
+        resp.getWriter().write(body.toString());
+    }
+
+    private static boolean authorized(HttpServletRequest req) {
+        if (!loopback(req)) return false;
+        String instanceId = req.getHeader("X-Studio-Instance");
+        String token = req.getHeader("X-Studio-Token");
+        if (instanceId == null || token == null) return false;
+        BrandRuntime.State state = BrandRuntime.status(instanceId).state();
+        // Studio 是在启动过程中取账户的，此时面板侧还是 STARTING；只拒绝明确
+        // 没在跑的实例（CREATED / STOPPED / ERROR）。
+        return token.equals(StudioSource.token(instanceId))
+                && (state == BrandRuntime.State.RUNNING
+                    || state == BrandRuntime.State.STARTING);
     }
 
     /// 面板上正在跑的 ComfyUI 实例（带 loopback 端口）。Studio 用它直接连

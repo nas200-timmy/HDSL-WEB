@@ -25,7 +25,9 @@ import {
   chatAttachmentUrl,
   uploadChatAttachment,
 } from "../studioApi";
-import type { ChatAttachment, ChatModelCapabilities, ChatModelInfo } from "../../types";
+import type {
+  ChatAttachment, ChatModelCapabilities, ChatModelInfo, ChatSearchHit,
+} from "../../types";
 import { AttachmentChips } from "../../pages/chat/AttachmentChips";
 import { AttachmentPreview } from "../../pages/chat/AttachmentPreview";
 import { readAttachmentPreview } from "../../pages/chat/attachmentPreviewSetting";
@@ -41,8 +43,11 @@ import {
   AddIcon,
   ArrowForwardIcon,
   AttachFileIcon,
+  CloseIcon,
   EditIcon,
+  MenuIcon,
   MoreVertIcon,
+  SearchIcon,
   StyleIcon,
   TuneIcon,
 } from "../../components/icons";
@@ -103,6 +108,54 @@ function promptSummary(text: string | undefined, max = 80): string {
   return flat.length <= max ? flat : `${flat.slice(0, max)}…`;
 }
 
+/// 联网搜索工具返回的来源；面板 hit 形状是 {id,title,url,snippet,site,publishedAt}。
+interface SearchSource {
+  id?: string;
+  title: string;
+  url: string;
+  snippet?: string;
+  site?: string;
+  publishedAt?: string;
+}
+
+/// 从执行步骤里抽出所有 web_search 结果（可能同一轮搜索多次）。
+function searchSourcesOf(
+  tools?: { name: string; result: Record<string, unknown> }[]
+): SearchSource[] {
+  const out: SearchSource[] = [];
+  for (const tool of tools ?? []) {
+    if (tool.name !== "web_search" && tool.name !== "search_web") continue;
+    const raw = tool.result?.results ?? tool.result?.hits;
+    if (!Array.isArray(raw)) continue;
+    for (const item of raw) {
+      if (!item || typeof item !== "object") continue;
+      const hit = item as Record<string, unknown>;
+      if (typeof hit.url !== "string" || !hit.url) continue;
+      out.push({
+        id: typeof hit.id === "string" ? hit.id : undefined,
+        title: typeof hit.title === "string" && hit.title ? hit.title : hit.url,
+        url: hit.url,
+        snippet: typeof hit.snippet === "string" ? hit.snippet : undefined,
+        site: typeof hit.site === "string" ? hit.site : undefined,
+        publishedAt: typeof hit.publishedAt === "string"
+          ? hit.publishedAt
+          : typeof hit.publishedDate === "string" ? hit.publishedDate : undefined,
+      });
+    }
+  }
+  return out;
+}
+
+/// 与面板 MessageItem 同一套引用替换：短 id / 展示序号都能落到真实 URL。
+function citationMap(sources: SearchSource[]): Record<string, string> {
+  const map: Record<string, string> = {};
+  sources.forEach((source, index) => {
+    if (source.id) map[source.id] = source.url;
+    map[String(index + 1)] = source.url;
+  });
+  return map;
+}
+
 /// 直出消息写在 tool_calls_json 里的标记：{"direct":true,"jobId":...,"assets":[...]}
 interface DirectMarker {
   direct?: boolean;
@@ -123,6 +176,7 @@ const TOOL_LABEL: Record<string, string> = {
   image_generate: "生成图片",
   video_generate: "生成视频",
   prompt_enhance: "优化提示词",
+  web_search: "联网搜索",
   asset_search: "检索素材",
   asset_view: "查看素材",
   style_apply: "套用风格",
@@ -188,6 +242,10 @@ export default function StudioCreatePage() {
 
   const [sessions, setSessions] = useState<ChatSession[]>([]);
   const [sessionId, setSessionId] = useState<string | null>(null);
+  /// 窄屏会话抽屉：默认收起，不常驻占屏；选会话后自动关闭。
+  const [sessionsOpen, setSessionsOpen] = useState(false);
+  /// 会话级联网搜索开关；agent 在这个会话里据此看到 web_search。
+  const [webSearch, setWebSearch] = useState(false);
   const [messages, setMessages] = useState<DisplayMessage[]>([]);
   const [directHistory, setDirectHistory] = useState<DisplayMessage[]>([]);
   const [text, setText] = useState("");
@@ -410,6 +468,8 @@ export default function StudioCreatePage() {
 
   /// 服务端会话详情 → 本地消息列表；撤回/分叉/重新生成后都靠它回到服务端真值。
   const applySessionDetail = (detail: ChatSessionDetail) => {
+    // 联网搜索开关跟着会话走：切回来时输入条上的按钮保持上次状态。
+    setWebSearch(Boolean(detail.webSearch));
     // 会话自己记住的媒体模型要回填输入条：agent 用 media_model 切换过、
     // 或用户上次在这个会话里选过，重新打开时不丢。
     if (detail.mediaProvider && detail.mediaModel) {
@@ -696,11 +756,26 @@ export default function StudioCreatePage() {
 
   // ------------------------------------------------------------ 交互
 
+  /// 联网搜索开关：立即更新 UI；已有会话时落库，失败回滚并说明原因。
+  const toggleWebSearch = () => {
+    const next = !webSearch;
+    setWebSearch(next);
+    setActionError(null);
+    if (!sessionId) return;
+    api.post(`chat/conversations/${sessionId}/search`, { enabled: next })
+      .catch((error) => {
+        setWebSearch(!next);
+        setActionError(`联网搜索设置保存失败：${(error as Error).message}`);
+      });
+  };
+
   const newSession = async () => {
     try {
       const res = await api.post<{ id: string }>("chat/conversations", { title: "新创作" });
       setSessionId(res.id);
       setMessages([]);
+      setWebSearch(false);
+      setSessionsOpen(false);
       await loadSessions();
     } catch {
       /* 实例没起时页面自身报错 */
@@ -713,6 +788,7 @@ export default function StudioCreatePage() {
       if (sessionId === id) {
         setSessionId(null);
         setMessages([]);
+        setWebSearch(false);
       }
       await loadSessions();
     } catch {
@@ -1150,6 +1226,7 @@ export default function StudioCreatePage() {
           size,
           n: mode === "image" ? count : undefined,
           quality,
+          webSearch,
           ...(!options.appendUser ? { regenerate: true } : {}),
           ...(references.length > 0 ? { references } : {}),
           ...(attachmentBodies.length > 0 ? { attachments: attachmentBodies } : {}),
@@ -1494,11 +1571,23 @@ export default function StudioCreatePage() {
   const menuIsLastAssistant = menuMessage != null && menuMessage.id === lastAssistantId;
 
   return (
-    <div style={{ display: "flex", height: "100%", minHeight: 0 }}>
-      {/* 左：会话栏 */}
-      <div className="chat-sidebar-wrap" style={{ width: 176, flexShrink: 0 }}>
+    <div className="studio-create" style={{ display: "flex", height: "100%", minHeight: 0 }}>
+      {/* 左：会话栏。桌面常驻；≤768px 变成抽屉（默认收起，不占屏）。 */}
+      {sessionsOpen && (
+        <div className="studio-session-scrim" onClick={() => setSessionsOpen(false)} />
+      )}
+      <div className={`chat-sidebar-wrap studio-session-sidebar${sessionsOpen ? " is-open" : ""}`}>
         <aside className="chat-sidebar">
           <div className="chat-sidebar-head">
+            <button
+              type="button"
+              className="studio-drawer-close icon-btn"
+              aria-label="关闭会话列表"
+              title="关闭会话列表"
+              onClick={() => setSessionsOpen(false)}
+            >
+              <CloseIcon size={18} />
+            </button>
             <button
               className="chat-assistant-switch"
               onClick={() => switchMode(mode === "image" ? "video" : "image")}
@@ -1538,7 +1627,10 @@ export default function StudioCreatePage() {
                 <div
                   key={session.id}
                   className={`chat-session-item${session.id === sessionId ? " selected" : ""}`}
-                  onClick={() => setSessionId(session.id)}
+                  onClick={() => {
+                    setSessionId(session.id);
+                    setSessionsOpen(false);
+                  }}
                   onDoubleClick={(event) => {
                     event.preventDefault();
                     if (renamingId !== session.id) startRename(session);
@@ -1549,6 +1641,7 @@ export default function StudioCreatePage() {
                     if (event.key === "Enter" || event.key === " ") {
                       event.preventDefault();
                       setSessionId(session.id);
+                      setSessionsOpen(false);
                     }
                   }}
                 >
@@ -1611,7 +1704,31 @@ export default function StudioCreatePage() {
       </div>
 
       {/* 右：消息流 + 输入条 */}
-      <div className="studio-main" style={{ flex: 1 }}>
+      <div className="studio-main studio-chat-main" style={{ flex: 1 }}>
+        {/* 窄屏专用：汉堡打开会话抽屉，标题跟着当前会话走。 */}
+        <div className="studio-mobile-bar">
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label="打开会话列表"
+            title="打开会话列表"
+            onClick={() => setSessionsOpen(true)}
+          >
+            <MenuIcon size={20} />
+          </button>
+          <span className="studio-mobile-title">
+            {sessions.find((session) => session.id === sessionId)?.title || "创作"}
+          </span>
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label="新建创作"
+            title="新建创作"
+            onClick={() => void newSession()}
+          >
+            <AddIcon size={20} />
+          </button>
+        </div>
         <div className="chat-scroll" ref={scrollRef} style={{ flex: 1, overflow: "auto", padding: "16px 0" }}>
           {shownMessages.length === 0 ? (
             <div className="chat-session-empty" style={{ paddingTop: 64 }}>
@@ -1624,7 +1741,11 @@ export default function StudioCreatePage() {
               </span>
             </div>
           ) : (
-            shownMessages.map((msg) => (
+            shownMessages.map((msg) => {
+              const searchSources = msg.role === "assistant"
+                ? searchSourcesOf(msg.tools) : [];
+              const citations = citationMap(searchSources);
+              return (
               <div key={msg.id} className={`chat-msg ${msg.role}`}>
                 <div className="chat-msg-avatar studio-avatar-wrap">
                   <span
@@ -1761,7 +1882,11 @@ export default function StudioCreatePage() {
                   )}
                   {msg.content ? (
                     <div className="chat-bubble">
-                      <Markdown content={msg.content} />
+                      <Markdown
+                        content={msg.content}
+                        citations={citations}
+                        sources={searchSources as ChatSearchHit[]}
+                      />
                     </div>
                   ) : (
                     <div className="chat-bubble chat-thinking">
@@ -1800,6 +1925,34 @@ export default function StudioCreatePage() {
                     <div className="studio-media-grid">
                       {msg.videos.map((url, index) => (
                         <video key={index} className="studio-media-video" src={url} controls />
+                      ))}
+                    </div>
+                  )}
+                  {searchSources.length > 0 && (
+                    <div className="studio-sources">
+                      <div className="studio-sources-head">联网搜索 · {searchSources.length} 条来源</div>
+                      {searchSources.map((source, index) => (
+                        <a
+                          key={`${source.url}-${index}`}
+                          className="studio-source"
+                          href={source.url}
+                          target="_blank"
+                          rel="noreferrer noopener"
+                          title={source.title}
+                        >
+                          <span className="chat-source-index">{index + 1}</span>
+                          <span className="studio-source-main">
+                            <span className="studio-source-title">{source.title}</span>
+                            {source.snippet && (
+                              <span className="studio-source-snippet">{source.snippet}</span>
+                            )}
+                            {(source.site || source.publishedAt) && (
+                              <span className="studio-source-meta">
+                                {[source.site, source.publishedAt].filter(Boolean).join(" · ")}
+                              </span>
+                            )}
+                          </span>
+                        </a>
                       ))}
                     </div>
                   )}
@@ -1848,7 +2001,8 @@ export default function StudioCreatePage() {
                   )}
                 </div>
               </div>
-            ))
+              );
+            })
           )}
         </div>
 
@@ -1876,27 +2030,6 @@ export default function StudioCreatePage() {
             <span className="studio-muted" style={{ fontSize: 12 }}>
               {genMode === "agent" ? "语言模型拆解需求，自动选模型并调用工具" : "不经过语言模型，按下面的参数直接出图 / 视频"}
             </span>
-            <span className="studio-composer-spacer" />
-            <input
-              ref={fileRef}
-              type="file"
-              accept={CHAT_ATTACHMENT_ACCEPT}
-              multiple
-              hidden
-              onChange={(event) => {
-                void addFiles(event.target.files);
-                event.target.value = "";
-              }}
-            />
-            <button
-              type="button"
-              className="btn btn-text studio-attach-btn"
-              title="添加图片 / 视频 / 文本附件"
-              disabled={sending || uploading}
-              onClick={() => fileRef.current?.click()}
-            >
-              <AttachFileIcon size={16} /> {uploading ? "上传中…" : "附件"}
-            </button>
           </div>
           <AttachmentChips
             attachments={pending}
@@ -1942,6 +2075,41 @@ export default function StudioCreatePage() {
           />
 
           <div className="studio-composer-row">
+            {/* 工具区与面板 Composer 同层级：附件 + 联网搜索都在输入框里、字段之前。 */}
+            <div className="studio-composer-tools">
+              <input
+                ref={fileRef}
+                type="file"
+                accept={CHAT_ATTACHMENT_ACCEPT}
+                multiple
+                hidden
+                onChange={(event) => {
+                  void addFiles(event.target.files);
+                  event.target.value = "";
+                }}
+              />
+              <button
+                type="button"
+                className="studio-tool-btn studio-attach-btn"
+                title="添加图片 / 视频 / 文本附件"
+                disabled={sending || uploading}
+                onClick={() => fileRef.current?.click()}
+              >
+                <AttachFileIcon size={16} /> {uploading ? "上传中…" : "附件"}
+              </button>
+              <button
+                type="button"
+                className={`studio-tool-btn studio-search-toggle${webSearch ? " is-on" : ""}`}
+                aria-pressed={webSearch}
+                title={webSearch
+                  ? "联网搜索已开启：agent 可用面板的搜索服务；点击关闭"
+                  : "开启联网搜索：agent 走面板「聊天设置 → 联网搜索」的服务与 key"}
+                disabled={sending}
+                onClick={toggleWebSearch}
+              >
+                <SearchIcon size={16} /> 联网搜索
+              </button>
+            </div>
             {genMode === "agent" && (
               <div className="studio-field">
                 <span>语言模型</span>

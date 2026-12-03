@@ -1300,3 +1300,544 @@
   white-space: pre-wrap;
   word-break: break-all;
 }
+
+/* ---------------- 队列页：多选 / 批量删除 ---------------- */
+
+.studio-queue-actions {
+  padding-top: 8px;
+  border-top: 0;
+}
+
+.studio-queue-actions .spacer {
+  flex: 1;
+}
+
+.studio-job-card.is-selected {
+  border-color: var(--monet-primary);
+  box-shadow: 0 0 0 1px var(--monet-primary);
+}
+
+.studio-job-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  min-height: 24px;
+  cursor: pointer;
+}
+
+.studio-job-check input {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--monet-primary);
+  cursor: pointer;
+}
+
+.studio-note-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 16px 0;
+}
+
+.studio-note-wrap:empty {
+  display: none;
+}
+
+/* ---------------- 输入框内的工具按钮（附件 / 联网搜索） ---------------- */
+
+.studio-composer-tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.studio-tool-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--monet-on-surface-variant);
+  font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.studio-tool-btn:hover:not(:disabled) {
+  background: var(--monet-on-surface-variant-transparent-38);
+  color: var(--monet-on-surface);
+}
+
+.studio-tool-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.studio-search-toggle.is-on {
+  color: var(--monet-primary);
+  border-color: color-mix(in srgb, var(--monet-primary) 45%, transparent);
+  background: color-mix(in srgb, var(--monet-primary) 12%, transparent);
+}
+
+/* ---------------- 会话里的联网搜索来源卡片 ---------------- */
+
+.studio-sources {
+  width: 100%;
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.studio-sources-head {
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  color: var(--monet-on-surface-variant);
+}
+
+.studio-source {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--monet-outline-variant);
+  border-radius: 6px;
+  background: var(--monet-surface-container-low);
+  color: inherit;
+  text-decoration: none;
+}
+
+.studio-source:hover {
+  border-color: var(--monet-primary);
+}
+
+.studio-source-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.studio-source-title {
+  font-size: 12.5px;
+  color: var(--monet-on-surface);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.studio-source-snippet {
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--monet-on-surface-variant);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.studio-source-meta {
+  font-size: 10.5px;
+  color: var(--monet-on-surface-variant);
+  opacity: 0.8;
+}
+
+/* ---------------- Studio 桌面端结构（窄屏在下面 768px 断点覆盖） ---------------- */
+
+.studio-menu-btn {
+  display: none;
+}
+
+.studio-session-sidebar {
+  width: 176px;
+  min-width: 176px;
+  flex-shrink: 0;
+}
+
+.studio-drawer-close,
+.studio-mobile-bar,
+.studio-scrim,
+.studio-session-scrim {
+  display: none;
+}
+
+/* ---------------------------------------------------------------------------
+ * Studio 手机适配：断点 ≤768px（与面板移动版 760px 分开写，Studio 自己的
+ * 抽屉/输入条/消息宽度规则集中在这里；桌面端零变化）。
+ * ------------------------------------------------------------------------- */
+
+@media (max-width: 768px) {
+  /* 左侧导航 → 抽屉：默认收起，汉堡按钮在顶栏 */
+  .studio-shell {
+    position: relative;
+  }
+
+  .studio-rail {
+    position: fixed;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    width: min(78vw, 280px);
+    z-index: 60;
+    transform: translateX(-100%);
+    transition: transform 200ms var(--ease);
+    box-shadow: 2px 0 16px rgba(0, 0, 0, 0.3);
+    padding-top: calc(12px + env(safe-area-inset-top));
+    padding-left: calc(8px + env(safe-area-inset-left));
+  }
+
+  .studio-rail.is-open {
+    transform: none;
+  }
+
+  .studio-rail-item {
+    min-height: 44px;
+  }
+
+  .studio-scrim {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 55;
+    background: rgba(0, 0, 0, 0.45);
+  }
+
+  .studio-menu-btn {
+    display: inline-flex;
+    flex: none;
+    min-width: 44px;
+    min-height: 44px;
+    align-items: center;
+    justify-content: center;
+  }
+
+  /* 顶部条：标题可截断，预算放不下就换行（不缩成看不清的迷你字号） */
+  .studio-topbar {
+    height: auto;
+    min-height: 48px;
+    flex-wrap: wrap;
+    gap: 4px 8px;
+    padding: 4px 10px;
+    padding-top: calc(4px + env(safe-area-inset-top));
+  }
+
+  .studio-topbar-title {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .studio-budget {
+    font-size: 12px;
+    white-space: nowrap;
+  }
+
+  .studio-body {
+    /* 输入条贴底时给 iPhone 的 home indicator 留位置 */
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+
+  /* ---------------- 队列页 ---------------- */
+
+  .studio-filter-row {
+    padding: 8px 12px;
+    gap: 6px;
+  }
+
+  .studio-filter-row .btn {
+    min-height: 44px;
+  }
+
+  .studio-queue-actions {
+    padding-top: 0;
+  }
+
+  .studio-job-card {
+    padding: 12px;
+  }
+
+  .studio-job-head {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .studio-job-time {
+    margin-left: 0;
+    flex: 1 1 100%;
+  }
+
+  .studio-job-facts {
+    gap: 6px 12px;
+  }
+
+  .studio-job-actions {
+    flex-wrap: wrap;
+  }
+
+  /* ---------------- 创作页：会话抽屉 ---------------- */
+
+  .studio-create {
+    position: relative;
+    overflow: hidden;
+  }
+
+  .chat-sidebar-wrap.studio-session-sidebar {
+    position: fixed;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    width: min(82vw, 300px);
+    min-width: 0;
+    z-index: 52;
+    transform: translateX(-100%);
+    transition: transform 200ms var(--ease);
+    padding-top: env(safe-area-inset-top);
+    padding-left: env(safe-area-inset-left);
+    box-shadow: 2px 0 16px rgba(0, 0, 0, 0.3);
+  }
+
+  .chat-sidebar-wrap.studio-session-sidebar.is-open {
+    transform: none;
+  }
+
+  .chat-sidebar-wrap.studio-session-sidebar .chat-sidebar {
+    border-radius: 0;
+  }
+
+  .studio-session-scrim {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 51;
+    background: rgba(0, 0, 0, 0.45);
+  }
+
+  .studio-drawer-close {
+    display: inline-flex;
+    flex: none;
+    order: 2;
+    margin-left: 4px;
+    min-width: 44px;
+    min-height: 44px;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .studio-mobile-bar {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex: none;
+    min-height: 48px;
+    padding: 0 6px;
+    border-bottom: 1px solid var(--monet-outline-variant);
+  }
+
+  .studio-mobile-bar .icon-btn {
+    min-width: 44px;
+    min-height: 44px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .studio-mobile-title {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 14px;
+  }
+
+  .studio-shell .chat-session-item {
+    min-height: 44px;
+  }
+
+  /* ---------------- 消息：气泡/审批卡/步骤卡全宽 ---------------- */
+
+  .studio-shell .chat-msg {
+    display: flex;
+    width: 100%;
+    gap: 8px;
+    padding: 0 8px;
+  }
+
+  .studio-shell .chat-msg-body {
+    flex: 1;
+    width: 100%;
+    max-width: none;
+    min-width: 0;
+  }
+
+  .studio-shell .chat-bubble {
+    width: 100%;
+    max-width: 100%;
+    box-sizing: border-box;
+  }
+
+  .studio-shell .studio-approval,
+  .studio-shell .studio-steps,
+  .studio-shell .chat-reasoning,
+  .studio-shell .studio-sources {
+    width: 100%;
+  }
+
+  .studio-shell .studio-media-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .studio-shell .studio-asset-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .studio-shell .studio-inspector {
+    width: 100%;
+    border-left: 0;
+    border-top: 1px solid var(--monet-outline-variant);
+  }
+
+  /* 触控目标 ≥44px */
+  .studio-shell .btn {
+    min-height: 44px;
+  }
+
+  .studio-shell .media-segmented button {
+    min-height: 44px;
+    padding: 0 12px;
+  }
+
+  .studio-shell .studio-field select {
+    min-height: 44px;
+  }
+
+  .studio-shell .chat-msg-action,
+  .studio-shell .chat-msg-menu,
+  .studio-shell .chat-foot-btn {
+    min-height: 44px;
+    min-width: 44px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  /* ---------------- 输入条：纵向堆叠（参考面板 Composer 的换行顺序） ---------------- */
+
+  .studio-shell .studio-composer {
+    padding: 8px 12px calc(10px + env(safe-area-inset-bottom));
+    gap: 8px;
+  }
+
+  .studio-shell .studio-composer-top {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+  }
+
+  .studio-shell .studio-composer-top .media-segmented {
+    width: 100%;
+  }
+
+  .studio-shell .studio-composer-top .media-segmented button {
+    flex: 1;
+  }
+
+  .studio-shell .studio-composer-top .studio-muted {
+    line-height: 1.5;
+    white-space: normal;
+  }
+
+  .studio-shell .studio-composer-row {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+
+  .studio-shell .studio-composer-tools {
+    display: flex;
+    width: 100%;
+    gap: 8px;
+  }
+
+  .studio-shell .studio-composer-tools .studio-tool-btn {
+    flex: 1;
+    min-height: 44px;
+    justify-content: center;
+  }
+
+  .studio-shell .studio-field {
+    display: flex;
+    align-items: center;
+    width: 100%;
+    gap: 8px;
+    white-space: normal;
+  }
+
+  .studio-shell .studio-field > span:first-child {
+    flex: 0 0 auto;
+    min-width: 52px;
+  }
+
+  .studio-shell .studio-field select {
+    flex: 1;
+    width: 100%;
+    min-width: 0;
+    max-width: none;
+    text-overflow: ellipsis;
+  }
+
+  .studio-shell .studio-field .chat-model-button {
+    flex: 1;
+    width: 100%;
+    max-width: none;
+    min-width: 0;
+    min-height: 44px;
+    justify-content: space-between;
+  }
+
+  .studio-shell .studio-field .media-segmented {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .studio-shell .studio-field .media-segmented button {
+    flex: 1;
+    min-width: 0;
+    padding: 0 6px;
+  }
+
+  .studio-shell .studio-composer-spacer {
+    display: none;
+  }
+
+  .studio-shell .studio-estimate {
+    align-self: flex-end;
+  }
+
+  .studio-shell .studio-send,
+  .studio-shell .studio-stop {
+    width: 100%;
+    min-height: 44px;
+    justify-content: center;
+  }
+
+  /* 设置页表单在窄屏单列，不再横向挤 */
+  .studio-key-form {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 420px) {
+  .studio-shell .studio-media-grid,
+  .studio-shell .studio-asset-grid {
+    grid-template-columns: 1fr;
+  }
+}

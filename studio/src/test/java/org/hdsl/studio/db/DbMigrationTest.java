@@ -29,7 +29,17 @@ class DbMigrationTest {
                     var rs = st.executeQuery("PRAGMA user_version")) {
                 version = rs.next() ? rs.getInt(1) : 0;
             }
-            assertEquals(10, version);
+            assertEquals(11, version);
+            try (Statement st = db.conn().createStatement();
+                    var rs = st.executeQuery("PRAGMA table_info(conversation)")) {
+                boolean hasWebSearch = false;
+                while (rs.next()) {
+                    if ("web_search".equalsIgnoreCase(rs.getString("name"))) {
+                        hasWebSearch = true;
+                    }
+                }
+                assertTrue(hasWebSearch, "v11 必须补上会话级联网搜索开关");
+            }
         }
     }
 

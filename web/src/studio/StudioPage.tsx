@@ -6,7 +6,9 @@ import { useEffect, useState } from "react";
 import { NavLink, Outlet, useLocation, useParams } from "react-router-dom";
 import { StudioProvider, useStudio } from "./StudioContext";
 import { ErrorBoundary } from "../components/ErrorBoundary";
-import { ArchiveIcon, EditIcon, SettingsIcon, StyleIcon, TerminalIcon, TuneIcon } from "../components/icons";
+import {
+  ArchiveIcon, EditIcon, MenuIcon, SettingsIcon, StyleIcon, TerminalIcon, TuneIcon,
+} from "../components/icons";
 import { fmtCents, type Job } from "./studioApi";
 
 const STUDIO_NAV: { to: string; label: string; icon: React.ReactNode }[] = [
@@ -34,6 +36,12 @@ function StudioShell() {
   const location = useLocation();
   const [activeJobs, setActiveJobs] = useState(0);
   const [budget, setBudget] = useState<{ today: number; cap: number } | null>(null);
+  /// 窄屏导航抽屉：默认收起，点汉堡打开；换页自动收起。
+  const [railOpen, setRailOpen] = useState(false);
+
+  useEffect(() => {
+    setRailOpen(false);
+  }, [location.pathname]);
 
   // 队列角标：活动任务数。SSE 推送时重取。
   useEffect(() => {
@@ -81,7 +89,8 @@ function StudioShell() {
 
   return (
     <div className="studio-shell">
-      <nav className="studio-rail" aria-label="Studio 导航">
+      {railOpen && <div className="studio-scrim" onClick={() => setRailOpen(false)} />}
+      <nav className={`studio-rail${railOpen ? " is-open" : ""}`} aria-label="Studio 导航">
         <div className="studio-rail-brand" title={instanceName}>
           <StyleIcon size={18} />
           <span>Studio</span>
@@ -92,6 +101,7 @@ function StudioShell() {
             to={item.to}
             end
             aria-label={item.label}
+            onClick={() => setRailOpen(false)}
             className={({ isActive }) => `studio-rail-item${isActive ? " is-active" : ""}`}
           >
             {item.icon}
@@ -103,6 +113,7 @@ function StudioShell() {
         <NavLink
           to="settings"
           aria-label="设置"
+          onClick={() => setRailOpen(false)}
           className={({ isActive }) => `studio-rail-item${isActive ? " is-active" : ""}`}
         >
           <SettingsIcon size={20} />
@@ -112,14 +123,26 @@ function StudioShell() {
 
       <div className="studio-main">
         <header className="studio-topbar">
+          <button
+            type="button"
+            className="studio-menu-btn icon-btn"
+            aria-label="打开导航"
+            aria-expanded={railOpen}
+            title="打开导航"
+            onClick={() => setRailOpen(true)}
+          >
+            <MenuIcon size={20} />
+          </button>
           <span className="studio-topbar-title">{title}</span>
           <span className="studio-topbar-spacer" />
           {budget && (
             <span
               className={`studio-budget${budget.today > budget.cap * 0.8 ? " is-near-cap" : ""}`}
-              title="agent 当日花费 / 日预算上限"
+              title={`agent 当日花费 ${fmtCents(budget.today)} / 日预算上限 ${fmtCents(budget.cap)}`}
             >
-              今日 <span className="studio-price">{fmtCents(budget.today)}</span> / {fmtCents(budget.cap)}
+              <span className="studio-budget-label">今日 </span>
+              <span className="studio-price">{fmtCents(budget.today)}</span>
+              <span className="studio-budget-cap"> / {fmtCents(budget.cap)}</span>
             </span>
           )}
         </header>

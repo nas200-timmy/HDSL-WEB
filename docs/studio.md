@@ -332,6 +332,7 @@ public interface JobHandle {
 | `media_model` | 读/写会话默认媒体模型（`action=get\|set`），切换后输入条同步 | 否 |
 | `job_status` | 按 `jobId`/`batchId` 查状态、进度、估价/实付、错误与产物 | 否 |
 | `estimate` | 提交前 dry-run 估价，不建任务、不扣费 | 否 |
+| `web_search` | 联网搜索：`query` + 可选 `count`/`recency`，走面板同一搜索服务与 key | 按搜索服务计费 |
 | `style_apply` / `character_apply` | 按名称/id/别名取风格档案或角色卡，合并片段并返回 references（style/subject） | 否 |
 | `style_create` | 创建风格档案：positive/negative 片段 + 可选参考图 + 默认尺寸/档位 | 否 |
 | `character_create` | 创建角色卡：素材图作 subject 参考（可选，无图也可先建文字卡） | 否 |
@@ -486,6 +487,7 @@ Studio 的接口都挂在实例挂载点下（面板反代）：
 | `POST` | `chat/conversations` | 新建空会话 |
 | `GET` | `chat/conversations/{id}` | 会话详情 + 消息（含 `reasoning`、`toolCalls`、`pendingApprovals`） |
 | `POST` | `chat/conversations/{id}/media` | 更新会话默认媒体模型（`provider`+`model`），输入条回读 |
+| `POST` | `chat/conversations/{id}/search` | 会话级联网搜索开关：`{enabled:boolean}`，落库并随会话恢复 |
 | `POST` | `chat/conversations/{id}/rename` | 重命名会话（`title`） |
 | `POST` | `chat/conversations/{id}/truncate` | 截断消息：`{keepMessages:n}` 或 `{messageId}`，删消息并更新会话 `updated_at` |
 | `POST` | `chat/conversations/{id}/fork` | 从 `{messageId}` 分叉：复制该消息及之前所有消息到新会话，标题加「· 分叉」 |
@@ -494,6 +496,8 @@ Studio 的接口都挂在实例挂载点下（面板反代）：
 | `POST` | `jobs` | 直接建任务（须带 `clientRequestId`） |
 | `GET` | `jobs`、`jobs/{id}` | 队列与状态（含 `queuePosition`） |
 | `POST` | `jobs/{id}/cancel` | 取消 |
+| `DELETE` | `jobs/{id}` | 删除终态任务（运行中返回 400 `job_not_terminal`，先取消）；素材保留 |
+| `POST` | `jobs/purge` | 批量清理终态任务：`{states:[…]}` 或 `{ids:[…]}`，返回 `{deleted:n}` |
 | `POST` | `jobs/{id}/approve`、`reject` | 审批门 |
 | `GET` | `job-events/…` | SSE 进度 |
 | `POST` | `webhooks/{provider}` | 回调：验签 + 去重 + 幂等 |
@@ -522,6 +526,7 @@ Studio 的接口都挂在实例挂载点下（面板反代）：
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | `GET` | `/api/studio/accounts` | 面板账户列表（只回尾号） |
+| `POST` | `/internal/studio/search` | 只给 Studio 进程：带启动令牌代搜（沿用聊天设置的 provider/key） |
 
 错误码必须分类，前端据此决定是否重试：
 

@@ -18,7 +18,10 @@ import org.hdsl.studio.server.Json;
 
 /**
  * /api/jobs — create (idempotent via clientRequestId), list, get, cancel,
- * approve/reject (docs/studio.md §6).
+ * approve/reject, delete/purge (docs/studio.md §6).
+ *
+ * <p>删除只针对终态任务（运行中的任务必须先取消）：删的是 job 记录，
+ * 产出的素材保留在素材库里，只解除 job_id 关联。
  */
 public final class JobsServlet extends HttpServlet {
 
@@ -50,13 +53,37 @@ public final class JobsServlet extends HttpServlet {
     }
 
     @Override
+    protected void doDelete(HttpServletRequest req, HttpServletResponse res) throws IOException {
+        String id = pathId(req);
+        if (id == null) {
+            Json.error(res, 400, "invalid_params", "缺少任务 id");
+            return;
+        }
+        try {
+            engine.delete(id);
+            JsonObject o = new JsonObject();
+            o.addProperty("deleted", 1);
+            Json.ok(res, o);
+        } catch (JobException e) {
+            // 运行中/排队中的任务不能直接删：job_not_terminal，先取消再删。
+            Json.error(res, 400, e.code(), e.getMessage());
+        } catch (SQLException e) {
+            Json.error(res, 500, "internal", "删除任务失败");
+        }
+    }
+
+    @Override
     protected void doPost(HttpServletRequest req, HttpServletResponse res) throws IOException {
         Identity identity = (Identity) req.getAttribute("identity");
         String id = pathId(req);
         try {
-            // /sweep 先于 id 分支判断——否则 "sweep" 会被当成任务 id
+            // /sweep 与 /purge 先于 id 分支判断——否则会被当成任务 id
             if ("/sweep".equals(req.getPathInfo())) {
                 sweep(req, res, identity);
+                return;
+            }
+            if ("/purge".equals(req.getPathInfo())) {
+                purge(req, res);
                 return;
             }
             if (id != null) {
@@ -102,6 +129,28 @@ public final class JobsServlet extends HttpServlet {
                 body.get("model").getAsString(),
                 params, seedFrom, count, sweepId);
         Json.created(res, views);
+    }
+
+    /** POST /api/jobs/purge：{states:[...]} 或 {ids:[...]}，返回删除数量。 */
+    private void purge(HttpServletRequest req, HttpServletResponse res)
+            throws IOException, JobException, SQLException {
+        JsonObject body = Json.body(req);
+        List<String> ids = stringList(body, "ids");
+        List<String> states = stringList(body, "states");
+        int deleted = engine.purge(ids, states);
+        JsonObject o = new JsonObject();
+        o.addProperty("deleted", deleted);
+        Json.ok(res, o);
+    }
+
+    private static List<String> stringList(JsonObject body, String key) {
+        if (!body.has(key) || body.get(key).isJsonNull()) return null;
+        JsonArray arr = body.getAsJsonArray(key);
+        List<String> out = new ArrayList<>();
+        for (var el : arr) {
+            if (!el.isJsonNull()) out.add(el.getAsString());
+        }
+        return out;
     }
 
     private void create(HttpServletRequest req, HttpServletResponse res, Identity identity)

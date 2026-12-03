@@ -41,6 +41,7 @@ import org.jetbrains.annotations.Nullable;
  *   <li>POST /api/chat/conversations/{id}/truncate 截断消息（撤回最后一轮）</li>
  *   <li>POST /api/chat/conversations/{id}/fork    从某条消息分叉出新会话</li>
  *   <li>POST /api/chat/conversations/{id}/messages 追加一条消息（直出结果落档）</li>
+ *   <li>POST /api/chat/conversations/{id}/search   会话级联网搜索开关（落库）</li>
  *   <li>DELETE /api/chat/conversations/{id}   删除</li>
  *   <li>GET/POST /api/chat/settings           对话设置（直出结果是否进入上下文）</li>
  * </ul>
@@ -108,7 +109,7 @@ public final class ChatServlet extends HttpServlet {
             try (PreparedStatement ps = db.conn().prepareStatement("""
                     SELECT c.id, c.title, c.created_at, COALESCE(c.updated_at, c.created_at),
                            c.llm_service, c.llm_model, c.media_provider, c.media_model,
-                           c.reasoning_effort,
+                           c.reasoning_effort, COALESCE(c.web_search, 0),
                            (SELECT COUNT(*) FROM message m WHERE m.conversation_id = c.id),
                            (SELECT m2.content FROM message m2 WHERE m2.conversation_id = c.id
                               AND m2.role IN ('user','assistant')
@@ -119,8 +120,8 @@ public final class ChatServlet extends HttpServlet {
                     ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
                     JsonObject o = baseSession(rs);
-                    o.addProperty("messageCount", rs.getInt(10));
-                    o.addProperty("lastMessage", preview(rs.getString(11)));
+                    o.addProperty("messageCount", rs.getInt(11));
+                    o.addProperty("lastMessage", preview(rs.getString(12)));
                     out.add(o);
                 }
             }
@@ -232,6 +233,22 @@ public final class ChatServlet extends HttpServlet {
                 }
                 new ConversationMediaSession(db, id, provider, model)
                         .updateMedia(provider, model);
+                JsonObject o = loadSession(id);
+                o.add("messages", loadMessages(id));
+                Json.ok(res, o);
+                return;
+            }
+            // 会话级联网搜索开关：输入条上的按钮切换后立刻落库，刷新/切会话不丢。
+            if (path.startsWith("/conversations/") && path.endsWith("/search")) {
+                String id = path.substring("/conversations/".length(),
+                        path.length() - "/search".length());
+                if (loadSession(id) == null) {
+                    Json.error(res, 404, "not_found", "会话不存在");
+                    return;
+                }
+                boolean enabled = body.has("enabled") && body.get("enabled").isJsonPrimitive()
+                        && body.get("enabled").getAsBoolean();
+                setConversationWebSearch(id, enabled);
                 JsonObject o = loadSession(id);
                 o.add("messages", loadMessages(id));
                 Json.ok(res, o);
@@ -563,6 +580,8 @@ public final class ChatServlet extends HttpServlet {
         String mediaModel = str(body, "mediaModel");
 
         // 请求没带的选择，沿用会话上次的选择；再退回「模型管理」的默认文生图。
+        boolean webSearch = body.has("webSearch") && body.get("webSearch").isJsonPrimitive()
+                && body.get("webSearch").getAsBoolean();
         if (conversationId != null) {
             JsonObject existing = null;
             try {
@@ -575,6 +594,10 @@ public final class ChatServlet extends HttpServlet {
                 if (reasoningEffort == null) reasoningEffort = opt(existing, "reasoningEffort");
                 if (mediaProvider == null) mediaProvider = opt(existing, "mediaProvider");
                 if (mediaModel == null) mediaModel = opt(existing, "mediaModel");
+                if (!body.has("webSearch")) {
+                    webSearch = existing.has("webSearch")
+                            && existing.get("webSearch").getAsBoolean();
+                }
             }
         }
         if (mediaProvider == null || mediaModel == null) {
@@ -626,6 +649,12 @@ public final class ChatServlet extends HttpServlet {
             extraInstruction = extraInstruction == null
                     ? mediaModels : extraInstruction + " " + mediaModels;
         }
+        if (webSearch) {
+            String searchHint = "本会话已开启联网搜索：需要最新消息/实时事实/核实时先用 web_search；"
+                    + "正文引用来源写 [citation,域名](id)，id 用结果里的 id 字段。";
+            extraInstruction = extraInstruction == null
+                    ? searchHint : extraInstruction + " " + searchHint;
+        }
 
         res.setStatus(200);
         res.setContentType("text/event-stream; charset=utf-8");
@@ -636,13 +665,18 @@ public final class ChatServlet extends HttpServlet {
         StringBuilder full = new StringBuilder();
         StringBuilder reasoning = new StringBuilder();
         JsonArray toolLines = new JsonArray();
+        // webSearch 在读取会话默认值时被重新赋值过，这里固化成这一轮的工具开关。
+        final boolean searchEnabled = webSearch;
         try {
             if (conversationId == null) {
                 conversationId = createConversation(projectId, text, llmService, llmModel,
-                        mediaProvider, mediaModel, reasoningEffort);
+                        mediaProvider, mediaModel, reasoningEffort, searchEnabled);
             } else {
                 rememberChoices(conversationId, llmService, llmModel, mediaProvider, mediaModel,
                         reasoningEffort);
+                if (body.has("webSearch")) {
+                    setConversationWebSearch(conversationId, searchEnabled);
+                }
                 if (!regenerate) retitleIfPlaceholder(conversationId, text);
             }
             JsonObject meta = new JsonObject();
@@ -710,7 +744,7 @@ public final class ChatServlet extends HttpServlet {
                     db, conversationId, mediaProvider, mediaModel);
             agent.run(llmService, history,
                     new Tool.ToolContext(identity, projectId, null, mediaProvider, mediaModel,
-                            mediaSession),
+                            mediaSession, () -> searchEnabled),
                     sink, extraInstruction, reasoningEffort, llmModel);
             saveMessage(conversationId, "assistant", full.toString(),
                     reasoning.isEmpty() ? null : reasoning.toString(),
@@ -780,7 +814,7 @@ public final class ChatServlet extends HttpServlet {
         try (PreparedStatement ps = db.conn().prepareStatement("""
                 SELECT c.id, c.title, c.created_at, COALESCE(c.updated_at, c.created_at),
                        c.llm_service, c.llm_model, c.media_provider, c.media_model,
-                       c.reasoning_effort
+                       c.reasoning_effort, COALESCE(c.web_search, 0)
                 FROM conversation c WHERE c.id = ?""")) {
             ps.setString(1, id);
             try (ResultSet rs = ps.executeQuery()) {
@@ -802,6 +836,7 @@ public final class ChatServlet extends HttpServlet {
         o.addProperty("mediaKind", rs.getString(8) == null
                 ? null : ModelKinds.classify(rs.getString(8)));
         o.addProperty("reasoningEffort", rs.getString(9));
+        o.addProperty("webSearch", rs.getInt(10) != 0);
         return o;
     }
 
@@ -1105,15 +1140,17 @@ public final class ChatServlet extends HttpServlet {
 
     private String createConversation(String projectId, String firstMessage, String llmService,
                                       String llmModel, String mediaProvider, String mediaModel,
-                                      String reasoningEffort) throws SQLException {
+                                      String reasoningEffort, boolean webSearch)
+            throws SQLException {
         String id = UUID.randomUUID().toString();
         String title = firstMessage.length() <= 24
                 ? firstMessage : firstMessage.substring(0, 24) + "…";
         long now = System.currentTimeMillis();
         try (PreparedStatement ps = db.conn().prepareStatement("""
                 INSERT INTO conversation(id, project_id, title, created_at, updated_at,
-                    llm_service, llm_model, media_provider, media_model, reasoning_effort)
-                VALUES(?,?,?,?,?,?,?,?,?,?)""")) {
+                    llm_service, llm_model, media_provider, media_model, reasoning_effort,
+                    web_search)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?)""")) {
             ps.setString(1, id);
             ps.setString(2, projectId);
             ps.setString(3, title);
@@ -1124,9 +1161,19 @@ public final class ChatServlet extends HttpServlet {
             ps.setString(8, mediaProvider);
             ps.setString(9, mediaModel);
             ps.setString(10, reasoningEffort);
+            ps.setInt(11, webSearch ? 1 : 0);
             ps.executeUpdate();
         }
         return id;
+    }
+
+    private void setConversationWebSearch(String id, boolean enabled) throws SQLException {
+        try (PreparedStatement ps = db.conn().prepareStatement(
+                "UPDATE conversation SET web_search = ? WHERE id = ?")) {
+            ps.setInt(1, enabled ? 1 : 0);
+            ps.setString(2, id);
+            ps.executeUpdate();
+        }
     }
 
     private void rememberChoices(String id, String llmService, String llmModel,

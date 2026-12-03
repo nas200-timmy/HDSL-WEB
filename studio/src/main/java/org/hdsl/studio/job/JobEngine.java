@@ -286,6 +286,105 @@ public final class JobEngine {
         publish(get(jobId));
     }
 
+    /**
+     * 删除一条终态任务（§6）。运行中的任务必须先取消；素材是独立实体，
+     * 这里只解除 asset.job_id 关联和 reference 行，绝不删产物文件。
+     */
+    public void delete(String jobId) throws JobException, SQLException {
+        JobView job = mustGet(jobId);
+        if (!job.state().terminal()) {
+            throw new JobException("job_not_terminal",
+                    "任务尚未结束（" + job.state() + "），请先取消或等待完成");
+        }
+        deleteRows(List.of(jobId));
+    }
+
+    /**
+     * 批量清理：{@code ids} 与 {@code states} 二选一，且只接受终态。
+     * ids 里混进运行中的任务时整批拒绝——不能让用户以为已经清掉。
+     *
+     * @return 实际删除的任务数
+     */
+    public int purge(@Nullable List<String> ids, @Nullable List<String> states)
+            throws JobException, SQLException {
+        boolean hasIds = ids != null && !ids.isEmpty();
+        boolean hasStates = states != null && !states.isEmpty();
+        if (!hasIds && !hasStates) {
+            throw new JobException("invalid_params", "缺少 ids 或 states");
+        }
+        if (hasIds && hasStates) {
+            throw new JobException("invalid_params", "ids 与 states 只能给一个");
+        }
+        List<String> wantedStates = new ArrayList<>();
+        List<String> targets = new ArrayList<>();
+        if (hasStates) {
+            for (String raw : states) {
+                JobState state;
+                try {
+                    state = JobState.valueOf(raw == null ? "" : raw.strip().toUpperCase());
+                } catch (IllegalArgumentException e) {
+                    throw new JobException("invalid_params", "未知任务状态: " + raw);
+                }
+                if (!state.terminal()) {
+                    throw new JobException("invalid_params",
+                            "只能清理终态任务，不能清理 " + state.name());
+                }
+                if (!wantedStates.contains(state.name())) wantedStates.add(state.name());
+            }
+            String placeholders = String.join(",", java.util.Collections.nCopies(
+                    wantedStates.size(), "?"));
+            try (PreparedStatement ps = db.conn().prepareStatement(
+                    "SELECT id FROM job WHERE state IN (" + placeholders + ")")) {
+                int i = 1;
+                for (String state : wantedStates) ps.setString(i++, state);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) targets.add(rs.getString(1));
+                }
+            }
+        } else {
+            for (String id : ids) {
+                if (id == null || id.isBlank()) continue;
+                JobView job = get(id);
+                if (job == null) continue;
+                if (!job.state().terminal()) {
+                    throw new JobException("job_not_terminal",
+                            "任务 " + id + " 尚未结束（" + job.state() + "），请先取消或等待完成");
+                }
+                targets.add(id);
+            }
+        }
+        return deleteRows(targets);
+    }
+
+    /** 删任务行之前先解除外键：asset.job_id 置空、reference 删除；素材本身保留。 */
+    private int deleteRows(List<String> jobIds) throws SQLException {
+        if (jobIds.isEmpty()) return 0;
+        int deleted = 0;
+        db.writeLock().lock();
+        try {
+            for (String id : new java.util.LinkedHashSet<>(jobIds)) {
+                try (PreparedStatement ps = db.conn().prepareStatement(
+                        "UPDATE asset SET job_id = NULL WHERE job_id = ?")) {
+                    ps.setString(1, id);
+                    ps.executeUpdate();
+                }
+                try (PreparedStatement ps = db.conn().prepareStatement(
+                        "DELETE FROM reference WHERE job_id = ?")) {
+                    ps.setString(1, id);
+                    ps.executeUpdate();
+                }
+                try (PreparedStatement ps = db.conn().prepareStatement(
+                        "DELETE FROM job WHERE id = ?")) {
+                    ps.setString(1, id);
+                    deleted += ps.executeUpdate();
+                }
+            }
+        } finally {
+            db.writeLock().unlock();
+        }
+        return deleted;
+    }
+
     // ------------------------------------------------------------- dispatch
 
     private void enqueue(String jobId) {
@@ -325,7 +424,12 @@ public final class JobEngine {
                 fail(jobId, "provider_unavailable", "供应商已下线: " + job.provider());
                 return;
             }
-            transition(jobId, JobState.RUNNING, "started_at = " + System.currentTimeMillis());
+            // 条件转移：读 QUEUED 与写 RUNNING 之间，webhook/cancel 可能已把任务
+            // 改成终态；无条件 UPDATE 会把 FAILED 覆盖回 RUNNING。
+            if (!transitionFrom(jobId, JobState.QUEUED, JobState.RUNNING,
+                    "started_at = " + System.currentTimeMillis())) {
+                return;
+            }
             publish(get(jobId));
 
             JsonObject params = GSON.fromJson(job.requestJson(), JsonObject.class);
@@ -643,6 +747,21 @@ public final class JobEngine {
         String json = GSON.toJson(job);
         events.publish(job.id(), json);
         events.publish("jobs", json);
+    }
+
+    /** 仅当任务仍处于 {@code from} 时才转移；返回是否真的改了一行。 */
+    private boolean transitionFrom(String jobId, JobState from, JobState to,
+                                   @Nullable String extra) throws SQLException {
+        String sql = "UPDATE job SET state = '" + to.name() + "'"
+                + (extra != null ? ", " + extra : "")
+                + " WHERE id = ? AND state = '" + from.name() + "'";
+        db.writeLock().lock();
+        try (PreparedStatement ps = db.conn().prepareStatement(sql)) {
+            ps.setString(1, jobId);
+            return ps.executeUpdate() == 1;
+        } finally {
+            db.writeLock().unlock();
+        }
     }
 
     private void transition(String jobId, JobState state, @Nullable String extra)

@@ -211,6 +211,21 @@ public final class Main {
         tools.register(new org.hdsl.studio.agent.MediaModelTool(jobs));
         tools.register(new org.hdsl.studio.agent.JobStatusTool(jobs, db));
         tools.register(new org.hdsl.studio.agent.EstimateTool(jobs));
+        // 联网搜索：不另配 key，走面板 /internal/studio/search（同一 search service）。
+        // Standalone 部署没有面板桥，工具只回一句「仅在面板托管实例可用」。
+        org.hdsl.studio.llm.PanelSearch searchBridge = null;
+        if (config.mode() == DeploymentContext.Mode.MANAGED) {
+            String panelUrl = System.getenv("HDSL_PANEL_URL");
+            String searchInstance = System.getenv("HDSL_STUDIO_INSTANCE");
+            if (panelUrl != null && !panelUrl.isBlank()
+                    && searchInstance != null && !searchInstance.isBlank()) {
+                searchBridge = new org.hdsl.studio.llm.PanelSearch(
+                        panelUrl, searchInstance, config.launchToken());
+            }
+        }
+        final org.hdsl.studio.llm.PanelSearch panelSearch = searchBridge;
+        tools.register(new org.hdsl.studio.agent.WebSearchTool(
+                panelSearch == null ? null : panelSearch::search));
         // ComfyUI 工作流：agent 自己查 /object_info、拼节点图并提交（含轮询产物）。
         tools.register(new org.hdsl.studio.agent.ComfyUiWorkflowTool(
                 mediaKeys, org.hdsl.studio.provider.comfyui.ComfyUiProvider.HTTP));

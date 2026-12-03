@@ -485,7 +485,8 @@ public final class HdslServer {
         // 只给 Studio 进程的账户交接：不挂 /api，不经过登录门，靠 loopback +
         // 启动令牌 + 实例 id 校验（见 StudioAccountFeedServlet）。
         context.addServlet(new ServletHolder(
-                new org.jackhuang.hmcl.web.studio.StudioAccountFeedServlet()),
+                new org.jackhuang.hmcl.web.studio.StudioAccountFeedServlet(
+                        chat == null ? null : chat.service())),
                 "/internal/studio/*");
         // The panel-native Pi page (docs/pi-native.md): RPC over stdio, no
         // pi-web gateway, no session daemon, no ownership marker.

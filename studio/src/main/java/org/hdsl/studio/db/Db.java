@@ -202,6 +202,17 @@ public final class Db implements AutoCloseable {
             StylePresets.seed(conn);
             setUserVersion(10);
         }
+        if (version < 11) {
+            // v11：会话级「联网搜索」开关。状态跟着会话走，agent 在这个会话里
+            // 默认能用/不能用 web_search，不必每次发消息重新点。
+            try (Statement st = conn.createStatement()) {
+                if (!hasColumn("conversation", "web_search")) {
+                    st.executeUpdate("ALTER TABLE conversation ADD COLUMN"
+                            + " web_search INTEGER NOT NULL DEFAULT 0");
+                }
+            }
+            setUserVersion(11);
+        }
     }
 
     private boolean hasColumn(String table, String column) throws SQLException {
