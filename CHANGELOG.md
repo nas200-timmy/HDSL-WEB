@@ -2,132 +2,80 @@
 
 版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)；每条记录「改了什么」与「为什么」。
 
-## 未发布 · Studio 正式化：版本化安装 / 升级 / 单实例
+## v0.6.98 — 2026-12-04 · HDSL Studio 正式化、图文实例与品牌运维
 
-> Studio 随面板正式发布：不再有「测试态」和「每次启动重解内嵌 jar」的开发语义。
-> 安装记录已安装版本，启动用已安装的 release，升级是一等动作；Studio 默认单实例。
+> HDSL Studio 随面板正式发布：后端仍是品牌实例（`studio/` 源码树打出的 `studio.jar`
+> 随面板 jar 分发），界面已是面板自己的页面 `/studio/<id>`；安装记录版本、升级是一等
+> 动作、默认单实例，开发期的「测试态」与独立 SPA 全部移除。新增图文实例 ComfyUI；
+> 品牌运维补齐删除已安装版本、强制停止创建与受管 Node 守卫。本分支自 v0.6.97 起
+> 积攒 106 个提交。
 
-- **移除测试态**：`BrandPolicy` 删除 `testMode`，设置页去掉「测试态」复选框，
-  `brands/policy.json` 里旧字段读取时忽略、下次写入自然消失；旧 Studio 策略里开发期
-  写下的 `singleInstance:false` 按正式默认（开启）解释。开发期热重载改为隐藏环境变量
-  `HDSL_STUDIO_DEV_RELOAD=1`，默认关闭、界面不出现，只在启动前强制重解当前内嵌 jar。
-- **安装 = 版本 + 哈希**：解出内嵌 jar 时写 `releases/<version>/release.json`
-  （`version` / `sha256` / `installedAt` / `source: embedded`）。只有 manifest 与当前
-  面板 jar 完全一致的 release 才算「已安装」，启动只用它；缺 manifest 的旧目录由下次
-  安装修复。`/api/brands/studio/versions` 增加 `studio.embeddedVersion`、
-  `studio.embeddedSha256`、`studio.embeddedInstalled`、`studio.updateAvailable`。
-- **显式升级路径**：新增 `POST /api/brands/studio/instances/<id>/upgrade`；实例卡在
-  内嵌版本变化时显示「有新版本 → 升级」。升级保留 `home/data`（studio.db、assets、
-  媒体 key），旧 release 保留供回滚；运行中的实例升级后自动重启，安装失败会重启旧版本。
-- **旧实例平滑迁移**：面板启动时把 pin 了 `0.1.0-dev` 一类开发版本的 Studio 实例迁到
-  内嵌正式 release——只改实例 manifest 的版本，数据目录不动，旧 release 不删；安装失败
-  则保持原样并记日志。
-- **单实例模式（默认开启）**：Studio 只允许一个实例，API 层拒绝第二个（409
-  `single_instance`），前端创建入口置灰并引导打开已有实例；可在「设置 → 品牌实例」
-  显式关闭变成多实例模式。已有多个实例（开发期遗留）时不自动删除、也不替用户选择：
-  页面提示选择保留哪个，选中后其余只禁用、数据保留。
-- **面板文案与状态**：实例状态统一为「运行中 / 已停止 / 启动中 / 错误」，错误行补充
-  「看日志、重启、升级」的可操作提示；Studio 不再显示第三方工具警示，改为第一方介绍
-  （数据在实例内、账户继承面板、媒体 key 从面板账户播种）。没有实例时显示
-  「创建一个 Studio 实例」引导；实例行始终展示入口 `/studio/<id>`，运行时并列显示端口；
-  `InfoDialog` 的 Studio 兜底地址也改为 `/studio/<id>`。
-- **测试**：新增 `StudioBrandTest`（安装 manifest、升级保留数据、旧 `-dev` 实例迁移、
-  第二个实例被拒）；`BrandPolicyTest` / `BrandSettingsApiTest` 覆盖正式默认、旧策略
-  迁移与多实例选择。根 `./gradlew test`、web `tsc` + `vite build`、根 `shadowJar` 全绿。
+### HDSL Studio（第一方实例）
 
-## 未发布 · Studio 界面并入面板，旧 SPA 下线
+- **形态收敛**：Studio 的界面并入面板 SPA（`web/src/studio/`，路由 `/studio/<id>`），
+  `studio/` 只留 API 后端；删掉独立 React SPA（约 8.7k 行）与 `SpaServlet`，
+  `/i/<studio-id>/` 的非 `/api` 请求 302 回面板页，`/api/*` 继续反代。
+- **版本化安装与升级**：解出内嵌 jar 时写 `releases/<version>/release.json`
+  （`version` / `sha256` / `installedAt` / `source: embedded`）；只有与当前面板 jar
+  一致的 release 算「已安装」。新增 `POST /api/brands/studio/instances/<id>/upgrade`，
+  保留 `home/data`，旧 release 留作回滚，运行中升级后自动重启；pin 了 `0.1.0-dev`
+  的旧实例在面板启动时平滑迁移。
+- **单实例默认**：第二个实例被 409 `single_instance` 拒绝，创建入口置灰并引导打开已有
+  实例；可在「设置 → 品牌实例」关闭。开发期写下的 `singleInstance:false` 与已删除的
+  `testMode` 字段按正式默认读取，写入后自然消失；热重载改为隐藏变量
+  `HDSL_STUDIO_DEV_RELOAD=1`，默认关闭。
+- **模型、账户与媒体全部来自面板**：删掉 Studio 的 `ModelsDevCatalog`；启动时把账户、
+  模型清单、能力徽标与 ComfyUI 同伴地址经 stdin 一次性交接（不再回环请求，修掉
+  `certificate_unknown`）。媒体 key 从面板的阿里云 Token Plan / 百炼账户播种；
+  新增 `qianwen` 供应商（同步图片 + 原生万相视频），删除 `wan-cli` 与其 CLI 代打，
+  容器构建不再下载 npm CLI。
+- **界面与交互**：侧栏改 152px 带文字、全部用面板图标；实色纸底、可滚动；设置页按面板
+  卡片重做（媒体供应商逐个卡片：保存 / 测试连接 / 拉取模型 / 删除密钥）；创作页输入条
+  恢复画幅、张数、草稿/正式 chips 与预估价；会话支持停止/重新生成/撤回/分叉/重命名，
+  工具卡改步骤时间线并显示思考过程；审批卡四选项（一次/本会话/拒绝/拒绝并说明）并在
+  回读后保留；素材页支持全屏媒体查看与按 jobId 分组；手机端参数抽屉带当前值摘要。
+- **日志与状态**：Studio 日志页读面板的 `GET /api/brands/studio/instances/{id}/logs`
+  （3 秒刷新、WARN/ERROR 着色），不再维护第二份读取接口；实例状态统一为
+  「运行中 / 已停止 / 启动中 / 错误」，错误行给出「看日志、重启、升级」。
 
-> Studio 的界面现在是面板 SPA 的一页（`web/src/studio/`，路由 `/studio/<id>`）。
-> `studio/` 只保留 API 后端进程，品牌实例的「打开」不再进 `/i/<id>/`。
+### 图文实例 ComfyUI（新品牌）
 
-- **Studio 模型数据全部来自面板**：删掉 Studio 的 `ModelsDevCatalog`（不再访问
-  models.dev）；面板在启动交接与 `/internal/studio/accounts` 里把账户、模型清单和
-  能力徽标一起给出，模型选择器直接吃面板 `ModelPicker` 的数据形状，首屏零网络等待。
-  附件阈值与 ffmpeg 抽帧命令抽到根 `shared/` 源码，由面板与 Studio 的 jar 各编译
-  一份，面板聊天与 Studio 输入条不再两套限制。
-- **打开入口**：`mountPath` 对 STUDIO 直接给 `/studio/<id>`；`/i/<studio-id>/` 的非
-  `/api` 请求 302 回面板页，`/i/<id>/api/*` 继续给面板页反代。
-- **删掉 Studio 自己的 React SPA**（`studio/web/`，约 8.7k 行）与 `SpaServlet`：
-  聊天/素材/队列只留面板这份 UI；`studio.jar` 只出接口，进程根路径 404。
-- **构建简化**：Studio 不再有 npm 步骤；面板 Dockerfile 的 web 阶段不再构建
-  Studio 前端，build 阶段去掉 `-PstudioNoWeb` 与 dist COPY。
-- **账户与同伴**：新增 `/api/studio/accounts`、`/api/studio/peers`；设置页能看面板
-  账户与可代打的实例。后端消费面板 key 仍是下一步（当前仍用自己的保险库）。
-- **Studio 日志页**：侧栏「日志」直接读面板已有的
-  `GET /api/brands/studio/instances/{id}/logs`，不再在 Studio 里维护第二份
-  日志读取接口（删掉 `LogsServlet` 与 `HDSL_STUDIO_LOG_FILE` 注入），
-  3 秒自动刷新、可选行数、WARN/ERROR 着色。
-- **账户交接改走 stdin，不再回环请求**：面板启动 Studio 时把账户与同伴写成
-  JSON 塞进子进程 stdin 后关闭，Studio 读一次即用；同时修复回环兜底的
-  `certificate_unknown`（证书 SAN 是域名、连接地址是 127.0.0.1，改用
-  HttpsURLConnection 只对内部请求放开主机名校验）。
-- **Token Plan 图/视频接入**：`qianwen` 供应商新增同步图片生成
-  （`/services/aigc/multimodal-generation/generation`，`qwen-image-3.0-pro` 等），
-  与异步视频（`wan3.0-video`）共用一个供应商；媒体 key 优先从面板
-  `alibaba-token-plan` 账户播种（base=token-plan 主机），没有订阅时退回百炼按量。
-  同步图片请求不带 `X-DashScope-Async`（带了会被 Token Plan 网关 403）。
-- **万相视频改为原生实现，删掉 wan-cli**：新增 `qianwen` 供应商，直接调
-  千问 AI 平台 `video-synthesis`（建任务 → 轮询 `/tasks/{id}` → 下载 mp4），
-  首帧/尾帧用素材字节内联成 base64 data URL；支持 T2V/I2V/FLF2V。
-  删除 `WanCliProvider`、其测试与 `/install-cli` 接口，Dockerfile 不再
-  `npm install -g @wan-ai/cli`——容器重建不再下载 CLI。设置页「测试连接」走
-  `/tasks/<不存在>` 的鉴权探活（401/403 判无效）。
-- **定位收敛：agent + 顺手生成，重度交给 ComfyUI**。Studio 启动时从面板内部
-  端点取运行中的 ComfyUI 实例，把 `127.0.0.1:<port>` 写成 `comfyui` 供应商地址
-  （只维护 label 为「面板实例」的一条，用户自配的不动）；`/internal/studio/*`
-  同时提供账户与同伴，契约 §0/§4.6/§10 同步更新。
-- **账户继承（P1.5 落地）**：面板启动 Studio 时注入 loopback 地址与实例 id，
-  Studio 用启动令牌调 `GET /internal/studio/accounts`（不挂 `/api`、不过登录门，
-  只认 loopback + 令牌 + 实例状态），把非 offline 账户注册成 `panel:<id>` 内存
-  profile；`LlmService` 优先解析它们，key 不落盘。baseUrl 为空时面板侧用供应商
-  默认值补全。创作页因此直接列出面板账户（含模型名）与思考强度。
-- **Studio 侧栏与输入条**：导航从纯图标改成 152px 带文字（创作/素材/风格/队列/
-  设置），全部用面板图标，Studio 页面里不再有 emoji；创作页输入条恢复旧 Studio 的
-  结构——语言模型 / 媒体模型带标签，画幅（1:1/16:9/9:16/3:4）、张数（×1–×4）、
-  草稿/正式 chips 与预估价并排，`/api/chat` 新增 `size`/`n`/`quality` 透传给 agent。
-- **Studio 页布局与设置重做**：Studio 区域改实色底（壁纸只留在面板外壳，页面里
-  不再透图）；`.studio-body` 改为可滚动（设置/队列这类长页能滚了）；设置页按面板
-  卡片风格重做——媒体供应商逐个卡片：填 key/baseUrl、保存、测试连接、拉取模型、
-  删除密钥，面板账户与同伴实例分节只读展示。
-- **修复：Studio 页 `Cannot read properties of undefined (reading 'some')`**。
-  `/api/providers` 的模型对象只有 `id/version/inputSchema/pricing/…`，没有
-  `capabilities`；页面却对 `m.capabilities.some(...)` 取值。改为按老 Studio 的
-  `modelSupports` 规则（供应商能力 + 模型 id 关键词）筛选，供应商显示名用
-  `providerLabel()`；同时对会话/消息/队列/素材接口的返回加数组兜底。
+- `Brand.COMFY`：源码 tar.gz + 受管 CPython 3.12 venv（显式解释器路径，不让 uv 去
+  镜像碰运气）；先装阿里云 CPU 轮 `torch 2.9.1+cpu` / `torchvision 0.24.1+cpu`
+  （必须配对），再用过滤后的 requirements 排除四类可选包——完整安装 5 GB，
+  排除后约 3 GB，下载少约 580 MB。
+- 启动 `python app/main.py --cpu --listen 127.0.0.1 --port <分配>`；反代零改写，
+  不进 `brandClient` 集合，`Host` 原样透传。细节见 [docs/image-instance.md](docs/image-instance.md)。
 
-## 未发布 · Studio 品牌实例（已树内化）
+### 品牌运维
 
-> HDSL Studio 以品牌实例形态进入面板，**源码就在树内 studio/ 目录**（项目中的项目）：
-> 构建面板时顺手把它的 studio.jar 打进面板 jar（docs/studio.md §12.1「面板自带」），
-> 安装即解出，零下载、零网络。面板视角它就是一个实例——装、启、停、打开，与其它
-> 品牌同路。分离能力是「定期从面板剥离 sync」，不是一套常驻第二仓库。
+- **删除已安装版本**：`DELETE /api/brands/<brand>/versions/<version>`，返回释放的
+  字节数；版本列表每行有可见的 `×`。被实例钉住或作为 `current` 的版本受保护——
+  后者面板先把指针改写到剩下的最新版本再删，删到一个不剩才拒绝。
+- **强制停止创建**：开发者页「强制停止」把卡住的安装任务连子树一起杀掉，杀不掉
+  就把 pid 交出来；安装子进程登记到 `DshCommand`，取消任务时才能真正终止。
+- **受管 Node 守卫**：启动优先用 release 安装时记录的 Node，解析按子进程实际 PATH
+  进行；程序落到受管运行时之外时打警告（不改行为），修掉「日志说 Node 26、进程跑
+  Node 22」的 ABI 崩溃。
+- **版本目录**：空列表不再携带 ETag 续约（一次毒化的空缓存可以自愈）；未打 tag 的
+  上游回退到 `/commits`，短 SHA 可直接安装；固定门 `/i/<brand>/` 在实例停止或面板
+  重启后仍能解析到唯一实例（磁盘回落）。
+- **安装体验**：进度按字节推进，步骤条不再每个 wheel 重置、总进度不再倒退；日志里
+  写实际使用的 npm 源，回落到官方源时给出可执行提示；归档解压目录名按
+  `<仓库>-<ref>` 解析。
 
-- `Brand.STUDIO` + `Source.EMBEDDED`：内嵌分发不碰 registry/GitHub 配额；版本目录只有
-  一个——面板 jar 里那份，`source` 如实标 `embedded`。
-- 安装：从 `/studio/studio.jar` 解出到 `releases/<version>/`，校验版本与内嵌一致。
-- 启动：`java -jar studio.jar --port <分配端口> --data <实例>/home/data --mode managed
-  --launch-token <t>`；就绪探测改走 HTTP 的 `GET /api/health`（docs/studio.md §1.1）。
-- 代理注入 `X-Studio-Token`：令牌按实例 id 派生（不落盘、不进日志），启动参数与反代
-  两侧永远是同一个；loopback + token 双门齐全。
-- `relativeClient` 名单加入 STUDIO：它的 SPA 全相对路径 + hash 路由，代理**不做任何
-  HTML/JS 改写**——整页改写的接入方案死在这，Studio 因为契约对所以活。
-- 构建：`-PstudioDir=` 可指别的位置；`-PskipStudio` 或仓库不在旁边时静默跳过，
-  面板 CI 与 Studio 的独立开发互不绑架——分离出去的能力就这么留着。
-- **开发期热重载**（原「测试态」，已随正式化移除）：现在只有隐藏的
-  `HDSL_STUDIO_DEV_RELOAD=1`，默认关闭；正式安装/升级见上一节。
-- 端到端已验：安装 → 建实例 → 启动（health 就绪）→ `/i/<id>/` 打开，
-  manifest/providers/auth/me 全通，SPA 经挂载正常渲染；改 studio 前端文案重建后，
-  停→启实例即换新 jar，挂载出来的 bundle 里已是新文案。
-- **修复：容器构建产物里没有 studio.jar**。Dockerfile 的 build 阶段没有 COPY
-  `studio/`，`studioBundled=false` 静默跳过——镜像构建成功，但面板上 HDSL Studio
-  永远「尚未安装任何版本」。现在 web 阶段（有 Node）顺手构建 studio 的 SPA，
-  build 阶段 COPY 源码 + dist 并以 `-PstudioNoWeb` 打包 studio.jar（嵌套 gradle
-  透传该属性）；两段都加了产物断言。`.dockerignore` 排除 studio 的本地依赖与产物。
-- **修复：品牌页看不到 studio 实例**。全局实例源 `refreshExternal` 逐品牌拉列表时
-  漏了 studio——实例创建成功、盘上有目录，但页面永远「还没有 Studio 实例」。
-  `ExternalInstance` 品牌联合补 `studio`，并入 5 秒轮询源；同时 `Brand.hasTerminal()`
-  对 STUDIO 返回 false（Java 进程 + SPA，没有 TUI），品牌页的终端按钮改由能力位
-  `terminal` 驱动，不再对 studio 显示一个点了就报错的入口。
+### 其他
+
+- OpenCode 版本下拉优先 2.x，并支持隐藏版本组。
+- 聊天：修复 `tool_calls` 半截历史导致的会话异常，修复输入条附件失效。
+- `hdsl-tui`：按 `/api/brands/capabilities` 的 `terminal` 能力位隐藏无终端品牌
+  （Octop、Studio）的「进入终端」，改为启动/停止/详情（详情里给网页地址）。
+
+### 验证
+
+- `./gradlew test --rerun-tasks`：2005 例，0 失败，28 跳过。
+- `npm run typecheck`、`npm run build`、`test:brand-groups` 通过。
+- `client/hdsl-tui`：`go build ./...`、`go test ./...` 通过（vendor、离线）。
 
 ## v0.6.97 — 2026-11-29 · 面板原生 Pi、媒体库与品牌账户注入
 

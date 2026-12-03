@@ -421,6 +421,18 @@ OpenCode / PI WEB 走 npm registry，TTL 30 分钟。同一品牌同时只有一
 `resetAt` / `refreshCooldownUntil` / `rateLimitedUntil` / `backoffUntil` /
 `failures` / `tokenConfigured` / `tokenLogin`）；`?refresh=1` 是手动刷新。
 
+### 删除已安装版本（2026-12-01 起）
+
+`DELETE /api/brands/<brand>/versions/<version>` 删除 `releases/<version>`，返回释放的
+字节数，供界面显示「已释放 N GB」。两种状态会被拒绝（409）：
+
+- 该版本正被某个实例的 `instance.json` 钉住——删掉后实例永远起不来；
+- 该版本是 `current` 指针的目标——单独删除会让指针悬空。
+
+第二种在界面上不需要先手动切换：面板先把 `current` 改写到剩下的最新版本再删，
+只有「删完一个不剩」时才拒绝。前端在版本列表每行右侧给出可见的 `×`，并附一句
+「删除后不可恢复；正在使用的版本不能删」。
+
 ## 设置 → 品牌实例（下载源与实例策略）
 
 品牌安装慢，几乎都不是"网速"问题，是**默认从境外源下载**。这一页把这些源显式化：
@@ -649,6 +661,32 @@ pi-web 的客户端用 `base: "./"` 构建，所有请求经 `appUrl.ts` 解析�
   - 它与 agent 的执行能力是同一个边界：关掉网页终端也不会阻止 agent 运行命令；
   - 需要与面板终端同等门禁时，只能不部署 PI WEB，或把它隔离到独立 uid / 容器。
 
+## 图文实例：ComfyUI 与 HDSL Studio
+
+### ComfyUI（第三方，源码构建）
+
+`Brand.COMFY`，`Kind.WEB`，上游只有源码 tar.gz：面板用受管 CPython 3.12 建 venv
+（uv，显式解释器路径），先装阿里云 `pytorch-wheels/cpu/` 的 torch 2.9.1+cpu 与
+torchvision 0.24.1+cpu（必须配对），再用过滤过的 requirements 排除四类可选包——
+完整安装 5 GB，排除后 ~3 GB。启动为 `python app/main.py --cpu --listen 127.0.0.1
+--port <分配>`，反代不做任何改写（它的前端自己推基址）。
+细节与实测体积表见 [image-instance.md](image-instance.md)。
+
+### HDSL Studio（第一方，面板自带）
+
+`Brand.STUDIO`，`Kind.WEB`。后端是 `studio/` 源码树打出的 `studio.jar`，随面板 jar
+一起分发（`Source.EMBEDDED`）：安装即解出到 `releases/<version>/`，零下载。界面已
+并入面板 SPA，入口是 `/studio/<id>`；`/i/<studio-id>/api/*` 仍反代给后端进程。
+
+- **版本化安装与升级**：解出时写 `release.json`（版本 / sha256 / 安装时间），只有与
+  当前面板 jar 一致的 release 算「已安装」；`POST .../instances/<id>/upgrade` 显式
+  升级，保留 `home/data`，旧 release 留作回滚，运行中升级完自动重启。
+- **单实例默认**：第二个实例被 409 `single_instance` 拒绝，可在设置 → 品牌实例关闭。
+- **模型与账户来自面板**：启动时经 stdin 交接账户与模型清单，媒体 key 从面板的
+  阿里云 Token Plan / 百炼账户播种；不再访问 models.dev，也没有独立的 React SPA。
+- **没有终端**：Java 进程 + 面板页，`hasTerminal()` 为 false。
+- 契约、接口与边界见 [studio.md](studio.md)。
+
 ## 已知限制
 
 - **Claude Web 的引擎与账号**：它内置的引擎是社区构建（claude-code-best 基底），可登官方 Claude
@@ -672,7 +710,7 @@ pi-web 的客户端用 `base: "./"` 构建，所有请求经 `appUrl.ts` 解析�
 
 这三家是**纯 TUI 品牌**：`Brand.kind() == TUI`，实例只有一个 PTY，没有网页进程、没有端口、
 没有 `/i/<id>/` 挂载。实例列表左侧子侧栏新增**独立的一栏「TUI 品牌实例」**（`?view=tui`），
-只装 Qwen / MiMo / MiniMax；原来的「品牌实例」仍是七个网页品牌（含 ZCode），两者互不混排。
+只装 Qwen / MiMo / MiniMax；原来的「品牌实例」是网页品牌（含 ZCode、ComfyUI 与 Studio），两者互不混排。
 实例卡只提供「进入终端 / 停终端 / 版本 / 安装日志 / 重命名 / 删除」，不再显示启动、停止、打开网页。
 
 | | Qwen Code | MiMo Code | MiniMax Code |

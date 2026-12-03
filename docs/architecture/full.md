@@ -63,7 +63,7 @@ flowchart LR
   subgraph procs["进程 / 伪终端"]
     direction TB
     dshp["dsh web"]
-    brandp["Kimi · OpenCode · Claude Web<br/>Octop · Hermes · PI WEB"]
+    brandp["Kimi · OpenCode · Claude Web<br/>Octop · Hermes · PI WEB<br/>ComfyUI · Studio"]
     mcp["Minecraft Java + RCON"]
     zcodep["ZCode 构建 / 运行进程"]
     ffmpegp["ffmpeg / ffprobe<br/>编码 · 探测 · 质量评测"]
