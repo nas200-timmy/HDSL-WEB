@@ -375,6 +375,34 @@ public final class BrandCatalog {
         return age >= 0 && age < ttl;
     }
 
+    /**
+     * 上游实际发布的最新版本——**不**按「面板是否内置适配包」过滤。
+     *
+     * <p>Octop 只提供内置了 patched dashboard 的版本（上游 SPA 按 {@code /} 构建，
+     * 直接挂在 {@code /i/<token>/} 下是坏的）。过滤后界面会把最老的那个适配版标成
+     * 「最新」，而上游可能已经过去好几版；页面要能说出上游到哪儿了。
+     *
+     * @param brand the brand
+     * @return 上游最新版本；没有缓存时 null
+     */
+    public static @Nullable String upstreamLatest(Brand brand) {
+        Entry entry = CACHE.get(brand);
+        return entry == null || entry.versions().isEmpty() ? null : entry.versions().get(0);
+    }
+
+    /**
+     * 上游有、但因为面板没有配套适配包而不提供的版本数。
+     *
+     * @param brand the brand
+     * @return 被挡掉的版本数；没有过滤规则的品牌恒为 0
+     */
+    public static int withheldCount(Brand brand) {
+        Entry entry = CACHE.get(brand);
+        if (entry == null) return 0;
+        int offered = snapshotOf(brand, entry).versions().size();
+        return Math.max(0, entry.versions().size() - offered);
+    }
+
     private static Snapshot snapshotOf(Brand brand, Entry entry) {
         List<String> versions = entry.versions();
         String latest = entry.latest();

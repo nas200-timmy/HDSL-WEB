@@ -1298,6 +1298,23 @@ function VersionCard({
               {cooling ? `冷却 ${fmtRemaining(cooldownUntil - clock)}` : I18N["button.refresh"]}
             </button>
           </div>
+          {/* 上游有、但面板没有配套适配包的版本：不说清楚的话，下拉里最老的那个
+              适配版会被标成「最新」，看起来像版本解析坏了。 */}
+          {(versions?.withheld ?? 0) > 0 && (
+            <p
+              style={{
+                margin: 0,
+                padding: "0 2px",
+                fontSize: 11,
+                lineHeight: 1.5,
+                color: "var(--monet-on-surface-variant)",
+              }}
+            >
+              上游已发布到 <b>{versions?.upstreamLatest}</b>，另有 {versions?.withheld} 个版本
+              未提供：这个品牌的网页端要按面板的挂载路径重新构建，面板只内置了
+              已适配的那几个版本。
+            </p>
+          )}
           {brand === "opencode" && (
             <p
               style={{

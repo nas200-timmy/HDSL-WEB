@@ -384,6 +384,13 @@ public final class BrandApiServlet extends HttpServlet {
         versions.forEach(array::add);
         body.add("versions", array);
         body.addProperty("latest", snapshot.latest());
+        // 上游到哪儿了、有几个版本因为面板没配套适配包而不提供（Octop 的 patched
+        // dashboard 是逐版本内置的）。不说清楚的话，界面会把最老的适配版标成「最新」。
+        String upstreamLatest = BrandCatalog.upstreamLatest(brand);
+        if (upstreamLatest != null) {
+            body.addProperty("upstreamLatest", upstreamLatest);
+        }
+        body.addProperty("withheld", BrandCatalog.withheldCount(brand));
         BrandCatalog.Status catalogStatus = BrandCatalog.status(brand);
         JsonObject catalog = new JsonObject();
         catalog.addProperty("source", catalogStatus.source());

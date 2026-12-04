@@ -842,6 +842,10 @@ export interface GitHubTokenStatus {
 export interface BrandVersions {
   versions: string[];
   latest: string;
+  /** 上游实际发布的最新版本（未按「面板是否内置适配包」过滤）。 */
+  upstreamLatest?: string;
+  /** 上游有、但面板没有配套适配包而不提供的版本数（Octop 的 patched dashboard 逐版本内置）。 */
+  withheld?: number;
   releases: {
     version: string;
     current: boolean;
