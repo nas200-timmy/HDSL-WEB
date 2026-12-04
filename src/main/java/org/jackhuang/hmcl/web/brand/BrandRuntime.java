@@ -17,6 +17,8 @@
  */
 package org.jackhuang.hmcl.web.brand;
 
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import org.jackhuang.hmcl.dsh.DshPorts;
 import org.jackhuang.hmcl.util.ProcessTree;
 import org.jackhuang.hmcl.util.platform.Executables;
@@ -1029,6 +1031,7 @@ public final class BrandRuntime {
             }
             case OCTOP -> {
                 int port = allocatePort();
+                warnIfOctopSelfUpdated(packageDir);
                 Path sourceOctop = packageDir.resolve(".venv/bin/octop");
                 if (Files.isRegularFile(sourceOctop)) {
                     // Source fallback: uv produced a console script whose
@@ -1053,6 +1056,21 @@ public final class BrandRuntime {
                 java.util.Map<String, String> environment = new java.util.LinkedHashMap<>();
                 environment.put("OCTOP_PORT", String.valueOf(port));
                 environment.put("PYTHONDONTWRITEBYTECODE", "1");
+                // 浏览器二进制放品牌级共享缓存：实例的 HOME 是各自的实例目录，不设这个
+                // 变量的话每个实例都会往自己的 ~/.cache/ms-playwright 下一份 Chromium。
+                // Octop 的「安装浏览器」（POST /browser/install）认这个变量；系统里已有
+                // Chrome/Chromium 时它会先用系统的、根本不下（Windows 裸部署就是这种情况）。
+                Path browsers = packageDir.getParent() != null && packageDir.getParent().getParent() != null
+                        ? packageDir.getParent().getParent().resolve("cache").resolve("ms-playwright")
+                        : null;
+                if (browsers != null) {
+                    try {
+                        Files.createDirectories(browsers);
+                        environment.put("PLAYWRIGHT_BROWSERS_PATH", browsers.toString());
+                    } catch (IOException e) {
+                        LOG.warning("Could not create the shared Playwright cache at " + browsers, e);
+                    }
+                }
                 return new LaunchPlan(List.copyOf(command), java.util.Map.copyOf(environment), port);
             }
             case COMFY -> {
@@ -1313,6 +1331,68 @@ public final class BrandRuntime {
     /// Cheap when there is nothing to do: one `stat` on the database decides it.
     ///
     /// @param home the instance home
+    /**
+     * `octop update` 会从 PyPI 把新版装进面板管理的目录（源码构建是
+     * {@code <release>/.venv}，portable 是自带的 site-packages），而
+     * {@code octop-install.json} 仍写着安装时的版本——面板显示的版本和实际跑的
+     * 就对不上了，dashboard 也是旧的那一版。
+     *
+     * <p>上游唯一的相关开关是 {@code OCTOP_DESKTOP_SHELL}，但它同时会让
+     * {@code POST /setup/begin} 在已有用户时仍然签发 wizard token（该端点免认证、
+     * 只校验 loopback，而面板反代的来源正是 loopback），等于开了个越权建管理员的口子。
+     * 所以这里不改上游行为，只在启动时把漂移查出来写进日志。
+     */
+    private static void warnIfOctopSelfUpdated(Path packageDir) {
+        String recorded = octopRecordedVersion(packageDir);
+        String actual = octopInstalledVersion(packageDir);
+        if (recorded == null || actual == null || recorded.equals(actual)) {
+            return;
+        }
+        LOG.warning("Octop at " + packageDir + ": 实际安装的是 " + actual
+                + "，与面板记录的 " + recorded + " 不一致——通常是实例里跑过 `octop update`。"
+                + "面板显示的版本与 dashboard 仍是 " + recorded + " 的，建议重装该版本。");
+    }
+
+    /// {@code octop-install.json} 里记录的版本；读不到就返回 null。
+    private static @Nullable String octopRecordedVersion(Path packageDir) {
+        try {
+            Path marker = packageDir.resolve("octop-install.json");
+            if (!Files.isRegularFile(marker)) return null;
+            JsonObject json = JsonParser.parseString(Files.readString(marker)).getAsJsonObject();
+            return json.has("version") && json.get("version").isJsonPrimitive()
+                    ? json.get("version").getAsString() : null;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /// 实际安装的 octop 包版本：找 site-packages 下的 {@code octop-<版本>.dist-info}。
+    /// 源码构建在 {@code .venv} 里，portable 在自带的 packages 目录里，两处都找。
+    private static @Nullable String octopInstalledVersion(Path packageDir) {
+        List<Path> roots = new ArrayList<>();
+        Path venvLib = packageDir.resolve(".venv/lib");
+        if (Files.isDirectory(venvLib)) {
+            try (java.util.stream.Stream<Path> pythons = Files.list(venvLib)) {
+                pythons.filter(Files::isDirectory).forEach(p -> roots.add(p.resolve("site-packages")));
+            } catch (IOException ignored) {
+            }
+        }
+        roots.add(packageDir.resolve("packages"));
+        for (Path root : roots) {
+            if (!Files.isDirectory(root)) continue;
+            try (java.util.stream.Stream<Path> entries = Files.list(root)) {
+                for (Path entry : entries.toList()) {
+                    String name = entry.getFileName().toString();
+                    if (name.startsWith("octop-") && name.endsWith(".dist-info")) {
+                        return name.substring("octop-".length(), name.length() - ".dist-info".length());
+                    }
+                }
+            } catch (IOException ignored) {
+            }
+        }
+        return null;
+    }
+
     private static void handOctopState(Path home) {
         if (!Privileges.dropsChildren()) {
             return;

@@ -67,6 +67,27 @@ cd dashboard/dist && zip -qr /tmp/octop-dashboard-<版本>.zip . && cd -
 放进本目录后，`BrandInstaller.hasBundledOctopDashboard("<版本>")` 就会返回 true，
 安装下拉里自动出现这个版本——不需要改任何 Java 代码。
 
+## 面板给实例的环境
+
+| 变量 | 值 | 为什么 |
+|---|---|---|
+| `OCTOP_PORT` | 分配到的端口 | 与 `octop run --port` 一致，双保险 |
+| `PLAYWRIGHT_BROWSERS_PATH` | `<brandRoot>/cache/ms-playwright` | 实例的 HOME 是各自的实例目录，不设这个变量每个实例都会往自己的 `~/.cache/ms-playwright` 下一份 Chromium。共享后一次下载全品牌通用。Octop 控制台的「安装浏览器」（`POST /browser/install`）认这个变量，而且**系统里已有 Chrome/Chromium 时它会先用系统的、根本不下**——Windows 裸部署就是这种情况 |
+| `PYTHONDONTWRITEBYTECODE` | `1` | 不往 release 树里写 `__pycache__` |
+
+## 自更新（`octop update`）
+
+**没有禁用，改为启动时检测漂移并告警。** 上游唯一的相关开关是
+`OCTOP_DESKTOP_SHELL`，但它同时会让 `POST /setup/begin` 在已有用户的情况下仍然签发
+wizard token——那个端点**免认证**、只校验调用方是不是 loopback，而面板反代的来源
+正是 loopback。开了它，任何能访问该实例的 panel 用户都能凭这张 token 调
+`/setup/initial-admin` 建一个 `local` 管理员账号，绕过 Octop 自己的登录密码。
+所以这个开关不能用。
+
+现在做的是：启动前比对 `octop-install.json` 记录的版本与 site-packages 里
+`octop-<版本>.dist-info` 的实际版本，不一致就写 WARN，提示重装该版本。两种布局都看
+（源码构建的 `.venv/lib/python*/site-packages`，portable 的 `packages/`）。
+
 ## 已知边界
 
 - v1.0.3b4–b8 没有适配包：b4 有 1 处冲突，b5 起 11–13 处。要支持得逐个移植
