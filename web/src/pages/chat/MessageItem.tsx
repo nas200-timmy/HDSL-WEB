@@ -9,6 +9,8 @@ import {
   Timeline, stepsFromParts, stepsFromLive,
   type LiveTimelineBlock, type TimelineStep,
 } from "./Timeline";
+import { InterleavedTimeline } from "./InterleavedTimeline";
+import { blocksFromParts } from "./interleaved";
 
 function activeMessage(node: ChatNode): ChatMessage | null {
   if (node.variants.length === 0) return null;
@@ -244,6 +246,20 @@ function MessageItemImpl({
   const hasParts = (message.parts?.length ?? 0) > 0;
   const showTimeline = hasParts || liveSteps.length > 0;
   const timeline = hasParts ? timelineSteps : liveSteps;
+  // 交错渲染：正文按轮次插回原来的位置（与 Studio 的 AssistantTimeline 同一套排法）。
+  // 只在有落库 parts 且不在流式时启用；流式仍走 liveSteps 那条路。
+  const ilBlocks = useMemo(() => blocksFromParts(message?.parts ?? []), [message?.parts]);
+  const useInterleaved = !isUser && hasParts && !streaming
+    && ilBlocks.some((block) => block.kind === "text" || block.kind === "tools");
+  // content 是各轮文本的顺序拼接，parts 里的 text 是前面的切片，剩下的是最终答案。
+  const ilTail = useMemo(() => {
+    if (!useInterleaved) return "";
+    const covered = (message?.parts ?? [])
+      .filter((part) => part.type === "text")
+      .map((part) => part.text ?? "")
+      .join("");
+    return content.startsWith(covered) ? content.slice(covered.length) : content;
+  }, [useInterleaved, message?.parts, content]);
   const index = node.variants.findIndex((item) => item.id === message.id);
   const canSwitch = node.variants.length > 1;
   const time = new Date(node.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -276,7 +292,15 @@ function MessageItemImpl({
           {streaming && <span className="chat-streaming-pill"><span className="chat-streaming-dot" />生成中</span>}
           <span className="chat-msg-time">{time}</span>
         </div>
-        {showTimeline ? (
+        {useInterleaved ? (
+          <InterleavedTimeline
+            blocks={ilBlocks}
+            tail={ilTail}
+            citations={citations}
+            sources={message.sources ?? []}
+            streaming={!!streaming}
+          />
+        ) : showTimeline ? (
           <Timeline steps={timeline} live={!!streaming && !hasParts} />
         ) : blockTimeline ? (
           <BlockTimeline blocks={message.blocks ?? []} />
@@ -303,7 +327,7 @@ function MessageItemImpl({
             ))}
           </div>
         )}
-        {content ? (
+        {useInterleaved ? null : content ? (
           <div className="chat-bubble">
             <Markdown content={shownContent} streaming={streaming} citations={citations} sources={message.sources} />
             {streaming && <span className="chat-cursor" />}

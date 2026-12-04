@@ -15,7 +15,8 @@
     "test:opencode-versions": "node --test test/opencodeVersions.test.ts",
     "preview": "vite preview",
     "compat": "node scripts/compat-check.mjs && es-check es2020 'dist/assets/*.js' --module && es-check es5 ../src/main/resources/web-legacy/poll.js",
-    "test:copy-text": "node --test test/copyText.test.ts"
+    "test:copy-text": "node --test test/copyText.test.ts",
+    "test:interleaved": "node --test test/interleavedTimeline.test.ts"
   },
   "browserslist": [
     "Firefox >= 115",
