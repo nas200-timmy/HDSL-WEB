@@ -41,8 +41,28 @@ public final class DsmlToolCalls {
     private static final Pattern PARAM = Pattern.compile(
             "(?s)<\\|{1,2}\\s*DSML\\s*\\|{1,2}\\s*parameter\\s+name=\"([^\"]+)\"([^>]*)>(.*?)"
                     + "</\\|{1,2}\\s*DSML\\s*\\|{1,2}\\s*parameter>");
-    /// 起始标记的两种写法，用于流式扣留。
-    private static final String[] STARTS = {"<|DSML|calls>", "<|DSML|tool_calls>"};
+    /**
+     * 完整的起始标记。与 {@link #BLOCK} 同一套容忍度：一到两个竖线、竖线两侧允许空格、
+     * {@code calls} / {@code tool_calls} 两种写法。
+     *
+     * <p>这里以前用的是手写字面量 {@code <|DSML|calls>}（单竖线、无空格），而模型实际
+     * 发的是 {@code <||DSML|| calls>}（双竖线、带空格）——流式扣留因此完全没生效，
+     * 标记原样漏到前端，要等轮末 {@link #strip} 才清掉。拦截和清洗必须用同一套匹配。
+     */
+    private static final Pattern START = Pattern.compile(
+            "<\\|{1,2}\\s*DSML\\s*\\|{1,2}\\s*(?:tool_)?calls>");
+
+    /**
+     * 起始标记的**前缀**：标记可能被拆在多个 delta 里，尾巴停在任意位置都要能认出来。
+     * 各段都写成可选，所以 {@code <}、{@code <||DSML||}、{@code <||DSML|| cal} 都算。
+     */
+    private static final Pattern START_PREFIX = Pattern.compile(
+            "^<\\|{0,2}\\s*"
+                    + "(?:D(?:S(?:M(?:L)?)?)?)?\\s*"
+                    + "\\|{0,2}\\s*"
+                    + "(?:t(?:o(?:o(?:l_?)?)?)?)?"
+                    + "(?:c(?:a(?:l(?:l(?:s)?)?)?)?)?"
+                    + ">?$");
 
     /// 全角竖线归一：模型有时发 ｜（U+FF5C）而不是 |。
     public static String normalize(String text) {
@@ -63,16 +83,13 @@ public final class DsmlToolCalls {
      */
     public static int safeEmitLength(CharSequence buffer) {
         String normalized = normalize(buffer.toString());
-        for (String start : STARTS) {
-            int at = normalized.indexOf(start);
-            if (at >= 0) return at;
-        }
-        for (int i = normalized.length() - 1; i >= 0; i--) {
-            if (normalized.charAt(i) != '<') continue;
-            String tail = normalized.substring(i);
-            for (String start : STARTS) {
-                if (start.startsWith(tail)) return i;
-            }
+        // 已经出现完整的起始标记：从这里开始全部扣住，等闭合标签或流结束。
+        Matcher start = START.matcher(normalized);
+        if (start.find()) return start.start();
+        // 否则只看尾巴：它是某个起始标记的前缀就先扣住（标记被拆在多个 delta 里）。
+        for (int i = normalized.lastIndexOf('<'); i >= 0;
+             i = normalized.lastIndexOf('<', i - 1)) {
+            if (START_PREFIX.matcher(normalized.substring(i)).matches()) return i;
         }
         return normalized.length();
     }
@@ -120,10 +137,8 @@ public final class DsmlToolCalls {
         if (block.find()) {
             return (text.substring(0, block.start()) + text.substring(block.end())).strip();
         }
-        for (String start : STARTS) {
-            int at = normalized.indexOf(start);
-            if (at >= 0) return text.substring(0, at).strip();
-        }
+        Matcher start = START.matcher(normalized);
+        if (start.find()) return text.substring(0, start.start()).strip();
         return text;
     }
 }

@@ -105,6 +105,14 @@ public final class ChatTurnManager {
             "<\\|{1,2}\\s*DSML\\s*\\|{1,2}\\s*(?:tool_)?calls>");
     private static final Pattern DSML_BLOCK = Pattern.compile(
             "(?s)<\\|{1,2}\\s*DSML\\s*\\|{1,2}\\s*(?:tool_)?calls>.*?</\\|{1,2}\\s*DSML\\s*\\|{1,2}\\s*(?:tool_)?calls>");
+    /// 起始标记的**前缀**：标记可能被拆在多个 delta 里，尾巴停在任意位置都要认得出来。
+    private static final Pattern DSML_START_PREFIX = Pattern.compile(
+            "^<\\|{0,2}\\s*"
+                    + "(?:D(?:S(?:M(?:L)?)?)?)?\\s*"
+                    + "\\|{0,2}\\s*"
+                    + "(?:t(?:o(?:o(?:l_?)?)?)?)?"
+                    + "(?:c(?:a(?:l(?:l(?:s)?)?)?)?)?"
+                    + ">?$");
     private static final Pattern DSML_INVOKE = Pattern.compile(
             "(?s)<\\|{1,2}\\s*DSML\\s*\\|{1,2}\\s*invoke\\s+name=\"([^\"]+)\"[^>]*>(.*?)"
                     + "</\\|{1,2}\\s*DSML\\s*\\|{1,2}\\s*invoke>");
@@ -793,6 +801,7 @@ public final class ChatTurnManager {
                     recoverXmlToolCalls(turn);
                     recoverDsmlToolCalls(turn);
                     recoverGenericToolCalls(turn);
+                    releaseHeld(turn);
                     calls = List.copyOf(turn.pendingCalls);
                 }
                 boolean empty = turn.content.toString().isBlank();
@@ -1984,10 +1993,51 @@ public final class ChatTurnManager {
                 return;
             }
             turn.content.append(delta);
-            turn.pendingText.append(delta);
+            // DeepSeek 系偶尔把工具调用写成 DSML 文本。轮末的 recoverDsmlToolCalls 会
+            // 把它清掉，但那时已经发出去了——所以这里边流边扣：可能是标记开头的尾巴
+            // 先不发，确认不是标记才放行。Studio 侧同款逻辑见 DsmlToolCalls。
+            turn.held.append(delta);
+            int safe = dsmlSafeEmitLength(turn.held);
+            if (safe > 0) {
+                turn.pendingText.append(turn.held, 0, safe);
+                turn.held.delete(0, safe);
+            }
             flush(turn, false);
             snapshot(turn);
         }
+    }
+
+    /**
+     * 缓冲区里可以安全发给前端的长度：从「可能是 DSML 起始标记」的位置起全部扣住。
+     * 与 Studio 的 {@code DsmlToolCalls.safeEmitLength} 同一套规则，两边必须一致——
+     * 拦截和轮末清洗用不同的匹配，就会出现「流式漏出 + 事后才清干净」。
+     */
+    static int dsmlSafeEmitLength(CharSequence buffer) {
+        String normalized = normalizeDsml(buffer.toString());
+        java.util.regex.Matcher start = DSML_START.matcher(normalized);
+        if (start.find()) {
+            return start.start();
+        }
+        for (int i = normalized.lastIndexOf('<'); i >= 0;
+             i = normalized.lastIndexOf('<', i - 1)) {
+            if (DSML_START_PREFIX.matcher(normalized.substring(i)).matches()) {
+                return i;
+            }
+        }
+        return normalized.length();
+    }
+
+    /// 轮末：扣住的尾巴要么是普通正文（补发），要么属于已被清掉的标记（丢弃）。
+    private static void releaseHeld(ActiveTurn turn) {
+        if (turn.held.length() == 0) {
+            return;
+        }
+        String tail = turn.held.toString();
+        // recover* 已经按清洗后的正文重写了 content：还以它结尾就说明不是标记。
+        if (turn.content.toString().endsWith(tail)) {
+            turn.pendingText.append(tail);
+        }
+        turn.held.setLength(0);
     }
 
     private void reasoning(ActiveTurn turn, String delta) {
@@ -2417,6 +2467,8 @@ public final class ChatTurnManager {
         final StringBuilder reasoning = new StringBuilder();
         final StringBuilder pendingText = new StringBuilder();
         final StringBuilder pendingReasoning = new StringBuilder();
+        /// 可能是 DSML 起始标记的尾巴先扣在这里，确认不是标记才发给前端。
+        final StringBuilder held = new StringBuilder();
         volatile boolean finished;
         volatile boolean cancelled;
         volatile InputStream upstream;

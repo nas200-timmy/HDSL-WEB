@@ -101,6 +101,45 @@ class DsmlToolCallsTest {
     }
 
     @Test
+    void safeEmitHoldsDoublePipeVariantWithSpaces() {
+        // 线上实际形态：双竖线 + 竖线与 calls 之间有空格。以前 STARTS 是手写字面量
+        // （单竖线无空格），这种形态完全扣不住，标记原样漏到前端。
+        StringBuilder buffer = new StringBuilder("前面。<||DSML|| calls><||DSML|| invoke name=\"shell_exec\">");
+        assertEquals("前面。".length(), DsmlToolCalls.safeEmitLength(buffer));
+    }
+
+    @Test
+    void safeEmitHoldsDoublePipePartialPrefix() {
+        // 双竖线形态被拆在多个 delta 里：尾巴停在任意位置都要扣住
+        for (String tail : new String[]{"<", "<|", "<||", "<||D", "<||DSML", "<||DSML|",
+                "<||DSML||", "<||DSML|| ", "<||DSML|| c", "<||DSML|| calls",
+                "<||DSML|| tool_"}) {
+            StringBuilder buffer = new StringBuilder("好。" + tail);
+            assertEquals("好。".length(), DsmlToolCalls.safeEmitLength(buffer),
+                    "没扣住前缀：" + tail);
+        }
+    }
+
+    @Test
+    void safeEmitHoldsFullWidthDoublePipe() {
+        // 全角双竖线：归一化后仍是双竖线，同样要扣住
+        StringBuilder buffer = new StringBuilder(
+                "前面。<｜｜DSML｜｜ calls><｜｜DSML｜｜ invoke");
+        assertEquals("前面。".length(), DsmlToolCalls.safeEmitLength(buffer));
+    }
+
+    @Test
+    void doublePipeVariantIsParsedAndStripped() {
+        String text = "前面。<||DSML|| calls><||DSML|| invoke name=\"shell_exec\">"
+                + "<||DSML|| parameter name=\"command\" string=\"true\">ls</||DSML|| parameter>"
+                + "</||DSML|| invoke></||DSML|| calls>后面。";
+        List<DsmlToolCalls.Call> calls = DsmlToolCalls.parse(text, TOOLS);
+        assertEquals(1, calls.size());
+        assertEquals("shell_exec", calls.get(0).name());
+        assertEquals("前面。后面。", DsmlToolCalls.strip(text));
+    }
+
+    @Test
     void safeEmitReleasesOrdinaryTextIncludingAngleBrackets() {
         // 普通的小于号不能一直扣着：只有「可能是标记前缀」的尾巴才扣
         StringBuilder buffer = new StringBuilder("if (a < b) 就交换");
