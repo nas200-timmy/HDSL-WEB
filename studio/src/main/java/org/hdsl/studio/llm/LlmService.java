@@ -758,13 +758,13 @@ public final class LlmService {
             List<DsmlToolCalls.Call> recovered = calls.isEmpty()
                     ? DsmlToolCalls.parse(tail, toolNames(tools)) : List.of();
             if (recovered.isEmpty()) {
-                String plain = DsmlToolCalls.strip(tail);
-                if (!plain.isEmpty()) {
-                    content.append(plain);
-                    onText.accept(plain);
+                // 解析不出声明过的工具：这是正文（举例、讨论），原样放行，一个字都不能删。
+                if (!tail.isEmpty()) {
+                    content.append(tail);
+                    onText.accept(tail);
                 }
             } else {
-                String before = DsmlToolCalls.strip(tail);
+                String before = DsmlToolCalls.strip(tail, toolNames(tools));
                 if (!before.isEmpty()) {
                     content.append(before);
                     onText.accept(before);

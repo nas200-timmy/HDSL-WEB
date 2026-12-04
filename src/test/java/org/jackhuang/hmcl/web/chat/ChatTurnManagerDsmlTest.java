@@ -155,4 +155,30 @@ class ChatTurnManagerDsmlTest {
         StringBuilder html = new StringBuilder("这是 <div> 标签");
         assertEquals(html.length(), ChatTurnManager.dsmlSafeEmitLength(html));
     }
+
+    /// 正文里举例写一段 DSML（比如讨论这个 bug 本身）不是调用指令，不能被删掉——
+    /// 删掉的表现就是回答在示例处凭空截断。
+    @Test
+    void proseShowingAMarkerIsNotTreatedAsACall() {
+        String prose = "原先写死的是 `<|DSML|calls><|DSML|invoke name=\"not_a_tool\">"
+                + "</|DSML|invoke></|DSML|calls>`，现在换成正则。";
+        assertTrue(ChatTurnManager.parseDsmlToolCalls(
+                "<|DSML|calls><|DSML|invoke name=\"not_a_tool\"></|DSML|invoke></|DSML|calls>",
+                List.of(SEARCH)).isEmpty(), "未声明的工具不该解析成调用");
+        assertTrue(!ChatTurnManager.invokesDeclaredTool(prose, List.of(SEARCH)),
+                "举例文本里没有被声明的工具，不该当成调用");
+    }
+
+    @Test
+    void truncatedRealCallIsStillRecognised() {
+        // 真的在调用声明过的工具、只是被截断：仍然要认得出来（好让正文截掉半截标记）
+        String text = "前面。<|DSML|calls><|DSML|invoke name=\"search_web\"";
+        assertTrue(ChatTurnManager.invokesDeclaredTool(text, List.of(SEARCH)));
+    }
+
+    @Test
+    void markerWithoutInvokeIsNotACall() {
+        String prose = "起始标记长这样：`<|DSML|calls>`，闭合是 `</|DSML|calls>`。";
+        assertTrue(!ChatTurnManager.invokesDeclaredTool(prose, List.of(SEARCH)));
+    }
 }

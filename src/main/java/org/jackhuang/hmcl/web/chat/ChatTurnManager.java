@@ -978,17 +978,45 @@ public final class ChatTurnManager {
         Matcher block = DSML_BLOCK.matcher(normalized);
         if (block.find()) {
             List<ChatProtocol.ToolCall> calls = parseDsmlToolCalls(block.group(), turn.tools);
-            if (!hadCalls && !calls.isEmpty()) {
+            if (calls.isEmpty()) {
+                // 解析不出声明过的工具：这是正文里举例/讨论 DSML（比如排查这个 bug 本身），
+                // 不是调用指令。删掉会把用户要看的内容吃掉，表现为回答在示例处凭空截断。
+                return;
+            }
+            if (!hadCalls) {
                 turn.pendingCalls.addAll(calls);
             }
             replaceContent(turn, raw.substring(0, block.start()) + raw.substring(block.end()));
             return;
         }
-        // 流被截断时可能没有闭合标签：从第一个开始标记起全部丢掉，至少不让正文长出尖括号。
+        // 流被截断时可能没有闭合标签：只有真在调用声明过的工具才截，否则同样是正文。
         Matcher start = DSML_START.matcher(normalized);
-        if (start.find()) {
+        if (start.find()
+                && invokesDeclaredTool(normalized.substring(start.start()), turn.tools)) {
             replaceContent(turn, raw.substring(0, start.start()));
         }
+    }
+
+    /// invoke 的开头（不要求闭合标签）：判断截断的块里是不是真在调用声明过的工具。
+    private static final Pattern DSML_INVOKE_HEAD = Pattern.compile(
+            "<\\|{1,2}\\s*DSML\\s*\\|{1,2}\\s*invoke\\s+name=\"([^\"]+)\"");
+
+    /// 包内可见，便于单测。
+    static boolean invokesDeclaredTool(String text, List<ChatProtocol.ToolSpec> tools) {
+        java.util.Set<String> allowed = new java.util.HashSet<>();
+        for (ChatProtocol.ToolSpec tool : tools) {
+            allowed.add(tool.name());
+        }
+        if (allowed.isEmpty()) {
+            return false;
+        }
+        Matcher head = DSML_INVOKE_HEAD.matcher(normalizeDsml(text));
+        while (head.find()) {
+            if (allowed.contains(head.group(1))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static boolean looksLikeDsml(String text) {

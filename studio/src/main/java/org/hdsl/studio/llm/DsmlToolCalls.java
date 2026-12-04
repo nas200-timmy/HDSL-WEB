@@ -129,16 +129,39 @@ public final class DsmlToolCalls {
         return calls;
     }
 
-    /// 从正文里删掉 DSML 块；没有闭合标签（流被截断）时从起始标记起全部丢掉。
-    public static String strip(String text) {
+    /// invoke 的开头（不要求闭合标签）：用来判断截断的块里是不是真在调用声明过的工具。
+    private static final Pattern INVOKE_HEAD = Pattern.compile(
+            "<\\|{1,2}\\s*DSML\\s*\\|{1,2}\\s*invoke\\s+name=\"([^\"]+)\"");
+
+    /**
+     * 从正文里删掉 DSML 块；没有闭合标签（流被截断）时从起始标记起全部丢掉。
+     *
+     * <p><b>只有真能解析出「本次声明过的工具」时才删。</b>模型在正文里举例写一段 DSML
+     * 标记（比如讨论这个 bug 本身）不是调用指令，删掉就是把用户要看的内容吃掉——
+     * 表现为回答在示例处凭空截断。
+     */
+    public static String strip(String text, Set<String> allowedNames) {
         if (text == null || !text.contains("DSML")) return text;
         String normalized = normalize(text);
         Matcher block = BLOCK.matcher(normalized);
         if (block.find()) {
+            if (parse(text, allowedNames).isEmpty()) return text;
             return (text.substring(0, block.start()) + text.substring(block.end())).strip();
         }
         Matcher start = START.matcher(normalized);
-        if (start.find()) return text.substring(0, start.start()).strip();
+        if (start.find() && invokesDeclaredTool(normalized.substring(start.start()), allowedNames)) {
+            return text.substring(0, start.start()).strip();
+        }
         return text;
+    }
+
+    /// 这段文本里有没有调用声明过的工具（不要求闭合标签，截断的块也能认）。
+    static boolean invokesDeclaredTool(String text, Set<String> allowedNames) {
+        if (allowedNames == null || allowedNames.isEmpty()) return false;
+        Matcher head = INVOKE_HEAD.matcher(normalize(text));
+        while (head.find()) {
+            if (allowedNames.contains(head.group(1))) return true;
+        }
+        return false;
     }
 }

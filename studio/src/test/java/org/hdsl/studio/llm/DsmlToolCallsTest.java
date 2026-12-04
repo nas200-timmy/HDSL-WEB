@@ -69,19 +69,19 @@ class DsmlToolCallsTest {
     void stripRemovesBlockButKeepsSurroundingText() {
         String text = "前面的话。<|DSML|calls><|DSML|invoke name=\"shell_exec\">"
                 + "</|DSML|invoke></|DSML|calls>后面的话。";
-        assertEquals("前面的话。后面的话。", DsmlToolCalls.strip(text));
+        assertEquals("前面的话。后面的话。", DsmlToolCalls.strip(text, TOOLS));
     }
 
     @Test
     void stripDropsTruncatedBlock() {
         // 流被截断时没有闭合标签：从起始标记起全丢，至少不让正文长出尖括号
         String text = "前面的话。<|DSML|calls><|DSML|invoke name=\"shell_exec\">";
-        assertEquals("前面的话。", DsmlToolCalls.strip(text));
+        assertEquals("前面的话。", DsmlToolCalls.strip(text, TOOLS));
     }
 
     @Test
     void plainTextIsLeftAlone() {
-        assertEquals("就是普通一句话。", DsmlToolCalls.strip("就是普通一句话。"));
+        assertEquals("就是普通一句话。", DsmlToolCalls.strip("就是普通一句话。", TOOLS));
         assertFalse(DsmlToolCalls.looksLikeDsml("正文里提到 DSML 这个词而已"));
     }
 
@@ -136,7 +136,30 @@ class DsmlToolCallsTest {
         List<DsmlToolCalls.Call> calls = DsmlToolCalls.parse(text, TOOLS);
         assertEquals(1, calls.size());
         assertEquals("shell_exec", calls.get(0).name());
-        assertEquals("前面。后面。", DsmlToolCalls.strip(text));
+        assertEquals("前面。后面。", DsmlToolCalls.strip(text, TOOLS));
+    }
+
+    @Test
+    void proseThatMerelyShowsAMarkerIsNotDeleted() {
+        // 模型在正文里举例写一段 DSML（比如讨论这个 bug）：invoke 的是没声明过的名字，
+        // 不是调用指令。删掉就是把用户要看的内容吃掉——表现为回答在示例处凭空截断。
+        String prose = "原先写死的是 `<|DSML|calls><|DSML|invoke name=\"not_a_tool\">"
+                + "</|DSML|invoke></|DSML|calls>`，现在换成正则。";
+        assertEquals(prose, DsmlToolCalls.strip(prose, TOOLS));
+    }
+
+    @Test
+    void proseWithNoInvokeAtAllIsNotDeleted() {
+        // 只有起始标记、连 invoke 都没有：更是在讨论，不能截断
+        String prose = "起始标记长这样：`<|DSML|calls>`，闭合是 `</|DSML|calls>`。";
+        assertEquals(prose, DsmlToolCalls.strip(prose, TOOLS));
+    }
+
+    @Test
+    void truncatedRealCallIsStillStripped() {
+        // 真的在调用声明过的工具、只是被截断：仍然要截掉，不能让半截标记留在正文里
+        String text = "前面。<|DSML|calls><|DSML|invoke name=\"shell_exec\">";
+        assertEquals("前面。", DsmlToolCalls.strip(text, TOOLS));
     }
 
     @Test
