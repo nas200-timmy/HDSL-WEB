@@ -1,0 +1,112 @@
+package org.hdsl.studio.llm;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import com.google.gson.JsonParser;
+import java.util.List;
+import java.util.Set;
+import org.junit.jupiter.api.Test;
+
+/** DSML 工具调用：识别、转调用、从正文剥掉，以及流式扣留长度。 */
+class DsmlToolCallsTest {
+
+    private static final Set<String> TOOLS = Set.of("shell_exec", "image_generate");
+
+    @Test
+    void parsesInvokeAndParameters() {
+        String text = """
+                先看一下目录。<|DSML|calls>
+                <|DSML|invoke name="shell_exec">
+                <|DSML|parameter name="command" string="true">ls -la /data</|DSML|parameter>
+                <|DSML|parameter name="timeoutSeconds" string="false">30</|DSML|parameter>
+                </|DSML|invoke>
+                </|DSML|calls>""";
+        List<DsmlToolCalls.Call> calls = DsmlToolCalls.parse(text, TOOLS);
+
+        assertEquals(1, calls.size());
+        assertEquals("shell_exec", calls.get(0).name());
+        var args = JsonParser.parseString(calls.get(0).argumentsJson()).getAsJsonObject();
+        assertEquals("ls -la /data", args.get("command").getAsString());
+        // string="false" 的值按 JSON 解析，不是字符串 "30"
+        assertEquals(30, args.get("timeoutSeconds").getAsInt());
+    }
+
+    @Test
+    void multipleInvokesKeepOrder() {
+        String text = """
+                <|DSML|tool_calls>
+                <|DSML|invoke name="shell_exec"><|DSML|parameter name="command" string="true">pwd</|DSML|parameter></|DSML|invoke>
+                <|DSML|invoke name="image_generate"><|DSML|parameter name="prompt" string="true">柴犬</|DSML|parameter></|DSML|invoke>
+                </|DSML|tool_calls>""";
+        List<DsmlToolCalls.Call> calls = DsmlToolCalls.parse(text, TOOLS);
+
+        assertEquals(2, calls.size());
+        assertEquals("shell_exec", calls.get(0).name());
+        assertEquals("image_generate", calls.get(1).name());
+    }
+
+    @Test
+    void fullWidthSeparatorIsNormalized() {
+        // 模型有时发全角 ｜（U+FF5C）而不是 |
+        String text = "<\uFF5CDSML\uFF5Ccalls><\uFF5CDSML\uFF5Cinvoke name=\"shell_exec\">"
+                + "<\uFF5CDSML\uFF5Cparameter name=\"command\" string=\"true\">ls</|DSML|parameter>"
+                + "</\uFF5CDSML\uFF5Cinvoke></\uFF5CDSML\uFF5Ccalls>";
+        List<DsmlToolCalls.Call> calls = DsmlToolCalls.parse(text, TOOLS);
+
+        assertEquals(1, calls.size());
+        assertEquals("shell_exec", calls.get(0).name());
+    }
+
+    @Test
+    void unknownToolNameIsNotExecuted() {
+        // 模型编出来的工具名不能变成真调用
+        String text = "<|DSML|calls><|DSML|invoke name=\"rm_everything\">"
+                + "</|DSML|invoke></|DSML|calls>";
+        assertTrue(DsmlToolCalls.parse(text, TOOLS).isEmpty());
+    }
+
+    @Test
+    void stripRemovesBlockButKeepsSurroundingText() {
+        String text = "前面的话。<|DSML|calls><|DSML|invoke name=\"shell_exec\">"
+                + "</|DSML|invoke></|DSML|calls>后面的话。";
+        assertEquals("前面的话。后面的话。", DsmlToolCalls.strip(text));
+    }
+
+    @Test
+    void stripDropsTruncatedBlock() {
+        // 流被截断时没有闭合标签：从起始标记起全丢，至少不让正文长出尖括号
+        String text = "前面的话。<|DSML|calls><|DSML|invoke name=\"shell_exec\">";
+        assertEquals("前面的话。", DsmlToolCalls.strip(text));
+    }
+
+    @Test
+    void plainTextIsLeftAlone() {
+        assertEquals("就是普通一句话。", DsmlToolCalls.strip("就是普通一句话。"));
+        assertFalse(DsmlToolCalls.looksLikeDsml("正文里提到 DSML 这个词而已"));
+    }
+
+    @Test
+    void safeEmitHoldsPartialMarkerPrefix() {
+        // 标记被拆在多个 delta 里：尾巴是起始标记的前缀就先扣住
+        StringBuilder buffer = new StringBuilder("好的，我查一下。<|DSML|cal");
+        int safe = DsmlToolCalls.safeEmitLength(buffer);
+        assertEquals("好的，我查一下。".length(), safe);
+    }
+
+    @Test
+    void safeEmitHoldsEverythingAfterACompleteMarker() {
+        StringBuilder buffer = new StringBuilder(
+                "前面。<|DSML|calls><|DSML|invoke name=\"shell_exec\">半截");
+        assertEquals("前面。".length(), DsmlToolCalls.safeEmitLength(buffer));
+    }
+
+    @Test
+    void safeEmitReleasesOrdinaryTextIncludingAngleBrackets() {
+        // 普通的小于号不能一直扣着：只有「可能是标记前缀」的尾巴才扣
+        StringBuilder buffer = new StringBuilder("if (a < b) 就交换");
+        assertEquals(buffer.length(), DsmlToolCalls.safeEmitLength(buffer));
+        // 光秃秃的 < 是标记的可能开头，先扣住，流结束时会补发
+        StringBuilder lone = new StringBuilder("比较 a <");
+        assertEquals("比较 a ".length(), DsmlToolCalls.safeEmitLength(lone));
+    }
+}

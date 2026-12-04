@@ -1674,8 +1674,12 @@ export default function StudioCreatePage() {
             });
             return;
           }
-          if (event === "tool_start" && d.tool) {
-            const started = d.tool as { name: string; args?: Record<string, unknown> };
+          if (event === "tool_start") {
+            // 后端发的是扁平的 {name, args}（ChatServlet.send 直接写 data），
+            // 不是 {tool:{...}}。此前判 d.tool 从来没成立过，这个事件一直是死的。
+            const started = ((d as { tool?: unknown }).tool ?? d) as
+              { name?: string; args?: Record<string, unknown> };
+            if (typeof started.name !== "string") return;
             setMessages((prev) => {
               const last = prev[prev.length - 1];
               if (last?.role !== "assistant") return prev;
@@ -1684,30 +1688,37 @@ export default function StudioCreatePage() {
                 {
                   ...last,
                   tools: [...(last.tools ?? []),
-                    { name: started.name, result: {}, pending: true, args: started.args }],
-                  timeline: startTimelineTool(last.timeline ?? [], started.name, started.args),
+                    { name: started.name as string, result: {}, pending: true,
+                      args: started.args }],
+                  timeline: startTimelineTool(
+                    last.timeline ?? [], started.name as string, started.args),
                 },
               ];
             });
             return;
           }
-          if (event === "tool" && d.tool) {
-            const tool = d.tool as {
-              name: string; result: Record<string, unknown>; ms?: number;
+          if (event === "tool") {
+            // 同上：扁平的 {name, result, ms}。这个事件此前也一直是死的，
+            // 步骤全靠一轮结束后 reloadSession 从库里读回来才显示。
+            const tool = ((d as { tool?: unknown }).tool ?? d) as {
+              name?: string; result?: Record<string, unknown>; ms?: number;
             };
+            if (typeof tool.name !== "string" || !tool.result) return;
+            const toolResult = tool.result;
+            const toolName = tool.name;
             // media_model 切换会写会话字段；输入条立即跟着切，后续发送就用新模型。
-            if (tool.name === "media_model" && tool.result?.updated === true) {
-              const provider = typeof tool.result.provider === "string"
-                ? tool.result.provider : null;
-              const model = typeof tool.result.model === "string" ? tool.result.model : null;
-              const kind = typeof tool.result.kind === "string" ? tool.result.kind : null;
+            if (toolName === "media_model" && toolResult.updated === true) {
+              const provider = typeof toolResult.provider === "string"
+                ? toolResult.provider : null;
+              const model = typeof toolResult.model === "string" ? toolResult.model : null;
+              const kind = typeof toolResult.kind === "string" ? toolResult.kind : null;
               if (provider && model) {
                 setMediaPick(`${provider}|${model}`);
                 if (kind === "video") setMode("video");
                 else if (kind === "image") setMode("image");
               }
             }
-            const jobId = typeof tool.result?.jobId === "string" ? tool.result.jobId : null;
+            const jobId = typeof toolResult.jobId === "string" ? toolResult.jobId : null;
             if (jobId) pollJobMedia(asstId, jobId);
             setMessages((prev) => {
               const last = prev[prev.length - 1];
@@ -1718,16 +1729,16 @@ export default function StudioCreatePage() {
               // 从后往前找同名的 pending 步骤（findLastIndex 不在当前的 lib target 里）。
               let pendingAt = -1;
               for (let i = existing.length - 1; i >= 0; i--) {
-                if (existing[i].pending === true && existing[i].name === tool.name) {
+                if (existing[i].pending === true && existing[i].name === toolName) {
                   pendingAt = i;
                   break;
                 }
               }
               const tools = pendingAt >= 0
                 ? existing.map((item, index) => index === pendingAt
-                    ? { ...item, result: tool.result, pending: false }
+                    ? { ...item, result: toolResult, pending: false }
                     : item)
-                : [...existing, tool];
+                : [...existing, { name: toolName, result: toolResult }];
               const media = extractMedia(tools);
               return [
                 ...prev.slice(0, -1),
@@ -1735,7 +1746,7 @@ export default function StudioCreatePage() {
                   ...last,
                   tools,
                   timeline: settleTimelineTool(
-                    last.timeline ?? [], tool.name, tool.result, tool.ms),
+                    last.timeline ?? [], toolName, toolResult, tool.ms),
                   // 工具结果只带 jobId；这里记下任务归属，产物由轮询按 jobId 归组。
                   jobIds: jobId && !(last.jobIds ?? []).includes(jobId)
                     ? [...(last.jobIds ?? []), jobId]

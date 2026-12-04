@@ -3532,3 +3532,9 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* 「准备调用 X」的占位说明：参数还没到，别显示一个空 {}。 */
+.studio-toolrow-waiting {
+  margin: 2px 0 6px 23px;
+  font-size: 12px;
+}

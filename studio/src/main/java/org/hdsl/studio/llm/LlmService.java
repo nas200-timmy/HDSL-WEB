@@ -48,6 +48,19 @@ public final class LlmService {
      * 请求体与 SSE 事件形状也不同。
      */
     /// 连接超时：连不上就快点失败，别让用户对着「生成中」干等。
+    /// 请求里带了哪些工具：DSML 恢复只认这些名字，模型编出来的名字不能变成真调用。
+    private static java.util.Set<String> toolNames(@Nullable JsonArray tools) {
+        java.util.Set<String> names = new java.util.LinkedHashSet<>();
+        if (tools == null) return names;
+        for (var element : tools) {
+            if (!element.isJsonObject()) continue;
+            JsonObject fn = element.getAsJsonObject().has("function")
+                    ? element.getAsJsonObject().getAsJsonObject("function") : null;
+            if (fn != null && fn.has("name")) names.add(fn.get("name").getAsString());
+        }
+        return names;
+    }
+
     private static final java.time.Duration CONNECT_TIMEOUT = java.time.Duration.ofSeconds(15);
     /// 整请求超时：推理模型 + 长上下文会慢，10 分钟足够；超过就当供应商不可用。
     private static final java.time.Duration REQUEST_TIMEOUT = java.time.Duration.ofMinutes(10);
@@ -661,6 +674,8 @@ public final class LlmService {
         }
 
         StringBuilder content = new StringBuilder();
+        // 可能是 DSML 标记的尾巴先扣在这里，确认不是标记才发给前端。
+        StringBuilder held = new StringBuilder();
         // tool call fragments arrive indexed; assemble per index
         List<ToolCallBuilder> toolBuilders = new ArrayList<>();
         // 自定义 chat path：Transport 仍以 base_url + "/chat/completions" 拼 URL，
@@ -686,9 +701,16 @@ public final class LlmService {
                     .getAsJsonObject().getAsJsonObject("delta");
             if (delta == null) return;
             if (delta.has("content") && !delta.get("content").isJsonNull()) {
-                String text = delta.get("content").getAsString();
-                content.append(text);
-                onText.accept(text);
+                // DeepSeek 系偶尔把工具调用写成 DSML 文本。SSE 只追加，等流结束再清理
+                // 用户已经看到了，所以这里边流边扣：可能是标记开头的尾巴先不发。
+                held.append(delta.get("content").getAsString());
+                int safe = DsmlToolCalls.safeEmitLength(held);
+                if (safe > 0) {
+                    String emit = held.substring(0, safe);
+                    held.delete(0, safe);
+                    content.append(emit);
+                    onText.accept(emit);
+                }
             }
             // 思考过程：DeepSeek 的 reasoning_content / 其它网关的 reasoning
             if (onReasoning != null) {
@@ -728,6 +750,29 @@ public final class LlmService {
                 calls.add(new ToolCall(
                         b.id != null ? b.id : "call_" + UUID.randomUUID(),
                         b.name.toString(), b.args.toString()));
+            }
+        }
+        // 扣留的尾巴：正常正文就补发出去；是 DSML 就转成调用并从正文里丢掉。
+        if (held.length() > 0) {
+            String tail = held.toString();
+            List<DsmlToolCalls.Call> recovered = calls.isEmpty()
+                    ? DsmlToolCalls.parse(tail, toolNames(tools)) : List.of();
+            if (recovered.isEmpty()) {
+                String plain = DsmlToolCalls.strip(tail);
+                if (!plain.isEmpty()) {
+                    content.append(plain);
+                    onText.accept(plain);
+                }
+            } else {
+                String before = DsmlToolCalls.strip(tail);
+                if (!before.isEmpty()) {
+                    content.append(before);
+                    onText.accept(before);
+                }
+                for (DsmlToolCalls.Call call : recovered) {
+                    calls.add(new ToolCall("call_dsml_" + calls.size(),
+                            call.name(), call.argumentsJson()));
+                }
             }
         }
         return new LlmReply(content.toString(), calls);

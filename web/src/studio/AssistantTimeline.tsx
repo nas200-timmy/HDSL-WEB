@@ -221,14 +221,21 @@ function ToolRow({
   labelOf: (name: string) => string;
 }) {
   const [open, setOpen] = useState(false);
-  const summary = item.name === "shell_exec"
-    ? shellCommandSummary(item.pending ? { command: item.args?.command } : item.result ?? {})
-    : labelOf(item.name);
-  const state = item.pending
-    ? "运行中…"
+  // 只见到工具名、参数还没到：说「准备调用」，别拿通用标签充数（shell 会显示成
+  // 「执行命令」，看不到命令本身）。
+  const summary = item.prepared
+    ? `准备调用 ${labelOf(item.name)}`
     : item.name === "shell_exec"
-      ? shellStepState(item.result ?? {})
-      : isFailure(item) ? "失败" : "完成";
+      ? shellCommandSummary(item.pending
+          ? { command: item.args?.command } : item.result ?? {})
+      : labelOf(item.name);
+  const state = item.prepared
+    ? "准备中…"
+    : item.pending
+      ? "运行中…"
+      : item.name === "shell_exec"
+        ? shellStepState(item.result ?? {})
+        : isFailure(item) ? "失败" : "完成";
   return (
     <div className={`studio-toolrow${item.pending ? " is-running" : ""}`}>
       <button type="button" className="studio-toolrow-head" onClick={() => setOpen(!open)}>
@@ -245,8 +252,14 @@ function ToolRow({
       </button>
       {open && (
         <div className="studio-toolrow-body">
-          {item.pending ? (
-            <pre className="studio-step-result">{JSON.stringify(item.args ?? {}, null, 2)}</pre>
+          {item.prepared ? (
+            <div className="studio-muted studio-toolrow-waiting">等模型把参数写完…</div>
+          ) : item.pending ? (
+            Object.keys(item.args ?? {}).length > 0 ? (
+              <pre className="studio-step-result">{JSON.stringify(item.args, null, 2)}</pre>
+            ) : (
+              <div className="studio-muted studio-toolrow-waiting">没有参数。</div>
+            )
           ) : item.name === "shell_exec" ? (
             <ShellStep result={item.result ?? {}} />
           ) : (
