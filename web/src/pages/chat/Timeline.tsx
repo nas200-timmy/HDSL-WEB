@@ -79,7 +79,8 @@ export function stepsFromParts(parts: ChatPart[]): TimelineStep[] {
 
 export type LiveTimelineBlock =
   | { kind: "thinking"; text: string }
-  | { kind: "tool"; tool?: string; query: string; provider: string; status: string; hits: number; thinkingMs?: number };
+  | { kind: "tool"; tool?: string; query: string; provider: string; status: string; hits: number;
+      thinkingMs?: number; sources?: Source[] };
 
 /** 流式阶段只有 thinking/tool 事件，没有 parts；按“tool 之后的新思考”分轮。 */
 export function stepsFromLive(blocks: LiveTimelineBlock[]): TimelineStep[] {
@@ -114,6 +115,8 @@ export function stepsFromLive(blocks: LiveTimelineBlock[]): TimelineStep[] {
         name: block.tool ?? "search_web",
         query: block.query,
         hits: block.hits,
+        // 流式就把来源带上：否则要等整轮结束才点得开
+        sources: block.sources,
       });
     }
   }

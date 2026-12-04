@@ -968,6 +968,18 @@
   margin: 0;
 }
 
+/* 连续的思考 / 检索步骤共用的那条竖线（原来 .chat-timeline 上的样子）。
+   正文气泡不挂在这条线上，所以竖线只包住步骤。 */
+.chat-il-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding-left: 8px;
+  border-left: 2px solid var(--monet-outline-variant);
+  /* 展开/收起时不要让浏览器做滚动锚定，否则标题行会跟着内容高度跳。 */
+  overflow-anchor: none;
+}
+
 /* 思考与检索组的标题行：一行、轻量、可点。 */
 .chat-il-head {
   display: flex;

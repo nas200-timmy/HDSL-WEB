@@ -23,33 +23,47 @@ export function InterleavedTimeline({
   streaming: boolean;
 }) {
   const all: Block[] = tail.trim() ? [...blocks, { kind: "text", text: tail }] : blocks;
+  // 连续的步骤（思考 / 检索）包进同一个带竖线的容器——那条竖线是原来的样子；
+  // 正文气泡独立成块，不挂在竖线上。
+  const groups: ({ kind: "text"; text: string; index: number }
+    | { kind: "steps"; blocks: Exclude<Block, { kind: "text" }>[]; index: number })[] = [];
+  all.forEach((block, index) => {
+    if (block.kind === "text") {
+      groups.push({ kind: "text", text: block.text, index });
+      return;
+    }
+    const last = groups[groups.length - 1];
+    if (last && last.kind === "steps") last.blocks.push(block);
+    else groups.push({ kind: "steps", blocks: [block], index });
+  });
   return (
     <div className="chat-interleaved">
-      {all.map((block, index) => {
-        if (block.kind === "text") {
+      {groups.map((group) => {
+        if (group.kind === "text") {
           return (
-            <div className="chat-bubble" key={`t${index}`}>
-              <Markdown content={block.text} citations={citations} sources={sources} />
-              {streaming && index === all.length - 1 && <span className="chat-cursor" />}
+            <div className="chat-bubble" key={`t${group.index}`}>
+              <Markdown content={group.text} citations={citations} sources={sources} />
+              {streaming && group.index === all.length - 1 && <span className="chat-cursor" />}
             </div>
           );
         }
-        if (block.kind === "thinking") {
-          return (
-            <ThinkingRow
-              key={`k${index}`}
-              text={block.text}
-              durationMs={block.durationMs}
-              live={streaming && index === all.length - 1}
-            />
-          );
-        }
         return (
-          <ToolGroup
-            key={`g${index}`}
-            items={block.items}
-            live={streaming && index === all.length - 1}
-          />
+          <div className="chat-il-steps" key={`s${group.index}`}>
+            {group.blocks.map((block, offset) => {
+              const index = group.index + offset;
+              const live = streaming && index === all.length - 1;
+              return block.kind === "thinking" ? (
+                <ThinkingRow
+                  key={`k${index}`}
+                  text={block.text}
+                  durationMs={block.durationMs}
+                  live={live}
+                />
+              ) : (
+                <ToolGroup key={`g${index}`} items={block.items} live={live} />
+              );
+            })}
+          </div>
         );
       })}
     </div>
@@ -78,9 +92,9 @@ function ThinkingRow({
     <div className={`chat-il-think${open ? " open" : ""}`}>
       <button type="button" className="chat-il-head" onClick={() => setManual(!open)}>
         <span className="chat-il-chevron" aria-hidden="true">{open ? "▾" : "▸"}</span>
-        <span className="chat-il-bulb" aria-hidden="true">💡</span>
         <span className="chat-il-title">
-          {live ? "思考中…" : durationMs != null ? `思考了 ${seconds(durationMs)}` : "思考过程"}
+          <strong>思考</strong>
+          {live ? "中…" : durationMs != null ? `了 ${seconds(durationMs)}` : "过程"}
         </span>
         <span className="chat-il-meta">{text.length} 字</span>
       </button>
@@ -120,9 +134,11 @@ function ToolRow({ item }: { item: ToolItem }) {
     <div className={`chat-il-row${pending ? " is-running" : ""}`}>
       <button type="button" className="chat-il-row-head" onClick={() => setOpen(!open)}>
         <span className="chat-il-chevron" aria-hidden="true">{open ? "▾" : "▸"}</span>
-        <span className="chat-il-row-icon" aria-hidden="true">
-          {pending ? <span className="chat-il-spinner" /> : "🔍"}
-        </span>
+        {pending && (
+          <span className="chat-il-row-icon" aria-hidden="true">
+            <span className="chat-il-spinner" />
+          </span>
+        )}
         <span className="chat-il-row-name">{item.query || toolLabel(item.name)}</span>
         <span className="chat-il-row-state">
           {pending ? "进行中…" : `${item.hits} 条`}

@@ -56,7 +56,8 @@ function isPresetAssistant(assistant: ChatAssistant | null | undefined): boolean
 
 type LiveBlock =
   | { kind: "thinking"; text: string }
-  | { kind: "tool"; tool?: string; query: string; provider: string; status: string; hits: number; thinkingMs?: number };
+  | { kind: "tool"; tool?: string; query: string; provider: string; status: string; hits: number;
+      thinkingMs?: number; sources?: ChatSearchHit[] };
 
 /** 流式气泡：会话还没刷新到新节点时先画在列表末尾。 */
 function LiveBubble({ assistant, text, reasoning, tool, sources, blocks }: { assistant: ChatAssistant | null; text: string; reasoning: string; tool?: { tool?: string; query: string; provider: string; status: string; hits: number }; sources?: ChatSearchHit[]; blocks?: LiveBlock[] }) {
@@ -98,9 +99,12 @@ function LiveBubble({ assistant, text, reasoning, tool, sources, blocks }: { ass
 }
 
 /** 同一次服务端工具从 running 到 done 只保留一个块；并行工具按 query 区分。 */
-function mergeLiveTool(blocks: LiveBlock[] | undefined, event: { tool?: string; query: string; provider?: string; status: string; hits?: number; thinkingMs?: number }): LiveBlock[] {
+function mergeLiveTool(blocks: LiveBlock[] | undefined, event: { tool?: string; query: string; provider?: string; status: string; hits?: number; thinkingMs?: number; sources?: { hits?: ChatSearchHit[] } }): LiveBlock[] {
   const next = [...(blocks ?? [])];
   const tool = event.tool ?? "search";
+  // 事件里的 sources 是 {query, provider, hits[]}；摊平存进块，流式时就能点开看来源，
+  // 不用等整轮结束（此前这里把 sources 丢掉了，所以中途点不开）。
+  const eventSources = event.sources?.hits ?? [];
   // 「准备调用」：模型刚写出工具名，参数还没到。先占一个位，等 running 到了再升格，
   // 否则从模型开始写到参数写完那几十秒里，界面上只有「正在思考」。
   if (event.status === "preparing") {
@@ -131,13 +135,22 @@ function mergeLiveTool(blocks: LiveBlock[] | undefined, event: { tool?: string; 
   }
   for (let i = next.length - 1; i >= 0; i--) {
     const block = next[i];
-    if (block.kind === "tool" && block.status === "running"
-        && block.query === event.query && (block.tool ?? "search") === tool) {
-      next[i] = { ...block, status: event.status, hits: event.hits ?? 0, thinkingMs: block.thinkingMs ?? event.thinkingMs };
+    if (block.kind === "tool" && (block.status === "running" || block.status === "preparing")
+        && (block.query === event.query || block.status === "preparing")
+        && (block.tool ?? "search") === tool) {
+      next[i] = {
+        ...block, query: block.query || event.query, status: event.status,
+        hits: event.hits ?? 0, thinkingMs: block.thinkingMs ?? event.thinkingMs,
+        sources: eventSources.length > 0 ? eventSources : block.sources,
+      };
       return next;
     }
   }
-  next.push({ kind: "tool", tool, query: event.query, provider: event.provider ?? "", status: event.status, hits: event.hits ?? 0, thinkingMs: event.thinkingMs });
+  next.push({
+    kind: "tool", tool, query: event.query, provider: event.provider ?? "",
+    status: event.status, hits: event.hits ?? 0, thinkingMs: event.thinkingMs,
+    sources: eventSources,
+  });
   return next;
 }
 

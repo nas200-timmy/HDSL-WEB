@@ -163,7 +163,8 @@ function MessageItemImpl({
   editingNodeId?: string | null;
   liveContent?: string;
   liveReasoning?: string;
-  liveTool?: { tool?: string; query: string; provider: string; status: string; hits: number };
+  liveTool?: { tool?: string; query: string; provider: string; status: string; hits: number;
+               sources?: { title?: string; url?: string; site?: string }[] };
   liveBlocks?: LiveTimelineBlock[];
   streaming?: boolean;
   onRegenerate: (nodeId: string, mode: "in_place" | "truncate_after") => void;
@@ -231,6 +232,7 @@ function MessageItemImpl({
               ? [{
                   kind: "tool" as const, id: "s-live", round: 0,
                   name: liveTool.tool ?? "search_web", query: liveTool.query, hits: liveTool.hits,
+                  sources: liveTool.sources,
                 }]
               : []),
           ])
