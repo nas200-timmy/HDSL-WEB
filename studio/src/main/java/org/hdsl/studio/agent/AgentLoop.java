@@ -34,6 +34,14 @@ public final class AgentLoop {
     public interface Sink {
         void onText(String delta);
         void onToolCall(String name, JsonObject result);
+
+        /**
+         * 带耗时的工具结果。时间线要显示「运行了 N 条命令 · Xs」，耗时只能在这里量；
+         * 默认回落到两参版本，老实现不用改。
+         */
+        default void onToolCall(String name, JsonObject result, long elapsedMs) {
+            onToolCall(name, result);
+        }
         default void onReasoning(String delta) {}
         default void onApproval(JsonObject info) {}
         default void onToolStart(String name, JsonObject args) {}
@@ -280,6 +288,7 @@ public final class AgentLoop {
                 } catch (Exception ignored) {
                 }
                 sink.onToolStart(tc.name(), displayArgs);
+                long startedAt = System.nanoTime();
                 JsonObject result;
                 try {
                     result = executeOne(runCtx, tc, callCounts);
@@ -302,7 +311,8 @@ public final class AgentLoop {
                 if (result.has("attachAssetId")) {
                     maybeAttachImage(result, messages, profileId, modelOverride);
                 }
-                sink.onToolCall(tc.name(), result);
+                long elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L;
+                sink.onToolCall(tc.name(), result, elapsedMs);
             }
             sink.onToolRound(toolRound);
         }

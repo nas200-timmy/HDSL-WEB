@@ -670,6 +670,9 @@ public final class ChatServlet extends HttpServlet {
         StringBuilder full = new StringBuilder();
         StringBuilder reasoning = new StringBuilder();
         JsonArray toolLines = new JsonArray();
+        // 时间线：文本、思考、工具按发生顺序排。前端据此把正文和工具组交错渲染
+        // （像 Kimi Code 网页端那样），而不是「一大段正文 + 末尾一整块步骤」。
+        JsonArray timeline = new JsonArray();
         // 本轮所有工具轮次（assistant tool_calls + tool 结果），落库后下一轮
         // 请求能带回模型；只存 OpenAI 形状，两条协议都由 LlmService 转换。
         JsonArray toolHistory = new JsonArray();
@@ -706,6 +709,7 @@ public final class ChatServlet extends HttpServlet {
                     full.append(delta);
                     JsonObject o = new JsonObject();
                     o.addProperty("text", delta);
+                    appendTimelineText(timeline, "text", delta);
                     send(out, "delta", o);
                 }
 
@@ -713,6 +717,7 @@ public final class ChatServlet extends HttpServlet {
                     reasoning.append(delta);
                     JsonObject o = new JsonObject();
                     o.addProperty("text", delta);
+                    appendTimelineText(timeline, "thinking", delta);
                     send(out, "reasoning", o);
                 }
 
@@ -728,10 +733,21 @@ public final class ChatServlet extends HttpServlet {
                 }
 
                 @Override public void onToolCall(String name, JsonObject result) {
+                    onToolCall(name, result, 0);
+                }
+
+                @Override public void onToolCall(String name, JsonObject result, long elapsedMs) {
                     JsonObject line = new JsonObject();
                     line.addProperty("name", name);
                     line.add("result", result);
+                    if (elapsedMs > 0) line.addProperty("ms", elapsedMs);
                     toolLines.add(line);
+                    JsonObject entry = new JsonObject();
+                    entry.addProperty("kind", "tool");
+                    entry.addProperty("name", name);
+                    entry.add("result", result);
+                    if (elapsedMs > 0) entry.addProperty("ms", elapsedMs);
+                    timeline.add(entry);
                     send(out, "tool", line);
                     // 审批已统一到 JobEngine：工具一创建任务就可能已经是
                     // AWAITING_APPROVAL，紧跟 tool 事件补一条 approval，前端据此
@@ -773,7 +789,7 @@ public final class ChatServlet extends HttpServlet {
                     sink, extraInstruction, reasoningEffort, llmModel);
             saveMessage(conversationId, "assistant", full.toString(),
                     reasoning.isEmpty() ? null : reasoning.toString(),
-                    toolMarker(toolLines), null, toolHistoryJson(toolHistory));
+                    toolMarker(toolLines, timeline), null, toolHistoryJson(toolHistory));
             touch(conversationId);
             send(out, "done", new JsonObject());
         } catch (Exception e) {
@@ -784,7 +800,7 @@ public final class ChatServlet extends HttpServlet {
                 try {
                     saveMessage(conversationId, "assistant", full.toString(),
                             reasoning.isEmpty() ? null : reasoning.toString(),
-                            toolMarker(toolLines), null, toolHistoryJson(toolHistory));
+                            toolMarker(toolLines, timeline), null, toolHistoryJson(toolHistory));
                 } catch (SQLException ignored) {
                 }
             }
@@ -1130,13 +1146,41 @@ public final class ChatServlet extends HttpServlet {
 
     /** 工具调用结果里带 jobId 的落库标记；工具步骤（tools）也一起保留给前端展示。 */
     private static String toolMarker(JsonArray toolLines) {
-        if (toolLines == null || toolLines.isEmpty()) return null;
+        return toolMarker(toolLines, null);
+    }
+
+    /**
+     * @param timeline 文本/思考/工具按发生顺序的排列；刷新后前端据此还原交错渲染。
+     *                 老消息没有这个字段，前端退回「正文 + 步骤块」的排法。
+     */
+    private static String toolMarker(JsonArray toolLines, JsonArray timeline) {
+        boolean hasTools = toolLines != null && !toolLines.isEmpty();
+        boolean hasTimeline = timeline != null && !timeline.isEmpty();
+        if (!hasTools && !hasTimeline) return null;
         JsonObject marker = new JsonObject();
         marker.addProperty("direct", false);
-        String jobId = jobIdInArray(toolLines);
+        String jobId = hasTools ? jobIdInArray(toolLines) : null;
         if (jobId != null) marker.addProperty("jobId", jobId);
-        marker.add("tools", toolLines);
+        if (hasTools) marker.add("tools", toolLines);
+        if (hasTimeline) marker.add("timeline", timeline);
         return marker.toString();
+    }
+
+    /// 往时间线追加一段文本/思考；同类相邻就合并，避免一个 delta 一条记录。
+    private static void appendTimelineText(JsonArray timeline, String kind, String delta) {
+        if (delta == null || delta.isEmpty()) return;
+        if (!timeline.isEmpty()) {
+            JsonObject last = timeline.get(timeline.size() - 1).getAsJsonObject();
+            if (kind.equals(last.has("kind") ? last.get("kind").getAsString() : null)) {
+                last.addProperty("text",
+                        (last.has("text") ? last.get("text").getAsString() : "") + delta);
+                return;
+            }
+        }
+        JsonObject entry = new JsonObject();
+        entry.addProperty("kind", kind);
+        entry.addProperty("text", delta);
+        timeline.add(entry);
     }
 
     private JsonArray loadHistory(String conversationId) throws SQLException {

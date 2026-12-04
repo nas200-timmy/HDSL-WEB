@@ -36,6 +36,10 @@ import {
 import { MediaViewer, type MediaViewerItem } from "../MediaViewer";
 import { MediaModelPicker, type MediaModelOption } from "../MediaModelPicker";
 import { ShellStep, shellCommandSummary, shellStepState } from "../ShellStep";
+import {
+  AssistantTimeline, parseTimeline, pushTimelineText, pushTimelineTool, settleTimelineTool,
+  type TimelineEntry,
+} from "../AssistantTimeline";
 import { AttachmentChips } from "../../pages/chat/AttachmentChips";
 import { AttachmentPreview } from "../../pages/chat/AttachmentPreview";
 import { readAttachmentPreview } from "../../pages/chat/attachmentPreviewSetting";
@@ -91,6 +95,8 @@ interface DisplayMessage {
             args?: Record<string, unknown> }[];
   /// 工具轮次进度（第几轮 / 上限）：长排查时让用户知道还在跑，不是卡死。
   round?: { round: number; max: number };
+  /// 正文/思考/工具按发生顺序的时间线；有它就按交错方式渲染。
+  timeline?: TimelineEntry[];
   /// 输入条附件（图片/视频/文本）与这条消息的关联；刷新后由服务端读回。
   attachments?: ChatAttachment[];
   images?: string[];
@@ -732,6 +738,7 @@ export default function StudioCreatePage() {
         .filter((m) => m.role === "user" || m.role === "assistant")
         .map((m) => {
           const tools = parseTools(m.toolCalls);
+          const timeline = parseTimeline(m.toolCalls);
           const media = extractMedia(tools);
           const direct = parseDirectMarker(m.toolCalls);
           // 服务端落库的附件关联：刷新/切会话后气泡里仍有缩略图。
@@ -836,6 +843,7 @@ export default function StudioCreatePage() {
             content,
             reasoning: m.reasoning ?? undefined,
             tools: tools.length > 0 ? tools : undefined,
+            timeline: timeline ?? undefined,
             attachments: attachments.length > 0 ? attachments : undefined,
             images: images.length > 0 ? images : undefined,
             videos: videos.length > 0 ? videos : undefined,
@@ -1569,6 +1577,13 @@ export default function StudioCreatePage() {
             return;
           }
           if (event === "reasoning" && typeof d.text === "string") {
+            const delta = d.text;
+            setMessages((prev) => {
+              const last = prev[prev.length - 1];
+              if (last?.role !== "assistant") return prev;
+              return [...prev.slice(0, -1),
+                { ...last, timeline: pushTimelineText(last.timeline ?? [], "thinking", delta) }];
+            });
             setMessages((prev) => {
               const last = prev[prev.length - 1];
               if (last?.role !== "assistant") return prev;
@@ -1577,6 +1592,13 @@ export default function StudioCreatePage() {
             return;
           }
           if (event === "delta" && typeof d.text === "string") {
+            const delta = d.text;
+            setMessages((prev) => {
+              const last = prev[prev.length - 1];
+              if (last?.role !== "assistant") return prev;
+              return [...prev.slice(0, -1),
+                { ...last, timeline: pushTimelineText(last.timeline ?? [], "text", delta) }];
+            });
             setMessages((prev) => {
               const last = prev[prev.length - 1];
               if (last?.role !== "assistant") return prev;
@@ -1648,13 +1670,19 @@ export default function StudioCreatePage() {
                   ...last,
                   tools: [...(last.tools ?? []),
                     { name: started.name, result: {}, pending: true, args: started.args }],
+                  timeline: pushTimelineTool(last.timeline ?? [], {
+                    kind: "tool", name: started.name, result: {},
+                    pending: true, args: started.args,
+                  }),
                 },
               ];
             });
             return;
           }
           if (event === "tool" && d.tool) {
-            const tool = d.tool as { name: string; result: Record<string, unknown> };
+            const tool = d.tool as {
+              name: string; result: Record<string, unknown>; ms?: number;
+            };
             // media_model 切换会写会话字段；输入条立即跟着切，后续发送就用新模型。
             if (tool.name === "media_model" && tool.result?.updated === true) {
               const provider = typeof tool.result.provider === "string"
@@ -1694,6 +1722,8 @@ export default function StudioCreatePage() {
                 {
                   ...last,
                   tools,
+                  timeline: settleTimelineTool(
+                    last.timeline ?? [], tool.name, tool.result, tool.ms),
                   // 工具结果只带 jobId；这里记下任务归属，产物由轮询按 jobId 归组。
                   jobIds: jobId && !(last.jobIds ?? []).includes(jobId)
                     ? [...(last.jobIds ?? []), jobId]
@@ -2427,7 +2457,7 @@ export default function StudioCreatePage() {
                 )}
                 <div className="chat-msg-body">
                   {msg.role === "assistant" && <div className="chat-msg-name">美术 agent</div>}
-                  {msg.role === "assistant" && msg.reasoning && (
+                  {msg.role === "assistant" && !msg.timeline && msg.reasoning && (
                     <details className="chat-reasoning">
                       <summary>思考过程</summary>
                       <div className="chat-reasoning-body">{msg.reasoning}</div>
@@ -2467,7 +2497,16 @@ export default function StudioCreatePage() {
                       ))}
                     </div>
                   )}
-                  {msg.content ? (
+                  {msg.role === "assistant" && msg.timeline && msg.timeline.length > 0 ? (
+                    // 正文 / 思考 / 工具组按发生顺序交错（Kimi Code 网页端那套排法）。
+                    <AssistantTimeline
+                      entries={msg.timeline}
+                      citations={citations}
+                      sources={searchSources as ChatSearchHit[]}
+                      labelOf={(name) => TOOL_LABEL[name] ?? name}
+                      live={sending && msg.id === lastAssistantId}
+                    />
+                  ) : msg.content ? (
                     <div className="chat-bubble">
                       <Markdown
                         content={msg.content}
@@ -2483,7 +2522,8 @@ export default function StudioCreatePage() {
                     </div>
                   )}
 
-                  {msg.role === "assistant" && msg.tools && msg.tools.length > 0 && (
+                  {msg.role === "assistant" && !msg.timeline
+                    && msg.tools && msg.tools.length > 0 && (
                     <div className="studio-steps">
                       <div className="studio-steps-head">
                         执行步骤 · {msg.tools.length}
