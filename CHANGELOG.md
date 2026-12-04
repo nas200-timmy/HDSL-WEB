@@ -92,6 +92,15 @@
   思考是可展开的一步（流式自动展开并跟随滚动，结束收起）。数据侧无需改动，最终答案
   是 `content` 去掉各轮 text 后剩下的尾巴。纯逻辑抽成 `pages/chat/interleaved.ts`，
   带 7 条单测（`npm run test:interleaved`）。
+- **聊天里工具调用提前可见**：面板的 `publishTool(…, "running")` 是在 `executeTool` 里
+  发的，也就是模型整段流结束之后——那之前界面只有「正在思考」。现在协议层新增
+  `ChatEventSink.toolPrepare(name, index)`，OpenAI 兼容与 Anthropic 两个适配器都在
+  第一次看到工具名时触发，`ChatTurnManager` 发一条 `status=preparing` 的 chat-tool
+  事件；前端先占位显示「准备搜索…」，`running` 到了再升格，不留两条。
+- **展开指示（三角）回来了**：交错时间线的思考行、检索组、检索行都补回 ▸/▾。上一版
+  只有灯泡和文字，看不出这几行能点开。
+- **交错渲染的兜底**：parts 里没有 text、且 content 减去各轮文本后为空时，退回老排法
+  ——否则会变成「只有思考和检索、看不到回答」。尾巴对不上时宁可整段重复，也不丢字。
 
 ## v0.6.98 — 2026-12-04 · HDSL Studio 正式化、图文实例与品牌运维
 

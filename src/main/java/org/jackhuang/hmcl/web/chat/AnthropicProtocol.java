@@ -356,7 +356,12 @@ public final class AnthropicProtocol implements ChatProtocol {
                         ToolCallBuilder builder = new ToolCallBuilder();
                         builder.id = stringOf(block.get("id"));
                         builder.name = stringOf(block.get("name"));
-                        pending.put(intOf(json, "index", 0), builder);
+                        int index = intOf(json, "index", 0);
+                        pending.put(index, builder);
+                        // Anthropic 在 content_block_start 就给全名，直接预告。
+                        if (!builder.name.isEmpty()) {
+                            sink.toolPrepare(builder.name, index);
+                        }
                     }
                 }
                 default -> {

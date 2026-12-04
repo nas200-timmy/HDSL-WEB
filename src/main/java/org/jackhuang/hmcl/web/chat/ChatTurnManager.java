@@ -1264,6 +1264,15 @@ public final class ChatTurnManager {
         return arguments.replaceAll("(?s)```[a-zA-Z]*", "").replace("```", "").trim();
     }
 
+    /// 模型给的是工具名（search_web / scrape_web），前端的事件用的是 kind（search/scrape）。
+    private static String toolKindOf(String name) {
+        if (name == null) return "search";
+        if (name.contains("scrape") || name.contains("read_url") || name.contains("read_link")) {
+            return "scrape";
+        }
+        return "search";
+    }
+
     private void publishTool(ActiveTurn turn, String tool, String query, String status,
                              @Nullable ChatSearchService.Result result) {
         JsonObject event = event("chat-tool", turn);
@@ -2483,6 +2492,16 @@ public final class ChatTurnManager {
         @Override
         public void done(String reason) {
             ChatTurnManager.this.done(this, reason);
+        }
+
+        @Override
+        public void toolPrepare(String name, int index) {
+            // 模型刚写出工具名就告诉前端：否则要等整段流结束、参数齐了才看得到，
+            // 那之前一直是「正在思考」。
+            if (name == null || name.isBlank()) {
+                return;
+            }
+            publishTool(this, toolKindOf(name), "", "preparing", null);
         }
 
         @Override

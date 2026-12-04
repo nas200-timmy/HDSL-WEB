@@ -77,6 +77,7 @@ function ThinkingRow({
   return (
     <div className={`chat-il-think${open ? " open" : ""}`}>
       <button type="button" className="chat-il-head" onClick={() => setManual(!open)}>
+        <span className="chat-il-chevron" aria-hidden="true">{open ? "▾" : "▸"}</span>
         <span className="chat-il-bulb" aria-hidden="true">💡</span>
         <span className="chat-il-title">
           {live ? "思考中…" : durationMs != null ? `思考了 ${seconds(durationMs)}` : "思考过程"}
@@ -118,6 +119,7 @@ function ToolRow({ item }: { item: ToolItem }) {
   return (
     <div className={`chat-il-row${pending ? " is-running" : ""}`}>
       <button type="button" className="chat-il-row-head" onClick={() => setOpen(!open)}>
+        <span className="chat-il-chevron" aria-hidden="true">{open ? "▾" : "▸"}</span>
         <span className="chat-il-row-icon" aria-hidden="true">
           {pending ? <span className="chat-il-spinner" /> : "🔍"}
         </span>

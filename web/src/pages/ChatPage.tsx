@@ -101,7 +101,28 @@ function LiveBubble({ assistant, text, reasoning, tool, sources, blocks }: { ass
 function mergeLiveTool(blocks: LiveBlock[] | undefined, event: { tool?: string; query: string; provider?: string; status: string; hits?: number; thinkingMs?: number }): LiveBlock[] {
   const next = [...(blocks ?? [])];
   const tool = event.tool ?? "search";
+  // 「准备调用」：模型刚写出工具名，参数还没到。先占一个位，等 running 到了再升格，
+  // 否则从模型开始写到参数写完那几十秒里，界面上只有「正在思考」。
+  if (event.status === "preparing") {
+    next.push({
+      kind: "tool", tool, query: "", provider: event.provider ?? "",
+      status: "preparing", hits: 0, thinkingMs: event.thinkingMs,
+    });
+    return next;
+  }
   if (event.status === "running") {
+    // 有同类的「准备调用」占位就升格它，别留两条。
+    for (let i = next.length - 1; i >= 0; i--) {
+      const block = next[i];
+      if (block.kind === "tool" && block.status === "preparing"
+          && (block.tool ?? "search") === tool) {
+        next[i] = {
+          ...block, query: event.query, provider: event.provider ?? "",
+          status: "running", thinkingMs: block.thinkingMs ?? event.thinkingMs,
+        };
+        return next;
+      }
+    }
     next.push({
       kind: "tool", tool, query: event.query, provider: event.provider ?? "",
       status: event.status, hits: 0, thinkingMs: event.thinkingMs,

@@ -152,7 +152,8 @@ export function Timeline({ steps, live = false }: { steps: TimelineStep[]; live?
                   <strong>{label}</strong>
                   {step.kind === "thinking"
                     ? (step.durationMs != null ? `了 ${seconds(step.durationMs)}` : "中…")
-                    : `：${step.query}`}
+                    // 只预告了工具名、参数还没到时 query 是空的，别显示成「搜索：」
+                    : step.query ? `：${step.query}` : "准备中…"}
                 </span>
                 {step.kind === "tool" && (step.hits ?? 0) > 0 && (
                   <span className="chat-timeline-meta">共 {step.hits} 条结果</span>

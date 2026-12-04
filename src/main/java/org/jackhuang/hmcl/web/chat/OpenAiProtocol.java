@@ -417,6 +417,11 @@ public final class OpenAiProtocol implements ChatProtocol {
                         if (function != null) {
                             String name = primitiveOf(function.get("name"));
                             if (!name.isEmpty()) {
+                                // 名字通常是整段到达的；第一次见到就预告，前端立刻能
+                                // 显示「准备调用 X」，不用等参数写完。
+                                if (builder.name.isEmpty()) {
+                                    sink.toolPrepare(name, index);
+                                }
                                 builder.name = name;
                             }
                             JsonElement arguments = function.get("arguments");

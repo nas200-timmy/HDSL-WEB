@@ -131,6 +131,13 @@ public interface ChatProtocol {
         default void toolCalls(List<ToolCall> calls) {
         }
 
+        /// 流式过程中第一次看到一个工具调用的名字（参数还没到）。
+        ///
+        /// tool_calls 的 delta 要累积到整段流结束才组装成 calls，没有它的话，模型
+        /// 边想边写的那几十秒里前端收不到任何工具事件，看起来就是「一直在思考」。
+        default void toolPrepare(String name, int index) {
+        }
+
         /// 一个完整的内容块。DeepSeek 的服务端工具、思考签名和正文引用都走这里；
         /// 其他协议的适配器不会调用。
         default void block(JsonObject block) {

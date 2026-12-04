@@ -163,6 +163,7 @@ function ThinkingBlock({ text, live }: { text: string; live: boolean }) {
         className="studio-think-head"
         onClick={() => setManual(!open)}
       >
+        <span className="studio-toolgroup-chevron" aria-hidden="true">{open ? "▾" : "▸"}</span>
         <span className="studio-think-bulb" aria-hidden="true">💡</span>
         <span>思考过程</span>
         <span className="studio-think-chars">{text.length} 字</span>
@@ -239,6 +240,7 @@ function ToolRow({
   return (
     <div className={`studio-toolrow${item.pending ? " is-running" : ""}`}>
       <button type="button" className="studio-toolrow-head" onClick={() => setOpen(!open)}>
+        <span className="studio-toolgroup-chevron" aria-hidden="true">{open ? "▾" : "▸"}</span>
         <span className="studio-toolrow-icon" aria-hidden="true">
           {item.pending
             ? <span className="studio-timeline-spinner" />
