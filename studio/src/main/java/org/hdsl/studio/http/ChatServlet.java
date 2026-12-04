@@ -725,6 +725,13 @@ public final class ChatServlet extends HttpServlet {
                     send(out, "approval", info);
                 }
 
+                @Override public void onToolPrepare(String name, int index) {
+                    JsonObject o = new JsonObject();
+                    o.addProperty("name", name);
+                    o.addProperty("index", index);
+                    send(out, "tool_prepare", o);
+                }
+
                 @Override public void onToolStart(String name, JsonObject args) {
                     JsonObject o = new JsonObject();
                     o.addProperty("name", name);

@@ -4,7 +4,7 @@
 // 点开才展开每条；思考过程也是时间线上的一步；正在跑的那组自动展开并显示实时状态。
 // 老消息没有 timeline（后端 4bec3c87 之前落库的），调用方退回旧排法。
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Markdown } from "../pages/chat/Markdown";
 import type { ChatSearchHit } from "../types";
 import {
@@ -22,6 +22,8 @@ export type TimelineEntry =
       ms?: number;
       pending?: boolean;
       args?: Record<string, unknown>;
+      /** 只见到工具名、还没真正开始执行（tool_prepare）。结束时没被执行的要清掉。 */
+      prepared?: boolean;
     };
 
 type ToolEntry = Extract<TimelineEntry, { kind: "tool" }>;
@@ -106,7 +108,11 @@ export function AssistantTimeline({
           );
         }
         if (block.kind === "thinking") {
-          return <ThinkingBlock key={`k${index}`} text={block.text} />;
+          // 只有最后一块思考才算「正在想」；前面的早已结束。
+          return (
+            <ThinkingBlock key={`k${index}`} text={block.text}
+              live={live && index === blocks.length - 1} />
+          );
         }
         const isLast = index === blocks.length - 1;
         return (
@@ -114,7 +120,7 @@ export function AssistantTimeline({
             key={`g${index}`}
             items={block.items}
             labelOf={labelOf}
-            defaultOpen={live && isLast && block.items.some((item) => item.pending)}
+            autoOpen={live && isLast && block.items.some((item) => item.pending)}
           />
         );
       })}
@@ -137,34 +143,50 @@ function runningTool(entries: TimelineEntry[]): ToolEntry | null {
   return null;
 }
 
-/// 思考过程：默认折叠成一行，点开看全文。
-function ThinkingBlock({ text }: { text: string }) {
-  const [open, setOpen] = useState(false);
+/// 思考过程：流式时自动展开并滚到底，这轮结束后收起成一行；手动点过就以手动为准。
+function ThinkingBlock({ text, live }: { text: string; live: boolean }) {
+  const [manual, setManual] = useState<boolean | null>(null);
+  const open = manual ?? live;
+  const bodyRef = useRef<HTMLDivElement | null>(null);
+
+  // 流式时跟着滚到底，否则只能看到开头几行、以为它停住了。
+  useEffect(() => {
+    if (!open || !live) return;
+    const el = bodyRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [text, open, live]);
+
   return (
     <div className={`studio-think${open ? " is-open" : ""}`}>
-      <button type="button" className="studio-think-head" onClick={() => setOpen(!open)}>
+      <button
+        type="button"
+        className="studio-think-head"
+        onClick={() => setManual(!open)}
+      >
         <span className="studio-think-bulb" aria-hidden="true">💡</span>
         <span>思考过程</span>
         <span className="studio-think-chars">{text.length} 字</span>
       </button>
-      {open && <div className="studio-think-body">{text}</div>}
+      {open && <div className="studio-think-body" ref={bodyRef}>{text}</div>}
     </div>
   );
 }
 
 function ToolGroup({
-  items, labelOf, defaultOpen,
+  items, labelOf, autoOpen,
 }: {
   items: ToolEntry[];
   labelOf: (name: string) => string;
-  defaultOpen: boolean;
+  /** 这轮还在跑且组里有 pending：自动展开。手动点过就以手动为准。 */
+  autoOpen: boolean;
 }) {
-  const [open, setOpen] = useState(defaultOpen);
+  const [manual, setManual] = useState<boolean | null>(null);
+  const open = manual ?? autoOpen;
   const ms = totalMs(items);
   const failed = items.filter((item) => !item.pending && isFailure(item)).length;
   return (
     <div className={`studio-toolgroup${open ? " is-open" : ""}`}>
-      <button type="button" className="studio-toolgroup-head" onClick={() => setOpen(!open)}>
+      <button type="button" className="studio-toolgroup-head" onClick={() => setManual(!open)}>
         <span className="studio-toolgroup-chevron" aria-hidden="true">{open ? "▾" : "▸"}</span>
         <span className="studio-toolgroup-title">{groupTitle(items, labelOf)}</span>
         {ms > 0 && <span className="studio-toolgroup-ms">· {formatMs(ms)}</span>}
@@ -258,6 +280,32 @@ export function pushTimelineText(
     return [...entries.slice(0, -1), { ...last, text: last.text + delta }];
   }
   return [...entries, { kind, text: delta }];
+}
+
+/// 模型流式输出里刚出现工具名：先插一条「准备调用」，参数还没到。
+export function prepareTimelineTool(entries: TimelineEntry[], name: string): TimelineEntry[] {
+  return [...entries, { kind: "tool", name, result: {}, pending: true, prepared: true }];
+}
+
+/// 真正开始执行：把同名的「准备调用」升格（补参数）；没有就追加。
+export function startTimelineTool(
+  entries: TimelineEntry[], name: string, args?: Record<string, unknown>
+): TimelineEntry[] {
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i];
+    if (entry.kind === "tool" && entry.pending && entry.prepared && entry.name === name) {
+      const started: ToolEntry = { ...entry, args, prepared: false };
+      return [...entries.slice(0, i), started, ...entries.slice(i + 1)];
+    }
+  }
+  return [...entries, { kind: "tool", name, result: {}, pending: true, args }];
+}
+
+/// 这轮结束：模型流了工具名但最后没执行的（或被截断的）清掉，别留幽灵行。
+export function dropUnstartedTools(entries: TimelineEntry[]): TimelineEntry[] {
+  return entries.filter(
+    (entry) => !(entry.kind === "tool" && entry.pending && entry.prepared)
+  );
 }
 
 export function pushTimelineTool(

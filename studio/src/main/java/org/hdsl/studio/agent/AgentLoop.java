@@ -45,6 +45,11 @@ public final class AgentLoop {
         default void onReasoning(String delta) {}
         default void onApproval(JsonObject info) {}
         default void onToolStart(String name, JsonObject args) {}
+        /**
+         * 模型流式输出里刚出现工具名（参数还没到）。工具调用要等整段流结束才组装完，
+         * 没有它的话，模型边想边写的那几十秒里前端收不到任何工具事件。
+         */
+        default void onToolPrepare(String name, int index) {}
         default void onError(String code, String message) {}
         /**
          * 轮次进度：第几轮 / 上限。前端据此显示「还在跑」，而不是让一长串步骤
@@ -240,7 +245,8 @@ public final class AgentLoop {
             repairToolCallHistory(messages);
             LlmService.LlmReply reply = llm.chat(profileId, messages,
                     finalRound ? new JsonArray() : tools.toOpenAi(runCtx),
-                    sink::onText, reasoningEffort, sink::onReasoning, modelOverride);
+                    sink::onText, reasoningEffort, sink::onReasoning, modelOverride,
+                    sink::onToolPrepare);
 
             JsonObject assistantMsg = new JsonObject();
             assistantMsg.addProperty("role", "assistant");

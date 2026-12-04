@@ -618,6 +618,22 @@ public final class LlmService {
                          @Nullable String reasoningEffort,
                          @Nullable Consumer<String> onReasoning,
                          @Nullable String modelOverride) throws Exception {
+        return chat(profileId, messages, tools, onText, reasoningEffort, onReasoning,
+                modelOverride, null);
+    }
+
+    /**
+     * @param onToolPrepare 流式过程中第一次看到一个工具调用的名字就回调（参数还没到）。
+     *                      工具调用要等整个 SSE 流结束才组装完，没有它的话，模型边想边写的
+     *                      几十秒里前端一个工具事件都收不到，看起来像卡住。
+     */
+    public LlmReply chat(@Nullable String profileId, JsonArray messages,
+                         @Nullable JsonArray tools, Consumer<String> onText,
+                         @Nullable String reasoningEffort,
+                         @Nullable Consumer<String> onReasoning,
+                         @Nullable String modelOverride,
+                         @Nullable java.util.function.ObjIntConsumer<String> onToolPrepare)
+            throws Exception {
         Resolved r = resolve(profileId);
         if (r == null) {
             throw new LlmException("unauthorized", "还没有配置语言模型 key（设置页添加）");
@@ -628,7 +644,8 @@ public final class LlmService {
         if (PanelAccounts.ANTHROPIC_MESSAGES.equals(r.protocol())) {
             // Anthropic 的请求/响应形状与 OpenAI 完全不同：单独走一条路径，
             // 避免把 OpenAI 的 tool_calls 消息直接发给 /messages 得到 400。
-            return chatAnthropic(r, messages, tools, onText, onReasoning, modelOverride);
+            return chatAnthropic(r, messages, tools, onText, onReasoning, modelOverride,
+                    onToolPrepare);
         }
         JsonObject body = new JsonObject();
         body.addProperty("model", modelOverride != null && !modelOverride.isBlank()
@@ -690,7 +707,15 @@ public final class LlmService {
                     if (tc.has("id")) b.id = tc.get("id").getAsString();
                     if (tc.has("function")) {
                         JsonObject fn = tc.getAsJsonObject("function");
-                        if (fn.has("name")) b.name.append(fn.get("name").getAsString());
+                        if (fn.has("name")) {
+                            String name = fn.get("name").getAsString();
+                            // 名字通常是整段到达的；第一次见到就预告，前端立刻能显示
+                            // 「准备调用 X」。参数后面才陆续到，这里不等。
+                            if (b.name.length() == 0 && !name.isEmpty() && onToolPrepare != null) {
+                                onToolPrepare.accept(name, index);
+                            }
+                            b.name.append(name);
+                        }
                         if (fn.has("arguments")) b.args.append(fn.get("arguments").getAsString());
                     }
                 }
@@ -718,7 +743,9 @@ public final class LlmService {
     private LlmReply chatAnthropic(Resolved r, JsonArray messages, @Nullable JsonArray tools,
                                    Consumer<String> onText,
                                    @Nullable Consumer<String> onReasoning,
-                                   @Nullable String modelOverride) throws Exception {
+                                   @Nullable String modelOverride,
+                                   @Nullable java.util.function.ObjIntConsumer<String> onToolPrepare)
+            throws Exception {
         JsonObject body = new JsonObject();
         body.addProperty("model", modelOverride != null && !modelOverride.isBlank()
                 ? modelOverride : r.model());
@@ -756,7 +783,12 @@ public final class LlmService {
                                 builder.id = stringOf(block, "id");
                                 builder.name.append(stringOf(block, "name") == null
                                         ? "" : stringOf(block, "name"));
-                                pending.put(intOf(event, "index", pending.size()), builder);
+                                int index = intOf(event, "index", pending.size());
+                                pending.put(index, builder);
+                                // Anthropic 在 content_block_start 就给全名，直接预告。
+                                if (onToolPrepare != null && builder.name.length() > 0) {
+                                    onToolPrepare.accept(builder.name.toString(), index);
+                                }
                             }
                         }
                         case "content_block_delta" -> {

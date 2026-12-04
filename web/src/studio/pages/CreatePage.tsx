@@ -36,9 +36,10 @@ import {
 import { MediaViewer, type MediaViewerItem } from "../MediaViewer";
 import { MediaModelPicker, type MediaModelOption } from "../MediaModelPicker";
 import { ShellStep, shellCommandSummary, shellStepState } from "../ShellStep";
+import { copyText, markdownToPlainText } from "../copyText";
 import {
-  AssistantTimeline, parseTimeline, pushTimelineText, pushTimelineTool, settleTimelineTool,
-  type TimelineEntry,
+  AssistantTimeline, dropUnstartedTools, parseTimeline, prepareTimelineTool,
+  pushTimelineText, settleTimelineTool, startTimelineTool, type TimelineEntry,
 } from "../AssistantTimeline";
 import { AttachmentChips } from "../../pages/chat/AttachmentChips";
 import { AttachmentPreview } from "../../pages/chat/AttachmentPreview";
@@ -1623,7 +1624,11 @@ export default function StudioCreatePage() {
             setMessages((prev) => {
               const last = prev[prev.length - 1];
               if (last?.role !== "assistant") return prev;
-              return [...prev.slice(0, -1), { ...last, content: `生成失败：${message}` }];
+              return [...prev.slice(0, -1), {
+                ...last,
+                content: `生成失败：${message}`,
+                timeline: last.timeline ? dropUnstartedTools(last.timeline) : undefined,
+              }];
             });
             return;
           }
@@ -1659,6 +1664,16 @@ export default function StudioCreatePage() {
             pollJobMedia(asstId, jobId);
             return;
           }
+          if (event === "tool_prepare" && typeof d.name === "string") {
+            const name = d.name;
+            setMessages((prev) => {
+              const last = prev[prev.length - 1];
+              if (last?.role !== "assistant") return prev;
+              return [...prev.slice(0, -1),
+                { ...last, timeline: prepareTimelineTool(last.timeline ?? [], name) }];
+            });
+            return;
+          }
           if (event === "tool_start" && d.tool) {
             const started = d.tool as { name: string; args?: Record<string, unknown> };
             setMessages((prev) => {
@@ -1670,10 +1685,7 @@ export default function StudioCreatePage() {
                   ...last,
                   tools: [...(last.tools ?? []),
                     { name: started.name, result: {}, pending: true, args: started.args }],
-                  timeline: pushTimelineTool(last.timeline ?? [], {
-                    kind: "tool", name: started.name, result: {},
-                    pending: true, args: started.args,
-                  }),
+                  timeline: startTimelineTool(last.timeline ?? [], started.name, started.args),
                 },
               ];
             });
@@ -1751,6 +1763,9 @@ export default function StudioCreatePage() {
       setSending(false);
       abortRef.current = null;
       if (activeRef.current?.msgId === asstId) activeRef.current = null;
+      // 模型流了工具名但最后没执行的（中断/截断），别让「准备调用」一直转圈。
+      setMessages((prev) => prev.map((m) => m.id === asstId && m.timeline
+        ? { ...m, timeline: dropUnstartedTools(m.timeline) } : m));
       void loadSessions();
       // 正常结束后把本地乐观消息换成服务端 id，撤回/分叉/重新生成才拿得到真 id。
       if (!stoppedMessages.current.has(asstId) && activeConversationId) {
@@ -2122,25 +2137,21 @@ export default function StudioCreatePage() {
     setMessageViewer({ items, index });
   };
 
-  /// 用户消息操作行：复制、编辑、重新生成/撤回、更多/删除。
-  const copyMessageText = async (msg: DisplayMessage) => {
-    const value = msg.content ?? "";
+  /// 复制一条消息。format=markdown 给原文（ai 回复本身就是 markdown），
+  /// format=text 剥掉排版记号，方便直接贴进纯文本的地方。
+  const copyMessageText = async (msg: DisplayMessage, format: "markdown" | "text" = "markdown") => {
+    const raw = msg.content ?? "";
+    const value = format === "text" ? markdownToPlainText(raw) : raw;
+    if (value.trim() === "") {
+      setActionError("这条消息没有可复制的文字");
+      return;
+    }
     try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(value);
-      } else {
-        const area = document.createElement("textarea");
-        area.value = value;
-        area.style.position = "fixed";
-        area.style.opacity = "0";
-        document.body.appendChild(area);
-        area.select();
-        document.execCommand("copy");
-        area.remove();
-      }
-      setCopiedMessageId(msg.id);
+      await copyText(value);
+      const key = `${msg.id}|${format}`;
+      setCopiedMessageId(key);
       const timer = window.setTimeout(() => {
-        setCopiedMessageId((current) => (current === msg.id ? null : current));
+        setCopiedMessageId((current) => (current === key ? null : current));
       }, 1500);
       timers.current.push(timer);
     } catch {
@@ -2627,7 +2638,7 @@ export default function StudioCreatePage() {
                         className="chat-msg-action"
                         onClick={() => void copyMessageText(msg)}
                       >
-                        {copiedMessageId === msg.id ? "已复制" : "复制"}
+                        {copiedMessageId === `${msg.id}|markdown` ? "已复制" : "复制"}
                       </button>
                       <button
                         type="button"
@@ -2670,6 +2681,26 @@ export default function StudioCreatePage() {
                   )}
                   {msg.role === "assistant" && (
                     <div className="chat-msg-actions">
+                      {(msg.content ?? "").trim() !== "" && (
+                        <>
+                          <button
+                            type="button"
+                            className="chat-msg-action"
+                            title="复制 Markdown 原文"
+                            onClick={() => void copyMessageText(msg, "markdown")}
+                          >
+                            {copiedMessageId === `${msg.id}|markdown` ? "已复制" : "复制 Markdown"}
+                          </button>
+                          <button
+                            type="button"
+                            className="chat-msg-action"
+                            title="复制成纯文本（去掉标题、列表、代码围栏等排版记号）"
+                            onClick={() => void copyMessageText(msg, "text")}
+                          >
+                            {copiedMessageId === `${msg.id}|text` ? "已复制" : "复制纯文本"}
+                          </button>
+                        </>
+                      )}
                       {msg.id === lastAssistantId && (
                         <>
                           <button
