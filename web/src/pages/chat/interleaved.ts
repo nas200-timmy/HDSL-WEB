@@ -1,22 +1,15 @@
-// 交错时间线的纯逻辑：parts → 块。放在 .ts 里是为了能用 node --test 直接测
-// （.tsx 会把 React 与 Markdown 渲染器一起拉进来）。
+// 交错时间线的纯逻辑：parts → 「正文块 / 步骤块」交替的序列。
+//
+// 步骤块直接交给原有的 Timeline 组件渲染（同一套 .chat-timeline-* 样式：容器一条
+// 竖线、标题前的 ▸ 三角、正文无额外边框），这里只负责把正文按轮次插回原来的位置。
+// 放在 .ts 里是为了能用 node --test 直接测（.tsx 会把 React 拉进来）。
 
 import type { ChatPart } from "../../types";
+import type { TimelineStep } from "./Timeline";
 
-export type Source = { title?: string; url?: string; site?: string };
-
-export type ToolItem = {
-  name: string;
-  query: string;
-  hits: number;
-  sources: Source[];
-  durationMs?: number;
-};
-
-export type Block =
+export type InterleavedBlock =
   | { kind: "text"; text: string }
-  | { kind: "thinking"; text: string; durationMs?: number }
-  | { kind: "tools"; items: ToolItem[] };
+  | { kind: "steps"; steps: TimelineStep[] };
 
 function parseQuery(argsJson?: string): string {
   if (!argsJson) return "";
@@ -28,7 +21,7 @@ function parseQuery(argsJson?: string): string {
   }
 }
 
-function parseHits(content?: string): Source[] {
+function parseHits(content?: string): { title?: string; url?: string; site?: string }[] {
   if (!content) return [];
   // tool content 前面有一句中文提示（“以下是「博查」返回的检索结果…”），
   // 直接 JSON.parse 会失败；截第一个 { 到最后一个 } 再解析。
@@ -36,74 +29,75 @@ function parseHits(content?: string): Source[] {
   const end = content.lastIndexOf("}");
   if (start < 0 || end <= start) return [];
   try {
-    const data = JSON.parse(content.slice(start, end + 1)) as { items?: Source[] };
+    const data = JSON.parse(content.slice(start, end + 1)) as {
+      items?: { title?: string; url?: string; site?: string }[];
+    };
     return Array.isArray(data.items) ? data.items : [];
   } catch {
     return [];
   }
 }
 
-/** parts → 交错块；连续的 tool 合成一组，text/thinking 各自成块，顺序不变。 */
-export function blocksFromParts(parts: ChatPart[]): Block[] {
-  const calls = new Map<string, ToolItem>();
-  const blocks: Block[] = [];
+/**
+ * parts → 交错块。thinking / tool_calls / tool 攒成一段步骤（交给 Timeline），
+ * 遇到 text 就先把步骤落块、再放正文，顺序保持不变。
+ */
+export function blocksFromParts(parts: ChatPart[]): InterleavedBlock[] {
+  const blocks: InterleavedBlock[] = [];
+  const calls = new Map<string, { step: TimelineStep }>();
+  let pending: TimelineStep[] = [];
+  let index = 0;
+
+  const flushSteps = () => {
+    if (pending.length > 0) {
+      blocks.push({ kind: "steps", steps: pending });
+      pending = [];
+    }
+  };
+
   for (const part of parts) {
     if (part.type === "text") {
-      if (part.text?.trim()) blocks.push({ kind: "text", text: part.text });
+      if (!part.text?.trim()) continue;
+      flushSteps();
+      blocks.push({ kind: "text", text: part.text });
       continue;
     }
     if (part.type === "thinking") {
-      if (part.text?.trim()) {
-        blocks.push({ kind: "thinking", text: part.text, durationMs: part.durationMs });
-      }
+      if (!part.text?.trim()) continue;
+      pending.push({
+        kind: "thinking",
+        id: `t${index++}`,
+        round: 0,
+        text: part.text,
+        durationMs: part.durationMs,
+      });
       continue;
     }
     if (part.type === "tool_calls") {
       for (const call of part.calls ?? []) {
-        const item: ToolItem = {
-          name: call.name, query: parseQuery(call.arguments), hits: 0, sources: [],
+        const step: TimelineStep = {
+          kind: "tool",
+          id: `s${index++}`,
+          round: 0,
+          name: call.name,
+          query: parseQuery(call.arguments),
+          hits: 0,
         };
-        calls.set(call.id, item);
-        const last = blocks[blocks.length - 1];
-        if (last?.kind === "tools") last.items.push(item);
-        else blocks.push({ kind: "tools", items: [item] });
+        calls.set(call.id, { step });
+        pending.push(step);
       }
       continue;
     }
     if (part.type === "tool") {
-      // tool 结果按 id 找回对应的那次调用，补上条数与来源
-      const item = part.id ? calls.get(part.id) : undefined;
+      // 结果按 id 找回对应的那次调用，补上条数与来源（倒序回来也不会串台）
+      const found = part.id ? calls.get(part.id) : undefined;
       const sources = part.sources ?? parseHits(part.content);
-      if (item) {
-        item.hits = part.hits ?? sources.length;
-        item.sources = sources;
-        item.durationMs = part.durationMs;
+      if (found) {
+        found.step.hits = part.hits ?? sources.length;
+        found.step.sources = sources;
       }
     }
   }
+  flushSteps();
   return blocks;
 }
-
-
-export function seconds(ms?: number): string {
-  const value = Math.max(0, ms ?? 0) / 1000;
-  return value < 10 ? `${value.toFixed(1)} 秒` : `${Math.round(value)} 秒`;
-}
-
-export function toolLabel(name: string): string {
-  if (name === "scrape_web") return "读取网页";
-  if (name === "search_web" || name === "web_search") return "搜索";
-  return name;
-}
-
-export function groupTitle(items: ToolItem[]): string {
-  const names = new Set(items.map((item) => item.name));
-  if (names.size === 1) {
-    const only = items[0].name;
-    if (only === "scrape_web") return `读取了 ${items.length} 个网页`;
-    if (only === "search_web" || only === "web_search") return `搜索了 ${items.length} 次`;
-    return `${toolLabel(only)} × ${items.length}`;
-  }
-  return `执行了 ${items.length} 个步骤`;
-}
-

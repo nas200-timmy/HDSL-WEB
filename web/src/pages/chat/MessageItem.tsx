@@ -259,7 +259,7 @@ function MessageItemImpl({
     .join(""), [message?.parts]);
   const ilTail = content.startsWith(ilCovered) ? content.slice(ilCovered.length) : content;
   const useInterleaved = !isUser && hasParts && !streaming
-    && ilBlocks.some((block) => block.kind === "tools")
+    && ilBlocks.some((block) => block.kind === "steps")
     // 必须真有正文可显示：parts 里没有 text、尾巴又是空的话，交错渲染会变成
     // 「只有思考和检索、看不到回答」，那就退回老排法。
     && (ilTail.trim() !== "" || ilBlocks.some((block) => block.kind === "text"));
