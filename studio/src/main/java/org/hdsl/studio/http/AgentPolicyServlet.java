@@ -84,6 +84,8 @@ public final class AgentPolicyServlet extends HttpServlet {
             o.addProperty("approvalMode", str("agent.shell.approval", "sensitive"));
             o.addProperty("workspace", "instance workspace");
             o.addProperty("shellRuntime", ShellTool.detectRuntime().name());
+            o.addProperty("maxRounds",
+                    str(org.hdsl.studio.agent.AgentLoop.MAX_ROUNDS_KEY, "24"));
             Json.ok(res, o);
         } catch (Exception e) {
             Json.error(res, 500, "internal", "查询失败");
@@ -116,6 +118,11 @@ public final class AgentPolicyServlet extends HttpServlet {
                     return;
                 }
                 settings.put("agent.shell.approval", mode);
+            }
+            if (body.has("maxRounds")) {
+                int rounds = Math.max(1, Math.min(64, body.get("maxRounds").getAsInt()));
+                settings.put(org.hdsl.studio.agent.AgentLoop.MAX_ROUNDS_KEY,
+                        String.valueOf(rounds));
             }
             if (body.has("disabledTools")) {
                 var el = body.get("disabledTools");

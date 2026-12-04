@@ -20,7 +20,14 @@ import org.jetbrains.annotations.Nullable;
  */
 public final class AgentLoop {
 
-    private static final int MAX_ROUNDS = 8;
+    /**
+     * 工具轮次上限。8 轮对「先看目录、再 grep、再读文件」这类多步排查太少：
+     * 一轮往往只够 2–3 条命令，排查到一半就被截断。默认 24，可用
+     * `agent.maxRounds` 调整；真正兜底的是「预算用完再跑一轮不带工具的收尾」，
+     * 而不是把已经跑出来的结果丢掉。
+     */
+    private static final int DEFAULT_MAX_ROUNDS = 24;
+    public static final String MAX_ROUNDS_KEY = "agent.maxRounds";
     private static final Gson GSON = new Gson();
 
     /** SSE-bound event sink: text deltas, tool-call lines, errors. */
@@ -31,6 +38,11 @@ public final class AgentLoop {
         default void onApproval(JsonObject info) {}
         default void onToolStart(String name, JsonObject args) {}
         default void onError(String code, String message) {}
+        /**
+         * 轮次进度：第几轮 / 上限。前端据此显示「还在跑」，而不是让一长串步骤
+         * 停在那里看起来像卡死。
+         */
+        default void onRound(int round, int max) {}
         /**
          * 一轮工具调用的完整消息（assistant 的 tool_calls + 每条 tool 结果）。
          * 宿主把它落库，下一轮请求才能把工具轮次原样带回模型。
@@ -209,10 +221,17 @@ public final class AgentLoop {
         Tool.ToolContext runCtx = new Tool.ToolContext(ctx.identity(), ctx.projectId(), null,
                 ctx.mediaProvider(), ctx.mediaModel(), ctx.session(), ctx.webSearch());
 
-        for (int round = 0; round < MAX_ROUNDS; round++) {
+        int maxRounds = maxRounds();
+        for (int round = 0; ; round++) {
+            // 预算用完后的最后一轮不再下发工具：逼模型基于已经拿到的结果写最终
+            // 回答。直接报错会让用户丢掉前面跑出来的东西，重试又从零开始——
+            // 面板聊天（ChatTurnManager）用的就是这套策略。
+            boolean finalRound = round >= maxRounds;
+            sink.onRound(Math.min(round + 1, maxRounds), maxRounds);
             prune(messages);
             repairToolCallHistory(messages);
-            LlmService.LlmReply reply = llm.chat(profileId, messages, tools.toOpenAi(runCtx),
+            LlmService.LlmReply reply = llm.chat(profileId, messages,
+                    finalRound ? new JsonArray() : tools.toOpenAi(runCtx),
                     sink::onText, reasoningEffort, sink::onReasoning, modelOverride);
 
             JsonObject assistantMsg = new JsonObject();
@@ -236,6 +255,16 @@ public final class AgentLoop {
 
             if (reply.toolCalls().isEmpty()) {
                 return reply.content();
+            }
+            if (finalRound) {
+                // 没有工具可用了还坚持要调：把已经写出的文字当答案，不再循环。
+                String answer = reply.content();
+                if (answer == null || answer.isBlank()) {
+                    answer = "工具调用已用满 " + maxRounds + " 轮，先停在这里。上面每一步的结果"
+                            + "都还在，说「继续」我就接着做。";
+                    sink.onText(answer);
+                }
+                return answer;
             }
 
             // 本轮工具消息（assistant + tool）单独交给宿主落库。只收这两类，
@@ -277,8 +306,18 @@ public final class AgentLoop {
             }
             sink.onToolRound(toolRound);
         }
-        sink.onError("internal", "工具循环超过 " + MAX_ROUNDS + " 轮，已停止");
-        return "";
+    }
+
+    /// 轮次上限：设置里的 agent.maxRounds，缺省 DEFAULT_MAX_ROUNDS，夹在 1–64。
+    private int maxRounds() {
+        if (settings == null) return DEFAULT_MAX_ROUNDS;
+        try {
+            String raw = settings.get(MAX_ROUNDS_KEY);
+            if (raw == null || raw.isBlank()) return DEFAULT_MAX_ROUNDS;
+            return Math.max(1, Math.min(64, Integer.parseInt(raw.strip())));
+        } catch (Exception e) {
+            return DEFAULT_MAX_ROUNDS;
+        }
     }
 
     /**

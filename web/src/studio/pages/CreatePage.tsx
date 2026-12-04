@@ -85,7 +85,12 @@ interface DisplayMessage {
   reasoning?: string;
   /// 同一消息里的待审批任务合成一张卡；逐条批准/拒绝后从这里移除。
   approvals?: ApprovalTask[];
-  tools?: { name: string; result: Record<string, unknown> }[];
+  /// pending=true 表示这一步刚开始跑（tool_start 到了、结果还没回来）：
+  /// 让它先出现在时间线上，别等跑完才冒出来。
+  tools?: { name: string; result: Record<string, unknown>; pending?: boolean;
+            args?: Record<string, unknown> }[];
+  /// 工具轮次进度（第几轮 / 上限）：长排查时让用户知道还在跑，不是卡死。
+  round?: { round: number; max: number };
   /// 输入条附件（图片/视频/文本）与这条消息的关联；刷新后由服务端读回。
   attachments?: ChatAttachment[];
   images?: string[];
@@ -1579,6 +1584,18 @@ export default function StudioCreatePage() {
             });
             return;
           }
+          if (event === "round") {
+            const round = typeof d.round === "number" ? d.round : null;
+            const max = typeof d.max === "number" ? d.max : null;
+            if (round != null && max != null) {
+              setMessages((prev) => {
+                const last = prev[prev.length - 1];
+                if (last?.role !== "assistant") return prev;
+                return [...prev.slice(0, -1), { ...last, round: { round, max } }];
+              });
+            }
+            return;
+          }
           if (event === "error") {
             const message = typeof d.message === "string" ? d.message : "生成失败";
             setMessages((prev) => {
@@ -1620,6 +1637,22 @@ export default function StudioCreatePage() {
             pollJobMedia(asstId, jobId);
             return;
           }
+          if (event === "tool_start" && d.tool) {
+            const started = d.tool as { name: string; args?: Record<string, unknown> };
+            setMessages((prev) => {
+              const last = prev[prev.length - 1];
+              if (last?.role !== "assistant") return prev;
+              return [
+                ...prev.slice(0, -1),
+                {
+                  ...last,
+                  tools: [...(last.tools ?? []),
+                    { name: started.name, result: {}, pending: true, args: started.args }],
+                },
+              ];
+            });
+            return;
+          }
           if (event === "tool" && d.tool) {
             const tool = d.tool as { name: string; result: Record<string, unknown> };
             // media_model 切换会写会话字段；输入条立即跟着切，后续发送就用新模型。
@@ -1639,7 +1672,22 @@ export default function StudioCreatePage() {
             setMessages((prev) => {
               const last = prev[prev.length - 1];
               if (last?.role !== "assistant") return prev;
-              const tools = [...(last.tools ?? []), tool];
+              // tool_start 已经放过一条 pending，这里把它落成结果；
+              // 没有对应的 pending（旧后端/漏事件）就照常追加。
+              const existing = [...(last.tools ?? [])];
+              // 从后往前找同名的 pending 步骤（findLastIndex 不在当前的 lib target 里）。
+              let pendingAt = -1;
+              for (let i = existing.length - 1; i >= 0; i--) {
+                if (existing[i].pending === true && existing[i].name === tool.name) {
+                  pendingAt = i;
+                  break;
+                }
+              }
+              const tools = pendingAt >= 0
+                ? existing.map((item, index) => index === pendingAt
+                    ? { ...item, result: tool.result, pending: false }
+                    : item)
+                : [...existing, tool];
               const media = extractMedia(tools);
               return [
                 ...prev.slice(0, -1),
@@ -2437,23 +2485,42 @@ export default function StudioCreatePage() {
 
                   {msg.role === "assistant" && msg.tools && msg.tools.length > 0 && (
                     <div className="studio-steps">
-                      <div className="studio-steps-head">执行步骤 · {msg.tools.length}</div>
+                      <div className="studio-steps-head">
+                        执行步骤 · {msg.tools.length}
+                        {msg.round && (
+                          <span className="studio-steps-round">
+                            第 {msg.round.round}/{msg.round.max} 轮
+                          </span>
+                        )}
+                      </div>
                       {msg.tools.map((tool, index) => (
-                        <details className="studio-step" key={index}>
+                        <details
+                          className={`studio-step${tool.pending ? " is-running" : ""}`}
+                          key={index}
+                          open={tool.pending === true}
+                        >
                           <summary>
                             <span className="studio-step-index">{index + 1}</span>
                             <span className="studio-step-name">
                               {tool.name === "shell_exec"
-                                ? shellCommandSummary(tool.result ?? {})
+                                ? shellCommandSummary(tool.pending
+                                    ? { command: tool.args?.command }
+                                    : tool.result ?? {})
                                 : TOOL_LABEL[tool.name] ?? tool.name}
                             </span>
                             <span className="studio-step-state">
-                              {tool.name === "shell_exec"
-                                ? shellStepState(tool.result ?? {})
-                                : "完成 · 查看结果"}
+                              {tool.pending
+                                ? "运行中…"
+                                : tool.name === "shell_exec"
+                                  ? shellStepState(tool.result ?? {})
+                                  : "完成 · 查看结果"}
                             </span>
                           </summary>
-                          {tool.name === "shell_exec" ? (
+                          {tool.pending ? (
+                            <pre className="studio-step-result">
+                              {JSON.stringify(tool.args ?? {}, null, 2)}
+                            </pre>
+                          ) : tool.name === "shell_exec" ? (
                             <ShellStep result={tool.result ?? {}} />
                           ) : (
                             <pre className="studio-step-result">

@@ -100,6 +100,61 @@ class AgentLoopTest {
     }
 
     @Test
+    void exhaustedToolBudgetStillProducesAnAnswerInsteadOfAnError() throws Exception {
+        // 轮次预算用完时不能再丢一句「超过 N 轮，已停止」：前面跑出来的结果全白费，
+        // 用户看到的是「卡住」。最后一轮不发工具，逼模型基于已有结果写回答。
+        new org.hdsl.studio.db.SettingsStore(db).put(AgentLoop.MAX_ROUNDS_KEY, "1");
+
+        List<JsonObject> requests = new ArrayList<>();
+        List<String> errors = new ArrayList<>();
+        LlmService.Transport fake = (baseUrl, apiKey, body, sink) -> {
+            requests.add(body);
+            if (requests.size() == 1) {
+                sink.accept("""
+                        {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1",
+                        "function":{"name":"image_generate",
+                        "arguments":"{\\"prompt\\":\\"柴犬\\",\\"n\\":1}"}}]}}]}
+                        """);
+            } else {
+                sink.accept("""
+                        {"choices":[{"delta":{"content":"已经跑了 1 轮，先给结论"}}]}
+                        """);
+            }
+        };
+        LlmService llm = new LlmService(db, new KeyVault(dir), fake);
+        llm.addKey("deepseek", "sk-test-1234567890", null, null);
+
+        ToolRegistry tools = new ToolRegistry();
+        tools.register(new ImageGenerateTool(engine));
+        AgentLoop loop = new AgentLoop(llm, tools, db, new org.hdsl.studio.db.SettingsStore(db));
+
+        JsonArray history = new JsonArray();
+        JsonObject user = new JsonObject();
+        user.addProperty("role", "user");
+        user.addProperty("content", "画柴犬，然后继续排查");
+        history.add(user);
+
+        String answer = loop.run(null, history,
+                new Tool.ToolContext(new Identity("u1", "admin"), null, null,
+                        "placeholder", "placeholder-1"),
+                new AgentLoop.Sink() {
+                    @Override public void onText(String delta) {}
+                    @Override public void onToolCall(String name, JsonObject result) {}
+                    @Override public void onError(String code, String message) {
+                        errors.add(code + ":" + message);
+                    }
+                });
+
+        assertEquals(2, requests.size(), "收尾轮要多发一次请求");
+        assertTrue(errors.isEmpty(), "预算用完不该报错：" + errors);
+        assertEquals("已经跑了 1 轮，先给结论", answer);
+        // 收尾轮不能再带工具，否则模型会继续调，永远停不下来
+        assertFalse(requests.get(1).has("tools")
+                && requests.get(1).getAsJsonArray("tools").size() > 0,
+                "收尾轮不该再下发工具");
+    }
+
+    @Test
     void imageGenerateToolAcceptsExplicitProviderAndModel() throws Exception {
         // 模型在 tool call 里点名 provider/model 时必须覆盖会话默认值。
         List<JsonObject> requests = new ArrayList<>();

@@ -47,6 +47,15 @@ public final class LlmService {
      * `…/messages`，鉴权是 `x-api-key`（Claude）或 `Bearer`（部分兼容网关），
      * 请求体与 SSE 事件形状也不同。
      */
+    /// 连接超时：连不上就快点失败，别让用户对着「生成中」干等。
+    private static final java.time.Duration CONNECT_TIMEOUT = java.time.Duration.ofSeconds(15);
+    /// 整请求超时：推理模型 + 长上下文会慢，10 分钟足够；超过就当供应商不可用。
+    private static final java.time.Duration REQUEST_TIMEOUT = java.time.Duration.ofMinutes(10);
+
+    private static HttpClient newClient() {
+        return HttpClient.newBuilder().connectTimeout(CONNECT_TIMEOUT).build();
+    }
+
     public interface AnthropicTransport {
         void stream(String chatUrl, String apiKey, String authStyle, JsonObject body,
                     Consumer<String> sink) throws Exception;
@@ -55,13 +64,14 @@ public final class LlmService {
     /** 真正发 Anthropic 请求的传输层：完整 URL + x-api-key/Bearer + SSE。 */
     public static final AnthropicTransport HTTP_ANTHROPIC = (chatUrl, apiKey, authStyle, body, sink) -> {
         HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(chatUrl))
+                .timeout(REQUEST_TIMEOUT)
                 .header("Content-Type", "application/json")
                 .header("Accept", "text/event-stream")
                 // Anthropic 协议要求版本头；用 Bearer 的兼容网关也会忽略它。
                 .header("anthropic-version", "2023-06-01")
                 .POST(HttpRequest.BodyPublishers.ofString(body.toString()));
         applyAnthropicAuth(builder, apiKey, authStyle);
-        HttpResponse<java.io.InputStream> res = HttpClient.newHttpClient().send(builder.build(),
+        HttpResponse<java.io.InputStream> res = newClient().send(builder.build(),
                 HttpResponse.BodyHandlers.ofInputStream());
         if (res.statusCode() != 200) {
             String err = new String(res.body().readAllBytes(), StandardCharsets.UTF_8);
@@ -93,10 +103,11 @@ public final class LlmService {
 
     /** The real transport: java.net.http against an OpenAI-compatible endpoint. */
     public static final Transport HTTP = (baseUrl, apiKey, body, sink) -> {
-        HttpClient client = HttpClient.newHttpClient();
+        HttpClient client = newClient();
         HttpRequest request = HttpRequest.newBuilder()
                 .uri(URI.create(baseUrl.replaceAll("/+$", "")
                         + "/chat/completions"))
+                .timeout(REQUEST_TIMEOUT)
                 .header("Authorization", "Bearer " + apiKey)
                 .header("Content-Type", "application/json")
                 .header("Accept", "text/event-stream")

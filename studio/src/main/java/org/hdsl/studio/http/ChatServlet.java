@@ -749,6 +749,13 @@ public final class ChatServlet extends HttpServlet {
                 @Override public void onToolRound(JsonArray round) {
                     for (var element : round) toolHistory.add(element.deepCopy());
                 }
+
+                @Override public void onRound(int round, int max) {
+                    JsonObject o = new JsonObject();
+                    o.addProperty("round", round);
+                    o.addProperty("max", max);
+                    send(out, "round", o);
+                }
             };
             // 媒体模型选择做成可变会话句柄：media_model 工具切换后，同一轮
             // agent 循环里的后续工具立即读到新值，DB 里也同步更新。

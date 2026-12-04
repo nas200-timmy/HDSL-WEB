@@ -1686,11 +1686,46 @@
   color: var(--monet-on-surface-variant);
 }
 
+/* 轮次进度：长排查时让人知道 agent 还在跑，不是卡死。 */
+.studio-steps-round {
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--monet-outline-variant);
+  font-size: 10.5px;
+  letter-spacing: 0;
+}
+
 .studio-step {
   display: flex;
   align-items: center;
+
   gap: 8px;
   font-size: 12.5px;
+}
+
+/* 正在跑的那一步：序号转成转圈，整行压一点主色，一眼看出「卡在哪一步」。 */
+.studio-step.is-running .studio-step-index {
+  background: transparent;
+  border: 2px solid var(--monet-primary);
+  border-top-color: transparent;
+  color: transparent;
+  animation: studio-step-spin 0.8s linear infinite;
+}
+
+.studio-step.is-running .studio-step-state {
+  color: var(--monet-primary);
+}
+
+@keyframes studio-step-spin {
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .studio-step.is-running .studio-step-index {
+    animation: none;
+    border-top-color: var(--monet-primary);
+  }
 }
 
 .studio-step-index {
@@ -1734,8 +1769,7 @@
 /* ---------------- shell_exec 的结果块 ---------------- */
 
 /* 联网搜索开关上的服务商小标签：让人一眼看出搜的是哪家。 */
-.studio-search-provider {
-  font-size: 11px;
+.studio-search-provider {  font-size: 11px;
   line-height: 16px;
   padding: 1px 6px;
   border-radius: 999px;

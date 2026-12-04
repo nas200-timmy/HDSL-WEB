@@ -43,6 +43,17 @@
   链路：`WebSearchSession.provider()` → `WebSearchTool` → `PanelSearch`（请求体加
   `provider`）→ 面板 `/internal/studio/search` → `ChatService.searchForStudio(…, provider)`。
   选了 A 却被面板按 B 执行时（例如那家的 key 被删了），结果里带 `requestedProvider` 说明。
+- **agent 多步排查不再中途「卡住」**：工具轮次上限原本是 8，「先看目录、再 grep、再读
+  文件」这类排查一轮只够两三条命令，跑满就直接 `onError` 返回空串——用户看到十几步都
+  完成了，然后没有下文，像卡死。现在：上限提到 24（设置 → Agent 权限 可调，1–64）；
+  用满后**再跑一轮但不给工具**，逼模型把已有结果写成回答（与面板聊天
+  `ChatTurnManager` 同一策略），而不是把前面跑出来的东西丢掉。
+- **执行步骤有实时感**：后端一直在发 `tool_start`，前端却没接，所以工具只在跑完才冒出
+  一条，运行期间界面毫无动静。现在 `tool_start` 立刻插入一条「运行中…」的步骤（转圈
+  序号、自动展开、显示将要执行的参数），结果回来后原位落成结果。步骤头同时显示
+  「第 N/上限 轮」。
+- **LLM 请求加超时**：此前 `HttpClient` 没有连接超时、请求也没有整体超时，一次网络抖动
+  就能让整轮 agent 永远停在「生成中」。现在连接 15 秒、整请求 10 分钟。
 
 ## v0.6.98 — 2026-12-04 · HDSL Studio 正式化、图文实例与品牌运维
 
