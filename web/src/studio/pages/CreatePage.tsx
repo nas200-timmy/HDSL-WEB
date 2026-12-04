@@ -2490,24 +2490,21 @@ export default function StudioCreatePage() {
           ref={scrollRef}
           style={{ flex: 1, overflow: "auto", padding: "16px 0" }}
           onWheel={(event) => {
-            // 只有真的想往上翻（或已经离开末尾）才交出跟滚；在末尾往下滚不算。
-            const el = event.currentTarget;
-            const near = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
-            if (event.deltaY < 0 || !near) followRef.current = false;
+            // 一有上翻意图就立刻放开，不留余量——原来看的是 80px 内算「还在末尾」，
+            // 手感是先被拽回去一段才挣脱。
+            if (event.deltaY < 0) followRef.current = false;
           }}
           onTouchMove={() => {
             // 手指一动就交出跟滚，避免缓动和惯性滚动抢位置；
-            // 拖回末尾时 onScroll 会重新置 true。
+            // 拖回末尾时 onScroll 会重新接手。
             followRef.current = false;
           }}
           onScroll={(event) => {
             const el = event.currentTarget;
-            const near = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
-            // 位置正是跟滚写进去的 → 这次滚动不是用户干的，保持 follow。
-            // 旧实现在这里无条件改写 follow，平滑跟滚会被自己的事件打断。
-            if (Math.abs(el.scrollTop - expectedTopRef.current) > 2) {
-              followRef.current = near;
-            }
+            // 位置正是跟滚写进去的 → 这次滚动不是用户干的，保持现状。
+            if (Math.abs(el.scrollTop - expectedTopRef.current) <= 2) return;
+            // 只要不是刚好贴底就立刻解锁；到底了才重新接手。
+            followRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 2;
           }}
         >
           {shownMessages.length === 0 ? (

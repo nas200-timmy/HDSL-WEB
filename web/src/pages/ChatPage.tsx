@@ -215,15 +215,6 @@ export function ChatPage() {
   const expectedTopRef = useRef(0);
   const lastHeightRef = useRef(0);
 
-  // 在末尾跟随时，滚动位置由 rAF 逐帧掌握，关掉浏览器的滚动锚定——两边都写
-  // scrollTop 会互相拽。用户上翻后把锚定交还给浏览器：这时上方内容一变高度
-  // （思考折叠、快照替换、图片撑开），由它补偿，读历史的人不会丢位置。
-  const setFollow = (next: boolean) => {
-    followRef.current = next;
-    const el = scrollRef.current;
-    if (el) el.style.overflowAnchor = next ? "none" : "auto";
-  };
-
   useEffect(() => {
     setPreview(null);
   }, [sessionId]);
@@ -313,7 +304,7 @@ export function ChatPage() {
     // bottom, and a transcript that starts at the top hides it. Reset the
     // "user scrolled up" flag, then scroll after layout (twice, because fonts
     // and images can grow the transcript after the first frame).
-    setFollow(true);
+    followRef.current = true;
     const scrollToEnd = () => {
       const el = scrollRef.current;
       if (el) {
@@ -882,7 +873,7 @@ export function ChatPage() {
     if (!text && pending.length === 0) return;
     setBusy(true);
     // 刚发出的消息在末尾：跟滚重新接手。
-    setFollow(true);
+    followRef.current = true;
     try {
       const target = await ensureSession();
       const outcome = await api.chat.send(target.id, {
@@ -1363,24 +1354,22 @@ export function ChatPage() {
               className="chat-messages scroll"
             ref={scrollRef}
             onWheel={(event) => {
-              // 只有真的想往上翻（或已经离开末尾）才交出跟滚；在末尾往下滚不算。
-              const el = event.currentTarget;
-              const near = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
-              if (event.deltaY < 0 || !near) setFollow(false);
+              // 一有上翻意图就立刻放开，不留余量——原来看的是 80px 内算「还在末尾」，
+              // 手感是先被拽回去一段才挣脱。
+              if (event.deltaY < 0) followRef.current = false;
             }}
             onTouchMove={() => {
               // 手指一动就交出跟滚，避免缓动和惯性滚动抢位置；
-              // 拖回末尾时 onScroll 会重新置 true。
-              setFollow(false);
+              // 拖回末尾时 onScroll 会重新接手。
+              followRef.current = false;
             }}
             onScroll={(event) => {
               const el = event.currentTarget;
-              const near = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
-              // 位置正是跟滚写进去的 → 这次滚动不是用户干的，保持 follow。
+              // 位置正是跟滚写进去的 → 这次滚动不是用户干的，保持现状。
               // 旧实现在这里无条件改写 follow，平滑跟滚会被自己的事件打断。
-              if (Math.abs(el.scrollTop - expectedTopRef.current) > 2) {
-                setFollow(near);
-              }
+              if (Math.abs(el.scrollTop - expectedTopRef.current) <= 2) return;
+              // 只要不是刚好贴底就立刻解锁；到底了才重新接手。
+              followRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 2;
             }}
           >
             {(() => {
