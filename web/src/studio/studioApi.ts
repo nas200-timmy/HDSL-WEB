@@ -472,6 +472,8 @@ export function streamChat(
     }[];
     /** 会话级联网搜索开关：agent 据此决定是否下发 web_search 工具。 */
     webSearch?: boolean;
+    /** 这一轮用哪个搜索服务商（bocha/deepseek/...）；不填 = 跟随面板默认。 */
+    searchProvider?: string;
     /** 重新生成：沿用会话里最后一条 user 消息，不再追加重复的 user。 */
     regenerate?: boolean;
     /** 输入条上的全部附件（含文本），只用于把附件与消息关联、刷新后显示。 */

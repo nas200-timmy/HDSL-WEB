@@ -32,6 +32,16 @@ public interface Tool {
     /** 会话级联网搜索开关；输入条上的「联网搜索」按钮写入。 */
     interface WebSearchSession {
         boolean enabled();
+
+        /**
+         * 这一轮用哪个搜索服务商（bocha / deepseek / zhipu / tavily / brave / exa）。
+         *
+         * <p>null = 跟随面板「聊天设置 → 联网搜索」的默认服务商。Studio 不自己存
+         * 搜索 key，只把选择透传给面板。
+         */
+        default @Nullable String provider() {
+            return null;
+        }
     }
 
     /**

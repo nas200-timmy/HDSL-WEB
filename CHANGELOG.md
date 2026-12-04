@@ -35,6 +35,14 @@
 - **shell_exec 的结果显示**：执行步骤里此前把所有工具结果都渲染成一段 JSON。现在
   `shell_exec` 单独成块——命令、退出码、解释器、工作目录、stdout 各归各位，被拒/超时/超时
   终止分别给出原因；后端 `ShellTool` 的结果与错误都带上 `command`，刷新后仍能看到跑了什么。
+- **联网搜索能换搜索源**：面板聊天的输入条早就能选搜索服务商，Studio 只有开关，只能跟着
+  面板默认（本机是博查）走，界面上还看不出用的是哪家。现在 Studio 输入条的「联网搜索」
+  按钮与面板一致：关着时点击开启，开着时弹出搜索源菜单（关闭 / 博查 / DeepSeek / 智谱 /
+  Tavily / Brave / Exa，标「使用中」「未配置」），选择随每条消息带给面板；来源卡片标题
+  与设置页都写出实际使用的服务商。key 仍只在面板配置，Studio 只透传选择。
+  链路：`WebSearchSession.provider()` → `WebSearchTool` → `PanelSearch`（请求体加
+  `provider`）→ 面板 `/internal/studio/search` → `ChatService.searchForStudio(…, provider)`。
+  选了 A 却被面板按 B 执行时（例如那家的 key 被删了），结果里带 `requestedProvider` 说明。
 
 ## v0.6.98 — 2026-12-04 · HDSL Studio 正式化、图文实例与品牌运维
 

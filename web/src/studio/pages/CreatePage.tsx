@@ -58,7 +58,7 @@ import {
   StyleIcon,
   TuneIcon,
 } from "../../components/icons";
-import { PopupItem, PopupMenu } from "../../components/PopupMenu";
+import { PopupItem, PopupMenu, PopupSep } from "../../components/PopupMenu";
 import { Markdown } from "../../pages/chat/Markdown";
 import { ModelPicker, type ModelGroup } from "../../pages/chat/ModelPicker";
 
@@ -481,6 +481,11 @@ export default function StudioCreatePage() {
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   /// 会话级联网搜索开关；agent 在这个会话里据此看到 web_search。
   const [webSearch, setWebSearch] = useState(false);
+  /// 这一轮用哪个搜索源；null = 跟随面板默认。与面板聊天一样按请求带，不落会话库。
+  const [searchProvider, setSearchProvider] = useState<string | null>(
+    () => localStorage.getItem("studio.searchProvider") || null
+  );
+  const [searchMenu, setSearchMenu] = useState<HTMLElement | null>(null);
   const [messages, setMessages] = useState<DisplayMessage[]>([]);
   const [directHistory, setDirectHistory] = useState<DisplayMessage[]>([]);
   const [text, setText] = useState("");
@@ -1026,9 +1031,10 @@ export default function StudioCreatePage() {
   // ------------------------------------------------------------ 交互
 
   /// 联网搜索用的是面板的哪个服务商：providers 里有中文名，退化时用 id。
+  const activeSearchProvider = searchProvider ?? searchStatus?.provider ?? null;
   const searchProviderName = searchStatus
-    ? searchStatus.providers?.find((item) => item.id === searchStatus.provider)?.name
-      ?? searchStatus.provider
+    ? searchStatus.providers?.find((item) => item.id === activeSearchProvider)?.name
+      ?? activeSearchProvider
     : null;
   const searchToggleTitle = searchStatus == null
     ? "联网搜索：走面板「聊天设置 → 联网搜索」的服务与 key"
@@ -1036,10 +1042,25 @@ export default function StudioCreatePage() {
       ? `联网搜索未配置：${searchProviderName ?? "面板搜索"} 还没有 key，`
         + "到面板「聊天设置 → 联网搜索」填一个才能搜"
       : webSearch
-        ? `联网搜索已开启：agent 走${searchProviderName}搜索（面板配置，最多 `
-          + `${searchStatus.maxResults} 条）；点击关闭`
-        : `开启联网搜索：agent 走${searchProviderName}搜索（面板配置，最多 `
+        ? `当前搜索源：${searchProviderName}（最多 ${searchStatus.maxResults} 条）；`
+          + "点击更换或关闭"
+        : `开启联网搜索：agent 走${searchProviderName}搜索（最多 `
           + `${searchStatus.maxResults} 条）`;
+
+  /// 选一个搜索源：记住选择并确保开关是开的。null = 关闭联网搜索。
+  const pickSearchProvider = (id: string | null) => {
+    if (id === null) {
+      if (webSearch) toggleWebSearch();
+      return;
+    }
+    setSearchProvider(id);
+    try {
+      localStorage.setItem("studio.searchProvider", id);
+    } catch {
+      /* 存储被禁用也不影响本次选择 */
+    }
+    if (!webSearch) toggleWebSearch();
+  };
 
   /// 联网搜索开关：立即更新 UI；已有会话时落库，失败回滚并说明原因。
   const toggleWebSearch = () => {
@@ -1528,6 +1549,8 @@ export default function StudioCreatePage() {
           n: mode === "image" ? count : undefined,
           quality,
           webSearch,
+          // 没选就传 undefined，面板按它自己的默认服务商搜。
+          searchProvider: webSearch ? searchProvider ?? undefined : undefined,
           ...(!options.appendUser ? { regenerate: true } : {}),
           ...(references.length > 0 ? { references } : {}),
           ...(attachmentBodies.length > 0 ? { attachments: attachmentBodies } : {}),
@@ -2672,7 +2695,14 @@ export default function StudioCreatePage() {
                 aria-pressed={webSearch}
                 title={searchToggleTitle}
                 disabled={sending}
-                onClick={toggleWebSearch}
+                onClick={(event) => {
+                  // 与面板聊天一致：关着就先打开，开着就弹出搜索源菜单。
+                  if (!webSearch) {
+                    toggleWebSearch();
+                    return;
+                  }
+                  setSearchMenu(event.currentTarget);
+                }}
               >
                 <SearchIcon size={16} /> 联网搜索
                 {searchProviderName && (
@@ -2798,6 +2828,47 @@ export default function StudioCreatePage() {
           loadText={loadAttachmentText}
         />
       )}
+
+      {/* 搜索源菜单：关掉 / 换一家。key 都在面板，这里只选。 */}
+      <PopupMenu
+        open={searchMenu !== null}
+        anchor={searchMenu}
+        onClose={() => setSearchMenu(null)}
+      >
+        <PopupItem
+          onClick={() => {
+            pickSearchProvider(null);
+            setSearchMenu(null);
+          }}
+        >
+          关闭联网搜索
+        </PopupItem>
+        <PopupSep />
+        {(searchStatus?.providers ?? []).map((provider) => (
+          <PopupItem
+            key={provider.id}
+            onClick={() => {
+              if (!provider.configured) {
+                setActionError(`${provider.name} 还没配置 key：面板「聊天设置 → 联网搜索」`);
+                setSearchMenu(null);
+                return;
+              }
+              pickSearchProvider(provider.id);
+              setSearchMenu(null);
+            }}
+          >
+            {provider.name}
+            {activeSearchProvider === provider.id
+              ? " · 使用中"
+              : provider.configured ? "" : " · 未配置"}
+          </PopupItem>
+        ))}
+        {(searchStatus?.providers ?? []).length === 0 && (
+          <PopupItem onClick={() => setSearchMenu(null)}>
+            读不到搜索服务列表
+          </PopupItem>
+        )}
+      </PopupMenu>
 
       {/* 会话列表项菜单：重命名 / 删除（双击标题也能重命名）。 */}
       <PopupMenu

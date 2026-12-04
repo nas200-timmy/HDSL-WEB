@@ -787,8 +787,8 @@ export default function StudioSettingsPage() {
               <span className="studio-row-main">
                 <span className="studio-row-title">联网搜索</span>
                 <span className="studio-row-sub">
-                  Studio 不自己存搜索 key：agent 的 web_search 走面板同一个搜索服务，
-                  用的是面板「聊天设置 → 联网搜索」里选的服务商。
+                  Studio 不自己存搜索 key：agent 的 web_search 走面板同一个搜索服务。
+                  这里是面板默认的服务商；输入条上的「联网搜索」按钮可以按会话换一家。
                 </span>
               </span>
               <span className="studio-row-side">

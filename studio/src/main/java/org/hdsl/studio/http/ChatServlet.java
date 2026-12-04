@@ -584,6 +584,9 @@ public final class ChatServlet extends HttpServlet {
         // 请求没带的选择，沿用会话上次的选择；再退回「模型管理」的默认文生图。
         boolean webSearch = body.has("webSearch") && body.get("webSearch").isJsonPrimitive()
                 && body.get("webSearch").getAsBoolean();
+        // 输入条选的搜索源（bocha/deepseek/...）；不落库，每轮随请求带，
+        // 与面板聊天的行为一致。null = 跟随面板「聊天设置 → 联网搜索」的默认。
+        String searchProvider = str(body, "searchProvider");
         if (conversationId != null) {
             JsonObject existing = null;
             try {
@@ -751,9 +754,15 @@ public final class ChatServlet extends HttpServlet {
             // agent 循环里的后续工具立即读到新值，DB 里也同步更新。
             Tool.MediaSession mediaSession = new ConversationMediaSession(
                     db, conversationId, mediaProvider, mediaModel);
+            final String searchPick = searchProvider;
+            Tool.WebSearchSession searchSession = new Tool.WebSearchSession() {
+                @Override public boolean enabled() { return searchEnabled; }
+
+                @Override public String provider() { return searchPick; }
+            };
             agent.run(llmService, history,
                     new Tool.ToolContext(identity, projectId, null, mediaProvider, mediaModel,
-                            mediaSession, () -> searchEnabled),
+                            mediaSession, searchSession),
                     sink, extraInstruction, reasoningEffort, llmModel);
             saveMessage(conversationId, "assistant", full.toString(),
                     reasoning.isEmpty() ? null : reasoning.toString(),
