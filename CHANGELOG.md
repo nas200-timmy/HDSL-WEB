@@ -2,6 +2,26 @@
 
 版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)；每条记录「改了什么」与「为什么」。
 
+## 未发布 · 百炼图片接口按模型分流
+
+### HDSL Studio
+
+- **百炼图片按模型分流**：百炼有两套生图接口，请求体与响应体都不同——经典文生图
+  `text2image/image-synthesis`（异步，带 `X-DashScope-Async: enable`，`input.prompt`，
+  返回 `task_id` 再轮询 `results[].url`）与多模态生成
+  `multimodal-generation/generation`（同步，**不带**异步头，`input.messages`，直接返回
+  `choices[].message.content[].image`）。此前百炼供应商只走前者，于是
+  `wan2.7-image`、`wan3.x`、`qwen-image-*` 这批新一代模型全部不可用：text2image 收它们
+  报 `url error`，多模态端点又只认 `input.messages`。现在按模型分流（`wanx2.x` 与
+  `wan2.5-t2i-*` 走经典文生图，`wan2.7` 及以后、`wan3.x`、`qwen-image-*` 走多模态），
+  两种响应形状都能解析。
+- **形态错配自动换一种重试**：`url error`、`does not support asynchronous calls`、
+  `Field required: input.messages`、`Model not exist` 这几类属于「这个端点/形态不认这个
+  模型」，会换另一种形态重试一次；鉴权、余额、限速等错误直接抛出，不做无谓重试。
+- **文档订正**：`docs/providers.md` 原写百炼图片走 `/compatible-mode/v1/images/generations`，
+  实测该路径在百炼站返回 404 空响应（百炼的 OpenAI 兼容层只覆盖聊天，没有图片路径）。
+  文档与供应商实现现已统一到两套原生接口，并补上形态对照表。
+
 ## v0.6.98 — 2026-12-04 · HDSL Studio 正式化、图文实例与品牌运维
 
 > HDSL Studio 随面板正式发布：后端仍是品牌实例（`studio/` 源码树打出的 `studio.jar`

@@ -1,20 +1,22 @@
 # 图像 / 视频 API 对接
 
 Studio 的所有媒体供应商都是**原生 HTTP**，不依赖任何外部 CLI。市面上的 API
-形态基本是三类：
+形态基本是四类：
 
-1. **OpenAI 兼容同步**：`POST /v1/images/generations`，一次返回图片（百炼、
-   SiliconFlow、OpenAI、多数聚合网关）。
+1. **OpenAI 兼容同步**：`POST /v1/images/generations`，一次返回图片
+   （SiliconFlow、OpenAI、多数聚合网关）。
 2. **异步任务**：`POST` 建任务拿 id → `GET` 轮询 → 下载 URL（阿里万相、
-   火山方舟、Runway、Luma、Vidu、MiniMax、PixVerse）。
-3. **队列 / 特殊鉴权**：fal 的 `queue.fal.run`、可灵的 AK/SK + JWT 签名。
+   火山方舟、Runway、Luma、Vidu、MiniMax、PixVerse、百炼经典文生图）。
+3. **多模态生成同步**：`POST /api/v1/services/aigc/multimodal-generation/generation`，
+   请求体是 `input.messages`，一次返回图片 URL（百炼新一代模型、千问 MaaS 图片）。
+4. **队列 / 特殊鉴权**：fal 的 `queue.fal.run`、可灵的 AK/SK + JWT 签名。
 
 ## 已原生接入
 
 | 供应商 | 能力 | 建任务 | 轮询 | 鉴权 |
 |---|---|---|---|---|
 | 千问 MaaS（订阅 `qianwen` / 按量 `qianwen-paid`） | T2I/T2V/I2V/FLF2V | `/api/v1/services/aigc/video-generation/video-synthesis`；图片 `/api/v1/services/aigc/multimodal-generation/generation` | `GET /api/v1/tasks/{id}` | `Bearer` |
-| 阿里云百炼 | T2I | `/compatible-mode/v1/images/generations` | 同步 | `Bearer` |
+| 阿里云百炼 | T2I | 经典文生图 `/api/v1/services/aigc/text2image/image-synthesis`；新一代模型 `/api/v1/services/aigc/multimodal-generation/generation` | 经典文生图 `GET /api/v1/tasks/{id}`；多模态同步 | `Bearer` |
 | 火山方舟（Seedance） | T2V | `/api/v3/contents/generations/tasks` | `GET .../tasks/{id}` | `Bearer` |
 | Runway | T2V/T2I | `/v1/text_to_video`、`/v1/text_to_image` | `GET /v1/tasks/{id}` | `Bearer` + `X-Runway-Version` |
 | Luma（Ray） | T2V | `/dream-machine/v1/generations` | `GET .../generations/{id}` | `Bearer` |
@@ -28,6 +30,27 @@ Studio 的所有媒体供应商都是**原生 HTTP**，不依赖任何外部 CLI
 
 对应实现：`studio/src/main/java/org/hdsl/studio/provider/`（`qianwen`、`bailian`、
 `preset`、`minimax`、`fal`、`siliconflow`、`comfyui`）。
+
+## 阿里云百炼（两套接口，不能互换）
+
+百炼的图片接口按模型分成两套，请求体和响应体都不同，混用会撞到固定报错：
+
+| 形态 | 端点 | 头 | 请求体 | 响应 |
+|---|---|---|---|---|
+| 经典文生图（异步） | `POST /api/v1/services/aigc/text2image/image-synthesis` | `X-DashScope-Async: enable` | `input.prompt` | `output.task_id` → `GET /api/v1/tasks/{id}` → `output.results[].url` |
+| 多模态生成（同步） | `POST /api/v1/services/aigc/multimodal-generation/generation` | **不带**异步头 | `input.messages` | `output.choices[0].message.content[].image` |
+
+- 走哪一套由模型决定：`wanx2.x`、`wan2.5-t2i-*` 走经典文生图；`wan2.7-image` 及
+  以后、`wan3.x`、`qwen-image-*` 走多模态生成。
+- 错配的报错：`url error`（text2image 收新一代模型）、`current user api does not
+  support asynchronous calls`（多模态带异步头）、`Field required: input.messages`
+  （多模态收 `input.prompt`）。供应商会在这三类报错时换另一种形态重试一次，其余
+  错误（鉴权、余额、限速）直接抛出。
+- **百炼没有 OpenAI 兼容的 `/images/generations`**：在 `dashscope.aliyuncs.com`
+  上该路径返回 404 空响应；百炼的 OpenAI 兼容层只覆盖聊天。模型目录仍然走兼容
+  模式的 `/compatible-mode/v1/models`（只读目录）。
+- Token Plan 网关（`token-plan.cn-beijing.maas.aliyuncs.com`）与百炼标准站形状
+  一致：多模态端点同步调用，经典文生图端点异步调用。
 
 ## MiniMax H3 Image（面板账户自动继承）
 
