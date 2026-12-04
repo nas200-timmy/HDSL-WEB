@@ -33,6 +33,8 @@ import {
   type JobMedia, type JobMediaGroup,
 } from "../jobMedia";
 import { MediaViewer, type MediaViewerItem } from "../MediaViewer";
+import { MediaModelPicker, type MediaModelOption } from "../MediaModelPicker";
+import { ShellStep, shellCommandSummary, shellStepState } from "../ShellStep";
 import { AttachmentChips } from "../../pages/chat/AttachmentChips";
 import { AttachmentPreview } from "../../pages/chat/AttachmentPreview";
 import { readAttachmentPreview } from "../../pages/chat/attachmentPreviewSetting";
@@ -1774,7 +1776,7 @@ export default function StudioCreatePage() {
 
   // 图片/视频模型分开列：当前是图片创作就只给图片模型，视频创作只给视频模型，
   // 避免「进了视频创作还在挑图片模型」。
-  const allMediaModels = providers.flatMap((provider) => {
+  const allMediaModels: MediaModelOption[] = providers.flatMap((provider) => {
     const pulledImage = (provider.pulled ?? []).filter((model) => model.kind === "image");
     const pulledVideo = (provider.pulled ?? []).filter((model) => model.kind === "video");
     const imageIds = pulledImage.length > 0
@@ -1786,12 +1788,16 @@ export default function StudioCreatePage() {
     return [
       ...imageIds.map((id) => ({
         key: `${provider.id}|${id}`,
-        label: `${providerLabel(provider.id)} / ${id} · 图片`,
+        provider: provider.id,
+        providerLabel: providerLabel(provider.id),
+        model: id,
         kind: "image" as const,
       })),
       ...videoIds.map((id) => ({
         key: `${provider.id}|${id}`,
-        label: `${providerLabel(provider.id)} / ${id} · 视频`,
+        provider: provider.id,
+        providerLabel: providerLabel(provider.id),
+        model: id,
         kind: "video" as const,
       })),
     ];
@@ -2371,12 +2377,24 @@ export default function StudioCreatePage() {
                         <details className="studio-step" key={index}>
                           <summary>
                             <span className="studio-step-index">{index + 1}</span>
-                            <span className="studio-step-name">{TOOL_LABEL[tool.name] ?? tool.name}</span>
-                            <span className="studio-step-state">完成 · 查看结果</span>
+                            <span className="studio-step-name">
+                              {tool.name === "shell_exec"
+                                ? shellCommandSummary(tool.result ?? {})
+                                : TOOL_LABEL[tool.name] ?? tool.name}
+                            </span>
+                            <span className="studio-step-state">
+                              {tool.name === "shell_exec"
+                                ? shellStepState(tool.result ?? {})
+                                : "完成 · 查看结果"}
+                            </span>
                           </summary>
-                          <pre className="studio-step-result">
-                            {JSON.stringify(tool.result ?? {}, null, 2)}
-                          </pre>
+                          {tool.name === "shell_exec" ? (
+                            <ShellStep result={tool.result ?? {}} />
+                          ) : (
+                            <pre className="studio-step-result">
+                              {JSON.stringify(tool.result ?? {}, null, 2)}
+                            </pre>
+                          )}
                         </details>
                       ))}
                     </div>
@@ -2647,17 +2665,17 @@ export default function StudioCreatePage() {
               </div>
             )}
 
-            <label className="studio-field">
+            <div className="studio-field studio-field-media">
               <span>媒体模型</span>
-              <select value={mediaPick} onChange={(event) => pickMedia(event.target.value)}>
-                <option value="">默认{mode === "image" ? "图片" : "视频"}模型</option>
-                {mediaModels.map((model) => (
-                  <option key={model.key} value={model.key}>
-                    {model.label}
-                  </option>
-                ))}
-              </select>
-            </label>
+              <MediaModelPicker
+                options={mediaModels}
+                value={mediaPick}
+                kind={mode}
+                disabled={sending}
+                onPick={pickMedia}
+                onManage={() => navigate(`/studio/${instanceId}/settings`)}
+              />
+            </div>
 
             {!isMobile && paramFields}
 

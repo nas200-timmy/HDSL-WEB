@@ -15,6 +15,53 @@ interface Feedback {
   text: string;
 }
 
+/// 设置分区。左侧二级列表直接切分区，不再是「点了往下滚」的跳转。
+type SectionId = "llm" | "providers" | "agent" | "chat";
+
+const SECTIONS: { key: SectionId; label: string }[] = [
+  { key: "llm", label: "语言模型" },
+  { key: "providers", label: "媒体供应商" },
+  { key: "agent", label: "Agent 权限" },
+  { key: "chat", label: "对话与上下文" },
+];
+
+/// agent 权限（shell 模式、白名单、审批、工具开关）。
+interface AgentPolicy {
+  shellMode: "off" | "allowlist" | "all";
+  allowlist: string;
+  timeoutSeconds: string;
+  disabledTools: string;
+  approvalMode: "sensitive" | "always" | "never";
+  workspace: string;
+  shellRuntime: string;
+}
+
+interface AgentToolInfo {
+  name: string;
+  description: string;
+  costsMoney: boolean;
+  enabled: boolean;
+}
+
+interface AuditEntry {
+  action: string;
+  subject: string;
+  detail: string;
+  createdAt: number;
+}
+
+const SHELL_MODES: { key: AgentPolicy["shellMode"]; label: string; hint: string }[] = [
+  { key: "off", label: "关闭", hint: "agent 不能执行任何命令（默认）" },
+  { key: "allowlist", label: "白名单", hint: "只放行白名单里的命令；管道、重定向、拼接一律拒绝" },
+  { key: "all", label: "全部放行", hint: "任意命令都能跑；敏感命令仍按审批策略过人工" },
+];
+
+const APPROVAL_MODES: { key: AgentPolicy["approvalMode"]; label: string; hint: string }[] = [
+  { key: "sensitive", label: "敏感命令才问", hint: "删除、权限、密钥、外传这类命令要人工批准" },
+  { key: "always", label: "每次都问", hint: "每条命令都要人工批准" },
+  { key: "never", label: "不问", hint: "不弹审批卡；只在完全放行模式下有意义" },
+];
+
 const EMPTY_DRAFT: Draft = { key: "", baseUrl: "" };
 
 const KIND_LABEL: Record<string, string> = {
@@ -50,6 +97,14 @@ export default function StudioSettingsPage() {
   const [busy, setBusy] = useState<Record<string, boolean>>({});
   const [feedback, setFeedback] = useState<Record<string, Feedback>>({});
   const [pulled, setPulled] = useState<Record<string, string>>({});
+  const [section, setSection] = useState<SectionId>("llm");
+  const [policy, setPolicy] = useState<AgentPolicy | null>(null);
+  const [agentTools, setAgentTools] = useState<AgentToolInfo[]>([]);
+  const [audit, setAudit] = useState<AuditEntry[]>([]);
+  const [allowDraft, setAllowDraft] = useState("");
+  const [timeoutDraft, setTimeoutDraft] = useState("20");
+  const [savingPolicy, setSavingPolicy] = useState(false);
+  const [policyNote, setPolicyNote] = useState<Feedback | null>(null);
 
   const loadProviders = () =>
     api
@@ -63,6 +118,28 @@ export default function StudioSettingsPage() {
       .then((list) => setServices(Array.isArray(list) ? list : []))
       .catch(() => setServices([]));
 
+  const loadPolicy = () =>
+    api
+      .get<AgentPolicy>("agent/policy")
+      .then((next) => {
+        setPolicy(next);
+        setAllowDraft(next.allowlist ?? "");
+        setTimeoutDraft(next.timeoutSeconds ?? "20");
+      })
+      .catch(() => setPolicy(null));
+
+  const loadAgentTools = () =>
+    api
+      .get<{ tools?: AgentToolInfo[] }>("agent/tools")
+      .then((res) => setAgentTools(res.tools ?? []))
+      .catch(() => setAgentTools([]));
+
+  const loadAudit = () =>
+    api
+      .get<{ entries?: AuditEntry[] }>("agent/audit?limit=30")
+      .then((res) => setAudit(res.entries ?? []))
+      .catch(() => setAudit([]));
+
   useEffect(() => {
     Promise.all([
       loadProviders(),
@@ -74,6 +151,14 @@ export default function StudioSettingsPage() {
       })
       .finally(() => setLoading(false));
   }, [api]);
+
+  // Agent 权限分区按需再拉：首屏不用等这一堆请求。
+  useEffect(() => {
+    if (section !== "agent") return;
+    void loadPolicy();
+    void loadAgentTools();
+    void loadAudit();
+  }, [section]);
 
   const toggleDirectInContext = async (next: boolean) => {
     const previous = chatSettings;
@@ -90,6 +175,43 @@ export default function StudioSettingsPage() {
     } finally {
       setSavingChat(false);
     }
+  };
+
+  const savePolicy = async (patch: Record<string, unknown>) => {
+    setSavingPolicy(true);
+    setPolicyNote(null);
+    try {
+      await api.post("agent/policy", patch);
+      setPolicyNote({ tone: "ok", text: "已保存，立即生效" });
+      await Promise.all([loadPolicy(), loadAgentTools()]);
+    } catch (error) {
+      setPolicyNote({ tone: "error", text: `保存失败：${(error as Error).message}` });
+    } finally {
+      setSavingPolicy(false);
+    }
+  };
+
+  /// 工具开关：disabledTools 是一份逗号分隔的停用名单。
+  const toggleTool = (name: string, enabled: boolean) => {
+    const disabled = new Set(
+      (policy?.disabledTools ?? "")
+        .split(",")
+        .map((item) => item.trim())
+        .filter(Boolean)
+    );
+    if (enabled) disabled.delete(name);
+    else disabled.add(name);
+    void savePolicy({ disabledTools: [...disabled] });
+  };
+
+  const saveAllowlist = () => {
+    void savePolicy({ allowlist: allowDraft });
+  };
+
+  const saveTimeout = () => {
+    const seconds = Math.max(1, Math.min(120, Number(timeoutDraft) || 20));
+    setTimeoutDraft(String(seconds));
+    void savePolicy({ timeoutSeconds: seconds });
   };
 
   const testService = async (service: LlmProfileInfo) => {
@@ -263,37 +385,23 @@ export default function StudioSettingsPage() {
     );
   }
 
-  const jumpTo = (id: string) => {
-    document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
-  };
-
   return (
     <>
       <StudioSecondary>
         <div className="studio-secondary-panel">
           <div className="studio-secondary-section">
             <div className="studio-secondary-label">设置分区</div>
-            <button
-              type="button"
-              className="studio-side-item"
-              onClick={() => jumpTo("studio-settings-llm")}
-            >
-              <span>语言模型</span>
-            </button>
-            <button
-              type="button"
-              className="studio-side-item"
-              onClick={() => jumpTo("studio-settings-providers")}
-            >
-              <span>媒体供应商</span>
-            </button>
-            <button
-              type="button"
-              className="studio-side-item"
-              onClick={() => jumpTo("studio-settings-chat")}
-            >
-              <span>对话与上下文</span>
-            </button>
+            {SECTIONS.map((entry) => (
+              <button
+                key={entry.key}
+                type="button"
+                className={`studio-side-item${section === entry.key ? " is-active" : ""}`}
+                aria-pressed={section === entry.key}
+                onClick={() => setSection(entry.key)}
+              >
+                <span>{entry.label}</span>
+              </button>
+            ))}
           </div>
           <div className="studio-secondary-hint">
             账户与 key 统一在面板里管理，Studio 启动时继承。
@@ -303,7 +411,8 @@ export default function StudioSettingsPage() {
 
       <div className="studio-settings">
       {/* 语言模型（继承自面板） */}
-      <section className="card studio-section" id="studio-settings-llm">
+      {section === "llm" && (
+      <section className="card studio-section">
         <header className="studio-section-head">
           <div>
             <h3>语言模型（继承自面板）</h3>
@@ -399,9 +508,11 @@ export default function StudioSettingsPage() {
           </div>
         )}
       </section>
+      )}
 
       {/* 媒体供应商 */}
-      <section className="card studio-section" id="studio-settings-providers">
+      {section === "providers" && (
+      <section className="card studio-section">
         <header className="studio-section-head">
           <div>
             <h3>媒体供应商</h3>
@@ -489,9 +600,11 @@ export default function StudioSettingsPage() {
           );
         })}
       </section>
+      )}
 
       {/* 对话与上下文 */}
-      <section className="card studio-section" id="studio-settings-chat">
+      {section === "chat" && (
+      <section className="card studio-section">
         <header className="studio-section-head">
           <div>
             <h3>对话与上下文</h3>
@@ -528,6 +641,205 @@ export default function StudioSettingsPage() {
         </div>
         {feedback.chat && <div className={`studio-note is-${feedback.chat.tone}`}>{feedback.chat.text}</div>}
       </section>
+      )}
+
+      {/* Agent 权限 */}
+      {section === "agent" && (
+      <section className="card studio-section">
+        <header className="studio-section-head">
+          <div>
+            <h3>Agent 权限</h3>
+            <p className="studio-muted">
+              agent 的「手」：能不能执行命令、哪些命令要人工批准、哪些工具可用。
+              改动立即生效。
+            </p>
+          </div>
+          {policy && <span className="studio-chip">工作目录 {policy.workspace}</span>}
+          {policy && <span className="studio-chip">解释器 {policy.shellRuntime}</span>}
+        </header>
+
+        {!policy ? (
+          <div className="studio-empty">读不到 agent 权限设置，实例可能还没起来。</div>
+        ) : (
+          <>
+            <div className="studio-chat-settings-row">
+              <span className="studio-row-main">
+                <span className="studio-row-title">命令执行</span>
+                <span className="studio-row-sub">
+                  关闭时 agent 只能用创作工具；白名单按命令首词精确匹配（可写
+                  <code>git status</code> 这样的子命令）。管道、重定向、命令拼接在白名单模式下
+                  一律拒绝。
+                </span>
+              </span>
+              <span className="studio-row-side">
+                <div className="studio-mode-picker">
+                  {SHELL_MODES.map((entry) => (
+                    <button
+                      key={entry.key}
+                      type="button"
+                      className={`studio-mode-chip${policy.shellMode === entry.key ? " is-active" : ""}`}
+                      aria-pressed={policy.shellMode === entry.key}
+                      title={entry.hint}
+                      disabled={savingPolicy}
+                      onClick={() => void savePolicy({ shellMode: entry.key })}
+                    >
+                      {entry.label}
+                    </button>
+                  ))}
+                </div>
+              </span>
+            </div>
+            <div className="studio-note is-info">
+              {SHELL_MODES.find((entry) => entry.key === policy.shellMode)?.hint}
+            </div>
+
+            {policy.shellMode === "allowlist" && (
+              <div className="studio-allowlist">
+                <div className="studio-row-title">命令白名单</div>
+                <p className="studio-muted">
+                  一行一条，<code>#</code> 开头是注释。匹配规则：命令完全等于该行，或以该行加空格开头。
+                </p>
+                <textarea
+                  className="studio-input studio-allowlist-input"
+                  rows={6}
+                  placeholder={"# 允许的只读命令\ngit status\nls\ncat"}
+                  value={allowDraft}
+                  onChange={(event) => setAllowDraft(event.target.value)}
+                />
+                <button
+                  className="btn btn-primary"
+                  disabled={savingPolicy}
+                  onClick={() => void saveAllowlist()}
+                >
+                  保存白名单
+                </button>
+              </div>
+            )}
+
+            <div className="studio-chat-settings-row">
+              <span className="studio-row-main">
+                <span className="studio-row-title">命令审批</span>
+                <span className="studio-row-sub">
+                  敏感命令（删除、权限、密钥、外传、提权等）在执行前挂起等人工批准。
+                </span>
+              </span>
+              <span className="studio-row-side">
+                <div className="studio-mode-picker">
+                  {APPROVAL_MODES.map((entry) => (
+                    <button
+                      key={entry.key}
+                      type="button"
+                      className={`studio-mode-chip${policy.approvalMode === entry.key ? " is-active" : ""}`}
+                      aria-pressed={policy.approvalMode === entry.key}
+                      title={entry.hint}
+                      disabled={savingPolicy}
+                      onClick={() => void savePolicy({ approvalMode: entry.key })}
+                    >
+                      {entry.label}
+                    </button>
+                  ))}
+                </div>
+              </span>
+            </div>
+
+            <div className="studio-chat-settings-row">
+              <span className="studio-row-main">
+                <span className="studio-row-title">命令超时</span>
+                <span className="studio-row-sub">
+                  超时后强制终止进程，输出照常返回。范围 1–120 秒。
+                </span>
+              </span>
+              <span className="studio-row-side">
+                <input
+                  className="studio-input studio-narrow-input"
+                  type="number"
+                  min={1}
+                  max={120}
+                  value={timeoutDraft}
+                  onChange={(event) => setTimeoutDraft(event.target.value)}
+                />
+                <span className="studio-muted" style={{ fontSize: 12 }}>秒</span>
+                <button
+                  className="btn btn-text"
+                  disabled={savingPolicy}
+                  onClick={() => void saveTimeout()}
+                >
+                  保存
+                </button>
+              </span>
+            </div>
+
+            <div className="studio-list studio-tool-list">
+              <div className="studio-row studio-row-block">
+                <div className="studio-row-main">
+                  <span className="studio-row-title">可用工具</span>
+                  <span className="studio-row-sub">
+                    关掉的工具不会出现在 agent 的工具列表里，模型也看不到它的说明。
+                  </span>
+                </div>
+              </div>
+              {agentTools.length === 0 && (
+                <div className="studio-empty">没有读到工具清单。</div>
+              )}
+              {agentTools.map((tool) => (
+                <div className="studio-row" key={tool.name}>
+                  <span className="studio-row-main">
+                    <span className="studio-row-title">
+                      {tool.name}
+                      {tool.costsMoney && <span className="studio-chip">花钱</span>}
+                    </span>
+                    <span className="studio-row-sub">{tool.description}</span>
+                  </span>
+                  <span className="studio-row-side">
+                    <span className="studio-muted" style={{ fontSize: 12 }}>
+                      {tool.enabled ? "已启用" : "已停用"}
+                    </span>
+                    <button
+                      type="button"
+                      className={`switch${tool.enabled ? " on" : ""}`}
+                      role="switch"
+                      aria-checked={tool.enabled}
+                      aria-label={`${tool.name} ${tool.enabled ? "已启用" : "已停用"}`}
+                      title={tool.enabled ? "点击停用" : "点击启用"}
+                      style={{ border: 0, padding: 0 }}
+                      disabled={savingPolicy}
+                      onClick={() => toggleTool(tool.name, !tool.enabled)}
+                    />
+                  </span>
+                </div>
+              ))}
+            </div>
+
+            <div className="studio-list studio-audit-list">
+              <div className="studio-row studio-row-block">
+                <div className="studio-row-main">
+                  <span className="studio-row-title">最近执行记录</span>
+                  <span className="studio-row-sub">命令执行与审批都会落审计。</span>
+                </div>
+                <span className="studio-row-side">
+                  <button className="btn btn-text" onClick={() => void loadAudit()}>
+                    刷新
+                  </button>
+                </span>
+              </div>
+              {audit.length === 0 && <div className="studio-empty">还没有执行记录。</div>}
+              {audit.map((entry, index) => (
+                <div className="studio-row" key={`${entry.createdAt}-${index}`}>
+                  <span className="studio-row-main">
+                    <span className="studio-row-title">{entry.subject || entry.action}</span>
+                    <span className="studio-row-sub">
+                      {entry.action} · {new Date(entry.createdAt).toLocaleString("zh-CN")}
+                    </span>
+                  </span>
+                </div>
+              ))}
+            </div>
+
+            {policyNote && <div className={`studio-note is-${policyNote.tone}`}>{policyNote.text}</div>}
+          </>
+        )}
+      </section>
+      )}
       </div>
     </>
   );

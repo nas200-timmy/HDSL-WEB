@@ -1731,6 +1731,332 @@
   flex: 1 1 180px;
 }
 
+/* ---------------- shell_exec 的结果块 ---------------- */
+
+/* 命令行：$ 提示符 + 等宽命令，超长省略号。 */
+.studio-shell-cmd {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 4px;
+  background: var(--monet-surface);
+  border: 1px solid var(--monet-outline-variant);
+  font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.studio-shell-prompt {
+  color: var(--monet-primary);
+  font-weight: 700;
+  flex: 0 0 auto;
+}
+
+.studio-shell-cmd-text {
+  flex: 1;
+  min-width: 0;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+/* 退出码 / 解释器 / 工作目录。 */
+.studio-shell-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.studio-shell-cwd {
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 未执行：权限拒绝、超时、用户拒绝。 */
+.studio-shell-error {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-top: 6px;
+  flex-wrap: wrap;
+}
+
+.studio-shell-error-text {
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--monet-error);
+}
+
+/* stdout / stderr：保留换行，长输出可滚动。 */
+.studio-shell-output {
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  border-radius: 4px;
+  background: var(--monet-surface);
+  border: 1px solid var(--monet-outline-variant);
+  font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 320px;
+  overflow: auto;
+}
+
+.studio-shell-empty,
+.studio-shell-truncated {
+  margin-top: 6px;
+  font-size: 12px;
+}
+
+/* ---------------- 媒体模型选择器 ---------------- */
+
+/* 按钮：当前选中（模型名 + 供应商）直接写在按钮上，不用点开才知道用的哪个。 */
+.studio-media-picker {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 260px;
+  padding: 6px 10px;
+  border: 1px solid var(--monet-outline-variant);
+  border-radius: 6px;
+  background: var(--monet-surface);
+  color: var(--monet-on-surface);
+  cursor: pointer;
+  text-align: left;
+}
+
+.studio-media-picker:hover:not(:disabled) {
+  border-color: var(--monet-primary);
+}
+
+.studio-media-picker:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.studio-media-picker-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 1px;
+}
+
+.studio-media-picker-label {
+  font-size: 12.5px;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.studio-media-picker-provider {
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--monet-on-surface-variant);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.studio-media-popup {
+  width: 340px;
+  max-width: calc(100vw - 16px);
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.studio-media-popup-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--monet-outline-variant);
+  color: var(--monet-on-surface-variant);
+}
+
+.studio-media-popup-head input {
+  flex: 1;
+  border: 0;
+  background: transparent;
+  color: var(--monet-on-surface);
+  font-size: 13px;
+  outline: none;
+}
+
+.studio-media-popup-list {
+  max-height: 320px;
+  overflow-y: auto;
+  padding: 4px;
+}
+
+.studio-media-popup-empty {
+  padding: 14px 10px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--monet-on-surface-variant);
+}
+
+.studio-media-popup-group + .studio-media-popup-group {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--monet-outline-variant);
+}
+
+.studio-media-popup-group-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  color: var(--monet-on-surface-variant);
+  font-size: 11.5px;
+}
+
+.studio-media-popup-group-label {
+  font-weight: 600;
+}
+
+.studio-media-popup-count {
+  margin-left: auto;
+  opacity: 0.7;
+}
+
+.studio-media-popup-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 6px;
+  border-radius: 4px;
+  text-align: left;
+  color: var(--monet-on-surface);
+}
+
+.studio-media-popup-item:hover {
+  background: var(--monet-on-surface-variant-transparent-38);
+}
+
+.studio-media-popup-item.is-selected {
+  background: var(--monet-primary-container);
+  color: var(--monet-primary);
+}
+
+.studio-media-popup-id {
+  flex: 1;
+  min-width: 0;
+  font-size: 12.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.studio-media-popup-meta {
+  font-size: 11px;
+  color: var(--monet-on-surface-variant);
+  white-space: nowrap;
+}
+
+.studio-media-popup-foot {
+  border-top: 1px solid var(--monet-outline-variant);
+  padding: 6px;
+}
+
+.studio-media-popup-foot button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: 4px;
+  font-size: 12.5px;
+  color: var(--monet-on-surface);
+}
+
+.studio-media-popup-foot button:hover {
+  background: var(--monet-on-surface-variant-transparent-38);
+}
+
+/* ---------------- Agent 权限分区 ---------------- */
+
+/* 分段选择（命令模式 / 审批模式）：互斥的一组按钮，选中项用主色描边。 */
+.studio-mode-picker {
+  display: inline-flex;
+  gap: 4px;
+  padding: 2px;
+  border: 1px solid var(--monet-outline-variant);
+  border-radius: 999px;
+  background: var(--monet-surface);
+}
+
+.studio-mode-chip {
+  border: 0;
+  background: transparent;
+  color: var(--monet-on-surface-variant);
+  font-size: 12px;
+  line-height: 20px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.studio-mode-chip:hover:not(:disabled) {
+  color: var(--monet-on-surface);
+}
+
+.studio-mode-chip.is-active {
+  background: var(--monet-primary-container);
+  color: var(--monet-primary);
+  font-weight: 600;
+}
+
+.studio-mode-chip:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* 白名单输入框：等宽、保留缩进，每行一条命令。 */
+.studio-allowlist {
+  margin: 10px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--monet-outline-variant);
+  border-radius: 6px;
+  background: var(--monet-surface-container-low);
+}
+
+.studio-allowlist-input {
+  margin: 6px 0 8px;
+  font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 12.5px;
+  line-height: 1.6;
+  resize: vertical;
+}
+
+/* 窄输入框（超时秒数）。 */
+.studio-narrow-input {
+  width: 84px;
+  flex: 0 0 auto;
+}
+
+/* 工具开关与审计记录：列表之间留一点呼吸。 */
+.studio-tool-list,
+.studio-audit-list {
+  margin-top: 14px;
+}
+
+.studio-tool-list .studio-row-title {
+  gap: 6px;
+}
+
+.studio-tool-list .studio-row-sub,
+.studio-audit-list .studio-row-sub {
+  font-size: 12px;
+  line-height: 1.5;
+}
+
 /* 思考过程：默认折叠，点开看完整 reasoning */
 .chat-reasoning {
   width: 100%;
@@ -2679,6 +3005,10 @@
     min-height: 44px;
   }
 
+  .studio-shell .studio-media-picker {
+    min-height: 44px;
+  }
+
   .studio-shell .chat-msg-action,
   .studio-shell .chat-msg-menu,
   .studio-shell .chat-foot-btn {
@@ -2748,6 +3078,14 @@
     min-width: 0;
     min-height: 36px;
     justify-content: space-between;
+  }
+
+  .studio-shell .studio-field .studio-media-picker {
+    flex: 1 1 auto;
+    width: auto;
+    max-width: none;
+    min-width: 0;
+    min-height: 36px;
   }
 
   .studio-shell .studio-composer-spacer {
