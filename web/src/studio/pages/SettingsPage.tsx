@@ -4,6 +4,8 @@ import { useEffect, useState } from "react";
 import { StudioSecondary, useStudio } from "../StudioContext";
 import { providerLabel, type ChatSettings, type LlmProfileInfo, type ProviderInfo } from "../studioApi";
 import { AddIcon, DeleteIcon, RefreshIcon } from "../../components/icons";
+import { api as panelApi } from "../../api";
+import type { ChatSearchStatus } from "../../types";
 
 interface Draft {
   key: string;
@@ -62,6 +64,12 @@ const APPROVAL_MODES: { key: AgentPolicy["approvalMode"]; label: string; hint: s
   { key: "never", label: "不问", hint: "不弹审批卡；只在完全放行模式下有意义" },
 ];
 
+/// 服务商的中文名：providers 里有展示名，退化时用 id。
+function searchProviderName(status: ChatSearchStatus): string {
+  return status.providers?.find((item) => item.id === status.provider)?.name
+    ?? status.provider;
+}
+
 const EMPTY_DRAFT: Draft = { key: "", baseUrl: "" };
 
 const KIND_LABEL: Record<string, string> = {
@@ -101,6 +109,7 @@ export default function StudioSettingsPage() {
   const [policy, setPolicy] = useState<AgentPolicy | null>(null);
   const [agentTools, setAgentTools] = useState<AgentToolInfo[]>([]);
   const [audit, setAudit] = useState<AuditEntry[]>([]);
+  const [searchStatus, setSearchStatus] = useState<ChatSearchStatus | null>(null);
   const [allowDraft, setAllowDraft] = useState("");
   const [timeoutDraft, setTimeoutDraft] = useState("20");
   const [savingPolicy, setSavingPolicy] = useState(false);
@@ -158,6 +167,11 @@ export default function StudioSettingsPage() {
     void loadPolicy();
     void loadAgentTools();
     void loadAudit();
+    // 联网搜索是面板的设置，Studio 只读出来展示：用的是哪家、配没配 key。
+    panelApi.chat
+      .searchStatus()
+      .then(setSearchStatus)
+      .catch(() => setSearchStatus(null));
   }, [section]);
 
   const toggleDirectInContext = async (next: boolean) => {
@@ -766,6 +780,28 @@ export default function StudioSettingsPage() {
                 >
                   保存
                 </button>
+              </span>
+            </div>
+
+            <div className="studio-chat-settings-row">
+              <span className="studio-row-main">
+                <span className="studio-row-title">联网搜索</span>
+                <span className="studio-row-sub">
+                  Studio 不自己存搜索 key：agent 的 web_search 走面板同一个搜索服务，
+                  用的是面板「聊天设置 → 联网搜索」里选的服务商。
+                </span>
+              </span>
+              <span className="studio-row-side">
+                <span className="studio-muted" style={{ fontSize: 12 }}>
+                  {searchStatus == null
+                    ? "读不到状态"
+                    : `${searchProviderName(searchStatus)} · ${
+                        searchStatus.configured ? "已配置" : "未配置 key"
+                      } · 最多 ${searchStatus.maxResults} 条`}
+                </span>
+                <a className="btn btn-text" href="/chat/settings" target="_blank" rel="noreferrer">
+                  面板搜索设置
+                </a>
               </span>
             </div>
 

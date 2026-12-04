@@ -26,8 +26,9 @@ import {
   uploadChatAttachment,
 } from "../studioApi";
 import type {
-  ChatAttachment, ChatModelCapabilities, ChatModelInfo, ChatSearchHit,
+  ChatAttachment, ChatModelCapabilities, ChatModelInfo, ChatSearchHit, ChatSearchStatus,
 } from "../../types";
+import { api as panelApi } from "../../api";
 import {
   isJobArtifact, jobMediaGroups, mediaFromAssets, messageMedia,
   type JobMedia, type JobMediaGroup,
@@ -154,6 +155,18 @@ function searchSourcesOf(
     }
   }
   return out;
+}
+
+/// 本轮搜索用的服务商（博查 / DeepSeek…），来自 web_search 结果里的 providerName。
+function searchProviderOf(
+  tools?: { name: string; result: Record<string, unknown> }[]
+): string | null {
+  for (const tool of tools ?? []) {
+    if (tool.name !== "web_search" && tool.name !== "search_web") continue;
+    const name = tool.result?.providerName ?? tool.result?.provider;
+    if (typeof name === "string" && name) return name;
+  }
+  return null;
 }
 
 /// 与面板 MessageItem 同一套引用替换：短 id / 展示序号都能落到真实 URL。
@@ -442,8 +455,21 @@ export default function StudioCreatePage() {
   const navigate = useNavigate();
   const isMobile = useStudioMobile();
 
+  // 联网搜索用的是面板的服务：读一次状态，让开关能说清搜的是哪家、配没配 key。
+  useEffect(() => {
+    let alive = true;
+    panelApi.chat
+      .searchStatus()
+      .then((status) => { if (alive) setSearchStatus(status); })
+      .catch(() => { if (alive) setSearchStatus(null); });
+    return () => { alive = false; };
+  }, []);
+
   const [sessions, setSessions] = useState<ChatSession[]>([]);
   const [sessionId, setSessionId] = useState<string | null>(null);
+  /// 面板「聊天设置 → 联网搜索」的状态：用哪个服务商、配没配 key。
+  /// Studio 自己不管搜索 key，这里只读出来告诉用户搜的是什么。
+  const [searchStatus, setSearchStatus] = useState<ChatSearchStatus | null>(null);
   /// 手机端：生成参数收进右侧滑出抽屉。
   const [paramsOpen, setParamsOpen] = useState(false);
   /// 消息里的图片/视频用与素材页同一个全屏查看器打开。
@@ -998,6 +1024,22 @@ export default function StudioCreatePage() {
   };
 
   // ------------------------------------------------------------ 交互
+
+  /// 联网搜索用的是面板的哪个服务商：providers 里有中文名，退化时用 id。
+  const searchProviderName = searchStatus
+    ? searchStatus.providers?.find((item) => item.id === searchStatus.provider)?.name
+      ?? searchStatus.provider
+    : null;
+  const searchToggleTitle = searchStatus == null
+    ? "联网搜索：走面板「聊天设置 → 联网搜索」的服务与 key"
+    : !searchStatus.configured
+      ? `联网搜索未配置：${searchProviderName ?? "面板搜索"} 还没有 key，`
+        + "到面板「聊天设置 → 联网搜索」填一个才能搜"
+      : webSearch
+        ? `联网搜索已开启：agent 走${searchProviderName}搜索（面板配置，最多 `
+          + `${searchStatus.maxResults} 条）；点击关闭`
+        : `开启联网搜索：agent 走${searchProviderName}搜索（面板配置，最多 `
+          + `${searchStatus.maxResults} 条）`;
 
   /// 联网搜索开关：立即更新 UI；已有会话时落库，失败回滚并说明原因。
   const toggleWebSearch = () => {
@@ -2413,7 +2455,11 @@ export default function StudioCreatePage() {
                   />
                   {searchSources.length > 0 && (
                     <div className="studio-sources">
-                      <div className="studio-sources-head">联网搜索 · {searchSources.length} 条来源</div>
+                      <div className="studio-sources-head">
+                        联网搜索
+                        {searchProviderOf(msg.tools) && ` · ${searchProviderOf(msg.tools)}`}
+                        {` · ${searchSources.length} 条来源`}
+                      </div>
                       {searchSources.map((source, index) => (
                         <a
                           key={`${source.url}-${index}`}
@@ -2624,13 +2670,17 @@ export default function StudioCreatePage() {
                 type="button"
                 className={`studio-tool-btn studio-search-toggle${webSearch ? " is-on" : ""}`}
                 aria-pressed={webSearch}
-                title={webSearch
-                  ? "联网搜索已开启：agent 可用面板的搜索服务；点击关闭"
-                  : "开启联网搜索：agent 走面板「聊天设置 → 联网搜索」的服务与 key"}
+                title={searchToggleTitle}
                 disabled={sending}
                 onClick={toggleWebSearch}
               >
                 <SearchIcon size={16} /> 联网搜索
+                {searchProviderName && (
+                  <span className="studio-search-provider">{searchProviderName}</span>
+                )}
+                {searchStatus && !searchStatus.configured && (
+                  <span className="studio-search-provider is-warn">未配置</span>
+                )}
               </button>
               {isMobile && (
                 <button

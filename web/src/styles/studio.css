@@ -1733,6 +1733,22 @@
 
 /* ---------------- shell_exec 的结果块 ---------------- */
 
+/* 联网搜索开关上的服务商小标签：让人一眼看出搜的是哪家。 */
+.studio-search-provider {
+  font-size: 11px;
+  line-height: 16px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--monet-outline-variant);
+  color: var(--monet-on-surface-variant);
+  white-space: nowrap;
+}
+
+.studio-search-provider.is-warn {
+  color: var(--monet-error);
+  border-color: var(--monet-error);
+}
+
 /* 命令行：$ 提示符 + 等宽命令，超长省略号。 */
 .studio-shell-cmd {
   display: flex;
