@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import type { ChatPart } from "../../types";
 
 type Source = { title?: string; url?: string; site?: string };
@@ -139,12 +139,6 @@ export function Timeline({ steps, live = false }: { steps: TimelineStep[]; live?
   if (autoOpenId && !latched[autoOpenId]) {
     setLatched((current) => ({ ...current, [autoOpenId]: true }));
   }
-  // 这轮结束（live 变 false）就清掉锁存，回到「默认折叠」；手动点过的仍以手动为准。
-  useEffect(() => {
-    if (live) return;
-    // 空表就别换新对象，否则每条历史消息挂载时都白重渲染一次。
-    setLatched((current) => (Object.keys(current).length === 0 ? current : {}));
-  }, [live]);
   if (steps.length === 0) return null;
 
   const toggle = (id: string) => setOpen((current) => ({ ...current, [id]: !current[id] }));
@@ -152,8 +146,10 @@ export function Timeline({ steps, live = false }: { steps: TimelineStep[]; live?
   return (
     <div className="chat-timeline">
       {steps.map((step) => {
+        // 锁存只在这一轮内生效：live 一变 false 就同帧回到默认折叠，不用 effect
+        // 去清——那一下会拖到 paint 之后，收起的跳动躲不掉。
         const isOpen = open[step.id]
-          ?? (step.id === autoOpenId || (latched[step.id] ?? false));
+          ?? (live && (step.id === autoOpenId || (latched[step.id] ?? false)));
         const sources = step.sources ?? [];
         const label = step.kind === "thinking"
           ? "思考"
