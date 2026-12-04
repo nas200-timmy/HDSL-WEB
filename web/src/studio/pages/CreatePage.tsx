@@ -1,7 +1,7 @@
 // Studio 创作页——面板聊天布局：左侧会话栏、右侧消息流、底部结构化输入条。
 // 输入条保留旧 Studio 的“画幅 / 张数 / 草稿正式 / 估价”，分段控件沿用面板样式。
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { StudioSecondary, useStudio, useStudioMobile } from "../StudioContext";
 import {
@@ -555,6 +555,12 @@ export default function StudioCreatePage() {
   /// 直出的「已停止」消息只落库一次，避免停止与轮询回调重复写入。
   const stoppedPersisted = useRef<Set<string>>(new Set());
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  /// 跟滚开关：用户往上翻就交出滚动权，拖回末尾才恢复；流式期间不再硬拽。
+  const followRef = useRef(true);
+  /// 跟滚写入的 scrollTop：onScroll 里用它区分「程序跟滚」和「用户滚动」。
+  const expectedTopRef = useRef(0);
+  /// 上次内容高度：收缩（思考/工具组收起）时当帧贴底，修正在 paint 之前完成。
+  const lastHeightRef = useRef(0);
   const fileRef = useRef<HTMLInputElement | null>(null);
   /// 直出新建的会话要跳过紧接着的那次消息重载：本地已经先把用户消息和
   /// 「已提交」占位画出来了，而服务端此刻可能才只写了一条用户消息。
@@ -881,10 +887,52 @@ export default function StudioCreatePage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionId, api]);
 
+  // 切会话/加载历史后要落在最新消息：重置跟滚，滚动交给下面的 effect。
   useEffect(() => {
+    followRef.current = true;
+  }, [sessionId]);
+
+  // 内容收缩（思考/工具组收起、快照替换）时当帧贴底：修正在 paint 之前完成，
+  // 用户看不到「先被顶上去、再滑回尾巴」。流式增长交给下面的 rAF 缓动。
+  useLayoutEffect(() => {
     const el = scrollRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [messages]);
+    if (!el) return;
+    const height = el.scrollHeight;
+    const shrank = height < lastHeightRef.current;
+    lastHeightRef.current = height;
+    if (!followRef.current) return;
+    if (!shrank && sending) return;
+    el.scrollTop = el.scrollHeight;
+    expectedTopRef.current = el.scrollTop;
+  }, [messages, sending]);
+
+  // 流式跟滚：只有用户没上翻时，才用 rAF 缓动追尾巴；缩回去（块收起）也平滑
+  // 拉回末尾。不用 scroll-behavior: smooth —— 每次 delta 都会重启动画，动画自己
+  // 的 scroll 事件又会被当成用户滚动，跟滚于是时断时续，表现为上下拉扯。
+  useEffect(() => {
+    if (!sending) return;
+    let frame = 0;
+    const tick = () => {
+      const el = scrollRef.current;
+      if (el && followRef.current) {
+        const distance = el.scrollHeight - el.clientHeight - el.scrollTop;
+        if (distance > 0.5) {
+          // 越近步长越小，最后一段平滑收尾；最小 1px，避免长尾停在半路。
+          el.scrollTop += Math.max(1, distance * 0.35);
+          expectedTopRef.current = el.scrollTop;
+        } else if (distance < -0.5) {
+          // 内容缩回去了（思考/工具组收起），平滑拉回末尾，别硬跳。
+          el.scrollTop += distance * 0.35;
+          expectedTopRef.current = el.scrollTop;
+        }
+      }
+      frame = requestAnimationFrame(tick);
+    };
+    frame = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(frame);
+    // 只在「有没有在流」时起停；delta 不需要重启循环。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sending]);
 
   // 预估价：选了媒体模型才问供应商
   useEffect(() => {
@@ -1358,6 +1406,8 @@ export default function StudioCreatePage() {
       return;
     }
     setSending(true);
+    // 新一轮开始：恢复跟滚。
+    followRef.current = true;
     activeRef.current = {
       kind: "direct", msgId: asstId, conversationId: options.conversationId ?? sessionId,
     };
@@ -1528,6 +1578,8 @@ export default function StudioCreatePage() {
     options: { appendUser: boolean; conversationId: string | null }
   ) => {
     setSending(true);
+    // 新一轮开始：恢复跟滚，让用户看到这条回复从头往下长。
+    followRef.current = true;
     const asstId = `assistant-${Date.now()}`;
     const attachmentBodies = outgoingAttachments.map(attachmentPayload);
     setMessages((prev) => [
@@ -2433,7 +2485,31 @@ export default function StudioCreatePage() {
       </StudioSecondary>
 
       <div className="studio-create">
-        <div className="chat-scroll" ref={scrollRef} style={{ flex: 1, overflow: "auto", padding: "16px 0" }}>
+        <div
+          className="chat-scroll"
+          ref={scrollRef}
+          style={{ flex: 1, overflow: "auto", padding: "16px 0" }}
+          onWheel={(event) => {
+            // 只有真的想往上翻（或已经离开末尾）才交出跟滚；在末尾往下滚不算。
+            const el = event.currentTarget;
+            const near = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+            if (event.deltaY < 0 || !near) followRef.current = false;
+          }}
+          onTouchMove={() => {
+            // 手指一动就交出跟滚，避免缓动和惯性滚动抢位置；
+            // 拖回末尾时 onScroll 会重新置 true。
+            followRef.current = false;
+          }}
+          onScroll={(event) => {
+            const el = event.currentTarget;
+            const near = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+            // 位置正是跟滚写进去的 → 这次滚动不是用户干的，保持 follow。
+            // 旧实现在这里无条件改写 follow，平滑跟滚会被自己的事件打断。
+            if (Math.abs(el.scrollTop - expectedTopRef.current) > 2) {
+              followRef.current = near;
+            }
+          }}
+        >
           {shownMessages.length === 0 ? (
             <div className="chat-session-empty" style={{ paddingTop: 64 }}>
               <span className="chat-session-empty-icon">

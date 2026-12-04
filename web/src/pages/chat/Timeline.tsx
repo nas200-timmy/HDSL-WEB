@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { ChatPart } from "../../types";
 
 type Source = { title?: string; url?: string; site?: string };
@@ -130,16 +130,30 @@ function seconds(ms?: number): string {
 /** 所有步骤都列出来，默认折叠；流式时最后一段思考默认展开。 */
 export function Timeline({ steps, live = false }: { steps: TimelineStep[]; live?: boolean }) {
   const [open, setOpen] = useState<Record<string, boolean>>({});
+  // 思考步骤在流式里自动展开过一次就锁存：别让紧随其后的工具/正文把它顶回折叠——
+  // 那一下内容高度骤变（思考全文动辄上千 px），滚动位置会被顶得上下拉扯。
+  const [latched, setLatched] = useState<Record<string, boolean>>({});
+  const lastVisible = steps.length > 0 ? steps[steps.length - 1] : undefined;
+  const autoOpenId = live && lastVisible?.kind === "thinking" ? lastVisible.id : null;
+  // 派生状态：render 阶段同步一次（React 认可的写法），立即重渲染。
+  if (autoOpenId && !latched[autoOpenId]) {
+    setLatched((current) => ({ ...current, [autoOpenId]: true }));
+  }
+  // 这轮结束（live 变 false）就清掉锁存，回到「默认折叠」；手动点过的仍以手动为准。
+  useEffect(() => {
+    if (live) return;
+    // 空表就别换新对象，否则每条历史消息挂载时都白重渲染一次。
+    setLatched((current) => (Object.keys(current).length === 0 ? current : {}));
+  }, [live]);
   if (steps.length === 0) return null;
 
-  const lastVisible = steps[steps.length - 1];
   const toggle = (id: string) => setOpen((current) => ({ ...current, [id]: !current[id] }));
 
   return (
     <div className="chat-timeline">
       {steps.map((step) => {
-        const isLast = step === lastVisible;
-        const isOpen = open[step.id] ?? (live && isLast && step.kind === "thinking");
+        const isOpen = open[step.id]
+          ?? (step.id === autoOpenId || (latched[step.id] ?? false));
         const sources = step.sources ?? [];
         const label = step.kind === "thinking"
           ? "思考"

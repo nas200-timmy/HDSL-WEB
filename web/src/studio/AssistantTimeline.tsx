@@ -143,10 +143,21 @@ function runningTool(entries: TimelineEntry[]): ToolEntry | null {
   return null;
 }
 
-/// 思考过程：流式时自动展开并滚到底，这轮结束后收起成一行；手动点过就以手动为准。
-function ThinkingBlock({ text, live }: { text: string; live: boolean }) {
+/// autoOpen 变 true 过一次就锁存：别在用户看着的时候自己折回去——那一下内容高度
+/// 骤变（思考全文、搜索结果动辄上千 px），滚动位置会被顶得上下拉扯。手动点过就以
+/// 手动为准。
+function useLatchedOpen(autoOpen: boolean): [boolean, () => void] {
   const [manual, setManual] = useState<boolean | null>(null);
-  const open = manual ?? live;
+  const [latched, setLatched] = useState(false);
+  // 派生状态：prop 变化时在 render 阶段同步一次（React 认可的写法），立即重渲染。
+  if (autoOpen && !latched) setLatched(true);
+  const open = manual ?? (autoOpen || latched);
+  return [open, () => setManual(!open)];
+}
+
+/// 思考过程：流式时自动展开并滚到底，之后保持展开；手动点过就以手动为准。
+function ThinkingBlock({ text, live }: { text: string; live: boolean }) {
+  const [open, toggle] = useLatchedOpen(live);
   const bodyRef = useRef<HTMLDivElement | null>(null);
 
   // 流式时跟着滚到底，否则只能看到开头几行、以为它停住了。
@@ -161,7 +172,7 @@ function ThinkingBlock({ text, live }: { text: string; live: boolean }) {
       <button
         type="button"
         className="studio-think-head"
-        onClick={() => setManual(!open)}
+        onClick={toggle}
       >
         <span className="studio-toolgroup-chevron" aria-hidden="true">{open ? "▾" : "▸"}</span>
         <span className="studio-think-bulb" aria-hidden="true">💡</span>
@@ -181,13 +192,12 @@ function ToolGroup({
   /** 这轮还在跑且组里有 pending：自动展开。手动点过就以手动为准。 */
   autoOpen: boolean;
 }) {
-  const [manual, setManual] = useState<boolean | null>(null);
-  const open = manual ?? autoOpen;
+  const [open, toggle] = useLatchedOpen(autoOpen);
   const ms = totalMs(items);
   const failed = items.filter((item) => !item.pending && isFailure(item)).length;
   return (
     <div className={`studio-toolgroup${open ? " is-open" : ""}`}>
-      <button type="button" className="studio-toolgroup-head" onClick={() => setManual(!open)}>
+      <button type="button" className="studio-toolgroup-head" onClick={toggle}>
         <span className="studio-toolgroup-chevron" aria-hidden="true">{open ? "▾" : "▸"}</span>
         <span className="studio-toolgroup-title">{groupTitle(items, labelOf)}</span>
         {ms > 0 && <span className="studio-toolgroup-ms">· {formatMs(ms)}</span>}
