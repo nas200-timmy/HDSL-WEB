@@ -91,6 +91,14 @@ wizard token——那个端点**免认证**、只校验调用方是不是 loopba
 ## 已知边界
 
 - v1.0.3b4–b8 没有适配包：b4 有 1 处冲突，b5 起 11–13 处。要支持得逐个移植
+- Windows 不走源码构建（`installOctopSourceInto` 直接拒绝），只能用内置包。当初的理由是
+  「编译 Python 依赖树需要面板不管的工具链」，但按 v1.0.3b9 的 `uv.lock` 复核过：258 个
+  包里 14 个没有 Windows wheel，其中 7 个带 linux/darwin marker 不会装，另外 7 个
+  （pynput、cos-python-sdk-v5、uvloop、oss2、tos 等）都不是 octop 的核心依赖、
+  `--no-dev` 不装——真正会装的 sdist 只有 antlr4-python3-runtime 和 octop 自身，都是纯
+  Python。也就是说**编译器并不是障碍**，真正挡住的是 `.venv/bin/octop` 这处 POSIX 硬编码
+  （3 处，Windows 应为 `.venv/Scripts/octop.exe`）和 `git apply` 对 git 的依赖。
+  要放开的话改这两处即可，但没法在非 Windows 机器上端到端验证，所以暂时保持拒绝。
 - 上游每发一版，都要重跑一次上面的流程
 - b9 的移植比预想省事：上游把 6 个 WS 调用点收敛进了 `utils/desktopWsUrl.ts` 的
   `resolveWsUrl()`，所以只要让那一个函数认挂载前缀，6 处调用点全部生效（b1 那版
