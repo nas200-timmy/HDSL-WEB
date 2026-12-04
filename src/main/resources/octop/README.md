@@ -15,6 +15,9 @@ dashboard**，`BrandCatalog.snapshotOf` 只把有适配包的版本放进安装�
 | `octop-runtime-base.patch` | v1.0.3b1 – v1.0.3b3（`git apply` 干净应用） |
 | `octop-runtime-base-1.0.3b9.patch` | v1.0.3b9（从上一行移植；v1.0.3b4–b8 未适配） |
 
+体积：b1 10.8MB / b3 16.7MB / b9 38.8MB（上游在 b1→b3 之间引入 monaco，b9 的
+`experts/avatars` 又涨到 30MB）。三个包让面板 jar 从 98MB 涨到 154MB。
+
 zip 里是**构建产物**（`dashboard/index.html` + assets），安装时 `extractZip`
 会剥掉第一层目录，落到实例的 `dashboard/` 下。
 
@@ -53,5 +56,10 @@ cd dashboard/dist && zip -qr /tmp/octop-dashboard-<版本>.zip . && cd -
 ## 已知边界
 
 - v1.0.3b4–b8 没有适配包：b4 有 1 处冲突，b5 起 11–13 处。要支持得逐个移植
-- 上游每发一版，都要重跑一次上面的流程；b9 的补丁已经把 6 个 WS 调用点收敛到
-  `desktopWsUrl.ts` 一处，后续移植会比 b1 那版省事
+- 上游每发一版，都要重跑一次上面的流程
+- b9 的移植比预想省事：上游把 6 个 WS 调用点收敛进了 `utils/desktopWsUrl.ts` 的
+  `resolveWsUrl()`，所以只要让那一个函数认挂载前缀，6 处调用点全部生效（b1 那版
+  是逐个调用点改 `getWsUrl`）。13 处冲突里 6 处因此直接丢弃
+- 移植时要留意「reject 里有 import、正文 hunk 却应用了」的情况：b9 的
+  `ErrorBoundary/index.tsx` 就是这样，`publicUrl` 用了但 import 在被拒的那个 hunk 里，
+  `tsc -b` 会报 `Cannot find name`，补上即可
