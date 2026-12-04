@@ -407,7 +407,8 @@ public final class BrandCatalog {
         List<String> versions = entry.versions();
         String latest = entry.latest();
         if (brand == Brand.OCTOP) {
-            versions = versions.stream().filter(BrandInstaller::hasBundledOctopDashboard).toList();
+            // 有内置适配包（portable）或版本专属补丁（源码构建）的都算可装
+            versions = versions.stream().filter(BrandInstaller::canInstallOctop).toList();
             latest = versions.isEmpty() ? "" : versions.get(0);
         } else if (brand == Brand.PI_WEB) {
             versions = versions.stream().filter(brand::offersVersion).toList();

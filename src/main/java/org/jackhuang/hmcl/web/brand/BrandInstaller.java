@@ -2137,14 +2137,16 @@ public final class BrandInstaller {
 
         stage(message, 1, total, "应用 dashboard 补丁", 0.05, 0.02, 5, () -> {
             Path patch = target.resolve(".hdsl-octop.patch");
-            try (InputStream in = BrandInstaller.class.getResourceAsStream("/octop/octop-runtime-base.patch")) {
+            String resource = octopPatchResource(version);
+            try (InputStream in = BrandInstaller.class.getResourceAsStream(resource)) {
                 if (in == null) {
-                    throw new BrandException("This panel build has no Octop dashboard patch");
+                    throw new BrandException("This panel build has no Octop dashboard patch (" + resource + ")");
                 }
                 Files.copy(in, patch, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
             } catch (IOException e) {
                 throw new BrandException("Could not write the Octop dashboard patch: " + e.getMessage(), e);
             }
+            message.accept("Applying " + resource.substring(resource.lastIndexOf('/') + 1));
             runChecked(List.of("git", "apply", "--whitespace=nowarn", patch.toString()),
                     target, Map.of(), log, message, "applying the dashboard patch");
         });
@@ -3688,11 +3690,34 @@ public final class BrandInstaller {
         }
     }
 
+    /// 源码构建要打的补丁：优先版本专属的（上游改过同一批文件时，通用补丁会打不上），
+    /// 没有就退回通用那份。
+    ///
+    /// <p>v1.0.3b5 起上游动了补丁涉及的文件，通用补丁在 b9 上有 13 处冲突；移植结果放在
+    /// {@code octop-runtime-base-<version>.patch}（见 resources/octop/README.md）。
+    ///
+    /// @param version 要构建的上游版本
+    /// @return classpath 资源路径
+    static String octopPatchResource(String version) {
+        String specific = "/octop/octop-runtime-base-" + version + ".patch";
+        return BrandInstaller.class.getResource(specific) != null
+                ? specific : "/octop/octop-runtime-base.patch";
+    }
+
     /// Whether this panel build ships a patched Octop dashboard for a version.
     /// The version picker filters on it, so a user cannot select an upstream
     /// tag whose SPA would render at the wrong base (and fail under the mount).
     public static boolean hasBundledOctopDashboard(String version) {
         return BrandInstaller.class.getResource("/octop/octop-dashboard-" + version + ".zip") != null;
+    }
+
+    /// 这个版本能不能装：有内置的 patched dashboard（portable 路径），或者有版本专属的
+    /// 补丁（源码构建路径能自己打出 dashboard）。
+    ///
+    /// <p>通用补丁算不算数没法事先知道——它只对 b1–b3 干净应用——所以不作为准入依据。
+    public static boolean canInstallOctop(String version) {
+        return hasBundledOctopDashboard(version)
+                || !octopPatchResource(version).endsWith("/octop-runtime-base.patch");
     }
 
     /// The installed releases, newest version first.

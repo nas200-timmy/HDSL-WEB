@@ -32,6 +32,20 @@ zip 里是**构建产物**（`dashboard/index.html` + assets），安装时 `ext
 - 各处静态资源（头像、logo、吉祥物）从绝对路径改成 `publicUrl()`
 - `<a href="/admin/models">` 改成 router 的 `<Link>`，避免整页跳转逃出挂载
 
+## 两条安装路径
+
+| 路径 | 何时走 | 用什么 |
+|---|---|---|
+| portable | 默认 | 下载 `Octop-portable-<plat>-<version>.zip`（自带 CPython 3.12 与全部 Python 依赖），再用本目录的 `octop-dashboard-<version>.zip` 覆盖 `packages/octop/dashboard` |
+| 源码构建 | 品牌策略 `sourceBuild` 打开时 | 下载源码 tarball，`git apply` 本目录的补丁，然后 `npm ci` + `npm run build` 自己出 dashboard |
+
+源码构建按版本选补丁：有 `octop-runtime-base-<version>.patch` 就用它，否则用通用的
+`octop-runtime-base.patch`。**通用补丁只对 b1–b3 干净应用**，所以 b9 这类版本必须有
+专属补丁，否则构建会在「应用 dashboard 补丁」这步失败。
+
+准入规则（`BrandInstaller.canInstallOctop`）：有内置 zip **或** 有版本专属补丁，
+两者满足其一就放进安装下拉。
+
 ## 重新构建一个版本
 
 ```bash
