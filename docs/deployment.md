@@ -1274,3 +1274,33 @@ Studio（`java.sql`）。启动时面板会点一遍名，缺模块直接 WARN �
 `StudioSource.javaExecutable()` 用的是面板自己这个运行时的 `java.home/bin/java`
 （Windows 上优先 `java.exe`）。自包含包里 `java.home` 就指向包内 `runtime/`，
 所以 Studio 天然跟着用同一份运行时，不需要宿主装 JDK，也不用额外配置。
+
+### 13.4 Windows 地板：10 1809（build 17763），再低直接拒绝启动
+
+两条约束取高的那条：
+
+| 约束 | 地板 | 来源 |
+|---|---|---|
+| JVM | Windows 10 x64 | JDK 21 的认证平台就是 Windows 10 x64；更早的 6.x 连 JVM 都不保证起得来 |
+| 浏览器终端 | Windows 10 1809（build 17763） | 终端依赖 `CreatePseudoConsole`，它是 1809 才有的（`ConPty.REQUIRED_BUILD`） |
+
+所以 exe 的地板是 **Windows 10 1809 x64**。低于它时 `Main` 在解析参数之后、读配置之前
+就打印理由并 `exit(1)`：
+
+```
+HDSL-web 需要 Windows 10 1809（build 17763）或更新版本，这台机器报告的是 Windows 6.3（build 9600）。
+浏览器终端依赖 CreatePseudoConsole，它是 Windows 10 1809 才引入的。
+```
+
+判定刻意保守（`PortableInstall.unsupportedWindowsMessage`）：只在**确定**太旧时拒绝——
+`major < 10` 一定太旧；`major == 10` 且报得出 build 才按 build 判；报不出 build
+（`os.version` 只有 `major.minor`）时不拦，那种情况下让终端在用到时自己报
+`ConPty.UNSUPPORTED_MESSAGE`，不该拖垮整个面板。Windows 11 报的是 `10.0.22000`，
+所以 `major == 10` 这一路同时覆盖 10 和 11。
+
+**JVM 起不来的情况这条检查管不到**：Win7/8 上 Java 21 可能直接启动失败，那时用户看到的
+是 JVM/Windows 自己的报错。要在那之前拦住，只能靠安装器声明最低系统版本（MSI 的
+`MinVersion`、Inno Setup 的 `MinVersion`）——jpackage 本身不暴露 PE 的 subsystem version，
+所以这一条留到写打包脚本时处理。
+
+`-version` 在任何系统上都能用（检查在它之后），方便远程诊断一台机器到底报什么版本。

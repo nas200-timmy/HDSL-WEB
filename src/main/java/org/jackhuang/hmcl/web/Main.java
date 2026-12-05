@@ -80,6 +80,17 @@ public final class Main {
             System.exit(2);
         }
 
+        // 操作系统地板（Windows 10 1809）。放在最前面：低于它时 JVM 也许起得来，但
+        // 浏览器终端永远用不了——与其让一个半残的面板跑着，不如一开机就说清楚。
+        // `-version` 在上面已经返回了，任何系统上都能拿它做诊断。
+        String unsupported = org.jackhuang.hmcl.web.config.PortableInstall
+                .unsupportedWindowsMessage(
+                        org.jackhuang.hmcl.util.platform.OperatingSystem.SYSTEM_VERSION);
+        if (unsupported != null) {
+            System.err.println(unsupported);
+            System.exit(1);
+        }
+
         // Before anything that touches a file: from here on the panel may spend a while
         // cleaning up after a failed delete (a leftover `node_modules` tree takes 20–40 s on
         // Windows) before the banner appears, and a console with no output at all for a minute

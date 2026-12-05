@@ -17,6 +17,8 @@
  */
 package org.jackhuang.hmcl.web.config;
 
+import org.jackhuang.hmcl.util.platform.OSVersion;
+import org.jackhuang.hmcl.web.terminal.pty.ConPty;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
@@ -71,7 +73,45 @@ public final class PortableInstall {
             "java.xml.crypto", "jdk.crypto.ec", "jdk.localedata", "jdk.management",
             "jdk.security.auth");
 
+    /// 能跑起来的最低 Windows build：10 1809（17763）。
+    ///
+    /// 两条地板取高的那条：
+    ///
+    /// - JDK 21 认证的平台就是 Windows 10 x64，更早的 6.x 连 JVM 都不保证起得来；
+    /// - 浏览器终端依赖 `CreatePseudoConsole`，它是 1809 才有的（[ConPty#REQUIRED_BUILD]）。
+    ///
+    /// 整条链上更细的地板（各品牌工具自己的要求）不在这里管：那是实例启动时的事，
+    /// 不该拦住面板本身。
+    public static final int MIN_WINDOWS_BUILD = ConPty.REQUIRED_BUILD;
+
     private PortableInstall() {
+    }
+
+    /// 操作系统太旧到必须拒绝启动时返回一句人话，否则 `null`（含非 Windows）。
+    ///
+    /// 只在**确定**太旧时拒绝：major < 10 一定太旧；major == 10 且报得出 build 才按
+    /// build 判。报不出 build（`os.version` 只有 major.minor）时不拦——那种情况下让
+    /// 终端在用到时自己报 [ConPty#UNSUPPORTED_MESSAGE]，不该拖垮整个面板。
+    ///
+    /// Windows 11 报的是 10.0.22000，所以 `major == 10` 这一路同时覆盖 10 和 11。
+    ///
+    /// @param version 当前操作系统版本
+    /// @return 拒绝理由，或 `null`（可以继续启动）
+    public static @Nullable String unsupportedWindowsMessage(@Nullable OSVersion version) {
+        if (!(version instanceof OSVersion.Windows windows)) {
+            return null;
+        }
+        if (windows.major() > 10) {
+            return null;
+        }
+        if (windows.major() == 10
+                && (windows.build() == 0 || windows.build() >= MIN_WINDOWS_BUILD)) {
+            return null;
+        }
+        return "HDSL-web 需要 Windows 10 1809（build " + MIN_WINDOWS_BUILD + "）或更新版本，"
+                + "这台机器报告的是 Windows " + windows.version()
+                + (windows.build() > 0 ? "（build " + windows.build() + "）" : "")
+                + "。浏览器终端依赖 CreatePseudoConsole，它是 Windows 10 1809 才引入的。";
     }
 
     /// 程序所在的目录：jar 的父目录。开发时是 classes 目录，返回 `null`。

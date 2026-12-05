@@ -18,6 +18,7 @@
 package org.jackhuang.hmcl.web.config;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -87,6 +88,35 @@ class PortableInstallTest {
             assertTrue(PortableInstall.REQUIRED_MODULES.contains(module),
                     "运行时才会加载的 " + module + " 漏了就只能等用到才炸");
         }
+    }
+
+    @Test
+    void windowsBelow1809IsRefusedWithAReasonThatNamesTheFloor() {
+        // Win7 / Win8.1：major < 10，一定太旧。
+        for (String old : List.of("6.1", "6.3", "6.1.7601")) {
+            String message = PortableInstall.unsupportedWindowsMessage(
+                    org.jackhuang.hmcl.util.platform.OSVersion.Windows.parse(old));
+            assertNotNull(message, old + " 必须被拒绝");
+            assertTrue(message.contains("17763"), "要说清地板在哪：" + message);
+        }
+        // Win10 1507–1709：major == 10 但 build 不够。
+        String early = PortableInstall.unsupportedWindowsMessage(
+                org.jackhuang.hmcl.util.platform.OSVersion.Windows.parse("10.0.17134"));
+        assertNotNull(early, "Win10 1803 没有 CreatePseudoConsole");
+        assertTrue(early.contains("17134"), "要把机器报的实际版本说回去：" + early);
+    }
+
+    @Test
+    void windows1809AndLaterAreAllowedIncludingEleven() {
+        for (String ok : List.of("10.0.17763", "10.0.19045", "10.0.22000", "10.0.22631")) {
+            assertNull(PortableInstall.unsupportedWindowsMessage(
+                    org.jackhuang.hmcl.util.platform.OSVersion.Windows.parse(ok)), ok);
+        }
+        // 报不出 build 时不拦：让终端在用到时自己报，不该拖垮整个面板。
+        assertNull(PortableInstall.unsupportedWindowsMessage(
+                org.jackhuang.hmcl.util.platform.OSVersion.Windows.parse("10.0")));
+        // 非 Windows 一律不管。
+        assertNull(PortableInstall.unsupportedWindowsMessage(null));
     }
 
     @Test
