@@ -80,16 +80,6 @@ public final class Main {
             System.exit(2);
         }
 
-        // 操作系统地板（Windows 10 1809）。放在最前面：低于它时 JVM 也许起得来，但
-        // 浏览器终端永远用不了——与其让一个半残的面板跑着，不如一开机就说清楚。
-        // `-version` 在上面已经返回了，任何系统上都能拿它做诊断。
-        String unsupported = org.jackhuang.hmcl.web.config.PortableInstall
-                .unsupportedWindowsMessage(
-                        org.jackhuang.hmcl.util.platform.OperatingSystem.SYSTEM_VERSION);
-        if (unsupported != null) {
-            System.err.println(unsupported);
-            System.exit(1);
-        }
 
         // Before anything that touches a file: from here on the panel may spend a while
         // cleaning up after a failed delete (a leftover `node_modules` tree takes 20–40 s on
@@ -105,6 +95,16 @@ public final class Main {
         try {
             Map<String, String> env = System.getenv();
             ServerConfig config = ServerConfigLoader.load(env, Logger.LOG);
+
+            // 终端的地板（Win10 1809）只影响终端，不是面板的地板：Win7 装了能用的 JVM
+            // 就该让 jar 跑起来，所以这里只警告、不退出。终端真被用到时还有
+            // ConPty.UNSUPPORTED_MESSAGE 与那条 409 兜底。
+            String terminalFloor = org.jackhuang.hmcl.web.config.PortableInstall
+                    .terminalUnavailableOnWindows(
+                            org.jackhuang.hmcl.util.platform.OperatingSystem.SYSTEM_VERSION);
+            if (terminalFloor != null) {
+                Logger.LOG.warning(terminalFloor);
+            }
 
             // The launcher's per-user home lives inside the data directory, so
             // a deployment mounts exactly one volume (`/data`, see the plan).

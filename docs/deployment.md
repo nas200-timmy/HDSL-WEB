@@ -1275,32 +1275,34 @@ Studio（`java.sql`）。启动时面板会点一遍名，缺模块直接 WARN �
 （Windows 上优先 `java.exe`）。自包含包里 `java.home` 就指向包内 `runtime/`，
 所以 Studio 天然跟着用同一份运行时，不需要宿主装 JDK，也不用额外配置。
 
-### 13.4 Windows 地板：10 1809（build 17763），再低直接拒绝启动
+### 13.4 Windows 地板：终端要 10 1809，面板本身不拦
 
-两条约束取高的那条：
+**先分清两件事**：浏览器终端的地板 ≠ 面板的地板。
 
-| 约束 | 地板 | 来源 |
+| | 地板 | 低于它会怎样 |
 |---|---|---|
-| JVM | Windows 10 x64 | JDK 21 的认证平台就是 Windows 10 x64；更早的 6.x 连 JVM 都不保证起得来 |
-| 浏览器终端 | Windows 10 1809（build 17763） | 终端依赖 `CreatePseudoConsole`，它是 1809 才有的（`ConPty.REQUIRED_BUILD`） |
+| 浏览器终端 | Windows 10 1809（build 17763） | 终端不可用（`CreatePseudoConsole` 1809 才有） |
+| 面板（jar） | 取决于 JVM | **照常跑**——Win7 装了能用的 JVM 就该让它起来 |
 
-所以 exe 的地板是 **Windows 10 1809 x64**。低于它时 `Main` 在解析参数之后、读配置之前
-就打印理由并 `exit(1)`：
+所以启动时**只警告、不退出**。低于 1809 时日志里出现一条：
 
 ```
-HDSL-web 需要 Windows 10 1809（build 17763）或更新版本，这台机器报告的是 Windows 6.3（build 9600）。
-浏览器终端依赖 CreatePseudoConsole，它是 Windows 10 1809 才引入的。
+这个系统低于 Windows 10 1809（build 17763），浏览器终端不可用——它依赖
+CreatePseudoConsole，1809 才引入。面板其余功能照常。这台机器报告的是 Windows 6.3（build 9600）。
 ```
 
-判定刻意保守（`PortableInstall.unsupportedWindowsMessage`）：只在**确定**太旧时拒绝——
-`major < 10` 一定太旧；`major == 10` 且报得出 build 才按 build 判；报不出 build
-（`os.version` 只有 `major.minor`）时不拦，那种情况下让终端在用到时自己报
-`ConPty.UNSUPPORTED_MESSAGE`，不该拖垮整个面板。Windows 11 报的是 `10.0.22000`，
+终端真被用到时还有两道兜底：`ConPty.detect()` 直接判定不支持，终端路由返回 409 并带
+`ConPty.UNSUPPORTED_MESSAGE`。拦在启动那一步是错的——会为一个用不上的功能拖垮整台面板。
+
+判定刻意保守（`PortableInstall.terminalUnavailableOnWindows`）：只在**确定**太旧时说话——
+`major < 10` 一定没有 ConPTY；`major == 10` 且报得出 build 才按 build 判；报不出 build
+（`os.version` 只有 `major.minor`）时不说，交给终端自己报。Windows 11 报 `10.0.22000`，
 所以 `major == 10` 这一路同时覆盖 10 和 11。
 
-**JVM 起不来的情况这条检查管不到**：Win7/8 上 Java 21 可能直接启动失败，那时用户看到的
-是 JVM/Windows 自己的报错。要在那之前拦住，只能靠安装器声明最低系统版本（MSI 的
-`MinVersion`、Inno Setup 的 `MinVersion`）——jpackage 本身不暴露 PE 的 subsystem version，
-所以这一条留到写打包脚本时处理。
+**exe 那边保证不了，这是预期的**：自带运行时的包继承 JDK 21 自己的 Windows 10 地板
+（JDK 21 的认证平台就是 Windows 10 x64），在 Win7 上可能连 JVM 都起不来——那时用户看到的
+是 JVM/Windows 的报错，轮不到我们说话。要让安装器在那之前拦住，得靠安装器声明最低系统
+版本（MSI / Inno Setup 的 `MinVersion`）；jpackage 本身不暴露 PE 的 subsystem version，
+留到写打包脚本时处理。
 
-`-version` 在任何系统上都能用（检查在它之后），方便远程诊断一台机器到底报什么版本。
+一句话：**jar 随地大小跑（有能用的 JVM 就行），终端要 1809，exe 只保证 Win10+。**

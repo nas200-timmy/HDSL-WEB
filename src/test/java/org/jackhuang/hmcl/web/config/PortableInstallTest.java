@@ -91,32 +91,33 @@ class PortableInstallTest {
     }
 
     @Test
-    void windowsBelow1809IsRefusedWithAReasonThatNamesTheFloor() {
-        // Win7 / Win8.1：major < 10，一定太旧。
-        for (String old : List.of("6.1", "6.3", "6.1.7601")) {
-            String message = PortableInstall.unsupportedWindowsMessage(
+    void windowsBelow1809OnlyLosesTheTerminalAndTheReasonSaysSo() {
+        // Win7 / Win8.1 / Win10 早期：终端不可用，但**面板照常跑**——文案必须这么说，
+        // 否则读起来像「整个面板不能用了」，那就成了拦启动的理由。
+        for (String old : List.of("6.1", "6.3", "6.1.7601", "10.0.17134")) {
+            String reason = PortableInstall.terminalUnavailableOnWindows(
                     org.jackhuang.hmcl.util.platform.OSVersion.Windows.parse(old));
-            assertNotNull(message, old + " 必须被拒绝");
-            assertTrue(message.contains("17763"), "要说清地板在哪：" + message);
+            assertNotNull(reason, old + " 没有 CreatePseudoConsole");
+            assertTrue(reason.contains("17763"), "要说清地板在哪：" + reason);
+            assertTrue(reason.contains("其余功能照常"), "不能读成「面板不能用」：" + reason);
         }
-        // Win10 1507–1709：major == 10 但 build 不够。
-        String early = PortableInstall.unsupportedWindowsMessage(
+        // 把机器报的实际版本说回去，方便远程诊断。
+        String early = PortableInstall.terminalUnavailableOnWindows(
                 org.jackhuang.hmcl.util.platform.OSVersion.Windows.parse("10.0.17134"));
-        assertNotNull(early, "Win10 1803 没有 CreatePseudoConsole");
-        assertTrue(early.contains("17134"), "要把机器报的实际版本说回去：" + early);
+        assertNotNull(early);
+        assertTrue(early.contains("17134"), early);
     }
 
     @Test
-    void windows1809AndLaterAreAllowedIncludingEleven() {
+    void windows1809AndLaterAndNonWindowsSayNothing() {
         for (String ok : List.of("10.0.17763", "10.0.19045", "10.0.22000", "10.0.22631")) {
-            assertNull(PortableInstall.unsupportedWindowsMessage(
+            assertNull(PortableInstall.terminalUnavailableOnWindows(
                     org.jackhuang.hmcl.util.platform.OSVersion.Windows.parse(ok)), ok);
         }
-        // 报不出 build 时不拦：让终端在用到时自己报，不该拖垮整个面板。
-        assertNull(PortableInstall.unsupportedWindowsMessage(
+        // 报不出 build 时不猜：终端会在用到时自己报。
+        assertNull(PortableInstall.terminalUnavailableOnWindows(
                 org.jackhuang.hmcl.util.platform.OSVersion.Windows.parse("10.0")));
-        // 非 Windows 一律不管。
-        assertNull(PortableInstall.unsupportedWindowsMessage(null));
+        assertNull(PortableInstall.terminalUnavailableOnWindows(null));
     }
 
     @Test
