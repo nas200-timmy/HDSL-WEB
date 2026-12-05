@@ -100,61 +100,6 @@ class AgentLoopTest {
     }
 
     @Test
-    void exhaustedToolBudgetStillProducesAnAnswerInsteadOfAnError() throws Exception {
-        // 轮次预算用完时不能再丢一句「超过 N 轮，已停止」：前面跑出来的结果全白费，
-        // 用户看到的是「卡住」。最后一轮不发工具，逼模型基于已有结果写回答。
-        new org.hdsl.studio.db.SettingsStore(db).put(AgentLoop.MAX_ROUNDS_KEY, "1");
-
-        List<JsonObject> requests = new ArrayList<>();
-        List<String> errors = new ArrayList<>();
-        LlmService.Transport fake = (baseUrl, apiKey, body, sink) -> {
-            requests.add(body);
-            if (requests.size() == 1) {
-                sink.accept("""
-                        {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1",
-                        "function":{"name":"image_generate",
-                        "arguments":"{\\"prompt\\":\\"柴犬\\",\\"n\\":1}"}}]}}]}
-                        """);
-            } else {
-                sink.accept("""
-                        {"choices":[{"delta":{"content":"已经跑了 1 轮，先给结论"}}]}
-                        """);
-            }
-        };
-        LlmService llm = new LlmService(db, new KeyVault(dir), fake);
-        llm.addKey("deepseek", "sk-test-1234567890", null, null);
-
-        ToolRegistry tools = new ToolRegistry();
-        tools.register(new ImageGenerateTool(engine));
-        AgentLoop loop = new AgentLoop(llm, tools, db, new org.hdsl.studio.db.SettingsStore(db));
-
-        JsonArray history = new JsonArray();
-        JsonObject user = new JsonObject();
-        user.addProperty("role", "user");
-        user.addProperty("content", "画柴犬，然后继续排查");
-        history.add(user);
-
-        String answer = loop.run(null, history,
-                new Tool.ToolContext(new Identity("u1", "admin"), null, null,
-                        "placeholder", "placeholder-1"),
-                new AgentLoop.Sink() {
-                    @Override public void onText(String delta) {}
-                    @Override public void onToolCall(String name, JsonObject result) {}
-                    @Override public void onError(String code, String message) {
-                        errors.add(code + ":" + message);
-                    }
-                });
-
-        assertEquals(2, requests.size(), "收尾轮要多发一次请求");
-        assertTrue(errors.isEmpty(), "预算用完不该报错：" + errors);
-        assertEquals("已经跑了 1 轮，先给结论", answer);
-        // 收尾轮不能再带工具，否则模型会继续调，永远停不下来
-        assertFalse(requests.get(1).has("tools")
-                && requests.get(1).getAsJsonArray("tools").size() > 0,
-                "收尾轮不该再下发工具");
-    }
-
-    @Test
     void imageGenerateToolAcceptsExplicitProviderAndModel() throws Exception {
         // 模型在 tool call 里点名 provider/model 时必须覆盖会话默认值。
         List<JsonObject> requests = new ArrayList<>();
@@ -526,6 +471,129 @@ class AgentLoopTest {
         assertEquals("call_2", second.get("tool_call_id").getAsString());
         assertTrue(second.get("content").getAsString().contains("tool result missing"),
                 second.toString());
+    }
+
+    @Test
+    void blankToolCallIdsArePairedByPositionInsteadOfReportedMissing() throws Exception {
+        // deepseek-flash 这类网关把 tool_call 的 id 流成空串。历史里 assistant 的
+        // tool_calls 和 tool 消息的 id 都是 ""，只按 id 配对会把每一次调用都补成
+        // tool result missing——模型于是坚信工具从来没成功过（实测复现）。
+        List<JsonObject> requests = new ArrayList<>();
+        LlmService.Transport fake = (baseUrl, apiKey, body, sink) -> {
+            requests.add(body);
+            sink.accept("""
+                    {"choices":[{"delta":{"content":"好了"}}]}
+                    """);
+        };
+        LlmService llm = new LlmService(db, new KeyVault(dir), fake);
+        llm.addKey("deepseek", "sk-test-1234567890", null, null);
+
+        JsonArray history = new JsonArray();
+        JsonObject assistant = new JsonObject();
+        assistant.addProperty("role", "assistant");
+        assistant.addProperty("content", "");
+        JsonArray calls = new JsonArray();
+        for (String name : new String[]{"shell_exec", "shell_exec"}) {
+            JsonObject call = new JsonObject();
+            call.addProperty("id", "");
+            call.addProperty("type", "function");
+            JsonObject fn = new JsonObject();
+            fn.addProperty("name", name);
+            fn.addProperty("arguments", "{\"command\":\"echo hi\"}");
+            call.add("function", fn);
+            calls.add(call);
+        }
+        assistant.add("tool_calls", calls);
+        history.add(assistant);
+        for (String output : new String[]{"first", "second"}) {
+            JsonObject tool = new JsonObject();
+            tool.addProperty("role", "tool");
+            tool.addProperty("tool_call_id", "");
+            JsonObject result = new JsonObject();
+            result.addProperty("exitCode", 0);
+            result.addProperty("output", output);
+            tool.addProperty("content", result.toString());
+            history.add(tool);
+        }
+
+        AgentLoop loop = new AgentLoop(llm, new ToolRegistry());
+        loop.run(null, history,
+                new Tool.ToolContext(new Identity("u1", "admin"), null),
+                new AgentLoop.Sink() {
+                    @Override public void onText(String delta) {}
+                    @Override public void onToolCall(String name, JsonObject result) {}
+                });
+
+        JsonArray sent = requests.get(0).getAsJsonArray("messages");
+        int assistantIndex = -1;
+        for (int i = 0; i < sent.size(); i++) {
+            if (sent.get(i).getAsJsonObject().has("tool_calls")) {
+                assistantIndex = i;
+                break;
+            }
+        }
+        assertTrue(assistantIndex >= 0, "the assistant tool_calls message must be sent");
+        String first = sent.get(assistantIndex + 1).getAsJsonObject().get("content").getAsString();
+        String second = sent.get(assistantIndex + 2).getAsJsonObject().get("content").getAsString();
+        assertTrue(first.contains("first"), first);
+        assertTrue(second.contains("second"), second);
+        assertFalse(first.contains("tool result missing"), first);
+        assertFalse(second.contains("tool result missing"), second);
+    }
+
+    @Test
+    void blankStreamedToolCallIdIsReplacedWithAGeneratedOne() throws Exception {
+        // 网关把 id 流成空串时，LlmService 必须自己生成一个：空 id 落库后，
+        // 下一轮历史里的 tool 消息对不上调用（见上面那条按位置配对的兜底）。
+        List<JsonObject> requests = new ArrayList<>();
+        LlmService.Transport fake = (baseUrl, apiKey, body, sink) -> {
+            requests.add(body);
+            if (requests.size() == 1) {
+                sink.accept("""
+                        {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"",
+                        "function":{"name":"shell_exec",
+                        "arguments":"{\\"command\\":\\"echo hi\\"}"}}]}}]}
+                        """);
+            } else {
+                sink.accept("""
+                        {"choices":[{"delta":{"content":"好了"}}]}
+                        """);
+            }
+        };
+        LlmService llm = new LlmService(db, new KeyVault(dir), fake);
+        llm.addKey("deepseek", "sk-test-1234567890", null, null);
+
+        JsonArray history = new JsonArray();
+        JsonObject user = new JsonObject();
+        user.addProperty("role", "user");
+        user.addProperty("content", "跑个命令");
+        history.add(user);
+
+        AgentLoop loop = new AgentLoop(llm, new ToolRegistry());
+        loop.run(null, history,
+                new Tool.ToolContext(new Identity("u1", "admin"), null),
+                new AgentLoop.Sink() {
+                    @Override public void onText(String delta) {}
+                    @Override public void onToolCall(String name, JsonObject result) {}
+                });
+
+        assertEquals(2, requests.size(), "the tool round must be followed by a second request");
+        JsonArray sent = requests.get(1).getAsJsonArray("messages");
+        String callId = null;
+        String toolId = null;
+        for (int i = 0; i < sent.size(); i++) {
+            JsonObject message = sent.get(i).getAsJsonObject();
+            if (message.has("tool_calls")) {
+                callId = message.getAsJsonArray("tool_calls").get(0).getAsJsonObject()
+                        .get("id").getAsString();
+            } else if ("tool".equals(message.has("role")
+                    ? message.get("role").getAsString() : null)) {
+                toolId = message.get("tool_call_id").getAsString();
+            }
+        }
+        assertNotNull(callId);
+        assertFalse(callId.isBlank(), "an empty streamed id must be replaced");
+        assertEquals(callId, toolId, "the tool message must carry the same id");
     }
 
     @Test

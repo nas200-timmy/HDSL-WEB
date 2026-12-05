@@ -747,8 +747,10 @@ public final class LlmService {
         List<ToolCall> calls = new ArrayList<>();
         for (ToolCallBuilder b : toolBuilders) {
             if (b.name.length() > 0) {
+                // 有的网关把 id 流成空串（deepseek-flash 实测如此），空 id 会让
+                // 历史里的 tool 消息对不上调用，下一轮全被补成 tool result missing。
                 calls.add(new ToolCall(
-                        b.id != null ? b.id : "call_" + UUID.randomUUID(),
+                        b.id == null || b.id.isBlank() ? "call_" + UUID.randomUUID() : b.id,
                         b.name.toString(), b.args.toString()));
             }
         }
@@ -877,7 +879,8 @@ public final class LlmService {
         for (ToolCallBuilder builder : pending.values()) {
             if (builder.name.length() == 0) continue;
             calls.add(new ToolCall(
-                    builder.id != null ? builder.id : "toolu_" + UUID.randomUUID(),
+                    builder.id == null || builder.id.isBlank()
+                            ? "toolu_" + UUID.randomUUID() : builder.id,
                     builder.name.toString(),
                     builder.args.length() == 0 ? "{}" : builder.args.toString()));
         }

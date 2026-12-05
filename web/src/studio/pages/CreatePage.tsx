@@ -502,6 +502,8 @@ export default function StudioCreatePage() {
   const [directHistory, setDirectHistory] = useState<DisplayMessage[]>([]);
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
+  /// 这一轮不是本页面发起的（刷新/换设备进来的）：服务端还在跑，跟着读。
+  const [remoteStreaming, setRemoteStreaming] = useState(false);
   /// 正在提交批准/拒绝的任务 id：按钮据此禁用，避免连点重复请求。
   const [approvalBusy, setApprovalBusy] = useState<Set<string>>(new Set());
   const [mode, setMode] = useState<"image" | "video">("image");
@@ -867,10 +869,25 @@ export default function StudioCreatePage() {
     try {
       const detail = await api.get<ChatSessionDetail>(`chat/conversations/${id}`);
       applySessionDetail(detail);
+      setRemoteStreaming(detail.streaming === true);
     } catch {
       setMessages([]);
+      setRemoteStreaming(false);
     }
   };
+
+  // 刷新时这一轮还在服务端跑：内容是边流边落库的，跟着读就能看到它继续长，
+  // 而不是停在刷新那一刻（以前刷新等于把流式内容整段丢掉）。
+  useEffect(() => {
+    // 本页面自己发起了新一轮就停手：否则轮询会用服务端快照盖掉本地正在流的消息。
+    if (!remoteStreaming || !sessionId || sending) return;
+    const timer = window.setInterval(() => {
+      void reloadSession(sessionId);
+    }, 1500);
+    return () => window.clearInterval(timer);
+    // reloadSession 只依赖 api；这里只要「还在跑 + 哪个会话」变化时重启。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [remoteStreaming, sessionId, sending]);
 
   useEffect(() => {
     if (!sessionId) {
@@ -1406,6 +1423,7 @@ export default function StudioCreatePage() {
       return;
     }
     setSending(true);
+    setRemoteStreaming(false);
     // 新一轮开始：恢复跟滚。
     followRef.current = true;
     activeRef.current = {
@@ -1578,6 +1596,8 @@ export default function StudioCreatePage() {
     options: { appendUser: boolean; conversationId: string | null }
   ) => {
     setSending(true);
+    // 本页面接管这一轮：别再按「服务端还在跑」去轮询。
+    setRemoteStreaming(false);
     // 新一轮开始：恢复跟滚，让用户看到这条回复从头往下长。
     followRef.current = true;
     const asstId = `assistant-${Date.now()}`;
@@ -2052,7 +2072,9 @@ export default function StudioCreatePage() {
     const jobId = msg.id.replace(/^hist-[ua]-/, "");
     return !persistedDirectJobs.has(jobId);
   });
-  const shownMessages = messages.length > 0 ? messages : fallbackMessages;
+  // 兜底只给「还没选会话」的落地页。directHistory 是跨会话的全局任务记录，
+  // 一旦选中会话（尤其是刚新建的空会话）还拿它顶上，上一轮的直出就会串进来。
+  const shownMessages = messages.length > 0 ? messages : (sessionId ? [] : fallbackMessages);
   const lastMessage = messages[messages.length - 1];
   /// 只有最后一条 assistant 才显示「重新生成 / 撤回」；历史消息只给分叉菜单。
   const lastAssistantId = lastMessage?.role === "assistant" ? lastMessage.id : null;
@@ -2599,7 +2621,7 @@ export default function StudioCreatePage() {
                       citations={citations}
                       sources={searchSources as ChatSearchHit[]}
                       labelOf={(name) => TOOL_LABEL[name] ?? name}
-                      live={sending && msg.id === lastAssistantId}
+                      live={(sending || remoteStreaming) && msg.id === lastAssistantId}
                     />
                   ) : msg.content ? (
                     <div className="chat-bubble">
@@ -2624,7 +2646,10 @@ export default function StudioCreatePage() {
                         执行步骤 · {msg.tools.length}
                         {msg.round && (
                           <span className="studio-steps-round">
-                            第 {msg.round.round}/{msg.round.max} 轮
+                            {/* max=0 = 不设上限，只显示第几轮 */}
+                            {msg.round.max > 0
+                              ? `第 ${msg.round.round}/${msg.round.max} 轮`
+                              : `第 ${msg.round.round} 轮`}
                           </span>
                         )}
                       </div>

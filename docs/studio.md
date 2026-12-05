@@ -332,6 +332,13 @@ Anthropic 适配只在 `LlmService` 边界转换：AgentLoop 内部始终是 Ope
 工具轮次（assistant 的 `tool_calls` + 对应 tool 结果）会随最终正文一起落库
 （`message.tool_history_json`，v12），`loadHistory` 按时间顺序回放：跨轮不再
 「模型不记得调用过什么」，严格网关也不会因为只有 tool 结果没有调用而 400。
+配对先按 id，id 对不上（有的网关把 `tool_call.id` 流成空串）就按顺序配，实在
+没有才补 `tool result missing`——只按 id 配会把每一次调用都报成没结果。
+
+流式期间这条 assistant 行每 ~800ms（以及每个工具结果到达时）更新一次，详情接口
+回 `streaming:true`：刷新页面能看到已经流出的部分并继续跟着长，而不是等整轮
+结束才出现。工具轮次不设上限：模型不再下发工具就自然结束，重复同一个调用由
+工具层的 `duplicate_call` 拒掉。
 
 ### 4.3 Agent 工具
 

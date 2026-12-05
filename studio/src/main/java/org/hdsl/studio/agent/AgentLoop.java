@@ -15,19 +15,14 @@ import org.jetbrains.annotations.Nullable;
 
 /**
  * The tool-call loop (docs/studio.md §0.1/§4.3): LLM proposes, tools execute,
- * results go back in, until the model answers in text. Hard cap on rounds —
- * an agent that cannot stop is a bug, not a feature.
+ * results go back in, until the model answers in text. No round cap: the model
+ * decides when it is done, and a repeated identical call is refused by the
+ * tool layer (`duplicate_call`) instead of by a counter.
  */
 public final class AgentLoop {
 
-    /**
-     * 工具轮次上限。8 轮对「先看目录、再 grep、再读文件」这类多步排查太少：
-     * 一轮往往只够 2–3 条命令，排查到一半就被截断。默认 24，可用
-     * `agent.maxRounds` 调整；真正兜底的是「预算用完再跑一轮不带工具的收尾」，
-     * 而不是把已经跑出来的结果丢掉。
-     */
-    private static final int DEFAULT_MAX_ROUNDS = 24;
-    public static final String MAX_ROUNDS_KEY = "agent.maxRounds";
+    /// 轮次不设上限：模型什么时候停由它自己决定（不再下发工具就不再有下一轮）。
+    /// 真正防跑飞的是 `duplicate_call`——同样的调用重复多次会被工具层拒掉。
     private static final Gson GSON = new Gson();
 
     /** SSE-bound event sink: text deltas, tool-call lines, errors. */
@@ -234,17 +229,13 @@ public final class AgentLoop {
         Tool.ToolContext runCtx = new Tool.ToolContext(ctx.identity(), ctx.projectId(), null,
                 ctx.mediaProvider(), ctx.mediaModel(), ctx.session(), ctx.webSearch());
 
-        int maxRounds = maxRounds();
         for (int round = 0; ; round++) {
-            // 预算用完后的最后一轮不再下发工具：逼模型基于已经拿到的结果写最终
-            // 回答。直接报错会让用户丢掉前面跑出来的东西，重试又从零开始——
-            // 面板聊天（ChatTurnManager）用的就是这套策略。
-            boolean finalRound = round >= maxRounds;
-            sink.onRound(Math.min(round + 1, maxRounds), maxRounds);
+            // max=0 表示「没有上限」：前端只显示第几轮，不再显示 N/M。
+            sink.onRound(round + 1, 0);
             prune(messages);
             repairToolCallHistory(messages);
             LlmService.LlmReply reply = llm.chat(profileId, messages,
-                    finalRound ? new JsonArray() : tools.toOpenAi(runCtx),
+                    tools.toOpenAi(runCtx),
                     sink::onText, reasoningEffort, sink::onReasoning, modelOverride,
                     sink::onToolPrepare);
 
@@ -269,16 +260,6 @@ public final class AgentLoop {
 
             if (reply.toolCalls().isEmpty()) {
                 return reply.content();
-            }
-            if (finalRound) {
-                // 没有工具可用了还坚持要调：把已经写出的文字当答案，不再循环。
-                String answer = reply.content();
-                if (answer == null || answer.isBlank()) {
-                    answer = "工具调用已用满 " + maxRounds + " 轮，先停在这里。上面每一步的结果"
-                            + "都还在，说「继续」我就接着做。";
-                    sink.onText(answer);
-                }
-                return answer;
             }
 
             // 本轮工具消息（assistant + tool）单独交给宿主落库。只收这两类，
@@ -324,24 +305,13 @@ public final class AgentLoop {
         }
     }
 
-    /// 轮次上限：设置里的 agent.maxRounds，缺省 DEFAULT_MAX_ROUNDS，夹在 1–64。
-    private int maxRounds() {
-        if (settings == null) return DEFAULT_MAX_ROUNDS;
-        try {
-            String raw = settings.get(MAX_ROUNDS_KEY);
-            if (raw == null || raw.isBlank()) return DEFAULT_MAX_ROUNDS;
-            return Math.max(1, Math.min(64, Integer.parseInt(raw.strip())));
-        } catch (Exception e) {
-            return DEFAULT_MAX_ROUNDS;
-        }
-    }
-
     /**
      * 历史里可能有半截工具轮次：assistant 带 tool_calls，但对应 tool 消息因为
      * 工具异常 / 审批中断 / 进程重启 / 旧版本落库缺陷而缺失。严格网关会直接
      * 400（"An assistant message with 'tool_calls' must be followed by tool
-     * messages ..."）。发请求前统一补齐：缺失的按调用顺序补 interrupted 结果，
-     * 孤儿 tool 消息丢弃。只改本次请求的 messages，不改库里的历史。
+     * messages ..."）。发请求前统一补齐：先按 id 配对，id 对不上（有的网关把
+     * id 流成空串）就按顺序配，实在没有才补 interrupted 结果；孤儿 tool 消息
+     * 丢弃。只改本次请求的 messages，不改库里的历史。
      */
     static void repairToolCallHistory(JsonArray messages) {
         if (messages == null || messages.isEmpty()) return;
@@ -368,20 +338,38 @@ public final class AgentLoop {
                 continue;
             }
             JsonArray calls = message.getAsJsonArray("tool_calls");
-            java.util.LinkedHashMap<String, JsonObject> results = new java.util.LinkedHashMap<>();
+            java.util.List<JsonObject> following = new java.util.ArrayList<>();
             while (index < messages.size() && messages.get(index).isJsonObject()
                     && "tool".equals(stringOf(messages.get(index).getAsJsonObject(), "role"))) {
-                JsonObject tool = messages.get(index++).getAsJsonObject();
-                String id = stringOf(tool, "tool_call_id");
-                if (id != null && !id.isBlank()) {
-                    results.putIfAbsent(id, tool);
-                }
+                following.add(messages.get(index++).getAsJsonObject());
             }
+            java.util.Map<String, JsonObject> byId = new java.util.HashMap<>();
+            for (JsonObject tool : following) {
+                String toolId = stringOf(tool, "tool_call_id");
+                if (toolId != null && !toolId.isBlank()) byId.putIfAbsent(toolId, tool);
+            }
+            java.util.Set<JsonObject> used = new java.util.HashSet<>();
+            int cursor = 0;
             for (JsonElement callElement : calls) {
                 if (!callElement.isJsonObject()) continue;
                 String id = stringOf(callElement.getAsJsonObject(), "id");
-                JsonObject tool = id == null ? null : results.remove(id);
+                JsonObject tool = id == null || id.isBlank() ? null : byId.get(id);
                 if (tool == null) {
+                    // id 对不上就按顺序配：有的网关把 tool_call 的 id 流成空串
+                    // （deepseek-flash 实测），只认 id 会把每一次调用都补成
+                    // tool result missing，模型于是坚信工具从来没成功过。
+                    while (cursor < following.size() && used.contains(following.get(cursor))) {
+                        cursor++;
+                    }
+                    if (cursor < following.size()) tool = following.get(cursor++);
+                }
+                if (tool != null) {
+                    used.add(tool);
+                    if (id != null && !id.isBlank() && !id.equals(stringOf(tool, "tool_call_id"))) {
+                        tool = tool.deepCopy();
+                        tool.addProperty("tool_call_id", id);
+                    }
+                } else {
                     tool = new JsonObject();
                     tool.addProperty("role", "tool");
                     tool.addProperty("tool_call_id", id == null ? "" : id);

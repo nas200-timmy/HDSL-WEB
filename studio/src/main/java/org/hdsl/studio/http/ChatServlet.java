@@ -57,6 +57,11 @@ import org.jetbrains.annotations.Nullable;
 public final class ChatServlet extends HttpServlet {
 
     private static final int HISTORY_LIMIT = 60;
+
+    /// 正在流式的会话：详情接口据此回 `streaming:true`，刷新页面的前端好继续跟着
+    /// 读（这一轮的内容是边流边落库的，见下面的 flushPartial）。
+    private static final java.util.Set<String> STREAMING =
+            java.util.concurrent.ConcurrentHashMap.newKeySet();
     /// 给 agent 的媒体模型清单上限：太长会把系统提示撑爆，40 条足够覆盖。
     private static final int MAX_MEDIA_MODELS = 40;
     /// 直出结果是否进入模型上下文（默认关）：直出没有经过语言模型，回灌历史
@@ -102,6 +107,7 @@ public final class ChatServlet extends HttpServlet {
                 JsonArray messages = loadMessages(id);
                 attachJobDetails(messages);
                 session.add("messages", messages);
+                session.addProperty("streaming", STREAMING.contains(id));
                 Json.ok(res, session);
                 return;
             }
@@ -676,6 +682,8 @@ public final class ChatServlet extends HttpServlet {
         // 本轮所有工具轮次（assistant tool_calls + tool 结果），落库后下一轮
         // 请求能带回模型；只存 OpenAI 形状，两条协议都由 LlmService 转换。
         JsonArray toolHistory = new JsonArray();
+        // 这一轮落库的那条 assistant 行；catch/finally 也要用，所以是数组holder。
+        final String[] assistantRow = {null};
         // webSearch 在读取会话默认值时被重新赋值过，这里固化成这一轮的工具开关。
         final boolean searchEnabled = webSearch;
         try {
@@ -704,6 +712,28 @@ public final class ChatServlet extends HttpServlet {
             }
 
             JsonArray history = loadHistory(conversationId);
+            // 先落一条空的 assistant 行，这一轮的内容边流边更新到它上面：刷新页面
+            // 能看到已经流出的部分，而不是等整轮结束才一次性出现。
+            assistantRow[0] = insertMessage(conversationId, "assistant", "",
+                    null, null, null, null);
+            STREAMING.add(conversationId);
+            final long[] lastFlushAt = {0L};
+            final Runnable flushPartial = () -> {
+                long now = System.currentTimeMillis();
+                if (now - lastFlushAt[0] < 800L) return;
+                lastFlushAt[0] = now;
+                try {
+                    updateMessage(assistantRow[0], full.toString(),
+                            reasoning.isEmpty() ? null : reasoning.toString(),
+                            toolMarker(toolLines, timeline), toolHistoryJson(toolHistory));
+                } catch (SQLException ignored) {
+                    // 落库失败不影响这一轮继续流
+                }
+            };
+            final Runnable flushNow = () -> {
+                lastFlushAt[0] = 0L;
+                flushPartial.run();
+            };
             AgentLoop.Sink sink = new AgentLoop.Sink() {
                 @Override public void onText(String delta) {
                     full.append(delta);
@@ -711,6 +741,7 @@ public final class ChatServlet extends HttpServlet {
                     o.addProperty("text", delta);
                     appendTimelineText(timeline, "text", delta);
                     send(out, "delta", o);
+                    flushPartial.run();
                 }
 
                 @Override public void onReasoning(String delta) {
@@ -719,6 +750,7 @@ public final class ChatServlet extends HttpServlet {
                     o.addProperty("text", delta);
                     appendTimelineText(timeline, "thinking", delta);
                     send(out, "reasoning", o);
+                    flushPartial.run();
                 }
 
                 @Override public void onApproval(JsonObject info) {
@@ -760,6 +792,9 @@ public final class ChatServlet extends HttpServlet {
                     // AWAITING_APPROVAL，紧跟 tool 事件补一条 approval，前端据此
                     // 立即出审批卡（不用等下一轮轮询/刷新）。
                     sendApprovalEvents(out, result);
+                    // 工具结果值得立刻落库：它往往要等很久（生成任务），这期间
+                    // 刷新页面至少能看到这一步。
+                    flushNow.run();
                 }
 
                 @Override public void onError(String code, String message) {
@@ -771,6 +806,7 @@ public final class ChatServlet extends HttpServlet {
 
                 @Override public void onToolRound(JsonArray round) {
                     for (var element : round) toolHistory.add(element.deepCopy());
+                    flushNow.run();
                 }
 
                 @Override public void onRound(int round, int max) {
@@ -794,21 +830,28 @@ public final class ChatServlet extends HttpServlet {
                     new Tool.ToolContext(identity, projectId, null, mediaProvider, mediaModel,
                             mediaSession, searchSession),
                     sink, extraInstruction, reasoningEffort, llmModel);
-            saveMessage(conversationId, "assistant", full.toString(),
+            updateMessage(assistantRow[0], full.toString(),
                     reasoning.isEmpty() ? null : reasoning.toString(),
-                    toolMarker(toolLines, timeline), null, toolHistoryJson(toolHistory));
+                    toolMarker(toolLines, timeline), toolHistoryJson(toolHistory));
+            if (full.isEmpty() && reasoning.isEmpty() && toolLines.isEmpty()) {
+                // 一个字都没产出（比如一上来就报错）：别留一条空消息在会话里。
+                deleteMessage(assistantRow[0]);
+            }
             touch(conversationId);
             send(out, "done", new JsonObject());
         } catch (Exception e) {
             // 半截回复也要落库：错误可能发生在流式输出之后，重新打开会话时
             // 用户应该还能看到已经生成的部分，而不是一片空白。
-            if (conversationId != null
-                    && (!full.isEmpty() || !reasoning.isEmpty() || !toolLines.isEmpty())) {
-                try {
-                    saveMessage(conversationId, "assistant", full.toString(),
-                            reasoning.isEmpty() ? null : reasoning.toString(),
-                            toolMarker(toolLines, timeline), null, toolHistoryJson(toolHistory));
-                } catch (SQLException ignored) {
+            if (assistantRow[0] != null) {
+                if (!full.isEmpty() || !reasoning.isEmpty() || !toolLines.isEmpty()) {
+                    try {
+                        updateMessage(assistantRow[0], full.toString(),
+                                reasoning.isEmpty() ? null : reasoning.toString(),
+                                toolMarker(toolLines, timeline), toolHistoryJson(toolHistory));
+                    } catch (SQLException ignored) {
+                    }
+                } else {
+                    deleteMessage(assistantRow[0]);
                 }
             }
             JsonObject o = new JsonObject();
@@ -817,6 +860,7 @@ public final class ChatServlet extends HttpServlet {
             o.addProperty("message", String.valueOf(e.getMessage()));
             send(out, "error", o);
         } finally {
+            if (conversationId != null) STREAMING.remove(conversationId);
             out.flush();
         }
     }
@@ -1361,11 +1405,21 @@ public final class ChatServlet extends HttpServlet {
                              @Nullable String reasoning, @Nullable String toolCallsJson,
                              @Nullable String attachmentsJson,
                              @Nullable String toolHistoryJson) throws SQLException {
+        insertMessage(conversationId, role, content, reasoning, toolCallsJson,
+                attachmentsJson, toolHistoryJson);
+    }
+
+    /// 落一条消息并返回它的 id：流式轮次先落一条空的 assistant 行，之后按 id 更新。
+    private String insertMessage(String conversationId, String role, String content,
+                                 @Nullable String reasoning, @Nullable String toolCallsJson,
+                                 @Nullable String attachmentsJson,
+                                 @Nullable String toolHistoryJson) throws SQLException {
+        String id = UUID.randomUUID().toString();
         try (PreparedStatement ps = db.conn().prepareStatement(
                 "INSERT INTO message(id, conversation_id, role, content, reasoning,"
                         + " tool_calls_json, attachments_json, tool_history_json, created_at)"
                         + " VALUES(?,?,?,?,?,?,?,?,?)")) {
-            ps.setString(1, UUID.randomUUID().toString());
+            ps.setString(1, id);
             ps.setString(2, conversationId);
             ps.setString(3, role);
             ps.setString(4, content);
@@ -1377,6 +1431,32 @@ public final class ChatServlet extends HttpServlet {
             ps.executeUpdate();
         }
         touch(conversationId);
+        return id;
+    }
+
+    /// 流式中途更新同一条 assistant 行：刷新页面能看到已经流出的部分，
+    /// 而不是等整轮结束才一次性出现。
+    private void updateMessage(String id, String content, @Nullable String reasoning,
+                               @Nullable String toolCallsJson,
+                               @Nullable String toolHistoryJson) throws SQLException {
+        try (PreparedStatement ps = db.conn().prepareStatement(
+                "UPDATE message SET content = ?, reasoning = ?, tool_calls_json = ?,"
+                        + " tool_history_json = ? WHERE id = ?")) {
+            ps.setString(1, content);
+            ps.setString(2, reasoning);
+            ps.setString(3, toolCallsJson);
+            ps.setString(4, toolHistoryJson);
+            ps.setString(5, id);
+            ps.executeUpdate();
+        }
+    }
+
+    private void deleteMessage(String id) {
+        try (PreparedStatement ps = db.conn().prepareStatement("DELETE FROM message WHERE id = ?")) {
+            ps.setString(1, id);
+            ps.executeUpdate();
+        } catch (SQLException ignored) {
+        }
     }
 
     // -------------------------------------------------------------- helpers

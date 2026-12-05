@@ -36,8 +36,6 @@ interface AgentPolicy {
   approvalMode: "sensitive" | "always" | "never";
   workspace: string;
   shellRuntime: string;
-  /** 工具轮次上限：多步排查（看目录→grep→读文件）很吃轮次。 */
-  maxRounds: string;
 }
 
 interface AgentToolInfo {
@@ -114,7 +112,6 @@ export default function StudioSettingsPage() {
   const [searchStatus, setSearchStatus] = useState<ChatSearchStatus | null>(null);
   const [allowDraft, setAllowDraft] = useState("");
   const [timeoutDraft, setTimeoutDraft] = useState("20");
-  const [roundsDraft, setRoundsDraft] = useState("24");
   const [savingPolicy, setSavingPolicy] = useState(false);
   const [policyNote, setPolicyNote] = useState<Feedback | null>(null);
 
@@ -137,7 +134,6 @@ export default function StudioSettingsPage() {
         setPolicy(next);
         setAllowDraft(next.allowlist ?? "");
         setTimeoutDraft(next.timeoutSeconds ?? "20");
-        setRoundsDraft(next.maxRounds ?? "24");
       })
       .catch(() => setPolicy(null));
 
@@ -224,12 +220,6 @@ export default function StudioSettingsPage() {
 
   const saveAllowlist = () => {
     void savePolicy({ allowlist: allowDraft });
-  };
-
-  const saveRounds = () => {
-    const rounds = Math.max(1, Math.min(64, Number(roundsDraft) || 24));
-    setRoundsDraft(String(rounds));
-    void savePolicy({ maxRounds: rounds });
   };
 
   const saveTimeout = () => {
@@ -812,35 +802,6 @@ export default function StudioSettingsPage() {
                 <a className="btn btn-text" href="/chat/settings" target="_blank" rel="noreferrer">
                   面板搜索设置
                 </a>
-              </span>
-            </div>
-
-            <div className="studio-chat-settings-row">
-              <span className="studio-row-main">
-                <span className="studio-row-title">工具轮次上限</span>
-                <span className="studio-row-sub">
-                  一轮 = 模型发起一批工具调用并拿到结果。「先看目录、再 grep、再读文件」
-                  这类排查很吃轮次，太低会在中途截断。用满后 agent 会再跑一轮不带工具的
-                  收尾，把已有结果写成回答，不会丢掉前面跑出来的东西。范围 1–64。
-                </span>
-              </span>
-              <span className="studio-row-side">
-                <input
-                  className="studio-input studio-narrow-input"
-                  type="number"
-                  min={1}
-                  max={64}
-                  value={roundsDraft}
-                  onChange={(event) => setRoundsDraft(event.target.value)}
-                />
-                <span className="studio-muted" style={{ fontSize: 12 }}>轮</span>
-                <button
-                  className="btn btn-text"
-                  disabled={savingPolicy}
-                  onClick={() => void saveRounds()}
-                >
-                  保存
-                </button>
               </span>
             </div>
 

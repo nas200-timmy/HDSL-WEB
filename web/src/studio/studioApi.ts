@@ -365,6 +365,8 @@ export interface ChatSessionDetail {
   mediaKind?: string | null;
   /** 会话级联网搜索开关。 */
   webSearch?: boolean;
+  /** 这一轮还在服务端跑：内容边流边落库，前端据此继续跟着读。 */
+  streaming?: boolean;
   messages: ChatMessage[];
 }
 
