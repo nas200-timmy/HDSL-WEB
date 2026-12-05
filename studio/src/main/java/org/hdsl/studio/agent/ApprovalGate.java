@@ -16,8 +16,17 @@ import java.util.concurrent.TimeUnit;
  */
 public final class ApprovalGate {
 
-    /** 一次决定：是否放行、拒绝理由、是否本会话免问。 */
-    public record Decision(boolean approved, String feedback) {}
+    /**
+     * 一次决定：是否放行、拒绝理由、免问范围。
+     *
+     * @param scope `""` 只这一次；`turn` 本轮不再问同类调用；`session` 本会话不再问；
+     *              `timeout` 等审批超时（不是用户拒绝，工具据此给不同的错误码）
+     */
+    public record Decision(boolean approved, String feedback, String scope) {
+        public Decision(boolean approved, String feedback) {
+            this(approved, feedback, "");
+        }
+    }
 
     /** 工具拿到的回调；context 是给审批人看的结构化信息（command/cwd/purpose）。 */
     public interface Gate {
@@ -33,8 +42,21 @@ public final class ApprovalGate {
         private final Map<String, Pending> pendings = new ConcurrentHashMap<>();
         private final Set<String> sessionApproved = ConcurrentHashMap.newKeySet();
 
+        /**
+         * 免问的键：工具 + 调用方给的 {@code scopeKey}（shell 是命令的程序名，所以批准过
+         * {@code cat} 之后同类 {@code cat} 不再问，而 {@code rm} 仍会问）。没有 scopeKey
+         * 就退回整个 context，等于「一模一样的调用才免问」。
+         */
+        public static String scopeKey(String tool, JsonObject context) {
+            String key = null;
+            if (context != null && context.has("scopeKey") && !context.get("scopeKey").isJsonNull()) {
+                key = context.get("scopeKey").getAsString();
+            }
+            return tool + "|" + (key == null || key.isBlank() ? String.valueOf(context) : key);
+        }
+
         private static String sessionKey(String tool, JsonObject context) {
-            return tool + "|" + context;
+            return scopeKey(tool, context);
         }
 
         public boolean isSessionApproved(String tool, JsonObject context) {
@@ -51,26 +73,30 @@ public final class ApprovalGate {
 
         public Decision await(String id, long timeoutMillis) {
             CompletableFuture<Decision> future = futures.get(id);
-            if (future == null) return new Decision(false, "");
+            if (future == null) return new Decision(false, "", "timeout");
             try {
                 Decision d = future.get(timeoutMillis, TimeUnit.MILLISECONDS);
-                return d == null ? new Decision(false, "") : d;
+                return d == null ? new Decision(false, "", "timeout") : d;
             } catch (Exception e) {
-                return new Decision(false, "");
+                // 超时按拒绝处理（fail closed），但标成 timeout：工具要给「等审批超时」
+                // 而不是「用户拒绝」，否则模型会以为用户不同意它做这件事。
+                return new Decision(false, "", "timeout");
             } finally {
                 pendings.remove(id);
                 futures.remove(id);
             }
         }
 
-        public boolean resolve(String id, boolean approved, String feedback, boolean session) {
+        public boolean resolve(String id, boolean approved, String feedback, String scope) {
             CompletableFuture<Decision> future = futures.get(id);
             Pending pending = pendings.get(id);
             if (future == null || pending == null) return false;
-            if (approved && session) {
+            String normalized = scope == null ? "" : scope.trim();
+            if (approved && "session".equals(normalized)) {
                 sessionApproved.add(sessionKey(pending.tool(), pending.context()));
             }
-            return future.complete(new Decision(approved, feedback == null ? "" : feedback));
+            return future.complete(new Decision(approved, feedback == null ? "" : feedback,
+                    normalized));
         }
 
         public JsonArray list() {

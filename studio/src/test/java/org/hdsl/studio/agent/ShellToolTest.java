@@ -93,6 +93,34 @@ class ShellToolTest {
     }
 
     @Test
+    void theApprovalContextCarriesTheProgramAsItsScopeKey() throws Exception {
+        // 「本会话同意」的免问粒度是程序名：批准过 cat 不该连带放行 rm。
+        settings.put(ShellTool.MODE_KEY, "all");
+        // always 模式让每条命令都过门，否则 cat/head 这类只读命令根本走不到审批。
+        settings.put("agent.shell.approval", "always");
+        java.util.List<String> keys = new java.util.ArrayList<>();
+        Tool.ToolContext gated = new Tool.ToolContext(ctx.identity(), null,
+                (tool, summary, context) -> {
+                    keys.add(context.get("scopeKey").getAsString());
+                    return new ApprovalGate.Decision(false, "");
+                });
+        tool.execute(gated, argsOf("cat /etc/hosts"));
+        tool.execute(gated, argsOf("sudo rm -rf /tmp/x"));
+        tool.execute(gated, argsOf("/usr/bin/head -n 1 f"));
+        assertEquals(java.util.List.of("cat", "rm", "head"), keys);
+    }
+
+    @Test
+    void anApprovalTimeoutIsNotReportedAsAUserRejection() throws Exception {
+        // 超时说成「用户拒绝」会让模型以为这条路走不通，直接放弃。
+        settings.put(ShellTool.MODE_KEY, "all");
+        Tool.ToolContext gated = new Tool.ToolContext(ctx.identity(), null,
+                (tool, summary, context) -> new ApprovalGate.Decision(false, "", "timeout"));
+        JsonObject result = tool.execute(gated, argsOf("env"));
+        assertEquals("approval_timeout", result.get("error").getAsString());
+    }
+
+    @Test
     void plainCommandsSkipApproval() throws Exception {
         settings.put(ShellTool.MODE_KEY, "all");
         Tool.ToolContext gated = new Tool.ToolContext(ctx.identity(), null,

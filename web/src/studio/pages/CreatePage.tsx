@@ -5,6 +5,11 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { useNavigate } from "react-router-dom";
 import { StudioSecondary, useStudio, useStudioMobile } from "../StudioContext";
 import {
+  ToolApprovalDock,
+  type ApprovalChoice,
+  type ToolApprovalRequest,
+} from "../ToolApprovalDock";
+import {
   assetList,
   fmtCents,
   llmModels,
@@ -504,6 +509,8 @@ export default function StudioCreatePage() {
   const [sending, setSending] = useState(false);
   /// 这一轮不是本页面发起的（刷新/换设备进来的）：服务端还在跑，跟着读。
   const [remoteStreaming, setRemoteStreaming] = useState(false);
+  /// 等人工授权的工具调用（shell 敏感命令）。卡在输入框上方，键盘可全程操作。
+  const [toolApprovals, setToolApprovals] = useState<ToolApprovalRequest[]>([]);
   /// 正在提交批准/拒绝的任务 id：按钮据此禁用，避免连点重复请求。
   const [approvalBusy, setApprovalBusy] = useState<Set<string>>(new Set());
   const [mode, setMode] = useState<"image" | "video">("image");
@@ -876,6 +883,35 @@ export default function StudioCreatePage() {
     }
   };
 
+  /// 把用户的选择送回后端；成功才把卡撤掉，失败留着让用户重试（agent 还在等）。
+  const resolveToolApproval = async (
+    item: ToolApprovalRequest, choice: ApprovalChoice, reason: string
+  ) => {
+    const approve = choice === 1 || choice === 2;
+    try {
+      await api.post(`approvals/${item.id}/${approve ? "approve" : "reject"}`, {
+        // 2 = 本会话同意（与 Kimi Code TUI 一致）；后端另有 "turn" 这一档，界面没用到。
+        scope: choice === 2 ? "session" : "",
+        feedback: choice === 4 ? reason : "",
+      });
+      setToolApprovals((prev) => prev.filter((entry) => entry.id !== item.id));
+      // 焦点还给输入框，接着打字。
+      composerRef.current?.focus();
+    } catch {
+      // 卡留着：agent 仍在等这个决定，撤掉就成了永久挂起。
+    }
+  };
+
+  /// 刷新后找回还挂着的审批：SSE 断了，但服务端那边还在等。
+  const refreshToolApprovals = async () => {
+    try {
+      const res = await api.get<{ approvals?: ToolApprovalRequest[] }>("approvals");
+      setToolApprovals(Array.isArray(res.approvals) ? res.approvals : []);
+    } catch {
+      /* 实例没起时忽略 */
+    }
+  };
+
   // 刷新时这一轮还在服务端跑：内容是边流边落库的，跟着读就能看到它继续长，
   // 而不是停在刷新那一刻（以前刷新等于把流式内容整段丢掉）。
   useEffect(() => {
@@ -883,6 +919,7 @@ export default function StudioCreatePage() {
     if (!remoteStreaming || !sessionId || sending) return;
     const timer = window.setInterval(() => {
       void reloadSession(sessionId);
+      void refreshToolApprovals();
     }, 1500);
     return () => window.clearInterval(timer);
     // reloadSession 只依赖 api；这里只要「还在跑 + 哪个会话」变化时重启。
@@ -907,6 +944,8 @@ export default function StudioCreatePage() {
   // 切会话/加载历史后要落在最新消息：重置跟滚，滚动交给下面的 effect。
   useEffect(() => {
     followRef.current = true;
+    // 审批卡属于具体那一轮；换会话先清掉，还在跑的话轮询会把它找回来。
+    setToolApprovals([]);
   }, [sessionId]);
 
   // 内容收缩（思考/工具组收起、快照替换）时当帧贴底：修正在 paint 之前完成，
@@ -1734,6 +1773,13 @@ export default function StudioCreatePage() {
               };
             }));
             pollJobMedia(asstId, jobId);
+            return;
+          }
+          if (event === "tool_approval" && typeof d.id === "string") {
+            // 工具挂起等授权：弹卡，等用户选完再 POST 回 /api/approvals。
+            const request = d as unknown as ToolApprovalRequest;
+            setToolApprovals((prev) => prev.some((item) => item.id === request.id)
+              ? prev : [...prev, request]);
             return;
           }
           if (event === "tool_prepare" && typeof d.name === "string") {
@@ -2851,20 +2897,30 @@ export default function StudioCreatePage() {
               );
             })
           )}
-          {/* 审批卡统一放在消息流末尾：所有消息之后，不再插在思考过程前面。 */}
-          {shownMessages
-            .filter((msg) => msg.approvals && msg.approvals.length > 0)
-            .map((msg) => (
-              <div
-                className="studio-approval-end"
-                key={`approval-${msg.id}`}
-                data-position="stream-end"
-                aria-live="polite"
-              >
-                {renderApprovalCard(msg)}
-              </div>
-            ))}
         </div>
+
+        {/* 审批区：固定在输入框上方。工具授权卡（shell 敏感命令）与生成任务审批卡都在
+            这里，不再插在消息流中间——位置固定，键盘焦点也固定。 */}
+        {(toolApprovals.length > 0
+          || shownMessages.some((msg) => (msg.approvals?.length ?? 0) > 0)) && (
+          <div className="studio-approval-dock" aria-live="polite">
+            {toolApprovals.map((item) => (
+              <ToolApprovalDock
+                key={item.id}
+                request={item}
+                labelOf={(name) => TOOL_LABEL[name] ?? name}
+                onResolve={(choice, reason) => void resolveToolApproval(item, choice, reason)}
+              />
+            ))}
+            {shownMessages
+              .filter((msg) => msg.approvals && msg.approvals.length > 0)
+              .map((msg) => (
+                <div className="studio-approval-end" key={`approval-${msg.id}`}>
+                  {renderApprovalCard(msg)}
+                </div>
+              ))}
+          </div>
+        )}
 
         {/* 输入条：桌面内联全部参数；手机只留输入框 + 工具/两个模型 + 发送。 */}
         <div className="studio-composer">

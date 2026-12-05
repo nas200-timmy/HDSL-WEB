@@ -106,6 +106,29 @@ public final class ShellTool implements Tool {
         return false;
     }
 
+    /**
+     * 命令的程序名，用作免问的粒度。
+     *
+     * <p>跳过 {@code sudo} / {@code env} / {@code command} / {@code nice} 这类前缀，
+     * 否则 {@code sudo rm -rf /} 的键会是 {@code sudo}，批准一次等于把 sudo 全放行。
+     * 只取第一段路径的末段（{@code /usr/bin/cat} → {@code cat}）。
+     */
+    static String programOf(String command) {
+        String[] tokens = command.trim().split("\\s+");
+        int index = 0;
+        while (index < tokens.length - 1
+                && ("sudo".equals(tokens[index]) || "env".equals(tokens[index])
+                    || "command".equals(tokens[index]) || "nice".equals(tokens[index]))) {
+            index++;
+        }
+        String program = tokens.length == 0 ? "" : tokens[index];
+        int slash = Math.max(program.lastIndexOf('/'), program.lastIndexOf('\\'));
+        if (slash >= 0 && slash < program.length() - 1) {
+            program = program.substring(slash + 1);
+        }
+        return program;
+    }
+
     @Override
     public JsonObject execute(ToolContext ctx, JsonObject args) throws Exception {
         String command = args.has("command") ? args.get("command").getAsString().strip() : "";
@@ -144,6 +167,9 @@ public final class ShellTool implements Tool {
             JsonObject context = new JsonObject();
             context.addProperty("command", command);
             context.addProperty("cwd", workspace.toString());
+            // 免问粒度：程序名。批准过 `cat` 之后本轮/本会话不再问 `cat /etc/hosts`，
+            // 但 `rm` 仍然会弹卡——按整条命令记的话几乎没有复用，按工具记又太宽。
+            context.addProperty("scopeKey", programOf(command));
             if (args.has("purpose") && !args.get("purpose").getAsString().isBlank()) {
                 context.addProperty("purpose", args.get("purpose").getAsString());
             }
@@ -152,6 +178,14 @@ public final class ShellTool implements Tool {
                     context);
             if (!decision.approved()) {
                 audit(ctx, command, -1, false);
+                if ("timeout".equals(decision.scope())) {
+                    // 不是用户拒绝：说「用户不同意」会让模型以为这条路走不通而放弃。
+                    return error("approval_timeout",
+                            "等待人工审批超时，命令没有运行；可以重试，或请用户在设置里放宽权限",
+                            command);
+                }
+                // 拒绝理由回给模型：它会读进上下文，据此换做法（参考 Kimi Code / Claude Code
+                // 的「拒绝并说明理由」）。
                 return error("denied_by_user", decision.feedback().isBlank()
                         ? "用户拒绝了这次命令执行，没有运行"
                         : "用户拒绝了这次执行，理由：" + decision.feedback(),

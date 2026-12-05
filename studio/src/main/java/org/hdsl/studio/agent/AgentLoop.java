@@ -39,6 +39,11 @@ public final class AgentLoop {
         }
         default void onReasoning(String delta) {}
         default void onApproval(JsonObject info) {}
+        /**
+         * 工具在等人工审批（shell 的敏感命令等）。宿主把它推给前端出审批卡，
+         * 用户的选择经 /api/approvals 回到 [ApprovalGate.Registry]。
+         */
+        default void onToolApproval(JsonObject info) {}
         default void onToolStart(String name, JsonObject args) {}
         /**
          * 模型流式输出里刚出现工具名（参数还没到）。工具调用要等整段流结束才组装完，
@@ -141,6 +146,8 @@ public final class AgentLoop {
     private final ToolRegistry tools;
     private final @Nullable Db db;
     private final @Nullable SettingsStore settings;
+    /// 工具审批门。null = 这个通道不支持审批卡，需要审批的工具一律 fail closed。
+    private final @Nullable ApprovalGate.Registry approvals;
     private final @Nullable org.hdsl.studio.llm.PanelCatalog catalog;
     private final @Nullable ImageReader imageReader;
 
@@ -158,8 +165,8 @@ public final class AgentLoop {
                      @Nullable Db db,
                      @Nullable SettingsStore settings,
                      @Nullable ApprovalGate.Registry approvals) {
-        // 审批已统一到 JobEngine（agent 创建的生成任务直接进 AWAITING_APPROVAL）；
-        // approvals 参数保留只为装配兼容，agent 循环不再使用内存审批门。
+        // 生成任务的审批在 JobEngine（agent 创建的生成任务直接进 AWAITING_APPROVAL）；
+        // 这里这个内存审批门给**工具**用（shell 的敏感命令），两者互不干扰。
         this(llm, tools, db, settings, null, null, null);
     }
 
@@ -173,6 +180,7 @@ public final class AgentLoop {
         this.tools = tools;
         this.db = db;
         this.settings = settings;
+        this.approvals = approvals;
         this.catalog = catalog;
         this.imageReader = imageReader;
     }
@@ -223,10 +231,12 @@ public final class AgentLoop {
         // 不能假装看到了图片。
         attachUserReferences(messages, profileId, modelOverride);
         java.util.Map<String, Integer> callCounts = new java.util.HashMap<>();
-        // 生成任务的审批不再在 agent 线程里 await 120s：JobEngine 一创建任务就按
-        // 阈值置 AWAITING_APPROVAL，审批卡由 ChatServlet 的 approval 事件驱动，
-        // 批准/拒绝直接作用于 /api/jobs。这里不传内存审批门（shell 等工具 fail closed）。
-        Tool.ToolContext runCtx = new Tool.ToolContext(ctx.identity(), ctx.projectId(), null,
+        // 生成任务的审批不在 agent 线程里 await：JobEngine 一创建任务就按阈值置
+        // AWAITING_APPROVAL，审批卡由 ChatServlet 的 approval 事件驱动，批准/拒绝直接
+        // 作用于 /api/jobs。**工具**的审批（shell 敏感命令）走下面这个门：挂起工具线程，
+        // 等前端把用户的选择送回 /api/approvals。
+        Tool.ToolContext runCtx = new Tool.ToolContext(ctx.identity(), ctx.projectId(),
+                approvalGate(sink),
                 ctx.mediaProvider(), ctx.mediaModel(), ctx.session(), ctx.webSearch());
 
         for (int round = 0; ; round++) {
@@ -303,6 +313,51 @@ public final class AgentLoop {
             }
             sink.onToolRound(toolRound);
         }
+    }
+
+    /// 等审批的上限。比 shell 命令自己的超时宽得多：人可能不在键盘前。
+    private static final long APPROVAL_TIMEOUT_MS = 10 * 60 * 1000L;
+
+    /**
+     * 这一轮的工具审批门。
+     *
+     * <p>「本轮同意」的免问集合挂在返回的这个实例上，所以轮次一结束（run 返回）就自然
+     * 失效——这正是它和「本会话同意」的区别：后者记在 [ApprovalGate.Registry] 里，
+     * 跨轮次有效。免问的粒度由工具给的 {@code scopeKey} 决定（shell 是命令的程序名，
+     * 批准过 {@code cat} 不会再问 {@code cat /etc/hosts}，但 {@code rm} 仍会问）。
+     *
+     * @param sink 事件出口：开一张审批卡给前端
+     * @return 门；没有 registry 时返回 null（工具据此 fail closed）
+     */
+    private @Nullable ApprovalGate.Gate approvalGate(Sink sink) {
+        ApprovalGate.Registry registry = approvals;
+        if (registry == null) {
+            return null;
+        }
+        return new ApprovalGate.Gate() {
+            private final java.util.Set<String> turnApproved = new java.util.HashSet<>();
+
+            @Override
+            public ApprovalGate.Decision request(String tool, String summary, JsonObject context) {
+                String key = ApprovalGate.Registry.scopeKey(tool, context);
+                if (turnApproved.contains(key) || registry.isSessionApproved(tool, context)) {
+                    return new ApprovalGate.Decision(true, "", "cached");
+                }
+                ApprovalGate.Registry.Pending pending = registry.open(tool, summary, context);
+                JsonObject info = new JsonObject();
+                info.addProperty("id", pending.id());
+                info.addProperty("tool", tool);
+                info.addProperty("summary", summary);
+                info.add("context", context);
+                info.addProperty("timeoutMs", APPROVAL_TIMEOUT_MS);
+                sink.onToolApproval(info);
+                ApprovalGate.Decision decision = registry.await(pending.id(), APPROVAL_TIMEOUT_MS);
+                if (decision.approved() && "turn".equals(decision.scope())) {
+                    turnApproved.add(key);
+                }
+                return decision;
+            }
+        };
     }
 
     /**

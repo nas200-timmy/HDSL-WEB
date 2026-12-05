@@ -1,0 +1,176 @@
+// 工具审批卡：固定在输入框上方，键盘可全程操作。
+//
+// 四个选项与 Kimi Code TUI 的审批流一致：
+//   1 Approve once / 2 Approve for this session / 3 Reject / 4 Reject with feedback
+// 键盘也照它：1–4 直选、Enter 确认当前项、Esc 拒绝。
+// 「本会话同意」的免问范围由后端按命令的程序名记（批准过 cat 就不再问 cat，rm 仍会问），
+// 对应 Kimi Code 的 "auto-approves the same kind of call for the rest of the session"。
+// 第 4 项的理由会作为工具结果回到模型上下文里，它据此换做法。
+
+import { useEffect, useRef, useState } from "react";
+
+export interface ToolApprovalRequest {
+  id: string;
+  tool: string;
+  summary: string;
+  context: { command?: string; cwd?: string; purpose?: string; scopeKey?: string };
+  timeoutMs?: number;
+}
+
+/** 1 同意 / 2 本轮同意 / 3 拒绝 / 4 拒绝并说明理由。 */
+export type ApprovalChoice = 1 | 2 | 3 | 4;
+
+const OPTIONS: { choice: ApprovalChoice; label: string; hint: string }[] = [
+  { choice: 1, label: "同意", hint: "只这一次（Approve once）" },
+  { choice: 2, label: "本会话同意", hint: "本会话不再问同类命令（Approve for this session）" },
+  { choice: 3, label: "拒绝", hint: "不运行（Reject）" },
+  { choice: 4, label: "拒绝并说明", hint: "把理由告诉模型（Reject with feedback）" },
+];
+
+export function ToolApprovalDock({
+  request, labelOf, onResolve,
+}: {
+  request: ToolApprovalRequest;
+  labelOf: (name: string) => string;
+  onResolve: (choice: ApprovalChoice, reason: string) => void;
+}) {
+  const [selected, setSelected] = useState<ApprovalChoice>(1);
+  const [reason, setReason] = useState("");
+  const [writing, setWriting] = useState(false);
+  const boxRef = useRef<HTMLDivElement | null>(null);
+  const reasonRef = useRef<HTMLTextAreaElement | null>(null);
+
+  // 卡一出现就把键盘焦点拿过来：否则数字键会打进输入框。
+  useEffect(() => {
+    setSelected(1);
+    setReason("");
+    setWriting(false);
+    boxRef.current?.focus();
+  }, [request.id]);
+
+  useEffect(() => {
+    if (writing) reasonRef.current?.focus();
+  }, [writing]);
+
+  const choose = (choice: ApprovalChoice) => {
+    if (choice === 4) {
+      setSelected(4);
+      setWriting(true);
+      return;
+    }
+    onResolve(choice, "");
+  };
+
+  const onKeyDown = (event: React.KeyboardEvent) => {
+    if (writing) {
+      // 写理由时把键盘还给文本框，只留 Esc 取消、Ctrl+Enter 提交。
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setWriting(false);
+        boxRef.current?.focus();
+      } else if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+        event.preventDefault();
+        onResolve(4, reason.trim());
+      }
+      return;
+    }
+    if (event.key === "1" || event.key === "2" || event.key === "3" || event.key === "4") {
+      event.preventDefault();
+      choose(Number(event.key) as ApprovalChoice);
+      return;
+    }
+    if (event.key === "Enter") {
+      event.preventDefault();
+      choose(selected);
+      return;
+    }
+    if (event.key === "Escape") {
+      // 与 Kimi Code 一致：Esc 就是拒绝。
+      event.preventDefault();
+      onResolve(3, "");
+      return;
+    }
+    if (event.key === "ArrowRight" || event.key === "ArrowDown") {
+      event.preventDefault();
+      setSelected((current) => (current === 4 ? 1 : ((current + 1) as ApprovalChoice)));
+      return;
+    }
+    if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
+      event.preventDefault();
+      setSelected((current) => (current === 1 ? 4 : ((current - 1) as ApprovalChoice)));
+    }
+  };
+
+  const command = request.context?.command ?? "";
+  const program = request.context?.scopeKey ?? "";
+
+  return (
+    <div
+      className="studio-toolapproval"
+      role="alertdialog"
+      aria-label="工具需要授权"
+      tabIndex={-1}
+      ref={boxRef}
+      onKeyDown={onKeyDown}
+    >
+      <div className="studio-toolapproval-head">
+        <span className="studio-toolapproval-title">{labelOf(request.tool)}需要授权</span>
+        {request.context?.cwd && (
+          <span className="studio-toolapproval-cwd" title={request.context.cwd}>
+            {request.context.cwd}
+          </span>
+        )}
+      </div>
+      {command && <pre className="studio-toolapproval-command">{command}</pre>}
+      {request.context?.purpose && (
+        <div className="studio-toolapproval-purpose">{request.context.purpose}</div>
+      )}
+      {writing ? (
+        <div className="studio-toolapproval-reason">
+          <textarea
+            ref={reasonRef}
+            value={reason}
+            rows={2}
+            placeholder="为什么拒绝？这句话会作为工具结果告诉模型（Ctrl+Enter 提交，Esc 返回）"
+            onChange={(event) => setReason(event.target.value)}
+          />
+          <div className="studio-toolapproval-actions">
+            <button className="btn btn-primary" onClick={() => onResolve(4, reason.trim())}>
+              拒绝并发送理由
+            </button>
+            <button
+              className="btn btn-text"
+              onClick={() => {
+                setWriting(false);
+                boxRef.current?.focus();
+              }}
+            >
+              返回
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="studio-toolapproval-actions">
+          {OPTIONS.map((option) => (
+            <button
+              key={option.choice}
+              className={`btn ${option.choice === 1 ? "btn-primary" : "btn-outline"}${
+                selected === option.choice ? " is-selected" : ""}`}
+              title={`${option.hint}（按 ${option.choice}）`}
+              onMouseEnter={() => setSelected(option.choice)}
+              onClick={() => choose(option.choice)}
+            >
+              {option.choice} {option.label}
+            </button>
+          ))}
+        </div>
+      )}
+      {!writing && (
+        <div className="studio-toolapproval-hint">
+          按 1–4 选择，Enter 确认，Esc 拒绝
+          {program ? `；选 2 后本会话不再询问 ${program} 命令` : ""}
+        </div>
+      )}
+    </div>
+  );
+}

@@ -757,6 +757,11 @@ public final class ChatServlet extends HttpServlet {
                     send(out, "approval", info);
                 }
 
+                @Override public void onToolApproval(JsonObject info) {
+                    // 工具在等人工审批：前端在输入框上方弹卡，选择经 /api/approvals 回来。
+                    send(out, "tool_approval", info);
+                }
+
                 @Override public void onToolPrepare(String name, int index) {
                     JsonObject o = new JsonObject();
                     o.addProperty("name", name);
