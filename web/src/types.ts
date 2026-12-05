@@ -210,6 +210,11 @@ export interface ModelProvider {
   doc: string | null;
   catalogId: string | null;
   npm: string | null;
+  /**
+   * 计费方式：`plan` = 订阅套餐（Coding Plan / Token Plan），`payg` = 按量计费，
+   * null/undefined = 没人写过。两者的 key 不通用，选错卡片就是 401 或不抵扣额度。
+   */
+  kind?: "plan" | "payg" | null;
 }
 
 /** 模型目录里的单个模型（GET /api/models/providers/{id} 的 models[] 一条） */

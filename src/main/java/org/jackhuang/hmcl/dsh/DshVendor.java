@@ -54,7 +54,34 @@ public record DshVendor(
         @Nullable String baseUrl,
 
         /// Whether this is the harness's own vendor, which the interface leads with.
-        boolean preferred) {
+        boolean preferred,
+
+        /// How this endpoint bills: [KIND_PLAN] for a subscription (Coding Plan / Token Plan),
+        /// [KIND_PAYG] for pay-as-you-go, or `""` when nobody wrote it down.
+        ///
+        /// It is on the vendor because the two are **not interchangeable**: 智谱、火山方舟、
+        /// MiniMax 这些厂商的套餐 key 与按量 key 分开管理，选错卡片就是 401 或是不抵扣额度。
+        /// 界面上把它显示成「订阅 / 按量」，用户才不用靠猜。
+        String kind) {
+
+    /// A subscription: a Coding Plan / Token Plan endpoint, whose key is not the pay-as-you-go one.
+    public static final String KIND_PLAN = "plan";
+
+    /// Pay-as-you-go: billed per token against the account balance.
+    public static final String KIND_PAYG = "payg";
+
+    /// The same vendor without a billing kind — every caller that predates [kind].
+    public DshVendor(String id, String displayName, String apiKeyEnv, String api,
+                     @Nullable String baseUrl, boolean preferred) {
+        this(id, displayName, apiKeyEnv, api, baseUrl, preferred, "");
+    }
+
+    /// Whether this endpoint is a subscription plan rather than pay-as-you-go.
+    ///
+    /// @return true for a Coding Plan / Token Plan endpoint
+    public boolean subscription() {
+        return KIND_PLAN.equals(kind);
+    }
 
     /// The protocols a hand-written route may declare.
     ///
@@ -72,41 +99,52 @@ public record DshVendor(
 
     private static final List<DshVendor> OFFERED = List.of(
             new DshVendor("deepseek", "DeepSeek", "DEEPSEEK_API_KEY",
-                    "openai-completions", "https://api.deepseek.com", true),
+                    "openai-completions", "https://api.deepseek.com", true, KIND_PAYG),
             new DshVendor("alibaba", "阿里云百炼 · 千问（国际）", "DASHSCOPE_API_KEY",
-                    "openai-completions", "https://dashscope-intl.aliyuncs.com/compatible-mode/v1", false),
+                    "openai-completions", "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+                    false, KIND_PAYG),
             new DshVendor("alibaba-cn", "阿里云百炼 · 千问（中国）", "DASHSCOPE_API_KEY",
-                    "openai-completions", "https://dashscope.aliyuncs.com/compatible-mode/v1", false),
+                    "openai-completions", "https://dashscope.aliyuncs.com/compatible-mode/v1",
+                    false, KIND_PAYG),
             new DshVendor("qwen-token-plan", "阿里云 Token Plan（国际）", "QWEN_TOKEN_PLAN_API_KEY",
                     "openai-completions",
-                    "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1", false),
+                    "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1",
+                    false, KIND_PLAN),
             new DshVendor("qwen-token-plan-cn", "阿里云 Token Plan（中国）", "QWEN_TOKEN_PLAN_CN_API_KEY",
                     "openai-completions",
-                    "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1", false),
+                    "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+                    false, KIND_PLAN),
             new DshVendor("openai", "OpenAI", "OPENAI_API_KEY",
-                    "openai-responses", "https://api.openai.com/v1", false),
+                    "openai-responses", "https://api.openai.com/v1", false, KIND_PAYG),
             new DshVendor("anthropic", "Anthropic", "ANTHROPIC_API_KEY",
-                    "anthropic-messages", "https://api.anthropic.com", false),
+                    "anthropic-messages", "https://api.anthropic.com", false, KIND_PAYG),
             new DshVendor("openrouter", "OpenRouter", "OPENROUTER_API_KEY",
-                    "openai-completions", "https://openrouter.ai/api/v1", false),
+                    "openai-completions", "https://openrouter.ai/api/v1", false, KIND_PAYG),
             new DshVendor("vercel-ai-gateway", "Vercel AI Gateway", "AI_GATEWAY_API_KEY",
-                    "openai-completions", "https://ai-gateway.vercel.sh", false),
+                    "openai-completions", "https://ai-gateway.vercel.sh", false, KIND_PAYG),
             new DshVendor("moonshotai", "Moonshot (Kimi)", "MOONSHOT_API_KEY",
-                    "openai-completions", "https://api.moonshot.ai/v1", false),
+                    "openai-completions", "https://api.moonshot.ai/v1", false, KIND_PAYG),
             new DshVendor("moonshotai-cn", "Moonshot 中国站", "MOONSHOT_API_KEY",
-                    "openai-completions", "https://api.moonshot.cn/v1", false),
-            new DshVendor("zai", "智谱 GLM", "ZAI_API_KEY",
-                    "anthropic-messages", "https://api.z.ai/api/coding/paas/v4", false),
-            new DshVendor("zai-coding-cn", "智谱 GLM 中国站", "ZAI_CODING_CN_API_KEY",
-                    "anthropic-messages", "https://open.bigmodel.cn/api/coding/paas/v4", false),
+                    "openai-completions", "https://api.moonshot.cn/v1", false, KIND_PAYG),
+            // 智谱的三种 key（个人套餐 / 团队套餐 / 标准 API）互不通用，所以按量和 Coding Plan
+            // 必须是两张卡，名字里也要写出来——原来这张叫「智谱 GLM」却指向 Coding Plan 端点，
+            // 拿按量 key 的人选了就是 401。
+            new DshVendor("zai", "智谱 GLM（国际）", "ZAI_API_KEY",
+                    "openai-completions", "https://api.z.ai/api/paas/v4", false, KIND_PAYG),
+            new DshVendor("zai-coding-plan", "智谱 GLM Coding Plan（国际）", "ZAI_CODING_PLAN_API_KEY",
+                    "openai-completions", "https://api.z.ai/api/coding/paas/v4", false, KIND_PLAN),
+            new DshVendor("zai-coding-cn", "智谱 GLM Coding Plan（中国）", "ZAI_CODING_CN_API_KEY",
+                    "anthropic-messages", "https://open.bigmodel.cn/api/coding/paas/v4",
+                    false, KIND_PLAN),
             new DshVendor("google", "Google Gemini", "GEMINI_API_KEY",
-                    "openai-completions", "https://generativelanguage.googleapis.com/v1beta", false),
+                    "openai-completions", "https://generativelanguage.googleapis.com/v1beta",
+                    false, KIND_PAYG),
             new DshVendor("groq", "Groq", "GROQ_API_KEY",
-                    "openai-completions", "https://api.groq.com/openai/v1", false),
+                    "openai-completions", "https://api.groq.com/openai/v1", false, KIND_PAYG),
             new DshVendor("mistral", "Mistral", "MISTRAL_API_KEY",
-                    "openai-completions", "https://api.mistral.ai", false),
+                    "openai-completions", "https://api.mistral.ai", false, KIND_PAYG),
             new DshVendor("xai", "xAI", "XAI_API_KEY",
-                    "openai-completions", "https://api.x.ai/v1", false));
+                    "openai-completions", "https://api.x.ai/v1", false, KIND_PAYG));
 
     /// Finds a vendor by its id.
     ///
@@ -343,11 +381,14 @@ public record DshVendor(
                     continue;
                 }
                 String[] parts = trimmed.split("\\|", -1);
-                if (parts.length != 4 || parts[0].isEmpty()) {
+                // 四列是 harness 自己的目录（id|base|api|env），第五列 kind 是这张表自己加的
+                // （plan / payg / 空）：harness 不区分订阅与按量，而选错卡片就是 401。
+                if ((parts.length != 4 && parts.length != 5) || parts[0].isEmpty()) {
                     continue;
                 }
                 vendors.add(new DshVendor(parts[0], readableName(parts[0]), parts[3], parts[2],
-                        parts[1].isEmpty() ? null : parts[1], false));
+                        parts[1].isEmpty() ? null : parts[1], false,
+                        parts.length == 5 ? parts[4].trim() : ""));
             }
         } catch (java.io.IOException | RuntimeException e) {
             org.jackhuang.hmcl.util.logging.Logger.LOG.warning("Could not read the provider catalogue", e);

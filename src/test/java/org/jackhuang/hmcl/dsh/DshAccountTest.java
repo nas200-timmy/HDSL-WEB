@@ -271,6 +271,31 @@ class DshAccountTest {
     }
 
     @Test
+    void theCatalogueSaysWhetherAnEndpointIsASubscription() {
+        // 套餐 key 与按量 key 不通用（智谱三种 key 分开管理、方舟套餐 key 打按量端点不抵扣），
+        // 所以「这张卡是订阅还是按量」必须写在表里，界面才能显示出来，而不是让用户猜。
+        assertEquals(DshVendor.KIND_PLAN, DshVendor.byId("zai-coding-cn").kind());
+        assertTrue(DshVendor.byId("zai-coding-cn").subscription());
+        assertEquals(DshVendor.KIND_PLAN, DshVendor.byId("scnet-token-plan").kind());
+        assertEquals(DshVendor.KIND_PLAN, DshVendor.byId("volcengine-coding-plan").kind());
+        assertEquals(DshVendor.KIND_PAYG, DshVendor.byId("zhipuai").kind());
+        assertEquals(DshVendor.KIND_PAYG, DshVendor.byId("deepseek").kind());
+        // 说不准的宁可不标：猜错比不标更糟。（opencode 没有固定端点，byId 查不到它，
+        // 所以从 catalogue 里取。）
+        assertEquals("", DshVendor.catalogue().stream()
+                .filter(vendor -> vendor.id().equals("opencode"))
+                .findFirst().orElseThrow().kind());
+
+        // 「智谱 GLM」这张卡必须真的指向按量端点，Coding Plan 另立一张——名字与端点说的
+        // 要是同一件事，否则拿按量 key 的人选了就是 401。
+        assertEquals("https://api.z.ai/api/paas/v4", DshVendor.byId("zai").baseUrl());
+        assertEquals(DshVendor.KIND_PAYG, DshVendor.byId("zai").kind());
+        assertEquals("https://api.z.ai/api/coding/paas/v4",
+                DshVendor.byId("zai-coding-plan").baseUrl());
+        assertEquals(DshVendor.KIND_PLAN, DshVendor.byId("zai-coding-plan").kind());
+    }
+
+    @Test
     void twoEndpointsOnOneHostAreTwoAddresses() {
         // 智谱的按量与 Coding Plan 同主机不同路径，火山方舟同理：按主机判等会把其中一个
         // 吃掉，而它们是两个产品（套餐 key 与按量 key 不通用）。

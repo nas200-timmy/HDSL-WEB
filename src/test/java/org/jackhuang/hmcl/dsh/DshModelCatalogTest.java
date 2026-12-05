@@ -70,7 +70,8 @@ class DshModelCatalogTest {
 
         // Sorted by id rather than left in the document's order, and the member that is not a
         // supplier is not one.
-        assertEquals(List.of("azure", "deepseek", "fireworks-ai", "togetherai", "vercel"),
+        assertEquals(List.of("acme-coding-plan", "azure", "deepseek", "fireworks-ai", "togetherai",
+                        "vercel"),
                 catalog.providers().stream().map(DshModelCatalog.Provider::id).toList());
 
         DshModelCatalog.Provider deepseek = catalog.byId("deepseek");
