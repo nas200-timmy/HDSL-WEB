@@ -74,10 +74,10 @@ public final class BrandAccounts {
             // Qwen Code selects its protocol from OPENAI_* / ANTHROPIC_*;
             // Grok Build takes the key from XAI_API_KEY and an optional
             // endpoint from GROK_XAI_API_BASE_URL.
-            case KIMI, QWEN, CLAUDE_WEB, OPENCODE, GROK -> "env";
-            // PI WEB's Pi SDK reads ~/.pi/agent/models.json; there is no
-            // environment variable that declares a provider.
-            case PI_WEB -> "file";
+            case KIMI, QWEN, CLAUDE_WEB, OPENCODE -> "env";
+            // PI WEB's Pi SDK reads ~/.pi/agent/models.json; Grok Build's
+            // catalog only learns a non-xAI model from $GROK_HOME/config.toml.
+            case PI_WEB, GROK -> "file";
             default -> null;
         };
     }
@@ -153,7 +153,7 @@ public final class BrandAccounts {
             // Grok needs no model here: it starts on its own default and the
             // model picker inside the TUI is the tool's own. Requiring one
             // would silently drop the key for an account that has none.
-            return grokEnvironment(instanceBaseUrl, account);
+            return grokEnvironment(account);
         }
         java.util.List<String> catalog = AccountModels.list(account.key());
         if (brand == Brand.KIMI && !catalog.isEmpty()) {
@@ -289,7 +289,7 @@ public final class BrandAccounts {
     public static TerminalTarget attach(Brand brand, BrandInstance instance, TerminalTarget target,
                                         @Nullable java.nio.file.Path home) {
         Map<String, String> extra;
-        if ((brand == Brand.KIMI || brand == Brand.PI_WEB) && home != null) {
+        if ((brand == Brand.KIMI || brand == Brand.PI_WEB || brand == Brand.GROK) && home != null) {
             if (brand == Brand.PI_WEB) {
                 // /undo lives in a tiny Pi extension the panel owns; install it
                 // before the TUI starts so both surfaces behave the same.
@@ -300,8 +300,11 @@ public final class BrandAccounts {
                     : brand == Brand.KIMI
                             ? KimiAccountConfig.prepare(instance.id(), home, account,
                                     AccountModels.list(account.key()))
-                            : PiAccountConfig.prepare(instance.id(), home, account,
-                                    AccountModels.list(account.key()));
+                            : brand == Brand.GROK
+                                    ? GrokAccountConfig.prepare(instance.id(), home, account,
+                                            AccountModels.list(account.key()))
+                                    : PiAccountConfig.prepare(instance.id(), home, account,
+                                            AccountModels.list(account.key()));
             if (extra.isEmpty()) {
                 extra = environment(brand, instance);
             }
@@ -318,24 +321,14 @@ public final class BrandAccounts {
                 target.cwd(), Map.copyOf(merged));
     }
 
-    /// Grok Build's half of the contract: the key as `XAI_API_KEY`, plus the
-    /// endpoint override when the account (or the instance) names one.
-    ///
-    /// The override is `GROK_XAI_API_BASE_URL`, the environment alias of the
-    /// config reference's `endpoints.xai_api_base_url`. It points grok's own
-    /// xAI client at another base, which is what an xAI-compatible gateway
-    /// wants; a vendor with a different request shape needs a `[model.<id>]`
-    /// block in `$GROK_HOME/config.toml` instead, and this release does not
-    /// write one yet.
-    private static Map<String, String> grokEnvironment(@Nullable String instanceBaseUrl,
-                                                       DshAccount account) {
+    /// Grok Build's fallback when the config file cannot be written: the key
+    /// as `XAI_API_KEY`. The endpoint belongs in the `[model.*]` entry, not in
+    /// `GROK_XAI_API_BASE_URL` — that variable redirects grok's own xAI client
+    /// (including the built-in `grok-4.6` / `grok-4.5`), which is a different
+    /// promise from "this account's model talks here".
+    private static Map<String, String> grokEnvironment(DshAccount account) {
         Map<String, String> env = new LinkedHashMap<>();
         env.put("XAI_API_KEY", account.apiKey());
-        String endpoint = instanceBaseUrl == null || instanceBaseUrl.isBlank()
-                ? account.baseUrl() : instanceBaseUrl;
-        if (endpoint != null && !endpoint.isBlank()) {
-            env.put("GROK_XAI_API_BASE_URL", endpoint.trim());
-        }
         return env;
     }
 
@@ -350,7 +343,7 @@ public final class BrandAccounts {
             case CLAUDE_WEB -> "ANTHROPIC_*";
             case OPENCODE -> "OPENCODE_CONFIG_CONTENT";
             case PI_WEB -> "~/.pi/agent/models.json（providers / models）";
-            case GROK -> "XAI_API_KEY（GROK_XAI_API_BASE_URL）";
+            case GROK -> "~/.grok/config.toml（[model.hdsl]）+ GROK_CONFIG 默认模型";
             default -> null;
         };
     }

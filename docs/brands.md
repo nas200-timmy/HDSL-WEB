@@ -127,7 +127,7 @@ Claude Web 有两个内核（社区引擎 `claude-web-engine`、官方 `@anthrop
 | Claude Web | 环境变量 | `ANTHROPIC_AUTH_TOKEN` / `ANTHROPIC_MODEL` / `ANTHROPIC_BASE_URL`（实例端点优先） |
 | OpenCode 1.x | 环境变量 | `OPENCODE_CONFIG_CONTENT`：`provider.hdsl.{npm,options}` + 顶层 `model=hdsl/<model>` |
 | OpenCode 2.x（含源码 UI） | 环境变量 | `OPENCODE_CONFIG_CONTENT`：`providers.hdsl.{package,settings}` + 顶层 `model=hdsl/<model>` |
-| Grok Build | 环境变量 | `XAI_API_KEY`；账户或实例带端点时加 `GROK_XAI_API_BASE_URL`（`endpoints.xai_api_base_url` 的环境别名）。不要求账户先有模型，Grok 用自己的默认模型 |
+| Grok Build | 配置文件 + 环境变量 | `~/.grok/config.toml`（实例的 `$GROK_HOME`）里一个 `[model."hdsl"]`，按端点协议写 `api_backend`、按账户目录补齐 `[model."hdsl-<n>"]`；key 走 `env_key = "XAI_API_KEY"`，不落盘；默认模型用 `GROK_CONFIG` 覆盖层（`{"models":{"default":"hdsl"}}`），避免与用户自己的 `[models]` 表冲突 |
 | PI WEB（Pi TUI 与网页） | 配置文件 + 环境变量 | `~/.pi/agent/models.json` 的 `providers.hdsl`（`baseUrl` / `api` / `apiKey=$HDSL_ACCOUNT_KEY` / `models[]`）；`settings.json` 的 `defaultProvider` / `defaultModel`；key 只在环境里 |
 
 - 注入只在启动时生效。运行中改绑定不会自动重启实例，状态显示「重启后生效」。

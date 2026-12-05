@@ -198,10 +198,17 @@
   launcher（它把平台包里的 brotli 二进制解到 `$GROK_HOME/bin`）。旧版本留下的
   canonical 链接会先删掉，否则 launcher 会一直返回它，实例升级完还在跑升级前的版本。
   实测：`grok-1.0.101 --version` 在断网机器上 0.8 秒返回，不依赖 x.ai。
-- **账户注入**：`XAI_API_KEY`；账户或实例带端点时再加 `GROK_XAI_API_BASE_URL`
-  （配置项 `endpoints.xai_api_base_url` 的环境别名）。Grok 不要求账户先有模型——
-  它用自己的默认模型，模型选择在 TUI 里。非 xAI 形状的网关仍需
-  `$GROK_HOME/config.toml` 的 `[model.<id>]`，这一版不写。
+- **账户注入（配置文件）**：Grok 的模型目录 = 内置 `grok-4.6` / `grok-4.5` + 用户
+  config 里的 `[model.*]`（源码 `resolve_model_list` 的优先级：config > 远端 > 内置），
+  所以别的厂商的模型不写文件就永远不会出现在 `/model` 里。绑定账户后，面板在实例的
+  `$GROK_HOME/config.toml` 写一个带标记的块：`[model."hdsl"]` 给账户的模型、账户目录里
+  其余 id 各一个 `[model."hdsl-<n>"]`，`api_backend` 按 vendor 协议映射
+  （anthropic → `messages`，responses → `responses`，其余 `chat_completions`），
+  key 走 `env_key = "XAI_API_KEY"` 不落盘。默认模型不写 `[models] default`——那需要
+  第二个 `[models]` 表头，TOML 不允许与用户已有表重复；改用 `GROK_CONFIG`
+  覆盖层（`{"models":{"default":"hdsl"}}`，该键在覆盖层白名单内），停止实例时还原原文件。
+  实测三种写法（含 `[model."hdsl-2"]` 与覆盖层默认值）在 1.0.101 上都能 `grok models`
+  列出并真的把 `-p` 请求发到该端点。
 
 ### 品牌运维
 

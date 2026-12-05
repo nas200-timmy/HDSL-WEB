@@ -871,6 +871,7 @@ public final class BrandRuntime {
         STOPPING.add(id);
         KimiAccountConfig.restore(id);
         PiAccountConfig.restore(id);
+        GrokAccountConfig.restore(id);
         Process process = PROCESSES.get(id);
         // The handle, not the port: what this method can reach is whatever was started under
         // `process`. A shim that already exited, or a child that daemonized, is invisible here —
