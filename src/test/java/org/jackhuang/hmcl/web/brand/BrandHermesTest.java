@@ -112,13 +112,14 @@ class BrandHermesTest {
                 assertTrue(Brand.HERMES.installableOn(os), os + " is supported");
                 assertNull(Brand.HERMES.notInstallableReason(os));
             }
-            // Every other brand installs everywhere — except the one upstream package
-            // that has no FreeBSD build (opencode's CLI is a per-platform binary).
+            // Every other brand installs everywhere — except the upstream packages
+            // that have no FreeBSD build (opencode's CLI and Grok Build's agent are
+            // both per-platform binaries).
             for (Brand other : Brand.values()) {
                 if (other == Brand.HERMES) {
                     continue;
                 }
-                if (other == Brand.OPENCODE
+                if ((other == Brand.OPENCODE || other == Brand.GROK)
                         && os == org.jackhuang.hmcl.util.platform.OperatingSystem.FREEBSD) {
                     assertFalse(other.installableOn(os), "no FreeBSD binary upstream");
                     assertNotNull(other.notInstallableReason(os));
