@@ -181,13 +181,23 @@
   所以实例是 PTY：没有端口、没有 `/i/<id>/`、没有网页模式。
 - **版本目录只放 1.x**：同一个 registry 里 0.1.x 与 1.0.x 并存（`0.1.220-alpha.4` 之外
   还有 0.1.202 这类稳定版），而 0.x 的打包早于本适配器使用的 `$GROK_HOME` 布局——
-  放进来就是「装完 35 MB 才失败」。FreeBSD 直接不提供安装：上游只发 darwin / linux /
+  放进来就是「装完 200 MB 才失败」。npm 品牌此前只在抓取时按 `x.y.z` 过滤，
+  `isReleaseVersion` 只作用于 GitHub 标签，所以展示层补了一条按品牌的过滤：
+  **registry 的 `latest` 只有活过过滤才保留**。实测 npmmirror 的 `latest` 还停在
+  `0.1.4`（它连 1.0.104 都还没同步，最新只到 1.0.101），照搬这个标签会把用户
+  预选到过滤本来要挡掉的版本。FreeBSD 直接不提供安装：上游只发 darwin / linux /
   win32 的平台包，可选依赖被跳过之后装完没有可执行的二进制。
-- **启动与升级**：`GROK_HOME` 指向实例 home，二进制、`config.toml`、登录态与会话都留在
-  实例里。pnpm 默认不跑依赖的 `postinstall`，所以适配器优先启动本版本解压出的
-  `grok-<版本>`，缺了才退回 npm launcher（它把平台包里的 brotli 二进制解到
-  `$GROK_HOME/bin`）；旧版本留下的 canonical 链接会先删掉，否则 launcher 会一直
-  返回它，实例升级完还在跑升级前的版本。
+- **安装**：`postinstall` 会把约 **200 MB** 的平台二进制解到 `$GROK_HOME`（默认
+  `~/.grok`）。面板安装时把 `GROK_HOME` 指到发行目录（`releases/<版本>/.grok`），
+  于是这一份二进制由该版本的所有实例共用，面板自己的 home 不被写——容器里那个
+  home 未必可写，写失败时 `postinstall` 只是静默退出，代价会变成每个实例各解一遍
+  200 MB。实测：pnpm 11.28.2 + `--config.dangerously-allow-all-builds=true` 下安装
+  3 秒完成，1.0.101 的二进制 210,776,512 字节。
+- **启动与升级**：`GROK_HOME` 指向实例 home，`config.toml`、登录态与会话留在实例里；
+  二进制优先用发行目录里那份，其次实例 home 里旧面板留下的那份，都没有才退回 npm
+  launcher（它把平台包里的 brotli 二进制解到 `$GROK_HOME/bin`）。旧版本留下的
+  canonical 链接会先删掉，否则 launcher 会一直返回它，实例升级完还在跑升级前的版本。
+  实测：`grok-1.0.101 --version` 在断网机器上 0.8 秒返回，不依赖 x.ai。
 - **账户注入**：`XAI_API_KEY`；账户或实例带端点时再加 `GROK_XAI_API_BASE_URL`
   （配置项 `endpoints.xai_api_base_url` 的环境别名）。Grok 不要求账户先有模型——
   它用自己的默认模型，模型选择在 TUI 里。非 xAI 形状的网关仍需

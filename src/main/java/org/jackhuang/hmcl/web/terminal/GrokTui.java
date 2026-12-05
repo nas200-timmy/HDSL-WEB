@@ -44,6 +44,13 @@ import java.util.Map;
 /// `config.toml`, the credentials and the sessions inside the instance — the
 /// same reason Qwen Code gets `$QWEN_HOME`.
 ///
+/// Two copies of the binary can exist: one the installer put in the **release**
+/// (`<release>/.grok/bin`, by pointing `GROK_HOME` there) and one an older
+/// panel, or a manual run, left in the instance home. The release copy is
+/// preferred — it is the 200 MB this version already paid for and every
+/// instance of it can share — and the instance copy stays as the fallback for
+/// installs from before that.
+///
 /// The canonical `$GROK_HOME/bin/grok` link is only re-pointed by the package's
 /// `postinstall`, which a package manager is free to skip (pnpm blocks
 /// dependency build scripts by default). So the adapter starts the **versioned**
@@ -74,7 +81,9 @@ public final class GrokTui implements BrandTui {
         boolean windows = OperatingSystem.CURRENT_OS == OperatingSystem.WINDOWS;
         String exe = windows ? ".exe" : "";
         String version = version(packageRoot);
-        Path binary = version == null ? null : binDir.resolve("grok-" + version + exe);
+        Path binary = version == null ? null : existing(
+                packageDir.resolve(".grok").resolve("bin").resolve("grok-" + version + exe),
+                binDir.resolve("grok-" + version + exe));
 
         List<String> command;
         if (binary != null && Files.isRegularFile(binary)) {
@@ -88,6 +97,14 @@ public final class GrokTui implements BrandTui {
             command.add(resumeSession);
         }
         return new TerminalTarget("grok", instanceId, command, workspace, Map.copyOf(environment));
+    }
+
+    /// The first of the two copies that is actually there, or `null`.
+    private static @Nullable Path existing(Path release, Path instance) {
+        if (Files.isRegularFile(release)) {
+            return release;
+        }
+        return Files.isRegularFile(instance) ? instance : null;
     }
 
     /// The installed package's own version — the suffix the launcher gave the

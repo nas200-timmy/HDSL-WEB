@@ -404,8 +404,19 @@ public final class BrandCatalog {
     }
 
     private static Snapshot snapshotOf(Brand brand, Entry entry) {
-        List<String> versions = entry.versions();
-        String latest = entry.latest();
+        Snapshot display = applyDisplayRules(brand, entry.versions(), entry.latest());
+        return new Snapshot(display.versions(), display.latest(), entry.fetchedAt());
+    }
+
+    /// The rules the picker applies on top of the registry's own order.
+    ///
+    /// npm brands only get the `x.y.z` filter at fetch time, so a brand whose
+    /// release policy is narrower than that (Grok Build: 1.x only) has to say
+    /// so here. The registry's `latest` tag is kept only when it survives the
+    /// filter — npmmirror still tags `@xai-official/grok` latest as
+    /// `0.1.4` while serving 1.0.101, and a preselected 0.x is exactly the
+    /// install the filter exists to prevent.
+    static Snapshot applyDisplayRules(Brand brand, List<String> versions, String latest) {
         if (brand == Brand.OCTOP) {
             // 有内置适配包（portable）或版本专属补丁（源码构建）的都算可装
             versions = versions.stream().filter(BrandInstaller::canInstallOctop).toList();
@@ -413,8 +424,12 @@ public final class BrandCatalog {
         } else if (brand == Brand.PI_WEB) {
             versions = versions.stream().filter(brand::offersVersion).toList();
             latest = versions.isEmpty() ? "" : versions.get(0);
+        } else if (brand.source() == Brand.Source.NPM) {
+            versions = versions.stream().filter(brand::isReleaseVersion).toList();
+            latest = versions.contains(latest)
+                    ? latest : (versions.isEmpty() ? "" : versions.get(0));
         }
-        return new Snapshot(List.copyOf(versions), latest, entry.fetchedAt());
+        return new Snapshot(List.copyOf(versions), latest, System.currentTimeMillis());
     }
 
     private static Entry refreshSafely(Brand brand, boolean force) {

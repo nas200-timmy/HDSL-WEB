@@ -114,6 +114,22 @@ class BrandCatalogTest {
         assertEquals(List.of("1.0.3b7", "1.0.3b1", "1.0.2", "1.0.2b9"), snapshot.versions());
     }
 
+    /// npm 品牌只按 `x.y.z` 过滤，版本策略更窄的品牌要在展示层再收一次：
+    /// Grok Build 只放 1.x，而 npmmirror 的 `latest` 还停在 0.1.4——照搬它
+    /// 就会把用户预选到过滤本来要挡掉的那个版本。
+    @Test
+    void npmBrandsApplyTheirOwnReleasePolicyAndKeepLatestOnlyIfItSurvives() {
+        BrandCatalog.Snapshot grok = BrandCatalog.applyDisplayRules(Brand.GROK,
+                List.of("1.0.101", "1.0.100", "0.1.4"), "0.1.4");
+        assertEquals(List.of("1.0.101", "1.0.100"), grok.versions());
+        assertEquals("1.0.101", grok.latest());
+
+        BrandCatalog.Snapshot kimi = BrandCatalog.applyDisplayRules(Brand.KIMI,
+                List.of("2.1.1", "2.1.0"), "2.1.0");
+        assertEquals("2.1.0", kimi.latest());
+        assertEquals(2, kimi.versions().size());
+    }
+
     @Test
     void githubTagsWithoutACleanTagYieldAnEmptySnapshot() {
         assertTrue(BrandCatalog.parseGitHubTags("[{\"name\":\"nightly\"}]").versions().isEmpty());

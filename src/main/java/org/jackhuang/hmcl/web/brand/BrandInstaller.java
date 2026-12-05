@@ -1143,8 +1143,20 @@ public final class BrandInstaller {
         LOG.info("Installing " + brand.npmPackage(version) + " " + version + ": " + String.join(" ", command));
 
         Path log = brandRoot.resolve(INSTALL_LOG);
+        java.util.Map<String, String> installEnvironment = runtime.pathEnvironment();
+        if (brand == Brand.GROK) {
+            // Grok's `postinstall` decompresses a ~200 MB platform binary into
+            // `$GROK_HOME` (default `~/.grok`). Point it at the release so the
+            // binary lands beside the package every instance of this version
+            // reuses, instead of in the panel's own home: that home is not
+            // meant to carry 200 MB per install, and in a container it may not
+            // even be writable (the postinstall then fails quietly and every
+            // instance pays the decompression itself).
+            installEnvironment = new java.util.HashMap<>(installEnvironment);
+            installEnvironment.put("GROK_HOME", target.resolve(".grok").toString());
+        }
         try (OutputStreamAppend output = new OutputStreamAppend(log);
-                BufferedReader reader = run(command, target, runtime.pathEnvironment(), output)) {
+                BufferedReader reader = run(command, target, installEnvironment, output)) {
             StringBuilder tail = new StringBuilder();
             String line;
             while ((line = reader.readLine()) != null) {

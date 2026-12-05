@@ -132,16 +132,30 @@ class TuiBrandAdaptersTest {
                 launcherTarget.environment().get("GROK_HOME"));
         assertFalse(TerminalTarget.isShell(launcherTarget.command().get(0)));
 
-        // The launcher decompresses the platform binary into $GROK_HOME/bin and
-        // names it after the package version; a later launch starts it directly.
+        // The installer points GROK_HOME at the release, so the binary the
+        // postinstall decompressed is shared by every instance of this version.
         String exe = OperatingSystem.CURRENT_OS == OperatingSystem.WINDOWS ? ".exe" : "";
-        Path binary = packageDir.resolve("home/.grok/bin/grok-1.0.104" + exe);
-        Files.createDirectories(binary.getParent());
-        Files.writeString(binary, "binary\n");
+        Path releaseBinary = packageDir.resolve(".grok/bin/grok-1.0.104" + exe);
+        Files.createDirectories(releaseBinary.getParent());
+        Files.writeString(releaseBinary, "binary\n");
+
+        TerminalTarget releaseTarget = new GrokTui().target(packageDir, packageDir.resolve("home"),
+                packageDir.resolve("workspace"), "grok-1", null);
+        assertEquals(releaseBinary.toString(), releaseTarget.command().get(0));
+        assertEquals(packageDir.resolve("home/.grok").toString(),
+                releaseTarget.environment().get("GROK_HOME"));
+        assertFalse(TerminalTarget.isShell(releaseTarget.command().get(0)));
+
+        // An install from before the release copy existed still has the binary
+        // in the instance home, and that copy keeps working.
+        Files.delete(releaseBinary);
+        Path instanceBinary = packageDir.resolve("home/.grok/bin/grok-1.0.104" + exe);
+        Files.createDirectories(instanceBinary.getParent());
+        Files.writeString(instanceBinary, "binary\n");
 
         TerminalTarget binaryTarget = new GrokTui().target(packageDir, packageDir.resolve("home"),
                 packageDir.resolve("workspace"), "grok-1", null);
-        assertEquals(binary.toString(), binaryTarget.command().get(0));
+        assertEquals(instanceBinary.toString(), binaryTarget.command().get(0));
         assertEquals(packageDir.resolve("home/.grok").toString(),
                 binaryTarget.environment().get("GROK_HOME"));
         assertFalse(TerminalTarget.isShell(binaryTarget.command().get(0)));
