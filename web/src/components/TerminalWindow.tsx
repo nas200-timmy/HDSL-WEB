@@ -122,7 +122,9 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
    * xterm——xterm 自己认这个修饰键，会走本地选择而不上报给程序。
    */
   const [selectMode, setSelectMode] = useState(readSelectMode);
-  const selectModeRef = useRef(false);
+  // 初值必须和 state 同源：事件回调读的是 ref，硬编码 false 会在「上次选了选择模式」
+  // 时让挂载后的第一帧判断错。
+  const selectModeRef = useRef(readSelectMode());
   /** 复制成功的提示（「已复制 42 字」），几秒后自己消失。 */
   const [copyHint, setCopyHint] = useState("");
   const copyHintTimerRef = useRef<number | null>(null);
@@ -140,10 +142,6 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
   /** Claude Web 的两个内核（社区引擎 / 官方），只在需要选择时非空。 */
   const [kernels, setKernels] = useState<TerminalKernel[]>([]);
   const [kernelChoice, setKernelChoice] = useState<string>("");
-
-  useEffect(() => {
-    selectModeRef.current = selectMode;
-  }, [selectMode]);
 
   const setPhase = useCallback((next: Phase) => {
     phaseRef.current = next;
@@ -188,6 +186,18 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
       ws.send(new TextEncoder().encode(text));
     }
   }, []);
+
+  /// 切换鼠标/选择模式。按钮与 Ctrl+Shift+M 共用；写存储放在 updater 外面——
+  /// updater 必须是纯函数（StrictMode 会调两次），副作用放里面会被执行两遍。
+  const toggleSelectMode = useCallback(() => {
+    setSelectMode((value) => !value);
+  }, []);
+
+  useEffect(() => {
+    // 状态落定后再落盘 + 同步 ref：ref 是事件回调读的那份。
+    selectModeRef.current = selectMode;
+    writeSelectMode(selectMode);
+  }, [selectMode]);
 
   /** 把选中的内容写进剪贴板；没有选中就提示一句，不静默失败。 */
   const copySelection = useCallback(async () => {
@@ -336,10 +346,16 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
     writeParsedRef.current = writeParsed;
 
     term.attachCustomKeyEventHandler((event) => {
+      if (event.type !== "keydown" || !event.ctrlKey || !event.shiftKey) return true;
       // Ctrl+Shift+C 复制；裸 Ctrl+C 照旧发下去——那是 SIGINT，不能抢。
-      if (event.type === "keydown" && event.ctrlKey && event.shiftKey
-          && (event.key === "C" || event.key === "c")) {
+      if (event.key === "C" || event.key === "c") {
         void copySelection();
+        return false;
+      }
+      // Ctrl+Shift+M 切换鼠标/选择模式：按钮够不着时的退路（窗口窄被挤、触摸板失灵），
+      // 焦点在终端里就能切。
+      if (event.key === "M" || event.key === "m") {
+        toggleSelectMode();
         return false;
       }
       return true;
@@ -925,7 +941,7 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
 
   return (
     <div className="terminal-overlay" role="dialog" aria-label={`${target.name} ${I18N["terminal.title"]}`}>
-      <div className="terminal-window" ref={winRef}>
+      <div className={`terminal-window${selectMode ? " is-select-mode" : ""}`} ref={winRef}>
         <div className="terminal-head">
           <span className="terminal-title">
             {target.name} · {I18N["terminal.title"]}
@@ -939,17 +955,12 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
               type="button"
               className={`terminal-tool${selectMode ? " is-active" : ""}`}
               aria-pressed={selectMode}
-              title={selectMode
+              title={(selectMode
                 ? I18N["terminal.mode.select.hint"]
-                : I18N["terminal.mode.mouse.hint"]}
+                : I18N["terminal.mode.mouse.hint"]) + "（Ctrl+Shift+M）"}
               onClick={() => {
-                setSelectMode((value) => {
-                  const next = !value;
-                  // 记住选择：被 TUI 的审批菜单咬过一次的人，不该每个窗口再咬一次。
-                  writeSelectMode(next);
-                  return next;
-                });
-                // 切回鼠标模式时把焦点还给终端，别让用户以为键盘失灵了。
+                toggleSelectMode();
+                // 切完把焦点还给终端，别让用户以为键盘失灵了。
                 termRef.current?.focus();
               }}
             >
@@ -1005,8 +1016,7 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
               type="button"
               className="btn btn-text"
               onClick={() => {
-                setSelectMode(true);
-                writeSelectMode(true);
+                if (!selectModeRef.current) toggleSelectMode();
                 setTakeoverHint(false);
               }}
             >

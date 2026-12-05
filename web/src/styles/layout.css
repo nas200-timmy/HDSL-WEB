@@ -535,6 +535,14 @@ button.titlebar-icon:hover {
   padding: 10px 14px;
   background: #242329;
   font-size: 13px;
+  /* 窗口是 overflow:hidden 的固定宽度：标题可以缩，状态/开关/倒计时不行，
+     否则窄窗口会把模式开关挤出可视区——那就成了「切过去切不回来」。 */
+  flex-wrap: nowrap;
+}
+.terminal-head > .terminal-state,
+.terminal-head > .terminal-tools,
+.terminal-head > .terminal-elevation {
+  flex: 0 0 auto;
 }
 .terminal-title {
   flex: 1;
@@ -546,6 +554,12 @@ button.titlebar-icon:hover {
   font-size: 11px;
   opacity: 0.8;
 }
+/* 选择模式的窗口级指示：边框变色。按钮文字会说当前模式，但一眼扫过去
+   边框更醒目——「我现在到底在哪个模式」不该需要读字。 */
+.terminal-window.is-select-mode {
+  box-shadow: 0 0 0 2px var(--monet-primary), 0 18px 60px rgba(0, 0, 0, 0.45);
+}
+
 /* 鼠标/选择模式切换与复制：TUI 开了鼠标上报后，没有它们就框选不了也复制不了。 */
 .terminal-tools {
   display: flex;
