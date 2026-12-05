@@ -6,6 +6,7 @@ import { withBase } from "../base";
 import type { TerminalOpen } from "../api";
 import type { BrandId, TerminalKernel } from "../types";
 import { I18N } from "../i18n";
+import { shouldReplayAsSelection, shouldScrollLocally } from "./terminalSelect";
 import { Dialog } from "./Dialog";
 import "@xterm/xterm/css/xterm.css";
 
@@ -110,11 +111,30 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
   const [elevationExpiry, setElevationExpiry] = useState<number | null>(null);
   /** 每秒走一格的时钟，只驱动倒计时渲染。 */
   const [nowMs, setNowMs] = useState(() => Date.now());
+  /**
+   * 选择模式：TUI 开了鼠标上报（1000/1002/1003+1006）后，拖动会被它当成点击/滚动
+   * 吃掉，框选不了也就复制不了。开这个模式就把鼠标事件改造成「按住 Shift」再交给
+   * xterm——xterm 自己认这个修饰键，会走本地选择而不上报给程序。
+   */
+  const [selectMode, setSelectMode] = useState(false);
+  const selectModeRef = useRef(false);
+  /** 复制成功的提示（「已复制 42 字」），几秒后自己消失。 */
+  const [copyHint, setCopyHint] = useState("");
+  const copyHintTimerRef = useRef<number | null>(null);
+  /** 重放改造过的事件时置位，免得自己的捕获监听再拦一次。 */
+  const replayingRef = useRef(false);
+  const mouseCleanupRef = useRef<(() => void) | null>(null);
+  /** 上一次写进剪贴板的选区文本：同一段不重复复制。 */
+  const lastCopiedRef = useRef("");
   /** 票据到手、等终端窗口挂载完成后再接 WebSocket（帧要画进 xterm）。 */
   const [pending, setPending] = useState<TerminalOpen | null>(null);
   /** Claude Web 的两个内核（社区引擎 / 官方），只在需要选择时非空。 */
   const [kernels, setKernels] = useState<TerminalKernel[]>([]);
   const [kernelChoice, setKernelChoice] = useState<string>("");
+
+  useEffect(() => {
+    selectModeRef.current = selectMode;
+  }, [selectMode]);
 
   const setPhase = useCallback((next: Phase) => {
     phaseRef.current = next;
@@ -134,6 +154,12 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
     }
     cleanupImeRef.current?.();
     cleanupImeRef.current = null;
+    mouseCleanupRef.current?.();
+    mouseCleanupRef.current = null;
+    if (copyHintTimerRef.current !== null) {
+      window.clearTimeout(copyHintTimerRef.current);
+      copyHintTimerRef.current = null;
+    }
     wsRef.current?.close();
     wsRef.current = null;
     termRef.current?.dispose();
@@ -148,6 +174,35 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(new TextEncoder().encode(text));
     }
+  }, []);
+
+  /** 把选中的内容写进剪贴板；没有选中就提示一句，不静默失败。 */
+  const copySelection = useCallback(async () => {
+    const term = termRef.current;
+    const text = term?.getSelection() ?? "";
+    if (!text) {
+      setCopyHint(I18N["terminal.copy.none"]);
+    } else {
+      try {
+        await navigator.clipboard.writeText(text);
+        setCopyHint(`${I18N["terminal.copied"]} ${text.length} 字`);
+      } catch {
+        // 非安全上下文/权限被拒：退回到隐藏 textarea + execCommand。
+        const area = document.createElement("textarea");
+        area.value = text;
+        area.style.position = "fixed";
+        area.style.opacity = "0";
+        document.body.appendChild(area);
+        area.select();
+        const ok = document.execCommand("copy");
+        area.remove();
+        setCopyHint(ok
+          ? `${I18N["terminal.copied"]} ${text.length} 字`
+          : I18N["terminal.copy.none"]);
+      }
+    }
+    if (copyHintTimerRef.current !== null) window.clearTimeout(copyHintTimerRef.current);
+    copyHintTimerRef.current = window.setTimeout(() => setCopyHint(""), 2500);
   }, []);
 
   const connect = useCallback(async (data: TerminalOpen) => {
@@ -174,6 +229,9 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
         + '"Sarasa Mono SC", "Noto Sans Mono CJK SC", "Source Han Mono SC", '
         + '"Microsoft YaHei Mono", "WenQuanYi Micro Hei Mono", monospace',
       scrollback: 3000,
+      // macOS 上 xterm 默认不认 Option 框选（这个选项默认 false），只有 Shift 那条路；
+      // 打开它，Mac 用户才有和别处一致的「按住修饰键临时框选」。
+      macOptionClickForcesSelection: true,
       theme: {
         background: "#1b1b1f",
         foreground: "#e6e1e5",
@@ -187,6 +245,81 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
     fit.fit();
     termRef.current = term;
     fitRef.current = fit;
+
+    // ── 框选与复制 ──────────────────────────────────────────────────────────
+    // TUI 一开鼠标上报（DECSET 1000/1002/1003 + 1006），xterm 就整个禁用
+    // SelectionService，把拖动当程序的点选/滚动转发出去：框选不了，也就复制不了
+    // （裸 Ctrl+C 是 SIGINT，不能拿来复制）。三处补救：
+    //  1. 选择模式：给鼠标事件补上 shiftKey 再重放。xterm 的 shouldForceSelection
+    //     非 Mac 只认 Shift（Mac 认 Alt），于是它走本地选择、不上报给程序；
+    //  2. 滚轮：attachCustomWheelEventHandler 返回 false 拦下转发，自己滚回滚区；
+    //  3. 框选结束自动复制，另有复制按钮与 Ctrl+Shift+C。
+    const host = hostRef.current;
+    const selectState = () => ({
+      selectMode: selectModeRef.current,
+      tracking: term.modes.mouseTrackingMode !== "none",
+      replaying: replayingRef.current,
+    });
+    const onMouse = (event: MouseEvent) => {
+      if (shouldReplayAsSelection(event, selectState())) {
+        const target = event.target;
+        if (target instanceof HTMLElement) {
+          replayingRef.current = true;
+          try {
+            event.preventDefault();
+            event.stopPropagation();
+            target.dispatchEvent(new MouseEvent(event.type, {
+              bubbles: true,
+              cancelable: true,
+              view: window,
+              clientX: event.clientX,
+              clientY: event.clientY,
+              screenX: event.screenX,
+              screenY: event.screenY,
+              button: event.button,
+              buttons: event.buttons,
+              detail: event.detail,
+              shiftKey: true,
+            }));
+          } finally {
+            replayingRef.current = false;
+          }
+        }
+      }
+      if (event.type === "mouseup") {
+        // 重放是同步的，选择已更新；Shift 那条路 xterm 的监听在冒泡阶段，
+        // 排到这一帧之后再读才拿得到。
+        window.setTimeout(() => {
+          if (termRef.current !== term || !term.hasSelection()) return;
+          const text = term.getSelection();
+          // 同一段内容不重复写剪贴板：鼠标模式下点一下也会走到这里，
+          // 而那时选中的是上一次的框选。
+          if (!text || text === lastCopiedRef.current) return;
+          lastCopiedRef.current = text;
+          void copySelection();
+        }, 0);
+      }
+    };
+    const MOUSE_EVENTS = ["mousedown", "mousemove", "mouseup"] as const;
+    for (const type of MOUSE_EVENTS) host.addEventListener(type, onMouse, true);
+    mouseCleanupRef.current = () => {
+      for (const type of MOUSE_EVENTS) host.removeEventListener(type, onMouse, true);
+    };
+    term.attachCustomWheelEventHandler((event) => {
+      if (!shouldScrollLocally(selectState())) return true;
+      // 程序开了上报：滚轮会被当成程序的滚动事件发出去，这里拦下来自己滚回滚区。
+      term.scrollLines(event.deltaY > 0 ? 3 : -3);
+      return false;
+    });
+    term.attachCustomKeyEventHandler((event) => {
+      // Ctrl+Shift+C 复制；裸 Ctrl+C 照旧发下去——那是 SIGINT，不能抢。
+      if (event.type === "keydown" && event.ctrlKey && event.shiftKey
+          && (event.key === "C" || event.key === "c")) {
+        void copySelection();
+        return false;
+      }
+      return true;
+    });
 
     // ── IME guard ──────────────────────────────────────────────────────────
     // xterm 6 keeps a hidden <textarea> for input. Two upstream defects show up
@@ -776,6 +909,32 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
           <span className={`terminal-state terminal-state-${phase}`}>
             {phaseText(phase)}
             {rxKb > 0 ? ` · 已接收 ${rxKb} KB` : ""}
+          </span>
+          <span className="terminal-tools">
+            <button
+              type="button"
+              className={`terminal-tool${selectMode ? " is-active" : ""}`}
+              aria-pressed={selectMode}
+              title={selectMode
+                ? I18N["terminal.mode.select.hint"]
+                : I18N["terminal.mode.mouse.hint"]}
+              onClick={() => {
+                setSelectMode((value) => !value);
+                // 切回鼠标模式时把焦点还给终端，别让用户以为键盘失灵了。
+                termRef.current?.focus();
+              }}
+            >
+              {selectMode ? I18N["terminal.mode.select"] : I18N["terminal.mode.mouse"]}
+            </button>
+            <button
+              type="button"
+              className="terminal-tool"
+              title={I18N["terminal.copy.hint"]}
+              onClick={() => void copySelection()}
+            >
+              {I18N["terminal.copy"]}
+            </button>
+            {copyHint && <span className="terminal-copy-hint">{copyHint}</span>}
           </span>
           {elevationCountdown && (
             <span

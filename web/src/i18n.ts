@@ -500,6 +500,17 @@ export const I18N = {
   "terminal.open": "终端",
   "terminal.unavailable": "终端需要 HTTPS，且 Web Shell 总开关已打开（设置 → 开发者模式）",
   "terminal.stop": "停止",
+  // 鼠标/选择模式：TUI 开了鼠标上报后，拖动会被它吃掉，框选不了也复制不了。
+  "terminal.mode.mouse": "鼠标",
+  "terminal.mode.select": "选择",
+  "terminal.mode.mouse.hint":
+    "鼠标模式：拖动交给程序（TUI 的点击/滚动可用）。按住 Shift 拖动可以临时框选。",
+  "terminal.mode.select.hint":
+    "选择模式：拖动直接框选，事件不再发给程序。再点一次切回鼠标模式。",
+  "terminal.copy": "复制",
+  "terminal.copy.hint": "复制选中的内容（Ctrl+Shift+C）",
+  "terminal.copy.none": "没有选中内容",
+  "terminal.copied": "已复制",
   "terminal.close": "关闭",
   "terminal.reconnect": "重新连接",
   "terminal.password.prompt": "打开终端需要开发者密码",

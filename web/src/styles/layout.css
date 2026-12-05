@@ -546,6 +546,36 @@ button.titlebar-icon:hover {
   font-size: 11px;
   opacity: 0.8;
 }
+/* 鼠标/选择模式切换与复制：TUI 开了鼠标上报后，没有它们就框选不了也复制不了。 */
+.terminal-tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.terminal-tool {
+  padding: 2px 8px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font-size: 11px;
+  line-height: 1.6;
+  cursor: pointer;
+}
+.terminal-tool:hover {
+  border-color: rgba(255, 255, 255, 0.42);
+}
+/* 选中态要跟手：这个按钮本身就是「现在处在哪个模式」的唯一指示。 */
+.terminal-tool.is-active {
+  background: var(--monet-primary);
+  border-color: var(--monet-primary);
+  color: var(--monet-on-primary);
+}
+.terminal-copy-hint {
+  font-size: 11px;
+  opacity: 0.75;
+  white-space: nowrap;
+}
 .terminal-state-running {
   color: #8bd5a0;
 }
@@ -668,5 +698,9 @@ button.titlebar-icon:hover {
   }
   .terminal-body {
     padding: 4px;
+  }
+  /* 窄屏别把标题挤没了：复制提示是瞬时信息，省略它；按钮本身留着。 */
+  .terminal-copy-hint {
+    display: none;
   }
 }
