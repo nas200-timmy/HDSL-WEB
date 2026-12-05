@@ -774,7 +774,11 @@ public final class ChatTurnManager {
                         round--;
                         continue;
                     }
-                    ChatProtocol.emitHttpError(response.statusCode(), response.body(), turn);
+                    // 404 最常见的原因是协议与端点配错（Anthropic 端点配 OpenAI 协议），
+                    // 服务商只回一句 "404 page not found"，把该改哪里一起带上。
+                    String hint = response.statusCode() == 404
+                            ? turn.resolved.profile().mismatchHint() : null;
+                    ChatProtocol.emitHttpError(response.statusCode(), response.body(), turn, hint);
                     return;
                 }
                 turn.upstream = response.body();

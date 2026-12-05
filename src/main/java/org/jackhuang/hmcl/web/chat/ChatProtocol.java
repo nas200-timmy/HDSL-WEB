@@ -196,9 +196,19 @@ public interface ChatProtocol {
     }
 
     static void emitHttpError(int status, InputStream body, ChatEventSink sink) {
+        emitHttpError(status, body, sink, null);
+    }
+
+    /// @param hint 追加在服务商原话后面的说明（比如「协议与端点配错了」）；
+    ///             `null` 表示没有可补充的
+    static void emitHttpError(int status, InputStream body, ChatEventSink sink, @Nullable String hint) {
         String encoded = httpError(status, body);
         String[] parts = encoded.split("\u0000", 3);
-        sink.error(parts[0], parts[2], Boolean.parseBoolean(parts[1]));
+        String message = parts[2];
+        if (hint != null && !hint.isBlank()) {
+            message = message + "（" + hint + "）";
+        }
+        sink.error(parts[0], message, Boolean.parseBoolean(parts[1]));
     }
 
     /// 服务商对「上下文超限」的措辞不统一。只认最常见的几种，宁可漏判也不要

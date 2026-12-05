@@ -33,21 +33,23 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /// 否则 Studio 会拿 OpenAI 的 `/chat/completions` 去请求 `/messages`，必定 404。
 class StudioModelFeedTest {
 
-    private static DshVendor minimaxCodingPlan() {
-        return new DshVendor("minimax-cn-coding-plan", "minimax-cn-coding-plan",
-                "MINIMAX_CN_CODING_PLAN_API_KEY", "anthropic-messages",
-                "https://api.minimax.cn/anthropic/v1", false);
+    /// 一个**不在**内置目录里的供应商：这条测的是「自定义供应商的 api 是协议的唯一出处」，
+    /// 所以 id 不能取内置表里已有的（minimax-cn-coding-plan 现在内置了，byId 会先命中它）。
+    private static DshVendor customAnthropicGateway() {
+        return new DshVendor("acme-anthropic", "Acme Anthropic",
+                "ACME_API_KEY", "anthropic-messages",
+                "https://gateway.acme.example/anthropic/v1", false);
     }
 
     @Test
     void customAnthropicVendorIsHandedOffAsAnthropicMessages() {
         DshAccount account = new DshAccount(DshAccount.AccountKind.THIRD_PARTY,
-                "minimax-cn-coding-plan", "sk-cp-test-key", null, null,
+                "acme-anthropic", "sk-cp-test-key", null, null,
                 "MiniMax-M4", null);
-        JsonObject json = StudioModelFeed.accountJson(account, false, List.of(minimaxCodingPlan()));
+        JsonObject json = StudioModelFeed.accountJson(account, false, List.of(customAnthropicGateway()));
 
         assertEquals(ChatEndpoints.ANTHROPIC_MESSAGES, json.get("protocol").getAsString());
-        assertEquals("https://api.minimax.cn/anthropic/v1", json.get("baseUrl").getAsString());
+        assertEquals("https://gateway.acme.example/anthropic/v1", json.get("baseUrl").getAsString());
         // 面板的鉴权语义：`anthropic` / `x-api-key` 都表示 x-api-key 头。
         assertEquals("anthropic", json.get("authStyle").getAsString());
         assertEquals("/messages", json.get("chatPath").getAsString());

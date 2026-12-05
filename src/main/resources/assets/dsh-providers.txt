@@ -22,6 +22,12 @@ huggingface|https://router.huggingface.co/v1|openai-completions|HF_TOKEN
 kimi-coding|https://api.kimi.com/coding|anthropic-messages|KIMI_API_KEY
 minimax|https://api.minimax.io/anthropic|anthropic-messages|MINIMAX_API_KEY
 minimax-cn|https://api.minimaxi.com/anthropic|anthropic-messages|MINIMAX_CN_API_KEY
+# Token Plan（旧称 Coding Plan）用的是同一批端点，只是换成订阅密钥；models.dev 只有
+# 国际站那张卡，中国站这张得自己补，否则用户要手搓一个供应商——手搓就容易把
+# `…/anthropic/v1` 配上 openai-completions，然后收一个看不懂的 404。
+# 主机用 api.minimax.cn 而不是 api.minimaxi.com：后者已经被上面那条 minimax-cn 占了，
+# 目录合并按 host 去重，同主机的新条目会被丢掉。
+minimax-cn-coding-plan|https://api.minimax.cn/anthropic|anthropic-messages|MINIMAX_CN_CODING_PLAN_API_KEY
 mistral|https://api.mistral.ai||MISTRAL_API_KEY
 moonshotai|https://api.moonshot.ai/v1|openai-completions|MOONSHOT_API_KEY
 moonshotai-cn|https://api.moonshot.cn/v1|openai-completions|MOONSHOT_API_KEY
