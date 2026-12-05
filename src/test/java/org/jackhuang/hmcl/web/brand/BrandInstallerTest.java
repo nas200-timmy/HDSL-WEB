@@ -309,6 +309,19 @@ class BrandInstallerTest {
         return release;
     }
 
+    /// dashboard 构建的 V8 堆上限由机器内存决定：写死 2048 时 1.0.3b9（9600+
+    /// 模块）在 ~2GB 处 OOM（exit 134）。下限保住小机器的原行为，上限别让
+    /// 大机器被一个常量卡住。
+    @Test
+    void theDashboardHeapFollowsTheMachinesMemory() {
+        long gib = 1024L * 1024 * 1024;
+        assertEquals(2048, BrandInstaller.dashboardHeapMb(-1), "memory unknown keeps the old floor");
+        assertEquals(2048, BrandInstaller.dashboardHeapMb(3 * gib));
+        assertEquals(4096, BrandInstaller.dashboardHeapMb(8 * gib));
+        assertEquals(8192, BrandInstaller.dashboardHeapMb(16 * gib));
+        assertEquals(8192, BrandInstaller.dashboardHeapMb(32 * gib), "the ceiling caps a big host");
+    }
+
     /// The JVM's bare "unmappable characters" says nothing about why a `启动.cmd`
     /// member cannot be unpacked; the locale is the missing piece, so the error
     /// has to name it.

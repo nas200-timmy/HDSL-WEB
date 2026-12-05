@@ -33,6 +33,8 @@ import org.jackhuang.hmcl.util.io.SafePaths;
 import org.jackhuang.hmcl.util.platform.Architecture;
 import org.jackhuang.hmcl.util.platform.OperatingSystem;
 import org.jackhuang.hmcl.util.platform.Privileges;
+import org.jackhuang.hmcl.web.system.CgroupLimits;
+import org.jackhuang.hmcl.web.system.ProcMeminfo;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
@@ -2174,14 +2176,29 @@ public final class BrandInstaller {
                                 runChecked(List.of("npm", "ci", "--no-audit", "--no-fund", "--registry=" + registry),
                                         dashboard, npmEnv, log, message, "installing dashboard dependencies")));
         npmEnv.put("VITE_BASE_PATH", "./");
-        npmEnv.put("NODE_OPTIONS", "--max-old-space-size=2048");
+        int dashboardHeapMb = dashboardHeapMb();
+        npmEnv.put("NODE_OPTIONS", "--max-old-space-size=" + dashboardHeapMb);
+        message.accept("dashboard build heap: " + dashboardHeapMb + " MB");
         // `build`, not `build:docker`: the former is `tsc -b && vite build`, and Octop's tsconfig
         // is strict + noUnusedLocals/Parameters. Thirty seconds of type checking during a
         // fifty-minute install buys "a missing import fails the install" instead of "the user
         // opens the page and sees a blank screen" — the TeamDrawer `Link` import was exactly that.
-        stage(message, 3, total, "构建 dashboard（含类型检查）", 0.42, 0.15, 150, () ->
+        stage(message, 3, total, "构建 dashboard（含类型检查）", 0.42, 0.15, 150, () -> {
+            try {
                 runChecked(List.of("npm", "run", "build"),
-                        dashboard, npmEnv, log, message, "building the dashboard"));
+                        dashboard, npmEnv, log, message, "building the dashboard");
+            } catch (BrandException e) {
+                // exit 134 是 V8 堆耗尽后的 SIGABRT，光给退出码没人看得懂：把这次用的
+                // 上限写出来，用户才知道该加内存还是该换机器构建。
+                String detail = e.getMessage();
+                if (detail != null && detail.contains("heap out of memory")) {
+                    throw new BrandException(detail + "（dashboard 构建的 V8 堆上限是 "
+                            + dashboardHeapMb + " MB，由本机可用内存推算；调大面板所在机器的内存，"
+                            + "或换一台内存更多的机器构建这个版本）", e);
+                }
+                throw e;
+            }
+        });
         // The built SPA is under src/octop/dashboard; the 4+ GiB dependency
         // tree is no longer needed by the runtime or a future launch.
         FileUtils.deleteDirectoryQuietly(dashboard.resolve("node_modules"));
@@ -3666,6 +3683,40 @@ public final class BrandInstaller {
 
     /// Runs one install command, streaming its merged output to the log and
     /// the progress sink, and fails the install on a nonzero exit.
+    /// dashboard 构建给 V8 的堆上限（MB）：按这台机器能用的内存取一半，夹在
+    /// [2048, 8192]。
+    ///
+    /// 写死 2048 的时候 1.0.3b9 的 dashboard（9600+ 模块）在 ~2GB 处 OOM
+    /// （exit 134）；上限只该由机器大小决定，不该由一个常量决定。下限保持 2048，
+    /// 小机器的行为不变；上限 8192 对 vite 构建绰绰有余，V8 也只会提交真正用到的页。
+    static int dashboardHeapMb() {
+        return dashboardHeapMb(usableMemoryBytes());
+    }
+
+    /// 纯计算部分，方便单测：内存未知（-1）时退回 2048。
+    static int dashboardHeapMb(long totalBytes) {
+        if (totalBytes <= 0) {
+            return 2048;
+        }
+        long halfMb = totalBytes / 2 / (1024 * 1024);
+        return (int) Math.max(2048, Math.min(8192, halfMb));
+    }
+
+    /// 这台机器能用的内存：容器有 cgroup 上限就用上限（容器里 `/proc/meminfo`
+    /// 报的是宿主的数），否则用 `MemTotal`；读不到就返回 -1，让调用方用默认值。
+    private static long usableMemoryBytes() {
+        long limit = CgroupLimits.read().memoryLimitBytes();
+        if (limit > 0) {
+            return limit;
+        }
+        try {
+            return ProcMeminfo.parse(Files.readString(Path.of("/proc/meminfo"),
+                    StandardCharsets.UTF_8)).totalBytes();
+        } catch (IOException | RuntimeException e) {
+            return -1;
+        }
+    }
+
     private static void runChecked(List<String> command, Path directory, java.util.Map<String, String> environment,
                                    Path log, Consumer<String> message, String what) throws BrandException {
         message.accept("Running: " + String.join(" ", command));

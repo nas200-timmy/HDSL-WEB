@@ -91,6 +91,10 @@ wizard token——那个端点**免认证**、只校验调用方是不是 loopba
 ## 已知边界
 
 - v1.0.3b4–b8 没有适配包：b4 有 1 处冲突，b5 起 11–13 处。要支持得逐个移植
+- dashboard 构建（`npm run build`）的 V8 堆上限按机器内存取一半、夹在 2–8 GB
+  （`BrandInstaller.dashboardHeapMb`）。b9 的 dashboard 有 9600+ 模块，写死 2 GB
+  时会在 ~2 GB 处 OOM（exit 134）；≤4 GB 的机器仍然构建不了这个版本，错误信息
+  里会带上这次用的上限
 - Windows 不走源码构建（`installOctopSourceInto` 直接拒绝），只能用内置包。当初的理由是
   「编译 Python 依赖树需要面板不管的工具链」，但按 v1.0.3b9 的 `uv.lock` 复核过：258 个
   包里 14 个没有 Windows wheel，其中 7 个带 linux/darwin marker 不会装，另外 7 个
