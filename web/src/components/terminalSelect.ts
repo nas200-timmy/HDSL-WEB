@@ -46,18 +46,38 @@ export function shouldReplayAsSelection(event: MouseLike, state: SelectState): b
 }
 
 /**
- * 选择模式下右键要不要拦下来（不转发给程序）。
+ * 右键的 mousedown 要不要拦下来（不转发给程序）。
  *
- * 右键是给浏览器菜单用的：xterm 的 `rightClickHandler` 会把选区文本塞进隐藏 textarea
- * 并选中它，`copyHandler` 再把选区写进 `clipboardData`——所以「右键 → 复制」这条路
- * xterm 本来就通。前提是右键的 mousedown **别转发给程序**：程序收到右键会重绘，
- * 选区在菜单弹出来之前就没了（实测现象：「想右键复制，结果他刷新了」）。
+ * 程序收到右键会重绘，选区在菜单弹出来之前就没了（实测现象：「想右键复制，结果他
+ * 刷新了」）。所以凡是右键要由我们接管的情况（见 `shouldShowContextMenu`），
+ * mousedown 都不能漏给程序。这里不再单独判断模式：两处条件必须一致，否则会出现
+ * 「菜单弹了但选区已经被清掉」这种只有一半生效的状态。
  *
- * 只拦 mousedown，不拦 contextmenu：后者要让 xterm 走它自己的右键处理。
+ * 只拦 mousedown：mouseup 照常走，contextmenu 也照常派发（由我们自己 preventDefault）。
  */
-export function shouldBlockForContextMenu(event: MouseLike, state: SelectState): boolean {
-  return state.selectMode && state.tracking && !state.replaying
+export function shouldBlockForContextMenu(
+  event: MouseLike,
+  state: SelectState,
+  hasSelection: boolean,
+): boolean {
+  return shouldShowContextMenu(state, hasSelection)
       && event.type === "mousedown" && event.button === 2;
+}
+
+/**
+ * 右键要不要弹我们自己的菜单。
+ *
+ * 原本指望浏览器的原生菜单：xterm 的 `rightClickHandler` 会把选区塞进隐藏 textarea，
+ * 菜单里的「复制」就拿到内容了。实测（Windows + 深色主题）右键根本没反应——原生菜单
+ * 要么不弹，要么弹出来「复制」是灰的，这条路不可控。既然复制逻辑本来就在页面里，
+ * 就把菜单也画在页面里：复制/粘贴/全选都自己干，不依赖浏览器实现差异。
+ *
+ * 只在「选择模式」或者「手上确实有选区」时接管：鼠标模式下右键是程序的东西
+ * （有的 TUI 拿它开自己的菜单），不该被我们抢走。
+ */
+export function shouldShowContextMenu(state: SelectState, hasSelection: boolean): boolean {
+  if (state.replaying) return false;
+  return state.selectMode || hasSelection;
 }
 
 /** 滚轮要不要拦下来自己滚回滚区（而不是发给程序）。 */

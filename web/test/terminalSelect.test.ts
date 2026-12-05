@@ -5,6 +5,7 @@ import {
   shouldBlockForContextMenu,
   shouldReplayAsSelection,
   shouldScrollLocally,
+  shouldShowContextMenu,
   writeSelectMode,
   type MouseLike,
   type SelectState,
@@ -100,18 +101,30 @@ test("模式记忆：存不了也不能炸（隐私模式 / 禁用存储）", as
 
 test("选择模式下右键只挡转发、不挡浏览器菜单", () => {
   const rightDown = down({ button: 2, buttons: 2 });
-  // 选择模式 + 程序接管鼠标：右键的 mousedown 不能转发给程序（它一重绘选区就没了），
-  // 但 contextmenu 要走 xterm 自己的 rightClickHandler，浏览器「复制」才拿得到选区。
-  assert.equal(shouldBlockForContextMenu(rightDown, state()), true);
-  // 鼠标模式：右键照常给程序（有的 TUI 用右键）。
-  assert.equal(shouldBlockForContextMenu(rightDown, state({ selectMode: false })), false);
-  // 程序没接管鼠标时本来就没有转发，不用拦。
-  assert.equal(shouldBlockForContextMenu(rightDown, state({ tracking: false })), false);
+  // 选择模式：右键的 mousedown 不能转发给程序（它一重绘选区就没了）。
+  assert.equal(shouldBlockForContextMenu(rightDown, state(), false), true);
+  // 鼠标模式 + 手上没选区：右键照常给程序（有的 TUI 用右键）。
+  assert.equal(shouldBlockForContextMenu(rightDown, state({ selectMode: false }), false), false);
+  // 鼠标模式下还留着 Shift 框选出来的选区：照样拦，否则 TUI 一重绘内容就没了。
+  assert.equal(shouldBlockForContextMenu(rightDown, state({ selectMode: false }), true), true);
   // 只拦右键的 mousedown：左键走框选重放，move/up 不拦。
-  assert.equal(shouldBlockForContextMenu(down(), state()), false);
+  assert.equal(shouldBlockForContextMenu(down(), state(), false), false);
   assert.equal(
-    shouldBlockForContextMenu(down({ type: "mouseup", button: 2, buttons: 0 }), state()),
+    shouldBlockForContextMenu(down({ type: "mouseup", button: 2, buttons: 0 }), state(), false),
     false,
   );
-  assert.equal(shouldBlockForContextMenu(rightDown, state({ replaying: true })), false);
+  assert.equal(shouldBlockForContextMenu(rightDown, state({ replaying: true }), true), false);
+});
+
+test("右键菜单：选择模式或有选区时自己弹，鼠标模式下还给程序", () => {
+  // 选择模式：右键就该出「复制/粘贴/全选」，不管有没有选区。
+  assert.equal(shouldShowContextMenu(state(), false), true);
+  // 鼠标模式下手上还留着选区（Shift 临时框选出来的）：也接管，否则复制无路可走。
+  assert.equal(shouldShowContextMenu(state({ selectMode: false }), true), true);
+  // 鼠标模式 + 没选区：右键是程序的东西，别抢。
+  assert.equal(shouldShowContextMenu(state({ selectMode: false }), false), false);
+  // 程序没接管鼠标时不算「机器在动」，选择模式照样弹。
+  assert.equal(shouldShowContextMenu(state({ tracking: false }), false), true);
+  // 自己重放事件期间不弹，免得框选时每一下都冒菜单。
+  assert.equal(shouldShowContextMenu(state({ replaying: true }), true), false);
 });

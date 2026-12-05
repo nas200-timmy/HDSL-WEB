@@ -515,6 +515,13 @@ export const I18N = {
   "terminal.copy.hint": "复制选中的内容（Ctrl+Shift+C）",
   "terminal.copy.none": "没有选中内容",
   "terminal.copied": "已复制",
+  // 终端右键菜单（自己画的：原生菜单在 Windows 深色主题下实测弹不出来）
+  "terminal.ctx.label": "终端右键菜单",
+  "terminal.ctx.copy": "复制",
+  "terminal.ctx.empty": "无选区",
+  "terminal.ctx.paste": "粘贴",
+  "terminal.ctx.selectAll": "全选",
+  "terminal.paste.denied": "读剪贴板被拒绝，请按 Ctrl+V",
   "terminal.close": "关闭",
   "terminal.reconnect": "重新连接",
   "terminal.password.prompt": "打开终端需要开发者密码",
