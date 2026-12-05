@@ -1,0 +1,164 @@
+/*
+ * HDSL-web
+ * Copyright (C) 2026  HDSL-web contributors
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+package org.jackhuang.hmcl.web.config;
+
+import org.jetbrains.annotations.NotNullByDefault;
+import org.jetbrains.annotations.Nullable;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.CodeSource;
+import java.util.ArrayList;
+import java.util.List;
+
+/// 程序自己的安装位置，以及运行时有没有被裁剪过——为「自带运行时的可执行包」做准备
+/// （jpackage 那类：一个 exe 带着自己的 `runtime/`，不依赖宿主装没装 JDK）。
+///
+/// 回答三个问题：
+///
+/// 1. **程序在哪**：jar 所在的目录；开发时是 `build/classes/...`，返回 `null`
+///    （源码树不是「程序所在位置」，拿它当便携根会在仓库里生出 `data/`）。
+/// 2. **是不是自包含包**：`<install>/app/x.jar` 旁边有 `<install>/runtime/` 就是
+///    jpackage 布局。是的话数据目录默认放到 `<install>/data`，整个目录拷走就是一次
+///    迁移——这正是便携版要的行为。
+/// 3. **运行时缺不缺模块**：jlink 裁剪靠手工模块表，漏一个只会在用到时才炸
+///    （缩略图、SQLite、TLS 各炸各的），所以启动时先点一遍名。
+///
+/// 打包本身（gradle 的 jpackage 配置）还没写；这个类是让它将来能落地的地基，
+/// 也让「用普通 jar 跑便携版」今天就能用（放一个 [MARKER] 文件即可）。
+@NotNullByDefault
+public final class PortableInstall {
+
+    /// 便携标记：程序目录下放一个这个空文件，普通 jar 也按便携模式跑（数据放旁边）。
+    public static final String MARKER = "hdsl-portable";
+
+    /// 面板与 Studio 两个 jar 需要的 java 模块。
+    ///
+    /// 前两段是 `jdeps --print-module-deps` 的真实输出（面板 jar 与 studio.jar 的并集）：
+    ///
+    /// <pre>
+    /// 面板：java.base, java.desktop, java.instrument, java.net.http, java.rmi,
+    ///       java.security.jgss, java.sql, java.xml.crypto, jdk.management, jdk.security.auth
+    /// Studio：java.base, java.desktop, java.naming, java.net.http, java.security.jgss, java.sql
+    /// </pre>
+    ///
+    /// 后面三项 jdeps 看不见，因为它们是被**反射 / 服务提供者**加载的，静态分析抓不到：
+    ///
+    /// - `java.logging`：Studio 的 slf4j 绑定是 slf4j-jdk14，运行时才绑定到 JUL
+    /// - `jdk.crypto.ec`：ACME 签发的证书多是 ECDSA，握手时才加载 EC provider
+    /// - `jdk.locatedata`：日期/数字的本地化；缺了中文界面会退化成英文格式
+    ///
+    /// 这份表是 jlink 的 `--add-modules` 依据。**jdeps 是静态分析**，改依赖后要重跑，
+    /// 而且这张表还得用真实包做一次冒烟（启动 + 出一张缩略图 + 连一次 TLS）才算数。
+    public static final List<String> REQUIRED_MODULES = List.of(
+            "java.base", "java.desktop", "java.instrument", "java.logging", "java.management",
+            "java.naming", "java.net.http", "java.rmi", "java.security.jgss", "java.sql",
+            "java.xml.crypto", "jdk.crypto.ec", "jdk.localedata", "jdk.management",
+            "jdk.security.auth");
+
+    private PortableInstall() {
+    }
+
+    /// 程序所在的目录：jar 的父目录。开发时是 classes 目录，返回 `null`。
+    ///
+    /// @return 程序目录，或 `null`（开发环境 / 拿不到 CodeSource）
+    public static @Nullable Path programDirectory() {
+        try {
+            CodeSource source = PortableInstall.class.getProtectionDomain().getCodeSource();
+            if (source == null || source.getLocation() == null) {
+                return null;
+            }
+            Path location = Path.of(source.getLocation().toURI());
+            // build/classes/java/main 这种目录不是「程序所在位置」：拿它当便携根，
+            // 会在源码树里生出 data/，而且每个模块一个。
+            if (Files.isDirectory(location)) {
+                return null;
+            }
+            return location.toAbsolutePath().normalize().getParent();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /// 自包含包的安装目录：`<install>/app/hdsl-web.jar` 旁边有 `<install>/runtime/` 时
+    /// 返回 `<install>`，否则 `null`。
+    ///
+    /// macOS 的 jpackage 布局是 `<App>.app/Contents/{app,runtime}`；往签过名的 bundle 里
+    /// 写数据会破坏签名，所以那种情况返回 `.app` 的父目录（数据落在 .app 旁边）。
+    ///
+    /// @param programDir 程序目录，可为 `null`
+    /// @return 安装目录，或 `null`（不是自包含包）
+    public static @Nullable Path bundleHome(@Nullable Path programDir) {
+        if (programDir == null) {
+            return null;
+        }
+        Path install = programDir.getParent();
+        if (install == null || !Files.isDirectory(install.resolve("runtime"))) {
+            return null;
+        }
+        Path parent = install.getParent();
+        if ("Contents".equals(String.valueOf(install.getFileName()))
+                && parent != null
+                && String.valueOf(parent.getFileName()).endsWith(".app")
+                && parent.getParent() != null) {
+            return parent.getParent();
+        }
+        return install;
+    }
+
+    /// 便携根目录：自包含包的安装目录优先，其次带 [MARKER] 的程序目录。
+    ///
+    /// @return 便携根，或 `null`（不是便携安装）
+    public static @Nullable Path portableRoot() {
+        Path programDir = programDirectory();
+        Path bundle = bundleHome(programDir);
+        if (bundle != null) {
+            return bundle;
+        }
+        if (programDir != null && Files.exists(programDir.resolve(MARKER))) {
+            return programDir;
+        }
+        return null;
+    }
+
+    /// 便携根下的数据目录（`<root>/data`）。
+    ///
+    /// @return 数据目录，或 `null`（不是便携安装）
+    public static @Nullable Path portableDataDir() {
+        Path root = portableRoot();
+        return root == null ? null : root.resolve("data");
+    }
+
+    /// 当前运行时里**缺**的模块（[REQUIRED_MODULES] 中不在启动模块层里的那些）。
+    ///
+    /// 完整 JDK 上永远是空表；只有被 jlink 裁剪过的运行时才会缺，而那正是要在启动时
+    /// 喊出来的场合——等用到才炸的话，报错会出现在「生成缩略图」「连 TLS」这种
+    /// 八竿子打不着的地方。
+    ///
+    /// @return 缺失的模块名，按名字排序
+    public static List<String> missingModules() {
+        ModuleLayer layer = ModuleLayer.boot();
+        List<String> missing = new ArrayList<>();
+        for (String name : REQUIRED_MODULES) {
+            if (layer.findModule(name).isEmpty()) {
+                missing.add(name);
+            }
+        }
+        return List.copyOf(missing);
+    }
+}

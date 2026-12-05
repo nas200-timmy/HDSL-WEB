@@ -151,7 +151,10 @@ public final class Main {
                     Logger.LOG.warning("Could not tighten permissions on " + serverYaml + ": " + e);
                 }
             }
-            try (var certs = Files.list(config.dataDir.resolve("certs"))) {
+            // certs/ 不存在是全新安装的常态（还没开过 TLS），不是故障：直接跳过，
+            // 别在第一次启动就刷一条 WARNING。
+            Path certsDir = config.dataDir.resolve("certs");
+            try (var certs = Files.isDirectory(certsDir) ? Files.list(certsDir) : java.util.stream.Stream.<Path>empty()) {
                 certs.filter(path -> {
                     String name = path.getFileName().toString();
                     return name.endsWith(".key") || name.endsWith(".p12") || name.endsWith(".pem");
@@ -164,7 +167,7 @@ public final class Main {
                     }
                 });
             } catch (UnsupportedOperationException | IOException e) {
-                // certs/ 尚不存在（从未开过 TLS）或无法列出：没有要迁移的东西。
+                // 列不出来才是真问题（权限、损坏的挂载）：这时才值得喊一声。
                 Logger.LOG.warning("Could not scan the certs directory for permission migration: " + e);
             }
 

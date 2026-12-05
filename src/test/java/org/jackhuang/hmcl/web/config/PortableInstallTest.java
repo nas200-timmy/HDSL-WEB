@@ -1,0 +1,103 @@
+/*
+ * HDSL-web
+ * Copyright (C) 2026  HDSL-web contributors
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+package org.jackhuang.hmcl.web.config;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+import org.jackhuang.hmcl.util.logging.Logger;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+/// 自带运行时的包（jpackage 布局）怎么认、数据目录怎么跟着程序走、裁剪过的运行时缺什么。
+class PortableInstallTest {
+
+    @TempDir
+    Path dir;
+
+    @Test
+    void aJpackageLayoutIsRecognisedByItsRuntimeDirectory() throws Exception {
+        // <install>/app/hdsl-web.jar + <install>/runtime/ —— exe 就是 <install>/<name>.exe。
+        Path install = Files.createDirectories(dir.resolve("HDSL"));
+        Files.createDirectories(install.resolve("app"));
+        Files.createDirectories(install.resolve("runtime").resolve("bin"));
+        Path jar = Files.writeString(install.resolve("app").resolve("hdsl-web.jar"), "");
+
+        assertEquals(install, PortableInstall.bundleHome(jar.getParent()));
+        assertEquals(install.resolve("data"), PortableInstall.bundleHome(jar.getParent())
+                .resolve("data"));
+    }
+
+    @Test
+    void aPlainJarDirectoryIsNotABundle() throws Exception {
+        Path programDir = Files.createDirectories(dir.resolve("plain"));
+        Files.writeString(programDir.resolve("hdsl-web.jar"), "");
+
+        assertNull(PortableInstall.bundleHome(programDir),
+                "没有 runtime/ 就只是个放着 jar 的目录，不该把数据目录抢过去");
+    }
+
+    @Test
+    void aMacBundlePutsDataBesideTheAppNotInsideIt() throws Exception {
+        // <App>.app/Contents/{app,runtime}：往签过名的 bundle 里写数据会破坏签名。
+        Path apps = Files.createDirectories(dir.resolve("Applications"));
+        Path app = Files.createDirectories(apps.resolve("HDSL.app"));
+        Path contents = Files.createDirectories(app.resolve("Contents"));
+        Files.createDirectories(contents.resolve("runtime"));
+        Path programDir = Files.createDirectories(contents.resolve("app"));
+
+        assertEquals(apps, PortableInstall.bundleHome(programDir));
+    }
+
+    @Test
+    void aFullJdkIsMissingNothing() {
+        assertEquals(List.of(), PortableInstall.missingModules(),
+                "开发/服务器上是完整 JDK，一个模块都不该缺");
+    }
+
+    @Test
+    void theModuleListCoversWhatTheTwoJarsActuallyNeed() {
+        // jdeps --print-module-deps 对 studio.jar 的输出里有这四项，裁剪时必须都在。
+        for (String module : List.of("java.desktop", "java.sql", "java.net.http", "java.naming")) {
+            assertTrue(PortableInstall.REQUIRED_MODULES.contains(module),
+                    "studio.jar 需要 " + module);
+        }
+        // jdeps 看不见、靠反射/服务提供者加载的三项。
+        for (String module : List.of("java.logging", "jdk.crypto.ec", "jdk.localedata")) {
+            assertTrue(PortableInstall.REQUIRED_MODULES.contains(module),
+                    "运行时才会加载的 " + module + " 漏了就只能等用到才炸");
+        }
+    }
+
+    @Test
+    void anExplicitDataDirAlwaysWins() throws Exception {
+        Path explicit = Files.createDirectories(dir.resolve("elsewhere"));
+        assertEquals(explicit.toAbsolutePath().normalize(),
+                ServerConfigLoader.resolveDataDir(
+                        Map.of(ServerConfigLoader.ENV_DATA_DIR, explicit.toString()), Logger.LOG));
+        // 空白值不算设了：继续往下走（测试里是 classes 目录，所以落到工作目录）。
+        assertEquals(Path.of("./data").toAbsolutePath().normalize(),
+                ServerConfigLoader.resolveDataDir(
+                        Map.of(ServerConfigLoader.ENV_DATA_DIR, "   "), Logger.LOG));
+    }
+}

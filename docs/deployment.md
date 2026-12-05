@@ -1211,3 +1211,66 @@ run_rc_command "$1"
 ```
 
 升级：停服务 → 覆盖 `/home/dev/hdsl-web.jar` → 起服务。`/data` 不动。
+
+## 13. 自带运行时的可执行包（便携版）
+
+给「不想装 JDK、解压即用」的形态做准备：**一个 exe 带着自己的 `runtime/`**，
+数据目录就在程序旁边，整个目录拷走就是一次迁移。
+
+> 打包脚本（gradle 的 jpackage 配置）**还没写**。这一节记的是已经落地的地基和
+> 将来打包时必须照做的两件事——现在写清楚，是为了到时候不用重新推导。
+
+### 13.1 数据目录：跟着程序走
+
+解析顺序（启动日志会打印选中的那条和来源）：
+
+| 顺序 | 条件 | 数据目录 |
+|---|---|---|
+| 1 | 设了 `HDSL_DATA` | 它（空白值不算设） |
+| 2 | 自包含包（`<install>/app/*.jar` 旁边有 `<install>/runtime/`） | `<install>/data` |
+| 3 | 程序目录下有 `hdsl-portable` 这个空文件 | `<程序目录>/data` |
+| 4 | 以上都不是 | `./data`（工作目录，一直以来的行为） |
+
+第 2 条就是 exe 的情形：双击 `HDSL.exe` → 数据落在 `HDSL/data/`，不需要任何配置。
+第 3 条让**普通 jar 今天就能当便携版用**：
+
+```bash
+mkdir hdsl && cp hdsl-web.jar hdsl/ && touch hdsl/hdsl-portable
+cd /   # 从别处启动也一样
+java -jar ~/hdsl/hdsl-web.jar    # 数据在 ~/hdsl/data/，不在 /data
+```
+
+macOS 的 jpackage 布局是 `<App>.app/Contents/{app,runtime}`，往签过名的 bundle 里写
+数据会破坏签名，所以数据放在 `.app` **旁边**（`PortableInstall.bundleHome` 处理）。
+
+容器与 systemd 部署不受影响：Dockerfile 里 `ENV HDSL_DATA=/data` 是显式设的，
+systemd 单元也写了 `Environment=HDSL_DATA=...`，第 1 条永远优先。
+
+### 13.2 运行时模块：jlink 裁剪必须带的清单
+
+`PortableInstall.REQUIRED_MODULES` 是 `--add-modules` 的依据。前一段是两个 jar 的
+`jdeps --multi-release 21 --print-module-deps` 实测并集：
+
+```
+面板：java.base, java.desktop, java.instrument, java.net.http, java.rmi,
+      java.security.jgss, java.sql, java.xml.crypto, jdk.management, jdk.security.auth
+Studio：java.base, java.desktop, java.naming, java.net.http, java.security.jgss, java.sql
+```
+
+后三项 **jdeps 看不见**，因为它们是被反射 / 服务提供者加载的，漏了只会在用到时才炸：
+
+| 模块 | 谁在用 | 缺了的症状 |
+|---|---|---|
+| `java.logging` | Studio 的 slf4j 绑定是 `slf4j-jdk14`，运行时才绑到 JUL | Studio 起不来或日志全丢 |
+| `jdk.crypto.ec` | ACME 签发的证书多为 ECDSA | HTTPS 握手失败，报错了与「模块」二字无关 |
+| `jdk.locatedata` | 日期/数字本地化 | 中文界面退化成英文格式 |
+
+**jdeps 是静态分析**：改依赖后要重跑，而且这张表必须用真实包冒烟过才算数——
+启动 + 出一张缩略图（`java.desktop`）+ 连一次 TLS（`jdk.crypto.ec`）+ 开一次
+Studio（`java.sql`）。启动时面板会点一遍名，缺模块直接 WARN 出来说缺哪个。
+
+### 13.3 Studio 怎么找到 java
+
+`StudioSource.javaExecutable()` 用的是面板自己这个运行时的 `java.home/bin/java`
+（Windows 上优先 `java.exe`）。自包含包里 `java.home` 就指向包内 `runtime/`，
+所以 Studio 天然跟着用同一份运行时，不需要宿主装 JDK，也不用额外配置。

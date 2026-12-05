@@ -26,6 +26,7 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -234,8 +235,15 @@ public final class StudioSource {
 
     /// The java executable to launch the jar with: the panel's own JVM — the
     /// instance contract asks for Java 21, and so does the panel itself.
+    /// 用来起 Studio 的 java：面板自己这个运行时里的那个。
+    ///
+    /// 自带运行时的包（jpackage）里 `java.home` 指向包内 `runtime/`，所以这条路天然成立；
+    /// Windows 上文件名是 `java.exe`，先找带扩展名的那个，省得依赖 CreateProcess 补 `.exe`
+    /// 的行为。
     public static Path javaExecutable() {
-        return Path.of(System.getProperty("java.home"), "bin", "java");
+        Path bin = Path.of(System.getProperty("java.home"), "bin");
+        Path exe = bin.resolve("java.exe");
+        return Files.isRegularFile(exe) ? exe : bin.resolve("java");
     }
 
     // -------------------------------------------------------------- test seam --

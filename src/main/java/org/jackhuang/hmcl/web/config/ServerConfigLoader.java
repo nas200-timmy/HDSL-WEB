@@ -87,7 +87,8 @@ public final class ServerConfigLoader {
 
     public static final String YAML_FILE_NAME = "server.yaml";
 
-    /// The data directory when `HDSL_DATA` is not set.
+    /// The data directory when neither `HDSL_DATA` nor portable mode applies: `./data`,
+    /// relative to the working directory. See [resolveDataDir] for the full order.
     public static final String DEFAULT_DATA_DIR = "./data";
 
     private ServerConfigLoader() {
@@ -105,10 +106,36 @@ public final class ServerConfigLoader {
         }
     }
 
-    /// Resolves the data directory from the environment and loads the config.
+    /// Resolves the data directory and loads the config.
+    ///
+    /// 顺序：`HDSL_DATA` → 便携模式（自包含包 / 程序目录下的 [PortableInstall#MARKER]）
+    /// → `./data`（工作目录，老行为）。选中的来源会写进日志：数据目录这种事，
+    /// 「它到底用了哪个」不该靠猜。
     public static ServerConfig load(Map<String, String> env, Logger logger) {
-        Path dataDir = Path.of(env.getOrDefault(ENV_DATA_DIR, DEFAULT_DATA_DIR)).toAbsolutePath().normalize();
+        Path dataDir = resolveDataDir(env, logger);
         return load(dataDir, env, logger);
+    }
+
+    /// 数据目录的解析顺序，见 [load(Map, Logger)]。
+    static Path resolveDataDir(Map<String, String> env, Logger logger) {
+        String explicit = env.get(ENV_DATA_DIR);
+        if (explicit != null && !explicit.isBlank()) {
+            Path dir = Path.of(explicit).toAbsolutePath().normalize();
+            logger.info("数据目录：" + dir + "（来自 " + ENV_DATA_DIR + "）");
+            return dir;
+        }
+        Path portable = PortableInstall.portableDataDir();
+        if (portable != null) {
+            Path dir = portable.toAbsolutePath().normalize();
+            // 便携模式：整个目录拷走就是一次迁移，所以要在启动时说清楚数据在哪。
+            logger.info("数据目录：" + dir + "（便携模式，跟着程序走；设 " + ENV_DATA_DIR
+                    + " 可以改到别处）");
+            return dir;
+        }
+        Path dir = Path.of(DEFAULT_DATA_DIR).toAbsolutePath().normalize();
+        logger.info("数据目录：" + dir + "（工作目录；程序目录下放一个 "
+                + PortableInstall.MARKER + " 可改成跟着程序走）");
+        return dir;
     }
 
     /// Loads the configuration rooted at `dataDir`, overlaying `env`.

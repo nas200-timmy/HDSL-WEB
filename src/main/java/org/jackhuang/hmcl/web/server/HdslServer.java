@@ -216,6 +216,15 @@ public final class HdslServer {
         org.jackhuang.hmcl.web.brand.StudioSource.bindPanelScheme(
                 config.https.enabled ? "https" : "http");
         AuditLog.init(config.dataDir.resolve("logs"));
+        // 自带运行时的包（jlink 裁剪）漏模块只会在用到时才炸——缩略图、SQLite、TLS 各炸
+        // 各的，报错位置离原因十万八千里。启动时点一遍名，缺什么直接说出来。
+        java.util.List<String> missingModules =
+                org.jackhuang.hmcl.web.config.PortableInstall.missingModules();
+        if (!missingModules.isEmpty()) {
+            logger.warning("运行时缺少模块：" + String.join(", ", missingModules)
+                    + "——这个包被裁剪过。受影响的功能会在用到时失败（缩略图 / 数据库 / TLS /"
+                    + " 本地化），模块清单见 PortableInstall.REQUIRED_MODULES。");
+        }
         Server server = new Server();
         // The stop sequence is owned by our own shutdown hook (below); Jetty's
         // built-in one would stop the server twice without adding anything.
