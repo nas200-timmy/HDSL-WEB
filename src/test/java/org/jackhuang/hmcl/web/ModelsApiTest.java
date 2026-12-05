@@ -414,7 +414,24 @@ class ModelsApiTest {
             assertNotNull(tokenPlan, "token plan must be offered without a directory");
             assertTrue(tokenPlan.get("modelCount").getAsInt() >= 8);
             assertNull(find(providers, "qwen-token-plan-individual"),
-                    "the catalogue alias for the same token-plan host must not become a second card");
+                    "the catalogue alias for the same token-plan address must not become a second card");
+
+            // 同一台主机上的两个端点是两个产品，不是别名：智谱的按量与 Coding Plan 都在
+            // open.bigmodel.cn 上，火山方舟的按量与 Coding Plan 都在 ark.cn-beijing.volces.com
+            // 上。按主机去重会把其中一个吃掉，用户就找不到自己的套餐（套餐 key 与按量 key
+            // 还不通用）。
+            JsonObject zhipu = find(providers, "zhipuai");
+            JsonObject zhipuCoding = find(providers, "zai-coding-cn");
+            assertNotNull(zhipu, "智谱按量计费要在兜底表里: " + ids(providers));
+            assertNotNull(zhipuCoding, "GLM Coding Plan 要在兜底表里: " + ids(providers));
+            assertEquals("https://open.bigmodel.cn/api/paas/v4", zhipu.get("endpoint").getAsString());
+            assertEquals("https://open.bigmodel.cn/api/coding/paas/v4",
+                    zhipuCoding.get("endpoint").getAsString());
+            assertNotNull(find(providers, "volcengine"), "火山方舟按量计费要在兜底表里");
+            assertNotNull(find(providers, "volcengine-coding-plan"), "方舟 Coding Plan 要在兜底表里");
+            assertNotNull(find(providers, "scnet-token-plan"), "SCNet Token Plan 要在兜底表里");
+            assertEquals("openai-completions", find(providers, "scnet-token-plan")
+                    .get("protocol").getAsString());
 
             HttpResponse<String> models = get(client, base + "/api/models/providers/alibaba");
             assertEquals(200, models.statusCode(), models.body());

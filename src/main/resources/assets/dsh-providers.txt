@@ -6,6 +6,16 @@
 # route it at all: it speaks a protocol `DshVendor.APIS` does not list.
 #
 # Generated from @earendil-works/pi-ai/dist/providers on 2026-09-23 (dsh 0.1.6-alpha.2).
+#
+# 后半段那些国内厂商（hunyuan / qianfan / scnet / sensenova / siliconflow-cn / stepfun /
+# tencent-* / volcengine* / xfyun / zhipuai …）是手工补的：harness 的目录里没有它们，
+# 或者只有国际站。每一条都按同一个办法验过——拿一把假 key 打一次真实端点，
+# 回 401 = 路由与协议都对，回 404 = 路径写错（验证日期 2026-12-05）。
+#
+# 为什么值得手工补：这张表是离线兜底。models.dev 拉不到时用户手里只剩它；而且这里的
+# 协议是写死的，不像 models.dev 的卡要从 npm 包名反推（推错就是发消息时一个 404）。
+# 一个套餐只给一张卡（OpenAI 兼容那条）；厂商同时提供 Anthropic 兼容端点的，写在
+# 该条的注释里，要用在账户设置里把协议改成 anthropic-messages 即可。
 ant-ling|https://api.ant-ling.com/v1|openai-completions|ANT_LING_API_KEY
 anthropic|https://api.anthropic.com|anthropic-messages|ANTHROPIC_API_KEY
 azure-openai-responses|||AZURE_OPENAI_API_KEY
@@ -19,16 +29,18 @@ github-copilot|https://api.individual.githubcopilot.com||GITHUB_COPILOT_API_KEY
 google|https://generativelanguage.googleapis.com/v1beta||GEMINI_API_KEY
 groq|https://api.groq.com/openai/v1|openai-completions|GROQ_API_KEY
 huggingface|https://router.huggingface.co/v1|openai-completions|HF_TOKEN
+# 腾讯混元按量计费。
+hunyuan|https://api.hunyuan.cloud.tencent.com/v1|openai-completions|HUNYUAN_API_KEY
 kimi-coding|https://api.kimi.com/coding|anthropic-messages|KIMI_API_KEY
 minimax|https://api.minimax.io/anthropic|anthropic-messages|MINIMAX_API_KEY
 minimax-cn|https://api.minimaxi.com/anthropic|anthropic-messages|MINIMAX_CN_API_KEY
-# Token Plan（旧称 Coding Plan）用的是同一批端点，只是换成订阅密钥；models.dev 只有
-# 国际站那张卡，中国站这张得自己补，否则用户要手搓一个供应商——手搓就容易把
-# `…/anthropic/v1` 配上 openai-completions，然后收一个看不懂的 404。
-# 主机用 api.minimax.cn 而不是 api.minimaxi.com：后者已经被上面那条 minimax-cn 占了，
-# 目录合并按 host 去重，同主机的新条目会被丢掉。
+# Token Plan（旧称 Coding Plan）用的是同一批端点，只是换成订阅密钥。models.dev 的
+# 中国站卡把 base 写成 `…/anthropic/v1`，配上它自己标的 anthropic 协议倒也通，但用户
+# 手搓同一个供应商时很容易把协议选成 openai-completions，然后收一个看不懂的 404。
 minimax-cn-coding-plan|https://api.minimax.cn/anthropic|anthropic-messages|MINIMAX_CN_CODING_PLAN_API_KEY
 mistral|https://api.mistral.ai||MISTRAL_API_KEY
+# 魔搭（ModelScope）推理 API，按量/免费额度。
+modelscope|https://api-inference.modelscope.cn/v1|openai-completions|MODELSCOPE_API_KEY
 moonshotai|https://api.moonshot.ai/v1|openai-completions|MOONSHOT_API_KEY
 moonshotai-cn|https://api.moonshot.cn/v1|openai-completions|MOONSHOT_API_KEY
 nvidia|https://integrate.api.nvidia.com/v1|openai-completions|NVIDIA_API_KEY
@@ -37,15 +49,44 @@ openai-codex|https://chatgpt.com/backend-api||OPENAI_CODEX_API_KEY
 opencode|||OPENCODE_API_KEY
 opencode-go|||OPENCODE_API_KEY
 openrouter|https://openrouter.ai/api/v1||OPENROUTER_API_KEY
+# 百度千帆（文心）按量计费，v2 是 OpenAI 兼容那一版。
+qianfan|https://qianfan.baidubce.com/v2|openai-completions|QIANFAN_API_KEY
 qwen-token-plan|https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1|openai-completions|QWEN_TOKEN_PLAN_API_KEY
 qwen-token-plan-cn|https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1|openai-completions|QWEN_TOKEN_PLAN_CN_API_KEY
 qwen-token-plan-individual|https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1|openai-completions|QWEN_TOKEN_PLAN_API_KEY
+# 超算互联网（SCNet）Token Plan：套餐专属 key 以 sk-tp- 开头，与按量 key 不通用，
+# 但两种 key 共用同一个 base。Anthropic 兼容端点是 https://api.scnet.cn/api/llm/anthropic。
+scnet-token-plan|https://api.scnet.cn/api/llm/v1|openai-completions|SCNET_TOKEN_PLAN_API_KEY
+# 商汤 SenseNova 按量计费。
+sensenova|https://token.sensenova.cn/v1|openai-completions|SENSENOVA_API_KEY
+# 硅基流动（中国站）按量计费。
+siliconflow-cn|https://api.siliconflow.cn/v1|openai-completions|SILICONFLOW_CN_API_KEY
+# 阶跃星辰：上面是按量计费，下面是 Step Plan 订阅（同一台主机的两个不同端点，
+# 目录合并按「地址」而不是「主机」去重，所以两条都留得住）。
+stepfun|https://api.stepfun.com/v1|openai-completions|STEPFUN_API_KEY
+stepfun-step-plan|https://api.stepfun.com/step_plan/v1|openai-completions|STEPFUN_STEP_PLAN_API_KEY
+# 腾讯的两款订阅：Coding Plan 走 lkeap，Token Plan 走 tokenhub（同域名还有按量的
+# /v1，这里只收订阅那条）。
+tencent-coding-plan|https://api.lkeap.cloud.tencent.com/coding/v3|openai-completions|TENCENT_CODING_PLAN_API_KEY
+tencent-token-plan|https://tokenhub.tencentmaas.com/plan/v3|openai-completions|TENCENT_TOKEN_PLAN_API_KEY
 together|https://api.together.ai/v1|openai-completions|TOGETHER_API_KEY
 vercel-ai-gateway|https://ai-gateway.vercel.sh|anthropic-messages|AI_GATEWAY_API_KEY
+# 火山方舟（豆包）：上面是按量计费，下面是 Coding Plan 订阅。**拿 Coding Plan 的 key
+# 打上面那条 /api/v3 不会抵扣套餐额度，会走按量计费**——两条都在，别选错。
+# Anthropic 兼容端点：按量是 …/api/v3/anthropic，Coding Plan 是 …/api/coding。
+volcengine|https://ark.cn-beijing.volces.com/api/v3|openai-completions|VOLCENGINE_API_KEY
+volcengine-coding-plan|https://ark.cn-beijing.volces.com/api/coding/v3|openai-completions|VOLCENGINE_CODING_PLAN_API_KEY
 xai|https://api.x.ai/v1|openai-responses|XAI_API_KEY
+# 讯飞星火按量计费。它的 OpenAI 兼容端点要的是 `APIKey:APISecret` 整体当 bearer，
+# 所以账户的 key 那一栏填「key:secret」这一整串。
+xfyun|https://spark-api-open.xf-yun.com/v1|openai-completions|XFYUN_API_KEY
 xiaomi|https://api.xiaomimimo.com/v1|openai-completions|XIAOMI_API_KEY
 xiaomi-token-plan-ams|https://token-plan-ams.xiaomimimo.com/v1|openai-completions|XIAOMI_TOKEN_PLAN_AMS_API_KEY
 xiaomi-token-plan-cn|https://token-plan-cn.xiaomimimo.com/v1|openai-completions|XIAOMI_TOKEN_PLAN_CN_API_KEY
 xiaomi-token-plan-sgp|https://token-plan-sgp.xiaomimimo.com/v1|openai-completions|XIAOMI_TOKEN_PLAN_SGP_API_KEY
 zai|https://api.z.ai/api/coding/paas/v4|openai-completions|ZAI_API_KEY
 zai-coding-cn|https://open.bigmodel.cn/api/coding/paas/v4|openai-completions|ZAI_CODING_CN_API_KEY
+# 智谱按量计费（标准 API key）。GLM Coding Plan 走上面那条 zai-coding-cn
+# （/api/coding/paas/v4），它的 Anthropic 兼容端点是 https://open.bigmodel.cn/api/anthropic；
+# 三种 key（个人套餐 / 团队套餐 / 标准 API）互不通用。
+zhipuai|https://open.bigmodel.cn/api/paas/v4|openai-completions|ZHIPUAI_API_KEY

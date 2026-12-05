@@ -230,6 +230,37 @@ public record DshVendor(
         }
     }
 
+    /// Returns the address a vendor answers on, normalized so two spellings of one address
+    /// compare equal: lowercase host plus the path, without a trailing slash.
+    ///
+    /// The path is part of it on purpose. Several suppliers put more than one endpoint on one
+    /// host — 智谱的按量 `/api/paas/v4` 与 Coding Plan 的 `/api/coding/paas/v4` 都在
+    /// `open.bigmodel.cn` 上，火山方舟的按量 `/api/v3` 与 Coding Plan 的 `/api/coding/v3`
+    /// 都在 `ark.cn-beijing.volces.com` 上——按主机判等会把其中一个吃掉，而它们是两个
+    /// 不同的产品（套餐 key 与按量 key 还不通用）。
+    ///
+    /// @param url the address
+    /// @return the normalized address, or `null` when there is no host in it
+    public static @Nullable String addressOf(@Nullable String url) {
+        if (url == null || url.isBlank()) {
+            return null;
+        }
+        try {
+            java.net.URI uri = java.net.URI.create(url.trim());
+            String host = uri.getHost();
+            if (host == null) {
+                return null;
+            }
+            String path = uri.getPath() == null ? "" : uri.getPath();
+            while (path.endsWith("/")) {
+                path = path.substring(0, path.length() - 1);
+            }
+            return host.toLowerCase(Locale.ROOT) + path;
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
     /// Makes a vendor for a provider the catalogue does not hold.
     ///
     /// The key's variable name still cannot be discovered — no service publishes the name of the

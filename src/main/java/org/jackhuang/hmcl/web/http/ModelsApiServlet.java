@@ -338,12 +338,12 @@ public final class ModelsApiServlet extends HttpServlet {
     private static List<DshVendor> knownVendors(LauncherSettings settings) {
         List<DshVendor> known = new ArrayList<>(DshVendor.offered());
         Set<String> ids = new LinkedHashSet<>();
-        Set<String> hosts = new LinkedHashSet<>();
+        Set<String> addresses = new LinkedHashSet<>();
         for (DshVendor vendor : known) {
             ids.add(vendor.id().toLowerCase(Locale.ROOT));
-            String host = DshVendor.hostOf(vendor.baseUrl());
-            if (host != null) {
-                hosts.add(host);
+            String address = DshVendor.addressOf(vendor.baseUrl());
+            if (address != null) {
+                addresses.add(address);
             }
         }
         for (DshVendor vendor : DshVendor.catalogue()) {
@@ -352,14 +352,15 @@ public final class ModelsApiServlet extends HttpServlet {
             }
             // The harness catalogue carries several aliases for one address (for example
             // qwen-token-plan and qwen-token-plan-individual). The offered entry is the one with
-            // the name and model fallback this page knows, so an alias for the same host would
+            // the name and model fallback this page knows, so an alias for the same address would
             // only be a second card that opens the same account.
-            String host = DshVendor.hostOf(vendor.baseUrl());
-            if (host != null && hosts.contains(host)) {
+            //
+            // 判等用的是**地址**而不是主机：同一台主机上的不同端点是不同的产品（智谱的
+            // 按量 /api/paas/v4 与 Coding Plan 的 /api/coding/paas/v4，火山方舟的 /api/v3
+            // 与 /api/coding/v3），按主机去重会把后一个吃掉，用户就找不到自己的套餐。
+            String address = DshVendor.addressOf(vendor.baseUrl());
+            if (address != null && !addresses.add(address)) {
                 continue;
-            }
-            if (host != null) {
-                hosts.add(host);
             }
             known.add(vendor);
         }

@@ -271,6 +271,21 @@ class DshAccountTest {
     }
 
     @Test
+    void twoEndpointsOnOneHostAreTwoAddresses() {
+        // 智谱的按量与 Coding Plan 同主机不同路径，火山方舟同理：按主机判等会把其中一个
+        // 吃掉，而它们是两个产品（套餐 key 与按量 key 不通用）。
+        assertNotEquals(DshVendor.addressOf("https://open.bigmodel.cn/api/paas/v4"),
+                DshVendor.addressOf("https://open.bigmodel.cn/api/coding/paas/v4"));
+        assertNotEquals(DshVendor.addressOf("https://ark.cn-beijing.volces.com/api/v3"),
+                DshVendor.addressOf("https://ark.cn-beijing.volces.com/api/coding/v3"));
+        // 同一个地址的不同写法要判等：尾斜杠、主机大小写、前后空白都不算差异。
+        assertEquals(DshVendor.addressOf("https://API.DeepSeek.com/v1/"),
+                DshVendor.addressOf("  https://api.deepseek.com/v1  "));
+        assertNull(DshVendor.addressOf(null));
+        assertNull(DshVendor.addressOf("not a uri"));
+    }
+
+    @Test
     void catalogueSuppliersAreAddressableWithoutAnEndpoint() {
         // `/api/models/providers` 把 catalogue 里能路由的供应商也标成 known，前端因此不会再
         // 让用户填地址。byId 必须也认这些 id，否则选小米就会得到
