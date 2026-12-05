@@ -134,6 +134,10 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
   const writeParsedRef = useRef<{ dispose: () => void } | null>(null);
   /** 上一次写进剪贴板的选区文本：同一段不重复复制。 */
   const lastCopiedRef = useRef("");
+  /** 程序当前有没有接管鼠标（term.modes.mouseTrackingMode !== "none"）。
+   *  这是判断「切回鼠标模式后 TUI 怎么不动」的关键：它没接管的话，本来就没有鼠标可响应。 */
+  const [tracking, setTracking] = useState(false);
+  const trackingRef = useRef(false);
   /** 程序接管鼠标时的一次性提示（每个终端窗口只说一次）。 */
   const [takeoverHint, setTakeoverHint] = useState(false);
   const takeoverHintedRef = useRef(false);
@@ -167,6 +171,8 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
     writeParsedRef.current = null;
     takeoverHintedRef.current = false;
     setTakeoverHint(false);
+    trackingRef.current = false;
+    setTracking(false);
     if (copyHintTimerRef.current !== null) {
       window.clearTimeout(copyHintTimerRef.current);
       copyHintTimerRef.current = null;
@@ -197,6 +203,8 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
     // 状态落定后再落盘 + 同步 ref：ref 是事件回调读的那份。
     selectModeRef.current = selectMode;
     writeSelectMode(selectMode);
+    // 切回鼠标模式时清掉选区：留着会让人以为还在选择模式，也挡住视线。
+    if (!selectMode) termRef.current?.clearSelection();
   }, [selectMode]);
 
   /** 把选中的内容写进剪贴板；没有选中就提示一句，不静默失败。 */
@@ -338,8 +346,14 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
     // 一旦从 none 变成有上报，就在鼠标模式下提示一次怎么框选——等用户拖坏了审批
     // 菜单再发现就晚了。
     const writeParsed = term.onWriteParsed(() => {
-      if (takeoverHintedRef.current) return;
-      if (term.modes.mouseTrackingMode === "none") return;
+      // tracking 是会变的（进菜单才开、退回提示符就关），只在变化时 setState，
+      // 否则每次输出都重渲染。
+      const on = term.modes.mouseTrackingMode !== "none";
+      if (on !== trackingRef.current) {
+        trackingRef.current = on;
+        setTracking(on);
+      }
+      if (takeoverHintedRef.current || !on) return;
       takeoverHintedRef.current = true;
       if (!selectModeRef.current) setTakeoverHint(true);
     });
@@ -975,6 +989,14 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
               {I18N["terminal.copy"]}
             </button>
             {copyHint && <span className="terminal-copy-hint">{copyHint}</span>}
+            <span
+              className={`terminal-tracking${tracking ? " is-on" : ""}`}
+              title={tracking
+                ? "程序正在接收鼠标事件：鼠标模式下拖动/点击都会交给它。要框选复制请切「选择」。"
+                : "程序当前没有接收鼠标事件：这时拖动本来就是本地框选，切不切模式都一样。"}
+            >
+              {tracking ? "TUI 已接管鼠标" : "TUI 未接管鼠标"}
+            </span>
           </span>
           {elevationCountdown && (
             <span

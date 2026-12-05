@@ -590,6 +590,21 @@ button.titlebar-icon:hover {
   opacity: 0.75;
   white-space: nowrap;
 }
+/* 「TUI 有没有接管鼠标」的可见状态：判断「切回鼠标模式后 TUI 不动」是谁的问题，
+   全靠它——没接管时本来就没有鼠标可响应。 */
+.terminal-tracking {
+  font-size: 11px;
+  white-space: nowrap;
+  padding: 1px 6px;
+  border-radius: 3px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  opacity: 0.55;
+}
+.terminal-tracking.is-on {
+  opacity: 1;
+  color: #8bd5a0;
+  border-color: rgba(139, 213, 160, 0.45);
+}
 .terminal-state-running {
   color: #8bd5a0;
 }
