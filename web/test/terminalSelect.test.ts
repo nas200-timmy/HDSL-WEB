@@ -1,8 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  readSelectMode,
   shouldReplayAsSelection,
   shouldScrollLocally,
+  writeSelectMode,
   type MouseLike,
   type SelectState,
 } from "../src/components/terminalSelect.ts";
@@ -63,4 +65,34 @@ test("滚轮：只有「选择模式 + 程序开了上报」才拦下来自己�
   assert.equal(shouldScrollLocally(state()), true);
   assert.equal(shouldScrollLocally(state({ selectMode: false })), false);
   assert.equal(shouldScrollLocally(state({ tracking: false })), false);
+});
+
+test("模式记忆：存不了也不能炸（隐私模式 / 禁用存储）", async () => {
+  const store = new Map<string, string>();
+  const original = globalThis.window;
+  // 没有 window 时（服务端渲染 / 测试环境）读写都要安静退回默认值。
+  // @ts-expect-error 故意拆掉 window
+  delete globalThis.window;
+  try {
+    assert.equal(readSelectMode(), false);
+    writeSelectMode(true); // 不抛就行
+  } finally {
+    globalThis.window = original;
+  }
+  // 有 window 时正常往返。
+  globalThis.window = {
+    localStorage: {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => void store.set(key, value),
+    },
+  } as unknown as Window & typeof globalThis;
+  try {
+    assert.equal(readSelectMode(), false);
+    writeSelectMode(true);
+    assert.equal(readSelectMode(), true);
+    writeSelectMode(false);
+    assert.equal(readSelectMode(), false);
+  } finally {
+    globalThis.window = original;
+  }
 });

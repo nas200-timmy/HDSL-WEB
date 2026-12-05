@@ -6,7 +6,12 @@ import { withBase } from "../base";
 import type { TerminalOpen } from "../api";
 import type { BrandId, TerminalKernel } from "../types";
 import { I18N } from "../i18n";
-import { shouldReplayAsSelection, shouldScrollLocally } from "./terminalSelect";
+import {
+  readSelectMode,
+  shouldReplayAsSelection,
+  shouldScrollLocally,
+  writeSelectMode,
+} from "./terminalSelect";
 import { Dialog } from "./Dialog";
 import "@xterm/xterm/css/xterm.css";
 
@@ -116,7 +121,7 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
    * 吃掉，框选不了也就复制不了。开这个模式就把鼠标事件改造成「按住 Shift」再交给
    * xterm——xterm 自己认这个修饰键，会走本地选择而不上报给程序。
    */
-  const [selectMode, setSelectMode] = useState(false);
+  const [selectMode, setSelectMode] = useState(readSelectMode);
   const selectModeRef = useRef(false);
   /** 复制成功的提示（「已复制 42 字」），几秒后自己消失。 */
   const [copyHint, setCopyHint] = useState("");
@@ -124,8 +129,12 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
   /** 重放改造过的事件时置位，免得自己的捕获监听再拦一次。 */
   const replayingRef = useRef(false);
   const mouseCleanupRef = useRef<(() => void) | null>(null);
+  const writeParsedRef = useRef<{ dispose: () => void } | null>(null);
   /** 上一次写进剪贴板的选区文本：同一段不重复复制。 */
   const lastCopiedRef = useRef("");
+  /** 程序接管鼠标时的一次性提示（每个终端窗口只说一次）。 */
+  const [takeoverHint, setTakeoverHint] = useState(false);
+  const takeoverHintedRef = useRef(false);
   /** 票据到手、等终端窗口挂载完成后再接 WebSocket（帧要画进 xterm）。 */
   const [pending, setPending] = useState<TerminalOpen | null>(null);
   /** Claude Web 的两个内核（社区引擎 / 官方），只在需要选择时非空。 */
@@ -156,6 +165,10 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
     cleanupImeRef.current = null;
     mouseCleanupRef.current?.();
     mouseCleanupRef.current = null;
+    writeParsedRef.current?.dispose();
+    writeParsedRef.current = null;
+    takeoverHintedRef.current = false;
+    setTakeoverHint(false);
     if (copyHintTimerRef.current !== null) {
       window.clearTimeout(copyHintTimerRef.current);
       copyHintTimerRef.current = null;
@@ -311,6 +324,17 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
       term.scrollLines(event.deltaY > 0 ? 3 : -3);
       return false;
     });
+    // 程序什么时候接管鼠标是动态的（进 TUI 才开上报），所以盯着输出解析完的时机：
+    // 一旦从 none 变成有上报，就在鼠标模式下提示一次怎么框选——等用户拖坏了审批
+    // 菜单再发现就晚了。
+    const writeParsed = term.onWriteParsed(() => {
+      if (takeoverHintedRef.current) return;
+      if (term.modes.mouseTrackingMode === "none") return;
+      takeoverHintedRef.current = true;
+      if (!selectModeRef.current) setTakeoverHint(true);
+    });
+    writeParsedRef.current = writeParsed;
+
     term.attachCustomKeyEventHandler((event) => {
       // Ctrl+Shift+C 复制；裸 Ctrl+C 照旧发下去——那是 SIGINT，不能抢。
       if (event.type === "keydown" && event.ctrlKey && event.shiftKey
@@ -919,7 +943,12 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
                 ? I18N["terminal.mode.select.hint"]
                 : I18N["terminal.mode.mouse.hint"]}
               onClick={() => {
-                setSelectMode((value) => !value);
+                setSelectMode((value) => {
+                  const next = !value;
+                  // 记住选择：被 TUI 的审批菜单咬过一次的人，不该每个窗口再咬一次。
+                  writeSelectMode(next);
+                  return next;
+                });
                 // 切回鼠标模式时把焦点还给终端，别让用户以为键盘失灵了。
                 termRef.current?.focus();
               }}
@@ -969,6 +998,29 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
           ))}
         </div>
 
+        {takeoverHint && (
+          <div className="terminal-note terminal-takeover">
+            <span>{I18N["terminal.takeover.hint"]}</span>
+            <button
+              type="button"
+              className="btn btn-text"
+              onClick={() => {
+                setSelectMode(true);
+                writeSelectMode(true);
+                setTakeoverHint(false);
+              }}
+            >
+              {I18N["terminal.takeover.switch"]}
+            </button>
+            <button
+              type="button"
+              className="btn btn-text"
+              onClick={() => setTakeoverHint(false)}
+            >
+              {I18N["terminal.takeover.dismiss"]}
+            </button>
+          </div>
+        )}
         {phase === "connecting" && <div className="terminal-note">{I18N["terminal.state.opening"]}</div>}
         {phase === "desktop" && <div className="terminal-note">{I18N["terminal.desktop"]}</div>}
         {phase === "error" && <div className="terminal-note error">{message || I18N["terminal.error"]}</div>}

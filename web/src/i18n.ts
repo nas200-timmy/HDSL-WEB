@@ -511,6 +511,10 @@ export const I18N = {
   "terminal.copy.hint": "复制选中的内容（Ctrl+Shift+C）",
   "terminal.copy.none": "没有选中内容",
   "terminal.copied": "已复制",
+  "terminal.takeover.hint":
+    "这个程序接管了鼠标：拖动会点中它的菜单（可能误触审批）。要框选复制请切「选择」，或按住 Shift 拖动。",
+  "terminal.takeover.switch": "切到选择模式",
+  "terminal.takeover.dismiss": "知道了",
   "terminal.close": "关闭",
   "terminal.reconnect": "重新连接",
   "terminal.password.prompt": "打开终端需要开发者密码",

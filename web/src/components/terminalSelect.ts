@@ -50,3 +50,24 @@ export function shouldScrollLocally(state: SelectState): boolean {
   // 程序没开上报时 xterm 自己就滚回滚区，拦下来反而会盖掉它的滚动灵敏度。
   return state.selectMode && state.tracking;
 }
+
+/// 模式记在 localStorage：被 TUI 的审批菜单咬过一次的人，不该每开一个终端窗口再咬一次。
+const STORAGE_KEY = "hdsl.terminal.selectMode";
+
+/** 上次选的模式；读不到（隐私模式/禁用存储）就退回默认的鼠标模式。 */
+export function readSelectMode(): boolean {
+  try {
+    return window.localStorage.getItem(STORAGE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+/** 记住这次的选择；存不了只影响下次，不影响当前窗口。 */
+export function writeSelectMode(value: boolean): void {
+  try {
+    window.localStorage.setItem(STORAGE_KEY, value ? "1" : "0");
+  } catch {
+    // 存不了就算了
+  }
+}

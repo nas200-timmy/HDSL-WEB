@@ -629,6 +629,21 @@ button.titlebar-icon:hover {
 .terminal-note.error {
   color: #f2b8b5;
 }
+/* 程序接管鼠标时的一次性提示：要能一眼看到，但不许挡住终端。 */
+.terminal-takeover {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  background: rgba(255, 213, 128, 0.12);
+  border-top: 1px solid rgba(255, 213, 128, 0.35);
+  color: #ffd580;
+  opacity: 1;
+}
+.terminal-takeover span {
+  flex: 1;
+  min-width: 0;
+}
 .terminal-footer {
   display: flex;
   align-items: center;
