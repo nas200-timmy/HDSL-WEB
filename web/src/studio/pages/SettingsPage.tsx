@@ -2,6 +2,11 @@
 
 import { useEffect, useState } from "react";
 import { StudioSecondary, useStudio } from "../StudioContext";
+import { ChatAvatar, useChatAvatars } from "../ChatAvatar";
+import { AvatarCropDialog } from "../../pages/chat/AvatarCropDialog";
+import {
+  removeAvatar, uploadAvatar, type AvatarWho,
+} from "../studioApi";
 import { providerLabel, type ChatSettings, type LlmProfileInfo, type ProviderInfo } from "../studioApi";
 import { AddIcon, DeleteIcon, RefreshIcon } from "../../components/icons";
 import { api as panelApi } from "../../api";
@@ -18,13 +23,14 @@ interface Feedback {
 }
 
 /// 设置分区。左侧二级列表直接切分区，不再是「点了往下滚」的跳转。
-type SectionId = "llm" | "providers" | "agent" | "chat";
+type SectionId = "llm" | "providers" | "agent" | "chat" | "appearance";
 
 const SECTIONS: { key: SectionId; label: string }[] = [
   { key: "llm", label: "语言模型" },
   { key: "providers", label: "媒体供应商" },
   { key: "agent", label: "Agent 权限" },
   { key: "chat", label: "对话与上下文" },
+  { key: "appearance", label: "外观" },
 ];
 
 /// agent 权限（shell 模式、白名单、审批、工具开关）。
@@ -106,6 +112,10 @@ export default function StudioSettingsPage() {
   const [feedback, setFeedback] = useState<Record<string, Feedback>>({});
   const [pulled, setPulled] = useState<Record<string, string>>({});
   const [section, setSection] = useState<SectionId>("llm");
+  /// 聊天头像：裁剪对话框当前在给谁换；avatarBusy 防重复提交。
+  const [cropping, setCropping] = useState<AvatarWho | null>(null);
+  const [avatarBusy, setAvatarBusy] = useState(false);
+  const { avatarState, refreshAvatars } = useChatAvatars(api);
   const [policy, setPolicy] = useState<AgentPolicy | null>(null);
   const [agentTools, setAgentTools] = useState<AgentToolInfo[]>([]);
   const [audit, setAudit] = useState<AuditEntry[]>([]);
@@ -173,6 +183,30 @@ export default function StudioSettingsPage() {
       .then(setSearchStatus)
       .catch(() => setSearchStatus(null));
   }, [section]);
+
+  /// 裁剪完上传：成功后刷新状态，创作页的气泡跟着换。
+  const saveAvatar = async (who: AvatarWho, file: File): Promise<string> => {
+    const version = await uploadAvatar(api, who, file);
+    await refreshAvatars();
+    setFeedback((prev) => ({ ...prev, appearance: { tone: "ok", text: "头像已更新" } }));
+    return String(version);
+  };
+
+  const clearAvatar = async (who: AvatarWho) => {
+    setAvatarBusy(true);
+    try {
+      await removeAvatar(api, who);
+      await refreshAvatars();
+      setFeedback((prev) => ({ ...prev, appearance: { tone: "ok", text: "已恢复默认头像" } }));
+    } catch (error) {
+      setFeedback((prev) => ({
+        ...prev,
+        appearance: { tone: "error", text: `恢复默认失败：${(error as Error).message}` },
+      }));
+    } finally {
+      setAvatarBusy(false);
+    }
+  };
 
   const toggleDirectInContext = async (next: boolean) => {
     const previous = chatSettings;
@@ -617,6 +651,73 @@ export default function StudioSettingsPage() {
       )}
 
       {/* 对话与上下文 */}
+      {section === "appearance" && (
+      <section className="card studio-section">
+        <header className="studio-section-head">
+          <div>
+            <h3>外观</h3>
+            <p className="studio-muted">
+              聊天里的头像。图片存在这个 Studio 实例里，裁剪成 256×256；不换就是默认的
+              图标与「你」。
+            </p>
+          </div>
+        </header>
+
+        {([
+          { who: "assistant" as AvatarWho, title: "美术 agent 头像", fallback: "AI" },
+          { who: "user" as AvatarWho, title: "我的头像", fallback: "你" },
+        ]).map((entry) => (
+          <div className="studio-chat-settings-row" key={entry.who}>
+            <span className="studio-row-main">
+              <span className="studio-row-title">{entry.title}</span>
+              <span className="studio-row-sub">
+                {avatarState?.avatars?.[entry.who]?.set ? "已自定义" : "未设置（用默认）"}
+              </span>
+            </span>
+            <span className="studio-row-side">
+              <span className="studio-avatar studio-avatar-preview">
+                <ChatAvatar
+                  api={api}
+                  who={entry.who}
+                  state={avatarState}
+                  fallback={entry.fallback}
+                />
+              </span>
+              <button
+                className="btn btn-outline"
+                disabled={avatarBusy}
+                onClick={() => setCropping(entry.who)}
+              >
+                更换
+              </button>
+              <button
+                className="btn btn-text"
+                disabled={avatarBusy || !avatarState?.avatars?.[entry.who]?.set}
+                onClick={() => void clearAvatar(entry.who)}
+              >
+                恢复默认
+              </button>
+            </span>
+          </div>
+        ))}
+        {feedback.appearance && (
+          <div className={`studio-note is-${feedback.appearance.tone}`}>
+            {feedback.appearance.text}
+          </div>
+        )}
+      </section>
+      )}
+
+      <AvatarCropDialog
+        open={cropping !== null}
+        onClose={() => setCropping(null)}
+        upload={(file) => (cropping ? saveAvatar(cropping, file) : Promise.resolve(""))}
+        onUploaded={() => {
+          setCropping(null);
+          void refreshAvatars();
+        }}
+      />
+
       {section === "chat" && (
       <section className="card studio-section">
         <header className="studio-section-head">

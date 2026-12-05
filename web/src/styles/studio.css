@@ -1559,6 +1559,10 @@
   background: transparent;
   border-radius: 0;
   margin-top: 14px;
+  /* height:auto 会让这个容器跟着消息一起拉高，而 .chat-msg-avatar 默认
+     align-items:center —— 长消息里头像就飘到中间去了，还会随着流式变长往下挪。
+     钉在顶端，头像才固定在消息开头。 */
+  align-items: flex-start;
 }
 
 /* 用户消息：气泡右对齐，头像在最右；头像上方一行是「状态 + 你」。 */
@@ -1610,6 +1614,23 @@
   color: var(--monet-primary);
   font-size: 13px;
   font-weight: 600;
+  /* 自定义头像是方的，裁成圆要靠它。 */
+  overflow: hidden;
+  flex: none;
+}
+
+/* 设置页里的头像预览：比气泡里的大一点，看得清裁成什么样。 */
+.studio-avatar-preview {
+  width: 44px;
+  height: 44px;
+  font-size: 14px;
+}
+
+.studio-avatar-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
 }
 
 /* 输入条顶部：生成方式等分段控件沿用面板的 .media-segmented。 */

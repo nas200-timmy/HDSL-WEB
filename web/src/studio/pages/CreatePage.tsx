@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { StudioSecondary, useStudio, useStudioMobile } from "../StudioContext";
+import { ChatAvatar, useChatAvatars } from "../ChatAvatar";
 import {
   ToolApprovalDock,
   type ApprovalChoice,
@@ -511,6 +512,8 @@ export default function StudioCreatePage() {
   const [remoteStreaming, setRemoteStreaming] = useState(false);
   /// 等人工授权的工具调用（shell 敏感命令）。卡在输入框上方，键盘可全程操作。
   const [toolApprovals, setToolApprovals] = useState<ToolApprovalRequest[]>([]);
+  /// 聊天头像（美术 agent / 你）：没设就画默认图标与「你」。
+  const { avatarState } = useChatAvatars(api);
   /// 正在提交批准/拒绝的任务 id：按钮据此禁用，避免连点重复请求。
   const [approvalBusy, setApprovalBusy] = useState<Set<string>>(new Set());
   const [mode, setMode] = useState<"image" | "video">("image");
@@ -2609,12 +2612,19 @@ export default function StudioCreatePage() {
                       </span>
                     )}
                     <span className="chat-msg-name">你</span>
-                    <span className="studio-avatar">你</span>
+                    <span className="studio-avatar">
+                      <ChatAvatar api={api} who="user" state={avatarState} fallback="你" />
+                    </span>
                   </div>
                 ) : (
                   <div className="chat-msg-avatar studio-avatar-wrap">
                     <span className="studio-avatar">
-                      <StyleIcon size={18} />
+                      <ChatAvatar
+                        api={api}
+                        who="assistant"
+                        state={avatarState}
+                        fallback={<StyleIcon size={18} />}
+                      />
                     </span>
                   </div>
                 )}

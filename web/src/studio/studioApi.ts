@@ -545,3 +545,47 @@ export function streamChat(
       .catch(reject);
   });
 }
+
+// ============ 外观：聊天头像（后端 AppearanceServlet）============
+
+/** 谁的头像：美术 agent 或用户自己。 */
+export type AvatarWho = "assistant" | "user";
+
+export interface AppearanceState {
+  background: boolean;
+  avatars: Record<AvatarWho, { set: boolean; version: number }>;
+}
+
+export async function appearanceState(api: StudioApi): Promise<AppearanceState> {
+  const state = await api.get<AppearanceState>("appearance/state");
+  return {
+    background: Boolean(state?.background),
+    avatars: {
+      assistant: {
+        set: Boolean(state?.avatars?.assistant?.set),
+        version: state?.avatars?.assistant?.version ?? 0,
+      },
+      user: {
+        set: Boolean(state?.avatars?.user?.set),
+        version: state?.avatars?.user?.version ?? 0,
+      },
+    },
+  };
+}
+
+/** 上传裁剪好的头像，返回新的版本号（给 <img> 做 cache busting）。 */
+export async function uploadAvatar(
+  api: StudioApi, who: AvatarWho, file: File
+): Promise<number> {
+  const result = await api.upload<{ version?: number }>(`appearance/avatar/${who}`, file);
+  return result?.version ?? Date.now();
+}
+
+export async function removeAvatar(api: StudioApi, who: AvatarWho): Promise<void> {
+  await api.post(`appearance/avatar/${who}/remove`, {});
+}
+
+/** 头像图片地址；`version` 变了浏览器才会重取。 */
+export function avatarImageUrl(api: StudioApi, who: AvatarWho, version: number): string {
+  return api.assetUrl(`api/appearance/avatar/${who}?v=${version}`);
+}
