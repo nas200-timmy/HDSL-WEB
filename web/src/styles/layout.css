@@ -593,12 +593,19 @@ button.titlebar-icon:hover {
 /* 「TUI 有没有接管鼠标」的可见状态：判断「切回鼠标模式后 TUI 不动」是谁的问题，
    全靠它——没接管时本来就没有鼠标可响应。 */
 .terminal-tracking {
+  flex: 0 0 auto;
   font-size: 11px;
   white-space: nowrap;
   padding: 1px 6px;
   border-radius: 3px;
   border: 1px solid rgba(255, 255, 255, 0.14);
   opacity: 0.55;
+}
+/* 「已接收 N KB」：从状态里挪到工具组（原来 TUI 指示的位置），诊断信息靠右。 */
+.terminal-rx {
+  font-size: 11px;
+  white-space: nowrap;
+  opacity: 0.6;
 }
 .terminal-tracking.is-on {
   opacity: 1;
@@ -657,21 +664,6 @@ button.titlebar-icon:hover {
 }
 .terminal-note.error {
   color: #f2b8b5;
-}
-/* 程序接管鼠标时的一次性提示：要能一眼看到，但不许挡住终端。 */
-.terminal-takeover {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  background: rgba(255, 213, 128, 0.12);
-  border-top: 1px solid rgba(255, 213, 128, 0.35);
-  color: #ffd580;
-  opacity: 1;
-}
-.terminal-takeover span {
-  flex: 1;
-  min-width: 0;
 }
 .terminal-footer {
   display: flex;

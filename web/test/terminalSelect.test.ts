@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   readSelectMode,
+  shouldBlockForContextMenu,
   shouldReplayAsSelection,
   shouldScrollLocally,
   writeSelectMode,
@@ -95,4 +96,22 @@ test("模式记忆：存不了也不能炸（隐私模式 / 禁用存储）", as
   } finally {
     globalThis.window = original;
   }
+});
+
+test("选择模式下右键只挡转发、不挡浏览器菜单", () => {
+  const rightDown = down({ button: 2, buttons: 2 });
+  // 选择模式 + 程序接管鼠标：右键的 mousedown 不能转发给程序（它一重绘选区就没了），
+  // 但 contextmenu 要走 xterm 自己的 rightClickHandler，浏览器「复制」才拿得到选区。
+  assert.equal(shouldBlockForContextMenu(rightDown, state()), true);
+  // 鼠标模式：右键照常给程序（有的 TUI 用右键）。
+  assert.equal(shouldBlockForContextMenu(rightDown, state({ selectMode: false })), false);
+  // 程序没接管鼠标时本来就没有转发，不用拦。
+  assert.equal(shouldBlockForContextMenu(rightDown, state({ tracking: false })), false);
+  // 只拦右键的 mousedown：左键走框选重放，move/up 不拦。
+  assert.equal(shouldBlockForContextMenu(down(), state()), false);
+  assert.equal(
+    shouldBlockForContextMenu(down({ type: "mouseup", button: 2, buttons: 0 }), state()),
+    false,
+  );
+  assert.equal(shouldBlockForContextMenu(rightDown, state({ replaying: true })), false);
 });

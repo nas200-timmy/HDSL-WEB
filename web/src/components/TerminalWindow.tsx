@@ -8,6 +8,7 @@ import type { BrandId, TerminalKernel } from "../types";
 import { I18N } from "../i18n";
 import {
   readSelectMode,
+  shouldBlockForContextMenu,
   shouldReplayAsSelection,
   shouldScrollLocally,
   writeSelectMode,
@@ -138,9 +139,6 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
    *  这是判断「切回鼠标模式后 TUI 怎么不动」的关键：它没接管的话，本来就没有鼠标可响应。 */
   const [tracking, setTracking] = useState(false);
   const trackingRef = useRef(false);
-  /** 程序接管鼠标时的一次性提示（每个终端窗口只说一次）。 */
-  const [takeoverHint, setTakeoverHint] = useState(false);
-  const takeoverHintedRef = useRef(false);
   /** 票据到手、等终端窗口挂载完成后再接 WebSocket（帧要画进 xterm）。 */
   const [pending, setPending] = useState<TerminalOpen | null>(null);
   /** Claude Web 的两个内核（社区引擎 / 官方），只在需要选择时非空。 */
@@ -169,8 +167,6 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
     mouseCleanupRef.current = null;
     writeParsedRef.current?.dispose();
     writeParsedRef.current = null;
-    takeoverHintedRef.current = false;
-    setTakeoverHint(false);
     trackingRef.current = false;
     setTracking(false);
     if (copyHintTimerRef.current !== null) {
@@ -292,6 +288,13 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
       replaying: replayingRef.current,
     });
     const onMouse = (event: MouseEvent) => {
+      // 右键：只挡住「转发给程序」，不碰 contextmenu——浏览器菜单的「复制」要靠
+      // xterm 的 rightClickHandler（它把选区塞进隐藏 textarea）。程序收到右键会重绘，
+      // 选区在菜单弹出来之前就没了。
+      if (shouldBlockForContextMenu(event, selectState())) {
+        event.stopPropagation();
+        return;
+      }
       if (shouldReplayAsSelection(event, selectState())) {
         const target = event.target;
         if (target instanceof HTMLElement) {
@@ -353,9 +356,6 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
         trackingRef.current = on;
         setTracking(on);
       }
-      if (takeoverHintedRef.current || !on) return;
-      takeoverHintedRef.current = true;
-      if (!selectModeRef.current) setTakeoverHint(true);
     });
     writeParsedRef.current = writeParsed;
 
@@ -957,12 +957,19 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
     <div className="terminal-overlay" role="dialog" aria-label={`${target.name} ${I18N["terminal.title"]}`}>
       <div className={`terminal-window${selectMode ? " is-select-mode" : ""}`} ref={winRef}>
         <div className="terminal-head">
+          <span
+            className={`terminal-tracking${tracking ? " is-on" : ""}`}
+            title={tracking
+              ? "程序正在接收鼠标事件：鼠标模式下拖动/点击都会交给它。要框选复制请切「选择」。"
+              : "程序当前没有接收鼠标事件：这时拖动本来就是本地框选，切不切模式都一样。"}
+          >
+            {tracking ? I18N["terminal.tracking.on"] : I18N["terminal.tracking.off"]}
+          </span>
           <span className="terminal-title">
             {target.name} · {I18N["terminal.title"]}
           </span>
           <span className={`terminal-state terminal-state-${phase}`}>
             {phaseText(phase)}
-            {rxKb > 0 ? ` · 已接收 ${rxKb} KB` : ""}
           </span>
           <span className="terminal-tools">
             <button
@@ -978,7 +985,7 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
                 termRef.current?.focus();
               }}
             >
-              {selectMode ? I18N["terminal.mode.select"] : I18N["terminal.mode.mouse"]}
+              {selectMode ? I18N["terminal.mode.toMouse"] : I18N["terminal.mode.toSelect"]}
             </button>
             <button
               type="button"
@@ -989,14 +996,7 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
               {I18N["terminal.copy"]}
             </button>
             {copyHint && <span className="terminal-copy-hint">{copyHint}</span>}
-            <span
-              className={`terminal-tracking${tracking ? " is-on" : ""}`}
-              title={tracking
-                ? "程序正在接收鼠标事件：鼠标模式下拖动/点击都会交给它。要框选复制请切「选择」。"
-                : "程序当前没有接收鼠标事件：这时拖动本来就是本地框选，切不切模式都一样。"}
-            >
-              {tracking ? "TUI 已接管鼠标" : "TUI 未接管鼠标"}
-            </span>
+            {rxKb > 0 && <span className="terminal-rx">{`已接收 ${rxKb} KB`}</span>}
           </span>
           {elevationCountdown && (
             <span
@@ -1031,28 +1031,6 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
           ))}
         </div>
 
-        {takeoverHint && (
-          <div className="terminal-note terminal-takeover">
-            <span>{I18N["terminal.takeover.hint"]}</span>
-            <button
-              type="button"
-              className="btn btn-text"
-              onClick={() => {
-                if (!selectModeRef.current) toggleSelectMode();
-                setTakeoverHint(false);
-              }}
-            >
-              {I18N["terminal.takeover.switch"]}
-            </button>
-            <button
-              type="button"
-              className="btn btn-text"
-              onClick={() => setTakeoverHint(false)}
-            >
-              {I18N["terminal.takeover.dismiss"]}
-            </button>
-          </div>
-        )}
         {phase === "connecting" && <div className="terminal-note">{I18N["terminal.state.opening"]}</div>}
         {phase === "desktop" && <div className="terminal-note">{I18N["terminal.desktop"]}</div>}
         {phase === "error" && <div className="terminal-note error">{message || I18N["terminal.error"]}</div>}

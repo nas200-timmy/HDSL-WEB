@@ -45,6 +45,21 @@ export function shouldReplayAsSelection(event: MouseLike, state: SelectState): b
   return event.type === "mousemove" && event.buttons !== 0;
 }
 
+/**
+ * 选择模式下右键要不要拦下来（不转发给程序）。
+ *
+ * 右键是给浏览器菜单用的：xterm 的 `rightClickHandler` 会把选区文本塞进隐藏 textarea
+ * 并选中它，`copyHandler` 再把选区写进 `clipboardData`——所以「右键 → 复制」这条路
+ * xterm 本来就通。前提是右键的 mousedown **别转发给程序**：程序收到右键会重绘，
+ * 选区在菜单弹出来之前就没了（实测现象：「想右键复制，结果他刷新了」）。
+ *
+ * 只拦 mousedown，不拦 contextmenu：后者要让 xterm 走它自己的右键处理。
+ */
+export function shouldBlockForContextMenu(event: MouseLike, state: SelectState): boolean {
+  return state.selectMode && state.tracking && !state.replaying
+      && event.type === "mousedown" && event.button === 2;
+}
+
 /** 滚轮要不要拦下来自己滚回滚区（而不是发给程序）。 */
 export function shouldScrollLocally(state: SelectState): boolean {
   // 程序没开上报时 xterm 自己就滚回滚区，拦下来反而会盖掉它的滚动灵敏度。
