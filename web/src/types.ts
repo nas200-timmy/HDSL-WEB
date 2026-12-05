@@ -788,7 +788,8 @@ export type BrandId =
   | "studio"
   | "qwen"
   | "mimo"
-  | "minimax";
+  | "minimax"
+  | "grok";
 
 /// 品牌实例的形态：网页进程 / 纯 TUI / 两者可选（PI WEB）。
 export type BrandKind = "web" | "tui" | "hybrid";
@@ -1139,6 +1140,7 @@ export interface ExternalInstance {
     | "qwen"
     | "mimo"
     | "minimax"
+    | "grok"
     | "studio"
     | "zcode";
   id: string;

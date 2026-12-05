@@ -59,7 +59,7 @@ test("其他品牌不受影响：品牌实例 / TUI 的成员与顺序保持原�
   ]);
   assert.equal((BRAND_KEYS as readonly string[]).includes("studio"), false);
   assert.equal((BRAND_KEYS as readonly string[]).includes("comfy"), false);
-  assert.deepEqual(TUI_BRAND_KEYS, ["qwen", "mimo", "minimax"]);
+  assert.deepEqual(TUI_BRAND_KEYS, ["qwen", "mimo", "minimax", "grok"]);
   assert.deepEqual(brandsOfCategory("brand"), BRAND_KEYS);
   assert.deepEqual(brandsOfCategory("tui"), TUI_BRAND_KEYS);
 
@@ -69,7 +69,7 @@ test("其他品牌不受影响：品牌实例 / TUI 的成员与顺序保持原�
   for (const brand of ["kimi", "opencode", "claude-web", "octop", "hermes", "pi-web", "zcode"] as const) {
     assert.equal(categoryOfBrand(brand), "brand", brand);
   }
-  for (const brand of ["qwen", "mimo", "minimax"] as const) {
+  for (const brand of ["qwen", "mimo", "minimax", "grok"] as const) {
     assert.equal(categoryOfBrand(brand), "tui", brand);
   }
 });
@@ -78,6 +78,7 @@ test("深链 / 实例管理入口落到正确的视图", () => {
   assert.equal(brandViewOf("kimi"), "brands");
   assert.equal(brandViewOf("zcode"), "brands");
   assert.equal(brandViewOf("qwen"), "tui");
+  assert.equal(brandViewOf("grok"), "tui");
   assert.equal(brandViewOf("studio"), "media");
   assert.equal(brandViewOf("comfy"), "media");
 });

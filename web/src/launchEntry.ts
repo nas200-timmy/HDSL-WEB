@@ -24,6 +24,7 @@ export interface LaunchEntry {
     | "qwen"
     | "mimo"
     | "minimax"
+    | "grok"
     | "zcode";
   /** kind = dsh 时的原始实例；品牌/zcode 实例为 null */
   dsh: Instance | null;

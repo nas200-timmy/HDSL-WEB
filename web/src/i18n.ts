@@ -330,6 +330,7 @@ export const I18N = {
   "dsh.brand.qwen": "Qwen Code",
   "dsh.brand.mimo": "MiMo Code",
   "dsh.brand.minimax": "MiniMax Code",
+  "dsh.brand.grok": "Grok Build",
   "dsh.brand.zcode": "ZCode（实验）",
   // 「（实验）」是完整显示名的一部分（侧栏标题、第三方警示用），
   // 但实例名不该背这个尾巴（新建实例时预填的就是下面这几条短名）。
@@ -374,6 +375,7 @@ export const I18N = {
   "dsh.brand.qwen.short": "Qwen Code",
   "dsh.brand.mimo.short": "MiMo Code",
   "dsh.brand.minimax.short": "MiniMax Code",
+  "dsh.brand.grok.short": "Grok Build",
   "dsh.brand.tui.section": "TUI 品牌实例",
   "dsh.brand.tui.tag": "TUI",
   "dsh.brand.tui.warning":

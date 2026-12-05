@@ -25,7 +25,7 @@ export const BRAND_CATEGORY_GROUPS: readonly BrandCategoryGroup[] = [
   {
     id: "tui",
     en: "TUI",
-    brands: ["qwen", "mimo", "minimax"],
+    brands: ["qwen", "mimo", "minimax", "grok"],
   },
   {
     // 媒体 / 艺术实例：组内顺序 HDSL Studio → ComfyUI。

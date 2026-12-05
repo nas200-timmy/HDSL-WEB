@@ -275,7 +275,7 @@ function MobileHomeBrand({ entry }: { entry: LaunchEntry }) {
     window.open(openUrl, "_blank", "noopener");
   };
   const doAction = () => {
-    if (running) void stopBrandInstance(entry.kind as "kimi" | "opencode" | "claude-web" | "octop" | "hermes" | "qwen" | "mimo" | "minimax" | "zcode", entry.id);
+    if (running) void stopBrandInstance(entry.kind as "kimi" | "opencode" | "claude-web" | "octop" | "hermes" | "qwen" | "mimo" | "minimax" | "grok" | "zcode", entry.id);
     else void launchBrandInstance(entry.kind as "kimi" | "opencode" | "claude-web" | "octop" | "hermes" | "qwen" | "mimo" | "minimax" | "zcode", { id: entry.id, name: entry.name });
   };
   const copyUrl = () => {

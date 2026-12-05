@@ -27,7 +27,7 @@ registry 拉包（pnpm store 跨实例去重）；git 源品牌（Claude Web）�
 **没做（刻意）**：
 - **插件管理**：各家都没有可用生态，不做。
 - **凭据注入**：早期版本一律由使用者在工具自己的网页里配。现在 Kimi / Qwen / Claude Web /
-  OpenCode / Pi 可以在实例行绑定面板账户（见「面板账户注入」），由面板写环境变量或配置文件；
+  OpenCode / Pi / Grok Build 可以在实例行绑定面板账户（见「面板账户注入」），由面板写环境变量或配置文件；
   其余品牌仍在工具自己的网页里配。每个实例的状态目录
   （Kimi Code 的 `~/.kimi-code`、OpenCode 的 `~/.config/opencode`、Claude Web 的 `~/.claude-web`、
   Pi 的 `~/.pi`）
@@ -127,6 +127,7 @@ Claude Web 有两个内核（社区引擎 `claude-web-engine`、官方 `@anthrop
 | Claude Web | 环境变量 | `ANTHROPIC_AUTH_TOKEN` / `ANTHROPIC_MODEL` / `ANTHROPIC_BASE_URL`（实例端点优先） |
 | OpenCode 1.x | 环境变量 | `OPENCODE_CONFIG_CONTENT`：`provider.hdsl.{npm,options}` + 顶层 `model=hdsl/<model>` |
 | OpenCode 2.x（含源码 UI） | 环境变量 | `OPENCODE_CONFIG_CONTENT`：`providers.hdsl.{package,settings}` + 顶层 `model=hdsl/<model>` |
+| Grok Build | 环境变量 | `XAI_API_KEY`；账户或实例带端点时加 `GROK_XAI_API_BASE_URL`（`endpoints.xai_api_base_url` 的环境别名）。不要求账户先有模型，Grok 用自己的默认模型 |
 | PI WEB（Pi TUI 与网页） | 配置文件 + 环境变量 | `~/.pi/agent/models.json` 的 `providers.hdsl`（`baseUrl` / `api` / `apiKey=$HDSL_ACCOUNT_KEY` / `models[]`）；`settings.json` 的 `defaultProvider` / `defaultModel`；key 只在环境里 |
 
 - 注入只在启动时生效。运行中改绑定不会自动重启实例，状态显示「重启后生效」。

@@ -1127,7 +1127,7 @@ public final class BrandRuntime {
                 }
                 return new LaunchPlan(List.copyOf(command), Map.copyOf(environment), port);
             }
-            case QWEN, MIMO, MINIMAX -> throw new IOException(
+            case QWEN, MIMO, MINIMAX, GROK -> throw new IOException(
                     brand.id() + " is a TUI brand; it has no web process to launch");
             default -> throw new IOException("unknown brand " + brand);
         }
@@ -1534,7 +1534,7 @@ public final class BrandRuntime {
             // TUI brands never reach this path: the API refuses to launch a web
             // process for them. Keeping a never-matching pattern makes that
             // explicit for the compiler and for a future caller.
-            case QWEN, MIMO, MINIMAX -> NEVER_READY;
+            case QWEN, MIMO, MINIMAX, GROK -> NEVER_READY;
         };
     }
 

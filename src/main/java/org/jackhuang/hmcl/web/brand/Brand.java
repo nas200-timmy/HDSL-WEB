@@ -151,6 +151,15 @@ public enum Brand {
     /// no HTTP/web UI, so this is a TUI-only brand.
     MINIMAX("minimax", Source.NPM, "@minimax-ai/code", "mcode", false),
 
+    /// Grok Build (xAI, Apache-2.0): a Rust coding agent shipped as an npm
+    /// launcher (`@xai-official/grok`) whose `postinstall` (or first run)
+    /// decompresses the platform binary into `$GROK_HOME/bin` — `~/.grok/bin`
+    /// by default. It has a full-screen TUI and an ACP server
+    /// (`grok agent serve`), but **no web UI the panel could mount**, so this
+    /// is a TUI brand: the instance runs `grok` in a PTY, with no port and no
+    /// `/i/<id>/` mount.
+    GROK("grok", Source.NPM, "@xai-official/grok", "grok", false),
+
     /// HDSL Studio: the panel's own AI 美术生产台——与 Kimi Code、ComfyUI 一样
     /// 的「网页型实例」，但 jar 直接打进面板 jar（docs/studio.md §12.1 的
     /// 「面板自带」分发形态）。安装 = 从内嵌资源解出 `studio.jar` 到
@@ -312,7 +321,7 @@ public enum Brand {
     public Category category() {
         return switch (this) {
             case STUDIO, COMFY -> Category.MEDIA_ART;
-            case QWEN, MIMO, MINIMAX -> Category.TUI;
+            case QWEN, MIMO, MINIMAX, GROK -> Category.TUI;
             default -> Category.BRAND;
         };
     }
@@ -324,7 +333,7 @@ public enum Brand {
     /// API and the clients switch on this instead of hard-coding brand ids.
     public Kind kind() {
         return switch (this) {
-            case QWEN, MIMO, MINIMAX -> Kind.TUI;
+            case QWEN, MIMO, MINIMAX, GROK -> Kind.TUI;
             case PI_WEB -> Kind.HYBRID;
             default -> Kind.WEB;
         };
@@ -471,6 +480,12 @@ public enum Brand {
             // Hermes also publishes date tags (`v2026.9.24`) that satisfy a plain
             // three-part rule; a two-digit major keeps those and `+canary.*` out.
             case HERMES -> "^\\d{1,2}\\.\\d+\\.\\d+$";
+            // Grok Build publishes an alpha line beside the stable one
+            // (0.1.220-alpha.4 next to 1.0.104), and the 0.x packaging predates
+            // the `$GROK_HOME` layout this adapter starts. Offer only 1.x: a
+            // version we have not verified is a launch that fails after a
+            // 35 MB download.
+            case GROK -> "^1\\.\\d+\\.\\d+$";
             default -> "^\\d+\\.\\d+\\.\\d+$";
         };
         return version.matches(pattern);
@@ -558,6 +573,8 @@ public enum Brand {
             case QWEN -> ">=22.0.0";
             case MIMO -> ">=20.10.0";
             case MINIMAX -> ">=22.19.0 <23 || >=24.2.0 <27";
+            // Declared by @xai-official/grok's package.json (engines.node).
+            case GROK -> ">=20";
             case HERMES -> version == null || version.isBlank()
                     ? null
                     : (org.jackhuang.hmcl.dsh.NodeSemver.satisfies(version, ">=" + HERMES_NODE_26_FROM)
@@ -657,6 +674,12 @@ public enum Brand {
         if (this == OPENCODE) {
             return os != OperatingSystem.FREEBSD;
         }
+        // Grok ships platform packages for darwin/linux/win32 only; on FreeBSD
+        // npm silently skips the optionalDependency and the install leaves no
+        // executable behind (the postinstall exits 0 either way).
+        if (this == GROK) {
+            return os != OperatingSystem.FREEBSD;
+        }
         return true;
     }
 
@@ -674,6 +697,10 @@ public enum Brand {
         if (this == OPENCODE && os == OperatingSystem.FREEBSD) {
             return "opencode 没有 FreeBSD 构建：上游的可选依赖只有 Linux / macOS / Windows 的"
                     + "二进制包，安装会在 postinstall 阶段直接失败。";
+        }
+        if (this == GROK && os == OperatingSystem.FREEBSD) {
+            return "Grok Build 只发 Linux / macOS / Windows 的平台包（darwin / linux / win32 的"
+                    + " arm64 与 x64），FreeBSD 上安装会跳过可选依赖，装完没有可执行的二进制。";
         }
         if (this == COMFY) {
             return "图文实例目前只在 Linux / macOS 提供：安装要建 POSIX venv（bin/python），"

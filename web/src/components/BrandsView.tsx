@@ -149,6 +149,7 @@ const BRAND_TITLE: Record<BrandKey, string> = {
   qwen: I18N["dsh.brand.qwen"],
   mimo: I18N["dsh.brand.mimo"],
   minimax: I18N["dsh.brand.minimax"],
+  grok: I18N["dsh.brand.grok"],
 };
 
 /// 短名（不带「（实验）」后缀）：写进用户的实例名与「还没有 X 实例」这类句子里，
@@ -166,13 +167,14 @@ const BRAND_SHORT: Record<BrandKey, string> = {
   qwen: I18N["dsh.brand.qwen.short"],
   mimo: I18N["dsh.brand.mimo.short"],
   minimax: I18N["dsh.brand.minimax.short"],
+  grok: I18N["dsh.brand.grok.short"],
 };
 
 export function isBrandKey(value: string | null | undefined): value is BrandKey {
   return BRAND_KEYS.includes(value as BrandKey);
 }
 
-/// TUI 视图只接受这三个 id；`?view=tui&brand=kimi` 会落到 TUI fallback。
+/// TUI 视图只接受这几个 id；`?view=tui&brand=kimi` 会落到 TUI fallback。
 export function isTuiBrandKey(value: string | null | undefined): value is BrandId {
   return TUI_BRAND_KEYS.includes(value as BrandId);
 }

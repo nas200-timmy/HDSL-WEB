@@ -174,6 +174,25 @@
 - 启动 `python app/main.py --cpu --listen 127.0.0.1 --port <分配>`；反代零改写，
   不进 `brandClient` 集合，`Host` 原样透传。细节见 [docs/image-instance.md](docs/image-instance.md)。
 
+### TUI 品牌：Grok Build（新品牌）
+
+- `Brand.GROK`：xAI 的 Grok Build，npm 包 `@xai-official/grok`，按**纯终端品牌**接入。
+  它只有全屏 TUI 和 `grok agent serve`（ACP over WebSocket），没有可反代的网页端，
+  所以实例是 PTY：没有端口、没有 `/i/<id>/`、没有网页模式。
+- **版本目录只放 1.x**：同一个 registry 里 0.1.x 与 1.0.x 并存（`0.1.220-alpha.4` 之外
+  还有 0.1.202 这类稳定版），而 0.x 的打包早于本适配器使用的 `$GROK_HOME` 布局——
+  放进来就是「装完 35 MB 才失败」。FreeBSD 直接不提供安装：上游只发 darwin / linux /
+  win32 的平台包，可选依赖被跳过之后装完没有可执行的二进制。
+- **启动与升级**：`GROK_HOME` 指向实例 home，二进制、`config.toml`、登录态与会话都留在
+  实例里。pnpm 默认不跑依赖的 `postinstall`，所以适配器优先启动本版本解压出的
+  `grok-<版本>`，缺了才退回 npm launcher（它把平台包里的 brotli 二进制解到
+  `$GROK_HOME/bin`）；旧版本留下的 canonical 链接会先删掉，否则 launcher 会一直
+  返回它，实例升级完还在跑升级前的版本。
+- **账户注入**：`XAI_API_KEY`；账户或实例带端点时再加 `GROK_XAI_API_BASE_URL`
+  （配置项 `endpoints.xai_api_base_url` 的环境别名）。Grok 不要求账户先有模型——
+  它用自己的默认模型，模型选择在 TUI 里。非 xAI 形状的网关仍需
+  `$GROK_HOME/config.toml` 的 `[model.<id>]`，这一版不写。
+
 ### 品牌运维
 
 - **删除已安装版本**：`DELETE /api/brands/<brand>/versions/<version>`，返回释放的

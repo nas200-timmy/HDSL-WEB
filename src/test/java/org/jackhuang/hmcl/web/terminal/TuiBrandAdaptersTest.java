@@ -21,6 +21,7 @@ import org.jackhuang.hmcl.util.platform.OperatingSystem;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -31,8 +32,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/// The three TUI-brand adapters: direct argv, instance-scoped data dirs, and
-/// resume flags. None may start a shell or a package-manager shim.
+/// The TUI-brand adapters: direct argv, instance-scoped data dirs, and resume
+/// flags. None may start a shell or a package-manager shim.
 class TuiBrandAdaptersTest {
 
     @TempDir
@@ -110,6 +111,46 @@ class TuiBrandAdaptersTest {
             assertEquals(binary.toString(), binaryTarget.command().get(0));
         }
         assertFalse(TerminalTarget.isShell(binaryTarget.command().get(0)));
+    }
+
+    @Test
+    void grokPinsItsHomeAndPrefersTheVersionedBinary() throws Exception {
+        Path launcher = writePackageEntry("node_modules/@xai-official/grok/bin/grok");
+        Files.writeString(packageDir.resolve("node_modules/@xai-official/grok/package.json"),
+                "{\"name\":\"@xai-official/grok\",\"version\":\"1.0.104\"}");
+
+        TerminalTarget launcherTarget = new GrokTui().target(packageDir, packageDir.resolve("home"),
+                packageDir.resolve("workspace"), "grok-1", "session-2");
+
+        assertTrue(launcherTarget.command().get(0).endsWith("node"),
+                "argv[0] is node: " + launcherTarget.command());
+        assertEquals(launcher.toString(), launcherTarget.command().get(1));
+        assertEquals(List.of("--resume", "session-2"),
+                launcherTarget.command().subList(launcherTarget.command().size() - 2,
+                        launcherTarget.command().size()));
+        assertEquals(packageDir.resolve("home/.grok").toString(),
+                launcherTarget.environment().get("GROK_HOME"));
+        assertFalse(TerminalTarget.isShell(launcherTarget.command().get(0)));
+
+        // The launcher decompresses the platform binary into $GROK_HOME/bin and
+        // names it after the package version; a later launch starts it directly.
+        String exe = OperatingSystem.CURRENT_OS == OperatingSystem.WINDOWS ? ".exe" : "";
+        Path binary = packageDir.resolve("home/.grok/bin/grok-1.0.104" + exe);
+        Files.createDirectories(binary.getParent());
+        Files.writeString(binary, "binary\n");
+
+        TerminalTarget binaryTarget = new GrokTui().target(packageDir, packageDir.resolve("home"),
+                packageDir.resolve("workspace"), "grok-1", null);
+        assertEquals(binary.toString(), binaryTarget.command().get(0));
+        assertEquals(packageDir.resolve("home/.grok").toString(),
+                binaryTarget.environment().get("GROK_HOME"));
+        assertFalse(TerminalTarget.isShell(binaryTarget.command().get(0)));
+    }
+
+    @Test
+    void grokRefusesAnInstallWithoutItsLauncher() {
+        assertThrows(IOException.class, () -> new GrokTui().target(packageDir,
+                packageDir.resolve("home"), packageDir.resolve("workspace"), "grok-1", null));
     }
 
     @Test

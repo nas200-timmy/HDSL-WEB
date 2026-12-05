@@ -15,6 +15,7 @@ const BRANDS: { id: BrandId | "zcode"; title: string; description: string }[] = 
   { id: "qwen", title: I18N["dsh.brand.qwen"], description: "Qwen Code 的终端 TUI；面板负责安装与实例隔离，没有网页。" },
   { id: "mimo", title: I18N["dsh.brand.mimo"], description: "MiMo Code 的终端 TUI；面板负责安装与实例隔离，没有网页。" },
   { id: "minimax", title: I18N["dsh.brand.minimax"], description: "MiniMax Code 的终端 TUI；面板负责安装与实例隔离，没有网页。" },
+  { id: "grok", title: I18N["dsh.brand.grok"], description: "xAI 的 Grok Build 终端 TUI；面板装 npm 包并隔离实例，没有网页。" },
   { id: "zcode", title: I18N["dsh.brand.zcode"], description: "实验品类：先进 ZCode 标签构建发行包，再创建实例。" },
   { id: "studio", title: I18N["dsh.brand.studio.display"], description: "面板自带的美术生产台：生图、生视频与美术资产都留在实例里。" },
   { id: "comfy", title: I18N["dsh.brand.comfy.display"], description: "节点式图像生成工作流引擎；由面板安装、启动并反代。" },
