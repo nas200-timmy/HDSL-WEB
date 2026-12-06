@@ -36,7 +36,8 @@ test("程序没开鼠标上报时不插手：那时补 shiftKey 会变成「扩�
 
 test("鼠标模式（默认）完全不动鼠标事件", () => {
   assert.equal(shouldReplayAsSelection(down(), state({ selectMode: false })), false);
-  assert.equal(shouldScrollLocally(state({ selectMode: false })), false);
+  // 备用缓冲区里滚轮也照旧给程序（那是 TUI 自己的翻页）。
+  assert.equal(shouldScrollLocally(state({ selectMode: false }), true), false);
 });
 
 test("用户自己按着修饰键时让开：xterm 本来就认 Shift / Alt", () => {
@@ -64,10 +65,19 @@ test("重放中的事件不再拦第二次", () => {
   assert.equal(shouldReplayAsSelection(down(), state({ replaying: true })), false);
 });
 
-test("滚轮：只有「选择模式 + 程序开了上报」才拦下来自己滚", () => {
-  assert.equal(shouldScrollLocally(state()), true);
-  assert.equal(shouldScrollLocally(state({ selectMode: false })), false);
-  assert.equal(shouldScrollLocally(state({ tracking: false })), false);
+test("滚轮：备用缓冲区交给程序，终端自己的回滚区归本地", () => {
+  // 程序没开上报：xterm 自己滚得最好（有灵敏度与惯性），别插手。
+  assert.equal(shouldScrollLocally(state({ tracking: false }), false), false);
+  assert.equal(shouldScrollLocally(state({ tracking: false }), true), false);
+  // 备用缓冲区（TUI 全屏、自己控制缓冲区）：滚轮是它的翻页手段，必须给程序，
+  // 拦下来等于把滚轮弄没——那里根本没有回滚区可滚。
+  assert.equal(shouldScrollLocally(state({ selectMode: false }), true), false);
+  // 普通缓冲区 + 开了上报：终端自己的输出区还在这儿，滚轮归本地，
+  // 不该被程序吃掉（Windows Terminal 里滚轮滚的就是这一段）。
+  assert.equal(shouldScrollLocally(state({ selectMode: false }), false), true);
+  // 选择模式承诺过「事件不发给程序」，滚轮也不破例。
+  assert.equal(shouldScrollLocally(state(), true), true);
+  assert.equal(shouldScrollLocally(state(), false), true);
 });
 
 test("模式记忆：存不了也不能炸（隐私模式 / 禁用存储）", async () => {

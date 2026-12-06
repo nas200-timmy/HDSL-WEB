@@ -81,10 +81,24 @@ export function shouldBlockForContextMenu(
       && event.type === "mousedown" && event.button === 2;
 }
 
-/** 滚轮要不要拦下来自己滚回滚区（而不是发给程序）。 */
-export function shouldScrollLocally(state: SelectState): boolean {
-  // 程序没开上报时 xterm 自己就滚回滚区，拦下来反而会盖掉它的滚动灵敏度。
-  return state.selectMode && state.tracking;
+/**
+ * 滚轮要不要拦下来自己滚回滚区（而不是发给程序）。
+ *
+ * 判据是**程序在不在备用缓冲区**，不是当前模式：
+ *
+ * - 程序没开鼠标上报：xterm 自己就滚回滚区，拦下来反而会盖掉它的滚动灵敏度；
+ * - 备用缓冲区（TUI 全屏那种**自己主动控制缓冲区**的实现）：那里根本没有回滚区，
+ *   滚轮是程序自己的翻页手段，必须交给它——拦下来就等于把滚轮弄没了；
+ * - 普通缓冲区 + 开了上报：终端自己的输出区还在这儿（Windows Terminal 里滚轮滚的
+ *   就是这一段），滚轮归本地，不该被程序吃掉。
+ *
+ * 选择模式下永远本地：那个模式承诺过「事件不发给程序」，不能从滚轮上破例。
+ * （备用缓冲区里本地滚动是空转，但总比让画面在框选时自己动掉好。）
+ */
+export function shouldScrollLocally(state: SelectState, altBuffer: boolean): boolean {
+  if (!state.tracking) return false;
+  if (state.selectMode) return true;
+  return !altBuffer;
 }
 
 /**

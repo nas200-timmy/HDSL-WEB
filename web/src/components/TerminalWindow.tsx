@@ -467,8 +467,12 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
       host.removeEventListener("contextmenu", mirrorSelection);
     };
     term.attachCustomWheelEventHandler((event) => {
-      if (!shouldScrollLocally(selectState())) return true;
-      // 程序开了上报：滚轮会被当成程序的滚动事件发出去，这里拦下来自己滚回滚区。
+      // Shift+滚轮永远是本地滚动：程序把滚轮拿去自己用时（备用缓冲区的 TUI），
+      // 这是唯一还够得着回滚区的办法——xterm / iTerm 也是这个约定。
+      // 注意别对「程序没开上报」的情况返回 false：那时 xterm 自己滚得更好
+      // （它有自己的滚动灵敏度与惯性），拦下来是净损失。
+      const altBuffer = term.buffer.active.type === "alternate";
+      if (!event.shiftKey && !shouldScrollLocally(selectState(), altBuffer)) return true;
       term.scrollLines(event.deltaY > 0 ? 3 : -3);
       return false;
     });

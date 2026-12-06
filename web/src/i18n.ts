@@ -504,7 +504,8 @@ export const I18N = {
   "terminal.mode.mouse": "鼠标",
   "terminal.mode.select": "选择",
   "terminal.mode.mouse.hint":
-    "鼠标模式：拖动交给程序（TUI 的点击/滚动可用）。按住 Shift 拖动可以临时框选。",
+    "鼠标模式：拖动交给程序（TUI 的点击/滚动可用）。按住 Shift 拖动可以临时框选，"
+    + "Shift+滚轮滚终端自己的回滚区。",
   "terminal.mode.select.hint":
     "选择模式：拖动直接框选，事件不再发给程序。再点一次切回鼠标模式。",
   "terminal.mode.toSelect": "切到选择",
