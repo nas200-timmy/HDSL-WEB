@@ -9,6 +9,7 @@ import { ExportInstanceModal } from "../components/ExportInstanceModal";
 import { StateBadge, stateLabel } from "../components/InstanceIcon";
 import { InstancePluginsPanel } from "../components/InstancePluginsPanel";
 import { InstanceSessionsPanel, InstanceSkillsPanel } from "../components/InstanceExtrasPanel";
+import { RecommendedUiSection } from "../components/RecommendedUiSection";
 import { TuiPluginSection } from "../components/TuiPluginSection";
 import { TerminalWindow, type TerminalTargetInfo } from "../components/TerminalWindow";
 import { LogView } from "../components/LogView";
@@ -866,6 +867,9 @@ export function InstanceDetailPage() {
                 </button>
               </div>
             </div>
+
+            {/* 界面插件：第一方皮肤 + 精选网页 UI，装进本实例的 web profile。 */}
+            <RecommendedUiSection instance={instance} />
 
             {/* TUI 终端插件：dsh 没有内置终端界面，终端由社区插件提供（见 DshTuiPlugins）。
                 安装/卸载走的就是本页「插件」那一套接口，这里只是把清单与免责声明摆出来。 */}
