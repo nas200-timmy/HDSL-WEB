@@ -21,7 +21,7 @@ const RECOMMENDED: {
     key: "skin",
     name: "HDSL 皮肤（第一方）",
     description:
-      "跟随面板的种子色与壁纸，把 dsh 网页换成面板观感：鲸鱼顶栏、玻璃卡片、面板字体。",
+      "跟随面板的种子色与壁纸，把 dsh 网页换成面板观感：鲸鱼顶栏、玻璃卡片、面板字体。0.2.x 正式支持，0.1.7+ 实验性。",
     spec: "@nas200-timmy/dsh-hdsl-skin",
     pkg: "@nas200-timmy/dsh-hdsl-skin",
     firstParty: true,
@@ -125,6 +125,7 @@ export function RecommendedUiSection({ instance }: { instance: Instance }) {
       >
         {RECOMMENDED.map((item) => {
           const has = installed.has(item.pkg);
+          const experimental = item.key === "skin" && instance.version.startsWith("0.1.");
           return (
             <div
               key={item.key}
@@ -142,6 +143,7 @@ export function RecommendedUiSection({ instance }: { instance: Instance }) {
                 <strong style={{ fontSize: 13 }}>{item.name}</strong>
                 {has && <span className="tag plain">已安装</span>}
                 {item.firstParty && <span className="tag">面板自带</span>}
+                {experimental && <span className="tag plain">0.1.x 实验</span>}
               </div>
               <span
                 style={{ fontSize: 12, color: "var(--monet-on-surface-variant)", lineHeight: 1.5 }}

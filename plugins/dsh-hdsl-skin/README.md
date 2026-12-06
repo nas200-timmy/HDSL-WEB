@@ -48,7 +48,7 @@ HDSL-web 的第一方皮肤：把 DeepSeek Harness 的**网页界面**换成面�
 `nas200-timmy-dsh-hdsl-skin-<版本>.tgz`，装进**实例的 `web` profile**即可：
 
 ```sh
-dsh plugin --profile web add file:<路径>/nas200-timmy-dsh-hdsl-skin-0.1.15.tgz
+dsh plugin --profile web add file:<路径>/nas200-timmy-dsh-hdsl-skin-0.1.16.tgz
 ```
 
 它的 `cordis.patch.yml` 会往 web 组合里插一行 `hdsl-skin`，组合包默认启用；重启
@@ -63,11 +63,11 @@ dsh plugin --profile web add file:<路径>/nas200-timmy-dsh-hdsl-skin-0.1.15.tgz
 | `0.2.3-alpha.4` | ✅ | ✅ RUNNING | ✅ | ✅ 200 / 20 KB | 同 0.2 线 |
 
 - 卸载（`dsh plugin remove`）会把依赖与 `dsh.profile.bundles` 一起摘干净，重装/重启无残留。
-- **0.1.7-rc.2 是实测例外**：面板 API 能装、能启动、boot 图与 bundle 都正常，`ctx.theme`
+- **0.1.x 是实验性支持**：0.1.7-rc.2 实测能装、能启动、boot 图与 bundle 都正常，`ctx.theme`
   的 `overrideTokens`、皮肤用到的 `--dsw-*` token、以及 `logoRow`/`brandIdentity`/
-  `brandMark`、`sidebarCol`/`centerCol` 这些类名在 0.1.7 里都存在；但它不在
-  `engines.dsh`（`>=0.2.0-rc.2 <0.3.0-0`）的声明范围内，也不在浏览器里逐像素验证过，
-  所以仍按「未支持」对待。
+  `brandMark`、`sidebarCol`/`centerCol` 这些类名在 0.1.7 里都存在。`engines.dsh` 从
+  0.1.16 起放宽到 `>=0.1.7-rc.2 <0.3.0-0`，但 0.1 线没有在浏览器里逐像素验证，按实验性
+  对待；0.2.x 仍是正式支持。
 - `0.3.x` 未验证。
 
 ## 边界
