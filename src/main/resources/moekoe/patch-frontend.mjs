@@ -93,6 +93,24 @@ patchFile('src/components/player/songQueue/LocalMusicQueue.js', [
 ]);
 
 // ---------------------------------------------------------------------------
+// src/components/Header.vue
+//
+// 音乐库（/library）的路由带 requiresAuth —— 未登录点进去只会被弹到登录页，
+// 而本地音乐页（/LocalMusic，含 NAS 媒体库）本身**没有**登录门禁。导航里补一个
+// 直达入口，不登录也能听本地/NAS 音乐；云收藏仍走原来的登录门。
+// ---------------------------------------------------------------------------
+
+patchFile('src/components/Header.vue', [
+	{
+		name: 'auth-free local-music entry',
+		anchor: `                <router-link to="/library">{{ $t('yin-le-ku') }}</router-link>`,
+		replacement: `                <router-link to="/library">{{ $t('yin-le-ku') }}</router-link>
+                <!-- HDSL：本地音乐（含 NAS 媒体库）不需要登录；音乐库的云收藏仍走登录门禁。 -->
+                <router-link to="/LocalMusic">本地音乐</router-link>`
+	}
+]);
+
+// ---------------------------------------------------------------------------
 // src/views/LocalMusic.vue
 //
 // 1. createRuntimeTrack prefers a track's own cover URL (NAS covers come from

@@ -719,6 +719,10 @@ Studio 的账户体系不互通，各管各的。
 - **API 响应的 https 升级**：酷狗接口返回的图床/资源链接是 `http://*.kugou.com`，HTTPS 面板
   下就是地址栏「不安全」标记与潜在的混合内容拦截；补丁代理把 JSON 响应里的 kugou.com 链接
   统一改写成 https（图床 TLS 实测可用），非 JSON 流原样透传。
+- **不登录也能听本地音乐**：上游把「音乐库」(`/library`) 的云收藏挂在登录门禁上，但本地音乐
+  页（`/LocalMusic`，含 NAS 媒体库按钮）本身没有门禁。补丁在顶栏导航里补一个「本地音乐」
+  直达链接（`hdsl-moekoe-2`）——未登录默认看到的是登录页/云内容，本地与 NAS 音乐从此有独立
+  入口；云收藏仍走原来的登录门。
 
 清单手术与上游 Dockerfile 同款（删 Electron 依赖）；`docker/package.json` 里 `github:` 协议的
 kugoumusicapi 依赖被改写成 codeload tarball URL（本网络 git 传输必断，与 claude-web 同因），

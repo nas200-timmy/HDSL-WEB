@@ -1753,7 +1753,7 @@ public final class BrandInstaller {
         try {
             JsonObject marker = new JsonObject();
             marker.addProperty("version", version);
-            marker.addProperty("patch", "hdsl-moekoe-1");
+            marker.addProperty("patch", "hdsl-moekoe-2");
             marker.addProperty("installedAt", java.time.Instant.now().toString());
             Files.writeString(target.resolve(brand.installMarker()), marker.toString(),
                     StandardCharsets.UTF_8);
