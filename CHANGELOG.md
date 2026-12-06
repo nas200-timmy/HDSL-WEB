@@ -2,7 +2,7 @@
 
 版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)；每条记录「改了什么」与「为什么」。
 
-## v0.6.99 — 2026-12-07 · 终端选择模式、第一方插件、新品牌与自包含安装包
+## v0.7.00 — 2026-12-07 · 终端选择模式、第一方插件、新品牌与自包含安装包
 
 > Web Shell 补上「鼠标 / 选择」两种模式：TUI 接管鼠标时也能框选复制，右键有复制/搜索，
 > 框选期间按住画面不丢选区。面板自带的第一方网页皮肤与界面插件可以在实例页一键安装/卸载。
@@ -197,9 +197,9 @@
 
 - `./gradlew test --rerun-tasks`：2074 例，0 失败，29 跳过。
 - `npm run typecheck`、`npm run build`、`check:first-load`、`compat` 与前端单测全绿。
-- 本机 `./gradlew jpackageImage jpackageInstaller -PreleaseVersion=0.6.99`：app-image 启动
+- 本机 `./gradlew jpackageImage jpackageInstaller -PreleaseVersion=0.7.00`：app-image 启动
   后 `/api/health` 正常、`frontend: packaged`；产物 `HDSL/`（235 MB）与
-  `hdsl-web_0.6.99_amd64.deb`（204 MB）。Windows exe 只能在 windows-latest 上出包，
+  `hdsl-web_0.7.00_amd64.deb`（204 MB）。Windows exe 只能在 windows-latest 上出包，
   由 `package` 工作流在 tag 上验证并上传。
 
 ## v0.6.98 — 2026-12-04 · HDSL Studio 正式化、图文实例与品牌运维

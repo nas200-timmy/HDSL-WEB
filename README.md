@@ -10,7 +10,8 @@
 把 [HDSL](https://github.com/MCXCC303/HDSL)（Hello DeepSeek! Launcher，桌面版）搬进浏览器的单容器版本。
 
 打开网页 → 登录 → 建实例 → 点「启动」，在同一个域名、端口与证书下用 agent 自己的界面。除 dsh 外，
-Kimi Code、OpenCode、Claude Web、Octop、Hermes、PI WEB、Qwen Code、MiMo Code、MiniMax Code、ZCode
+Kimi Code、OpenCode、Claude Web、Octop、Hermes、PI WEB、Qwen Code、MiMo Code、MiniMax Code、ZCode、
+Grok Build、Infinite Canvas、MoeKoe Music
 也能一起装；自家美术生产台 HDSL Studio 内置：后端是品牌实例（面板 jar 自带，解出即用），界面是面板自己的页面 `/studio/<id>`。能开终端的实例都配一个**原地终端**。
 转码是同一容器里的另一件一等功能：默认关闭，开启后在面板里批量编码、硬件加速与 GPU 监控，
 媒体根同时提供视频/音乐播放与文件夹歌单。
@@ -164,7 +165,7 @@ Linux / macOS：
 cd web && npm install && cd ..
 ./gradlew shadowJar
 # → build/libs/hdsl-web-0.1.0-dev.jar
-# 正式版本号：./gradlew shadowJar -PreleaseVersion=0.6.99
+# 正式版本号：./gradlew shadowJar -PreleaseVersion=0.7.00
 ```
 
 Windows（PowerShell）：
