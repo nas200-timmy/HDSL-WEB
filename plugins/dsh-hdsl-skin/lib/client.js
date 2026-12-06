@@ -12,17 +12,15 @@ window.__ModuleLoader__.load({
 		// 1. `ctx.theme.overrideTokens` — the panel's Monet palette, re-stated in
 		//    the harness's `--dsw-*` names. This keeps the user's light/dark/
 		//    system preference and only changes colours, radii and fonts.
-		// 2. One stylesheet — the panel's own rules that tokens cannot express:
-		//    the indigo user bubble and the indigo title bar. (The harness
-		//    composer is left alone on purpose: its own card fits this layout
-		//    better than the panel's 12px box.)
-		// 3. A tiny DOM pass — the harness has no single "app header" class we
-		//    could express as a token, and its sidebar width is an inline grid
-		//    column. Both are found structurally (topmost wide header inside the
-		//    centre column; the grid that holds `sidebarCol`) and tagged with a
-		//    stable class / one inline override, then re-applied if the app
-		//    re-renders. Every step is best-effort: a build that renames things
-		//    loses the decoration, never the page.
+		// 2. One stylesheet — the panel's indigo user bubble and the rules for
+		//    the top bar mounted below. The harness composer and sidebar keep
+		//    their own layout; only the chrome is ours.
+		// 3. One DOM node — the harness has no full-width title bar: its session
+		//    header lives *inside* the centre column, so a bar above the sidebar
+		//    has to be added rather than painted. It clones the app's own brand
+		//    mark into a fixed 40px strip, shifts the app frame down by 40px and
+		//    hides the sidebar's now-duplicated brand row. A build that renames
+		//    things loses the decoration, never the page.
 		// ------------------------------------------------------------------
 
 		/** The panel's own key for the selected wallpaper (`web/src/wallpaper.ts`). */
@@ -32,10 +30,6 @@ window.__ModuleLoader__.load({
 		/** The panel's fallback wallpaper id/url (its `DEFAULT_WALLPAPER`). */
 		const FALLBACK_ID = "builtin-2021-08-26";
 		const FALLBACK_PATH = "/assets-img/wallpapers/2021-08-26.jpg";
-		/** Marker class the stylesheet paints (title bar). */
-		const TITLEBAR_CLASS = "hdsl-titlebar";
-		/** The panel's fixed sidebar width (`web/src/styles/layout.css .sidebar-main`). */
-		const SIDEBAR_WIDTH = 200;
 		/** Same stack as the panel (`web/src/styles/base.css --font-sans`). */
 		const FONT_STACK =
 			'"Noto Sans CJK SC", "Noto Sans SC", "Source Han Sans SC", "Microsoft YaHei", system-ui, -apple-system, "Segoe UI", sans-serif';
@@ -66,7 +60,6 @@ window.__ModuleLoader__.load({
 			"--dsw-alias-bg-layer-2": { light: "rgba(246,243,252,0.88)", dark: "rgba(28,28,37,0.82)" },
 			"--dsw-alias-bg-layer-3": { light: "rgba(240,237,248,0.90)", dark: "rgba(35,35,45,0.86)" },
 			"--dsw-alias-bg-overlay": { light: "rgba(251,248,255,0.92)", dark: "rgba(16,17,24,0.92)" },
-			"--dsw-specific-sidebar-fill": { light: "rgba(250,249,255,0.40)", dark: "rgba(16,17,26,0.44)" },
 			"--dsw-specific-bubble": { light: "#5C6BC0", dark: "#5C6BC0" },
 			"--dsw-specific-bubble-highlight": { light: "#6B78D6", dark: "#6B78D6" },
 			"--dsw-specific-tip": { light: "rgba(244,242,252,0.90)", dark: "rgba(30,30,40,0.90)" },
@@ -131,54 +124,24 @@ window.__ModuleLoader__.load({
 			"    var(--hdsl-skin-wallpaper, linear-gradient(160deg, #1B1C22 0%, #121318 55%, #191527 100%));",
 			"}",
 
-			// Sidebar: square and frosted, the panel's `.sidebar-main`. The width
-			// is pinned by the DOM pass below; this only owns the shape.
-			'[class*="sidebarCol"] {',
-			"  border-radius: 0 !important;",
-			"  -webkit-backdrop-filter: blur(14px) saturate(108%);",
-			"  backdrop-filter: blur(14px) saturate(108%);",
+			// Full-width top bar: the panel's title bar spans the whole window,
+			// logo included, and the app starts below it. The bar itself is a DOM
+			// node mounted by `mountTopbar`; these rules own its look and the
+			// 40px offset the app frame needs.
+			"#hdsl-topbar {",
+			"  position: fixed; inset: 0 0 auto 0; height: 40px; z-index: 2147483000;",
+			"  display: flex; align-items: center; gap: 10px; padding: 0 12px;",
+			"  background: #5C6BC0; color: #F8F6FF;",
+			"  font: 600 14px/40px " + FONT_STACK + ";",
+			"  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.18);",
 			"}",
-			'[class*="sidebarCol"] > * { border-radius: 0 !important; }',
-
-			// Title bar: the panel's 40px indigo strip, with its white tab strip
-			// below it (the panel's brand tabs are a white bar with a primary
-			// underline, and the harness keeps its 对话/轨迹 tabs in the header).
-			".hdsl-titlebar {",
-			"  background: #5C6BC0 !important;",
-			"  border-bottom: none !important;",
-			"  min-height: 0 !important;",
-			"  padding: 0 16px 0 20px !important;",
-			"  color: #F8F6FF !important;",
-			"}",
-			'.hdsl-titlebar [class*="titleRow"] { min-height: 40px !important; }',
-			'.hdsl-titlebar [class*="titleRow"] *, .hdsl-titlebar [class*="headerActions"] *, .hdsl-titlebar [class*="headerCorner"] * { color: #F8F6FF !important; }',
-			".hdsl-titlebar svg { color: #F8F6FF !important; }",
-			".hdsl-titlebar button:hover, .hdsl-titlebar a:hover { background: rgba(255, 255, 255, 0.14) !important; border-radius: 6px; }",
-			'.hdsl-titlebar [class*="tabs"] {',
-			"  margin: 0 -16px 0 -20px !important;",
-			"  padding: 2px 20px 0 !important;",
-			"  background: rgba(251, 248, 255, 0.94) !important;",
-			"  border-bottom: 1px solid rgba(70, 72, 100, 0.12) !important;",
-			"}",
-			'.hdsl-titlebar [class*="tabs"] [class*="tab"] {',
-			"  color: #5B5C68 !important;",
-			"  font-size: 12px !important;",
-			"  padding-bottom: 6px !important;",
-			"}",
-			'.hdsl-titlebar [class*="tabActive"] { color: #4352A5 !important; }',
-			'.hdsl-titlebar [class*="tabActive"]::after {',
-			'  content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; background: #4352A5;',
-			"}",
-
-			// The panel's filled "新建会话" button, not a translucent card row.
-			'[class*="_newSession"] {',
-			"  background: #4352A5 !important;",
-			"  color: #F8F6FF !important;",
-			"  border: 1px solid transparent !important;",
-			"  border-radius: 4px !important;",
-			"}",
-			'[class*="_newSession"] * { color: #F8F6FF !important; }',
-			'[class*="_newSession"]:hover { background: #4E5CBF !important; }',
+			"#hdsl-topbar .hdsl-brand { display: flex; align-items: center; gap: 8px; min-width: 0; }",
+			"#hdsl-topbar .hdsl-brand svg, #hdsl-topbar .hdsl-brand img { max-height: 22px; width: auto; }",
+			"#hdsl-topbar, #hdsl-topbar * { color: #F8F6FF !important; fill: currentColor; }",
+			".hdsl-topbar-shift { height: calc(100% - 40px) !important; margin-top: 40px !important; }",
+			// The sidebar's own brand row moves into the bar; hiding it here keeps
+			// one logo on screen instead of two.
+			"body.hdsl-topbar-on [class*=\"brandIdentity\"] { display: none !important; }",
 
 			// User bubble: the panel's solid primary-container with near-white text
 			// and its asymmetric 14/4 corners (`.chat-msg.user .chat-bubble`).
@@ -261,91 +224,48 @@ window.__ModuleLoader__.load({
 		}
 
 		// ------------------------------------------------------------------
-		// DOM pass
+		// Full-width top bar
 		// ------------------------------------------------------------------
 
-		/** The frame's inline grid before we pinned it, so it can be undone. */
-		let gridFrame = null;
-		let gridBefore = null;
-		let decorateTimer = 0;
+		const TOPBAR_ID = "hdsl-topbar";
+		const TOPBAR_SHIFT = "hdsl-topbar-shift";
+		const TOPBAR_BODY = "hdsl-topbar-on";
 
-		/** Topmost wide header inside the centre column — the app's title bar. */
-		function titlebar() {
-			if (!document.querySelector || !document.querySelectorAll) return null;
-			const centre = document.querySelector('[class*="centerCol"]');
-			if (!centre) return null;
-			const headers = centre.querySelectorAll('[class*="header"]');
-			for (const header of headers) {
-				if (header.classList && header.classList.contains(TITLEBAR_CLASS)) return header;
-				try {
-					const rect = header.getBoundingClientRect();
-					if (rect.width > 240 && rect.height > 24 && rect.height < 160 && rect.top >= 0 && rect.top < 120) {
-						return header;
-					}
-				} catch (error) {
-					// Detached or zero-size nodes are not the title bar.
-				}
+		/** The frame the bar shifted, kept so dispose does not have to search. */
+		let topbarFrame = null;
+
+		/** Build the bar once, cloning the app's own brand mark into it. */
+		function mountTopbar() {
+			if (!document.body || document.getElementById(TOPBAR_ID)) return;
+			const bar = document.createElement("div");
+			bar.id = TOPBAR_ID;
+			const holder = document.createElement("div");
+			holder.className = "hdsl-brand";
+			const brand =
+				document.querySelector('[class*="brandIdentity"]') ||
+				document.querySelector('[class*="brand"]');
+			if (brand && brand.cloneNode) {
+				holder.appendChild(brand.cloneNode(true));
+			} else {
+				holder.textContent = "Hello DeepSeek! Launcher";
 			}
-			return null;
+			bar.appendChild(holder);
+			document.body.appendChild(bar);
+
+			const frame = document.querySelector('[class*="frame"]');
+			if (frame && frame.classList) {
+				frame.classList.add(TOPBAR_SHIFT);
+				topbarFrame = frame;
+			}
+			if (document.body.classList) document.body.classList.add(TOPBAR_BODY);
 		}
 
-		/** Paint the title bar and pin the sidebar to the panel's geometry. */
-		function decorate() {
-			try {
-				const bar = titlebar();
-				if (bar && bar.classList) bar.classList.add(TITLEBAR_CLASS);
-			} catch (error) {
-				// Decoration only.
-			}
-			try {
-				pinSidebar();
-			} catch (error) {
-				// Decoration only.
-			}
-		}
-
-		function pinSidebar() {
-			if (!document.querySelector) return;
-			const column = document.querySelector('[class*="sidebarCol"]');
-			if (!column) return;
-			const frame = column.parentElement;
-			const right = document.querySelector("[data-rightbar-col]");
-			const rightWidth = right ? right.getBoundingClientRect().width : 0;
-			if (frame && frame.style && rightWidth < 8) {
-				if (gridFrame !== frame) {
-					gridFrame = frame;
-					gridBefore = frame.style.getPropertyValue("grid-template-columns");
-				}
-				frame.style.setProperty(
-					"grid-template-columns",
-					SIDEBAR_WIDTH + "px minmax(0, 1fr) 0px",
-					"important",
-				);
-			} else if (gridFrame && rightWidth >= 8) {
-				// The right sidebar is open: hand the grid back to the app.
-				gridFrame.style.removeProperty("grid-template-columns");
-				gridBefore = null;
-				gridFrame = null;
-			}
-			const handles = document.querySelectorAll('[class*="handle"]');
-			for (const handle of handles) {
-				try {
-					if (getComputedStyle(handle).cursor === "col-resize") {
-						handle.style.setProperty("display", "none", "important");
-					}
-				} catch (error) {
-					// A hidden resize handle is not worth a failure.
-				}
-			}
-		}
-
-		/** Coalesce the mutation stream into one decoration pass. */
-		function scheduleDecorate() {
-			if (decorateTimer) return;
-			decorateTimer = setTimeout(() => {
-				decorateTimer = 0;
-				decorate();
-			}, 200);
+		function unmountTopbar() {
+			const bar = document.getElementById(TOPBAR_ID);
+			if (bar && bar.remove) bar.remove();
+			if (topbarFrame && topbarFrame.classList) topbarFrame.classList.remove(TOPBAR_SHIFT);
+			topbarFrame = null;
+			if (document.body && document.body.classList) document.body.classList.remove(TOPBAR_BODY);
 		}
 
 		function apply(ctx) {
@@ -372,48 +292,15 @@ window.__ModuleLoader__.load({
 					if (!document.hidden) void refresh();
 				}, 180000);
 
-				let observer = null;
-				if (typeof MutationObserver === "function") {
-					observer = new MutationObserver(scheduleDecorate);
-					try {
-						observer.observe(document.body, { childList: true, subtree: true });
-					} catch (error) {
-						observer = null;
-					}
-				}
-				// React may rewrite the inline grid without replacing nodes, which
-				// the observer cannot see cheaply; a slow tick re-pins it.
-				const decorTimer = setInterval(decorate, 2000);
-				const onResize = () => decorate();
-				window.addEventListener("resize", onResize);
-				decorate();
+				mountTopbar();
 
 				void refresh();
 
 				return () => {
 					clearInterval(timer);
-					clearInterval(decorTimer);
-					if (decorateTimer) {
-						clearTimeout(decorateTimer);
-						decorateTimer = 0;
-					}
 					window.removeEventListener("storage", onStorage);
-					window.removeEventListener("resize", onResize);
 					document.removeEventListener("visibilitychange", onVisibility);
-					if (observer) observer.disconnect();
-					if (gridFrame) {
-						try {
-							if (gridBefore) {
-								gridFrame.style.setProperty("grid-template-columns", gridBefore);
-							} else {
-								gridFrame.style.removeProperty("grid-template-columns");
-							}
-						} catch (error) {
-							// ignore
-						}
-						gridFrame = null;
-						gridBefore = null;
-					}
+					unmountTopbar();
 					releaseTokens();
 					style.remove();
 					try {

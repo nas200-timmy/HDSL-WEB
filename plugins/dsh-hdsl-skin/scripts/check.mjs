@@ -77,6 +77,16 @@ for (const file of ["lib/index.js", "lib/client.js", "scripts/check.mjs"]) {
 
 // ---- browser half under a stub DOM --------------------------------------
 
+function classList() {
+	const set = new Set();
+	return {
+		add: (name) => set.add(name),
+		remove: (name) => set.delete(name),
+		contains: (name) => set.has(name),
+		names: () => [...set],
+	};
+}
+
 function stubEnvironment({ wallpaper = "custom-1", list, failFetch = false, dom, computedStyle } = {}) {
 	const listeners = { window: new Map(), document: new Map() };
 	const elements = [];
@@ -97,7 +107,17 @@ function stubEnvironment({ wallpaper = "custom-1", list, failFetch = false, dom,
 	};
 
 	const document = {
-		body: {},
+		body: {
+			classList: classList(),
+			children: [],
+			appendChild(node) {
+				this.children.push(node);
+				node.appended = true;
+			},
+		},
+		getElementById(id) {
+			return elements.find((node) => node.id === id && !node.removed) || null;
+		},
 		querySelector: () => null,
 		querySelectorAll: () => [],
 		head: {
@@ -110,11 +130,23 @@ function stubEnvironment({ wallpaper = "custom-1", list, failFetch = false, dom,
 		createElement(tag) {
 			const node = {
 				tag: tag,
+				id: "",
+				className: "",
+				textContent: "",
 				attributes: new Map(),
 				appended: false,
 				removed: false,
+				classList: classList(),
+				children: [],
 				setAttribute(name, value) {
 					this.attributes.set(name, value);
+				},
+				appendChild(child) {
+					this.children.push(child);
+					child.parent = this;
+				},
+				cloneNode() {
+					return { clone: true, classList: classList() };
 				},
 				remove() {
 					this.removed = true;
@@ -284,7 +316,7 @@ check("stacks a per-mode token layer", () => {
 		// build look untouched.
 		"--dsw-alias-state-business-primary",
 		"--dsw-specific-bubble",
-		"--dsw-specific-sidebar-fill",
+		"--dsw-specific-bubble",
 		"--dsw-radius-md",
 	]) {
 		const value = run.captured.tokens[token];
@@ -302,14 +334,15 @@ check("injects one stylesheet that owns the wallpaper", () => {
 	includes(style.textContent, "--hdsl-skin-wallpaper", "wallpaper variable");
 	includes(style.textContent, "--hdsl-skin-wash", "wallpaper wash");
 	includes(style.textContent, "body[data-ds-dark-theme]", "dark fallback");
-	includes(style.textContent, "backdrop-filter", "sidebar frost");
 	includes(style.textContent, "_bubble", "indigo user bubble");
-	includes(style.textContent, ".hdsl-titlebar", "title bar");
-	includes(style.textContent, '[class*="tabs"]', "panel-style tab strip");
-	includes(style.textContent, "_newSession", "filled new-session button");
+	includes(style.textContent, "#hdsl-topbar", "full-width top bar");
+	includes(style.textContent, ".hdsl-topbar-shift", "frame offset for the bar");
 	truthy(!style.textContent.includes("composerStack"),
 		"the harness composer must be left alone");
-	includes(style.textContent, 'border-radius: 0 !important', "square sidebar");
+	truthy(!style.textContent.includes("_newSession"),
+		"the sidebar keeps the harness's own new-session button");
+	truthy(!style.textContent.includes(".hdsl-titlebar"),
+		"the in-column title bar painting is gone");
 });
 
 check("applies the panel's selected wallpaper", () => {
@@ -343,66 +376,37 @@ check("falls back to the panel's default wallpaper when the panel is absent", ()
 	orphanRun.restore();
 });
 
-const fakeBarClass = [];
-const fakeHeader = {
-	classList: {
-		contains: (name) => fakeBarClass.includes(name),
-		add: (name) => {
-			if (!fakeBarClass.includes(name)) fakeBarClass.push(name);
-		},
-	},
-	getBoundingClientRect: () => ({ width: 900, height: 56, top: 0 }),
-};
-const fakeFrameStyle = {
-	map: new Map(),
-	getPropertyValue(name) {
-		return this.map.has(name) ? this.map.get(name).value : "";
-	},
-	setProperty(name, value, priority) {
-		this.map.set(name, { value, priority });
-	},
-	removeProperty(name) {
-		this.map.delete(name);
-	},
-};
-const fakeColumn = { parentElement: { style: fakeFrameStyle } };
-const fakeHandle = {
-	style: {
-		applied: {},
-		setProperty(name, value) {
-			this.applied[name] = value;
-		},
-	},
-};
+const fakeBrand = { cloneNode: () => ({ clone: true, classList: classList() }) };
+const fakeFrame = { classList: classList() };
 
-const decorated = stubEnvironment({
+const topper = stubEnvironment({
 	list,
 	dom: (document) => {
 		document.querySelector = (selector) => {
-			if (selector.includes("centerCol")) return { querySelectorAll: () => [fakeHeader] };
-			if (selector.includes("sidebarCol")) return fakeColumn;
+			if (selector.includes("brandIdentity")) return fakeBrand;
+			if (selector.includes("frame")) return fakeFrame;
 			return null;
 		};
-		document.querySelectorAll = (selector) =>
-			selector.includes("handle") ? [fakeHandle] : [];
 	},
-	computedStyle: (element) => ({ cursor: element === fakeHandle ? "col-resize" : "auto" }),
 });
-const decoratedRun = await runClient(decorated);
+const topperRun = await runClient(topper);
+const topperDocument = topper.globals.document;
 
-check("paints the panel's title bar and pins a 200px square sidebar", () => {
-	truthy(fakeBarClass.includes("hdsl-titlebar"), "title bar tagged");
-	const grid = fakeFrameStyle.map.get("grid-template-columns");
-	truthy(grid, "grid pinned");
-	equal(grid.value, "200px minmax(0, 1fr) 0px", "grid columns");
-	equal(grid.priority, "important", "grid priority");
-	equal(fakeHandle.style.applied.display, "none", "resize handle hidden");
+check("mounts the full-width top bar and shifts the app frame", () => {
+	const bar = topperDocument.getElementById("hdsl-topbar");
+	truthy(bar, "top bar mounted");
+	truthy(bar.appended, "top bar appended to body");
+	truthy(fakeFrame.classList.contains("hdsl-topbar-shift"), "frame shifted");
+	truthy(topperDocument.body.classList.contains("hdsl-topbar-on"), "brand row hidden");
+	truthy(!bar.textContent || bar.textContent === "", "bar text comes from the cloned brand");
 });
 
-check("dispose hands the grid back", () => {
-	decoratedRun.ctx.cleanup();
-	equal(fakeFrameStyle.map.has("grid-template-columns"), false, "grid restored");
-	decoratedRun.restore();
+check("dispose removes the top bar and the frame offset", () => {
+	topperRun.ctx.cleanup();
+	equal(topperDocument.getElementById("hdsl-topbar"), null, "top bar removed");
+	truthy(!fakeFrame.classList.contains("hdsl-topbar-shift"), "frame offset removed");
+	truthy(!topperDocument.body.classList.contains("hdsl-topbar-on"), "brand row restored");
+	topperRun.restore();
 });
 
 if (failures > 0) {
