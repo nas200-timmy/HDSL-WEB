@@ -137,6 +137,8 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
   const selectionChangeRef = useRef<{ dispose: () => void } | null>(null);
   /** 解除「框选期间按住输出」的钩子；切模式与卸载都要调用。 */
   const holdReleaseRef = useRef<(() => void) | null>(null);
+  /** 框选期间推迟的 fit 在这里补做（见 safeFit）。 */
+  const flushFitRef = useRef<(() => void) | null>(null);
   /** 正在框选、画面暂停刷新（标题栏要说明，否则看起来像卡死）。 */
   const [holding, setHolding] = useState(false);
   /** 开发者设置把终端钉成纯键盘模式（web_shell.mouse_mode=keyboard）：
@@ -145,6 +147,12 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
   const mouseLockedRef = useRef(false);
   /** 上一次写进剪贴板的选区文本：同一段不重复复制。 */
   const lastCopiedRef = useRef("");
+  /**
+   * 最近一次框选的文本快照。高亮可能因为别的原因被清掉（正在查），但「用户刚框了
+   * 这段」这个意图不该跟着没：右键菜单、复制按钮都优先读活选区，读不到就用它。
+   * 下一次按下左键就清掉——那正是「我不要这段了」的手势。
+   */
+  const selectionSnapshotRef = useRef("");
   /** 程序当前有没有接管鼠标（term.modes.mouseTrackingMode !== "none"）。
    *  这是判断「切回鼠标模式后 TUI 怎么不动」的关键：它没接管的话，本来就没有鼠标可响应。 */
   const [tracking, setTracking] = useState(false);
@@ -180,6 +188,8 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
     selectionChangeRef.current?.dispose();
     selectionChangeRef.current = null;
     holdReleaseRef.current = null;
+    flushFitRef.current = null;
+    selectionSnapshotRef.current = "";
     setHolding(false);
     trackingRef.current = false;
     setTracking(false);
@@ -271,10 +281,16 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
     copyHintTimerRef.current = window.setTimeout(() => setCopyHint(""), 2500);
   }, []);
 
+  /** 当前选区；活选区没了就用快照（见 selectionSnapshotRef）。 */
+  const currentSelection = useCallback(() => {
+    const live = termRef.current?.getSelection() ?? "";
+    return live !== "" ? live : selectionSnapshotRef.current;
+  }, []);
+
   /** 复制当前选区（标题栏按钮、Ctrl+Shift+C、框选后自动复制都走这里）。 */
   const copySelection = useCallback(async () => {
-    await copyText(termRef.current?.getSelection() ?? "");
-  }, [copyText]);
+    await copyText(currentSelection());
+  }, [copyText, currentSelection]);
 
   const connect = useCallback(async (data: TerminalOpen) => {
     const { Terminal } = await import("@xterm/xterm");
@@ -348,6 +364,8 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
     const releaseHold = () => {
       flushOutput();
       setHolding(false);
+      // 框选期间推迟的 fit 现在补做（行数变了也无所谓了，选区已经没了）。
+      flushFitRef.current?.();
     };
     holdReleaseRef.current = releaseHold;
 
@@ -366,10 +384,18 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
       replaying: replayingRef.current,
     });
     const onMouse = (event: MouseEvent) => {
-      if (event.type === "mousedown" && event.button === 0) leftDown = true;
+      if (event.type === "mousedown" && event.button === 0) {
+        leftDown = true;
+        // 新的按下 = 放弃上一段框选（跟视觉选区被点掉是同一个手势）。
+        selectionSnapshotRef.current = "";
+      }
       if (event.type === "mouseup" && event.button === 0) leftDown = false;
       // 右键：只挡住「转发给程序」。程序收到右键会重绘，选区在菜单弹出来之前就没了。
-      if (shouldBlockForContextMenu(event, selectState(), term.hasSelection())) {
+      if (shouldBlockForContextMenu(
+        event,
+        selectState(),
+        term.hasSelection() || selectionSnapshotRef.current !== "",
+      )) {
         event.stopPropagation();
         return;
       }
@@ -409,6 +435,7 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
             return;
           }
           const text = term.getSelection();
+          if (text) selectionSnapshotRef.current = text;
           // 同一段内容不重复写剪贴板：鼠标模式下点一下也会走到这里，
           // 而那时选中的是上一次的框选。
           if (!text || text === lastCopiedRef.current) return;
@@ -417,19 +444,26 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
         }, 0);
       }
     };
-    // 右键：把 xterm 的选区**镜像成真实 DOM 选区**，浏览器的菜单才有东西可用。
+    // 右键：把 xterm 的选区**镜像成真实 DOM 选区**，并且**不让 xterm 插手**。
     //
-    // xterm 画在 canvas 上，它的选区浏览器看不见，所以菜单里没有「搜索」，
-    // 「复制」也拿不到内容。xterm 自己的 rightClickHandler 只把文本塞进隐藏
-    // textarea 再 select()——那是输入框语义，最多让「复制」可用，永远不会有
-    // 「搜索」（实测 Edge 的菜单就是这样：有复制、没有搜索）。
+    // 两件必须同时做的事：
     //
-    // 所以在它之后（冒泡阶段，host 是 .xterm 的祖先）再覆盖一次：普通元素 +
-    // Range 选区 = 浏览器认得的文本选区，「复制」与「搜索」都按它来。
+    // 1. xterm 画在 canvas 上，它的选区浏览器看不见，所以菜单里没有「搜索」、
+    //    「复制」也拿不到内容。镜像成普通元素的 Range 选区，浏览器才认得。
+    // 2. xterm 自己的 `rightClickHandler` 会把隐藏 textarea **挪到指针底下**再
+    //    `select()`。那一挪，浏览器就把这次右键当成「输入框右键」：菜单变成
+    //    剪切/复制/粘贴那一套，而文本选区已经被我们挪走 → 「复制」是灰的，
+    //    也永远不会有「搜索」。所以要在**捕获阶段**把它拦掉（xterm 的监听挂在
+    //    .xterm 上，是 host 的后代），让命中测试落在 canvas 上 = 普通页面菜单。
+    //
+    // 注意全程**不能 preventDefault**：我们要的就是浏览器那个菜单。
     const mirrorSelection = (event: MouseEvent) => {
-      if (replayingRef.current || !term.hasSelection()) return;
-      const text = term.getSelection();
+      if (replayingRef.current) return;
+      const text = term.getSelection() || selectionSnapshotRef.current;
       if (!text) return;
+      // 拦住 xterm 的 textarea 挪移；焦点仍然交给终端，菜单里的「粘贴」才有落点。
+      event.stopPropagation();
+      term.focus();
       const mirror = document.createElement("div");
       mirror.className = "terminal-selection-mirror";
       mirror.textContent = text;
@@ -454,12 +488,13 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
       window.addEventListener("mousedown", drop, true);
       window.addEventListener("blur", drop);
     };
-    host.addEventListener("contextmenu", mirrorSelection);
+    // 捕获阶段：必须赶在 xterm 的监听之前（见上）。
+    host.addEventListener("contextmenu", mirrorSelection, true);
     const MOUSE_EVENTS = ["mousedown", "mousemove", "mouseup"] as const;
     for (const type of MOUSE_EVENTS) host.addEventListener(type, onMouse, true);
     mouseCleanupRef.current = () => {
       for (const type of MOUSE_EVENTS) host.removeEventListener(type, onMouse, true);
-      host.removeEventListener("contextmenu", mirrorSelection);
+      host.removeEventListener("contextmenu", mirrorSelection, true);
     };
     term.attachCustomWheelEventHandler((event) => {
       // Shift+滚轮永远是本地滚动：程序把滚轮拿去自己用时（Qwen Code 的
@@ -502,6 +537,11 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
           cols: term.cols,
           rows: term.rows,
         });
+        // onSelectionChange 是**同步**从 SelectionService.clearSelection() 里 fire 的，
+        // 所以这里的调用栈就是凶手本人：_handleTrim（滚动裁剪）、onResize（行数变了）、
+        // 还是我们自己调的 clearSelection，一眼分得出来。
+        // eslint-disable-next-line no-console
+        console.trace("[hdsl] 谁清的选区");
       }
       hadSelection = now;
       if (leftDown || now) return;
@@ -717,6 +757,22 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
       }
     };
 
+    // 行数一变 xterm 就清选区（onResize → rowsChanged → clearSelection），而我们自己的
+    // UI（复制提示、暂停徽标）都可能让标题栏高度动一下。框选期间先不 fit，等选区没了再补。
+    let fitDeferred = false;
+    const safeFit = () => {
+      if (shouldHold()) {
+        fitDeferred = true;
+        return;
+      }
+      fit.fit();
+    };
+    flushFitRef.current = () => {
+      if (!fitDeferred) return;
+      fitDeferred = false;
+      fit.fit();
+    };
+
     // 软键盘起落只改 visualViewport、不改 layout viewport（iOS 尤其如此），只看
     // 元素尺寸会漏掉。手机形态把窗口高度直接钉在可视高度上，fit() 随之重算行列；
     // 宽屏不动内联样式，高度交给 CSS 的 min(72vh, 760px)。
@@ -729,7 +785,7 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
       } else {
         win.style.height = "";
       }
-      fit.fit();
+      safeFit();
     };
     applyViewport();
     if (window.visualViewport) {
@@ -737,7 +793,7 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
       window.visualViewport.addEventListener("resize", applyViewport);
     }
 
-    const observer = new ResizeObserver(() => fit.fit());
+    const observer = new ResizeObserver(safeFit);
     observer.observe(hostRef.current);
     observerRef.current = observer;
   }, [teardown, sendText, setPhase]);
