@@ -89,11 +89,12 @@ class KimiRouterPatchTest {
     }
 
     /// infinite-canvas 1.0.0 的主 chunk（React Router v7 的 createBrowserLocation）。
-    /// 形状取自真实 bundle：`a?{pathname:r.location.pathname,search:r.location.search,
-    /// hash:r.location.hash}:…`，全 chunk 恰好一处。
+    /// 形状取自真实 bundle：`let a=i.state?.masked,{pathname:s,search:o,hash:l}=a||r.location;`，
+    /// 全 chunk 恰好一处。同文件的 `a?{pathname:r.location.pathname,…}:void 0` 是
+    /// mask 分支的死代码，不是读法本身。
     private static final String REACT_ROUTER_CHUNK =
-            "function Dr(e,t){let r=e,n=t.key||\"default\",a?{pathname:r.location.pathname,"
-                    + "search:r.location.search,hash:r.location.hash}:null}";
+            "function Kbe(e={}){function t(r,i){let a=i.state?.masked,{pathname:s,search:o,"
+                    + "hash:l}=a||r.location;return ex(\"\",{pathname:s,search:o,hash:l})}}";
 
     @Test
     void theReactRouterLocationReadIsRecognisedAndUnmounted() {
@@ -103,18 +104,23 @@ class KimiRouterPatchTest {
                         REACT_ROUTER_CHUNK.getBytes(StandardCharsets.UTF_8), "/i/abc/"),
                 StandardCharsets.UTF_8);
         assertTrue(patched.contains(
-                        "{pathname:(window.__hdslUnmount?window.__hdslUnmount(r.location.pathname)"
-                                + ":r.location.pathname),search:r.location.search"),
-                "createBrowserLocation 的读要先剥掉挂载: " + patched);
+                        "{pathname:s,search:o,hash:l}=a||r.location;"
+                                + "s=window.__hdslUnmount?window.__hdslUnmount(s):s;"),
+                "createBrowserLocation 解构出来的 pathname 要先剥挂载: " + patched);
     }
 
     @Test
     void routerStateReadsAreNotMistakenForTheLocationRead() {
-        // 路由状态对象的读取（`e.history.location.pathname`）不是 window 形参，
-        // 前面多一段 `.history.`，形状不匹配——它出现多少次都不该触发补丁。
+        // 路由状态对象的读取（`e.history.location.pathname`）不是创建时的
+        // window.location 解构，形状不匹配——它出现多少次都不该触发补丁。
         String stateReads = "f(e.history.location.pathname);g(e.history.location.pathname,"
                 + "search:e.history.location.search)";
         assertFalse(InstanceProxyServlet.hasRouterPathRead(stateReads));
+        // mask 分支的单点读取（`{pathname:r.location.pathname,…}` 在条件里）
+        // 也不能被当成读法——上一版就在这里误配过。
+        String maskBranch = "a?{pathname:r.location.pathname,search:r.location.search,"
+                + "hash:r.location.hash}:void 0";
+        assertFalse(InstanceProxyServlet.hasRouterPathRead(maskBranch));
     }
 
     @Test

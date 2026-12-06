@@ -678,6 +678,14 @@ HTTPS 面板下会把同源 `ws:`/`http:` 一律升级成 `wss:`/`https:`，否�
 403（首次实机接入时整页只剩 "Forbidden" 就是它），写请求与 WebSocket 升级还要求
 `Origin === http://<host>`——所以它是唯一的 `loopbackGuarded` 品牌：反代在 HTTP 与 WS 两路
 都丢 Host 让客户端按 loopback URI 推导，并把 Origin 显式换成 `http://127.0.0.1:<port>`。
+它的路由是 React Router v7 且被 Vite 代码分割进了懒加载 chunk（入口 188KB 没有一行路由，
+路由在 3MB 主 chunk 里）：探针会跟着入口点名的 `assets/*.js` 再探一跳，主 chunk 里
+`createBrowserLocation` 的解构读法
+`{pathname:s,search:o,hash:l}=a||r.location`（全 chunk 恰好一处）被补丁成解构后
+立刻剥挂载——地址栏因此留在 `/i/<id>/…`，刷新不丢。**注意同 chunk 里还有一处
+`a?{pathname:r.location.pathname,…}:void 0`，那是 v7.9 的 mask 分支、正常导航从不求值**：
+第一版补丁就是误锚在它身上——补丁"成功"了、运行期一次没调用、页面照样 404。锚点必须
+盯解构那一行，并通过运行时探针（`__hdslUnmount` 未被调用 = 锚错了）验证。
 项目、素材、模型渠道密钥全部留在实例数据目录；模型账户与面板
 Studio 的账户体系不互通，各管各的。
 

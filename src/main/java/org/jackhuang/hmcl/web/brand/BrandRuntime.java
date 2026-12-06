@@ -200,6 +200,23 @@ public final class BrandRuntime {
     private static final org.jackhuang.hmcl.web.instance.PortReservations PORT_RESERVATIONS =
             new org.jackhuang.hmcl.web.instance.PortReservations();
 
+    /// 面板退出时把在跑的实例一起停掉。品牌实例是面板的子进程，**父进程退出不会
+    /// 带走它们**：不清理的话，重启后面板再也管不到这些进程（端口还听着，状态却是
+    /// "已停止"）；Infinite Canvas 这类带工作区锁的更糟——孤儿占着 `.canvas.lock`，
+    /// 下次启动走 CLI 的"已在运行"分支打印地址后立即退出，实例每次都被判成启动失败。
+    /// SIGKILL / 容器强杀时钩子不跑，那是已知的残留边界。
+    static {
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            for (String id : List.copyOf(PROCESSES.keySet())) {
+                try {
+                    stop(id);
+                } catch (Throwable t) {
+                    LOG.warning("Could not stop brand instance " + id + " during shutdown", t);
+                }
+            }
+        }, "HDSL brand shutdown"));
+    }
+
     /// How long `octop init` may take before the instance is declared broken.
     private static final int OCTOP_INIT_TIMEOUT_SECONDS = 120;
     /// How much of its output is kept for the failure message and the log.

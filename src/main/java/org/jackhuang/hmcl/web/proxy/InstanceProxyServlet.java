@@ -947,15 +947,19 @@ public final class InstanceProxyServlet extends HttpServlet {
     private static final Pattern GENERIC_ROUTER_PATH_READ = Pattern.compile(
             "([A-Za-z_$][A-Za-z0-9_$]*)\\(window\\.location\\.pathname\\)");
 
-    /// React Router v7 的 `createBrowserLocation`：
-    /// `{pathname:r.location.pathname,search:r.location.search,hash:…}`——标识符是
-    /// window 形参，每次构建都变，但"同一标识符连着读 pathname+search"这个形状
-    /// 全 chunk 只有路由初始化一处（实测 infinite-canvas 1.0.0 主 chunk 恰好一处；
-    /// `e.history.location.pathname` 那类路由状态读取前面多一段 `.history.`，
-    /// 形状对不上，不会误配）。
+    /// React Router v7 的 `createBrowserLocation`（infinite-canvas 1.0.0 的主
+    /// chunk）：`let a=i.state?.masked,{pathname:s,search:o,hash:l}=a||r.location;`
+    /// ——标识符每次构建都变，但"解构 pathname/search/hash 自 `masked||window.location`"
+    /// 这个形状全 chunk 只有路由初始化一处（实测恰好一处）。
+    ///
+    /// 注意 chunk 里还有一处 `a?{pathname:r.location.pathname,search:r.location.search,
+    /// hash:r.location.hash}:void 0`——那是 v7.9 的 mask 分支，只有带 masked state
+    /// 时才求值（正常导航从不走），第一次接错锚点就是补在了它身上：补丁打上了，
+    /// 运行期一次都没被调用，页面照样 404。锚点必须盯解构这一行。
     private static final Pattern REACT_ROUTER_LOCATION_READ = Pattern.compile(
-            "\\{pathname:([A-Za-z_$][A-Za-z0-9_$]*)\\.location\\.pathname"
-                    + ",search:\\1\\.location\\.search");
+            "\\{pathname:([A-Za-z_$][A-Za-z0-9_$]*),search:([A-Za-z_$][A-Za-z0-9_$]*),"
+                    + "hash:([A-Za-z_$][A-Za-z0-9_$]*)\\}=([A-Za-z_$][A-Za-z0-9_$]*)"
+                    + "\\|\\|([A-Za-z_$][A-Za-z0-9_$]*)\\.location;");
 
     /// The entry script's references to its code-split chunks (Vite 把依赖表写成
     /// `"assets/<name>.js"` 字面量)。React Router 可能整个躺在懒加载 chunk 里——
@@ -1046,11 +1050,14 @@ public final class InstanceProxyServlet extends HttpServlet {
             if (text.contains(ROUTER_PATH_READ)) {
                 text = text.replace(ROUTER_PATH_READ, ROUTER_PATH_READ_PATCHED);
             } else if (REACT_ROUTER_LOCATION_READ.matcher(text).find()) {
-                text = REACT_ROUTER_LOCATION_READ.matcher(text).replaceFirst(match ->
-                        "{pathname:(window.__hdslUnmount?window.__hdslUnmount("
-                                + match.group(1) + ".location.pathname):"
-                                + match.group(1) + ".location.pathname)"
-                                + ",search:" + match.group(1) + ".location.search");
+                text = REACT_ROUTER_LOCATION_READ.matcher(text).replaceFirst(match -> {
+                    // 解构出来的 pathname 立刻剥挂载（masked state 的路径本来
+                    // 就不含挂载，__hdslUnmount 原样返回，两条路都安全）。
+                    String pathname = match.group(1);
+                    return match.group().substring(0, match.group().length() - 1)
+                            + ";" + pathname + "=window.__hdslUnmount?window.__hdslUnmount("
+                            + pathname + "):" + pathname + ";";
+                });
             } else {
                 text = GENERIC_ROUTER_PATH_READ.matcher(text).replaceFirst(match -> match.group(1)
                         + "(window.__hdslUnmount?window.__hdslUnmount(window.location.pathname)"
