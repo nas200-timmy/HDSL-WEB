@@ -139,7 +139,7 @@ TUI 也加载同一个扩展，所以两边行为一致。撤回要求当前空�
 
 ## 验证
 
-1. 构建：`./gradlew shadowJar -PreleaseVersion=0.6.98`（会先 `npm run build`
+1. 构建：`./gradlew shadowJar -PreleaseVersion=0.6.99`（会先 `npm run build`
    并把 `web/dist` 同步进 jar）。
 2. 启动后打开实例卡片「打开」，应进入 `/pi/<id>`；首次进入有引导或最近会话。
 3. 发一条消息：应看到流式文本、工具卡片（如有）、状态栏的模型/思考/上下文。

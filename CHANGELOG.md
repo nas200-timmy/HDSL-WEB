@@ -2,9 +2,16 @@
 
 版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)；每条记录「改了什么」与「为什么」。
 
-## 未发布 · 百炼图片接口按模型分流
+## v0.6.99 — 2026-12-07 · 终端选择模式、第一方插件、新品牌与自包含安装包
 
-### HDSL Studio
+> Web Shell 补上「鼠标 / 选择」两种模式：TUI 接管鼠标时也能框选复制，右键有复制/搜索，
+> 框选期间按住画面不丢选区。面板自带的第一方网页皮肤与界面插件可以在实例页一键安装/卸载。
+> 新增 Grok Build（TUI）、Infinite Canvas、MoeKoe Music 三个品牌，并给 Octop 补了
+> 1.0.3b9 适配包。打包侧新增 jpackage：Windows exe、Linux deb、macOS dmg 由 CI 在各自
+> 平台出包，tag 上自动挂到 Release。Studio 与面板聊天同步改成交错时间线。
+
+### HDSL Studio 与面板聊天
+
 
 - **百炼图片按模型分流**：百炼有两套生图接口，请求体与响应体都不同——经典文生图
   `text2image/image-synthesis`（异步，带 `X-DashScope-Async: enable`，`input.prompt`，
@@ -128,6 +135,70 @@
   那轮没结束前示例整段不显示。现在两边都只在「真能解析出声明过的工具」时才剥离，
   截断的块也要认出 `invoke name="已声明的工具"` 才截；否则原样保留。
   Studio 3 条新测试 + 面板 3 条。
+
+### 终端（Web Shell）
+
+- **鼠标 / 选择两种模式**：程序开了鼠标上报（`?1002h`/`?1003h`）时，xterm 把拖动当成点选
+  转发出去，框选与复制都失效。终端头部新增模式开关（快捷键 `Ctrl+Shift+M`）：选择模式下
+  **鼠标事件一个都不给 xterm**，选区由面板自己算（屏幕坐标 → 单元格 → `term.select()`）；
+  选区存在期间按住 PTY 输出，避免 TUI 每帧重绘把选区滚掉，攒下的输出在退出选择模式后
+  按序补写（超过 4 MiB 强制放行）。滚轮跟随模式：鼠标模式交给程序，选择模式用于本地滚动。
+- **右键菜单可复制/搜索**：右键时把选中文本镜像成一段真实 DOM 选区（20×20、`pointer-events`
+  开着），浏览器才会给「复制 / 搜索」；不再自己画菜单。
+- **模式会被记住**，程序接管鼠标时在头部提示一次；纯键盘模式兜底，切不回去时有键盘退路。
+- **Windows 地板只约束终端**：低于 Win10 1809 启动只警告、不退出；真要开终端时由 ConPTY
+  的 409 说明原因。此前把平台地板当成面板地板，会让能在 Win7 上跑的 jar 直接拒绝启动。
+
+### 第一方插件与皮肤
+
+- 面板 jar 自带 `@hdsl/dsh-skin`（第一方网页皮肤）与 TUI 插件：插件页新增「推荐」区，
+  一键安装/卸载，不走 registry、不依赖网络；实例页「自动安装」也能勾选。
+- 皮肤从 0.1.1 迭代到 0.1.16：跟随面板的明暗模式、种子色与壁纸，logo/顶栏/侧栏按面板
+  布局收敛；`engines.dsh` 放宽到 0.1.7+ 的实验性支持并补了兼容性测试。
+- 皮肤配色改为接力面板调色板（tint 跟随种子色），修掉顶栏、按钮与气泡偏色。
+
+### 新品牌
+
+- **Grok Build（`@xai-official/grok`，TUI）**：npm 安装，安装时把 `GROK_HOME` 指到 release，
+  平台二进制随版本复用；终端优先跑该版本的二进制，缺失时回落到 launcher。绑定面板账户时
+  写 `~/.grok/config.toml` 的 `[model."hdsl"]`（key 仍走 `XAI_API_KEY`），模型进入 `/model`
+  列表，`GROK_CONFIG` 只覆盖默认模型。FreeBSD 明确不支持。
+- **Infinite Canvas（`@basketikun/infinite-canvas`，网页）**：npm 安装，`serve --data-dir`
+  启动，端口由面板预分配；反代加 React Router v7 的路径读取补丁、代码分割探针与静态资源
+  前缀，地址栏留在 `/i/<id>/` 挂载内。
+- **MoeKoe Music（GitHub 源码 + 第一方补丁）**：面板接管为音乐前端，补丁叠加
+  `docker/app.js`（`MOEKOE_PORT`/`MOEKOE_API_PORT`/`MEDIA_ROOT` 与 `/library/*`）与前端
+  「NAS 媒体库」入口；媒体根复用转码的 `/home/hdsl/video`。`hdsl-moekoe-2` 让未登录也能
+  进入本地音乐。
+- **Octop**：内置 1.0.3b9 适配包（补丁移植到最新版）；版本下拉说明上游进度与被扣下的版本；
+  源码构建的 V8 堆按机器内存取；浏览器缓存共享，自更新改为漂移检测。
+
+### 媒体库与性能
+
+- 媒体库新增「播放本文件夹」（非递归，文件夹即歌单），原按钮更名「播放全部（含子文件夹）」；
+  点击单曲也按当前文件夹组队列。
+- 首屏：路由级懒加载实测「切页转圈/地址栏变了页面不动」后整体回退，改为空闲预取路由
+  chunk + `v7_startTransition`；摘掉页面静止时的三处常驻重渲染，日志与任务拆独立 store
+  并攒批落库。首屏预算闸门 `npm run check:first-load` 守住 4.6 MB。
+
+### 自包含安装包与便携模式
+
+- Gradle 新增 `jpackageImage` / `jpackageInstaller`：先用 `packaging/modules.txt` 跑
+  `jlink`（不是 jdeps 的最小集，缺 `jdk.zipfs` 会让离线 MC 起不来），再交给 jpackage。
+  Windows 出 exe（需 WiX 3.x，`--win-console` + PNG 内嵌 ICO）、Linux 出 deb、macOS 出 dmg；
+  `.github/workflows/package.yml` 在各自平台构建并上传 artifact，tag 上把安装包挂到 Release。
+- **便携模式**：jpackage 布局（`app/` + `runtime/`）下数据默认放 `<安装目录>/data`，整个
+  目录拷走即迁移；普通 jar 放一个 `hdsl-portable` 空文件也按便携模式跑。启动时自检
+  `packaging/modules.txt` 的模块，缺了直接点名，不等用到才炸。
+
+### 验证
+
+- `./gradlew test --rerun-tasks`：2074 例，0 失败，29 跳过。
+- `npm run typecheck`、`npm run build`、`check:first-load`、`compat` 与前端单测全绿。
+- 本机 `./gradlew jpackageImage jpackageInstaller -PreleaseVersion=0.6.99`：app-image 启动
+  后 `/api/health` 正常、`frontend: packaged`；产物 `HDSL/`（235 MB）与
+  `hdsl-web_0.6.99_amd64.deb`（204 MB）。Windows exe 只能在 windows-latest 上出包，
+  由 `package` 工作流在 tag 上验证并上传。
 
 ## v0.6.98 — 2026-12-04 · HDSL Studio 正式化、图文实例与品牌运维
 
