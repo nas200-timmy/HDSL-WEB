@@ -51,6 +51,12 @@ Win7 的最后一版）、Safari/iOS 15.6。基准声明在 `web/package.json` �
 2. **CSS 黑名单**（`web/scripts/compat-check.mjs`）：`:has()`、`text-wrap`、`[popover]`
    出现在产物即红（这些 esbuild/Vite 不会转译）。
 3. **typecheck**：`tsc --noEmit` 已并入 SPA 构建步骤。
+4. **首屏 JS 预算**（`web/scripts/check-first-load.mjs`，1400 KB）：`index.html` 直接拉到的
+   JS（entry + 它 modulepreload 的共享 chunk）不能超。超了通常意味着某个重页面又被静态
+   导入了——去 `web/src/App.tsx` 改成 `lazyNamed(...)`。这条守的是**弱机体验**：聊天那套
+   Markdown 渲染（react-markdown + KaTeX + highlight.js，1.2 MB）曾挂在 main 的静态依赖上，
+   「打开面板」要先解析 4.1 MB JS，旧笔记本在登录页就把风扇跑起来，而用户还什么都没点开。
+   现在首屏约 1.17 MB，聊天 / Studio / 转码 / 设置都按需加载。
 
 引入新依赖或新 API 时，先对照 caniuse 的 Firefox 115 支持矩阵；确实需要 115 没有的 API
 时，按需引入 `core-js` 的对应模块，并把例外记在这里。

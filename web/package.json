@@ -14,7 +14,8 @@
     "test:brand-groups": "node --test test/brandGroups.test.ts",
     "test:opencode-versions": "node --test test/opencodeVersions.test.ts",
     "preview": "vite preview",
-    "compat": "node scripts/compat-check.mjs && es-check es2020 'dist/assets/*.js' --module && es-check es5 ../src/main/resources/web-legacy/poll.js",
+    "compat": "node scripts/compat-check.mjs && es-check es2020 'dist/assets/*.js' --module && es-check es5 ../src/main/resources/web-legacy/poll.js && node scripts/check-first-load.mjs",
+    "check:first-load": "node scripts/check-first-load.mjs",
     "test:copy-text": "node --test test/copyText.test.ts",
     "test:interleaved": "node --test test/interleavedTimeline.test.ts"
   },
