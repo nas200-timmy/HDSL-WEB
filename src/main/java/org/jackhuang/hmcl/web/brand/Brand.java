@@ -562,6 +562,20 @@ public enum Brand {
         return this == HERMES;
     }
 
+    /// Whether the brand's server enforces a loopback-only `Host` **and**
+    /// requires any `Origin` to equal `http://<host>` — Infinite Canvas's
+    /// DNS-rebinding guard (`packages/server/src/server/http.ts`: everything
+    /// else gets a bare 403, and its WebSocket upgrade destroys the socket
+    /// unless Origin matches exactly).
+    ///
+    /// The proxy presents itself as the loopback client for such a brand:
+    /// `Host` is dropped (the HTTP client derives it from the loopback URI)
+    /// and the browser's panel Origin is **replaced** with the loopback one —
+    /// replaying it would be an instant 403 on every write.
+    public boolean loopbackGuarded() {
+        return this == INFINITE_CANVAS;
+    }
+
     /// Whether the brand's web client resolves every request against the
     /// document base instead of owning the origin root.
     ///

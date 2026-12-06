@@ -383,6 +383,16 @@ public final class BrandRuntime {
                 if (brand == Brand.COMFY) {
                     Files.createDirectories(dataDir);
                 }
+                if (brand == Brand.MOEKOE) {
+                    // docker/app.js 是面板携带的补丁文件（服务端那一半）：面板
+                    // 升级后随启动刷新，一条代理修正不该要求重装整个 release。
+                    // 前端 dist 不在此列——那半边要重新构建，走正常升级流程。
+                    try {
+                        refreshMoeKoeServerOverlay(packageDir);
+                    } catch (IOException e) {
+                        LOG.warning("Could not refresh the MoeKoe server overlay in " + packageDir, e);
+                    }
+                }
                 if (brand == Brand.STUDIO && StudioSource.devReload()) {
                     // 隐藏的开发者开关（HDSL_STUDIO_DEV_RELOAD=1）：不面向用户，
                     // 只为高频重建面板 jar 看效果。默认关闭；正式升级走显式的
@@ -1560,8 +1570,31 @@ public final class BrandRuntime {
         return null;
     }
 
-    /// The media root a MoeKoe instance should serve, resolved exactly like
-    /// the transcode module resolves it: `server.yaml`'s `transcode.media_root`
+    /// Overwrites the release's `docker/app.js` with the copy embedded in the
+    /// running panel jar, when they differ. The file is the server half of the
+    /// first-party patch overlay — the panel is its source of truth, so a
+    /// panel update carries proxy fixes to existing releases without a
+    /// reinstall. The frontend half (`dist/`) is build output and is never
+    /// touched here.
+    private static void refreshMoeKoeServerOverlay(Path packageDir) throws IOException {
+        Path app = packageDir.resolve("docker/app.js");
+        if (!Files.isRegularFile(app)) {
+            return;
+        }
+        try (java.io.InputStream in = BrandRuntime.class.getResourceAsStream("/moekoe/app.js")) {
+            if (in == null) {
+                return;
+            }
+            byte[] embedded = in.readAllBytes();
+            if (java.util.Arrays.equals(embedded, Files.readAllBytes(app))) {
+                return;
+            }
+            Files.write(app, embedded);
+            LOG.info("Refreshed the MoeKoe server overlay in " + packageDir);
+        }
+    }
+
+    /// The media root a MoeKoe instance should serve, resolved exactly like    /// the transcode module resolves it: `server.yaml`'s `transcode.media_root`
     /// and the `HDSL_MEDIA_ROOT` environment override, defaulting to
     /// `<data>/video`. The panel's data directory comes from [BrandPaths]
     /// (bound at startup); an unbound panel — unit tests — falls back to the

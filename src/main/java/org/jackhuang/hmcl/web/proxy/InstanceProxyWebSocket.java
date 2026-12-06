@@ -116,16 +116,23 @@ public final class InstanceProxyWebSocket implements Session.Listener.AutoDemand
         // derives Host from the loopback URI.
         Brand brand = BrandRuntime.brandForMount(instanceId);
         boolean prefixLocked = brand != null && brand.serverSidePrefix();
+        // Infinite Canvas 的升级检查双重门禁：Host 必须 loopback，且 Origin
+        // 必须**存在**并等于 http://<host>（缺失即 destroy）——所以这里不是
+        // 丢 Origin，而是换成 loopback 形态。
+        boolean loopbackGuarded = brand != null && brand.loopbackGuarded();
         for (HttpField field : handshakeHeaders) {
             String name = field.getName();
             String lower = name.toLowerCase(Locale.ROOT);
             if (InstanceProxyServlet.HOP_BY_HOP.contains(lower)) {
                 continue;
             }
-            if (prefixLocked && (lower.equals("host") || lower.equals("origin"))) {
+            if ((prefixLocked || loopbackGuarded) && (lower.equals("host") || lower.equals("origin"))) {
                 continue;
             }
             upgradeRequest.setHeader(name, field.getValue());
+        }
+        if (loopbackGuarded) {
+            upgradeRequest.setHeader("Origin", "http://127.0.0.1:" + port);
         }
         if (prefixLocked) {
             upgradeRequest.setHeader("X-Forwarded-Prefix", basePath + "/i/" + instanceId);

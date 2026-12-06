@@ -183,6 +183,21 @@ class ImageInstanceTest {
     }
 
     @Test
+    void canvasIsTheLoopbackGuardedBrand() {
+        // packages/server/src/server/http.ts: a non-loopback Host is a bare
+        // 403, and the WebSocket upgrade destroys the socket unless Origin
+        // equals http://<host> — so the proxy must present loopback
+        // credentials on both legs. Measured 2026-12-06: the first real
+        // launch through /i/<id>/ answered nothing but "Forbidden".
+        assertTrue(Brand.INFINITE_CANVAS.loopbackGuarded());
+        for (Brand other : Brand.values()) {
+            if (other != Brand.INFINITE_CANVAS) {
+                assertFalse(other.loopbackGuarded(), other.id());
+            }
+        }
+    }
+
+    @Test
     void canvasPlanRunsServeOnAPreallocatedPort() throws IOException {
         Path pkg = dir.resolve("infinite-canvas");
         Files.createDirectories(pkg.resolve("node_modules/.bin"));

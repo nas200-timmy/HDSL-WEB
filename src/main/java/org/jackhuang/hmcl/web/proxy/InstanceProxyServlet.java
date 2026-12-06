@@ -303,6 +303,10 @@ public final class InstanceProxyServlet extends HttpServlet {
         org.jackhuang.hmcl.web.brand.Brand brand =
                 org.jackhuang.hmcl.web.brand.BrandRuntime.brandForMount(instanceId);
         boolean prefixClient = brand != null && brand.serverSidePrefix();
+        // Infinite Canvas 的防 DNS 重绑门禁只认 loopback Host，且带 Origin 的
+        // 请求要求它等于 http://<host>——Host 按 Hermes 同款方式丢给客户端推导，
+        // Origin 在下面换成 loopback 形态。
+        boolean loopbackGuarded = brand != null && brand.loopbackGuarded();
 
         // The input stream must be claimed before the request goes async. A body
         // is what the client announced — by content-length or by chunked framing;
@@ -325,7 +329,12 @@ public final class InstanceProxyServlet extends HttpServlet {
                 : null;
 
         HttpRequest.Builder builder = HttpRequest.newBuilder(target);
-        copyRequestHeaders(request, builder, prefixClient);
+        copyRequestHeaders(request, builder, prefixClient || loopbackGuarded);
+        if (loopbackGuarded) {
+            // 门禁要求 Origin 与 loopback Host 完全一致；浏览器带的是面板源，
+            // 不换掉每个写请求都是 403。
+            builder.setHeader("Origin", "http://127.0.0.1:" + target.getPort());
+        }
         if (openCodeSource) {
             builder.setHeader("Authorization", "Basic " + java.util.Base64.getEncoder().encodeToString(
                     ("opencode:" + org.jackhuang.hmcl.web.brand.OpenCodeSource.password(instanceId))

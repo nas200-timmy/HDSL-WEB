@@ -65,8 +65,49 @@ if (DIST) {
 	console.warn('[moekoe] web app not found beside the server (dist/index.html missing)');
 }
 
+// 酷狗接口返回的图床/资源链接是 http://（imge.kugou.com 等）。HTTPS 页面加载
+// 它们会被浏览器按混合内容处理——地址栏亮「不安全」，媒体请求可能被拦。酷狗
+// CDN 支持 TLS，这里把 JSON 响应里的 *.kugou.com 链接统一升级成 https。
+const KUGOU_HTTP = /http:\/\/((?:[a-z0-9-]+\.)*kugou\.com)/gi;
+
 app.use('/api', createProxyMiddleware({
-	target: `http://127.0.0.1:${API_PORT}`
+	target: `http://127.0.0.1:${API_PORT}`,
+	selfHandleResponse: true,
+	on: {
+		proxyReq: (proxyReq) => {
+			// 要按文本改写响应，就不能让上游压缩它。
+			proxyReq.removeHeader('accept-encoding');
+		},
+		proxyRes: (proxyRes, req, res) => {
+			res.statusCode = proxyRes.statusCode || 502;
+			for (const [name, value] of Object.entries(proxyRes.headers)) {
+				const lower = name.toLowerCase();
+				if (['transfer-encoding', 'connection', 'content-length', 'content-encoding'].includes(lower)) continue;
+				res.setHeader(name, value);
+			}
+			const type = String(proxyRes.headers['content-type'] || '');
+			if (!type.includes('json')) {
+				// 非 JSON（流式内容）原样透传。
+				proxyRes.pipe(res);
+				return;
+			}
+			const chunks = [];
+			proxyRes.on('data', (chunk) => chunks.push(chunk));
+			proxyRes.on('end', () => {
+				const body = Buffer.concat(chunks).toString('utf8').replace(KUGOU_HTTP, 'https://$1');
+				res.setHeader('content-length', Buffer.byteLength(body));
+				res.end(body);
+			});
+			proxyRes.on('error', () => {
+				try { res.end(); } catch { /* 客户端已断开 */ }
+			});
+		},
+		error: (error, req, res) => {
+			console.warn(`[api] upstream error: ${error.message}`);
+			if (!res.headersSent) res.status(502).json({ error: 'kugou api unavailable' });
+			else try { res.end(); } catch { /* ignore */ }
+		}
+	}
 }));
 
 // ---------------------------------------------------------------------------

@@ -674,6 +674,10 @@ pi-web 的客户端用 `base: "./"` 构建，所有请求经 `appUrl.ts` 解析�
 它的 CLI 界面用 `createBrowserRouter`（按 pathname 路由）且 Vite `base: "/"`，因此和 Kimi 一样
 吃「通用改写 + router shim」。它还把推送通道硬编码成 `ws://`（上游没考虑 TLS 部署），shim 在
 HTTPS 面板下会把同源 `ws:`/`http:` 一律升级成 `wss:`/`https:`，否则浏览器按混合内容拦掉。
+**它的服务端有防 DNS 重绑门禁**（`packages/server/src/server/http.ts`）：Host 不是 loopback 一律
+403（首次实机接入时整页只剩 "Forbidden" 就是它），写请求与 WebSocket 升级还要求
+`Origin === http://<host>`——所以它是唯一的 `loopbackGuarded` 品牌：反代在 HTTP 与 WS 两路
+都丢 Host 让客户端按 loopback URI 推导，并把 Origin 显式换成 `http://127.0.0.1:<port>`。
 项目、素材、模型渠道密钥全部留在实例数据目录；模型账户与面板
 Studio 的账户体系不互通，各管各的。
 
@@ -695,7 +699,11 @@ Studio 的账户体系不互通，各管各的。
 - **相对 API base**：前端以 `VITE_APP_API_URL=api`（**相对**，上游 docker 构建用的是 `/api`
   绝对路径）构建，加上它本来就是 hash 路由 + `base: ''` 资源，三个条件凑齐 `relativeClient`，
   代理零改写。它的「本地音乐」原版功能用的是浏览器 File System Access API，只能选**访问者
-  自己电脑**的目录，够不到服务器媒体根——NAS 来源正是为补这个而生的。
+  自己电脑**的目录，够不到服务器媒体根——NAS 来源正是为补这个而生的（入口：音乐库 →
+  本地音乐 → 「NAS 媒体库」按钮，仅在服务端媒体根可用时出现）。
+- **API 响应的 https 升级**：酷狗接口返回的图床/资源链接是 `http://*.kugou.com`，HTTPS 面板
+  下就是地址栏「不安全」标记与潜在的混合内容拦截；补丁代理把 JSON 响应里的 kugou.com 链接
+  统一改写成 https（图床 TLS 实测可用），非 JSON 流原样透传。
 
 清单手术与上游 Dockerfile 同款（删 Electron 依赖）；`docker/package.json` 里 `github:` 协议的
 kugoumusicapi 依赖被改写成 codeload tarball URL（本网络 git 传输必断，与 claude-web 同因），

@@ -46,6 +46,17 @@ class ProxyHostHeaderTest {
     }
 
     @Test
+    void theLoopbackGuardedCanvasGetsTheSameHostTreatment() {
+        // Infinite Canvas 的防 DNS 重绑门禁与 Hermes 同向但更严：HTTP 与
+        // WebSocket 两路的 Host 都必须按 loopback 推导（调用方把
+        // `prefixClient || loopbackGuarded` 传进同一个开关），Origin 则由
+        // 调用方显式换成 http://127.0.0.1:<port>——它的升级检查要求 Origin
+        // 存在且精确相等，丢掉是不行的。
+        assertTrue(InstanceProxyServlet.upperIsSkipped("host", true));
+        assertFalse(InstanceProxyServlet.upperIsSkipped("origin", true));
+    }
+
+    @Test
     void everyOtherBrandKeepsTheHeaderDshComparesAgainst() {
         assertFalse(InstanceProxyServlet.upperIsSkipped("host", false));
         assertFalse(InstanceProxyServlet.upperIsSkipped("origin", false));
