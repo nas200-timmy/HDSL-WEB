@@ -77,6 +77,9 @@ jobs:
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}},enable=${{ steps.newest.outputs.value == 'true' }}
+            # 版本号原样再打一个 raw 标签：`v0.7.00` 这种前导零不是合法 semver，
+            # metadata-action 的 semver 规则会跳过，镜像就只剩 latest。
+            type=raw,value=${{ steps.ver.outputs.value }},enable=${{ startsWith(github.ref, 'refs/tags/v') }}
             type=raw,value=edge,enable=${{ github.event_name == 'workflow_dispatch' }}
 
       - name: Build and push
