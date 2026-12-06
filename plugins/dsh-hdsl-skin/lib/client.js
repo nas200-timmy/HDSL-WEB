@@ -138,12 +138,13 @@ window.__ModuleLoader__.load({
 			"  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.18);",
 			"}",
 			"body > :not(#hdsl-topbar) { flex: 1 1 auto; min-height: 0; }",
-			"#hdsl-topbar .hdsl-brand { display: flex; align-items: center; gap: 8px; min-width: 0; }",
-			"#hdsl-topbar .hdsl-brand svg, #hdsl-topbar .hdsl-brand img { max-height: 22px; width: auto; }",
+			"#hdsl-topbar .hdsl-brand { display: flex; align-items: center; gap: 8px; min-width: 0; height: 40px; }",
+			"#hdsl-topbar .hdsl-brandrow { display: flex; align-items: center; gap: 8px; margin: 0 !important; padding: 0 !important; height: 40px !important; }",
+			"#hdsl-topbar .hdsl-brandrow svg, #hdsl-topbar .hdsl-brandrow img { max-height: 22px; width: auto; }",
 			"#hdsl-topbar, #hdsl-topbar * { color: #F8F6FF !important; fill: currentColor; }",
-			// The sidebar's own brand row moves into the bar; hide only that copy,
-			// never the clone inside the bar (it carries the same class).
-			"body.hdsl-topbar-on [class*=\"sidebarCol\"] [class*=\"brandIdentity\"] { display: none !important; }",
+			// The sidebar's logo row moves into the bar (logo + collapse control on
+			// one row, as the panel's title bar does); the original row is hidden.
+			"body.hdsl-topbar-on [class*=\"sidebarCol\"] [class*=\"logoRow\"] { display: none !important; }",
 
 			// Buttons: the panel's filled primary action, 4px corners.
 			'[class*="_newSession"] {',
@@ -154,21 +155,6 @@ window.__ModuleLoader__.load({
 			"}",
 			'[class*="_newSession"] * { color: inherit !important; }',
 			'[class*="_newSession"]:hover { background: #4E5CBF !important; }',
-
-			// Sessions: the panel's card rows instead of flat list lines.
-			'[class*="_sessionRow"] {',
-			"  background: rgba(255, 255, 255, 0.72) !important;",
-			"  border: 1px solid rgba(70, 72, 100, 0.10) !important;",
-			"  border-radius: 4px !important;",
-			"  margin: 1px 4px !important;",
-			"  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);",
-			"}",
-			'[class*="_sessionRow"]:hover { background: rgba(255, 255, 255, 0.92) !important; }',
-			'body[data-ds-dark-theme] [class*="_sessionRow"] {',
-			"  background: rgba(30, 31, 40, 0.72) !important;",
-			"  border-color: rgba(199, 197, 208, 0.12) !important;",
-			"}",
-			'body[data-ds-dark-theme] [class*="_sessionRow"]:hover { background: rgba(38, 39, 50, 0.88) !important; }',
 
 			// User bubble: the panel's solid primary-container with near-white text
 			// and its asymmetric 14/4 corners (`.chat-msg.user .chat-bubble`).
@@ -257,20 +243,44 @@ window.__ModuleLoader__.load({
 		const TOPBAR_ID = "hdsl-topbar";
 		const TOPBAR_BODY = "hdsl-topbar-on";
 
-		/** Build the bar once, cloning the app's own brand mark into it. */
+		/** Click a cloned control -> click the real one. */
+		function forwardClicks(source, clone) {
+			try {
+				const from = source.querySelectorAll('button, [role="button"], [class*="toggle"]');
+				const to = clone.querySelectorAll('button, [role="button"], [class*="toggle"]');
+				for (let index = 0; index < to.length; index += 1) {
+					const target = from[index] || from[0];
+					const element = to[index];
+					if (!target || !element || !element.addEventListener) continue;
+					element.addEventListener("click", (event) => {
+						if (event && event.preventDefault) event.preventDefault();
+						if (target.click) target.click();
+					});
+				}
+			} catch (error) {
+				// A decoration without working buttons still looks right.
+			}
+		}
+
+		/** Build the bar once, cloning the app's own logo row into it. */
 		function mountTopbar() {
 			if (!document.body || document.getElementById(TOPBAR_ID)) return;
 			const bar = document.createElement("div");
 			bar.id = TOPBAR_ID;
 			const holder = document.createElement("div");
 			holder.className = "hdsl-brand";
-			const brand =
-				document.querySelector('[class*="brandIdentity"]') ||
-				document.querySelector('[class*="brand"]');
-			if (brand && brand.cloneNode) {
-				holder.appendChild(brand.cloneNode(true));
+			// The dsh logo row *is* the reference: whale mark + "deepseek" + the
+			// HARNESS badge + the sidebar collapse control, one row. Clone it whole
+			// and forward clicks to the originals (React handlers do not travel
+			// with a cloned node).
+			const row = document.querySelector('[class*="logoRow"]');
+			if (row && row.cloneNode) {
+				const clone = row.cloneNode(true);
+				if (clone.classList) clone.classList.add("hdsl-brandrow");
+				holder.appendChild(clone);
+				forwardClicks(row, clone);
 			} else {
-				holder.textContent = "Hello DeepSeek! Launcher";
+				holder.textContent = "deepseek HARNESS";
 			}
 			bar.appendChild(holder);
 			// First child, not last: the body is a column and the bar is its first row.

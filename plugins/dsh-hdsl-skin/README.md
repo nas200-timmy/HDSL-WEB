@@ -15,10 +15,10 @@ HDSL-web 的第一方皮肤：把 DeepSeek Harness 的**网页界面**换成面�
 | 圆角 | HMCL 的紧凑尺度：`sm/md/lg/xl/panel` = 4/6/8/10/8 px，取代 harness 默认的 12 px |
 | 字体 | 面板的 CJK 字体栈（Noto Sans CJK SC → 思源 → 微软雅黑 → system-ui） |
 | 背景 | 面板当前壁纸；取不到时回落面板默认壁纸，再取不到就是一套静态渐变（浅/深各一套） |
-| 顶栏 | 面板的 40px **全宽**靛蓝条：作为 `body` 的第一个 flex 子项，把侧栏顶部的 dsh 品牌（鲸鱼 + 名称）克隆进去，下面的应用自己 `flex:1` 对齐；只隐藏侧栏里重复的那一份 |
+| 顶栏 | 面板的 40px **全宽**靛蓝条：作为 `body` 的第一个 flex 子项，把侧栏的整条 **logo 行**（鲸鱼 + deepseek + HARNESS 徽章 + 折叠按钮）克隆进去，点击转发给原控件；下面的应用自己 `flex:1` 对齐；侧栏原来那行隐藏 |
 | 侧栏 | 保持 dsh 自己的布局（可拖拽、原填充）——配色与圆角跟 token 走 |
 | 按钮 | 主操作（新建会话）用面板的实心主色 `#4352A5` + 白字 + 4px 圆角 |
-| 会话 | 会话行做成面板的卡片：72% 白底、1px 描边、4px 圆角、1px 间距、微阴影，hover 提亮 |
+| 会话 | 保持 dsh 自己的行（卡片方案已按反馈撤掉） |
 | 用户气泡 | 面板的实心靛蓝气泡 + 近白文字 + `14px 4px 14px 14px` 圆角 |
 
 输入框**刻意不改**：harness 自己的卡片比面板的 12px 框更贴这套布局。
@@ -47,7 +47,7 @@ HDSL-web 的第一方皮肤：把 DeepSeek Harness 的**网页界面**换成面�
 `nas200-timmy-dsh-hdsl-skin-<版本>.tgz`，装进**实例的 `web` profile**即可：
 
 ```sh
-dsh plugin --profile web add file:<路径>/nas200-timmy-dsh-hdsl-skin-0.1.6.tgz
+dsh plugin --profile web add file:<路径>/nas200-timmy-dsh-hdsl-skin-0.1.7.tgz
 ```
 
 它的 `cordis.patch.yml` 会往 web 组合里插一行 `hdsl-skin`，组合包默认启用；重启

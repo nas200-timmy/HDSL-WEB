@@ -343,10 +343,12 @@ check("injects one stylesheet that owns the wallpaper", () => {
 	includes(style.textContent, "_bubble", "indigo user bubble");
 	includes(style.textContent, "#hdsl-topbar", "full-width top bar");
 	includes(style.textContent, "flex: 0 0 40px", "bar participates in the body's flow");
-	includes(style.textContent, "_sessionRow", "sessions as cards");
+	includes(style.textContent, "hdsl-brandrow", "logo row cloned into the bar");
 	includes(style.textContent, "_newSession", "filled primary button");
 	truthy(!style.textContent.includes("composerStack"),
 		"the harness composer must be left alone");
+	truthy(!style.textContent.includes("_sessionRow"),
+		"the session list keeps the harness's own rows");
 	truthy(!style.textContent.includes("hdsl-topbar-shift"),
 		"the app must align itself, not be offset by the plugin");
 	truthy(!style.textContent.includes(".hdsl-titlebar"),
@@ -384,14 +386,17 @@ check("falls back to the panel's default wallpaper when the panel is absent", ()
 	orphanRun.restore();
 });
 
-const fakeBrand = { cloneNode: () => ({ clone: true, classList: classList() }) };
+const fakeBrand = {
+	cloneNode: () => ({ clone: true, classList: classList(), querySelectorAll: () => [] }),
+	querySelectorAll: () => [],
+};
 const fakeFrame = { classList: classList() };
 
 const topper = stubEnvironment({
 	list,
 	dom: (document) => {
 		document.querySelector = (selector) => {
-			if (selector.includes("brandIdentity")) return fakeBrand;
+			if (selector.includes("logoRow")) return fakeBrand;
 			if (selector.includes("frame")) return fakeFrame;
 			return null;
 		};
@@ -406,7 +411,9 @@ check("mounts the full-width top bar as the body's first row", () => {
 	truthy(bar.appended, "top bar appended to body");
 	equal(topperDocument.body.children[0], bar, "top bar is the body's first row");
 	truthy(topperDocument.body.classList.contains("hdsl-topbar-on"), "sidebar brand row hidden");
-	truthy(!bar.textContent || bar.textContent === "", "bar text comes from the cloned brand");
+	const holder = bar.children[0];
+	truthy(holder, "brand holder");
+	equal(holder.children.length, 1, "the logo row is cloned into the bar");
 });
 
 check("dispose removes the top bar and restores the sidebar brand", () => {
