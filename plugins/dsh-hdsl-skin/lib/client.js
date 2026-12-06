@@ -10,8 +10,11 @@ window.__ModuleLoader__.load({
 		// Three layers, in increasing order of intrusiveness:
 		//
 		// 1. `ctx.theme.overrideTokens` — the panel's Monet palette, re-stated in
-		//    the harness's `--dsw-*` names. This keeps the user's light/dark/
-		//    system preference and only changes colours, radii and fonts.
+		//    the harness's `--dsw-*` names. The exact role values arrive through
+		//    `localStorage["hdsl.theme.palette"]` (same origin, written by the
+		//    panel's theme.ts); without that export the skin derives its accents
+		//    from the raw seed with color-mix, which lands visibly off the
+		//    panel's primary/primaryContainer tones.
 		// 2. One stylesheet — the panel's indigo user bubble and the rules for
 		//    the top bar mounted below. The harness composer and sidebar keep
 		//    their own layout; only the chrome is ours.
@@ -27,7 +30,11 @@ window.__ModuleLoader__.load({
 		const WALLPAPER_KEY = "hdsl.wallpaper";
 		/** The panel's Material seed (`web/src/theme.ts`, `DEFAULT_SEED`). */
 		const SEED_KEY = "hdsl.theme.seed";
-		const DEFAULT_SEED = "var(--hdsl-seed)";
+		const DEFAULT_SEED = "#5C6BC0";
+		/** The panel's resolved light/dark palettes (`web/src/theme.ts`). */
+		const PALETTE_KEY = "hdsl.theme.palette";
+		/** Runtime stylesheet carrying the resolved role colours. */
+		const PALETTE_STYLE_ID = "hdsl-skin-palette";
 		/** The panel's light/dark preference (`web/src/theme.ts`, `STORAGE_KEY`). */
 		const MODE_KEY = "hdsl.theme.mode";
 		/** CSS variable the stylesheet below reads; set only once an image loads. */
@@ -48,13 +55,17 @@ window.__ModuleLoader__.load({
 		 * `specific-*` tokens, while `bg-layer-*` only dresses dialogs and cards.
 		 */
 		const TOKENS = {
-			// Accent: the panel's seed var(--hdsl-seed), primary #4352A5.
-			"--dsw-alias-state-business-primary": { light: "color-mix(in srgb, var(--hdsl-seed) 82%, white)", dark: "color-mix(in srgb, var(--hdsl-seed) 55%, white)" },
-			"--dsw-alias-state-business-tertiary": { light: "color-mix(in srgb, var(--hdsl-seed) 16%, transparent)", dark: "color-mix(in srgb, var(--hdsl-seed-on) 18%, transparent)" },
-			"--dsw-alias-brand-primary": { light: "var(--hdsl-seed)", dark: "color-mix(in srgb, var(--hdsl-seed) 60%, white)" },
-			"--dsw-alias-brand-text": { light: "color-mix(in srgb, var(--hdsl-seed) 72%, black)", dark: "color-mix(in srgb, var(--hdsl-seed) 38%, white)" },
-			"--dsw-alias-button-primary-fill": { light: "color-mix(in srgb, var(--hdsl-seed) 78%, black)", dark: "color-mix(in srgb, var(--hdsl-seed) 80%, white)" },
-			"--dsw-alias-button-primary-hover": { light: "color-mix(in srgb, var(--hdsl-seed) 70%, black)", dark: "color-mix(in srgb, var(--hdsl-seed) 72%, white)" },
+			// Accent: the panel's resolved `primary`, handed over in
+			// `hdsl.theme.palette` and restated as --hdsl-accent (seed-derived
+			// fallback when the export is absent). The panel's filled button is
+			// exactly `primary` on `onPrimary`, so these are plain references —
+			// a color-mix of the raw seed lands one tone off.
+			"--dsw-alias-state-business-primary": { light: "var(--hdsl-accent)", dark: "var(--hdsl-accent)" },
+			"--dsw-alias-state-business-tertiary": { light: "color-mix(in srgb, var(--hdsl-accent) 16%, transparent)", dark: "color-mix(in srgb, var(--hdsl-accent) 16%, transparent)" },
+			"--dsw-alias-brand-primary": { light: "var(--hdsl-accent)", dark: "var(--hdsl-accent)" },
+			"--dsw-alias-brand-text": { light: "var(--hdsl-accent)", dark: "var(--hdsl-accent)" },
+			"--dsw-alias-button-primary-fill": { light: "var(--hdsl-accent)", dark: "var(--hdsl-accent)" },
+			"--dsw-alias-button-primary-hover": { light: "color-mix(in srgb, var(--hdsl-accent) 88%, black)", dark: "color-mix(in srgb, var(--hdsl-accent) 88%, white)" },
 			"--dsw-alias-label-primary-inverted": { light: "#FFFFFF", dark: "#0F1230" },
 
 			// Canvas and glass. `bg-base` is the content column; the frame, the
@@ -66,16 +77,16 @@ window.__ModuleLoader__.load({
 			"--dsw-alias-bg-layer-3": { light: "rgba(240,237,248,0.80)", dark: "rgba(35,35,45,0.74)" },
 			"--dsw-alias-bg-overlay": { light: "rgba(251,248,255,0.92)", dark: "rgba(16,17,24,0.92)" },
 			"--dsw-specific-bubble": { light: "var(--hdsl-bubble)", dark: "var(--hdsl-bubble)" },
-			"--dsw-specific-bubble-highlight": { light: "color-mix(in srgb, var(--hdsl-seed) 82%, white)", dark: "color-mix(in srgb, var(--hdsl-seed) 82%, white)" },
+			"--dsw-specific-bubble-highlight": { light: "color-mix(in srgb, var(--hdsl-on-bubble) 22%, transparent)", dark: "color-mix(in srgb, var(--hdsl-on-bubble) 22%, transparent)" },
 			"--dsw-specific-tip": { light: "rgba(244,242,252,0.90)", dark: "rgba(30,30,40,0.90)" },
 			"--dsw-specific-menu": { light: "rgba(255,255,255,0.80)", dark: "rgba(26,27,36,0.80)" },
 			"--dsw-menu-surface-fill": { light: "rgba(255,255,255,0.80)", dark: "rgba(26,27,36,0.80)" },
 			"--dsw-menu-backdrop-filter": { light: "blur(28px) saturate(160%)", dark: "blur(28px) saturate(160%)" },
 
 			// Sidebar rows: the panel's tinted pills instead of flat grey blocks.
-			"--dsw-specific-sidebar-nav-item-active": { light: "color-mix(in srgb, var(--hdsl-seed) 16%, transparent)", dark: "color-mix(in srgb, var(--hdsl-seed-on) 16%, transparent)" },
-			"--dsw-specific-sidebar-nav-item-active-accent": { light: "color-mix(in srgb, var(--hdsl-seed) 10%, transparent)", dark: "color-mix(in srgb, var(--hdsl-seed-on) 12%, transparent)" },
-			"--dsw-specific-sidebar-nav-item-hover": { light: "color-mix(in srgb, var(--hdsl-seed) 8%, transparent)", dark: "color-mix(in srgb, var(--hdsl-seed-on) 10%, transparent)" },
+			"--dsw-specific-sidebar-nav-item-active": { light: "color-mix(in srgb, var(--hdsl-accent) 16%, transparent)", dark: "color-mix(in srgb, var(--hdsl-accent) 16%, transparent)" },
+			"--dsw-specific-sidebar-nav-item-active-accent": { light: "color-mix(in srgb, var(--hdsl-accent) 10%, transparent)", dark: "color-mix(in srgb, var(--hdsl-accent) 12%, transparent)" },
+			"--dsw-specific-sidebar-nav-item-hover": { light: "color-mix(in srgb, var(--hdsl-accent) 8%, transparent)", dark: "color-mix(in srgb, var(--hdsl-accent) 10%, transparent)" },
 
 			// Text and lines: Monet on-surface / on-surface-variant / outline.
 			"--dsw-alias-label-primary": { light: "#1B1B21", dark: "#E7E5EE" },
@@ -87,9 +98,9 @@ window.__ModuleLoader__.load({
 			"--dsw-alias-border-l2": { light: "rgba(93,96,128,0.28)", dark: "rgba(199,197,208,0.22)" },
 			"--dsw-alias-border-l3": { light: "rgba(40,42,60,0.12)", dark: "rgba(255,255,255,0.16)" },
 			"--dsw-alias-separator-primary": { light: "rgba(93,96,128,0.16)", dark: "rgba(199,197,208,0.12)" },
-			"--dsw-alias-interactive-bg-hover": { light: "color-mix(in srgb, var(--hdsl-seed) 8%, transparent)", dark: "color-mix(in srgb, var(--hdsl-seed-on) 10%, transparent)" },
-			"--dsw-alias-interactive-bg-hover-solid": { light: "color-mix(in srgb, var(--hdsl-seed) 10%, transparent)", dark: "color-mix(in srgb, var(--hdsl-seed-on) 12%, transparent)" },
-			"--dsw-alias-interactive-bg-active": { light: "color-mix(in srgb, var(--hdsl-seed) 14%, transparent)", dark: "color-mix(in srgb, var(--hdsl-seed-on) 16%, transparent)" },
+			"--dsw-alias-interactive-bg-hover": { light: "color-mix(in srgb, var(--hdsl-accent) 8%, transparent)", dark: "color-mix(in srgb, var(--hdsl-accent) 10%, transparent)" },
+			"--dsw-alias-interactive-bg-hover-solid": { light: "color-mix(in srgb, var(--hdsl-accent) 10%, transparent)", dark: "color-mix(in srgb, var(--hdsl-accent) 12%, transparent)" },
+			"--dsw-alias-interactive-bg-active": { light: "color-mix(in srgb, var(--hdsl-accent) 14%, transparent)", dark: "color-mix(in srgb, var(--hdsl-accent) 16%, transparent)" },
 			"--dsw-alias-markdown-code-block": { light: "rgba(244,242,252,0.72)", dark: "rgba(26,26,34,0.72)" },
 
 			// HMCL's tighter corner scale (4–10px, not the harness's 12px).
@@ -105,11 +116,10 @@ window.__ModuleLoader__.load({
 			"--dsh-font-family-text-default": { light: FONT_STACK, dark: FONT_STACK },
 		};
 
-		/// The panel rules that are classes rather than tokens: its 40px indigo
-		/// title bar (`--monet-primary-container`), its indigo user bubble
-		/// (`--monet-primary-container` + `--monet-on-primary-container`, 14/4
-		/// corners) and its square fixed sidebar. The harness composer is left
-		/// alone — its own card already fits this layout better.
+		/// The panel rules that are classes rather than tokens: its 40px title bar
+		/// (`--monet-primary-container` + on-primary-container), its user bubble
+		/// (same pair, 14/4 corners) and its square fixed sidebar. The harness
+		/// composer is left alone — its own card already fits this layout better.
 		const STYLE_TEXT = [
 			"html, body { background-color: transparent !important; }",
 			"body {",
@@ -134,21 +144,29 @@ window.__ModuleLoader__.load({
 			// of `body`, so the app aligns itself — no manual offset.
 			"html, body { height: 100%; }",
 			"body { display: flex; flex-direction: column; }",
-			// Seed-driven palette. The panel keeps its Material seed in
-			// `localStorage["hdsl.theme.seed"]` and regenerates `--monet-*` from it;
-			// the skin reads the same key and derives its few accents with
-			// `color-mix`, so changing the seed in the panel changes the top bar,
-			// the user bubble and the primary buttons here too.
-			// --hdsl-seed 由面板写入（localStorage["hdsl.theme.seed"]），这里是兜底。
-			// --hdsl-seed-on 是暗色下更亮的那一档：以前这些 tint 写死成 #8E9BFF，
-			// 于是面板换成橙色系种子色时，侧栏选中/悬停还是蓝的——整体就不像面板。
-			":root { --hdsl-seed: #5C6BC0; --hdsl-seed-on: color-mix(in srgb, var(--hdsl-seed) 55%, white); }",
-			"body { --hdsl-topbar: var(--hdsl-seed); --hdsl-bubble: var(--hdsl-seed); }",
-			"body[data-ds-dark-theme] { --hdsl-topbar: color-mix(in srgb, var(--hdsl-seed) 72%, black); }",
+			// Palette hand-off. The panel resolves its seed into full light/dark
+			// palettes and exports them as `localStorage["hdsl.theme.palette"]`;
+			// `applySeed()` below restates them in a runtime stylesheet as
+			// --hdsl-accent/-topbar/-bubble, so the bar, the user bubble and the
+			// primary buttons are *exactly* the panel's primary/primaryContainer
+			// (seed #E1540C: panel bar #CC4900, a raw-seed mix lands on #E1540C).
+			// The values here are the pre-JS / no-export fallback derived from
+			// the seed alone; the runtime stylesheet overrides them whenever the
+			// export exists.
+			":root {",
+			"  --hdsl-seed: #5C6BC0;",
+			"  --hdsl-accent: var(--hdsl-seed); --hdsl-on-accent: #FFFFFF;",
+			"  --hdsl-topbar: var(--hdsl-seed); --hdsl-on-topbar: #FFFFFF;",
+			"  --hdsl-bubble: var(--hdsl-seed); --hdsl-on-bubble: #F8F6FF;",
+			"}",
+			"body[data-ds-dark-theme] {",
+			"  --hdsl-accent: color-mix(in srgb, var(--hdsl-seed) 55%, white);",
+			"  --hdsl-topbar: color-mix(in srgb, var(--hdsl-seed) 72%, black);",
+			"}",
 			"#hdsl-topbar {",
 			"  flex: 0 0 40px; height: 40px; z-index: 2147483000;",
 			"  display: flex; align-items: center; gap: 10px; padding: 0 12px;",
-			"  background: var(--hdsl-topbar); color: #FFFFFF;",
+			"  background: var(--hdsl-topbar); color: var(--hdsl-on-topbar);",
 			"  font: 600 14px/40px " + FONT_STACK + ";",
 			"  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.18);",
 			"}",
@@ -158,41 +176,43 @@ window.__ModuleLoader__.load({
 			// on a seed-coloured bar it reads as a black sticker.
 			"#hdsl-topbar .hdsl-brand {",
 			"  display: flex; align-items: center; gap: 8px; height: 40px;",
-			"  background: transparent; color: #FFFFFF;",
+			"  background: transparent; color: var(--hdsl-on-topbar);",
 			"}",
 			"#hdsl-topbar .hdsl-brand svg, #hdsl-topbar .hdsl-brand img {",
 			"  max-height: 22px; width: auto; filter: brightness(0) invert(1);",
 			"}",
 			"#hdsl-topbar .hdsl-logo-text {",
-			"  color: #FFFFFF; font-size: 16px; font-weight: 600; letter-spacing: 0.01em; line-height: 1;",
+			"  color: var(--hdsl-on-topbar); font-size: 16px; font-weight: 600; letter-spacing: 0.01em; line-height: 1;",
 			"}",
 			'body.hdsl-topbar-on [class*="sidebarCol"] [class*="logoRow"] { display: none !important; }',
 			// The collapse control is `position: fixed` inside the sidebar; with the
 			// logo row gone it would float over the 新会话 button. Hide it there.
 			'body.hdsl-topbar-on [class*="sidebarCol"] [class*="_toggle"] { display: none !important; }',
 
-			// Buttons: the panel's filled primary action, 4px corners.
+			// Buttons: the panel's filled primary action (primary on onPrimary,
+			// 4px corners); hover deepens the shadow, not the fill — same as
+			// the panel's `.btn-raised`.
 			'[class*="_newSession"] {',
-			"  background: color-mix(in srgb, var(--hdsl-seed) 78%, black) !important;",
-			"  color: #F8F6FF !important;",
+			"  background: var(--hdsl-accent) !important;",
+			"  color: var(--hdsl-on-accent) !important;",
 			"  border: 1px solid transparent !important;",
 			"  border-radius: 4px !important;",
 			"}",
 			'[class*="_newSession"] * { color: inherit !important; }',
-			'[class*="_newSession"]:hover { background: color-mix(in srgb, var(--hdsl-seed) 70%, black) !important; }',
+			'[class*="_newSession"]:hover { box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35) !important; }',
 
-			// User bubble: the panel's solid primary-container with near-white text
-			// and its asymmetric 14/4 corners (`.chat-msg.user .chat-bubble`).
+			// User bubble: the panel's primary-container with on-primary-container
+			// text and its asymmetric 14/4 corners (`.chat-msg.user .chat-bubble`).
 			'[class*="_bubble"] {',
 			"  background: var(--hdsl-bubble) !important;",
-			"  color: #F8F6FF !important;",
+			"  color: var(--hdsl-on-bubble) !important;",
 			"  border-radius: 14px 4px 14px 14px !important;",
 			"}",
 			'[class*="_bubble"] :is(p, span, li, strong, em, a) { color: inherit !important; }',
-			'[class*="_bubble"] code { background: rgba(255, 255, 255, 0.18) !important; color: inherit !important; }',
+			'[class*="_bubble"] code { background: color-mix(in srgb, var(--hdsl-on-bubble) 16%, transparent) !important; color: inherit !important; }',
 			'[class*="_bubble"] a { text-decoration: underline; }',
 
-			"::selection { background: rgba(92, 107, 192, 0.28); }",
+			"::selection { background: color-mix(in srgb, var(--hdsl-accent) 28%, transparent); }",
 		].join("\n");
 
 		/** The panel's current seed, or its default. */
@@ -234,10 +254,73 @@ window.__ModuleLoader__.load({
 			}
 		}
 
-		/** Push the seed into the stylesheet; everything accent-coloured follows. */
+		/** The panel's exported palettes, or null when absent or malformed. */
+		function panelPalette() {
+			let parsed = null;
+			try {
+				parsed = JSON.parse(localStorage.getItem(PALETTE_KEY) || "null");
+			} catch (error) {
+				return null;
+			}
+			const valid = (t) =>
+				t &&
+				typeof t.primary === "string" &&
+				typeof t.onPrimary === "string" &&
+				typeof t.primaryContainer === "string" &&
+				typeof t.onPrimaryContainer === "string";
+			if (!parsed || !valid(parsed.light) || !valid(parsed.dark)) return null;
+			return parsed;
+		}
+
+		/** #RRGGBB → relative luminance, for picking the logo filter on the bar. */
+		function luminance(hex) {
+			const m = /^#?([0-9a-fA-F]{6})$/.exec(String(hex).trim());
+			if (!m) return 1;
+			const n = parseInt(m[1], 16);
+			return (0.2126 * ((n >> 16) & 255) + 0.7152 * ((n >> 8) & 255) + 0.0722 * (n & 255)) / 255;
+		}
+
+		/** The cloned whale mark is dark-on-transparent: silhouette it, then
+		 *  invert only when the bar's own text colour is light. */
+		function logoFilter(onTopbar) {
+			return luminance(onTopbar) > 0.55 ? "brightness(0) invert(1)" : "brightness(0)";
+		}
+
+		const LOGO_SELECTOR = "#hdsl-topbar .hdsl-brand svg, #hdsl-topbar .hdsl-brand img";
+
+		/** Restate the panel's roles under the skin's variable names, verbatim. */
+		function paletteCss(p) {
+			const vars = (t) =>
+				"--hdsl-accent: " + t.primary + "; " +
+				"--hdsl-on-accent: " + t.onPrimary + "; " +
+				"--hdsl-topbar: " + t.primaryContainer + "; " +
+				"--hdsl-on-topbar: " + t.onPrimaryContainer + "; " +
+				"--hdsl-bubble: " + t.primaryContainer + "; " +
+				"--hdsl-on-bubble: " + t.onPrimaryContainer + ";";
+			return (
+				":root { " + vars(p.light) + " }\n" +
+				"body[data-ds-dark-theme] { " + vars(p.dark) + " }\n" +
+				LOGO_SELECTOR + " { filter: " + logoFilter(p.light.onPrimaryContainer) + "; }\n" +
+				"body[data-ds-dark-theme] " + LOGO_SELECTOR + " { filter: " + logoFilter(p.dark.onPrimaryContainer) + "; }"
+			);
+		}
+
+		/** Push the seed and the resolved palette into the stylesheets; every
+		 *  accent-coloured rule follows the variables. */
 		function applySeed() {
 			try {
 				document.documentElement.style.setProperty("--hdsl-seed", panelSeed());
+				let style = document.getElementById(PALETTE_STYLE_ID);
+				if (!style) {
+					style = document.createElement("style");
+					style.id = PALETTE_STYLE_ID;
+					style.setAttribute("data-hdsl-skin", "");
+					document.head.appendChild(style);
+				}
+				const palette = panelPalette();
+				style.textContent = palette
+					? paletteCss(palette)
+					: LOGO_SELECTOR + " { filter: brightness(0) invert(1); }";
 			} catch (error) {
 				// No documentElement: nothing to theme.
 			}
@@ -385,7 +468,7 @@ window.__ModuleLoader__.load({
 				const releaseTokens = ctx.theme.overrideTokens("@nas200-timmy/dsh-hdsl-skin", TOKENS);
 
 				const onStorage = (event) => {
-					if (!event || event.key === null || event.key === SEED_KEY) applySeed();
+					if (!event || event.key === null || event.key === SEED_KEY || event.key === PALETTE_KEY) applySeed();
 					if (!event || event.key === null || event.key === MODE_KEY) applyMode(false);
 					if (!event || event.key === null || event.key === WALLPAPER_KEY) void refresh();
 				};
@@ -440,6 +523,8 @@ window.__ModuleLoader__.load({
 					releaseTokens();
 					context = null;
 					style.remove();
+					const paletteStyle = document.getElementById(PALETTE_STYLE_ID);
+					if (paletteStyle) paletteStyle.remove();
 					try {
 						document.documentElement.style.removeProperty(WALLPAPER_VAR);
 					} catch (error) {

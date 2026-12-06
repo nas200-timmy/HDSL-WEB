@@ -11,16 +11,16 @@ HDSL-web 的第一方皮肤：把 DeepSeek Harness 的**网页界面**换成面�
 | 层面 | 换成 |
 |---|---|
 | 明暗 | 跟随面板的 `hdsl.theme.mode`（light / dark / system）：只在面板侧的值变化时写一次，不覆盖你在 dsh 里的临时切换 |
-| 配色 | 跟随面板的种子色（`localStorage["hdsl.theme.seed"]`）：顶栏、用户气泡、主按钮、强调色**以及侧栏选中/悬停这些 tint** 全部由 `--hdsl-seed` 派生（`color-mix`），底色/文字/描边用面板的 Monet token。0.1.17 之前那批 tint 写死成靛蓝 `rgba(92,107,192,…)`，面板换成橙色系种子色时它们不跟着变，整体就不像面板 |
+| 配色 | 面板把解析好的亮/暗两套 Monet 调色板导出到 `localStorage["hdsl.theme.palette"]`（同源），皮肤**原样取用**：顶栏 = `primaryContainer`、主按钮 = `primary`、用户气泡 = `primaryContainer` + `onPrimaryContainer`，与面板逐色一致；导出缺失时回落到种子色（`hdsl.theme.seed`）+ `color-mix` 近似。0.1.17 及之前直接用种子色近似，顶栏/按钮比面板亮一个色调（种子 `#E1540C`：面板顶栏 `#CC4900`，近似出来是 `#E1540C`），肉眼能看出偏色 |
 | 材质 | 画布透明、层 1/2/3 与侧栏改成半透明（浅色 0.86–0.94，暗色 0.82–0.90），让壁纸透出来 |
 | 圆角 | HMCL 的紧凑尺度：`sm/md/lg/xl/panel` = 4/6/8/10/8 px，取代 harness 默认的 12 px |
 | 字体 | 面板的 CJK 字体栈（Noto Sans CJK SC → 思源 → 微软雅黑 → system-ui） |
 | 背景 | 面板当前壁纸；取不到时回落面板默认壁纸，再取不到就是一套静态渐变（浅/深各一套） |
-| 顶栏 | 面板的 40px **全宽**条：颜色 = 面板种子色；左侧是 dsh 的鲸鱼标志（反相白）+ 皮肤自己写的「deepseek」字样，**不带 HARNESS 徽章**、无白底板；侧栏原来的 logo 行与折叠控件隐藏，避免压住「新会话」 |
+| 顶栏 | 面板的 40px **全宽**条：颜色 = 面板 `primaryContainer`（调色板接力，见上）；左侧是 dsh 的鲸鱼标志（按顶栏文字色决定反白还是保持深色）+ 皮肤自己写的「deepseek」字样，**不带 HARNESS 徽章**、无白底板；侧栏原来的 logo 行与折叠控件隐藏，避免压住「新会话」 |
 | 侧栏 | 保持 dsh 自己的布局（可拖拽、原填充）——配色与圆角跟 token 走 |
-| 按钮 | 主操作（新建会话）用面板的实心主色 `#4352A5` + 白字 + 4px 圆角 |
+| 按钮 | 主操作（新建会话）= 面板 `primary` 实心 + `onPrimary` 字 + 4px 圆角，悬停只加深阴影（同面板 `.btn-raised`） |
 | 会话 | 保持 dsh 自己的行（卡片方案已按反馈撤掉） |
-| 用户气泡 | 面板的实心靛蓝气泡 + 近白文字 + `14px 4px 14px 14px` 圆角 |
+| 用户气泡 | 面板的 `primaryContainer` 气泡 + `onPrimaryContainer` 文字 + `14px 4px 14px 14px` 圆角 |
 
 输入框**刻意不改**：harness 自己的卡片比面板的 12px 框更贴这套布局。
 

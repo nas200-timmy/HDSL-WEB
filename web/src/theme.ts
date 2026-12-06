@@ -143,6 +143,12 @@ function declarations(p: Palette): string {
   return lines.join("\n  ");
 }
 
+/// 解析后的调色板同时写进 localStorage：dsh 实例网页里的第一方皮肤与本页同源，
+/// 但读不到本页的 CSS 变量，只能读 localStorage。皮肤原样取用这份角色色值，
+/// 两边颜色由构造保证一致——之前皮肤拿种子色自己用 color-mix 近似，顶栏/按钮
+/// 与面板的 primary/primaryContainer 差着一个色调，肉眼能看出发偏。
+const PALETTE_KEY = "hdsl.theme.palette";
+
 /// 按当前种子重算亮/暗两套调色板并写进运行时样式表（覆盖 monet.css 里的同名字段）。
 /// 换种子色就是重跑这一个函数——所有 `--monet-*` 消费者（卡片、按钮、侧栏、图表）
 /// 跟着 CSS 变量一起变，不需要任何组件配合。
@@ -158,8 +164,20 @@ function applySeed(): void {
       document.head.appendChild(style);
     }
     style.textContent = `:root {\n  ${declarations(light)}\n}\n[data-theme="dark"] {\n  ${declarations(dark)}\n}`;
+    if (light.primary && dark.primary) {
+      localStorage.setItem(PALETTE_KEY, JSON.stringify({ seed, light, dark }));
+    } else {
+      // 库私有结构变了导致空调色板时，宁可让皮肤走它自己的种子兜底，
+      // 也不留一份与面板实际显示不符的旧导出。
+      localStorage.removeItem(PALETTE_KEY);
+    }
   } catch {
-    // 生成失败时回落到 monet.css 内嵌的默认值（与库输出一致）
+    // 生成失败时回落到 monet.css 内嵌的默认值（与库输出一致）；导出同步清掉。
+    try {
+      localStorage.removeItem(PALETTE_KEY);
+    } catch {
+      // localStorage 不可用（隐私模式）时皮肤自有兜底，这里不放大故障。
+    }
   }
   applyResolvedTheme();
 }

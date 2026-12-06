@@ -87,7 +87,7 @@ function classList() {
 	};
 }
 
-function stubEnvironment({ wallpaper = "custom-1", list, failFetch = false, dom, computedStyle } = {}) {
+function stubEnvironment({ wallpaper = "custom-1", list, failFetch = false, dom, computedStyle, palette = null } = {}) {
 	const listeners = { window: new Map(), document: new Map() };
 	const elements = [];
 	const variables = new Map();
@@ -219,7 +219,9 @@ function stubEnvironment({ wallpaper = "custom-1", list, failFetch = false, dom,
 			location: { origin: "https://panel.example" },
 			localStorage: {
 				getItem(key) {
-					return key === "hdsl.wallpaper" ? wallpaper : null;
+					if (key === "hdsl.wallpaper") return wallpaper;
+					if (key === "hdsl.theme.palette" && palette) return JSON.stringify(palette);
+					return null;
 				},
 			},
 			fetch,
@@ -330,7 +332,7 @@ check("stacks a per-mode token layer", () => {
 		truthy(value.light, `${token}.light`);
 		truthy(value.dark, `${token}.dark`);
 		if (token === "--dsw-alias-state-business-primary") {
-			includes(value.light, "var(--hdsl-seed)", "accent follows the panel seed");
+			includes(value.light, "var(--hdsl-accent)", "accent follows the panel palette");
 		}
 	}
 });
@@ -368,6 +370,37 @@ check("applies the panel's selected wallpaper", () => {
 		'url("https://panel.example/api/wallpapers/custom-1")',
 		"wallpaper variable",
 	);
+});
+
+// The whole point of the palette export: the bar/bubble/accent must be the
+// panel's resolved roles, not a color-mix approximation of the raw seed.
+const handed = stubEnvironment({
+	list,
+	palette: {
+		seed: "#E1540C",
+		light: { primary: "#A33800", onPrimary: "#FFFFFF", primaryContainer: "#CC4900", onPrimaryContainer: "#FFFBFF" },
+		dark: { primary: "#FFB599", onPrimary: "#5A1B00", primaryContainer: "#F5621D", onPrimaryContainer: "#350D00" },
+	},
+});
+const handedRun = await runClient(handed);
+
+check("restates the panel's exported palette verbatim", () => {
+	const style = handed.elements.find((node) => node.id === "hdsl-skin-palette");
+	truthy(style, "palette style element");
+	truthy(style.appended, "palette style appended");
+	includes(style.textContent, "--hdsl-topbar: #CC4900", "top bar is the panel's primaryContainer");
+	includes(style.textContent, "--hdsl-accent: #A33800", "accent is the panel's primary");
+	includes(style.textContent, "--hdsl-bubble: #CC4900", "bubble is the panel's primaryContainer");
+	includes(style.textContent, "--hdsl-on-bubble: #FFFBFF", "bubble text is onPrimaryContainer");
+	includes(style.textContent, "body[data-ds-dark-theme]", "dark palette block");
+	includes(style.textContent, "--hdsl-topbar: #F5621D", "dark top bar");
+	// #FFFBFF is light → the cloned mark is inverted to white on the light bar…
+	includes(style.textContent, "filter: brightness(0) invert(1);", "light-mode logo inverted");
+	// …but #350D00 is dark text on a bright bar: no inversion there.
+	includes(style.textContent, "filter: brightness(0);", "dark-mode logo stays dark");
+	handedRun.ctx.cleanup();
+	truthy(style.removed, "palette style removed on dispose");
+	handedRun.restore();
 });
 
 check("dispose removes the stylesheet, the variable and the token layer", () => {
