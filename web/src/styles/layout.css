@@ -590,48 +590,19 @@ button.titlebar-icon:hover {
   opacity: 0.75;
   white-space: nowrap;
 }
-/* 终端右键菜单：原生菜单不可靠（Windows 深色主题下实测弹不出来 / 「复制」是灰的），
-   复制逻辑本来就在页面里，菜单也自己画。位置由事件坐标决定，fixed 贴视口。 */
-.terminal-ctx-menu {
+/* 右键菜单用的选区镜像：xterm 画在 canvas 上，浏览器看不见它的选区，菜单里的
+   「复制 / 搜索」就无从下手。把选中文本放进一个 1px 的透明元素并选中它，浏览器
+   菜单才有内容可用（「搜索」只认文档选区，输入框语义够不着）。不参与布局、
+   不接收事件，活到菜单关掉之后由脚本删除。 */
+.terminal-selection-mirror {
   position: fixed;
-  z-index: 130;
-  min-width: 184px;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 4px;
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  border-radius: 8px;
-  background: #23232a;
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.5);
-}
-.terminal-ctx-item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 6px 10px;
-  border: 0;
-  border-radius: 5px;
-  background: transparent;
-  color: #e6e1e5;
-  font: inherit;
-  font-size: 12px;
-  text-align: left;
-  cursor: pointer;
-}
-.terminal-ctx-item:hover:not(:disabled) {
-  background: var(--monet-primary);
-  color: var(--monet-on-primary);
-}
-.terminal-ctx-item:disabled {
-  opacity: 0.4;
-  cursor: default;
-}
-.terminal-ctx-meta {
-  font-size: 11px;
-  opacity: 0.65;
-  white-space: nowrap;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+  user-select: text;
+  white-space: pre;
 }
 /* 「TUI 有没有接管鼠标」的可见状态：判断「切回鼠标模式后 TUI 不动」是谁的问题，
    全靠它——没接管时本来就没有鼠标可响应。 */

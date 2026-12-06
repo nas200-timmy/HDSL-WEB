@@ -5,7 +5,7 @@ import {
   shouldBlockForContextMenu,
   shouldReplayAsSelection,
   shouldScrollLocally,
-  shouldShowContextMenu,
+  shouldTakeOverRightClick,
   writeSelectMode,
   type MouseLike,
   type SelectState,
@@ -116,15 +116,15 @@ test("选择模式下右键只挡转发、不挡浏览器菜单", () => {
   assert.equal(shouldBlockForContextMenu(rightDown, state({ replaying: true }), true), false);
 });
 
-test("右键菜单：选择模式或有选区时自己弹，鼠标模式下还给程序", () => {
-  // 选择模式：右键就该出「复制/粘贴/全选」，不管有没有选区。
-  assert.equal(shouldShowContextMenu(state(), false), true);
-  // 鼠标模式下手上还留着选区（Shift 临时框选出来的）：也接管，否则复制无路可走。
-  assert.equal(shouldShowContextMenu(state({ selectMode: false }), true), true);
+test("右键交给浏览器菜单：选择模式或有选区时接管，鼠标模式下还给程序", () => {
+  // 选择模式：右键归浏览器菜单（复制 / 搜索 / 粘贴）。
+  assert.equal(shouldTakeOverRightClick(state(), false), true);
+  // 鼠标模式下还留着 Shift 框选出来的选区：也接管，否则菜单里没有可复制的选区。
+  assert.equal(shouldTakeOverRightClick(state({ selectMode: false }), true), true);
   // 鼠标模式 + 没选区：右键是程序的东西，别抢。
-  assert.equal(shouldShowContextMenu(state({ selectMode: false }), false), false);
-  // 程序没接管鼠标时不算「机器在动」，选择模式照样弹。
-  assert.equal(shouldShowContextMenu(state({ tracking: false }), false), true);
-  // 自己重放事件期间不弹，免得框选时每一下都冒菜单。
-  assert.equal(shouldShowContextMenu(state({ replaying: true }), true), false);
+  assert.equal(shouldTakeOverRightClick(state({ selectMode: false }), false), false);
+  // 程序有没有接管鼠标不影响这一条：选择模式照样接管。
+  assert.equal(shouldTakeOverRightClick(state({ tracking: false }), false), true);
+  // 自己重放事件期间不接管，免得框选时每一下都去动选区。
+  assert.equal(shouldTakeOverRightClick(state({ replaying: true }), true), false);
 });

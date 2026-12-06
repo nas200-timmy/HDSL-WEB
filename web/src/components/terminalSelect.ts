@@ -46,38 +46,39 @@ export function shouldReplayAsSelection(event: MouseLike, state: SelectState): b
 }
 
 /**
+ * 右键要不要交给浏览器的菜单（而不是程序）。
+ *
+ * 浏览器菜单里的「复制 / 搜索 / 粘贴」才是用户要的：搜索用的是**文档选区**，而 xterm
+ * 画在 canvas 上，它的选区浏览器看不见——菜单里因此没有「搜索」，「复制」也拿不到内容
+ * （xterm 的 `rightClickHandler` 只把文本塞进隐藏 textarea，那是输入框语义，够不着搜索）。
+ * 所以在 contextmenu 时要把选区镜像成一个真实 DOM 选区，浏览器菜单才有东西可用。
+ *
+ * 条件是「选择模式」或「手上确实有选区」：鼠标模式下没选区的右键是程序的东西
+ * （有的 TUI 拿它开自己的菜单），不该被我们抢走。
+ */
+export function shouldTakeOverRightClick(state: SelectState, hasSelection: boolean): boolean {
+  if (state.replaying) return false;
+  return state.selectMode || hasSelection;
+}
+
+/**
  * 右键的 mousedown 要不要拦下来（不转发给程序）。
  *
  * 程序收到右键会重绘，选区在菜单弹出来之前就没了（实测现象：「想右键复制，结果他
- * 刷新了」）。所以凡是右键要由我们接管的情况（见 `shouldShowContextMenu`），
- * mousedown 都不能漏给程序。这里不再单独判断模式：两处条件必须一致，否则会出现
- * 「菜单弹了但选区已经被清掉」这种只有一半生效的状态。
+ * 刷新了」）。所以凡是要交给浏览器菜单的情况（见 `shouldTakeOverRightClick`），
+ * mousedown 都不能漏给程序。两处条件必须同源，否则会出现「菜单弹了但选区已经被
+ * 清掉」这种只有一半生效的状态。
  *
- * 只拦 mousedown：mouseup 照常走，contextmenu 也照常派发（由我们自己 preventDefault）。
+ * 只拦 mousedown：mouseup 与 contextmenu 照常派发——contextmenu 正是浏览器建菜单
+ * 的那一刻，我们要在里面镜像选区，不能拦。
  */
 export function shouldBlockForContextMenu(
   event: MouseLike,
   state: SelectState,
   hasSelection: boolean,
 ): boolean {
-  return shouldShowContextMenu(state, hasSelection)
+  return shouldTakeOverRightClick(state, hasSelection)
       && event.type === "mousedown" && event.button === 2;
-}
-
-/**
- * 右键要不要弹我们自己的菜单。
- *
- * 原本指望浏览器的原生菜单：xterm 的 `rightClickHandler` 会把选区塞进隐藏 textarea，
- * 菜单里的「复制」就拿到内容了。实测（Windows + 深色主题）右键根本没反应——原生菜单
- * 要么不弹，要么弹出来「复制」是灰的，这条路不可控。既然复制逻辑本来就在页面里，
- * 就把菜单也画在页面里：复制/粘贴/全选都自己干，不依赖浏览器实现差异。
- *
- * 只在「选择模式」或者「手上确实有选区」时接管：鼠标模式下右键是程序的东西
- * （有的 TUI 拿它开自己的菜单），不该被我们抢走。
- */
-export function shouldShowContextMenu(state: SelectState, hasSelection: boolean): boolean {
-  if (state.replaying) return false;
-  return state.selectMode || hasSelection;
 }
 
 /** 滚轮要不要拦下来自己滚回滚区（而不是发给程序）。 */

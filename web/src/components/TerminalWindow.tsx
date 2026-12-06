@@ -11,7 +11,6 @@ import {
   shouldBlockForContextMenu,
   shouldReplayAsSelection,
   shouldScrollLocally,
-  shouldShowContextMenu,
   writeSelectMode,
 } from "./terminalSelect";
 import { Dialog } from "./Dialog";
@@ -136,15 +135,6 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
   const writeParsedRef = useRef<{ dispose: () => void } | null>(null);
   /** 上一次写进剪贴板的选区文本：同一段不重复复制。 */
   const lastCopiedRef = useRef("");
-  /**
-   * 右键菜单：位置用视口坐标，`text` 是**打开那一刻**的选区快照。
-   * 快照是必须的——TUI 一直在重绘，菜单还开着的时候选区就没了，等到点「复制」
-   * 再去读 `term.getSelection()` 会拿到空串。
-   */
-  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; text: string } | null>(null);
-  const ctxMenuRef = useRef<HTMLDivElement>(null);
-  /** 上次弹菜单的时间戳：contextmenu 与右键松开两条路都通，用它去重。 */
-  const ctxStampRef = useRef(0);
   /** 程序当前有没有接管鼠标（term.modes.mouseTrackingMode !== "none"）。
    *  这是判断「切回鼠标模式后 TUI 怎么不动」的关键：它没接管的话，本来就没有鼠标可响应。 */
   const [tracking, setTracking] = useState(false);
@@ -179,7 +169,6 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
     writeParsedRef.current = null;
     trackingRef.current = false;
     setTracking(false);
-    setCtxMenu(null);
     if (copyHintTimerRef.current !== null) {
       window.clearTimeout(copyHintTimerRef.current);
       copyHintTimerRef.current = null;
@@ -214,33 +203,6 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
     if (!selectMode) termRef.current?.clearSelection();
   }, [selectMode]);
 
-  // 右键菜单开着时：点别处、Esc、滚轮、改窗口大小都关掉。
-  useEffect(() => {
-    if (!ctxMenu) return;
-    const onDown = (event: MouseEvent) => {
-      if (ctxMenuRef.current?.contains(event.target as Node)) return;
-      setCtxMenu(null);
-    };
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      // Esc 不能漏进 TUI：在那边它是「取消当前操作」，菜单只是关掉而已。
-      event.preventDefault();
-      event.stopPropagation();
-      setCtxMenu(null);
-    };
-    const close = () => setCtxMenu(null);
-    window.addEventListener("mousedown", onDown, true);
-    window.addEventListener("keydown", onKey, true);
-    window.addEventListener("wheel", close, true);
-    window.addEventListener("resize", close);
-    return () => {
-      window.removeEventListener("mousedown", onDown, true);
-      window.removeEventListener("keydown", onKey, true);
-      window.removeEventListener("wheel", close, true);
-      window.removeEventListener("resize", close);
-    };
-  }, [ctxMenu]);
-
   /** 把一段文本写进剪贴板；空文本提示一句，不静默失败。 */
   const copyText = useCallback(async (text: string) => {
     if (!text) {
@@ -272,19 +234,6 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
   const copySelection = useCallback(async () => {
     await copyText(termRef.current?.getSelection() ?? "");
   }, [copyText]);
-
-  /** 粘贴：读剪贴板再交给 xterm，等同于用户按 Ctrl+V（含 bracketed paste 处理）。 */
-  const pasteClipboard = useCallback(async () => {
-    try {
-      const text = await navigator.clipboard.readText();
-      if (text) termRef.current?.paste(text);
-    } catch {
-      // 读剪贴板要么需要权限、要么需要用户手势；拒绝时提示走键盘，不假装成功。
-      setCopyHint(I18N["terminal.paste.denied"]);
-      if (copyHintTimerRef.current !== null) window.clearTimeout(copyHintTimerRef.current);
-      copyHintTimerRef.current = window.setTimeout(() => setCopyHint(""), 2500);
-    }
-  }, []);
 
   const connect = useCallback(async (data: TerminalOpen) => {
     const { Terminal } = await import("@xterm/xterm");
@@ -385,47 +334,50 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
           void copySelection();
         }, 0);
       }
-      if (event.type === "mouseup" && event.button === 2) {
-        // 兜底：contextmenu 正常会先到，到了就由它弹菜单（时间戳挡住这里）。
-        // 有的浏览器/策略下右键既不弹原生菜单也不派发 contextmenu，那时只能靠
-        // 松开这一下——否则右键等于完全没有反馈。
-        const { clientX, clientY } = event;
-        window.setTimeout(() => {
-          if (termRef.current !== term) return;
-          if (Date.now() - ctxStampRef.current < 500) return;
-          if (!shouldShowContextMenu(selectState(), term.hasSelection())) return;
-          openContextMenu(clientX, clientY);
-        }, 0);
-      }
     };
-    /** 在视口坐标 (clientX, clientY) 处弹菜单；选区内容当场快照下来。 */
-    const openContextMenu = (clientX: number, clientY: number) => {
-      ctxStampRef.current = Date.now();
-      // 估算尺寸只为了把菜单推回视口内；真实尺寸由 CSS 决定，差几个像素无所谓。
-      const width = 184;
-      const height = 128;
-      const pad = 8;
-      setCtxMenu({
-        x: Math.max(pad, Math.min(clientX, window.innerWidth - width - pad)),
-        y: Math.max(pad, Math.min(clientY, window.innerHeight - height - pad)),
-        text: term.getSelection(),
-      });
+    // 右键：把 xterm 的选区**镜像成真实 DOM 选区**，浏览器的菜单才有东西可用。
+    //
+    // xterm 画在 canvas 上，它的选区浏览器看不见，所以菜单里没有「搜索」，
+    // 「复制」也拿不到内容。xterm 自己的 rightClickHandler 只把文本塞进隐藏
+    // textarea 再 select()——那是输入框语义，最多让「复制」可用，永远不会有
+    // 「搜索」（实测 Edge 的菜单就是这样：有复制、没有搜索）。
+    //
+    // 所以在它之后（冒泡阶段，host 是 .xterm 的祖先）再覆盖一次：普通元素 +
+    // Range 选区 = 浏览器认得的文本选区，「复制」与「搜索」都按它来。
+    const mirrorSelection = (event: MouseEvent) => {
+      if (replayingRef.current || !term.hasSelection()) return;
+      const text = term.getSelection();
+      if (!text) return;
+      const mirror = document.createElement("div");
+      mirror.className = "terminal-selection-mirror";
+      mirror.textContent = text;
+      // 放在指针处只为让「选中的是这里」这件事对得上；1px + 透明，不参与布局。
+      mirror.style.left = `${event.clientX}px`;
+      mirror.style.top = `${event.clientY}px`;
+      document.body.appendChild(mirror);
+      const range = document.createRange();
+      range.selectNodeContents(mirror);
+      const selection = window.getSelection();
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+      // 不能立刻删：浏览器是在 contextmenu 处理完之后才读选区建菜单的。
+      // 活到下一次按下鼠标 / 窗口失焦，兜底 60 秒。
+      const drop = () => {
+        window.clearTimeout(timer);
+        window.removeEventListener("mousedown", drop, true);
+        window.removeEventListener("blur", drop);
+        mirror.remove();
+      };
+      const timer = window.setTimeout(drop, 60_000);
+      window.addEventListener("mousedown", drop, true);
+      window.addEventListener("blur", drop);
     };
-    // 右键菜单自己画：原生菜单在 Windows 深色主题下实测弹不出来（或者弹出来
-    // 「复制」是灰的），复制这条路不能靠它。preventDefault 同时把原生菜单按住，
-    // 免得哪天原生菜单又正常了，两层菜单叠在一起。
-    const onContextMenu = (event: MouseEvent) => {
-      if (!shouldShowContextMenu(selectState(), term.hasSelection())) return;
-      event.preventDefault();
-      event.stopPropagation();
-      openContextMenu(event.clientX, event.clientY);
-    };
-    host.addEventListener("contextmenu", onContextMenu, true);
+    host.addEventListener("contextmenu", mirrorSelection);
     const MOUSE_EVENTS = ["mousedown", "mousemove", "mouseup"] as const;
     for (const type of MOUSE_EVENTS) host.addEventListener(type, onMouse, true);
     mouseCleanupRef.current = () => {
       for (const type of MOUSE_EVENTS) host.removeEventListener(type, onMouse, true);
-      host.removeEventListener("contextmenu", onContextMenu, true);
+      host.removeEventListener("contextmenu", mirrorSelection);
     };
     term.attachCustomWheelEventHandler((event) => {
       if (!shouldScrollLocally(selectState())) return true;
@@ -1146,61 +1098,6 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
           </button>
         </div>
       </div>
-
-      {ctxMenu && (
-        <div
-          className="terminal-ctx-menu"
-          ref={ctxMenuRef}
-          style={{ left: ctxMenu.x, top: ctxMenu.y }}
-          role="menu"
-          aria-label={I18N["terminal.ctx.label"]}
-          // 菜单里再按右键不该冒出新菜单，也不该弹原生菜单。
-          onContextMenu={(event) => event.preventDefault()}
-        >
-          <button
-            type="button"
-            role="menuitem"
-            className="terminal-ctx-item"
-            disabled={!ctxMenu.text}
-            onClick={() => {
-              const text = ctxMenu.text;
-              setCtxMenu(null);
-              void copyText(text);
-            }}
-          >
-            {I18N["terminal.ctx.copy"]}
-            <span className="terminal-ctx-meta">
-              {ctxMenu.text
-                ? `${ctxMenu.text.length} 字`
-                : I18N["terminal.ctx.empty"]}
-            </span>
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            className="terminal-ctx-item"
-            onClick={() => {
-              setCtxMenu(null);
-              void pasteClipboard();
-              termRef.current?.focus();
-            }}
-          >
-            {I18N["terminal.ctx.paste"]}
-            <span className="terminal-ctx-meta">Ctrl+V</span>
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            className="terminal-ctx-item"
-            onClick={() => {
-              termRef.current?.selectAll();
-              setCtxMenu(null);
-            }}
-          >
-            {I18N["terminal.ctx.selectAll"]}
-          </button>
-        </div>
-      )}
     </div>
   );
 }
