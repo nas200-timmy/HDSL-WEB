@@ -226,6 +226,11 @@
   `dsh plugin --profile web add file:<tgz>` 一条命令即可启用。
 - `scripts/check.mjs` 在桩 DOM 里真的执行 factory 与 `apply()`：注册名、双模式 token、
   样式表、按选中 id 应用壁纸、面板缺席时回落、dispose 回收，全部断言。
+- 0.1.1：第一版看得到壁纸、看不到种子色——组件读的强调色是
+  `--dsw-alias-state-business-primary`（发送键、链接、选中行），而 `brand-primary`
+  只是别处的别名。同时 `--dsw-specific-sidebar-fill` 被 frame、侧栏列、侧栏根**三层**
+  各画一遍，0.86 的 alpha 叠起来就是一条纯白侧栏；现在从 0.34 起，壁纸上加一层 0.55
+  的同色洗（深色 0.62），侧栏补 `backdrop-filter`，选中/悬停改成种子色药丸。
 - 顺带修正：第一方插件的 tarball staging 此前漏了 `NOTICE`（GPL 分发要求它在包里），
   现在 `include(...)` 补上，两个终端插件的包里也会带上。
 

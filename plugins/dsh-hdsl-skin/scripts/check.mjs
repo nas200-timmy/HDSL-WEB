@@ -263,7 +263,17 @@ check("waits for the theme service", () => {
 check("stacks a per-mode token layer", () => {
 	truthy(run.captured.tokens, "tokens captured");
 	equal(run.captured.source, pkg.name, "override source");
-	for (const token of ["--dsw-alias-bg-layer-1", "--dsw-alias-brand-primary", "--dsw-radius-md"]) {
+	for (const token of [
+		"--dsw-alias-bg-layer-1",
+		"--dsw-alias-brand-primary",
+		// The accent the components actually read: the send button, links and
+		// active rows. Overriding only `brand-primary` is what made the first
+		// build look untouched.
+		"--dsw-alias-state-business-primary",
+		"--dsw-specific-bubble",
+		"--dsw-specific-sidebar-fill",
+		"--dsw-radius-md",
+	]) {
 		const value = run.captured.tokens[token];
 		truthy(value, `${token} present`);
 		truthy(value.light, `${token}.light`);
@@ -277,7 +287,9 @@ check("injects one stylesheet that owns the wallpaper", () => {
 	truthy(style.appended, "style appended");
 	equal(style.attributes.get("data-hdsl-skin"), "", "style marker");
 	includes(style.textContent, "--hdsl-skin-wallpaper", "wallpaper variable");
+	includes(style.textContent, "--hdsl-skin-wash", "wallpaper wash");
 	includes(style.textContent, "body[data-ds-dark-theme]", "dark fallback");
+	includes(style.textContent, "backdrop-filter", "sidebar frost");
 });
 
 check("applies the panel's selected wallpaper", () => {

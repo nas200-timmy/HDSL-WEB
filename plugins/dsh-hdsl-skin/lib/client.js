@@ -30,31 +30,63 @@ window.__ModuleLoader__.load({
 		const FONT_STACK =
 			'"Noto Sans CJK SC", "Noto Sans SC", "Source Han Sans SC", "Microsoft YaHei", system-ui, -apple-system, "Segoe UI", sans-serif';
 
-		/** One `{ light, dark }` pair per token — the service rejects a bare string. */
+		/**
+		 * One `{ light, dark }` pair per token — the service rejects a bare string.
+		 *
+		 * The names are the ones the components actually read, not the ones the
+		 * palette happens to define: the accent is `state-business-primary` (the
+		 * send button, links, active rows) and the frosted surfaces are the
+		 * `specific-*` tokens, while `bg-layer-*` only dresses dialogs and cards.
+		 * Fills are deliberately low-alpha: the app frame, the sidebar column and
+		 * the sidebar root each paint `specific-sidebar-fill`, so three 0.34
+		 * layers compose to a readable ~0.71 glass instead of three 0.86 whites.
+		 */
 		const TOKENS = {
-			// Canvas and surfaces: the wallpaper lives on `body`, so every layer
-			// above it becomes translucent rather than opaque.
-			"--dsw-alias-bg-base": { light: "transparent", dark: "transparent" },
-			"--dsw-alias-bg-layer-1": { light: "rgba(251,248,255,0.86)", dark: "rgba(18,19,24,0.82)" },
-			"--dsw-alias-bg-layer-2": { light: "rgba(245,242,250,0.90)", dark: "rgba(31,31,37,0.86)" },
-			"--dsw-alias-bg-layer-3": { light: "rgba(239,237,245,0.94)", dark: "rgba(38,38,45,0.90)" },
-			"--dsw-alias-bg-overlay": { light: "rgba(251,248,255,0.92)", dark: "rgba(18,19,24,0.92)" },
-			"--dsw-specific-sidebar-fill": { light: "rgba(251,248,255,0.74)", dark: "rgba(18,19,24,0.66)" },
-
-			// Text and lines: Monet on-surface / on-surface-variant / outline.
-			"--dsw-alias-label-primary": { light: "#1B1B21", dark: "#E3E1E9" },
-			"--dsw-alias-label-secondary": { light: "#454651", dark: "#C7C5D0" },
-			"--dsw-alias-label-dimmed": { light: "rgba(69,70,81,0.62)", dark: "rgba(199,197,208,0.62)" },
-			"--dsw-alias-border-l1": { light: "rgba(118,118,131,0.18)", dark: "rgba(199,197,208,0.14)" },
-			"--dsw-alias-border-l2": { light: "rgba(118,118,131,0.30)", dark: "rgba(199,197,208,0.26)" },
-
-			// Accent: the panel's seed #5C6BC0 (indigo), primary #4352A5.
-			"--dsw-alias-brand-primary": { light: "#5C6BC0", dark: "#BAC3FF" },
-			"--dsw-alias-brand-primary-invert": { light: "#FFFFFF", dark: "#101432" },
+			// Accent: the panel's seed #5C6BC0, primary #4352A5.
+			"--dsw-alias-state-business-primary": { light: "#4E5CBF", dark: "#8E9BFF" },
+			"--dsw-alias-state-business-tertiary": { light: "rgba(92,107,192,0.16)", dark: "rgba(142,155,255,0.18)" },
+			"--dsw-alias-brand-primary": { light: "#5C6BC0", dark: "#B9C2FF" },
+			"--dsw-alias-brand-text": { light: "#3B4A9E", dark: "#C9D0FF" },
 			"--dsw-alias-button-primary-fill": { light: "#4352A5", dark: "#4E5CBF" },
 			"--dsw-alias-button-primary-hover": { light: "#4E5CBF", dark: "#5C6BC0" },
-			"--dsw-alias-interactive-bg-hover": { light: "rgba(92,107,192,0.08)", dark: "rgba(186,195,255,0.12)" },
-			"--dsw-alias-interactive-bg-active": { light: "rgba(92,107,192,0.14)", dark: "rgba(186,195,255,0.20)" },
+			"--dsw-alias-label-primary-inverted": { light: "#FFFFFF", dark: "#0F1230" },
+
+			// Canvas and glass. `bg-base` is the content column behind the
+			// conversation; `specific-sidebar-fill` is painted by the frame *and*
+			// the sidebar, hence the low alpha.
+			"--dsw-alias-bg-base": { light: "rgba(251,248,255,0.45)", dark: "rgba(16,17,24,0.52)" },
+			"--dsw-alias-bg-layer-1": { light: "rgba(251,248,255,0.72)", dark: "rgba(22,23,31,0.68)" },
+			"--dsw-alias-bg-layer-2": { light: "rgba(246,243,252,0.80)", dark: "rgba(28,28,37,0.74)" },
+			"--dsw-alias-bg-layer-3": { light: "rgba(240,237,248,0.86)", dark: "rgba(35,35,45,0.80)" },
+			"--dsw-alias-bg-overlay": { light: "rgba(251,248,255,0.92)", dark: "rgba(16,17,24,0.92)" },
+			"--dsw-specific-sidebar-fill": { light: "rgba(250,249,255,0.34)", dark: "rgba(14,15,24,0.40)" },
+			"--dsw-specific-bubble": { light: "rgba(92,107,192,0.12)", dark: "rgba(142,155,255,0.14)" },
+			"--dsw-specific-bubble-highlight": { light: "rgba(92,107,192,0.20)", dark: "rgba(142,155,255,0.22)" },
+			"--dsw-specific-input-major": { light: "rgba(255,255,255,0.70)", dark: "rgba(24,25,34,0.70)" },
+			"--dsw-specific-tip": { light: "rgba(244,242,252,0.90)", dark: "rgba(30,30,40,0.90)" },
+			"--dsw-specific-menu": { light: "rgba(255,255,255,0.80)", dark: "rgba(26,27,36,0.80)" },
+			"--dsw-menu-surface-fill": { light: "rgba(255,255,255,0.80)", dark: "rgba(26,27,36,0.80)" },
+			"--dsw-menu-backdrop-filter": { light: "blur(28px) saturate(160%)", dark: "blur(28px) saturate(160%)" },
+
+			// Sidebar rows: the panel's tinted pills instead of flat grey blocks.
+			"--dsw-specific-sidebar-nav-item-active": { light: "rgba(92,107,192,0.16)", dark: "rgba(142,155,255,0.16)" },
+			"--dsw-specific-sidebar-nav-item-active-accent": { light: "rgba(92,107,192,0.10)", dark: "rgba(142,155,255,0.12)" },
+			"--dsw-specific-sidebar-nav-item-hover": { light: "rgba(92,107,192,0.08)", dark: "rgba(142,155,255,0.10)" },
+
+			// Text and lines: Monet on-surface / on-surface-variant / outline.
+			"--dsw-alias-label-primary": { light: "#1B1B21", dark: "#E7E5EE" },
+			"--dsw-alias-label-secondary": { light: "#454651", dark: "#C6C4D0" },
+			"--dsw-alias-label-tertiary": { light: "#5B5C68", dark: "#B4B2BF" },
+			"--dsw-alias-label-caption": { light: "#767683", dark: "#8F909D" },
+			"--dsw-alias-label-dimmed": { light: "rgba(69,70,81,0.62)", dark: "rgba(199,197,208,0.62)" },
+			"--dsw-alias-border-l1": { light: "rgba(93,96,128,0.16)", dark: "rgba(199,197,208,0.12)" },
+			"--dsw-alias-border-l2": { light: "rgba(93,96,128,0.28)", dark: "rgba(199,197,208,0.22)" },
+			"--dsw-alias-border-l3": { light: "rgba(40,42,60,0.12)", dark: "rgba(255,255,255,0.16)" },
+			"--dsw-alias-separator-primary": { light: "rgba(93,96,128,0.16)", dark: "rgba(199,197,208,0.12)" },
+			"--dsw-alias-interactive-bg-hover": { light: "rgba(92,107,192,0.08)", dark: "rgba(142,155,255,0.10)" },
+			"--dsw-alias-interactive-bg-hover-solid": { light: "rgba(92,107,192,0.10)", dark: "rgba(142,155,255,0.12)" },
+			"--dsw-alias-interactive-bg-active": { light: "rgba(92,107,192,0.14)", dark: "rgba(142,155,255,0.16)" },
+			"--dsw-alias-markdown-code-block": { light: "rgba(244,242,252,0.72)", dark: "rgba(26,26,34,0.72)" },
 
 			// HMCL's tighter corner scale (4–10px, not the harness's 12px).
 			"--dsw-radius-sm": { light: "4px", dark: "4px" },
@@ -65,21 +97,31 @@ window.__ModuleLoader__.load({
 
 			// Typography: the panel's CJK-first stack, body and code roles.
 			"--dsw-font-family": { light: FONT_STACK, dark: FONT_STACK },
+			"--dsw-font-family-brand": { light: FONT_STACK, dark: FONT_STACK },
 			"--dsh-font-family-text-default": { light: FONT_STACK, dark: FONT_STACK },
 		};
 
 		const STYLE_TEXT = [
 			"html, body { background-color: transparent !important; }",
 			"body {",
-			"  background-image: var(" + WALLPAPER_VAR + ", linear-gradient(160deg, #EEF0FF 0%, #FBF8FF 48%, #F6F1FF 100%));",
-			"  background-size: cover;",
-			"  background-position: center bottom;",
-			"  background-repeat: no-repeat;",
-			"  background-attachment: fixed;",
+				"--hdsl-skin-wash: rgba(251, 248, 255, 0.55);",
+				"background-image:",
+					"linear-gradient(var(--hdsl-skin-wash), var(--hdsl-skin-wash)),",
+					"var(--hdsl-skin-wallpaper, linear-gradient(160deg, #EEF0FF 0%, #FBF8FF 48%, #F6F1FF 100%));",
+				"background-size: cover, cover;",
+				"background-position: center bottom, center bottom;",
+				"background-repeat: no-repeat, no-repeat;",
+				"background-attachment: fixed, fixed;",
 			"}",
 			"body[data-ds-dark-theme] {",
-			"  background-image: var(" + WALLPAPER_VAR + ", linear-gradient(160deg, #1B1C22 0%, #121318 55%, #191527 100%));",
+				"--hdsl-skin-wash: rgba(18, 19, 24, 0.62);",
+				"background-image:",
+					"linear-gradient(var(--hdsl-skin-wash), var(--hdsl-skin-wash)),",
+					"var(--hdsl-skin-wallpaper, linear-gradient(160deg, #1B1C22 0%, #121318 55%, #191527 100%));",
 			"}",
+			// The sidebar column paints its own token; this only adds the frost, and
+			// is inert if a future build renames the class (the token still applies).
+			'[class*="sidebarCol"] { -webkit-backdrop-filter: blur(18px) saturate(140%); backdrop-filter: blur(18px) saturate(140%); }',
 			"::selection { background: rgba(92, 107, 192, 0.28); }",
 		].join("\n");
 
