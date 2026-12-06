@@ -42,7 +42,13 @@ interface MusicState {
 
 interface MusicApi extends MusicState {
   current: MusicTrack | null;
-  playFolder: (folder: string, startPath?: string) => Promise<void>;
+  /// Fills the queue from a folder's audio files.
+  ///
+  /// `recursive` decides what "the folder" means: `false` — exactly the files
+  /// directly inside it (a folder used as a playlist); `true` — everything
+  /// under it, subfolders included (the "play all music" action). Default is
+  /// recursive for the older callers.
+  playFolder: (folder: string, startPath?: string, options?: { recursive?: boolean }) => Promise<void>;
   toggle: () => void;
   next: () => void;
   previous: () => void;
@@ -309,9 +315,10 @@ export function MusicProvider({ children }: { children: ReactNode }) {
     void playIndex(index - 1);
   }, [playIndex]);
 
-  const playFolder = useCallback(async (folder: string, startPath?: string) => {
+  const playFolder = useCallback(async (folder: string, startPath?: string,
+                                       options?: { recursive?: boolean }) => {
     try {
-      const scan = await api.transcode.mediaScan(folder, true, 5000);
+      const scan = await api.transcode.mediaScan(folder, options?.recursive ?? true, 5000);
       const tracks = scan.entries
         .filter((entry) => entry.kind === "audio")
         .sort((a, b) => a.path.localeCompare(b.path))
