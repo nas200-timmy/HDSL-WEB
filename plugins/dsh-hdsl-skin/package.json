@@ -1,6 +1,6 @@
 {
   "name": "@nas200-timmy/dsh-hdsl-skin",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "description": "HDSL-web's first-party skin for the DeepSeek Harness Web GUI: the panel's Monet palette, corner radii and font stack, over the panel's current wallpaper.",
   "keywords": [
     "dsh",

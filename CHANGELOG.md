@@ -270,6 +270,11 @@
   一片。现在只 clone `brandIdentity`（不含折叠按钮），**不覆盖它内部任何颜色**，放在
   40px 条里的一块白色圆角底板上（深色主题换深底），黑白徽章按原样显示；折叠按钮单独
   clone 到条右端、白色图标，点击转发给原控件。
+- 0.1.9：修「logo 不见了」。两个原因：一是插件在应用渲染侧栏**之前**就挂载了顶栏，
+  `brandIdentity` 还不存在，只剩兜底文字；兜底文字又继承了条上的 `#F8F6FF`，于是在白
+  底板上白字白底，看起来是个空板。现在顶栏先建壳，logo 与折叠按钮由 `syncTopbar` 在
+  MutationObserver + 1s 重试里补克隆；同时给底板显式 `color: var(--dsw-alias-label-primary)`
+  与 `svg { fill: currentColor }`，兜底文字和克隆体都不会再被条的白字吃掉。
 - 顺带修正：第一方插件的 tarball staging 此前漏了 `NOTICE`（GPL 分发要求它在包里），
   现在 `include(...)` 补上，两个终端插件的包里也会带上。
 

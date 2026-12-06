@@ -146,7 +146,11 @@ window.__ModuleLoader__.load({
 			"  background: #FFFFFF; border-radius: 6px;",
 			"}",
 			"body[data-ds-dark-theme] #hdsl-topbar .hdsl-brand { background: rgba(24, 25, 34, 0.92); }",
-			"#hdsl-topbar .hdsl-brand svg, #hdsl-topbar .hdsl-brand img { max-height: 20px; width: auto; }",
+			// The bar is white text; the plate is not. Re-anchor the text and icon
+			// colour to the page's own token, otherwise a cloned (or fallback)
+			// brand inherits `#F8F6FF` and disappears into the white plate.
+			"#hdsl-topbar .hdsl-brand { color: var(--dsw-alias-label-primary); }",
+			"#hdsl-topbar .hdsl-brand svg, #hdsl-topbar .hdsl-brand img { max-height: 20px; width: auto; fill: currentColor; }",
 			"#hdsl-topbar .hdsl-toggle {",
 			"  margin-left: auto; width: 32px; height: 32px; display: inline-flex;",
 			"  align-items: center; justify-content: center; border-radius: 6px; color: #F8F6FF;",
@@ -253,49 +257,71 @@ window.__ModuleLoader__.load({
 		const TOPBAR_ID = "hdsl-topbar";
 		const TOPBAR_BODY = "hdsl-topbar-on";
 
-		/** Build the bar once, cloning the app's own logo row into it. */
+		let topbarElement = null;
+		let topbarHolder = null;
+		let brandCloned = false;
+		let toggleCloned = false;
+
+		/// The app renders its sidebar after this plugin activates, so the bar is
+		/// built first and the brand/toggle are cloned as soon as they appear —
+		/// a mount-time-only clone would capture nothing and leave an empty plate.
+		function syncTopbar() {
+			if (!topbarElement || !topbarHolder) return;
+			if (!brandCloned) {
+				const brand =
+					document.querySelector('[class*="brandIdentity"]') ||
+					document.querySelector('[class*="brand"]');
+				if (brand && brand.cloneNode) {
+					const clone = brand.cloneNode(true);
+					topbarHolder.textContent = "";
+					topbarHolder.appendChild(clone);
+					brandCloned = true;
+				} else if (!topbarHolder.textContent) {
+					topbarHolder.textContent = "deepseek HARNESS";
+				}
+			}
+			if (!toggleCloned) {
+				const toggle = document.querySelector('[class*="toggle"]');
+				if (toggle && toggle.cloneNode) {
+					const button = toggle.cloneNode(true);
+					if (button.classList) button.classList.add("hdsl-toggle");
+					if (button.addEventListener) {
+						button.addEventListener("click", (event) => {
+							if (event && event.preventDefault) event.preventDefault();
+							if (toggle.click) toggle.click();
+						});
+					}
+					topbarElement.appendChild(button);
+					toggleCloned = true;
+				}
+			}
+		}
+
+		/** Build the bar once; the brand and toggle arrive through [syncTopbar]. */
 		function mountTopbar() {
 			if (!document.body || document.getElementById(TOPBAR_ID)) return;
 			const bar = document.createElement("div");
 			bar.id = TOPBAR_ID;
 			const holder = document.createElement("div");
 			holder.className = "hdsl-brand";
-			// The mark keeps its own colours: clone the brand block (whale +
-			// "deepseek" + HARNESS badge) and let the plate behind it stay white.
-			const brand =
-				document.querySelector('[class*="brandIdentity"]') ||
-				document.querySelector('[class*="brand"]');
-			if (brand && brand.cloneNode) {
-				holder.appendChild(brand.cloneNode(true));
-			} else {
-				holder.textContent = "deepseek HARNESS";
-			}
 			bar.appendChild(holder);
-
-			// The collapse control is a separate node in the same row: clone it to
-			// the bar's right and forward its click to the real one.
-			const toggle = document.querySelector('[class*="toggle"]');
-			if (toggle && toggle.cloneNode) {
-				const button = toggle.cloneNode(true);
-				if (button.classList) button.classList.add("hdsl-toggle");
-				if (button.addEventListener) {
-					button.addEventListener("click", (event) => {
-						if (event && event.preventDefault) event.preventDefault();
-						if (toggle.click) toggle.click();
-					});
-				}
-				bar.appendChild(button);
-			}
-			// First child, not last: the body is a column and the bar is its first row.
 			document.body.insertBefore(bar, document.body.firstChild || null);
-
+			topbarElement = bar;
+			topbarHolder = holder;
+			brandCloned = false;
+			toggleCloned = false;
 			if (document.body.classList) document.body.classList.add(TOPBAR_BODY);
+			syncTopbar();
 		}
 
 		function unmountTopbar() {
 			const bar = document.getElementById(TOPBAR_ID);
 			if (bar && bar.remove) bar.remove();
 			if (document.body && document.body.classList) document.body.classList.remove(TOPBAR_BODY);
+			topbarElement = null;
+			topbarHolder = null;
+			brandCloned = false;
+			toggleCloned = false;
 		}
 
 		function apply(ctx) {
@@ -323,11 +349,25 @@ window.__ModuleLoader__.load({
 				}, 180000);
 
 				mountTopbar();
+				// Sidebar renders after activation: retry on mutations and on a
+				// slow tick until the brand and the toggle have been cloned.
+				let observer = null;
+				if (typeof MutationObserver === "function") {
+					observer = new MutationObserver(() => syncTopbar());
+					try {
+						observer.observe(document.body, { childList: true, subtree: true });
+					} catch (error) {
+						observer = null;
+					}
+				}
+				const syncTimer = setInterval(syncTopbar, 1000);
 
 				void refresh();
 
 				return () => {
 					clearInterval(timer);
+					clearInterval(syncTimer);
+					if (observer) observer.disconnect();
 					window.removeEventListener("storage", onStorage);
 					document.removeEventListener("visibilitychange", onVisibility);
 					unmountTopbar();
