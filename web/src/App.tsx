@@ -36,25 +36,79 @@ function lazyNamed<M, K extends keyof M>(load: () => Promise<M>, key: K) {
 
 // 首屏用不到的全都懒加载。留在静态导入里的是登录/首次设置/主页/实例列表——
 // 它们是「打开面板看到的第一屏」，多一次网络往返比多几百 KB 更伤。
-const AccountsPage = lazyNamed(() => import("./pages/AccountsPage"), "AccountsPage");
-const ChatPage = lazyNamed(() => import("./pages/ChatPage"), "ChatPage");
-const ChatSettingsPage = lazyNamed(() => import("./pages/chat/ChatSettingsPage"), "ChatSettingsPage");
-const DownloadPage = lazyNamed(() => import("./pages/DownloadPage"), "DownloadPage");
-const InstallInstanceWizard = lazyNamed(() => import("./pages/InstallInstanceWizard"), "InstallInstanceWizard");
-const NewInstancePage = lazyNamed(() => import("./pages/NewInstancePage"), "NewInstancePage");
-const InstallModpackWizard = lazyNamed(() => import("./pages/InstallModpackWizard"), "InstallModpackWizard");
-const InstanceDetailPage = lazyNamed(() => import("./pages/InstanceDetailPage"), "InstanceDetailPage");
-const McInstancePage = lazyNamed(() => import("./pages/McInstancePage"), "McInstancePage");
-const McSeedPreviewPage = lazyNamed(() => import("./pages/McSeedPreviewPage"), "McSeedPreviewPage");
-const SettingsPage = lazyNamed(() => import("./pages/SettingsPage"), "SettingsPage");
-const TranscodePage = lazyNamed(() => import("./pages/TranscodePage"), "TranscodePage");
-const StudioPage = lazyNamed(() => import("./studio/StudioPage"), "StudioPage");
-const StudioCreatePage = lazy(() => import("./studio/pages/CreatePage"));
-const StudioAssetsPage = lazy(() => import("./studio/pages/AssetsPage"));
-const StudioQueuePage = lazy(() => import("./studio/pages/QueuePage"));
-const StudioStylesPage = lazy(() => import("./studio/pages/StylesPage"));
-const StudioSettingsPage = lazy(() => import("./studio/pages/SettingsPage"));
-const StudioLogsPage = lazy(() => import("./studio/pages/LogsPage"));
+//
+// loader 集中写一份：懒加载和首屏后的**空闲预取**共用同一批 import()，
+// 浏览器模块表会把它们合并成同一个 chunk，预取过的页面切换时就是瞬时的。
+const ROUTE_LOADERS = {
+  accounts: () => import("./pages/AccountsPage"),
+  chat: () => import("./pages/ChatPage"),
+  chatSettings: () => import("./pages/chat/ChatSettingsPage"),
+  download: () => import("./pages/DownloadPage"),
+  installInstance: () => import("./pages/InstallInstanceWizard"),
+  newInstance: () => import("./pages/NewInstancePage"),
+  installModpack: () => import("./pages/InstallModpackWizard"),
+  instanceDetail: () => import("./pages/InstanceDetailPage"),
+  mcInstance: () => import("./pages/McInstancePage"),
+  mcSeedPreview: () => import("./pages/McSeedPreviewPage"),
+  settings: () => import("./pages/SettingsPage"),
+  transcode: () => import("./pages/TranscodePage"),
+  studio: () => import("./studio/StudioPage"),
+  studioCreate: () => import("./studio/pages/CreatePage"),
+  studioAssets: () => import("./studio/pages/AssetsPage"),
+  studioQueue: () => import("./studio/pages/QueuePage"),
+  studioStyles: () => import("./studio/pages/StylesPage"),
+  studioSettings: () => import("./studio/pages/SettingsPage"),
+  studioLogs: () => import("./studio/pages/LogsPage"),
+};
+
+const AccountsPage = lazyNamed(ROUTE_LOADERS.accounts, "AccountsPage");
+const ChatPage = lazyNamed(ROUTE_LOADERS.chat, "ChatPage");
+const ChatSettingsPage = lazyNamed(ROUTE_LOADERS.chatSettings, "ChatSettingsPage");
+const DownloadPage = lazyNamed(ROUTE_LOADERS.download, "DownloadPage");
+const InstallInstanceWizard = lazyNamed(ROUTE_LOADERS.installInstance, "InstallInstanceWizard");
+const NewInstancePage = lazyNamed(ROUTE_LOADERS.newInstance, "NewInstancePage");
+const InstallModpackWizard = lazyNamed(ROUTE_LOADERS.installModpack, "InstallModpackWizard");
+const InstanceDetailPage = lazyNamed(ROUTE_LOADERS.instanceDetail, "InstanceDetailPage");
+const McInstancePage = lazyNamed(ROUTE_LOADERS.mcInstance, "McInstancePage");
+const McSeedPreviewPage = lazyNamed(ROUTE_LOADERS.mcSeedPreview, "McSeedPreviewPage");
+const SettingsPage = lazyNamed(ROUTE_LOADERS.settings, "SettingsPage");
+const TranscodePage = lazyNamed(ROUTE_LOADERS.transcode, "TranscodePage");
+const StudioPage = lazyNamed(ROUTE_LOADERS.studio, "StudioPage");
+const StudioCreatePage = lazy(ROUTE_LOADERS.studioCreate);
+const StudioAssetsPage = lazy(ROUTE_LOADERS.studioAssets);
+const StudioQueuePage = lazy(ROUTE_LOADERS.studioQueue);
+const StudioStylesPage = lazy(ROUTE_LOADERS.studioStyles);
+const StudioSettingsPage = lazy(ROUTE_LOADERS.studioSettings);
+const StudioLogsPage = lazy(ROUTE_LOADERS.studioLogs);
+
+/// 首屏之后把上面这些 chunk 提前下回来：用户点进任何页面时它已经在本地了。
+///
+/// 一次只下一个、每个都排在浏览器空闲时，不跟首屏渲染和数据请求抢主线程与带宽。
+/// 省流量模式与 2G 直接跳过——那种网络下首屏体积比切换延迟更要紧。
+/// 失败就算了（下次导航时 React.lazy 自己会再拉一次）。
+function prefetchRouteChunks(): void {
+  const conn = (navigator as Navigator & {
+    connection?: { saveData?: boolean; effectiveType?: string };
+  }).connection;
+  if (conn?.saveData) return;
+  if (conn?.effectiveType && conn.effectiveType.includes("2g")) return;
+  const queue: Array<() => Promise<unknown>> = Object.values(ROUTE_LOADERS);
+  // Safari 至今没有 requestIdleCallback，退回定时器（预取本来就是「有空再说」）。
+  const ric = (window as Window & {
+    requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+  }).requestIdleCallback;
+  const idle = (cb: () => void): void => {
+    if (ric) ric(() => cb(), { timeout: 3000 });
+    else window.setTimeout(cb, 1200);
+  };
+  let index = 0;
+  const step = (): void => {
+    const load = queue[index++];
+    if (!load) return;
+    void load().catch(() => {}).finally(() => idle(step));
+  };
+  idle(step);
+}
 
 /// 懒加载边界：**只包住页面本身**，Shell（标题栏/侧栏）保持挂载，
 /// 切页时不会整页闪一下；fallback 用和首屏一致的 spinner。
@@ -323,6 +377,12 @@ export default function App() {
   }, [s.username]);
 
   // 品牌形态以服务端 Brand.kind() 为准：首屏用 brandKind.ts 的兜底列表，
+  // 进了面板就把其余路由的 chunk 在空闲时预取：懒加载只该影响首屏，
+  // 不该让用户在切页时看见转圈。
+  useEffect(() => {
+    if (s.username) prefetchRouteChunks();
+  }, [s.username]);
+
   // 能力接口回来后替换，新增 TUI 品牌不需要再改前端。
   useEffect(() => {
     if (!s.username) return;

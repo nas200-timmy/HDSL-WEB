@@ -56,7 +56,11 @@ Win7 的最后一版）、Safari/iOS 15.6。基准声明在 `web/package.json` �
    导入了——去 `web/src/App.tsx` 改成 `lazyNamed(...)`。这条守的是**弱机体验**：聊天那套
    Markdown 渲染（react-markdown + KaTeX + highlight.js，1.2 MB）曾挂在 main 的静态依赖上，
    「打开面板」要先解析 4.1 MB JS，旧笔记本在登录页就把风扇跑起来，而用户还什么都没点开。
-   现在首屏约 1.17 MB，聊天 / Studio / 转码 / 设置都按需加载。
+   现在首屏约 1.18 MB，聊天 / Studio / 转码 / 设置都按需加载。
+   **按需加载不该让用户看见转圈**：登录后 `prefetchRouteChunks()` 在浏览器空闲时把其余 chunk
+   一个个预取回来（省流量模式 / 2G 跳过），`BrowserRouter` 又开了 `v7_startTransition`——
+   导航期间留在旧页面，而不是切到 Suspense 的 fallback。两者合起来，切页是瞬时的。
+   实测：首屏只下 2 个 chunk，空闲预取 30 个，应用内切到设置页零转圈。
 
 引入新依赖或新 API 时，先对照 caniuse 的 Firefox 115 支持矩阵；确实需要 115 没有的 API
 时，按需引入 `core-js` 的对应模块，并把例外记在这里。
