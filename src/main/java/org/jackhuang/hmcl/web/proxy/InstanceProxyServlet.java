@@ -989,6 +989,16 @@ public final class InstanceProxyServlet extends HttpServlet {
     /// below, from a Settings dialog that never finished rendering.
     private static final String ASSET_ROOT_REFERENCE = "\"/assets/";
 
+    /// The app's **own static media** that Vite copies verbatim from `public/`
+    /// and therefore never runs through the asset pipeline — so the references
+    /// stay root-absolute string literals the shim cannot reach at runtime
+    /// (`<img src>` is not patched, only fetch/XHR/WebSocket). Through the
+    /// mount they ask the panel root and get the panel's own page — broken
+    /// image glyphs in the settings dialogs. Measured 2026-12 on
+    /// infinite-canvas 1.0.0: protocol logos `<img src="/icons/openai.svg">`
+    /// and the sponsor cards `/sponsors/*.png` (first report: "图片全崩").
+    private static final String[] EXTRA_ROOT_REFERENCES = {"\"/icons/", "\"/sponsors/"};
+
     /// The other half of that problem: Vite's preload helper resolves the chunk
     /// map against the base the build was made for, baked in as
     /// `const <name> = function (<dep>) { return "/" + <dep> }`. That is what
@@ -1066,6 +1076,11 @@ public final class InstanceProxyServlet extends HttpServlet {
         }
 
         text = text.replace(ASSET_ROOT_REFERENCE, "\"" + mount + "assets/");
+        for (String reference : EXTRA_ROOT_REFERENCES) {
+            // `"/icons/` → `"/i/<id>/icons/` — the static files are served by
+            // the instance under the same mount.
+            text = text.replace(reference, "\"" + mount + reference.substring(2));
+        }
         text = PRELOAD_BASE.matcher(text).replaceFirst(match -> "=function(" + match.group(1)
                 + "){return\"" + mount + "\"+" + match.group(1) + "}");
         return text.getBytes(StandardCharsets.ISO_8859_1);
