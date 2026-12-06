@@ -11,7 +11,7 @@ HDSL-web 的第一方皮肤：把 DeepSeek Harness 的**网页界面**换成面�
 | 层面 | 换成 |
 |---|---|
 | 明暗 | 跟随面板的 `hdsl.theme.mode`（light / dark / system）：只在面板侧的值变化时写一次，不覆盖你在 dsh 里的临时切换 |
-| 配色 | 跟随面板的种子色（`localStorage["hdsl.theme.seed"]`）：顶栏、用户气泡、主按钮与强调色都由 `--hdsl-seed` 派生（`color-mix`），底色/文字/描边用面板的 Monet token |
+| 配色 | 跟随面板的种子色（`localStorage["hdsl.theme.seed"]`）：顶栏、用户气泡、主按钮、强调色**以及侧栏选中/悬停这些 tint** 全部由 `--hdsl-seed` 派生（`color-mix`），底色/文字/描边用面板的 Monet token。0.1.17 之前那批 tint 写死成靛蓝 `rgba(92,107,192,…)`，面板换成橙色系种子色时它们不跟着变，整体就不像面板 |
 | 材质 | 画布透明、层 1/2/3 与侧栏改成半透明（浅色 0.86–0.94，暗色 0.82–0.90），让壁纸透出来 |
 | 圆角 | HMCL 的紧凑尺度：`sm/md/lg/xl/panel` = 4/6/8/10/8 px，取代 harness 默认的 12 px |
 | 字体 | 面板的 CJK 字体栈（Noto Sans CJK SC → 思源 → 微软雅黑 → system-ui） |

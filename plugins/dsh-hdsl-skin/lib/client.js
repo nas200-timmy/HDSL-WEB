@@ -27,7 +27,7 @@ window.__ModuleLoader__.load({
 		const WALLPAPER_KEY = "hdsl.wallpaper";
 		/** The panel's Material seed (`web/src/theme.ts`, `DEFAULT_SEED`). */
 		const SEED_KEY = "hdsl.theme.seed";
-		const DEFAULT_SEED = "#5C6BC0";
+		const DEFAULT_SEED = "var(--hdsl-seed)";
 		/** The panel's light/dark preference (`web/src/theme.ts`, `STORAGE_KEY`). */
 		const MODE_KEY = "hdsl.theme.mode";
 		/** CSS variable the stylesheet below reads; set only once an image loads. */
@@ -48,11 +48,11 @@ window.__ModuleLoader__.load({
 		 * `specific-*` tokens, while `bg-layer-*` only dresses dialogs and cards.
 		 */
 		const TOKENS = {
-			// Accent: the panel's seed #5C6BC0, primary #4352A5.
+			// Accent: the panel's seed var(--hdsl-seed), primary #4352A5.
 			"--dsw-alias-state-business-primary": { light: "color-mix(in srgb, var(--hdsl-seed) 82%, white)", dark: "color-mix(in srgb, var(--hdsl-seed) 55%, white)" },
-			"--dsw-alias-state-business-tertiary": { light: "rgba(92,107,192,0.16)", dark: "rgba(142,155,255,0.18)" },
+			"--dsw-alias-state-business-tertiary": { light: "color-mix(in srgb, var(--hdsl-seed) 16%, transparent)", dark: "color-mix(in srgb, var(--hdsl-seed-on) 18%, transparent)" },
 			"--dsw-alias-brand-primary": { light: "var(--hdsl-seed)", dark: "color-mix(in srgb, var(--hdsl-seed) 60%, white)" },
-			"--dsw-alias-brand-text": { light: "#3B4A9E", dark: "#C9D0FF" },
+			"--dsw-alias-brand-text": { light: "color-mix(in srgb, var(--hdsl-seed) 72%, black)", dark: "color-mix(in srgb, var(--hdsl-seed) 38%, white)" },
 			"--dsw-alias-button-primary-fill": { light: "color-mix(in srgb, var(--hdsl-seed) 78%, black)", dark: "color-mix(in srgb, var(--hdsl-seed) 80%, white)" },
 			"--dsw-alias-button-primary-hover": { light: "color-mix(in srgb, var(--hdsl-seed) 70%, black)", dark: "color-mix(in srgb, var(--hdsl-seed) 72%, white)" },
 			"--dsw-alias-label-primary-inverted": { light: "#FFFFFF", dark: "#0F1230" },
@@ -73,9 +73,9 @@ window.__ModuleLoader__.load({
 			"--dsw-menu-backdrop-filter": { light: "blur(28px) saturate(160%)", dark: "blur(28px) saturate(160%)" },
 
 			// Sidebar rows: the panel's tinted pills instead of flat grey blocks.
-			"--dsw-specific-sidebar-nav-item-active": { light: "rgba(92,107,192,0.16)", dark: "rgba(142,155,255,0.16)" },
-			"--dsw-specific-sidebar-nav-item-active-accent": { light: "rgba(92,107,192,0.10)", dark: "rgba(142,155,255,0.12)" },
-			"--dsw-specific-sidebar-nav-item-hover": { light: "rgba(92,107,192,0.08)", dark: "rgba(142,155,255,0.10)" },
+			"--dsw-specific-sidebar-nav-item-active": { light: "color-mix(in srgb, var(--hdsl-seed) 16%, transparent)", dark: "color-mix(in srgb, var(--hdsl-seed-on) 16%, transparent)" },
+			"--dsw-specific-sidebar-nav-item-active-accent": { light: "color-mix(in srgb, var(--hdsl-seed) 10%, transparent)", dark: "color-mix(in srgb, var(--hdsl-seed-on) 12%, transparent)" },
+			"--dsw-specific-sidebar-nav-item-hover": { light: "color-mix(in srgb, var(--hdsl-seed) 8%, transparent)", dark: "color-mix(in srgb, var(--hdsl-seed-on) 10%, transparent)" },
 
 			// Text and lines: Monet on-surface / on-surface-variant / outline.
 			"--dsw-alias-label-primary": { light: "#1B1B21", dark: "#E7E5EE" },
@@ -87,9 +87,9 @@ window.__ModuleLoader__.load({
 			"--dsw-alias-border-l2": { light: "rgba(93,96,128,0.28)", dark: "rgba(199,197,208,0.22)" },
 			"--dsw-alias-border-l3": { light: "rgba(40,42,60,0.12)", dark: "rgba(255,255,255,0.16)" },
 			"--dsw-alias-separator-primary": { light: "rgba(93,96,128,0.16)", dark: "rgba(199,197,208,0.12)" },
-			"--dsw-alias-interactive-bg-hover": { light: "rgba(92,107,192,0.08)", dark: "rgba(142,155,255,0.10)" },
-			"--dsw-alias-interactive-bg-hover-solid": { light: "rgba(92,107,192,0.10)", dark: "rgba(142,155,255,0.12)" },
-			"--dsw-alias-interactive-bg-active": { light: "rgba(92,107,192,0.14)", dark: "rgba(142,155,255,0.16)" },
+			"--dsw-alias-interactive-bg-hover": { light: "color-mix(in srgb, var(--hdsl-seed) 8%, transparent)", dark: "color-mix(in srgb, var(--hdsl-seed-on) 10%, transparent)" },
+			"--dsw-alias-interactive-bg-hover-solid": { light: "color-mix(in srgb, var(--hdsl-seed) 10%, transparent)", dark: "color-mix(in srgb, var(--hdsl-seed-on) 12%, transparent)" },
+			"--dsw-alias-interactive-bg-active": { light: "color-mix(in srgb, var(--hdsl-seed) 14%, transparent)", dark: "color-mix(in srgb, var(--hdsl-seed-on) 16%, transparent)" },
 			"--dsw-alias-markdown-code-block": { light: "rgba(244,242,252,0.72)", dark: "rgba(26,26,34,0.72)" },
 
 			// HMCL's tighter corner scale (4–10px, not the harness's 12px).
@@ -139,7 +139,10 @@ window.__ModuleLoader__.load({
 			// the skin reads the same key and derives its few accents with
 			// `color-mix`, so changing the seed in the panel changes the top bar,
 			// the user bubble and the primary buttons here too.
-			":root { --hdsl-seed: #5C6BC0; }",
+			// --hdsl-seed 由面板写入（localStorage["hdsl.theme.seed"]），这里是兜底。
+			// --hdsl-seed-on 是暗色下更亮的那一档：以前这些 tint 写死成 #8E9BFF，
+			// 于是面板换成橙色系种子色时，侧栏选中/悬停还是蓝的——整体就不像面板。
+			":root { --hdsl-seed: #5C6BC0; --hdsl-seed-on: color-mix(in srgb, var(--hdsl-seed) 55%, white); }",
 			"body { --hdsl-topbar: var(--hdsl-seed); --hdsl-bubble: var(--hdsl-seed); }",
 			"body[data-ds-dark-theme] { --hdsl-topbar: color-mix(in srgb, var(--hdsl-seed) 72%, black); }",
 			"#hdsl-topbar {",
