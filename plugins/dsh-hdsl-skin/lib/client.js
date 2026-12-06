@@ -138,12 +138,22 @@ window.__ModuleLoader__.load({
 			"  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.18);",
 			"}",
 			"body > :not(#hdsl-topbar) { flex: 1 1 auto; min-height: 0; }",
-			"#hdsl-topbar .hdsl-brand { display: flex; align-items: center; gap: 8px; min-width: 0; height: 40px; }",
-			"#hdsl-topbar .hdsl-brandrow { display: flex; align-items: center; gap: 8px; margin: 0 !important; padding: 0 !important; height: 40px !important; }",
-			"#hdsl-topbar .hdsl-brandrow svg, #hdsl-topbar .hdsl-brandrow img { max-height: 22px; width: auto; }",
-			"#hdsl-topbar, #hdsl-topbar * { color: #F8F6FF !important; fill: currentColor; }",
-			// The sidebar's logo row moves into the bar (logo + collapse control on
-			// one row, as the panel's title bar does); the original row is hidden.
+			// The logo keeps its own colours (dark mark, dark wordmark, black
+			// HARNESS badge) on a white plate, exactly as it looks in the sidebar;
+			// only the plate adapts to the dark palette.
+			"#hdsl-topbar .hdsl-brand {",
+			"  display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 10px;",
+			"  background: #FFFFFF; border-radius: 6px;",
+			"}",
+			"body[data-ds-dark-theme] #hdsl-topbar .hdsl-brand { background: rgba(24, 25, 34, 0.92); }",
+			"#hdsl-topbar .hdsl-brand svg, #hdsl-topbar .hdsl-brand img { max-height: 20px; width: auto; }",
+			"#hdsl-topbar .hdsl-toggle {",
+			"  margin-left: auto; width: 32px; height: 32px; display: inline-flex;",
+			"  align-items: center; justify-content: center; border-radius: 6px; color: #F8F6FF;",
+			"}",
+			"#hdsl-topbar .hdsl-toggle:hover { background: rgba(255, 255, 255, 0.14); }",
+			"#hdsl-topbar .hdsl-toggle, #hdsl-topbar .hdsl-toggle * { color: #F8F6FF !important; fill: currentColor; }",
+			// The sidebar's logo row moves into the bar; the original row is hidden.
 			"body.hdsl-topbar-on [class*=\"sidebarCol\"] [class*=\"logoRow\"] { display: none !important; }",
 
 			// Buttons: the panel's filled primary action, 4px corners.
@@ -243,25 +253,6 @@ window.__ModuleLoader__.load({
 		const TOPBAR_ID = "hdsl-topbar";
 		const TOPBAR_BODY = "hdsl-topbar-on";
 
-		/** Click a cloned control -> click the real one. */
-		function forwardClicks(source, clone) {
-			try {
-				const from = source.querySelectorAll('button, [role="button"], [class*="toggle"]');
-				const to = clone.querySelectorAll('button, [role="button"], [class*="toggle"]');
-				for (let index = 0; index < to.length; index += 1) {
-					const target = from[index] || from[0];
-					const element = to[index];
-					if (!target || !element || !element.addEventListener) continue;
-					element.addEventListener("click", (event) => {
-						if (event && event.preventDefault) event.preventDefault();
-						if (target.click) target.click();
-					});
-				}
-			} catch (error) {
-				// A decoration without working buttons still looks right.
-			}
-		}
-
 		/** Build the bar once, cloning the app's own logo row into it. */
 		function mountTopbar() {
 			if (!document.body || document.getElementById(TOPBAR_ID)) return;
@@ -269,20 +260,32 @@ window.__ModuleLoader__.load({
 			bar.id = TOPBAR_ID;
 			const holder = document.createElement("div");
 			holder.className = "hdsl-brand";
-			// The dsh logo row *is* the reference: whale mark + "deepseek" + the
-			// HARNESS badge + the sidebar collapse control, one row. Clone it whole
-			// and forward clicks to the originals (React handlers do not travel
-			// with a cloned node).
-			const row = document.querySelector('[class*="logoRow"]');
-			if (row && row.cloneNode) {
-				const clone = row.cloneNode(true);
-				if (clone.classList) clone.classList.add("hdsl-brandrow");
-				holder.appendChild(clone);
-				forwardClicks(row, clone);
+			// The mark keeps its own colours: clone the brand block (whale +
+			// "deepseek" + HARNESS badge) and let the plate behind it stay white.
+			const brand =
+				document.querySelector('[class*="brandIdentity"]') ||
+				document.querySelector('[class*="brand"]');
+			if (brand && brand.cloneNode) {
+				holder.appendChild(brand.cloneNode(true));
 			} else {
 				holder.textContent = "deepseek HARNESS";
 			}
 			bar.appendChild(holder);
+
+			// The collapse control is a separate node in the same row: clone it to
+			// the bar's right and forward its click to the real one.
+			const toggle = document.querySelector('[class*="toggle"]');
+			if (toggle && toggle.cloneNode) {
+				const button = toggle.cloneNode(true);
+				if (button.classList) button.classList.add("hdsl-toggle");
+				if (button.addEventListener) {
+					button.addEventListener("click", (event) => {
+						if (event && event.preventDefault) event.preventDefault();
+						if (toggle.click) toggle.click();
+					});
+				}
+				bar.appendChild(button);
+			}
 			// First child, not last: the body is a column and the bar is its first row.
 			document.body.insertBefore(bar, document.body.firstChild || null);
 

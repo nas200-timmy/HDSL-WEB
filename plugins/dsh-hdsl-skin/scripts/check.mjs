@@ -343,7 +343,8 @@ check("injects one stylesheet that owns the wallpaper", () => {
 	includes(style.textContent, "_bubble", "indigo user bubble");
 	includes(style.textContent, "#hdsl-topbar", "full-width top bar");
 	includes(style.textContent, "flex: 0 0 40px", "bar participates in the body's flow");
-	includes(style.textContent, "hdsl-brandrow", "logo row cloned into the bar");
+	includes(style.textContent, "hdsl-brand", "logo plate");
+	includes(style.textContent, "hdsl-toggle", "collapse control in the bar");
 	includes(style.textContent, "_newSession", "filled primary button");
 	truthy(!style.textContent.includes("composerStack"),
 		"the harness composer must be left alone");
@@ -386,9 +387,16 @@ check("falls back to the panel's default wallpaper when the panel is absent", ()
 	orphanRun.restore();
 });
 
-const fakeBrand = {
-	cloneNode: () => ({ clone: true, classList: classList(), querySelectorAll: () => [] }),
-	querySelectorAll: () => [],
+const fakeBrand = { cloneNode: () => ({ clone: "brand", classList: classList() }) };
+const fakeToggle = {
+	cloneNode: () => ({
+		clone: "toggle",
+		classList: classList(),
+		addEventListener: () => {},
+	}),
+	click: () => {
+		fakeToggle.clicked = true;
+	},
 };
 const fakeFrame = { classList: classList() };
 
@@ -396,7 +404,8 @@ const topper = stubEnvironment({
 	list,
 	dom: (document) => {
 		document.querySelector = (selector) => {
-			if (selector.includes("logoRow")) return fakeBrand;
+			if (selector.includes("brandIdentity")) return fakeBrand;
+			if (selector.includes("toggle")) return fakeToggle;
 			if (selector.includes("frame")) return fakeFrame;
 			return null;
 		};
@@ -413,7 +422,8 @@ check("mounts the full-width top bar as the body's first row", () => {
 	truthy(topperDocument.body.classList.contains("hdsl-topbar-on"), "sidebar brand row hidden");
 	const holder = bar.children[0];
 	truthy(holder, "brand holder");
-	equal(holder.children.length, 1, "the logo row is cloned into the bar");
+	equal(holder.children.length, 1, "the brand mark is cloned into the plate");
+	equal(bar.children.length, 2, "the collapse control sits on the same row");
 });
 
 check("dispose removes the top bar and restores the sidebar brand", () => {
