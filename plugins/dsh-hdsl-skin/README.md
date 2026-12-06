@@ -15,6 +15,11 @@ HDSL-web 的第一方皮肤：把 DeepSeek Harness 的**网页界面**换成面�
 | 圆角 | HMCL 的紧凑尺度：`sm/md/lg/xl/panel` = 4/6/8/10/8 px，取代 harness 默认的 12 px |
 | 字体 | 面板的 CJK 字体栈（Noto Sans CJK SC → 思源 → 微软雅黑 → system-ui） |
 | 背景 | 面板当前壁纸；取不到时回落面板默认壁纸，再取不到就是一套静态渐变（浅/深各一套） |
+| 标题栏 | 面板的 40px 靛蓝条（`--monet-primary-container`）：插件在中心列里找到**最靠上、够宽**的那个 header，打上 `.hdsl-titlebar` 再上色 |
+| 侧栏 | 面板的 200px **方角固定**侧栏：把布局的 inline grid 钉成 `200px minmax(0,1fr) 0px`、隐藏 `col-resize` 手柄；右侧栏打开时自动交还 |
+| 用户气泡 | 面板的实心靛蓝气泡 + 近白文字 + `14px 4px 14px 14px` 圆角 |
+
+输入框**刻意不改**：harness 自己的卡片比面板的 12px 框更贴这套布局。
 
 亮/暗两套是**同时**给的：`ctx.theme.overrideTokens` 要求每个 token 都带 `{ light, dark }`，
 所以用户原来选的是 `light`、`dark` 还是 `system` 都不会被这个插件改掉。
@@ -40,7 +45,7 @@ HDSL-web 的第一方皮肤：把 DeepSeek Harness 的**网页界面**换成面�
 `nas200-timmy-dsh-hdsl-skin-<版本>.tgz`，装进**实例的 `web` profile**即可：
 
 ```sh
-dsh plugin --profile web add file:<路径>/nas200-timmy-dsh-hdsl-skin-0.1.2.tgz
+dsh plugin --profile web add file:<路径>/nas200-timmy-dsh-hdsl-skin-0.1.3.tgz
 ```
 
 它的 `cordis.patch.yml` 会往 web 组合里插一行 `hdsl-skin`，组合包默认启用；重启

@@ -77,7 +77,7 @@ for (const file of ["lib/index.js", "lib/client.js", "scripts/check.mjs"]) {
 
 // ---- browser half under a stub DOM --------------------------------------
 
-function stubEnvironment({ wallpaper = "custom-1", list, failFetch = false } = {}) {
+function stubEnvironment({ wallpaper = "custom-1", list, failFetch = false, dom, computedStyle } = {}) {
 	const listeners = { window: new Map(), document: new Map() };
 	const elements = [];
 	const variables = new Map();
@@ -97,6 +97,9 @@ function stubEnvironment({ wallpaper = "custom-1", list, failFetch = false } = {
 	};
 
 	const document = {
+		body: {},
+		querySelector: () => null,
+		querySelectorAll: () => [],
 		head: {
 			appendChild(node) {
 				node.appended = true;
@@ -127,6 +130,8 @@ function stubEnvironment({ wallpaper = "custom-1", list, failFetch = false } = {
 			listeners.document.delete(type);
 		},
 	};
+
+	if (dom) dom(document);
 
 	const window = {
 		__ModuleLoader__: {
@@ -167,6 +172,12 @@ function stubEnvironment({ wallpaper = "custom-1", list, failFetch = false } = {
 		globals: {
 			window,
 			document,
+			MutationObserver: class {
+				observe() {}
+				disconnect() {}
+			},
+			getComputedStyle: (element) =>
+				computedStyle ? computedStyle(element) : { cursor: "auto" },
 			location: { origin: "https://panel.example" },
 			localStorage: {
 				getItem(key) {
@@ -179,6 +190,8 @@ function stubEnvironment({ wallpaper = "custom-1", list, failFetch = false } = {
 			// needs the handle to be clearable.
 			setInterval: () => 1,
 			clearInterval: () => {},
+			clearTimeout: () => {},
+			setTimeout,
 		},
 		get loaded() {
 			return loaded;
@@ -291,7 +304,10 @@ check("injects one stylesheet that owns the wallpaper", () => {
 	includes(style.textContent, "body[data-ds-dark-theme]", "dark fallback");
 	includes(style.textContent, "backdrop-filter", "sidebar frost");
 	includes(style.textContent, "_bubble", "indigo user bubble");
-	includes(style.textContent, "composerStack", "composer card");
+	includes(style.textContent, ".hdsl-titlebar", "title bar");
+	truthy(!style.textContent.includes("composerStack"),
+		"the harness composer must be left alone");
+	includes(style.textContent, 'border-radius: 0 !important', "square sidebar");
 });
 
 check("applies the panel's selected wallpaper", () => {
@@ -323,6 +339,68 @@ check("falls back to the panel's default wallpaper when the panel is absent", ()
 	);
 	orphanRun.ctx.cleanup();
 	orphanRun.restore();
+});
+
+const fakeBarClass = [];
+const fakeHeader = {
+	classList: {
+		contains: (name) => fakeBarClass.includes(name),
+		add: (name) => {
+			if (!fakeBarClass.includes(name)) fakeBarClass.push(name);
+		},
+	},
+	getBoundingClientRect: () => ({ width: 900, height: 56, top: 0 }),
+};
+const fakeFrameStyle = {
+	map: new Map(),
+	getPropertyValue(name) {
+		return this.map.has(name) ? this.map.get(name).value : "";
+	},
+	setProperty(name, value, priority) {
+		this.map.set(name, { value, priority });
+	},
+	removeProperty(name) {
+		this.map.delete(name);
+	},
+};
+const fakeColumn = { parentElement: { style: fakeFrameStyle } };
+const fakeHandle = {
+	style: {
+		applied: {},
+		setProperty(name, value) {
+			this.applied[name] = value;
+		},
+	},
+};
+
+const decorated = stubEnvironment({
+	list,
+	dom: (document) => {
+		document.querySelector = (selector) => {
+			if (selector.includes("centerCol")) return { querySelectorAll: () => [fakeHeader] };
+			if (selector.includes("sidebarCol")) return fakeColumn;
+			return null;
+		};
+		document.querySelectorAll = (selector) =>
+			selector.includes("handle") ? [fakeHandle] : [];
+	},
+	computedStyle: (element) => ({ cursor: element === fakeHandle ? "col-resize" : "auto" }),
+});
+const decoratedRun = await runClient(decorated);
+
+check("paints the panel's title bar and pins a 200px square sidebar", () => {
+	truthy(fakeBarClass.includes("hdsl-titlebar"), "title bar tagged");
+	const grid = fakeFrameStyle.map.get("grid-template-columns");
+	truthy(grid, "grid pinned");
+	equal(grid.value, "200px minmax(0, 1fr) 0px", "grid columns");
+	equal(grid.priority, "important", "grid priority");
+	equal(fakeHandle.style.applied.display, "none", "resize handle hidden");
+});
+
+check("dispose hands the grid back", () => {
+	decoratedRun.ctx.cleanup();
+	equal(fakeFrameStyle.map.has("grid-template-columns"), false, "grid restored");
+	decoratedRun.restore();
 });
 
 if (failures > 0) {

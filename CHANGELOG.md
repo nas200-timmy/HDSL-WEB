@@ -237,6 +237,13 @@
   输入框 = 12px 白卡 + 1px hairline + 种子色 focus ring（`.chat-composer`）；侧栏 =
   50% surface + `blur(14px)`（`.sidebar-main` 与 `.chat-sidebar`）。层/卡片回到
   0.84–0.90——面板卡片本来就是 80%，0.34 那版反而显得没上色；壁纸洗降到 0.38/0.46。
+- 0.1.3：把「像面板」的三处形状补上，输入框还原成 dsh 自己的。标题栏没有 token 可依，
+  插件在 `.centerCol` 里按「最靠上、宽 > 240」找 header（harness 的会话头
+  `.wSkVaW_header` 是 76px 网格），打 `.hdsl-titlebar` 后涂成面板的 40px 靛蓝条；
+  侧栏的宽度是 JS 写的 inline grid，插件把它钉成 `200px minmax(0,1fr) 0px`（`!important`
+  能压过 inline），隐藏 `col-resize` 手柄，方角 + 磨砂；右侧栏打开时把 grid 交还。
+  气泡改成实心 `#5C6BC0` + `#F8F6FF` 并给内部文字/链接/代码补继承色。`check.mjs`
+  增加了一个假 DOM 场景：断言 header 被标记、grid 被钉住、手柄被隐藏、dispose 还原。
 - 顺带修正：第一方插件的 tarball staging 此前漏了 `NOTICE`（GPL 分发要求它在包里），
   现在 `include(...)` 补上，两个终端插件的包里也会带上。
 
