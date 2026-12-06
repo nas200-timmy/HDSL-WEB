@@ -28,6 +28,8 @@ window.__ModuleLoader__.load({
 		/** The panel's Material seed (`web/src/theme.ts`, `DEFAULT_SEED`). */
 		const SEED_KEY = "hdsl.theme.seed";
 		const DEFAULT_SEED = "#5C6BC0";
+		/** The panel's light/dark preference (`web/src/theme.ts`, `STORAGE_KEY`). */
+		const MODE_KEY = "hdsl.theme.mode";
 		/** CSS variable the stylesheet below reads; set only once an image loads. */
 		const WALLPAPER_VAR = "--hdsl-skin-wallpaper";
 		/** The panel's fallback wallpaper id/url (its `DEFAULT_WALLPAPER`). */
@@ -200,6 +202,35 @@ window.__ModuleLoader__.load({
 			}
 		}
 
+		/** The panel's theme mode, when it is set and valid. */
+		function panelMode() {
+			try {
+				const value = (localStorage.getItem(MODE_KEY) || "").trim();
+				return value === "light" || value === "dark" || value === "system" ? value : "";
+			} catch (error) {
+				return "";
+			}
+		}
+
+		/** Last mode this page saw; only a panel-side change re-applies it. */
+		let lastMode = null;
+
+		/** Follow the panel's light/dark preference once, and whenever it changes. */
+		function applyMode(force) {
+			const mode = panelMode();
+			if (!mode) return;
+			if (!force && lastMode === mode) return;
+			lastMode = mode;
+			try {
+				const theme = context && context.theme;
+				if (!theme || !theme.getTheme || !theme.setTheme) return;
+				const snapshot = theme.getTheme();
+				if (snapshot && snapshot.preference !== mode) theme.setTheme(mode);
+			} catch (error) {
+				// A theme service that refuses the write must not break the skin.
+			}
+		}
+
 		/** Push the seed into the stylesheet; everything accent-coloured follows. */
 		function applySeed() {
 			try {
@@ -338,7 +369,10 @@ window.__ModuleLoader__.load({
 			brandCloned = false;
 		}
 
+		let context = null;
+
 		function apply(ctx) {
+			context = ctx;
 			ctx.effect(() => {
 				const style = document.createElement("style");
 				style.setAttribute("data-hdsl-skin", "");
@@ -349,11 +383,13 @@ window.__ModuleLoader__.load({
 
 				const onStorage = (event) => {
 					if (!event || event.key === null || event.key === SEED_KEY) applySeed();
+					if (!event || event.key === null || event.key === MODE_KEY) applyMode(false);
 					if (!event || event.key === null || event.key === WALLPAPER_KEY) void refresh();
 				};
 				const onVisible = () => {
 					if (document.hidden) return;
 					applySeed();
+					applyMode(false);
 					void refresh();
 				};
 				window.addEventListener("storage", onStorage);
@@ -367,6 +403,7 @@ window.__ModuleLoader__.load({
 				const timer = setInterval(() => {
 					if (!document.hidden) {
 						applySeed();
+						applyMode(false);
 						void refresh();
 					}
 				}, 30000);
@@ -386,6 +423,7 @@ window.__ModuleLoader__.load({
 				const syncTimer = setInterval(syncTopbar, 1000);
 
 				applySeed();
+				applyMode(true);
 				void refresh();
 
 				return () => {
@@ -397,6 +435,7 @@ window.__ModuleLoader__.load({
 					document.removeEventListener("visibilitychange", onVisible);
 					unmountTopbar();
 					releaseTokens();
+					context = null;
 					style.remove();
 					try {
 						document.documentElement.style.removeProperty(WALLPAPER_VAR);
