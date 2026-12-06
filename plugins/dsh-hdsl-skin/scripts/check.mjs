@@ -316,11 +316,11 @@ check("stacks a per-mode token layer", () => {
 	equal(run.captured.source, pkg.name, "override source");
 	for (const token of [
 		"--dsw-alias-bg-layer-1",
+		"--dsw-alias-state-business-primary",
 		"--dsw-alias-brand-primary",
 		// The accent the components actually read: the send button, links and
 		// active rows. Overriding only `brand-primary` is what made the first
 		// build look untouched.
-		"--dsw-alias-state-business-primary",
 		"--dsw-specific-bubble",
 		"--dsw-specific-bubble",
 		"--dsw-radius-md",
@@ -329,6 +329,9 @@ check("stacks a per-mode token layer", () => {
 		truthy(value, `${token} present`);
 		truthy(value.light, `${token}.light`);
 		truthy(value.dark, `${token}.dark`);
+		if (token === "--dsw-alias-state-business-primary") {
+			includes(value.light, "var(--hdsl-seed)", "accent follows the panel seed");
+		}
 	}
 });
 
@@ -342,6 +345,9 @@ check("injects one stylesheet that owns the wallpaper", () => {
 	includes(style.textContent, "body[data-ds-dark-theme]", "dark fallback");
 	includes(style.textContent, "_bubble", "indigo user bubble");
 	includes(style.textContent, "#hdsl-topbar", "full-width top bar");
+	includes(style.textContent, "--hdsl-seed", "seed variable");
+	includes(style.textContent, "color-mix", "seed-derived accents");
+	includes(style.textContent, "brightness(0) invert(1)", "logo inverted for the bar");
 	includes(style.textContent, "flex: 0 0 40px", "bar participates in the body's flow");
 	includes(style.textContent, "hdsl-brand", "logo plate");
 	includes(style.textContent, "hdsl-toggle", "collapse control in the bar");

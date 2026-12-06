@@ -279,6 +279,13 @@
   条上是一块白方块，和背景冲突。克隆体 `.hdsl-toggle` 现在 `background: transparent /
   border: 0 / box-shadow: none !important`，图标 `fill/stroke: currentColor` 变白，
   hover 只留 14% 白——和条的其它控件同一种材质。
+- 0.1.11：按反馈换掉「白底板 + 原色 logo」，改成**反相白 logo**——`brightness(0)
+  invert(1)` 把鲸鱼与 deepseek 变白、HARNESS 黑底翻成白底黑字，直接落在种子色条上，
+  不再有和背景冲突的白方块；克隆失败时兜底文字同色可见。同时补上两件「跟随面板」：
+  读 `localStorage["hdsl.theme.seed"]` 写 `--hdsl-seed`，顶栏/气泡/主按钮/强调色全部
+  由它 `color-mix` 派生（`state-business-primary`、`brand-primary`、按钮、气泡 token
+  都改成 `var(--hdsl-seed)`），面板换种子色这里立刻跟；壁纸在 `storage` 之外补
+  `focus` / `visibilitychange` 与 30s 轮询，切回页面就会重新解析。
 - 顺带修正：第一方插件的 tarball staging 此前漏了 `NOTICE`（GPL 分发要求它在包里），
   现在 `include(...)` 补上，两个终端插件的包里也会带上。
 

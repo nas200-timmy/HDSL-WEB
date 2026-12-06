@@ -10,12 +10,12 @@ HDSL-web 的第一方皮肤：把 DeepSeek Harness 的**网页界面**换成面�
 
 | 层面 | 换成 |
 |---|---|
-| 配色 | 面板的 Monet 调色（种子 `#5C6BC0`）：主色 `#5C6BC0` / `#4352A5`，底色 `#FBF8FF`（暗色 `#121318`），文字与描边取自同一组 token |
+| 配色 | 跟随面板的种子色（`localStorage["hdsl.theme.seed"]`）：顶栏、用户气泡、主按钮与强调色都由 `--hdsl-seed` 派生（`color-mix`），底色/文字/描边用面板的 Monet token |
 | 材质 | 画布透明、层 1/2/3 与侧栏改成半透明（浅色 0.86–0.94，暗色 0.82–0.90），让壁纸透出来 |
 | 圆角 | HMCL 的紧凑尺度：`sm/md/lg/xl/panel` = 4/6/8/10/8 px，取代 harness 默认的 12 px |
 | 字体 | 面板的 CJK 字体栈（Noto Sans CJK SC → 思源 → 微软雅黑 → system-ui） |
 | 背景 | 面板当前壁纸；取不到时回落面板默认壁纸，再取不到就是一套静态渐变（浅/深各一套） |
-| 顶栏 | 面板的 40px **全宽**靛蓝条：作为 `body` 的第一个 flex 子项；左侧白底圆角板上是 dsh 的 logo 块（鲸鱼 + deepseek + HARNESS 徽章，**保留原色**，文字/图标颜色锚回 `label-primary`）；logo 与折叠按钮在侧栏渲染后异步补克隆（MutationObserver + 1s 重试）；侧栏原来那行隐藏 |
+| 顶栏 | 面板的 40px **全宽**条：颜色 = 面板种子色；左侧是 dsh 的 logo 块（鲸鱼 + deepseek + HARNESS 徽章）反相成白色（`brightness(0) invert(1)`，无白底板），折叠按钮同色；logo/按钮在侧栏渲染后异步补克隆（MutationObserver + 1s 重试） |
 | 侧栏 | 保持 dsh 自己的布局（可拖拽、原填充）——配色与圆角跟 token 走 |
 | 按钮 | 主操作（新建会话）用面板的实心主色 `#4352A5` + 白字 + 4px 圆角 |
 | 会话 | 保持 dsh 自己的行（卡片方案已按反馈撤掉） |
@@ -47,7 +47,7 @@ HDSL-web 的第一方皮肤：把 DeepSeek Harness 的**网页界面**换成面�
 `nas200-timmy-dsh-hdsl-skin-<版本>.tgz`，装进**实例的 `web` profile**即可：
 
 ```sh
-dsh plugin --profile web add file:<路径>/nas200-timmy-dsh-hdsl-skin-0.1.10.tgz
+dsh plugin --profile web add file:<路径>/nas200-timmy-dsh-hdsl-skin-0.1.11.tgz
 ```
 
 它的 `cordis.patch.yml` 会往 web 组合里插一行 `hdsl-skin`，组合包默认启用；重启
