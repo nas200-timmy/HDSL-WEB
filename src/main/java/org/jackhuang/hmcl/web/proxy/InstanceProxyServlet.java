@@ -303,6 +303,10 @@ public final class InstanceProxyServlet extends HttpServlet {
         org.jackhuang.hmcl.web.brand.Brand brand =
                 org.jackhuang.hmcl.web.brand.BrandRuntime.brandForMount(instanceId);
         boolean prefixClient = brand != null && brand.serverSidePrefix();
+        // Infinite Canvas 的防 DNS 重绑门禁只认 loopback Host，且带 Origin 的
+        // 请求要求它等于 http://<host>——Host 按 Hermes 同款方式丢给客户端推导，
+        // Origin 在下面换成 loopback 形态。
+        boolean loopbackGuarded = brand != null && brand.loopbackGuarded();
 
         // The input stream must be claimed before the request goes async. A body
         // is what the client announced — by content-length or by chunked framing;
@@ -325,7 +329,12 @@ public final class InstanceProxyServlet extends HttpServlet {
                 : null;
 
         HttpRequest.Builder builder = HttpRequest.newBuilder(target);
-        copyRequestHeaders(request, builder, prefixClient);
+        copyRequestHeaders(request, builder, prefixClient || loopbackGuarded);
+        if (loopbackGuarded) {
+            // 门禁要求 Origin 与 loopback Host 完全一致；浏览器带的是面板源，
+            // 不换掉每个写请求都是 403。
+            builder.setHeader("Origin", "http://127.0.0.1:" + target.getPort());
+        }
         if (openCodeSource) {
             builder.setHeader("Authorization", "Basic " + java.util.Base64.getEncoder().encodeToString(
                     ("opencode:" + org.jackhuang.hmcl.web.brand.OpenCodeSource.password(instanceId))
@@ -871,7 +880,9 @@ public final class InstanceProxyServlet extends HttpServlet {
             try{const url=new URL(value,location.href);
             if(url.host!==location.host)return value;
             if(url.pathname.startsWith("/i/"))return value;
-            return url.protocol+"//"+location.host+mount+url.pathname.slice(1)+url.search+url.hash
+            const secure=location.protocol==="https:";
+            const proto=secure&&url.protocol==="ws:"?"wss:":secure&&url.protocol==="http:"?"https:":url.protocol;
+            return proto+"//"+location.host+mount+url.pathname.slice(1)+url.search+url.hash
             }catch(e){return value}};
             const f=window.fetch;
             const rewrap=(url,input,body)=>{const init={method:input.method,headers:input.headers,mode:input.mode,credentials:input.credentials,cache:input.cache,redirect:input.redirect,referrer:input.referrer,integrity:input.integrity,keepalive:input.keepalive,signal:input.signal};
@@ -936,6 +947,31 @@ public final class InstanceProxyServlet extends HttpServlet {
     private static final Pattern GENERIC_ROUTER_PATH_READ = Pattern.compile(
             "([A-Za-z_$][A-Za-z0-9_$]*)\\(window\\.location\\.pathname\\)");
 
+    /// React Router v7 的 `createBrowserLocation`（infinite-canvas 1.0.0 的主
+    /// chunk）：`let a=i.state?.masked,{pathname:s,search:o,hash:l}=a||r.location;`
+    /// ——标识符每次构建都变，但"解构 pathname/search/hash 自 `masked||window.location`"
+    /// 这个形状全 chunk 只有路由初始化一处（实测恰好一处）。
+    ///
+    /// 注意 chunk 里还有一处 `a?{pathname:r.location.pathname,search:r.location.search,
+    /// hash:r.location.hash}:void 0`——那是 v7.9 的 mask 分支，只有带 masked state
+    /// 时才求值（正常导航从不走），第一次接错锚点就是补在了它身上：补丁打上了，
+    /// 运行期一次都没被调用，页面照样 404。锚点必须盯解构这一行。
+    private static final Pattern REACT_ROUTER_LOCATION_READ = Pattern.compile(
+            "\\{pathname:([A-Za-z_$][A-Za-z0-9_$]*),search:([A-Za-z_$][A-Za-z0-9_$]*),"
+                    + "hash:([A-Za-z_$][A-Za-z0-9_$]*)\\}=([A-Za-z_$][A-Za-z0-9_$]*)"
+                    + "\\|\\|([A-Za-z_$][A-Za-z0-9_$]*)\\.location;");
+
+    /// The entry script's references to its code-split chunks (Vite 把依赖表写成
+    /// `"assets/<name>.js"` 字面量)。React Router 可能整个躺在懒加载 chunk 里——
+    /// infinite-canvas 1.0.0 的入口 188KB 没有一行路由，路由在 3MB 的主 chunk——
+    /// 所以探针要跟着这些名字再探一跳。
+    private static final Pattern ENTRY_CHUNK_REFERENCE = Pattern.compile(
+            "\"(assets/[A-Za-z0-9_.-]+\\.js)\"");
+
+    /// 一跳里最多探测的 chunk 数：入口的依赖表可能很长（语言包、语法高亮），
+    /// 路由只会在前几个主 chunk 里，全探一遍是把探测变成下载。
+    private static final int MAX_CHUNK_PROBES = 12;
+
     /// The same expression with the mount taken off it, so that under `/i/<id>/`
     /// the client matches the routes it would match at the origin root. The
     /// global is looked up rather than called outright: the bundle is served
@@ -952,6 +988,16 @@ public final class InstanceProxyServlet extends HttpServlet {
     /// with its page — measured 2026-10 on OpenCode, along with the two anchors
     /// below, from a Settings dialog that never finished rendering.
     private static final String ASSET_ROOT_REFERENCE = "\"/assets/";
+
+    /// The app's **own static media** that Vite copies verbatim from `public/`
+    /// and therefore never runs through the asset pipeline — so the references
+    /// stay root-absolute string literals the shim cannot reach at runtime
+    /// (`<img src>` is not patched, only fetch/XHR/WebSocket). Through the
+    /// mount they ask the panel root and get the panel's own page — broken
+    /// image glyphs in the settings dialogs. Measured 2026-12 on
+    /// infinite-canvas 1.0.0: protocol logos `<img src="/icons/openai.svg">`
+    /// and the sponsor cards `/sponsors/*.png` (first report: "图片全崩").
+    private static final String[] EXTRA_ROOT_REFERENCES = {"\"/icons/", "\"/sponsors/"};
 
     /// The other half of that problem: Vite's preload helper resolves the chunk
     /// map against the base the build was made for, baked in as
@@ -1013,6 +1059,15 @@ public final class InstanceProxyServlet extends HttpServlet {
         if (hasRouterPathRead(text)) {
             if (text.contains(ROUTER_PATH_READ)) {
                 text = text.replace(ROUTER_PATH_READ, ROUTER_PATH_READ_PATCHED);
+            } else if (REACT_ROUTER_LOCATION_READ.matcher(text).find()) {
+                text = REACT_ROUTER_LOCATION_READ.matcher(text).replaceFirst(match -> {
+                    // 解构出来的 pathname 立刻剥挂载（masked state 的路径本来
+                    // 就不含挂载，__hdslUnmount 原样返回，两条路都安全）。
+                    String pathname = match.group(1);
+                    return match.group().substring(0, match.group().length() - 1)
+                            + ";" + pathname + "=window.__hdslUnmount?window.__hdslUnmount("
+                            + pathname + "):" + pathname + ";";
+                });
             } else {
                 text = GENERIC_ROUTER_PATH_READ.matcher(text).replaceFirst(match -> match.group(1)
                         + "(window.__hdslUnmount?window.__hdslUnmount(window.location.pathname)"
@@ -1021,6 +1076,11 @@ public final class InstanceProxyServlet extends HttpServlet {
         }
 
         text = text.replace(ASSET_ROOT_REFERENCE, "\"" + mount + "assets/");
+        for (String reference : EXTRA_ROOT_REFERENCES) {
+            // `"/icons/` → `"/i/<id>/icons/` — the static files are served by
+            // the instance under the same mount.
+            text = text.replace(reference, "\"" + mount + reference.substring(2));
+        }
         text = PRELOAD_BASE.matcher(text).replaceFirst(match -> "=function(" + match.group(1)
                 + "){return\"" + mount + "\"+" + match.group(1) + "}");
         return text.getBytes(StandardCharsets.ISO_8859_1);
@@ -1093,6 +1153,12 @@ public final class InstanceProxyServlet extends HttpServlet {
         int at = script.indexOf(ROUTER_PATH_READ);
         if (at >= 0) {
             return script.indexOf(ROUTER_PATH_READ, at + 1) < 0;
+        }
+        // React Router v7 的 createBrowserLocation（infinite-canvas 的主 chunk）：
+        // 同一"两次等于没有"原则——形状出现一次才认。
+        java.util.regex.Matcher reactRouter = REACT_ROUTER_LOCATION_READ.matcher(script);
+        if (reactRouter.find()) {
+            return !reactRouter.find();
         }
         // 没有 Solid 那行时，只认"全文件恰好一处 `xxx(window.location.pathname)`"
         // （Kimi Code 2.7 的 `f3()`）。一处以上无法判断哪处是路由读，交给 ROOT。
@@ -1178,9 +1244,41 @@ public final class InstanceProxyServlet extends HttpServlet {
     /// @return whether the client's entry script carries the path read this
     ///         servlet patches — see [hasRouterPathRead]
     private static boolean probeRouterBundle(int port, String src) {
+        byte[] entry = fetchProbeBundle(port, src);
+        if (entry == null) {
+            return false;
+        }
+        if (hasRouterPathRead(entry)) {
+            return true;
+        }
+        // 路由可能不在入口里：Vite 代码分割把 React Router 打进了懒加载 chunk
+        // （infinite-canvas 1.0.0 的入口 188KB 没有一行路由，路由在 3MB 的主
+        // chunk 里）。跟着入口点名的 "assets/*.js" 再探一跳；只探一跳、封顶
+        // [MAX_CHUNK_PROBES] 个，命中即算可补丁。
+        java.util.regex.Matcher refs = ENTRY_CHUNK_REFERENCE.matcher(
+                new String(entry, StandardCharsets.ISO_8859_1));
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        int probed = 0;
+        while (refs.find() && probed < MAX_CHUNK_PROBES) {
+            String chunk = refs.group(1);
+            if (!seen.add(chunk)) {
+                continue;
+            }
+            probed++;
+            byte[] bundle = fetchProbeBundle(port, "/" + chunk);
+            if (bundle != null && hasRouterPathRead(bundle)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// Fetches one of the client's own scripts for the router probe; `null` on
+    /// anything but a complete 200 within [MAX_SCRIPT_BYTES].
+    private static byte[] fetchProbeBundle(int port, String path) {
         try {
             HttpResponse<InputStream> response = PROBE_CLIENT.send(
-                    HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + src))
+                    HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
                             .timeout(Duration.ofSeconds(20))
                             .GET()
                             .build(),
@@ -1195,15 +1293,14 @@ public final class InstanceProxyServlet extends HttpServlet {
                 // by the read itself ([readBytes]); a *known* length over it is still
                 // worth refusing before the bytes are read.
                 if (response.statusCode() != 200 || length > MAX_SCRIPT_BYTES) {
-                    return false;
+                    return null;
                 }
-                byte[] bundle = readBytes(in, MAX_SCRIPT_BYTES);
-                return bundle != null && hasRouterPathRead(bundle);
+                return readBytes(in, MAX_SCRIPT_BYTES);
             }
         } catch (IOException | InterruptedException e) {
             org.jackhuang.hmcl.util.logging.Logger.LOG.warning(
-                    "Could not probe the router bundle at " + src + ": " + e);
-            return false;
+                    "Could not probe the router bundle at " + path + ": " + e);
+            return null;
         }
     }
 

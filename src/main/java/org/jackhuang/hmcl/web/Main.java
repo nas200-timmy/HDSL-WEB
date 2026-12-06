@@ -80,6 +80,7 @@ public final class Main {
             System.exit(2);
         }
 
+
         // Before anything that touches a file: from here on the panel may spend a while
         // cleaning up after a failed delete (a leftover `node_modules` tree takes 20–40 s on
         // Windows) before the banner appears, and a console with no output at all for a minute
@@ -94,6 +95,16 @@ public final class Main {
         try {
             Map<String, String> env = System.getenv();
             ServerConfig config = ServerConfigLoader.load(env, Logger.LOG);
+
+            // 终端的地板（Win10 1809）只影响终端，不是面板的地板：Win7 装了能用的 JVM
+            // 就该让 jar 跑起来，所以这里只警告、不退出。终端真被用到时还有
+            // ConPty.UNSUPPORTED_MESSAGE 与那条 409 兜底。
+            String terminalFloor = org.jackhuang.hmcl.web.config.PortableInstall
+                    .terminalUnavailableOnWindows(
+                            org.jackhuang.hmcl.util.platform.OperatingSystem.SYSTEM_VERSION);
+            if (terminalFloor != null) {
+                Logger.LOG.warning(terminalFloor);
+            }
 
             // The launcher's per-user home lives inside the data directory, so
             // a deployment mounts exactly one volume (`/data`, see the plan).
@@ -151,7 +162,10 @@ public final class Main {
                     Logger.LOG.warning("Could not tighten permissions on " + serverYaml + ": " + e);
                 }
             }
-            try (var certs = Files.list(config.dataDir.resolve("certs"))) {
+            // certs/ 不存在是全新安装的常态（还没开过 TLS），不是故障：直接跳过，
+            // 别在第一次启动就刷一条 WARNING。
+            Path certsDir = config.dataDir.resolve("certs");
+            try (var certs = Files.isDirectory(certsDir) ? Files.list(certsDir) : java.util.stream.Stream.<Path>empty()) {
                 certs.filter(path -> {
                     String name = path.getFileName().toString();
                     return name.endsWith(".key") || name.endsWith(".p12") || name.endsWith(".pem");
@@ -164,7 +178,7 @@ public final class Main {
                     }
                 });
             } catch (UnsupportedOperationException | IOException e) {
-                // certs/ 尚不存在（从未开过 TLS）或无法列出：没有要迁移的东西。
+                // 列不出来才是真问题（权限、损坏的挂载）：这时才值得喊一声。
                 Logger.LOG.warning("Could not scan the certs directory for permission migration: " + e);
             }
 

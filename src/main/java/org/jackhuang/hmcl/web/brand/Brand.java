@@ -151,6 +151,15 @@ public enum Brand {
     /// no HTTP/web UI, so this is a TUI-only brand.
     MINIMAX("minimax", Source.NPM, "@minimax-ai/code", "mcode", false),
 
+    /// Grok Build (xAI, Apache-2.0): a Rust coding agent shipped as an npm
+    /// launcher (`@xai-official/grok`) whose `postinstall` (or first run)
+    /// decompresses the platform binary into `$GROK_HOME/bin` — `~/.grok/bin`
+    /// by default. It has a full-screen TUI and an ACP server
+    /// (`grok agent serve`), but **no web UI the panel could mount**, so this
+    /// is a TUI brand: the instance runs `grok` in a PTY, with no port and no
+    /// `/i/<id>/` mount.
+    GROK("grok", Source.NPM, "@xai-official/grok", "grok", false),
+
     /// HDSL Studio: the panel's own AI 美术生产台——与 Kimi Code、ComfyUI 一样
     /// 的「网页型实例」，但 jar 直接打进面板 jar（docs/studio.md §12.1 的
     /// 「面板自带」分发形态）。安装 = 从内嵌资源解出 `studio.jar` 到
@@ -169,7 +178,46 @@ public enum Brand {
     /// no patch artifact. `main.py --cpu --listen 127.0.0.1 --port <port>`
     /// is the whole launch; `--base-directory` keeps models and outputs under
     /// the instance's data directory.
-    COMFY("comfy", Source.GITHUB, "https://github.com/comfyanonymous/ComfyUI", "v", false);
+    COMFY("comfy", Source.GITHUB, "https://github.com/comfyanonymous/ComfyUI", "v", false),
+
+    /// Infinite Canvas (basketikun/infinite-canvas, MIT): an infinite-canvas
+    /// workbench for AI image creation — canvas orchestration, image/video
+    /// generation, reference editing and a prompt library, all stored in the
+    /// instance's data directory.
+    ///
+    /// Installed from npm and launched as `infinite-canvas serve --data-dir
+    /// <home>/data --port <p>`; the port flag is mandatory (1-65535, no
+    /// ephemeral mode), so the panel pre-allocates. The server binds
+    /// 127.0.0.1 **hardcoded** (`packages/server/src/index.ts`) and has no
+    /// login of its own — upstream's "never expose it" warning is exactly the
+    /// posture the panel already provides: loopback process behind the
+    /// session-gated `/i/<id>/` mount. Readiness is its stdout line
+    /// `打开地址：http://127.0.0.1:<port>`.
+    ///
+    /// The CLI UI routes with `createBrowserRouter` (pathname routing) and
+    /// Vite builds with `base: "/"`, so a subpath mount needs the same
+    /// generic rewrite plus router shim as Kimi — see [needsRouterShim].
+    INFINITE_CANVAS("infinite-canvas", Source.NPM, "@basketikun/infinite-canvas", "infinite-canvas", true),
+
+    /// MoeKoe Music (MoeKoeMusic/MoeKoeMusic, GPL-2.0-only): a third-party
+    /// Kugou web player the panel adopts as its music front-end, extended by
+    /// a first-party patch so it also plays the panel's media root (NAS
+    /// music) instead of only the browser's File System Access API.
+    ///
+    /// Installed from the tag's source zip: the installer drops the Electron
+    /// halves, applies the patch overlay carried in the panel jar
+    /// (`/moekoe/` resources: a replacement `docker/app.js` gaining `PORT` /
+    /// `MOEKOE_API_PORT` / `MEDIA_ROOT` plus `/library/*` endpoints, and a
+    /// Node patch script that adds the NAS source to the local-music view),
+    /// then builds the web app with a **relative** API base (`api`, not
+    /// `/api`) so every request stays inside the `/i/<id>/` mount.
+    ///
+    /// Two ports, one process: the Express server (panel-allocated) and the
+    /// embedded kugoumusicapi service (a second allocated port, handed over
+    /// as `MOEKOE_API_PORT`). The client is hash-routed with `base: ''`
+    /// assets, so with the relative API base it is [relativeClient] — the
+    /// proxy does not rewrite a byte.
+    MOEKOE("moekoe", Source.GITHUB, "https://github.com/MoeKoeMusic/MoeKoeMusic", "v", false);
 
     /// Where a brand's releases come from: an npm registry package, a GitHub
     /// repository's release tags (source zip over HTTPS, no git), a GitHub
@@ -311,8 +359,8 @@ public enum Brand {
     /// panel presents them as the media/art production group.
     public Category category() {
         return switch (this) {
-            case STUDIO, COMFY -> Category.MEDIA_ART;
-            case QWEN, MIMO, MINIMAX -> Category.TUI;
+            case STUDIO, COMFY, INFINITE_CANVAS, MOEKOE -> Category.MEDIA_ART;
+            case QWEN, MIMO, MINIMAX, GROK -> Category.TUI;
             default -> Category.BRAND;
         };
     }
@@ -324,7 +372,7 @@ public enum Brand {
     /// API and the clients switch on this instead of hard-coding brand ids.
     public Kind kind() {
         return switch (this) {
-            case QWEN, MIMO, MINIMAX -> Kind.TUI;
+            case QWEN, MIMO, MINIMAX, GROK -> Kind.TUI;
             case PI_WEB -> Kind.HYBRID;
             default -> Kind.WEB;
         };
@@ -341,9 +389,10 @@ public enum Brand {
     }
 
     /// Whether this brand exposes an interactive terminal.
-    /// STUDIO 是纯网页实例（Java 进程 + SPA），没有 TUI 入口。
+    /// STUDIO 是纯网页实例（Java 进程 + SPA），没有 TUI 入口；Infinite Canvas
+    /// 与 MoeKoe Music 同理——它们的进程就是网页服务本身，没有可交互的终端形态。
     public boolean hasTerminal() {
-        return this != STUDIO;
+        return this != STUDIO && this != INFINITE_CANVAS && this != MOEKOE;
     }
 
     /// Whether the installer should use a hoisted `node_modules` layout on
@@ -459,6 +508,12 @@ public enum Brand {
             // 安装即从面板 jar 里解出这一个文件；它本身就是启动产物与标记。
             return "studio.jar";
         }
+        if (this == MOEKOE) {
+            // Written last by installMoeKoe, after the patch overlay, the web
+            // build and the docker-side dependency install, so one marker
+            // proves the whole layout.
+            return "moekoe-install.json";
+        }
         return source == Source.NPM ? "node_modules/.bin/" + aux : "web/dist/index.html";
     }
 
@@ -471,6 +526,12 @@ public enum Brand {
             // Hermes also publishes date tags (`v2026.9.24`) that satisfy a plain
             // three-part rule; a two-digit major keeps those and `+canary.*` out.
             case HERMES -> "^\\d{1,2}\\.\\d+\\.\\d+$";
+            // Grok Build publishes an alpha line beside the stable one
+            // (0.1.220-alpha.4 next to 1.0.104), and the 0.x packaging predates
+            // the `$GROK_HOME` layout this adapter starts. Offer only 1.x: a
+            // version we have not verified is a launch that fails after a
+            // 35 MB download.
+            case GROK -> "^1\\.\\d+\\.\\d+$";
             default -> "^\\d+\\.\\d+\\.\\d+$";
         };
         return version.matches(pattern);
@@ -501,6 +562,20 @@ public enum Brand {
         return this == HERMES;
     }
 
+    /// Whether the brand's server enforces a loopback-only `Host` **and**
+    /// requires any `Origin` to equal `http://<host>` — Infinite Canvas's
+    /// DNS-rebinding guard (`packages/server/src/server/http.ts`: everything
+    /// else gets a bare 403, and its WebSocket upgrade destroys the socket
+    /// unless Origin matches exactly).
+    ///
+    /// The proxy presents itself as the loopback client for such a brand:
+    /// `Host` is dropped (the HTTP client derives it from the loopback URI)
+    /// and the browser's panel Origin is **replaced** with the loopback one —
+    /// replaying it would be an instant 403 on every write.
+    public boolean loopbackGuarded() {
+        return this == INFINITE_CANVAS;
+    }
+
     /// Whether the brand's web client resolves every request against the
     /// document base instead of owning the origin root.
     ///
@@ -511,8 +586,12 @@ public enum Brand {
     ///
     /// Studio 同理（docs/studio.md §0 边界 2 / §12.2）：全相对路径 + hash 路由，
     /// 代理**不做任何 HTML/JS 改写**——整页改写的接入方式正是死在这里。
+    ///
+    /// MoeKoe Music 在安装时以**相对** API base（`api` 而非 `/api`）构建，
+    /// 资源是 `base: ''` 相对路径、hash 路由——三个条件齐了才算 relativeClient，
+    /// 缺一个（比如上游默认的 `/api`）挂到 `/i/<id>/` 下就会把请求打到面板根上。
     public boolean relativeClient() {
-        return this == PI_WEB || this == STUDIO;
+        return this == PI_WEB || this == STUDIO || this == MOEKOE;
     }
 
     /// Whether the brand's terminal and its web mode can run at the same time.
@@ -558,6 +637,8 @@ public enum Brand {
             case QWEN -> ">=22.0.0";
             case MIMO -> ">=20.10.0";
             case MINIMAX -> ">=22.19.0 <23 || >=24.2.0 <27";
+            // Declared by @xai-official/grok's package.json (engines.node).
+            case GROK -> ">=20";
             case HERMES -> version == null || version.isBlank()
                     ? null
                     : (org.jackhuang.hmcl.dsh.NodeSemver.satisfies(version, ">=" + HERMES_NODE_26_FROM)
@@ -657,6 +738,12 @@ public enum Brand {
         if (this == OPENCODE) {
             return os != OperatingSystem.FREEBSD;
         }
+        // Grok ships platform packages for darwin/linux/win32 only; on FreeBSD
+        // npm silently skips the optionalDependency and the install leaves no
+        // executable behind (the postinstall exits 0 either way).
+        if (this == GROK) {
+            return os != OperatingSystem.FREEBSD;
+        }
         return true;
     }
 
@@ -674,6 +761,10 @@ public enum Brand {
         if (this == OPENCODE && os == OperatingSystem.FREEBSD) {
             return "opencode 没有 FreeBSD 构建：上游的可选依赖只有 Linux / macOS / Windows 的"
                     + "二进制包，安装会在 postinstall 阶段直接失败。";
+        }
+        if (this == GROK && os == OperatingSystem.FREEBSD) {
+            return "Grok Build 只发 Linux / macOS / Windows 的平台包（darwin / linux / win32 的"
+                    + " arm64 与 x64），FreeBSD 上安装会跳过可选依赖，装完没有可执行的二进制。";
         }
         if (this == COMFY) {
             return "图文实例目前只在 Linux / macOS 提供：安装要建 POSIX venv（bin/python），"

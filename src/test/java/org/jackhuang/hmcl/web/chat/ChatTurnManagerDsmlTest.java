@@ -118,4 +118,67 @@ class ChatTurnManagerDsmlTest {
         assertEquals("mimo tool_calls", JsonParser.parseString(calls.get(0).arguments())
                 .getAsJsonObject().get("query").getAsString());
     }
+
+    /// 流式扣留：与 Studio 的 DsmlToolCalls.safeEmitLength 同一套规则。
+    /// 拦截和轮末清洗必须用同一套匹配，否则就是「流式漏出 + 事后才清干净」。
+    @Test
+    void safeEmitHoldsEveryMarkerVariant() {
+        String[] tails = {
+            "<|DSML|calls>",                       // 单竖线
+            "<||DSML|| calls>",                    // 双竖线 + 空格（线上实际形态）
+            "<||DSML||tool_calls>",                // 双竖线无空格 + tool_ 前缀
+            "<\uFF5C\uFF5CDSML\uFF5C\uFF5C calls>",  // 全角双竖线
+        };
+        for (String tail : tails) {
+            StringBuilder buffer = new StringBuilder("前面。" + tail + "后半截");
+            assertEquals("前面。".length(), ChatTurnManager.dsmlSafeEmitLength(buffer),
+                    "没扣住：" + tail);
+        }
+    }
+
+    @Test
+    void safeEmitHoldsPartialMarkerPrefix() {
+        // 标记被拆在多个 delta 里：尾巴停在任意位置都要扣住
+        String[] prefixes = {"<", "<|", "<||", "<||D", "<||DSML", "<||DSML|",
+            "<||DSML||", "<||DSML|| ", "<||DSML|| c", "<||DSML|| calls", "<||DSML|| tool_"};
+        for (String prefix : prefixes) {
+            StringBuilder buffer = new StringBuilder("好。" + prefix);
+            assertEquals("好。".length(), ChatTurnManager.dsmlSafeEmitLength(buffer),
+                    "没扣住前缀：" + prefix);
+        }
+    }
+
+    @Test
+    void safeEmitReleasesOrdinaryText() {
+        StringBuilder plain = new StringBuilder("if (a < b) 就交换");
+        assertEquals(plain.length(), ChatTurnManager.dsmlSafeEmitLength(plain));
+        StringBuilder html = new StringBuilder("这是 <div> 标签");
+        assertEquals(html.length(), ChatTurnManager.dsmlSafeEmitLength(html));
+    }
+
+    /// 正文里举例写一段 DSML（比如讨论这个 bug 本身）不是调用指令，不能被删掉——
+    /// 删掉的表现就是回答在示例处凭空截断。
+    @Test
+    void proseShowingAMarkerIsNotTreatedAsACall() {
+        String prose = "原先写死的是 `<|DSML|calls><|DSML|invoke name=\"not_a_tool\">"
+                + "</|DSML|invoke></|DSML|calls>`，现在换成正则。";
+        assertTrue(ChatTurnManager.parseDsmlToolCalls(
+                "<|DSML|calls><|DSML|invoke name=\"not_a_tool\"></|DSML|invoke></|DSML|calls>",
+                List.of(SEARCH)).isEmpty(), "未声明的工具不该解析成调用");
+        assertTrue(!ChatTurnManager.invokesDeclaredTool(prose, List.of(SEARCH)),
+                "举例文本里没有被声明的工具，不该当成调用");
+    }
+
+    @Test
+    void truncatedRealCallIsStillRecognised() {
+        // 真的在调用声明过的工具、只是被截断：仍然要认得出来（好让正文截掉半截标记）
+        String text = "前面。<|DSML|calls><|DSML|invoke name=\"search_web\"";
+        assertTrue(ChatTurnManager.invokesDeclaredTool(text, List.of(SEARCH)));
+    }
+
+    @Test
+    void markerWithoutInvokeIsNotACall() {
+        String prose = "起始标记长这样：`<|DSML|calls>`，闭合是 `</|DSML|calls>`。";
+        assertTrue(!ChatTurnManager.invokesDeclaredTool(prose, List.of(SEARCH)));
+    }
 }

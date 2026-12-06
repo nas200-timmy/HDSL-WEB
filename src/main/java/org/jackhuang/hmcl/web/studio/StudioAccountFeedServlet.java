@@ -146,8 +146,11 @@ public final class StudioAccountFeedServlet extends HttpServlet {
                 ? Math.max(1, Math.min(10, body.get("count").getAsInt())) : 0;
         String recency = body.has("recency") && body.get("recency").isJsonPrimitive()
                 ? body.get("recency").getAsString() : null;
+        // Studio 输入条选的搜索源；空 = 用面板默认。key 仍在面板设置里，这里只透传选择。
+        String provider = body.has("provider") && body.get("provider").isJsonPrimitive()
+                ? body.get("provider").getAsString() : null;
         try {
-            JsonObject result = chat.searchForStudio(query, count, recency);
+            JsonObject result = chat.searchForStudio(query, count, recency, provider);
             resp.setContentType("application/json");
             resp.setCharacterEncoding("UTF-8");
             resp.setHeader("Cache-Control", "no-store");

@@ -18,6 +18,7 @@
 package org.jackhuang.hmcl.web.minecraft;
 
 import org.jackhuang.hmcl.util.ProcessTree;
+import org.jackhuang.hmcl.util.logging.Logger;
 import org.jackhuang.hmcl.util.platform.OperatingSystem;
 import org.jackhuang.hmcl.util.platform.Privileges;
 import org.jackhuang.hmcl.util.platform.VirtualThreads;
@@ -105,7 +106,9 @@ public final class McRuntime {
     private final TerminalManager terminals;
     private final McFeatureState feature;
     private final CommandFactory commandFactory;
-    private final @Nullable String javaBin;
+    /// 默认 java。`volatile` + 可变：[refreshJavaBin] 在 `mc.allow_bundled_java` 改了之后
+    /// 就地重算，不用重启面板——那个开关只在离线环境出现，而离线环境最不方便重启。
+    private volatile @Nullable String javaBin;
     private final @Nullable Path versionsRoot;
     /// Where the panel's own JREs live (`<data>/minecraft/java`), or `null` when
     /// this wiring cannot manage them (tests, embedded).
@@ -195,8 +198,19 @@ public final class McRuntime {
     public McRuntime(McInstanceManager manager, TerminalManager terminals,
                      McFeatureState feature, String javaBin, @Nullable Path versionsRoot,
                      @Nullable Path javaRoot) {
-        this(manager, terminals, feature, null, resolveJava(javaBin), versionsRoot,
-                ptySupported(), javaSource(javaBin), javaRoot);
+        this(manager, terminals, feature, javaBin, versionsRoot, javaRoot, false);
+    }
+
+    /// The same, with the offline last resort (`mc.allow_bundled_java`) spelled out.
+    ///
+    /// @param allowBundledJava 找不到别的 JRE 时，允不允许用包内 runtime 起服务端
+    public McRuntime(McInstanceManager manager, TerminalManager terminals,
+                     McFeatureState feature, String javaBin, @Nullable Path versionsRoot,
+                     @Nullable Path javaRoot, boolean allowBundledJava) {
+        this(manager, terminals, feature, null,
+                resolveJava(javaBin, org.jackhuang.hmcl.web.config.PortableInstall.isBundledRuntime(),
+                        allowBundledJava),
+                versionsRoot, ptySupported(), javaSource(javaBin), javaRoot);
     }
 
     /// The same, with an injectable argv for tests.
@@ -309,22 +323,47 @@ public final class McRuntime {
     /// `PATH`. When nothing is found the value is returned unchanged, so the
     /// error still names what the operator configured.
     ///
+    /// **Exception: a self-contained build** (jpackage, `<install>/runtime/`). There
+    /// `java.home` is the runtime jlink trimmed for *this panel*
+    /// ([PortableInstall#REQUIRED_MODULES]), not a general-purpose JRE, so a Minecraft
+    /// server started on it can die on a missing module with an error that never says
+    /// "module". A real JRE the operator pointed at (`JAVA_HOME`, `PATH`) therefore
+    /// wins over it; the bundled one is **never** used to start a server (the panel's
+    /// own child processes still use it — see [PortableInstall#isBundledRuntime]).
+    ///
     /// @param configured `mc.java_path`, or `null`/blank for the default
     /// @return an absolute path when one exists, otherwise the input
     static String resolveJava(@Nullable String configured) {
+        return resolveJava(configured,
+                org.jackhuang.hmcl.web.config.PortableInstall.isBundledRuntime(), false);
+    }
+
+    /// [resolveJava] 的可测版本：自带运行时与否由调用方给（测试改不了 code source）。
+    ///
+    /// @param configured     `mc.java_path`，或 `null`/空白表示默认
+    /// @param bundledRuntime 当前是否跑在 jpackage 的包内 runtime 上
+    /// @return 解析出的可执行文件；都找不到时原样返回入参
+    static String resolveJava(@Nullable String configured, boolean bundledRuntime) {
+        return resolveJava(configured, bundledRuntime, false);
+    }
+
+    /// [resolveJava] 的完整版本：离线兜底要不要放开，由 `mc.allow_bundled_java` 决定。
+    ///
+    /// @param configured     `mc.java_path`，或 `null`/空白表示默认
+    /// @param bundledRuntime 当前是否跑在 jpackage 的包内 runtime 上
+    /// @param allowBundled   找不到别的 JRE 时，允不允许退回包内 runtime（默认 false）
+    /// @return 解析出的可执行文件；都找不到时原样返回入参
+    static String resolveJava(@Nullable String configured, boolean bundledRuntime, boolean allowBundled) {
         String program = configured == null || configured.isBlank() ? "java" : configured;
         if (program.indexOf('/') >= 0 || program.indexOf('\\') >= 0) {
             return Path.of(program).toAbsolutePath().toString();
         }
-        if ("java".equals(program) || "java.exe".equals(program)) {
-            String home = System.getProperty("java.home");
-            if (home != null && !home.isBlank()) {
-                for (String name : List.of("java", "java.exe")) {
-                    Path candidate = Path.of(home, "bin", name);
-                    if (Files.isRegularFile(candidate)) {
-                        return candidate.toString();
-                    }
-                }
+        boolean generic = "java".equals(program) || "java.exe".equals(program);
+        // 包内 runtime 排最后：它是 jlink 按面板自己的依赖裁的，不是受支持的 MC 运行时。
+        if (generic && !bundledRuntime) {
+            String own = panelJava();
+            if (own != null) {
+                return own;
             }
         }
         String javaHome = System.getenv("JAVA_HOME");
@@ -350,7 +389,40 @@ public final class McRuntime {
                 }
             }
         }
+        if (generic && bundledRuntime) {
+            // 离线兜底：只有运维明确开了 mc.allow_bundled_java 才用包内 runtime。
+            // 默认不用——它版本跟面板走（JDK 21 跑不了要 Java 25 的 MC 26.x），
+            // 而且没人在真机上长期验证过；一句「没找到 Java」比几屏类加载异常好查。
+            String own = panelJava();
+            if (own != null && allowBundled) {
+                Logger.LOG.warning("No Java found in JAVA_HOME or PATH; mc.allow_bundled_java is on, so the"
+                        + " Minecraft server will run on the runtime bundled with the panel (" + own + ")."
+                        + " That is a last resort for offline hosts: install a managed JRE"
+                        + " (settings → Java runtime) when the network is back.");
+                return own;
+            }
+            Logger.LOG.warning("No Java found in JAVA_HOME or PATH. The runtime bundled with the panel is not"
+                    + " used to start Minecraft servers unless mc.allow_bundled_java is set."
+                    + " Install one from settings → Java runtime, or put java on PATH.");
+        }
         return program;
+    }
+
+    /// 面板自己跑在哪个 java 上（`java.home/bin/java`）。
+    ///
+    /// @return 绝对路径，找不到为 `null`
+    private static @Nullable String panelJava() {
+        String home = System.getProperty("java.home");
+        if (home == null || home.isBlank()) {
+            return null;
+        }
+        for (String name : List.of("java", "java.exe")) {
+            Path candidate = Path.of(home, "bin", name);
+            if (Files.isRegularFile(candidate)) {
+                return candidate.toString();
+            }
+        }
+        return null;
     }
 
     private static List<String> executableNames(String program) {
@@ -430,6 +502,31 @@ public final class McRuntime {
         JavaProbe probe = probe(program);
         return new JavaInfo(program, probe.version(), probe.major(), source,
                 probe.error() == null, probe.error());
+    }
+
+    /// `mc.allow_bundled_java` 改了之后就地重算默认 java，不用重启面板。
+    ///
+    /// 只动「默认值」这一层：实例自己 pin 的、以及运维在 `mc.java_path` 里显式写过的
+    /// 都不受影响（那种情况 `javaSource` 不是 `panel`，直接返回）。
+    ///
+    /// @param allowBundledJava 找不到别的 JRE 时，允不允许用包内 runtime
+    public void refreshJavaBin(boolean allowBundledJava) {
+        if (!"panel".equals(javaSource)) {
+            return;
+        }
+        this.javaBin = resolveJava("java",
+                org.jackhuang.hmcl.web.config.PortableInstall.isBundledRuntime(), allowBundledJava);
+    }
+
+    /// JAVA_HOME / PATH 里有没有能用的 java（**不看**包内 runtime，也不看托管目录）。
+    ///
+    /// 离线兜底开关只在「真的没有别的 java」时才出现，这是判定的第一半；第二半是
+    /// 托管目录为空（`McJavaRuntimes.listInstalled`）。
+    ///
+    /// @return 有则为 true
+    public static boolean hasJavaOnHost() {
+        String resolved = resolveJava("java", true, false);
+        return !("java".equals(resolved) || "java.exe".equals(resolved));
     }
 
     /// The `java` an instance is actually launched with.

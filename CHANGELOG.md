@@ -2,6 +2,206 @@
 
 版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)；每条记录「改了什么」与「为什么」。
 
+## v0.7.00 — 2026-12-07 · 终端选择模式、第一方插件、新品牌与自包含安装包
+
+> Web Shell 补上「鼠标 / 选择」两种模式：TUI 接管鼠标时也能框选复制，右键有复制/搜索，
+> 框选期间按住画面不丢选区。面板自带的第一方网页皮肤与界面插件可以在实例页一键安装/卸载。
+> 新增 Grok Build（TUI）、Infinite Canvas、MoeKoe Music 三个品牌，并给 Octop 补了
+> 1.0.3b9 适配包。打包侧新增 jpackage：Windows exe、Linux deb、macOS dmg 由 CI 在各自
+> 平台出包，tag 上自动挂到 Release。Studio 与面板聊天同步改成交错时间线。
+
+### HDSL Studio 与面板聊天
+
+
+- **百炼图片按模型分流**：百炼有两套生图接口，请求体与响应体都不同——经典文生图
+  `text2image/image-synthesis`（异步，带 `X-DashScope-Async: enable`，`input.prompt`，
+  返回 `task_id` 再轮询 `results[].url`）与多模态生成
+  `multimodal-generation/generation`（同步，**不带**异步头，`input.messages`，直接返回
+  `choices[].message.content[].image`）。此前百炼供应商只走前者，于是
+  `wan2.7-image`、`wan3.x`、`qwen-image-*` 这批新一代模型全部不可用：text2image 收它们
+  报 `url error`，多模态端点又只认 `input.messages`。现在按模型分流（`wanx2.x` 与
+  `wan2.5-t2i-*` 走经典文生图，`wan2.7` 及以后、`wan3.x`、`qwen-image-*` 走多模态），
+  两种响应形状都能解析。
+- **形态错配自动换一种重试**：`url error`、`does not support asynchronous calls`、
+  `Field required: input.messages`、`Model not exist` 这几类属于「这个端点/形态不认这个
+  模型」，会换另一种形态重试一次；鉴权、余额、限速等错误直接抛出，不做无谓重试。
+- **文档订正**：`docs/providers.md` 原写百炼图片走 `/compatible-mode/v1/images/generations`，
+  实测该路径在百炼站返回 404 空响应（百炼的 OpenAI 兼容层只覆盖聊天，没有图片路径）。
+  文档与供应商实现现已统一到两套原生接口，并补上形态对照表。
+- **设置二级菜单真正可用**：Studio 设置页左侧的「设置分区」此前只是滚动跳转按钮，点一下
+  只是往下滚。现在改成真正的分区切换：语言模型 / 媒体供应商 / Agent 权限 / 对话与上下文，
+  当前分区高亮，主区域只显示该分区。
+- **Agent 权限接线**：后端早有 `GET/POST /api/agent/policy`（shell 模式、白名单、超时、
+  审批策略、工具开关）与 `GET /api/agent/tools`、`GET /api/agent/audit`，但设置页没有入口，
+  shell 工具只能改库配置。新增「Agent 权限」分区：命令执行模式（关闭 / 白名单 / 全部放行）、
+  命令白名单编辑、审批模式、超时、逐工具启停、最近执行记录。改动立即生效。
+- **媒体模型选择器**：原来是一个裸 `<select>`，把「供应商 / 模型 id · 图片」平铺成一个
+  超长列表，选中后按钮上只显示「默认图片模型」。改成面板聊天页 ModelPicker 同款的弹层：
+  按供应商分组、带搜索、当前选中在按钮上直接写出模型名与供应商；「默认」明确说明是交给
+  agent 按需求选；空目录时给出「去设置配 key」的指引。
+- **shell_exec 的结果显示**：执行步骤里此前把所有工具结果都渲染成一段 JSON。现在
+  `shell_exec` 单独成块——命令、退出码、解释器、工作目录、stdout 各归各位，被拒/超时/超时
+  终止分别给出原因；后端 `ShellTool` 的结果与错误都带上 `command`，刷新后仍能看到跑了什么。
+- **联网搜索能换搜索源**：面板聊天的输入条早就能选搜索服务商，Studio 只有开关，只能跟着
+  面板默认（本机是博查）走，界面上还看不出用的是哪家。现在 Studio 输入条的「联网搜索」
+  按钮与面板一致：关着时点击开启，开着时弹出搜索源菜单（关闭 / 博查 / DeepSeek / 智谱 /
+  Tavily / Brave / Exa，标「使用中」「未配置」），选择随每条消息带给面板；来源卡片标题
+  与设置页都写出实际使用的服务商。key 仍只在面板配置，Studio 只透传选择。
+  链路：`WebSearchSession.provider()` → `WebSearchTool` → `PanelSearch`（请求体加
+  `provider`）→ 面板 `/internal/studio/search` → `ChatService.searchForStudio(…, provider)`。
+  选了 A 却被面板按 B 执行时（例如那家的 key 被删了），结果里带 `requestedProvider` 说明。
+- **agent 多步排查不再中途「卡住」**：工具轮次上限原本是 8，「先看目录、再 grep、再读
+  文件」这类排查一轮只够两三条命令，跑满就直接 `onError` 返回空串——用户看到十几步都
+  完成了，然后没有下文，像卡死。现在：上限提到 24（设置 → Agent 权限 可调，1–64）；
+  用满后**再跑一轮但不给工具**，逼模型把已有结果写成回答（与面板聊天
+  `ChatTurnManager` 同一策略），而不是把前面跑出来的东西丢掉。
+- **执行步骤有实时感**：后端一直在发 `tool_start`，前端却没接，所以工具只在跑完才冒出
+  一条，运行期间界面毫无动静。现在 `tool_start` 立刻插入一条「运行中…」的步骤（转圈
+  序号、自动展开、显示将要执行的参数），结果回来后原位落成结果。步骤头同时显示
+  「第 N/上限 轮」。
+- **LLM 请求加超时**：此前 `HttpClient` 没有连接超时、请求也没有整体超时，一次网络抖动
+  就能让整轮 agent 永远停在「生成中」。现在连接 15 秒、整请求 10 分钟。
+- **执行过程改成时间线（对齐 Kimi Code 网页端）**：此前是「一大段正文 + 末尾一整块
+  执行步骤」，看不出哪句话对应哪几步。现在正文、思考过程、工具组按发生顺序交错渲染：
+  连续的命令折叠成一行「运行了 N 条命令 · Xs」（点开才展开每条），思考过程是时间线上
+  可展开的一步，正在跑的那组自动展开并显示每条的命令、状态与耗时，底部有
+  「正在<工具> · 已执行 N 步」的实时状态行。耗时由后端在 `onToolCall` 处测量并随
+  SSE 下发；时间线随 `tool_calls_json` 落库，刷新后仍是交错排布（老消息没有该字段，
+  自动退回原排法）。
+- **工具调用提前预告**：`tool_calls` 的 delta 是累积到整个 SSE 流结束才组装的
+  （`LlmService` 的 `toolBuilders`），所以模型边想边写的那几十秒里，后端一个工具事件都
+  没往外发——前端再怎么会渲染也无米下锅，看起来就是「一直停在思考」。现在流式过程中
+  第一次看到 `function.name` 就发 `tool_prepare`，前端立刻插一条「准备调用 X」；
+  `tool_start` 到了再升格补上参数，一轮结束时把只预告没执行的条目清掉，不留幽灵行。
+  OpenAI 兼容与 Anthropic 两条协议都接了。
+- **思考过程流式可见**：此前思考块默认折叠，流式时只更新「xx 字」那个数字，正文全收着。
+  现在这轮还在跑就自动展开并跟随滚到底，结束后收起成一行；手动点过就以手动为准。
+  工具组同理——展开状态跟随 pending，不再是挂载那一刻的初值。
+- **复制按钮**：assistant 消息此前没有复制入口（只有用户消息有）。现在每条 ai 回复都有
+  「复制 Markdown」（原文）与「复制纯文本」（剥掉标题/列表/代码围栏/表格等排版记号）
+  两个按钮。剥壳规则自带 11 条单测（`npm run test:copy-text`）。
+- **工具事件一直是死的（老 bug）**：后端 SSE 发的是扁平 payload（`{name, result}` /
+  `{name, args}`），前端却判 `d.tool`——从来没成立过。所以 `tool` 与 `tool_start` 两个
+  事件一直不生效，执行步骤全靠一轮结束后 `reloadSession` 从库里读回来才显示，媒体轮询
+  （`pollJobMedia`）与 `media_model` 联动也同样没跑过。现在按扁平 payload 读，并兼容
+  可能存在的包裹形式。
+- **DSML 工具调用不再漏进正文**：DeepSeek 系模型偶尔把工具调用写成
+  `<|DSML|invoke …>` 文本而不是 `tool_calls` JSON，Studio 这条链路没有解析，于是整屏
+  标记被当成答案显示并落库（面板侧 `ChatTurnManager` 早就有同款处理）。现在
+  `DsmlToolCalls` 负责识别、转成调用、并从正文剥掉，**边流边扣**——SSE 只追加，等流结束
+  再清理用户已经看到了，所以「可能是标记开头」的尾巴先扣在缓冲区，确认不是标记才放行；
+  模型编出来的工具名不会变成真调用（只认本次请求声明过的工具）。10 条单测覆盖全角
+  `｜` 变体、截断兜底、多个 invoke 顺序与扣留长度。
+- **面板聊天也用交错时间线**：聊天的 `message.parts` 本来就按流顺序记了
+  thinking / text / tool_calls / tool，但渲染时把 text 丢掉、只画一串检索记录，答案
+  整段另起——看不出哪句话是搜完之后写的。现在与 Studio 同一套排法：正文按轮次插回
+  原位，连续检索折叠成「搜索了 N 次 · X 秒」（展开看每次的查询词、条数与来源），
+  思考是可展开的一步（流式自动展开并跟随滚动，结束收起）。数据侧无需改动，最终答案
+  是 `content` 去掉各轮 text 后剩下的尾巴。纯逻辑抽成 `pages/chat/interleaved.ts`，
+  带 7 条单测（`npm run test:interleaved`）。
+- **聊天里工具调用提前可见**：面板的 `publishTool(…, "running")` 是在 `executeTool` 里
+  发的，也就是模型整段流结束之后——那之前界面只有「正在思考」。现在协议层新增
+  `ChatEventSink.toolPrepare(name, index)`，OpenAI 兼容与 Anthropic 两个适配器都在
+  第一次看到工具名时触发，`ChatTurnManager` 发一条 `status=preparing` 的 chat-tool
+  事件；前端先占位显示「准备搜索…」，`running` 到了再升格，不留两条。
+- **展开指示（三角）回来了**：交错时间线的思考行、检索组、检索行都补回 ▸/▾。上一版
+  只有灯泡和文字，看不出这几行能点开。
+- **交错渲染的兜底**：parts 里没有 text、且 content 减去各轮文本后为空时，退回老排法
+  ——否则会变成「只有思考和检索、看不到回答」。尾巴对不上时宁可整段重复，也不丢字。
+- **DSML 流式拦截与清洗统一成同一套匹配**：Studio 的 `DsmlToolCalls` 里，流式扣留用的
+  是手写字面量 `<|DSML|calls>`（单竖线、无空格），而轮末清洗的正则容忍一到两个竖线与
+  空格。模型实际发的是 `<||DSML|| calls>`（双竖线、带空格）——扣留完全没生效，标记
+  原样漏到前端显示几秒，轮末才被清掉，所以「事后看数据库是干净的，当时就看见了」。
+  现在两边都用同一套容忍度（一到两个竖线、允许空格、`calls`/`tool_calls`、全角归一），
+  并补上前缀识别：标记被拆在多个 delta 里、尾巴停在任意位置都能扣住。
+- **面板聊天补上流式扣留**：面板此前只在轮末 `recoverDsmlToolCalls` 清洗，`flush()`
+  直接外发 `pendingText`，同样会漏（只是清洗得早、不易察觉）。现在 `text()` 里同样
+  边流边扣，轮末按「清洗后的正文是否仍以这段结尾」决定补发还是丢弃。两边算法一致，
+  各自带测试（Studio 14 条 / 面板 3 条）。
+- **检索来源流式就能点开**：`chat-tool` 事件一直带着 `sources`，但 `mergeLiveTool`
+  把它丢掉了，所以流式时检索行没有可展开的内容，要等整轮结束、从 parts 读回来才点得开。
+  现在 sources 随 live block 一路传到时间线。
+- **交错时间线恢复竖线、去掉表情**：连续的思考 / 检索步骤重新包在带左侧竖线的容器里
+  （原来 `.chat-timeline` 的样子），正文气泡不挂在这条线上；思考行与检索行不再用
+  💡/🔍 表情，改回粗体文字标签 + 展开三角。
+- **面板聊天不再自造视觉，复用原 `Timeline`**：上一版另造了一套 `.chat-il-*`，结果
+  容器和正文各画了一条竖线（两条嵌套），三角、字号、间距也都和原来不一样。现在
+  步骤仍由原有的 `Timeline` 组件渲染——容器一条竖线、标题前 `::before` 的 ▸ 三角、
+  正文 `padding:0` 无边框——新代码只负责把正文按轮次插回步骤之间。自造的
+  `.chat-il-*` 样式全部删除。
+- **正文里举例写 DSML 不再被删**：剥离逻辑此前只看「有没有匹配到 DSML 块」，不看
+  它是不是真能解析成声明过的工具。模型在回答里举例写一段标记（比如讨论这个 bug
+  本身）就会被当成调用指令删掉，表现为**回答在示例处凭空截断**；配合流式扣留，
+  那轮没结束前示例整段不显示。现在两边都只在「真能解析出声明过的工具」时才剥离，
+  截断的块也要认出 `invoke name="已声明的工具"` 才截；否则原样保留。
+  Studio 3 条新测试 + 面板 3 条。
+
+### 终端（Web Shell）
+
+- **鼠标 / 选择两种模式**：程序开了鼠标上报（`?1002h`/`?1003h`）时，xterm 把拖动当成点选
+  转发出去，框选与复制都失效。终端头部新增模式开关（快捷键 `Ctrl+Shift+M`）：选择模式下
+  **鼠标事件一个都不给 xterm**，选区由面板自己算（屏幕坐标 → 单元格 → `term.select()`）；
+  选区存在期间按住 PTY 输出，避免 TUI 每帧重绘把选区滚掉，攒下的输出在退出选择模式后
+  按序补写（超过 4 MiB 强制放行）。滚轮跟随模式：鼠标模式交给程序，选择模式用于本地滚动。
+- **右键菜单可复制/搜索**：右键时把选中文本镜像成一段真实 DOM 选区（20×20、`pointer-events`
+  开着），浏览器才会给「复制 / 搜索」；不再自己画菜单。
+- **模式会被记住**，程序接管鼠标时在头部提示一次；纯键盘模式兜底，切不回去时有键盘退路。
+- **Windows 地板只约束终端**：低于 Win10 1809 启动只警告、不退出；真要开终端时由 ConPTY
+  的 409 说明原因。此前把平台地板当成面板地板，会让能在 Win7 上跑的 jar 直接拒绝启动。
+
+### 第一方插件与皮肤
+
+- 面板 jar 自带 `@hdsl/dsh-skin`（第一方网页皮肤）与 TUI 插件：插件页新增「推荐」区，
+  一键安装/卸载，不走 registry、不依赖网络；实例页「自动安装」也能勾选。
+- 皮肤从 0.1.1 迭代到 0.1.16：跟随面板的明暗模式、种子色与壁纸，logo/顶栏/侧栏按面板
+  布局收敛；`engines.dsh` 放宽到 0.1.7+ 的实验性支持并补了兼容性测试。
+- 皮肤配色改为接力面板调色板（tint 跟随种子色），修掉顶栏、按钮与气泡偏色。
+
+### 新品牌
+
+- **Grok Build（`@xai-official/grok`，TUI）**：npm 安装，安装时把 `GROK_HOME` 指到 release，
+  平台二进制随版本复用；终端优先跑该版本的二进制，缺失时回落到 launcher。绑定面板账户时
+  写 `~/.grok/config.toml` 的 `[model."hdsl"]`（key 仍走 `XAI_API_KEY`），模型进入 `/model`
+  列表，`GROK_CONFIG` 只覆盖默认模型。FreeBSD 明确不支持。
+- **Infinite Canvas（`@basketikun/infinite-canvas`，网页）**：npm 安装，`serve --data-dir`
+  启动，端口由面板预分配；反代加 React Router v7 的路径读取补丁、代码分割探针与静态资源
+  前缀，地址栏留在 `/i/<id>/` 挂载内。
+- **MoeKoe Music（GitHub 源码 + 第一方补丁）**：面板接管为音乐前端，补丁叠加
+  `docker/app.js`（`MOEKOE_PORT`/`MOEKOE_API_PORT`/`MEDIA_ROOT` 与 `/library/*`）与前端
+  「NAS 媒体库」入口；媒体根复用转码的 `/home/hdsl/video`。`hdsl-moekoe-2` 让未登录也能
+  进入本地音乐。
+- **Octop**：内置 1.0.3b9 适配包（补丁移植到最新版）；版本下拉说明上游进度与被扣下的版本；
+  源码构建的 V8 堆按机器内存取；浏览器缓存共享，自更新改为漂移检测。
+
+### 媒体库与性能
+
+- 媒体库新增「播放本文件夹」（非递归，文件夹即歌单），原按钮更名「播放全部（含子文件夹）」；
+  点击单曲也按当前文件夹组队列。
+- 首屏：路由级懒加载实测「切页转圈/地址栏变了页面不动」后整体回退，改为空闲预取路由
+  chunk + `v7_startTransition`；摘掉页面静止时的三处常驻重渲染，日志与任务拆独立 store
+  并攒批落库。首屏预算闸门 `npm run check:first-load` 守住 4.6 MB。
+
+### 自包含安装包与便携模式
+
+- Gradle 新增 `jpackageImage` / `jpackageInstaller`：先用 `packaging/modules.txt` 跑
+  `jlink`（不是 jdeps 的最小集，缺 `jdk.zipfs` 会让离线 MC 起不来），再交给 jpackage。
+  Windows 出 exe（需 WiX 3.x，`--win-console` + PNG 内嵌 ICO）、Linux 出 deb、macOS 出 dmg；
+  `.github/workflows/package.yml` 在各自平台构建并上传 artifact，tag 上把安装包挂到 Release。
+- **便携模式**：jpackage 布局（`app/` + `runtime/`）下数据默认放 `<安装目录>/data`，整个
+  目录拷走即迁移；普通 jar 放一个 `hdsl-portable` 空文件也按便携模式跑。安装目录不可写
+  （deb 在 `/opt`、exe 默认 Program Files）时改放用户数据目录（`%LOCALAPPDATA%` /
+  `~/Library/Application Support` / `~/.local/share`），启动日志写明原因。启动时自检
+  `packaging/modules.txt` 的模块，缺了直接点名，不等用到才炸。
+
+### 验证
+
+- `./gradlew test --rerun-tasks`：2074 例，0 失败，29 跳过。
+- `npm run typecheck`、`npm run build`、`check:first-load`、`compat` 与前端单测全绿。
+- 本机 `./gradlew jpackageImage jpackageInstaller -PreleaseVersion=0.7.00`：app-image 启动
+  后 `/api/health` 正常、`frontend: packaged`；产物 `HDSL/`（235 MB）与
+  `hdsl-web_0.7.00_amd64.deb`（204 MB）。Windows exe 只能在 windows-latest 上出包，
+  由 `package` 工作流在 tag 上验证并上传。
+
 ## v0.6.98 — 2026-12-04 · HDSL Studio 正式化、图文实例与品牌运维
 
 > HDSL Studio 随面板正式发布：后端仍是品牌实例（`studio/` 源码树打出的 `studio.jar`
@@ -46,6 +246,155 @@
   排除后约 3 GB，下载少约 580 MB。
 - 启动 `python app/main.py --cpu --listen 127.0.0.1 --port <分配>`；反代零改写，
   不进 `brandClient` 集合，`Host` 原样透传。细节见 [docs/image-instance.md](docs/image-instance.md)。
+
+### TUI 品牌：Grok Build（新品牌）
+
+- `Brand.GROK`：xAI 的 Grok Build，npm 包 `@xai-official/grok`，按**纯终端品牌**接入。
+  它只有全屏 TUI 和 `grok agent serve`（ACP over WebSocket），没有可反代的网页端，
+  所以实例是 PTY：没有端口、没有 `/i/<id>/`、没有网页模式。
+- **版本目录只放 1.x**：同一个 registry 里 0.1.x 与 1.0.x 并存（`0.1.220-alpha.4` 之外
+  还有 0.1.202 这类稳定版），而 0.x 的打包早于本适配器使用的 `$GROK_HOME` 布局——
+  放进来就是「装完 200 MB 才失败」。npm 品牌此前只在抓取时按 `x.y.z` 过滤，
+  `isReleaseVersion` 只作用于 GitHub 标签，所以展示层补了一条按品牌的过滤：
+  **registry 的 `latest` 只有活过过滤才保留**。实测 npmmirror 的 `latest` 还停在
+  `0.1.4`（它连 1.0.104 都还没同步，最新只到 1.0.101），照搬这个标签会把用户
+  预选到过滤本来要挡掉的版本。FreeBSD 直接不提供安装：上游只发 darwin / linux /
+  win32 的平台包，可选依赖被跳过之后装完没有可执行的二进制。
+- **安装**：`postinstall` 会把约 **200 MB** 的平台二进制解到 `$GROK_HOME`（默认
+  `~/.grok`）。面板安装时把 `GROK_HOME` 指到发行目录（`releases/<版本>/.grok`），
+  于是这一份二进制由该版本的所有实例共用，面板自己的 home 不被写——容器里那个
+  home 未必可写，写失败时 `postinstall` 只是静默退出，代价会变成每个实例各解一遍
+  200 MB。实测：pnpm 11.28.2 + `--config.dangerously-allow-all-builds=true` 下安装
+  3 秒完成，1.0.101 的二进制 210,776,512 字节。
+- **启动与升级**：`GROK_HOME` 指向实例 home，`config.toml`、登录态与会话留在实例里；
+  二进制优先用发行目录里那份，其次实例 home 里旧面板留下的那份，都没有才退回 npm
+  launcher（它把平台包里的 brotli 二进制解到 `$GROK_HOME/bin`）。旧版本留下的
+  canonical 链接会先删掉，否则 launcher 会一直返回它，实例升级完还在跑升级前的版本。
+  实测：`grok-1.0.101 --version` 在断网机器上 0.8 秒返回，不依赖 x.ai。
+- **账户注入（配置文件）**：Grok 的模型目录 = 内置 `grok-4.6` / `grok-4.5` + 用户
+  config 里的 `[model.*]`（源码 `resolve_model_list` 的优先级：config > 远端 > 内置），
+  所以别的厂商的模型不写文件就永远不会出现在 `/model` 里。绑定账户后，面板在实例的
+  `$GROK_HOME/config.toml` 写一个带标记的块：`[model."hdsl"]` 给账户的模型、账户目录里
+  其余 id 各一个 `[model."hdsl-<n>"]`，`api_backend` 按 vendor 协议映射
+  （anthropic → `messages`，responses → `responses`，其余 `chat_completions`），
+  key 走 `env_key = "XAI_API_KEY"` 不落盘。默认模型不写 `[models] default`——那需要
+  第二个 `[models]` 表头，TOML 不允许与用户已有表重复；改用 `GROK_CONFIG`
+  覆盖层（`{"models":{"default":"hdsl"}}`，该键在覆盖层白名单内），停止实例时还原原文件。
+  实测三种写法（含 `[model."hdsl-2"]` 与覆盖层默认值）在 1.0.101 上都能 `grok models`
+  列出并真的把 `-p` 请求发到该端点。
+
+### 第一方插件：HDSL 皮肤（网页）
+
+- **`@nas200-timmy/dsh-hdsl-skin`**：把 dsh 网页换成面板观感的一层 UI——用
+  `ctx.theme.overrideTokens` 叠一组 `{light, dark}` 的 `--dsw-*` token（Monet 主色
+  `#5C6BC0` / `#4352A5`、暗色 `#121318`、HMCL 的 4–10px 圆角、面板的 CJK 字体栈、
+  半透明的层 1/2/3 与侧栏），再把面板**当前壁纸**铺在 `body` 下面。它不改用户选的
+  light/dark/system，也不碰 agent、工具与凭据。
+- 壁纸走面板自己的契约：`localStorage["hdsl.wallpaper"]` + `GET /api/wallpapers`
+  （同源，即面板反代下的 `/i/<id>/`）。读不到就回落面板默认壁纸，再读不到就是浅/深
+  两套静态渐变；图片先 `new Image()` 预加载，失败不会把页面刷白。
+- 依赖为零：`lib/client.js` 是手写的 `__ModuleLoader__` bundle（不跑 `tsdown`、不引
+  任何包），`lib/index.js` 是空的 host 半边，只为让 cordis 有一行可加载。Gradle 的
+  `packageFirstPartyPlugins` 自动打包，`dsh.bundle.patch` 让
+  `dsh plugin --profile web add file:<tgz>` 一条命令即可启用。
+- `scripts/check.mjs` 在桩 DOM 里真的执行 factory 与 `apply()`：注册名、双模式 token、
+  样式表、按选中 id 应用壁纸、面板缺席时回落、dispose 回收，全部断言。
+- 0.1.1：第一版看得到壁纸、看不到种子色——组件读的强调色是
+  `--dsw-alias-state-business-primary`（发送键、链接、选中行），而 `brand-primary`
+  只是别处的别名。同时 `--dsw-specific-sidebar-fill` 被 frame、侧栏列、侧栏根**三层**
+  各画一遍，0.86 的 alpha 叠起来就是一条纯白侧栏；现在从 0.34 起，壁纸上加一层 0.55
+  的同色洗（深色 0.62），侧栏补 `backdrop-filter`，选中/悬停改成种子色药丸。
+- 0.1.2：照着面板前端重做了一遍（`web/src/styles/base.css`、`layout.css`、`chat.css`、
+  `monet.css`）。三条面板自己的规则搬了过来：用户气泡 = `--monet-primary-container`
+  `#5C6BC0` + `#F8F6FF` 文字 + `14px 4px 14px 14px`（面板 `.chat-msg.user .chat-bubble`）；
+  输入框 = 12px 白卡 + 1px hairline + 种子色 focus ring（`.chat-composer`）；侧栏 =
+  50% surface + `blur(14px)`（`.sidebar-main` 与 `.chat-sidebar`）。层/卡片回到
+  0.84–0.90——面板卡片本来就是 80%，0.34 那版反而显得没上色；壁纸洗降到 0.38/0.46。
+- 0.1.3：把「像面板」的三处形状补上，输入框还原成 dsh 自己的。标题栏没有 token 可依，
+  插件在 `.centerCol` 里按「最靠上、宽 > 240」找 header（harness 的会话头
+  `.wSkVaW_header` 是 76px 网格），打 `.hdsl-titlebar` 后涂成面板的 40px 靛蓝条；
+  侧栏的宽度是 JS 写的 inline grid，插件把它钉成 `200px minmax(0,1fr) 0px`（`!important`
+  能压过 inline），隐藏 `col-resize` 手柄，方角 + 磨砂；右侧栏打开时把 grid 交还。
+  气泡改成实心 `#5C6BC0` + `#F8F6FF` 并给内部文字/链接/代码补继承色。`check.mjs`
+  增加了一个假 DOM 场景：断言 header 被标记、grid 被钉住、手柄被隐藏、dispose 还原。
+- 0.1.4：把标题栏拆成面板的两段——标题行 40px 靛蓝、页签行白底 + 选中页签靛蓝下划线
+  （harness 的 `tabs` 是 header 内一格，用负 margin 拉满宽度）；「新建会话」从半透明卡片
+  改成面板的实心主色按钮（`#4352A5`、白字、4px）；侧栏填充从 0.55 降到 0.40（三层叠完
+  ≈ 0.62），壁纸洗 0.38 → 0.30，`md/lg` 圆角收到 4/6——目标是密度和圆角都更接近 HMCL，
+  而不是把 dsh 的内容组件也重画一遍。
+- 0.1.5：又按反馈收了一轮——**侧栏完全还原**成 dsh 自己的（可拖拽、原填充、原「新建会话」
+  按钮、去掉方角/磨砂/200px 钉宽），标题栏不再涂靛蓝。改成面板真正的形态：
+  **全宽 40px 顶栏**。插件注入一条固定条，把侧栏顶部的 `brandIdentity`（鲸鱼标志 + 名称）
+  克隆进去（白色文字/图标），给布局 frame 加 `margin-top:40px; height:calc(100%-40px)`，
+  让整块应用从条下开始，并隐藏侧栏里重复的品牌行。这样 logo 在顶栏、顶栏横跨侧栏与内容，
+  与面板标题栏同构；dsh 的会话头（标题 + 对话/轨迹页签）保持原样不动。
+- 0.1.6：顶栏改成 `body` 的第一个 flex 子项（`body{display:flex;flex-direction:column}`、
+  条 `flex:0 0 40px`、其余子项 `flex:1 1 auto`），下面的应用自己对齐，不再给 frame 加
+  `margin-top`；同时修掉 0.1.5 的 logo 消失 bug——隐藏品牌行的选择器原先命中所有
+  `brandIdentity`，把顶栏里那份克隆也一起藏了，现在只作用于 `sidebarCol` 内。另外
+  按面板补两处：主按钮（新建会话）实心主色 + 4px 圆角；会话行做成卡片（72% 白底、
+  1px 描边、4px 圆角、微阴影，深色 0.72 底）。
+- 0.1.7：按反馈再收一轮——顶栏改克隆**整条 logo 行**（`logoRow`：鲸鱼 + deepseek +
+  HARNESS 徽章 + 折叠按钮），logo 与折叠控件同一行，克隆体的点击转发回原控件；侧栏原来
+  那行整行隐藏，侧栏因此从「新会话」开始。撤销 0.1.6 的会话卡片（`_sessionRow` 样式与
+  断言都删掉），会话列表回到 dsh 自己的行。按钮仍保留实心主色 + 4px。
+- 0.1.8：logo 恢复成本来的样子。dsh 的 logo 不是图片，是内联 SVG（鲸鱼）+ 文字 +
+  `HARNESS` 徽章，0.1.7 把整条行连同文字一起强制成 `#F8F6FF`，于是白鲸、白字、徽章糊成
+  一片。现在只 clone `brandIdentity`（不含折叠按钮），**不覆盖它内部任何颜色**，放在
+  40px 条里的一块白色圆角底板上（深色主题换深底），黑白徽章按原样显示；折叠按钮单独
+  clone 到条右端、白色图标，点击转发给原控件。
+- 0.1.9：修「logo 不见了」。两个原因：一是插件在应用渲染侧栏**之前**就挂载了顶栏，
+  `brandIdentity` 还不存在，只剩兜底文字；兜底文字又继承了条上的 `#F8F6FF`，于是在白
+  底板上白字白底，看起来是个空板。现在顶栏先建壳，logo 与折叠按钮由 `syncTopbar` 在
+  MutationObserver + 1s 重试里补克隆；同时给底板显式 `color: var(--dsw-alias-label-primary)`
+  与 `svg { fill: currentColor }`，兜底文字和克隆体都不会再被条的白字吃掉。
+- 0.1.10：顶栏右端的折叠按钮自带侧栏那套白底 + 阴影（`button-elevated-fill`），落在靛蓝
+  条上是一块白方块，和背景冲突。克隆体 `.hdsl-toggle` 现在 `background: transparent /
+  border: 0 / box-shadow: none !important`，图标 `fill/stroke: currentColor` 变白，
+  hover 只留 14% 白——和条的其它控件同一种材质。
+- 0.1.11：按反馈换掉「白底板 + 原色 logo」，改成**反相白 logo**——`brightness(0)
+  invert(1)` 把鲸鱼与 deepseek 变白、HARNESS 黑底翻成白底黑字，直接落在种子色条上，
+  不再有和背景冲突的白方块；克隆失败时兜底文字同色可见。同时补上两件「跟随面板」：
+  读 `localStorage["hdsl.theme.seed"]` 写 `--hdsl-seed`，顶栏/气泡/主按钮/强调色全部
+  由它 `color-mix` 派生（`state-business-primary`、`brand-primary`、按钮、气泡 token
+  都改成 `var(--hdsl-seed)`），面板换种子色这里立刻跟；壁纸在 `storage` 之外补
+  `focus` / `visibilitychange` 与 30s 轮询，切回页面就会重新解析。
+- 0.1.12：logo 按「鲸鱼 + deepseek 就够了」重做——只 clone 应用自己的 `brandMark`
+  （反相成白），后面由皮肤写一个 `deepseek` 字样，**不再带 HARNESS 徽章**，也不再套白
+  底板；整块标志异步补克隆（MutationObserver + 1s 重试，空节点不算成功）。上一版克隆
+  到的 `brandIdentity` 可能是空壳，于是 `brandCloned` 被置真、之后不再重试，条上什么都
+  没有。同时彻底去掉折叠按钮的克隆（截图里那块白方块），并把侧栏里 `position:fixed`
+  的原折叠控件一起隐藏，避免它浮在「新会话」按钮右边。
+- 0.1.13：按「背景透明度再低一点」收尾——内容底 `bg-base` 0.55 → 0.68（暗色 0.58 →
+  0.72）、层 1/2/3 各 +0.04、壁纸洗 0.30 → 0.38（暗色 0.46）。面板与卡片的实心感更接近
+  HMCL，壁纸仍透得出来。
+- 0.1.14：上一版方向反了（要的是**更透**、方便看壁纸）。回调并再透一档：`bg-base`
+  0.42（暗色 0.46）、层 1/2/3 = 0.68/0.74/0.80（暗色 0.62/0.68/0.74）、壁纸洗
+  0.20（暗色 0.28）——壁纸成为背景主体，面板是可读的玻璃。
+- 0.1.15：补上第三处面板联动——**明暗模式**。读 `localStorage["hdsl.theme.mode"]`
+  （`light` / `dark` / `system`），首次加载与面板侧变化时调用 `ctx.theme.setTheme(mode)`；
+  只在面板的值**变化**时写一次（`lastMode`），所以你在 dsh 里临时切一下不会被 30s 轮询
+  拽回去。`storage` / `focus` / 30s 轮询同时检查种子、模式与壁纸三个键。
+- 顺带修正：第一方插件的 tarball staging 此前漏了 `NOTICE`（GPL 分发要求它在包里），
+  现在 `include(...)` 补上，两个终端插件的包里也会带上。
+
+### 界面插件：卸载与兼容性实测
+
+- 「自动安装」页的界面插件卡片补上**卸载**：已安装的条目显示「卸载」，走
+  `POST /api/instances/{id}/plugins/remove`，`DshPluginInstaller` 会在同一次 pnpm 里把
+  `dsh.profile.bundles` 的对应行一起摘掉，不留残补。
+- 用面板 API 现场建了两个一次性实例验证第一方皮肤：
+  `0.2.1-rc.5` 与 `0.2.3-alpha.4` 都能安装（依赖 + bundles）、启动到 RUNNING、boot 图里
+  出现 `@nas200-timmy/dsh-hdsl-skin`、combo bundle 返回 200（约 20 KB）；`0.2.1-rc.5` 上
+  还验证了卸载后依赖与 bundles 回到 `[dsh-base, dsh-web-app]`，重启仍能正常启动。两个实例
+  验证完已删除。
+- 补测 `0.1.7-rc.2`（`engines.dsh` 区间外）：安装、启动到 RUNNING、boot 图与 combo bundle
+  （200 / 20 KB）都通过；`overrideTokens`、皮肤用到的 `--dsw-*` token 与
+  `logoRow`/`brandMark`/`sidebarCol` 类名在 0.1.7 里均存在。但它不在声明范围内，也没在
+  浏览器里逐像素验过，仍按「未支持」记录；测试实例已删除。
+- 0.1.16：按「0.1.x 就当实验性」把 `engines.dsh` 放宽到 `>=0.1.7-rc.2 <0.3.0-0`；
+  面板「自动安装」页的皮肤卡在 0.1.x 实例上多一个「0.1.x 实验」标签，描述里写明
+  「0.2.x 正式支持，0.1.7+ 实验性」。README 的兼容性表同步。
 
 ### 品牌运维
 

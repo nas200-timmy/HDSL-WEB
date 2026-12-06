@@ -45,8 +45,10 @@ public final class ApprovalsServlet extends HttpServlet {
         boolean approved = "approve".equals(parts[2]);
         JsonObject body = Json.body(req);
         String feedback = body.has("feedback") ? body.get("feedback").getAsString() : "";
-        boolean session = body.has("scope") && "session".equals(body.get("scope").getAsString());
-        boolean resolved = registry.resolve(id, approved, feedback, session);
+        // scope：""（只这一次）/ "turn"（本轮不再问同类）/ "session"（本会话不再问）。
+        String scope = body.has("scope") && !body.get("scope").isJsonNull()
+                ? body.get("scope").getAsString() : "";
+        boolean resolved = registry.resolve(id, approved, feedback, scope);
         audit(id, approved);
         JsonObject o = new JsonObject();
         o.addProperty("ok", resolved);

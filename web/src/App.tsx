@@ -98,7 +98,11 @@ function BrandDeepLink() {
  * （Firefox 115 等）维持原状，只有新页入场动画。 */
 function Shell() {
   const location = useLocation();
-  const supportsViewTransition = "startViewTransition" in document;
+  // 整页 View Transition = 每次切页把**整个页面**（含壁纸与所有 backdrop-filter 面）
+  // 拍成两张全屏纹理再动画 200ms。弱 GPU 上这是一次明显的爆发，正是「点进去风扇就
+  // 起飞」的来源之一。系统开了「减少动态效果」就别做——那本来也是它的意思。
+  const supportsViewTransition = "startViewTransition" in document
+    && !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   const [displayedPath, setDisplayedPath] = useState(location.pathname);
   useEffect(() => {
     if (!supportsViewTransition || location.pathname === displayedPath) {

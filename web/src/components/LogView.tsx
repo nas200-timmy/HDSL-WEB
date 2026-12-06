@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { clearLogs, useAppState } from "../store";
+import { clearLogs, useInstanceLogs } from "../store";
 import { formatClock } from "../utils";
 
 function normLevel(level: string): string {
@@ -34,7 +34,7 @@ export function LogView({
   emptyHint?: string;
   maxHeight?: number;
 }) {
-  const logs = useAppState().logs[instanceId] ?? [];
+  const logs = useInstanceLogs(instanceId);
   const [paused, setPaused] = useState(false);
   const bodyRef = useRef<HTMLDivElement>(null);
 

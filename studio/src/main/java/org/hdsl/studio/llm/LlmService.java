@@ -47,6 +47,28 @@ public final class LlmService {
      * `…/messages`，鉴权是 `x-api-key`（Claude）或 `Bearer`（部分兼容网关），
      * 请求体与 SSE 事件形状也不同。
      */
+    /// 连接超时：连不上就快点失败，别让用户对着「生成中」干等。
+    /// 请求里带了哪些工具：DSML 恢复只认这些名字，模型编出来的名字不能变成真调用。
+    private static java.util.Set<String> toolNames(@Nullable JsonArray tools) {
+        java.util.Set<String> names = new java.util.LinkedHashSet<>();
+        if (tools == null) return names;
+        for (var element : tools) {
+            if (!element.isJsonObject()) continue;
+            JsonObject fn = element.getAsJsonObject().has("function")
+                    ? element.getAsJsonObject().getAsJsonObject("function") : null;
+            if (fn != null && fn.has("name")) names.add(fn.get("name").getAsString());
+        }
+        return names;
+    }
+
+    private static final java.time.Duration CONNECT_TIMEOUT = java.time.Duration.ofSeconds(15);
+    /// 整请求超时：推理模型 + 长上下文会慢，10 分钟足够；超过就当供应商不可用。
+    private static final java.time.Duration REQUEST_TIMEOUT = java.time.Duration.ofMinutes(10);
+
+    private static HttpClient newClient() {
+        return HttpClient.newBuilder().connectTimeout(CONNECT_TIMEOUT).build();
+    }
+
     public interface AnthropicTransport {
         void stream(String chatUrl, String apiKey, String authStyle, JsonObject body,
                     Consumer<String> sink) throws Exception;
@@ -55,13 +77,14 @@ public final class LlmService {
     /** 真正发 Anthropic 请求的传输层：完整 URL + x-api-key/Bearer + SSE。 */
     public static final AnthropicTransport HTTP_ANTHROPIC = (chatUrl, apiKey, authStyle, body, sink) -> {
         HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(chatUrl))
+                .timeout(REQUEST_TIMEOUT)
                 .header("Content-Type", "application/json")
                 .header("Accept", "text/event-stream")
                 // Anthropic 协议要求版本头；用 Bearer 的兼容网关也会忽略它。
                 .header("anthropic-version", "2023-06-01")
                 .POST(HttpRequest.BodyPublishers.ofString(body.toString()));
         applyAnthropicAuth(builder, apiKey, authStyle);
-        HttpResponse<java.io.InputStream> res = HttpClient.newHttpClient().send(builder.build(),
+        HttpResponse<java.io.InputStream> res = newClient().send(builder.build(),
                 HttpResponse.BodyHandlers.ofInputStream());
         if (res.statusCode() != 200) {
             String err = new String(res.body().readAllBytes(), StandardCharsets.UTF_8);
@@ -93,10 +116,11 @@ public final class LlmService {
 
     /** The real transport: java.net.http against an OpenAI-compatible endpoint. */
     public static final Transport HTTP = (baseUrl, apiKey, body, sink) -> {
-        HttpClient client = HttpClient.newHttpClient();
+        HttpClient client = newClient();
         HttpRequest request = HttpRequest.newBuilder()
                 .uri(URI.create(baseUrl.replaceAll("/+$", "")
                         + "/chat/completions"))
+                .timeout(REQUEST_TIMEOUT)
                 .header("Authorization", "Bearer " + apiKey)
                 .header("Content-Type", "application/json")
                 .header("Accept", "text/event-stream")
@@ -607,6 +631,22 @@ public final class LlmService {
                          @Nullable String reasoningEffort,
                          @Nullable Consumer<String> onReasoning,
                          @Nullable String modelOverride) throws Exception {
+        return chat(profileId, messages, tools, onText, reasoningEffort, onReasoning,
+                modelOverride, null);
+    }
+
+    /**
+     * @param onToolPrepare 流式过程中第一次看到一个工具调用的名字就回调（参数还没到）。
+     *                      工具调用要等整个 SSE 流结束才组装完，没有它的话，模型边想边写的
+     *                      几十秒里前端一个工具事件都收不到，看起来像卡住。
+     */
+    public LlmReply chat(@Nullable String profileId, JsonArray messages,
+                         @Nullable JsonArray tools, Consumer<String> onText,
+                         @Nullable String reasoningEffort,
+                         @Nullable Consumer<String> onReasoning,
+                         @Nullable String modelOverride,
+                         @Nullable java.util.function.ObjIntConsumer<String> onToolPrepare)
+            throws Exception {
         Resolved r = resolve(profileId);
         if (r == null) {
             throw new LlmException("unauthorized", "还没有配置语言模型 key（设置页添加）");
@@ -617,7 +657,8 @@ public final class LlmService {
         if (PanelAccounts.ANTHROPIC_MESSAGES.equals(r.protocol())) {
             // Anthropic 的请求/响应形状与 OpenAI 完全不同：单独走一条路径，
             // 避免把 OpenAI 的 tool_calls 消息直接发给 /messages 得到 400。
-            return chatAnthropic(r, messages, tools, onText, onReasoning, modelOverride);
+            return chatAnthropic(r, messages, tools, onText, onReasoning, modelOverride,
+                    onToolPrepare);
         }
         JsonObject body = new JsonObject();
         body.addProperty("model", modelOverride != null && !modelOverride.isBlank()
@@ -633,6 +674,8 @@ public final class LlmService {
         }
 
         StringBuilder content = new StringBuilder();
+        // 可能是 DSML 标记的尾巴先扣在这里，确认不是标记才发给前端。
+        StringBuilder held = new StringBuilder();
         // tool call fragments arrive indexed; assemble per index
         List<ToolCallBuilder> toolBuilders = new ArrayList<>();
         // 自定义 chat path：Transport 仍以 base_url + "/chat/completions" 拼 URL，
@@ -658,9 +701,16 @@ public final class LlmService {
                     .getAsJsonObject().getAsJsonObject("delta");
             if (delta == null) return;
             if (delta.has("content") && !delta.get("content").isJsonNull()) {
-                String text = delta.get("content").getAsString();
-                content.append(text);
-                onText.accept(text);
+                // DeepSeek 系偶尔把工具调用写成 DSML 文本。SSE 只追加，等流结束再清理
+                // 用户已经看到了，所以这里边流边扣：可能是标记开头的尾巴先不发。
+                held.append(delta.get("content").getAsString());
+                int safe = DsmlToolCalls.safeEmitLength(held);
+                if (safe > 0) {
+                    String emit = held.substring(0, safe);
+                    held.delete(0, safe);
+                    content.append(emit);
+                    onText.accept(emit);
+                }
             }
             // 思考过程：DeepSeek 的 reasoning_content / 其它网关的 reasoning
             if (onReasoning != null) {
@@ -679,7 +729,15 @@ public final class LlmService {
                     if (tc.has("id")) b.id = tc.get("id").getAsString();
                     if (tc.has("function")) {
                         JsonObject fn = tc.getAsJsonObject("function");
-                        if (fn.has("name")) b.name.append(fn.get("name").getAsString());
+                        if (fn.has("name")) {
+                            String name = fn.get("name").getAsString();
+                            // 名字通常是整段到达的；第一次见到就预告，前端立刻能显示
+                            // 「准备调用 X」。参数后面才陆续到，这里不等。
+                            if (b.name.length() == 0 && !name.isEmpty() && onToolPrepare != null) {
+                                onToolPrepare.accept(name, index);
+                            }
+                            b.name.append(name);
+                        }
                         if (fn.has("arguments")) b.args.append(fn.get("arguments").getAsString());
                     }
                 }
@@ -689,9 +747,34 @@ public final class LlmService {
         List<ToolCall> calls = new ArrayList<>();
         for (ToolCallBuilder b : toolBuilders) {
             if (b.name.length() > 0) {
+                // 有的网关把 id 流成空串（deepseek-flash 实测如此），空 id 会让
+                // 历史里的 tool 消息对不上调用，下一轮全被补成 tool result missing。
                 calls.add(new ToolCall(
-                        b.id != null ? b.id : "call_" + UUID.randomUUID(),
+                        b.id == null || b.id.isBlank() ? "call_" + UUID.randomUUID() : b.id,
                         b.name.toString(), b.args.toString()));
+            }
+        }
+        // 扣留的尾巴：正常正文就补发出去；是 DSML 就转成调用并从正文里丢掉。
+        if (held.length() > 0) {
+            String tail = held.toString();
+            List<DsmlToolCalls.Call> recovered = calls.isEmpty()
+                    ? DsmlToolCalls.parse(tail, toolNames(tools)) : List.of();
+            if (recovered.isEmpty()) {
+                // 解析不出声明过的工具：这是正文（举例、讨论），原样放行，一个字都不能删。
+                if (!tail.isEmpty()) {
+                    content.append(tail);
+                    onText.accept(tail);
+                }
+            } else {
+                String before = DsmlToolCalls.strip(tail, toolNames(tools));
+                if (!before.isEmpty()) {
+                    content.append(before);
+                    onText.accept(before);
+                }
+                for (DsmlToolCalls.Call call : recovered) {
+                    calls.add(new ToolCall("call_dsml_" + calls.size(),
+                            call.name(), call.argumentsJson()));
+                }
             }
         }
         return new LlmReply(content.toString(), calls);
@@ -707,7 +790,9 @@ public final class LlmService {
     private LlmReply chatAnthropic(Resolved r, JsonArray messages, @Nullable JsonArray tools,
                                    Consumer<String> onText,
                                    @Nullable Consumer<String> onReasoning,
-                                   @Nullable String modelOverride) throws Exception {
+                                   @Nullable String modelOverride,
+                                   @Nullable java.util.function.ObjIntConsumer<String> onToolPrepare)
+            throws Exception {
         JsonObject body = new JsonObject();
         body.addProperty("model", modelOverride != null && !modelOverride.isBlank()
                 ? modelOverride : r.model());
@@ -745,7 +830,12 @@ public final class LlmService {
                                 builder.id = stringOf(block, "id");
                                 builder.name.append(stringOf(block, "name") == null
                                         ? "" : stringOf(block, "name"));
-                                pending.put(intOf(event, "index", pending.size()), builder);
+                                int index = intOf(event, "index", pending.size());
+                                pending.put(index, builder);
+                                // Anthropic 在 content_block_start 就给全名，直接预告。
+                                if (onToolPrepare != null && builder.name.length() > 0) {
+                                    onToolPrepare.accept(builder.name.toString(), index);
+                                }
                             }
                         }
                         case "content_block_delta" -> {
@@ -789,7 +879,8 @@ public final class LlmService {
         for (ToolCallBuilder builder : pending.values()) {
             if (builder.name.length() == 0) continue;
             calls.add(new ToolCall(
-                    builder.id != null ? builder.id : "toolu_" + UUID.randomUUID(),
+                    builder.id == null || builder.id.isBlank()
+                            ? "toolu_" + UUID.randomUUID() : builder.id,
                     builder.name.toString(),
                     builder.args.length() == 0 ? "{}" : builder.args.toString()));
         }

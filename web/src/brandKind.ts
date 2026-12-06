@@ -4,7 +4,7 @@ import type { BrandId } from "./types";
 /// 已经要决定把这些品牌当网页品牌还是纯终端品牌。真正的来源是服务端
 /// `Brand.kind()`；这份列表只负责第一帧，`setTuiBrands()` 一到就被替换，
 /// 因此新增 TUI 品牌不会再出现“后端有、前端漏改”的漂移。
-export const TUI_BRANDS: ReadonlySet<BrandId> = new Set(["qwen", "mimo", "minimax"]);
+export const TUI_BRANDS: ReadonlySet<BrandId> = new Set(["qwen", "mimo", "minimax", "grok"]);
 
 let fromServer: ReadonlySet<string> | null = null;
 

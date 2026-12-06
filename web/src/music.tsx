@@ -42,7 +42,13 @@ interface MusicState {
 
 interface MusicApi extends MusicState {
   current: MusicTrack | null;
-  playFolder: (folder: string, startPath?: string) => Promise<void>;
+  /// Fills the queue from a folder's audio files.
+  ///
+  /// `recursive` decides what "the folder" means: `false` — exactly the files
+  /// directly inside it (a folder used as a playlist); `true` — everything
+  /// under it, subfolders included (the "play all music" action). Default is
+  /// recursive for the older callers.
+  playFolder: (folder: string, startPath?: string, options?: { recursive?: boolean }) => Promise<void>;
   toggle: () => void;
   next: () => void;
   previous: () => void;
@@ -309,9 +315,10 @@ export function MusicProvider({ children }: { children: ReactNode }) {
     void playIndex(index - 1);
   }, [playIndex]);
 
-  const playFolder = useCallback(async (folder: string, startPath?: string) => {
+  const playFolder = useCallback(async (folder: string, startPath?: string,
+                                       options?: { recursive?: boolean }) => {
     try {
-      const scan = await api.transcode.mediaScan(folder, true, 5000);
+      const scan = await api.transcode.mediaScan(folder, options?.recursive ?? true, 5000);
       const tracks = scan.entries
         .filter((entry) => entry.kind === "audio")
         .sort((a, b) => a.path.localeCompare(b.path))
@@ -394,7 +401,14 @@ export function MusicProvider({ children }: { children: ReactNode }) {
     const audio = audioRef.current;
     if (!audio) return;
     audio.volume = stateRef.current.volume;
-    const onTime = () => update({ progress: audio.currentTime });
+    // timeupdate 一秒能来四次；进度条和「mm:ss」只要秒级精度。每次 update 都会换掉
+    // context value，让全局挂着的 MusicBar 重渲染一次——而它是一整块 backdrop-filter
+    // 模糊面板（media.css .music-bar），播放音乐时等于每秒四次模糊重绘，挂在后台也在跑。
+    const onTime = () => {
+      const next = audio.currentTime;
+      if (Math.floor(next) === Math.floor(stateRef.current.progress)) return;
+      update({ progress: next });
+    };
     const onDuration = () => update({ duration: audio.duration || stateRef.current.duration });
     const onPlay = () => update({ status: "playing" });
     const onPause = () => {

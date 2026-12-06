@@ -15,22 +15,47 @@ import org.jetbrains.annotations.Nullable;
 
 /**
  * The tool-call loop (docs/studio.md §0.1/§4.3): LLM proposes, tools execute,
- * results go back in, until the model answers in text. Hard cap on rounds —
- * an agent that cannot stop is a bug, not a feature.
+ * results go back in, until the model answers in text. No round cap: the model
+ * decides when it is done, and a repeated identical call is refused by the
+ * tool layer (`duplicate_call`) instead of by a counter.
  */
 public final class AgentLoop {
 
-    private static final int MAX_ROUNDS = 8;
+    /// 轮次不设上限：模型什么时候停由它自己决定（不再下发工具就不再有下一轮）。
+    /// 真正防跑飞的是 `duplicate_call`——同样的调用重复多次会被工具层拒掉。
     private static final Gson GSON = new Gson();
 
     /** SSE-bound event sink: text deltas, tool-call lines, errors. */
     public interface Sink {
         void onText(String delta);
         void onToolCall(String name, JsonObject result);
+
+        /**
+         * 带耗时的工具结果。时间线要显示「运行了 N 条命令 · Xs」，耗时只能在这里量；
+         * 默认回落到两参版本，老实现不用改。
+         */
+        default void onToolCall(String name, JsonObject result, long elapsedMs) {
+            onToolCall(name, result);
+        }
         default void onReasoning(String delta) {}
         default void onApproval(JsonObject info) {}
+        /**
+         * 工具在等人工审批（shell 的敏感命令等）。宿主把它推给前端出审批卡，
+         * 用户的选择经 /api/approvals 回到 [ApprovalGate.Registry]。
+         */
+        default void onToolApproval(JsonObject info) {}
         default void onToolStart(String name, JsonObject args) {}
+        /**
+         * 模型流式输出里刚出现工具名（参数还没到）。工具调用要等整段流结束才组装完，
+         * 没有它的话，模型边想边写的那几十秒里前端收不到任何工具事件。
+         */
+        default void onToolPrepare(String name, int index) {}
         default void onError(String code, String message) {}
+        /**
+         * 轮次进度：第几轮 / 上限。前端据此显示「还在跑」，而不是让一长串步骤
+         * 停在那里看起来像卡死。
+         */
+        default void onRound(int round, int max) {}
         /**
          * 一轮工具调用的完整消息（assistant 的 tool_calls + 每条 tool 结果）。
          * 宿主把它落库，下一轮请求才能把工具轮次原样带回模型。
@@ -121,6 +146,8 @@ public final class AgentLoop {
     private final ToolRegistry tools;
     private final @Nullable Db db;
     private final @Nullable SettingsStore settings;
+    /// 工具审批门。null = 这个通道不支持审批卡，需要审批的工具一律 fail closed。
+    private final @Nullable ApprovalGate.Registry approvals;
     private final @Nullable org.hdsl.studio.llm.PanelCatalog catalog;
     private final @Nullable ImageReader imageReader;
 
@@ -138,8 +165,8 @@ public final class AgentLoop {
                      @Nullable Db db,
                      @Nullable SettingsStore settings,
                      @Nullable ApprovalGate.Registry approvals) {
-        // 审批已统一到 JobEngine（agent 创建的生成任务直接进 AWAITING_APPROVAL）；
-        // approvals 参数保留只为装配兼容，agent 循环不再使用内存审批门。
+        // 生成任务的审批在 JobEngine（agent 创建的生成任务直接进 AWAITING_APPROVAL）；
+        // 这里这个内存审批门给**工具**用（shell 的敏感命令），两者互不干扰。
         this(llm, tools, db, settings, null, null, null);
     }
 
@@ -153,6 +180,7 @@ public final class AgentLoop {
         this.tools = tools;
         this.db = db;
         this.settings = settings;
+        this.approvals = approvals;
         this.catalog = catalog;
         this.imageReader = imageReader;
     }
@@ -203,17 +231,23 @@ public final class AgentLoop {
         // 不能假装看到了图片。
         attachUserReferences(messages, profileId, modelOverride);
         java.util.Map<String, Integer> callCounts = new java.util.HashMap<>();
-        // 生成任务的审批不再在 agent 线程里 await 120s：JobEngine 一创建任务就按
-        // 阈值置 AWAITING_APPROVAL，审批卡由 ChatServlet 的 approval 事件驱动，
-        // 批准/拒绝直接作用于 /api/jobs。这里不传内存审批门（shell 等工具 fail closed）。
-        Tool.ToolContext runCtx = new Tool.ToolContext(ctx.identity(), ctx.projectId(), null,
+        // 生成任务的审批不在 agent 线程里 await：JobEngine 一创建任务就按阈值置
+        // AWAITING_APPROVAL，审批卡由 ChatServlet 的 approval 事件驱动，批准/拒绝直接
+        // 作用于 /api/jobs。**工具**的审批（shell 敏感命令）走下面这个门：挂起工具线程，
+        // 等前端把用户的选择送回 /api/approvals。
+        Tool.ToolContext runCtx = new Tool.ToolContext(ctx.identity(), ctx.projectId(),
+                approvalGate(sink),
                 ctx.mediaProvider(), ctx.mediaModel(), ctx.session(), ctx.webSearch());
 
-        for (int round = 0; round < MAX_ROUNDS; round++) {
+        for (int round = 0; ; round++) {
+            // max=0 表示「没有上限」：前端只显示第几轮，不再显示 N/M。
+            sink.onRound(round + 1, 0);
             prune(messages);
             repairToolCallHistory(messages);
-            LlmService.LlmReply reply = llm.chat(profileId, messages, tools.toOpenAi(runCtx),
-                    sink::onText, reasoningEffort, sink::onReasoning, modelOverride);
+            LlmService.LlmReply reply = llm.chat(profileId, messages,
+                    tools.toOpenAi(runCtx),
+                    sink::onText, reasoningEffort, sink::onReasoning, modelOverride,
+                    sink::onToolPrepare);
 
             JsonObject assistantMsg = new JsonObject();
             assistantMsg.addProperty("role", "assistant");
@@ -251,6 +285,7 @@ public final class AgentLoop {
                 } catch (Exception ignored) {
                 }
                 sink.onToolStart(tc.name(), displayArgs);
+                long startedAt = System.nanoTime();
                 JsonObject result;
                 try {
                     result = executeOne(runCtx, tc, callCounts);
@@ -273,20 +308,65 @@ public final class AgentLoop {
                 if (result.has("attachAssetId")) {
                     maybeAttachImage(result, messages, profileId, modelOverride);
                 }
-                sink.onToolCall(tc.name(), result);
+                long elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L;
+                sink.onToolCall(tc.name(), result, elapsedMs);
             }
             sink.onToolRound(toolRound);
         }
-        sink.onError("internal", "工具循环超过 " + MAX_ROUNDS + " 轮，已停止");
-        return "";
+    }
+
+    /// 等审批的上限。比 shell 命令自己的超时宽得多：人可能不在键盘前。
+    private static final long APPROVAL_TIMEOUT_MS = 10 * 60 * 1000L;
+
+    /**
+     * 这一轮的工具审批门。
+     *
+     * <p>「本轮同意」的免问集合挂在返回的这个实例上，所以轮次一结束（run 返回）就自然
+     * 失效——这正是它和「本会话同意」的区别：后者记在 [ApprovalGate.Registry] 里，
+     * 跨轮次有效。免问的粒度由工具给的 {@code scopeKey} 决定（shell 是命令的程序名，
+     * 批准过 {@code cat} 不会再问 {@code cat /etc/hosts}，但 {@code rm} 仍会问）。
+     *
+     * @param sink 事件出口：开一张审批卡给前端
+     * @return 门；没有 registry 时返回 null（工具据此 fail closed）
+     */
+    private @Nullable ApprovalGate.Gate approvalGate(Sink sink) {
+        ApprovalGate.Registry registry = approvals;
+        if (registry == null) {
+            return null;
+        }
+        return new ApprovalGate.Gate() {
+            private final java.util.Set<String> turnApproved = new java.util.HashSet<>();
+
+            @Override
+            public ApprovalGate.Decision request(String tool, String summary, JsonObject context) {
+                String key = ApprovalGate.Registry.scopeKey(tool, context);
+                if (turnApproved.contains(key) || registry.isSessionApproved(tool, context)) {
+                    return new ApprovalGate.Decision(true, "", "cached");
+                }
+                ApprovalGate.Registry.Pending pending = registry.open(tool, summary, context);
+                JsonObject info = new JsonObject();
+                info.addProperty("id", pending.id());
+                info.addProperty("tool", tool);
+                info.addProperty("summary", summary);
+                info.add("context", context);
+                info.addProperty("timeoutMs", APPROVAL_TIMEOUT_MS);
+                sink.onToolApproval(info);
+                ApprovalGate.Decision decision = registry.await(pending.id(), APPROVAL_TIMEOUT_MS);
+                if (decision.approved() && "turn".equals(decision.scope())) {
+                    turnApproved.add(key);
+                }
+                return decision;
+            }
+        };
     }
 
     /**
      * 历史里可能有半截工具轮次：assistant 带 tool_calls，但对应 tool 消息因为
      * 工具异常 / 审批中断 / 进程重启 / 旧版本落库缺陷而缺失。严格网关会直接
      * 400（"An assistant message with 'tool_calls' must be followed by tool
-     * messages ..."）。发请求前统一补齐：缺失的按调用顺序补 interrupted 结果，
-     * 孤儿 tool 消息丢弃。只改本次请求的 messages，不改库里的历史。
+     * messages ..."）。发请求前统一补齐：先按 id 配对，id 对不上（有的网关把
+     * id 流成空串）就按顺序配，实在没有才补 interrupted 结果；孤儿 tool 消息
+     * 丢弃。只改本次请求的 messages，不改库里的历史。
      */
     static void repairToolCallHistory(JsonArray messages) {
         if (messages == null || messages.isEmpty()) return;
@@ -313,20 +393,38 @@ public final class AgentLoop {
                 continue;
             }
             JsonArray calls = message.getAsJsonArray("tool_calls");
-            java.util.LinkedHashMap<String, JsonObject> results = new java.util.LinkedHashMap<>();
+            java.util.List<JsonObject> following = new java.util.ArrayList<>();
             while (index < messages.size() && messages.get(index).isJsonObject()
                     && "tool".equals(stringOf(messages.get(index).getAsJsonObject(), "role"))) {
-                JsonObject tool = messages.get(index++).getAsJsonObject();
-                String id = stringOf(tool, "tool_call_id");
-                if (id != null && !id.isBlank()) {
-                    results.putIfAbsent(id, tool);
-                }
+                following.add(messages.get(index++).getAsJsonObject());
             }
+            java.util.Map<String, JsonObject> byId = new java.util.HashMap<>();
+            for (JsonObject tool : following) {
+                String toolId = stringOf(tool, "tool_call_id");
+                if (toolId != null && !toolId.isBlank()) byId.putIfAbsent(toolId, tool);
+            }
+            java.util.Set<JsonObject> used = new java.util.HashSet<>();
+            int cursor = 0;
             for (JsonElement callElement : calls) {
                 if (!callElement.isJsonObject()) continue;
                 String id = stringOf(callElement.getAsJsonObject(), "id");
-                JsonObject tool = id == null ? null : results.remove(id);
+                JsonObject tool = id == null || id.isBlank() ? null : byId.get(id);
                 if (tool == null) {
+                    // id 对不上就按顺序配：有的网关把 tool_call 的 id 流成空串
+                    // （deepseek-flash 实测），只认 id 会把每一次调用都补成
+                    // tool result missing，模型于是坚信工具从来没成功过。
+                    while (cursor < following.size() && used.contains(following.get(cursor))) {
+                        cursor++;
+                    }
+                    if (cursor < following.size()) tool = following.get(cursor++);
+                }
+                if (tool != null) {
+                    used.add(tool);
+                    if (id != null && !id.isBlank() && !id.equals(stringOf(tool, "tool_call_id"))) {
+                        tool = tool.deepCopy();
+                        tool.addProperty("tool_call_id", id);
+                    }
+                } else {
                     tool = new JsonObject();
                     tool.addProperty("role", "tool");
                     tool.addProperty("tool_call_id", id == null ? "" : id);

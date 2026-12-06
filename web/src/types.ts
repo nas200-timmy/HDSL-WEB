@@ -210,6 +210,11 @@ export interface ModelProvider {
   doc: string | null;
   catalogId: string | null;
   npm: string | null;
+  /**
+   * 计费方式：`plan` = 订阅套餐（Coding Plan / Token Plan），`payg` = 按量计费，
+   * null/undefined = 没人写过。两者的 key 不通用，选错卡片就是 401 或不抵扣额度。
+   */
+  kind?: "plan" | "payg" | null;
 }
 
 /** 模型目录里的单个模型（GET /api/models/providers/{id} 的 models[] 一条） */
@@ -601,6 +606,9 @@ export interface AgentToken {
   expiresAt: string;
 }
 
+/** 网页终端的鼠标模式（server.yaml 的 web_shell.mouse_mode）。 */
+export type TerminalMouseMode = "auto" | "keyboard";
+
 export interface DeveloperStatus {
   /** 是否已设置开发者密码 */
   devPasswordSet: boolean;
@@ -610,6 +618,9 @@ export interface DeveloperStatus {
   expiresAt?: string;
   /** 实例终端（Web Shell）开关；false 时打开终端会被后端拒绝 */
   webShellEnabled: boolean;
+  /** 终端怎么解释鼠标：auto = 交给程序，keyboard = 纯键盘（鼠标只用于本地框选）。
+   *  旧后端没有这个字段，按 auto 处理。 */
+  webShellMouseMode?: TerminalMouseMode;
   /** 面板此刻是否真的在讲 TLS；false 时开发者模式与 Web Shell 都不可用 */
   https: boolean;
   /** 开发者守卫的作用域；旧后端没有这个字段，按 off 处理 */
@@ -786,9 +797,12 @@ export type BrandId =
   | "pi-web"
   | "comfy"
   | "studio"
+  | "infinite-canvas"
+  | "moekoe"
   | "qwen"
   | "mimo"
-  | "minimax";
+  | "minimax"
+  | "grok";
 
 /// 品牌实例的形态：网页进程 / 纯 TUI / 两者可选（PI WEB）。
 export type BrandKind = "web" | "tui" | "hybrid";
@@ -842,6 +856,10 @@ export interface GitHubTokenStatus {
 export interface BrandVersions {
   versions: string[];
   latest: string;
+  /** 上游实际发布的最新版本（未按「面板是否内置适配包」过滤）。 */
+  upstreamLatest?: string;
+  /** 上游有、但面板没有配套适配包而不提供的版本数（Octop 的 patched dashboard 逐版本内置）。 */
+  withheld?: number;
   releases: {
     version: string;
     current: boolean;
@@ -1132,9 +1150,12 @@ export interface ExternalInstance {
     | "hermes"
     | "pi-web"
     | "comfy"
+    | "infinite-canvas"
+    | "moekoe"
     | "qwen"
     | "mimo"
     | "minimax"
+    | "grok"
     | "studio"
     | "zcode";
   id: string;
@@ -1203,8 +1224,9 @@ export interface AppState {
   versions: VersionInfo[] | null;
   versionsLoading: boolean;
   versionsError: string | null;
-  tasks: Record<string, TaskRec>;
-  logs: Record<string, LogLine[]>;
+  // 任务与日志**不在** AppState 里：它们是安装/构建期间唯一的高频事件源，
+  // 放在全局 state 里会让每条日志都叫醒全部 useAppState() 订阅者。
+  // 见 store.tsx 的 tasksStore / logsStore 与 useTasks / useInstanceLogs。
   crash: Record<string, CrashInfo>;
   /** 运行中实例最近一次拿到的 uptime 采样，用于本地平滑计时 */
   lastUptime: Record<string, { sec: number; at: number }>;

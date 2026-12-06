@@ -63,7 +63,13 @@ export function MediaLibraryPage() {
   }, [filter, listing, search]);
 
   const playAll = () => {
+    // 递归：当前文件夹连同子文件夹里的所有音乐。
     void music.playFolder(path);
+  };
+
+  const playFolderOnly = () => {
+    // 不递归：这个文件夹下有几首放几首——拿文件夹当歌单用，不串到别的目录。
+    void music.playFolder(path, undefined, { recursive: false });
   };
 
   const breadcrumb = path.split("/").filter(Boolean);
@@ -107,8 +113,13 @@ export function MediaLibraryPage() {
             </button>
           ))}
         </div>
-        <button type="button" className="btn btn-text" onClick={playAll} disabled={loading}>
-          播放全部音乐
+        <button type="button" className="btn btn-text" onClick={playFolderOnly} disabled={loading}
+                title="只播放当前文件夹里的音乐，不包含子文件夹">
+          播放本文件夹
+        </button>
+        <button type="button" className="btn btn-text" onClick={playAll} disabled={loading}
+                title="播放当前文件夹及所有子文件夹里的音乐">
+          播放全部（含子文件夹）
         </button>
         <button type="button" className="icon-btn on-variant" title="刷新" onClick={() => void load(path)}>
           <RefreshIcon size={18} />
@@ -146,7 +157,7 @@ export function MediaLibraryPage() {
             key={entry.path}
             type="button"
             className={`media-card ${music.current?.path === entry.path ? "playing" : ""}`}
-            onClick={() => void music.playFolder(path, entry.path)}
+            onClick={() => void music.playFolder(path, entry.path, { recursive: false })}
           >
             <div className="media-card-art audio">
               <span className="media-card-play">{music.current?.path === entry.path && music.status === "playing" ? "⏸" : "♪"}</span>

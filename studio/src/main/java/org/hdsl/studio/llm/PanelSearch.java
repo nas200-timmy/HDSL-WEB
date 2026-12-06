@@ -40,15 +40,18 @@ public final class PanelSearch {
     }
 
     /**
-     * @param query   搜索词（必填）
-     * @param count   返回条数；0 = 沿用面板设置的条数
-     * @param recency day/week/month/year；面板只对 DeepSeek 搜索转成日期运算符
+     * @param query    搜索词（必填）
+     * @param count    返回条数；0 = 沿用面板设置的条数
+     * @param recency  day/week/month/year；面板只对 DeepSeek 搜索转成日期运算符
+     * @param provider 这一轮选的搜索服务商；null = 跟随面板默认
      */
-    public JsonObject search(String query, int count, @Nullable String recency) throws IOException {
+    public JsonObject search(String query, int count, @Nullable String recency,
+                             @Nullable String provider) throws IOException {
         JsonObject body = new JsonObject();
         body.addProperty("query", query);
         if (count > 0) body.addProperty("count", count);
         if (recency != null && !recency.isBlank()) body.addProperty("recency", recency);
+        if (provider != null && !provider.isBlank()) body.addProperty("provider", provider);
 
         URL url = URI.create(panelBaseUrl.replaceAll("/+$", "")
                 + "/internal/studio/search").toURL();

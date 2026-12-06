@@ -17,6 +17,8 @@
  */
 package org.jackhuang.hmcl.web.brand;
 
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import org.jackhuang.hmcl.dsh.DshPorts;
 import org.jackhuang.hmcl.util.ProcessTree;
 import org.jackhuang.hmcl.util.platform.Executables;
@@ -155,6 +157,18 @@ public final class BrandRuntime {
     private static final Pattern COMFY_GUI =
             Pattern.compile("To see the GUI go to: http://127\\.0\\.0\\.1:(\\d+)");
 
+    /// Infinite Canvas announces `打开地址：http://127.0.0.1:<port>` (the
+    /// already-running reuse path prints the same line, so one pattern covers
+    /// both). The colon before the port is the URL's, hence the lazy host.
+    private static final Pattern INFINITE_CANVAS_OPEN =
+            Pattern.compile("打开地址：\\S+?:(\\d+)(?:\\s|$)");
+
+    /// The patched MoeKoe server prints `MoeKoe Music ready @
+    /// http://127.0.0.1:<port>` — our own line, defined by the `/moekoe/`
+    /// patch overlay, not by upstream.
+    private static final Pattern MOEKOE_READY =
+            Pattern.compile("MoeKoe Music ready @ \\S+?:(\\d+)(?:\\s|$)");
+
 
     /// Where pre-allocated ports for brands that cannot pick their own are
     /// drawn from — outside the dsh pool (3081–4081) so the two never fight.
@@ -185,6 +199,23 @@ public final class BrandRuntime {
     private static final Random RANDOM = new Random();
     private static final org.jackhuang.hmcl.web.instance.PortReservations PORT_RESERVATIONS =
             new org.jackhuang.hmcl.web.instance.PortReservations();
+
+    /// 面板退出时把在跑的实例一起停掉。品牌实例是面板的子进程，**父进程退出不会
+    /// 带走它们**：不清理的话，重启后面板再也管不到这些进程（端口还听着，状态却是
+    /// "已停止"）；Infinite Canvas 这类带工作区锁的更糟——孤儿占着 `.canvas.lock`，
+    /// 下次启动走 CLI 的"已在运行"分支打印地址后立即退出，实例每次都被判成启动失败。
+    /// SIGKILL / 容器强杀时钩子不跑，那是已知的残留边界。
+    static {
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            for (String id : List.copyOf(PROCESSES.keySet())) {
+                try {
+                    stop(id);
+                } catch (Throwable t) {
+                    LOG.warning("Could not stop brand instance " + id + " during shutdown", t);
+                }
+            }
+        }, "HDSL brand shutdown"));
+    }
 
     /// How long `octop init` may take before the instance is declared broken.
     private static final int OCTOP_INIT_TIMEOUT_SECONDS = 120;
@@ -368,6 +399,16 @@ public final class BrandRuntime {
                 Path dataDir = home.resolve("data");
                 if (brand == Brand.COMFY) {
                     Files.createDirectories(dataDir);
+                }
+                if (brand == Brand.MOEKOE) {
+                    // docker/app.js 是面板携带的补丁文件（服务端那一半）：面板
+                    // 升级后随启动刷新，一条代理修正不该要求重装整个 release。
+                    // 前端 dist 不在此列——那半边要重新构建，走正常升级流程。
+                    try {
+                        refreshMoeKoeServerOverlay(packageDir);
+                    } catch (IOException e) {
+                        LOG.warning("Could not refresh the MoeKoe server overlay in " + packageDir, e);
+                    }
                 }
                 if (brand == Brand.STUDIO && StudioSource.devReload()) {
                     // 隐藏的开发者开关（HDSL_STUDIO_DEV_RELOAD=1）：不面向用户，
@@ -869,6 +910,7 @@ public final class BrandRuntime {
         STOPPING.add(id);
         KimiAccountConfig.restore(id);
         PiAccountConfig.restore(id);
+        GrokAccountConfig.restore(id);
         Process process = PROCESSES.get(id);
         // The handle, not the port: what this method can reach is whatever was started under
         // `process`. A shim that already exited, or a child that daemonized, is invisible here —
@@ -1029,6 +1071,7 @@ public final class BrandRuntime {
             }
             case OCTOP -> {
                 int port = allocatePort();
+                warnIfOctopSelfUpdated(packageDir);
                 Path sourceOctop = packageDir.resolve(".venv/bin/octop");
                 if (Files.isRegularFile(sourceOctop)) {
                     // Source fallback: uv produced a console script whose
@@ -1053,6 +1096,21 @@ public final class BrandRuntime {
                 java.util.Map<String, String> environment = new java.util.LinkedHashMap<>();
                 environment.put("OCTOP_PORT", String.valueOf(port));
                 environment.put("PYTHONDONTWRITEBYTECODE", "1");
+                // 浏览器二进制放品牌级共享缓存：实例的 HOME 是各自的实例目录，不设这个
+                // 变量的话每个实例都会往自己的 ~/.cache/ms-playwright 下一份 Chromium。
+                // Octop 的「安装浏览器」（POST /browser/install）认这个变量；系统里已有
+                // Chrome/Chromium 时它会先用系统的、根本不下（Windows 裸部署就是这种情况）。
+                Path browsers = packageDir.getParent() != null && packageDir.getParent().getParent() != null
+                        ? packageDir.getParent().getParent().resolve("cache").resolve("ms-playwright")
+                        : null;
+                if (browsers != null) {
+                    try {
+                        Files.createDirectories(browsers);
+                        environment.put("PLAYWRIGHT_BROWSERS_PATH", browsers.toString());
+                    } catch (IOException e) {
+                        LOG.warning("Could not create the shared Playwright cache at " + browsers, e);
+                    }
+                }
                 return new LaunchPlan(List.copyOf(command), java.util.Map.copyOf(environment), port);
             }
             case COMFY -> {
@@ -1077,6 +1135,41 @@ public final class BrandRuntime {
                     "Hermes is launched through its generated wrapper; see hermesPlan");
             case PI_WEB -> throw new IOException(
                     "PI WEB is launched through its generated wrapper; see piWebPlan");
+            case INFINITE_CANVAS -> {
+                // `serve` requires an explicit port (1-65535, no ephemeral
+                // mode), so the panel pre-allocates. No `--open`: the panel is
+                // the browser's way in. The CLI binds 127.0.0.1 hardcoded.
+                int port = allocatePort();
+                command.add(entryPoint(packageDir.resolve(brand.installMarker())).toString());
+                command.add("serve");
+                command.add("--data-dir");
+                command.add((dataDir != null ? dataDir : packageDir.resolve("data")).toString());
+                command.add("--port");
+                command.add(String.valueOf(port));
+                return new LaunchPlan(List.copyOf(command), Map.of(), port);
+            }
+            case MOEKOE -> {
+                // Two loopback ports, one process: Express (the UI and the
+                // library endpoints) plus the embedded kugoumusicapi the UI's
+                // /api proxy targets. Both are panel-allocated; the patch
+                // overlay reads them from the environment. MEDIA_ROOT points
+                // the library endpoints at the panel's media root — the same
+                // resolution the transcode module uses (server.yaml +
+                // HDSL_MEDIA_ROOT, default <data>/video).
+                int port = allocatePort();
+                int apiPort = allocatePort();
+                Path app = packageDir.resolve("docker/app.js");
+                if (!Files.isRegularFile(app)) {
+                    throw new IOException("MoeKoe Music server not found: " + app);
+                }
+                command.add("node");
+                command.add(app.toString());
+                java.util.Map<String, String> environment = new java.util.LinkedHashMap<>();
+                environment.put("MOEKOE_PORT", String.valueOf(port));
+                environment.put("MOEKOE_API_PORT", String.valueOf(apiPort));
+                environment.put("MEDIA_ROOT", moekoeMediaRoot().toString());
+                return new LaunchPlan(List.copyOf(command), java.util.Map.copyOf(environment), port);
+            }
             case STUDIO -> {
                 // docs/studio.md §1.1 实例契约：--port --data --mode managed
                 // --launch-token，监听 127.0.0.1，就绪探测 GET /api/health。
@@ -1109,7 +1202,7 @@ public final class BrandRuntime {
                 }
                 return new LaunchPlan(List.copyOf(command), Map.copyOf(environment), port);
             }
-            case QWEN, MIMO, MINIMAX -> throw new IOException(
+            case QWEN, MIMO, MINIMAX, GROK -> throw new IOException(
                     brand.id() + " is a TUI brand; it has no web process to launch");
             default -> throw new IOException("unknown brand " + brand);
         }
@@ -1313,6 +1406,68 @@ public final class BrandRuntime {
     /// Cheap when there is nothing to do: one `stat` on the database decides it.
     ///
     /// @param home the instance home
+    /**
+     * `octop update` 会从 PyPI 把新版装进面板管理的目录（源码构建是
+     * {@code <release>/.venv}，portable 是自带的 site-packages），而
+     * {@code octop-install.json} 仍写着安装时的版本——面板显示的版本和实际跑的
+     * 就对不上了，dashboard 也是旧的那一版。
+     *
+     * <p>上游唯一的相关开关是 {@code OCTOP_DESKTOP_SHELL}，但它同时会让
+     * {@code POST /setup/begin} 在已有用户时仍然签发 wizard token（该端点免认证、
+     * 只校验 loopback，而面板反代的来源正是 loopback），等于开了个越权建管理员的口子。
+     * 所以这里不改上游行为，只在启动时把漂移查出来写进日志。
+     */
+    private static void warnIfOctopSelfUpdated(Path packageDir) {
+        String recorded = octopRecordedVersion(packageDir);
+        String actual = octopInstalledVersion(packageDir);
+        if (recorded == null || actual == null || recorded.equals(actual)) {
+            return;
+        }
+        LOG.warning("Octop at " + packageDir + ": 实际安装的是 " + actual
+                + "，与面板记录的 " + recorded + " 不一致——通常是实例里跑过 `octop update`。"
+                + "面板显示的版本与 dashboard 仍是 " + recorded + " 的，建议重装该版本。");
+    }
+
+    /// {@code octop-install.json} 里记录的版本；读不到就返回 null。
+    private static @Nullable String octopRecordedVersion(Path packageDir) {
+        try {
+            Path marker = packageDir.resolve("octop-install.json");
+            if (!Files.isRegularFile(marker)) return null;
+            JsonObject json = JsonParser.parseString(Files.readString(marker)).getAsJsonObject();
+            return json.has("version") && json.get("version").isJsonPrimitive()
+                    ? json.get("version").getAsString() : null;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /// 实际安装的 octop 包版本：找 site-packages 下的 {@code octop-<版本>.dist-info}。
+    /// 源码构建在 {@code .venv} 里，portable 在自带的 packages 目录里，两处都找。
+    private static @Nullable String octopInstalledVersion(Path packageDir) {
+        List<Path> roots = new ArrayList<>();
+        Path venvLib = packageDir.resolve(".venv/lib");
+        if (Files.isDirectory(venvLib)) {
+            try (java.util.stream.Stream<Path> pythons = Files.list(venvLib)) {
+                pythons.filter(Files::isDirectory).forEach(p -> roots.add(p.resolve("site-packages")));
+            } catch (IOException ignored) {
+            }
+        }
+        roots.add(packageDir.resolve("packages"));
+        for (Path root : roots) {
+            if (!Files.isDirectory(root)) continue;
+            try (java.util.stream.Stream<Path> entries = Files.list(root)) {
+                for (Path entry : entries.toList()) {
+                    String name = entry.getFileName().toString();
+                    if (name.startsWith("octop-") && name.endsWith(".dist-info")) {
+                        return name.substring("octop-".length(), name.length() - ".dist-info".length());
+                    }
+                }
+            } catch (IOException ignored) {
+            }
+        }
+        return null;
+    }
+
     private static void handOctopState(Path home) {
         if (!Privileges.dropsChildren()) {
             return;
@@ -1432,14 +1587,58 @@ public final class BrandRuntime {
         return null;
     }
 
+    /// Overwrites the release's `docker/app.js` with the copy embedded in the
+    /// running panel jar, when they differ. The file is the server half of the
+    /// first-party patch overlay — the panel is its source of truth, so a
+    /// panel update carries proxy fixes to existing releases without a
+    /// reinstall. The frontend half (`dist/`) is build output and is never
+    /// touched here.
+    private static void refreshMoeKoeServerOverlay(Path packageDir) throws IOException {
+        Path app = packageDir.resolve("docker/app.js");
+        if (!Files.isRegularFile(app)) {
+            return;
+        }
+        try (java.io.InputStream in = BrandRuntime.class.getResourceAsStream("/moekoe/app.js")) {
+            if (in == null) {
+                return;
+            }
+            byte[] embedded = in.readAllBytes();
+            if (java.util.Arrays.equals(embedded, Files.readAllBytes(app))) {
+                return;
+            }
+            Files.write(app, embedded);
+            LOG.info("Refreshed the MoeKoe server overlay in " + packageDir);
+        }
+    }
+
+    /// The media root a MoeKoe instance should serve, resolved exactly like    /// the transcode module resolves it: `server.yaml`'s `transcode.media_root`
+    /// and the `HDSL_MEDIA_ROOT` environment override, defaulting to
+    /// `<data>/video`. The panel's data directory comes from [BrandPaths]
+    /// (bound at startup); an unbound panel — unit tests — falls back to the
+    /// environment alone.
+    private static Path moekoeMediaRoot() {
+        java.nio.file.Path data = BrandPaths.dataDir();
+        if (data == null) {
+            String env = System.getenv("HDSL_MEDIA_ROOT");
+            return env != null && !env.isBlank()
+                    ? Path.of(env.trim()).toAbsolutePath().normalize()
+                    : Path.of("video").toAbsolutePath().normalize();
+        }
+        org.jackhuang.hmcl.web.config.ServerConfig config =
+                org.jackhuang.hmcl.web.config.ServerConfigLoader.load(
+                        data, System.getenv(), LOG);
+        return org.jackhuang.hmcl.web.transcode.TranscodePaths.mediaRoot(config);
+    }
+
     /// The readiness line each brand prints — matched on ANSI-stripped output.
-    private static Pattern readyPattern(Brand brand, boolean sourceUi) {
-        return switch (brand) {
+    private static Pattern readyPattern(Brand brand, boolean sourceUi) {        return switch (brand) {
             case KIMI -> KIMI_LOCAL_PORT;
             case OPENCODE -> sourceUi ? OPENCODE_SERVE_LISTENING : OPENCODE_WEB_INTERFACE;
             case CLAUDE_WEB -> CLAUDE_WEB_LISTENING;
             case OCTOP -> OCTOP_UVICORN;
             case COMFY -> COMFY_GUI;
+            case INFINITE_CANVAS -> INFINITE_CANVAS_OPEN;
+            case MOEKOE -> MOEKOE_READY;
             // Hermes announces nothing stable on stdout; readiness is its HTTP
             // status endpoint (see awaitHermesHealth). A pattern that can never
             // match keeps the pump free of a second contract.
@@ -1454,7 +1653,7 @@ public final class BrandRuntime {
             // TUI brands never reach this path: the API refuses to launch a web
             // process for them. Keeping a never-matching pattern makes that
             // explicit for the compiler and for a future caller.
-            case QWEN, MIMO, MINIMAX -> NEVER_READY;
+            case QWEN, MIMO, MINIMAX, GROK -> NEVER_READY;
         };
     }
 

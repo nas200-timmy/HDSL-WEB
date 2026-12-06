@@ -14,7 +14,7 @@ import { StateBadge } from "../components/InstanceIcon";
 import { ContentCopyIcon } from "../components/icons";
 import { useMobileLayout, useTickingUptime } from "../hooks";
 import { I18N } from "../i18n";
-import { findTaskForInstance, getState, refreshExternal, refreshInstances, toast, useAppState } from "../store";
+import { findTaskForInstance, getState, refreshExternal, refreshInstances, toast, useAppState, useTasks } from "../store";
 import type { Instance } from "../types";
 import { formatUptime, normState, parsePortFromUrl, confirmCleartextOpen } from "../utils";
 import { useWallpaperUrl } from "../wallpaper";
@@ -24,12 +24,12 @@ import { withBase } from "../base";
 
 /** 启动/安装中的进度浮层（HMCL 任务对话框风格：进度条 + 消息 + 实时日志）。 */
 function LaunchProgress({ inst }: { inst: Instance }) {
-  const s = useAppState();
+  const tasks = useTasks();
   const st = normState(inst.state);
   const task = useMemo(() => {
     if (st !== "INSTALLING") return null;
     return findTaskForInstance(inst.id);
-  }, [s.tasks, st, inst.id]);
+  }, [tasks, st, inst.id]);
 
   const title =
     st === "INSTALLING"
@@ -275,7 +275,7 @@ function MobileHomeBrand({ entry }: { entry: LaunchEntry }) {
     window.open(openUrl, "_blank", "noopener");
   };
   const doAction = () => {
-    if (running) void stopBrandInstance(entry.kind as "kimi" | "opencode" | "claude-web" | "octop" | "hermes" | "qwen" | "mimo" | "minimax" | "zcode", entry.id);
+    if (running) void stopBrandInstance(entry.kind as "kimi" | "opencode" | "claude-web" | "octop" | "hermes" | "qwen" | "mimo" | "minimax" | "grok" | "zcode", entry.id);
     else void launchBrandInstance(entry.kind as "kimi" | "opencode" | "claude-web" | "octop" | "hermes" | "qwen" | "mimo" | "minimax" | "zcode", { id: entry.id, name: entry.name });
   };
   const copyUrl = () => {

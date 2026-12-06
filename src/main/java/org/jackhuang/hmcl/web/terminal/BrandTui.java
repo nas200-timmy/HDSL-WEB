@@ -77,6 +77,7 @@ public interface BrandTui {
             case QWEN -> new QwenTui();
             case MIMO -> new MimoTui();
             case MINIMAX -> new MiniMaxTui();
+            case GROK -> new GrokTui();
             // dsh's TUI is a plugin and gets its adapter in a later stage.
             default -> null;
         };

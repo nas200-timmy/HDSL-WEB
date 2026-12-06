@@ -259,6 +259,11 @@ public final class ChatProbeService {
                     text = new String(body.readNBytes(8192), StandardCharsets.UTF_8)
                             .replaceAll("\\s+", " ").trim();
                 }
+                // 协议与端点配错时服务商只回一个 404，把「该改哪里」一起说出来。
+                String hint = profile.mismatchHint();
+                if (hint != null) {
+                    text = text.isEmpty() ? hint : text + "（" + hint + "）";
+                }
                 return new Call(status, "", truncate(text), System.currentTimeMillis() - start, "");
             }
             try (InputStream body = response.body()) {

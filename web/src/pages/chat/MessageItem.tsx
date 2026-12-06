@@ -9,6 +9,8 @@ import {
   Timeline, stepsFromParts, stepsFromLive,
   type LiveTimelineBlock, type TimelineStep,
 } from "./Timeline";
+import { InterleavedTimeline } from "./InterleavedTimeline";
+import { blocksFromParts } from "./interleaved";
 
 function activeMessage(node: ChatNode): ChatMessage | null {
   if (node.variants.length === 0) return null;
@@ -161,7 +163,8 @@ function MessageItemImpl({
   editingNodeId?: string | null;
   liveContent?: string;
   liveReasoning?: string;
-  liveTool?: { tool?: string; query: string; provider: string; status: string; hits: number };
+  liveTool?: { tool?: string; query: string; provider: string; status: string; hits: number;
+               sources?: { title?: string; url?: string; site?: string }[] };
   liveBlocks?: LiveTimelineBlock[];
   streaming?: boolean;
   onRegenerate: (nodeId: string, mode: "in_place" | "truncate_after") => void;
@@ -229,6 +232,7 @@ function MessageItemImpl({
               ? [{
                   kind: "tool" as const, id: "s-live", round: 0,
                   name: liveTool.tool ?? "search_web", query: liveTool.query, hits: liveTool.hits,
+                  sources: liveTool.sources,
                 }]
               : []),
           ])
@@ -244,6 +248,21 @@ function MessageItemImpl({
   const hasParts = (message.parts?.length ?? 0) > 0;
   const showTimeline = hasParts || liveSteps.length > 0;
   const timeline = hasParts ? timelineSteps : liveSteps;
+  // 交错渲染：正文按轮次插回原来的位置（与 Studio 的 AssistantTimeline 同一套排法）。
+  // 只在有落库 parts 且不在流式时启用；流式仍走 liveSteps 那条路。
+  const ilBlocks = useMemo(() => blocksFromParts(message?.parts ?? []), [message?.parts]);
+  // content 是各轮文本的顺序拼接，parts 里的 text 是前面的切片，剩下的是最终答案。
+  // 对不上就整段当答案：宁可重复一遍，也不能把回答弄丢。
+  const ilCovered = useMemo(() => (message?.parts ?? [])
+    .filter((part) => part.type === "text")
+    .map((part) => part.text ?? "")
+    .join(""), [message?.parts]);
+  const ilTail = content.startsWith(ilCovered) ? content.slice(ilCovered.length) : content;
+  const useInterleaved = !isUser && hasParts && !streaming
+    && ilBlocks.some((block) => block.kind === "steps")
+    // 必须真有正文可显示：parts 里没有 text、尾巴又是空的话，交错渲染会变成
+    // 「只有思考和检索、看不到回答」，那就退回老排法。
+    && (ilTail.trim() !== "" || ilBlocks.some((block) => block.kind === "text"));
   const index = node.variants.findIndex((item) => item.id === message.id);
   const canSwitch = node.variants.length > 1;
   const time = new Date(node.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -276,7 +295,15 @@ function MessageItemImpl({
           {streaming && <span className="chat-streaming-pill"><span className="chat-streaming-dot" />生成中</span>}
           <span className="chat-msg-time">{time}</span>
         </div>
-        {showTimeline ? (
+        {useInterleaved ? (
+          <InterleavedTimeline
+            blocks={ilBlocks}
+            tail={ilTail}
+            citations={citations}
+            sources={message.sources ?? []}
+            streaming={!!streaming}
+          />
+        ) : showTimeline ? (
           <Timeline steps={timeline} live={!!streaming && !hasParts} />
         ) : blockTimeline ? (
           <BlockTimeline blocks={message.blocks ?? []} />
@@ -303,7 +330,7 @@ function MessageItemImpl({
             ))}
           </div>
         )}
-        {content ? (
+        {useInterleaved ? null : content ? (
           <div className="chat-bubble">
             <Markdown content={shownContent} streaming={streaming} citations={citations} sources={message.sources} />
             {streaming && <span className="chat-cursor" />}
@@ -352,14 +379,17 @@ function MessageItemImpl({
             {runningTool && (
               <div className={`chat-tool-chip ${runningTool.status}`}>
                 <span className="chat-tool-icon">{runningTool.status === "running"
+                  || runningTool.status === "preparing"
                   ? "…" : runningTool.tool === "scrape" ? "📄" : "🔍"}</span>
                 <span className="chat-tool-query">{runningTool.query}</span>
                 <span className="chat-tool-meta">
-                  {runningTool.status === "running"
-                    ? (runningTool.tool === "scrape" ? "正在读取网页" : "正在搜索")
-                    : runningTool.status === "failed"
-                      ? (runningTool.tool === "scrape" ? "读取失败" : "搜索失败")
-                      : `${providerLabel(runningTool.provider)} · ${runningTool.hits} 条`}
+                  {runningTool.status === "preparing"
+                    ? (runningTool.tool === "scrape" ? "准备读取网页…" : "准备搜索…")
+                    : runningTool.status === "running"
+                      ? (runningTool.tool === "scrape" ? "正在读取网页" : "正在搜索")
+                      : runningTool.status === "failed"
+                        ? (runningTool.tool === "scrape" ? "读取失败" : "搜索失败")
+                        : `${providerLabel(runningTool.provider)} · ${runningTool.hits} 条`}
                 </span>
               </div>
             )}

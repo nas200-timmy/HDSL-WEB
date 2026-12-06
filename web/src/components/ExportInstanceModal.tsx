@@ -3,7 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { api, isNotImplemented } from "../api";
 import { Dialog } from "./Dialog";
 import { ProgressBar } from "./ProgressBar";
-import { seedTasks, toast, useAppState } from "../store";
+import { seedTasks, toast, useTasks } from "../store";
 import type { ExportChoices, Instance } from "../types";
 import { errMsg, formatBytes, isSuccessTaskState, isTerminalTaskState } from "../utils";
 import { I18N } from "../i18n";
@@ -30,7 +30,7 @@ export function ExportInstanceModal({
   onClose: () => void;
 }) {
   const nav = useNavigate();
-  const tasks = useAppState().tasks;
+  const tasks = useTasks();
   const [name, setName] = useState(instance.name);
   const [includeSessions, setIncludeSessions] = useState(false);
   const [choices, setChoices] = useState<ExportChoices | null>(null);

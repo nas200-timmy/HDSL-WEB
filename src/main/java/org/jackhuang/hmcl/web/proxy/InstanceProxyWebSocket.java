@@ -99,6 +99,12 @@ public final class InstanceProxyWebSocket implements Session.Listener.AutoDemand
     @Override
     public void onWebSocketOpen(Session session) {
         this.browser = session;
+        // Jetty 的默认空闲超时是 30 秒：客户端的长连接（canvas 的存储事件、
+        // 只读监听）经常半小时没有一条消息，到点就被面板单方面掐断，前端
+        // 表现为周期性"连接断开"（实测 infinite-canvas：30s/63s 各断一次，
+        // 客户端 3 秒重连，界面一直闪"没有连接"）。中继的职责是透传，不是
+        // 治理连接寿命——两端都关掉空闲回收，死连接靠 TCP 错误发现。
+        session.setIdleTimeout(java.time.Duration.ZERO);
         // The same resolution the HTTP proxy uses, so a relay can never point
         // somewhere the page it belongs to does not.
         int port = InstanceProxyTargets.resolveForRelay(instanceId);
@@ -116,16 +122,23 @@ public final class InstanceProxyWebSocket implements Session.Listener.AutoDemand
         // derives Host from the loopback URI.
         Brand brand = BrandRuntime.brandForMount(instanceId);
         boolean prefixLocked = brand != null && brand.serverSidePrefix();
+        // Infinite Canvas 的升级检查双重门禁：Host 必须 loopback，且 Origin
+        // 必须**存在**并等于 http://<host>（缺失即 destroy）——所以这里不是
+        // 丢 Origin，而是换成 loopback 形态。
+        boolean loopbackGuarded = brand != null && brand.loopbackGuarded();
         for (HttpField field : handshakeHeaders) {
             String name = field.getName();
             String lower = name.toLowerCase(Locale.ROOT);
             if (InstanceProxyServlet.HOP_BY_HOP.contains(lower)) {
                 continue;
             }
-            if (prefixLocked && (lower.equals("host") || lower.equals("origin"))) {
+            if ((prefixLocked || loopbackGuarded) && (lower.equals("host") || lower.equals("origin"))) {
                 continue;
             }
             upgradeRequest.setHeader(name, field.getValue());
+        }
+        if (loopbackGuarded) {
+            upgradeRequest.setHeader("Origin", "http://127.0.0.1:" + port);
         }
         if (prefixLocked) {
             upgradeRequest.setHeader("X-Forwarded-Prefix", basePath + "/i/" + instanceId);
@@ -145,6 +158,8 @@ if (error != null || upstreamSession == null) {
                 }
                 synchronized (pendingText) {
                     this.upstream = upstreamSession;
+                    // 上游同样不设空闲回收（理由见 onWebSocketOpen 顶部的注释）。
+                    upstreamSession.setIdleTimeout(java.time.Duration.ZERO);
                     while (!pendingText.isEmpty()) {
                         upstreamSession.sendText(pendingText.poll(), Callback.NOOP);
                     }

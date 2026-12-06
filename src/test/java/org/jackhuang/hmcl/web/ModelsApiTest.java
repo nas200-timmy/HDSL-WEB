@@ -160,9 +160,20 @@ class ModelsApiTest {
             assertEquals("openai-completions", gateway.get("protocol").getAsString());
             assertEquals("dsh", gateway.get("protocolSource").getAsString());
 
+            // 计费方式：内置表写死的照抄（订阅/按量），目录卡只能从名字认。
+            assertEquals("payg", deepseek.get("kind").getAsString());
+            JsonObject codingPlan = find(providers, "acme-coding-plan");
+            assertNotNull(codingPlan, "ids: " + ids(providers));
+            assertEquals("plan", codingPlan.get("kind").getAsString(),
+                    "名字里带 Coding Plan 的目录卡要标成订阅");
+            // 内置表把「订阅还是按量」写死了，不从名字猜：智谱按量与 Coding Plan 是两张卡。
+            assertEquals("payg", find(providers, "zhipuai").get("kind").getAsString());
+            assertEquals("plan", find(providers, "zai-coding-cn").get("kind").getAsString());
+
             // A supplier only the directory knows: offered, but said to be unknown.
             JsonObject azure = find(providers, "azure");
             assertNotNull(azure, "a supplier only the directory knows is still offered: " + body);
+            assertEquals("payg", azure.get("kind").getAsString());
             assertFalse(azure.get("known").getAsBoolean());
             assertFalse(azure.get("custom").getAsBoolean());
             assertFalse(azure.get("preferred").getAsBoolean());
@@ -181,13 +192,15 @@ class ModelsApiTest {
             for (int i = 0; i < providers.size(); i++) {
                 if (!providers.get(i).getAsJsonObject().get("known").getAsBoolean()) {
                     unknown++;
-                    assertTrue(i >= providers.size() - 2,
+                    assertTrue(i >= providers.size() - 3,
                             "the directory's own suppliers sort last: " + providers);
                 }
             }
-            assertEquals(2, unknown, "the fixture has exactly two suppliers dsh cannot claim");
-            assertEquals("Azure OpenAI", providers.get(providers.size() - 2)
+            assertEquals(3, unknown, "the fixture has exactly three suppliers dsh cannot claim");
+            assertEquals("Acme Coding Plan", providers.get(providers.size() - 3)
                     .getAsJsonObject().get("name").getAsString(), "and they sort by name");
+            assertEquals("Azure OpenAI", providers.get(providers.size() - 2)
+                    .getAsJsonObject().get("name").getAsString());
             assertEquals("Fireworks AI", providers.get(providers.size() - 1)
                     .getAsJsonObject().get("name").getAsString());
         }
@@ -414,7 +427,24 @@ class ModelsApiTest {
             assertNotNull(tokenPlan, "token plan must be offered without a directory");
             assertTrue(tokenPlan.get("modelCount").getAsInt() >= 8);
             assertNull(find(providers, "qwen-token-plan-individual"),
-                    "the catalogue alias for the same token-plan host must not become a second card");
+                    "the catalogue alias for the same token-plan address must not become a second card");
+
+            // 同一台主机上的两个端点是两个产品，不是别名：智谱的按量与 Coding Plan 都在
+            // open.bigmodel.cn 上，火山方舟的按量与 Coding Plan 都在 ark.cn-beijing.volces.com
+            // 上。按主机去重会把其中一个吃掉，用户就找不到自己的套餐（套餐 key 与按量 key
+            // 还不通用）。
+            JsonObject zhipu = find(providers, "zhipuai");
+            JsonObject zhipuCoding = find(providers, "zai-coding-cn");
+            assertNotNull(zhipu, "智谱按量计费要在兜底表里: " + ids(providers));
+            assertNotNull(zhipuCoding, "GLM Coding Plan 要在兜底表里: " + ids(providers));
+            assertEquals("https://open.bigmodel.cn/api/paas/v4", zhipu.get("endpoint").getAsString());
+            assertEquals("https://open.bigmodel.cn/api/coding/paas/v4",
+                    zhipuCoding.get("endpoint").getAsString());
+            assertNotNull(find(providers, "volcengine"), "火山方舟按量计费要在兜底表里");
+            assertNotNull(find(providers, "volcengine-coding-plan"), "方舟 Coding Plan 要在兜底表里");
+            assertNotNull(find(providers, "scnet-token-plan"), "SCNet Token Plan 要在兜底表里");
+            assertEquals("openai-completions", find(providers, "scnet-token-plan")
+                    .get("protocol").getAsString());
 
             HttpResponse<String> models = get(client, base + "/api/models/providers/alibaba");
             assertEquals(200, models.statusCode(), models.body());

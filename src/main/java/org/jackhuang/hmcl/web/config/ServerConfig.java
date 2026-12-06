@@ -222,6 +222,10 @@ public final class ServerConfig {
         /// `web_shell_disabled`; a terminal that is already running is left
         /// alone, so the user can still stop it from its window.
         public volatile boolean enabled = true;
+
+        /// 终端怎么解释鼠标（`HDSL_WEB_SHELL_MOUSE_MODE`，默认 [TerminalMouseMode.AUTO]）。
+        /// [TerminalMouseMode.KEYBOARD] = 纯键盘：鼠标事件不发给程序，拖动一律本地框选。
+        public volatile TerminalMouseMode mouseMode = TerminalMouseMode.AUTO;
     }
 
     /// The developer guard (docs/web-shell.md §4.1): how far the developer
@@ -287,6 +291,15 @@ public final class ServerConfig {
         public volatile int maxMemoryMb = 8192;
         /// The java executable (`mc.java_path`); empty means `java` on PATH.
         public volatile String javaPath = "";
+        /// 找不到别的 JRE 时，允不允许拿**包内 runtime** 起 Minecraft 服务端
+        /// (`mc.allow_bundled_java`，默认 false)。
+        ///
+        /// 包内 runtime 是 jlink 按面板自己的依赖裁的（模块清单已经放宽到「通用 JRE」
+        /// 级别，实测能跑 MC 1.21.11），但它仍然**不是**受支持的 MC 运行时：版本跟着
+        /// 面板走（JDK 21 就跑不了要 Java 25 的 MC 26.x），也没有人在真机上长期验证过。
+        /// 所以它只是**离线环境的最后手段**——那种地方下不了托管 JRE，也没法装系统 JRE。
+        /// 联网环境请走「设置 → Java 运行时」装一个托管 JRE，或把 java 放进 PATH。
+        public volatile boolean allowBundledJava = false;
         /// Where servers (worlds + `server.jar`) live (`mc.dir`). Empty means
         /// `$HOME/mc` — in the container image that is `/home/hdsl/mc`, the path
         /// the image and compose file mount so a container rebuild keeps the

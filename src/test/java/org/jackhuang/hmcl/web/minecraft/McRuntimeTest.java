@@ -39,6 +39,77 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class McRuntimeTest {
 
+    /// 自带运行时的包（jpackage）：`java.home` 是 jlink 为面板裁的 runtime，不是通用 JRE，
+    /// 所以启动 Minecraft 服务端时它必须排在 `JAVA_HOME` / `PATH` 里的真 JRE 后面。
+    /// 普通 jar 形态下顺序不变：面板自己跑在哪个 java 上就用哪个。
+    @Test
+    void bundledRuntimePrefersARealJreOverThePanelsOwn() {
+        String own = Path.of(System.getProperty("java.home"), "bin",
+                OperatingSystem.CURRENT_OS == OperatingSystem.WINDOWS ? "java.exe" : "java").toString();
+        Assumptions.assumeTrue(Files.isRegularFile(Path.of(own)), "this JVM has no bin/java");
+
+        assertEquals(own, McRuntime.resolveJava("java", false),
+                "普通 jar：面板自己跑在哪个 java 上，服务端就用哪个");
+
+        // 自带运行时：只有 PATH/JAVA_HOME 里确实找得到别的 java 时，才该让位。
+        boolean elsewhereHasJava = javaOnPath() != null;
+        String resolved = McRuntime.resolveJava("java", true);
+        if (elsewhereHasJava) {
+            assertFalse(resolved.equals(own),
+                    "自带 runtime 不该优先于 PATH/JAVA_HOME 里的 JRE：" + resolved);
+        } else {
+            assertEquals("java", resolved,
+                    "找不到别的 JRE 时**不退回包内 runtime**——让它在「找不到 java」这一步失败，"
+                            + "比几屏缺模块的类加载异常好查");
+        }
+    }
+
+    /// 离线兜底：`mc.allow_bundled_java` 打开时，包内 runtime 才作为最后手段出场。
+    /// 顺序仍然是「显式配置 > JAVA_HOME > PATH > 包内 runtime」，它只是把最后那一格
+    /// 从「失败」换成「包内 runtime」。
+    @Test
+    void bundledRuntimeIsUsedOnlyWhenTheOfflineFallbackIsEnabled() {
+        String own = Path.of(System.getProperty("java.home"), "bin",
+                OperatingSystem.CURRENT_OS == OperatingSystem.WINDOWS ? "java.exe" : "java").toString();
+        Assumptions.assumeTrue(Files.isRegularFile(Path.of(own)), "this JVM has no bin/java");
+        Assumptions.assumeTrue(javaOnPath() == null && System.getenv("JAVA_HOME") == null,
+                "这台机器 PATH/JAVA_HOME 里有 java，测不到兜底那一格");
+
+        assertEquals(own, McRuntime.resolveJava("java", true, true),
+                "开了 allow_bundled_java：没有别的 JRE 时用包内那个");
+        assertEquals("java", McRuntime.resolveJava("java", true, false),
+                "没开：宁可失败也不拿包内 runtime 起服务端");
+    }
+
+    /// 显式路径不受这套顺序影响：用户写什么就是什么。
+    @Test
+    void explicitJavaPathIsNeverSecondGuessed(@TempDir Path dir) throws Exception {
+        Path fake = dir.resolve("my-java");
+        Files.writeString(fake, "");
+        assertEquals(fake.toAbsolutePath().toString(), McRuntime.resolveJava(fake.toString(), true));
+        assertEquals(fake.toAbsolutePath().toString(), McRuntime.resolveJava(fake.toString(), false));
+    }
+
+    private static @org.jetbrains.annotations.Nullable Path javaOnPath() {
+        String path = System.getenv("PATH");
+        if (path == null) {
+            return null;
+        }
+        for (String entry : path.split(java.util.regex.Pattern.quote(java.io.File.pathSeparator))) {
+            if (entry.isBlank()) {
+                continue;
+            }
+            for (String name : List.of("java", "java.exe")) {
+                Path candidate = Path.of(entry, name);
+                if (Files.isRegularFile(candidate)) {
+                    return candidate;
+                }
+            }
+        }
+        return null;
+    }
+
+
     @TempDir
     Path dir;
 

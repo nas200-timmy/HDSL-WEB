@@ -149,4 +149,105 @@ class ImageInstanceTest {
         assertTrue(Brand.STUDIO.installableOn(org.jackhuang.hmcl.util.platform.OperatingSystem.LINUX));
     }
 
+    // ------------------------------------------------------------------
+    // Infinite Canvas / MoeKoe Music — the media/art group's npm and
+    // patched-source members
+    // ------------------------------------------------------------------
+
+    @Test
+    void canvasAndMoeKoeJoinTheMediaArtCategory() {
+        assertEquals(Brand.INFINITE_CANVAS, Brand.fromId("infinite-canvas"));
+        assertEquals(Brand.MOEKOE, Brand.fromId("moekoe"));
+        assertEquals(Brand.Category.MEDIA_ART, Brand.INFINITE_CANVAS.category());
+        assertEquals(Brand.Category.MEDIA_ART, Brand.MOEKOE.category());
+        // Both are pure web instances: no interactive terminal.
+        assertTrue(Brand.INFINITE_CANVAS.hasWeb());
+        assertFalse(Brand.INFINITE_CANVAS.hasTerminal());
+        assertTrue(Brand.MOEKOE.hasWeb());
+        assertFalse(Brand.MOEKOE.hasTerminal());
+        // Pure Node products: no platform refusal.
+        assertTrue(Brand.INFINITE_CANVAS.installableOn(org.jackhuang.hmcl.util.platform.OperatingSystem.WINDOWS));
+        assertTrue(Brand.MOEKOE.installableOn(org.jackhuang.hmcl.util.platform.OperatingSystem.WINDOWS));
+    }
+
+    @Test
+    void canvasNeedsTheRouterShimAndMoeKoeIsARelativeClient() {
+        // createBrowserRouter routes by pathname under a `base: "/"` build —
+        // the Kimi treatment.
+        assertTrue(Brand.INFINITE_CANVAS.needsRouterShim());
+        assertFalse(Brand.INFINITE_CANVAS.relativeClient());
+        // Hash router + `base: ''` assets + a relative API base baked in at
+        // install time: the proxy must not rewrite a byte.
+        assertTrue(Brand.MOEKOE.relativeClient());
+        assertFalse(Brand.MOEKOE.needsRouterShim());
+    }
+
+    @Test
+    void canvasIsTheLoopbackGuardedBrand() {
+        // packages/server/src/server/http.ts: a non-loopback Host is a bare
+        // 403, and the WebSocket upgrade destroys the socket unless Origin
+        // equals http://<host> — so the proxy must present loopback
+        // credentials on both legs. Measured 2026-12-06: the first real
+        // launch through /i/<id>/ answered nothing but "Forbidden".
+        assertTrue(Brand.INFINITE_CANVAS.loopbackGuarded());
+        for (Brand other : Brand.values()) {
+            if (other != Brand.INFINITE_CANVAS) {
+                assertFalse(other.loopbackGuarded(), other.id());
+            }
+        }
+    }
+
+    @Test
+    void canvasPlanRunsServeOnAPreallocatedPort() throws IOException {
+        Path pkg = dir.resolve("infinite-canvas");
+        Files.createDirectories(pkg.resolve("node_modules/.bin"));
+        Path bin = pkg.resolve("node_modules/.bin/infinite-canvas");
+        Files.writeString(bin, "");
+        // entryPoint goes through Executables.resolve, which wants a real
+        // executable (or a .cmd on Windows).
+        assertTrue(bin.toFile().setExecutable(true), "mark the shim executable");
+        Path data = dir.resolve("data");
+        Files.createDirectories(data);
+
+        BrandRuntime.LaunchPlan plan =
+                BrandRuntime.plan(Brand.INFINITE_CANVAS, pkg, instance(Brand.INFINITE_CANVAS), null, data);
+        List<String> command = plan.command();
+
+        assertEquals(pkg.resolve("node_modules/.bin/infinite-canvas").toString(), command.get(0));
+        assertEquals("serve", command.get(1));
+        // `serve` refuses port 0 (1-65535 only), so the panel pre-allocates.
+        assertTrue(plan.port() > 0, "a pre-allocated port, not 0");
+        assertEquals(String.valueOf(plan.port()), command.get(command.indexOf("--port") + 1), command.toString());
+        assertEquals(data.toString(), command.get(command.indexOf("--data-dir") + 1), command.toString());
+        // Headless: the panel is the browser's way in.
+        assertFalse(command.contains("--open"), command.toString());
+        // The readiness line is the CLI's own announcement.
+        assertEquals("node_modules/.bin/infinite-canvas", Brand.INFINITE_CANVAS.installMarker());
+    }
+
+    @Test
+    void moeKoePlanCarriesBothPortsAndTheMediaRoot() throws IOException {
+        Path pkg = dir.resolve("moekoe");
+        Files.createDirectories(pkg.resolve("docker"));
+        Files.writeString(pkg.resolve("docker/app.js"), "// app\n");
+
+        BrandRuntime.LaunchPlan plan =
+                BrandRuntime.plan(Brand.MOEKOE, pkg, instance(Brand.MOEKOE), null, dir.resolve("data"));
+        List<String> command = plan.command();
+
+        assertEquals("node", command.get(0));
+        assertEquals(pkg.resolve("docker/app.js").toString(), command.get(1));
+        Map<String, String> environment = plan.environment();
+        assertEquals(String.valueOf(plan.port()), environment.get("MOEKOE_PORT"));
+        String apiPort = environment.get("MOEKOE_API_PORT");
+        assertNotNull(apiPort);
+        // Two loopback ports, one process — and they must differ.
+        assertFalse(String.valueOf(plan.port()).equals(apiPort), environment.toString());
+        // MEDIA_ROOT is always handed over (the library disables itself when
+        // the directory does not exist).
+        assertNotNull(environment.get("MEDIA_ROOT"));
+        // The install marker is written last by installMoeKoe.
+        assertEquals("moekoe-install.json", Brand.MOEKOE.installMarker());
+    }
+
 }

@@ -42,6 +42,27 @@ class ConfigLoaderTest {
         return ServerConfigLoader.load(dataDir, env, Logger.LOG);
     }
 
+    /// `mc.dir` 在 `ServerConfig.McConfig` 里有、`HdslServer` 也读，但 loader 的白名单
+    /// 曾经漏了它——任何写了 `mc.dir` 的 server.yaml 都会以「unknown key」拒绝启动。
+    /// 这个用例钉住它，顺带钉住离线兜底开关。
+    @Test
+    void mcSectionAcceptsDirAndTheOfflineFallback() throws Exception {
+        Files.writeString(dataDir.resolve("server.yaml"), """
+                mc:
+                  dir: /srv/mc
+                  allow_bundled_java: true
+                """);
+        ServerConfig config = load(Map.of());
+        assertEquals("/srv/mc", config.mc.dir);
+        assertTrue(config.mc.allowBundledJava);
+    }
+
+    /// 默认是关的：包内 runtime 不该在没人要求的时候拿去跑第三方程序。
+    @Test
+    void theOfflineFallbackIsOffByDefault() {
+        assertFalse(load(Map.of()).mc.allowBundledJava);
+    }
+
     @Test
     void defaultsWhenNothingIsConfigured() {
         ServerConfig config = load(Map.of());

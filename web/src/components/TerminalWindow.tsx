@@ -6,6 +6,15 @@ import { withBase } from "../base";
 import type { TerminalOpen } from "../api";
 import type { BrandId, TerminalKernel } from "../types";
 import { I18N } from "../i18n";
+import {
+  cellFromPoint,
+  linearRange,
+  readSelectMode,
+  shouldBlockForContextMenu,
+  shouldHoldOutput,
+  shouldScrollLocally,
+  writeSelectMode,
+} from "./terminalSelect";
 import { Dialog } from "./Dialog";
 import "@xterm/xterm/css/xterm.css";
 
@@ -110,6 +119,50 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
   const [elevationExpiry, setElevationExpiry] = useState<number | null>(null);
   /** 每秒走一格的时钟，只驱动倒计时渲染。 */
   const [nowMs, setNowMs] = useState(() => Date.now());
+  /**
+   * 选择模式：TUI 开了鼠标上报（1000/1002/1003+1006）后，拖动会被它当成点击/滚动
+   * 吃掉，框选不了也就复制不了。开这个模式就把鼠标事件改造成「按住 Shift」再交给
+   * xterm——xterm 自己认这个修饰键，会走本地选择而不上报给程序。
+   */
+  const [selectMode, setSelectMode] = useState(readSelectMode);
+  // 初值必须和 state 同源：事件回调读的是 ref，硬编码 false 会在「上次选了选择模式」
+  // 时让挂载后的第一帧判断错。
+  const selectModeRef = useRef(readSelectMode());
+  /** 复制成功的提示（「已复制 42 字」），几秒后自己消失。 */
+  const [copyHint, setCopyHint] = useState("");
+  const copyHintTimerRef = useRef<number | null>(null);
+  const mouseCleanupRef = useRef<(() => void) | null>(null);
+  const writeParsedRef = useRef<{ dispose: () => void } | null>(null);
+  const selectionChangeRef = useRef<{ dispose: () => void } | null>(null);
+  /** 解除「框选期间按住输出」的钩子；切模式与卸载都要调用。 */
+  const holdReleaseRef = useRef<(() => void) | null>(null);
+  /** 框选期间推迟的 fit 在这里补做（见 safeFit）。 */
+  const flushFitRef = useRef<(() => void) | null>(null);
+  /** 最近一次选区的坐标，用于「被非用户操作清掉后恢复」。 */
+  const lastSelPosRef = useRef<{ x: number; y: number; length: number } | null>(null);
+  /** 选区建立之后用户有没有敲过键盘：敲过就说明他已经翻篇了，别把选区塞回去。 */
+  const typedSinceSelectRef = useRef(false);
+  /** 正在框选、画面暂停刷新（标题栏要说明，否则看起来像卡死）。 */
+  const [holding, setHolding] = useState(false);
+  /** 选区被「非用户操作」清掉的原因（含调用栈里的关键帧），直接显示在标题栏——
+   *  不想让用户为了报个 bug 去开 DevTools。 */
+  const [clearCause, setClearCause] = useState("");
+  /** 开发者设置把终端钉成纯键盘模式（web_shell.mouse_mode=keyboard）：
+   *  鼠标事件不发给程序，模式按钮锁住。读不到状态时按 auto 处理。 */
+  const [mouseLocked, setMouseLocked] = useState(false);
+  const mouseLockedRef = useRef(false);
+  /** 上一次写进剪贴板的选区文本：同一段不重复复制。 */
+  const lastCopiedRef = useRef("");
+  /**
+   * 最近一次框选的文本快照。高亮可能因为别的原因被清掉（正在查），但「用户刚框了
+   * 这段」这个意图不该跟着没：右键菜单、复制按钮都优先读活选区，读不到就用它。
+   * 下一次按下左键就清掉——那正是「我不要这段了」的手势。
+   */
+  const selectionSnapshotRef = useRef("");
+  /** 程序当前有没有接管鼠标（term.modes.mouseTrackingMode !== "none"）。
+   *  这是判断「切回鼠标模式后 TUI 怎么不动」的关键：它没接管的话，本来就没有鼠标可响应。 */
+  const [tracking, setTracking] = useState(false);
+  const trackingRef = useRef(false);
   /** 票据到手、等终端窗口挂载完成后再接 WebSocket（帧要画进 xterm）。 */
   const [pending, setPending] = useState<TerminalOpen | null>(null);
   /** Claude Web 的两个内核（社区引擎 / 官方），只在需要选择时非空。 */
@@ -134,6 +187,24 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
     }
     cleanupImeRef.current?.();
     cleanupImeRef.current = null;
+    mouseCleanupRef.current?.();
+    mouseCleanupRef.current = null;
+    writeParsedRef.current?.dispose();
+    writeParsedRef.current = null;
+    selectionChangeRef.current?.dispose();
+    selectionChangeRef.current = null;
+    holdReleaseRef.current = null;
+    flushFitRef.current = null;
+    selectionSnapshotRef.current = "";
+    lastSelPosRef.current = null;
+    setClearCause("");
+    setHolding(false);
+    trackingRef.current = false;
+    setTracking(false);
+    if (copyHintTimerRef.current !== null) {
+      window.clearTimeout(copyHintTimerRef.current);
+      copyHintTimerRef.current = null;
+    }
     wsRef.current?.close();
     wsRef.current = null;
     termRef.current?.dispose();
@@ -149,6 +220,85 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
       ws.send(new TextEncoder().encode(text));
     }
   }, []);
+
+  /// 切换鼠标/选择模式。按钮与 Ctrl+Shift+M 共用；写存储放在 updater 外面——
+  /// updater 必须是纯函数（StrictMode 会调两次），副作用放里面会被执行两遍。
+  /// 纯键盘模式下不切：那时「选择」是管理员钉死的，快捷键也不该能解开。
+  const toggleSelectMode = useCallback(() => {
+    if (mouseLockedRef.current) return;
+    setSelectMode((value) => !value);
+  }, []);
+
+  useEffect(() => {
+    let alive = true;
+    void api.developerStatus()
+      .then((status) => {
+        if (alive) setMouseLocked(status.webShellMouseMode === "keyboard");
+      })
+      // 读不到（未登录 / 旧后端没有这个字段）就当 auto：这是默认值，不该报错。
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  // 纯键盘模式：把终端钉在「选择」上。程序永远收不到鼠标事件，用户也不用每次
+  // 开终端再切一次——这正是这个开关存在的理由（TUI 的审批菜单咬过人就懂了）。
+  useEffect(() => {
+    mouseLockedRef.current = mouseLocked;
+    if (!mouseLocked) return;
+    selectModeRef.current = true;
+    setSelectMode(true);
+  }, [mouseLocked]);
+
+  useEffect(() => {
+    // 状态落定后再落盘 + 同步 ref：ref 是事件回调读的那份。
+    selectModeRef.current = selectMode;
+    // 钉住时不要落盘：那是管理员设的，不该改写用户自己的偏好。
+    if (!mouseLocked) writeSelectMode(selectMode);
+    // 切回鼠标模式时清掉选区：留着会让人以为还在选择模式，也挡住视线。
+    if (!selectMode) termRef.current?.clearSelection();
+    // 不管切到哪边，按住中的输出都要补上：鼠标模式不写屏会看起来像卡死。
+    holdReleaseRef.current?.();
+  }, [selectMode, mouseLocked]);
+
+  /** 把一段文本写进剪贴板；空文本提示一句，不静默失败。 */
+  const copyText = useCallback(async (text: string) => {
+    if (!text) {
+      setCopyHint(I18N["terminal.copy.none"]);
+    } else {
+      try {
+        await navigator.clipboard.writeText(text);
+        setCopyHint(`${I18N["terminal.copied"]} ${text.length} 字`);
+      } catch {
+        // 非安全上下文/权限被拒：退回到隐藏 textarea + execCommand。
+        const area = document.createElement("textarea");
+        area.value = text;
+        area.style.position = "fixed";
+        area.style.opacity = "0";
+        document.body.appendChild(area);
+        area.select();
+        const ok = document.execCommand("copy");
+        area.remove();
+        setCopyHint(ok
+          ? `${I18N["terminal.copied"]} ${text.length} 字`
+          : I18N["terminal.copy.none"]);
+      }
+    }
+    if (copyHintTimerRef.current !== null) window.clearTimeout(copyHintTimerRef.current);
+    copyHintTimerRef.current = window.setTimeout(() => setCopyHint(""), 2500);
+  }, []);
+
+  /** 当前选区；活选区没了就用快照（见 selectionSnapshotRef）。 */
+  const currentSelection = useCallback(() => {
+    const live = termRef.current?.getSelection() ?? "";
+    return live !== "" ? live : selectionSnapshotRef.current;
+  }, []);
+
+  /** 复制当前选区（标题栏按钮、Ctrl+Shift+C、框选后自动复制都走这里）。 */
+  const copySelection = useCallback(async () => {
+    await copyText(currentSelection());
+  }, [copyText, currentSelection]);
 
   const connect = useCallback(async (data: TerminalOpen) => {
     const { Terminal } = await import("@xterm/xterm");
@@ -174,6 +324,9 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
         + '"Sarasa Mono SC", "Noto Sans Mono CJK SC", "Source Han Mono SC", '
         + '"Microsoft YaHei Mono", "WenQuanYi Micro Hei Mono", monospace',
       scrollback: 3000,
+      // macOS 上 xterm 默认不认 Option 框选（这个选项默认 false），只有 Shift 那条路；
+      // 打开它，Mac 用户才有和别处一致的「按住修饰键临时框选」。
+      macOptionClickForcesSelection: true,
       theme: {
         background: "#1b1b1f",
         foreground: "#e6e1e5",
@@ -187,6 +340,311 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
     fit.fit();
     termRef.current = term;
     fitRef.current = fit;
+
+    // ── 输出缓冲：IME 组词与框选共用 ──────────────────────────────────────────
+    // 两条都需要「先别写屏」：组词时写屏会把候选框弄跑（见下面 IME 那段），
+    // 框选时写屏会**直接把选区弄没**——xterm 的 SelectionService 挂在
+    // `buffer.lines.onTrim` 上，而备用缓冲区（TUI 全屏用的那个）的 maxLength 就等于
+    // 行数，TUI 每滚一帧都触发一次 onTrim，选区坐标被上移、越界即清空。所以选区
+    // 根本活不过 TUI 的下一帧，不是右键的问题。
+    // 做法：框选期间（拖动中或已有选区）把 PTY 输出攒着不写屏，选区消失后一次性补上。
+    let composing = false;
+    /** 攒下的 PTY 字节，解除按住时按原顺序写回。 */
+    let pendingOutput: Uint8Array[] = [];
+    let pendingBytes = 0;
+    const MAX_PENDING_BYTES = 512 * 1024;
+    /** 框选期间的上限放宽：TUI 每秒能刷几十 KB，512 KB 只够几秒。 */
+    const MAX_HOLD_BYTES = 4 * 1024 * 1024;
+    /** 左键是否按着。**任何模式下都记**：判断「这次拖动是不是本地框选」要用它，
+     *  而选择模式之外也可能有本地框选（程序没接管鼠标时的原生选择）。 */
+    let leftDown = false;
+    /** 选择模式下我们自己驱动的框选起点（单元格）。非空 = 正在框选。 */
+    let dragStart: { col: number; row: number } | null = null;
+    /** 屏幕坐标 → 单元格。用 .xterm-screen 的实际尺寸均分，跟着 fit 走。 */
+    const cellAt = (event: MouseEvent) => {
+      const screen = host.querySelector(".xterm-screen");
+      const rect = (screen ?? host).getBoundingClientRect();
+      return cellFromPoint(event.clientX, event.clientY, rect, term.cols, term.rows);
+    };
+    const flushOutput = () => {
+      if (pendingOutput.length === 0) return;
+      const chunks = pendingOutput;
+      pendingOutput = [];
+      pendingBytes = 0;
+      for (const chunk of chunks) term.write(chunk);
+    };
+    /** 正在把被误清的选区放回去（一个宏任务），这期间也不许输出溜进来。 */
+    let restoring = false;
+    /** 该不该按住输出：有选区，或这次拖动确实是本地框选（见 shouldHoldOutput）。 */
+    const shouldHold = () =>
+      restoring || shouldHoldOutput(selectState(), term.hasSelection(), leftDown);
+    /** 解除按住（切回鼠标模式、选区消失、组件卸载都走这里）。 */
+    const releaseHold = () => {
+      flushOutput();
+      setHolding(false);
+      // 框选期间推迟的 fit 现在补做（行数变了也无所谓了，选区已经没了）。
+      flushFitRef.current?.();
+    };
+    holdReleaseRef.current = releaseHold;
+
+    // ── 框选与复制 ──────────────────────────────────────────────────────────
+    // TUI 一开鼠标上报（DECSET 1000/1002/1003 + 1006），xterm 就整个禁用
+    // SelectionService，把拖动当程序的点选/滚动转发出去：框选不了，也就复制不了
+    // （裸 Ctrl+C 是 SIGINT，不能拿来复制）。三处补救：
+    //  1. 选择模式：给鼠标事件补上 shiftKey 再重放。xterm 的 shouldForceSelection
+    //     非 Mac 只认 Shift（Mac 认 Alt），于是它走本地选择、不上报给程序；
+    //  2. 滚轮：attachCustomWheelEventHandler 返回 false 拦下转发，自己滚回滚区；
+    //  3. 框选结束自动复制，另有复制按钮与 Ctrl+Shift+C。
+    const host = hostRef.current;
+    const selectState = () => ({
+      selectMode: selectModeRef.current,
+      tracking: term.modes.mouseTrackingMode !== "none",
+    });
+    const onMouse = (event: MouseEvent) => {
+      if (event.type === "mousedown" && event.button === 0) {
+        leftDown = true;
+        // 新的按下 = 放弃上一段框选（跟视觉选区被点掉是同一个手势）。
+        selectionSnapshotRef.current = "";
+        lastSelPosRef.current = null;
+        typedSinceSelectRef.current = false;
+      }
+      if (event.type === "mouseup" && event.button === 0) leftDown = false;
+      // 右键：只挡住「转发给程序」。程序收到右键会重绘，选区在菜单弹出来之前就没了。
+      if (shouldBlockForContextMenu(
+        event,
+        selectState(),
+        term.hasSelection() || selectionSnapshotRef.current !== "",
+      )) {
+        event.stopPropagation();
+        return;
+      }
+      // 选择模式 + 程序开了鼠标上报：**鼠标事件一个都不给 xterm**。
+      //
+      // 为什么必须一个都不给：xterm 把**任何鼠标报告**都当成用户输入
+      // （CoreMouseService.triggerMouseEvent → triggerDataEvent(data, true) → onUserInput
+      // → clearSelection），而 Kimi 这类 TUI 开的是 ?1003h——「任意移动」上报，连没按键
+      // 的掠过都发。所以只拦拖动是不够的：松手之后鼠标随便一动，选区又被清掉。
+      // （更早的「补 Shift 重放」更不够：mousedown 处理器会查 shouldForceSelection，
+      // 但 document 上的 drag/move 上报不查，选区根本长不起来——实测只能复制到 1 个字。）
+      if (selectModeRef.current && term.modes.mouseTrackingMode !== "none") {
+        if (event.type === "mousedown" && event.button === 0) {
+          dragStart = cellAt(event);
+          term.clearSelection();
+          // 焦点还得给终端，否则点完就打不了字（事件被我们拦了，xterm 自己那套不跑）
+          term.focus();
+        } else if (event.type === "mousemove" && dragStart) {
+          const range = linearRange(dragStart, cellAt(event), term.cols);
+          term.select(range.col, range.row, range.length);
+        } else if (event.type === "mouseup" && dragStart) {
+          dragStart = null;
+          // 不 return：下面的 mouseup 分支还要做自动复制
+        }
+        event.stopPropagation();
+        // mouseup 放它走完（复制分支要用），其余就地结束
+        if (event.type !== "mouseup") {
+          event.preventDefault();
+          return;
+        }
+      }
+      if (event.type === "mouseup" && event.button === 0) {
+        // 重放是同步的，选择已更新；Shift 那条路 xterm 的监听在冒泡阶段，
+        // 排到这一帧之后再读才拿得到。
+        window.setTimeout(() => {
+          if (termRef.current !== term) return;
+          if (!term.hasSelection() && selectionSnapshotRef.current === "") {
+            // 只是点了一下、没框住东西：把按住的输出补上，别让用户以为卡了。
+            releaseHold();
+            return;
+          }
+          // 松开这一刻活选区可能刚被「鼠标上报」清掉，所以读快照（onSelectionChange
+          // 在拖动期间一直在更新它）。
+          const text = term.getSelection() || selectionSnapshotRef.current;
+          // 同一段内容不重复写剪贴板：鼠标模式下点一下也会走到这里，
+          // 而那时选中的是上一次的框选。
+          if (!text || text === lastCopiedRef.current) return;
+          lastCopiedRef.current = text;
+          void copySelection();
+        }, 0);
+      }
+    };
+    // 右键：把 xterm 的选区**镜像成真实 DOM 选区**，并且**不让 xterm 插手**。
+    //
+    // 两件必须同时做的事：
+    //
+    // 1. xterm 画在 canvas 上，它的选区浏览器看不见，所以菜单里没有「搜索」、
+    //    「复制」也拿不到内容。镜像成普通元素的 Range 选区，浏览器才认得。
+    // 2. xterm 自己的 `rightClickHandler` 会把隐藏 textarea **挪到指针底下**再
+    //    `select()`。那一挪，浏览器就把这次右键当成「输入框右键」：菜单变成
+    //    剪切/复制/粘贴那一套，而文本选区已经被我们挪走 → 「复制」是灰的，
+    //    也永远不会有「搜索」。所以要在**捕获阶段**把它拦掉（xterm 的监听挂在
+    //    .xterm 上，是 host 的后代），让命中测试落在 canvas 上 = 普通页面菜单。
+    //
+    // 注意全程**不能 preventDefault**：我们要的就是浏览器那个菜单。
+    /** 镜像存活期间为真：这时 document 上的 copy 事件由我们喂数据（见 onCopy）。 */
+    let mirrorAlive = false;
+    const mirrorSelection = (event: MouseEvent) => {
+      const text = term.getSelection() || selectionSnapshotRef.current;
+      if (!text) return;
+      // 拦住 xterm 的 textarea 挪移；焦点仍然交给终端，菜单里的「粘贴」才有落点。
+      event.stopPropagation();
+      term.focus();
+      const mirror = document.createElement("div");
+      mirror.className = "terminal-selection-mirror";
+      mirror.textContent = text;
+      // 关键：镜像必须**在指针下面、而且能被命中**。浏览器是在 contextmenu 派发完之后
+      // 对指针位置做命中测试来建菜单的——命中的是画布，就只给「另存为图片」那套；
+      // 命中的是一段被选中的文本，才有「复制 / 搜索」。xterm 自己也是这么干的
+      // （把隐藏 textarea 移到光标下、放大到 20×20、给 z-index），区别是 textarea 只
+      // 给输入框语义（够不着「搜索」），普通元素给的是文档选区语义。
+      mirror.style.left = `${event.clientX - 10}px`;
+      mirror.style.top = `${event.clientY - 10}px`;
+      document.body.appendChild(mirror);
+      const range = document.createRange();
+      range.selectNodeContents(mirror);
+      const selection = window.getSelection();
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+      // 不能立刻删：浏览器是在 contextmenu 处理完之后才读选区建菜单的。
+      //
+      // **也不能挂在 blur 上删**：右键菜单弹出时页面必然失焦，挂在 blur 上等于
+      // 在菜单正要读选区的那一刻把它删掉——实测菜单因此变成「页面菜单」，
+      // 复制/搜索/粘贴一个都没有。活到下一次按下鼠标，兜底 60 秒。
+      const drop = () => {
+        window.clearTimeout(timer);
+        window.removeEventListener("mousedown", drop, true);
+        mirrorAlive = false;
+        mirror.remove();
+      };
+      const timer = window.setTimeout(drop, 60_000);
+      window.addEventListener("mousedown", drop, true);
+      mirrorAlive = true;
+    };
+    // 菜单里点「复制」时由我们喂数据。浏览器认不认那个 1px 镜像里的选区，各家实现
+    // 不一样（实测 Edge 有时给的是「页面菜单」，复制项直接没有）；但 copy 事件一定会
+    // 派发，这里把选中文本塞进 clipboardData，复制这条路就是确定的了。
+    // 只在镜像存活期间接管，免得把页面上别处的复制也劫走。
+    const onCopy = (event: ClipboardEvent) => {
+      if (!mirrorAlive) return;
+      const text = term.getSelection() || selectionSnapshotRef.current;
+      if (!text || !event.clipboardData) return;
+      event.clipboardData.setData("text/plain", text);
+      event.preventDefault();
+    };
+    document.addEventListener("copy", onCopy, true);
+    // 捕获阶段：必须赶在 xterm 的监听之前（见上）。
+    host.addEventListener("contextmenu", mirrorSelection, true);
+    const MOUSE_EVENTS = ["mousedown", "mousemove", "mouseup"] as const;
+    for (const type of MOUSE_EVENTS) host.addEventListener(type, onMouse, true);
+    mouseCleanupRef.current = () => {
+      for (const type of MOUSE_EVENTS) host.removeEventListener(type, onMouse, true);
+      host.removeEventListener("contextmenu", mirrorSelection, true);
+      document.removeEventListener("copy", onCopy, true);
+    };
+    term.attachCustomWheelEventHandler((event) => {
+      // Shift+滚轮永远是本地滚动：程序把滚轮拿去自己用时（Qwen Code 的
+      // ScrollableList 那种），这是除滚动条外唯一还够得着回滚区的办法——
+      // xterm / iTerm 也是这个约定。
+      // 程序没开上报时不要返回 false：那时 xterm 自己滚得更好（灵敏度与惯性）。
+      if (!event.shiftKey && !shouldScrollLocally(selectState())) return true;
+      term.scrollLines(event.deltaY > 0 ? 3 : -3);
+      return false;
+    });
+    // 程序什么时候接管鼠标是动态的（进 TUI 才开上报），所以盯着输出解析完的时机：
+    // 一旦从 none 变成有上报，就在鼠标模式下提示一次怎么框选——等用户拖坏了审批
+    // 菜单再发现就晚了。
+    const writeParsed = term.onWriteParsed(() => {
+      // tracking 是会变的（进菜单才开、退回提示符就关），只在变化时 setState，
+      // 否则每次输出都重渲染。
+      const on = term.modes.mouseTrackingMode !== "none";
+      if (on !== trackingRef.current) {
+        trackingRef.current = on;
+        setTracking(on);
+      }
+    });
+    writeParsedRef.current = writeParsed;
+
+    // 选区没了就把按住的输出补上：用户点空处、按 Esc 清选区、或者选区被
+    // 撑爆上限冲掉，都走这一条，屏幕不会一直停着。
+    let hadSelection = false;
+    const selectionChanged = term.onSelectionChange(() => {
+      const now = term.hasSelection();
+      if (now) {
+        // 活选区还在就把文本与坐标持续记下来。不是洁癖：xterm 把**任何鼠标报告**都
+        // 当成「用户输入」（CoreMouseService.triggerMouseEvent → triggerDataEvent(data, true)
+        // → onUserInput → clearSelection），而选择模式下 mouseup 那一下会照常发出
+        // 「按键释放」报告——松手瞬间选区就没了。有这份快照才能恢复、也才能让
+        // 右键菜单与自动复制拿得到内容。
+        selectionSnapshotRef.current = term.getSelection();
+        const pos = term.getSelectionPosition();
+        lastSelPosRef.current = pos
+          ? {
+              x: pos.start.x,
+              y: pos.start.y,
+              length: (pos.end.y - pos.start.y) * term.cols + (pos.end.x - pos.start.x),
+            }
+          : null;
+      }
+      if (!now && hadSelection && !leftDown) {
+        const pos = lastSelPosRef.current;
+        // 自愈：输出还被按着（画面没动），这时选区被清只能是别的原因——实测就是上面
+        // 那条鼠标报告。把选区按原坐标放回去，用户就还能右键。
+        // 用户敲过键盘就不恢复：那表示他已经翻篇，塞回去反而挡住他的输入。
+        if (pos && pos.length > 0 && !typedSinceSelectRef.current) {
+          lastSelPosRef.current = null; // 只恢复一次，别跟清除方打乒乓球
+          restoring = true;
+          window.setTimeout(() => {
+            restoring = false;
+            if (termRef.current !== term || term.hasSelection()) return;
+            term.select(pos.x, pos.y, pos.length);
+            setClearCause(I18N["terminal.selection.restored"]);
+          }, 0);
+        }
+        // eslint-disable-next-line no-console
+        console.warn("[hdsl] 终端选区被非用户操作清掉", {
+          holding: pendingBytes > 0,
+          pendingBytes,
+          mouseTracking: term.modes.mouseTrackingMode,
+          selectMode: selectModeRef.current,
+          cols: term.cols,
+          rows: term.rows,
+        });
+        // onSelectionChange 是**同步**从 SelectionService.clearSelection() 里 fire 的，
+        // 所以这里的调用栈就是凶手本人。
+        // eslint-disable-next-line no-console
+        console.trace("[hdsl] 谁清的选区");
+        const stack = new Error().stack ?? "";
+        const cause = /onTrim|_handleTrim|CircularList/.test(stack) ? "滚动裁剪"
+          : /onResize|_handleResize|FitAddon/.test(stack) ? "尺寸变化"
+          : /triggerMouseEvent|CoreMouseService/.test(stack) ? "鼠标上报"
+          : /onUserInput/.test(stack) ? "被当成用户输入"
+          : "未知";
+        setClearCause(`选区被清：${cause}`);
+      }
+      hadSelection = now;
+      if (leftDown || now) return;
+      releaseHold();
+    });
+    selectionChangeRef.current = selectionChanged;
+
+    term.attachCustomKeyEventHandler((event) => {
+      if (event.type === "keydown") {
+        // 敲键 = 用户已经翻篇：不再把被清掉的选区塞回去（否则他打的字会被按住看不见）。
+        typedSinceSelectRef.current = true;
+      }
+      if (event.type !== "keydown" || !event.ctrlKey || !event.shiftKey) return true;
+      // Ctrl+Shift+C 复制；裸 Ctrl+C 照旧发下去——那是 SIGINT，不能抢。
+      if (event.key === "C" || event.key === "c") {
+        void copySelection();
+        return false;
+      }
+      // Ctrl+Shift+M 切换鼠标/选择模式：按钮够不着时的退路（窗口窄被挤、触摸板失灵），
+      // 焦点在终端里就能切。
+      if (event.key === "M" || event.key === "m") {
+        toggleSelectMode();
+        return false;
+      }
+      return true;
+    });
 
     // ── IME guard ──────────────────────────────────────────────────────────
     // xterm 6 keeps a hidden <textarea> for input. Two upstream defects show up
@@ -203,21 +661,10 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
     // Buffer PTY output while composing, and sweep the textarea once keys settle.
     // screenReaderMode is skipped: that mode deliberately keeps the textarea value
     // readable by assistive technology.
-    let composing = false;
-    /** PTY bytes received while the IME is composing, flushed on compositionend. */
-    let pendingOutput: Uint8Array[] = [];
-    let pendingBytes = 0;
-    const MAX_PENDING_BYTES = 512 * 1024;
+    // （缓冲区与 flushOutput 在前面「输出缓冲」那段，框选也用它。）
     let sweepTimer: number | undefined;
     const textarea = term.textarea;
 
-    const flushOutput = () => {
-      if (pendingOutput.length === 0) return;
-      const chunks = pendingOutput;
-      pendingOutput = [];
-      pendingBytes = 0;
-      for (const chunk of chunks) term.write(chunk);
-    };
     const sweepTextarea = () => {
       if (term.options.screenReaderMode === true || composing) return;
       if (sweepTimer !== undefined) window.clearTimeout(sweepTimer);
@@ -304,12 +751,21 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
     const acceptBytes = (bytes: Uint8Array) => {
       rxRef.current += bytes.byteLength;
       setRxKb(Math.floor(rxRef.current / 1024));
-      if (composing) {
+      if (composing || shouldHold()) {
         pendingOutput.push(bytes);
         pendingBytes += bytes.byteLength;
+        // 徽标只在「真的按住并攒了字节」时亮：它说的是画面停了，
+        // 而不是「你按住了鼠标」。
+        if (!composing) setHolding(true);
         // A pathological stream must not grow without bound; flush at the cap
         // even mid-composition rather than losing output entirely.
-        if (pendingBytes >= MAX_PENDING_BYTES) flushOutput();
+        // 框选时上限更宽（MAX_HOLD_BYTES），但到顶照样放行：宁可选区没掉，
+        // 也不能让内存无限涨。
+        const cap = shouldHold() ? MAX_HOLD_BYTES : MAX_PENDING_BYTES;
+        if (pendingBytes >= cap) {
+          flushOutput();
+          if (!composing) setHolding(false);
+        }
         return;
       }
       term.write(bytes);
@@ -382,6 +838,22 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
       }
     };
 
+    // 行数一变 xterm 就清选区（onResize → rowsChanged → clearSelection），而我们自己的
+    // UI（复制提示、暂停徽标）都可能让标题栏高度动一下。框选期间先不 fit，等选区没了再补。
+    let fitDeferred = false;
+    const safeFit = () => {
+      if (shouldHold()) {
+        fitDeferred = true;
+        return;
+      }
+      fit.fit();
+    };
+    flushFitRef.current = () => {
+      if (!fitDeferred) return;
+      fitDeferred = false;
+      fit.fit();
+    };
+
     // 软键盘起落只改 visualViewport、不改 layout viewport（iOS 尤其如此），只看
     // 元素尺寸会漏掉。手机形态把窗口高度直接钉在可视高度上，fit() 随之重算行列；
     // 宽屏不动内联样式，高度交给 CSS 的 min(72vh, 760px)。
@@ -394,7 +866,7 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
       } else {
         win.style.height = "";
       }
-      fit.fit();
+      safeFit();
     };
     applyViewport();
     if (window.visualViewport) {
@@ -402,7 +874,7 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
       window.visualViewport.addEventListener("resize", applyViewport);
     }
 
-    const observer = new ResizeObserver(() => fit.fit());
+    const observer = new ResizeObserver(safeFit);
     observer.observe(hostRef.current);
     observerRef.current = observer;
   }, [teardown, sendText, setPhase]);
@@ -531,8 +1003,8 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
     };
   }, [target, begin, teardown]);
 
-  /// 每 30 秒对一次表、每秒走一格：提权会被其它页面延长、被使用滑动、
-  /// 或悄悄到期，头部倒计时始终要以面板为准；读失败就保持现状。
+  /// 每 30 秒对一次表：提权会被其它页面延长、被使用滑动、或悄悄到期，
+  /// 头部倒计时始终要以面板为准；读失败就保持现状。
   useEffect(() => {
     if (!target) return;
     const poll = window.setInterval(() => {
@@ -541,12 +1013,16 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
         .then((s) => setElevationExpiry(s.expiresAt ? Date.parse(s.expiresAt) : null))
         .catch(() => {});
     }, 30000);
-    const tick = window.setInterval(() => setNowMs(Date.now()), 1000);
-    return () => {
-      window.clearInterval(poll);
-      window.clearInterval(tick);
-    };
+    return () => window.clearInterval(poll);
   }, [target]);
+
+  /// 每秒走一格——但**只在真的有提权倒计时可显示时**：没提权时头部根本不画这一段，
+  /// 白跑一个 1Hz 重渲染（终端窗口一开就是几小时，没必要）。
+  useEffect(() => {
+    if (elevationExpiry === null) return;
+    const tick = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(tick);
+  }, [elevationExpiry]);
 
   const submitPassword = async () => {
     if (!password) return;
@@ -768,14 +1244,66 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
 
   return (
     <div className="terminal-overlay" role="dialog" aria-label={`${target.name} ${I18N["terminal.title"]}`}>
-      <div className="terminal-window" ref={winRef}>
+      <div className={`terminal-window${selectMode ? " is-select-mode" : ""}`} ref={winRef}>
         <div className="terminal-head">
+          <span
+            className={`terminal-tracking${tracking ? " is-on" : ""}`}
+            title={tracking
+              ? "程序正在接收鼠标事件：鼠标模式下拖动/点击都会交给它。要框选复制请切「选择」。"
+              : "程序当前没有接收鼠标事件：这时拖动本来就是本地框选，切不切模式都一样。"}
+          >
+            {tracking ? I18N["terminal.tracking.on"] : I18N["terminal.tracking.off"]}
+          </span>
           <span className="terminal-title">
             {target.name} · {I18N["terminal.title"]}
           </span>
           <span className={`terminal-state terminal-state-${phase}`}>
             {phaseText(phase)}
-            {rxKb > 0 ? ` · 已接收 ${rxKb} KB` : ""}
+          </span>
+          <span className="terminal-tools">
+            <button
+              type="button"
+              className={`terminal-tool${selectMode ? " is-active" : ""}`}
+              aria-pressed={selectMode}
+              disabled={mouseLocked}
+              title={mouseLocked
+                ? I18N["terminal.mode.locked"]
+                : (selectMode
+                  ? I18N["terminal.mode.select.hint"]
+                  : I18N["terminal.mode.mouse.hint"]) + "（Ctrl+Shift+M）"}
+              onClick={() => {
+                toggleSelectMode();
+                // 切完把焦点还给终端，别让用户以为键盘失灵了。
+                termRef.current?.focus();
+              }}
+            >
+              {mouseLocked
+                ? I18N["terminal.mode.pureKeyboard"]
+                : selectMode ? I18N["terminal.mode.toMouse"] : I18N["terminal.mode.toSelect"]}
+            </button>
+            <button
+              type="button"
+              className="terminal-tool"
+              title={I18N["terminal.copy.hint"]}
+              onClick={() => void copySelection()}
+            >
+              {I18N["terminal.copy"]}
+            </button>
+            {clearCause && (
+              <span className="terminal-clear-cause" title="选区被非用户操作清掉过。这行是诊断信息，请截图反馈。">
+                {clearCause}
+              </span>
+            )}
+            {holding && (
+              <span
+                className="terminal-hold"
+                title="框选期间暂停刷新画面：TUI 一滚动就会把选区冲掉（xterm 的选区挂在滚动裁剪上）。选区消失或切回鼠标模式后自动补上。"
+              >
+                {I18N["terminal.holding"]}
+              </span>
+            )}
+            {copyHint && <span className="terminal-copy-hint">{copyHint}</span>}
+            {rxKb > 0 && <span className="terminal-rx">{`已接收 ${rxKb} KB`}</span>}
           </span>
           {elevationCountdown && (
             <span

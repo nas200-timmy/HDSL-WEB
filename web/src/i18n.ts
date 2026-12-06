@@ -330,6 +330,7 @@ export const I18N = {
   "dsh.brand.qwen": "Qwen Code",
   "dsh.brand.mimo": "MiMo Code",
   "dsh.brand.minimax": "MiniMax Code",
+  "dsh.brand.grok": "Grok Build",
   "dsh.brand.zcode": "ZCode（实验）",
   // 「（实验）」是完整显示名的一部分（侧栏标题、第三方警示用），
   // 但实例名不该背这个尾巴（新建实例时预填的就是下面这几条短名）。
@@ -340,13 +341,19 @@ export const I18N = {
   "dsh.brand.comfy.short": "ComfyUI",
   "dsh.brand.studio": "HDSL Studio",
   "dsh.brand.studio.short": "Studio",
+  "dsh.brand.infinite-canvas": "Infinite Canvas（实验）",
+  "dsh.brand.infinite-canvas.short": "Infinite Canvas",
+  "dsh.brand.moekoe": "MoeKoe Music（实验）",
+  "dsh.brand.moekoe.short": "MoeKoe Music",
   // 媒体 / 艺术实例：与普通品牌实例分开的一栏，组内只有 Studio 与 ComfyUI。
   "dsh.brand.media.section": "媒体 / 艺术实例",
   "dsh.brand.media.section.en": "Media / Art",
-  "dsh.brand.media.description": "负责 AI 生图、生视频与美术生产",
+  "dsh.brand.media.description": "负责 AI 生图、生视频、美术生产与音乐播放",
   "dsh.brand.media.empty": "还没有媒体 / 艺术实例，创建一个创作空间开始出图",
   "dsh.brand.studio.display": "创作空间 · HDSL Studio",
   "dsh.brand.comfy.display": "工作流引擎 · ComfyUI",
+  "dsh.brand.infinite-canvas.display": "无限画布 · Infinite Canvas",
+  "dsh.brand.moekoe.display": "音乐台 · MoeKoe Music",
   "dsh.brand.comfy.create": "接入工作流引擎",
   "dsh.brand.comfy.empty.hint":
     "ComfyUI 是节点式图像生成工作流引擎；接入后由面板安装、启动并反代。模型与产物保存在实例自己的数据目录里。",
@@ -374,6 +381,7 @@ export const I18N = {
   "dsh.brand.qwen.short": "Qwen Code",
   "dsh.brand.mimo.short": "MiMo Code",
   "dsh.brand.minimax.short": "MiniMax Code",
+  "dsh.brand.grok.short": "Grok Build",
   "dsh.brand.tui.section": "TUI 品牌实例",
   "dsh.brand.tui.tag": "TUI",
   "dsh.brand.tui.warning":
@@ -498,6 +506,27 @@ export const I18N = {
   "terminal.open": "终端",
   "terminal.unavailable": "终端需要 HTTPS，且 Web Shell 总开关已打开（设置 → 开发者模式）",
   "terminal.stop": "停止",
+  // 鼠标/选择模式：TUI 开了鼠标上报后，拖动会被它吃掉，框选不了也复制不了。
+  "terminal.mode.mouse": "鼠标",
+  "terminal.mode.select": "选择",
+  "terminal.mode.mouse.hint":
+    "鼠标模式：拖动交给程序（TUI 的点击/滚动可用）。按住 Shift 拖动可以临时框选，"
+    + "Shift+滚轮滚终端自己的回滚区。",
+  "terminal.mode.select.hint":
+    "选择模式：拖动直接框选，事件不再发给程序。再点一次切回鼠标模式。",
+  "terminal.mode.toSelect": "切到选择",
+  "terminal.mode.toMouse": "切到鼠标",
+  "terminal.mode.pureKeyboard": "纯键盘",
+  "terminal.mode.locked":
+    "开发者设置已把终端钉成纯键盘模式：鼠标只用于本地框选，不会发给程序。要改回「设置 → 开发者模式 → 终端鼠标」。",
+  "terminal.tracking.on": "TUI 已接管鼠标",
+  "terminal.tracking.off": "TUI 未接管鼠标",
+  "terminal.copy": "复制",
+  "terminal.copy.hint": "复制选中的内容（Ctrl+Shift+C）",
+  "terminal.copy.none": "没有选中内容",
+  "terminal.copied": "已复制",
+  "terminal.holding": "画面已暂停（框选中）",
+  "terminal.selection.restored": "选区已恢复",
   "terminal.close": "关闭",
   "terminal.reconnect": "重新连接",
   "terminal.password.prompt": "打开终端需要开发者密码",

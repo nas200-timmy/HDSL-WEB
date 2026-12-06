@@ -164,8 +164,10 @@ class PiAccountConfigTest {
 
     @Test
     void anthropicVendorsDoNotGetOpenAiCompat(@TempDir Path home) throws IOException {
+        // zai-coding-cn 是套餐端点、协议 anthropic-messages；zai 已改成按量端点
+        // （openai-completions），拿它测这条就测不到「Anthropic 供应商不该拿到 OpenAI compat」。
         PiAccountConfig.prepare("inst-6", home,
-                account("zai", "glm-4.6", "https://api.z.ai/api/coding/paas/v4"),
+                account("zai-coding-cn", "glm-4.6", "https://open.bigmodel.cn/api/coding/paas/v4"),
                 List.of("glm-4.6"));
         JsonObject provider = read(home.resolve(".pi/agent/models.json"))
                 .getAsJsonObject("providers").getAsJsonObject("hdsl");

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError, isNotImplemented } from "../api";
 import { I18N } from "../i18n";
 import { Package2Icon, RefreshIcon } from "./icons";
-import { seedTasks, toast, useAppState } from "../store";
+import { seedTasks, toast, useTasks } from "../store";
 import type { Instance, TuiPluginItem, TuiPluginState } from "../types";
 import { errMsg, isTerminalTaskState, isWaitingApproval, normState } from "../utils";
 
@@ -35,7 +35,7 @@ function taskStateClass(state: string): string {
  * 再把每条插件实际安装的包名/版本/来源仓库/许可证/profile 摆出来，让人看得见自己装了什么、也能随时卸掉。
  */
 export function TuiPluginSection({ instance }: { instance: Instance }) {
-  const s = useAppState();
+  const allTasks = useTasks();
   const id = instance.id;
   const installed = normState(instance.state) !== "NOT_INSTALLED";
 
@@ -76,13 +76,13 @@ export function TuiPluginSection({ instance }: { instance: Instance }) {
   }, [states]);
 
   const tasks = useMemo(() => {
-    const mine = Object.values(s.tasks).filter(
+    const mine = Object.values(allTasks).filter(
       (t) =>
         tracked.includes(t.id) ||
         (t.instance === id && t.kind.toLowerCase().includes("plugin")),
     );
     return mine.sort((a, b) => b.seenAt - a.seenAt).slice(0, 5);
-  }, [s.tasks, tracked, id]);
+  }, [allTasks, tracked, id]);
 
   // 安装/卸载是任务，装的到底是什么要等任务结束才算数——终态到达时重读一次
   const prevStates = useRef<Record<string, string>>({});

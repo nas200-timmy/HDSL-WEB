@@ -10,6 +10,7 @@ import type {
   CreateAccountBody,
   CreateInstanceBody,
   DeveloperGuardScope,
+  TerminalMouseMode,
   DeveloperInstall,
   DeveloperStatus,
   ForceStopResult,
@@ -371,9 +372,13 @@ export const api = {
       "/api/developer/installs/force-stop",
       jsonInit("POST", { password: await encryptPassword(password), cleanup }),
     ),
-  /** 开发者模式下翻转 Web Shell 开关；需要先提权 */
-  setWebShell: (enabled: boolean) =>
-    request<{ ok: boolean; enabled: boolean }>("/api/developer/web-shell", jsonInit("POST", { enabled })),
+  /** 开发者模式下翻转 Web Shell 开关 / 改终端鼠标模式；需要先提权。
+   *  两个参数都是可选的，但至少给一个——后端对空请求回 400。 */
+  setWebShell: (patch: { enabled?: boolean; mouse_mode?: TerminalMouseMode }) =>
+    request<{ ok: boolean; enabled: boolean; mouse_mode: string }>(
+      "/api/developer/web-shell",
+      jsonInit("POST", patch),
+    ),
   /** 设置开发者守卫的作用域；需要先提权，且必须已启用 HTTPS */
   setDeveloperGuard: (scope: DeveloperGuardScope) =>
     request<{ ok: boolean; scope: string }>("/api/developer/guard", jsonInit("POST", { scope })),
@@ -462,6 +467,18 @@ export const api = {
 
   installPlugins: (id: string, specs: string[]) =>
     request<{ taskId: string }>(`/api/instances/${id}/plugins/install`, jsonInit("POST", { specs })),
+
+  /// 面板 jar 里自带的第一方插件：安装时不需要 registry。
+  firstPartyPlugins: () =>
+    request<{ plugins: { packageName: string; version: string; bundled: boolean }[] }>(
+      "/api/plugins/first-party",
+    ),
+
+  installFirstPartyPlugin: (id: string, packageName: string) =>
+    request<{ taskId: string }>(
+      `/api/instances/${id}/plugins/first-party`,
+      jsonInit("POST", { package: packageName }),
+    ),
 
   removePlugins: (id: string, specs: string[]) =>
     request<{ taskId: string }>(`/api/instances/${id}/plugins/remove`, jsonInit("POST", { specs })),
@@ -1047,6 +1064,12 @@ export const api = {
     },
     installJava: (feature: number, vendor = "temurin", source?: string) =>
       request<{ taskId: string }>("/api/mc/java/install", jsonInit("POST", { feature, vendor, source })),
+    /** 打开/关掉「离线时用包内 runtime 起 MC 服务端」。
+     *  打开要满足后端那三个条件，除非 `confirmOffline`——那是运维在说「探测不算数，
+     *  这台机器确实没有外网」。关掉无条件允许。 */
+    setBundledJava: (enabled: boolean, confirmOffline = false) =>
+      request<{ ok: boolean; enabled: boolean; bundled: McJavaRuntimesSnapshot["bundled"] }>(
+        "/api/mc/java/bundled", jsonInit("POST", { enabled, confirmOffline })),
     javaSources: () => request<JavaSourcesInfo>("/api/mc/java/sources"),
     setJavaSourcePolicy: (policy: string) =>
       request<JavaSourcesInfo>("/api/mc/java/sources", jsonInit("PUT", { policy })),
@@ -2260,6 +2283,17 @@ export interface McJavaRuntimesSnapshot {
   system: { path: string; version: string | null; major: number; ok: boolean; error?: string };
   /** 把实例钉在某个托管版本上的记录，删除时用来拒绝。 */
   consumers?: { feature: number; id: string; path: string; running: boolean }[];
+  /** 自带运行时（exe）里的那份 Java。**只有离线兜底真的用得上时** `usable` 才为真，
+   *  界面据此决定显不显示那个开关——三个条件：自包含包、宿主机与托管目录都没有
+   *  java、托管 JRE 的来源连不上。旧后端没有这个字段，按不可用处理。 */
+  bundled?: {
+    present: boolean;
+    path: string | null;
+    enabled: boolean;
+    noOtherJava: boolean;
+    offline: boolean;
+    usable: boolean;
+  };
 }
 
 export interface McInstance {

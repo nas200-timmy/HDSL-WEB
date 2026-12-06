@@ -106,13 +106,36 @@ public final class ShellTool implements Tool {
         return false;
     }
 
+    /**
+     * 命令的程序名，用作免问的粒度。
+     *
+     * <p>跳过 {@code sudo} / {@code env} / {@code command} / {@code nice} 这类前缀，
+     * 否则 {@code sudo rm -rf /} 的键会是 {@code sudo}，批准一次等于把 sudo 全放行。
+     * 只取第一段路径的末段（{@code /usr/bin/cat} → {@code cat}）。
+     */
+    static String programOf(String command) {
+        String[] tokens = command.trim().split("\\s+");
+        int index = 0;
+        while (index < tokens.length - 1
+                && ("sudo".equals(tokens[index]) || "env".equals(tokens[index])
+                    || "command".equals(tokens[index]) || "nice".equals(tokens[index]))) {
+            index++;
+        }
+        String program = tokens.length == 0 ? "" : tokens[index];
+        int slash = Math.max(program.lastIndexOf('/'), program.lastIndexOf('\\'));
+        if (slash >= 0 && slash < program.length() - 1) {
+            program = program.substring(slash + 1);
+        }
+        return program;
+    }
+
     @Override
     public JsonObject execute(ToolContext ctx, JsonObject args) throws Exception {
         String command = args.has("command") ? args.get("command").getAsString().strip() : "";
         String mode = setting(MODE_KEY, "off");
         if (!"all".equals(mode) && !"allowlist".equals(mode)) {
             return error("permission_denied",
-                    "shell 执行未开启（设置 → Agent 权限）");
+                    "shell 执行未开启（设置 → Agent 权限）", command);
         }
         if (command.isEmpty()) return error("invalid_params", "command 不能为空");
         if ("allowlist".equals(mode)) {
@@ -121,12 +144,13 @@ public final class ShellTool implements Tool {
             if (command.matches(".*[;&|`$(){}<>\n\r].*")) {
                 audit(ctx, command, -1, false);
                 return error("permission_denied",
-                        "白名单模式不支持管道/重定向/命令拼接；需要组合命令请用 '全部放行' 或拆开执行");
+                        "白名单模式不支持管道/重定向/命令拼接；需要组合命令请用 '全部放行' 或拆开执行",
+                        command);
             }
             if (!allowedFirstWord(command)) {
                 audit(ctx, command, -1, false);
                 return error("permission_denied",
-                        "命令不在白名单里（设置 → Agent 权限 可编辑）");
+                        "命令不在白名单里（设置 → Agent 权限 可编辑）", command);
             }
         }
 
@@ -138,11 +162,14 @@ public final class ShellTool implements Tool {
             ApprovalGate.Gate gate = ctx == null ? null : ctx.approvals();
             if (gate == null) {
                 audit(ctx, command, -1, false);
-                return error("permission_denied", "这条命令需要人工授权，但当前通道不支持审批卡");
+                return error("permission_denied", "这条命令需要人工授权，但当前通道不支持审批卡", command);
             }
             JsonObject context = new JsonObject();
             context.addProperty("command", command);
             context.addProperty("cwd", workspace.toString());
+            // 免问粒度：程序名。批准过 `cat` 之后本轮/本会话不再问 `cat /etc/hosts`，
+            // 但 `rm` 仍然会弹卡——按整条命令记的话几乎没有复用，按工具记又太宽。
+            context.addProperty("scopeKey", programOf(command));
             if (args.has("purpose") && !args.get("purpose").getAsString().isBlank()) {
                 context.addProperty("purpose", args.get("purpose").getAsString());
             }
@@ -151,9 +178,18 @@ public final class ShellTool implements Tool {
                     context);
             if (!decision.approved()) {
                 audit(ctx, command, -1, false);
+                if ("timeout".equals(decision.scope())) {
+                    // 不是用户拒绝：说「用户不同意」会让模型以为这条路走不通而放弃。
+                    return error("approval_timeout",
+                            "等待人工审批超时，命令没有运行；可以重试，或请用户在设置里放宽权限",
+                            command);
+                }
+                // 拒绝理由回给模型：它会读进上下文，据此换做法（参考 Kimi Code / Claude Code
+                // 的「拒绝并说明理由」）。
                 return error("denied_by_user", decision.feedback().isBlank()
                         ? "用户拒绝了这次命令执行，没有运行"
-                        : "用户拒绝了这次执行，理由：" + decision.feedback());
+                        : "用户拒绝了这次执行，理由：" + decision.feedback(),
+                        command);
             }
         }
 
@@ -200,7 +236,7 @@ public final class ShellTool implements Tool {
             process.waitFor(2, TimeUnit.SECONDS);
             reader.join(1000);
             audit(ctx, command, -1, false);
-            return error("timeout", "命令超过 " + timeout + " 秒，已终止");
+            return error("timeout", "命令超过 " + timeout + " 秒，已终止", command);
         }
         reader.join(2000);
         byte[] out = holder[0] == null ? new byte[0] : holder[0];
@@ -214,6 +250,8 @@ public final class ShellTool implements Tool {
         o.addProperty("truncated", truncated);
         o.addProperty("cwd", workspace.toString());
         o.addProperty("shell", runtime.name());
+        // 前端要显示「跑了什么」：命令随结果一起回，刷新页面也还在。
+        o.addProperty("command", command);
         return o;
     }
 
@@ -301,6 +339,13 @@ public final class ShellTool implements Tool {
         JsonObject o = new JsonObject();
         o.addProperty("error", code);
         o.addProperty("message", message);
+        return o;
+    }
+
+    /// 带命令的错误：前端要把「跑了什么」和「为什么没跑」一起显示，缺了命令就没法对照。
+    private static JsonObject error(String code, String message, String command) {
+        JsonObject o = error(code, message);
+        o.addProperty("command", command);
         return o;
     }
 }

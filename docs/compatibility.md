@@ -51,7 +51,18 @@ Win7 的最后一版）、Safari/iOS 15.6。基准声明在 `web/package.json` �
 2. **CSS 黑名单**（`web/scripts/compat-check.mjs`）：`:has()`、`text-wrap`、`[popover]`
    出现在产物即红（这些 esbuild/Vite 不会转译）。
 3. **typecheck**：`tsc --noEmit` 已并入 SPA 构建步骤。
+4. **首屏 JS 预算**（`web/scripts/check-first-load.mjs`，4600 KB）：`index.html` 直接拉到的
+   JS（entry + 它 modulepreload 的共享 chunk）不能超。当前实测约 4.0 MB——**所有页面都是
+   静态导入，没有路由级拆分**，这是刻意的：
 
+   > 曾经把 19 个页面改成 `React.lazy`，首屏降到 1.17 MB，并配了「登录后空闲预取」+
+   > `v7_startTransition`。结果是切页要么转圈、要么**地址栏变了页面不动**（后者的副作用），
+   > 用户明确反馈「点了他不动」比多等一次加载更难受，于是整段回退。
+   > 这个面板是内网/本机服务，首屏多几百 KB 的代价远小于切页卡顿。
+   > **要再提拆分，先拿出「切页零感知」的方案，别只盯首屏数字。**
+
+   超预算时该查的是 import 链：markdown / KaTeX / highlight.js / xterm 这类大依赖只该被
+   真正用到它的路径静态引入（xterm 已经是动态 `import()`，只在开终端时拉）。
 引入新依赖或新 API 时，先对照 caniuse 的 Firefox 115 支持矩阵；确实需要 115 没有的 API
 时，按需引入 `core-js` 的对应模块，并把例外记在这里。
 

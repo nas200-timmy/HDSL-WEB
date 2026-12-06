@@ -981,18 +981,30 @@ function AddProviderDialog({
             </button>
           </div>
           <div className="chat-provider-grid">
-            {visible.map((provider) => (
-              <button key={provider.id} className="chat-provider-choice" disabled={provider.protocol === null} onClick={() => pick(provider)}>
-                <span className="chat-provider-avatar">{provider.name.slice(0, 1).toUpperCase()}</span>
-                <span className="chat-provider-choice-text">
-                  <span>{provider.name}</span>
-                  <span>
-                    {provider.protocol === null ? "协议不支持"
-                      : `${provider.modelCount > 0 ? `${provider.modelCount} 个模型 · ` : ""}${provider.endpoint ?? "需填写端点"}`}
-                  </span>
-                </span>
-                {!provider.known && <span className="tag plain">目录</span>}
-              </button>
+            {([
+              // 内置表在前：端点与协议是面板写死并验过的；models.dev 那批是目录快照，
+              // 协议从 npm 包名反推。两组分开，用户才知道自己选的是哪一种。
+              { title: "内置供应商（端点已验证）", items: visible.filter((item) => item.known) },
+              { title: "models.dev 目录", items: visible.filter((item) => !item.known) },
+            ]).map((group) => group.items.length === 0 ? null : (
+              <div className="chat-provider-group" key={group.title}>
+                <div className="chat-provider-group-head">{group.title}</div>
+                {group.items.map((provider) => (
+                  <button key={provider.id} className="chat-provider-choice" disabled={provider.protocol === null} onClick={() => pick(provider)}>
+                    <span className="chat-provider-avatar">{provider.name.slice(0, 1).toUpperCase()}</span>
+                    <span className="chat-provider-choice-text">
+                      <span>{provider.name}</span>
+                      <span>
+                        {provider.protocol === null ? "协议不支持"
+                          : `${provider.modelCount > 0 ? `${provider.modelCount} 个模型 · ` : ""}${provider.endpoint ?? "需填写端点"}`}
+                      </span>
+                    </span>
+                    {/* 订阅与按量的 key 不通用，选错就是 401 或不抵扣额度——必须一眼看得见 */}
+                    {provider.kind === "plan" && <span className="tag">订阅</span>}
+                    {provider.kind === "payg" && <span className="tag plain">按量</span>}
+                  </button>
+                ))}
+              </div>
             ))}
             <button className="chat-provider-choice" onClick={() => pick("custom")}>
               <span className="chat-provider-avatar">+</span>

@@ -27,7 +27,7 @@ registry 拉包（pnpm store 跨实例去重）；git 源品牌（Claude Web）�
 **没做（刻意）**：
 - **插件管理**：各家都没有可用生态，不做。
 - **凭据注入**：早期版本一律由使用者在工具自己的网页里配。现在 Kimi / Qwen / Claude Web /
-  OpenCode / Pi 可以在实例行绑定面板账户（见「面板账户注入」），由面板写环境变量或配置文件；
+  OpenCode / Pi / Grok Build 可以在实例行绑定面板账户（见「面板账户注入」），由面板写环境变量或配置文件；
   其余品牌仍在工具自己的网页里配。每个实例的状态目录
   （Kimi Code 的 `~/.kimi-code`、OpenCode 的 `~/.config/opencode`、Claude Web 的 `~/.claude-web`、
   Pi 的 `~/.pi`）
@@ -127,6 +127,7 @@ Claude Web 有两个内核（社区引擎 `claude-web-engine`、官方 `@anthrop
 | Claude Web | 环境变量 | `ANTHROPIC_AUTH_TOKEN` / `ANTHROPIC_MODEL` / `ANTHROPIC_BASE_URL`（实例端点优先） |
 | OpenCode 1.x | 环境变量 | `OPENCODE_CONFIG_CONTENT`：`provider.hdsl.{npm,options}` + 顶层 `model=hdsl/<model>` |
 | OpenCode 2.x（含源码 UI） | 环境变量 | `OPENCODE_CONFIG_CONTENT`：`providers.hdsl.{package,settings}` + 顶层 `model=hdsl/<model>` |
+| Grok Build | 配置文件 + 环境变量 | `~/.grok/config.toml`（实例的 `$GROK_HOME`）里一个 `[model."hdsl"]`，按端点协议写 `api_backend`、按账户目录补齐 `[model."hdsl-<n>"]`；key 走 `env_key = "XAI_API_KEY"`，不落盘；默认模型用 `GROK_CONFIG` 覆盖层（`{"models":{"default":"hdsl"}}`），避免与用户自己的 `[models]` 表冲突 |
 | PI WEB（Pi TUI 与网页） | 配置文件 + 环境变量 | `~/.pi/agent/models.json` 的 `providers.hdsl`（`baseUrl` / `api` / `apiKey=$HDSL_ACCOUNT_KEY` / `models[]`）；`settings.json` 的 `defaultProvider` / `defaultModel`；key 只在环境里 |
 
 - 注入只在启动时生效。运行中改绑定不会自动重启实例，状态显示「重启后生效」。
@@ -662,6 +663,70 @@ pi-web 的客户端用 `base: "./"` 构建，所有请求经 `appUrl.ts` 解析�
   - 需要与面板终端同等门禁时，只能不部署 PI WEB，或把它隔离到独立 uid / 容器。
 
 ## 图文实例：ComfyUI 与 HDSL Studio
+
+### Infinite Canvas（第三方，npm）
+
+`Brand.INFINITE_CANVAS`，`Kind.WEB`，媒体 / 艺术栏的画布工作台（basketikun/infinite-canvas，MIT）。
+通用 npm 流程安装（`@basketikun/infinite-canvas`），启动为
+`infinite-canvas serve --data-dir <home>/data --port <分配>`——`serve` 只收 1-65535 的显式端口，
+所以面板预分配；就绪行是 CLI 自己打印的 `打开地址：http://127.0.0.1:<port>`。服务端**写死
+绑定 127.0.0.1** 且自身无登录（上游明确警告勿暴露），面板的 loopback + 会话门反代正好兜住。
+它的 CLI 界面用 `createBrowserRouter`（按 pathname 路由）且 Vite `base: "/"`，因此和 Kimi 一样
+吃「通用改写 + router shim」。它还把推送通道硬编码成 `ws://`（上游没考虑 TLS 部署），shim 在
+HTTPS 面板下会把同源 `ws:`/`http:` 一律升级成 `wss:`/`https:`，否则浏览器按混合内容拦掉。
+**它的服务端有防 DNS 重绑门禁**（`packages/server/src/server/http.ts`）：Host 不是 loopback 一律
+403（首次实机接入时整页只剩 "Forbidden" 就是它），写请求与 WebSocket 升级还要求
+`Origin === http://<host>`——所以它是唯一的 `loopbackGuarded` 品牌：反代在 HTTP 与 WS 两路
+都丢 Host 让客户端按 loopback URI 推导，并把 Origin 显式换成 `http://127.0.0.1:<port>`。
+它的路由是 React Router v7 且被 Vite 代码分割进了懒加载 chunk（入口 188KB 没有一行路由，
+路由在 3MB 主 chunk 里）：探针会跟着入口点名的 `assets/*.js` 再探一跳，主 chunk 里
+`createBrowserLocation` 的解构读法
+`{pathname:s,search:o,hash:l}=a||r.location`（全 chunk 恰好一处）被补丁成解构后
+立刻剥挂载——地址栏因此留在 `/i/<id>/…`，刷新不丢。**注意同 chunk 里还有一处
+`a?{pathname:r.location.pathname,…}:void 0`，那是 v7.9 的 mask 分支、正常导航从不求值**：
+第一版补丁就是误锚在它身上——补丁"成功"了、运行期一次没调用、页面照样 404。锚点必须
+盯解构那一行，并通过运行时探针（`__hdslUnmount` 未被调用 = 锚错了）验证。
+
+bundle 里还有**不经过 Vite 资产管线**的根绝对静态引用（`public/` 原样拷贝）：协议图标
+`/icons/*.svg`、赞助商卡片 `/sponsors/*.png`——`<img src>` 不会被运行期 shim 改写，
+必须按字面量改写进挂载（实测 1.0.0 共 34 处图标引用）。页面底部的素材卡预览图是上游
+自带的海外演示数据（jsdelivr/twimg/linux.do），本网络下加载失败属于外部源问题，不是代理。
+面板的 WebSocket 中继已关掉 Jetty 默认的 30 秒空闲回收（两端 `setIdleTimeout(ZERO)`）：
+canvas 的存储事件长连接经常长时间无消息，不断的话前端会周期性闪"连接断开"。
+项目、素材、模型渠道密钥全部留在实例数据目录；模型账户与面板
+Studio 的账户体系不互通，各管各的。
+
+### MoeKoe Music（第三方，源码构建 + 第一方补丁）
+
+`Brand.MOEKOE`，`Kind.WEB`，媒体 / 艺术栏的音乐台（MoeKoeMusic/MoeKoeMusic，GPL-2.0-only）：
+酷狗概念版第三方客户端，面板把它当**媒体根的音乐前端**用。安装走 `installMoeKoe`：tag 源码包
+→ 应用面板 jar 里的 `/moekoe/` 补丁层 → 构建。补丁层做三件事：
+
+- **替换 `docker/app.js`**：两个端口改从环境读（`MOEKOE_PORT` / `MOEKOE_API_PORT`，都由面板
+  预分配，多实例不打架）；新增 `/library/available|scan|cover`（服务端用 music-metadata 扫
+  `MEDIA_ROOT` 的标签与封面，内存缓存按 mtime 失效）与 `/media/*` 静态挂载（express.static
+  原生 Range，`<audio>` 拖进度条靠它）；就绪行 `MoeKoe Music ready @ …` 是补丁自己定义的。
+  `MEDIA_ROOT` 由启动计划按转码模块同一套规则解析（server.yaml `transcode.media_root` /
+  `HDSL_MEDIA_ROOT` / 默认 `<data>/video`）注入——**面板媒体浏览器与 MoeKoe 读写同一目录**。
+- **`patch-frontend.mjs` 锚点补丁**：给本地音乐页加「NAS 媒体库」来源（`/library/scan` 的
+  曲目直接进它自己的曲目列表），播放队列对带 `url` 的曲目跳过 File 解析直接播服务器地址。
+  锚点失配即安装失败，不会装出半成品；上游大改时重钉 tag 再 rebase 补丁。
+- **相对 API base**：前端以 `VITE_APP_API_URL=api`（**相对**，上游 docker 构建用的是 `/api`
+  绝对路径）构建，加上它本来就是 hash 路由 + `base: ''` 资源，三个条件凑齐 `relativeClient`，
+  代理零改写。它的「本地音乐」原版功能用的是浏览器 File System Access API，只能选**访问者
+  自己电脑**的目录，够不到服务器媒体根——NAS 来源正是为补这个而生的（入口：音乐库 →
+  本地音乐 → 「NAS 媒体库」按钮，仅在服务端媒体根可用时出现）。
+- **API 响应的 https 升级**：酷狗接口返回的图床/资源链接是 `http://*.kugou.com`，HTTPS 面板
+  下就是地址栏「不安全」标记与潜在的混合内容拦截；补丁代理把 JSON 响应里的 kugou.com 链接
+  统一改写成 https（图床 TLS 实测可用），非 JSON 流原样透传。
+- **不登录也能听本地音乐**：上游把「音乐库」(`/library`) 的云收藏挂在登录门禁上，但本地音乐
+  页（`/LocalMusic`，含 NAS 媒体库按钮）本身没有门禁。补丁在顶栏导航里补一个「本地音乐」
+  直达链接（`hdsl-moekoe-2`）——未登录默认看到的是登录页/云内容，本地与 NAS 音乐从此有独立
+  入口；云收藏仍走原来的登录门。
+
+清单手术与上游 Dockerfile 同款（删 Electron 依赖）；`docker/package.json` 里 `github:` 协议的
+kugoumusicapi 依赖被改写成 codeload tarball URL（本网络 git 传输必断，与 claude-web 同因），
+并补 `music-metadata` 供服务端扫描。补丁文件以 GPL-2.0 发布（随被修改的上游文件）。
 
 ### ComfyUI（第三方，源码构建）
 

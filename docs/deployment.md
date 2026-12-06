@@ -337,7 +337,7 @@ HTTPS——明文下 `POST /api/developer/password` 与 `/api/developer/elevate`
 [security.md §2.10](security.md#210-证书acme-凭据与-sni)。启用 HTTPS 后例外自动失效。
 若不需要这个便利，也可以恢复无条件提权（移除该豁免）。
 
-可执行验收（用临时面板；`<jar>` 换成 `build/libs/hdsl-web-0.6.98.jar`）：
+可执行验收（用临时面板；`<jar>` 换成 `build/libs/hdsl-web-0.7.00.jar`）：
 
 ```bash
 # 明文 + 已设开发者密码 + developer_guard=all：
@@ -1211,3 +1211,203 @@ run_rc_command "$1"
 ```
 
 升级：停服务 → 覆盖 `/home/dev/hdsl-web.jar` → 起服务。`/data` 不动。
+
+## 13. 自带运行时的可执行包（便携版）
+
+给「不想装 JDK、解压即用」的形态做准备：**一个 exe 带着自己的 `runtime/`**，
+数据目录就在程序旁边，整个目录拷走就是一次迁移。
+
+> 打包脚本已落地：`./gradlew jpackageImage`（免安装目录）/ `jpackageInstaller`
+> （安装包）。**jlink 与 jpackage 都不是跨平台的**——出 Windows 的 exe 必须在
+> Windows 上跑，所以 CI 里有 `.github/workflows/package.yml`（三平台各出一个包，
+> 手动触发或 tag 触发；手动触发只留 artifact，tag 上的安装包会挂到对应 Release）。
+
+### 13.1 数据目录：跟着程序走
+
+解析顺序（启动日志会打印选中的那条和来源）：
+
+| 顺序 | 条件 | 数据目录 |
+|---|---|---|
+| 1 | 设了 `HDSL_DATA` | 它（空白值不算设） |
+| 2 | 自包含包（`<install>/app/*.jar` 旁边有 `<install>/runtime/`） | `<install>/data` |
+| 3 | 程序目录下有 `hdsl-portable` 这个空文件 | `<程序目录>/data` |
+| 4 | 以上都不是 | `./data`（工作目录，一直以来的行为） |
+
+第 2 条就是 exe 的情形：双击 `HDSL.exe` → 数据落在 `HDSL/data/`，不需要任何配置。
+第 3 条让**普通 jar 今天就能当便携版用**：
+
+```bash
+mkdir hdsl && cp hdsl-web.jar hdsl/ && touch hdsl/hdsl-portable
+cd /   # 从别处启动也一样
+java -jar ~/hdsl/hdsl-web.jar    # 数据在 ~/hdsl/data/，不在 /data
+```
+
+macOS 的 jpackage 布局是 `<App>.app/Contents/{app,runtime}`，往签过名的 bundle 里写
+数据会破坏签名，所以数据放在 `.app` **旁边**（`PortableInstall.bundleHome` 处理）。
+
+容器与 systemd 部署不受影响：Dockerfile 里 `ENV HDSL_DATA=/data` 是显式设的，
+systemd 单元也写了 `Environment=HDSL_DATA=...`，第 1 条永远优先。
+
+**安装目录不可写时**（Linux deb 在 `/opt`、Windows 安装器默认 Program Files），
+第 2 条会改放到用户数据目录，并在启动日志里写明「安装目录不可写，数据改放 …」：
+Windows `%LOCALAPPDATA%\HDSL-web`、macOS `~/Library/Application Support/HDSL-web`、
+其它 `~/.local/share/hdsl-web`。装到用户可写目录时仍是便携模式。
+
+### 13.1.1 怎么构建，以及验过什么
+
+```bash
+./gradlew jpackageImage  -PreleaseVersion=0.7.00   # build/jpackage/out/HDSL/（Linux/macOS 同名）
+./gradlew jpackageInstaller -PreleaseVersion=0.7.00 # Windows: exe，Linux: deb，macOS: dmg
+```
+
+不带 `-PreleaseVersion` 时版本是开发版 `0.1.0`（jpackage 只收数字）；CI 从 tag 自动传。
+
+三个平台布局不同，`PortableInstall.bundleHome()` 都要认出「安装目录」是哪一层
+（数据落 `<安装目录>/data`，不能钻进 `lib/` 或签过名的 `.app` 里）：
+
+| 平台 | jar | runtime | 安装目录 |
+|---|---|---|---|
+| Windows | `<install>/app/` | `<install>/runtime/` | `<install>` |
+| Linux | `<install>/lib/app/` | `<install>/lib/runtime/` | `<install>`（往上两级，靠 `bin/` 认） |
+| macOS | `<App>.app/Contents/app/` | `Contents/runtime/` | `.app` 的父目录 |
+
+**在 Linux 上实测过**（`./gradlew jpackageImage` 出的包）：
+
+- 产物 251 MB（runtime 104 MB + app 148 MB，jar 里含前端与 Studio）
+- `PATH` 里**完全没有 java** 也能启动并响应 `/api/health`——确实跑在自带 runtime 上
+- 数据落在 `<安装目录>/data/`（auth / certs / chat / logs …），不需要任何配置
+- 启动日志没有「缺少模块」的告警
+- 同一个进程里 MC 那行老实地报 `Cannot run program "java"`——**没有**偷偷拿包内
+  runtime 去跑第三方程序（§13.2.1 的默认关闭策略生效）
+
+**没在真机验过的**：Windows 的 exe 与 macOS 的 dmg 只过了 CI 构建，没有人双击过。
+第一次拿到包时请至少确认：双击能起、控制台有日志、`<安装目录>/data` 出现、
+浏览器能打开首页。Windows 控制台若中文乱码，先 `chcp 65001`——那是控制台的代码页，
+日志文件（`<data>/logs/`）始终是 UTF-8。
+
+图标：Windows 用 `scripts/make-ico.mjs` 从 256×256 PNG 生成 .ico（PNG 内嵌是 Vista 起
+的合法形式，不需要 ImageMagick）；Linux 用 PNG；macOS 暂时用 jpackage 默认图标
+（.icns 要 iconutil，为一个图标引入那一步不划算）。
+
+### 13.2 运行时模块：jlink 裁剪必须带的清单
+
+`PortableInstall.REQUIRED_MODULES` 是 `--add-modules` 的依据，分两半。
+
+**前半：面板自己要的。** 两个 jar 的 `jdeps --multi-release 21 --print-module-deps`
+实测并集，加上 jdeps 看不见的三项（反射 / 服务提供者加载，漏了只会在用到时才炸）：
+
+| 模块 | 谁在用 | 缺了的症状 |
+|---|---|---|
+| `java.logging` | Studio 的 slf4j 绑定是 `slf4j-jdk14`，运行时才绑到 JUL | Studio 起不来或日志全丢 |
+| `jdk.crypto.ec` | ACME 签发的证书多为 ECDSA | HTTPS 握手失败，报错了与「模块」二字无关 |
+| `jdk.localedata` | 日期/数字本地化 | 中文界面退化成英文格式 |
+
+**后半：通用 JRE。** 自带运行时的包要能在**离线环境**兜底跑 Minecraft 服务端
+（`mc.allow_bundled_java`，默认关，见 §13.2.1），所以清单放宽到「第三方 Java 程序
+基本够用」：`java.compiler`、`java.prefs`、`java.scripting`、`java.sql.rowset`、
+`java.xml`、`jdk.charsets`、`jdk.zipfs`、`jdk.unsupported`、`jdk.jfr`、`jdk.httpserver`、
+`jdk.naming.dns`、`jdk.attach`、`jdk.jdwp.agent` 等。
+
+这不是拍脑袋，是量过的（JDK 21 的 jlink，`--compress=zip-6`）：
+
+| 清单 | 体积 | 跑 MC 1.21.11 |
+|---|---|---|
+| 只有前半（15 个模块） | 69 MB | ❌ `NoClassDefFoundError` ← `No jar file system provider found`（缺 `jdk.zipfs`） |
+| 前半 + 通用 JRE | **86 MB** | ✅ `Done (1.581s)!`，空转 60 秒后正常 pause |
+
+差 17 MB，换来的是「离线兜底真的能起服务端」。而那个失败正说明了为什么必须量：
+报错里一个「模块」都没提，用户只会看到几屏类加载异常。
+
+**两条纪律**：
+
+- **jdeps 是静态分析**，改依赖后要重跑；清单必须用真实包冒烟过才算数——启动 +
+  出一张缩略图（`java.desktop`）+ 连一次 TLS（`jdk.crypto.ec`）+ 开一次 Studio
+  （`java.sql`）+ **起一个 MC 服务端**。启动时面板会点一遍名（`missingModules()`），
+  缺哪个直接 WARN 出来说缺哪个。
+- **别写 `java.se`**。它是聚合模块、自己没有包，在 classpath 启动的 JVM 里不一定在
+  boot layer，`missingModules()` 会误报缺它。把成员逐个列出来更准。
+
+**版本是另一回事**：包内 runtime 跟着打包用的 JDK 走。JDK 21 的 runtime 跑不了要
+Java 25 的 MC 26.x——那不是清单能解决的，联网环境仍然该走托管 JRE（它会按 MC 版本
+下对应的 JDK）。
+
+### 13.2.1 包内 runtime 只给面板自己用（离线兜底是按需出现的开关）
+
+jlink 裁出来的 runtime 是**按面板的依赖**裁的。模块清单已经放宽到通用 JRE 级别
+（§13.2，实测能跑 MC 1.21.11），但它仍然**不是**受支持的 MC 运行时：版本跟着打包用
+的 JDK 走（JDK 21 跑不了要 Java 25 的 MC 26.x），也没有人在真机上长期验证过。
+
+所以拿它跑 Minecraft 服务端是一条**默认关闭、按需出现**的离线兜底：
+
+| 谁在用 | 用包内 runtime 吗 | 为什么 |
+|---|---|---|
+| 面板自己的子进程（socket 查询 helper、Studio） | **用** | 只依赖面板已有的模块，用包内 runtime 反而保证版本一致 |
+| Minecraft 服务端 / 整合包（第三方程序） | **默认不用** | 缺模块的报错跟「模块」两个字毫无关系；版本也可能不够 |
+
+`McRuntime.resolveJava` 在自包含包里的顺序：显式配置的 `mc.java_path` → `JAVA_HOME` →
+`PATH` → 失败（日志指出「设置 → Java 运行时」或把 java 放进 PATH）。
+`PortableInstall.isBundledRuntime()` 是这条分叉的唯一判据，靠 `app/` + `runtime/`
+布局识别，不靠猜；普通 jar 形态下顺序不变（面板跑在哪个 java 上就用哪个）。
+
+**设置项只在三个条件同时成立时出现**（`GET /api/mc/java/runtimes` 的 `bundled` 字段，
+前端据此决定渲染不渲染）：
+
+1. `present` —— 跑在自包含包里；
+2. `noOtherJava` —— `JAVA_HOME`/`PATH` 没有 java，**且**托管目录是空的；
+3. `offline` —— 托管 JRE 的来源连不上（HEAD 一下 Adoptium API，2 秒超时，结果缓存
+   5 分钟；探的是真实来源，不是随便 ping 一个公网地址——能连上别的网站不等于下得了 JDK）。
+
+前两条是事实，第三条会随网络变。探测可能误判（内网镜像、代理、白名单出口），所以
+`POST /api/mc/java/bundled` 接受 `confirmOffline: true`——那是运维在说「探测不算数，
+这台机器确实没有外网」，界面上对应「点此确认并允许包内 Java」。关掉无条件允许。
+
+改动**立即生效**（`McRuntime.refreshJavaBin`），不用重启面板——离线环境恰恰最不方便
+重启。它只重算「默认值」那一层：实例自己 pin 的、运维在 `mc.java_path` 里显式写过的
+都不受影响。
+
+实测（把 jar 放进 `app/` 并造一个 `runtime/` 目录，即等价于 exe 布局）：
+
+```
+bundled: { present: true, noOtherJava: false, offline: false, usable: false }
+POST {"enabled":true} → 409 bundled_java_not_needed
+```
+
+三个条件缺一，开关既不显示也打不开。
+
+### 13.3 Studio 怎么找到 java
+
+`StudioSource.javaExecutable()` 用的是面板自己这个运行时的 `java.home/bin/java`
+（Windows 上优先 `java.exe`）。自包含包里 `java.home` 就指向包内 `runtime/`，
+所以 Studio 天然跟着用同一份运行时，不需要宿主装 JDK，也不用额外配置。
+
+### 13.4 Windows 地板：终端要 10 1809，面板本身不拦
+
+**先分清两件事**：浏览器终端的地板 ≠ 面板的地板。
+
+| | 地板 | 低于它会怎样 |
+|---|---|---|
+| 浏览器终端 | Windows 10 1809（build 17763） | 终端不可用（`CreatePseudoConsole` 1809 才有） |
+| 面板（jar） | 取决于 JVM | **照常跑**——Win7 装了能用的 JVM 就该让它起来 |
+
+所以启动时**只警告、不退出**。低于 1809 时日志里出现一条：
+
+```
+这个系统低于 Windows 10 1809（build 17763），浏览器终端不可用——它依赖
+CreatePseudoConsole，1809 才引入。面板其余功能照常。这台机器报告的是 Windows 6.3（build 9600）。
+```
+
+终端真被用到时还有两道兜底：`ConPty.detect()` 直接判定不支持，终端路由返回 409 并带
+`ConPty.UNSUPPORTED_MESSAGE`。拦在启动那一步是错的——会为一个用不上的功能拖垮整台面板。
+
+判定刻意保守（`PortableInstall.terminalUnavailableOnWindows`）：只在**确定**太旧时说话——
+`major < 10` 一定没有 ConPTY；`major == 10` 且报得出 build 才按 build 判；报不出 build
+（`os.version` 只有 `major.minor`）时不说，交给终端自己报。Windows 11 报 `10.0.22000`，
+所以 `major == 10` 这一路同时覆盖 10 和 11。
+
+**exe 那边保证不了，这是预期的**：自带运行时的包继承 JDK 21 自己的 Windows 10 地板
+（JDK 21 的认证平台就是 Windows 10 x64），在 Win7 上可能连 JVM 都起不来——那时用户看到的
+是 JVM/Windows 的报错，轮不到我们说话。要让安装器在那之前拦住，得靠安装器声明最低系统
+版本（MSI / Inno Setup 的 `MinVersion`）；jpackage 本身不暴露 PE 的 subsystem version，
+留到写打包脚本时处理。
+
+一句话：**jar 随地大小跑（有能用的 JVM 就行），终端要 1809，exe 只保证 Win10+。**

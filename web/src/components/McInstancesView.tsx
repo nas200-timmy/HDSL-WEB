@@ -76,13 +76,13 @@ export function McInstancesView({ scope = "vanilla" }: { scope?: "vanilla" | "th
   /// 每个实例正在跑的安装任务：进度条与「安装中」状态都从这里来。
   const activeInstalls = useMemo(() => {
     const map = new Map<string, ReturnType<typeof findTaskForInstance>>();
-    for (const task of Object.values(taskState.tasks)) {
+    for (const task of Object.values(taskState)) {
       if (!task || task.kind !== "mc-install" || isTerminalTaskState(task.state) || !task.instance) continue;
       const current = map.get(task.instance);
       if (!current || current.seenAt < task.seenAt) map.set(task.instance, task);
     }
     return map;
-  }, [taskState.tasks]);
+  }, [taskState]);
 
   const activeInstallKey = useMemo(
     () => [...activeInstalls.keys()].sort().join(","),

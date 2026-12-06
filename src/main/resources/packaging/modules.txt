@@ -1,0 +1,63 @@
+# jlink `--add-modules` 的依据，也是面板启动时自检（PortableInstall.missingModules）
+# 点名的清单。**Java 与打包脚本读的是同一份**——两处各写一份迟早会漂。
+#
+# 依据、实测数据（69 MB 起不来 / 86 MB 跑得动 MC 1.21.11）与两条纪律见
+# docs/deployment.md §13.2。改这个文件前请重跑那一节的冒烟。
+
+# ── 面板自己要的：两个 jar 的 jdeps 实测并集 ──────────────────────────────
+java.base
+java.desktop
+java.instrument
+java.management
+java.naming
+java.net.http
+java.rmi
+java.security.jgss
+java.sql
+java.xml.crypto
+jdk.management
+jdk.security.auth
+
+# jdeps 看不见、靠反射 / 服务提供者加载的三项：
+#   java.logging    Studio 的 slf4j 绑定是 slf4j-jdk14，运行时才绑到 JUL
+#   jdk.crypto.ec   ACME 签发的证书多为 ECDSA，缺了 HTTPS 握手失败
+#   jdk.localedata  日期/数字本地化，缺了中文界面退化成英文格式
+java.logging
+jdk.crypto.ec
+jdk.localedata
+
+# ── 通用 JRE：离线兜底跑第三方程序（Minecraft 服务端、整合包）──────────────
+# 不写 java.se：它是聚合模块、自己没有包，在 classpath 启动的 JVM 里不一定在
+# boot layer，会让 missingModules 误报。把成员逐个列出来更准。
+java.compiler
+java.management.rmi
+java.prefs
+java.scripting
+java.security.sasl
+java.smartcardio
+java.sql.rowset
+java.transaction.xa
+java.xml
+jdk.attach
+jdk.charsets
+jdk.compiler
+jdk.crypto.cryptoki
+jdk.dynalink
+jdk.httpserver
+jdk.jartool
+jdk.jdwp.agent
+jdk.jfr
+jdk.jsobject
+jdk.management.agent
+jdk.management.jfr
+jdk.naming.dns
+jdk.naming.rmi
+jdk.net
+jdk.nio.mapmode
+jdk.random
+jdk.sctp
+jdk.security.jgss
+jdk.unsupported
+jdk.unsupported.desktop
+jdk.xml.dom
+jdk.zipfs

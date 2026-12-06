@@ -146,9 +146,12 @@ const BRAND_TITLE: Record<BrandKey, string> = {
   "pi-web": I18N["dsh.brand.pi-web"],
   comfy: I18N["dsh.brand.comfy"],
   studio: I18N["dsh.brand.studio"],
+  "infinite-canvas": I18N["dsh.brand.infinite-canvas"],
+  moekoe: I18N["dsh.brand.moekoe"],
   qwen: I18N["dsh.brand.qwen"],
   mimo: I18N["dsh.brand.mimo"],
   minimax: I18N["dsh.brand.minimax"],
+  grok: I18N["dsh.brand.grok"],
 };
 
 /// 短名（不带「（实验）」后缀）：写进用户的实例名与「还没有 X 实例」这类句子里，
@@ -163,16 +166,19 @@ const BRAND_SHORT: Record<BrandKey, string> = {
   "pi-web": I18N["dsh.brand.pi-web.short"],
   comfy: I18N["dsh.brand.comfy.short"],
   studio: I18N["dsh.brand.studio.short"],
+  "infinite-canvas": I18N["dsh.brand.infinite-canvas.short"],
+  moekoe: I18N["dsh.brand.moekoe.short"],
   qwen: I18N["dsh.brand.qwen.short"],
   mimo: I18N["dsh.brand.mimo.short"],
   minimax: I18N["dsh.brand.minimax.short"],
+  grok: I18N["dsh.brand.grok.short"],
 };
 
 export function isBrandKey(value: string | null | undefined): value is BrandKey {
   return BRAND_KEYS.includes(value as BrandKey);
 }
 
-/// TUI 视图只接受这三个 id；`?view=tui&brand=kimi` 会落到 TUI fallback。
+/// TUI 视图只接受这几个 id；`?view=tui&brand=kimi` 会落到 TUI fallback。
 export function isTuiBrandKey(value: string | null | undefined): value is BrandId {
   return TUI_BRAND_KEYS.includes(value as BrandId);
 }
@@ -499,6 +505,8 @@ function mediaTabTitle(brand: BrandId, mobile: boolean): string {
   if (mobile) return BRAND_SHORT[brand];
   if (brand === "studio") return I18N["dsh.brand.studio.display"];
   if (brand === "comfy") return I18N["dsh.brand.comfy.display"];
+  if (brand === "infinite-canvas") return I18N["dsh.brand.infinite-canvas.display"];
+  if (brand === "moekoe") return I18N["dsh.brand.moekoe.display"];
   return BRAND_TITLE[brand];
 }
 
@@ -782,11 +790,6 @@ function VersionCard({
   const [, forceTick] = useState(0);
   const [, clockTick] = useState(0);
 
-  // 冷却/限流/额度重置都是"到点自己变"的状态，页面上要有倒计时。
-  useEffect(() => {
-    const timer = window.setInterval(() => clockTick((n) => n + 1), 1000);
-    return () => window.clearInterval(timer);
-  }, []);
   const [busy, setBusy] = useState(false);
   const installLogRef = useRef<HTMLPreElement | null>(null);
 
@@ -951,6 +954,23 @@ function VersionCard({
   const nextAuto = catalogStatus && catalogStatus.checkedAt && catalogStatus.ttlMillis
     ? catalogStatus.checkedAt + catalogStatus.ttlMillis
     : 0;
+  // 冷却/限流/额度重置都是"到点自己变"的状态，页面上要有倒计时——但**不要常驻 1Hz tick**：
+  // 这一页挂在后台时，每秒把整个品牌列表重渲染一遍，正是"什么都没干风扇却起来了"的来源。
+  // 只在真的有倒计时在走时按秒走；平时只在 nextAuto 到点那一刻翻一次标签
+  // （「下次自动刷新 HH:MM」→「即将在后台刷新」），那一次用 setTimeout 就够。
+  const hasCountdown = cooling || rateLimited || backingOff;
+  useEffect(() => {
+    if (hasCountdown) {
+      const timer = window.setInterval(() => clockTick((n) => n + 1), 1000);
+      return () => window.clearInterval(timer);
+    }
+    const wait = nextAuto - Date.now();
+    if (wait > 0) {
+      const timer = window.setTimeout(() => clockTick((n) => n + 1), wait + 250);
+      return () => window.clearTimeout(timer);
+    }
+    return;
+  }, [hasCountdown, nextAuto]);
   const quotaText = catalogStatus && catalogStatus.limit !== undefined && catalogStatus.limit >= 0
     ? `GitHub 额度 ${catalogStatus.remaining}/${catalogStatus.limit} · ${fmtClock(catalogStatus.resetAt ?? 0)} 重置`
     : "";
@@ -1298,6 +1318,23 @@ function VersionCard({
               {cooling ? `冷却 ${fmtRemaining(cooldownUntil - clock)}` : I18N["button.refresh"]}
             </button>
           </div>
+          {/* 上游有、但面板没有配套适配包的版本：不说清楚的话，下拉里最老的那个
+              适配版会被标成「最新」，看起来像版本解析坏了。 */}
+          {(versions?.withheld ?? 0) > 0 && (
+            <p
+              style={{
+                margin: 0,
+                padding: "0 2px",
+                fontSize: 11,
+                lineHeight: 1.5,
+                color: "var(--monet-on-surface-variant)",
+              }}
+            >
+              上游已发布到 <b>{versions?.upstreamLatest}</b>，另有 {versions?.withheld} 个版本
+              未提供：这个品牌的网页端要按面板的挂载路径重新构建，面板只内置了
+              已适配的那几个版本。
+            </p>
+          )}
           {brand === "opencode" && (
             <p
               style={{

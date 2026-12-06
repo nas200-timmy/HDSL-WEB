@@ -308,7 +308,7 @@ public final class ModelsApiServlet extends HttpServlet {
             entries.add(new Supplier(vendor.id(), vendor.displayName(), vendor.baseUrl(), vendor.apiKeyEnv(),
                     protocol, "dsh", matched == null ? null : matched.npm(),
                     true, custom, vendor.preferred(), matched == null ? null : matched.doc(),
-                    matched == null ? null : matched.id(), matched, fallback));
+                    matched == null ? null : matched.id(), matched, fallback, vendor.kind()));
         }
 
         for (DshModelCatalog.Provider provider : catalog.providers()) {
@@ -319,7 +319,7 @@ public final class ModelsApiServlet extends HttpServlet {
             entries.add(new Supplier(provider.id(), provider.name(), provider.endpoint(),
                     DshVendor.keyVariableOf(provider.id()), protocol,
                     protocol == null ? null : "directory", provider.npm(), false, false, false,
-                    provider.doc(), provider.id(), provider, List.of()));
+                    provider.doc(), provider.id(), provider, List.of(), directoryKind(provider)));
         }
 
         entries.sort(Comparator.comparingInt(Supplier::rank)
@@ -338,12 +338,12 @@ public final class ModelsApiServlet extends HttpServlet {
     private static List<DshVendor> knownVendors(LauncherSettings settings) {
         List<DshVendor> known = new ArrayList<>(DshVendor.offered());
         Set<String> ids = new LinkedHashSet<>();
-        Set<String> hosts = new LinkedHashSet<>();
+        Set<String> addresses = new LinkedHashSet<>();
         for (DshVendor vendor : known) {
             ids.add(vendor.id().toLowerCase(Locale.ROOT));
-            String host = DshVendor.hostOf(vendor.baseUrl());
-            if (host != null) {
-                hosts.add(host);
+            String address = DshVendor.addressOf(vendor.baseUrl());
+            if (address != null) {
+                addresses.add(address);
             }
         }
         for (DshVendor vendor : DshVendor.catalogue()) {
@@ -352,14 +352,15 @@ public final class ModelsApiServlet extends HttpServlet {
             }
             // The harness catalogue carries several aliases for one address (for example
             // qwen-token-plan and qwen-token-plan-individual). The offered entry is the one with
-            // the name and model fallback this page knows, so an alias for the same host would
+            // the name and model fallback this page knows, so an alias for the same address would
             // only be a second card that opens the same account.
-            String host = DshVendor.hostOf(vendor.baseUrl());
-            if (host != null && hosts.contains(host)) {
+            //
+            // 判等用的是**地址**而不是主机：同一台主机上的不同端点是不同的产品（智谱的
+            // 按量 /api/paas/v4 与 Coding Plan 的 /api/coding/paas/v4，火山方舟的 /api/v3
+            // 与 /api/coding/v3），按主机去重会把后一个吃掉，用户就找不到自己的套餐。
+            String address = DshVendor.addressOf(vendor.baseUrl());
+            if (address != null && !addresses.add(address)) {
                 continue;
-            }
-            if (host != null) {
-                hosts.add(host);
             }
             known.add(vendor);
         }
@@ -369,6 +370,18 @@ public final class ModelsApiServlet extends HttpServlet {
             }
         }
         return known;
+    }
+
+    /// models.dev 的卡没有「订阅还是按量」这个字段，只能从 id 和名字里认：带 plan / pass 的
+    /// 是订阅套餐（coding-plan、token-plan、step-plan、cline-pass…），其余按量——目录收的
+    /// 本来就是按 token 计费的 API 供应商。
+    ///
+    /// 认错的代价不对称：把订阅标成按量，用户拿套餐 key 去试，能用；把按量标成订阅，用户
+    /// 会以为自己在花包月的钱。所以只在名字明说时才标订阅。
+    private static String directoryKind(DshModelCatalog.Provider provider) {
+        String blob = (provider.id() + " " + provider.name()).toLowerCase(Locale.ROOT);
+        return blob.contains("plan") || blob.contains("pass")
+                ? DshVendor.KIND_PLAN : DshVendor.KIND_PAYG;
     }
 
     private static boolean isCustom(LauncherSettings settings, DshVendor vendor) {
@@ -418,7 +431,9 @@ public final class ModelsApiServlet extends HttpServlet {
             @Nullable String doc,
             @Nullable String catalogId,
             @Nullable DshModelCatalog.Provider matched,
-            List<DshModelCatalog.Model> fallbackModels) {
+            List<DshModelCatalog.Model> fallbackModels,
+            /// [DshVendor#KIND_PLAN] / [DshVendor#KIND_PAYG] / "" — 界面上显示成「订阅 / 按量」。
+            String kind) {
 
         /// What the page offers in the model picker: the directory when it answered, and the
         /// built-in list when it did not.
@@ -448,6 +463,7 @@ public final class ModelsApiServlet extends HttpServlet {
             json.addProperty("known", known);
             json.addProperty("custom", custom);
             json.addProperty("preferred", preferred);
+            addText(json, "kind", kind.isBlank() ? null : kind);
             return json;
         }
 

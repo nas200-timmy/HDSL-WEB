@@ -20,7 +20,11 @@ public final class WebSearchTool implements Tool {
 
     /** 面板搜索桥；Standalone 部署没有面板时为 null。 */
     public interface Backend {
-        JsonObject search(String query, int count, @Nullable String recency) throws Exception;
+        /**
+         * @param provider 这一轮选的搜索服务商；null = 跟随面板默认。
+         */
+        JsonObject search(String query, int count, @Nullable String recency,
+                          @Nullable String provider) throws Exception;
     }
 
     private static final int DEFAULT_COUNT = 5;
@@ -94,9 +98,13 @@ public final class WebSearchTool implements Tool {
             return err;
         }
 
+        // 输入条选的搜索源；没选就跟随面板默认（面板侧 null 会回退到设置里的服务商）。
+        String provider = ctx == null || ctx.webSearch() == null
+                ? null : ctx.webSearch().provider();
+
         JsonObject panel;
         try {
-            panel = backend.search(query.strip(), count, recency);
+            panel = backend.search(query.strip(), count, recency, provider);
         } catch (Exception e) {
             JsonObject err = new JsonObject();
             err.addProperty("error", "search_failed");
@@ -104,7 +112,7 @@ public final class WebSearchTool implements Tool {
             return err;
         }
 
-        String provider = text(panel, "provider");
+        String usedProvider = text(panel, "provider");
         JsonArray raw = panel.has("hits") && panel.get("hits").isJsonArray()
                 ? panel.getAsJsonArray("hits")
                 : panel.has("results") && panel.get("results").isJsonArray()
@@ -135,9 +143,13 @@ public final class WebSearchTool implements Tool {
         JsonObject out = new JsonObject();
         out.addProperty("ok", true);
         out.addProperty("query", text(panel, "query") == null ? query : text(panel, "query"));
-        if (provider != null) {
-            out.addProperty("provider", provider);
-            out.addProperty("providerName", providerName(provider));
+        if (usedProvider != null) {
+            out.addProperty("provider", usedProvider);
+            out.addProperty("providerName", providerName(usedProvider));
+        }
+        if (provider != null && !provider.equals(usedProvider)) {
+            // 选了 A 却被面板按 B 执行时要说出来，否则用户以为切换没生效。
+            out.addProperty("requestedProvider", provider);
         }
         out.addProperty("count", results.size());
         out.addProperty("retrievedAt", Instant.now().toString());

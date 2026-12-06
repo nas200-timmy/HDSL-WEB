@@ -35,7 +35,9 @@ public final class GateFilter implements Filter {
         if (path.equals("/api/health")
                 || path.startsWith("/api/webhooks/") // 回调走验签，不走会话（§2.4）
                 || (path.equals("/api/appearance/background")
-                    && "GET".equalsIgnoreCase(req.getMethod()))) { // 登录页要背景图
+                    && "GET".equalsIgnoreCase(req.getMethod())) // 登录页要背景图
+                || (path.startsWith("/api/appearance/avatar/")
+                    && "GET".equalsIgnoreCase(req.getMethod()))) { // <img> 带不了鉴权头
             chain.doFilter(request, response);
             return;
         }

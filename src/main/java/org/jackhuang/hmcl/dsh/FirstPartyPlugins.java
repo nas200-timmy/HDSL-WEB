@@ -271,6 +271,11 @@ public final class FirstPartyPlugins {
             Files.createDirectories(directory);
             Path target = directory.resolve(bundled.file());
             Files.write(target, bytes);
+            // The tarball is written under an instance home the agent owns, and
+            // `dsh plugin add file:…` runs as that agent. A root-owned 0600 file
+            // (a hardened umask) is then unreadable — hand the staging tree over
+            // exactly like the brand installers do.
+            org.jackhuang.hmcl.util.platform.Privileges.handTreeToAgent(directory);
             return target;
         } catch (IOException e) {
             throw new DshException("写入自带插件 " + bundled.file() + " 失败", e);

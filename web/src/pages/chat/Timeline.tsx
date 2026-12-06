@@ -79,7 +79,8 @@ export function stepsFromParts(parts: ChatPart[]): TimelineStep[] {
 
 export type LiveTimelineBlock =
   | { kind: "thinking"; text: string }
-  | { kind: "tool"; tool?: string; query: string; provider: string; status: string; hits: number; thinkingMs?: number };
+  | { kind: "tool"; tool?: string; query: string; provider: string; status: string; hits: number;
+      thinkingMs?: number; sources?: Source[] };
 
 /** 流式阶段只有 thinking/tool 事件，没有 parts；按“tool 之后的新思考”分轮。 */
 export function stepsFromLive(blocks: LiveTimelineBlock[]): TimelineStep[] {
@@ -114,6 +115,8 @@ export function stepsFromLive(blocks: LiveTimelineBlock[]): TimelineStep[] {
         name: block.tool ?? "search_web",
         query: block.query,
         hits: block.hits,
+        // 流式就把来源带上：否则要等整轮结束才点得开
+        sources: block.sources,
       });
     }
   }
@@ -127,16 +130,26 @@ function seconds(ms?: number): string {
 /** 所有步骤都列出来，默认折叠；流式时最后一段思考默认展开。 */
 export function Timeline({ steps, live = false }: { steps: TimelineStep[]; live?: boolean }) {
   const [open, setOpen] = useState<Record<string, boolean>>({});
+  // 思考步骤在流式里自动展开过一次就锁存：别让紧随其后的工具/正文把它顶回折叠——
+  // 那一下内容高度骤变（思考全文动辄上千 px），滚动位置会被顶得上下拉扯。
+  const [latched, setLatched] = useState<Record<string, boolean>>({});
+  const lastVisible = steps.length > 0 ? steps[steps.length - 1] : undefined;
+  const autoOpenId = live && lastVisible?.kind === "thinking" ? lastVisible.id : null;
+  // 派生状态：render 阶段同步一次（React 认可的写法），立即重渲染。
+  if (autoOpenId && !latched[autoOpenId]) {
+    setLatched((current) => ({ ...current, [autoOpenId]: true }));
+  }
   if (steps.length === 0) return null;
 
-  const lastVisible = steps[steps.length - 1];
   const toggle = (id: string) => setOpen((current) => ({ ...current, [id]: !current[id] }));
 
   return (
     <div className="chat-timeline">
       {steps.map((step) => {
-        const isLast = step === lastVisible;
-        const isOpen = open[step.id] ?? (live && isLast && step.kind === "thinking");
+        // 锁存只在这一轮内生效：live 一变 false 就同帧回到默认折叠，不用 effect
+        // 去清——那一下会拖到 paint 之后，收起的跳动躲不掉。
+        const isOpen = open[step.id]
+          ?? (live && (step.id === autoOpenId || (latched[step.id] ?? false)));
         const sources = step.sources ?? [];
         const label = step.kind === "thinking"
           ? "思考"
@@ -152,7 +165,8 @@ export function Timeline({ steps, live = false }: { steps: TimelineStep[]; live?
                   <strong>{label}</strong>
                   {step.kind === "thinking"
                     ? (step.durationMs != null ? `了 ${seconds(step.durationMs)}` : "中…")
-                    : `：${step.query}`}
+                    // 只预告了工具名、参数还没到时 query 是空的，别显示成「搜索：」
+                    : step.query ? `：${step.query}` : "准备中…"}
                 </span>
                 {step.kind === "tool" && (step.hits ?? 0) > 0 && (
                   <span className="chat-timeline-meta">共 {step.hits} 条结果</span>

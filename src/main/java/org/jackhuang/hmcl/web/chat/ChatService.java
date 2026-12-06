@@ -909,12 +909,21 @@ public final class ChatService {
     /// 不在 Studio 里另配一套搜索客户端。count/recency 只作用于本次请求，不写回设置。
     public JsonObject searchForStudio(String query, int maxResults, @Nullable String recency)
             throws ChatException {
+        return searchForStudio(query, maxResults, recency, null);
+    }
+
+    /// Studio 的 web_search：@param provider 是 Studio 输入条选的服务商，
+    /// null/空 = 跟随面板「聊天设置 → 联网搜索」的默认。
+    public JsonObject searchForStudio(String query, int maxResults, @Nullable String recency,
+                                      @Nullable String provider) throws ChatException {
         ChatSettings.Settings current = settings;
         ChatSettings.Settings effective = maxResults > 0
                 ? current.withSearchMaxResults(Math.min(10, maxResults))
                 : current;
-        String cleaned = applyRecency(query, current.searchProvider(), recency);
-        ChatSearchService.Result result = new ChatSearchService().search(effective, cleaned);
+        String chosen = provider == null || provider.isBlank()
+                ? current.searchProvider() : provider.trim();
+        String cleaned = applyRecency(query, chosen, recency);
+        ChatSearchService.Result result = new ChatSearchService().search(effective, chosen, cleaned);
         JsonObject json = result.toJson();
         if (recency != null && !recency.isBlank()) {
             json.addProperty("recency", recency);

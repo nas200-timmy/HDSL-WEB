@@ -1,0 +1,182 @@
+name: package
+
+# 自带运行时的可执行包（docs/deployment.md §13）。
+#
+# jpackage 与 jlink 都**不是跨平台的**：出 Windows 的 exe 就得在 Windows 上跑。
+# 这个工作流是唯一能在 Linux 开发机上拿到 exe 的正当途径——本地跑 `./gradlew
+# jpackageImage` 出来的是宿主机格式的包。
+#
+# 手动触发，或在发版 tag 上跑。产物是 workflow artifact；要不要挂到 Release 由
+# 发版流程决定（这里不自动发布，免得一个手滑就把没验过的包推给用户）。
+
+on:
+  workflow_dispatch:
+  push:
+    tags: [ 'v*' ]
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    name: Windows (exe)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # jpackage 的 `--app-version` 只认数字；tag 上取 v 后面的版本，手动触发时
+      # 用 0.1.0（jpackage 不接受 0.1.0-dev 这种后缀）。
+      - name: Resolve version
+        id: ver
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+            echo "release=1" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=0.1.0" >> "$GITHUB_OUTPUT"
+            echo "release=0" >> "$GITHUB_OUTPUT"
+          fi
+
+      # jpackage 与 jlink 用 JDK 21：面板要求 17+，但自带运行时跟着打包 JDK 走，
+      # 21 是 docs/deployment.md §13.2 那张模块表实测过的版本。
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install pnpm
+        run: npm install -g pnpm@11
+
+      # gradle 打包要 web/dist（同步进 jar）与 node（生成 .ico）。
+      - name: Build panel SPA
+        working-directory: web
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+
+      # `--type exe` 需要 WiX Toolset 3.x；windows-latest 镜像自带。缺了就让它
+      # 在这一步失败——静默退化成 app-image 会让人以为拿到了安装包。
+      - name: Check WiX
+        shell: pwsh
+        run: |
+          $wix = Get-ChildItem "${env:ProgramFiles(x86)}\WiX Toolset v*\bin\candle.exe" -ErrorAction SilentlyContinue
+          if (-not $wix) { throw "WiX Toolset 3.x not found: jpackage cannot build an exe installer" }
+          Write-Host "WiX: $($wix[0].FullName)"
+
+      - name: jpackage (app-image + exe)
+        run: .\gradlew.bat --no-daemon -PreleaseVersion=${{ steps.ver.outputs.version }} jpackageImage jpackageInstaller
+
+      - name: What came out
+        shell: pwsh
+        run: |
+          Get-ChildItem -Recurse build/jpackage/out | Select-Object -First 20 FullName
+          Get-ChildItem build/jpackage/installer | Select-Object Name, Length
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hdsl-windows
+          path: |
+            build/jpackage/installer/**
+            build/jpackage/out/**
+          if-no-files-found: error
+
+      # 发版 tag 上把安装包挂到 Release（与 client 工作流同一套规则：Release
+      # 不存在就只留 artifact，不替发版流程做决定）。
+      - name: Upload installer to the GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release view $env:TAG 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            Get-ChildItem build/jpackage/installer -File | ForEach-Object {
+              gh release upload $env:TAG $_.FullName --clobber
+            }
+            Write-Host "::notice::Windows installer uploaded to $env:TAG"
+          } else {
+            Write-Host "::notice::$env:TAG has no Release yet; the installer stays in the workflow artifact"
+          }
+
+  linux:
+    name: Linux (app-image + deb)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Resolve version
+        id: ver
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=0.1.0" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install pnpm
+        run: npm install -g pnpm@11
+      - name: Build panel SPA
+        working-directory: web
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+      # deb 需要 dpkg-deb（ubuntu-latest 自带）。
+      - name: jpackage (app-image + deb)
+        run: ./gradlew --no-daemon -PreleaseVersion=${{ steps.ver.outputs.version }} jpackageImage jpackageInstaller
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hdsl-linux
+          path: |
+            build/jpackage/installer/**
+            build/jpackage/out/**
+          if-no-files-found: error
+
+  macos:
+    name: macOS (app-image + dmg)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Resolve version
+        id: ver
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=0.1.0" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install pnpm
+        run: npm install -g pnpm@11
+      - name: Build panel SPA
+        working-directory: web
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+      - name: jpackage (app-image + dmg)
+        run: ./gradlew --no-daemon -PreleaseVersion=${{ steps.ver.outputs.version }} jpackageImage jpackageInstaller
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hdsl-macos
+          path: |
+            build/jpackage/installer/**
+            build/jpackage/out/**
+          if-no-files-found: error

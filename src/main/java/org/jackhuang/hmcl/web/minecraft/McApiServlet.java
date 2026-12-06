@@ -259,6 +259,10 @@ public final class McApiServlet extends HttpServlet {
                 setJavaSourcePolicy(request, response);
                 return;
             }
+            if ("/java/bundled".equals(path) && "POST".equals(method)) {
+                setBundledJava(request, response);
+                return;
+            }
             if ("/java/sources/probe".equals(path) && "POST".equals(method)) {
                 probeJavaSources(request, response);
                 return;
@@ -950,6 +954,7 @@ public final class McApiServlet extends HttpServlet {
             system.addProperty("error", pathJava.error());
         }
         body.add("system", system);
+        body.add("bundled", bundledJavaJson());
         // Which instances pin a managed runtime, so the page can refuse to delete
         // the one a server is started with.
         JsonArray consumers = new JsonArray();
@@ -1095,6 +1100,105 @@ public final class McApiServlet extends HttpServlet {
         picker.setPolicy(policy);
         audit("mc.java.sources.policy", picker.policy(), "success", request);
         Json.write(response, picker.describe());
+    }
+
+    /// 包内 runtime 这一项的当前状态：**它只在离线兜底真的用得上时才该出现在界面上**。
+    ///
+    /// 三个条件同时成立才 `usable`（前端据此决定显不显示那个开关）：
+    /// 跑在自包含包里、宿主机与托管目录都没有 java、托管 JRE 的来源连不上。
+    /// 前两条是事实，第三条会随网络变化，所以每次读都取一次（结果缓存 5 分钟，
+    /// 见 `McJavaRuntimes.catalogueReachable`）。
+    private JsonObject bundledJavaJson() {
+        boolean present = org.jackhuang.hmcl.web.config.PortableInstall.isBundledRuntime();
+        boolean noOtherJava = !McRuntime.hasJavaOnHost() && javaRuntimes.listInstalled().isEmpty();
+        boolean offline = present && noOtherJava && !javaRuntimes.catalogueReachable();
+        JsonObject bundled = new JsonObject();
+        bundled.addProperty("present", present);
+        String own = bundledJavaPath();
+        if (own == null) {
+            bundled.add("path", com.google.gson.JsonNull.INSTANCE);
+        } else {
+            bundled.addProperty("path", own);
+        }
+        bundled.addProperty("enabled", config.mc.allowBundledJava);
+        bundled.addProperty("noOtherJava", noOtherJava);
+        bundled.addProperty("offline", offline);
+        bundled.addProperty("usable", present && noOtherJava && offline);
+        return bundled;
+    }
+
+    /// 包内 runtime 的 java 可执行文件（不是自包含包时为 `null`）。
+    private static @Nullable String bundledJavaPath() {
+        if (!org.jackhuang.hmcl.web.config.PortableInstall.isBundledRuntime()) {
+            return null;
+        }
+        String home = System.getProperty("java.home");
+        if (home == null || home.isBlank()) {
+            return null;
+        }
+        for (String name : java.util.List.of("java", "java.exe")) {
+            java.nio.file.Path candidate = java.nio.file.Path.of(home, "bin", name);
+            if (java.nio.file.Files.isRegularFile(candidate)) {
+                return candidate.toString();
+            }
+        }
+        return null;
+    }
+
+    /// `POST /api/mc/java/bundled` — 打开/关掉「离线时用包内 runtime 起 MC 服务端」。
+    ///
+    /// 打开要满足与显示相同的条件，**除非**调用方带 `confirmOffline: true`——那是
+    /// 运维在说「探测不算数，这台机器确实没有外网」（探测只试托管 JRE 的来源，
+    /// 内网镜像、代理、只允许白名单的出口都可能让它误判）。
+    /// 关掉无条件允许。
+    private void setBundledJava(HttpServletRequest request, HttpServletResponse response) throws IOException {
+        if (!requireElevation(request, response)) {
+            return;
+        }
+        JsonObject body = readJson(request);
+        Boolean enabled = body == null ? null : booleanField(body, "enabled");
+        if (enabled == null) {
+            Json.error(response, HttpServletResponse.SC_BAD_REQUEST, "enabled is required");
+            return;
+        }
+        boolean confirmOffline = body != null && Boolean.TRUE.equals(booleanField(body, "confirmOffline"));
+        if (enabled) {
+            JsonObject state = bundledJavaJson();
+            if (!state.get("present").getAsBoolean()) {
+                Json.error(response, HttpServletResponse.SC_CONFLICT,
+                        "bundled_java_absent: 只有自带运行时的安装包（exe）才有这一项");
+                return;
+            }
+            if (!state.get("noOtherJava").getAsBoolean()) {
+                Json.error(response, HttpServletResponse.SC_CONFLICT,
+                        "bundled_java_not_needed: PATH / JAVA_HOME 或托管目录里已经有 Java 了，用它");
+                return;
+            }
+            if (!state.get("offline").getAsBoolean() && !confirmOffline) {
+                Json.error(response, HttpServletResponse.SC_CONFLICT,
+                        "bundled_java_online: 托管 JRE 的来源连得上，先去「设置 → Java 运行时」装一个；"
+                                + "确实离线就带 confirmOffline 再试");
+                return;
+            }
+        }
+        try {
+            org.jackhuang.hmcl.web.config.ServerConfigWriter
+                    .updateMcAllowBundledJava(config.dataDir, enabled);
+        } catch (IOException e) {
+            Json.error(response, HttpServletResponse.SC_INTERNAL_SERVER_ERROR,
+                    "the setting could not be stored: " + e.getMessage());
+            return;
+        }
+        config.mc.allowBundledJava = enabled;
+        // 立即生效：默认 java 就地重算，不用重启面板（离线环境最不方便重启）。
+        runtime.refreshJavaBin(enabled);
+        AuditLog.log(AuditLog.Channel.WEB, "mc.bundled-java", enabled ? "on" : "off", "success",
+                null, request.getRemoteAddr());
+        JsonObject answer = new JsonObject();
+        answer.addProperty("ok", true);
+        answer.addProperty("enabled", enabled);
+        answer.add("bundled", bundledJavaJson());
+        Json.write(response, answer);
     }
 
     /// `POST /api/mc/java/sources/probe` — re-sample every candidate source now.

@@ -37,11 +37,16 @@ function clampOffset(image: HTMLImageElement, zoom: number, offset: { x: number;
 
 /** 选图 → 拖动/缩放 → 圆形预览 → 导出 256×256 PNG 上传。 */
 export function AvatarCropDialog({
-  open, onClose, onUploaded,
+  open, onClose, onUploaded, upload,
 }: {
   open: boolean;
   onClose: () => void;
   onUploaded: (id: string) => void;
+  /**
+   * 自定义上传，返回一个标识（面板聊天是附件 id，Studio 是自己的版本号）。
+   * 缺省走面板的聊天头像接口；Studio 传自己的，裁剪/拖动这套交互就不用抄一遍。
+   */
+  upload?: (file: File) => Promise<string>;
 }) {
   const fileRef = useRef<HTMLInputElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -120,8 +125,11 @@ export function AvatarCropDialog({
       const blob = await new Promise<Blob | null>((resolve) =>
         canvas.toBlob(resolve, "image/png"));
       if (!blob) throw new Error("导出 PNG 失败");
-      const uploaded = await api.chat.uploadAvatar(new File([blob], "avatar.png", { type: "image/png" }));
-      onUploaded(uploaded.id);
+      const file = new File([blob], "avatar.png", { type: "image/png" });
+      const id = upload
+        ? await upload(file)
+        : (await api.chat.uploadAvatar(file)).id;
+      onUploaded(id);
       onClose();
     } catch (error) {
       toast("error", `头像上传失败：${errMsg(error)}`);

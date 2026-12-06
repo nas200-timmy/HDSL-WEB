@@ -368,7 +368,7 @@ val stageFirstPartyPlugin = firstPartyPlugins.map { plugin ->
         val stage = layout.buildDirectory.dir("staged-plugins/${plugin.dirName}")
         into(stage)
         from(pluginRoot.dir(plugin.dirName)) {
-            include("package.json", "README.md", "LICENSE", "cordis.patch.yml", "bin/**", "src/**", "lib/**")
+            include("package.json", "README.md", "LICENSE", "NOTICE", "cordis.patch.yml", "bin/**", "src/**", "lib/**")
         }
         // `plugins/shared/` is the two terminals' common toolbox, not a package.
         // Copy it only into a plugin that actually imports from it: a hand-written
@@ -547,5 +547,168 @@ tasks.named<ShadowJar>("shadowJar") {
             "Implementation-Title" to "HDSL-web",
             "Implementation-Version" to project.version.toString(),
         )
+    }
+}
+
+// ------------------------------------------------------------- 自包含可执行包 --
+// docs/deployment.md §13。**jlink 与 jpackage 都不是跨平台的**：要出 Windows 的 exe
+// 就得在 Windows 上跑这些任务（CI 的 windows-latest，或开发机）。这里只做「在宿主
+// 平台上出宿主格式的包」，不假装能交叉编译。
+//
+//   ./gradlew jpackageImage       # 免安装目录（HDSL/，整个目录拷走即用）
+//   ./gradlew jpackageInstaller   # 安装包（Windows: exe/msi，Linux: deb，macOS: dmg）
+//
+// 运行时不是 jpackage 自己 jdeps 出来的：那样会得到**最小**模块集，离线兜底跑
+// Minecraft 服务端时缺 jdk.zipfs（实测，见 §13.2）。所以先按 packaging/modules.txt
+// jlink 一份，再用 `--runtime-image` 交给 jpackage。
+
+/// 模块清单：与 `PortableInstall.REQUIRED_MODULES` 读的是同一个文件。
+fun packagingModules(): List<String> =
+    file("src/main/resources/packaging/modules.txt").readLines()
+        .map { it.substringBefore('#').trim() }
+        .filter { it.isNotEmpty() }
+
+/// jpackage 只接受 `major[.minor[.patch]]`；`0.1.0-dev` 这种带后缀的要截掉。
+fun packagingVersion(): String =
+    Regex("""^\d+(\.\d+)*""").find(project.version.toString())?.value ?: "0.1"
+
+/// 跑 Gradle 的那个 JDK 里的工具。jlink/jpackage 必须与目标运行时同版本同平台，
+/// 所以不用 PATH 上的（那可能是另一个 JDK）。
+fun jdkTool(name: String): String {
+    val exe = if (org.gradle.internal.os.OperatingSystem.current().isWindows) "$name.exe" else name
+    val candidate = File(System.getProperty("java.home"), "bin/$exe")
+    return if (candidate.isFile) candidate.absolutePath else name
+}
+
+val packagingWork = layout.buildDirectory.dir("jpackage")
+
+/// jpackage 会把 `--input` 里的**所有**文件拷进 app/，所以只放主 jar，
+/// 并改成稳定名字（`--main-jar` 要按名字找，不该跟着版本号变）。
+val stagePackagingInput by tasks.registering(Copy::class) {
+    group = "packaging"
+    description = "把主 jar 放到 jpackage 的输入目录（改名成 hdsl-web.jar）"
+    dependsOn(tasks.named("shadowJar"))
+    from(tasks.named<ShadowJar>("shadowJar").flatMap { it.archiveFile }) {
+        rename { "hdsl-web.jar" }
+    }
+    into(packagingWork.map { it.dir("input") })
+}
+
+/// Windows 要 .ico，仓库里只有 PNG。PNG 内嵌进 ICO 是 Vista 起的合法形式，
+/// 所以不需要 ImageMagick（scripts/make-ico.mjs）。
+val packagingIcon by tasks.registering(Exec::class) {
+    group = "packaging"
+    description = "从 256×256 PNG 生成 Windows 图标"
+    onlyIf { org.gradle.internal.os.OperatingSystem.current().isWindows }
+    val out = layout.buildDirectory.file("jpackage/hdsl.ico")
+    commandLine("node", "scripts/make-ico.mjs",
+        "src/main/resources/assets/img/icon@8x.png", out.get().asFile.absolutePath)
+    outputs.file(out)
+}
+
+val jlinkRuntime by tasks.registering(Exec::class) {
+    group = "packaging"
+    description = "按 packaging/modules.txt 裁一份运行时（jpackage 用它，不用 jdeps 的最小集）"
+    dependsOn(tasks.named("processResources"))
+    val out = packagingWork.map { it.dir("runtime") }
+    // The module list is read inside doFirst, so Gradle cannot see it as a
+    // dependency by itself: without these two inputs a changed modules.txt
+    // reuses the previous runtime (the task looks up-to-date).
+    inputs.file(file("src/main/resources/packaging/modules.txt"))
+    inputs.property("modules", packagingModules().joinToString(","))
+    outputs.dir(out)
+    doFirst {
+        // jlink 拒绝写入已存在的目录，所以每次重建。
+        delete(out)
+        val modules = packagingModules()
+        if (modules.isEmpty()) {
+            throw GradleException("packaging/modules.txt 是空的——运行时一个模块都没有")
+        }
+        commandLine(listOf(jdkTool("jlink"),
+            "--add-modules", modules.joinToString(","),
+            "--strip-debug", "--no-man-pages", "--no-header-files",
+            "--compress=zip-6",
+            "--output", out.get().asFile.absolutePath))
+        logger.lifecycle("jlink: ${modules.size} 个模块 → ${out.get().asFile}")
+    }
+}
+
+val jpackageImage by tasks.registering(Exec::class) {
+    group = "packaging"
+    description = "免安装的自包含目录（整个目录拷走即用，数据落在它旁边的 data/）"
+    dependsOn(stagePackagingInput, jlinkRuntime, packagingIcon)
+    val dest = packagingWork.map { it.dir("out") }
+    doFirst {
+        delete(dest)
+        val args = mutableListOf(
+            jdkTool("jpackage"),
+            "--type", "app-image",
+            "--name", "HDSL",
+            "--app-version", packagingVersion(),
+            "--vendor", "HDSL-web contributors",
+            "--description", "HDSL-web panel",
+            "--copyright", "GPL-3.0-or-later",
+            // 注意：--license-file 只对安装器有效，app-image 带它会直接报错。
+            "--input", packagingWork.get().dir("input").asFile.absolutePath,
+            "--main-jar", "hdsl-web.jar",
+            "--main-class", "org.jackhuang.hmcl.web.Main",
+            "--runtime-image", packagingWork.get().dir("runtime").asFile.absolutePath,
+            "--dest", dest.get().asFile.absolutePath,
+        )
+        val os = org.gradle.internal.os.OperatingSystem.current()
+        if (os.isWindows) {
+            // 面板是服务：留一个控制台窗口显示日志，关掉它就等于停止面板。
+            args += "--win-console"
+            args += listOf("--icon", layout.buildDirectory.file("jpackage/hdsl.ico").get().asFile.absolutePath)
+        } else if (os.isMacOsX) {
+            // macOS 的 --icon 只认 .icns。仓库里只有 PNG，而 .icns 要用 macOS 自带的
+            // iconutil 从 .iconset 生成——为了一个不关键的图标引入这一步不划算，
+            // 先用 jpackage 的默认图标。要换的话在这里加 iconutil。
+        } else {
+            args += listOf("--icon", file("src/main/resources/assets/img/icon@8x.png").absolutePath)
+        }
+        commandLine(args)
+        logger.lifecycle("jpackage: app-image ${packagingVersion()} → ${dest.get().asFile}")
+    }
+}
+
+val jpackageInstaller by tasks.registering(Exec::class) {
+    group = "packaging"
+    description = "安装包：Windows 出 exe（要 WiX 3.x），Linux 出 deb，macOS 出 dmg"
+    dependsOn(jpackageImage)
+    val dest = packagingWork.map { it.dir("installer") }
+    doFirst {
+        delete(dest)
+        val os = org.gradle.internal.os.OperatingSystem.current()
+        val type = if (os.isWindows) "exe" else if (os.isMacOsX) "dmg" else "deb"
+        val args = mutableListOf(
+            jdkTool("jpackage"),
+            "--type", type,
+            "--name", "HDSL",
+            "--app-version", packagingVersion(),
+            "--vendor", "HDSL-web contributors",
+            "--description", "HDSL-web panel",
+            "--copyright", "GPL-3.0-or-later",
+            "--license-file", file("LICENSE").absolutePath,
+            "--input", packagingWork.get().dir("input").asFile.absolutePath,
+            "--main-jar", "hdsl-web.jar",
+            "--main-class", "org.jackhuang.hmcl.web.Main",
+            "--runtime-image", packagingWork.get().dir("runtime").asFile.absolutePath,
+            "--dest", dest.get().asFile.absolutePath,
+        )
+        if (os.isWindows) {
+            args += "--win-console"
+            args += listOf("--icon", layout.buildDirectory.file("jpackage/hdsl.ico").get().asFile.absolutePath)
+            // 安装目录默认在 Program Files 下，而数据要跟着程序走（§13.1）——
+            // Program Files 不可写，所以安装器默认装到用户可选的位置，并在文档里
+            // 说清「数据在 <安装目录>/data」。要装到 Program Files 的话请用
+            // HDSL_DATA 指向一个可写目录。
+            args += "--win-dir-chooser"
+            args += "--win-menu"
+        } else if (!os.isMacOsX) {
+            args += listOf("--linux-package-name", "hdsl-web")
+        }
+        commandLine(args)
+        logger.lifecycle("jpackage: $type ${packagingVersion()} → ${dest.get().asFile}")
     }
 }

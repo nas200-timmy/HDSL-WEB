@@ -141,6 +141,14 @@ button.titlebar-icon:hover {
   animation: page-in 200ms var(--ease) both;
 }
 
+/* 减少动态效果：整页快照动画直接不做（App.tsx 里也就不再 startViewTransition）。 */
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-old(root),
+  ::view-transition-new(root) {
+    animation: none;
+  }
+}
+
 @keyframes page-out {
   to {
     opacity: 0;
@@ -535,6 +543,14 @@ button.titlebar-icon:hover {
   padding: 10px 14px;
   background: #242329;
   font-size: 13px;
+  /* 窗口是 overflow:hidden 的固定宽度：标题可以缩，状态/开关/倒计时不行，
+     否则窄窗口会把模式开关挤出可视区——那就成了「切过去切不回来」。 */
+  flex-wrap: nowrap;
+}
+.terminal-head > .terminal-state,
+.terminal-head > .terminal-tools,
+.terminal-head > .terminal-elevation {
+  flex: 0 0 auto;
 }
 .terminal-title {
   flex: 1;
@@ -545,6 +561,89 @@ button.titlebar-icon:hover {
 .terminal-state {
   font-size: 11px;
   opacity: 0.8;
+}
+/* 选择模式的窗口级指示：边框变色。按钮文字会说当前模式，但一眼扫过去
+   边框更醒目——「我现在到底在哪个模式」不该需要读字。 */
+.terminal-window.is-select-mode {
+  box-shadow: 0 0 0 2px var(--monet-primary), 0 18px 60px rgba(0, 0, 0, 0.45);
+}
+
+/* 鼠标/选择模式切换与复制：TUI 开了鼠标上报后，没有它们就框选不了也复制不了。 */
+.terminal-tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.terminal-tool {
+  padding: 2px 8px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font-size: 11px;
+  line-height: 1.6;
+  cursor: pointer;
+}
+.terminal-tool:hover {
+  border-color: rgba(255, 255, 255, 0.42);
+}
+/* 选中态要跟手：这个按钮本身就是「现在处在哪个模式」的唯一指示。 */
+.terminal-tool.is-active {
+  background: var(--monet-primary);
+  border-color: var(--monet-primary);
+  color: var(--monet-on-primary);
+}
+.terminal-copy-hint {
+  font-size: 11px;
+  opacity: 0.75;
+  white-space: nowrap;
+}
+/* 框选期间暂停刷新的提示：不说明的话，TUI 停住不动看起来像卡死。 */
+.terminal-hold {
+  font-size: 11px;
+  white-space: nowrap;
+  padding: 1px 6px;
+  border-radius: 3px;
+  color: var(--monet-on-primary-container);
+  background: var(--monet-primary-container);
+}
+/* 右键菜单用的选区镜像：xterm 画在 canvas 上，浏览器看不见它的选区，菜单里的
+   「复制 / 搜索」就无从下手。把选中文本放进一个 1px 的透明元素并选中它，浏览器
+   菜单才有内容可用（「搜索」只认文档选区，输入框语义够不着）。不参与布局、
+   不接收事件，活到菜单关掉之后由脚本删除。 */
+.terminal-selection-mirror {
+  position: fixed;
+  /* 20×20、居中在指针下：命中测试要落在它身上，浏览器才认为「这儿有一段被选中的文本」。
+     1px + pointer-events:none 会让命中穿透到画布，菜单就只剩「另存为图片」——实测过。 */
+  width: 20px;
+  height: 20px;
+  overflow: hidden;
+  opacity: 0;
+  user-select: text;
+  white-space: pre;
+  z-index: 2147483000;
+}
+/* 「TUI 有没有接管鼠标」的可见状态：判断「切回鼠标模式后 TUI 不动」是谁的问题，
+   全靠它——没接管时本来就没有鼠标可响应。 */
+.terminal-tracking {
+  flex: 0 0 auto;
+  font-size: 11px;
+  white-space: nowrap;
+  padding: 1px 6px;
+  border-radius: 3px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  opacity: 0.55;
+}
+/* 「已接收 N KB」：从状态里挪到工具组（原来 TUI 指示的位置），诊断信息靠右。 */
+.terminal-rx {
+  font-size: 11px;
+  white-space: nowrap;
+  opacity: 0.6;
+}
+.terminal-tracking.is-on {
+  opacity: 1;
+  color: #8bd5a0;
+  border-color: rgba(139, 213, 160, 0.45);
 }
 .terminal-state-running {
   color: #8bd5a0;
@@ -669,4 +768,22 @@ button.titlebar-icon:hover {
   .terminal-body {
     padding: 4px;
   }
+  /* 窄屏别把标题挤没了：复制提示是瞬时信息，省略它；按钮本身留着。 */
+  .terminal-copy-hint {
+    display: none;
+  }
+}
+/* 纯键盘模式下模式按钮被钉住：灰掉但保留，用户要知道「为什么点不动」。 */
+.terminal-tool:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
+/* 选区被非用户操作清掉的诊断徽标：让用户截图就能报准，不用开 DevTools。 */
+.terminal-clear-cause {
+  font-size: 11px;
+  white-space: nowrap;
+  padding: 1px 6px;
+  border-radius: 3px;
+  background: var(--monet-error-container, #8c1d18);
+  color: var(--monet-on-error-container, #f9dedc);
 }

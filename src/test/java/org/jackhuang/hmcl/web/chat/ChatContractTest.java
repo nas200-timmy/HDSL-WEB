@@ -88,6 +88,41 @@ class ChatContractTest {
     }
 
     @Test
+    void anAnthropicBaseWithTheOpenAiProtocolIsCalledOutInsteadOfJustFailing() {
+        // MiniMax 的 Token Plan 端点是 …/anthropic/v1；配上 openai-completions 只会在
+        // 服务商那边换一个 404 "404 page not found"，用户看不出该改哪里。
+        String hint = ChatEndpoints.protocolMismatch(ChatEndpoints.OPENAI_COMPLETIONS,
+                "https://api.minimax.cn/anthropic/v1");
+        assertNotNull(hint, "这个组合必须被点名");
+        assertTrue(hint.contains(ChatEndpoints.ANTHROPIC_MESSAGES), hint);
+
+        // 协议选对了就没什么可说的；base 里没有 /anthropic 也不猜。
+        assertNull(ChatEndpoints.protocolMismatch(ChatEndpoints.ANTHROPIC_MESSAGES,
+                "https://api.minimax.cn/anthropic/v1"));
+        assertNull(ChatEndpoints.protocolMismatch(ChatEndpoints.OPENAI_COMPLETIONS,
+                "https://api.minimax.cn/v1"));
+        assertNull(ChatEndpoints.protocolMismatch(ChatEndpoints.OPENAI_COMPLETIONS, null));
+        assertNull(ChatEndpoints.protocolMismatch(ChatEndpoints.OPENAI_COMPLETIONS, "not a uri"));
+    }
+
+    @Test
+    void theMiniMaxTokenPlanCardRoutesToTheMessagesEndpoint() {
+        // 内置兜底表里的中国站 Token Plan：端点与协议必须配成一对，否则装完就是 404。
+        org.jackhuang.hmcl.dsh.DshVendor vendor =
+                org.jackhuang.hmcl.dsh.DshVendor.byId("minimax-cn-coding-plan");
+        assertNotNull(vendor, "中国站的 Token Plan 要有内置卡片，否则用户只能手搓");
+        assertEquals(ChatEndpoints.ANTHROPIC_MESSAGES, vendor.api());
+        assertEquals("https://api.minimax.cn/anthropic", vendor.baseUrl());
+
+        DshAccount account = new DshAccount(DshAccount.AccountKind.THIRD_PARTY,
+                "minimax-cn-coding-plan", "k", null, null, null, null);
+        String[] paths = ChatEndpoints.defaultPaths(account, vendor.api(), vendor.baseUrl());
+        assertEquals("/v1/messages", paths[1]);
+        assertEquals("https://api.minimax.cn/anthropic/v1/messages",
+                vendor.baseUrl() + paths[1]);
+    }
+
+    @Test
     void baseAndPathValidationRefusesAmbiguousAddresses() {
         assertEquals("https://api.example.com/v1",
                 ChatEndpoints.normalizeBase("https://api.example.com/v1/"));

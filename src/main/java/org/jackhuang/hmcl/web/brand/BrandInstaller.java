@@ -33,6 +33,8 @@ import org.jackhuang.hmcl.util.io.SafePaths;
 import org.jackhuang.hmcl.util.platform.Architecture;
 import org.jackhuang.hmcl.util.platform.OperatingSystem;
 import org.jackhuang.hmcl.util.platform.Privileges;
+import org.jackhuang.hmcl.web.system.CgroupLimits;
+import org.jackhuang.hmcl.web.system.ProcMeminfo;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
@@ -1074,6 +1076,14 @@ public final class BrandInstaller {
             LOG.info("Installed " + brand.sourceLabel() + " " + version + " into " + target);
             return;
         }
+        if (brand == Brand.MOEKOE) {
+            installMoeKoe(brand, version, brandRoot, target, message);
+            handReleaseToAgent(target);
+            pointCurrentAt(brandRoot, target);
+            message.accept("Installed " + brand.sourceLabel() + " " + version);
+            LOG.info("Installed " + brand.sourceLabel() + " " + version + " into " + target);
+            return;
+        }
         if (brand.source() == Brand.Source.GITHUB) {
             installGitHub(brand, version, brandRoot, target, message);
             handReleaseToAgent(target);
@@ -1143,8 +1153,20 @@ public final class BrandInstaller {
         LOG.info("Installing " + brand.npmPackage(version) + " " + version + ": " + String.join(" ", command));
 
         Path log = brandRoot.resolve(INSTALL_LOG);
+        java.util.Map<String, String> installEnvironment = runtime.pathEnvironment();
+        if (brand == Brand.GROK) {
+            // Grok's `postinstall` decompresses a ~200 MB platform binary into
+            // `$GROK_HOME` (default `~/.grok`). Point it at the release so the
+            // binary lands beside the package every instance of this version
+            // reuses, instead of in the panel's own home: that home is not
+            // meant to carry 200 MB per install, and in a container it may not
+            // even be writable (the postinstall then fails quietly and every
+            // instance pays the decompression itself).
+            installEnvironment = new java.util.HashMap<>(installEnvironment);
+            installEnvironment.put("GROK_HOME", target.resolve(".grok").toString());
+        }
         try (OutputStreamAppend output = new OutputStreamAppend(log);
-                BufferedReader reader = run(command, target, runtime.pathEnvironment(), output)) {
+                BufferedReader reader = run(command, target, installEnvironment, output)) {
             StringBuilder tail = new StringBuilder();
             String line;
             while ((line = reader.readLine()) != null) {
@@ -1645,6 +1667,161 @@ public final class BrandInstaller {
     }
 
     // ------------------------------------------------------------------
+    // MoeKoe Music — the panel's music front-end with the NAS library patch
+    // ------------------------------------------------------------------
+
+    /// Installs one MoeKoe Music tag: source zip → first-party patch overlay
+    /// → web build → server dependencies. The overlay is what makes the
+    /// instance panel-shaped:
+    ///
+    /// - `docker/app.js` is **replaced** by the resource of the same name —
+    ///   ports from the environment (two instances must coexist), a `/library/*`
+    ///   + `/media/*` surface over `MEDIA_ROOT`, and a readiness line
+    ///   [BrandRuntime] recognises;
+    /// - `patch-frontend.mjs` (also a resource, run with the release as cwd)
+    ///   adds the "NAS 媒体库" source to the local-music view through
+    ///   exact-anchor edits, and fails the install when an anchor is gone;
+    /// - the web build runs with `VITE_APP_API_URL=api` — **relative**, so
+    ///   every request stays inside the `/i/<id>/` mount (upstream's docker
+    ///   build uses `/api`, which would hit the panel's own API root);
+    /// - `docker/package.json` gets its `github:` kugoumusicapi dependency
+    ///   rewritten to a codeload tarball (this network kills git transports,
+    ///   same reason as [installGitHub]) and gains `music-metadata` for the
+    ///   server-side tag scan.
+    ///
+    /// The Electron halves of the root manifest are dropped exactly like
+    /// upstream's own Dockerfile does — the web build does not need them and
+    /// the binary downloads would only slow the install down.
+    private static void installMoeKoe(Brand brand, String version, Path brandRoot, Path target,
+                                      Sink message) throws BrandException {
+        DshNodeRuntime runtime = DshNodeRuntime.detectWithPnpm()
+                .orElseThrow(() -> new BrandException("Node.js with pnpm was not found on PATH and no "
+                        + "panel-managed runtime is installed; installing " + brand.sourceLabel()
+                        + " needs one. Open Settings -> Node.js for a one-click managed runtime."));
+        if (!runtime.canManagePlugins()) {
+            throw new BrandException(runtime.pnpmMissing("installing " + brand.sourceLabel()).getMessage());
+        }
+        String pnpm = runtime.pnpm().toString();
+        String registry = npmRegistry(message);
+        Path log = brandRoot.resolve(INSTALL_LOG);
+
+        if (Files.exists(target)) {
+            FileUtils.deleteDirectoryQuietly(target);
+        }
+        fetchTarball(brand, version, target, message);
+
+        java.util.Map<String, String> environment = new java.util.HashMap<>(runtime.pathEnvironment());
+        environment.put("ELECTRON_SKIP_BINARY_DOWNLOAD", "1");
+
+        try {
+            moeKoeManifestSurgery(target.resolve("package.json"));
+            moeKoeDockerManifest(target.resolve("docker").resolve("package.json"));
+            copyMoeKoeResource("/moekoe/app.js", target.resolve("docker").resolve("app.js"));
+            Path patchScript = target.resolve(".hdsl-patch").resolve("patch-frontend.mjs");
+            copyMoeKoeResource("/moekoe/patch-frontend.mjs", patchScript);
+            runChecked(List.of(runtime.node().toString(), patchScript.toString()),
+                    target, environment, log, message, "applying the NAS library patch");
+        } catch (IOException e) {
+            throw new BrandException("Could not apply the MoeKoe patch overlay: " + e.getMessage(), e);
+        }
+
+        // The manifest no longer matches the upstream lockfile (Electron deps
+        // removed, docker deps rewritten), so the lockfile is a starting
+        // point, not a contract.
+        runChecked(List.of(pnpm, "install", "--no-frozen-lockfile",
+                        "--reporter=append-only", "--registry=" + registry),
+                target, environment, log, message, "installing web dependencies");
+
+        java.util.Map<String, String> buildEnvironment = new java.util.HashMap<>(environment);
+        // Relative on purpose — see the method comment.
+        buildEnvironment.put("VITE_APP_API_URL", "api");
+        runChecked(List.of(pnpm, "run", "build"),
+                target, buildEnvironment, log, message, "building the web app");
+
+        runChecked(List.of(pnpm, "install", "--no-frozen-lockfile",
+                        "--reporter=append-only", "--registry=" + registry),
+                target.resolve("docker"), environment, log, message, "installing server dependencies");
+
+        if (!Files.isRegularFile(target.resolve("dist/index.html"))) {
+            throw new BrandException("MoeKoe Music " + version + " built without its web app ("
+                    + target.resolve("dist/index.html") + ") — see " + log);
+        }
+        if (!Files.isDirectory(target.resolve("docker").resolve("node_modules"))) {
+            throw new BrandException("MoeKoe Music " + version + " has no server dependencies ("
+                    + target.resolve("docker") + ") — see " + log);
+        }
+        try {
+            JsonObject marker = new JsonObject();
+            marker.addProperty("version", version);
+            marker.addProperty("patch", "hdsl-moekoe-2");
+            marker.addProperty("installedAt", java.time.Instant.now().toString());
+            Files.writeString(target.resolve(brand.installMarker()), marker.toString(),
+                    StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            throw new BrandException("Could not write the install marker", e);
+        }
+    }
+
+    /// Drops the Electron-only dependencies from the root manifest — the same
+    /// set upstream's Dockerfile removes before its web build.
+    private static void moeKoeManifestSurgery(Path manifest) throws IOException {
+        JsonObject json = JsonParser.parseString(Files.readString(manifest, StandardCharsets.UTF_8))
+                .getAsJsonObject();
+        if (json.has("devDependencies")) {
+            JsonObject dev = json.getAsJsonObject("devDependencies");
+            dev.remove("electron");
+            dev.remove("electron-builder");
+        }
+        if (json.has("dependencies")) {
+            JsonObject deps = json.getAsJsonObject("dependencies");
+            for (String name : List.of("electron-is-dev", "electron-log", "electron-store",
+                    "electron-updater", "kugoumusicapi")) {
+                deps.remove(name);
+            }
+        }
+        Files.writeString(manifest, json.toString(), StandardCharsets.UTF_8);
+    }
+
+    /// Prepares the docker-side manifest: the `github:` shorthand becomes a
+    /// codeload tarball URL (plain HTTPS, no git), and `music-metadata` joins
+    /// for the library scan.
+    private static void moeKoeDockerManifest(Path manifest) throws IOException {
+        JsonObject json = JsonParser.parseString(Files.readString(manifest, StandardCharsets.UTF_8))
+                .getAsJsonObject();
+        JsonObject deps = json.has("dependencies")
+                ? json.getAsJsonObject("dependencies")
+                : new JsonObject();
+        if (!json.has("dependencies")) {
+            json.add("dependencies", deps);
+        }
+        if (deps.has("kugoumusicapi")) {
+            String spec = deps.get("kugoumusicapi").getAsString();
+            java.util.regex.Matcher matcher = java.util.regex.Pattern
+                    .compile("^(?:github:)?([\\w.-]+)/([\\w.-]+)#([0-9a-f]{7,40})$")
+                    .matcher(spec.trim());
+            if (matcher.matches()) {
+                deps.addProperty("kugoumusicapi", "https://codeload.github.com/"
+                        + matcher.group(1) + "/" + matcher.group(2) + "/tar.gz/" + matcher.group(3));
+            }
+            // A registry spec (`^1.2.3`) is left alone — it already downloads
+            // over HTTPS.
+        }
+        deps.addProperty("music-metadata", "^11.16.1");
+        Files.writeString(manifest, json.toString(), StandardCharsets.UTF_8);
+    }
+
+    /// Copies one `/moekoe/` resource out of the panel jar into the release.
+    private static void copyMoeKoeResource(String resource, Path destination) throws IOException {
+        try (java.io.InputStream in = BrandInstaller.class.getResourceAsStream(resource)) {
+            if (in == null) {
+                throw new IOException("panel jar is missing the resource " + resource);
+            }
+            Files.createDirectories(destination.getParent());
+            Files.copy(in, destination, StandardCopyOption.REPLACE_EXISTING);
+        }
+    }
+
+    // ------------------------------------------------------------------
     // Image instances (ComfyUI) — docs/image-instance.md
     // ------------------------------------------------------------------
 
@@ -2137,14 +2314,16 @@ public final class BrandInstaller {
 
         stage(message, 1, total, "应用 dashboard 补丁", 0.05, 0.02, 5, () -> {
             Path patch = target.resolve(".hdsl-octop.patch");
-            try (InputStream in = BrandInstaller.class.getResourceAsStream("/octop/octop-runtime-base.patch")) {
+            String resource = octopPatchResource(version);
+            try (InputStream in = BrandInstaller.class.getResourceAsStream(resource)) {
                 if (in == null) {
-                    throw new BrandException("This panel build has no Octop dashboard patch");
+                    throw new BrandException("This panel build has no Octop dashboard patch (" + resource + ")");
                 }
                 Files.copy(in, patch, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
             } catch (IOException e) {
                 throw new BrandException("Could not write the Octop dashboard patch: " + e.getMessage(), e);
             }
+            message.accept("Applying " + resource.substring(resource.lastIndexOf('/') + 1));
             runChecked(List.of("git", "apply", "--whitespace=nowarn", patch.toString()),
                     target, Map.of(), log, message, "applying the dashboard patch");
         });
@@ -2160,14 +2339,29 @@ public final class BrandInstaller {
                                 runChecked(List.of("npm", "ci", "--no-audit", "--no-fund", "--registry=" + registry),
                                         dashboard, npmEnv, log, message, "installing dashboard dependencies")));
         npmEnv.put("VITE_BASE_PATH", "./");
-        npmEnv.put("NODE_OPTIONS", "--max-old-space-size=2048");
+        int dashboardHeapMb = dashboardHeapMb();
+        npmEnv.put("NODE_OPTIONS", "--max-old-space-size=" + dashboardHeapMb);
+        message.accept("dashboard build heap: " + dashboardHeapMb + " MB");
         // `build`, not `build:docker`: the former is `tsc -b && vite build`, and Octop's tsconfig
         // is strict + noUnusedLocals/Parameters. Thirty seconds of type checking during a
         // fifty-minute install buys "a missing import fails the install" instead of "the user
         // opens the page and sees a blank screen" — the TeamDrawer `Link` import was exactly that.
-        stage(message, 3, total, "构建 dashboard（含类型检查）", 0.42, 0.15, 150, () ->
+        stage(message, 3, total, "构建 dashboard（含类型检查）", 0.42, 0.15, 150, () -> {
+            try {
                 runChecked(List.of("npm", "run", "build"),
-                        dashboard, npmEnv, log, message, "building the dashboard"));
+                        dashboard, npmEnv, log, message, "building the dashboard");
+            } catch (BrandException e) {
+                // exit 134 是 V8 堆耗尽后的 SIGABRT，光给退出码没人看得懂：把这次用的
+                // 上限写出来，用户才知道该加内存还是该换机器构建。
+                String detail = e.getMessage();
+                if (detail != null && detail.contains("heap out of memory")) {
+                    throw new BrandException(detail + "（dashboard 构建的 V8 堆上限是 "
+                            + dashboardHeapMb + " MB，由本机可用内存推算；调大面板所在机器的内存，"
+                            + "或换一台内存更多的机器构建这个版本）", e);
+                }
+                throw e;
+            }
+        });
         // The built SPA is under src/octop/dashboard; the 4+ GiB dependency
         // tree is no longer needed by the runtime or a future launch.
         FileUtils.deleteDirectoryQuietly(dashboard.resolve("node_modules"));
@@ -3652,6 +3846,40 @@ public final class BrandInstaller {
 
     /// Runs one install command, streaming its merged output to the log and
     /// the progress sink, and fails the install on a nonzero exit.
+    /// dashboard 构建给 V8 的堆上限（MB）：按这台机器能用的内存取一半，夹在
+    /// [2048, 8192]。
+    ///
+    /// 写死 2048 的时候 1.0.3b9 的 dashboard（9600+ 模块）在 ~2GB 处 OOM
+    /// （exit 134）；上限只该由机器大小决定，不该由一个常量决定。下限保持 2048，
+    /// 小机器的行为不变；上限 8192 对 vite 构建绰绰有余，V8 也只会提交真正用到的页。
+    static int dashboardHeapMb() {
+        return dashboardHeapMb(usableMemoryBytes());
+    }
+
+    /// 纯计算部分，方便单测：内存未知（-1）时退回 2048。
+    static int dashboardHeapMb(long totalBytes) {
+        if (totalBytes <= 0) {
+            return 2048;
+        }
+        long halfMb = totalBytes / 2 / (1024 * 1024);
+        return (int) Math.max(2048, Math.min(8192, halfMb));
+    }
+
+    /// 这台机器能用的内存：容器有 cgroup 上限就用上限（容器里 `/proc/meminfo`
+    /// 报的是宿主的数），否则用 `MemTotal`；读不到就返回 -1，让调用方用默认值。
+    private static long usableMemoryBytes() {
+        long limit = CgroupLimits.read().memoryLimitBytes();
+        if (limit > 0) {
+            return limit;
+        }
+        try {
+            return ProcMeminfo.parse(Files.readString(Path.of("/proc/meminfo"),
+                    StandardCharsets.UTF_8)).totalBytes();
+        } catch (IOException | RuntimeException e) {
+            return -1;
+        }
+    }
+
     private static void runChecked(List<String> command, Path directory, java.util.Map<String, String> environment,
                                    Path log, Consumer<String> message, String what) throws BrandException {
         message.accept("Running: " + String.join(" ", command));
@@ -3688,11 +3916,34 @@ public final class BrandInstaller {
         }
     }
 
+    /// 源码构建要打的补丁：优先版本专属的（上游改过同一批文件时，通用补丁会打不上），
+    /// 没有就退回通用那份。
+    ///
+    /// <p>v1.0.3b5 起上游动了补丁涉及的文件，通用补丁在 b9 上有 13 处冲突；移植结果放在
+    /// {@code octop-runtime-base-<version>.patch}（见 resources/octop/README.md）。
+    ///
+    /// @param version 要构建的上游版本
+    /// @return classpath 资源路径
+    static String octopPatchResource(String version) {
+        String specific = "/octop/octop-runtime-base-" + version + ".patch";
+        return BrandInstaller.class.getResource(specific) != null
+                ? specific : "/octop/octop-runtime-base.patch";
+    }
+
     /// Whether this panel build ships a patched Octop dashboard for a version.
     /// The version picker filters on it, so a user cannot select an upstream
     /// tag whose SPA would render at the wrong base (and fail under the mount).
     public static boolean hasBundledOctopDashboard(String version) {
         return BrandInstaller.class.getResource("/octop/octop-dashboard-" + version + ".zip") != null;
+    }
+
+    /// 这个版本能不能装：有内置的 patched dashboard（portable 路径），或者有版本专属的
+    /// 补丁（源码构建路径能自己打出 dashboard）。
+    ///
+    /// <p>通用补丁算不算数没法事先知道——它只对 b1–b3 干净应用——所以不作为准入依据。
+    public static boolean canInstallOctop(String version) {
+        return hasBundledOctopDashboard(version)
+                || !octopPatchResource(version).endsWith("/octop-runtime-base.patch");
     }
 
     /// The installed releases, newest version first.

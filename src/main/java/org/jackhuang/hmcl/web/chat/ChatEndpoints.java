@@ -79,6 +79,11 @@ public final class ChatEndpoints {
             return URI.create(base + chatPath);
         }
 
+        /// 协议与端点明显不匹配时的说明；`null` = 看不出问题。
+        public @Nullable String mismatchHint() {
+            return protocolMismatch(protocol, base);
+        }
+
         public JsonObject resolvedJson() {
             JsonObject json = new JsonObject();
             json.addProperty("modelsUrl", modelsUri().toString());
@@ -212,6 +217,37 @@ public final class ChatEndpoints {
 
     public static String defaultAuthStyle(String protocol) {
         return ANTHROPIC_MESSAGES.equals(protocol) ? "anthropic" : "bearer";
+    }
+
+    /// 协议与端点明显不匹配时的说明，看不出问题返回 `null`。
+    ///
+    /// 只认一种确定的情形：base 的路径里有 `/anthropic`（MiniMax、DeepSeek 这类厂商
+    /// 给 Claude Code 的端点），协议却选了 OpenAI。这种组合在服务商那边只值一个
+    /// 404 "404 page not found"，用户看不出该改哪里——MiniMax 的
+    /// `…/anthropic/v1` 配 openai-completions 就是这么炸的。
+    ///
+    /// 反过来的组合（OpenAI 端点配 anthropic 协议）不判：base 里看不出协议，
+    /// 误判会把能用的配置报成错。
+    ///
+    /// @param protocol 解析出来的协议
+    /// @param base     解析出来的 base
+    /// @return 该怎么改的说明，或 `null`
+    public static @Nullable String protocolMismatch(String protocol, @Nullable String base) {
+        if (base == null || base.isBlank() || !OPENAI_COMPLETIONS.equals(protocol)) {
+            return null;
+        }
+        String path;
+        try {
+            path = URI.create(base.trim()).getPath();
+        } catch (RuntimeException e) {
+            return null;
+        }
+        if (path == null || !path.toLowerCase(Locale.ROOT).contains("/anthropic")) {
+            return null;
+        }
+        return "base " + base + " 看起来是 Anthropic 协议的端点，协议却选了 "
+                + OPENAI_COMPLETIONS + "：把协议改成 " + ANTHROPIC_MESSAGES
+                + "，或把 base 换成该服务商的 OpenAI 端点（通常是 …/v1）";
     }
 
     public static Profile saveProfile(ChatStore store, DshAccount account,

@@ -23,8 +23,6 @@ const initialState: AppState = {
   versions: null,
   versionsLoading: false,
   versionsError: null,
-  tasks: {},
-  logs: {},
   crash: {},
   lastUptime: {},
   accounts: null,
@@ -93,6 +91,102 @@ function subscribe(listener: () => void): () => void {
 
 export function useAppState(): AppState {
   return useSyncExternalStore(subscribe, getState);
+}
+
+// ---------------------------------------------------------------------------
+// 高频切片：任务与日志
+// ---------------------------------------------------------------------------
+//
+// 这两条是面板里唯一「每秒能来几十条」的事件源（安装/构建/源码编译时的日志行与
+// 任务进度）。它们以前在 AppState 里，于是每来一条日志就 setState 一次、emit 一次，
+// 38 个 useAppState() 订阅者全部重渲染一遍——包括只读了 username 的组件。
+// 装一个实例期间这是实打实的持续负载（风扇起飞有它一份）。
+//
+// 拆成独立小 store：写它们只叫醒真正在读日志/任务的组件（LogView、任务条、插件面板）。
+
+function createSlice<T>(initial: T) {
+  let value = initial;
+  const subs = new Set<() => void>();
+  const emitSlice = () => {
+    for (const l of [...subs]) l();
+  };
+  return {
+    get: () => value,
+    update(fn: (v: T) => T) {
+      const next = fn(value);
+      if (next === value) return; // 没变就别叫醒任何人
+      value = next;
+      emitSlice();
+    },
+    replace(next: T) {
+      if (next === value) return;
+      value = next;
+      emitSlice();
+    },
+    subscribe(listener: () => void): () => void {
+      subs.add(listener);
+      return () => {
+        subs.delete(listener);
+      };
+    },
+  };
+}
+
+const tasksStore = createSlice<Record<string, TaskRec>>({});
+const logsStore = createSlice<Record<string, LogLine[]>>({});
+
+// 日志行**攒批**再落库：安装/源码构建时后端一秒能推几十行，每行一次通知就等于
+// 每秒重画几十遍日志视图（500 行 × 每行一次协调），CPU 全花在这上面。
+// 100ms 一批，人眼看不出延迟，渲染次数却从「每行一次」降到「每秒十次」。
+const LOG_FLUSH_MS = 100;
+let pendingLogs = new Map<string, LogLine[]>();
+let logFlushTimer: number | undefined;
+
+function flushLogs(): void {
+  logFlushTimer = undefined;
+  if (pendingLogs.size === 0) return;
+  const batch = pendingLogs;
+  pendingLogs = new Map();
+  logsStore.update((cur) => {
+    const next = { ...cur };
+    for (const [instanceId, lines] of batch) {
+      next[instanceId] = [...(next[instanceId] ?? []), ...lines].slice(-MAX_LOG_LINES);
+    }
+    return next;
+  });
+}
+
+function queueLogLine(instanceId: string, line: LogLine): void {
+  const bucket = pendingLogs.get(instanceId);
+  if (bucket) bucket.push(line);
+  else pendingLogs.set(instanceId, [line]);
+  if (logFlushTimer === undefined) {
+    logFlushTimer = window.setTimeout(flushLogs, LOG_FLUSH_MS);
+  }
+}
+
+/** 丢掉还没落库的行：清空日志 / 登出时调用，免得刚清完又被补回来。 */
+function dropPendingLogs(instanceId?: string): void {
+  if (instanceId === undefined) pendingLogs = new Map();
+  else pendingLogs.delete(instanceId);
+}
+
+/** 空数组常量：getSnapshot 必须在没有数据时返回同一个引用，否则 React 会无限重渲染。 */
+const NO_LOGS: LogLine[] = [];
+
+/** 全部任务（按 taskId 索引）。只在真的读任务的组件里用。 */
+export function useTasks(): Record<string, TaskRec> {
+  return useSyncExternalStore(tasksStore.subscribe, tasksStore.get);
+}
+
+/** 单个任务；id 为 null 时恒为 undefined。 */
+export function useTask(id: string | null | undefined): TaskRec | undefined {
+  return useSyncExternalStore(tasksStore.subscribe, () => (id ? tasksStore.get()[id] : undefined));
+}
+
+/** 某个实例的日志行。 */
+export function useInstanceLogs(instanceId: string): LogLine[] {
+  return useSyncExternalStore(logsStore.subscribe, () => logsStore.get()[instanceId] ?? NO_LOGS);
 }
 
 // ---------------------------------------------------------------------------
@@ -187,6 +281,9 @@ export async function logout(): Promise<void> {
   }
   ws.close();
   clearVersionsRetry();
+  dropPendingLogs();
+  tasksStore.replace({});
+  logsStore.replace({});
   setState(() => ({ ...initialState, authChecked: true, username: null }));
 }
 
@@ -195,6 +292,9 @@ export async function logout(): Promise<void> {
 setUnauthorizedHandler(() => {
   ws.close();
   clearVersionsRetry();
+  dropPendingLogs();
+  tasksStore.replace({});
+  logsStore.replace({});
   setState((s) => ({
     ...s,
     username: null,
@@ -202,8 +302,6 @@ setUnauthorizedHandler(() => {
     setupRequired: false,
     instances: [],
     instancesLoaded: false,
-    tasks: {},
-    logs: {},
     crash: {},
     lastUptime: {},
     accounts: null,
@@ -259,7 +357,7 @@ export async function refreshZcode(showLoading = false): Promise<void> {
 /// 主页启动面板的实例选择菜单与主按钮动作用它。单个品牌失败不影响其它品牌；
 /// 静默失败（不弹 toast）——主页面 5 秒轮询一次，报错会刷爆通知。
 export async function refreshExternal(): Promise<void> {
-  const [kimi, opencode, claudeWeb, octop, hermes, piWeb, comfy, studio, qwen, mimo, minimax, zcode] = await Promise.all([
+  const [kimi, opencode, claudeWeb, octop, hermes, piWeb, comfy, studio, infiniteCanvas, moekoe, qwen, mimo, minimax, grok, zcode] = await Promise.all([
     api.brandInstances("kimi").then((r) => r.instances).catch(() => null),
     api.brandInstances("opencode").then((r) => r.instances).catch(() => null),
     api.brandInstances("claude-web").then((r) => r.instances).catch(() => null),
@@ -268,9 +366,12 @@ export async function refreshExternal(): Promise<void> {
     api.brandInstances("pi-web").then((r) => r.instances).catch(() => null),
     api.brandInstances("comfy").then((r) => r.instances).catch(() => null),
     api.brandInstances("studio").then((r) => r.instances).catch(() => null),
+    api.brandInstances("infinite-canvas").then((r) => r.instances).catch(() => null),
+    api.brandInstances("moekoe").then((r) => r.instances).catch(() => null),
     api.brandInstances("qwen").then((r) => r.instances).catch(() => null),
     api.brandInstances("mimo").then((r) => r.instances).catch(() => null),
     api.brandInstances("minimax").then((r) => r.instances).catch(() => null),
+    api.brandInstances("grok").then((r) => r.instances).catch(() => null),
     api.zcodeInstances()
       .then((r) => ({ instances: r.instances, workspacesRoot: r.workspacesRoot }))
       .catch(() => null),
@@ -307,6 +408,8 @@ export async function refreshExternal(): Promise<void> {
   for (const [brand, list] of [
     ["comfy", comfy],
     ["studio", studio],
+    ["infinite-canvas", infiniteCanvas],
+    ["moekoe", moekoe],
   ] as const) {
     for (const i of list ?? []) {
       external.push({
@@ -320,6 +423,7 @@ export async function refreshExternal(): Promise<void> {
     ["qwen", qwen],
     ["mimo", mimo],
     ["minimax", minimax],
+    ["grok", grok],
   ] as const) {
     for (const i of list ?? []) {
       external.push({
@@ -387,12 +491,12 @@ export async function seedTasks(): Promise<void> {
   try {
     const tasks = await api.tasks();
     if (!tasks.length) return;
-    setState((s) => {
-      const merged = { ...s.tasks };
+    tasksStore.update((cur) => {
+      const merged = { ...cur };
       for (const t of tasks) {
         merged[t.id] = { ...t, seenAt: merged[t.id]?.seenAt ?? Date.now() };
       }
-      return { ...s, tasks: merged };
+      return merged;
     });
   } catch {
     // 静默失败：WS 任务事件仍会陆续到达
@@ -446,14 +550,14 @@ export async function loadModelProviders(force = false): Promise<void> {
 export async function seedLogs(instanceId: string): Promise<void> {
   try {
     const r = await api.logs(instanceId, LOG_TAIL);
-    setState((s) => {
-      if ((s.logs[instanceId]?.length ?? 0) > 0) return s;
+    logsStore.update((cur) => {
+      if ((cur[instanceId]?.length ?? 0) > 0 || pendingLogs.has(instanceId)) return cur;
       const lines: LogLine[] = r.lines.map((l) => ({
         level: l.level,
         time: l.time ?? "",
         text: l.text,
       }));
-      return { ...s, logs: { ...s.logs, [instanceId]: lines.slice(-MAX_LOG_LINES) } };
+      return { ...cur, [instanceId]: lines.slice(-MAX_LOG_LINES) };
     });
   } catch {
     // 静默失败：无历史日志也能正常展示实时流
@@ -461,7 +565,8 @@ export async function seedLogs(instanceId: string): Promise<void> {
 }
 
 export function clearLogs(instanceId: string): void {
-  setState((s) => ({ ...s, logs: { ...s.logs, [instanceId]: [] } }));
+  dropPendingLogs(instanceId);
+  logsStore.update((cur) => ({ ...cur, [instanceId]: [] }));
 }
 
 // ---------------------------------------------------------------------------
@@ -498,7 +603,7 @@ export function upsertInstance(inst: Instance): void {
  * 并发安装时进度和取消会串到别的实例上。
  */
 export function findTaskForInstance(instanceId: string): TaskRec | null {
-  const all = Object.values(getState().tasks);
+  const all = Object.values(tasksStore.get());
   if (!all.length) return null;
   const mine = all.filter((t) => t.instance === instanceId);
   const pool = mine.length > 0 ? mine : all.filter((t) => t.instance == null);
@@ -555,20 +660,16 @@ export function applyWsEvent(evt: WsEvent): void {
     case "log": {
       // 丢弃已取消订阅实例的日志（后端可能不支持 unsubscribe）
       if (!ws.hasTopic(`instance:${evt.instance}`)) break;
-      setState((s) => {
-        const cur = s.logs[evt.instance] ?? [];
-        const line: LogLine = {
-          level: evt.level,
-          time: new Date().toISOString(),
-          text: evt.line,
-        };
-        return { ...s, logs: { ...s.logs, [evt.instance]: [...cur, line].slice(-MAX_LOG_LINES) } };
+      queueLogLine(evt.instance, {
+        level: evt.level,
+        time: new Date().toISOString(),
+        text: evt.line,
       });
       break;
     }
     case "task": {
-      setState((s) => {
-        const prev = s.tasks[evt.taskId];
+      tasksStore.update((cur) => {
+        const prev = cur[evt.taskId];
         const waiting = isWaitingApproval(evt.state);
         const rec: TaskRec = {
           id: evt.taskId,
@@ -586,7 +687,7 @@ export function applyWsEvent(evt: WsEvent): void {
           result: evt.result ?? prev?.result,
           seenAt: Date.now(),
         };
-        return { ...s, tasks: { ...s.tasks, [evt.taskId]: rec } };
+        return { ...cur, [evt.taskId]: rec };
       });
       // WS task 事件可能不带 approval 详情，拉一次任务列表补齐（含 build-script keys）
       if (isWaitingApproval(evt.state)) void seedTasks();

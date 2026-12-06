@@ -58,6 +58,7 @@ public final class ServerConfigLoader {
     public static final String ENV_TRUST_FORWARDED_PROTO = "HDSL_TRUST_FORWARDED_PROTO";
     public static final String ENV_TRUSTED_PROXIES = "HDSL_TRUSTED_PROXIES";
     public static final String ENV_WEB_SHELL_ENABLED = "HDSL_WEB_SHELL_ENABLED";
+    public static final String ENV_WEB_SHELL_MOUSE_MODE = "HDSL_WEB_SHELL_MOUSE_MODE";
     public static final String ENV_DEVELOPER_GUARD = "HDSL_DEVELOPER_GUARD";
     public static final String ENV_AGENT_REMOTE_NEEDS_SESSION = "HDSL_AGENT_REMOTE_NEEDS_SESSION";
     public static final String ENV_AGENT_LOOPBACK_ONLY = "HDSL_AGENT_LOOPBACK_ONLY";
@@ -72,6 +73,7 @@ public final class ServerConfigLoader {
     public static final String ENV_MC_MAX_INSTANCES = "HDSL_MC_MAX_INSTANCES";
     public static final String ENV_MC_MAX_MEMORY_MB = "HDSL_MC_MAX_MEMORY_MB";
     public static final String ENV_MC_JAVA_PATH = "HDSL_MC_JAVA_PATH";
+    public static final String ENV_MC_ALLOW_BUNDLED_JAVA = "HDSL_MC_ALLOW_BUNDLED_JAVA";
     public static final String ENV_MEDIA_ROOT = "HDSL_MEDIA_ROOT";
     public static final String ENV_FFMPEG_PATH = "HDSL_FFMPEG_PATH";
     public static final String ENV_FFMPEG_CATALOG = "HDSL_FFMPEG_CATALOG";
@@ -87,7 +89,8 @@ public final class ServerConfigLoader {
 
     public static final String YAML_FILE_NAME = "server.yaml";
 
-    /// The data directory when `HDSL_DATA` is not set.
+    /// The data directory when neither `HDSL_DATA` nor portable mode applies: `./data`,
+    /// relative to the working directory. See [resolveDataDir] for the full order.
     public static final String DEFAULT_DATA_DIR = "./data";
 
     private ServerConfigLoader() {
@@ -105,10 +108,85 @@ public final class ServerConfigLoader {
         }
     }
 
-    /// Resolves the data directory from the environment and loads the config.
+    /// Resolves the data directory and loads the config.
+    ///
+    /// 顺序：`HDSL_DATA` → 便携模式（自包含包 / 程序目录下的 [PortableInstall#MARKER]）
+    /// → `./data`（工作目录，老行为）。选中的来源会写进日志：数据目录这种事，
+    /// 「它到底用了哪个」不该靠猜。
     public static ServerConfig load(Map<String, String> env, Logger logger) {
-        Path dataDir = Path.of(env.getOrDefault(ENV_DATA_DIR, DEFAULT_DATA_DIR)).toAbsolutePath().normalize();
+        Path dataDir = resolveDataDir(env, logger);
         return load(dataDir, env, logger);
+    }
+
+    /// 数据目录的解析顺序，见 [load(Map, Logger)]。
+    static Path resolveDataDir(Map<String, String> env, Logger logger) {
+        String explicit = env.get(ENV_DATA_DIR);
+        if (explicit != null && !explicit.isBlank()) {
+            Path dir = Path.of(explicit).toAbsolutePath().normalize();
+            logger.info("数据目录：" + dir + "（来自 " + ENV_DATA_DIR + "）");
+            return dir;
+        }
+        Path portable = PortableInstall.portableDataDir();
+        if (portable != null) {
+            Path dir = portable.toAbsolutePath().normalize();
+            if (writable(dir)) {
+                // 便携模式：整个目录拷走就是一次迁移，所以要在启动时说清楚数据在哪。
+                logger.info("数据目录：" + dir + "（便携模式，跟着程序走；设 " + ENV_DATA_DIR
+                        + " 可以改到别处）");
+                return dir;
+            }
+            // 系统级安装（Linux deb 装到 /opt、Windows 安装器默认 Program Files）
+            // 旁边是要普通用户写的：在那里落 data/ 会在第一次启动就 EACCES。
+            Path user = userDataDir();
+            if (user != null) {
+                logger.warning("安装目录不可写（" + dir + "），数据改放 " + user
+                        + "；设 " + ENV_DATA_DIR + " 可以指定别处");
+                return user;
+            }
+            logger.info("数据目录：" + dir + "（便携模式，跟着程序走；设 " + ENV_DATA_DIR
+                    + " 可以改到别处）");
+            return dir;
+        }
+        Path dir = Path.of(DEFAULT_DATA_DIR).toAbsolutePath().normalize();
+        logger.info("数据目录：" + dir + "（工作目录；程序目录下放一个 "
+                + PortableInstall.MARKER + " 可改成跟着程序走）");
+        return dir;
+    }
+
+    /// Whether the panel could create files in `dir` (creating it if needed):
+    /// an existing directory has to be writable, a missing one needs a writable
+    /// parent.
+    private static boolean writable(Path dir) {
+        try {
+            if (Files.isDirectory(dir)) {
+                return Files.isWritable(dir);
+            }
+            Path parent = dir.getParent();
+            return parent != null && Files.isDirectory(parent) && Files.isWritable(parent);
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    /// The per-user data directory used when the install directory is not
+    /// writable: `%LOCALAPPDATA%\HDSL-web` on Windows, `~/Library/Application
+    /// Support/HDSL-web` on macOS, `~/.local/share/hdsl-web` elsewhere.
+    static @Nullable Path userDataDir() {
+        String local = System.getenv("LOCALAPPDATA");
+        if (org.jackhuang.hmcl.util.platform.OperatingSystem.CURRENT_OS
+                == org.jackhuang.hmcl.util.platform.OperatingSystem.WINDOWS
+                && local != null && !local.isBlank()) {
+            return Path.of(local, "HDSL-web");
+        }
+        String home = System.getProperty("user.home");
+        if (home == null || home.isBlank()) {
+            return null;
+        }
+        if (org.jackhuang.hmcl.util.platform.OperatingSystem.CURRENT_OS
+                == org.jackhuang.hmcl.util.platform.OperatingSystem.MACOS) {
+            return Path.of(home, "Library", "Application Support", "HDSL-web");
+        }
+        return Path.of(home, ".local", "share", "hdsl-web");
     }
 
     /// Loads the configuration rooted at `dataDir`, overlaying `env`.
@@ -311,6 +389,23 @@ public final class ServerConfigLoader {
         if (webShell.containsKey("enabled")) {
             config.webShell.enabled = booleanField(webShell, "enabled");
         }
+        if (webShell.containsKey("mouse_mode")) {
+            config.webShell.mouseMode = mouseMode(stringField(webShell, "mouse_mode"), "web_shell.mouse_mode");
+        }
+        for (String key : webShell.keySet()) {
+            if (!key.equals("enabled") && !key.equals("mouse_mode")) {
+                throw new ConfigException("web_shell: unknown key `" + key
+                        + "` (only `enabled` and `mouse_mode` are accepted)");
+            }
+        }
+    }
+
+    private static TerminalMouseMode mouseMode(String value, String label) {
+        TerminalMouseMode mode = TerminalMouseMode.parse(value);
+        if (mode == null) {
+            throw new ConfigException(label + " must be `auto` or `keyboard`, got `" + value + "`");
+        }
+        return mode;
     }
 
     private static void applyDeveloperGuard(ServerConfig config, Map<String, Object> section) {
@@ -367,9 +462,16 @@ public final class ServerConfigLoader {
         if (section.containsKey("java_path")) {
             config.mc.javaPath = stringField(section, "java_path");
         }
+        if (section.containsKey("allow_bundled_java")) {
+            config.mc.allowBundledJava = booleanField(section, "allow_bundled_java");
+        }
+        if (section.containsKey("dir")) {
+            config.mc.dir = stringField(section, "dir");
+        }
         for (String key : section.keySet()) {
             switch (key) {
-                case "port_start", "port_end", "max_instances", "max_memory_mb", "java_path" -> {
+                case "port_start", "port_end", "max_instances", "max_memory_mb", "java_path",
+                        "allow_bundled_java", "dir" -> {
                 }
                 default -> throw new ConfigException("mc: unknown key `" + key + "`");
             }
@@ -614,6 +716,10 @@ public final class ServerConfigLoader {
                         + " must be `true` or `false`, got `" + value + "`");
             };
         }
+        if (env.containsKey(ENV_WEB_SHELL_MOUSE_MODE)) {
+            config.webShell.mouseMode =
+                    mouseMode(env.get(ENV_WEB_SHELL_MOUSE_MODE), ENV_WEB_SHELL_MOUSE_MODE);
+        }
         if (env.containsKey(ENV_DEVELOPER_GUARD)) {
             config.developerGuard.scope = guardScope(env.get(ENV_DEVELOPER_GUARD), ENV_DEVELOPER_GUARD);
         }
@@ -649,6 +755,15 @@ public final class ServerConfigLoader {
         }
         if (env.containsKey(ENV_MC_JAVA_PATH)) {
             config.mc.javaPath = env.get(ENV_MC_JAVA_PATH);
+        }
+        if (env.containsKey(ENV_MC_ALLOW_BUNDLED_JAVA)) {
+            String value = env.get(ENV_MC_ALLOW_BUNDLED_JAVA);
+            config.mc.allowBundledJava = switch (value) {
+                case "true" -> true;
+                case "false" -> false;
+                default -> throw new ConfigException(ENV_MC_ALLOW_BUNDLED_JAVA
+                        + " must be `true` or `false`, got `" + value + "`");
+            };
         }
         if (env.containsKey(ENV_MEDIA_ROOT)) {
             config.transcode.mediaRoot = env.get(ENV_MEDIA_ROOT);

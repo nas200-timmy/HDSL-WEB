@@ -53,6 +53,23 @@ class BrandAccountsTest {
     }
 
     @Test
+    void grokInjectsThroughItsConfigFile() {
+        assertEquals("file", BrandAccounts.mechanism(Brand.GROK));
+    }
+
+    @Test
+    void grokGetsTheKeyWithoutNeedingAModel() {
+        // Grok starts on its own default model, so an account with no model
+        // must still hand over the key; requiring one would silently drop it.
+        Map<String, String> env = BrandAccounts.environmentFor(Brand.GROK, null,
+                account("xai", "", "https://gateway.example.com/v1"));
+        assertEquals("sk-test", env.get("XAI_API_KEY"));
+        // The endpoint belongs in the config's [model.*] entry, not in
+        // GROK_XAI_API_BASE_URL (which would move the built-in grok models too).
+        assertEquals(null, env.get("GROK_XAI_API_BASE_URL"));
+    }
+
+    @Test
     void qwenPicksTheProtocolPrefix() {
         Map<String, String> openai = BrandAccounts.environmentFor(Brand.QWEN, null,
                 account("deepseek", "deepseek-chat", null));

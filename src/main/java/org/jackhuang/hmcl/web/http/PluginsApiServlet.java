@@ -59,7 +59,30 @@ public final class PluginsApiServlet extends HttpServlet {
             catalog(request, response);
             return;
         }
+        if ("/first-party".equals(path)) {
+            firstParty(response);
+            return;
+        }
         Json.error(response, HttpServletResponse.SC_NOT_FOUND, "not found");
+    }
+
+    /// The plugins this panel ships inside its own jar.
+    ///
+    /// The plugin tab lists them next to the community catalogue because they are
+    /// the only entries whose install needs no registry: the tarball is in the jar.
+    private void firstParty(HttpServletResponse response) throws IOException {
+        JsonArray plugins = new JsonArray();
+        for (org.jackhuang.hmcl.dsh.FirstPartyPlugins.Bundled bundled
+                : org.jackhuang.hmcl.dsh.FirstPartyPlugins.all()) {
+            JsonObject entry = new JsonObject();
+            entry.addProperty("packageName", bundled.name());
+            entry.addProperty("version", bundled.version());
+            entry.addProperty("bundled", true);
+            plugins.add(entry);
+        }
+        JsonObject body = new JsonObject();
+        body.add("plugins", plugins);
+        Json.write(response, body);
     }
 
     private void catalog(HttpServletRequest request, HttpServletResponse response) throws IOException {

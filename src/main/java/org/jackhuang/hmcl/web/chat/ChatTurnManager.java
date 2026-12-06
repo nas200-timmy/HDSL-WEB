@@ -105,6 +105,14 @@ public final class ChatTurnManager {
             "<\\|{1,2}\\s*DSML\\s*\\|{1,2}\\s*(?:tool_)?calls>");
     private static final Pattern DSML_BLOCK = Pattern.compile(
             "(?s)<\\|{1,2}\\s*DSML\\s*\\|{1,2}\\s*(?:tool_)?calls>.*?</\\|{1,2}\\s*DSML\\s*\\|{1,2}\\s*(?:tool_)?calls>");
+    /// 起始标记的**前缀**：标记可能被拆在多个 delta 里，尾巴停在任意位置都要认得出来。
+    private static final Pattern DSML_START_PREFIX = Pattern.compile(
+            "^<\\|{0,2}\\s*"
+                    + "(?:D(?:S(?:M(?:L)?)?)?)?\\s*"
+                    + "\\|{0,2}\\s*"
+                    + "(?:t(?:o(?:o(?:l_?)?)?)?)?"
+                    + "(?:c(?:a(?:l(?:l(?:s)?)?)?)?)?"
+                    + ">?$");
     private static final Pattern DSML_INVOKE = Pattern.compile(
             "(?s)<\\|{1,2}\\s*DSML\\s*\\|{1,2}\\s*invoke\\s+name=\"([^\"]+)\"[^>]*>(.*?)"
                     + "</\\|{1,2}\\s*DSML\\s*\\|{1,2}\\s*invoke>");
@@ -766,7 +774,11 @@ public final class ChatTurnManager {
                         round--;
                         continue;
                     }
-                    ChatProtocol.emitHttpError(response.statusCode(), response.body(), turn);
+                    // 404 最常见的原因是协议与端点配错（Anthropic 端点配 OpenAI 协议），
+                    // 服务商只回一句 "404 page not found"，把该改哪里一起带上。
+                    String hint = response.statusCode() == 404
+                            ? turn.resolved.profile().mismatchHint() : null;
+                    ChatProtocol.emitHttpError(response.statusCode(), response.body(), turn, hint);
                     return;
                 }
                 turn.upstream = response.body();
@@ -793,6 +805,7 @@ public final class ChatTurnManager {
                     recoverXmlToolCalls(turn);
                     recoverDsmlToolCalls(turn);
                     recoverGenericToolCalls(turn);
+                    releaseHeld(turn);
                     calls = List.copyOf(turn.pendingCalls);
                 }
                 boolean empty = turn.content.toString().isBlank();
@@ -969,17 +982,45 @@ public final class ChatTurnManager {
         Matcher block = DSML_BLOCK.matcher(normalized);
         if (block.find()) {
             List<ChatProtocol.ToolCall> calls = parseDsmlToolCalls(block.group(), turn.tools);
-            if (!hadCalls && !calls.isEmpty()) {
+            if (calls.isEmpty()) {
+                // 解析不出声明过的工具：这是正文里举例/讨论 DSML（比如排查这个 bug 本身），
+                // 不是调用指令。删掉会把用户要看的内容吃掉，表现为回答在示例处凭空截断。
+                return;
+            }
+            if (!hadCalls) {
                 turn.pendingCalls.addAll(calls);
             }
             replaceContent(turn, raw.substring(0, block.start()) + raw.substring(block.end()));
             return;
         }
-        // 流被截断时可能没有闭合标签：从第一个开始标记起全部丢掉，至少不让正文长出尖括号。
+        // 流被截断时可能没有闭合标签：只有真在调用声明过的工具才截，否则同样是正文。
         Matcher start = DSML_START.matcher(normalized);
-        if (start.find()) {
+        if (start.find()
+                && invokesDeclaredTool(normalized.substring(start.start()), turn.tools)) {
             replaceContent(turn, raw.substring(0, start.start()));
         }
+    }
+
+    /// invoke 的开头（不要求闭合标签）：判断截断的块里是不是真在调用声明过的工具。
+    private static final Pattern DSML_INVOKE_HEAD = Pattern.compile(
+            "<\\|{1,2}\\s*DSML\\s*\\|{1,2}\\s*invoke\\s+name=\"([^\"]+)\"");
+
+    /// 包内可见，便于单测。
+    static boolean invokesDeclaredTool(String text, List<ChatProtocol.ToolSpec> tools) {
+        java.util.Set<String> allowed = new java.util.HashSet<>();
+        for (ChatProtocol.ToolSpec tool : tools) {
+            allowed.add(tool.name());
+        }
+        if (allowed.isEmpty()) {
+            return false;
+        }
+        Matcher head = DSML_INVOKE_HEAD.matcher(normalizeDsml(text));
+        while (head.find()) {
+            if (allowed.contains(head.group(1))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static boolean looksLikeDsml(String text) {
@@ -1262,6 +1303,15 @@ public final class ChatTurnManager {
         }
         // 有些模型会把参数包成 ```json ... ```，或者干脆给一段裸文本。
         return arguments.replaceAll("(?s)```[a-zA-Z]*", "").replace("```", "").trim();
+    }
+
+    /// 模型给的是工具名（search_web / scrape_web），前端的事件用的是 kind（search/scrape）。
+    private static String toolKindOf(String name) {
+        if (name == null) return "search";
+        if (name.contains("scrape") || name.contains("read_url") || name.contains("read_link")) {
+            return "scrape";
+        }
+        return "search";
     }
 
     private void publishTool(ActiveTurn turn, String tool, String query, String status,
@@ -1975,10 +2025,51 @@ public final class ChatTurnManager {
                 return;
             }
             turn.content.append(delta);
-            turn.pendingText.append(delta);
+            // DeepSeek 系偶尔把工具调用写成 DSML 文本。轮末的 recoverDsmlToolCalls 会
+            // 把它清掉，但那时已经发出去了——所以这里边流边扣：可能是标记开头的尾巴
+            // 先不发，确认不是标记才放行。Studio 侧同款逻辑见 DsmlToolCalls。
+            turn.held.append(delta);
+            int safe = dsmlSafeEmitLength(turn.held);
+            if (safe > 0) {
+                turn.pendingText.append(turn.held, 0, safe);
+                turn.held.delete(0, safe);
+            }
             flush(turn, false);
             snapshot(turn);
         }
+    }
+
+    /**
+     * 缓冲区里可以安全发给前端的长度：从「可能是 DSML 起始标记」的位置起全部扣住。
+     * 与 Studio 的 {@code DsmlToolCalls.safeEmitLength} 同一套规则，两边必须一致——
+     * 拦截和轮末清洗用不同的匹配，就会出现「流式漏出 + 事后才清干净」。
+     */
+    static int dsmlSafeEmitLength(CharSequence buffer) {
+        String normalized = normalizeDsml(buffer.toString());
+        java.util.regex.Matcher start = DSML_START.matcher(normalized);
+        if (start.find()) {
+            return start.start();
+        }
+        for (int i = normalized.lastIndexOf('<'); i >= 0;
+             i = normalized.lastIndexOf('<', i - 1)) {
+            if (DSML_START_PREFIX.matcher(normalized.substring(i)).matches()) {
+                return i;
+            }
+        }
+        return normalized.length();
+    }
+
+    /// 轮末：扣住的尾巴要么是普通正文（补发），要么属于已被清掉的标记（丢弃）。
+    private static void releaseHeld(ActiveTurn turn) {
+        if (turn.held.length() == 0) {
+            return;
+        }
+        String tail = turn.held.toString();
+        // recover* 已经按清洗后的正文重写了 content：还以它结尾就说明不是标记。
+        if (turn.content.toString().endsWith(tail)) {
+            turn.pendingText.append(tail);
+        }
+        turn.held.setLength(0);
     }
 
     private void reasoning(ActiveTurn turn, String delta) {
@@ -2408,6 +2499,8 @@ public final class ChatTurnManager {
         final StringBuilder reasoning = new StringBuilder();
         final StringBuilder pendingText = new StringBuilder();
         final StringBuilder pendingReasoning = new StringBuilder();
+        /// 可能是 DSML 起始标记的尾巴先扣在这里，确认不是标记才发给前端。
+        final StringBuilder held = new StringBuilder();
         volatile boolean finished;
         volatile boolean cancelled;
         volatile InputStream upstream;
@@ -2483,6 +2576,16 @@ public final class ChatTurnManager {
         @Override
         public void done(String reason) {
             ChatTurnManager.this.done(this, reason);
+        }
+
+        @Override
+        public void toolPrepare(String name, int index) {
+            // 模型刚写出工具名就告诉前端：否则要等整段流结束、参数齐了才看得到，
+            // 那之前一直是「正在思考」。
+            if (name == null || name.isBlank()) {
+                return;
+            }
+            publishTool(this, toolKindOf(name), "", "preparing", null);
         }
 
         @Override

@@ -87,4 +87,46 @@ class KimiRouterPatchTest {
                 "OpenCode 的 Solid 读法保持原有补丁形状: " + patched);
         assertFalse(patched.contains("kAe("), "不引入别的形状的补丁");
     }
+
+    /// infinite-canvas 1.0.0 的主 chunk（React Router v7 的 createBrowserLocation）。
+    /// 形状取自真实 bundle：`let a=i.state?.masked,{pathname:s,search:o,hash:l}=a||r.location;`，
+    /// 全 chunk 恰好一处。同文件的 `a?{pathname:r.location.pathname,…}:void 0` 是
+    /// mask 分支的死代码，不是读法本身。
+    private static final String REACT_ROUTER_CHUNK =
+            "function Kbe(e={}){function t(r,i){let a=i.state?.masked,{pathname:s,search:o,"
+                    + "hash:l}=a||r.location;return ex(\"\",{pathname:s,search:o,hash:l})}}";
+
+    @Test
+    void theReactRouterLocationReadIsRecognisedAndUnmounted() {
+        assertTrue(InstanceProxyServlet.hasRouterPathRead(REACT_ROUTER_CHUNK));
+        String patched = new String(
+                InstanceProxyServlet.patchBrandScript(
+                        REACT_ROUTER_CHUNK.getBytes(StandardCharsets.UTF_8), "/i/abc/"),
+                StandardCharsets.UTF_8);
+        assertTrue(patched.contains(
+                        "{pathname:s,search:o,hash:l}=a||r.location;"
+                                + "s=window.__hdslUnmount?window.__hdslUnmount(s):s;"),
+                "createBrowserLocation 解构出来的 pathname 要先剥挂载: " + patched);
+    }
+
+    @Test
+    void routerStateReadsAreNotMistakenForTheLocationRead() {
+        // 路由状态对象的读取（`e.history.location.pathname`）不是创建时的
+        // window.location 解构，形状不匹配——它出现多少次都不该触发补丁。
+        String stateReads = "f(e.history.location.pathname);g(e.history.location.pathname,"
+                + "search:e.history.location.search)";
+        assertFalse(InstanceProxyServlet.hasRouterPathRead(stateReads));
+        // mask 分支的单点读取（`{pathname:r.location.pathname,…}` 在条件里）
+        // 也不能被当成读法——上一版就在这里误配过。
+        String maskBranch = "a?{pathname:r.location.pathname,search:r.location.search,"
+                + "hash:r.location.hash}:void 0";
+        assertFalse(InstanceProxyServlet.hasRouterPathRead(maskBranch));
+    }
+
+    @Test
+    void twoReactRouterLocationReadsAreNotGuessedAt() {
+        String doubled = REACT_ROUTER_CHUNK + REACT_ROUTER_CHUNK;
+        assertFalse(InstanceProxyServlet.hasRouterPathRead(doubled),
+                "形状出现两次就读不准哪处是路由初始化，必须退回 ROOT 而不是乱改");
+    }
 }

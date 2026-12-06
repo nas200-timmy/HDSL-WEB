@@ -14,10 +14,15 @@ plugins/
   dsh-acp-tui/         ← ACP 终端：面板直接启动的程序（0.1.2 起）
     package.json       bin/dsh-acp-tui.js
     src/…
+  dsh-hdsl-skin/       ← 网页皮肤：换掉 dsh 网页的配色/圆角/字体，铺面板壁纸
+    package.json       dsh.client（platform: web）+ dsh.bundle.patch
+    cordis.patch.yml   往 web 组合里插一行
+    lib/client.js      手写的浏览器 bundle（无构建、无依赖）
 ```
 
-这里只有**终端界面**。给 agent 用的面板桥（`dsh-panel-agent`）已移除：面板侧的授权接口
-（agent 密码、票、吊销）还在，agent 用面板签发的 bearer token 直接调 `/api`，不需要插件。
+这里是**界面**：两个终端（PTY 里的应用）加一个网页皮肤（浏览器里的客户端插件）。
+给 agent 用的面板桥（`dsh-panel-agent`）已移除：面板侧的授权接口（agent 密码、票、吊销）
+还在，agent 用面板签发的 bearer token 直接调 `/api`，不需要插件。
 
 
 `shared/` 不是独立包：每个 tarball 里带一份拷贝（`package/shared`），打包时的 staging

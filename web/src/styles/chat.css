@@ -2654,6 +2654,24 @@
   margin-top: 8px;
 }
 
+/* 供应商选择器里的分组：内置表（端点已验证）在前，models.dev 目录在后。 */
+.chat-provider-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.chat-provider-group-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 4px 2px 2px;
+  /* 与对话框同色：sticky 时下面的卡片不会从标题底下透出来。 */
+  background: var(--monet-surface-container-high);
+  color: var(--monet-on-surface-variant);
+  font-size: 11px;
+}
+
 .chat-provider-choice {
   display: flex;
   align-items: center;

@@ -21,9 +21,12 @@ export interface LaunchEntry {
     | "pi-web"
     | "comfy"
     | "studio"
+    | "infinite-canvas"
+    | "moekoe"
     | "qwen"
     | "mimo"
     | "minimax"
+    | "grok"
     | "zcode";
   /** kind = dsh 时的原始实例；品牌/zcode 实例为 null */
   dsh: Instance | null;
@@ -41,6 +44,8 @@ export const BRAND_LABEL: Record<string, string> = {
   "pi-web": I18N["dsh.brand.pi-web.short"],
   comfy: I18N["dsh.brand.comfy.short"],
   studio: I18N["dsh.brand.studio.short"],
+  "infinite-canvas": I18N["dsh.brand.infinite-canvas.short"],
+  moekoe: I18N["dsh.brand.moekoe.short"],
   qwen: I18N["dsh.brand.qwen.short"],
   mimo: I18N["dsh.brand.mimo.short"],
   minimax: I18N["dsh.brand.minimax.short"],

@@ -56,7 +56,8 @@ function isPresetAssistant(assistant: ChatAssistant | null | undefined): boolean
 
 type LiveBlock =
   | { kind: "thinking"; text: string }
-  | { kind: "tool"; tool?: string; query: string; provider: string; status: string; hits: number; thinkingMs?: number };
+  | { kind: "tool"; tool?: string; query: string; provider: string; status: string; hits: number;
+      thinkingMs?: number; sources?: ChatSearchHit[] };
 
 /** 流式气泡：会话还没刷新到新节点时先画在列表末尾。 */
 function LiveBubble({ assistant, text, reasoning, tool, sources, blocks }: { assistant: ChatAssistant | null; text: string; reasoning: string; tool?: { tool?: string; query: string; provider: string; status: string; hits: number }; sources?: ChatSearchHit[]; blocks?: LiveBlock[] }) {
@@ -98,10 +99,34 @@ function LiveBubble({ assistant, text, reasoning, tool, sources, blocks }: { ass
 }
 
 /** 同一次服务端工具从 running 到 done 只保留一个块；并行工具按 query 区分。 */
-function mergeLiveTool(blocks: LiveBlock[] | undefined, event: { tool?: string; query: string; provider?: string; status: string; hits?: number; thinkingMs?: number }): LiveBlock[] {
+function mergeLiveTool(blocks: LiveBlock[] | undefined, event: { tool?: string; query: string; provider?: string; status: string; hits?: number; thinkingMs?: number; sources?: { hits?: ChatSearchHit[] } }): LiveBlock[] {
   const next = [...(blocks ?? [])];
   const tool = event.tool ?? "search";
+  // 事件里的 sources 是 {query, provider, hits[]}；摊平存进块，流式时就能点开看来源，
+  // 不用等整轮结束（此前这里把 sources 丢掉了，所以中途点不开）。
+  const eventSources = event.sources?.hits ?? [];
+  // 「准备调用」：模型刚写出工具名，参数还没到。先占一个位，等 running 到了再升格，
+  // 否则从模型开始写到参数写完那几十秒里，界面上只有「正在思考」。
+  if (event.status === "preparing") {
+    next.push({
+      kind: "tool", tool, query: "", provider: event.provider ?? "",
+      status: "preparing", hits: 0, thinkingMs: event.thinkingMs,
+    });
+    return next;
+  }
   if (event.status === "running") {
+    // 有同类的「准备调用」占位就升格它，别留两条。
+    for (let i = next.length - 1; i >= 0; i--) {
+      const block = next[i];
+      if (block.kind === "tool" && block.status === "preparing"
+          && (block.tool ?? "search") === tool) {
+        next[i] = {
+          ...block, query: event.query, provider: event.provider ?? "",
+          status: "running", thinkingMs: block.thinkingMs ?? event.thinkingMs,
+        };
+        return next;
+      }
+    }
     next.push({
       kind: "tool", tool, query: event.query, provider: event.provider ?? "",
       status: event.status, hits: 0, thinkingMs: event.thinkingMs,
@@ -110,13 +135,22 @@ function mergeLiveTool(blocks: LiveBlock[] | undefined, event: { tool?: string; 
   }
   for (let i = next.length - 1; i >= 0; i--) {
     const block = next[i];
-    if (block.kind === "tool" && block.status === "running"
-        && block.query === event.query && (block.tool ?? "search") === tool) {
-      next[i] = { ...block, status: event.status, hits: event.hits ?? 0, thinkingMs: block.thinkingMs ?? event.thinkingMs };
+    if (block.kind === "tool" && (block.status === "running" || block.status === "preparing")
+        && (block.query === event.query || block.status === "preparing")
+        && (block.tool ?? "search") === tool) {
+      next[i] = {
+        ...block, query: block.query || event.query, status: event.status,
+        hits: event.hits ?? 0, thinkingMs: block.thinkingMs ?? event.thinkingMs,
+        sources: eventSources.length > 0 ? eventSources : block.sources,
+      };
       return next;
     }
   }
-  next.push({ kind: "tool", tool, query: event.query, provider: event.provider ?? "", status: event.status, hits: event.hits ?? 0, thinkingMs: event.thinkingMs });
+  next.push({
+    kind: "tool", tool, query: event.query, provider: event.provider ?? "",
+    status: event.status, hits: event.hits ?? 0, thinkingMs: event.thinkingMs,
+    sources: eventSources,
+  });
   return next;
 }
 
@@ -1320,24 +1354,22 @@ export function ChatPage() {
               className="chat-messages scroll"
             ref={scrollRef}
             onWheel={(event) => {
-              // 只有真的想往上翻（或已经离开末尾）才交出跟滚；在末尾往下滚不算。
-              const el = event.currentTarget;
-              const near = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
-              if (event.deltaY < 0 || !near) followRef.current = false;
+              // 一有上翻意图就立刻放开，不留余量——原来看的是 80px 内算「还在末尾」，
+              // 手感是先被拽回去一段才挣脱。
+              if (event.deltaY < 0) followRef.current = false;
             }}
             onTouchMove={() => {
               // 手指一动就交出跟滚，避免缓动和惯性滚动抢位置；
-              // 拖回末尾时 onScroll 会重新置 true。
+              // 拖回末尾时 onScroll 会重新接手。
               followRef.current = false;
             }}
             onScroll={(event) => {
               const el = event.currentTarget;
-              const near = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
-              // 位置正是跟滚写进去的 → 这次滚动不是用户干的，保持 follow。
+              // 位置正是跟滚写进去的 → 这次滚动不是用户干的，保持现状。
               // 旧实现在这里无条件改写 follow，平滑跟滚会被自己的事件打断。
-              if (Math.abs(el.scrollTop - expectedTopRef.current) > 2) {
-                followRef.current = near;
-              }
+              if (Math.abs(el.scrollTop - expectedTopRef.current) <= 2) return;
+              // 只要不是刚好贴底就立刻解锁；到底了才重新接手。
+              followRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 2;
             }}
           >
             {(() => {

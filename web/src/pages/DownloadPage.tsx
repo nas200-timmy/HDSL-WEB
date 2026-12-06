@@ -21,7 +21,7 @@ import { PopupItem, PopupMenu } from "../components/PopupMenu";
 import { SubSideBar } from "../components/SideBar";
 import { VersionListIcon } from "../components/VersionListIcon";
 import { I18N } from "../i18n";
-import { loadVersions, refreshInstances, seedTasks, toast, useAppState } from "../store";
+import { loadVersions, refreshInstances, seedTasks, toast, useAppState, useTask } from "../store";
 import type { ExportRecord, MarketPack, PluginCatalogItem, VersionInfo } from "../types";
 import {
   channelLabel,
@@ -243,7 +243,6 @@ function VersionRow({ v, onClick }: { v: VersionInfo; onClick: () => void }) {
 
 function ModpackTab() {
   const nav = useNavigate();
-  const s = useAppState();
   const [packs, setPacks] = useState<MarketPack[] | null>(null);
   const [loading, setLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -296,7 +295,7 @@ function ModpackTab() {
     void refreshInstances(false);
   }, [loadMarket, loadExports]);
 
-  const installTask = installTaskId ? s.tasks[installTaskId] : undefined;
+  const installTask = useTask(installTaskId);
 
   // 市场安装任务终态：成功 → toast + 跳新实例详情
   useEffect(() => {
@@ -608,6 +607,140 @@ function PackAvatar({ pack, size = 32 }: { pack: MarketPack; size?: number }) {
  * 插件：/api/plugins/catalog，安装到实例
  * ------------------------------------------------------------------------- */
 
+/// 面板精选的 UI / 皮肤插件：一键装到选中的实例（web profile）。
+///
+/// 第一方皮肤从面板 jar 里出（`/plugins/first-party`），其余走 npm registry
+/// 或 GitHub 的 codeload tarball——后者在这类网络里比 git 传输可靠。
+const RECOMMENDED_UI: {
+  key: string;
+  name: string;
+  description: string;
+  spec: string;
+  firstParty?: boolean;
+}[] = [
+  {
+    key: "skin",
+    name: "HDSL 皮肤（第一方）",
+    description: "种子色、面板壁纸、鲸鱼顶栏——把 dsh 网页换成面板观感。",
+    spec: "@nas200-timmy/dsh-hdsl-skin",
+    firstParty: true,
+  },
+  {
+    key: "beautify",
+    name: "大肥鱼美化 UI",
+    description: "玻璃材质、独立明暗主题、图片/视频/HTML 背景与粒子。",
+    spec: "https://codeload.github.com/AumiSatori/dsh-ui-beautify/tar.gz/refs/heads/main",
+  },
+  {
+    key: "islands",
+    name: "Islands UI",
+    description: "浮岛式工作台皮肤：圆角面板、发丝线间隙、深色模式。",
+    spec: "dsh-islands-ui@1.3.0",
+  },
+  {
+    key: "glass",
+    name: "液态玻璃",
+    description: "液态玻璃质感，可与壁纸联动（当前适配深色）。",
+    spec: "dsh-plugin-liquid-glass@0.1.81",
+  },
+  {
+    key: "beauticode",
+    name: "beautiCode 背景",
+    description: "本地图片 / MP4 背景、命名主题与 /bg 命令。",
+    spec: "beauticode-dsh@1.0.32",
+  },
+];
+
+function RecommendedPlugins({ presetInstance }: { presetInstance: string }) {
+  const s = useAppState();
+  const [busy, setBusy] = useState<string | null>(null);
+  const installable = useMemo(
+    () => s.instances.filter((i) => normState(i.state) !== "NOT_INSTALLED"),
+    [s.instances],
+  );
+  const [target, setTarget] = useState("");
+  const instance = installable.some((i) => i.id === target)
+    ? target
+    : installable.some((i) => i.id === presetInstance)
+      ? presetInstance
+      : (installable[0]?.id ?? "");
+
+  const install = async (item: (typeof RECOMMENDED_UI)[number]) => {
+    if (!instance || busy) return;
+    setBusy(item.key);
+    try {
+      const r = item.firstParty
+        ? await api.installFirstPartyPlugin(instance, item.spec)
+        : await api.installPlugins(instance, [item.spec]);
+      void seedTasks();
+      const inst = installable.find((i) => i.id === instance);
+      toast(
+        "success",
+        `已提交「${item.name}」的安装任务${inst ? `（${inst.name}）` : ""}，任务 ${r.taskId}`,
+      );
+    } catch (e) {
+      toast("error", `安装失败：${errMsg(e)}`);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <div className="card" style={{ padding: 12, display: "flex", flexDirection: "column", gap: 10 }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+        <strong style={{ fontSize: 14 }}>推荐（一键安装）</strong>
+        <span style={{ color: "var(--monet-on-surface-variant)", fontSize: 12 }}>
+          第一方皮肤与精选 UI，装进实例的 web profile 后重启实例生效
+        </span>
+        <span style={{ flex: 1 }} />
+        <select
+          className="input"
+          style={{ width: 200 }}
+          value={instance}
+          onChange={(e) => setTarget(e.target.value)}
+        >
+          {installable.length === 0 ? <option value="">没有已安装的实例</option> : null}
+          {installable.map((i) => (
+            <option key={i.id} value={i.id}>
+              {i.name}
+            </option>
+          ))}
+        </select>
+      </div>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(240px, 1fr))", gap: 8 }}>
+        {RECOMMENDED_UI.map((item) => (
+          <div
+            key={item.key}
+            style={{
+              border: "1px solid var(--monet-outline-variant)",
+              borderRadius: 6,
+              padding: 10,
+              display: "flex",
+              flexDirection: "column",
+              gap: 6,
+              background: "var(--monet-surface-container-low-transparent-80)",
+            }}
+          >
+            <strong style={{ fontSize: 13 }}>{item.name}</strong>
+            <span style={{ fontSize: 12, color: "var(--monet-on-surface-variant)", lineHeight: 1.5 }}>
+              {item.description}
+            </span>
+            <div style={{ marginTop: "auto" }}>
+              <button
+                className="btn btn-raised ripple-host"
+                disabled={!instance || busy !== null}
+                onClick={() => void install(item)}
+              >
+                {busy === item.key ? "正在提交…" : "安装"}
+              </button>
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 function PluginTab() {
   const [searchParams] = useSearchParams();
   const presetInstance = searchParams.get("instance") ?? "";
@@ -701,6 +834,7 @@ function PluginTab() {
 
   return (
     <>
+      <RecommendedPlugins presetInstance={presetInstance} />
       <div className="card filter-bar">
         <span className="filter-label">名称</span>
         <input

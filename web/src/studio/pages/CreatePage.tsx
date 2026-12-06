@@ -1,9 +1,15 @@
 // Studio 创作页——面板聊天布局：左侧会话栏、右侧消息流、底部结构化输入条。
 // 输入条保留旧 Studio 的“画幅 / 张数 / 草稿正式 / 估价”，分段控件沿用面板样式。
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { StudioSecondary, useStudio, useStudioMobile } from "../StudioContext";
+import { ChatAvatar, useChatAvatars } from "../ChatAvatar";
+import {
+  ToolApprovalDock,
+  type ApprovalChoice,
+  type ToolApprovalRequest,
+} from "../ToolApprovalDock";
 import {
   assetList,
   fmtCents,
@@ -26,13 +32,21 @@ import {
   uploadChatAttachment,
 } from "../studioApi";
 import type {
-  ChatAttachment, ChatModelCapabilities, ChatModelInfo, ChatSearchHit,
+  ChatAttachment, ChatModelCapabilities, ChatModelInfo, ChatSearchHit, ChatSearchStatus,
 } from "../../types";
+import { api as panelApi } from "../../api";
 import {
   isJobArtifact, jobMediaGroups, mediaFromAssets, messageMedia,
   type JobMedia, type JobMediaGroup,
 } from "../jobMedia";
 import { MediaViewer, type MediaViewerItem } from "../MediaViewer";
+import { MediaModelPicker, type MediaModelOption } from "../MediaModelPicker";
+import { ShellStep, shellCommandSummary, shellStepState } from "../ShellStep";
+import { copyText, markdownToPlainText } from "../copyText";
+import {
+  AssistantTimeline, dropUnstartedTools, parseTimeline, prepareTimelineTool,
+  pushTimelineText, settleTimelineTool, startTimelineTool, type TimelineEntry,
+} from "../AssistantTimeline";
 import { AttachmentChips } from "../../pages/chat/AttachmentChips";
 import { AttachmentPreview } from "../../pages/chat/AttachmentPreview";
 import { readAttachmentPreview } from "../../pages/chat/attachmentPreviewSetting";
@@ -55,7 +69,7 @@ import {
   StyleIcon,
   TuneIcon,
 } from "../../components/icons";
-import { PopupItem, PopupMenu } from "../../components/PopupMenu";
+import { PopupItem, PopupMenu, PopupSep } from "../../components/PopupMenu";
 import { Markdown } from "../../pages/chat/Markdown";
 import { ModelPicker, type ModelGroup } from "../../pages/chat/ModelPicker";
 
@@ -82,7 +96,14 @@ interface DisplayMessage {
   reasoning?: string;
   /// 同一消息里的待审批任务合成一张卡；逐条批准/拒绝后从这里移除。
   approvals?: ApprovalTask[];
-  tools?: { name: string; result: Record<string, unknown> }[];
+  /// pending=true 表示这一步刚开始跑（tool_start 到了、结果还没回来）：
+  /// 让它先出现在时间线上，别等跑完才冒出来。
+  tools?: { name: string; result: Record<string, unknown>; pending?: boolean;
+            args?: Record<string, unknown> }[];
+  /// 工具轮次进度（第几轮 / 上限）：长排查时让用户知道还在跑，不是卡死。
+  round?: { round: number; max: number };
+  /// 正文/思考/工具按发生顺序的时间线；有它就按交错方式渲染。
+  timeline?: TimelineEntry[];
   /// 输入条附件（图片/视频/文本）与这条消息的关联；刷新后由服务端读回。
   attachments?: ChatAttachment[];
   images?: string[];
@@ -152,6 +173,18 @@ function searchSourcesOf(
     }
   }
   return out;
+}
+
+/// 本轮搜索用的服务商（博查 / DeepSeek…），来自 web_search 结果里的 providerName。
+function searchProviderOf(
+  tools?: { name: string; result: Record<string, unknown> }[]
+): string | null {
+  for (const tool of tools ?? []) {
+    if (tool.name !== "web_search" && tool.name !== "search_web") continue;
+    const name = tool.result?.providerName ?? tool.result?.provider;
+    if (typeof name === "string" && name) return name;
+  }
+  return null;
 }
 
 /// 与面板 MessageItem 同一套引用替换：短 id / 展示序号都能落到真实 URL。
@@ -440,8 +473,21 @@ export default function StudioCreatePage() {
   const navigate = useNavigate();
   const isMobile = useStudioMobile();
 
+  // 联网搜索用的是面板的服务：读一次状态，让开关能说清搜的是哪家、配没配 key。
+  useEffect(() => {
+    let alive = true;
+    panelApi.chat
+      .searchStatus()
+      .then((status) => { if (alive) setSearchStatus(status); })
+      .catch(() => { if (alive) setSearchStatus(null); });
+    return () => { alive = false; };
+  }, []);
+
   const [sessions, setSessions] = useState<ChatSession[]>([]);
   const [sessionId, setSessionId] = useState<string | null>(null);
+  /// 面板「聊天设置 → 联网搜索」的状态：用哪个服务商、配没配 key。
+  /// Studio 自己不管搜索 key，这里只读出来告诉用户搜的是什么。
+  const [searchStatus, setSearchStatus] = useState<ChatSearchStatus | null>(null);
   /// 手机端：生成参数收进右侧滑出抽屉。
   const [paramsOpen, setParamsOpen] = useState(false);
   /// 消息里的图片/视频用与素材页同一个全屏查看器打开。
@@ -453,10 +499,21 @@ export default function StudioCreatePage() {
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   /// 会话级联网搜索开关；agent 在这个会话里据此看到 web_search。
   const [webSearch, setWebSearch] = useState(false);
+  /// 这一轮用哪个搜索源；null = 跟随面板默认。与面板聊天一样按请求带，不落会话库。
+  const [searchProvider, setSearchProvider] = useState<string | null>(
+    () => localStorage.getItem("studio.searchProvider") || null
+  );
+  const [searchMenu, setSearchMenu] = useState<HTMLElement | null>(null);
   const [messages, setMessages] = useState<DisplayMessage[]>([]);
   const [directHistory, setDirectHistory] = useState<DisplayMessage[]>([]);
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
+  /// 这一轮不是本页面发起的（刷新/换设备进来的）：服务端还在跑，跟着读。
+  const [remoteStreaming, setRemoteStreaming] = useState(false);
+  /// 等人工授权的工具调用（shell 敏感命令）。卡在输入框上方，键盘可全程操作。
+  const [toolApprovals, setToolApprovals] = useState<ToolApprovalRequest[]>([]);
+  /// 聊天头像（美术 agent / 你）：没设就画默认图标与「你」。
+  const { avatarState } = useChatAvatars(api);
   /// 正在提交批准/拒绝的任务 id：按钮据此禁用，避免连点重复请求。
   const [approvalBusy, setApprovalBusy] = useState<Set<string>>(new Set());
   const [mode, setMode] = useState<"image" | "video">("image");
@@ -510,6 +567,12 @@ export default function StudioCreatePage() {
   /// 直出的「已停止」消息只落库一次，避免停止与轮询回调重复写入。
   const stoppedPersisted = useRef<Set<string>>(new Set());
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  /// 跟滚开关：用户往上翻就交出滚动权，拖回末尾才恢复；流式期间不再硬拽。
+  const followRef = useRef(true);
+  /// 跟滚写入的 scrollTop：onScroll 里用它区分「程序跟滚」和「用户滚动」。
+  const expectedTopRef = useRef(0);
+  /// 上次内容高度：收缩（思考/工具组收起）时当帧贴底，修正在 paint 之前完成。
+  const lastHeightRef = useRef(0);
   const fileRef = useRef<HTMLInputElement | null>(null);
   /// 直出新建的会话要跳过紧接着的那次消息重载：本地已经先把用户消息和
   /// 「已提交」占位画出来了，而服务端此刻可能才只写了一条用户消息。
@@ -694,6 +757,7 @@ export default function StudioCreatePage() {
         .filter((m) => m.role === "user" || m.role === "assistant")
         .map((m) => {
           const tools = parseTools(m.toolCalls);
+          const timeline = parseTimeline(m.toolCalls);
           const media = extractMedia(tools);
           const direct = parseDirectMarker(m.toolCalls);
           // 服务端落库的附件关联：刷新/切会话后气泡里仍有缩略图。
@@ -798,6 +862,7 @@ export default function StudioCreatePage() {
             content,
             reasoning: m.reasoning ?? undefined,
             tools: tools.length > 0 ? tools : undefined,
+            timeline: timeline ?? undefined,
             attachments: attachments.length > 0 ? attachments : undefined,
             images: images.length > 0 ? images : undefined,
             videos: videos.length > 0 ? videos : undefined,
@@ -814,10 +879,55 @@ export default function StudioCreatePage() {
     try {
       const detail = await api.get<ChatSessionDetail>(`chat/conversations/${id}`);
       applySessionDetail(detail);
+      setRemoteStreaming(detail.streaming === true);
     } catch {
       setMessages([]);
+      setRemoteStreaming(false);
     }
   };
+
+  /// 把用户的选择送回后端；成功才把卡撤掉，失败留着让用户重试（agent 还在等）。
+  const resolveToolApproval = async (
+    item: ToolApprovalRequest, choice: ApprovalChoice, reason: string
+  ) => {
+    const approve = choice === 1 || choice === 2;
+    try {
+      await api.post(`approvals/${item.id}/${approve ? "approve" : "reject"}`, {
+        // 2 = 本会话同意（与 Kimi Code TUI 一致）；后端另有 "turn" 这一档，界面没用到。
+        scope: choice === 2 ? "session" : "",
+        feedback: choice === 4 ? reason : "",
+      });
+      setToolApprovals((prev) => prev.filter((entry) => entry.id !== item.id));
+      // 焦点还给输入框，接着打字。
+      composerRef.current?.focus();
+    } catch {
+      // 卡留着：agent 仍在等这个决定，撤掉就成了永久挂起。
+    }
+  };
+
+  /// 刷新后找回还挂着的审批：SSE 断了，但服务端那边还在等。
+  const refreshToolApprovals = async () => {
+    try {
+      const res = await api.get<{ approvals?: ToolApprovalRequest[] }>("approvals");
+      setToolApprovals(Array.isArray(res.approvals) ? res.approvals : []);
+    } catch {
+      /* 实例没起时忽略 */
+    }
+  };
+
+  // 刷新时这一轮还在服务端跑：内容是边流边落库的，跟着读就能看到它继续长，
+  // 而不是停在刷新那一刻（以前刷新等于把流式内容整段丢掉）。
+  useEffect(() => {
+    // 本页面自己发起了新一轮就停手：否则轮询会用服务端快照盖掉本地正在流的消息。
+    if (!remoteStreaming || !sessionId || sending) return;
+    const timer = window.setInterval(() => {
+      void reloadSession(sessionId);
+      void refreshToolApprovals();
+    }, 1500);
+    return () => window.clearInterval(timer);
+    // reloadSession 只依赖 api；这里只要「还在跑 + 哪个会话」变化时重启。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [remoteStreaming, sessionId, sending]);
 
   useEffect(() => {
     if (!sessionId) {
@@ -834,10 +944,54 @@ export default function StudioCreatePage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionId, api]);
 
+  // 切会话/加载历史后要落在最新消息：重置跟滚，滚动交给下面的 effect。
   useEffect(() => {
+    followRef.current = true;
+    // 审批卡属于具体那一轮；换会话先清掉，还在跑的话轮询会把它找回来。
+    setToolApprovals([]);
+  }, [sessionId]);
+
+  // 内容收缩（思考/工具组收起、快照替换）时当帧贴底：修正在 paint 之前完成，
+  // 用户看不到「先被顶上去、再滑回尾巴」。流式增长交给下面的 rAF 缓动。
+  useLayoutEffect(() => {
     const el = scrollRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [messages]);
+    if (!el) return;
+    const height = el.scrollHeight;
+    const shrank = height < lastHeightRef.current;
+    lastHeightRef.current = height;
+    if (!followRef.current) return;
+    if (!shrank && sending) return;
+    el.scrollTop = el.scrollHeight;
+    expectedTopRef.current = el.scrollTop;
+  }, [messages, sending]);
+
+  // 流式跟滚：只有用户没上翻时，才用 rAF 缓动追尾巴；缩回去（块收起）也平滑
+  // 拉回末尾。不用 scroll-behavior: smooth —— 每次 delta 都会重启动画，动画自己
+  // 的 scroll 事件又会被当成用户滚动，跟滚于是时断时续，表现为上下拉扯。
+  useEffect(() => {
+    if (!sending) return;
+    let frame = 0;
+    const tick = () => {
+      const el = scrollRef.current;
+      if (el && followRef.current) {
+        const distance = el.scrollHeight - el.clientHeight - el.scrollTop;
+        if (distance > 0.5) {
+          // 越近步长越小，最后一段平滑收尾；最小 1px，避免长尾停在半路。
+          el.scrollTop += Math.max(1, distance * 0.35);
+          expectedTopRef.current = el.scrollTop;
+        } else if (distance < -0.5) {
+          // 内容缩回去了（思考/工具组收起），平滑拉回末尾，别硬跳。
+          el.scrollTop += distance * 0.35;
+          expectedTopRef.current = el.scrollTop;
+        }
+      }
+      frame = requestAnimationFrame(tick);
+    };
+    frame = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(frame);
+    // 只在「有没有在流」时起停；delta 不需要重启循环。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sending]);
 
   // 预估价：选了媒体模型才问供应商
   useEffect(() => {
@@ -996,6 +1150,38 @@ export default function StudioCreatePage() {
   };
 
   // ------------------------------------------------------------ 交互
+
+  /// 联网搜索用的是面板的哪个服务商：providers 里有中文名，退化时用 id。
+  const activeSearchProvider = searchProvider ?? searchStatus?.provider ?? null;
+  const searchProviderName = searchStatus
+    ? searchStatus.providers?.find((item) => item.id === activeSearchProvider)?.name
+      ?? activeSearchProvider
+    : null;
+  const searchToggleTitle = searchStatus == null
+    ? "联网搜索：走面板「聊天设置 → 联网搜索」的服务与 key"
+    : !searchStatus.configured
+      ? `联网搜索未配置：${searchProviderName ?? "面板搜索"} 还没有 key，`
+        + "到面板「聊天设置 → 联网搜索」填一个才能搜"
+      : webSearch
+        ? `当前搜索源：${searchProviderName}（最多 ${searchStatus.maxResults} 条）；`
+          + "点击更换或关闭"
+        : `开启联网搜索：agent 走${searchProviderName}搜索（最多 `
+          + `${searchStatus.maxResults} 条）`;
+
+  /// 选一个搜索源：记住选择并确保开关是开的。null = 关闭联网搜索。
+  const pickSearchProvider = (id: string | null) => {
+    if (id === null) {
+      if (webSearch) toggleWebSearch();
+      return;
+    }
+    setSearchProvider(id);
+    try {
+      localStorage.setItem("studio.searchProvider", id);
+    } catch {
+      /* 存储被禁用也不影响本次选择 */
+    }
+    if (!webSearch) toggleWebSearch();
+  };
 
   /// 联网搜索开关：立即更新 UI；已有会话时落库，失败回滚并说明原因。
   const toggleWebSearch = () => {
@@ -1279,6 +1465,9 @@ export default function StudioCreatePage() {
       return;
     }
     setSending(true);
+    setRemoteStreaming(false);
+    // 新一轮开始：恢复跟滚。
+    followRef.current = true;
     activeRef.current = {
       kind: "direct", msgId: asstId, conversationId: options.conversationId ?? sessionId,
     };
@@ -1449,6 +1638,10 @@ export default function StudioCreatePage() {
     options: { appendUser: boolean; conversationId: string | null }
   ) => {
     setSending(true);
+    // 本页面接管这一轮：别再按「服务端还在跑」去轮询。
+    setRemoteStreaming(false);
+    // 新一轮开始：恢复跟滚，让用户看到这条回复从头往下长。
+    followRef.current = true;
     const asstId = `assistant-${Date.now()}`;
     const attachmentBodies = outgoingAttachments.map(attachmentPayload);
     setMessages((prev) => [
@@ -1484,6 +1677,8 @@ export default function StudioCreatePage() {
           n: mode === "image" ? count : undefined,
           quality,
           webSearch,
+          // 没选就传 undefined，面板按它自己的默认服务商搜。
+          searchProvider: webSearch ? searchProvider ?? undefined : undefined,
           ...(!options.appendUser ? { regenerate: true } : {}),
           ...(references.length > 0 ? { references } : {}),
           ...(attachmentBodies.length > 0 ? { attachments: attachmentBodies } : {}),
@@ -1497,6 +1692,13 @@ export default function StudioCreatePage() {
             return;
           }
           if (event === "reasoning" && typeof d.text === "string") {
+            const delta = d.text;
+            setMessages((prev) => {
+              const last = prev[prev.length - 1];
+              if (last?.role !== "assistant") return prev;
+              return [...prev.slice(0, -1),
+                { ...last, timeline: pushTimelineText(last.timeline ?? [], "thinking", delta) }];
+            });
             setMessages((prev) => {
               const last = prev[prev.length - 1];
               if (last?.role !== "assistant") return prev;
@@ -1505,6 +1707,13 @@ export default function StudioCreatePage() {
             return;
           }
           if (event === "delta" && typeof d.text === "string") {
+            const delta = d.text;
+            setMessages((prev) => {
+              const last = prev[prev.length - 1];
+              if (last?.role !== "assistant") return prev;
+              return [...prev.slice(0, -1),
+                { ...last, timeline: pushTimelineText(last.timeline ?? [], "text", delta) }];
+            });
             setMessages((prev) => {
               const last = prev[prev.length - 1];
               if (last?.role !== "assistant") return prev;
@@ -1512,12 +1721,28 @@ export default function StudioCreatePage() {
             });
             return;
           }
+          if (event === "round") {
+            const round = typeof d.round === "number" ? d.round : null;
+            const max = typeof d.max === "number" ? d.max : null;
+            if (round != null && max != null) {
+              setMessages((prev) => {
+                const last = prev[prev.length - 1];
+                if (last?.role !== "assistant") return prev;
+                return [...prev.slice(0, -1), { ...last, round: { round, max } }];
+              });
+            }
+            return;
+          }
           if (event === "error") {
             const message = typeof d.message === "string" ? d.message : "生成失败";
             setMessages((prev) => {
               const last = prev[prev.length - 1];
               if (last?.role !== "assistant") return prev;
-              return [...prev.slice(0, -1), { ...last, content: `生成失败：${message}` }];
+              return [...prev.slice(0, -1), {
+                ...last,
+                content: `生成失败：${message}`,
+                timeline: last.timeline ? dropUnstartedTools(last.timeline) : undefined,
+              }];
             });
             return;
           }
@@ -1553,32 +1778,96 @@ export default function StudioCreatePage() {
             pollJobMedia(asstId, jobId);
             return;
           }
-          if (event === "tool" && d.tool) {
-            const tool = d.tool as { name: string; result: Record<string, unknown> };
+          if (event === "tool_approval" && typeof d.id === "string") {
+            // 工具挂起等授权：弹卡，等用户选完再 POST 回 /api/approvals。
+            const request = d as unknown as ToolApprovalRequest;
+            setToolApprovals((prev) => prev.some((item) => item.id === request.id)
+              ? prev : [...prev, request]);
+            return;
+          }
+          if (event === "tool_prepare" && typeof d.name === "string") {
+            const name = d.name;
+            setMessages((prev) => {
+              const last = prev[prev.length - 1];
+              if (last?.role !== "assistant") return prev;
+              return [...prev.slice(0, -1),
+                { ...last, timeline: prepareTimelineTool(last.timeline ?? [], name) }];
+            });
+            return;
+          }
+          if (event === "tool_start") {
+            // 后端发的是扁平的 {name, args}（ChatServlet.send 直接写 data），
+            // 不是 {tool:{...}}。此前判 d.tool 从来没成立过，这个事件一直是死的。
+            const started = ((d as { tool?: unknown }).tool ?? d) as
+              { name?: string; args?: Record<string, unknown> };
+            if (typeof started.name !== "string") return;
+            setMessages((prev) => {
+              const last = prev[prev.length - 1];
+              if (last?.role !== "assistant") return prev;
+              return [
+                ...prev.slice(0, -1),
+                {
+                  ...last,
+                  tools: [...(last.tools ?? []),
+                    { name: started.name as string, result: {}, pending: true,
+                      args: started.args }],
+                  timeline: startTimelineTool(
+                    last.timeline ?? [], started.name as string, started.args),
+                },
+              ];
+            });
+            return;
+          }
+          if (event === "tool") {
+            // 同上：扁平的 {name, result, ms}。这个事件此前也一直是死的，
+            // 步骤全靠一轮结束后 reloadSession 从库里读回来才显示。
+            const tool = ((d as { tool?: unknown }).tool ?? d) as {
+              name?: string; result?: Record<string, unknown>; ms?: number;
+            };
+            if (typeof tool.name !== "string" || !tool.result) return;
+            const toolResult = tool.result;
+            const toolName = tool.name;
             // media_model 切换会写会话字段；输入条立即跟着切，后续发送就用新模型。
-            if (tool.name === "media_model" && tool.result?.updated === true) {
-              const provider = typeof tool.result.provider === "string"
-                ? tool.result.provider : null;
-              const model = typeof tool.result.model === "string" ? tool.result.model : null;
-              const kind = typeof tool.result.kind === "string" ? tool.result.kind : null;
+            if (toolName === "media_model" && toolResult.updated === true) {
+              const provider = typeof toolResult.provider === "string"
+                ? toolResult.provider : null;
+              const model = typeof toolResult.model === "string" ? toolResult.model : null;
+              const kind = typeof toolResult.kind === "string" ? toolResult.kind : null;
               if (provider && model) {
                 setMediaPick(`${provider}|${model}`);
                 if (kind === "video") setMode("video");
                 else if (kind === "image") setMode("image");
               }
             }
-            const jobId = typeof tool.result?.jobId === "string" ? tool.result.jobId : null;
+            const jobId = typeof toolResult.jobId === "string" ? toolResult.jobId : null;
             if (jobId) pollJobMedia(asstId, jobId);
             setMessages((prev) => {
               const last = prev[prev.length - 1];
               if (last?.role !== "assistant") return prev;
-              const tools = [...(last.tools ?? []), tool];
+              // tool_start 已经放过一条 pending，这里把它落成结果；
+              // 没有对应的 pending（旧后端/漏事件）就照常追加。
+              const existing = [...(last.tools ?? [])];
+              // 从后往前找同名的 pending 步骤（findLastIndex 不在当前的 lib target 里）。
+              let pendingAt = -1;
+              for (let i = existing.length - 1; i >= 0; i--) {
+                if (existing[i].pending === true && existing[i].name === toolName) {
+                  pendingAt = i;
+                  break;
+                }
+              }
+              const tools = pendingAt >= 0
+                ? existing.map((item, index) => index === pendingAt
+                    ? { ...item, result: toolResult, pending: false }
+                    : item)
+                : [...existing, { name: toolName, result: toolResult }];
               const media = extractMedia(tools);
               return [
                 ...prev.slice(0, -1),
                 {
                   ...last,
                   tools,
+                  timeline: settleTimelineTool(
+                    last.timeline ?? [], toolName, toolResult, tool.ms),
                   // 工具结果只带 jobId；这里记下任务归属，产物由轮询按 jobId 归组。
                   jobIds: jobId && !(last.jobIds ?? []).includes(jobId)
                     ? [...(last.jobIds ?? []), jobId]
@@ -1606,6 +1895,9 @@ export default function StudioCreatePage() {
       setSending(false);
       abortRef.current = null;
       if (activeRef.current?.msgId === asstId) activeRef.current = null;
+      // 模型流了工具名但最后没执行的（中断/截断），别让「准备调用」一直转圈。
+      setMessages((prev) => prev.map((m) => m.id === asstId && m.timeline
+        ? { ...m, timeline: dropUnstartedTools(m.timeline) } : m));
       void loadSessions();
       // 正常结束后把本地乐观消息换成服务端 id，撤回/分叉/重新生成才拿得到真 id。
       if (!stoppedMessages.current.has(asstId) && activeConversationId) {
@@ -1774,7 +2066,7 @@ export default function StudioCreatePage() {
 
   // 图片/视频模型分开列：当前是图片创作就只给图片模型，视频创作只给视频模型，
   // 避免「进了视频创作还在挑图片模型」。
-  const allMediaModels = providers.flatMap((provider) => {
+  const allMediaModels: MediaModelOption[] = providers.flatMap((provider) => {
     const pulledImage = (provider.pulled ?? []).filter((model) => model.kind === "image");
     const pulledVideo = (provider.pulled ?? []).filter((model) => model.kind === "video");
     const imageIds = pulledImage.length > 0
@@ -1786,12 +2078,16 @@ export default function StudioCreatePage() {
     return [
       ...imageIds.map((id) => ({
         key: `${provider.id}|${id}`,
-        label: `${providerLabel(provider.id)} / ${id} · 图片`,
+        provider: provider.id,
+        providerLabel: providerLabel(provider.id),
+        model: id,
         kind: "image" as const,
       })),
       ...videoIds.map((id) => ({
         key: `${provider.id}|${id}`,
-        label: `${providerLabel(provider.id)} / ${id} · 视频`,
+        provider: provider.id,
+        providerLabel: providerLabel(provider.id),
+        model: id,
         kind: "video" as const,
       })),
     ];
@@ -1825,7 +2121,9 @@ export default function StudioCreatePage() {
     const jobId = msg.id.replace(/^hist-[ua]-/, "");
     return !persistedDirectJobs.has(jobId);
   });
-  const shownMessages = messages.length > 0 ? messages : fallbackMessages;
+  // 兜底只给「还没选会话」的落地页。directHistory 是跨会话的全局任务记录，
+  // 一旦选中会话（尤其是刚新建的空会话）还拿它顶上，上一轮的直出就会串进来。
+  const shownMessages = messages.length > 0 ? messages : (sessionId ? [] : fallbackMessages);
   const lastMessage = messages[messages.length - 1];
   /// 只有最后一条 assistant 才显示「重新生成 / 撤回」；历史消息只给分叉菜单。
   const lastAssistantId = lastMessage?.role === "assistant" ? lastMessage.id : null;
@@ -1973,25 +2271,21 @@ export default function StudioCreatePage() {
     setMessageViewer({ items, index });
   };
 
-  /// 用户消息操作行：复制、编辑、重新生成/撤回、更多/删除。
-  const copyMessageText = async (msg: DisplayMessage) => {
-    const value = msg.content ?? "";
+  /// 复制一条消息。format=markdown 给原文（ai 回复本身就是 markdown），
+  /// format=text 剥掉排版记号，方便直接贴进纯文本的地方。
+  const copyMessageText = async (msg: DisplayMessage, format: "markdown" | "text" = "markdown") => {
+    const raw = msg.content ?? "";
+    const value = format === "text" ? markdownToPlainText(raw) : raw;
+    if (value.trim() === "") {
+      setActionError("这条消息没有可复制的文字");
+      return;
+    }
     try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(value);
-      } else {
-        const area = document.createElement("textarea");
-        area.value = value;
-        area.style.position = "fixed";
-        area.style.opacity = "0";
-        document.body.appendChild(area);
-        area.select();
-        document.execCommand("copy");
-        area.remove();
-      }
-      setCopiedMessageId(msg.id);
+      await copyText(value);
+      const key = `${msg.id}|${format}`;
+      setCopiedMessageId(key);
       const timer = window.setTimeout(() => {
-        setCopiedMessageId((current) => (current === msg.id ? null : current));
+        setCopiedMessageId((current) => (current === key ? null : current));
       }, 1500);
       timers.current.push(timer);
     } catch {
@@ -2262,7 +2556,28 @@ export default function StudioCreatePage() {
       </StudioSecondary>
 
       <div className="studio-create">
-        <div className="chat-scroll" ref={scrollRef} style={{ flex: 1, overflow: "auto", padding: "16px 0" }}>
+        <div
+          className="chat-scroll"
+          ref={scrollRef}
+          style={{ flex: 1, overflow: "auto", padding: "16px 0" }}
+          onWheel={(event) => {
+            // 一有上翻意图就立刻放开，不留余量——原来看的是 80px 内算「还在末尾」，
+            // 手感是先被拽回去一段才挣脱。
+            if (event.deltaY < 0) followRef.current = false;
+          }}
+          onTouchMove={() => {
+            // 手指一动就交出跟滚，避免缓动和惯性滚动抢位置；
+            // 拖回末尾时 onScroll 会重新接手。
+            followRef.current = false;
+          }}
+          onScroll={(event) => {
+            const el = event.currentTarget;
+            // 位置正是跟滚写进去的 → 这次滚动不是用户干的，保持现状。
+            if (Math.abs(el.scrollTop - expectedTopRef.current) <= 2) return;
+            // 只要不是刚好贴底就立刻解锁；到底了才重新接手。
+            followRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 2;
+          }}
+        >
           {shownMessages.length === 0 ? (
             <div className="chat-session-empty" style={{ paddingTop: 64 }}>
               <span className="chat-session-empty-icon">
@@ -2297,18 +2612,25 @@ export default function StudioCreatePage() {
                       </span>
                     )}
                     <span className="chat-msg-name">你</span>
-                    <span className="studio-avatar">你</span>
+                    <span className="studio-avatar">
+                      <ChatAvatar api={api} who="user" state={avatarState} fallback="你" />
+                    </span>
                   </div>
                 ) : (
                   <div className="chat-msg-avatar studio-avatar-wrap">
                     <span className="studio-avatar">
-                      <StyleIcon size={18} />
+                      <ChatAvatar
+                        api={api}
+                        who="assistant"
+                        state={avatarState}
+                        fallback={<StyleIcon size={18} />}
+                      />
                     </span>
                   </div>
                 )}
                 <div className="chat-msg-body">
                   {msg.role === "assistant" && <div className="chat-msg-name">美术 agent</div>}
-                  {msg.role === "assistant" && msg.reasoning && (
+                  {msg.role === "assistant" && !msg.timeline && msg.reasoning && (
                     <details className="chat-reasoning">
                       <summary>思考过程</summary>
                       <div className="chat-reasoning-body">{msg.reasoning}</div>
@@ -2348,7 +2670,16 @@ export default function StudioCreatePage() {
                       ))}
                     </div>
                   )}
-                  {msg.content ? (
+                  {msg.role === "assistant" && msg.timeline && msg.timeline.length > 0 ? (
+                    // 正文 / 思考 / 工具组按发生顺序交错（Kimi Code 网页端那套排法）。
+                    <AssistantTimeline
+                      entries={msg.timeline}
+                      citations={citations}
+                      sources={searchSources as ChatSearchHit[]}
+                      labelOf={(name) => TOOL_LABEL[name] ?? name}
+                      live={(sending || remoteStreaming) && msg.id === lastAssistantId}
+                    />
+                  ) : msg.content ? (
                     <div className="chat-bubble">
                       <Markdown
                         content={msg.content}
@@ -2364,19 +2695,54 @@ export default function StudioCreatePage() {
                     </div>
                   )}
 
-                  {msg.role === "assistant" && msg.tools && msg.tools.length > 0 && (
+                  {msg.role === "assistant" && !msg.timeline
+                    && msg.tools && msg.tools.length > 0 && (
                     <div className="studio-steps">
-                      <div className="studio-steps-head">执行步骤 · {msg.tools.length}</div>
+                      <div className="studio-steps-head">
+                        执行步骤 · {msg.tools.length}
+                        {msg.round && (
+                          <span className="studio-steps-round">
+                            {/* max=0 = 不设上限，只显示第几轮 */}
+                            {msg.round.max > 0
+                              ? `第 ${msg.round.round}/${msg.round.max} 轮`
+                              : `第 ${msg.round.round} 轮`}
+                          </span>
+                        )}
+                      </div>
                       {msg.tools.map((tool, index) => (
-                        <details className="studio-step" key={index}>
+                        <details
+                          className={`studio-step${tool.pending ? " is-running" : ""}`}
+                          key={index}
+                          open={tool.pending === true}
+                        >
                           <summary>
                             <span className="studio-step-index">{index + 1}</span>
-                            <span className="studio-step-name">{TOOL_LABEL[tool.name] ?? tool.name}</span>
-                            <span className="studio-step-state">完成 · 查看结果</span>
+                            <span className="studio-step-name">
+                              {tool.name === "shell_exec"
+                                ? shellCommandSummary(tool.pending
+                                    ? { command: tool.args?.command }
+                                    : tool.result ?? {})
+                                : TOOL_LABEL[tool.name] ?? tool.name}
+                            </span>
+                            <span className="studio-step-state">
+                              {tool.pending
+                                ? "运行中…"
+                                : tool.name === "shell_exec"
+                                  ? shellStepState(tool.result ?? {})
+                                  : "完成 · 查看结果"}
+                            </span>
                           </summary>
-                          <pre className="studio-step-result">
-                            {JSON.stringify(tool.result ?? {}, null, 2)}
-                          </pre>
+                          {tool.pending ? (
+                            <pre className="studio-step-result">
+                              {JSON.stringify(tool.args ?? {}, null, 2)}
+                            </pre>
+                          ) : tool.name === "shell_exec" ? (
+                            <ShellStep result={tool.result ?? {}} />
+                          ) : (
+                            <pre className="studio-step-result">
+                              {JSON.stringify(tool.result ?? {}, null, 2)}
+                            </pre>
+                          )}
                         </details>
                       ))}
                     </div>
@@ -2395,7 +2761,11 @@ export default function StudioCreatePage() {
                   />
                   {searchSources.length > 0 && (
                     <div className="studio-sources">
-                      <div className="studio-sources-head">联网搜索 · {searchSources.length} 条来源</div>
+                      <div className="studio-sources-head">
+                        联网搜索
+                        {searchProviderOf(msg.tools) && ` · ${searchProviderOf(msg.tools)}`}
+                        {` · ${searchSources.length} 条来源`}
+                      </div>
                       {searchSources.map((source, index) => (
                         <a
                           key={`${source.url}-${index}`}
@@ -2433,7 +2803,7 @@ export default function StudioCreatePage() {
                         className="chat-msg-action"
                         onClick={() => void copyMessageText(msg)}
                       >
-                        {copiedMessageId === msg.id ? "已复制" : "复制"}
+                        {copiedMessageId === `${msg.id}|markdown` ? "已复制" : "复制"}
                       </button>
                       <button
                         type="button"
@@ -2476,6 +2846,26 @@ export default function StudioCreatePage() {
                   )}
                   {msg.role === "assistant" && (
                     <div className="chat-msg-actions">
+                      {(msg.content ?? "").trim() !== "" && (
+                        <>
+                          <button
+                            type="button"
+                            className="chat-msg-action"
+                            title="复制 Markdown 原文"
+                            onClick={() => void copyMessageText(msg, "markdown")}
+                          >
+                            {copiedMessageId === `${msg.id}|markdown` ? "已复制" : "复制 Markdown"}
+                          </button>
+                          <button
+                            type="button"
+                            className="chat-msg-action"
+                            title="复制成纯文本（去掉标题、列表、代码围栏等排版记号）"
+                            onClick={() => void copyMessageText(msg, "text")}
+                          >
+                            {copiedMessageId === `${msg.id}|text` ? "已复制" : "复制纯文本"}
+                          </button>
+                        </>
+                      )}
                       {msg.id === lastAssistantId && (
                         <>
                           <button
@@ -2517,20 +2907,30 @@ export default function StudioCreatePage() {
               );
             })
           )}
-          {/* 审批卡统一放在消息流末尾：所有消息之后，不再插在思考过程前面。 */}
-          {shownMessages
-            .filter((msg) => msg.approvals && msg.approvals.length > 0)
-            .map((msg) => (
-              <div
-                className="studio-approval-end"
-                key={`approval-${msg.id}`}
-                data-position="stream-end"
-                aria-live="polite"
-              >
-                {renderApprovalCard(msg)}
-              </div>
-            ))}
         </div>
+
+        {/* 审批区：固定在输入框上方。工具授权卡（shell 敏感命令）与生成任务审批卡都在
+            这里，不再插在消息流中间——位置固定，键盘焦点也固定。 */}
+        {(toolApprovals.length > 0
+          || shownMessages.some((msg) => (msg.approvals?.length ?? 0) > 0)) && (
+          <div className="studio-approval-dock" aria-live="polite">
+            {toolApprovals.map((item) => (
+              <ToolApprovalDock
+                key={item.id}
+                request={item}
+                labelOf={(name) => TOOL_LABEL[name] ?? name}
+                onResolve={(choice, reason) => void resolveToolApproval(item, choice, reason)}
+              />
+            ))}
+            {shownMessages
+              .filter((msg) => msg.approvals && msg.approvals.length > 0)
+              .map((msg) => (
+                <div className="studio-approval-end" key={`approval-${msg.id}`}>
+                  {renderApprovalCard(msg)}
+                </div>
+              ))}
+          </div>
+        )}
 
         {/* 输入条：桌面内联全部参数；手机只留输入框 + 工具/两个模型 + 发送。 */}
         <div className="studio-composer">
@@ -2606,13 +3006,24 @@ export default function StudioCreatePage() {
                 type="button"
                 className={`studio-tool-btn studio-search-toggle${webSearch ? " is-on" : ""}`}
                 aria-pressed={webSearch}
-                title={webSearch
-                  ? "联网搜索已开启：agent 可用面板的搜索服务；点击关闭"
-                  : "开启联网搜索：agent 走面板「聊天设置 → 联网搜索」的服务与 key"}
+                title={searchToggleTitle}
                 disabled={sending}
-                onClick={toggleWebSearch}
+                onClick={(event) => {
+                  // 与面板聊天一致：关着就先打开，开着就弹出搜索源菜单。
+                  if (!webSearch) {
+                    toggleWebSearch();
+                    return;
+                  }
+                  setSearchMenu(event.currentTarget);
+                }}
               >
                 <SearchIcon size={16} /> 联网搜索
+                {searchProviderName && (
+                  <span className="studio-search-provider">{searchProviderName}</span>
+                )}
+                {searchStatus && !searchStatus.configured && (
+                  <span className="studio-search-provider is-warn">未配置</span>
+                )}
               </button>
               {isMobile && (
                 <button
@@ -2647,17 +3058,17 @@ export default function StudioCreatePage() {
               </div>
             )}
 
-            <label className="studio-field">
+            <div className="studio-field studio-field-media">
               <span>媒体模型</span>
-              <select value={mediaPick} onChange={(event) => pickMedia(event.target.value)}>
-                <option value="">默认{mode === "image" ? "图片" : "视频"}模型</option>
-                {mediaModels.map((model) => (
-                  <option key={model.key} value={model.key}>
-                    {model.label}
-                  </option>
-                ))}
-              </select>
-            </label>
+              <MediaModelPicker
+                options={mediaModels}
+                value={mediaPick}
+                kind={mode}
+                disabled={sending}
+                onPick={pickMedia}
+                onManage={() => navigate(`/studio/${instanceId}/settings`)}
+              />
+            </div>
 
             {!isMobile && paramFields}
 
@@ -2730,6 +3141,47 @@ export default function StudioCreatePage() {
           loadText={loadAttachmentText}
         />
       )}
+
+      {/* 搜索源菜单：关掉 / 换一家。key 都在面板，这里只选。 */}
+      <PopupMenu
+        open={searchMenu !== null}
+        anchor={searchMenu}
+        onClose={() => setSearchMenu(null)}
+      >
+        <PopupItem
+          onClick={() => {
+            pickSearchProvider(null);
+            setSearchMenu(null);
+          }}
+        >
+          关闭联网搜索
+        </PopupItem>
+        <PopupSep />
+        {(searchStatus?.providers ?? []).map((provider) => (
+          <PopupItem
+            key={provider.id}
+            onClick={() => {
+              if (!provider.configured) {
+                setActionError(`${provider.name} 还没配置 key：面板「聊天设置 → 联网搜索」`);
+                setSearchMenu(null);
+                return;
+              }
+              pickSearchProvider(provider.id);
+              setSearchMenu(null);
+            }}
+          >
+            {provider.name}
+            {activeSearchProvider === provider.id
+              ? " · 使用中"
+              : provider.configured ? "" : " · 未配置"}
+          </PopupItem>
+        ))}
+        {(searchStatus?.providers ?? []).length === 0 && (
+          <PopupItem onClick={() => setSearchMenu(null)}>
+            读不到搜索服务列表
+          </PopupItem>
+        )}
+      </PopupMenu>
 
       {/* 会话列表项菜单：重命名 / 删除（双击标题也能重命名）。 */}
       <PopupMenu
