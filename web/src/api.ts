@@ -468,6 +468,18 @@ export const api = {
   installPlugins: (id: string, specs: string[]) =>
     request<{ taskId: string }>(`/api/instances/${id}/plugins/install`, jsonInit("POST", { specs })),
 
+  /// 面板 jar 里自带的第一方插件：安装时不需要 registry。
+  firstPartyPlugins: () =>
+    request<{ plugins: { packageName: string; version: string; bundled: boolean }[] }>(
+      "/api/plugins/first-party",
+    ),
+
+  installFirstPartyPlugin: (id: string, packageName: string) =>
+    request<{ taskId: string }>(
+      `/api/instances/${id}/plugins/first-party`,
+      jsonInit("POST", { package: packageName }),
+    ),
+
   removePlugins: (id: string, specs: string[]) =>
     request<{ taskId: string }>(`/api/instances/${id}/plugins/remove`, jsonInit("POST", { specs })),
 

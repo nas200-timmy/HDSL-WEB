@@ -973,6 +973,7 @@ public final class InstancesApiServlet extends HttpServlet {
             case "install" -> installPlugins(request, response, id);
             case "remove" -> removePlugins(request, response, id);
             case "local" -> uploadLocalPlugin(request, response, id);
+            case "first-party" -> installFirstPartyPlugin(request, response, id);
             default -> Json.error(response, HttpServletResponse.SC_NOT_FOUND, "not found");
         }
     }
@@ -1264,6 +1265,50 @@ public final class InstancesApiServlet extends HttpServlet {
         // installer: a terminal plugin belongs in its own profile, and this route cannot
         // know that, so the installer says so instead of quietly mixing two app plugins.
         submitPluginTask("plugin-install", instance, instance.profile(), specs, true, null, response);
+    }
+
+    /// Installs one plugin the panel ships in its own jar.
+    ///
+    /// `POST /api/instances/{id}/plugins/first-party` with `{package: "@scope/name"}`.
+    /// The tarball is extracted from the jar into the instance's staging directory and
+    /// handed to the ordinary install task as a `file:` spec — so the profile change,
+    /// the build-script approval path and the progress reporting are the same as any
+    /// other install, and a machine with no registry can still install the skin.
+    private void installFirstPartyPlugin(HttpServletRequest request, HttpServletResponse response, String id)
+            throws IOException, DshException {
+        JsonObject body = body(request, response);
+        if (body == null) {
+            return;
+        }
+        String packageName = body.has("package") && body.get("package").isJsonPrimitive()
+                ? body.get("package").getAsString() : "";
+        if (packageName.isBlank()) {
+            Json.error(response, HttpServletResponse.SC_BAD_REQUEST, "package is required");
+            return;
+        }
+        DshInstance instance = DshInstanceManager.find(id);
+        if (instance == null) {
+            Json.error(response, HttpServletResponse.SC_NOT_FOUND, "instance not found");
+            return;
+        }
+        if (!DshVersionManager.isInstalled(instance)) {
+            Json.error(response, HttpServletResponse.SC_CONFLICT, "not installed");
+            return;
+        }
+        if (!org.jackhuang.hmcl.dsh.FirstPartyPlugins.isBundled(packageName)) {
+            Json.error(response, HttpServletResponse.SC_NOT_FOUND, "no such first-party plugin");
+            return;
+        }
+        java.nio.file.Path staging = instance.homeDirectory().resolve(".hdsl-web/first-party");
+        java.nio.file.Path tarball;
+        try {
+            tarball = org.jackhuang.hmcl.dsh.FirstPartyPlugins.materialize(packageName, staging);
+        } catch (DshException e) {
+            Json.error(response, HttpServletResponse.SC_INTERNAL_SERVER_ERROR, e.getMessage());
+            return;
+        }
+        submitPluginTask("plugin-install", instance, instance.profile(),
+                java.util.List.of("file:" + tarball), true, null, response);
     }
 
     /// Removes package specs as a task: one `dsh plugin remove` for all of them.
