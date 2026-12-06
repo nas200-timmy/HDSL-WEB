@@ -480,6 +480,8 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
     //    .xterm 上，是 host 的后代），让命中测试落在 canvas 上 = 普通页面菜单。
     //
     // 注意全程**不能 preventDefault**：我们要的就是浏览器那个菜单。
+    /** 镜像存活期间为真：这时 document 上的 copy 事件由我们喂数据（见 onCopy）。 */
+    let mirrorAlive = false;
     const mirrorSelection = (event: MouseEvent) => {
       const text = term.getSelection() || selectionSnapshotRef.current;
       if (!text) return;
@@ -499,17 +501,32 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
       selection?.removeAllRanges();
       selection?.addRange(range);
       // 不能立刻删：浏览器是在 contextmenu 处理完之后才读选区建菜单的。
-      // 活到下一次按下鼠标 / 窗口失焦，兜底 60 秒。
+      //
+      // **也不能挂在 blur 上删**：右键菜单弹出时页面必然失焦，挂在 blur 上等于
+      // 在菜单正要读选区的那一刻把它删掉——实测菜单因此变成「页面菜单」，
+      // 复制/搜索/粘贴一个都没有。活到下一次按下鼠标，兜底 60 秒。
       const drop = () => {
         window.clearTimeout(timer);
         window.removeEventListener("mousedown", drop, true);
-        window.removeEventListener("blur", drop);
+        mirrorAlive = false;
         mirror.remove();
       };
       const timer = window.setTimeout(drop, 60_000);
       window.addEventListener("mousedown", drop, true);
-      window.addEventListener("blur", drop);
+      mirrorAlive = true;
     };
+    // 菜单里点「复制」时由我们喂数据。浏览器认不认那个 1px 镜像里的选区，各家实现
+    // 不一样（实测 Edge 有时给的是「页面菜单」，复制项直接没有）；但 copy 事件一定会
+    // 派发，这里把选中文本塞进 clipboardData，复制这条路就是确定的了。
+    // 只在镜像存活期间接管，免得把页面上别处的复制也劫走。
+    const onCopy = (event: ClipboardEvent) => {
+      if (!mirrorAlive) return;
+      const text = term.getSelection() || selectionSnapshotRef.current;
+      if (!text || !event.clipboardData) return;
+      event.clipboardData.setData("text/plain", text);
+      event.preventDefault();
+    };
+    document.addEventListener("copy", onCopy, true);
     // 捕获阶段：必须赶在 xterm 的监听之前（见上）。
     host.addEventListener("contextmenu", mirrorSelection, true);
     const MOUSE_EVENTS = ["mousedown", "mousemove", "mouseup"] as const;
@@ -517,6 +534,7 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
     mouseCleanupRef.current = () => {
       for (const type of MOUSE_EVENTS) host.removeEventListener(type, onMouse, true);
       host.removeEventListener("contextmenu", mirrorSelection, true);
+      document.removeEventListener("copy", onCopy, true);
     };
     term.attachCustomWheelEventHandler((event) => {
       // Shift+滚轮永远是本地滚动：程序把滚轮拿去自己用时（Qwen Code 的
