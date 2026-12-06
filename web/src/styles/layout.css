@@ -784,3 +784,13 @@ button.titlebar-icon:hover {
   align-items: center;
   justify-content: center;
 }
+
+/* 选区被非用户操作清掉的诊断徽标：让用户截图就能报准，不用开 DevTools。 */
+.terminal-clear-cause {
+  font-size: 11px;
+  white-space: nowrap;
+  padding: 1px 6px;
+  border-radius: 3px;
+  background: var(--monet-error-container, #8c1d18);
+  color: var(--monet-on-error-container, #f9dedc);
+}

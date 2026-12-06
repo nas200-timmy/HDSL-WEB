@@ -520,6 +520,7 @@ export const I18N = {
   "terminal.copy.none": "没有选中内容",
   "terminal.copied": "已复制",
   "terminal.holding": "画面已暂停（框选中）",
+  "terminal.selection.restored": "选区已恢复",
   "terminal.close": "关闭",
   "terminal.reconnect": "重新连接",
   "terminal.password.prompt": "打开终端需要开发者密码",

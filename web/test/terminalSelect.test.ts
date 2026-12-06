@@ -1,9 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  cellFromPoint,
+  linearRange,
   readSelectMode,
   shouldBlockForContextMenu,
-  shouldReplayAsSelection,
   shouldHoldOutput,
   shouldScrollLocally,
   shouldTakeOverRightClick,
@@ -22,48 +23,13 @@ const state = (over: Partial<SelectState> = {}): SelectState => ({
   selectMode: true, tracking: true, replaying: false, ...over,
 });
 
-test("选择模式 + 程序开了鼠标上报：左键按下与拖动都改造成框选", () => {
-  assert.equal(shouldReplayAsSelection(down(), state()), true);
-  assert.equal(shouldReplayAsSelection(move(), state()), true);
-});
 
-test("程序没开鼠标上报时不插手：那时补 shiftKey 会变成「扩展选区」", () => {
-  // xterm 的 SelectionService 这时是活的，而它只在 _enabled && shiftKey 时走
-  // _handleIncrementalClick——改造反而让每次拖动都往旧选区上追加。
-  assert.equal(shouldReplayAsSelection(down(), state({ tracking: false })), false);
-  assert.equal(shouldScrollLocally(state({ tracking: false })), false);
-});
 
-test("鼠标模式（默认）完全不动鼠标事件", () => {
-  assert.equal(shouldReplayAsSelection(down(), state({ selectMode: false })), false);
-  // 滚轮也照旧给程序（它可能自己实现了滚动）。
-  assert.equal(shouldScrollLocally(state({ selectMode: false })), false);
-});
 
-test("用户自己按着修饰键时让开：xterm 本来就认 Shift / Alt", () => {
-  assert.equal(shouldReplayAsSelection(down({ shiftKey: true }), state()), false);
-  assert.equal(shouldReplayAsSelection(down({ altKey: true }), state()), false);
-});
 
-test("只接管左键：右键与中键留给程序", () => {
-  assert.equal(shouldReplayAsSelection(down({ button: 2, buttons: 2 }), state()), false);
-  assert.equal(shouldReplayAsSelection(down({ button: 1, buttons: 4 }), state()), false);
-});
 
-test("掠过（没按键的 mousemove）不算框选", () => {
-  assert.equal(shouldReplayAsSelection(move({ buttons: 0 }), state()), false);
-});
 
-test("mouseup 不重放：拖动由 SelectionService 挂在 document 上的监听收尾", () => {
-  assert.equal(
-    shouldReplayAsSelection(down({ type: "mouseup", buttons: 0 }), state()),
-    false,
-  );
-});
 
-test("重放中的事件不再拦第二次", () => {
-  assert.equal(shouldReplayAsSelection(down(), state({ replaying: true })), false);
-});
 
 test("滚轮：鼠标模式给程序，选择模式归本地；Shift+滚轮永远是本地（见组件）", () => {
   // 鼠标模式：程序开了上报就把滚轮给它——它可能自己实现了滚动。
@@ -114,13 +80,11 @@ test("选择模式下右键只挡转发、不挡浏览器菜单", () => {
   assert.equal(shouldBlockForContextMenu(rightDown, state({ selectMode: false }), false), false);
   // 鼠标模式下还留着 Shift 框选出来的选区：照样拦，否则 TUI 一重绘内容就没了。
   assert.equal(shouldBlockForContextMenu(rightDown, state({ selectMode: false }), true), true);
-  // 只拦右键的 mousedown：左键走框选重放，move/up 不拦。
   assert.equal(shouldBlockForContextMenu(down(), state(), false), false);
   assert.equal(
     shouldBlockForContextMenu(down({ type: "mouseup", button: 2, buttons: 0 }), state(), false),
     false,
   );
-  assert.equal(shouldBlockForContextMenu(rightDown, state({ replaying: true }), true), false);
 });
 
 test("右键交给浏览器菜单：选择模式或有选区时接管，鼠标模式下还给程序", () => {
@@ -133,7 +97,6 @@ test("右键交给浏览器菜单：选择模式或有选区时接管，鼠标�
   // 程序有没有接管鼠标不影响这一条：选择模式照样接管。
   assert.equal(shouldTakeOverRightClick(state({ tracking: false }), false), true);
   // 自己重放事件期间不接管，免得框选时每一下都去动选区。
-  assert.equal(shouldTakeOverRightClick(state({ replaying: true }), true), false);
 });
 
 test("框选期间按住输出：有选区就按住，拖动时看这次拖动是不是本地框选", () => {
@@ -151,4 +114,30 @@ test("框选期间按住输出：有选区就按住，拖动时看这次拖动�
   // 既没选区也没按键：不按住。
   assert.equal(shouldHoldOutput(state(), false, false), false);
   assert.equal(shouldHoldOutput(state({ tracking: false }), false, false), false);
+});
+
+test("点→单元格：均分屏幕元素，越界夹住", () => {
+  const rect = { left: 100, top: 50, width: 800, height: 400 };
+  // 10 列 20 行：每格 80×20
+  assert.deepEqual(cellFromPoint(100, 50, rect, 10, 20), { col: 0, row: 0 });
+  assert.deepEqual(cellFromPoint(179, 69, rect, 10, 20), { col: 0, row: 0 });
+  assert.deepEqual(cellFromPoint(180, 70, rect, 10, 20), { col: 1, row: 1 });
+  // 拖出右下边界：夹在最后一格，不能算出负长度或越界行
+  assert.deepEqual(cellFromPoint(5000, 5000, rect, 10, 20), { col: 9, row: 19 });
+  assert.deepEqual(cellFromPoint(-50, -50, rect, 10, 20), { col: 0, row: 0 });
+});
+
+test("线性选区：往回拖要反过来，长度是闭区间", () => {
+  // 从左往右、同一行
+  assert.deepEqual(linearRange({ col: 2, row: 0 }, { col: 5, row: 0 }, 10),
+    { col: 2, row: 0, length: 4 });
+  // 跨行
+  assert.deepEqual(linearRange({ col: 8, row: 0 }, { col: 1, row: 2 }, 10),
+    { col: 8, row: 0, length: 14 });
+  // 往回拖：终点在起点之前
+  assert.deepEqual(linearRange({ col: 5, row: 1 }, { col: 2, row: 0 }, 10),
+    { col: 2, row: 0, length: 14 });
+  // 原地不动也要选中 1 格，不能是 0
+  assert.deepEqual(linearRange({ col: 3, row: 3 }, { col: 3, row: 3 }, 10),
+    { col: 3, row: 3, length: 1 });
 });

@@ -5,10 +5,6 @@
 // 不能拿来复制）。选择模式的做法是给鼠标事件补上 shiftKey 再重放：xterm 的
 // `shouldForceSelection` 非 Mac 认 Shift、Mac 认 Alt（后者还要 macOptionClickForcesSelection）。
 //
-// 但**只在程序真的开了鼠标上报时**才该这么做：没开的话 SelectionService 本来就是活的，
-// 那时补 shiftKey 会走「扩展选区」分支（xterm 里是 `_enabled && e.shiftKey` 才
-// _handleIncrementalClick），每次拖动都变成往旧选区上追加。
-//
 // 抽成纯函数是为了能测：这几个条件组合起来很容易写错，而 DOM 那一层测不了。
 
 export interface MouseLike {
@@ -27,22 +23,47 @@ export interface SelectState {
   selectMode: boolean;
   /** 程序开了鼠标上报（term.modes.mouseTrackingMode !== "none"） */
   tracking: boolean;
-  /** 正在重放我们改造过的事件，别再拦一次 */
-  replaying: boolean;
 }
 
-/** 这个鼠标事件要不要补上 shiftKey 重放，让 xterm 走本地框选。 */
-export function shouldReplayAsSelection(event: MouseLike, state: SelectState): boolean {
-  if (!state.selectMode || !state.tracking || state.replaying) return false;
-  // 用户自己按着修饰键时 xterm 认得，别插手。
-  if (event.shiftKey || event.altKey) return false;
-  // 只接管左键：右键/中键留给程序（或浏览器的上下文菜单）。
-  if (event.button !== 0) return false;
-  // mouseup 不用重放：拖动是 SelectionService 在 document 上挂的监听收尾的，
-  // 原始事件冒泡到 document 就到了。
-  if (event.type === "mousedown") return true;
-  // mousemove 只在真的拖着（有键按下）时才算框选，掠过不管。
-  return event.type === "mousemove" && event.buttons !== 0;
+/** 屏幕坐标落在哪个单元格。xterm 没有公开的「点→格」API，用屏幕元素尺寸均分。 */
+export interface CellRect {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+export function cellFromPoint(
+  clientX: number,
+  clientY: number,
+  rect: CellRect,
+  cols: number,
+  rows: number,
+): { col: number; row: number } {
+  const cellW = rect.width / cols || 1;
+  const cellH = rect.height / rows || 1;
+  const col = Math.floor((clientX - rect.left) / cellW);
+  const row = Math.floor((clientY - rect.top) / cellH);
+  return {
+    col: Math.max(0, Math.min(cols - 1, col)),
+    row: Math.max(0, Math.min(rows - 1, row)),
+  };
+}
+
+/**
+ * 两个单元格之间的线性选区（闭区间），给 `term.select(col, row, length)` 用。
+ * 往回拖（终点在起点之前）要反过来，否则长度为负、选区画不出来。
+ */
+export function linearRange(
+  from: { col: number; row: number },
+  to: { col: number; row: number },
+  cols: number,
+): { col: number; row: number; length: number } {
+  const a = from.row * cols + from.col;
+  const b = to.row * cols + to.col;
+  const start = Math.min(a, b);
+  const end = Math.max(a, b);
+  return { col: start % cols, row: Math.floor(start / cols), length: end - start + 1 };
 }
 
 /**
@@ -57,7 +78,6 @@ export function shouldReplayAsSelection(event: MouseLike, state: SelectState): b
  * （有的 TUI 拿它开自己的菜单），不该被我们抢走。
  */
 export function shouldTakeOverRightClick(state: SelectState, hasSelection: boolean): boolean {
-  if (state.replaying) return false;
   return state.selectMode || hasSelection;
 }
 
