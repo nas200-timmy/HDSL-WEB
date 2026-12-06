@@ -22,6 +22,7 @@ import org.jackhuang.hmcl.dsh.DshAccount;
 import org.jackhuang.hmcl.dsh.DshVendor;
 import org.jackhuang.hmcl.dsh.ModelContexts;
 import org.jackhuang.hmcl.dsh.ModelTraits;
+import org.jackhuang.hmcl.util.platform.Privileges;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
@@ -92,7 +93,11 @@ public final class KimiAccountConfig {
         Path backup = directory.resolve(BACKUP);
         Path marker = directory.resolve(MARKER);
         try {
-            Files.createDirectories(directory);
+            // The panel writes this file as root in the container while the TUI
+            // runs as the agent: without the handover the directory and the file
+            // are root-owned, and the agent's own `config set` (a model picked
+            // in `/model`) fails with EACCES.
+            Privileges.prepareAgentDirectory(directory, Privileges.AGENT_SHARED_DIRECTORY);
             // A previous run that never restored leaves its marker; put the
             // user's file back before stashing again.
             restoreMarker(backup, marker, config);
@@ -108,6 +113,7 @@ public final class KimiAccountConfig {
 
             String updated = compose(original, account, model, catalog);
             Files.writeString(config, updated, StandardCharsets.UTF_8);
+            handOver(config, backup, marker);
             HOMES.put(instanceId, home);
             LOG.info("Injected " + catalog.size() + " Kimi models for " + instanceId);
             return Map.of(KEY_ENV, account.apiKey());
@@ -126,10 +132,25 @@ public final class KimiAccountConfig {
             return;
         }
         Path directory = home.resolve(".kimi-code");
+        Path backup = directory.resolve(BACKUP);
+        Path marker = directory.resolve(MARKER);
+        Path config = directory.resolve(CONFIG);
         try {
-            restoreMarker(directory.resolve(BACKUP), directory.resolve(MARKER), directory.resolve(CONFIG));
+            restoreMarker(backup, marker, config);
+            handOver(config, backup, marker);
         } catch (IOException e) {
             LOG.warning("Could not restore the Kimi config for " + instanceId, e);
+        }
+    }
+
+    /// Hands the files the panel touched to the agent. The config is the one
+    /// the TUI rewrites; the marker and stash live beside it and must stay
+    /// writable for the next launch.
+    private static void handOver(Path config, Path backup, Path marker) {
+        for (Path file : new Path[] {config, backup, marker}) {
+            if (Files.isRegularFile(file)) {
+                Privileges.handToAgent(file, Privileges.AGENT_SHARED_FILE);
+            }
         }
     }
 

@@ -21,6 +21,7 @@ import org.jackhuang.hmcl.dsh.AccountModels;
 import org.jackhuang.hmcl.dsh.DshAccount;
 import org.jackhuang.hmcl.dsh.DshVendor;
 import org.jackhuang.hmcl.dsh.ModelContexts;
+import org.jackhuang.hmcl.util.platform.Privileges;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
@@ -98,7 +99,10 @@ public final class GrokAccountConfig {
         Path backup = directory.resolve(BACKUP);
         Path marker = directory.resolve(MARKER);
         try {
-            Files.createDirectories(directory);
+            // Same split as Kimi/Pi: the panel writes as root, grok runs as the
+            // agent and rewrites this file (login, model). The directory must be
+            // the agent's before anything is written into it.
+            Privileges.prepareAgentDirectory(directory, Privileges.AGENT_SHARED_DIRECTORY);
             restoreMarker(backup, marker, config);
 
             String original = Files.isRegularFile(config)
@@ -111,6 +115,7 @@ public final class GrokAccountConfig {
             }
 
             Files.writeString(config, compose(original, account, model, catalog), StandardCharsets.UTF_8);
+            handOver(config, backup, marker);
             HOMES.put(instanceId, home);
             LOG.info("Injected Grok models for " + instanceId + " (default " + DEFAULT_KEY + ")");
             Map<String, String> environment = new LinkedHashMap<>();
@@ -132,10 +137,24 @@ public final class GrokAccountConfig {
             return;
         }
         Path directory = home.resolve(".grok");
+        Path backup = directory.resolve(BACKUP);
+        Path marker = directory.resolve(MARKER);
+        Path config = directory.resolve(CONFIG);
         try {
-            restoreMarker(directory.resolve(BACKUP), directory.resolve(MARKER), directory.resolve(CONFIG));
+            restoreMarker(backup, marker, config);
+            handOver(config, backup, marker);
         } catch (IOException e) {
             LOG.warning("Could not restore the Grok config for " + instanceId, e);
+        }
+    }
+
+    /// Hands the files the panel touched to the agent; grok rewrites the config
+    /// on login/model changes and keeps its own state beside it.
+    private static void handOver(Path config, Path backup, Path marker) {
+        for (Path file : new Path[] {config, backup, marker}) {
+            if (Files.isRegularFile(file)) {
+                Privileges.handToAgent(file, Privileges.AGENT_SHARED_FILE);
+            }
         }
     }
 
