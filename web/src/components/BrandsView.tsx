@@ -784,11 +784,6 @@ function VersionCard({
   const [, forceTick] = useState(0);
   const [, clockTick] = useState(0);
 
-  // 冷却/限流/额度重置都是"到点自己变"的状态，页面上要有倒计时。
-  useEffect(() => {
-    const timer = window.setInterval(() => clockTick((n) => n + 1), 1000);
-    return () => window.clearInterval(timer);
-  }, []);
   const [busy, setBusy] = useState(false);
   const installLogRef = useRef<HTMLPreElement | null>(null);
 
@@ -953,6 +948,23 @@ function VersionCard({
   const nextAuto = catalogStatus && catalogStatus.checkedAt && catalogStatus.ttlMillis
     ? catalogStatus.checkedAt + catalogStatus.ttlMillis
     : 0;
+  // 冷却/限流/额度重置都是"到点自己变"的状态，页面上要有倒计时——但**不要常驻 1Hz tick**：
+  // 这一页挂在后台时，每秒把整个品牌列表重渲染一遍，正是"什么都没干风扇却起来了"的来源。
+  // 只在真的有倒计时在走时按秒走；平时只在 nextAuto 到点那一刻翻一次标签
+  // （「下次自动刷新 HH:MM」→「即将在后台刷新」），那一次用 setTimeout 就够。
+  const hasCountdown = cooling || rateLimited || backingOff;
+  useEffect(() => {
+    if (hasCountdown) {
+      const timer = window.setInterval(() => clockTick((n) => n + 1), 1000);
+      return () => window.clearInterval(timer);
+    }
+    const wait = nextAuto - Date.now();
+    if (wait > 0) {
+      const timer = window.setTimeout(() => clockTick((n) => n + 1), wait + 250);
+      return () => window.clearTimeout(timer);
+    }
+    return;
+  }, [hasCountdown, nextAuto]);
   const quotaText = catalogStatus && catalogStatus.limit !== undefined && catalogStatus.limit >= 0
     ? `GitHub 额度 ${catalogStatus.remaining}/${catalogStatus.limit} · ${fmtClock(catalogStatus.resetAt ?? 0)} 重置`
     : "";

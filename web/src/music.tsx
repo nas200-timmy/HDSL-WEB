@@ -394,7 +394,14 @@ export function MusicProvider({ children }: { children: ReactNode }) {
     const audio = audioRef.current;
     if (!audio) return;
     audio.volume = stateRef.current.volume;
-    const onTime = () => update({ progress: audio.currentTime });
+    // timeupdate 一秒能来四次；进度条和「mm:ss」只要秒级精度。每次 update 都会换掉
+    // context value，让全局挂着的 MusicBar 重渲染一次——而它是一整块 backdrop-filter
+    // 模糊面板（media.css .music-bar），播放音乐时等于每秒四次模糊重绘，挂在后台也在跑。
+    const onTime = () => {
+      const next = audio.currentTime;
+      if (Math.floor(next) === Math.floor(stateRef.current.progress)) return;
+      update({ progress: next });
+    };
     const onDuration = () => update({ duration: audio.duration || stateRef.current.duration });
     const onPlay = () => update({ status: "playing" });
     const onPause = () => {

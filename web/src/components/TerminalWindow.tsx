@@ -851,8 +851,8 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
     };
   }, [target, begin, teardown]);
 
-  /// 每 30 秒对一次表、每秒走一格：提权会被其它页面延长、被使用滑动、
-  /// 或悄悄到期，头部倒计时始终要以面板为准；读失败就保持现状。
+  /// 每 30 秒对一次表：提权会被其它页面延长、被使用滑动、或悄悄到期，
+  /// 头部倒计时始终要以面板为准；读失败就保持现状。
   useEffect(() => {
     if (!target) return;
     const poll = window.setInterval(() => {
@@ -861,12 +861,16 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
         .then((s) => setElevationExpiry(s.expiresAt ? Date.parse(s.expiresAt) : null))
         .catch(() => {});
     }, 30000);
-    const tick = window.setInterval(() => setNowMs(Date.now()), 1000);
-    return () => {
-      window.clearInterval(poll);
-      window.clearInterval(tick);
-    };
+    return () => window.clearInterval(poll);
   }, [target]);
+
+  /// 每秒走一格——但**只在真的有提权倒计时可显示时**：没提权时头部根本不画这一段，
+  /// 白跑一个 1Hz 重渲染（终端窗口一开就是几小时，没必要）。
+  useEffect(() => {
+    if (elevationExpiry === null) return;
+    const tick = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(tick);
+  }, [elevationExpiry]);
 
   const submitPassword = async () => {
     if (!password) return;
