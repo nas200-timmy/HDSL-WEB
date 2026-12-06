@@ -778,15 +778,6 @@ button.titlebar-icon:hover {
   opacity: 0.65;
   cursor: default;
 }
-/* 路由级懒加载的占位：和首屏 SplashScreen 用同一个 spinner，切页时不跳版。 */
-.page-lazy-loading {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
 /* 选区被非用户操作清掉的诊断徽标：让用户截图就能报准，不用开 DevTools。 */
 .terminal-clear-cause {
   font-size: 11px;

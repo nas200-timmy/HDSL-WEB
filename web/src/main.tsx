@@ -28,10 +28,7 @@ if (!rootEl) throw new Error("找不到 #root 挂载点");
 createRoot(rootEl).render(
   <StrictMode>
     <MusicProvider>
-      {/* v7_startTransition：导航包在 startTransition 里，懒加载的路由 chunk 还在下时
-          **留在旧页面**，而不是立刻切到 Suspense 的转圈。配合 App.tsx 的空闲预取，
-          绝大多数切换是瞬时的。 */}
-      <BrowserRouter basename={basePath() || undefined} future={{ v7_startTransition: true }}>
+      <BrowserRouter basename={basePath() || undefined}>
         <App />
         <MusicBar />
       </BrowserRouter>

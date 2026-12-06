@@ -2,13 +2,17 @@
 // 首屏 JS 预算闸门。
 //
 // `index.html` 直接拉到的 JS（entry + 它 modulepreload 的共享 chunk）决定「打开面板」
-// 要解析多少代码。这个数字曾经涨到 4.1 MB（未压缩）：聊天那套 Markdown 渲染
-// （react-markdown + KaTeX + highlight.js，1.2 MB）、Studio、转码全挂在 main 的静态
-// 依赖上，index.html 还会 modulepreload 那个共享 chunk。弱一点的笔记本在登录页就把
-// CPU 跑满，风扇当场起飞——而用户根本还没点开任何功能。
+// 要解析多少代码。这道闸门现在守的是**别失控**，不是「必须拆分」。
 //
-// 现在重页面全部走 React.lazy（见 web/src/App.tsx 的 lazyNamed），首屏只剩外壳与落地页。
-// 这道闸门守住成果：谁把重页面接回静态导入，构建就红，而不是等有人在旧笔记本上发现。
+// 历史（别再走一遍）：曾经把聊天/Studio/转码等 19 个页面改成 React.lazy，首屏从
+// 4.1 MB 降到 1.17 MB。但用户的实际体验是**切页要么转圈、要么地址栏变了页面不动**
+// （后者是 v7_startTransition 的副作用），比多等一次加载难受得多，于是整段回退了。
+// 结论：这个面板是内网/本机服务，首屏多几百 KB 的代价远小于切页卡顿的代价。
+// 要再提拆分，先拿出「切页零感知」的方案，别只看首屏数字。
+//
+// 预算按当前实测（约 4.0 MB）留 ~13% 余量。超了通常意味着有人把一个大依赖塞进了
+// 首屏路径（比如把 markdown/KaTeX 那套引到了非聊天页面）——那时该看的是 import 链，
+// 而不是抬预算。
 import { readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -16,8 +20,8 @@ import { fileURLToPath } from "node:url";
 const webRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 const dist = join(webRoot, "dist");
 
-/** 首屏 JS 预算（KB，未压缩）。当前实测约 1170 KB，留约 20% 余量。 */
-const BUDGET_KB = 1400;
+/** 首屏 JS 预算（KB，未压缩）。当前实测约 4055 KB，留约 13% 余量。 */
+const BUDGET_KB = 4600;
 
 const html = readFileSync(join(dist, "index.html"), "utf8");
 
@@ -56,8 +60,8 @@ for (const row of rows) console.log(row);
 if (totalKb > BUDGET_KB) {
   console.error(
     `\n[first-load] 超出预算 ${(totalKb - BUDGET_KB).toFixed(0)} KB。\n`
-      + "多半是某个重页面又被静态导入了：去 web/src/App.tsx 把它改成 lazyNamed(...)，\n"
-      + "或者确认新加的依赖真的要在首屏用。确实要抬预算就改本文件的 BUDGET_KB，并在提交里说明。",
+      + "先看是谁进了首屏：大依赖（markdown / KaTeX / highlight.js / xterm）只该被真正\n"
+      + "用到它的那条路径静态引入。确认是合理增长再抬 BUDGET_KB，并在提交里说明。",
   );
   process.exit(1);
 }

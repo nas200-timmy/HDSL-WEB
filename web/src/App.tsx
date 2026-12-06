@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState, type ComponentType, type ReactNode } from "react";
+import { useEffect, useState } from "react";
 import { flushSync } from "react-dom";
 import { Navigate, Outlet, Route, Routes, useLocation, useParams } from "react-router-dom";
 import { isTuiBrand, setTuiBrands } from "./brandKind";
@@ -10,121 +10,35 @@ import { OfflineBanner } from "./components/OfflineBanner";
 import { SnackbarHost } from "./components/Snackbar";
 import { ElevationHost } from "./components/ElevationDialog";
 import { NodeGateHost } from "./components/NodeGateDialog";
+import { AccountsPage } from "./pages/AccountsPage";
+import { ChatPage } from "./pages/ChatPage";
+import { ChatSettingsPage } from "./pages/chat/ChatSettingsPage";
+import { DownloadPage } from "./pages/DownloadPage";
+import { InstallInstanceWizard } from "./pages/InstallInstanceWizard";
+import { NewInstancePage } from "./pages/NewInstancePage";
+import { InstallModpackWizard } from "./pages/InstallModpackWizard";
+import { InstanceDetailPage } from "./pages/InstanceDetailPage";
 import { InstancesPage } from "./pages/InstancesPage";
 import { LoginPage } from "./pages/LoginPage";
 import { MainPage } from "./pages/MainPage";
+import { McInstancePage } from "./pages/McInstancePage";
+import { McSeedPreviewPage } from "./pages/McSeedPreviewPage";
+import { SettingsPage } from "./pages/SettingsPage";
 import { SetupPage } from "./pages/SetupPage";
+import { TranscodePage } from "./pages/TranscodePage";
+import { StudioPage } from "./studio/StudioPage";
+import StudioCreatePage from "./studio/pages/CreatePage";
+import StudioAssetsPage from "./studio/pages/AssetsPage";
+import StudioQueuePage from "./studio/pages/QueuePage";
+import StudioStylesPage from "./studio/pages/StylesPage";
+import StudioSettingsPage from "./studio/pages/SettingsPage";
+import StudioLogsPage from "./studio/pages/LogsPage";
 import { bootstrap, useAppState } from "./store";
 import { refreshWallpapers, useWallpaperUrl } from "./wallpaper";
 import { api } from "./api";
 import { requestDeveloperPassword } from "./elevation";
 import { refreshServerVersion } from "./version";
 import { refreshTranscodeFeature } from "./transcodeFeature";
-
-/// 具名导出的页面用 lazy 包一层（React.lazy 只认 default）。
-///
-/// 路由级拆分是首屏体积的主要抓手：聊天那套 Markdown 渲染
-/// （react-markdown + KaTeX + highlight.js）、Studio、转码都不该在登录页就下载。
-/// 以前它们是 main 的静态依赖，index.html 还会 modulepreload 那个共享 chunk，
-/// 于是「打开面板」= 先把 4 MB 未压缩 JS 拉下来解析一遍——弱机器上风扇起飞有它一份。
-function lazyNamed<M, K extends keyof M>(load: () => Promise<M>, key: K) {
-  return lazy(async () => {
-    const mod = await load();
-    return { default: mod[key] as ComponentType };
-  });
-}
-
-// 首屏用不到的全都懒加载。留在静态导入里的是登录/首次设置/主页/实例列表——
-// 它们是「打开面板看到的第一屏」，多一次网络往返比多几百 KB 更伤。
-//
-// loader 集中写一份：懒加载和首屏后的**空闲预取**共用同一批 import()，
-// 浏览器模块表会把它们合并成同一个 chunk，预取过的页面切换时就是瞬时的。
-const ROUTE_LOADERS = {
-  accounts: () => import("./pages/AccountsPage"),
-  chat: () => import("./pages/ChatPage"),
-  chatSettings: () => import("./pages/chat/ChatSettingsPage"),
-  download: () => import("./pages/DownloadPage"),
-  installInstance: () => import("./pages/InstallInstanceWizard"),
-  newInstance: () => import("./pages/NewInstancePage"),
-  installModpack: () => import("./pages/InstallModpackWizard"),
-  instanceDetail: () => import("./pages/InstanceDetailPage"),
-  mcInstance: () => import("./pages/McInstancePage"),
-  mcSeedPreview: () => import("./pages/McSeedPreviewPage"),
-  settings: () => import("./pages/SettingsPage"),
-  transcode: () => import("./pages/TranscodePage"),
-  studio: () => import("./studio/StudioPage"),
-  studioCreate: () => import("./studio/pages/CreatePage"),
-  studioAssets: () => import("./studio/pages/AssetsPage"),
-  studioQueue: () => import("./studio/pages/QueuePage"),
-  studioStyles: () => import("./studio/pages/StylesPage"),
-  studioSettings: () => import("./studio/pages/SettingsPage"),
-  studioLogs: () => import("./studio/pages/LogsPage"),
-};
-
-const AccountsPage = lazyNamed(ROUTE_LOADERS.accounts, "AccountsPage");
-const ChatPage = lazyNamed(ROUTE_LOADERS.chat, "ChatPage");
-const ChatSettingsPage = lazyNamed(ROUTE_LOADERS.chatSettings, "ChatSettingsPage");
-const DownloadPage = lazyNamed(ROUTE_LOADERS.download, "DownloadPage");
-const InstallInstanceWizard = lazyNamed(ROUTE_LOADERS.installInstance, "InstallInstanceWizard");
-const NewInstancePage = lazyNamed(ROUTE_LOADERS.newInstance, "NewInstancePage");
-const InstallModpackWizard = lazyNamed(ROUTE_LOADERS.installModpack, "InstallModpackWizard");
-const InstanceDetailPage = lazyNamed(ROUTE_LOADERS.instanceDetail, "InstanceDetailPage");
-const McInstancePage = lazyNamed(ROUTE_LOADERS.mcInstance, "McInstancePage");
-const McSeedPreviewPage = lazyNamed(ROUTE_LOADERS.mcSeedPreview, "McSeedPreviewPage");
-const SettingsPage = lazyNamed(ROUTE_LOADERS.settings, "SettingsPage");
-const TranscodePage = lazyNamed(ROUTE_LOADERS.transcode, "TranscodePage");
-const StudioPage = lazyNamed(ROUTE_LOADERS.studio, "StudioPage");
-const StudioCreatePage = lazy(ROUTE_LOADERS.studioCreate);
-const StudioAssetsPage = lazy(ROUTE_LOADERS.studioAssets);
-const StudioQueuePage = lazy(ROUTE_LOADERS.studioQueue);
-const StudioStylesPage = lazy(ROUTE_LOADERS.studioStyles);
-const StudioSettingsPage = lazy(ROUTE_LOADERS.studioSettings);
-const StudioLogsPage = lazy(ROUTE_LOADERS.studioLogs);
-
-/// 首屏之后把上面这些 chunk 提前下回来：用户点进任何页面时它已经在本地了。
-///
-/// 一次只下一个、每个都排在浏览器空闲时，不跟首屏渲染和数据请求抢主线程与带宽。
-/// 省流量模式与 2G 直接跳过——那种网络下首屏体积比切换延迟更要紧。
-/// 失败就算了（下次导航时 React.lazy 自己会再拉一次）。
-function prefetchRouteChunks(): void {
-  const conn = (navigator as Navigator & {
-    connection?: { saveData?: boolean; effectiveType?: string };
-  }).connection;
-  if (conn?.saveData) return;
-  if (conn?.effectiveType && conn.effectiveType.includes("2g")) return;
-  const queue: Array<() => Promise<unknown>> = Object.values(ROUTE_LOADERS);
-  // Safari 至今没有 requestIdleCallback，退回定时器（预取本来就是「有空再说」）。
-  const ric = (window as Window & {
-    requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
-  }).requestIdleCallback;
-  const idle = (cb: () => void): void => {
-    if (ric) ric(() => cb(), { timeout: 3000 });
-    else window.setTimeout(cb, 1200);
-  };
-  let index = 0;
-  const step = (): void => {
-    const load = queue[index++];
-    if (!load) return;
-    void load().catch(() => {}).finally(() => idle(step));
-  };
-  idle(step);
-}
-
-/// 懒加载边界：**只包住页面本身**，Shell（标题栏/侧栏）保持挂载，
-/// 切页时不会整页闪一下；fallback 用和首屏一致的 spinner。
-function Lazy({ children }: { children: ReactNode }) {
-  return (
-    <Suspense
-      fallback={
-        <div className="page-lazy-loading">
-          <span className="spinner" />
-        </div>
-      }
-    >
-      {children}
-    </Suspense>
-  );
-}
 
 function SplashScreen() {
   return (
@@ -377,12 +291,6 @@ export default function App() {
   }, [s.username]);
 
   // 品牌形态以服务端 Brand.kind() 为准：首屏用 brandKind.ts 的兜底列表，
-  // 进了面板就把其余路由的 chunk 在空闲时预取：懒加载只该影响首屏，
-  // 不该让用户在切页时看见转圈。
-  useEffect(() => {
-    if (s.username) prefetchRouteChunks();
-  }, [s.username]);
-
   // 能力接口回来后替换，新增 TUI 品牌不需要再改前端。
   useEffect(() => {
     if (!s.username) return;
@@ -422,33 +330,33 @@ export default function App() {
         />
         <Route element={<RequireAuth />}>
           {/* Studio 是独立页签：不套面板的 Shell/Decorator，也就没有返回面板的顶栏。 */}
-          <Route path="/studio/:instanceId" element={<Lazy><StudioPage /></Lazy>}>
-            <Route index element={<Lazy><StudioCreatePage /></Lazy>} />
-            <Route path="assets" element={<Lazy><StudioAssetsPage /></Lazy>} />
-            <Route path="queue" element={<Lazy><StudioQueuePage /></Lazy>} />
-            <Route path="styles" element={<Lazy><StudioStylesPage /></Lazy>} />
-            <Route path="settings" element={<Lazy><StudioSettingsPage /></Lazy>} />
-            <Route path="logs" element={<Lazy><StudioLogsPage /></Lazy>} />
+          <Route path="/studio/:instanceId" element={<StudioPage />}>
+            <Route index element={<StudioCreatePage />} />
+            <Route path="assets" element={<StudioAssetsPage />} />
+            <Route path="queue" element={<StudioQueuePage />} />
+            <Route path="styles" element={<StudioStylesPage />} />
+            <Route path="settings" element={<StudioSettingsPage />} />
+            <Route path="logs" element={<StudioLogsPage />} />
           </Route>
           <Route element={<Shell />}>
             <Route path="/" element={<MainPage />} />
             <Route path="/instances" element={<InstancesPage />} />
-            <Route path="/instances/new" element={<Lazy><NewInstancePage /></Lazy>} />
-            <Route path="/instances/new/dsh" element={<Lazy><InstallInstanceWizard /></Lazy>} />
-            <Route path="/instances/:id" element={<Lazy><InstanceDetailPage /></Lazy>} />
+            <Route path="/instances/new" element={<NewInstancePage />} />
+            <Route path="/instances/new/dsh" element={<InstallInstanceWizard />} />
+            <Route path="/instances/:id" element={<InstanceDetailPage />} />
             {/* 旧路径兼容：MC 列表现在是实例页里的一层视图（?view=mc） */}
             <Route path="/mc" element={<Navigate to="/instances?view=mc" replace />} />
-            <Route path="/mc/preview" element={<Lazy><McSeedPreviewPage /></Lazy>} />
-            <Route path="/mc/:id" element={<Lazy><McInstancePage /></Lazy>} />
+            <Route path="/mc/preview" element={<McSeedPreviewPage />} />
+            <Route path="/mc/:id" element={<McInstancePage />} />
             <Route path="/brands" element={<Navigate to="/instances?view=brands" replace />} />
             <Route path="/brands/:brand" element={<BrandDeepLink />} />
-            <Route path="/download" element={<Lazy><DownloadPage /></Lazy>} />
-            <Route path="/install/modpack" element={<Lazy><InstallModpackWizard /></Lazy>} />
-            <Route path="/accounts" element={<Lazy><AccountsPage /></Lazy>} />
-            <Route path="/settings" element={<Lazy><SettingsPage /></Lazy>} />
-            <Route path="/transcode" element={<Lazy><TranscodePage /></Lazy>} />
-            <Route path="/chat" element={<Lazy><ChatPage /></Lazy>} />
-            <Route path="/chat/settings" element={<Lazy><ChatSettingsPage /></Lazy>} />
+            <Route path="/download" element={<DownloadPage />} />
+            <Route path="/install/modpack" element={<InstallModpackWizard />} />
+            <Route path="/accounts" element={<AccountsPage />} />
+            <Route path="/settings" element={<SettingsPage />} />
+            <Route path="/transcode" element={<TranscodePage />} />
+            <Route path="/chat" element={<ChatPage />} />
+            <Route path="/chat/settings" element={<ChatSettingsPage />} />
             {/* 旧版路径兼容 */}
             <Route path="/packs" element={<Navigate to="/download?tab=modpack" replace />} />
             <Route path="/plugins" element={<Navigate to="/download?tab=plugin" replace />} />

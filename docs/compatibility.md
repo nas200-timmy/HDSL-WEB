@@ -51,17 +51,18 @@ Win7 的最后一版）、Safari/iOS 15.6。基准声明在 `web/package.json` �
 2. **CSS 黑名单**（`web/scripts/compat-check.mjs`）：`:has()`、`text-wrap`、`[popover]`
    出现在产物即红（这些 esbuild/Vite 不会转译）。
 3. **typecheck**：`tsc --noEmit` 已并入 SPA 构建步骤。
-4. **首屏 JS 预算**（`web/scripts/check-first-load.mjs`，1400 KB）：`index.html` 直接拉到的
-   JS（entry + 它 modulepreload 的共享 chunk）不能超。超了通常意味着某个重页面又被静态
-   导入了——去 `web/src/App.tsx` 改成 `lazyNamed(...)`。这条守的是**弱机体验**：聊天那套
-   Markdown 渲染（react-markdown + KaTeX + highlight.js，1.2 MB）曾挂在 main 的静态依赖上，
-   「打开面板」要先解析 4.1 MB JS，旧笔记本在登录页就把风扇跑起来，而用户还什么都没点开。
-   现在首屏约 1.18 MB，聊天 / Studio / 转码 / 设置都按需加载。
-   **按需加载不该让用户看见转圈**：登录后 `prefetchRouteChunks()` 在浏览器空闲时把其余 chunk
-   一个个预取回来（省流量模式 / 2G 跳过），`BrowserRouter` 又开了 `v7_startTransition`——
-   导航期间留在旧页面，而不是切到 Suspense 的 fallback。两者合起来，切页是瞬时的。
-   实测：首屏只下 2 个 chunk，空闲预取 30 个，应用内切到设置页零转圈。
+4. **首屏 JS 预算**（`web/scripts/check-first-load.mjs`，4600 KB）：`index.html` 直接拉到的
+   JS（entry + 它 modulepreload 的共享 chunk）不能超。当前实测约 4.0 MB——**所有页面都是
+   静态导入，没有路由级拆分**，这是刻意的：
 
+   > 曾经把 19 个页面改成 `React.lazy`，首屏降到 1.17 MB，并配了「登录后空闲预取」+
+   > `v7_startTransition`。结果是切页要么转圈、要么**地址栏变了页面不动**（后者的副作用），
+   > 用户明确反馈「点了他不动」比多等一次加载更难受，于是整段回退。
+   > 这个面板是内网/本机服务，首屏多几百 KB 的代价远小于切页卡顿。
+   > **要再提拆分，先拿出「切页零感知」的方案，别只盯首屏数字。**
+
+   超预算时该查的是 import 链：markdown / KaTeX / highlight.js / xterm 这类大依赖只该被
+   真正用到它的路径静态引入（xterm 已经是动态 `import()`，只在开终端时拉）。
 引入新依赖或新 API 时，先对照 caniuse 的 Firefox 115 支持矩阵；确实需要 115 没有的 API
 时，按需引入 `core-js` 的对应模块，并把例外记在这里。
 
