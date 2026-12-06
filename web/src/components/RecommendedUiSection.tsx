@@ -91,6 +91,23 @@ export function RecommendedUiSection({ instance }: { instance: Instance }) {
     }
   };
 
+  /// 卸载按包名走同一条 remove 接口；DshPluginInstaller 会在同一趟里把
+  /// `dsh.profile.bundles` 里对应的那一行也摘掉，所以不需要另开接口。
+  const uninstall = async (item: (typeof RECOMMENDED)[number]) => {
+    if (busy) return;
+    setBusy(item.key);
+    try {
+      const r = await api.removePlugins(id, [item.pkg]);
+      void seedTasks();
+      toast("success", `已提交「${item.name}」的卸载任务（${r.taskId}），重启实例后生效`);
+      window.setTimeout(() => void load(), 3000);
+    } catch (e) {
+      toast("error", `卸载失败：${errMsg(e)}`);
+    } finally {
+      setBusy(null);
+    }
+  };
+
   return (
     <div className="card" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
       <div style={{ display: "flex", alignItems: "baseline", gap: 8, flexWrap: "wrap" }}>
@@ -139,6 +156,15 @@ export function RecommendedUiSection({ instance }: { instance: Instance }) {
                 >
                   {busy === item.key ? "正在提交…" : has ? "已安装" : "安装"}
                 </button>
+                {has && (
+                  <button
+                    className="btn btn-outline ripple-host"
+                    disabled={busy !== null}
+                    onClick={() => void uninstall(item)}
+                  >
+                    卸载
+                  </button>
+                )}
               </div>
             </div>
           );

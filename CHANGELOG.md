@@ -305,6 +305,17 @@
 - 顺带修正：第一方插件的 tarball staging 此前漏了 `NOTICE`（GPL 分发要求它在包里），
   现在 `include(...)` 补上，两个终端插件的包里也会带上。
 
+### 界面插件：卸载与兼容性实测
+
+- 「自动安装」页的界面插件卡片补上**卸载**：已安装的条目显示「卸载」，走
+  `POST /api/instances/{id}/plugins/remove`，`DshPluginInstaller` 会在同一次 pnpm 里把
+  `dsh.profile.bundles` 的对应行一起摘掉，不留残补。
+- 用面板 API 现场建了两个一次性实例验证第一方皮肤：
+  `0.2.1-rc.5` 与 `0.2.3-alpha.4` 都能安装（依赖 + bundles）、启动到 RUNNING、boot 图里
+  出现 `@nas200-timmy/dsh-hdsl-skin`、combo bundle 返回 200（约 20 KB）；`0.2.1-rc.5` 上
+  还验证了卸载后依赖与 bundles 回到 `[dsh-base, dsh-web-app]`，重启仍能正常启动。两个实例
+  验证完已删除。
+
 ### 品牌运维
 
 - **删除已安装版本**：`DELETE /api/brands/<brand>/versions/<version>`，返回释放的

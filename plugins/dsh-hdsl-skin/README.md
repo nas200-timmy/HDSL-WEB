@@ -54,6 +54,16 @@ dsh plugin --profile web add file:<路径>/nas200-timmy-dsh-hdsl-skin-0.1.15.tgz
 它的 `cordis.patch.yml` 会往 web 组合里插一行 `hdsl-skin`，组合包默认启用；重启
 `dsh --profile web`（或让 HMR 重载）后生效。
 
+## 兼容性（实测）
+
+| 实例版本 | 安装 | 启动 | boot 图里出现 | client bundle |
+|---|---|---|---|---|
+| `0.2.1-rc.5` | ✅ 依赖 + bundles | ✅ RUNNING | ✅ | ✅ 200 / 20 KB |
+| `0.2.3-alpha.4` | ✅ | ✅ RUNNING | ✅ | ✅ 200 / 20 KB |
+
+- 卸载（`dsh plugin remove`）会把依赖与 `dsh.profile.bundles` 一起摘干净，重装/重启无残留。
+- 区间外的版本（0.1.x / 0.3.x）没有验证；`engines.dsh` 写的是 `>=0.2.0-rc.2 <0.3.0-0`。
+
 ## 边界
 
 - **只认 0.2.x 的网页半边**：`dsh.client` + `ctx.theme` 是 0.2 线的接口，`engines.dsh`
