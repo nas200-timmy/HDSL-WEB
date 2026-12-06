@@ -590,6 +590,15 @@ button.titlebar-icon:hover {
   opacity: 0.75;
   white-space: nowrap;
 }
+/* 框选期间暂停刷新的提示：不说明的话，TUI 停住不动看起来像卡死。 */
+.terminal-hold {
+  font-size: 11px;
+  white-space: nowrap;
+  padding: 1px 6px;
+  border-radius: 3px;
+  color: var(--monet-on-primary-container);
+  background: var(--monet-primary-container);
+}
 /* 右键菜单用的选区镜像：xterm 画在 canvas 上，浏览器看不见它的选区，菜单里的
    「复制 / 搜索」就无从下手。把选中文本放进一个 1px 的透明元素并选中它，浏览器
    菜单才有内容可用（「搜索」只认文档选区，输入框语义够不着）。不参与布局、

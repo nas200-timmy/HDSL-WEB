@@ -133,6 +133,11 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
   const replayingRef = useRef(false);
   const mouseCleanupRef = useRef<(() => void) | null>(null);
   const writeParsedRef = useRef<{ dispose: () => void } | null>(null);
+  const selectionChangeRef = useRef<{ dispose: () => void } | null>(null);
+  /** 解除「框选期间按住输出」的钩子；切模式与卸载都要调用。 */
+  const holdReleaseRef = useRef<(() => void) | null>(null);
+  /** 正在框选、画面暂停刷新（标题栏要说明，否则看起来像卡死）。 */
+  const [holding, setHolding] = useState(false);
   /** 上一次写进剪贴板的选区文本：同一段不重复复制。 */
   const lastCopiedRef = useRef("");
   /** 程序当前有没有接管鼠标（term.modes.mouseTrackingMode !== "none"）。
@@ -167,6 +172,10 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
     mouseCleanupRef.current = null;
     writeParsedRef.current?.dispose();
     writeParsedRef.current = null;
+    selectionChangeRef.current?.dispose();
+    selectionChangeRef.current = null;
+    holdReleaseRef.current = null;
+    setHolding(false);
     trackingRef.current = false;
     setTracking(false);
     if (copyHintTimerRef.current !== null) {
@@ -201,6 +210,8 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
     writeSelectMode(selectMode);
     // 切回鼠标模式时清掉选区：留着会让人以为还在选择模式，也挡住视线。
     if (!selectMode) termRef.current?.clearSelection();
+    // 不管切到哪边，按住中的输出都要补上：鼠标模式不写屏会看起来像卡死。
+    holdReleaseRef.current?.();
   }, [selectMode]);
 
   /** 把一段文本写进剪贴板；空文本提示一句，不静默失败。 */
@@ -276,6 +287,40 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
     termRef.current = term;
     fitRef.current = fit;
 
+    // ── 输出缓冲：IME 组词与框选共用 ──────────────────────────────────────────
+    // 两条都需要「先别写屏」：组词时写屏会把候选框弄跑（见下面 IME 那段），
+    // 框选时写屏会**直接把选区弄没**——xterm 的 SelectionService 挂在
+    // `buffer.lines.onTrim` 上，而备用缓冲区（TUI 全屏用的那个）的 maxLength 就等于
+    // 行数，TUI 每滚一帧都触发一次 onTrim，选区坐标被上移、越界即清空。所以选区
+    // 根本活不过 TUI 的下一帧，不是右键的问题。
+    // 做法：框选期间（拖动中或已有选区）把 PTY 输出攒着不写屏，选区消失后一次性补上。
+    let composing = false;
+    /** 攒下的 PTY 字节，解除按住时按原顺序写回。 */
+    let pendingOutput: Uint8Array[] = [];
+    let pendingBytes = 0;
+    const MAX_PENDING_BYTES = 512 * 1024;
+    /** 框选期间的上限放宽：TUI 每秒能刷几十 KB，512 KB 只够几秒。 */
+    const MAX_HOLD_BYTES = 4 * 1024 * 1024;
+    /** 正在拖动框选（选择模式下按下了左键，还没松开）。 */
+    let dragging = false;
+    const flushOutput = () => {
+      if (pendingOutput.length === 0) return;
+      const chunks = pendingOutput;
+      pendingOutput = [];
+      pendingBytes = 0;
+      for (const chunk of chunks) term.write(chunk);
+    };
+    /** 该不该按住输出：选择模式下正在拖、或已经框住了内容。 */
+    const shouldHoldOutput = () =>
+      selectModeRef.current && (dragging || term.hasSelection());
+    /** 解除按住（切回鼠标模式、选区消失、组件卸载都走这里）。 */
+    const releaseHold = () => {
+      dragging = false;
+      flushOutput();
+      setHolding(false);
+    };
+    holdReleaseRef.current = releaseHold;
+
     // ── 框选与复制 ──────────────────────────────────────────────────────────
     // TUI 一开鼠标上报（DECSET 1000/1002/1003 + 1006），xterm 就整个禁用
     // SelectionService，把拖动当程序的点选/滚动转发出去：框选不了，也就复制不了
@@ -299,6 +344,12 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
       if (shouldReplayAsSelection(event, selectState())) {
         const target = event.target;
         if (target instanceof HTMLElement) {
+          // 从按下这一刻起就按住输出：等选区建起来再按就晚了，中间那一帧足以
+          // 让 TUI 的滚动把选区冲掉。
+          if (event.type === "mousedown") {
+            dragging = true;
+            setHolding(true);
+          }
           replayingRef.current = true;
           try {
             event.preventDefault();
@@ -322,10 +373,16 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
         }
       }
       if (event.type === "mouseup" && event.button === 0) {
+        dragging = false;
         // 重放是同步的，选择已更新；Shift 那条路 xterm 的监听在冒泡阶段，
         // 排到这一帧之后再读才拿得到。
         window.setTimeout(() => {
-          if (termRef.current !== term || !term.hasSelection()) return;
+          if (termRef.current !== term) return;
+          if (!term.hasSelection()) {
+            // 只是点了一下、没框住东西：把按住的输出补上，别让用户以为卡了。
+            releaseHold();
+            return;
+          }
           const text = term.getSelection();
           // 同一段内容不重复写剪贴板：鼠标模式下点一下也会走到这里，
           // 而那时选中的是上一次的框选。
@@ -399,6 +456,14 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
     });
     writeParsedRef.current = writeParsed;
 
+    // 选区没了就把按住的输出补上：用户点空处、按 Esc 清选区、或者选区被
+    // 撑爆上限冲掉，都走这一条，屏幕不会一直停着。
+    const selectionChanged = term.onSelectionChange(() => {
+      if (dragging || term.hasSelection()) return;
+      releaseHold();
+    });
+    selectionChangeRef.current = selectionChanged;
+
     term.attachCustomKeyEventHandler((event) => {
       if (event.type !== "keydown" || !event.ctrlKey || !event.shiftKey) return true;
       // Ctrl+Shift+C 复制；裸 Ctrl+C 照旧发下去——那是 SIGINT，不能抢。
@@ -430,21 +495,10 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
     // Buffer PTY output while composing, and sweep the textarea once keys settle.
     // screenReaderMode is skipped: that mode deliberately keeps the textarea value
     // readable by assistive technology.
-    let composing = false;
-    /** PTY bytes received while the IME is composing, flushed on compositionend. */
-    let pendingOutput: Uint8Array[] = [];
-    let pendingBytes = 0;
-    const MAX_PENDING_BYTES = 512 * 1024;
+    // （缓冲区与 flushOutput 在前面「输出缓冲」那段，框选也用它。）
     let sweepTimer: number | undefined;
     const textarea = term.textarea;
 
-    const flushOutput = () => {
-      if (pendingOutput.length === 0) return;
-      const chunks = pendingOutput;
-      pendingOutput = [];
-      pendingBytes = 0;
-      for (const chunk of chunks) term.write(chunk);
-    };
     const sweepTextarea = () => {
       if (term.options.screenReaderMode === true || composing) return;
       if (sweepTimer !== undefined) window.clearTimeout(sweepTimer);
@@ -531,12 +585,18 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
     const acceptBytes = (bytes: Uint8Array) => {
       rxRef.current += bytes.byteLength;
       setRxKb(Math.floor(rxRef.current / 1024));
-      if (composing) {
+      if (composing || shouldHoldOutput()) {
         pendingOutput.push(bytes);
         pendingBytes += bytes.byteLength;
         // A pathological stream must not grow without bound; flush at the cap
         // even mid-composition rather than losing output entirely.
-        if (pendingBytes >= MAX_PENDING_BYTES) flushOutput();
+        // 框选时上限更宽（MAX_HOLD_BYTES），但到顶照样放行：宁可选区没掉，
+        // 也不能让内存无限涨。
+        const cap = shouldHoldOutput() ? MAX_HOLD_BYTES : MAX_PENDING_BYTES;
+        if (pendingBytes >= cap) {
+          flushOutput();
+          if (!composing) setHolding(false);
+        }
         return;
       }
       term.write(bytes);
@@ -1035,6 +1095,14 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
             >
               {I18N["terminal.copy"]}
             </button>
+            {holding && (
+              <span
+                className="terminal-hold"
+                title="框选期间暂停刷新画面：TUI 一滚动就会把选区冲掉（xterm 的选区挂在滚动裁剪上）。选区消失或切回鼠标模式后自动补上。"
+              >
+                {I18N["terminal.holding"]}
+              </span>
+            )}
             {copyHint && <span className="terminal-copy-hint">{copyHint}</span>}
             {rxKb > 0 && <span className="terminal-rx">{`已接收 ${rxKb} KB`}</span>}
           </span>
