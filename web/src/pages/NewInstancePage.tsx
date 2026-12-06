@@ -19,6 +19,8 @@ const BRANDS: { id: BrandId | "zcode"; title: string; description: string }[] = 
   { id: "zcode", title: I18N["dsh.brand.zcode"], description: "实验品类：先进 ZCode 标签构建发行包，再创建实例。" },
   { id: "studio", title: I18N["dsh.brand.studio.display"], description: "面板自带的美术生产台：生图、生视频与美术资产都留在实例里。" },
   { id: "comfy", title: I18N["dsh.brand.comfy.display"], description: "节点式图像生成工作流引擎；由面板安装、启动并反代。" },
+  { id: "infinite-canvas", title: I18N["dsh.brand.infinite-canvas.display"], description: "无限画布：画布编排、AI 生图与提示词库的一体工作台；数据留在实例目录。" },
+  { id: "moekoe", title: I18N["dsh.brand.moekoe.display"], description: "高颜值音乐台：酷狗第三方客户端，补丁加持下还能直接播放面板媒体根里的 NAS 音乐。" },
 ];
 
 /// 新建实例页按 Brand.category 归组：品牌实例 → TUI 品牌实例 → 媒体 / 艺术实例。

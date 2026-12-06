@@ -178,7 +178,46 @@ public enum Brand {
     /// no patch artifact. `main.py --cpu --listen 127.0.0.1 --port <port>`
     /// is the whole launch; `--base-directory` keeps models and outputs under
     /// the instance's data directory.
-    COMFY("comfy", Source.GITHUB, "https://github.com/comfyanonymous/ComfyUI", "v", false);
+    COMFY("comfy", Source.GITHUB, "https://github.com/comfyanonymous/ComfyUI", "v", false),
+
+    /// Infinite Canvas (basketikun/infinite-canvas, MIT): an infinite-canvas
+    /// workbench for AI image creation — canvas orchestration, image/video
+    /// generation, reference editing and a prompt library, all stored in the
+    /// instance's data directory.
+    ///
+    /// Installed from npm and launched as `infinite-canvas serve --data-dir
+    /// <home>/data --port <p>`; the port flag is mandatory (1-65535, no
+    /// ephemeral mode), so the panel pre-allocates. The server binds
+    /// 127.0.0.1 **hardcoded** (`packages/server/src/index.ts`) and has no
+    /// login of its own — upstream's "never expose it" warning is exactly the
+    /// posture the panel already provides: loopback process behind the
+    /// session-gated `/i/<id>/` mount. Readiness is its stdout line
+    /// `打开地址：http://127.0.0.1:<port>`.
+    ///
+    /// The CLI UI routes with `createBrowserRouter` (pathname routing) and
+    /// Vite builds with `base: "/"`, so a subpath mount needs the same
+    /// generic rewrite plus router shim as Kimi — see [needsRouterShim].
+    INFINITE_CANVAS("infinite-canvas", Source.NPM, "@basketikun/infinite-canvas", "infinite-canvas", true),
+
+    /// MoeKoe Music (MoeKoeMusic/MoeKoeMusic, GPL-2.0-only): a third-party
+    /// Kugou web player the panel adopts as its music front-end, extended by
+    /// a first-party patch so it also plays the panel's media root (NAS
+    /// music) instead of only the browser's File System Access API.
+    ///
+    /// Installed from the tag's source zip: the installer drops the Electron
+    /// halves, applies the patch overlay carried in the panel jar
+    /// (`/moekoe/` resources: a replacement `docker/app.js` gaining `PORT` /
+    /// `MOEKOE_API_PORT` / `MEDIA_ROOT` plus `/library/*` endpoints, and a
+    /// Node patch script that adds the NAS source to the local-music view),
+    /// then builds the web app with a **relative** API base (`api`, not
+    /// `/api`) so every request stays inside the `/i/<id>/` mount.
+    ///
+    /// Two ports, one process: the Express server (panel-allocated) and the
+    /// embedded kugoumusicapi service (a second allocated port, handed over
+    /// as `MOEKOE_API_PORT`). The client is hash-routed with `base: ''`
+    /// assets, so with the relative API base it is [relativeClient] — the
+    /// proxy does not rewrite a byte.
+    MOEKOE("moekoe", Source.GITHUB, "https://github.com/MoeKoeMusic/MoeKoeMusic", "v", false);
 
     /// Where a brand's releases come from: an npm registry package, a GitHub
     /// repository's release tags (source zip over HTTPS, no git), a GitHub
@@ -320,7 +359,7 @@ public enum Brand {
     /// panel presents them as the media/art production group.
     public Category category() {
         return switch (this) {
-            case STUDIO, COMFY -> Category.MEDIA_ART;
+            case STUDIO, COMFY, INFINITE_CANVAS, MOEKOE -> Category.MEDIA_ART;
             case QWEN, MIMO, MINIMAX, GROK -> Category.TUI;
             default -> Category.BRAND;
         };
@@ -350,9 +389,10 @@ public enum Brand {
     }
 
     /// Whether this brand exposes an interactive terminal.
-    /// STUDIO 是纯网页实例（Java 进程 + SPA），没有 TUI 入口。
+    /// STUDIO 是纯网页实例（Java 进程 + SPA），没有 TUI 入口；Infinite Canvas
+    /// 与 MoeKoe Music 同理——它们的进程就是网页服务本身，没有可交互的终端形态。
     public boolean hasTerminal() {
-        return this != STUDIO;
+        return this != STUDIO && this != INFINITE_CANVAS && this != MOEKOE;
     }
 
     /// Whether the installer should use a hoisted `node_modules` layout on
@@ -468,6 +508,12 @@ public enum Brand {
             // 安装即从面板 jar 里解出这一个文件；它本身就是启动产物与标记。
             return "studio.jar";
         }
+        if (this == MOEKOE) {
+            // Written last by installMoeKoe, after the patch overlay, the web
+            // build and the docker-side dependency install, so one marker
+            // proves the whole layout.
+            return "moekoe-install.json";
+        }
         return source == Source.NPM ? "node_modules/.bin/" + aux : "web/dist/index.html";
     }
 
@@ -526,8 +572,12 @@ public enum Brand {
     ///
     /// Studio 同理（docs/studio.md §0 边界 2 / §12.2）：全相对路径 + hash 路由，
     /// 代理**不做任何 HTML/JS 改写**——整页改写的接入方式正是死在这里。
+    ///
+    /// MoeKoe Music 在安装时以**相对** API base（`api` 而非 `/api`）构建，
+    /// 资源是 `base: ''` 相对路径、hash 路由——三个条件齐了才算 relativeClient，
+    /// 缺一个（比如上游默认的 `/api`）挂到 `/i/<id>/` 下就会把请求打到面板根上。
     public boolean relativeClient() {
-        return this == PI_WEB || this == STUDIO;
+        return this == PI_WEB || this == STUDIO || this == MOEKOE;
     }
 
     /// Whether the brand's terminal and its web mode can run at the same time.

@@ -357,7 +357,7 @@ export async function refreshZcode(showLoading = false): Promise<void> {
 /// 主页启动面板的实例选择菜单与主按钮动作用它。单个品牌失败不影响其它品牌；
 /// 静默失败（不弹 toast）——主页面 5 秒轮询一次，报错会刷爆通知。
 export async function refreshExternal(): Promise<void> {
-  const [kimi, opencode, claudeWeb, octop, hermes, piWeb, comfy, studio, qwen, mimo, minimax, grok, zcode] = await Promise.all([
+  const [kimi, opencode, claudeWeb, octop, hermes, piWeb, comfy, studio, infiniteCanvas, moekoe, qwen, mimo, minimax, grok, zcode] = await Promise.all([
     api.brandInstances("kimi").then((r) => r.instances).catch(() => null),
     api.brandInstances("opencode").then((r) => r.instances).catch(() => null),
     api.brandInstances("claude-web").then((r) => r.instances).catch(() => null),
@@ -366,6 +366,8 @@ export async function refreshExternal(): Promise<void> {
     api.brandInstances("pi-web").then((r) => r.instances).catch(() => null),
     api.brandInstances("comfy").then((r) => r.instances).catch(() => null),
     api.brandInstances("studio").then((r) => r.instances).catch(() => null),
+    api.brandInstances("infinite-canvas").then((r) => r.instances).catch(() => null),
+    api.brandInstances("moekoe").then((r) => r.instances).catch(() => null),
     api.brandInstances("qwen").then((r) => r.instances).catch(() => null),
     api.brandInstances("mimo").then((r) => r.instances).catch(() => null),
     api.brandInstances("minimax").then((r) => r.instances).catch(() => null),
@@ -406,6 +408,8 @@ export async function refreshExternal(): Promise<void> {
   for (const [brand, list] of [
     ["comfy", comfy],
     ["studio", studio],
+    ["infinite-canvas", infiniteCanvas],
+    ["moekoe", moekoe],
   ] as const) {
     for (const i of list ?? []) {
       external.push({

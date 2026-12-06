@@ -664,6 +664,43 @@ pi-web 的客户端用 `base: "./"` 构建，所有请求经 `appUrl.ts` 解析�
 
 ## 图文实例：ComfyUI 与 HDSL Studio
 
+### Infinite Canvas（第三方，npm）
+
+`Brand.INFINITE_CANVAS`，`Kind.WEB`，媒体 / 艺术栏的画布工作台（basketikun/infinite-canvas，MIT）。
+通用 npm 流程安装（`@basketikun/infinite-canvas`），启动为
+`infinite-canvas serve --data-dir <home>/data --port <分配>`——`serve` 只收 1-65535 的显式端口，
+所以面板预分配；就绪行是 CLI 自己打印的 `打开地址：http://127.0.0.1:<port>`。服务端**写死
+绑定 127.0.0.1** 且自身无登录（上游明确警告勿暴露），面板的 loopback + 会话门反代正好兜住。
+它的 CLI 界面用 `createBrowserRouter`（按 pathname 路由）且 Vite `base: "/"`，因此和 Kimi 一样
+吃「通用改写 + router shim」。它还把推送通道硬编码成 `ws://`（上游没考虑 TLS 部署），shim 在
+HTTPS 面板下会把同源 `ws:`/`http:` 一律升级成 `wss:`/`https:`，否则浏览器按混合内容拦掉。
+项目、素材、模型渠道密钥全部留在实例数据目录；模型账户与面板
+Studio 的账户体系不互通，各管各的。
+
+### MoeKoe Music（第三方，源码构建 + 第一方补丁）
+
+`Brand.MOEKOE`，`Kind.WEB`，媒体 / 艺术栏的音乐台（MoeKoeMusic/MoeKoeMusic，GPL-2.0-only）：
+酷狗概念版第三方客户端，面板把它当**媒体根的音乐前端**用。安装走 `installMoeKoe`：tag 源码包
+→ 应用面板 jar 里的 `/moekoe/` 补丁层 → 构建。补丁层做三件事：
+
+- **替换 `docker/app.js`**：两个端口改从环境读（`MOEKOE_PORT` / `MOEKOE_API_PORT`，都由面板
+  预分配，多实例不打架）；新增 `/library/available|scan|cover`（服务端用 music-metadata 扫
+  `MEDIA_ROOT` 的标签与封面，内存缓存按 mtime 失效）与 `/media/*` 静态挂载（express.static
+  原生 Range，`<audio>` 拖进度条靠它）；就绪行 `MoeKoe Music ready @ …` 是补丁自己定义的。
+  `MEDIA_ROOT` 由启动计划按转码模块同一套规则解析（server.yaml `transcode.media_root` /
+  `HDSL_MEDIA_ROOT` / 默认 `<data>/video`）注入——**面板媒体浏览器与 MoeKoe 读写同一目录**。
+- **`patch-frontend.mjs` 锚点补丁**：给本地音乐页加「NAS 媒体库」来源（`/library/scan` 的
+  曲目直接进它自己的曲目列表），播放队列对带 `url` 的曲目跳过 File 解析直接播服务器地址。
+  锚点失配即安装失败，不会装出半成品；上游大改时重钉 tag 再 rebase 补丁。
+- **相对 API base**：前端以 `VITE_APP_API_URL=api`（**相对**，上游 docker 构建用的是 `/api`
+  绝对路径）构建，加上它本来就是 hash 路由 + `base: ''` 资源，三个条件凑齐 `relativeClient`，
+  代理零改写。它的「本地音乐」原版功能用的是浏览器 File System Access API，只能选**访问者
+  自己电脑**的目录，够不到服务器媒体根——NAS 来源正是为补这个而生的。
+
+清单手术与上游 Dockerfile 同款（删 Electron 依赖）；`docker/package.json` 里 `github:` 协议的
+kugoumusicapi 依赖被改写成 codeload tarball URL（本网络 git 传输必断，与 claude-web 同因），
+并补 `music-metadata` 供服务端扫描。补丁文件以 GPL-2.0 发布（随被修改的上游文件）。
+
 ### ComfyUI（第三方，源码构建）
 
 `Brand.COMFY`，`Kind.WEB`，上游只有源码 tar.gz：面板用受管 CPython 3.12 建 venv

@@ -157,6 +157,18 @@ public final class BrandRuntime {
     private static final Pattern COMFY_GUI =
             Pattern.compile("To see the GUI go to: http://127\\.0\\.0\\.1:(\\d+)");
 
+    /// Infinite Canvas announces `打开地址：http://127.0.0.1:<port>` (the
+    /// already-running reuse path prints the same line, so one pattern covers
+    /// both). The colon before the port is the URL's, hence the lazy host.
+    private static final Pattern INFINITE_CANVAS_OPEN =
+            Pattern.compile("打开地址：\\S+?:(\\d+)(?:\\s|$)");
+
+    /// The patched MoeKoe server prints `MoeKoe Music ready @
+    /// http://127.0.0.1:<port>` — our own line, defined by the `/moekoe/`
+    /// patch overlay, not by upstream.
+    private static final Pattern MOEKOE_READY =
+            Pattern.compile("MoeKoe Music ready @ \\S+?:(\\d+)(?:\\s|$)");
+
 
     /// Where pre-allocated ports for brands that cannot pick their own are
     /// drawn from — outside the dsh pool (3081–4081) so the two never fight.
@@ -1096,6 +1108,41 @@ public final class BrandRuntime {
                     "Hermes is launched through its generated wrapper; see hermesPlan");
             case PI_WEB -> throw new IOException(
                     "PI WEB is launched through its generated wrapper; see piWebPlan");
+            case INFINITE_CANVAS -> {
+                // `serve` requires an explicit port (1-65535, no ephemeral
+                // mode), so the panel pre-allocates. No `--open`: the panel is
+                // the browser's way in. The CLI binds 127.0.0.1 hardcoded.
+                int port = allocatePort();
+                command.add(entryPoint(packageDir.resolve(brand.installMarker())).toString());
+                command.add("serve");
+                command.add("--data-dir");
+                command.add((dataDir != null ? dataDir : packageDir.resolve("data")).toString());
+                command.add("--port");
+                command.add(String.valueOf(port));
+                return new LaunchPlan(List.copyOf(command), Map.of(), port);
+            }
+            case MOEKOE -> {
+                // Two loopback ports, one process: Express (the UI and the
+                // library endpoints) plus the embedded kugoumusicapi the UI's
+                // /api proxy targets. Both are panel-allocated; the patch
+                // overlay reads them from the environment. MEDIA_ROOT points
+                // the library endpoints at the panel's media root — the same
+                // resolution the transcode module uses (server.yaml +
+                // HDSL_MEDIA_ROOT, default <data>/video).
+                int port = allocatePort();
+                int apiPort = allocatePort();
+                Path app = packageDir.resolve("docker/app.js");
+                if (!Files.isRegularFile(app)) {
+                    throw new IOException("MoeKoe Music server not found: " + app);
+                }
+                command.add("node");
+                command.add(app.toString());
+                java.util.Map<String, String> environment = new java.util.LinkedHashMap<>();
+                environment.put("MOEKOE_PORT", String.valueOf(port));
+                environment.put("MOEKOE_API_PORT", String.valueOf(apiPort));
+                environment.put("MEDIA_ROOT", moekoeMediaRoot().toString());
+                return new LaunchPlan(List.copyOf(command), java.util.Map.copyOf(environment), port);
+            }
             case STUDIO -> {
                 // docs/studio.md §1.1 实例契约：--port --data --mode managed
                 // --launch-token，监听 127.0.0.1，就绪探测 GET /api/health。
@@ -1513,14 +1560,35 @@ public final class BrandRuntime {
         return null;
     }
 
+    /// The media root a MoeKoe instance should serve, resolved exactly like
+    /// the transcode module resolves it: `server.yaml`'s `transcode.media_root`
+    /// and the `HDSL_MEDIA_ROOT` environment override, defaulting to
+    /// `<data>/video`. The panel's data directory comes from [BrandPaths]
+    /// (bound at startup); an unbound panel — unit tests — falls back to the
+    /// environment alone.
+    private static Path moekoeMediaRoot() {
+        java.nio.file.Path data = BrandPaths.dataDir();
+        if (data == null) {
+            String env = System.getenv("HDSL_MEDIA_ROOT");
+            return env != null && !env.isBlank()
+                    ? Path.of(env.trim()).toAbsolutePath().normalize()
+                    : Path.of("video").toAbsolutePath().normalize();
+        }
+        org.jackhuang.hmcl.web.config.ServerConfig config =
+                org.jackhuang.hmcl.web.config.ServerConfigLoader.load(
+                        data, System.getenv(), LOG);
+        return org.jackhuang.hmcl.web.transcode.TranscodePaths.mediaRoot(config);
+    }
+
     /// The readiness line each brand prints — matched on ANSI-stripped output.
-    private static Pattern readyPattern(Brand brand, boolean sourceUi) {
-        return switch (brand) {
+    private static Pattern readyPattern(Brand brand, boolean sourceUi) {        return switch (brand) {
             case KIMI -> KIMI_LOCAL_PORT;
             case OPENCODE -> sourceUi ? OPENCODE_SERVE_LISTENING : OPENCODE_WEB_INTERFACE;
             case CLAUDE_WEB -> CLAUDE_WEB_LISTENING;
             case OCTOP -> OCTOP_UVICORN;
             case COMFY -> COMFY_GUI;
+            case INFINITE_CANVAS -> INFINITE_CANVAS_OPEN;
+            case MOEKOE -> MOEKOE_READY;
             // Hermes announces nothing stable on stdout; readiness is its HTTP
             // status endpoint (see awaitHermesHealth). A pattern that can never
             // match keeps the pump free of a second contract.

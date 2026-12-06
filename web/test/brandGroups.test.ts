@@ -28,23 +28,27 @@ test("实例列表分组顺序：DSH → 第三方品牌 → 品牌 → TUI → 
   assert.equal(media, INSTANCE_NAV_ORDER.findIndex((group) => group.id === "mc") - 1);
 });
 
-test("Studio 与 ComfyUI 归入媒体 / 艺术实例，组内顺序固定", () => {
+test("Studio / ComfyUI / Infinite Canvas / MoeKoe 归入媒体 / 艺术实例，组内顺序固定", () => {
   // 新建实例页与品牌页签按这个分类顺序分段，媒体 / 艺术实例排在最后、独立一段。
   assert.deepEqual(
     BRAND_CATEGORY_GROUPS.map((group) => group.id),
     ["brand", "tui", "media-art"],
   );
-  assert.deepEqual(MEDIA_ART_BRAND_KEYS, ["studio", "comfy"]);
+  assert.deepEqual(MEDIA_ART_BRAND_KEYS, ["studio", "comfy", "infinite-canvas", "moekoe"]);
   assert.equal(categoryOfBrand("studio"), "media-art");
   assert.equal(categoryOfBrand("comfy"), "media-art");
+  assert.equal(categoryOfBrand("infinite-canvas"), "media-art");
+  assert.equal(categoryOfBrand("moekoe"), "media-art");
   assert.equal(isMediaArtBrand("studio"), true);
   assert.equal(isMediaArtBrand("comfy"), true);
+  assert.equal(isMediaArtBrand("infinite-canvas"), true);
+  assert.equal(isMediaArtBrand("moekoe"), true);
   assert.equal(isMediaArtBrand("kimi"), false);
   assert.equal(BRAND_CATEGORY_EN["media-art"], "Media / Art");
-  assert.deepEqual(brandsOfCategory("media-art"), ["studio", "comfy"]);
+  assert.deepEqual(brandsOfCategory("media-art"), ["studio", "comfy", "infinite-canvas", "moekoe"]);
 
   const media = BRAND_CATEGORY_GROUPS.find((group) => group.id === "media-art");
-  assert.deepEqual(media?.brands, ["studio", "comfy"]);
+  assert.deepEqual(media?.brands, ["studio", "comfy", "infinite-canvas", "moekoe"]);
 });
 
 test("其他品牌不受影响：品牌实例 / TUI 的成员与顺序保持原样", () => {

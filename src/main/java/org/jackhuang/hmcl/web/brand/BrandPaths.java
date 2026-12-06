@@ -53,6 +53,14 @@ public final class BrandPaths {
         return base == null ? null : base.resolve("brands").resolve(brand.id());
     }
 
+    /// The panel's data directory, once [BrandApiServlet] has bound it.
+    ///
+    /// Launch plans use it to reach panel-level settings (the transcode media
+    /// root, for one) without threading a `ServerConfig` through the graph.
+    public static @Nullable Path dataDir() {
+        return dataDir;
+    }
+
     /// Finds one OpenCode instance by its id.
     ///
     /// @param instanceId the instance id

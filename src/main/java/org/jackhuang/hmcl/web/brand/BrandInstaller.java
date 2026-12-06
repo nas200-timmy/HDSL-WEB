@@ -1076,6 +1076,14 @@ public final class BrandInstaller {
             LOG.info("Installed " + brand.sourceLabel() + " " + version + " into " + target);
             return;
         }
+        if (brand == Brand.MOEKOE) {
+            installMoeKoe(brand, version, brandRoot, target, message);
+            handReleaseToAgent(target);
+            pointCurrentAt(brandRoot, target);
+            message.accept("Installed " + brand.sourceLabel() + " " + version);
+            LOG.info("Installed " + brand.sourceLabel() + " " + version + " into " + target);
+            return;
+        }
         if (brand.source() == Brand.Source.GITHUB) {
             installGitHub(brand, version, brandRoot, target, message);
             handReleaseToAgent(target);
@@ -1655,6 +1663,161 @@ public final class BrandInstaller {
         if (!Files.exists(target.resolve(brand.installMarker()))) {
             throw new BrandException(brand.sourceLabel() + " " + version + " built without its web app ("
                     + target.resolve(brand.installMarker()) + ") — see " + log);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // MoeKoe Music — the panel's music front-end with the NAS library patch
+    // ------------------------------------------------------------------
+
+    /// Installs one MoeKoe Music tag: source zip → first-party patch overlay
+    /// → web build → server dependencies. The overlay is what makes the
+    /// instance panel-shaped:
+    ///
+    /// - `docker/app.js` is **replaced** by the resource of the same name —
+    ///   ports from the environment (two instances must coexist), a `/library/*`
+    ///   + `/media/*` surface over `MEDIA_ROOT`, and a readiness line
+    ///   [BrandRuntime] recognises;
+    /// - `patch-frontend.mjs` (also a resource, run with the release as cwd)
+    ///   adds the "NAS 媒体库" source to the local-music view through
+    ///   exact-anchor edits, and fails the install when an anchor is gone;
+    /// - the web build runs with `VITE_APP_API_URL=api` — **relative**, so
+    ///   every request stays inside the `/i/<id>/` mount (upstream's docker
+    ///   build uses `/api`, which would hit the panel's own API root);
+    /// - `docker/package.json` gets its `github:` kugoumusicapi dependency
+    ///   rewritten to a codeload tarball (this network kills git transports,
+    ///   same reason as [installGitHub]) and gains `music-metadata` for the
+    ///   server-side tag scan.
+    ///
+    /// The Electron halves of the root manifest are dropped exactly like
+    /// upstream's own Dockerfile does — the web build does not need them and
+    /// the binary downloads would only slow the install down.
+    private static void installMoeKoe(Brand brand, String version, Path brandRoot, Path target,
+                                      Sink message) throws BrandException {
+        DshNodeRuntime runtime = DshNodeRuntime.detectWithPnpm()
+                .orElseThrow(() -> new BrandException("Node.js with pnpm was not found on PATH and no "
+                        + "panel-managed runtime is installed; installing " + brand.sourceLabel()
+                        + " needs one. Open Settings -> Node.js for a one-click managed runtime."));
+        if (!runtime.canManagePlugins()) {
+            throw new BrandException(runtime.pnpmMissing("installing " + brand.sourceLabel()).getMessage());
+        }
+        String pnpm = runtime.pnpm().toString();
+        String registry = npmRegistry(message);
+        Path log = brandRoot.resolve(INSTALL_LOG);
+
+        if (Files.exists(target)) {
+            FileUtils.deleteDirectoryQuietly(target);
+        }
+        fetchTarball(brand, version, target, message);
+
+        java.util.Map<String, String> environment = new java.util.HashMap<>(runtime.pathEnvironment());
+        environment.put("ELECTRON_SKIP_BINARY_DOWNLOAD", "1");
+
+        try {
+            moeKoeManifestSurgery(target.resolve("package.json"));
+            moeKoeDockerManifest(target.resolve("docker").resolve("package.json"));
+            copyMoeKoeResource("/moekoe/app.js", target.resolve("docker").resolve("app.js"));
+            Path patchScript = target.resolve(".hdsl-patch").resolve("patch-frontend.mjs");
+            copyMoeKoeResource("/moekoe/patch-frontend.mjs", patchScript);
+            runChecked(List.of(runtime.node().toString(), patchScript.toString()),
+                    target, environment, log, message, "applying the NAS library patch");
+        } catch (IOException e) {
+            throw new BrandException("Could not apply the MoeKoe patch overlay: " + e.getMessage(), e);
+        }
+
+        // The manifest no longer matches the upstream lockfile (Electron deps
+        // removed, docker deps rewritten), so the lockfile is a starting
+        // point, not a contract.
+        runChecked(List.of(pnpm, "install", "--no-frozen-lockfile",
+                        "--reporter=append-only", "--registry=" + registry),
+                target, environment, log, message, "installing web dependencies");
+
+        java.util.Map<String, String> buildEnvironment = new java.util.HashMap<>(environment);
+        // Relative on purpose — see the method comment.
+        buildEnvironment.put("VITE_APP_API_URL", "api");
+        runChecked(List.of(pnpm, "run", "build"),
+                target, buildEnvironment, log, message, "building the web app");
+
+        runChecked(List.of(pnpm, "install", "--no-frozen-lockfile",
+                        "--reporter=append-only", "--registry=" + registry),
+                target.resolve("docker"), environment, log, message, "installing server dependencies");
+
+        if (!Files.isRegularFile(target.resolve("dist/index.html"))) {
+            throw new BrandException("MoeKoe Music " + version + " built without its web app ("
+                    + target.resolve("dist/index.html") + ") — see " + log);
+        }
+        if (!Files.isDirectory(target.resolve("docker").resolve("node_modules"))) {
+            throw new BrandException("MoeKoe Music " + version + " has no server dependencies ("
+                    + target.resolve("docker") + ") — see " + log);
+        }
+        try {
+            JsonObject marker = new JsonObject();
+            marker.addProperty("version", version);
+            marker.addProperty("patch", "hdsl-moekoe-1");
+            marker.addProperty("installedAt", java.time.Instant.now().toString());
+            Files.writeString(target.resolve(brand.installMarker()), marker.toString(),
+                    StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            throw new BrandException("Could not write the install marker", e);
+        }
+    }
+
+    /// Drops the Electron-only dependencies from the root manifest — the same
+    /// set upstream's Dockerfile removes before its web build.
+    private static void moeKoeManifestSurgery(Path manifest) throws IOException {
+        JsonObject json = JsonParser.parseString(Files.readString(manifest, StandardCharsets.UTF_8))
+                .getAsJsonObject();
+        if (json.has("devDependencies")) {
+            JsonObject dev = json.getAsJsonObject("devDependencies");
+            dev.remove("electron");
+            dev.remove("electron-builder");
+        }
+        if (json.has("dependencies")) {
+            JsonObject deps = json.getAsJsonObject("dependencies");
+            for (String name : List.of("electron-is-dev", "electron-log", "electron-store",
+                    "electron-updater", "kugoumusicapi")) {
+                deps.remove(name);
+            }
+        }
+        Files.writeString(manifest, json.toString(), StandardCharsets.UTF_8);
+    }
+
+    /// Prepares the docker-side manifest: the `github:` shorthand becomes a
+    /// codeload tarball URL (plain HTTPS, no git), and `music-metadata` joins
+    /// for the library scan.
+    private static void moeKoeDockerManifest(Path manifest) throws IOException {
+        JsonObject json = JsonParser.parseString(Files.readString(manifest, StandardCharsets.UTF_8))
+                .getAsJsonObject();
+        JsonObject deps = json.has("dependencies")
+                ? json.getAsJsonObject("dependencies")
+                : new JsonObject();
+        if (!json.has("dependencies")) {
+            json.add("dependencies", deps);
+        }
+        if (deps.has("kugoumusicapi")) {
+            String spec = deps.get("kugoumusicapi").getAsString();
+            java.util.regex.Matcher matcher = java.util.regex.Pattern
+                    .compile("^(?:github:)?([\\w.-]+)/([\\w.-]+)#([0-9a-f]{7,40})$")
+                    .matcher(spec.trim());
+            if (matcher.matches()) {
+                deps.addProperty("kugoumusicapi", "https://codeload.github.com/"
+                        + matcher.group(1) + "/" + matcher.group(2) + "/tar.gz/" + matcher.group(3));
+            }
+            // A registry spec (`^1.2.3`) is left alone — it already downloads
+            // over HTTPS.
+        }
+        deps.addProperty("music-metadata", "^11.16.1");
+        Files.writeString(manifest, json.toString(), StandardCharsets.UTF_8);
+    }
+
+    /// Copies one `/moekoe/` resource out of the panel jar into the release.
+    private static void copyMoeKoeResource(String resource, Path destination) throws IOException {
+        try (java.io.InputStream in = BrandInstaller.class.getResourceAsStream(resource)) {
+            if (in == null) {
+                throw new IOException("panel jar is missing the resource " + resource);
+            }
+            Files.createDirectories(destination.getParent());
+            Files.copy(in, destination, StandardCopyOption.REPLACE_EXISTING);
         }
     }
 

@@ -120,7 +120,7 @@ export function openDsh(instanceId: string): void {
  * 3. 失败关闭弹窗并提示；结束后立即刷新跨品牌实例列表。
  */
 export async function launchBrandInstance(
-  brand: "kimi" | "opencode" | "claude-web" | "octop" | "pi-web" | "comfy" | "studio" | "qwen" | "mimo" | "minimax" | "grok" | "zcode" | "hermes",
+  brand: "kimi" | "opencode" | "claude-web" | "octop" | "pi-web" | "comfy" | "studio" | "infinite-canvas" | "moekoe" | "qwen" | "mimo" | "minimax" | "grok" | "zcode" | "hermes",
   entry: { id: string; name: string },
 ): Promise<boolean> {
   if (!(await requireNode())) return false;
@@ -170,7 +170,7 @@ export async function launchBrandInstance(
 }
 
 export async function stopBrandInstance(
-  brand: "kimi" | "opencode" | "claude-web" | "octop" | "pi-web" | "comfy" | "studio" | "qwen" | "mimo" | "minimax" | "grok" | "zcode" | "hermes",
+  brand: "kimi" | "opencode" | "claude-web" | "octop" | "pi-web" | "comfy" | "studio" | "infinite-canvas" | "moekoe" | "qwen" | "mimo" | "minimax" | "grok" | "zcode" | "hermes",
   id: string,
 ): Promise<boolean> {
   try {

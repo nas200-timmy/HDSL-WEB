@@ -871,7 +871,9 @@ public final class InstanceProxyServlet extends HttpServlet {
             try{const url=new URL(value,location.href);
             if(url.host!==location.host)return value;
             if(url.pathname.startsWith("/i/"))return value;
-            return url.protocol+"//"+location.host+mount+url.pathname.slice(1)+url.search+url.hash
+            const secure=location.protocol==="https:";
+            const proto=secure&&url.protocol==="ws:"?"wss:":secure&&url.protocol==="http:"?"https:":url.protocol;
+            return proto+"//"+location.host+mount+url.pathname.slice(1)+url.search+url.hash
             }catch(e){return value}};
             const f=window.fetch;
             const rewrap=(url,input,body)=>{const init={method:input.method,headers:input.headers,mode:input.mode,credentials:input.credentials,cache:input.cache,redirect:input.redirect,referrer:input.referrer,integrity:input.integrity,keepalive:input.keepalive,signal:input.signal};

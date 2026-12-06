@@ -28,10 +28,10 @@ export const BRAND_CATEGORY_GROUPS: readonly BrandCategoryGroup[] = [
     brands: ["qwen", "mimo", "minimax", "grok"],
   },
   {
-    // 媒体 / 艺术实例：组内顺序 HDSL Studio → ComfyUI。
+    // 媒体 / 艺术实例：组内顺序 HDSL Studio → ComfyUI → Infinite Canvas → MoeKoe Music。
     id: "media-art",
     en: "Media / Art",
-    brands: ["studio", "comfy"],
+    brands: ["studio", "comfy", "infinite-canvas", "moekoe"],
   },
 ];
 
