@@ -1217,8 +1217,10 @@ run_rc_command "$1"
 给「不想装 JDK、解压即用」的形态做准备：**一个 exe 带着自己的 `runtime/`**，
 数据目录就在程序旁边，整个目录拷走就是一次迁移。
 
-> 打包脚本（gradle 的 jpackage 配置）**还没写**。这一节记的是已经落地的地基和
-> 将来打包时必须照做的两件事——现在写清楚，是为了到时候不用重新推导。
+> 打包脚本已落地：`./gradlew jpackageImage`（免安装目录）/ `jpackageInstaller`
+> （安装包）。**jlink 与 jpackage 都不是跨平台的**——出 Windows 的 exe 必须在
+> Windows 上跑，所以 CI 里有 `.github/workflows/package.yml`（三平台各出一个包，
+> 手动触发或 tag 触发，产物是 artifact，不自动发布）。
 
 ### 13.1 数据目录：跟着程序走
 
@@ -1246,6 +1248,40 @@ macOS 的 jpackage 布局是 `<App>.app/Contents/{app,runtime}`，往签过名�
 容器与 systemd 部署不受影响：Dockerfile 里 `ENV HDSL_DATA=/data` 是显式设的，
 systemd 单元也写了 `Environment=HDSL_DATA=...`，第 1 条永远优先。
 
+### 13.1.1 怎么构建，以及验过什么
+
+```bash
+./gradlew jpackageImage       # build/jpackage/out/HDSL/（Linux/macOS 同名）
+./gradlew jpackageInstaller   # build/jpackage/installer/（Windows: exe，Linux: deb，macOS: dmg）
+```
+
+三个平台布局不同，`PortableInstall.bundleHome()` 都要认出「安装目录」是哪一层
+（数据落 `<安装目录>/data`，不能钻进 `lib/` 或签过名的 `.app` 里）：
+
+| 平台 | jar | runtime | 安装目录 |
+|---|---|---|---|
+| Windows | `<install>/app/` | `<install>/runtime/` | `<install>` |
+| Linux | `<install>/lib/app/` | `<install>/lib/runtime/` | `<install>`（往上两级，靠 `bin/` 认） |
+| macOS | `<App>.app/Contents/app/` | `Contents/runtime/` | `.app` 的父目录 |
+
+**在 Linux 上实测过**（`./gradlew jpackageImage` 出的包）：
+
+- 产物 251 MB（runtime 104 MB + app 148 MB，jar 里含前端与 Studio）
+- `PATH` 里**完全没有 java** 也能启动并响应 `/api/health`——确实跑在自带 runtime 上
+- 数据落在 `<安装目录>/data/`（auth / certs / chat / logs …），不需要任何配置
+- 启动日志没有「缺少模块」的告警
+- 同一个进程里 MC 那行老实地报 `Cannot run program "java"`——**没有**偷偷拿包内
+  runtime 去跑第三方程序（§13.2.1 的默认关闭策略生效）
+
+**没在真机验过的**：Windows 的 exe 与 macOS 的 dmg 只过了 CI 构建，没有人双击过。
+第一次拿到包时请至少确认：双击能起、控制台有日志、`<安装目录>/data` 出现、
+浏览器能打开首页。Windows 控制台若中文乱码，先 `chcp 65001`——那是控制台的代码页，
+日志文件（`<data>/logs/`）始终是 UTF-8。
+
+图标：Windows 用 `scripts/make-ico.mjs` 从 256×256 PNG 生成 .ico（PNG 内嵌是 Vista 起
+的合法形式，不需要 ImageMagick）；Linux 用 PNG；macOS 暂时用 jpackage 默认图标
+（.icns 要 iconutil，为一个图标引入那一步不划算）。
+
 ### 13.2 运行时模块：jlink 裁剪必须带的清单
 
 `PortableInstall.REQUIRED_MODULES` 是 `--add-modules` 的依据，分两半。
@@ -1257,7 +1293,7 @@ systemd 单元也写了 `Environment=HDSL_DATA=...`，第 1 条永远优先。
 |---|---|---|
 | `java.logging` | Studio 的 slf4j 绑定是 `slf4j-jdk14`，运行时才绑到 JUL | Studio 起不来或日志全丢 |
 | `jdk.crypto.ec` | ACME 签发的证书多为 ECDSA | HTTPS 握手失败，报错了与「模块」二字无关 |
-| `jdk.locatedata` | 日期/数字本地化 | 中文界面退化成英文格式 |
+| `jdk.localedata` | 日期/数字本地化 | 中文界面退化成英文格式 |
 
 **后半：通用 JRE。** 自带运行时的包要能在**离线环境**兜底跑 Minecraft 服务端
 （`mc.allow_bundled_java`，默认关，见 §13.2.1），所以清单放宽到「第三方 Java 程序

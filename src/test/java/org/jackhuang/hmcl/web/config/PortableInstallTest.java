@@ -79,11 +79,21 @@ class PortableInstallTest {
         Files.writeString(plain.resolve("hdsl-web.jar"), "");
         assertNull(PortableInstall.bundleHome(plain), "普通 jar 目录不是自包含包");
 
+        // Windows 布局：<install>/{app,runtime}
         Path install = Files.createDirectories(dir.resolve("HDSL"));
         Files.createDirectories(install.resolve("app"));
         Files.createDirectories(install.resolve("runtime"));
         assertEquals(install, PortableInstall.bundleHome(install.resolve("app")),
                 "app/ 旁边有 runtime/ 才算自包含包");
+
+        // Linux 布局：<install>/lib/{app,runtime} + <install>/bin —— 数据要落在
+        // <install>/data，不能钻进 lib/ 里（那里会被当成程序文件一起删）。
+        Path linux = Files.createDirectories(dir.resolve("HDSL-linux"));
+        Files.createDirectories(linux.resolve("bin"));
+        Files.createDirectories(linux.resolve("lib/app"));
+        Files.createDirectories(linux.resolve("lib/runtime"));
+        assertEquals(linux, PortableInstall.bundleHome(linux.resolve("lib/app")),
+                "Linux 的 lib 层要往上走一级");
     }
 
     @Test

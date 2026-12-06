@@ -63,46 +63,43 @@ public final class PortableInstall {
     ///
     /// - `java.logging`：Studio 的 slf4j 绑定是 slf4j-jdk14，运行时才绑定到 JUL
     /// - `jdk.crypto.ec`：ACME 签发的证书多是 ECDSA，握手时才加载 EC provider
-    /// - `jdk.locatedata`：日期/数字的本地化；缺了中文界面会退化成英文格式
+    /// - `jdk.localedata`：日期/数字的本地化；缺了中文界面会退化成英文格式
     ///
     /// 这份表是 jlink 的 `--add-modules` 依据。**jdeps 是静态分析**，改依赖后要重跑，
     /// 而且这张表还得用真实包做一次冒烟（启动 + 出一张缩略图 + 连一次 TLS）才算数。
     /// jlink 的 `--add-modules` 依据：**面板自己要的 + 能当通用 JRE 跑第三方程序**。
     ///
-    /// 前半（`java.se` 之前那批之外的所有 `java.*`）是两个 jar 的
-    /// `jdeps --multi-release 21 --print-module-deps` 实测并集，加上 jdeps 看不见的
-    /// 反射/服务提供者加载项（`java.logging`、`jdk.crypto.ec`、`jdk.localedata`）。
+    /// 清单本身在 `src/main/resources/packaging/modules.txt`——Java 这边和打包脚本
+    /// （`build.gradle.kts` 的 jlink 任务）读同一份文件，两处各写一份迟早会漂。
+    /// 依据与实测数据（最小清单 69 MB 起不来 MC、放宽后 86 MB 跑得动）见
+    /// docs/deployment.md §13.2。
+    public static final List<String> REQUIRED_MODULES = loadModules();
+
+    /// 读 `packaging/modules.txt`：`#` 之后是注释，空行忽略。
     ///
-    /// 后半是**故意放宽**的：自带运行时的包要能在离线环境里兜底跑 Minecraft 服务端。
-    /// 这不是理论——用最小清单（只有前半那 15 个）裁出来的 runtime 起 MC 1.21.11
-    /// 直接死在 `No jar file system provider found`（缺 `jdk.zipfs`），报错里
-    /// 一个字都没提「模块」；换成这份清单（86 MB，比最小清单大 17 MB）同一张
-    /// 服务端正常跑到 `Done`。Netty 要 `jdk.unsupported`、log4j 的 XML 配置要
-    /// `java.xml`、中文 Windows 的日志要 `jdk.charsets`，都是同一类坑。
-    ///
-    /// **这份清单必须用真包冒烟过才算数**：启动 + 出一张缩略图（`java.desktop`）+
-    /// 连一次 TLS（`jdk.crypto.ec`）+ 开一次 Studio（`java.sql`）+ 起一个 MC 服务端。
-    /// 启动时面板会点一遍名（[missingModules]），缺哪个直接 WARN 出来。
-    ///
-    /// 注意版本：包内 runtime 跟着打包用的 JDK 走。JDK 21 的 runtime 跑不了要
-    /// Java 25 的 MC 26.x——那不是清单的问题，是版本。联网环境仍然该走托管 JRE。
-    public static final List<String> REQUIRED_MODULES = List.of(
-            // 面板（jdeps 实测 + 反射加载的三项）
-            "java.base", "java.desktop", "java.instrument", "java.logging", "java.management",
-            "java.naming", "java.net.http", "java.rmi", "java.security.jgss", "java.sql",
-            "java.xml.crypto", "jdk.crypto.ec", "jdk.localedata", "jdk.management",
-            "jdk.security.auth",
-            // 通用 JRE：第三方程序（Minecraft 服务端、整合包）会用到的那部分。
-            // 不写 `java.se`：它是聚合模块、自己没有包，在 classpath 启动的 JVM 里不一定
-            // 在 boot layer，会让 [missingModules] 误报——把它的成员逐个列出来更准。
-            "java.compiler", "java.management.rmi", "java.prefs", "java.scripting",
-            "java.security.sasl", "java.smartcardio", "java.sql.rowset", "java.transaction.xa",
-            "java.xml",
-            "jdk.attach", "jdk.charsets", "jdk.compiler", "jdk.crypto.cryptoki", "jdk.dynalink",
-            "jdk.httpserver", "jdk.jartool", "jdk.jdwp.agent", "jdk.jfr", "jdk.jsobject",
-            "jdk.management.agent", "jdk.management.jfr", "jdk.naming.dns", "jdk.naming.rmi",
-            "jdk.net", "jdk.nio.mapmode", "jdk.random", "jdk.sctp", "jdk.security.jgss",
-            "jdk.unsupported", "jdk.unsupported.desktop", "jdk.xml.dom", "jdk.zipfs");
+    /// 读不到就是构建有问题（资源没打进去），这时**启动即失败**比"静默少几个模块、
+    /// 用到才炸"好——后者正是这份清单要消灭的东西。
+    private static List<String> loadModules() {
+        try (java.io.InputStream in = PortableInstall.class.getResourceAsStream("/packaging/modules.txt")) {
+            if (in == null) {
+                throw new IllegalStateException("packaging/modules.txt is not on the classpath");
+            }
+            List<String> modules = new java.util.ArrayList<>();
+            for (String raw : new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8).split("\\R")) {
+                int hash = raw.indexOf('#');
+                String line = (hash >= 0 ? raw.substring(0, hash) : raw).strip();
+                if (!line.isEmpty()) {
+                    modules.add(line);
+                }
+            }
+            if (modules.isEmpty()) {
+                throw new IllegalStateException("packaging/modules.txt lists no modules");
+            }
+            return List.copyOf(modules);
+        } catch (java.io.IOException e) {
+            throw new ExceptionInInitializerError(e);
+        }
+    }
 
     /// 浏览器终端能用的最低 Windows build：10 1809（17763），`CreatePseudoConsole` 从那
     /// 一版才有（[ConPty#REQUIRED_BUILD]）。
@@ -167,8 +164,16 @@ public final class PortableInstall {
     /// 自包含包的安装目录：`<install>/app/hdsl-web.jar` 旁边有 `<install>/runtime/` 时
     /// 返回 `<install>`，否则 `null`。
     ///
-    /// macOS 的 jpackage 布局是 `<App>.app/Contents/{app,runtime}`；往签过名的 bundle 里
-    /// 写数据会破坏签名，所以那种情况返回 `.app` 的父目录（数据落在 .app 旁边）。
+    /// jpackage 三个平台的布局不一样，都要认出「安装目录」是哪一层：
+    ///
+    /// | 平台 | jar 在 | runtime 在 | 安装目录 |
+    /// |---|---|---|---|
+    /// | Windows | `<install>/app/` | `<install>/runtime/` | `<install>` |
+    /// | Linux | `<install>/lib/app/` | `<install>/lib/runtime/` | `<install>`（往上两级） |
+    /// | macOS | `<App>.app/Contents/app/` | `Contents/runtime/` | `.app` 的父目录 |
+    ///
+    /// Linux 那层 `lib` 要特别处理：数据落进 `lib/data` 既难看又容易被当成程序文件
+    /// 一起删掉。macOS 往签过名的 bundle 里写数据会破坏签名，所以数据放在 `.app` 旁边。
     ///
     /// @param programDir 程序目录，可为 `null`
     /// @return 安装目录，或 `null`（不是自包含包）
@@ -179,6 +184,13 @@ public final class PortableInstall {
         Path install = programDir.getParent();
         if (install == null || !Files.isDirectory(install.resolve("runtime"))) {
             return null;
+        }
+        // Linux 的 jpackage 布局：jar 与 runtime 都在 lib/ 下，安装目录是它的父目录
+        // （那里有 bin/）。认不出来就退回 lib 本身——数据仍能落盘，只是位置难看。
+        if ("lib".equals(String.valueOf(install.getFileName()))
+                && install.getParent() != null
+                && Files.isDirectory(install.getParent().resolve("bin"))) {
+            return install.getParent();
         }
         Path parent = install.getParent();
         if ("Contents".equals(String.valueOf(install.getFileName()))
@@ -238,10 +250,13 @@ public final class PortableInstall {
     ///
     /// @return 缺失的模块名，按名字排序
     public static List<String> missingModules() {
-        ModuleLayer layer = ModuleLayer.boot();
+        // 查**系统模块查找器**（= 这个运行时镜像里有什么），不是 boot layer。
+        // boot layer 只包含启动时解析进来的模块：像 jdk.jdwp.agent 这种没人 requires 的
+        // 模块明明在镜像里，却不在 layer 里，用它判会误报「缺少模块」——实测踩过。
+        java.lang.module.ModuleFinder system = java.lang.module.ModuleFinder.ofSystem();
         List<String> missing = new ArrayList<>();
         for (String name : REQUIRED_MODULES) {
-            if (layer.findModule(name).isEmpty()) {
+            if (system.find(name).isEmpty()) {
                 missing.add(name);
             }
         }
