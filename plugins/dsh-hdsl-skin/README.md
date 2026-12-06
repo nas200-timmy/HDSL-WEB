@@ -56,13 +56,19 @@ dsh plugin --profile web add file:<路径>/nas200-timmy-dsh-hdsl-skin-0.1.15.tgz
 
 ## 兼容性（实测）
 
-| 实例版本 | 安装 | 启动 | boot 图里出现 | client bundle |
-|---|---|---|---|---|
-| `0.2.1-rc.5` | ✅ 依赖 + bundles | ✅ RUNNING | ✅ | ✅ 200 / 20 KB |
-| `0.2.3-alpha.4` | ✅ | ✅ RUNNING | ✅ | ✅ 200 / 20 KB |
+| 实例版本 | 安装 | 启动 | boot 图里出现 | client bundle | 静态接口 |
+|---|---|---|---|---|---|
+| `0.1.7-rc.2` | ✅ 依赖 + bundles | ✅ RUNNING | ✅ | ✅ 200 / 20 KB | token 与 `logoRow`/`brandMark`/`sidebarCol` 均在 |
+| `0.2.1-rc.5` | ✅ | ✅ RUNNING | ✅ | ✅ 200 / 20 KB | 同 0.2 线 |
+| `0.2.3-alpha.4` | ✅ | ✅ RUNNING | ✅ | ✅ 200 / 20 KB | 同 0.2 线 |
 
 - 卸载（`dsh plugin remove`）会把依赖与 `dsh.profile.bundles` 一起摘干净，重装/重启无残留。
-- 区间外的版本（0.1.x / 0.3.x）没有验证；`engines.dsh` 写的是 `>=0.2.0-rc.2 <0.3.0-0`。
+- **0.1.7-rc.2 是实测例外**：面板 API 能装、能启动、boot 图与 bundle 都正常，`ctx.theme`
+  的 `overrideTokens`、皮肤用到的 `--dsw-*` token、以及 `logoRow`/`brandIdentity`/
+  `brandMark`、`sidebarCol`/`centerCol` 这些类名在 0.1.7 里都存在；但它不在
+  `engines.dsh`（`>=0.2.0-rc.2 <0.3.0-0`）的声明范围内，也不在浏览器里逐像素验证过，
+  所以仍按「未支持」对待。
+- `0.3.x` 未验证。
 
 ## 边界
 

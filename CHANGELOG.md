@@ -315,6 +315,10 @@
   出现 `@nas200-timmy/dsh-hdsl-skin`、combo bundle 返回 200（约 20 KB）；`0.2.1-rc.5` 上
   还验证了卸载后依赖与 bundles 回到 `[dsh-base, dsh-web-app]`，重启仍能正常启动。两个实例
   验证完已删除。
+- 补测 `0.1.7-rc.2`（`engines.dsh` 区间外）：安装、启动到 RUNNING、boot 图与 combo bundle
+  （200 / 20 KB）都通过；`overrideTokens`、皮肤用到的 `--dsw-*` token 与
+  `logoRow`/`brandMark`/`sidebarCol` 类名在 0.1.7 里均存在。但它不在声明范围内，也没在
+  浏览器里逐像素验过，仍按「未支持」记录；测试实例已删除。
 
 ### 品牌运维
 
