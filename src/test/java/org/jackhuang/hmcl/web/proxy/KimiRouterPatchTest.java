@@ -87,4 +87,40 @@ class KimiRouterPatchTest {
                 "OpenCode 的 Solid 读法保持原有补丁形状: " + patched);
         assertFalse(patched.contains("kAe("), "不引入别的形状的补丁");
     }
+
+    /// infinite-canvas 1.0.0 的主 chunk（React Router v7 的 createBrowserLocation）。
+    /// 形状取自真实 bundle：`a?{pathname:r.location.pathname,search:r.location.search,
+    /// hash:r.location.hash}:…`，全 chunk 恰好一处。
+    private static final String REACT_ROUTER_CHUNK =
+            "function Dr(e,t){let r=e,n=t.key||\"default\",a?{pathname:r.location.pathname,"
+                    + "search:r.location.search,hash:r.location.hash}:null}";
+
+    @Test
+    void theReactRouterLocationReadIsRecognisedAndUnmounted() {
+        assertTrue(InstanceProxyServlet.hasRouterPathRead(REACT_ROUTER_CHUNK));
+        String patched = new String(
+                InstanceProxyServlet.patchBrandScript(
+                        REACT_ROUTER_CHUNK.getBytes(StandardCharsets.UTF_8), "/i/abc/"),
+                StandardCharsets.UTF_8);
+        assertTrue(patched.contains(
+                        "{pathname:(window.__hdslUnmount?window.__hdslUnmount(r.location.pathname)"
+                                + ":r.location.pathname),search:r.location.search"),
+                "createBrowserLocation 的读要先剥掉挂载: " + patched);
+    }
+
+    @Test
+    void routerStateReadsAreNotMistakenForTheLocationRead() {
+        // 路由状态对象的读取（`e.history.location.pathname`）不是 window 形参，
+        // 前面多一段 `.history.`，形状不匹配——它出现多少次都不该触发补丁。
+        String stateReads = "f(e.history.location.pathname);g(e.history.location.pathname,"
+                + "search:e.history.location.search)";
+        assertFalse(InstanceProxyServlet.hasRouterPathRead(stateReads));
+    }
+
+    @Test
+    void twoReactRouterLocationReadsAreNotGuessedAt() {
+        String doubled = REACT_ROUTER_CHUNK + REACT_ROUTER_CHUNK;
+        assertFalse(InstanceProxyServlet.hasRouterPathRead(doubled),
+                "形状出现两次就读不准哪处是路由初始化，必须退回 ROOT 而不是乱改");
+    }
 }
