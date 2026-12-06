@@ -47,7 +47,7 @@ HDSL-web 的第一方皮肤：把 DeepSeek Harness 的**网页界面**换成面�
 `nas200-timmy-dsh-hdsl-skin-<版本>.tgz`，装进**实例的 `web` profile**即可：
 
 ```sh
-dsh plugin --profile web add file:<路径>/nas200-timmy-dsh-hdsl-skin-0.1.12.tgz
+dsh plugin --profile web add file:<路径>/nas200-timmy-dsh-hdsl-skin-0.1.13.tgz
 ```
 
 它的 `cordis.patch.yml` 会往 web 组合里插一行 `hdsl-skin`，组合包默认启用；重启
