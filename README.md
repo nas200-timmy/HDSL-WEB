@@ -227,7 +227,8 @@ jar 的运行前提见「方式二」（JDK 17+ 与 Node/pnpm）。Docker 部署
 
 不想装 JDK 的话，同一 Release 还有 jpackage 出的自包含安装包：Windows `.exe`、Linux `.deb`、
 macOS `.dmg`（由各平台 CI 在 tag 上构建并上传）。它们自带 jlink 运行时，数据默认放在安装
-目录的 `data/`（便携模式，整个目录拷走即迁移）；安装位置要选一个可写目录。见
+目录的 `data/`（便携模式，整个目录拷走即迁移）；装到系统目录（`/opt`、Program Files）
+时会自动改放用户数据目录。见
 [docs/deployment.md §13](docs/deployment.md)。
 
 ### 方式一：Docker / Compose（推荐）

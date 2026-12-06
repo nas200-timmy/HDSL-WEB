@@ -129,7 +129,20 @@ public final class ServerConfigLoader {
         Path portable = PortableInstall.portableDataDir();
         if (portable != null) {
             Path dir = portable.toAbsolutePath().normalize();
-            // 便携模式：整个目录拷走就是一次迁移，所以要在启动时说清楚数据在哪。
+            if (writable(dir)) {
+                // 便携模式：整个目录拷走就是一次迁移，所以要在启动时说清楚数据在哪。
+                logger.info("数据目录：" + dir + "（便携模式，跟着程序走；设 " + ENV_DATA_DIR
+                        + " 可以改到别处）");
+                return dir;
+            }
+            // 系统级安装（Linux deb 装到 /opt、Windows 安装器默认 Program Files）
+            // 旁边是要普通用户写的：在那里落 data/ 会在第一次启动就 EACCES。
+            Path user = userDataDir();
+            if (user != null) {
+                logger.warning("安装目录不可写（" + dir + "），数据改放 " + user
+                        + "；设 " + ENV_DATA_DIR + " 可以指定别处");
+                return user;
+            }
             logger.info("数据目录：" + dir + "（便携模式，跟着程序走；设 " + ENV_DATA_DIR
                     + " 可以改到别处）");
             return dir;
@@ -138,6 +151,42 @@ public final class ServerConfigLoader {
         logger.info("数据目录：" + dir + "（工作目录；程序目录下放一个 "
                 + PortableInstall.MARKER + " 可改成跟着程序走）");
         return dir;
+    }
+
+    /// Whether the panel could create files in `dir` (creating it if needed):
+    /// an existing directory has to be writable, a missing one needs a writable
+    /// parent.
+    private static boolean writable(Path dir) {
+        try {
+            if (Files.isDirectory(dir)) {
+                return Files.isWritable(dir);
+            }
+            Path parent = dir.getParent();
+            return parent != null && Files.isDirectory(parent) && Files.isWritable(parent);
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    /// The per-user data directory used when the install directory is not
+    /// writable: `%LOCALAPPDATA%\HDSL-web` on Windows, `~/Library/Application
+    /// Support/HDSL-web` on macOS, `~/.local/share/hdsl-web` elsewhere.
+    static @Nullable Path userDataDir() {
+        String local = System.getenv("LOCALAPPDATA");
+        if (org.jackhuang.hmcl.util.platform.OperatingSystem.CURRENT_OS
+                == org.jackhuang.hmcl.util.platform.OperatingSystem.WINDOWS
+                && local != null && !local.isBlank()) {
+            return Path.of(local, "HDSL-web");
+        }
+        String home = System.getProperty("user.home");
+        if (home == null || home.isBlank()) {
+            return null;
+        }
+        if (org.jackhuang.hmcl.util.platform.OperatingSystem.CURRENT_OS
+                == org.jackhuang.hmcl.util.platform.OperatingSystem.MACOS) {
+            return Path.of(home, "Library", "Application Support", "HDSL-web");
+        }
+        return Path.of(home, ".local", "share", "hdsl-web");
     }
 
     /// Loads the configuration rooted at `dataDir`, overlaying `env`.

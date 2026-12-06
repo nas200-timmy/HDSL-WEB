@@ -1220,7 +1220,7 @@ run_rc_command "$1"
 > 打包脚本已落地：`./gradlew jpackageImage`（免安装目录）/ `jpackageInstaller`
 > （安装包）。**jlink 与 jpackage 都不是跨平台的**——出 Windows 的 exe 必须在
 > Windows 上跑，所以 CI 里有 `.github/workflows/package.yml`（三平台各出一个包，
-> 手动触发或 tag 触发，产物是 artifact，不自动发布）。
+> 手动触发或 tag 触发；手动触发只留 artifact，tag 上的安装包会挂到对应 Release）。
 
 ### 13.1 数据目录：跟着程序走
 
@@ -1248,12 +1248,19 @@ macOS 的 jpackage 布局是 `<App>.app/Contents/{app,runtime}`，往签过名�
 容器与 systemd 部署不受影响：Dockerfile 里 `ENV HDSL_DATA=/data` 是显式设的，
 systemd 单元也写了 `Environment=HDSL_DATA=...`，第 1 条永远优先。
 
+**安装目录不可写时**（Linux deb 在 `/opt`、Windows 安装器默认 Program Files），
+第 2 条会改放到用户数据目录，并在启动日志里写明「安装目录不可写，数据改放 …」：
+Windows `%LOCALAPPDATA%\HDSL-web`、macOS `~/Library/Application Support/HDSL-web`、
+其它 `~/.local/share/hdsl-web`。装到用户可写目录时仍是便携模式。
+
 ### 13.1.1 怎么构建，以及验过什么
 
 ```bash
-./gradlew jpackageImage       # build/jpackage/out/HDSL/（Linux/macOS 同名）
-./gradlew jpackageInstaller   # build/jpackage/installer/（Windows: exe，Linux: deb，macOS: dmg）
+./gradlew jpackageImage  -PreleaseVersion=0.6.99   # build/jpackage/out/HDSL/（Linux/macOS 同名）
+./gradlew jpackageInstaller -PreleaseVersion=0.6.99 # Windows: exe，Linux: deb，macOS: dmg
 ```
+
+不带 `-PreleaseVersion` 时版本是开发版 `0.1.0`（jpackage 只收数字）；CI 从 tag 自动传。
 
 三个平台布局不同，`PortableInstall.bundleHome()` 都要认出「安装目录」是哪一层
 （数据落 `<安装目录>/data`，不能钻进 `lib/` 或签过名的 `.app` 里）：

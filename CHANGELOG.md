@@ -188,7 +188,9 @@
   Windows 出 exe（需 WiX 3.x，`--win-console` + PNG 内嵌 ICO）、Linux 出 deb、macOS 出 dmg；
   `.github/workflows/package.yml` 在各自平台构建并上传 artifact，tag 上把安装包挂到 Release。
 - **便携模式**：jpackage 布局（`app/` + `runtime/`）下数据默认放 `<安装目录>/data`，整个
-  目录拷走即迁移；普通 jar 放一个 `hdsl-portable` 空文件也按便携模式跑。启动时自检
+  目录拷走即迁移；普通 jar 放一个 `hdsl-portable` 空文件也按便携模式跑。安装目录不可写
+  （deb 在 `/opt`、exe 默认 Program Files）时改放用户数据目录（`%LOCALAPPDATA%` /
+  `~/Library/Application Support` / `~/.local/share`），启动日志写明原因。启动时自检
   `packaging/modules.txt` 的模块，缺了直接点名，不等用到才炸。
 
 ### 验证
