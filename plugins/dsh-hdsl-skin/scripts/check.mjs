@@ -114,6 +114,12 @@ function stubEnvironment({ wallpaper = "custom-1", list, failFetch = false, dom,
 				this.children.push(node);
 				node.appended = true;
 			},
+			insertBefore(node, before) {
+				const index = before ? this.children.indexOf(before) : -1;
+				if (index < 0) this.children.push(node);
+				else this.children.splice(index, 0, node);
+				node.appended = true;
+			},
 		},
 		getElementById(id) {
 			return elements.find((node) => node.id === id && !node.removed) || null;
@@ -336,11 +342,13 @@ check("injects one stylesheet that owns the wallpaper", () => {
 	includes(style.textContent, "body[data-ds-dark-theme]", "dark fallback");
 	includes(style.textContent, "_bubble", "indigo user bubble");
 	includes(style.textContent, "#hdsl-topbar", "full-width top bar");
-	includes(style.textContent, ".hdsl-topbar-shift", "frame offset for the bar");
+	includes(style.textContent, "flex: 0 0 40px", "bar participates in the body's flow");
+	includes(style.textContent, "_sessionRow", "sessions as cards");
+	includes(style.textContent, "_newSession", "filled primary button");
 	truthy(!style.textContent.includes("composerStack"),
 		"the harness composer must be left alone");
-	truthy(!style.textContent.includes("_newSession"),
-		"the sidebar keeps the harness's own new-session button");
+	truthy(!style.textContent.includes("hdsl-topbar-shift"),
+		"the app must align itself, not be offset by the plugin");
 	truthy(!style.textContent.includes(".hdsl-titlebar"),
 		"the in-column title bar painting is gone");
 });
@@ -392,19 +400,18 @@ const topper = stubEnvironment({
 const topperRun = await runClient(topper);
 const topperDocument = topper.globals.document;
 
-check("mounts the full-width top bar and shifts the app frame", () => {
+check("mounts the full-width top bar as the body's first row", () => {
 	const bar = topperDocument.getElementById("hdsl-topbar");
 	truthy(bar, "top bar mounted");
 	truthy(bar.appended, "top bar appended to body");
-	truthy(fakeFrame.classList.contains("hdsl-topbar-shift"), "frame shifted");
-	truthy(topperDocument.body.classList.contains("hdsl-topbar-on"), "brand row hidden");
+	equal(topperDocument.body.children[0], bar, "top bar is the body's first row");
+	truthy(topperDocument.body.classList.contains("hdsl-topbar-on"), "sidebar brand row hidden");
 	truthy(!bar.textContent || bar.textContent === "", "bar text comes from the cloned brand");
 });
 
-check("dispose removes the top bar and the frame offset", () => {
+check("dispose removes the top bar and restores the sidebar brand", () => {
 	topperRun.ctx.cleanup();
 	equal(topperDocument.getElementById("hdsl-topbar"), null, "top bar removed");
-	truthy(!fakeFrame.classList.contains("hdsl-topbar-shift"), "frame offset removed");
 	truthy(!topperDocument.body.classList.contains("hdsl-topbar-on"), "brand row restored");
 	topperRun.restore();
 });

@@ -255,6 +255,12 @@
   克隆进去（白色文字/图标），给布局 frame 加 `margin-top:40px; height:calc(100%-40px)`，
   让整块应用从条下开始，并隐藏侧栏里重复的品牌行。这样 logo 在顶栏、顶栏横跨侧栏与内容，
   与面板标题栏同构；dsh 的会话头（标题 + 对话/轨迹页签）保持原样不动。
+- 0.1.6：顶栏改成 `body` 的第一个 flex 子项（`body{display:flex;flex-direction:column}`、
+  条 `flex:0 0 40px`、其余子项 `flex:1 1 auto`），下面的应用自己对齐，不再给 frame 加
+  `margin-top`；同时修掉 0.1.5 的 logo 消失 bug——隐藏品牌行的选择器原先命中所有
+  `brandIdentity`，把顶栏里那份克隆也一起藏了，现在只作用于 `sidebarCol` 内。另外
+  按面板补两处：主按钮（新建会话）实心主色 + 4px 圆角；会话行做成卡片（72% 白底、
+  1px 描边、4px 圆角、微阴影，深色 0.72 底）。
 - 顺带修正：第一方插件的 tarball staging 此前漏了 `NOTICE`（GPL 分发要求它在包里），
   现在 `include(...)` 补上，两个终端插件的包里也会带上。
 

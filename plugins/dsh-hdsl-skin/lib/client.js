@@ -125,23 +125,50 @@ window.__ModuleLoader__.load({
 			"}",
 
 			// Full-width top bar: the panel's title bar spans the whole window,
-			// logo included, and the app starts below it. The bar itself is a DOM
-			// node mounted by `mountTopbar`; these rules own its look and the
-			// 40px offset the app frame needs.
+			// logo included, and the app starts below it. The bar is a flex
+			// child of `body` rather than a fixed overlay, so the app below it
+			// aligns itself — no manual 40px offset on any dsh element.
+			"html, body { height: 100%; }",
+			"body { display: flex; flex-direction: column; }",
 			"#hdsl-topbar {",
-			"  position: fixed; inset: 0 0 auto 0; height: 40px; z-index: 2147483000;",
+			"  flex: 0 0 40px; height: 40px; z-index: 2147483000;",
 			"  display: flex; align-items: center; gap: 10px; padding: 0 12px;",
 			"  background: #5C6BC0; color: #F8F6FF;",
 			"  font: 600 14px/40px " + FONT_STACK + ";",
 			"  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.18);",
 			"}",
+			"body > :not(#hdsl-topbar) { flex: 1 1 auto; min-height: 0; }",
 			"#hdsl-topbar .hdsl-brand { display: flex; align-items: center; gap: 8px; min-width: 0; }",
 			"#hdsl-topbar .hdsl-brand svg, #hdsl-topbar .hdsl-brand img { max-height: 22px; width: auto; }",
 			"#hdsl-topbar, #hdsl-topbar * { color: #F8F6FF !important; fill: currentColor; }",
-			".hdsl-topbar-shift { height: calc(100% - 40px) !important; margin-top: 40px !important; }",
-			// The sidebar's own brand row moves into the bar; hiding it here keeps
-			// one logo on screen instead of two.
-			"body.hdsl-topbar-on [class*=\"brandIdentity\"] { display: none !important; }",
+			// The sidebar's own brand row moves into the bar; hide only that copy,
+			// never the clone inside the bar (it carries the same class).
+			"body.hdsl-topbar-on [class*=\"sidebarCol\"] [class*=\"brandIdentity\"] { display: none !important; }",
+
+			// Buttons: the panel's filled primary action, 4px corners.
+			'[class*="_newSession"] {',
+			"  background: #4352A5 !important;",
+			"  color: #F8F6FF !important;",
+			"  border: 1px solid transparent !important;",
+			"  border-radius: 4px !important;",
+			"}",
+			'[class*="_newSession"] * { color: inherit !important; }',
+			'[class*="_newSession"]:hover { background: #4E5CBF !important; }',
+
+			// Sessions: the panel's card rows instead of flat list lines.
+			'[class*="_sessionRow"] {',
+			"  background: rgba(255, 255, 255, 0.72) !important;",
+			"  border: 1px solid rgba(70, 72, 100, 0.10) !important;",
+			"  border-radius: 4px !important;",
+			"  margin: 1px 4px !important;",
+			"  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);",
+			"}",
+			'[class*="_sessionRow"]:hover { background: rgba(255, 255, 255, 0.92) !important; }',
+			'body[data-ds-dark-theme] [class*="_sessionRow"] {',
+			"  background: rgba(30, 31, 40, 0.72) !important;",
+			"  border-color: rgba(199, 197, 208, 0.12) !important;",
+			"}",
+			'body[data-ds-dark-theme] [class*="_sessionRow"]:hover { background: rgba(38, 39, 50, 0.88) !important; }',
 
 			// User bubble: the panel's solid primary-container with near-white text
 			// and its asymmetric 14/4 corners (`.chat-msg.user .chat-bubble`).
@@ -228,11 +255,7 @@ window.__ModuleLoader__.load({
 		// ------------------------------------------------------------------
 
 		const TOPBAR_ID = "hdsl-topbar";
-		const TOPBAR_SHIFT = "hdsl-topbar-shift";
 		const TOPBAR_BODY = "hdsl-topbar-on";
-
-		/** The frame the bar shifted, kept so dispose does not have to search. */
-		let topbarFrame = null;
 
 		/** Build the bar once, cloning the app's own brand mark into it. */
 		function mountTopbar() {
@@ -250,21 +273,15 @@ window.__ModuleLoader__.load({
 				holder.textContent = "Hello DeepSeek! Launcher";
 			}
 			bar.appendChild(holder);
-			document.body.appendChild(bar);
+			// First child, not last: the body is a column and the bar is its first row.
+			document.body.insertBefore(bar, document.body.firstChild || null);
 
-			const frame = document.querySelector('[class*="frame"]');
-			if (frame && frame.classList) {
-				frame.classList.add(TOPBAR_SHIFT);
-				topbarFrame = frame;
-			}
 			if (document.body.classList) document.body.classList.add(TOPBAR_BODY);
 		}
 
 		function unmountTopbar() {
 			const bar = document.getElementById(TOPBAR_ID);
 			if (bar && bar.remove) bar.remove();
-			if (topbarFrame && topbarFrame.classList) topbarFrame.classList.remove(TOPBAR_SHIFT);
-			topbarFrame = null;
 			if (document.body && document.body.classList) document.body.classList.remove(TOPBAR_BODY);
 		}
 
