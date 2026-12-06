@@ -103,20 +103,29 @@ export function shouldScrollLocally(state: SelectState): boolean {
  *
  * 为什么需要：xterm 的 SelectionService 挂在 `buffer.lines.onTrim` 上，而备用缓冲区
  * （TUI 全屏用的那个）maxLength 就等于行数——`CircularList.push` 在缓冲区满时必然
- * fire 一次 onTrim，TUI 每滚一帧触发一次，选区坐标被上移、越界即清空。所以选区活不过
- * TUI 的下一帧。
+ * fire 一次 onTrim，TUI 每滚一帧触发一次，选区坐标被上移、越界即清空。所以选区
+ * 活不过 TUI 的下一帧。
  *
- * **只在程序接管了鼠标时才按**：没接管时（普通命令行、不抢鼠标的 TUI）xterm 的选区
- * 行为跟本地终端一样，用户习惯了「趁刷新间隙框选复制」（code-server 里就是这样）；
- * 那种场景把画面按住反而是种打扰——流式输出会停住。所以 tracking 是必要条件。
+ * 判据（踩过两次坑才定下来）：
+ *
+ * - **有选区就按住**，不问模式、不问程序有没有接管鼠标。上一版要求「程序接管了鼠标」
+ *   才按住，结果漏掉了最常见的情况：TUI 在普通提示符下**没有**开鼠标上报，但它照样
+ *   在重绘，选区照样被滚掉。用户要的是「框住了就别动」，这跟谁接管鼠标无关。
+ * - **正在拖**也按住，但只在这拖动确实是本地框选时：选择模式下是，程序没接管鼠标时
+ *   也是（那时左键拖动本来就是本地选择）；程序接管了鼠标且不在选择模式时，左键拖动
+ *   是发给程序的点击/拖拽，按住只会让画面白卡一下。
+ *
+ * 代价：选区存在期间画面是停的（标题栏有「画面已暂停（框选中）」）。点一下空处、
+ * 打字（xterm 会因为 onUserInput 清掉选区）、或切模式都会立刻补上输出。
  */
 export function shouldHoldOutput(
   state: SelectState,
   hasSelection: boolean,
-  dragging: boolean,
+  leftDown: boolean,
 ): boolean {
-  if (!state.selectMode || !state.tracking) return false;
-  return dragging || hasSelection;
+  if (hasSelection) return true;
+  if (!leftDown) return false;
+  return state.selectMode || !state.tracking;
 }
 
 /// 模式记在 localStorage：被 TUI 的审批菜单咬过一次的人，不该每开一个终端窗口再咬一次。

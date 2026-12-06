@@ -136,18 +136,19 @@ test("右键交给浏览器菜单：选择模式或有选区时接管，鼠标�
   assert.equal(shouldTakeOverRightClick(state({ replaying: true }), true), false);
 });
 
-test("框选期间按住输出：只在程序接管鼠标时才按", () => {
-  // 程序接管鼠标 + 正在拖：按住，否则 TUI 下一帧的滚动就把选区冲掉了。
-  assert.equal(shouldHoldOutput(state(), false, true), true);
-  // 已经框住内容：继续按住，等用户复制完。
+test("框选期间按住输出：有选区就按住，拖动时看这次拖动是不是本地框选", () => {
+  // 有选区就按住——不问模式、不问程序有没有接管鼠标。上一版要求「程序接管了鼠标」
+  // 才按住，漏掉了最常见的情况：TUI 在普通提示符下没开上报，但它照样在重绘。
   assert.equal(shouldHoldOutput(state(), true, false), true);
-  // 既没拖也没选：不按住。
+  assert.equal(shouldHoldOutput(state({ tracking: false }), true, false), true);
+  assert.equal(shouldHoldOutput(state({ selectMode: false }), true, false), true);
+  // 选择模式下拖动：是本地框选，从按下就按住（等选区建起来再按就晚了）。
+  assert.equal(shouldHoldOutput(state(), false, true), true);
+  // 程序没接管鼠标时拖动：左键拖动本来就是本地选择，也按住。
+  assert.equal(shouldHoldOutput(state({ tracking: false }), false, true), true);
+  // 鼠标模式 + 程序接管了鼠标：左键拖动是发给程序的点击/拖拽，别按住。
+  assert.equal(shouldHoldOutput(state({ selectMode: false }), false, true), false);
+  // 既没选区也没按键：不按住。
   assert.equal(shouldHoldOutput(state(), false, false), false);
-  // 关键回归点：程序**没**接管鼠标时（普通命令行、不抢鼠标的 TUI）一律不按——
-  // 那种场景 xterm 的选区行为跟本地终端一样，用户习惯了趁刷新间隙框选，
-  // 把流式输出停住反而是打扰（code-server 里的体验）。
-  assert.equal(shouldHoldOutput(state({ tracking: false }), true, false), false);
-  assert.equal(shouldHoldOutput(state({ tracking: false }), false, true), false);
-  // 鼠标模式：从来不为框选按住。
-  assert.equal(shouldHoldOutput(state({ selectMode: false }), true, true), false);
+  assert.equal(shouldHoldOutput(state({ tracking: false }), false, false), false);
 });

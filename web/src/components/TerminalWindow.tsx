@@ -331,8 +331,9 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
     const MAX_PENDING_BYTES = 512 * 1024;
     /** 框选期间的上限放宽：TUI 每秒能刷几十 KB，512 KB 只够几秒。 */
     const MAX_HOLD_BYTES = 4 * 1024 * 1024;
-    /** 正在拖动框选（选择模式下按下了左键，还没松开）。 */
-    let dragging = false;
+    /** 左键是否按着。**任何模式下都记**：判断「这次拖动是不是本地框选」要用它，
+     *  而选择模式之外也可能有本地框选（程序没接管鼠标时的原生选择）。 */
+    let leftDown = false;
     const flushOutput = () => {
       if (pendingOutput.length === 0) return;
       const chunks = pendingOutput;
@@ -340,12 +341,11 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
       pendingBytes = 0;
       for (const chunk of chunks) term.write(chunk);
     };
-    /** 该不该按住输出：选择模式 + 程序接管了鼠标，且正在拖或已经框住内容。 */
+    /** 该不该按住输出：有选区，或这次拖动确实是本地框选（见 shouldHoldOutput）。 */
     const shouldHold = () =>
-      shouldHoldOutput(selectState(), term.hasSelection(), dragging);
+      shouldHoldOutput(selectState(), term.hasSelection(), leftDown);
     /** 解除按住（切回鼠标模式、选区消失、组件卸载都走这里）。 */
     const releaseHold = () => {
-      dragging = false;
       flushOutput();
       setHolding(false);
     };
@@ -366,6 +366,8 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
       replaying: replayingRef.current,
     });
     const onMouse = (event: MouseEvent) => {
+      if (event.type === "mousedown" && event.button === 0) leftDown = true;
+      if (event.type === "mouseup" && event.button === 0) leftDown = false;
       // 右键：只挡住「转发给程序」。程序收到右键会重绘，选区在菜单弹出来之前就没了。
       if (shouldBlockForContextMenu(event, selectState(), term.hasSelection())) {
         event.stopPropagation();
@@ -374,12 +376,6 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
       if (shouldReplayAsSelection(event, selectState())) {
         const target = event.target;
         if (target instanceof HTMLElement) {
-          // 从按下这一刻起就按住输出：等选区建起来再按就晚了，中间那一帧足以
-          // 让 TUI 的滚动把选区冲掉。
-          if (event.type === "mousedown") {
-            dragging = true;
-            setHolding(true);
-          }
           replayingRef.current = true;
           try {
             event.preventDefault();
@@ -403,7 +399,6 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
         }
       }
       if (event.type === "mouseup" && event.button === 0) {
-        dragging = false;
         // 重放是同步的，选择已更新；Shift 那条路 xterm 的监听在冒泡阶段，
         // 排到这一帧之后再读才拿得到。
         window.setTimeout(() => {
@@ -492,7 +487,7 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
     // 选区没了就把按住的输出补上：用户点空处、按 Esc 清选区、或者选区被
     // 撑爆上限冲掉，都走这一条，屏幕不会一直停着。
     const selectionChanged = term.onSelectionChange(() => {
-      if (dragging || term.hasSelection()) return;
+      if (leftDown || term.hasSelection()) return;
       releaseHold();
     });
     selectionChangeRef.current = selectionChanged;
@@ -621,6 +616,9 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
       if (composing || shouldHold()) {
         pendingOutput.push(bytes);
         pendingBytes += bytes.byteLength;
+        // 徽标只在「真的按住并攒了字节」时亮：它说的是画面停了，
+        // 而不是「你按住了鼠标」。
+        if (!composing) setHolding(true);
         // A pathological stream must not grow without bound; flush at the cap
         // even mid-composition rather than losing output entirely.
         // 框选时上限更宽（MAX_HOLD_BYTES），但到顶照样放行：宁可选区没掉，
