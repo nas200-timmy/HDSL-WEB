@@ -14,12 +14,29 @@ on:
   push:
     tags: [ 'v*' ]
 
+permissions:
+  contents: write
+
 jobs:
   windows:
     name: Windows (exe)
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+
+      # jpackage 的 `--app-version` 只认数字；tag 上取 v 后面的版本，手动触发时
+      # 用 0.1.0（jpackage 不接受 0.1.0-dev 这种后缀）。
+      - name: Resolve version
+        id: ver
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+            echo "release=1" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=0.1.0" >> "$GITHUB_OUTPUT"
+            echo "release=0" >> "$GITHUB_OUTPUT"
+          fi
 
       # jpackage 与 jlink 用 JDK 21：面板要求 17+，但自带运行时跟着打包 JDK 走，
       # 21 是 docs/deployment.md §13.2 那张模块表实测过的版本。
@@ -52,7 +69,7 @@ jobs:
           Write-Host "WiX: $($wix[0].FullName)"
 
       - name: jpackage (app-image + exe)
-        run: .\gradlew.bat --no-daemon jpackageImage jpackageInstaller
+        run: .\gradlew.bat --no-daemon -PreleaseVersion=${{ steps.ver.outputs.version }} jpackageImage jpackageInstaller
 
       - name: What came out
         shell: pwsh
@@ -68,11 +85,39 @@ jobs:
             build/jpackage/out/**
           if-no-files-found: error
 
+      # 发版 tag 上把安装包挂到 Release（与 client 工作流同一套规则：Release
+      # 不存在就只留 artifact，不替发版流程做决定）。
+      - name: Upload installer to the GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release view $env:TAG 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            Get-ChildItem build/jpackage/installer -File | ForEach-Object {
+              gh release upload $env:TAG $_.FullName --clobber
+            }
+            Write-Host "::notice::Windows installer uploaded to $env:TAG"
+          } else {
+            Write-Host "::notice::$env:TAG has no Release yet; the installer stays in the workflow artifact"
+          }
+
   linux:
     name: Linux (app-image + deb)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Resolve version
+        id: ver
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=0.1.0" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -89,7 +134,7 @@ jobs:
           npm run build
       # deb 需要 dpkg-deb（ubuntu-latest 自带）。
       - name: jpackage (app-image + deb)
-        run: ./gradlew --no-daemon jpackageImage jpackageInstaller
+        run: ./gradlew --no-daemon -PreleaseVersion=${{ steps.ver.outputs.version }} jpackageImage jpackageInstaller
       - uses: actions/upload-artifact@v4
         with:
           name: hdsl-linux
@@ -103,6 +148,15 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Resolve version
+        id: ver
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=0.1.0" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -118,7 +172,7 @@ jobs:
           npm ci --no-audit --no-fund
           npm run build
       - name: jpackage (app-image + dmg)
-        run: ./gradlew --no-daemon jpackageImage jpackageInstaller
+        run: ./gradlew --no-daemon -PreleaseVersion=${{ steps.ver.outputs.version }} jpackageImage jpackageInstaller
       - uses: actions/upload-artifact@v4
         with:
           name: hdsl-macos

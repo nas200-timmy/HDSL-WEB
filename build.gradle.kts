@@ -611,6 +611,11 @@ val jlinkRuntime by tasks.registering(Exec::class) {
     description = "按 packaging/modules.txt 裁一份运行时（jpackage 用它，不用 jdeps 的最小集）"
     dependsOn(tasks.named("processResources"))
     val out = packagingWork.map { it.dir("runtime") }
+    // The module list is read inside doFirst, so Gradle cannot see it as a
+    // dependency by itself: without these two inputs a changed modules.txt
+    // reuses the previous runtime (the task looks up-to-date).
+    inputs.file(file("src/main/resources/packaging/modules.txt"))
+    inputs.property("modules", packagingModules().joinToString(","))
     outputs.dir(out)
     doFirst {
         // jlink 拒绝写入已存在的目录，所以每次重建。
