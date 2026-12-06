@@ -1,0 +1,318 @@
+#!/usr/bin/env node
+/**
+ * Offline check for the HDSL-web skin.
+ *
+ * No dependencies on purpose (the repository's first-party contract): the
+ * harness side is a syntax check, the browser side runs in a stub DOM and must
+ * prove three things — it registers as the package the host will look for, it
+ * stacks a per-mode token layer, and it resolves the panel's wallpaper (then
+ * survives a panel that is not there).
+ */
+
+import { readFileSync, existsSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
+import vm from "node:vm";
+
+const root = dirname(dirname(fileURLToPath(import.meta.url)));
+const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+
+let failures = 0;
+function check(name, run) {
+	try {
+		run();
+		console.log(`ok   ${name}`);
+	} catch (error) {
+		failures += 1;
+		console.error(`FAIL ${name}: ${error.message}`);
+	}
+}
+
+function equal(actual, expected, what) {
+	if (actual !== expected) {
+		throw new Error(`${what}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+	}
+}
+
+function truthy(value, what) {
+	if (!value) throw new Error(`${what}: expected a truthy value`);
+}
+
+function includes(haystack, needle, what) {
+	if (!String(haystack).includes(needle)) {
+		throw new Error(`${what}: ${JSON.stringify(needle)} not found`);
+	}
+}
+
+// ---- manifest ------------------------------------------------------------
+
+check("manifest declares the client half, the bundle patch and no runtime deps", () => {
+	equal(pkg.name, "@nas200-timmy/dsh-hdsl-skin", "name");
+	truthy(pkg.version, "version");
+	equal(pkg.dsh.client.platform, "web", "dsh.client.platform");
+	equal(pkg.dsh.bundle.patch, "./cordis.patch.yml", "dsh.bundle.patch");
+	equal(pkg.dependencies, undefined, "dependencies");
+	equal(pkg.exports["./client"].default, "./lib/client.js", "exports./client");
+	for (const file of ["lib/client.js", "lib/index.js", "cordis.patch.yml", "NOTICE", "LICENSE"]) {
+		if (!existsSync(join(root, file))) throw new Error(`missing ${file}`);
+	}
+});
+
+check("the bundle patch inserts exactly one row, named after the package", () => {
+	const patch = readFileSync(join(root, "cordis.patch.yml"), "utf8");
+	const names = [...patch.matchAll(/name:\s*'([^']+)'/g)].map((m) => m[1]);
+	equal(names.length, 1, "row count");
+	equal(names[0], pkg.name, "row name");
+	includes(patch, "id: hdsl-skin", "row id");
+});
+
+// ---- syntax --------------------------------------------------------------
+
+for (const file of ["lib/index.js", "lib/client.js", "scripts/check.mjs"]) {
+	check(`node --check ${file}`, () => {
+		execFileSync(process.execPath, ["--check", join(root, file)], { stdio: "pipe" });
+	});
+}
+
+// ---- browser half under a stub DOM --------------------------------------
+
+function stubEnvironment({ wallpaper = "custom-1", list, failFetch = false } = {}) {
+	const listeners = { window: new Map(), document: new Map() };
+	const elements = [];
+	const variables = new Map();
+	let loaded = null;
+	let released = false;
+	let disposed = false;
+
+	const documentElement = {
+		style: {
+			setProperty(name, value) {
+				variables.set(name, value);
+			},
+			removeProperty(name) {
+				variables.delete(name);
+			},
+		},
+	};
+
+	const document = {
+		head: {
+			appendChild(node) {
+				node.appended = true;
+			},
+		},
+		documentElement,
+		hidden: false,
+		createElement(tag) {
+			const node = {
+				tag: tag,
+				attributes: new Map(),
+				appended: false,
+				removed: false,
+				setAttribute(name, value) {
+					this.attributes.set(name, value);
+				},
+				remove() {
+					this.removed = true;
+				},
+			};
+			elements.push(node);
+			return node;
+		},
+		addEventListener(type, handler) {
+			listeners.document.set(type, handler);
+		},
+		removeEventListener(type) {
+			listeners.document.delete(type);
+		},
+	};
+
+	const window = {
+		__ModuleLoader__: {
+			load(entry) {
+				loaded = entry;
+			},
+		},
+		addEventListener(type, handler) {
+			listeners.window.set(type, handler);
+		},
+		removeEventListener(type) {
+			listeners.window.delete(type);
+		},
+	};
+
+	const fetch = async (url) => {
+		equal(url, "/api/wallpapers", "wallpaper API path");
+		if (failFetch) throw new Error("no panel here");
+		return {
+			ok: true,
+			async json() {
+				return { wallpapers: list };
+			},
+		};
+	};
+
+	class Image {
+		set src(value) {
+			this._src = value;
+			setTimeout(() => this.onload && this.onload(), 0);
+		}
+		get src() {
+			return this._src;
+		}
+	}
+
+	return {
+		globals: {
+			window,
+			document,
+			location: { origin: "https://panel.example" },
+			localStorage: {
+				getItem(key) {
+					return key === "hdsl.wallpaper" ? wallpaper : null;
+				},
+			},
+			fetch,
+			Image,
+			// The real timer would keep the process alive; the dispose path only
+			// needs the handle to be clearable.
+			setInterval: () => 1,
+			clearInterval: () => {},
+		},
+		get loaded() {
+			return loaded;
+		},
+		elements,
+		variables,
+		listeners,
+		markReleased() {
+			released = true;
+		},
+		get released() {
+			return released;
+		},
+		set disposed(value) {
+			disposed = value;
+		},
+		get disposed() {
+			return disposed;
+		},
+	};
+}
+
+async function runClient(environment) {
+	const saved = {};
+	for (const [key, value] of Object.entries(environment.globals)) {
+		saved[key] = globalThis[key];
+		globalThis[key] = value;
+	}
+	const restore = () => {
+		for (const [key, value] of Object.entries(saved)) {
+			if (value === undefined) delete globalThis[key];
+			else globalThis[key] = value;
+		}
+	};
+
+	try {
+		const source = readFileSync(join(root, "lib/client.js"), "utf8");
+		vm.runInThisContext(source, { filename: "lib/client.js" });
+		truthy(environment.loaded, "module registration");
+
+		const captured = { source: null, tokens: null };
+		const exports = environment.loaded.factory(() => {
+			throw new Error("the skin must not require any module");
+		});
+		const ctx = {
+			effect(run) {
+				ctx.cleanup = run();
+			},
+			theme: {
+				overrideTokens(source, tokens) {
+					captured.source = source;
+					captured.tokens = tokens;
+					return () => environment.markReleased();
+				},
+			},
+		};
+		exports.apply(ctx);
+		await new Promise((resolve) => setTimeout(resolve, 30));
+		return { exports, captured, ctx, restore };
+	} catch (error) {
+		restore();
+		throw error;
+	}
+}
+
+const list = [
+	{ id: "custom-1", url: "/api/wallpapers/custom-1" },
+	{ id: "builtin-2021-08-26", url: "assets-img/wallpapers/2021-08-26.jpg" },
+];
+
+const panel = stubEnvironment({ wallpaper: "custom-1", list });
+const run = await runClient(panel);
+
+check("registers under the package name", () => {
+	equal(panel.loaded.id, pkg.name, "bundle id");
+});
+
+check("waits for the theme service", () => {
+	truthy(run.exports.inject.includes("theme"), "inject includes theme");
+});
+
+check("stacks a per-mode token layer", () => {
+	truthy(run.captured.tokens, "tokens captured");
+	equal(run.captured.source, pkg.name, "override source");
+	for (const token of ["--dsw-alias-bg-layer-1", "--dsw-alias-brand-primary", "--dsw-radius-md"]) {
+		const value = run.captured.tokens[token];
+		truthy(value, `${token} present`);
+		truthy(value.light, `${token}.light`);
+		truthy(value.dark, `${token}.dark`);
+	}
+});
+
+check("injects one stylesheet that owns the wallpaper", () => {
+	const style = panel.elements.find((node) => node.tag === "style");
+	truthy(style, "style element");
+	truthy(style.appended, "style appended");
+	equal(style.attributes.get("data-hdsl-skin"), "", "style marker");
+	includes(style.textContent, "--hdsl-skin-wallpaper", "wallpaper variable");
+	includes(style.textContent, "body[data-ds-dark-theme]", "dark fallback");
+});
+
+check("applies the panel's selected wallpaper", () => {
+	equal(
+		panel.variables.get("--hdsl-skin-wallpaper"),
+		'url("https://panel.example/api/wallpapers/custom-1")',
+		"wallpaper variable",
+	);
+});
+
+check("dispose removes the stylesheet, the variable and the token layer", () => {
+	truthy(typeof run.ctx.cleanup === "function", "disposer");
+	run.ctx.cleanup();
+	const style = panel.elements.find((node) => node.tag === "style");
+	truthy(style.removed, "style removed");
+	equal(panel.variables.get("--hdsl-skin-wallpaper"), undefined, "variable removed");
+	truthy(panel.released, "token layer released");
+	run.restore();
+});
+
+const orphan = stubEnvironment({ wallpaper: "", list, failFetch: true });
+const orphanRun = await runClient(orphan);
+
+check("falls back to the panel's default wallpaper when the panel is absent", () => {
+	equal(
+		orphan.variables.get("--hdsl-skin-wallpaper"),
+		'url("https://panel.example/assets-img/wallpapers/2021-08-26.jpg")',
+		"fallback wallpaper",
+	);
+	orphanRun.ctx.cleanup();
+	orphanRun.restore();
+});
+
+if (failures > 0) {
+	console.error(`\n${failures} check(s) failed`);
+	process.exit(1);
+}
+console.log("\nall checks passed");

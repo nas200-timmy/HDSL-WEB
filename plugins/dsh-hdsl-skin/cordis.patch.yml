@@ -1,0 +1,16 @@
+# The dsh-hdsl-skin bundle patch: one browser row over the dsh-web-app layer.
+#
+# `dsh.client` turns this package into a browser bundle (lib/client.js) and a
+# node half (lib/index.js). The row below is what enables both: the node half is
+# an inert cordis plugin whose only job is to exist, and the client module
+# system turns that enabled entry into the browser bundle it serves under
+# /plugins/@nas200-timmy/dsh-hdsl-skin/.
+#
+# Inserted last on purpose: the skin's stylesheet must be injected after the
+# theme and layout plugins have installed theirs, so its rules win on equal
+# specificity. The client half still asks for `theme` in code (`inject` there,
+# not here) — a missing service must wait, not silently paint half a palette.
+
+- insert:
+    - id: hdsl-skin
+      name: '@nas200-timmy/dsh-hdsl-skin'

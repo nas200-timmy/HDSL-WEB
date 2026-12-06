@@ -210,6 +210,25 @@
   实测三种写法（含 `[model."hdsl-2"]` 与覆盖层默认值）在 1.0.101 上都能 `grok models`
   列出并真的把 `-p` 请求发到该端点。
 
+### 第一方插件：HDSL 皮肤（网页）
+
+- **`@nas200-timmy/dsh-hdsl-skin`**：把 dsh 网页换成面板观感的一层 UI——用
+  `ctx.theme.overrideTokens` 叠一组 `{light, dark}` 的 `--dsw-*` token（Monet 主色
+  `#5C6BC0` / `#4352A5`、暗色 `#121318`、HMCL 的 4–10px 圆角、面板的 CJK 字体栈、
+  半透明的层 1/2/3 与侧栏），再把面板**当前壁纸**铺在 `body` 下面。它不改用户选的
+  light/dark/system，也不碰 agent、工具与凭据。
+- 壁纸走面板自己的契约：`localStorage["hdsl.wallpaper"]` + `GET /api/wallpapers`
+  （同源，即面板反代下的 `/i/<id>/`）。读不到就回落面板默认壁纸，再读不到就是浅/深
+  两套静态渐变；图片先 `new Image()` 预加载，失败不会把页面刷白。
+- 依赖为零：`lib/client.js` 是手写的 `__ModuleLoader__` bundle（不跑 `tsdown`、不引
+  任何包），`lib/index.js` 是空的 host 半边，只为让 cordis 有一行可加载。Gradle 的
+  `packageFirstPartyPlugins` 自动打包，`dsh.bundle.patch` 让
+  `dsh plugin --profile web add file:<tgz>` 一条命令即可启用。
+- `scripts/check.mjs` 在桩 DOM 里真的执行 factory 与 `apply()`：注册名、双模式 token、
+  样式表、按选中 id 应用壁纸、面板缺席时回落、dispose 回收，全部断言。
+- 顺带修正：第一方插件的 tarball staging 此前漏了 `NOTICE`（GPL 分发要求它在包里），
+  现在 `include(...)` 补上，两个终端插件的包里也会带上。
+
 ### 品牌运维
 
 - **删除已安装版本**：`DELETE /api/brands/<brand>/versions/<version>`，返回释放的

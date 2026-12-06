@@ -368,7 +368,7 @@ val stageFirstPartyPlugin = firstPartyPlugins.map { plugin ->
         val stage = layout.buildDirectory.dir("staged-plugins/${plugin.dirName}")
         into(stage)
         from(pluginRoot.dir(plugin.dirName)) {
-            include("package.json", "README.md", "LICENSE", "cordis.patch.yml", "bin/**", "src/**", "lib/**")
+            include("package.json", "README.md", "LICENSE", "NOTICE", "cordis.patch.yml", "bin/**", "src/**", "lib/**")
         }
         // `plugins/shared/` is the two terminals' common toolbox, not a package.
         // Copy it only into a plugin that actually imports from it: a hand-written

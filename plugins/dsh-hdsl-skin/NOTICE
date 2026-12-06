@@ -1,0 +1,8 @@
+hdsl-web first-party skin for DeepSeek Harness
+Copyright (C) 2026  HDSL-web contributors
+Licensed under GPL-3.0-or-later (see LICENSE).
+
+DeepSeek Harness is a product of DeepSeek; this plugin only restates
+HDSL-web's own palette and font stack on top of the harness's documented
+`ctx.theme.overrideTokens` API. No upstream code, fonts or images are copied
+here: the wallpaper is read at runtime from the panel that serves the page.
