@@ -21,7 +21,7 @@ import { PopupItem, PopupMenu } from "../components/PopupMenu";
 import { SubSideBar } from "../components/SideBar";
 import { VersionListIcon } from "../components/VersionListIcon";
 import { I18N } from "../i18n";
-import { loadVersions, refreshInstances, seedTasks, toast, useAppState } from "../store";
+import { loadVersions, refreshInstances, seedTasks, toast, useAppState, useTask } from "../store";
 import type { ExportRecord, MarketPack, PluginCatalogItem, VersionInfo } from "../types";
 import {
   channelLabel,
@@ -243,7 +243,6 @@ function VersionRow({ v, onClick }: { v: VersionInfo; onClick: () => void }) {
 
 function ModpackTab() {
   const nav = useNavigate();
-  const s = useAppState();
   const [packs, setPacks] = useState<MarketPack[] | null>(null);
   const [loading, setLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -296,7 +295,7 @@ function ModpackTab() {
     void refreshInstances(false);
   }, [loadMarket, loadExports]);
 
-  const installTask = installTaskId ? s.tasks[installTaskId] : undefined;
+  const installTask = useTask(installTaskId);
 
   // 市场安装任务终态：成功 → toast + 跳新实例详情
   useEffect(() => {

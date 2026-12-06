@@ -19,7 +19,7 @@ import {
   SearchIcon,
   SelectAllIcon,
 } from "./icons";
-import { seedTasks, toast, useAppState } from "../store";
+import { seedTasks, toast, useTasks } from "../store";
 import type { Instance, InstalledPlugin, TaskRec } from "../types";
 import { errMsg, isTerminalTaskState, isWaitingApproval, normState } from "../utils";
 
@@ -50,7 +50,7 @@ function taskStateClass(state: string): string {
  */
 export function InstancePluginsPanel({ instance }: { instance: Instance }) {
   const nav = useNavigate();
-  const s = useAppState();
+  const allTasks = useTasks();
   const id = instance.id;
 
   const [plugins, setPlugins] = useState<InstalledPlugin[] | null>(null);
@@ -109,14 +109,14 @@ export function InstancePluginsPanel({ instance }: { instance: Instance }) {
   // 这类名字，kind.includes(id) 永远匹配不上（store.findTaskForInstance
   // 的注释记载过同一处推翻，这个面板当时没跟上）。
   const tasks: TaskRec[] = useMemo(() => {
-    const all = Object.values(s.tasks);
+    const all = Object.values(allTasks);
     const mine = all.filter(
       (t) =>
         tracked.includes(t.id) ||
         (t.instance === id && t.kind.toLowerCase().includes("plugin")),
     );
     return mine.sort((a, b) => b.seenAt - a.seenAt).slice(0, 5);
-  }, [s.tasks, tracked, id]);
+  }, [allTasks, tracked, id]);
 
   const approvalTask = useMemo(
     () => tasks.find((t) => isWaitingApproval(t.state)) ?? null,

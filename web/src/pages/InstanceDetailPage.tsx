@@ -53,6 +53,7 @@ import {
   toast,
   upsertInstance,
   useAppState,
+  useTasks,
 } from "../store";
 import { ws } from "../ws";
 import type { PatchInstanceBody, VersionInfo } from "../types";
@@ -263,7 +264,8 @@ export function InstanceDetailPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [instance?.id, instance?.version]);
 
-  const task = useMemo(() => findTaskForInstance(id), [s.tasks, id]);
+  const tasks = useTasks();
+  const task = useMemo(() => findTaskForInstance(id), [tasks, id]);
   const st = normState(instance?.state);
   const uptime = useTickingUptime(id, instance?.uptimeSec);
 

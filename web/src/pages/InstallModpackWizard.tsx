@@ -5,7 +5,7 @@ import { FileDropInput } from "../components/FileDropInput";
 import { ProgressBar } from "../components/ProgressBar";
 import { ArrowForwardIcon } from "../components/icons";
 import { I18N } from "../i18n";
-import { refreshInstances, seedTasks, toast, useAppState } from "../store";
+import { refreshInstances, seedTasks, toast, useTasks } from "../store";
 import { errMsg, formatBytes, isSuccessTaskState, isTerminalTaskState } from "../utils";
 
 const DSPACK_RE = /\.dspack$/i;
@@ -20,7 +20,7 @@ type Source = "local" | "remote" | "market";
  */
 export function InstallModpackWizard() {
   const nav = useNavigate();
-  const tasks = useAppState().tasks;
+  const tasks = useTasks();
   const [source, setSource] = useState<Source | null>(null);
 
   const [file, setFile] = useState<File | null>(null);

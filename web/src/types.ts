@@ -1220,8 +1220,9 @@ export interface AppState {
   versions: VersionInfo[] | null;
   versionsLoading: boolean;
   versionsError: string | null;
-  tasks: Record<string, TaskRec>;
-  logs: Record<string, LogLine[]>;
+  // 任务与日志**不在** AppState 里：它们是安装/构建期间唯一的高频事件源，
+  // 放在全局 state 里会让每条日志都叫醒全部 useAppState() 订阅者。
+  // 见 store.tsx 的 tasksStore / logsStore 与 useTasks / useInstanceLogs。
   crash: Record<string, CrashInfo>;
   /** 运行中实例最近一次拿到的 uptime 采样，用于本地平滑计时 */
   lastUptime: Record<string, { sec: number; at: number }>;

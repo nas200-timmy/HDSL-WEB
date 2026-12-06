@@ -12,7 +12,7 @@ import {
   SelectAllIcon,
   TextureIcon,
 } from "./icons";
-import { seedTasks, toast, useAppState } from "../store";
+import { seedTasks, toast, useTasks } from "../store";
 import type { Instance, SessionInfo, SkillInfo, WorkspaceInfo } from "../types";
 import { errMsg, formatBytes, formatDateTime, isSuccessTaskState, isTerminalTaskState, normState } from "../utils";
 
@@ -22,7 +22,7 @@ import { errMsg, formatBytes, formatDateTime, isSuccessTaskState, isTerminalTask
 
 export function InstanceSessionsPanel({ instance }: { instance: Instance }) {
   const id = instance.id;
-  const tasks = useAppState().tasks;
+  const tasks = useTasks();
   const installed = normState(instance.state) !== "NOT_INSTALLED";
 
   const [sessions, setSessions] = useState<SessionInfo[] | null>(null);
@@ -232,7 +232,7 @@ export function InstanceSessionsPanel({ instance }: { instance: Instance }) {
 
 export function InstanceSkillsPanel({ instance }: { instance: Instance }) {
   const id = instance.id;
-  const tasks = useAppState().tasks;
+  const tasks = useTasks();
   const installed = normState(instance.state) !== "NOT_INSTALLED";
 
   const [skills, setSkills] = useState<SkillInfo[] | null>(null);
