@@ -18,6 +18,7 @@
 package org.jackhuang.hmcl.web.config;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -83,6 +84,18 @@ class PortableInstallTest {
             assertTrue(PortableInstall.REQUIRED_MODULES.contains(module),
                     "studio.jar 需要 " + module);
         }
+        // 实测教训：最小清单裁出来的 runtime 起 MC 1.21.11 死在
+        // `No jar file system provider found`——缺的就是 jdk.zipfs，报错里没「模块」二字。
+        // 这几个是第三方程序（MC / 整合包）真正会踩到的，少一个都可能在离线兜底时炸。
+        for (String module : List.of("jdk.zipfs", "jdk.unsupported", "java.xml", "jdk.charsets",
+                "jdk.crypto.ec", "jdk.localedata")) {
+            assertTrue(PortableInstall.REQUIRED_MODULES.contains(module),
+                    "通用 JRE 那一半缺了 " + module);
+        }
+        // 聚合模块自己没有包，在 classpath 启动的 JVM 里不一定在 boot layer，
+        // 列进来只会让 missingModules 误报。
+        assertFalse(PortableInstall.REQUIRED_MODULES.contains("java.se"),
+                "java.se 是聚合模块，逐个列成员更准");
         // jdeps 看不见、靠反射/服务提供者加载的三项。
         for (String module : List.of("java.logging", "jdk.crypto.ec", "jdk.localedata")) {
             assertTrue(PortableInstall.REQUIRED_MODULES.contains(module),

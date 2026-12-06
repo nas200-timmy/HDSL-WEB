@@ -649,7 +649,8 @@ public final class HdslServer {
                 new org.jackhuang.hmcl.web.minecraft.McJavaRuntimes(mcJavaRoot);
         org.jackhuang.hmcl.web.minecraft.McRuntime mcRuntime =
                 new org.jackhuang.hmcl.web.minecraft.McRuntime(
-                        mcInstances, terminals, mcFeature, mcJava, mcVersionsRoot, mcJavaRoot);
+                        mcInstances, terminals, mcFeature, mcJava, mcVersionsRoot, mcJavaRoot,
+                        config.mc.allowBundledJava);
         org.jackhuang.hmcl.web.minecraft.McRuntime.JavaInfo mcJavaInfo = mcRuntime.javaInfo();
         logger.info("Minecraft console: " + org.jackhuang.hmcl.web.minecraft.McRuntime.consoleKind()
                 + "; java: " + (mcJavaInfo.path().isBlank() ? "(none)" : mcJavaInfo.path())

@@ -1248,16 +1248,10 @@ systemd 单元也写了 `Environment=HDSL_DATA=...`，第 1 条永远优先。
 
 ### 13.2 运行时模块：jlink 裁剪必须带的清单
 
-`PortableInstall.REQUIRED_MODULES` 是 `--add-modules` 的依据。前一段是两个 jar 的
-`jdeps --multi-release 21 --print-module-deps` 实测并集：
+`PortableInstall.REQUIRED_MODULES` 是 `--add-modules` 的依据，分两半。
 
-```
-面板：java.base, java.desktop, java.instrument, java.net.http, java.rmi,
-      java.security.jgss, java.sql, java.xml.crypto, jdk.management, jdk.security.auth
-Studio：java.base, java.desktop, java.naming, java.net.http, java.security.jgss, java.sql
-```
-
-后三项 **jdeps 看不见**，因为它们是被反射 / 服务提供者加载的，漏了只会在用到时才炸：
+**前半：面板自己要的。** 两个 jar 的 `jdeps --multi-release 21 --print-module-deps`
+实测并集，加上 jdeps 看不见的三项（反射 / 服务提供者加载，漏了只会在用到时才炸）：
 
 | 模块 | 谁在用 | 缺了的症状 |
 |---|---|---|
@@ -1265,9 +1259,55 @@ Studio：java.base, java.desktop, java.naming, java.net.http, java.security.jgss
 | `jdk.crypto.ec` | ACME 签发的证书多为 ECDSA | HTTPS 握手失败，报错了与「模块」二字无关 |
 | `jdk.locatedata` | 日期/数字本地化 | 中文界面退化成英文格式 |
 
-**jdeps 是静态分析**：改依赖后要重跑，而且这张表必须用真实包冒烟过才算数——
-启动 + 出一张缩略图（`java.desktop`）+ 连一次 TLS（`jdk.crypto.ec`）+ 开一次
-Studio（`java.sql`）。启动时面板会点一遍名，缺模块直接 WARN 出来说缺哪个。
+**后半：通用 JRE。** 自带运行时的包要能在**离线环境**兜底跑 Minecraft 服务端
+（`mc.allow_bundled_java`，默认关，见 §13.2.1），所以清单放宽到「第三方 Java 程序
+基本够用」：`java.compiler`、`java.prefs`、`java.scripting`、`java.sql.rowset`、
+`java.xml`、`jdk.charsets`、`jdk.zipfs`、`jdk.unsupported`、`jdk.jfr`、`jdk.httpserver`、
+`jdk.naming.dns`、`jdk.attach`、`jdk.jdwp.agent` 等。
+
+这不是拍脑袋，是量过的（JDK 21 的 jlink，`--compress=zip-6`）：
+
+| 清单 | 体积 | 跑 MC 1.21.11 |
+|---|---|---|
+| 只有前半（15 个模块） | 69 MB | ❌ `NoClassDefFoundError` ← `No jar file system provider found`（缺 `jdk.zipfs`） |
+| 前半 + 通用 JRE | **86 MB** | ✅ `Done (1.581s)!`，空转 60 秒后正常 pause |
+
+差 17 MB，换来的是「离线兜底真的能起服务端」。而那个失败正说明了为什么必须量：
+报错里一个「模块」都没提，用户只会看到几屏类加载异常。
+
+**两条纪律**：
+
+- **jdeps 是静态分析**，改依赖后要重跑；清单必须用真实包冒烟过才算数——启动 +
+  出一张缩略图（`java.desktop`）+ 连一次 TLS（`jdk.crypto.ec`）+ 开一次 Studio
+  （`java.sql`）+ **起一个 MC 服务端**。启动时面板会点一遍名（`missingModules()`），
+  缺哪个直接 WARN 出来说缺哪个。
+- **别写 `java.se`**。它是聚合模块、自己没有包，在 classpath 启动的 JVM 里不一定在
+  boot layer，`missingModules()` 会误报缺它。把成员逐个列出来更准。
+
+**版本是另一回事**：包内 runtime 跟着打包用的 JDK 走。JDK 21 的 runtime 跑不了要
+Java 25 的 MC 26.x——那不是清单能解决的，联网环境仍然该走托管 JRE（它会按 MC 版本
+下对应的 JDK）。
+
+### 13.2.1 包内 runtime 只给面板自己用
+
+jlink 裁出来的 runtime 是**按面板的依赖**裁的，不是通用 JRE。所以：
+
+| 谁在用 | 用包内 runtime 吗 | 为什么 |
+|---|---|---|
+| 面板自己的子进程（socket 查询 helper、Studio） | **用** | 只依赖面板已有的模块，用包内 runtime 反而保证版本一致 |
+| Minecraft 服务端 / 整合包（第三方程序） | **排在最后** | 缺模块的报错跟「模块」两个字毫无关系：Netty 找不到 `jdk.unsupported`、log4j 读不了 XML 配置，用户看到的是几屏类加载异常 |
+
+`McRuntime.resolveJava` 在自包含包里把顺序改成：显式配置的 `mc.java_path` →
+`JAVA_HOME` → `PATH` → **失败**（WARN 指出「设置 → Java 运行时」或把 java 放进 PATH）。
+包内 runtime **不参与**——宁可让它在「没找到 Java」这一步失败，也不要几屏缺模块的类加载
+异常。普通 jar 形态下顺序不变（面板跑在哪个 java 上就用哪个）：`PortableInstall.
+isBundledRuntime()` 是这条分叉的唯一判据，靠 `app/` + `runtime/` 布局识别，不靠猜。
+
+版本相关的挑选本来就在更上层：`McRuntime.javaFor(instance)` 先扫托管 JRE
+（`managedCandidates(javaRoot)`）再扫宿主机的，所以「装一个托管 JRE」这条路一直是通的。
+
+种子预览起真服务端那条（`SeedPreviewService.javaFor`）本来就是「面板装过的托管 JRE
+优先」，包内 runtime 只是兜底，不动。
 
 ### 13.3 Studio 怎么找到 java
 

@@ -73,6 +73,7 @@ public final class ServerConfigLoader {
     public static final String ENV_MC_MAX_INSTANCES = "HDSL_MC_MAX_INSTANCES";
     public static final String ENV_MC_MAX_MEMORY_MB = "HDSL_MC_MAX_MEMORY_MB";
     public static final String ENV_MC_JAVA_PATH = "HDSL_MC_JAVA_PATH";
+    public static final String ENV_MC_ALLOW_BUNDLED_JAVA = "HDSL_MC_ALLOW_BUNDLED_JAVA";
     public static final String ENV_MEDIA_ROOT = "HDSL_MEDIA_ROOT";
     public static final String ENV_FFMPEG_PATH = "HDSL_FFMPEG_PATH";
     public static final String ENV_FFMPEG_CATALOG = "HDSL_FFMPEG_CATALOG";
@@ -412,9 +413,13 @@ public final class ServerConfigLoader {
         if (section.containsKey("java_path")) {
             config.mc.javaPath = stringField(section, "java_path");
         }
+        if (section.containsKey("allow_bundled_java")) {
+            config.mc.allowBundledJava = booleanField(section, "allow_bundled_java");
+        }
         for (String key : section.keySet()) {
             switch (key) {
-                case "port_start", "port_end", "max_instances", "max_memory_mb", "java_path" -> {
+                case "port_start", "port_end", "max_instances", "max_memory_mb", "java_path",
+                        "allow_bundled_java" -> {
                 }
                 default -> throw new ConfigException("mc: unknown key `" + key + "`");
             }
@@ -698,6 +703,15 @@ public final class ServerConfigLoader {
         }
         if (env.containsKey(ENV_MC_JAVA_PATH)) {
             config.mc.javaPath = env.get(ENV_MC_JAVA_PATH);
+        }
+        if (env.containsKey(ENV_MC_ALLOW_BUNDLED_JAVA)) {
+            String value = env.get(ENV_MC_ALLOW_BUNDLED_JAVA);
+            config.mc.allowBundledJava = switch (value) {
+                case "true" -> true;
+                case "false" -> false;
+                default -> throw new ConfigException(ENV_MC_ALLOW_BUNDLED_JAVA
+                        + " must be `true` or `false`, got `" + value + "`");
+            };
         }
         if (env.containsKey(ENV_MEDIA_ROOT)) {
             config.transcode.mediaRoot = env.get(ENV_MEDIA_ROOT);

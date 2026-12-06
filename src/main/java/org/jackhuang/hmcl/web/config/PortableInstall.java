@@ -67,11 +67,42 @@ public final class PortableInstall {
     ///
     /// 这份表是 jlink 的 `--add-modules` 依据。**jdeps 是静态分析**，改依赖后要重跑，
     /// 而且这张表还得用真实包做一次冒烟（启动 + 出一张缩略图 + 连一次 TLS）才算数。
+    /// jlink 的 `--add-modules` 依据：**面板自己要的 + 能当通用 JRE 跑第三方程序**。
+    ///
+    /// 前半（`java.se` 之前那批之外的所有 `java.*`）是两个 jar 的
+    /// `jdeps --multi-release 21 --print-module-deps` 实测并集，加上 jdeps 看不见的
+    /// 反射/服务提供者加载项（`java.logging`、`jdk.crypto.ec`、`jdk.localedata`）。
+    ///
+    /// 后半是**故意放宽**的：自带运行时的包要能在离线环境里兜底跑 Minecraft 服务端。
+    /// 这不是理论——用最小清单（只有前半那 15 个）裁出来的 runtime 起 MC 1.21.11
+    /// 直接死在 `No jar file system provider found`（缺 `jdk.zipfs`），报错里
+    /// 一个字都没提「模块」；换成这份清单（86 MB，比最小清单大 17 MB）同一张
+    /// 服务端正常跑到 `Done`。Netty 要 `jdk.unsupported`、log4j 的 XML 配置要
+    /// `java.xml`、中文 Windows 的日志要 `jdk.charsets`，都是同一类坑。
+    ///
+    /// **这份清单必须用真包冒烟过才算数**：启动 + 出一张缩略图（`java.desktop`）+
+    /// 连一次 TLS（`jdk.crypto.ec`）+ 开一次 Studio（`java.sql`）+ 起一个 MC 服务端。
+    /// 启动时面板会点一遍名（[missingModules]），缺哪个直接 WARN 出来。
+    ///
+    /// 注意版本：包内 runtime 跟着打包用的 JDK 走。JDK 21 的 runtime 跑不了要
+    /// Java 25 的 MC 26.x——那不是清单的问题，是版本。联网环境仍然该走托管 JRE。
     public static final List<String> REQUIRED_MODULES = List.of(
+            // 面板（jdeps 实测 + 反射加载的三项）
             "java.base", "java.desktop", "java.instrument", "java.logging", "java.management",
             "java.naming", "java.net.http", "java.rmi", "java.security.jgss", "java.sql",
             "java.xml.crypto", "jdk.crypto.ec", "jdk.localedata", "jdk.management",
-            "jdk.security.auth");
+            "jdk.security.auth",
+            // 通用 JRE：第三方程序（Minecraft 服务端、整合包）会用到的那部分。
+            // 不写 `java.se`：它是聚合模块、自己没有包，在 classpath 启动的 JVM 里不一定
+            // 在 boot layer，会让 [missingModules] 误报——把它的成员逐个列出来更准。
+            "java.compiler", "java.management.rmi", "java.prefs", "java.scripting",
+            "java.security.sasl", "java.smartcardio", "java.sql.rowset", "java.transaction.xa",
+            "java.xml",
+            "jdk.attach", "jdk.charsets", "jdk.compiler", "jdk.crypto.cryptoki", "jdk.dynalink",
+            "jdk.httpserver", "jdk.jartool", "jdk.jdwp.agent", "jdk.jfr", "jdk.jsobject",
+            "jdk.management.agent", "jdk.management.jfr", "jdk.naming.dns", "jdk.naming.rmi",
+            "jdk.net", "jdk.nio.mapmode", "jdk.random", "jdk.sctp", "jdk.security.jgss",
+            "jdk.unsupported", "jdk.unsupported.desktop", "jdk.xml.dom", "jdk.zipfs");
 
     /// 浏览器终端能用的最低 Windows build：10 1809（17763），`CreatePseudoConsole` 从那
     /// 一版才有（[ConPty#REQUIRED_BUILD]）。
@@ -172,6 +203,23 @@ public final class PortableInstall {
             return programDir;
         }
         return null;
+    }
+
+    /// 当前是不是跑在**自带运行时**里（jpackage 布局：`<install>/app/*.jar` 旁边有
+    /// `<install>/runtime/`）。
+    ///
+    /// 那时的 `java.home` 指向包内 `runtime/`，而它是 jlink 按**面板自己**的依赖裁出来的
+    /// （见 [REQUIRED_MODULES]），不是通用 JRE：拿它启动第三方程序（Minecraft 服务端、
+    /// 整合包）可能因为缺模块失败，而那种报错跟「模块」两个字毫无关系（Netty 找不到
+    /// `jdk.unsupported`、log4j 读不了 XML 配置之类）。所以启动第三方程序时不该把它
+    /// 当默认 java——见 `McRuntime.resolveJava`。
+    ///
+    /// 面板自己的子进程（socket 查询 helper、Studio）**该**用它：那些代码只依赖面板
+    /// 已有的模块，用包内 runtime 反而保证了版本一致。
+    ///
+    /// @return 是自包含包里的运行时则为 true
+    public static boolean isBundledRuntime() {
+        return bundleHome(programDirectory()) != null;
     }
 
     /// 便携根下的数据目录（`<root>/data`）。
