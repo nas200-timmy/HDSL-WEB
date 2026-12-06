@@ -84,21 +84,18 @@ export function shouldBlockForContextMenu(
 /**
  * 滚轮要不要拦下来自己滚回滚区（而不是发给程序）。
  *
- * 判据是**程序在不在备用缓冲区**，不是当前模式：
+ * 判据只能是**模式**，不能是缓冲区类型——实测反例：Qwen Code 的 VP 模式
+ * （`ui.useTerminalBuffer=true`）走的是**普通缓冲区**，同时开 SGR 上报 `?1002h`，
+ * 用 `ScrollableList` 自己处理滚轮、自己画滚动条（qwen-code#6149）。它的非 VP 模式
+ * 才是备用缓冲区。所以「普通缓冲区 = 终端自己的滚动条」这个推断不成立，
+ * 按缓冲区类型拦会把这类程序的滚轮直接弄没。
  *
- * - 程序没开鼠标上报：xterm 自己就滚回滚区，拦下来反而会盖掉它的滚动灵敏度；
- * - 备用缓冲区（TUI 全屏那种**自己主动控制缓冲区**的实现）：那里根本没有回滚区，
- *   滚轮是程序自己的翻页手段，必须交给它——拦下来就等于把滚轮弄没了；
- * - 普通缓冲区 + 开了上报：终端自己的输出区还在这儿（Windows Terminal 里滚轮滚的
- *   就是这一段），滚轮归本地，不该被程序吃掉。
- *
- * 选择模式下永远本地：那个模式承诺过「事件不发给程序」，不能从滚轮上破例。
- * （备用缓冲区里本地滚动是空转，但总比让画面在框选时自己动掉好。）
+ * 于是按约定来：程序开了上报就把滚轮给它（xterm / Windows Terminal / iTerm 都这样），
+ * 它没开上报时 xterm 自己滚回滚区（有灵敏度与惯性，拦下来是净损失）。
+ * 想滚终端自己的回滚区有两条路：切「选择」模式，或者 **Shift+滚轮**（任何模式下都本地）。
  */
-export function shouldScrollLocally(state: SelectState, altBuffer: boolean): boolean {
-  if (!state.tracking) return false;
-  if (state.selectMode) return true;
-  return !altBuffer;
+export function shouldScrollLocally(state: SelectState): boolean {
+  return state.selectMode && state.tracking;
 }
 
 /**
