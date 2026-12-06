@@ -763,3 +763,8 @@ button.titlebar-icon:hover {
     display: none;
   }
 }
+/* 纯键盘模式下模式按钮被钉住：灰掉但保留，用户要知道「为什么点不动」。 */
+.terminal-tool:disabled {
+  opacity: 0.65;
+  cursor: default;
+}

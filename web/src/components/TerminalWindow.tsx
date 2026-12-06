@@ -10,6 +10,7 @@ import {
   readSelectMode,
   shouldBlockForContextMenu,
   shouldReplayAsSelection,
+  shouldHoldOutput,
   shouldScrollLocally,
   writeSelectMode,
 } from "./terminalSelect";
@@ -138,6 +139,10 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
   const holdReleaseRef = useRef<(() => void) | null>(null);
   /** 正在框选、画面暂停刷新（标题栏要说明，否则看起来像卡死）。 */
   const [holding, setHolding] = useState(false);
+  /** 开发者设置把终端钉成纯键盘模式（web_shell.mouse_mode=keyboard）：
+   *  鼠标事件不发给程序，模式按钮锁住。读不到状态时按 auto 处理。 */
+  const [mouseLocked, setMouseLocked] = useState(false);
+  const mouseLockedRef = useRef(false);
   /** 上一次写进剪贴板的选区文本：同一段不重复复制。 */
   const lastCopiedRef = useRef("");
   /** 程序当前有没有接管鼠标（term.modes.mouseTrackingMode !== "none"）。
@@ -200,19 +205,44 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
 
   /// 切换鼠标/选择模式。按钮与 Ctrl+Shift+M 共用；写存储放在 updater 外面——
   /// updater 必须是纯函数（StrictMode 会调两次），副作用放里面会被执行两遍。
+  /// 纯键盘模式下不切：那时「选择」是管理员钉死的，快捷键也不该能解开。
   const toggleSelectMode = useCallback(() => {
+    if (mouseLockedRef.current) return;
     setSelectMode((value) => !value);
   }, []);
 
   useEffect(() => {
+    let alive = true;
+    void api.developerStatus()
+      .then((status) => {
+        if (alive) setMouseLocked(status.webShellMouseMode === "keyboard");
+      })
+      // 读不到（未登录 / 旧后端没有这个字段）就当 auto：这是默认值，不该报错。
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  // 纯键盘模式：把终端钉在「选择」上。程序永远收不到鼠标事件，用户也不用每次
+  // 开终端再切一次——这正是这个开关存在的理由（TUI 的审批菜单咬过人就懂了）。
+  useEffect(() => {
+    mouseLockedRef.current = mouseLocked;
+    if (!mouseLocked) return;
+    selectModeRef.current = true;
+    setSelectMode(true);
+  }, [mouseLocked]);
+
+  useEffect(() => {
     // 状态落定后再落盘 + 同步 ref：ref 是事件回调读的那份。
     selectModeRef.current = selectMode;
-    writeSelectMode(selectMode);
+    // 钉住时不要落盘：那是管理员设的，不该改写用户自己的偏好。
+    if (!mouseLocked) writeSelectMode(selectMode);
     // 切回鼠标模式时清掉选区：留着会让人以为还在选择模式，也挡住视线。
     if (!selectMode) termRef.current?.clearSelection();
     // 不管切到哪边，按住中的输出都要补上：鼠标模式不写屏会看起来像卡死。
     holdReleaseRef.current?.();
-  }, [selectMode]);
+  }, [selectMode, mouseLocked]);
 
   /** 把一段文本写进剪贴板；空文本提示一句，不静默失败。 */
   const copyText = useCallback(async (text: string) => {
@@ -310,9 +340,9 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
       pendingBytes = 0;
       for (const chunk of chunks) term.write(chunk);
     };
-    /** 该不该按住输出：选择模式下正在拖、或已经框住了内容。 */
-    const shouldHoldOutput = () =>
-      selectModeRef.current && (dragging || term.hasSelection());
+    /** 该不该按住输出：选择模式 + 程序接管了鼠标，且正在拖或已经框住内容。 */
+    const shouldHold = () =>
+      shouldHoldOutput(selectState(), term.hasSelection(), dragging);
     /** 解除按住（切回鼠标模式、选区消失、组件卸载都走这里）。 */
     const releaseHold = () => {
       dragging = false;
@@ -585,14 +615,14 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
     const acceptBytes = (bytes: Uint8Array) => {
       rxRef.current += bytes.byteLength;
       setRxKb(Math.floor(rxRef.current / 1024));
-      if (composing || shouldHoldOutput()) {
+      if (composing || shouldHold()) {
         pendingOutput.push(bytes);
         pendingBytes += bytes.byteLength;
         // A pathological stream must not grow without bound; flush at the cap
         // even mid-composition rather than losing output entirely.
         // 框选时上限更宽（MAX_HOLD_BYTES），但到顶照样放行：宁可选区没掉，
         // 也不能让内存无限涨。
-        const cap = shouldHoldOutput() ? MAX_HOLD_BYTES : MAX_PENDING_BYTES;
+        const cap = shouldHold() ? MAX_HOLD_BYTES : MAX_PENDING_BYTES;
         if (pendingBytes >= cap) {
           flushOutput();
           if (!composing) setHolding(false);
@@ -1076,16 +1106,21 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
               type="button"
               className={`terminal-tool${selectMode ? " is-active" : ""}`}
               aria-pressed={selectMode}
-              title={(selectMode
-                ? I18N["terminal.mode.select.hint"]
-                : I18N["terminal.mode.mouse.hint"]) + "（Ctrl+Shift+M）"}
+              disabled={mouseLocked}
+              title={mouseLocked
+                ? I18N["terminal.mode.locked"]
+                : (selectMode
+                  ? I18N["terminal.mode.select.hint"]
+                  : I18N["terminal.mode.mouse.hint"]) + "（Ctrl+Shift+M）"}
               onClick={() => {
                 toggleSelectMode();
                 // 切完把焦点还给终端，别让用户以为键盘失灵了。
                 termRef.current?.focus();
               }}
             >
-              {selectMode ? I18N["terminal.mode.toMouse"] : I18N["terminal.mode.toSelect"]}
+              {mouseLocked
+                ? I18N["terminal.mode.pureKeyboard"]
+                : selectMode ? I18N["terminal.mode.toMouse"] : I18N["terminal.mode.toSelect"]}
             </button>
             <button
               type="button"

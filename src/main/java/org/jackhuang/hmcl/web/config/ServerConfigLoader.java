@@ -58,6 +58,7 @@ public final class ServerConfigLoader {
     public static final String ENV_TRUST_FORWARDED_PROTO = "HDSL_TRUST_FORWARDED_PROTO";
     public static final String ENV_TRUSTED_PROXIES = "HDSL_TRUSTED_PROXIES";
     public static final String ENV_WEB_SHELL_ENABLED = "HDSL_WEB_SHELL_ENABLED";
+    public static final String ENV_WEB_SHELL_MOUSE_MODE = "HDSL_WEB_SHELL_MOUSE_MODE";
     public static final String ENV_DEVELOPER_GUARD = "HDSL_DEVELOPER_GUARD";
     public static final String ENV_AGENT_REMOTE_NEEDS_SESSION = "HDSL_AGENT_REMOTE_NEEDS_SESSION";
     public static final String ENV_AGENT_LOOPBACK_ONLY = "HDSL_AGENT_LOOPBACK_ONLY";
@@ -338,6 +339,23 @@ public final class ServerConfigLoader {
         if (webShell.containsKey("enabled")) {
             config.webShell.enabled = booleanField(webShell, "enabled");
         }
+        if (webShell.containsKey("mouse_mode")) {
+            config.webShell.mouseMode = mouseMode(stringField(webShell, "mouse_mode"), "web_shell.mouse_mode");
+        }
+        for (String key : webShell.keySet()) {
+            if (!key.equals("enabled") && !key.equals("mouse_mode")) {
+                throw new ConfigException("web_shell: unknown key `" + key
+                        + "` (only `enabled` and `mouse_mode` are accepted)");
+            }
+        }
+    }
+
+    private static TerminalMouseMode mouseMode(String value, String label) {
+        TerminalMouseMode mode = TerminalMouseMode.parse(value);
+        if (mode == null) {
+            throw new ConfigException(label + " must be `auto` or `keyboard`, got `" + value + "`");
+        }
+        return mode;
     }
 
     private static void applyDeveloperGuard(ServerConfig config, Map<String, Object> section) {
@@ -640,6 +658,10 @@ public final class ServerConfigLoader {
                 default -> throw new ConfigException(ENV_WEB_SHELL_ENABLED
                         + " must be `true` or `false`, got `" + value + "`");
             };
+        }
+        if (env.containsKey(ENV_WEB_SHELL_MOUSE_MODE)) {
+            config.webShell.mouseMode =
+                    mouseMode(env.get(ENV_WEB_SHELL_MOUSE_MODE), ENV_WEB_SHELL_MOUSE_MODE);
         }
         if (env.containsKey(ENV_DEVELOPER_GUARD)) {
             config.developerGuard.scope = guardScope(env.get(ENV_DEVELOPER_GUARD), ENV_DEVELOPER_GUARD);

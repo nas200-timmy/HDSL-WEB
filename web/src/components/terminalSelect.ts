@@ -87,6 +87,27 @@ export function shouldScrollLocally(state: SelectState): boolean {
   return state.selectMode && state.tracking;
 }
 
+/**
+ * 框选期间要不要把 PTY 输出按住（先不写屏）。
+ *
+ * 为什么需要：xterm 的 SelectionService 挂在 `buffer.lines.onTrim` 上，而备用缓冲区
+ * （TUI 全屏用的那个）maxLength 就等于行数——`CircularList.push` 在缓冲区满时必然
+ * fire 一次 onTrim，TUI 每滚一帧触发一次，选区坐标被上移、越界即清空。所以选区活不过
+ * TUI 的下一帧。
+ *
+ * **只在程序接管了鼠标时才按**：没接管时（普通命令行、不抢鼠标的 TUI）xterm 的选区
+ * 行为跟本地终端一样，用户习惯了「趁刷新间隙框选复制」（code-server 里就是这样）；
+ * 那种场景把画面按住反而是种打扰——流式输出会停住。所以 tracking 是必要条件。
+ */
+export function shouldHoldOutput(
+  state: SelectState,
+  hasSelection: boolean,
+  dragging: boolean,
+): boolean {
+  if (!state.selectMode || !state.tracking) return false;
+  return dragging || hasSelection;
+}
+
 /// 模式记在 localStorage：被 TUI 的审批菜单咬过一次的人，不该每开一个终端窗口再咬一次。
 const STORAGE_KEY = "hdsl.terminal.selectMode";
 

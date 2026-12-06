@@ -34,6 +34,7 @@ import org.jackhuang.hmcl.web.crypto.PasswordCrypto;
 import org.jackhuang.hmcl.web.auth.UserStore;
 import org.jackhuang.hmcl.web.config.ServerConfig;
 import org.jackhuang.hmcl.web.config.ServerConfigWriter;
+import org.jackhuang.hmcl.web.config.TerminalMouseMode;
 import org.jackhuang.hmcl.web.emergency.EmergencyStop;
 import org.jackhuang.hmcl.web.http.Json;
 import org.jackhuang.hmcl.web.http.RequestSecurity;
@@ -134,6 +135,7 @@ public final class DeveloperApiServlet extends HttpServlet {
                 body.addProperty("expiresAt", expiry.toString());
             }
             body.addProperty("webShellEnabled", config.webShell.enabled);
+            body.addProperty("webShellMouseMode", config.webShell.mouseMode.wireName());
             body.addProperty("https",
                     RequestSecurity.isSecure(request, tlsActive.getAsBoolean(), config));
             body.addProperty("guardScope", config.developerGuard.scope.wireName());
@@ -951,24 +953,48 @@ public final class DeveloperApiServlet extends HttpServlet {
                     "developer_elevation_required: elevate with the developer password first");
             return;
         }
-        Boolean enabled = booleanField(readJson(request), "enabled");
-        if (enabled == null) {
-            Json.error(response, HttpServletResponse.SC_BAD_REQUEST, "enabled is required");
+        JsonObject body = readJson(request);
+        Boolean enabled = booleanField(body, "enabled");
+        String mouseModeValue = stringField(body, "mouse_mode");
+        if (enabled == null && mouseModeValue == null) {
+            Json.error(response, HttpServletResponse.SC_BAD_REQUEST, "enabled or mouse_mode is required");
             return;
+        }
+        TerminalMouseMode mouseMode = null;
+        if (mouseModeValue != null) {
+            mouseMode = TerminalMouseMode.parse(mouseModeValue);
+            if (mouseMode == null) {
+                Json.error(response, HttpServletResponse.SC_BAD_REQUEST,
+                        "mouse_mode must be `auto` or `keyboard`, got `" + mouseModeValue + "`");
+                return;
+            }
         }
         try {
-            ServerConfigWriter.updateWebShell(config.dataDir, enabled);
+            if (enabled != null) {
+                ServerConfigWriter.updateWebShell(config.dataDir, enabled);
+            }
+            if (mouseMode != null) {
+                ServerConfigWriter.updateWebShellMouseMode(config.dataDir, mouseMode);
+            }
         } catch (IOException e) {
             Json.error(response, HttpServletResponse.SC_INTERNAL_SERVER_ERROR,
-                    "the web shell switch could not be stored: " + e.getMessage());
+                    "the web shell setting could not be stored: " + e.getMessage());
             return;
         }
-        config.webShell.enabled = enabled;
-        AuditLog.log(AuditLog.Channel.WEB, "developer.web-shell", enabled ? "on" : "off", "success",
-                actorOf(request), request.getRemoteAddr());
+        if (enabled != null) {
+            config.webShell.enabled = enabled;
+            AuditLog.log(AuditLog.Channel.WEB, "developer.web-shell", enabled ? "on" : "off", "success",
+                    actorOf(request), request.getRemoteAddr());
+        }
+        if (mouseMode != null) {
+            config.webShell.mouseMode = mouseMode;
+            AuditLog.log(AuditLog.Channel.WEB, "developer.web-shell-mouse", mouseMode.wireName(), "success",
+                    actorOf(request), request.getRemoteAddr());
+        }
         JsonObject answer = new JsonObject();
         answer.addProperty("ok", true);
-        answer.addProperty("enabled", enabled);
+        answer.addProperty("enabled", config.webShell.enabled);
+        answer.addProperty("mouse_mode", config.webShell.mouseMode.wireName());
         Json.write(response, answer);
     }
 

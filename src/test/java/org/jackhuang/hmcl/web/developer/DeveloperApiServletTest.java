@@ -128,6 +128,24 @@ class DeveloperApiServletTest {
             assertTrue(yaml.contains("web_shell"), yaml);
             assertTrue(yaml.contains("enabled: false"), yaml);
 
+            // 终端鼠标模式：默认 auto；改它同样要提权，写进 server.yaml 并回读得到。
+            assertEquals("auto", json(get(client, base + "/api/developer/status", cookie))
+                    .get("webShellMouseMode").getAsString());
+            HttpResponse<String> badMode = post(client, base + "/api/developer/web-shell",
+                    "{\"mouse_mode\":\"nonsense\"}", cookie);
+            assertEquals(400, badMode.statusCode(), badMode.body());
+            HttpResponse<String> keyboard = post(client, base + "/api/developer/web-shell",
+                    "{\"mouse_mode\":\"keyboard\"}", cookie);
+            assertEquals(200, keyboard.statusCode(), keyboard.body());
+            assertEquals("keyboard", json(keyboard).get("mouse_mode").getAsString());
+            // 只改鼠标模式不该动到总开关。
+            assertFalse(json(keyboard).get("enabled").getAsBoolean());
+            assertEquals("keyboard", json(get(client, base + "/api/developer/status", cookie))
+                    .get("webShellMouseMode").getAsString());
+            String yamlAfterMode = Files.readString(running.dataDir().resolve("server.yaml"));
+            assertTrue(yamlAfterMode.contains("mouse_mode: keyboard"), yamlAfterMode);
+            assertTrue(yamlAfterMode.contains("enabled: false"), yamlAfterMode);
+
             // Changing the password needs the current one; without it the call fails.
             HttpResponse<String> wrongCurrent = post(client, base + "/api/developer/password",
                     "{\"adminPassword\":\"" + PANEL_PASSWORD + "\",\"password\":\"new-dev-password-1\""

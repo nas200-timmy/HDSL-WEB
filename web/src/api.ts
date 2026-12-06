@@ -10,6 +10,7 @@ import type {
   CreateAccountBody,
   CreateInstanceBody,
   DeveloperGuardScope,
+  TerminalMouseMode,
   DeveloperInstall,
   DeveloperStatus,
   ForceStopResult,
@@ -371,9 +372,13 @@ export const api = {
       "/api/developer/installs/force-stop",
       jsonInit("POST", { password: await encryptPassword(password), cleanup }),
     ),
-  /** 开发者模式下翻转 Web Shell 开关；需要先提权 */
-  setWebShell: (enabled: boolean) =>
-    request<{ ok: boolean; enabled: boolean }>("/api/developer/web-shell", jsonInit("POST", { enabled })),
+  /** 开发者模式下翻转 Web Shell 开关 / 改终端鼠标模式；需要先提权。
+   *  两个参数都是可选的，但至少给一个——后端对空请求回 400。 */
+  setWebShell: (patch: { enabled?: boolean; mouse_mode?: TerminalMouseMode }) =>
+    request<{ ok: boolean; enabled: boolean; mouse_mode: string }>(
+      "/api/developer/web-shell",
+      jsonInit("POST", patch),
+    ),
   /** 设置开发者守卫的作用域；需要先提权，且必须已启用 HTTPS */
   setDeveloperGuard: (scope: DeveloperGuardScope) =>
     request<{ ok: boolean; scope: string }>("/api/developer/guard", jsonInit("POST", { scope })),

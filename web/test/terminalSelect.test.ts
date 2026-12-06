@@ -4,6 +4,7 @@ import {
   readSelectMode,
   shouldBlockForContextMenu,
   shouldReplayAsSelection,
+  shouldHoldOutput,
   shouldScrollLocally,
   shouldTakeOverRightClick,
   writeSelectMode,
@@ -127,4 +128,20 @@ test("右键交给浏览器菜单：选择模式或有选区时接管，鼠标�
   assert.equal(shouldTakeOverRightClick(state({ tracking: false }), false), true);
   // 自己重放事件期间不接管，免得框选时每一下都去动选区。
   assert.equal(shouldTakeOverRightClick(state({ replaying: true }), true), false);
+});
+
+test("框选期间按住输出：只在程序接管鼠标时才按", () => {
+  // 程序接管鼠标 + 正在拖：按住，否则 TUI 下一帧的滚动就把选区冲掉了。
+  assert.equal(shouldHoldOutput(state(), false, true), true);
+  // 已经框住内容：继续按住，等用户复制完。
+  assert.equal(shouldHoldOutput(state(), true, false), true);
+  // 既没拖也没选：不按住。
+  assert.equal(shouldHoldOutput(state(), false, false), false);
+  // 关键回归点：程序**没**接管鼠标时（普通命令行、不抢鼠标的 TUI）一律不按——
+  // 那种场景 xterm 的选区行为跟本地终端一样，用户习惯了趁刷新间隙框选，
+  // 把流式输出停住反而是打扰（code-server 里的体验）。
+  assert.equal(shouldHoldOutput(state({ tracking: false }), true, false), false);
+  assert.equal(shouldHoldOutput(state({ tracking: false }), false, true), false);
+  // 鼠标模式：从来不为框选按住。
+  assert.equal(shouldHoldOutput(state({ selectMode: false }), true, true), false);
 });

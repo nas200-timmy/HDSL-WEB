@@ -509,6 +509,9 @@ export const I18N = {
     "选择模式：拖动直接框选，事件不再发给程序。再点一次切回鼠标模式。",
   "terminal.mode.toSelect": "切到选择",
   "terminal.mode.toMouse": "切到鼠标",
+  "terminal.mode.pureKeyboard": "纯键盘",
+  "terminal.mode.locked":
+    "开发者设置已把终端钉成纯键盘模式：鼠标只用于本地框选，不会发给程序。要改回「设置 → 开发者模式 → 终端鼠标」。",
   "terminal.tracking.on": "TUI 已接管鼠标",
   "terminal.tracking.off": "TUI 未接管鼠标",
   "terminal.copy": "复制",

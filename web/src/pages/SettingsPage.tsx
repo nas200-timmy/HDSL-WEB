@@ -59,6 +59,7 @@ import type {
   CertificateInput,
   CertificatesResponse,
   DeveloperGuardScope,
+  TerminalMouseMode,
   DeveloperStatus,
   DoctorCheck,
   DoctorReport,
@@ -4141,8 +4142,25 @@ function DeveloperTab() {
     setBusy(true);
     setFormError(null);
     try {
-      const result = await api.setWebShell(!status.webShellEnabled);
+      const result = await api.setWebShell({ enabled: !status.webShellEnabled });
       toast("success", result.enabled ? "Web Shell 已启用" : "Web Shell 已关闭");
+      await load();
+    } catch (e) {
+      setFormError(developerError(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /// 终端鼠标模式：auto = 交给程序（TUI 的点击/滚动可用），keyboard = 纯键盘，
+  /// 鼠标只用于本地框选，程序永远收不到鼠标事件。
+  const setMouseMode = async (mode: TerminalMouseMode) => {
+    if (!status) return;
+    setBusy(true);
+    setFormError(null);
+    try {
+      await api.setWebShell({ mouse_mode: mode });
+      toast("success", mode === "keyboard" ? "终端已切到纯键盘模式" : "终端鼠标已交回程序");
       await load();
     } catch (e) {
       setFormError(developerError(e));
@@ -4473,6 +4491,27 @@ function DeveloperTab() {
           关闭后，实例列表上的终端按钮会隐藏，直接调用终端接口也会被拒绝；已经在运行的终端不受影响，
           可以从它自己的窗口里停止。这个开关保存进 <span className="mono">server.yaml</span> 的
           <span className="mono"> web_shell.enabled</span>，重启后仍然有效。
+        </p>
+        <div className="comp-row">
+          <span className="comp-label">终端鼠标</span>
+          <span className="comp-value">
+            <select
+              className="select"
+              value={status.webShellMouseMode ?? "auto"}
+              disabled={busy}
+              onChange={(e) => void setMouseMode(e.target.value as TerminalMouseMode)}
+            >
+              <option value="auto">自动（交给程序）</option>
+              <option value="keyboard">纯键盘（不发给程序）</option>
+            </select>
+          </span>
+        </div>
+        <p style={{ fontSize: 12, color: "var(--monet-on-surface-variant)", padding: "4px 8px 0", lineHeight: 1.6 }}>
+          「自动」下程序一开鼠标上报（TUI 的点击/滚动）就接管鼠标，要框选复制得先在终端窗口上切「选择」。
+          「纯键盘」是兜底：鼠标事件一律不发给程序，拖动永远用于本地框选，终端窗口上的模式按钮会锁住。
+          代价是程序自己的鼠标功能（菜单点选、滚轮翻页）失效。保存进
+          <span className="mono"> server.yaml</span> 的
+          <span className="mono"> web_shell.mouse_mode</span>。
         </p>
       </div>
 

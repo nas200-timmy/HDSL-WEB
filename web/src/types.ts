@@ -606,6 +606,9 @@ export interface AgentToken {
   expiresAt: string;
 }
 
+/** 网页终端的鼠标模式（server.yaml 的 web_shell.mouse_mode）。 */
+export type TerminalMouseMode = "auto" | "keyboard";
+
 export interface DeveloperStatus {
   /** 是否已设置开发者密码 */
   devPasswordSet: boolean;
@@ -615,6 +618,9 @@ export interface DeveloperStatus {
   expiresAt?: string;
   /** 实例终端（Web Shell）开关；false 时打开终端会被后端拒绝 */
   webShellEnabled: boolean;
+  /** 终端怎么解释鼠标：auto = 交给程序，keyboard = 纯键盘（鼠标只用于本地框选）。
+   *  旧后端没有这个字段，按 auto 处理。 */
+  webShellMouseMode?: TerminalMouseMode;
   /** 面板此刻是否真的在讲 TLS；false 时开发者模式与 Web Shell 都不可用 */
   https: boolean;
   /** 开发者守卫的作用域；旧后端没有这个字段，按 off 处理 */

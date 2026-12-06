@@ -222,6 +222,10 @@ public final class ServerConfig {
         /// `web_shell_disabled`; a terminal that is already running is left
         /// alone, so the user can still stop it from its window.
         public volatile boolean enabled = true;
+
+        /// 终端怎么解释鼠标（`HDSL_WEB_SHELL_MOUSE_MODE`，默认 [TerminalMouseMode.AUTO]）。
+        /// [TerminalMouseMode.KEYBOARD] = 纯键盘：鼠标事件不发给程序，拖动一律本地框选。
+        public volatile TerminalMouseMode mouseMode = TerminalMouseMode.AUTO;
     }
 
     /// The developer guard (docs/web-shell.md §4.1): how far the developer

@@ -152,6 +152,30 @@ public final class ServerConfigWriter {
         writeAtomically(yamlFile, root);
     }
 
+    /// Records the terminal mouse mode in `server.yaml` (`web_shell.mouse_mode`).
+    /// Other keys in the section ride along untouched, the same way
+    /// [updateWebShell] treats `web_shell`.
+    ///
+    /// @param dataDir the data directory `server.yaml` lives in
+    /// @param mode the new mouse mode
+    /// @throws IOException when the file cannot be read or written
+    public static void updateWebShellMouseMode(Path dataDir, TerminalMouseMode mode) throws IOException {
+        Path yamlFile = dataDir.resolve(ServerConfigLoader.YAML_FILE_NAME);
+        Map<String, Object> root = readExisting(yamlFile);
+
+        Object current = root.get("web_shell");
+        Map<String, Object> section = new LinkedHashMap<>();
+        if (current instanceof Map<?, ?> map) {
+            for (Map.Entry<?, ?> entry : map.entrySet()) {
+                section.put(String.valueOf(entry.getKey()), entry.getValue());
+            }
+        }
+        section.put("mouse_mode", mode.wireName());
+        root.put("web_shell", section);
+
+        writeAtomically(yamlFile, root);
+    }
+
     /// Records the developer guard scope in `server.yaml` (`developer_guard.scope`).
     /// Other keys in the section ride along untouched, the same way
     /// [updateWebShell] treats `web_shell`.
