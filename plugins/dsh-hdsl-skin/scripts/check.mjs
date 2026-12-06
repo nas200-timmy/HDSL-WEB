@@ -305,6 +305,8 @@ check("injects one stylesheet that owns the wallpaper", () => {
 	includes(style.textContent, "backdrop-filter", "sidebar frost");
 	includes(style.textContent, "_bubble", "indigo user bubble");
 	includes(style.textContent, ".hdsl-titlebar", "title bar");
+	includes(style.textContent, '[class*="tabs"]', "panel-style tab strip");
+	includes(style.textContent, "_newSession", "filled new-session button");
 	truthy(!style.textContent.includes("composerStack"),
 		"the harness composer must be left alone");
 	includes(style.textContent, 'border-radius: 0 !important', "square sidebar");

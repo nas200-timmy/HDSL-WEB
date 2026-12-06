@@ -61,12 +61,12 @@ window.__ModuleLoader__.load({
 			// Canvas and glass. `bg-base` is the content column; the frame, the
 			// sidebar column and the sidebar root each paint `specific-sidebar-fill`,
 			// so three 0.55 layers compose to the panel's ~50% frosted look.
-			"--dsw-alias-bg-base": { light: "rgba(251,248,255,0.62)", dark: "rgba(16,17,24,0.62)" },
+			"--dsw-alias-bg-base": { light: "rgba(251,248,255,0.55)", dark: "rgba(16,17,24,0.58)" },
 			"--dsw-alias-bg-layer-1": { light: "rgba(251,248,255,0.84)", dark: "rgba(22,23,31,0.78)" },
 			"--dsw-alias-bg-layer-2": { light: "rgba(246,243,252,0.88)", dark: "rgba(28,28,37,0.82)" },
 			"--dsw-alias-bg-layer-3": { light: "rgba(240,237,248,0.90)", dark: "rgba(35,35,45,0.86)" },
 			"--dsw-alias-bg-overlay": { light: "rgba(251,248,255,0.92)", dark: "rgba(16,17,24,0.92)" },
-			"--dsw-specific-sidebar-fill": { light: "rgba(250,249,255,0.55)", dark: "rgba(16,17,26,0.55)" },
+			"--dsw-specific-sidebar-fill": { light: "rgba(250,249,255,0.40)", dark: "rgba(16,17,26,0.44)" },
 			"--dsw-specific-bubble": { light: "#5C6BC0", dark: "#5C6BC0" },
 			"--dsw-specific-bubble-highlight": { light: "#6B78D6", dark: "#6B78D6" },
 			"--dsw-specific-tip": { light: "rgba(244,242,252,0.90)", dark: "rgba(30,30,40,0.90)" },
@@ -96,8 +96,8 @@ window.__ModuleLoader__.load({
 
 			// HMCL's tighter corner scale (4–10px, not the harness's 12px).
 			"--dsw-radius-sm": { light: "4px", dark: "4px" },
-			"--dsw-radius-md": { light: "6px", dark: "6px" },
-			"--dsw-radius-lg": { light: "8px", dark: "8px" },
+			"--dsw-radius-md": { light: "4px", dark: "4px" },
+			"--dsw-radius-lg": { light: "6px", dark: "6px" },
 			"--dsw-radius-xl": { light: "10px", dark: "10px" },
 			"--dsw-radius-panel": { light: "8px", dark: "8px" },
 
@@ -115,7 +115,7 @@ window.__ModuleLoader__.load({
 		const STYLE_TEXT = [
 			"html, body { background-color: transparent !important; }",
 			"body {",
-			"  --hdsl-skin-wash: rgba(251, 248, 255, 0.38);",
+			"  --hdsl-skin-wash: rgba(251, 248, 255, 0.30);",
 			"  background-image:",
 			"    linear-gradient(var(--hdsl-skin-wash), var(--hdsl-skin-wash)),",
 			"    var(--hdsl-skin-wallpaper, linear-gradient(160deg, #EEF0FF 0%, #FBF8FF 48%, #F6F1FF 100%));",
@@ -125,7 +125,7 @@ window.__ModuleLoader__.load({
 			"  background-attachment: fixed, fixed;",
 			"}",
 			"body[data-ds-dark-theme] {",
-			"  --hdsl-skin-wash: rgba(18, 19, 24, 0.46);",
+			"  --hdsl-skin-wash: rgba(18, 19, 24, 0.40);",
 			"  background-image:",
 			"    linear-gradient(var(--hdsl-skin-wash), var(--hdsl-skin-wash)),",
 			"    var(--hdsl-skin-wallpaper, linear-gradient(160deg, #1B1C22 0%, #121318 55%, #191527 100%));",
@@ -140,19 +140,45 @@ window.__ModuleLoader__.load({
 			"}",
 			'[class*="sidebarCol"] > * { border-radius: 0 !important; }',
 
-			// Title bar: the DOM pass tags the topmost header; this paints it.
+			// Title bar: the panel's 40px indigo strip, with its white tab strip
+			// below it (the panel's brand tabs are a white bar with a primary
+			// underline, and the harness keeps its 对话/轨迹 tabs in the header).
 			".hdsl-titlebar {",
 			"  background: #5C6BC0 !important;",
 			"  border-bottom: none !important;",
-			"  min-height: 44px !important;",
-			"  padding: 4px 14px !important;",
+			"  min-height: 0 !important;",
+			"  padding: 0 16px 0 20px !important;",
 			"  color: #F8F6FF !important;",
 			"}",
-			".hdsl-titlebar :is(h1, h2, h3, h4, p, span, div, a, button, strong, em) { color: inherit !important; }",
+			'.hdsl-titlebar [class*="titleRow"] { min-height: 40px !important; }',
+			'.hdsl-titlebar [class*="titleRow"] *, .hdsl-titlebar [class*="headerActions"] *, .hdsl-titlebar [class*="headerCorner"] * { color: #F8F6FF !important; }',
 			".hdsl-titlebar svg { color: #F8F6FF !important; }",
 			".hdsl-titlebar button:hover, .hdsl-titlebar a:hover { background: rgba(255, 255, 255, 0.14) !important; border-radius: 6px; }",
-			'.hdsl-titlebar [role="tab"], .hdsl-titlebar [class*="tab"] { color: rgba(248, 246, 255, 0.74) !important; }',
-			'.hdsl-titlebar [aria-selected="true"], .hdsl-titlebar [class*="active"] { color: #FFFFFF !important; }',
+			'.hdsl-titlebar [class*="tabs"] {',
+			"  margin: 0 -16px 0 -20px !important;",
+			"  padding: 2px 20px 0 !important;",
+			"  background: rgba(251, 248, 255, 0.94) !important;",
+			"  border-bottom: 1px solid rgba(70, 72, 100, 0.12) !important;",
+			"}",
+			'.hdsl-titlebar [class*="tabs"] [class*="tab"] {',
+			"  color: #5B5C68 !important;",
+			"  font-size: 12px !important;",
+			"  padding-bottom: 6px !important;",
+			"}",
+			'.hdsl-titlebar [class*="tabActive"] { color: #4352A5 !important; }',
+			'.hdsl-titlebar [class*="tabActive"]::after {',
+			'  content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; background: #4352A5;',
+			"}",
+
+			// The panel's filled "新建会话" button, not a translucent card row.
+			'[class*="_newSession"] {',
+			"  background: #4352A5 !important;",
+			"  color: #F8F6FF !important;",
+			"  border: 1px solid transparent !important;",
+			"  border-radius: 4px !important;",
+			"}",
+			'[class*="_newSession"] * { color: #F8F6FF !important; }',
+			'[class*="_newSession"]:hover { background: #4E5CBF !important; }',
 
 			// User bubble: the panel's solid primary-container with near-white text
 			// and its asymmetric 14/4 corners (`.chat-msg.user .chat-bubble`).
