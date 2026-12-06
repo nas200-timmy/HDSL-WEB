@@ -613,13 +613,15 @@ button.titlebar-icon:hover {
    不接收事件，活到菜单关掉之后由脚本删除。 */
 .terminal-selection-mirror {
   position: fixed;
-  width: 1px;
-  height: 1px;
+  /* 20×20、居中在指针下：命中测试要落在它身上，浏览器才认为「这儿有一段被选中的文本」。
+     1px + pointer-events:none 会让命中穿透到画布，菜单就只剩「另存为图片」——实测过。 */
+  width: 20px;
+  height: 20px;
   overflow: hidden;
   opacity: 0;
-  pointer-events: none;
   user-select: text;
   white-space: pre;
+  z-index: 2147483000;
 }
 /* 「TUI 有没有接管鼠标」的可见状态：判断「切回鼠标模式后 TUI 不动」是谁的问题，
    全靠它——没接管时本来就没有鼠标可响应。 */

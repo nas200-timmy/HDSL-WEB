@@ -491,9 +491,13 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
       const mirror = document.createElement("div");
       mirror.className = "terminal-selection-mirror";
       mirror.textContent = text;
-      // 放在指针处只为让「选中的是这里」这件事对得上；1px + 透明，不参与布局。
-      mirror.style.left = `${event.clientX}px`;
-      mirror.style.top = `${event.clientY}px`;
+      // 关键：镜像必须**在指针下面、而且能被命中**。浏览器是在 contextmenu 派发完之后
+      // 对指针位置做命中测试来建菜单的——命中的是画布，就只给「另存为图片」那套；
+      // 命中的是一段被选中的文本，才有「复制 / 搜索」。xterm 自己也是这么干的
+      // （把隐藏 textarea 移到光标下、放大到 20×20、给 z-index），区别是 textarea 只
+      // 给输入框语义（够不着「搜索」），普通元素给的是文档选区语义。
+      mirror.style.left = `${event.clientX - 10}px`;
+      mirror.style.top = `${event.clientY - 10}px`;
       document.body.appendChild(mirror);
       const range = document.createRange();
       range.selectNodeContents(mirror);

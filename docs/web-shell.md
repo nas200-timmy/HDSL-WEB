@@ -47,6 +47,17 @@
   于是框选不了也复制不了。终端头部因此有「切到选择」：开了之后**鼠标事件一个都不给 xterm**，
   选区由面板自己算（屏幕坐标 → 单元格 → `term.select()`）；右键交回浏览器菜单（复制/搜索/粘贴），
   框选结束也会自动复制一次。快捷键 `Ctrl+Shift+M` 切模式、`Ctrl+Shift+C` 复制。
+  - **右键菜单为什么需要「选区镜像」**：浏览器是在 `contextmenu` 派发完**之后**对指针位置做
+    命中测试来建菜单的。命中的是 `<canvas>`，菜单就只有「另存为图片」那套，没有「复制」；
+    要让它给「复制 / 搜索」，命中点必须是一段**被选中的文本**。所以右键时把选中内容放进一个
+    20×20、居中在指针下、`z-index` 顶到最高、`pointer-events` **开着**的透明 div，再用 Range
+    选中它。（xterm 自己也是这个路子，只是它放的是隐藏 textarea，属输入框语义——够得着「复制」，
+    够不着「搜索」。）早先版本把它设成 1px + `pointer-events:none`，命中穿透到画布，菜单就
+    只剩页面级的那些项——实测踩过。
+    > 对照：VS Code / code-server **不用**浏览器菜单。它在 `contextmenu` 里
+    > `preventDefault` + `stopImmediatePropagation`，弹自己的菜单
+    > （`terminalContextMenu.ts` 的 `openContextMenu`）；`rightClickBehavior` 还能设成
+    > `copyPaste`，右键直接复制/粘贴、根本不弹菜单。
   - **为什么必须完全拦截，而不是给事件补 Shift 再交给 xterm**：xterm 把**任何鼠标报告**都
     当成「用户输入」（`CoreMouseService.triggerMouseEvent` → `triggerDataEvent(data, true)` →
     `onUserInput` → `clearSelection`），而 Kimi 这类 TUI 开的是 `?1003h`（任意移动上报）——
