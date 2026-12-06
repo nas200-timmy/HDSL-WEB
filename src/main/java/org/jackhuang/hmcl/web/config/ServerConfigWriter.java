@@ -176,6 +176,30 @@ public final class ServerConfigWriter {
         writeAtomically(yamlFile, root);
     }
 
+    /// Records the offline last resort in `server.yaml` (`mc.allow_bundled_java`).
+    /// Other keys in the section ride along untouched, the same way [updateWebShell]
+    /// treats `web_shell`.
+    ///
+    /// @param dataDir the data directory `server.yaml` lives in
+    /// @param allow   找不到别的 JRE 时，允不允许用包内 runtime 起 Minecraft 服务端
+    /// @throws IOException when the file cannot be read or written
+    public static void updateMcAllowBundledJava(Path dataDir, boolean allow) throws IOException {
+        Path yamlFile = dataDir.resolve(ServerConfigLoader.YAML_FILE_NAME);
+        Map<String, Object> root = readExisting(yamlFile);
+
+        Object current = root.get("mc");
+        Map<String, Object> section = new LinkedHashMap<>();
+        if (current instanceof Map<?, ?> map) {
+            for (Map.Entry<?, ?> entry : map.entrySet()) {
+                section.put(String.valueOf(entry.getKey()), entry.getValue());
+            }
+        }
+        section.put("allow_bundled_java", allow);
+        root.put("mc", section);
+
+        writeAtomically(yamlFile, root);
+    }
+
     /// Records the developer guard scope in `server.yaml` (`developer_guard.scope`).
     /// Other keys in the section ride along untouched, the same way
     /// [updateWebShell] treats `web_shell`.

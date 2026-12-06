@@ -71,6 +71,21 @@ class PortableInstallTest {
         assertEquals(apps, PortableInstall.bundleHome(programDir));
     }
 
+    /// 离线兜底开关的显示条件里，「自包含包」这一条只能由布局判定——普通 jar
+    /// （哪怕加了 hdsl-portable 标记）都不算，因为那时 java.home 是完整 JDK。
+    @Test
+    void onlyTheJpackageLayoutCountsAsABundledRuntime(@TempDir Path dir) throws Exception {
+        Path plain = Files.createDirectories(dir.resolve("plain"));
+        Files.writeString(plain.resolve("hdsl-web.jar"), "");
+        assertNull(PortableInstall.bundleHome(plain), "普通 jar 目录不是自包含包");
+
+        Path install = Files.createDirectories(dir.resolve("HDSL"));
+        Files.createDirectories(install.resolve("app"));
+        Files.createDirectories(install.resolve("runtime"));
+        assertEquals(install, PortableInstall.bundleHome(install.resolve("app")),
+                "app/ 旁边有 runtime/ 才算自包含包");
+    }
+
     @Test
     void aFullJdkIsMissingNothing() {
         assertEquals(List.of(), PortableInstall.missingModules(),

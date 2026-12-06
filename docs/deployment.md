@@ -1288,26 +1288,48 @@ systemd 单元也写了 `Environment=HDSL_DATA=...`，第 1 条永远优先。
 Java 25 的 MC 26.x——那不是清单能解决的，联网环境仍然该走托管 JRE（它会按 MC 版本
 下对应的 JDK）。
 
-### 13.2.1 包内 runtime 只给面板自己用
+### 13.2.1 包内 runtime 只给面板自己用（离线兜底是按需出现的开关）
 
-jlink 裁出来的 runtime 是**按面板的依赖**裁的，不是通用 JRE。所以：
+jlink 裁出来的 runtime 是**按面板的依赖**裁的。模块清单已经放宽到通用 JRE 级别
+（§13.2，实测能跑 MC 1.21.11），但它仍然**不是**受支持的 MC 运行时：版本跟着打包用
+的 JDK 走（JDK 21 跑不了要 Java 25 的 MC 26.x），也没有人在真机上长期验证过。
+
+所以拿它跑 Minecraft 服务端是一条**默认关闭、按需出现**的离线兜底：
 
 | 谁在用 | 用包内 runtime 吗 | 为什么 |
 |---|---|---|
 | 面板自己的子进程（socket 查询 helper、Studio） | **用** | 只依赖面板已有的模块，用包内 runtime 反而保证版本一致 |
-| Minecraft 服务端 / 整合包（第三方程序） | **排在最后** | 缺模块的报错跟「模块」两个字毫无关系：Netty 找不到 `jdk.unsupported`、log4j 读不了 XML 配置，用户看到的是几屏类加载异常 |
+| Minecraft 服务端 / 整合包（第三方程序） | **默认不用** | 缺模块的报错跟「模块」两个字毫无关系；版本也可能不够 |
 
-`McRuntime.resolveJava` 在自包含包里把顺序改成：显式配置的 `mc.java_path` →
-`JAVA_HOME` → `PATH` → **失败**（WARN 指出「设置 → Java 运行时」或把 java 放进 PATH）。
-包内 runtime **不参与**——宁可让它在「没找到 Java」这一步失败，也不要几屏缺模块的类加载
-异常。普通 jar 形态下顺序不变（面板跑在哪个 java 上就用哪个）：`PortableInstall.
-isBundledRuntime()` 是这条分叉的唯一判据，靠 `app/` + `runtime/` 布局识别，不靠猜。
+`McRuntime.resolveJava` 在自包含包里的顺序：显式配置的 `mc.java_path` → `JAVA_HOME` →
+`PATH` → 失败（日志指出「设置 → Java 运行时」或把 java 放进 PATH）。
+`PortableInstall.isBundledRuntime()` 是这条分叉的唯一判据，靠 `app/` + `runtime/`
+布局识别，不靠猜；普通 jar 形态下顺序不变（面板跑在哪个 java 上就用哪个）。
 
-版本相关的挑选本来就在更上层：`McRuntime.javaFor(instance)` 先扫托管 JRE
-（`managedCandidates(javaRoot)`）再扫宿主机的，所以「装一个托管 JRE」这条路一直是通的。
+**设置项只在三个条件同时成立时出现**（`GET /api/mc/java/runtimes` 的 `bundled` 字段，
+前端据此决定渲染不渲染）：
 
-种子预览起真服务端那条（`SeedPreviewService.javaFor`）本来就是「面板装过的托管 JRE
-优先」，包内 runtime 只是兜底，不动。
+1. `present` —— 跑在自包含包里；
+2. `noOtherJava` —— `JAVA_HOME`/`PATH` 没有 java，**且**托管目录是空的；
+3. `offline` —— 托管 JRE 的来源连不上（HEAD 一下 Adoptium API，2 秒超时，结果缓存
+   5 分钟；探的是真实来源，不是随便 ping 一个公网地址——能连上别的网站不等于下得了 JDK）。
+
+前两条是事实，第三条会随网络变。探测可能误判（内网镜像、代理、白名单出口），所以
+`POST /api/mc/java/bundled` 接受 `confirmOffline: true`——那是运维在说「探测不算数，
+这台机器确实没有外网」，界面上对应「点此确认并允许包内 Java」。关掉无条件允许。
+
+改动**立即生效**（`McRuntime.refreshJavaBin`），不用重启面板——离线环境恰恰最不方便
+重启。它只重算「默认值」那一层：实例自己 pin 的、运维在 `mc.java_path` 里显式写过的
+都不受影响。
+
+实测（把 jar 放进 `app/` 并造一个 `runtime/` 目录，即等价于 exe 布局）：
+
+```
+bundled: { present: true, noOtherJava: false, offline: false, usable: false }
+POST {"enabled":true} → 409 bundled_java_not_needed
+```
+
+三个条件缺一，开关既不显示也打不开。
 
 ### 13.3 Studio 怎么找到 java
 

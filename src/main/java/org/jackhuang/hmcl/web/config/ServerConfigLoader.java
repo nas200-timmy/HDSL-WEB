@@ -416,10 +416,13 @@ public final class ServerConfigLoader {
         if (section.containsKey("allow_bundled_java")) {
             config.mc.allowBundledJava = booleanField(section, "allow_bundled_java");
         }
+        if (section.containsKey("dir")) {
+            config.mc.dir = stringField(section, "dir");
+        }
         for (String key : section.keySet()) {
             switch (key) {
                 case "port_start", "port_end", "max_instances", "max_memory_mb", "java_path",
-                        "allow_bundled_java" -> {
+                        "allow_bundled_java", "dir" -> {
                 }
                 default -> throw new ConfigException("mc: unknown key `" + key + "`");
             }

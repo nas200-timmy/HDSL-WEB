@@ -33,6 +33,27 @@ export function McJavaRuntimeCard() {
     void refreshMcFeature().finally(() => setChecked(true));
   }, []);
 
+  /// 离线兜底开关：只在后端说 `usable`（自包含包 + 没有别的 java + 连不上托管源）
+  /// 或者运维主动确认离线时才出现。打开要二次确认——它改变的是「用什么二进制跑
+  /// 第三方程序」，而那个二进制是跟着面板版本走的，不是受支持的 MC 运行时。
+  const setBundled = async (next: boolean, confirmOffline = false) => {
+    setBusy(true);
+    setError("");
+    try {
+      const answer = await api.mc.setBundledJava(next, confirmOffline);
+      setSnapshot((cur) => (cur ? { ...cur, bundled: answer.bundled } : cur));
+      toast("success", next ? "已允许离线时使用包内 Java 运行 MC 服务端" : "已关闭包内 Java 兜底");
+    } catch (e) {
+      if (isElevationRequired(e) && (await requestDeveloperPassword())) {
+        await setBundled(next, confirmOffline);
+        return;
+      }
+      setError(errMsg(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const load = () => {
     if (!enabled) return;
     setLoading(true);
@@ -210,6 +231,32 @@ export function McJavaRuntimeCard() {
               : "—"}
           </span>
         </div>
+        {snapshot?.bundled && (snapshot.bundled.usable || snapshot.bundled.enabled) && (
+          <div className="comp-row" style={{ padding: "3px 0" }}>
+            <span className="comp-label" style={{ width: "auto", flex: "none" }}>离线兜底</span>
+            <span className="comp-value" style={{ fontSize: 12, display: "flex", gap: 8, alignItems: "center" }}>
+              <span className={`tag ${snapshot.bundled.enabled ? "running" : "plain"}`}>
+                {snapshot.bundled.enabled ? "已允许" : "未启用"}
+              </span>
+              <button
+                className="btn btn-text"
+                disabled={busy}
+                onClick={() => void setBundled(!snapshot.bundled!.enabled)}
+              >
+                {snapshot.bundled.enabled ? "关闭" : "允许使用包内 Java"}
+              </button>
+            </span>
+          </div>
+        )}
+        {snapshot?.bundled && snapshot.bundled.present && snapshot.bundled.noOtherJava
+          && !snapshot.bundled.offline && !snapshot.bundled.enabled && (
+          <span style={{ fontSize: 12, color: "var(--monet-on-surface-variant)" }}>
+            没找到可用的 Java，但托管 JRE 的来源连得上——先去上面装一个。
+            如果这台机器其实没有外网（探测只试托管源，内网镜像/白名单出口会误判），
+            <button className="btn btn-text" disabled={busy}
+              onClick={() => void setBundled(true, true)}>点此确认并允许包内 Java</button>
+          </span>
+        )}
         <span style={{ fontSize: 12, color: "var(--monet-on-surface-variant)" }}>
           这三个值只用于对照。要换 MC 用的 Java，去实例的「高级设置」里选；
           面板自身的 JVM 由启动脚本决定，面板不会改。

@@ -180,6 +180,13 @@ public final class McJavaRuntimes {
                           Vendor vendor) {
     }
 
+    /// 「现在能不能连上托管 JRE 的来源」的缓存结果。
+    ///
+    /// 离线兜底开关只在连不上的时候才该出现，所以这个判定必须便宜：HEAD 一下 API 根，
+    /// 2 秒超时，正反结果都缓存 5 分钟——不然设置页每刷一次就卡 2 秒。
+    private volatile @Nullable Boolean reachable;
+    private volatile Instant reachableAt = Instant.EPOCH;
+
     private record Cached(List<Release> releases, Instant at) {
     }
 
@@ -271,6 +278,45 @@ public final class McJavaRuntimes {
     /// Every runtime the panel installed, oldest feature first.
     ///
     /// @return the installed runtimes
+    /// 托管 JRE 的来源此刻够不够得着。
+    ///
+    /// 探的是**真实来源**（Adoptium API，`HDSL_JAVA_API` 可以指到镜像），不是随便 ping
+    /// 一个公网地址：能连上别的网站不等于下得了 JDK。2 秒超时，结果缓存 5 分钟；
+    /// 想立刻重测用 [catalogueReachableNow]。
+    ///
+    /// @return 连得上为 true
+    public boolean catalogueReachable() {
+        Boolean cached = reachable;
+        if (cached != null && Duration.between(reachableAt, Instant.now()).toMinutes() < 5) {
+            return cached;
+        }
+        return catalogueReachableNow();
+    }
+
+    /// 立刻重测一次（丢掉缓存）。设置页上「重试」按的就是它。
+    ///
+    /// @return 连得上为 true
+    public boolean catalogueReachableNow() {
+        boolean ok;
+        try {
+            HttpRequest request = HttpRequest.newBuilder(api.resolve("/v3/info/available_releases"))
+                    .timeout(Duration.ofSeconds(2))
+                    .method("HEAD", HttpRequest.BodyPublishers.noBody())
+                    .build();
+            HttpResponse<Void> response = client.send(request, HttpResponse.BodyHandlers.discarding());
+            // 4xx 也算「连得上」：能拿到 HTTP 状态码就说明网是通的，只是这个路径不对。
+            ok = response.statusCode() < 500;
+        } catch (IOException | RuntimeException e) {
+            ok = false;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            ok = false;
+        }
+        reachable = ok;
+        reachableAt = Instant.now();
+        return ok;
+    }
+
     public List<Installed> listInstalled() {
         List<Installed> found = new ArrayList<>();
         if (!Files.isDirectory(root)) {

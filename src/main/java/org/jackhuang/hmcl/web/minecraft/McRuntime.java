@@ -106,7 +106,9 @@ public final class McRuntime {
     private final TerminalManager terminals;
     private final McFeatureState feature;
     private final CommandFactory commandFactory;
-    private final @Nullable String javaBin;
+    /// 默认 java。`volatile` + 可变：[refreshJavaBin] 在 `mc.allow_bundled_java` 改了之后
+    /// 就地重算，不用重启面板——那个开关只在离线环境出现，而离线环境最不方便重启。
+    private volatile @Nullable String javaBin;
     private final @Nullable Path versionsRoot;
     /// Where the panel's own JREs live (`<data>/minecraft/java`), or `null` when
     /// this wiring cannot manage them (tests, embedded).
@@ -500,6 +502,31 @@ public final class McRuntime {
         JavaProbe probe = probe(program);
         return new JavaInfo(program, probe.version(), probe.major(), source,
                 probe.error() == null, probe.error());
+    }
+
+    /// `mc.allow_bundled_java` 改了之后就地重算默认 java，不用重启面板。
+    ///
+    /// 只动「默认值」这一层：实例自己 pin 的、以及运维在 `mc.java_path` 里显式写过的
+    /// 都不受影响（那种情况 `javaSource` 不是 `panel`，直接返回）。
+    ///
+    /// @param allowBundledJava 找不到别的 JRE 时，允不允许用包内 runtime
+    public void refreshJavaBin(boolean allowBundledJava) {
+        if (!"panel".equals(javaSource)) {
+            return;
+        }
+        this.javaBin = resolveJava("java",
+                org.jackhuang.hmcl.web.config.PortableInstall.isBundledRuntime(), allowBundledJava);
+    }
+
+    /// JAVA_HOME / PATH 里有没有能用的 java（**不看**包内 runtime，也不看托管目录）。
+    ///
+    /// 离线兜底开关只在「真的没有别的 java」时才出现，这是判定的第一半；第二半是
+    /// 托管目录为空（`McJavaRuntimes.listInstalled`）。
+    ///
+    /// @return 有则为 true
+    public static boolean hasJavaOnHost() {
+        String resolved = resolveJava("java", true, false);
+        return !("java".equals(resolved) || "java.exe".equals(resolved));
     }
 
     /// The `java` an instance is actually launched with.

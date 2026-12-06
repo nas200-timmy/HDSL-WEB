@@ -1052,6 +1052,12 @@ export const api = {
     },
     installJava: (feature: number, vendor = "temurin", source?: string) =>
       request<{ taskId: string }>("/api/mc/java/install", jsonInit("POST", { feature, vendor, source })),
+    /** 打开/关掉「离线时用包内 runtime 起 MC 服务端」。
+     *  打开要满足后端那三个条件，除非 `confirmOffline`——那是运维在说「探测不算数，
+     *  这台机器确实没有外网」。关掉无条件允许。 */
+    setBundledJava: (enabled: boolean, confirmOffline = false) =>
+      request<{ ok: boolean; enabled: boolean; bundled: McJavaRuntimesSnapshot["bundled"] }>(
+        "/api/mc/java/bundled", jsonInit("POST", { enabled, confirmOffline })),
     javaSources: () => request<JavaSourcesInfo>("/api/mc/java/sources"),
     setJavaSourcePolicy: (policy: string) =>
       request<JavaSourcesInfo>("/api/mc/java/sources", jsonInit("PUT", { policy })),
@@ -2265,6 +2271,17 @@ export interface McJavaRuntimesSnapshot {
   system: { path: string; version: string | null; major: number; ok: boolean; error?: string };
   /** 把实例钉在某个托管版本上的记录，删除时用来拒绝。 */
   consumers?: { feature: number; id: string; path: string; running: boolean }[];
+  /** 自带运行时（exe）里的那份 Java。**只有离线兜底真的用得上时** `usable` 才为真，
+   *  界面据此决定显不显示那个开关——三个条件：自包含包、宿主机与托管目录都没有
+   *  java、托管 JRE 的来源连不上。旧后端没有这个字段，按不可用处理。 */
+  bundled?: {
+    present: boolean;
+    path: string | null;
+    enabled: boolean;
+    noOtherJava: boolean;
+    offline: boolean;
+    usable: boolean;
+  };
 }
 
 export interface McInstance {
