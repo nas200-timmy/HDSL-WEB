@@ -349,8 +349,8 @@ check("injects one stylesheet that owns the wallpaper", () => {
 	includes(style.textContent, "color-mix", "seed-derived accents");
 	includes(style.textContent, "brightness(0) invert(1)", "logo inverted for the bar");
 	includes(style.textContent, "flex: 0 0 40px", "bar participates in the body's flow");
-	includes(style.textContent, "hdsl-brand", "logo plate");
-	includes(style.textContent, "hdsl-toggle", "collapse control in the bar");
+	includes(style.textContent, "hdsl-brand", "logo holder");
+	includes(style.textContent, "hdsl-logo-text", "wordmark set by the skin");
 	includes(style.textContent, "_newSession", "filled primary button");
 	truthy(!style.textContent.includes("composerStack"),
 		"the harness composer must be left alone");
@@ -393,16 +393,13 @@ check("falls back to the panel's default wallpaper when the panel is absent", ()
 	orphanRun.restore();
 });
 
-const fakeBrand = { cloneNode: () => ({ clone: "brand", classList: classList() }) };
-const fakeToggle = {
+const fakeBrand = {
 	cloneNode: () => ({
-		clone: "toggle",
+		clone: "mark",
+		textContent: "",
 		classList: classList(),
-		addEventListener: () => {},
+		querySelectorAll: () => [{}],
 	}),
-	click: () => {
-		fakeToggle.clicked = true;
-	},
 };
 const fakeFrame = { classList: classList() };
 
@@ -410,9 +407,7 @@ const topper = stubEnvironment({
 	list,
 	dom: (document) => {
 		document.querySelector = (selector) => {
-			if (selector.includes("brandIdentity")) return fakeBrand;
-			if (selector.includes("toggle")) return fakeToggle;
-			if (selector.includes("frame")) return fakeFrame;
+			if (selector.includes("brandMark") || selector.includes("brand")) return fakeBrand;
 			return null;
 		};
 	},
@@ -428,8 +423,8 @@ check("mounts the full-width top bar as the body's first row", () => {
 	truthy(topperDocument.body.classList.contains("hdsl-topbar-on"), "sidebar brand row hidden");
 	const holder = bar.children[0];
 	truthy(holder, "brand holder");
-	equal(holder.children.length, 1, "the brand mark is cloned into the plate");
-	equal(bar.children.length, 2, "the collapse control sits on the same row");
+	equal(holder.children.length, 2, "the mark plus the skin's own wordmark");
+	equal(bar.children.length, 1, "nothing else is cloned into the bar");
 });
 
 check("dispose removes the top bar and restores the sidebar brand", () => {

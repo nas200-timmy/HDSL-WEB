@@ -128,9 +128,8 @@ window.__ModuleLoader__.load({
 			"}",
 
 			// Full-width top bar: the panel's title bar spans the whole window,
-			// logo included, and the app starts below it. The bar is a flex
-			// child of `body` rather than a fixed overlay, so the app below it
-			// aligns itself — no manual 40px offset on any dsh element.
+			// logo included, and the app starts below it. The bar is a flex child
+			// of `body`, so the app aligns itself — no manual offset.
 			"html, body { height: 100%; }",
 			"body { display: flex; flex-direction: column; }",
 			// Seed-driven palette. The panel keeps its Material seed in
@@ -141,9 +140,6 @@ window.__ModuleLoader__.load({
 			":root { --hdsl-seed: #5C6BC0; }",
 			"body { --hdsl-topbar: var(--hdsl-seed); --hdsl-bubble: var(--hdsl-seed); }",
 			"body[data-ds-dark-theme] { --hdsl-topbar: color-mix(in srgb, var(--hdsl-seed) 72%, black); }",
-
-			"html, body { height: 100%; }",
-			"body { display: flex; flex-direction: column; }",
 			"#hdsl-topbar {",
 			"  flex: 0 0 40px; height: 40px; z-index: 2147483000;",
 			"  display: flex; align-items: center; gap: 10px; padding: 0 12px;",
@@ -152,25 +148,23 @@ window.__ModuleLoader__.load({
 			"  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.18);",
 			"}",
 			"body > :not(#hdsl-topbar) { flex: 1 1 auto; min-height: 0; }",
-			// The dsh mark is dark ink on transparent; on the seed-coloured bar it
-			// is inverted to white, badge included (black plate -> white, white
-			// letters -> black). No white card behind it.
+			// Logo = the app's own whale mark (inverted to white) plus the word
+			// "deepseek" set here. The HARNESS badge is deliberately not shown:
+			// on a seed-coloured bar it reads as a black sticker.
 			"#hdsl-topbar .hdsl-brand {",
 			"  display: flex; align-items: center; gap: 8px; height: 40px;",
 			"  background: transparent; color: #FFFFFF;",
-			"  filter: brightness(0) invert(1);",
 			"}",
-			"#hdsl-topbar .hdsl-brand svg, #hdsl-topbar .hdsl-brand img { max-height: 22px; width: auto; }",
-			"#hdsl-topbar .hdsl-toggle {",
-			"  margin-left: auto; width: 32px; height: 32px; display: inline-flex;",
-			"  align-items: center; justify-content: center; border-radius: 6px;",
-			"  background: transparent !important; border: 0 !important; box-shadow: none !important;",
-			"  color: #FFFFFF !important;",
+			"#hdsl-topbar .hdsl-brand svg, #hdsl-topbar .hdsl-brand img {",
+			"  max-height: 22px; width: auto; filter: brightness(0) invert(1);",
 			"}",
-			"#hdsl-topbar .hdsl-toggle:hover { background: rgba(255, 255, 255, 0.14) !important; }",
-			"#hdsl-topbar .hdsl-toggle * { color: #FFFFFF !important; fill: currentColor; stroke: currentColor; }",
-			"#hdsl-topbar .hdsl-toggle svg { display: block; }",
-			"body.hdsl-topbar-on [class*=\"sidebarCol\"] [class*=\"logoRow\"] { display: none !important; }",
+			"#hdsl-topbar .hdsl-logo-text {",
+			"  color: #FFFFFF; font-size: 16px; font-weight: 600; letter-spacing: 0.01em; line-height: 1;",
+			"}",
+			'body.hdsl-topbar-on [class*="sidebarCol"] [class*="logoRow"] { display: none !important; }',
+			// The collapse control is `position: fixed` inside the sidebar; with the
+			// logo row gone it would float over the 新会话 button. Hide it there.
+			'body.hdsl-topbar-on [class*="sidebarCol"] [class*="_toggle"] { display: none !important; }',
 
 			// Buttons: the panel's filled primary action, 4px corners.
 			'[class*="_newSession"] {',
@@ -291,44 +285,35 @@ window.__ModuleLoader__.load({
 		let topbarElement = null;
 		let topbarHolder = null;
 		let brandCloned = false;
-		let toggleCloned = false;
 
 		/// The app renders its sidebar after this plugin activates, so the bar is
-		/// built first and the brand/toggle are cloned as soon as they appear —
-		/// a mount-time-only clone would capture nothing and leave an empty plate.
+		/// built first and the logo is cloned as soon as it appears — a
+		/// mount-time-only clone would capture nothing and leave the bar empty.
 		function syncTopbar() {
-			if (!topbarElement || !topbarHolder) return;
-			if (!brandCloned) {
-				const brand =
-					document.querySelector('[class*="brandIdentity"]') ||
-					document.querySelector('[class*="brand"]');
-				if (brand && brand.cloneNode) {
-					const clone = brand.cloneNode(true);
-					topbarHolder.textContent = "";
-					topbarHolder.appendChild(clone);
-					brandCloned = true;
-				} else if (!topbarHolder.textContent) {
-					topbarHolder.textContent = "deepseek HARNESS";
+			if (!topbarElement || !topbarHolder || brandCloned) return;
+			// The mark, not the whole brand block: the block carries the HARNESS
+			// badge, which has no counterpart in the panel's title bar.
+			const mark =
+				document.querySelector('[class*="brandMark"]') ||
+				document.querySelector('[class*="brand"] svg');
+			if (mark && mark.cloneNode) {
+				const clone = mark.cloneNode(true);
+				if (clone.querySelectorAll && clone.querySelectorAll("*").length === 0 && !clone.textContent) {
+					return;
 				}
-			}
-			if (!toggleCloned) {
-				const toggle = document.querySelector('[class*="toggle"]');
-				if (toggle && toggle.cloneNode) {
-					const button = toggle.cloneNode(true);
-					if (button.classList) button.classList.add("hdsl-toggle");
-					if (button.addEventListener) {
-						button.addEventListener("click", (event) => {
-							if (event && event.preventDefault) event.preventDefault();
-							if (toggle.click) toggle.click();
-						});
-					}
-					topbarElement.appendChild(button);
-					toggleCloned = true;
-				}
+				topbarHolder.textContent = "";
+				topbarHolder.appendChild(clone);
+				const word = document.createElement("span");
+				word.className = "hdsl-logo-text";
+				word.textContent = "deepseek";
+				topbarHolder.appendChild(word);
+				brandCloned = true;
+			} else if (!topbarHolder.textContent) {
+				topbarHolder.textContent = "deepseek";
 			}
 		}
 
-		/** Build the bar once; the brand and toggle arrive through [syncTopbar]. */
+		/** Build the bar once; the logo arrives through [syncTopbar]. */
 		function mountTopbar() {
 			if (!document.body || document.getElementById(TOPBAR_ID)) return;
 			const bar = document.createElement("div");
@@ -340,7 +325,6 @@ window.__ModuleLoader__.load({
 			topbarElement = bar;
 			topbarHolder = holder;
 			brandCloned = false;
-			toggleCloned = false;
 			if (document.body.classList) document.body.classList.add(TOPBAR_BODY);
 			syncTopbar();
 		}
@@ -352,7 +336,6 @@ window.__ModuleLoader__.load({
 			topbarElement = null;
 			topbarHolder = null;
 			brandCloned = false;
-			toggleCloned = false;
 		}
 
 		function apply(ctx) {
@@ -390,7 +373,7 @@ window.__ModuleLoader__.load({
 
 				mountTopbar();
 				// Sidebar renders after activation: retry on mutations and on a
-				// slow tick until the brand and the toggle have been cloned.
+				// slow tick until the logo has been cloned.
 				let observer = null;
 				if (typeof MutationObserver === "function") {
 					observer = new MutationObserver(() => syncTopbar());

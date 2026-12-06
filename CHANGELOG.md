@@ -286,6 +286,12 @@
   由它 `color-mix` 派生（`state-business-primary`、`brand-primary`、按钮、气泡 token
   都改成 `var(--hdsl-seed)`），面板换种子色这里立刻跟；壁纸在 `storage` 之外补
   `focus` / `visibilitychange` 与 30s 轮询，切回页面就会重新解析。
+- 0.1.12：logo 按「鲸鱼 + deepseek 就够了」重做——只 clone 应用自己的 `brandMark`
+  （反相成白），后面由皮肤写一个 `deepseek` 字样，**不再带 HARNESS 徽章**，也不再套白
+  底板；整块标志异步补克隆（MutationObserver + 1s 重试，空节点不算成功）。上一版克隆
+  到的 `brandIdentity` 可能是空壳，于是 `brandCloned` 被置真、之后不再重试，条上什么都
+  没有。同时彻底去掉折叠按钮的克隆（截图里那块白方块），并把侧栏里 `position:fixed`
+  的原折叠控件一起隐藏，避免它浮在「新会话」按钮右边。
 - 顺带修正：第一方插件的 tarball staging 此前漏了 `NOTICE`（GPL 分发要求它在包里），
   现在 `include(...)` 补上，两个终端插件的包里也会带上。
 
