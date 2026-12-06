@@ -153,10 +153,21 @@ window.__ModuleLoader__.load({
 			"#hdsl-topbar .hdsl-brand svg, #hdsl-topbar .hdsl-brand img { max-height: 20px; width: auto; fill: currentColor; }",
 			"#hdsl-topbar .hdsl-toggle {",
 			"  margin-left: auto; width: 32px; height: 32px; display: inline-flex;",
-			"  align-items: center; justify-content: center; border-radius: 6px; color: #F8F6FF;",
+			"  align-items: center; justify-content: center; border-radius: 6px;",
+			// The cloned control brings its own elevated white fill; on the indigo
+			// bar that reads as a white square. Flatten it to a bar button.
+			"  background: transparent !important;",
+			"  border: 0 !important;",
+			"  box-shadow: none !important;",
+			"  color: #F8F6FF !important;",
 			"}",
-			"#hdsl-topbar .hdsl-toggle:hover { background: rgba(255, 255, 255, 0.14); }",
-			"#hdsl-topbar .hdsl-toggle, #hdsl-topbar .hdsl-toggle * { color: #F8F6FF !important; fill: currentColor; }",
+			"#hdsl-topbar .hdsl-toggle:hover { background: rgba(255, 255, 255, 0.14) !important; }",
+			"#hdsl-topbar .hdsl-toggle * {",
+			"  color: #F8F6FF !important;",
+			"  fill: currentColor;",
+			"  stroke: currentColor;",
+			"}",
+			"#hdsl-topbar .hdsl-toggle svg { display: block; }",
 			// The sidebar's logo row moves into the bar; the original row is hidden.
 			"body.hdsl-topbar-on [class*=\"sidebarCol\"] [class*=\"logoRow\"] { display: none !important; }",
 

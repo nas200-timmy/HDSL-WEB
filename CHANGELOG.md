@@ -275,6 +275,10 @@
   底板上白字白底，看起来是个空板。现在顶栏先建壳，logo 与折叠按钮由 `syncTopbar` 在
   MutationObserver + 1s 重试里补克隆；同时给底板显式 `color: var(--dsw-alias-label-primary)`
   与 `svg { fill: currentColor }`，兜底文字和克隆体都不会再被条的白字吃掉。
+- 0.1.10：顶栏右端的折叠按钮自带侧栏那套白底 + 阴影（`button-elevated-fill`），落在靛蓝
+  条上是一块白方块，和背景冲突。克隆体 `.hdsl-toggle` 现在 `background: transparent /
+  border: 0 / box-shadow: none !important`，图标 `fill/stroke: currentColor` 变白，
+  hover 只留 14% 白——和条的其它控件同一种材质。
 - 顺带修正：第一方插件的 tarball staging 此前漏了 `NOTICE`（GPL 分发要求它在包里），
   现在 `include(...)` 补上，两个终端插件的包里也会带上。
 
