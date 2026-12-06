@@ -54,15 +54,15 @@ window.__ModuleLoader__.load({
 			// Canvas and glass. `bg-base` is the content column behind the
 			// conversation; `specific-sidebar-fill` is painted by the frame *and*
 			// the sidebar, hence the low alpha.
-			"--dsw-alias-bg-base": { light: "rgba(251,248,255,0.45)", dark: "rgba(16,17,24,0.52)" },
-			"--dsw-alias-bg-layer-1": { light: "rgba(251,248,255,0.72)", dark: "rgba(22,23,31,0.68)" },
-			"--dsw-alias-bg-layer-2": { light: "rgba(246,243,252,0.80)", dark: "rgba(28,28,37,0.74)" },
-			"--dsw-alias-bg-layer-3": { light: "rgba(240,237,248,0.86)", dark: "rgba(35,35,45,0.80)" },
+			"--dsw-alias-bg-base": { light: "rgba(251,248,255,0.62)", dark: "rgba(16,17,24,0.62)" },
+			"--dsw-alias-bg-layer-1": { light: "rgba(251,248,255,0.84)", dark: "rgba(22,23,31,0.78)" },
+			"--dsw-alias-bg-layer-2": { light: "rgba(246,243,252,0.88)", dark: "rgba(28,28,37,0.82)" },
+			"--dsw-alias-bg-layer-3": { light: "rgba(240,237,248,0.90)", dark: "rgba(35,35,45,0.86)" },
 			"--dsw-alias-bg-overlay": { light: "rgba(251,248,255,0.92)", dark: "rgba(16,17,24,0.92)" },
-			"--dsw-specific-sidebar-fill": { light: "rgba(250,249,255,0.34)", dark: "rgba(14,15,24,0.40)" },
+			"--dsw-specific-sidebar-fill": { light: "rgba(250,249,255,0.55)", dark: "rgba(16,17,26,0.55)" },
 			"--dsw-specific-bubble": { light: "rgba(92,107,192,0.12)", dark: "rgba(142,155,255,0.14)" },
 			"--dsw-specific-bubble-highlight": { light: "rgba(92,107,192,0.20)", dark: "rgba(142,155,255,0.22)" },
-			"--dsw-specific-input-major": { light: "rgba(255,255,255,0.70)", dark: "rgba(24,25,34,0.70)" },
+			"--dsw-specific-input-major": { light: "rgba(255,255,255,0.86)", dark: "rgba(24,25,34,0.86)" },
 			"--dsw-specific-tip": { light: "rgba(244,242,252,0.90)", dark: "rgba(30,30,40,0.90)" },
 			"--dsw-specific-menu": { light: "rgba(255,255,255,0.80)", dark: "rgba(26,27,36,0.80)" },
 			"--dsw-menu-surface-fill": { light: "rgba(255,255,255,0.80)", dark: "rgba(26,27,36,0.80)" },
@@ -101,10 +101,16 @@ window.__ModuleLoader__.load({
 			"--dsh-font-family-text-default": { light: FONT_STACK, dark: FONT_STACK },
 		};
 
+		/// The panel's own look, restated where tokens cannot reach: its 40px indigo
+		/// title bar is the browser chrome's business, but the *chat* signature is
+		/// the indigo user bubble (`--monet-primary-container`, asymmetric 14/4
+		/// corners), the 12px white composer card and the 4px-radius cards. Those
+		/// three are classes, not tokens, so they are matched by their stable
+		/// suffix — a renamed class makes a rule inert, never wrong.
 		const STYLE_TEXT = [
 			"html, body { background-color: transparent !important; }",
 			"body {",
-				"--hdsl-skin-wash: rgba(251, 248, 255, 0.55);",
+				"--hdsl-skin-wash: rgba(251, 248, 255, 0.38);",
 				"background-image:",
 					"linear-gradient(var(--hdsl-skin-wash), var(--hdsl-skin-wash)),",
 					"var(--hdsl-skin-wallpaper, linear-gradient(160deg, #EEF0FF 0%, #FBF8FF 48%, #F6F1FF 100%));",
@@ -114,14 +120,39 @@ window.__ModuleLoader__.load({
 				"background-attachment: fixed, fixed;",
 			"}",
 			"body[data-ds-dark-theme] {",
-				"--hdsl-skin-wash: rgba(18, 19, 24, 0.62);",
+				"--hdsl-skin-wash: rgba(18, 19, 24, 0.46);",
 				"background-image:",
 					"linear-gradient(var(--hdsl-skin-wash), var(--hdsl-skin-wash)),",
 					"var(--hdsl-skin-wallpaper, linear-gradient(160deg, #1B1C22 0%, #121318 55%, #191527 100%));",
 			"}",
-			// The sidebar column paints its own token; this only adds the frost, and
-			// is inert if a future build renames the class (the token still applies).
-			'[class*="sidebarCol"] { -webkit-backdrop-filter: blur(18px) saturate(140%); backdrop-filter: blur(18px) saturate(140%); }',
+			// The sidebar column paints its own token; this only adds the frost.
+			'[class*="sidebarCol"] { -webkit-backdrop-filter: blur(14px) saturate(108%); backdrop-filter: blur(14px) saturate(108%); }',
+
+			// HDSL's user bubble: solid primary-container, near-white text, the
+			// 14/4 asymmetric corners. The harness bubble is a token fill, so the
+			// text and the inner code/inline styles have to be re-stated with it.
+			'[class*="_bubble"] {',
+				"background: #5C6BC0;",
+				"color: #F8F6FF;",
+				"border-radius: 14px 4px 14px 14px;",
+			"}",
+			'[class*="_bubble"] :is(p, span, li, strong, em, a, code) { color: inherit; }',
+			'[class*="_bubble"] code { background: rgba(255, 255, 255, 0.18); }',
+			'[class*="_bubble"] a { text-decoration: underline; }',
+
+			// HDSL's composer: a 12px card with a hairline border and a focus ring
+			// in the seed colour.
+			'[class*="composerStack"] {',
+				"background: rgba(255, 255, 255, 0.86);",
+				"border: 1px solid var(--dsw-alias-border-l2);",
+				"border-radius: 12px;",
+				"box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06);",
+			"}",
+			'body[data-ds-dark-theme] [class*="composerStack"] { background: rgba(24, 25, 34, 0.86); }',
+			'[class*="composerStack"]:focus-within {',
+				"border-color: var(--dsw-alias-state-business-primary);",
+				"box-shadow: 0 0 0 1px rgba(92, 107, 192, 0.45);",
+			"}",
 			"::selection { background: rgba(92, 107, 192, 0.28); }",
 		].join("\n");
 

@@ -290,6 +290,8 @@ check("injects one stylesheet that owns the wallpaper", () => {
 	includes(style.textContent, "--hdsl-skin-wash", "wallpaper wash");
 	includes(style.textContent, "body[data-ds-dark-theme]", "dark fallback");
 	includes(style.textContent, "backdrop-filter", "sidebar frost");
+	includes(style.textContent, "_bubble", "indigo user bubble");
+	includes(style.textContent, "composerStack", "composer card");
 });
 
 check("applies the panel's selected wallpaper", () => {

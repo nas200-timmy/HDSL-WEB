@@ -231,6 +231,12 @@
   只是别处的别名。同时 `--dsw-specific-sidebar-fill` 被 frame、侧栏列、侧栏根**三层**
   各画一遍，0.86 的 alpha 叠起来就是一条纯白侧栏；现在从 0.34 起，壁纸上加一层 0.55
   的同色洗（深色 0.62），侧栏补 `backdrop-filter`，选中/悬停改成种子色药丸。
+- 0.1.2：照着面板前端重做了一遍（`web/src/styles/base.css`、`layout.css`、`chat.css`、
+  `monet.css`）。三条面板自己的规则搬了过来：用户气泡 = `--monet-primary-container`
+  `#5C6BC0` + `#F8F6FF` 文字 + `14px 4px 14px 14px`（面板 `.chat-msg.user .chat-bubble`）；
+  输入框 = 12px 白卡 + 1px hairline + 种子色 focus ring（`.chat-composer`）；侧栏 =
+  50% surface + `blur(14px)`（`.sidebar-main` 与 `.chat-sidebar`）。层/卡片回到
+  0.84–0.90——面板卡片本来就是 80%，0.34 那版反而显得没上色；壁纸洗降到 0.38/0.46。
 - 顺带修正：第一方插件的 tarball staging 此前漏了 `NOTICE`（GPL 分发要求它在包里），
   现在 `include(...)` 补上，两个终端插件的包里也会带上。
 
