@@ -486,8 +486,25 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
 
     // 选区没了就把按住的输出补上：用户点空处、按 Esc 清选区、或者选区被
     // 撑爆上限冲掉，都走这一条，屏幕不会一直停着。
+    let hadSelection = false;
     const selectionChanged = term.onSelectionChange(() => {
-      if (leftDown || term.hasSelection()) return;
+      const now = term.hasSelection();
+      // 诊断：选区没了，但这期间**没有按下过左键**——那就不是用户点掉的，是被
+      // 重绘/裁剪/resize 清掉的。按住期间这不该发生；真发生了说明还有别的清除路径，
+      // 控制台这一行就是线索（连着三轮都是靠猜，别再猜了）。
+      if (!now && hadSelection && !leftDown) {
+        // eslint-disable-next-line no-console
+        console.warn("[hdsl] 终端选区被非用户操作清掉", {
+          holding: pendingBytes > 0,
+          pendingBytes,
+          mouseTracking: term.modes.mouseTrackingMode,
+          selectMode: selectModeRef.current,
+          cols: term.cols,
+          rows: term.rows,
+        });
+      }
+      hadSelection = now;
+      if (leftDown || now) return;
       releaseHold();
     });
     selectionChangeRef.current = selectionChanged;
