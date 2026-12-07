@@ -159,6 +159,14 @@ OpenCode、Claude Web 与 ZCode 同理——各有自己的网页进程，用同
 
 前提：JDK 17+；PATH 上有 npm（Gradle 会把 `web/` 的 SPA 打进 jar）。首次编译前先装一次前端依赖。
 
+**一键脚本**（自检 JDK 17+ / jpackage / jlink / Node 20+ / npm / zip，缺什么直接报错）：
+
+```bash
+./package.sh                  # Linux / macOS；版本取最近 git tag（无则 0.1.0）
+package.cmd                   # Windows；同上
+# 产物：build/libs/hdsl-web-<版本>.jar
+#       build/jpackage/HDSL-web-<版本>-<os>-<arch>-portable.zip（解压双击即用）
+
 Linux / macOS：
 
 ```bash

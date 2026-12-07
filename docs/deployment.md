@@ -1227,7 +1227,9 @@ run_rc_command "$1"
 绿色版的 exe 是带控制台窗口的（`--win-console`）：面板是服务，那个窗口就是日志；
 关掉窗口等于停止面板。
 
-> 打包脚本：`./gradlew jpackageImage`（免安装目录）/ `jpackageInstaller`（安装器）。
+> 打包脚本：`./package.sh`（Linux/macOS）或 `package.cmd`（Windows）一键出完整产物
+> （自检 JDK 17+ / jpackage / jlink / Node 20+ / npm / zip，版本取最近 git tag）；
+> 细分任务仍是 `./gradlew jpackageImage`（免安装目录）/ `jpackageInstaller`（安装器）。
 > **jlink 与 jpackage 都不是跨平台的**——Windows 的 exe 必须在 Windows 上跑，所以
 > CI 里 `.github/workflows/package.yml` 在 windows-latest（amd64）与
 > windows-11-arm（arm64）各出两个产物，文件名带架构后缀。手动触发只留 artifact；
