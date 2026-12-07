@@ -160,8 +160,17 @@ jobs:
           [IO.File]::WriteAllText($config, $text, (New-Object Text.UTF8Encoding($false)))
           $out = "build/jpackage/HDSL-web-$ver-windows-$arch.exe"
           Remove-Item $out -ErrorAction SilentlyContinue
-          cmd /c copy /b "$sfx"+"$config"+"$payload" "$out"
-          if ($LASTEXITCODE -ne 0) { throw "SFX assembly failed" }
+          # 不用 cmd 的 copy /b：SFX 路径带空格，引号 + 号在命令里容易被拆坏。
+          # 直接用 .NET 流按顺序拼：sfx 模块 + 配置 + 7z 载荷。
+          $target = [IO.File]::Create((Join-Path (Get-Location) $out))
+          try {
+            foreach ($part in @($sfx, $config, $payload)) {
+              $source = [IO.File]::OpenRead((Join-Path (Get-Location) $part))
+              try { $source.CopyTo($target) } finally { $source.Dispose() }
+            }
+          } finally {
+            $target.Dispose()
+          }
           $mb = [math]::Round((Get-Item $out).Length / 1MB)
           Write-Host "portable exe: $out ($mb MB)"
           Write-Host "::notice::Windows $arch portable exe: $out ($mb MB)"
