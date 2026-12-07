@@ -1221,8 +1221,8 @@ run_rc_command "$1"
 
 | 产物 | 形态 | 用途 |
 |---|---|---|
-| `HDSL-web-<版本>-windows-<arch>-portable.zip` | 解压得到 `HDSL/`，双击 `HDSL.exe` 直接跑 | 默认分发：不写注册表、不装东西，删目录即卸载 |
-| `HDSL-web-<版本>-windows-<arch>-setup.exe` | jpackage 安装器（需要 WiX 3.x） | 想要开始菜单/删除项的人自行选择 |
+| `HDSL-web-<版本>-windows-<arch>-portable.zip` | 解压得到 `HDSL/`，双击 `HDSL.exe` 直接跑 | **Release 上唯一的产物**：不写注册表、不装东西，删目录即卸载 |
+| `HDSL-web-<版本>-windows-<arch>-setup.exe` | jpackage 安装器（需要 WiX 3.x） | 只进 CI artifact，不上 Release——避免用户点开安装向导 |
 
 绿色版的 exe 是带控制台窗口的（`--win-console`）：面板是服务，那个窗口就是日志；
 关掉窗口等于停止面板。
@@ -1232,8 +1232,8 @@ run_rc_command "$1"
 > 细分任务仍是 `./gradlew jpackageImage`（免安装目录）/ `jpackageInstaller`（安装器）。
 > **jlink 与 jpackage 都不是跨平台的**——Windows 的 exe 必须在 Windows 上跑，所以
 > CI 里 `.github/workflows/package.yml` 在 windows-latest（amd64）与
-> windows-11-arm（arm64）各出两个产物，文件名带架构后缀。手动触发只留 artifact；
-> tag 上绿色版 zip 与安装器都会挂到对应 Release。
+> windows-11-arm（arm64）各出完整产物，文件名带架构后缀。手动触发只留 artifact；
+> tag 上绿色版 zip 挂到对应 Release（安装器只留 artifact）。
 
 ### 13.1 数据目录：跟着程序走
 

@@ -2,18 +2,19 @@ name: package
 
 # Windows 自带运行时的可执行包（docs/deployment.md §13）。
 #
-# 两个产物，绿色版是主产物：
+# Release 只挂绿色版：
 # - `HDSL-web-<版本>-windows-<arch>-portable.zip`：app-image 整个目录——解压得到
-#   HDSL/，双击 HDSL.exe 直接跑，数据落在它旁边的 data/，不写注册表、不装东西；
-# - `HDSL-web-<版本>-windows-<arch>-setup.exe`：jpackage 安装器（要 WiX 3.x），
-#   给想要开始菜单/卸载项的人用，不是默认分发形态。
+#   HDSL/，双击 HDSL.exe 直接跑，数据落在它旁边的 data/，不写注册表、不装东西。
+#
+# 安装器（`-setup.exe`）仍然构建，但**只进 workflow artifact**，不上 Release：
+# 用户点开的应该是绿色版，不是安装向导。想要系统级安装的人自己去 artifact 里取。
 #
 # 这个包是**给 Windows 用的**：jpackage 与 jlink 都不是跨平台的，其它平台直接用
 # `hdsl-web-<版本>.jar` 就行，不再出 deb/dmg。Windows 出 amd64 与 arm64 两套
 # （各自的 jlink runtime 跟着各自架构走）。
 #
-# 手动触发，或在发版 tag 上跑：tag 上把两个产物都挂到对应 Release；手动触发默认
-# 只留 artifact，可用 `release_tag` 指定要补的 Release。
+# 手动触发，或在发版 tag 上跑：tag 上把绿色版 zip 挂到对应 Release；手动触发
+# 默认只留 artifact，可用 `release_tag` 指定要补的 Release。
 
 on:
   workflow_dispatch:
@@ -153,15 +154,12 @@ jobs:
         run: |
           gh release view $env:TAG 2>$null
           if ($LASTEXITCODE -eq 0) {
-            # 绿色版是主产物：用户要的是「解压双击就能用」，安装器只是给想做
-            # 系统级安装的人备选，两个都挂、名字自带说明。
+            # 只挂绿色版 zip。安装器不上 Release——点开 Release 里的 exe 应该
+            # 直接跑，而不是进安装向导；setup.exe 留在 workflow artifact。
             Get-ChildItem build/jpackage -Filter *.zip | ForEach-Object {
               gh release upload $env:TAG $_.FullName --clobber
             }
-            Get-ChildItem build/jpackage/installer -File | ForEach-Object {
-              gh release upload $env:TAG $_.FullName --clobber
-            }
-            Write-Host "::notice::Windows ${{ matrix.arch }} portable zip + setup uploaded to $env:TAG"
+            Write-Host "::notice::Windows ${{ matrix.arch }} portable zip uploaded to $env:TAG"
           } else {
-            Write-Host "::notice::$env:TAG has no Release yet; the packages stay in the workflow artifact"
+            Write-Host "::notice::$env:TAG has no Release yet; the package stays in the workflow artifact"
           }
