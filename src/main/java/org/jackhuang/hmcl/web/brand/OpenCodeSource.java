@@ -23,19 +23,23 @@ import kala.compress.archivers.tar.TarArchiveEntry;
 import kala.compress.archivers.tar.TarArchiveInputStream;
 import org.jackhuang.hmcl.dsh.BunRuntimeManager;
 import org.jackhuang.hmcl.util.io.FileUtils;
-import org.jackhuang.hmcl.util.io.NetworkUtils;
 import org.jackhuang.hmcl.util.io.SafePaths;
+import org.jackhuang.hmcl.util.platform.OutboundTls;
 import org.jackhuang.hmcl.util.platform.Privileges;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.HttpURLConnection;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
@@ -216,29 +220,54 @@ public final class OpenCodeSource {
             Files.writeString(target.resolve(MARKER), marker.toString(), StandardCharsets.UTF_8);
             LOG.info("Built OpenCode " + version + " source UI into " + target);
         } catch (IOException e) {
-            throw new BrandException("Failed to build the OpenCode " + version + " UI: " + e.getMessage(), e);
+            throw failure(version, e);
         } finally {
             FileUtils.deleteQuietly(archive);
             FileUtils.deleteQuietly(work);
         }
     }
 
-    private static void download(String url, Path target) throws IOException {
-        HttpURLConnection connection = NetworkUtils.createHttpConnection(url);
-        connection.setInstanceFollowRedirects(true);
-        connection.setConnectTimeout(30_000);
-        connection.setReadTimeout(120_000);
+    /// Turns a build failure into the message the install panel should show.
+    ///
+    /// A TLS-inspecting proxy makes the source download fail with
+    /// `PKIX path building failed`; the bare exception is not something a person
+    /// can act on. Record it so the outbound-certificate card can offer the
+    /// acknowledgement, and repeat the explanation in the install error.
+    static BrandException failure(String version, IOException error) {
+        OutboundTls.Trouble trouble = OutboundTls.recordTrouble("codeload.github.com", error);
+        if (trouble != null) {
+            return new BrandException("Failed to build the OpenCode " + version + " UI: "
+                    + OutboundTls.explain(trouble), error);
+        }
+        return new BrandException("Failed to build the OpenCode " + version + " UI: " + error.getMessage(), error);
+    }
+
+    /// Downloads one archive with a client built for this call.
+    ///
+    /// `HttpsURLConnection` caches the JVM's default `SSLSocketFactory` on first
+    /// use, so an acknowledgement given after a failed attempt
+    /// ([OutboundTls#accept]) would not reach a retry until the panel restarted.
+    /// `HttpClient` captures the current default `SSLContext` when it is built,
+    /// which is why every GitHub download in the panel builds one per call.
+    static void download(String url, Path target) throws IOException {
+        Files.deleteIfExists(target);
+        HttpClient client = HttpClient.newBuilder()
+                .followRedirects(HttpClient.Redirect.NORMAL)
+                .connectTimeout(Duration.ofSeconds(30))
+                .build();
+        HttpRequest request = HttpRequest.newBuilder(URI.create(url))
+                .timeout(Duration.ofMinutes(10))
+                .GET()
+                .build();
         try {
-            connection.connect();
-            int status = connection.getResponseCode();
-            if (status < 200 || status >= 300) {
-                throw new IOException("HTTP " + status + " for " + url);
+            HttpResponse<Path> response = client.send(request,
+                    HttpResponse.BodyHandlers.ofFile(target));
+            if (response.statusCode() / 100 != 2) {
+                throw new IOException("HTTP " + response.statusCode() + " for " + url);
             }
-            try (InputStream in = connection.getInputStream()) {
-                Files.copy(in, target, StandardCopyOption.REPLACE_EXISTING);
-            }
-        } finally {
-            connection.disconnect();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IOException("interrupted while downloading " + url, e);
         }
     }
 

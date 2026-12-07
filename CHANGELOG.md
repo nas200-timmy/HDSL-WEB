@@ -2,6 +2,20 @@
 
 版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)；每条记录「改了什么」与「为什么」。
 
+## 未发布
+
+### OpenCode 2.4+ 源码 UI 安装的 TLS 修复
+
+- **授权后重试立即生效**：源码归档下载从 `HttpsURLConnection` 改为每次调用新建 `HttpClient`。
+  `HttpsURLConnection` 会缓存首次使用的默认 `SSLSocketFactory`，所以在「设置 → 下载源 →
+  出站证书」授权后重试仍会报 `PKIX path building failed`，必须重启面板；`HttpClient` 在构建时
+  取当前默认 `SSLContext`，与面板其他 GitHub 下载一致。
+- **证书失败会记录并解释**：下载失败若是证书问题，会写入 `OutboundTls` 的最近失败，并在安装
+  错误里给出「设置 → 下载源 → 出站证书」的出口，而不是只抛裸 `PKIX`。
+- **授权模式不再 NPE**：`OutboundTls` 的 `Acknowledged` 用 `List.of(bundled, machine)` 遍历信任
+  管理器，而 `machine` 在 Windows 证书库不可用（非 Windows、精简 JDK）时为 `null`，`List.of`
+  直接抛 NPE，授权窗口本身失效。改用允许 null 的列表。
+
 ## v0.7.10 — 2026-12-07 · 版本号校正、Windows 绿色版分发
 
 > 版本从 `0.7.00` 改为 `0.7.10`：带前导零的版本不是合法 SemVer，docker 的
