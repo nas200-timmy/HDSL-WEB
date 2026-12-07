@@ -1221,16 +1221,21 @@ run_rc_command "$1"
 
 | 产物 | 形态 | 用途 |
 |---|---|---|
-| `HDSL-web-<版本>-windows-<arch>.exe` | **自解压绿色版**：双击后在 exe 旁边解出 `HDSL/` 并启动 `HDSL/HDSL.exe` | **Windows 产物里 Release 只挂它**：单个 exe，不写注册表、不装东西，删 `HDSL/` 即卸载 |
+| `HDSL-web-<版本>-windows-<arch>.exe` | **单文件绿色版**：exe 内嵌整套 app-image；首次双击在它旁边解出 `HDSL/` 并启动，之后直接启动 | **Windows 产物里 Release 只挂它**：单个 exe，不写注册表、不装东西，删 `HDSL/` 即卸载 |
 | `HDSL-web-<版本>-windows-<arch>-setup.exe` | jpackage 安装器（需要 WiX 3.x） | 只进 CI artifact，不上 Release——避免用户点开安装向导 |
 
-自解压 exe 由 7-Zip SFX 拼成（`InstallPath=%%S` 解到 exe 所在目录，`OverwriteMode=1`
-每次覆盖，升级不残留；`GUIMode=2` 静默解压后直接起面板）。解出来的 `HDSL.exe` 带控制台
-窗口（`--win-console`）：面板是服务，那个窗口就是日志；关掉窗口等于停止面板。
+exe 是一个 Go 写的启动器（`packaging/portable-launcher`），内嵌 app-image 与版本标记：
 
-> 打包脚本：`package.cmd`（Windows）一键出绿色版 exe（自检 JDK 17+ / jpackage / jlink /
-> Node 20+ / npm / 7-Zip，版本取最近 git tag）；`package.sh` 在 Linux/macOS 出宿主格式的
-> app-image zip，只用于本机自测。细分任务仍是 `./gradlew jpackageImage`（免安装目录）/
+- 旁边没有 `HDSL/`，或标记里的版本与 exe 不一致 → 先解压/覆盖，再启动；
+- 已经装好且版本一致 → 跳过解压，直接起 `HDSL/HDSL.exe`；
+- 升级只覆盖程序文件，`HDSL/data/` 原样保留；解压先写临时文件再改名，失败不会留半个 exe。
+
+解出来的 `HDSL.exe` 带控制台窗口（`--win-console`）：面板是服务，那个窗口就是日志；
+关掉窗口等于停止面板。
+
+> 打包脚本：`package.cmd`（Windows）一键出单文件绿色版 exe（自检 JDK 17+ / jpackage /
+> jlink / Node 20+ / npm / Go，版本取最近 git tag；没有 Go 时退回落 zip）；`package.sh`
+> 在 Linux/macOS 出宿主格式的 app-image zip，只用于本机自测。细分任务仍是 `./gradlew jpackageImage`（免安装目录）/
 > `jpackageInstaller`（安装器）。
 > **jlink 与 jpackage 都不是跨平台的**——Windows 的 exe 必须在 Windows 上跑，所以
 > CI 里 `.github/workflows/package.yml` 在 windows-latest（amd64）与
@@ -1270,7 +1275,7 @@ systemd 单元也写了 `Environment=HDSL_DATA=...`，第 1 条永远优先。
 .\gradlew.bat jpackageInstaller -PreleaseVersion=0.7.10 # build/jpackage/installer/HDSL-0.7.10.exe
 ```
 
-CI 再把 `HDSL/` 用 7-Zip 打成自解压 `HDSL-web-<版本>-windows-<arch>.exe`。
+CI 再把 `HDSL/` 内嵌进 Go 启动器，产出单文件 `HDSL-web-<版本>-windows-<arch>.exe`。
 
 不带 `-PreleaseVersion` 时版本是开发版 `0.1.0`（jpackage 只收数字）；CI 从 tag 自动传。
 

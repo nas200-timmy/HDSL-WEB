@@ -3,7 +3,7 @@
 > **状态（2026-12-07）**：这是 2026-09 的初始移植计划，保留作「梦开始的地方」。
 > Phase 0–5 已全部落地；当前架构、部署与功能清单以 `docs/architecture/`、
 > `docs/deployment.md` 与 README 为准。下文是当时的设计，品牌数量、交付形态
-> （后来多了 Windows 自解压绿色版 exe）、测试规模等与现状的差异不逐条回写。
+> （后来多了 Windows 单文件绿色版 exe）、测试规模等与现状的差异不逐条回写。
 
 ## 目标
 
@@ -173,7 +173,7 @@ https:
 
 **Phase 5 — Docker 与交付**：多阶段 Dockerfile（node 阶段构建 SPA → gradle 阶段产出 `hdsl-web` shadowJar → **运行时基于 `debian:trixie-slim`**：apt 装 `openjdk-21-jre-headless` + 基础工具（curl/ca-certificates/tini），Node 22 LTS 按官方 nodejs.org tarball 装入 `/opt/node`（x64/arm64 双架构，对应 HDSL 的 NodeSource 策略），corepack 启用 pnpm；tini 处理信号，面板以 root 跑、agent 进程降权到 uid 1000（v0.6.44 起的身份划分，见 `docs/design-notes.md §7.5`），SIGTERM → shutdown hook `stopAll()`）；`docker-compose.yml` 便捷示例；README（quickstart、`java -jar` 裸跑说明、挂载点表、HTTPS 配置参考、证书上传步骤）。
   后续增补：除 jar 与 Docker 镜像外，还有 **Windows 绿色版**（jpackage app-image 打的
-  自解压 exe，amd64 / arm64），见 `docs/deployment.md §13`。
+  单文件 exe（首次运行解压到旁边），amd64 / arm64，见 `docs/deployment.md §13`。
 
 ## 测试策略
 

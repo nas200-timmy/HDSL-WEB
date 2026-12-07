@@ -2,7 +2,7 @@ name: package
 
 # Windows 自带运行时的可执行包（docs/deployment.md §13）。
 #
-# Release 只挂绿色版：**一个自解压 exe**。
+# Release 只挂绿色版：**一个单文件启动器 exe**。
 # - `HDSL-web-<版本>-windows-<arch>.exe`：双击后在它旁边解出 `HDSL/` 并启动
 #   `HDSL/HDSL.exe`；数据落在 `HDSL/data/`，不写注册表、不装东西，删目录即卸载。
 #
@@ -70,6 +70,10 @@ jobs:
           distribution: temurin
           java-version: '21'
 
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24.x'
+
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -114,7 +118,7 @@ jobs:
         run: .\gradlew.bat --no-daemon jpackageInstaller
 
       # 两个架构的产物同名（HDSL-<版本>.exe），改成完整文件名区分：安装器是
-      # `-setup.exe`，绿色版是下一步的自解压 exe——名字先说清楚是什么。
+      # `-setup.exe`，绿色版是下一步的启动器 exe——名字先说清楚是什么。
       - name: Suffix the installer with the architecture
         shell: pwsh
         run: |
@@ -124,54 +128,27 @@ jobs:
             Write-Host "installer: $target"
           }
 
-      # 绿色版（主产物）：app-image 打进一个 7-Zip 自解压 exe。双击后在 exe 旁边
-      # 解出 HDSL/ 并运行 HDSL/HDSL.exe——单个 exe，数据落在 HDSL/data/，删目录即卸载。
-      - name: Ensure 7-Zip (self-extracting exe)
-        shell: pwsh
-        run: |
-          $seven = "C:\Program Files\7-Zip\7z.exe"
-          if (-not (Test-Path $seven)) {
-            choco install 7zip -y --no-progress
-            $seven = "C:\Program Files\7-Zip\7z.exe"
-          }
-          if (-not (Test-Path $seven)) { throw "7-Zip not found" }
-          $sfx = "C:\Program Files\7-Zip\7z.sfx"
-          if (-not (Test-Path $sfx)) { throw "7z.sfx not found: cannot build a self-extracting exe" }
-          Write-Host "7z: $seven"
-          Write-Host "sfx: $sfx"
-
-      - name: Pack the portable self-extracting exe
+      # 绿色版（主产物）：自定义启动器 exe 内嵌整个 app-image。首次运行解压到 exe
+      # 旁边，之后直接启动 HDSL/HDSL.exe；升级换 exe 后按版本标记覆盖程序文件。
+      - name: Pack the portable launcher exe
         shell: pwsh
         run: |
           $ver = "${{ steps.ver.outputs.version }}"
           $arch = "${{ matrix.arch }}"
-          $seven = "C:\Program Files\7-Zip\7z.exe"
-          $sfx = "C:\Program Files\7-Zip\7z.sfx"
-          $payload = "build/jpackage/HDSL-payload-$arch.7z"
+          $launcher = "packaging/portable-launcher"
+          $payload = Join-Path $launcher "payload.zip"
           Remove-Item $payload -ErrorAction SilentlyContinue
-          & $seven a -t7z -mx=9 $payload "build/jpackage/out/HDSL"
-          if ($LASTEXITCODE -ne 0) { throw "7z packing failed" }
-          # InstallPath=%%S：解到 exe 所在目录（不是临时目录）；OverwriteMode=1 每次覆盖，
-          # 升级时旧文件不会残留；GUIMode=2 静默解压，随后直接起面板。
-          $text = ";!@Install@!UTF-8!`r`nTitle=`"HDSL-web $ver ($arch)`"`r`n"
-          $text += "RunProgram=`"HDSL\HDSL.exe`"`r`nInstallPath=`"%%S`"`r`n"
-          $text += "OverwriteMode=`"1`"`r`nGUIMode=`"2`"`r`n;!@InstallEnd@!`r`n"
-          $config = Join-Path (Resolve-Path "build/jpackage").Path "sfx-config-$arch.txt"
-          [IO.File]::WriteAllText($config, $text, (New-Object Text.UTF8Encoding($false)))
+          Compress-Archive -Path "build/jpackage/out/HDSL" -DestinationPath $payload -Force
+          $root = (Resolve-Path ".").Path
+          Push-Location $launcher
+          $env:GOOS = "windows"
+          $env:GOARCH = $arch
+          $env:CGO_ENABLED = "0"
+          go build -trimpath -ldflags "-s -w -X main.version=$ver -X main.arch=$arch" `
+            -o (Join-Path $root "build\jpackage\HDSL-web-$ver-windows-$arch.exe") .
+          if ($LASTEXITCODE -ne 0) { throw "launcher build failed" }
+          Pop-Location
           $out = "build/jpackage/HDSL-web-$ver-windows-$arch.exe"
-          Remove-Item $out -ErrorAction SilentlyContinue
-          # 不用 cmd 的 copy /b：SFX 路径带空格，引号 + 号在命令里容易被拆坏。
-          # 直接用 .NET 流按顺序拼：sfx 模块 + 配置 + 7z 载荷。
-          $target = [IO.File]::Create((Join-Path (Get-Location) $out))
-          try {
-            foreach ($part in @($sfx, $config, $payload)) {
-              $full = if ([IO.Path]::IsPathRooted($part)) { $part } else { Join-Path (Get-Location) $part }
-              $source = [IO.File]::OpenRead($full)
-              try { $source.CopyTo($target) } finally { $source.Dispose() }
-            }
-          } finally {
-            $target.Dispose()
-          }
           $mb = [math]::Round((Get-Item $out).Length / 1MB)
           Write-Host "portable exe: $out ($mb MB)"
           Write-Host "::notice::Windows $arch portable exe: $out ($mb MB)"

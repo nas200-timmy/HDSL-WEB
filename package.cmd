@@ -5,13 +5,13 @@ cd /d "%~dp0"
 
 rem 一键构建最新产物（绿色版为主）：
 rem   build\libs\hdsl-web-<版本>.jar                          可 java -jar 直接跑
-rem   build\jpackage\HDSL-web-<版本>-windows-<arch>-portable.zip  解压双击即用
+rem   build\jpackage\HDSL-web-<版本>-windows-<arch>.exe  单文件，双击运行（首次解压到旁边）
 rem
 rem 用法：
 rem   package.cmd           版本取最近的 git tag（去掉 v 前缀），没有则 0.1.0
 rem   package.cmd 0.8.0     手动指定版本
 rem
-rem 前提检查（缺什么直接报错退出）：JDK 17+（jpackage/jlink 要完整 JDK）、Node.js 20+ 与 npm。
+rem 前提检查：JDK 17+（jpackage/jlink 要完整 JDK）、Node.js 20+ 与 npm；绿色版 exe 需要 Go（没有则退回落 zip）。
 
 echo.
 echo == 检查构建环境 ==
@@ -69,67 +69,43 @@ call gradlew.bat --no-daemon jpackageImage -PreleaseVersion=%VERSION%
 if errorlevel 1 goto :fail
 
 echo.
-echo == 打包绿色版 exe（自解压）==
-set "SEVEN=C:\Program Files\7-Zip\7z.exe"
-set "SFX=C:\Program Files\7-Zip\7z.sfx"
-if not exist "%SEVEN%" goto :fallback_zip
-if not exist "%SFX%" goto :fallback_zip
-set "PAYLOAD=build\jpackage\HDSL-payload-%ARCH%.7z"
-set "CONFIG=build\jpackage\sfx-config-%ARCH%.txt"
+echo == 打包绿色版 exe（单文件启动器）==
 set "EXE=build\jpackage\HDSL-web-%VERSION%-windows-%ARCH%.exe"
+set "ZIP=build\jpackage\HDSL-web-%VERSION%-windows-%ARCH%-portable.zip"
+where go >nul 2>nul
+if errorlevel 1 goto :fallback_zip
+set "LAUNCHER=packaging\portable-launcher"
+set "PAYLOAD=%LAUNCHER%\payload.zip"
 if exist "%PAYLOAD%" del /q "%PAYLOAD%"
-"%SEVEN%" a -t7z -mx=9 "%PAYLOAD%" "build\jpackage\out\HDSL" >nul
+powershell -NoProfile -ExecutionPolicy Bypass -Command "Compress-Archive -Path 'build/jpackage/out/HDSL' -DestinationPath '%PAYLOAD%' -Force"
 if errorlevel 1 goto :fail
-(
-  echo ;!@Install@!UTF-8!
-  echo Title="HDSL-web %VERSION% ^(%ARCH%^)"
-  echo RunProgram="HDSL\HDSL.exe"
-  echo InstallPath=%%%%S
-  echo OverwriteMode="1"
-  echo GUIMode="2"
-  echo ;!@InstallEnd@!
-) > "%CONFIG%"
-if exist "%EXE%" del /q "%EXE%"
-copy /b "%SFX%"+"%CONFIG%"+"%PAYLOAD%" "%EXE%" >nul
-if errorlevel 1 goto :fail
+pushd "%LAUNCHER%"
+set "GOOS=windows"
+set "GOARCH=%ARCH%"
+set "CGO_ENABLED=0"
+go build -trimpath -ldflags "-s -w -X main.version=%VERSION% -X main.arch=%ARCH%" -o "%CD%\..\..\build\jpackage\HDSL-web-%VERSION%-windows-%ARCH%.exe" .
+if errorlevel 1 (popd & goto :fail)
+set "GOOS="
+set "GOARCH="
+set "CGO_ENABLED="
+popd
 for %%f in ("%EXE%") do echo     绿色版   %%~nxf  (%%~zf 字节)
 goto :done
 
 :fallback_zip
-echo [警告] 没有找到 7-Zip 的 SFX 模块（%SFX%），退回落 portable.zip。
-set "ZIP=build\jpackage\HDSL-web-%VERSION%-windows-%ARCH%-portable.zip"
+echo [警告] 没有找到 Go，退回落 portable.zip（发布用 CI/带 Go 的机器产出的单文件 exe）。
 if exist "%ZIP%" del /q "%ZIP%"
 powershell -NoProfile -ExecutionPolicy Bypass -Command "Compress-Archive -Path 'build/jpackage/out/HDSL' -DestinationPath '%ZIP%' -Force"
 if errorlevel 1 goto :fail
 for %%f in ("%ZIP%") do echo     绿色版   %%~nxf  (%%~zf 字节)
-goto :done
 
 :done
-
 echo.
 echo == 完成 ==
 dir /b build\libs\hdsl-web-*.jar 2>nul
-for %%f in ("%ZIP%") do echo     绿色版   %%~nxf  (%%~zf 字节)
+if exist "%EXE%" for %%f in ("%EXE%") do echo     绿色版   %%~nxf  (%%~zf 字节)
+if exist "%ZIP%" for %%f in ("%ZIP%") do echo     绿色版   %%~nxf  (%%~zf 字节)
 echo.
-echo 绿色版用法：双击 HDSL-web-*-windows-*.exe，它会在旁边解出 HDSL\ 并启动面板。
-echo 数据目录在 HDSL\data，删这个目录即卸载。
+echo 绿色版用法：双击 HDSL-web-*-windows-*.exe，首次运行在它旁边解出 HDSL\ 并启动；
+echo 之后直接启动。数据目录 HDSL\data，删目录即卸载。
 exit /b 0
-
-:no_java
-echo [错误] 找不到 java。请安装 JDK 17+（推荐 21，与 CI 一致）并把它放进 PATH。
-exit /b 1
-:old_java
-echo [错误] JDK %JAVA_RAW% 太旧；构建需要 17+（推荐 21）。
-exit /b 1
-:no_jdk_tools
-echo [错误] 缺少 jpackage/jlink。打包需要完整 JDK（不是 JRE）；推荐 Temurin/Zulu 的 JDK。
-exit /b 1
-:no_node
-echo [错误] 找不到 node/npm。面板 SPA 构建需要 Node.js 20+（随装 npm）。
-exit /b 1
-:old_node
-echo [错误] Node.js 版本太旧；构建面板 SPA 需要 20+。
-exit /b 1
-:fail
-echo [错误] 构建失败，请查看上面的输出。
-exit /b 1
