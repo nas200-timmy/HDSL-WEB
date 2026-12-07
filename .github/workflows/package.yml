@@ -11,6 +11,11 @@ name: package
 
 on:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: '把安装包挂到这个 Release（如 v0.7.00）；留空只留 artifact'
+        required: false
+        default: ''
   push:
     tags: [ 'v*' ]
 
@@ -29,8 +34,13 @@ jobs:
       - name: Resolve version
         id: ver
         shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
-          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+          if [[ -n "$RELEASE_TAG" ]]; then
+            echo "version=${RELEASE_TAG#v}" >> "$GITHUB_OUTPUT"
+            echo "release=1" >> "$GITHUB_OUTPUT"
+          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
             echo "release=1" >> "$GITHUB_OUTPUT"
           else
@@ -69,7 +79,11 @@ jobs:
           Write-Host "WiX: $($wix[0].FullName)"
 
       - name: jpackage (app-image + exe)
-        run: .\gradlew.bat --no-daemon -PreleaseVersion=${{ steps.ver.outputs.version }} jpackageImage jpackageInstaller
+        env:
+          # 属性走环境变量：wrapper-neo 的 PowerShell 转发会把
+          # `-PreleaseVersion=0.7.00` 拆坏（Gradle 收到任务名 `.7.00`）。
+          ORG_GRADLE_PROJECT_releaseVersion: ${{ steps.ver.outputs.version }}
+        run: .\gradlew.bat --no-daemon jpackageImage jpackageInstaller
 
       - name: What came out
         shell: pwsh
@@ -88,11 +102,11 @@ jobs:
       # 发版 tag 上把安装包挂到 Release（与 client 工作流同一套规则：Release
       # 不存在就只留 artifact，不替发版流程做决定）。
       - name: Upload installer to the GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != ''
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ inputs.release_tag || github.ref_name }}
         run: |
           gh release view $env:TAG 2>$null
           if ($LASTEXITCODE -eq 0) {
@@ -112,8 +126,12 @@ jobs:
       - name: Resolve version
         id: ver
         shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
-          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+          if [[ -n "$RELEASE_TAG" ]]; then
+            echo "version=${RELEASE_TAG#v}" >> "$GITHUB_OUTPUT"
+          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
           else
             echo "version=0.1.0" >> "$GITHUB_OUTPUT"
@@ -134,7 +152,9 @@ jobs:
           npm run build
       # deb 需要 dpkg-deb（ubuntu-latest 自带）。
       - name: jpackage (app-image + deb)
-        run: ./gradlew --no-daemon -PreleaseVersion=${{ steps.ver.outputs.version }} jpackageImage jpackageInstaller
+        env:
+          ORG_GRADLE_PROJECT_releaseVersion: ${{ steps.ver.outputs.version }}
+        run: ./gradlew --no-daemon jpackageImage jpackageInstaller
       - uses: actions/upload-artifact@v4
         with:
           name: hdsl-linux
@@ -151,8 +171,12 @@ jobs:
       - name: Resolve version
         id: ver
         shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
-          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+          if [[ -n "$RELEASE_TAG" ]]; then
+            echo "version=${RELEASE_TAG#v}" >> "$GITHUB_OUTPUT"
+          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
           else
             echo "version=0.1.0" >> "$GITHUB_OUTPUT"
@@ -172,7 +196,9 @@ jobs:
           npm ci --no-audit --no-fund
           npm run build
       - name: jpackage (app-image + dmg)
-        run: ./gradlew --no-daemon -PreleaseVersion=${{ steps.ver.outputs.version }} jpackageImage jpackageInstaller
+        env:
+          ORG_GRADLE_PROJECT_releaseVersion: ${{ steps.ver.outputs.version }}
+        run: ./gradlew --no-daemon jpackageImage jpackageInstaller
       - uses: actions/upload-artifact@v4
         with:
           name: hdsl-macos
