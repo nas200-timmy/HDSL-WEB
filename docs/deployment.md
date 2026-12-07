@@ -1212,16 +1212,26 @@ run_rc_command "$1"
 
 升级：停服务 → 覆盖 `/home/dev/hdsl-web.jar` → 起服务。`/data` 不动。
 
-## 13. Windows 自带运行时的安装包（便携版）
+## 13. Windows 自带运行时的可执行包（绿色版 + 安装器）
 
-这个包**只给 Windows 用**：**一个 exe 带着自己的 `runtime/`**，数据目录就在程序
-旁边，整个目录拷走就是一次迁移。其它平台直接用 `hdsl-web-<版本>.jar`。
+这个包**只给 Windows 用**：**exe 带着自己的 `runtime/`**，数据目录就在程序旁边，
+整个目录拷走就是一次迁移。其它平台直接用 `hdsl-web-<版本>.jar`。
 
-> 打包脚本：`./gradlew jpackageImage`（免安装目录）/ `jpackageInstaller`（安装包）。
+发布形态有两个，**绿色版是主产物**：
+
+| 产物 | 形态 | 用途 |
+|---|---|---|
+| `HDSL-web-<版本>-windows-<arch>-portable.zip` | 解压得到 `HDSL/`，双击 `HDSL.exe` 直接跑 | 默认分发：不写注册表、不装东西，删目录即卸载 |
+| `HDSL-web-<版本>-windows-<arch>-setup.exe` | jpackage 安装器（需要 WiX 3.x） | 想要开始菜单/删除项的人自行选择 |
+
+绿色版的 exe 是带控制台窗口的（`--win-console`）：面板是服务，那个窗口就是日志；
+关掉窗口等于停止面板。
+
+> 打包脚本：`./gradlew jpackageImage`（免安装目录）/ `jpackageInstaller`（安装器）。
 > **jlink 与 jpackage 都不是跨平台的**——Windows 的 exe 必须在 Windows 上跑，所以
 > CI 里 `.github/workflows/package.yml` 在 windows-latest（amd64）与
-> windows-11-arm（arm64）各出一个包，文件名带 `-amd64` / `-arm64` 后缀。手动触发
-> 只留 artifact；tag 上的安装包会挂到对应 Release。
+> windows-11-arm（arm64）各出两个产物，文件名带架构后缀。手动触发只留 artifact；
+> tag 上绿色版 zip 与安装器都会挂到对应 Release。
 
 ### 13.1 数据目录：跟着程序走
 

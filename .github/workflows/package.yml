@@ -1,13 +1,19 @@
 name: package
 
-# Windows 自带运行时的安装包（docs/deployment.md §13）。
+# Windows 自带运行时的可执行包（docs/deployment.md §13）。
+#
+# 两个产物，绿色版是主产物：
+# - `HDSL-web-<版本>-windows-<arch>-portable.zip`：app-image 整个目录——解压得到
+#   HDSL/，双击 HDSL.exe 直接跑，数据落在它旁边的 data/，不写注册表、不装东西；
+# - `HDSL-web-<版本>-windows-<arch>-setup.exe`：jpackage 安装器（要 WiX 3.x），
+#   给想要开始菜单/卸载项的人用，不是默认分发形态。
 #
 # 这个包是**给 Windows 用的**：jpackage 与 jlink 都不是跨平台的，其它平台直接用
-# `hdsl-web-<版本>.jar` 就行，不再出 deb/dmg。Windows 出 amd64 与 arm64 两个 exe
+# `hdsl-web-<版本>.jar` 就行，不再出 deb/dmg。Windows 出 amd64 与 arm64 两套
 # （各自的 jlink runtime 跟着各自架构走）。
 #
-# 手动触发，或在发版 tag 上跑：tag 上把安装包挂到对应 Release；手动触发默认只留
-# artifact，可用 `release_tag` 指定要补的 Release。
+# 手动触发，或在发版 tag 上跑：tag 上把两个产物都挂到对应 Release；手动触发默认
+# 只留 artifact，可用 `release_tag` 指定要补的 Release。
 
 on:
   workflow_dispatch:
@@ -98,33 +104,47 @@ jobs:
           ORG_GRADLE_PROJECT_releaseVersion: ${{ steps.ver.outputs.version }}
         run: .\gradlew.bat --no-daemon jpackageImage jpackageInstaller
 
-      # 两个架构的产物同名（HDSL-<版本>.exe），加后缀区分并避免互相覆盖。
+      # 两个架构的产物同名（HDSL-<版本>.exe），改成完整文件名区分：安装器是
+      # `-setup.exe`，绿色版是下一步的 `-portable.zip`——名字先说清楚是什么。
       - name: Suffix the installer with the architecture
         shell: pwsh
         run: |
           Get-ChildItem build/jpackage/installer -Filter *.exe | ForEach-Object {
-            $target = Join-Path $_.DirectoryName ($_.BaseName + "-${{ matrix.arch }}.exe")
+            $target = Join-Path $_.DirectoryName ("HDSL-web-${{ steps.ver.outputs.version }}-windows-${{ matrix.arch }}-setup.exe")
             Move-Item -Path $_.FullName -Destination $target -Force
             Write-Host "installer: $target"
           }
+
+      # 绿色版（主产物）：app-image 整个目录打成一个 zip。解压得到 HDSL/，
+      # 双击里面的 HDSL.exe 直接运行——数据目录、运行时都跟着走，不装任何东西。
+      - name: Pack the portable app-image
+        shell: pwsh
+        run: |
+          $zip = "build/jpackage/HDSL-web-${{ steps.ver.outputs.version }}-windows-${{ matrix.arch }}-portable.zip"
+          Compress-Archive -Path build/jpackage/out/HDSL -DestinationPath $zip -Force
+          $mb = [math]::Round((Get-Item $zip).Length / 1MB)
+          Write-Host "portable: $zip ($mb MB)"
+          Write-Host "::notice::Windows ${{ matrix.arch }} portable zip: $zip ($mb MB)"
 
       - name: What came out
         shell: pwsh
         run: |
           Get-ChildItem -Recurse build/jpackage/out | Select-Object -First 20 FullName
+          Get-ChildItem build/jpackage -Filter *.zip | Select-Object Name, Length
           Get-ChildItem build/jpackage/installer | Select-Object Name, Length
 
       - uses: actions/upload-artifact@v4
         with:
           name: hdsl-windows-${{ matrix.arch }}
           path: |
+            build/jpackage/*.zip
             build/jpackage/installer/**
             build/jpackage/out/**
           if-no-files-found: error
 
       # 发版 tag 上把安装包挂到 Release（与 client 工作流同一套规则：Release
       # 不存在就只留 artifact，不替发版流程做决定）。
-      - name: Upload installer to the GitHub Release
+      - name: Upload packages to the GitHub Release
         if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != ''
         shell: pwsh
         env:
@@ -133,10 +153,15 @@ jobs:
         run: |
           gh release view $env:TAG 2>$null
           if ($LASTEXITCODE -eq 0) {
+            # 绿色版是主产物：用户要的是「解压双击就能用」，安装器只是给想做
+            # 系统级安装的人备选，两个都挂、名字自带说明。
+            Get-ChildItem build/jpackage -Filter *.zip | ForEach-Object {
+              gh release upload $env:TAG $_.FullName --clobber
+            }
             Get-ChildItem build/jpackage/installer -File | ForEach-Object {
               gh release upload $env:TAG $_.FullName --clobber
             }
-            Write-Host "::notice::Windows ${{ matrix.arch }} installer uploaded to $env:TAG"
+            Write-Host "::notice::Windows ${{ matrix.arch }} portable zip + setup uploaded to $env:TAG"
           } else {
-            Write-Host "::notice::$env:TAG has no Release yet; the installer stays in the workflow artifact"
+            Write-Host "::notice::$env:TAG has no Release yet; the packages stay in the workflow artifact"
           }
