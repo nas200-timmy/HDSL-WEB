@@ -1,13 +1,13 @@
 name: package
 
-# 自带运行时的可执行包（docs/deployment.md §13）。
+# Windows 自带运行时的安装包（docs/deployment.md §13）。
 #
-# jpackage 与 jlink 都**不是跨平台的**：出 Windows 的 exe 就得在 Windows 上跑。
-# 这个工作流是唯一能在 Linux 开发机上拿到 exe 的正当途径——本地跑 `./gradlew
-# jpackageImage` 出来的是宿主机格式的包。
+# 这个包是**给 Windows 用的**：jpackage 与 jlink 都不是跨平台的，其它平台直接用
+# `hdsl-web-<版本>.jar` 就行，不再出 deb/dmg。Windows 出 amd64 与 arm64 两个 exe
+# （各自的 jlink runtime 跟着各自架构走）。
 #
-# 手动触发，或在发版 tag 上跑。产物是 workflow artifact；要不要挂到 Release 由
-# 发版流程决定（这里不自动发布，免得一个手滑就把没验过的包推给用户）。
+# 手动触发，或在发版 tag 上跑：tag 上把安装包挂到对应 Release；手动触发默认只留
+# artifact，可用 `release_tag` 指定要补的 Release。
 
 on:
   workflow_dispatch:
@@ -24,8 +24,16 @@ permissions:
 
 jobs:
   windows:
-    name: Windows (exe)
-    runs-on: windows-latest
+    name: Windows (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: windows-latest
+          - arch: arm64
+            runner: windows-11-arm
     steps:
       - uses: actions/checkout@v4
 
@@ -69,12 +77,17 @@ jobs:
           npm ci --no-audit --no-fund
           npm run build
 
-      # `--type exe` 需要 WiX Toolset 3.x；windows-latest 镜像自带。缺了就让它
-      # 在这一步失败——静默退化成 app-image 会让人以为拿到了安装包。
-      - name: Check WiX
+      # `--type exe` 需要 WiX Toolset 3.x。windows-latest 自带；arm64 镜像不一定，
+      # 缺了就用 Chocolatey 装一份。再缺就失败——静默退化成 app-image 会让人以为
+      # 拿到了安装包。
+      - name: Ensure WiX Toolset 3.x
         shell: pwsh
         run: |
           $wix = Get-ChildItem "${env:ProgramFiles(x86)}\WiX Toolset v*\bin\candle.exe" -ErrorAction SilentlyContinue
+          if (-not $wix) {
+            choco install wixtoolset -y --no-progress
+            $wix = Get-ChildItem "${env:ProgramFiles(x86)}\WiX Toolset v*\bin\candle.exe" -ErrorAction SilentlyContinue
+          }
           if (-not $wix) { throw "WiX Toolset 3.x not found: jpackage cannot build an exe installer" }
           Write-Host "WiX: $($wix[0].FullName)"
 
@@ -85,6 +98,16 @@ jobs:
           ORG_GRADLE_PROJECT_releaseVersion: ${{ steps.ver.outputs.version }}
         run: .\gradlew.bat --no-daemon jpackageImage jpackageInstaller
 
+      # 两个架构的产物同名（HDSL-<版本>.exe），加后缀区分并避免互相覆盖。
+      - name: Suffix the installer with the architecture
+        shell: pwsh
+        run: |
+          Get-ChildItem build/jpackage/installer -Filter *.exe | ForEach-Object {
+            $target = Join-Path $_.DirectoryName ($_.BaseName + "-${{ matrix.arch }}.exe")
+            Move-Item -Path $_.FullName -Destination $target -Force
+            Write-Host "installer: $target"
+          }
+
       - name: What came out
         shell: pwsh
         run: |
@@ -93,7 +116,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: hdsl-windows
+          name: hdsl-windows-${{ matrix.arch }}
           path: |
             build/jpackage/installer/**
             build/jpackage/out/**
@@ -113,96 +136,7 @@ jobs:
             Get-ChildItem build/jpackage/installer -File | ForEach-Object {
               gh release upload $env:TAG $_.FullName --clobber
             }
-            Write-Host "::notice::Windows installer uploaded to $env:TAG"
+            Write-Host "::notice::Windows ${{ matrix.arch }} installer uploaded to $env:TAG"
           } else {
             Write-Host "::notice::$env:TAG has no Release yet; the installer stays in the workflow artifact"
           }
-
-  linux:
-    name: Linux (app-image + deb)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Resolve version
-        id: ver
-        shell: bash
-        env:
-          RELEASE_TAG: ${{ inputs.release_tag }}
-        run: |
-          if [[ -n "$RELEASE_TAG" ]]; then
-            echo "version=${RELEASE_TAG#v}" >> "$GITHUB_OUTPUT"
-          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
-            echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
-          else
-            echo "version=0.1.0" >> "$GITHUB_OUTPUT"
-          fi
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '21'
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - name: Install pnpm
-        run: npm install -g pnpm@11
-      - name: Build panel SPA
-        working-directory: web
-        run: |
-          npm ci --no-audit --no-fund
-          npm run build
-      # deb 需要 dpkg-deb（ubuntu-latest 自带）。
-      - name: jpackage (app-image + deb)
-        env:
-          ORG_GRADLE_PROJECT_releaseVersion: ${{ steps.ver.outputs.version }}
-        run: ./gradlew --no-daemon jpackageImage jpackageInstaller
-      - uses: actions/upload-artifact@v4
-        with:
-          name: hdsl-linux
-          path: |
-            build/jpackage/installer/**
-            build/jpackage/out/**
-          if-no-files-found: error
-
-  macos:
-    name: macOS (app-image + dmg)
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Resolve version
-        id: ver
-        shell: bash
-        env:
-          RELEASE_TAG: ${{ inputs.release_tag }}
-        run: |
-          if [[ -n "$RELEASE_TAG" ]]; then
-            echo "version=${RELEASE_TAG#v}" >> "$GITHUB_OUTPUT"
-          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
-            echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
-          else
-            echo "version=0.1.0" >> "$GITHUB_OUTPUT"
-          fi
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '21'
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - name: Install pnpm
-        run: npm install -g pnpm@11
-      - name: Build panel SPA
-        working-directory: web
-        run: |
-          npm ci --no-audit --no-fund
-          npm run build
-      - name: jpackage (app-image + dmg)
-        env:
-          ORG_GRADLE_PROJECT_releaseVersion: ${{ steps.ver.outputs.version }}
-        run: ./gradlew --no-daemon jpackageImage jpackageInstaller
-      - uses: actions/upload-artifact@v4
-        with:
-          name: hdsl-macos
-          path: |
-            build/jpackage/installer/**
-            build/jpackage/out/**
-          if-no-files-found: error

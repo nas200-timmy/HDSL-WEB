@@ -7,8 +7,8 @@
 > Web Shell 补上「鼠标 / 选择」两种模式：TUI 接管鼠标时也能框选复制，右键有复制/搜索，
 > 框选期间按住画面不丢选区。面板自带的第一方网页皮肤与界面插件可以在实例页一键安装/卸载。
 > 新增 Grok Build（TUI）、Infinite Canvas、MoeKoe Music 三个品牌，并给 Octop 补了
-> 1.0.3b9 适配包。打包侧新增 jpackage：Windows exe、Linux deb、macOS dmg 由 CI 在各自
-> 平台出包，tag 上自动挂到 Release。Studio 与面板聊天同步改成交错时间线。
+> 1.0.3b9 适配包。打包侧新增 jpackage：Windows exe（amd64 / arm64）由 CI 出包，tag 上自动挂到
+> Release；其它平台直接用 jar。Studio 与面板聊天同步改成交错时间线。
 
 ### HDSL Studio 与面板聊天
 
@@ -185,28 +185,27 @@
 
 - Gradle 新增 `jpackageImage` / `jpackageInstaller`：先用 `packaging/modules.txt` 跑
   `jlink`（不是 jdeps 的最小集，缺 `jdk.zipfs` 会让离线 MC 起不来），再交给 jpackage。
-  Windows 出 exe（需 WiX 3.x，`--win-console` + PNG 内嵌 ICO）、Linux 出 deb、macOS 出 dmg；
-  `.github/workflows/package.yml` 在各自平台构建并上传 artifact，tag 上把安装包挂到 Release。
+  Windows 出 exe（amd64 / arm64，需 WiX 3.x，`--win-console` + PNG 内嵌 ICO）；其它平台
+  直接用 jar。`.github/workflows/package.yml` 在 windows-latest 与 windows-11-arm 构建，
+  上传带架构后缀的 artifact，tag 上把安装包挂到 Release。
 - **便携模式**：jpackage 布局（`app/` + `runtime/`）下数据默认放 `<安装目录>/data`，整个
   目录拷走即迁移；普通 jar 放一个 `hdsl-portable` 空文件也按便携模式跑。安装目录不可写
-  （deb 在 `/opt`、exe 默认 Program Files）时改放用户数据目录（`%LOCALAPPDATA%` /
-  `~/Library/Application Support` / `~/.local/share`），启动日志写明原因。启动时自检
+  （exe 默认 Program Files）时改放 `%LOCALAPPDATA%\HDSL-web`，启动日志写明原因。启动时自检
   `packaging/modules.txt` 的模块，缺了直接点名，不等用到才炸。
 
 ### 验证
 
 - `./gradlew test --rerun-tasks`：2074 例，0 失败，29 跳过。
 - `npm run typecheck`、`npm run build`、`check:first-load`、`compat` 与前端单测全绿。
-- 本机 `./gradlew jpackageImage jpackageInstaller -PreleaseVersion=0.7.00`：app-image 启动
-  后 `/api/health` 正常、`frontend: packaged`；产物 `HDSL/`（235 MB）与
-  `hdsl-web_0.7.00_amd64.deb`（204 MB）。Windows exe 只能在 windows-latest 上出包，
-  由 `package` 工作流在 tag 上验证并上传。
+- 本机 `./gradlew jpackageImage -PreleaseVersion=0.7.00`：app-image 启动后 `/api/health`
+  正常、`frontend: packaged`；产物 `HDSL/`（235 MB）。Windows exe 由 `package` 工作流在
+  windows-latest / windows-11-arm 上构建并上传。
 
 ### 发布后补记（2026-12-07）
 
-- macOS 的 dmg 用 jpackage 打包时拒绝 `--app-version 0.7.00`（macOS 要求 major ≥ 1）。
-  只给 **macOS 的包元数据**映射成 `1.7.0`（应用自身仍报 0.7.00）；Windows exe 与
-  Linux deb 保持 `0.7.00`。
+- 打包最初覆盖三平台，随后收敛为 **Windows-only**：Linux deb 与 macOS dmg 不再构建
+  （dmg 还受 jpackage「major 不能为 0」限制），只出 `HDSL-<版本>-amd64.exe` 与
+  `HDSL-<版本>-arm64.exe`，其它平台直接用 jar。
 - Windows 的 wrapper-neo 用 PowerShell 转发参数，会把 `-PreleaseVersion=0.7.00` 拆成
   `-PreleaseVersion` 与 `.7.00`（Gradle 报 Task not found）。打包工作流改用
   `ORG_GRADLE_PROJECT_releaseVersion` 环境变量；`workflow_dispatch` 新增 `release_tag`

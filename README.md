@@ -102,7 +102,7 @@ Grok Build、Infinite Canvas、MoeKoe Music
 
 | 项目 | 说明 |
 |---|---|
-| 交付 | 一个可执行 fat jar（`java -jar hdsl-web.jar`）、一个 Debian 容器镜像，以及 jpackage 出的三平台自包含安装包（Windows exe / Linux deb / macOS dmg，由 CI 在各自平台构建） |
+| 交付 | 一个可执行 fat jar（`java -jar hdsl-web.jar`）、一个 Debian 容器镜像，以及 jpackage 出的 Windows 自包含安装包（amd64 / arm64，由 CI 构建） |
 | 运行前提 | JDK 17+；Node `^22.19.0 || >=24.0.0` 与 pnpm（dsh 由 pnpm 安装、由 node 运行）。极简镜像里面板可自举：运行时闭包（libstdc++ / libgcc_s / libatomic / setpriv）、CA bundle、CPython、构建工具链（Linux 便携 Zig / Windows w64devkit）与 uv 都在「设置 → 运行环境」按需安装，缺什么、从哪来、落到哪都有记录。FreeBSD 用 `pkg install node npm` 的系统 Node（没有托管构建），交互式终端已支持，但 **dsh 实例不可用**（上游 native addon 与 flock 两层拒绝），系统指标页大部分为空；设置 → 通用 → 平台兼容性会列出当前平台的已知差异，见 [docs/deployment.md §12](docs/deployment.md) |
 | 手机 | 窄屏（≤760px）或矮屏（≤520px）自动切换移动版式：主导航收成抽屉、子侧栏变顶部标签条、启动面板变成贴底操作栏；可点区域 44px；支持「加到主屏幕」。见 [docs/ui-spec.md §14](docs/ui-spec.md) |
 | 账户 | 为供应商填一次 API Key；供应商与模型来自 [models.dev](https://models.dev)（200+ 家，选中即带出端点、协议与密钥变量），也可手输。阿里云百炼 / 千问与阿里云 Token Plan 是内置一等供应商：不依赖 models.dev 也带端点、协议和模型清单；其模型列表在账户页打开时补拉、并每 6 小时自动刷新。目录优先从 models.dev 的 GitHub 源码归档解析（比 api.json 快一个数量级），归档不可用再回源 api.json；都不可达时退回内置供应商与手输。见 [docs/ui-spec.md §4](docs/ui-spec.md) |
@@ -226,10 +226,10 @@ HDSL_DATA="$PWD/data" HDSL_PORT=3080 java -jar hdsl-web-<版本>.jar
 
 jar 的运行前提见「方式二」（JDK 17+ 与 Node/pnpm）。Docker 部署推荐用方式一。
 
-不想装 JDK 的话，同一 Release 还有 jpackage 出的自包含安装包：Windows `.exe`、Linux `.deb`、
-macOS `.dmg`（由各平台 CI 在 tag 上构建并上传）。它们自带 jlink 运行时，数据默认放在安装
-目录的 `data/`（便携模式，整个目录拷走即迁移）；装到系统目录（`/opt`、Program Files）
-时会自动改放用户数据目录。见
+不想装 JDK 的话，同一 Release 还有 Windows 的自包含安装包：`HDSL-<版本>-amd64.exe` /
+`HDSL-<版本>-arm64.exe`（由 CI 在 tag 上构建并上传；其它平台直接用 jar）。它们自带
+jlink 运行时，数据默认放在安装目录的 `data/`（便携模式，整个目录拷走即迁移）；装到
+Program Files 时会自动改放 `%LOCALAPPDATA%\HDSL-web`。见
 [docs/deployment.md §13](docs/deployment.md)。
 
 ### 方式一：Docker / Compose（推荐）

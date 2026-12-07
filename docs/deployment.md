@@ -1212,15 +1212,16 @@ run_rc_command "$1"
 
 升级：停服务 → 覆盖 `/home/dev/hdsl-web.jar` → 起服务。`/data` 不动。
 
-## 13. 自带运行时的可执行包（便携版）
+## 13. Windows 自带运行时的安装包（便携版）
 
-给「不想装 JDK、解压即用」的形态做准备：**一个 exe 带着自己的 `runtime/`**，
-数据目录就在程序旁边，整个目录拷走就是一次迁移。
+这个包**只给 Windows 用**：**一个 exe 带着自己的 `runtime/`**，数据目录就在程序
+旁边，整个目录拷走就是一次迁移。其它平台直接用 `hdsl-web-<版本>.jar`。
 
-> 打包脚本已落地：`./gradlew jpackageImage`（免安装目录）/ `jpackageInstaller`
-> （安装包）。**jlink 与 jpackage 都不是跨平台的**——出 Windows 的 exe 必须在
-> Windows 上跑，所以 CI 里有 `.github/workflows/package.yml`（三平台各出一个包，
-> 手动触发或 tag 触发；手动触发只留 artifact，tag 上的安装包会挂到对应 Release）。
+> 打包脚本：`./gradlew jpackageImage`（免安装目录）/ `jpackageInstaller`（安装包）。
+> **jlink 与 jpackage 都不是跨平台的**——Windows 的 exe 必须在 Windows 上跑，所以
+> CI 里 `.github/workflows/package.yml` 在 windows-latest（amd64）与
+> windows-11-arm（arm64）各出一个包，文件名带 `-amd64` / `-arm64` 后缀。手动触发
+> 只留 artifact；tag 上的安装包会挂到对应 Release。
 
 ### 13.1 数据目录：跟着程序走
 
@@ -1242,36 +1243,26 @@ cd /   # 从别处启动也一样
 java -jar ~/hdsl/hdsl-web.jar    # 数据在 ~/hdsl/data/，不在 /data
 ```
 
-macOS 的 jpackage 布局是 `<App>.app/Contents/{app,runtime}`，往签过名的 bundle 里写
-数据会破坏签名，所以数据放在 `.app` **旁边**（`PortableInstall.bundleHome` 处理）。
-
 容器与 systemd 部署不受影响：Dockerfile 里 `ENV HDSL_DATA=/data` 是显式设的，
 systemd 单元也写了 `Environment=HDSL_DATA=...`，第 1 条永远优先。
 
-**安装目录不可写时**（Linux deb 在 `/opt`、Windows 安装器默认 Program Files），
-第 2 条会改放到用户数据目录，并在启动日志里写明「安装目录不可写，数据改放 …」：
-Windows `%LOCALAPPDATA%\HDSL-web`、macOS `~/Library/Application Support/HDSL-web`、
-其它 `~/.local/share/hdsl-web`。装到用户可写目录时仍是便携模式。
+**安装目录不可写时**（Windows 安装器默认 Program Files），第 2 条会改放到
+`%LOCALAPPDATA%\HDSL-web`，并在启动日志里写明原因。装到用户可写目录时仍是便携模式。
 
 ### 13.1.1 怎么构建，以及验过什么
 
-```bash
-./gradlew jpackageImage  -PreleaseVersion=0.7.00   # build/jpackage/out/HDSL/（Linux/macOS 同名）
-./gradlew jpackageInstaller -PreleaseVersion=0.7.00 # Windows: exe，Linux: deb，macOS: dmg
+```powershell
+.\gradlew.bat jpackageImage -PreleaseVersion=0.7.00    # build/jpackage/out/HDSL/
+.\gradlew.bat jpackageInstaller -PreleaseVersion=0.7.00 # build/jpackage/installer/HDSL-0.7.00.exe
 ```
 
 不带 `-PreleaseVersion` 时版本是开发版 `0.1.0`（jpackage 只收数字）；CI 从 tag 自动传。
 
-三个平台布局不同，`PortableInstall.bundleHome()` 都要认出「安装目录」是哪一层
-（数据落 `<安装目录>/data`，不能钻进 `lib/` 或签过名的 `.app` 里）：
+Windows 的 layout 是 `<install>/app/*.jar` + `<install>/runtime/`，
+`PortableInstall.bundleHome()` 把 `<install>` 认出来，数据落 `<install>/data`
+（不会钻进 `app/` 或 `runtime/`）。
 
-| 平台 | jar | runtime | 安装目录 |
-|---|---|---|---|
-| Windows | `<install>/app/` | `<install>/runtime/` | `<install>` |
-| Linux | `<install>/lib/app/` | `<install>/lib/runtime/` | `<install>`（往上两级，靠 `bin/` 认） |
-| macOS | `<App>.app/Contents/app/` | `Contents/runtime/` | `.app` 的父目录 |
-
-**在 Linux 上实测过**（`./gradlew jpackageImage` 出的包）：
+**app-image 的启动链路在 Linux 上验证过**（同一套 jlink 模块表与 jpackage 参数）：
 
 - 产物 251 MB（runtime 104 MB + app 148 MB，jar 里含前端与 Studio）
 - `PATH` 里**完全没有 java** 也能启动并响应 `/api/health`——确实跑在自带 runtime 上
@@ -1280,17 +1271,13 @@ Windows `%LOCALAPPDATA%\HDSL-web`、macOS `~/Library/Application Support/HDSL-we
 - 同一个进程里 MC 那行老实地报 `Cannot run program "java"`——**没有**偷偷拿包内
   runtime 去跑第三方程序（§13.2.1 的默认关闭策略生效）
 
-**没在真机验过的**：Windows 的 exe 与 macOS 的 dmg 只过了 CI 构建，没有人双击过。
-第一次拿到包时请至少确认：双击能起、控制台有日志、`<安装目录>/data` 出现、
-浏览器能打开首页。Windows 控制台若中文乱码，先 `chcp 65001`——那是控制台的代码页，
-日志文件（`<data>/logs/`）始终是 UTF-8。
+**Windows 的 exe 由 CI 在 windows-latest / windows-11-arm 上构建**；第一次拿到包时
+请至少确认：双击能起、控制台有日志、`<安装目录>/data` 出现、浏览器能打开首页。
+控制台若中文乱码，先 `chcp 65001`——那是控制台的代码页，日志文件
+（`<data>/logs/`）始终是 UTF-8。
 
-> 版本号：`--app-version` 在 macOS 上不接受 major 0，所以 dmg 的包元数据会映射成
-> `1.<minor>.<patch>`（应用自身仍报真实版本）；Windows exe 与 Linux deb 用原版本号。
-
-图标：Windows 用 `scripts/make-ico.mjs` 从 256×256 PNG 生成 .ico（PNG 内嵌是 Vista 起
-的合法形式，不需要 ImageMagick）；Linux 用 PNG；macOS 暂时用 jpackage 默认图标
-（.icns 要 iconutil，为一个图标引入那一步不划算）。
+图标：`scripts/make-ico.mjs` 从 256×256 PNG 生成 .ico（PNG 内嵌是 Vista 起的合法
+形式，不需要 ImageMagick）。
 
 ### 13.2 运行时模块：jlink 裁剪必须带的清单
 
