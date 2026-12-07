@@ -16,13 +16,13 @@ flowchart LR
     api["REST API<br/>/api/*"]
     proxy["实例反代<br/>/i/{id}/*"]
     ws["事件 / 终端 WebSocket<br/>/ws/*"]
-    control["控制面核心<br/>认证 · 实例 · 品牌 · MC · 转码 · 任务"]
+    control["控制面核心<br/>认证 · 实例 · 品牌 · MC<br/>转码/媒体 · 聊天 · Pi 原生 · 任务"]
     boot["自举与运行时<br/>闭包 · CA · CPython<br/>构建工具链 · uv"]
   end
 
   subgraph instances["被管理的实例与工作负载"]
     dsh["dsh web<br/>loopback"]
-    brands["Kimi · OpenCode · Claude Web<br/>Octop · Hermes · PI WEB<br/>loopback"]
+    brands["Kimi · OpenCode · Claude Web · Octop<br/>Hermes · PI WEB · ComfyUI · Studio<br/>Infinite Canvas · MoeKoe<br/>loopback"]
     zcode["ZCode 构建 / 运行<br/>loopback"]
     mc["Minecraft 服务端<br/>Java + RCON<br/>游戏端口对玩家开放"]
     ffmpeg["ffmpeg / ffprobe<br/>转码队列拉起"]

@@ -64,10 +64,12 @@ Grok Build
 | Qwen Code（TUI 品牌） | 无（纯终端） | 官方 TUI `qwen` |
 | MiMo Code（TUI 品牌） | 无（纯终端） | 官方 TUI（原生二进制 / Node 启动器） |
 | MiniMax Code（TUI 品牌） | 无（纯终端） | 官方 TUI `mcode` |
+| Grok Build（TUI 品牌） | 无（纯终端） | 官方 TUI `grok` |
+| ComfyUI（图文实例） | 它自己的网页 | 无（网页工作台） |
 | ZCode（实验性品类） | `zcode --web` | 官方 TUI（发行包不带参数就是它） |
 | HDSL Studio（自家美术生产台） | 面板内页面 `/studio/<id>` | 无（网页控制台） |
 
-同一个品牌的版本装一次、所有实例共用；点一下就在实例之间切换，不用重装、不用换端口、不用记第二套地址。dsh 这边还完整搬来了桌面版的账户、插件、整合包、会话、技能、体检与 ACP 控制台。Qwen / MiMo / MiniMax 是**纯终端品牌**：实例就是一个 PTY，没有网页进程、端口与 `/i/<id>/` 挂载，启动/停止/打开网页会被明确拒绝。
+同一个品牌的版本装一次、所有实例共用；点一下就在实例之间切换，不用重装、不用换端口、不用记第二套地址。dsh 这边还完整搬来了桌面版的账户、插件、整合包、会话、技能、体检与 ACP 控制台。Qwen / MiMo / MiniMax / Grok 是**纯终端品牌**：实例就是一个 PTY，没有网页进程、端口与 `/i/<id>/` 挂载，启动/停止/打开网页会被明确拒绝。
 
 ### 同一个实例，网页和终端都行
 
@@ -91,7 +93,7 @@ Grok Build
 | ![下载](docs/screenshots/04-download.webp) | ![设置](docs/screenshots/05-settings.webp) |
 | 下载（真实 npm 版本列表） | 设置（通用） |
 | ![品牌实例](docs/screenshots/06-brands.webp) | ![Node.js](docs/screenshots/07-node.webp) |
-| 品牌实例（6 个品牌，原地切换） | Node.js 运行时（18–26 按大版本） |
+| 品牌实例（页签与分组原地切换） | Node.js 运行时（18–26 按大版本） |
 | ![Minecraft](docs/screenshots/08-mc.webp) | ![初始化](docs/screenshots/01-setup.webp) |
 | Minecraft 服务端（默认关闭） | 首启初始化（建管理员账号） |
 
@@ -110,7 +112,7 @@ Grok Build
 | 聊天 | 面板内的多助手聊天页：流式输出、停止、两种重新生成、跨服务模型选择（资源管理器式的来源→品牌→模型树：阿里云百炼是盘符，Qwen / DeepSeek / Kimi / GLM / 混元 / 豆包 / MiMo / StepFun 等是文件夹；来源可折叠、可隐藏并记住状态）、按轮思考/搜索时间线（普通协议与流式也走）、右侧附件预览栏（图片/音视频/PDF 原生渲染，文本分页，CSV 表格）、图片/PDF/Office 附件与长文本转附件、按助手隔离系统提示词；会话存 SQLite，可每日备份。可选联网搜索（博查 / DeepSeek / 智谱 / Tavily / Brave / Exa），输入区可按消息选搜索源，模型只会拿到只读的 `search_web` / `scrape_web`，不能触发面板操作。独立 `/chat/settings` 收成 5 组：个人资料 / 模型 / 联网搜索 / 数据与备份 / 安全与网络。内置可开关的「DeepSeek 官方」预设角色：固定 DeepSeek 官方协议，使用官方联网搜索、读链接、来源引用、按块思考/搜索时间线与自动标题，不读面板搜索 provider；默认助手兼容 DeepSeek 的 DSML 文本工具调用。支持会话分叉、单会话导出与 DeepSeek 导出包导入，Markdown 支持 KaTeX 公式。见 [docs/chat.md](docs/chat.md) |
 | 纯文本版 | 无 JavaScript 的 `/plain`：登录、会话列表、历史、发送、附件上传/下载、停止与重新生成、改标题/删会话、切模型与思考档位、提权；增强模式下会话与正文长轮询更新，Markdown 与公式由服务端渲染，发送后不用整页刷新。IE11 直接进这里（不再先落「浏览器太旧」提示页），w3m / lynx 保留纯表单路径，`/plain/old` 是确实跑不了时的说明页。会话页是头像列 + 气泡 + 卡片输入区，进入会话自动落底，向上翻阅时轮询不抢滚动。现代界面在入口检测 fetch / WebSocket / flex，缺任何一项就跳到提醒页，可一键进入纯文本版。见 [docs/plain-surface.md](docs/plain-surface.md) |
 | 创建实例 | 创建即安装；未安装的实例点「启动」会先装再启；进度与失败原因都在面板上。见 [docs/launcher-orchestration.md](docs/launcher-orchestration.md) |
-| 品牌实例 | 安装、版本共享与实验性边界见 [docs/brands.md](docs/brands.md)；已安装版本可在面板删除（使用中或 `current` 指向的版本受保护）；Pi 的原生界面（RPC，不再依赖 pi-web 网关）见 [docs/pi-native.md](docs/pi-native.md)；图文实例 ComfyUI（源码构建、可选包裁剪到 ~3 GB）见 [docs/image-instance.md](docs/image-instance.md)；第一方 HDSL Studio（面板页 `/studio/<id>`、版本化安装/升级、默认单实例）见 [docs/studio.md](docs/studio.md)；Grok Build（TUI，`~/.grok/config.toml` 注入模型）见 [docs/brands.md](docs/brands.md)；Octop 见 [docs/octop.md](docs/octop.md)；ZCode 见 [docs/zcode-experimental.md](docs/zcode-experimental.md)（版本目录、按实例的最低版本/凭据格式闸门、3.18.x credential-secret 与密钥轮换）。Qwen / MiMo / MiniMax 是纯终端品牌（无网页进程、端口与 `/i/` 挂载） |
+| 品牌实例 | 安装、版本共享与实验性边界见 [docs/brands.md](docs/brands.md)；已安装版本可在面板删除（使用中或 `current` 指向的版本受保护）；Pi 的原生界面（RPC，不再依赖 pi-web 网关）见 [docs/pi-native.md](docs/pi-native.md)；图文实例 ComfyUI（源码构建、可选包裁剪到 ~3 GB）见 [docs/image-instance.md](docs/image-instance.md)；第一方 HDSL Studio（面板页 `/studio/<id>`、版本化安装/升级、默认单实例）见 [docs/studio.md](docs/studio.md)；Grok Build（TUI，`~/.grok/config.toml` 注入模型）见 [docs/brands.md](docs/brands.md)；Octop 见 [docs/octop.md](docs/octop.md)；ZCode 见 [docs/zcode-experimental.md](docs/zcode-experimental.md)（版本目录、按实例的最低版本/凭据格式闸门、3.18.x credential-secret 与密钥轮换）。Qwen / MiMo / MiniMax / Grok 是纯终端品牌（无网页进程、端口与 `/i/` 挂载） |
 | 界面插件 | 面板 jar 自带第一方网页皮肤 `@hdsl/dsh-skin` 与 TUI 插件：插件页「推荐」区一键安装/卸载，不走 registry、离线可用；皮肤跟随面板明暗模式、种子色与壁纸。见 [plugins/README.md](plugins/README.md) |
 | Minecraft | 默认关闭的第三方功能；开关在「设置 → 品牌实例」，需开发者密码并阅读 Mojang EULA 与服务条款。存档在 `/home/hdsl/mc`，容器部署必须挂出来。Java 运行时支持清华 TUNA / 华为云镜像下载，目录与 SHA-256 仍用官方值，下载前测速、校验不一致自动回官方。见 [docs/minecraft.md](docs/minecraft.md) |
 | 种子地图 | MC 实例页签或独立页面 `/mc/preview`：填版本 + 种子出群系/结构/史莱姆俯视图；Java 内核（cubiomes 移植，秒级大范围）与真服务端（逐格精确）两种引擎，1.12.2 到最新版；支持历史、缩放拖动、结构搜索/过滤/测距与 agent 文本报告。精度差异见 [docs/seedmap-deviations.md](docs/seedmap-deviations.md)。见 [docs/seed-preview.md](docs/seed-preview.md) / [docs/seedmap.md](docs/seedmap.md) |
@@ -211,7 +213,7 @@ Windows 10 1809 起用系统自带 ConPTY，同样是浏览器里的真终端，
 > （反代鉴权 / VPN / 白名单），或者关掉开关。威胁模型、PTY 实现与验收见
 > [docs/web-shell.md](docs/web-shell.md)。
 
-浏览器之外还有第一方客户端 `hdsl-tui`（linux / darwin / windows，amd64 / arm64），随每版 Release
+浏览器之外还有第一方客户端 `hdsl-tui`（linux / darwin 的 amd64、arm64，与 windows 的 amd64），随每版 Release
 发布，适合手机 SSH 与无图形环境：
 
 ```bash

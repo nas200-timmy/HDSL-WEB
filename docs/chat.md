@@ -904,8 +904,8 @@ POST   /api/chat/sessions               // body 带 assistantId
 - 验证：`./gradlew test` 全绿；`npm run typecheck` / `build` / `compat` 绿；
   `shadowJar` 成功；本地 Playwright 在 1440×900 与 390×844 下检查聊天页、
   模型弹层、设置页与能力弹窗。
-- 线上状态：面板 0.6.85 仍服务旧前端资源，需重新构建/重启容器；未在本仓库
-  执行部署，也未写入任何真实 key/口令。
+- 线上状态：本节写于 v0.6.85；当前版本、部署与已知边界以 README / CHANGELOG 为准
+  （本仓库不记录任何真实 key/口令）。
 - 已知未做：模型服务 ON/OFF 开关、原生 OpenAI PDF 的真实网关联调、备份恢复 UI、
   音频/视频原生输入。
 

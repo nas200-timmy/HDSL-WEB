@@ -623,7 +623,7 @@ docker.io/library/node:22-bookworm-slim: … dial tcp 208.77.47.172:443: connect
 ./docker-install.sh                          # 菜单：国内（推荐/备选）/ 官方
 ./docker-install.sh --no-mirror              # 官方源：npmjs / nodejs.org / Docker Hub
 ./docker-install.sh --base-registry docker.1ms.run   # 只换底座仓库，npm/Node 照旧
-./docker-install.sh --pull 0.6.54            # 不构建，直接拉已发布的镜像
+./docker-install.sh --pull 0.7.10            # 不构建，直接拉已发布的镜像
 
 # 手工构建时对应三个 ARG
 docker build --build-arg HDSL_WEB_BASE=<仓库>/library/node:22-bookworm-slim \
@@ -1221,7 +1221,7 @@ run_rc_command "$1"
 
 | 产物 | 形态 | 用途 |
 |---|---|---|
-| `HDSL-web-<版本>-windows-<arch>-portable.zip` | 解压得到 `HDSL/`，双击 `HDSL.exe` 直接跑 | **Release 上唯一的产物**：不写注册表、不装东西，删目录即卸载 |
+| `HDSL-web-<版本>-windows-<arch>-portable.zip` | 解压得到 `HDSL/`，双击 `HDSL.exe` 直接跑 | **Windows 产物里 Release 只挂它**：不写注册表、不装东西，删目录即卸载 |
 | `HDSL-web-<版本>-windows-<arch>-setup.exe` | jpackage 安装器（需要 WiX 3.x） | 只进 CI artifact，不上 Release——避免用户点开安装向导 |
 
 绿色版的 exe 是带控制台窗口的（`--win-console`）：面板是服务，那个窗口就是日志；
@@ -1274,7 +1274,8 @@ Windows 的 layout 是 `<install>/app/*.jar` + `<install>/runtime/`，
 `PortableInstall.bundleHome()` 把 `<install>` 认出来，数据落 `<install>/data`
 （不会钻进 `app/` 或 `runtime/`）。
 
-**app-image 的启动链路在 Linux 上验证过**（同一套 jlink 模块表与 jpackage 参数）：
+**app-image 的启动链路在 Linux 上用同一套 jlink 模块表与 jpackage 参数验证过**
+（产物是宿主格式，不等于 Windows 包本身）：
 
 - 产物 251 MB（runtime 104 MB + app 148 MB，jar 里含前端与 Studio）
 - `PATH` 里**完全没有 java** 也能启动并响应 `/api/health`——确实跑在自带 runtime 上

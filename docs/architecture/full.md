@@ -9,7 +9,7 @@ flowchart LR
   subgraph client["客户端"]
     direction TB
     spa["React SPA<br/>web/src"]
-    pages["页面<br/>实例 · dsh · 品牌 · MC · 转码 · 聊天"]
+    pages["页面<br/>实例 · dsh · 品牌 · MC<br/>转码/媒体 · 聊天 · Pi · Studio"]
     wsclient["WebSocket 客户端"]
   end
 
@@ -28,7 +28,7 @@ flowchart LR
 
   subgraph apilayer["API 层"]
     direction TB
-    api["System · Auth · Instances · Versions<br/>Tasks · Node · Bootstrap · Plugins · Dsh<br/>Packs · Exports · Doctor · Accounts<br/>Vendors · Models · ZCode · Brands<br/>Developer · Settings · Network<br/>Wallpapers · MC · Transcode · Chat"]
+    api["System · Auth · Instances · Versions<br/>Tasks · Node · Bootstrap · Plugins · Dsh<br/>Packs · Exports · Doctor · Accounts<br/>Vendors · Models · ZCode · Brands<br/>Developer · Settings · Network<br/>Wallpapers · MC · Transcode/Media · Chat<br/>Pi 原生 · Comfy · Studio 内部"]
   end
 
   subgraph services["控制面服务"]
@@ -38,6 +38,10 @@ flowchart LR
     ffrt["FfmpegRuntimeManager<br/>Catalog · Selector · Capabilities<br/>Toolchain · FullBuild"]
     boot["BootstrapRuntimeManager<br/>闭包 · CA · CPython · 构建工具链 · uv<br/>Catalog · Trace"]
     chat["ChatModule<br/>Store · TurnManager · Attachments<br/>EndpointResolver · Backup"]
+    pi["PiNativeManager / PiRpcProcess<br/>RPC · SSE 扇出 · 会话存储"]
+    media["MediaLibrary / MediaPlayback<br/>媒体库 · 播放缓存"]
+    comfy["ComfyManifest / ComfyPlan<br/>组件树 · 硬件探测"]
+    studiofeed["StudioModelFeed / StudioAccountFeed<br/>内部账户 · 模型清单"]
     acme["AcmeService<br/>DNS-01 · Credentials · Renewal"]
     crypto["PasswordCrypto / ChatCryptoService<br/>X25519 · HKDF · ChaCha20-Poly1305"]
     event["EventBus"]
@@ -63,7 +67,7 @@ flowchart LR
   subgraph procs["进程 / 伪终端"]
     direction TB
     dshp["dsh web"]
-    brandp["Kimi · OpenCode · Claude Web<br/>Octop · Hermes · PI WEB<br/>ComfyUI · Studio"]
+    brandp["Kimi · OpenCode · Claude Web · Octop<br/>Hermes · PI WEB · ComfyUI · Studio<br/>Infinite Canvas · MoeKoe · Grok"]
     mcp["Minecraft Java + RCON"]
     zcodep["ZCode 构建 / 运行进程"]
     ffmpegp["ffmpeg / ffprobe<br/>编码 · 探测 · 质量评测"]
@@ -127,6 +131,10 @@ flowchart LR
   api --> tx
   api --> boot
   api --> chat
+  api --> pi
+  api --> media
+  api --> comfy
+  api --> studiofeed
   api --> acme
   api --> crypto
   api --> authsvc
@@ -169,6 +177,8 @@ flowchart LR
   termmgr --> ptyp
   dshrt --> dshp
   brandrt --> brandp
+  brandrt --> studiofeed
+  tx --> media
   mcrt --> mcp
   zcodert --> zcodep
   ffmpegp --> media

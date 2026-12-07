@@ -1,5 +1,10 @@
 # HDSL Web 移植计划（单容器网页版启动器）
 
+> **状态（2026-12-07）**：这是 2026-09 的初始移植计划，保留作「梦开始的地方」。
+> Phase 0–5 已全部落地；当前架构、部署与功能清单以 `docs/architecture/`、
+> `docs/deployment.md` 与 README 为准。下文是当时的设计，品牌数量、交付形态
+> （后来多了 Windows 绿色版）、测试规模等与现状的差异不逐条回写。
+
 ## 目标
 
 把 `HDSL`（Hello DeepSeek! Launcher，JavaFX 桌面应用）移植为**单 Docker 容器**的网页版：
@@ -86,7 +91,9 @@ HDSL-web/
 ## 单 jar 打包：可以，且就是交付形态
 
 - Shadow 插件产出**单个可执行 fat jar** `hdsl-web-<version>.jar`：服务端 + 领域层 + Jetty/gson 等全部依赖 + SPA 静态资源（`web/dist` → `processResources` 前拷入打包）。运行只需 `java -jar hdsl-web.jar`。
-- jar 之外唯二的外部依赖：**JRE 21** 和 **Node ^22/≥24 + pnpm**（spawn 子进程用，不进 jar）；Docker 镜像负责提供这两者，裸机部署则要求宿主机已装。
+- jar 之外唯二的外部依赖：**JDK/JRE 17+（推荐 21，发行物按 21 构建）** 和
+  **Node ^22/≥24 + pnpm**（spawn 子进程用，不进 jar）；Docker 镜像负责提供这两者，
+  裸机部署则要求宿主机已装。
 - Docker 运行时镜像是**完整 Debian 系统**（非裸 JRE）：apt 装 OpenJDK 21 JRE，Node 22 官方 tarball 装入 `/opt/node`，corepack 启用 pnpm——容器内就是一个带 apt 的正常 Debian，便于排障和扩展。
 
 ## 持久化挂载（单卷 `/data`）
@@ -165,6 +172,8 @@ https:
 **Phase 4 — 完整功能**：PackMarket 搜索/安装（`DshPackMarket`/`DshPackInstaller`）、整合包导入导出（`DshPackForge`/`DshModpacks`）、会话/工作区管理（`DshSessions`/`DshSessionPacks`）、技能（`DshSkills`）、体检页（`DshDoctor`）、ACP 控制台（`AcpTransport` 抽象 + stdio 传输 + WS 桥，JSON-RPC 行帧↔WS 文本消息）。
 
 **Phase 5 — Docker 与交付**：多阶段 Dockerfile（node 阶段构建 SPA → gradle 阶段产出 `hdsl-web` shadowJar → **运行时基于 `debian:trixie-slim`**：apt 装 `openjdk-21-jre-headless` + 基础工具（curl/ca-certificates/tini），Node 22 LTS 按官方 nodejs.org tarball 装入 `/opt/node`（x64/arm64 双架构，对应 HDSL 的 NodeSource 策略），corepack 启用 pnpm；tini 处理信号，面板以 root 跑、agent 进程降权到 uid 1000（v0.6.44 起的身份划分，见 `docs/design-notes.md §7.5`），SIGTERM → shutdown hook `stopAll()`）；`docker-compose.yml` 便捷示例；README（quickstart、`java -jar` 裸跑说明、挂载点表、HTTPS 配置参考、证书上传步骤）。
+  后续增补：除 jar 与 Docker 镜像外，还有 **Windows 绿色版**（jpackage app-image 打的
+  portable zip，amd64 / arm64），见 `docs/deployment.md §13`。
 
 ## 测试策略
 

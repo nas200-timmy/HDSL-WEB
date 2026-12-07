@@ -170,7 +170,7 @@ Claude Web 有两个内核（社区引擎 `claude-web-engine`、官方 `@anthrop
   共享账户属性，不是每个会话的临时选择。空模型按设计不注入，避免把一条无法解析的路由
   写进品牌进程。
 
-## Hermes Agent（第四个品牌，实验）
+## Hermes Agent（品牌，实验）
 
 [Hermes Agent](https://github.com/NousResearch/hermes-agent)（Nous Research，MIT）是这批里第一个
 **不是"一个网页进程"**的品牌：它跑两个进程——`hermes gateway run`（OpenAI 兼容 API + agent 运行时）
@@ -542,10 +542,10 @@ Studio 的旧版 `policy.json` 里可能有开发期的 `testMode` 字段和 `si
 | `BrandInstaller.install` 分支 + `BrandRuntime.plan` | 能选版本、装不上 / 起不来 |
 | 反代特判（只有"客户端自己认挂载点或路由"的品牌才需要） | `/i/<id>/` 白屏或双前缀 |
 | **`web/src/store.tsx` 的 `refreshExternal()`** | **实例建出来不显示、按钮一直转，看起来像卡死**（Hermes 第一次就是这样：品牌页自己另拉列表，所以截图是好的） |
-| `web/src/types.ts` 的 `BrandId`、`BrandsView` 的 `BRAND_KEYS/BRAND_TITLE/BRAND_SHORT`、`i18n.ts` | 品牌页没有这一栏，或标题是 undefined |
+| `web/src/types.ts` 的 `BrandId`、`web/src/brandGroups.ts`（`BRAND_KEYS` / `MEDIA_ART_BRAND_KEYS` / `TUI_BRAND_KEYS`）、`web/src/brandKind.ts`、`i18n.ts` | 品牌页没有这一栏，或标题是 undefined |
 | `web/src/actions.ts` 与 `LaunchPane` 的品牌联合类型、`MainPage` 的断言 | 主界面启动/停止按钮传不过去（tsc 会拦，但只在类型收窄的地方） |
 
-## PI WEB（第五个品牌，实验）
+## PI WEB（品牌，实验）
 
 > 面板现在的「打开」默认进**面板原生 Pi 界面**（`/pi/<id>`，见
 > [pi-native.md](pi-native.md)），不再启动 pi-web 网关。下面的 pi-web 安装、
@@ -771,11 +771,11 @@ torchvision 0.24.1+cpu（必须配对），再用过滤过的 requirements 排�
 - **`/i/<id>/` 未启动时 404**：品牌实例 id 只在面板进程内登记过才解析；磁盘上有、从未启动过的
   实例走品牌区 API 启动。
 
-## TUI 品牌实例（Qwen Code / MiMo Code / MiniMax Code）
+## TUI 品牌实例（Qwen Code / MiMo Code / MiniMax Code / Grok Build）
 
 这三家是**纯 TUI 品牌**：`Brand.kind() == TUI`，实例只有一个 PTY，没有网页进程、没有端口、
 没有 `/i/<id>/` 挂载。实例列表左侧子侧栏新增**独立的一栏「TUI 品牌实例」**（`?view=tui`），
-只装 Qwen / MiMo / MiniMax；原来的「品牌实例」是网页品牌（含 ZCode、ComfyUI 与 Studio），两者互不混排。
+只装 Qwen / MiMo / MiniMax / Grok；原来的「品牌实例」是网页品牌（含 ZCode、ComfyUI 与 Studio；媒体 / 艺术栏另列 Infinite Canvas 与 MoeKoe），两者互不混排。
 实例卡只提供「进入终端 / 停终端 / 版本 / 安装日志 / 重命名 / 删除」，不再显示启动、停止、打开网页。
 
 | | Qwen Code | MiMo Code | MiniMax Code |
@@ -813,5 +813,6 @@ torchvision 0.24.1+cpu（必须配对），再用过滤过的 requirements 排�
 - 反代泛化：`InstanceProxyServlet` 的页面改写从「dsh 精确形状」扩展为「任意根绝对 SPA」，回归
   夹具是 `src/test/resources/brand-pages/` 下的真实首页 HTML。
 - 前端：`web/src/components/BrandsView.tsx`（品牌层：页签行 + 版本卡 + 实例卡，嵌在实例列表页里）、
-  `web/src/components/ZcodeSection.tsx`（zcode 分支的两卡内容）、`LaunchPane.tsx`
-  （跨品牌实例切换器）。入口在实例列表页子侧栏（`InstancesPage.tsx`：两层原地切换）。
+  `web/src/brandGroups.ts`（品牌分组：品牌实例 / TUI / 媒体·艺术）、`web/src/components/ZcodeSection.tsx`
+  （zcode 分支的两卡内容）、`LaunchPane.tsx`（跨品牌实例切换器）。入口在实例列表页子侧栏
+  （`InstancesPage.tsx`：两层原地切换）。

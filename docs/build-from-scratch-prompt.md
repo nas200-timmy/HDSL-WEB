@@ -76,7 +76,9 @@ ConPTY，更早的系统明确拒绝而不是回落到桌面窗口。连接用�
 它们是**构建产物**，不是服务；打包进 jar 即可，不参与运行时结构。
 
 ### 2.6 品牌目录（接线示范）
-五个品牌（Kimi Code、OpenCode、Claude Web、Octop、Hermes）加 dsh、ZCode 两个家族。
+品牌清单以 `Brand.java` 为准（当前包括 Kimi Code、OpenCode、Claude Web、Octop、Hermes、
+PI WEB、ComfyUI、HDSL Studio、Infinite Canvas、MoeKoe、Grok），外加 dsh、ZCode 两个家族。
+新增品牌必须只动描述：见 docs/brands.md 的「新增一个品牌要动的地方」。
 每个品牌在代码里应该只是**一份描述**：来源类型（npm / GitHub Release / 源码构建）、
 包名或仓库、版本发现方式、启动命令、端口探测、网页根路径、可用的终端类型。
 

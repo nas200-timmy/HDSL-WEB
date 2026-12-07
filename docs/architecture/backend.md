@@ -26,6 +26,10 @@ flowchart LR
     task["task"]
     transcode["transcode<br/>FeatureState · Queue · CommandBuilder<br/>Presets · Quality<br/>runtime（Catalog · Selector · 源码构建）"]
     chat["chat<br/>ChatStore · TurnManager<br/>Attachments · Endpoints · Backup"]
+    plain["plain<br/>无 JavaScript 表面"]
+    pi["pi<br/>PiNativeManager · RPC · 会话存储"]
+    comfy["comfy<br/>ComfyUI 组件清单 · 安装计划"]
+    studio["studio<br/>Studio 内部账户 / 模型端点"]
   end
 
   subgraph shared["共享 / 遗留"]
@@ -58,6 +62,10 @@ flowchart LR
   server --> terminal
   server --> transcode
   server --> chat
+  server --> plain
+  server --> pi
+  server --> comfy
+  server --> studio
   server --> tls
   server --> ws
   server --> event
@@ -67,8 +75,15 @@ flowchart LR
   server --> acp
   server --> system
 
+  plain --> chat
+  plain --> auth
+
   http --> auth
   http --> developer
+  http --> plain
+  http --> pi
+  http --> comfy
+  http --> studio
   http --> instance
   http --> dsh
   http --> brand
