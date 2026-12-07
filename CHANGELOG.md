@@ -202,6 +202,16 @@
   `hdsl-web_0.7.00_amd64.deb`（204 MB）。Windows exe 只能在 windows-latest 上出包，
   由 `package` 工作流在 tag 上验证并上传。
 
+### 发布后补记（2026-12-07）
+
+- macOS 的 dmg 用 jpackage 打包时拒绝 `--app-version 0.7.00`（macOS 要求 major ≥ 1）。
+  只给 **macOS 的包元数据**映射成 `1.7.0`（应用自身仍报 0.7.00）；Windows exe 与
+  Linux deb 保持 `0.7.00`。
+- Windows 的 wrapper-neo 用 PowerShell 转发参数，会把 `-PreleaseVersion=0.7.00` 拆成
+  `-PreleaseVersion` 与 `.7.00`（Gradle 报 Task not found）。打包工作流改用
+  `ORG_GRADLE_PROJECT_releaseVersion` 环境变量；`workflow_dispatch` 新增 `release_tag`
+  输入，可在不打新 tag 的情况下把安装包补到已有 Release。
+
 ## v0.6.98 — 2026-12-04 · HDSL Studio 正式化、图文实例与品牌运维
 
 > HDSL Studio 随面板正式发布：后端仍是品牌实例（`studio/` 源码树打出的 `studio.jar`

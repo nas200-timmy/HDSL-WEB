@@ -572,6 +572,22 @@ fun packagingModules(): List<String> =
 fun packagingVersion(): String =
     Regex("""^\d+(\.\d+)*""").find(project.version.toString())?.value ?: "0.1"
 
+/// jpackage 的包版本：macOS 拒绝 major 为 0 的版本（"The first number in an
+/// app-version cannot be zero or negative"），而面板还在 0.x。只给 **macOS 的
+/// 包元数据**映射成 `1.<minor>.<patch>`——应用自己（manifest / 关于页）仍报真实
+/// 版本，dmg 里显示的是这个打包版本。其它平台保持原样。
+fun packagingAppVersion(isMac: Boolean): String {
+    val base = packagingVersion()
+    if (!isMac) {
+        return base
+    }
+    val parts = base.split(".").map { it.toIntOrNull() ?: 0 }
+    if ((parts.firstOrNull() ?: 0) != 0) {
+        return base
+    }
+    return "1.${parts.getOrElse(1) { 0 }}.${parts.getOrElse(2) { 0 }}"
+}
+
 /// 跑 Gradle 的那个 JDK 里的工具。jlink/jpackage 必须与目标运行时同版本同平台，
 /// 所以不用 PATH 上的（那可能是另一个 JDK）。
 fun jdkTool(name: String): String {
@@ -640,11 +656,12 @@ val jpackageImage by tasks.registering(Exec::class) {
     val dest = packagingWork.map { it.dir("out") }
     doFirst {
         delete(dest)
+        val os = org.gradle.internal.os.OperatingSystem.current()
         val args = mutableListOf(
             jdkTool("jpackage"),
             "--type", "app-image",
             "--name", "HDSL",
-            "--app-version", packagingVersion(),
+            "--app-version", packagingAppVersion(os.isMacOsX),
             "--vendor", "HDSL-web contributors",
             "--description", "HDSL-web panel",
             "--copyright", "GPL-3.0-or-later",
@@ -655,7 +672,6 @@ val jpackageImage by tasks.registering(Exec::class) {
             "--runtime-image", packagingWork.get().dir("runtime").asFile.absolutePath,
             "--dest", dest.get().asFile.absolutePath,
         )
-        val os = org.gradle.internal.os.OperatingSystem.current()
         if (os.isWindows) {
             // 面板是服务：留一个控制台窗口显示日志，关掉它就等于停止面板。
             args += "--win-console"
@@ -668,7 +684,7 @@ val jpackageImage by tasks.registering(Exec::class) {
             args += listOf("--icon", file("src/main/resources/assets/img/icon@8x.png").absolutePath)
         }
         commandLine(args)
-        logger.lifecycle("jpackage: app-image ${packagingVersion()} → ${dest.get().asFile}")
+        logger.lifecycle("jpackage: app-image ${packagingAppVersion(os.isMacOsX)} → ${dest.get().asFile}")
     }
 }
 
@@ -685,7 +701,7 @@ val jpackageInstaller by tasks.registering(Exec::class) {
             jdkTool("jpackage"),
             "--type", type,
             "--name", "HDSL",
-            "--app-version", packagingVersion(),
+            "--app-version", packagingAppVersion(os.isMacOsX),
             "--vendor", "HDSL-web contributors",
             "--description", "HDSL-web panel",
             "--copyright", "GPL-3.0-or-later",
@@ -709,6 +725,6 @@ val jpackageInstaller by tasks.registering(Exec::class) {
             args += listOf("--linux-package-name", "hdsl-web")
         }
         commandLine(args)
-        logger.lifecycle("jpackage: $type ${packagingVersion()} → ${dest.get().asFile}")
+        logger.lifecycle("jpackage: $type ${packagingAppVersion(os.isMacOsX)} → ${dest.get().asFile}")
     }
 }

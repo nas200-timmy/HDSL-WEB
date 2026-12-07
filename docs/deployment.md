@@ -1285,6 +1285,9 @@ Windows `%LOCALAPPDATA%\HDSL-web`、macOS `~/Library/Application Support/HDSL-we
 浏览器能打开首页。Windows 控制台若中文乱码，先 `chcp 65001`——那是控制台的代码页，
 日志文件（`<data>/logs/`）始终是 UTF-8。
 
+> 版本号：`--app-version` 在 macOS 上不接受 major 0，所以 dmg 的包元数据会映射成
+> `1.<minor>.<patch>`（应用自身仍报真实版本）；Windows exe 与 Linux deb 用原版本号。
+
 图标：Windows 用 `scripts/make-ico.mjs` 从 256×256 PNG 生成 .ico（PNG 内嵌是 Vista 起
 的合法形式，不需要 ImageMagick）；Linux 用 PNG；macOS 暂时用 jpackage 默认图标
 （.icns 要 iconutil，为一个图标引入那一步不划算）。
