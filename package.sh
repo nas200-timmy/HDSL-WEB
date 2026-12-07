@@ -78,7 +78,16 @@ say "生成绿色版 app-image"
 say "打包绿色版 zip"
 ZIP="build/jpackage/HDSL-web-${VERSION}-${OS}-${ARCH}-portable.zip"
 rm -f "$ZIP"
-(cd build/jpackage/out && zip -qr "../HDSL-web-${VERSION}-${OS}-${ARCH}-portable.zip" HDSL)
+# macOS 的 jpackage app-image 是 `HDSL.app`，不是 `HDSL/`——路径写死会让 zip 直接失败。
+OUT=build/jpackage/out
+if [ -d "$OUT/HDSL" ]; then
+  APP=HDSL
+elif [ -d "$OUT/HDSL.app" ]; then
+  APP=HDSL.app
+else
+  fail "没有找到 app-image（$OUT/HDSL 或 $OUT/HDSL.app）；jpackageImage 没产出？"
+fi
+(cd "$OUT" && zip -qr "../HDSL-web-${VERSION}-${OS}-${ARCH}-portable.zip" "$APP")
 
 # ---------- 汇总 ----------
 say "完成"
@@ -86,5 +95,5 @@ JAR=$(ls -t build/libs/hdsl-web-*.jar 2>/dev/null | grep -v sources | head -1 ||
 [ -n "$JAR" ] && echo "    jar      $JAR"
 echo "    绿色版   $ZIP ($(du -h "$ZIP" 2>/dev/null | cut -f1))"
 echo
-echo "绿色版用法：解压 zip；Windows 双击 HDSL\\HDSL.exe，Linux/macOS 运行 HDSL/bin/HDSL。"
+echo "绿色版用法：解压 zip；Windows 双击 HDSL\\HDSL.exe，Linux 运行 HDSL/bin/HDSL，macOS 打开 HDSL.app。"
 echo "数据目录就在程序旁边（HDSL/data），删目录即卸载。"

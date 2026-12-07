@@ -20,7 +20,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: '把安装包挂到这个 Release（如 v0.7.00）；留空只留 artifact'
+        description: '把安装包挂到这个 Release（如 v0.7.10）；留空只留 artifact'
         required: false
         default: ''
   push:
@@ -98,12 +98,20 @@ jobs:
           if (-not $wix) { throw "WiX Toolset 3.x not found: jpackage cannot build an exe installer" }
           Write-Host "WiX: $($wix[0].FullName)"
 
-      - name: jpackage (app-image + exe)
+      - name: jpackage (app-image)
         env:
           # 属性走环境变量：wrapper-neo 的 PowerShell 转发会把
-          # `-PreleaseVersion=0.7.00` 拆坏（Gradle 收到任务名 `.7.00`）。
+          # `-PreleaseVersion=0.7.10` 拆坏（Gradle 收到任务名 `.7.10`）。
           ORG_GRADLE_PROJECT_releaseVersion: ${{ steps.ver.outputs.version }}
-        run: .\gradlew.bat --no-daemon jpackageImage jpackageInstaller
+        run: .\gradlew.bat --no-daemon jpackageImage
+
+      # 安装器是备选产物：WiX 缺失/受限的 runner 上失败，不应该连带把主产物
+      # 绿色版也拖没。失败只影响这个 artifact，zip 照常构建和上传。
+      - name: jpackage (installer, optional)
+        continue-on-error: true
+        env:
+          ORG_GRADLE_PROJECT_releaseVersion: ${{ steps.ver.outputs.version }}
+        run: .\gradlew.bat --no-daemon jpackageInstaller
 
       # 两个架构的产物同名（HDSL-<版本>.exe），改成完整文件名区分：安装器是
       # `-setup.exe`，绿色版是下一步的 `-portable.zip`——名字先说清楚是什么。
