@@ -337,7 +337,7 @@ HTTPS——明文下 `POST /api/developer/password` 与 `/api/developer/elevate`
 [security.md §2.10](security.md#210-证书acme-凭据与-sni)。启用 HTTPS 后例外自动失效。
 若不需要这个便利，也可以恢复无条件提权（移除该豁免）。
 
-可执行验收（用临时面板；`<jar>` 换成 `build/libs/hdsl-web-0.7.00.jar`）：
+可执行验收（用临时面板；`<jar>` 换成 `build/libs/hdsl-web-0.7.10.jar`）：
 
 ```bash
 # 明文 + 已设开发者密码 + developer_guard=all：
@@ -1264,8 +1264,8 @@ systemd 单元也写了 `Environment=HDSL_DATA=...`，第 1 条永远优先。
 ### 13.1.1 怎么构建，以及验过什么
 
 ```powershell
-.\gradlew.bat jpackageImage -PreleaseVersion=0.7.00    # build/jpackage/out/HDSL/
-.\gradlew.bat jpackageInstaller -PreleaseVersion=0.7.00 # build/jpackage/installer/HDSL-0.7.00.exe
+.\gradlew.bat jpackageImage -PreleaseVersion=0.7.10    # build/jpackage/out/HDSL/
+.\gradlew.bat jpackageInstaller -PreleaseVersion=0.7.10 # build/jpackage/installer/HDSL-0.7.10.exe
 ```
 
 不带 `-PreleaseVersion` 时版本是开发版 `0.1.0`（jpackage 只收数字）；CI 从 tag 自动传。
