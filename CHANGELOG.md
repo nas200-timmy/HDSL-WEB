@@ -211,6 +211,8 @@
   `-PreleaseVersion` 与 `.7.00`（Gradle 报 Task not found）。打包工作流改用
   `ORG_GRADLE_PROJECT_releaseVersion` 环境变量；`workflow_dispatch` 新增 `release_tag`
   输入，可在不打新 tag 的情况下把安装包补到已有 Release。
+- `TaskService` 的排队状态先写消息再翻状态：两个 volatile 字段分开写，读快照能撞见
+  「queued 但消息为空」，CI 因此偶发 `TaskServiceQueueTest` 失败。
 
 ## v0.6.98 — 2026-12-04 · HDSL Studio 正式化、图文实例与品牌运维
 
