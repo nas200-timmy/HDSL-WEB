@@ -165,7 +165,8 @@ jobs:
           $target = [IO.File]::Create((Join-Path (Get-Location) $out))
           try {
             foreach ($part in @($sfx, $config, $payload)) {
-              $source = [IO.File]::OpenRead((Join-Path (Get-Location) $part))
+              $full = if ([IO.Path]::IsPathRooted($part)) { $part } else { Join-Path (Get-Location) $part }
+              $source = [IO.File]::OpenRead($full)
               try { $source.CopyTo($target) } finally { $source.Dispose() }
             }
           } finally {
