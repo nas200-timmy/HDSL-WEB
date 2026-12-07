@@ -337,7 +337,7 @@ HTTPS——明文下 `POST /api/developer/password` 与 `/api/developer/elevate`
 [security.md §2.10](security.md#210-证书acme-凭据与-sni)。启用 HTTPS 后例外自动失效。
 若不需要这个便利，也可以恢复无条件提权（移除该豁免）。
 
-可执行验收（用临时面板；`<jar>` 换成 `build/libs/hdsl-web-0.7.00.jar`）：
+可执行验收（用临时面板；`<jar>` 换成 `build/libs/hdsl-web-0.7.10.jar`）：
 
 ```bash
 # 明文 + 已设开发者密码 + developer_guard=all：
@@ -1212,16 +1212,28 @@ run_rc_command "$1"
 
 升级：停服务 → 覆盖 `/home/dev/hdsl-web.jar` → 起服务。`/data` 不动。
 
-## 13. Windows 自带运行时的安装包（便携版）
+## 13. Windows 自带运行时的可执行包（绿色版 + 安装器）
 
-这个包**只给 Windows 用**：**一个 exe 带着自己的 `runtime/`**，数据目录就在程序
-旁边，整个目录拷走就是一次迁移。其它平台直接用 `hdsl-web-<版本>.jar`。
+这个包**只给 Windows 用**：**exe 带着自己的 `runtime/`**，数据目录就在程序旁边，
+整个目录拷走就是一次迁移。其它平台直接用 `hdsl-web-<版本>.jar`。
 
-> 打包脚本：`./gradlew jpackageImage`（免安装目录）/ `jpackageInstaller`（安装包）。
+发布形态有两个，**绿色版是主产物**：
+
+| 产物 | 形态 | 用途 |
+|---|---|---|
+| `HDSL-web-<版本>-windows-<arch>-portable.zip` | 解压得到 `HDSL/`，双击 `HDSL.exe` 直接跑 | **Release 上唯一的产物**：不写注册表、不装东西，删目录即卸载 |
+| `HDSL-web-<版本>-windows-<arch>-setup.exe` | jpackage 安装器（需要 WiX 3.x） | 只进 CI artifact，不上 Release——避免用户点开安装向导 |
+
+绿色版的 exe 是带控制台窗口的（`--win-console`）：面板是服务，那个窗口就是日志；
+关掉窗口等于停止面板。
+
+> 打包脚本：`./package.sh`（Linux/macOS）或 `package.cmd`（Windows）一键出完整产物
+> （自检 JDK 17+ / jpackage / jlink / Node 20+ / npm / zip，版本取最近 git tag）；
+> 细分任务仍是 `./gradlew jpackageImage`（免安装目录）/ `jpackageInstaller`（安装器）。
 > **jlink 与 jpackage 都不是跨平台的**——Windows 的 exe 必须在 Windows 上跑，所以
 > CI 里 `.github/workflows/package.yml` 在 windows-latest（amd64）与
-> windows-11-arm（arm64）各出一个包，文件名带 `-amd64` / `-arm64` 后缀。手动触发
-> 只留 artifact；tag 上的安装包会挂到对应 Release。
+> windows-11-arm（arm64）各出完整产物，文件名带架构后缀。手动触发只留 artifact；
+> tag 上绿色版 zip 挂到对应 Release（安装器只留 artifact）。
 
 ### 13.1 数据目录：跟着程序走
 
@@ -1252,8 +1264,8 @@ systemd 单元也写了 `Environment=HDSL_DATA=...`，第 1 条永远优先。
 ### 13.1.1 怎么构建，以及验过什么
 
 ```powershell
-.\gradlew.bat jpackageImage -PreleaseVersion=0.7.00    # build/jpackage/out/HDSL/
-.\gradlew.bat jpackageInstaller -PreleaseVersion=0.7.00 # build/jpackage/installer/HDSL-0.7.00.exe
+.\gradlew.bat jpackageImage -PreleaseVersion=0.7.10    # build/jpackage/out/HDSL/
+.\gradlew.bat jpackageInstaller -PreleaseVersion=0.7.10 # build/jpackage/installer/HDSL-0.7.10.exe
 ```
 
 不带 `-PreleaseVersion` 时版本是开发版 `0.1.0`（jpackage 只收数字）；CI 从 tag 自动传。

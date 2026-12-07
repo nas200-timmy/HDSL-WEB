@@ -2,6 +2,42 @@
 
 版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)；每条记录「改了什么」与「为什么」。
 
+## v0.7.10 — 2026-12-07 · 版本号校正、Windows 绿色版分发
+
+> 版本从 `0.7.00` 改为 `0.7.10`：带前导零的版本不是合法 SemVer，docker 的
+> `metadata-action` 这类工具会跳过甚至拒绝版本标签（上一次只能靠 raw 规则兜底）。
+> 功能与 0.7.00 一致；Windows 分发改为绿色版 zip 为主，安装器降为备选。
+
+### 版本号
+
+- `0.7.00` → `0.7.10`。docker 镜像标签、客户端产物名、jpackage 的 `--app-version`
+  都直接用这个版本，不再依赖前导零。
+
+### Windows 分发
+
+- Release 只挂绿色版：`HDSL-web-<版本>-windows-<arch>-portable.zip`。解压得到 `HDSL/`，
+  双击 `HDSL.exe` 直接跑，运行时与数据都在旁边，删目录即卸载。
+- 安装器 `HDSL-web-<版本>-windows-<arch>-setup.exe` 仍然构建，但只进 workflow artifact，
+  不上 Release。
+- **修复**：`package.yml` 把安装器构建降为 best-effort（`continue-on-error`）。此前 WiX
+  缺失或受限的 runner 上，安装器失败会连带主产物绿色版一起失败。
+- 新增一键脚本 `package.sh` / `package.cmd`（自检 JDK 17+ / jpackage / jlink / Node 20+ /
+  npm / zip）。**修复**：`package.sh` 在 macOS 上把 app-image 路径写死成 `HDSL/`，而
+  jpackage 实际产出 `HDSL.app`，zip 步骤会直接失败；现在两种布局都认。
+
+### 文档
+
+- README 不再把「媒体 / 艺术」实例当作卖点，只保留实际在维护的品牌清单。
+- 交付形态、快速开始与构建示例统一到 0.7.10 与绿色版 zip；`docs/deployment.md §13`
+  写明「绿色版是主产物、安装器只留 artifact」。
+
+### 验证
+
+- `./gradlew test --rerun-tasks`：2074 例，0 失败，29 跳过。
+- `npm run typecheck`、`npm run build`、`check:first-load`（4063 KB / 4600 KB）通过。
+- Windows 两个架构的绿色版由 `package` 工作流在 tag 上构建；本机用 `jpackageImage`
+  验证 app-image 启动与 `/api/health`。
+
 ## v0.7.00 — 2026-12-07 · 终端选择模式、第一方插件、新品牌与自包含安装包
 
 > Web Shell 补上「鼠标 / 选择」两种模式：TUI 接管鼠标时也能框选复制，右键有复制/搜索，
