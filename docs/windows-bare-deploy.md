@@ -13,7 +13,7 @@
 > 落地过程中，本文几条**推测**被真机实测**修正**（§9.1），§3 的问题清单已按处理结果重新标注。
 > 实例终端在 2026-10-31 改成了 ConPTY（§9.5），不再走桌面窗口。
 >
-> 现在 Windows 还有不依赖 JDK 的**绿色版**（jpackage app-image 的 portable zip，amd64 / arm64），
+> 现在 Windows 还有不依赖 JDK 的**绿色版**（单个自解压 exe，双击解出 `HDSL/` 即用，amd64 / arm64），
 > 见 [deployment.md §13](deployment.md)；本文继续只讨论 `java -jar` 裸部署。
 
 ## 0. 摘要

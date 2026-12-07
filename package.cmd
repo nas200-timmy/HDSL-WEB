@@ -69,18 +69,50 @@ call gradlew.bat --no-daemon jpackageImage -PreleaseVersion=%VERSION%
 if errorlevel 1 goto :fail
 
 echo.
-echo == 打包绿色版 zip ==
+echo == 打包绿色版 exe（自解压）==
+set "SEVEN=C:\Program Files\7-Zip\7z.exe"
+set "SFX=C:\Program Files\7-Zip\7z.sfx"
+if not exist "%SEVEN%" goto :fallback_zip
+if not exist "%SFX%" goto :fallback_zip
+set "PAYLOAD=build\jpackage\HDSL-payload-%ARCH%.7z"
+set "CONFIG=build\jpackage\sfx-config-%ARCH%.txt"
+set "EXE=build\jpackage\HDSL-web-%VERSION%-windows-%ARCH%.exe"
+if exist "%PAYLOAD%" del /q "%PAYLOAD%"
+"%SEVEN%" a -t7z -mx=9 "%PAYLOAD%" "build\jpackage\out\HDSL" >nul
+if errorlevel 1 goto :fail
+(
+  echo ;!@Install@!UTF-8!
+  echo Title="HDSL-web %VERSION% ^(%ARCH%^)"
+  echo RunProgram="HDSL\HDSL.exe"
+  echo InstallPath=%%%%S
+  echo OverwriteMode="1"
+  echo GUIMode="2"
+  echo ;!@InstallEnd@!
+) > "%CONFIG%"
+if exist "%EXE%" del /q "%EXE%"
+copy /b "%SFX%"+"%CONFIG%"+"%PAYLOAD%" "%EXE%" >nul
+if errorlevel 1 goto :fail
+for %%f in ("%EXE%") do echo     绿色版   %%~nxf  (%%~zf 字节)
+goto :done
+
+:fallback_zip
+echo [警告] 没有找到 7-Zip 的 SFX 模块（%SFX%），退回落 portable.zip。
 set "ZIP=build\jpackage\HDSL-web-%VERSION%-windows-%ARCH%-portable.zip"
 if exist "%ZIP%" del /q "%ZIP%"
 powershell -NoProfile -ExecutionPolicy Bypass -Command "Compress-Archive -Path 'build/jpackage/out/HDSL' -DestinationPath '%ZIP%' -Force"
 if errorlevel 1 goto :fail
+for %%f in ("%ZIP%") do echo     绿色版   %%~nxf  (%%~zf 字节)
+goto :done
+
+:done
 
 echo.
 echo == 完成 ==
 dir /b build\libs\hdsl-web-*.jar 2>nul
 for %%f in ("%ZIP%") do echo     绿色版   %%~nxf  (%%~zf 字节)
 echo.
-echo 绿色版用法：解压 zip，双击 HDSL\HDSL.exe。数据目录就在程序旁边（HDSL\data），删目录即卸载。
+echo 绿色版用法：双击 HDSL-web-*-windows-*.exe，它会在旁边解出 HDSL\ 并启动面板。
+echo 数据目录在 HDSL\data，删这个目录即卸载。
 exit /b 0
 
 :no_java

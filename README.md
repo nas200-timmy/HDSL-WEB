@@ -104,7 +104,7 @@ Grok Build
 
 | 项目 | 说明 |
 |---|---|
-| 交付 | 一个可执行 fat jar（`java -jar hdsl-web.jar`）、一个 Debian 容器镜像，以及 Windows 绿色版（jpackage app-image 打的 portable zip，amd64 / arm64，由 CI 构建） |
+| 交付 | 一个可执行 fat jar（`java -jar hdsl-web.jar`）、一个 Debian 容器镜像，以及 Windows 绿色版（单个自解压 exe，amd64 / arm64，由 CI 构建） |
 | 运行前提 | JDK 17+；Node `^22.19.0 || >=24.0.0` 与 pnpm（dsh 由 pnpm 安装、由 node 运行）。极简镜像里面板可自举：运行时闭包（libstdc++ / libgcc_s / libatomic / setpriv）、CA bundle、CPython、构建工具链（Linux 便携 Zig / Windows w64devkit）与 uv 都在「设置 → 运行环境」按需安装，缺什么、从哪来、落到哪都有记录。FreeBSD 用 `pkg install node npm` 的系统 Node（没有托管构建），交互式终端已支持，但 **dsh 实例不可用**（上游 native addon 与 flock 两层拒绝），系统指标页大部分为空；设置 → 通用 → 平台兼容性会列出当前平台的已知差异，见 [docs/deployment.md §12](docs/deployment.md) |
 | 手机 | 窄屏（≤760px）或矮屏（≤520px）自动切换移动版式：主导航收成抽屉、子侧栏变顶部标签条、启动面板变成贴底操作栏；可点区域 44px；支持「加到主屏幕」。见 [docs/ui-spec.md §14](docs/ui-spec.md) |
 | 账户 | 为供应商填一次 API Key；供应商与模型来自 [models.dev](https://models.dev)（200+ 家，选中即带出端点、协议与密钥变量），也可手输。阿里云百炼 / 千问与阿里云 Token Plan 是内置一等供应商：不依赖 models.dev 也带端点、协议和模型清单；其模型列表在账户页打开时补拉、并每 6 小时自动刷新。目录优先从 models.dev 的 GitHub 源码归档解析（比 api.json 快一个数量级），归档不可用再回源 api.json；都不可达时退回内置供应商与手输。见 [docs/ui-spec.md §4](docs/ui-spec.md) |
@@ -161,13 +161,14 @@ OpenCode、Claude Web 与 ZCode 同理——各有自己的网页进程，用同
 
 前提：JDK 17+；PATH 上有 npm（Gradle 会把 `web/` 的 SPA 打进 jar）。首次编译前先装一次前端依赖。
 
-**一键脚本**（自检 JDK 17+ / jpackage / jlink / Node 20+ / npm / zip，缺什么直接报错）：
+**一键脚本**（自检 JDK 17+ / jpackage / jlink / Node 20+ / npm；版本取最近 git tag）：
 
 ```bash
-./package.sh                  # Linux / macOS；版本取最近 git tag（无则 0.1.0）
-package.cmd                   # Windows；同上
+./package.sh    # Linux / macOS：jar + 宿主格式的 app-image zip（本机自测用）
+package.cmd     # Windows：jar + 自解压绿色版 exe（需要 7-Zip；没有则退回落 zip）
 # 产物：build/libs/hdsl-web-<版本>.jar
-#       build/jpackage/HDSL-web-<版本>-<os>-<arch>-portable.zip（解压双击即用）
+#       build/jpackage/HDSL-web-<版本>-windows-<arch>.exe（双击解出 HDSL/ 并启动）
+```
 
 Linux / macOS：
 
@@ -237,11 +238,10 @@ HDSL_DATA="$PWD/data" HDSL_PORT=3080 java -jar hdsl-web-<版本>.jar
 jar 的运行前提见「方式二」（JDK 17+ 与 Node/pnpm）。Docker 部署推荐用方式一。
 
 不想装 JDK 的话，同一 Release 还有 Windows 绿色版：
-`HDSL-web-<版本>-windows-amd64-portable.zip` / `-arm64-portable.zip`（由 CI 在 tag 上构建
-并上传；其它平台直接用 jar）。解压得到 `HDSL/`，双击 `HDSL.exe` 直接跑，自带 jlink
-运行时，数据落在它旁边的 `data/`——不写注册表、删目录即卸载。装在 Program Files 这类
-不可写目录时会自动改放 `%LOCALAPPDATA%\HDSL-web`。见
-[docs/deployment.md §13](docs/deployment.md)。
+`HDSL-web-<版本>-windows-amd64.exe` / `-arm64.exe`（由 CI 在 tag 上构建并上传；其它平台
+直接用 jar）。**双击这个 exe** 就会在它旁边解出 `HDSL/` 并启动面板，自带 jlink 运行时，
+数据落在 `HDSL/data/`——不写注册表、删这个目录即卸载。装在 Program Files 这类不可写
+目录时会自动改放 `%LOCALAPPDATA%\HDSL-web`。见 [docs/deployment.md §13](docs/deployment.md)。
 
 ### 方式一：Docker / Compose（推荐）
 

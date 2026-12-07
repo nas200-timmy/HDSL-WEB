@@ -2,9 +2,9 @@ name: package
 
 # Windows 自带运行时的可执行包（docs/deployment.md §13）。
 #
-# Release 只挂绿色版：
-# - `HDSL-web-<版本>-windows-<arch>-portable.zip`：app-image 整个目录——解压得到
-#   HDSL/，双击 HDSL.exe 直接跑，数据落在它旁边的 data/，不写注册表、不装东西。
+# Release 只挂绿色版：**一个自解压 exe**。
+# - `HDSL-web-<版本>-windows-<arch>.exe`：双击后在它旁边解出 `HDSL/` 并启动
+#   `HDSL/HDSL.exe`；数据落在 `HDSL/data/`，不写注册表、不装东西，删目录即卸载。
 #
 # 安装器（`-setup.exe`）仍然构建，但**只进 workflow artifact**，不上 Release：
 # 用户点开的应该是绿色版，不是安装向导。想要系统级安装的人自己去 artifact 里取。
@@ -13,7 +13,7 @@ name: package
 # `hdsl-web-<版本>.jar` 就行，不再出 deb/dmg。Windows 出 amd64 与 arm64 两套
 # （各自的 jlink runtime 跟着各自架构走）。
 #
-# 手动触发，或在发版 tag 上跑：tag 上把绿色版 zip 挂到对应 Release；手动触发
+# 手动触发，或在发版 tag 上跑：tag 上把绿色版 exe 挂到对应 Release；手动触发
 # 默认只留 artifact，可用 `release_tag` 指定要补的 Release。
 
 on:
@@ -106,7 +106,7 @@ jobs:
         run: .\gradlew.bat --no-daemon jpackageImage
 
       # 安装器是备选产物：WiX 缺失/受限的 runner 上失败，不应该连带把主产物
-      # 绿色版也拖没。失败只影响这个 artifact，zip 照常构建和上传。
+      # 绿色版也拖没。失败只影响这个 artifact，绿色版 exe 照常构建和上传。
       - name: jpackage (installer, optional)
         continue-on-error: true
         env:
@@ -114,7 +114,7 @@ jobs:
         run: .\gradlew.bat --no-daemon jpackageInstaller
 
       # 两个架构的产物同名（HDSL-<版本>.exe），改成完整文件名区分：安装器是
-      # `-setup.exe`，绿色版是下一步的 `-portable.zip`——名字先说清楚是什么。
+      # `-setup.exe`，绿色版是下一步的自解压 exe——名字先说清楚是什么。
       - name: Suffix the installer with the architecture
         shell: pwsh
         run: |
@@ -124,31 +124,61 @@ jobs:
             Write-Host "installer: $target"
           }
 
-      # 绿色版（主产物）：app-image 整个目录打成一个 zip。解压得到 HDSL/，
-      # 双击里面的 HDSL.exe 直接运行——数据目录、运行时都跟着走，不装任何东西。
-      - name: Pack the portable app-image
+      # 绿色版（主产物）：app-image 打进一个 7-Zip 自解压 exe。双击后在 exe 旁边
+      # 解出 HDSL/ 并运行 HDSL/HDSL.exe——单个 exe，数据落在 HDSL/data/，删目录即卸载。
+      - name: Ensure 7-Zip (self-extracting exe)
         shell: pwsh
         run: |
-          $zip = "build/jpackage/HDSL-web-${{ steps.ver.outputs.version }}-windows-${{ matrix.arch }}-portable.zip"
-          Compress-Archive -Path build/jpackage/out/HDSL -DestinationPath $zip -Force
-          $mb = [math]::Round((Get-Item $zip).Length / 1MB)
-          Write-Host "portable: $zip ($mb MB)"
-          Write-Host "::notice::Windows ${{ matrix.arch }} portable zip: $zip ($mb MB)"
+          $seven = "C:\Program Files\7-Zip\7z.exe"
+          if (-not (Test-Path $seven)) {
+            choco install 7zip -y --no-progress
+            $seven = "C:\Program Files\7-Zip\7z.exe"
+          }
+          if (-not (Test-Path $seven)) { throw "7-Zip not found" }
+          $sfx = "C:\Program Files\7-Zip\7z.sfx"
+          if (-not (Test-Path $sfx)) { throw "7z.sfx not found: cannot build a self-extracting exe" }
+          Write-Host "7z: $seven"
+          Write-Host "sfx: $sfx"
+
+      - name: Pack the portable self-extracting exe
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.ver.outputs.version }}"
+          $arch = "${{ matrix.arch }}"
+          $seven = "C:\Program Files\7-Zip\7z.exe"
+          $sfx = "C:\Program Files\7-Zip\7z.sfx"
+          $payload = "build/jpackage/HDSL-payload-$arch.7z"
+          Remove-Item $payload -ErrorAction SilentlyContinue
+          & $seven a -t7z -mx=9 $payload "build/jpackage/out/HDSL"
+          if ($LASTEXITCODE -ne 0) { throw "7z packing failed" }
+          # InstallPath=%%S：解到 exe 所在目录（不是临时目录）；OverwriteMode=1 每次覆盖，
+          # 升级时旧文件不会残留；GUIMode=2 静默解压，随后直接起面板。
+          $text = ";!@Install@!UTF-8!`r`nTitle=`"HDSL-web $ver ($arch)`"`r`n"
+          $text += "RunProgram=`"HDSL\HDSL.exe`"`r`nInstallPath=`"%%S`"`r`n"
+          $text += "OverwriteMode=`"1`"`r`nGUIMode=`"2`"`r`n;!@InstallEnd@!`r`n"
+          $config = Join-Path (Resolve-Path "build/jpackage").Path "sfx-config-$arch.txt"
+          [IO.File]::WriteAllText($config, $text, (New-Object Text.UTF8Encoding($false)))
+          $out = "build/jpackage/HDSL-web-$ver-windows-$arch.exe"
+          Remove-Item $out -ErrorAction SilentlyContinue
+          cmd /c copy /b "$sfx"+"$config"+"$payload" "$out"
+          if ($LASTEXITCODE -ne 0) { throw "SFX assembly failed" }
+          $mb = [math]::Round((Get-Item $out).Length / 1MB)
+          Write-Host "portable exe: $out ($mb MB)"
+          Write-Host "::notice::Windows $arch portable exe: $out ($mb MB)"
 
       - name: What came out
         shell: pwsh
         run: |
           Get-ChildItem -Recurse build/jpackage/out | Select-Object -First 20 FullName
-          Get-ChildItem build/jpackage -Filter *.zip | Select-Object Name, Length
+          Get-ChildItem build/jpackage -Filter *.exe | Select-Object Name, Length
           Get-ChildItem build/jpackage/installer | Select-Object Name, Length
 
       - uses: actions/upload-artifact@v4
         with:
           name: hdsl-windows-${{ matrix.arch }}
           path: |
-            build/jpackage/*.zip
+            build/jpackage/HDSL-web-*-windows-*.exe
             build/jpackage/installer/**
-            build/jpackage/out/**
           if-no-files-found: error
 
       # 发版 tag 上把安装包挂到 Release（与 client 工作流同一套规则：Release
@@ -162,12 +192,12 @@ jobs:
         run: |
           gh release view $env:TAG 2>$null
           if ($LASTEXITCODE -eq 0) {
-            # 只挂绿色版 zip。安装器不上 Release——点开 Release 里的 exe 应该
+            # 只挂绿色版 exe。安装器不上 Release——点开 Release 里的 exe 应该
             # 直接跑，而不是进安装向导；setup.exe 留在 workflow artifact。
-            Get-ChildItem build/jpackage -Filter *.zip | ForEach-Object {
+            Get-ChildItem build/jpackage -Filter "HDSL-web-*-windows-*.exe" | ForEach-Object {
               gh release upload $env:TAG $_.FullName --clobber
             }
-            Write-Host "::notice::Windows ${{ matrix.arch }} portable zip uploaded to $env:TAG"
+            Write-Host "::notice::Windows ${{ matrix.arch }} portable exe uploaded to $env:TAG"
           } else {
             Write-Host "::notice::$env:TAG has no Release yet; the package stays in the workflow artifact"
           }

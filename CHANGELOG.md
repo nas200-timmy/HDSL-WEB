@@ -6,7 +6,7 @@
 
 > 版本从 `0.7.00` 改为 `0.7.10`：带前导零的版本不是合法 SemVer，docker 的
 > `metadata-action` 这类工具会跳过甚至拒绝版本标签（上一次只能靠 raw 规则兜底）。
-> 功能与 0.7.00 一致；Windows 分发改为绿色版 zip 为主，安装器降为备选。
+> 功能与 0.7.00 一致；Windows 分发改为绿色版（单个自解压 exe）为主，安装器降为备选。
 
 ### 版本号
 
@@ -15,20 +15,20 @@
 
 ### Windows 分发
 
-- Release 只挂绿色版：`HDSL-web-<版本>-windows-<arch>-portable.zip`。解压得到 `HDSL/`，
-  双击 `HDSL.exe` 直接跑，运行时与数据都在旁边，删目录即卸载。
+- Release 只挂绿色版：`HDSL-web-<版本>-windows-<arch>.exe`（7-Zip 自解压）。双击就在它
+  旁边解出 `HDSL/` 并启动 `HDSL.exe`，运行时与数据都在旁边，删目录即卸载。
 - 安装器 `HDSL-web-<版本>-windows-<arch>-setup.exe` 仍然构建，但只进 workflow artifact，
   不上 Release。
 - **修复**：`package.yml` 把安装器构建降为 best-effort（`continue-on-error`）。此前 WiX
   缺失或受限的 runner 上，安装器失败会连带主产物绿色版一起失败。
 - 新增一键脚本 `package.sh` / `package.cmd`（自检 JDK 17+ / jpackage / jlink / Node 20+ /
-  npm / zip）。**修复**：`package.sh` 在 macOS 上把 app-image 路径写死成 `HDSL/`，而
+  npm；Windows 版用 7-Zip 拼自解压 exe，缺 7-Zip 时退回落 zip）。**修复**：`package.sh` 在 macOS 上把 app-image 路径写死成 `HDSL/`，而
   jpackage 实际产出 `HDSL.app`，zip 步骤会直接失败；现在两种布局都认。
 
 ### 文档
 
 - README 不再把「媒体 / 艺术」实例当作卖点，只保留实际在维护的品牌清单。
-- 交付形态、快速开始与构建示例统一到 0.7.10 与绿色版 zip；`docs/deployment.md §13`
+- 交付形态、快速开始与构建示例统一到 0.7.10 与绿色版 exe；`docs/deployment.md §13`
   写明「绿色版是主产物、安装器只留 artifact」。
 
 ### 验证
@@ -239,6 +239,8 @@
 
 ### 发布后补记（2026-12-07）
 
+- Windows 绿色版改为**单个自解压 exe**（7-Zip SFX）：双击在 exe 旁边解出 `HDSL/` 并启动，
+  Release 不再提供 portable zip；`InstallPath=%%S`、`OverwriteMode=1`，升级覆盖不残留。
 - 打包最初覆盖三平台，随后收敛为 **Windows-only**：Linux deb 与 macOS dmg 不再构建
   （dmg 还受 jpackage「major 不能为 0」限制），只出 `HDSL-<版本>-amd64.exe` 与
   `HDSL-<版本>-arm64.exe`，其它平台直接用 jar。
