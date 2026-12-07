@@ -256,8 +256,9 @@ public final class TaskService {
         }
 
         private void finish(TaskState newState, String finalMessage, @Nullable String finalError) {
-            this.state = newState;
+            // 同上：读者看到终态时，消息/错误必须已经在快照里。
             this.message = finalMessage;
+            this.state = newState;
             this.error = finalError;
             if (newState == TaskState.DONE) {
                 this.fraction = 1;
@@ -294,14 +295,18 @@ public final class TaskService {
         ///
         /// @param waitingMessage what the row says while it waits
         private void queue(String waitingMessage) {
-            this.state = TaskState.QUEUED;
+            // 消息先写、状态后写：两个字段都是 volatile，但读者是在两个读之间
+            // 取快照的，先翻状态就会读到「queued 但消息还是空的」的中间态
+            // （TaskServiceQueueTest 在 CI 上撞到过）。反过来的短暂态是
+            // 「运行中、消息是排队文案」，无害。
             this.message = waitingMessage;
+            this.state = TaskState.QUEUED;
         }
 
         /// Leaves [TaskState#QUEUED] once a slot is in hand.
         private void leaveQueue() {
-            this.state = TaskState.RUNNING;
             this.message = "";
+            this.state = TaskState.RUNNING;
         }
 
         private TaskInfo snapshot() {
