@@ -6,7 +6,7 @@ import com.google.gson.JsonObject;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 
-/** 面板交接的能力表：能力由面板给，查不到保守 false，绝不联网补齐。 */
+/** 面板交接的能力表：能力由面板给；只有 source=unknown 才允许探针实测一次。 */
 class PanelCatalogTest {
 
     private PanelCatalog catalog() {
@@ -65,6 +65,49 @@ class PanelCatalogTest {
         assertTrue(catalog().supportsImageInput("panel:alibaba|主账户", "qwen3.8-max"));
         assertFalse(catalog().supportsImageInput("panel:alibaba|主账户", "qwen3.8-text"));
         assertFalse(catalog().supportsImageInput("panel:alibaba|主账户", "missing"));
+    }
+
+    @Test
+    void unknownVisionIsProbedOnceAndCached() throws Exception {
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        PanelCatalog catalog = new PanelCatalog(PanelAccounts.parseAccounts("""
+                {"accounts":[{
+                  "id":"alibaba|主账户","vendor":"alibaba","label":"主账户",
+                  "baseUrl":"https://example.invalid/v1","model":"qwen3.8-max",
+                  "apiKey":"sk-test","models":[
+                    {"id":"qwen3.8-max","capabilities":{"vision":true,"source":"catalog"}}
+                  ]
+                }]}
+                """), (account, model) -> {
+            calls.incrementAndGet();
+            return true;
+        });
+
+        assertTrue(catalog.supportsImageInput("panel:alibaba|主账户", "missing"));
+        assertTrue(catalog.supportsImageInput("panel:alibaba|主账户", "missing"));
+        assertEquals(1, calls.get(), "同一个模型只探一次");
+    }
+
+    @Test
+    void knownCapabilitiesNeverProbe() throws Exception {
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        PanelCatalog catalog = new PanelCatalog(PanelAccounts.parseAccounts("""
+                {"accounts":[{
+                  "id":"alibaba|主账户","vendor":"alibaba","label":"主账户",
+                  "baseUrl":"https://example.invalid/v1","model":"qwen3.8-max",
+                  "apiKey":"sk-test","models":[
+                    {"id":"qwen3.8-max","capabilities":{"vision":true,"source":"catalog"}},
+                    {"id":"qwen3.8-text","capabilities":{"vision":false,"source":"catalog"}}
+                  ]
+                }]}
+                """), (account, model) -> {
+            calls.incrementAndGet();
+            return true;
+        });
+
+        assertTrue(catalog.supportsImageInput("panel:alibaba|主账户", "qwen3.8-max"));
+        assertFalse(catalog.supportsImageInput("panel:alibaba|主账户", "qwen3.8-text"));
+        assertEquals(0, calls.get(), "面板已经给出确定能力时不要再花钱探");
     }
 
     @Test

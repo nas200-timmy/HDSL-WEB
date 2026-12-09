@@ -113,6 +113,8 @@ public final class Main {
         // CLI 代打已经移除：同伴只可能是 ComfyUI。
         org.hdsl.studio.llm.PanelCatalog panelCatalog = org.hdsl.studio.llm.PanelCatalog.empty();
         if (config.mode() == DeploymentContext.Mode.MANAGED) {
+            String panelUrl = System.getenv("HDSL_PANEL_URL");
+            String instanceId = System.getenv("HDSL_STUDIO_INSTANCE");
             String handoff = null;
             if ("1".equals(System.getenv("HDSL_STUDIO_HANDOFF"))) {
                 try {
@@ -132,8 +134,6 @@ public final class Main {
                     Log.warn("[studio] bad handoff: " + e.getMessage());
                 }
             } else {
-                String panelUrl = System.getenv("HDSL_PANEL_URL");
-                String instanceId = System.getenv("HDSL_STUDIO_INSTANCE");
                 if (panelUrl != null && instanceId != null) {
                     try {
                         accounts = org.hdsl.studio.llm.PanelAccounts.fetch(
@@ -151,7 +151,15 @@ public final class Main {
             }
 
             if (!accounts.isEmpty()) {
-                panelCatalog = new org.hdsl.studio.llm.PanelCatalog(accounts);
+                // 能力未知时不要猜：复用面板聊天的「发图读数字」探针实测一次。
+                // 探针结果会写进面板能力库，之后启动交接直接带 source=probe。
+                String probePanelUrl = panelUrl;
+                String probeInstanceId = instanceId;
+                panelCatalog = new org.hdsl.studio.llm.PanelCatalog(accounts,
+                        probePanelUrl == null || probeInstanceId == null ? null
+                                : (accountId, model) -> org.hdsl.studio.llm.PanelAccounts.probeVision(
+                                        probePanelUrl, probeInstanceId, config.launchToken(),
+                                        accountId, model));
                 llm.setPanelCatalog(panelCatalog);
                 llm.setInherited(accounts.stream().map(account ->
                         new org.hdsl.studio.llm.LlmService.Inherited(

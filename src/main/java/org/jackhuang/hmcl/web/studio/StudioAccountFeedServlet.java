@@ -51,6 +51,10 @@ import java.io.IOException;
  * </ol>
  *
  * <p>只返回非 offline 且带 key 的账户。Studio 只在内存里持有，不落盘。
+ *
+ * <p>同一个 servlet 还代跑两件只有 Studio 进程需要的事：`POST /search` 复用面板
+ * 搜索设置；`POST /vision-probe` 复用聊天的「发图读数字」探针，让 Studio 在能力
+ * 未知时先实测再决定要不要把图片交给模型。
  */
 public final class StudioAccountFeedServlet extends HttpServlet {
 
@@ -114,6 +118,10 @@ public final class StudioAccountFeedServlet extends HttpServlet {
             return;
         }
         String path = req.getPathInfo() == null ? "" : req.getPathInfo();
+        if ("/vision-probe".equals(path)) {
+            handleVisionProbe(req, resp);
+            return;
+        }
         if (!"/search".equals(path)) {
             resp.sendError(HttpServletResponse.SC_NOT_FOUND);
             return;
@@ -157,6 +165,54 @@ public final class StudioAccountFeedServlet extends HttpServlet {
             resp.getWriter().write(result.toString());
         } catch (ChatException e) {
             writeError(resp, e.status(), e.code(), e.getMessage());
+        }
+    }
+
+    /// Studio 使用模型前的识图实测：直接复用聊天设置里的「发图读数字」探针。
+    ///
+    /// <p>请求体 `{account, model}`，`account` 是 Studio 收到的账户 id（`panel:` 前缀
+    /// 可有可无）。探针会真的发一次内置图片；确定支持/不支持时写进聊天能力库，
+    /// 之后 Studio 的启动交接和本进程都会拿到 `source=probe` 的结果。
+    private void handleVisionProbe(HttpServletRequest req, HttpServletResponse resp)
+            throws IOException {
+        if (chat == null) {
+            writeError(resp, HttpServletResponse.SC_SERVICE_UNAVAILABLE,
+                    "chat_unavailable", "面板聊天模块未启用，无法做识图实测");
+            return;
+        }
+        JsonObject body;
+        try {
+            StringBuilder raw = new StringBuilder();
+            String line;
+            try (var reader = req.getReader()) {
+                while ((line = reader.readLine()) != null) raw.append(line);
+            }
+            body = raw.isEmpty() ? new JsonObject()
+                    : JsonParser.parseString(raw.toString()).getAsJsonObject();
+        } catch (RuntimeException e) {
+            writeError(resp, 400, "invalid_request", "请求体不是合法 JSON");
+            return;
+        }
+        String account = body.has("account") && body.get("account").isJsonPrimitive()
+                ? body.get("account").getAsString().strip() : "";
+        String model = body.has("model") && body.get("model").isJsonPrimitive()
+                ? body.get("model").getAsString().strip() : "";
+        if (account.isEmpty() || model.isEmpty()) {
+            writeError(resp, 400, "invalid_request", "account 和 model 都不能为空");
+            return;
+        }
+        String accountName = account.startsWith("panel:")
+                ? account.substring("panel:".length()) : account;
+        try {
+            JsonObject result = chat.visionTest(accountName, model);
+            resp.setContentType("application/json");
+            resp.setCharacterEncoding("UTF-8");
+            resp.setHeader("Cache-Control", "no-store");
+            resp.getWriter().write(result.toString());
+        } catch (ChatException e) {
+            writeError(resp, e.status(), e.code(), e.getMessage());
+        } catch (Exception e) {
+            writeError(resp, 502, "probe_failed", String.valueOf(e.getMessage()));
         }
     }
 

@@ -322,7 +322,10 @@ public interface JobHandle {
 > 多租户部署应改为面板侧代理 LLM 请求，key 不出面板。
 
 聊天路径与生成路径共用同一份 `reasoning_effort`、模型能力标签（`vision` /
-`reasoning` / `tool_call`，来自 models.dev）。
+`reasoning` / `tool_call`）。能力来自面板交接；当 `source=unknown` 时，Studio
+不会默认「没有视觉」，而是在使用该模型前调用 `/internal/studio/vision-probe`，
+复用聊天里的「发图读数字」探针实测一次。面板已经给出 true/false（包括聊天里测过的
+`source=probe`）时直接采用，不重复花钱。
 
 Anthropic 适配只在 `LlmService` 边界转换：AgentLoop 内部始终是 OpenAI 的工具形状，
 发请求时转成 `tool_use` / `tool_result`，流式响应里的 `content_block_delta` /
@@ -546,6 +549,7 @@ Studio 的接口都挂在实例挂载点下（面板反代）：
 |---|---|---|
 | `GET` | `/api/studio/accounts` | 面板账户列表（只回尾号） |
 | `POST` | `/internal/studio/search` | 只给 Studio 进程：带启动令牌代搜（沿用聊天设置的 provider/key） |
+| `POST` | `/internal/studio/vision-probe` | 只给 Studio 进程：复用聊天识图探针实测模型的读图能力，确定结果写进能力库 |
 
 错误码必须分类，前端据此决定是否重试：
 

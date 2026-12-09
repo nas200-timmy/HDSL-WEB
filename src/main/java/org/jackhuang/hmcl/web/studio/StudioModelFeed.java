@@ -74,8 +74,9 @@ public final class StudioModelFeed {
                                   List<DshVendor> customVendors) {
         Endpoint endpoint = endpoint(account, customVendors);
         JsonObject item = new JsonObject();
-        item.addProperty("id", account.vendorId()
-                + (account.label() == null ? "" : "|" + account.label()));
+        // 和 ChatStore / ChatEndpoints 用同一个账户名：标签可能带空格，
+        // 手工拼 `vendor|label` 会让识图探针找不到账户。
+        item.addProperty("id", account.key());
         item.addProperty("vendor", account.vendorId());
         item.addProperty("label", account.label());
         item.addProperty("baseUrl", endpoint.base());
