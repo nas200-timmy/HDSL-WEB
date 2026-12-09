@@ -25,6 +25,15 @@
   `Octop-portable-<平台>-<版本>.zip`。面板从发布元数据的 `assets[].digest` 取该版本的
   SHA-256：对不上删除文件并给出两个哈希，对上则跳过下载直接安装，装完删除上传件。
 
+### Studio：看图提示按模型能力拼接
+
+- 系统提示不再写死「你看不到图片/视频内容」。模型声明了 vision 时，明确告诉它可以看
+  `asset_view` 附上的缩略图；没有声明时才说明只能读元数据。避免模型先被提示否定，
+  再拿 `visionAttached=false` 自我印证。
+- `asset_view` 的 `visionAttached=false` 按真实原因写 `note`：模型未声明视觉能力、
+  面板没有图片读取器、或读取失败；不再把后两种都说成「模型没有视觉能力」。
+- 新增 `AgentLoopTest` 用例，覆盖两种系统提示和没有 ImageReader 的分支。
+
 ### OpenCode 2.4+ 源码 UI 安装的 TLS 修复
 
 - **授权后重试立即生效**：源码归档下载从 `HttpsURLConnection` 改为每次调用新建 `HttpClient`。

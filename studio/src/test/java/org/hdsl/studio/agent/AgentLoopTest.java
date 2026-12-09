@@ -724,6 +724,92 @@ class AgentLoopTest {
         assertTrue(firstRequest.contains("没有声明图片输入能力"), firstRequest);
     }
 
+    @Test
+    void systemPromptFollowsDeclaredVisionCapability() throws Exception {
+        String visionPrompt = systemPromptFor("vision-model", true);
+        assertTrue(visionPrompt.contains("你可以看图/视频首帧"), visionPrompt);
+        assertFalse(visionPrompt.contains("当前模型没有声明图片输入能力"), visionPrompt);
+
+        String textPrompt = systemPromptFor("text-model", false);
+        assertTrue(textPrompt.contains("当前模型没有声明图片输入能力"), textPrompt);
+        assertFalse(textPrompt.contains("你可以看图/视频首帧"), textPrompt);
+    }
+
+    @Test
+    void assetViewWithoutImageReaderExplainsTheReaderInsteadOfBlamingTheModel() throws Exception {
+        var catalog = visionCatalog(true);
+        List<JsonObject> requests = new ArrayList<>();
+        LlmService.Transport fake = (baseUrl, apiKey, body, sink) -> {
+            requests.add(body);
+            if (requests.size() == 1) {
+                sink.accept("""
+                        {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1",
+                        "function":{"name":"look","arguments":"{}"}}]}}]}
+                        """);
+            } else {
+                sink.accept("""
+                        {"choices":[{"delta":{"content":"只能读元数据"}}]}
+                        """);
+            }
+        };
+        LlmService llm = new LlmService(db, new KeyVault(dir), fake);
+        llm.addKey("deepseek", "sk-test-1234567890", null, null);
+
+        Tool look = new Tool() {
+            @Override public String name() { return "look"; }
+            @Override public String description() { return "look"; }
+            @Override public JsonObject parametersSchema() { return Tool.objectSchema(); }
+            @Override public boolean costsMoney() { return false; }
+            @Override public JsonObject execute(ToolContext ctx, JsonObject args) {
+                JsonObject out = new JsonObject();
+                out.addProperty("attachAssetId", "a1");
+                return out;
+            }
+        };
+        ToolRegistry tools = new ToolRegistry();
+        tools.register(look);
+        // vision=true but the panel did not hand over an ImageReader.
+        AgentLoop loop = new AgentLoop(llm, tools, db, null, null, catalog, null);
+
+        List<JsonObject> results = new ArrayList<>();
+        loop.run("deepseek", new JsonArray(),
+                new Tool.ToolContext(new Identity("u1", "admin"), null),
+                new AgentLoop.Sink() {
+                    @Override public void onText(String delta) {}
+                    @Override public void onToolCall(String name, JsonObject result) {
+                        results.add(result);
+                    }
+                }, null, null, "vision-model");
+
+        assertEquals(false, results.get(0).get("visionAttached").getAsBoolean());
+        String note = results.get(0).get("note").getAsString();
+        assertTrue(note.contains("面板没有提供图片读取器"), note);
+        assertFalse(note.contains("没有声明图片输入能力"), note);
+    }
+
+    private String systemPromptFor(String model, boolean vision) throws Exception {
+        var catalog = visionCatalog(vision);
+        List<JsonObject> requests = new ArrayList<>();
+        LlmService.Transport fake = (baseUrl, apiKey, body, sink) -> {
+            requests.add(body);
+            sink.accept("""
+                    {"choices":[{"delta":{"content":"ok"}}]}
+                    """);
+        };
+        LlmService llm = new LlmService(db, new KeyVault(dir), fake);
+        llm.addKey("deepseek", "sk-test-1234567890", null, null);
+        AgentLoop loop = new AgentLoop(llm, new ToolRegistry(), db, null, null, catalog,
+                (assetId, thumb) -> new AgentLoop.ImagePart("x".getBytes(), "image/png"));
+        loop.run("deepseek", new JsonArray(),
+                new Tool.ToolContext(new Identity("u1", "admin"), null),
+                new AgentLoop.Sink() {
+                    @Override public void onText(String delta) {}
+                    @Override public void onToolCall(String name, JsonObject result) {}
+                }, null, null, model);
+        return requests.get(0).getAsJsonArray("messages").get(0)
+                .getAsJsonObject().get("content").getAsString();
+    }
+
     private static org.hdsl.studio.llm.PanelCatalog visionCatalog(boolean vision) throws Exception {
         return org.hdsl.studio.llm.PanelCatalog.fromHandoff("""
                 {"accounts":[{"id":"test","vendor":"test","label":"T",
