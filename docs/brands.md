@@ -484,6 +484,10 @@ Studio 的旧版 `policy.json` 里可能有开发期的 `testMode` 字段和 `si
 `https://pypi.org/pypi/uv/<version>/json`。实测数字（本部署）：`files.pythonhosted.org` 约 40 KB/s，
 阿里云 PyPI 约 6.6 MB/s，南大 `github-release` 镜像上的 CPython 包约 6.45 MB/s，而 `github.com`
 的 Release 资产域直接超时——Octop 的 portable 包（约 260 MB）因此没有可用的国内官方镜像，只能自建。
+现在多了一条退路：安装卡片的 **「上传 portable」** 接受这个资产本身
+（`Octop-portable-<平台>-<版本>.zip`）。面板从发布的元数据（`assets[].digest`）取该版本的
+SHA-256，对不上就删除文件并给出期望/实际哈希；对上则跳过下载、直接用这份文件安装，装完
+自动删除上传件。版本取自页面当前选中的版本，上传件不会跨版本复用。
 
 ### 安装进度与停止
 

@@ -65,6 +65,9 @@ import org.jackhuang.hmcl.util.platform.Privileges;
 ///   202 `{taskId}`; one install per brand at a time
 /// - `GET  /api/brands/<brand>/install` — the install task's state
 /// - `GET  /api/brands/<brand>/install/log?tail=N` — the install log's tail
+/// - `POST /api/brands/octop/portable?version=<v>` — upload Octop's portable
+///   archive when GitHub's download route is unusable; the body is the zip,
+///   checked against the release's own SHA-256 (a mismatch deletes it)
 /// - `GET/POST /api/brands/<brand>/instances` — list / create `{name, version?}`
 /// - `GET/PATCH/DELETE /api/brands/<brand>/instances/{id}` — version changes
 ///   are refused while the instance runs
@@ -275,6 +278,11 @@ public final class BrandApiServlet extends HttpServlet {
                 installLog(brand, ref, request, response);
                 return;
             }
+        }
+        if (segments.length == 1 && "portable".equals(segments[0])
+                && "POST".equals(request.getMethod())) {
+            uploadOctopPortable(brand, ref, request, response);
+            return;
         }
         if (segments.length == 1 && "instances".equals(segments[0])) {
             switch (request.getMethod()) {
@@ -690,6 +698,83 @@ public final class BrandApiServlet extends HttpServlet {
     private static @Nullable String defaultVersion(Brand brand, PathRef ref) {
         List<BrandInstaller.Release> releases = BrandInstaller.releases(brand, ref.root());
         return releases.isEmpty() ? null : releases.get(0).version();
+    }
+
+    // ---------------------------------------------------- portable upload (Octop) --
+
+    /// `POST /api/brands/octop/portable?version=<v>` — the manual way past a
+    /// GitHub download this network will not finish.
+    ///
+    /// The request body is the archive itself (not multipart): a browser `File`
+    /// can be handed to `fetch` as the body, and the panel streams it straight
+    /// to disk. The version comes from the query; the expected SHA-256 comes
+    /// from the release's own metadata (`assets[].digest`), so a file for the
+    /// wrong version — or a tampered one — is rejected. A mismatch deletes the
+    /// upload and answers 400 with both hashes.
+    private void uploadOctopPortable(Brand brand, PathRef ref, HttpServletRequest request,
+                                     HttpServletResponse response) throws IOException {
+        if (brand != Brand.OCTOP) {
+            Json.error(response, HttpServletResponse.SC_NOT_FOUND,
+                    "only octop accepts a manually uploaded portable");
+            return;
+        }
+        String version = request.getParameter("version");
+        if (version == null || version.isBlank()) {
+            Json.error(response, HttpServletResponse.SC_BAD_REQUEST, "version is required");
+            return;
+        }
+        String target = version.trim();
+        if (!BrandCatalog.versions(brand).contains(target)) {
+            Json.error(response, HttpServletResponse.SC_BAD_REQUEST,
+                    target + " is not a published " + brand.sourceLabel() + " version");
+            return;
+        }
+        String asset;
+        String expected;
+        try {
+            asset = BrandInstaller.octopPortableAsset(target);
+            expected = BrandInstaller.octopPortableDigest(target, asset);
+        } catch (BrandException e) {
+            Json.error(response, HttpServletResponse.SC_BAD_GATEWAY, e.getMessage());
+            return;
+        }
+        if (expected == null) {
+            Json.error(response, HttpServletResponse.SC_BAD_GATEWAY,
+                    "GitHub's release metadata carries no SHA-256 for " + asset
+                            + "; the upload cannot be verified");
+            return;
+        }
+        Path directory = ref.root().resolve(BrandInstaller.PORTABLE_DIR);
+        Files.createDirectories(directory);
+        Path temp = Files.createTempFile(directory, asset + ".", ".upload");
+        String actual;
+        try (java.io.InputStream in = request.getInputStream()) {
+            actual = BrandInstaller.copyAndHash(in, temp, BrandInstaller.MAX_PORTABLE_BYTES);
+        } catch (BrandException e) {
+            Files.deleteIfExists(temp);
+            Json.error(response, HttpServletResponse.SC_BAD_REQUEST, e.getMessage());
+            return;
+        }
+        if (!expected.equalsIgnoreCase(actual)) {
+            Files.deleteIfExists(temp);
+            AuditLog.log(AuditLog.Channel.WEB, "brand.portable.reject", asset, "failure", null,
+                    request.getRemoteAddr());
+            Json.error(response, HttpServletResponse.SC_BAD_REQUEST,
+                    "SHA-256 mismatch: this file is not " + asset + ".\nexpected " + expected
+                            + "\ngot " + actual + "\nThe upload was deleted.");
+            return;
+        }
+        Path destination = BrandInstaller.octopUploadedPortable(ref.root(), asset);
+        Files.move(temp, destination, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        Files.writeString(BrandInstaller.octopPortableDigestFile(destination), actual + "\n",
+                StandardCharsets.UTF_8);
+        AuditLog.log(AuditLog.Channel.WEB, "brand.portable.upload", asset + " sha256=" + actual,
+                "success", null, request.getRemoteAddr());
+        JsonObject body = new JsonObject();
+        body.addProperty("asset", asset);
+        body.addProperty("sha256", actual);
+        body.addProperty("size", Files.size(destination));
+        Json.write(response, body);
     }
 
     // ---------------------------------------------------------------- install --

@@ -850,6 +850,18 @@ export const api = {
   brandInstallLog: (brand: BrandId, tail = 300) =>
     request<{ lines: string[] }>(`/api/brands/${brand}/install/log?tail=${tail}`),
 
+  /** Octop：GitHub 下载不通时手动上传 portable；正文就是那个 zip，服务端按版本校验 SHA-256 */
+  brandPortableUpload: (brand: BrandId, version: string, file: File) =>
+    request<{ asset: string; sha256: string; size: number }>(
+      `/api/brands/${brand}/portable?version=${encodeURIComponent(version)}`,
+      {
+        method: "POST",
+        body: file,
+        headers: { "Content-Type": file.type || "application/zip" },
+      },
+      { timeoutMs: 30 * 60_000 },
+    ),
+
   // ---------- ComfyUI 安装时的树形组件清单（/api/comfy/*） ----------
 
   /** 组件树 + 本机硬件探测结果 + 默认勾选（推荐运行时 / torch / Manager）。 */

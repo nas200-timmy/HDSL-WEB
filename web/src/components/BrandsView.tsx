@@ -348,6 +348,7 @@ export function BrandsView({
           gap: 8,
           flex: 1,
           minHeight: 0,
+          overflowY: "auto",
           animation: "slide-up-fade-in 400ms var(--ease)",
         }}
       >
@@ -474,6 +475,7 @@ export function TuiBrandsView({
           gap: 8,
           flex: 1,
           minHeight: 0,
+          overflowY: "auto",
           animation: "slide-up-fade-in 400ms var(--ease)",
         }}
       >
@@ -620,6 +622,7 @@ export function MediaBrandsView({
           gap: 8,
           flex: 1,
           minHeight: 0,
+          overflowY: "auto",
           animation: "slide-up-fade-in 400ms var(--ease)",
         }}
       >
@@ -782,6 +785,8 @@ function VersionCard({
   const [installing, setInstalling] = useState(false);
   const [installStatus, setInstallStatus] = useState<BrandInstallStatus | null>(null);
   const [installLogOpen, setInstallLogOpen] = useState(false);
+  const [uploadingPortable, setUploadingPortable] = useState(false);
+  const portableInputRef = useRef<HTMLInputElement | null>(null);
   const nav = useNavigate();
   const [installLog, setInstallLog] = useState<string[]>([]);
   const [installTaskId, setInstallTaskId] = useState<string | null>(null);
@@ -989,7 +994,8 @@ function VersionCard({
   const doInstall = async (mode?: "full" | "terminal-only") => {
     if (!selected) return;
     setBusy(true);
-    if (!(await requireNode())) {
+    // Octop 的 portable 自带运行时，不需要 Node.js；其余品牌（npm / 源码构建）才需要。
+    if (brand !== "octop" && !(await requireNode())) {
       setBusy(false);
       return;
     }
@@ -1010,6 +1016,22 @@ function VersionCard({
       toast("error", `安装失败：${errMsg(e)}`);
     } finally {
       setBusy(false);
+    }
+  };
+
+  /// GitHub 的 260 MB portable 下不动时的手动入口：上传 → 校验版本与 SHA-256 →
+  /// 直接开始安装。服务端校验失败会删除文件，并在错误里给出期望/实际哈希。
+  const uploadPortable = async (file: File) => {
+    if (!selected) return;
+    setUploadingPortable(true);
+    try {
+      const result = await api.brandPortableUpload(brand, selected, file);
+      toast("success", `校验通过（SHA-256 ${result.sha256.slice(0, 12)}…），跳过下载开始安装`);
+      await doInstall();
+    } catch (e) {
+      toast("error", `上传失败：${errMsg(e)}`);
+    } finally {
+      setUploadingPortable(false);
     }
   };
 
@@ -1290,7 +1312,7 @@ function VersionCard({
             </select>
             <button
               className="btn btn-raised ripple-host"
-              disabled={busy || installing || !selected || selectedInstalled || unsupported}
+              disabled={busy || installing || uploadingPortable || !selected || selectedInstalled || unsupported}
               onClick={() => void doInstall()}
             >
               {installing
@@ -1299,6 +1321,29 @@ function VersionCard({
                   ? I18N["dsh.brand.installed"]
                   : I18N["button.install"]}
             </button>
+            {brand === "octop" && (
+              <>
+                <input
+                  ref={portableInputRef}
+                  type="file"
+                  accept=".zip,application/zip"
+                  style={{ display: "none" }}
+                  onChange={(e) => {
+                    const file = e.target.files?.[0] ?? null;
+                    e.target.value = "";
+                    if (file) void uploadPortable(file);
+                  }}
+                />
+                <button
+                  className="tool-btn ripple-host"
+                  disabled={busy || installing || uploadingPortable || !selected || unsupported}
+                  title="GitHub 下载不通时：选择 Octop-portable-<平台>-<版本>.zip，SHA-256 对上后跳过下载直接安装"
+                  onClick={() => portableInputRef.current?.click()}
+                >
+                  {uploadingPortable ? "校验中…" : "上传 portable"}
+                </button>
+              </>
+            )}
             <span className="spacer" />
             <button
               className="tool-btn ripple-host"
@@ -2301,7 +2346,15 @@ function InstancesCard({
   return (
     <div
       className="card"
-      style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", padding: 0 }}
+      style={{
+        flex: 1,
+        // 实例是这张卡的主体：版本卡展开安装日志时不许把它挤没。给一个下限，
+        // 多出来的高度由外层滚动（版本卡外层已改成 overflow-y:auto）。
+        minHeight: mobile ? 200 : 260,
+        display: "flex",
+        flexDirection: "column",
+        padding: 0,
+      }}
     >
       <div className="toolbar-row brand-instance-toolbar" style={{ padding: "6px 12px", flexShrink: 0 }}>
         <span style={{ fontSize: 13, fontWeight: 600, flex: "none" }}>

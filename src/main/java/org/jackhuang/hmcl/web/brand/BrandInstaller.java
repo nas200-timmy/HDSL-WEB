@@ -39,6 +39,7 @@ import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
 import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
@@ -94,7 +95,10 @@ import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 ///   binary is never downloaded), then `npm run build -w web`.
 /// - **Octop** downloads the prebuilt portable archive from GitHub Releases
 ///   (CPython 3.12 + every Python dependency included) and replaces only its
-///   dashboard with the patched SPA bundled in this jar.
+///   dashboard with the patched SPA bundled in this jar. When that download
+///   route is unusable, an operator can upload the same asset through
+///   `POST /api/brands/octop/portable`; the upload is accepted only when its
+///   SHA-256 matches the digest in the release's own metadata.
 ///
 /// Two npm details are load-bearing:
 ///
@@ -951,6 +955,13 @@ public final class BrandInstaller {
     }
 
     static final String RELEASES_DIR = "releases";
+    /// Where an operator-uploaded Octop portable waits for the next install.
+    static final String PORTABLE_DIR = "portable";
+    /// The largest Octop portable an upload may carry. The current Windows
+    /// archive is about 250 MB; the download path does not hit this cap.
+    static final long MAX_PORTABLE_BYTES = 400L * 1024 * 1024;
+    private static final String PORTABLE_DIGEST_SUFFIX = ".sha256";
+
     /// The staging name the source build moves a previous release to. It is
     /// **not** a release: a killed build leaves it behind (see
     /// [#reconcileOctopReleases]).
@@ -2197,8 +2208,7 @@ public final class BrandInstaller {
     /// is mounted at `/i/<token>/` and needs the runtime-base patch.
     private static void installOctop(Brand brand, String version, Path brandRoot, Path target,
                                      Sink message) throws BrandException {
-        String platform = octopPlatform();
-        String asset = "Octop-portable-" + platform + "-" + version + ".zip";
+        String asset = octopPortableAsset(version);
         BrandSources.Effective release = BrandSources.release(brand);
         String base = release.url();
         if (base.isBlank()) {
@@ -2209,11 +2219,48 @@ public final class BrandInstaller {
         if (Files.exists(target)) {
             FileUtils.deleteDirectoryQuietly(target);
         }
+        // An operator can upload the portable when GitHub's download is unreachable
+        // (the 250 MB asset is the fragile part of this install). The upload endpoint
+        // verifies the version's SHA-256 before it lands here; verify the file again
+        // so a replaced upload cannot skip the check.
+        Path uploaded = verifiedUploadedPortable(octopUploadedPortable(brandRoot, asset), message);
         int total = 2;
         stage(message, 0, total, "下载 portable 包（约 260 MB）", 0.0, 0.9, 120, () -> {
-            message.accept("Downloading " + url + " (source: " + release.source() + ")");
-            LOG.info("Downloading Octop portable archive " + url);
-            extractZip(download(url, message, "下载 portable 包"), target, message::cancelled);
+            if (uploaded != null) {
+                try (InputStream in = Files.newInputStream(uploaded)) {
+                    extractZip(in, target, message::cancelled);
+                } catch (IOException e) {
+                    throw new BrandException("Could not read the uploaded portable " + uploaded
+                            + ": " + e.getMessage(), e);
+                }
+                return;
+            }
+            // The archive is ~260 MB from GitHub Releases, and this network drops that
+            // connection often enough that a single attempt is a coin toss. Retry the
+            // whole download-and-unpack: a reset can surface either from `send` or
+            // while `extractZip` reads the body, and only a retry covers both.
+            BrandException failure = null;
+            for (int attempt = 1; attempt <= 3; attempt++) {
+                if (attempt > 1) {
+                    message.accept("Download did not finish; retrying (attempt " + attempt + " of 3)");
+                }
+                message.accept("Downloading " + url + " (source: " + release.source() + ")");
+                LOG.info("Downloading Octop portable archive " + url + " (attempt " + attempt + " of 3)");
+                try {
+                    extractZip(download(url, message, "下载 portable 包"), target, message::cancelled);
+                    failure = null;
+                    break;
+                } catch (BrandException e) {
+                    failure = e;
+                    FileUtils.deleteDirectoryQuietly(target);
+                    if (message.cancelled()) {
+                        break;
+                    }
+                }
+            }
+            if (failure != null) {
+                throw failure;
+            }
         });
         stage(message, 1, total, "换成打过挂载点补丁的 dashboard", 0.9, 0.1, 20, () -> {
             markExecutable(target.resolve("runtime/bin"));
@@ -2238,7 +2285,175 @@ public final class BrandInstaller {
             }
             writeMarker(target, "package", version);
         });
+        if (uploaded != null) {
+            // The upload did its job; keeping a 250 MB copy would just sit in the data
+            // directory. A failed install returns before this and keeps it for a retry.
+            FileUtils.deleteQuietly(uploaded);
+            FileUtils.deleteQuietly(octopPortableDigestFile(uploaded));
+        }
         message.report("Installed Octop " + version + " with the patched dashboard · 100%", 1.0);
+    }
+
+    /// The portable archive's asset name for this platform and version.
+    static String octopPortableAsset(String version) throws BrandException {
+        return "Octop-portable-" + octopPlatform() + "-" + version + ".zip";
+    }
+
+    /// Where an uploaded portable waits for the next install.
+    ///
+    /// @param brandRoot the brand's directory
+    /// @param asset     the asset name
+    /// @return `<brandRoot>/portable/<asset>`
+    static Path octopUploadedPortable(Path brandRoot, String asset) {
+        return brandRoot.resolve(PORTABLE_DIR).resolve(asset);
+    }
+
+    /// The sidecar holding the SHA-256 an upload was checked against.
+    static Path octopPortableDigestFile(Path portable) {
+        return portable.resolveSibling(portable.getFileName() + PORTABLE_DIGEST_SUFFIX);
+    }
+
+    /// Returns the uploaded portable when it matches its recorded digest.
+    ///
+    /// A mismatch (or a missing sidecar) deletes both files: an unverified archive
+    /// must not be unpacked, and leaving it behind would make the next install
+    /// delete it again. Returning `null` sends the install back to the download.
+    private static @Nullable Path verifiedUploadedPortable(Path portable, Sink message)
+            throws BrandException {
+        if (!Files.isRegularFile(portable)) {
+            return null;
+        }
+        Path digestFile = octopPortableDigestFile(portable);
+        String recorded = readStringQuietly(digestFile);
+        String actual = sha256Hex(portable);
+        if (recorded != null && recorded.strip().equalsIgnoreCase(actual)) {
+            message.accept("Using the uploaded " + portable.getFileName()
+                    + " (SHA-256 " + actual.substring(0, 12) + "… verified)");
+            LOG.info("Using manually uploaded Octop portable " + portable + " (sha256 " + actual + ")");
+            return portable;
+        }
+        FileUtils.deleteQuietly(portable);
+        FileUtils.deleteQuietly(digestFile);
+        message.accept("The uploaded portable does not match its recorded SHA-256; deleted it and downloading instead");
+        LOG.warning("Removed uploaded Octop portable " + portable + ": expected " + recorded
+                + ", got " + actual);
+        return null;
+    }
+
+    /// The SHA-256 GitHub publishes for one release asset, or `null` when the
+    /// release metadata carries none.
+    ///
+    /// `assets[].digest` is part of the release payload (there is no separate
+    /// checksum file to fetch). A missing digest must read as "cannot verify":
+    /// the caller rejects the upload rather than accepting it unchecked.
+    ///
+    /// @param version the upstream version, without the tag prefix
+    /// @param asset   the asset name
+    /// @return 64 lowercase hex characters, or `null`
+    static @Nullable String octopPortableDigest(String version, String asset) throws BrandException {
+        String tag = Brand.OCTOP.releaseTag(version);
+        String url = "https://api.github.com/repos/" + Brand.OCTOP.githubSlug()
+                + "/releases/tags/" + tag;
+        HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(url))
+                .timeout(Duration.ofSeconds(30))
+                .header("Accept", "application/vnd.github+json")
+                .header("User-Agent", "HDSL-web")
+                .GET();
+        String token = GitHubToken.get();
+        if (token != null) {
+            request.header("Authorization", "Bearer " + token);
+        }
+        // A client per call: the panel's default SSLContext changes when an
+        // operator acknowledges a TLS-inspecting proxy, and a cached client would
+        // keep the old one.
+        HttpClient client = HttpClient.newBuilder()
+                .version(HttpClient.Version.HTTP_1_1)
+                .followRedirects(HttpClient.Redirect.NORMAL)
+                .connectTimeout(Duration.ofSeconds(15))
+                .build();
+        try {
+            HttpResponse<String> response = client.send(request.build(),
+                    HttpResponse.BodyHandlers.ofString());
+            int status = response.statusCode();
+            if (status == 404) {
+                throw new BrandException("GitHub has no release " + tag + " for "
+                        + Brand.OCTOP.githubSlug());
+            }
+            if (status / 100 != 2) {
+                throw new BrandException("GitHub release metadata answered HTTP " + status
+                        + (status == 403 || status == 429
+                                ? " (rate limit; configure a GitHub token under Settings → Brand sources)"
+                                : ""));
+            }
+            return parsePortableDigest(response.body(), asset);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new BrandException("Interrupted while reading GitHub release metadata", e);
+        } catch (IOException e) {
+            throw new BrandException("Could not read GitHub release metadata: " + e.getMessage(), e);
+        }
+    }
+
+    /// Finds one asset's `sha256:` digest in a GitHub release payload.
+    ///
+    /// Package-private so the parsing is testable without a network call.
+    static @Nullable String parsePortableDigest(String json, String asset) throws BrandException {
+        try {
+            JsonObject release = JsonParser.parseString(json).getAsJsonObject();
+            JsonArray assets = release.getAsJsonArray("assets");
+            if (assets == null) {
+                return null;
+            }
+            for (JsonElement element : assets) {
+                if (!element.isJsonObject()) {
+                    continue;
+                }
+                JsonObject candidate = element.getAsJsonObject();
+                JsonElement name = candidate.get("name");
+                if (name == null || !name.isJsonPrimitive() || !asset.equals(name.getAsString())) {
+                    continue;
+                }
+                JsonElement digest = candidate.get("digest");
+                if (digest == null || !digest.isJsonPrimitive()) {
+                    return null;
+                }
+                String value = digest.getAsString();
+                if (!value.startsWith("sha256:")) {
+                    return null;
+                }
+                String hex = value.substring("sha256:".length()).trim()
+                        .toLowerCase(java.util.Locale.ROOT);
+                return hex.matches("[0-9a-f]{64}") ? hex : null;
+            }
+            return null;
+        } catch (RuntimeException e) {
+            throw new BrandException("Could not parse the GitHub release metadata: " + e.getMessage(), e);
+        }
+    }
+
+    /// Hashes one file with SHA-256.
+    private static String sha256Hex(Path file) throws BrandException {
+        try (InputStream in = Files.newInputStream(file)) {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            byte[] buffer = new byte[64 * 1024];
+            int read;
+            while ((read = in.read(buffer)) > 0) {
+                digest.update(buffer, 0, read);
+            }
+            return HexFormat.of().formatHex(digest.digest());
+        } catch (IOException e) {
+            throw new BrandException("Could not read " + file + ": " + e.getMessage(), e);
+        } catch (NoSuchAlgorithmException e) {
+            throw new BrandException("SHA-256 is unavailable in this JVM", e);
+        }
+    }
+
+    private static @Nullable String readStringQuietly(Path file) {
+        try {
+            return Files.readString(file, StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            return null;
+        }
     }
 
     /// The last-resort source build: tag archive → dashboard patch/build →
@@ -2578,25 +2793,48 @@ public final class BrandInstaller {
 
     private static void copyVerified(InputStream in, Path destination, String expectedSha)
             throws BrandException {
+        String actual = copyAndHash(in, destination, Long.MAX_VALUE);
+        if (!actual.equalsIgnoreCase(expectedSha)) {
+            try {
+                Files.deleteIfExists(destination);
+            } catch (IOException ignored) {
+                // The mismatch is the failure to report; the stale file can be
+                // overwritten by the next attempt.
+            }
+            throw new BrandException("Downloaded artifact does not match its sha256 (expected "
+                    + expectedSha + ", got " + actual + ")");
+        }
+    }
+
+    /// Copies a stream to `destination` while hashing it, refusing more than
+    /// `maxBytes`.
+    ///
+    /// Used by the Octop portable upload, which must not let a mistaken pick
+    /// fill the data volume. The caller deletes `destination` when anything
+    /// else goes wrong.
+    ///
+    /// @return the lowercase hex SHA-256 of what was written
+    static String copyAndHash(InputStream in, Path destination, long maxBytes) throws BrandException {
         try (in) {
             Files.createDirectories(destination.getParent());
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            long total = 0;
             try (OutputStream out = Files.newOutputStream(destination,
                     StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING,
                     StandardOpenOption.WRITE)) {
                 byte[] buffer = new byte[64 * 1024];
                 int read;
                 while ((read = in.read(buffer)) > 0) {
+                    total += read;
+                    if (total > maxBytes) {
+                        throw new BrandException("The uploaded file is larger than "
+                                + (maxBytes / (1024 * 1024)) + " MB");
+                    }
                     digest.update(buffer, 0, read);
                     out.write(buffer, 0, read);
                 }
             }
-            String actual = HexFormat.of().formatHex(digest.digest());
-            if (!actual.equalsIgnoreCase(expectedSha)) {
-                Files.deleteIfExists(destination);
-                throw new BrandException("Downloaded artifact does not match its sha256 (expected "
-                        + expectedSha + ", got " + actual + ")");
-            }
+            return HexFormat.of().formatHex(digest.digest());
         } catch (IOException e) {
             throw new BrandException("Could not store " + destination + ": " + e.getMessage(), e);
         } catch (java.security.NoSuchAlgorithmException e) {
@@ -4211,7 +4449,8 @@ public final class BrandInstaller {
         // not name a file there — the clone's dependency step and build step are both
         // program names that have to be completed before they can be started.
         ProcessBuilder builder = new ProcessBuilder(
-                org.jackhuang.hmcl.util.platform.Executables.startable(command, environment.get("PATH")));
+                org.jackhuang.hmcl.util.platform.Executables.startable(command,
+                        org.jackhuang.hmcl.dsh.BootstrapEnvironment.pathValue(environment)));
         builder.directory(directory.toFile());
         builder.environment().putAll(environment);
         org.jackhuang.hmcl.dsh.BootstrapEnvironment.apply(builder);

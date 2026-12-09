@@ -154,7 +154,7 @@ public final class DshCommand {
         // the runtime's `npm.cmd` and fail the launch.
         ProcessBuilder builder = new ProcessBuilder(
                 org.jackhuang.hmcl.util.platform.Privileges.asAgent(
-                        Executables.startable(command, environment.get("PATH"))));
+                        Executables.startable(command, BootstrapEnvironment.pathValue(environment))));
         // What the launcher is configured to download through travels with every child, so a
         // proxy covers the version lists and the plugin installs alike.
         builder.environment().putAll(DshNetworkSettings.environment());
