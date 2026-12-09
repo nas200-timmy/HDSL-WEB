@@ -130,6 +130,27 @@ button.titlebar-icon:hover {
   animation: page-in-forward 200ms var(--ease);
 }
 
+/* 长截图：生成期间盖住界面。展开滚动容器会触发一次重排，遮罩避免用户
+   看到闪动或在这期间误触。 */
+.capture-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 300;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  background: rgba(0, 0, 0, 0.4);
+  color: #fff;
+  font-size: 14px;
+  letter-spacing: 0.02em;
+}
+
+.capture-mask .spinner {
+  border-color: rgba(255, 255, 255, 0.3);
+  border-top-color: #fff;
+}
+
 /* 旧页退出动画（ui-spec §11）：整页快照在 View Transition 中淡出+左移 30px，
    新页快照沿用 page-in 入场。不认识 startViewTransition 的浏览器
    （Firefox 115 在列）根本没有这两个伪元素，维持原状。 */
