@@ -24,6 +24,7 @@ import kala.compress.archivers.tar.TarArchiveInputStream;
 import org.jackhuang.hmcl.dsh.BunRuntimeManager;
 import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jackhuang.hmcl.util.io.SafePaths;
+import org.jackhuang.hmcl.util.platform.OperatingSystem;
 import org.jackhuang.hmcl.util.platform.OutboundTls;
 import org.jackhuang.hmcl.util.platform.Privileges;
 import org.jetbrains.annotations.NotNullByDefault;
@@ -193,7 +194,7 @@ public final class OpenCodeSource {
             }
 
             stage.accept("bun install（只装 app）");
-            run(root, bun, stage, "install", "--frozen-lockfile", "--filter", "./packages/app");
+            run(root, bun, stage, installArgs(OperatingSystem.CURRENT_OS == OperatingSystem.WINDOWS));
 
             stage.accept("vite build（token base）");
             run(app, bun, stage, "run", "build", "--",
@@ -225,6 +226,28 @@ public final class OpenCodeSource {
             FileUtils.deleteQuietly(archive);
             FileUtils.deleteQuietly(work);
         }
+    }
+
+    /// The `bun install` arguments for the SPA build.
+    ///
+    /// Windows runs the hoisted linker. Bun 1.4's default isolated layout first
+    /// copies a package into
+    /// `node_modules/.bun/<pkg>/node_modules/<scope>/.bun-tmp-<16 hex>`, and
+    /// that extra directory pushes the deepest vendored file of
+    /// `@sentry/server-utils@10.73.0` to exactly 260 characters. The copy then
+    /// fails with a bare `ENOENT ... (copyfile)` and the install exits 1;
+    /// hoisting writes to `node_modules/<scope>/<name>` instead, which stays
+    /// under the Windows path limit.
+    ///
+    /// @param windows whether the build runs on Windows
+    /// @return the arguments, without the executable
+    static String[] installArgs(boolean windows) {
+        List<String> args = new ArrayList<>(List.of(
+                "install", "--frozen-lockfile", "--filter", "./packages/app"));
+        if (windows) {
+            args.add("--linker=hoisted");
+        }
+        return args.toArray(String[]::new);
     }
 
     /// Turns a build failure into the message the install panel should show.

@@ -54,6 +54,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Date;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -126,6 +127,18 @@ class OpenCodeSourceTest {
         OutboundTls.Trouble trouble = OutboundTls.lastTrouble();
         assertNotNull(trouble);
         assertEquals("codeload.github.com", trouble.host());
+    }
+
+    /// The Windows install has to hoist: the isolated layout's
+    /// `node_modules/.bun/.../.bun-tmp-*` path reaches 260 characters for
+    /// `@sentry/server-utils@10.73.0`, and the copy fails with ENOENT.
+    @Test
+    void windowsInstallUsesTheHoistedLinker() {
+        assertArrayEquals(new String[]{"install", "--frozen-lockfile", "--filter", "./packages/app"},
+                OpenCodeSource.installArgs(false));
+        assertArrayEquals(new String[]{"install", "--frozen-lockfile", "--filter", "./packages/app",
+                        "--linker=hoisted"},
+                OpenCodeSource.installArgs(true));
     }
 
     /// A self-signed server certificate for `127.0.0.1`.
