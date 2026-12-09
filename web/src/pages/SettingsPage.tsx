@@ -4496,7 +4496,7 @@ function DeveloperTab() {
           <span className="comp-label">终端鼠标</span>
           <span className="comp-value">
             <select
-              className="select"
+              className="input"
               value={status.webShellMouseMode ?? "auto"}
               disabled={busy}
               onChange={(e) => void setMouseMode(e.target.value as TerminalMouseMode)}

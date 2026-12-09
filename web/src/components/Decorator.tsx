@@ -1,11 +1,12 @@
-import { useEffect, useMemo, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useMobileLayout } from "../hooks";
 import { I18N } from "../i18n";
-import { closeSidebar, toggleSidebar, useAppState } from "../store";
+import { closeSidebar, toggleSidebar, toast, useAppState } from "../store";
 import { refreshSetupStatus, useSetupHidden, useSetupStatus } from "../setup";
 import { useServerVersion } from "../version";
-import { ArrowBackIcon, HomeIcon, MenuIcon } from "./icons";
+import { capturePageScreenshot } from "../screenshot";
+import { ArrowBackIcon, HomeIcon, MenuIcon, PhotoCameraIcon } from "./icons";
 
 /** 路由 → 标题栏文字（仿 MainWindowPane 的标题切换）。 */
 function useWindowTitle(): string {
@@ -95,6 +96,39 @@ export function Decorator({ children }: { children: ReactNode }) {
   const isWizard = WIZARD_PATHS.some((w) => location.pathname.startsWith(w));
   const hasMainNav = location.pathname === "/";
 
+  const version = useServerVersion();
+  const [capturing, setCapturing] = useState(false);
+  const canCapture = location.pathname !== "/login" && location.pathname !== "/setup";
+
+  /// 长截图：内容区展开后渲染成 PNG，下载并尽量写剪贴板。
+  const capture = async () => {
+    if (capturing) return;
+    setCapturing(true);
+    try {
+      const { blob, filename } = await capturePageScreenshot(title, version);
+      let copied = false;
+      try {
+        if (window.isSecureContext && "ClipboardItem" in window && navigator.clipboard) {
+          await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+          copied = true;
+        }
+      } catch {
+        // 剪贴板被拒（权限/浏览器限制）不影响下载。
+      }
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = filename;
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 2000);
+      toast("success", copied ? "长图已下载，并复制到剪贴板" : "长图已下载");
+    } catch (error) {
+      toast("error", `截图失败：${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      setCapturing(false);
+    }
+  };
+
   // 手机上导航之后抽屉不该留着挡内容
   useEffect(() => {
     closeSidebar();
@@ -142,8 +176,25 @@ export function Decorator({ children }: { children: ReactNode }) {
           <img src={`assets-img/icon-title.png`} alt="" />
         </button>
         <span className="titlebar-title">{title}</span>
+        {canCapture && (
+          <button
+            className="titlebar-btn ripple-host"
+            title="长截图（整页）"
+            aria-label="长截图"
+            disabled={capturing}
+            onClick={() => void capture()}
+          >
+            <PhotoCameraIcon size={18} />
+          </button>
+        )}
       </header>
       <div className="decorator-content">{children}</div>
+      {capturing && (
+        <div className="capture-mask" role="status" aria-live="polite">
+          <span className="spinner" />
+          <span>正在生成长图…</span>
+        </div>
+      )}
     </div>
   );
 }
