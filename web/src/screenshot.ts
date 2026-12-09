@@ -1,5 +1,14 @@
 import { domToCanvas } from "modern-screenshot";
 
+/*
+ * 长截图：把当前页面内容区（以及它内部所有 overflow 滚动容器）临时展开，
+ * 按高 DPI 渲染成一张带浅色底、圆角卡片和页脚的 PNG。
+ *
+ * 这是「重渲染」而不是浏览器合成结果：modern-screenshot 会把 DOM 克隆进
+ * SVG foreignObject 再交给浏览器画一遍，绝大多数 CSS 都忠实，但
+ * `backdrop-filter` 这类合成层效果会丢失。
+ */
+
 interface SavedProperty {
   name: string;
   value: string;
