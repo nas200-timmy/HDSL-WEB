@@ -4,6 +4,24 @@
 
 ## 未发布
 
+### 长截图
+
+- 标题栏新增相机按钮：临时展开当前内容区里所有 `overflow` 滚动容器，按高 DPI 渲染整页，
+  合成浅色底、圆角卡片与页脚（版本 / 页面 / 时间）的 PNG，下载并尽量复制到剪贴板。
+- 渲染用 `modern-screenshot`（DOM 重渲染），`backdrop-filter` 等合成层效果会丢失；
+  超长页面会按 canvas 上限自动降采样。
+
+### 品牌安装的 Windows 修复
+
+- **npm / pnpm 按名字启动**：Windows 的环境变量键名是 `Path`，而 `BrandInstaller` 和
+  `DshCommand` 用大小写敏感的 `get("PATH")` 取到 `null`，裸 `npm` 被原样交给 `CreateProcess`
+  就报 `error=2`（Claude Web 的依赖安装即栽在这里）。改用 `BootstrapEnvironment.pathValue()`。
+- **Octop portable 下载重试**：260 MB 的 release 资产在会 reset 的网络上只试一次；现在下载
+  与解包整体重试 3 次，每次清掉半截目录，取消即停。
+- **手动上传 Octop portable**：GitHub 下载不通时，安装卡片可上传
+  `Octop-portable-<平台>-<版本>.zip`。面板从发布元数据的 `assets[].digest` 取该版本的
+  SHA-256：对不上删除文件并给出两个哈希，对上则跳过下载直接安装，装完删除上传件。
+
 ### OpenCode 2.4+ 源码 UI 安装的 TLS 修复
 
 - **授权后重试立即生效**：源码归档下载从 `HttpsURLConnection` 改为每次调用新建 `HttpClient`。
