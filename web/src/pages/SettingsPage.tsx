@@ -34,6 +34,7 @@ import {
   TuneIcon,
   WarningIcon,
   PublicIcon,
+  PhotoCameraIcon,
 } from "../components/icons";
 import { SubSideBar } from "../components/SideBar";
 import { McJavaRuntimeCard } from "../components/McJavaRuntimeCard";
@@ -76,6 +77,8 @@ import type {
   ForceStopResult,
 } from "../types";
 import { errMsg, formatDateTime, formatUptime, registryError } from "../utils";
+import { savePageScreenshot } from "../screenshot";
+import { useServerVersion } from "../version";
 
 /// 开发者守卫四档的中文名，按钮与状态行共用。
 const GUARD_SCOPE_LABEL: Record<DeveloperGuardScope, string> = {
@@ -134,14 +137,43 @@ export function SettingsPage() {
     ? (tabParam as SettingsTab)
     : "general";
   const setTab = (t: SettingsTab) => setSearchParams({ tab: t }, { replace: true });
+  const version = useServerVersion();
+  const [capturing, setCapturing] = useState(false);
 
   useEffect(() => bindSystemThemeListener(), []);
+
+  const capture = async () => {
+    if (capturing) return;
+    setCapturing(true);
+    try {
+      toast("success", await savePageScreenshot(I18N["settings"], version));
+    } catch (e) {
+      toast("error", `截图失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setCapturing(false);
+    }
+  };
 
   return (
     <div className="page-with-sidebar">
       <SubSideBar
         activeKey={tab}
         onSelect={(k) => setTab(k as SettingsTab)}
+        bottom={
+          <button
+            className="side-item ripple-host"
+            disabled={capturing}
+            title="把当前设置页导出为长图"
+            onClick={() => void capture()}
+          >
+            <span className="side-graphic">
+              <PhotoCameraIcon size={20} />
+            </span>
+            <span className="side-text">
+              <span className="side-title">{capturing ? "正在生成…" : "长截图"}</span>
+            </span>
+          </button>
+        }
         sections={[
           {
             items: [
@@ -218,6 +250,7 @@ export function SettingsPage() {
       <div
         className="page-content scroll"
         key={tab}
+        data-screenshot-root
         style={{ gap: 8, animation: "slide-up-fade-in 400ms var(--ease)" }}
       >
         {tab === "general" && <GeneralTab />}
@@ -231,6 +264,12 @@ export function SettingsPage() {
         {tab === "doctor" && <RuntimeTab />}
         {tab === "about" && <AboutTab />}
       </div>
+      {capturing && (
+        <div className="capture-mask" role="status" aria-live="polite">
+          <span className="spinner" />
+          <span>正在生成长图…</span>
+        </div>
+      )}
     </div>
   );
 }

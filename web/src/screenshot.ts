@@ -1,19 +1,5 @@
 import { domToCanvas } from "modern-screenshot";
 
-/*
- * 长截图：把当前页面内容区（以及它内部所有 overflow 滚动容器）临时展开，
- * 按高 DPI 渲染成一张带浅色底、圆角卡片和页脚的 PNG。
- *
- * 这是「重渲染」而不是浏览器合成结果：modern-screenshot 会把 DOM 克隆进
- * SVG foreignObject 再交给浏览器画一遍，绝大多数 CSS 都忠实，但
- * `backdrop-filter` 这类合成层效果会丢失。
- */
-
-export interface PageScreenshot {
-  blob: Blob;
-  filename: string;
-}
-
 interface SavedProperty {
   name: string;
   value: string;
@@ -27,7 +13,6 @@ interface SavedElement {
   scrollLeft: number;
 }
 
-/// 单张 canvas 的上限（Chrome/Edge 约 32767px；面积另算，留出余量）。
 const MAX_SIDE = 30_000;
 const MAX_AREA = 120_000_000;
 const OUTER_PADDING = 40;
@@ -35,8 +20,9 @@ const FOOTER_GAP = 18;
 const FOOTER_HEIGHT = 30;
 const CARD_RADIUS = 16;
 
-/// 截图根：优先页面显式标记，其次内容区，最后整块内容（主界面等没有
-/// `.page-content` 的页面）。
+/// 截图的根：优先用页面显式声明的区域，其次退回内容区。
+/// 主界面没有 `data-screenshot-root`，也不提供按钮；设置页会显式标注，
+/// 避免像旧版那样抓到侧边栏或整页外框。
 function findTarget(): HTMLElement | null {
   return (
     document.querySelector<HTMLElement>("[data-screenshot-root]") ??
@@ -53,20 +39,25 @@ function clipsVertically(element: HTMLElement): boolean {
   return element.scrollHeight > element.clientHeight + 1;
 }
 
-/// 把元素放开成「内容多高就多高」。只改这一个元素的 inline style，
-/// 退出时按保存的原值恢复。
-function expandElement(element: HTMLElement, saved: SavedElement[]): void {
+function expandElement(element: HTMLElement, saved: SavedElement[], preserveWidth = false): void {
+  const width = preserveWidth ? Math.ceil(element.getBoundingClientRect().width) : 0;
   const declarations: Array<[string, string]> = [
     ["height", "auto"],
     ["max-height", "none"],
     ["overflow", "visible"],
     ["overflow-y", "visible"],
   ];
+  if (width > 0) {
+    // `flex: none` below would otherwise shrink a flex item to its content
+    // width; the screenshot must keep the full column it occupies on screen.
+    declarations.push(["width", `${width}px`]);
+  }
   const parent = element.parentElement;
   const parentStyle = parent ? getComputedStyle(parent) : null;
   if (parentStyle?.display.includes("flex")) {
     declarations.push(["flex", "none"], ["align-self", "flex-start"]);
   }
+
   const properties: SavedProperty[] = [];
   for (const [name, value] of declarations) {
     properties.push({
@@ -86,7 +77,7 @@ function expandElement(element: HTMLElement, saved: SavedElement[]): void {
 
 function restore(saved: SavedElement[]): void {
   for (let index = saved.length - 1; index >= 0; index -= 1) {
-    const item = saved[index];
+    const item = saved[index]!;
     for (const property of item.properties) {
       if (property.value) {
         item.element.style.setProperty(property.name, property.value, property.priority);
@@ -115,7 +106,6 @@ async function waitForAssets(target: HTMLElement): Promise<void> {
   });
 }
 
-/// 让整张图落在一张 canvas 里：优先 2x，超长时按比例降到能放下为止。
 function renderScale(width: number, height: number): number {
   const bySide = MAX_SIDE / Math.max(width, height);
   const byArea = Math.sqrt(MAX_AREA / Math.max(1, width * height));
@@ -154,24 +144,23 @@ function roundedRect(
 }
 
 function slug(text: string): string {
-  const cleaned = text
-    .replace(/[\\/:*?"<>|]+/g, "-")
-    .replace(/\s+/g, "-")
-    .replace(/^-+|-+$/g, "");
+  const cleaned = text.replace(/[\\/:*?"<>|]+/g, "-").replace(/\s+/g, "-").replace(/^-+|-+$/g, "");
   return cleaned || "page";
 }
 
 function timestamp(date: Date): string {
   const two = (value: number) => String(value).padStart(2, "0");
-  return `${date.getFullYear()}${two(date.getMonth() + 1)}${two(date.getDate())}`
-    + `-${two(date.getHours())}${two(date.getMinutes())}${two(date.getSeconds())}`;
+  return `${date.getFullYear()}${two(date.getMonth() + 1)}${two(date.getDate())}-${two(date.getHours())}${two(date.getMinutes())}${two(date.getSeconds())}`;
 }
 
-/// 截当前页面：展开滚动容器 → 渲染内容 → 合成底/圆角/页脚。
+/// 把当前页面（或 `data-screenshot-root` 标注的区域）展开成长图。
 ///
-/// @param title   页面标题（页脚用）
-/// @param version 面板版本（页脚用），未知时可传 `null`
-export async function capturePageScreenshot(title: string, version: string | null): Promise<PageScreenshot> {
+/// 展开滚动容器会触发一次重排，调用方应在生成期间盖上遮罩；
+/// `finally` 会把所有被改写的样式和滚动位置还原。
+export async function capturePageScreenshot(
+  title: string,
+  version?: string | null,
+): Promise<{ blob: Blob; filename: string }> {
   const target = findTarget();
   if (!target) {
     throw new Error("当前页面没有可截图的区域");
@@ -180,7 +169,7 @@ export async function capturePageScreenshot(title: string, version: string | nul
   const saved: SavedElement[] = [];
   const windowScrollY = window.scrollY;
   try {
-    expandElement(target, saved);
+    expandElement(target, saved, true);
     for (const element of Array.from(target.querySelectorAll<HTMLElement>("*"))) {
       if (clipsVertically(element)) {
         expandElement(element, saved);
@@ -267,4 +256,28 @@ export async function capturePageScreenshot(title: string, version: string | nul
     restore(saved);
     window.scrollTo({ top: windowScrollY });
   }
+}
+
+/// 生成、尽量复制到剪贴板，再触发下载；返回给 toast 的一句话。
+export async function savePageScreenshot(title: string, version?: string | null): Promise<string> {
+  const { blob, filename } = await capturePageScreenshot(title, version);
+
+  let copied = false;
+  try {
+    if (window.isSecureContext && "ClipboardItem" in window && navigator.clipboard) {
+      await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+      copied = true;
+    }
+  } catch {
+    // 剪贴板被拒不影响下载。
+  }
+
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 2_000);
+
+  return copied ? "长图已下载，并复制到剪贴板" : "长图已下载";
 }
