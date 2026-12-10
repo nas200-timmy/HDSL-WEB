@@ -1,4 +1,4 @@
-// Studio 设置页——面板账户只读展示 + 媒体供应商管理（填 key、测连接、拉模型）。
+// Studio 设置页——面板账户只读展示 + 模型服务管理（语言 / 媒体两种模式）。
 
 import { useEffect, useState } from "react";
 import { StudioSecondary, useStudio } from "../StudioContext";
@@ -7,15 +7,10 @@ import { AvatarCropDialog } from "../../pages/chat/AvatarCropDialog";
 import {
   removeAvatar, uploadAvatar, type AvatarWho,
 } from "../studioApi";
-import { providerLabel, type ChatSettings, type LlmProfileInfo, type ProviderInfo } from "../studioApi";
-import { AddIcon, DeleteIcon, RefreshIcon } from "../../components/icons";
+import { type ChatSettings, type LlmProfileInfo } from "../studioApi";
+import MediaServicesPanel from "./MediaServicesPanel";
 import { api as panelApi } from "../../api";
 import type { ChatSearchStatus } from "../../types";
-
-interface Draft {
-  key: string;
-  baseUrl: string;
-}
 
 interface Feedback {
   tone: "ok" | "error" | "info";
@@ -27,7 +22,7 @@ type SectionId = "llm" | "providers" | "agent" | "chat" | "appearance";
 
 const SECTIONS: { key: SectionId; label: string }[] = [
   { key: "llm", label: "语言模型" },
-  { key: "providers", label: "媒体供应商" },
+  { key: "providers", label: "模型服务" },
   { key: "agent", label: "Agent 权限" },
   { key: "chat", label: "对话与上下文" },
   { key: "appearance", label: "外观" },
@@ -76,28 +71,9 @@ function searchProviderName(status: ChatSearchStatus): string {
     ?? status.provider;
 }
 
-const EMPTY_DRAFT: Draft = { key: "", baseUrl: "" };
-
-const KIND_LABEL: Record<string, string> = {
-  image: "图片", video: "视频", audio: "语音", text: "文本", unknown: "未知",
-};
-
-/// 拉取过的按 kind 统计；没拉过就用静态模型的 kind。
-function kindCounts(provider: ProviderInfo): Record<string, number> {
-  const list = provider.pulled && provider.pulled.length > 0
-    ? provider.pulled
-    : (provider.models ?? []).map((model) => ({ id: model.id, kind: model.kind }));
-  const counts: Record<string, number> = {};
-  for (const model of list) {
-    const kind = model.kind ?? "unknown";
-    counts[kind] = (counts[kind] ?? 0) + 1;
-  }
-  return counts;
-}
 
 export default function StudioSettingsPage() {
   const { api } = useStudio();
-  const [providers, setProviders] = useState<ProviderInfo[]>([]);
   const [services, setServices] = useState<LlmProfileInfo[]>([]);
   const [serviceNote, setServiceNote] = useState<Record<string, Feedback>>({});
   const [editId, setEditId] = useState<string | null>(null);
@@ -107,10 +83,8 @@ export default function StudioSettingsPage() {
   const [chatSettings, setChatSettings] = useState<ChatSettings | null>(null);
   const [savingChat, setSavingChat] = useState(false);
   const [loading, setLoading] = useState(true);
-  const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const [busy, setBusy] = useState<Record<string, boolean>>({});
   const [feedback, setFeedback] = useState<Record<string, Feedback>>({});
-  const [pulled, setPulled] = useState<Record<string, string>>({});
   const [section, setSection] = useState<SectionId>("llm");
   /// 聊天头像：裁剪对话框当前在给谁换；avatarBusy 防重复提交。
   const [cropping, setCropping] = useState<AvatarWho | null>(null);
@@ -124,12 +98,6 @@ export default function StudioSettingsPage() {
   const [timeoutDraft, setTimeoutDraft] = useState("20");
   const [savingPolicy, setSavingPolicy] = useState(false);
   const [policyNote, setPolicyNote] = useState<Feedback | null>(null);
-
-  const loadProviders = () =>
-    api
-      .get<ProviderInfo[]>("providers")
-      .then((list) => setProviders(Array.isArray(list) ? list : []))
-      .catch(() => setProviders([]));
 
   const loadServices = () =>
     api
@@ -161,11 +129,10 @@ export default function StudioSettingsPage() {
 
   useEffect(() => {
     Promise.all([
-      loadProviders(),
       loadServices(),
       api.get<ChatSettings>("chat/settings").catch(() => null),
     ])
-      .then(([, , settings]) => {
+      .then(([, settings]) => {
         setChatSettings(settings);
       })
       .finally(() => setLoading(false));
@@ -338,90 +305,12 @@ export default function StudioSettingsPage() {
     }
   };
 
-  const draftFor = (id: string): Draft => drafts[id] ?? EMPTY_DRAFT;
-
-  const setDraft = (id: string, patch: Partial<Draft>) =>
-    setDrafts((current) => ({ ...current, [id]: { ...(current[id] ?? EMPTY_DRAFT), ...patch } }));
-
   const setFeedbackFor = (id: string, value: Feedback | null) =>
     setFeedback((current) => {
       const next = { ...current };
       if (value) next[id] = value;
       else delete next[id];
       return next;
-    });
-
-  const run = async (id: string, task: () => Promise<void>) => {
-    setBusy((current) => ({ ...current, [id]: true }));
-    try {
-      await task();
-    } catch (error) {
-      setFeedbackFor(id, { tone: "error", text: `操作失败：${(error as Error).message}` });
-    } finally {
-      setBusy((current) => ({ ...current, [id]: false }));
-    }
-  };
-
-  const saveKey = (provider: ProviderInfo) =>
-    run(provider.id, async () => {
-      const draft = draftFor(provider.id);
-      if (!draft.key.trim()) {
-        setFeedbackFor(provider.id, { tone: "error", text: "先填 API Key" });
-        return;
-      }
-      await api.post("providers/keys", {
-        provider: provider.id,
-        key: draft.key.trim(),
-        baseUrl: draft.baseUrl.trim() || null,
-      });
-      setDraft(provider.id, EMPTY_DRAFT);
-      await loadProviders();
-      setFeedbackFor(provider.id, { tone: "ok", text: "已保存（只回显尾号）" });
-    });
-
-  const deleteKey = (provider: ProviderInfo, keyId: string) =>
-    run(provider.id, async () => {
-      await api.post("providers/keys/delete", { id: keyId });
-      await loadProviders();
-      setFeedbackFor(provider.id, { tone: "info", text: "已删除该密钥" });
-    });
-
-  const testProvider = (provider: ProviderInfo) =>
-    run(provider.id, async () => {
-      const result = await api.post<{ ok?: boolean; latencyMs?: number; hint?: string; error?: string }>(
-        "providers/test",
-        { provider: provider.id }
-      );
-      const ok = result.ok !== false;
-      setFeedbackFor(provider.id, {
-        tone: ok ? "ok" : "error",
-        text: ok
-          ? `连接正常${result.latencyMs ? ` · ${result.latencyMs}ms` : ""}${result.hint ? ` · ${result.hint}` : ""}`
-          : result.hint || result.error || "连接失败",
-      });
-    });
-
-  const pullModels = (provider: ProviderInfo) =>
-    run(provider.id, async () => {
-      const result = await api.get<{ source?: string; models?: { id: string; kind?: string }[] }>(
-        `providers/${provider.id}/models`
-      );
-      const models = result.models ?? [];
-      const counts: Record<string, number> = {};
-      for (const model of models) {
-        const kind = model.kind ?? "unknown";
-        counts[kind] = (counts[kind] ?? 0) + 1;
-      }
-      const breakdown = Object.entries(counts)
-        .filter(([kind]) => kind !== "unknown")
-        .map(([kind, count]) => `${KIND_LABEL[kind] ?? kind} ${count}`)
-        .join(" / ");
-      setPulled((current) => ({ ...current, [provider.id]: result.source ?? "static" }));
-      await loadProviders();
-      setFeedbackFor(provider.id, {
-        tone: "info",
-        text: `拉到 ${models.length} 个模型${breakdown ? `（${breakdown}）` : ""}，来源：${result.source ?? "static"}`,
-      });
     });
 
   if (loading) {
@@ -558,96 +447,20 @@ export default function StudioSettingsPage() {
       </section>
       )}
 
-      {/* 媒体供应商 */}
+      {/* 媒体供应商 / 语言模型：左列表 + 右详情，和聊天模型管理同一套用法 */}
       {section === "providers" && (
-      <section className="card studio-section">
-        <header className="studio-section-head">
-          <div>
-            <h3>媒体供应商</h3>
-            <p className="studio-muted">
-              图片 / 视频生成的 API Key 在这里配。密钥加密落盘，接口只回显尾号。
-            </p>
-          </div>
-        </header>
-
-        {providers.map((provider) => {
-          const draft = draftFor(provider.id);
-          const note = feedback[provider.id];
-          const keys = provider.keys ?? [];
-          const suffix = pulled[provider.id];
-          return (
-            <div className="studio-provider" key={provider.id}>
-              <div className="studio-provider-head">
-                <span className="studio-provider-name">{providerLabel(provider.id)}</span>
-                <span className={`studio-chip${provider.configured ? " is-on" : ""}`}>
-                  {provider.configured ? "已配置" : "未配置"}
-                </span>
-                <span className="studio-chip">{(provider.capabilities ?? []).join(" / ") || "无声明能力"}</span>
-                <span className="studio-chip">
-                  {(provider.pulled && provider.pulled.length > 0
-                    ? provider.pulled.length
-                    : (provider.models ?? []).length)} 个模型
-                </span>
-                {Object.entries(kindCounts(provider))
-                  .filter(([kind]) => kind !== "unknown")
-                  .map(([kind, count]) => (
-                    <span className="studio-chip" key={kind}>
-                      {KIND_LABEL[kind] ?? kind} {count}
-                    </span>
-                  ))}
-                {suffix && <span className="studio-chip">目录：{suffix}</span>}
-                <span className="spacer" />
-                <button className="btn btn-text" disabled={busy[provider.id]} onClick={() => void testProvider(provider)}>
-                  <RefreshIcon size={15} /> 测试连接
-                </button>
-                <button className="btn btn-text" disabled={busy[provider.id]} onClick={() => void pullModels(provider)}>
-                  拉取模型
-                </button>
-              </div>
-
-              {keys.length > 0 && (
-                <div className="studio-key-list">
-                  {keys.map((key) => (
-                    <span className="studio-key" key={key.id}>
-                      <span className="studio-key-tail">{key.keyTail || "…"}</span>
-                      {key.baseUrl && <span className="studio-key-url">{key.baseUrl}</span>}
-                      <button
-                        className="studio-key-delete"
-                        title="删除该密钥"
-                        onClick={() => void deleteKey(provider, key.id)}
-                      >
-                        <DeleteIcon size={13} />
-                      </button>
-                    </span>
-                  ))}
-                </div>
-              )}
-
-              <div className="studio-key-form">
-                <input
-                  className="studio-input"
-                  type="password"
-                  autoComplete="new-password"
-                  placeholder="API Key"
-                  value={draft.key}
-                  onChange={(event) => setDraft(provider.id, { key: event.target.value })}
-                />
-                <input
-                  className="studio-input"
-                  placeholder="Base URL（可空，走供应商默认）"
-                  value={draft.baseUrl}
-                  onChange={(event) => setDraft(provider.id, { baseUrl: event.target.value })}
-                />
-                <button className="btn btn-raised" disabled={busy[provider.id]} onClick={() => void saveKey(provider)}>
-                  <AddIcon size={15} /> 保存密钥
-                </button>
-              </div>
-
-              {note && <div className={`studio-note is-${note.tone}`}>{note.text}</div>}
+        <section className="card studio-section studio-media-section">
+          <header className="studio-section-head">
+            <div>
+              <h3>模型服务</h3>
+              <p className="studio-muted">
+                语言与媒体服务放在同一个管理器里：左栏选服务，右栏看连接与模型。
+                媒体 key 统一存在面板，Studio 启动时继承。
+              </p>
             </div>
-          );
-        })}
-      </section>
+          </header>
+          <MediaServicesPanel api={api} />
+        </section>
       )}
 
       {/* 对话与上下文 */}

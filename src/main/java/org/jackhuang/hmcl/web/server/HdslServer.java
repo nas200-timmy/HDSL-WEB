@@ -453,6 +453,9 @@ public final class HdslServer {
         context.addServlet(new ServletHolder(new DoctorApiServlet()), "/api/doctor");
         context.addServlet(new ServletHolder(new BootstrapApiServlet(taskService)), "/api/bootstrap/*");
         context.addServlet(new ServletHolder(new AccountsApiServlet(eventBus)), "/api/accounts/*");
+        // 媒体服务与 key 的唯一后端：图片/视频供应商目录、密钥池、服务分组。
+        context.addServlet(new ServletHolder(new org.jackhuang.hmcl.web.media.MediaApiServlet()),
+                "/api/media/*");
         // Panel chat: REST commands/history/upload; token deltas ride /ws.
         // No chat module, no servlet: `/api/chat/*` then falls through to the
         // generic 404 instead of answering from a half-initialized store.

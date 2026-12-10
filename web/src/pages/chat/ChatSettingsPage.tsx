@@ -486,6 +486,30 @@ function ProvidersPanel({
   const [probeBusy, setProbeBusy] = useState(false);
   const [chatTest, setChatTest] = useState<ChatChatTest | null>(null);
   const [chatTestBusy, setChatTestBusy] = useState(false);
+  /// 厂商 → 媒体能力（图片/视频/语音），只用于在标签上提示「这家也能出图/出片」。
+  const [mediaByVendor, setMediaByVendor] = useState<Record<string, string[]>>({});
+
+  useEffect(() => {
+    let cancelled = false;
+    void api.mediaProviders().then(({ services }) => {
+      if (cancelled) return;
+      const next: Record<string, string[]> = {};
+      for (const group of services) {
+        const mediaCaps = group.capabilities.filter((cap) =>
+          cap === "image" || cap === "video" || cap === "audio");
+        if (mediaCaps.length === 0) continue;
+        for (const account of group.llm) {
+          next[account.vendor] = mediaCaps;
+        }
+      }
+      setMediaByVendor(next);
+    }).catch(() => {
+      // 媒体目录不可用不影响聊天设置。
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     if (new URLSearchParams(window.location.search).get("add") === "1") {
@@ -659,7 +683,14 @@ function ProvidersPanel({
             >
               <span className="chat-provider-avatar">{providerLetter(item)}</span>
               <span className="chat-provider-text">
-                <span className="chat-provider-name">{item.label || item.name}</span>
+                <span className="chat-provider-name">
+                  {item.label || item.name}
+                  {(mediaByVendor[item.vendor] ?? []).map((cap) => (
+                    <span className={`chat-provider-media ${cap}`} key={cap} title="这家厂商也能用于媒体生成（在 Studio 里配置）">
+                      {cap === "image" ? "图片" : cap === "video" ? "视频" : "语音"}
+                    </span>
+                  ))}
+                </span>
                 <span className="chat-provider-sub">{item.vendor} · {modelCount(item)} 个模型</span>
               </span>
               <span

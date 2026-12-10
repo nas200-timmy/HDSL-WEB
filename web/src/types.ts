@@ -1864,3 +1864,57 @@ export interface ChatTurnOutcome {
   userMessage?: ChatMessage;
   assistantMessage?: ChatMessage;
 }
+
+// ============ 媒体服务管理（面板 /api/media/*）============
+
+/** 一个媒体供应商下保存的密钥；只回显尾号。 */
+export interface MediaServiceKey {
+  id: string;
+  label: string;
+  keyTail: string;
+  baseUrl?: string | null;
+  /** panel = 用户保存；account = 从面板账户继承（不可删） */
+  source?: "panel" | "account" | string;
+  removable?: boolean;
+}
+
+export interface MediaServiceModel {
+  id: string;
+  kind: "image" | "video" | "audio" | "text" | "unknown" | string;
+  version?: string;
+  unitCents?: number;
+  unit?: string;
+  /** static = 内置目录；cloud = 从供应商实时拉取 */
+  source?: string;
+}
+
+/** 媒体供应商（Studio 的 provider id，如 minimax-image / fal）。 */
+export interface MediaServiceProvider {
+  id: string;
+  label: string;
+  capabilities: string[];
+  configured: boolean;
+  keys: MediaServiceKey[];
+  models: MediaServiceModel[];
+}
+
+/** 服务组里的语言账户（只读展示，编辑仍在面板账户页）。 */
+export interface MediaServiceAccount {
+  id: string;
+  vendor: string;
+  label: string;
+  baseUrl?: string | null;
+  model?: string | null;
+  maskedKey?: string | null;
+  models?: ChatModelInfo[];
+}
+
+/** 左列表的一项：同一厂商的语言账户 + 媒体供应商。 */
+export interface MediaServiceGroup {
+  id: string;
+  label: string;
+  capabilities: string[];
+  demo?: boolean;
+  llm: MediaServiceAccount[];
+  media: MediaServiceProvider[];
+}

@@ -178,6 +178,110 @@ public final class PanelAccounts {
         return parsePeers(getJson(panelBaseUrl, instanceId, launchToken, "/peers").toString());
     }
 
+    /// One media-provider key as the panel hands it over. `id` is Studio's
+    /// provider id (`minimax-image`, `fal`, …).
+    public record MediaKey(String id, String apiKey, String baseUrl) {}
+
+    /// Whether a handoff JSON carries the media section at all. An old panel
+    /// does not, and then Studio keeps its historical account-derived seeding.
+    public static boolean hasMediaProviders(String json) {
+        try {
+            JsonObject root = JsonParser.parseString(json).getAsJsonObject();
+            return root.has("mediaProviders");
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    public static List<MediaKey> parseMediaProviders(String json) throws Exception {
+        JsonObject root = JsonParser.parseString(json).getAsJsonObject();
+        JsonArray array = root.has("mediaProviders")
+                ? root.getAsJsonArray("mediaProviders") : new JsonArray();
+        List<MediaKey> out = new ArrayList<>();
+        for (var element : array) {
+            if (!element.isJsonObject()) continue;
+            JsonObject item = element.getAsJsonObject();
+            String id = text(item, "id");
+            String key = text(item, "apiKey");
+            if (id == null || key == null || key.isBlank()) continue;
+            out.add(new MediaKey(id, key, text(item, "baseUrl")));
+        }
+        return out;
+    }
+
+    public static List<MediaKey> fetchMedia(String panelBaseUrl, String instanceId,
+                                            String launchToken) throws Exception {
+        return parseMediaProviders(
+                getJson(panelBaseUrl, instanceId, launchToken, "/media-providers").toString());
+    }
+
+    /// A key source for [ProviderKeys] that keeps the panel authoritative.
+    ///
+    /// <p>The handoff gives the first snapshot; a save in the panel settings is
+    /// picked up on the next generation after [ttlMillis] without restarting the
+    /// instance. A failed refresh keeps the previous snapshot, so a blip does
+    /// not take keys away.
+    public static org.hdsl.studio.provider.ProviderKeys.Remote mediaKeySource(
+            @Nullable String panelBaseUrl, @Nullable String instanceId,
+            @Nullable String launchToken, List<MediaKey> initial, long ttlMillis) {
+        java.util.concurrent.ConcurrentHashMap<String, org.hdsl.studio.provider.ProviderKeys.Resolved>
+                cache = new java.util.concurrent.ConcurrentHashMap<>();
+        for (MediaKey key : initial) {
+            cache.putIfAbsent(key.id(), new org.hdsl.studio.provider.ProviderKeys.Resolved(
+                    key.apiKey(), key.baseUrl()));
+        }
+        java.util.concurrent.atomic.AtomicLong fetchedAt =
+                new java.util.concurrent.atomic.AtomicLong(System.currentTimeMillis());
+        Object lock = new Object();
+        return provider -> {
+            if (panelBaseUrl != null && instanceId != null
+                    && System.currentTimeMillis() - fetchedAt.get() > ttlMillis) {
+                synchronized (lock) {
+                    if (System.currentTimeMillis() - fetchedAt.get() > ttlMillis) {
+                        try {
+                            List<MediaKey> fresh = fetchMedia(panelBaseUrl, instanceId, launchToken);
+                            cache.clear();
+                            for (MediaKey key : fresh) {
+                                cache.putIfAbsent(key.id(),
+                                        new org.hdsl.studio.provider.ProviderKeys.Resolved(
+                                                key.apiKey(), key.baseUrl()));
+                            }
+                        } catch (Exception e) {
+                            org.hdsl.studio.server.Log.warn(
+                                    "[studio] panel media keys refresh failed: " + e.getMessage());
+                        } finally {
+                            fetchedAt.set(System.currentTimeMillis());
+                        }
+                    }
+                }
+            }
+            return cache.get(provider);
+        };
+    }
+
+    /// Pushes the instance's pre-panel key table into the panel. Idempotent by
+    /// key value, so every managed start can call it.
+    public static void migrateMediaKeys(String panelBaseUrl, String instanceId,
+                                        String launchToken,
+                                        List<org.hdsl.studio.provider.ProviderKeys.Stored> keys)
+            throws Exception {
+        if (keys.isEmpty()) return;
+        JsonArray array = new JsonArray();
+        for (var key : keys) {
+            JsonObject item = new JsonObject();
+            item.addProperty("provider", key.provider());
+            item.addProperty("apiKey", key.apiKey());
+            if (key.baseUrl() != null) item.addProperty("baseUrl", key.baseUrl());
+            if (key.label() != null) item.addProperty("label", key.label());
+            item.addProperty("createdAt", key.createdAt());
+            array.add(item);
+        }
+        JsonObject body = new JsonObject();
+        body.add("keys", array);
+        requestJson("POST", panelBaseUrl, instanceId, launchToken,
+                "/media-providers/migrate", body);
+    }
+
     public static List<Peer> parsePeers(String json) throws Exception {
         JsonObject root = JsonParser.parseString(json).getAsJsonObject();
         JsonArray array = root.has("peers") ? root.getAsJsonArray("peers") : new JsonArray();

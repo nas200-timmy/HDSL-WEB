@@ -54,7 +54,8 @@ ComfyUI；Studio 只把它的 loopback 地址接成供应商（§4.6），重活
 |---|---|---|
 | 身份 | 登录、会话、开发者守卫（`scope=all` 时连读都要提权） | 不再有自己的登录页；managed 下只认 loopback + 启动令牌 |
 | 语言模型账户 | **单一事实来源**：账户列表、key、base_url、默认模型 | 启动时继承面板账户（内存态，不落盘），用它们编排 |
-| 媒体供应商 key | 不参与 | **自己管**：图片/视频/音频供应商的 key、base_url、模型目录 |
+| 媒体供应商 key | **单一事实来源**：图片/视频供应商目录、key 池、base_url
+（`/api/media/*`） | 启动时继承；只保留调用实现与 standalone 本地回退 |
 | TLS | 面板终止 TLS（ACME / 上传证书） | managed 下不关心 TLS；独立后端调试时可自签 |
 | 端口与入口 | 分配端口、反代 `/i/<id>/api/*`、给出打开地址 `/studio/<id>` | 只听 `127.0.0.1:<port>` |
 | 实例生命周期 | 安装、启动、停止、升级、日志 | 进程内优雅退出（SIGTERM：取消队列、落盘、关库） |
@@ -296,8 +297,9 @@ public interface JobHandle {
 - 同 capability **多供应商路由**：主失败自动切次
 - 供应商健康：成功率 / 延迟 / 队列长度，后台定时探
 
-**媒体 key 由 Studio 自己管**（`provider_key`，AES-GCM 落盘，只回显尾号）。
-语言模型 key **不在这里**——见 §0.3。
+**媒体 key 由面板统一持有**（`launcher-settings.json` 的 `mediaProviderKeys`，
+只回显尾号；设置页 `/api/media/*` 增删）。Studio 在 managed 模式下通过启动交接
+拿到 key，`provider_key` 只在 standalone / 老面板时作为本地回退与迁移来源——见 §0.3。
 
 ### 4.2 语言模型
 
@@ -312,7 +314,9 @@ public interface JobHandle {
    **写进子进程的 stdin 后立即关闭**（`HDSL_STUDIO_HANDOFF=1`）；
 2. Studio 启动时读一次 stdin，把账户注册成 `panel:<id>` 的内存 profile，
    `LlmService` 优先解析它们；**不走网络、不落盘、不进环境变量、不进日志**；
-3. 媒体供应商 key 也从这段 JSON 播种（Token Plan → 视频，百炼 → 图片）；
+3. 媒体供应商 key 也在这段 JSON 的 `mediaProviders` 里下发（面板按服务组解析：
+   Token Plan → 视频，百炼 → 图片，MiniMax 同一 key 接图片与视频）；Studio
+   生成时先问面板，面板没有该供应商才回退本地 `provider_key`；
 4. 只有老面板（没有交接）才回退到 loopback 请求
    `/internal/studio/accounts`；该兜底用 `HttpsURLConnection` 并只对这一次请求
    关闭主机名校验（面板证书签给域名，而连接地址是 127.0.0.1）。
@@ -476,7 +480,7 @@ character(id, project_id, name, description,
 prompt_template(id, scene, name, body, builtin, created_at)
 
 provider_key(id, provider, label, key_enc, key_tail, base_url,
-             priority, balance_cache, status, created_at)   -- 媒体 key（§4.1）
+             priority, balance_cache, status, created_at)   -- 本地回退/迁移（§4.1）
 llm_key / llm_service(...)                     -- 过渡期：§4.2 目标后只剩 base_url+model
 usage(id, owner_id, provider, model, kind, units, unit_price, amount, created_at)
 audit(id, owner_id, action, subject, detail_json, ip, created_at)
@@ -534,7 +538,7 @@ Studio 的接口都挂在实例挂载点下（面板反代）：
 | `GET/POST` | `prompts` | 模板库 |
 | `GET` | `export` | zip：命名模板 + 标识选项 |
 | `GET` | `providers`、`POST providers/{id}/test` | 供应商、模型、价格、连通性 |
-| `GET/POST` | `providers/{id}/keys` | 媒体密钥池（只回尾号） |
+| `GET/POST` | `providers/{id}/keys` | 本地回退密钥池（managed 用面板 `/api/media/*`） |
 | `GET` | `llm/services` | 语言模型服务（内置 + 自定义） |
 | `POST` | `llm/services/models` | 拉取/读缓存模型列表 |
 | `GET` | `llm/models/caps?service=` | 能力标签（models.dev） |

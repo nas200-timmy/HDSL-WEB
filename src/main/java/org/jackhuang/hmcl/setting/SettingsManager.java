@@ -238,6 +238,10 @@ public final class SettingsManager {
         /// The suppliers added by address, in the order they were added.
         private @Nullable java.util.List<VendorSnapshot> vendors;
 
+        /// Image/video provider keys owned by the panel (one row per saved key).
+        @SerializedName("mediaProviderKeys")
+        private @Nullable java.util.List<MediaProviderKeySnapshot> mediaProviderKeys;
+
         /// Which account the launcher uses, by its key. Written to the snapshot because a choice with
         /// no field here is a choice that silently reverts on the next start — the trap that lost
         /// seventeen settings once already.
@@ -400,6 +404,12 @@ public final class SettingsManager {
                 String id, String displayName, String apiKeyEnv, String api, String baseUrl) {
         }
 
+        /// One image/video provider key as it is stored.
+        private record MediaProviderKeySnapshot(
+                String provider, String apiKey, @Nullable String baseUrl,
+                @Nullable String label, long createdAt) {
+        }
+
         /// Captures the current settings into a serialisable snapshot.
         ///
         /// @param settings the settings to capture
@@ -423,6 +433,10 @@ public final class SettingsManager {
             snapshot.vendors = settings.getCustomVendors().stream()
                     .map(vendor -> new VendorSnapshot(vendor.id(), vendor.displayName(),
                             vendor.apiKeyEnv(), vendor.api(), vendor.baseUrl()))
+                    .toList();
+            snapshot.mediaProviderKeys = settings.getMediaProviderKeys().stream()
+                    .map(key -> new MediaProviderKeySnapshot(key.provider(), key.apiKey(),
+                            key.baseUrl(), key.label(), key.createdAt()))
                     .toList();
             snapshot.nodeSource = settings.nodeSource().id();
             snapshot.selectedInstance = new java.util.LinkedHashMap<>(settings.getSelectedInstance());
@@ -524,6 +538,16 @@ public final class SettingsManager {
                             vendor.apiKeyEnv() == null ? "" : vendor.apiKeyEnv(),
                             vendor.api() == null ? org.jackhuang.hmcl.dsh.DshVendor.APIS.get(0) : vendor.api(),
                             vendor.baseUrl(), false));
+                }
+            }
+            if (mediaProviderKeys != null) {
+                for (MediaProviderKeySnapshot key : mediaProviderKeys) {
+                    if (key.provider() == null || key.apiKey() == null || key.apiKey().isBlank()) {
+                        continue;
+                    }
+                    settings.getMediaProviderKeys().add(new MediaProviderKey(
+                            key.provider(), key.apiKey(), key.baseUrl(), key.label(),
+                            key.createdAt()));
                 }
             }
             if (nodeSource != null) {

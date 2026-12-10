@@ -84,6 +84,8 @@ import type {
   ChatChatTest,
   ChatVisionTest,
   ChatTurnOutcome,
+  MediaServiceGroup,
+  MediaServiceProvider,
 } from "./types";
 import { encryptPassword } from "./passwordCrypto";
 import {
@@ -1600,6 +1602,28 @@ export const api = {
         jsonInit("POST", {}),
       ),
   },
+
+  // ---------- 媒体服务（面板唯一后端） ----------
+
+  mediaProviders: () =>
+    request<{ services: MediaServiceGroup[] }>("/api/media/providers"),
+
+  addMediaKey: (provider: string, body: { key: string; baseUrl?: string | null; label?: string | null }) =>
+    request<{ ok: boolean }>(
+      `/api/media/providers/${encodeURIComponent(provider)}/keys`,
+      jsonInit("POST", body),
+    ),
+
+  deleteMediaKey: (provider: string, id: string) =>
+    request<{ ok: boolean }>(
+      `/api/media/providers/${encodeURIComponent(provider)}/keys/${encodeURIComponent(id)}`,
+      { method: "DELETE" },
+    ),
+
+  mediaModels: (provider: string) =>
+    request<{ provider: string; source: string; models: MediaServiceProvider["models"] }>(
+      `/api/media/providers/${encodeURIComponent(provider)}/models`,
+    ),
 };
 
 /// GET /api/transcode/feature：转码功能开关、媒体根与运行参数。

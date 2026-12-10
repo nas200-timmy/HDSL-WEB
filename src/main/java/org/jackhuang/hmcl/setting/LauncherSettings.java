@@ -193,6 +193,9 @@ public final class LauncherSettings {
     /// The suppliers this machine has been told about, beside the ones the launcher offers.
     private final List<DshVendor> customVendors = new ArrayList<>();
 
+    /// Image/video provider keys. The panel owns these; Studio reads them at launch.
+    private final List<MediaProviderKey> mediaProviderKeys = new ArrayList<>();
+
     /// Which account the launcher uses, by its key, or empty.
     private String activeAccountKey = "";
 
@@ -633,6 +636,14 @@ public final class LauncherSettings {
     /// @return the list
     public List<DshAccount> getAccounts() {
         return accounts;
+    }
+
+    /// Returns the image/video provider keys. The list is mutable; the panel API
+    /// saves after every change.
+    ///
+    /// @return the list
+    public List<MediaProviderKey> getMediaProviderKeys() {
+        return mediaProviderKeys;
     }
 
     /// Returns the suppliers this machine has been told about.
