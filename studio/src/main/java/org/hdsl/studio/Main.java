@@ -202,8 +202,14 @@ public final class Main {
                             "https://cn-beijing.maas.qianwenaiapi.com");
                 }
                 if (minimaxSource != null) {
-                    seedMediaKey(mediaKeys, "minimax-image", minimaxSource.apiKey(),
-                            hostOf(minimaxSource.baseUrl(), "https://api.minimax.cn"));
+                    String minimaxBase = hostOf(minimaxSource.baseUrl(), "https://api.minimax.cn");
+                    seedMediaKey(mediaKeys, "minimax-image", minimaxSource.apiKey(), minimaxBase);
+                    // Coding Plan / Go 套餐不含视频，继承过来只会 2068；
+                    // 纯 API（payg）账户默认有视频权益，直接把同一个 key 也接给视频。
+                    String vendor = minimaxSource.vendor() == null ? "" : minimaxSource.vendor();
+                    if (!vendor.toLowerCase(java.util.Locale.ROOT).contains("coding-plan")) {
+                        seedMediaKey(mediaKeys, "minimax", minimaxSource.apiKey(), minimaxBase);
+                    }
                 }
                 Log.info("[studio] inherited " + accounts.size() + " panel account(s)");
             }

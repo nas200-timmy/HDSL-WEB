@@ -34,8 +34,8 @@ class PresetVideoProviderTest {
 
     @Test
     void minimaxVideoModelsStayHiddenUntilAKeyIsConfigured() throws Exception {
-        // 面板继承的 Go / 入门 Token Plan 没有视频权益，Main 只播种
-        // minimax-image；此时视频预设不能列模型，否则用户选中就 2068。
+        // Coding Plan / Go 没有视频权益，Main 只播种 minimax-image；此时视频预设
+        // 不能列模型，否则用户选中就 2068。纯 API（payg）账户会同时播种视频。
         PresetVideoProvider minimax = new PresetVideoProvider(
                 PresetVideoProvider.Style.MINIMAX, keys);
         assertTrue(minimax.models().isEmpty(), "没有视频 key 时不应列 MiniMax 视频模型");
@@ -45,6 +45,18 @@ class PresetVideoProviderTest {
 
         // 其它预设不受影响：没有 key 也照常列模型（用户要先看到才能去配 key）。
         assertFalse(new PresetVideoProvider(PresetVideoProvider.Style.ARK, keys).models().isEmpty());
+    }
+
+    @Test
+    void minimaxVideoSchemaOnlyOffersSixOrTenSeconds() throws Exception {
+        keys.add("minimax", "sk-video-test", null, "用户自己配置");
+        var models = new PresetVideoProvider(PresetVideoProvider.Style.MINIMAX, keys).models();
+        assertFalse(models.isEmpty());
+        var duration = models.get(0).inputSchema()
+                .getAsJsonObject("properties").getAsJsonObject("duration");
+        assertEquals(6, duration.get("default").getAsInt());
+        assertEquals(2, duration.getAsJsonArray("enum").size());
+        assertTrue(duration.getAsJsonArray("enum").toString().contains("10"));
     }
 
     @Test
