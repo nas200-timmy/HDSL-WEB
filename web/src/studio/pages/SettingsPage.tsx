@@ -7,8 +7,8 @@ import { AvatarCropDialog } from "../../pages/chat/AvatarCropDialog";
 import {
   removeAvatar, uploadAvatar, type AvatarWho,
 } from "../studioApi";
-import { type ChatSettings, type LlmProfileInfo } from "../studioApi";
-import MediaServicesPanel from "./MediaServicesPanel";
+import { type ChatSettings } from "../studioApi";
+import ModelServicesPanel from "./ModelServicesPanel";
 import { api as panelApi } from "../../api";
 import type { ChatSearchStatus } from "../../types";
 
@@ -18,10 +18,9 @@ interface Feedback {
 }
 
 /// 设置分区。左侧二级列表直接切分区，不再是「点了往下滚」的跳转。
-type SectionId = "llm" | "providers" | "agent" | "chat" | "appearance";
+type SectionId = "providers" | "agent" | "chat" | "appearance";
 
 const SECTIONS: { key: SectionId; label: string }[] = [
-  { key: "llm", label: "语言模型" },
   { key: "providers", label: "模型服务" },
   { key: "agent", label: "Agent 权限" },
   { key: "chat", label: "对话与上下文" },
@@ -74,18 +73,11 @@ function searchProviderName(status: ChatSearchStatus): string {
 
 export default function StudioSettingsPage() {
   const { api } = useStudio();
-  const [services, setServices] = useState<LlmProfileInfo[]>([]);
-  const [serviceNote, setServiceNote] = useState<Record<string, Feedback>>({});
-  const [editId, setEditId] = useState<string | null>(null);
-  const [editKey, setEditKey] = useState("");
-  const [editModel, setEditModel] = useState("");
-  const [editBase, setEditBase] = useState("");
   const [chatSettings, setChatSettings] = useState<ChatSettings | null>(null);
   const [savingChat, setSavingChat] = useState(false);
   const [loading, setLoading] = useState(true);
-  const [busy, setBusy] = useState<Record<string, boolean>>({});
   const [feedback, setFeedback] = useState<Record<string, Feedback>>({});
-  const [section, setSection] = useState<SectionId>("llm");
+  const [section, setSection] = useState<SectionId>("providers");
   /// 聊天头像：裁剪对话框当前在给谁换；avatarBusy 防重复提交。
   const [cropping, setCropping] = useState<AvatarWho | null>(null);
   const [avatarBusy, setAvatarBusy] = useState(false);
@@ -98,12 +90,6 @@ export default function StudioSettingsPage() {
   const [timeoutDraft, setTimeoutDraft] = useState("20");
   const [savingPolicy, setSavingPolicy] = useState(false);
   const [policyNote, setPolicyNote] = useState<Feedback | null>(null);
-
-  const loadServices = () =>
-    api
-      .get<LlmProfileInfo[]>("llm/services")
-      .then((list) => setServices(Array.isArray(list) ? list : []))
-      .catch(() => setServices([]));
 
   const loadPolicy = () =>
     api
@@ -128,13 +114,9 @@ export default function StudioSettingsPage() {
       .catch(() => setAudit([]));
 
   useEffect(() => {
-    Promise.all([
-      loadServices(),
-      api.get<ChatSettings>("chat/settings").catch(() => null),
-    ])
-      .then(([, settings]) => {
-        setChatSettings(settings);
-      })
+    api.get<ChatSettings>("chat/settings")
+      .then((settings) => setChatSettings(settings))
+      .catch(() => setChatSettings(null))
       .finally(() => setLoading(false));
   }, [api]);
 
@@ -229,82 +211,6 @@ export default function StudioSettingsPage() {
     void savePolicy({ timeoutSeconds: seconds });
   };
 
-  const testService = async (service: LlmProfileInfo) => {
-    setBusy((current) => ({ ...current, [`llm:${service.id}`]: true }));
-    try {
-      const result = await api.post<{ ok?: boolean; latencyMs?: number; reply?: string }>(
-        "llm/services/test",
-        { id: service.id }
-      );
-      setServiceNote((current) => ({
-        ...current,
-        [service.id]: {
-          tone: "ok",
-          text: `连接正常${result.latencyMs ? ` · ${result.latencyMs}ms` : ""}${
-            result.reply ? ` · 回复「${result.reply.slice(0, 8)}」` : ""
-          }`,
-        },
-      }));
-    } catch (error) {
-      setServiceNote((current) => ({
-        ...current,
-        [service.id]: { tone: "error", text: `测试失败：${(error as Error).message}` },
-      }));
-    } finally {
-      setBusy((current) => ({ ...current, [`llm:${service.id}`]: false }));
-    }
-  };
-
-  const openService = (service: LlmProfileInfo) => {
-    setEditId(service.id);
-    setEditKey("");
-    setEditModel(service.model ?? "");
-    setEditBase(service.baseUrl ?? "");
-  };
-
-  const saveService = async (service: LlmProfileInfo) => {
-    setBusy((current) => ({ ...current, [`svc:${service.id}`]: true }));
-    try {
-      if (editKey.trim()) {
-        await api.post("llm/keys", {
-          profile: service.id,
-          key: editKey.trim(),
-          baseUrl: editBase.trim() || null,
-          model: editModel.trim() || null,
-        });
-      } else {
-        await api.post("llm/model", {
-          profile: service.id,
-          model: editModel.trim(),
-          baseUrl: editBase.trim() || null,
-        });
-      }
-      setServiceNote((current) => ({ ...current, [service.id]: { tone: "ok", text: "已保存" } }));
-      setEditId(null);
-      await loadServices();
-    } catch (error) {
-      setServiceNote((current) => ({
-        ...current,
-        [service.id]: { tone: "error", text: `保存失败：${(error as Error).message}` },
-      }));
-    } finally {
-      setBusy((current) => ({ ...current, [`svc:${service.id}`]: false }));
-    }
-  };
-
-  const deleteService = async (service: LlmProfileInfo) => {
-    if (!window.confirm(`删除 ${service.label || service.id} 的本地 key？`)) return;
-    try {
-      await api.post("llm/keys/delete", { profile: service.id });
-      await loadServices();
-    } catch (error) {
-      setServiceNote((current) => ({
-        ...current,
-        [service.id]: { tone: "error", text: `删除失败：${(error as Error).message}` },
-      }));
-    }
-  };
-
   const setFeedbackFor = (id: string, value: Feedback | null) =>
     setFeedback((current) => {
       const next = { ...current };
@@ -347,106 +253,6 @@ export default function StudioSettingsPage() {
       </StudioSecondary>
 
       <div className="studio-settings">
-      {/* 语言模型（继承自面板） */}
-      {section === "llm" && (
-      <section className="card studio-section">
-        <header className="studio-section-head">
-          <div>
-            <h3>语言模型（继承自面板）</h3>
-            <p className="studio-muted">
-              账户与 key 统一在面板里管理，Studio 启动时继承；这里可以测试连通性。
-            </p>
-          </div>
-          <a className="btn btn-text" href="/accounts" target="_blank" rel="noreferrer">
-            管理面板账户
-          </a>
-        </header>
-
-        {services.length === 0 ? (
-          <div className="studio-empty">
-            面板还没有可用账户。到面板「账户」里添加后，重启 Studio 实例即可继承。
-          </div>
-        ) : (
-          <div className="studio-list">
-            {services.map((service) => {
-              const fromPanel = service.panel ?? service.id.startsWith("panel:");
-              return (
-                <div className="studio-row studio-row-block" key={service.id}>
-                  <div className="studio-row-main">
-                    <span className="studio-row-title">
-                      {service.label || service.id}
-                      {fromPanel && <span className="studio-chip">面板</span>}
-                      {!service.configured && <span className="studio-chip">未配置</span>}
-                    </span>
-                    <span className="studio-row-sub">
-                      {service.baseUrl || "默认端点"} · {service.model || "默认模型"}
-                    </span>
-                    {serviceNote[service.id] && (
-                      <span className={`studio-note is-${serviceNote[service.id].tone}`}>
-                        {serviceNote[service.id].text}
-                      </span>
-                    )}
-                    {editId === service.id && (
-                      <div className="studio-svc-editor">
-                        <input
-                          className="studio-input"
-                          placeholder="API Key（留空则只改模型）"
-                          value={editKey}
-                          onChange={(event) => setEditKey(event.target.value)}
-                        />
-                        <input
-                          className="studio-input"
-                          placeholder="模型 id"
-                          value={editModel}
-                          onChange={(event) => setEditModel(event.target.value)}
-                        />
-                        <input
-                          className="studio-input"
-                          placeholder="Base URL（可空）"
-                          value={editBase}
-                          onChange={(event) => setEditBase(event.target.value)}
-                        />
-                        <button
-                          className="btn btn-primary"
-                          disabled={busy[`svc:${service.id}`]}
-                          onClick={() => void saveService(service)}
-                        >
-                          保存
-                        </button>
-                        <button className="btn btn-text" onClick={() => setEditId(null)}>
-                          取消
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                  <span className="studio-row-side">
-                    <span className="studio-key-tail">{service.keyTail || "—"}</span>
-                    {!fromPanel && (
-                      <button className="btn btn-text" onClick={() => openService(service)}>
-                        {service.configured ? "编辑" : "配置"}
-                      </button>
-                    )}
-                    {!fromPanel && service.configured && (
-                      <button className="btn btn-text" onClick={() => void deleteService(service)}>
-                        删除
-                      </button>
-                    )}
-                    <button
-                      className="btn btn-text"
-                      disabled={busy[`llm:${service.id}`] || !service.configured}
-                      onClick={() => void testService(service)}
-                    >
-                      测试连接
-                    </button>
-                  </span>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </section>
-      )}
-
       {/* 模型服务：直接复用聊天模型管理的布局与交互 */}
       {section === "providers" && (
         <section className="card studio-section">
@@ -454,12 +260,12 @@ export default function StudioSettingsPage() {
             <div>
               <h3>模型服务</h3>
               <p className="studio-muted">
-                和聊天设置里的模型服务同一套界面：左栏选服务，右栏看连接与模型。
-                媒体 key 存在面板，Studio 启动时继承。
+                和聊天设置里的模型服务同一套界面：左栏选厂商，右栏看连接与全部模型。
+                语言账户与媒体 key 都由面板持有，Studio 启动时继承。
               </p>
             </div>
           </header>
-          <MediaServicesPanel api={api} />
+          <ModelServicesPanel api={api} />
         </section>
       )}
 

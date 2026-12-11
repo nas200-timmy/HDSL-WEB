@@ -3671,38 +3671,26 @@
 }
 
 /* ===== 设置 → 模型服务 =====
-   主体故意直接用 chat.css 的 chat-provider-* / chat-settings-* / chat-model-*
-   （见 MediaServicesPanel），这里只补设置页特有的外壳和媒体类型徽标。 */
+   主体直接用 chat.css 的 chat-provider-* / chat-settings-* / chat-model-*；
+   这里只补「一个厂商一个条目」需要的连接行、密钥 chip 和类型标签。 */
 
-.studio-media-page {
+.studio-model-services {
   display: flex;
   flex-direction: column;
   min-width: 0;
 }
 
-.studio-media-toolbar {
+.studio-service-toolbar {
   display: flex;
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
-}
-
-.studio-media-toolbar .chat-settings-tabs {
-  flex: 1 1 auto;
   margin-bottom: 8px;
 }
 
-.studio-media-toolbar .chat-settings-hint {
-  margin: 0 0 8px;
-  max-width: 52ch;
-}
-
-.studio-media-toolbar .btn {
-  white-space: nowrap;
-}
-
-.studio-media-page .chat-providers {
-  min-height: 380px;
+.studio-service-toolbar .chat-settings-hint {
+  margin: 0;
+  max-width: 62ch;
 }
 
 .studio-media-demo {
@@ -3716,37 +3704,61 @@
   line-height: 15px;
 }
 
-.studio-media-keys {
+.studio-service-connection {
   display: flex;
+  align-items: center;
+  gap: 8px;
   flex-wrap: wrap;
-  gap: 6px;
-  margin-bottom: 10px;
+  padding: 8px 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--monet-outline-variant) 55%, transparent);
 }
 
-.studio-media-key {
+.studio-service-connection:last-of-type {
+  border-bottom: none;
+}
+
+.studio-service-connection-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 0 1 200px;
+}
+
+.studio-service-connection-main .chat-provider-sub.is-warn {
+  color: var(--monet-error);
+}
+
+.studio-service-keys {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-width: 0;
+}
+
+.studio-service-key {
   display: inline-flex;
   align-items: center;
   gap: 5px;
 }
 
-.studio-media-key-used {
+.studio-service-key-used {
   color: var(--monet-primary);
   font-size: 10px;
 }
 
-.studio-media-key-source {
+.studio-service-key-source {
   opacity: 0.75;
 }
 
-.studio-media-key-host {
-  max-width: 160px;
+.studio-service-key-host {
+  max-width: 150px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  opacity: 0.65;
+  opacity: 0.6;
 }
 
-.studio-media-key-del {
+.studio-service-key-del {
   display: inline-flex;
   align-items: center;
   padding: 0;
@@ -3756,28 +3768,44 @@
   cursor: pointer;
 }
 
-.studio-media-key-del:hover {
+.studio-service-key-del:hover {
   color: var(--monet-error);
 }
 
-.studio-media-kinds {
-  display: flex;
-  gap: 2px;
+.studio-service-addkey {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--monet-outline-variant);
 }
 
-.studio-media-kind {
+.studio-service-addkey .chat-settings-form-grid {
+  margin-top: 8px;
+}
+
+.studio-service-kinds {
+  display: flex;
+  gap: 2px;
+  flex-wrap: wrap;
+}
+
+.studio-service-kind {
   padding: 3px 8px;
   border-radius: 10px;
   font-size: 11px;
 }
 
-.studio-media-kind.active {
+.studio-service-kind.active {
   border-color: var(--monet-primary);
   color: var(--monet-primary);
   background: color-mix(in srgb, var(--monet-primary-container) 24%, transparent);
 }
 
-/* 媒体模型类型：沿用聊天的 chat-cap-badge 形状，只换语义色。 */
+/* 模型类型标签：形状沿用 chat-cap-badge，语言用主色，媒体用各自的语义色。 */
+.chat-cap-badge.language {
+  background: var(--monet-primary-container);
+  color: var(--monet-on-primary-container);
+}
+
 .chat-cap-badge.image {
   background: color-mix(in srgb, #2e7d32 16%, var(--monet-surface-container-high));
   color: #2e7d32;
@@ -3794,11 +3822,18 @@
 }
 
 @media (max-width: 760px) {
-  .studio-media-toolbar .chat-settings-hint {
+  .studio-service-toolbar .chat-settings-hint {
     display: none;
   }
 
-  .studio-media-page .chat-providers {
-    min-height: 0;
+  .studio-service-connection-main {
+    flex-basis: 100%;
+  }
+}
+
+@media (max-width: 960px) {
+  /* 厂商列表在窄屏会堆到详情上方：给列表一个上限，别把详情顶到屏幕外。 */
+  .studio-model-services .chat-provider-items {
+    max-height: 320px;
   }
 }

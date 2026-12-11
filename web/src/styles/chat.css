@@ -3994,25 +3994,3 @@
     padding-right: 5px;
   }
 }
-
-/* 厂商也能做媒体生成时的只读提示（聊天选择器仍然只列语言模型） */
-.chat-provider-media {
-  margin-left: 5px;
-  padding: 0 5px;
-  border-radius: 999px;
-  border: 1px solid var(--monet-outline-variant);
-  font-size: 10px;
-  font-weight: 400;
-  color: var(--monet-on-surface-variant);
-  vertical-align: 1px;
-}
-
-.chat-provider-media.image {
-  color: #2e7d32;
-  border-color: color-mix(in srgb, #2e7d32 40%, transparent);
-}
-
-.chat-provider-media.video {
-  color: #1565c0;
-  border-color: color-mix(in srgb, #1565c0 40%, transparent);
-}
