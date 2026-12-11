@@ -3670,353 +3670,135 @@
   font-size: 12px;
 }
 
-/* ===== 模型服务管理器（设置 → 媒体供应商）===== */
+/* ===== 设置 → 模型服务 =====
+   主体故意直接用 chat.css 的 chat-provider-* / chat-settings-* / chat-model-*
+   （见 MediaServicesPanel），这里只补设置页特有的外壳和媒体类型徽标。 */
 
-.studio-media-section {
-  min-height: 0;
+.studio-media-page {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
 }
 
 .studio-media-toolbar {
   display: flex;
   align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  margin-bottom: 12px;
-}
-
-.studio-media-mode {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 12px;
-  border-radius: 999px;
-  border: 1px solid var(--monet-outline-variant);
-  background: transparent;
-  color: var(--monet-on-surface-variant);
-  font-size: 13px;
-}
-
-.studio-media-mode.is-active {
-  border-color: var(--monet-primary);
-  color: var(--monet-primary);
-  background: color-mix(in srgb, var(--monet-primary-container) 22%, transparent);
-}
-
-.studio-media-radio {
-  font-size: 12px;
-  line-height: 1;
-}
-
-.studio-media-layout {
-  display: flex;
-  gap: 16px;
-  min-height: 0;
-}
-
-.studio-media-list {
-  width: 260px;
-  min-width: 220px;
-  flex: none;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding-right: 12px;
-  border-right: 1px solid var(--monet-outline-variant);
-}
-
-.studio-media-search {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 9px;
-  border-radius: 6px;
-  border: 1px solid var(--monet-outline-variant);
-  background: var(--monet-surface-container-lowest);
-}
-
-.studio-media-search.compact {
-  padding: 4px 8px;
-  width: 180px;
-}
-
-.studio-media-search input {
-  flex: 1;
-  min-width: 0;
-  border: none;
-  outline: none;
-  background: transparent;
-  color: inherit;
-  font-size: 13px;
-}
-
-.studio-media-items {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  overflow-y: auto;
-  min-height: 0;
-}
-
-.studio-media-item {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  padding: 7px 8px;
-  border-radius: 6px;
-  border: 1px solid transparent;
-  text-align: left;
-  background: transparent;
-  color: inherit;
-}
-
-.studio-media-item:hover {
-  background: var(--monet-on-surface-variant-transparent-38);
-}
-
-.studio-media-item.is-active {
-  background: var(--monet-secondary-container-transparent-50);
-  border-color: color-mix(in srgb, var(--monet-primary) 30%, transparent);
-}
-
-.studio-media-avatar {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 26px;
-  height: 26px;
-  flex: none;
-  border-radius: 50%;
-  background: var(--monet-primary-container);
-  color: var(--monet-on-primary-container);
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.studio-media-avatar.large {
-  width: 38px;
-  height: 38px;
-  font-size: 15px;
-}
-
-.studio-media-text {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  flex: 1;
-}
-
-.studio-media-name {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 13px;
-  font-weight: 600;
-  min-width: 0;
-}
-
-.studio-media-sub {
-  font-size: 11px;
-  color: var(--monet-on-surface-variant);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.studio-media-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  flex: none;
-  background: var(--monet-outline-variant);
-}
-
-.studio-media-dot.is-ok {
-  background: var(--monet-primary);
-}
-
-.studio-media-detail {
-  flex: 1;
-  min-width: 0;
-}
-
-.studio-media-head {
-  display: flex;
-  align-items: center;
   gap: 10px;
   flex-wrap: wrap;
-  margin-bottom: 12px;
 }
 
-.studio-media-head-text {
-  min-width: 0;
+.studio-media-toolbar .chat-settings-tabs {
+  flex: 1 1 auto;
+  margin-bottom: 8px;
 }
 
-.studio-media-head-text h2 {
-  margin: 0;
-  font-size: 17px;
+.studio-media-toolbar .chat-settings-hint {
+  margin: 0 0 8px;
+  max-width: 52ch;
 }
 
-.studio-media-head-text p {
-  margin: 2px 0 0;
-  font-size: 12px;
+.studio-media-toolbar .btn {
+  white-space: nowrap;
+}
+
+.studio-media-page .chat-providers {
+  min-height: 380px;
+}
+
+.studio-media-demo {
+  margin-left: 5px;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--monet-surface-container-high);
   color: var(--monet-on-surface-variant);
+  font-size: 9px;
+  font-weight: 400;
+  line-height: 15px;
 }
 
-.studio-media-provider-head {
+.studio-media-keys {
   display: flex;
-  align-items: center;
-  gap: 8px;
   flex-wrap: wrap;
+  gap: 6px;
   margin-bottom: 10px;
 }
 
-.studio-media-provider-head .studio-media-name {
-  font-size: 14px;
-}
-
-.studio-media-hint {
-  margin-top: 8px;
-  font-size: 11px;
-  color: var(--monet-on-surface-variant);
-}
-
-.studio-media-empty {
-  padding: 12px 6px;
-  font-size: 12px;
-  color: var(--monet-on-surface-variant);
-}
-
-.studio-media-empty-detail {
-  display: flex;
-  flex-direction: column;
+.studio-media-key {
+  display: inline-flex;
   align-items: center;
-  justify-content: center;
-  gap: 6px;
-  min-height: 260px;
-  text-align: center;
-  color: var(--monet-on-surface-variant);
+  gap: 5px;
 }
 
-.studio-media-empty-detail h2 {
-  margin: 4px 0 0;
-  font-size: 16px;
-  color: var(--monet-on-surface);
+.studio-media-key-used {
+  color: var(--monet-primary);
+  font-size: 10px;
 }
 
-.studio-media-empty-detail p {
-  margin: 0;
-  font-size: 12px;
-  max-width: 360px;
+.studio-media-key-source {
+  opacity: 0.75;
 }
 
-.studio-media-empty-icon {
-  font-size: 26px;
-}
-
-.studio-model-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  margin: 14px 0 6px;
-}
-
-.studio-count {
-  font-size: 11px;
-  font-weight: 400;
-  color: var(--monet-on-surface-variant);
-}
-
-.studio-model-list {
-  display: flex;
-  flex-direction: column;
-}
-
-.studio-model-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 5px 6px;
-  border-radius: 4px;
-  border-bottom: 1px solid color-mix(in srgb, var(--monet-outline-variant) 45%, transparent);
-}
-
-.studio-model-row:hover {
-  background: var(--monet-on-surface-variant-transparent-38);
-}
-
-.studio-model-id {
-  flex: 1;
-  min-width: 0;
-  font-size: 12.5px;
-  white-space: nowrap;
+.studio-media-key-host {
+  max-width: 160px;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-.studio-model-meta {
-  font-size: 11px;
-  color: var(--monet-on-surface-variant);
   white-space: nowrap;
+  opacity: 0.65;
 }
 
-.studio-model-caps {
-  flex: none;
+.studio-media-key-del {
+  display: inline-flex;
+  align-items: center;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
 }
 
-.studio-kind-badge {
-  font-size: 10px;
-  padding: 1px 6px;
-  border-radius: 999px;
-  border: 1px solid var(--monet-outline-variant);
-  color: var(--monet-on-surface-variant);
-}
-
-.studio-kind-badge.image {
-  color: #2e7d32;
-  border-color: color-mix(in srgb, #2e7d32 45%, transparent);
-}
-
-.studio-kind-badge.video {
-  color: #1565c0;
-  border-color: color-mix(in srgb, #1565c0 45%, transparent);
-}
-
-.studio-kind-badge.audio {
-  color: #8e24aa;
-  border-color: color-mix(in srgb, #8e24aa 45%, transparent);
+.studio-media-key-del:hover {
+  color: var(--monet-error);
 }
 
 .studio-media-kinds {
   display: flex;
-  gap: 4px;
+  gap: 2px;
 }
 
 .studio-media-kind {
-  font-size: 11px;
   padding: 3px 8px;
-  border-radius: 999px;
-  border: 1px solid var(--monet-outline-variant);
-  background: transparent;
-  color: var(--monet-on-surface-variant);
+  border-radius: 10px;
+  font-size: 11px;
 }
 
-.studio-media-kind.is-active {
+.studio-media-kind.active {
   border-color: var(--monet-primary);
   color: var(--monet-primary);
+  background: color-mix(in srgb, var(--monet-primary-container) 24%, transparent);
+}
+
+/* 媒体模型类型：沿用聊天的 chat-cap-badge 形状，只换语义色。 */
+.chat-cap-badge.image {
+  background: color-mix(in srgb, #2e7d32 16%, var(--monet-surface-container-high));
+  color: #2e7d32;
+}
+
+.chat-cap-badge.video {
+  background: color-mix(in srgb, #1565c0 16%, var(--monet-surface-container-high));
+  color: #1565c0;
+}
+
+.chat-cap-badge.audio {
+  background: color-mix(in srgb, #8e24aa 16%, var(--monet-surface-container-high));
+  color: #8e24aa;
 }
 
 @media (max-width: 760px) {
-  .studio-media-layout {
-    flex-direction: column;
+  .studio-media-toolbar .chat-settings-hint {
+    display: none;
   }
 
-  .studio-media-list {
-    width: auto;
-    min-width: 0;
-    padding-right: 0;
-    border-right: none;
-    border-bottom: 1px solid var(--monet-outline-variant);
-    padding-bottom: 10px;
+  .studio-media-page .chat-providers {
+    min-height: 0;
   }
 }

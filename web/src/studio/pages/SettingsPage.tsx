@@ -447,15 +447,15 @@ export default function StudioSettingsPage() {
       </section>
       )}
 
-      {/* 媒体供应商 / 语言模型：左列表 + 右详情，和聊天模型管理同一套用法 */}
+      {/* 模型服务：直接复用聊天模型管理的布局与交互 */}
       {section === "providers" && (
-        <section className="card studio-section studio-media-section">
+        <section className="card studio-section">
           <header className="studio-section-head">
             <div>
               <h3>模型服务</h3>
               <p className="studio-muted">
-                语言与媒体服务放在同一个管理器里：左栏选服务，右栏看连接与模型。
-                媒体 key 统一存在面板，Studio 启动时继承。
+                和聊天设置里的模型服务同一套界面：左栏选服务，右栏看连接与模型。
+                媒体 key 存在面板，Studio 启动时继承。
               </p>
             </div>
           </header>
