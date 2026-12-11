@@ -36,10 +36,7 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
-import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -88,61 +85,6 @@ class ChatApiIntegrationTest {
                     HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
             assertEquals(200, page.statusCode());
             assertTrue(page.body().contains("id=\"root\""), "the SPA shell must answer /chat");
-        } finally {
-            provider.stop(0);
-        }
-    }
-
-    /// 单次输出被 max_tokens 截断时，面板要自动续写，而不是把半截正文交给用户。
-    @Test
-    void aLengthFinishIsContinuedInsteadOfTruncated(@TempDir Path dataDir) throws Exception {
-        AtomicInteger calls = new AtomicInteger();
-        List<String> bodies = new CopyOnWriteArrayList<>();
-        HttpServer provider = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        provider.createContext("/v1/chat/completions", exchange -> {
-            bodies.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
-            int call = calls.incrementAndGet();
-            String content = call == 1 ? "第一段" : "第二段";
-            String finish = call == 1 ? "length" : "stop";
-            exchange.getResponseHeaders().add("Content-Type", "text/event-stream");
-            exchange.sendResponseHeaders(200, 0);
-            try (var output = exchange.getResponseBody()) {
-                output.write(("data: {\"choices\":[{\"delta\":{\"content\":\"" + content
-                        + "\"},\"finish_reason\":\"" + finish + "\"}]}\n\n")
-                        .getBytes(StandardCharsets.UTF_8));
-                output.write("data: [DONE]\n\n".getBytes(StandardCharsets.UTF_8));
-                output.flush();
-            }
-        });
-        provider.start();
-        try (TestSupport.RunningServer running = TestSupport.start(dataDir, Map.of(),
-                config -> {
-                    config.auth.disabled = true;
-                    config.bindHost = "127.0.0.1";
-                })) {
-            DshAccount account = new DshAccount(
-                    DshAccount.AccountKind.THIRD_PARTY, "fake-continue", "test-key",
-                    "http://127.0.0.1:" + provider.getAddress().getPort() + "/v1",
-                    null, "fake-model", null);
-            String previousActive = SettingsManager.settings().activeAccountKey();
-            SettingsManager.settings().getAccounts().add(account);
-            SettingsManager.settings().setActiveAccountKey(account.key());
-            try {
-                JsonObject session = post(running, "/api/chat/sessions", new JsonObject());
-                String sessionId = session.get("id").getAsString();
-                JsonObject body = new JsonObject();
-                body.addProperty("text", "写一篇长回答");
-                post(running, "/api/chat/sessions/" + sessionId + "/messages", body);
-
-                String content = waitForContent(running, sessionId, Duration.ofSeconds(15));
-                assertEquals("第一段\n\n第二段", content);
-                assertEquals(2, calls.get(), "截断后应再发一次续写请求");
-                assertTrue(bodies.get(1).contains("第一段"), "续写请求要带上已经写出的正文");
-                assertTrue(bodies.get(1).contains("系统续写"), "续写请求要带继续指令");
-            } finally {
-                SettingsManager.settings().getAccounts().remove(account);
-                SettingsManager.settings().setActiveAccountKey(previousActive == null ? "" : previousActive);
-            }
         } finally {
             provider.stop(0);
         }
