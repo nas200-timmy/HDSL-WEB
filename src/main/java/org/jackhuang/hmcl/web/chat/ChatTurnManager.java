@@ -711,6 +711,15 @@ public final class ChatTurnManager {
         return store.assistant(session.assistantId());
     }
 
+    /// 模型声明的输出上限，兜一个 128K 的防呆天花板。能力表异常（0/负数）
+    /// 时退回 8192，避免发出一个必然被拒的 max_tokens。
+    static int defaultMaxTokens(int capabilityMaxOutput) {
+        if (capabilityMaxOutput <= 0) {
+            return 8_192;
+        }
+        return Math.min(capabilityMaxOutput, 131_072);
+    }
+
     private void start(ActiveTurn turn, List<ChatStore.Node> context) {
         workers.submit(() -> {
             turn.worker = Thread.currentThread();
@@ -730,10 +739,11 @@ public final class ChatTurnManager {
                 ensureToolResultPairs(messages);
                 ChatProtocol.ChatRequest request = new ChatProtocol.ChatRequest(
                         turn.resolved.model(), system, messages, turn.temperature,
-                        // 输出预算不能被 8192 截死：思考模型的 reasoning 也算在
-                        // max_tokens 里，长回答会在写完结论前被砍断。以能力表
-                        // 的输出上限为准，只兜一个 16K 的天花板。
-                        turn.maxTokens == null ? Math.min(turn.resolved.capability.maxOutput(), 16_384)
+                        // 输出预算以模型声明的上限为准。思考模型的 reasoning 也
+                        // 算在 max_tokens 里，任何人为的小上限都会让它在写完结论
+                        // 前停住。128K 只是防呆天花板：真到这一步才叫离谱。
+                        turn.maxTokens == null
+                                ? defaultMaxTokens(turn.resolved.capability.maxOutput())
                                 : turn.maxTokens,
                         turn.reasoningLevel, turn.resolved.reasoning, turn.tools,
                         turn.searchEnabled, turn.titleEnabled);
