@@ -782,6 +782,7 @@ export type WsEvent =
   | { type: "chat-tool"; sessionId: string; turnId: string; tool?: "search" | "scrape" | "read_link" | "deepseek_web_search" | string; query: string; status: "running" | "done" | "failed" | string; provider?: string; hits?: number; sources?: ChatSearchResult }
   | { type: "chat-sources"; sessionId: string; turnId: string; sources: ChatSearchHit[] }
   | { type: "chat-title"; sessionId: string; turnId: string; title: string }
+  | { type: "chat-continue"; sessionId: string; turnId: string; attempt: number }
   | { type: "chat-turn-finished"; sessionId: string; turnId: string; messageId: string; status: string; finishReason: string; input?: number; output?: number }
   | { type: "chat-error"; sessionId: string; turnId: string; code: string; message: string; retryable: boolean }
   | { type: "chat-sessions-changed" | "chat-assistants-changed" | "chat-settings-changed" | "chat-backups-changed"; sessionId?: string };

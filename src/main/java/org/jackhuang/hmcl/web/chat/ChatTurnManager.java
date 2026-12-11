@@ -97,6 +97,16 @@ public final class ChatTurnManager {
     /// 每个会话最近一次是否开着联网搜索：重新生成/编辑时沿用，免得「重新生成就不搜了」。
     private final Map<String, Boolean> searchSessions = new ConcurrentHashMap<>();
     private static final int MAX_TOOL_ROUNDS = 3;
+    /// 输出被 max_tokens 截断时自动续写的次数。每次续写都是一次独立请求，
+    /// 所以模型单次输出上限不再是正文的硬上限；两次足够让 8K 模型写完长答案，
+    /// 又不至于把一次提问放大成无底洞。
+    private static final int MAX_CONTINUATIONS = 2;
+    private static final String CONTINUE_PROMPT =
+            "（系统续写）上一条回答因输出长度上限被截断。请从断点处直接继续，"
+                    + "不要重复已经写过的内容，不要重新开头，也不要解释截断这件事。";
+    private static final String EMPTY_CONTINUE_PROMPT =
+            "（系统续写）上一次请求的输出预算全部用在了思考上，没有产生正文。"
+                    + "请直接给出最终回答，不要再展开思考。";
     /// DeepSeek 在 OpenAI 兼容模式下偶尔把工具调用写成 DSML 文本，而不是 tool_calls JSON。
     /// 这里做一个最小兼容：识别、转成 ToolCall、并从正文里删掉，避免把调用指令当答案存下来。
     /// The tag is `calls` in DeepSeek's examples but `tool_calls` in what
@@ -813,6 +823,42 @@ public final class ChatTurnManager {
                 }
                 boolean empty = turn.content.toString().isBlank();
                 if (calls.isEmpty()) {
+                    boolean truncated = isTruncated(turn.finishReason);
+                    if (truncated && turn.continuations < MAX_CONTINUATIONS) {
+                        // 单次 max_tokens 被 reasoning 吃光时，正文会在结论前停住。
+                        // 面板不拦这种模型，而是把已经写出的部分当 assistant 消息，
+                        // 再发一次「从断点继续」：模型单次输出上限不再是正文硬上限。
+                        turn.continuations++;
+                        if (turn.continuationBase == null) {
+                            turn.continuationBase = new ArrayList<>(messages);
+                        }
+                        if (!empty) {
+                            // 续写之间留一个段落分隔，前端和落盘内容都连续。
+                            text(turn, "\n\n");
+                        }
+                        messages.clear();
+                        messages.addAll(turn.continuationBase);
+                        if (!empty) {
+                            messages.add(new ChatProtocol.ChatMessage(
+                                    "assistant", turn.content.toString().stripTrailing(), List.of()));
+                        }
+                        messages.add(new ChatProtocol.ChatMessage("user",
+                                empty ? EMPTY_CONTINUE_PROMPT : CONTINUE_PROMPT, List.of()));
+                        turn.finishReason = null;
+                        // 续写阶段不再挂工具、搜索和标题：这是一次纯粹的补全请求。
+                        // 关掉思考也是同样的理由——预算要留给正文。
+                        turn.tools = List.of();
+                        turn.searchEnabled = false;
+                        turn.titleEnabled = false;
+                        turn.declaration = "";
+                        turn.reasoningLevel = "off";
+                        system = systemWithSearch(turn);
+                        JsonObject continueEvent = event("chat-continue", turn);
+                        continueEvent.addProperty("attempt", turn.continuations);
+                        publish(turn.sessionId, continueEvent);
+                        round--;
+                        continue;
+                    }
                     if (empty) {
                         error(turn, "empty_response",
                                 "模型没有返回可用的回答。请重试；如果使用了联网搜索，可改用 DeepSeek 官方预设。",
@@ -872,6 +918,16 @@ public final class ChatTurnManager {
                 }
             }
         }
+    }
+
+    /// 各协议的输出上限标记：OpenAI 用 `length`，Anthropic 用 `max_tokens`。
+    private static boolean isTruncated(@Nullable String reason) {
+        if (reason == null) {
+            return false;
+        }
+        return "length".equalsIgnoreCase(reason)
+                || "max_tokens".equalsIgnoreCase(reason)
+                || "max_output_tokens".equalsIgnoreCase(reason);
     }
 
     /// 系统提示 = 助手自己的提示 + 搜索能力声明 + 预搜结果。三段都是可选的。
@@ -2509,6 +2565,10 @@ public final class ChatTurnManager {
         volatile InputStream upstream;
         volatile Thread worker;
         volatile String finishReason;
+        /// 自动续写次数，防止单次提问无限拉长。
+        volatile int continuations;
+        /// 第一次续写前的对话副本：后续续写都以它为基底，避免 assistant 段重复累积。
+        @Nullable List<ChatProtocol.ChatMessage> continuationBase;
         volatile long lastFlush;
         volatile long lastSnapshot;
         volatile int seq;
