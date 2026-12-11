@@ -730,7 +730,10 @@ public final class ChatTurnManager {
                 ensureToolResultPairs(messages);
                 ChatProtocol.ChatRequest request = new ChatProtocol.ChatRequest(
                         turn.resolved.model(), system, messages, turn.temperature,
-                        turn.maxTokens == null ? Math.min(turn.resolved.capability.maxOutput(), 8192)
+                        // 输出预算不能被 8192 截死：思考模型的 reasoning 也算在
+                        // max_tokens 里，长回答会在写完结论前被砍断。以能力表
+                        // 的输出上限为准，只兜一个 16K 的天花板。
+                        turn.maxTokens == null ? Math.min(turn.resolved.capability.maxOutput(), 16_384)
                                 : turn.maxTokens,
                         turn.reasoningLevel, turn.resolved.reasoning, turn.tools,
                         turn.searchEnabled, turn.titleEnabled);

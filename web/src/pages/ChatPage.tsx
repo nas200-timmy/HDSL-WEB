@@ -567,6 +567,9 @@ export function ChatPage() {
         return;
       }
       if (event.type === "chat-turn-finished") {
+        if (event.finishReason === "length") {
+          toast("error", "输出达到模型上限，回答可能被截断；重试或换用输出上限更高的模型。");
+        }
         finishedTurns.current.add(event.turnId);
         if (finishedTurns.current.size > 40) {
           finishedTurns.current = new Set(Array.from(finishedTurns.current).slice(-20));
