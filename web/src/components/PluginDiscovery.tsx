@@ -66,8 +66,6 @@ export function specOf(plugin: PluginCatalogItem): string | null {
 /// "未声明"——市场的做法一样，藏起来只会让人以为没有这个插件。
 export function PluginDiscovery({ instanceId, instanceVersion, installed }: Props) {
   const [catalog, setCatalog] = useState<PluginCatalogItem[] | null>(null);
-  /// 面板 jar 自带的第一方插件：不经过 registry，离线可用，所以单独列在最上面。
-  const [firstParty, setFirstParty] = useState<{ packageName: string; version: string }[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState("");
@@ -92,24 +90,7 @@ export function PluginDiscovery({ instanceId, instanceVersion, installed }: Prop
 
   useEffect(() => {
     void load();
-    void api
-      .firstPartyPlugins()
-      .then((r) => setFirstParty(r.plugins ?? []))
-      .catch(() => setFirstParty([]));
   }, [load]);
-
-  const installFirstParty = async (packageName: string) => {
-    setBusy(packageName);
-    try {
-      const r = await api.installFirstPartyPlugin(instanceId, packageName);
-      void seedTasks();
-      toast("success", `已提交「${packageName}」的安装任务（${r.taskId}）`);
-    } catch (e) {
-      toast("error", `安装失败：${errMsg(e)}`);
-    } finally {
-      setBusy(null);
-    }
-  };
 
   const installedSet = useMemo(() => new Set(installed), [installed]);
 
@@ -247,25 +228,6 @@ export function PluginDiscovery({ instanceId, instanceVersion, installed }: Prop
           刷新目录
         </button>
       </div>
-
-      {firstParty.length > 0 && (
-        <div className="card" style={{ display: "flex", alignItems: "center", gap: 8, padding: 10, flexWrap: "wrap" }}>
-          <span style={{ fontSize: 12, fontWeight: 600 }}>面板自带（离线可用）</span>
-          {firstParty.map((plugin) => (
-            <button
-              key={plugin.packageName}
-              className="btn btn-outline ripple-host"
-              style={{ height: 26 }}
-              disabled={installedSet.has(plugin.packageName) || busy === plugin.packageName}
-              onClick={() => void installFirstParty(plugin.packageName)}
-            >
-              {installedSet.has(plugin.packageName)
-                ? `已装 ${plugin.version}`
-                : `安装 ${plugin.packageName.split("/").pop()} ${plugin.version}`}
-            </button>
-          ))}
-        </div>
-      )}
 
       {loading && !catalog ? (
         <div className="card" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(260px, 1fr))", gap: 10, padding: 12 }}>

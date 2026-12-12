@@ -25,6 +25,16 @@ import { errMsg, isTerminalTaskState, isWaitingApproval, normState } from "../ut
 const TGZ_RE = /\.(tgz|tar\.gz)$/i;
 const MAX_PLUGIN_SIZE = 50 * 1024 * 1024;
 
+/// profile 里声明的安装来源：`file:` 是面板自带或本地包，`github:`/URL 是仓库，其余是 npm。
+/// 以前这里把包名再拼一遍（`"%s（npm 包）"`），副标题与标题完全重复，等于没写来源。
+function sourceLabel(declared: string | undefined): string {
+  const spec = declared ?? "";
+  if (spec.startsWith("file:")) return "本地包（面板自带或手动安装）";
+  if (spec.startsWith("github:") || spec.startsWith("git+") || spec.startsWith("git:")) return "Git 仓库";
+  if (spec.includes("://")) return "归档地址（tarball）";
+  return "npm 包";
+}
+
 function taskStateLabel(state: string): string {
   if (isWaitingApproval(state)) return "等待审批";
   const s = normState(state);
@@ -52,7 +62,8 @@ export function InstancePluginsPanel({ instance }: { instance: Instance }) {
   const id = instance.id;
 
   const [plugins, setPlugins] = useState<InstalledPlugin[] | null>(null);
-  const [bundles, setBundles] = useState<InstalledPlugin[]>([]);
+  /// profile 的 `dsh.profile.bundles`：只有包名，版本不在这里（版本在安装树里）。
+  const [bundles, setBundles] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState("");
@@ -83,10 +94,36 @@ export function InstancePluginsPanel({ instance }: { instance: Instance }) {
   /// 已装插件里哪些有能在当前版本上跑的新版
   const [updates, setUpdates] = useState<Record<string, string>>({});
 
+  /// 面板 jar 自带的第一方插件：不走 registry，装它们不需要网络。
+  /// 放在工具栏里「从文件安装 / 从 URL 安装」旁边——它们是同一个问题的第三个来源。
+  const [firstParty, setFirstParty] = useState<{ packageName: string; version: string }[]>([]);
+  const [firstPartyBusy, setFirstPartyBusy] = useState<string | null>(null);
+
   /** 本面板发起的任务 id，用于进度展示与审批定位 */
   const [tracked, setTracked] = useState<string[]>([]);
 
   const installed = normState(instance.state) !== "NOT_INSTALLED";
+
+  useEffect(() => {
+    void api
+      .firstPartyPlugins()
+      .then((r) => setFirstParty(r.plugins ?? []))
+      .catch(() => setFirstParty([]));
+  }, []);
+
+  const installFirstParty = async (packageName: string) => {
+    setFirstPartyBusy(packageName);
+    try {
+      const r = await api.installFirstPartyPlugin(id, packageName);
+      track(r.taskId);
+      toast("success", `已提交「${packageName}」的安装任务（${r.taskId}）`);
+      window.setTimeout(() => void load(), 3000);
+    } catch (e) {
+      toast("error", `安装失败：${errMsg(e)}`);
+    } finally {
+      setFirstPartyBusy(null);
+    }
+  };
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -427,6 +464,30 @@ export function InstancePluginsPanel({ instance }: { instance: Instance }) {
               <DownloadIcon size={20} />
               {I18N["dsh.instance.plugins.add.url"]}
             </button>
+            {firstParty.map((plugin) => {
+              const short = plugin.packageName.split("/").pop() ?? plugin.packageName;
+              const has = (plugins ?? []).some((p) => p.name === plugin.packageName);
+              return (
+                <button
+                  key={plugin.packageName}
+                  className="tool-btn ripple-host"
+                  title={
+                    has
+                      ? `${plugin.packageName} ${plugin.version} 已在这个 profile 里`
+                      : `${plugin.packageName} ${plugin.version}：面板自带，离线可装`
+                  }
+                  disabled={has || firstPartyBusy !== null}
+                  onClick={() => void installFirstParty(plugin.packageName)}
+                >
+                  <Package2Icon size={20} />
+                  {firstPartyBusy === plugin.packageName
+                    ? "正在提交…"
+                    : has
+                      ? `${short} 已装`
+                      : `装 ${short} ${plugin.version}`}
+                </button>
+              );
+            })}
           </>
         )}
         <span className="spacer" />
@@ -570,7 +631,7 @@ export function InstancePluginsPanel({ instance }: { instance: Instance }) {
                         )}
                       </span>
                       <span className="tlli-subtitle">
-                        {I18N["dsh.instance.plugins.source"].replace("%s", p.name)}
+                        {sourceLabel(p.version)}
                         {p.active === false && p.requiresDsh
                           ? ` · 要求 dsh ${p.requiresDsh}，本实例 ${instance.version}`
                           : ""}
@@ -625,20 +686,18 @@ export function InstancePluginsPanel({ instance }: { instance: Instance }) {
               运行时捆绑
             </div>
           )}
-          {bundles.map((p) => (
-            <div className="tlli" key={`bundle-${p.name}`} style={{ cursor: "default", padding: "8px 12px" }}>
+          {bundles.map((name) => (
+            <div className="tlli" key={`bundle-${name}`} style={{ cursor: "default", padding: "8px 12px" }}>
               <span className="tlli-graphic">
                 <ExtensionIcon size={32} />
               </span>
               <span className="tlli-text">
                 <span className="tlli-title">
-                  {p.name}
-                  <span className="tag plain">内置</span>
+                  {name}
                 </span>
-                <span className="tlli-subtitle">{p.name}（npm 包）</span>
-              </span>
-              <span className="tag" style={{ flex: "none" }}>
-                {p.version}
+                <span className="tlli-subtitle">
+                  运行时捆绑：随 profile 一起启动，版本由 dsh 安装决定（这里读不到，不进已安装列表）
+                </span>
               </span>
             </div>
           ))}

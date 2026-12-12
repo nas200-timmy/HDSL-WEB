@@ -466,7 +466,9 @@ export const api = {
     request<{ plugins: PluginCatalogItem[] }>(`/api/plugins/catalog${refresh ? "?refresh=1" : ""}`),
 
   instancePlugins: (id: string) =>
-    request<{ plugins: InstalledPlugin[]; bundles: InstalledPlugin[] }>(`/api/instances/${id}/plugins`),
+    // `bundles` is the profile's `dsh.profile.bundles`: package names only, no version — the
+    // versions live in the installation, not the profile.
+    request<{ plugins: InstalledPlugin[]; bundles: string[] }>(`/api/instances/${id}/plugins`),
 
   installPlugins: (id: string, specs: string[]) =>
     request<{ taskId: string }>(`/api/instances/${id}/plugins/install`, jsonInit("POST", { specs })),

@@ -725,6 +725,30 @@ export function InstanceDetailPage() {
                   />
                 </span>
               </div>
+              {/* 版本锁跟它锁的东西放在一起：实例管理页才是「这个实例钉在哪个 dsh」的地方，
+                  详情页只是只读快照。换版本仍在「自动安装」页，锁只决定能不能换。 */}
+              <div className="comp-row">
+                <span className="comp-label">dsh 版本</span>
+                <span className="comp-value" style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                  <span className="mono" style={{ fontSize: 12 }}>{instance.version}</span>
+                  <span className={`tag ${instance.versionLock ? "running" : "plain"}`}>
+                    {instance.versionLock ? "已锁定" : "未锁"}
+                  </span>
+                  <button
+                    className={`switch ${instance.versionLock ? "on" : ""}`}
+                    role="switch"
+                    aria-checked={instance.versionLock === true}
+                    aria-label="版本锁"
+                    disabled={lockBusy}
+                    onClick={() => void toggleLock(!instance.versionLock)}
+                  />
+                  <span style={{ fontSize: 12, color: "var(--monet-on-surface-variant)", lineHeight: 1.6 }}>
+                    {instance.versionLock
+                      ? `锁定在 ${instance.version}：换版本要先解锁`
+                      : "允许换版本；换版本会先预演，不兼容的插件会被停用并在插件页留一条待办"}
+                  </span>
+                </span>
+              </div>
               <div className="comp-row">
                 <span className="comp-label">{I18N["dsh.install.home"]}</span>
                 <span className="comp-value">
@@ -939,28 +963,7 @@ export function InstanceDetailPage() {
                 <StateBadge state={instance.state} />
               </span>
             </div>
-            <div className="comp-row">
-              <span className="comp-label">版本锁</span>
-              <span className="comp-value" style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                <span className={`tag ${instance.versionLock ? "running" : "plain"}`}>
-                  {instance.versionLock ? "已锁定" : "未锁"}
-                </span>
-                <span style={{ fontSize: 12, color: "var(--monet-on-surface-variant)" }}>
-                  {instance.versionLock
-                    ? `锁定在 ${instance.version}：换版本要先解锁；解锁后换版本仍会先预演`
-                    : "允许换版本；换完不兼容的插件会被自动停用，并在插件页留一条待办"}
-                </span>
-                <span style={{ flex: 1 }} />
-                <button
-                  className={`switch ${instance.versionLock ? "on" : ""}`}
-                  role="switch"
-                  aria-checked={instance.versionLock === true}
-                  aria-label="版本锁"
-                  disabled={lockBusy}
-                  onClick={() => void toggleLock(!instance.versionLock)}
-                />
-              </span>
-            </div>
+            {/* 版本锁在「管理」页：那里才是改实例属性（含 dsh 版本）的地方，详情页只读。 */}
             <div className="comp-row">
               <span className="comp-label">{I18N["dsh.install.home"]}</span>
               <span className="comp-value">
