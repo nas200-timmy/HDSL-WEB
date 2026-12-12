@@ -248,6 +248,90 @@ class PluginApiTest {
         return null;
     }
 
+    /// 停用只写补丁层的一行：依赖还在、文件还在，只有加载结果变了；再打开就还原。
+    ///
+    /// 两条边界在这里一起钉住：没有加载行的包必须**先**报告 `switchable=false`，
+    /// 而不是等用户点了才收到 409；手写的注释与 `!!js` 表达式在开关前后必须一字不变。
+    @Test
+    void disablingAPluginTouchesOnlyItsPatchRow() throws Exception {
+        assumePluginTooling();
+        try (TestSupport.RunningServer running = startServer()) {
+            HttpClient client = TestSupport.client();
+            String base = running.baseUrl();
+            String id = createInstance(client, base, "toggle");
+            DshInstance instance = DshInstanceManager.find(id);
+            NodeDshStub.installPluginCapable(instance, false);
+
+            String name = "@acme/widget";
+            String nameless = "@acme/config-only";
+            Path profile = instance.homeDirectory().resolve("profiles").resolve(instance.profile());
+            Files.createDirectories(profile.resolve("node_modules").resolve(name));
+            Files.createDirectories(profile.resolve("node_modules").resolve(nameless));
+            Files.writeString(profile.resolve("package.json"),
+                    "{\"dependencies\":{\"" + name + "\":\"1.0.0\",\"" + nameless + "\":\"1.0.0\"}}");
+            Files.writeString(profile.resolve("node_modules").resolve(name).resolve("package.json"),
+                    "{\"name\":\"" + name + "\",\"version\":\"1.0.0\"}");
+            Files.writeString(profile.resolve("node_modules").resolve(name).resolve("cordis.patch.yml"),
+                    """
+                    - insert:
+                        - id: widget-sidebar
+                          name: "@acme/widget"
+                    """);
+            Files.writeString(profile.resolve("node_modules").resolve(nameless).resolve("package.json"),
+                    "{\"name\":\"" + nameless + "\",\"version\":\"1.0.0\"}");
+
+            // The person's own rows: a comment and an expression the loader accepts and a
+            // re-emit would destroy.
+            Path patch = profile.resolve("cordis.patch.yml");
+            String handwritten = "# 手写：不要动我\n- id: tuned\n  config:\n    x: !!js ctx.y\n";
+            Files.writeString(patch, handwritten);
+
+            JsonObject before = findPlugin(json(get(client, base + "/api/instances/" + id + "/plugins"))
+                    .getAsJsonArray("plugins"), name);
+            assertNotNull(before, "the package must be listed");
+            assertEquals(true, before.get("switchable").getAsBoolean(), before.toString());
+            assertEquals(true, before.get("enabled").getAsBoolean(), before.toString());
+
+            JsonObject configOnly = findPlugin(json(get(client, base + "/api/instances/" + id + "/plugins"))
+                    .getAsJsonArray("plugins"), nameless);
+            assertEquals(false, configOnly.get("switchable").getAsBoolean(),
+                    "a package with no loader rows has nothing to switch: " + configOnly);
+
+            HttpResponse<String> off = post(client, base + "/api/instances/" + id + "/plugins/enabled",
+                    "{\"package\":\"" + name + "\",\"enabled\":false}");
+            assertEquals(200, off.statusCode(), off.body());
+
+            String afterOff = Files.readString(patch);
+            assertTrue(afterOff.contains("- id: widget-sidebar\n  disabled: true\n"),
+                    "the switch must be one row in the patch layer: " + afterOff);
+            assertTrue(afterOff.startsWith(handwritten),
+                    "what the person wrote must survive verbatim: " + afterOff);
+            assertTrue(Files.exists(profile.resolve("node_modules").resolve(name).resolve("package.json")),
+                    "disabling must not delete the package");
+
+            JsonObject listed = findPlugin(json(get(client, base + "/api/instances/" + id + "/plugins"))
+                    .getAsJsonArray("plugins"), name);
+            assertEquals(false, listed.get("enabled").getAsBoolean(), listed.toString());
+            assertEquals(1, listed.get("disabledRows").getAsInt(), listed.toString());
+
+            HttpResponse<String> on = post(client, base + "/api/instances/" + id + "/plugins/enabled",
+                    "{\"package\":\"" + name + "\",\"enabled\":true}");
+            assertEquals(200, on.statusCode(), on.body());
+            assertEquals(handwritten, Files.readString(patch),
+                    "enabling must take back exactly what disabling wrote");
+
+            // A package that is not installed at all is a 404 before any write.
+            assertEquals(404, post(client, base + "/api/instances/" + id + "/plugins/enabled",
+                    "{\"package\":\"@acme/absent\",\"enabled\":false}").statusCode());
+            // And one that exists but declares no rows is refused with its own sentence.
+            HttpResponse<String> noRows = post(client, base + "/api/instances/" + id + "/plugins/enabled",
+                    "{\"package\":\"" + nameless + "\",\"enabled\":false}");
+            assertEquals(409, noRows.statusCode(), noRows.body());
+            assertTrue(json(noRows).get("error").getAsString().contains("loader rows"),
+                    noRows.body());
+        }
+    }
+
     // ------------------------------------------------------------- local upload --
 
     @Test

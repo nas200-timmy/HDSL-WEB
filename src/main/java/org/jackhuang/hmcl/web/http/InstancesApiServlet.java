@@ -46,6 +46,7 @@ import org.jackhuang.hmcl.dsh.DshVersionManager;
 import org.jackhuang.hmcl.setting.GameDirectory;
 import org.jackhuang.hmcl.setting.GameDirectoryManager;
 import org.jackhuang.hmcl.setting.SettingsManager;
+import org.jackhuang.hmcl.util.platform.Privileges;
 import org.jackhuang.hmcl.web.audit.AuditLog;
 import org.jackhuang.hmcl.web.auth.AuthFilter;
 import org.jackhuang.hmcl.web.auth.AuthService;
@@ -975,8 +976,68 @@ public final class InstancesApiServlet extends HttpServlet {
             case "remove" -> removePlugins(request, response, id);
             case "local" -> uploadLocalPlugin(request, response, id);
             case "first-party" -> installFirstPartyPlugin(request, response, id);
+            case "enabled" -> setPluginEnabled(request, response, id);
             default -> Json.error(response, HttpServletResponse.SC_NOT_FOUND, "not found");
         }
+    }
+
+    /// Switches one installed plugin on or off in the profile's own patch layer.
+    ///
+    /// This writes `cordis.patch.yml` and nothing else: the package stays in
+    /// `node_modules`, its dependency entry stays in `package.json`, and only the loader
+    /// stops mounting it. Nothing is deleted, so the switch is always reversible.
+    ///
+    /// The patch file belongs to the agent, not to this process, so the write is handed
+    /// back to the agent afterwards. Without that the next boot of the instance cannot read
+    /// a file the panel left owned by root — the same failure as the `cordis.yml` one, one
+    /// layer down.
+    private void setPluginEnabled(HttpServletRequest request, HttpServletResponse response, String id)
+            throws IOException, DshException {
+        JsonObject body = body(request, response);
+        if (body == null) {
+            return;
+        }
+        String name = body.has("package") && body.get("package").isJsonPrimitive()
+                ? body.get("package").getAsString() : null;
+        if (name == null || name.isBlank()) {
+            Json.error(response, HttpServletResponse.SC_BAD_REQUEST, "package is required");
+            return;
+        }
+        if (!body.has("enabled") || !body.get("enabled").isJsonPrimitive()
+                || !body.get("enabled").getAsJsonPrimitive().isBoolean()) {
+            Json.error(response, HttpServletResponse.SC_BAD_REQUEST, "enabled must be a boolean");
+            return;
+        }
+        boolean enabled = body.get("enabled").getAsBoolean();
+
+        DshInstance instance = DshInstanceManager.find(id);
+        if (instance == null) {
+            Json.error(response, HttpServletResponse.SC_NOT_FOUND, "instance not found");
+            return;
+        }
+        if (!DshVersionManager.isInstalled(instance)) {
+            Json.error(response, HttpServletResponse.SC_CONFLICT, "not installed");
+            return;
+        }
+        Path home = instance.homeDirectory();
+        if (!DshPluginInstaller.readDependencies(home, instance.profile()).containsKey(name)) {
+            Json.error(response, HttpServletResponse.SC_NOT_FOUND, "plugin not installed");
+            return;
+        }
+        try {
+            DshPluginPatch.setEnabled(home, instance.profile(), name, enabled);
+        } catch (DshException e) {
+            // "declares no loader rows that can be switched" is an answer, not a crash: a
+            // package may exist only to add configuration, and then there is nothing to switch.
+            Json.error(response, HttpServletResponse.SC_CONFLICT, e.getMessage());
+            return;
+        }
+        Privileges.handWrittenFile(DshPluginPatch.patchFile(home, instance.profile()), DshPaths.ROOT);
+
+        JsonObject result = new JsonObject();
+        result.addProperty("package", name);
+        result.addProperty("enabled", enabled);
+        Json.write(response, result);
     }
 
     /// The profile's declared plugins: every dependency, whether it made the
