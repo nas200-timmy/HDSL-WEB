@@ -332,6 +332,38 @@ class PluginApiTest {
         }
     }
 
+    /// 版本锁是面板对自己的约束：锁着的时候换版本的请求在**任何安装动作之前**就被拒，
+    /// 解锁之后同一个请求不再因为这个理由被拒。
+    @Test
+    void aLockedInstanceRefusesAVersionChangeBeforeTouchingAnything() throws Exception {
+        try (TestSupport.RunningServer running = startServer()) {
+            HttpClient client = TestSupport.client();
+            String base = running.baseUrl();
+            String id = createInstance(client, base, "locked");
+
+            assertEquals(false, json(get(client, base + "/api/instances/" + id))
+                    .get("versionLock").getAsBoolean(), "a new instance starts unlocked");
+
+            HttpResponse<String> locked = patch(client, base + "/api/instances/" + id,
+                    "{\"versionLock\":true}");
+            assertEquals(200, locked.statusCode(), locked.body());
+            assertEquals(true, json(locked).getAsJsonObject("instance")
+                    .get("versionLock").getAsBoolean());
+
+            HttpResponse<String> refused = post(client, base + "/api/instances/" + id + "/install",
+                    "{\"version\":\"0.2.0\"}");
+            assertEquals(409, refused.statusCode(), refused.body());
+            assertTrue(json(refused).get("error").getAsString().contains("version_locked"),
+                    "the refusal must say why: " + refused.body());
+
+            HttpResponse<String> unlocked = patch(client, base + "/api/instances/" + id,
+                    "{\"versionLock\":false}");
+            assertEquals(200, unlocked.statusCode(), unlocked.body());
+            assertEquals(false, json(unlocked).getAsJsonObject("instance")
+                    .get("versionLock").getAsBoolean());
+        }
+    }
+
     // ------------------------------------------------------------- local upload --
 
     @Test
@@ -845,6 +877,13 @@ class PluginApiTest {
 
     private static HttpResponse<String> get(HttpClient client, String url) throws Exception {
         return client.send(HttpRequest.newBuilder(URI.create(url)).GET().build(),
+                HttpResponse.BodyHandlers.ofString());
+    }
+
+    private static HttpResponse<String> patch(HttpClient client, String url, String body) throws Exception {
+        return client.send(HttpRequest.newBuilder(URI.create(url))
+                        .header("Content-Type", "application/json")
+                        .method("PATCH", HttpRequest.BodyPublishers.ofString(body)).build(),
                 HttpResponse.BodyHandlers.ofString());
     }
 

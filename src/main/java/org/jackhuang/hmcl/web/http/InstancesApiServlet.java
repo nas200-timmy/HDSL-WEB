@@ -29,14 +29,19 @@ import org.jackhuang.hmcl.dsh.DshBuildScripts;
 import org.jackhuang.hmcl.dsh.DshException;
 import org.jackhuang.hmcl.dsh.DshHomeMode;
 import org.jackhuang.hmcl.dsh.DshInstance;
+import org.jackhuang.hmcl.dsh.DshInstanceLock;
 import org.jackhuang.hmcl.dsh.DshInstanceManager;
 import org.jackhuang.hmcl.dsh.DshInstanceSettings;
 import org.jackhuang.hmcl.dsh.DshLocalPlugins;
 import org.jackhuang.hmcl.dsh.DshPackForge;
 import org.jackhuang.hmcl.dsh.DshPackInstaller;
 import org.jackhuang.hmcl.dsh.DshPaths;
+import org.jackhuang.hmcl.dsh.DshPackageRegistry;
 import org.jackhuang.hmcl.dsh.DshPluginInstaller;
+import org.jackhuang.hmcl.dsh.DshPluginMigration;
 import org.jackhuang.hmcl.dsh.DshPluginPatch;
+import org.jackhuang.hmcl.dsh.DshPluginRequirements;
+import org.jackhuang.hmcl.dsh.DshPluginVersions;
 import org.jackhuang.hmcl.dsh.DshPortMode;
 import org.jackhuang.hmcl.dsh.DshPorts;
 import org.jackhuang.hmcl.dsh.DshProcessManager;
@@ -188,6 +193,8 @@ public final class InstancesApiServlet extends HttpServlet {
                 case "logs" -> logs(request, response, id);
                 case "open" -> open(response, id);
                 case "plugins" -> plugins(request, response, id, segments);
+                case "preview" -> previewVersion(request, response, id);
+                case "migration" -> migrationRoute(request, response, id, segments);
                 case "tui-plugins" -> tuiPlugins(request, response, id, segments);
                 case "export" -> export(request, response, id);
                 case "sessions" -> sessions(request, response, id, segments);
@@ -437,6 +444,17 @@ public final class InstancesApiServlet extends HttpServlet {
             instance = instance.withNodeRuntime(selector);
         }
 
+        if (body.has("versionLock")) {
+            com.google.gson.JsonElement element = body.get("versionLock");
+            if (!element.isJsonPrimitive() || !element.getAsJsonPrimitive().isBoolean()) {
+                Json.error(response, HttpServletResponse.SC_BAD_REQUEST, "versionLock must be a boolean");
+                return;
+            }
+            DshInstanceLock.write(DshPaths.instanceDirectory(instance.id()), element.getAsBoolean());
+            AuditLog.log(AuditLog.Channel.WEB, "instance.lock", id, "success",
+                    actorOf(request), request.getRemoteAddr());
+        }
+
         DshInstanceManager.update(instance);
         if (body.has("nodeRuntime")) {
             AuditLog.log(AuditLog.Channel.WEB, "instance.node", id, "success",
@@ -488,7 +506,7 @@ public final class InstancesApiServlet extends HttpServlet {
     private static final int INSTALL_TAIL_LINES = 20;
 
     private void install(HttpServletRequest request, HttpServletResponse response, String id)
-            throws IOException {
+            throws IOException, DshException {
         JsonObject body = body(request, response);
         if (body == null) {
             return;
@@ -507,6 +525,14 @@ public final class InstancesApiServlet extends HttpServlet {
         if (state.equals("RUNNING") || state.equals("STARTING") || state.equals("STOPPING")) {
             Json.error(response, HttpServletResponse.SC_CONFLICT,
                     "stop the instance before changing its version");
+            return;
+        }
+        // 锁定的实例不动版本：这是面板对自己的约束，不是沙箱——手改 instance.json 拦不住，
+        // 假装拦得住才是更糟的那种防线。
+        DshInstanceLock.State lock = DshInstanceLock.read(DshPaths.instanceDirectory(id));
+        if (lock.locked() && !version.equals(instance.version())) {
+            Json.error(response, HttpServletResponse.SC_CONFLICT,
+                    "version_locked: 实例锁定在 " + instance.version() + "，先解锁再换版本");
             return;
         }
         if (version.equals(instance.version()) && DshVersionManager.isInstalled(instance)) {
@@ -594,6 +620,14 @@ public final class InstancesApiServlet extends HttpServlet {
                 installed = instance.withVersion(version);
                 DshInstanceManager.update(installed);
                 runtime.announceUpdated(installed);
+                // 版本真的动了：把不会再加载的插件停用，并留下待办。dsh 对不兼容的插件是
+                // 静默跳过，用户只看到"插件没了"；这里把它变成显式的状态加一条清单。
+                try {
+                    DshPluginMigration.apply(installed);
+                } catch (DshException e) {
+                    org.jackhuang.hmcl.util.logging.Logger.LOG.warning(
+                            "Could not record the plugin migration of " + id, e);
+                }
             }
             org.jackhuang.hmcl.util.logging.Logger.LOG.info("Installed DSH " + version + " for " + id);
             if (onInstalled != null) {
@@ -967,6 +1001,10 @@ public final class InstancesApiServlet extends HttpServlet {
             }
             return;
         }
+        if (segments.length == 3 && "updates".equals(segments[2]) && "GET".equals(request.getMethod())) {
+            listPluginUpdates(response, id);
+            return;
+        }
         if (segments.length != 3 || !"POST".equals(request.getMethod())) {
             Json.error(response, HttpServletResponse.SC_NOT_FOUND, "not found");
             return;
@@ -1038,6 +1076,199 @@ public final class InstancesApiServlet extends HttpServlet {
         result.addProperty("package", name);
         result.addProperty("enabled", enabled);
         Json.write(response, result);
+    }
+
+    /// Works out what moving to a version would cost, without moving.
+    ///
+    /// Nothing is written and nothing is installed: this is the answer to "如果我升上去，
+    /// 谁会坏、谁会没救", and it is what makes the lock useful — a locked instance can still
+    /// be asked what would happen if it were not.
+    private void previewVersion(HttpServletRequest request, HttpServletResponse response, String id)
+            throws IOException, DshException {
+        JsonObject body = body(request, response);
+        if (body == null) {
+            return;
+        }
+        String version = stringField(body, "version");
+        if (version == null || version.isBlank()) {
+            Json.error(response, HttpServletResponse.SC_BAD_REQUEST, "version is required");
+            return;
+        }
+        DshInstance instance = DshInstanceManager.find(id);
+        if (instance == null) {
+            Json.error(response, HttpServletResponse.SC_NOT_FOUND, "instance not found");
+            return;
+        }
+        Json.write(response, planJson(DshPluginMigration.preview(instance, version)));
+    }
+
+    /// The migration left behind by the last version move: read it, settle a row, or undo
+    /// the whole thing.
+    private void migrationRoute(HttpServletRequest request, HttpServletResponse response, String id,
+                                String[] segments) throws IOException, DshException {
+        DshInstance instance = DshInstanceManager.find(id);
+        if (instance == null) {
+            Json.error(response, HttpServletResponse.SC_NOT_FOUND, "instance not found");
+            return;
+        }
+        if (segments.length == 2) {
+            if (!"GET".equals(request.getMethod())) {
+                Json.error(response, HttpServletResponse.SC_METHOD_NOT_ALLOWED, "method not allowed");
+                return;
+            }
+            DshPluginMigration.Plan plan = DshPluginMigration.read(instance);
+            JsonObject body = new JsonObject();
+            body.add("migration", plan == null ? null : planJson(plan));
+            Json.writePreservingNulls(response, body);
+            return;
+        }
+        if (segments.length != 3 || !"POST".equals(request.getMethod())) {
+            Json.error(response, HttpServletResponse.SC_NOT_FOUND, "not found");
+            return;
+        }
+        if ("rollback".equals(segments[2])) {
+            String from = DshPluginMigration.rollback(instance);
+            DshInstance back = instance.withVersion(from);
+            if (!DshVersionManager.isInstalled(back)) {
+                Json.error(response, HttpServletResponse.SC_CONFLICT,
+                        "回滚目标 " + from + " 已不在磁盘上（版本目录被清理过）");
+                return;
+            }
+            DshInstanceManager.update(back);
+            runtime.announceUpdated(back);
+            JsonObject body = new JsonObject();
+            body.add("instance", instanceBody(request, back));
+            Json.write(response, body);
+            return;
+        }
+        if (!"items".equals(segments[2])) {
+            Json.error(response, HttpServletResponse.SC_NOT_FOUND, "not found");
+            return;
+        }
+        JsonObject body = body(request, response);
+        if (body == null) {
+            return;
+        }
+        String name = stringField(body, "package");
+        String action = stringField(body, "action");
+        if (name == null || name.isBlank() || action == null) {
+            Json.error(response, HttpServletResponse.SC_BAD_REQUEST, "package and action are required");
+            return;
+        }
+        DshPluginMigration.Plan plan = DshPluginMigration.read(instance);
+        DshPluginMigration.Item item = null;
+        if (plan != null) {
+            for (DshPluginMigration.Item candidate : plan.items()) {
+                if (candidate.packageName().equals(name)) {
+                    item = candidate;
+                    break;
+                }
+            }
+        }
+        if (item == null) {
+            Json.error(response, HttpServletResponse.SC_NOT_FOUND, "no pending row for " + name);
+            return;
+        }
+        switch (action) {
+            case "disable" -> {
+                DshPluginPatch.setEnabled(instance.homeDirectory(), instance.profile(), name, false);
+                Privileges.handWrittenFile(
+                        DshPluginPatch.patchFile(instance.homeDirectory(), instance.profile()), DshPaths.ROOT);
+                DshPluginMigration.decide(instance, name, "disabled");
+                Json.write(response, new JsonObject());
+            }
+            case "keep" -> {
+                DshPluginMigration.decide(instance, name, "manual");
+                Json.write(response, new JsonObject());
+            }
+            case "update" -> {
+                if (item.latestCompatible() == null) {
+                    Json.error(response, HttpServletResponse.SC_CONFLICT,
+                            "上游没有能装在这个版本上的版本");
+                    return;
+                }
+                submitPluginTask("plugin-install", instance, instance.profile(),
+                        java.util.List.of(name + "@" + item.latestCompatible()), true, null, response);
+                DshPluginMigration.decide(instance, name, "updated");
+            }
+            case "remove" -> {
+                submitPluginTask("plugin-remove", instance, instance.profile(),
+                        java.util.List.of(name), false, null, response);
+                DshPluginMigration.decide(instance, name, "removed");
+            }
+            default -> Json.error(response, HttpServletResponse.SC_BAD_REQUEST,
+                    "action must be disable, update, remove or keep");
+        }
+    }
+
+    /// Which installed plugins have a newer version that would load here.
+    ///
+    /// Read from the registry, one document per package, served from the cache
+    /// [DshPackageRegistry] already keeps. It is a hint, not a promise: acting on one still
+    /// goes through the ordinary install route.
+    private void listPluginUpdates(HttpServletResponse response, String id)
+            throws IOException, DshException {
+        DshInstance instance = DshInstanceManager.find(id);
+        if (instance == null) {
+            Json.error(response, HttpServletResponse.SC_NOT_FOUND, "instance not found");
+            return;
+        }
+        java.util.Map<String, String> core = DshPluginRequirements.coreVersions(instance);
+        JsonArray updates = new JsonArray();
+        for (java.util.Map.Entry<String, String> dependency
+                : DshPluginInstaller.readDependencies(instance.homeDirectory(), instance.profile()).entrySet()) {
+            com.google.gson.JsonObject document = DshPackageRegistry.packument(dependency.getKey(), false);
+            if (document == null) {
+                continue;
+            }
+            com.google.gson.JsonObject manifest = DshPluginRequirements.readManifest(
+                    instance.homeDirectory().resolve("profiles").resolve(instance.profile()),
+                    dependency.getKey());
+            String installed = dependency.getValue();
+            if (manifest != null && manifest.has("version") && manifest.get("version").isJsonPrimitive()) {
+                installed = manifest.get("version").getAsString();
+            }
+            String latest = null;
+            for (DshPluginVersions.Published published : DshPluginVersions.read(document)) {
+                if (DshPluginVersions.fitOf(published, instance.version(), core)
+                        == DshPluginVersions.Fit.FITS) {
+                    latest = published.version();
+                    break;
+                }
+            }
+            if (latest == null || latest.equals(installed)) {
+                continue;
+            }
+            com.google.gson.JsonObject row = new com.google.gson.JsonObject();
+            row.addProperty("package", dependency.getKey());
+            row.addProperty("installed", installed);
+            row.addProperty("latest", latest);
+            updates.add(row);
+        }
+        JsonObject body = new JsonObject();
+        body.add("updates", updates);
+        Json.write(response, body);
+    }
+
+    /// One plan as the page reads it.
+    private static JsonObject planJson(DshPluginMigration.Plan plan) {
+        JsonObject body = new JsonObject();
+        body.addProperty("from", plan.from());
+        body.addProperty("to", plan.to());
+        body.addProperty("startedAt", plan.startedAt());
+        body.addProperty("pending", DshPluginMigration.pending(plan));
+        JsonArray items = new JsonArray();
+        for (DshPluginMigration.Item item : plan.items()) {
+            JsonObject row = new JsonObject();
+            row.addProperty("package", item.packageName());
+            row.addProperty("installedVersion", item.installedVersion());
+            row.addProperty("fit", item.fit());
+            row.addProperty("latestCompatible", item.latestCompatible());
+            row.addProperty("action", item.action());
+            items.add(row);
+        }
+        body.add("items", items);
+        return body;
     }
 
     /// The profile's declared plugins: every dependency, whether it made the
@@ -2102,6 +2333,17 @@ public final class InstancesApiServlet extends HttpServlet {
     /// contract calls for it.
     private JsonObject instanceBody(HttpServletRequest request, DshInstance instance) {
         JsonObject json = runtime.toJson(instance);
+        try {
+            DshInstanceLock.State lock = DshInstanceLock.read(DshPaths.instanceDirectory(instance.id()));
+            json.addProperty("versionLock", lock.locked());
+            if (lock.locked()) {
+                json.addProperty("versionLockedAt", lock.lockedAt());
+            }
+        } catch (DshException e) {
+            // 锁文件读不出来时按"未锁"回答：为一份旁挂状态让整个实例接口失败，
+            // 比它本来要防的事更糟。
+            json.addProperty("versionLock", false);
+        }
         redactForAgent(request, json);
         return json;
     }
