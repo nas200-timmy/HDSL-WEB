@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
 import { api, ApiError, isNotImplemented } from "../api";
 import { ConfirmDialog, Dialog } from "./Dialog";
 import { FileDropInput } from "./FileDropInput";
@@ -12,7 +11,6 @@ import {
   DeleteIcon,
   DownloadIcon,
   ExtensionIcon,
-  FolderOpenIcon,
   InfoIcon,
   Package2Icon,
   RefreshIcon,
@@ -20,7 +18,8 @@ import {
   SelectAllIcon,
 } from "./icons";
 import { seedTasks, toast, useTasks } from "../store";
-import type { Instance, InstalledPlugin, TaskRec } from "../types";
+import { PluginDiscovery } from "./PluginDiscovery";
+import type { Instance, InstalledPlugin, MigrationPlan, TaskRec } from "../types";
 import { errMsg, isTerminalTaskState, isWaitingApproval, normState } from "../utils";
 
 const TGZ_RE = /\.(tgz|tar\.gz)$/i;
@@ -49,7 +48,6 @@ function taskStateClass(state: string): string {
  * （32px 图标 + 两行文字 + 版本徽章 + 右侧信息/删除 30px 圆钮）。
  */
 export function InstancePluginsPanel({ instance }: { instance: Instance }) {
-  const nav = useNavigate();
   const allTasks = useTasks();
   const id = instance.id;
 
@@ -78,6 +76,13 @@ export function InstancePluginsPanel({ instance }: { instance: Instance }) {
   /** 正在切换的插件名：按行禁用，避免连点 */
   const [toggling, setToggling] = useState<string | null>(null);
 
+  /// 已安装 / 发现：两个任务，不合成一个视图
+  const [tab, setTab] = useState<"installed" | "discover">("installed");
+  /// 上一次换版本留下的迁移清单；没有就是 null
+  const [migration, setMigration] = useState<MigrationPlan | null>(null);
+  /// 已装插件里哪些有能在当前版本上跑的新版
+  const [updates, setUpdates] = useState<Record<string, string>>({});
+
   /** 本面板发起的任务 id，用于进度展示与审批定位 */
   const [tracked, setTracked] = useState<string[]>([]);
 
@@ -90,6 +95,16 @@ export function InstancePluginsPanel({ instance }: { instance: Instance }) {
       const r = await api.instancePlugins(id);
       setPlugins(r.plugins ?? []);
       setBundles(r.bundles ?? []);
+      // 迁移与更新都是"顺带知道就好"：取不到不该让插件列表变成错误页。
+      void api.migration(id).then((m) => setMigration(m.migration ?? null)).catch(() => setMigration(null));
+      void api
+        .pluginUpdates(id)
+        .then((u) => {
+          const map: Record<string, string> = {};
+          for (const row of u.updates ?? []) map[row.package] = row.latest;
+          setUpdates(map);
+        })
+        .catch(() => setUpdates({}));
     } catch (e) {
       setError(isNotImplemented(e) ? "后端尚未支持插件管理" : errMsg(e));
     } finally {
@@ -243,8 +258,111 @@ export function InstancePluginsPanel({ instance }: { instance: Instance }) {
 
   const selectionMode = selected.length > 0;
 
+  /// 一个迁移项还要不要人管：三种初始动作都算待办，处理过的不算。
+  const isPendingAction = (action: string) =>
+    action === "update" || action === "disable" || action === "unknown";
+
+  const decide = async (pkg: string, action: "update" | "disable" | "remove" | "keep") => {
+    try {
+      await api.decideMigration(id, pkg, action);
+      toast("success", "已记录");
+      void load();
+    } catch (e) {
+      toast("error", `处理失败：${errMsg(e)}`);
+    }
+  };
+
+  const rollbackMigration = async () => {
+    try {
+      await api.rollbackMigration(id);
+      toast("success", `已回滚到 ${migration?.from ?? ""}`);
+      void load();
+    } catch (e) {
+      toast("error", `回滚失败：${errMsg(e)}`);
+    }
+  };
+
+  const tabRow = (
+    <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+      <button
+        className={`btn ${tab === "installed" ? "btn-raised" : "btn-outline"} ripple-host`}
+        style={{ height: 30 }}
+        onClick={() => setTab("installed")}
+      >
+        已安装{(plugins ?? []).length > 0 ? `（${(plugins ?? []).length}）` : ""}
+      </button>
+      <button
+        className={`btn ${tab === "discover" ? "btn-raised" : "btn-outline"} ripple-host`}
+        style={{ height: 30 }}
+        onClick={() => setTab("discover")}
+      >
+        发现
+      </button>
+      <span style={{ flex: 1 }} />
+      {Object.keys(updates).length > 0 && (
+        <span className="tag warn" title="已装插件里有能装在当前 dsh 版本上的新版">
+          {Object.keys(updates).length} 个有新版
+        </span>
+      )}
+    </div>
+  );
+
+  if (tab === "discover") {
+    return (
+      <div className="page-content" style={{ margin: 0, background: "transparent", gap: 8 }}>
+        {tabRow}
+        <PluginDiscovery
+          instanceId={id}
+          instanceVersion={instance.version}
+          installed={(plugins ?? []).map((p) => p.name)}
+        />
+      </div>
+    );
+  }
+
   return (
     <div className="page-content" style={{ margin: 0, background: "transparent", gap: 8 }}>
+      {tabRow}
+      {migration && migration.pending > 0 && (
+        <div className="card" style={{ padding: 12, display: "flex", flexDirection: "column", gap: 8 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            <span className="tag warn">迁移未完成</span>
+            <span style={{ fontSize: 13 }}>
+              {migration.from} → {migration.to} · {migration.pending} 个插件已停用或待处理
+            </span>
+            <span style={{ flex: 1 }} />
+            <button className="btn btn-outline ripple-host" onClick={() => void rollbackMigration()}>
+              回滚到 {migration.from}
+            </button>
+          </div>
+          {migration.items
+            .filter((item) => isPendingAction(item.action))
+            .map((item) => (
+              <div
+                key={item.package}
+                style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, flexWrap: "wrap" }}
+              >
+                <span className="mono">{item.package}</span>
+                <span className="tag plain">{item.installedVersion ?? "—"}</span>
+                <span className="tag plain">
+                  {item.fit === "not" ? "不兼容" : item.fit === "unknown" ? "未声明" : "可装"}
+                </span>
+                <span style={{ flex: 1 }} />
+                {item.latestCompatible && (
+                  <button className="btn btn-text ripple-host" onClick={() => void decide(item.package, "update")}>
+                    更新到 {item.latestCompatible}
+                  </button>
+                )}
+                <button className="btn btn-text ripple-host" onClick={() => void decide(item.package, "keep")}>
+                  保持停用
+                </button>
+                <button className="btn btn-text ripple-host" onClick={() => void decide(item.package, "remove")}>
+                  卸载
+                </button>
+              </div>
+            ))}
+        </div>
+      )}
       {/* 工具栏：jfx-tool-bar-button 高 37 圆角 5；选中行后变选择工具栏 */}
       <div className="card toolbar-row">
         {selectionMode ? (
@@ -308,14 +426,6 @@ export function InstancePluginsPanel({ instance }: { instance: Instance }) {
             >
               <DownloadIcon size={20} />
               {I18N["dsh.instance.plugins.add.url"]}
-            </button>
-            <button
-              className="tool-btn ripple-host"
-              title={I18N["dsh.instance.plugins.to_market"]}
-              onClick={() => nav(`/download?tab=plugin&instance=${id}`)}
-            >
-              <FolderOpenIcon size={20} />
-              {I18N["dsh.instance.plugins.to_market"]}
             </button>
           </>
         )}
@@ -448,6 +558,14 @@ export function InstancePluginsPanel({ instance }: { instance: Instance }) {
                             title="已停用：文件还在 node_modules，点开关恢复；重启实例后生效"
                           >
                             已停用
+                          </span>
+                        )}
+                        {updates[p.name] && (
+                          <span
+                            className="tag warn"
+                            title={`上游有 ${updates[p.name]}，它声明能跑在当前 dsh 版本上`}
+                          >
+                            有新版 {updates[p.name]}
                           </span>
                         )}
                       </span>

@@ -38,6 +38,30 @@ export interface Instance {
   nodeRuntime?: string | null;
   /** 服务端对该选择的解析结果（GET/PATCH 实例时给出） */
   nodeResolved?: NodeResolution | null;
+  /** 版本锁：为真时面板拒绝换这个实例的 dsh 版本；面板对自己的约束，不是沙箱 */
+  versionLock?: boolean;
+  /** 锁定时刻（毫秒）；未锁时缺省 */
+  versionLockedAt?: number;
+}
+
+/** 一次换版本对已装插件的影响，见 docs/plugin-management.md §4。 */
+export interface MigrationItem {
+  package: string;
+  installedVersion: string | null;
+  /** fits / not / unknown，按目标版本判 */
+  fit: string;
+  /** 上游有能装在新版本上的版本时给出 */
+  latestCompatible: string | null;
+  /** keep / update / disable / unknown，或已处理：disabled / manual / updated / removed */
+  action: string;
+}
+
+export interface MigrationPlan {
+  from: string;
+  to: string;
+  startedAt: number;
+  pending: number;
+  items: MigrationItem[];
 }
 
 /** 一次 Node.js 选择的解析结果。 */
@@ -1284,6 +1308,8 @@ export interface PatchInstanceBody {
   account?: string | null;
   /** Node.js 选择：null/省略 = 跟随默认；auto / 大版本 / 精确版本 */
   nodeRuntime?: string | null;
+  /** 版本锁：为真时面板拒绝换这个实例的 dsh 版本 */
+  versionLock?: boolean;
 }
 
 // ---------- ZCode（实验性） ----------

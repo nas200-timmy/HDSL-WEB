@@ -26,6 +26,7 @@ import type {
   LogLine,
   MarketPack,
   MarketPackDetail,
+  MigrationPlan,
   ModelInfo,
   ModelProvider,
   PatchAccountBody,
@@ -487,6 +488,35 @@ export const api = {
 
   /// 启用/停用一个已装插件：只改 profile 的补丁层，不卸载、不删文件。
   /// 改动在实例下次启动时生效（补丁层是启动时组合的）。
+  /// 一批目录条目在这个实例的 dsh 版本上能不能装。目录 JSON 没有 engines，
+  /// 真实来源是 registry 的包文档，服务端按包缓存。
+  pluginFits: (id: string, specs: string[]) =>
+    request<{ fits: Record<string, { fit: string; requiresDsh?: string; version?: string; reason?: string }> }>(
+      `/api/plugins/fits?instance=${encodeURIComponent(id)}&specs=${encodeURIComponent(specs.join(","))}`,
+    ),
+
+  /// 已装插件里哪些有能在当前版本上运行的新版。
+  pluginUpdates: (id: string) =>
+    request<{ updates: { package: string; installed: string; latest: string }[] }>(
+      `/api/instances/${id}/plugins/updates`,
+    ),
+
+  /// 换版本的预演：不装、不写，只回答会失去什么。
+  previewVersion: (id: string, version: string) =>
+    request<MigrationPlan>(`/api/instances/${id}/preview`, jsonInit("POST", { version })),
+
+  migration: (id: string) =>
+    request<{ migration: MigrationPlan | null }>(`/api/instances/${id}/migration`),
+
+  decideMigration: (id: string, pkg: string, action: "update" | "disable" | "remove" | "keep") =>
+    request<unknown>(
+      `/api/instances/${id}/migration/items`,
+      jsonInit("POST", { package: pkg, action }),
+    ),
+
+  rollbackMigration: (id: string) =>
+    request<{ instance?: Instance }>(`/api/instances/${id}/migration/rollback`, { method: "POST" }),
+
   setPluginEnabled: (id: string, pkg: string, enabled: boolean) =>
     request<{ package: string; enabled: boolean }>(
       `/api/instances/${id}/plugins/enabled`,

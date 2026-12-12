@@ -9,7 +9,6 @@ import { ExportInstanceModal } from "../components/ExportInstanceModal";
 import { StateBadge, stateLabel } from "../components/InstanceIcon";
 import { InstancePluginsPanel } from "../components/InstancePluginsPanel";
 import { InstanceSessionsPanel, InstanceSkillsPanel } from "../components/InstanceExtrasPanel";
-import { RecommendedUiSection } from "../components/RecommendedUiSection";
 import { TuiPluginSection } from "../components/TuiPluginSection";
 import { TerminalWindow, type TerminalTargetInfo } from "../components/TerminalWindow";
 import { LogView } from "../components/LogView";
@@ -57,7 +56,7 @@ import {
   useTasks,
 } from "../store";
 import { ws } from "../ws";
-import type { PatchInstanceBody, VersionInfo } from "../types";
+import type { MigrationPlan, PatchInstanceBody, VersionInfo } from "../types";
 import {
   channelLabel,
   errMsg,
@@ -138,6 +137,10 @@ export function InstanceDetailPage() {
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [installVersion, setInstallVersion] = useState("");
   const [installBusy, setInstallBusy] = useState(false);
+  /// 版本锁正在写
+  const [lockBusy, setLockBusy] = useState(false);
+  /// 换版本前的预演：有内容就先给用户看，再决定装不装
+  const [previewPlan, setPreviewPlan] = useState<MigrationPlan | null>(null);
   const [reinstallVersion, setReinstallVersion] = useState("");
   const [renameOpen, setRenameOpen] = useState(false);
   const [renameValue, setRenameValue] = useState("");
@@ -295,10 +298,36 @@ export function InstanceDetailPage() {
     setConfirmStop(false);
   };
 
+  /// 换到一个不同的版本前先算一遍影响：会失去哪些插件、哪些有兼容更新。
+  /// 预演失败不挡路——失去的是"先看一眼"，不是安装本身。
   const doInstall = async (version: string) => {
+    if (version !== instance.version) {
+      try {
+        const plan = await api.previewVersion(id, version);
+        if (plan.items.length > 0) {
+          setPreviewPlan(plan);
+          return;
+        }
+      } catch {
+        // 继续安装
+      }
+    }
     setInstallBusy(true);
     await runInstall(instance, version);
     setInstallBusy(false);
+  };
+
+  const toggleLock = async (locked: boolean) => {
+    setLockBusy(true);
+    try {
+      await api.patchInstance(id, { versionLock: locked });
+      toast("info", locked ? `已锁定在 ${instance.version}` : "已解锁");
+      await refreshInstances(false);
+    } catch (e) {
+      toast("error", `切换失败：${errMsg(e)}`);
+    } finally {
+      setLockBusy(false);
+    }
   };
 
   const cancelInstall = async () => {
@@ -868,8 +897,7 @@ export function InstanceDetailPage() {
               </div>
             </div>
 
-            {/* 界面插件：第一方皮肤 + 精选网页 UI，装进本实例的 web profile。 */}
-            <RecommendedUiSection instance={instance} />
+            {/* 界面插件不再有"推荐"区：装什么由插件页的「发现」决定（见 docs/plugin-management.md §6.2）。 */}
 
             {/* TUI 终端插件：dsh 没有内置终端界面，终端由社区插件提供（见 DshTuiPlugins）。
                 安装/卸载走的就是本页「插件」那一套接口，这里只是把清单与免责声明摆出来。 */}
@@ -909,6 +937,28 @@ export function InstanceDetailPage() {
               <span className="comp-value">
                 {instance.version}
                 <StateBadge state={instance.state} />
+              </span>
+            </div>
+            <div className="comp-row">
+              <span className="comp-label">版本锁</span>
+              <span className="comp-value" style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                <span className={`tag ${instance.versionLock ? "running" : "plain"}`}>
+                  {instance.versionLock ? "已锁定" : "未锁"}
+                </span>
+                <span style={{ fontSize: 12, color: "var(--monet-on-surface-variant)" }}>
+                  {instance.versionLock
+                    ? `锁定在 ${instance.version}：换版本要先解锁；解锁后换版本仍会先预演`
+                    : "允许换版本；换完不兼容的插件会被自动停用，并在插件页留一条待办"}
+                </span>
+                <span style={{ flex: 1 }} />
+                <button
+                  className={`switch ${instance.versionLock ? "on" : ""}`}
+                  role="switch"
+                  aria-checked={instance.versionLock === true}
+                  aria-label="版本锁"
+                  disabled={lockBusy}
+                  onClick={() => void toggleLock(!instance.versionLock)}
+                />
               </span>
             </div>
             <div className="comp-row">
@@ -1011,6 +1061,53 @@ export function InstanceDetailPage() {
       </PopupMenu>
 
       {/* 重命名 */}
+      <Dialog
+        open={previewPlan !== null}
+        title={`换到 ${previewPlan?.to ?? ""}：先看一眼`}
+        onClose={() => !installBusy && setPreviewPlan(null)}
+      >
+        <p style={{ fontSize: 13, lineHeight: 1.6 }}>
+          {previewPlan && previewPlan.items.length > 0
+            ? `有 ${previewPlan.items.length} 个插件装在新版本上不会被加载。装好之后它们会被自动停用，不会删除；你可以到插件页逐个决定更新还是留着不动。`
+            : "没有插件受影响。"}
+        </p>
+        <div style={{ display: "flex", flexDirection: "column", gap: 4, maxHeight: 240, overflow: "auto" }}>
+          {previewPlan?.items.map((item) => (
+            <div key={item.package} style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12 }}>
+              <span className="mono" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                {item.package}
+              </span>
+              <span className="tag plain">{item.installedVersion ?? "—"}</span>
+              <span className="tag plain">{item.fit === "not" ? "不兼容" : "未声明"}</span>
+              <span style={{ flex: 1 }} />
+              <span style={{ color: "var(--monet-on-surface-variant)" }}>
+                {item.latestCompatible ? `可更新到 ${item.latestCompatible}` : "上游暂无兼容版本"}
+              </span>
+            </div>
+          ))}
+        </div>
+        <div style={{ display: "flex", gap: 8, justifyContent: "flex-end", marginTop: 12 }}>
+          <button className="btn btn-text ripple-host" onClick={() => setPreviewPlan(null)}>
+            取消
+          </button>
+          <button
+            className="btn btn-raised ripple-host"
+            disabled={installBusy}
+            onClick={async () => {
+              const version = previewPlan?.to;
+              setPreviewPlan(null);
+              if (version) {
+                setInstallBusy(true);
+                await runInstall(instance, version);
+                setInstallBusy(false);
+              }
+            }}
+          >
+            仍然安装
+          </button>
+        </div>
+      </Dialog>
+
       <Dialog open={renameOpen} title={I18N["instance.manage.rename"]} onClose={() => !renameBusy && setRenameOpen(false)}>
         <div className="form-row">
           <span className="form-label">{I18N["dsh.instance.name"]}</span>

@@ -7,8 +7,6 @@ import {
   ArrowForwardIcon,
   DownloadIcon,
   ErrorIcon,
-  ExtensionFillIcon,
-  ExtensionIcon,
   Package2FillIcon,
   Package2Icon,
   PublicIcon,
@@ -22,7 +20,7 @@ import { SubSideBar } from "../components/SideBar";
 import { VersionListIcon } from "../components/VersionListIcon";
 import { I18N } from "../i18n";
 import { loadVersions, refreshInstances, seedTasks, toast, useAppState, useTask } from "../store";
-import type { ExportRecord, MarketPack, PluginCatalogItem, VersionInfo } from "../types";
+import type { ExportRecord, MarketPack, VersionInfo } from "../types";
 import {
   channelLabel,
   errMsg,
@@ -31,18 +29,18 @@ import {
   formatDateTime,
   isSuccessTaskState,
   isTerminalTaskState,
-  normState,
 } from "../utils";
 import { DSH_RELEASES } from "../constants";
 
-type DownloadTab = "game" | "modpack" | "plugin" | "skill";
+type DownloadTab = "game" | "modpack" | "skill";
 
-/** 下载页（DownloadPage.java 结构）：NEW INSTANCE（新实例/整合包）+ ADDONS（插件/技能包）。 */
+/** 下载页（DownloadPage.java 结构）：NEW INSTANCE（新实例/整合包）+ ADDONS（技能包）。
+ * 插件不在这里：它属于某个实例，装进那个实例的 profile，所以入口在实例页的「插件」子页。 */
 export function DownloadPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const tabParam = searchParams.get("tab");
   const tab: DownloadTab =
-    tabParam === "modpack" || tabParam === "plugin" || tabParam === "skill" ? tabParam : "game";
+    tabParam === "modpack" || tabParam === "skill" ? tabParam : "game";
   const setTab = (t: DownloadTab) => setSearchParams({ tab: t }, { replace: true });
 
   return (
@@ -72,12 +70,6 @@ export function DownloadPage() {
             title: I18N["download.content"],
             items: [
               {
-                key: "plugin",
-                title: I18N["dsh.download.plugins"],
-                icon: <ExtensionIcon size={20} />,
-                iconActive: <ExtensionFillIcon size={20} />,
-              },
-              {
                 key: "skill",
                 title: I18N["dsh.instance.skills"],
                 icon: <TextureIcon size={20} />,
@@ -93,7 +85,6 @@ export function DownloadPage() {
       >
         {tab === "game" && <GameTab />}
         {tab === "modpack" && <ModpackTab />}
-        {tab === "plugin" && <PluginTab />}
         {tab === "skill" && <SkillTab />}
       </div>
     </div>
@@ -601,369 +592,6 @@ function PackAvatar({ pack, size = 32 }: { pack: MarketPack; size?: number }) {
     );
   }
   return <img src={url} alt="" style={{ width: size, height: size, borderRadius: 6, objectFit: "cover" }} onError={() => setFailed(true)} />;
-}
-
-/* ---------------------------------------------------------------------------
- * 插件：/api/plugins/catalog，安装到实例
- * ------------------------------------------------------------------------- */
-
-/// 面板精选的 UI / 皮肤插件：一键装到选中的实例（web profile）。
-///
-/// 第一方皮肤从面板 jar 里出（`/plugins/first-party`），其余走 npm registry
-/// 或 GitHub 的 codeload tarball——后者在这类网络里比 git 传输可靠。
-const RECOMMENDED_UI: {
-  key: string;
-  name: string;
-  description: string;
-  spec: string;
-  firstParty?: boolean;
-}[] = [
-  {
-    key: "skin",
-    name: "HDSL 皮肤（第一方）",
-    description: "种子色、面板壁纸、鲸鱼顶栏——把 dsh 网页换成面板观感。",
-    spec: "@nas200-timmy/dsh-hdsl-skin",
-    firstParty: true,
-  },
-  {
-    key: "beautify",
-    name: "大肥鱼美化 UI",
-    description: "玻璃材质、独立明暗主题、图片/视频/HTML 背景与粒子。",
-    spec: "https://codeload.github.com/AumiSatori/dsh-ui-beautify/tar.gz/refs/heads/main",
-  },
-  {
-    key: "islands",
-    name: "Islands UI",
-    description: "浮岛式工作台皮肤：圆角面板、发丝线间隙、深色模式。",
-    spec: "dsh-islands-ui@1.3.0",
-  },
-  {
-    key: "glass",
-    name: "液态玻璃",
-    description: "液态玻璃质感，可与壁纸联动（当前适配深色）。",
-    spec: "dsh-plugin-liquid-glass@0.1.81",
-  },
-  {
-    key: "beauticode",
-    name: "beautiCode 背景",
-    description: "本地图片 / MP4 背景、命名主题与 /bg 命令。",
-    spec: "beauticode-dsh@1.0.32",
-  },
-];
-
-function RecommendedPlugins({ presetInstance }: { presetInstance: string }) {
-  const s = useAppState();
-  const [busy, setBusy] = useState<string | null>(null);
-  const installable = useMemo(
-    () => s.instances.filter((i) => normState(i.state) !== "NOT_INSTALLED"),
-    [s.instances],
-  );
-  const [target, setTarget] = useState("");
-  const instance = installable.some((i) => i.id === target)
-    ? target
-    : installable.some((i) => i.id === presetInstance)
-      ? presetInstance
-      : (installable[0]?.id ?? "");
-
-  const install = async (item: (typeof RECOMMENDED_UI)[number]) => {
-    if (!instance || busy) return;
-    setBusy(item.key);
-    try {
-      const r = item.firstParty
-        ? await api.installFirstPartyPlugin(instance, item.spec)
-        : await api.installPlugins(instance, [item.spec]);
-      void seedTasks();
-      const inst = installable.find((i) => i.id === instance);
-      toast(
-        "success",
-        `已提交「${item.name}」的安装任务${inst ? `（${inst.name}）` : ""}，任务 ${r.taskId}`,
-      );
-    } catch (e) {
-      toast("error", `安装失败：${errMsg(e)}`);
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  return (
-    <div className="card" style={{ padding: 12, display: "flex", flexDirection: "column", gap: 10 }}>
-      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-        <strong style={{ fontSize: 14 }}>推荐（一键安装）</strong>
-        <span style={{ color: "var(--monet-on-surface-variant)", fontSize: 12 }}>
-          第一方皮肤与精选 UI，装进实例的 web profile 后重启实例生效
-        </span>
-        <span style={{ flex: 1 }} />
-        <select
-          className="input"
-          style={{ width: 200 }}
-          value={instance}
-          onChange={(e) => setTarget(e.target.value)}
-        >
-          {installable.length === 0 ? <option value="">没有已安装的实例</option> : null}
-          {installable.map((i) => (
-            <option key={i.id} value={i.id}>
-              {i.name}
-            </option>
-          ))}
-        </select>
-      </div>
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(240px, 1fr))", gap: 8 }}>
-        {RECOMMENDED_UI.map((item) => (
-          <div
-            key={item.key}
-            style={{
-              border: "1px solid var(--monet-outline-variant)",
-              borderRadius: 6,
-              padding: 10,
-              display: "flex",
-              flexDirection: "column",
-              gap: 6,
-              background: "var(--monet-surface-container-low-transparent-80)",
-            }}
-          >
-            <strong style={{ fontSize: 13 }}>{item.name}</strong>
-            <span style={{ fontSize: 12, color: "var(--monet-on-surface-variant)", lineHeight: 1.5 }}>
-              {item.description}
-            </span>
-            <div style={{ marginTop: "auto" }}>
-              <button
-                className="btn btn-raised ripple-host"
-                disabled={!instance || busy !== null}
-                onClick={() => void install(item)}
-              >
-                {busy === item.key ? "正在提交…" : "安装"}
-              </button>
-            </div>
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-function PluginTab() {
-  const [searchParams] = useSearchParams();
-  const presetInstance = searchParams.get("instance") ?? "";
-  const s = useAppState();
-
-  const [catalog, setCatalog] = useState<PluginCatalogItem[] | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [refreshing, setRefreshing] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [query, setQuery] = useState("");
-  const [category, setCategory] = useState("");
-  const [installTarget, setInstallTarget] = useState<PluginCatalogItem | null>(null);
-  const [installInstance, setInstallInstance] = useState("");
-  const [installBusy, setInstallBusy] = useState(false);
-
-  const load = useCallback(async (refresh = false) => {
-    if (refresh) setRefreshing(true);
-    else setLoading(true);
-    setError(null);
-    try {
-      const r = await api.pluginCatalog(refresh);
-      setCatalog(r.plugins);
-    } catch (e) {
-      setError(isNotImplemented(e) ? "后端尚未支持插件市场" : errMsg(e));
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    void load();
-    void refreshInstances(false);
-  }, [load]);
-
-  const installable = useMemo(
-    () => s.instances.filter((i) => normState(i.state) !== "NOT_INSTALLED"),
-    [s.instances],
-  );
-
-  const categories = useMemo(() => {
-    const set = new Set<string>();
-    for (const p of catalog ?? []) if (p.category) set.add(p.category);
-    return Array.from(set).sort();
-  }, [catalog]);
-
-  const filtered = useMemo(() => {
-    let list = catalog ?? [];
-    if (category) list = list.filter((p) => p.category === category);
-    const q = query.trim().toLowerCase();
-    if (q) {
-      list = list.filter((p) =>
-        [p.name, p.description, p.descriptionZh ?? "", p.npm].join("\n").toLowerCase().includes(q),
-      );
-    }
-    return list;
-  }, [catalog, category, query]);
-
-  const openInstall = (p: PluginCatalogItem) => {
-    const valid = (x: string) => installable.some((i) => i.id === x);
-    setInstallInstance(
-      valid(presetInstance)
-        ? presetInstance
-        : valid(installInstance)
-          ? installInstance
-          : (installable[0]?.id ?? ""),
-    );
-    setInstallTarget(p);
-  };
-
-  const doInstall = async () => {
-    if (!installTarget || !installInstance) return;
-    setInstallBusy(true);
-    try {
-      const spec = installTarget.npm || installTarget.name;
-      const r = await api.installPlugins(installInstance, [spec]);
-      void seedTasks();
-      const inst = installable.find((i) => i.id === installInstance);
-      toast(
-        "success",
-        `已提交安装任务${inst ? `，可在「${inst.name}」详情页的插件页查看进度` : ""}（任务 ${r.taskId}）`,
-      );
-      setInstallTarget(null);
-    } catch (e) {
-      if (isNotImplemented(e)) toast("info", "后端尚未支持插件安装");
-      else toast("error", `安装失败：${errMsg(e)}`);
-    } finally {
-      setInstallBusy(false);
-    }
-  };
-
-  return (
-    <>
-      <RecommendedPlugins presetInstance={presetInstance} />
-      <div className="card filter-bar">
-        <span className="filter-label">名称</span>
-        <input
-          className="input"
-          placeholder={I18N["search.hint.chinese"]}
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-        />
-        <span className="filter-label">类型</span>
-        <select className="input" value={category} onChange={(e) => setCategory(e.target.value)}>
-          <option value="">全部</option>
-          {categories.map((c) => (
-            <option key={c} value={c}>
-              {c}
-            </option>
-          ))}
-        </select>
-        <button className="btn btn-raised ripple-host" disabled={loading || refreshing} onClick={() => void load(true)}>
-          <RefreshIcon size={15} />
-          {I18N["button.refresh"]}
-        </button>
-      </div>
-
-      <div className="card" style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", padding: 0 }}>
-        <div className="list-body scroll-hover">
-          {loading && !catalog ? (
-            <div style={{ display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 10, padding: 48 }}>
-              <span className="spinner" />
-              <span>正在拉取插件目录，首次加载可能较慢…</span>
-            </div>
-          ) : error && !catalog ? (
-            <div className="empty-state">
-              <span style={{ fontSize: 20 }}>{error}</span>
-              <button className="btn btn-outline ripple-host" onClick={() => void load()}>
-                重试
-              </button>
-            </div>
-          ) : filtered.length === 0 ? (
-            <div className="empty-state">
-              <span style={{ fontSize: 20 }}>{query || category ? I18N["search.no_results_found"] : "目录暂无插件"}</span>
-            </div>
-          ) : (
-            filtered.map((p: PluginCatalogItem, idx: number) => (
-              <div key={`${p.npm || p.name}@${p.version}-${idx}`}>
-                <div className="tlli" style={{ cursor: "default", padding: "8px 12px" }}>
-                  <span className="tlli-graphic">
-                    <ExtensionFillIcon size={32} />
-                  </span>
-                  <span className="tlli-text">
-                    <span className="tlli-title">
-                      {p.name}
-                      <span className="tag">{p.version}</span>
-                      {p.category && <span className="tag plain">{p.category}</span>}
-                    </span>
-                    <span className="tlli-subtitle">
-                      {p.owner} · {p.descriptionZh || p.description || "暂无描述"}
-                    </span>
-                  </span>
-                  <span className="row-actions">
-                    <button
-                      className="icon-btn on-variant ripple-host"
-                      title={p.url ? I18N["dsh.market.package_page"] : p.npm}
-                      disabled={!p.url}
-                      onClick={() => p.url && window.open(p.url, "_blank", "noopener")}
-                    >
-                      <PublicIcon size={18} />
-                    </button>
-                    <button
-                      className="icon-btn on-variant ripple-host"
-                      title={I18N["button.install"]}
-                      onClick={() => {
-                        if (installable.length === 0) {
-                          toast("info", "没有可安装插件的实例（实例需已安装 dsh）");
-                          return;
-                        }
-                        openInstall(p);
-                      }}
-                    >
-                      <ArrowForwardIcon size={18} />
-                    </button>
-                  </span>
-                </div>
-                {idx < filtered.length - 1 && <div className="divider" style={{ marginLeft: 12 }} />}
-              </div>
-            ))
-          )}
-        </div>
-      </div>
-
-      <Dialog
-        open={installTarget !== null}
-        title={`${I18N["button.install"]}「${installTarget?.name ?? ""}」`}
-        onClose={() => setInstallTarget(null)}
-      >
-        {installable.length === 0 ? (
-          <p>没有可安装插件的实例。请先在实例详情页安装 dsh 运行时。</p>
-        ) : (
-          <>
-            <div className="form-row">
-              <span className="form-label">目标实例</span>
-              <select className="input" value={installInstance} onChange={(e) => setInstallInstance(e.target.value)}>
-                {installable.map((i) => (
-                  <option key={i.id} value={i.id}>
-                    {i.name}（{i.version}）
-                  </option>
-                ))}
-              </select>
-            </div>
-            <p style={{ fontSize: 13, lineHeight: 1.7 }}>
-              将安装 <code>{installTarget?.npm || installTarget?.name}</code>
-              ，安装进度可在实例详情页的插件页中查看。
-            </p>
-          </>
-        )}
-        <div className="dialog-actions">
-          <button className="btn btn-text dim" onClick={() => setInstallTarget(null)} disabled={installBusy}>
-            {I18N["button.cancel"]}
-          </button>
-          <button
-            className="btn btn-text"
-            disabled={installBusy || !installInstance || installable.length === 0}
-            onClick={() => void doInstall()}
-          >
-            {installBusy ? "提交中…" : I18N["button.install"]}
-          </button>
-        </div>
-      </Dialog>
-    </>
-  );
 }
 
 /* ---------------------------------------------------------------------------
