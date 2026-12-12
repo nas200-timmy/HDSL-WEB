@@ -485,6 +485,14 @@ export const api = {
   removePlugins: (id: string, specs: string[]) =>
     request<{ taskId: string }>(`/api/instances/${id}/plugins/remove`, jsonInit("POST", { specs })),
 
+  /// 启用/停用一个已装插件：只改 profile 的补丁层，不卸载、不删文件。
+  /// 改动在实例下次启动时生效（补丁层是启动时组合的）。
+  setPluginEnabled: (id: string, pkg: string, enabled: boolean) =>
+    request<{ package: string; enabled: boolean }>(
+      `/api/instances/${id}/plugins/enabled`,
+      jsonInit("POST", { package: pkg, enabled }),
+    ),
+
   // multipart 上传：不要手动设 Content-Type，浏览器会自动带 boundary
   uploadLocalPlugin: (id: string, file: File) => {
     const fd = new FormData();

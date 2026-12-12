@@ -133,6 +133,12 @@ export interface InstalledPlugin {
   requiresDsh?: string;
   /** 磁盘上真实的版本号；`version` 是 profile 里的声明，file: 装法时是一整条路径 */
   installedVersion?: string;
+  /** 用户有没有在 `cordis.patch.yml` 里把它停用；缺省视为启用 */
+  enabled?: boolean;
+  /** 这个包有没有可切换的加载项；false 时开关置灰（写了也会被服务端拒绝） */
+  switchable?: boolean;
+  /** 被单独停用的加载项条数：全部停用 = 已停用，部分停用 = 开关仍开但要说清 */
+  disabledRows?: number;
 }
 
 /** 面板精选的第一方插件（GET /api/dsh/tui-plugins 的 plugins[] 一条，见 DshTuiPlugins）。

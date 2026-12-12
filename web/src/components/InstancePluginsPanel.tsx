@@ -75,6 +75,9 @@ export function InstancePluginsPanel({ instance }: { instance: Instance }) {
 
   const [infoTarget, setInfoTarget] = useState<InstalledPlugin | null>(null);
 
+  /** 正在切换的插件名：按行禁用，避免连点 */
+  const [toggling, setToggling] = useState<string | null>(null);
+
   /** 本面板发起的任务 id，用于进度展示与审批定位 */
   const [tracked, setTracked] = useState<string[]>([]);
 
@@ -98,6 +101,24 @@ export function InstancePluginsPanel({ instance }: { instance: Instance }) {
     if (installed) void load();
     void seedTasks();
   }, [id, installed, load]);
+
+  /// 启用/停用只改 profile 的补丁层：文件不动，下一次启动才生效。
+  /// 先按点击翻，失败再翻回来并整表重读——补丁层的真实内容以服务端为准。
+  const togglePlugin = async (p: InstalledPlugin, next: boolean) => {
+    if (toggling) return;
+    setToggling(p.name);
+    setPlugins((cur) => (cur ?? []).map((x) => (x.name === p.name ? { ...x, enabled: next } : x)));
+    try {
+      await api.setPluginEnabled(id, p.name, next);
+      toast("success", next ? `已启用「${p.name}」，重启实例后生效` : `已停用「${p.name}」，重启实例后生效`);
+    } catch (e) {
+      setPlugins((cur) => (cur ?? []).map((x) => (x.name === p.name ? { ...x, enabled: !next } : x)));
+      toast("error", `切换失败：${errMsg(e)}`);
+      void load();
+    } finally {
+      setToggling(null);
+    }
+  };
 
   const track = (taskId: string) => {
     setTracked((t) => [taskId, ...t.filter((x) => x !== taskId)].slice(0, 9));
@@ -350,6 +371,11 @@ export function InstancePluginsPanel({ instance }: { instance: Instance }) {
         </div>
       )}
 
+      {/* 补丁层是启动时组合的：开关改的是下一次启动的加载结果，文件不删 */}
+      <div style={{ fontSize: 12, color: "var(--monet-on-surface-variant)", padding: "0 4px 6px" }}>
+        开关只改下次启动：文件不删，重启实例后生效。
+      </div>
+
       {/* 插件列表 */}
       <div className="card" style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", padding: 0 }}>
         <div className="list-body scroll-hover">
@@ -416,6 +442,14 @@ export function InstancePluginsPanel({ instance }: { instance: Instance }) {
                             不会加载
                           </span>
                         )}
+                        {p.enabled === false && (
+                          <span
+                            className="tag plain"
+                            title="已停用：文件还在 node_modules，点开关恢复；重启实例后生效"
+                          >
+                            已停用
+                          </span>
+                        )}
                       </span>
                       <span className="tlli-subtitle">
                         {I18N["dsh.instance.plugins.source"].replace("%s", p.name)}
@@ -428,6 +462,23 @@ export function InstancePluginsPanel({ instance }: { instance: Instance }) {
                       {p.installedVersion ?? p.version}
                     </span>
                     <span className="row-actions" onClick={(e) => e.stopPropagation()}>
+                      <button
+                        className={`switch ${p.enabled === false ? "" : "on"}`}
+                        role="switch"
+                        aria-checked={p.enabled !== false}
+                        aria-label={`${p.enabled === false ? "启用" : "停用"} ${p.name}`}
+                        title={
+                          p.switchable === false
+                            ? "这个插件没有可切换的加载项（只加配置，或由别的包引入），不能在这里停用"
+                            : p.enabled === false
+                              ? "已停用：文件仍在 node_modules，点一下恢复；重启实例后生效"
+                              : (p.disabledRows ?? 0) > 0
+                                ? `有 ${p.disabledRows} 个加载项被单独停用，其余仍在运行`
+                                : "停用后文件仍在 node_modules，重启实例后不再加载"
+                        }
+                        disabled={p.switchable === false || toggling === p.name}
+                        onClick={() => void togglePlugin(p, p.enabled === false)}
+                      />
                       <button
                         className="icon-btn on-variant ripple-host"
                         title={I18N["dsh.instance.details"]}
