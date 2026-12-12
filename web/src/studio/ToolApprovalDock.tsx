@@ -1,7 +1,9 @@
 // 工具审批卡：固定在输入框上方，键盘可全程操作。
 //
-// 四个选项与 Kimi Code TUI 的审批流一致：
+// 普通审批与 Kimi Code TUI 一致：
 //   1 Approve once / 2 Approve for this session / 3 Reject / 4 Reject with feedback
+// 离开工作区的审批换成沙箱语义：
+//   1 仅本次允许 / 2 允许全部（把 agent.shell.sandbox 持久化成 all）/ 3 拒绝 / 4 拒绝并说明
 // 键盘也照它：1–4 直选、Enter 确认当前项、Esc 拒绝。
 // 「本会话同意」的免问范围由后端按命令的程序名记（批准过 cat 就不再问 cat，rm 仍会问），
 // 对应 Kimi Code 的 "auto-approves the same kind of call for the rest of the session"。
@@ -13,16 +15,32 @@ export interface ToolApprovalRequest {
   id: string;
   tool: string;
   summary: string;
-  context: { command?: string; cwd?: string; purpose?: string; scopeKey?: string };
+  context: {
+    command?: string;
+    cwd?: string;
+    purpose?: string;
+    scopeKey?: string;
+    /** true = 这条命令会离开工作区，选项文案与 scope 都换成沙箱语义。 */
+    outsideWorkspace?: boolean;
+    workspace?: string;
+  };
   timeoutMs?: number;
 }
 
 /** 1 同意 / 2 本轮同意 / 3 拒绝 / 4 拒绝并说明理由。 */
 export type ApprovalChoice = 1 | 2 | 3 | 4;
 
-const OPTIONS: { choice: ApprovalChoice; label: string; hint: string }[] = [
+const DEFAULT_OPTIONS: { choice: ApprovalChoice; label: string; hint: string }[] = [
   { choice: 1, label: "同意", hint: "只这一次（Approve once）" },
   { choice: 2, label: "本会话同意", hint: "本会话不再问同类命令（Approve for this session）" },
+  { choice: 3, label: "拒绝", hint: "不运行（Reject）" },
+  { choice: 4, label: "拒绝并说明", hint: "把理由告诉模型（Reject with feedback）" },
+];
+
+/// 离开工作区时的两项放行：单次，以及持久化成「完全权限，不再管理」。
+const SANDBOX_OPTIONS: { choice: ApprovalChoice; label: string; hint: string }[] = [
+  { choice: 1, label: "仅本次允许", hint: "只允许这一次离开工作区（Approve once）" },
+  { choice: 2, label: "全部允许", hint: "允许全部权限，不再管理工作区边界（Allow all）" },
   { choice: 3, label: "拒绝", hint: "不运行（Reject）" },
   { choice: 4, label: "拒绝并说明", hint: "把理由告诉模型（Reject with feedback）" },
 ];
@@ -103,6 +121,8 @@ export function ToolApprovalDock({
 
   const command = request.context?.command ?? "";
   const program = request.context?.scopeKey ?? "";
+  const outside = request.context?.outsideWorkspace === true;
+  const options = outside ? SANDBOX_OPTIONS : DEFAULT_OPTIONS;
 
   return (
     <div
@@ -114,7 +134,9 @@ export function ToolApprovalDock({
       onKeyDown={onKeyDown}
     >
       <div className="studio-toolapproval-head">
-        <span className="studio-toolapproval-title">{labelOf(request.tool)}需要授权</span>
+        <span className="studio-toolapproval-title">
+          {outside ? "离开工作区需要授权" : `${labelOf(request.tool)}需要授权`}
+        </span>
         {request.context?.cwd && (
           <span className="studio-toolapproval-cwd" title={request.context.cwd}>
             {request.context.cwd}
@@ -151,7 +173,7 @@ export function ToolApprovalDock({
         </div>
       ) : (
         <div className="studio-toolapproval-actions">
-          {OPTIONS.map((option) => (
+          {options.map((option) => (
             <button
               key={option.choice}
               className={`btn ${option.choice === 1 ? "btn-primary" : "btn-outline"}${
@@ -168,7 +190,9 @@ export function ToolApprovalDock({
       {!writing && (
         <div className="studio-toolapproval-hint">
           按 1–4 选择，Enter 确认，Esc 拒绝
-          {program ? `；选 2 后本会话不再询问 ${program} 命令` : ""}
+          {outside
+            ? "；选 2 后不再管理离开工作区的授权"
+            : program ? `；选 2 后本会话不再询问 ${program} 命令` : ""}
         </div>
       )}
     </div>

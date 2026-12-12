@@ -82,6 +82,7 @@ public final class AgentPolicyServlet extends HttpServlet {
             o.addProperty("timeoutSeconds", str(ShellTool.TIMEOUT_KEY, "20"));
             o.addProperty("disabledTools", str("agent.disabledTools", ""));
             o.addProperty("approvalMode", str("agent.shell.approval", "sensitive"));
+            o.addProperty("sandboxMode", str(ShellTool.SANDBOX_KEY, ShellTool.SANDBOX_WORKSPACE));
             o.addProperty("workspace", "instance workspace");
             o.addProperty("shellRuntime", ShellTool.detectRuntime().name());
             Json.ok(res, o);
@@ -108,6 +109,16 @@ public final class AgentPolicyServlet extends HttpServlet {
             if (body.has("timeoutSeconds")) {
                 settings.put(ShellTool.TIMEOUT_KEY,
                         String.valueOf(body.get("timeoutSeconds").getAsInt()));
+            }
+            if (body.has("sandboxMode")) {
+                String mode = body.get("sandboxMode").getAsString();
+                if (!ShellTool.SANDBOX_WORKSPACE.equals(mode)
+                        && !ShellTool.SANDBOX_ALL.equals(mode)) {
+                    Json.error(res, 400, "invalid_params",
+                            "工作区沙箱只能是 workspace/all");
+                    return;
+                }
+                settings.put(ShellTool.SANDBOX_KEY, mode);
             }
             if (body.has("approvalMode")) {
                 String mode = body.get("approvalMode").getAsString();

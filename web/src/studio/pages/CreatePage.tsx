@@ -892,9 +892,11 @@ export default function StudioCreatePage() {
   ) => {
     const approve = choice === 1 || choice === 2;
     try {
+      // 离开工作区时，选项 2 是「允许全部权限，不再管理」：scope=all 会在
+      // AgentLoop 里把 agent.shell.sandbox 持久化成 all。普通审批仍按本会话记。
+      const outside = item.context?.outsideWorkspace === true;
       await api.post(`approvals/${item.id}/${approve ? "approve" : "reject"}`, {
-        // 2 = 本会话同意（与 Kimi Code TUI 一致）；后端另有 "turn" 这一档，界面没用到。
-        scope: choice === 2 ? "session" : "",
+        scope: choice === 2 ? (outside ? "all" : "session") : "",
         feedback: choice === 4 ? reason : "",
       });
       setToolApprovals((prev) => prev.filter((entry) => entry.id !== item.id));

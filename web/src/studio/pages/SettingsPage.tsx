@@ -34,6 +34,7 @@ interface AgentPolicy {
   timeoutSeconds: string;
   disabledTools: string;
   approvalMode: "sensitive" | "always" | "never";
+  sandboxMode?: "workspace" | "all";
   workspace: string;
   shellRuntime: string;
 }
@@ -62,6 +63,13 @@ const APPROVAL_MODES: { key: AgentPolicy["approvalMode"]; label: string; hint: s
   { key: "sensitive", label: "敏感命令才问", hint: "删除、权限、密钥、外传这类命令要人工批准" },
   { key: "always", label: "每次都问", hint: "每条命令都要人工批准" },
   { key: "never", label: "不问", hint: "不弹审批卡；只在完全放行模式下有意义" },
+];
+
+/// 工作区沙箱：默认 workspace 只允许在工作目录里操作，离开要授权；
+/// all 就是「允许全部权限，不再管理」，之后不再为越界弹卡。
+const SANDBOX_MODES: { key: AgentPolicy["sandboxMode"]; label: string; hint: string }[] = [
+  { key: "workspace", label: "工作区内", hint: "命令在工作目录内直接执行；绝对路径、.. 穿越、其他用户家目录等离开工作区的操作执行前要授权" },
+  { key: "all", label: "完全权限", hint: "不再管理工作区边界；仍受命令审批与 shell 模式限制" },
 ];
 
 /// 服务商的中文名：providers 里有展示名，退化时用 id。
@@ -449,6 +457,37 @@ export default function StudioSettingsPage() {
                 </button>
               </div>
             )}
+
+            <div className="studio-chat-settings-row">
+              <span className="studio-row-main">
+                <span className="studio-row-title">工作区沙箱</span>
+                <span className="studio-row-sub">
+                  agent 默认只能在 workspace 内读写。要离开工作区（绝对路径、<code>..</code>
+                  穿越、其他用户家目录、动态脚本里的外部路径）会先弹授权：可以只允许这一次，
+                  也可以允许全部权限、以后不再管理。
+                </span>
+              </span>
+              <span className="studio-row-side">
+                <div className="studio-mode-picker">
+                  {SANDBOX_MODES.map((entry) => (
+                    <button
+                      key={entry.key}
+                      type="button"
+                      className={`studio-mode-chip${(policy.sandboxMode ?? "workspace") === entry.key ? " is-active" : ""}`}
+                      aria-pressed={(policy.sandboxMode ?? "workspace") === entry.key}
+                      title={entry.hint}
+                      disabled={savingPolicy}
+                      onClick={() => void savePolicy({ sandboxMode: entry.key })}
+                    >
+                      {entry.label}
+                    </button>
+                  ))}
+                </div>
+              </span>
+            </div>
+            <div className="studio-note is-info">
+              {SANDBOX_MODES.find((entry) => entry.key === (policy.sandboxMode ?? "workspace"))?.hint}
+            </div>
 
             <div className="studio-chat-settings-row">
               <span className="studio-row-main">

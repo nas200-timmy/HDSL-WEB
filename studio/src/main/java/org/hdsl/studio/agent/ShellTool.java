@@ -67,6 +67,10 @@ public final class ShellTool implements Tool {
     public static final String MODE_KEY = "agent.shell.mode";
     public static final String ALLOW_KEY = "agent.shell.allowlist";
     public static final String TIMEOUT_KEY = "agent.shell.timeoutSeconds";
+    /// 工作区沙箱：`workspace`（默认，离开工作区要授权）/ `all`（完全权限，不再管理）。
+    public static final String SANDBOX_KEY = "agent.shell.sandbox";
+    public static final String SANDBOX_WORKSPACE = "workspace";
+    public static final String SANDBOX_ALL = "all";
     private static final int MAX_OUTPUT = 20_000;
 
     private final Db db;
@@ -87,7 +91,8 @@ public final class ShellTool implements Tool {
     @Override
     public String description() {
         return "在实例的工作目录执行一条 shell 命令并返回输出。默认关闭；"
-                + "需要先在 设置 → Agent 权限 选择白名单或全部放行。每次执行都会记审计。";
+                + "需要先在 设置 → Agent 权限 选择白名单或全部放行。默认的工作区沙箱"
+                + "只允许在 workspace 内操作，读写工作区外需要人工授权。每次执行都会记审计。";
     }
 
     @Override
@@ -138,17 +143,19 @@ public final class ShellTool implements Tool {
                     "shell 执行未开启（设置 → Agent 权限）", command);
         }
         if (command.isEmpty()) return error("invalid_params", "command 不能为空");
+        String sandbox = setting(SANDBOX_KEY, SANDBOX_WORKSPACE);
+        boolean outside = !SANDBOX_ALL.equals(sandbox) && leavesWorkspace(command, workspace);
         if ("allowlist".equals(mode)) {
             // 白名单模式只放行"单条命令"：出现 ; | & $ 反引号 括号 重定向 换行
             // 等组合语法一律拒绝——否则 `ls; rm -rf /` 会以 ls 的前缀混过去。
             if (command.matches(".*[;&|`$(){}<>\n\r].*")) {
-                audit(ctx, command, -1, false);
+                audit(ctx, command, -1, false, outside);
                 return error("permission_denied",
                         "白名单模式不支持管道/重定向/命令拼接；需要组合命令请用 '全部放行' 或拆开执行",
                         command);
             }
             if (!allowedFirstWord(command)) {
-                audit(ctx, command, -1, false);
+                audit(ctx, command, -1, false, outside);
                 return error("permission_denied",
                         "命令不在白名单里（设置 → Agent 权限 可编辑）", command);
             }
@@ -156,28 +163,37 @@ public final class ShellTool implements Tool {
 
         // 审批门：敏感命令（rm/env/权限/密钥/上传…）或"始终询问"时挂起等人工批准。
         String approvalPolicy = setting("agent.shell.approval", "sensitive");
-        boolean needsApproval = "always".equals(approvalPolicy)
+        // 离开工作区是硬边界：即使审批策略是「不问」，也要过一张授权卡；
+        // 只有沙箱被显式改成 all（允许全部权限，不再管理）才跳过。
+        boolean needsApproval = outside || "always".equals(approvalPolicy)
                 || ("sensitive".equals(approvalPolicy) && isSensitive(command));
         if (needsApproval) {
             ApprovalGate.Gate gate = ctx == null ? null : ctx.approvals();
             if (gate == null) {
-                audit(ctx, command, -1, false);
-                return error("permission_denied", "这条命令需要人工授权，但当前通道不支持审批卡", command);
+                audit(ctx, command, -1, false, outside);
+                return error("permission_denied", outside
+                        ? "这条命令会离开工作区，需要人工授权，但当前通道不支持审批卡"
+                        : "这条命令需要人工授权，但当前通道不支持审批卡", command);
             }
             JsonObject context = new JsonObject();
             context.addProperty("command", command);
             context.addProperty("cwd", workspace.toString());
+            context.addProperty("outsideWorkspace", outside);
+            if (outside) context.addProperty("workspace", workspace.toString());
             // 免问粒度：程序名。批准过 `cat` 之后本轮/本会话不再问 `cat /etc/hosts`，
             // 但 `rm` 仍然会弹卡——按整条命令记的话几乎没有复用，按工具记又太宽。
+            // 越界授权是另一条轴：由 outsideWorkspace 标记，选项 2 直接把沙箱
+            // 持久化成 all，不靠 scopeKey。
             context.addProperty("scopeKey", programOf(command));
             if (args.has("purpose") && !args.get("purpose").getAsString().isBlank()) {
                 context.addProperty("purpose", args.get("purpose").getAsString());
             }
             ApprovalGate.Decision decision = gate.request(name(),
-                    "执行命令：" + (command.length() > 200 ? command.substring(0, 200) : command),
+                    (outside ? "离开工作区执行命令：" : "执行命令：")
+                            + (command.length() > 200 ? command.substring(0, 200) : command),
                     context);
             if (!decision.approved()) {
-                audit(ctx, command, -1, false);
+                audit(ctx, command, -1, false, outside);
                 if ("timeout".equals(decision.scope())) {
                     // 不是用户拒绝：说「用户不同意」会让模型以为这条路走不通而放弃。
                     return error("approval_timeout",
@@ -235,14 +251,14 @@ public final class ShellTool implements Tool {
             process.destroyForcibly();
             process.waitFor(2, TimeUnit.SECONDS);
             reader.join(1000);
-            audit(ctx, command, -1, false);
+            audit(ctx, command, -1, false, outside);
             return error("timeout", "命令超过 " + timeout + " 秒，已终止", command);
         }
         reader.join(2000);
         byte[] out = holder[0] == null ? new byte[0] : holder[0];
         int exit = process.exitValue();
         boolean truncated = out.length > MAX_OUTPUT;
-        audit(ctx, command, exit, truncated);
+        audit(ctx, command, exit, truncated, outside);
         JsonObject o = new JsonObject();
         o.addProperty("exitCode", exit);
         o.addProperty("output", new String(out, 0, Math.min(out.length, MAX_OUTPUT),
@@ -253,6 +269,109 @@ public final class ShellTool implements Tool {
         // 前端要显示「跑了什么」：命令随结果一起回，刷新页面也还在。
         o.addProperty("command", command);
         return o;
+    }
+
+    /// 命令是否可能碰到工作区之外。这是**策略边界**而不是操作系统级隔离：
+    /// 绝对路径、`..` 穿越、`~其他用户`、`--flag=/abs` 都会被识别；
+    /// 纯字符串拼接出来的路径仍可能绕过，所以真正危险的环境应把 workspace
+    /// 放在权限受限的账号/容器里。
+    static boolean leavesWorkspace(String command, Path workspace) {
+        Path root = workspace.toAbsolutePath().normalize();
+        for (String raw : command.split("[\\s;|&<>()]+")) {
+            String token = stripQuotes(raw);
+            if (token.isEmpty()) continue;
+            if (token.startsWith("http://") || token.startsWith("https://")) continue;
+            // 动态拼接的路径无法静态解析：`$(pwd)/../x` 直接按越界处理。
+            if (token.contains("../") && (token.contains("$(") || token.contains("`"))) {
+                return true;
+            }
+            if (token.contains("$OLDPWD") || token.contains("${OLDPWD}")) {
+                return true;
+            }
+            String expanded = token
+                    .replace("${PWD}", root.toString()).replace("$PWD", root.toString())
+                    .replace("${HOME}", root.toString()).replace("$HOME", root.toString());
+            if (expanded.equals("..") || expanded.contains("../")
+                    || expanded.contains("..\\")) {
+                if (outsideRoot(root, expanded)) return true;
+                continue;
+            }
+            if (expanded.startsWith("~")) {
+                // ShellTool 把 HOME 指到 workspace：~ 和 ~/ 仍在工作区内，
+                // ~其他用户才是真的离开。
+                if (!expanded.equals("~") && !expanded.startsWith("~/")
+                        && !expanded.startsWith("~\\")) {
+                    return true;
+                }
+                continue;
+            }
+            int eq = expanded.indexOf('=');
+            String value = eq > 0 ? stripQuotes(expanded.substring(eq + 1)) : expanded;
+            if (looksAbsolute(value) && !isHarmlessDevice(value) && outsideRoot(root, value)) {
+                return true;
+            }
+        }
+        // 引号里的绝对路径 / Windows 盘符路径也要认：`python -c "open('/etc/passwd')"`
+        java.util.regex.Matcher absolute = java.util.regex.Pattern
+                .compile("(?<![\\w:/~])/(?:[^\\s'\";|&<>)]+)")
+                .matcher(command);
+        while (absolute.find()) {
+            String value = absolute.group();
+            if (!isHarmlessDevice(value) && outsideRoot(root, value)) return true;
+        }
+        java.util.regex.Matcher windows = java.util.regex.Pattern
+                .compile("(?i)(?<![\\w])([A-Z]:[\\\\/][^\\s'\";|&<>)]+)")
+                .matcher(command);
+        while (windows.find()) {
+            if (outsideRoot(root, windows.group(1))) return true;
+        }
+        // 不写绝对路径、但明确改系统/全局环境的命令：包管理器全局安装、系统服务、
+        // 容器挂载。它们的工作目录在工作区内，影响面却在外面。
+        String lower = command.toLowerCase(java.util.Locale.ROOT);
+        if (lower.matches("(?s).*(^|[\\s;&|])(npm|pnpm|yarn)\\s+.*(-g|--global)([\\s;&|]|$).*")
+                || lower.matches("(?s).*(^|[\\s;&|])(apt|apt-get|dnf|yum|apk|pacman|brew|"
+                        + "systemctl|service|mount|umount|chroot|docker|podman)([\\s;&|]|$).*")) {
+            return true;
+        }
+        return false;
+    }
+
+    private static String stripQuotes(String value) {
+        String v = value.strip();
+        while (v.length() >= 2
+                && ((v.startsWith("\"") && v.endsWith("\""))
+                    || (v.startsWith("'") && v.endsWith("'")))) {
+            v = v.substring(1, v.length() - 1).strip();
+        }
+        return v;
+    }
+
+    private static boolean looksAbsolute(String value) {
+        return value.startsWith("/") || value.startsWith("\\")
+                || value.matches("^[A-Za-z]:([\\\\/].*)?$");
+    }
+
+    private static boolean isHarmlessDevice(String value) {
+        return "/dev/null".equals(value) || "/dev/stdout".equals(value)
+                || "/dev/stderr".equals(value) || value.startsWith("/dev/fd/")
+                || "NUL".equalsIgnoreCase(value) || "CON".equalsIgnoreCase(value);
+    }
+
+    private static boolean outsideRoot(Path root, String raw) {
+        String value = raw.strip();
+        if (value.isEmpty()) return false;
+        boolean windows = System.getProperty("os.name", "").toLowerCase()
+                .startsWith("windows");
+        if (!windows && (value.matches("^[A-Za-z]:.*") || value.startsWith("\\\\"))) {
+            return true; // 在 POSIX 上出现 Windows 盘符/UNC，按离开工作区处理
+        }
+        try {
+            Path candidate = Path.of(value);
+            if (!candidate.isAbsolute()) candidate = root.resolve(candidate);
+            return !candidate.toAbsolutePath().normalize().startsWith(root);
+        } catch (Exception e) {
+            return true; // 解析不了的“像路径”的东西按离开处理
+        }
     }
 
     /** 敏感命令：删除/移动/权限/进程/环境变量/密钥/外传/提权。 */
@@ -320,7 +439,8 @@ public final class ShellTool implements Tool {
         return buf.toByteArray();
     }
 
-    private void audit(ToolContext ctx, String command, int exit, boolean truncated) {
+    private void audit(ToolContext ctx, String command, int exit, boolean truncated,
+                       boolean outside) {
         try (PreparedStatement ps = db.conn().prepareStatement(
                 "INSERT INTO audit(id, owner_id, action, subject, detail_json, ip, created_at)"
                         + " VALUES(?,?,?,?,?,NULL,?)")) {
@@ -328,7 +448,8 @@ public final class ShellTool implements Tool {
             ps.setString(2, ctx != null && ctx.identity() != null ? ctx.identity().id() : "agent");
             ps.setString(3, "agent.shell");
             ps.setString(4, command.length() > 200 ? command.substring(0, 200) : command);
-            ps.setString(5, "{\"exit\":" + exit + ",\"truncated\":" + truncated + "}");
+            ps.setString(5, "{\"exit\":" + exit + ",\"truncated\":" + truncated
+                    + ",\"outsideWorkspace\":" + outside + "}");
             ps.setLong(6, System.currentTimeMillis());
             ps.executeUpdate();
         } catch (Exception ignored) {

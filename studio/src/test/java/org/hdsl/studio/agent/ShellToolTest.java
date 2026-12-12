@@ -73,6 +73,39 @@ class ShellToolTest {
     }
 
     @Test
+    void leavingWorkspaceAsksEvenWhenApprovalIsNever() throws Exception {
+        settings.put(ShellTool.MODE_KEY, "all");
+        settings.put("agent.shell.approval", "never");
+        settings.put(ShellTool.SANDBOX_KEY, ShellTool.SANDBOX_WORKSPACE);
+        java.util.List<JsonObject> contexts = new java.util.ArrayList<>();
+        java.util.List<String> summaries = new java.util.ArrayList<>();
+        Tool.ToolContext deny = new Tool.ToolContext(ctx.identity(), null,
+                (tool, summary, context) -> {
+                    summaries.add(summary);
+                    contexts.add(context);
+                    return new ApprovalGate.Decision(false, "");
+                });
+        JsonObject denied = tool.execute(deny, argsOf("ls /tmp"));
+        assertEquals("denied_by_user", denied.get("error").getAsString());
+        assertEquals(1, contexts.size());
+        assertTrue(contexts.get(0).get("outsideWorkspace").getAsBoolean());
+        assertTrue(summaries.get(0).contains("离开工作区"));
+    }
+
+    @Test
+    void sandboxAllSkipsTheWorkspaceBoundary() throws Exception {
+        settings.put(ShellTool.MODE_KEY, "all");
+        settings.put("agent.shell.approval", "never");
+        settings.put(ShellTool.SANDBOX_KEY, ShellTool.SANDBOX_ALL);
+        Tool.ToolContext noGate = new Tool.ToolContext(ctx.identity(), null,
+                (tool, summary, context) -> {
+                    throw new AssertionError("sandbox=all 不应再为越界命令弹授权");
+                });
+        JsonObject ran = tool.execute(noGate, argsOf("ls /tmp"));
+        assertEquals(0, ran.get("exitCode").getAsInt());
+    }
+
+    @Test
     void sensitiveCommandsWaitForApproval() throws Exception {
         settings.put(ShellTool.MODE_KEY, "all");
         java.util.List<String> asked = new java.util.ArrayList<>();

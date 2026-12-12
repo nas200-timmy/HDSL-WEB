@@ -363,9 +363,26 @@ Anthropic 适配只在 `LlmService` 边界转换：AgentLoop 内部始终是 Ope
 | `style_create` | 创建风格档案：positive/negative 片段 + 可选参考图 + 默认尺寸/档位 | 否 |
 | `character_create` | 创建角色卡：素材图作 subject 参考（可选，无图也可先建文字卡） | 否 |
 | `asset_search` / `asset_view` | 检索；看图（有视觉能力时附缩略图，否则声明看不到） | 否 |
-| `shell_exec` | 在实例 workspace 执行命令（默认关闭；off / 首词白名单 / 全部放行） | 否 |
+| `shell_exec` | 在实例 workspace 执行命令（默认关闭；off / 首词白名单 / 全部放行；离开 workspace 默认要授权） | 否 |
 | MCP 外部工具 | 联网搜索、读文件…… | 视工具声明 |
 | `comfyui_workflow`（§4.6） | 查 ComfyUI 节点/模型，提交 API/UI 工作流并轮询产物 | 否（本地） |
+
+#### 工作区沙箱
+
+`shell_exec` 默认受工作区边界约束（设置 → Agent 权限 → 工作区沙箱）：
+
+- `workspace`（默认）：命令在工作目录内直接执行；出现绝对路径、`..` 穿越、
+  `~其他用户`、`--flag=/abs`、引号里动态代码的绝对路径时，执行前弹授权。
+  `/dev/null`、`/dev/stdout`、`/dev/stderr` 这类无害设备不拦。
+- `all`（完全权限，不再管理）：不再检查工作区边界，但 shell 模式、白名单和
+  命令审批仍然生效。
+
+授权卡对越界命令给两种放行：**仅本次允许**，或 **全部允许**（把
+`agent.shell.sandbox` 持久化成 `all`，以后不再管理）。拒绝理由会作为工具结果
+回给模型。
+
+这是**策略边界**而不是内核级隔离：拼接出来的路径仍可能绕过，真正不可信的环境
+应把 workspace 放在权限受限的账号/容器里。
 
 **内置风格预设**（`builtin=true`，随 v10 迁移播种；可停用、可改内容，不可删除）：
 「二次元设定板」（三视图 + 8 表情 + 4 服装 + 7 道具的横版设定板，1:1 像素、

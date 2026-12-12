@@ -375,6 +375,18 @@ public final class AgentLoop {
                 if (decision.approved() && "turn".equals(decision.scope())) {
                     turnApproved.add(key);
                 }
+                // 「允许全部权限，不再管理」：把工作区沙箱持久化成 all。
+                // 只对离开工作区的授权生效，普通工具审批不会触发这个分支。
+                if (decision.approved() && "all".equals(decision.scope())
+                        && context.has("outsideWorkspace")
+                        && context.get("outsideWorkspace").getAsBoolean()
+                        && settings != null) {
+                    try {
+                        settings.put(ShellTool.SANDBOX_KEY, ShellTool.SANDBOX_ALL);
+                    } catch (Exception ignored) {
+                        // 设置写不进去也不能把这次已经批准的执行卡住。
+                    }
+                }
                 return decision;
             }
         };
