@@ -264,6 +264,8 @@ Minecraft 服务端。覆盖 1.12.2 到最新正式版，用三层差分验证�
 | 开发者 | `GET /api/developer/status`（含 `https`、`guardScope`、`estop`）、`POST .../elevate`（返回 `token`）、`.../extend`、`.../revoke`、`.../web-shell`、`.../guard`、`.../estop/preview|engage|release` |
 | 种子预览 | `POST /api/mc/preview` → `{id,state,...}`；`GET /api/mc/preview/<id>`；`GET /api/mc/preview/<id>.png|.json|.txt`；`/capabilities`、`/history`、`/history/<id>`；`GET /api/mc/preview/structures?version&seed&radius[&type][&exact]` |
 | 插件启停 | `POST /api/instances/{id}/plugins/enabled` → `{package, enabled}`；只写 profile 的 `cordis.patch.yml`，写完交还属主；列表每行带 `enabled` / `switchable` / `disabledRows` |
+| 插件兼容 | `GET /api/plugins/fits?instance=&specs=a@1,b@2` → 每条 `fits`/`not`/`unknown`；目录 JSON 没有 `engines`，答案来自 registry |
+| 版本锁与迁移 | `PATCH /api/instances/{id}` 的 `versionLock`（旁挂 `lock.json`）；`POST .../preview` 只算不写；`GET .../migration`、`POST .../migration/items`、`POST .../migration/rollback`；`GET .../plugins/updates` |
 | 事件 | `WS /ws`：实例状态、任务进度、日志行、外部实例变化 |
 
 审计：`<data>/logs/audit-*.jsonl`，每行一条 JSON，含时间、channel、动作、对象、结果、操作者、来源地址。
