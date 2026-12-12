@@ -1127,13 +1127,20 @@ public final class InstancesApiServlet extends HttpServlet {
             return;
         }
         if ("rollback".equals(segments[2])) {
-            String from = DshPluginMigration.rollback(instance);
-            DshInstance back = instance.withVersion(from);
-            if (!DshVersionManager.isInstalled(back)) {
-                Json.error(response, HttpServletResponse.SC_CONFLICT,
-                        "回滚目标 " + from + " 已不在磁盘上（版本目录被清理过）");
+            // 先确认目标版本还在磁盘上，再动补丁层：反过来做的话，版本回不去，
+            // 插件却被重新打开了，留下一个比回滚前更难解释的状态。
+            DshPluginMigration.Plan current = DshPluginMigration.read(instance);
+            if (current == null) {
+                Json.error(response, HttpServletResponse.SC_NOT_FOUND, "没有进行中的迁移");
                 return;
             }
+            DshInstance back = instance.withVersion(current.from());
+            if (!DshVersionManager.isInstalled(back)) {
+                Json.error(response, HttpServletResponse.SC_CONFLICT,
+                        "回滚目标 " + current.from() + " 已不在磁盘上（版本目录被清理过）");
+                return;
+            }
+            DshPluginMigration.rollback(instance);
             DshInstanceManager.update(back);
             runtime.announceUpdated(back);
             JsonObject body = new JsonObject();
