@@ -263,6 +263,7 @@ Minecraft 服务端。覆盖 1.12.2 到最新正式版，用三层差分验证�
 | 终端 | `POST .../terminal` → `{mode,protocol,ticket,ws}`，`WSS /ws/terminal/<ticket>` |
 | 开发者 | `GET /api/developer/status`（含 `https`、`guardScope`、`estop`）、`POST .../elevate`（返回 `token`）、`.../extend`、`.../revoke`、`.../web-shell`、`.../guard`、`.../estop/preview|engage|release` |
 | 种子预览 | `POST /api/mc/preview` → `{id,state,...}`；`GET /api/mc/preview/<id>`；`GET /api/mc/preview/<id>.png|.json|.txt`；`/capabilities`、`/history`、`/history/<id>`；`GET /api/mc/preview/structures?version&seed&radius[&type][&exact]` |
+| 插件启停 | `POST /api/instances/{id}/plugins/enabled` → `{package, enabled}`；只写 profile 的 `cordis.patch.yml`，写完交还属主；列表每行带 `enabled` / `switchable` / `disabledRows` |
 | 事件 | `WS /ws`：实例状态、任务进度、日志行、外部实例变化 |
 
 审计：`<data>/logs/audit-*.jsonl`，每行一条 JSON，含时间、channel、动作、对象、结果、操作者、来源地址。
@@ -751,6 +752,25 @@ uid 1000 能穿过 `0700`；`chmod`/`chown` 照样"成功"、`stat` 照样显示
 **根因**：自己写的 C 探针用 `int out[1]` 接收 `genArea` 的结果，父层写入时越界，读到的是垃圾。
 **正确做法**：C 探针必须用 `getMinLayerCacheSize` 分配缓冲区；先确认"对照程序自己是合法的"，
 再判断"被测程序和它不一致"。差分测试的第一条纪律是：**两边都不能有未定义行为**。
+
+### 5.30 插件的「启用」与「会加载」是两件事
+
+**现象**：开关开着，插件却仍然不工作；或者关掉之后用户以为文件被删了。
+**根因**：`active` 是 dsh 按 `engines.dsh`（缺省看核心 peer）判的，`enabled` 是人写进
+`cordis.patch.yml` 的，两个字段互不推导。另有一类包根本没有可切换的加载行——只加配置，
+或由别的包 `inject` 引入——对它们 `setEnabled` 会抛
+`This plugin declares no loader rows that can be switched`。
+**做法**：列表同时给 `active` / `enabled` / `switchable`；`switchable=false` 时开关**置灰并写明
+原因**，不要等用户点了才收到 409。停用只写一行 `- id: X` + `disabled: true`，包与依赖都不删，
+所以可逆；「卸载」是另一个动作。
+
+### 5.31 补丁层写完要交还属主
+
+**现象**：面板里停用一个插件，重启实例起不来，日志是
+`EACCES: permission denied, open '.../profiles/<p>/cordis.patch.yml'`。
+**根因**：面板是 root，写出来的文件归 root；dsh 以 agent 跑（§5.9 的两段身份），读不了。
+**做法**：写完补丁层立刻 `Privileges.handWrittenFile(patchFile, DshPaths.ROOT)`。这条与 5.24
+同源，但触发点在补丁层而不是 `cordis.yml`；两处都要覆盖，只修一处会换一个地方复发。
 
 ---
 
