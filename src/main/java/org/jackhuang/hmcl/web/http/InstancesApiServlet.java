@@ -36,6 +36,7 @@ import org.jackhuang.hmcl.dsh.DshPackForge;
 import org.jackhuang.hmcl.dsh.DshPackInstaller;
 import org.jackhuang.hmcl.dsh.DshPaths;
 import org.jackhuang.hmcl.dsh.DshPluginInstaller;
+import org.jackhuang.hmcl.dsh.DshPluginPatch;
 import org.jackhuang.hmcl.dsh.DshPortMode;
 import org.jackhuang.hmcl.dsh.DshPorts;
 import org.jackhuang.hmcl.dsh.DshProcessManager;
@@ -1001,6 +1002,19 @@ public final class InstancesApiServlet extends HttpServlet {
         java.util.List<String> bundles = DshPluginInstaller.readBundles(home, instance.profile());
         java.util.List<String> pending = DshBuildScripts.unanswered(instance);
 
+        // The person's switches live in the profile's own patch layer, one layer above what
+        // the packages declare. Read once, so the loop below stays at one file read in total.
+        java.util.Set<String> disabledRows;
+        try {
+            disabledRows = DshPluginPatch.disabledIds(home, instance.profile());
+        } catch (DshException e) {
+            // A patch layer that cannot be read is a boot problem for DSH, not a reason to
+            // fail this page; report the packages as they declare themselves.
+            org.jackhuang.hmcl.util.logging.Logger.LOG.warning(
+                    "Could not read the plugin switches of " + id, e);
+            disabledRows = java.util.Set.of();
+        }
+
         JsonArray plugins = new JsonArray();
         for (java.util.Map.Entry<String, String> dependency : dependencies.entrySet()) {
             JsonObject entry = new JsonObject();
@@ -1026,6 +1040,22 @@ public final class InstancesApiServlet extends HttpServlet {
             String engines = org.jackhuang.hmcl.dsh.DshPluginRequirements.enginesRange(manifest);
             if (engines != null) {
                 entry.addProperty("requiresDsh", engines);
+            }
+            // `active` is DSH's verdict, `enabled` is the person's. A package with no loader
+            // rows of its own has nothing to switch, and the page needs that fact before it
+            // draws a control the write would refuse.
+            java.util.List<String> rows = DshPluginPatch.insertedIds(home, instance.profile(),
+                    dependency.getKey());
+            entry.addProperty("switchable", !rows.isEmpty());
+            if (!rows.isEmpty()) {
+                int off = 0;
+                for (String row : rows) {
+                    if (disabledRows.contains(row)) {
+                        off++;
+                    }
+                }
+                entry.addProperty("disabledRows", off);
+                entry.addProperty("enabled", off < rows.size());
             }
             plugins.add(entry);
         }
