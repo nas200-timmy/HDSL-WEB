@@ -347,6 +347,30 @@ public final class InstancesApiServlet extends HttpServlet {
             Json.error(response, HttpServletResponse.SC_NOT_FOUND, "instance not found");
             return;
         }
+        // The version lock is a sidecar flag, not a change to the instance, and locking a
+        // *running* instance is the whole point of locking it ("do not move the version under
+        // this process"). So it is applied before the running-state guard below, and a request
+        // that carries nothing else stops there; every other edit still waits for a stop.
+        Boolean lockRequested = null;
+        if (body.has("versionLock")) {
+            com.google.gson.JsonElement element = body.get("versionLock");
+            if (!element.isJsonPrimitive() || !element.getAsJsonPrimitive().isBoolean()) {
+                Json.error(response, HttpServletResponse.SC_BAD_REQUEST, "versionLock must be a boolean");
+                return;
+            }
+            lockRequested = element.getAsBoolean();
+            DshInstanceLock.write(DshPaths.instanceDirectory(instance.id()), lockRequested);
+            AuditLog.log(AuditLog.Channel.WEB, "instance.lock", id, "success",
+                    actorOf(request), request.getRemoteAddr());
+        }
+        if (lockRequested != null && body.size() == 1) {
+            runtime.announceUpdated(instance);
+            JsonObject updated = new JsonObject();
+            updated.add("instance", instanceBody(request, instance));
+            Json.writePreservingNulls(response, updated);
+            return;
+        }
+
         String state = runtime.stateOf(id);
         if (state.equals("RUNNING") || state.equals("STARTING") || state.equals("STOPPING")) {
             Json.error(response, HttpServletResponse.SC_CONFLICT, "instance is running");
@@ -442,17 +466,6 @@ public final class InstancesApiServlet extends HttpServlet {
                 return;
             }
             instance = instance.withNodeRuntime(selector);
-        }
-
-        if (body.has("versionLock")) {
-            com.google.gson.JsonElement element = body.get("versionLock");
-            if (!element.isJsonPrimitive() || !element.getAsJsonPrimitive().isBoolean()) {
-                Json.error(response, HttpServletResponse.SC_BAD_REQUEST, "versionLock must be a boolean");
-                return;
-            }
-            DshInstanceLock.write(DshPaths.instanceDirectory(instance.id()), element.getAsBoolean());
-            AuditLog.log(AuditLog.Channel.WEB, "instance.lock", id, "success",
-                    actorOf(request), request.getRemoteAddr());
         }
 
         DshInstanceManager.update(instance);
