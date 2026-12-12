@@ -9,6 +9,7 @@ import { ExportInstanceModal } from "../components/ExportInstanceModal";
 import { StateBadge, stateLabel } from "../components/InstanceIcon";
 import { InstancePluginsPanel } from "../components/InstancePluginsPanel";
 import { InstanceSessionsPanel, InstanceSkillsPanel } from "../components/InstanceExtrasPanel";
+import { RecommendedUiSection } from "../components/RecommendedUiSection";
 import { TuiPluginSection } from "../components/TuiPluginSection";
 import { TerminalWindow, type TerminalTargetInfo } from "../components/TerminalWindow";
 import { LogView } from "../components/LogView";
@@ -921,7 +922,10 @@ export function InstanceDetailPage() {
               </div>
             </div>
 
-            {/* 界面插件不再有"推荐"区：装什么由插件页的「发现」决定（见 docs/plugin-management.md §6.2）。 */}
+            {/* 界面插件推荐：面板精选的少数几条（第一方皮肤、插件市场、真的有装机量的网页 UI）。
+                「发现」是社区目录的全量浏览，这里回答的是"我这个实例该先装什么"——
+                两件事，不互相替代（见 docs/plugin-management.md §6.2）。 */}
+            <RecommendedUiSection instance={instance} />
 
             {/* TUI 终端插件：dsh 没有内置终端界面，终端由社区插件提供（见 DshTuiPlugins）。
                 安装/卸载走的就是本页「插件」那一套接口，这里只是把清单与免责声明摆出来。 */}
