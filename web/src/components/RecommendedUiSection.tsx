@@ -5,7 +5,7 @@ import type { Instance } from "../types";
 import { errMsg } from "../utils";
 import { Package2Icon } from "./icons";
 
-/// 实例「自动安装」页的界面插件区段：第一方皮肤 + 市面上**真的有人在用**的网页 UI 插件。
+/// 实例「自动安装」页的界面插件区段：插件市场 + 第一方皮肤 + 市面上**真的有人在用**的网页 UI 插件。
 ///
 /// 与 TUI 终端插件不同，这些装进实例**自己的 web profile**（`instance.profile()`），
 /// 因为它们就是网页客户端插件；第一方皮肤从面板 jar 里出（`/plugins/first-party`），
@@ -35,8 +35,8 @@ interface RecommendedUi {
   /** 装进 web profile 的 spec：npm 包名 + 精确版本（可复现，也才能在界面上显示版本）。 */
   spec: string;
   pkg: string;
-  /** 皮肤 / 壁纸 / 主题 / 合集……多个「皮肤」同时装会互相盖掉，见下面的提示。 */
-  kind: "皮肤" | "壁纸" | "主题" | "合集" | "启动动画";
+  /** 皮肤 / 壁纸 / 主题 / 合集 / 市场……多个「皮肤」同时装会互相盖掉，见下面的提示。 */
+  kind: "皮肤" | "壁纸" | "主题" | "合集" | "启动动画" | "市场";
   firstParty?: boolean;
   /** 目录里的月下载量与 star，仅作「有多少人用」的参考。 */
   downloads?: number;
@@ -49,6 +49,27 @@ interface RecommendedUi {
 }
 
 const RECOMMENDED: RecommendedUi[] = [
+  // 市场排第一：它是其余插件的入口（装完在里面就能逛完这一页列的全部东西），
+  // 也是这份清单里唯一按「装机量」排在第一位的条目——月下载 171 万（2026-12-12 查目录），
+  // 比第二名高一个量级。
+  // 面板不自带它，只负责按版本装进 web profile：它的 peer 声明的 dsh 线比面板宽，
+  // 装进去之后热切换、载入顺序、诊断、恢复都由它自己在实例进程内做，面板不重复实现。
+  {
+    key: "market",
+    name: "插件市场 dsh-market",
+    description:
+      "逛 1.2 万+ 社区插件的地方：搜索、装前扫一遍它的能力、一键安装与更新、主题热切换、"
+      + "载入顺序与诊断、起不来时的恢复页与备份。装完重启实例，入口在 Plugins → Plugin Market"
+      + "（dsh 0.2.1+；0.2.0 及更旧在设置里的 Plugin Market）。",
+    spec: "dshmarket@1.88.1",
+    pkg: "dshmarket",
+    kind: "市场",
+    downloads: 1710165,
+    stars: 14490,
+    requiresDsh: "0.1.0-rc.7+（更旧的宿主上它会自行停用）",
+    caps: ["shell", "dynamic-code", "fs-write", "fs-read", "network", "env"],
+    repository: "https://github.com/dsh-market/dsh-market",
+  },
   {
     key: "skin",
     name: "HDSL 皮肤（第一方）",
