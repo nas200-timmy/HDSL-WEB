@@ -105,7 +105,7 @@ Grok Build
 | 项目 | 说明 |
 |---|---|
 | 交付 | 一个可执行 fat jar（`java -jar hdsl-web.jar`）、一个 Debian 容器镜像，以及 Windows 绿色版（单个 exe，首次运行解压到旁边，之后直接启动；amd64 / arm64，由 CI 构建） |
-| 运行前提 | JDK 17+；Node `^22.19.0 || >=24.0.0` 与 pnpm（dsh 由 pnpm 安装、由 node 运行）。极简镜像里面板可自举：运行时闭包（libstdc++ / libgcc_s / libatomic / setpriv）、CA bundle、CPython、构建工具链（Linux 便携 Zig / Windows w64devkit）与 uv 都在「设置 → 运行环境」按需安装，缺什么、从哪来、落到哪都有记录。FreeBSD 用 `pkg install node npm` 的系统 Node（没有托管构建），交互式终端已支持，但 **dsh 实例不可用**（上游 native addon 与 flock 两层拒绝），系统指标页大部分为空；设置 → 通用 → 平台兼容性会列出当前平台的已知差异，见 [docs/deployment.md §12](docs/deployment.md) |
+| 运行前提 | JDK 17+；Node 与 pnpm（dsh 由 pnpm 安装、由 node 运行）。Node 范围随 dsh 版本走：0.2.x 及更早是 `^22.19.0 || >=24.0.0`，0.3.0 起声明 `^24.22.3 || >=26.13.1`（Node 22 已不在声明内；实测仍能启动，面板按声明提示而不拦）。极简镜像里面板可自举：运行时闭包（libstdc++ / libgcc_s / libatomic / setpriv）、CA bundle、CPython、构建工具链（Linux 便携 Zig / Windows w64devkit）与 uv 都在「设置 → 运行环境」按需安装，缺什么、从哪来、落到哪都有记录。FreeBSD 用 `pkg install node npm` 的系统 Node（没有托管构建），交互式终端已支持，但 **dsh 实例不可用**（上游 native addon 与 flock 两层拒绝），系统指标页大部分为空；设置 → 通用 → 平台兼容性会列出当前平台的已知差异，见 [docs/deployment.md §12](docs/deployment.md) |
 | 手机 | 窄屏（≤760px）或矮屏（≤520px）自动切换移动版式：主导航收成抽屉、子侧栏变顶部标签条、启动面板变成贴底操作栏；可点区域 44px；支持「加到主屏幕」。见 [docs/ui-spec.md §14](docs/ui-spec.md) |
 | 账户 | 为供应商填一次 API Key；供应商与模型来自 [models.dev](https://models.dev)（200+ 家，选中即带出端点、协议与密钥变量），也可手输。阿里云百炼 / 千问与阿里云 Token Plan 是内置一等供应商：不依赖 models.dev 也带端点、协议和模型清单；其模型列表在账户页打开时补拉、并每 6 小时自动刷新。目录优先从 models.dev 的 GitHub 源码归档解析（比 api.json 快一个数量级），归档不可用再回源 api.json；都不可达时退回内置供应商与手输。见 [docs/ui-spec.md §4](docs/ui-spec.md) |
 | HTTPS / 证书管理 | 自签、上传 PEM / PKCS#12 / JKS / JCEKS、热重载；按主域名分组管理多张证书与 SNI；内置 ACME DNS-01 自动签发与续期（Cloudflare、阿里云、腾讯云 DNSPod API 3.0、GoDaddy、DigitalOcean、Vultr），支持 staging、通配符、旧配置迁移与独立 DNS 凭据；凭据对话框给出申请入口与最小权限，保存前可「测试凭证」。DNS/CA 凭据存 `auth/acme.json`（0600），证书注册表存 `certs/registry.json`（0600），都不进 `server.yaml`。见 [docs/deployment.md §2](docs/deployment.md) |
@@ -294,7 +294,7 @@ docker compose up -d --build
 
 ### 方式二：裸 `java -jar`（不用 Docker）
 
-前提：JDK 17+、Node `^22.19.0 || >=24.0.0`、pnpm（`corepack enable pnpm`，或 `npm i -g pnpm`）。
+前提：JDK 17+、Node、pnpm（`corepack enable pnpm`，或 `npm i -g pnpm`）。Node 范围随 dsh 版本走：0.2.x 及更早 `^22.19.0 || >=24.0.0`，0.3.0 起 `^24.22.3 || >=26.13.1`。
 Node 版本范围是 dsh 自己的 `engines` 要求；pnpm 既是 dsh 的安装器，也是插件管理的转发目标。
 jar 的构建见[构建 jar 产物](#构建-jar-产物)。
 

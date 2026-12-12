@@ -66,13 +66,31 @@ class DshReadinessLineTest {
     }
 
     @Test
+    void aPublicUrlIsTheAddress() {
+        // dsh 0.3 replaces the printed address when `--public-url` is given, and the launcher has to
+        // read that spelling too: it is the token and the port that are consumed, not the host — the
+        // page the panel opens is its own `/i/{id}/` mount either way. A pattern pinned to loopback
+        // matched nothing here, which looked exactly like an instance that never came up.
+        String line = "dsh web: https://nas200.top/?token=" + TOKEN;
+
+        assertEquals("https://nas200.top/?token=" + TOKEN,
+                DshProcess.parseWebUrl(line).orElseThrow().toString());
+        assertEquals("https://nas200.top/ui/?token=" + TOKEN,
+                DshProcess.parseWebUrl("dsh web: https://nas200.top/ui/?token=" + TOKEN)
+                        .orElseThrow().toString(),
+                "a public URL may carry a path prefix");
+    }
+
+    @Test
     void whatIsNotAReadinessLineSaysSo() {
         // The child prints a great deal that is not this. An address invented for a line that is not
         // a readiness line would be a launcher opening a browser at nothing.
         assertTrue(DshProcess.parseWebUrl("").isEmpty());
         assertTrue(DshProcess.parseWebUrl("[INFO] starting up").isEmpty());
-        assertTrue(DshProcess.parseWebUrl("dsh web: http://0.0.0.0:3229/?token=" + TOKEN).isEmpty(),
-                "only the loopback address is the one the launcher opens");
+        assertTrue(DshProcess.parseWebUrl("dsh web: ftp://127.0.0.1:3229/").isEmpty(),
+                "only an http(s) address is one a browser can be given");
+        assertTrue(DshProcess.parseWebUrl("dsh web: 127.0.0.1:3229").isEmpty(),
+                "the line names a URL, not a bare authority");
         assertTrue(DshProcess.parseWebUrl("dsh web: http://127.0.0.1:not-a-port").isEmpty());
     }
 }

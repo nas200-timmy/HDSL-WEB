@@ -207,10 +207,11 @@ public final class DshLauncher {
                     : DshNodeRuntime.detectSupported())
                     .or(DshNodeRuntime::detectManaged)
                     .orElseThrow(() -> new DshException("Node.js was not found on PATH and no panel-managed "
-                            + "runtime is installed (" + DshNodeRuntime.requirement()
+                            + "runtime is installed (" + DshNodeRuntime.requirementFor(instance.version())
                             + "). Open Settings -> Node.js for a one-click managed runtime, "
                             + "or install Node.js yourself."));
             DshVersionManager.requireSupportedNode(runtime);
+            warnWhenOutsideDeclaredRange(runtime, instance);
             return runtime;
         }
 
@@ -225,7 +226,30 @@ public final class DshLauncher {
         if (NodeRuntimeManager.findInstalled(runtime.nodeVersion()) != null) {
             NodeRuntimeManager.touch(runtime.nodeVersion());
         }
+        warnWhenOutsideDeclaredRange(runtime, instance);
         return runtime;
+    }
+
+    /// Says something when a runtime that works is nonetheless outside what this harness declares.
+    ///
+    /// Not a refusal, deliberately. DeepSeek Harness 0.3 declares `^24.22.3 || >=26.13.1`, yet a
+    /// 0.3.0-alpha.1 instance boots and serves on Node 22.23.1 — measured, not assumed. Refusing
+    /// what the harness itself accepts would break working deployments (this panel's own instance
+    /// among them), so the panel says what the release declares and lets the launch proceed; the
+    /// failure, if there is one, is the harness's to report.
+    ///
+    /// @param runtime  the runtime the launch will use
+    /// @param instance the instance being launched
+    private static void warnWhenOutsideDeclaredRange(DshNodeRuntime runtime, DshInstance instance) {
+        if (!DshNodeRuntime.requiresModernNode(instance.version())) {
+            return;
+        }
+        if (DshNodeRuntime.isSupportedNodeVersion(runtime.nodeVersion(), instance.version())) {
+            return;
+        }
+        LOG.warning("Node.js " + runtime.nodeVersion() + " at " + runtime.node()
+                + " is outside the range DeepSeek Harness " + instance.version() + " declares ("
+                + DshNodeRuntime.NODE_RANGE_0_3 + "); it was measured to run, so the launch proceeds");
     }
 
     /// How long a version is given to answer a help request.

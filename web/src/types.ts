@@ -127,6 +127,12 @@ export interface InstalledPlugin {
   version: string;
   bundled?: boolean;
   pending?: boolean;
+  /** dsh 启动时会不会加载它（读安装清单的 `engines.dsh`，没有则看 core peer）；缺省视为会加载 */
+  active?: boolean;
+  /** 让它是 active=false 的那条声明（`engines.dsh`），只在被拒时有值 */
+  requiresDsh?: string;
+  /** 磁盘上真实的版本号；`version` 是 profile 里的声明，file: 装法时是一整条路径 */
+  installedVersion?: string;
 }
 
 /** 面板精选的第一方插件（GET /api/dsh/tui-plugins 的 plugins[] 一条，见 DshTuiPlugins）。

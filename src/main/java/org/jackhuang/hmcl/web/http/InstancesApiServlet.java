@@ -980,6 +980,13 @@ public final class InstancesApiServlet extends HttpServlet {
 
     /// The profile's declared plugins: every dependency, whether it made the
     /// bundle list, and whether its build script is still unanswered (`pending`).
+    ///
+    /// Each row also says what DSH will do with it (`active`, read from the installed
+    /// manifest's `engines.dsh` or, failing that, its core peer ranges) and, when the
+    /// declaration is the reason it will not load, the range that refused it
+    /// (`requiresDsh`). Without that, a plugin DSH skips at boot — the whole 0.3.0
+    /// upgrade, for example — reads as installed and fine on this page while doing
+    /// nothing.
     private void listPlugins(HttpServletResponse response, String id) throws IOException, DshException {
         DshInstance instance = DshInstanceManager.find(id);
         if (instance == null) {
@@ -987,6 +994,8 @@ public final class InstancesApiServlet extends HttpServlet {
             return;
         }
         java.nio.file.Path home = instance.homeDirectory();
+        java.nio.file.Path profile = home.resolve("profiles").resolve(instance.profile());
+        java.util.Map<String, String> core = org.jackhuang.hmcl.dsh.DshPluginRequirements.coreVersions(instance);
         java.util.Map<String, String> dependencies =
                 DshPluginInstaller.readDependencies(home, instance.profile());
         java.util.List<String> bundles = DshPluginInstaller.readBundles(home, instance.profile());
@@ -1002,6 +1011,21 @@ public final class InstancesApiServlet extends HttpServlet {
             }
             if (pending.contains(dependency.getKey())) {
                 entry.addProperty("pending", true);
+            }
+            JsonObject manifest = org.jackhuang.hmcl.dsh.DshPluginRequirements
+                    .readManifest(profile, dependency.getKey());
+            boolean active = org.jackhuang.hmcl.dsh.DshPluginRequirements
+                    .loads(manifest, core, instance.version());
+            entry.addProperty("active", active);
+            if (manifest != null && manifest.has("version") && manifest.get("version").isJsonPrimitive()) {
+                // What is on disk, which is not what `version` says: a `file:` install declares the
+                // whole path, so the page cannot tell "this is the build the panel ships" from
+                // "this is last week's" without it.
+                entry.addProperty("installedVersion", manifest.get("version").getAsString());
+            }
+            String engines = org.jackhuang.hmcl.dsh.DshPluginRequirements.enginesRange(manifest);
+            if (engines != null) {
+                entry.addProperty("requiresDsh", engines);
             }
             plugins.add(entry);
         }

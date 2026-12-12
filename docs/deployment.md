@@ -1022,7 +1022,7 @@ RestrictSUIDSGID=yes
 
 | 依赖 | 谁需要它 | 缺了会怎样 |
 |---|---|---|
-| `node` `^22.19.0 \|\| >=24.0.0` | 装 dsh 版本、插件、品牌工具、ZCode 构建 | 面板在创建实例 / 开始安装之前就会预检，直接回 `409 node_missing`（首页「部署检查」卡片也会标出来）；绕过预检时安装任务会失败，错误里写的是「Node.js was not found on PATH and no panel-managed runtime is installed」；**版本不够**时是另一条：安装会先被拒，启动则报「outside the supported range」，品牌工具会在自己的 ESM loader 里崩（`node:zlib has no export named createZstdDecompress`）——分发版仓库的 `nodejs` 包常常就是 18/20，这两条报错都不会主动点出"版本"这个词，面板启动横幅会 |
+| `node` `^22.19.0 \|\| >=24.0.0`（dsh 0.3.0 起声明 `^24.22.3 \|\| >=26.13.1`） | 装 dsh 版本、插件、品牌工具、ZCode 构建 | 面板在创建实例 / 开始安装之前就会预检，直接回 `409 node_missing`（首页「部署检查」卡片也会标出来）；绕过预检时安装任务会失败，错误里写的是「Node.js was not found on PATH and no panel-managed runtime is installed」；**版本不够**时是另一条：安装会先被拒，启动则报「outside the supported range」，品牌工具会在自己的 ESM loader 里崩（`node:zlib has no export named createZstdDecompress`）——分发版仓库的 `nodejs` 包常常就是 18/20，这两条报错都不会主动点出"版本"这个词，面板启动横幅会。0.3 这条线丢了 Node 22：实测 0.3.0-alpha.1 仍能在 22.23.1 上启动并服务，所以面板只按它声明的范围提示，不拦启动 |
 | `pnpm` | `pnpm install` / `pnpm add`，插件管理也转发给它 | 任务失败在 `pnpm` 这一步；`npm` 单独存在没用 |
 
 **三条路，按省事排序：**

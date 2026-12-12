@@ -404,13 +404,28 @@ export function InstancePluginsPanel({ instance }: { instance: Instance }) {
                         {p.name}
                         {p.pending && <span className="tag warn">待生效</span>}
                         {p.bundled && <span className="tag plain">内置</span>}
+                        {p.active === false && (
+                          <span
+                            className="tag failed"
+                            title={
+                              p.requiresDsh
+                                ? `它声明要求 dsh ${p.requiresDsh}，本实例是 ${instance.version}：dsh 启动时会跳过它，装在这里不会被加载`
+                                : `它声明的 dsh 版本要求不满足本实例（${instance.version}）：dsh 启动时会跳过它`
+                            }
+                          >
+                            不会加载
+                          </span>
+                        )}
                       </span>
                       <span className="tlli-subtitle">
                         {I18N["dsh.instance.plugins.source"].replace("%s", p.name)}
+                        {p.active === false && p.requiresDsh
+                          ? ` · 要求 dsh ${p.requiresDsh}，本实例 ${instance.version}`
+                          : ""}
                       </span>
                     </span>
                     <span className="tag" style={{ flex: "none" }}>
-                      {p.version}
+                      {p.installedVersion ?? p.version}
                     </span>
                     <span className="row-actions" onClick={(e) => e.stopPropagation()}>
                       <button
