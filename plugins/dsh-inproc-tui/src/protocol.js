@@ -151,7 +151,7 @@ export function argsFromProcess(argv) {
 
 /** The `--help` text this profile prints. */
 export function usage() {
-  return `dsh-inproc-tui ${VERSION} — HDSL-web's terminal interface for DeepSeek Harness 0.2.x
+  return `dsh-inproc-tui ${VERSION} — HDSL-web's terminal interface for DeepSeek Harness 0.2.x / 0.3.x
 
 Usage:
   dsh --profile dsh-inproc-tui                 start a new session in the current directory
@@ -159,7 +159,8 @@ Usage:
   dsh --profile dsh-inproc-tui --help          print this help
 
 The panel starts this for you (instance terminal). It runs in-process over
-dsh-base, so it needs a 0.2.x harness: the agent, streaming, approval and
-question services are the harness's own.
+dsh-base and drives the harness's own agent, streaming, approval and question
+services, so it follows the lines those services are verified on (0.2.x and
+0.3.x). On any other line the bundle is refused rather than half-started.
 `
 }

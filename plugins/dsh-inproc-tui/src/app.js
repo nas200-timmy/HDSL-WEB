@@ -1,12 +1,13 @@
 /**
  * The interactive terminal, running inside the harness process.
  *
- * This is the 0.2.x counterpart of the ACP terminal: the bundle patch mounts this
- * plugin over `dsh-base`, so instead of a protocol it gets the agent registry,
- * the live session log and the streaming assistant feed directly. That is what
- * makes it the fuller interface — token-level text, live reasoning, approval
- * prompts, questions, real compaction — and it is also why it is pinned to the
- * 0.2.x line: those services are internal seams, not a contract.
+ * This is the in-process counterpart of the ACP terminal: the bundle patch mounts
+ * this plugin over `dsh-base`, so instead of a protocol it gets the agent
+ * registry, the live session log and the streaming assistant feed directly. That
+ * is what makes it the fuller interface — token-level text, live reasoning,
+ * approval prompts, questions, real compaction — and it is also why it is pinned
+ * to the lines those seams were verified on (0.2.x, and 0.3.x from 0.2.4 on):
+ * they are internal services, not the ACP contract the other terminal uses.
  *
  * Rendering, key decoding, the composer and the dialogs come from
  * `plugins/shared`, the same toolkit the ACP terminal uses.
