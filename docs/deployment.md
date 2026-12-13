@@ -452,12 +452,14 @@ curl -k -b cookie -X PUT https://panel/api/settings/acme/credentials \
 
 ### 运行时 JDK 安全（Java4Shell / CVE-2026-114938）
 
-容器入口会在 **x86-64** 上自动给 JVM 追加 `-XX:-UseBASE64Intrinsics`，直接关闭受影响的
-Base64 intrinsic，不依赖 CPU flags；非 x86 不加。该兜底不替代 JDK 补丁：
+容器入口只在**同时满足**两件事时给 JVM 追加 `-XX:-UseBASE64Intrinsics`：**x86-64 且 CPU
+暴露 `avx512_vbmi`**，并且运行时 JDK 早于修复版。它只关受影响的 intrinsic，不碰其他
+AVX-512 codegen。该兜底不替代 JDK 补丁：
 
-- 修复版是 OpenJDK `21.0.13.1+`（以及 17/25/27 对应的 `.1` 构建）。容器当前钉在
-  Temurin 21.0.13+9 / 25.0.5+8（修复版 Linux 资产尚未发布）；升级后可用
-  `HDSL_JAVA4SHELL_GUARD=0` 关闭自动参数。
+- 修复版：17.0.22+ / **21.0.13.1+** / 25.0.6+ / 27.0.2+（Java 11 不受影响）。
+  **本镜像的 Debian trixie JDK 是 21.0.13.1+2，已含修复**，所以在现代 Xeon/Zen4 上也不会
+  再加这个参数；其他运行时 base（Fedora/openSUSE）从 `java -version` 读版本，落后时才兜底。
+  版本读不出来按未修复处理；`HDSL_JAVA4SHELL_GUARD=0` 可强制关闭。
 - **裸 jar** 不在容器入口里，受影响的机器需要自己加 `-XX:-UseBASE64Intrinsics`
   （Java 9+），或换已修复的 JDK。
 - 核查：容器内 `jcmd 1 VM.flags | grep UseBASE64` 应包含

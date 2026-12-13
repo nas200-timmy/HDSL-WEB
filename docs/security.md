@@ -379,17 +379,22 @@ CVSS 3.1 为 8.1，公开触发串存在，截至 2026-11-18 没有公开的在�
 `clientPublicKey`/`nonce`/`ciphertext`；在受影响的 JDK + CPU 上，未认证请求可以进入这条
 路径。登录限流发生在解码之后，不能阻止解码本身。缓解顺序：
 
-1. 升级到 OpenJDK `21.0.13.1+`（17/25/27 对应 `.1` 构建）；
-2. 暂时升级不了时：容器入口在 x86-64 上自动加 `-XX:-UseBASE64Intrinsics`，直接移除
-   受影响的 intrinsic，不依赖 CPU flags；`HDSL_JAVA4SHELL_GUARD=0` 可关闭。裸 jar
-   需要自己加 `-XX:-UseBASE64Intrinsics`（Java 9+）或换已修复的 JDK；
-3. 检查：运行中的容器 `jcmd 1 VM.flags | grep UseBASE64` 应包含
-   `-XX:-UseBASE64Intrinsics`；裸 jar 再用 `lscpu | grep -o avx512_vbmi` 判断是否在
-   攻击面上。
+1. 升级到修复版：17.0.22+ / **21.0.13.1+** / 25.0.6+ / 27.0.2+（Java 11 与 17.0.0–17.0.5
+   不在攻击面上）。**2026-12-13 核对：本镜像的 Debian trixie JDK 已是 21.0.13.1+2，含修复**；
+   `java -version` 与 `$JAVA_HOME/release` 的 `JAVA_VERSION` 都能看到；
+2. 暂时升级不了时（其他运行时 base、旧镜像）：容器入口在 **x86-64 且 CPU 暴露
+   `avx512_vbmi`**、且 `java -version` 早于上面那条线时，自动加
+   `-XX:-UseBASE64Intrinsics`——只移除受影响的 intrinsic，不像 `-XX:UseAVX=2` 那样把
+   整档 AVX-512 codegen 关掉。版本读不出来时按"未修复"处理（fail safe），
+   `HDSL_JAVA4SHELL_GUARD=0` 可关闭。裸 jar 需要自己加 `-XX:-UseBASE64Intrinsics`
+   （Java 9+）或换已修复的 JDK；
+3. 检查：先 `java -version` 看是否 ≥ 修复版，再 `lscpu | grep -o avx512_vbmi` 判断是否在
+   攻击面上。**两者都满足时**，`jcmd 1 VM.flags | grep UseBASE64` 才应该出现
+   `-XX:-UseBASE64Intrinsics`；已修复的 JDK 上不该出现它（出现了说明入口还在兜底，
+   检查 `HDSL_JAVA4SHELL_GUARD` 与版本解析）。
 
-不要在生产面板上直接试公开 PoC；要验证就用临时数据目录、临时端口起一个实例。升级 JDK
-并确认补丁生效后，可以去掉 `-XX:-UseBASE64Intrinsics`（它会关闭硬件加速的 Base64
-解码；修复后的 JDK 不再需要）。
+不要在生产面板上直接试公开 PoC；要验证就用临时数据目录、临时端口起一个实例。修复版的
+JDK 不需要这个参数（它会关闭硬件加速的 Base64 解码），入口也只在版本落后时才加。
 
 ## 7. 免责
 

@@ -144,7 +144,9 @@ RUN test "$(jar tf "$(ls /src/build/libs/hdsl-web-*.jar | head -1)" | grep -c '^
 # Stage 3 — runtime: JDK + Node 22 + pnpm, on Debian by default
 # =============================================================================
 # Debian 13 (trixie) carries openjdk-21-jre-headless as a first-class package
-# (21.0.11+10-1~deb13u2), so no backports are involved.
+# (21.0.13.1+2-1~deb13u1 as of the 2026-11 CSPU), so no backports are involved —
+# and that build carries the CVE-2026-114938 (Java4Shell) fix, which is why the
+# entrypoint's guard is now version-gated instead of unconditional.
 #
 # The base is a build argument because the same jar was measured on Fedora 44
 # (JDK 25) and openSUSE Tumbleweed (JDK 21) with identical behaviour — see
@@ -620,15 +622,42 @@ RUN printf '%s\n' \
       '  export COREPACK_NPM_REGISTRY' \
       'fi' \
       '' \
-      '# CVE-2026-114938 (Java4Shell): until the runtime JDK carries the fix,' \
-      '# keep HotSpot off the AVX-512 VBMI Base64 intrinsic on hosts that' \
-      '# expose it. -XX:UseAVX=2 is x86-only; the guard is skipped elsewhere' \
-      '# and can be disabled with HDSL_JAVA4SHELL_GUARD=0 after a JDK upgrade.' \
+      '# CVE-2026-114938 (Java4Shell): HotSpot can be driven out of bounds through' \
+      '# its AVX-512 VBMI Base64 decoder. Two conditions meet to make a host' \
+      '# vulnerable — an x86-64 CPU that exposes avx512_vbmi, and a JDK from before' \
+      '# the November 2026 fix (17.0.22+ / 21.0.13.1+ / 25.0.6+ / 27.0.2+). This' \
+      '# image ships a fixed runtime, but the runtime base is selectable (Fedora,' \
+      '# openSUSE), so the guard stays as a fallback for a base that is behind.' \
+      '# It disables just the Base64 intrinsic, not AVX-512 codegen as a whole:' \
+      '# -XX:UseAVX=2 cost every other hot loop its widest instructions.' \
+      '# HDSL_JAVA4SHELL_GUARD=0 turns it off for good.' \
+      'version_at_least() {' \
+      '  [ "$1" = "$2" ] && return 0' \
+      '  [ "$(printf "%s\n%s\n" "$1" "$2" | sort -V | head -n 1)" = "$2" ]' \
+      '}' \
       'if [ "${HDSL_JAVA4SHELL_GUARD:-1}" != "0" ] && [ "$(uname -m)" = "x86_64" ] && grep -qw avx512_vbmi /proc/cpuinfo 2>/dev/null; then' \
-      '  case " ${JAVA_OPTS:-} " in' \
-      '    *" -XX:UseAVX=0 "*|*" -XX:UseAVX=1 "*|*" -XX:UseAVX=2 "*) ;;' \
-      '    *) JAVA_OPTS="${JAVA_OPTS:-} -XX:UseAVX=2" ;;' \
+      '  jdk_version="$(java -version 2>&1 | sed -n "1s/.*version \"\([^\"]*\)\".*/\1/p")"' \
+      '  guarded=1' \
+      '  case "$jdk_version" in' \
+      '    # 17.0.0-17.0.5 are older than the vulnerable intrinsic, so this threshold' \
+      '    # guards a few builds it need not; the cost is one intrinsic on a 2018 JDK,' \
+      '    # and the alternative is a per-patch table that rots.' \
+      '    17.*) version_at_least "$jdk_version" 17.0.22 && guarded=0 ;;' \
+      '    21.*) version_at_least "$jdk_version" 21.0.13.1 && guarded=0 ;;' \
+      '    25.*) version_at_least "$jdk_version" 25.0.6 && guarded=0 ;;' \
+      '    27.*) version_at_least "$jdk_version" 27.0.2 && guarded=0 ;;' \
+      '    # Every other line is outside the affected range (8 standard, 11, 22-24, 26).' \
+      '    # An unreadable version keeps the guard: the flag costs one intrinsic, a' \
+      '    # missed mitigation costs the process.' \
+      '    "") ;;' \
+      '    *) guarded=0 ;;' \
       '  esac' \
+      '  if [ "$guarded" = "1" ]; then' \
+      '    case " ${JAVA_OPTS:-} " in' \
+      '      *" -XX:+UseBASE64Intrinsics "*|*" -XX:-UseBASE64Intrinsics "*) ;;' \
+      '      *) JAVA_OPTS="${JAVA_OPTS:-} -XX:-UseBASE64Intrinsics" ;;' \
+      '    esac' \
+      '  fi' \
       'fi' \
       '# Word splitting is the point: JAVA_OPTS is a list of JVM options.' \
       'exec java ${JAVA_OPTS:-} "$@"' \
