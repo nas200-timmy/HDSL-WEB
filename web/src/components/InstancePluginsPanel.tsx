@@ -87,43 +87,17 @@ export function InstancePluginsPanel({ instance }: { instance: Instance }) {
   /** 正在切换的插件名：按行禁用，避免连点 */
   const [toggling, setToggling] = useState<string | null>(null);
 
-  /// 已安装 / 发现：两个任务，不合成一个视图
+  /// 已安装 / 插件市场：两个任务，不合成一个视图
   const [tab, setTab] = useState<"installed" | "discover">("installed");
   /// 上一次换版本留下的迁移清单；没有就是 null
   const [migration, setMigration] = useState<MigrationPlan | null>(null);
   /// 已装插件里哪些有能在当前版本上跑的新版
   const [updates, setUpdates] = useState<Record<string, string>>({});
 
-  /// 面板 jar 自带的第一方插件：不走 registry，装它们不需要网络。
-  /// 放在工具栏里「从文件安装 / 从 URL 安装」旁边——它们是同一个问题的第三个来源。
-  const [firstParty, setFirstParty] = useState<{ packageName: string; version: string }[]>([]);
-  const [firstPartyBusy, setFirstPartyBusy] = useState<string | null>(null);
-
   /** 本面板发起的任务 id，用于进度展示与审批定位 */
   const [tracked, setTracked] = useState<string[]>([]);
 
   const installed = normState(instance.state) !== "NOT_INSTALLED";
-
-  useEffect(() => {
-    void api
-      .firstPartyPlugins()
-      .then((r) => setFirstParty(r.plugins ?? []))
-      .catch(() => setFirstParty([]));
-  }, []);
-
-  const installFirstParty = async (packageName: string) => {
-    setFirstPartyBusy(packageName);
-    try {
-      const r = await api.installFirstPartyPlugin(id, packageName);
-      track(r.taskId);
-      toast("success", `已提交「${packageName}」的安装任务（${r.taskId}）`);
-      window.setTimeout(() => void load(), 3000);
-    } catch (e) {
-      toast("error", `安装失败：${errMsg(e)}`);
-    } finally {
-      setFirstPartyBusy(null);
-    }
-  };
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -319,8 +293,10 @@ export function InstancePluginsPanel({ instance }: { instance: Instance }) {
     }
   };
 
-  const tabRow = (
-    <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+  /// 两个页签是工具栏里的一组按钮，紧跟在安装来源之后——它们和「从文件安装 / 从 URL 安装」
+  /// 是同一件事的两种问法：装好的在哪、还能装什么。
+  const tabButtons = (
+    <>
       <button
         className={`btn ${tab === "installed" ? "btn-raised" : "btn-outline"} ripple-host`}
         style={{ height: 30 }}
@@ -333,21 +309,60 @@ export function InstancePluginsPanel({ instance }: { instance: Instance }) {
         style={{ height: 30 }}
         onClick={() => setTab("discover")}
       >
-        发现
+        插件市场
       </button>
-      <span style={{ flex: 1 }} />
       {Object.keys(updates).length > 0 && (
         <span className="tag warn" title="已装插件里有能装在当前 dsh 版本上的新版">
           {Object.keys(updates).length} 个有新版
         </span>
       )}
-    </div>
+    </>
+  );
+
+  /// 安装来源：三个都在这一个工具栏里。
+  const sourceActions = (
+    <>
+      <button
+        className="tool-btn ripple-host"
+        disabled={loading}
+        title={I18N["button.refresh"]}
+        onClick={() => void load()}
+      >
+        <RefreshIcon size={20} />
+        {I18N["button.refresh"]}
+      </button>
+      <button
+        className="tool-btn ripple-host"
+        title={I18N["dsh.instance.plugins.add"]}
+        onClick={() => {
+          setUploadOpen(true);
+          setUploadFile(null);
+          setUploadError(null);
+        }}
+      >
+        <AddIcon size={20} />
+        {I18N["dsh.instance.plugins.add"]}
+      </button>
+      <button
+        className="tool-btn ripple-host"
+        title={I18N["dsh.instance.plugins.add.url"]}
+        onClick={() => {
+          setSourceOpen(true);
+          setSource("");
+        }}
+      >
+        <DownloadIcon size={20} />
+        {I18N["dsh.instance.plugins.add.url"]}
+      </button>
+      {tabButtons}
+    </>
   );
 
   if (tab === "discover") {
     return (
       <div className="page-content" style={{ margin: 0, background: "transparent", gap: 8 }}>
-        {tabRow}
+        {/* 同一个工具栏：安装来源 + 两个页签。页签在「从 URL 安装」右边，不是另起一行。 */}
+        <div className="card toolbar-row">{sourceActions}</div>
         <PluginDiscovery
           instanceId={id}
           instanceVersion={instance.version}
@@ -359,7 +374,6 @@ export function InstancePluginsPanel({ instance }: { instance: Instance }) {
 
   return (
     <div className="page-content" style={{ margin: 0, background: "transparent", gap: 8 }}>
-      {tabRow}
       {migration && migration.pending > 0 && (
         <div className="card" style={{ padding: 12, display: "flex", flexDirection: "column", gap: 8 }}>
           <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
@@ -431,64 +445,7 @@ export function InstancePluginsPanel({ instance }: { instance: Instance }) {
             </button>
           </>
         ) : (
-          <>
-            <button
-              className="tool-btn ripple-host"
-              disabled={loading}
-              title={I18N["button.refresh"]}
-              onClick={() => void load()}
-            >
-              <RefreshIcon size={20} />
-              {I18N["button.refresh"]}
-            </button>
-            <button
-              className="tool-btn ripple-host"
-              title={I18N["dsh.instance.plugins.add"]}
-              onClick={() => {
-                setUploadOpen(true);
-                setUploadFile(null);
-                setUploadError(null);
-              }}
-            >
-              <AddIcon size={20} />
-              {I18N["dsh.instance.plugins.add"]}
-            </button>
-            <button
-              className="tool-btn ripple-host"
-              title={I18N["dsh.instance.plugins.add.url"]}
-              onClick={() => {
-                setSourceOpen(true);
-                setSource("");
-              }}
-            >
-              <DownloadIcon size={20} />
-              {I18N["dsh.instance.plugins.add.url"]}
-            </button>
-            {firstParty.map((plugin) => {
-              const short = plugin.packageName.split("/").pop() ?? plugin.packageName;
-              const has = (plugins ?? []).some((p) => p.name === plugin.packageName);
-              return (
-                <button
-                  key={plugin.packageName}
-                  className="tool-btn ripple-host"
-                  title={
-                    has
-                      ? `${plugin.packageName} ${plugin.version} 已在这个 profile 里`
-                      : `${plugin.packageName} ${plugin.version}：面板自带，离线可装`
-                  }
-                  disabled={has || firstPartyBusy !== null}
-                  onClick={() => void installFirstParty(plugin.packageName)}
-                >
-                  <Package2Icon size={20} />
-                  {firstPartyBusy === plugin.packageName
-                    ? "正在提交…"
-                    : has
-                      ? `${short} 已装`
-                      : `装 ${short} ${plugin.version}`}
-                </button>
-              );
-            })}
-          </>
+          sourceActions
         )}
         <span className="spacer" />
         {searchMode ? (
