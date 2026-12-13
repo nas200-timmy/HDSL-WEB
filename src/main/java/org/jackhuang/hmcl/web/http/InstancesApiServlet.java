@@ -2353,17 +2353,8 @@ public final class InstancesApiServlet extends HttpServlet {
     /// contract calls for it.
     private JsonObject instanceBody(HttpServletRequest request, DshInstance instance) {
         JsonObject json = runtime.toJson(instance);
-        try {
-            DshInstanceLock.State lock = DshInstanceLock.read(DshPaths.instanceDirectory(instance.id()));
-            json.addProperty("versionLock", lock.locked());
-            if (lock.locked()) {
-                json.addProperty("versionLockedAt", lock.lockedAt());
-            }
-        } catch (DshException e) {
-            // 锁文件读不出来时按"未锁"回答：为一份旁挂状态让整个实例接口失败，
-            // 比它本来要防的事更糟。
-            json.addProperty("versionLock", false);
-        }
+        // `versionLock` is already in `runtime.toJson` — the list needs it just as much as this
+        // detail view, and two places decorating the same record is how they drifted apart.
         redactForAgent(request, json);
         return json;
     }

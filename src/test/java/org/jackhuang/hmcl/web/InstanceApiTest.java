@@ -18,6 +18,7 @@
 package org.jackhuang.hmcl.web;
 
 import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import org.jackhuang.hmcl.dsh.DshInstance;
@@ -256,6 +257,18 @@ class InstanceApiTest {
             HttpResponse<String> lockRead = send(client, base + "/api/instances/" + id, "GET", null);
             assertTrue(json(lockRead).get("versionLock").getAsBoolean(),
                     "a running instance keeps the lock it was given");
+            // The panel's store refreshes from the list, not from the detail view: a lock the
+            // list does not report is a switch that springs back on every repaint.
+            HttpResponse<String> listed = send(client, base + "/api/instances", "GET", null);
+            JsonObject listedInstance = null;
+            for (JsonElement element : json(listed).getAsJsonArray("instances")) {
+                if (element.getAsJsonObject().get("id").getAsString().equals(id)) {
+                    listedInstance = element.getAsJsonObject();
+                }
+            }
+            assertNotNull(listedInstance, "the instance must be in the list");
+            assertTrue(listedInstance.get("versionLock").getAsBoolean(),
+                    "the list has to report the lock, or the switch redraws as unlocked");
             assertEquals(409, send(client, base + "/api/instances/" + id, "PATCH",
                     "{\"name\":\"Renamed\"}").statusCode(), "other edits still refuse while running");
             assertEquals(200, send(client, base + "/api/instances/" + id, "PATCH",
