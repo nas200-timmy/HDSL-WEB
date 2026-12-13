@@ -779,6 +779,8 @@ export const api = {
   bootstrap: () => request<BootstrapReport>("/api/bootstrap"),
   bootstrapInstall: (bundle: string) =>
     request<{ taskId: string }>("/api/bootstrap/install", jsonInit("POST", { bundle })),
+  bootstrapPreference: (portable: "zig" | "gcc") =>
+    request<BootstrapReport>("/api/bootstrap/preference", jsonInit("POST", { portable })),
 
   // ---------- 实验性：ZCode 品类（见 docs/zcode-experimental.md） ----------
 

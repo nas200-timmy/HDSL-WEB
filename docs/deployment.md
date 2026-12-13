@@ -947,6 +947,19 @@ origin** 下，而浏览器只按 origin（协议 + 域名 + 端口）隔离 `lo
 > musl。能跑面板的环境至少是 glibc；ffmpeg 的便携工具链也按宿主 glibc 构建，二进制目录只选
 > `linux-*-glibc-*` 条目。没有 glibc 的环境不是支持目标，不要用 Zig 的 musl 目标去“绕”。
 
+极简镜像（slim、busybox、无编译工具的 Windows）缺什么，都可以在「设置 → 运行环境 → 自举」按需补齐，
+全部固定版本 + SHA-256 校验、root 持有落盘，安装是显式点击，不在后台自动下载：
+
+- **运行时闭包 / CA / CPython / uv**：Node 依赖库与 `setpriv`、统一根证书、共享解释器与包管理器。
+- **Locales 与 terminfo**：宿主没有 UTF-8 locale 或 `xterm-256color` 时，提供预编译的
+  `C.UTF-8` / `en_US.UTF-8` / `zh_CN.UTF-8` 与 terminfo（注入 `LOCPATH` / `TERMINFO_DIRS`，不覆盖宿主已有配置）。
+- **Git（双层）**：面板自身的补丁应用（Octop 源码注入）与 `ls-remote` 走进程内 JGit，不依赖外部 `git`；
+  「原生 Git 运行时」（Windows MinGit / Linux `git-core` + 依赖库）供 agent 终端与 `node-gyp` 使用，
+  仅当宿主 `PATH` 没有 `git` 时才注入。
+- **构建工具链**：默认轻量组合（Windows w64devkit / Linux Zig + make + pkgconf + nasm）；
+  Linux 可选「完整 GCC 工具链」（GCC 10 + binutils + glibc sysroot，含 OpenMP 与 Sanitizer），
+  安装后可在页面切换默认便携工具链（`POST /api/bootstrap/preference`）。
+
 不用容器、直接 `java -jar` 的 Linux 部署通常交给 systemd。最小单元：
 
 ```ini

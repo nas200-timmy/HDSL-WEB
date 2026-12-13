@@ -5116,9 +5116,22 @@ function BootstrapCard() {
     }
   };
 
+  const switchPortable = async (portable: "zig" | "gcc") => {
+    setBusy("preference");
+    try {
+      const next = await withElevation(() => api.bootstrapPreference(portable));
+      setData(next);
+      toast("success", portable === "gcc" ? "默认便携工具链已切换为完整 GCC" : "默认便携工具链已切换为 Zig");
+    } catch (e) {
+      toast("error", `切换失败：${errMsg(e)}`);
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const bundles = data?.bundles ?? [];
   const missing = bundles.filter((b) => b.state === "missing"
-      && b.id !== "toolchain-portable");
+      && b.id !== "toolchain-portable" && b.id !== "toolchain-gcc");
   const summary = data == null
     ? "读取中…"
     : missing.length === 0
@@ -5191,9 +5204,19 @@ function BootstrapCard() {
                     <span style={{ display: "flex", alignItems: "center", gap: 8 }}>
                       <b>{b.label}</b>
                       <span className="tlli-subtitle">
-                        {b.id === "toolchain-portable" && b.state === "missing"
+                        {(b.id === "toolchain-portable" || b.id === "toolchain-gcc") && b.state === "missing"
                           ? "可选" : stateLabel(b.state)}
                       </span>
+                      {b.id === "toolchain-gcc" && b.state === "ready" && (
+                        <button
+                          className="btn btn-outline ripple-host"
+                          style={{ marginLeft: "auto" }}
+                          disabled={busy != null}
+                          onClick={() => void switchPortable(data?.portablePreference === "gcc" ? "zig" : "gcc")}
+                        >
+                          默认便携：{data?.portablePreference === "gcc" ? "GCC（切回 Zig）" : "Zig（切换为 GCC）"}
+                        </button>
+                      )}
                       {b.canInstall && (
                         <button
                           className="btn btn-outline ripple-host"

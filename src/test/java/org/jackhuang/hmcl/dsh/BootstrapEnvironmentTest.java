@@ -419,4 +419,58 @@ class BootstrapEnvironmentTest {
         assertFalse(BootstrapEnvironment.closureNeeded(true, true),
                 "a complete host gets nothing prepended");
     }
+
+    @Test
+    void managedGitIsOnlyPrependedWhenHostHasNoGit() throws Exception {
+        Path gitBin = temp.resolve("git/bin");
+        Files.createDirectories(gitBin);
+        GitRuntimeManager.Installed git = new GitRuntimeManager.Installed("test", temp.resolve("git"),
+                gitBin, new GitRuntimeManager.GitRecord());
+
+        Map<String, String> withoutHostGit = BootstrapEnvironment.additions(null, null, null,
+                null, null, Map.of(), null, git, java.util.List.of(), java.util.List.of(),
+                Map.of("PATH", "/nonexistent-bin"), Files::exists, true);
+        assertEquals(gitBin + File.pathSeparator + "/nonexistent-bin", withoutHostGit.get("PATH"));
+
+        Path hostGit = temp.resolve("host-bin");
+        Files.createDirectories(hostGit);
+        Files.writeString(hostGit.resolve("git"), "#!/bin/sh\n");
+        hostGit.resolve("git").toFile().setExecutable(true);
+        Map<String, String> withHostGit = BootstrapEnvironment.additions(null, null, null,
+                null, null, Map.of(), null, git, java.util.List.of(), java.util.List.of(),
+                Map.of("PATH", hostGit.toString()), Files::exists, true);
+        assertFalse(withHostGit.containsKey("PATH"), "an existing host git must not be shadowed");
+    }
+
+    @Test
+    void localesAndTerminfoFillOnlyTheGaps() throws Exception {
+        Path bundle = temp.resolve("locales");
+        Files.createDirectories(bundle.resolve("locale/C.utf8"));
+        Files.createDirectories(bundle.resolve("terminfo/x"));
+        Files.writeString(bundle.resolve("terminfo/x/xterm-256color"), "x");
+        LocaleRuntimeManager.Installed locales = new LocaleRuntimeManager.Installed("test",
+                bundle, bundle.resolve("locale"), bundle.resolve("terminfo"),
+                new LocaleRuntimeManager.LocaleRecord());
+
+        Map<String, String> additions = BootstrapEnvironment.additions(null, null, null,
+                null, null, Map.of(), locales, null,
+                java.util.List.of(temp.resolve("empty-locale")),
+                java.util.List.of(temp.resolve("empty-terminfo")),
+                Map.of("PATH", "/usr/bin"), Files::exists, true);
+
+        assertEquals(bundle.resolve("locale").toString(), additions.get("LOCPATH"));
+        assertEquals("C.UTF-8", additions.get("LC_ALL"));
+        assertEquals("xterm-256color", additions.get("TERM"));
+        assertTrue(additions.get("TERMINFO_DIRS").startsWith(bundle.resolve("terminfo").toString()));
+
+        Map<String, String> operatorChoice = new HashMap<>();
+        operatorChoice.put("PATH", "/usr/bin");
+        operatorChoice.put("LANG", "zh_CN.UTF-8");
+        Map<String, String> kept = BootstrapEnvironment.additions(null, null, null,
+                null, null, Map.of(), locales, null,
+                java.util.List.of(temp.resolve("empty-locale")),
+                java.util.List.of(temp.resolve("empty-terminfo")),
+                operatorChoice, Files::exists, true);
+        assertFalse(kept.containsKey("LC_ALL"), "an operator LANG must not be overridden");
+    }
 }

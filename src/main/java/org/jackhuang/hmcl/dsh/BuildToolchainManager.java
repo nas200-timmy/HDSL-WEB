@@ -187,6 +187,27 @@ public final class BuildToolchainManager {
         return linux;
     }
 
+    private static @Nullable BootstrapCatalog.Linux gccCatalog() {
+        BootstrapCatalog.Toolchain toolchain = BootstrapCatalog.current().toolchain();
+        return toolchain == null ? null : toolchain.gcc();
+    }
+
+    /// The full GCC bundle version (gcc 10 + binutils + glibc sysroot).
+    public static String gccVersion() {
+        BootstrapCatalog.Linux gcc = gccCatalog();
+        if (gcc == null) {
+            return "gcc-unavailable";
+        }
+        return "gcc-" + gcc.version() + ("x64".equals(hostArch()) ? "" : "-" + hostArch());
+    }
+
+    /// Whether a full GCC bundle is pinned for this host.
+    public static boolean gccAvailable() {
+        BootstrapCatalog.Linux gcc = gccCatalog();
+        return OperatingSystem.CURRENT_OS == OperatingSystem.LINUX
+                && gcc != null && !gcc.artifacts(hostArch()).isEmpty();
+    }
+
     private static final String RECORD = "toolchain.json";
     private static final String POINTER = "current.json";
     private static final long CACHE_MILLIS = 60_000;
@@ -331,10 +352,15 @@ public final class BuildToolchainManager {
             if (!portable) {
                 return os + "/" + arch + " (system toolchain)";
             }
-            String label = "windows".equals(os)
-                    ? "portable w64devkit " + windowsPortableVersion()
-                    : "portable zig " + zigVersion() + " + GNU make 4.3 + pkgconf 1.7.4"
-                    + (has("nasm") ? " + nasm 2.15.05" : "");
+            String label;
+            if ("windows".equals(os)) {
+                label = "portable w64devkit " + windowsPortableVersion();
+            } else if (directory != null && directory.getFileName().toString().startsWith("gcc-")) {
+                label = "portable " + directory.getFileName() + " (full sysroot)";
+            } else {
+                label = "portable zig " + zigVersion() + " + GNU make 4.3 + pkgconf 1.7.4"
+                        + (has("nasm") ? " + nasm 2.15.05" : "");
+            }
             return os + "/" + arch + " (" + label + " at " + directory + ")";
         }
 
@@ -620,9 +646,41 @@ public final class BuildToolchainManager {
             return installedWindows();
         }
         if (OperatingSystem.CURRENT_OS == OperatingSystem.LINUX) {
+            if ("gcc".equals(portablePreference())) {
+                Toolchain gcc = installedGcc();
+                if (gcc != null) {
+                    return gcc;
+                }
+            }
             return installedLinux();
         }
         return null;
+    }
+
+    /// The operator's choice of portable Linux toolchain: `zig` (default) or `gcc`.
+    public String portablePreference() {
+        Path file = root.resolve("preference.json");
+        if (!Files.isRegularFile(file)) {
+            return "zig";
+        }
+        try {
+            com.google.gson.JsonObject object = com.google.gson.JsonParser
+                    .parseString(Files.readString(file, StandardCharsets.UTF_8)).getAsJsonObject();
+            String value = object.has("portable") ? object.get("portable").getAsString() : "zig";
+            return "gcc".equals(value) ? "gcc" : "zig";
+        } catch (IOException | RuntimeException e) {
+            return "zig";
+        }
+    }
+
+    /// Selects which installed portable toolchain `installed()` returns on Linux.
+    public void setPortablePreference(String variant) throws IOException {
+        String value = "gcc".equals(variant) ? "gcc" : "zig";
+        Files.createDirectories(root);
+        com.google.gson.JsonObject object = new com.google.gson.JsonObject();
+        object.addProperty("portable", value);
+        Files.writeString(root.resolve("preference.json"), object.toString(), StandardCharsets.UTF_8);
+        detectCache = null;
     }
 
     private Toolchain posixSystem() {
@@ -639,6 +697,11 @@ public final class BuildToolchainManager {
     }
 
     private Toolchain posixFromTools(List<Tool> tools, @Nullable Path binDir, boolean portable) {
+        return posixFromTools(tools, binDir, portable, null);
+    }
+
+    private Toolchain posixFromTools(List<Tool> tools, @Nullable Path binDir, boolean portable,
+                                     @Nullable String customDetail) {
         List<String> missing = new ArrayList<>();
         for (String required : List.of("cc", "c++", "make")) {
             if (!has(tools, required)) {
@@ -669,7 +732,7 @@ public final class BuildToolchainManager {
             putIf(environment, "ZIG_GLOBAL_CACHE_DIR", zigCache.toString());
         }
         PythonRuntimeManager.applyTo(environment);
-        String detail = portable
+        String detail = customDetail != null ? customDetail : portable
                 ? "The portable Linux combination is installed under "
                 + (binDir == null ? root : binDir.getParent())
                 + "; it provides the compiler, make, pkgconf and nasm, but no development"
@@ -778,6 +841,381 @@ public final class BuildToolchainManager {
                 Map.of(), "pkgconf 1.7.4"));
         tools.add(toolAt("nasm", bin.resolve("nasm"), Map.of(), "nasm 2.15.05"));
         return posixFromTools(tools, bin, true);
+    }
+
+    private static final String GCC_TRIPLET_X64 = "x86_64-linux-gnu";
+    private static final String GCC_TRIPLET_ARM64 = "aarch64-linux-gnu";
+    private static final List<String> GCC_SHARED_LIB_PREFIXES = List.of(
+            "libstdc++.so", "libgomp.so", "libasan.so", "libubsan.so", "libtsan.so", "liblsan.so",
+            "libatomic.so", "libgcc_s.so", "libitm.so", "libquadmath.so", "libzstd.so", "libisl.so",
+            "libmpc.so", "libmpfr.so", "libgmp.so", "libz.so", "libopcodes", "libbfd",
+            "libctf", "libbinutils", "libpkgconf.so");
+
+    /// The installed full GCC bundle, or `null` (used by the runtime settings page).
+    public @Nullable Toolchain installedGcc() {
+        if (!gccAvailable()) {
+            return null;
+        }
+        Path version = root.resolve(gccVersion());
+        Path bin = version.resolve("bin");
+        if (!Files.isRegularFile(version.resolve(RECORD))
+                || !Files.isRegularFile(bin.resolve("cc"))
+                || !Files.isRegularFile(bin.resolve("c++"))
+                || !Files.isRegularFile(bin.resolve("make"))
+                || !Privileges.useAsRoot(version, bin.resolve("cc"))) {
+            return null;
+        }
+        String label = "GCC " + gccVersion();
+        List<Tool> tools = new ArrayList<>();
+        tools.add(toolAt("cc", bin.resolve("cc"), Map.of(), label));
+        tools.add(toolAt("c++", bin.resolve("c++"), Map.of(), label));
+        tools.add(toolAt("gcc", bin.resolve("gcc"), Map.of(), label));
+        tools.add(toolAt("g++", bin.resolve("g++"), Map.of(), label));
+        tools.add(toolAt("make", bin.resolve("make"), Map.of(), "GNU make 4.3"));
+        tools.add(toolAt("ar", bin.resolve("ar"), Map.of(), "GNU binutils"));
+        tools.add(toolAt("ranlib", bin.resolve("ranlib"), Map.of(), "GNU binutils"));
+        tools.add(toolAt("ld", bin.resolve("ld"), Map.of(), "GNU binutils"));
+        tools.add(toolAt("pkg-config", firstExisting(bin.resolve("pkg-config"), bin.resolve("pkgconf")),
+                Map.of(), "pkgconf 1.7.4"));
+        tools.add(toolAt("nasm", bin.resolve("nasm"), Map.of(), "nasm 2.15.05"));
+        return posixFromTools(tools, bin, true,
+                "Full GCC toolchain with glibc sysroot at " + version
+                        + " (includes OpenMP and Sanitizers; glibc symbols target Debian 11).");
+    }
+
+    /// Downloads and assembles the full GCC bundle with its glibc sysroot.
+    public Toolchain installGcc(BootstrapRuntimeManager.Progress progress,
+                                BooleanSupplier cancelled) throws IOException {
+        synchronized (lock) {
+            if (!gccAvailable()) {
+                throw new IOException("build_toolchain_missing: no GCC bundle is pinned for "
+                        + hostOs() + "/" + hostArch());
+            }
+            Toolchain existing = installedGcc();
+            if (existing != null) {
+                BootstrapTrace.reused("toolchain", gccVersion(), existing.directory());
+                return existing;
+            }
+            BootstrapRuntimeManager.ensureToolchainsRoot();
+            Privileges.keepRootOwnedDirectory(root);
+            BootstrapRuntimeManager.deleteStaleStaging(root);
+
+            Path target = root.resolve(gccVersion());
+            Path staging = root.resolve("." + gccVersion() + ".installing-" + UUID.randomUUID());
+            Path downloads = staging.resolve(".downloads");
+            boolean installed = false;
+            try {
+                Files.createDirectories(downloads);
+                Privileges.keepRootOwnedDirectory(staging);
+                Privileges.keepRootOwnedDirectory(downloads);
+                List<Artifact> artifacts = new ArrayList<>();
+                for (BootstrapCatalog.ToolchainArtifact pinned : gccCatalog().artifacts(hostArch())) {
+                    artifacts.add(new Artifact(pinned.name(), pinned.url(), pinned.sha256(),
+                            pinned.size(), pinned.archive(), pinned.includes(), pinned.mirrors()));
+                }
+                List<ArtifactRecord> records = new ArrayList<>();
+                int index = 0;
+                for (Artifact artifact : artifacts) {
+                    index++;
+                    progress.stage("downloading " + artifact.name(),
+                            0.02 + 0.55 * index / artifacts.size());
+                    Path file = downloads.resolve(artifact.name() + suffix(artifact.archive()));
+                    fetch(artifact, file, cancelled);
+                    records.add(artifactRecord(artifact.name(), artifact.url(), artifact.sha256(),
+                            artifact.size(), artifact.archive()));
+                }
+                progress.stage("unpacking GCC packages", 0.62);
+                for (Artifact artifact : artifacts) {
+                    Path file = downloads.resolve(artifact.name() + suffix(artifact.archive()));
+                    if (artifact.archive().equals("deb")) {
+                        BootstrapArchive.extractTree(file, "deb", artifact.includes(), staging);
+                    } else {
+                        extractArchive(file, artifact.archive(), staging.resolve("extra"), artifact.name());
+                    }
+                }
+                BootstrapRuntimeManager.deleteTree(downloads);
+                progress.stage("assembling GCC sysroot and wrappers", 0.78);
+                assembleGcc(staging, "arm64".equals(hostArch()) ? GCC_TRIPLET_ARM64 : GCC_TRIPLET_X64);
+                progress.stage("publishing GCC toolchain", 0.9);
+                publish(staging, target, gccVersion(), records);
+                Toolchain toolchain = installedGcc();
+                if (toolchain == null) {
+                    throw new IOException("build_toolchain_missing: GCC was unpacked but cc/c++ are not startable");
+                }
+                String failure = smoke(toolchain);
+                if (failure == null) {
+                    failure = smokeGccCompile(toolchain, cancelled);
+                }
+                if (failure != null) {
+                    throw new IOException("build_toolchain_install_failed: GCC failed its compile check ("
+                            + failure + ")");
+                }
+                installed = true;
+                return toolchain;
+            } finally {
+                BootstrapRuntimeManager.deleteTree(staging);
+                if (!installed) {
+                    BootstrapRuntimeManager.deleteTree(target);
+                }
+            }
+        }
+    }
+
+    /// Lays out the unpacked Debian packages into a self-contained GCC tree.
+    ///
+    /// Two rules keep this working on both old and new hosts:
+    ///
+    /// - the toolchain's own `lib/` holds GCC's runtime and `cc1`/`as`
+    ///   dependencies, but never `libc.so.6` — loading Debian 11's libc into a
+    ///   newer host loader aborts before `main`;
+    /// - the sysroot keeps glibc for linking only, and every absolute symlink
+    ///   (`libpthread.so -> /lib/.../libpthread.so.0`) is rewritten relative to
+    ///   the sysroot so `ld` never follows it back to the host's newer glibc.
+    static void assembleGcc(Path staging, String triplet) throws IOException {
+        Path rootfs = staging.resolve("rootfs");
+        Path gccLibSrc = rootfs.resolve("usr/lib/gcc").resolve(triplet);
+        if (!Files.isDirectory(gccLibSrc)) {
+            throw new IOException("build_toolchain_install_failed: gcc package has no lib/gcc/" + triplet);
+        }
+        String gccMajor = Files.list(gccLibSrc).filter(Files::isDirectory)
+                .map(path -> path.getFileName().toString())
+                .max(BootstrapRuntimeManager.versionOrder())
+                .orElseThrow(() -> new IOException("build_toolchain_install_failed: no gcc version dir"));
+        Path gccLib = staging.resolve("lib/gcc").resolve(triplet).resolve(gccMajor);
+        Files.createDirectories(gccLib);
+        copyEntry(gccLibSrc.resolve(gccMajor), gccLib);
+
+        Path bin = staging.resolve("bin");
+        Files.createDirectories(bin);
+        for (String sub : List.of("usr/bin", "bin")) {
+            Path src = rootfs.resolve(sub);
+            if (!Files.isDirectory(src)) {
+                continue;
+            }
+            try (var entries = Files.list(src)) {
+                for (Path entry : entries.toList()) {
+                    Path dest = bin.resolve(entry.getFileName().toString());
+                    if (!Files.exists(dest, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                        copyEntry(entry, dest);
+                    }
+                }
+            }
+        }
+
+        Path lib = staging.resolve("lib");
+        Files.createDirectories(lib);
+        for (String sub : List.of("lib/" + triplet, "usr/lib/" + triplet)) {
+            Path src = rootfs.resolve(sub);
+            if (!Files.isDirectory(src)) {
+                continue;
+            }
+            try (var entries = Files.list(src)) {
+                for (Path entry : entries.toList()) {
+                    String name = entry.getFileName().toString();
+                    if (GCC_SHARED_LIB_PREFIXES.stream().noneMatch(name::startsWith)) {
+                        continue;
+                    }
+                    Path dest = lib.resolve(name);
+                    if (!Files.exists(dest, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                        copyEntry(entry, dest);
+                    }
+                }
+            }
+        }
+        try (var entries = Files.list(gccLib)) {
+            for (Path entry : entries.toList()) {
+                if (Files.isSymbolicLink(entry)) {
+                    String link = Files.readSymbolicLink(entry).toString();
+                    int marker = link.indexOf(triplet + "/");
+                    if (marker >= 0) {
+                        Path target = staging.resolve("lib").resolve(link.substring(marker + triplet.length() + 1));
+                        if (Files.exists(target)) {
+                            Files.delete(entry);
+                            Files.createSymbolicLink(entry, gccLib.relativize(target));
+                        }
+                    }
+                }
+            }
+        }
+
+        Path sysroot = staging.resolve("sysroot");
+        copyEntry(rootfs.resolve("usr/include"), sysroot.resolve("usr/include"));
+        copyEntry(rootfs.resolve("lib").resolve(triplet), sysroot.resolve("lib").resolve(triplet));
+        copyEntry(rootfs.resolve("usr/lib").resolve(triplet),
+                sysroot.resolve("usr/lib").resolve(triplet));
+        String loader = triplet.equals(GCC_TRIPLET_ARM64)
+                ? "ld-linux-aarch64.so.1" : "ld-linux-x86-64.so.2";
+        if (Files.exists(sysroot.resolve("lib").resolve(triplet).resolve(loader))) {
+            Path dest = sysroot.resolve("lib64").resolve(loader);
+            Files.createDirectories(dest.getParent());
+            Files.deleteIfExists(dest);
+            Files.createSymbolicLink(dest, Path.of("../lib/" + triplet + "/" + loader));
+        }
+        rewriteSysrootLinks(sysroot);
+        linkGlibcDevelopmentSymlinks(sysroot, triplet);
+        BootstrapRuntimeManager.deleteTree(rootfs);
+        BootstrapRuntimeManager.deleteTree(staging.resolve("extra"));
+
+        writeGccWrappers(staging, triplet, gccMajor);
+    }
+
+    private static void writeGccWrappers(Path staging, String triplet, String gccMajor)
+            throws IOException {
+        Path bin = staging.resolve("bin");
+        String common = "--sysroot=\"$root/sysroot\""
+                + " -B\"$root/lib/gcc/" + triplet + "/" + gccMajor + "/\""
+                + " -B\"$root/bin/\""
+                + " -isystem \"$root/sysroot/usr/include/c++/" + gccMajor + "\""
+                + " -isystem \"$root/sysroot/usr/include/" + triplet + "/c++/" + gccMajor + "\""
+                + " -Wl,--sysroot=\"$root/sysroot\""
+                + " -Wl,-rpath-link,\"$root/sysroot/lib/" + triplet + "\""
+                + " -Wl,-rpath-link,\"$root/sysroot/usr/lib/" + triplet + "\"";
+        for (String name : List.of("cc", "gcc", "c++", "g++")) {
+            String real = name.equals("cc") || name.equals("gcc")
+                    ? triplet + "-gcc-" + gccMajor : triplet + "-g++-" + gccMajor;
+            String script = "#!/bin/sh\n"
+                    + "here=$(CDPATH= cd -- \"$(dirname -- \"$0\")\" && pwd)\n"
+                    + "root=$(CDPATH= cd -- \"$here/..\" && pwd)\n"
+                    + "LD_LIBRARY_PATH=\"$root/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}\" \\\n"
+                    + "exec \"$root/bin/" + real + "\" " + common + " \"$@\"\n";
+            Files.writeString(bin.resolve(name), script, StandardCharsets.UTF_8);
+            makeExecutable(bin.resolve(name));
+        }
+        for (String tool : List.of("as", "ld", "ld.bfd", "ar", "ranlib", "nm", "objdump",
+                "readelf", "strip", "strings", "size", "addr2line")) {
+            Path dest = bin.resolve(tool);
+            if (!Files.exists(dest, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                continue;
+            }
+            String real = triplet + "-" + tool;
+            if (!Files.exists(bin.resolve(real))) {
+                real = tool + "-10";
+                if (!Files.exists(bin.resolve(real))) {
+                    continue;
+                }
+            }
+            Files.delete(dest);
+            String script = "#!/bin/sh\n"
+                    + "here=$(CDPATH= cd -- \"$(dirname -- \"$0\")\" && pwd)\n"
+                    + "root=$(CDPATH= cd -- \"$here/..\" && pwd)\n"
+                    + "LD_LIBRARY_PATH=\"$root/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}\" \\\n"
+                    + "exec \"$root/bin/" + real + "\" \"$@\"\n";
+            Files.writeString(dest, script, StandardCharsets.UTF_8);
+            makeExecutable(dest);
+        }
+    }
+
+    /// Debian's `libc6-dev` and friends ship `libfoo.so -> /lib/<triplet>/libfoo.so.N`
+    /// as absolute symlinks. The archive extractor refuses absolute links, so
+    /// the catalog excludes them and the sysroot gets relative ones instead.
+    private static void linkGlibcDevelopmentSymlinks(Path sysroot, String triplet)
+            throws IOException {
+        String[][] links = {
+                {"libBrokenLocale.so", "libBrokenLocale.so.1"},
+                {"libanl.so", "libanl.so.1"},
+                {"libdl.so", "libdl.so.2"},
+                {"libmvec.so", "libmvec.so.1"},
+                {"libnss_compat.so", "libnss_compat.so.2"},
+                {"libnss_dns.so", "libnss_dns.so.2"},
+                {"libnss_files.so", "libnss_files.so.2"},
+                {"libnss_hesiod.so", "libnss_hesiod.so.2"},
+                {"libpthread.so", "libpthread.so.0"},
+                {"libresolv.so", "libresolv.so.2"},
+                {"librt.so", "librt.so.1"},
+                {"libthread_db.so", "libthread_db.so.1"},
+                {"libutil.so", "libutil.so.1"},
+                {"libcrypt.so", "libcrypt.so.1"},
+                {"libtirpc.so", "libtirpc.so.3.0.0"},
+        };
+        Path dir = sysroot.resolve("usr/lib").resolve(triplet);
+        Files.createDirectories(dir);
+        for (String[] pair : links) {
+            Path target = sysroot.resolve("lib").resolve(triplet).resolve(pair[1]);
+            if (!Files.exists(target)) {
+                continue;
+            }
+            Path link = dir.resolve(pair[0]);
+            Files.deleteIfExists(link);
+            Files.createSymbolicLink(link, dir.relativize(target));
+        }
+    }
+
+    private static void rewriteSysrootLinks(Path sysroot) throws IOException {
+        try (var paths = Files.walk(sysroot)) {
+            for (Path path : paths.filter(Files::isSymbolicLink).toList()) {
+                String link = Files.readSymbolicLink(path).toString();
+                if (!link.startsWith("/")) {
+                    continue;
+                }
+                Path target = sysroot.resolve(link.substring(1)).normalize();
+                if (Files.exists(target)) {
+                    Files.delete(path);
+                    Files.createSymbolicLink(path, path.getParent().relativize(target));
+                }
+            }
+        }
+    }
+
+    private static void copyEntry(Path source, Path target) throws IOException {
+        if (!Files.exists(source, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            return;
+        }
+        if (Files.isSymbolicLink(source)) {
+            Files.createDirectories(target.getParent());
+            Files.deleteIfExists(target);
+            Files.createSymbolicLink(target, Files.readSymbolicLink(source));
+        } else if (Files.isDirectory(source)) {
+            Files.createDirectories(target);
+            try (var entries = Files.list(source)) {
+                for (Path entry : entries.toList()) {
+                    copyEntry(entry, target.resolve(entry.getFileName().toString()));
+                }
+            }
+        } else {
+            Files.createDirectories(target.getParent());
+            Files.copy(source, target, StandardCopyOption.REPLACE_EXISTING,
+                    StandardCopyOption.COPY_ATTRIBUTES);
+        }
+    }
+
+    private static @Nullable String smokeGccCompile(Toolchain toolchain, BooleanSupplier cancelled) {
+        Path cc = toolchain.binDir() == null ? null : toolchain.binDir().resolve("c++");
+        if (cc == null || !Files.isRegularFile(cc)) {
+            return "c++ wrapper is missing";
+        }
+        try {
+            Path dir = Files.createTempDirectory("hdsl-gcc-smoke-");
+            Privileges.prepareAgentDirectory(dir, Privileges.AGENT_SHARED_DIRECTORY);
+            try {
+                Path src = dir.resolve("main.cpp");
+                Files.writeString(src, "#include <cstdio>\n#include <thread>\n#include <vector>\n"
+                        + "#include <omp.h>\nint main() { int n = 0;\n"
+                        + "#pragma omp parallel for reduction(+:n)\n"
+                        + "for (int i = 0; i < 10; i++) n += i;\n"
+                        + "std::vector<std::thread> ts; int v = 0;\n"
+                        + "for (int i = 0; i < 3; i++) ts.emplace_back([&]{ v++; });\n"
+                        + "for (auto& t : ts) t.join();\n"
+                        + "std::printf(\"%d %d\\n\", n, v); return (n == 45 && v == 3) ? 0 : 1; }\n",
+                        StandardCharsets.UTF_8);
+                src.toFile().setReadable(true, false);
+                Path exe = dir.resolve("check");
+                RunResult compile = run(List.of(cc.toString(), src.toString(), "-o", exe.toString(),
+                        "-fopenmp", "-pthread"), toolchain.environment(), Duration.ofSeconds(60), cancelled);
+                if (compile.exitCode() != 0) {
+                    return "compile failed: " + tail(compile.output());
+                }
+                RunResult run = run(List.of(exe.toString()), toolchain.environment(),
+                        Duration.ofSeconds(15), cancelled);
+                if (run.exitCode() != 0 || !run.output().contains("45 3")) {
+                    return "smoke binary exited " + run.exitCode() + ": " + tail(run.output());
+                }
+                return null;
+            } finally {
+                BootstrapRuntimeManager.deleteTree(dir);
+            }
+        } catch (IOException e) {
+            return e.getMessage();
+        }
     }
 
     // --------------------------------------------------------------- install --

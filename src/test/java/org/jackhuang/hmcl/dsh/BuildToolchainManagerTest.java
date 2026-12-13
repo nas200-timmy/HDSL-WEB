@@ -472,6 +472,47 @@ class BuildToolchainManagerTest {
                         List.of(), List.of("http://mirror.example/zig.tar.xz")));
     }
 
+    @Test
+    void assembleGccKeepsLibcOutOfToolchainLibAndRelativizesSysrootLinks(@TempDir Path dir)
+            throws Exception {
+        Path staging = dir.resolve("staging");
+        Path rootfs = staging.resolve("rootfs");
+        Path gccDir = rootfs.resolve("usr/lib/gcc/x86_64-linux-gnu/10");
+        Files.createDirectories(gccDir);
+        Files.writeString(gccDir.resolve("cc1"), "fake-cc1");
+        Files.createSymbolicLink(gccDir.resolve("libgomp.so"),
+                Path.of("../../../x86_64-linux-gnu/libgomp.so.1"));
+
+        Path libDir = rootfs.resolve("lib/x86_64-linux-gnu");
+        Files.createDirectories(libDir);
+        Files.writeString(libDir.resolve("libgomp.so.1"), "gomp");
+        Files.writeString(libDir.resolve("libc.so.6"), "libc");
+        Files.writeString(libDir.resolve("libpthread.so.0"), "pthread");
+
+        Path usrLib = rootfs.resolve("usr/lib/x86_64-linux-gnu");
+        Files.createDirectories(usrLib);
+        Files.createSymbolicLink(usrLib.resolve("libpthread.so"),
+                Path.of("/lib/x86_64-linux-gnu/libpthread.so.0"));
+        Files.createDirectories(rootfs.resolve("usr/include"));
+        Files.writeString(rootfs.resolve("usr/include/stdio.h"), "/* stdio */");
+        Files.createDirectories(rootfs.resolve("usr/bin"));
+        Files.writeString(rootfs.resolve("usr/bin/x86_64-linux-gnu-gcc-10"), "gcc");
+
+        BuildToolchainManager.assembleGcc(staging, "x86_64-linux-gnu");
+
+        assertTrue(Files.isRegularFile(staging.resolve("lib/libgomp.so.1")));
+        assertFalse(Files.exists(staging.resolve("lib/libc.so.6")),
+                "glibc must stay in the sysroot, never on the toolchain's LD_LIBRARY_PATH");
+        assertTrue(Files.exists(staging.resolve("lib/gcc/x86_64-linux-gnu/10/libgomp.so")),
+                "the gcc .so symlink must be re-pointed at the bundle lib/");
+        Path pthread = staging.resolve("sysroot/usr/lib/x86_64-linux-gnu/libpthread.so");
+        assertTrue(Files.isSymbolicLink(pthread));
+        assertFalse(Files.readSymbolicLink(pthread).isAbsolute());
+        assertEquals("pthread", Files.readString(pthread));
+        assertTrue(Files.readString(staging.resolve("bin/c++")).contains("--sysroot="));
+        assertFalse(Files.exists(rootfs), "rootfs must be removed after assembly");
+    }
+
     private static BuildToolchainManager.Toolchain toolchain(java.nio.file.Path cc,
                                                              java.nio.file.Path cxx,
                                                              java.nio.file.Path make) {

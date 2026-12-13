@@ -579,7 +579,8 @@ export interface DoctorCheck {
 
 /// GET /api/bootstrap 的一个组件：缺什么、为什么需要、从哪来、放哪儿
 export interface BootstrapBundle {
-  id: "closure" | "ca" | "python" | "toolchain" | "toolchain-portable" | "uv";
+  id: "closure" | "ca" | "python" | "locales" | "git"
+    | "toolchain" | "toolchain-portable" | "toolchain-gcc" | "uv";
   label: string;
   /// ready：已就绪；missing：缺失，面板可以装；not-applicable：本平台不适用
   state: "ready" | "missing" | "not-applicable";
@@ -597,6 +598,8 @@ export interface BootstrapReport {
   catalog: string;
   /// auto / system-only / managed：Python 的解析策略
   pythonPolicy: string;
+  /// Linux 下默认使用的便携构建工具链
+  portablePreference: "zig" | "gcc";
   bundles: BootstrapBundle[];
   generatedAt: string;
 }

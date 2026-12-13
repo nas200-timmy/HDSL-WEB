@@ -228,7 +228,7 @@ flowchart LR
 几个容易看错的地方：
 
 - **`node` 不是托管管理器。** `web/node/NodeEnvironment` 只回答“哪个实例 / 品牌实例 / ZCode 构建用哪个 Node”，是 Node 页的只读视图；下载与版本管理在 `dsh/NodeRuntimeManager`。这也是 `node → brand` 那条边存在的原因。
-- **自举管理器也在 `dsh` 包里，不在 `web` 下。** `BootstrapRuntimeManager`（闭包与 CA）、`PythonRuntimeManager`、`BuildToolchainManager`、`UvRuntime` 服务于 dsh、品牌与转码源码构建；`web/http/BootstrapApiServlet` 只是把缺口与安装任务暴露成 HTTP（`GET /api/bootstrap`、`POST /api/bootstrap/install`），不持有安装状态。
+- **自举管理器也在 `dsh` 包里，不在 `web` 下。** `BootstrapRuntimeManager`（闭包与 CA）、`PythonRuntimeManager`、`BuildToolchainManager`（Zig / w64devkit / 完整 GCC sysroot）、`LocaleRuntimeManager`（locales 与 terminfo）、`GitRuntimeManager`（MinGit / git-core）、`GitService`（进程内 JGit 补丁与 `ls-remote`）、`UvRuntime` 服务于 dsh、品牌与转码源码构建；`web/http/BootstrapApiServlet` 只是把缺口与安装任务暴露成 HTTP（`GET /api/bootstrap`、`POST /api/bootstrap/install`、`POST /api/bootstrap/preference`），不持有安装状态。
 - **`dsh` 不在 `web` 包下**，但它是 Web 面板的领域层，不是“第三方库”。改实例生命周期、端口池、Node 解析，先看 `org.jackhuang.hmcl.dsh`，不要从 `web/instance` 找。
 - **`transcode` 不碰任何实例运行时。** 它只在 `config` / `event` / `audit` 和 `http.Json` 上做自己的事：队列在 JVM 内，`ffmpeg` 是它拉起的普通子进程，媒体文件不在 `/data`。这也是“功能关闭时当它不存在”能成立的原因——关掉之后没有别的包依赖它的状态。
 - `desktop`（Windows 打开资源管理器 / 记事本）只被 `brand` 和 `http` 引用，太小，没有单独画成一个包。

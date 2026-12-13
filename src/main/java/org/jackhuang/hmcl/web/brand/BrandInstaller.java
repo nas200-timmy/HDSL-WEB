@@ -2539,8 +2539,12 @@ public final class BrandInstaller {
                 throw new BrandException("Could not write the Octop dashboard patch: " + e.getMessage(), e);
             }
             message.accept("Applying " + resource.substring(resource.lastIndexOf('/') + 1));
-            runChecked(List.of("git", "apply", "--whitespace=nowarn", patch.toString()),
-                    target, Map.of(), log, message, "applying the dashboard patch");
+            try {
+                org.jackhuang.hmcl.dsh.GitService.applyPatch(target, patch);
+            } catch (IOException e) {
+                throw new BrandException("Install step failed (applying the dashboard patch): "
+                        + e.getMessage(), e);
+            }
         });
 
         String registry = npmRegistry(message);

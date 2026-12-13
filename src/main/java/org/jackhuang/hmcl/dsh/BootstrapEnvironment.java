@@ -48,7 +48,11 @@ import java.util.function.Predicate;
 /// - an installed [BuildToolchainManager] bundle puts its `bin` first and names
 ///   `CC`, `CXX`, `MAKE`, `AR`, `LD` and `PKG_CONFIG`, so a terminal, a brand
 ///   install and a ZCode build all see the same compiler. A variable the
-///   operator already set to a non-blank value is left alone.
+///   operator already set to a non-blank value is left alone;
+/// - an installed [LocaleRuntimeManager] bundle fills `LOCPATH` and
+///   `TERMINFO_DIRS` only when the host lacks a UTF-8 locale or `xterm-256color`;
+/// - an installed [GitRuntimeManager] bundle puts its `bin` on `PATH` only when
+///   the host's `PATH` has no `git` of its own.
 ///
 /// `SHELL` is only set when a real shell exists. A child that is told
 /// `SHELL=/bin/bash` on an image without bash does not fall back; it fails when
@@ -104,6 +108,10 @@ public final class BootstrapEnvironment {
                 build == null ? null : build.binDir(),
                 build == null || build.directory() == null ? null : build.directory().resolve("lib"),
                 build == null ? Map.of() : build.environment(),
+                LocaleRuntimeManager.currentShared(),
+                GitRuntimeManager.currentShared(),
+                LocaleRuntimeManager.hostLocaleDirectories(),
+                LocaleRuntimeManager.hostTerminfoDirectories(),
                 System.getenv(), Files::exists, true);
     }
 
@@ -133,6 +141,10 @@ public final class BootstrapEnvironment {
                 build == null ? null : build.binDir(),
                 build == null || build.directory() == null ? null : build.directory().resolve("lib"),
                 build == null ? Map.of() : build.environment(),
+                LocaleRuntimeManager.currentShared(),
+                GitRuntimeManager.currentShared(),
+                LocaleRuntimeManager.hostLocaleDirectories(),
+                LocaleRuntimeManager.hostTerminfoDirectories(),
                 environment, Files::exists, includePython));
     }
 
@@ -230,10 +242,28 @@ public final class BootstrapEnvironment {
                                          Map<String, String> buildVariables,
                                          Map<String, String> base, Predicate<Path> exists,
                                          boolean includePython) {
+        return additions(runtimeDirectory, caFile, python, buildBin, buildLib, buildVariables,
+                null, null, List.of(), List.of(), base, exists, includePython);
+    }
+
+    /// The full form including precompiled locales/terminfo and a native git fallback.
+    static Map<String, String> additions(@Nullable Path runtimeDirectory, @Nullable Path caFile,
+                                         @Nullable PythonResolver.Interpreter python,
+                                         @Nullable Path buildBin, @Nullable Path buildLib,
+                                         Map<String, String> buildVariables,
+                                         @Nullable LocaleRuntimeManager.Installed locales,
+                                         @Nullable GitRuntimeManager.Installed git,
+                                         List<Path> hostLocaleDirs, List<Path> hostTerminfoDirs,
+                                         Map<String, String> base, Predicate<Path> exists,
+                                         boolean includePython) {
         Map<String, String> additions = new LinkedHashMap<>();
         List<Path> pathPrefixes = new ArrayList<>();
         if (buildBin != null && exists.test(buildBin)) {
             pathPrefixes.add(buildBin);
+        }
+        if (git != null && exists.test(git.binDir())
+                && !GitRuntimeManager.hostHasGit(lookup(base, "PATH"))) {
+            pathPrefixes.add(git.binDir());
         }
         if (buildLib != null && exists.test(buildLib)) {
             additions.put(keyOf(base, "LD_LIBRARY_PATH"),
@@ -293,6 +323,36 @@ public final class BootstrapEnvironment {
             putIfUnusable(additions, base, "REQUESTS_CA_BUNDLE", path);
             putIfUnusable(additions, base, "GIT_SSL_CAINFO", path);
             putIfUnusable(additions, base, "NODE_EXTRA_CA_CERTS", path);
+        }
+        if (locales != null && OperatingSystem.CURRENT_OS == OperatingSystem.LINUX) {
+            Path localeDir = locales.localePath();
+            if (localeDir != null && exists.test(localeDir)
+                    && !LocaleRuntimeManager.hostHasUtf8Locale(hostLocaleDirs, exists)) {
+                additions.put(keyOf(base, "LOCPATH"), prepend(localeDir, lookup(base, "LOCPATH")));
+                String lcAll = lookup(base, "LC_ALL");
+                String lang = lookup(base, "LANG");
+                if (isUnsetOrPosix(lcAll) && isUnsetOrPosix(lang)) {
+                    String preferred = exists.test(localeDir.resolve("C.utf8"))
+                            || exists.test(localeDir.resolve("C.UTF-8"))
+                            ? "C.UTF-8" : "en_US.UTF-8";
+                    additions.put(keyOf(base, "LC_ALL"), preferred);
+                }
+            }
+            Path terminfo = locales.terminfoPath();
+            if (terminfo != null && exists.test(terminfo)
+                    && !LocaleRuntimeManager.hostHasXterm256Color(hostTerminfoDirs, exists)) {
+                String dirs = prepend(terminfo, lookup(base, "TERMINFO_DIRS"));
+                for (Path host : hostTerminfoDirs) {
+                    if (exists.test(host)) {
+                        dirs = dirs + File.pathSeparator + host;
+                    }
+                }
+                additions.put(keyOf(base, "TERMINFO_DIRS"), dirs);
+                String term = lookup(base, "TERM");
+                if (term == null || term.isBlank()) {
+                    additions.put(keyOf(base, "TERM"), "xterm-256color");
+                }
+            }
         }
         String configured = base.get("SHELL");
         if (configured != null && !configured.isBlank() && exists.test(Path.of(configured))) {
@@ -391,6 +451,10 @@ public final class BootstrapEnvironment {
             }
         }
         return name;
+    }
+
+    private static boolean isUnsetOrPosix(@Nullable String value) {
+        return value == null || value.isBlank() || value.equals("C") || value.equals("POSIX");
     }
 
     private static void putIfUnusable(Map<String, String> additions, Map<String, String> base,

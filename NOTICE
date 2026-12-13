@@ -263,6 +263,17 @@ it backs the PTY glue of the web terminal, and nothing else.
       BSD 3-Clause License.
       https://asm.ow2.io/
 
+  Eclipse JGit (org.eclipse.jgit:org.eclipse.jgit, core only)
+      Eclipse Distribution License 1.0 (BSD-3-Clause style).  Used in-process
+      for source patch application and `ls-remote` so a minimal host needs no
+      git executable (org.eclipse.jgit.ssh.apache / MINA are not bundled).
+      Copyright Eclipse JGit contributors.
+      https://www.eclipse.org/jgit/
+
+  JavaEWAH (com.googlecode.javaewah:JavaEWAH, pulled in by JGit)
+      Apache License 2.0.
+      https://github.com/lemire/javaewah
+
   XZ for Java (org.tukaani:xz)
       0BSD.
       https://tukaani.org/xz/java.html

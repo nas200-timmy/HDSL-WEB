@@ -45,8 +45,13 @@ import org.tukaani.xz.XZInputStream;
 /// ship is not an option. Everything here is Java: kala-compress reads AR and
 /// TAR, `xz`/`gzip` do the decompression, and the archive never decides where a
 /// member lands. A member is written only when its archive path matches an
-/// [#BootstrapCatalog.Include], so extracting `util-linux` does not write a
-/// single file the closure does not use.
+/// [#BootstrapCatalog.Include] (and is not in its `exclude` list), so extracting
+/// `util-linux` does not write a single file the closure does not use.
+///
+/// [#extract] flattens matched members into the destination directory;
+/// [#extractTree] keeps paths below each prefix (for `git-core`, `i18n` and
+/// GCC's `rootfs`); [#extractAll] unpacks a whole archive (MinGit). Tree and
+/// full extraction refuse absolute symlinks and links escaping the root.
 ///
 /// Symbolic links (Debian's libraries carry the usual `.so.N -> .so.N.M.K`
 /// pair) are collected and created after the archive has been read, so a link
@@ -83,6 +88,236 @@ final class BootstrapArchive {
                 throw new IOException("the artifact does not contain " + includes.get(i).prefix());
             }
         }
+    }
+
+    /// Extracts every member of an archive, keeping paths relative to the archive root.
+    static void extractAll(Path archive, String kind, Path destination) throws IOException {
+        Path root = destination.toAbsolutePath().normalize();
+        Files.createDirectories(root);
+        switch (kind) {
+            case "zip" -> extractTreeZip(archive, root, null, null);
+            case "tar", "tar.gz", "tgz", "tar.xz", "txz" -> {
+                try (InputStream file = new BufferedInputStream(Files.newInputStream(archive))) {
+                    InputStream data = kind.equals("tar.gz") || kind.equals("tgz")
+                            ? new GZIPInputStream(file)
+                            : kind.equals("tar.xz") || kind.equals("txz")
+                            ? new XZInputStream(file) : file;
+                    List<Link> links = new ArrayList<>();
+                    try (TarArchiveInputStream tar = new TarArchiveInputStream(data)) {
+                        TarArchiveEntry entry;
+                        while ((entry = tar.getNextEntry()) != null) {
+                            String name = normalize(entry.getName());
+                            if (name == null) {
+                                continue;
+                            }
+                            Path target = SafePaths.resolveInside(root, Path.of(name));
+                            if (target == null) {
+                                throw new IOException("archive member escapes bundle: " + name);
+                            }
+                            if (entry.isDirectory()) {
+                                SafePaths.createDirectories(root, target);
+                            } else if (entry.isSymbolicLink()) {
+                                String link = entry.getLinkName();
+                                if (link != null && !link.isBlank()) {
+                                    links.add(new Link(target, Path.of(link)));
+                                }
+                            } else if (entry.isFile()) {
+                                SafePaths.createDirectories(root, target.getParent());
+                                Files.copy(tar, target, StandardCopyOption.REPLACE_EXISTING);
+                                if ((entry.getMode() & 0111) != 0) {
+                                    target.toFile().setExecutable(true, false);
+                                }
+                            }
+                        }
+                    }
+                    createLinksResolvingChains(root, links);
+                }
+            }
+            default -> throw new IOException("extractAll supports zip and tar archives, not " + kind);
+        }
+    }
+
+    /// Extracts selected members while keeping the directory layout below each prefix.
+    ///
+    /// Unlike [#extract], which flattens every member into `destination`, this maps
+    /// `usr/share/i18n/locales/zh_CN` under prefix `usr/share/i18n/` to
+    /// `<destination>/locales/zh_CN`. A prefix naming a single file lands as
+    /// `<destination>/<fileName>`. Trees that execute by relative path (GCC's
+    /// `cc1`, git's `lib/git-core`, terminfo) need this layout.
+    static void extractTree(Path archive, String kind, List<BootstrapCatalog.Include> includes,
+                            Path destination) throws IOException {
+        int[] matched = new int[includes.size()];
+        Path root = destination.toAbsolutePath().normalize();
+        Files.createDirectories(root);
+        List<Link> links = new ArrayList<>();
+        List<Link> hardLinks = new ArrayList<>();
+        switch (kind) {
+            case "deb" -> {
+                try (InputStream file = new BufferedInputStream(Files.newInputStream(archive));
+                     ArArchiveInputStream ar = new ArArchiveInputStream(file)) {
+                    ArArchiveEntry entry;
+                    boolean found = false;
+                    while ((entry = ar.getNextEntry()) != null) {
+                        if (entry.getName().startsWith("data.tar")) {
+                            extractTreeTar(decompress(entry.getName(), ar), root, includes,
+                                    matched, links, hardLinks);
+                            found = true;
+                            break;
+                        }
+                    }
+                    if (!found) {
+                        throw new IOException("the deb has no data.tar member");
+                    }
+                }
+            }
+            case "zip" -> extractTreeZip(archive, root, includes, matched);
+            case "tar", "tar.gz", "tgz", "tar.xz", "txz" -> {
+                try (InputStream file = new BufferedInputStream(Files.newInputStream(archive))) {
+                    InputStream data = kind.equals("tar.gz") || kind.equals("tgz")
+                            ? new GZIPInputStream(file)
+                            : kind.equals("tar.xz") || kind.equals("txz")
+                            ? new XZInputStream(file) : file;
+                    extractTreeTar(data, root, includes, matched, links, hardLinks);
+                }
+            }
+            default -> throw new IOException("unsupported artifact archive: " + kind);
+        }
+        createLinksResolvingChains(root, links);
+        for (Link link : hardLinks) {
+            SafePaths.createDirectories(root, link.path().getParent());
+            try {
+                Files.createLink(link.path(), link.target());
+            } catch (IOException | UnsupportedOperationException e) {
+                Files.copy(link.target(), link.path(), StandardCopyOption.REPLACE_EXISTING);
+            }
+        }
+        for (int i = 0; i < matched.length; i++) {
+            if (matched[i] == 0) {
+                throw new IOException("the artifact does not contain " + includes.get(i).prefix());
+            }
+        }
+    }
+
+    /// Creates symbolic links after checking they stay inside the extraction root.
+    ///
+    /// Multi-level chains (`libfoo.so.3 -> libfoo.so.4 -> libfoo.so.4.7.0`) and
+    /// cross-package links (gcc's `libcc1.so` pointing into `libcc1-0`, unpacked
+    /// later) are valid: a dangling relative symlink is created as-is and
+    /// resolves once its target lands. Only absolute targets and links escaping
+    /// `root` are refused.
+    private static void createLinksResolvingChains(Path root, List<Link> links) throws IOException {
+        for (Link link : links) {
+            if (link.target().isAbsolute() || !inside(root, link.path().getParent().resolve(link.target()))) {
+                throw new IOException("the archive links " + link.path() + " outside the bundle");
+            }
+            Links.createOrCopy(link.path(), link.target());
+        }
+    }
+
+    private static void extractTreeTar(InputStream stream, Path root,
+                                       List<BootstrapCatalog.Include> includes, int[] matched,
+                                       List<Link> links, List<Link> hardLinks) throws IOException {
+        try (TarArchiveInputStream tar = new TarArchiveInputStream(stream)) {
+            TarArchiveEntry entry;
+            while ((entry = tar.getNextEntry()) != null) {
+                String name = normalize(entry.getName());
+                if (name == null) {
+                    continue;
+                }
+                Path target = treeDestination(root, includes, name);
+                if (target == null) {
+                    continue;
+                }
+                matched[match(name, includes)]++;
+                if (entry.isDirectory()) {
+                    SafePaths.createDirectories(root, target);
+                } else if (entry.isSymbolicLink()) {
+                    String link = entry.getLinkName();
+                    if (link == null || link.isBlank()) {
+                        continue;
+                    }
+                    links.add(new Link(target, Path.of(link)));
+                } else if (entry.isLink()) {
+                    String member = normalize(entry.getLinkName());
+                    Path source = member == null ? null : treeDestination(root, includes, member);
+                    if (source != null) {
+                        hardLinks.add(new Link(target, source));
+                    }
+                } else if (entry.isFile()) {
+                    SafePaths.createDirectories(root, target.getParent());
+                    Files.copy(tar, target, StandardCopyOption.REPLACE_EXISTING);
+                    if ((entry.getMode() & 0111) != 0) {
+                        target.toFile().setExecutable(true, false);
+                    }
+                }
+            }
+        }
+    }
+
+    private static void extractTreeZip(Path archive, Path root,
+                                       List<BootstrapCatalog.Include> includes,
+                                       int[] matched) throws IOException {
+        try (ZipInputStream zip = new ZipInputStream(
+                new BufferedInputStream(Files.newInputStream(archive)))) {
+            ZipEntry entry;
+            while ((entry = zip.getNextEntry()) != null) {
+                String name = normalize(entry.getName());
+                if (name == null) {
+                    continue;
+                }
+                Path target = treeDestination(root, includes, name);
+                if (target == null) {
+                    continue;
+                }
+                matched[match(name, includes)]++;
+                if (entry.isDirectory()) {
+                    SafePaths.createDirectories(root, target);
+                } else {
+                    SafePaths.createDirectories(root, target.getParent());
+                    Files.copy(zip, target, StandardCopyOption.REPLACE_EXISTING);
+                    if (isWindowsExecutable(target)) {
+                        target.toFile().setExecutable(true, false);
+                    }
+                }
+            }
+        }
+    }
+
+    private static boolean isWindowsExecutable(Path target) {
+        String name = target.getFileName().toString().toLowerCase(java.util.Locale.ROOT);
+        return name.endsWith(".exe") || name.endsWith(".dll") || name.endsWith(".bat")
+                || name.endsWith(".cmd") || name.endsWith(".sh");
+    }
+
+    private static Path treeDestination(Path root, List<BootstrapCatalog.Include> includes,
+                                        String member) throws IOException {
+        for (BootstrapCatalog.Include include : includes) {
+            if (include.excludes(member)) {
+                continue;
+            }
+            String prefix = include.prefix();
+            String relative;
+            if (member.equals(prefix)) {
+                relative = member.substring(member.lastIndexOf('/') + 1);
+            } else if (member.startsWith(prefix)) {
+                relative = member.substring(prefix.length());
+            } else {
+                continue;
+            }
+            while (relative.startsWith("/")) {
+                relative = relative.substring(1);
+            }
+            if (relative.isEmpty()) {
+                return SafePaths.resolveInside(root, Path.of(include.destination()));
+            }
+            Path resolved = SafePaths.resolveInside(root,
+                    Path.of(include.destination()).resolve(relative));
+            if (resolved == null) {
+                throw new IOException("the archive member " + member + " would land outside the bundle");
+            }
+            return resolved;
+        }
+        return null;
     }
 
     private static void extractDeb(Path archive, List<BootstrapCatalog.Include> includes,

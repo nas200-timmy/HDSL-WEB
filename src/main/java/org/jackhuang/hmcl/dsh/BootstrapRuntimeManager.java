@@ -748,7 +748,7 @@ public final class BootstrapRuntimeManager {
         }
     }
 
-    private static void verify(Path file, String expected, long size) throws IOException {
+    static void verify(Path file, String expected, long size) throws IOException {
         if (!Files.isRegularFile(file)) {
             throw new IOException("bootstrap_artifact_invalid: " + file + " was not downloaded");
         }
@@ -830,7 +830,7 @@ public final class BootstrapRuntimeManager {
         return record;
     }
 
-    private @Nullable String pointer(Path root) {
+    static @Nullable String pointer(Path root) {
         Path file = root.resolve(POINTER);
         if (!Files.isRegularFile(file)) {
             return null;
@@ -846,7 +846,7 @@ public final class BootstrapRuntimeManager {
         }
     }
 
-    private static void writeJson(Path target, String content) throws IOException {
+    static void writeJson(Path target, String content) throws IOException {
         Files.createDirectories(target.getParent());
         Path temporary = target.resolveSibling(target.getFileName() + ".tmp-" + UUID.randomUUID());
         Files.writeString(temporary, content, StandardCharsets.UTF_8,
@@ -860,7 +860,7 @@ public final class BootstrapRuntimeManager {
         }
     }
 
-    private static void move(Path source, Path target) throws IOException {
+    static void move(Path source, Path target) throws IOException {
         if (Files.exists(target)) {
             throw new IOException("target already exists: " + target);
         }
@@ -871,7 +871,7 @@ public final class BootstrapRuntimeManager {
         }
     }
 
-    private static Path safeChild(Path root, String version) {
+    static Path safeChild(Path root, String version) {
         Path directory = root.resolve(version).normalize();
         if (!directory.startsWith(root) || directory.equals(root)) {
             throw new IllegalArgumentException("bootstrap version escapes its root: " + version);
