@@ -805,7 +805,9 @@ public final class BrandApiServlet extends HttpServlet {
                     brand.id() + " has no terminal-only release; only pi-web does");
             return;
         }
-        boolean sourceBuild = brand == Brand.OCTOP && policy.get(brand).sourceBuild();
+        boolean sourceBuild = brand == Brand.OCTOP
+                && (policy.get(brand).sourceBuild()
+                        || org.jackhuang.hmcl.dsh.PythonRuntimeManager.isMusl());
         // Reinstalling deletes the target directory, so it must not happen under
         // a running instance — whatever the install path. (The source build has
         // the same rule for its own reason: it would rebuild the tree the

@@ -945,9 +945,12 @@ origin** 下，而浏览器只按 origin（协议 + 域名 + 端口）隔离 `lo
 > **libc 基线：glibc 优先，musl 有限支持。** dsh 的托管 Node、托管 CPython、ComfyUI（PyTorch）、
 > Octop 便携包与 glibc 版自举工具链均按 glibc 构建，在 musl（Alpine）上会被自举层拦截并提示改用
 > 系统包（如 `apk add nodejs npm build-base python3 git`），不会下载后无法启动。
-> 上游原生提供 musl 构建的品牌（OpenCode `-musl`、MiMo `-musl`）以及纯 Node 品牌（Kimi Code、
-> PI WEB、Infinite Canvas、Claude Web、MoeKoe）可在 musl 上配合系统 Node 运行；需要现场编译
-> 原生 npm 模块（如 MiniMax 的 `better-sqlite3`）时，可在「自举」页安装**静态 musl GCC 工具链**
+> 实例安装器在 musl 上会按品牌自动调整：原生提供 musl 构建的品牌（OpenCode `-musl`、MiMo `-musl`）
+> 以及纯 Node 品牌（Kimi Code、PI WEB、Infinite Canvas、Claude Web、MoeKoe、Qwen、MiniMax）
+> 直接使用系统 Node 安装；**Octop 自动从 glibc 便携包切换为源码构建**（使用系统 Python 3.12 +
+> musllinux wheel）；Hermes（锁定 glibc CPython 3.14）、ComfyUI（PyTorch 无 musl wheel）与
+> Grok Build（无 musl 平台包）会在安装前明确拦截并说明原因。需要现场编译原生 npm 模块
+> （如 MiniMax 的 `better-sqlite3`）时，可在「自举」页安装**静态 musl GCC 工具链**
 > （Alpine v3.21 GCC 14.2 + binutils + make + musl sysroot，配合宿主 `apk add python3`）。
 > 不要用 Zig 的 musl 目标去“绕” glibc 运行时。
 

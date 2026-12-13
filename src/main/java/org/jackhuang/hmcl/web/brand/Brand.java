@@ -755,9 +755,34 @@ public enum Brand {
     /// @param os the platform the panel is running on
     /// @return the reason, or `null`
     public @Nullable String notInstallableReason(OperatingSystem os) {
-        if (installableOn(os)) {
-            return null;
+        return notInstallableReason(os, os == OperatingSystem.LINUX
+                && org.jackhuang.hmcl.dsh.PythonRuntimeManager.isMusl());
+    }
+
+    /// The pure form with the host's libc named, so tests need not run on musl.
+    @Nullable String notInstallableReason(OperatingSystem os, boolean musl) {
+        if (!installableOn(os)) {
+            return osReason(os);
         }
+        if (musl && os == OperatingSystem.LINUX) {
+            if (this == HERMES) {
+                return "Hermes 暂不支持 musl（Alpine）：其 pm/lock.json 锁定的是 glibc 版"
+                        + " CPython 与 uv，且要求 Python 3.14，musl 上无法运行。"
+                        + "可改用原生支持 musl 的 OpenCode / MiMo Code，或纯 Node 的 Kimi Code。";
+            }
+            if (this == COMFY) {
+                return "ComfyUI 暂不支持 musl（Alpine）：其核心依赖 PyTorch 只发布 glibc"
+                        + "（manylinux）预编译包，没有 musl wheel。请在 glibc 主机或容器中使用。";
+            }
+            if (this == GROK) {
+                return "Grok Build 暂不支持 musl（Alpine）：上游只发布 grok-linux-x64 / arm64"
+                        + " 平台包，没有 musl 构建。可改用原生提供 musl 包的 OpenCode / MiMo Code。";
+            }
+        }
+        return null;
+    }
+
+    private @Nullable String osReason(OperatingSystem os) {
         if (this == OPENCODE && os == OperatingSystem.FREEBSD) {
             return "opencode 没有 FreeBSD 构建：上游的可选依赖只有 Linux / macOS / Windows 的"
                     + "二进制包，安装会在 postinstall 阶段直接失败。";

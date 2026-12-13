@@ -1037,7 +1037,11 @@ public final class BrandInstaller {
         if (installed && brand == Brand.OCTOP) {
             // A source-built release has the same marker; asking for the
             // package layout must replace it, not report "already installed".
-            installed = "package".equals(markerMode(target));
+            // On musl the glibc portable archive cannot run, so source is the
+            // only supported layout.
+            installed = PythonRuntimeManager.isMusl()
+                    ? "source".equals(markerMode(target))
+                    : "package".equals(markerMode(target));
         }
         if (installed) {
             message.accept(brand.sourceLabel() + " " + version + " is already installed");
@@ -1064,7 +1068,12 @@ public final class BrandInstaller {
             return;
         }
         if (brand == Brand.OCTOP) {
-            installOctop(brand, version, brandRoot, target, message);
+            if (PythonRuntimeManager.isMusl()) {
+                message.accept("musl 系统不运行 glibc 便携包，自动改用源码构建 Octop（使用系统 Python 3.12）");
+                installOctopSource(brand, version, brandRoot, target, progress);
+            } else {
+                installOctop(brand, version, brandRoot, target, message);
+            }
             handReleaseToAgent(target);
             pointCurrentAt(brandRoot, target);
             message.accept("Installed " + brand.sourceLabel() + " " + version);
@@ -2606,7 +2615,7 @@ public final class BrandInstaller {
         if (!BrandSources.PYTHON_DEFAULT.equals(pythonMirror.url())) {
             pythonEnv.put("UV_PYTHON_INSTALL_MIRROR", pythonMirror.url());
         }
-        stage(message, 5, total, "安装 Python 依赖（uv sync + 共享 CPython 3.12）", 0.65, 0.30, 300, () -> {
+        stage(message, 5, total, "安装 Python 依赖（uv sync + Python 3.12）", 0.65, 0.30, 300, () -> {
             Path pythonInterpreter = buildPython(PythonRuntimeManager.defaultVersion(), message);
             pythonEnv.put("PYTHON", pythonInterpreter.toString());
             UvWatcher uvProgress = new UvWatcher(message, brandRoot,
@@ -3329,6 +3338,12 @@ public final class BrandInstaller {
                     + PythonResolver.policy().name().toLowerCase(java.util.Locale.ROOT)
                     + " forbids downloading the shared CPython; install python" + majorMinor
                     + " or set HDSL_PYTHON");
+        }
+        if (PythonRuntimeManager.isMusl()) {
+            throw new BrandException("python_runtime_unavailable: no system Python " + majorMinor
+                    + " found on musl; the shared CPython is glibc-only and cannot run here."
+                    + " Install Python " + majorMinor + " with the system package manager"
+                    + " (Alpine: apk add python3) or set HDSL_PYTHON");
         }
         return ensureSharedPython(message).interpreter();
     }
