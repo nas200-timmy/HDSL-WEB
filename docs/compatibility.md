@@ -18,6 +18,15 @@ Win7 的最后一版）、Safari/iOS 15.6。基准声明在 `web/package.json` �
   `Promise.withResolvers`、正则 `v` 标志/lookbehind 等）。当前用到的最新 API 是
   `AbortSignal.timeout`（FF 100+）与 `navigator.clipboard.writeText`（FF 63+，仅 HTTPS，
   调用处已兜底）。
+
+  > **2026-12-13 补记：`Object.hasOwn` 是依赖在用，不是我们写的。** `react-markdown`
+  > （以及它下面的 `lowlight`）直接调 `Object.hasOwn`，那是 Chrome 93 / FF 92 才有的 API；
+  > Windows 8.1 上最后一条 Chromium Edge 是 **88**，于是在那台机器上 Studio 页（渲染
+  > markdown 的时间线）直接抛 `Object.hasOwn is not a function` 白屏，其余页面正常。
+  > `web/src/polyfills.ts` 补了这个定义并在两个入口最先 import；`npm run compat` 现在
+  > 要求“产物里出现调用就必须同时出现补丁”，另外把 `toSorted` / `toReversed` /
+  > `toSpliced` / `Array.fromAsync` / `Object.groupBy` 列进黑名单（`structuredClone`
+  > 不列：依赖写的是 `typeof structuredClone === "function"` 的守卫用法，命中是假警报）。
 - **CSS**：`env()` 与 `safe-area-inset-*` 自 **Firefox 65 / Chrome 69 / Safari 11** 起支持
   （MDN browser-compat-data），115 ESR 直接可用——**不需要**为它们写双声明兜底；桌面浏览器
   把安全区算作 0。其余新特性（`:has()` FF121、`text-wrap` FF121、`popover` FF125、

@@ -4,6 +4,15 @@
 
 ## 未发布
 
+### 兼容：Studio 在 Edge 88 上白屏（Object.hasOwn）
+
+- `react-markdown` / `lowlight` 直接调用 `Object.hasOwn`（Chrome 93 / FF 92 起），而
+  Windows 8.1 上最后一条 Chromium Edge 是 88：那台机器上 Studio 页抛
+  `Object.hasOwn is not a function` 整页白屏，面板其余部分正常。
+- `web/src/polyfills.ts` 补定义并在 `main.tsx` / `pi/main.tsx` 最先 import；`npm run compat`
+  增加了“调用必须伴随补丁”的检查，另把 `toSorted`/`toReversed`/`toSpliced`/`Array.fromAsync`/
+  `Object.groupBy` 加进黑名单（`structuredClone` 不列，依赖里的守卫写法会假警报）。
+
 ### 运行时：Java4Shell 兜底改为按版本判断
 
 - 11 月 CSPU 之后 JDK 已修复 CVE-2026-114938（Java4Shell），而容器入口原来只看
