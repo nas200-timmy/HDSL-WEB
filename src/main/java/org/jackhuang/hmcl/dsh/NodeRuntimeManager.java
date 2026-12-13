@@ -79,6 +79,12 @@ public final class NodeRuntimeManager {
     /// @return `linux-x64`, `darwin-arm64`, `win-x64` …
     /// @throws DshException when the current system has no Node build
     public static String platformTag() throws DshException {
+        if (PythonRuntimeManager.isMusl()) {
+            throw new DshException(
+                    "Official Node.js Linux builds link glibc and do not run on musl;"
+                            + " install nodejs and npm with the system package manager"
+                            + " (Alpine: apk add nodejs npm), and the panel will use them from PATH");
+        }
         return platformTag(Platform.SYSTEM_PLATFORM);
     }
 

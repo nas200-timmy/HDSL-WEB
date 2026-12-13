@@ -156,6 +156,10 @@ public final class LocaleRuntimeManager {
         if (OperatingSystem.CURRENT_OS != OperatingSystem.LINUX) {
             throw new IOException("bootstrap_locales_unavailable: locales are only needed on Linux");
         }
+        if (PythonRuntimeManager.isMusl()) {
+            throw new IOException("bootstrap_locales_unavailable: musl provides UTF-8 natively"
+                    + " without glibc locale archives");
+        }
         synchronized (lock) {
             existing = current();
             if (existing != null) {

@@ -291,12 +291,19 @@ public final class BootstrapCatalog {
     }
 
     /// The portable build toolchains: w64devkit on Windows, Zig plus Debian
-    /// utilities on Linux, and an optional full GCC bundle with a sysroot.
+    /// utilities on glibc Linux, an optional full GCC bundle with a sysroot,
+    /// and a static musl GCC for musl hosts.
     public record Toolchain(@Nullable Windows windows, @Nullable Linux linux,
-                            @Nullable Linux gcc) {
+                            @Nullable Linux gcc, @Nullable Linux musl) {
         /// The pre-GCC shape, for callers that only pin the default toolchains.
         public Toolchain(@Nullable Windows windows, @Nullable Linux linux) {
-            this(windows, linux, null);
+            this(windows, linux, null, null);
+        }
+
+        /// The pre-musl shape.
+        public Toolchain(@Nullable Windows windows, @Nullable Linux linux,
+                         @Nullable Linux gcc) {
+            this(windows, linux, gcc, null);
         }
     }
 
@@ -599,23 +606,28 @@ public final class BootstrapCatalog {
                 }
                 linux = new Linux(string(value, "version"), byArch);
             }
-            Linux gcc = null;
-            if (object.has("gcc") && object.get("gcc").isJsonObject()) {
-                JsonObject value = object.getAsJsonObject("gcc");
-                Map<String, List<ToolchainArtifact>> byArch = new LinkedHashMap<>();
-                JsonElement artifacts = value.get("artifacts");
-                if (artifacts != null && artifacts.isJsonArray()) {
-                    byArch.put("x64", parseToolchainArtifacts(artifacts.getAsJsonArray()));
-                } else if (artifacts != null && artifacts.isJsonObject()) {
-                    for (Map.Entry<String, JsonElement> entry
-                            : artifacts.getAsJsonObject().entrySet()) {
-                        byArch.put(entry.getKey(),
-                                parseToolchainArtifacts(entry.getValue().getAsJsonArray()));
-                    }
-                }
-                gcc = new Linux(string(value, "version"), byArch);
+            Linux gcc = parseLinuxVariant(object, "gcc");
+            Linux musl = parseLinuxVariant(object, "musl");
+            return new Toolchain(windows, linux, gcc, musl);
+        }
+
+        private static @Nullable Linux parseLinuxVariant(JsonObject object, String field) {
+            if (!object.has(field) || !object.get(field).isJsonObject()) {
+                return null;
             }
-            return new Toolchain(windows, linux, gcc);
+            JsonObject value = object.getAsJsonObject(field);
+            Map<String, List<ToolchainArtifact>> byArch = new LinkedHashMap<>();
+            JsonElement artifacts = value.get("artifacts");
+            if (artifacts != null && artifacts.isJsonArray()) {
+                byArch.put("x64", parseToolchainArtifacts(artifacts.getAsJsonArray()));
+            } else if (artifacts != null && artifacts.isJsonObject()) {
+                for (Map.Entry<String, JsonElement> entry
+                        : artifacts.getAsJsonObject().entrySet()) {
+                    byArch.put(entry.getKey(),
+                            parseToolchainArtifacts(entry.getValue().getAsJsonArray()));
+                }
+            }
+            return new Linux(string(value, "version"), byArch);
         }
 
         private static Git parseGit(JsonObject object) {

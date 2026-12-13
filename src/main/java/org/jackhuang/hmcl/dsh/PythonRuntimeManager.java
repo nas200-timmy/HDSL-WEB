@@ -262,14 +262,32 @@ public final class PythonRuntimeManager {
         return MIRROR_BASE == null ? canonical : relocated(canonical, MIRROR_BASE);
     }
 
+    /// Whether this host is a musl Linux, where pinned glibc archives cannot run.
+    public static boolean isMusl() {
+        return isMusl(Files::exists);
+    }
+
     /// Whether this is a musl Linux, where the pinned glibc archive cannot run.
-    static boolean isMusl(java.util.function.Predicate<Path> exists) {
+    public static boolean isMusl(java.util.function.Predicate<Path> exists) {
         if (OperatingSystem.CURRENT_OS != OperatingSystem.LINUX) {
             return false;
         }
-        return exists.test(Path.of("/etc/alpine-release"))
+        if (exists.test(Path.of("/etc/alpine-release"))
                 || exists.test(Path.of("/lib/ld-musl-x86_64.so.1"))
-                || exists.test(Path.of("/lib/ld-musl-aarch64.so.1"));
+                || exists.test(Path.of("/lib/ld-musl-aarch64.so.1"))
+                || exists.test(Path.of("/lib/ld-musl-armhf.so.1"))
+                || exists.test(Path.of("/lib/ld-musl-i386.so.1"))) {
+            return true;
+        }
+        Path lib = Path.of("/lib");
+        if (!exists.test(lib)) {
+            return false;
+        }
+        try (var entries = Files.list(lib)) {
+            return entries.anyMatch(path -> path.getFileName().toString().startsWith("ld-musl-"));
+        } catch (java.io.IOException | RuntimeException e) {
+            return false;
+        }
     }
 
     /// The same archive served from another base, e.g. the NJU GitHub mirror.

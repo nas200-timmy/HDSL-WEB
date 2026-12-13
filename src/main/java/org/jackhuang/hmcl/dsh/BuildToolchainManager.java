@@ -152,6 +152,9 @@ public final class BuildToolchainManager {
     /// Linux arm64 joined when its pins were added; Windows stays x64, where
     /// w64devkit is the only supply chain with a pinned digest.
     static boolean portableSupported() {
+        if (PythonRuntimeManager.isMusl()) {
+            return muslAvailable();
+        }
         return switch (OperatingSystem.CURRENT_OS) {
             case LINUX -> Architecture.CURRENT_ARCH == Architecture.X86_64
                     || Architecture.CURRENT_ARCH == Architecture.ARM64;
@@ -205,7 +208,30 @@ public final class BuildToolchainManager {
     public static boolean gccAvailable() {
         BootstrapCatalog.Linux gcc = gccCatalog();
         return OperatingSystem.CURRENT_OS == OperatingSystem.LINUX
+                && !PythonRuntimeManager.isMusl()
                 && gcc != null && !gcc.artifacts(hostArch()).isEmpty();
+    }
+
+    private static @Nullable BootstrapCatalog.Linux muslCatalog() {
+        BootstrapCatalog.Toolchain toolchain = BootstrapCatalog.current().toolchain();
+        return toolchain == null ? null : toolchain.musl();
+    }
+
+    /// The static musl GCC bundle version (Alpine GCC + binutils + make + musl sysroot).
+    public static String muslVersion() {
+        BootstrapCatalog.Linux musl = muslCatalog();
+        if (musl == null) {
+            return "musl-gcc-unavailable";
+        }
+        return "musl-gcc-" + musl.version() + ("x64".equals(hostArch()) ? "" : "-" + hostArch());
+    }
+
+    /// Whether a static musl GCC bundle is pinned for this musl host.
+    public static boolean muslAvailable() {
+        BootstrapCatalog.Linux musl = muslCatalog();
+        return OperatingSystem.CURRENT_OS == OperatingSystem.LINUX
+                && PythonRuntimeManager.isMusl()
+                && musl != null && !musl.artifacts(hostArch()).isEmpty();
     }
 
     private static final String RECORD = "toolchain.json";
@@ -584,6 +610,9 @@ public final class BuildToolchainManager {
                 return installWindows(progress, cancelled);
             }
             if (OperatingSystem.CURRENT_OS == OperatingSystem.LINUX) {
+                if (PythonRuntimeManager.isMusl()) {
+                    return installMusl(progress, cancelled);
+                }
                 return installLinux(linuxArtifacts(), progress, cancelled);
             }
             throw new IOException("build_toolchain_missing: no portable build toolchain is pinned for "
@@ -614,6 +643,17 @@ public final class BuildToolchainManager {
             Toolchain system = posixSystem();
             if (system.usable()) {
                 return system;
+            }
+            if (PythonRuntimeManager.isMusl()) {
+                Toolchain musl = installedMusl();
+                if (musl != null) {
+                    return musl;
+                }
+                return new Toolchain(system.os(), system.arch(), null, null, false, false,
+                        system.tools(), system.missing(), system.environment(),
+                        muslAvailable()
+                                ? "The panel can install a static musl GCC + make bundle (Alpine v3.21)."
+                                : "No portable toolchain is pinned for this musl host; install build-base with apk.");
             }
             Toolchain portable = installedLinux();
             if (portable != null) {
@@ -646,6 +686,9 @@ public final class BuildToolchainManager {
             return installedWindows();
         }
         if (OperatingSystem.CURRENT_OS == OperatingSystem.LINUX) {
+            if (PythonRuntimeManager.isMusl()) {
+                return installedMusl();
+            }
             if ("gcc".equals(portablePreference())) {
                 Toolchain gcc = installedGcc();
                 if (gcc != null) {
@@ -1207,6 +1250,252 @@ public final class BuildToolchainManager {
                 RunResult run = run(List.of(exe.toString()), toolchain.environment(),
                         Duration.ofSeconds(15), cancelled);
                 if (run.exitCode() != 0 || !run.output().contains("45 3")) {
+                    return "smoke binary exited " + run.exitCode() + ": " + tail(run.output());
+                }
+                return null;
+            } finally {
+                BootstrapRuntimeManager.deleteTree(dir);
+            }
+        } catch (IOException e) {
+            return e.getMessage();
+        }
+    }
+
+    // --------------------------------------------------------- musl toolchain --
+
+    private static final String MUSL_TRIPLET_X64 = "x86_64-alpine-linux-musl";
+    private static final String MUSL_TRIPLET_ARM64 = "aarch64-alpine-linux-musl";
+    private static final List<String> MUSL_SHARED_LIB_PREFIXES = List.of(
+            "libstdc++.so", "libgomp.so", "libgcc_s.so", "libatomic.so", "libz.so",
+            "libzstd.so", "libisl.so", "libmpc.so", "libmpfr.so", "libgmp.so",
+            "libbfd", "libctf", "libopcodes", "libjansson.so");
+
+    /// The installed static musl GCC bundle, or `null`.
+    public @Nullable Toolchain installedMusl() {
+        if (!muslAvailable()) {
+            return null;
+        }
+        Path version = root.resolve(muslVersion());
+        Path bin = version.resolve("bin");
+        if (!Files.isRegularFile(version.resolve(RECORD))
+                || !Files.isRegularFile(bin.resolve("cc"))
+                || !Files.isRegularFile(bin.resolve("c++"))
+                || !Files.isRegularFile(bin.resolve("make"))
+                || !Privileges.useAsRoot(version, bin.resolve("cc"))) {
+            return null;
+        }
+        String triplet = "arm64".equals(hostArch()) ? MUSL_TRIPLET_ARM64 : MUSL_TRIPLET_X64;
+        String label = "musl GCC " + muslCatalog().version();
+        List<Tool> tools = new ArrayList<>();
+        tools.add(toolAt("cc", bin.resolve("cc"), Map.of(), label));
+        tools.add(toolAt("c++", bin.resolve("c++"), Map.of(), label));
+        tools.add(toolAt("gcc", bin.resolve("gcc"), Map.of(), label));
+        tools.add(toolAt("g++", bin.resolve("g++"), Map.of(), label));
+        tools.add(toolAt("make", bin.resolve("make"), Map.of(), "GNU make 4.4"));
+        tools.add(toolAt("ar", bin.resolve("ar"), Map.of(), "GNU binutils"));
+        tools.add(toolAt("ranlib", bin.resolve("ranlib"), Map.of(), "GNU binutils"));
+        tools.add(toolAt("ld", bin.resolve("ld"), Map.of(), "GNU binutils"));
+        return posixFromTools(tools, bin, true,
+                "Static musl GCC toolchain with musl sysroot at " + version
+                        + " (" + triplet + "). Native node-gyp builds also need host python3"
+                        + " (Alpine: apk add python3).");
+    }
+
+    /// Downloads and assembles the static musl GCC toolchain on a musl host.
+    public Toolchain installMusl(BootstrapRuntimeManager.Progress progress,
+                                 BooleanSupplier cancelled) throws IOException {
+        synchronized (lock) {
+            if (!muslAvailable()) {
+                throw new IOException("build_toolchain_missing: no static musl GCC is pinned for "
+                        + hostOs() + "/" + hostArch());
+            }
+            Toolchain existing = installedMusl();
+            if (existing != null) {
+                BootstrapTrace.reused("toolchain", muslVersion(), existing.directory());
+                return existing;
+            }
+            BootstrapRuntimeManager.ensureToolchainsRoot();
+            Privileges.keepRootOwnedDirectory(root);
+            BootstrapRuntimeManager.deleteStaleStaging(root);
+
+            Path target = root.resolve(muslVersion());
+            Path staging = root.resolve("." + muslVersion() + ".installing-" + UUID.randomUUID());
+            Path downloads = staging.resolve(".downloads");
+            boolean installed = false;
+            try {
+                Files.createDirectories(downloads);
+                Privileges.keepRootOwnedDirectory(staging);
+                Privileges.keepRootOwnedDirectory(downloads);
+                List<BootstrapCatalog.ToolchainArtifact> pinned =
+                        muslCatalog().artifacts(hostArch());
+                List<ArtifactRecord> records = new ArrayList<>();
+                int index = 0;
+                for (BootstrapCatalog.ToolchainArtifact entry : pinned) {
+                    index++;
+                    progress.stage("downloading " + entry.name(),
+                            0.02 + 0.6 * index / pinned.size());
+                    Path file = downloads.resolve(entry.name() + ".apk");
+                    fetch(new Artifact(entry.name(), entry.url(), entry.sha256(), entry.size(),
+                            "tar.gz", entry.includes(), entry.mirrors()), file, cancelled);
+                    records.add(artifactRecord(entry.name(), entry.url(), entry.sha256(),
+                            entry.size(), "tar.gz"));
+                }
+                progress.stage("unpacking musl toolchain packages", 0.68);
+                for (BootstrapCatalog.ToolchainArtifact entry : pinned) {
+                    BootstrapArchive.extractTree(downloads.resolve(entry.name() + ".apk"),
+                            "tar.gz", entry.includes(), staging);
+                }
+                BootstrapRuntimeManager.deleteTree(downloads);
+                progress.stage("assembling musl GCC wrappers", 0.82);
+                assembleMusl(staging, "arm64".equals(hostArch()) ? MUSL_TRIPLET_ARM64 : MUSL_TRIPLET_X64);
+                progress.stage("publishing musl GCC toolchain", 0.9);
+                publish(staging, target, muslVersion(), records);
+                Toolchain toolchain = installedMusl();
+                if (toolchain == null) {
+                    throw new IOException("build_toolchain_missing: musl GCC was unpacked but is not startable");
+                }
+                String failure = smoke(toolchain);
+                if (failure == null) {
+                    failure = smokeMuslCompile(toolchain, cancelled);
+                }
+                if (failure != null) {
+                    throw new IOException("build_toolchain_install_failed: musl GCC failed its compile check ("
+                            + failure + ")");
+                }
+                installed = true;
+                return toolchain;
+            } finally {
+                BootstrapRuntimeManager.deleteTree(staging);
+                if (!installed) {
+                    BootstrapRuntimeManager.deleteTree(target);
+                }
+            }
+        }
+    }
+
+    static void assembleMusl(Path staging, String triplet) throws IOException {
+        Path rootfs = staging.resolve("rootfs");
+        Path gccLibSrc = rootfs.resolve("usr/lib/gcc").resolve(triplet);
+        Path gccExecSrc = rootfs.resolve("usr/libexec/gcc").resolve(triplet);
+        if (!Files.isDirectory(gccLibSrc) || !Files.isDirectory(gccExecSrc)) {
+            throw new IOException("build_toolchain_install_failed: musl gcc layout missing for " + triplet);
+        }
+        String gccMajor = Files.list(gccLibSrc).filter(Files::isDirectory)
+                .map(path -> path.getFileName().toString())
+                .max(BootstrapRuntimeManager.versionOrder())
+                .orElseThrow(() -> new IOException("build_toolchain_install_failed: no musl gcc version dir"));
+
+        Path gccLib = staging.resolve("lib/gcc").resolve(triplet).resolve(gccMajor);
+        Path gccExec = staging.resolve("libexec/gcc").resolve(triplet).resolve(gccMajor);
+        copyEntry(gccLibSrc.resolve(gccMajor), gccLib);
+        copyEntry(gccExecSrc.resolve(gccMajor), gccExec);
+
+        Path bin = staging.resolve("bin");
+        Files.createDirectories(bin);
+        try (var entries = Files.list(rootfs.resolve("usr/bin"))) {
+            for (Path entry : entries.toList()) {
+                Path dest = bin.resolve(entry.getFileName().toString());
+                if (!Files.exists(dest, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                    copyEntry(entry, dest);
+                }
+            }
+        }
+
+        Path lib = staging.resolve("lib");
+        Files.createDirectories(lib);
+        try (var entries = Files.list(rootfs.resolve("usr/lib"))) {
+            for (Path entry : entries.toList()) {
+                String name = entry.getFileName().toString();
+                if (MUSL_SHARED_LIB_PREFIXES.stream().noneMatch(name::startsWith)) {
+                    continue;
+                }
+                Path dest = lib.resolve(name);
+                if (!Files.exists(dest, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                    copyEntry(entry, dest);
+                }
+            }
+        }
+
+        Path sysroot = staging.resolve("sysroot");
+        copyEntry(rootfs.resolve("usr/include"), sysroot.resolve("usr/include"));
+        copyEntry(rootfs.resolve("usr/lib"), sysroot.resolve("usr/lib"));
+        copyEntry(rootfs.resolve("lib"), sysroot.resolve("lib"));
+        BootstrapRuntimeManager.deleteTree(rootfs);
+        writeMuslWrappers(staging, triplet, gccMajor);
+    }
+
+    private static void writeMuslWrappers(Path staging, String triplet, String gccMajor)
+            throws IOException {
+        Path bin = staging.resolve("bin");
+        String common = "--sysroot=\"$root/sysroot\""
+                + " -B\"$root/libexec/gcc/" + triplet + "/" + gccMajor + "/\""
+                + " -B\"$root/lib/gcc/" + triplet + "/" + gccMajor + "/\""
+                + " -B\"$root/bin/\""
+                + " -isystem \"$root/sysroot/usr/include/c++/" + gccMajor + "\""
+                + " -isystem \"$root/sysroot/usr/include/c++/" + gccMajor + "/" + triplet + "\""
+                + " -Wl,-rpath-link,\"$root/sysroot/usr/lib\""
+                + " -Wl,-rpath-link,\"$root/sysroot/lib\"";
+        for (String name : List.of("cc", "gcc", "c++", "g++")) {
+            String real = name.equals("cc") || name.equals("gcc")
+                    ? triplet + "-gcc" : triplet + "-g++";
+            String script = "#!/bin/sh\n"
+                    + "here=$(CDPATH= cd -- \"$(dirname -- \"$0\")\" && pwd)\n"
+                    + "root=$(CDPATH= cd -- \"$here/..\" && pwd)\n"
+                    + "LD_LIBRARY_PATH=\"$root/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}\" \\\n"
+                    + "exec \"$root/bin/" + real + "\" " + common + " \"$@\"\n";
+            Files.writeString(bin.resolve(name), script, StandardCharsets.UTF_8);
+            makeExecutable(bin.resolve(name));
+        }
+        for (String tool : List.of("as", "ld", "ar", "ranlib", "nm", "objdump", "readelf", "strip")) {
+            Path dest = bin.resolve(tool);
+            if (!Files.exists(dest, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                continue;
+            }
+            String target = triplet + "-" + tool;
+            if (Files.exists(bin.resolve(target), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                Files.delete(dest);
+            } else {
+                Path realDir = staging.resolve("lib/binutils");
+                Files.createDirectories(realDir);
+                Path moved = realDir.resolve(tool);
+                Files.deleteIfExists(moved);
+                Files.move(dest, moved);
+                makeExecutable(moved);
+                target = "../lib/binutils/" + tool;
+            }
+            String script = "#!/bin/sh\n"
+                    + "here=$(CDPATH= cd -- \"$(dirname -- \"$0\")\" && pwd)\n"
+                    + "root=$(CDPATH= cd -- \"$here/..\" && pwd)\n"
+                    + "LD_LIBRARY_PATH=\"$root/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}\" \\\n"
+                    + "exec \"$root/bin/" + target + "\" \"$@\"\n";
+            Files.writeString(dest, script, StandardCharsets.UTF_8);
+            makeExecutable(dest);
+        }
+    }
+
+    private static @Nullable String smokeMuslCompile(Toolchain toolchain, BooleanSupplier cancelled) {
+        Path cxx = toolchain.binDir() == null ? null : toolchain.binDir().resolve("c++");
+        if (cxx == null || !Files.isRegularFile(cxx)) {
+            return "c++ wrapper is missing";
+        }
+        try {
+            Path dir = Files.createTempDirectory("hdsl-musl-smoke-");
+            Privileges.prepareAgentDirectory(dir, Privileges.AGENT_SHARED_DIRECTORY);
+            try {
+                Path src = dir.resolve("main.cpp");
+                Files.writeString(src, "#include <cstdio>\n#include <thread>\nint main() { int v = 0;\n"
+                        + "std::thread t([&]{ v = 42; }); t.join();\n"
+                        + "std::printf(\"%d\\n\", v); return v == 42 ? 0 : 1; }\n", StandardCharsets.UTF_8);
+                src.toFile().setReadable(true, false);
+                Path exe = dir.resolve("check");
+                RunResult compile = run(List.of(cxx.toString(), src.toString(), "-o", exe.toString(),
+                        "-pthread"), toolchain.environment(), Duration.ofSeconds(60), cancelled);
+                if (compile.exitCode() != 0) {
+                    return "compile failed: " + tail(compile.output());
+                }
+                RunResult run = run(List.of(exe.toString()), toolchain.environment(),
+                        Duration.ofSeconds(15), cancelled);
+                if (run.exitCode() != 0 || !run.output().contains("42")) {
                     return "smoke binary exited " + run.exitCode() + ": " + tail(run.output());
                 }
                 return null;

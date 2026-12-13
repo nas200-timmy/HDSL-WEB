@@ -942,10 +942,14 @@ origin** 下，而浏览器只按 origin（协议 + 域名 + 端口）隔离 `lo
 
 ## 10. 裸部署（systemd）
 
-> **libc 基线：glibc。** 面板与 agent（Node 原生模块、dsh、opencode 等）都按 glibc 目标构建；
-> Alpine/musl 上这些 agent 的预编译二进制与原生模块不可用（实测跑不起来），所以面板不承诺
-> musl。能跑面板的环境至少是 glibc；ffmpeg 的便携工具链也按宿主 glibc 构建，二进制目录只选
-> `linux-*-glibc-*` 条目。没有 glibc 的环境不是支持目标，不要用 Zig 的 musl 目标去“绕”。
+> **libc 基线：glibc 优先，musl 有限支持。** dsh 的托管 Node、托管 CPython、ComfyUI（PyTorch）、
+> Octop 便携包与 glibc 版自举工具链均按 glibc 构建，在 musl（Alpine）上会被自举层拦截并提示改用
+> 系统包（如 `apk add nodejs npm build-base python3 git`），不会下载后无法启动。
+> 上游原生提供 musl 构建的品牌（OpenCode `-musl`、MiMo `-musl`）以及纯 Node 品牌（Kimi Code、
+> PI WEB、Infinite Canvas、Claude Web、MoeKoe）可在 musl 上配合系统 Node 运行；需要现场编译
+> 原生 npm 模块（如 MiniMax 的 `better-sqlite3`）时，可在「自举」页安装**静态 musl GCC 工具链**
+> （Alpine v3.21 GCC 14.2 + binutils + make + musl sysroot，配合宿主 `apk add python3`）。
+> 不要用 Zig 的 musl 目标去“绕” glibc 运行时。
 
 极简镜像（slim、busybox、无编译工具的 Windows）缺什么，都可以在「设置 → 运行环境 → 自举」按需补齐，
 全部固定版本 + SHA-256 校验、root 持有落盘，安装是显式点击，不在后台自动下载：
@@ -956,9 +960,11 @@ origin** 下，而浏览器只按 origin（协议 + 域名 + 端口）隔离 `lo
 - **Git（双层）**：面板自身的补丁应用（Octop 源码注入）与 `ls-remote` 走进程内 JGit，不依赖外部 `git`；
   「原生 Git 运行时」（Windows MinGit / Linux `git-core` + 依赖库）供 agent 终端与 `node-gyp` 使用，
   仅当宿主 `PATH` 没有 `git` 时才注入。
-- **构建工具链**：默认轻量组合（Windows w64devkit / Linux Zig + make + pkgconf + nasm）；
-  Linux 可选「完整 GCC 工具链」（GCC 10 + binutils + glibc sysroot，含 OpenMP 与 Sanitizer），
-  安装后可在页面切换默认便携工具链（`POST /api/bootstrap/preference`）。
+- **构建工具链**：glibc Linux / Windows 默认轻量组合（Windows w64devkit / Linux Zig + make + pkgconf + nasm）；
+  glibc Linux 可选「完整 GCC 工具链」（GCC 10 + binutils + glibc sysroot，含 OpenMP 与 Sanitizer），
+  安装后可在页面切换默认便携工具链（`POST /api/bootstrap/preference`）；
+  musl Linux 则提供「静态 musl GCC 工具链」（Alpine GCC + binutils + make + musl sysroot），
+  并自动拦截所有 glibc 自举包（glibc GCC/Zig、locales、原生 git、托管 Node）。
 
 不用容器、直接 `java -jar` 的 Linux 部署通常交给 systemd。最小单元：
 

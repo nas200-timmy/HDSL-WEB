@@ -137,7 +137,8 @@ public final class GitRuntimeManager {
             return git.windows() != null && Architecture.CURRENT_ARCH == Architecture.X86_64;
         }
         if (OperatingSystem.CURRENT_OS == OperatingSystem.LINUX) {
-            return git.linux() != null && !git.linux().artifacts(hostArch()).isEmpty();
+            return !PythonRuntimeManager.isMusl()
+                    && git.linux() != null && !git.linux().artifacts(hostArch()).isEmpty();
         }
         return false;
     }

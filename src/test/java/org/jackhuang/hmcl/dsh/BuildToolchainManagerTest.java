@@ -513,6 +513,42 @@ class BuildToolchainManagerTest {
         assertFalse(Files.exists(rootfs), "rootfs must be removed after assembly");
     }
 
+    @Test
+    void assembleMuslLaysOutLibexecAndKeepsMuslLibcOutOfToolchainLib(@TempDir Path dir)
+            throws Exception {
+        Path staging = dir.resolve("staging");
+        Path rootfs = staging.resolve("rootfs");
+        String triplet = "x86_64-alpine-linux-musl";
+        Path gccDir = rootfs.resolve("usr/lib/gcc").resolve(triplet).resolve("14.2.0");
+        Path execDir = rootfs.resolve("usr/libexec/gcc").resolve(triplet).resolve("14.2.0");
+        Files.createDirectories(gccDir.resolve("include"));
+        Files.writeString(gccDir.resolve("libgcc.a"), "gcc-a");
+        Files.createDirectories(execDir);
+        Files.writeString(execDir.resolve("cc1"), "cc1");
+        Path usrLib = rootfs.resolve("usr/lib");
+        Files.createDirectories(usrLib);
+        Files.writeString(usrLib.resolve("libc.so"), "musl-libc");
+        Files.writeString(usrLib.resolve("libstdc++.so.6.0.33"), "stdcpp");
+        Files.createSymbolicLink(usrLib.resolve("libstdc++.so"), Path.of("libstdc++.so.6.0.33"));
+        Files.createDirectories(rootfs.resolve("usr/include/c++/14.2.0"));
+        Files.createDirectories(rootfs.resolve("usr/bin"));
+        Files.writeString(rootfs.resolve("usr/bin").resolve(triplet + "-gcc"), "gcc");
+        Files.writeString(rootfs.resolve("usr/bin").resolve(triplet + "-g++"), "g++");
+
+        BuildToolchainManager.assembleMusl(staging, triplet);
+
+        assertTrue(Files.isRegularFile(staging.resolve("libexec/gcc").resolve(triplet)
+                .resolve("14.2.0/cc1")));
+        assertTrue(Files.exists(staging.resolve("lib/libstdc++.so")));
+        assertFalse(Files.exists(staging.resolve("lib/libc.so")),
+                "musl libc must stay in the sysroot, not on the compiler's library path");
+        assertEquals("musl-libc", Files.readString(staging.resolve("sysroot/usr/lib/libc.so")));
+        String wrapper = Files.readString(staging.resolve("bin/c++"));
+        assertTrue(wrapper.contains("-B\"$root/libexec/gcc/" + triplet + "/14.2.0/\""));
+        assertTrue(wrapper.contains("--sysroot=\"$root/sysroot\""));
+        assertFalse(Files.exists(rootfs));
+    }
+
     private static BuildToolchainManager.Toolchain toolchain(java.nio.file.Path cc,
                                                              java.nio.file.Path cxx,
                                                              java.nio.file.Path make) {

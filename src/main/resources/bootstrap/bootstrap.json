@@ -948,6 +948,597 @@
           }
         ]
       }
+    },
+    "musl": {
+      "version": "14.2.0+alpine3.21",
+      "artifacts": {
+        "x64": [
+          {
+            "name": "musl",
+            "archive": "tar.gz",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/x86_64/musl-1.2.5-r12.apk",
+            "mirrors": [
+              "https://mirrors.tuna.tsinghua.edu.cn/alpine/v3.21/main/x86_64/musl-1.2.5-r12.apk"
+            ],
+            "sha256": "abfcfe822d37bb6fa621d7d682e26eba95152c642dc5619b768b4e4a9789133e",
+            "size": 412331,
+            "includes": [
+              {
+                "prefix": "lib/",
+                "destination": "rootfs/lib"
+              }
+            ]
+          },
+          {
+            "name": "musl-dev",
+            "archive": "tar.gz",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/x86_64/musl-dev-1.2.5-r12.apk",
+            "mirrors": [
+              "https://mirrors.tuna.tsinghua.edu.cn/alpine/v3.21/main/x86_64/musl-dev-1.2.5-r12.apk"
+            ],
+            "sha256": "0b0357736d51253ddf82a4338378848cfbbe6d695aba60cf7790423670d61b2a",
+            "size": 3429770,
+            "includes": [
+              {
+                "prefix": "usr/",
+                "destination": "rootfs/usr"
+              }
+            ]
+          },
+          {
+            "name": "libgcc",
+            "archive": "tar.gz",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/x86_64/libgcc-14.2.0-r4.apk",
+            "mirrors": [
+              "https://mirrors.tuna.tsinghua.edu.cn/alpine/v3.21/main/x86_64/libgcc-14.2.0-r4.apk"
+            ],
+            "sha256": "8675867db77b5af11b88fd19186450333202d94cccd84a76a066dccd5b6e8cf1",
+            "size": 81487,
+            "includes": [
+              {
+                "prefix": "usr/",
+                "destination": "rootfs/usr"
+              }
+            ]
+          },
+          {
+            "name": "libstdc++",
+            "archive": "tar.gz",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/x86_64/libstdc++-14.2.0-r4.apk",
+            "mirrors": [
+              "https://mirrors.tuna.tsinghua.edu.cn/alpine/v3.21/main/x86_64/libstdc++-14.2.0-r4.apk"
+            ],
+            "sha256": "5899f66390aba2ac908f0912fc62a49775830f523fa38fab406c1761821dfb07",
+            "size": 942494,
+            "includes": [
+              {
+                "prefix": "usr/",
+                "destination": "rootfs/usr"
+              }
+            ]
+          },
+          {
+            "name": "gmp",
+            "archive": "tar.gz",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/x86_64/gmp-6.3.0-r2.apk",
+            "mirrors": [
+              "https://mirrors.tuna.tsinghua.edu.cn/alpine/v3.21/main/x86_64/gmp-6.3.0-r2.apk"
+            ],
+            "sha256": "4b2790276c2a652883302a4f43712f18a666bfa50edccd95b71ae5d5b9520591",
+            "size": 221446,
+            "includes": [
+              {
+                "prefix": "usr/",
+                "destination": "rootfs/usr"
+              }
+            ]
+          },
+          {
+            "name": "isl25",
+            "archive": "tar.gz",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/x86_64/isl25-0.25-r2.apk",
+            "mirrors": [
+              "https://mirrors.tuna.tsinghua.edu.cn/alpine/v3.21/main/x86_64/isl25-0.25-r2.apk"
+            ],
+            "sha256": "c20e5d3e7ba15eadc46bc40d5c62025cc0cd0b323d9a080a6e321d497c9479e7",
+            "size": 864314,
+            "includes": [
+              {
+                "prefix": "usr/",
+                "destination": "rootfs/usr"
+              }
+            ]
+          },
+          {
+            "name": "mpc1",
+            "archive": "tar.gz",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/x86_64/mpc1-1.3.1-r1.apk",
+            "mirrors": [
+              "https://mirrors.tuna.tsinghua.edu.cn/alpine/v3.21/main/x86_64/mpc1-1.3.1-r1.apk"
+            ],
+            "sha256": "a63431b3ae86d2b376d7b3a48bf3ead220983cf1d172b3339cfc899dbfdc6d2a",
+            "size": 48515,
+            "includes": [
+              {
+                "prefix": "usr/",
+                "destination": "rootfs/usr"
+              }
+            ]
+          },
+          {
+            "name": "mpfr4",
+            "archive": "tar.gz",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/x86_64/mpfr4-4.2.1-r0.apk",
+            "mirrors": [
+              "https://mirrors.tuna.tsinghua.edu.cn/alpine/v3.21/main/x86_64/mpfr4-4.2.1-r0.apk"
+            ],
+            "sha256": "2493390b05fcaed445ca4fdbf3508422cd9a0af5b7051c6a63a832a65b549ff2",
+            "size": 315230,
+            "includes": [
+              {
+                "prefix": "usr/",
+                "destination": "rootfs/usr"
+              }
+            ]
+          },
+          {
+            "name": "zlib",
+            "archive": "tar.gz",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/x86_64/zlib-1.4-r0.apk",
+            "mirrors": [
+              "https://mirrors.tuna.tsinghua.edu.cn/alpine/v3.21/main/x86_64/zlib-1.4-r0.apk"
+            ],
+            "sha256": "a88ff332b239e7efa688a04832da72687fe3701a952b92c9422b3dc985a3c220",
+            "size": 56213,
+            "includes": [
+              {
+                "prefix": "usr/",
+                "destination": "rootfs/usr"
+              }
+            ]
+          },
+          {
+            "name": "zstd-libs",
+            "archive": "tar.gz",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/x86_64/zstd-libs-1.6.0-r1.apk",
+            "mirrors": [
+              "https://mirrors.tuna.tsinghua.edu.cn/alpine/v3.21/main/x86_64/zstd-libs-1.6.0-r1.apk"
+            ],
+            "sha256": "0e16941227acaa16f40c3cfa1a89ee5c9c8b765bff47d6b908e2d3f5379b70af",
+            "size": 349339,
+            "includes": [
+              {
+                "prefix": "usr/",
+                "destination": "rootfs/usr"
+              }
+            ]
+          },
+          {
+            "name": "jansson",
+            "archive": "tar.gz",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/x86_64/jansson-2.14-r4.apk",
+            "mirrors": [
+              "https://mirrors.tuna.tsinghua.edu.cn/alpine/v3.21/main/x86_64/jansson-2.14-r4.apk"
+            ],
+            "sha256": "ccfcfbe5940220c2224c1d5b4ee282994ebf1419af6455041fa850413e58632d",
+            "size": 24902,
+            "includes": [
+              {
+                "prefix": "usr/",
+                "destination": "rootfs/usr"
+              }
+            ]
+          },
+          {
+            "name": "binutils",
+            "archive": "tar.gz",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/x86_64/binutils-2.43.1-r3.apk",
+            "mirrors": [
+              "https://mirrors.tuna.tsinghua.edu.cn/alpine/v3.21/main/x86_64/binutils-2.43.1-r3.apk"
+            ],
+            "sha256": "eb1ae53b03b13c8e1ba7a97c23b7b64ef27c71080b9da5a21e7365188f48d361",
+            "size": 3190603,
+            "includes": [
+              {
+                "prefix": "usr/",
+                "destination": "rootfs/usr"
+              }
+            ]
+          },
+          {
+            "name": "gcc",
+            "archive": "tar.gz",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/x86_64/gcc-14.2.0-r4.apk",
+            "mirrors": [
+              "https://mirrors.tuna.tsinghua.edu.cn/alpine/v3.21/main/x86_64/gcc-14.2.0-r4.apk"
+            ],
+            "sha256": "6727367ddd0c58203ac4e9b96a30d371e92da64c4b0f7b1b2afbd512c80a61be",
+            "size": 53056269,
+            "includes": [
+              {
+                "prefix": "usr/",
+                "destination": "rootfs/usr",
+                "exclude": [
+                  "usr/lib/bfd-plugins/liblto_plugin.so"
+                ]
+              }
+            ]
+          },
+          {
+            "name": "libstdc++-dev",
+            "archive": "tar.gz",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/x86_64/libstdc++-dev-14.2.0-r4.apk",
+            "mirrors": [
+              "https://mirrors.tuna.tsinghua.edu.cn/alpine/v3.21/main/x86_64/libstdc++-dev-14.2.0-r4.apk"
+            ],
+            "sha256": "8a2c14b49e5b3d75ec32d6f62966df8b1abad200ab9479172805ddc0f221e1df",
+            "size": 3989583,
+            "includes": [
+              {
+                "prefix": "usr/",
+                "destination": "rootfs/usr"
+              }
+            ]
+          },
+          {
+            "name": "g++",
+            "archive": "tar.gz",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/x86_64/g++-14.2.0-r4.apk",
+            "mirrors": [
+              "https://mirrors.tuna.tsinghua.edu.cn/alpine/v3.21/main/x86_64/g++-14.2.0-r4.apk"
+            ],
+            "sha256": "49e912e85f0b7cbc26e812f4f92d5d86c7e6e4d8de4e20c980d6ac148ed8cc57",
+            "size": 16683543,
+            "includes": [
+              {
+                "prefix": "usr/",
+                "destination": "rootfs/usr"
+              }
+            ]
+          },
+          {
+            "name": "libgomp",
+            "archive": "tar.gz",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/x86_64/libgomp-14.2.0-r4.apk",
+            "mirrors": [
+              "https://mirrors.tuna.tsinghua.edu.cn/alpine/v3.21/main/x86_64/libgomp-14.2.0-r4.apk"
+            ],
+            "sha256": "86720fd442c4e48964d169769ad904fe3fc895b728767a9f2f79f2fb86bd3acb",
+            "size": 149473,
+            "includes": [
+              {
+                "prefix": "usr/",
+                "destination": "rootfs/usr"
+              }
+            ]
+          },
+          {
+            "name": "libatomic",
+            "archive": "tar.gz",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/x86_64/libatomic-14.2.0-r4.apk",
+            "mirrors": [
+              "https://mirrors.tuna.tsinghua.edu.cn/alpine/v3.21/main/x86_64/libatomic-14.2.0-r4.apk"
+            ],
+            "sha256": "888fc0cd460a584258cbec9a9d5cdea31060a23f18cdc9c75ff0fb9d35ff7fc5",
+            "size": 10130,
+            "includes": [
+              {
+                "prefix": "usr/",
+                "destination": "rootfs/usr"
+              }
+            ]
+          },
+          {
+            "name": "make",
+            "archive": "tar.gz",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/x86_64/make-4.4.1-r2.apk",
+            "mirrors": [
+              "https://mirrors.tuna.tsinghua.edu.cn/alpine/v3.21/main/x86_64/make-4.4.1-r2.apk"
+            ],
+            "sha256": "a61bf1442fa3cdee6ea7188e28673dba7b36bf2f469ccaa6b119cb95c3338b43",
+            "size": 117686,
+            "includes": [
+              {
+                "prefix": "usr/",
+                "destination": "rootfs/usr"
+              }
+            ]
+          }
+        ],
+        "arm64": [
+          {
+            "name": "musl",
+            "archive": "tar.gz",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/aarch64/musl-1.2.5-r12.apk",
+            "mirrors": [
+              "https://mirrors.tuna.tsinghua.edu.cn/alpine/v3.21/main/aarch64/musl-1.2.5-r12.apk"
+            ],
+            "sha256": "f37e73d41880bbc653b771c7d8962c8739bff773503f5155c14fab1bd7c4d52f",
+            "size": 418096,
+            "includes": [
+              {
+                "prefix": "lib/",
+                "destination": "rootfs/lib"
+              }
+            ]
+          },
+          {
+            "name": "musl-dev",
+            "archive": "tar.gz",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/aarch64/musl-dev-1.2.5-r12.apk",
+            "mirrors": [
+              "https://mirrors.tuna.tsinghua.edu.cn/alpine/v3.21/main/aarch64/musl-dev-1.2.5-r12.apk"
+            ],
+            "sha256": "638945ad611696b7be27f46c4839a3f487ccd1479b648dfe5e2bc87c4710d587",
+            "size": 2557228,
+            "includes": [
+              {
+                "prefix": "usr/",
+                "destination": "rootfs/usr"
+              }
+            ]
+          },
+          {
+            "name": "libgcc",
+            "archive": "tar.gz",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/aarch64/libgcc-14.2.0-r4.apk",
+            "mirrors": [
+              "https://mirrors.tuna.tsinghua.edu.cn/alpine/v3.21/main/aarch64/libgcc-14.2.0-r4.apk"
+            ],
+            "sha256": "7cfdc00f102d3b98fe563b31e7a59a7b7ab61850c1751915f34e419e83ef2653",
+            "size": 66943,
+            "includes": [
+              {
+                "prefix": "usr/",
+                "destination": "rootfs/usr"
+              }
+            ]
+          },
+          {
+            "name": "libstdc++",
+            "archive": "tar.gz",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/aarch64/libstdc++-14.2.0-r4.apk",
+            "mirrors": [
+              "https://mirrors.tuna.tsinghua.edu.cn/alpine/v3.21/main/aarch64/libstdc++-14.2.0-r4.apk"
+            ],
+            "sha256": "93dded5af4e42ca59a2e981ffc5acc59c5d7110cec4adaeb15b84dc224526b63",
+            "size": 906144,
+            "includes": [
+              {
+                "prefix": "usr/",
+                "destination": "rootfs/usr"
+              }
+            ]
+          },
+          {
+            "name": "gmp",
+            "archive": "tar.gz",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/aarch64/gmp-6.3.0-r2.apk",
+            "mirrors": [
+              "https://mirrors.tuna.tsinghua.edu.cn/alpine/v3.21/main/aarch64/gmp-6.3.0-r2.apk"
+            ],
+            "sha256": "4d447fa0868e4f88671da15bc39955c1d5caa0a13dc257a77f7b13c23e48f3ce",
+            "size": 223151,
+            "includes": [
+              {
+                "prefix": "usr/",
+                "destination": "rootfs/usr"
+              }
+            ]
+          },
+          {
+            "name": "isl25",
+            "archive": "tar.gz",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/aarch64/isl25-0.25-r2.apk",
+            "mirrors": [
+              "https://mirrors.tuna.tsinghua.edu.cn/alpine/v3.21/main/aarch64/isl25-0.25-r2.apk"
+            ],
+            "sha256": "637306c083da2df0696e1b9cb0c9235923cb592c2dba726bbc726bb4426d8539",
+            "size": 840897,
+            "includes": [
+              {
+                "prefix": "usr/",
+                "destination": "rootfs/usr"
+              }
+            ]
+          },
+          {
+            "name": "mpc1",
+            "archive": "tar.gz",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/aarch64/mpc1-1.3.1-r1.apk",
+            "mirrors": [
+              "https://mirrors.tuna.tsinghua.edu.cn/alpine/v3.21/main/aarch64/mpc1-1.3.1-r1.apk"
+            ],
+            "sha256": "7f1597ae8ec8c4e2caa8eb5fbb26ff6914b03b7615f8db297c7908545027657f",
+            "size": 53916,
+            "includes": [
+              {
+                "prefix": "usr/",
+                "destination": "rootfs/usr"
+              }
+            ]
+          },
+          {
+            "name": "mpfr4",
+            "archive": "tar.gz",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/aarch64/mpfr4-4.2.1-r0.apk",
+            "mirrors": [
+              "https://mirrors.tuna.tsinghua.edu.cn/alpine/v3.21/main/aarch64/mpfr4-4.2.1-r0.apk"
+            ],
+            "sha256": "9297f4c0bd68795a163411011bafb8b678f00ee16b82c07a141466cc25ddca96",
+            "size": 297580,
+            "includes": [
+              {
+                "prefix": "usr/",
+                "destination": "rootfs/usr"
+              }
+            ]
+          },
+          {
+            "name": "zlib",
+            "archive": "tar.gz",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/aarch64/zlib-1.4-r0.apk",
+            "mirrors": [
+              "https://mirrors.tuna.tsinghua.edu.cn/alpine/v3.21/main/aarch64/zlib-1.4-r0.apk"
+            ],
+            "sha256": "05b5663e2559dcd4b0914b946e358f34830c6897ed73404cdfa958ea3b0d0b46",
+            "size": 55004,
+            "includes": [
+              {
+                "prefix": "usr/",
+                "destination": "rootfs/usr"
+              }
+            ]
+          },
+          {
+            "name": "zstd-libs",
+            "archive": "tar.gz",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/aarch64/zstd-libs-1.6.0-r1.apk",
+            "mirrors": [
+              "https://mirrors.tuna.tsinghua.edu.cn/alpine/v3.21/main/aarch64/zstd-libs-1.6.0-r1.apk"
+            ],
+            "sha256": "139aa97b7eb459a70f97f59ad7072b1cddd2ca607e4950d4f9b4b9c2f581a226",
+            "size": 337198,
+            "includes": [
+              {
+                "prefix": "usr/",
+                "destination": "rootfs/usr"
+              }
+            ]
+          },
+          {
+            "name": "jansson",
+            "archive": "tar.gz",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/aarch64/jansson-2.14-r4.apk",
+            "mirrors": [
+              "https://mirrors.tuna.tsinghua.edu.cn/alpine/v3.21/main/aarch64/jansson-2.14-r4.apk"
+            ],
+            "sha256": "ed1a63e5cd4f89403272bd145e085acd631cf84d09944e81a7add95883f9e301",
+            "size": 26018,
+            "includes": [
+              {
+                "prefix": "usr/",
+                "destination": "rootfs/usr"
+              }
+            ]
+          },
+          {
+            "name": "binutils",
+            "archive": "tar.gz",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/aarch64/binutils-2.43.1-r3.apk",
+            "mirrors": [
+              "https://mirrors.tuna.tsinghua.edu.cn/alpine/v3.21/main/aarch64/binutils-2.43.1-r3.apk"
+            ],
+            "sha256": "38be9d348884643c4e8dcd96e4f84180989fc8fc871c0dc4916049a5b5f5ea23",
+            "size": 3314139,
+            "includes": [
+              {
+                "prefix": "usr/",
+                "destination": "rootfs/usr"
+              }
+            ]
+          },
+          {
+            "name": "gcc",
+            "archive": "tar.gz",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/aarch64/gcc-14.2.0-r4.apk",
+            "mirrors": [
+              "https://mirrors.tuna.tsinghua.edu.cn/alpine/v3.21/main/aarch64/gcc-14.2.0-r4.apk"
+            ],
+            "sha256": "f9fa19072d1f1a4f72631f3fd090a85a48b95fa08b2062630ea96813275e130f",
+            "size": 50042603,
+            "includes": [
+              {
+                "prefix": "usr/",
+                "destination": "rootfs/usr",
+                "exclude": [
+                  "usr/lib/bfd-plugins/liblto_plugin.so"
+                ]
+              }
+            ]
+          },
+          {
+            "name": "libstdc++-dev",
+            "archive": "tar.gz",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/aarch64/libstdc++-dev-14.2.0-r4.apk",
+            "mirrors": [
+              "https://mirrors.tuna.tsinghua.edu.cn/alpine/v3.21/main/aarch64/libstdc++-dev-14.2.0-r4.apk"
+            ],
+            "sha256": "b347c2689cb1815510419dd68918c20649f48b0a7e665fea4cd8155dfa7adc9c",
+            "size": 4010124,
+            "includes": [
+              {
+                "prefix": "usr/",
+                "destination": "rootfs/usr"
+              }
+            ]
+          },
+          {
+            "name": "g++",
+            "archive": "tar.gz",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/aarch64/g++-14.2.0-r4.apk",
+            "mirrors": [
+              "https://mirrors.tuna.tsinghua.edu.cn/alpine/v3.21/main/aarch64/g++-14.2.0-r4.apk"
+            ],
+            "sha256": "3a522e24b025153a4f3b7abf281f288d0d696f110efed37c71f8035667d00fa0",
+            "size": 15729787,
+            "includes": [
+              {
+                "prefix": "usr/",
+                "destination": "rootfs/usr"
+              }
+            ]
+          },
+          {
+            "name": "libgomp",
+            "archive": "tar.gz",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/aarch64/libgomp-14.2.0-r4.apk",
+            "mirrors": [
+              "https://mirrors.tuna.tsinghua.edu.cn/alpine/v3.21/main/aarch64/libgomp-14.2.0-r4.apk"
+            ],
+            "sha256": "d03f9901b5f262581d27c4f2ded5fe07d91e8857911020a6cce20c2dd2240532",
+            "size": 144977,
+            "includes": [
+              {
+                "prefix": "usr/",
+                "destination": "rootfs/usr"
+              }
+            ]
+          },
+          {
+            "name": "libatomic",
+            "archive": "tar.gz",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/aarch64/libatomic-14.2.0-r4.apk",
+            "mirrors": [
+              "https://mirrors.tuna.tsinghua.edu.cn/alpine/v3.21/main/aarch64/libatomic-14.2.0-r4.apk"
+            ],
+            "sha256": "8afbb130d4b3499cbf07540ee20f5f0f163951c8fffa04e9a0e495d775c77aa0",
+            "size": 10265,
+            "includes": [
+              {
+                "prefix": "usr/",
+                "destination": "rootfs/usr"
+              }
+            ]
+          },
+          {
+            "name": "make",
+            "archive": "tar.gz",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/aarch64/make-4.4.1-r2.apk",
+            "mirrors": [
+              "https://mirrors.tuna.tsinghua.edu.cn/alpine/v3.21/main/aarch64/make-4.4.1-r2.apk"
+            ],
+            "sha256": "913e44c7813fe70493cd96b293d2de6624bbc15f6cc7e6452fc50920ed04d797",
+            "size": 118317,
+            "includes": [
+              {
+                "prefix": "usr/",
+                "destination": "rootfs/usr"
+              }
+            ]
+          }
+        ]
+      }
     }
   },
   "locales": {
