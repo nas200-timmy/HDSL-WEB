@@ -50,12 +50,76 @@ td.shell-main {
   text-align: center;
 }
 table.shell-card {
-  width: 420px;
+  width: 380px;
   max-width: 100%;
   margin: 0 auto;
   text-align: left;
   border-collapse: separate;
   border-spacing: 0;
+}
+
+/* 登录卡对齐 SPA 的 AuthScaffold→.dialog：surface-container-high + 4px 圆角 + 大阴影。
+   颜色取自 monet.css 默认种子 #5C6BC0 的亮色那一套，改主题不会同步——这是 IE11
+   没有 CSS 变量的代价，换色时两边一起改。 */
+table.shell-card td.shell-main {
+  background: #EFEDF5;
+  border-radius: 4px;
+  border: 0;
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.35);
+  padding: 24px 24px 16px;
+}
+table.shell-card .brand-hero {
+  border-bottom: 0;
+  padding: 0 0 6px;
+  margin-bottom: 0;
+  /* the lg logo floats; contain it so the title below never wraps beside it */
+  overflow: hidden;
+}
+table.shell-card .login-title {
+  border: 0;
+  padding: 0;
+  margin: 4px 0 14px;
+  font-size: 20px;
+  font-weight: bold;
+}
+/* SPA 的 .form-label 是常规字重 12px，不是 HMCL 那个加粗小标题 */
+table.shell-card .field label {
+  font-weight: 400;
+  color: #454651;
+}
+table.shell-card .field input[type="text"],
+table.shell-card .field input[type="password"] {
+  width: 100%;
+  box-sizing: border-box;
+  background: #E3E1E9;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  padding: 8px;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  color: #1B1B21;
+}
+table.shell-card .field input[type="text"]:focus,
+table.shell-card .field input[type="password"]:focus {
+  border-color: #4352A5;
+  outline: none;
+}
+/* SPA 的 .btn-raised：36 高、4px 圆角、primary 实心、1px 阴影 */
+table.shell-card .field input[type="submit"] {
+  height: 36px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: 4px;
+  background: #4352A5;
+  color: #FFFFFF;
+  font-family: inherit;
+  font-size: 14px;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.30);
+  cursor: pointer;
+}
+table.shell-card .field input[type="submit"]:hover {
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
 }
 
 /* left navigation, HMCL's list style */
@@ -666,8 +730,9 @@ table.chat-line.user {
   line-height: 30px;
   text-align: center;
   border-radius: 50%;
-  background: #DEE0FF;
-  color: #3E4A89;
+  /* SPA 的 .chat-msg-avatar 两个角色共用 primary-container，这里跟着对齐 */
+  background: #5C6BC0;
+  color: #F8F6FF;
   font-size: 11px;
   font-weight: 600;
   margin-top: 18px;
@@ -707,16 +772,16 @@ table.chat-line.user {
 }
 
 .chat-thread {
-  max-width: 900px;
+  max-width: 820px;
 }
 
 .chat-bubble {
   max-width: 760px;
   background: #FFFFFF;
-  border: 1px solid #E3E1E9;
+  border: 1px solid #C6C5D3;
   border-radius: 4px 14px 14px 14px;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.07);
-  padding: 10px 13px;
+  padding: 9px 13px;
   color: #1B1B21;
   font-size: 13px;
   line-height: 1.65;
@@ -809,18 +874,20 @@ hr.turn-sep {
 
 .chat-composer textarea {
   width: 100%;
-  min-height: 76px;
+  min-height: 64px;
   box-sizing: border-box;
-  background: #F7F5FC;
-  border: 1px solid #E3E1E9;
-  border-radius: 6px;
+  /* 对齐 SPA：框由 .chat-composer 画，文本区本身无边框、无底色 */
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  padding: 4px 2px;
   font-weight: 400;
   line-height: 1.55;
 }
 
 .chat-composer textarea:focus {
-  background: #FFFFFF;
-  border-color: #4352A5;
+  background: transparent;
+  outline: none;
 }
 
 .chat-composer-bar {

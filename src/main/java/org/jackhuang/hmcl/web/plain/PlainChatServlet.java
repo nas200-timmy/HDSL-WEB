@@ -492,7 +492,7 @@ public final class PlainChatServlet extends HttpServlet {
         StringBuilder body = new StringBuilder();
         body.append("<div class=\"brand-hero\"><span class=\"legacy-logo lg\">H</span>")
                 .append("<div><strong>HDSL 面板</strong><div class=\"muted\">纯文本兼容版 · 不需要 JavaScript</div></div></div>\n");
-        body.append("<h1>登录</h1>\n");
+        body.append("<h1 class=\"login-title\">登录 HDSL-web</h1>\n");
         if (message != null) {
             body.append("<p class=\"error\">").append(PlainHtml.escape(message)).append("</p>\n");
         }
