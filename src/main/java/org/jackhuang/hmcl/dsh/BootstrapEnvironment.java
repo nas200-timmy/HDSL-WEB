@@ -270,7 +270,8 @@ public final class BootstrapEnvironment {
                     prepend(buildLib, lookup(base, "LD_LIBRARY_PATH")));
         }
         for (String name : List.of("CC", "CXX", "MAKE", "AR", "LD", "PKG_CONFIG",
-                "ZIG_GLOBAL_CACHE_DIR")) {
+                "ZIG_GLOBAL_CACHE_DIR", "PKG_CONFIG_SYSROOT_DIR", "PKG_CONFIG_LIBDIR",
+                "HOSTCFLAGS", "HOSTLDFLAGS", "BISON_PKGDATADIR", "M4")) {
             putIfUnusable(additions, base, name, buildVariables.get(name));
         }
         if (runtimeDirectory != null) {

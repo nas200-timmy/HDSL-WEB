@@ -945,6 +945,440 @@
                 "destination": "bin"
               }
             ]
+          },
+          {
+            "name": "libgmp-dev",
+            "archive": "deb",
+            "url": "https://snapshot.debian.org/file/84eb31612b531e1f02f6bd3db40d33dfef71c904",
+            "sha256": "500dc89f80630f821956b27eaac69765a0c3189a7b1a5892c84594a7bed5a99e",
+            "size": 642656,
+            "includes": [
+              {
+                "prefix": "usr/",
+                "destination": "rootfs/usr"
+              }
+            ]
+          },
+          {
+            "name": "libmpfr-dev",
+            "archive": "deb",
+            "url": "https://snapshot.debian.org/file/e6e5ad88fb8aa9d96b06c085c3c9d6ac6dd9eaa2",
+            "sha256": "c802a5af0e2eac0d12c16f74727c77635b8778f819e967343c73c20a245ac176",
+            "size": 252172,
+            "includes": [
+              {
+                "prefix": "usr/",
+                "destination": "rootfs/usr"
+              }
+            ]
+          },
+          {
+            "name": "libmpc-dev",
+            "archive": "deb",
+            "url": "https://snapshot.debian.org/file/b8360fac40d420fbf77c3b152d4723b6c5a18a79",
+            "sha256": "1855b422e2f1fe466b34ab6c3e7f473c5f98412e32d616af52042b7868d7bfe4",
+            "size": 56740,
+            "includes": [
+              {
+                "prefix": "usr/",
+                "destination": "rootfs/usr"
+              }
+            ]
+          },
+          {
+            "name": "bison",
+            "archive": "deb",
+            "url": "https://snapshot.debian.org/file/e1071c3dfa6007de6d19b499ff04aee2331f3403",
+            "sha256": "f33665f8059a8d161bc4c49be4888316b095bd2054e7bbacfaa2d1184409e6a5",
+            "size": 1104224,
+            "includes": [
+              {
+                "prefix": "usr/",
+                "destination": "rootfs/usr"
+              }
+            ]
+          },
+          {
+            "name": "flex",
+            "archive": "deb",
+            "url": "https://snapshot.debian.org/file/368960dbd092b6714cee4086701b44505bb64dbc",
+            "sha256": "6e356fec04533fb809a1d332ac74cd5f10e86841694e2fde69fcb1ef35ecbde5",
+            "size": 440488,
+            "includes": [
+              {
+                "prefix": "usr/",
+                "destination": "rootfs/usr"
+              }
+            ]
+          },
+          {
+            "name": "libfl-dev",
+            "archive": "deb",
+            "url": "https://snapshot.debian.org/file/d08e8a7d5901c4dad3c68adc961b4d833108634c",
+            "sha256": "6ec5c974d05848d9330eb41bf9c245f927b3330661577bc9382f0c5f96466a43",
+            "size": 104472,
+            "includes": [
+              {
+                "prefix": "usr/",
+                "destination": "rootfs/usr"
+              }
+            ]
+          },
+          {
+            "name": "bash",
+            "archive": "deb",
+            "url": "https://snapshot.debian.org/file/ae8955dd3999ac1c80f93a699d792607284a23d1",
+            "sha256": "f702ef058e762d7208a9c83f6f6bbf02645533bfd615c54e8cdcce842cd57377",
+            "size": 1416508,
+            "includes": [
+              {
+                "prefix": "usr/",
+                "destination": "rootfs/usr"
+              },
+              {
+                "prefix": "bin/",
+                "destination": "rootfs/bin"
+              }
+            ]
+          },
+          {
+            "name": "gawk",
+            "archive": "deb",
+            "url": "https://snapshot.debian.org/file/1e58d7b2c73f83fa68346f884bf80298888d9aee",
+            "sha256": "ed9242b36b72261b53111bf7d640759e2b5258187ac73f3e6431cbf34b6d7ad2",
+            "size": 604580,
+            "includes": [
+              {
+                "prefix": "usr/",
+                "destination": "rootfs/usr"
+              }
+            ]
+          },
+          {
+            "name": "diffutils",
+            "archive": "deb",
+            "url": "https://snapshot.debian.org/file/2809830d183aec10c1845bf28f412604da95d1ac",
+            "sha256": "3928c253d4086e2ea0621c5b384d6f9cff4a58fd2c2f27467badccba2cd9875a",
+            "size": 373248,
+            "includes": [
+              {
+                "prefix": "usr/",
+                "destination": "rootfs/usr"
+              }
+            ]
+          },
+          {
+            "name": "libelf-dev",
+            "archive": "deb",
+            "url": "https://snapshot.debian.org/file/ba48cbdce5891409ad57fef5e7d72bd76504f4ef",
+            "sha256": "9b711a3a40b65a3ab435509bc0608d3ac3526744ad9ccbc28cad38e8bce794db",
+            "size": 75580,
+            "includes": [
+              {
+                "prefix": "usr/",
+                "destination": "rootfs/usr"
+              }
+            ]
+          },
+          {
+            "name": "zlib1g-dev",
+            "archive": "deb",
+            "url": "https://snapshot.debian.org/file/1de217f573bc08c4dc1f34b35e99f9a185547d2c",
+            "sha256": "f49fc849870c4e64fed2794722841ee950c1788f7fe90b3a091e6a098a46cd33",
+            "size": 191260,
+            "includes": [
+              {
+                "prefix": "usr/",
+                "destination": "rootfs/usr",
+                "exclude": [
+                  "usr/lib/x86_64-linux-gnu/libz.so"
+                ]
+              }
+            ]
+          },
+          {
+            "name": "libssl-dev",
+            "archive": "deb",
+            "url": "https://snapshot.debian.org/file/850c0757f99937da2d26adb23e7276f727590133",
+            "sha256": "56aab36e214954ff19e55cb7ebc96921ebd6387c266c906649ad909933d455b7",
+            "size": 1820404,
+            "includes": [
+              {
+                "prefix": "usr/",
+                "destination": "rootfs/usr"
+              }
+            ]
+          },
+          {
+            "name": "openssl",
+            "archive": "deb",
+            "url": "https://snapshot.debian.org/file/9fd8f941ae5a3f15a264e394342e2271306216f9",
+            "sha256": "04873d74cbe86bad3a9901f6e57f1150040eba9891b443c5c975a72a97238e35",
+            "size": 859144,
+            "includes": [
+              {
+                "prefix": "usr/",
+                "destination": "rootfs/usr",
+                "exclude": [
+                  "usr/lib/ssl/certs",
+                  "usr/lib/ssl/openssl.cnf",
+                  "usr/lib/ssl/private"
+                ]
+              }
+            ]
+          },
+          {
+            "name": "perl-base",
+            "archive": "deb",
+            "url": "https://snapshot.debian.org/file/ae292e4ca556772afd0d4f4266f2133e3f9dd97d",
+            "sha256": "94c6299552866aadc58acb8ec5111a74b17bcb453f6e2f45ea5f7c4f42580d13",
+            "size": 1628460,
+            "includes": [
+              {
+                "prefix": "usr/",
+                "destination": "rootfs/usr"
+              }
+            ]
+          },
+          {
+            "name": "tar",
+            "archive": "deb",
+            "url": "https://snapshot.debian.org/file/a81ce1e8b5b5c3089c559db0c9b23bca3ad5f0c7",
+            "sha256": "41c9c31f67a76b3532036f09ceac1f40a9224f1680395d120a8b24eae60dd54a",
+            "size": 846996,
+            "includes": [
+              {
+                "prefix": "usr/",
+                "destination": "rootfs/usr"
+              },
+              {
+                "prefix": "bin/",
+                "destination": "rootfs/bin"
+              }
+            ]
+          },
+          {
+            "name": "cpio",
+            "archive": "deb",
+            "url": "https://snapshot.debian.org/file/add081fbaf69d44d5ad1c3360779b39b0e601588",
+            "sha256": "20e99248f16d78b52095f29f60e203cbff26871411788e22a5ff4c934e79ab40",
+            "size": 244864,
+            "includes": [
+              {
+                "prefix": "usr/",
+                "destination": "rootfs/usr"
+              },
+              {
+                "prefix": "bin/",
+                "destination": "rootfs/bin"
+              }
+            ]
+          },
+          {
+            "name": "gzip",
+            "archive": "deb",
+            "url": "https://snapshot.debian.org/file/3ba689d8b4639b9088a0bb32b4b6d41f178bd0f0",
+            "sha256": "34c4c773e2a7600ea3ed0bec0b6931ae5b7de5741bf260cacc55b1a2b92e008d",
+            "size": 131996,
+            "includes": [
+              {
+                "prefix": "usr/",
+                "destination": "rootfs/usr"
+              },
+              {
+                "prefix": "bin/",
+                "destination": "rootfs/bin"
+              }
+            ]
+          },
+          {
+            "name": "libgmpxx4ldbl",
+            "archive": "deb",
+            "url": "https://snapshot.debian.org/file/c58522e0d1175bbeb218dae5fb6c09e3c26a2f96",
+            "sha256": "687a7fef6b90181382cea4eba80843796566d78c6a00ff79014cd9679a2708ab",
+            "size": 337504,
+            "includes": [
+              {
+                "prefix": "usr/",
+                "destination": "rootfs/usr"
+              }
+            ]
+          },
+          {
+            "name": "m4",
+            "archive": "deb",
+            "url": "https://snapshot.debian.org/file/e7b41b5a8ab83aff89d50be7e1c7419a45cf534d",
+            "sha256": "3f8c1eb408d0a4cb4db7b2092f7aaced5bd2956514a91b06636ed621eab2e4ed",
+            "size": 203532,
+            "includes": [
+              {
+                "prefix": "usr/",
+                "destination": "rootfs/usr"
+              }
+            ]
+          },
+          {
+            "name": "libfl2",
+            "archive": "deb",
+            "url": "https://snapshot.debian.org/file/73df7e6dc4d3ae0be63632f942e621181ec5c9e2",
+            "sha256": "f4213b29b04ccaa13a7a2bc001ef4156c8fb31fc8a1fca6dc7a490fef21092cb",
+            "size": 103188,
+            "includes": [
+              {
+                "prefix": "usr/",
+                "destination": "rootfs/usr"
+              }
+            ]
+          },
+          {
+            "name": "libtinfo6",
+            "archive": "deb",
+            "url": "https://snapshot.debian.org/file/ae1b7e29d4a2227d933bfb9cdee841166a407ef6",
+            "sha256": "96ed58b8fd656521e08549c763cd18da6cff1b7801a3a22f29678701a95d7e7b",
+            "size": 341728,
+            "includes": [
+              {
+                "prefix": "usr/",
+                "destination": "rootfs/usr"
+              },
+              {
+                "prefix": "lib/",
+                "destination": "rootfs/lib"
+              }
+            ]
+          },
+          {
+            "name": "debianutils",
+            "archive": "deb",
+            "url": "https://snapshot.debian.org/file/97bb21bc833b1a79e8da5ba975de99e0a73daede",
+            "sha256": "83d21669c5957e3eaee20096a7d8c596bd07f57f1e95dc74f192b3fb7bb2e6a9",
+            "size": 101160,
+            "includes": [
+              {
+                "prefix": "usr/",
+                "destination": "rootfs/usr"
+              },
+              {
+                "prefix": "bin/",
+                "destination": "rootfs/bin"
+              }
+            ]
+          },
+          {
+            "name": "libreadline8",
+            "archive": "deb",
+            "url": "https://snapshot.debian.org/file/80110cb2e6553b951a5bfb86f62fa0c4e3b27ccc",
+            "sha256": "162ba9fdcde81b5502953ed4d84b24e8ad4e380bbd02990ab1a0e3edffca3c22",
+            "size": 168612,
+            "includes": [
+              {
+                "prefix": "usr/",
+                "destination": "rootfs/usr"
+              },
+              {
+                "prefix": "lib/",
+                "destination": "rootfs/lib"
+              }
+            ]
+          },
+          {
+            "name": "libsigsegv2",
+            "archive": "deb",
+            "url": "https://snapshot.debian.org/file/55a1c4ba7270a28ca255edc6475d7c8538e071cd",
+            "sha256": "c56a7108e1c6dca27b4db9cce5c7c2b0c9d961b3572a1d1fe89058388401bd2b",
+            "size": 34804,
+            "includes": [
+              {
+                "prefix": "usr/",
+                "destination": "rootfs/usr"
+              }
+            ]
+          },
+          {
+            "name": "libelf1",
+            "archive": "deb",
+            "url": "https://snapshot.debian.org/file/bd3342d79cb41e2e84d720af93164b4a2f841016",
+            "sha256": "e1ad132d502b255023c222d0cae1d02ca941f6b68fd0e9b908c6004cc326592c",
+            "size": 165284,
+            "includes": [
+              {
+                "prefix": "usr/",
+                "destination": "rootfs/usr"
+              }
+            ]
+          },
+          {
+            "name": "zlib1g",
+            "archive": "deb",
+            "url": "https://snapshot.debian.org/file/ee62041eae704985da606bf5b5bf2cf9b7fb2cb4",
+            "sha256": "03d2ab2174af76df6f517b854b77460fbdafc3dac0dca979317da67538159a3e",
+            "size": 91420,
+            "includes": [
+              {
+                "prefix": "usr/",
+                "destination": "rootfs/usr"
+              },
+              {
+                "prefix": "lib/",
+                "destination": "rootfs/lib"
+              }
+            ]
+          },
+          {
+            "name": "libssl1.1",
+            "archive": "deb",
+            "url": "https://snapshot.debian.org/file/975578b8e6cb8a0eb0734f34f3fa59e5507d9053",
+            "sha256": "aadf8b4b197335645b230c2839b4517aa444fd2e8f434e5438c48a18857988f7",
+            "size": 1565664,
+            "includes": [
+              {
+                "prefix": "usr/",
+                "destination": "rootfs/usr"
+              }
+            ]
+          },
+          {
+            "name": "libacl1",
+            "archive": "deb",
+            "url": "https://snapshot.debian.org/file/0e79fabcaac1fcc09c7200ccd99aa39b983a8a33",
+            "sha256": "aa18d721be8aea50fbdb32cd9a319cb18a3f111ea6ad17399aa4ba9324c8e26a",
+            "size": 31140,
+            "includes": [
+              {
+                "prefix": "usr/",
+                "destination": "rootfs/usr"
+              }
+            ]
+          },
+          {
+            "name": "libselinux1",
+            "archive": "deb",
+            "url": "https://snapshot.debian.org/file/abc198eb94eaa9796489271276179f28b34cc9ce",
+            "sha256": "339f5ede10500c16dd7192d73169c31c4b27ab12130347275f23044ec8c7d897",
+            "size": 88124,
+            "includes": [
+              {
+                "prefix": "usr/",
+                "destination": "rootfs/usr"
+              },
+              {
+                "prefix": "lib/",
+                "destination": "rootfs/lib"
+              }
+            ]
+          },
+          {
+            "name": "libpcre2-8-0",
+            "archive": "deb",
+            "url": "https://snapshot.debian.org/file/1a4b395afee0b6dc98d866473ff479234722ebac",
+            "sha256": "ee192c8d22624eb9d0a2ae95056bad7fb371e5abc17e23e16b1de3ddb17a1064",
+            "size": 247784,
+            "includes": [
+              {
+                "prefix": "usr/",
+                "destination": "rootfs/usr"
+              }
+            ]
           }
         ]
       }

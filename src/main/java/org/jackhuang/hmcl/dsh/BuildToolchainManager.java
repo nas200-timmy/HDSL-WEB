@@ -356,7 +356,8 @@ public final class BuildToolchainManager {
                 environment.put("PATH", prepend(binDir, existing == null ? System.getenv("PATH") : existing));
             }
             for (String name : List.of("CC", "CXX", "MAKE", "AR", "LD", "PKG_CONFIG",
-                    "ZIG_GLOBAL_CACHE_DIR")) {
+                    "ZIG_GLOBAL_CACHE_DIR", "PKG_CONFIG_SYSROOT_DIR", "PKG_CONFIG_LIBDIR",
+                    "HOSTCFLAGS", "HOSTLDFLAGS", "BISON_PKGDATADIR", "M4")) {
                 putIfUnusable(environment, name, this.environment.get(name));
             }
             String lib = this.environment.get("LD_LIBRARY_PATH");
@@ -892,7 +893,14 @@ public final class BuildToolchainManager {
             "libstdc++.so", "libgomp.so", "libasan.so", "libubsan.so", "libtsan.so", "liblsan.so",
             "libatomic.so", "libgcc_s.so", "libitm.so", "libquadmath.so", "libzstd.so", "libisl.so",
             "libmpc.so", "libmpfr.so", "libgmp.so", "libz.so", "libopcodes", "libbfd",
-            "libctf", "libbinutils", "libpkgconf.so");
+            "libctf", "libbinutils", "libpkgconf.so", "libfl.so", "libtinfo.so", "libreadline.so",
+            "libsigsegv.so", "libacl.so", "libselinux.so", "libelf.so", "libssl.so", "libcrypto.so");
+
+    /// Extra environment names a full sysroot toolchain exports (pkg-config,
+    /// kernel HOSTCC and bison's data directory).
+    static final List<String> SYSROOT_ENV_NAMES = List.of(
+            "PKG_CONFIG_SYSROOT_DIR", "PKG_CONFIG_LIBDIR", "HOSTCFLAGS", "HOSTLDFLAGS",
+            "BISON_PKGDATADIR", "M4");
 
     /// The installed full GCC bundle, or `null` (used by the runtime settings page).
     public @Nullable Toolchain installedGcc() {
@@ -921,9 +929,30 @@ public final class BuildToolchainManager {
         tools.add(toolAt("pkg-config", firstExisting(bin.resolve("pkg-config"), bin.resolve("pkgconf")),
                 Map.of(), "pkgconf 1.7.4"));
         tools.add(toolAt("nasm", bin.resolve("nasm"), Map.of(), "nasm 2.15.05"));
-        return posixFromTools(tools, bin, true,
+        Toolchain base = posixFromTools(tools, bin, true,
                 "Full GCC toolchain with glibc sysroot at " + version
-                        + " (includes OpenMP and Sanitizers; glibc symbols target Debian 11).");
+                        + " (includes OpenMP, Sanitizers, flex/bison and kernel build headers;"
+                        + " glibc symbols target Debian 11).");
+        String triplet = "arm64".equals(hostArch()) ? GCC_TRIPLET_ARM64 : GCC_TRIPLET_X64;
+        Path sysroot = version.resolve("sysroot");
+        Map<String, String> environment = new LinkedHashMap<>(base.environment());
+        putIf(environment, "PKG_CONFIG_SYSROOT_DIR", sysroot.toString());
+        putIf(environment, "PKG_CONFIG_LIBDIR", sysroot.resolve("usr/lib/" + triplet + "/pkgconfig")
+                + java.io.File.pathSeparator + sysroot.resolve("usr/share/pkgconfig")
+                + java.io.File.pathSeparator + sysroot.resolve("usr/lib/pkgconfig"));
+        putIf(environment, "HOSTCFLAGS", "-isystem " + sysroot.resolve("usr/include")
+                + " -isystem " + sysroot.resolve("usr/include/" + triplet));
+        putIf(environment, "HOSTLDFLAGS", "-L" + sysroot.resolve("usr/lib/" + triplet)
+                + " -L" + sysroot.resolve("lib/" + triplet)
+                + " -Wl,-rpath-link," + sysroot.resolve("lib/" + triplet));
+        if (Files.isDirectory(sysroot.resolve("usr/share/bison"))) {
+            putIf(environment, "BISON_PKGDATADIR", sysroot.resolve("usr/share/bison").toString());
+        }
+        if (Files.isExecutable(bin.resolve("m4"))) {
+            putIf(environment, "M4", bin.resolve("m4").toString());
+        }
+        return new Toolchain(base.os(), base.arch(), base.directory(), base.binDir(), base.usable(),
+                base.portable(), base.tools(), base.missing(), environment, base.detail());
     }
 
     /// Downloads and assembles the full GCC bundle with its glibc sysroot.
@@ -1086,6 +1115,10 @@ public final class BuildToolchainManager {
         copyEntry(rootfs.resolve("lib").resolve(triplet), sysroot.resolve("lib").resolve(triplet));
         copyEntry(rootfs.resolve("usr/lib").resolve(triplet),
                 sysroot.resolve("usr/lib").resolve(triplet));
+        for (String share : List.of("pkgconfig", "bison", "aclocal")) {
+            copyEntry(rootfs.resolve("usr/share").resolve(share),
+                    sysroot.resolve("usr/share").resolve(share));
+        }
         String loader = triplet.equals(GCC_TRIPLET_ARM64)
                 ? "ld-linux-aarch64.so.1" : "ld-linux-x86-64.so.2";
         if (Files.exists(sysroot.resolve("lib").resolve(triplet).resolve(loader))) {
@@ -1169,6 +1202,7 @@ public final class BuildToolchainManager {
                 {"libutil.so", "libutil.so.1"},
                 {"libcrypt.so", "libcrypt.so.1"},
                 {"libtirpc.so", "libtirpc.so.3.0.0"},
+                {"libz.so", "libz.so.1"},
         };
         Path dir = sysroot.resolve("usr/lib").resolve(triplet);
         Files.createDirectories(dir);
@@ -1251,6 +1285,30 @@ public final class BuildToolchainManager {
                         Duration.ofSeconds(15), cancelled);
                 if (run.exitCode() != 0 || !run.output().contains("45 3")) {
                     return "smoke binary exited " + run.exitCode() + ": " + tail(run.output());
+                }
+                if (toolchain.directory() != null
+                        && toolchain.directory().getFileName().toString().startsWith("gcc-")) {
+                    Path devSrc = dir.resolve("bootstrap-check.c");
+                    Files.writeString(devSrc, "#include <gmp.h>\n#include <mpfr.h>\n#include <mpc.h>\n"
+                            + "#include <libelf.h>\n#include <openssl/sha.h>\n#include <zlib.h>\n"
+                            + "int main(void) { mpz_t z; mpz_init(z); mpfr_t f; mpfr_init(f);\n"
+                            + "elf_version(EV_CURRENT); unsigned char md[SHA256_DIGEST_LENGTH];\n"
+                            + "SHA256((const unsigned char *)\"x\", 1, md);\n"
+                            + "return md[0] == 0 && zlibVersion() == 0; }\n", StandardCharsets.UTF_8);
+                    devSrc.toFile().setReadable(true, false);
+                    Path devExe = dir.resolve("bootstrap-check");
+                    RunResult devCompile = run(List.of(toolchain.pathOf("cc"), devSrc.toString(),
+                                    "-o", devExe.toString(), "-lgmp", "-lmpfr", "-lmpc", "-lelf",
+                                    "-lcrypto", "-lz"),
+                            toolchain.environment(), Duration.ofSeconds(30), cancelled);
+                    if (devCompile.exitCode() != 0) {
+                        return "bootstrap library check failed: " + tail(devCompile.output());
+                    }
+                    for (String tool : List.of("bison", "flex", "bash", "cmp")) {
+                        if (!Files.isExecutable(toolchain.binDir().resolve(tool))) {
+                            return tool + " is missing from the GCC bundle";
+                        }
+                    }
                 }
                 return null;
             } finally {

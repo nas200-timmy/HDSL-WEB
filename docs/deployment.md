@@ -961,10 +961,13 @@ origin** 下，而浏览器只按 origin（协议 + 域名 + 端口）隔离 `lo
   「原生 Git 运行时」（Windows MinGit / Linux `git-core` + 依赖库）供 agent 终端与 `node-gyp` 使用，
   仅当宿主 `PATH` 没有 `git` 时才注入。
 - **构建工具链**：glibc Linux / Windows 默认轻量组合（Windows w64devkit / Linux Zig + make + pkgconf + nasm）；
-  glibc Linux 可选「完整 GCC 工具链」（GCC 10 + binutils + glibc sysroot，含 OpenMP 与 Sanitizer），
-  安装后可在页面切换默认便携工具链（`POST /api/bootstrap/preference`）；
-  musl Linux 则提供「静态 musl GCC 工具链」（Alpine GCC + binutils + make + musl sysroot），
-  并自动拦截所有 glibc 自举包（glibc GCC/Zig、locales、原生 git、托管 Node）。
+  glibc Linux 可选「完整 GCC 工具链」（GCC 10 + binutils + glibc sysroot，含 OpenMP 与 Sanitizer，
+  以及自举编译器 / 编译 Linux 内核所需的 `gmp`/`mpfr`/`mpc` 开发头文件、`flex`、`bison`、`bash`、
+  `gawk`、`diffutils`、`libelf`、`openssl` 开发包；自动注入 `PKG_CONFIG_SYSROOT_DIR`、`HOSTCFLAGS`、
+  `HOSTLDFLAGS`、`BISON_PKGDATADIR` 与 `M4`），安装后可在页面切换默认便携工具链
+  （`POST /api/bootstrap/preference`）；musl Linux 则提供「静态 musl GCC 工具链」
+  （Alpine GCC + binutils + make + musl sysroot），并自动拦截所有 glibc 自举包
+  （glibc GCC/Zig、locales、原生 git、托管 Node）。
 
 不用容器、直接 `java -jar` 的 Linux 部署通常交给 systemd。最小单元：
 
