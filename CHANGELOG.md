@@ -4,14 +4,15 @@
 
 ## 未发布
 
-### 兼容：Studio 在 Edge 88 上白屏（Object.hasOwn）
+### 兼容：低于底线的浏览器不再加载完整面板
 
-- `react-markdown` / `lowlight` 直接调用 `Object.hasOwn`（Chrome 93 / FF 92 起），而
-  Windows 8.1 上最后一条 Chromium Edge 是 88：那台机器上 Studio 页抛
-  `Object.hasOwn is not a function` 整页白屏，面板其余部分正常。
-- `web/src/polyfills.ts` 补定义并在 `main.tsx` / `pi/main.tsx` 最先 import；`npm run compat`
-  增加了“调用必须伴随补丁”的检查，另把 `toSorted`/`toReversed`/`toSpliced`/`Array.fromAsync`/
-  `Object.groupBy` 加进黑名单（`structuredClone` 不列，依赖里的守卫写法会假警报）。
+- 事故现场：Win8.1 上的 Edge 88 打开 Studio 页，整页 `Object.hasOwn is not a function`。
+  根因不是某个 API 漏了补丁，而是**入口闸门只探 `fetch/WebSocket/Promise/flex`**，Edge 88
+  全部通过 → 加载了低于底线（Edge 109）就有风险的 bundle，Studio 只是第一个撞上的页面。
+- 闸门改为按 UA 版本执行底线：Chromium/Edge < 109、Firefox < 115、Safari < 15.6、EdgeHTML、
+  IE → `/plain?legacy=1`；未知 UA 仍退回特性探测。`pi.html` 带同一段脚本。
+- 兼容页顶部说明改成通用的“低于底线”措辞（不再只提 IE11），并给出升级后完整面板自动回来的说明。
+- 新增 `web/test/entryGate.test.ts`（7 个用例，含 Edge 88 现场）并接进 `npm run compat`。
 
 ### 运行时：Java4Shell 兜底改为按版本判断
 

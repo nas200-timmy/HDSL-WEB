@@ -1,4 +1,3 @@
-import "../polyfills";
 import { createRoot } from "react-dom/client";
 import { bindSystemThemeListener, initTheme } from "../theme";
 import PiApp from "./PiApp";

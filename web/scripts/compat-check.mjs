@@ -49,17 +49,10 @@ for (const name of readdirSync(assets)) {
   }
 }
 
-// `Object.hasOwn` 是依赖在用的（react-markdown / lowlight），Chrome 93 才有；Edge 88 上
-// 它会抛 "Object.hasOwn is not a function"，Studio 这类渲染 markdown 的页面直接白屏。
-// src/polyfills.ts 是标准答案，但 import 一旦被删掉构建不会报错——所以在这里对齐：
-// 产物里出现调用，就必须同时出现补丁的定义。
-const scripts = readdirSync(assets).filter((name) => name.endsWith(".js"));
-const allScripts = scripts.map((name) => readFileSync(join(assets, name), "utf8")).join("\n");
-if (/Object\.hasOwn/.test(allScripts) && !/defineProperty\(Object,\s*[\"']hasOwn/.test(allScripts)) {
-  failures.push(
-    "产物里调用了 Object.hasOwn，但没有 src/polyfills.ts 的定义（Edge 88 会直接抛错）",
-  );
-}
+// 底线浏览器（Edge 109 / FF 115 / Safari 15.6）都有 Object.hasOwn，所以它不需要补丁；
+// 低于底线的浏览器由 index.html / pi.html 的入口闸门按版本送去 /plain，不会再加载这个
+// bundle。换句话说：这里查的是“有没有用到底线以上的 API”，而“低于底线就别进来”是运行期
+// 闸门的职责，两者不能互相代替。
 
 if (failures.length) {
   console.error("兼容检查未通过：\n\n" + failures.join("\n\n"));

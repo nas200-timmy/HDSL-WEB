@@ -1,6 +1,37 @@
 <!doctype html>
 <html lang="zh-CN">
   <head>
+    <!-- 能力与版本闸门：完整面板的底线是 Firefox 115 / Chrome · Edge 109 / Safari 15.6
+         （web/package.json 的 browserslist）。低于底线的浏览器不加载 2.8 MB 的 bundle 再白屏，
+         直接进纯文本版；IE11 与旧 Edge 同理。UA 判断是对"版本底线"唯一可靠的探测——特性探测
+         只能回答"缺不缺某一项"，答不了"是不是低于 109"，而底线本身就是版本。未知 UA 退回特性
+         探测（fetch + WebSocket + Promise + flex）。脚本写成 ES3，IE6 也能解析到 location.replace。 -->
+    <script>
+      (function () {
+        var FLOOR = { chrome: 109, firefox: 115, safari: 15.6, opera: 95 };
+        var ua = navigator.userAgent || "";
+        var low = false;
+        var m;
+        if (/MSIE |Trident\//.test(ua)) low = true;
+        else if ((m = /Edg\/(\d+)/.exec(ua))) low = parseInt(m[1], 10) < FLOOR.chrome;
+        else if ((m = /Edge\/(\d+)/.exec(ua))) low = true;
+        else if ((m = /Firefox\/(\d+)/.exec(ua))) low = parseInt(m[1], 10) < FLOOR.firefox;
+        else if ((m = /OPR\/(\d+)/.exec(ua))) low = parseInt(m[1], 10) < FLOOR.opera;
+        else if ((m = /Chrome\/(\d+)/.exec(ua))) low = parseInt(m[1], 10) < FLOOR.chrome;
+        else if ((m = /Version\/(\d+(?:\.\d+)?).*Safari/.exec(ua))) low = parseFloat(m[1]) < FLOOR.safari;
+
+        var capable = window.fetch && window.WebSocket && window.Promise
+          && window.CSS && window.CSS.supports
+          && window.CSS.supports("display", "flex");
+        if (!low && capable) return;
+        var base = document.getElementsByTagName("base")[0];
+        var href = base ? base.getAttribute("href") : "/";
+        if (!href) href = "/";
+        if (href.charAt(href.length - 1) !== "/") href += "/";
+        location.replace(href + "plain?legacy=1");
+      })();
+    </script>
+
     <base href="/" />
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />

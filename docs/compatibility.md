@@ -19,14 +19,20 @@ Win7 的最后一版）、Safari/iOS 15.6。基准声明在 `web/package.json` �
   `AbortSignal.timeout`（FF 100+）与 `navigator.clipboard.writeText`（FF 63+，仅 HTTPS，
   调用处已兜底）。
 
-  > **2026-12-13 补记：`Object.hasOwn` 是依赖在用，不是我们写的。** `react-markdown`
-  > （以及它下面的 `lowlight`）直接调 `Object.hasOwn`，那是 Chrome 93 / FF 92 才有的 API；
-  > Windows 8.1 上最后一条 Chromium Edge 是 **88**，于是在那台机器上 Studio 页（渲染
-  > markdown 的时间线）直接抛 `Object.hasOwn is not a function` 白屏，其余页面正常。
-  > `web/src/polyfills.ts` 补了这个定义并在两个入口最先 import；`npm run compat` 现在
-  > 要求“产物里出现调用就必须同时出现补丁”，另外把 `toSorted` / `toReversed` /
-  > `toSpliced` / `Array.fromAsync` / `Object.groupBy` 列进黑名单（`structuredClone`
-  > 不列：依赖写的是 `typeof structuredClone === "function"` 的守卫用法，命中是假警报）。
+  > **2026-12-13 补记：底线没被执行，才让 Edge 88 走进来。** `react-markdown`（及其下的
+  > `lowlight`）直接调 `Object.hasOwn`——那是 Chrome 93 / FF 92 起就有的 API，**在底线
+  > Edge 109 上完全合法**。真正的问题是运行期：旧闸门只探 `fetch + WebSocket + Promise +
+  > flex`，Edge 88 全部通过，于是加载了一个低于底线就有风险的 bundle，Studio 页（渲染
+  > markdown 的时间线）成了第一个撞上的地方。所以修的是两道门，而不是给某个 API 打补丁：
+  >
+  > - **入口闸门**（`index.html` / `pi.html` 同一段内联脚本）现在按 **UA 版本** 执行底线：
+  >   Chromium/Edge < 109、Firefox < 115、Safari < 15.6、EdgeHTML、IE 一律送
+  >   `/plain?legacy=1`；未知 UA 仍退回特性探测。版本底线只能按版本判断，特性探测回答不了
+  >   “是不是 109”；
+  > - **构建期检查**仍只管“有没有用到底线以上的 API”（`toSorted` 等黑名单），以及语法目标
+  >   是否有超纲；`Object.hasOwn` 不需要补丁，也不该由构建期兜底；
+  > - `web/test/entryGate.test.ts` 用例把两类浏览器的判定钉住（含 Edge 88 这个事故现场），
+  >   并断言 `index.html` 与 `pi.html` 的闸门逐字相同。
 - **CSS**：`env()` 与 `safe-area-inset-*` 自 **Firefox 65 / Chrome 69 / Safari 11** 起支持
   （MDN browser-compat-data），115 ESR 直接可用——**不需要**为它们写双声明兜底；桌面浏览器
   把安全区算作 0。其余新特性（`:has()` FF121、`text-wrap` FF121、`popover` FF125、
@@ -56,6 +62,7 @@ Win7 的最后一版）、Safari/iOS 15.6。基准声明在 `web/package.json` �
 
 ## 守门体系（CI，`build.yml` 的 Compatibility gate / `npm run compat`）
 
+0. **入口版本闸门**（`web/test/entryGate.test.ts`）：低于底线的浏览器被送去 `/plain`，不加载 bundle。
 1. **JS 语法**：`es-check es2020` 扫描产物，超纲语法直接红。
 2. **CSS 黑名单**（`web/scripts/compat-check.mjs`）：`:has()`、`text-wrap`、`[popover]`
    出现在产物即红（这些 esbuild/Vite 不会转译）。
