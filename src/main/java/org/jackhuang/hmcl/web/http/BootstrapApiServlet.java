@@ -427,27 +427,41 @@ static JsonObject portableToolchain() {
     }
 
     static JsonObject gccToolchain() {
-        String why = "完整 GNU GCC 10 + binutils + glibc sysroot（含 OpenMP、ASan/UBSan/TSan）。"
-                + "适合复杂 C++ 模板、需要完整 GCC 行为的源码构建；默认便携工具链仍为轻量 Zig，"
-                + "安装后可在此切换默认便携工具链。";
+        String why = "完整 GNU GCC 10 + binutils + glibc sysroot（含 OpenMP、ASan/UBSan/TSan、"
+                + "编译器自举与内核构建依赖）。宿主已有可用 GCC 时优先使用宿主 GCC，无需下载；"
+                + "安装元包后可在此切换默认便携工具链。";
         BuildToolchainManager manager = BuildToolchainManager.defaultManager();
         BuildToolchainManager.Toolchain installed = manager.installedGcc();
         if (installed != null && installed.usable()) {
             return bundle("toolchain-gcc", "完整 GCC 工具链（可选）", "ready",
                     installed.describe(), why, null, null, installed.directory(), false);
         }
+        if (OperatingSystem.CURRENT_OS == OperatingSystem.WINDOWS) {
+            return bundle("toolchain-gcc", "完整 GCC 工具链（可选）", "not-applicable",
+                    "Windows 请使用 w64devkit（MinGW GCC）", why, null, null, null, false);
+        }
+        BuildToolchainManager.Toolchain hostGcc = manager.hostGcc();
+        if (hostGcc.usable()) {
+            BuildToolchainManager.Tool tool = hostGcc.tools().stream()
+                    .filter(t -> t.name().equals("gcc")).findFirst().orElse(null);
+            String detail = "宿主已提供 " + (tool == null ? "GCC" : tool.version())
+                    + "（" + hostGcc.pathOf("gcc") + "），构建时优先使用，无需下载";
+            return bundle("toolchain-gcc", "完整 GCC 工具链（可选）", "ready",
+                    detail, why, null, null, null, false);
+        }
         BootstrapCatalog.Linux gcc = BootstrapCatalog.current().toolchain() == null
                 ? null : BootstrapCatalog.current().toolchain().gcc();
         if (!BuildToolchainManager.gccAvailable() || gcc == null) {
             String reason = org.jackhuang.hmcl.dsh.PythonRuntimeManager.isMusl()
                     ? "musl 系统不运行 glibc sysroot（Alpine: apk add build-base）"
-                    : "此平台没有固定版本的 GCC 元包";
+                    : "此平台没有固定版本的 GCC 元包（缺 " + String.join(", ", hostGcc.missing()) + "）";
             return bundle("toolchain-gcc", "完整 GCC 工具链（可选）", "not-applicable",
                     reason, why, null, null, null, false);
         }
         BootstrapCatalog.ToolchainArtifact first = gcc.artifacts(archTag()).get(0);
         return bundle("toolchain-gcc", "完整 GCC 工具链（可选）", "missing",
-                "未安装；点击下载并组装完整 GCC（约 90MB 下载，含 sysroot）",
+                "未安装，且宿主缺 " + String.join(", ", hostGcc.missing())
+                        + "；点击下载并组装完整 GCC（约 90MB 下载，含 sysroot）",
                 why, first.url(), first.sha256(), null, true);
     }
 

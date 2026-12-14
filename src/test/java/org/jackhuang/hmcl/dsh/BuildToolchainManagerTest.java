@@ -514,6 +514,30 @@ class BuildToolchainManagerTest {
     }
 
     @Test
+    void hostGccRecognizesGnuGccButNotClangOnlyHosts(@TempDir Path dir) throws Exception {
+        Path bin = dir.resolve("bin");
+        Files.createDirectories(bin);
+        for (String name : List.of("cc", "c++", "clang", "make")) {
+            Path script = bin.resolve(name);
+            Files.writeString(script, "#!/bin/sh\necho 'clang version 19.0.0'\n");
+            script.toFile().setExecutable(true);
+        }
+        BuildToolchainManager clangOnly = new BuildToolchainManager(dir.resolve("store"), bin.toString());
+        assertFalse(clangOnly.hostGcc().usable(), "clang behind cc/c++ is not a host GCC");
+
+        for (String name : List.of("gcc", "g++")) {
+            Path script = bin.resolve(name);
+            Files.writeString(script, "#!/bin/sh\necho 'gcc (Debian 12.2.0-14) 12.2.0'\n");
+            script.toFile().setExecutable(true);
+        }
+        BuildToolchainManager withGcc = new BuildToolchainManager(dir.resolve("store"), bin.toString());
+        BuildToolchainManager.Toolchain gcc = withGcc.hostGcc();
+        assertTrue(gcc.usable());
+        assertEquals(bin.resolve("gcc").toString(), gcc.pathOf("gcc"));
+        assertTrue(gcc.tools().get(0).version().contains("12.2.0"));
+    }
+
+    @Test
     void assembleMuslLaysOutLibexecAndKeepsMuslLibcOutOfToolchainLib(@TempDir Path dir)
             throws Exception {
         Path staging = dir.resolve("staging");

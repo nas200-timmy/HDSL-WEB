@@ -440,6 +440,7 @@ public final class BuildToolchainManager {
     private final Object lock = new Object();
     private volatile @Nullable Cached detectCache;
     private volatile @Nullable Cached systemCache;
+    private volatile @Nullable Cached hostGccCache;
 
     /// @param root the `<data>/toolchains/build` directory
     public BuildToolchainManager(Path root) {
@@ -537,6 +538,37 @@ public final class BuildToolchainManager {
                 ? windowsToolchain(null)
                 : posixSystem();
         systemCache = new Cached(now, toolchain);
+        return toolchain;
+    }
+
+    /// The host's own GNU GCC (`gcc` + `g++` + `make`), or an unusable answer.
+    ///
+    /// Distinct from [systemToolchain], which accepts `clang` behind `cc`/`c++`:
+    /// this answers "does the host already provide GCC", so the optional GCC
+    /// bundle card does not push a 90 MB download onto a machine that has one.
+    public Toolchain hostGcc() {
+        Cached cached = hostGccCache;
+        long now = System.currentTimeMillis();
+        if (cached != null && now - cached.at < CACHE_MILLIS) {
+            return cached.toolchain();
+        }
+        List<Tool> tools = new ArrayList<>();
+        tools.add(resolve("gcc", "gcc", "x86_64-linux-gnu-gcc", "aarch64-linux-gnu-gcc",
+                "x86_64-alpine-linux-musl-gcc", "aarch64-alpine-linux-musl-gcc"));
+        tools.add(resolve("g++", "g++", "x86_64-linux-gnu-g++", "aarch64-linux-gnu-g++",
+                "x86_64-alpine-linux-musl-g++", "aarch64-alpine-linux-musl-g++"));
+        tools.add(resolve("make", "make", "gmake"));
+        List<String> missing = new ArrayList<>();
+        for (String required : List.of("gcc", "g++", "make")) {
+            if (!has(tools, required)) {
+                missing.add(required);
+            }
+        }
+        boolean usable = missing.isEmpty();
+        Toolchain toolchain = new Toolchain(hostOs(), hostArch(), null, null, usable, false,
+                tools, missing, Map.of(),
+                usable ? "Host GNU GCC is available on PATH" : "missing " + String.join(", ", missing));
+        hostGccCache = new Cached(now, toolchain);
         return toolchain;
     }
 
