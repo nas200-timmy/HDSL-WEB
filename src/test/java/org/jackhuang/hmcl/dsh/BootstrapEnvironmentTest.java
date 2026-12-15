@@ -473,4 +473,31 @@ class BootstrapEnvironmentTest {
                 operatorChoice, Files::exists, true);
         assertFalse(kept.containsKey("LC_ALL"), "an operator LANG must not be overridden");
     }
+
+    @Test
+    void muslSetprivLibraryPathSurvivesBuildLibPrepend() throws Exception {
+        Path muslRuntime = temp.resolve("runtime-musl/v1");
+        Files.createDirectories(muslRuntime.resolve("bin"));
+        Files.createDirectories(muslRuntime.resolve("lib"));
+        Files.writeString(muslRuntime.resolve("bin/setpriv"), "#!/bin/sh\n");
+        Path buildBin = temp.resolve("musl-gcc/bin");
+        Path buildLib = temp.resolve("musl-gcc/lib");
+        Files.createDirectories(buildBin);
+        Files.createDirectories(buildLib);
+
+        Map<String, String> base = new HashMap<>();
+        base.put("PATH", "/usr/bin:/bin");
+        base.put("LD_LIBRARY_PATH", "/host/lib");
+
+        Map<String, String> additions = BootstrapEnvironment.additions(null, null, null,
+                buildBin, buildLib, Map.of(), null, null, muslRuntime,
+                java.util.List.of(), java.util.List.of(), base, Files::exists, true);
+
+        String ld = additions.get("LD_LIBRARY_PATH");
+        assertTrue(ld.startsWith(buildLib + File.pathSeparator
+                + muslRuntime.resolve("lib") + File.pathSeparator + "/host/lib"), ld);
+        String path = additions.get("PATH");
+        assertTrue(path.contains(muslRuntime.resolve("bin").toString()), path);
+        assertTrue(path.contains(buildBin.toString()), path);
+    }
 }

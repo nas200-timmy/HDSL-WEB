@@ -97,6 +97,15 @@ public final class BootstrapEnvironment {
         return runtime;
     }
 
+    /// The musl `setpriv` bundle directory when this musl host needs it, else `null`.
+    private static @Nullable Path muslSetprivDirectory() {
+        if (OperatingSystem.CURRENT_OS == OperatingSystem.LINUX && PythonRuntimeManager.isMusl()
+                && !org.jackhuang.hmcl.util.platform.Privileges.hasUsableSetpriv()) {
+            return BootstrapRuntimeManager.currentMuslSetprivDir();
+        }
+        return null;
+    }
+
     /// The additions that would be made to the panel's own environment.
     ///
     /// @return the variables to add or replace; never `null`
@@ -113,6 +122,7 @@ public final class BootstrapEnvironment {
                 build == null ? Map.of() : build.environment(),
                 LocaleRuntimeManager.currentShared(),
                 GitRuntimeManager.currentShared(),
+                muslSetprivDirectory(),
                 LocaleRuntimeManager.hostLocaleDirectories(),
                 LocaleRuntimeManager.hostTerminfoDirectories(),
                 System.getenv(), Files::exists, true);
@@ -146,6 +156,7 @@ public final class BootstrapEnvironment {
                 build == null ? Map.of() : build.environment(),
                 LocaleRuntimeManager.currentShared(),
                 GitRuntimeManager.currentShared(),
+                muslSetprivDirectory(),
                 LocaleRuntimeManager.hostLocaleDirectories(),
                 LocaleRuntimeManager.hostTerminfoDirectories(),
                 environment, Files::exists, includePython));
@@ -246,16 +257,31 @@ public final class BootstrapEnvironment {
                                          Map<String, String> base, Predicate<Path> exists,
                                          boolean includePython) {
         return additions(runtimeDirectory, caFile, python, buildBin, buildLib, buildVariables,
-                null, null, List.of(), List.of(), base, exists, includePython);
+                null, null, null, List.of(), List.of(), base, exists, includePython);
     }
 
-    /// The full form including precompiled locales/terminfo and a native git fallback.
+    /// The full form including precompiled locales/terminfo, a native git fallback
+    /// and the musl `setpriv` bundle.
     static Map<String, String> additions(@Nullable Path runtimeDirectory, @Nullable Path caFile,
                                          @Nullable PythonResolver.Interpreter python,
                                          @Nullable Path buildBin, @Nullable Path buildLib,
                                          Map<String, String> buildVariables,
                                          @Nullable LocaleRuntimeManager.Installed locales,
                                          @Nullable GitRuntimeManager.Installed git,
+                                         List<Path> hostLocaleDirs, List<Path> hostTerminfoDirs,
+                                         Map<String, String> base, Predicate<Path> exists,
+                                         boolean includePython) {
+        return additions(runtimeDirectory, caFile, python, buildBin, buildLib, buildVariables,
+                locales, git, null, hostLocaleDirs, hostTerminfoDirs, base, exists, includePython);
+    }
+
+    static Map<String, String> additions(@Nullable Path runtimeDirectory, @Nullable Path caFile,
+                                         @Nullable PythonResolver.Interpreter python,
+                                         @Nullable Path buildBin, @Nullable Path buildLib,
+                                         Map<String, String> buildVariables,
+                                         @Nullable LocaleRuntimeManager.Installed locales,
+                                         @Nullable GitRuntimeManager.Installed git,
+                                         @Nullable Path muslSetprivDir,
                                          List<Path> hostLocaleDirs, List<Path> hostTerminfoDirs,
                                          Map<String, String> base, Predicate<Path> exists,
                                          boolean includePython) {
@@ -268,18 +294,17 @@ public final class BootstrapEnvironment {
                 && !GitRuntimeManager.hostHasGit(lookup(base, "PATH"))) {
             pathPrefixes.add(git.binDir());
         }
-        if (OperatingSystem.CURRENT_OS == OperatingSystem.LINUX && PythonRuntimeManager.isMusl()
-                && !org.jackhuang.hmcl.util.platform.Privileges.hasUsableSetpriv()) {
-            Path muslRuntime = BootstrapRuntimeManager.currentMuslSetprivDir();
-            if (muslRuntime != null && exists.test(muslRuntime.resolve("bin/setpriv"))) {
-                pathPrefixes.add(muslRuntime.resolve("bin"));
-                additions.put(keyOf(base, "LD_LIBRARY_PATH"), prepend(muslRuntime.resolve("lib"),
-                        lookup(base, "LD_LIBRARY_PATH")));
-            }
+        if (muslSetprivDir != null && exists.test(muslSetprivDir.resolve("bin/setpriv"))) {
+            pathPrefixes.add(muslSetprivDir.resolve("bin"));
+            additions.put(keyOf(base, "LD_LIBRARY_PATH"), prepend(muslSetprivDir.resolve("lib"),
+                    lookup(base, "LD_LIBRARY_PATH")));
         }
         if (buildLib != null && exists.test(buildLib)) {
+            // Chain onto what is already assembled (e.g. the musl setpriv lib),
+            // never restart from `base` and overwrite it.
+            String existing = additions.get(keyOf(base, "LD_LIBRARY_PATH"));
             additions.put(keyOf(base, "LD_LIBRARY_PATH"),
-                    prepend(buildLib, lookup(base, "LD_LIBRARY_PATH")));
+                    prepend(buildLib, existing != null ? existing : lookup(base, "LD_LIBRARY_PATH")));
         }
         for (String name : List.of("CC", "CXX", "MAKE", "AR", "LD", "PKG_CONFIG",
                 "ZIG_GLOBAL_CACHE_DIR", "PKG_CONFIG_SYSROOT_DIR", "PKG_CONFIG_LIBDIR",
