@@ -1360,7 +1360,7 @@ public final class BuildToolchainManager {
     private static final List<String> MUSL_SHARED_LIB_PREFIXES = List.of(
             "libstdc++.so", "libgomp.so", "libgcc_s.so", "libatomic.so", "libz.so",
             "libzstd.so", "libisl.so", "libmpc.so", "libmpfr.so", "libgmp.so",
-            "libbfd", "libctf", "libopcodes", "libjansson.so");
+            "libbfd", "libctf", "libopcodes", "libjansson.so", "libsframe.so");
 
     /// The installed static musl GCC bundle, or `null`.
     public @Nullable Toolchain installedMusl() {

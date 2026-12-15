@@ -554,6 +554,8 @@ class BuildToolchainManagerTest {
         Files.writeString(usrLib.resolve("libc.so"), "musl-libc");
         Files.writeString(usrLib.resolve("libstdc++.so.6.0.33"), "stdcpp");
         Files.createSymbolicLink(usrLib.resolve("libstdc++.so"), Path.of("libstdc++.so.6.0.33"));
+        Files.writeString(usrLib.resolve("libsframe.so.1.0.0"), "sframe");
+        Files.createSymbolicLink(usrLib.resolve("libsframe.so.1"), Path.of("libsframe.so.1.0.0"));
         Files.createDirectories(rootfs.resolve("usr/include/c++/14.2.0"));
         Files.createDirectories(rootfs.resolve("usr/bin"));
         Files.writeString(rootfs.resolve("usr/bin").resolve(triplet + "-gcc"), "gcc");
@@ -564,6 +566,8 @@ class BuildToolchainManagerTest {
         assertTrue(Files.isRegularFile(staging.resolve("libexec/gcc").resolve(triplet)
                 .resolve("14.2.0/cc1")));
         assertTrue(Files.exists(staging.resolve("lib/libstdc++.so")));
+        assertTrue(Files.exists(staging.resolve("lib/libsframe.so.1")),
+                "binutils' libbfd needs libsframe on the toolchain's own library path");
         assertFalse(Files.exists(staging.resolve("lib/libc.so")),
                 "musl libc must stay in the sysroot, not on the compiler's library path");
         assertEquals("musl-libc", Files.readString(staging.resolve("sysroot/usr/lib/libc.so")));
