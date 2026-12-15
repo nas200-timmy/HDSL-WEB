@@ -224,11 +224,12 @@ final class BootstrapArchive {
                 if (name == null) {
                     continue;
                 }
-                Path target = treeDestination(root, includes, name);
-                if (target == null) {
+                TreeMatch match = treeMatch(root, includes, name);
+                if (match == null) {
                     continue;
                 }
-                matched[match(name, includes)]++;
+                matched[match.index()]++;
+                Path target = match.target();
                 if (entry.isDirectory()) {
                     SafePaths.createDirectories(root, target);
                 } else if (entry.isSymbolicLink()) {
@@ -239,9 +240,9 @@ final class BootstrapArchive {
                     links.add(new Link(target, Path.of(link)));
                 } else if (entry.isLink()) {
                     String member = normalize(entry.getLinkName());
-                    Path source = member == null ? null : treeDestination(root, includes, member);
-                    if (source != null) {
-                        hardLinks.add(new Link(target, source));
+                    TreeMatch sourceMatch = member == null ? null : treeMatch(root, includes, member);
+                    if (sourceMatch != null) {
+                        hardLinks.add(new Link(target, sourceMatch.target()));
                     }
                 } else if (entry.isFile()) {
                     SafePaths.createDirectories(root, target.getParent());
@@ -265,11 +266,12 @@ final class BootstrapArchive {
                 if (name == null) {
                     continue;
                 }
-                Path target = treeDestination(root, includes, name);
-                if (target == null) {
+                TreeMatch match = treeMatch(root, includes, name);
+                if (match == null) {
                     continue;
                 }
-                matched[match(name, includes)]++;
+                matched[match.index()]++;
+                Path target = match.target();
                 if (entry.isDirectory()) {
                     SafePaths.createDirectories(root, target);
                 } else {
@@ -289,9 +291,13 @@ final class BootstrapArchive {
                 || name.endsWith(".cmd") || name.endsWith(".sh");
     }
 
-    private static Path treeDestination(Path root, List<BootstrapCatalog.Include> includes,
-                                        String member) throws IOException {
-        for (BootstrapCatalog.Include include : includes) {
+    private record TreeMatch(int index, Path target) {
+    }
+
+    private static TreeMatch treeMatch(Path root, List<BootstrapCatalog.Include> includes,
+                                       String member) throws IOException {
+        for (int i = 0; i < includes.size(); i++) {
+            BootstrapCatalog.Include include = includes.get(i);
             if (include.excludes(member)) {
                 continue;
             }
@@ -299,7 +305,10 @@ final class BootstrapArchive {
             String relative;
             if (member.equals(prefix)) {
                 relative = member.substring(member.lastIndexOf('/') + 1);
-            } else if (member.startsWith(prefix)) {
+            } else if (prefix.endsWith("/") && member.startsWith(prefix)) {
+                // Only a trailing-slash prefix names a directory. Without it,
+                // `usr/lib/libcap-ng.so.0` must not match `libcap-ng.so.0.0.0`
+                // (producing a stray `.0.0`), nor `usr/bin/git` match `git-shell`.
                 relative = member.substring(prefix.length());
             } else {
                 continue;
@@ -308,14 +317,14 @@ final class BootstrapArchive {
                 relative = relative.substring(1);
             }
             if (relative.isEmpty()) {
-                return SafePaths.resolveInside(root, Path.of(include.destination()));
+                return new TreeMatch(i, SafePaths.resolveInside(root, Path.of(include.destination())));
             }
             Path resolved = SafePaths.resolveInside(root,
                     Path.of(include.destination()).resolve(relative));
             if (resolved == null) {
                 throw new IOException("the archive member " + member + " would land outside the bundle");
             }
-            return resolved;
+            return new TreeMatch(i, resolved);
         }
         return null;
     }

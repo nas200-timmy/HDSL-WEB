@@ -882,9 +882,12 @@ public final class Privileges {
     }
 
     private static boolean containsBusyboxBanner(Path file) {
-        try (java.io.InputStream in = new java.io.BufferedInputStream(Files.newInputStream(file))) {
-            byte[] head = in.readNBytes(262_144);
-            String text = new String(head, java.nio.charset.StandardCharsets.ISO_8859_1);
+        try {
+            // The banner lives in .rodata, past 1 MB in BusyBox 1.36 (~1.09 MB
+            // in a 1.2 MB binary), so scanning only the first 256 KB misses it.
+            // The result is cached per path/size/mtime, so the whole read runs once.
+            byte[] bytes = Files.readAllBytes(file);
+            String text = new String(bytes, java.nio.charset.StandardCharsets.ISO_8859_1);
             return text.contains("BusyBox v");
         } catch (IOException | RuntimeException e) {
             return false;

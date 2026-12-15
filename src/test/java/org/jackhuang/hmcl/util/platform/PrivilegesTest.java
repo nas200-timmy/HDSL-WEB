@@ -432,11 +432,15 @@ class PrivilegesTest {
     @Test
     void busyboxHardLinkCopyIsNotAMistakenForUtilLinuxSetpriv(@TempDir Path dir) throws Exception {
         Path busybox = dir.resolve("busybox");
-        Files.writeString(busybox, "\u007fELF fake binary\0BusyBox v1.36.1 (2026-01-01) multi-call binary\0");
+        byte[] image = new byte[1_200_000];
+        byte[] banner = "BusyBox v1.36.1 (2026-01-01) multi-call binary\0".getBytes(
+                java.nio.charset.StandardCharsets.ISO_8859_1);
+        System.arraycopy(banner, 0, image, 1_090_484, banner.length);
+        Files.write(busybox, image);
         Path hardLink = dir.resolve("setpriv");
         Files.createLink(hardLink, busybox);
         assertFalse(Privileges.isRealSetpriv(hardLink),
-                "a hard-linked BusyBox applet named setpriv must be rejected");
+                "a hard-linked BusyBox applet whose banner sits past 1 MB must be rejected");
 
         Path real = dir.resolve("real-setpriv");
         Files.writeString(real, "\u007fELF util-linux setpriv from util-linux 2.40\0--reuid\0");

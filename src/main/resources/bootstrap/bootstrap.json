@@ -2524,6 +2524,10 @@
           "size": 11367,
           "includes": [
             {
+              "prefix": "usr/lib/libcap-ng.so.0.0.0",
+              "destination": "lib"
+            },
+            {
               "prefix": "usr/lib/libcap-ng.so.0",
               "destination": "lib"
             }
@@ -2557,6 +2561,10 @@
           "sha256": "ab0f3395ca8c2033a5a970f8df305b2f07c3723f9cd231fa19acc373897b8d62",
           "size": 12749,
           "includes": [
+            {
+              "prefix": "usr/lib/libcap-ng.so.0.0.0",
+              "destination": "lib"
+            },
             {
               "prefix": "usr/lib/libcap-ng.so.0",
               "destination": "lib"
