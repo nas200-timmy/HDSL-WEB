@@ -735,7 +735,7 @@ public final class NodeRuntimeManager {
     ///
     /// @throws DshException naming the missing libraries and both ways to fix it
     static void checkRuntimeClosure() throws DshException {
-        if (OperatingSystem.CURRENT_OS != OperatingSystem.LINUX) {
+        if (OperatingSystem.CURRENT_OS != OperatingSystem.LINUX || PythonRuntimeManager.isMusl()) {
             return;
         }
         if (BootstrapRuntimeManager.nodeLibrariesAvailable()) {

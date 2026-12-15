@@ -183,7 +183,9 @@ class BootstrapRuntimeManagerTest {
         // The newer sections are part of the same promise: nothing in the built-in
         // catalogue may name a moving target.
         assertNotNull(catalog.uv());
-        assertEquals(6, catalog.uv().binaries().size());
+        assertEquals(8, catalog.uv().binaries().size());
+        assertNotNull(catalog.uv().sha256("linux-x64-musl"));
+        assertNotNull(catalog.muslRuntime());
         assertNotNull(catalog.python());
         assertNotNull(catalog.toolchain());
         assertNotNull(catalog.toolchain().windows());

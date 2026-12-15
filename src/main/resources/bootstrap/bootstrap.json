@@ -20,7 +20,7 @@
         {
           "name": "libstdc++6",
           "archive": "deb",
-          "url": "https://snapshot.debian.org/file/42e21c88d004a132a073a2c56934370eaab32de2",
+          "url": "https://snapshot-cloudflare.debian.org/file/42e21c88d004a132a073a2c56934370eaab32de2",
           "sha256": "5c155c58935870bf3b4bfe769116841c0d286a74f59eccfd5645693ac23f06b1",
           "size": 492540,
           "includes": [
@@ -33,7 +33,7 @@
         {
           "name": "libgcc-s1",
           "archive": "deb",
-          "url": "https://snapshot.debian.org/file/d6a30a2c427e823fcac253c242e4272401cc61a6",
+          "url": "https://snapshot-cloudflare.debian.org/file/d6a30a2c427e823fcac253c242e4272401cc61a6",
           "sha256": "e478f2709d8474165bb664de42e16950c391f30eaa55bc9b3573281d83a29daf",
           "size": 41400,
           "includes": [
@@ -46,7 +46,7 @@
         {
           "name": "libatomic1",
           "archive": "deb",
-          "url": "https://snapshot.debian.org/file/77edad85f7cdcdcb761cb35f0592eeac090067e8",
+          "url": "https://snapshot-cloudflare.debian.org/file/77edad85f7cdcdcb761cb35f0592eeac090067e8",
           "sha256": "e8f1d04653698ab185c1144f35f905a1de87571c12ea630b65be669a2823d8c7",
           "size": 9008,
           "includes": [
@@ -59,7 +59,7 @@
         {
           "name": "libcap-ng0",
           "archive": "deb",
-          "url": "https://snapshot.debian.org/file/10d8ae6f4ef6d06485d3393459ca143cb795f976",
+          "url": "https://snapshot-cloudflare.debian.org/file/10d8ae6f4ef6d06485d3393459ca143cb795f976",
           "sha256": "36cc4dfe51eff9db5d103a9545163b8b93185dec88f10a5b4317e4e2563eba36",
           "size": 14508,
           "includes": [
@@ -72,7 +72,7 @@
         {
           "name": "util-linux",
           "archive": "deb",
-          "url": "https://snapshot.debian.org/file/f5543b0dae3c00ca5bee50468f0b5899b312c3e0",
+          "url": "https://snapshot-cloudflare.debian.org/file/f5543b0dae3c00ca5bee50468f0b5899b312c3e0",
           "sha256": "bacfee8e7266143b633eb281a726a861686e6bdf6b76104803d6dfbbf21107f8",
           "size": 1142348,
           "includes": [
@@ -95,7 +95,7 @@
         {
           "name": "libstdc++6",
           "archive": "deb",
-          "url": "https://snapshot.debian.org/file/168a541ad955082958315989ac246402a96c8be0",
+          "url": "https://snapshot-cloudflare.debian.org/file/168a541ad955082958315989ac246402a96c8be0",
           "sha256": "7869aa540cc46e9f3d4267d5bde2af0e5b429a820c1d6f1a4cfccfe788c31890",
           "size": 450672,
           "includes": [
@@ -108,7 +108,7 @@
         {
           "name": "libgcc-s1",
           "archive": "deb",
-          "url": "https://snapshot.debian.org/file/33ff25e141d9f0679355f340ca88ff6ea0c7b0ae",
+          "url": "https://snapshot-cloudflare.debian.org/file/33ff25e141d9f0679355f340ca88ff6ea0c7b0ae",
           "sha256": "e2fcdb378d3c1ad1bcb64d4fb6b37aab44011152beca12a4944f435a2582df1f",
           "size": 34572,
           "includes": [
@@ -121,7 +121,7 @@
         {
           "name": "libatomic1",
           "archive": "deb",
-          "url": "https://snapshot.debian.org/file/b4f1ec8afc37712dc4db90ba0405a6259aa59a2c",
+          "url": "https://snapshot-cloudflare.debian.org/file/b4f1ec8afc37712dc4db90ba0405a6259aa59a2c",
           "sha256": "d0b8a02896479a6eac49019d71142da9561482759f40eb7aeb15cfdc7d3e39ec",
           "size": 9468,
           "includes": [
@@ -134,7 +134,7 @@
         {
           "name": "libcap-ng0",
           "archive": "deb",
-          "url": "https://snapshot.debian.org/file/c956a1dccf48b1169463b77d114074e905e4de8a",
+          "url": "https://snapshot-cloudflare.debian.org/file/c956a1dccf48b1169463b77d114074e905e4de8a",
           "sha256": "b7b14e0b7747872f04691efe6c126de5ed0bf1dc200f51b93039cc2f4a65a96a",
           "size": 14296,
           "includes": [
@@ -147,7 +147,7 @@
         {
           "name": "util-linux",
           "archive": "deb",
-          "url": "https://snapshot.debian.org/file/72e7ad0bb3ffa19579b2dee243250957b039d3f9",
+          "url": "https://snapshot-cloudflare.debian.org/file/72e7ad0bb3ffa19579b2dee243250957b039d3f9",
           "sha256": "b8bd3b7f606c7c94f2d847e86e74c6f9702d6b8d5e64f54f41882fb2ec55e429",
           "size": 1097284,
           "includes": [
@@ -186,6 +186,14 @@
       {
         "platform": "windows-arm64",
         "sha256": "162206ef9b8ceabe17af83e601bff5f1d78e0a58085d173e2365eda3b532ed05"
+      },
+      {
+        "platform": "linux-x64-musl",
+        "sha256": "2af807671348df446f9d78e30c641d256868345f1fddebfc69a7188c58788d8f"
+      },
+      {
+        "platform": "linux-arm64-musl",
+        "sha256": "da9b140ed024e03d1750b6ec4f9902ee1542bd5e44beb14b7ae336d24610bbf5"
       }
     ]
   },
@@ -250,7 +258,7 @@
           {
             "name": "make",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/8ac97afe952bebb6aef2960a68ded4b26435e310",
+            "url": "https://snapshot-cloudflare.debian.org/file/8ac97afe952bebb6aef2960a68ded4b26435e310",
             "sha256": "54d832703f916d887d9f1693f1e7849995b7cfb86ccd3939e667c98b2dd52cee",
             "size": 395960,
             "includes": [
@@ -263,7 +271,7 @@
           {
             "name": "pkgconf",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/7053b5ffd4d5a717807c26834eab70bf3714769c",
+            "url": "https://snapshot-cloudflare.debian.org/file/7053b5ffd4d5a717807c26834eab70bf3714769c",
             "sha256": "aaa47aa5db42c7b7b52246b3dc9456cc865faa8f726cbb58b94f81a1d3691075",
             "size": 41888,
             "includes": [
@@ -276,7 +284,7 @@
           {
             "name": "libpkgconf3",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/e2672ff5d6218a94ae90aa27148f9e0d9cc8e265",
+            "url": "https://snapshot-cloudflare.debian.org/file/e2672ff5d6218a94ae90aa27148f9e0d9cc8e265",
             "sha256": "ec3eaa7729399618482c11064f0c15d5d6d41186d0d4fa43fa04ace12e9be015",
             "size": 35220,
             "includes": [
@@ -289,7 +297,7 @@
           {
             "name": "nasm",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/bf9bdfc6ad4db6ba30be61a6f94ebb56b18117c0",
+            "url": "https://snapshot-cloudflare.debian.org/file/bf9bdfc6ad4db6ba30be61a6f94ebb56b18117c0",
             "sha256": "c860caec653b865d5b83359452d97b11f1b3ba5b18b07cac554cf72550b3bfc9",
             "size": 420828,
             "includes": [
@@ -320,7 +328,7 @@
           {
             "name": "make",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/ffa169c255622f0b5d363bc91021eadb4c3f0201",
+            "url": "https://snapshot-cloudflare.debian.org/file/ffa169c255622f0b5d363bc91021eadb4c3f0201",
             "sha256": "7ef5f5c0e3f909c811f941598107119af0a0554641b5cc590f584cea6a55d204",
             "size": 391184,
             "includes": [
@@ -333,7 +341,7 @@
           {
             "name": "pkgconf",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/feb8dcaea4556f6d6ed3e7e653abbc458ecf6ac2",
+            "url": "https://snapshot-cloudflare.debian.org/file/feb8dcaea4556f6d6ed3e7e653abbc458ecf6ac2",
             "sha256": "ed19b788ba17b4a5f8acd9269cb15df67003464a0a633733fcbbf11cf71c735c",
             "size": 41320,
             "includes": [
@@ -346,7 +354,7 @@
           {
             "name": "libpkgconf3",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/ca056ea22cb88a983d63d71564629856d6f68f09",
+            "url": "https://snapshot-cloudflare.debian.org/file/ca056ea22cb88a983d63d71564629856d6f68f09",
             "sha256": "41a1b354dab84a3caf8297ecf68b5cb32f7bf80725b8b7e2f42f5f0c707671a1",
             "size": 34408,
             "includes": [
@@ -359,7 +367,7 @@
           {
             "name": "nasm",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/0b8d87d0b924413792495643ed4aaafb77eb55e2",
+            "url": "https://snapshot-cloudflare.debian.org/file/0b8d87d0b924413792495643ed4aaafb77eb55e2",
             "sha256": "3e1d7296d46191fd0ffc475b5476ee63a0400cf59a2bc8b3f3d9b9a7c7d327e6",
             "size": 407636,
             "includes": [
@@ -379,7 +387,7 @@
           {
             "name": "gcc-10",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/d7542096211933fdc7f7529af99f830df33dc31b",
+            "url": "https://snapshot-cloudflare.debian.org/file/d7542096211933fdc7f7529af99f830df33dc31b",
             "sha256": "07af57b8d276f330830cf67ef144e461817e0ad99ac12c1e9e7e6b6882a4b42a",
             "size": 16990272,
             "includes": [
@@ -392,7 +400,7 @@
           {
             "name": "g++-10",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/956414bb11724cd631a56a3a8061e0ff2a6e1933",
+            "url": "https://snapshot-cloudflare.debian.org/file/956414bb11724cd631a56a3a8061e0ff2a6e1933",
             "sha256": "d25a7566c15c63c56eb34fa98e0663805ceb7cfd8054c2b6ae3f09be6982671c",
             "size": 9380108,
             "includes": [
@@ -405,7 +413,7 @@
           {
             "name": "cpp-10",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/8423a236d01297f35ba02575a4cb80410dda4c12",
+            "url": "https://snapshot-cloudflare.debian.org/file/8423a236d01297f35ba02575a4cb80410dda4c12",
             "sha256": "ed2018b8c7ab7006826ccfcc6d306c3a5e1c6dc12595022e4e02913302fdc10e",
             "size": 8528068,
             "includes": [
@@ -418,7 +426,7 @@
           {
             "name": "libgcc-10-dev",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/05e07b275ad1178684b09859821539acb980a083",
+            "url": "https://snapshot-cloudflare.debian.org/file/05e07b275ad1178684b09859821539acb980a083",
             "sha256": "3b711374092b84e732c4e73cf33e02cff02e34a5f105eb6467de8d9038e4cd9d",
             "size": 2327620,
             "includes": [
@@ -431,7 +439,7 @@
           {
             "name": "binutils",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/86969679855773f13cf12f3bd0ccb69b1b445858",
+            "url": "https://snapshot-cloudflare.debian.org/file/86969679855773f13cf12f3bd0ccb69b1b445858",
             "sha256": "0b5c5b871029601a85131285d58e2f872e699d164ab157d9de8d2e081c234321",
             "size": 61240,
             "includes": [
@@ -444,7 +452,7 @@
           {
             "name": "binutils-x86-64-linux-gnu",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/0d9b6dbf4f2ad77522266d808e7da478e6a6210e",
+            "url": "https://snapshot-cloudflare.debian.org/file/0d9b6dbf4f2ad77522266d808e7da478e6a6210e",
             "sha256": "b71ad0ec4328fd5da01fbd060714dafb1471d68dbfd2f897ad890b2ecf50b204",
             "size": 1808556,
             "includes": [
@@ -457,7 +465,7 @@
           {
             "name": "binutils-common",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/661b65737b75f300518bdec8a1a77c8855050eb1",
+            "url": "https://snapshot-cloudflare.debian.org/file/661b65737b75f300518bdec8a1a77c8855050eb1",
             "sha256": "47cd7cb9bf37f657993a6ef2f24d4943ded5ef616d866f2d43bdf5e5b3abb6ea",
             "size": 2219548,
             "includes": [
@@ -470,7 +478,7 @@
           {
             "name": "libc6",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/84c5fd1eeabd70587ec248cd834edf6a59e8cc22",
+            "url": "https://snapshot-cloudflare.debian.org/file/84c5fd1eeabd70587ec248cd834edf6a59e8cc22",
             "sha256": "05f7264da867b37f4c5ce49266b558ea1e81e05a9464f623152fca70f3550282",
             "size": 2822708,
             "includes": [
@@ -487,7 +495,7 @@
           {
             "name": "libc6-dev",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/093848befe7de904c77d6b3db37a4d0d810e8110",
+            "url": "https://snapshot-cloudflare.debian.org/file/093848befe7de904c77d6b3db37a4d0d810e8110",
             "sha256": "e7f7b45d9c5cfcf37609f0b6efd3c645272c812144703af89dfd32218fcb0fd3",
             "size": 2361268,
             "includes": [
@@ -515,7 +523,7 @@
           {
             "name": "libc-dev-bin",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/617a0a11baeca534720d745e54911b00d79672da",
+            "url": "https://snapshot-cloudflare.debian.org/file/617a0a11baeca534720d745e54911b00d79672da",
             "sha256": "289800bcbc9e3f2718c2e13e4f2c90f15843ffcf46b26d95a15b276fe2f9ac87",
             "size": 276472,
             "includes": [
@@ -528,7 +536,7 @@
           {
             "name": "linux-libc-dev",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/49bd3725ea578f59ac6a4425b7ae96671cbf0d3a",
+            "url": "https://snapshot-cloudflare.debian.org/file/49bd3725ea578f59ac6a4425b7ae96671cbf0d3a",
             "sha256": "e3be603bd12377bb90fcfb0f2048ca3a81c886e49d6f09945b82159d1c54f7b2",
             "size": 1755736,
             "includes": [
@@ -541,7 +549,7 @@
           {
             "name": "libstdc++-10-dev",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/275a115b3af7f2199d603dfe438dda40eb85441b",
+            "url": "https://snapshot-cloudflare.debian.org/file/275a115b3af7f2199d603dfe438dda40eb85441b",
             "sha256": "20b1f56863dcc5f187d6cb53b2aa6149bd013be4ec67e10c2c31a22fda619a01",
             "size": 1741436,
             "includes": [
@@ -554,7 +562,7 @@
           {
             "name": "libgomp1",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/855f73e203af87b85693b43b807f0ba1d6bb410e",
+            "url": "https://snapshot-cloudflare.debian.org/file/855f73e203af87b85693b43b807f0ba1d6bb410e",
             "sha256": "4530c95aefa48e33fd8cf4acbe5c4b559dbe7bdf4c56469986c83a203982cef1",
             "size": 99912,
             "includes": [
@@ -567,7 +575,7 @@
           {
             "name": "libasan6",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/c36a91bde5ce3002636baf5793dd00844bf5f9fb",
+            "url": "https://snapshot-cloudflare.debian.org/file/c36a91bde5ce3002636baf5793dd00844bf5f9fb",
             "sha256": "572bf4571970c35bbebb6d3fdb7f2a5fbb02f3f07e86d791c7a211d84df999e5",
             "size": 2065276,
             "includes": [
@@ -580,7 +588,7 @@
           {
             "name": "libubsan1",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/48b1a996b724a86b8ef929d9236e2a0ffd53c2de",
+            "url": "https://snapshot-cloudflare.debian.org/file/48b1a996b724a86b8ef929d9236e2a0ffd53c2de",
             "sha256": "9435da9b51aba0f9b128ccf3e80cc1e8233aa6b816d7bddd5688ca6c4afb6e4d",
             "size": 777140,
             "includes": [
@@ -593,7 +601,7 @@
           {
             "name": "libtsan0",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/15bfb8bd13545df4cc17fcb8f42f85dd106facf5",
+            "url": "https://snapshot-cloudflare.debian.org/file/15bfb8bd13545df4cc17fcb8f42f85dd106facf5",
             "sha256": "4ea9ce5df578309538e684fcbca0c4403c6d7ca01b3f44868829e98a55548e2a",
             "size": 2000324,
             "includes": [
@@ -606,7 +614,7 @@
           {
             "name": "liblsan0",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/d066e37e66ca023db517f2c28c3715cbf1cca84f",
+            "url": "https://snapshot-cloudflare.debian.org/file/d066e37e66ca023db517f2c28c3715cbf1cca84f",
             "sha256": "6b5853688bb6d6bb9050d79ab732c751aa3ac7a5ed2404f7a6b53e7d4499bddc",
             "size": 828140,
             "includes": [
@@ -619,7 +627,7 @@
           {
             "name": "libitm1",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/89b8686f228ff3d923aa9c9b3ab1a2137c5f30f0",
+            "url": "https://snapshot-cloudflare.debian.org/file/89b8686f228ff3d923aa9c9b3ab1a2137c5f30f0",
             "sha256": "fa1596ec64610463b0f805fe5aa7e2537682c1c77f1e08335456bfc36766c259",
             "size": 25776,
             "includes": [
@@ -632,7 +640,7 @@
           {
             "name": "libquadmath0",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/883df9ce130abb6980c868faa523b1a6ee3200ab",
+            "url": "https://snapshot-cloudflare.debian.org/file/883df9ce130abb6980c868faa523b1a6ee3200ab",
             "sha256": "a9a5e1f53b7e27a3f2b8388929bb622d3c6c35a4e42ac166697444e5ed662fd5",
             "size": 145208,
             "includes": [
@@ -645,7 +653,7 @@
           {
             "name": "libcc1-0",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/cd65f4ea08f42770df56463801786dc92f0a2787",
+            "url": "https://snapshot-cloudflare.debian.org/file/cd65f4ea08f42770df56463801786dc92f0a2787",
             "sha256": "762808789cccba7d6bc5baa369b0e230ca716c623d51a7ebde4ad06938ce81f6",
             "size": 46952,
             "includes": [
@@ -658,7 +666,7 @@
           {
             "name": "libbinutils",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/45a0223fdddd51826f1772e7d6ade0b7b6375ffd",
+            "url": "https://snapshot-cloudflare.debian.org/file/45a0223fdddd51826f1772e7d6ade0b7b6375ffd",
             "sha256": "3f7c5bdaeab9446c8e3e282a61e160a78c426b69c5203f2d8a19037c5bf3b4eb",
             "size": 569960,
             "includes": [
@@ -671,7 +679,7 @@
           {
             "name": "libctf0",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/f00d871778fdd80dded153455e1e0694ac67ff8f",
+            "url": "https://snapshot-cloudflare.debian.org/file/f00d871778fdd80dded153455e1e0694ac67ff8f",
             "sha256": "192c1631903259e6770b2f09dcab982f55497b770fe76d6c4febadfbb0be1318",
             "size": 53204,
             "includes": [
@@ -684,7 +692,7 @@
           {
             "name": "libctf-nobfd0",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/a04ab9907a8623ab812fb052c717fcee641ea412",
+            "url": "https://snapshot-cloudflare.debian.org/file/a04ab9907a8623ab812fb052c717fcee641ea412",
             "sha256": "74bbaddb02d19e6ccb331819087aa02e94ded72e93294c51e3ba3c29dbcd9a2b",
             "size": 110224,
             "includes": [
@@ -697,7 +705,7 @@
           {
             "name": "libgmp10",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/a4f3916c342cd7087732088c0cb2db58456d804f",
+            "url": "https://snapshot-cloudflare.debian.org/file/a4f3916c342cd7087732088c0cb2db58456d804f",
             "sha256": "fc117ccb084a98d25021f7e01e4dfedd414fa2118fdd1e27d2d801d7248aebbc",
             "size": 563308,
             "includes": [
@@ -710,7 +718,7 @@
           {
             "name": "libmpfr6",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/2d4f38aafd9429b0f084ef667e00ea9fe37a47f2",
+            "url": "https://snapshot-cloudflare.debian.org/file/2d4f38aafd9429b0f084ef667e00ea9fe37a47f2",
             "sha256": "5d26306d12a45a8a03dca473490d56a765b58d61b53146c1c7784903cf59c45d",
             "size": 2012488,
             "includes": [
@@ -723,7 +731,7 @@
           {
             "name": "libmpc3",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/470b560dc8d6c26aca30a6872c1575a89e024520",
+            "url": "https://snapshot-cloudflare.debian.org/file/470b560dc8d6c26aca30a6872c1575a89e024520",
             "sha256": "8ba77ec6878d3f5e9ebec240e9a2a867325ae47c0d728cfcc4c90830f903a3bc",
             "size": 44992,
             "includes": [
@@ -736,7 +744,7 @@
           {
             "name": "libisl23",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/ae239e0a580fb1d6a132cbe436a26134d5375e8f",
+            "url": "https://snapshot-cloudflare.debian.org/file/ae239e0a580fb1d6a132cbe436a26134d5375e8f",
             "sha256": "41eeaf9557571044f75b31730c05c22df3039d3152afd27b9fd33206f2fd5f7e",
             "size": 676376,
             "includes": [
@@ -749,7 +757,7 @@
           {
             "name": "libzstd1",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/649d60bc71ea1c64c7cc1e021698fcbf6d3de8cc",
+            "url": "https://snapshot-cloudflare.debian.org/file/649d60bc71ea1c64c7cc1e021698fcbf6d3de8cc",
             "sha256": "5dcadfbb743bfa1c1c773bff91c018f835e8e8c821d423d3836f3ab84773507b",
             "size": 318644,
             "includes": [
@@ -762,7 +770,7 @@
           {
             "name": "libcrypt1",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/f1e882c53ef17beb9f3fbcb910248bb32fc06fdf",
+            "url": "https://snapshot-cloudflare.debian.org/file/f1e882c53ef17beb9f3fbcb910248bb32fc06fdf",
             "sha256": "f617952df0c57b4ee039448e3941bccd3f97bfff71e9b0f87ca6dae15cb3f5ef",
             "size": 87504,
             "includes": [
@@ -779,7 +787,7 @@
           {
             "name": "libcrypt-dev",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/bbda5acecb192cef8faa9bee04004e4ed195482e",
+            "url": "https://snapshot-cloudflare.debian.org/file/bbda5acecb192cef8faa9bee04004e4ed195482e",
             "sha256": "8b04bf00b8c43360d9ba3adec209db290168ba3526d4aef3175fb84372b1bebf",
             "size": 104120,
             "includes": [
@@ -795,7 +803,7 @@
           {
             "name": "libnsl2",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/d2e24e17335facc26fbdf9a1847103a5ae703eae",
+            "url": "https://snapshot-cloudflare.debian.org/file/d2e24e17335facc26fbdf9a1847103a5ae703eae",
             "sha256": "c0d83437fdb016cb289436f49f28a36be44b3e8f1f2498c7e3a095f709c0d6f8",
             "size": 39480,
             "includes": [
@@ -808,7 +816,7 @@
           {
             "name": "libnsl-dev",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/0217507413fd43b92775c77adc40baa27a234443",
+            "url": "https://snapshot-cloudflare.debian.org/file/0217507413fd43b92775c77adc40baa27a234443",
             "sha256": "bb81a188c119cd7fdebae723cbc95887b6c549b2fe4fb7e268a9c8846444da99",
             "size": 66436,
             "includes": [
@@ -821,7 +829,7 @@
           {
             "name": "libtirpc3",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/97a5c667820fe3ae8df0da0f14ca34136ea8841c",
+            "url": "https://snapshot-cloudflare.debian.org/file/97a5c667820fe3ae8df0da0f14ca34136ea8841c",
             "sha256": "86b216d59b6efcd07d56d14b8f4281d5c47f24e9c962f46bbaf02fce762c5e6a",
             "size": 84072,
             "includes": [
@@ -838,7 +846,7 @@
           {
             "name": "libtirpc-dev",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/9a2eb859a43587c419b80b5276ea3a92332f249f",
+            "url": "https://snapshot-cloudflare.debian.org/file/9a2eb859a43587c419b80b5276ea3a92332f249f",
             "sha256": "6983131dbb8568e55d80ba68fe2dbf60ed60c5e7cf99421374d7055932eba411",
             "size": 190740,
             "includes": [
@@ -854,7 +862,7 @@
           {
             "name": "libstdc++6",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/42e21c88d004a132a073a2c56934370eaab32de2",
+            "url": "https://snapshot-cloudflare.debian.org/file/42e21c88d004a132a073a2c56934370eaab32de2",
             "sha256": "5c155c58935870bf3b4bfe769116841c0d286a74f59eccfd5645693ac23f06b1",
             "size": 492540,
             "includes": [
@@ -867,7 +875,7 @@
           {
             "name": "libgcc-s1",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/d6a30a2c427e823fcac253c242e4272401cc61a6",
+            "url": "https://snapshot-cloudflare.debian.org/file/d6a30a2c427e823fcac253c242e4272401cc61a6",
             "sha256": "e478f2709d8474165bb664de42e16950c391f30eaa55bc9b3573281d83a29daf",
             "size": 41400,
             "includes": [
@@ -884,7 +892,7 @@
           {
             "name": "libatomic1",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/77edad85f7cdcdcb761cb35f0592eeac090067e8",
+            "url": "https://snapshot-cloudflare.debian.org/file/77edad85f7cdcdcb761cb35f0592eeac090067e8",
             "sha256": "e8f1d04653698ab185c1144f35f905a1de87571c12ea630b65be669a2823d8c7",
             "size": 9008,
             "includes": [
@@ -897,7 +905,7 @@
           {
             "name": "make",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/8ac97afe952bebb6aef2960a68ded4b26435e310",
+            "url": "https://snapshot-cloudflare.debian.org/file/8ac97afe952bebb6aef2960a68ded4b26435e310",
             "sha256": "54d832703f916d887d9f1693f1e7849995b7cfb86ccd3939e667c98b2dd52cee",
             "size": 395960,
             "includes": [
@@ -910,7 +918,7 @@
           {
             "name": "pkgconf",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/7053b5ffd4d5a717807c26834eab70bf3714769c",
+            "url": "https://snapshot-cloudflare.debian.org/file/7053b5ffd4d5a717807c26834eab70bf3714769c",
             "sha256": "aaa47aa5db42c7b7b52246b3dc9456cc865faa8f726cbb58b94f81a1d3691075",
             "size": 41888,
             "includes": [
@@ -923,7 +931,7 @@
           {
             "name": "libpkgconf3",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/e2672ff5d6218a94ae90aa27148f9e0d9cc8e265",
+            "url": "https://snapshot-cloudflare.debian.org/file/e2672ff5d6218a94ae90aa27148f9e0d9cc8e265",
             "sha256": "ec3eaa7729399618482c11064f0c15d5d6d41186d0d4fa43fa04ace12e9be015",
             "size": 35220,
             "includes": [
@@ -936,7 +944,7 @@
           {
             "name": "nasm",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/bf9bdfc6ad4db6ba30be61a6f94ebb56b18117c0",
+            "url": "https://snapshot-cloudflare.debian.org/file/bf9bdfc6ad4db6ba30be61a6f94ebb56b18117c0",
             "sha256": "c860caec653b865d5b83359452d97b11f1b3ba5b18b07cac554cf72550b3bfc9",
             "size": 420828,
             "includes": [
@@ -949,7 +957,7 @@
           {
             "name": "libgmp-dev",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/84eb31612b531e1f02f6bd3db40d33dfef71c904",
+            "url": "https://snapshot-cloudflare.debian.org/file/84eb31612b531e1f02f6bd3db40d33dfef71c904",
             "sha256": "500dc89f80630f821956b27eaac69765a0c3189a7b1a5892c84594a7bed5a99e",
             "size": 642656,
             "includes": [
@@ -962,7 +970,7 @@
           {
             "name": "libmpfr-dev",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/e6e5ad88fb8aa9d96b06c085c3c9d6ac6dd9eaa2",
+            "url": "https://snapshot-cloudflare.debian.org/file/e6e5ad88fb8aa9d96b06c085c3c9d6ac6dd9eaa2",
             "sha256": "c802a5af0e2eac0d12c16f74727c77635b8778f819e967343c73c20a245ac176",
             "size": 252172,
             "includes": [
@@ -975,7 +983,7 @@
           {
             "name": "libmpc-dev",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/b8360fac40d420fbf77c3b152d4723b6c5a18a79",
+            "url": "https://snapshot-cloudflare.debian.org/file/b8360fac40d420fbf77c3b152d4723b6c5a18a79",
             "sha256": "1855b422e2f1fe466b34ab6c3e7f473c5f98412e32d616af52042b7868d7bfe4",
             "size": 56740,
             "includes": [
@@ -988,7 +996,7 @@
           {
             "name": "bison",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/e1071c3dfa6007de6d19b499ff04aee2331f3403",
+            "url": "https://snapshot-cloudflare.debian.org/file/e1071c3dfa6007de6d19b499ff04aee2331f3403",
             "sha256": "f33665f8059a8d161bc4c49be4888316b095bd2054e7bbacfaa2d1184409e6a5",
             "size": 1104224,
             "includes": [
@@ -1001,7 +1009,7 @@
           {
             "name": "flex",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/368960dbd092b6714cee4086701b44505bb64dbc",
+            "url": "https://snapshot-cloudflare.debian.org/file/368960dbd092b6714cee4086701b44505bb64dbc",
             "sha256": "6e356fec04533fb809a1d332ac74cd5f10e86841694e2fde69fcb1ef35ecbde5",
             "size": 440488,
             "includes": [
@@ -1014,7 +1022,7 @@
           {
             "name": "libfl-dev",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/d08e8a7d5901c4dad3c68adc961b4d833108634c",
+            "url": "https://snapshot-cloudflare.debian.org/file/d08e8a7d5901c4dad3c68adc961b4d833108634c",
             "sha256": "6ec5c974d05848d9330eb41bf9c245f927b3330661577bc9382f0c5f96466a43",
             "size": 104472,
             "includes": [
@@ -1027,7 +1035,7 @@
           {
             "name": "bash",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/ae8955dd3999ac1c80f93a699d792607284a23d1",
+            "url": "https://snapshot-cloudflare.debian.org/file/ae8955dd3999ac1c80f93a699d792607284a23d1",
             "sha256": "f702ef058e762d7208a9c83f6f6bbf02645533bfd615c54e8cdcce842cd57377",
             "size": 1416508,
             "includes": [
@@ -1044,7 +1052,7 @@
           {
             "name": "gawk",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/1e58d7b2c73f83fa68346f884bf80298888d9aee",
+            "url": "https://snapshot-cloudflare.debian.org/file/1e58d7b2c73f83fa68346f884bf80298888d9aee",
             "sha256": "ed9242b36b72261b53111bf7d640759e2b5258187ac73f3e6431cbf34b6d7ad2",
             "size": 604580,
             "includes": [
@@ -1057,7 +1065,7 @@
           {
             "name": "diffutils",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/2809830d183aec10c1845bf28f412604da95d1ac",
+            "url": "https://snapshot-cloudflare.debian.org/file/2809830d183aec10c1845bf28f412604da95d1ac",
             "sha256": "3928c253d4086e2ea0621c5b384d6f9cff4a58fd2c2f27467badccba2cd9875a",
             "size": 373248,
             "includes": [
@@ -1070,7 +1078,7 @@
           {
             "name": "libelf-dev",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/ba48cbdce5891409ad57fef5e7d72bd76504f4ef",
+            "url": "https://snapshot-cloudflare.debian.org/file/ba48cbdce5891409ad57fef5e7d72bd76504f4ef",
             "sha256": "9b711a3a40b65a3ab435509bc0608d3ac3526744ad9ccbc28cad38e8bce794db",
             "size": 75580,
             "includes": [
@@ -1083,7 +1091,7 @@
           {
             "name": "zlib1g-dev",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/1de217f573bc08c4dc1f34b35e99f9a185547d2c",
+            "url": "https://snapshot-cloudflare.debian.org/file/1de217f573bc08c4dc1f34b35e99f9a185547d2c",
             "sha256": "f49fc849870c4e64fed2794722841ee950c1788f7fe90b3a091e6a098a46cd33",
             "size": 191260,
             "includes": [
@@ -1099,7 +1107,7 @@
           {
             "name": "libssl-dev",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/850c0757f99937da2d26adb23e7276f727590133",
+            "url": "https://snapshot-cloudflare.debian.org/file/850c0757f99937da2d26adb23e7276f727590133",
             "sha256": "56aab36e214954ff19e55cb7ebc96921ebd6387c266c906649ad909933d455b7",
             "size": 1820404,
             "includes": [
@@ -1112,7 +1120,7 @@
           {
             "name": "openssl",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/9fd8f941ae5a3f15a264e394342e2271306216f9",
+            "url": "https://snapshot-cloudflare.debian.org/file/9fd8f941ae5a3f15a264e394342e2271306216f9",
             "sha256": "04873d74cbe86bad3a9901f6e57f1150040eba9891b443c5c975a72a97238e35",
             "size": 859144,
             "includes": [
@@ -1130,7 +1138,7 @@
           {
             "name": "perl-base",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/ae292e4ca556772afd0d4f4266f2133e3f9dd97d",
+            "url": "https://snapshot-cloudflare.debian.org/file/ae292e4ca556772afd0d4f4266f2133e3f9dd97d",
             "sha256": "94c6299552866aadc58acb8ec5111a74b17bcb453f6e2f45ea5f7c4f42580d13",
             "size": 1628460,
             "includes": [
@@ -1143,7 +1151,7 @@
           {
             "name": "tar",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/a81ce1e8b5b5c3089c559db0c9b23bca3ad5f0c7",
+            "url": "https://snapshot-cloudflare.debian.org/file/a81ce1e8b5b5c3089c559db0c9b23bca3ad5f0c7",
             "sha256": "41c9c31f67a76b3532036f09ceac1f40a9224f1680395d120a8b24eae60dd54a",
             "size": 846996,
             "includes": [
@@ -1160,7 +1168,7 @@
           {
             "name": "cpio",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/add081fbaf69d44d5ad1c3360779b39b0e601588",
+            "url": "https://snapshot-cloudflare.debian.org/file/add081fbaf69d44d5ad1c3360779b39b0e601588",
             "sha256": "20e99248f16d78b52095f29f60e203cbff26871411788e22a5ff4c934e79ab40",
             "size": 244864,
             "includes": [
@@ -1177,7 +1185,7 @@
           {
             "name": "gzip",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/3ba689d8b4639b9088a0bb32b4b6d41f178bd0f0",
+            "url": "https://snapshot-cloudflare.debian.org/file/3ba689d8b4639b9088a0bb32b4b6d41f178bd0f0",
             "sha256": "34c4c773e2a7600ea3ed0bec0b6931ae5b7de5741bf260cacc55b1a2b92e008d",
             "size": 131996,
             "includes": [
@@ -1194,7 +1202,7 @@
           {
             "name": "libgmpxx4ldbl",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/c58522e0d1175bbeb218dae5fb6c09e3c26a2f96",
+            "url": "https://snapshot-cloudflare.debian.org/file/c58522e0d1175bbeb218dae5fb6c09e3c26a2f96",
             "sha256": "687a7fef6b90181382cea4eba80843796566d78c6a00ff79014cd9679a2708ab",
             "size": 337504,
             "includes": [
@@ -1207,7 +1215,7 @@
           {
             "name": "m4",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/e7b41b5a8ab83aff89d50be7e1c7419a45cf534d",
+            "url": "https://snapshot-cloudflare.debian.org/file/e7b41b5a8ab83aff89d50be7e1c7419a45cf534d",
             "sha256": "3f8c1eb408d0a4cb4db7b2092f7aaced5bd2956514a91b06636ed621eab2e4ed",
             "size": 203532,
             "includes": [
@@ -1220,7 +1228,7 @@
           {
             "name": "libfl2",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/73df7e6dc4d3ae0be63632f942e621181ec5c9e2",
+            "url": "https://snapshot-cloudflare.debian.org/file/73df7e6dc4d3ae0be63632f942e621181ec5c9e2",
             "sha256": "f4213b29b04ccaa13a7a2bc001ef4156c8fb31fc8a1fca6dc7a490fef21092cb",
             "size": 103188,
             "includes": [
@@ -1233,7 +1241,7 @@
           {
             "name": "libtinfo6",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/ae1b7e29d4a2227d933bfb9cdee841166a407ef6",
+            "url": "https://snapshot-cloudflare.debian.org/file/ae1b7e29d4a2227d933bfb9cdee841166a407ef6",
             "sha256": "96ed58b8fd656521e08549c763cd18da6cff1b7801a3a22f29678701a95d7e7b",
             "size": 341728,
             "includes": [
@@ -1250,7 +1258,7 @@
           {
             "name": "debianutils",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/97bb21bc833b1a79e8da5ba975de99e0a73daede",
+            "url": "https://snapshot-cloudflare.debian.org/file/97bb21bc833b1a79e8da5ba975de99e0a73daede",
             "sha256": "83d21669c5957e3eaee20096a7d8c596bd07f57f1e95dc74f192b3fb7bb2e6a9",
             "size": 101160,
             "includes": [
@@ -1267,7 +1275,7 @@
           {
             "name": "libreadline8",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/80110cb2e6553b951a5bfb86f62fa0c4e3b27ccc",
+            "url": "https://snapshot-cloudflare.debian.org/file/80110cb2e6553b951a5bfb86f62fa0c4e3b27ccc",
             "sha256": "162ba9fdcde81b5502953ed4d84b24e8ad4e380bbd02990ab1a0e3edffca3c22",
             "size": 168612,
             "includes": [
@@ -1284,7 +1292,7 @@
           {
             "name": "libsigsegv2",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/55a1c4ba7270a28ca255edc6475d7c8538e071cd",
+            "url": "https://snapshot-cloudflare.debian.org/file/55a1c4ba7270a28ca255edc6475d7c8538e071cd",
             "sha256": "c56a7108e1c6dca27b4db9cce5c7c2b0c9d961b3572a1d1fe89058388401bd2b",
             "size": 34804,
             "includes": [
@@ -1297,7 +1305,7 @@
           {
             "name": "libelf1",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/bd3342d79cb41e2e84d720af93164b4a2f841016",
+            "url": "https://snapshot-cloudflare.debian.org/file/bd3342d79cb41e2e84d720af93164b4a2f841016",
             "sha256": "e1ad132d502b255023c222d0cae1d02ca941f6b68fd0e9b908c6004cc326592c",
             "size": 165284,
             "includes": [
@@ -1310,7 +1318,7 @@
           {
             "name": "zlib1g",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/ee62041eae704985da606bf5b5bf2cf9b7fb2cb4",
+            "url": "https://snapshot-cloudflare.debian.org/file/ee62041eae704985da606bf5b5bf2cf9b7fb2cb4",
             "sha256": "03d2ab2174af76df6f517b854b77460fbdafc3dac0dca979317da67538159a3e",
             "size": 91420,
             "includes": [
@@ -1327,7 +1335,7 @@
           {
             "name": "libssl1.1",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/975578b8e6cb8a0eb0734f34f3fa59e5507d9053",
+            "url": "https://snapshot-cloudflare.debian.org/file/975578b8e6cb8a0eb0734f34f3fa59e5507d9053",
             "sha256": "aadf8b4b197335645b230c2839b4517aa444fd2e8f434e5438c48a18857988f7",
             "size": 1565664,
             "includes": [
@@ -1340,7 +1348,7 @@
           {
             "name": "libacl1",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/0e79fabcaac1fcc09c7200ccd99aa39b983a8a33",
+            "url": "https://snapshot-cloudflare.debian.org/file/0e79fabcaac1fcc09c7200ccd99aa39b983a8a33",
             "sha256": "aa18d721be8aea50fbdb32cd9a319cb18a3f111ea6ad17399aa4ba9324c8e26a",
             "size": 31140,
             "includes": [
@@ -1353,7 +1361,7 @@
           {
             "name": "libselinux1",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/abc198eb94eaa9796489271276179f28b34cc9ce",
+            "url": "https://snapshot-cloudflare.debian.org/file/abc198eb94eaa9796489271276179f28b34cc9ce",
             "sha256": "339f5ede10500c16dd7192d73169c31c4b27ab12130347275f23044ec8c7d897",
             "size": 88124,
             "includes": [
@@ -1370,7 +1378,7 @@
           {
             "name": "libpcre2-8-0",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/1a4b395afee0b6dc98d866473ff479234722ebac",
+            "url": "https://snapshot-cloudflare.debian.org/file/1a4b395afee0b6dc98d866473ff479234722ebac",
             "sha256": "ee192c8d22624eb9d0a2ae95056bad7fb371e5abc17e23e16b1de3ddb17a1064",
             "size": 247784,
             "includes": [
@@ -1986,7 +1994,7 @@
       {
         "name": "locales",
         "archive": "deb",
-        "url": "https://snapshot.debian.org/file/2f68174e46510b3ae55ec9e635dc5f14aa1ce877",
+        "url": "https://snapshot-cloudflare.debian.org/file/2f68174e46510b3ae55ec9e635dc5f14aa1ce877",
         "sha256": "2fbcaa13aebe8d95190f9a9c490a8ffb11ed703fce21beaba9cdfaa41e9105c9",
         "size": 4086564,
         "includes": [
@@ -1999,7 +2007,7 @@
       {
         "name": "libc-bin",
         "archive": "deb",
-        "url": "https://snapshot.debian.org/file/ae5c4145046fb948a8362e98457194c791997bbb",
+        "url": "https://snapshot-cloudflare.debian.org/file/ae5c4145046fb948a8362e98457194c791997bbb",
         "sha256": "f6335f60b75d564649ad2bb8f5f46900c3f3908ce6b7aff9f226620e96e0eba6",
         "size": 829196,
         "includes": [
@@ -2016,7 +2024,7 @@
       {
         "name": "ncurses-base",
         "archive": "deb",
-        "url": "https://snapshot.debian.org/file/291508a98f4c9c675a0fc4ba77c7a4659e4de7b6",
+        "url": "https://snapshot-cloudflare.debian.org/file/291508a98f4c9c675a0fc4ba77c7a4659e4de7b6",
         "sha256": "a55a5f94299448279da6a6c2031a9816dc768cd300668ff82ecfc6480bbfc83d",
         "size": 271888,
         "includes": [
@@ -2047,7 +2055,7 @@
           {
             "name": "git",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/fba62b974e4849fabe61304fd8224302eddd6e99",
+            "url": "https://snapshot-cloudflare.debian.org/file/fba62b974e4849fabe61304fd8224302eddd6e99",
             "sha256": "ddc8eb5da311dbf0ecfe4bd4da5f539aeecec22865828538b5c86039af2eca8c",
             "size": 5517564,
             "includes": [
@@ -2068,7 +2076,7 @@
           {
             "name": "libcurl3-gnutls",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/397e144db2194fbfe9f143e5408c861d2534a101",
+            "url": "https://snapshot-cloudflare.debian.org/file/397e144db2194fbfe9f143e5408c861d2534a101",
             "sha256": "c0e4ecc494290b6859484ea0e502fa608602ec5101e4139524972d46575b8ca3",
             "size": 343628,
             "includes": [
@@ -2081,7 +2089,7 @@
           {
             "name": "libpcre2-8-0",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/1a4b395afee0b6dc98d866473ff479234722ebac",
+            "url": "https://snapshot-cloudflare.debian.org/file/1a4b395afee0b6dc98d866473ff479234722ebac",
             "sha256": "ee192c8d22624eb9d0a2ae95056bad7fb371e5abc17e23e16b1de3ddb17a1064",
             "size": 247784,
             "includes": [
@@ -2094,7 +2102,7 @@
           {
             "name": "zlib1g",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/ee62041eae704985da606bf5b5bf2cf9b7fb2cb4",
+            "url": "https://snapshot-cloudflare.debian.org/file/ee62041eae704985da606bf5b5bf2cf9b7fb2cb4",
             "sha256": "03d2ab2174af76df6f517b854b77460fbdafc3dac0dca979317da67538159a3e",
             "size": 91420,
             "includes": [
@@ -2107,7 +2115,7 @@
           {
             "name": "libbrotli1",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/15ff02681e307e8736fc751171a35fea930ca287",
+            "url": "https://snapshot-cloudflare.debian.org/file/15ff02681e307e8736fc751171a35fea930ca287",
             "sha256": "65ca7d8b03e9dac09c5d544a89dd52d1aeb74f6a19583d32e4ff5f0c77624c24",
             "size": 278652,
             "includes": [
@@ -2120,7 +2128,7 @@
           {
             "name": "libgnutls30",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/fab637359664ae2e58ec9d207a9bbd3651d418a1",
+            "url": "https://snapshot-cloudflare.debian.org/file/fab637359664ae2e58ec9d207a9bbd3651d418a1",
             "sha256": "cdfacece6f69c9eeecd509c7c44e1d5b47e09ad5e48f732ae151ded1afce45b4",
             "size": 1340088,
             "includes": [
@@ -2133,7 +2141,7 @@
           {
             "name": "libhogweed6",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/2c4db89d68028a6a14ce824d2e934627569b0b5e",
+            "url": "https://snapshot-cloudflare.debian.org/file/2c4db89d68028a6a14ce824d2e934627569b0b5e",
             "sha256": "6aab2e892cdb2dfba45707601bc6c3b19aa228f70ae5841017f14c3b0ca3d22f",
             "size": 320468,
             "includes": [
@@ -2146,7 +2154,7 @@
           {
             "name": "libnettle8",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/fd9bc0e24d3eec3ee3cb654954c5d3bbc908e1c2",
+            "url": "https://snapshot-cloudflare.debian.org/file/fd9bc0e24d3eec3ee3cb654954c5d3bbc908e1c2",
             "sha256": "e4f8ec31ed14518b241eb7b423ad5ed3f4a4e8ac50aae72c9fd475c569582764",
             "size": 270376,
             "includes": [
@@ -2159,7 +2167,7 @@
           {
             "name": "libidn2-0",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/28c73176d48e3641cce3bfa546fb34e107a9841a",
+            "url": "https://snapshot-cloudflare.debian.org/file/28c73176d48e3641cce3bfa546fb34e107a9841a",
             "sha256": "cb80cd769171537bafbb4a16c12ec427065795946b3415781bc9792e92d60b59",
             "size": 86108,
             "includes": [
@@ -2172,7 +2180,7 @@
           {
             "name": "libunistring2",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/b12c66bb3d472bf9debf50d358e4f79cebd01b81",
+            "url": "https://snapshot-cloudflare.debian.org/file/b12c66bb3d472bf9debf50d358e4f79cebd01b81",
             "sha256": "654433ad02d3a8b05c1683c6c29a224500bf343039c34dcec4e5e9515345e3d4",
             "size": 379316,
             "includes": [
@@ -2185,7 +2193,7 @@
           {
             "name": "libp11-kit0",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/09b7ce8e488ef6264442cbf96fe91b6d77cd684a",
+            "url": "https://snapshot-cloudflare.debian.org/file/09b7ce8e488ef6264442cbf96fe91b6d77cd684a",
             "sha256": "bfef5f31ee1c730e56e16bb62cc5ff8372185106c75bf1ed1756c96703019457",
             "size": 336536,
             "includes": [
@@ -2198,7 +2206,7 @@
           {
             "name": "libffi7",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/f85bde07a2e74e16eb33956ad40beeac292db8e4",
+            "url": "https://snapshot-cloudflare.debian.org/file/f85bde07a2e74e16eb33956ad40beeac292db8e4",
             "sha256": "30ca89bfddae5fa6e0a2a044f22b6e50cd17c4bc6bc850c579819aeab7101f0f",
             "size": 23096,
             "includes": [
@@ -2211,7 +2219,7 @@
           {
             "name": "libtasn1-6",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/3862009e6f7f14aaa1bfed4779d1a177666cdcc0",
+            "url": "https://snapshot-cloudflare.debian.org/file/3862009e6f7f14aaa1bfed4779d1a177666cdcc0",
             "sha256": "6ebb579337cdc9d6201237a66578425a7a221db622524354e27c0c1bcb6dd7ca",
             "size": 54908,
             "includes": [
@@ -2224,7 +2232,7 @@
           {
             "name": "libgssapi-krb5-2",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/472f8bd751e1c76a193a8ef61ee559ad235ebf8c",
+            "url": "https://snapshot-cloudflare.debian.org/file/472f8bd751e1c76a193a8ef61ee559ad235ebf8c",
             "sha256": "f7edf1381e11c3ff63f2a6669101c09b2d0b0c56c782bd3b3b60bd02cacb0066",
             "size": 165652,
             "includes": [
@@ -2237,7 +2245,7 @@
           {
             "name": "libcom-err2",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/4bbdad0d3dcb1f4c82b4f8f4a055b170bd258438",
+            "url": "https://snapshot-cloudflare.debian.org/file/4bbdad0d3dcb1f4c82b4f8f4a055b170bd258438",
             "sha256": "d478f132871f4ab8352d39becf936d0ad74db905398bf98465d8fe3da6fb1126",
             "size": 74208,
             "includes": [
@@ -2250,7 +2258,7 @@
           {
             "name": "libk5crypto3",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/74286a9c42a8c8a17fa68b6acc5048d460f6ae91",
+            "url": "https://snapshot-cloudflare.debian.org/file/74286a9c42a8c8a17fa68b6acc5048d460f6ae91",
             "sha256": "51b242c8423244fd661cdc91213aa870998e29d078930f303d5881537ae4f15e",
             "size": 114232,
             "includes": [
@@ -2263,7 +2271,7 @@
           {
             "name": "libkrb5support0",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/2c58a0e192e1c9688a3d7fe70e1b4b62b1ce3c77",
+            "url": "https://snapshot-cloudflare.debian.org/file/2c58a0e192e1c9688a3d7fe70e1b4b62b1ce3c77",
             "sha256": "5ef1bac55f8e8f0736ee554429c77c2cb7c0d03773d6b60a16b552c185aa490f",
             "size": 65664,
             "includes": [
@@ -2276,7 +2284,7 @@
           {
             "name": "libkrb5-3",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/24827990f852764d3119866ec0eb80375c2d194e",
+            "url": "https://snapshot-cloudflare.debian.org/file/24827990f852764d3119866ec0eb80375c2d194e",
             "sha256": "198cd5a8616a98464283ab46fce7f86c5bb807a51257881cce81b05cc1f6d5fe",
             "size": 363088,
             "includes": [
@@ -2289,7 +2297,7 @@
           {
             "name": "libkeyutils1",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/02835c832badc9faa0de150928432d55559d7797",
+            "url": "https://snapshot-cloudflare.debian.org/file/02835c832badc9faa0de150928432d55559d7797",
             "sha256": "f01060b434d8cad3c58d5811d2082389f11b3db8152657d6c22c1d298953f2a5",
             "size": 15444,
             "includes": [
@@ -2302,7 +2310,7 @@
           {
             "name": "libssl1.1",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/975578b8e6cb8a0eb0734f34f3fa59e5507d9053",
+            "url": "https://snapshot-cloudflare.debian.org/file/975578b8e6cb8a0eb0734f34f3fa59e5507d9053",
             "sha256": "aadf8b4b197335645b230c2839b4517aa444fd2e8f434e5438c48a18857988f7",
             "size": 1565664,
             "includes": [
@@ -2315,7 +2323,7 @@
           {
             "name": "libldap-2.4-2",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/50b49d46150b4bc419d48403d453e802d7475835",
+            "url": "https://snapshot-cloudflare.debian.org/file/50b49d46150b4bc419d48403d453e802d7475835",
             "sha256": "3d79ee84c42c1d1b58a6e0d7debc7e3c8444147b84412b8248a7789809bc3163",
             "size": 232196,
             "includes": [
@@ -2328,7 +2336,7 @@
           {
             "name": "libsasl2-2",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/e2f3d5f8fee77f1d67aae18b02c9dcfc3985288e",
+            "url": "https://snapshot-cloudflare.debian.org/file/e2f3d5f8fee77f1d67aae18b02c9dcfc3985288e",
             "sha256": "2e86ab7a3329aad4b7350a9b067fe8f80b680302f2f82d94f73f9bf075404460",
             "size": 105940,
             "includes": [
@@ -2341,7 +2349,7 @@
           {
             "name": "libsasl2-modules-db",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/b6f48d45c1a09b0f1575f72fa7724eeee2292e82",
+            "url": "https://snapshot-cloudflare.debian.org/file/b6f48d45c1a09b0f1575f72fa7724eeee2292e82",
             "sha256": "122bf3de4ca0ec873bc35bdde1f21ec9d91ace4f5245c3b1240e077f866e1ae9",
             "size": 69148,
             "includes": [
@@ -2354,7 +2362,7 @@
           {
             "name": "libdb5.3",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/c16f5e75eadff1e557b2802bdf1fadd54e631a9c",
+            "url": "https://snapshot-cloudflare.debian.org/file/c16f5e75eadff1e557b2802bdf1fadd54e631a9c",
             "sha256": "00b9e63e287f45300d4a4f59b6b88e25918443c932ae3e5845d5761ae193c530",
             "size": 686508,
             "includes": [
@@ -2367,7 +2375,7 @@
           {
             "name": "libnghttp2-14",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/64a4c60d2f7be918a89cb9117b44f96948c6f0e3",
+            "url": "https://snapshot-cloudflare.debian.org/file/64a4c60d2f7be918a89cb9117b44f96948c6f0e3",
             "sha256": "96c380d74b9600ee3c300773c60a7d56a78017ac4a0b98d70b52708c1c7e8fd9",
             "size": 77216,
             "includes": [
@@ -2380,7 +2388,7 @@
           {
             "name": "libpsl5",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/555ccc7dcf71706786f1c3435c73d2269572db5a",
+            "url": "https://snapshot-cloudflare.debian.org/file/555ccc7dcf71706786f1c3435c73d2269572db5a",
             "sha256": "d716f5b4346ec85bb728f4530abeb1da4a79f696c72d7f774c59ba127c202fa7",
             "size": 57324,
             "includes": [
@@ -2393,7 +2401,7 @@
           {
             "name": "librtmp1",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/529016adaf5f7b70271308d4a50070add2c10514",
+            "url": "https://snapshot-cloudflare.debian.org/file/529016adaf5f7b70271308d4a50070add2c10514",
             "sha256": "e1f69020dc2c466e421ec6a58406b643be8b5c382abf0f8989011c1d3df91c87",
             "size": 60824,
             "includes": [
@@ -2406,7 +2414,7 @@
           {
             "name": "libssh2-1",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/a4b86daf48ab7088289c7d7eb5e222adcae0257f",
+            "url": "https://snapshot-cloudflare.debian.org/file/a4b86daf48ab7088289c7d7eb5e222adcae0257f",
             "sha256": "4e8f5c1bce75c2006309e1dcb952675d5760c9f7445b20c8d57c14e760fe7e07",
             "size": 155648,
             "includes": [
@@ -2419,7 +2427,7 @@
           {
             "name": "libgcrypt20",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/85be32663cce25716eed04dccf5fa7cfbd762036",
+            "url": "https://snapshot-cloudflare.debian.org/file/85be32663cce25716eed04dccf5fa7cfbd762036",
             "sha256": "7a2e0eef8e0c37f03f3a5fcf7102a2e3dc70ba987f696ab71949f9abf36f35ef",
             "size": 563136,
             "includes": [
@@ -2432,7 +2440,7 @@
           {
             "name": "libgpg-error0",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/bea8fec0622a37e6d8822964d540d90f7063cd9d",
+            "url": "https://snapshot-cloudflare.debian.org/file/bea8fec0622a37e6d8822964d540d90f7063cd9d",
             "sha256": "16a507fb20cc58b5a524a0dc254a9cb1df02e1ce758a2d8abde0bc4a3c9b7c26",
             "size": 77536,
             "includes": [
@@ -2445,7 +2453,7 @@
           {
             "name": "libcrypt1",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/f1e882c53ef17beb9f3fbcb910248bb32fc06fdf",
+            "url": "https://snapshot-cloudflare.debian.org/file/f1e882c53ef17beb9f3fbcb910248bb32fc06fdf",
             "sha256": "f617952df0c57b4ee039448e3941bccd3f97bfff71e9b0f87ca6dae15cb3f5ef",
             "size": 87504,
             "includes": [
@@ -2458,7 +2466,7 @@
           {
             "name": "libgmp10",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/a4f3916c342cd7087732088c0cb2db58456d804f",
+            "url": "https://snapshot-cloudflare.debian.org/file/a4f3916c342cd7087732088c0cb2db58456d804f",
             "sha256": "fc117ccb084a98d25021f7e01e4dfedd414fa2118fdd1e27d2d801d7248aebbc",
             "size": 563308,
             "includes": [
@@ -2471,7 +2479,7 @@
           {
             "name": "perl-base",
             "archive": "deb",
-            "url": "https://snapshot.debian.org/file/ae292e4ca556772afd0d4f4266f2133e3f9dd97d",
+            "url": "https://snapshot-cloudflare.debian.org/file/ae292e4ca556772afd0d4f4266f2133e3f9dd97d",
             "sha256": "94c6299552866aadc58acb8ec5111a74b17bcb453f6e2f45ea5f7c4f42580d13",
             "size": 1628460,
             "includes": [
@@ -2483,6 +2491,79 @@
           }
         ]
       }
+    }
+  },
+  "muslRuntime": {
+    "version": "alpine3.21-setpriv-2.40.4",
+    "artifacts": {
+      "x64": [
+        {
+          "name": "setpriv",
+          "archive": "tar.gz",
+          "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/x86_64/setpriv-2.40.4-r1.apk",
+          "mirrors": [
+            "https://mirrors.tuna.tsinghua.edu.cn/alpine/v3.21/main/x86_64/setpriv-2.40.4-r1.apk"
+          ],
+          "sha256": "6da14d12af36b37aabe2aeebd399e59fb94077faa45b457bb29ad8029e259f64",
+          "size": 13167,
+          "includes": [
+            {
+              "prefix": "usr/bin/setpriv",
+              "destination": "bin"
+            }
+          ]
+        },
+        {
+          "name": "libcap-ng",
+          "archive": "tar.gz",
+          "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/x86_64/libcap-ng-0.8.5-r0.apk",
+          "mirrors": [
+            "https://mirrors.tuna.tsinghua.edu.cn/alpine/v3.21/main/x86_64/libcap-ng-0.8.5-r0.apk"
+          ],
+          "sha256": "bb4657a4e80169d855e227cc81eb88658f1e61e42dfb4946867e591ba593fb6d",
+          "size": 11367,
+          "includes": [
+            {
+              "prefix": "usr/lib/libcap-ng.so.0",
+              "destination": "lib"
+            }
+          ]
+        }
+      ],
+      "arm64": [
+        {
+          "name": "setpriv",
+          "archive": "tar.gz",
+          "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/aarch64/setpriv-2.40.4-r1.apk",
+          "mirrors": [
+            "https://mirrors.tuna.tsinghua.edu.cn/alpine/v3.21/main/aarch64/setpriv-2.40.4-r1.apk"
+          ],
+          "sha256": "16eca355d43d46407e577e0b20da877c0655fe5f532ff80ef909c57612bbb08e",
+          "size": 13850,
+          "includes": [
+            {
+              "prefix": "usr/bin/setpriv",
+              "destination": "bin"
+            }
+          ]
+        },
+        {
+          "name": "libcap-ng",
+          "archive": "tar.gz",
+          "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/aarch64/libcap-ng-0.8.5-r0.apk",
+          "mirrors": [
+            "https://mirrors.tuna.tsinghua.edu.cn/alpine/v3.21/main/aarch64/libcap-ng-0.8.5-r0.apk"
+          ],
+          "sha256": "ab0f3395ca8c2033a5a970f8df305b2f07c3723f9cd231fa19acc373897b8d62",
+          "size": 12749,
+          "includes": [
+            {
+              "prefix": "usr/lib/libcap-ng.so.0",
+              "destination": "lib"
+            }
+          ]
+        }
+      ]
     }
   }
 }

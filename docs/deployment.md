@@ -952,7 +952,10 @@ origin** 下，而浏览器只按 origin（协议 + 域名 + 端口）隔离 `lo
 > Grok Build（无 musl 平台包）会在安装前明确拦截并说明原因。需要现场编译原生 npm 模块
 > （如 MiniMax 的 `better-sqlite3`）时，可在「自举」页安装**静态 musl GCC 工具链**
 > （Alpine v3.21 GCC 14.2 + binutils + make + musl sysroot，配合宿主 `apk add python3`）。
-> 不要用 Zig 的 musl 目标去“绕” glibc 运行时。
+> 精简 musl 环境缺少真正的 util-linux `setpriv` 时，面板会自动安装 24KB 的 musl 原生 `setpriv`
+> （自动识别并拒绝 BusyBox 硬链接副本，绝不复用 glibc `setpriv`）；`uv` 在 musl 上使用钉死摘要的
+> musllinux 构建；系统 Node 自带 pnpm 缺失或低于 10.9 时，自动用系统 `npm` 将 pnpm 11 安装到
+> `<data>/toolchains/pnpm/`，不改动系统目录。不要用 Zig 的 musl 目标去“绕” glibc 运行时。
 
 极简镜像（slim、busybox、无编译工具的 Windows）缺什么，都可以在「设置 → 运行环境 → 自举」按需补齐，
 全部固定版本 + SHA-256 校验、root 持有落盘，安装是显式点击，不在后台自动下载：

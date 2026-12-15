@@ -428,4 +428,18 @@ class PrivilegesTest {
                         .fromString("rw-------"), false),
                 "an owner-only file is not widened");
     }
+
+    @Test
+    void busyboxHardLinkCopyIsNotAMistakenForUtilLinuxSetpriv(@TempDir Path dir) throws Exception {
+        Path busybox = dir.resolve("busybox");
+        Files.writeString(busybox, "\u007fELF fake binary\0BusyBox v1.36.1 (2026-01-01) multi-call binary\0");
+        Path hardLink = dir.resolve("setpriv");
+        Files.createLink(hardLink, busybox);
+        assertFalse(Privileges.isRealSetpriv(hardLink),
+                "a hard-linked BusyBox applet named setpriv must be rejected");
+
+        Path real = dir.resolve("real-setpriv");
+        Files.writeString(real, "\u007fELF util-linux setpriv from util-linux 2.40\0--reuid\0");
+        assertTrue(Privileges.isRealSetpriv(real));
+    }
 }

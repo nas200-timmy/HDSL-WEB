@@ -170,8 +170,12 @@ public final class BrandAccounts {
         if (model.isBlank()) {
             return Map.of();
         }
-        String base = account.baseUrl() == null || account.baseUrl().isBlank()
-                ? null : account.baseUrl().trim();
+        // Fall back to the vendor's default endpoint (`account.endpoint()`):
+        // accounts created through the REST API without an explicit `endpoint`
+        // store a null baseUrl, and leaving Kimi/Qwen without a base URL hangs
+        // or fails auth even though the vendor's address is known.
+        String base = account.endpoint() == null || account.endpoint().isBlank()
+                ? null : account.endpoint().trim();
         Map<String, String> env = new LinkedHashMap<>();
         switch (brand) {
             case KIMI -> {
@@ -206,7 +210,7 @@ public final class BrandAccounts {
                 String endpoint = instanceBaseUrl == null || instanceBaseUrl.isBlank()
                         ? base : instanceBaseUrl.trim();
                 if (endpoint != null) {
-                    env.put("ANTHROPIC_BASE_URL", endpoint);
+                    env.put("ANTHROPIC_BASE_URL", anthropicBaseUrl(endpoint));
                 }
             }
             // Pi reads one config file per agent directory; there is no
@@ -349,6 +353,25 @@ public final class BrandAccounts {
     }
 
     /// The default address a vendor's catalog records, when the account names one.
+    /// Maps a known vendor's OpenAI-style base URL to its Anthropic-compatible
+    /// endpoint for Claude Web (`ANTHROPIC_BASE_URL`).
+    ///
+    /// Accounts store one endpoint (e.g. `https://api.deepseek.com`), which
+    /// speaks OpenAI at `/v1` but Anthropic at `/anthropic`. Handing the bare
+    /// OpenAI address to Claude Web makes the engine report the model as
+    /// unavailable. Custom gateways and paths already ending in `/anthropic`
+    /// are left untouched.
+    static String anthropicBaseUrl(String endpoint) {
+        String trimmed = endpoint.trim().replaceAll("/+$", "");
+        for (String origin : java.util.List.of("https://api.deepseek.com", "https://api.moonshot.cn",
+                "https://api.moonshot.ai")) {
+            if (trimmed.equals(origin) || trimmed.equals(origin + "/v1")) {
+                return origin + "/anthropic";
+            }
+        }
+        return trimmed;
+    }
+
     private static @Nullable String vendorBase(DshAccount account) {
         DshVendor vendor = DshVendor.byId(account.vendorId());
         String base = vendor == null ? null : vendor.baseUrl();

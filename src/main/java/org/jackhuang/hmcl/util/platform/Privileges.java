@@ -192,6 +192,11 @@ public final class Privileges {
         bootstrapSetpriv = path;
     }
 
+    /// Whether the host `PATH` provides a real util-linux `setpriv` (not BusyBox).
+    public static boolean hasUsableSetpriv() {
+        return Executables.resolve("setpriv").filter(Privileges::isRealSetpriv).isPresent();
+    }
+
     /// Whether this process is root.
     ///
     /// Public because the bootstrap runtime manager needs the same question
@@ -838,13 +843,18 @@ public final class Privileges {
                 });
     }
 
+    private static final java.util.Map<String, Boolean> SETPRIV_KIND_CACHE =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
     /// Whether a `setpriv` found by name is not a multicall-binary applet.
     ///
     /// Follows the symlink chain to the file actually executed; a busybox
-    /// multicall (any file whose name starts with `busybox`) is the shadow
-    /// this rejects. An unreadable path is kept: the caller asked for a
-    /// startable program and the exec will say what is wrong better than a
-    /// silent skip would.
+    /// multicall is rejected both when the target's name starts with `busybox`
+    /// and when it is a *hard link* copy named `setpriv` (BusyBox images ship
+    /// `/bin/setpriv` as a second link to `/bin/busybox`, which carries no
+    /// symlink to follow and does not understand `--reuid=1000`). An unreadable
+    /// path is kept: the caller asked for a startable program and the exec will
+    /// say what is wrong better than a silent skip would.
     ///
     /// @param executable the `PATH` hit
     /// @return whether it may be run as util-linux's `setpriv`
@@ -859,7 +869,26 @@ public final class Privileges {
             }
         }
         Path name = target.getFileName();
-        return name == null || !name.toString().startsWith("busybox");
+        if (name != null && name.toString().startsWith("busybox")) {
+            return false;
+        }
+        try {
+            Path real = target.toRealPath();
+            String key = real + ":" + Files.size(real) + ":" + Files.getLastModifiedTime(real).toMillis();
+            return SETPRIV_KIND_CACHE.computeIfAbsent(key, ignored -> !containsBusyboxBanner(real));
+        } catch (IOException | RuntimeException e) {
+            return true;
+        }
+    }
+
+    private static boolean containsBusyboxBanner(Path file) {
+        try (java.io.InputStream in = new java.io.BufferedInputStream(Files.newInputStream(file))) {
+            byte[] head = in.readNBytes(262_144);
+            String text = new String(head, java.nio.charset.StandardCharsets.ISO_8859_1);
+            return text.contains("BusyBox v");
+        } catch (IOException | RuntimeException e) {
+            return false;
+        }
     }
 
     /// One line for the startup banner, or `null` when there is nothing to say.

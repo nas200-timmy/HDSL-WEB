@@ -427,7 +427,7 @@ public final class BootstrapCatalog {
     public record Catalog(int schema, String updatedAt, @Nullable Ca ca,
                           List<Runtime> runtimes, @Nullable Uv uv, @Nullable Python python,
                           @Nullable Toolchain toolchain, @Nullable Locales locales,
-                          @Nullable Git git) {
+                          @Nullable Git git, @Nullable Linux muslRuntime) {
         public Catalog {
             updatedAt = updatedAt == null ? "" : updatedAt;
             runtimes = runtimes == null ? List.of() : List.copyOf(runtimes);
@@ -437,7 +437,15 @@ public final class BootstrapCatalog {
         public Catalog(int schema, String updatedAt, @Nullable Ca ca,
                        List<Runtime> runtimes, @Nullable Uv uv, @Nullable Python python,
                        @Nullable Toolchain toolchain) {
-            this(schema, updatedAt, ca, runtimes, uv, python, toolchain, null, null);
+            this(schema, updatedAt, ca, runtimes, uv, python, toolchain, null, null, null);
+        }
+
+        /// The pre-muslRuntime shape.
+        public Catalog(int schema, String updatedAt, @Nullable Ca ca,
+                       List<Runtime> runtimes, @Nullable Uv uv, @Nullable Python python,
+                       @Nullable Toolchain toolchain, @Nullable Locales locales,
+                       @Nullable Git git) {
+            this(schema, updatedAt, ca, runtimes, uv, python, toolchain, locales, git, null);
         }
 
         /// The runtime closure pinned for a host, or `null` when none is.
@@ -552,8 +560,21 @@ public final class BootstrapCatalog {
             if (object.has("git") && object.get("git").isJsonObject()) {
                 git = parseGit(object.getAsJsonObject("git"));
             }
+            Linux muslRuntime = null;
+            if (object.has("muslRuntime") && object.get("muslRuntime").isJsonObject()) {
+                JsonObject value = object.getAsJsonObject("muslRuntime");
+                Map<String, List<ToolchainArtifact>> byArch = new LinkedHashMap<>();
+                if (value.has("artifacts") && value.get("artifacts").isJsonObject()) {
+                    for (Map.Entry<String, JsonElement> entry
+                            : value.getAsJsonObject("artifacts").entrySet()) {
+                        byArch.put(entry.getKey(),
+                                parseToolchainArtifacts(entry.getValue().getAsJsonArray()));
+                    }
+                }
+                muslRuntime = new Linux(string(value, "version"), byArch);
+            }
             return new Catalog(schema, updatedAt, ca, runtimes, uv, python, toolchain,
-                    locales, git);
+                    locales, git, muslRuntime);
         }
 
         private static Uv parseUv(JsonObject object) {
@@ -897,9 +918,9 @@ public final class BootstrapCatalog {
         }
     }
 
-    /// A `linux-x64` style platform key.
+    /// A `linux-x64` or `linux-x64-musl` style platform key.
     static void validatePlatform(@Nullable String platform) {
-        if (platform == null || !platform.matches("[a-z0-9]+-[a-z0-9]+")) {
+        if (platform == null || !platform.matches("[a-z0-9]+(?:-[a-z0-9]+)+")) {
             throw new IllegalArgumentException("invalid platform key: " + platform);
         }
     }

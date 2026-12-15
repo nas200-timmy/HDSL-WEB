@@ -85,6 +85,9 @@ public final class BootstrapEnvironment {
     /// libatomic, answered "the host is complete", skipped the injection, and
     /// every spawned node died on the libatomic it still could not see.
     private static @Nullable Installed environmentRuntime() {
+        if (PythonRuntimeManager.isMusl()) {
+            return null;
+        }
         Installed runtime = BootstrapRuntimeManager.currentRuntimeClosure();
         if (runtime != null && !closureNeeded(
                 BootstrapRuntimeManager.missingHostNodeLibraries().isEmpty(),
@@ -264,6 +267,15 @@ public final class BootstrapEnvironment {
         if (git != null && exists.test(git.binDir())
                 && !GitRuntimeManager.hostHasGit(lookup(base, "PATH"))) {
             pathPrefixes.add(git.binDir());
+        }
+        if (OperatingSystem.CURRENT_OS == OperatingSystem.LINUX && PythonRuntimeManager.isMusl()
+                && !org.jackhuang.hmcl.util.platform.Privileges.hasUsableSetpriv()) {
+            Path muslRuntime = BootstrapRuntimeManager.currentMuslSetprivDir();
+            if (muslRuntime != null && exists.test(muslRuntime.resolve("bin/setpriv"))) {
+                pathPrefixes.add(muslRuntime.resolve("bin"));
+                additions.put(keyOf(base, "LD_LIBRARY_PATH"), prepend(muslRuntime.resolve("lib"),
+                        lookup(base, "LD_LIBRARY_PATH")));
+            }
         }
         if (buildLib != null && exists.test(buildLib)) {
             additions.put(keyOf(base, "LD_LIBRARY_PATH"),

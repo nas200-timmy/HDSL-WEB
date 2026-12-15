@@ -1127,6 +1127,12 @@ public final class BrandInstaller {
                 .orElseThrow(() -> new BrandException("Node.js was not found on PATH and no panel-managed runtime "
                         + "is installed; installing " + brand.npmPackage(version) + " needs one. "
                         + "Open Settings -> Node.js for a one-click managed runtime, or install Node.js yourself."));
+        try {
+            runtime = org.jackhuang.hmcl.dsh.PnpmProvisioner.ensure(runtime, message::accept);
+        } catch (org.jackhuang.hmcl.dsh.DshException e) {
+            throw new BrandException("Could not prepare pnpm for " + brand.sourceLabel() + ": "
+                    + e.getMessage(), e);
+        }
         if (!runtime.canManagePlugins()) {
             throw new BrandException(runtime.pnpmMissing("installing " + brand.sourceLabel()).getMessage());
         }

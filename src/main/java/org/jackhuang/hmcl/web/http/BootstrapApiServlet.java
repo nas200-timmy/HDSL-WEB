@@ -222,6 +222,14 @@ public final class BootstrapApiServlet extends HttpServlet {
             return bundle("closure", "运行时闭包", "not-applicable",
                     "此系统的 Node.js 不链接 glibc 闭包", why, null, null, null, false);
         }
+        if (org.jackhuang.hmcl.dsh.PythonRuntimeManager.isMusl()) {
+            boolean hasSetpriv = org.jackhuang.hmcl.dsh.BootstrapRuntimeManager.currentMuslSetprivDir() != null
+                    || org.jackhuang.hmcl.util.platform.Privileges.hasUsableSetpriv();
+            return bundle("closure", "运行时闭包", "not-applicable",
+                    hasSetpriv ? "musl 无需 glibc 闭包；setpriv 已就绪"
+                            : "musl 无需 glibc 闭包（musl setpriv 将在首次需要时自动安装）",
+                    why, null, null, null, false);
+        }
         BootstrapRuntimeManager.Installed installed = BootstrapRuntimeManager.currentRuntimeClosure();
         List<String> missing = BootstrapRuntimeManager.missingNodeLibraries();
         if (missing.isEmpty()) {

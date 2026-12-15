@@ -504,7 +504,7 @@ public record DshNodeRuntime(
     }
 
     /// @param environment extra variables for the probe (PATH prepends)
-    private static @Nullable String versionOf(Path executable, java.util.Map<String, String> environment) {
+    static @Nullable String versionOf(Path executable, java.util.Map<String, String> environment) {
         try {
             DshCommand.Result result = DshCommand.run(List.of(executable.toString(), "--version"),
                     null, environment, null);

@@ -212,7 +212,7 @@ public final class DshLauncher {
                             + "or install Node.js yourself."));
             DshVersionManager.requireSupportedNode(runtime);
             warnWhenOutsideDeclaredRange(runtime, instance);
-            return runtime;
+            return needsPnpm ? PnpmProvisioner.ensure(runtime) : runtime;
         }
 
         // A channel (`22`, `lts`) or an exact version. The resolver is the same
@@ -227,7 +227,7 @@ public final class DshLauncher {
             NodeRuntimeManager.touch(runtime.nodeVersion());
         }
         warnWhenOutsideDeclaredRange(runtime, instance);
-        return runtime;
+        return needsPnpm ? PnpmProvisioner.ensure(runtime) : runtime;
     }
 
     /// Says something when a runtime that works is nonetheless outside what this harness declares.

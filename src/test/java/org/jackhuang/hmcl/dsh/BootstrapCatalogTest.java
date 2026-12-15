@@ -46,8 +46,12 @@ public class BootstrapCatalogTest {
         assertNotNull(catalog.ca());
         assertNotNull(catalog.uv());
         assertEquals("0.7.13", catalog.uv().version());
-        assertEquals(6, catalog.uv().binaries().size());
+        assertEquals(8, catalog.uv().binaries().size());
         assertNotNull(catalog.uv().sha256("linux-x64"));
+        assertNotNull(catalog.uv().sha256("linux-x64-musl"));
+        assertNotNull(catalog.uv().sha256("linux-arm64-musl"));
+        assertNotNull(catalog.muslRuntime());
+        assertEquals(2, catalog.muslRuntime().artifacts("x64").size());
         assertEquals(64, catalog.uv().sha256("linux-x64").length());
 
         assertNotNull(catalog.python());

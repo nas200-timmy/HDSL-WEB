@@ -393,6 +393,10 @@ public final class BootstrapRuntimeManager {
     /// @throws IOException when this platform has no pinned closure or the
     ///                     download/extraction fails
     public Installed ensureRuntime() throws IOException {
+        if (PythonRuntimeManager.isMusl()) {
+            throw new IOException("bootstrap_runtime_unavailable: musl does not link the glibc"
+                    + " runtime closure; the panel uses its musl setpriv bundle instead");
+        }
         Installed current = current();
         if (current != null) {
             // Not only on the first install: /etc is exactly what a container
@@ -1013,7 +1017,13 @@ public final class BootstrapRuntimeManager {
     }
 
     /// The managed runtime closure, or `null` when none is installed.
+    ///
+    /// On musl this always answers `null`: a glibc closure left over from an
+    /// earlier version must never lend its glibc `setpriv` to a musl host.
     public static @Nullable Installed currentRuntimeClosure() {
+        if (PythonRuntimeManager.isMusl()) {
+            return null;
+        }
         try {
             Installed current = defaultManager().current();
             if (current != null) {
@@ -1063,8 +1073,129 @@ public final class BootstrapRuntimeManager {
     /// runs here too: `/etc` is what a container rebuild discards while `/data`
     /// survives, so "installed once" is not the same as "present now".
     public static void registerBootstrapTools() {
-        currentRuntimeClosure();
+        if (PythonRuntimeManager.isMusl()) {
+            registerMuslSetpriv();
+        } else {
+            currentRuntimeClosure();
+        }
         ensureAgentIdentity();
+    }
+
+    // --------------------------------------------------------- musl setpriv --
+
+    private static final Object MUSL_SETPRIV_LOCK = new Object();
+
+    /// `<data>/toolchains/runtime-musl`, holding the tiny Alpine `setpriv` bundle.
+    public static Path muslRuntimeRoot() {
+        return toolchainsRoot().resolve("runtime-musl");
+    }
+
+    /// The installed musl `setpriv` version directory, or `null`.
+    public static @Nullable Path currentMuslSetprivDir() {
+        if (!PythonRuntimeManager.isMusl()) {
+            return null;
+        }
+        BootstrapCatalog.Linux pinned = BootstrapCatalog.current().muslRuntime();
+        if (pinned == null) {
+            return null;
+        }
+        Path dir = muslRuntimeRoot().resolve(pinned.version());
+        Path setpriv = dir.resolve("bin/setpriv");
+        if (Files.isRegularFile(setpriv) && Files.isRegularFile(dir.resolve("lib/libcap-ng.so.0"))
+                && Privileges.useAsRoot(dir, setpriv)) {
+            return dir;
+        }
+        return null;
+    }
+
+    /// Registers the musl `setpriv` at startup, installing the 24 KB bundle when
+    /// the musl host has no real `setpriv` of its own (e.g. Alpine/BusyBox minimal).
+    public static void registerMuslSetpriv() {
+        Path installed = currentMuslSetprivDir();
+        if (installed != null) {
+            Privileges.registerBootstrapSetpriv(installed.resolve("bin/setpriv"));
+            return;
+        }
+        if (Privileges.hasUsableSetpriv()) {
+            return;
+        }
+        try {
+            Path dir = ensureMuslSetpriv(Progress.NONE);
+            Privileges.registerBootstrapSetpriv(dir.resolve("bin/setpriv"));
+        } catch (IOException | RuntimeException e) {
+            LOG.warning("bootstrap: could not provision the musl setpriv bundle: " + e.getMessage());
+        }
+    }
+
+    /// Downloads and publishes the pinned musl `setpriv` + `libcap-ng` bundle.
+    public static Path ensureMuslSetpriv(Progress progress) throws IOException {
+        synchronized (MUSL_SETPRIV_LOCK) {
+            Path existing = currentMuslSetprivDir();
+            if (existing != null) {
+                return existing;
+            }
+            BootstrapCatalog.Linux pinned = BootstrapCatalog.current().muslRuntime();
+            if (pinned == null) {
+                throw new IOException("bootstrap_runtime_unavailable: catalog pins no musl setpriv");
+            }
+            String arch = archTag(Architecture.CURRENT_ARCH);
+            List<BootstrapCatalog.ToolchainArtifact> artifacts = pinned.artifacts(arch);
+            if (artifacts.isEmpty()) {
+                throw new IOException("bootstrap_runtime_unavailable: no musl setpriv for " + arch);
+            }
+            Path root = muslRuntimeRoot();
+            Path target = safeChild(root, pinned.version());
+            ensureToolchainsRoot();
+            Privileges.keepRootOwnedDirectory(root);
+            deleteStaleStaging(root);
+            deleteTree(target);
+            Path staging = root.resolve("." + pinned.version() + ".installing-" + UUID.randomUUID());
+            org.jackhuang.hmcl.util.io.DownloadSourcePicker picker =
+                    new org.jackhuang.hmcl.util.io.DownloadSourcePicker();
+            boolean activated = false;
+            try {
+                Files.createDirectories(staging);
+                Privileges.keepRootOwnedDirectory(staging);
+                int index = 0;
+                for (BootstrapCatalog.ToolchainArtifact artifact : artifacts) {
+                    index++;
+                    progress.stage("downloading " + artifact.name(), 0.2 * index / artifacts.size());
+                    Path download = staging.resolve("." + artifact.name() + ".apk");
+                    var choice = picker.choose(artifact.url(), artifact.mirrors(), artifact.size(),
+                            new byte[]{(byte) 0x1F, (byte) 0x8B});
+                    try {
+                        new HttpSource().fetch(choice.url(), download);
+                    } catch (IOException e) {
+                        if (artifact.mirrors().isEmpty()) {
+                            throw e;
+                        }
+                        new HttpSource().fetch(artifact.mirrors().get(0), download);
+                    }
+                    verify(download, artifact.sha256(), artifact.size());
+                    BootstrapArchive.extractTree(download, "tar.gz", artifact.includes(), staging);
+                    Files.deleteIfExists(download);
+                }
+                RuntimeRecord record = new RuntimeRecord();
+                record.version = pinned.version();
+                record.os = "linux-musl";
+                record.arch = arch;
+                record.installedAt = Instant.now().toString();
+                writeJson(staging.resolve(RUNTIME_RECORD), GSON.toJson(record));
+                Privileges.keepRootExecutable(staging);
+                move(staging, target);
+                com.google.gson.JsonObject pointer = new com.google.gson.JsonObject();
+                pointer.addProperty("version", pinned.version());
+                writeJson(root.resolve(POINTER), pointer.toString());
+                activated = true;
+                BootstrapTrace.installed("musl-runtime", pinned.version(), "", "sha256-pinned", target);
+                return target;
+            } finally {
+                deleteTree(staging);
+                if (!activated) {
+                    deleteTree(target);
+                }
+            }
+        }
     }
 
     /// The managed CA bundle, or `null` when none is installed.

@@ -384,6 +384,8 @@ public final class BuildToolchainManager {
                 label = "portable w64devkit " + windowsPortableVersion();
             } else if (directory != null && directory.getFileName().toString().startsWith("gcc-")) {
                 label = "portable " + directory.getFileName() + " (full sysroot)";
+            } else if (directory != null && directory.getFileName().toString().startsWith("musl-gcc-")) {
+                label = "portable " + directory.getFileName() + " (static musl sysroot)";
             } else {
                 label = "portable zig " + zigVersion() + " + GNU make 4.3 + pkgconf 1.7.4"
                         + (has("nasm") ? " + nasm 2.15.05" : "");
@@ -1395,6 +1397,7 @@ public final class BuildToolchainManager {
     public Toolchain installMusl(BootstrapRuntimeManager.Progress progress,
                                  BooleanSupplier cancelled) throws IOException {
         synchronized (lock) {
+            BootstrapRuntimeManager.registerMuslSetpriv();
             if (!muslAvailable()) {
                 throw new IOException("build_toolchain_missing: no static musl GCC is pinned for "
                         + hostOs() + "/" + hostArch());

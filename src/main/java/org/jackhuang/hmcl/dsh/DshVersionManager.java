@@ -1003,7 +1003,7 @@ public final class DshVersionManager {
     /// @return a runtime with pnpm
     /// @throws DshException when there is no Node.js at all
     public static DshNodeRuntime requireRuntimeWithPnpm() throws DshException {
-        return DshNodeRuntime.detectWithPnpm().orElseThrow(DshVersionManager::noRuntime);
+        return PnpmProvisioner.ensure(DshNodeRuntime.detectWithPnpm().orElseThrow(DshVersionManager::noRuntime));
     }
 
     /// The refusal for a machine with no usable Node.js at all.
