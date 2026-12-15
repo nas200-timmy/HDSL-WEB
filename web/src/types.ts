@@ -680,6 +680,8 @@ export interface BrandPolicyEntry {
   sourceBuild: boolean;
   /** 品牌默认 Node.js 选择：null = 跟随全局默认；auto / 大版本 / 精确版本 */
   nodeRuntime: string | null;
+  /** Pi Web 前端内核：desktop = pi-desktop 新版（默认）；legacy = 经典手搓版 */
+  piFrontend?: "desktop" | "legacy";
   instances: {
     id: string;
     name: string;

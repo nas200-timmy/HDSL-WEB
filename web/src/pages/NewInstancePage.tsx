@@ -11,7 +11,7 @@ const BRANDS: { id: BrandId | "zcode"; title: string; description: string }[] = 
   { id: "claude-web", title: I18N["dsh.brand.claude-web"], description: "Claude Code 的社区网页工作台，可接官方账号或中转。" },
   { id: "octop", title: I18N["dsh.brand.octop"], description: "腾讯云 Octop：多用户 AI 助手面板，自带 Python 运行时。" },
   { id: "hermes", title: I18N["dsh.brand.hermes"], description: "Hermes Agent：带 OpenAI 兼容网关的网页仪表盘。" },
-  { id: "pi-web", title: I18N["dsh.brand.pi-web"], description: "Pi Coding Agent 的网页版；终端为主，网页是添头。" },
+  { id: "pi-web", title: I18N["dsh.brand.pi-web"], description: "Pi Coding Agent 原生工作台：多会话、文件预览、MCP 与技能管理（pi-desktop 内核）。" },
   { id: "qwen", title: I18N["dsh.brand.qwen"], description: "Qwen Code 的终端 TUI；面板负责安装与实例隔离，没有网页。" },
   { id: "mimo", title: I18N["dsh.brand.mimo"], description: "MiMo Code 的终端 TUI；面板负责安装与实例隔离，没有网页。" },
   { id: "minimax", title: I18N["dsh.brand.minimax"], description: "MiniMax Code 的终端 TUI；面板负责安装与实例隔离，没有网页。" },

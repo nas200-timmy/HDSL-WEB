@@ -317,7 +317,7 @@ public enum Brand {
     /// that pinned them. Adding a new pairing is this map plus an install
     /// audit, not a UI change.
     private static final Map<String, String> PI_WEB_PAIRS = Map.of(
-            "2.202611.8", "1.4.0");
+            "2.202611.8", "1.10.0");
 
     /// @param locator the npm package (NPM) or the repository URL (GITHUB)
     /// @param aux the executable inside `node_modules/.bin/` (NPM) or the

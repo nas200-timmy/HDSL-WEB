@@ -60,7 +60,7 @@ class PiWebBrandTest {
         assertTrue(Brand.PI_WEB.offersVersion("2.202611.8"));
         assertFalse(Brand.PI_WEB.offersVersion("2.202610.1"),
                 "a version without a verified Pi has no install the panel can complete");
-        assertEquals("1.4.0", Brand.PI_WEB.pairedSdkVersion("2.202611.8"));
+        assertEquals("1.10.0", Brand.PI_WEB.pairedSdkVersion("2.202611.8"));
         assertNull(Brand.PI_WEB.pairedSdkVersion("2.202610.1"));
         // Other brands are not filtered by this table.
         assertTrue(Brand.KIMI.offersVersion("anything"));

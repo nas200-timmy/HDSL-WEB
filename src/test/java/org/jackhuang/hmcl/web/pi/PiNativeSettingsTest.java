@@ -40,7 +40,7 @@ class PiNativeSettingsTest {
         Path sdk = data.resolve("brands/pi-web/releases/2.202611.8/node_modules")
                 .resolve(Brand.PI_SDK_PACKAGE);
         Files.createDirectories(sdk.resolve("dist/bundle"));
-        Files.writeString(sdk.resolve("package.json"), "{\"version\":\"1.4.0\"}");
+        Files.writeString(sdk.resolve("package.json"), "{\"version\":\"1.10.0\"}");
         Files.writeString(sdk.resolve("dist/bundle/cli.js"), "");
         return new BrandInstanceManager(Brand.PI_WEB,
                 data.resolve("brands/pi-web/instances")).create("settings test", "2.202611.8");

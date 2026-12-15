@@ -1,0 +1,14 @@
+This product includes software developed by DLYZZT and contributors
+(https://github.com/DLYZZT/pi-desktop), licensed under the Apache License,
+Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0).
+
+Modifications (HDSL-web native Pi integration):
+- Added a standalone Node.js stdio host entry (src/web/host-stdio.ts) and
+  in-process main-process services (src/web/host-services.ts) to run the
+  Agent Host outside Electron.
+- Reused the upstream pure-Node toolchain manager (src/toolchains/) and
+  managed-process capability/reaper (src/host-main/managed-process/) behind
+  an in-process parentPort loopback.
+- Added a browser WebSocket piBridge replacing the Electron preload IPC.
+- Disabled Electron-only features (native WebContentsView browser, auto-updater,
+  Feishu/Lark channel SDK) in the panel web build.

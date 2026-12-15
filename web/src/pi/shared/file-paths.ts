@@ -1,0 +1,35 @@
+export function isWindowsAbsolutePath(filePath: string): boolean {
+  return /^[a-zA-Z]:[\\/]/.test(filePath) || filePath.startsWith("\\\\") || filePath.startsWith("//");
+}
+
+export function normalizeFilePathSlashes(filePath: string): string {
+  return isWindowsAbsolutePath(filePath) ? filePath.replace(/\\/g, "/") : filePath;
+}
+
+export function getFileName(filePath: string): string {
+  const normalized = normalizeFilePathSlashes(filePath).replace(/\/+$/, "");
+  return normalized.split("/").pop() ?? normalized;
+}
+
+export function getParentFilePath(filePath: string): string {
+  const normalized = normalizeFilePathSlashes(filePath).replace(/\/+$/, "");
+  const separator = normalized.lastIndexOf("/");
+  if (separator < 0) return "";
+  if (separator === 0) return "/";
+  return normalized.slice(0, separator);
+}
+
+export function getRelativeFilePath(filePath: string, cwd?: string): string {
+  if (!cwd) return filePath;
+
+  const normalizedFile = normalizeFilePathSlashes(filePath);
+  const normalizedCwd = normalizeFilePathSlashes(cwd).replace(/\/$/, "");
+  if (normalizedFile.startsWith(normalizedCwd + "/")) {
+    return normalizedFile.slice(normalizedCwd.length + 1);
+  }
+  return filePath;
+}
+
+export function joinFilePath(parent: string, child: string): string {
+  return `${normalizeFilePathSlashes(parent).replace(/\/$/, "")}/${child}`;
+}

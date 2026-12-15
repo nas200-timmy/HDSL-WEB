@@ -68,6 +68,23 @@ Win7 的最后一版）、Safari/iOS 15.6。基准声明在 `web/package.json` �
 > 复核记录（2026-11-29）：用户要求确认 Pi 页满足 Firefox 117，同时 JDK 17 的 CI 腿
 > 因 `PlainLegacyTest` 等待时间过短偶发失败，测试等待由 15 s 放宽到 45 s。
 
+### Pi 新版前端（pi-desktop 内核，`/pi/<id>`，v0.7.24）
+
+- **JS 语法与 API**：与面板共用 `target: es2020`、`es-check es2020` 和 `compat-check.mjs`
+  黑名单。上游用到的 `.at()`、`Object.hasOwn()`、`String.replaceAll()`、
+  `Array.findLast()` / `findLastIndex()`、`Error.cause`、`inert` 属性均在
+  Chrome 109 / Firefox 115 / Safari 15.6 支持范围内（`tsconfig.json` 的 `lib` 相应标为
+  `ES2023`，仅提供类型，不改变转译目标）。
+- **React 18 适配**：上游按 React 19 编写，但组件均使用 `forwardRef`，未用 React 19
+  专属 Hook；`inert` 改为 `"" | undefined` 以在 React 18 下正确序列化布尔属性。
+- **CSS 降级**：`web/postcss.config.mjs` 接入 `@tailwindcss/postcss`、
+  `@csstools/postcss-color-mix-function` 与 `@csstools/postcss-oklab-function`
+  （`preserve: true`）。Chrome 109 / Safari 15.6 不支持的 `color-mix()` / `oklch()`
+  会先输出 `rgb()` / 主题变量兜底，再由 `@supports` 向新浏览器提供原值。
+- **已知视觉差异**：含 `var()` 的 `color-mix()` 无法静态求值时，旧浏览器回退为实色
+  主题变量（如 `var(--accent)`），边框/阴影的透明混合层次略少于现代浏览器，不影响布局
+  与可读性；`backdrop-filter` 等纯装饰差异不单独移植。经典版（`legacy`）样式完全不变。
+
 ## 守门体系（CI，`build.yml` 的 Compatibility gate / `npm run compat`）
 
 0. **入口版本闸门**（`web/test/entryGate.test.ts`）：低于底线的浏览器被送去 `/plain`，不加载 bundle。

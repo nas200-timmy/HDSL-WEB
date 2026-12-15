@@ -396,6 +396,7 @@ export const api = {
       lockedRoute: boolean;
       sourceBuild: boolean;
       nodeRuntime?: string | null;
+      piFrontend?: "desktop" | "legacy";
     },
   ) => request<{ ok: boolean }>(`/api/settings/brands/policy/${brand}`, jsonInit("PUT", body)),
   setBrandSources: (body: BrandSourcesBody) =>

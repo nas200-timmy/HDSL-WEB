@@ -1,0 +1,13 @@
+import type { RpcServer } from "../../contract/rpc.ts";
+import { ManagedProcessService } from "./service.ts";
+
+let service: ManagedProcessService | null = null;
+
+export function initializeManagedProcessService(server: Pick<RpcServer, "emit">): ManagedProcessService {
+  service ??= new ManagedProcessService(server);
+  return service;
+}
+
+export function peekManagedProcessService(): ManagedProcessService | null {
+  return service;
+}

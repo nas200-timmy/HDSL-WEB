@@ -513,6 +513,7 @@ public final class HdslServer {
         // pi-web gateway, no session daemon, no ownership marker.
         org.jackhuang.hmcl.web.pi.PiNativeManager piNative =
                 new org.jackhuang.hmcl.web.pi.PiNativeManager(config.dataDir, emergencyStop);
+        org.jackhuang.hmcl.web.pi.PiNativeWebSocket.configure(piNative, authService, config.auth.disabled);
         context.addServlet(new ServletHolder(
                 new org.jackhuang.hmcl.web.pi.PiNativeApiServlet(piNative)), "/api/pi-native/*");
         context.addServlet(new ServletHolder(new org.jackhuang.hmcl.web.developer.DeveloperApiServlet(
@@ -708,6 +709,7 @@ public final class HdslServer {
                 (servletContext, container) -> {
                     container.addEndpoint(WsGateway.class);
                     container.addEndpoint(org.jackhuang.hmcl.web.terminal.TerminalWebSocket.class);
+                    container.addEndpoint(org.jackhuang.hmcl.web.pi.PiNativeWebSocket.class);
                 });
 
         // Upgrades under `/i/*` are relayed to the instance's own WebSocket

@@ -23,6 +23,10 @@ web/dist-ssr/
 # 构建产物：KaTeX 样式与字体（node_modules → jar）
 /src/main/resources/web-legacy/katex/
 
+# 构建产物：pi-desktop Agent Host（brands/pi-web/out/host → jar）
+/src/main/resources/pi-web/
+/brands/pi-web/out/
+
 # Gradle home (local cache, not source)
 .ghome/
 

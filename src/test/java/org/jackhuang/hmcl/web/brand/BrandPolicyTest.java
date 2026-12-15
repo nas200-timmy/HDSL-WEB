@@ -34,6 +34,21 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class BrandPolicyTest {
 
     @Test
+    void piFrontendDefaultsToDesktopAndPersistsLegacy(@TempDir Path dataDir) throws Exception {
+        BrandPolicy policy = new BrandPolicy(dataDir);
+        assertEquals("desktop", policy.get(Brand.PI_WEB).piFrontend());
+
+        policy.set(Brand.PI_WEB, new BrandPolicy.Entry(false, null, false, false, null, "legacy"));
+        assertEquals("legacy", policy.get(Brand.PI_WEB).piFrontend());
+        assertEquals("legacy", new BrandPolicy(dataDir).get(Brand.PI_WEB).piFrontend());
+
+        // Other brands never carry the Pi frontend switch, and invalid values heal to desktop.
+        policy.set(Brand.KIMI, new BrandPolicy.Entry(false, null, false, false, null, "legacy"));
+        assertEquals("desktop", policy.get(Brand.KIMI).piFrontend());
+        assertEquals("desktop", new BrandPolicy.Entry(false, null, false, false, null, "bogus").piFrontend());
+    }
+
+    @Test
     void defaultsAreOffAndEveryInstanceIsEnabled(@TempDir Path dataDir) {
         BrandPolicy policy = new BrandPolicy(dataDir);
         BrandPolicy.Entry entry = policy.get(Brand.OCTOP);

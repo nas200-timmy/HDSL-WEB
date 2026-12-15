@@ -289,6 +289,9 @@ public final class BrandSettingsApiServlet extends HttpServlet {
             }
             body.addProperty("lockedRoute", entry.lockedRoute());
             body.addProperty("sourceBuild", entry.sourceBuild());
+            if (brand == Brand.PI_WEB) {
+                body.addProperty("piFrontend", entry.piFrontend());
+            }
             if (entry.nodeRuntime() == null) {
                 body.add("nodeRuntime", JsonNull.INSTANCE);
             } else {
@@ -329,6 +332,9 @@ public final class BrandSettingsApiServlet extends HttpServlet {
         }
         if (brand == Brand.OCTOP) {
             capabilities.add("sourceBuild");
+        }
+        if (brand == Brand.PI_WEB) {
+            capabilities.add("piFrontend");
         }
         return capabilities;
     }
@@ -387,6 +393,21 @@ public final class BrandSettingsApiServlet extends HttpServlet {
                 return;
             }
         }
+        String piFrontend = current.piFrontend();
+        if (body.has("piFrontend")) {
+            JsonElement element = body.get("piFrontend");
+            if (!element.isJsonPrimitive() || !element.getAsJsonPrimitive().isString()) {
+                Json.error(response, HttpServletResponse.SC_BAD_REQUEST,
+                        "piFrontend must be \"desktop\" or \"legacy\"");
+                return;
+            }
+            piFrontend = element.getAsString().trim();
+            if (!"desktop".equals(piFrontend) && !"legacy".equals(piFrontend)) {
+                Json.error(response, HttpServletResponse.SC_BAD_REQUEST,
+                        "piFrontend must be \"desktop\" or \"legacy\"");
+                return;
+            }
+        }
         List<String> capabilities = capabilities(brand);
         if (singleInstance && !capabilities.contains("singleInstance")) {
             Json.error(response, HttpServletResponse.SC_BAD_REQUEST,
@@ -437,7 +458,7 @@ public final class BrandSettingsApiServlet extends HttpServlet {
                 }
             }
             policy.set(brand, new BrandPolicy.Entry(singleInstance, survivor, lockedRoute,
-                    sourceBuild, nodeRuntime));
+                    sourceBuild, nodeRuntime, piFrontend));
             if (body.has("nodeRuntime")) {
                 AuditLog.log(AuditLog.Channel.WEB, "brand.node", brand.id(), "success",
                         actorOf(request), request.getRemoteAddr());
