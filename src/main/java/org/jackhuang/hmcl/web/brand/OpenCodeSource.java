@@ -343,6 +343,7 @@ public final class OpenCodeSource {
         builder.redirectOutput(ProcessBuilder.Redirect.appendTo(log.toFile()));
         builder.environment().put("CI", "1");
         builder.environment().put("NO_COLOR", "1");
+        org.jackhuang.hmcl.dsh.BootstrapEnvironment.apply(builder, false);
         Process process = builder.start();
         try {
             int code = process.waitFor();

@@ -161,7 +161,9 @@ public final class BunRuntimeManager {
 
         Path target = ROOT.resolve(normalized);
         Path staging = ROOT.resolve("." + normalized + ".installing");
-        Optional<Path> npm = Executables.resolve("npm");
+        Optional<DshNodeRuntime> managedNode = DshNodeRuntime.detectManaged();
+        Optional<Path> npm = Executables.resolve("npm")
+                .or(() -> managedNode.map(DshNodeRuntime::npm));
         if (npm.isEmpty()) {
             throw new DshException("npm was not found on PATH; install Node.js first"
                     + " (设置 → Node.js), then download Bun again");
@@ -197,6 +199,10 @@ public final class BunRuntimeManager {
                 builder.environment().put("npm_config_registry", registry);
             }
             builder.environment().putIfAbsent("npm_config_cache", staging.resolve(".npm-cache").toString());
+            if (managedNode.isPresent()) {
+                builder.environment().putAll(managedNode.get().pathEnvironment());
+            }
+            BootstrapEnvironment.apply(builder, false);
             Process process = builder.start();
             int code = process.waitFor();
             if (code != 0) {

@@ -204,9 +204,9 @@ public final class Privileges {
         }
         String currentHome = environment.get("HOME");
         boolean redirectedHome = false;
-        if (currentHome == null || currentHome.isBlank() || "/root".equals(currentHome)
-                || !isWritableBy(currentHome, uid, groups)) {
-            Path fallback = passwdHome != null && isWritableBy(passwdHome.toString(), uid, groups)
+        if (!isUsableBy(currentHome, uid, groups)) {
+            Path fallback = passwdHome != null && !isUnderRootHome(passwdHome.toString())
+                    && isWritableBy(passwdHome.toString(), uid, groups)
                     ? passwdHome
                     : dataDir.resolve("cache").resolve("agent-home");
             prepareOwnedDirectory(fallback, uid);
@@ -217,28 +217,184 @@ public final class Privileges {
 
         String npmCache = firstNonBlank(environment.get("npm_config_cache"),
                 environment.get("NPM_CONFIG_CACHE"));
-        if (npmCache == null ? redirectedHome : !isWritableBy(npmCache, uid, groups)) {
+        if (npmCache == null ? redirectedHome : !isUsableBy(npmCache, uid, groups)) {
             Path cache = dataDir.resolve("cache").resolve("npm");
-            prepareOwnedDirectory(cache, uid);
+            prepareSharedCache(cache, uid);
             environment.put("npm_config_cache", cache.toString());
             environment.put("NPM_CONFIG_CACHE", cache.toString());
         }
 
         String xdg = environment.get("XDG_CACHE_HOME");
-        if (xdg == null || xdg.isBlank() || xdg.startsWith("/root")
-                || !isWritableBy(xdg, uid, groups)) {
+        if (!isUsableBy(xdg, uid, groups)) {
             Path cache = agentHome.resolve(".cache");
             prepareOwnedDirectory(cache, uid);
             environment.put("XDG_CACHE_HOME", cache.toString());
         }
 
+        String config = environment.get("XDG_CONFIG_HOME");
+        if (!isUsableBy(config, uid, groups)) {
+            Path dir = redirectedHome ? dataDir.resolve("config") : agentHome.resolve(".config");
+            prepareSharedCache(dir, uid);
+            environment.put("XDG_CONFIG_HOME", dir.toString());
+        }
+
+        String data = environment.get("XDG_DATA_HOME");
+        if (!isUsableBy(data, uid, groups)) {
+            Path dir = agentHome.resolve(".local").resolve("share");
+            prepareOwnedDirectory(dir, uid);
+            environment.put("XDG_DATA_HOME", dir.toString());
+        }
+
+        String state = environment.get("XDG_STATE_HOME");
+        if (!isUsableBy(state, uid, groups)) {
+            Path dir = agentHome.resolve(".local").resolve("state");
+            prepareOwnedDirectory(dir, uid);
+            environment.put("XDG_STATE_HOME", dir.toString());
+        }
+
+        for (String key : List.of("TMPDIR", "TEMP", "TMP")) {
+            String tmp = environment.get(key);
+            if (tmp != null && !tmp.isBlank() && !isUsableBy(tmp, uid, groups)) {
+                Path dir = dataDir.resolve("cache").resolve("tmp");
+                prepareSharedCache(dir, uid);
+                environment.put(key, dir.toString());
+            }
+        }
+
         String corepack = environment.get("COREPACK_HOME");
-        if (corepack == null || corepack.isBlank() || corepack.startsWith("/root")
-                || !isWritableBy(corepack, uid, groups)) {
+        if (!isUsableBy(corepack, uid, groups)) {
             Path home = dataDir.resolve("corepack");
-            prepareOwnedDirectory(home, uid);
+            prepareSharedCache(home, uid);
             environment.put("COREPACK_HOME", home.toString());
         }
+
+        String pipCache = environment.get("PIP_CACHE_DIR");
+        if (pipCache != null && !pipCache.isBlank() && !isUsableBy(pipCache, uid, groups)) {
+            Path cache = dataDir.resolve("cache").resolve("pip");
+            prepareSharedCache(cache, uid);
+            environment.put("PIP_CACHE_DIR", cache.toString());
+        }
+
+        String uvCache = environment.get("UV_CACHE_DIR");
+        if (uvCache != null && !uvCache.isBlank() && !isUsableBy(uvCache, uid, groups)) {
+            Path cache = dataDir.resolve("cache").resolve("uv");
+            prepareSharedCache(cache, uid);
+            environment.put("UV_CACHE_DIR", cache.toString());
+        }
+
+        String pnpmStore = environment.get("PNPM_STORE_DIR");
+        if (!isUsableBy(pnpmStore, uid, groups)) {
+            Path store = dataDir.resolve("pnpm-store");
+            prepareSharedCache(store, uid);
+            environment.put("PNPM_STORE_DIR", store.toString());
+        }
+    }
+
+    /// The data directory resolved from the panel's environment.
+    public static Path dataDirectory() {
+        return resolveDataDir(System.getenv());
+    }
+
+    /// The home directory agent children actually get when [#dropsChildren()] is on.
+    ///
+    /// A bare root container (`debian:trixie` without the image's entrypoint) has
+    /// `HOME=/root` (0700) and no `/home/hdsl`; resolving the default workspace or
+    /// inherited dotfiles from the panel's own `HOME` would point uid 1000 into a
+    /// directory it cannot even traverse.
+    public static Path effectiveAgentHome() {
+        if (!DROP_CHILDREN) {
+            return UserHome.directory();
+        }
+        return effectiveAgentHome(System.getenv(), AGENT_UID, dataDirectory(), Path.of("/home/hdsl"));
+    }
+
+    static Path effectiveAgentHome(java.util.Map<String, String> environment, int uid,
+                                   Path dataDir, @Nullable Path passwdHome) {
+        List<Integer> groups = uid == euid() ? List.of() : agentGroups();
+        String currentHome = environment.get("HOME");
+        if (isUsableBy(currentHome, uid, groups)) {
+            return Path.of(currentHome);
+        }
+        if (passwdHome != null && !isUnderRootHome(passwdHome.toString())
+                && isWritableBy(passwdHome.toString(), uid, groups)) {
+            return passwdHome;
+        }
+        Path fallback = dataDir.resolve("cache").resolve("agent-home");
+        prepareOwnedDirectory(fallback, uid);
+        return fallback;
+    }
+
+    /// The XDG config home dropped children read; [PnpmConfigFile] writes here.
+    public static Path effectiveAgentConfigHome() {
+        if (!DROP_CHILDREN) {
+            String xdg = System.getenv("XDG_CONFIG_HOME");
+            return xdg != null && !xdg.isBlank()
+                    ? Path.of(xdg.trim())
+                    : UserHome.directory().resolve(".config");
+        }
+        List<Integer> groups = agentGroups();
+        String xdg = System.getenv("XDG_CONFIG_HOME");
+        if (isUsableBy(xdg, AGENT_UID, groups)) {
+            return Path.of(xdg);
+        }
+        String home = System.getenv("HOME");
+        if (isUsableBy(home, AGENT_UID, groups)) {
+            return Path.of(home).resolve(".config");
+        }
+        return dataDirectory().resolve("config");
+    }
+
+    /// Gives a child that intentionally keeps running as root (a panel toolchain
+    /// or brand installer) private cache/home directories instead of `/root` or
+    /// the agent's shared caches.
+    ///
+    /// Without this, `BootstrapEnvironment.apply` redirects an unwritable
+    /// `HOME=/root` to the agent's home even for a root-run `npm install` /
+    /// `uv sync`; root's `0022` umask then leaves `0755 root:root`
+    /// subdirectories inside the very cache the dropped agent must write to.
+    ///
+    /// Call **after** `BootstrapEnvironment.apply`.
+    ///
+    /// @param environment the mutable child environment
+    public static void prepareRootInstallerEnvironment(java.util.Map<String, String> environment) {
+        if (!DROP_CHILDREN || environment == null || euid() != 0) {
+            return;
+        }
+        Path dataDir = resolveDataDir(environment);
+        Path rootHome = dataDir.resolve("cache").resolve("root").resolve("home");
+        prepareRootDirectory(rootHome);
+        environment.put("HOME", rootHome.toString());
+        environment.put("XDG_CACHE_HOME", rootHome.resolve(".cache").toString());
+        environment.put("XDG_CONFIG_HOME", rootHome.resolve(".config").toString());
+        environment.put("XDG_DATA_HOME", rootHome.resolve(".local").resolve("share").toString());
+        Path npmCache = dataDir.resolve("cache").resolve("root").resolve("npm");
+        prepareRootDirectory(npmCache);
+        environment.put("npm_config_cache", npmCache.toString());
+        environment.put("NPM_CONFIG_CACHE", npmCache.toString());
+        Path corepack = dataDir.resolve("cache").resolve("root").resolve("corepack");
+        prepareRootDirectory(corepack);
+        environment.put("COREPACK_HOME", corepack.toString());
+    }
+
+    private static void prepareRootDirectory(Path dir) {
+        try {
+            Files.createDirectories(dir);
+            Files.setAttribute(dir, "unix:uid", 0, LinkOption.NOFOLLOW_LINKS);
+            Files.setAttribute(dir, "unix:gid", 0, LinkOption.NOFOLLOW_LINKS);
+            Files.setPosixFilePermissions(dir, PosixFilePermissions.fromString("rwx------"));
+        } catch (IOException | RuntimeException e) {
+            org.jackhuang.hmcl.util.logging.Logger.LOG.warning(
+                    "Could not prepare root cache directory " + dir + ": " + e.getMessage());
+        }
+    }
+
+    private static boolean isUsableBy(@Nullable String path, int uid, List<Integer> groups) {
+        return path != null && !path.isBlank() && !isUnderRootHome(path)
+                && isWritableBy(path, uid, groups);
+    }
+
+    private static boolean isUnderRootHome(String path) {
+        return path.equals("/root") || path.startsWith("/root/");
     }
 
     private static void prepareOwnedDirectory(Path dir, int uid) {
@@ -253,10 +409,32 @@ public final class Privileges {
         }
     }
 
+    private static final Set<Path> REPAIRED_AGENT_CACHES =
+            java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    private static void prepareSharedCache(Path dir, int uid) {
+        prepareOwnedDirectory(dir, uid);
+        if (uid != euid() || !REPAIRED_AGENT_CACHES.add(dir) || !Files.isDirectory(dir)) {
+            return;
+        }
+        // An earlier root-run installer (or a manual `docker exec … npm`) may
+        // have populated this shared cache with `0755 root:root` subdirectories
+        // under a `0022` umask. Handing only the top directory over leaves uid
+        // 1000 unable to write inside those; repair the tree once per JVM.
+        handTreeToAgent(dir);
+    }
+
     private static Path resolveDataDir(java.util.Map<String, String> environment) {
         String configured = firstNonBlank(environment.get("HDSL_DATA"), System.getenv("HDSL_DATA"));
         if (configured != null) {
             return Path.of(configured).toAbsolutePath().normalize();
+        }
+        String launcherHome = firstNonBlank(System.getProperty("hdsl.home"), System.getenv("HDSL_USER_HOME"));
+        if (launcherHome != null) {
+            Path parent = Path.of(launcherHome).toAbsolutePath().normalize().getParent();
+            if (parent != null) {
+                return parent;
+            }
         }
         return Path.of("data").toAbsolutePath().normalize();
     }
@@ -425,7 +603,7 @@ public final class Privileges {
         int[] handed = {0};
         try (java.util.stream.Stream<Path> entries = Files.walk(root)) {
             for (Path path : entries.toList()) {
-                if (Files.isSymbolicLink(path)) {
+                if (Files.isSymbolicLink(path) || ownerOf(path) == AGENT_UID) {
                     continue;
                 }
                 try {
@@ -729,7 +907,7 @@ public final class Privileges {
         // rewrite is one where tampering with `node` survives everything else. Root-owned `0755`
         // is the correct state there, not an offender — see `NodeRuntimeManager`.
         for (String relative : List.of("hdsl/instances", "brands",
-                "zcode/instances", "minecraft/instances", "pnpm-store", "corepack")) {
+                "zcode/instances", "minecraft/instances", "pnpm-store", "corepack", "config")) {
             Path root = dataDir.resolve(relative);
             if (!Files.isDirectory(root)) {
                 continue;

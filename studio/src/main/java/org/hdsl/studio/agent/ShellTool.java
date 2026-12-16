@@ -226,6 +226,16 @@ public final class ShellTool implements Tool {
         pb.environment().put("PATH", path == null ? defaultPath() : path);
         pb.environment().put("HOME", workspace.toString());
         pb.environment().put("LANG", "C.UTF-8");
+        // 非敏感的运行时变量：极简容器里 CA 证书与共享库路径由面板注入，
+        // 不透传会让 shell 里的 curl/git/npm/node 报证书或动态库错误。
+        for (String key : List.of(
+                "SSL_CERT_FILE", "SSL_CERT_DIR", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE",
+                "GIT_SSL_CAINFO", "NODE_EXTRA_CA_CERTS", "LD_LIBRARY_PATH",
+                "LOCPATH", "TERMINFO_DIRS", "TERM", "TMPDIR",
+                "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME",
+                "npm_config_cache", "NPM_CONFIG_CACHE", "COREPACK_HOME", "PNPM_STORE_DIR")) {
+            copyEnv(pb, key);
+        }
         if (runtime.name().equals("cmd") || System.getProperty("os.name", "")
                 .toLowerCase().startsWith("windows")) {
             copyEnv(pb, "SystemRoot");

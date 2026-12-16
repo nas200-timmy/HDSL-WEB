@@ -579,6 +579,7 @@ public final class NodeRuntimeManager {
         // `npm` runs on this runtime's node, which needs the closure's libraries
         // on LD_LIBRARY_PATH when the image is a minimal one.
         BootstrapEnvironment.apply(builder);
+        org.jackhuang.hmcl.util.platform.Privileges.prepareRootInstallerEnvironment(builder.environment());
         builder.redirectErrorStream(true);
 
         try {

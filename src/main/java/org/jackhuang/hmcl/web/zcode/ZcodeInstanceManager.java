@@ -451,7 +451,7 @@ public final class ZcodeInstanceManager {
     ///
     /// @param home the instance home
     private static void linkInheritedEntries(Path home) {
-        Path panelHome = UserHome.directory();
+        Path panelHome = Privileges.dropsChildren() ? Privileges.effectiveAgentHome() : UserHome.directory();
         for (String name : INHERITED_HOME_ENTRIES) {
             Path source = panelHome.resolve(name);
             Path link = home.resolve(name);

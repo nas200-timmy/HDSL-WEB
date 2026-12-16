@@ -325,8 +325,7 @@ public final class Main {
         // directory as root, the child that has to write it runs as the agent. Invisible on a
         // setgid volume, fatal on a plain bind mount. One line per offender, at boot.
         org.jackhuang.hmcl.util.platform.Privileges.auditAgentRoots(config.dataDir);
-        System.out.println("  workspace: " + WorkspaceDirectory.resolve(env,
-                org.jackhuang.hmcl.util.platform.UserHome.directory(env)));
+        System.out.println("  workspace: " + WorkspaceDirectory.resolveDefault(env));
         System.out.println("  auth     : " + (config.auth.disabled
                 ? "disabled (loopback bind only; do not expose this instance)"
                 : "enabled (session cookie)"));
@@ -431,10 +430,12 @@ public final class Main {
             // not a file there. The banner asks the same resolver as the rest of the
             // panel, so it cannot report a tool missing that the panel would go on to
             // use successfully — or the reverse, which is what it did for `pnpm`.
-            Process process = new ProcessBuilder(
+            ProcessBuilder builder = new ProcessBuilder(
                     org.jackhuang.hmcl.util.platform.Executables.startableProgram(tool), flag)
-                    .redirectErrorStream(true)
-                    .start();
+                    .redirectErrorStream(true);
+            org.jackhuang.hmcl.dsh.BootstrapEnvironment.apply(builder, false);
+            org.jackhuang.hmcl.util.platform.Privileges.prepareRootInstallerEnvironment(builder.environment());
+            Process process = builder.start();
             if (!process.waitFor(10, java.util.concurrent.TimeUnit.SECONDS)) {
                 process.destroyForcibly();
                 return null;

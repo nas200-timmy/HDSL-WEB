@@ -220,6 +220,14 @@ Windows 上常见一种情况：杀毒软件、企业网关或 GitHub 加速器�
   `0775` 会**清掉 setgid 位**。所以 `instances/<id>` 与 `home` 从第一次启动起就已经不在
   `/data` 那条 setgid 链上了——`/data` 的 `2775` 只兜得住这两个目录之外的兄弟。任何"root 在
   home 里建的东西会自动继承 hdsl 组"的推理，从这一刻起都不成立；
+- 裸 root 最小容器（绕过官方 entrypoint，`HOME=/root`、无 `hdsl` 用户、`umask 0022`）由面板自己兜底：
+  `Privileges#prepareDroppedChildEnvironment` 把不可写的 `HOME`、`XDG_CACHE_HOME`/`XDG_CONFIG_HOME`/
+  `XDG_DATA_HOME`/`XDG_STATE_HOME`、npm/corepack 缓存、`PNPM_STORE_DIR` 与 `/root` 下的临时目录重定向到
+  `<data>` 下 agent 可写的位置（`PnpmConfigFile` 写同一个 `XDG_CONFIG_HOME`，首次派生时自愈其中的 root
+  属主条目）；默认工作区按 `Privileges#effectiveAgentHome` 解析，不再落进 `0700` 的 `/root/workspace`。
+  反过来，仍以 root 运行的安装器（`BrandInstaller`、`PnpmProvisioner`、`NodeRuntimeManager`、`ZcodeBuilder`）
+  必须调用 `Privileges#prepareRootInstallerEnvironment` 使用 `<data>/cache/root/` 下的私有缓存，否则 root 的
+  `0022` umask 会在共享缓存里留下 `0755 root:root` 子目录，让随后降权的 agent 再次 `EACCES`；
 - `setpriv` 是 exec 原地替换：进程组、PTY 会话、"不经 shell"这三条都不变。
 
 裸部署没有这一层：面板与 agent 同 uid，秘密文件对 agent 可读可写。面板**不会**拒绝以 root 启动

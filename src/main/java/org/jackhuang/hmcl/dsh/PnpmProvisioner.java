@@ -112,6 +112,7 @@ public final class PnpmProvisioner {
         probeEnv.put("PATH", runtime.node().getParent() + java.io.File.pathSeparator
                 + String.valueOf(System.getenv("PATH")));
         BootstrapEnvironment.apply(probeEnv);
+        Privileges.prepareRootInstallerEnvironment(probeEnv);
         Path binary = installedBinary(root);
         String probed = binary == null ? null : DshNodeRuntime.versionOf(binary, probeEnv);
         if (binary == null || DshVersionManager.isPnpmTooOld(probed)) {
@@ -153,6 +154,7 @@ public final class PnpmProvisioner {
                     + builder.environment().getOrDefault("PATH", ""));
             builder.environment().put("npm_config_registry", registry);
             BootstrapEnvironment.apply(builder);
+            Privileges.prepareRootInstallerEnvironment(builder.environment());
             Process process = builder.start();
             try (var reader = process.inputReader()) {
                 String line;

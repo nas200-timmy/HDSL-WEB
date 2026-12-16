@@ -106,6 +106,7 @@ final class PiRpcProcess implements AutoCloseable {
         builder.directory(cwd.toFile());
         builder.redirectErrorStream(false);
         builder.environment().putAll(env);
+        org.jackhuang.hmcl.dsh.BootstrapEnvironment.apply(builder, false);
         Path parent = log.getParent();
         if (parent != null) {
             Files.createDirectories(parent);

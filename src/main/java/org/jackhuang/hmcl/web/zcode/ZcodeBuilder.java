@@ -962,6 +962,7 @@ public final class ZcodeBuilder {
             // node-gyp receive this build's interpreter rather than the host's.
             applyPython(pnpmBuilder.environment(), settings);
             org.jackhuang.hmcl.dsh.BootstrapEnvironment.apply(pnpmBuilder);
+            org.jackhuang.hmcl.util.platform.Privileges.prepareRootInstallerEnvironment(pnpmBuilder.environment());
             Process process = pnpmBuilder.start();
             try (var reader = new java.io.BufferedReader(
                     new java.io.InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
@@ -1083,6 +1084,7 @@ public final class ZcodeBuilder {
         if (electronMirror != null) {
             builder.environment().put("ELECTRON_MIRROR", electronMirror);
         }
+        org.jackhuang.hmcl.util.platform.Privileges.prepareRootInstallerEnvironment(builder.environment());
         step.log("$ " + String.join(" ", command));
         Process process;
         try {

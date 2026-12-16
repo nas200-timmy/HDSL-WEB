@@ -492,6 +492,80 @@ class PrivilegesTest {
     }
 
     @Test
+    void droppedChildWithRootHomeGetsAgentXdgDirsStoreAndTmp(@TempDir Path dataDir) {
+        int otherUid = 999_999;
+        var env = new java.util.HashMap<String, String>();
+        env.put("HOME", "/root");
+        env.put("TMPDIR", "/root/tmp");
+        env.put("PIP_CACHE_DIR", "/root/.cache/pip");
+        env.put("UV_CACHE_DIR", "/root/.cache/uv");
+
+        Privileges.prepareDroppedChildEnvironment(env, true, otherUid, dataDir,
+                dataDir.resolve("missing-passwd-home"), List.of());
+
+        Path agentHome = dataDir.resolve("cache/agent-home");
+        assertEquals(agentHome.toString(), env.get("HOME"));
+        assertEquals(dataDir.resolve("config").toString(), env.get("XDG_CONFIG_HOME"),
+                "pnpm's config.yaml must live where PnpmConfigFile writes it, not /root/.config");
+        assertEquals(agentHome.resolve(".local/share").toString(), env.get("XDG_DATA_HOME"));
+        assertEquals(agentHome.resolve(".local/state").toString(), env.get("XDG_STATE_HOME"));
+        assertEquals(dataDir.resolve("pnpm-store").toString(), env.get("PNPM_STORE_DIR"));
+        assertEquals(dataDir.resolve("cache/tmp").toString(), env.get("TMPDIR"));
+        assertEquals(dataDir.resolve("cache/pip").toString(), env.get("PIP_CACHE_DIR"));
+        assertEquals(dataDir.resolve("cache/uv").toString(), env.get("UV_CACHE_DIR"));
+        assertTrue(Files.isDirectory(dataDir.resolve("config")));
+        assertTrue(Files.isDirectory(dataDir.resolve("pnpm-store")));
+        assertTrue(Files.isDirectory(agentHome.resolve(".local/share")));
+    }
+
+    @Test
+    void droppedChildKeepsWritableOverridesAndRedirectsRootOnes(@TempDir Path dataDir) throws Exception {
+        int otherUid = 999_999;
+        Path instanceHome = Files.createDirectories(dataDir.resolve("instance-home"));
+        Files.setPosixFilePermissions(instanceHome,
+                java.nio.file.attribute.PosixFilePermissions.fromString("rwxrwxrwx"));
+        Path customConfig = Files.createDirectories(dataDir.resolve("custom-config"));
+        Files.setPosixFilePermissions(customConfig,
+                java.nio.file.attribute.PosixFilePermissions.fromString("rwxrwxrwx"));
+        var env = new java.util.HashMap<String, String>();
+        env.put("HOME", instanceHome.toString());
+        env.put("XDG_CONFIG_HOME", customConfig.toString());
+        env.put("XDG_DATA_HOME", "/root/.local/share");
+        env.put("TMPDIR", "/tmp");
+
+        Privileges.prepareDroppedChildEnvironment(env, true, otherUid, dataDir, null, List.of());
+
+        assertEquals(customConfig.toString(), env.get("XDG_CONFIG_HOME"),
+                "an operator's writable XDG_CONFIG_HOME is left alone");
+        assertEquals(instanceHome.resolve(".local/share").toString(), env.get("XDG_DATA_HOME"),
+                "a /root XDG_DATA_HOME is moved under the instance home");
+        assertEquals("/tmp", env.get("TMPDIR"), "a writable system temp dir is kept");
+        assertEquals(instanceHome.resolve(".config").toString(),
+                Privileges.effectiveAgentHome(env, otherUid, dataDir, null).resolve(".config").toString());
+    }
+
+    @Test
+    void effectiveAgentHomePrefersWritableHomeThenPasswdHomeThenDataCache(@TempDir Path dataDir)
+            throws Exception {
+        int otherUid = 999_999;
+        Path fallback = dataDir.resolve("cache/agent-home");
+        assertEquals(fallback, Privileges.effectiveAgentHome(
+                java.util.Map.of("HOME", "/root"), otherUid, dataDir, dataDir.resolve("absent")));
+
+        Path passwdHome = Files.createDirectories(dataDir.resolve("home/hdsl"));
+        Files.setPosixFilePermissions(passwdHome,
+                java.nio.file.attribute.PosixFilePermissions.fromString("rwxrwxrwx"));
+        assertEquals(passwdHome, Privileges.effectiveAgentHome(
+                java.util.Map.of("HOME", "/root"), otherUid, dataDir, passwdHome));
+
+        Path explicit = Files.createDirectories(dataDir.resolve("explicit"));
+        Files.setPosixFilePermissions(explicit,
+                java.nio.file.attribute.PosixFilePermissions.fromString("rwxrwxrwx"));
+        assertEquals(explicit, Privileges.effectiveAgentHome(
+                java.util.Map.of("HOME", explicit.toString()), otherUid, dataDir, passwdHome));
+    }
+
+    @Test
     void writabilityIsJudgedFromModeBitsNotRootPrivilege(@TempDir Path dir) throws Exception {
         int self = (Integer) Files.getAttribute(dir, "unix:uid");
         Path privateDir = Files.createDirectory(dir.resolve("private"));

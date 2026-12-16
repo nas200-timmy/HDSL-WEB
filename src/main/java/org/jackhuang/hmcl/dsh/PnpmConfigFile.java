@@ -114,11 +114,7 @@ public final class PnpmConfigFile {
                 == org.jackhuang.hmcl.util.platform.OperatingSystem.WINDOWS) {
             return windowsConfigDirectory().resolve("auth.ini");
         }
-        String xdg = System.getenv("XDG_CONFIG_HOME");
-        Path configHome = xdg != null && !xdg.isBlank()
-                ? Path.of(xdg.trim())
-                : org.jackhuang.hmcl.util.platform.UserHome.directory().resolve(".config");
-        return configHome.resolve("pnpm").resolve("config.yaml");
+        return Privileges.effectiveAgentConfigHome().resolve("pnpm").resolve("config.yaml");
     }
 
     /// Returns pnpm's user config directory on Windows.
@@ -161,6 +157,9 @@ public final class PnpmConfigFile {
     public static boolean write(String registry) throws IOException {
         Path file = path();
         String store = System.getenv("PNPM_STORE_DIR");
+        if ((store == null || store.isBlank()) && Privileges.dropsChildren()) {
+            store = Privileges.dataDirectory().resolve("pnpm-store").toString();
+        }
         boolean storeWanted = store != null && !store.isBlank();
 
         if (Format.of(file) == Format.INI) {

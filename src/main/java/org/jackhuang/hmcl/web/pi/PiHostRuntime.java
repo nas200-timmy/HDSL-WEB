@@ -156,6 +156,7 @@ final class PiHostRuntime {
                 Files.writeString(manifest,
                         "{\"name\":\"hdsl-pi-host-sdk\",\"private\":true}\n", StandardCharsets.UTF_8);
             }
+            Privileges.handWrittenFile(manifest, dataDir);
         } catch (IOException e) {
             throw new IOException("could not prepare " + target + ": " + e.getMessage(), e);
         }

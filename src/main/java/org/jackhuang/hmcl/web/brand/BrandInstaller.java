@@ -4444,6 +4444,12 @@ public final class BrandInstaller {
 
     private static void handReleaseToAgent(Path target) {
         int handed = Privileges.handTreeToAgent(target);
+        Path releases = target.getParent();
+        Path brandRoot = releases != null && RELEASES_DIR.equals(String.valueOf(releases.getFileName()))
+                ? releases.getParent() : null;
+        if (brandRoot != null && Files.isDirectory(brandRoot.resolve("cache"))) {
+            handed += Privileges.handTreeToAgent(brandRoot.resolve("cache"));
+        }
         if (handed > 0) {
             LOG.info("Handed " + handed + " entries of " + target + " to uid " + Privileges.AGENT_UID);
         }
@@ -4483,6 +4489,7 @@ public final class BrandInstaller {
         builder.directory(directory.toFile());
         builder.environment().putAll(environment);
         org.jackhuang.hmcl.dsh.BootstrapEnvironment.apply(builder);
+        Privileges.prepareRootInstallerEnvironment(builder.environment());
         builder.redirectErrorStream(true);
         Process process = builder.start();
         // Registered so a cancelled install can actually stop it. Interrupting the thread that
