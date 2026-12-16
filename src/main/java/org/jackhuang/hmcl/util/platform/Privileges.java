@@ -178,6 +178,122 @@ public final class Privileges {
         return DROP_CHILDREN;
     }
 
+    /// Makes sure a child that is about to be dropped to [#AGENT_UID] does not
+    /// inherit root's unwritable `$HOME` (`/root`) or cache directories.
+    ///
+    /// A minimal container started as root has `HOME=/root` (mode 0700) and no
+    /// `hdsl` user. `setpriv` drops npm to uid 1000, which then fails with
+    /// `EACCES mkdir /root/.npm/_cacache/tmp` — and npm's own hint to
+    /// `chown -R 1000:1000 /root/.npm` would hand root's directory to the agent
+    /// without fixing `/root` itself. Instead, point HOME and the tool caches
+    /// at an agent-owned directory. Explicit instance homes that are already
+    /// writable by the agent are left untouched.
+    ///
+    /// @param environment the mutable child environment
+    public static void prepareDroppedChildEnvironment(java.util.Map<String, String> environment) {
+        Path dataDir = resolveDataDir(environment);
+        prepareDroppedChildEnvironment(environment, DROP_CHILDREN, AGENT_UID,
+                dataDir, Path.of("/home/hdsl"), DROP_CHILDREN ? agentGroups() : List.of());
+    }
+
+    static void prepareDroppedChildEnvironment(java.util.Map<String, String> environment,
+                                               boolean drop, int uid, Path dataDir,
+                                               @Nullable Path passwdHome, List<Integer> groups) {
+        if (!drop || environment == null || dataDir == null) {
+            return;
+        }
+        String currentHome = environment.get("HOME");
+        boolean redirectedHome = false;
+        if (currentHome == null || currentHome.isBlank() || "/root".equals(currentHome)
+                || !isWritableBy(currentHome, uid, groups)) {
+            Path fallback = passwdHome != null && isWritableBy(passwdHome.toString(), uid, groups)
+                    ? passwdHome
+                    : dataDir.resolve("cache").resolve("agent-home");
+            prepareOwnedDirectory(fallback, uid);
+            environment.put("HOME", fallback.toString());
+            redirectedHome = true;
+        }
+        Path agentHome = Path.of(environment.get("HOME"));
+
+        String npmCache = firstNonBlank(environment.get("npm_config_cache"),
+                environment.get("NPM_CONFIG_CACHE"));
+        if (npmCache == null ? redirectedHome : !isWritableBy(npmCache, uid, groups)) {
+            Path cache = dataDir.resolve("cache").resolve("npm");
+            prepareOwnedDirectory(cache, uid);
+            environment.put("npm_config_cache", cache.toString());
+            environment.put("NPM_CONFIG_CACHE", cache.toString());
+        }
+
+        String xdg = environment.get("XDG_CACHE_HOME");
+        if (xdg == null || xdg.isBlank() || xdg.startsWith("/root")
+                || !isWritableBy(xdg, uid, groups)) {
+            Path cache = agentHome.resolve(".cache");
+            prepareOwnedDirectory(cache, uid);
+            environment.put("XDG_CACHE_HOME", cache.toString());
+        }
+
+        String corepack = environment.get("COREPACK_HOME");
+        if (corepack == null || corepack.isBlank() || corepack.startsWith("/root")
+                || !isWritableBy(corepack, uid, groups)) {
+            Path home = dataDir.resolve("corepack");
+            prepareOwnedDirectory(home, uid);
+            environment.put("COREPACK_HOME", home.toString());
+        }
+    }
+
+    private static void prepareOwnedDirectory(Path dir, int uid) {
+        try {
+            Files.createDirectories(dir);
+            if (uid != euid()) {
+                handTo(dir, AGENT_SHARED_DIRECTORY, uid, uid);
+            }
+        } catch (IOException | RuntimeException e) {
+            org.jackhuang.hmcl.util.logging.Logger.LOG.warning(
+                    "Could not prepare agent cache directory " + dir + ": " + e.getMessage());
+        }
+    }
+
+    private static Path resolveDataDir(java.util.Map<String, String> environment) {
+        String configured = firstNonBlank(environment.get("HDSL_DATA"), System.getenv("HDSL_DATA"));
+        if (configured != null) {
+            return Path.of(configured).toAbsolutePath().normalize();
+        }
+        return Path.of("data").toAbsolutePath().normalize();
+    }
+
+    private static @Nullable String firstNonBlank(@Nullable String first, @Nullable String second) {
+        if (first != null && !first.isBlank()) return first;
+        if (second != null && !second.isBlank()) return second;
+        return null;
+    }
+
+    /// Whether `uid` can write inside `path` (or its nearest existing ancestor),
+    /// judged from POSIX owner/group/other write bits — never from
+    /// `Files.isWritable`, which is always true when the panel itself is root.
+    static boolean isWritableBy(String path, int uid, List<Integer> groups) {
+        try {
+            Path current = Path.of(path);
+            while (current != null && !Files.exists(current, LinkOption.NOFOLLOW_LINKS)) {
+                current = current.getParent();
+            }
+            if (current == null) {
+                return false;
+            }
+            Object ownerUid = Files.getAttribute(current, "unix:uid", LinkOption.NOFOLLOW_LINKS);
+            Object ownerGid = Files.getAttribute(current, "unix:gid", LinkOption.NOFOLLOW_LINKS);
+            Set<PosixFilePermission> mode = Files.getPosixFilePermissions(current, LinkOption.NOFOLLOW_LINKS);
+            if (ownerUid instanceof Integer owner && owner == uid) {
+                return mode.contains(PosixFilePermission.OWNER_WRITE);
+            }
+            if (ownerGid instanceof Integer group && (group == uid || groups.contains(group))) {
+                return mode.contains(PosixFilePermission.GROUP_WRITE);
+            }
+            return mode.contains(PosixFilePermission.OTHERS_WRITE);
+        } catch (IOException | RuntimeException e) {
+            return false;
+        }
+    }
+
     /// The `setpriv` the panel's bootstrap closure provided, if any.
     ///
     /// Set by the bootstrap manager when it finds or installs a closure. It is a

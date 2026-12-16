@@ -446,4 +446,61 @@ class PrivilegesTest {
         Files.writeString(real, "\u007fELF util-linux setpriv from util-linux 2.40\0--reuid\0");
         assertTrue(Privileges.isRealSetpriv(real));
     }
+
+    @Test
+    void droppedChildWithRootHomeIsRedirectedToAgentCache(@TempDir Path dataDir) {
+        int otherUid = 999_999;
+        var env = new java.util.HashMap<String, String>();
+        env.put("HOME", "/root");
+        env.put("HDSL_DATA", dataDir.toString());
+
+        Privileges.prepareDroppedChildEnvironment(env, true, otherUid, dataDir,
+                dataDir.resolve("missing-passwd-home"), List.of());
+
+        assertEquals(dataDir.resolve("cache/agent-home").toString(), env.get("HOME"));
+        assertEquals(dataDir.resolve("cache/npm").toString(), env.get("npm_config_cache"));
+        assertEquals(dataDir.resolve("cache/npm").toString(), env.get("NPM_CONFIG_CACHE"));
+        assertEquals(dataDir.resolve("cache/agent-home/.cache").toString(), env.get("XDG_CACHE_HOME"));
+        assertEquals(dataDir.resolve("corepack").toString(), env.get("COREPACK_HOME"));
+        assertTrue(Files.isDirectory(dataDir.resolve("cache/agent-home/.cache")));
+        assertTrue(Files.isDirectory(dataDir.resolve("cache/npm")));
+        assertTrue(Files.isDirectory(dataDir.resolve("corepack")));
+    }
+
+    @Test
+    void droppedChildKeepsAnAgentWritableInstanceHome(@TempDir Path dataDir) throws Exception {
+        Path instanceHome = Files.createDirectories(dataDir.resolve("instance-home"));
+        Files.setPosixFilePermissions(instanceHome,
+                java.nio.file.attribute.PosixFilePermissions.fromString("rwxrwxrwx"));
+        var env = new java.util.HashMap<String, String>();
+        env.put("HOME", instanceHome.toString());
+
+        Privileges.prepareDroppedChildEnvironment(env, true, 999_999, dataDir, null, List.of());
+
+        assertEquals(instanceHome.toString(), env.get("HOME"),
+                "an instance home the agent can write must not be replaced");
+        assertNull(env.get("npm_config_cache"),
+                "a valid HOME needs no npm cache override unless one was set to an unwritable path");
+    }
+
+    @Test
+    void noDropLeavesEnvironmentUntouched(@TempDir Path dataDir) {
+        var env = new java.util.HashMap<String, String>();
+        env.put("HOME", "/root");
+        Privileges.prepareDroppedChildEnvironment(env, false, 999_999, dataDir, null, List.of());
+        assertEquals(java.util.Map.of("HOME", "/root"), env);
+    }
+
+    @Test
+    void writabilityIsJudgedFromModeBitsNotRootPrivilege(@TempDir Path dir) throws Exception {
+        int self = (Integer) Files.getAttribute(dir, "unix:uid");
+        Path privateDir = Files.createDirectory(dir.resolve("private"));
+        Files.setPosixFilePermissions(privateDir,
+                java.nio.file.attribute.PosixFilePermissions.fromString("rwx------"));
+        assertTrue(Privileges.isWritableBy(privateDir.toString(), self, List.of()));
+        assertFalse(Privileges.isWritableBy(privateDir.toString(), 999_999, List.of()),
+                "0700 owned by somebody else is not writable even when the panel runs as root");
+        assertFalse(Privileges.isWritableBy(dir.resolve("private/child").toString(), 999_999, List.of()),
+                "a missing child inherits its nearest existing ancestor's mode");
+    }
 }

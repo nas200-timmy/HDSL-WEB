@@ -1290,6 +1290,12 @@ public final class BootstrapRuntimeManager {
             return new IdentityResult(true, false,
                     "the agent's uid and gid already have passwd/group entries");
         }
+        if (Path.of("/etc/passwd").equals(passwd.toAbsolutePath().normalize())) {
+            // getpwuid now answers /home/<userName>; make sure it exists and is
+            // writable by the agent rather than a dangling passwd entry.
+            Privileges.prepareAgentDirectory(Path.of("/home").resolve(userName),
+                    Privileges.AGENT_SHARED_DIRECTORY);
+        }
         return new IdentityResult(true, true, "added the agent's entries to "
                 + String.join(", ", changed));
     }

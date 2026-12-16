@@ -160,6 +160,7 @@ public final class BootstrapEnvironment {
                 LocaleRuntimeManager.hostLocaleDirectories(),
                 LocaleRuntimeManager.hostTerminfoDirectories(),
                 environment, Files::exists, includePython));
+        org.jackhuang.hmcl.util.platform.Privileges.prepareDroppedChildEnvironment(environment);
     }
 
     /// A process builder for a child that has to run as the agent.

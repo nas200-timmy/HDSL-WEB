@@ -279,8 +279,17 @@ public interface JobHandle {
 ```
 
 已接入：`placeholder`（无 key 演示）、`siliconflow`（Kolors/FLUX）、`fal`
-（kling T2V/I2V、flux）、`qianwen`（万相视频，原生 HTTP）、`bailian`（DashScope 原生异步）、
-`comfyui`（面板里跑的节点工作台）。
+（kling T2V/I2V、flux）、`qianwen`（千问订阅媒体）、`qianwen-paid`（千问按量媒体）、
+`wan`（万相 `wan-sk.` 独立 AccessKey）、`bailian`（DashScope 图片）、
+`minimax-image` / `minimax`、`comfyui`（面板里跑的节点工作台）。
+
+> **按来源管理**：设置 → 模型服务按「厂商 → 独立来源」展开，语言账户（订阅 / 按量）
+> 与每个媒体供应商各自独立。媒体源可保存独立 key，或通过
+> `PUT /api/media/providers/{id}/binding`（持久化在 `mediaProviderBindings`）显式绑定
+> 一个面板账户；未绑定时按厂商前缀取第一个匹配账户（确定性，不再后写覆盖）。
+> `wan-sk.` 开头的万相 AccessKey 只流向 `wan`，不会误继承给百炼/千问；MiniMax 视频
+> 只从非 Coding Plan 账户继承。模型列表提供「全部 / 大语言模型 / 生图·视频」主切换
+> 及「语言 / 图片 / 视频 / 语音」细分筛选。素材网格缩略图固定 1:1 裁剪（长截图不撑高行）。
 
 > `qianwen` 直接用千问 AI 平台 / Token Plan 的 API Key：
 > **视频**走 `POST /services/aigc/video-generation/video-synthesis`（`X-DashScope-Async: enable`）
