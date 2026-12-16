@@ -158,7 +158,7 @@ public final class MediaProviderService {
         item.add("capabilities", caps);
 
         JsonArray keys = new JsonArray();
-        Resolved inherited = inherited().get(provider.id());
+        Binding binding = bindingFor(provider.id());
         boolean explicitFound = false;
         for (MediaProviderKey key : settings().getMediaProviderKeys()) {
             if (!provider.id().equals(key.provider())) continue;
@@ -166,12 +166,36 @@ public final class MediaProviderService {
             keys.add(keyJson(provider.id(), key.apiKey(), key.baseUrl(),
                     key.label() == null ? "用户密钥" : key.label(), "panel", true));
         }
-        if (!explicitFound && inherited != null) {
-            keys.add(keyJson(provider.id(), inherited.apiKey(), inherited.baseUrl(),
-                    "面板账户", "account", false));
+        if (!explicitFound && binding != null) {
+            JsonObject key = keyJson(provider.id(), binding.resolved().apiKey(), binding.resolved().baseUrl(),
+                    binding.account().label() == null ? binding.account().vendorId() : binding.account().label(),
+                    "account", false);
+            key.addProperty("accountId", binding.account().key());
+            keys.add(key);
         }
         item.add("keys", keys);
         item.addProperty("configured", keys.size() > 0);
+
+        JsonArray candidates = new JsonArray();
+        for (DshAccount account : candidatesFor(provider.id())) {
+            JsonObject row = new JsonObject();
+            row.addProperty("id", account.key());
+            row.addProperty("label", account.label() == null ? account.vendorId() : account.label());
+            row.addProperty("vendor", account.vendorId());
+            row.addProperty("maskedKey", mask(account.apiKey()));
+            candidates.add(row);
+        }
+        item.add("bindableAccounts", candidates);
+        if (binding != null && !explicitFound) {
+            item.addProperty("boundAccountId", binding.account().key());
+            item.addProperty("boundAccountLabel", binding.account().label() == null
+                    ? binding.account().vendorId() : binding.account().label());
+            item.addProperty("bindingSource", binding.explicit() ? "explicit" : "auto");
+        } else {
+            item.add("boundAccountId", null);
+            item.add("boundAccountLabel", null);
+            item.addProperty("bindingSource", explicitFound ? "panel" : "none");
+        }
 
         JsonArray models = new JsonArray();
         for (MediaCatalog.Model model : provider.models()) {
@@ -186,6 +210,104 @@ public final class MediaProviderService {
         }
         item.add("models", models);
         return item;
+    }
+
+    public record Binding(DshAccount account, Resolved resolved, boolean explicit) {
+    }
+
+    /// Binds a media provider to one panel account (`null` clears back to auto).
+    public static void bindAccount(String provider, @Nullable String accountKey) {
+        if (!knownProvider(provider)) {
+            throw new IllegalArgumentException("unknown media provider: " + provider);
+        }
+        if (accountKey == null || accountKey.isBlank()) {
+            settings().getMediaProviderBindings().remove(provider);
+        } else {
+            DshAccount found = findAccount(accountKey.trim());
+            if (found == null || found.apiKey() == null || found.apiKey().isBlank()) {
+                throw new IllegalArgumentException("no usable panel account: " + accountKey);
+            }
+            settings().getMediaProviderBindings().put(provider, found.key());
+        }
+        SettingsManager.save();
+    }
+
+    private static boolean knownProvider(String id) {
+        for (MediaCatalog.Group group : MediaCatalog.groups()) {
+            for (MediaCatalog.Provider provider : group.providers()) {
+                if (provider.id().equals(id)) return true;
+            }
+        }
+        return false;
+    }
+
+    private static @Nullable DshAccount findAccount(String key) {
+        for (DshAccount account : settings().getAccounts()) {
+            if (account.kind() != DshAccount.AccountKind.OFFLINE && key.equals(account.key())) {
+                return account;
+            }
+        }
+        return null;
+    }
+
+    /// Accounts eligible to back one media provider, in display order. `wan`
+    /// accepts any account (its `wan-sk.` AccessKey is often added as a custom
+    /// vendor), while vendor-specific providers list their own vendor's accounts.
+    public static List<DshAccount> candidatesFor(String providerId) {
+        List<DshAccount> out = new ArrayList<>();
+        for (DshAccount account : settings().getAccounts()) {
+            if (account.kind() == DshAccount.AccountKind.OFFLINE) continue;
+            String key = account.apiKey();
+            if (key == null || key.isBlank()) continue;
+            String base = account.baseUrl() == null ? "" : account.baseUrl();
+            boolean wanKey = key.startsWith("wan-sk.");
+            boolean ok = switch (providerId) {
+                case "wan" -> true;
+                case "bailian", "qianwen-paid" -> !wanKey && isDashscope(account.vendorId(), base);
+                case "qianwen" -> !wanKey && (isTokenPlan(account.vendorId(), base)
+                        || isDashscope(account.vendorId(), base));
+                case "minimax-image" -> isMinimax(account.vendorId(), base);
+                case "minimax" -> isMinimax(account.vendorId(), base)
+                        && !(account.vendorId() != null
+                        && account.vendorId().toLowerCase(Locale.ROOT).contains("coding-plan"));
+                default -> false;
+            };
+            if (ok) out.add(account);
+        }
+        return out;
+    }
+
+    /// The account backing one provider right now: explicit binding first,
+    /// otherwise the first candidate (deterministic, never last-write-wins).
+    public static @Nullable Binding bindingFor(String providerId) {
+        String boundKey = settings().getMediaProviderBindings().get(providerId);
+        if (boundKey != null) {
+            DshAccount account = findAccount(boundKey);
+            if (account != null && account.apiKey() != null && !account.apiKey().isBlank()) {
+                return new Binding(account, resolvedFor(providerId, account), true);
+            }
+        }
+        List<DshAccount> candidates = candidatesFor(providerId);
+        if (candidates.isEmpty()) return null;
+        DshAccount account = candidates.get(0);
+        return new Binding(account, resolvedFor(providerId, account), false);
+    }
+
+    private static Resolved resolvedFor(String providerId, DshAccount account) {
+        String base = account.baseUrl();
+        return switch (providerId) {
+            case "qianwen" -> new Resolved(account.apiKey(),
+                    hostOf(base, "https://token-plan.cn-beijing.maas.aliyuncs.com"));
+            case "bailian" -> new Resolved(account.apiKey(),
+                    hostOf(base, "https://dashscope.aliyuncs.com"));
+            case "qianwen-paid" -> new Resolved(account.apiKey(),
+                    "https://cn-beijing.maas.qianwenaiapi.com");
+            case "wan" -> new Resolved(account.apiKey(),
+                    hostOf(base, "https://dashscope.aliyuncs.com"));
+            case "minimax-image", "minimax" -> new Resolved(account.apiKey(),
+                    hostOf(base, "https://api.minimax.cn"));
+            default -> new Resolved(account.apiKey(), blankToNull(base));
+        };
     }
 
     private static JsonObject keyJson(String provider, String apiKey, @Nullable String baseUrl,
@@ -353,45 +475,17 @@ public final class MediaProviderService {
         return out;
     }
 
-    /// Keys inferred from panel accounts. Mirrors the mapping Studio used to do
-    /// itself at startup; keeping it here means one account key reaches both
+    /// Keys inferred from panel accounts (honouring explicit bindings). Mirrors
+    /// the mapping Studio uses at startup, so one account key reaches both
     /// sides without a second copy.
     public static Map<String, Resolved> inherited() {
         Map<String, Resolved> out = new LinkedHashMap<>();
-        DshAccount tokenPlan = null;
-        DshAccount dashscope = null;
-        DshAccount minimax = null;
-        for (DshAccount account : settings().getAccounts()) {
-            if (account.kind() == DshAccount.AccountKind.OFFLINE) continue;
-            String key = account.apiKey();
-            if (key == null || key.isBlank()) continue;
-            String base = account.baseUrl() == null ? "" : account.baseUrl();
-            if (isTokenPlan(account.vendorId(), base)) {
-                tokenPlan = account;
-            } else if (isDashscope(account.vendorId(), base) && dashscope == null) {
-                dashscope = account;
-            }
-            if (isMinimax(account.vendorId(), base)) {
-                minimax = account;
-            }
-        }
-        DshAccount video = tokenPlan != null ? tokenPlan : dashscope;
-        if (video != null) {
-            out.put("qianwen", new Resolved(video.apiKey(), hostOf(video.baseUrl(),
-                    "https://dashscope.aliyuncs.com")));
-        }
-        if (dashscope != null) {
-            out.put("bailian", new Resolved(dashscope.apiKey(), hostOf(dashscope.baseUrl(),
-                    "https://dashscope.aliyuncs.com")));
-            out.put("qianwen-paid", new Resolved(dashscope.apiKey(),
-                    "https://cn-beijing.maas.qianwenaiapi.com"));
-        }
-        if (minimax != null) {
-            String base = hostOf(minimax.baseUrl(), "https://api.minimax.cn");
-            out.put("minimax-image", new Resolved(minimax.apiKey(), base));
-            String vendor = minimax.vendorId() == null ? "" : minimax.vendorId().toLowerCase(Locale.ROOT);
-            if (!vendor.contains("coding-plan")) {
-                out.put("minimax", new Resolved(minimax.apiKey(), base));
+        for (MediaCatalog.Group group : MediaCatalog.groups()) {
+            for (MediaCatalog.Provider provider : group.providers()) {
+                Binding binding = bindingFor(provider.id());
+                if (binding != null) {
+                    out.put(provider.id(), binding.resolved());
+                }
             }
         }
         return out;

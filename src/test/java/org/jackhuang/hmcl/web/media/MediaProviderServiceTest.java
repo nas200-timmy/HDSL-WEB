@@ -42,13 +42,16 @@ class MediaProviderServiceTest {
     private final LauncherSettings settings = SettingsManager.settings();
     private List<DshAccount> accounts;
     private List<MediaProviderKey> keys;
+    private java.util.Map<String, String> bindings;
 
     @BeforeEach
     void isolateSettings() {
         accounts = new ArrayList<>(settings.getAccounts());
         keys = new ArrayList<>(settings.getMediaProviderKeys());
+        bindings = new java.util.LinkedHashMap<>(settings.getMediaProviderBindings());
         settings.getAccounts().clear();
         settings.getMediaProviderKeys().clear();
+        settings.getMediaProviderBindings().clear();
     }
 
     @AfterEach
@@ -57,6 +60,37 @@ class MediaProviderServiceTest {
         settings.getAccounts().addAll(accounts);
         settings.getMediaProviderKeys().clear();
         settings.getMediaProviderKeys().addAll(keys);
+        settings.getMediaProviderBindings().clear();
+        settings.getMediaProviderBindings().putAll(bindings);
+    }
+
+    @Test
+    void explicitBindingPicksWhichAccountFeedsEachProvider() {
+        DshAccount first = new DshAccount("dashscope-aliyuncs-com", "sk-payg-first", null, "按量A");
+        DshAccount second = new DshAccount("dashscope-aliyuncs-com", "sk-payg-second", null, "按量B");
+        settings.getAccounts().add(first);
+        settings.getAccounts().add(second);
+
+        assertEquals("sk-payg-first", MediaProviderService.bindingFor("bailian").resolved().apiKey(),
+                "auto binding is deterministic instead of last-write-wins");
+
+        MediaProviderService.bindAccount("bailian", second.key());
+        assertEquals("sk-payg-second", MediaProviderService.bindingFor("bailian").resolved().apiKey());
+        assertTrue(MediaProviderService.bindingFor("bailian").explicit());
+        assertEquals("sk-payg-first", MediaProviderService.bindingFor("qianwen-paid").resolved().apiKey(),
+                "binding bailian must not hijack qianwen-paid");
+
+        MediaProviderService.bindAccount("bailian", null);
+        assertEquals("sk-payg-first", MediaProviderService.bindingFor("bailian").resolved().apiKey());
+    }
+
+    @Test
+    void wanAccessKeyOnlyFeedsTheWanProvider() {
+        settings.getAccounts().add(new DshAccount("wan-custom", "wan-sk.test-key", null, "万相"));
+        assertEquals("wan-sk.test-key", MediaProviderService.bindingFor("wan").resolved().apiKey());
+        assertEquals(null, MediaProviderService.bindingFor("bailian"));
+        assertEquals(null, MediaProviderService.bindingFor("qianwen-paid"));
+        assertEquals(null, MediaProviderService.bindingFor("qianwen"));
     }
 
     @Test

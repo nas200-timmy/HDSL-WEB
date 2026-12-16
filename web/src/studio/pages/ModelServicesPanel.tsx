@@ -1,9 +1,6 @@
-// 统一的模型厂商 / 模型管理：一个厂商一个条目，连接和全部模型都在同一个详情里。
-//
-// 复用聊天「模型服务」的类名（chat-providers / chat-provider-list /
-// chat-settings-card / chat-model-row）。语言模型来自面板账户，媒体模型来自
-// 各媒体供应商；类型标签（语言 / 图片 / 视频 / 语音）只挂在模型行上，不再挂
-// 在厂商名上。
+// 统一的模型管理：厂商 → 独立来源（语言账户 / 媒体供应商），不再把同厂商的
+// 按量、订阅与媒体 key 混成一锅。每个来源独立绑定账户/密钥/测试；模型列表按
+// 「大语言模型」与「生图 / 视频」分流，并可按来源与细分类型筛选。
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api as panelApi } from "../../api";
@@ -18,6 +15,7 @@ import { ModelCaps, capabilitySourceLabel } from "../../pages/chat/ModelCaps";
 import type { StudioApi } from "../studioApi";
 
 type MediaKind = "image" | "video" | "audio" | "text" | "unknown";
+type CategoryFilter = "all" | "llm" | "media";
 type KindFilter = "all" | "language" | MediaKind;
 
 interface Draft {
@@ -30,23 +28,29 @@ interface Feedback {
   text: string;
 }
 
-interface LanguageRow {
-  type: "language";
-  key: string;
+interface SourceItem {
   id: string;
-  account: MediaServiceAccount;
-  caps: ChatModelCapabilities;
+  vendorId: string;
+  vendorLabel: string;
+  kind: "llm" | "media";
+  title: string;
+  tag: string;
+  configured: boolean;
+  modelCount: number;
+  account?: MediaServiceAccount;
+  provider?: MediaServiceProvider;
 }
 
-interface MediaRow {
-  type: MediaKind;
+interface ModelRow {
+  sourceId: string;
+  sourceLabel: string;
+  category: "llm" | "media";
+  kind: "language" | MediaKind;
   key: string;
   id: string;
-  provider: MediaServiceProvider;
-  model: MediaServiceModel;
+  caps?: ChatModelCapabilities;
+  model?: MediaServiceModel;
 }
-
-type ModelRow = LanguageRow | MediaRow;
 
 const EMPTY_DRAFT: Draft = { key: "", baseUrl: "" };
 
@@ -54,21 +58,9 @@ const KIND_LABEL: Record<string, string> = {
   language: "语言", image: "图片", video: "视频", audio: "语音", text: "文本", unknown: "未知",
 };
 
-const KIND_ORDER: ("language" | MediaKind)[] = ["language", "image", "video", "audio", "text", "unknown"];
-
 const UNIT_LABEL: Record<string, string> = {
   image: "张", second: "秒",
 };
-
-function modelCount(group: MediaServiceGroup): number {
-  return group.llm.reduce((sum, account) => sum + (account.models?.length ?? 0), 0)
-    + group.media.reduce((sum, provider) => sum + provider.models.length, 0);
-}
-
-function groupConfigured(group: MediaServiceGroup): boolean {
-  return group.demo || group.media.some((provider) => provider.configured)
-    || group.llm.some((account) => Boolean(account.maskedKey));
-}
 
 function providerLetter(label: string): string {
   return (label || "?").slice(0, 1).toUpperCase();
@@ -99,36 +91,74 @@ function mediaKind(kind: string): MediaKind {
     ? kind : "unknown";
 }
 
-function rowsOf(group: MediaServiceGroup): ModelRow[] {
-  const rows: ModelRow[] = [];
+function accountTag(account: MediaServiceAccount): string {
+  const text = `${account.vendor} ${account.baseUrl ?? ""} ${account.label}`.toLowerCase();
+  if (text.includes("token-plan") || text.includes("coding-plan") || text.includes("coding_plan")) return "订阅";
+  if (text.includes("dashscope") || text.includes("aliyun")) return "按量";
+  return "语言账户";
+}
+
+function sourcesOf(group: MediaServiceGroup): SourceItem[] {
+  const out: SourceItem[] = [];
   for (const account of group.llm) {
-    for (const model of account.models ?? []) {
-      rows.push({
-        type: "language",
-        key: `l:${account.id}:${model.id}`,
-        id: model.id,
-        account,
-        caps: model.capabilities,
-      });
-    }
+    out.push({
+      id: `llm:${account.id}`,
+      vendorId: group.id,
+      vendorLabel: group.label,
+      kind: "llm",
+      title: account.label,
+      tag: accountTag(account),
+      configured: Boolean(account.maskedKey),
+      modelCount: account.models?.length ?? 0,
+      account,
+    });
   }
   for (const provider of group.media) {
-    for (const model of provider.models) {
-      rows.push({
-        type: mediaKind(model.kind),
-        key: `m:${provider.id}:${model.id}`,
-        id: model.id,
-        provider,
-        model,
-      });
+    out.push({
+      id: `media:${provider.id}`,
+      vendorId: group.id,
+      vendorLabel: group.label,
+      kind: "media",
+      title: provider.label,
+      tag: provider.id === "wan" ? "独立密钥" : "媒体",
+      configured: provider.configured,
+      modelCount: provider.models.length,
+      provider,
+    });
+  }
+  return out;
+}
+
+function rowsOf(sources: SourceItem[]): ModelRow[] {
+  const rows: ModelRow[] = [];
+  for (const source of sources) {
+    if (source.kind === "llm" && source.account) {
+      for (const model of source.account.models ?? []) {
+        rows.push({
+          sourceId: source.id,
+          sourceLabel: source.title,
+          category: "llm",
+          kind: "language",
+          key: `${source.id}:${model.id}`,
+          id: model.id,
+          caps: model.capabilities,
+        });
+      }
+    } else if (source.kind === "media" && source.provider) {
+      for (const model of source.provider.models) {
+        rows.push({
+          sourceId: source.id,
+          sourceLabel: source.title,
+          category: "media",
+          kind: mediaKind(model.kind),
+          key: `${source.id}:${model.id}`,
+          id: model.id,
+          model,
+        });
+      }
     }
   }
-  return rows.sort((a, b) => {
-    const ka = KIND_ORDER.indexOf(a.type);
-    const kb = KIND_ORDER.indexOf(b.type);
-    if (ka !== kb) return ka - kb;
-    return a.id.localeCompare(b.id);
-  });
+  return rows;
 }
 
 export default function ModelServicesPanel({ api }: { api: StudioApi }) {
@@ -136,11 +166,13 @@ export default function ModelServicesPanel({ api }: { api: StudioApi }) {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [query, setQuery] = useState("");
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedVendorId, setSelectedVendorId] = useState<string | null>(null);
+  const [selectedSourceId, setSelectedSourceId] = useState<string>("all");
   const [modelQuery, setModelQuery] = useState("");
+  const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>("all");
   const [kindFilter, setKindFilter] = useState<KindFilter>("all");
-  const [keyTargetId, setKeyTargetId] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
+  const [bindDrafts, setBindDrafts] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState<Record<string, boolean>>({});
   const [notes, setNotes] = useState<Record<string, Feedback>>({});
   const [pulled, setPulled] = useState<Record<string, { source: string; count: number }>>({});
@@ -161,44 +193,81 @@ export default function ModelServicesPanel({ api }: { api: StudioApi }) {
     void load();
   }, [load]);
 
+  const sourcesByVendor = useMemo(() => {
+    const map = new Map<string, SourceItem[]>();
+    for (const group of groups) {
+      const sources = sourcesOf(group);
+      if (sources.length > 0) map.set(group.id, sources);
+    }
+    return map;
+  }, [groups]);
+
   const visibleGroups = useMemo(() => {
     const needle = query.trim().toLowerCase();
-    if (!needle) return groups.filter((group) => group.llm.length > 0 || group.media.length > 0);
-    return groups.filter((group) =>
-      group.label.toLowerCase().includes(needle)
-      || group.id.toLowerCase().includes(needle)
-      || group.llm.some((account) => account.label.toLowerCase().includes(needle))
-      || group.media.some((provider) => provider.label.toLowerCase().includes(needle))
-      || rowsOf(group).some((row) => row.id.toLowerCase().includes(needle)));
-  }, [groups, query]);
+    return groups.filter((group) => {
+      const sources = sourcesByVendor.get(group.id) ?? [];
+      if (sources.length === 0) return false;
+      if (!needle) return true;
+      return group.label.toLowerCase().includes(needle)
+        || group.id.toLowerCase().includes(needle)
+        || sources.some((source) => source.title.toLowerCase().includes(needle))
+        || rowsOf(sources).some((row) => row.id.toLowerCase().includes(needle));
+    });
+  }, [groups, query, sourcesByVendor]);
 
   useEffect(() => {
     if (visibleGroups.length === 0) {
-      if (selectedId !== null) setSelectedId(null);
+      if (selectedVendorId !== null) setSelectedVendorId(null);
       return;
     }
-    if (!selectedId || !visibleGroups.some((group) => group.id === selectedId)) {
-      setSelectedId(visibleGroups[0].id);
+    if (!selectedVendorId || !visibleGroups.some((group) => group.id === selectedVendorId)) {
+      setSelectedVendorId(visibleGroups[0].id);
+      setSelectedSourceId("all");
     }
-  }, [visibleGroups, selectedId]);
+  }, [visibleGroups, selectedVendorId]);
 
-  const selected = visibleGroups.find((group) => group.id === selectedId) ?? null;
-  const rows = selected ? rowsOf(selected) : [];
-  const mediaProviders = selected?.media ?? [];
-  const keyTarget = mediaProviders.find((item) => item.id === keyTargetId)
-    ?? mediaProviders[0]
-    ?? null;
+  const selectedGroup = visibleGroups.find((group) => group.id === selectedVendorId) ?? null;
+  const vendorSources = selectedGroup ? (sourcesByVendor.get(selectedGroup.id) ?? []) : [];
+  const activeSource = selectedSourceId === "all"
+    ? null
+    : vendorSources.find((source) => source.id === selectedSourceId) ?? null;
+  const visibleSources = activeSource ? [activeSource] : vendorSources;
+  const allRows = useMemo(() => rowsOf(vendorSources), [vendorSources]);
+  const sourceRows = useMemo(
+    () => (activeSource ? allRows.filter((row) => row.sourceId === activeSource.id) : allRows),
+    [allRows, activeSource],
+  );
 
   useEffect(() => {
-    if (keyTarget && keyTarget.id !== keyTargetId) setKeyTargetId(keyTarget.id);
-  }, [keyTarget, keyTargetId]);
-
-  const pickGroup = (id: string) => {
-    setSelectedId(id);
-    setKeyTargetId(null);
+    setCategoryFilter("all");
     setKindFilter("all");
     setModelQuery("");
-  };
+  }, [selectedVendorId, selectedSourceId]);
+
+  const llmCount = sourceRows.filter((row) => row.category === "llm").length;
+  const mediaCount = sourceRows.length - llmCount;
+
+  const kindCounts = useMemo(() => {
+    const counts = new Map<MediaKind | "language", number>();
+    for (const row of sourceRows) {
+      if (categoryFilter === "llm" && row.category !== "llm") continue;
+      if (categoryFilter === "media" && row.category !== "media") continue;
+      counts.set(row.kind, (counts.get(row.kind) ?? 0) + 1);
+    }
+    return counts;
+  }, [sourceRows, categoryFilter]);
+
+  const visibleRows = useMemo(() => {
+    const needle = modelQuery.trim().toLowerCase();
+    return sourceRows.filter((row) => {
+      if (categoryFilter === "llm" && row.category !== "llm") return false;
+      if (categoryFilter === "media" && row.category !== "media") return false;
+      if (kindFilter !== "all" && row.kind !== kindFilter) return false;
+      if (!needle) return true;
+      return row.id.toLowerCase().includes(needle)
+        || row.sourceLabel.toLowerCase().includes(needle);
+    });
+  }, [sourceRows, categoryFilter, kindFilter, modelQuery]);
 
   const setDraft = (providerId: string, patch: Partial<Draft>) =>
     setDrafts((current) => ({
@@ -238,7 +307,7 @@ export default function ModelServicesPanel({ api }: { api: StudioApi }) {
       });
       setDraft(target.id, EMPTY_DRAFT);
       await load();
-      setNote(`media:${target.id}`, { tone: "ok", text: "已保存到面板（只回显尾号）" });
+      setNote(`media:${target.id}`, { tone: "ok", text: "已保存独立密钥到面板（只回显尾号）" });
     });
 
   const deleteKey = (target: MediaServiceProvider, key: MediaServiceKey) =>
@@ -246,6 +315,17 @@ export default function ModelServicesPanel({ api }: { api: StudioApi }) {
       await panelApi.deleteMediaKey(target.id, key.id);
       await load();
       setNote(`media:${target.id}`, { tone: "info", text: "已删除该密钥" });
+    });
+
+  const saveBinding = (target: MediaServiceProvider) =>
+    run(`media:bind:${target.id}`, async () => {
+      const accountKey = bindDrafts[target.id] ?? target.boundAccountId ?? "";
+      await panelApi.setMediaProviderBinding(target.id, accountKey || null);
+      await load();
+      setNote(`media:${target.id}`, {
+        tone: "ok",
+        text: accountKey ? "已绑定来源账户（优先于自动匹配）" : "已恢复自动匹配来源账户",
+      });
     });
 
   const testProvider = (target: MediaServiceProvider) =>
@@ -292,23 +372,170 @@ export default function ModelServicesPanel({ api }: { api: StudioApi }) {
       });
     });
 
-  const kinds = useMemo(() => {
-    const present = new Set(rows.map((row) => row.type));
-    return ["all", ...KIND_ORDER.filter((kind) => present.has(kind))] as KindFilter[];
-  }, [rows]);
+  const pickVendor = (id: string) => {
+    setSelectedVendorId(id);
+    setSelectedSourceId("all");
+  };
 
-  const visibleRows = useMemo(() => {
-    const needle = modelQuery.trim().toLowerCase();
-    return rows.filter((row) => {
-      if (kindFilter !== "all" && row.type !== kindFilter) return false;
-      if (!needle) return true;
-      const source = row.type === "language" ? row.account.label : row.provider.label;
-      return row.id.toLowerCase().includes(needle)
-        || source.toLowerCase().includes(needle);
-    });
-  }, [rows, kindFilter, modelQuery]);
+  const renderLlmCard = (account: MediaServiceAccount) => (
+    <div className="studio-service-connection" key={account.id}>
+      <span className="studio-service-connection-main">
+        <span className="chat-provider-name">{account.label}</span>
+        <span className="chat-provider-sub">
+          {account.baseUrl || "默认端点"} · 默认模型 {account.model || "未指定"}
+        </span>
+      </span>
+      <span className="studio-key-tail">{account.maskedKey || "—"}</span>
+      <span className="studio-chip">面板账户</span>
+      <span className="spacer" />
+      <button
+        className="btn btn-text"
+        disabled={busy[`llm:test:${account.id}`]}
+        onClick={() => void testAccount(account)}
+      >
+        测试
+      </button>
+    </div>
+  );
 
-  const seenKeys = new Set<string>();
+  const renderMediaCard = (provider: MediaServiceProvider) => {
+    const candidates = provider.bindableAccounts ?? [];
+    const selectedBinding = bindDrafts[provider.id] ?? provider.boundAccountId ?? "";
+    return (
+      <div className="studio-service-source-card" key={provider.id}>
+        <div className="studio-service-connection">
+          <span className="studio-service-connection-main">
+            <span className="chat-provider-name">{provider.label}</span>
+            <span className={`chat-provider-sub${provider.configured ? "" : " is-warn"}`}>
+              {provider.configured
+                ? provider.keys.some((k) => k.source === "panel")
+                  ? "已配置独立密钥"
+                  : `继承自 ${provider.boundAccountLabel ?? "面板账户"}`
+                : "未配置"}
+            </span>
+          </span>
+          <span className={`chat-provider-dot${provider.configured ? " ok" : " warn"}`} />
+          <span className="spacer" />
+          <button
+            className="btn btn-text"
+            disabled={busy[`media:test:${provider.id}`]}
+            onClick={() => void testProvider(provider)}
+          >
+            测试
+          </button>
+          <button
+            className="btn btn-text"
+            disabled={busy[`media:pull:${provider.id}`]}
+            onClick={() => void pullModels(provider)}
+            title="向供应商要实时模型目录；失败时回退静态清单"
+          >
+            拉取模型
+          </button>
+        </div>
+
+        {provider.keys.length > 0 && (
+          <div className="studio-service-keys" style={{ margin: "4px 0 8px" }}>
+            {provider.keys.map((key, index) => (
+              <span className="chat-quick-chip studio-service-key" key={key.id}>
+                {index === 0 && (
+                  <span className="studio-service-key-used">使用中</span>
+                )}
+                <span>{key.keyTail ? `…${key.keyTail}` : "…"}</span>
+                <span className="studio-service-key-source">
+                  {key.source === "account" ? `继承 · ${key.label}` : key.label || "独立密钥"}
+                </span>
+                {key.baseUrl && (
+                  <span className="studio-service-key-host">{hostOf(key.baseUrl)}</span>
+                )}
+                {key.removable !== false && (
+                  <button
+                    type="button"
+                    className="studio-service-key-del"
+                    title="删除该独立密钥"
+                    disabled={busy[`media:delete:${key.id}`]}
+                    onClick={() => void deleteKey(provider, key)}
+                  >
+                    <DeleteIcon size={11} />
+                  </button>
+                )}
+              </span>
+            ))}
+          </div>
+        )}
+
+        {provider.id !== "comfyui" && provider.id !== "placeholder" && (
+          <div className="studio-service-bind">
+            <label className="form-row" style={{ flex: 1, minWidth: 220 }}>
+              <span className="form-label">来源账户（从面板账户继承 key，不填独立密钥时使用）</span>
+              <select
+                className="input"
+                value={selectedBinding}
+                disabled={candidates.length === 0 || busy[`media:bind:${provider.id}`]}
+                onChange={(event) =>
+                  setBindDrafts((current) => ({ ...current, [provider.id]: event.target.value }))}
+              >
+                <option value="">自动匹配{candidates[0] ? `（${candidates[0].label}）` : "（无可用账户）"}</option>
+                {candidates.map((account) => (
+                  <option key={account.id} value={account.id}>
+                    {account.label} · {account.vendor} ({account.maskedKey || "…"})
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button
+              className="btn btn-outline"
+              style={{ alignSelf: "flex-end" }}
+              disabled={busy[`media:bind:${provider.id}`]}
+              onClick={() => void saveBinding(provider)}
+            >
+              保存绑定
+            </button>
+          </div>
+        )}
+
+        {!selectedGroup?.demo && provider.id !== "comfyui" && (
+          <div className="studio-service-addkey">
+            <div className="chat-settings-form-grid">
+              <label className="form-row">
+                <span className="form-label">
+                  独立 API 密钥（{provider.label}）
+                </span>
+                <input
+                  id={provider.id === "wan" ? "studio-service-key-input" : undefined}
+                  className="input"
+                  type="password"
+                  autoComplete="new-password"
+                  placeholder={provider.id === "wan"
+                    ? "wan-sk-…（万相独立 AccessKey）"
+                    : provider.keys[0] ? `已保存 …${provider.keys[0].keyTail}` : "sk-…"}
+                  value={drafts[provider.id]?.key ?? ""}
+                  onChange={(event) => setDraft(provider.id, { key: event.target.value })}
+                />
+              </label>
+              <label className="form-row">
+                <span className="form-label">Base URL（留空用该源默认端点）</span>
+                <input
+                  className="input"
+                  placeholder={provider.keys[0]?.baseUrl ?? "https://…"}
+                  value={drafts[provider.id]?.baseUrl ?? ""}
+                  onChange={(event) => setDraft(provider.id, { baseUrl: event.target.value })}
+                />
+              </label>
+            </div>
+            <div className="chat-provider-actions">
+              <button
+                className="btn btn-raised"
+                disabled={busy[`media:save:${provider.id}`]}
+                onClick={() => void saveKey(provider)}
+              >
+                保存独立密钥
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  };
 
   if (loading) {
     return (
@@ -319,12 +546,15 @@ export default function ModelServicesPanel({ api }: { api: StudioApi }) {
     );
   }
 
+  const llmSources = visibleSources.filter((source) => source.kind === "llm");
+  const mediaSources = visibleSources.filter((source) => source.kind === "media");
+
   return (
     <div className="studio-model-services">
       <div className="studio-service-toolbar">
         <span className="chat-settings-hint">
-          一个厂商一个条目：语言账户、图片 / 视频供应商的 key 和全部模型都在同一页；
-          类型标签只标在模型行上。
+          按「厂商 → 独立来源」管理：语言账户（订阅 / 按量）与每个媒体供应商各自绑定 key，
+          万相（wan-sk）独立不互通；模型按「大语言模型」与「生图 / 视频」分流。
         </span>
         <span className="spacer" />
         <a className="btn btn-text" href="/accounts" target="_blank" rel="noreferrer">
@@ -342,43 +572,71 @@ export default function ModelServicesPanel({ api }: { api: StudioApi }) {
           <button
             className="chat-provider-add ripple-host"
             type="button"
-            disabled={!keyTarget}
             onClick={() => document.getElementById("studio-service-key-input")?.focus()}
           >
             <AddIcon size={16} />
-            添加密钥
+            添加独立密钥
           </button>
           <label className="chat-search">
             <SearchIcon size={14} />
             <input
               value={query}
-              placeholder="搜索服务"
+              placeholder="搜索厂商、来源或模型"
               onChange={(event) => setQuery(event.target.value)}
             />
           </label>
           <div className="chat-provider-items">
             {visibleGroups.map((group) => {
-              const ok = groupConfigured(group);
+              const sources = sourcesByVendor.get(group.id) ?? [];
+              const expanded = group.id === selectedVendorId;
               return (
-                <button
-                  key={group.id}
-                  type="button"
-                  className={`chat-provider-item${group.id === selectedId ? " selected" : ""}`}
-                  onClick={() => pickGroup(group.id)}
-                >
-                  <span className="chat-provider-avatar">{providerLetter(group.label)}</span>
-                  <span className="chat-provider-text">
-                    <span className="chat-provider-name">
-                      {group.label}
-                      {group.demo && <span className="studio-media-demo">演示</span>}
+                <div key={group.id} className="studio-vendor-block">
+                  <button
+                    type="button"
+                    className={`chat-provider-item${expanded && selectedSourceId === "all" ? " selected" : ""}`}
+                    onClick={() => pickVendor(group.id)}
+                  >
+                    <span className="chat-provider-avatar">{providerLetter(group.label)}</span>
+                    <span className="chat-provider-text">
+                      <span className="chat-provider-name">
+                        {group.label}
+                        {group.demo && <span className="studio-media-demo">演示</span>}
+                      </span>
+                      <span className="chat-provider-sub">
+                        {sources.length} 个来源 · {rowsOf(sources).length} 个模型
+                      </span>
                     </span>
-                    <span className="chat-provider-sub">{modelCount(group)} 个模型</span>
-                  </span>
-                  <span
-                    className={`chat-provider-dot${ok ? " ok" : " warn"}`}
-                    title={ok ? "已配置" : "还没有 key"}
-                  />
-                </button>
+                    <span
+                      className={`chat-provider-dot${sources.some((s) => s.configured) ? " ok" : " warn"}`}
+                      title={sources.some((s) => s.configured) ? "已配置来源" : "还没有可用来源"}
+                    />
+                  </button>
+                  {expanded && (
+                    <div className="studio-source-tree">
+                      {sources.map((source) => (
+                        <button
+                          key={source.id}
+                          type="button"
+                          className={`studio-source-item${source.id === selectedSourceId ? " selected" : ""}`}
+                          onClick={() => {
+                            setSelectedVendorId(group.id);
+                            setSelectedSourceId(source.id);
+                          }}
+                          title={source.title}
+                        >
+                          <span className={`studio-source-kind-dot ${source.kind}`} />
+                          <span className="studio-source-item-text">
+                            <span className="studio-source-item-name">{source.title}</span>
+                            <span className="studio-source-item-sub">
+                              {source.tag} · {source.modelCount} 模型
+                            </span>
+                          </span>
+                          <span className={`chat-provider-dot${source.configured ? " ok" : " warn"}`} />
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
               );
             })}
             {visibleGroups.length === 0 && (
@@ -388,250 +646,175 @@ export default function ModelServicesPanel({ api }: { api: StudioApi }) {
         </aside>
 
         <section className="chat-provider-detail">
-          {!selected ? (
+          {!selectedGroup ? (
             <div className="chat-provider-detail-empty">
               <span className="chat-provider-empty-icon">🔌</span>
               <h2>还没有模型服务</h2>
-              <p>到面板「账户」里添加语言模型，或在下面选择媒体供应商填 key。</p>
+              <p>到面板「账户」里添加语言模型，或在媒体来源里填独立 key。</p>
             </div>
           ) : (
             <>
               <header className="chat-provider-head">
-                <span className="chat-provider-avatar large">{providerLetter(selected.label)}</span>
+                <span className="chat-provider-avatar large">{providerLetter(selectedGroup.label)}</span>
                 <div className="chat-provider-head-text">
-                  <h2>{selected.label}</h2>
-                  <p>{rows.length} 个模型</p>
+                  <h2>{selectedGroup.label}</h2>
+                  <p>
+                    {activeSource
+                      ? `当前来源：${activeSource.title}（${activeSource.tag}）`
+                      : `${vendorSources.length} 个独立来源 · ${allRows.length} 个模型`}
+                  </p>
                 </div>
                 <span className="spacer" />
-                <span className={`studio-chip${groupConfigured(selected) ? " is-on" : ""}`}>
-                  {groupConfigured(selected) ? "已配置" : "未配置"}
-                </span>
+                {activeSource && (
+                  <button className="btn btn-text" onClick={() => setSelectedSourceId("all")}>
+                    查看全部来源
+                  </button>
+                )}
               </header>
 
-              <div className="chat-settings-card">
-                <div className="chat-settings-card-title">连接</div>
-
-                {selected.llm.map((account) => (
-                  <div className="studio-service-connection" key={account.id}>
-                    <span className="studio-service-connection-main">
-                      <span className="chat-provider-name">{account.label}</span>
-                      <span className="chat-provider-sub">
-                        {account.baseUrl || "默认端点"} · {account.model || "默认模型"}
-                      </span>
-                    </span>
-                    <span className="studio-key-tail">{account.maskedKey || "—"}</span>
-                    <span className="studio-chip">面板账户</span>
-                    <span className="spacer" />
-                    <button
-                      className="btn btn-text"
-                      disabled={busy[`llm:test:${account.id}`]}
-                      onClick={() => void testAccount(account)}
-                    >
-                      测试
-                    </button>
-                  </div>
+              <div className="studio-source-switcher">
+                <button
+                  type="button"
+                  className={`chat-quick-chip${selectedSourceId === "all" ? " active" : ""}`}
+                  onClick={() => setSelectedSourceId("all")}
+                >
+                  全部来源 ({vendorSources.length})
+                </button>
+                {vendorSources.map((source) => (
+                  <button
+                    key={source.id}
+                    type="button"
+                    className={`chat-quick-chip${source.id === selectedSourceId ? " active" : ""}`}
+                    onClick={() => setSelectedSourceId(source.id)}
+                    title={source.title}
+                  >
+                    {source.kind === "llm" ? "语言" : "媒体"} · {source.title}
+                  </button>
                 ))}
-
-                {selected.media.map((provider) => (
-                  <div className="studio-service-connection" key={provider.id}>
-                    <span className="studio-service-connection-main">
-                      <span className="chat-provider-name">{provider.label}</span>
-                      <span className={`chat-provider-sub${provider.configured ? "" : " is-warn"}`}>
-                        {provider.configured ? "已配置" : "未配置"}
-                      </span>
-                    </span>
-                    <span className={`chat-provider-dot${provider.configured ? " ok" : " warn"}`} />
-                    <span className="studio-service-keys">
-                      {provider.keys.map((key, index) => {
-                        const signature = `${key.source}:${key.keyTail}:${key.baseUrl ?? ""}`;
-                        const duplicate = seenKeys.has(signature);
-                        seenKeys.add(signature);
-                        return (
-                          <span className="chat-quick-chip studio-service-key" key={key.id}>
-                            {index === 0 && !duplicate && (
-                              <span className="studio-service-key-used">使用中</span>
-                            )}
-                            <span>{key.keyTail ? `…${key.keyTail}` : "…"}</span>
-                            {duplicate ? (
-                              <span className="studio-service-key-source">同一密钥</span>
-                            ) : (
-                              <>
-                                <span className="studio-service-key-source">
-                                  {key.source === "account" ? "面板账户" : key.label || "用户密钥"}
-                                </span>
-                                {key.baseUrl && (
-                                  <span className="studio-service-key-host">{hostOf(key.baseUrl)}</span>
-                                )}
-                              </>
-                            )}
-                            {key.removable !== false && (
-                              <button
-                                type="button"
-                                className="studio-service-key-del"
-                                title="删除该密钥"
-                                disabled={busy[`media:delete:${key.id}`]}
-                                onClick={() => void deleteKey(provider, key)}
-                              >
-                                <DeleteIcon size={11} />
-                              </button>
-                            )}
-                          </span>
-                        );
-                      })}
-                    </span>
-                    <span className="spacer" />
-                    <button
-                      className="btn btn-text"
-                      disabled={busy[`media:test:${provider.id}`]}
-                      onClick={() => void testProvider(provider)}
-                    >
-                      测试
-                    </button>
-                    <button
-                      className="btn btn-text"
-                      disabled={busy[`media:pull:${provider.id}`]}
-                      onClick={() => void pullModels(provider)}
-                      title="向供应商要实时模型目录；失败时回退静态清单"
-                    >
-                      拉取模型
-                    </button>
-                  </div>
-                ))}
-
-                {mediaProviders.length > 0 && !selected.demo && (
-                  <div className="studio-service-addkey">
-                    {mediaProviders.length > 1 && (
-                      <label className="form-row">
-                        <span className="form-label">供应商</span>
-                        <select
-                          className="input"
-                          value={keyTarget?.id ?? ""}
-                          onChange={(event) => setKeyTargetId(event.target.value)}
-                        >
-                          {mediaProviders.map((provider) => (
-                            <option key={provider.id} value={provider.id}>{provider.label}</option>
-                          ))}
-                        </select>
-                      </label>
-                    )}
-                    <div className="chat-settings-form-grid">
-                      <label className="form-row">
-                        <span className="form-label">
-                          API 密钥{keyTarget ? `（${keyTarget.label}）` : ""}
-                        </span>
-                        <input
-                          id="studio-service-key-input"
-                          className="input"
-                          type="password"
-                          autoComplete="new-password"
-                          placeholder={keyTarget?.keys[0] ? `已保存 …${keyTarget.keys[0].keyTail}` : "sk-…"}
-                          value={(keyTarget && drafts[keyTarget.id]?.key) ?? ""}
-                          onChange={(event) => {
-                            if (keyTarget) setDraft(keyTarget.id, { key: event.target.value });
-                          }}
-                        />
-                      </label>
-                      <label className="form-row">
-                        <span className="form-label">Base URL（留空用供应商默认）</span>
-                        <input
-                          className="input"
-                          placeholder={keyTarget?.keys[0]?.baseUrl ?? "https://…"}
-                          value={(keyTarget && drafts[keyTarget.id]?.baseUrl) ?? ""}
-                          onChange={(event) => {
-                            if (keyTarget) setDraft(keyTarget.id, { baseUrl: event.target.value });
-                          }}
-                        />
-                      </label>
-                    </div>
-                    <div className="chat-provider-actions">
-                      <button
-                        className="btn btn-raised"
-                        disabled={!keyTarget || busy[`media:save:${keyTarget.id}`]}
-                        onClick={() => keyTarget && void saveKey(keyTarget)}
-                      >
-                        保存
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                {selected.demo && (
-                  <div className="chat-settings-hint">
-                    内置演示不需要 key；配置真实媒体服务后它会自动隐藏。
-                  </div>
-                )}
-
-                {Object.entries(notes)
-                  .filter(([id]) => {
-                    if (id.startsWith("llm:")) {
-                      const accountId = id.slice("llm:".length);
-                      return selected.llm.some((account) => account.id === accountId);
-                    }
-                    if (id.startsWith("media:")) {
-                      const providerId = id.slice("media:".length);
-                      return selected.media.some((provider) => provider.id === providerId);
-                    }
-                    return false;
-                  })
-                  .map(([id, note]) => (
-                    <div className={`chat-probe ${note.tone === "error" ? "bad" : "good"}`} key={id}>
-                      <div>
-                        {note.tone === "error" ? <ErrorIcon size={14} /> : <CheckCircleIcon size={14} />}
-                        <span>{note.text}</span>
-                      </div>
-                    </div>
-                  ))}
               </div>
+
+              {llmSources.length > 0 && (
+                <div className="chat-settings-card">
+                  <div className="chat-settings-card-title">
+                    大语言模型来源 <span className="chat-count">{llmSources.length}</span>
+                  </div>
+                  {llmSources.map((source) => source.account && renderLlmCard(source.account))}
+                </div>
+              )}
+
+              {mediaSources.length > 0 && (
+                <div className="chat-settings-card">
+                  <div className="chat-settings-card-title">
+                    生图 / 视频 / 语音媒体来源 <span className="chat-count">{mediaSources.length}</span>
+                  </div>
+                  <div className="chat-settings-hint" style={{ marginBottom: 6 }}>
+                    每个媒体源独立保存密钥或绑定一个面板账户；同一厂商的按量、订阅与万相（wan-sk）互不覆盖。
+                  </div>
+                  {mediaSources.map((source) => source.provider && renderMediaCard(source.provider))}
+                </div>
+              )}
+
+              {Object.entries(notes).length > 0 && (
+                <div className="chat-settings-card">
+                  {Object.entries(notes)
+                    .filter(([id]) => {
+                      if (id.startsWith("llm:")) {
+                        return visibleSources.some((s) => `llm:${s.account?.id}` === id);
+                      }
+                      if (id.startsWith("media:")) {
+                        const rest = id.slice("media:".length);
+                        const providerId = rest.includes(":") ? rest.slice(rest.indexOf(":") + 1) : rest;
+                        return visibleSources.some((s) => s.provider?.id === providerId);
+                      }
+                      return false;
+                    })
+                    .map(([id, note]) => (
+                      <div className={`chat-probe ${note.tone === "error" ? "bad" : "good"}`} key={id}>
+                        <div>
+                          {note.tone === "error" ? <ErrorIcon size={14} /> : <CheckCircleIcon size={14} />}
+                          <span>{note.text}</span>
+                        </div>
+                      </div>
+                    ))}
+                </div>
+              )}
 
               <div className="chat-settings-card chat-model-card">
                 <div className="chat-model-head">
                   <div className="chat-settings-card-title">
-                    模型 <span className="chat-count">{rows.length}</span>
+                    模型 <span className="chat-count">{visibleRows.length}</span>
                   </div>
                   <span className="spacer" />
                   <label className="chat-search compact">
                     <SearchIcon size={13} />
                     <input
                       value={modelQuery}
-                      placeholder="搜索模型"
+                      placeholder="搜索模型或来源"
                       onChange={(event) => setModelQuery(event.target.value)}
                     />
                   </label>
+                </div>
+
+                <div className="studio-model-filterbar">
                   <div className="studio-service-kinds">
-                    {kinds.map((kind) => (
-                      <button
-                        key={kind}
-                        type="button"
-                        className={`chat-quick-chip studio-service-kind${kindFilter === kind ? " active" : ""}`}
-                        onClick={() => setKindFilter(kind)}
-                      >
-                        {kind === "all" ? "全部" : kindLabel(kind)}
-                      </button>
-                    ))}
+                    <button
+                      type="button"
+                      className={`chat-quick-chip studio-service-kind${categoryFilter === "all" ? " active" : ""}`}
+                      onClick={() => { setCategoryFilter("all"); setKindFilter("all"); }}
+                    >
+                      全部 ({sourceRows.length})
+                    </button>
+                    <button
+                      type="button"
+                      className={`chat-quick-chip studio-service-kind${categoryFilter === "llm" ? " active" : ""}`}
+                      onClick={() => { setCategoryFilter("llm"); setKindFilter("all"); }}
+                    >
+                      大语言模型 ({llmCount})
+                    </button>
+                    <button
+                      type="button"
+                      className={`chat-quick-chip studio-service-kind${categoryFilter === "media" ? " active" : ""}`}
+                      onClick={() => { setCategoryFilter("media"); setKindFilter("all"); }}
+                    >
+                      生图 / 视频 ({mediaCount})
+                    </button>
+                  </div>
+                  <div className="studio-service-kinds studio-service-subkinds">
+                    {(["language", "image", "video", "audio", "text", "unknown"] as const)
+                      .filter((kind) => (kindCounts.get(kind) ?? 0) > 0)
+                      .map((kind) => (
+                        <button
+                          key={kind}
+                          type="button"
+                          className={`chat-quick-chip studio-service-kind${kindFilter === kind ? " active" : ""}`}
+                          onClick={() => setKindFilter(kindFilter === kind ? "all" : kind)}
+                        >
+                          {kindLabel(kind)} ({kindCounts.get(kind)})
+                        </button>
+                      ))}
                   </div>
                 </div>
 
                 <div className="chat-model-list">
                   {visibleRows.length === 0 ? (
-                    <div className="chat-provider-empty">没有匹配的模型。</div>
+                    <div className="chat-provider-empty">当前筛选下没有模型。</div>
                   ) : visibleRows.map((row) => {
-                    const source = row.type === "language" ? row.account.label : row.provider.label;
-                    const meta = row.type === "language"
+                    const meta = row.category === "llm" && row.caps
                       ? `${Math.round(row.caps.maxContext / 1000)}K / ${Math.round(row.caps.maxOutput / 1000)}K`
-                      : priceLabel(row.model);
+                      : row.model ? priceLabel(row.model) : "—";
                     return (
                       <div className="chat-model-row" key={row.key}>
                         <span className="chat-model-id" title={row.id}>{row.id}</span>
                         <span className="chat-model-caps">
-                          <span className={`chat-cap-badge ${row.type}`}>{kindLabel(row.type)}</span>
-                          {row.type === "language" && <ModelCaps caps={row.caps} />}
+                          <span className={`chat-cap-badge ${row.kind}`}>{kindLabel(row.kind)}</span>
+                          {row.category === "llm" && row.caps && <ModelCaps caps={row.caps} />}
                         </span>
-                        <span className={`chat-cap-source ${row.type === "language" ? row.caps.source : ""}`}>
-                          {row.type === "language" ? capabilitySourceLabel(row.caps.source) : source}
-                        </span>
+                        <span className="chat-cap-source" title={row.sourceLabel}>{row.sourceLabel}</span>
                         <span className="chat-model-context">{meta}</span>
                         <span className="chat-model-context">
-                          {row.type === "language" ? "" : (row.model.version ? `v${row.model.version}` : "")}
+                          {row.category === "llm" && row.caps
+                            ? capabilitySourceLabel(row.caps.source)
+                            : row.model?.version ? `v${row.model.version}` : ""}
                         </span>
                       </div>
                     );
@@ -641,7 +824,7 @@ export default function ModelServicesPanel({ api }: { api: StudioApi }) {
                 <div className="chat-settings-hint">
                   {pulled && Object.keys(pulled).length > 0
                     ? Object.entries(pulled)
-                      .map(([id, info]) => `${selected.media.find((p) => p.id === id)?.label ?? id}：${info.source} · ${info.count}`)
+                      .map(([id, info]) => `${vendorSources.find((s) => s.provider?.id === id)?.title ?? id}：${info.source} · ${info.count}`)
                       .join("；")
                     : "媒体模型目录来自面板内置清单；「拉取模型」会问供应商实时目录，失败时回退静态清单。"}
                 </div>

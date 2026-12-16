@@ -242,6 +242,10 @@ public final class SettingsManager {
         @SerializedName("mediaProviderKeys")
         private @Nullable java.util.List<MediaProviderKeySnapshot> mediaProviderKeys;
 
+        /// Explicit media-provider → panel-account bindings.
+        @SerializedName("mediaProviderBindings")
+        private @Nullable java.util.Map<String, String> mediaProviderBindings;
+
         /// Which account the launcher uses, by its key. Written to the snapshot because a choice with
         /// no field here is a choice that silently reverts on the next start — the trap that lost
         /// seventeen settings once already.
@@ -438,6 +442,7 @@ public final class SettingsManager {
                     .map(key -> new MediaProviderKeySnapshot(key.provider(), key.apiKey(),
                             key.baseUrl(), key.label(), key.createdAt()))
                     .toList();
+            snapshot.mediaProviderBindings = new java.util.LinkedHashMap<>(settings.getMediaProviderBindings());
             snapshot.nodeSource = settings.nodeSource().id();
             snapshot.selectedInstance = new java.util.LinkedHashMap<>(settings.getSelectedInstance());
             snapshot.openBrowserOnLaunch = settings.isOpenBrowserOnLaunch();
@@ -548,6 +553,13 @@ public final class SettingsManager {
                     settings.getMediaProviderKeys().add(new MediaProviderKey(
                             key.provider(), key.apiKey(), key.baseUrl(), key.label(),
                             key.createdAt()));
+                }
+            }
+            if (mediaProviderBindings != null) {
+                for (var entry : mediaProviderBindings.entrySet()) {
+                    if (entry.getKey() != null && entry.getValue() != null && !entry.getValue().isBlank()) {
+                        settings.getMediaProviderBindings().put(entry.getKey(), entry.getValue());
+                    }
                 }
             }
             if (nodeSource != null) {

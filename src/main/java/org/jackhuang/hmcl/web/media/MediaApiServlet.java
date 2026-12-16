@@ -72,6 +72,15 @@ public final class MediaApiServlet extends HttpServlet {
                     }
                     return;
                 }
+                if (segments.length == 3 && "binding".equals(segments[2])
+                        && "PUT".equals(request.getMethod())) {
+                    JsonObject body = body(request, response);
+                    if (body == null) return;
+                    String accountKey = stringField(body, "accountKey");
+                    MediaProviderService.bindAccount(provider, accountKey);
+                    Json.write(response, java.util.Map.of("ok", true));
+                    return;
+                }
                 if (segments.length == 3 && "models".equals(segments[2])
                         && "GET".equals(request.getMethod())) {
                     listModels(response, provider);

@@ -620,6 +620,7 @@
 .studio-asset-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
+  align-items: start;
   gap: 12px;
 }
 
@@ -649,11 +650,19 @@
 
 .studio-asset-thumb {
   position: relative;
-  aspect-ratio: 1;
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  min-height: 0;
+  flex: none;
+  overflow: hidden;
   background: var(--monet-surface-container);
 }
 
+/* 绝对定位让长截图的固有高宽比不参与 flex/grid 行高计算，网格里只显示裁剪预览，
+   完整长图点开 MediaViewer 再看。 */
 .studio-asset-thumb img {
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
   object-fit: cover;
@@ -662,11 +671,26 @@
 
 /* 视频素材卡用真实首帧（poster 来自后端的 ffmpeg 缩略图）；点开后在检查器里播。 */
 .studio-asset-thumb video {
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
   object-fit: cover;
   display: block;
   background: var(--monet-surface-container);
+}
+
+.studio-asset-long {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.55);
+  color: #fff;
+  font-size: 10px;
+  line-height: 16px;
+  pointer-events: none;
 }
 
 .studio-asset-play {
@@ -3836,4 +3860,135 @@
   .studio-model-services .chat-provider-items {
     max-height: 320px;
   }
+}
+
+/* ===== 模型服务：厂商 → 独立来源 ===== */
+.studio-vendor-block {
+  display: flex;
+  flex-direction: column;
+}
+
+.studio-source-tree {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin: 0 0 6px 14px;
+  padding-left: 8px;
+  border-left: 1px solid var(--monet-outline-variant);
+}
+
+.studio-source-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  padding: 5px 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--monet-on-surface-variant);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.studio-source-item:hover {
+  background: var(--monet-surface-container);
+}
+
+.studio-source-item.selected {
+  background: color-mix(in srgb, var(--monet-primary-container) 40%, transparent);
+  color: var(--monet-on-surface);
+}
+
+.studio-source-kind-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--monet-outline);
+}
+
+.studio-source-kind-dot.llm {
+  background: var(--monet-primary);
+}
+
+.studio-source-kind-dot.media {
+  background: #2e7d32;
+}
+
+.studio-source-item-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+
+.studio-source-item-name {
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.studio-source-item-sub {
+  font-size: 10px;
+  opacity: 0.72;
+}
+
+.studio-source-switcher {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 8px 0 12px;
+}
+
+.studio-source-switcher .chat-quick-chip {
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.studio-source-switcher .chat-quick-chip.active {
+  border-color: var(--monet-primary);
+  color: var(--monet-primary);
+  background: color-mix(in srgb, var(--monet-primary-container) 24%, transparent);
+}
+
+.studio-service-source-card {
+  padding: 6px 0 10px;
+  border-bottom: 1px solid color-mix(in srgb, var(--monet-outline-variant) 55%, transparent);
+}
+
+.studio-service-source-card:last-child {
+  border-bottom: none;
+}
+
+.studio-service-bind {
+  display: flex;
+  gap: 8px;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  margin-top: 6px;
+}
+
+.studio-model-filterbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  margin: 8px 0 10px;
+}
+
+.studio-service-subkinds {
+  opacity: 0.88;
+}
+
+.chat-cap-badge.text,
+.chat-cap-badge.unknown {
+  background: var(--monet-surface-container-high);
+  color: var(--monet-on-surface-variant);
 }

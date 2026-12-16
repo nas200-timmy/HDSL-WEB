@@ -197,6 +197,9 @@ export default function StudioAssetsPage() {
                         <StarIcon size={12} />
                       </span>
                     )}
+                    {asset.width != null && asset.height != null && asset.height > asset.width * 1.6 && (
+                      <span className="studio-asset-long" title="长截图已在网格中裁剪，点击查看完整图片">长图</span>
+                    )}
                   </div>
                   <div className="studio-asset-meta">
                     <div className="studio-asset-prompt">{asset.prompt ?? "无提示词"}</div>

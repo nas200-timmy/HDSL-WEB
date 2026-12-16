@@ -1663,6 +1663,12 @@ export const api = {
       { method: "DELETE" },
     ),
 
+  setMediaProviderBinding: (provider: string, accountKey: string | null) =>
+    request<{ ok: boolean }>(
+      `/api/media/providers/${encodeURIComponent(provider)}/binding`,
+      jsonInit("PUT", { accountKey }),
+    ),
+
   mediaModels: (provider: string) =>
     request<{ provider: string; source: string; models: MediaServiceProvider["models"] }>(
       `/api/media/providers/${encodeURIComponent(provider)}/models`,

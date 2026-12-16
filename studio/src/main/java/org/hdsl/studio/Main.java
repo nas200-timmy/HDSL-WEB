@@ -77,6 +77,10 @@ public final class Main {
         providers.register(new org.hdsl.studio.provider.qianwen.QianwenVideoProvider(
                 mediaKeys, assetResolver, org.hdsl.studio.provider.qianwen.QianwenVideoProvider.HTTP,
                 "qianwen-paid"));
+        // 万相 Wan 独立 AccessKey（wan-sk.）：走 DashScope 原生接口，但与百炼/千问订阅 key 不互通。
+        providers.register(new org.hdsl.studio.provider.qianwen.QianwenVideoProvider(
+                mediaKeys, assetResolver, org.hdsl.studio.provider.qianwen.QianwenVideoProvider.HTTP,
+                "wan"));
         // 预设视频供应商：Runway / 火山方舟（Seedance）/ Luma / Vidu。
         // 文档都是「建任务 → 轮询 → 下载」，没有 CLI 依赖。
         for (var style : org.hdsl.studio.provider.preset.PresetVideoProvider.Style.values()) {
@@ -206,8 +210,14 @@ public final class Main {
                     org.hdsl.studio.llm.PanelAccounts.Account videoSource = null;
                     org.hdsl.studio.llm.PanelAccounts.Account imageSource = null;
                     org.hdsl.studio.llm.PanelAccounts.Account minimaxSource = null;
+                    org.hdsl.studio.llm.PanelAccounts.Account wanSource = null;
                     for (var account : accounts) {
                         String base = account.baseUrl() == null ? "" : account.baseUrl();
+                        String apiKey = account.apiKey() == null ? "" : account.apiKey();
+                        if (apiKey.startsWith("wan-sk.")) {
+                            if (wanSource == null) wanSource = account;
+                            continue;
+                        }
                         boolean tokenPlan = "alibaba-token-plan".equals(account.vendor())
                                 || base.contains("token-plan.");
                         boolean dashscope = "dashscope-aliyuncs-com".equals(account.vendor())
@@ -216,12 +226,18 @@ public final class Main {
                                 && account.vendor().startsWith("minimax"))
                                 || base.contains("api.minimax.cn");
                         if (tokenPlan) {
-                            videoSource = account;          // 订阅优先
+                            if (videoSource == null) videoSource = account;
                         } else if (dashscope && videoSource == null) {
                             videoSource = account;          // 没有订阅时退回按量
                         }
-                        if (dashscope) imageSource = account;
-                        if (minimax) minimaxSource = account;
+                        if (dashscope && imageSource == null) imageSource = account;
+                        if (minimax && (minimaxSource == null
+                                || !account.vendor().toLowerCase(java.util.Locale.ROOT).contains("coding-plan"))) {
+                            minimaxSource = account;
+                        }
+                    }
+                    if (wanSource != null) {
+                        seedMediaKey(mediaKeys, "wan", wanSource.apiKey(), "https://dashscope.aliyuncs.com");
                     }
                     if (videoSource != null) {
                         seedMediaKey(mediaKeys, "qianwen", videoSource.apiKey(),

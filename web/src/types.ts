@@ -1945,6 +1945,12 @@ export interface MediaServiceProvider {
   configured: boolean;
   keys: MediaServiceKey[];
   models: MediaServiceModel[];
+  /** 可绑定的面板账户候选 */
+  bindableAccounts?: { id: string; label: string; vendor: string; maskedKey?: string | null }[];
+  /** 当前继承自哪个面板账户（未保存独立 key 时） */
+  boundAccountId?: string | null;
+  boundAccountLabel?: string | null;
+  bindingSource?: "explicit" | "auto" | "panel" | "none" | string;
 }
 
 /** 服务组里的语言账户（只读展示，编辑仍在面板账户页）。 */

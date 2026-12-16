@@ -75,6 +75,21 @@
             {"id": "qwen-image-3.0", "kind": "image", "version": "3.0", "unitCents": 20, "unit": "image"},
             {"id": "qwen-image-3.0-pro", "kind": "image", "version": "3.0", "unitCents": 20, "unit": "image"}
           ]
+        },
+        {
+          "id": "wan",
+          "label": "万相 Wan（wan-sk 独立密钥）",
+          "capabilities": ["T2I", "T2V", "I2V", "FLF2V"],
+          "models": [
+            {"id": "wan3.0-video", "kind": "video", "version": "3.0", "unitCents": 60, "unit": "second"},
+            {"id": "wan2.7-t2v", "kind": "video", "version": "2.7", "unitCents": 60, "unit": "second"},
+            {"id": "wan2.7-i2v", "kind": "video", "version": "2.7", "unitCents": 60, "unit": "second"},
+            {"id": "wan2.6-t2v", "kind": "video", "version": "2.6", "unitCents": 50, "unit": "second"},
+            {"id": "wan2.6-i2v", "kind": "video", "version": "2.6", "unitCents": 50, "unit": "second"},
+            {"id": "wan2.7-image", "kind": "image", "version": "2.7", "unitCents": 25, "unit": "image"},
+            {"id": "wan2.7-image-pro", "kind": "image", "version": "2.7", "unitCents": 50, "unit": "image"},
+            {"id": "wanx2.1-t2i-turbo", "kind": "image", "version": "2.1", "unitCents": 20, "unit": "image"}
+          ]
         }
       ]
     },
