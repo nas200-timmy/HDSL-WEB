@@ -7,6 +7,7 @@ import { isAbsoluteLocalFilePath } from "@shared/file-url";
 import { getRecentProjects } from "@/hooks/useSidebarWorkspace";
 import { abbreviateHomePath } from "@/lib/display-path";
 import { PathLabel, AnimatedDropdown, useDeferredFocus } from "./WorkspaceDropdown";
+import { WebDirectoryPicker } from "../WebDirectoryPicker";
 
 interface Props {
   selectedCwd: string | null;
@@ -33,6 +34,7 @@ export function ProjectPicker({
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [projectFilter, setProjectFilter] = useState("");
   const [customPathOpen, setCustomPathOpen] = useState(false);
+  const [browserOpen, setBrowserOpen] = useState(false);
   const [customPathValue, setCustomPathValue] = useState("");
   const [customPathError, setCustomPathError] = useState<string | null>(null);
   const [customPathValidating, setCustomPathValidating] = useState(false);
@@ -91,7 +93,8 @@ export function ProjectPicker({
   const handlePickDirectory = useCallback(async () => {
     if (window.piBridge?.isDesktop === false) {
       setDropdownOpen(false);
-      setCustomPathOpen(true);
+      setCustomPathOpen(false);
+      setBrowserOpen(true);
       return;
     }
     try {
@@ -518,6 +521,14 @@ export function ProjectPicker({
           </div>
         )}
       </AnimatedDropdown>
+      <WebDirectoryPicker
+        open={browserOpen}
+        onClose={() => setBrowserOpen(false)}
+        onSelect={(dir) => {
+          setBrowserOpen(false);
+          void openDirectory(dir);
+        }}
+      />
     </div>
   );
 }

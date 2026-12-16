@@ -3,6 +3,7 @@ import { RpcError, type SessionInfo } from "@contract/types";
 import { useI18n } from "@/i18n";
 import { call } from "@/lib/api-client";
 import { sessionClientErrorMessage, unavailableSessionDirectoryMessage } from "@/lib/session-error-message";
+import { WebDirectoryPicker } from "./WebDirectoryPicker";
 
 type IncompleteTail = { directory: string; revision: string };
 
@@ -19,11 +20,16 @@ export function SessionDirectoryNotice({
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [incompleteTail, setIncompleteTail] = useState<IncompleteTail | null>(null);
+  const [browserOpen, setBrowserOpen] = useState(false);
   const request = useRef<AbortController | null>(null);
   useEffect(() => () => request.current?.abort(), []);
 
   async function chooseDirectory(recovery?: IncompleteTail) {
     if (!onForked || request.current) return;
+    if (!recovery && window.piBridge?.isDesktop === false) {
+      setBrowserOpen(true);
+      return;
+    }
     const controller = new AbortController();
     request.current = controller;
     setPending(true);
@@ -104,6 +110,29 @@ export function SessionDirectoryNotice({
           {t("sessionDirectoryForkRecoverTail", "Create a copy from complete records")}
         </button>
       )}
+      <WebDirectoryPicker
+        open={browserOpen}
+        title={t("sessionDirectoryForkAction", "Choose a new folder to continue")}
+        onClose={() => setBrowserOpen(false)}
+        onSelect={(dir) => {
+          setBrowserOpen(false);
+          void forkInto(dir);
+        }}
+      />
     </div>
   );
+
+  async function forkInto(directory: string) {
+    if (!onForked) return;
+    setPending(true);
+    setError(null);
+    try {
+      const session = await call("sessions.forkToDirectory", { id: sessionId, cwd: directory });
+      onForked(session);
+    } catch (cause) {
+      setError(sessionClientErrorMessage(cause, t, t("sessionDirectoryForkFailed", "Could not create the session copy.")));
+    } finally {
+      setPending(false);
+    }
+  }
 }

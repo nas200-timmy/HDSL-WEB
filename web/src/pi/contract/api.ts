@@ -587,6 +587,17 @@ export interface Api {
   "system.defaultCwd": { params: void; result: { cwd: string } };
   "system.allowRoot": { params: { path: string }; result: { ok: true } };
   "system.runningCount": { params: void; result: { count: number; sessionIds: string[] } };
+  "system.browseDirectories": {
+    params: { path?: string };
+    result: {
+      ok: true;
+      path: string;
+      root: string;
+      parent: string | null;
+      directories: { name: string; path: string }[];
+    };
+  };
+  "system.createDirectory": { params: { path: string; name: string }; result: { ok: true; path: string } };
 }
 
 /** Server-push streams delivered over MessagePort RPC. */

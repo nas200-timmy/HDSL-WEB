@@ -10,6 +10,7 @@ import { recoverInterruptedDirectoryForks } from "../agent-host/session-fork-wor
 import { readPiRuntimeVersion } from "../agent-host/runtime-version";
 import { browserCapabilityRuntime } from "../agent-host/browser-capability-runtime";
 import { startHostServices } from "./host-services";
+import { createDirectoryHandlers } from "./host-directories";
 
 function parseArgs(argv: string[]): { cwd?: string } {
   let cwd: string | undefined;
@@ -79,6 +80,7 @@ async function main(): Promise<void> {
       );
     },
   } as never);
+  server.handle(createDirectoryHandlers());
   const stopWatcher = startSessionWatcher(server);
   await recoverInterruptedDirectoryForks().catch((error) =>
     console.error("[pi-host] failed to recover directory forks:", error),

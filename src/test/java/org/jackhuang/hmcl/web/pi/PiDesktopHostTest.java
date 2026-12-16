@@ -244,6 +244,13 @@ class PiDesktopHostTest {
                 String state = awaitResponse(incoming, "ws3");
                 assertEquals("zh-CN", JsonParser.parseString(state).getAsJsonObject()
                         .getAsJsonObject("result").get("language").getAsString(), state);
+
+                socket.sendText("{\"kind\":\"request\",\"id\":\"ws4\",\"method\":\"system.defaultCwd\"}", true)
+                        .get(5, TimeUnit.SECONDS);
+                String defaultCwd = awaitResponse(incoming, "ws4");
+                Path instanceHome = data.resolve("brands/pi-web/instances/" + instance.id() + "/home");
+                assertEquals(instanceHome.toRealPath().toString(), JsonParser.parseString(defaultCwd)
+                        .getAsJsonObject().getAsJsonObject("result").get("cwd").getAsString(), defaultCwd);
             } finally {
                 socket.sendClose(java.net.http.WebSocket.NORMAL_CLOSURE, "done").get(5, TimeUnit.SECONDS);
             }

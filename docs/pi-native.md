@@ -58,6 +58,12 @@ Node 子进程：pi-host.mjs（brands/pi-web/src/web/host-stdio.ts）
 - **账户与工具链**：沿用 `PiAccountConfig` 注入 `hdsl` provider（密钥仅在子进程环境
   `HDSL_ACCOUNT_KEY`），子进程环境叠加 `BootstrapEnvironment.apply(env, true)`，
   面板自举的 Git / Python / CA / 工具链对 Host 直接可见。
+- **工作目录与浏览（无头化）**：默认工作目录（含「使用默认目录」）为实例自己的隔离
+  `home`（`<data>/brands/pi-web/instances/<id>/home`，由 `HDSL_PI_HOME_DIR` 指定），
+  不再创建 `pi-cwd-<日期>` 目录。「浏览文件夹…」打开网页版目录浏览器
+  （`WebDirectoryPicker` + `system.browseDirectories` / `system.createDirectory`），
+  支持进入子目录、返回上级、新建文件夹，且严格限制在该实例 `home` 内（已有的
+  `workspace/` 仅保留会话兼容，`.hdsl-pi/` 内部目录不显示、越界路径一律 `FORBIDDEN`）。
 - **经典版链路（legacy）**：保持原有 `React ⇄ HTTP/SSE ⇄ PiNativeManager ⇄ pi --mode rpc`
   不变；`GET /bootstrap`、`/events`、`POST /command` 等仅在 `legacy` 模式下启动 RPC 子进程。
 

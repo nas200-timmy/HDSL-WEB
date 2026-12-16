@@ -743,14 +743,18 @@ public final class PiNativeManager implements AutoCloseable {
                 TerminalTarget target = new PiTui().target(resolved.packageDir(),
                         resolved.home(), resolved.workspace(), resolved.instance().id(), null);
                 Path hostEntry = PiHostRuntime.materialize(dataDir, resolved.home(), resolved.packageDir());
+                Path defaultCwd = Files.isRegularFile(resolved.home().resolve(WORKSPACE_FILE))
+                        ? resolved.workspace() : resolved.home();
                 List<String> argv = new ArrayList<>();
                 argv.add(target.command().get(0));
                 argv.add(hostEntry.toString());
                 argv.add("--cwd");
-                argv.add(resolved.workspace().toString());
+                argv.add(defaultCwd.toString());
 
                 Map<String, String> env = new java.util.HashMap<>(target.environment());
                 org.jackhuang.hmcl.dsh.BootstrapEnvironment.apply(env, true);
+                env.put("HDSL_PI_HOME_DIR", resolved.home().toString());
+                env.put("HDSL_PI_WORKSPACE_DIR", resolved.workspaceRoot().toString());
                 env.put("PI_CODING_AGENT_DIR",
                         resolved.home().resolve(".pi").resolve("agent").toString());
                 env.put("PI_DESKTOP_USER_DATA",

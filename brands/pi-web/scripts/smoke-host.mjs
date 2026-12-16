@@ -89,6 +89,18 @@ try {
   const homeResult = await call("system.home");
   assert.equal(homeResult.home, home);
 
+  const defaultCwd = await call("system.defaultCwd");
+  assert.equal(defaultCwd.cwd, home, "default cwd must be the instance home, not pi-cwd-<date>");
+
+  const created = await call("system.createDirectory", { path: home, name: "proj-a" });
+  assert.equal(created.path, path.join(home, "proj-a"));
+  const browsed = await call("system.browseDirectories", {});
+  assert.deepEqual(browsed.directories.map((d) => d.name), ["proj-a"]);
+  assert.equal(browsed.parent, null);
+
+  await assert.rejects(call("system.browseDirectories", { path: ".." }), /FORBIDDEN|隔离目录|home 目录/);
+  await assert.rejects(call("system.validateCwd", { path: workspace }), /FORBIDDEN|隔离目录/);
+
   const sessions = await call("sessions.list", {});
   assert.ok(sessions && typeof sessions === "object");
 
@@ -102,6 +114,8 @@ try {
   assert.ok(toolchain.capabilities && typeof toolchain.capabilities === "object");
 
   await call("system.allowRoot", { path: workspace });
+  const browsedWorkspace = await call("system.browseDirectories", { path: created.path });
+  assert.equal(browsedWorkspace.path, created.path);
   const gitStatus = await call("git.status", { path: workspace });
   assert.ok(gitStatus && typeof gitStatus === "object");
 
