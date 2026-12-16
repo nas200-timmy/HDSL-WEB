@@ -74,9 +74,17 @@ public final class Main {
                 return;
             }
         }
+        if (args.length > 0 && "rescue".equals(args[0])) {
+            // 托底 TUI：standalone 直连核心，不需要面板 Web 层、Jetty 或 Node。
+            // 在加载 ServerConfig / 启动面板之前就分发出去——面板 Web 挂了它也能用。
+            String[] rest = java.util.Arrays.copyOfRange(args, 1, args.length);
+            int code = org.hdsl.rescue.tui.RescueTui.entry(rest);
+            System.exit(code);
+        }
         if (args.length > 0) {
             System.err.println("Unknown argument(s): " + String.join(" ", args));
-            System.err.println("Usage: hdsl-web [-version]");
+            System.err.println("Usage: hdsl-web [-version] | hdsl-web rescue [--data <dir>] [--session <id>] "
+                    + "[--connection <id>] [--model <model>] [--mode ask|auto_edit|yolo] [--title <标题>]");
             System.exit(2);
         }
 

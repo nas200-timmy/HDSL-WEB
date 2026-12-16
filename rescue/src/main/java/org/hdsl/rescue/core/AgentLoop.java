@@ -1,0 +1,248 @@
+/*
+ * HDSL Rescue
+ * Copyright (C) 2026  HDSL-web contributors
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ */
+package org.hdsl.rescue.core;
+
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import org.hdsl.rescue.model.ModelClients;
+import org.jetbrains.annotations.NotNullByDefault;
+import org.jetbrains.annotations.Nullable;
+
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
+
+/// The agent loop: run one turn of model → tools → model until the model stops
+/// asking for tools, a budget is hit, or the turn is cancelled.
+///
+/// The loop is deliberately small. It owns the message list, the streaming
+/// call, the permission decision, the approval wait, and the tool execution —
+/// nothing else. Session persistence, SSE fan-out, and the panel's own tools
+/// all live in the layers around it.
+@NotNullByDefault
+public final class AgentLoop {
+
+    /// How many tool-execution rounds one turn may take before it stops, so a
+    /// model stuck re-calling a failing tool cannot loop forever.
+    public static final int MAX_STEPS = 40;
+
+    private final ToolRegistry tools;
+    private final ToolContext context;
+    private final PermissionGate gate;
+    private final ApprovalBroker approvals;
+    private final BooleanSupplier cancelled;
+    /// Tool names auto-approved for the rest of the session (choice SESSION).
+    private final Set<String> sessionAllowed = new HashSet<>();
+
+    public AgentLoop(ToolRegistry tools, ToolContext context, PermissionGate gate,
+                     ApprovalBroker approvals, BooleanSupplier cancelled) {
+        this.tools = tools;
+        this.context = context;
+        this.gate = gate;
+        this.approvals = approvals;
+        this.cancelled = cancelled;
+    }
+
+    /// Runs one turn.
+    ///
+    /// @param history    the conversation so far (mutated: the turn appends to it)
+    /// @param connection the model connection
+    /// @param events     the event sink
+    /// @return the stop reason (`stop`, `max_steps`, `cancelled`, or `error`)
+    public String runTurn(List<Message> history, ModelConnection connection, LoopEvents events) {
+        return runTurn(history, connection, events, ModelClients.forConnection(connection));
+    }
+
+    /// Runs one turn against an explicit client. Package-visible so a test can
+    /// drive the loop without a network.
+    String runTurn(List<Message> history, ModelConnection connection, LoopEvents events,
+                   ModelClient client) {
+        try {
+            for (int step = 0; step < MAX_STEPS; step++) {
+                if (cancelled.getAsBoolean()) {
+                    approvals.cancelAll();
+                    events.turnFinished(null, null, "cancelled");
+                    return "cancelled";
+                }
+
+                StringBuilder assistantText = new StringBuilder();
+                List<ToolCall> calls = new ArrayList<>();
+                Long[] usage = new Long[2];
+                AtomicBoolean failed = new AtomicBoolean(false);
+
+                StreamHandler stream = new StreamHandler() {
+                    @Override
+                    public void onTextDelta(String text) {
+                        assistantText.append(text);
+                        events.assistantText(text);
+                    }
+
+                    @Override
+                    public void onToolCall(ToolCall call) {
+                        calls.add(call);
+                    }
+
+                    @Override
+                    public void onDone(@Nullable Long inputTokens, @Nullable Long outputTokens) {
+                        usage[0] = inputTokens;
+                        usage[1] = outputTokens;
+                    }
+
+                    @Override
+                    public void onError(String message) {
+                        failed.set(true);
+                    }
+                };
+
+                client.streamChat(connection, List.copyOf(history), tools.all(), stream);
+
+                if (failed.get()) {
+                    events.error("the model stream failed");
+                    events.turnFinished(usage[0], usage[1], "error");
+                    return "error";
+                }
+
+                // Record the assistant's message (text + any tool calls).
+                Message assistant = Message.assistant(assistantText.toString(),
+                        calls.isEmpty() ? null : calls);
+                history.add(assistant);
+
+                if (calls.isEmpty()) {
+                    events.turnFinished(usage[0], usage[1], "stop");
+                    return "stop";
+                }
+
+                // Execute each requested call, in order, through the gate.
+                for (ToolCall call : calls) {
+                    if (cancelled.getAsBoolean()) {
+                        approvals.cancelAll();
+                        events.turnFinished(usage[0], usage[1], "cancelled");
+                        return "cancelled";
+                    }
+                    events.toolCallRequested(call);
+                    Message result = executeCall(call, events);
+                    history.add(result);
+                }
+            }
+            events.turnFinished(null, null, "max_steps");
+            return "max_steps";
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            approvals.cancelAll();
+            events.turnFinished(null, null, "cancelled");
+            return "cancelled";
+        } catch (Exception e) {
+            events.error(e.getMessage() == null ? String.valueOf(e) : e.getMessage());
+            events.turnFinished(null, null, "error");
+            return "error";
+        }
+    }
+
+    private Message executeCall(ToolCall call, LoopEvents events) throws InterruptedException {
+        Tool tool = tools.find(call.name());
+        if (tool == null) {
+            String reason = "unknown tool: " + call.name();
+            events.toolRejected(call.id(), call.name(), reason);
+            return Message.toolResult(call.id(), call.name(), "error: " + reason, true);
+        }
+
+        JsonObject args = parseArgs(call.argumentsJson());
+
+        Decision decision = gate.decide(tool, args);
+        if (decision == Decision.DENY) {
+            String reason = gate.refusalReason(tool, args);
+            String why = reason == null ? "blocked by the permission policy" : reason;
+            events.toolRejected(call.id(), call.name(), why);
+            return Message.toolResult(call.id(), call.name(), "error: " + why, true);
+        }
+
+        if (decision == Decision.ASK && !sessionAllowed.contains(tool.name())) {
+            Approval approval = new Approval(
+                    "ap-" + java.util.UUID.randomUUID().toString().replace("-", "").substring(0, 10),
+                    call, previewOf(call), riskOf(tool), scopeOf(tool));
+            events.approvalRequested(approval);
+            ApprovalBroker.Answer answer;
+            try {
+                answer = approvals.await(approval.approvalId()).get();
+            } catch (java.util.concurrent.ExecutionException e) {
+                answer = ApprovalBroker.Answer.reject("approval failed");
+            }
+            if (answer == null || answer.choice() == Approval.Choice.REJECT
+                    || answer.choice() == Approval.Choice.REJECT_WITH_REASON) {
+                String reason = answer != null && answer.reason() != null && !answer.reason().isBlank()
+                        ? "the user rejected this call: " + answer.reason()
+                        : "the user rejected this call";
+                events.toolRejected(call.id(), call.name(), reason);
+                return Message.toolResult(call.id(), call.name(), "error: " + reason, true);
+            }
+            if (answer.choice() == Approval.Choice.SESSION) {
+                sessionAllowed.add(tool.name());
+            }
+        }
+
+        try {
+            String output = tool.execute(args, context);
+            events.toolExecuted(call.id(), call.name(), abbreviate(output), false);
+            return Message.toolResult(call.id(), call.name(), output, false);
+        } catch (Exception e) {
+            String message = e.getMessage() == null ? String.valueOf(e) : e.getMessage();
+            events.toolExecuted(call.id(), call.name(), "error: " + message, true);
+            return Message.toolResult(call.id(), call.name(), "error: " + message, true);
+        }
+    }
+
+    private static JsonObject parseArgs(String argumentsJson) {
+        try {
+            return argumentsJson == null || argumentsJson.isBlank()
+                    ? new JsonObject()
+                    : JsonParser.parseString(argumentsJson).getAsJsonObject();
+        } catch (RuntimeException e) {
+            return new JsonObject();
+        }
+    }
+
+    private static String previewOf(ToolCall call) {
+        String args = call.argumentsJson() == null ? "{}" : call.argumentsJson();
+        String oneLine = args.replace('\n', ' ').replaceAll("\\s+", " ").trim();
+        if (oneLine.length() > 140) {
+            oneLine = oneLine.substring(0, 140) + "…";
+        }
+        return call.name() + " " + oneLine;
+    }
+
+    private static String riskOf(Tool tool) {
+        if (!tool.mutates()) {
+            return "read";
+        }
+        return switch (tool.name()) {
+            case "write_file", "edit_file" -> "edit";
+            case "instance_action", "mc_maintain", "build_panel" -> "danger";
+            default -> "exec";
+        };
+    }
+
+    private static @Nullable String scopeOf(Tool tool) {
+        return switch (tool.name()) {
+            case "instance_action", "build_panel" -> "instances:manage";
+            case "mc_inspect", "mc_maintain" -> "mc:admin";
+            default -> null;
+        };
+    }
+
+    private static String abbreviate(String text) {
+        if (text == null) {
+            return "";
+        }
+        return text.length() > 4000 ? text.substring(0, 4000) + "\n…(truncated)" : text;
+    }
+}

@@ -1,0 +1,82 @@
+/*
+ * HDSL Rescue
+ * Copyright (C) 2026  HDSL-web contributors
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ */
+package org.hdsl.rescue.tool;
+
+import com.google.gson.JsonObject;
+import org.hdsl.rescue.core.Tool;
+import org.hdsl.rescue.core.ToolContext;
+import org.hdsl.rescue.core.ToolException;
+import org.jetbrains.annotations.NotNullByDefault;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+
+/// Writes a file (overwrite or append), backing up the previous content so an
+/// edit can be undone.
+@NotNullByDefault
+public final class WriteFileTool implements Tool {
+
+    @Override
+    public String name() {
+        return "write_file";
+    }
+
+    @Override
+    public String description() {
+        return "Write a text file inside the workspace (creates missing parent "
+                + "directories). mode=overwrite replaces the file; mode=append adds "
+                + "to the end. The previous content is backed up automatically.";
+    }
+
+    @Override
+    public JsonObject parametersSchema() {
+        JsonObject props = new JsonObject();
+        props.add("path", ToolSupport.prop("string", "Target file path"));
+        props.add("content", ToolSupport.prop("string", "The text to write"));
+        props.add("mode", ToolSupport.prop("string", "overwrite (default) or append"));
+        return ToolSupport.objectSchema(props, "path", "content");
+    }
+
+    @Override
+    public boolean mutates() {
+        return true;
+    }
+
+    @Override
+    public String execute(JsonObject args, ToolContext ctx) throws Exception {
+        String raw = ToolSupport.requireStr(args, "path", new ToolException("path is required"));
+        String content = ToolSupport.str(args, "content");
+        if (content == null) {
+            throw new ToolException("content is required");
+        }
+        String mode = ToolSupport.str(args, "mode");
+        boolean append = "append".equalsIgnoreCase(mode);
+        Path file = ctx.resolve(raw);
+
+        String backupNote = "";
+        if (Files.exists(file) && !append) {
+            Path backup = Checkpoints.backup(ctx.workspace(), file);
+            backupNote = backup == null ? "" : "\nprevious content backed up to " + backup;
+        }
+        if (file.getParent() != null) {
+            Files.createDirectories(file.getParent());
+        }
+        if (append) {
+            Files.writeString(file, content, StandardCharsets.UTF_8,
+                    StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+        } else {
+            Files.writeString(file, content, StandardCharsets.UTF_8,
+                    StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING);
+        }
+        return "wrote " + Files.size(file) + " bytes to " + file + backupNote;
+    }
+}

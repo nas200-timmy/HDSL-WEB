@@ -1,0 +1,287 @@
+/*
+ * HDSL-web
+ * Copyright (C) 2026  HDSL-web contributors
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ */
+package org.jackhuang.hmcl.web.rescue;
+
+import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import jakarta.servlet.http.HttpServlet;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import org.jetbrains.annotations.NotNullByDefault;
+import org.jetbrains.annotations.Nullable;
+
+import java.io.IOException;
+import java.io.PrintWriter;
+import java.nio.charset.StandardCharsets;
+
+/// The HTTP/SSE adapter for [RescueService].
+///
+/// Mounted at `/api/rescue/*`, so the panel's session gate ([AuthFilter]) has
+/// already authenticated every request before it reaches this servlet. The
+/// servlet itself only translates between JSON over HTTP and the service's
+/// pure-Java facade; the event stream is one SSE connection per surface.
+@NotNullByDefault
+public final class RescueApiServlet extends HttpServlet {
+
+    private static final Gson GSON = new GsonBuilder().disableHtmlEscaping().create();
+
+    private final RescueService service;
+
+    public RescueApiServlet(RescueService service) {
+        this.service = service;
+    }
+
+    // ------------------------------------------------------------ bootstrap
+
+    @Override
+    protected void doGet(HttpServletRequest req, HttpServletResponse resp) throws IOException {
+        String path = path(req);
+        try {
+            if (path.equals("/bootstrap") || path.equals("/")) {
+                JsonObject out = new JsonObject();
+                out.add("connections", connections());
+                out.addProperty("defaultConnectionId", RescueConnections.defaultConnectionId());
+                out.add("sessions", service.listSessions());
+                out.addProperty("workspace", service.workspace().toString());
+                out.addProperty("dataDir", service.dataDir().toString());
+                send(resp, out);
+                return;
+            }
+            if (path.equals("/connections")) {
+                JsonObject out = new JsonObject();
+                out.add("connections", connections());
+                send(resp, out);
+                return;
+            }
+            if (path.equals("/sessions")) {
+                JsonObject out = new JsonObject();
+                out.add("sessions", service.listSessions());
+                send(resp, out);
+                return;
+            }
+            if (path.startsWith("/sessions/")) {
+                String rest = path.substring("/sessions/".length());
+                if (rest.endsWith("/stream")) {
+                    String id = rest.substring(0, rest.length() - "/stream".length());
+                    stream(id, resp);
+                    return;
+                }
+                String id = rest;
+                JsonObject session = service.openSession(id);
+                if (session == null) {
+                    error(resp, HttpServletResponse.SC_NOT_FOUND, "会话不存在: " + id);
+                    return;
+                }
+                send(resp, session);
+                return;
+            }
+            error(resp, HttpServletResponse.SC_NOT_FOUND, "unknown path: " + path);
+        } catch (IllegalArgumentException | IllegalStateException e) {
+            error(resp, HttpServletResponse.SC_BAD_REQUEST, e.getMessage());
+        } catch (Exception e) {
+            error(resp, HttpServletResponse.SC_INTERNAL_SERVER_ERROR, String.valueOf(e.getMessage()));
+        }
+    }
+
+    // ------------------------------------------------------------ actions
+
+    @Override
+    protected void doPost(HttpServletRequest req, HttpServletResponse resp) throws IOException {
+        String path = path(req);
+        try {
+            if (path.equals("/sessions")) {
+                JsonObject body = body(req);
+                JsonObject session = service.createSession(
+                        str(body, "title"), require(body, "connectionId"),
+                        str(body, "model"), str(body, "permissionMode"));
+                send(resp, session);
+                return;
+            }
+            if (path.startsWith("/sessions/")) {
+                String rest = path.substring("/sessions/".length());
+                String[] parts = rest.split("/");
+                String id = parts[0];
+                String action = parts.length > 1 ? parts[1] : "";
+                JsonObject body = body(req);
+                switch (action) {
+                    case "messages" -> {
+                        boolean started = service.sendMessage(id, require(body, "text"));
+                        JsonObject out = new JsonObject();
+                        out.addProperty("started", started);
+                        send(resp, out);
+                    }
+                    case "cancel" -> {
+                        service.cancel(id);
+                        send(resp, ok());
+                    }
+                    case "approval" -> {
+                        boolean resolved = service.resolveApproval(id,
+                                require(body, "approvalId"), str(body, "choice"), str(body, "reason"));
+                        JsonObject out = new JsonObject();
+                        out.addProperty("resolved", resolved);
+                        send(resp, out);
+                    }
+                    case "elevate" -> {
+                        send(resp, service.elevate(id, require(body, "password")));
+                    }
+                    default -> error(resp, HttpServletResponse.SC_NOT_FOUND, "unknown action: " + action);
+                }
+                return;
+            }
+            error(resp, HttpServletResponse.SC_NOT_FOUND, "unknown path: " + path);
+        } catch (IllegalArgumentException | IllegalStateException e) {
+            error(resp, HttpServletResponse.SC_BAD_REQUEST, e.getMessage());
+        } catch (Exception e) {
+            error(resp, HttpServletResponse.SC_INTERNAL_SERVER_ERROR, String.valueOf(e.getMessage()));
+        }
+    }
+
+    @Override
+    protected void doDelete(HttpServletRequest req, HttpServletResponse resp) throws IOException {
+        String path = path(req);
+        if (path.startsWith("/sessions/")) {
+            String id = path.substring("/sessions/".length());
+            JsonObject out = new JsonObject();
+            out.addProperty("deleted", service.deleteSession(id));
+            send(resp, out);
+            return;
+        }
+        error(resp, HttpServletResponse.SC_NOT_FOUND, "unknown path: " + path);
+    }
+
+    // ------------------------------------------------------------ SSE stream
+
+    /// Streams a session's events as SSE until the client disconnects.
+    private void stream(String sessionId, HttpServletResponse resp) throws IOException {
+        resp.setStatus(HttpServletResponse.SC_OK);
+        resp.setContentType("text/event-stream;charset=utf-8");
+        resp.setHeader("Cache-Control", "no-cache");
+        resp.setHeader("Connection", "keep-alive");
+        resp.setHeader("X-Accel-Buffering", "no");
+        resp.flushBuffer();
+
+        PrintWriter writer = resp.getWriter();
+        final boolean[] open = {true};
+        java.util.function.Consumer<JsonObject> listener = event -> {
+            synchronized (writer) {
+                if (!open[0]) {
+                    return;
+                }
+                try {
+                    writer.write("data: " + GSON.toJson(event) + "\n\n");
+                    writer.flush();
+                    if (writer.checkError()) {
+                        open[0] = false;
+                    }
+                } catch (RuntimeException e) {
+                    open[0] = false;
+                }
+            }
+        };
+        service.subscribe(sessionId, listener);
+        try {
+            // Keep the connection alive with periodic heartbeats; the listener
+            // flags itself closed when the client goes away.
+            while (open[0]) {
+                Thread.sleep(15000);
+                synchronized (writer) {
+                    if (!open[0]) {
+                        break;
+                    }
+                    writer.write(": keepalive\n\n");
+                    writer.flush();
+                    if (writer.checkError()) {
+                        open[0] = false;
+                    }
+                }
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } finally {
+            service.unsubscribe(sessionId, listener);
+        }
+    }
+
+    // ------------------------------------------------------------ helpers
+
+    private JsonArray connections() {
+        JsonArray out = new JsonArray();
+        for (RescueConnections.Option option : RescueConnections.list()) {
+            JsonObject o = new JsonObject();
+            o.addProperty("id", option.id());
+            o.addProperty("displayName", option.displayName());
+            o.addProperty("protocol", option.protocol());
+            o.addProperty("maskedKey", option.maskedKey());
+            if (option.defaultModel() != null) {
+                o.addProperty("defaultModel", option.defaultModel());
+            }
+            o.addProperty("source", option.source());
+            JsonArray models = new JsonArray();
+            for (String m : option.models()) {
+                models.add(m);
+            }
+            o.add("models", models);
+            out.add(o);
+        }
+        return out;
+    }
+
+    private static String path(HttpServletRequest req) {
+        String info = req.getPathInfo();
+        return info == null || info.isEmpty() ? "/" : info;
+    }
+
+    private static JsonObject body(HttpServletRequest req) throws IOException {
+        String text = new String(req.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        if (text.isBlank()) {
+            return new JsonObject();
+        }
+        try {
+            return JsonParser.parseString(text).getAsJsonObject();
+        } catch (RuntimeException e) {
+            return new JsonObject();
+        }
+    }
+
+    private static @Nullable String str(JsonObject o, String key) {
+        return o.has(key) && o.get(key).isJsonPrimitive() ? o.get(key).getAsString() : null;
+    }
+
+    private static String require(JsonObject o, String key) {
+        String v = str(o, key);
+        if (v == null || v.isBlank()) {
+            throw new IllegalArgumentException("missing field: " + key);
+        }
+        return v;
+    }
+
+    private static JsonObject ok() {
+        JsonObject o = new JsonObject();
+        o.addProperty("ok", true);
+        return o;
+    }
+
+    private static void send(HttpServletResponse resp, JsonObject body) throws IOException {
+        resp.setStatus(HttpServletResponse.SC_OK);
+        resp.setContentType("application/json;charset=utf-8");
+        resp.getWriter().write(GSON.toJson(body));
+    }
+
+    private static void error(HttpServletResponse resp, int status, String message) throws IOException {
+        resp.setStatus(status);
+        resp.setContentType("application/json;charset=utf-8");
+        JsonObject o = new JsonObject();
+        o.addProperty("error", message);
+        resp.getWriter().write(GSON.toJson(o));
+    }
+}

@@ -1,0 +1,191 @@
+/*
+ * Rescue（应急修复）前端 API 封装：REST + SSE 事件流。
+ *
+ * 与面板其他模块一致走同源 cookie 鉴权与相对路径（由后端注入的 <base> 解析），
+ * SSE 用 fetch + ReadableStream 自己解析，避免 EventSource 的重连行为不可控。
+ */
+
+export interface RescueConnection {
+  id: string;
+  displayName: string;
+  protocol: string;
+  maskedKey: string;
+  defaultModel?: string;
+  models: string[];
+  source: string;
+}
+
+export interface RescueSessionItem {
+  id: string;
+  title: string;
+  model: string;
+  createdAt: number;
+  running: boolean;
+}
+
+export interface RescueHistoryMessage {
+  role: string;
+  content?: string;
+  toolCalls?: { id: string; name: string; arguments: string }[];
+  toolCallId?: string;
+  name?: string;
+  isError?: boolean;
+}
+
+export interface RescueSession {
+  id: string;
+  title: string;
+  model: string;
+  protocol: string;
+  baseUrl: string;
+  permissionMode: string;
+  running: boolean;
+  elevated: boolean;
+  elevatedUntil: number;
+  history: RescueHistoryMessage[];
+}
+
+export interface RescueBootstrap {
+  connections: RescueConnection[];
+  defaultConnectionId?: string;
+  sessions: RescueSessionItem[];
+  workspace: string;
+  dataDir: string;
+}
+
+export interface RescueEvent {
+  type: string;
+  text?: string;
+  name?: string;
+  id?: string;
+  arguments?: string;
+  result?: string;
+  isError?: boolean;
+  reason?: string;
+  approvalId?: string;
+  tool?: string;
+  preview?: string;
+  risk?: string;
+  scope?: string;
+  inputTokens?: number;
+  outputTokens?: number;
+  message?: string;
+}
+
+class RescueApiError extends Error {
+  constructor(public status: number, message: string) {
+    super(message);
+  }
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(path, { credentials: "same-origin", cache: "no-store", ...init });
+  } catch {
+    throw new RescueApiError(0, "无法连接服务器");
+  }
+  const text = res.status === 204 ? "" : await res.text();
+  const body = text ? safeJson(text) : null;
+  if (!res.ok) {
+    const message =
+      body && typeof body === "object" && typeof (body as { error?: unknown }).error === "string"
+        ? (body as { error: string }).error
+        : `请求失败（HTTP ${res.status}）`;
+    throw new RescueApiError(res.status, message);
+  }
+  return body as T;
+}
+
+function safeJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
+function jsonInit(method: string, body: unknown): RequestInit {
+  return { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
+}
+
+export const rescueApi = {
+  bootstrap: () => request<RescueBootstrap>("/api/rescue/bootstrap"),
+  listSessions: () => request<{ sessions: RescueSessionItem[] }>("/api/rescue/sessions"),
+  createSession: (title: string, connectionId: string, model: string | null, permissionMode: string) =>
+    request<RescueSession>("/api/rescue/sessions", jsonInit("POST", { title, connectionId, model, permissionMode })),
+  openSession: (id: string) => request<RescueSession>(`/api/rescue/sessions/${encodeURIComponent(id)}`),
+  deleteSession: (id: string) =>
+    request<{ deleted: boolean }>(`/api/rescue/sessions/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  sendMessage: (id: string, text: string) =>
+    request<{ started: boolean }>(`/api/rescue/sessions/${encodeURIComponent(id)}/messages`, jsonInit("POST", { text })),
+  cancel: (id: string) =>
+    request<{ ok: boolean }>(`/api/rescue/sessions/${encodeURIComponent(id)}/cancel`, jsonInit("POST", {})),
+  approve: (id: string, approvalId: string, choice: string, reason?: string) =>
+    request<{ resolved: boolean }>(
+      `/api/rescue/sessions/${encodeURIComponent(id)}/approval`,
+      jsonInit("POST", { approvalId, choice, reason }),
+    ),
+  elevate: (id: string, password: string) =>
+    request<{ elevated: boolean; until?: number; scopes?: string; error?: string }>(
+      `/api/rescue/sessions/${encodeURIComponent(id)}/elevate`,
+      jsonInit("POST", { password }),
+    ),
+};
+
+/// 订阅一个会话的 SSE 事件流，返回一个停止函数。
+export function subscribeRescueStream(
+  sessionId: string,
+  onEvent: (event: RescueEvent) => void,
+  onClosed?: () => void,
+): () => void {
+  const controller = new AbortController();
+  let stopped = false;
+
+  (async () => {
+    try {
+      const res = await fetch(`/api/rescue/sessions/${encodeURIComponent(sessionId)}/stream`, {
+        credentials: "same-origin",
+        cache: "no-store",
+        signal: controller.signal,
+        headers: { Accept: "text/event-stream" },
+      });
+      if (!res.ok || !res.body) {
+        onClosed?.();
+        return;
+      }
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let idx;
+        while ((idx = buffer.indexOf("\n\n")) >= 0) {
+          const rawEvent = buffer.slice(0, idx);
+          buffer = buffer.slice(idx + 2);
+          for (const line of rawEvent.split("\n")) {
+            if (line.startsWith("data:")) {
+              const data = line.slice("data:".length).replace(/^ /, "");
+              if (data && data !== "[DONE]") {
+                const parsed = safeJson(data);
+                if (parsed && typeof parsed === "object") {
+                  onEvent(parsed as RescueEvent);
+                }
+              }
+            }
+          }
+        }
+      }
+      if (!stopped) onClosed?.();
+    } catch {
+      if (!stopped) onClosed?.();
+    }
+  })();
+
+  return () => {
+    stopped = true;
+    controller.abort();
+  };
+}

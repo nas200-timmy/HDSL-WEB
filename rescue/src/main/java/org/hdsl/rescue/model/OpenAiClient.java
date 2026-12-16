@@ -1,0 +1,244 @@
+/*
+ * HDSL Rescue
+ * Copyright (C) 2026  HDSL-web contributors
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ */
+package org.hdsl.rescue.model;
+
+import com.google.gson.Gson;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import org.hdsl.rescue.core.Message;
+import org.hdsl.rescue.core.ModelClient;
+import org.hdsl.rescue.core.ModelConnection;
+import org.hdsl.rescue.core.StreamHandler;
+import org.hdsl.rescue.core.Tool;
+import org.hdsl.rescue.core.ToolCall;
+import org.jetbrains.annotations.NotNullByDefault;
+import org.jetbrains.annotations.Nullable;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Duration;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+/// An OpenAI Chat Completions client (`/v1/chat/completions`), covering
+/// DeepSeek, Kimi, Qwen, OpenAI and the vast majority of compatible gateways.
+///
+/// Streaming tool calls arrive as fragments: the first delta carries the call
+/// id and name, later deltas carry pieces of the JSON argument string keyed by
+/// the call's `index`. They are reassembled here before `onToolCall` fires, so
+/// the loop only ever sees complete calls.
+@NotNullByDefault
+public final class OpenAiClient implements ModelClient {
+
+    private static final Gson GSON = new Gson();
+    private final HttpClient http;
+    private final Duration readTimeout;
+
+    public OpenAiClient() {
+        this(HttpClient.newBuilder()
+                .connectTimeout(Duration.ofSeconds(15))
+                .build(), Duration.ofMinutes(3));
+    }
+
+    OpenAiClient(HttpClient http, Duration readTimeout) {
+        this.http = http;
+        this.readTimeout = readTimeout;
+    }
+
+    @Override
+    public void streamChat(ModelConnection connection, List<Message> messages,
+                           List<Tool> tools, StreamHandler handler)
+            throws IOException, InterruptedException {
+        JsonObject body = new JsonObject();
+        body.addProperty("model", connection.model());
+        body.addProperty("stream", true);
+        JsonObject streamOptions = new JsonObject();
+        streamOptions.addProperty("include_usage", true);
+        body.add("stream_options", streamOptions);
+        body.add("messages", toMessagesJson(messages));
+        if (tools != null && !tools.isEmpty()) {
+            body.add("tools", toToolsJson(tools));
+        }
+
+        HttpRequest.Builder request = HttpRequest.newBuilder()
+                .uri(URI.create(connection.base() + "/chat/completions"))
+                .timeout(readTimeout)
+                .header("Content-Type", "application/json")
+                .header("Accept", "text/event-stream")
+                .POST(HttpRequest.BodyPublishers.ofString(GSON.toJson(body)));
+        if (connection.hasKey()) {
+            request.header("Authorization", "Bearer " + connection.apiKey());
+        }
+
+        HttpResponse<InputStream> response = http.send(request.build(),
+                HttpResponse.BodyHandlers.ofInputStream());
+        if (response.statusCode() / 100 != 2) {
+            String detail = readBody(response.body());
+            throw new IOException("model endpoint answered HTTP " + response.statusCode()
+                    + ": " + abbreviate(detail));
+        }
+
+        streamBody(response.body(), handler);
+    }
+
+    private void streamBody(InputStream in, StreamHandler handler) throws IOException {
+        Map<Integer, StringBuilder> argBuffers = new HashMap<>();
+        Map<Integer, String> callIds = new HashMap<>();
+        Map<Integer, String> callNames = new HashMap<>();
+        Long[] usage = new Long[2];
+
+        SseReader.read(in, event -> {
+            String data = event.data();
+            if (data == null || data.isBlank() || "[DONE]".equals(data.trim())) {
+                return;
+            }
+            JsonObject root;
+            try {
+                root = com.google.gson.JsonParser.parseString(data).getAsJsonObject();
+            } catch (RuntimeException e) {
+                return;
+            }
+            if (root.has("usage") && root.get("usage").isJsonObject()) {
+                JsonObject usageObj = root.getAsJsonObject("usage");
+                Long in2 = longOrNull(usageObj, "prompt_tokens");
+                Long out2 = longOrNull(usageObj, "completion_tokens");
+                if (in2 != null) {
+                    usage[0] = in2;
+                }
+                if (out2 != null) {
+                    usage[1] = out2;
+                }
+            }
+            JsonArray choices = root.has("choices") && root.get("choices").isJsonArray()
+                    ? root.getAsJsonArray("choices") : null;
+            if (choices == null || choices.isEmpty()) {
+                return;
+            }
+            JsonObject choice = choices.get(0).getAsJsonObject();
+            JsonObject delta = choice.has("delta") && choice.get("delta").isJsonObject()
+                    ? choice.getAsJsonObject("delta") : null;
+            if (delta == null) {
+                return;
+            }
+            if (delta.has("content") && delta.get("content").isJsonPrimitive()) {
+                handler.onTextDelta(delta.get("content").getAsString());
+            }
+            if (delta.has("tool_calls") && delta.get("tool_calls").isJsonArray()) {
+                for (JsonElement el : delta.getAsJsonArray("tool_calls")) {
+                    JsonObject tc = el.getAsJsonObject();
+                    int index = tc.has("index") ? tc.get("index").getAsInt() : 0;
+                    if (tc.has("id") && tc.get("id").isJsonPrimitive()) {
+                        callIds.put(index, tc.get("id").getAsString());
+                    }
+                    JsonObject fn = tc.has("function") && tc.get("function").isJsonObject()
+                            ? tc.getAsJsonObject("function") : null;
+                    if (fn != null) {
+                        if (fn.has("name") && fn.get("name").isJsonPrimitive()) {
+                            callNames.put(index, fn.get("name").getAsString());
+                        }
+                        if (fn.has("arguments") && fn.get("arguments").isJsonPrimitive()) {
+                            argBuffers.computeIfAbsent(index, k -> new StringBuilder())
+                                    .append(fn.get("arguments").getAsString());
+                        }
+                    }
+                }
+            }
+        });
+
+        // Emit one complete tool call per index, in order.
+        int count = Math.max(callIds.size(), argBuffers.size());
+        for (int index = 0; index < count; index++) {
+            String id = callIds.getOrDefault(index, "call_" + index);
+            String name = callNames.get(index);
+            StringBuilder args = argBuffers.get(index);
+            if (name != null && args != null) {
+                handler.onToolCall(new ToolCall(id, name, args.toString()));
+            }
+        }
+        handler.onDone(usage[0], usage[1]);
+    }
+
+    private static JsonArray toMessagesJson(List<Message> messages) {
+        JsonArray out = new JsonArray();
+        for (Message m : messages) {
+            JsonObject o = new JsonObject();
+            switch (m.role()) {
+                case SYSTEM -> o.addProperty("role", "system");
+                case USER -> o.addProperty("role", "user");
+                case ASSISTANT -> o.addProperty("role", "assistant");
+                case TOOL -> o.addProperty("role", "tool");
+            }
+            if (m.role() == Message.Role.TOOL) {
+                o.addProperty("tool_call_id", m.toolCallId());
+                o.addProperty("content", m.content());
+            } else {
+                o.addProperty("content", m.content());
+                if (m.role() == Message.Role.ASSISTANT && !m.calls().isEmpty()) {
+                    JsonArray calls = new JsonArray();
+                    for (ToolCall c : m.calls()) {
+                        JsonObject call = new JsonObject();
+                        call.addProperty("id", c.id());
+                        call.addProperty("type", "function");
+                        JsonObject fn = new JsonObject();
+                        fn.addProperty("name", c.name());
+                        fn.addProperty("arguments", c.argumentsJson());
+                        call.add("function", fn);
+                        calls.add(call);
+                    }
+                    o.add("tool_calls", calls);
+                }
+            }
+            out.add(o);
+        }
+        return out;
+    }
+
+    private static JsonArray toToolsJson(List<Tool> tools) {
+        JsonArray out = new JsonArray();
+        for (Tool tool : tools) {
+            JsonObject t = new JsonObject();
+            t.addProperty("type", "function");
+            JsonObject fn = new JsonObject();
+            fn.addProperty("name", tool.name());
+            fn.addProperty("description", tool.description());
+            fn.add("parameters", tool.parametersSchema());
+            t.add("function", fn);
+            out.add(t);
+        }
+        return out;
+    }
+
+    private static @Nullable Long longOrNull(JsonObject o, String key) {
+        return o.has(key) && o.get(key).isJsonPrimitive()
+                ? o.get(key).getAsLong() : null;
+    }
+
+    private static String readBody(InputStream in) {
+        try {
+            return new String(in.readNBytes(4096), java.nio.charset.StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            return "";
+        }
+    }
+
+    private static String abbreviate(String text) {
+        if (text == null) {
+            return "";
+        }
+        String oneLine = text.replace('\n', ' ').trim();
+        return oneLine.length() > 400 ? oneLine.substring(0, 400) + "…" : oneLine;
+    }
+}

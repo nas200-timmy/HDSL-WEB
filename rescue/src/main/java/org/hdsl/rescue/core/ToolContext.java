@@ -1,0 +1,39 @@
+/*
+ * HDSL Rescue
+ * Copyright (C) 2026  HDSL-web contributors
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ */
+package org.hdsl.rescue.core;
+
+import org.jetbrains.annotations.NotNullByDefault;
+
+import java.nio.file.Path;
+
+/// The execution context handed to every tool.
+///
+/// A tool never resolves user paths itself against the process working
+/// directory: it asks [resolve], which normalizes the path and refuses
+/// anything that escapes the trusted workspace root. That one rule is the
+/// whole filesystem boundary the agent cannot cross.
+@NotNullByDefault
+public interface ToolContext {
+
+    /// The trusted workspace root for this session.
+    Path workspace();
+
+    /// Whether the current turn has been cancelled by the user.
+    boolean isCancelled();
+
+    /// Resolves a (possibly relative) path against the workspace and verifies
+    /// it stays inside. Symlinks are followed so a link out of the workspace
+    /// is rejected too.
+    ///
+    /// @param path the raw path from the model
+    /// @return the canonical path inside the workspace
+    /// @throws ToolException when the path escapes the workspace
+    Path resolve(String path) throws ToolException;
+}

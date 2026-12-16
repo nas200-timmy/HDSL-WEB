@@ -1,0 +1,46 @@
+/*
+ * HDSL Rescue
+ * Copyright (C) 2026  HDSL-web contributors
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ */
+package org.hdsl.rescue.core;
+
+import org.jetbrains.annotations.NotNullByDefault;
+import org.jetbrains.annotations.Nullable;
+
+/// The events an agent loop emits while running one turn.
+///
+/// The panel's SSE adapter and the TUI both subscribe through this single
+/// shape, so the loop never knows which surface it is feeding.
+@NotNullByDefault
+public interface LoopEvents {
+
+    /// An incremental piece of assistant text.
+    void assistantText(String delta);
+
+    /// The model asked for a tool call (before permission evaluation).
+    void toolCallRequested(ToolCall call);
+
+    /// The permission gate needs the user's decision for a call.
+    void approvalRequested(Approval approval);
+
+    /// A tool finished (success or failure).
+    void toolExecuted(String toolCallId, String name, String result, boolean isError);
+
+    /// A call was refused by a hard block or a user rejection.
+    void toolRejected(String toolCallId, String name, String reason);
+
+    /// The turn ended.
+    ///
+    /// @param inputTokens  prompt tokens, when reported
+    /// @param outputTokens completion tokens, when reported
+    /// @param stopReason   `stop`, `max_steps`, `cancelled`, or `error`
+    void turnFinished(@Nullable Long inputTokens, @Nullable Long outputTokens, String stopReason);
+
+    /// The loop failed.
+    void error(String message);
+}

@@ -15,6 +15,7 @@ import {
   FormatListBulletedIcon,
   LogoutIcon,
   PersonIcon,
+  RocketLaunchIcon,
   SettingsIcon,
   TuneIcon,
 } from "./icons";
@@ -175,6 +176,19 @@ export function MainSideBar() {
         <span className="side-text">
           <span className="side-title">聊天</span>
           <span className="side-subtitle">与模型对话</span>
+        </span>
+      </button>
+      <button
+        className={`side-item ripple-host${selected("/rescue") ? " selected" : ""}`}
+        onClick={go("/rescue")}
+        title="面板内置的最后手段 Agent"
+      >
+        <span className="side-graphic">
+          <RocketLaunchIcon size={20} />
+        </span>
+        <span className="side-text">
+          <span className="side-title">应急修复</span>
+          <span className="side-subtitle">查日志 · 修面板</span>
         </span>
       </button>
 

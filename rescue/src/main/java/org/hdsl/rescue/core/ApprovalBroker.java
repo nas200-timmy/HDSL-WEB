@@ -1,0 +1,88 @@
+/*
+ * HDSL Rescue
+ * Copyright (C) 2026  HDSL-web contributors
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ */
+package org.hdsl.rescue.core;
+
+import org.jetbrains.annotations.NotNullByDefault;
+import org.jetbrains.annotations.Nullable;
+
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+
+/// Bridges the agent loop's need to wait for a user's approval decision with
+/// the surface (SSE handler, TUI) that collects it.
+///
+/// The loop calls [await] and blocks; the surface calls [resolve] when the
+/// user clicks a button or types a key. A [cancel] completes every pending
+/// approval with REJECT so a cancelled turn never leaves the loop waiting.
+@NotNullByDefault
+public final class ApprovalBroker {
+
+    /// The user's answer to one approval.
+    public record Answer(Approval.Choice choice, @Nullable String reason) {
+        public static Answer once() {
+            return new Answer(Approval.Choice.ONCE, null);
+        }
+
+        public static Answer session() {
+            return new Answer(Approval.Choice.SESSION, null);
+        }
+
+        public static Answer reject(@Nullable String reason) {
+            return new Answer(reason == null || reason.isBlank()
+                    ? Approval.Choice.REJECT : Approval.Choice.REJECT_WITH_REASON, reason);
+        }
+    }
+
+    private final Map<String, CompletableFuture<Answer>> pending = new ConcurrentHashMap<>();
+    /// Answers pushed ahead of a call (e.g. a surface that pre-answers, or a
+    /// test). The next [await] consumes one instead of blocking.
+    private final java.util.Queue<Answer> preanswered = new java.util.concurrent.ConcurrentLinkedQueue<>();
+
+    /// Queues an answer the next [await] returns immediately.
+    public void preanswer(Answer answer) {
+        preanswered.add(answer);
+    }
+
+    /// Registers a new pending approval and returns its future.
+    public CompletableFuture<Answer> await(String approvalId) {
+        Answer preset = preanswered.poll();
+        if (preset != null) {
+            return CompletableFuture.completedFuture(preset);
+        }
+        CompletableFuture<Answer> future = new CompletableFuture<>();
+        pending.put(approvalId, future);
+        return future;
+    }
+
+    /// Resolves a pending approval. Returns false when the id is unknown
+    /// (already resolved or cancelled).
+    public boolean resolve(String approvalId, Answer answer) {
+        CompletableFuture<Answer> future = pending.remove(approvalId);
+        if (future == null) {
+            return false;
+        }
+        future.complete(answer);
+        return true;
+    }
+
+    /// Completes every pending approval with REJECT (used on cancellation).
+    public void cancelAll() {
+        for (CompletableFuture<Answer> future : pending.values()) {
+            future.complete(Answer.reject("cancelled"));
+        }
+        pending.clear();
+    }
+
+    /// Whether any approval is still waiting.
+    public boolean hasPending() {
+        return !pending.isEmpty();
+    }
+}

@@ -75,6 +75,10 @@ dependencies {
     // In-process git (patch apply + ls-remote) so a minimal host needs no git binary.
     implementation(libs.jgit.core)
 
+    // The built-in last-resort agent (Rescue): a pure-Java core merged into this
+    // jar. Single instance, lifecycle bound to the panel.
+    implementation(project(":rescue"))
+
     // Jetty speaks slf4j; this binding forwards it to java.util.logging, the
     // same sink HDSL-web's own logging story is built on. Server code itself
     // logs through org.jackhuang.hmcl.util.logging.Logger, never slf4j.

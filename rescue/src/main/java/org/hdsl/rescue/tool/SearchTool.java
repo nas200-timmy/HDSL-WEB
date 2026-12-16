@@ -1,0 +1,161 @@
+/*
+ * HDSL Rescue
+ * Copyright (C) 2026  HDSL-web contributors
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ */
+package org.hdsl.rescue.tool;
+
+import com.google.gson.JsonObject;
+import org.hdsl.rescue.core.Tool;
+import org.hdsl.rescue.core.ToolContext;
+import org.hdsl.rescue.core.ToolException;
+import org.jetbrains.annotations.NotNullByDefault;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.regex.Pattern;
+
+/// Searches file names and contents inside the workspace, in pure Java so no
+/// ripgrep or grep binary is needed.
+@NotNullByDefault
+public final class SearchTool implements Tool {
+
+    private static final List<String> SKIP_DIRS = List.of(
+            ".git", "node_modules", ".gradle", "build", "target", ".rescue",
+            "out", "dist", ".idea", "__pycache__");
+    private static final int MAX_RESULTS = 200;
+
+    @Override
+    public String name() {
+        return "search";
+    }
+
+    @Override
+    public String description() {
+        return "Search the workspace. Set `pattern` to a regex to search file "
+                + "contents, and/or `glob` (e.g. *.java) to match file names. "
+                + "Returns matching paths, or path:line: text for content matches.";
+    }
+
+    @Override
+    public JsonObject parametersSchema() {
+        JsonObject props = new JsonObject();
+        props.add("pattern", ToolSupport.prop("string", "Regex to search in file contents (optional)"));
+        props.add("glob", ToolSupport.prop("string", "Filename glob such as *.java (optional)"));
+        props.add("path", ToolSupport.prop("string", "Subdirectory to search (default: workspace root)"));
+        return ToolSupport.objectSchema(props);
+    }
+
+    @Override
+    public boolean mutates() {
+        return false;
+    }
+
+    @Override
+    public String execute(JsonObject args, ToolContext ctx) throws Exception {
+        String pattern = ToolSupport.str(args, "pattern");
+        String glob = ToolSupport.str(args, "glob");
+        String raw = ToolSupport.str(args, "path");
+        if ((pattern == null || pattern.isBlank()) && (glob == null || glob.isBlank())) {
+            throw new ToolException("provide at least one of pattern or glob");
+        }
+        Path base = raw == null || raw.isBlank() ? ctx.workspace() : ctx.resolve(raw);
+        if (!Files.isDirectory(base)) {
+            throw new ToolException("not a directory: " + (raw == null ? "." : raw));
+        }
+
+        Pattern contentPattern = pattern == null || pattern.isBlank() ? null : Pattern.compile(pattern);
+        Pattern globPattern = glob == null || glob.isBlank() ? null : globToRegex(glob);
+
+        List<String> results = new ArrayList<>();
+        boolean[] truncated = {false};
+        Files.walkFileTree(base, new java.nio.file.SimpleFileVisitor<>() {
+            @Override
+            public java.nio.file.FileVisitResult preVisitDirectory(Path dir,
+                                                                   java.nio.file.attribute.BasicFileAttributes attrs) {
+                if (!dir.equals(base) && SKIP_DIRS.contains(dir.getFileName().toString())) {
+                    return java.nio.file.FileVisitResult.SKIP_SUBTREE;
+                }
+                return java.nio.file.FileVisitResult.CONTINUE;
+            }
+
+            @Override
+            public java.nio.file.FileVisitResult visitFile(Path file,
+                                                           java.nio.file.attribute.BasicFileAttributes attrs) {
+                if (results.size() >= MAX_RESULTS) {
+                    truncated[0] = true;
+                    return java.nio.file.FileVisitResult.TERMINATE;
+                }
+                String relative = base.relativize(file).toString();
+                boolean nameMatch = globPattern == null
+                        || globPattern.matcher(file.getFileName().toString()).matches();
+                if (contentPattern == null) {
+                    if (nameMatch) {
+                        results.add(relative);
+                    }
+                    return java.nio.file.FileVisitResult.CONTINUE;
+                }
+                if (globPattern != null && !nameMatch) {
+                    return java.nio.file.FileVisitResult.CONTINUE;
+                }
+                // Content search on text files only, bounded in size.
+                try {
+                    if (attrs.size() > 2L * 1024 * 1024) {
+                        return java.nio.file.FileVisitResult.CONTINUE;
+                    }
+                    List<String> lines = Files.readAllLines(file, StandardCharsets.UTF_8);
+                    for (int i = 0; i < lines.size(); i++) {
+                        if (results.size() >= MAX_RESULTS) {
+                            truncated[0] = true;
+                            return java.nio.file.FileVisitResult.TERMINATE;
+                        }
+                        if (contentPattern.matcher(lines.get(i)).find()) {
+                            results.add(relative + ":" + (i + 1) + ": " + lines.get(i).strip());
+                        }
+                    }
+                } catch (IOException | RuntimeException ignored) {
+                    // Binary or unreadable file: skip.
+                }
+                return java.nio.file.FileVisitResult.CONTINUE;
+            }
+        });
+
+        StringBuilder out = new StringBuilder();
+        out.append(results.size()).append(" result").append(results.size() == 1 ? "" : "s");
+        if (truncated[0]) {
+            out.append(" (truncated at ").append(MAX_RESULTS).append(")");
+        }
+        out.append('\n');
+        for (String line : results) {
+            out.append(line).append('\n');
+        }
+        return ToolSupport.bound(out.toString(), 12000);
+    }
+
+    /// Converts a filename glob (`*`, `?`) to a regex.
+    private static Pattern globToRegex(String glob) {
+        StringBuilder regex = new StringBuilder();
+        for (char c : glob.toCharArray()) {
+            switch (c) {
+                case '*' -> regex.append(".*");
+                case '?' -> regex.append('.');
+                case '.' -> regex.append("\\.");
+                default -> {
+                    if ("\\^$|()[]{}+".indexOf(c) >= 0) {
+                        regex.append('\\');
+                    }
+                    regex.append(c);
+                }
+            }
+        }
+        return Pattern.compile(regex.toString(), Pattern.CASE_INSENSITIVE);
+    }
+}

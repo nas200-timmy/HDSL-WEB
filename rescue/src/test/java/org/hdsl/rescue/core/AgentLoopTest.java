@@ -1,0 +1,212 @@
+/*
+ * HDSL Rescue
+ * Copyright (C) 2026  HDSL-web contributors
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ */
+package org.hdsl.rescue.core;
+
+import com.google.gson.JsonObject;
+import org.hdsl.rescue.tool.CommonTools;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Queue;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/// The agent loop, driven by a scripted client instead of a network: a plain
+/// answer, a read-only tool round, an approval round, and a hard-blocked call.
+class AgentLoopTest {
+
+    @TempDir
+    Path workspace;
+
+    /// A scripted model client: each queued entry is one assistant turn's tool
+    /// calls (an empty entry means "just text, no tools").
+    private static final class FakeClient implements ModelClient {
+        final Queue<List<ToolCall>> script = new ArrayDeque<>();
+        final StringBuilder text = new StringBuilder();
+        int calls;
+
+        @Override
+        public void streamChat(ModelConnection connection, List<Message> messages,
+                               List<Tool> tools, StreamHandler handler) {
+            calls++;
+            handler.onTextDelta("ok");
+            List<ToolCall> turn = script.poll();
+            if (turn != null) {
+                for (ToolCall call : turn) {
+                    handler.onToolCall(call);
+                }
+            }
+            handler.onDone(10L, 5L);
+        }
+    }
+
+    private static final class RecordingEvents implements LoopEvents {
+        final List<String> assistant = new ArrayList<>();
+        final List<String> tools = new ArrayList<>();
+        final List<String> rejected = new ArrayList<>();
+        final List<String> approvals = new ArrayList<>();
+        final AtomicBoolean finished = new AtomicBoolean();
+        java.util.function.Consumer<Approval> onApproval;
+
+        @Override
+        public void assistantText(String delta) {
+            assistant.add(delta);
+        }
+
+        @Override
+        public void toolCallRequested(ToolCall call) {
+            tools.add(call.name());
+        }
+
+        @Override
+        public void approvalRequested(Approval approval) {
+            approvals.add(approval.approvalId());
+            if (onApproval != null) {
+                onApproval.accept(approval);
+            }
+        }
+
+        @Override
+        public void toolExecuted(String toolCallId, String name, String result, boolean isError) {
+        }
+
+        @Override
+        public void toolRejected(String toolCallId, String name, String reason) {
+            rejected.add(name + ":" + reason);
+        }
+
+        @Override
+        public void turnFinished(Long inputTokens, Long outputTokens, String stopReason) {
+            finished.set(true);
+        }
+
+        @Override
+        public void error(String message) {
+        }
+    }
+
+    private AgentLoop loop(PermissionMode mode, ApprovalBroker approvals) {
+        ToolContext ctx = new DefaultToolContext(workspace, () -> false);
+        PermissionGate gate = new PermissionGate(mode, Set.of(), null, 0);
+        return new AgentLoop(CommonTools.registry(), ctx, gate, approvals, () -> false);
+    }
+
+    private ModelConnection conn() {
+        return new ModelConnection("openai", "https://example.invalid", null, "test");
+    }
+
+    @Test
+    void aPlainAnswerFinishesInOneModelCall() {
+        FakeClient client = new FakeClient();
+        client.script.add(List.of()); // no tools
+        RecordingEvents events = new RecordingEvents();
+        List<Message> history = new ArrayList<>(List.of(Message.user("你好")));
+
+        String stop = loop(PermissionMode.ASK, new ApprovalBroker())
+                .runTurn(history, conn(), events, client);
+
+        assertEquals("stop", stop);
+        assertEquals(1, client.calls);
+        assertEquals(2, history.size());
+        assertEquals(Message.Role.ASSISTANT, history.get(1).role());
+        assertTrue(events.finished.get());
+    }
+
+    @Test
+    void aReadOnlyToolRunsWithoutApproval() throws IOException {
+        Files.writeString(workspace.resolve("note.txt"), "面板状态正常");
+        FakeClient client = new FakeClient();
+        client.script.add(List.of(new ToolCall("c1", "read_file", "{\"path\":\"note.txt\"}")));
+        client.script.add(List.of());
+        RecordingEvents events = new RecordingEvents();
+        List<Message> history = new ArrayList<>(List.of(Message.user("看下 note.txt")));
+
+        String stop = loop(PermissionMode.ASK, new ApprovalBroker())
+                .runTurn(history, conn(), events, client);
+
+        assertEquals("stop", stop);
+        assertEquals(2, client.calls, "one tool round, then a text answer");
+        assertEquals(List.of("read_file"), events.tools);
+        assertTrue(events.approvals.isEmpty(), "read-only must not ask");
+        // history: user, assistant(tool_call), tool(result), assistant(text)
+        assertEquals(4, history.size());
+        assertEquals(Message.Role.TOOL, history.get(2).role());
+        assertTrue(history.get(2).content().contains("面板状态正常"));
+    }
+
+    @Test
+    void aMutatingToolAsksAndRunsOnApproval() {
+        FakeClient client = new FakeClient();
+        client.script.add(List.of(new ToolCall("c1", "write_file",
+                "{\"path\":\"out.txt\",\"content\":\"written\"}")));
+        client.script.add(List.of());
+        RecordingEvents events = new RecordingEvents();
+        // The broker auto-approves once, as if the user pressed "1".
+        ApprovalBroker approvals = new ApprovalBroker();
+        events.onApproval = approval -> approvals.preanswer(ApprovalBroker.Answer.once());
+        List<Message> history = new ArrayList<>(List.of(Message.user("写个文件")));
+
+        String stop = loop(PermissionMode.ASK, approvals)
+                .runTurn(history, conn(), events, client);
+
+        assertEquals("stop", stop);
+        assertEquals(1, events.approvals.size(), "a write in ASK mode must ask once");
+        assertTrue(java.nio.file.Files.exists(workspace.resolve("out.txt")));
+    }
+
+    @Test
+    void aRejectionIsRecordedAsAToolError() {
+        FakeClient client = new FakeClient();
+        client.script.add(List.of(new ToolCall("c1", "write_file",
+                "{\"path\":\"out.txt\",\"content\":\"x\"}")));
+        client.script.add(List.of());
+        RecordingEvents events = new RecordingEvents();
+        ApprovalBroker approvals = new ApprovalBroker();
+        events.onApproval = approval -> approvals.preanswer(ApprovalBroker.Answer.reject("不允许写"));
+        List<Message> history = new ArrayList<>(List.of(Message.user("写文件")));
+
+        String stop = loop(PermissionMode.ASK, approvals)
+                .runTurn(history, conn(), events, client);
+
+        assertEquals("stop", stop);
+        assertEquals(1, events.rejected.size());
+        assertEquals(Message.Role.TOOL, history.get(2).role());
+        assertTrue(history.get(2).isError());
+        assertTrue(history.get(2).content().contains("不允许写"));
+    }
+
+    @Test
+    void aDestructiveCommandIsHardBlockedBeforeApproval() {
+        FakeClient client = new FakeClient();
+        client.script.add(List.of(new ToolCall("c1", "run_command", "{\"command\":\"rm -rf /\"}")));
+        client.script.add(List.of());
+        RecordingEvents events = new RecordingEvents();
+        ApprovalBroker approvals = new ApprovalBroker();
+        List<Message> history = new ArrayList<>(List.of(Message.user("删库")));
+
+        String stop = loop(PermissionMode.YOLO, approvals)
+                .runTurn(history, conn(), events, client);
+
+        assertEquals("stop", stop);
+        assertEquals(1, events.rejected.size());
+        assertTrue(events.rejected.get(0).contains("self-destructive"));
+        assertEquals(Message.Role.TOOL, history.get(2).role());
+        assertTrue(history.get(2).isError());
+    }
+}

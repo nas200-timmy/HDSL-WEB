@@ -1,0 +1,284 @@
+/*
+ * HDSL Rescue
+ * Copyright (C) 2026  HDSL-web contributors
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ */
+package org.hdsl.rescue.model;
+
+import com.google.gson.Gson;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import org.hdsl.rescue.core.Message;
+import org.hdsl.rescue.core.ModelClient;
+import org.hdsl.rescue.core.ModelConnection;
+import org.hdsl.rescue.core.StreamHandler;
+import org.hdsl.rescue.core.Tool;
+import org.hdsl.rescue.core.ToolCall;
+import org.jetbrains.annotations.NotNullByDefault;
+import org.jetbrains.annotations.Nullable;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Duration;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+/// An Anthropic Messages client (`/v1/messages`).
+///
+/// Streaming tool calls arrive as `content_block_start` (a `tool_use` block
+/// carrying the id and name) followed by `input_json_delta` events carrying
+/// fragments of the argument JSON. The fragments are reassembled per content
+/// block index before `onToolCall` fires.
+@NotNullByDefault
+public final class AnthropicClient implements ModelClient {
+
+    private static final Gson GSON = new Gson();
+    private static final String API_VERSION = "2023-06-01";
+
+    private final HttpClient http;
+    private final Duration readTimeout;
+
+    public AnthropicClient() {
+        this(HttpClient.newBuilder()
+                .connectTimeout(Duration.ofSeconds(15))
+                .build(), Duration.ofMinutes(3));
+    }
+
+    AnthropicClient(HttpClient http, Duration readTimeout) {
+        this.http = http;
+        this.readTimeout = readTimeout;
+    }
+
+    @Override
+    public void streamChat(ModelConnection connection, List<Message> messages,
+                           List<Tool> tools, StreamHandler handler)
+            throws IOException, InterruptedException {
+        JsonObject body = new JsonObject();
+        body.addProperty("model", connection.model());
+        body.addProperty("max_tokens", 8192);
+        body.addProperty("stream", true);
+
+        // Anthropic wants system content as a top-level field, not a message.
+        JsonArray messageArray = new JsonArray();
+        StringBuilder system = new StringBuilder();
+        for (Message m : messages) {
+            if (m.role() == Message.Role.SYSTEM) {
+                if (system.length() > 0) {
+                    system.append('\n');
+                }
+                system.append(m.content());
+                continue;
+            }
+            messageArray.add(toMessageJson(m));
+        }
+        if (system.length() > 0) {
+            body.addProperty("system", system.toString());
+        }
+        body.add("messages", messageArray);
+        if (tools != null && !tools.isEmpty()) {
+            body.add("tools", toToolsJson(tools));
+        }
+
+        HttpRequest.Builder request = HttpRequest.newBuilder()
+                .uri(URI.create(connection.base() + "/messages"))
+                .timeout(readTimeout)
+                .header("Content-Type", "application/json")
+                .header("anthropic-version", API_VERSION)
+                .header("Accept", "text/event-stream")
+                .POST(HttpRequest.BodyPublishers.ofString(GSON.toJson(body)));
+        if (connection.hasKey()) {
+            request.header("x-api-key", connection.apiKey());
+        }
+
+        HttpResponse<InputStream> response = http.send(request.build(),
+                HttpResponse.BodyHandlers.ofInputStream());
+        if (response.statusCode() / 100 != 2) {
+            String detail = readBody(response.body());
+            throw new IOException("model endpoint answered HTTP " + response.statusCode()
+                    + ": " + abbreviate(detail));
+        }
+
+        streamBody(response.body(), handler);
+    }
+
+    private void streamBody(InputStream in, StreamHandler handler) throws IOException {
+        Map<Integer, String> blockIds = new HashMap<>();
+        Map<Integer, String> blockNames = new HashMap<>();
+        Map<Integer, StringBuilder> blockJson = new HashMap<>();
+        Map<Integer, Boolean> blockIsTool = new HashMap<>();
+        Long[] usage = new Long[2];
+
+        SseReader.read(in, event -> {
+            String data = event.data();
+            if (data == null || data.isBlank()) {
+                return;
+            }
+            JsonObject root;
+            try {
+                root = JsonParser.parseString(data).getAsJsonObject();
+            } catch (RuntimeException e) {
+                return;
+            }
+            String type = root.has("type") ? root.get("type").getAsString() : "";
+            switch (type) {
+                case "content_block_start" -> {
+                    int index = root.get("index").getAsInt();
+                    JsonObject block = root.getAsJsonObject("content_block");
+                    String blockType = block.has("type") ? block.get("type").getAsString() : "";
+                    if ("tool_use".equals(blockType)) {
+                        blockIsTool.put(index, true);
+                        blockIds.put(index, block.get("id").getAsString());
+                        blockNames.put(index, block.get("name").getAsString());
+                        blockJson.put(index, new StringBuilder());
+                    }
+                }
+                case "content_block_delta" -> {
+                    int index = root.get("index").getAsInt();
+                    JsonObject delta = root.getAsJsonObject("delta");
+                    String deltaType = delta.has("type") ? delta.get("type").getAsString() : "";
+                    if ("text_delta".equals(deltaType)) {
+                        handler.onTextDelta(delta.get("text").getAsString());
+                    } else if ("input_json_delta".equals(deltaType)) {
+                        StringBuilder buf = blockJson.get(index);
+                        if (buf != null && delta.has("partial_json")) {
+                            buf.append(delta.get("partial_json").getAsString());
+                        }
+                    }
+                }
+                case "message_delta" -> {
+                    if (root.has("usage") && root.get("usage").isJsonObject()) {
+                        Long out = longOrNull(root.getAsJsonObject("usage"), "output_tokens");
+                        if (out != null) {
+                            usage[1] = out;
+                        }
+                    }
+                }
+                case "message_start" -> {
+                    JsonObject msg = root.getAsJsonObject("message");
+                    if (msg != null && msg.has("usage") && msg.get("usage").isJsonObject()) {
+                        Long input = longOrNull(msg.getAsJsonObject("usage"), "input_tokens");
+                        if (input != null) {
+                            usage[0] = input;
+                        }
+                    }
+                }
+                default -> {
+                }
+            }
+        });
+
+        for (int index = 0; index < blockNames.size(); index++) {
+            if (Boolean.TRUE.equals(blockIsTool.get(index))) {
+                String name = blockNames.get(index);
+                String id = blockIds.getOrDefault(index, "toolu_" + index);
+                StringBuilder json = blockJson.get(index);
+                if (name != null) {
+                    handler.onToolCall(new ToolCall(id, name,
+                            json == null || json.length() == 0 ? "{}" : json.toString()));
+                }
+            }
+        }
+        handler.onDone(usage[0], usage[1]);
+    }
+
+    private static JsonObject toMessageJson(Message m) {
+        JsonObject o = new JsonObject();
+        switch (m.role()) {
+            case USER -> {
+                o.addProperty("role", "user");
+                o.addProperty("content", m.content());
+            }
+            case ASSISTANT -> {
+                o.addProperty("role", "assistant");
+                if (!m.calls().isEmpty()) {
+                    JsonArray content = new JsonArray();
+                    if (m.content() != null && !m.content().isEmpty()) {
+                        JsonObject text = new JsonObject();
+                        text.addProperty("type", "text");
+                        text.addProperty("text", m.content());
+                        content.add(text);
+                    }
+                    for (ToolCall c : m.calls()) {
+                        JsonObject toolUse = new JsonObject();
+                        toolUse.addProperty("type", "tool_use");
+                        toolUse.addProperty("id", c.id());
+                        toolUse.addProperty("name", c.name());
+                        JsonElement input;
+                        try {
+                            input = JsonParser.parseString(
+                                    c.argumentsJson() == null || c.argumentsJson().isBlank()
+                                            ? "{}" : c.argumentsJson());
+                        } catch (RuntimeException e) {
+                            input = new JsonObject();
+                        }
+                        toolUse.add("input", input);
+                        content.add(toolUse);
+                    }
+                    o.add("content", content);
+                } else {
+                    o.addProperty("content", m.content());
+                }
+            }
+            case TOOL -> {
+                // Anthropic wraps tool results in a user message.
+                o.addProperty("role", "user");
+                JsonArray content = new JsonArray();
+                JsonObject result = new JsonObject();
+                result.addProperty("type", "tool_result");
+                result.addProperty("tool_use_id", m.toolCallId());
+                result.addProperty("content", m.content());
+                if (m.isError()) {
+                    result.addProperty("is_error", true);
+                }
+                content.add(result);
+                o.add("content", content);
+            }
+            default -> o.addProperty("role", "user");
+        }
+        return o;
+    }
+
+    private static JsonArray toToolsJson(List<Tool> tools) {
+        JsonArray out = new JsonArray();
+        for (Tool tool : tools) {
+            JsonObject t = new JsonObject();
+            t.addProperty("name", tool.name());
+            t.addProperty("description", tool.description());
+            t.add("input_schema", tool.parametersSchema());
+            out.add(t);
+        }
+        return out;
+    }
+
+    private static @Nullable Long longOrNull(JsonObject o, String key) {
+        return o.has(key) && o.get(key).isJsonPrimitive()
+                ? o.get(key).getAsLong() : null;
+    }
+
+    private static String readBody(InputStream in) {
+        try {
+            return new String(in.readNBytes(4096), java.nio.charset.StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            return "";
+        }
+    }
+
+    private static String abbreviate(String text) {
+        if (text == null) {
+            return "";
+        }
+        String oneLine = text.replace('\n', ' ').trim();
+        return oneLine.length() > 400 ? oneLine.substring(0, 400) + "…" : oneLine;
+    }
+}
