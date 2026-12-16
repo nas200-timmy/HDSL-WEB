@@ -210,6 +210,22 @@ public final class PiNativeManager implements AutoCloseable {
         }
     }
 
+    /// Last 64 KiB of the desktop Agent Host's stderr log, for the error card.
+    public String hostLog(String instanceId) {
+        Resolved resolved = resolve(instanceId);
+        Path log = resolved.home().getParent().resolve("logs").resolve("pi-host.log");
+        if (!Files.isRegularFile(log)) {
+            return "";
+        }
+        try {
+            byte[] bytes = Files.readAllBytes(log);
+            int from = Math.max(0, bytes.length - 64 * 1024);
+            return new String(bytes, from, bytes.length - from, StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            return "Could not read " + log + ": " + e.getMessage();
+        }
+    }
+
     /// Everything the native page needs for its first paint.
     public JsonObject bootstrap(String instanceId) {
         if ("desktop".equals(frontend())) {

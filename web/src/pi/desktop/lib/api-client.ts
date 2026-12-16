@@ -48,10 +48,22 @@ function requestHostPort(): Promise<MessagePort> {
       return;
     }
 
-    const timer = setTimeout(() => {
+    const cleanup = () => {
+      clearTimeout(timer);
       window.removeEventListener("message", onMessage);
+      window.removeEventListener("pi-host-connect-error", onConnectError);
+    };
+
+    const timer = setTimeout(() => {
+      cleanup();
       reject(new Error("Timed out waiting for host MessagePort"));
     }, PORT_TIMEOUT_MS);
+
+    const onConnectError = (event: Event) => {
+      const detail = (event as CustomEvent<string>).detail;
+      cleanup();
+      reject(new Error(detail || "Agent Host 连接失败"));
+    };
 
     const onMessage = (event: MessageEvent) => {
       // Only accept messages from our own window (preload → page)
@@ -62,13 +74,18 @@ function requestHostPort(): Promise<MessagePort> {
       if (!isPortMsg) return;
       const port = event.ports[0];
       if (!port) return;
-      clearTimeout(timer);
-      window.removeEventListener("message", onMessage);
+      cleanup();
       resolve(port);
     };
 
     window.addEventListener("message", onMessage);
-    window.piBridge.requestHostPort();
+    window.addEventListener("pi-host-connect-error", onConnectError);
+    try {
+      window.piBridge.requestHostPort();
+    } catch (error) {
+      cleanup();
+      reject(error instanceof Error ? error : new Error(String(error)));
+    }
   });
 }
 

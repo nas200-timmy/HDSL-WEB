@@ -9,7 +9,7 @@
     "node": ">=22.19.0"
   },
   "scripts": {
-    "build": "tsup --config tsup.web.config.ts",
+    "build": "tsup --config tsup.web.config.ts && node scripts/write-manifest.mjs",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

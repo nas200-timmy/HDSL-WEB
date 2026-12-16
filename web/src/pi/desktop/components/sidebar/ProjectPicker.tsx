@@ -89,6 +89,11 @@ export function ProjectPicker({
 
   /** Desktop-native directory picker (design §6.1). Falls back to path input. */
   const handlePickDirectory = useCallback(async () => {
+    if (window.piBridge?.isDesktop === false) {
+      setDropdownOpen(false);
+      setCustomPathOpen(true);
+      return;
+    }
     try {
       const dir = await window.piBridge?.selectDirectory?.();
       if (!dir) return;

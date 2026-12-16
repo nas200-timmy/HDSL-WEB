@@ -12,6 +12,7 @@ import type { ManagedProcessCapability } from "../../contract/processes";
 export interface WebBridgeOptions {
   instanceId: string;
   wsUrl: string;
+  hostLogUrl?: string;
   appVersion: string;
   onUnauthorized?: () => void;
 }
@@ -79,11 +80,20 @@ export function createWebPiBridge(options: WebBridgeOptions): PiBridge {
     for (const cb of statusListeners) cb({ status: next, detail });
   };
 
+  const reportConnectError = (detail: string): void => {
+    window.dispatchEvent(new CustomEvent("pi-host-connect-error", { detail }));
+    for (const cb of crashListeners) cb({ detail });
+  };
+
   const callControl = async <T>(method: string, params?: unknown): Promise<T> => {
     if (!controlRpc) {
-      controlSocket = new WebSocket(options.wsUrl);
-      const socket = controlSocket;
+      const socket = new WebSocket(options.wsUrl);
+      controlSocket = socket;
       const channel = new MessageChannel();
+      const queued: string[] = [];
+      socket.onopen = () => {
+        for (const frame of queued.splice(0)) socket.send(frame);
+      };
       socket.onmessage = (event) => {
         try {
           channel.port2.postMessage(JSON.parse(String(event.data)));
@@ -91,17 +101,19 @@ export function createWebPiBridge(options: WebBridgeOptions): PiBridge {
           // Ignore malformed frames; the RPC timeout handles lost responses.
         }
       };
-      socket.onclose = () => {
+      socket.onclose = (event) => {
         channel.port2.close();
         if (controlSocket === socket) {
           controlSocket = null;
           controlRpc = null;
         }
+        if (event.reason) reportConnectError(event.reason);
       };
       channel.port2.onmessage = (event) => {
         const text = JSON.stringify(event.data);
         if (text.length > MAX_FRAME_BYTES) return;
         if (socket.readyState === WebSocket.OPEN) socket.send(text);
+        else if (socket.readyState === WebSocket.CONNECTING) queued.push(text);
       };
       controlRpc = createRpcClient(channel.port1);
     }
@@ -125,10 +137,18 @@ export function createWebPiBridge(options: WebBridgeOptions): PiBridge {
 
   const openRendererPort = (): void => {
     closeActiveRenderer?.();
-    const socket = new WebSocket(options.wsUrl);
+    let socket: WebSocket;
+    try {
+      socket = new WebSocket(options.wsUrl);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      reportConnectError(detail);
+      throw error;
+    }
     const channel = new MessageChannel();
     const queued: string[] = [];
     let closed = false;
+    let opened = false;
 
     const teardown = (notify: boolean, detail?: string): void => {
       if (closed) return;
@@ -164,6 +184,7 @@ export function createWebPiBridge(options: WebBridgeOptions): PiBridge {
 
     socket.onopen = () => {
       if (closed) return;
+      opened = true;
       emitStatus("ready");
       for (const frame of queued.splice(0)) socket.send(frame);
     };
@@ -176,9 +197,15 @@ export function createWebPiBridge(options: WebBridgeOptions): PiBridge {
       }
     };
     socket.onerror = () => {
-      if (options.onUnauthorized) options.onUnauthorized();
+      options.onUnauthorized?.();
+      if (!opened) reportConnectError("WebSocket 握手失败（可能是登录已过期或实例未启动）");
     };
-    socket.onclose = () => teardown(true);
+    socket.onclose = (event) => {
+      teardown(true);
+      if (!opened) {
+        reportConnectError(event.reason || `WebSocket 连接失败（关闭代码 ${event.code}）`);
+      }
+    };
 
     window.postMessage({ channel: "pi-desktop-host-port" }, window.location.origin, [channel.port2]);
   };
@@ -217,7 +244,9 @@ export function createWebPiBridge(options: WebBridgeOptions): PiBridge {
     openExternal: async (url: string) => {
       if (/^(https?:|mailto:)/i.test(url)) window.open(url, "_blank", "noopener,noreferrer");
     },
-    showItemInFolder: async () => undefined,
+    showItemInFolder: async (fsPath: string) => {
+      window.dispatchEvent(new CustomEvent("pi-desktop:open-file", { detail: { filePath: fsPath } }));
+    },
     showFileContextMenu: async () => ({ shown: false, code: "UNAVAILABLE" }),
     inspectLocalFiles: (request) =>
       callControl<Array<{ path: string; exists: boolean; isFile: boolean; insideCwd: boolean }>>(
@@ -261,7 +290,9 @@ export function createWebPiBridge(options: WebBridgeOptions): PiBridge {
       if (source === "system") localStorage.removeItem("pi-theme");
       else localStorage.setItem("pi-theme", source);
     },
-    openLogs: async () => undefined,
+    openLogs: async () => {
+      if (options.hostLogUrl) window.open(options.hostLogUrl, "_blank", "noopener");
+    },
     exportDiagnostics: async () => null,
 
     browserGetState: browserUnsupported,

@@ -714,6 +714,16 @@ export function AppShell({
     [handleOpenFile, selectedSession?.id],
   );
 
+  useEffect(() => {
+    if (window.piBridge?.isDesktop !== false) return;
+    const openFile = (event: Event) => {
+      const filePath = (event as CustomEvent<{ filePath?: string }>).detail?.filePath;
+      if (filePath) handleOpenLinkedFile(filePath);
+    };
+    window.addEventListener("pi-desktop:open-file", openFile);
+    return () => window.removeEventListener("pi-desktop:open-file", openFile);
+  }, [handleOpenLinkedFile]);
+
   // Closing the last tab leaves the pinned home page, from which any panel can be reopened.
   const handleCloseFileTab = useCallback((tabId: string) => {
     if (tabId === HERDR_TERMINAL_TAB_ID) setHerdrTerminalPane(null);
@@ -1149,7 +1159,7 @@ export function AppShell({
                 {getSessionDisplayTitle(displayedSession ?? selectedSession)}
               </div>
             )}
-            {selectedSession && (
+            {selectedSession && window.piBridge?.isDesktop !== false && (
               <QuickChannelBinding
                 sessionId={selectedSession.id}
                 snapshot={channelSnapshot}
@@ -1157,7 +1167,7 @@ export function AppShell({
                 onSnapshotChange={setChannelSnapshot}
               />
             )}
-            {showChat && (
+            {showChat && window.piBridge?.isDesktop !== false && (
               <QuickHerdrFleet
                 isMobile={isMobile}
                 alignRight={!selectedSession}

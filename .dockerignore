@@ -13,6 +13,11 @@ build/
 web/node_modules/
 web/dist/
 
+# ------------------------------------------------------------- pi-web host ---
+# The Dockerfile's `piweb` stage runs `npm ci` and `npm run build` itself.
+brands/pi-web/node_modules/
+brands/pi-web/out/
+
 # --------------------------------------------------------------- repo noise --
 .git/
 .github/

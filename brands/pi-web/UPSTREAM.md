@@ -15,4 +15,4 @@
 | `brands/pi-web/src/toolchains/` | `src/main/toolchains/` | `../../shared/` → `../shared/`; Electron-only `electron-runtime-fetch.ts` omitted |
 | `brands/pi-web/src/host-main/` | `src/main/ui-state-patch.ts`, `src/main/managed-process/{capability,reaper,reaper-journal}.ts` | Unmodified |
 | `brands/pi-web/src/web/` | New | stdio RPC host, in-process main services, Feishu SDK stub |
-| `web/src/pi/desktop/` | `src/renderer/` | Web `piBridge` (`web/bridge.ts`), React 18 `inert`/`RefObject` adjustments, lightweight `ProviderIcon.tsx`, desktop-only tabs/panels hidden when `!isDesktop` |
+| `web/src/pi/desktop/` | `src/renderer/` | Web `piBridge` (`web/bridge.ts`), React 18 `inert`/`RefObject` adjustments, lightweight `ProviderIcon.tsx`, inline host log error card (`App.tsx`), path-input directory fallback (`ProjectPicker.tsx`), desktop-only tabs/panels/background-mode/installers hidden when `!isDesktop` |

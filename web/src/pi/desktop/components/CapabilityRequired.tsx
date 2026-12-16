@@ -44,6 +44,7 @@ export function CapabilityRequired({
     issue,
     typeof window === "undefined" ? "linux" : window.piBridge.platform,
   );
+  const isWeb = window.piBridge?.isDesktop === false;
   const label = capabilityLabel(issue.capability, t);
 
   const installAndContinue = async (): Promise<void> => {
@@ -105,14 +106,16 @@ export function CapabilityRequired({
         {t("capabilityRequiredTitle", "{tool} is required for this operation.").replace("{tool}", label)}
       </div>
       <p style={{ margin: "5px 0 10px", fontSize: 11, lineHeight: 1.55, color: "var(--text-muted)" }}>
-        {t(
-          "capabilityRequiredDescription",
-          "No verified tool satisfying this operation was found. Pi Desktop will not download one in the background.",
-        )}
+        {isWeb
+          ? "未在宿主 PATH 或面板自举工具链中找到满足要求的工具。请先在面板「工具链 / 自举环境」中安装，或装入系统 PATH 后重新扫描。"
+          : t(
+              "capabilityRequiredDescription",
+              "No verified tool satisfying this operation was found. Pi Desktop will not download one in the background.",
+            )}
       </p>
       {error && <p style={{ margin: "0 0 9px", fontSize: 11, color: "#f87171" }}>{error}</p>}
       <div style={{ display: "flex", flexWrap: "wrap", gap: 7 }}>
-        {installAction && (
+        {!isWeb && installAction && (
           <PromptButton primary disabled={pending !== null} onClick={() => void installAndContinue()}>
             {pending === "install"
               ? t("installingAndContinue", "Installing…")
@@ -122,7 +125,7 @@ export function CapabilityRequired({
         <PromptButton disabled={pending !== null} onClick={() => void rescan()}>
           {pending === "rescan" ? t("rescanningTools", "Scanning…") : t("rescanTools", "Rescan")}
         </PromptButton>
-        {issue.capability && (
+        {!isWeb && issue.capability && (
           <PromptButton disabled={pending !== null} onClick={() => void chooseExisting()}>
             {pending === "choose"
               ? t("checkingSelectedTool", "Checking…")

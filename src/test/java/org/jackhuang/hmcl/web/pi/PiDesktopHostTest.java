@@ -127,6 +127,54 @@ class PiDesktopHostTest {
     }
 
     @Test
+    void pnpmLayoutLinksSiblingsAndOldReleaseUsesSharedSdk(@TempDir Path data) throws Exception {
+        Path repo = Path.of(System.getProperty("user.dir"));
+        Path sdkModules = repo.resolve("brands/pi-web/node_modules");
+        Assumptions.assumeTrue(Files.isDirectory(sdkModules.resolve("@earendil-works/pi-coding-agent")),
+                "brands/pi-web/node_modules not installed");
+
+        // 1) pnpm isolated layout: only pi-coding-agent at the top level; siblings in .pnpm/node_modules.
+        Path pnpmRelease = data.resolve("release-pnpm");
+        Path topScope = pnpmRelease.resolve("node_modules/@earendil-works");
+        Path hiddenScope = pnpmRelease.resolve("node_modules/.pnpm/node_modules/@earendil-works");
+        Files.createDirectories(topScope);
+        Files.createDirectories(hiddenScope);
+        Path realAgent = Files.createDirectories(pnpmRelease.resolve("agent-pkg"));
+        Files.writeString(realAgent.resolve("package.json"), "{\"name\":\"@earendil-works/pi-coding-agent\",\"version\":\"1.10.0\"}");
+        Files.createSymbolicLink(topScope.resolve("pi-coding-agent"), realAgent);
+        for (String sibling : List.of("pi-ai", "pi-mcp", "pi-tui", "pi-telemetry")) {
+            Path real = sdkModules.resolve("@earendil-works").resolve(sibling);
+            if (Files.isDirectory(real)) {
+                Files.createSymbolicLink(hiddenScope.resolve(sibling), real);
+            }
+        }
+        Path pnpmHome = data.resolve("home-pnpm");
+        Files.createDirectories(pnpmHome);
+        PiHostRuntime.materialize(data, pnpmHome, pnpmRelease);
+        Path pnpmModules = pnpmHome.resolve(".hdsl-pi/host/node_modules");
+        assertFalse(Files.isSymbolicLink(pnpmModules), "node_modules must be a real directory for pnpm releases");
+        assertTrue(Files.isRegularFile(pnpmModules.resolve("@earendil-works/pi-ai/package.json")));
+        assertTrue(Files.isRegularFile(pnpmModules.resolve("@earendil-works/pi-mcp/package.json")));
+
+        // 2) Old release (1.4.0): resolves against the shared pinned SDK cache instead of the old tree.
+        Path sharedCache = data.resolve("brands/pi-web/host-sdk/1.10.0");
+        Files.createDirectories(sharedCache);
+        Files.createSymbolicLink(sharedCache.resolve("node_modules"), sdkModules);
+        Path oldRelease = data.resolve("release-old");
+        Files.createDirectories(oldRelease.resolve("node_modules/@earendil-works/pi-coding-agent"));
+        Files.writeString(oldRelease.resolve("node_modules/@earendil-works/pi-coding-agent/package.json"),
+                "{\"name\":\"@earendil-works/pi-coding-agent\",\"version\":\"1.4.0\"}");
+        Path oldHome = data.resolve("home-old");
+        Files.createDirectories(oldHome);
+        PiHostRuntime.materialize(data, oldHome, oldRelease);
+        Path oldModules = oldHome.resolve(".hdsl-pi/host/node_modules");
+        assertTrue(Files.isRegularFile(oldModules.resolve("@earendil-works/pi-mcp/package.json")));
+        assertTrue(Files.isSymbolicLink(oldModules.resolve("@earendil-works/pi-coding-agent")));
+        assertEquals(sdkModules.resolve("@earendil-works/pi-coding-agent").toRealPath(),
+                oldModules.resolve("@earendil-works/pi-coding-agent").toRealPath());
+    }
+
+    @Test
     void servesPageAndPumpsWebSocketFramesThroughJetty(@TempDir Path data) throws Exception {
         Path repo = Path.of(System.getProperty("user.dir"));
         Path sdkModules = repo.resolve("brands/pi-web/node_modules");

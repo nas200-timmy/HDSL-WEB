@@ -47,9 +47,12 @@ async function boot(): Promise<void> {
   }
 
   const { createWebPiBridge } = await import("./desktop/web/bridge");
+  const wsUrl = new URL(withBase(info.wsUrl), window.location.href);
+  wsUrl.protocol = wsUrl.protocol === "https:" ? "wss:" : "ws:";
   window.piBridge = createWebPiBridge({
     instanceId: info.instance.id,
-    wsUrl: withBase(info.wsUrl),
+    wsUrl: wsUrl.toString(),
+    hostLogUrl: withBase(`/api/pi-native/${encodeURIComponent(info.instance.id)}/host-log`),
     appVersion: "0.8.0",
     onUnauthorized: () => {
       void fetch(withBase("/api/auth/status"), { credentials: "same-origin", cache: "no-store" }).then((res) => {

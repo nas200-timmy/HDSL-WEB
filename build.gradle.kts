@@ -289,21 +289,6 @@ val buildPiWebHost by tasks.registering(Exec::class) {
         piWebDir.file("tsconfig.json"),
     )
     outputs.dir(piWebDir.dir("out/host"))
-
-    doLast {
-        val outDir = piWebDir.dir("out/host").asFile
-        val files = outDir.listFiles()
-            ?.filter { it.isFile && (it.extension == "mjs" || it.name in setOf("LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md")) }
-            ?.sortedBy { it.name }
-            ?: emptyList()
-        val digest = MessageDigest.getInstance("SHA-256")
-        files.forEach { digest.update(it.readBytes()) }
-        val revision = digest.digest().joinToString("") { String.format("%02x", it.toInt() and 0xff) }.take(16)
-        val entries = files.joinToString(",\n") { "    ${jsonQuote(it.name)}" }
-        File(outDir, "manifest.json").writeText(
-            "{\n  \"revision\": ${jsonQuote(revision)},\n  \"files\": [\n$entries\n  ]\n}\n"
-        )
-    }
 }
 
 val checkPiWebHost by tasks.registering {

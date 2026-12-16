@@ -3,10 +3,11 @@
 # No `# syntax=` directive on purpose: this Dockerfile uses no frontend-specific
 # feature, so it builds with the built-in frontend and needs no extra pull.
 
-# Three stages, each with one job:
+# Four stages, each with one job:
 #
 #   web      node:22-bookworm-slim   builds the React panel SPA into /web/dist
-#   build    eclipse-temurin:21-jdk  embeds that dist and produces the shadow jar
+#   piweb    node:22-bookworm-slim   builds the pi-desktop Agent Host bundle
+#   build    eclipse-temurin:21-jdk  embeds both and produces the shadow jar
 #   runtime  debian:trixie-slim      full Debian + OpenJDK 21 (JDK) + Node 22 +
 #                                    pnpm + a build toolchain (go / rust / gcc /
 #                                    python), running as the unprivileged `hdsl`
@@ -72,6 +73,27 @@ RUN test -f /web/dist/assets-img/wallpapers/2021-08-26.jpg
 
 
 # =============================================================================
+# Stage 1b — piweb: the pi-desktop Agent Host (brands/pi-web)
+# =============================================================================
+# build 阶段的 JDK 镜像没有 Node；而 build.gradle.kts 的 checkPiWebHost 要求
+# brands/pi-web/out/host/manifest.json 已经存在。这里用同一个 Node 底座先出好
+# Host bundle 与 manifest（npm run build = tsup + write-manifest.mjs）。
+FROM --platform=$BUILDPLATFORM ${HDSL_WEB_BASE} AS piweb
+
+ARG NPM_REGISTRY=https://registry.npmjs.org/
+
+WORKDIR /pi-web
+
+COPY brands/pi-web/package.json brands/pi-web/package-lock.json ./
+RUN --mount=type=cache,target=/root/.npm \
+    npm ci --no-audit --no-fund --registry="${NPM_REGISTRY}"
+
+COPY brands/pi-web/ ./
+RUN npm run build
+RUN test -f /pi-web/out/host/manifest.json && test -f /pi-web/out/host/pi-host.mjs
+
+
+# =============================================================================
 # Stage 2 — build: the single executable jar
 # =============================================================================
 # A JDK, not a JRE: the Gradle wrapper compiles gradle/wrapper/GradleWrapperNeo.java
@@ -113,6 +135,11 @@ RUN chmod +x ./gradlew
 # packs exactly the dist copied here into src/main/resources/web -> the jar.
 COPY --from=web /web/dist ./web/dist
 
+# piweb 阶段产出的 Host bundle 与许可证；没有 npm 的 build 阶段由
+# stagePiWebRuntime 原样收进 jar 的 /pi-web/host/。
+COPY --from=piweb /pi-web/out/host ./brands/pi-web/out/host
+COPY brands/pi-web/LICENSE brands/pi-web/NOTICE brands/pi-web/THIRD_PARTY_NOTICES.md ./brands/pi-web/
+
 # repo1.maven.org measures ~18 KB/s on a China network while the Aliyun mirror
 # is ~1 MB/s (60x). The init script prepends the mirror to the repositories the
 # build already declares — anything the mirror lacks still falls back to
@@ -138,6 +165,9 @@ RUN --mount=type=cache,target=/root/.gradle \
 # 兜底断言：第一方终端必须以 tarball 形式真的进了 jar。索引为空时面板会「假装」
 # 有插件，用户点开才失败——那比构建失败糟糕得多，所以这里当场失败。
 RUN test "$(jar tf "$(ls /src/build/libs/hdsl-web-*.jar | head -1)" | grep -c '^first-party-plugins/.*\.tgz$')" -ge 1
+# 同理：Pi 新版前端的 Host 必须在 jar 里，缺了部署后 /pi/<id> 会连不上 Agent Host。
+RUN jar tf "$(ls /src/build/libs/hdsl-web-*.jar | head -1)" | grep -q '^pi-web/host/manifest.json$'
+RUN jar tf "$(ls /src/build/libs/hdsl-web-*.jar | head -1)" | grep -q '^pi-web/host/pi-host.mjs$'
 
 
 # =============================================================================

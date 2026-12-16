@@ -21,39 +21,52 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import org.jackhuang.hmcl.dsh.BootstrapEnvironment;
+import org.jackhuang.hmcl.dsh.DshNodeRuntime;
+import org.jackhuang.hmcl.dsh.NpmRegistry;
 import org.jackhuang.hmcl.util.logging.Logger;
+import org.jackhuang.hmcl.util.platform.Executables;
+import org.jackhuang.hmcl.util.platform.OperatingSystem;
 import org.jackhuang.hmcl.util.platform.Privileges;
 import org.jetbrains.annotations.NotNullByDefault;
+import org.jetbrains.annotations.Nullable;
 
+import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
-import java.util.HexFormat;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 /// Unpacks the bundled pi-desktop Agent Host (`/pi-web/host/` in the jar) into
-/// the data directory and materialises a per-instance launch directory whose
-/// `node_modules` points at the Pi SDK already installed for that release.
+/// the data directory and materialises a per-instance launch directory with a
+/// complete `@earendil-works/*` module set.
 ///
-/// Keeping `@earendil-works/*` on the release's own `node_modules` means the
-/// panel jar carries only ~2 MB of host code instead of a second 200 MB SDK.
+/// Two installation realities are handled here:
+///
+/// - **pnpm isolation**: a Pi release's top-level `node_modules/@earendil-works`
+///   only holds `pi-coding-agent`; `pi-ai`, `pi-mcp` and siblings live in
+///   `.pnpm/node_modules/@earendil-works` (or `.pnpm/@earendil-works+*`).
+///   `node_modules` in the launch directory is therefore a real directory of
+///   per-package links, never a single link to the release's `node_modules`.
+/// - **SDK version skew**: pi-desktop v0.8.0 requires the pinned Pi SDK (e.g.
+///   1.10.0). When an existing release still carries an older SDK (1.4.0), the
+///   panel installs the pinned SDK once into a shared `host-sdk/<version>`
+///   cache instead of failing on missing exports or forcing a release reinstall.
 @NotNullByDefault
 final class PiHostRuntime {
 
     private static final String RESOURCE_ROOT = "/pi-web/host/";
-    private static final String[] BUNDLED_FILES = {
-            "manifest.json",
-            "pi-host.mjs",
-            "plugin-worker.mjs",
-            "managed-process-worker.mjs",
-            "mcp-stdio-launcher.mjs",
-            "mcp-runtime-fixture.mjs",
-    };
+    private static final String DEFAULT_SDK_VERSION = "1.10.0";
+    private static final Object SDK_INSTALL_LOCK = new Object();
 
     private PiHostRuntime() {
     }
@@ -64,6 +77,9 @@ final class PiHostRuntime {
         String revision = manifest.has("revision") && manifest.get("revision").isJsonPrimitive()
                 ? manifest.get("revision").getAsString()
                 : Integer.toHexString(files.toString().hashCode());
+        String requiredSdk = manifest.has("piVersion") && manifest.get("piVersion").isJsonPrimitive()
+                ? manifest.get("piVersion").getAsString()
+                : DEFAULT_SDK_VERSION;
 
         Path shared = dataDir.resolve("brands").resolve("pi-web").resolve("host").resolve(safe(revision));
         if (!Files.isRegularFile(shared.resolve(".complete"))) {
@@ -75,7 +91,7 @@ final class PiHostRuntime {
         Privileges.prepareAgentDirectory(launchDir, Privileges.AGENT_SHARED_DIRECTORY);
         // Copy (not symlink) the .mjs files: Node resolves realpath() on the entry
         // and its chunks, and would otherwise look for node_modules next to the
-        // shared cache instead of the instance's linked node_modules.
+        // shared cache instead of the launch directory's own node_modules.
         Path revisionFile = launchDir.resolve(".revision");
         String existingRevision = Files.isRegularFile(revisionFile)
                 ? Files.readString(revisionFile, StandardCharsets.UTF_8).trim() : "";
@@ -93,16 +109,237 @@ final class PiHostRuntime {
             Files.writeString(revisionFile, revision + "\n", StandardCharsets.UTF_8);
             Privileges.handToAgent(revisionFile, Privileges.AGENT_SHARED_FILE);
         }
-        Path modules = launchDir.resolve("node_modules");
-        Path releaseModules = packageDir.resolve("node_modules");
-        if (!Files.isDirectory(modules)) {
-            linkDirectory(releaseModules, modules);
-        }
+
+        Path sdkRoot = resolveSdkRoot(dataDir, packageDir, requiredSdk);
+        linkNodeModules(sdkRoot, launchDir, requiredSdk);
+
         Path entry = launchDir.resolve("pi-host.mjs");
         if (!Files.isRegularFile(entry)) {
             throw new IOException("Pi Agent Host entry is missing at " + entry);
         }
         return entry;
+    }
+
+    private static Path resolveSdkRoot(Path dataDir, Path packageDir, String requiredSdk) throws IOException {
+        String installed = readSdkVersion(packageDir.resolve("node_modules"));
+        if (requiredSdk.equals(installed)) {
+            return packageDir;
+        }
+        Logger.LOG.info("Pi host: release SDK is " + (installed == null ? "missing" : installed)
+                + ", using shared Pi SDK " + requiredSdk + " for the desktop frontend");
+        Path cache = dataDir.resolve("brands").resolve("pi-web").resolve("host-sdk").resolve(safe(requiredSdk));
+        synchronized (SDK_INSTALL_LOCK) {
+            if (requiredSdk.equals(readSdkVersion(cache.resolve("node_modules")))) {
+                return cache;
+            }
+            installSharedSdk(dataDir, cache, requiredSdk);
+        }
+        if (!requiredSdk.equals(readSdkVersion(cache.resolve("node_modules")))) {
+            throw new IOException("shared Pi SDK " + requiredSdk + " did not install correctly into " + cache);
+        }
+        return cache;
+    }
+
+    private static void installSharedSdk(Path dataDir, Path target, String sdkVersion) throws IOException {
+        DshNodeRuntime runtime = DshNodeRuntime.detectWithPnpm().orElseThrow(() -> new IOException(
+                "Pi " + sdkVersion + " is required by the new frontend, and neither Node.js with pnpm "
+                        + "nor a panel-managed Node runtime was found; upgrade the Pi release or install Node.js"));
+        if (!runtime.canManagePlugins()) {
+            throw new IOException(runtime.pnpmMissing("installing the Pi Agent Host SDK").getMessage());
+        }
+        try {
+            Files.createDirectories(target);
+            Privileges.prepareAgentDirectory(target.getParent(), Privileges.AGENT_SHARED_DIRECTORY);
+            Privileges.prepareAgentDirectory(target, Privileges.AGENT_SHARED_DIRECTORY);
+            Path manifest = target.resolve("package.json");
+            if (!Files.exists(manifest)) {
+                Files.writeString(manifest,
+                        "{\"name\":\"hdsl-pi-host-sdk\",\"private\":true}\n", StandardCharsets.UTF_8);
+            }
+        } catch (IOException e) {
+            throw new IOException("could not prepare " + target + ": " + e.getMessage(), e);
+        }
+
+        String pnpm = Executables.startable(List.of(runtime.pnpm().toString())).get(0);
+        List<String> command = new ArrayList<>(List.of(pnpm, "add", "--dir", target.toString()));
+        for (String pkg : List.of("@earendil-works/pi-coding-agent", "@earendil-works/pi-ai", "@earendil-works/pi-mcp")) {
+            command.add(pkg + "@" + sdkVersion);
+        }
+        command.add("--reporter=append-only");
+        command.add("--registry=" + NpmRegistry.effective().registry());
+        command.add("--config.dangerously-allow-all-builds=true");
+        if (OperatingSystem.CURRENT_OS == OperatingSystem.WINDOWS) {
+            command.add("--config.node-linker=hoisted");
+        }
+
+        Path logDir = dataDir.resolve("brands").resolve("pi-web").resolve("logs");
+        Files.createDirectories(logDir);
+        Path log = logDir.resolve("host-sdk-install.log");
+        Logger.LOG.info("Installing shared Pi Agent Host SDK " + sdkVersion + " into " + target);
+        Map<String, String> env = new java.util.HashMap<>(System.getenv());
+        env.putAll(runtime.pathEnvironment());
+        BootstrapEnvironment.apply(env, false);
+
+        ProcessBuilder builder = new ProcessBuilder(Privileges.asAgent(command))
+                .directory(target.toFile())
+                .redirectErrorStream(true);
+        builder.environment().putAll(env);
+        Process process = builder.start();
+        StringBuilder tail = new StringBuilder();
+        try (BufferedReader reader = new BufferedReader(
+                new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8));
+             var writer = Files.newBufferedWriter(log, StandardCharsets.UTF_8,
+                     java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND)) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                writer.write(line);
+                writer.newLine();
+                writer.flush();
+                if (tail.length() < 1500) {
+                    tail.append(line).append('\n');
+                }
+            }
+        }
+        boolean finished;
+        try {
+            finished = process.waitFor(10, TimeUnit.MINUTES);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            process.destroyForcibly();
+            throw new IOException("interrupted while installing the Pi Agent Host SDK", e);
+        }
+        if (!finished || process.exitValue() != 0) {
+            if (!finished) {
+                process.destroyForcibly();
+            }
+            throw new IOException("failed to install Pi SDK " + sdkVersion + " (see " + log + "): " + tail);
+        }
+    }
+
+    private static void linkNodeModules(Path sdkRoot, Path launchDir, String requiredSdk) throws IOException {
+        Path releaseModules = sdkRoot.resolve("node_modules");
+        Path modules = launchDir.resolve("node_modules");
+        // Older builds linked node_modules itself; replace that symlink with a
+        // real directory so pnpm's non-hoisted siblings can be linked alongside.
+        if (Files.isSymbolicLink(modules)) {
+            Files.delete(modules);
+        }
+        Files.createDirectories(modules);
+        Privileges.handToAgent(modules, Privileges.AGENT_SHARED_DIRECTORY);
+
+        Map<String, Path> scoped = new LinkedHashMap<>();
+        Path pnpmStore = releaseModules.resolve(".pnpm");
+        if (Files.isDirectory(pnpmStore)) {
+            try (var entries = Files.list(pnpmStore)) {
+                for (Path entry : entries.toList()) {
+                    String name = entry.getFileName().toString();
+                    if (!name.startsWith("@earendil-works+")) {
+                        continue;
+                    }
+                    String rest = name.substring("@earendil-works+".length());
+                    String pkg = rest.split("@", 2)[0];
+                    String version = rest.contains("@") ? rest.substring(rest.indexOf('@') + 1).split("_", 2)[0] : "";
+                    Path candidate = entry.resolve("node_modules/@earendil-works").resolve(pkg);
+                    if (Files.isDirectory(candidate) && (requiredSdk.equals(version)
+                            || !scoped.containsKey(pkg))) {
+                        scoped.put(pkg, candidate);
+                    }
+                }
+            }
+        }
+        collectScope(releaseModules.resolve(".pnpm/node_modules/@earendil-works"), scoped);
+        collectScope(releaseModules.resolve("@earendil-works"), scoped);
+
+        Path scopeDir = modules.resolve("@earendil-works");
+        Files.createDirectories(scopeDir);
+        Privileges.handToAgent(scopeDir, Privileges.AGENT_SHARED_DIRECTORY);
+        for (Map.Entry<String, Path> item : scoped.entrySet()) {
+            linkOrReplace(scopeDir.resolve(item.getKey()), item.getValue());
+        }
+
+        try (var entries = Files.list(releaseModules)) {
+            for (Path entry : entries.toList()) {
+                String name = entry.getFileName().toString();
+                if (name.startsWith(".") || name.startsWith("@earendil-works") || name.endsWith(".json")) {
+                    continue;
+                }
+                linkOrReplace(modules.resolve(name), entry);
+            }
+        }
+        if (!Files.isRegularFile(scopeDir.resolve("pi-coding-agent/package.json"))) {
+            throw new IOException("Pi SDK (" + BrandHolder.SDK + ") is missing under " + releaseModules);
+        }
+    }
+
+    private static void collectScope(Path directory, Map<String, Path> into) throws IOException {
+        if (!Files.isDirectory(directory)) {
+            return;
+        }
+        try (var entries = Files.list(directory)) {
+            for (Path entry : entries.toList()) {
+                String name = entry.getFileName().toString();
+                if (!name.startsWith(".") && Files.isDirectory(entry)) {
+                    into.put(name, entry);
+                }
+            }
+        }
+    }
+
+    private static void linkOrReplace(Path link, Path target) throws IOException {
+        if (Files.isSymbolicLink(link)) {
+            try {
+                if (Files.readSymbolicLink(link).equals(target)) {
+                    return;
+                }
+            } catch (IOException ignored) {
+            }
+            Files.delete(link);
+        } else if (Files.exists(link)) {
+            if (Files.isDirectory(link) && !Files.isSymbolicLink(link)) {
+                deleteTree(link);
+            } else {
+                Files.delete(link);
+            }
+        }
+        try {
+            Files.createSymbolicLink(link, target);
+            return;
+        } catch (IOException | UnsupportedOperationException symlinkFailed) {
+            if (OperatingSystem.CURRENT_OS == OperatingSystem.WINDOWS && Files.isDirectory(target)) {
+                try {
+                    Process mklink = new ProcessBuilder("cmd", "/c", "mklink", "/J",
+                            link.toString(), target.toString()).redirectErrorStream(true).start();
+                    if (mklink.waitFor(10, TimeUnit.SECONDS) && mklink.exitValue() == 0 && Files.isDirectory(link)) {
+                        return;
+                    }
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                } catch (IOException ignored) {
+                    // Fall through to the copy below.
+                }
+            }
+            if (Files.isDirectory(target)) {
+                copyTree(target, link);
+            } else {
+                Files.copy(target, link, StandardCopyOption.REPLACE_EXISTING);
+            }
+        }
+    }
+
+    private static @Nullable String readSdkVersion(Path nodeModules) {
+        Path manifest = nodeModules.resolve("@earendil-works/pi-coding-agent/package.json");
+        try {
+            if (!Files.isRegularFile(manifest)) {
+                return null;
+            }
+            JsonElement parsed = JsonParser.parseString(Files.readString(manifest, StandardCharsets.UTF_8));
+            if (parsed.isJsonObject() && parsed.getAsJsonObject().has("version")) {
+                return parsed.getAsJsonObject().get("version").getAsString();
+            }
+        } catch (IOException | RuntimeException e) {
+            Logger.LOG.warning("Could not read Pi SDK version at " + manifest, e);
+        }
+        return null;
     }
 
     private static JsonObject readManifest() throws IOException {
@@ -160,32 +397,6 @@ final class PiHostRuntime {
         return name;
     }
 
-    private static void linkDirectory(Path source, Path target) throws IOException {
-        try {
-            Files.createSymbolicLink(target, source);
-            return;
-        } catch (IOException | UnsupportedOperationException symlinkFailed) {
-            if (System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("win")) {
-                try {
-                    Process mklink = new ProcessBuilder("cmd", "/c", "mklink", "/J",
-                            target.toString(), source.toString())
-                            .redirectErrorStream(true)
-                            .start();
-                    if (mklink.waitFor(10, TimeUnit.SECONDS) && mklink.exitValue() == 0
-                            && Files.isDirectory(target)) {
-                        return;
-                    }
-                } catch (InterruptedException interrupted) {
-                    Thread.currentThread().interrupt();
-                } catch (IOException ignored) {
-                    // Fall through to the copy below.
-                }
-            }
-            Logger.LOG.info("Pi host: linking node_modules failed, copying SDK modules into " + target);
-            copyTree(source, target);
-        }
-    }
-
     private static void copyTree(Path source, Path target) throws IOException {
         try (var walk = Files.walk(source)) {
             for (Path item : walk.toList()) {
@@ -206,20 +417,12 @@ final class PiHostRuntime {
         }
         try (var walk = Files.walk(root)) {
             for (Path item : walk.sorted(java.util.Comparator.reverseOrder()).toList()) {
-                if (Files.isSymbolicLink(item)) {
-                    Files.deleteIfExists(item);
-                } else {
-                    Files.deleteIfExists(item);
-                }
+                Files.deleteIfExists(item);
             }
         }
     }
 
-    static String sha256(byte[] bytes) {
-        try {
-            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException(e);
-        }
+    private static final class BrandHolder {
+        static final String SDK = org.jackhuang.hmcl.web.brand.Brand.PI_SDK_PACKAGE;
     }
 }

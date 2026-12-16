@@ -1218,51 +1218,55 @@ function GeneralSettings({
         )}
       </section>
 
-      <div style={{ height: 1, background: "var(--border)", maxWidth: 620, margin: "28px 0" }} />
+      {window.piBridge?.isDesktop !== false && (
+        <>
+          <div style={{ height: 1, background: "var(--border)", maxWidth: 620, margin: "28px 0" }} />
 
-      <section style={{ maxWidth: 620 }}>
-        <h2 style={{ margin: 0, fontSize: 14, color: "var(--text)" }}>{t("backgroundMode", "Background mode")}</h2>
-        <p style={{ margin: "6px 0 16px", fontSize: 12, lineHeight: 1.6, color: "var(--text-dim)" }}>
-          {t("backgroundModeDescription", "Keep messaging channels connected when the window is closed.")}
-        </p>
-        <SettingRow label={t("closeToTray", "Close window to tray")} controlId={backgroundModeControlId}>
-          <label
-            htmlFor={backgroundModeControlId}
-            style={{
-              width: 36,
-              height: 36,
-              display: "grid",
-              placeItems: "center",
-              flexShrink: 0,
-              cursor: "pointer",
-            }}
-          >
-            <input
-              id={backgroundModeControlId}
-              type="checkbox"
-              checked={backgroundMode}
-              disabled={backgroundModeLoading || backgroundModeSaving}
-              onChange={(event) => {
-                void saveBackgroundMode(event.target.checked);
-              }}
-              style={{
-                width: 18,
-                height: 18,
-                margin: 0,
-                accentColor: "var(--accent)",
-                cursor: backgroundModeLoading || backgroundModeSaving ? "not-allowed" : "pointer",
-              }}
-            />
-          </label>
-        </SettingRow>
-        {backgroundModeError && (
-          <p role="alert" style={{ margin: "8px 0 0", fontSize: 12, lineHeight: 1.55, color: "#f87171" }}>
-            {backgroundModeError === "save"
-              ? t("backgroundModeSaveFailed", "Background mode could not be saved. The previous setting was restored.")
-              : t("backgroundModeLoadFailed", "Background mode could not be loaded. The default remains selected.")}
-          </p>
-        )}
-      </section>
+          <section style={{ maxWidth: 620 }}>
+            <h2 style={{ margin: 0, fontSize: 14, color: "var(--text)" }}>{t("backgroundMode", "Background mode")}</h2>
+            <p style={{ margin: "6px 0 16px", fontSize: 12, lineHeight: 1.6, color: "var(--text-dim)" }}>
+              {t("backgroundModeDescription", "Keep messaging channels connected when the window is closed.")}
+            </p>
+            <SettingRow label={t("closeToTray", "Close window to tray")} controlId={backgroundModeControlId}>
+              <label
+                htmlFor={backgroundModeControlId}
+                style={{
+                  width: 36,
+                  height: 36,
+                  display: "grid",
+                  placeItems: "center",
+                  flexShrink: 0,
+                  cursor: "pointer",
+                }}
+              >
+                <input
+                  id={backgroundModeControlId}
+                  type="checkbox"
+                  checked={backgroundMode}
+                  disabled={backgroundModeLoading || backgroundModeSaving}
+                  onChange={(event) => {
+                    void saveBackgroundMode(event.target.checked);
+                  }}
+                  style={{
+                    width: 18,
+                    height: 18,
+                    margin: 0,
+                    accentColor: "var(--accent)",
+                    cursor: backgroundModeLoading || backgroundModeSaving ? "not-allowed" : "pointer",
+                  }}
+                />
+              </label>
+            </SettingRow>
+            {backgroundModeError && (
+              <p role="alert" style={{ margin: "8px 0 0", fontSize: 12, lineHeight: 1.55, color: "#f87171" }}>
+                {backgroundModeError === "save"
+                  ? t("backgroundModeSaveFailed", "Background mode could not be saved. The previous setting was restored.")
+                  : t("backgroundModeLoadFailed", "Background mode could not be loaded. The default remains selected.")}
+              </p>
+            )}
+          </section>
+        </>
+      )}
 
       <div style={{ height: 1, background: "var(--border)", maxWidth: 620, margin: "28px 0" }} />
 

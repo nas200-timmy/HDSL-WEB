@@ -2,6 +2,7 @@ import { Component, type CSSProperties, type ErrorInfo, type ReactNode, useEffec
 import { AppShell } from "@/components/AppShell";
 import { ensureRpc, resetRpc } from "@/lib/api-client";
 import { useChatAppearance } from "@/hooks/useChatAppearance";
+import { basePath } from "../../base";
 
 class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
   override state: { error: Error | null } = { error: null };
@@ -35,13 +36,16 @@ class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | 
 
 export function App() {
   const chatAppearance = useChatAppearance();
+  const isWeb = window.piBridge?.isDesktop === false;
   const [ready, setReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [status, setStatus] = useState("Connecting…");
+  const [status, setStatus] = useState("正在连接…");
+  const [logText, setLogText] = useState<string | null>(null);
+  const [logLoading, setLogLoading] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
-    setStatus(window.piBridge ? "Waiting for Agent Host…" : "piBridge missing (preload failed?)");
+    setStatus(window.piBridge ? "正在等待 Agent Host 就绪…" : "piBridge missing (preload failed?)");
 
     const connect = () => {
       ensureRpc()
@@ -65,7 +69,7 @@ export function App() {
       console.warn("[pi-desktop] host restarted:", payload.reason);
       resetRpc();
       setReady(false);
-      setStatus("Agent Host restarted — reconnecting…");
+      setStatus("Agent Host 已重启，正在重新连接…");
       setError(null);
       connect();
     });
@@ -94,20 +98,40 @@ export function App() {
   }, []);
 
   if (error) {
+    const showInlineLog = () => {
+      const id = window.location.pathname.match(/\/pi\/([^/?#]+)/)?.[1];
+      if (!id) return;
+      setLogLoading(true);
+      fetch(`${basePath()}/api/pi-native/${id}/host-log`, { credentials: "same-origin", cache: "no-store" })
+        .then(async (res) => {
+          const text = await res.text();
+          setLogText(text.trim() || "暂无日志输出");
+        })
+        .catch((err) => setLogText(err instanceof Error ? err.message : String(err)))
+        .finally(() => setLogLoading(false));
+    };
     return (
       <div style={centerStyle}>
         <div style={cardStyle}>
-          <h1 style={titleStyle}>Cannot connect to Agent Host</h1>
+          <h1 style={titleStyle}>{isWeb ? "无法连接 Pi Agent Host" : "Cannot connect to Agent Host"}</h1>
           <p style={bodyStyle}>{error}</p>
           <p style={{ ...bodyStyle, fontSize: 12 }}>
-            Host must be running (utilityProcess). Check logs if this persists.
+            {isWeb
+              ? "Agent Host 由面板按需启动。若刚升级过，首次准备运行环境可能需要几秒钟；持续失败时可查看下方实例日志。"
+              : "Host must be running (utilityProcess). Check logs if this persists."}
           </p>
           <button type="button" onClick={() => window.location.reload()} style={btnPrimary}>
-            Retry
+            {isWeb ? "重试" : "Retry"}
           </button>
-          <button type="button" onClick={() => void window.piBridge?.openLogs()} style={btnSecondary}>
-            Open logs
+          <button
+            type="button"
+            disabled={logLoading}
+            onClick={() => (isWeb ? showInlineLog() : void window.piBridge?.openLogs())}
+            style={btnSecondary}
+          >
+            {isWeb ? (logLoading ? "读取中…" : "查看实例日志") : "Open logs"}
           </button>
+          {isWeb && logText !== null && <pre style={{ ...preStyle, marginTop: 14 }}>{logText}</pre>}
         </div>
       </div>
     );
@@ -118,7 +142,7 @@ export function App() {
       <div style={centerStyle}>
         <div style={{ ...cardStyle, textAlign: "center" }}>
           <div style={{ fontSize: 13, color: "var(--text-muted)", marginBottom: 8 }}>{status}</div>
-          <div style={{ fontSize: 12, color: "var(--text-dim)" }}>Pi Agent Desktop</div>
+          <div style={{ fontSize: 12, color: "var(--text-dim)" }}>{isWeb ? "Pi" : "Pi Agent Desktop"}</div>
         </div>
       </div>
     );

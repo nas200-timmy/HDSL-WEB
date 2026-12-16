@@ -39,10 +39,15 @@ Node 子进程：pi-host.mjs（brands/pi-web/src/web/host-stdio.ts）
 - **零 Electron、零额外端口**：`brands/pi-web/` 只保留纯 Node 的 `agent-host`、
   `contract`、`shared`、`toolchains` 与 `managed-process` 能力/回收器；飞书 SDK、
   自动更新、原生 `WebContentsView` 浏览器在 Web 版打桩并隐藏入口。
-- **SDK 复用**：jar 只内嵌约 2 MB 的 `pi-host.mjs` 与 worker chunk；实例启动时
-  `PiHostRuntime` 在 `<home>/.hdsl-pi/host/` 下把 `node_modules` 链接到该实例版本的
-  `releases/<version>/node_modules`（Windows 无符号链接权限时自动用目录 junction，
-  再退化为复制），不往 jar 里重复塞 SDK。
+- **SDK 复用与 pnpm 兼容**：jar 只内嵌约 2 MB 的 `pi-host.mjs` 与 worker chunk；实例启动时
+  `PiHostRuntime` 在 `<home>/.hdsl-pi/host/` 下生成实体 `node_modules/` 目录，逐个软链
+  `@earendil-works/*`（同时扫描 `<release>/node_modules/@earendil-works`、
+  `.pnpm/node_modules/@earendil-works` 与 `.pnpm/@earendil-works+*`，兼容 pnpm 默认的
+  非提升布局；Windows 无符号链接权限时自动用目录 junction，再退化为复制）。
+- **旧实例零干预升级**：pi-desktop v0.8.0 钉住 Pi SDK `1.10.0`。若已有实例的 release
+  仍是旧版 SDK（如 `1.4.0`），`PiHostRuntime` 会自动用 pnpm 把钉住版本的 SDK 安装到
+  面板共享缓存 `<data>/brands/pi-web/host-sdk/1.10.0/` 并复用（安装日志在
+  `<data>/brands/pi-web/logs/host-sdk-install.log`），不需要重装已有 release。
 - **账户与工具链**：沿用 `PiAccountConfig` 注入 `hdsl` provider（密钥仅在子进程环境
   `HDSL_ACCOUNT_KEY`），子进程环境叠加 `BootstrapEnvironment.apply(env, true)`，
   面板自举的 Git / Python / CA / 工具链对 Host 直接可见。
@@ -53,8 +58,17 @@ Node 子进程：pi-host.mjs（brands/pi-web/src/web/host-stdio.ts）
 
 「设置 → 品牌实例 → pi-web 策略 → 聊天前端」选择「新版（pi-desktop 内核）」或
 「经典版（手搓 Pi 页面）」，保存后重新打开 `/pi/<id>` 即可（已打开的页面刷新一次）。
-已有实例若仍是旧版 Pi SDK（< 1.10.0），升级到配对的 Pi 版本（当前 `2.202611.8` →
-`@earendil-works/pi-coding-agent@1.10.0`）以获得上游 v0.8.0 验证过的 SDK 行为。
+旧 SDK 实例首次打开新版时会自动补齐共享 SDK（见上）；连接失败时错误卡片会直接显示
+后端返回的原因，并可点「查看实例日志」内联读取 `logs/pi-host.log` 尾部
+（`GET /api/pi-native/<id>/host-log`）。
+
+## 构建与 Docker
+
+- `brands/pi-web` 的 `npm run build` 会依次执行 `tsup` 与 `scripts/write-manifest.mjs`，
+  生成 `out/host/manifest.json`（记录 `revision`、钉住的 `piVersion` 与文件清单）。
+- 根 `Dockerfile` 含独立的 `piweb` 阶段（`npm ci && npm run build`），`build` 阶段把
+  `out/host` 与许可证拷入，并由 `checkPiWebHost` 与 jar 内容断言把关；直接
+  `docker compose build` 即可完整构建，无需手工预编译。
 
 ## 代码位置
 
