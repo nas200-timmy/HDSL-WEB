@@ -1312,13 +1312,13 @@ function VersionCard({
             </select>
             <button
               className="btn btn-raised ripple-host"
-              disabled={busy || installing || uploadingPortable || !selected || selectedInstalled || unsupported}
+              disabled={busy || installing || uploadingPortable || !selected || (selectedInstalled && brand !== "pi-web") || unsupported}
               onClick={() => void doInstall()}
             >
               {installing
                 ? I18N["dsh.launch.launching"]
                 : selectedInstalled
-                  ? I18N["dsh.brand.installed"]
+                  ? (brand === "pi-web" ? "重装 / 修复" : I18N["dsh.brand.installed"])
                   : I18N["button.install"]}
             </button>
             {brand === "octop" && (
@@ -1401,7 +1401,7 @@ function VersionCard({
                 {versions?.pairedSdk ? ` + Pi SDK ${versions.pairedSdk}` : ""}
               </span>
               <span style={{ color: "var(--monet-on-surface-variant)" }}>
-                只列出已验证配对；更早的 release 已装仍可继续使用。
+                版本列表来自官方 @earendil-works/pi-coding-agent，可直接安装最新 TUI；完整安装会附带经典版 pi-web 作为逃生通道。
               </span>
             </div>
           )}
@@ -1414,9 +1414,16 @@ function VersionCard({
                   style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 12, flexWrap: "wrap" }}
                 >
                   <span className="mono">{r.version}</span>
-                  {r.pairedSdk ? (
-                    <span style={{ color: "var(--monet-on-surface-variant)" }}>+ Pi {r.pairedSdk}</span>
+                  {(r.installedSdk || r.pairedSdk) ? (
+                    <span style={{ color: "var(--monet-on-surface-variant)" }}>
+                      · 已装 Pi SDK {r.installedSdk || r.pairedSdk}
+                    </span>
                   ) : null}
+                  {r.installedSdk && r.pairedSdk && r.installedSdk !== r.pairedSdk && (
+                    <span className="tag plain" style={{ color: "var(--monet-warning, #b26a00)" }}>
+                      可重装升级至 Pi {r.pairedSdk}
+                    </span>
+                  )}
                   {r.webAvailable === false && (
                     <span className="tag plain">{I18N["dsh.brand.pi-web.web.missing"]}</span>
                   )}
@@ -2614,6 +2621,18 @@ function InstancesCard({
                               : I18N["dsh.brand.studio.upgrade"]}
                           </button>
                         </>
+                      )}
+                    {brand === "pi-web" && !locked && versions?.latest
+                      && inst.installedSdk && inst.installedSdk !== versions.latest && (
+                        <button
+                          className="btn btn-outline ripple-host"
+                          style={{ height: 28, whiteSpace: "nowrap" }}
+                          disabled={busy || installing || disabled}
+                          title={`当前 Pi SDK ${inst.installedSdk}，点击安装并切换到 ${versions.latest}`}
+                          onClick={() => void pickVersion(inst, versions.latest!)}
+                        >
+                          升级 SDK 到 {versions.latest}
+                        </button>
                       )}
                     {/* 全量版本目录：已装/未装都列出来，切到未装的会先把它装上 */}
                     <select

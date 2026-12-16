@@ -56,13 +56,16 @@ class PiWebBrandTest {
     }
 
     @Test
-    void onlyTheVerifiedPairIsOffered() {
+    void offersOfficialSdkVersionsAndMapsLegacyTags() {
+        assertEquals("@earendil-works/pi-coding-agent", Brand.PI_WEB.npmPackage());
+        assertTrue(Brand.PI_WEB.offersVersion("1.10.0"));
         assertTrue(Brand.PI_WEB.offersVersion("2.202611.8"));
-        assertFalse(Brand.PI_WEB.offersVersion("2.202610.1"),
-                "a version without a verified Pi has no install the panel can complete");
-        assertEquals("1.10.0", Brand.PI_WEB.pairedSdkVersion("2.202611.8"));
-        assertNull(Brand.PI_WEB.pairedSdkVersion("2.202610.1"));
-        // Other brands are not filtered by this table.
+        assertFalse(Brand.PI_WEB.offersVersion("latest"),
+                "non-release tags are still rejected");
+        assertEquals("1.10.0", Brand.PI_WEB.pairedSdkVersion("1.10.0"));
+        assertEquals("1.10.0", Brand.PI_WEB.pairedSdkVersion("2.202611.8"),
+                "reinstalling a legacy tag upgrades its SDK to the pinned version");
+        assertNull(Brand.PI_WEB.pairedSdkVersion("latest"));
         assertTrue(Brand.KIMI.offersVersion("anything"));
     }
 

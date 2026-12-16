@@ -910,6 +910,8 @@ export interface BrandVersions {
     sha256?: string;
     /** 仅 pi-web：这个 release 配对的 Pi SDK 版本 */
     pairedSdk?: string;
+    /** 仅 pi-web：磁盘上实际安装的 Pi SDK 版本 */
+    installedSdk?: string;
     /** 仅 pi-web：这个 release 能不能起网页（false = 只装了终端的降级 release） */
     webAvailable?: boolean;
     /** 仅 pi-web：安装时自检的浏览器终端能力（node-pty） */
@@ -1062,6 +1064,8 @@ export interface BrandInstance {
   releasePtyAvailable?: boolean;
   /** 仅 pi-web：当前 release 配对的 Pi SDK */
   pairedSdk?: string;
+  /** 仅 pi-web：磁盘上实际安装的 Pi SDK 版本 */
+  installedSdk?: string;
   /** 绑定的面板账户 key；null = 不注入 */
   accountId?: string | null;
   /** 绑定账户的脱敏视图 */
@@ -1241,6 +1245,8 @@ export interface ExternalInstance {
   releasePtyAvailable?: boolean;
   /** 仅 pi-web：当前 release 配对的 Pi SDK */
   pairedSdk?: string;
+  /** 仅 pi-web：磁盘上实际安装的 Pi SDK 版本 */
+  installedSdk?: string;
   /** 绑定的面板账户 key；null = 不注入 */
   accountId?: string | null;
   /** 绑定账户的脱敏视图 */

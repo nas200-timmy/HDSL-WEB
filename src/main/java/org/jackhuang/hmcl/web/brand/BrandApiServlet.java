@@ -683,6 +683,10 @@ public final class BrandApiServlet extends HttpServlet {
         if (paired != null) {
             item.addProperty("pairedSdk", paired);
         }
+        String installedSdk = installedPiSdk(releasePath);
+        if (installedSdk != null) {
+            item.addProperty("installedSdk", installedSdk);
+        }
         BrandInstaller.ReleaseInfo info = BrandInstaller.releaseInfo(releasePath);
         if (info != null) {
             item.addProperty("webAvailable", info.webAvailable());
@@ -692,6 +696,26 @@ public final class BrandApiServlet extends HttpServlet {
                     java.nio.file.Files.exists(releasePath.resolve("node_modules/.bin/pi-web")));
             item.addProperty("ptyAvailable", true);
         }
+    }
+
+    /// The Pi SDK version actually present on disk (as opposed to the pairing
+    /// table's recommendation), so an old 1.4.0 tree is shown honestly.
+    private static @Nullable String installedPiSdk(java.nio.file.Path releasePath) {
+        java.nio.file.Path manifest = releasePath.resolve("node_modules")
+                .resolve(Brand.PI_SDK_PACKAGE).resolve("package.json");
+        try {
+            if (!java.nio.file.Files.isRegularFile(manifest)) {
+                return null;
+            }
+            com.google.gson.JsonElement parsed = com.google.gson.JsonParser.parseString(
+                    java.nio.file.Files.readString(manifest, java.nio.charset.StandardCharsets.UTF_8));
+            if (parsed.isJsonObject() && parsed.getAsJsonObject().has("version")) {
+                return parsed.getAsJsonObject().get("version").getAsString();
+            }
+        } catch (IOException | RuntimeException e) {
+            LOG.info("Could not read installed Pi SDK version at " + manifest + ": " + e.getMessage());
+        }
+        return null;
     }
 
     /// The version a new instance gets: the newest installed release.
@@ -2252,6 +2276,8 @@ public final class BrandApiServlet extends HttpServlet {
             body.addProperty("pairedSdk", paired == null ? "" : paired);
             java.nio.file.Path release = config.dataDir.resolve("brands").resolve(brand.id())
                     .resolve(BrandInstaller.RELEASES_DIR).resolve(instance.version());
+            String installedSdk = installedPiSdk(release);
+            body.addProperty("installedSdk", installedSdk == null ? "" : installedSdk);
             BrandInstaller.ReleaseInfo info = BrandInstaller.releaseInfo(release);
             boolean webAvailable = info != null
                     ? info.webAvailable()

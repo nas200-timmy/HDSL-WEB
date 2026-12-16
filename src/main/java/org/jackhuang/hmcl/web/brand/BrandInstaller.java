@@ -1426,20 +1426,24 @@ public final class BrandInstaller {
             throw new BrandException("Failed to prepare " + target, e);
         }
 
+        String webVersion = Brand.isLegacyPiWebTag(version)
+                ? version : Brand.PI_LEGACY_WEB_LATEST;
         List<String> command = new ArrayList<>(List.of(pnpm, "add", "--dir", target.toString()));
         if (mode == Mode.FULL) {
-            command.add(brand.npmPackage(version) + "@" + version);
+            command.add(Brand.PI_LEGACY_WEB_PACKAGE + "@" + webVersion);
         }
         command.add(Brand.PI_SDK_PACKAGE + "@" + sdk);
         command.add("--reporter=append-only");
         command.add("--registry=" + registry);
         command.add("--config.dangerously-allow-all-builds=true");
+        // pi-web-cn's peer range stops at 1.4.0 even though the SDK works fine.
+        command.add("--config.strict-peer-dependencies=false");
         if (OperatingSystem.CURRENT_OS == OperatingSystem.WINDOWS) {
             command.add("--config.node-linker=hoisted");
         }
 
         message.accept(mode == Mode.FULL
-                ? "Installing " + brand.npmPackage(version) + " " + version + " with Pi " + sdk
+                ? "Installing Pi " + sdk + " with legacy pi-web " + webVersion
                 : "Installing only the Pi terminal (" + Brand.PI_SDK_PACKAGE + "@" + sdk + "), without the web app");
         LOG.info("Installing " + brand.sourceLabel() + " " + version + " (" + mode + "): "
                 + String.join(" ", command));
@@ -1482,7 +1486,7 @@ public final class BrandInstaller {
                     + ") is missing after the install; see " + log);
         }
         if (mode == Mode.FULL && !Files.exists(target.resolve("node_modules/.bin/pi-web"))) {
-            throw new BrandException(brand.npmPackage(version) + " " + version
+            throw new BrandException(Brand.PI_LEGACY_WEB_PACKAGE + "@" + webVersion
                     + " installed without its executable; see " + log);
         }
 

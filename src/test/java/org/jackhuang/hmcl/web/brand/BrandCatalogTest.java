@@ -128,6 +128,12 @@ class BrandCatalogTest {
                 List.of("2.1.1", "2.1.0"), "2.1.0");
         assertEquals("2.1.0", kimi.latest());
         assertEquals(2, kimi.versions().size());
+
+        BrandCatalog.Snapshot pi = BrandCatalog.applyDisplayRules(Brand.PI_WEB,
+                List.of("1.10.0", "1.4.0", "next"), "1.10.0");
+        assertEquals(List.of("1.10.0", "1.4.0"), pi.versions(),
+                "Pi lists every published SDK release without a pairing whitelist");
+        assertEquals("1.10.0", pi.latest());
     }
 
     @Test

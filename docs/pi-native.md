@@ -44,10 +44,17 @@ Node 子进程：pi-host.mjs（brands/pi-web/src/web/host-stdio.ts）
   `@earendil-works/*`（同时扫描 `<release>/node_modules/@earendil-works`、
   `.pnpm/node_modules/@earendil-works` 与 `.pnpm/@earendil-works+*`，兼容 pnpm 默认的
   非提升布局；Windows 无符号链接权限时自动用目录 junction，再退化为复制）。
-- **旧实例零干预升级**：pi-desktop v0.8.0 钉住 Pi SDK `1.10.0`。若已有实例的 release
-  仍是旧版 SDK（如 `1.4.0`），`PiHostRuntime` 会自动用 pnpm 把钉住版本的 SDK 安装到
-  面板共享缓存 `<data>/brands/pi-web/host-sdk/1.10.0/` 并复用（安装日志在
-  `<data>/brands/pi-web/logs/host-sdk-install.log`），不需要重装已有 release。
+- **旧实例零干预升级 + 版本限制解除**：pi-desktop v0.8.0 钉住 Pi SDK `1.10.0`。
+  - 面板 Pi 品牌的版本目录直接来自官方 `@earendil-works/pi-coding-agent`（不再被旧网页壳
+    `@chainingintention/pi-web-cn` 的 peer 范围或 `PI_WEB_PAIRS` 白名单卡住），上游发布
+    新版 TUI 后即可直接在版本下拉中安装；完整安装会附带最新的 `pi-web-cn` 作为经典网页
+    逃生通道（pnpm 安装时放宽 `strict-peer-dependencies`）。
+  - 已安装的 release 卡片如实显示磁盘上的 `installedSdk`；旧实例行内会出现「升级 SDK 到
+    x.y.z」按钮，已装版本也可随时「重装 / 修复」（重装旧标签 `2.202611.8` 会把其 SDK 升到
+    配对表钉住的 `1.10.0`）。
+  - 若不重装 release，`PiHostRuntime` 也会在该实例 SDK 低于 `1.10.0` 时自动把钉住版本的
+    SDK 安装到共享缓存 `<data>/brands/pi-web/host-sdk/1.10.0/` 并复用（日志在
+    `<data>/brands/pi-web/logs/host-sdk-install.log`）。
 - **账户与工具链**：沿用 `PiAccountConfig` 注入 `hdsl` provider（密钥仅在子进程环境
   `HDSL_ACCOUNT_KEY`），子进程环境叠加 `BootstrapEnvironment.apply(env, true)`，
   面板自举的 Git / Python / CA / 工具链对 Host 直接可见。

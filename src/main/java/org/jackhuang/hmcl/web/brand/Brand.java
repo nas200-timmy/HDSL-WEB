@@ -131,7 +131,7 @@ public enum Brand {
     /// every request is resolved once against `document.baseURI`, and routes
     /// live in the query string. A subpath mount therefore needs no HTML, shim
     /// or router patch — see [#relativeClient].
-    PI_WEB("pi-web", Source.NPM, "@chainingintention/pi-web-cn", "pi-web", false),
+    PI_WEB("pi-web", Source.NPM, "@earendil-works/pi-coding-agent", "pi", false),
 
     /// Qwen Code (Alibaba, npm package `@qwen-code/qwen-code`): a terminal
     /// coding agent with a full-screen TUI. It also has a daemon mode
@@ -298,6 +298,12 @@ public enum Brand {
 
     /// The Pi SDK package a PI WEB release runs on.
     public static final String PI_SDK_PACKAGE = "@earendil-works/pi-coding-agent";
+
+    /// The optional legacy pi-web gateway, bundled on full installs as the
+    /// escape hatch. Its peer range lags behind the official SDK, so full
+    /// installs relax strict peer checking.
+    public static final String PI_LEGACY_WEB_PACKAGE = "@chainingintention/pi-web-cn";
+    public static final String PI_LEGACY_WEB_LATEST = "2.202611.11";
 
     /// The first Hermes release that pins Node 26.
     ///
@@ -612,12 +618,26 @@ public enum Brand {
         return this == PI_WEB;
     }
 
-    /// The Pi SDK version a PI WEB release is verified against.
+    /// The Pi SDK version a PI WEB release installs. Pure SDK versions (e.g.
+    /// `1.10.0`) install themselves; a legacy `pi-web-cn` tag (`2.202611.8`)
+    /// maps to the SDK it should carry so an in-place reinstall upgrades an
+    /// old 1.4.0 tree instead of keeping it pinned forever.
     ///
-    /// @param version the pi-web version
-    /// @return the SDK version, or `null` for other brands and unverified pairs
+    /// @param version the release or SDK version
+    /// @return the SDK version, or `null` for other brands and invalid tags
+    public static boolean isLegacyPiWebTag(String version) {
+        return PI_WEB_PAIRS.containsKey(version);
+    }
+
     public @Nullable String pairedSdkVersion(String version) {
-        return this == PI_WEB && version != null ? PI_WEB_PAIRS.get(version) : null;
+        if (this != PI_WEB || version == null) {
+            return null;
+        }
+        String mapped = PI_WEB_PAIRS.get(version);
+        if (mapped != null) {
+            return mapped;
+        }
+        return isReleaseVersion(version) ? version : null;
     }
 
     /// The Node requirement a release declares, known without installing it.
@@ -647,16 +667,14 @@ public enum Brand {
         };
     }
 
-    /// Whether this brand offers a version in its picker.
-    ///
-    /// Only PI WEB restricts the list: a release outside the verified pairs has
-    /// no Pi to install with it, so offering it would promise an install the
-    /// panel cannot complete. Older releases already installed stay usable.
+    /// Whether this brand offers a version in its picker. PI WEB lists every
+    /// published `@earendil-works/pi-coding-agent` release, so upgrading the Pi
+    /// TUI no longer waits for a panel-side pairing whitelist.
     ///
     /// @param version the upstream version
     /// @return whether the picker may show it
     public boolean offersVersion(String version) {
-        return this != PI_WEB || PI_WEB_PAIRS.containsKey(version);
+        return this != PI_WEB || isReleaseVersion(version);
     }
 
     /// Whether this brand offers the **last-resort** policy: one surviving
