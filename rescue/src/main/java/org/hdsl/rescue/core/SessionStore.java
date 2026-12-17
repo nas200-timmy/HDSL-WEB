@@ -104,6 +104,33 @@ public final class SessionStore {
         return null;
     }
 
+    /// Replaces the session file with one meta line and the given messages
+    /// (used after compaction/undo so reloads see the trimmed history).
+    public synchronized void rewrite(String sessionId, JsonObject meta, List<Message> messages) throws IOException {
+        Files.createDirectories(root);
+        StringBuilder sb = new StringBuilder();
+        JsonObject m = meta == null ? new JsonObject() : meta;
+        m.addProperty("type", "meta");
+        m.addProperty("id", sessionId);
+        sb.append(GSON.toJson(m)).append('\n');
+        for (Message message : messages) {
+            sb.append(GSON.toJson(messageToJson(message))).append('\n');
+        }
+        Files.writeString(file(sessionId), sb.toString(), StandardCharsets.UTF_8);
+    }
+
+    /// The most recent persisted title event for a session, or null.
+    public @Nullable String lastTitle(String sessionId) throws IOException {
+        String title = null;
+        for (JsonObject line : readAll(sessionId)) {
+            if (line.has("type") && "title".equals(line.get("type").getAsString())
+                    && line.has("title")) {
+                title = line.get("title").getAsString();
+            }
+        }
+        return title;
+    }
+
     /// The most recent persisted model/connection change for a session, or null.
     public @Nullable String[] lastModelChange(String sessionId) throws IOException {
         String[] out = null;

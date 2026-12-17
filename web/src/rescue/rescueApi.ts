@@ -38,6 +38,8 @@ export interface RescueSession {
   title: string;
   model: string;
   connectionId?: string;
+  workspace?: string;
+  command?: string;
   protocol: string;
   baseUrl: string;
   permissionMode: string;
@@ -68,6 +70,8 @@ export interface RescueBootstrap {
   defaultConnectionId?: string;
   sessions: RescueSessionItem[];
   workspace: string;
+  workspaces?: string[];
+  defaultWorkspace?: string;
   dataDir: string;
   status: RescueStatus;
 }
@@ -93,6 +97,9 @@ export interface RescueEvent {
   mode?: string;
   model?: string;
   connectionId?: string;
+  title?: string;
+  workspace?: string;
+  command?: string;
   todos?: { title: string; status: string }[];
   planMode?: boolean;
   planContent?: string;
@@ -174,8 +181,8 @@ export const rescueApi = {
     ),
   bootstrap: () => request<RescueBootstrap>("/api/rescue/bootstrap"),
   listSessions: () => request<{ sessions: RescueSessionItem[] }>("/api/rescue/sessions"),
-  createSession: (title: string, connectionId: string, model: string | null, permissionMode: string) =>
-    request<RescueSession>("/api/rescue/sessions", jsonInit("POST", { title, connectionId, model, permissionMode })),
+  createSession: (title: string, connectionId: string, model: string | null, permissionMode: string, workspace?: string) =>
+    request<RescueSession>("/api/rescue/sessions", jsonInit("POST", { title, connectionId, model, permissionMode, workspace })),
   openSession: (id: string) => request<RescueSession>(`/api/rescue/sessions/${encodeURIComponent(id)}`),
   deleteSession: (id: string) =>
     request<{ deleted: boolean }>(`/api/rescue/sessions/${encodeURIComponent(id)}`, { method: "DELETE" }),
@@ -190,16 +197,27 @@ export const rescueApi = {
     ),
   setModel: (id: string, connectionId: string | undefined, model: string | undefined) =>
     request<RescueSession>(`/api/rescue/sessions/${encodeURIComponent(id)}/model`, jsonInit("POST", { connectionId, model })),
-  searchFiles: (q: string) =>
-    request<{ paths: string[] }>(`/api/rescue/files/search?q=${encodeURIComponent(q)}`),
-  workspaceFiles: (path?: string) =>
-    request<{ path: string; entries: { name: string; path: string; dir: boolean; size?: number }[] }>(
-      `/api/rescue/files${path ? `?path=${encodeURIComponent(path)}` : ""}`,
+  searchFiles: (q: string, sessionId?: string) =>
+    request<{ paths: string[] }>(
+      `/api/rescue/files/search?q=${encodeURIComponent(q)}${sessionId ? `&sessionId=${encodeURIComponent(sessionId)}` : ""}`,
     ),
-  workspaceFile: (path: string) =>
+  workspaceFiles: (path?: string, sessionId?: string) => {
+    const q = new URLSearchParams();
+    if (path) q.set("path", path);
+    if (sessionId) q.set("sessionId", sessionId);
+    const s = q.toString();
+    return request<{ path: string; entries: { name: string; path: string; dir: boolean; size?: number }[] }>(
+      `/api/rescue/files${s ? `?${s}` : ""}`,
+    );
+  },
+  workspaceFile: (path: string, sessionId?: string) =>
     request<{ path: string; size: number; content: string }>(
-      `/api/rescue/file?path=${encodeURIComponent(path)}`,
+      `/api/rescue/file?path=${encodeURIComponent(path)}${sessionId ? `&sessionId=${encodeURIComponent(sessionId)}` : ""}`,
     ),
+  addWorkspace: (path: string) =>
+    request<{ workspaces: string[] }>("/api/rescue/workspaces", jsonInit("POST", { path })),
+  setWorkspace: (id: string, workspace: string) =>
+    request<RescueSession>(`/api/rescue/sessions/${encodeURIComponent(id)}/workspace`, jsonInit("POST", { workspace })),
   cancel: (id: string) =>
     request<{ ok: boolean }>(`/api/rescue/sessions/${encodeURIComponent(id)}/cancel`, jsonInit("POST", {})),
   setMode: (id: string, mode: string) =>

@@ -16,7 +16,7 @@ import {
   TerminalIcon,
 } from "../components/icons";
 import { TerminalWindow, type TerminalTargetInfo } from "../components/TerminalWindow";
-import { requestDeveloperPassword } from "../elevation";
+import { api } from "../api";
 import { Markdown } from "../pages/chat/Markdown";
 import {
   rescueApi,
@@ -39,7 +39,8 @@ type TimelineItem =
   | { key: string; kind: "thinking"; text: string }
   | { key: string; kind: "tool"; id: string; name: string; args?: string; detail?: string; status: ToolStatus; startedAt?: number; finishedAt?: number }
   | { key: string; kind: "error"; text: string }
-  | { key: string; kind: "compaction"; text: string };
+  | { key: string; kind: "compaction"; text: string }
+  | { key: string; kind: "notice"; text: string };
 
 type AgentRow = { id: string; description: string; type: string; status: string; result?: string };
 type TaskRow = { id: string; command: string; status: string; exitCode: number; startedAt: number; finishedAt: number };
@@ -87,9 +88,20 @@ export function RescueWorkbench() {
   const [rightTab, setRightTab] = useState<"files" | "changes" | "tasks" | "agents">("files");
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [search, setSearch] = useState("");
-  const [showNew, setShowNew] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [attachments, setAttachments] = useState<{ name: string; dataUrl: string }[]>([]);
+  const [activeWorkspace, setActiveWorkspace] = useState("");
+  const [workspaces, setWorkspaces] = useState<string[]>([]);
+  const [workspaceModal, setWorkspaceModal] = useState(false);
+  const [workspaceInput, setWorkspaceInput] = useState("");
+  const [elevateOpen, setElevateOpen] = useState(false);
+  const [elevatePassword, setElevatePassword] = useState("");
+  const [elevateError, setElevateError] = useState<string | null>(null);
+  const [elevateBusy, setElevateBusy] = useState(false);
+  const [renameOpen, setRenameOpen] = useState(false);
+  const [renameValue, setRenameValue] = useState("");
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [diffPath, setDiffPath] = useState<string | null>(null);
   const [slashIndex, setSlashIndex] = useState(0);
   const [slashClosed, setSlashClosed] = useState(false);
   const [mentionItems, setMentionItems] = useState<string[]>([]);
@@ -113,6 +125,8 @@ export function RescueWorkbench() {
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const currentRef = useRef<RescueSession | null>(null);
   currentRef.current = current;
+  const bootstrapRef = useRef<RescueBootstrap | null>(null);
+  bootstrapRef.current = bootstrap;
   const runningRef = useRef(false);
   runningRef.current = !!status?.running;
 
@@ -161,6 +175,23 @@ export function RescueWorkbench() {
           if (event.todos) setTodos(event.todos);
           if (typeof event.planMode === "boolean") setPlanMode(event.planMode);
           if (event.tasks) setTasks(event.tasks);
+          break;
+        case "title_changed":
+        case "title":
+          if (event.title) {
+            setCurrent((c) => (c ? { ...c, title: event.title! } : c));
+            setSessions((prev) => prev.map((s2) => (s2.id === currentRef.current?.id ? { ...s2, title: event.title! } : s2)));
+          }
+          break;
+        case "workspace_changed":
+          if (event.workspace) {
+            setCurrent((c) => (c ? { ...c, workspace: event.workspace } : c));
+            setActiveWorkspace(event.workspace);
+          }
+          break;
+        case "background_task":
+          setTimeline((prev) => [...prev, { key: nk(), kind: "notice", text: `后台任务 ${event.id ?? ""} ${event.status ?? "结束"}${event.command ? `：${event.command}` : ""}` }]);
+          if (currentRef.current) void rescueApi.openSession(currentRef.current.id).then((sess) => setTasks(sess.tasks ?? [])).catch(() => {});
           break;
         case "model_changed":
           if (event.model) setCurrent((c) => (c ? { ...c, model: event.model! } : c));
@@ -242,6 +273,7 @@ export function RescueWorkbench() {
       setTodos(session.todos ?? []);
       setPlanMode(!!session.planMode);
       setTasks(session.tasks ?? []);
+      if (session.workspace) setActiveWorkspace(session.workspace);
       if (session.permissionMode) setDraftMode(session.permissionMode);
       setApproval(session.pendingApproval ?? null);
       setQuestion(session.pendingQuestion ?? null);
@@ -276,12 +308,38 @@ export function RescueWorkbench() {
     }
   }, []);
 
+  const createNewSession = useCallback(async (boot?: RescueBootstrap | null) => {
+    const b = boot ?? bootstrapRef.current;
+    if (!b) return null;
+    const connectionId = b.defaultConnectionId ?? b.connections[0]?.id;
+    if (!connectionId) {
+      setError("没有可用模型账户，请先在面板「账户」中添加");
+      return null;
+    }
+    try {
+      const session = await rescueApi.createSession("新会话", connectionId, null, "ask", activeWorkspace || b.defaultWorkspace || b.workspace);
+      setSessions((prev) => [
+        { id: session.id, title: session.title, model: session.model, createdAt: Date.now(), running: false },
+        ...prev,
+      ]);
+      applySession(session);
+      if (status?.running) await ensureStream(session.id);
+      setTimeout(() => inputRef.current?.focus(), 50);
+      return session;
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "创建会话失败");
+      return null;
+    }
+  }, [activeWorkspace, applySession, ensureStream, status?.running]);
+
   const loadBootstrap = useCallback(async () => {
     try {
       const b = await rescueApi.bootstrap();
       setBootstrap(b);
       setStatus(b.status);
       setSessions(b.sessions);
+      setWorkspaces(b.workspaces ?? [b.workspace]);
+      setActiveWorkspace((prev) => prev || b.defaultWorkspace || b.workspace);
       return b;
     } catch (e) {
       setError(e instanceof Error ? e.message : "加载失败");
@@ -291,13 +349,16 @@ export function RescueWorkbench() {
 
   useEffect(() => {
     void loadBootstrap().then((b) => {
-      if (b && b.sessions.length > 0 && !currentRef.current) {
+      if (!b || currentRef.current) return;
+      if (b.sessions.length > 0) {
         void openSession(b.sessions[0].id);
+      } else if (b.status.running) {
+        void createNewSession(b);
       }
     });
     const timer = window.setInterval(() => void refreshStatus(), 10000);
     return () => window.clearInterval(timer);
-  }, [loadBootstrap, openSession, refreshStatus]);
+  }, [loadBootstrap, openSession, refreshStatus, createNewSession]);
 
   useEffect(() => {
     if (!status?.running) {
@@ -305,21 +366,6 @@ export function RescueWorkbench() {
     }
   }, [status?.running, stopStream]);
 
-  const createSession = async (title: string, connectionId: string, model: string | null, mode: string) => {
-    try {
-      const session = await rescueApi.createSession(title, connectionId, model, mode);
-      setShowNew(false);
-      setSessions((prev) => [
-        { id: session.id, title: session.title, model: session.model, createdAt: Date.now(), running: false },
-        ...prev,
-      ]);
-      applySession(session);
-      await ensureStream(session.id);
-      setTimeout(() => inputRef.current?.focus(), 50);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "创建会话失败");
-    }
-  };
 
   const runCommand = useCallback(
     async (raw: string) => {
@@ -327,7 +373,7 @@ export function RescueWorkbench() {
       const arg = rest.join(" ");
       const cur = currentRef.current;
       if (cmd === "/new" || cmd === "/clear") {
-        setShowNew(true);
+        await createNewSession();
         return true;
       }
       if (cmd === "/status") {
@@ -563,12 +609,19 @@ export function RescueWorkbench() {
   };
 
   const changedFiles = useMemo(() => {
-    const map = new Map<string, string>();
+    const map = new Map<string, { kind: string; diff: string }>();
     for (const item of timeline) {
       if (item.kind === "tool" && (item.name === "Write" || item.name === "Edit")) {
         try {
           const a = JSON.parse(item.args || "{}");
-          if (a.path) map.set(String(a.path), item.name === "Write" ? "写入" : "编辑");
+          if (a.path) {
+            const detail = item.detail ?? "";
+            const idx = detail.indexOf("--- a/");
+            map.set(String(a.path), {
+              kind: item.name === "Write" ? "写入" : "编辑",
+              diff: idx >= 0 ? detail.slice(idx) : "",
+            });
+          }
         } catch {
           // ignore malformed args
         }
@@ -579,7 +632,7 @@ export function RescueWorkbench() {
 
   const loadFiles = useCallback(async (path?: string) => {
     try {
-      const res = await rescueApi.workspaceFiles(path);
+      const res = await rescueApi.workspaceFiles(path, currentRef.current?.id);
       setFileEntries(res.entries);
       setFilePath(res.path);
       setFileError(null);
@@ -590,7 +643,7 @@ export function RescueWorkbench() {
 
   const openPreview = useCallback(async (path: string) => {
     try {
-      const res = await rescueApi.workspaceFile(path);
+      const res = await rescueApi.workspaceFile(path, currentRef.current?.id);
       setOpenFile(res);
       setPreviewMode(true);
       setRightOpen(true);
@@ -602,10 +655,12 @@ export function RescueWorkbench() {
   }, []);
 
   useEffect(() => {
-    if (rightOpen && rightTab === "files" && fileEntries.length === 0) {
+    if (rightOpen && rightTab === "files") {
+      setOpenFile(null);
+      setDiffPath(null);
       void loadFiles();
     }
-  }, [rightOpen, rightTab, fileEntries.length, loadFiles]);
+  }, [rightOpen, rightTab, current?.id, loadFiles]);
 
   const addImages = (files: FileList | File[]) => {
     const list = Array.from(files).filter((f) => f.type.startsWith("image/"));
@@ -625,7 +680,7 @@ export function RescueWorkbench() {
     if (mentionQuery === null) { setMentionItems([]); return; }
     let alive = true;
     const t = setTimeout(() => {
-      void rescueApi.searchFiles(mentionQuery)
+      void rescueApi.searchFiles(mentionQuery, currentRef.current?.id)
         .then((res) => { if (alive) { setMentionItems(res.paths.slice(0, 30)); setMentionIndex(0); } })
         .catch(() => { if (alive) setMentionItems([]); });
     }, 120);
@@ -636,6 +691,26 @@ export function RescueWorkbench() {
     setInput((prev) => prev.replace(/@([^\s@]*)$/, `@${path} `));
     setMentionItems([]);
     inputRef.current?.focus();
+  };
+
+  const doElevate = async () => {
+    if (!elevatePassword || elevateBusy) return;
+    setElevateBusy(true);
+    setElevateError(null);
+    try {
+      await api.elevateDeveloper(elevatePassword);
+      if (currentRef.current) {
+        try { await rescueApi.elevate(currentRef.current.id, elevatePassword); } catch { /* session scope optional */ }
+      }
+      setElevatePassword("");
+      setElevateOpen(false);
+      setSettingsOpen(false);
+      setError(null);
+    } catch (e) {
+      setElevateError(e instanceof Error ? e.message : "验证失败");
+    } finally {
+      setElevateBusy(false);
+    }
   };
 
   const filteredSessions = sessions.filter((s) =>
@@ -658,11 +733,33 @@ export function RescueWorkbench() {
             <ArrowBackIcon size={16} />
           </button>
         </div>
-        <button className="rw-new-chat" disabled={!status?.running} onClick={() => setShowNew(true)}>
+        <button className="rw-new-chat" disabled={!status?.running} onClick={() => void createNewSession()}>
           <AddIcon size={16} /> 新建会话
         </button>
         <div className="rw-search">
           <input placeholder="搜索会话" value={search} onChange={(e) => setSearch(e.target.value)} />
+        </div>
+        <div className="rw-group-title">项目 / 工作区</div>
+        <div className="rw-workspace-row">
+          <select
+            className="rw-workspace-select"
+            value={activeWorkspace}
+            title="当前工作区"
+            onChange={(e) => {
+              const next = e.target.value;
+              setActiveWorkspace(next);
+              if (current) {
+                void rescueApi.setWorkspace(current.id, next)
+                  .then((sess) => setCurrent((c) => (c ? { ...c, workspace: sess.workspace } : c)))
+                  .catch((err) => setError(err instanceof Error ? err.message : "切换工作区失败"));
+              }
+            }}
+          >
+            {Array.from(new Set([...(workspaces.length ? workspaces : []), activeWorkspace].filter(Boolean))).map((w) => (
+              <option key={w} value={w}>{w}</option>
+            ))}
+          </select>
+          <button className="rw-icon-btn" title="添加工作区" onClick={() => { setWorkspaceInput(""); setWorkspaceModal(true); }}>＋</button>
         </div>
         <div className="rw-group-title">会话</div>
         <div className="rw-session-list">
@@ -720,7 +817,7 @@ export function RescueWorkbench() {
           </button>
           {menuOpen && current && (
             <div className="rw-menu" onMouseLeave={() => setMenuOpen(false)}>
-              <button onClick={() => { const t = window.prompt("重命名会话", current.title); if (t) void rescueApi.renameSession(current.id, t).then(applySession); setMenuOpen(false); }}>
+              <button onClick={() => { setRenameValue(current.title); setRenameOpen(true); setMenuOpen(false); }}>
                 重命名
               </button>
               <button onClick={() => { void rescueApi.undo(current.id).then(applySession); setMenuOpen(false); }}>撤销上一条</button>
@@ -728,7 +825,7 @@ export function RescueWorkbench() {
                 分叉
               </button>
               <button onClick={() => { void runCommand("/export"); setMenuOpen(false); }}>导出 Markdown</button>
-              <button className="danger" onClick={() => { if (window.confirm("删除当前会话？")) void rescueApi.deleteSession(current.id).then(() => { setSessions((p) => p.filter((s) => s.id !== current.id)); stopStream(); setCurrent(null); setTimeline([]); }); setMenuOpen(false); }}>
+              <button className="danger" onClick={() => { setDeleteOpen(true); setMenuOpen(false); }}>
                 删除
               </button>
             </div>
@@ -1048,7 +1145,7 @@ export function RescueWorkbench() {
             <div className="rw-error">
               <span>{error}</span>
               {error.includes("developer_elevation_required") && (
-                <button className="rw-btn" onClick={() => void requestDeveloperPassword().then((ok) => ok && window.location.reload())}>提权</button>
+                <button className="rw-btn" onClick={() => { setElevatePassword(""); setElevateError(null); setElevateOpen(true); }}>提权</button>
               )}
               <button className="rw-icon-btn" onClick={() => setError(null)}><CloseIcon size={14} /></button>
             </div>
@@ -1109,9 +1206,9 @@ export function RescueWorkbench() {
                         <span className="rw-mono">/{filePath}</span>
                       </div>
                       <div className="rw-right-section-title">可打开</div>
-                      {changedFiles.length > 0 ? changedFiles.map(([path, kind]) => (
-                        <button key={path} className="rw-file-row clickable" onClick={() => void openPreview(path)}>
-                          <span className="rw-tag">{kind}</span><span className="rw-mono">{path}</span>
+                      {changedFiles.length > 0 ? changedFiles.map(([path, info]) => (
+                        <button key={path} className="rw-file-row clickable" onClick={() => { setDiffPath(path); setOpenFile(null); setRightTab("changes"); }}>
+                          <span className="rw-tag">{info.kind}</span><span className="rw-mono">{path}</span>
                         </button>
                       )) : <div className="rw-empty-small">本轮暂无改动文件</div>}
                       <div className="rw-right-section-title">文件</div>
@@ -1133,10 +1230,17 @@ export function RescueWorkbench() {
               )}
               {rightTab === "changes" && (
                 changedFiles.length === 0 ? <div className="rw-empty-small">本轮还没有文件改动</div> :
-                changedFiles.map(([path, kind]) => (
-                  <button key={path} className="rw-file-row clickable" onClick={() => void openPreview(path)}>
-                    <span className="rw-tag">{kind}</span><span className="rw-mono">{path}</span>
-                  </button>
+                changedFiles.map(([path, info]) => (
+                  <div key={path} className="rw-change-block">
+                    <button className="rw-file-row clickable" onClick={() => setDiffPath(diffPath === path ? null : path)}>
+                      <span className="rw-tag">{info.kind}</span><span className="rw-mono">{path}</span>
+                    </button>
+                    {diffPath === path && (
+                      info.diff
+                        ? <DiffPre text={info.diff} />
+                        : <div className="rw-empty-small">该工具没有附带 diff（可能是新建文件或旧会话）</div>
+                    )}
+                  </div>
                 ))
               )}
               {rightTab === "tasks" && (
@@ -1162,19 +1266,6 @@ export function RescueWorkbench() {
           </aside>
         </>
       )}
-
-      <RwModal open={showNew} title="新建会话" onClose={() => setShowNew(false)}>
-        {bootstrap ? (
-          <NewSessionForm
-            bootstrap={bootstrap}
-            initialMode={draftMode}
-            onCancel={() => setShowNew(false)}
-            onCreate={(t, c, m, mode) => void createSession(t, c, m, mode)}
-          />
-        ) : (
-          <div>正在读取可用模型账户…</div>
-        )}
-      </RwModal>
 
       <RwModal open={diagOpen} title="诊断、日志与检查点" onClose={() => setDiagOpen(false)} wide>
         <div className="rw-diag">
@@ -1207,7 +1298,7 @@ export function RescueWorkbench() {
       <RwModal open={settingsOpen} title="设置与授权" onClose={() => setSettingsOpen(false)}>
         <div className="rw-settings">
           <p>开发者授权（15 分钟有效）解锁实例管理与面板功能工具；密码只提交给面板验证，不进入模型上下文。</p>
-          <button className="rw-btn primary" onClick={() => void requestDeveloperPassword().then((ok) => ok && setSettingsOpen(false))}>
+          <button className="rw-btn primary" onClick={() => { setElevatePassword(""); setElevateError(null); setElevateOpen(true); }}>
             输入开发者密码提权
           </button>
           <hr />
@@ -1217,8 +1308,88 @@ export function RescueWorkbench() {
         </div>
       </RwModal>
 
+      <RwModal open={workspaceModal} title="添加工作区" onClose={() => setWorkspaceModal(false)}>
+        <div className="rw-form">
+          <label>工作区目录<span className="rw-mono" style={{ marginTop: 4 }}>例如 /data 或 /data/HDSL-WEB</span>
+            <input className="rw-input" value={workspaceInput} onChange={(e) => setWorkspaceInput(e.target.value)} placeholder="/data" />
+          </label>
+          <div className="rw-form-actions">
+            <button className="rw-btn" onClick={() => setWorkspaceModal(false)}>取消</button>
+            <button className="rw-btn primary" disabled={!workspaceInput.trim()} onClick={() => {
+              void rescueApi.addWorkspace(workspaceInput.trim()).then((res) => {
+                setWorkspaces(res.workspaces);
+                setActiveWorkspace(workspaceInput.trim());
+                setWorkspaceModal(false);
+              }).catch((err) => setError(err instanceof Error ? err.message : "添加工作区失败"));
+            }}>添加</button>
+          </div>
+        </div>
+      </RwModal>
+
+      <RwModal open={renameOpen} title="重命名会话" onClose={() => setRenameOpen(false)}>
+        <div className="rw-form">
+          <input className="rw-input" value={renameValue} onChange={(e) => setRenameValue(e.target.value)} autoFocus />
+          <div className="rw-form-actions">
+            <button className="rw-btn" onClick={() => setRenameOpen(false)}>取消</button>
+            <button className="rw-btn primary" disabled={!renameValue.trim()} onClick={() => {
+              if (current) void rescueApi.renameSession(current.id, renameValue.trim()).then((sess) => {
+                setCurrent((c) => (c ? { ...c, title: sess.title } : c));
+                setSessions((prev) => prev.map((it) => (it.id === sess.id ? { ...it, title: sess.title } : it)));
+              }).catch((err) => setError(String(err)));
+              setRenameOpen(false);
+            }}>保存</button>
+          </div>
+        </div>
+      </RwModal>
+
+      <RwModal open={deleteOpen} title="删除会话" onClose={() => setDeleteOpen(false)}>
+        <div className="rw-form">
+          <div>确定删除会话「{current?.title}」？删除后无法恢复。</div>
+          <div className="rw-form-actions">
+            <button className="rw-btn" onClick={() => setDeleteOpen(false)}>取消</button>
+            <button className="rw-btn danger" onClick={() => {
+              if (current) void rescueApi.deleteSession(current.id).then(() => {
+                setSessions((prev) => prev.filter((it) => it.id !== current.id));
+                stopStream();
+                setCurrent(null);
+                setTimeline([]);
+              });
+              setDeleteOpen(false);
+            }}>删除</button>
+          </div>
+        </div>
+      </RwModal>
+
+      <RwModal open={elevateOpen} title="开发者授权" onClose={() => setElevateOpen(false)}>
+        <div className="rw-form">
+          <div className="rw-empty-small" style={{ padding: 0 }}>解锁面板实例管理 scope 与开发者守卫，15 分钟有效；密码仅提交面板验证。</div>
+          <input className="rw-input" type="password" autoFocus placeholder="开发者密码" value={elevatePassword}
+            onChange={(e) => setElevatePassword(e.target.value)}
+            onKeyDown={(e) => { if (e.key === "Enter") void doElevate(); }} />
+          {elevateError && <div className="rw-form-warn" style={{ color: "var(--rw-danger)" }}>{elevateError}</div>}
+          <div className="rw-form-actions">
+            <button className="rw-btn" onClick={() => setElevateOpen(false)}>取消</button>
+            <button className="rw-btn primary" disabled={!elevatePassword || elevateBusy} onClick={() => void doElevate()}>
+              {elevateBusy ? "验证中…" : "解锁"}
+            </button>
+          </div>
+        </div>
+      </RwModal>
+
       <TerminalWindow target={terminalTarget} onClose={() => setTerminalTarget(null)} />
     </div>
+  );
+}
+
+function DiffPre({ text }: { text: string }) {
+  return (
+    <pre className="rw-diff-pre">
+      {text.split("\n").map((line, i) => (
+        <div key={i} className={`rw-diff-line${line.startsWith("+") && !line.startsWith("+++") ? " add" : line.startsWith("-") && !line.startsWith("---") ? " del" : line.startsWith("@@") ? " hunk" : ""}`}>
+          {line || " "}
+        </div>
+      ))}
+    </pre>
   );
 }
 
@@ -1244,55 +1415,6 @@ function RwModal({
           <button className="rw-icon-btn" onClick={onClose}><CloseIcon size={16} /></button>
         </div>
         <div className="rw-modal-body">{children}</div>
-      </div>
-    </div>
-  );
-}
-
-function NewSessionForm({
-  bootstrap,
-  initialMode,
-  onCancel,
-  onCreate,
-}: {
-  bootstrap: RescueBootstrap;
-  initialMode: string;
-  onCancel: () => void;
-  onCreate: (title: string, connectionId: string, model: string | null, mode: string) => void;
-}) {
-  const connections = bootstrap.connections;
-  const [connectionId, setConnectionId] = useState(bootstrap.defaultConnectionId ?? connections[0]?.id ?? "");
-  const [title, setTitle] = useState("");
-  const [mode, setMode] = useState(initialMode || "ask");
-  const selected = connections.find((c) => c.id === connectionId);
-  const [model, setModel] = useState(selected?.defaultModel ?? "");
-  useEffect(() => setModel(connections.find((c) => c.id === connectionId)?.defaultModel ?? ""), [connectionId]);
-  if (connections.length === 0) {
-    return (
-      <div className="rw-form-warn">
-        没有可用模型账户，请先在面板
-        <a href={withBase("/accounts")} style={{ textDecoration: "underline", marginLeft: 4 }}>账户</a>
-        添加。
-      </div>
-    );
-  }
-  return (
-    <div className="rw-form">
-      <label>会话标题<input className="rw-input" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="如：修 Pi 启动" /></label>
-      <label>模型账户<select className="rw-input" value={connectionId} onChange={(e) => setConnectionId(e.target.value)}>
-        {connections.map((c) => <option key={c.id} value={c.id}>{c.displayName}（{c.protocol} · {c.maskedKey}）</option>)}
-      </select></label>
-      <label>模型<input className="rw-input" list="rw-models" value={model} onChange={(e) => setModel(e.target.value)} placeholder={selected?.defaultModel ?? "跟随账户"} />
-        <datalist id="rw-models">{(selected?.models ?? []).map((m) => <option key={m} value={m} />)}</datalist>
-      </label>
-      <label>权限模式<select className="rw-input" value={mode} onChange={(e) => setMode(e.target.value)}>
-        <option value="ask">逐项确认</option>
-        <option value="auto_edit">必要时询问</option>
-        <option value="yolo">完全自动</option>
-      </select></label>
-      <div className="rw-form-actions">
-        <button className="rw-btn" onClick={onCancel}>取消</button>
-        <button className="rw-btn primary" onClick={() => onCreate(title.trim() || "新会话", connectionId, model.trim() || null, mode)}>创建</button>
       </div>
     </div>
   );
@@ -1387,6 +1509,9 @@ function TimelineRow({ item, compact }: { item: TimelineItem; compact?: boolean 
   if (item.kind === "compaction") {
     return <div className="rw-compaction"><InfoIcon size={14} /> 上下文已压缩：{item.text}</div>;
   }
+  if (item.kind === "notice") {
+    return <div className="rw-compaction"><InfoIcon size={14} /> {item.text}</div>;
+  }
   return <ToolCard item={item} />;
 }
 
@@ -1435,7 +1560,16 @@ function ToolCard({ item }: { item: Extract<TimelineItem, { kind: "tool" }> }) {
           {item.detail && (
             <>
               <div className="rw-tool-output-label">输出 {secs > 0 ? `· ${secs}s` : ""}</div>
-              <pre className="rw-tool-pre">{item.detail}</pre>
+              {(() => {
+                const idx = item.detail.indexOf("--- a/");
+                if (idx < 0) return <pre className="rw-tool-pre">{item.detail}</pre>;
+                return (
+                  <>
+                    {idx > 0 && <pre className="rw-tool-pre">{item.detail.slice(0, idx).trim()}</pre>}
+                    <DiffPre text={item.detail.slice(idx)} />
+                  </>
+                );
+              })()}
             </>
           )}
         </div>

@@ -49,6 +49,11 @@ public final class BackgroundTasks {
 
     private final Map<String, Task> tasks = new ConcurrentHashMap<>();
     private final AtomicInteger seq = new AtomicInteger();
+    private volatile java.util.function.Consumer<Task> onFinished;
+
+    public void setOnFinished(@Nullable java.util.function.Consumer<Task> listener) {
+        this.onFinished = listener;
+    }
 
     public Task start(String command, Path cwd, long timeoutSeconds) throws IOException {
         return start(command, cwd, timeoutSeconds, null);
@@ -109,6 +114,10 @@ public final class BackgroundTasks {
                 task.status = "stopped";
             } finally {
                 task.finishedAt = System.currentTimeMillis();
+                java.util.function.Consumer<Task> cb = onFinished;
+                if (cb != null && !"stopped".equals(task.status)) {
+                    try { cb.accept(task); } catch (RuntimeException ignored) { }
+                }
             }
         }, "rescue-task-wait-" + id);
         waiter.setDaemon(true);

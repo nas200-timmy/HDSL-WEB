@@ -60,6 +60,7 @@ public final class WriteFileTool implements Tool {
         }
         String mode = ToolSupport.str(args, "mode");
         boolean append = "append".equalsIgnoreCase(mode);
+        boolean allowDiff = true;
         Path file = ctx.resolve(raw);
         if (!org.hdsl.rescue.core.AgentAccess.canWrite(file)) {
             throw new ToolException("当前 agent 身份（uid " + org.hdsl.rescue.core.AgentAccess.agentUid()
@@ -67,6 +68,10 @@ public final class WriteFileTool implements Tool {
         }
 
         String backupNote = "";
+        String oldText = "";
+        if (Files.exists(file)) {
+            try { oldText = Files.readString(file, StandardCharsets.UTF_8); } catch (Exception ignored) {}
+        }
         if (Files.exists(file) && !append) {
             Path backup = Checkpoints.backup(ctx.workspace(), file);
             backupNote = backup == null ? "" : "\nprevious content backed up to " + backup;
@@ -81,6 +86,9 @@ public final class WriteFileTool implements Tool {
             Files.writeString(file, content, StandardCharsets.UTF_8,
                     StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING);
         }
-        return "wrote " + Files.size(file) + " bytes to " + file + backupNote;
+        String newText = append ? oldText + content : content;
+        String diff = allowDiff ? org.hdsl.rescue.core.DiffUtil.unified(raw, oldText, newText) : "";
+        return "wrote " + Files.size(file) + " bytes to " + file + backupNote
+                + (diff.isBlank() ? "" : "\n" + diff);
     }
 }

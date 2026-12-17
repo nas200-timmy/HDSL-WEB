@@ -91,6 +91,7 @@ public final class RescueService {
     private final Path policyFile;
     private final Path launchLog;
     private final Path auditLog;
+    private final Path workspacesFile;
     private volatile boolean enabled;
     private volatile boolean running;
     private volatile long acknowledgedAt;
@@ -106,6 +107,7 @@ public final class RescueService {
         this.policyFile = rescueDir.resolve("policy.json");
         this.launchLog = rescueDir.resolve("launch.log");
         this.auditLog = rescueDir.resolve("audit.jsonl");
+        this.workspacesFile = rescueDir.resolve("workspaces.json");
         loadPolicy();
     }
 
@@ -272,6 +274,8 @@ public final class RescueService {
         final List<Message> history = new CopyOnWriteArrayList<>();
         volatile ModelConnection connection;
         volatile String connectionId;
+        volatile Path workspace;
+        volatile boolean titleAuto;
         volatile PermissionMode mode;
         volatile PermissionGate activeGate;
         final ApprovalBroker approvals = new ApprovalBroker();
@@ -319,6 +323,11 @@ public final class RescueService {
     /// Creates a session and returns its bootstrap record.
     public JsonObject createSession(String title, String connectionId, @Nullable String modelOverride,
                                     String permissionMode) {
+        return createSession(title, connectionId, modelOverride, permissionMode, null);
+    }
+
+    public JsonObject createSession(String title, String connectionId, @Nullable String modelOverride,
+                                    String permissionMode, @Nullable String workspacePath) {
         if (!isRunning()) {
             throw new IllegalStateException("rescue_not_running: 应急 Agent 未启动，请先在实例列表中启动它");
         }
@@ -329,11 +338,19 @@ public final class RescueService {
                             + "请在面板「账户」中设置默认模型，或在新建会话时指定模型");
         }
         PermissionMode mode = PermissionMode.parse(permissionMode, PermissionMode.ASK);
+        boolean auto = title == null || title.isBlank() || "rescue".equals(title) || "新会话".equals(title);
+        String realTitle = auto ? "新会话" : title.trim();
+        Path ws = resolveWorkspacePath(workspacePath);
         try {
-            String id = store.create(title, connection.model(), mode.id(),
-                    java.util.Map.of("connectionId", connectionId));
-            RescueSession session = new RescueSession(id, title, connection, mode, Set.of(), 0);
+            java.util.Map<String, String> extra = new java.util.HashMap<>();
+            extra.put("connectionId", connectionId);
+            extra.put("workspace", ws.toString());
+            String id = store.create(realTitle, connection.model(), mode.id(), extra);
+            RescueSession session = new RescueSession(id, realTitle, connection, mode, Set.of(), 0);
             session.connectionId = connectionId;
+            session.workspace = ws;
+            session.titleAuto = auto;
+            installTaskListener(session);
             sessions.put(id, session);
             return sessionBootstrap(session);
         } catch (IOException e) {
@@ -353,7 +370,9 @@ public final class RescueService {
             if (meta == null) {
                 return null;
             }
-            String title = meta.has("title") ? meta.get("title").getAsString() : "rescue";
+            String title = meta.has("title") ? meta.get("title").getAsString() : "新会话";
+            String savedTitle = store.lastTitle(id);
+            if (savedTitle != null && !savedTitle.isBlank()) title = savedTitle;
             String model = meta.has("model") ? meta.get("model").getAsString() : "";
             String modeId = store.lastPermissionMode(id);
             if (modeId == null || modeId.isBlank()) {
@@ -380,6 +399,10 @@ public final class RescueService {
             RescueSession session = new RescueSession(id, title, connection,
                     PermissionMode.parse(modeId, PermissionMode.ASK), Set.of(), 0);
             session.connectionId = connectionId;
+            String wsMeta = meta.has("workspace") ? meta.get("workspace").getAsString() : null;
+            session.workspace = resolveWorkspacePath(wsMeta);
+            session.titleAuto = "新会话".equals(title) || "rescue".equals(title);
+            installTaskListener(session);
             session.history.addAll(store.load(id));
             session.lastAccessAt = System.currentTimeMillis();
             evictIdleSessionsIfNeeded();
@@ -420,6 +443,7 @@ public final class RescueService {
         o.addProperty("title", session.title);
         o.addProperty("model", session.connection.model());
         if (session.connectionId != null) o.addProperty("connectionId", session.connectionId);
+        o.addProperty("workspace", (session.workspace == null ? workspace : session.workspace).toString());
         o.addProperty("protocol", session.connection.protocol());
         o.addProperty("baseUrl", session.connection.base());
         o.addProperty("permissionMode", session.permissionModeId);
@@ -547,8 +571,10 @@ public final class RescueService {
             for (var tool : extraTools.all()) {
                 registry.register(tool);
             }
+            Path ws = session.workspace == null ? workspace : session.workspace;
             PermissionGate gate = new PermissionGate(session.mode, session.activeScopes(),
-                    panelJarPath, ProcessHandle.current().pid(), workspace);
+                    panelJarPath, ProcessHandle.current().pid(), ws);
+            installTaskListener(session);
             session.runtime.setEventSink(ev -> broadcast(session, ev));
             session.runtime.setSubagents(new SubagentRunner() {
                 @Override
@@ -556,11 +582,12 @@ public final class RescueService {
                     return runSubagent(session, description, subagentType, prompt);
                 }
             });
-            ToolContext context = new DefaultToolContext(workspace, session.cancelled::get, session.runtime,
+            ToolContext context = new DefaultToolContext(ws, session.cancelled::get, session.runtime,
                     argv -> org.jackhuang.hmcl.util.platform.Privileges.asAgent(argv),
                     env -> org.jackhuang.hmcl.util.platform.Privileges.prepareDroppedChildEnvironment(env));
+            maybeAutoCompact(session);
             AgentLoop loop = new AgentLoop(registry, context, gate, session.approvals,
-                    session.cancelled::get, session.sessionAllowed, systemPrompt(), session.injections);
+                    session.cancelled::get, session.sessionAllowed, systemPrompt(ws), session.injections);
 
             String stopReason = loop.runTurn(historyView(session), session.connection,
                     new EventAdapter(session));
@@ -574,6 +601,7 @@ public final class RescueService {
             session.running.set(false);
         }
         persistTail(session, baseSize);
+        maybeAutoTitle(session);
         QueuedPrompt next = session.queued.poll();
         if (next != null && isRunning() && session.running.compareAndSet(false, true)) {
             session.cancelled.set(false);
@@ -611,7 +639,7 @@ public final class RescueService {
     /// The system instruction sent on every model call (never persisted into
     /// the session history). Without this the model saw tools but knew nothing
     /// about the panel, the workspace layout, or the safety rules.
-    private String systemPrompt() {
+    private String systemPrompt(Path ws) {
         String lines = "- 先只读诊断（panel_status / panel_self_check / panel_logs / panel_diagnose_instance / Glob / Grep / Read），"
                 + "确认真实原因再动手；不要猜测文件内容。\n"
                 + "- 修改配置或源码前先用 Read 读取目标；Write / Edit 会自动备份，"
@@ -624,7 +652,8 @@ public final class RescueService {
                 + "- 回答用简洁中文，说明你看到的事实、做了什么、结果如何。";
         return "你是 HDSL-web 面板内置的应急修复 Agent（Rescue），面板框架内嵌的纯 Java 最后手段。\n"
                 + "当前时间: " + Instant.now() + "\n"
-                + "数据目录（工作区根，文件工具限制在此目录内）: " + workspace + "\n"
+                + "数据目录: " + workspace + "\n"
+                + "当前会话工作区（文件工具限制在此目录内）: " + ws + "\n"
                 + "面板进程 PID: " + ProcessHandle.current().pid()
                 + (panelJarPath != null ? "，运行中的 jar: " + panelJarPath : "") + "\n"
                 + "常见目录: <data>/hdsl/instances（dsh 实例）、<data>/brands/<brand>/instances（品牌实例）、"
@@ -973,9 +1002,10 @@ public final class RescueService {
     public JsonObject renameSession(String id, String title) {
         RescueSession session = sessions.get(id);
         if (session == null) throw new IllegalArgumentException("会话不存在: " + id);
-        String next = title == null || title.isBlank() ? "rescue" : title.trim();
+        String next = title == null || title.isBlank() ? "新会话" : title.trim();
         if (next.length() > 200) next = next.substring(0, 200);
         session.title = next;
+        session.titleAuto = false;
         try {
             org.hdsl.rescue.core.Message m = null;
             store.append(id, event("title", "title", next));
@@ -1043,6 +1073,28 @@ public final class RescueService {
         RescueSession session = sessions.get(id);
         if (session == null) throw new IllegalArgumentException("会话不存在: " + id);
         if (session.running.get()) throw new IllegalStateException("回合进行中，无法压缩上下文");
+        doCompact(session, instruction);
+        return sessionBootstrap(session);
+    }
+
+    /// Auto-compacts when the conversation exceeds roughly 240k characters
+    /// (~60k tokens) so long-running sessions stay within model context.
+    private void maybeAutoCompact(RescueSession session) {
+        int chars = 0;
+        for (Message m : session.history) {
+            chars += m.content() == null ? 0 : m.content().length();
+            for (ToolCall c : m.calls()) chars += c.argumentsJson() == null ? 0 : c.argumentsJson().length();
+        }
+        if (chars > 240_000) {
+            try {
+                doCompact(session, "自动压缩：保留已完成事实、关键文件路径与未决事项");
+            } catch (Exception e) {
+                LOG.warning("Auto compaction failed for " + session.id + ": " + e.getMessage());
+            }
+        }
+    }
+
+    private void doCompact(RescueSession session, @Nullable String instruction) {
         List<Message> snapshot = new ArrayList<>(session.history);
         String summary;
         try {
@@ -1065,10 +1117,6 @@ public final class RescueService {
         }
         JsonObject ev = event("compaction", "summary", summary);
         broadcast(session, ev);
-        try {
-            store.append(id, ev);
-        } catch (IOException ignored) {
-        }
         List<Message> kept = new ArrayList<>();
         kept.add(Message.user("[历史上下文压缩摘要]\n" + summary));
         int keepTail = Math.min(4, snapshot.size());
@@ -1079,6 +1127,167 @@ public final class RescueService {
             session.history.clear();
             session.history.addAll(kept);
         }
+        try {
+            JsonObject meta = store.meta(idOf(session));
+            if (meta == null) meta = new JsonObject();
+            meta.addProperty("title", session.title);
+            meta.addProperty("model", session.connection.model());
+            meta.addProperty("permissionMode", session.mode.id());
+            if (session.connectionId != null) meta.addProperty("connectionId", session.connectionId);
+            if (session.workspace != null) meta.addProperty("workspace", session.workspace.toString());
+            store.rewrite(idOf(session), meta, kept);
+        } catch (IOException e) {
+            LOG.warning("Could not rewrite compacted session " + session.id + ": " + e.getMessage());
+        }
+    }
+
+    private static String idOf(RescueSession session) {
+        return session.id;
+    }
+
+    /// Generates a short auto title after the first turn, from the first user
+    /// prompt (short deterministic fallback first, then the model if available).
+    private void maybeAutoTitle(RescueSession session) {
+        if (!session.titleAuto) return;
+        String firstUser = null;
+        for (Message m : session.history) {
+            if (m.role() == Message.Role.USER && m.content() != null && !m.content().isBlank()) {
+                firstUser = m.content().strip();
+                break;
+            }
+        }
+        if (firstUser == null) return;
+        String fallback = firstUser.replaceAll("\s+", " ");
+        if (fallback.length() > 28) fallback = fallback.substring(0, 28) + "…";
+        session.title = fallback;
+        session.titleAuto = false;
+        JsonObject titleEv = event("title_changed", "title", fallback);
+        broadcast(session, titleEv);
+        try { store.append(session.id, event("title", "title", fallback)); } catch (IOException ignored) {}
+        // Try a model-generated concise title asynchronously; keep fallback on failure.
+        final String titlePrompt = firstUser.length() > 1200 ? firstUser.substring(0, 1200) : firstUser;
+        executor.submit(() -> {
+            try {
+                StringBuilder out = new StringBuilder();
+                StreamHandler h = new StreamHandler() {
+                    @Override public void onTextDelta(String text) { out.append(text); }
+                    @Override public void onToolCall(ToolCall call) { }
+                    @Override public void onDone(@Nullable Long in, @Nullable Long outT) { }
+                    @Override public void onError(String message) { }
+                };
+                List<Message> req = List.of(
+                        Message.system("用不超过 20 个字符的简洁中文为以下对话生成标题，只输出标题，不要引号。"),
+                        Message.user(titlePrompt));
+                ModelClients.forConnection(session.connection).streamChat(session.connection, req, List.of(), h);
+                String generated = out.toString().replaceAll("[\\r\\n]+", " ")
+                        .replaceAll("^[\"'「]|[\"'」]$", "").strip();
+                if (generated.length() > 40) generated = generated.substring(0, 40);
+                if (!generated.isBlank()) {
+                    session.title = generated;
+                    broadcast(session, event("title_changed", "title", generated));
+                    try { store.append(session.id, event("title", "title", generated)); } catch (IOException ignored) {}
+                }
+            } catch (Exception ignored) {
+            }
+        });
+    }
+
+    // ------------------------------------------------------------- workspaces
+
+    public Path sessionWorkspace(@Nullable String sessionId) {
+        if (sessionId != null && !sessionId.isBlank()) {
+            RescueSession s = sessions.get(sessionId);
+            if (s == null) { openSession(sessionId); s = sessions.get(sessionId); }
+            if (s != null && s.workspace != null) return s.workspace;
+        }
+        return workspace;
+    }
+
+    private Path resolveWorkspacePath(@Nullable String raw) {
+        if (raw == null || raw.isBlank()) return workspace;
+        try {
+            Path p = Path.of(raw).toAbsolutePath().normalize();
+            if (Files.isDirectory(p) && org.hdsl.rescue.core.PermissionGate.secretMarker(p.toString()) == null) {
+                return p;
+            }
+        } catch (RuntimeException ignored) {
+        }
+        return workspace;
+    }
+
+    public synchronized JsonArray workspaces() {
+        JsonArray out = new JsonArray();
+        out.add(workspace.toString());
+        try {
+            if (Files.isRegularFile(workspacesFile)) {
+                var arr = JsonParser.parseString(Files.readString(workspacesFile,
+                        java.nio.charset.StandardCharsets.UTF_8)).getAsJsonArray();
+                for (var el : arr) {
+                    if (el.isJsonPrimitive()) {
+                        String p = el.getAsString();
+                        if (!p.equals(workspace.toString()) && Files.isDirectory(Path.of(p))) out.add(p);
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return out;
+    }
+
+    public synchronized JsonArray addWorkspace(String raw) {
+        Path p = resolveWorkspacePath(raw == null ? "" : raw.trim());
+        if (raw == null || raw.isBlank() || !p.toString().equals(Path.of(raw.trim()).toAbsolutePath().normalize().toString())) {
+            throw new IllegalArgumentException("目录不存在或不可访问: " + raw);
+        }
+        JsonArray current = workspaces();
+        boolean exists = false;
+        for (var el : current) if (el.getAsString().equals(p.toString())) exists = true;
+        if (!exists) current.add(p.toString());
+        try {
+            Files.createDirectories(workspacesFile.getParent());
+            Files.writeString(workspacesFile, GSON.toJson(current), java.nio.charset.StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            throw new IllegalStateException("无法保存工作区: " + e.getMessage(), e);
+        }
+        return current;
+    }
+
+    // ------------------------------------------------------------- background wake
+
+    private void installTaskListener(RescueSession session) {
+        session.runtime.tasks().setOnFinished(task -> executor.submit(() -> onTaskFinished(session, task)));
+    }
+
+    private void onTaskFinished(RescueSession session, org.hdsl.rescue.core.BackgroundTasks.Task task) {
+        String text = "[后台任务完成] task_id=" + task.id + " status=" + task.status
+                + " exitCode=" + task.exitCode + "\ncommand: " + task.command
+                + "\noutput:\n" + session.runtime.tasks().output(task.id);
+        JsonObject ev = event("background_task", "id", task.id);
+        ev.addProperty("status", task.status);
+        ev.addProperty("exitCode", task.exitCode);
+        ev.addProperty("command", task.command);
+        broadcast(session, ev);
+        if (!isRunning()) return;
+        if (session.running.get()) {
+            session.injections.add(Message.user(text));
+            return;
+        }
+        if (session.running.compareAndSet(false, true)) {
+            session.cancelled.set(false);
+            executor.submit(() -> runTurn(session, text, null));
+        }
+    }
+
+    /// Updates the session workspace path for future turns.
+    public JsonObject setWorkspace(String id, String path) {
+        RescueSession session = sessions.get(id);
+        if (session == null) throw new IllegalArgumentException("会话不存在: " + id);
+        if (session.running.get()) throw new IllegalStateException("回合进行中，无法切换工作区");
+        session.workspace = resolveWorkspacePath(path);
+        broadcast(session, event("workspace_changed", "workspace", session.workspace.toString()));
+        try {
+            store.append(id, event("workspace_changed", "workspace", session.workspace.toString()));
+        } catch (IOException ignored) {}
         return sessionBootstrap(session);
     }
 

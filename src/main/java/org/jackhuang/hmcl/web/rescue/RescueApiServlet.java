@@ -120,22 +120,25 @@ public final class RescueApiServlet extends HttpServlet {
                 out.addProperty("defaultConnectionId", RescueConnections.defaultConnectionId());
                 out.add("sessions", service.listSessions());
                 out.addProperty("workspace", service.workspace().toString());
+                out.add("workspaces", service.workspaces());
+                out.addProperty("defaultWorkspace", service.workspace().toString());
+                out.add("defaults", defaultSessionDefaults());
                 out.addProperty("dataDir", service.dataDir().toString());
                 out.add("status", service.status());
                 send(resp, out);
                 return;
             }
             if (path.equals("/files/search")) {
-                send(resp, searchWorkspaceFiles(req.getParameter("q")));
+                send(resp, searchWorkspaceFiles(req.getParameter("q"), req.getParameter("sessionId")));
                 return;
             }
             if (path.equals("/files")) {
                 String rel = req.getParameter("path");
-                send(resp, workspaceFiles(rel));
+                send(resp, workspaceFiles(rel, req.getParameter("sessionId")));
                 return;
             }
             if (path.equals("/file")) {
-                send(resp, workspaceFile(req.getParameter("path")));
+                send(resp, workspaceFile(req.getParameter("path"), req.getParameter("sessionId")));
                 return;
             }
             if (path.equals("/connections")) {
@@ -196,6 +199,14 @@ public final class RescueApiServlet extends HttpServlet {
                 openTerminal(req, resp);
                 return;
             }
+            if (path.equals("/workspaces")) {
+                JsonObject body = body(req);
+                JsonArray list = service.addWorkspace(require(body, "path"));
+                JsonObject out = new JsonObject();
+                out.add("workspaces", list);
+                send(resp, out);
+                return;
+            }
             if (path.equals("/checkpoints/restore")) {
                 JsonObject body = body(req);
                 service.restoreCheckpoint(str(body, "sessionId"), require(body, "file"));
@@ -205,8 +216,10 @@ public final class RescueApiServlet extends HttpServlet {
             if (path.equals("/sessions")) {
                 JsonObject body = body(req);
                 JsonObject session = service.createSession(
-                        str(body, "title"), require(body, "connectionId"),
-                        str(body, "model"), str(body, "permissionMode"));
+                        str(body, "title"), str(body, "connectionId") == null || str(body, "connectionId").isBlank()
+                                ? java.util.Objects.toString(RescueConnections.defaultConnectionId(), "")
+                                : str(body, "connectionId"),
+                        str(body, "model"), str(body, "permissionMode"), str(body, "workspace"));
                 send(resp, session);
                 return;
             }
@@ -262,6 +275,7 @@ public final class RescueApiServlet extends HttpServlet {
                         send(resp, ok());
                     }
                     case "model" -> send(resp, service.setModel(id, str(body, "connectionId"), str(body, "model")));
+                    case "workspace" -> send(resp, service.setWorkspace(id, require(body, "workspace")));
                     case "rename" -> send(resp, service.renameSession(id, require(body, "title")));
                     case "fork" -> send(resp, service.forkSession(id));
                     case "undo" -> send(resp, service.undoLastPrompt(id));
@@ -385,8 +399,8 @@ public final class RescueApiServlet extends HttpServlet {
 
     // ------------------------------------------------------------ workspace files
 
-    private JsonObject workspaceFiles(@Nullable String rel) throws IOException {
-        Path root = service.workspace();
+    private JsonObject workspaceFiles(@Nullable String rel, @Nullable String sessionId) throws IOException {
+        Path root = service.sessionWorkspace(sessionId);
         Path dir = rel == null || rel.isBlank() ? root : root.resolve(rel).normalize();
         if (!dir.startsWith(root) || !Files.isDirectory(dir)) {
             throw new IllegalArgumentException("directory not found or outside workspace");
@@ -418,9 +432,9 @@ public final class RescueApiServlet extends HttpServlet {
         return out;
     }
 
-    private JsonObject searchWorkspaceFiles(@Nullable String query) throws IOException {
+    private JsonObject searchWorkspaceFiles(@Nullable String query, @Nullable String sessionId) throws IOException {
         String q = query == null ? "" : query.toLowerCase(java.util.Locale.ROOT);
-        Path root = service.workspace();
+        Path root = service.sessionWorkspace(sessionId);
         JsonArray out = new JsonArray();
         try (var walk = Files.walk(root, 7)) {
             walk.filter(Files::isRegularFile).filter(p -> {
@@ -437,9 +451,9 @@ public final class RescueApiServlet extends HttpServlet {
         return res;
     }
 
-    private JsonObject workspaceFile(@Nullable String rel) throws IOException {
+    private JsonObject workspaceFile(@Nullable String rel, @Nullable String sessionId) throws IOException {
         if (rel == null || rel.isBlank()) throw new IllegalArgumentException("path is required");
-        Path root = service.workspace();
+        Path root = service.sessionWorkspace(sessionId);
         Path file = root.resolve(rel).normalize();
         if (!file.startsWith(root) || !Files.isRegularFile(file)
                 || org.hdsl.rescue.core.PermissionGate.secretMarker(file.toString()) != null
@@ -455,6 +469,17 @@ public final class RescueApiServlet extends HttpServlet {
         out.addProperty("path", root.relativize(file).toString().replace('\\', '/'));
         out.addProperty("size", size);
         out.addProperty("content", content);
+        return out;
+    }
+
+    private JsonObject defaultSessionDefaults() {
+        JsonObject out = new JsonObject();
+        out.add("connections", connections());
+        if (RescueConnections.defaultConnectionId() != null) {
+            out.addProperty("defaultConnectionId", RescueConnections.defaultConnectionId());
+        }
+        out.add("workspaces", service.workspaces());
+        out.addProperty("workspace", service.workspace().toString());
         return out;
     }
 
