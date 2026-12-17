@@ -197,19 +197,37 @@ public final class DeveloperGuardFilter implements Filter {
         if (DeveloperGuardScope.alwaysAllowed(path)) {
             return false;
         }
-        if (path.startsWith("/i/") || path.equals("/rescue/chat")) {
-            // `/rescue/chat` is the rescue agent's instance web page — the
-            // same browser surface as `/i/<id>/`, so even the basic PROXY scope
-            // must gate it behind the developer password.
+        if (path.startsWith("/i/") || isRescuePage(path)) {
+            // The rescue agent's page is the same browser surface as
+            // `/i/<id>/`, so even the basic PROXY scope gates it behind the
+            // developer password.
             return scope.coversProxy();
         }
         if (!path.startsWith("/api/")) {
             return false;
         }
+        // The rescue agent holds host-level shell/file tools; every guard scope
+        // (including PROXY) must lock its whole API, not only writes. At ALL
+        // scope this is already covered by the branch below.
+        if (isRescueApi(path)) {
+            return scope.coversProxy();
+        }
         if (scope.coversAllApi()) {
             return true;
         }
         return scope.coversInstanceActions() && DeveloperGuardScope.instanceMutation(path, method);
+    }
+
+    /// The rescue agent's page (unified chat/settings/overview) and its legacy
+    /// standalone chat path. Any other SPA sub-path under `/rescue/` is treated
+    /// as the same page so the gate cannot be sidestepped by a trailing path.
+    private static boolean isRescuePage(String path) {
+        return path.equals("/rescue") || path.startsWith("/rescue/");
+    }
+
+    /// Every `/api/rescue*` request, including reads and the SSE stream.
+    private static boolean isRescueApi(String path) {
+        return path.equals("/api/rescue") || path.startsWith("/api/rescue/");
     }
 
     /// Whether the emergency stop refuses this request.
@@ -219,7 +237,7 @@ public final class DeveloperGuardFilter implements Filter {
     /// developer routes stay open — the status has to be readable, and the
     /// release button has to reach the server.
     static boolean blockedByEmergency(String path, String method) {
-        if (path.startsWith("/i/") || path.equals("/rescue/chat")) {
+        if (path.startsWith("/i/") || isRescuePage(path)) {
             return true;
         }
         if (!path.startsWith("/api/")) {
@@ -243,7 +261,7 @@ public final class DeveloperGuardFilter implements Filter {
     private void refuse(HttpServletResponse response, boolean navigation, String path,
                         int status, String code, String zh, String en, boolean elevationRequired)
             throws IOException {
-        if (navigation && (path.startsWith("/i/") || path.equals("/rescue/chat"))) {
+        if (navigation && (path.startsWith("/i/") || isRescuePage(path))) {
             response.setStatus(status);
             response.setContentType("text/html; charset=utf-8");
             response.setHeader("Cache-Control", "no-store");

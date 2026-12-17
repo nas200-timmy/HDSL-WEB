@@ -45,4 +45,15 @@ class ApprovalBrokerTest {
         assertEquals(Approval.Choice.REJECT_WITH_REASON, future.join().choice());
         assertNull(broker.pendingApproval());
     }
+
+    @Test
+    void rearmClearsTheCancellationLatchForTheNextTurn() {
+        ApprovalBroker broker = new ApprovalBroker();
+        broker.cancelAll();
+        broker.rearm();
+        var future = broker.await("ap-next", new Approval("ap-next", new ToolCall("c2", "run_command", "{}"), "ls", "exec", null));
+        assertTrue(broker.hasPending());
+        assertTrue(broker.resolve("ap-next", ApprovalBroker.Answer.once()));
+        assertEquals(Approval.Choice.ONCE, future.join().choice());
+    }
 }

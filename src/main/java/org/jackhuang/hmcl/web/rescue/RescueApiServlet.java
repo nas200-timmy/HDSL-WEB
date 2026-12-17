@@ -158,7 +158,7 @@ public final class RescueApiServlet extends HttpServlet {
             }
             if (path.equals("/checkpoints/restore")) {
                 JsonObject body = body(req);
-                service.restoreCheckpoint(require(body, "sessionId"), require(body, "file"));
+                service.restoreCheckpoint(str(body, "sessionId"), require(body, "file"));
                 send(resp, ok());
                 return;
             }
@@ -302,7 +302,6 @@ public final class RescueApiServlet extends HttpServlet {
         resp.setHeader("Cache-Control", "no-cache");
         resp.setHeader("Connection", "keep-alive");
         resp.setHeader("X-Accel-Buffering", "no");
-        resp.flushBuffer();
 
         PrintWriter writer = resp.getWriter();
         final boolean[] open = {true};
@@ -322,14 +321,18 @@ public final class RescueApiServlet extends HttpServlet {
                 }
             }
         };
-        service.subscribe(sessionId, listener);
-        // Immediately replay an unanswered approval so a client that just
-        // created the session (before its SSE stream was open) or reloaded the
-        // page sees the approval card without waiting for a new tool call.
+        // Register (and replay the current turn) BEFORE flushing headers: the
+        // client's fetch resolves when headers arrive, so a listener registered
+        // after that point can miss the first assistant delta/tool call.
+        // No replay of finished/previous events: a fresh page loads history via
+        // openSession, and normal sending waits for ready before posting. That
+        // avoids duplicating streamed text when a tab is reopened mid-turn.
+        service.subscribeWithReplay(sessionId, listener, false);
         JsonObject pending = service.pendingApprovalJson(sessionId);
         if (pending != null) {
             listener.accept(pending);
         }
+        resp.flushBuffer();
         try {
             // Keep the connection alive with periodic heartbeats; the listener
             // flags itself closed when the client goes away.

@@ -1,7 +1,7 @@
 /*
  * 品牌实例视图内的「应急 Agent」固定实例卡片：
- * 观感、状态徽章、启动/停止与更多操作与品牌实例列表一致，但全局锁死单实例，
- * 不提供新建或删除；点击「打开」进入独立整页管理页 /rescue。
+ * 与其它品牌实例卡片同款结构、同款按钮与标签；全局锁死单实例，不提供新建或删除。
+ * 「打开」在新标签页进入统一实例页 /rescue?tab=chat，「管理」进入 /rescue?tab=settings。
  */
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
@@ -59,6 +59,10 @@ export function RescueBrandPanel({
     else setConfirmOpen(true);
   };
 
+  const openPage = (tab: "chat" | "settings") => {
+    window.open(withBase(`/rescue${tab === "chat" ? "" : `?tab=${tab}`}`), "_blank", "noopener");
+  };
+
   return (
     <div className="card" style={{ flex: 1, minHeight: 200, display: "flex", flexDirection: "column", padding: 0 }}>
       <div className="toolbar-row brand-instance-toolbar" style={{ padding: "6px 12px", flexShrink: 0 }}>
@@ -78,7 +82,7 @@ export function RescueBrandPanel({
         <button
           className="btn btn-raised ripple-host"
           disabled={busy}
-          onClick={() => (status.running ? window.open(withBase("/rescue/chat"), "_blank", "noopener") : clickStart())}
+          onClick={() => (status.running ? openPage("chat") : clickStart())}
         >
           {status.running ? "打开（新标签页）" : busy ? "启动中…" : "启动"}
         </button>
@@ -90,7 +94,7 @@ export function RescueBrandPanel({
             <div style={{ fontWeight: 600, marginBottom: 4 }}>首次启动确认：我明白应急 Agent 权限过大</div>
             <div style={{ fontSize: 12 }}>
               应急 Agent 是面板最后手段，不可以经常日常使用。权限过大，请确认你明白自己在做什么。
-              它可以直接读写面板工作区、执行命令、修复实例与目录属主；面板进程与运行中的 jar 受硬保护不可杀，
+              它可以直接读写面板数据目录、执行命令、修复实例与目录属主；面板进程与运行中的 jar 受硬保护不可杀，
               但你仍需对每一次批准与命令负责。
             </div>
             <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, margin: "8px 0" }}>
@@ -108,16 +112,12 @@ export function RescueBrandPanel({
 
         {error && <div className="form-error" style={{ margin: "6px 12px" }}>{error}</div>}
 
-        <div className="tlli" style={{ padding: "8px 12px", cursor: status.running ? "pointer" : "default" }}
-             onClick={() => status.running && nav("/rescue")}>
+        <div className="tlli" style={{ padding: "8px 12px", cursor: "pointer" }} onClick={() => nav("/rescue")}>
           <span
-            style={{
-              width: 32, height: 32, borderRadius: 8, background: "#fef3c7", color: "#b45309",
-              display: "inline-flex", alignItems: "center", justifyContent: "center",
-              fontSize: 17, flexShrink: 0, marginRight: 4,
-            }}
+            className="side-graphic lg"
+            style={{ width: 32, height: 32, borderRadius: 8, flexShrink: 0 }}
           >
-            ⚕
+            <RocketLaunchIcon size={18} />
           </span>
           <span className="tlli-text">
             <span className="tlli-title">
@@ -126,7 +126,7 @@ export function RescueBrandPanel({
                 {busy ? (status.running ? "正在停止…" : "正在启动…") : status.running ? "运行中" : "已停止"}
               </span>
               <span className="tag plain" title="面板原生服务，不需要启动外部 Node/Python 进程">原生</span>
-              <span className="tag plain" style={{ background: "#fef3c7", color: "#92400e" }}>权限过大</span>
+              <span className="tag plain">权限过大</span>
             </span>
             <span className="tlli-subtitle" style={{ whiteSpace: "normal", lineHeight: 1.5 }}>
               rescue · 单实例 · 面板最后手段，不可以经常日常使用，请确认你明白自己在做什么
@@ -144,15 +144,15 @@ export function RescueBrandPanel({
             <button
               className="btn btn-raised ripple-host"
               disabled={!status.running || busy}
-              title={status.running ? "新标签页打开 Agent 网页" : "请先启动应急 Agent"}
-              onClick={() => window.open(withBase("/rescue/chat"), "_blank", "noopener")}
+              title={status.running ? "新标签页打开应急 Agent" : "请先启动应急 Agent"}
+              onClick={() => openPage("chat")}
             >
               打开
             </button>
             <button
               className="btn btn-outline ripple-host"
-              title="进入实例管理页（状态、日志、检查点、设置）"
-              onClick={() => nav("/rescue")}
+              title="进入实例页的设置分区"
+              onClick={() => nav("/rescue?tab=settings")}
             >
               管理
             </button>
@@ -185,19 +185,19 @@ export function RescueBrandPanel({
         <PopupItem
           onClick={() => {
             setMenuAnchor(null);
-            if (status.running) window.open(withBase("/rescue/chat"), "_blank", "noopener");
-            else setError("请先启动应急 Agent，再打开 Agent 网页");
+            if (status.running) openPage("chat");
+            else setError("请先启动应急 Agent，再打开实例页");
           }}
         >
-          打开 Agent 网页（新标签页）
+          打开应急 Agent（新标签页）
         </PopupItem>
         <PopupItem
           onClick={() => {
             setMenuAnchor(null);
-            nav("/rescue");
+            nav("/rescue?tab=settings");
           }}
         >
-          管理（状态 / 日志 / 检查点 / 设置）
+          管理（概览 / 日志 / 设置）
         </PopupItem>
       </PopupMenu>
     </div>

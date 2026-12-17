@@ -112,10 +112,17 @@ public final class RescueConnections {
         return null;
     }
 
-    /// The default connection the UI pre-selects: the first panel account, or
-    /// the first environment fallback.
+    /// The default connection the UI pre-selects: the first account that
+    /// actually resolves to a model (a bare account with neither a default
+    /// model nor a cached catalogue would fail at session creation), otherwise
+    /// the first option so the UI can still show it.
     public static @Nullable String defaultConnectionId() {
         List<Option> options = list();
+        for (Option option : options) {
+            if (option.defaultModel() != null && !option.defaultModel().isBlank()) {
+                return option.id();
+            }
+        }
         return options.isEmpty() ? null : options.get(0).id();
     }
 

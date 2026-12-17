@@ -62,6 +62,14 @@ public final class DefaultToolContext implements ToolContext {
             throw new ToolException("path escapes the workspace: " + path
                     + " (workspace is " + workspace + ")");
         }
+        String marker = PermissionGate.secretMarker(effective.toString());
+        if (marker == null) {
+            marker = PermissionGate.secretMarker(candidate.toString());
+        }
+        if (marker != null) {
+            throw new ToolException("access to '" + path
+                    + "' is blocked: it names a secret or panel-private file");
+        }
         return candidate;
     }
 }

@@ -65,16 +65,13 @@ public final class OpenAiClient implements ModelClient {
         JsonObject body = new JsonObject();
         body.addProperty("model", connection.model());
         body.addProperty("stream", true);
-        JsonObject streamOptions = new JsonObject();
-        streamOptions.addProperty("include_usage", true);
-        body.add("stream_options", streamOptions);
         body.add("messages", toMessagesJson(messages));
         if (tools != null && !tools.isEmpty()) {
             body.add("tools", toToolsJson(tools));
         }
 
         HttpRequest.Builder request = HttpRequest.newBuilder()
-                .uri(URI.create(connection.base() + "/chat/completions"))
+                .uri(URI.create(chatCompletionsUrl(connection.base())))
                 .timeout(readTimeout)
                 .header("Content-Type", "application/json")
                 .header("Accept", "text/event-stream")
@@ -158,17 +155,41 @@ public final class OpenAiClient implements ModelClient {
             }
         });
 
-        // Emit one complete tool call per index, in order.
-        int count = Math.max(callIds.size(), argBuffers.size());
-        for (int index = 0; index < count; index++) {
-            String id = callIds.getOrDefault(index, "call_" + index);
+        // Emit one complete tool call per index, in order. Some compatible
+        // servers omit the `arguments` field entirely for no-argument tools
+        // (e.g. panel_status), so a missing buffer still means `{}`.
+        java.util.TreeSet<Integer> indices = new java.util.TreeSet<>();
+        indices.addAll(callIds.keySet());
+        indices.addAll(callNames.keySet());
+        indices.addAll(argBuffers.keySet());
+        for (int index : indices) {
             String name = callNames.get(index);
-            StringBuilder args = argBuffers.get(index);
-            if (name != null && args != null) {
-                handler.onToolCall(new ToolCall(id, name, args.toString()));
+            if (name == null || name.isBlank()) {
+                continue;
             }
+            String id = callIds.getOrDefault(index, "call_" + index);
+            StringBuilder args = argBuffers.get(index);
+            String arguments = args == null || args.length() == 0 ? "{}" : args.toString();
+            handler.onToolCall(new ToolCall(id, name, arguments));
         }
         handler.onDone(usage[0], usage[1]);
+    }
+
+    /// Joins a base URL with the Chat Completions path, tolerating both
+    /// `https://host` and `https://host/v1` style endpoints.
+    static String chatCompletionsUrl(String base) {
+        String clean = base;
+        while (clean.endsWith("/")) {
+            clean = clean.substring(0, clean.length() - 1);
+        }
+        try {
+            String path = URI.create(clean).getPath();
+            if (path == null || path.isEmpty() || path.equals("/")) {
+                return clean + "/v1/chat/completions";
+            }
+        } catch (RuntimeException ignored) {
+        }
+        return clean + "/chat/completions";
     }
 
     private static JsonArray toMessagesJson(List<Message> messages) {

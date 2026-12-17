@@ -91,6 +91,12 @@ public final class ApprovalBroker {
     }
 
     /// Completes every pending approval with REJECT (used on cancellation).
+    ///
+    /// The latch stays set only for the tail of the cancelled turn, so an
+    /// `await` that races with cancellation returns immediately instead of
+    /// hanging. Starting the next turn calls [rearm] to clear it — without
+    /// that reset, stopping the rescue instance once would make every later
+    /// mutating tool auto-reject forever.
     public void cancelAll() {
         cancelled = true;
         pendingApprovals.clear();
@@ -98,6 +104,14 @@ public final class ApprovalBroker {
             future.complete(Answer.reject("cancelled"));
         }
         pending.clear();
+    }
+
+    /// Clears the cancellation latch and any leftover state for a new turn.
+    public void rearm() {
+        cancelled = false;
+        pendingApprovals.clear();
+        pending.clear();
+        preanswered.clear();
     }
 
     /// Whether any approval is still waiting.

@@ -1,7 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useMobileLayout } from "../hooks";
-import { rescueApi } from "../rescue/rescueApi";
 import { brandViewOf, type BrandKey } from "../brandGroups";
 import { BRAND_LABEL, useLaunchEntry, type LaunchEntry } from "../launchEntry";
 import { I18N } from "../i18n";
@@ -16,7 +15,6 @@ import {
   FormatListBulletedIcon,
   LogoutIcon,
   PersonIcon,
-  RocketLaunchIcon,
   SettingsIcon,
   TuneIcon,
 } from "./icons";
@@ -54,20 +52,6 @@ export function MainSideBar() {
 
   const account = s.accounts && s.accounts.length > 0 ? s.accounts[0] : null;
   const transcode = useTranscodeFeature();
-  // 应急 Agent 入口仅在开发者模式开启后出现；未开启时不露出。
-  const [rescueEnabled, setRescueEnabled] = useState(false);
-  useEffect(() => {
-    let alive = true;
-    rescueApi
-      .status()
-      .then((st) => {
-        if (alive) setRescueEnabled(st.enabled);
-      })
-      .catch(() => {});
-    return () => {
-      alive = false;
-    };
-  }, [location.pathname]);
   // 全局只有一个"当前实例"：dsh 与品牌实例共用 selection。没有选择时退回
   // 第一个运行中的 dsh，保持老行为。
   const entry = useLaunchEntry();
@@ -193,22 +177,6 @@ export function MainSideBar() {
           <span className="side-subtitle">与模型对话</span>
         </span>
       </button>
-      {rescueEnabled && (
-        <button
-          className={`side-item ripple-host${selected("/rescue") ? " selected" : ""}`}
-          onClick={go("/rescue")}
-          title="面板最后手段，权限过大，不建议日常使用"
-        >
-          <span className="side-graphic">
-            <RocketLaunchIcon size={20} />
-          </span>
-          <span className="side-text">
-            <span className="side-title">应急 Agent</span>
-            <span className="side-subtitle">面板最后手段 · 权限过大</span>
-          </span>
-        </button>
-      )}
-
       {transcode?.enabled && (
         <>
           <div className="side-category">媒体</div>

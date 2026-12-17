@@ -42,15 +42,26 @@ public final class AgentLoop {
     private final ApprovalBroker approvals;
     private final BooleanSupplier cancelled;
     /// Tool names auto-approved for the rest of the session (choice SESSION).
-    private final Set<String> sessionAllowed = new HashSet<>();
+    /// Owned by the caller so it survives across turns; a new turn that
+    /// constructs a fresh AgentLoop still remembers "Approve for this session".
+    private final Set<String> sessionAllowed;
+    private final @Nullable String systemPrompt;
 
     public AgentLoop(ToolRegistry tools, ToolContext context, PermissionGate gate,
                      ApprovalBroker approvals, BooleanSupplier cancelled) {
+        this(tools, context, gate, approvals, cancelled, new HashSet<>(), null);
+    }
+
+    public AgentLoop(ToolRegistry tools, ToolContext context, PermissionGate gate,
+                     ApprovalBroker approvals, BooleanSupplier cancelled,
+                     Set<String> sessionAllowed, @Nullable String systemPrompt) {
         this.tools = tools;
         this.context = context;
         this.gate = gate;
         this.approvals = approvals;
         this.cancelled = cancelled;
+        this.sessionAllowed = sessionAllowed;
+        this.systemPrompt = systemPrompt;
     }
 
     /// Runs one turn.
@@ -68,6 +79,9 @@ public final class AgentLoop {
     String runTurn(List<Message> history, ModelConnection connection, LoopEvents events,
                    ModelClient client) {
         try {
+            // A previous turn may have been cancelled or the instance stopped;
+            // clear that latch so this turn can ask for approvals normally.
+            approvals.rearm();
             for (int step = 0; step < MAX_STEPS; step++) {
                 if (cancelled.getAsBoolean()) {
                     approvals.cancelAll();
@@ -104,7 +118,15 @@ public final class AgentLoop {
                     }
                 };
 
-                client.streamChat(connection, List.copyOf(history), tools.all(), stream);
+                List<Message> request;
+                if (systemPrompt != null && !systemPrompt.isBlank()) {
+                    request = new ArrayList<>(history.size() + 1);
+                    request.add(Message.system(systemPrompt));
+                    request.addAll(history);
+                } else {
+                    request = List.copyOf(history);
+                }
+                client.streamChat(connection, request, tools.all(), stream);
 
                 if (failed.get()) {
                     events.error("the model stream failed");

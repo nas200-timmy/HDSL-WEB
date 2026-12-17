@@ -243,6 +243,17 @@ public final class RescuePanelTools {
                 if (Files.isDirectory(logs)) {
                     try (var stream = Files.list(logs)) {
                         stream.filter(Files::isRegularFile)
+                                .filter(RescuePanelTools::isLogFile)
+                                .filter(p -> org.hdsl.rescue.core.PermissionGate
+                                        .secretMarker(p.toString()) == null)
+                                .filter(p -> {
+                                    try {
+                                        Path real = p.toRealPath();
+                                        return !Files.isSymbolicLink(p) && real.startsWith(logs);
+                                    } catch (IOException e) {
+                                        return false;
+                                    }
+                                })
                                 .sorted((a, b) -> -a.getFileName().toString()
                                         .compareTo(b.getFileName().toString()))
                                 .limit(3)
@@ -251,10 +262,27 @@ public final class RescuePanelTools {
                     }
                 }
             } else {
-                // Try as a direct data-dir-relative path first.
+                // Try as a direct data-dir-relative path first, but only for a
+                // real log file under the data directory: this endpoint is a
+                // log reader, not a way to pull the account file or credentials
+                // into model context (including through a symlink).
                 Path direct = dataDir.resolve(source).normalize();
                 if (direct.startsWith(dataDir) && Files.isRegularFile(direct)) {
-                    candidates.add(direct);
+                    Path real;
+                    try {
+                        real = direct.toRealPath();
+                    } catch (IOException e) {
+                        throw new ToolException("无法读取日志: " + source);
+                    }
+                    if (!real.startsWith(dataDir)
+                            || org.hdsl.rescue.core.PermissionGate.secretMarker(real.toString()) != null
+                            || org.hdsl.rescue.core.PermissionGate.secretMarker(direct.toString()) != null) {
+                        throw new ToolException("拒绝读取敏感文件: " + source);
+                    }
+                    if (!isLogFile(real)) {
+                        throw new ToolException("拒绝读取非日志文件（仅支持 .log / .txt / .out 或 logs/ 目录）: " + source);
+                    }
+                    candidates.add(real);
                 } else {
                     // Treat as an instance id: gather its known log files.
                     collectInstanceLogs(source, candidates);
@@ -289,7 +317,7 @@ public final class RescuePanelTools {
                     for (String logName : List.of("logs/pi-host.log", "logs/native.log",
                             "logs/latest.log", "logs/server.log", "latest.log", "server.log")) {
                         Path log = dir.resolve(logName);
-                        if (Files.isRegularFile(log)) {
+                        if (isLogFileForInstance(log)) {
                             candidates.add(log);
                         }
                     }
@@ -350,6 +378,9 @@ public final class RescuePanelTools {
         @Override
         public String execute(JsonObject args, ToolContext ctx) throws ToolException {
             String id = require(args, "id");
+            if (!validInstanceId(id)) {
+                throw new ToolException("实例 id 不合法: " + id);
+            }
             Path dir = findInstanceDir(id);
             if (dir == null) {
                 throw new ToolException("找不到实例 '" + id + "'（已检查 dsh / brands / minecraft / zcode）");
@@ -382,6 +413,9 @@ public final class RescuePanelTools {
             for (String logName : List.of("logs/pi-host.log", "logs/native.log",
                     "logs/latest.log", "latest.log")) {
                 Path log = dir.resolve(logName);
+                if (!isLogFileForInstance(log) || !insideDataDir(dir)) {
+                    continue;
+                }
                 String content = tail(log, 12, "error");
                 if (content != null && !content.isBlank()) {
                     out.append("\n最近错误 (").append(logName).append("):\n").append(content).append('\n');
@@ -392,25 +426,56 @@ public final class RescuePanelTools {
         }
 
         private @Nullable Path findInstanceDir(String id) {
-            for (String category : List.of("hdsl/instances", "minecraft/instances", "zcode/instances")) {
-                Path dir = dataDir.resolve(category).resolve(id);
-                if (Files.isDirectory(dir)) {
-                    return dir;
-                }
+            return RescuePanelTools.this.findInstanceDir(id);
+        }
+    }
+
+    /// Resolves an instance directory under the data directory, refusing
+    /// symlink escapes (the directory must really live inside `<data>`).
+    private @Nullable Path findInstanceDir(String id) {
+        for (String category : List.of("hdsl/instances", "minecraft/instances", "zcode/instances")) {
+            Path dir = dataDir.resolve(category).resolve(id);
+            if (insideDataDir(dir)) {
+                return dir;
             }
-            Path brands = dataDir.resolve("brands");
-            if (Files.isDirectory(brands)) {
-                try (var stream = Files.list(brands)) {
-                    for (Path brand : stream.filter(Files::isDirectory).toList()) {
-                        Path dir = brand.resolve("instances").resolve(id);
-                        if (Files.isDirectory(dir)) {
-                            return dir;
-                        }
+        }
+        Path brands = dataDir.resolve("brands");
+        if (Files.isDirectory(brands)) {
+            try (var stream = Files.list(brands)) {
+                for (Path brand : stream.filter(Files::isDirectory).toList()) {
+                    Path dir = brand.resolve("instances").resolve(id);
+                    if (insideDataDir(dir)) {
+                        return dir;
                     }
-                } catch (IOException ignored) {
                 }
+            } catch (IOException ignored) {
             }
-            return null;
+        }
+        return null;
+    }
+
+    private boolean insideDataDir(Path dir) {
+        if (!Files.isDirectory(dir)) {
+            return false;
+        }
+        try {
+            Path base = dataDir.toAbsolutePath().normalize();
+            Path target = dir.toAbsolutePath().normalize();
+            if (!target.startsWith(base)) {
+                return false;
+            }
+            return dir.toRealPath().startsWith(base);
+        } catch (IOException | RuntimeException e) {
+            return false;
+        }
+    }
+
+    private static boolean isLogFileForInstance(Path file) {
+        try {
+            return Files.isRegularFile(file) && !Files.isSymbolicLink(file)
+                    && org.hdsl.rescue.core.PermissionGate.secretMarker(file.toString()) == null;
+        } catch (RuntimeException e) {
+            return false;
         }
     }
 
@@ -447,6 +512,9 @@ public final class RescuePanelTools {
         public String execute(JsonObject args, ToolContext ctx) throws ToolException {
             String action = require(args, "action");
             String id = require(args, "id");
+            if (!validInstanceId(id)) {
+                throw new ToolException("实例 id 不合法: " + id);
+            }
             return switch (action.toLowerCase(java.util.Locale.ROOT)) {
                 case "stop" -> stop(id);
                 case "repair" -> repair(id);
@@ -464,29 +532,7 @@ public final class RescuePanelTools {
         }
 
         private String repair(String id) throws ToolException {
-            Path dir = null;
-            for (String category : List.of("hdsl/instances", "minecraft/instances", "zcode/instances")) {
-                Path candidate = dataDir.resolve(category).resolve(id);
-                if (Files.isDirectory(candidate)) {
-                    dir = candidate;
-                    break;
-                }
-            }
-            if (dir == null) {
-                Path brands = dataDir.resolve("brands");
-                if (Files.isDirectory(brands)) {
-                    try (var stream = Files.list(brands)) {
-                        for (Path brand : stream.filter(Files::isDirectory).toList()) {
-                            Path candidate = brand.resolve("instances").resolve(id);
-                            if (Files.isDirectory(candidate)) {
-                                dir = candidate;
-                                break;
-                            }
-                        }
-                    } catch (IOException ignored) {
-                    }
-                }
-            }
+            Path dir = findInstanceDir(id);
             if (dir == null) {
                 throw new ToolException("找不到实例 '" + id + "'");
             }
@@ -496,6 +542,20 @@ public final class RescuePanelTools {
     }
 
     // ------------------------------------------------------------- small helpers
+
+    private static boolean isLogFile(Path file) {
+        String name = file.getFileName().toString().toLowerCase(java.util.Locale.ROOT);
+        if (name.endsWith(".log") || name.endsWith(".txt") || name.endsWith(".out")) {
+            return true;
+        }
+        String path = file.toString().replace('\\', '/').toLowerCase(java.util.Locale.ROOT);
+        return path.contains("/logs/");
+    }
+
+    private static boolean validInstanceId(String id) {
+        return id != null && id.matches("[A-Za-z0-9][A-Za-z0-9._-]*")
+                && !id.equals(".") && !id.equals("..") && !id.contains("..");
+    }
 
     private static JsonObject objectSchema(JsonObject props, String... required) {
         JsonObject schema = new JsonObject();

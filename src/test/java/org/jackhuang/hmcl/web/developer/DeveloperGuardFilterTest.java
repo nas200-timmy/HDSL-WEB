@@ -118,16 +118,21 @@ class DeveloperGuardFilterTest {
     @Test
     void rescueAgentIsPolicedAtEveryGuardScope() {
         // OFF changes nothing.
+        assertFalse(DeveloperGuardFilter.gated(DeveloperGuardScope.OFF, "/rescue", "GET"));
         assertFalse(DeveloperGuardFilter.gated(DeveloperGuardScope.OFF, "/rescue/chat", "GET"));
         assertFalse(DeveloperGuardFilter.gated(DeveloperGuardScope.OFF, "/api/rescue/start", "POST"));
 
-        // Even the basic PROXY scope must gate the rescue agent's web page.
+        // Even the basic PROXY scope must gate the rescue page AND its whole API:
+        // otherwise the page could be bypassed by calling /api/rescue directly.
+        assertTrue(DeveloperGuardFilter.gated(DeveloperGuardScope.PROXY, "/rescue", "GET"));
         assertTrue(DeveloperGuardFilter.gated(DeveloperGuardScope.PROXY, "/rescue/chat", "GET"));
-        // The management page itself is not the instance web page; its writes are gated at INSTANCE.
-        assertFalse(DeveloperGuardFilter.gated(DeveloperGuardScope.PROXY, "/rescue", "GET"));
-        assertFalse(DeveloperGuardFilter.gated(DeveloperGuardScope.PROXY, "/api/rescue/start", "POST"));
+        assertTrue(DeveloperGuardFilter.gated(DeveloperGuardScope.PROXY, "/api/rescue/status", "GET"));
+        assertTrue(DeveloperGuardFilter.gated(DeveloperGuardScope.PROXY, "/api/rescue/bootstrap", "GET"));
+        assertTrue(DeveloperGuardFilter.gated(DeveloperGuardScope.PROXY, "/api/rescue/start", "POST"));
+        assertTrue(DeveloperGuardFilter.gated(DeveloperGuardScope.PROXY, "/api/rescue/sessions/abc/stream", "GET"));
 
-        // INSTANCE gates every mutating rescue route (start/stop/policy/messages/approvals/restore).
+        // INSTANCE gates every rescue route too.
+        assertTrue(DeveloperGuardFilter.gated(DeveloperGuardScope.INSTANCE, "/rescue", "GET"));
         assertTrue(DeveloperGuardFilter.gated(DeveloperGuardScope.INSTANCE, "/rescue/chat", "GET"));
         assertTrue(DeveloperGuardFilter.gated(DeveloperGuardScope.INSTANCE, "/api/rescue/start", "POST"));
         assertTrue(DeveloperGuardFilter.gated(DeveloperGuardScope.INSTANCE, "/api/rescue/stop", "POST"));
@@ -135,8 +140,7 @@ class DeveloperGuardFilterTest {
         assertTrue(DeveloperGuardFilter.gated(DeveloperGuardScope.INSTANCE, "/api/rescue/sessions/abc/messages", "POST"));
         assertTrue(DeveloperGuardFilter.gated(DeveloperGuardScope.INSTANCE, "/api/rescue/sessions/abc/approval", "POST"));
         assertTrue(DeveloperGuardFilter.gated(DeveloperGuardScope.INSTANCE, "/api/rescue/checkpoints/restore", "POST"));
-        // Read-only status stays open so the instance list can render its badge.
-        assertFalse(DeveloperGuardFilter.gated(DeveloperGuardScope.INSTANCE, "/api/rescue/status", "GET"));
+        assertTrue(DeveloperGuardFilter.gated(DeveloperGuardScope.INSTANCE, "/api/rescue/status", "GET"));
 
         // ALL gates rescue reads too.
         assertTrue(DeveloperGuardFilter.gated(DeveloperGuardScope.ALL, "/api/rescue/status", "GET"));
@@ -145,11 +149,11 @@ class DeveloperGuardFilterTest {
 
     @Test
     void emergencyStopFreezesTheRescueAgent() {
+        assertTrue(DeveloperGuardFilter.blockedByEmergency("/rescue", "GET"));
         assertTrue(DeveloperGuardFilter.blockedByEmergency("/rescue/chat", "GET"));
         assertTrue(DeveloperGuardFilter.blockedByEmergency("/api/rescue/start", "POST"));
         assertTrue(DeveloperGuardFilter.blockedByEmergency("/api/rescue/sessions/abc/messages", "POST"));
         assertFalse(DeveloperGuardFilter.blockedByEmergency("/api/rescue/status", "GET"));
-        assertFalse(DeveloperGuardFilter.blockedByEmergency("/rescue", "GET"));
     }
 
     @Test

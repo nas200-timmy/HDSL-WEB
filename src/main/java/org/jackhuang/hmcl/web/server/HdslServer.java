@@ -430,10 +430,11 @@ public final class HdslServer {
                         config, developerAuth, developerElevation, authService, emergencyStop, tlsActive);
         context.addFilter(new FilterHolder(guardFilter), "/api/*", EnumSet.of(DispatcherType.REQUEST));
         context.addFilter(new FilterHolder(guardFilter), "/i/*", EnumSet.of(DispatcherType.REQUEST));
-        // `/rescue/chat` is the rescue agent's instance web page; it must pass
-        // the same proxy/estop guard as `/i/<id>/` (even at the basic PROXY
-        // scope). `/rescue` (the management page) is gated through its `/api/*`.
-        context.addFilter(new FilterHolder(guardFilter), "/rescue/chat", EnumSet.of(DispatcherType.REQUEST));
+        // The rescue agent's page (`/rescue`, plus the legacy `/rescue/chat`)
+        // and its API pass the same proxy/estop guard as `/i/<id>/` (even at
+        // the basic PROXY scope).
+        context.addFilter(new FilterHolder(guardFilter), "/rescue", EnumSet.of(DispatcherType.REQUEST));
+        context.addFilter(new FilterHolder(guardFilter), "/rescue/*", EnumSet.of(DispatcherType.REQUEST));
         context.addFilter(new FilterHolder(new ChatCryptoFilter(chatCrypto)),
                 "/api/chat/*", EnumSet.of(DispatcherType.REQUEST));
         context.addServlet(new ServletHolder(new org.jackhuang.hmcl.web.system.SystemApiServlet(

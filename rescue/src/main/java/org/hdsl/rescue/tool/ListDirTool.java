@@ -56,7 +56,9 @@ public final class ListDirTool implements Tool {
         }
         List<Path> entries;
         try (var stream = Files.list(dir)) {
-            entries = stream.sorted(Comparator.comparing((Path p) -> !Files.isDirectory(p))
+            entries = stream
+                    .filter(p -> org.hdsl.rescue.core.PermissionGate.secretMarker(p.toString()) == null)
+                    .sorted(Comparator.comparing((Path p) -> !Files.isDirectory(p))
                             .thenComparing(p -> p.getFileName().toString()))
                     .limit(500)
                     .toList();

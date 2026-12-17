@@ -227,14 +227,12 @@ public final class RescueService {
         }
     }
 
+    /// The data directory itself is the rescue workspace: repairing an instance
+    /// or editing a mounted config means reaching files under `<data>`, and a
+    /// sandbox confined to `<data>/workspace` left the agent unable to do the
+    /// one job it exists for. Secret files stay hard-blocked by [PermissionGate].
     private static Path defaultWorkspace(ServerConfig config) {
-        Path ws = config.dataDir.resolve("workspace");
-        try {
-            Files.createDirectories(ws);
-        } catch (IOException e) {
-            LOG.warning("Could not create the rescue workspace " + ws + ": " + e.getMessage());
-        }
-        return ws;
+        return config.dataDir.toAbsolutePath().normalize();
     }
 
     private static @Nullable Path locatePanelJar() {
@@ -268,6 +266,13 @@ public final class RescueService {
         volatile Set<String> elevatedScopes;
         volatile long elevatedUntil;
         volatile long lastAccessAt = System.currentTimeMillis();
+        // "Approve for this session" survives across turns; one AgentLoop is
+        // constructed per turn, so the set lives with the session.
+        final Set<String> sessionAllowed = ConcurrentHashMap.newKeySet();
+        // Events of the current turn, replayed to a surface that attaches just
+        // after the first message was sent (the create-then-send race).
+        final List<JsonObject> turnEvents = new ArrayList<>();
+        final Object eventLock = new Object();
         String permissionModeId;
 
         RescueSession(String id, String title, ModelConnection connection,
@@ -300,7 +305,8 @@ public final class RescueService {
         ModelConnection connection = RescueConnections.resolve(connectionId, modelOverride);
         if (connection == null) {
             throw new IllegalArgumentException(
-                    "无法解析模型连接 '" + connectionId + "'：请检查账户配置或环境变量");
+                    "无法解析模型连接 '" + connectionId + "'：账户缺少可用模型或端点，"
+                            + "请在面板「账户」中设置默认模型，或在新建会话时指定模型");
         }
         PermissionMode mode = PermissionMode.parse(permissionMode, PermissionMode.ASK);
         try {
@@ -436,6 +442,9 @@ public final class RescueService {
     private void runTurn(RescueSession session, String text) {
         int baseSize = -1;
         try {
+            synchronized (session.eventLock) {
+                session.turnEvents.clear();
+            }
             Message user = Message.user(text);
             synchronized (session.history) {
                 session.history.add(user);
@@ -449,10 +458,10 @@ public final class RescueService {
                 registry.register(tool);
             }
             PermissionGate gate = new PermissionGate(session.mode, session.activeScopes(),
-                    panelJarPath, ProcessHandle.current().pid());
+                    panelJarPath, ProcessHandle.current().pid(), workspace);
             ToolContext context = new DefaultToolContext(workspace, session.cancelled::get);
             AgentLoop loop = new AgentLoop(registry, context, gate, session.approvals,
-                    session.cancelled::get);
+                    session.cancelled::get, session.sessionAllowed, systemPrompt());
 
             String stopReason = loop.runTurn(historyView(session), session.connection,
                     new EventAdapter(session));
@@ -461,10 +470,38 @@ public final class RescueService {
             LOG.warning("Rescue turn failed for " + session.id, e);
             broadcast(session, event("error", "message",
                     e.getMessage() == null ? String.valueOf(e) : e.getMessage()));
+            broadcast(session, event("turn_end", "reason", "error"));
         } finally {
             session.running.set(false);
         }
         persistTail(session, baseSize);
+    }
+
+    /// The system instruction sent on every model call (never persisted into
+    /// the session history). Without this the model saw tools but knew nothing
+    /// about the panel, the workspace layout, or the safety rules.
+    private String systemPrompt() {
+        String lines = "- 先只读诊断（panel_status / read_logs / diagnose_instance / list_dir / search / read_file），"
+                + "确认真实原因再动手；不要猜测文件内容。\n"
+                + "- 修改配置或源码前先用 read_file 读取目标；write_file / edit_file 会自动备份，"
+                + "可以在「日志与检查点」里回滚。\n"
+                + "- 需要重启或停止实例时使用 instance_action（需开发者授权 scope）；"
+                + "不要用 run_command 杀 Java 面板进程或修改面板运行中的 jar。\n"
+                + "- 执行命令前说明目的；被拒绝时尊重理由，换更安全的方式。\n"
+                + "- 回答用简洁中文，说明你看到的事实、做了什么、结果如何。";
+        return "你是 HDSL-web 面板内置的应急修复 Agent（Rescue），面板框架内嵌的纯 Java 最后手段。\n"
+                + "当前时间: " + Instant.now() + "\n"
+                + "数据目录（工作区根，文件工具限制在此目录内）: " + workspace + "\n"
+                + "面板进程 PID: " + ProcessHandle.current().pid()
+                + (panelJarPath != null ? "，运行中的 jar: " + panelJarPath : "") + "\n"
+                + "常见目录: <data>/hdsl/instances（dsh 实例）、<data>/brands/<brand>/instances（品牌实例）、"
+                + "<data>/minecraft/instances、<data>/logs（面板日志）、<data>/rescue/sessions（会话）、"
+                + "<data>/hdsl/launcher-settings.json（面板账户，敏感）。\n"
+                + "生命线：面板进程与运行中的 jar 不可杀、不可覆盖；auth/、certs/、server.yaml、.env、"
+                + "SSH 私钥和账户文件硬阻断，任何权限模式下都不可绕过。\n"
+                + "权限：只读工具自动放行；写文件、执行命令、实例管理按会话权限模式审批，"
+                + "用户可在四态审批卡里同意一次 / 本会话同意 / 拒绝 / 拒绝并说明理由。\n"
+                + "工作方式:\n" + lines;
     }
 
     /// Appends the messages the loop produced during the turn to the JSONL
@@ -549,6 +586,13 @@ public final class RescueService {
     /// when it matches, elevates this session to the granted scopes for a TTL.
     public JsonObject elevate(String sessionId, String password) {
         RescueSession session = sessions.get(sessionId);
+        if (session == null) {
+            // A session that exists on disk but was not opened yet (e.g. right
+            // after a panel restart) is loaded first, so the management page's
+            // elevation works without relying on a chat tab having opened it.
+            openSession(sessionId);
+            session = sessions.get(sessionId);
+        }
         if (session == null) {
             throw new IllegalArgumentException("会话不存在: " + sessionId);
         }
@@ -643,8 +687,27 @@ public final class RescueService {
 
     /// Subscribes a listener to a session's event stream.
     public void subscribe(String sessionId, java.util.function.Consumer<JsonObject> listener) {
+        subscribeWithReplay(sessionId, listener, false);
+    }
+
+    /// Subscribes and, when requested, replays the current turn's events before
+    /// adding the listener. Replay and registration share one lock so events
+    /// emitted in between are neither missed nor ordered after newer ones.
+    public void subscribeWithReplay(String sessionId, java.util.function.Consumer<JsonObject> listener,
+                                    boolean replayCurrentTurn) {
         RescueSession session = sessions.get(sessionId);
-        if (session != null) {
+        if (session == null) {
+            return;
+        }
+        synchronized (session.eventLock) {
+            if (replayCurrentTurn) {
+                for (JsonObject event : session.turnEvents) {
+                    try {
+                        listener.accept(event);
+                    } catch (RuntimeException ignored) {
+                    }
+                }
+            }
             session.subscribers.add(listener);
         }
     }
@@ -658,7 +721,15 @@ public final class RescueService {
     }
 
     private void broadcast(RescueSession session, JsonObject event) {
-        for (var listener : session.subscribers) {
+        List<java.util.function.Consumer<JsonObject>> snapshot;
+        synchronized (session.eventLock) {
+            if (session.turnEvents.size() >= 5000) {
+                session.turnEvents.remove(0);
+            }
+            session.turnEvents.add(event);
+            snapshot = new ArrayList<>(session.subscribers);
+        }
+        for (var listener : snapshot) {
             try {
                 listener.accept(event);
             } catch (RuntimeException ignored) {
@@ -697,12 +768,21 @@ public final class RescueService {
     /// Restores a file-edit checkpoint. Because this overwrites workspace files
     /// directly, it requires the session to hold an active developer elevation
     /// (not merely an open login).
-    public void restoreCheckpoint(String sessionId, String backupName) throws IOException {
+    public void restoreCheckpoint(@Nullable String sessionId, String backupName) throws IOException {
         if (!isRunning()) {
             throw new IllegalStateException("rescue_not_running: 请先启动应急 Agent 再执行回滚");
         }
-        RescueSession session = sessions.get(sessionId);
-        if (session == null || session.activeScopes().isEmpty()) {
+        RescueSession session = sessionId == null || sessionId.isBlank() ? null : sessions.get(sessionId);
+        if (session == null && sessionId != null && !sessionId.isBlank()) {
+            openSession(sessionId);
+            session = sessions.get(sessionId);
+        }
+        // Any live session holding developer elevation may trigger a restore:
+        // the management page elevates a dedicated session that need not be
+        // the first session in the list.
+        boolean elevated = (session != null && !session.activeScopes().isEmpty())
+                || sessions.values().stream().anyMatch(s -> !s.activeScopes().isEmpty());
+        if (!elevated) {
             throw new IllegalStateException(
                     "developer_elevation_required: 回滚会直接覆盖工作区文件，请先输入开发者密码解锁实例管理权限");
         }

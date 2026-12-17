@@ -54,7 +54,8 @@ public final class GitTool implements Tool {
     public JsonObject parametersSchema() {
         JsonObject props = new JsonObject();
         props.add("action", ToolSupport.prop("string", "status, diff, or checkout"));
-        props.add("path", ToolSupport.prop("string", "For checkout: the file to restore (relative to repo root)"));
+        props.add("repo", ToolSupport.prop("string", "Directory inside the git repository (optional; default workspace root)"));
+        props.add("path", ToolSupport.prop("string", "For diff/checkout: file path relative to workspace"));
         return ToolSupport.objectSchema(props, "action");
     }
 
@@ -68,9 +69,15 @@ public final class GitTool implements Tool {
     @Override
     public String execute(JsonObject args, ToolContext ctx) throws Exception {
         String action = ToolSupport.requireStr(args, "action", new ToolException("action is required"));
-        File repoDir = findRepoRoot(ctx.workspace());
+        String repoArg = ToolSupport.str(args, "repo");
+        Path start = repoArg == null || repoArg.isBlank() ? ctx.workspace() : ctx.resolve(repoArg);
+        if (!Files.isDirectory(start)) {
+            start = start.getParent();
+        }
+        File repoDir = start == null ? null : findRepoRoot(start);
         if (repoDir == null) {
-            throw new ToolException("the workspace is not inside a git repository");
+            throw new ToolException("the workspace is not inside a git repository; "
+                    + "pass repo=<directory inside the repository>");
         }
         return switch (action.toLowerCase(java.util.Locale.ROOT)) {
             case "status" -> status(repoDir);
@@ -138,6 +145,10 @@ public final class GitTool implements Tool {
             for (DiffEntry entry : entries) {
                 if (pathFilter != null && !entry.getNewPath().contains(pathFilter)
                         && !entry.getOldPath().contains(pathFilter)) {
+                    continue;
+                }
+                if (org.hdsl.rescue.core.PermissionGate.secretMarker(entry.getNewPath()) != null
+                        || org.hdsl.rescue.core.PermissionGate.secretMarker(entry.getOldPath()) != null) {
                     continue;
                 }
                 formatter.format(entry);

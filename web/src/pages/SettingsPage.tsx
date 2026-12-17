@@ -4608,7 +4608,8 @@ function DeveloperTab() {
           面板最后手段，不可以经常日常使用。权限过大，请确认你明白自己在做什么。
         </p>
         <p style={{ fontSize: 12, color: "var(--monet-on-surface-variant)", padding: "4px 8px 0", lineHeight: 1.6 }}>
-          打开后，实例列表会出现一个「应急 Agent」（面板原生，半独立，全局只有一个实例），需要手动启动才能使用。
+          打开后，「实例 → 品牌实例」页签行会出现一个「应急 Agent」（面板原生，半独立，全局只有一个实例，
+          入口只在品牌实例页，不占主导航），需要手动启动才能使用。
           它能查面板日志、读写工作区、执行命令、修复实例与目录属主；面板进程与运行中的 jar 受硬保护不可杀，
           但你仍需对每一次批准负责。关闭开关会立即停止它。保存进
           <span className="mono"> &lt;data&gt;/rescue/policy.json</span>。

@@ -356,6 +356,7 @@ export function BrandsView({
   const renderRescueTab = () => {
     if (!rescueStatus?.enabled) return null;
     const active = brand === "rescue";
+    // 与常规品牌页签同一套结构、同一套选中态样式（不再单独上橙色）。
     return (
       <button
         key="rescue"
@@ -368,11 +369,8 @@ export function BrandsView({
         }
         onClick={() => onSelect("rescue")}
       >
-        <span style={{ color: "#d97706" }}>⚕</span>
-        应急 Agent
-        <span className="tag plain" style={{ marginLeft: mobile ? 2 : 4 }}>
-          原生
-        </span>
+        <RocketLaunchIcon size={mobile ? 14 : 16} />
+        {mobile ? "应急 Agent" : "应急 Agent"}
         <span className="tag plain" style={{ marginLeft: mobile ? 2 : 4 }}>
           1
         </span>

@@ -91,7 +91,7 @@ public final class AnthropicClient implements ModelClient {
         }
 
         HttpRequest.Builder request = HttpRequest.newBuilder()
-                .uri(URI.create(connection.base() + "/messages"))
+                .uri(URI.create(messagesUrl(connection.base())))
                 .timeout(readTimeout)
                 .header("Content-Type", "application/json")
                 .header("anthropic-version", API_VERSION)
@@ -190,6 +190,24 @@ public final class AnthropicClient implements ModelClient {
             }
         }
         handler.onDone(usage[0], usage[1]);
+    }
+
+    /// Joins a base URL with the Messages path. `https://api.anthropic.com`
+    /// needs `/v1/messages`; endpoints that already carry a version segment
+    /// (`.../v1`, `.../v4`) only need `/messages`.
+    static String messagesUrl(String base) {
+        String clean = base;
+        while (clean.endsWith("/")) {
+            clean = clean.substring(0, clean.length() - 1);
+        }
+        try {
+            String path = URI.create(clean).getPath();
+            if (path != null && path.matches(".*/v\\d+$")) {
+                return clean + "/messages";
+            }
+        } catch (RuntimeException ignored) {
+        }
+        return clean + "/v1/messages";
     }
 
     private static JsonObject toMessageJson(Message m) {

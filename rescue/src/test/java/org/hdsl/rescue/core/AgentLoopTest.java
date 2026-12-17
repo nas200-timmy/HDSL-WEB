@@ -39,12 +39,14 @@ class AgentLoopTest {
     private static final class FakeClient implements ModelClient {
         final Queue<List<ToolCall>> script = new ArrayDeque<>();
         final StringBuilder text = new StringBuilder();
+        List<Message> lastMessages = List.of();
         int calls;
 
         @Override
         public void streamChat(ModelConnection connection, List<Message> messages,
                                List<Tool> tools, StreamHandler handler) {
             calls++;
+            lastMessages = messages;
             handler.onTextDelta("ok");
             List<ToolCall> turn = script.poll();
             if (turn != null) {
@@ -208,5 +210,49 @@ class AgentLoopTest {
         assertTrue(events.rejected.get(0).contains("self-destructive"));
         assertEquals(Message.Role.TOOL, history.get(2).role());
         assertTrue(history.get(2).isError());
+    }
+
+    @Test
+    void sessionApprovalSurvivesIntoTheNextTurn() throws IOException {
+        ToolContext ctx = new DefaultToolContext(workspace, () -> false);
+        PermissionGate gate = new PermissionGate(PermissionMode.ASK, Set.of(), null, 0);
+        ApprovalBroker approvals = new ApprovalBroker();
+        Set<String> sessionAllowed = new java.util.HashSet<>();
+        List<Message> history = new ArrayList<>(List.of(Message.user("写文件")));
+
+        FakeClient first = new FakeClient();
+        first.script.add(List.of(new ToolCall("c1", "write_file",
+                "{\"path\":\"a.txt\",\"content\":\"one\"}")));
+        first.script.add(List.of());
+        RecordingEvents firstEvents = new RecordingEvents();
+        firstEvents.onApproval = approval -> approvals.preanswer(ApprovalBroker.Answer.session());
+        new AgentLoop(CommonTools.registry(), ctx, gate, approvals, () -> false, sessionAllowed, "sys")
+                .runTurn(history, conn(), firstEvents, first);
+        assertEquals(1, firstEvents.approvals.size());
+
+        FakeClient second = new FakeClient();
+        second.script.add(List.of(new ToolCall("c2", "write_file",
+                "{\"path\":\"b.txt\",\"content\":\"two\"}")));
+        second.script.add(List.of());
+        RecordingEvents secondEvents = new RecordingEvents();
+        new AgentLoop(CommonTools.registry(), ctx, gate, approvals, () -> false, sessionAllowed, "sys")
+                .runTurn(history, conn(), secondEvents, second);
+        assertTrue(secondEvents.approvals.isEmpty(), "session approval must not ask again next turn");
+        assertEquals("two", Files.readString(workspace.resolve("b.txt")));
+    }
+
+    @Test
+    void systemPromptIsSentButNotPersistedIntoHistory() {
+        FakeClient client = new FakeClient();
+        client.script.add(List.of());
+        List<Message> history = new ArrayList<>(List.of(Message.user("你好")));
+        new AgentLoop(CommonTools.registry(), new DefaultToolContext(workspace, () -> false),
+                new PermissionGate(PermissionMode.ASK, Set.of(), null, 0),
+                new ApprovalBroker(), () -> false, new java.util.HashSet<>(), "RESCUE-SYSTEM")
+                .runTurn(history, conn(), new RecordingEvents(), client);
+        assertEquals(2, client.lastMessages.size());
+        assertEquals(Message.Role.SYSTEM, client.lastMessages.get(0).role());
+        assertEquals("RESCUE-SYSTEM", client.lastMessages.get(0).content());
+        assertEquals(2, history.size(), "the system message must not enter persisted history");
     }
 }

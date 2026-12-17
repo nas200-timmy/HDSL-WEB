@@ -94,6 +94,11 @@ public final class SearchTool implements Tool {
                     truncated[0] = true;
                     return java.nio.file.FileVisitResult.TERMINATE;
                 }
+                // Never expose credentials or panel-private files, even when
+                // they sit inside the workspace root.
+                if (org.hdsl.rescue.core.PermissionGate.secretMarker(file.toString()) != null) {
+                    return java.nio.file.FileVisitResult.CONTINUE;
+                }
                 String relative = base.relativize(file).toString();
                 boolean nameMatch = globPattern == null
                         || globPattern.matcher(file.getFileName().toString()).matches();

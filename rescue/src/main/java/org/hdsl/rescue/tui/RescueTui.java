@@ -55,7 +55,9 @@ public final class RescueTui {
     private RescueTui(Console console, Path dataDir) {
         this.console = console;
         this.dataDir = dataDir;
-        this.workspace = dataDir.resolve("workspace");
+        // Same root the panel service uses: repairing instance files under
+        // <data> requires the data directory itself, not a nested sandbox.
+        this.workspace = dataDir.toAbsolutePath().normalize();
     }
 
     public static void main(String[] args) {
@@ -151,11 +153,16 @@ public final class RescueTui {
         }
 
         ToolRegistry registry = CommonTools.registry();
-        PermissionGate gate = new PermissionGate(mode, Set.of(), locateJar(), ProcessHandle.current().pid());
+        PermissionGate gate = new PermissionGate(mode, Set.of(), locateJar(),
+                ProcessHandle.current().pid(), workspace);
         boolean[] cancelled = {false};
         ToolContext context = new DefaultToolContext(workspace, () -> cancelled[0]);
         ApprovalBroker approvals = new ApprovalBroker();
-        AgentLoop loop = new AgentLoop(registry, context, gate, approvals, () -> cancelled[0]);
+        Set<String> sessionAllowed = new java.util.HashSet<>();
+        String systemPrompt = "你是 HDSL 应急修复 Agent 的独立终端模式。数据目录/工作区: " + dataDir
+                + "。先只读诊断，再用最小改动修复；敏感文件与面板 jar 硬阻断。回答保持简洁中文。";
+        AgentLoop loop = new AgentLoop(registry, context, gate, approvals,
+                () -> cancelled[0], sessionAllowed, systemPrompt);
 
         out("");
         String stop = loop.runTurn(history, connection, new TuiEvents(approvals));

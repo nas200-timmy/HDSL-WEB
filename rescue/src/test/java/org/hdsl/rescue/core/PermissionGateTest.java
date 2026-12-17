@@ -13,6 +13,7 @@ import com.google.gson.JsonObject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Set;
 
@@ -108,6 +109,29 @@ class PermissionGateTest {
         PermissionGate gate = new PermissionGate(PermissionMode.YOLO, Set.of(), null, 4321);
         assertEquals(Decision.DENY, gate.decide(commandTool(), args("command", "kill -9 4321")));
         assertEquals(Decision.DENY, gate.decide(commandTool(), args("command", "kill 4321")));
+        assertEquals(Decision.DENY, gate.decide(commandTool(), args("command", "pkill -f hdsl-web.jar")));
+        assertEquals(Decision.DENY, gate.decide(commandTool(), args("command", "pkill java")));
+    }
+
+    @Test
+    void secretsAndPanelJarCannotBeReachedThroughAShell() {
+        PermissionGate gate = new PermissionGate(PermissionMode.YOLO, Set.of(), Path.of("/app/hdsl-web.jar"), 4321);
+        assertEquals(Decision.DENY, gate.decide(commandTool(),
+                args("command", "cat /data/hdsl/launcher-settings.json")));
+        assertEquals(Decision.DENY, gate.decide(commandTool(),
+                args("command", "cat /data/server.yaml")));
+        assertEquals(Decision.DENY, gate.decide(commandTool(),
+                args("command", "echo bad > /app/hdsl-web.jar")));
+        assertEquals(Decision.DENY, gate.decide(commandTool(),
+                args("command", "rm -rf /data")));
+    }
+
+    @Test
+    void secretReachedThroughASymlinkIsHardBlocked() throws Exception {
+        Path link = workspace.resolve("notes.txt");
+        Files.createSymbolicLink(link, workspace.resolve("launcher-settings.json"));
+        PermissionGate gate = new PermissionGate(PermissionMode.YOLO, Set.of(), null, 0, workspace);
+        assertEquals(Decision.DENY, gate.decide(readTool(), args("path", "notes.txt")));
     }
 
     @Test

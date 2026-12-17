@@ -27,7 +27,6 @@ import { SettingsPage } from "./pages/SettingsPage";
 import { SetupPage } from "./pages/SetupPage";
 import { TranscodePage } from "./pages/TranscodePage";
 import { RescueManagePage } from "./rescue/RescueManagePage";
-import { RescueChatPage } from "./rescue/RescueChatPage";
 import { StudioPage } from "./studio/StudioPage";
 import StudioCreatePage from "./studio/pages/CreatePage";
 import StudioAssetsPage from "./studio/pages/AssetsPage";
@@ -340,11 +339,11 @@ export default function App() {
             <Route path="settings" element={<StudioSettingsPage />} />
             <Route path="logs" element={<StudioLogsPage />} />
           </Route>
-          {/* /rescue/chat 是新标签页打开的独立实例 Agent 网页（专心对话与审批）；
-              /rescue 是面板内嵌的实例管理页（套面板 Decorator，统一返回品牌实例）。 */}
-          <Route path="/rescue/chat" element={<RescueChatPage />} />
+          {/* /rescue 是应急 Agent 的统一实例页（套面板 Shell/Decorator，左侧分区导航：
+              对话 / 概览 / 日志与检查点 / 设置）。旧的 /rescue/chat 兼容重定向过去。 */}
           <Route element={<Shell />}>
             <Route path="/rescue" element={<RescueManagePage />} />
+            <Route path="/rescue/chat" element={<Navigate to="/rescue" replace />} />
             <Route path="/" element={<MainPage />} />
             <Route path="/instances" element={<InstancesPage />} />
             <Route path="/instances/new" element={<NewInstancePage />} />

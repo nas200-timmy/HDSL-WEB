@@ -66,43 +66,16 @@ export function RescueInstanceCard({
   };
 
   return (
-    <div
-      className="card"
-      style={{
-        borderLeft: "4px solid #d97706",
-        padding: 0,
-        overflow: "hidden",
-      }}
-    >
+    <div className="card rescue-status-card">
       <div className="tlli" style={{ padding: "10px 12px", alignItems: "flex-start" }}>
-        <span
-          style={{
-            width: 32,
-            height: 32,
-            borderRadius: 8,
-            background: "#fef3c7",
-            color: "#b45309",
-            display: "inline-flex",
-            alignItems: "center",
-            justifyContent: "center",
-            fontSize: 18,
-            flexShrink: 0,
-          }}
-        >
-          ⚕
-        </span>
+        <span className="rescue-avatar" aria-hidden="true">⚕</span>
         <span className="tlli-text" style={{ flex: 1, minWidth: 0 }}>
           <span className="tlli-title" style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
             应急 Agent
             <span className={`tag ${status.running ? "running" : "plain"}`}>
               {busy ? (status.running ? "正在停止…" : "正在启动…") : status.running ? "运行中" : "已停止"}
             </span>
-            <span
-              className="tag plain"
-              style={{ background: "#fef3c7", color: "#92400e", fontSize: 11 }}
-            >
-              面板最后手段 · 权限过大
-            </span>
+            <span className="tag plain">面板最后手段 · 权限过大</span>
           </span>
           <span
             className="tlli-subtitle"
@@ -138,18 +111,12 @@ export function RescueInstanceCard({
       </div>
 
       {confirmOpen && (
-        <div
-          style={{
-            borderTop: "1px solid var(--monet-surface-container-highest)",
-            background: "#fffbeb",
-            padding: "12px 16px",
-          }}
-        >
-          <div style={{ fontSize: 13, fontWeight: 600, color: "#92400e", marginBottom: 6 }}>
+        <div className="rescue-confirm">
+          <div className="rescue-confirm-title">
             首次启动确认：我明白应急 Agent 权限过大
           </div>
-          <p style={{ fontSize: 12, color: "#78350f", lineHeight: 1.7, margin: "0 0 10px" }}>
-            应急 Agent 是面板的最后手段，不适合日常开发使用。它拥有读写面板工作区、执行命令、
+          <p className="rescue-confirm-text">
+            应急 Agent 是面板的最后手段，不适合日常开发使用。它拥有读写面板数据目录、执行命令、
             诊断与修复实例的权限；错误操作可能改动实例配置或数据。面板自身进程与运行中的 jar
             受硬保护不会被杀，但你仍需对每一次批准与命令负责。
           </p>

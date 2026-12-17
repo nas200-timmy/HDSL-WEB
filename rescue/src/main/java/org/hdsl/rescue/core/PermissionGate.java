@@ -36,24 +36,50 @@ public final class PermissionGate {
     /// Paths that must never be read or written by the generic file tools.
     private static final List<String> SECRET_PATH_MARKERS = List.of(
             "/.env", "/id_rsa", "/id_ed25519", "/id_dsa", "/id_ecdsa",
-            ".pem", "server.yaml", "developer.json", "/auth/", "/certs/");
+            ".pem", "server.yaml", "developer.json", "agent.json", "users.json",
+            "auth/", "certs/", ".ssh/", "launcher-settings");
 
     /// Command fragments that are refused regardless of mode.
     private static final List<String> DESTRUCTIVE_COMMANDS = List.of(
-            "rm -rf /", "rm -rf /*", "rm -rf ~", ":(){ :|:&", "mkfs",
+            "rm -rf /", "rm -rf /*", "rm -rf ~", "rm -rf /data", "rm -rf /app",
+            "rm -rf /data/", "rm -rf /app/", ":(){ :|:&", "mkfs",
             "dd if=", "shutdown", "poweroff", "halt", "> /dev/sda");
 
     private final PermissionMode mode;
     private final Set<String> elevatedScopes;
     private final @Nullable Path panelJarPath;
     private final long panelPid;
+    private final @Nullable Path workspace;
 
     public PermissionGate(PermissionMode mode, Set<String> elevatedScopes,
                           @Nullable Path panelJarPath, long panelPid) {
+        this(mode, elevatedScopes, panelJarPath, panelPid, null);
+    }
+
+    public PermissionGate(PermissionMode mode, Set<String> elevatedScopes,
+                          @Nullable Path panelJarPath, long panelPid,
+                          @Nullable Path workspace) {
         this.mode = mode;
         this.elevatedScopes = elevatedScopes == null ? Set.of() : Set.copyOf(elevatedScopes);
         this.panelJarPath = panelJarPath;
         this.panelPid = panelPid;
+        this.workspace = workspace == null ? null : workspace.toAbsolutePath().normalize();
+    }
+
+    /// Whether a path names a secret or panel-private file, or null when it is
+    /// safe to expose to the model. Shared with the read-only tools and search
+    /// so none of them can leak a credential the file tool would refuse.
+    public static @Nullable String secretMarker(@Nullable String path) {
+        if (path == null) {
+            return null;
+        }
+        String lower = path.toLowerCase(Locale.ROOT);
+        for (String marker : SECRET_PATH_MARKERS) {
+            if (lower.contains(marker.toLowerCase(Locale.ROOT))) {
+                return marker;
+            }
+        }
+        return null;
     }
 
     /// The decision for one tool call.
@@ -141,11 +167,40 @@ public final class PermissionGate {
         if (path == null) {
             return null;
         }
-        String lower = path.toLowerCase(Locale.ROOT);
-        for (String marker : SECRET_PATH_MARKERS) {
-            if (lower.contains(marker.toLowerCase(Locale.ROOT))) {
-                return marker;
+        String direct = secretMarker(path);
+        if (direct != null) {
+            return direct;
+        }
+        // A symlink with an innocent name can point at a secret; check the
+        // resolved target too, not only what the model wrote.
+        try {
+            Path raw = Path.of(path);
+            Path candidate = raw.isAbsolute()
+                    ? raw.normalize()
+                    : workspace == null ? null : workspace.resolve(raw).normalize();
+            if (candidate != null && java.nio.file.Files.exists(candidate)) {
+                String real = candidate.toRealPath().toString();
+                String marker = secretMarker(real);
+                if (marker != null) {
+                    return marker;
+                }
+                String realJar = jarPathBlock(real);
+                if (realJar != null) {
+                    return realJar;
+                }
+            } else if (candidate != null && java.nio.file.Files.isSymbolicLink(candidate)) {
+                // Dangling link: check where it points anyway (a secret file
+                // may be created between the check and the read).
+                Path target = candidate.getParent() == null
+                        ? java.nio.file.Files.readSymbolicLink(candidate)
+                        : candidate.getParent().resolve(
+                                java.nio.file.Files.readSymbolicLink(candidate)).normalize();
+                String marker = secretMarker(target.toString());
+                if (marker != null) {
+                    return marker;
+                }
             }
+        } catch (Exception ignored) {
         }
         return null;
     }
@@ -160,7 +215,13 @@ public final class PermissionGate {
                 return "modifying the panel's own running jar (" + target
                         + ") is forbidden: the agent lives inside it";
             }
-        } catch (RuntimeException ignored) {
+            // The same jar reached through a symlink or a directory symlink.
+            if (java.nio.file.Files.exists(target)
+                    && target.toRealPath().startsWith(panelJarPath.toAbsolutePath().normalize())) {
+                return "modifying the panel's own running jar (" + target
+                        + ") is forbidden: the agent lives inside it";
+            }
+        } catch (Exception ignored) {
         }
         return null;
     }
@@ -175,10 +236,35 @@ public final class PermissionGate {
                 return "command is blocked as self-destructive: " + destructive;
             }
         }
-        // Refuse to signal the panel's own process (killing it kills the agent).
-        if (panelPid > 0 && (lower.contains("kill") || lower.contains("pkill")
-                || lower.contains("killall")) && lower.contains(String.valueOf(panelPid))) {
-            return "command is blocked: it would signal the panel's own process (" + panelPid + ")";
+        // Refuse to signal the panel's own process (killing it kills the agent),
+        // whether by PID, by its jar name, or by pkill java.
+        boolean signals = lower.matches("(?s).*(^|[;&|\\s])(kill|pkill|killall)(\\s|$).*");
+        if (signals) {
+            boolean targetsPanel = (panelPid > 0 && lower.matches("(?s).*\\b" + panelPid + "\\b.*"))
+                    || lower.contains("java")
+                    || lower.contains("hdsl-web")
+                    || lower.matches("(?s).*(^|[;&|\\s])kill\\s+(-\\w+\\s+)?1(\\s|$|;|&).*");
+            if (targetsPanel) {
+                return "command is blocked: it would signal the panel's own process";
+            }
+        }
+        // Reading credentials through a shell is the same leak as read_file.
+        String marker = secretMarker(lower);
+        if (marker != null) {
+            return "command is blocked: it references a secret or panel-private path (" + marker + ")";
+        }
+        if (lower.matches("(?s).*(^|[\\s/'\"])\\.env(\\s|$|['\"/=]).*")) {
+            return "command is blocked: it references .env";
+        }
+        // The running jar must never be replaced or truncated, even in YOLO.
+        if (lower.contains("hdsl-web.jar") || (panelJarPath != null
+                && lower.contains(panelJarPath.getFileName().toString().toLowerCase(Locale.ROOT)))) {
+            boolean writes = lower.contains(">") || lower.contains("rm ")
+                    || lower.contains("mv ") || lower.contains("cp ") || lower.contains("tee")
+                    || lower.contains("truncate") || lower.contains("dd ") || lower.contains("chmod");
+            if (writes) {
+                return "command is blocked: it would modify or remove the panel's running jar";
+            }
         }
         return null;
     }

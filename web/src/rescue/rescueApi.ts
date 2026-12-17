@@ -142,8 +142,11 @@ export const rescueApi = {
     request<RescueStatus>("/api/rescue/policy", jsonInit("PUT", { enabled })),
   overview: () => request<RescueOverview>("/api/rescue/overview"),
   checkpoints: () => request<{ checkpoints: RescueCheckpoint[] }>("/api/rescue/checkpoints"),
-  restoreCheckpoint: (sessionId: string, file: string) =>
-    request<{ ok: boolean }>("/api/rescue/checkpoints/restore", jsonInit("POST", { sessionId, file })),
+  restoreCheckpoint: (sessionId: string | null | undefined, file: string) =>
+    request<{ ok: boolean }>(
+      "/api/rescue/checkpoints/restore",
+      jsonInit("POST", sessionId ? { sessionId, file } : { file }),
+    ),
   bootstrap: () => request<RescueBootstrap>("/api/rescue/bootstrap"),
   listSessions: () => request<{ sessions: RescueSessionItem[] }>("/api/rescue/sessions"),
   createSession: (title: string, connectionId: string, model: string | null, permissionMode: string) =>
@@ -169,14 +172,25 @@ export const rescueApi = {
     ),
 };
 
-/// 订阅一个会话的 SSE 事件流，返回一个停止函数。
+export interface RescueStreamHandle {
+  stop: () => void;
+  /** Resolves once the SSE connection's headers arrived (listener is registered server-side). */
+  ready: Promise<void>;
+}
+
+/// 订阅一个会话的 SSE 事件流。`ready` 让调用方在发送第一条消息前确认监听
+/// 已经挂上——否则「新建会话后立即发送」会在监听建立前丢掉整轮事件。
 export function subscribeRescueStream(
   sessionId: string,
   onEvent: (event: RescueEvent) => void,
   onClosed?: () => void,
-): () => void {
+): RescueStreamHandle {
   const controller = new AbortController();
   let stopped = false;
+  let resolveReady: () => void = () => {};
+  const ready = new Promise<void>((resolve) => {
+    resolveReady = resolve;
+  });
 
   (async () => {
     try {
@@ -187,9 +201,11 @@ export function subscribeRescueStream(
         headers: { Accept: "text/event-stream" },
       });
       if (!res.ok || !res.body) {
+        resolveReady();
         onClosed?.();
         return;
       }
+      resolveReady();
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
       let buffer = "";
@@ -216,12 +232,16 @@ export function subscribeRescueStream(
       }
       if (!stopped) onClosed?.();
     } catch {
+      resolveReady();
       if (!stopped) onClosed?.();
     }
   })();
 
-  return () => {
-    stopped = true;
-    controller.abort();
+  return {
+    stop: () => {
+      stopped = true;
+      controller.abort();
+    },
+    ready,
   };
 }
