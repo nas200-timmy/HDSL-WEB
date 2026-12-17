@@ -526,7 +526,9 @@ public final class HdslServer {
                 new org.jackhuang.hmcl.web.rescue.RescueService(config,
                         new org.jackhuang.hmcl.web.rescue.RescuePanelTools(config.dataDir).registry());
         context.addServlet(new ServletHolder(
-                new org.jackhuang.hmcl.web.rescue.RescueApiServlet(rescueService)), "/api/rescue/*");
+                new org.jackhuang.hmcl.web.rescue.RescueApiServlet(
+                        rescueService, config, developerElevation, authService, tlsActive)),
+                "/api/rescue/*");
         context.addServlet(new ServletHolder(new org.jackhuang.hmcl.web.developer.DeveloperApiServlet(
                 developerAuth, agentAuth, developerElevation, authService, config, tlsActive,
                 emergencyStop, terminals, runtime, peerIdentity, mainConnector::getLocalPort,
@@ -1196,7 +1198,7 @@ public final class HdslServer {
         terminals.close();
         acpSessions.closeAll();
         piNative.close();
-        rescueService.stop();
+        rescueService.shutdown();
         if (chat != null) {
             chat.close();
         }

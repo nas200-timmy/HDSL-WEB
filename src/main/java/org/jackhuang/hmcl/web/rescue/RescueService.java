@@ -13,6 +13,7 @@ import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import org.hdsl.rescue.core.AgentLoop;
 import org.hdsl.rescue.core.Approval;
 import org.hdsl.rescue.core.ApprovalBroker;
@@ -79,12 +80,25 @@ public final class RescueService {
     private final Path workspace;
     private final Path panelJarPath;
 
+    // 开发者模式开关与单实例运行状态（<data>/rescue/policy.json）。
+    // 面板重启后一律回到 stopped：应急 Agent 必须由人明确启动，不随面板自启。
+    private final Path policyFile;
+    private final Path launchLog;
+    private volatile boolean enabled;
+    private volatile boolean running;
+    private volatile long acknowledgedAt;
+    private volatile long lastStartedAt;
+
     public RescueService(ServerConfig config, ToolRegistry extraTools) {
         this.config = config;
         this.store = new SessionStore(config.dataDir.resolve("rescue").resolve("sessions"));
         this.extraTools = extraTools == null ? new ToolRegistry() : extraTools;
         this.workspace = defaultWorkspace(config);
         this.panelJarPath = locatePanelJar();
+        Path rescueDir = config.dataDir.resolve("rescue");
+        this.policyFile = rescueDir.resolve("policy.json");
+        this.launchLog = rescueDir.resolve("launch.log");
+        loadPolicy();
     }
 
     /// The directory the service was created with.
@@ -95,6 +109,121 @@ public final class RescueService {
     /// The trusted workspace root for generic file/command tools.
     public Path workspace() {
         return workspace;
+    }
+
+    // ------------------------------------------------------------- lifecycle
+
+    /// Whether the developer-mode switch has exposed the rescue agent at all.
+    public boolean isEnabled() {
+        return enabled;
+    }
+
+    /// Whether the single rescue instance is currently running. Only a running
+    /// instance may start new turns; history stays readable while stopped.
+    public boolean isRunning() {
+        return enabled && running;
+    }
+
+    /// A JSON snapshot of the lifecycle state for the instance card and API.
+    public JsonObject status() {
+        JsonObject o = new JsonObject();
+        o.addProperty("enabled", enabled);
+        o.addProperty("running", isRunning());
+        o.addProperty("acknowledgedAt", acknowledgedAt);
+        o.addProperty("lastStartedAt", lastStartedAt);
+        o.addProperty("activeSessions", sessions.size());
+        o.addProperty("workspace", workspace.toString());
+        return o;
+    }
+
+    /// Toggles the developer-mode switch (requires elevation in the servlet).
+    /// Turning it off also stops the instance immediately.
+    public synchronized void setEnabled(boolean value) throws IOException {
+        this.enabled = value;
+        if (!value) {
+            stopService();
+        } else {
+            savePolicy();
+        }
+    }
+
+    /// Starts the single rescue instance.
+    ///
+    /// The first start requires `acknowledge=true` (the operator has read and
+    /// accepted the "high privilege, last resort only" warning). Subsequent
+    /// starts do not re-ask unless the acknowledgement was cleared.
+    public synchronized void startService(boolean acknowledge) throws IOException {
+        if (!enabled) {
+            throw new IllegalStateException("rescue_disabled: 请先在「设置 → 开发者模式」中启用应急 Agent");
+        }
+        if (acknowledgedAt == 0) {
+            if (!acknowledge) {
+                throw new IllegalStateException(
+                        "acknowledgement_required: 首次启动前请确认你明白应急 Agent 权限过大，仅用于救急");
+            }
+            acknowledgedAt = System.currentTimeMillis();
+        }
+        if (running) {
+            return;
+        }
+        running = true;
+        lastStartedAt = System.currentTimeMillis();
+        savePolicy();
+        appendLaunchLog("STARTED", "应急 Agent 已启动（acknowledgedAt=" + acknowledgedAt + "）");
+    }
+
+    /// Stops the instance: cancels every running turn and pending approval, and
+    /// marks the instance stopped. The turn executor stays alive so the instance
+    /// can be started again without recreating the panel.
+    public synchronized void stopService() throws IOException {
+        for (RescueSession session : sessions.values()) {
+            session.cancelled.set(true);
+            session.approvals.cancelAll();
+        }
+        boolean wasRunning = running;
+        running = false;
+        savePolicy();
+        if (wasRunning) {
+            appendLaunchLog("STOPPED", "应急 Agent 已停止，进行中的回合已取消");
+        }
+    }
+
+    private void loadPolicy() {
+        try {
+            if (!Files.isRegularFile(policyFile)) {
+                return;
+            }
+            JsonObject root = JsonParser.parseString(
+                    Files.readString(policyFile, java.nio.charset.StandardCharsets.UTF_8)).getAsJsonObject();
+            this.enabled = root.has("enabled") && root.get("enabled").getAsBoolean();
+            this.acknowledgedAt = root.has("acknowledgedAt") ? root.get("acknowledgedAt").getAsLong() : 0;
+            // Deliberately NOT restoring `running`: after a panel restart the
+            // instance always comes back stopped until a human starts it again.
+            this.running = false;
+        } catch (IOException | RuntimeException e) {
+            LOG.warning("Could not read rescue policy " + policyFile + ": " + e.getMessage());
+        }
+    }
+
+    private void savePolicy() throws IOException {
+        Files.createDirectories(policyFile.getParent());
+        JsonObject root = new JsonObject();
+        root.addProperty("enabled", enabled);
+        root.addProperty("running", running);
+        root.addProperty("acknowledgedAt", acknowledgedAt);
+        root.addProperty("lastStartedAt", lastStartedAt);
+        Files.writeString(policyFile, GSON.toJson(root), java.nio.charset.StandardCharsets.UTF_8);
+    }
+
+    private void appendLaunchLog(String event, String message) {
+        try {
+            Files.createDirectories(launchLog.getParent());
+            String line = Instant.now() + " [" + event + "] " + message + "\n";
+            Files.writeString(launchLog, line, java.nio.charset.StandardCharsets.UTF_8,
+                    java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
+        } catch (IOException e) {
+            LOG.warning("Could not write rescue launch log: " + e.getMessage());
+        }
     }
 
     private static Path defaultWorkspace(ServerConfig config) {
@@ -163,6 +292,9 @@ public final class RescueService {
     /// Creates a session and returns its bootstrap record.
     public JsonObject createSession(String title, String connectionId, @Nullable String modelOverride,
                                     String permissionMode) {
+        if (!isRunning()) {
+            throw new IllegalStateException("rescue_not_running: 应急 Agent 未启动，请先在实例列表中启动它");
+        }
         ModelConnection connection = RescueConnections.resolve(connectionId, modelOverride);
         if (connection == null) {
             throw new IllegalArgumentException(
@@ -268,6 +400,9 @@ public final class RescueService {
     ///
     /// @return false when a turn is already running for this session
     public boolean sendMessage(String id, String text) {
+        if (!isRunning()) {
+            throw new IllegalStateException("rescue_not_running: 应急 Agent 已停止，无法发送新指令");
+        }
         RescueSession session = sessions.get(id);
         if (session == null) {
             throw new IllegalArgumentException("会话不存在: " + id);
@@ -549,12 +684,13 @@ public final class RescueService {
     }
 
     /// Stops all running turns and releases the executor, on panel shutdown.
-    public void stop() {
-        for (RescueSession session : sessions.values()) {
-            session.cancelled.set(true);
-            session.approvals.cancelAll();
+    public void shutdown() {
+        try {
+            stopService();
+        } catch (IOException e) {
+            LOG.warning("Could not persist rescue stopped state: " + e.getMessage());
         }
         executor.shutdownNow();
-        LOG.info("Rescue service stopped (" + sessions.size() + " sessions marked interrupted)");
+        LOG.info("Rescue service shut down (" + sessions.size() + " sessions marked interrupted)");
     }
 }

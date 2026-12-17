@@ -45,12 +45,22 @@ export interface RescueSession {
   history: RescueHistoryMessage[];
 }
 
+export interface RescueStatus {
+  enabled: boolean;
+  running: boolean;
+  acknowledgedAt: number;
+  lastStartedAt: number;
+  activeSessions: number;
+  workspace: string;
+}
+
 export interface RescueBootstrap {
   connections: RescueConnection[];
   defaultConnectionId?: string;
   sessions: RescueSessionItem[];
   workspace: string;
   dataDir: string;
+  status: RescueStatus;
 }
 
 export interface RescueEvent {
@@ -110,6 +120,12 @@ function jsonInit(method: string, body: unknown): RequestInit {
 }
 
 export const rescueApi = {
+  status: () => request<RescueStatus>("/api/rescue/status"),
+  start: (acknowledge: boolean) =>
+    request<RescueStatus>("/api/rescue/start", jsonInit("POST", { acknowledge })),
+  stop: () => request<RescueStatus>("/api/rescue/stop", jsonInit("POST", {})),
+  setPolicy: (enabled: boolean) =>
+    request<RescueStatus>("/api/rescue/policy", jsonInit("PUT", { enabled })),
   bootstrap: () => request<RescueBootstrap>("/api/rescue/bootstrap"),
   listSessions: () => request<{ sessions: RescueSessionItem[] }>("/api/rescue/sessions"),
   createSession: (title: string, connectionId: string, model: string | null, permissionMode: string) =>

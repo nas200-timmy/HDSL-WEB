@@ -17,12 +17,18 @@ import com.google.gson.JsonParser;
 import jakarta.servlet.http.HttpServlet;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import org.jackhuang.hmcl.web.auth.AuthFilter;
+import org.jackhuang.hmcl.web.auth.AuthService;
+import org.jackhuang.hmcl.web.config.ServerConfig;
+import org.jackhuang.hmcl.web.developer.DeveloperElevation;
+import org.jackhuang.hmcl.web.http.RequestSecurity;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
 import java.io.PrintWriter;
 import java.nio.charset.StandardCharsets;
+import java.util.function.BooleanSupplier;
 
 /// The HTTP/SSE adapter for [RescueService].
 ///
@@ -36,9 +42,18 @@ public final class RescueApiServlet extends HttpServlet {
     private static final Gson GSON = new GsonBuilder().disableHtmlEscaping().create();
 
     private final RescueService service;
+    private final ServerConfig config;
+    private final DeveloperElevation elevation;
+    private final AuthService auth;
+    private final BooleanSupplier tlsActive;
 
-    public RescueApiServlet(RescueService service) {
+    public RescueApiServlet(RescueService service, ServerConfig config,
+                            DeveloperElevation elevation, AuthService auth, BooleanSupplier tlsActive) {
         this.service = service;
+        this.config = config;
+        this.elevation = elevation;
+        this.auth = auth;
+        this.tlsActive = tlsActive;
     }
 
     // ------------------------------------------------------------ bootstrap
@@ -47,6 +62,10 @@ public final class RescueApiServlet extends HttpServlet {
     protected void doGet(HttpServletRequest req, HttpServletResponse resp) throws IOException {
         String path = path(req);
         try {
+            if (path.equals("/status")) {
+                send(resp, service.status());
+                return;
+            }
             if (path.equals("/bootstrap") || path.equals("/")) {
                 JsonObject out = new JsonObject();
                 out.add("connections", connections());
@@ -54,6 +73,7 @@ public final class RescueApiServlet extends HttpServlet {
                 out.add("sessions", service.listSessions());
                 out.addProperty("workspace", service.workspace().toString());
                 out.addProperty("dataDir", service.dataDir().toString());
+                out.add("status", service.status());
                 send(resp, out);
                 return;
             }
@@ -99,6 +119,17 @@ public final class RescueApiServlet extends HttpServlet {
     protected void doPost(HttpServletRequest req, HttpServletResponse resp) throws IOException {
         String path = path(req);
         try {
+            if (path.equals("/start")) {
+                JsonObject body = body(req);
+                service.startService(body.has("acknowledge") && body.get("acknowledge").getAsBoolean());
+                send(resp, service.status());
+                return;
+            }
+            if (path.equals("/stop")) {
+                service.stopService();
+                send(resp, service.status());
+                return;
+            }
             if (path.equals("/sessions")) {
                 JsonObject body = body(req);
                 JsonObject session = service.createSession(
@@ -144,6 +175,62 @@ public final class RescueApiServlet extends HttpServlet {
         } catch (Exception e) {
             error(resp, HttpServletResponse.SC_INTERNAL_SERVER_ERROR, String.valueOf(e.getMessage()));
         }
+    }
+
+    /// The developer-mode switch. Turning the rescue agent on or off requires
+    /// an active developer elevation — a normal panel session cannot expose a
+    /// high-privilege agent by accident.
+    @Override
+    protected void doPut(HttpServletRequest req, HttpServletResponse resp) throws IOException {
+        String path = path(req);
+        try {
+            if (path.equals("/policy")) {
+                if (!requireElevation(req, resp)) {
+                    return;
+                }
+                JsonObject body = body(req);
+                service.setEnabled(body.has("enabled") && body.get("enabled").getAsBoolean());
+                send(resp, service.status());
+                return;
+            }
+            error(resp, HttpServletResponse.SC_NOT_FOUND, "unknown path: " + path);
+        } catch (IllegalArgumentException | IllegalStateException e) {
+            error(resp, HttpServletResponse.SC_BAD_REQUEST, e.getMessage());
+        } catch (Exception e) {
+            error(resp, HttpServletResponse.SC_INTERNAL_SERVER_ERROR, String.valueOf(e.getMessage()));
+        }
+    }
+
+    /// Refuses a write that did not come through the developer password.
+    private boolean requireElevation(HttpServletRequest request, HttpServletResponse response)
+            throws IOException {
+        if (!RequestSecurity.isSecure(request, tlsActive.getAsBoolean(), config)) {
+            JsonObject o = new JsonObject();
+            o.addProperty("error", "tls_required: 开发者密码仅支持在 HTTPS 下验证");
+            response.setStatus(HttpServletResponse.SC_CONFLICT);
+            response.setContentType("application/json;charset=utf-8");
+            response.getWriter().write(GSON.toJson(o));
+            return false;
+        }
+        if (!AuthFilter.elevationSatisfied(request, elevation, keyOf(request), sessionAlive(request))) {
+            JsonObject o = new JsonObject();
+            o.addProperty("error", "developer_elevation_required: 请先用开发者密码提权后再修改开关");
+            response.setStatus(HttpServletResponse.SC_FORBIDDEN);
+            response.setContentType("application/json;charset=utf-8");
+            response.getWriter().write(GSON.toJson(o));
+            return false;
+        }
+        return true;
+    }
+
+    private String keyOf(HttpServletRequest request) {
+        Object token = request.getAttribute(AuthFilter.SESSION_TOKEN_ATTRIBUTE);
+        return DeveloperElevation.key(token instanceof String value ? value : null, request.getRemoteAddr());
+    }
+
+    private boolean sessionAlive(HttpServletRequest request) {
+        Object token = request.getAttribute(AuthFilter.SESSION_TOKEN_ATTRIBUTE);
+        return !(token instanceof String value) || value.isBlank() || auth.isAlive(value);
     }
 
     @Override

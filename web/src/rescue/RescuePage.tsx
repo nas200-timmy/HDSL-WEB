@@ -12,7 +12,9 @@ import {
   type RescueEvent,
   type RescueSession,
   type RescueSessionItem,
+  type RescueStatus,
 } from "./rescueApi";
+import { RescueInstanceCard } from "./RescueInstanceCard";
 import "./rescue.css";
 
 type ToolStatus = "running" | "done" | "error" | "rejected";
@@ -36,16 +38,18 @@ export default function RescuePage() {
   const [showNew, setShowNew] = useState(false);
   const [approval, setApproval] = useState<RescueEvent | null>(null);
   const [rejectReason, setRejectReason] = useState("");
+  const [status, setStatus] = useState<RescueStatus | null>(null);
   const stopRef = useRef<(() => void) | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
 
-  // 初始加载：连接列表 + 会话列表。
+  // 初始加载：连接列表 + 会话列表 + 实例运行状态。
   useEffect(() => {
     rescueApi
       .bootstrap()
       .then((b) => {
         setBootstrap(b);
         setSessions(b.sessions);
+        setStatus(b.status);
       })
       .catch((e) => setError(e instanceof Error ? e.message : "加载失败"));
   }, []);
@@ -54,9 +58,9 @@ export default function RescuePage() {
     requestAnimationFrame(() => bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" }));
   }, []);
 
-  // 订阅当前会话的 SSE 事件流。
+  // 订阅当前会话的 SSE 事件流（仅在实例运行中订阅）。
   useEffect(() => {
-    if (!current) return;
+    if (!current || !status?.running) return;
     const id = current.id;
     stopRef.current?.();
     const stop = subscribeRescueStream(id, (event) => {
@@ -141,6 +145,10 @@ export default function RescuePage() {
   );
 
   const createSession = async (title: string, connectionId: string, model: string | null, mode: string) => {
+    if (!status?.running) {
+      setError("应急 Agent 未启动，请先点击「启动」");
+      return;
+    }
     try {
       const session = await rescueApi.createSession(title, connectionId, model, mode);
       setShowNew(false);
@@ -214,7 +222,12 @@ export default function RescuePage() {
       <aside className="rescue-side">
         <div className="rescue-side-head">
           <span className="rescue-side-title">应急修复</span>
-          <button className="rescue-new-btn" onClick={() => setShowNew((v) => !v)}>
+          <button
+            className="rescue-new-btn"
+            disabled={!status?.running}
+            title={status?.running ? "新建会话" : "请先在右侧启动应急 Agent"}
+            onClick={() => setShowNew((v) => !v)}
+          >
             + 新会话
           </button>
         </div>
@@ -256,7 +269,25 @@ export default function RescuePage() {
       </aside>
 
       <main className="rescue-main">
-        {!current ? (
+        {status && !status.running ? (
+          <div className="rescue-not-running">
+            <div className="rescue-placeholder-icon">⚕</div>
+            <div className="rescue-placeholder-title">
+              {status.enabled ? "应急 Agent 已停止" : "应急 Agent 未启用"}
+            </div>
+            <p className="rescue-not-running-warn">
+              面板最后手段，不可以经常日常使用。权限过大，请确认你明白自己在做什么。
+            </p>
+            <div style={{ width: "100%", maxWidth: 760, margin: "8px 0 16px" }}>
+              <RescueInstanceCard status={status} onStatusChange={setStatus} showOpenButton={false} />
+            </div>
+            <div className="rescue-placeholder-sub">
+              {status.enabled
+                ? "实例当前处于停止状态。启动后才能发起对话与维修；停止期间可以浏览历史会话，但不能发送新指令。"
+                : "请先在「设置 → 开发者模式」中打开「应急 Agent」开关，再启动实例。"}
+            </div>
+          </div>
+        ) : !current ? (
           <div className="rescue-placeholder">
             <div className="rescue-placeholder-icon">⚕</div>
             <div className="rescue-placeholder-title">应急修复 Agent</div>
@@ -281,6 +312,18 @@ export default function RescuePage() {
                 onClick={() => void rescueApi.cancel(current.id)}
               >
                 停止
+              </button>
+              <button
+                className="rescue-toolbar-cancel"
+                title="停止应急 Agent 实例"
+                onClick={() =>
+                  void rescueApi.stop().then((next) => {
+                    setStatus(next);
+                    setCurrent((c) => (c ? { ...c, running: false } : c));
+                  })
+                }
+              >
+                停止实例
               </button>
             </div>
 
