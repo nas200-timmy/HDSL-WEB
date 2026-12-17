@@ -47,7 +47,7 @@ public final class PermissionGate {
             "rm -rf /data/", "rm -rf /app/", ":(){ :|:&", "mkfs",
             "dd if=", "shutdown", "poweroff", "halt", "> /dev/sda");
 
-    private final PermissionMode mode;
+    private volatile PermissionMode mode;
     private final Set<String> elevatedScopes;
     private final @Nullable Path panelJarPath;
     private final long panelPid;
@@ -135,6 +135,14 @@ public final class PermissionGate {
                     + "' developer scope; the user must elevate this session first";
         }
         return null;
+    }
+
+    /// Updates the active mode in place so a running turn picks up a mode
+    /// switch at the next permission decision.
+    public void setMode(PermissionMode next) {
+        if (next != null) {
+            this.mode = next;
+        }
     }
 
     /// Whether a call is hard-blocked (deny) vs merely needing a scope.

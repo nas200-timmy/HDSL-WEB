@@ -271,6 +271,7 @@ public final class RescueService {
         volatile ModelConnection connection;
         volatile String connectionId;
         volatile PermissionMode mode;
+        volatile PermissionGate activeGate;
         final ApprovalBroker approvals = new ApprovalBroker();
         final List<java.util.function.Consumer<JsonObject>> subscribers = new CopyOnWriteArrayList<>();
         final AtomicBoolean running = new AtomicBoolean(false);
@@ -350,7 +351,10 @@ public final class RescueService {
             }
             String title = meta.has("title") ? meta.get("title").getAsString() : "rescue";
             String model = meta.has("model") ? meta.get("model").getAsString() : "";
-            String modeId = meta.has("permissionMode") ? meta.get("permissionMode").getAsString() : "ask";
+            String modeId = store.lastPermissionMode(id);
+            if (modeId == null || modeId.isBlank()) {
+                modeId = meta.has("permissionMode") ? meta.get("permissionMode").getAsString() : "ask";
+            }
             // Re-resolve the model connection: the stored id names the account,
             // the live connection is rebuilt from the current store.
             String connectionId = meta.has("connectionId") ? meta.get("connectionId").getAsString()
@@ -609,10 +613,17 @@ public final class RescueService {
         PermissionMode mode = PermissionMode.parse(modeName, session.mode);
         session.mode = mode;
         session.permissionModeId = mode.id();
+        PermissionGate gate = session.activeGate;
+        if (gate != null) {
+            gate.setMode(mode);
+        }
         // A mode change re-evaluates future calls; session-level allows granted
         // under the previous mode must not silently bypass the new mode.
         session.sessionAllowed.clear();
         audit(session, "permission_mode", event("mode", "mode", mode.id()));
+        broadcastState(session);
+        JsonObject modeEvent = event("mode_changed", "mode", mode.id());
+        broadcast(session, modeEvent);
         reevaluatePendingApproval(session);
         try {
             store.append(id, event("permission_mode", "mode", mode.id()));

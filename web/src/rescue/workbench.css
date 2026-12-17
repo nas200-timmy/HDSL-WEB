@@ -361,3 +361,16 @@
 .rw-preview-body table { border-collapse: collapse; width: 100%; font-size: 12.5px; }
 .rw-preview-body th, .rw-preview-body td { border: 1px solid var(--rw-border); padding: 5px 8px; text-align: left; }
 .rw-preview-pre { margin: 0; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; white-space: pre-wrap; word-break: break-word; }
+
+/* ---------------- 审批权限模式菜单 ---------------- */
+.rw-mode-wrap { position: relative; }
+.rw-mode-btn { display: inline-flex; align-items: center; gap: 5px; padding: 4px 8px; border-radius: 7px; font-size: 12px; color: var(--rw-text-dim); border: 1px solid transparent; }
+.rw-mode-btn:hover:not(:disabled) { background: var(--rw-bg-hover); color: var(--rw-text); }
+.rw-mode-btn:disabled { opacity: .45; cursor: default; }
+.rw-mode-shield { color: var(--rw-warn); font-size: 11px; }
+.rw-caret { font-size: 10px; color: var(--rw-text-mute); }
+.rw-mode-menu { position: absolute; left: 0; bottom: calc(100% + 8px); width: 300px; max-width: 76vw; background: var(--rw-bg); border: 1px solid var(--rw-border); border-radius: 10px; box-shadow: 0 8px 24px rgba(0,0,0,.14); padding: 5px; display: flex; flex-direction: column; gap: 2px; z-index: 30; }
+.rw-mode-menu button { display: flex; flex-direction: column; gap: 2px; text-align: left; padding: 8px 10px; border-radius: 7px; }
+.rw-mode-menu button:hover, .rw-mode-menu button.selected { background: var(--rw-bg-hover); }
+.rw-mode-item-label { font-size: 12.5px; font-weight: 600; color: var(--rw-text); }
+.rw-mode-item-desc { font-size: 11px; color: var(--rw-text-dim); line-height: 1.5; }

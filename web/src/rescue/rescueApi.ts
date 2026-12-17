@@ -89,6 +89,7 @@ export interface RescueEvent {
   outputTokens?: number;
   message?: string;
   kind?: string;
+  mode?: string;
   todos?: { title: string; status: string }[];
   planMode?: boolean;
   planContent?: string;

@@ -48,6 +48,12 @@ type TaskRow = { id: string; command: string; status: string; exitCode: number; 
 let seq = 0;
 const nk = () => `k${++seq}`;
 
+const MODES = [
+  { id: "ask", label: "逐项确认", desc: "只读自动放行；写文件、命令、面板操作逐个审批" },
+  { id: "auto_edit", label: "必要时询问", desc: "文件编辑自动放行；命令与面板操作仍需审批" },
+  { id: "yolo", label: "完全自动", desc: "常规操作自动放行；敏感文件、面板进程/ jar 仍硬阻断" },
+];
+
 const SLASH = [
   { cmd: "/new", desc: "创建新会话", alias: "/clear" },
   { cmd: "/plan", desc: "切换计划模式 开/关" },
@@ -87,6 +93,8 @@ export function RescueWorkbench() {
   const [attachments, setAttachments] = useState<{ name: string; dataUrl: string }[]>([]);
   const [slashIndex, setSlashIndex] = useState(0);
   const [slashClosed, setSlashClosed] = useState(false);
+  const [draftMode, setDraftMode] = useState("ask");
+  const [modeMenuOpen, setModeMenuOpen] = useState(false);
   const [fileEntries, setFileEntries] = useState<{ name: string; path: string; dir: boolean; size?: number }[]>([]);
   const [filePath, setFilePath] = useState("");
   const [openFile, setOpenFile] = useState<{ path: string; content: string; size: number } | null>(null);
@@ -151,6 +159,10 @@ export function RescueWorkbench() {
           if (event.todos) setTodos(event.todos);
           if (typeof event.planMode === "boolean") setPlanMode(event.planMode);
           if (event.tasks) setTasks(event.tasks);
+          break;
+        case "mode_changed":
+        case "permission_mode":
+          if (event.mode) setCurrent((c) => (c ? { ...c, permissionMode: event.mode! } : c));
           break;
         case "subagent_start":
           if (event.id) {
@@ -224,6 +236,7 @@ export function RescueWorkbench() {
       setTodos(session.todos ?? []);
       setPlanMode(!!session.planMode);
       setTasks(session.tasks ?? []);
+      if (session.permissionMode) setDraftMode(session.permissionMode);
       setApproval(session.pendingApproval ?? null);
       setQuestion(session.pendingQuestion ?? null);
       setPlanRequest(session.pendingPlan ?? null);
@@ -385,6 +398,22 @@ export function RescueWorkbench() {
     [applySession, ensureStream, planMode],
   );
 
+  const effectiveMode = current?.permissionMode ?? draftMode;
+
+  const selectMode = async (mode: string) => {
+    setModeMenuOpen(false);
+    setDraftMode(mode);
+    if (!status?.running) return;
+    const cur = currentRef.current;
+    if (!cur) return;
+    try {
+      const updated = await rescueApi.setMode(cur.id, mode);
+      setCurrent((c) => (c ? { ...c, permissionMode: updated.permissionMode ?? mode } : c));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "切换权限模式失败");
+    }
+  };
+
   const send = async () => {
     const text = input.trim();
     if ((!text && attachments.length === 0) || sending || !status?.running || !bootstrap) return;
@@ -407,7 +436,7 @@ export function RescueWorkbench() {
       if (!target) {
         const connectionId = bootstrap.defaultConnectionId ?? bootstrap.connections[0]?.id;
         if (!connectionId) throw new Error("没有可用模型账户，请先在面板「账户」中添加");
-        const created = await rescueApi.createSession(text.slice(0, 20), connectionId, null, "ask");
+        const created = await rescueApi.createSession(text.slice(0, 20), connectionId, null, draftMode);
         setSessions((prev) => [
           { id: created.id, title: created.title, model: created.model, createdAt: Date.now(), running: true },
           ...prev,
@@ -871,17 +900,34 @@ export function RescueWorkbench() {
                 style={{ display: "none" }}
                 onChange={(e) => { if (e.target.files) addImages(e.target.files); e.target.value = ""; }}
               />
-              <select
-                className="rw-mini-select"
-                value={current?.permissionMode ?? "ask"}
-                disabled={!current}
-                onChange={(e) => current && void rescueApi.setMode(current.id, e.target.value).then(() => setCurrent((c) => c ? { ...c, permissionMode: e.target.value } : c))}
-                title="权限模式"
-              >
-                <option value="ask">逐项确认</option>
-                <option value="auto_edit">必要时询问</option>
-                <option value="yolo">完全自动</option>
-              </select>
+              <div className="rw-mode-wrap">
+                <button
+                  className="rw-mode-btn"
+                  disabled={!status?.running}
+                  title="审批权限模式"
+                  onClick={() => setModeMenuOpen((v) => !v)}
+                >
+                  <span className="rw-mode-shield">◈</span>
+                  {MODES.find((m) => m.id === effectiveMode)?.label ?? "逐项确认"}
+                  <span className="rw-caret">⌄</span>
+                </button>
+                {modeMenuOpen && (
+                  <div className="rw-mode-menu">
+                    {MODES.map((m) => (
+                      <button
+                        key={m.id}
+                        className={m.id === effectiveMode ? "selected" : ""}
+                        onClick={() => void selectMode(m.id)}
+                      >
+                        <span className="rw-mode-item-label">
+                          {m.id === effectiveMode ? "✓ " : ""}{m.label}
+                        </span>
+                        <span className="rw-mode-item-desc">{m.desc}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
               <span className="rw-spacer" />
               <span className="rw-context" title="上下文占用（估算）">
                 <span className="rw-context-ring" />
@@ -1020,6 +1066,7 @@ export function RescueWorkbench() {
         {bootstrap ? (
           <NewSessionForm
             bootstrap={bootstrap}
+            initialMode={draftMode}
             onCancel={() => setShowNew(false)}
             onCreate={(t, c, m, mode) => void createSession(t, c, m, mode)}
           />
@@ -1076,17 +1123,19 @@ export function RescueWorkbench() {
 
 function NewSessionForm({
   bootstrap,
+  initialMode,
   onCancel,
   onCreate,
 }: {
   bootstrap: RescueBootstrap;
+  initialMode: string;
   onCancel: () => void;
   onCreate: (title: string, connectionId: string, model: string | null, mode: string) => void;
 }) {
   const connections = bootstrap.connections;
   const [connectionId, setConnectionId] = useState(bootstrap.defaultConnectionId ?? connections[0]?.id ?? "");
   const [title, setTitle] = useState("");
-  const [mode, setMode] = useState("ask");
+  const [mode, setMode] = useState(initialMode || "ask");
   const selected = connections.find((c) => c.id === connectionId);
   const [model, setModel] = useState(selected?.defaultModel ?? "");
   useEffect(() => setModel(connections.find((c) => c.id === connectionId)?.defaultModel ?? ""), [connectionId]);

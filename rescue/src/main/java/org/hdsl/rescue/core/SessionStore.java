@@ -104,6 +104,18 @@ public final class SessionStore {
         return null;
     }
 
+    /// The most recent persisted permission mode for a session, or null.
+    public @Nullable String lastPermissionMode(String sessionId) throws IOException {
+        String mode = null;
+        for (JsonObject line : readAll(sessionId)) {
+            if (line.has("type") && "permission_mode".equals(line.get("type").getAsString())
+                    && line.has("mode")) {
+                mode = line.get("mode").getAsString();
+            }
+        }
+        return mode;
+    }
+
     /// Replays the whole conversation of a session.
     public List<Message> load(String sessionId) throws IOException {
         List<Message> messages = new ArrayList<>();
