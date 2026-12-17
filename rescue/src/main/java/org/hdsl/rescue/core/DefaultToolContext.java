@@ -24,6 +24,8 @@ public final class DefaultToolContext implements ToolContext {
     private final Path workspace;
     private final BooleanSupplier cancelled;
     private final @org.jetbrains.annotations.Nullable SessionRuntime runtime;
+    private final java.util.function.UnaryOperator<java.util.List<String>> commandWrapper;
+    private final java.util.function.Consumer<java.util.Map<String, String>> environmentPreparer;
 
     public DefaultToolContext(Path workspace, BooleanSupplier cancelled) {
         this(workspace, cancelled, null);
@@ -31,9 +33,28 @@ public final class DefaultToolContext implements ToolContext {
 
     public DefaultToolContext(Path workspace, BooleanSupplier cancelled,
                               @org.jetbrains.annotations.Nullable SessionRuntime runtime) {
+        this(workspace, cancelled, runtime, argv -> argv, env -> { });
+    }
+
+    public DefaultToolContext(Path workspace, BooleanSupplier cancelled,
+                              @org.jetbrains.annotations.Nullable SessionRuntime runtime,
+                              java.util.function.UnaryOperator<java.util.List<String>> commandWrapper,
+                              java.util.function.Consumer<java.util.Map<String, String>> environmentPreparer) {
         this.workspace = workspace.toAbsolutePath().normalize();
         this.cancelled = cancelled;
         this.runtime = runtime;
+        this.commandWrapper = commandWrapper;
+        this.environmentPreparer = environmentPreparer;
+    }
+
+    @Override
+    public java.util.List<String> wrapCommand(java.util.List<String> argv) {
+        return commandWrapper.apply(argv);
+    }
+
+    @Override
+    public void prepareChildEnvironment(java.util.Map<String, String> environment) {
+        environmentPreparer.accept(environment);
     }
 
     @Override

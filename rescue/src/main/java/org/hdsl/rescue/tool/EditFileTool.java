@@ -59,6 +59,10 @@ public final class EditFileTool implements Tool {
         String newStr = ToolSupport.requireStr(args, "new_string", new ToolException("new_string is required"));
         boolean replaceAll = ToolSupport.boolOr(args, "replace_all", false);
         Path file = ctx.resolve(raw);
+        if (!org.hdsl.rescue.core.AgentAccess.canWrite(file)) {
+            throw new ToolException("当前 agent 身份（uid " + org.hdsl.rescue.core.AgentAccess.agentUid()
+                    + "）无权写入: " + raw);
+        }
         if (!Files.isRegularFile(file)) {
             throw new ToolException("not a regular file: " + raw);
         }

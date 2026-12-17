@@ -32,6 +32,11 @@ public interface LoopEvents {
     /// The permission gate needs the user's decision for a call.
     void approvalRequested(Approval approval);
 
+    /// An ASK decision was skipped because the user already approved this tool
+    /// for the whole session. Surfaced so the host can audit it.
+    default void approvalBypassed(ToolCall call, String reason) {
+    }
+
     /// A tool finished (success or failure).
     void toolExecuted(String toolCallId, String name, String result, boolean isError);
 

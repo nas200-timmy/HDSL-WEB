@@ -51,9 +51,15 @@ public final class BackgroundTasks {
     private final AtomicInteger seq = new AtomicInteger();
 
     public Task start(String command, Path cwd, long timeoutSeconds) throws IOException {
+        return start(command, cwd, timeoutSeconds, null);
+    }
+
+    public Task start(String command, Path cwd, long timeoutSeconds, @Nullable ToolContext ctx) throws IOException {
         String id = "task-" + (seq.incrementAndGet());
         Task task = new Task(id, command);
-        ProcessBuilder pb = new ProcessBuilder(shellArgv(command));
+        List<String> argv = shellArgv(command);
+        if (ctx != null) argv = ctx.wrapCommand(argv);
+        ProcessBuilder pb = new ProcessBuilder(argv);
         pb.directory(cwd.toFile());
         pb.redirectErrorStream(true);
         Map<String, String> env = pb.environment();
@@ -62,6 +68,8 @@ public final class BackgroundTasks {
                 ? "/usr/local/bin:/usr/bin:/bin" : System.getenv("PATH"));
         env.put("HOME", cwd.toString());
         env.put("LANG", "C.UTF-8");
+        env.put("HDSL_DATA", cwd.toString());
+        if (ctx != null) ctx.prepareChildEnvironment(env);
         task.process = pb.start();
         tasks.put(id, task);
         Thread reader = new Thread(() -> {

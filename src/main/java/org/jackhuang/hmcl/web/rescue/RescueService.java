@@ -89,6 +89,7 @@ public final class RescueService {
     // 面板重启后一律回到 stopped：应急 Agent 必须由人明确启动，不随面板自启。
     private final Path policyFile;
     private final Path launchLog;
+    private final Path auditLog;
     private volatile boolean enabled;
     private volatile boolean running;
     private volatile long acknowledgedAt;
@@ -103,6 +104,7 @@ public final class RescueService {
         Path rescueDir = config.dataDir.resolve("rescue");
         this.policyFile = rescueDir.resolve("policy.json");
         this.launchLog = rescueDir.resolve("launch.log");
+        this.auditLog = rescueDir.resolve("audit.jsonl");
         loadPolicy();
     }
 
@@ -498,7 +500,9 @@ public final class RescueService {
                     return runSubagent(session, description, subagentType, prompt);
                 }
             });
-            ToolContext context = new DefaultToolContext(workspace, session.cancelled::get, session.runtime);
+            ToolContext context = new DefaultToolContext(workspace, session.cancelled::get, session.runtime,
+                    argv -> org.jackhuang.hmcl.util.platform.Privileges.asAgent(argv),
+                    env -> org.jackhuang.hmcl.util.platform.Privileges.prepareDroppedChildEnvironment(env));
             AgentLoop loop = new AgentLoop(registry, context, gate, session.approvals,
                     session.cancelled::get, session.sessionAllowed, systemPrompt());
 
@@ -580,6 +584,10 @@ public final class RescueService {
         PermissionMode mode = PermissionMode.parse(modeName, session.mode);
         session.mode = mode;
         session.permissionModeId = mode.id();
+        // A mode change re-evaluates future calls; session-level allows granted
+        // under the previous mode must not silently bypass the new mode.
+        session.sessionAllowed.clear();
+        audit(session, "permission_mode", event("mode", "mode", mode.id()));
         try {
             store.append(id, event("permission_mode", "mode", mode.id()));
         } catch (IOException e) {
@@ -618,7 +626,17 @@ public final class RescueService {
             case "reject_with_reason" -> Approval.Choice.REJECT_WITH_REASON;
             default -> Approval.Choice.REJECT;
         };
-        return session.approvals.resolve(approvalId, new ApprovalBroker.Answer(parsed, reason));
+        boolean resolved = session.approvals.resolve(approvalId, new ApprovalBroker.Answer(parsed, reason));
+        if (resolved) {
+            JsonObject data = new JsonObject();
+            data.addProperty("approvalId", approvalId == null ? "" : approvalId);
+            data.addProperty("choice", parsed.name().toLowerCase(java.util.Locale.ROOT));
+            if (reason != null && !reason.isBlank()) {
+                data.addProperty("reason", reason);
+            }
+            audit(session, "approval_resolved", data);
+        }
+        return resolved;
     }
 
     // ------------------------------------------------------------- elevation
@@ -692,7 +710,18 @@ public final class RescueService {
 
         @Override
         public void approvalRequested(Approval approval) {
-            broadcast(session, approvalToJson(approval));
+            JsonObject data = approvalToJson(approval);
+            audit(session, "approval_requested", data);
+            broadcast(session, data);
+        }
+
+        @Override
+        public void approvalBypassed(ToolCall call, String reason) {
+            JsonObject o = event("approval_bypassed", "name", call.name());
+            o.addProperty("id", call.id());
+            o.addProperty("reason", reason);
+            audit(session, "approval_bypassed", o);
+            broadcast(session, o);
         }
 
         @Override
@@ -701,6 +730,7 @@ public final class RescueService {
             o.addProperty("id", toolCallId);
             o.addProperty("result", result);
             o.addProperty("isError", isError);
+            audit(session, "tool_executed", o);
             broadcast(session, o);
             broadcastState(session);
         }
@@ -710,6 +740,7 @@ public final class RescueService {
             JsonObject o = event("tool_rejected", "name", name);
             o.addProperty("id", toolCallId);
             o.addProperty("reason", reason);
+            audit(session, "tool_rejected", o);
             broadcast(session, o);
         }
 
@@ -729,6 +760,25 @@ public final class RescueService {
         @Override
         public void error(String message) {
             broadcast(session, event("error", "message", message));
+        }
+    }
+
+    /// Appends one JSON line to `<data>/rescue/audit.jsonl` so approvals,
+    /// decisions and executed tools always leave a trail even when a session
+    /// is allowed by a session-level grant.
+    private synchronized void audit(RescueSession session, String eventName, JsonObject payload) {
+        try {
+            Files.createDirectories(auditLog.getParent());
+            JsonObject line = payload == null ? new JsonObject() : payload.deepCopy();
+            line.addProperty("ts", Instant.now().toString());
+            line.addProperty("event", eventName);
+            line.addProperty("sessionId", session == null ? "" : session.id);
+            Files.writeString(auditLog, GSON.toJson(line) + "\n",
+                    java.nio.charset.StandardCharsets.UTF_8,
+                    java.nio.file.StandardOpenOption.CREATE,
+                    java.nio.file.StandardOpenOption.APPEND);
+        } catch (IOException e) {
+            LOG.warning("Could not write rescue audit log: " + e.getMessage());
         }
     }
 
@@ -916,7 +966,9 @@ public final class RescueService {
             SessionRuntime rt = new SessionRuntime();
             PermissionGate gate = new PermissionGate(parent.mode, parent.activeScopes(),
                     panelJarPath, ProcessHandle.current().pid(), workspace);
-            ToolContext ctx = new DefaultToolContext(workspace, parent.cancelled::get, rt);
+            ToolContext ctx = new DefaultToolContext(workspace, parent.cancelled::get, rt,
+                    argv -> org.jackhuang.hmcl.util.platform.Privileges.asAgent(argv),
+                    env -> org.jackhuang.hmcl.util.platform.Privileges.prepareDroppedChildEnvironment(env));
             String sys = "你是主 Agent 派生的 " + subagentType + " 子 Agent。独立上下文工作，"
                     + "只完成给定子任务，最后用简洁中文汇报结果。数据目录: " + workspace;
             AgentLoop loop = new AgentLoop(registry, ctx, gate, parent.approvals,

@@ -43,4 +43,15 @@ public interface ToolContext {
     default @Nullable SessionRuntime runtime() {
         return null;
     }
+
+    /// Wraps a child-process argv so it runs with reduced privileges when the
+    /// host supports it (e.g. setpriv --reuid=1000).
+    default java.util.List<String> wrapCommand(java.util.List<String> argv) {
+        return argv;
+    }
+
+    /// Adjusts a child environment before spawning (e.g. HOME/cache paths for
+    /// the reduced uid).
+    default void prepareChildEnvironment(java.util.Map<String, String> environment) {
+    }
 }

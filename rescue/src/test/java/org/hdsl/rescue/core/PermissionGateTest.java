@@ -148,6 +148,23 @@ class PermissionGateTest {
     }
 
     @Test
+    void autoEditStillAsksForBash() {
+        PermissionGate gate = new PermissionGate(PermissionMode.AUTO_EDIT, Set.of(), null, 0);
+        assertEquals(Decision.ASK, gate.decide(commandTool(), args("command", "ls")));
+        assertEquals(Decision.DENY, gate.decide(commandTool(), args("command", "cat /data/auth/users.json")));
+    }
+
+    @Test
+    void passwordHashFilesAreHardBlocked() {
+        PermissionGate gate = new PermissionGate(PermissionMode.YOLO, Set.of(), null, 0);
+        assertEquals(Decision.DENY, gate.decide(readTool(), args("path", "/data/auth/users.json")));
+        assertEquals(Decision.DENY, gate.decide(writeTool(), args("path", "/data/auth/developer.json")));
+        assertEquals(Decision.DENY, gate.decide(commandTool(), args("command", "cat /data/auth/users.json")));
+        assertEquals(Decision.DENY, gate.decide(commandTool(), args("command", "echo x > /etc/shadow")));
+        assertEquals(Decision.DENY, gate.decide(commandTool(), args("command", "usermod -p x root")));
+    }
+
+    @Test
     void modeDecidesMutation() {
         PermissionGate ask = new PermissionGate(PermissionMode.ASK, Set.of(), null, 0);
         assertEquals(Decision.ASK, ask.decide(writeTool(), args("path", "a.txt")));

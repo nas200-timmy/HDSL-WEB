@@ -57,6 +57,10 @@ public final class ReadFileTool implements Tool {
     public String execute(JsonObject args, ToolContext ctx) throws Exception {
         String raw = ToolSupport.requireStr(args, "path", new ToolException("path is required"));
         Path file = ctx.resolve(raw);
+        if (!org.hdsl.rescue.core.AgentAccess.canRead(file)) {
+            throw new ToolException("当前 agent 身份（uid " + org.hdsl.rescue.core.AgentAccess.agentUid()
+                    + "）无权读取: " + raw);
+        }
         if (!Files.isRegularFile(file)) {
             throw new ToolException("not a regular file: " + raw);
         }

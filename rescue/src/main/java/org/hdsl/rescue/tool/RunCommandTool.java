@@ -71,12 +71,12 @@ public final class RunCommandTool implements Tool {
         int timeoutSeconds = Math.max(1, Math.min(600,
                 ToolSupport.intOr(args, "timeoutSeconds", (int) DEFAULT_TIMEOUT_SECONDS)));
         if (ToolSupport.boolOr(args, "run_in_background", false) && ctx.runtime() != null) {
-            var task = ctx.runtime().tasks().start(command, ctx.workspace(), timeoutSeconds);
+            var task = ctx.runtime().tasks().start(command, ctx.workspace(), timeoutSeconds, ctx);
             return "后台任务已启动: task_id=" + task.id
                     + "\n使用 TaskOutput / TaskList / TaskStop / WaitFor 管理。";
         }
 
-        List<String> argv = buildArgv(command);
+        List<String> argv = ctx.wrapCommand(buildArgv(command));
         ProcessBuilder builder = new ProcessBuilder(argv);
         builder.directory(ctx.workspace().toFile());
         builder.redirectErrorStream(true);
@@ -88,6 +88,8 @@ public final class RunCommandTool implements Tool {
                 ? "/usr/local/bin:/usr/bin:/bin" : System.getenv("PATH"));
         env.put("HOME", ctx.workspace().toString());
         env.put("LANG", "C.UTF-8");
+        env.put("HDSL_DATA", ctx.workspace().toString());
+        ctx.prepareChildEnvironment(env);
 
         Process process;
         try {

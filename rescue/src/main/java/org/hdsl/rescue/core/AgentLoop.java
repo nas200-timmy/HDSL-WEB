@@ -209,6 +209,9 @@ public final class AgentLoop {
             return Message.toolResult(call.id(), call.name(), "error: " + why, true);
         }
 
+        if (decision == Decision.ASK && sessionAllowed.contains(tool.name())) {
+            events.approvalBypassed(call, "session_allowed");
+        }
         if (decision == Decision.ASK && !sessionAllowed.contains(tool.name())) {
             Approval approval = new Approval(
                     "ap-" + java.util.UUID.randomUUID().toString().replace("-", "").substring(0, 10),

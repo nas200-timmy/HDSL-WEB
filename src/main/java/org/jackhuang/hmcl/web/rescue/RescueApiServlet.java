@@ -404,7 +404,9 @@ public final class RescueApiServlet extends HttpServlet {
         environment.put("TERM", "xterm-256color");
         environment.put("COLORTERM", "truecolor");
         environment.put("HDSL_DATA", service.dataDir().toAbsolutePath().normalize().toString());
-        return new TerminalTarget(TERMINAL_BRAND, TERMINAL_INSTANCE, command,
+        org.jackhuang.hmcl.util.platform.Privileges.prepareDroppedChildEnvironment(environment);
+        List<String> wrapped = org.jackhuang.hmcl.util.platform.Privileges.asAgent(command);
+        return new TerminalTarget(TERMINAL_BRAND, TERMINAL_INSTANCE, wrapped,
                 service.workspace(), environment);
     }
 

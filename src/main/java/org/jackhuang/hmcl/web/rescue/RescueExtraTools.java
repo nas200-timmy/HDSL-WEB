@@ -238,10 +238,16 @@ final class RescueExtraTools {
         @Override public String execute(JsonObject args, ToolContext ctx) {
             int lines = args.has("lines") && args.get("lines").isJsonPrimitive()
                     ? Math.max(1, Math.min(500, args.get("lines").getAsInt())) : 80;
-            Path f = dataDir.resolve("audit/audit.jsonl");
-            if (!Files.isRegularFile(f)) f = dataDir.resolve("logs/audit.jsonl");
-            String t = tail(f, lines);
-            return t.isBlank() ? "(暂无审计记录)" : t;
+            StringBuilder out = new StringBuilder();
+            for (Path f : List.of(dataDir.resolve("audit/audit.jsonl"),
+                    dataDir.resolve("logs/audit.jsonl"),
+                    dataDir.resolve("rescue/audit.jsonl"))) {
+                String t = tail(f, lines);
+                if (!t.isBlank()) {
+                    out.append("=== ").append(f).append(" ===\n").append(t).append("\n");
+                }
+            }
+            return out.length() == 0 ? "(暂无审计记录)" : out.toString();
         }
     }
 

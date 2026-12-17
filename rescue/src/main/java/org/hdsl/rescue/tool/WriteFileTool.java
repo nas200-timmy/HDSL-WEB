@@ -61,6 +61,10 @@ public final class WriteFileTool implements Tool {
         String mode = ToolSupport.str(args, "mode");
         boolean append = "append".equalsIgnoreCase(mode);
         Path file = ctx.resolve(raw);
+        if (!org.hdsl.rescue.core.AgentAccess.canWrite(file)) {
+            throw new ToolException("当前 agent 身份（uid " + org.hdsl.rescue.core.AgentAccess.agentUid()
+                    + "）无权写入: " + raw);
+        }
 
         String backupNote = "";
         if (Files.exists(file) && !append) {

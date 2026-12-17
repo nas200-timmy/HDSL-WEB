@@ -37,7 +37,9 @@ public final class PermissionGate {
     private static final List<String> SECRET_PATH_MARKERS = List.of(
             "/.env", "/id_rsa", "/id_ed25519", "/id_dsa", "/id_ecdsa",
             ".pem", "server.yaml", "developer.json", "agent.json", "users.json",
-            "auth/", "certs/", ".ssh/", "launcher-settings");
+            "auth/", "certs/", ".ssh/", "launcher-settings",
+            "/auth", "/certs", "/etc/shadow", "/etc/passwd", "/etc/sudoers",
+            "chpasswd");
 
     /// Command fragments that are refused regardless of mode.
     private static final List<String> DESTRUCTIVE_COMMANDS = List.of(
@@ -247,6 +249,10 @@ public final class PermissionGate {
             if (targetsPanel) {
                 return "command is blocked: it would signal the panel's own process";
             }
+        }
+        // Password/account database mutations are blocked regardless of mode.
+        if (lower.matches("(?s).*\\b(usermod|useradd|userdel|groupadd|groupdel|chpasswd|passwd)\\b.*")) {
+            return "command is blocked: it would modify system account/password files";
         }
         // Reading credentials through a shell is the same leak as read_file.
         String marker = secretMarker(lower);
