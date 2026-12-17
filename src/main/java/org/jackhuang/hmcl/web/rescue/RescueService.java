@@ -112,6 +112,12 @@ public final class RescueService {
         return workspace;
     }
 
+    /// The running panel jar, or null when classes are loaded from a directory
+    /// (development / tests). Used to spawn the standalone TUI in a PTY.
+    public @Nullable Path panelJarPath() {
+        return panelJarPath;
+    }
+
     // ------------------------------------------------------------- lifecycle
 
     /// Whether the developer-mode switch has exposed the rescue agent at all.

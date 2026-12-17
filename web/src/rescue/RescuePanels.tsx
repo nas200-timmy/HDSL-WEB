@@ -120,6 +120,8 @@ export function RescueSettings({
           </pre>
           <div style={{ color: "var(--monet-on-surface-variant)", marginTop: 2 }}>
             直接读取面板账户（launcher-settings.json）或 HDSL_RESCUE_* 环境变量。
+            也可以点击实例卡片或顶部控制区的「终端」，通过面板 Web Shell 在浏览器里直接打开同一个 TUI
+            （需启用 Web Shell、HTTPS 与开发者提权）。
           </div>
         </span>
       </div>

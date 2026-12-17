@@ -532,7 +532,8 @@ public final class HdslServer {
                         new org.jackhuang.hmcl.web.rescue.RescuePanelTools(config.dataDir).registry());
         context.addServlet(new ServletHolder(
                 new org.jackhuang.hmcl.web.rescue.RescueApiServlet(
-                        rescueService, config, developerElevation, authService, tlsActive)),
+                        rescueService, config, developerElevation, authService, tlsActive,
+                        terminals, terminalTickets, developerAuth, emergencyStop)),
                 "/api/rescue/*");
         context.addServlet(new ServletHolder(new org.jackhuang.hmcl.web.developer.DeveloperApiServlet(
                 developerAuth, agentAuth, developerElevation, authService, config, tlsActive,

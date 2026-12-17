@@ -6,16 +6,19 @@
  */
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
+import { TerminalIcon } from "../components/icons";
 import { rescueApi, type RescueStatus } from "./rescueApi";
 
 export function RescueInstanceCard({
   status,
   onStatusChange,
   showOpenButton = true,
+  onOpenTerminal,
 }: {
   status: RescueStatus;
   onStatusChange: (next: RescueStatus) => void;
   showOpenButton?: boolean;
+  onOpenTerminal?: () => void;
 }) {
   const nav = useNavigate();
   const [busy, setBusy] = useState(false);
@@ -91,6 +94,16 @@ export function RescueInstanceCard({
           )}
         </span>
         <span className="row-actions" style={{ display: "flex", gap: 8, alignItems: "center", flexShrink: 0 }}>
+          {onOpenTerminal && (
+            <button
+              className="icon-btn on-variant ripple-host action-btn"
+              title="在面板 Web Shell 终端里打开应急 TUI（需开发者提权与 HTTPS）"
+              onClick={onOpenTerminal}
+            >
+              <TerminalIcon size={18} />
+              <span className="action-label">终端</span>
+            </button>
+          )}
           {status.running ? (
             <>
               {showOpenButton && (

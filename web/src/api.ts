@@ -329,6 +329,10 @@ export const api = {
       `/api/brands/${brand}/instances/${encodeURIComponent(id)}/terminal`,
       { method: "DELETE" },
     ),
+  /// 应急 Agent 的独立 TUI，走同一套 web-shell PTY 终端（需提权 / HTTPS）。
+  openRescueTerminal: () => request<TerminalOpen>("/api/rescue/terminal", jsonInit("POST", {})),
+  closeRescueTerminal: () =>
+    request<{ ok: boolean; killed: boolean }>("/api/rescue/terminal", { method: "DELETE" }),
   revealBrand: (brand: BrandId, id: string, target: "home" | "workspace" | "log") =>
     request<{ opened: string }>(
       `/api/brands/${brand}/instances/${encodeURIComponent(id)}/reveal`,

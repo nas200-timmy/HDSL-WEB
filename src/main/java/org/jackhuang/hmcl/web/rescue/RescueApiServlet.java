@@ -20,14 +20,26 @@ import jakarta.servlet.http.HttpServletResponse;
 import org.jackhuang.hmcl.web.auth.AuthFilter;
 import org.jackhuang.hmcl.web.auth.AuthService;
 import org.jackhuang.hmcl.web.config.ServerConfig;
+import org.jackhuang.hmcl.web.developer.DeveloperAuth;
 import org.jackhuang.hmcl.web.developer.DeveloperElevation;
+import org.jackhuang.hmcl.web.emergency.EmergencyStop;
 import org.jackhuang.hmcl.web.http.RequestSecurity;
+import org.jackhuang.hmcl.web.terminal.InstanceTerminal;
+import org.jackhuang.hmcl.web.terminal.TerminalManager;
+import org.jackhuang.hmcl.web.terminal.TerminalTarget;
+import org.jackhuang.hmcl.web.terminal.TerminalTickets;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
 import java.io.PrintWriter;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.function.BooleanSupplier;
 
 /// The HTTP/SSE adapter for [RescueService].
@@ -41,19 +53,29 @@ public final class RescueApiServlet extends HttpServlet {
 
     private static final Gson GSON = new GsonBuilder().disableHtmlEscaping().create();
 
+    /// Brand/instance key used by the web-shell terminal manager for the rescue TUI.
+    public static final String TERMINAL_BRAND = "rescue";
+    public static final String TERMINAL_INSTANCE = "rescue";
+
     private final RescueService service;
     private final ServerConfig config;
     private final DeveloperElevation elevation;
     private final AuthService auth;
     private final BooleanSupplier tlsActive;
+    private final InstanceTerminal instanceTerminal;
 
     public RescueApiServlet(RescueService service, ServerConfig config,
-                            DeveloperElevation elevation, AuthService auth, BooleanSupplier tlsActive) {
+                            DeveloperElevation elevation, AuthService auth,
+                            BooleanSupplier tlsActive, TerminalManager terminals,
+                            TerminalTickets tickets, DeveloperAuth developerAuth,
+                            EmergencyStop emergency) {
         this.service = service;
         this.config = config;
         this.elevation = elevation;
         this.auth = auth;
         this.tlsActive = tlsActive;
+        this.instanceTerminal = new InstanceTerminal(config, terminals, tickets, auth,
+                developerAuth, elevation, tlsActive, emergency);
     }
 
     // ------------------------------------------------------------ bootstrap
@@ -153,7 +175,12 @@ public final class RescueApiServlet extends HttpServlet {
             }
             if (path.equals("/stop")) {
                 service.stopService();
+                instanceTerminal.close(TERMINAL_BRAND, TERMINAL_INSTANCE);
                 send(resp, service.status());
+                return;
+            }
+            if (path.equals("/terminal")) {
+                openTerminal(req, resp);
                 return;
             }
             if (path.equals("/checkpoints/restore")) {
@@ -226,7 +253,11 @@ public final class RescueApiServlet extends HttpServlet {
                     return;
                 }
                 JsonObject body = body(req);
-                service.setEnabled(body.has("enabled") && body.get("enabled").getAsBoolean());
+                boolean enabled = body.has("enabled") && body.get("enabled").getAsBoolean();
+                service.setEnabled(enabled);
+                if (!enabled) {
+                    instanceTerminal.close(TERMINAL_BRAND, TERMINAL_INSTANCE);
+                }
                 send(resp, service.status());
                 return;
             }
@@ -283,6 +314,13 @@ public final class RescueApiServlet extends HttpServlet {
     @Override
     protected void doDelete(HttpServletRequest req, HttpServletResponse resp) throws IOException {
         String path = path(req);
+        if (path.equals("/terminal")) {
+            JsonObject out = new JsonObject();
+            out.addProperty("ok", true);
+            out.addProperty("killed", instanceTerminal.close(TERMINAL_BRAND, TERMINAL_INSTANCE));
+            send(resp, out);
+            return;
+        }
         if (path.startsWith("/sessions/")) {
             String id = path.substring("/sessions/".length());
             JsonObject out = new JsonObject();
@@ -291,6 +329,56 @@ public final class RescueApiServlet extends HttpServlet {
             return;
         }
         error(resp, HttpServletResponse.SC_NOT_FOUND, "unknown path: " + path);
+    }
+
+    // ------------------------------------------------------------ web terminal
+
+    /// `POST /api/rescue/terminal` — start (or reattach to) the rescue TUI in
+    /// the panel's web-shell PTY, using the same gates as every other terminal
+    /// (web-shell enabled, HTTPS, developer password elevation, emergency stop).
+    private void openTerminal(HttpServletRequest req, HttpServletResponse resp) throws IOException {
+        try {
+            instanceTerminal.authorize(req);
+            if (!service.isEnabled()) {
+                throw new InstanceTerminal.Refused(409,
+                        "rescue_disabled: 请先在「设置 → 开发者模式」中启用应急 Agent");
+            }
+            JsonObject body = instanceTerminal.open(req, TERMINAL_INSTANCE, null,
+                    resume -> rescueTerminalTarget(resume));
+            send(resp, body);
+        } catch (InstanceTerminal.Refused e) {
+            InstanceTerminal.write(req, resp, e);
+        }
+    }
+
+    private TerminalTarget rescueTerminalTarget(@Nullable String resumeSession) {
+        List<String> command = new ArrayList<>();
+        Path java = Path.of(System.getProperty("java.home"), "bin",
+                org.jackhuang.hmcl.util.platform.OperatingSystem.CURRENT_OS
+                        == org.jackhuang.hmcl.util.platform.OperatingSystem.WINDOWS ? "java.exe" : "java");
+        command.add(java.toString());
+        Path jar = service.panelJarPath();
+        if (jar != null && Files.isRegularFile(jar) && jar.getFileName().toString().endsWith(".jar")) {
+            command.add("-jar");
+            command.add(jar.toString());
+            command.add("rescue");
+        } else {
+            command.add("-cp");
+            command.add(System.getProperty("java.class.path", ""));
+            command.add("org.hdsl.rescue.tui.RescueTui");
+        }
+        command.add("--data");
+        command.add(service.dataDir().toAbsolutePath().normalize().toString());
+        if (resumeSession != null && !resumeSession.isBlank()) {
+            command.add("--session");
+            command.add(resumeSession);
+        }
+        Map<String, String> environment = new HashMap<>(System.getenv());
+        environment.put("TERM", "xterm-256color");
+        environment.put("COLORTERM", "truecolor");
+        environment.put("HDSL_DATA", service.dataDir().toAbsolutePath().normalize().toString());
+        return new TerminalTarget(TERMINAL_BRAND, TERMINAL_INSTANCE, command,
+                service.workspace(), environment);
     }
 
     // ------------------------------------------------------------ SSE stream

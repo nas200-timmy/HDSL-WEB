@@ -5,8 +5,9 @@
  * 不再把常用控制藏进独立管理页；「打开」仍在新标签页进入 /rescue 对话页。
  */
 import { useCallback, useEffect, useState } from "react";
-import { CloseIcon, MoreVertIcon, PublicIcon, RocketLaunchIcon, SettingsIcon } from "../components/icons";
+import { CloseIcon, MoreVertIcon, PublicIcon, RocketLaunchIcon, SettingsIcon, TerminalIcon } from "../components/icons";
 import { PopupItem, PopupMenu } from "../components/PopupMenu";
+import { TerminalWindow, type TerminalTargetInfo } from "../components/TerminalWindow";
 import { withBase } from "../base";
 import { rescueApi, type RescueOverview, type RescueStatus } from "./rescueApi";
 import { RescueSettings, RescueStatusMonitor } from "./RescuePanels";
@@ -25,6 +26,7 @@ export function RescueBrandPanel({
   const [menuAnchor, setMenuAnchor] = useState<HTMLElement | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [overview, setOverview] = useState<RescueOverview | null>(null);
+  const [terminalTarget, setTerminalTarget] = useState<TerminalTargetInfo | null>(null);
 
   const refreshOverview = useCallback(async () => {
     try {
@@ -171,6 +173,14 @@ export function RescueBrandPanel({
             </button>
             <button
               className="icon-btn on-variant ripple-host action-btn"
+              title="在面板 Web Shell 终端里打开应急 TUI（需开发者提权与 HTTPS）"
+              onClick={() => setTerminalTarget({ kind: "rescue", id: "rescue", name: "应急 Agent" })}
+            >
+              <TerminalIcon size={18} />
+              <span className="action-label">终端</span>
+            </button>
+            <button
+              className="icon-btn on-variant ripple-host action-btn"
               title={status.running ? "新标签页打开应急 Agent" : "请先启动应急 Agent"}
               disabled={!status.running || busy}
               onClick={() => openPage("chat")}
@@ -229,6 +239,14 @@ export function RescueBrandPanel({
         <PopupItem
           onClick={() => {
             setMenuAnchor(null);
+            setTerminalTarget({ kind: "rescue", id: "rescue", name: "应急 Agent" });
+          }}
+        >
+          在 Web Shell 终端打开 TUI
+        </PopupItem>
+        <PopupItem
+          onClick={() => {
+            setMenuAnchor(null);
             if (status.running) openPage("chat");
             else setError("请先启动应急 Agent，再打开实例页");
           }}
@@ -252,6 +270,14 @@ export function RescueBrandPanel({
           日志与检查点（新标签页）
         </PopupItem>
       </PopupMenu>
+
+      <TerminalWindow
+        target={terminalTarget}
+        onClose={() => {
+          setTerminalTarget(null);
+          void refreshOverview();
+        }}
+      />
     </div>
   );
 }

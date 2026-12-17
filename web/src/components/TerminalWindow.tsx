@@ -20,7 +20,7 @@ import "@xterm/xterm/css/xterm.css";
 
 /** 终端窗口的目标：一个品牌实例、一个 dsh 实例，或一个 ZCode 实例（实验性品类）。 */
 export interface TerminalTargetInfo {
-  kind: "brand" | "dsh" | "zcode" | "mc";
+  kind: "brand" | "dsh" | "zcode" | "mc" | "rescue";
   brand?: BrandId;
   id: string;
   name: string;
@@ -888,13 +888,15 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
     setMessage("");
     try {
       const data =
-        target.kind === "zcode"
-          ? await api.openZcodeTerminal(target.id)
-          : target.kind === "mc"
-            ? await api.mc.consoleTicket(target.id)
-            : target.kind === "brand"
-              ? await api.openBrandTerminal(target.brand as BrandId, target.id, undefined, kernel)
-              : await api.openDshTerminal(target.id);
+        target.kind === "rescue"
+          ? await api.openRescueTerminal()
+          : target.kind === "zcode"
+            ? await api.openZcodeTerminal(target.id)
+            : target.kind === "mc"
+              ? await api.mc.consoleTicket(target.id)
+              : target.kind === "brand"
+                ? await api.openBrandTerminal(target.brand as BrandId, target.id, undefined, kernel)
+                : await api.openDshTerminal(target.id);
       if (disposedRef.current || generation !== generationRef.current) return;
       if (data.mode === "desktop") {
         setPhase("desktop");
@@ -932,6 +934,7 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
   /// 直接进终端。只有一个可用内核、或者查询失败时按服务端默认走，不挡路。
   const askKernel = useCallback(async (): Promise<boolean> => {
     if (!target || target.kind !== "brand" || target.brand !== "claude-web") return false;
+    // The rescue TUI has no kernels; the guard above already returns false.
     try {
       const info = await api.brandTerminalKernels(target.brand, target.id);
       const usable = info.kernels.filter((kernel) => kernel.available);
@@ -1072,7 +1075,9 @@ export function TerminalWindow({ target, onClose }: { target: TerminalTargetInfo
     }
     setBusy(true);
     try {
-      if (target.kind === "zcode") {
+      if (target.kind === "rescue") {
+        await api.closeRescueTerminal();
+      } else if (target.kind === "zcode") {
         await api.closeZcodeTerminal(target.id);
       } else if (target.kind === "brand") {
         await api.closeBrandTerminal(target.brand as BrandId, target.id);

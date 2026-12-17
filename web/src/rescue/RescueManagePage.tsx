@@ -17,6 +17,7 @@ import {
 import { RescueInstanceCard } from "./RescueInstanceCard";
 import { RescueChatPanel } from "./RescueChatPage";
 import { RescueSettings } from "./RescuePanels";
+import { TerminalWindow, type TerminalTargetInfo } from "../components/TerminalWindow";
 import "./rescue.css";
 
 type RescueTab = "chat" | "overview" | "logs" | "settings";
@@ -40,6 +41,7 @@ export function RescueManagePage() {
   const [checkpoints, setCheckpoints] = useState<RescueCheckpoint[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [restoring, setRestoring] = useState<string | null>(null);
+  const [terminalTarget, setTerminalTarget] = useState<TerminalTargetInfo | null>(null);
 
   const setTab = useCallback(
     (next: RescueTab) => {
@@ -139,7 +141,12 @@ export function RescueManagePage() {
           )}
 
           {status ? (
-            <RescueInstanceCard status={status} onStatusChange={setStatus} showOpenButton={false} />
+            <RescueInstanceCard
+              status={status}
+              onStatusChange={setStatus}
+              showOpenButton={false}
+              onOpenTerminal={() => setTerminalTarget({ kind: "rescue", id: "rescue", name: "应急 Agent" })}
+            />
           ) : (
             <div className="card" style={{ padding: 14 }}>正在读取应急 Agent 状态…</div>
           )}
@@ -247,6 +254,14 @@ export function RescueManagePage() {
           )}
         </div>
       </div>
+      <TerminalWindow
+        target={terminalTarget}
+        onClose={() => {
+          setTerminalTarget(null);
+          void refreshStatus();
+          void refreshDetail();
+        }}
+      />
     </div>
   );
 }

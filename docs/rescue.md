@@ -12,7 +12,8 @@ Node/Python/git、网络受限到连不上外网时，只要面板 JVM 还活着
   不再塞进主导航侧栏；行内控制与其它品牌一致（启动/停止、打开、设置、更多）。
   因为锁死单实例，卡片下方直接平铺 **实例设置**（开发者授权、权限模式、工作区、账户、TUI）与
   **状态监控**（实例摘要、`launch.log`、`panel_status`），常用控制不用再进独立管理页；
-  「打开」在新标签页进入 `/rescue` 对话页，日志与检查点在「更多」里进入 `/rescue?tab=logs`。
+  行内「终端」用 Web Shell 打开应急 TUI，「打开」在新标签页进入 `/rescue` 对话页，
+  日志与检查点在「更多」里进入 `/rescue?tab=logs`。
 - **统一实例页 `/rescue`**（套面板 Shell/Decorator，顶栏统一返回品牌实例，风格与面板其它实例页一致）：
   左侧分区导航切换 **对话 / 概览 / 日志与检查点 / 设置**，不再拆成两个独立页面。
   - **对话**：会话列表、流式时间线、工具卡片、**固定在输入框上方的四态审批卡**、底部输入框常驻
@@ -23,7 +24,10 @@ Node/Python/git、网络受限到连不上外网时，只要面板 JVM 还活着
 - **账户**：直接复用面板账户库（打开就能选模型，不用重填 key）；面板账户为空或损坏时降级到
   `HDSL_RESCUE_*` / `OPENAI_*` / `ANTHROPIC_*` 环境变量，或内网免密端点。
 - **独立 TUI**：`java -jar hdsl-web.jar rescue`（standalone 直连核心，**面板 Web 层挂了也能用**；
-  读 `launcher-settings.json` 共享面板账户）。
+  读 `launcher-settings.json` 共享面板账户）。也可以在实例卡片行或 `/rescue` 顶部点击「终端」，
+  通过面板的 **Web Shell PTY**（`/api/rescue/terminal` → `/ws/terminal/{ticket}`）在浏览器里直接
+  打开同一个 TUI；沿用其它终端同一套门禁：Web Shell 已启用、HTTPS、开发者密码提权、紧急停机冻结。
+  停止/关闭应急 Agent 或关闭开发者开关时会一并结束该终端。
 
 ## 工具集
 
