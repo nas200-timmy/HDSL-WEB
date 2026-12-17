@@ -118,6 +118,30 @@
   font-weight: 600;
   margin-bottom: 8px;
 }
+.rescue-inline-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 16px;
+  padding: 0 12px 12px;
+}
+.rescue-inline-card {
+  min-width: 0;
+}
+.rescue-inline-card .rescue-manage-pre {
+  max-height: 220px;
+}
+.rescue-monitor-sub {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--monet-on-surface-variant);
+  margin: 6px 8px 4px;
+}
+@media (max-width: 1100px) {
+  .rescue-inline-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+}
 .rescue-manage-pre {
   background: var(--monet-surface-container-high);
   color: var(--monet-on-surface);

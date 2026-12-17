@@ -16,6 +16,7 @@ import {
 } from "./rescueApi";
 import { RescueInstanceCard } from "./RescueInstanceCard";
 import { RescueChatPanel } from "./RescueChatPage";
+import { RescueSettings } from "./RescuePanels";
 import "./rescue.css";
 
 type RescueTab = "chat" | "overview" | "logs" | "settings";
@@ -240,7 +241,7 @@ export function RescueManagePage() {
             <div className="rescue-tab-scroll">
               <div className="card" style={{ padding: 14 }}>
                 <div className="rescue-card-title">实例设置</div>
-                <ManageSettings onElevated={() => void refreshDetail()} status={status} />
+                <RescueSettings status={status} onElevated={() => void refreshDetail()} />
               </div>
             </div>
           )}
@@ -250,122 +251,3 @@ export function RescueManagePage() {
   );
 }
 
-function ManageSettings({
-  onElevated,
-  status,
-}: {
-  onElevated: () => void;
-  status: RescueStatus | null;
-}) {
-  const [password, setPassword] = useState("");
-  const [message, setMessage] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-
-  const elevate = async () => {
-    if (!password || busy) return;
-    setBusy(true);
-    setMessage(null);
-    try {
-      const bootstrap = await rescueApi.bootstrap();
-      let sessionId = bootstrap.sessions[0]?.id;
-      if (!sessionId) {
-        if (!bootstrap.status.running) {
-          setMessage("请先启动应急 Agent，再执行开发者授权");
-          return;
-        }
-        const created = await rescueApi.createSession("授权会话", bootstrap.defaultConnectionId ?? "", null, "ask");
-        sessionId = created.id;
-      }
-      const res = await rescueApi.elevate(sessionId, password);
-      if (res.elevated) {
-        setPassword("");
-        setMessage("已解锁实例管理权限（15 分钟有效）");
-        onElevated();
-      } else {
-        setMessage(res.error ?? "授权失败");
-      }
-    } catch (e) {
-      setMessage(e instanceof Error ? e.message : "授权失败");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <>
-      <div className="comp-row">
-        <span className="comp-label">开发者授权</span>
-        <span className="comp-value" style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-          <input
-            type="password"
-            className="input"
-            style={{ maxWidth: 220 }}
-            placeholder="开发者密码"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && void elevate()}
-          />
-          <button className="btn btn-raised" disabled={!password || busy} onClick={() => void elevate()}>
-            {busy ? "验证中…" : "解锁实例管理"}
-          </button>
-        </span>
-      </div>
-      <p style={{ fontSize: 12, color: "var(--monet-on-surface-variant)", lineHeight: 1.6, padding: "2px 8px 8px" }}>
-        默认仅开放通用文件/搜索/命令工具与只读诊断。输入开发者密码解锁
-        <span className="mono"> instances:manage</span> 与 <span className="mono"> mc:admin</span>（15 分钟有效），
-        密码仅提交给面板验证，不进入模型上下文。
-        {message && <span style={{ display: "block", color: "var(--monet-primary)", marginTop: 4 }}>{message}</span>}
-      </p>
-
-      <div className="divider" style={{ margin: "4px 0" }} />
-      <div className="comp-row">
-        <span className="comp-label">权限模式</span>
-        <span className="comp-value" style={{ fontSize: 12, lineHeight: 1.7 }}>
-          <div><b>Ask（默认）</b>：只读自动放行；写文件、执行命令、面板写操作逐个审批。</div>
-          <div><b>Auto Edit</b>：工作区内文件编辑自动放行；命令与面板写操作仍需审批。</div>
-          <div><b>YOLO</b>：常规操作自动放行；敏感文件、面板进程/运行中 jar、自毁命令仍硬阻断。</div>
-          <div style={{ color: "var(--monet-on-surface-variant)", marginTop: 2 }}>
-            在「对话」分区的新建会话或顶栏按会话切换；生命线硬保护在任何模式下都不可关闭。
-          </div>
-        </span>
-      </div>
-
-      <div className="divider" style={{ margin: "4px 0" }} />
-      <div className="comp-row">
-        <span className="comp-label">工作区</span>
-        <span className="comp-value" style={{ fontSize: 12, lineHeight: 1.7 }}>
-          <span className="mono">{status?.workspace ?? "—"}</span>
-          <div style={{ color: "var(--monet-on-surface-variant)", marginTop: 2 }}>
-            文件工具限制在数据目录内；<span className="mono">launcher-settings.json</span>、
-            <span className="mono"> auth/</span>、<span className="mono">certs/</span>、
-            <span className="mono">server.yaml</span>、<span className="mono">.env</span>
-            与 SSH 私钥始终硬阻断。
-          </div>
-        </span>
-      </div>
-
-      <div className="divider" style={{ margin: "4px 0" }} />
-      <div className="comp-row">
-        <span className="comp-label">账户与模型</span>
-        <span className="comp-value" style={{ fontSize: 12, lineHeight: 1.7 }}>
-          直接复用面板「账户」里的模型账户，无需在应急 Agent 里重填 key；没有可用账户时，
-          可在面板「账户」添加，或配置 HDSL_RESCUE_* / OPENAI_* / ANTHROPIC_* 环境变量。
-        </span>
-      </div>
-
-      <div className="divider" style={{ margin: "4px 0" }} />
-      <div className="comp-row">
-        <span className="comp-label">独立 TUI</span>
-        <span className="comp-value" style={{ fontSize: 12, lineHeight: 1.7 }}>
-          <div>面板 Web 层故障时，可在终端直接运行（无需面板 Web 服务）：</div>
-          <pre className="rescue-manage-pre" style={{ marginTop: 4, padding: "6px 10px" }}>
-            java -jar hdsl-web.jar rescue --data &lt;数据目录&gt;
-          </pre>
-          <div style={{ color: "var(--monet-on-surface-variant)", marginTop: 2 }}>
-            直接读取面板账户（launcher-settings.json）或 HDSL_RESCUE_* 环境变量。
-          </div>
-        </span>
-      </div>
-    </>
-  );
-}

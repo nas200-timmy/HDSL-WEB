@@ -1,14 +1,16 @@
 /*
  * 品牌实例视图内的「应急 Agent」固定实例卡片：
- * 与其它品牌实例卡片同款结构、同款按钮与标签；全局锁死单实例，不提供新建或删除。
- * 「打开」在新标签页进入统一实例页 /rescue?tab=chat，「管理」进入 /rescue?tab=settings。
+ * 与其它品牌实例同款行内控制（启动/停止、打开、设置、更多），全局锁死单实例。
+ * 因为是单实例、卡片下方天然有空间，直接把「实例设置」和「状态监控」平铺在卡片下面，
+ * 不再把常用控制藏进独立管理页；「打开」仍在新标签页进入 /rescue 对话页。
  */
-import { useState } from "react";
-import { useNavigate } from "react-router-dom";
-import { MoreVertIcon, RocketLaunchIcon } from "../components/icons";
+import { useCallback, useEffect, useState } from "react";
+import { CloseIcon, MoreVertIcon, PublicIcon, RocketLaunchIcon, SettingsIcon } from "../components/icons";
 import { PopupItem, PopupMenu } from "../components/PopupMenu";
 import { withBase } from "../base";
-import { rescueApi, type RescueStatus } from "./rescueApi";
+import { rescueApi, type RescueOverview, type RescueStatus } from "./rescueApi";
+import { RescueSettings, RescueStatusMonitor } from "./RescuePanels";
+import "./rescue.css";
 
 export function RescueBrandPanel({
   status,
@@ -17,12 +19,43 @@ export function RescueBrandPanel({
   status: RescueStatus;
   onStatusChange: (next: RescueStatus) => void;
 }) {
-  const nav = useNavigate();
   const [busy, setBusy] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [checked, setChecked] = useState(false);
   const [menuAnchor, setMenuAnchor] = useState<HTMLElement | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [overview, setOverview] = useState<RescueOverview | null>(null);
+
+  const refreshOverview = useCallback(async () => {
+    try {
+      setOverview(await rescueApi.overview());
+    } catch {
+      // 诊断信息读取失败不阻塞卡片本身；按需重试即可。
+    }
+  }, []);
+
+  useEffect(() => {
+    let alive = true;
+    const load = () => {
+      void refreshOverview();
+      rescueApi
+        .status()
+        .then((st) => {
+          if (alive) onStatusChange(st);
+        })
+        .catch(() => {});
+    };
+    void load();
+    const timer = window.setInterval(load, 15000);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+    };
+  }, [onStatusChange, refreshOverview]);
+
+  useEffect(() => {
+    void refreshOverview();
+  }, [status.running, refreshOverview]);
 
   const start = async (acknowledge: boolean) => {
     setBusy(true);
@@ -56,11 +89,19 @@ export function RescueBrandPanel({
 
   const clickStart = () => {
     if (status.acknowledgedAt > 0) void start(false);
-    else setConfirmOpen(true);
+    else {
+      setChecked(false);
+      setConfirmOpen(true);
+    }
   };
 
-  const openPage = (tab: "chat" | "settings") => {
-    window.open(withBase(`/rescue${tab === "chat" ? "" : `?tab=${tab}`}`), "_blank", "noopener");
+  const openPage = (tab?: "chat" | "overview" | "logs") => {
+    const query = !tab || tab === "chat" ? "" : `?tab=${tab}`;
+    window.open(withBase(`/rescue${query}`), "_blank", "noopener");
+  };
+
+  const scrollToSettings = () => {
+    document.getElementById("rescue-inline-settings")?.scrollIntoView({ behavior: "smooth", block: "start" });
   };
 
   return (
@@ -71,21 +112,7 @@ export function RescueBrandPanel({
           {status.running ? "1 个运行中" : "1 个实例（已停止）"}
         </span>
         <span className="spacer" />
-        <button
-          className="btn btn-outline ripple-host"
-          disabled={busy || !status.running}
-          title={status.running ? "停止应急 Agent 实例" : "应急 Agent 当前未运行"}
-          onClick={() => void stop()}
-        >
-          {busy && status.running ? "停止中…" : "停止"}
-        </button>
-        <button
-          className="btn btn-raised ripple-host"
-          disabled={busy}
-          onClick={() => (status.running ? openPage("chat") : clickStart())}
-        >
-          {status.running ? "打开（新标签页）" : busy ? "启动中…" : "启动"}
-        </button>
+        <span className="tag plain" title="全局锁死单实例，不可新建或删除">单实例锁定</span>
       </div>
 
       <div className="list-body scroll-hover brand-instance-list">
@@ -112,7 +139,7 @@ export function RescueBrandPanel({
 
         {error && <div className="form-error" style={{ margin: "6px 12px" }}>{error}</div>}
 
-        <div className="tlli" style={{ padding: "8px 12px", cursor: "pointer" }} onClick={() => nav("/rescue")}>
+        <div className="tlli" style={{ padding: "6px 12px" }} onClick={scrollToSettings}>
           <span
             className="side-graphic lg"
             style={{ width: 32, height: 32, borderRadius: 8, flexShrink: 0 }}
@@ -134,36 +161,53 @@ export function RescueBrandPanel({
           </span>
           <span className="row-actions" onClick={(e) => e.stopPropagation()}>
             <button
-              className="icon-btn on-variant ripple-host"
-              title={status.running ? "停止" : "启动"}
+              className="icon-btn on-variant ripple-host action-btn"
+              title={status.running ? "停止应急 Agent" : "启动应急 Agent"}
               disabled={busy}
               onClick={() => (status.running ? void stop() : clickStart())}
             >
-              <RocketLaunchIcon size={18} />
+              {status.running ? <CloseIcon size={18} /> : <RocketLaunchIcon size={18} />}
+              <span className="action-label">{busy ? (status.running ? "停止中…" : "启动中…") : status.running ? "停止" : "启动"}</span>
             </button>
             <button
-              className="btn btn-raised ripple-host"
-              disabled={!status.running || busy}
+              className="icon-btn on-variant ripple-host action-btn"
               title={status.running ? "新标签页打开应急 Agent" : "请先启动应急 Agent"}
+              disabled={!status.running || busy}
               onClick={() => openPage("chat")}
             >
-              打开
+              <PublicIcon size={18} />
+              <span className="action-label">打开</span>
             </button>
             <button
-              className="btn btn-outline ripple-host"
-              title="进入实例页的设置分区"
-              onClick={() => nav("/rescue?tab=settings")}
+              className="icon-btn on-variant ripple-host action-btn"
+              title="跳到下方实例设置"
+              onClick={scrollToSettings}
             >
-              管理
+              <SettingsIcon size={18} />
+              <span className="action-label">设置</span>
             </button>
             <button
-              className="icon-btn on-variant ripple-host"
+              className="icon-btn on-variant ripple-host action-btn"
               title="更多操作"
               onClick={(e) => setMenuAnchor(e.currentTarget)}
             >
               <MoreVertIcon size={18} />
+              <span className="action-label">更多</span>
             </button>
           </span>
+        </div>
+
+        <div className="divider" style={{ margin: "4px 12px" }} />
+
+        <div className="rescue-inline-grid">
+          <section className="rescue-inline-card" id="rescue-inline-settings">
+            <div className="rescue-card-title">实例设置</div>
+            <RescueSettings status={status} onElevated={() => void refreshOverview()} />
+          </section>
+          <section className="rescue-inline-card" id="rescue-inline-monitor">
+            <div className="rescue-card-title">状态监控</div>
+            <RescueStatusMonitor status={status} overview={overview} />
+          </section>
         </div>
       </div>
 
@@ -194,10 +238,18 @@ export function RescueBrandPanel({
         <PopupItem
           onClick={() => {
             setMenuAnchor(null);
-            nav("/rescue?tab=settings");
+            openPage("overview");
           }}
         >
-          管理（概览 / 日志 / 设置）
+          概览与诊断（新标签页）
+        </PopupItem>
+        <PopupItem
+          onClick={() => {
+            setMenuAnchor(null);
+            openPage("logs");
+          }}
+        >
+          日志与检查点（新标签页）
         </PopupItem>
       </PopupMenu>
     </div>
