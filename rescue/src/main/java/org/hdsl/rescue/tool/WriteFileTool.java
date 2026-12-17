@@ -27,7 +27,7 @@ public final class WriteFileTool implements Tool {
 
     @Override
     public String name() {
-        return "write_file";
+        return "Write";
     }
 
     @Override

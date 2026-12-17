@@ -133,11 +133,9 @@ class ToolsTest {
     }
 
     @Test
-    void listDirMarksEntries() throws Exception {
-        Files.createDirectories(workspace.resolve("adir"));
+    void globFindsFilesByPattern() throws Exception {
         Files.writeString(workspace.resolve("afile.txt"), "x");
-        String result = new ListDirTool().execute(args("path", "."), ctx());
-        assertTrue(result.contains("dir") || result.contains("adir"));
+        String result = new GlobTool().execute(args("pattern", "*.txt"), ctx());
         assertTrue(result.contains("afile.txt"));
     }
 }

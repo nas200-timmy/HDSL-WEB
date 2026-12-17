@@ -44,6 +44,12 @@ export interface RescueSession {
   elevatedUntil: number;
   history: RescueHistoryMessage[];
   pendingApproval?: RescueEvent;
+  todos?: { title: string; status: string }[];
+  planMode?: boolean;
+  planContent?: string;
+  tasks?: { id: string; command: string; status: string; exitCode: number; startedAt: number; finishedAt: number }[];
+  pendingQuestion?: RescueEvent;
+  pendingPlan?: RescueEvent;
 }
 
 export interface RescueStatus {
@@ -81,6 +87,19 @@ export interface RescueEvent {
   inputTokens?: number;
   outputTokens?: number;
   message?: string;
+  kind?: string;
+  todos?: { title: string; status: string }[];
+  planMode?: boolean;
+  planContent?: string;
+  tasks?: { id: string; command: string; status: string; exitCode: number; startedAt: number; finishedAt: number }[];
+  questions?: { question: string; header?: string; options?: { label: string; description?: string }[]; multi_select?: boolean }[];
+  plan?: string;
+  options?: { label: string; description?: string }[];
+  description?: string;
+  subagentType?: string;
+  status?: string;
+  summary?: string;
+  questionId?: string;
 }
 
 class RescueApiError extends Error {
@@ -165,6 +184,22 @@ export const rescueApi = {
       `/api/rescue/sessions/${encodeURIComponent(id)}/approval`,
       jsonInit("POST", { approvalId, choice, reason }),
     ),
+  setPlanMode: (id: string, enabled: boolean) =>
+    request<RescueSession>(`/api/rescue/sessions/${encodeURIComponent(id)}/plan-mode`, jsonInit("POST", { enabled })),
+  answerQuestion: (id: string, questionId: string, answers: unknown[]) =>
+    request<{ resolved: boolean }>(`/api/rescue/sessions/${encodeURIComponent(id)}/answer`, jsonInit("POST", { questionId, answers })),
+  resolvePlan: (id: string, decision: Record<string, unknown>) =>
+    request<{ ok: boolean }>(`/api/rescue/sessions/${encodeURIComponent(id)}/plan`, jsonInit("POST", { decision })),
+  renameSession: (id: string, title: string) =>
+    request<RescueSession>(`/api/rescue/sessions/${encodeURIComponent(id)}/rename`, jsonInit("POST", { title })),
+  forkSession: (id: string) =>
+    request<RescueSession>(`/api/rescue/sessions/${encodeURIComponent(id)}/fork`, jsonInit("POST", {})),
+  undo: (id: string) =>
+    request<RescueSession>(`/api/rescue/sessions/${encodeURIComponent(id)}/undo`, jsonInit("POST", {})),
+  compact: (id: string, instruction?: string) =>
+    request<RescueSession>(`/api/rescue/sessions/${encodeURIComponent(id)}/compact`, jsonInit("POST", { instruction })),
+  exportMd: (id: string) =>
+    request<{ markdown: string }>(`/api/rescue/sessions/${encodeURIComponent(id)}/export`, jsonInit("POST", {})),
   elevate: (id: string, password: string) =>
     request<{ elevated: boolean; until?: number; scopes?: string; error?: string }>(
       `/api/rescue/sessions/${encodeURIComponent(id)}/elevate`,

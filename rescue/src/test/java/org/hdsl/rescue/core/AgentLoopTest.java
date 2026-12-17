@@ -134,7 +134,7 @@ class AgentLoopTest {
     void aReadOnlyToolRunsWithoutApproval() throws IOException {
         Files.writeString(workspace.resolve("note.txt"), "面板状态正常");
         FakeClient client = new FakeClient();
-        client.script.add(List.of(new ToolCall("c1", "read_file", "{\"path\":\"note.txt\"}")));
+        client.script.add(List.of(new ToolCall("c1", "Read", "{\"path\":\"note.txt\"}")));
         client.script.add(List.of());
         RecordingEvents events = new RecordingEvents();
         List<Message> history = new ArrayList<>(List.of(Message.user("看下 note.txt")));
@@ -144,7 +144,7 @@ class AgentLoopTest {
 
         assertEquals("stop", stop);
         assertEquals(2, client.calls, "one tool round, then a text answer");
-        assertEquals(List.of("read_file"), events.tools);
+        assertEquals(List.of("Read"), events.tools);
         assertTrue(events.approvals.isEmpty(), "read-only must not ask");
         // history: user, assistant(tool_call), tool(result), assistant(text)
         assertEquals(4, history.size());
@@ -155,7 +155,7 @@ class AgentLoopTest {
     @Test
     void aMutatingToolAsksAndRunsOnApproval() {
         FakeClient client = new FakeClient();
-        client.script.add(List.of(new ToolCall("c1", "write_file",
+        client.script.add(List.of(new ToolCall("c1", "Write",
                 "{\"path\":\"out.txt\",\"content\":\"written\"}")));
         client.script.add(List.of());
         RecordingEvents events = new RecordingEvents();
@@ -175,7 +175,7 @@ class AgentLoopTest {
     @Test
     void aRejectionIsRecordedAsAToolError() {
         FakeClient client = new FakeClient();
-        client.script.add(List.of(new ToolCall("c1", "write_file",
+        client.script.add(List.of(new ToolCall("c1", "Write",
                 "{\"path\":\"out.txt\",\"content\":\"x\"}")));
         client.script.add(List.of());
         RecordingEvents events = new RecordingEvents();
@@ -196,7 +196,7 @@ class AgentLoopTest {
     @Test
     void aDestructiveCommandIsHardBlockedBeforeApproval() {
         FakeClient client = new FakeClient();
-        client.script.add(List.of(new ToolCall("c1", "run_command", "{\"command\":\"rm -rf /\"}")));
+        client.script.add(List.of(new ToolCall("c1", "Bash", "{\"command\":\"rm -rf /\"}")));
         client.script.add(List.of());
         RecordingEvents events = new RecordingEvents();
         ApprovalBroker approvals = new ApprovalBroker();
@@ -221,7 +221,7 @@ class AgentLoopTest {
         List<Message> history = new ArrayList<>(List.of(Message.user("写文件")));
 
         FakeClient first = new FakeClient();
-        first.script.add(List.of(new ToolCall("c1", "write_file",
+        first.script.add(List.of(new ToolCall("c1", "Write",
                 "{\"path\":\"a.txt\",\"content\":\"one\"}")));
         first.script.add(List.of());
         RecordingEvents firstEvents = new RecordingEvents();
@@ -231,7 +231,7 @@ class AgentLoopTest {
         assertEquals(1, firstEvents.approvals.size());
 
         FakeClient second = new FakeClient();
-        second.script.add(List.of(new ToolCall("c2", "write_file",
+        second.script.add(List.of(new ToolCall("c2", "Write",
                 "{\"path\":\"b.txt\",\"content\":\"two\"}")));
         second.script.add(List.of());
         RecordingEvents secondEvents = new RecordingEvents();

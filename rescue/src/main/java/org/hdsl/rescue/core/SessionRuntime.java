@@ -1,0 +1,169 @@
+/*
+ * HDSL Rescue
+ * Copyright (C) 2026  HDSL-web contributors
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ */
+package org.hdsl.rescue.core;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+import org.jetbrains.annotations.NotNullByDefault;
+import org.jetbrains.annotations.Nullable;
+
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
+
+/// Per-turn mutable session state shared with tools: todo list, plan mode,
+/// background tasks, sub-agents and structured user questions.
+@NotNullByDefault
+public final class SessionRuntime {
+
+    private final JsonArray todos = new JsonArray();
+    private volatile boolean planMode;
+    private volatile String planContent = "";
+    private volatile CompletableFuture<JsonObject> pendingPlan = null;
+    private final BackgroundTasks tasks = new BackgroundTasks();
+    private final QuestionBroker questions = new QuestionBroker();
+    private @Nullable SubagentRunner subagents;
+    private volatile @Nullable Consumer<JsonObject> eventSink;
+    private volatile @Nullable JsonObject pendingPlanPayload;
+
+    public void setEventSink(@Nullable Consumer<JsonObject> sink) {
+        this.eventSink = sink;
+    }
+
+    public void emit(JsonObject event) {
+        Consumer<JsonObject> sink = eventSink;
+        if (sink != null) {
+            sink.accept(event);
+        }
+    }
+
+    public @Nullable JsonObject pendingPlanPayload() {
+        return pendingPlanPayload == null ? null : pendingPlanPayload.deepCopy();
+    }
+
+    public @Nullable SubagentRunner subagents() {
+        return subagents;
+    }
+
+    public void setSubagents(@Nullable SubagentRunner runner) {
+        this.subagents = runner;
+    }
+
+    public synchronized JsonArray todos() {
+        return todos.deepCopy();
+    }
+
+    public synchronized void setTodos(JsonArray next) {
+        while (todos.size() > 0) {
+            todos.remove(0);
+        }
+        if (next != null) {
+            todos.addAll(next);
+        }
+    }
+
+    public boolean planMode() {
+        return planMode;
+    }
+
+    public void setPlanMode(boolean value) {
+        this.planMode = value;
+    }
+
+    public String planContent() {
+        return planContent == null ? "" : planContent;
+    }
+
+    public void setPlanContent(String content) {
+        this.planContent = content == null ? "" : content;
+    }
+
+    public BackgroundTasks tasks() {
+        return tasks;
+    }
+
+    public QuestionBroker questions() {
+        return questions;
+    }
+
+    public synchronized void submitPlan(String plan, JsonArray options) {
+        this.planContent = plan == null ? "" : plan;
+        JsonObject payload = new JsonObject();
+        payload.addProperty("plan", this.planContent);
+        if (options != null) {
+            payload.add("options", options.deepCopy());
+        }
+        this.pendingPlanPayload = payload.deepCopy();
+        CompletableFuture<JsonObject> future = new CompletableFuture<>();
+        this.pendingPlan = future;
+        // The caller blocks on the future; the panel resolves it from the UI.
+        this.planDecision = future;
+        JsonObject event = payload.deepCopy();
+        event.addProperty("type", "plan_request");
+        emit(event);
+    }
+
+    private volatile CompletableFuture<JsonObject> planDecision;
+
+    public @Nullable CompletableFuture<JsonObject> takePlanDecision() {
+        return planDecision;
+    }
+
+    public synchronized void resolvePlan(JsonObject answer) {
+        CompletableFuture<JsonObject> future = planDecision;
+        planDecision = null;
+        pendingPlanPayload = null;
+        if (future != null) {
+            future.complete(answer);
+        }
+    }
+
+    /// Resolves an AskUserQuestion request from a surface.
+    public static final class QuestionBroker {
+        private final Map<String, CompletableFuture<JsonArray>> pending = new ConcurrentHashMap<>();
+        private final Map<String, JsonObject> payloads = new ConcurrentHashMap<>();
+
+        public CompletableFuture<JsonArray> await(String id, JsonObject payload) {
+            CompletableFuture<JsonArray> f = new CompletableFuture<>();
+            pending.put(id, f);
+            if (payload != null) {
+                payloads.put(id, payload);
+            }
+            return f;
+        }
+
+        public boolean resolve(String id, JsonArray answers) {
+            payloads.remove(id);
+            CompletableFuture<JsonArray> f = pending.remove(id);
+            if (f == null) {
+                return false;
+            }
+            f.complete(answers == null ? new JsonArray() : answers);
+            return true;
+        }
+
+        public void cancelAll() {
+            for (CompletableFuture<JsonArray> f : pending.values()) {
+                f.complete(new JsonArray());
+            }
+            pending.clear();
+            payloads.clear();
+        }
+
+        public @Nullable JsonObject pendingPayload() {
+            return payloads.values().stream().findFirst().orElse(null);
+        }
+
+        public @Nullable String pendingId() {
+            return payloads.keySet().stream().findFirst().orElse(null);
+        }
+    }
+}

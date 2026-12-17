@@ -31,15 +31,12 @@ Node/Python/git、网络受限到连不上外网时，只要面板 JVM 还活着
 
 ## 工具集
 
-**通用（自包含，绝望环境也能用）**：`read_file` / `write_file` / `edit_file` / `list_dir` /
-`search`（纯 Java，不依赖 rg/grep）/ `run_command`（bash→sh→busybox 降级，超时杀进程树）/
-`git`（JGit，无需系统 git）。
+**通用（自包含，绝望环境也能用）**：`Read` / `Write` / `Edit` / `Glob` / `Grep`（纯 Java，不依赖 rg/grep）/ `Bash`（bash→sh→busybox 降级，前台/后台任务、超时杀进程树）；
+流程与协作工具：`TodoList` / `AskUserQuestion` / `ExitPlanMode` / `Agent` / `TaskList` / `TaskOutput` / `TaskStop` / `WaitFor` / `FetchURL`。
 
-**面板诊断（只读，默认放行）**：`panel_status`（版本/jar/工具链矩阵/磁盘内存）、`read_logs`
-（面板/实例日志尾部 + 关键字过滤）、`diagnose_instance`（实例体检：状态、属主、最近错误）。
+**面板诊断（只读，默认放行）**：`panel_status`、`panel_self_check`、`panel_config_show`、`panel_audit_log`、`panel_logs`、`panel_diagnose_instance`、`panel_instances_list`、`panel_accounts_list`、`panel_models_list`、`panel_transcode_status`、`panel_node_status`、`panel_mc_status`。
 
-**实例管理（需开发者授权）**：`instance_action`（stop / repair 目录属主）。MC 维护
-（`mc:admin`）后续迭代。
+**实例管理（需开发者授权）**：`panel_instance_action`（stop / repair 目录属主）、`panel_transcode_action`、`panel_mc_action`。
 
 ## 权限与底线
 
@@ -68,4 +65,4 @@ Node/Python/git、网络受限到连不上外网时，只要面板 JVM 还活着
 | 无 bash / 只有 busybox | `run_command` 自动降级到 sh / busybox |
 | 无外网 | 只需能连一个 OpenAI 兼容模型端点（含内网 Ollama/vLLM） |
 | 面板 Web 层挂了 | `java -jar hdsl-web.jar rescue` standalone 直连核心 |
-| 其他实例全部卡死 | `panel_status` / `read_logs` / `diagnose_instance` 定位，`instance_action` 修复 |
+| 其他实例全部卡死 | `panel_status` / `panel_logs` / `panel_diagnose_instance` 定位，`panel_instance_action` 修复 |

@@ -35,7 +35,7 @@ public final class SearchTool implements Tool {
 
     @Override
     public String name() {
-        return "search";
+        return "Grep";
     }
 
     @Override

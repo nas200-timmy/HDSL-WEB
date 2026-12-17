@@ -43,11 +43,15 @@ public final class RescuePanelTools {
 
     /// The registry of panel tools to merge into a session's tool set.
     public ToolRegistry registry() {
-        return new ToolRegistry()
+        ToolRegistry registry = new ToolRegistry()
                 .register(new PanelStatusTool())
                 .register(new ReadLogsTool())
                 .register(new DiagnoseInstanceTool())
                 .register(new InstanceActionTool());
+        for (Tool tool : RescueExtraTools.registry(dataDir).all()) {
+            registry.register(tool);
+        }
+        return registry;
     }
 
     /// The panel status report, shared by the `panel_status` tool and the
@@ -206,7 +210,7 @@ public final class RescuePanelTools {
     private final class ReadLogsTool implements Tool {
         @Override
         public String name() {
-            return "read_logs";
+            return "panel_logs";
         }
 
         @Override
@@ -352,7 +356,7 @@ public final class RescuePanelTools {
     private final class DiagnoseInstanceTool implements Tool {
         @Override
         public String name() {
-            return "diagnose_instance";
+            return "panel_diagnose_instance";
         }
 
         @Override
@@ -484,7 +488,7 @@ public final class RescuePanelTools {
     private final class InstanceActionTool implements Tool {
         @Override
         public String name() {
-            return "instance_action";
+            return "panel_instance_action";
         }
 
         @Override

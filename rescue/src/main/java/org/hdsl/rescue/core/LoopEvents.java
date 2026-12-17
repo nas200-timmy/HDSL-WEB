@@ -22,6 +22,10 @@ public interface LoopEvents {
     /// An incremental piece of assistant text.
     void assistantText(String delta);
 
+    /// An incremental piece of reasoning/thinking text.
+    default void thinkingText(String delta) {
+    }
+
     /// The model asked for a tool call (before permission evaluation).
     void toolCallRequested(ToolCall call);
 

@@ -40,7 +40,7 @@ public final class RunCommandTool implements Tool {
 
     @Override
     public String name() {
-        return "run_command";
+        return "Bash";
     }
 
     @Override
@@ -56,6 +56,7 @@ public final class RunCommandTool implements Tool {
         JsonObject props = new JsonObject();
         props.add("command", ToolSupport.prop("string", "The shell command to run"));
         props.add("timeoutSeconds", ToolSupport.prop("integer", "Timeout in seconds (default 120, max 600)"));
+        props.add("run_in_background", ToolSupport.prop("boolean", "Run as a background task and return its task id"));
         return ToolSupport.objectSchema(props, "command");
     }
 
@@ -69,6 +70,11 @@ public final class RunCommandTool implements Tool {
         String command = ToolSupport.requireStr(args, "command", new ToolException("command is required"));
         int timeoutSeconds = Math.max(1, Math.min(600,
                 ToolSupport.intOr(args, "timeoutSeconds", (int) DEFAULT_TIMEOUT_SECONDS)));
+        if (ToolSupport.boolOr(args, "run_in_background", false) && ctx.runtime() != null) {
+            var task = ctx.runtime().tasks().start(command, ctx.workspace(), timeoutSeconds);
+            return "后台任务已启动: task_id=" + task.id
+                    + "\n使用 TaskOutput / TaskList / TaskStop / WaitFor 管理。";
+        }
 
         List<String> argv = buildArgv(command);
         ProcessBuilder builder = new ProcessBuilder(argv);

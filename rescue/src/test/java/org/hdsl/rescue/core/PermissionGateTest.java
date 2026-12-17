@@ -29,19 +29,19 @@ class PermissionGateTest {
     Path workspace;
 
     private Tool readTool() {
-        return stub("read_file", false);
+        return stub("Read", false);
     }
 
     private Tool writeTool() {
-        return stub("write_file", true);
+        return stub("Write", true);
     }
 
     private Tool commandTool() {
-        return stub("run_command", true);
+        return stub("Bash", true);
     }
 
     private Tool instanceTool() {
-        return stub("instance_action", true);
+        return stub("panel_instance_action", true);
     }
 
     private static Tool stub(String name, boolean mutates) {
@@ -169,14 +169,6 @@ class PermissionGateTest {
 
         PermissionGate elevated = new PermissionGate(PermissionMode.YOLO, Set.of("instances:manage"), null, 0);
         assertEquals(Decision.ALLOW, elevated.decide(instanceTool(), args("action", "stop")));
-    }
-
-    @Test
-    void gitCheckoutIsMutatingButStatusIsNot() {
-        PermissionGate gate = new PermissionGate(PermissionMode.ASK, Set.of(), null, 0);
-        Tool git = stub("git", false);
-        assertEquals(Decision.ALLOW, gate.decide(git, args("action", "status")));
-        assertEquals(Decision.ASK, gate.decide(git, args("action", "checkout")));
     }
 
     @Test

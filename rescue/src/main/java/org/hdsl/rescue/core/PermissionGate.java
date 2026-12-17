@@ -116,7 +116,7 @@ public final class PermissionGate {
             return true;
         }
         if ("git".equals(tool.name())) {
-            return "checkout".equalsIgnoreCase(stringArg(args, "action"));
+            return false;
         }
         return false;
     }
@@ -142,7 +142,7 @@ public final class PermissionGate {
 
     private @Nullable String hardBlock(Tool tool, JsonObject args) {
         String name = tool.name();
-        if ("read_file".equals(name) || "write_file".equals(name) || "edit_file".equals(name)) {
+        if ("Read".equals(name) || "Write".equals(name) || "Edit".equals(name)) {
             String path = stringArg(args, "path");
             String secret = secretPath(path);
             if (secret != null) {
@@ -153,7 +153,7 @@ public final class PermissionGate {
                 return jarBlock;
             }
         }
-        if ("run_command".equals(name)) {
+        if ("Bash".equals(name)) {
             String command = stringArg(args, "command");
             String cmdBlock = commandBlock(command);
             if (cmdBlock != null) {
@@ -272,15 +272,16 @@ public final class PermissionGate {
     /// The developer scope a tool requires, or null for an ungated tool.
     private static @Nullable String requiredScope(String toolName) {
         return switch (toolName) {
-            case "instance_action", "build_panel" -> "instances:manage";
-            case "mc_inspect", "mc_maintain" -> "mc:admin";
+            case "panel_instance_action", "build_panel" -> "instances:manage";
+            case "panel_mc_action" -> "mc:admin";
+            case "panel_transcode_action" -> "transcode";
             default -> null;
         };
     }
 
     private static boolean isFileTool(Tool tool) {
         return switch (tool.name()) {
-            case "write_file", "edit_file" -> true;
+            case "Write", "Edit" -> true;
             default -> false;
         };
     }

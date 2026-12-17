@@ -26,7 +26,7 @@ import { McSeedPreviewPage } from "./pages/McSeedPreviewPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { SetupPage } from "./pages/SetupPage";
 import { TranscodePage } from "./pages/TranscodePage";
-import { RescueManagePage } from "./rescue/RescueManagePage";
+import { RescueWorkbench } from "./rescue/RescueWorkbench";
 import { StudioPage } from "./studio/StudioPage";
 import StudioCreatePage from "./studio/pages/CreatePage";
 import StudioAssetsPage from "./studio/pages/AssetsPage";
@@ -339,11 +339,10 @@ export default function App() {
             <Route path="settings" element={<StudioSettingsPage />} />
             <Route path="logs" element={<StudioLogsPage />} />
           </Route>
-          {/* /rescue 是应急 Agent 的统一实例页（套面板 Shell/Decorator，左侧分区导航：
-              对话 / 概览 / 日志与检查点 / 设置）。旧的 /rescue/chat 兼容重定向过去。 */}
+          {/* 应急 Agent 独立整页工作台：不套面板 Decorator/壁纸，自己一套极简布局。 */}
+          <Route path="/rescue" element={<RescueWorkbench />} />
+          <Route path="/rescue/chat" element={<Navigate to="/rescue" replace />} />
           <Route element={<Shell />}>
-            <Route path="/rescue" element={<RescueManagePage />} />
-            <Route path="/rescue/chat" element={<Navigate to="/rescue" replace />} />
             <Route path="/" element={<MainPage />} />
             <Route path="/instances" element={<InstancesPage />} />
             <Route path="/instances/new" element={<NewInstancePage />} />

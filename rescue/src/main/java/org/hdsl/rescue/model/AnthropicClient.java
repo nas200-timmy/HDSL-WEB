@@ -149,6 +149,10 @@ public final class AnthropicClient implements ModelClient {
                     String deltaType = delta.has("type") ? delta.get("type").getAsString() : "";
                     if ("text_delta".equals(deltaType)) {
                         handler.onTextDelta(delta.get("text").getAsString());
+                    } else if ("thinking_delta".equals(deltaType)) {
+                        if (delta.has("thinking") && delta.get("thinking").isJsonPrimitive()) {
+                            handler.onThinkingDelta(delta.get("thinking").getAsString());
+                        }
                     } else if ("input_json_delta".equals(deltaType)) {
                         StringBuilder buf = blockJson.get(index);
                         if (buf != null && delta.has("partial_json")) {

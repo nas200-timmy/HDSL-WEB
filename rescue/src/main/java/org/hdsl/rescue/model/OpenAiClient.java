@@ -130,6 +130,11 @@ public final class OpenAiClient implements ModelClient {
             if (delta == null) {
                 return;
             }
+            if (delta.has("reasoning_content") && delta.get("reasoning_content").isJsonPrimitive()) {
+                handler.onThinkingDelta(delta.get("reasoning_content").getAsString());
+            } else if (delta.has("reasoning") && delta.get("reasoning").isJsonPrimitive()) {
+                handler.onThinkingDelta(delta.get("reasoning").getAsString());
+            }
             if (delta.has("content") && delta.get("content").isJsonPrimitive()) {
                 handler.onTextDelta(delta.get("content").getAsString());
             }

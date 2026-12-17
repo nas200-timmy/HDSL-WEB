@@ -29,7 +29,7 @@ public final class ReadFileTool implements Tool {
 
     @Override
     public String name() {
-        return "read_file";
+        return "Read";
     }
 
     @Override

@@ -26,7 +26,7 @@ public final class EditFileTool implements Tool {
 
     @Override
     public String name() {
-        return "edit_file";
+        return "Edit";
     }
 
     @Override

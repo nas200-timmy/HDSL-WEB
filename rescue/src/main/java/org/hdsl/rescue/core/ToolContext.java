@@ -10,6 +10,7 @@
 package org.hdsl.rescue.core;
 
 import org.jetbrains.annotations.NotNullByDefault;
+import org.jetbrains.annotations.Nullable;
 
 import java.nio.file.Path;
 
@@ -36,4 +37,10 @@ public interface ToolContext {
     /// @return the canonical path inside the workspace
     /// @throws ToolException when the path escapes the workspace
     Path resolve(String path) throws ToolException;
+
+    /// Session-scoped state (todos, plan mode, tasks, sub-agents), or null in a
+    /// bare context.
+    default @Nullable SessionRuntime runtime() {
+        return null;
+    }
 }

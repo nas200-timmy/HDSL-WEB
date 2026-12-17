@@ -102,6 +102,11 @@ public final class AgentLoop {
                     }
 
                     @Override
+                    public void onThinkingDelta(String text) {
+                        events.thinkingText(text);
+                    }
+
+                    @Override
                     public void onToolCall(ToolCall call) {
                         calls.add(call);
                     }
@@ -179,6 +184,22 @@ public final class AgentLoop {
         }
 
         JsonObject args = parseArgs(call.argumentsJson());
+        SessionRuntime runtime = context.runtime();
+        if (runtime != null && runtime.planMode()) {
+            if ("TaskStop".equals(tool.name())) {
+                events.toolRejected(call.id(), call.name(), "Plan 模式下不能停止后台任务");
+                return Message.toolResult(call.id(), call.name(), "error: blocked in plan mode", true);
+            }
+            if ("Write".equals(tool.name()) || "Edit".equals(tool.name())) {
+                String path = args.has("path") && args.get("path").isJsonPrimitive()
+                        ? args.get("path").getAsString() : "";
+                if (!path.contains(".rescue/plan")) {
+                    events.toolRejected(call.id(), call.name(), "Plan 模式下只允许写计划文件");
+                    return Message.toolResult(call.id(), call.name(),
+                            "error: plan mode only allows editing .rescue/plan.md", true);
+                }
+            }
+        }
 
         Decision decision = gate.decide(tool, args);
         if (decision == Decision.DENY) {
@@ -247,16 +268,18 @@ public final class AgentLoop {
             return "read";
         }
         return switch (tool.name()) {
-            case "write_file", "edit_file" -> "edit";
-            case "instance_action", "mc_maintain", "build_panel" -> "danger";
+            case "Write", "Edit" -> "edit";
+            case "panel_instance_action", "panel_mc_action", "panel_transcode_action", "build_panel" -> "danger";
+            case "Bash", "TaskStop" -> "exec";
             default -> "exec";
         };
     }
 
     private static @Nullable String scopeOf(Tool tool) {
         return switch (tool.name()) {
-            case "instance_action", "build_panel" -> "instances:manage";
-            case "mc_inspect", "mc_maintain" -> "mc:admin";
+            case "panel_instance_action", "build_panel" -> "instances:manage";
+            case "panel_mc_action" -> "mc:admin";
+            case "panel_transcode_action" -> "transcode";
             default -> null;
         };
     }

@@ -24,6 +24,10 @@ import org.hdsl.rescue.core.ModelConnection;
 import org.hdsl.rescue.core.PermissionGate;
 import org.hdsl.rescue.core.PermissionMode;
 import org.hdsl.rescue.core.SessionStore;
+import org.hdsl.rescue.core.SessionRuntime;
+import org.hdsl.rescue.core.SubagentRunner;
+import org.hdsl.rescue.core.StreamHandler;
+import org.hdsl.rescue.model.ModelClients;
 import org.hdsl.rescue.core.ToolCall;
 import org.hdsl.rescue.core.ToolContext;
 import org.hdsl.rescue.core.ToolRegistry;
@@ -256,11 +260,13 @@ public final class RescueService {
     /// event subscribers, and the flag that serializes turns.
     private static final class RescueSession {
         final String id;
-        final String title;
+        volatile String title;
+        final SessionRuntime runtime = new SessionRuntime();
         // CopyOnWriteArrayList: the loop appends on its worker thread while an
         // HTTP thread iterates for a bootstrap snapshot, without external locking.
         final List<Message> history = new CopyOnWriteArrayList<>();
-        final ModelConnection connection;
+        volatile ModelConnection connection;
+        volatile String connectionId;
         volatile PermissionMode mode;
         final ApprovalBroker approvals = new ApprovalBroker();
         final List<java.util.function.Consumer<JsonObject>> subscribers = new CopyOnWriteArrayList<>();
@@ -319,6 +325,7 @@ public final class RescueService {
             String id = store.create(title, connection.model(), mode.id(),
                     java.util.Map.of("connectionId", connectionId));
             RescueSession session = new RescueSession(id, title, connection, mode, Set.of(), 0);
+            session.connectionId = connectionId;
             sessions.put(id, session);
             return sessionBootstrap(session);
         } catch (IOException e) {
@@ -356,6 +363,7 @@ public final class RescueService {
             }
             RescueSession session = new RescueSession(id, title, connection,
                     PermissionMode.parse(modeId, PermissionMode.ASK), Set.of(), 0);
+            session.connectionId = connectionId;
             session.history.addAll(store.load(id));
             session.lastAccessAt = System.currentTimeMillis();
             evictIdleSessionsIfNeeded();
@@ -414,6 +422,24 @@ public final class RescueService {
             }
         }
         o.add("history", history);
+        o.add("todos", session.runtime.todos());
+        o.addProperty("planMode", session.runtime.planMode());
+        o.addProperty("planContent", session.runtime.planContent());
+        o.add("tasks", session.runtime.tasks().toJson());
+        String qid = session.runtime.questions().pendingId();
+        JsonObject q = session.runtime.questions().pendingPayload();
+        if (qid != null && q != null) {
+            JsonObject pendingQ = q.deepCopy();
+            pendingQ.addProperty("type", "question_request");
+            pendingQ.addProperty("id", qid);
+            o.add("pendingQuestion", pendingQ);
+        }
+        JsonObject pendingPlan = session.runtime.pendingPlanPayload();
+        if (pendingPlan != null) {
+            JsonObject pendingP = pendingPlan.deepCopy();
+            pendingP.addProperty("type", "plan_request");
+            o.add("pendingPlan", pendingP);
+        }
         return o;
     }
 
@@ -465,7 +491,14 @@ public final class RescueService {
             }
             PermissionGate gate = new PermissionGate(session.mode, session.activeScopes(),
                     panelJarPath, ProcessHandle.current().pid(), workspace);
-            ToolContext context = new DefaultToolContext(workspace, session.cancelled::get);
+            session.runtime.setEventSink(ev -> broadcast(session, ev));
+            session.runtime.setSubagents(new SubagentRunner() {
+                @Override
+                public String run(String description, String subagentType, String prompt, String parentToolCallId) {
+                    return runSubagent(session, description, subagentType, prompt);
+                }
+            });
+            ToolContext context = new DefaultToolContext(workspace, session.cancelled::get, session.runtime);
             AgentLoop loop = new AgentLoop(registry, context, gate, session.approvals,
                     session.cancelled::get, session.sessionAllowed, systemPrompt());
 
@@ -487,12 +520,14 @@ public final class RescueService {
     /// the session history). Without this the model saw tools but knew nothing
     /// about the panel, the workspace layout, or the safety rules.
     private String systemPrompt() {
-        String lines = "- 先只读诊断（panel_status / read_logs / diagnose_instance / list_dir / search / read_file），"
+        String lines = "- 先只读诊断（panel_status / panel_self_check / panel_logs / panel_diagnose_instance / Glob / Grep / Read），"
                 + "确认真实原因再动手；不要猜测文件内容。\n"
-                + "- 修改配置或源码前先用 read_file 读取目标；write_file / edit_file 会自动备份，"
-                + "可以在「日志与检查点」里回滚。\n"
-                + "- 需要重启或停止实例时使用 instance_action（需开发者授权 scope）；"
-                + "不要用 run_command 杀 Java 面板进程或修改面板运行中的 jar。\n"
+                + "- 修改配置或源码前先用 Read 读取目标；Write / Edit 会自动备份，"
+                + "可以在检查点里回滚。\n"
+                + "- 需要管理实例时使用 panel_instances_list / panel_instance_action（需开发者授权 scope）；"
+                + "不要用 Bash 杀 Java 面板进程或修改面板运行中的 jar。\n"
+                + "- 复杂任务用 TodoList 维护清单；需要并行调研时用 Agent 派生子 Agent；"
+                + "多步骤高风险任务可建议用户开启 Plan 模式。\n"
                 + "- 执行命令前说明目的；被拒绝时尊重理由，换更安全的方式。\n"
                 + "- 回答用简洁中文，说明你看到的事实、做了什么、结果如何。";
         return "你是 HDSL-web 面板内置的应急修复 Agent（Rescue），面板框架内嵌的纯 Java 最后手段。\n"
@@ -619,7 +654,7 @@ public final class RescueService {
         // Elevate in place (never swap the session object). The base design
         // grants the panel management scopes together; a future per-scope UI
         // can narrow them.
-        session.elevate(Set.of("instances:manage", "mc:admin"),
+        session.elevate(Set.of("instances:manage", "mc:admin", "transcode"),
                 System.currentTimeMillis() + ELEVATION_TTL_MILLIS);
         out.addProperty("elevated", true);
         out.addProperty("until", session.elevatedUntil);
@@ -643,6 +678,11 @@ public final class RescueService {
         }
 
         @Override
+        public void thinkingText(String delta) {
+            broadcast(session, event("thinking_delta", "text", delta));
+        }
+
+        @Override
         public void toolCallRequested(ToolCall call) {
             JsonObject o = event("tool_call", "name", call.name());
             o.addProperty("id", call.id());
@@ -662,6 +702,7 @@ public final class RescueService {
             o.addProperty("result", result);
             o.addProperty("isError", isError);
             broadcast(session, o);
+            broadcastState(session);
         }
 
         @Override
@@ -689,6 +730,235 @@ public final class RescueService {
         public void error(String message) {
             broadcast(session, event("error", "message", message));
         }
+    }
+
+    private void broadcastState(RescueSession session) {
+        JsonObject o = event("state", "kind", "session");
+        o.add("todos", session.runtime.todos());
+        o.addProperty("planMode", session.runtime.planMode());
+        o.addProperty("planContent", session.runtime.planContent());
+        o.add("tasks", session.runtime.tasks().toJson());
+        broadcast(session, o);
+    }
+
+    public void setPlanMode(String id, boolean on) {
+        RescueSession session = sessions.get(id);
+        if (session == null) throw new IllegalArgumentException("会话不存在: " + id);
+        session.runtime.setPlanMode(on);
+        if (!on && session.runtime.planContent().isBlank()) {
+            session.runtime.setPlanContent("");
+        }
+        broadcastState(session);
+    }
+
+    public boolean answerQuestion(String id, String questionId, JsonArray answers) {
+        RescueSession session = sessions.get(id);
+        return session != null && session.runtime.questions().resolve(questionId, answers);
+    }
+
+    public void resolvePlan(String id, JsonObject decision) {
+        RescueSession session = sessions.get(id);
+        if (session == null) throw new IllegalArgumentException("会话不存在: " + id);
+        session.runtime.resolvePlan(decision);
+    }
+
+    public JsonObject renameSession(String id, String title) {
+        RescueSession session = sessions.get(id);
+        if (session == null) throw new IllegalArgumentException("会话不存在: " + id);
+        String next = title == null || title.isBlank() ? "rescue" : title.trim();
+        if (next.length() > 200) next = next.substring(0, 200);
+        session.title = next;
+        try {
+            org.hdsl.rescue.core.Message m = null;
+            store.append(id, event("title", "title", next));
+        } catch (IOException e) {
+            throw new IllegalStateException("无法保存标题: " + e.getMessage(), e);
+        }
+        return sessionBootstrap(session);
+    }
+
+    public JsonObject forkSession(String id) {
+        RescueSession source = sessions.get(id);
+        if (source == null) {
+            openSession(id);
+            source = sessions.get(id);
+        }
+        if (source == null) throw new IllegalArgumentException("会话不存在: " + id);
+        try {
+            String forkId = store.create(source.title + " (fork)", source.connection.model(),
+                    source.mode.id(), source.connectionId == null ? null
+                            : java.util.Map.of("connectionId", source.connectionId));
+            List<Message> copy = new ArrayList<>(source.history);
+            for (Message m : copy) {
+                store.appendMessage(forkId, m);
+            }
+            RescueSession fork = new RescueSession(forkId, source.title + " (fork)",
+                    source.connection, source.mode, Set.of(), 0);
+            fork.connectionId = source.connectionId;
+            fork.history.addAll(copy);
+            fork.runtime.setTodos(source.runtime.todos());
+            fork.runtime.setPlanMode(source.runtime.planMode());
+            fork.runtime.setPlanContent(source.runtime.planContent());
+            sessions.put(forkId, fork);
+            return sessionBootstrap(fork);
+        } catch (IOException e) {
+            throw new IllegalStateException("无法分叉会话: " + e.getMessage(), e);
+        }
+    }
+
+    public JsonObject undoLastPrompt(String id) {
+        RescueSession session = sessions.get(id);
+        if (session == null) {
+            openSession(id);
+            session = sessions.get(id);
+        }
+        if (session == null) throw new IllegalArgumentException("会话不存在: " + id);
+        if (session.running.get()) throw new IllegalStateException("回合进行中，无法撤销");
+        List<Message> h = session.history;
+        int lastUser = -1;
+        for (int i = h.size() - 1; i >= 0; i--) {
+            if (h.get(i).role() == Message.Role.USER) {
+                lastUser = i;
+                break;
+            }
+        }
+        if (lastUser >= 0) {
+            while (h.size() > lastUser) {
+                h.remove(h.size() - 1);
+            }
+        }
+        broadcastState(session);
+        return sessionBootstrap(session);
+    }
+
+    public JsonObject compactSession(String id, @Nullable String instruction) {
+        RescueSession session = sessions.get(id);
+        if (session == null) throw new IllegalArgumentException("会话不存在: " + id);
+        if (session.running.get()) throw new IllegalStateException("回合进行中，无法压缩上下文");
+        List<Message> snapshot = new ArrayList<>(session.history);
+        String summary;
+        try {
+            StringBuilder out = new StringBuilder();
+            StreamHandler h = new StreamHandler() {
+                @Override public void onTextDelta(String text) { out.append(text); }
+                @Override public void onToolCall(ToolCall call) { }
+                @Override public void onDone(@Nullable Long in, @Nullable Long outT) { }
+                @Override public void onError(String message) { }
+            };
+            List<Message> req = new ArrayList<>();
+            req.add(Message.system("你是上下文压缩器。用简洁中文摘要以下对话，保留已完成事实、关键文件路径、未决事项与用户约束。"));
+            req.add(Message.user((instruction == null || instruction.isBlank() ? "" : "用户要求: " + instruction + "\n") 
+                    + "对话内容:\n" + exportHistoryText(snapshot)));
+            ModelClients.forConnection(session.connection).streamChat(session.connection, req, List.of(), h);
+            summary = out.toString();
+            if (summary.isBlank()) summary = "(压缩结果为空)";
+        } catch (Exception e) {
+            throw new IllegalStateException("压缩失败: " + e.getMessage(), e);
+        }
+        JsonObject ev = event("compaction", "summary", summary);
+        broadcast(session, ev);
+        try {
+            store.append(id, ev);
+        } catch (IOException ignored) {
+        }
+        List<Message> kept = new ArrayList<>();
+        kept.add(Message.user("[历史上下文压缩摘要]\n" + summary));
+        int keepTail = Math.min(4, snapshot.size());
+        if (keepTail > 0) {
+            kept.addAll(snapshot.subList(snapshot.size() - keepTail, snapshot.size()));
+        }
+        synchronized (session.history) {
+            session.history.clear();
+            session.history.addAll(kept);
+        }
+        return sessionBootstrap(session);
+    }
+
+    private static String exportHistoryText(List<Message> history) {
+        StringBuilder sb = new StringBuilder();
+        for (Message m : history) {
+            sb.append("[").append(m.role()).append("] ").append(m.content() == null ? "" : m.content()).append('\n');
+        }
+        return sb.toString();
+    }
+
+    public String exportMarkdown(String id) {
+        RescueSession session = sessions.get(id);
+        if (session == null) {
+            openSession(id);
+            session = sessions.get(id);
+        }
+        if (session == null) throw new IllegalArgumentException("会话不存在: " + id);
+        StringBuilder sb = new StringBuilder();
+        sb.append("# ").append(session.title).append("\n\n");
+        for (Message m : session.history) {
+            if (m.role() == Message.Role.USER) sb.append("## 用户\n\n").append(m.content()).append("\n\n");
+            else if (m.role() == Message.Role.ASSISTANT && m.content() != null && !m.content().isBlank())
+                sb.append("## 助手\n\n").append(m.content()).append("\n\n");
+        }
+        return sb.toString();
+    }
+
+    /// Runs a focused sub-agent with its own context and emits live status.
+    private String runSubagent(RescueSession parent, String description,
+                               String subagentType, String prompt) {
+        String agentId = "sub-" + java.util.UUID.randomUUID().toString().substring(0, 6);
+        JsonObject start = event("subagent_start", "id", agentId);
+        start.addProperty("description", description);
+        start.addProperty("subagentType", subagentType);
+        broadcast(parent, start);
+        String result;
+        try {
+            ToolRegistry registry = CommonTools.registry();
+            for (var tool : extraTools.all()) {
+                if (!"Agent".equals(tool.name())) registry.register(tool);
+            }
+            SessionRuntime rt = new SessionRuntime();
+            PermissionGate gate = new PermissionGate(parent.mode, parent.activeScopes(),
+                    panelJarPath, ProcessHandle.current().pid(), workspace);
+            ToolContext ctx = new DefaultToolContext(workspace, parent.cancelled::get, rt);
+            String sys = "你是主 Agent 派生的 " + subagentType + " 子 Agent。独立上下文工作，"
+                    + "只完成给定子任务，最后用简洁中文汇报结果。数据目录: " + workspace;
+            AgentLoop loop = new AgentLoop(registry, ctx, gate, parent.approvals,
+                    parent.cancelled::get, parent.sessionAllowed, sys);
+            List<Message> history = new ArrayList<>();
+            history.add(Message.user(prompt));
+            LoopEvents events = new LoopEvents() {
+                final StringBuilder text = new StringBuilder();
+                @Override public void assistantText(String delta) {
+                    text.append(delta);
+                    JsonObject e = event("subagent_delta", "id", agentId);
+                    e.addProperty("text", delta);
+                    broadcast(parent, e);
+                }
+                @Override public void toolCallRequested(ToolCall call) { }
+                @Override public void approvalRequested(Approval a) { broadcast(parent, approvalToJson(a)); }
+                @Override public void toolExecuted(String id, String name, String r, boolean err) {
+                    JsonObject e = event("subagent_tool", "id", agentId);
+                    e.addProperty("name", name);
+                    e.addProperty("isError", err);
+                    broadcast(parent, e);
+                }
+                @Override public void toolRejected(String id, String name, String reason) { }
+                @Override public void turnFinished(@Nullable Long in, @Nullable Long out, String reason) { }
+                @Override public void error(String message) { }
+            };
+            loop.runTurn(history, parent.connection, events);
+            String finalText = "";
+            for (Message m : history) {
+                if (m.role() == Message.Role.ASSISTANT && m.content() != null && !m.content().isBlank()) {
+                    finalText = m.content();
+                }
+            }
+            result = finalText.isBlank() ? "(sub-agent finished without text)" : finalText;
+        } catch (Exception e) {
+            result = "sub-agent failed: " + e.getMessage();
+        }
+        JsonObject end = event("subagent_end", "id", agentId);
+        end.addProperty("status", result.startsWith("sub-agent failed") ? "error" : "done");
+        end.addProperty("result", result);
+        broadcast(parent, end);
+        return result;
     }
 
     /// Subscribes a listener to a session's event stream.

@@ -219,6 +219,33 @@ public final class RescueApiServlet extends HttpServlet {
                         JsonObject session = service.openSession(id);
                         send(resp, session != null ? session : ok());
                     }
+                    case "plan-mode" -> {
+                        service.setPlanMode(id, body.has("enabled") && body.get("enabled").getAsBoolean());
+                        send(resp, service.openSession(id));
+                    }
+                    case "answer" -> {
+                        JsonArray answers = body.has("answers") && body.get("answers").isJsonArray()
+                                ? body.getAsJsonArray("answers") : new JsonArray();
+                        boolean resolved = service.answerQuestion(id, str(body, "questionId"), answers);
+                        JsonObject out = new JsonObject();
+                        out.addProperty("resolved", resolved);
+                        send(resp, out);
+                    }
+                    case "plan" -> {
+                        JsonObject decision = body.has("decision") && body.get("decision").isJsonObject()
+                                ? body.getAsJsonObject("decision") : body;
+                        service.resolvePlan(id, decision);
+                        send(resp, ok());
+                    }
+                    case "rename" -> send(resp, service.renameSession(id, require(body, "title")));
+                    case "fork" -> send(resp, service.forkSession(id));
+                    case "undo" -> send(resp, service.undoLastPrompt(id));
+                    case "compact" -> send(resp, service.compactSession(id, str(body, "instruction")));
+                    case "export" -> {
+                        JsonObject out = new JsonObject();
+                        out.addProperty("markdown", service.exportMarkdown(id));
+                        send(resp, out);
+                    }
                     case "approval" -> {
                         boolean resolved = service.resolveApproval(id,
                                 require(body, "approvalId"), str(body, "choice"), str(body, "reason"));

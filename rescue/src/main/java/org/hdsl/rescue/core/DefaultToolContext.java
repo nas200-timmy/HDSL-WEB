@@ -23,10 +23,22 @@ public final class DefaultToolContext implements ToolContext {
 
     private final Path workspace;
     private final BooleanSupplier cancelled;
+    private final @org.jetbrains.annotations.Nullable SessionRuntime runtime;
 
     public DefaultToolContext(Path workspace, BooleanSupplier cancelled) {
+        this(workspace, cancelled, null);
+    }
+
+    public DefaultToolContext(Path workspace, BooleanSupplier cancelled,
+                              @org.jetbrains.annotations.Nullable SessionRuntime runtime) {
         this.workspace = workspace.toAbsolutePath().normalize();
         this.cancelled = cancelled;
+        this.runtime = runtime;
+    }
+
+    @Override
+    public @org.jetbrains.annotations.Nullable SessionRuntime runtime() {
+        return runtime;
     }
 
     @Override

@@ -22,6 +22,11 @@ public interface StreamHandler {
     /// An incremental piece of assistant text.
     void onTextDelta(String text);
 
+    /// An incremental piece of model reasoning/thinking text, when the
+    /// provider exposes it separately from the answer.
+    default void onThinkingDelta(String text) {
+    }
+
     /// A complete tool call was parsed from the stream.
     void onToolCall(ToolCall call);
 

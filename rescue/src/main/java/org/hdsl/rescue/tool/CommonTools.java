@@ -13,26 +13,28 @@ import org.hdsl.rescue.core.ToolRegistry;
 import org.jetbrains.annotations.NotNullByDefault;
 
 /// The built-in, self-contained tool set every rescue session starts with.
-///
-/// These are the six general tools plus git: they need no external binary and
-/// no panel, so they work in the most degraded environment the panel can still
-/// be alive in. Panel-specific tools (diagnosis, instance and MC management)
-/// are registered on top of this set by the panel-side service.
 @NotNullByDefault
 public final class CommonTools {
 
     private CommonTools() {
     }
 
-    /// A registry with every general tool registered.
     public static ToolRegistry registry() {
         return new ToolRegistry()
                 .register(new ReadFileTool())
                 .register(new WriteFileTool())
                 .register(new EditFileTool())
-                .register(new ListDirTool())
+                .register(new GlobTool())
                 .register(new SearchTool())
                 .register(new RunCommandTool())
-                .register(new GitTool());
+                .register(new RuntimeTools.TodoListTool())
+                .register(new RuntimeTools.AskUserQuestionTool())
+                .register(new RuntimeTools.ExitPlanModeTool())
+                .register(new RuntimeTools.AgentTool())
+                .register(new RuntimeTools.TaskListTool())
+                .register(new RuntimeTools.TaskOutputTool())
+                .register(new RuntimeTools.TaskStopTool())
+                .register(new RuntimeTools.WaitForTool())
+                .register(new RuntimeTools.FetchUrlTool());
     }
 }
