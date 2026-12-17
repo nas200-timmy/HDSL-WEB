@@ -43,6 +43,7 @@ export interface RescueSession {
   elevated: boolean;
   elevatedUntil: number;
   history: RescueHistoryMessage[];
+  pendingApproval?: RescueEvent;
 }
 
 export interface RescueStatus {
@@ -141,8 +142,8 @@ export const rescueApi = {
     request<RescueStatus>("/api/rescue/policy", jsonInit("PUT", { enabled })),
   overview: () => request<RescueOverview>("/api/rescue/overview"),
   checkpoints: () => request<{ checkpoints: RescueCheckpoint[] }>("/api/rescue/checkpoints"),
-  restoreCheckpoint: (file: string) =>
-    request<{ restored: string }>("/api/rescue/checkpoints/restore", jsonInit("POST", { file })),
+  restoreCheckpoint: (sessionId: string, file: string) =>
+    request<{ ok: boolean }>("/api/rescue/checkpoints/restore", jsonInit("POST", { sessionId, file })),
   bootstrap: () => request<RescueBootstrap>("/api/rescue/bootstrap"),
   listSessions: () => request<{ sessions: RescueSessionItem[] }>("/api/rescue/sessions"),
   createSession: (title: string, connectionId: string, model: string | null, permissionMode: string) =>

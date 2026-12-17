@@ -108,7 +108,21 @@ public final class RunCommandTool implements Tool {
         reader.setDaemon(true);
         reader.start();
 
-        boolean finished = process.waitFor(timeoutSeconds, TimeUnit.SECONDS);
+        // Poll in short slices so cancelling/stopping the rescue instance kills
+        // the running process tree immediately instead of leaving a shell alive
+        // until its timeout expires.
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds);
+        boolean finished = false;
+        while (System.nanoTime() < deadline) {
+            if (ctx.isCancelled()) {
+                destroyTree(process);
+                throw new ToolException("command cancelled");
+            }
+            if (process.waitFor(200, TimeUnit.MILLISECONDS)) {
+                finished = true;
+                break;
+            }
+        }
         if (!finished) {
             destroyTree(process);
             throw new ToolException("command timed out after " + timeoutSeconds

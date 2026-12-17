@@ -52,7 +52,10 @@ export function RescueManagePage() {
     setRestoring(file);
     setError(null);
     try {
-      await rescueApi.restoreCheckpoint(file);
+      const bootstrap = await rescueApi.bootstrap();
+      const sessionId = bootstrap.sessions[0]?.id;
+      if (!sessionId) throw new Error("请先启动应急 Agent 并在「实例设置」中解锁实例管理权限");
+      await rescueApi.restoreCheckpoint(sessionId, file);
       await refresh();
     } catch (e) {
       setError(e instanceof Error ? e.message : "回滚失败");

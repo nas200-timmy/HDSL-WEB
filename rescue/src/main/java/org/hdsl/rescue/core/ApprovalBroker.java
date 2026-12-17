@@ -42,9 +42,14 @@ public final class ApprovalBroker {
     }
 
     private final Map<String, CompletableFuture<Answer>> pending = new ConcurrentHashMap<>();
+    /// The pending approval payloads, so a surface that connects (or reloads)
+    /// while the loop is already waiting can replay the unanswered approval
+    /// instead of leaving the turn stuck forever.
+    private final Map<String, Approval> pendingApprovals = new ConcurrentHashMap<>();
     /// Answers pushed ahead of a call (e.g. a surface that pre-answers, or a
     /// test). The next [await] consumes one instead of blocking.
     private final java.util.Queue<Answer> preanswered = new java.util.concurrent.ConcurrentLinkedQueue<>();
+    private volatile boolean cancelled;
 
     /// Queues an answer the next [await] returns immediately.
     public void preanswer(Answer answer) {
@@ -53,18 +58,30 @@ public final class ApprovalBroker {
 
     /// Registers a new pending approval and returns its future.
     public CompletableFuture<Answer> await(String approvalId) {
+        return await(approvalId, null);
+    }
+
+    /// Registers a new pending approval (with its payload) and returns its future.
+    public CompletableFuture<Answer> await(String approvalId, @Nullable Approval approval) {
+        if (cancelled) {
+            return CompletableFuture.completedFuture(Answer.reject("cancelled"));
+        }
         Answer preset = preanswered.poll();
         if (preset != null) {
             return CompletableFuture.completedFuture(preset);
         }
         CompletableFuture<Answer> future = new CompletableFuture<>();
         pending.put(approvalId, future);
+        if (approval != null) {
+            pendingApprovals.put(approvalId, approval);
+        }
         return future;
     }
 
     /// Resolves a pending approval. Returns false when the id is unknown
     /// (already resolved or cancelled).
     public boolean resolve(String approvalId, Answer answer) {
+        pendingApprovals.remove(approvalId);
         CompletableFuture<Answer> future = pending.remove(approvalId);
         if (future == null) {
             return false;
@@ -75,6 +92,8 @@ public final class ApprovalBroker {
 
     /// Completes every pending approval with REJECT (used on cancellation).
     public void cancelAll() {
+        cancelled = true;
+        pendingApprovals.clear();
         for (CompletableFuture<Answer> future : pending.values()) {
             future.complete(Answer.reject("cancelled"));
         }
@@ -84,5 +103,11 @@ public final class ApprovalBroker {
     /// Whether any approval is still waiting.
     public boolean hasPending() {
         return !pending.isEmpty();
+    }
+
+    /// The currently unanswered approval, or null. A turn raises at most one
+    /// approval at a time.
+    public @Nullable Approval pendingApproval() {
+        return pendingApprovals.values().stream().findFirst().orElse(null);
     }
 }

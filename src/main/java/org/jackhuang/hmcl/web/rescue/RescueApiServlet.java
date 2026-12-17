@@ -157,15 +157,9 @@ public final class RescueApiServlet extends HttpServlet {
                 return;
             }
             if (path.equals("/checkpoints/restore")) {
-                if (!service.isRunning()) {
-                    throw new IllegalStateException("rescue_not_running: 请先启动应急 Agent 再执行回滚");
-                }
                 JsonObject body = body(req);
-                var restored = org.hdsl.rescue.tool.Checkpoints.restore(
-                        service.workspace(), require(body, "file"));
-                JsonObject out = new JsonObject();
-                out.addProperty("restored", restored.toString());
-                send(resp, out);
+                service.restoreCheckpoint(require(body, "sessionId"), require(body, "file"));
+                send(resp, ok());
                 return;
             }
             if (path.equals("/sessions")) {
@@ -329,6 +323,13 @@ public final class RescueApiServlet extends HttpServlet {
             }
         };
         service.subscribe(sessionId, listener);
+        // Immediately replay an unanswered approval so a client that just
+        // created the session (before its SSE stream was open) or reloaded the
+        // page sees the approval card without waiting for a new tool call.
+        JsonObject pending = service.pendingApprovalJson(sessionId);
+        if (pending != null) {
+            listener.accept(pending);
+        }
         try {
             // Keep the connection alive with periodic heartbeats; the listener
             // flags itself closed when the client goes away.

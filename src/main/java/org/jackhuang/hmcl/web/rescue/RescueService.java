@@ -27,6 +27,7 @@ import org.hdsl.rescue.core.SessionStore;
 import org.hdsl.rescue.core.ToolCall;
 import org.hdsl.rescue.core.ToolContext;
 import org.hdsl.rescue.core.ToolRegistry;
+import org.hdsl.rescue.tool.Checkpoints;
 import org.hdsl.rescue.tool.CommonTools;
 import org.jackhuang.hmcl.util.logging.Logger;
 import org.jackhuang.hmcl.web.config.ServerConfig;
@@ -266,6 +267,7 @@ public final class RescueService {
         // subscriber list while new subscribers attach to the new one.
         volatile Set<String> elevatedScopes;
         volatile long elevatedUntil;
+        volatile long lastAccessAt = System.currentTimeMillis();
         String permissionModeId;
 
         RescueSession(String id, String title, ModelConnection connection,
@@ -316,6 +318,7 @@ public final class RescueService {
     public @Nullable JsonObject openSession(String id) {
         RescueSession existing = sessions.get(id);
         if (existing != null) {
+            existing.lastAccessAt = System.currentTimeMillis();
             return sessionBootstrap(existing);
         }
         try {
@@ -342,6 +345,8 @@ public final class RescueService {
             RescueSession session = new RescueSession(id, title, connection,
                     PermissionMode.parse(modeId, PermissionMode.ASK), Set.of(), 0);
             session.history.addAll(store.load(id));
+            session.lastAccessAt = System.currentTimeMillis();
+            evictIdleSessionsIfNeeded();
             sessions.put(id, session);
             return sessionBootstrap(session);
         } catch (IOException e) {
@@ -384,6 +389,12 @@ public final class RescueService {
         o.addProperty("running", session.running.get());
         o.addProperty("elevated", !session.activeScopes().isEmpty());
         o.addProperty("elevatedUntil", session.elevatedUntil);
+        // Replay any unanswered approval so a reload or a send-before-SSE race
+        // never leaves the turn waiting on an approval card nobody can see.
+        Approval pending = session.approvals.pendingApproval();
+        if (pending != null) {
+            o.add("pendingApproval", approvalToJson(pending));
+        }
         JsonArray history = new JsonArray();
         synchronized (session.history) {
             for (Message m : session.history) {
@@ -403,10 +414,17 @@ public final class RescueService {
         if (!isRunning()) {
             throw new IllegalStateException("rescue_not_running: 应急 Agent 已停止，无法发送新指令");
         }
+        if (text == null || text.isBlank()) {
+            throw new IllegalArgumentException("指令不能为空");
+        }
+        if (text.length() > 100_000) {
+            throw new IllegalArgumentException("指令过长（上限 100,000 字符），请拆短或写入文件后让 Agent 读取");
+        }
         RescueSession session = sessions.get(id);
         if (session == null) {
             throw new IllegalArgumentException("会话不存在: " + id);
         }
+        session.lastAccessAt = System.currentTimeMillis();
         if (!session.running.compareAndSet(false, true)) {
             return false;
         }
@@ -584,15 +602,7 @@ public final class RescueService {
 
         @Override
         public void approvalRequested(Approval approval) {
-            JsonObject o = event("approval_request", "approvalId", approval.approvalId());
-            o.addProperty("tool", approval.call().name());
-            o.addProperty("preview", approval.preview());
-            o.addProperty("risk", approval.risk());
-            if (approval.scope() != null) {
-                o.addProperty("scope", approval.scope());
-            }
-            o.addProperty("arguments", approval.call().argumentsJson());
-            broadcast(session, o);
+            broadcast(session, approvalToJson(approval));
         }
 
         @Override
@@ -663,6 +673,54 @@ public final class RescueService {
         o.addProperty("type", type);
         o.addProperty(key, value);
         return o;
+    }
+
+    /// The unanswered approval for a session, or null.
+    public @Nullable JsonObject pendingApprovalJson(String sessionId) {
+        RescueSession session = sessions.get(sessionId);
+        Approval pending = session == null ? null : session.approvals.pendingApproval();
+        return pending == null ? null : approvalToJson(pending);
+    }
+
+    private static JsonObject approvalToJson(Approval approval) {
+        JsonObject o = event("approval_request", "approvalId", approval.approvalId());
+        o.addProperty("tool", approval.call().name());
+        o.addProperty("preview", approval.preview());
+        o.addProperty("risk", approval.risk());
+        if (approval.scope() != null) {
+            o.addProperty("scope", approval.scope());
+        }
+        o.addProperty("arguments", approval.call().argumentsJson());
+        return o;
+    }
+
+    /// Restores a file-edit checkpoint. Because this overwrites workspace files
+    /// directly, it requires the session to hold an active developer elevation
+    /// (not merely an open login).
+    public void restoreCheckpoint(String sessionId, String backupName) throws IOException {
+        if (!isRunning()) {
+            throw new IllegalStateException("rescue_not_running: 请先启动应急 Agent 再执行回滚");
+        }
+        RescueSession session = sessions.get(sessionId);
+        if (session == null || session.activeScopes().isEmpty()) {
+            throw new IllegalStateException(
+                    "developer_elevation_required: 回滚会直接覆盖工作区文件，请先输入开发者密码解锁实例管理权限");
+        }
+        Checkpoints.restore(workspace, backupName);
+    }
+
+    /// Keeps the in-memory session cache bounded: idle sessions stay on disk and
+    /// reload on demand, while running sessions are never evicted.
+    private void evictIdleSessionsIfNeeded() {
+        final int maxCached = 32;
+        if (sessions.size() < maxCached) {
+            return;
+        }
+        sessions.values().stream()
+                .filter(s -> !s.running.get())
+                .sorted(java.util.Comparator.comparingLong(s -> s.lastAccessAt))
+                .limit(Math.max(1, sessions.size() - maxCached + 1))
+                .forEach(s -> sessions.remove(s.id));
     }
 
     // ------------------------------------------------------------- history IO

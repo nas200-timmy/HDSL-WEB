@@ -173,7 +173,7 @@ public final class AgentLoop {
             events.approvalRequested(approval);
             ApprovalBroker.Answer answer;
             try {
-                answer = approvals.await(approval.approvalId()).get();
+                answer = approvals.await(approval.approvalId(), approval).get();
             } catch (java.util.concurrent.ExecutionException e) {
                 answer = ApprovalBroker.Answer.reject("approval failed");
             }

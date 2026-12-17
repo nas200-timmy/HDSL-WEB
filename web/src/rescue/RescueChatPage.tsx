@@ -126,7 +126,8 @@ export function RescueChatPage() {
         const session = await rescueApi.openSession(id);
         setCurrent(session);
         setTimeline(historyToTimeline(session));
-        setApproval(null);
+        // 若后端有未决审批（刷新页面或 SSE 尚未订阅时），立即恢复审批卡，避免回合卡死。
+        setApproval(session.pendingApproval ?? null);
         setTimeout(scrollBottom, 50);
       } catch (e) {
         setError(e instanceof Error ? e.message : "打开会话失败");
