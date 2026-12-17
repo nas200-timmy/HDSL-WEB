@@ -4,7 +4,6 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { withBase } from "../base";
-import { Dialog } from "../components/Dialog";
 import {
   AddIcon,
   ArrowBackIcon,
@@ -93,6 +92,9 @@ export function RescueWorkbench() {
   const [attachments, setAttachments] = useState<{ name: string; dataUrl: string }[]>([]);
   const [slashIndex, setSlashIndex] = useState(0);
   const [slashClosed, setSlashClosed] = useState(false);
+  const [mentionItems, setMentionItems] = useState<string[]>([]);
+  const [mentionIndex, setMentionIndex] = useState(0);
+  const [todoOpen, setTodoOpen] = useState(false);
   const [draftMode, setDraftMode] = useState("ask");
   const [modeMenuOpen, setModeMenuOpen] = useState(false);
   const [fileEntries, setFileEntries] = useState<{ name: string; path: string; dir: boolean; size?: number }[]>([]);
@@ -159,6 +161,10 @@ export function RescueWorkbench() {
           if (event.todos) setTodos(event.todos);
           if (typeof event.planMode === "boolean") setPlanMode(event.planMode);
           if (event.tasks) setTasks(event.tasks);
+          break;
+        case "model_changed":
+          if (event.model) setCurrent((c) => (c ? { ...c, model: event.model! } : c));
+          if (event.connectionId) setCurrent((c) => (c ? { ...c, connectionId: event.connectionId } : c));
           break;
         case "mode_changed":
         case "permission_mode":
@@ -414,10 +420,10 @@ export function RescueWorkbench() {
     }
   };
 
-  const send = async () => {
+  const send = async (delivery: "queue" | "steer" = "queue") => {
     const text = input.trim();
     if ((!text && attachments.length === 0) || sending || !status?.running || !bootstrap) return;
-    if (text.startsWith("/") && attachments.length === 0) {
+    if (text.startsWith("/") && attachments.length === 0 && !current?.running) {
       try {
         if (await runCommand(text)) {
           setInput("");
@@ -428,7 +434,19 @@ export function RescueWorkbench() {
         return;
       }
     }
-    if (current?.running) return;
+    const imageUrlsNow = attachments.map((a) => a.dataUrl);
+    if (current?.running) {
+      try {
+        setTimeline((prev) => [...prev, { key: nk(), kind: "user", text, images: imageUrlsNow.length > 0 ? imageUrlsNow : undefined }]);
+        setInput("");
+        setAttachments([]);
+        await rescueApi.sendMessage(current.id, text, imageUrlsNow, delivery);
+        scrollBottom();
+      } catch (e) {
+        setError(e instanceof Error ? e.message : "排队/注入失败");
+      }
+      return;
+    }
     setSending(true);
     setError(null);
     try {
@@ -601,6 +619,25 @@ export function RescueWorkbench() {
     }
   };
 
+  const mentionMatch = input.match(/(?:^|\s)@([^\s@]*)$/);
+  const mentionQuery = mentionMatch ? mentionMatch[1] : null;
+  useEffect(() => {
+    if (mentionQuery === null) { setMentionItems([]); return; }
+    let alive = true;
+    const t = setTimeout(() => {
+      void rescueApi.searchFiles(mentionQuery)
+        .then((res) => { if (alive) { setMentionItems(res.paths.slice(0, 30)); setMentionIndex(0); } })
+        .catch(() => { if (alive) setMentionItems([]); });
+    }, 120);
+    return () => { alive = false; clearTimeout(t); };
+  }, [mentionQuery]);
+
+  const insertMention = (path: string) => {
+    setInput((prev) => prev.replace(/@([^\s@]*)$/, `@${path} `));
+    setMentionItems([]);
+    inputRef.current?.focus();
+  };
+
   const filteredSessions = sessions.filter((s) =>
     !search.trim() || s.title.toLowerCase().includes(search.trim().toLowerCase()),
   );
@@ -730,8 +767,12 @@ export function RescueWorkbench() {
           )}
           {todos.length > 0 && (
             <div className="rw-todo-dock">
-              <div className="rw-dock-title">待办清单</div>
-              {todos.map((t, i) => (
+              <button className="rw-todo-head" onClick={() => setTodoOpen((v) => !v)}>
+                待办清单
+                <span className="rw-todo-count">{todos.filter((t) => t.status === "done").length}/{todos.length}</span>
+                <span className="rw-tool-caret">{todoOpen ? "▾" : "▸"}</span>
+              </button>
+              {todoOpen && todos.map((t, i) => (
                 <div key={i} className={`rw-todo-item ${t.status}`}>
                   <span className="rw-todo-mark">{t.status === "done" ? "✓" : t.status === "in_progress" ? "◐" : "○"}</span>
                   {t.title}
@@ -836,6 +877,24 @@ export function RescueWorkbench() {
                 ))}
               </div>
             )}
+            {mentionItems.length > 0 && !slashQuery && (
+              <div className="rw-slash-menu rw-mention-menu">
+                <div className="rw-slash-title">引用文件</div>
+                {mentionItems.map((path, i) => (
+                  <button
+                    key={path}
+                    className={i === mentionIndex ? "selected" : ""}
+                    onMouseEnter={() => setMentionIndex(i)}
+                    onClick={() => insertMention(path)}
+                  >
+                    <b>@</b>
+                    <span className="rw-slash-desc rw-mono">{path}</span>
+                    <span className="rw-slash-key">{i === mentionIndex ? "↵ 引用" : ""}</span>
+                  </button>
+                ))}
+                <div className="rw-slash-foot">↑↓ 切换 · Enter 引用 · Esc 关闭</div>
+              </div>
+            )}
             {slashQuery && slashItems.length > 0 && (
               <div className="rw-slash-menu">
                 <div className="rw-slash-title">命令</div>
@@ -873,6 +932,21 @@ export function RescueWorkbench() {
                 }
               }}
               onKeyDown={(e) => {
+                if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+                  e.preventDefault();
+                  void send("steer");
+                  return;
+                }
+                if (mentionItems.length > 0 && !slashQuery) {
+                  if (e.key === "ArrowDown") { e.preventDefault(); setMentionIndex((i) => (i + 1) % mentionItems.length); return; }
+                  if (e.key === "ArrowUp") { e.preventDefault(); setMentionIndex((i) => (i - 1 + mentionItems.length) % mentionItems.length); return; }
+                  if (e.key === "Escape") { e.preventDefault(); setMentionItems([]); return; }
+                  if (e.key === "Enter" || e.key === "Tab") {
+                    e.preventDefault();
+                    insertMention(mentionItems[mentionIndex] ?? mentionItems[0]);
+                    return;
+                  }
+                }
                 if (slashItems.length > 0) {
                   if (e.key === "ArrowDown") { e.preventDefault(); setSlashIndex((i) => (i + 1) % slashItems.length); return; }
                   if (e.key === "ArrowUp") { e.preventDefault(); setSlashIndex((i) => (i - 1 + slashItems.length) % slashItems.length); return; }
@@ -931,9 +1005,36 @@ export function RescueWorkbench() {
               <span className="rw-spacer" />
               <span className="rw-context" title="上下文占用（估算）">
                 <span className="rw-context-ring" />
-                {Math.min(99, Math.round(historyChars(timeline) / 1200))}%
+                {Math.min(99, Math.round((historyChars(timeline) / 400000) * 100))}%
               </span>
-              <span className="rw-model">{current?.model ?? bootstrap?.connections[0]?.defaultModel ?? "未选择模型"}</span>
+              <select
+                className="rw-mini-select rw-model-select"
+                value={current?.model ?? bootstrap?.connections[0]?.defaultModel ?? ""}
+                disabled={!current || current.running}
+                title={current?.running ? "回合进行中，结束后可切换模型" : "切换当前会话模型"}
+                onChange={(e) => {
+                  const nextModel = e.target.value;
+                  if (!current) return;
+                  const conn = (bootstrap?.connections ?? []).find((c) => c.models?.includes(nextModel))
+                    ?? (bootstrap?.connections ?? []).find((c) => c.id === current.connectionId)
+                    ?? bootstrap?.connections?.[0];
+                  void rescueApi
+                    .setModel(current.id, conn?.id ?? current.connectionId, nextModel)
+                    .then((updated) => setCurrent((c) => (c ? { ...c, model: updated.model, connectionId: updated.connectionId } : c)))
+                    .catch((err) => setError(err instanceof Error ? err.message : "切换模型失败"));
+                }}
+              >
+                {Array.from(new Set([
+                  ...(current?.model ? [current.model] : []),
+                  ...(bootstrap?.connections ?? []).flatMap((c) => c.models ?? []),
+                  ...(bootstrap?.connections ?? []).map((c) => c.defaultModel).filter(Boolean) as string[],
+                ])).map((m) => <option key={m} value={m}>{m}</option>)}
+              </select>
+              {current?.running && (
+                <button className="rw-chip-btn" disabled={!input.trim() && attachments.length === 0} title="注入当前运行中的回合 (Ctrl+S)" onClick={() => void send("steer")}>
+                  注入
+                </button>
+              )}
               {current?.running ? (
                 <button className="rw-send stop" onClick={() => void rescueApi.cancel(current.id)}>停止</button>
               ) : (
@@ -1062,7 +1163,7 @@ export function RescueWorkbench() {
         </>
       )}
 
-      <Dialog open={showNew} title="新建会话" onClose={() => setShowNew(false)}>
+      <RwModal open={showNew} title="新建会话" onClose={() => setShowNew(false)}>
         {bootstrap ? (
           <NewSessionForm
             bootstrap={bootstrap}
@@ -1073,9 +1174,9 @@ export function RescueWorkbench() {
         ) : (
           <div>正在读取可用模型账户…</div>
         )}
-      </Dialog>
+      </RwModal>
 
-      <Dialog open={diagOpen} title="诊断、日志与检查点" onClose={() => setDiagOpen(false)} wide>
+      <RwModal open={diagOpen} title="诊断、日志与检查点" onClose={() => setDiagOpen(false)} wide>
         <div className="rw-diag">
           <div className="rw-diag-section">
             <h4>面板与工具链诊断</h4>
@@ -1101,9 +1202,9 @@ export function RescueWorkbench() {
             ))}
           </div>
         </div>
-      </Dialog>
+      </RwModal>
 
-      <Dialog open={settingsOpen} title="设置与授权" onClose={() => setSettingsOpen(false)}>
+      <RwModal open={settingsOpen} title="设置与授权" onClose={() => setSettingsOpen(false)}>
         <div className="rw-settings">
           <p>开发者授权（15 分钟有效）解锁实例管理与面板功能工具；密码只提交给面板验证，不进入模型上下文。</p>
           <button className="rw-btn primary" onClick={() => void requestDeveloperPassword().then((ok) => ok && setSettingsOpen(false))}>
@@ -1114,9 +1215,36 @@ export function RescueWorkbench() {
           <p>权限模式：逐项确认 / 必要时询问 / 完全自动；敏感文件、面板进程与运行中 jar 在任何模式下都硬阻断。</p>
           <p>独立 TUI：<code>java -jar hdsl-web.jar rescue --data &lt;数据目录&gt;</code>，也可点击左侧「终端」通过 Web Shell 打开。</p>
         </div>
-      </Dialog>
+      </RwModal>
 
       <TerminalWindow target={terminalTarget} onClose={() => setTerminalTarget(null)} />
+    </div>
+  );
+}
+
+function RwModal({
+  open,
+  title,
+  onClose,
+  wide,
+  children,
+}: {
+  open: boolean;
+  title: string;
+  onClose: () => void;
+  wide?: boolean;
+  children: React.ReactNode;
+}) {
+  if (!open) return null;
+  return (
+    <div className="rw-modal-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <div className={`rw-modal${wide ? " wide" : ""}`} role="dialog" aria-modal="true">
+        <div className="rw-modal-head">
+          <span>{title}</span>
+          <button className="rw-icon-btn" onClick={onClose}><CloseIcon size={16} /></button>
+        </div>
+        <div className="rw-modal-body">{children}</div>
+      </div>
     </div>
   );
 }

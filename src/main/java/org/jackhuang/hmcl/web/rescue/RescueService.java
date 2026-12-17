@@ -261,6 +261,8 @@ public final class RescueService {
 
     /// One live session: its history, model connection, loop, approval broker,
     /// event subscribers, and the flag that serializes turns.
+    private record QueuedPrompt(String text, @Nullable List<String> images) { }
+
     private static final class RescueSession {
         final String id;
         volatile String title;
@@ -285,6 +287,8 @@ public final class RescueService {
         // "Approve for this session" survives across turns; one AgentLoop is
         // constructed per turn, so the set lives with the session.
         final Set<String> sessionAllowed = ConcurrentHashMap.newKeySet();
+        final java.util.concurrent.ConcurrentLinkedQueue<Message> injections = new java.util.concurrent.ConcurrentLinkedQueue<>();
+        final java.util.concurrent.ConcurrentLinkedQueue<QueuedPrompt> queued = new java.util.concurrent.ConcurrentLinkedQueue<>();
         // Events of the current turn, replayed to a surface that attaches just
         // after the first message was sent (the create-then-send race).
         final List<JsonObject> turnEvents = new ArrayList<>();
@@ -359,6 +363,11 @@ public final class RescueService {
             // the live connection is rebuilt from the current store.
             String connectionId = meta.has("connectionId") ? meta.get("connectionId").getAsString()
                     : RescueConnections.defaultConnectionId();
+            String[] change = store.lastModelChange(id);
+            if (change != null) {
+                if (change[0] != null && !change[0].isBlank()) connectionId = change[0];
+                if (change[1] != null && !change[1].isBlank()) model = change[1];
+            }
             ModelConnection connection = connectionId == null ? null
                     : RescueConnections.resolve(connectionId, model);
             if (connection == null) {
@@ -410,6 +419,7 @@ public final class RescueService {
         o.addProperty("id", session.id);
         o.addProperty("title", session.title);
         o.addProperty("model", session.connection.model());
+        if (session.connectionId != null) o.addProperty("connectionId", session.connectionId);
         o.addProperty("protocol", session.connection.protocol());
         o.addProperty("baseUrl", session.connection.base());
         o.addProperty("permissionMode", session.permissionModeId);
@@ -460,6 +470,10 @@ public final class RescueService {
     }
 
     public boolean sendMessage(String id, String text, @Nullable List<String> images) {
+        return sendMessage(id, text, images, "queue");
+    }
+
+    public boolean sendMessage(String id, String text, @Nullable List<String> images, @Nullable String delivery) {
         if (!isRunning()) {
             throw new IllegalStateException("rescue_not_running: 应急 Agent 已停止，无法发送新指令");
         }
@@ -484,6 +498,19 @@ public final class RescueService {
             throw new IllegalArgumentException("会话不存在: " + id);
         }
         session.lastAccessAt = System.currentTimeMillis();
+        if (session.running.get()) {
+            if ("steer".equalsIgnoreCase(delivery)) {
+                session.injections.add(Message.user(text == null ? "" : text, images));
+                return true;
+            }
+            if (session.queued.size() >= 20) {
+                throw new IllegalStateException("排队消息已达上限（20 条）");
+            }
+            session.queued.add(new QueuedPrompt(text == null ? "" : text, images));
+            JsonObject q = event("queued", "text", text == null ? "" : text);
+            broadcast(session, q);
+            return true;
+        }
         if (!session.running.compareAndSet(false, true)) {
             return false;
         }
@@ -533,7 +560,7 @@ public final class RescueService {
                     argv -> org.jackhuang.hmcl.util.platform.Privileges.asAgent(argv),
                     env -> org.jackhuang.hmcl.util.platform.Privileges.prepareDroppedChildEnvironment(env));
             AgentLoop loop = new AgentLoop(registry, context, gate, session.approvals,
-                    session.cancelled::get, session.sessionAllowed, systemPrompt());
+                    session.cancelled::get, session.sessionAllowed, systemPrompt(), session.injections);
 
             String stopReason = loop.runTurn(historyView(session), session.connection,
                     new EventAdapter(session));
@@ -547,6 +574,38 @@ public final class RescueService {
             session.running.set(false);
         }
         persistTail(session, baseSize);
+        QueuedPrompt next = session.queued.poll();
+        if (next != null && isRunning() && session.running.compareAndSet(false, true)) {
+            session.cancelled.set(false);
+            executor.submit(() -> runTurn(session, next.text(), next.images()));
+        }
+    }
+
+    /// Switches the model/connection for a session mid-conversation.
+    public JsonObject setModel(String id, String connectionId, @Nullable String model) {
+        RescueSession session = sessions.get(id);
+        if (session == null) {
+            openSession(id);
+            session = sessions.get(id);
+        }
+        if (session == null) throw new IllegalArgumentException("会话不存在: " + id);
+        String cid = (connectionId == null || connectionId.isBlank())
+                ? (session.connectionId == null ? RescueConnections.defaultConnectionId() : session.connectionId)
+                : connectionId;
+        ModelConnection next = RescueConnections.resolve(cid,
+                model == null || model.isBlank() ? session.connection.model() : model);
+        if (next == null) throw new IllegalArgumentException("无法解析模型连接: " + cid);
+        session.connection = next;
+        session.connectionId = cid;
+        JsonObject ev = event("model_changed", "model", next.model());
+        ev.addProperty("connectionId", cid);
+        broadcast(session, ev);
+        try {
+            store.append(id, ev);
+        } catch (IOException ignored) {
+        }
+        audit(session, "model_changed", ev);
+        return sessionBootstrap(session);
     }
 
     /// The system instruction sent on every model call (never persisted into
@@ -786,6 +845,17 @@ public final class RescueService {
         @Override
         public void thinkingText(String delta) {
             broadcast(session, event("thinking_delta", "text", delta));
+        }
+
+        @Override
+        public void userMessageInjected(String text, @Nullable List<String> images) {
+            JsonObject o = event("user_injected", "text", text == null ? "" : text);
+            if (images != null && !images.isEmpty()) {
+                JsonArray arr = new JsonArray();
+                for (String img : images) arr.add(img);
+                o.add("images", arr);
+            }
+            broadcast(session, o);
         }
 
         @Override

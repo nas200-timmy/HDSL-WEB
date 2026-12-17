@@ -122,10 +122,12 @@ public final class RuntimeTools {
             JsonObject payload = new JsonObject();
             payload.addProperty("id", id);
             payload.add("questions", ((com.google.gson.JsonElement) q).deepCopy());
+            var future = rt.questions().await(id, payload);
             JsonObject askEvent = payload.deepCopy();
             askEvent.addProperty("type", "question_request");
+            askEvent.addProperty("id", id);
             rt.emit(askEvent);
-            JsonArray answers = rt.questions().await(id, payload).get();
+            JsonArray answers = future.get();
             return "用户回答: " + answers;
         }
     }

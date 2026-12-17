@@ -37,6 +37,7 @@ export interface RescueSession {
   id: string;
   title: string;
   model: string;
+  connectionId?: string;
   protocol: string;
   baseUrl: string;
   permissionMode: string;
@@ -90,6 +91,8 @@ export interface RescueEvent {
   message?: string;
   kind?: string;
   mode?: string;
+  model?: string;
+  connectionId?: string;
   todos?: { title: string; status: string }[];
   planMode?: boolean;
   planContent?: string;
@@ -176,11 +179,19 @@ export const rescueApi = {
   openSession: (id: string) => request<RescueSession>(`/api/rescue/sessions/${encodeURIComponent(id)}`),
   deleteSession: (id: string) =>
     request<{ deleted: boolean }>(`/api/rescue/sessions/${encodeURIComponent(id)}`, { method: "DELETE" }),
-  sendMessage: (id: string, text: string, images?: string[]) =>
+  sendMessage: (id: string, text: string, images?: string[], delivery?: string) =>
     request<{ started: boolean }>(
       `/api/rescue/sessions/${encodeURIComponent(id)}/messages`,
-      jsonInit("POST", images && images.length > 0 ? { text, images } : { text }),
+      jsonInit("POST", {
+        text,
+        ...(images && images.length > 0 ? { images } : {}),
+        ...(delivery ? { delivery } : {}),
+      }),
     ),
+  setModel: (id: string, connectionId: string | undefined, model: string | undefined) =>
+    request<RescueSession>(`/api/rescue/sessions/${encodeURIComponent(id)}/model`, jsonInit("POST", { connectionId, model })),
+  searchFiles: (q: string) =>
+    request<{ paths: string[] }>(`/api/rescue/files/search?q=${encodeURIComponent(q)}`),
   workspaceFiles: (path?: string) =>
     request<{ path: string; entries: { name: string; path: string; dir: boolean; size?: number }[] }>(
       `/api/rescue/files${path ? `?path=${encodeURIComponent(path)}` : ""}`,

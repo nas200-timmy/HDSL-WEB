@@ -104,6 +104,20 @@ public final class SessionStore {
         return null;
     }
 
+    /// The most recent persisted model/connection change for a session, or null.
+    public @Nullable String[] lastModelChange(String sessionId) throws IOException {
+        String[] out = null;
+        for (JsonObject line : readAll(sessionId)) {
+            if (line.has("type") && "model_changed".equals(line.get("type").getAsString())) {
+                out = new String[]{
+                        line.has("connectionId") ? line.get("connectionId").getAsString() : null,
+                        line.has("model") ? line.get("model").getAsString() : null
+                };
+            }
+        }
+        return out;
+    }
+
     /// The most recent persisted permission mode for a session, or null.
     public @Nullable String lastPermissionMode(String sessionId) throws IOException {
         String mode = null;

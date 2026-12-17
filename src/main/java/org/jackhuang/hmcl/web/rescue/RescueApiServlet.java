@@ -125,6 +125,10 @@ public final class RescueApiServlet extends HttpServlet {
                 send(resp, out);
                 return;
             }
+            if (path.equals("/files/search")) {
+                send(resp, searchWorkspaceFiles(req.getParameter("q")));
+                return;
+            }
             if (path.equals("/files")) {
                 String rel = req.getParameter("path");
                 send(resp, workspaceFiles(rel));
@@ -224,7 +228,8 @@ public final class RescueApiServlet extends HttpServlet {
                         if ((msgText == null || msgText.isBlank()) && images.isEmpty()) {
                             throw new IllegalArgumentException("missing field: text");
                         }
-                        boolean started = service.sendMessage(id, msgText == null ? "" : msgText, images);
+                        boolean started = service.sendMessage(id, msgText == null ? "" : msgText, images,
+                                str(body, "delivery"));
                         JsonObject out = new JsonObject();
                         out.addProperty("started", started);
                         send(resp, out);
@@ -256,6 +261,7 @@ public final class RescueApiServlet extends HttpServlet {
                         service.resolvePlan(id, decision);
                         send(resp, ok());
                     }
+                    case "model" -> send(resp, service.setModel(id, str(body, "connectionId"), str(body, "model")));
                     case "rename" -> send(resp, service.renameSession(id, require(body, "title")));
                     case "fork" -> send(resp, service.forkSession(id));
                     case "undo" -> send(resp, service.undoLastPrompt(id));
@@ -410,6 +416,25 @@ public final class RescueApiServlet extends HttpServlet {
         }
         out.add("entries", entries);
         return out;
+    }
+
+    private JsonObject searchWorkspaceFiles(@Nullable String query) throws IOException {
+        String q = query == null ? "" : query.toLowerCase(java.util.Locale.ROOT);
+        Path root = service.workspace();
+        JsonArray out = new JsonArray();
+        try (var walk = Files.walk(root, 7)) {
+            walk.filter(Files::isRegularFile).filter(p -> {
+                String rel = root.relativize(p).toString().replace('\\', '/');
+                if (rel.startsWith(".git/") || rel.contains("/node_modules/") || rel.contains("/.gradle/")
+                        || rel.contains("/build/") || rel.startsWith(".rescue/")) return false;
+                if (org.hdsl.rescue.core.PermissionGate.secretMarker(p.toString()) != null) return false;
+                return q.isEmpty() || rel.toLowerCase(java.util.Locale.ROOT).contains(q);
+            }).limit(60).forEach(p -> out.add(root.relativize(p).toString().replace('\\', '/')));
+        } catch (IOException | RuntimeException ignored) {
+        }
+        JsonObject res = new JsonObject();
+        res.add("paths", out);
+        return res;
     }
 
     private JsonObject workspaceFile(@Nullable String rel) throws IOException {

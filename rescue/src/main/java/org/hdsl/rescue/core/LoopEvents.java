@@ -26,6 +26,10 @@ public interface LoopEvents {
     default void thinkingText(String delta) {
     }
 
+    /// A user message was injected into the running turn at a step boundary.
+    default void userMessageInjected(String text, @Nullable java.util.List<String> images) {
+    }
+
     /// The model asked for a tool call (before permission evaluation).
     void toolCallRequested(ToolCall call);
 

@@ -20,6 +20,8 @@ import org.hdsl.rescue.core.ModelResolvers;
 import org.hdsl.rescue.core.PermissionGate;
 import org.hdsl.rescue.core.PermissionMode;
 import org.hdsl.rescue.core.SessionStore;
+import org.hdsl.rescue.core.SessionRuntime;
+import org.hdsl.rescue.core.StreamHandler;
 import org.hdsl.rescue.core.ToolCall;
 import org.hdsl.rescue.core.ToolContext;
 import org.hdsl.rescue.core.ToolRegistry;
@@ -33,6 +35,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Set;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
 
 /// The standalone rescue terminal.
 ///
@@ -51,6 +55,9 @@ public final class RescueTui {
     private final Console console;
     private final Path dataDir;
     private final Path workspace;
+    private final SessionRuntime runtime = new SessionRuntime();
+    private static final boolean COLOR = System.getenv("TERM") != null
+            && !"dumb".equalsIgnoreCase(System.getenv("TERM"));
 
     private RescueTui(Console console, Path dataDir) {
         this.console = console;
@@ -81,9 +88,13 @@ public final class RescueTui {
         } catch (IOException ignored) {
         }
 
+        runtime.setEventSink(this::handleRuntimeEvent);
         out("");
-        out("  ⚕ 应急修复 Agent（standalone，无需面板 Web 层）");
-        out("  数据目录: " + dataDir);
+        out(cyan("  ╭──────────────────────────────────────────────╮"));
+        out(cyan("  │  ⚡ 应急修复 Agent · standalone               │"));
+        out(cyan("  ╰──────────────────────────────────────────────╯"));
+        out(dim("  数据目录: " + dataDir));
+        out(dim("  输入 /help 查看命令，/plan 切换计划模式，/compact 压缩上下文"));
         out("");
 
         ModelConnection connection = chooseConnection(args);
@@ -120,7 +131,7 @@ public final class RescueTui {
     private int loop(SessionStore store, String sessionId, List<Message> history,
                      ModelConnection connection, PermissionMode mode) {
         while (true) {
-            String line = console.readLine("%n你> ");
+            String line = console.readLine("%n" + (COLOR ? "\u001b[36m" : "") + "你 ❯ " + (COLOR ? "\u001b[0m" : ""));
             if (line == null) {
                 out("");
                 return 0; // EOF / Ctrl-D
@@ -156,7 +167,7 @@ public final class RescueTui {
         PermissionGate gate = new PermissionGate(mode, Set.of(), locateJar(),
                 ProcessHandle.current().pid(), workspace);
         boolean[] cancelled = {false};
-        ToolContext context = new DefaultToolContext(workspace, () -> cancelled[0]);
+        ToolContext context = new DefaultToolContext(workspace, () -> cancelled[0], runtime);
         ApprovalBroker approvals = new ApprovalBroker();
         Set<String> sessionAllowed = new java.util.HashSet<>();
         String systemPrompt = "你是 HDSL 应急修复 Agent 的独立终端模式。数据目录/工作区: " + dataDir
@@ -250,6 +261,23 @@ public final class RescueTui {
                 history.clear();
                 out("  已清空本次内存中的历史（会话文件不变）");
                 return true;
+            case "/plan": {
+                String arg = line.length() > 5 ? line.substring(5).trim() : "";
+                boolean next = arg.equals("on") || (arg.isEmpty() && !runtime.planMode());
+                if (arg.equals("off")) next = false;
+                runtime.setPlanMode(next);
+                out(dim("  Plan 模式: ") + (next ? green("开") : "关"));
+                return true;
+            }
+            case "/status": {
+                out(dim("  Plan 模式: ") + (runtime.planMode() ? "开" : "关"));
+                out(dim("  待办列表: ") + runtime.todos().size() + " 项");
+                out(dim("  后台任务: ") + runtime.tasks().all().size() + " 个");
+                return true;
+            }
+            case "/todo":
+                out(runtime.todos().toString());
+                return true;
             case "/quit":
             case "/exit":
             case "/q":
@@ -276,15 +304,27 @@ public final class RescueTui {
         }
 
         @Override
+        public void thinkingText(String delta) {
+            // keep TUI transcript clean; thinking is available in web workbench
+        }
+
+        @Override
+        public void userMessageInjected(String text, @Nullable java.util.List<String> images) {
+            out("\n" + cyan("  ↳ 已注入: ") + text);
+        }
+
+        @Override
         public void toolCallRequested(ToolCall call) {
-            out("\n  ⚙ " + call.name());
+            out("\n" + cyan("  ⚙ " + call.name()));
         }
 
         @Override
         public void approvalRequested(Approval approval) {
-            out("\n  ┌ 待审批 · " + riskLabel(approval.risk()) + " ────────────────────");
-            out("  │ " + approval.preview());
-            out("  └ [1] 同意一次   [2] 本会话同意   [3] 拒绝   [4] 拒绝并说明理由");
+            out("");
+            out(yellow("  ╭─ 待审批 · " + riskLabel(approval.risk()) + " ─────────────────────────"));
+            out(yellow("  │ ") + approval.preview());
+            out(yellow("  ╰──────────────────────────────────────────────────────"));
+            out("    " + green("[1] 同意一次") + "   " + cyan("[2] 本会话同意") + "   " + red("[3] 拒绝") + "   [4] 拒绝并说明理由");
             while (true) {
                 String choice = console.readLine("  选择 [1/2/3/4]: ");
                 if (choice == null) {
@@ -378,9 +418,60 @@ public final class RescueTui {
         err("  2. 设置环境变量 HDSL_RESCUE_API_KEY / HDSL_RESCUE_BASE_URL / HDSL_RESCUE_MODEL");
     }
 
+    /// Handles ask-user and plan-approval requests raised by runtime tools.
+    private void handleRuntimeEvent(JsonObject ev) {
+        String type = ev.has("type") ? ev.get("type").getAsString() : "";
+        if ("question_request".equals(type)) {
+            String id = ev.has("id") ? ev.get("id").getAsString() : "";
+            JsonArray questions = ev.has("questions") ? ev.getAsJsonArray("questions") : new JsonArray();
+            JsonArray answers = new JsonArray();
+            for (var el : questions) {
+                if (!el.isJsonObject()) continue;
+                JsonObject q = el.getAsJsonObject();
+                String text = q.has("question") ? q.get("question").getAsString() : "";
+                out("");
+                out(yellow("  ? ") + text);
+                if (q.has("options") && q.get("options").isJsonArray()) {
+                    int i = 1;
+                    for (var opt : q.getAsJsonArray("options")) {
+                        if (opt.isJsonObject()) {
+                            JsonObject o = opt.getAsJsonObject();
+                            out("    " + cyan("[" + i++ + "] ") + (o.has("label") ? o.get("label").getAsString() : ""));
+                        }
+                    }
+                }
+                String line = console.readLine("  回答: ");
+                JsonObject ans = new JsonObject();
+                ans.addProperty("question", text);
+                ans.addProperty("answer", line == null ? "" : line.trim());
+                answers.add(ans);
+            }
+            runtime.questions().resolve(id, answers);
+        } else if ("plan_request".equals(type)) {
+            out("");
+            out(yellow("  ╭─ 计划审批 ───────────────────────────────────────────"));
+            String plan = ev.has("plan") ? ev.get("plan").getAsString() : "";
+            for (String l : plan.split("\n")) out(yellow("  │ ") + l);
+            out(yellow("  ╰──────────────────────────────────────────────────────"));
+            String line = console.readLine("  批准执行？[1=批准 / 3=拒绝]: ");
+            JsonObject decision = new JsonObject();
+            decision.addProperty("approved", "1".equalsIgnoreCase(line == null ? "" : line.trim()));
+            runtime.resolvePlan(decision);
+        }
+    }
+
+    private static String ansi(String code, String text) {
+        return COLOR ? "\u001b[" + code + "m" + text + "\u001b[0m" : text;
+    }
+    private static String cyan(String t) { return ansi("36", t); }
+    private static String green(String t) { return ansi("32", t); }
+    private static String yellow(String t) { return ansi("33", t); }
+    private static String red(String t) { return ansi("31", t); }
+    private static String dim(String t) { return ansi("2", t); }
+
     private void printHelp() {
-        out("  命令: /help /sessions /new /clear /quit");
-        out("  直接输入文字即发送给 Agent。写文件、执行命令会逐个请求批准。");
+        out(dim("  命令: /help /sessions /new /clear /plan /compact /status /todo /quit"));
+        out(dim("  直接输入文字即发送给 Agent；写文件、执行命令按权限模式审批。"));
         out("");
     }
 

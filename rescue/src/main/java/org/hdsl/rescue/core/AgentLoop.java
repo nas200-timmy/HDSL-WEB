@@ -46,15 +46,23 @@ public final class AgentLoop {
     /// constructs a fresh AgentLoop still remembers "Approve for this session".
     private final Set<String> sessionAllowed;
     private final @Nullable String systemPrompt;
+    private final @Nullable java.util.Queue<Message> injections;
 
     public AgentLoop(ToolRegistry tools, ToolContext context, PermissionGate gate,
                      ApprovalBroker approvals, BooleanSupplier cancelled) {
-        this(tools, context, gate, approvals, cancelled, new HashSet<>(), null);
+        this(tools, context, gate, approvals, cancelled, new HashSet<>(), null, null);
     }
 
     public AgentLoop(ToolRegistry tools, ToolContext context, PermissionGate gate,
                      ApprovalBroker approvals, BooleanSupplier cancelled,
                      Set<String> sessionAllowed, @Nullable String systemPrompt) {
+        this(tools, context, gate, approvals, cancelled, sessionAllowed, systemPrompt, null);
+    }
+
+    public AgentLoop(ToolRegistry tools, ToolContext context, PermissionGate gate,
+                     ApprovalBroker approvals, BooleanSupplier cancelled,
+                     Set<String> sessionAllowed, @Nullable String systemPrompt,
+                     @Nullable java.util.Queue<Message> injections) {
         this.tools = tools;
         this.context = context;
         this.gate = gate;
@@ -62,6 +70,7 @@ public final class AgentLoop {
         this.cancelled = cancelled;
         this.sessionAllowed = sessionAllowed;
         this.systemPrompt = systemPrompt;
+        this.injections = injections;
     }
 
     /// Runs one turn.
@@ -83,6 +92,16 @@ public final class AgentLoop {
             // clear that latch so this turn can ask for approvals normally.
             approvals.rearm();
             for (int step = 0; step < MAX_STEPS; step++) {
+                // Drain user messages injected at step boundaries: never in the
+                // middle of a tool round, so assistant tool calls stay adjacent
+                // to their results.
+                if (injections != null) {
+                    Message injected;
+                    while ((injected = injections.poll()) != null) {
+                        history.add(injected);
+                        events.userMessageInjected(injected.content(), injected.images());
+                    }
+                }
                 if (cancelled.getAsBoolean()) {
                     approvals.cancelAll();
                     events.turnFinished(null, null, "cancelled");
