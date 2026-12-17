@@ -136,6 +136,14 @@ export function RescueWorkbench() {
 
   const handleEvent = useCallback(
     (event: RescueEvent) => {
+      if (event.contextWindow != null || event.contextTokens != null || event.contextPercent != null) {
+        setCurrent((c) => (c ? {
+          ...c,
+          contextWindow: event.contextWindow ?? c.contextWindow,
+          contextTokens: event.contextTokens ?? c.contextTokens,
+          contextPercent: event.contextPercent ?? c.contextPercent,
+        } : c));
+      }
       switch (event.type) {
         case "thinking_delta":
           setTimeline((prev) => appendDelta(prev, "thinking", event.text ?? ""));
@@ -1100,9 +1108,15 @@ export function RescueWorkbench() {
                 )}
               </div>
               <span className="rw-spacer" />
-              <span className="rw-context" title="上下文占用（估算）">
-                <span className="rw-context-ring" />
-                {Math.min(99, Math.round((historyChars(timeline) / 400000) * 100))}%
+              <span
+                className="rw-context"
+                title={contextTitle(current, timeline)}
+              >
+                <span
+                  className="rw-context-ring"
+                  style={{ borderTopColor: contextPercentOf(current, timeline) >= 85 ? "var(--rw-danger)" : undefined }}
+                />
+                {Math.round(contextPercentOf(current, timeline))}%
               </span>
               <select
                 className="rw-mini-select rw-model-select"
@@ -1662,6 +1676,29 @@ function pretty(text: string): string {
   } catch {
     return text;
   }
+}
+
+function contextTokensOf(session: RescueSession | null, items: TimelineItem[]): number {
+  if (session?.contextTokens != null && session.contextTokens > 0) return session.contextTokens;
+  return Math.round(historyChars(items) / 3);
+}
+
+function contextPercentOf(session: RescueSession | null, items: TimelineItem[]): number {
+  if (session?.contextPercent != null) return Math.min(100, session.contextPercent);
+  const used = contextTokensOf(session, items);
+  const win = session?.contextWindow ?? 0;
+  if (win > 0) return Math.min(100, (used / win) * 100);
+  return Math.min(99, Math.round((historyChars(items) / 400000) * 100));
+}
+
+function contextTitle(session: RescueSession | null, items: TimelineItem[]): string {
+  const used = contextTokensOf(session, items);
+  const win = session?.contextWindow ?? 0;
+  const fmt = (n: number) => n >= 1_000_000 ? `${(n / 1_000_000).toFixed(n % 1_000_000 === 0 ? 0 : 1)}M`
+    : n >= 1000 ? `${Math.round(n / 1000)}K` : String(n);
+  return win > 0
+    ? `上下文占用：${fmt(used)} / ${fmt(win)} tokens（约 ${contextPercentOf(session, items).toFixed(0)}%，接近 92% 时自动压缩）`
+    : `上下文占用估算：${fmt(used)} tokens`;
 }
 
 function historyChars(items: TimelineItem[]): number {

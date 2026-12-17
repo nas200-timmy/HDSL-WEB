@@ -73,6 +73,7 @@ public final class RescueService {
 
     private final ServerConfig config;
     private final SessionStore store;
+    private final @Nullable org.jackhuang.hmcl.web.chat.ChatStore chatStore;
     private final ToolRegistry extraTools;
     // A cached daemon pool rather than virtual threads: the panel jar compiles to
     // the Java 17 API, and a rescue turn blocks on SSE reads and approval waits,
@@ -98,7 +99,13 @@ public final class RescueService {
     private volatile long lastStartedAt;
 
     public RescueService(ServerConfig config, ToolRegistry extraTools) {
+        this(config, extraTools, null);
+    }
+
+    public RescueService(ServerConfig config, ToolRegistry extraTools,
+                         @Nullable org.jackhuang.hmcl.web.chat.ChatStore chatStore) {
         this.config = config;
+        this.chatStore = chatStore;
         this.store = new SessionStore(config.dataDir.resolve("rescue").resolve("sessions"));
         this.extraTools = extraTools == null ? new ToolRegistry() : extraTools;
         this.workspace = defaultWorkspace(config);
@@ -276,6 +283,9 @@ public final class RescueService {
         volatile String connectionId;
         volatile Path workspace;
         volatile boolean titleAuto;
+        volatile int contextWindow;
+        volatile long lastInputTokens;
+        volatile long lastOutputTokens;
         volatile PermissionMode mode;
         volatile PermissionGate activeGate;
         final ApprovalBroker approvals = new ApprovalBroker();
@@ -320,6 +330,50 @@ public final class RescueService {
         }
     }
 
+    /// Resolves the real context window for a model: manual/probe overrides in
+    /// the chat capability store, then models.dev catalogue, then the built-in
+    /// model table. Never guesses 128K when the model actually advertises more.
+    private int resolveContextWindow(ModelConnection connection) {
+        String model = connection.model();
+        String protocol = connection.isAnthropic() ? "anthropic-messages" : "openai-completions";
+        try {
+            var caps = org.jackhuang.hmcl.web.chat.ChatCapabilities.resolve(
+                    chatStore, null, model, protocol);
+            if (caps.maxContext() > 0 && !"unknown".equals(caps.source())) {
+                return caps.maxContext();
+            }
+        } catch (Exception ignored) {
+        }
+        int ctx = org.jackhuang.hmcl.dsh.ModelContexts.contextOf(model);
+        return ctx > 0 ? ctx : org.jackhuang.hmcl.dsh.ModelContexts.FALLBACK;
+    }
+
+    /// Rough token estimate for the current history (mixed zh/en ~3 chars/token,
+    /// images charged ~1000 tokens each, tool payloads included).
+    private long estimateTokens(RescueSession session) {
+        long chars = 0;
+        long media = 0;
+        for (Message m : session.history) {
+            if (m.content() != null) chars += m.content().length();
+            for (ToolCall c : m.calls()) {
+                if (c.argumentsJson() != null) chars += c.argumentsJson().length();
+            }
+            if (m.images() != null) media += m.images().size() * 1000L;
+        }
+        long est = chars / 3 + media;
+        // Provider-reported input tokens are a stronger lower bound when available.
+        return Math.max(est, session.lastInputTokens);
+    }
+
+    private void fillContextInfo(JsonObject o, RescueSession session) {
+        int window = session.contextWindow > 0 ? session.contextWindow : resolveContextWindow(session.connection);
+        session.contextWindow = window;
+        long used = estimateTokens(session);
+        o.addProperty("contextWindow", window);
+        o.addProperty("contextTokens", used);
+        o.addProperty("contextPercent", window <= 0 ? 0 : Math.min(100, (used * 100.0) / window));
+    }
+
     /// Creates a session and returns its bootstrap record.
     public JsonObject createSession(String title, String connectionId, @Nullable String modelOverride,
                                     String permissionMode) {
@@ -350,6 +404,7 @@ public final class RescueService {
             session.connectionId = connectionId;
             session.workspace = ws;
             session.titleAuto = auto;
+            session.contextWindow = resolveContextWindow(connection);
             installTaskListener(session);
             sessions.put(id, session);
             return sessionBootstrap(session);
@@ -402,6 +457,7 @@ public final class RescueService {
             String wsMeta = meta.has("workspace") ? meta.get("workspace").getAsString() : null;
             session.workspace = resolveWorkspacePath(wsMeta);
             session.titleAuto = "新会话".equals(title) || "rescue".equals(title);
+            session.contextWindow = resolveContextWindow(connection);
             installTaskListener(session);
             session.history.addAll(store.load(id));
             session.lastAccessAt = System.currentTimeMillis();
@@ -444,6 +500,8 @@ public final class RescueService {
         o.addProperty("model", session.connection.model());
         if (session.connectionId != null) o.addProperty("connectionId", session.connectionId);
         o.addProperty("workspace", (session.workspace == null ? workspace : session.workspace).toString());
+        o.addProperty("permissionMode", session.permissionModeId);
+        fillContextInfo(o, session);
         o.addProperty("protocol", session.connection.protocol());
         o.addProperty("baseUrl", session.connection.base());
         o.addProperty("permissionMode", session.permissionModeId);
@@ -625,8 +683,11 @@ public final class RescueService {
         if (next == null) throw new IllegalArgumentException("无法解析模型连接: " + cid);
         session.connection = next;
         session.connectionId = cid;
+        session.contextWindow = resolveContextWindow(next);
+        session.lastInputTokens = 0;
         JsonObject ev = event("model_changed", "model", next.model());
         ev.addProperty("connectionId", cid);
+        fillContextInfo(ev, session);
         broadcast(session, ev);
         try {
             store.append(id, ev);
@@ -936,11 +997,14 @@ public final class RescueService {
                                  String stopReason) {
             JsonObject o = event("turn_finished", "reason", stopReason);
             if (inputTokens != null) {
+                session.lastInputTokens = inputTokens;
                 o.addProperty("inputTokens", inputTokens);
             }
             if (outputTokens != null) {
+                session.lastOutputTokens = outputTokens;
                 o.addProperty("outputTokens", outputTokens);
             }
+            fillContextInfo(o, session);
             broadcast(session, o);
         }
 
@@ -972,6 +1036,7 @@ public final class RescueService {
     private void broadcastState(RescueSession session) {
         JsonObject o = event("state", "kind", "session");
         o.add("todos", session.runtime.todos());
+        fillContextInfo(o, session);
         o.addProperty("planMode", session.runtime.planMode());
         o.addProperty("planContent", session.runtime.planContent());
         o.add("tasks", session.runtime.tasks().toJson());
@@ -1077,16 +1142,17 @@ public final class RescueService {
         return sessionBootstrap(session);
     }
 
-    /// Auto-compacts when the conversation exceeds roughly 240k characters
-    /// (~60k tokens) so long-running sessions stay within model context.
+    /// Auto-compacts only when the real model context window is near full
+    /// (~92%): a 1M window compacts near 960k tokens, not at 128k.
     private void maybeAutoCompact(RescueSession session) {
-        int chars = 0;
-        for (Message m : session.history) {
-            chars += m.content() == null ? 0 : m.content().length();
-            for (ToolCall c : m.calls()) chars += c.argumentsJson() == null ? 0 : c.argumentsJson().length();
-        }
-        if (chars > 240_000) {
+        int window = session.contextWindow > 0 ? session.contextWindow : resolveContextWindow(session.connection);
+        session.contextWindow = window;
+        long used = estimateTokens(session);
+        // Leave room for the next completion; never compact tiny short chats.
+        long threshold = (long) (window * 0.92);
+        if (used >= threshold && session.history.size() > 4) {
             try {
+                LOG.info("Auto compacting rescue session " + session.id + ": " + used + "/" + window + " tokens");
                 doCompact(session, "自动压缩：保留已完成事实、关键文件路径与未决事项");
             } catch (Exception e) {
                 LOG.warning("Auto compaction failed for " + session.id + ": " + e.getMessage());
@@ -1116,7 +1182,6 @@ public final class RescueService {
             throw new IllegalStateException("压缩失败: " + e.getMessage(), e);
         }
         JsonObject ev = event("compaction", "summary", summary);
-        broadcast(session, ev);
         List<Message> kept = new ArrayList<>();
         kept.add(Message.user("[历史上下文压缩摘要]\n" + summary));
         int keepTail = Math.min(4, snapshot.size());
@@ -1139,6 +1204,8 @@ public final class RescueService {
         } catch (IOException e) {
             LOG.warning("Could not rewrite compacted session " + session.id + ": " + e.getMessage());
         }
+        fillContextInfo(ev, session);
+        broadcast(session, ev);
     }
 
     private static String idOf(RescueSession session) {

@@ -39,7 +39,9 @@ export interface RescueSession {
   model: string;
   connectionId?: string;
   workspace?: string;
-  command?: string;
+  contextWindow?: number;
+  contextTokens?: number;
+  contextPercent?: number;
   protocol: string;
   baseUrl: string;
   permissionMode: string;
@@ -100,6 +102,9 @@ export interface RescueEvent {
   title?: string;
   workspace?: string;
   command?: string;
+  contextWindow?: number;
+  contextTokens?: number;
+  contextPercent?: number;
   todos?: { title: string; status: string }[];
   planMode?: boolean;
   planContent?: string;

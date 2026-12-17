@@ -529,7 +529,8 @@ public final class HdslServer {
         // instance-management tools are merged into every session's tool set.
         org.jackhuang.hmcl.web.rescue.RescueService rescueService =
                 new org.jackhuang.hmcl.web.rescue.RescueService(config,
-                        new org.jackhuang.hmcl.web.rescue.RescuePanelTools(config.dataDir).registry());
+                        new org.jackhuang.hmcl.web.rescue.RescuePanelTools(config.dataDir).registry(),
+                        chat == null ? null : chat.store());
         context.addServlet(new ServletHolder(
                 new org.jackhuang.hmcl.web.rescue.RescueApiServlet(
                         rescueService, config, developerElevation, authService, tlsActive,
