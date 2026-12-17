@@ -7,7 +7,8 @@
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { SettingsIcon } from "../components/icons";
+import { CloseIcon, MenuIcon, SettingsIcon } from "../components/icons";
+import { requestDeveloperPassword } from "../elevation";
 import {
   rescueApi,
   subscribeRescueStream,
@@ -40,22 +41,13 @@ export function RescueChatPage() {
   const [input, setInput] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [showNew, setShowNew] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [sending, setSending] = useState(false);
   const [approval, setApproval] = useState<RescueEvent | null>(null);
   const [rejectReason, setRejectReason] = useState("");
   const stopRef = useRef<(() => void) | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
-
-  // 初始加载：状态 + 账户 + 会话列表。
-  useEffect(() => {
-    rescueApi
-      .bootstrap()
-      .then((b) => {
-        setBootstrap(b);
-        setStatus(b.status);
-        setSessions(b.sessions);
-      })
-      .catch((e) => setError(e instanceof Error ? e.message : "加载失败"));
-  }, []);
+  const openedInitialRef = useRef(false);
 
   const scrollBottom = useCallback(() => {
     requestAnimationFrame(() => bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" }));
@@ -129,6 +121,7 @@ export function RescueChatPage() {
   const openSession = useCallback(
     async (id: string) => {
       setError(null);
+      setDrawerOpen(false);
       try {
         const session = await rescueApi.openSession(id);
         setCurrent(session);
@@ -141,6 +134,22 @@ export function RescueChatPage() {
     },
     [scrollBottom],
   );
+
+  // 初始加载：状态 + 账户 + 会话列表，并自动选中最近会话（手机端直接可用）。
+  useEffect(() => {
+    rescueApi
+      .bootstrap()
+      .then((b) => {
+        setBootstrap(b);
+        setStatus(b.status);
+        setSessions(b.sessions);
+        if (!openedInitialRef.current && b.sessions.length > 0) {
+          openedInitialRef.current = true;
+          void openSession(b.sessions[0].id);
+        }
+      })
+      .catch((e) => setError(e instanceof Error ? e.message : "加载失败"));
+  }, [openSession]);
 
   const createSession = async (title: string, connectionId: string, model: string | null, mode: string) => {
     if (!status?.running) return;
@@ -159,19 +168,38 @@ export function RescueChatPage() {
     }
   };
 
-  const send = () => {
+  const send = async () => {
     const text = input.trim();
-    if (!text || !current || current.running || !status?.running) return;
-    setTimeline((prev) => [...prev, { key: nextKey(), kind: "user", text }]);
-    setInput("");
-    setCurrent((c) => (c ? { ...c, running: true } : c));
-    scrollBottom();
-    rescueApi
-      .sendMessage(current.id, text)
-      .catch((e) => {
-        setTimeline((prev) => [...prev, { key: nextKey(), kind: "error", text: e instanceof Error ? e.message : "发送失败" }]);
-        setCurrent((c) => (c ? { ...c, running: false } : c));
-      });
+    if (!text || sending || current?.running || !status?.running || !bootstrap) return;
+    setSending(true);
+    setError(null);
+    try {
+      let target: RescueSession;
+      if (current) {
+        target = current;
+      } else {
+        // 未选会话时直接发送：自动用默认账户创建一个会话，保证手机端输入框永远可用。
+        const connectionId = bootstrap.defaultConnectionId ?? bootstrap.connections[0]?.id;
+        if (!connectionId) throw new Error("没有可用模型账户，请先在面板「账户」中添加");
+        const created = await rescueApi.createSession(text.slice(0, 20), connectionId, null, "ask");
+        setSessions((prev) => [
+          { id: created.id, title: created.title, model: created.model, createdAt: Date.now(), running: true },
+          ...prev,
+        ]);
+        setCurrent(created);
+        target = created;
+      }
+      setTimeline((prev) => [...prev, { key: nextKey(), kind: "user", text }]);
+      setInput("");
+      setCurrent((c) => (c ? { ...c, running: true } : c));
+      scrollBottom();
+      await rescueApi.sendMessage(target.id, text);
+    } catch (e) {
+      setTimeline((prev) => [...prev, { key: nextKey(), kind: "error", text: e instanceof Error ? e.message : "发送失败" }]);
+      setCurrent((c) => (c ? { ...c, running: false } : c));
+    } finally {
+      setSending(false);
+    }
   };
 
   const approve = useCallback(
@@ -221,44 +249,99 @@ export function RescueChatPage() {
     }
   };
 
+  const sessionListContent = (
+    <>
+      <div className="rescue-side-head">
+        <span className="rescue-side-title">会话</span>
+        <button className="rescue-new-btn" onClick={() => setShowNew((v) => !v)}>
+          + 新会话
+        </button>
+      </div>
+      {showNew && bootstrap && (
+        <NewSessionForm
+          bootstrap={bootstrap}
+          onCancel={() => setShowNew(false)}
+          onCreate={(t, c, m, md) => {
+            setDrawerOpen(false);
+            void createSession(t, c, m, md);
+          }}
+        />
+      )}
+      <div className="rescue-session-list">
+        {sessions.length === 0 && <div className="rescue-empty-side">还没有会话，直接在下方输入即可自动创建</div>}
+        {sessions.map((s) => (
+          <div
+            key={s.id}
+            className={`rescue-session-item${current?.id === s.id ? " active" : ""}`}
+            onClick={() => void openSession(s.id)}
+          >
+            <div className="rescue-session-title">
+              {s.title}
+              {current?.id === s.id && current.running && <span className="rescue-running-dot" />}
+            </div>
+            <div className="rescue-session-model">{s.model}</div>
+            <button
+              className="rescue-session-del"
+              title="删除会话"
+              onClick={(e) => {
+                e.stopPropagation();
+                void deleteSession(s.id);
+              }}
+            >
+              ×
+            </button>
+          </div>
+        ))}
+      </div>
+    </>
+  );
+
   return (
     <div className="rescue-manage-root">
-      <header className="titlebar">
+      <header className="titlebar rescue-chat-titlebar">
+        {status?.running && (
+          <button
+            className="titlebar-btn ripple-host rescue-drawer-btn"
+            title="打开会话列表"
+            onClick={() => setDrawerOpen(true)}
+          >
+            <MenuIcon size={18} />
+          </button>
+        )}
         <span className="titlebar-title">应急 Agent</span>
-        <span className="tag plain" style={{ marginLeft: 8, background: "#fef3c7", color: "#92400e", fontSize: 11 }}>
-          面板最后手段 · 权限过大
-        </span>
-        <span className={`tag ${status?.running ? "running" : "plain"}`} style={{ marginLeft: 6 }}>
+        <span
+          className={`tag ${status?.running ? "running" : "plain"} rescue-status-tag`}
+          title="面板最后手段 · 权限过大"
+        >
           {status?.running ? "运行中" : "已停止"}
         </span>
         <span className="spacer" />
-        {current && (
+        {current && status?.running && (
           <select
-            className="input"
-            style={{ width: "auto", height: 32, fontSize: 12 }}
+            className="input rescue-mode-select"
             value={current.permissionMode}
             onChange={(e) => switchMode(e.target.value)}
             title="当前会话权限模式"
           >
-            <option value="ask">Ask（逐项审批）</option>
-            <option value="auto_edit">Auto Edit（编辑自动）</option>
-            <option value="yolo">YOLO（常规自动）</option>
+            <option value="ask">Ask</option>
+            <option value="auto_edit">Auto Edit</option>
+            <option value="yolo">YOLO</option>
           </select>
         )}
         {current?.running && (
           <button
-            className="btn btn-outline ripple-host"
+            className="btn btn-outline ripple-host rescue-stop-btn"
             onClick={() => void rescueApi.cancel(current.id)}
           >
-            停止回合
+            停止
           </button>
         )}
         <button
-          className="btn btn-outline ripple-host"
-          title="返回实例管理页（状态 / 日志 / 检查点 / 设置）"
+          className="titlebar-btn ripple-host"
+          title="实例管理（状态 / 日志 / 检查点 / 设置）"
           onClick={() => nav("/rescue")}
         >
-          <SettingsIcon size={15} /> 管理
+          <SettingsIcon size={17} />
         </button>
       </header>
 
@@ -281,62 +364,48 @@ export function RescueChatPage() {
           </main>
         ) : (
           <>
-            <aside className="rescue-side">
-              <div className="rescue-side-head">
-                <span className="rescue-side-title">会话</span>
-                <button className="rescue-new-btn" onClick={() => setShowNew((v) => !v)}>
-                  + 新会话
-                </button>
+            {/* 桌面端固定会话侧栏 */}
+            <aside className="rescue-side">{sessionListContent}</aside>
+
+            {/* 窄屏会话抽屉（默认收起，点左上角菜单滑出） */}
+            {drawerOpen && (
+              <div className="rescue-drawer-overlay" onClick={() => setDrawerOpen(false)}>
+                <aside className="rescue-drawer" onClick={(e) => e.stopPropagation()}>
+                  <button className="rescue-drawer-close" onClick={() => setDrawerOpen(false)}>
+                    <CloseIcon size={16} />
+                  </button>
+                  {sessionListContent}
+                </aside>
               </div>
-              {showNew && bootstrap && (
-                <NewSessionForm
-                  bootstrap={bootstrap}
-                  onCancel={() => setShowNew(false)}
-                  onCreate={createSession}
-                />
-              )}
-              <div className="rescue-session-list">
-                {sessions.length === 0 && <div className="rescue-empty-side">还没有会话，点「新会话」开始</div>}
-                {sessions.map((s) => (
-                  <div
-                    key={s.id}
-                    className={`rescue-session-item${current?.id === s.id ? " active" : ""}`}
-                    onClick={() => void openSession(s.id)}
-                  >
-                    <div className="rescue-session-title">
-                      {s.title}
-                      {current?.id === s.id && current.running && <span className="rescue-running-dot" />}
-                    </div>
-                    <div className="rescue-session-model">{s.model}</div>
-                    <button
-                      className="rescue-session-del"
-                      title="删除会话"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        void deleteSession(s.id);
-                      }}
-                    >
-                      ×
-                    </button>
-                  </div>
-                ))}
-              </div>
-            </aside>
+            )}
 
             <main className="rescue-main">
-              {!current ? (
-                <div className="rescue-placeholder">
-                  <div className="rescue-placeholder-icon">⚕</div>
-                  <div className="rescue-placeholder-title">应急修复 Agent</div>
-                  <div className="rescue-placeholder-sub">
-                    查日志、看面板状态、修实例、改配置。
-                    <br />
-                    选择一个会话，或新建一个开始。
+              <div className="rescue-timeline">
+                {!current ? (
+                  <div className="rescue-placeholder">
+                    <div className="rescue-placeholder-icon">⚕</div>
+                    <div className="rescue-placeholder-title">应急修复 Agent</div>
+                    <div className="rescue-placeholder-sub">
+                      查日志、看面板状态、修实例、改配置。
+                      <br />
+                      直接在下方输入指令即可自动开始，或点左上角切换已有会话。
+                    </div>
+                    {sessions.length > 0 && (
+                      <div className="rescue-quick-sessions">
+                        {sessions.slice(0, 5).map((s) => (
+                          <button
+                            key={s.id}
+                            className="btn btn-outline ripple-host"
+                            onClick={() => void openSession(s.id)}
+                          >
+                            {s.title}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
-                </div>
-              ) : (
-                <>
-                  <div className="rescue-timeline">
+                ) : (
+                  <>
                     {timeline.length === 0 && (
                       <div className="rescue-empty-timeline">
                         输入你的第一个指令，例如「看下 Pi 实例为什么起不来」或「列出 panel_status」。
@@ -345,40 +414,63 @@ export function RescueChatPage() {
                     {timeline.map((item) => (
                       <TimelineRow key={item.key} item={item} />
                     ))}
-                    <div ref={bottomRef} />
-                  </div>
+                  </>
+                )}
+                <div ref={bottomRef} />
+              </div>
 
-                  {approval && (
-                    <ApprovalCard
-                      approval={approval}
-                      rejectReason={rejectReason}
-                      onReasonChange={setRejectReason}
-                      onApprove={approve}
-                    />
-                  )}
-
-                  <div className="rescue-input-row">
-                    <textarea
-                      className="rescue-input"
-                      placeholder={current.running ? "正在执行…" : "输入指令，Enter 发送，Shift+Enter 换行"}
-                      value={input}
-                      disabled={current.running}
-                      onChange={(e) => setInput(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" && !e.shiftKey) {
-                          e.preventDefault();
-                          send();
-                        }
-                      }}
-                      rows={2}
-                    />
-                    <button className="rescue-send" disabled={!input.trim() || current.running} onClick={send}>
-                      发送
-                    </button>
-                  </div>
-                </>
+              {approval && (
+                <ApprovalCard
+                  approval={approval}
+                  rejectReason={rejectReason}
+                  onReasonChange={setRejectReason}
+                  onApprove={approve}
+                />
               )}
-              {error && <div className="rescue-error">{error}</div>}
+
+              <div className="rescue-input-row">
+                <textarea
+                  className="rescue-input"
+                  placeholder={
+                    current?.running ? "正在执行…" : "输入指令，Enter 发送，Shift+Enter 换行"
+                  }
+                  value={input}
+                  disabled={current?.running || sending}
+                  onChange={(e) => setInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.shiftKey) {
+                      e.preventDefault();
+                      void send();
+                    }
+                  }}
+                  rows={2}
+                />
+                <button
+                  className="rescue-send"
+                  disabled={!input.trim() || current?.running || sending}
+                  onClick={() => void send()}
+                >
+                  {sending ? "…" : "发送"}
+                </button>
+              </div>
+              {error && (
+                <div className="rescue-error" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  <span>
+                    {error.includes("developer_elevation_required")
+                      ? "需要开发者密码提权后才能操作应急 Agent"
+                      : error}
+                  </span>
+                  {error.includes("developer_elevation_required") && (
+                    <button
+                      className="btn btn-raised"
+                      style={{ padding: "4px 10px", fontSize: 12 }}
+                      onClick={() => void requestDeveloperPassword().then((ok) => ok && window.location.reload())}
+                    >
+                      提权
+                    </button>
+                  )}
+                </div>
+              )}
             </main>
           </>
         )}

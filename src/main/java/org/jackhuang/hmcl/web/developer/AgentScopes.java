@@ -144,6 +144,12 @@ public final class AgentScopes {
         if (route.startsWith("/api/transcode/feature")) {
             return true;
         }
+        // The built-in last-resort agent holds host-level shell, file and
+        // instance-repair tools. An external agent token — even one granted
+        // every scope — must never drive it or toggle its developer switch.
+        if (route.equals("/api/rescue") || route.startsWith("/api/rescue/")) {
+            return true;
+        }
         // Settings are an operator decision; an agent may run jobs, not change
         // the unattended failure policy behind the operator's back.
         if (route.startsWith("/api/transcode/settings")

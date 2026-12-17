@@ -24,6 +24,7 @@ function useWindowTitle(): string {
     if (p === "/download") return I18N["download"];
     if (p === "/accounts") return I18N["account"];
     if (p === "/settings") return I18N["settings"];
+    if (p === "/rescue") return "应急 Agent · 实例管理";
     if (p.startsWith("/instances/") && params.id) {
       const inst = s.instances.find((i) => i.id === params.id);
       return I18N["instance.manage.manage.title"].replace("%s", inst?.name ?? params.id);
@@ -54,6 +55,9 @@ function parentLocation(pathname: string, search: string): string | null {
   }
   if (pathname.startsWith("/brands")) {
     return "/instances";
+  }
+  if (pathname === "/rescue") {
+    return "/instances?view=brands&brand=rescue";
   }
   if (pathname === "/instances") {
     const view = new URLSearchParams(search).get("view");

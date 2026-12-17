@@ -247,6 +247,16 @@ public final class RescueApiServlet extends HttpServlet {
     /// Refuses a write that did not come through the developer password.
     private boolean requireElevation(HttpServletRequest request, HttpServletResponse response)
             throws IOException {
+        // Never let an external agent token satisfy a developer-elevation check
+        // (AuthFilter#elevationSatisfied passes agents through by design).
+        if (AuthFilter.isAgent(request)) {
+            JsonObject o = new JsonObject();
+            o.addProperty("error", "agent_scope_denied: 应急 Agent 的开关只能由开发者在浏览器中操作");
+            response.setStatus(HttpServletResponse.SC_FORBIDDEN);
+            response.setContentType("application/json;charset=utf-8");
+            response.getWriter().write(GSON.toJson(o));
+            return false;
+        }
         if (!RequestSecurity.isSecure(request, tlsActive.getAsBoolean(), config)) {
             JsonObject o = new JsonObject();
             o.addProperty("error", "tls_required: 开发者密码仅支持在 HTTPS 下验证");

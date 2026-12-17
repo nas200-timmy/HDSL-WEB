@@ -340,11 +340,11 @@ export default function App() {
             <Route path="settings" element={<StudioSettingsPage />} />
             <Route path="logs" element={<StudioLogsPage />} />
           </Route>
-          {/* 应急 Agent：独立整页。/rescue 是面板侧管理页（状态/日志/检查点/设置），
-              /rescue/chat 是新标签页打开的实例 Agent 网页（专心对话与审批）。 */}
-          <Route path="/rescue" element={<RescueManagePage />} />
+          {/* /rescue/chat 是新标签页打开的独立实例 Agent 网页（专心对话与审批）；
+              /rescue 是面板内嵌的实例管理页（套面板 Decorator，统一返回品牌实例）。 */}
           <Route path="/rescue/chat" element={<RescueChatPage />} />
           <Route element={<Shell />}>
+            <Route path="/rescue" element={<RescueManagePage />} />
             <Route path="/" element={<MainPage />} />
             <Route path="/instances" element={<InstancesPage />} />
             <Route path="/instances/new" element={<NewInstancePage />} />

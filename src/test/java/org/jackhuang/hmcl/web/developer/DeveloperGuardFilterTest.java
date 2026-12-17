@@ -114,4 +114,54 @@ class DeveloperGuardFilterTest {
         // Static assets are not under /api and not under /i: the panel still loads.
         assertFalse(DeveloperGuardFilter.blockedByEmergency("/", "GET"));
     }
+
+    @Test
+    void rescueAgentIsPolicedAtEveryGuardScope() {
+        // OFF changes nothing.
+        assertFalse(DeveloperGuardFilter.gated(DeveloperGuardScope.OFF, "/rescue/chat", "GET"));
+        assertFalse(DeveloperGuardFilter.gated(DeveloperGuardScope.OFF, "/api/rescue/start", "POST"));
+
+        // Even the basic PROXY scope must gate the rescue agent's web page.
+        assertTrue(DeveloperGuardFilter.gated(DeveloperGuardScope.PROXY, "/rescue/chat", "GET"));
+        // The management page itself is not the instance web page; its writes are gated at INSTANCE.
+        assertFalse(DeveloperGuardFilter.gated(DeveloperGuardScope.PROXY, "/rescue", "GET"));
+        assertFalse(DeveloperGuardFilter.gated(DeveloperGuardScope.PROXY, "/api/rescue/start", "POST"));
+
+        // INSTANCE gates every mutating rescue route (start/stop/policy/messages/approvals/restore).
+        assertTrue(DeveloperGuardFilter.gated(DeveloperGuardScope.INSTANCE, "/rescue/chat", "GET"));
+        assertTrue(DeveloperGuardFilter.gated(DeveloperGuardScope.INSTANCE, "/api/rescue/start", "POST"));
+        assertTrue(DeveloperGuardFilter.gated(DeveloperGuardScope.INSTANCE, "/api/rescue/stop", "POST"));
+        assertTrue(DeveloperGuardFilter.gated(DeveloperGuardScope.INSTANCE, "/api/rescue/policy", "PUT"));
+        assertTrue(DeveloperGuardFilter.gated(DeveloperGuardScope.INSTANCE, "/api/rescue/sessions/abc/messages", "POST"));
+        assertTrue(DeveloperGuardFilter.gated(DeveloperGuardScope.INSTANCE, "/api/rescue/sessions/abc/approval", "POST"));
+        assertTrue(DeveloperGuardFilter.gated(DeveloperGuardScope.INSTANCE, "/api/rescue/checkpoints/restore", "POST"));
+        // Read-only status stays open so the instance list can render its badge.
+        assertFalse(DeveloperGuardFilter.gated(DeveloperGuardScope.INSTANCE, "/api/rescue/status", "GET"));
+
+        // ALL gates rescue reads too.
+        assertTrue(DeveloperGuardFilter.gated(DeveloperGuardScope.ALL, "/api/rescue/status", "GET"));
+        assertTrue(DeveloperGuardFilter.gated(DeveloperGuardScope.ALL, "/api/rescue/sessions/abc/stream", "GET"));
+    }
+
+    @Test
+    void emergencyStopFreezesTheRescueAgent() {
+        assertTrue(DeveloperGuardFilter.blockedByEmergency("/rescue/chat", "GET"));
+        assertTrue(DeveloperGuardFilter.blockedByEmergency("/api/rescue/start", "POST"));
+        assertTrue(DeveloperGuardFilter.blockedByEmergency("/api/rescue/sessions/abc/messages", "POST"));
+        assertFalse(DeveloperGuardFilter.blockedByEmergency("/api/rescue/status", "GET"));
+        assertFalse(DeveloperGuardFilter.blockedByEmergency("/rescue", "GET"));
+    }
+
+    @Test
+    void externalAgentTokensAreClosedToTheRescueAgent() {
+        // Even a fully-scoped external agent token can never drive the rescue
+        // agent or flip its developer-mode switch.
+        assertTrue(AgentScopes.forbidden("GET", "/api/rescue/status"));
+        assertTrue(AgentScopes.forbidden("GET", "/api/rescue/bootstrap"));
+        assertTrue(AgentScopes.forbidden("GET", "/api/rescue/sessions/abc"));
+        assertTrue(AgentScopes.forbidden("POST", "/api/rescue/start"));
+        assertTrue(AgentScopes.forbidden("PUT", "/api/rescue/policy"));
+        assertTrue(AgentScopes.forbidden("POST", "/api/rescue/sessions/abc/messages"));
+        assertTrue(AgentScopes.forbidden("POST", "/api/rescue/"));
+    }
 }

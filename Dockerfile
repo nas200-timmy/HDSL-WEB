@@ -111,6 +111,12 @@ COPY gradlew ./
 COPY gradle ./gradle
 COPY settings.gradle.kts build.gradle.kts ./
 COPY src ./src
+# The built-in last-resort agent (Rescue) is a pure-Java subproject declared in
+# settings.gradle.kts (`include("rescue")`) and merged into the same shadowJar
+# via `implementation(project(":rescue"))`. Without this COPY the container
+# build fails at configuration time because the `rescue` project has no build
+# file or sources.
+COPY rescue ./rescue
 # The first-party terminals ship as npm tarballs packed from `plugins/` by the
 # `packageFirstPartyPlugins` task that shadowJar depends on. Without this COPY
 # the task has no input, the index comes out empty and the jar quietly has no
