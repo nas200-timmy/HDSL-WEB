@@ -7,6 +7,8 @@ import { withBase } from "../base";
 import { isTuiBrand } from "../brandKind";
 import { AdminCredentialsDialog } from "../components/AdminCredentialsDialog";
 import { CollapsibleNote } from "../components/CollapsibleNote";
+import { RescueBrandPanel } from "../rescue/RescueBrandPanel";
+import { rescueApi, type RescueStatus } from "../rescue/rescueApi";
 import { ConfirmDialog, Dialog } from "../components/Dialog";
 import { BrandIcon } from "../components/BrandIcon";
 import { HermesEndpointBar } from "../components/HermesEndpointBar";
@@ -258,13 +260,16 @@ function sleep(ms: number): Promise<void> {
  * 默认折叠成一行摘要）→ 实例卡（吃掉剩余高度、卡内滚动）。
  * 实例状态一律只读 store.external（唯一状态源），本视图只负责触发 refreshExternal()。
  */
+/// 品牌页签的键：常规品牌，或开发者模式开启后追加的「应急 Agent」（面板原生单实例）。
+export type BrandViewKey = BrandKey | "rescue";
+
 export function BrandsView({
   brand,
   onSelect,
 }: {
-  brand: BrandKey;
+  brand: BrandViewKey;
   /** 换品牌：由调用方写进查询串（视图自己不碰路由） */
-  onSelect: (brand: BrandKey) => void;
+  onSelect: (brand: BrandViewKey) => void;
 }) {
   const s = useAppState();
   // 窄屏页签用短名（去掉「（实验）」）：五个品牌全带后缀时一行放不下，
@@ -273,9 +278,23 @@ export function BrandsView({
   const [capabilities, setCapabilities] = useState<
     Record<string, { installable: boolean; reason?: string }>
   >({});
+  const [rescueStatus, setRescueStatus] = useState<RescueStatus | null>(null);
 
   useEffect(() => {
     void refreshExternal();
+  }, []);
+
+  useEffect(() => {
+    let alive = true;
+    rescueApi
+      .status()
+      .then((st) => {
+        if (alive) setRescueStatus(st);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
   }, []);
 
   useEffect(() => {
@@ -297,7 +316,9 @@ export function BrandsView({
     };
   }, []);
 
-  const warning = I18N["dsh.brand.thirdparty.warning"].replace("%s", BRAND_TITLE[brand]);
+  const warning = brand === "rescue"
+    ? "应急 Agent · 面板最后手段，权限过大"
+    : I18N["dsh.brand.thirdparty.warning"].replace("%s", BRAND_TITLE[brand]);
 
   const renderBrandTab = (k: BrandKey) => {
     const count = s.external.filter((e) => e.brand === k).length;
@@ -332,11 +353,39 @@ export function BrandsView({
     );
   };
 
+  const renderRescueTab = () => {
+    if (!rescueStatus?.enabled) return null;
+    const active = brand === "rescue";
+    return (
+      <button
+        key="rescue"
+        className="tool-btn ripple-host"
+        title="面板最后手段，权限过大，不建议日常使用"
+        style={
+          active
+            ? { background: "var(--monet-secondary-container)", color: "var(--monet-on-secondary-container)" }
+            : undefined
+        }
+        onClick={() => onSelect("rescue")}
+      >
+        <span style={{ color: "#d97706" }}>⚕</span>
+        应急 Agent
+        <span className="tag plain" style={{ marginLeft: mobile ? 2 : 4 }}>
+          原生
+        </span>
+        <span className="tag plain" style={{ marginLeft: mobile ? 2 : 4 }}>
+          1
+        </span>
+      </button>
+    );
+  };
+
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: mobile ? 6 : 8, flex: 1, minHeight: 0 }}>
       {/* 品牌页签行：带实例数（0 个就不显示标签），换页签只换下面这块内容 */}
       <div className="card toolbar-row brand-tabs" style={{ flexShrink: 0 }}>
         {BRAND_KEYS.map(renderBrandTab)}
+        {renderRescueTab()}
       </div>
 
       {/* key=品牌：换品牌即重挂载（表单、折叠态、进场动画都跟着重置） */}
@@ -353,7 +402,13 @@ export function BrandsView({
         }}
       >
         {/* 移动端长警示收成一行 + 详情展开（CollapsibleNote 内部分支），桌面端原样 */}
-        {brand === "studio" ? (
+        {brand === "rescue" ? (
+          <div className="hint warning" style={{ flexShrink: 0, display: "grid", gap: 4 }}>
+            <CollapsibleNote summary={<span>应急 Agent · 面板最后手段，不可以经常日常使用。权限过大，请确认你明白自己在做什么。</span>}>
+              <span>应急 Agent 是面板原生单实例（半独立），不是第三方工具，也不能新建或删除。它可以直接读写面板工作区、执行命令、修复实例与目录属主；面板进程与运行中的 jar 受硬保护不可杀，但你仍需对每一次批准与命令负责。</span>
+            </CollapsibleNote>
+          </div>
+        ) : brand === "studio" ? (
           // Studio 是面板自己的功能，不是第三方工具：这里说清数据、账户与 key 的归属。
           <div className="hint" style={{ flexShrink: 0, display: "grid", gap: 4 }}>
             <CollapsibleNote summary={<span>HDSL Studio · 面板自带的美术生产台</span>}>
@@ -372,7 +427,13 @@ export function BrandsView({
           </div>
         )}
 
-        {brand === "zcode" ? (
+        {brand === "rescue" ? (
+          rescueStatus ? (
+            <RescueBrandPanel status={rescueStatus} onStatusChange={setRescueStatus} />
+          ) : (
+            <div className="card" style={{ padding: 16 }}>正在读取应急 Agent 状态…</div>
+          )
+        ) : brand === "zcode" ? (
           <>
             <ZcodeVersionsCard />
             <ZcodeSection />

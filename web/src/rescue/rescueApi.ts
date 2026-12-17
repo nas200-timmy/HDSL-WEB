@@ -119,6 +119,19 @@ function jsonInit(method: string, body: unknown): RequestInit {
   return { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
 }
 
+export interface RescueOverview {
+  status: RescueStatus;
+  statusText: string;
+  launchLog: string;
+}
+
+export interface RescueCheckpoint {
+  backupName: string;
+  originalPath?: string;
+  size: number;
+  modifiedAt: number;
+}
+
 export const rescueApi = {
   status: () => request<RescueStatus>("/api/rescue/status"),
   start: (acknowledge: boolean) =>
@@ -126,6 +139,10 @@ export const rescueApi = {
   stop: () => request<RescueStatus>("/api/rescue/stop", jsonInit("POST", {})),
   setPolicy: (enabled: boolean) =>
     request<RescueStatus>("/api/rescue/policy", jsonInit("PUT", { enabled })),
+  overview: () => request<RescueOverview>("/api/rescue/overview"),
+  checkpoints: () => request<{ checkpoints: RescueCheckpoint[] }>("/api/rescue/checkpoints"),
+  restoreCheckpoint: (file: string) =>
+    request<{ restored: string }>("/api/rescue/checkpoints/restore", jsonInit("POST", { file })),
   bootstrap: () => request<RescueBootstrap>("/api/rescue/bootstrap"),
   listSessions: () => request<{ sessions: RescueSessionItem[] }>("/api/rescue/sessions"),
   createSession: (title: string, connectionId: string, model: string | null, permissionMode: string) =>
@@ -137,6 +154,8 @@ export const rescueApi = {
     request<{ started: boolean }>(`/api/rescue/sessions/${encodeURIComponent(id)}/messages`, jsonInit("POST", { text })),
   cancel: (id: string) =>
     request<{ ok: boolean }>(`/api/rescue/sessions/${encodeURIComponent(id)}/cancel`, jsonInit("POST", {})),
+  setMode: (id: string, mode: string) =>
+    request<RescueSession>(`/api/rescue/sessions/${encodeURIComponent(id)}/mode`, jsonInit("POST", { mode })),
   approve: (id: string, approvalId: string, choice: string, reason?: string) =>
     request<{ resolved: boolean }>(
       `/api/rescue/sessions/${encodeURIComponent(id)}/approval`,

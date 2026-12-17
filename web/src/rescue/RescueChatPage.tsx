@@ -1,10 +1,13 @@
 /*
- * Rescue（应急修复）页面：面板的最后手段 Agent。
+ * 应急 Agent 实例网页（/rescue/chat，新标签页打开，独立整页）：
  *
- * 外壳沿用面板风格；对话区是 Kimi Code / Pi 式的极简事件流（工具默认折叠成
- * 一行）；底部审批条把完整命令 / diff 摆在四个动作按钮上方。
+ * 专心干 Agent 的活——对话时间线、流式回复、工具卡片折叠、底部四态审批卡。
+ * 面板级的监控、日志、检查点回滚、开发者授权都放在 /rescue 管理页；这里只保留
+ * 轻量的会话级设置（当前会话的权限模式切换、停止回合、新建会话）。
  */
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { SettingsIcon } from "../components/icons";
 import {
   rescueApi,
   subscribeRescueStream,
@@ -14,7 +17,6 @@ import {
   type RescueSessionItem,
   type RescueStatus,
 } from "./rescueApi";
-import { RescueInstanceCard } from "./RescueInstanceCard";
 import "./rescue.css";
 
 type ToolStatus = "running" | "done" | "error" | "rejected";
@@ -28,8 +30,10 @@ type TimelineItem =
 let keySeq = 0;
 const nextKey = () => `k${++keySeq}`;
 
-export default function RescuePage() {
+export function RescueChatPage() {
+  const nav = useNavigate();
   const [bootstrap, setBootstrap] = useState<RescueBootstrap | null>(null);
+  const [status, setStatus] = useState<RescueStatus | null>(null);
   const [sessions, setSessions] = useState<RescueSessionItem[]>([]);
   const [current, setCurrent] = useState<RescueSession | null>(null);
   const [timeline, setTimeline] = useState<TimelineItem[]>([]);
@@ -38,18 +42,17 @@ export default function RescuePage() {
   const [showNew, setShowNew] = useState(false);
   const [approval, setApproval] = useState<RescueEvent | null>(null);
   const [rejectReason, setRejectReason] = useState("");
-  const [status, setStatus] = useState<RescueStatus | null>(null);
   const stopRef = useRef<(() => void) | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
 
-  // 初始加载：连接列表 + 会话列表 + 实例运行状态。
+  // 初始加载：状态 + 账户 + 会话列表。
   useEffect(() => {
     rescueApi
       .bootstrap()
       .then((b) => {
         setBootstrap(b);
-        setSessions(b.sessions);
         setStatus(b.status);
+        setSessions(b.sessions);
       })
       .catch((e) => setError(e instanceof Error ? e.message : "加载失败"));
   }, []);
@@ -57,22 +60,6 @@ export default function RescuePage() {
   const scrollBottom = useCallback(() => {
     requestAnimationFrame(() => bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" }));
   }, []);
-
-  // 订阅当前会话的 SSE 事件流（仅在实例运行中订阅）。
-  useEffect(() => {
-    if (!current || !status?.running) return;
-    const id = current.id;
-    stopRef.current?.();
-    const stop = subscribeRescueStream(id, (event) => {
-      handleEvent(event);
-    });
-    stopRef.current = stop;
-    return () => {
-      stop();
-      stopRef.current = null;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [current?.id]);
 
   const handleEvent = useCallback(
     (event: RescueEvent) => {
@@ -127,7 +114,18 @@ export default function RescuePage() {
     [scrollBottom],
   );
 
-  // 打开一个会话：拉历史并转为时间线。
+  // 订阅当前会话 SSE（仅在实例运行中）。
+  useEffect(() => {
+    if (!current || !status?.running) return;
+    const id = current.id;
+    stopRef.current?.();
+    stopRef.current = subscribeRescueStream(id, handleEvent);
+    return () => {
+      stopRef.current?.();
+      stopRef.current = null;
+    };
+  }, [current?.id, status?.running, handleEvent]);
+
   const openSession = useCallback(
     async (id: string) => {
       setError(null);
@@ -145,10 +143,7 @@ export default function RescuePage() {
   );
 
   const createSession = async (title: string, connectionId: string, model: string | null, mode: string) => {
-    if (!status?.running) {
-      setError("应急 Agent 未启动，请先点击「启动」");
-      return;
-    }
+    if (!status?.running) return;
     try {
       const session = await rescueApi.createSession(title, connectionId, model, mode);
       setShowNew(false);
@@ -166,7 +161,7 @@ export default function RescuePage() {
 
   const send = () => {
     const text = input.trim();
-    if (!text || !current || current.running) return;
+    if (!text || !current || current.running || !status?.running) return;
     setTimeline((prev) => [...prev, { key: nextKey(), kind: "user", text }]);
     setInput("");
     setCurrent((c) => (c ? { ...c, running: true } : c));
@@ -179,14 +174,17 @@ export default function RescuePage() {
       });
   };
 
-  const approve = (choice: string) => {
-    if (!current || !approval?.approvalId) return;
-    const reason = choice === "reject_with_reason" ? rejectReason : undefined;
-    rescueApi
-      .approve(current.id, approval.approvalId, choice, reason)
-      .then(() => setApproval(null))
-      .catch((e) => setError(e instanceof Error ? e.message : "提交审批失败"));
-  };
+  const approve = useCallback(
+    (choice: string) => {
+      if (!current || !approval?.approvalId) return;
+      const reason = choice === "reject_with_reason" ? rejectReason : undefined;
+      rescueApi
+        .approve(current.id, approval.approvalId, choice, reason)
+        .then(() => setApproval(null))
+        .catch((e) => setError(e instanceof Error ? e.message : "提交审批失败"));
+    },
+    [approval?.approvalId, current, rejectReason],
+  );
 
   // 键盘审批：1 同意一次 / 2 本会话 / 3 拒绝 / 4 拒绝并说明。
   useEffect(() => {
@@ -195,14 +193,20 @@ export default function RescuePage() {
       if (e.key === "1") approve("once");
       else if (e.key === "2") approve("session");
       else if (e.key === "3") approve("reject");
-      else if (e.key === "4") {
-        document.getElementById("rescue-reject-reason")?.focus();
-      } else if (e.key === "Escape") approve("reject");
+      else if (e.key === "4") document.getElementById("rescue-reject-reason")?.focus();
+      else if (e.key === "Escape") approve("reject");
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [approval, rejectReason, current?.id]);
+  }, [approval, approve]);
+
+  const switchMode = (mode: string) => {
+    if (!current) return;
+    rescueApi
+      .setMode(current.id, mode)
+      .then((updated) => setCurrent((c) => (c ? { ...c, permissionMode: updated.permissionMode ?? mode } : c)))
+      .catch((e) => setError(e instanceof Error ? e.message : "切换模式失败"));
+  };
 
   const deleteSession = async (id: string) => {
     try {
@@ -218,163 +222,167 @@ export default function RescuePage() {
   };
 
   return (
-    <div className="rescue-page">
-      <aside className="rescue-side">
-        <div className="rescue-side-head">
-          <span className="rescue-side-title">应急修复</span>
-          <button
-            className="rescue-new-btn"
-            disabled={!status?.running}
-            title={status?.running ? "新建会话" : "请先在右侧启动应急 Agent"}
-            onClick={() => setShowNew((v) => !v)}
+    <div className="rescue-manage-root">
+      <header className="titlebar">
+        <span className="titlebar-title">应急 Agent</span>
+        <span className="tag plain" style={{ marginLeft: 8, background: "#fef3c7", color: "#92400e", fontSize: 11 }}>
+          面板最后手段 · 权限过大
+        </span>
+        <span className={`tag ${status?.running ? "running" : "plain"}`} style={{ marginLeft: 6 }}>
+          {status?.running ? "运行中" : "已停止"}
+        </span>
+        <span className="spacer" />
+        {current && (
+          <select
+            className="input"
+            style={{ width: "auto", height: 32, fontSize: 12 }}
+            value={current.permissionMode}
+            onChange={(e) => switchMode(e.target.value)}
+            title="当前会话权限模式"
           >
-            + 新会话
-          </button>
-        </div>
-
-        {showNew && bootstrap && (
-          <NewSessionForm
-            bootstrap={bootstrap}
-            onCancel={() => setShowNew(false)}
-            onCreate={createSession}
-          />
+            <option value="ask">Ask（逐项审批）</option>
+            <option value="auto_edit">Auto Edit（编辑自动）</option>
+            <option value="yolo">YOLO（常规自动）</option>
+          </select>
         )}
+        {current?.running && (
+          <button
+            className="btn btn-outline ripple-host"
+            onClick={() => void rescueApi.cancel(current.id)}
+          >
+            停止回合
+          </button>
+        )}
+        <button
+          className="btn btn-outline ripple-host"
+          title="返回实例管理页（状态 / 日志 / 检查点 / 设置）"
+          onClick={() => nav("/rescue")}
+        >
+          <SettingsIcon size={15} /> 管理
+        </button>
+      </header>
 
-        <div className="rescue-session-list">
-          {sessions.length === 0 && <div className="rescue-empty-side">还没有会话，点「新会话」开始</div>}
-          {sessions.map((s) => (
-            <div
-              key={s.id}
-              className={`rescue-session-item${current?.id === s.id ? " active" : ""}`}
-              onClick={() => void openSession(s.id)}
-            >
-              <div className="rescue-session-title">
-                {s.title}
-                {current?.id === s.id && current.running && <span className="rescue-running-dot" />}
-              </div>
-              <div className="rescue-session-model">{s.model}</div>
-              <button
-                className="rescue-session-del"
-                title="删除会话"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  void deleteSession(s.id);
-                }}
-              >
-                ×
+      <div className="rescue-page" style={{ flex: 1, minHeight: 0 }}>
+        {status && !status.running ? (
+          <main className="rescue-main">
+            <div className="rescue-not-running">
+              <div className="rescue-placeholder-icon">⚕</div>
+              <div className="rescue-placeholder-title">应急 Agent 未启动</div>
+              <p className="rescue-not-running-warn">
+                面板最后手段，不可以经常日常使用。权限过大，请确认你明白自己在做什么。
+              </p>
+              <p className="rescue-placeholder-sub">
+                实例当前处于停止状态，无法发起对话。请到实例管理页启动应急 Agent，启动后回到本页即可使用。
+              </p>
+              <button className="btn btn-raised ripple-host" onClick={() => nav("/rescue")}>
+                前往管理页启动
               </button>
             </div>
-          ))}
-        </div>
-      </aside>
-
-      <main className="rescue-main">
-        {status && !status.running ? (
-          <div className="rescue-not-running">
-            <div className="rescue-placeholder-icon">⚕</div>
-            <div className="rescue-placeholder-title">
-              {status.enabled ? "应急 Agent 已停止" : "应急 Agent 未启用"}
-            </div>
-            <p className="rescue-not-running-warn">
-              面板最后手段，不可以经常日常使用。权限过大，请确认你明白自己在做什么。
-            </p>
-            <div style={{ width: "100%", maxWidth: 760, margin: "8px 0 16px" }}>
-              <RescueInstanceCard status={status} onStatusChange={setStatus} showOpenButton={false} />
-            </div>
-            <div className="rescue-placeholder-sub">
-              {status.enabled
-                ? "实例当前处于停止状态。启动后才能发起对话与维修；停止期间可以浏览历史会话，但不能发送新指令。"
-                : "请先在「设置 → 开发者模式」中打开「应急 Agent」开关，再启动实例。"}
-            </div>
-          </div>
-        ) : !current ? (
-          <div className="rescue-placeholder">
-            <div className="rescue-placeholder-icon">⚕</div>
-            <div className="rescue-placeholder-title">应急修复 Agent</div>
-            <div className="rescue-placeholder-sub">
-              面板内置的最后手段：查日志、看面板状态、修实例、改配置。
-              <br />
-              选择一个会话，或新建一个开始。
-            </div>
-          </div>
+          </main>
         ) : (
           <>
-            <div className="rescue-toolbar">
-              <span className="rescue-toolbar-model">{current.title}</span>
-              <span className="rescue-toolbar-meta">{current.model}</span>
-              <span className={`rescue-toolbar-mode mode-${current.permissionMode}`}>
-                {modeLabel(current.permissionMode)}
-              </span>
-              {current.elevated && <span className="rescue-toolbar-elevated">已提权</span>}
-              <button
-                className="rescue-toolbar-cancel"
-                disabled={!current.running}
-                onClick={() => void rescueApi.cancel(current.id)}
-              >
-                停止
-              </button>
-              <button
-                className="rescue-toolbar-cancel"
-                title="停止应急 Agent 实例"
-                onClick={() =>
-                  void rescueApi.stop().then((next) => {
-                    setStatus(next);
-                    setCurrent((c) => (c ? { ...c, running: false } : c));
-                  })
-                }
-              >
-                停止实例
-              </button>
-            </div>
-
-            {current.elevated !== true && (
-              <ElevateBar sessionId={current.id} onElevated={(until) => setCurrent((c) => (c ? { ...c, elevated: true, elevatedUntil: until } : c))} />
-            )}
-
-            <div className="rescue-timeline">
-              {timeline.length === 0 && (
-                <div className="rescue-empty-timeline">
-                  输入你的第一个指令，例如「看下 Pi 实例为什么起不来」或「列出 panel_status」。
-                </div>
+            <aside className="rescue-side">
+              <div className="rescue-side-head">
+                <span className="rescue-side-title">会话</span>
+                <button className="rescue-new-btn" onClick={() => setShowNew((v) => !v)}>
+                  + 新会话
+                </button>
+              </div>
+              {showNew && bootstrap && (
+                <NewSessionForm
+                  bootstrap={bootstrap}
+                  onCancel={() => setShowNew(false)}
+                  onCreate={createSession}
+                />
               )}
-              {timeline.map((item) => (
-                <TimelineRow key={item.key} item={item} />
-              ))}
-              <div ref={bottomRef} />
-            </div>
+              <div className="rescue-session-list">
+                {sessions.length === 0 && <div className="rescue-empty-side">还没有会话，点「新会话」开始</div>}
+                {sessions.map((s) => (
+                  <div
+                    key={s.id}
+                    className={`rescue-session-item${current?.id === s.id ? " active" : ""}`}
+                    onClick={() => void openSession(s.id)}
+                  >
+                    <div className="rescue-session-title">
+                      {s.title}
+                      {current?.id === s.id && current.running && <span className="rescue-running-dot" />}
+                    </div>
+                    <div className="rescue-session-model">{s.model}</div>
+                    <button
+                      className="rescue-session-del"
+                      title="删除会话"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void deleteSession(s.id);
+                      }}
+                    >
+                      ×
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </aside>
 
-            {approval && (
-              <ApprovalCard
-                approval={approval}
-                rejectReason={rejectReason}
-                onReasonChange={setRejectReason}
-                onApprove={approve}
-              />
-            )}
+            <main className="rescue-main">
+              {!current ? (
+                <div className="rescue-placeholder">
+                  <div className="rescue-placeholder-icon">⚕</div>
+                  <div className="rescue-placeholder-title">应急修复 Agent</div>
+                  <div className="rescue-placeholder-sub">
+                    查日志、看面板状态、修实例、改配置。
+                    <br />
+                    选择一个会话，或新建一个开始。
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <div className="rescue-timeline">
+                    {timeline.length === 0 && (
+                      <div className="rescue-empty-timeline">
+                        输入你的第一个指令，例如「看下 Pi 实例为什么起不来」或「列出 panel_status」。
+                      </div>
+                    )}
+                    {timeline.map((item) => (
+                      <TimelineRow key={item.key} item={item} />
+                    ))}
+                    <div ref={bottomRef} />
+                  </div>
 
-            <div className="rescue-input-row">
-              <textarea
-                className="rescue-input"
-                placeholder={current.running ? "正在执行…（Esc 可停止）" : "输入指令，Enter 发送，Shift+Enter 换行"}
-                value={input}
-                disabled={current.running}
-                onChange={(e) => setInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.shiftKey) {
-                    e.preventDefault();
-                    send();
-                  }
-                }}
-                rows={2}
-              />
-              <button className="rescue-send" disabled={!input.trim() || current.running} onClick={send}>
-                发送
-              </button>
-            </div>
+                  {approval && (
+                    <ApprovalCard
+                      approval={approval}
+                      rejectReason={rejectReason}
+                      onReasonChange={setRejectReason}
+                      onApprove={approve}
+                    />
+                  )}
+
+                  <div className="rescue-input-row">
+                    <textarea
+                      className="rescue-input"
+                      placeholder={current.running ? "正在执行…" : "输入指令，Enter 发送，Shift+Enter 换行"}
+                      value={input}
+                      disabled={current.running}
+                      onChange={(e) => setInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && !e.shiftKey) {
+                          e.preventDefault();
+                          send();
+                        }
+                      }}
+                      rows={2}
+                    />
+                    <button className="rescue-send" disabled={!input.trim() || current.running} onClick={send}>
+                      发送
+                    </button>
+                  </div>
+                </>
+              )}
+              {error && <div className="rescue-error">{error}</div>}
+            </main>
           </>
         )}
-        {error && <div className="rescue-error">{error}</div>}
-      </main>
+      </div>
     </div>
   );
 }
@@ -449,49 +457,6 @@ function NewSessionForm({
           创建
         </button>
       </div>
-    </div>
-  );
-}
-
-function ElevateBar({ sessionId, onElevated }: { sessionId: string; onElevated: (until: number) => void }) {
-  const [password, setPassword] = useState("");
-  const [message, setMessage] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-
-  const elevate = async () => {
-    if (!password || busy) return;
-    setBusy(true);
-    setMessage(null);
-    try {
-      const res = await rescueApi.elevate(sessionId, password);
-      if (res.elevated && res.until) {
-        setPassword("");
-        onElevated(res.until);
-      } else {
-        setMessage(res.error ?? "提权失败");
-      }
-    } catch (e) {
-      setMessage(e instanceof Error ? e.message : "提权失败");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <div className="rescue-elevate-bar">
-      <span className="rescue-elevate-text">实例管理与 MC 维护需要开发者授权</span>
-      <input
-        type="password"
-        className="rescue-elevate-input"
-        placeholder="开发者密码"
-        value={password}
-        onChange={(e) => setPassword(e.target.value)}
-        onKeyDown={(e) => e.key === "Enter" && void elevate()}
-      />
-      <button className="rescue-elevate-btn" disabled={!password || busy} onClick={() => void elevate()}>
-        授权
-      </button>
-      {message && <span className="rescue-elevate-err">{message}</span>}
     </div>
   );
 }
@@ -616,17 +581,6 @@ function appendAssistantDelta(prev: TimelineItem[], delta: string): TimelineItem
     return [...prev.slice(0, -1), { ...last, text: last.text + delta }];
   }
   return [...prev, { key: nextKey(), kind: "assistant", text: delta }];
-}
-
-function modeLabel(mode: string): string {
-  switch (mode) {
-    case "auto_edit":
-      return "Auto Edit";
-    case "yolo":
-      return "YOLO";
-    default:
-      return "Ask";
-  }
 }
 
 function riskLabel(risk?: string): string {

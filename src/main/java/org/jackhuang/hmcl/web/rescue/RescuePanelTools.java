@@ -50,6 +50,18 @@ public final class RescuePanelTools {
                 .register(new InstanceActionTool());
     }
 
+    /// The panel status report, shared by the `panel_status` tool and the
+    /// overview API of the standalone management page.
+    public String panelStatusText() {
+        return new PanelStatusTool().execute(new JsonObject(), null);
+    }
+
+    /// The tail of `<data>/rescue/launch.log` (start/stop history).
+    public String launchLogTail(int lines) {
+        String text = tail(dataDir.resolve("rescue/launch.log"), lines, null);
+        return text == null || text.isBlank() ? "(还没有启动或停止记录)" : text;
+    }
+
     // ------------------------------------------------------------- helpers
 
     private static String run(String... command) {

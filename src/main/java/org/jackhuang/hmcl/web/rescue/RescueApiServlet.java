@@ -66,6 +66,32 @@ public final class RescueApiServlet extends HttpServlet {
                 send(resp, service.status());
                 return;
             }
+            if (path.equals("/overview")) {
+                RescuePanelTools panelTools = new RescuePanelTools(service.dataDir());
+                JsonObject out = new JsonObject();
+                out.add("status", service.status());
+                out.addProperty("statusText", panelTools.panelStatusText());
+                out.addProperty("launchLog", panelTools.launchLogTail(80));
+                send(resp, out);
+                return;
+            }
+            if (path.equals("/checkpoints")) {
+                JsonObject out = new JsonObject();
+                JsonArray list = new JsonArray();
+                for (var entry : org.hdsl.rescue.tool.Checkpoints.list(service.workspace())) {
+                    JsonObject o = new JsonObject();
+                    o.addProperty("backupName", entry.backupName());
+                    if (entry.originalPath() != null) {
+                        o.addProperty("originalPath", entry.originalPath());
+                    }
+                    o.addProperty("size", entry.size());
+                    o.addProperty("modifiedAt", entry.modifiedAt());
+                    list.add(o);
+                }
+                out.add("checkpoints", list);
+                send(resp, out);
+                return;
+            }
             if (path.equals("/bootstrap") || path.equals("/")) {
                 JsonObject out = new JsonObject();
                 out.add("connections", connections());
@@ -130,6 +156,18 @@ public final class RescueApiServlet extends HttpServlet {
                 send(resp, service.status());
                 return;
             }
+            if (path.equals("/checkpoints/restore")) {
+                if (!service.isRunning()) {
+                    throw new IllegalStateException("rescue_not_running: 请先启动应急 Agent 再执行回滚");
+                }
+                JsonObject body = body(req);
+                var restored = org.hdsl.rescue.tool.Checkpoints.restore(
+                        service.workspace(), require(body, "file"));
+                JsonObject out = new JsonObject();
+                out.addProperty("restored", restored.toString());
+                send(resp, out);
+                return;
+            }
             if (path.equals("/sessions")) {
                 JsonObject body = body(req);
                 JsonObject session = service.createSession(
@@ -154,6 +192,11 @@ public final class RescueApiServlet extends HttpServlet {
                     case "cancel" -> {
                         service.cancel(id);
                         send(resp, ok());
+                    }
+                    case "mode" -> {
+                        service.setPermissionMode(id, require(body, "mode"));
+                        JsonObject session = service.openSession(id);
+                        send(resp, session != null ? session : ok());
                     }
                     case "approval" -> {
                         boolean resolved = service.resolveApproval(id,

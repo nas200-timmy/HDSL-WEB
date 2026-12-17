@@ -33,7 +33,7 @@ import {
   fallbackTuiBrand,
   isBrandKey,
   isTuiBrandKey,
-  type BrandKey,
+  type BrandViewKey,
 } from "../components/BrandsView";
 import {
   INSTANCE_NAV_ORDER,
@@ -42,8 +42,6 @@ import {
   type InstanceNavGroupId,
 } from "../brandGroups";
 import { McInstancesView } from "../components/McInstancesView";
-import { RescueInstanceCard } from "../rescue/RescueInstanceCard";
-import { rescueApi, type RescueStatus } from "../rescue/rescueApi";
 import { I18N } from "../i18n";
 import { refreshMcFeature, useMcFeature } from "../mcFeature";
 import { getSelectedInstanceId, setSelectedInstanceId, useSelectedInstanceId } from "../selection";
@@ -90,10 +88,8 @@ export function InstancesPage() {
   // 各自的全局设置（下载源）。开关在「设置 → 品牌实例 → 第三方核心」。
   const mcThirdView = viewParam === "mc-third";
   const mcThirdEnabled = mcFeature?.thirdParty === true;
-  // 应急 Agent（开发者模式开关控制）：开启后作为面板原生单实例出现在实例列表。
-  const [rescueStatus, setRescueStatus] = useState<RescueStatus | null>(null);
-  const rescueView = viewParam === "rescue" && rescueStatus?.enabled === true;
-  const activeBrand: BrandKey = isBrandKey(brandParam) ? brandParam : fallbackBrand(s.external);
+  // 应急 Agent 作为品牌实例页签行里的一个固定实例（开发者模式开启时出现）。
+  const activeBrand: BrandViewKey = brandParam === "rescue" ? "rescue" : isBrandKey(brandParam) ? brandParam : fallbackBrand(s.external);
   const activeTuiBrand = isTuiBrandKey(brandParam) ? brandParam : fallbackTuiBrand(s.external);
   const activeMediaBrand = isMediaBrandKey(brandParam) ? brandParam : fallbackMediaBrand(s.external);
 
@@ -104,7 +100,7 @@ export function InstancesPage() {
     void refreshExternal().then(() => setExternalLoaded(true));
   }, []);
   useEffect(() => {
-    if (!brandView || !externalLoaded || isBrandKey(brandParam)) return;
+    if (!brandView || !externalLoaded || isBrandKey(brandParam) || brandParam === "rescue") return;
     // 用 getState 读最新快照，别把这个 effect 挂到每次轮询上
     setSearchParams(
       { view: "brands", brand: fallbackBrand(getState().external) },
@@ -126,14 +122,13 @@ export function InstancesPage() {
     );
   }, [mediaView, brandParam, externalLoaded, setSearchParams]);
 
-  const showBrands = (brand: BrandKey) => setSearchParams({ view: "brands", brand });
+  const showBrands = (brand: BrandViewKey) => setSearchParams({ view: "brands", brand });
   const showTuiBrand = (brand: BrandId) => setSearchParams({ view: "tui", brand });
   const showTui = () => setSearchParams({ view: "tui", brand: activeTuiBrand });
   const showMediaBrand = (brand: BrandId) => setSearchParams({ view: "media", brand });
   const showMedia = () => setSearchParams({ view: "media", brand: activeMediaBrand });
   const showMc = () => setSearchParams({ view: "mc" });
   const showMcThird = () => setSearchParams({ view: "mc-third" });
-  const showRescue = () => setSearchParams({ view: "rescue" });
   const showDsh = () => setSearchParams({});
 
   const [query, setQuery] = useState("");
@@ -162,12 +157,6 @@ export function InstancesPage() {
       .catch(() => {
         // 读不到就维持显示：后端仍会拒绝打开，按钮不是那道门
       });
-    rescueApi
-      .status()
-      .then((s) => {
-        if (alive) setRescueStatus(s);
-      })
-      .catch(() => {});
     return () => {
       alive = false;
     };
@@ -226,7 +215,7 @@ export function InstancesPage() {
   };
 
   /// 只有 dsh 实例列表这一层会把 DSH 项点亮；品牌 / TUI / 媒体 / MC / 应急 Agent 各自有自己的选中态。
-  const dshView = !rescueView && !brandView && !tuiView && !mediaView && !mcView && !mcThirdView;
+  const dshView = !brandView && !tuiView && !mediaView && !mcView && !mcThirdView;
 
   /// 子侧栏每一项都按 INSTANCE_NAV_ORDER 的顺序渲染；MC 两项仍受功能开关约束。
   const renderNavItem = (id: InstanceNavGroupId) => {
@@ -341,24 +330,6 @@ export function InstancesPage() {
         {/* 分组顺序来自 brandGroups.INSTANCE_NAV_ORDER，测试直接断言那一份：
             DSH 实例 → 第三方品牌 → 品牌实例 → TUI 品牌实例 → 媒体 / 艺术实例
             → MC 原版服务器实例 → MC 第三方服务器实例。 */}
-        {rescueStatus?.enabled && (
-          <>
-            <div className="side-category">面板原生</div>
-            <button
-              className={`side-item ripple-host${rescueView ? " selected" : ""}`}
-              onClick={showRescue}
-              title="面板最后手段，权限过大，不建议日常使用"
-            >
-              <span className="side-graphic" style={{ color: "#d97706" }}>⚕</span>
-              <span className="side-text">
-                <span className="side-title">应急 Agent</span>
-                <span className="side-subtitle">
-                  {rescueStatus.running ? "运行中 · 最后手段" : "已停止 · 权限过大"}
-                </span>
-              </span>
-            </button>
-          </>
-        )}
         {INSTANCE_NAV_ORDER.map((group) => (
           <Fragment key={group.id}>
             {group.heading && (
@@ -421,24 +392,6 @@ export function InstancesPage() {
           <BrandsView brand={activeBrand} onSelect={showBrands} />
         ) : (
         <>
-        {/* 应急 Agent 面板原生单实例视图 */}
-        {rescueView && rescueStatus ? (
-          <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-            <div className="card toolbar-row">
-              <span style={{ fontSize: 15, fontWeight: 600 }}>应急 Agent</span>
-              <span style={{ fontSize: 12, color: "var(--monet-on-surface-variant)" }}>
-                面板原生 · 半独立 · 全局单实例
-              </span>
-            </div>
-            <RescueInstanceCard status={rescueStatus} onStatusChange={setRescueStatus} />
-            <div className="card" style={{ padding: "10px 14px", fontSize: 12, lineHeight: 1.7, color: "var(--monet-on-surface-variant)" }}>
-              说明：应急 Agent 是面板最后手段，不可以经常日常使用，权限过大，请确认你明白自己在做什么。
-              它随面板生命周期存在（不可删除、不可新建），但必须手动启动才能对话与执行维修；
-              停止后会取消所有进行中的回合。面板重启后实例默认回到「已停止」，需要重新启动。
-            </div>
-          </div>
-        ) : (
-        <>
         {/* 工具栏：刷新/搜索（搜索态整行变输入框） */}
         {searchMode ? (
           <div className="card toolbar-row" style={{ flexWrap: "nowrap" }}>
@@ -490,11 +443,6 @@ export function InstancesPage() {
               {I18N["search"]}
             </button>
           </div>
-        )}
-
-        {/* 应急 Agent（面板原生单实例）置顶卡片：开启开发者模式开关后出现 */}
-        {rescueStatus?.enabled && (
-          <RescueInstanceCard status={rescueStatus} onStatusChange={setRescueStatus} />
         )}
 
         {/* 实例列表 */}
@@ -589,8 +537,6 @@ export function InstancesPage() {
             )}
           </div>
         </div>
-        </>
-        )}
         </>
         )}
       </div>

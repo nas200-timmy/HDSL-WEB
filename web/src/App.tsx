@@ -26,7 +26,8 @@ import { McSeedPreviewPage } from "./pages/McSeedPreviewPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { SetupPage } from "./pages/SetupPage";
 import { TranscodePage } from "./pages/TranscodePage";
-import RescuePage from "./rescue/RescuePage";
+import { RescueManagePage } from "./rescue/RescueManagePage";
+import { RescueChatPage } from "./rescue/RescueChatPage";
 import { StudioPage } from "./studio/StudioPage";
 import StudioCreatePage from "./studio/pages/CreatePage";
 import StudioAssetsPage from "./studio/pages/AssetsPage";
@@ -339,6 +340,10 @@ export default function App() {
             <Route path="settings" element={<StudioSettingsPage />} />
             <Route path="logs" element={<StudioLogsPage />} />
           </Route>
+          {/* 应急 Agent：独立整页。/rescue 是面板侧管理页（状态/日志/检查点/设置），
+              /rescue/chat 是新标签页打开的实例 Agent 网页（专心对话与审批）。 */}
+          <Route path="/rescue" element={<RescueManagePage />} />
+          <Route path="/rescue/chat" element={<RescueChatPage />} />
           <Route element={<Shell />}>
             <Route path="/" element={<MainPage />} />
             <Route path="/instances" element={<InstancesPage />} />
@@ -358,7 +363,6 @@ export default function App() {
             <Route path="/transcode" element={<TranscodePage />} />
             <Route path="/chat" element={<ChatPage />} />
             <Route path="/chat/settings" element={<ChatSettingsPage />} />
-            <Route path="/rescue" element={<RescuePage />} />
             {/* 旧版路径兼容 */}
             <Route path="/packs" element={<Navigate to="/download?tab=modpack" replace />} />
             <Route path="/plugins" element={<Navigate to="/download?tab=plugin" replace />} />

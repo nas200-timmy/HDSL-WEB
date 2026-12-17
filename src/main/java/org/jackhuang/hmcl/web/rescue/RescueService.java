@@ -256,7 +256,7 @@ public final class RescueService {
         // HTTP thread iterates for a bootstrap snapshot, without external locking.
         final List<Message> history = new CopyOnWriteArrayList<>();
         final ModelConnection connection;
-        final PermissionMode mode;
+        volatile PermissionMode mode;
         final ApprovalBroker approvals = new ApprovalBroker();
         final List<java.util.function.Consumer<JsonObject>> subscribers = new CopyOnWriteArrayList<>();
         final AtomicBoolean running = new AtomicBoolean(false);
@@ -471,6 +471,23 @@ public final class RescueService {
     private List<Message> historyView(RescueSession session) {
         synchronized (session.history) {
             return session.history;
+        }
+    }
+
+    /// Switches a session's permission mode mid-conversation (used by the
+    /// lightweight session settings in the standalone agent web page).
+    public void setPermissionMode(String id, String modeName) {
+        RescueSession session = sessions.get(id);
+        if (session == null) {
+            throw new IllegalArgumentException("会话不存在: " + id);
+        }
+        PermissionMode mode = PermissionMode.parse(modeName, session.mode);
+        session.mode = mode;
+        session.permissionModeId = mode.id();
+        try {
+            store.append(id, event("permission_mode", "mode", mode.id()));
+        } catch (IOException e) {
+            LOG.warning("Could not persist rescue mode change for " + id + ": " + e.getMessage());
         }
     }
 
