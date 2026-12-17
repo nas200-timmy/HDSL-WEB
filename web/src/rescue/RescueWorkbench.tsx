@@ -35,10 +35,10 @@ import "./workbench.css";
 
 type ToolStatus = "running" | "done" | "error" | "rejected";
 type TimelineItem =
-  | { key: string; kind: "user"; text: string }
+  | { key: string; kind: "user"; text: string; images?: string[] }
   | { key: string; kind: "assistant"; text: string }
   | { key: string; kind: "thinking"; text: string }
-  | { key: string; kind: "tool"; id: string; name: string; args?: string; detail?: string; status: ToolStatus }
+  | { key: string; kind: "tool"; id: string; name: string; args?: string; detail?: string; status: ToolStatus; startedAt?: number; finishedAt?: number }
   | { key: string; kind: "error"; text: string }
   | { key: string; kind: "compaction"; text: string };
 
@@ -49,13 +49,14 @@ let seq = 0;
 const nk = () => `k${++seq}`;
 
 const SLASH = [
-  { cmd: "/new", desc: "新建会话" },
-  { cmd: "/plan", desc: "切换 Plan 模式" },
-  { cmd: "/compact", desc: "压缩上下文" },
+  { cmd: "/new", desc: "创建新会话", alias: "/clear" },
+  { cmd: "/plan", desc: "切换计划模式 开/关" },
+  { cmd: "/compact", desc: "压缩会话历史" },
   { cmd: "/undo", desc: "撤销上一条提示词" },
-  { cmd: "/fork", desc: "分叉当前会话" },
-  { cmd: "/export", desc: "导出 Markdown" },
-  { cmd: "/help", desc: "查看命令" },
+  { cmd: "/fork", desc: "分叉会话" },
+  { cmd: "/export", desc: "导出会话为 Markdown" },
+  { cmd: "/status", desc: "显示当前会话状态" },
+  { cmd: "/help", desc: "查看全部命令" },
 ];
 
 export function RescueWorkbench() {
@@ -78,11 +79,20 @@ export function RescueWorkbench() {
   const [tasks, setTasks] = useState<TaskRow[]>([]);
   const [agents, setAgents] = useState<Record<string, AgentRow>>({});
   const [rightOpen, setRightOpen] = useState(false);
-  const [rightTab, setRightTab] = useState<"files" | "tasks" | "agents">("files");
+  const [rightTab, setRightTab] = useState<"files" | "changes" | "tasks" | "agents">("files");
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [showNew, setShowNew] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [attachments, setAttachments] = useState<{ name: string; dataUrl: string }[]>([]);
+  const [slashIndex, setSlashIndex] = useState(0);
+  const [slashClosed, setSlashClosed] = useState(false);
+  const [fileEntries, setFileEntries] = useState<{ name: string; path: string; dir: boolean; size?: number }[]>([]);
+  const [filePath, setFilePath] = useState("");
+  const [openFile, setOpenFile] = useState<{ path: string; content: string; size: number } | null>(null);
+  const [previewMode, setPreviewMode] = useState(true);
+  const [fileError, setFileError] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const [diagOpen, setDiagOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [overview, setOverview] = useState<RescueOverview | null>(null);
@@ -112,11 +122,11 @@ export function RescueWorkbench() {
           scrollBottom();
           break;
         case "tool_call":
-          setTimeline((prev) => upsertTool(prev, event, "running"));
+          setTimeline((prev) => upsertTool(prev, event, "running", Date.now()));
           scrollBottom();
           break;
         case "tool_result":
-          setTimeline((prev) => upsertTool(prev, event, event.isError ? "error" : "done"));
+          setTimeline((prev) => upsertTool(prev, event, event.isError ? "error" : "done", Date.now()));
           scrollBottom();
           break;
         case "tool_rejected":
@@ -297,8 +307,19 @@ export function RescueWorkbench() {
       const [cmd, ...rest] = raw.trim().split(/\s+/);
       const arg = rest.join(" ");
       const cur = currentRef.current;
-      if (cmd === "/new") {
+      if (cmd === "/new" || cmd === "/clear") {
         setShowNew(true);
+        return true;
+      }
+      if (cmd === "/status") {
+        setTimeline((prev) => [
+          ...prev,
+          {
+            key: nk(),
+            kind: "assistant",
+            text: `- 模型：${cur?.model ?? "—"}\n- 权限模式：${cur?.permissionMode ?? "—"}\n- Plan 模式：${planMode ? "开" : "关"}\n- 工作区：${status?.workspace ?? "—"}\n- 会话：${cur?.title ?? "—"}`,
+          },
+        ]);
         return true;
       }
       if (cmd === "/help") {
@@ -366,8 +387,8 @@ export function RescueWorkbench() {
 
   const send = async () => {
     const text = input.trim();
-    if (!text || sending || !status?.running || !bootstrap) return;
-    if (text.startsWith("/")) {
+    if ((!text && attachments.length === 0) || sending || !status?.running || !bootstrap) return;
+    if (text.startsWith("/") && attachments.length === 0) {
       try {
         if (await runCommand(text)) {
           setInput("");
@@ -398,11 +419,14 @@ export function RescueWorkbench() {
       } else {
         await ensureStream(target.id);
       }
-      setTimeline((prev) => [...prev, { key: nk(), kind: "user", text }]);
+      const imageUrls = attachments.map((a) => a.dataUrl);
+      setTimeline((prev) => [...prev, { key: nk(), kind: "user", text, images: imageUrls.length > 0 ? imageUrls : undefined }]);
       setInput("");
+      setAttachments([]);
+      setSlashClosed(false);
       setCurrent((c) => (c ? { ...c, running: true } : c));
       scrollBottom();
-      const res = await rescueApi.sendMessage(target.id, text);
+      const res = await rescueApi.sendMessage(target.id, text, imageUrls);
       if (!res.started) {
         setCurrent((c) => (c ? { ...c, running: false } : c));
         setError("当前会话仍有上一回合在执行");
@@ -502,11 +526,55 @@ export function RescueWorkbench() {
     return Array.from(map.entries());
   }, [timeline]);
 
+  const loadFiles = useCallback(async (path?: string) => {
+    try {
+      const res = await rescueApi.workspaceFiles(path);
+      setFileEntries(res.entries);
+      setFilePath(res.path);
+      setFileError(null);
+    } catch (e) {
+      setFileError(e instanceof Error ? e.message : "读取目录失败");
+    }
+  }, []);
+
+  const openPreview = useCallback(async (path: string) => {
+    try {
+      const res = await rescueApi.workspaceFile(path);
+      setOpenFile(res);
+      setPreviewMode(true);
+      setRightOpen(true);
+      setRightTab("files");
+      setFileError(null);
+    } catch (e) {
+      setFileError(e instanceof Error ? e.message : "读取文件失败");
+    }
+  }, []);
+
+  useEffect(() => {
+    if (rightOpen && rightTab === "files" && fileEntries.length === 0) {
+      void loadFiles();
+    }
+  }, [rightOpen, rightTab, fileEntries.length, loadFiles]);
+
+  const addImages = (files: FileList | File[]) => {
+    const list = Array.from(files).filter((f) => f.type.startsWith("image/"));
+    for (const f of list.slice(0, 8 - attachments.length)) {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const dataUrl = String(reader.result ?? "");
+        if (dataUrl) setAttachments((prev) => prev.length >= 8 ? prev : [...prev, { name: f.name, dataUrl }]);
+      };
+      reader.readAsDataURL(f);
+    }
+  };
+
   const filteredSessions = sessions.filter((s) =>
     !search.trim() || s.title.toLowerCase().includes(search.trim().toLowerCase()),
   );
   const running = current?.running || sending;
-  const slashQuery = input.startsWith("/") && !input.includes(" ") ? input : null;
+  const slashQuery = input.startsWith("/") && !input.includes(" ") && !slashClosed ? input : null;
+  const slashItems = slashQuery ? SLASH.filter((s) => s.cmd.startsWith(slashQuery) || (s.alias ?? "").startsWith(slashQuery)) : [];
+  useEffect(() => { setSlashIndex(0); }, [slashQuery]);
 
   return (
     <div className="rw-root">
@@ -571,17 +639,6 @@ export function RescueWorkbench() {
           </div>
           <span className="rw-spacer" />
           {planMode && <span className="rw-tag plan">Plan 模式</span>}
-          <button
-            className={`rw-chip-btn${planMode ? " active" : ""}`}
-            disabled={!current || !status?.running}
-            onClick={() => current && void rescueApi.setPlanMode(current.id, !planMode).then((s) => setPlanMode(!!s.planMode))}
-            title="切换 Plan 模式"
-          >
-            Plan
-          </button>
-          <button className="rw-chip-btn" disabled={!current} onClick={() => void rescueApi.compact(current!.id).then(applySession).catch((e) => setError(String(e)))}>
-            压缩
-          </button>
           <button className="rw-icon-btn" title="诊断 / 检查点" onClick={() => void openDiag()}>
             <InfoIcon size={17} />
           </button>
@@ -621,9 +678,7 @@ export function RescueWorkbench() {
               <div className="rw-empty-sub">还没有消息 —— 在下方输入开始对话</div>
             </div>
           )}
-          {timeline.map((item) => (
-            <TimelineRow key={item.key} item={item} />
-          ))}
+          {renderTimeline(timeline)}
           {running && (
             <div className="rw-working"><span className="rw-working-dot" /> 正在处理…</div>
           )}
@@ -631,6 +686,15 @@ export function RescueWorkbench() {
         </div>
 
         <div className="rw-dock">
+          {tasks.some((t) => t.status === "running") && (
+            <div className="rw-task-chip">
+              <span className="rw-task-chip-icon">▣</span>
+              后台 Bash
+              <span className="rw-task-chip-count">
+                当前进度 {tasks.filter((t) => t.status === "done").length}/{tasks.length}
+              </span>
+            </div>
+          )}
           {todos.length > 0 && (
             <div className="rw-todo-dock">
               <div className="rw-dock-title">待办清单</div>
@@ -726,24 +790,67 @@ export function RescueWorkbench() {
           )}
 
           <div className="rw-composer">
-            {slashQuery && (
+            {attachments.length > 0 && (
+              <div className="rw-attach-rail">
+                {attachments.map((a, i) => (
+                  <div key={i} className="rw-attach-thumb">
+                    <img src={a.dataUrl} alt={a.name} />
+                    <span className="rw-attach-index">{i + 1}</span>
+                    <button title="移除" onClick={() => setAttachments((prev) => prev.filter((_, j) => j !== i))}>
+                      <CloseIcon size={11} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+            {slashQuery && slashItems.length > 0 && (
               <div className="rw-slash-menu">
-                {SLASH.filter((s) => s.cmd.startsWith(slashQuery)).map((s) => (
-                  <button key={s.cmd} onClick={() => { setInput(s.cmd); inputRef.current?.focus(); }}>
-                    <b>{s.cmd}</b><span>{s.desc}</span>
+                <div className="rw-slash-title">命令</div>
+                {slashItems.map((item, i) => (
+                  <button
+                    key={item.cmd}
+                    className={i === slashIndex ? "selected" : ""}
+                    onMouseEnter={() => setSlashIndex(i)}
+                    onClick={() => {
+                      void runCommand(item.cmd).then(() => { setInput(""); setSlashClosed(false); }).catch((e) => setError(String(e)));
+                    }}
+                  >
+                    <b>{item.cmd.replace(/^\//, "")}</b>
+                    <span className="rw-slash-alias">{item.alias ?? ""}</span>
+                    <span className="rw-slash-desc">{item.desc}</span>
+                    <span className="rw-slash-key">{i === slashIndex ? "↵ 执行" : ""}</span>
                   </button>
                 ))}
+                <div className="rw-slash-foot">↑↓ 切换 · Enter 选择 · Esc 关闭</div>
               </div>
             )}
             <textarea
               ref={inputRef}
               className="rw-textarea"
-              rows={2}
+              rows={attachments.length > 0 ? 2 : 2}
               placeholder={status?.running ? "输入 @ 引用文件，以 / 开头使用命令或技能" : "应急 Agent 未启动"}
               disabled={!status?.running}
               value={input}
-              onChange={(e) => setInput(e.target.value)}
+              onChange={(e) => { setInput(e.target.value); setSlashClosed(false); }}
+              onPaste={(e) => {
+                const files = Array.from(e.clipboardData.files).filter((f) => f.type.startsWith("image/"));
+                if (files.length > 0) {
+                  e.preventDefault();
+                  addImages(files);
+                }
+              }}
               onKeyDown={(e) => {
+                if (slashItems.length > 0) {
+                  if (e.key === "ArrowDown") { e.preventDefault(); setSlashIndex((i) => (i + 1) % slashItems.length); return; }
+                  if (e.key === "ArrowUp") { e.preventDefault(); setSlashIndex((i) => (i - 1 + slashItems.length) % slashItems.length); return; }
+                  if (e.key === "Escape") { e.preventDefault(); setSlashClosed(true); return; }
+                  if (e.key === "Enter" || e.key === "Tab") {
+                    e.preventDefault();
+                    const item = slashItems[slashIndex] ?? slashItems[0];
+                    void runCommand(item.cmd).then(() => { setInput(""); setSlashClosed(false); }).catch((err) => setError(String(err)));
+                    return;
+                  }
+                }
                 if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                   e.preventDefault();
                   void send();
@@ -751,7 +858,15 @@ export function RescueWorkbench() {
               }}
             />
             <div className="rw-composer-bar">
-              <button className="rw-icon-btn" title="附件（开发中）" disabled>＋</button>
+              <button className="rw-icon-btn" title="添加图片" disabled={!status?.running} onClick={() => fileInputRef.current?.click()}>＋</button>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/*"
+                multiple
+                style={{ display: "none" }}
+                onChange={(e) => { if (e.target.files) addImages(e.target.files); e.target.value = ""; }}
+              />
               <select
                 className="rw-mini-select"
                 value={current?.permissionMode ?? "ask"}
@@ -772,7 +887,7 @@ export function RescueWorkbench() {
               {current?.running ? (
                 <button className="rw-send stop" onClick={() => void rescueApi.cancel(current.id)}>停止</button>
               ) : (
-                <button className="rw-send" disabled={!status?.running || !input.trim() || sending} onClick={() => void send()}>
+                <button className="rw-send" disabled={!status?.running || (!input.trim() && attachments.length === 0) || sending} onClick={() => void send()}>
                   ↑
                 </button>
               )}
@@ -794,9 +909,15 @@ export function RescueWorkbench() {
         <>
           <div className="rw-right-scrim" onClick={() => setRightOpen(false)} />
           <aside className="rw-right">
+            <div className="rw-right-head">
+              <span className="rw-right-ws">{status?.workspace ?? "workspace"}</span>
+              <button className="rw-icon-btn" onClick={() => setRightOpen(false)} title="关闭"><CloseIcon size={15} /></button>
+            </div>
             <div className="rw-right-tabs">
-              <button className={rightTab === "files" ? "active" : ""} onClick={() => setRightTab("files")}>
-                文件改动 {changedFiles.length > 0 && <span className="rw-badge">{changedFiles.length}</span>}
+              <button className={rightTab === "files" ? "active" : ""} onClick={() => setRightTab("files")}>文件</button>
+              <button className={rightTab === "files" && false ? "active" : ""} style={{ display: "none" }}>侧边聊天</button>
+              <button className={rightTab === "changes" ? "active" : ""} onClick={() => setRightTab("changes")}>
+                改动 {changedFiles.length > 0 && <span className="rw-badge">{changedFiles.length}</span>}
               </button>
               <button className={rightTab === "tasks" ? "active" : ""} onClick={() => setRightTab("tasks")}>
                 任务 {tasks.length > 0 && <span className="rw-badge">{tasks.length}</span>}
@@ -806,10 +927,65 @@ export function RescueWorkbench() {
               </button>
             </div>
             <div className="rw-right-body">
+              {fileError && <div className="rw-error"><span>{fileError}</span></div>}
               {rightTab === "files" && (
+                <>
+                  {openFile ? (
+                    <div className="rw-preview">
+                      <div className="rw-preview-head">
+                        <button className="rw-icon-btn" title="返回文件列表" onClick={() => { setOpenFile(null); void loadFiles(); }}>←</button>
+                        <span className="rw-mono rw-preview-path">{openFile.path}</span>
+                        <button className={`rw-chip-btn${previewMode ? " active" : ""}`} onClick={() => setPreviewMode(true)}>预览</button>
+                        <button className={`rw-chip-btn${!previewMode ? " active" : ""}`} onClick={() => setPreviewMode(false)}>源码</button>
+                      </div>
+                      <div className="rw-preview-body">
+                        {previewMode && /\.(md|markdown)$/i.test(openFile.path) ? (
+                          <Markdown content={openFile.content} />
+                        ) : (
+                          <pre className="rw-preview-pre">{openFile.content}</pre>
+                        )}
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="rw-file-crumb">
+                        {filePath && (
+                          <button className="rw-icon-btn" title="上一级" onClick={() => {
+                            const parent = filePath.includes("/") ? filePath.slice(0, filePath.lastIndexOf("/")) : "";
+                            void loadFiles(parent || undefined);
+                          }}>←</button>
+                        )}
+                        <span className="rw-mono">/{filePath}</span>
+                      </div>
+                      <div className="rw-right-section-title">可打开</div>
+                      {changedFiles.length > 0 ? changedFiles.map(([path, kind]) => (
+                        <button key={path} className="rw-file-row clickable" onClick={() => void openPreview(path)}>
+                          <span className="rw-tag">{kind}</span><span className="rw-mono">{path}</span>
+                        </button>
+                      )) : <div className="rw-empty-small">本轮暂无改动文件</div>}
+                      <div className="rw-right-section-title">文件</div>
+                      {fileEntries.length === 0 && <div className="rw-empty-small">目录为空</div>}
+                      {fileEntries.map((e) => (
+                        <button
+                          key={e.path}
+                          className="rw-file-row clickable"
+                          onClick={() => (e.dir ? void loadFiles(e.path) : void openPreview(e.path))}
+                        >
+                          <span className="rw-file-icon">{e.dir ? "▸" : "·"}</span>
+                          <span className="rw-mono">{e.name}{e.dir ? "/" : ""}</span>
+                          {!e.dir && e.size != null && <span className="rw-file-size">{e.size} B</span>}
+                        </button>
+                      ))}
+                    </>
+                  )}
+                </>
+              )}
+              {rightTab === "changes" && (
                 changedFiles.length === 0 ? <div className="rw-empty-small">本轮还没有文件改动</div> :
                 changedFiles.map(([path, kind]) => (
-                  <div key={path} className="rw-file-row"><span className="rw-tag">{kind}</span><span className="rw-mono">{path}</span></div>
+                  <button key={path} className="rw-file-row clickable" onClick={() => void openPreview(path)}>
+                    <span className="rw-tag">{kind}</span><span className="rw-mono">{path}</span>
+                  </button>
                 ))
               )}
               {rightTab === "tasks" && (
@@ -941,11 +1117,77 @@ function NewSessionForm({
   );
 }
 
-function TimelineRow({ item }: { item: TimelineItem }) {
+function renderTimeline(items: TimelineItem[]) {
+  const out: JSX.Element[] = [];
+  let group: TimelineItem[] = [];
+  const flush = () => {
+    if (group.length === 0) return;
+    if (group.length === 1) {
+      out.push(<TimelineRow key={group[0].key} item={group[0]} />);
+    } else {
+      out.push(<ActivityGroup key={`g-${group[0].key}`} items={group} />);
+    }
+    group = [];
+  };
+  for (const item of items) {
+    if (item.kind === "tool" || item.kind === "thinking") {
+      group.push(item);
+    } else {
+      flush();
+      out.push(<TimelineRow key={item.key} item={item} />);
+    }
+  }
+  flush();
+  return out;
+}
+
+function ActivityGroup({ items }: { items: TimelineItem[] }) {
+  const running = items.some((i) => i.kind === "tool" && i.status === "running");
+  const [open, setOpen] = useState(running || items.length <= 2);
+  useEffect(() => { if (running) setOpen(true); }, [running]);
+  const tools = items.filter((i): i is Extract<TimelineItem, { kind: "tool" }> => i.kind === "tool");
+  const cmdCount = tools.filter((t) => t.name === "Bash").length;
+  const writeCount = tools.filter((t) => t.name === "Write" || t.name === "Edit").length;
+  const otherCount = tools.length - cmdCount - writeCount;
+  const first = tools.find((t) => t.startedAt)?.startedAt;
+  const last = [...tools].reverse().find((t) => t.finishedAt)?.finishedAt;
+  const seconds = first && last ? Math.max(0, Math.round((last - first) / 1000)) : 0;
+  const parts: string[] = [];
+  if (cmdCount > 0) parts.push(`运行了 ${cmdCount} 条命令`);
+  if (writeCount > 0) parts.push(`${writeCount === 1 ? "编辑了 1 处" : `编辑了 ${writeCount} 处`}`);
+  if (otherCount > 0) parts.push(`调用了 ${otherCount} 次工具`);
+  if (seconds > 0) parts.push(`${seconds}s`);
+  return (
+    <div className={`rw-activity${open ? " open" : ""}`}>
+      <button className="rw-activity-head" onClick={() => setOpen((v) => !v)}>
+        {parts.length > 0 ? parts.join(" · ") : "活动记录"}
+        <span className="rw-tool-caret">{open ? "▾" : "▸"}</span>
+      </button>
+      {open && (
+        <div className="rw-activity-body">
+          {items.map((item) => (
+            <TimelineRow key={item.key} item={item} compact />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function TimelineRow({ item, compact }: { item: TimelineItem; compact?: boolean }) {
   if (item.kind === "user") {
     return (
       <div className="rw-turn-user">
-        <div className="rw-user-bubble">{item.text}</div>
+        <div className="rw-user-bubble">
+          {item.images && item.images.length > 0 && (
+            <div className="rw-user-images">
+              {item.images.map((src, i) => (
+                <img key={i} src={src} alt={`图片 ${i + 1}`} onClick={() => window.open(src, "_blank", "noopener")} />
+              ))}
+            </div>
+          )}
+          {item.text && <span>{item.text}</span>}
+        </div>
         <div className="rw-user-actions">
           <button title="复制" onClick={() => void navigator.clipboard?.writeText(item.text)}><ContentCopyIcon size={13} /></button>
         </div>
@@ -959,7 +1201,7 @@ function TimelineRow({ item }: { item: TimelineItem }) {
       </div>
     );
   }
-  if (item.kind === "thinking") return <ThinkingBlock text={item.text} />;
+  if (item.kind === "thinking") return <ThinkingBlock text={item.text} compact={compact} />;
   if (item.kind === "error") return <div className="rw-error-row">⚠ {item.text}</div>;
   if (item.kind === "compaction") {
     return <div className="rw-compaction"><InfoIcon size={14} /> 上下文已压缩：{item.text}</div>;
@@ -967,39 +1209,67 @@ function TimelineRow({ item }: { item: TimelineItem }) {
   return <ToolCard item={item} />;
 }
 
-function ThinkingBlock({ text }: { text: string }) {
+function ThinkingBlock({ text, compact }: { text: string; compact?: boolean }) {
   const [open, setOpen] = useState(false);
   return (
     <div className="rw-thinking">
-      <button onClick={() => setOpen((v) => !v)}>思考过程 · {text.length} 字 {open ? "▾" : "▸"}</button>
+      <button onClick={() => setOpen((v) => !v)}>
+        <span className="rw-row-icon">✦</span> 思考过程
+        {compact ? "" : ` · ${text.length} 字`} <span className="rw-tool-caret">{open ? "▾" : "▸"}</span>
+      </button>
       {open && <pre>{text}</pre>}
     </div>
   );
 }
 
 function ToolCard({ item }: { item: Extract<TimelineItem, { kind: "tool" }> }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(item.status === "running");
   const argText = argsSummary(item);
   const statusLabel = item.status === "running" ? "运行中" : item.status === "done" ? "完成" : item.status === "rejected" ? "已拒绝" : "失败";
   const icon = item.status === "done" ? "✓" : item.status === "running" ? "◌" : item.status === "rejected" ? "⊘" : "✗";
+  const secs = item.startedAt && item.finishedAt ? Math.max(0, Math.round((item.finishedAt - item.startedAt) / 1000)) : 0;
+  const label = item.name === "Bash"
+    ? `运行 ${argText || "命令"}`
+    : item.name === "Write" ? `写入了 ${argText || "文件"}`
+      : item.name === "Edit" ? `编辑了 ${argText || "文件"}`
+        : item.name === "Read" ? `读取 ${argText || "文件"}`
+          : item.name === "Grep" ? `搜索 ${argText || ""}`
+            : item.name === "Glob" ? `查找 ${argText || ""}`
+              : item.name === "Agent" ? `子 Agent ${argText || ""}`
+                : `${item.name}${argText ? ` ${argText}` : ""}`;
   return (
     <div className={`rw-tool ${item.status}`}>
       <button className="rw-tool-head" onClick={() => setOpen((v) => !v)}>
         <span className={`rw-tool-icon ${item.status}`}>{icon}</span>
-        <b>{item.name}</b>
-        {argText && <span className="rw-tool-args">{argText}</span>}
+        <span className="rw-tool-line">{label}</span>
         <span className="rw-spacer" />
-        <span className="rw-tool-status">{statusLabel}</span>
+        {secs > 0 && <span className="rw-tool-status">{secs}s</span>}
+        {item.status !== "done" && <span className="rw-tool-status">{statusLabel}</span>}
         <span className="rw-tool-caret">{open ? "▾" : "▸"}</span>
       </button>
       {open && (
         <div className="rw-tool-body">
-          {item.args && <pre className="rw-tool-pre">{pretty(item.args)}</pre>}
-          {item.detail && <pre className="rw-tool-pre">{item.detail}</pre>}
+          {item.name === "Bash" && item.args && <pre className="rw-tool-pre">{commandOf(item)}</pre>}
+          {item.name !== "Bash" && item.args && <pre className="rw-tool-pre">{pretty(item.args)}</pre>}
+          {item.detail && (
+            <>
+              <div className="rw-tool-output-label">输出 {secs > 0 ? `· ${secs}s` : ""}</div>
+              <pre className="rw-tool-pre">{item.detail}</pre>
+            </>
+          )}
         </div>
       )}
     </div>
   );
+}
+
+function commandOf(item: Extract<TimelineItem, { kind: "tool" }>): string {
+  try {
+    const a = JSON.parse(item.args || "{}");
+    return String(a.command ?? item.args);
+  } catch {
+    return item.args ?? "";
+  }
 }
 
 function appendDelta(prev: TimelineItem[], kind: "assistant" | "thinking", delta: string): TimelineItem[] {
@@ -1010,25 +1280,33 @@ function appendDelta(prev: TimelineItem[], kind: "assistant" | "thinking", delta
   return [...prev, { key: nk(), kind, text: delta }];
 }
 
-function upsertTool(prev: TimelineItem[], event: RescueEvent, status: ToolStatus): TimelineItem[] {
+function upsertTool(prev: TimelineItem[], event: RescueEvent, status: ToolStatus, at?: number): TimelineItem[] {
   const id = event.id ?? "";
   const detail = event.result ?? event.reason ?? undefined;
   const exists = prev.some((i) => i.kind === "tool" && i.id === id && id !== "");
   if (exists) {
     return prev.map((i) =>
       i.kind === "tool" && i.id === id
-        ? { ...i, name: event.name || i.name, status, detail: detail ?? i.detail, args: event.arguments ?? i.args }
+        ? {
+            ...i,
+            name: event.name || i.name,
+            status,
+            detail: detail ?? i.detail,
+            args: event.arguments ?? i.args,
+            startedAt: i.startedAt ?? at,
+            finishedAt: status === "running" ? i.finishedAt : at,
+          }
         : i,
     );
   }
-  return [...prev, { key: nk(), kind: "tool", id, name: event.name ?? "tool", status, detail, args: event.arguments }];
+  return [...prev, { key: nk(), kind: "tool", id, name: event.name ?? "tool", status, detail, args: event.arguments, startedAt: at, finishedAt: status === "running" ? undefined : at }];
 }
 
 function historyToTimeline(session: RescueSession): TimelineItem[] {
   const items: TimelineItem[] = [];
   const toolAt = new Map<string, number>();
   for (const m of session.history) {
-    if (m.role === "user" && m.content) items.push({ key: nk(), kind: "user", text: m.content });
+    if (m.role === "user" && (m.content || (m.images && m.images.length > 0))) items.push({ key: nk(), kind: "user", text: m.content ?? "", images: m.images });
     else if (m.role === "assistant") {
       if (m.content) items.push({ key: nk(), kind: "assistant", text: m.content });
       for (const c of m.toolCalls ?? []) {

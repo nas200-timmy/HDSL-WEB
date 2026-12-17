@@ -26,6 +26,7 @@ export interface RescueSessionItem {
 export interface RescueHistoryMessage {
   role: string;
   content?: string;
+  images?: string[];
   toolCalls?: { id: string; name: string; arguments: string }[];
   toolCallId?: string;
   name?: string;
@@ -100,6 +101,7 @@ export interface RescueEvent {
   status?: string;
   summary?: string;
   questionId?: string;
+  images?: string[];
 }
 
 class RescueApiError extends Error {
@@ -173,8 +175,19 @@ export const rescueApi = {
   openSession: (id: string) => request<RescueSession>(`/api/rescue/sessions/${encodeURIComponent(id)}`),
   deleteSession: (id: string) =>
     request<{ deleted: boolean }>(`/api/rescue/sessions/${encodeURIComponent(id)}`, { method: "DELETE" }),
-  sendMessage: (id: string, text: string) =>
-    request<{ started: boolean }>(`/api/rescue/sessions/${encodeURIComponent(id)}/messages`, jsonInit("POST", { text })),
+  sendMessage: (id: string, text: string, images?: string[]) =>
+    request<{ started: boolean }>(
+      `/api/rescue/sessions/${encodeURIComponent(id)}/messages`,
+      jsonInit("POST", images && images.length > 0 ? { text, images } : { text }),
+    ),
+  workspaceFiles: (path?: string) =>
+    request<{ path: string; entries: { name: string; path: string; dir: boolean; size?: number }[] }>(
+      `/api/rescue/files${path ? `?path=${encodeURIComponent(path)}` : ""}`,
+    ),
+  workspaceFile: (path: string) =>
+    request<{ path: string; size: number; content: string }>(
+      `/api/rescue/file?path=${encodeURIComponent(path)}`,
+    ),
   cancel: (id: string) =>
     request<{ ok: boolean }>(`/api/rescue/sessions/${encodeURIComponent(id)}/cancel`, jsonInit("POST", {})),
   setMode: (id: string, mode: string) =>

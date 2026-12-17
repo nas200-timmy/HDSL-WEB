@@ -210,6 +210,23 @@ public final class OpenAiClient implements ModelClient {
             if (m.role() == Message.Role.TOOL) {
                 o.addProperty("tool_call_id", m.toolCallId());
                 o.addProperty("content", m.content());
+            } else if (m.role() == Message.Role.USER && m.images() != null && !m.images().isEmpty()) {
+                JsonArray parts = new JsonArray();
+                if (m.content() != null && !m.content().isEmpty()) {
+                    JsonObject text = new JsonObject();
+                    text.addProperty("type", "text");
+                    text.addProperty("text", m.content());
+                    parts.add(text);
+                }
+                for (String img : m.images()) {
+                    JsonObject part = new JsonObject();
+                    part.addProperty("type", "image_url");
+                    JsonObject url = new JsonObject();
+                    url.addProperty("url", img);
+                    part.add("image_url", url);
+                    parts.add(part);
+                }
+                o.add("content", parts);
             } else {
                 o.addProperty("content", m.content());
                 if (m.role() == Message.Role.ASSISTANT && !m.calls().isEmpty()) {

@@ -219,7 +219,37 @@ public final class AnthropicClient implements ModelClient {
         switch (m.role()) {
             case USER -> {
                 o.addProperty("role", "user");
-                o.addProperty("content", m.content());
+                if (m.images() != null && !m.images().isEmpty()) {
+                    JsonArray content = new JsonArray();
+                    if (m.content() != null && !m.content().isEmpty()) {
+                        JsonObject text = new JsonObject();
+                        text.addProperty("type", "text");
+                        text.addProperty("text", m.content());
+                        content.add(text);
+                    }
+                    for (String img : m.images()) {
+                        String mediaType = "image/png";
+                        String data = img;
+                        int comma = img.indexOf(',');
+                        if (img.startsWith("data:") && comma > 0) {
+                            String head = img.substring(5, comma);
+                            int semi = head.indexOf(';');
+                            if (semi > 0) mediaType = head.substring(0, semi);
+                            data = img.substring(comma + 1);
+                        }
+                        JsonObject block = new JsonObject();
+                        block.addProperty("type", "image");
+                        JsonObject source = new JsonObject();
+                        source.addProperty("type", "base64");
+                        source.addProperty("media_type", mediaType);
+                        source.addProperty("data", data);
+                        block.add("source", source);
+                        content.add(block);
+                    }
+                    o.add("content", content);
+                } else {
+                    o.addProperty("content", m.content());
+                }
             }
             case ASSISTANT -> {
                 o.addProperty("role", "assistant");

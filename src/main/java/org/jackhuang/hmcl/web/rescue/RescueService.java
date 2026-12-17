@@ -451,11 +451,25 @@ public final class RescueService {
     ///
     /// @return false when a turn is already running for this session
     public boolean sendMessage(String id, String text) {
+        return sendMessage(id, text, null);
+    }
+
+    public boolean sendMessage(String id, String text, @Nullable List<String> images) {
         if (!isRunning()) {
             throw new IllegalStateException("rescue_not_running: 应急 Agent 已停止，无法发送新指令");
         }
-        if (text == null || text.isBlank()) {
+        if ((text == null || text.isBlank()) && (images == null || images.isEmpty())) {
             throw new IllegalArgumentException("指令不能为空");
+        }
+        if (images != null && images.size() > 8) {
+            throw new IllegalArgumentException("图片数量上限 8 张");
+        }
+        long imageBytes = 0;
+        if (images != null) {
+            for (String img : images) imageBytes += img == null ? 0 : img.length();
+            if (imageBytes > 24_000_000) {
+                throw new IllegalArgumentException("图片总大小过大（上限约 18MB 原始数据）");
+            }
         }
         if (text.length() > 100_000) {
             throw new IllegalArgumentException("指令过长（上限 100,000 字符），请拆短或写入文件后让 Agent 读取");
@@ -469,23 +483,33 @@ public final class RescueService {
             return false;
         }
         session.cancelled.set(false);
-        executor.submit(() -> runTurn(session, text));
+        executor.submit(() -> runTurn(session, text, images));
         return true;
     }
 
     private void runTurn(RescueSession session, String text) {
+        runTurn(session, text, null);
+    }
+
+    private void runTurn(RescueSession session, String text, @Nullable List<String> images) {
         int baseSize = -1;
         try {
             synchronized (session.eventLock) {
                 session.turnEvents.clear();
             }
-            Message user = Message.user(text);
+            Message user = Message.user(text, images);
             synchronized (session.history) {
                 session.history.add(user);
                 baseSize = session.history.size();
             }
             persist(session, user);
-            broadcast(session, event("user", "text", text));
+            JsonObject userEvent = event("user", "text", text);
+            if (images != null && !images.isEmpty()) {
+                JsonArray arr = new JsonArray();
+                for (String img : images) arr.add(img);
+                userEvent.add("images", arr);
+            }
+            broadcast(session, userEvent);
 
             ToolRegistry registry = CommonTools.registry();
             for (var tool : extraTools.all()) {
@@ -1162,6 +1186,11 @@ public final class RescueService {
             o.addProperty("toolCallId", m.toolCallId());
             o.addProperty("name", m.name());
             o.addProperty("isError", m.isError());
+        }
+        if (m.images() != null && !m.images().isEmpty()) {
+            JsonArray imgs = new JsonArray();
+            for (String img : m.images()) imgs.add(img);
+            o.add("images", imgs);
         }
         return o;
     }

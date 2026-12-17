@@ -217,6 +217,11 @@ public final class SessionStore {
         if (m.isError()) {
             o.addProperty("isError", true);
         }
+        if (m.images() != null && !m.images().isEmpty()) {
+            JsonArray imgs = new JsonArray();
+            for (String img : m.images()) imgs.add(img);
+            o.add("images", imgs);
+        }
         return o;
     }
 
@@ -229,8 +234,15 @@ public final class SessionStore {
         switch (role) {
             case "system":
                 return Message.system(content);
-            case "user":
-                return Message.user(content);
+            case "user": {
+                java.util.List<String> images = new ArrayList<>();
+                if (o.has("images") && o.get("images").isJsonArray()) {
+                    for (JsonElement el : o.getAsJsonArray("images")) {
+                        if (el.isJsonPrimitive()) images.add(el.getAsString());
+                    }
+                }
+                return Message.user(content, images);
+            }
             case "assistant": {
                 List<ToolCall> calls = new ArrayList<>();
                 if (o.has("toolCalls") && o.get("toolCalls").isJsonArray()) {
@@ -248,7 +260,7 @@ public final class SessionStore {
                 return new Message(Message.Role.TOOL, content, null,
                         o.has("toolCallId") ? o.get("toolCallId").getAsString() : null,
                         o.has("name") ? o.get("name").getAsString() : null,
-                        o.has("isError") && o.get("isError").getAsBoolean());
+                        o.has("isError") && o.get("isError").getAsBoolean(), null);
             default:
                 return null;
         }

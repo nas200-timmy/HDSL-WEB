@@ -125,6 +125,15 @@ public final class RescueApiServlet extends HttpServlet {
                 send(resp, out);
                 return;
             }
+            if (path.equals("/files")) {
+                String rel = req.getParameter("path");
+                send(resp, workspaceFiles(rel));
+                return;
+            }
+            if (path.equals("/file")) {
+                send(resp, workspaceFile(req.getParameter("path")));
+                return;
+            }
             if (path.equals("/connections")) {
                 JsonObject out = new JsonObject();
                 out.add("connections", connections());
@@ -205,7 +214,17 @@ public final class RescueApiServlet extends HttpServlet {
                 JsonObject body = body(req);
                 switch (action) {
                     case "messages" -> {
-                        boolean started = service.sendMessage(id, require(body, "text"));
+                        List<String> images = new ArrayList<>();
+                        if (body.has("images") && body.get("images").isJsonArray()) {
+                            for (var el : body.getAsJsonArray("images")) {
+                                if (el.isJsonPrimitive()) images.add(el.getAsString());
+                            }
+                        }
+                        String msgText = str(body, "text");
+                        if ((msgText == null || msgText.isBlank()) && images.isEmpty()) {
+                            throw new IllegalArgumentException("missing field: text");
+                        }
+                        boolean started = service.sendMessage(id, msgText == null ? "" : msgText, images);
                         JsonObject out = new JsonObject();
                         out.addProperty("started", started);
                         send(resp, out);
@@ -356,6 +375,62 @@ public final class RescueApiServlet extends HttpServlet {
             return;
         }
         error(resp, HttpServletResponse.SC_NOT_FOUND, "unknown path: " + path);
+    }
+
+    // ------------------------------------------------------------ workspace files
+
+    private JsonObject workspaceFiles(@Nullable String rel) throws IOException {
+        Path root = service.workspace();
+        Path dir = rel == null || rel.isBlank() ? root : root.resolve(rel).normalize();
+        if (!dir.startsWith(root) || !Files.isDirectory(dir)) {
+            throw new IllegalArgumentException("directory not found or outside workspace");
+        }
+        JsonObject out = new JsonObject();
+        out.addProperty("path", root.relativize(dir).toString().replace('\\', '/'));
+        JsonArray entries = new JsonArray();
+        try (var stream = Files.list(dir)) {
+            stream.filter(p -> org.hdsl.rescue.core.PermissionGate.secretMarker(p.toString()) == null)
+                    .sorted((a, b) -> {
+                        boolean ad = Files.isDirectory(a), bd = Files.isDirectory(b);
+                        if (ad != bd) return ad ? -1 : 1;
+                        return a.getFileName().toString().compareToIgnoreCase(b.getFileName().toString());
+                    })
+                    .limit(500)
+                    .forEach(p -> {
+                        JsonObject e = new JsonObject();
+                        e.addProperty("name", p.getFileName().toString());
+                        e.addProperty("path", root.relativize(p).toString().replace('\\', '/'));
+                        e.addProperty("dir", Files.isDirectory(p));
+                        try {
+                            if (!Files.isDirectory(p)) e.addProperty("size", Files.size(p));
+                        } catch (IOException ignored) {
+                        }
+                        entries.add(e);
+                    });
+        }
+        out.add("entries", entries);
+        return out;
+    }
+
+    private JsonObject workspaceFile(@Nullable String rel) throws IOException {
+        if (rel == null || rel.isBlank()) throw new IllegalArgumentException("path is required");
+        Path root = service.workspace();
+        Path file = root.resolve(rel).normalize();
+        if (!file.startsWith(root) || !Files.isRegularFile(file)
+                || org.hdsl.rescue.core.PermissionGate.secretMarker(file.toString()) != null
+                || !org.hdsl.rescue.core.AgentAccess.canRead(file)) {
+            throw new IllegalArgumentException("file not readable or outside workspace");
+        }
+        long size = Files.size(file);
+        if (size > 512 * 1024) {
+            throw new IllegalArgumentException("file too large to preview (" + size + " bytes)");
+        }
+        String content = Files.readString(file, StandardCharsets.UTF_8);
+        JsonObject out = new JsonObject();
+        out.addProperty("path", root.relativize(file).toString().replace('\\', '/'));
+        out.addProperty("size", size);
+        out.addProperty("content", content);
+        return out;
     }
 
     // ------------------------------------------------------------ web terminal

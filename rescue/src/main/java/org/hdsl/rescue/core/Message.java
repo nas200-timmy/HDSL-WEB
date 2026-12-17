@@ -30,24 +30,30 @@ public record Message(Role role,
                       @Nullable List<ToolCall> toolCalls,
                       @Nullable String toolCallId,
                       @Nullable String name,
-                      boolean isError) {
+                      boolean isError,
+                      @Nullable java.util.List<String> images) {
 
     public enum Role {SYSTEM, USER, ASSISTANT, TOOL}
 
     public static Message system(String text) {
-        return new Message(Role.SYSTEM, text, null, null, null, false);
+        return new Message(Role.SYSTEM, text, null, null, null, false, null);
     }
 
     public static Message user(String text) {
-        return new Message(Role.USER, text, null, null, null, false);
+        return new Message(Role.USER, text, null, null, null, false, null);
+    }
+
+    public static Message user(String text, @Nullable java.util.List<String> images) {
+        return new Message(Role.USER, text, null, null, null, false,
+                images == null || images.isEmpty() ? null : java.util.List.copyOf(images));
     }
 
     public static Message assistant(String text, @Nullable List<ToolCall> calls) {
-        return new Message(Role.ASSISTANT, text == null ? "" : text, calls, null, null, false);
+        return new Message(Role.ASSISTANT, text == null ? "" : text, calls, null, null, false, null);
     }
 
     public static Message toolResult(String toolCallId, String name, String content, boolean isError) {
-        return new Message(Role.TOOL, content, null, toolCallId, name, isError);
+        return new Message(Role.TOOL, content, null, toolCallId, name, isError, null);
     }
 
     public List<ToolCall> calls() {
