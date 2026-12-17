@@ -17,6 +17,7 @@ import com.google.gson.JsonParser;
 import org.hdsl.rescue.core.AgentLoop;
 import org.hdsl.rescue.core.Approval;
 import org.hdsl.rescue.core.ApprovalBroker;
+import org.hdsl.rescue.core.Decision;
 import org.hdsl.rescue.core.DefaultToolContext;
 import org.hdsl.rescue.core.LoopEvents;
 import org.hdsl.rescue.core.Message;
@@ -612,10 +613,62 @@ public final class RescueService {
         // under the previous mode must not silently bypass the new mode.
         session.sessionAllowed.clear();
         audit(session, "permission_mode", event("mode", "mode", mode.id()));
+        reevaluatePendingApproval(session);
         try {
             store.append(id, event("permission_mode", "mode", mode.id()));
         } catch (IOException e) {
             LOG.warning("Could not persist rescue mode change for " + id + ": " + e.getMessage());
+        }
+    }
+
+    /// When the permission mode changes while a tool call is waiting for
+    /// approval, re-evaluate it under the new mode: an auto-approved call is
+    /// released immediately; a still-ASK call stays pending for the UI card.
+    private void reevaluatePendingApproval(RescueSession session) {
+        Approval pending = session.approvals.pendingApproval();
+        if (pending == null) {
+            return;
+        }
+        ToolRegistry registry = CommonTools.registry();
+        for (var tool : extraTools.all()) {
+            registry.register(tool);
+        }
+        var tool = registry.find(pending.call().name());
+        if (tool == null) {
+            return;
+        }
+        JsonObject args;
+        try {
+            args = GsonParser.parse(pending.call().argumentsJson());
+        } catch (RuntimeException e) {
+            args = new JsonObject();
+        }
+        PermissionGate gate = new PermissionGate(session.mode, session.activeScopes(),
+                panelJarPath, ProcessHandle.current().pid(), workspace);
+        Decision decision = gate.decide(tool, args);
+        if (decision == Decision.ALLOW) {
+            session.approvals.resolve(pending.approvalId(), ApprovalBroker.Answer.once());
+            JsonObject data = new JsonObject();
+            data.addProperty("approvalId", pending.approvalId());
+            data.addProperty("choice", "auto_after_mode_change");
+            data.addProperty("tool", pending.call().name());
+            audit(session, "approval_resolved", data);
+        } else if (decision == Decision.DENY) {
+            String why = gate.refusalReason(tool, args);
+            session.approvals.resolve(pending.approvalId(),
+                    ApprovalBroker.Answer.reject(why == null ? "denied by permission policy" : why));
+            JsonObject data = new JsonObject();
+            data.addProperty("approvalId", pending.approvalId());
+            data.addProperty("choice", "deny_after_mode_change");
+            data.addProperty("reason", why == null ? "" : why);
+            audit(session, "approval_resolved", data);
+        }
+    }
+
+    private static final class GsonParser {
+        static JsonObject parse(@Nullable String json) {
+            if (json == null || json.isBlank()) return new JsonObject();
+            return JsonParser.parseString(json).getAsJsonObject();
         }
     }
 

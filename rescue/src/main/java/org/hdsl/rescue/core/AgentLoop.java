@@ -216,10 +216,15 @@ public final class AgentLoop {
             Approval approval = new Approval(
                     "ap-" + java.util.UUID.randomUUID().toString().replace("-", "").substring(0, 10),
                     call, previewOf(call), riskOf(tool), scopeOf(tool));
+            // Register the pending approval BEFORE broadcasting: a surface that
+            // resolves immediately (or reloads/bootstrap concurrently) must find
+            // the pending entry, and bootstrap snapshots must include it.
+            java.util.concurrent.CompletableFuture<ApprovalBroker.Answer> future =
+                    approvals.await(approval.approvalId(), approval);
             events.approvalRequested(approval);
             ApprovalBroker.Answer answer;
             try {
-                answer = approvals.await(approval.approvalId(), approval).get();
+                answer = future.get();
             } catch (java.util.concurrent.ExecutionException e) {
                 answer = ApprovalBroker.Answer.reject("approval failed");
             }

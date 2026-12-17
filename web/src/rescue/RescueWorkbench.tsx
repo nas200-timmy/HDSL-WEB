@@ -443,10 +443,13 @@ export function RescueWorkbench() {
     (choice: string) => {
       const cur = currentRef.current;
       if (!cur || !approval?.approvalId) return;
+      const answeredId = approval.approvalId;
       const reason = choice === "reject_with_reason" ? rejectReason : undefined;
       rescueApi
-        .approve(cur.id, approval.approvalId, choice, reason)
-        .then(() => setApproval(null))
+        .approve(cur.id, answeredId, choice, reason)
+        // Only clear if the card still shows the approval we answered; a second
+        // approval for the next tool call may already have arrived over SSE.
+        .then(() => setApproval((prev) => (prev?.approvalId === answeredId ? null : prev)))
         .catch((e) => setError(e instanceof Error ? e.message : "提交审批失败"));
     },
     [approval?.approvalId, rejectReason],
@@ -479,8 +482,9 @@ export function RescueWorkbench() {
       answer: (answers[i] ?? []).join(", "),
     }));
     try {
-      await rescueApi.answerQuestion(cur.id, question.id, payload);
-      setQuestion(null);
+      const answeredId = question.id;
+      await rescueApi.answerQuestion(cur.id, answeredId, payload);
+      setQuestion((prev) => (prev?.id === answeredId ? null : prev));
       setAnswers({});
     } catch (e) {
       setError(e instanceof Error ? e.message : "提交回答失败");
@@ -492,7 +496,7 @@ export function RescueWorkbench() {
     if (!cur) return;
     try {
       await rescueApi.resolvePlan(cur.id, { approved, feedback: planFeedback });
-      setPlanRequest(null);
+      setPlanRequest((prev) => (prev === planRequest ? null : prev));
       setPlanFeedback("");
       if (approved) setPlanMode(false);
     } catch (e) {

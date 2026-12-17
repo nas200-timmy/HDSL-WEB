@@ -51,8 +51,18 @@ public final class ApprovalBroker {
     private final java.util.Queue<Answer> preanswered = new java.util.concurrent.ConcurrentLinkedQueue<>();
     private volatile boolean cancelled;
 
-    /// Queues an answer the next [await] returns immediately.
+    /// Queues an answer the next [await] returns immediately. If one is
+    /// already waiting, completes it now — the loop registers the pending
+    /// future before broadcasting the approval card, so a synchronous surface
+    /// that answers from inside the event callback lands here.
     public void preanswer(Answer answer) {
+        for (Map.Entry<String, CompletableFuture<Answer>> entry : pending.entrySet()) {
+            if (pending.remove(entry.getKey(), entry.getValue())) {
+                pendingApprovals.remove(entry.getKey());
+                entry.getValue().complete(answer);
+                return;
+            }
+        }
         preanswered.add(answer);
     }
 
