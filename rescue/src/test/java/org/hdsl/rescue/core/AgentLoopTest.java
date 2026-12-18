@@ -25,6 +25,7 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /// The agent loop, driven by a scripted client instead of a network: a plain
@@ -253,6 +254,122 @@ class AgentLoopTest {
         assertEquals("c1", history.get(2).toolCallId());
         assertTrue(history.get(2).isError());
         assertEquals(Message.Role.USER, history.get(3).role());
+    }
+
+    @Test
+    void sanitizeHistoryMatchesByOrderWhenIdsAreBlankOrMismatched() {
+        ToolCall first = new ToolCall("", "Bash", "{\"command\":\"ls\"}");
+        ToolCall second = new ToolCall("c2", "Read", "{\"path\":\"a.txt\"}");
+        List<Message> history = new ArrayList<>();
+        history.add(Message.user("run"));
+        history.add(Message.assistant("", List.of(first, second)));
+        history.add(Message.toolResult("other-id", "Bash", "one", false));
+        history.add(Message.toolResult("", "Read", "two", false));
+        history.add(Message.user("next"));
+
+        assertTrue(AgentLoop.sanitizeHistory(history));
+        assertEquals(5, history.size());
+        Message assistant = history.get(1);
+        assertEquals(2, assistant.calls().size());
+        assertFalse(assistant.calls().get(0).id().isBlank());
+        assertEquals(assistant.calls().get(0).id(), history.get(2).toolCallId());
+        assertEquals("one", history.get(2).content());
+        assertFalse(history.get(2).isError());
+        assertEquals(assistant.calls().get(1).id(), history.get(3).toolCallId());
+        assertEquals("two", history.get(3).content());
+        assertEquals(Message.Role.USER, history.get(4).role());
+        assertFalse(AgentLoop.sanitizeHistory(history), "a repaired history is already stable");
+    }
+
+    @Test
+    void duplicateIdenticalCallsAreRefusedAfterTwo() {
+        FakeClient client = new FakeClient();
+        for (int i = 0; i < 3; i++) {
+            client.script.add(List.of(new ToolCall("c" + i, "Write",
+                    "{\"path\":\"d.txt\",\"content\":\"x\"}")));
+        }
+        client.script.add(List.of());
+        List<Message> history = new ArrayList<>(List.of(Message.user("写三次")));
+        loop(PermissionMode.YOLO, new ApprovalBroker()).runTurn(history, conn(), new RecordingEvents(), client);
+
+        long duplicate = history.stream()
+                .filter((m) -> m.role() == Message.Role.TOOL)
+                .filter((m) -> m.content() != null && m.content().contains("duplicate_call"))
+                .count();
+        assertEquals(1, duplicate);
+        assertEquals(4, client.calls);
+    }
+
+    @Test
+    void aLongTurnIsNotCutAtAnArbitraryStepCount() {
+        ToolRegistry registry = new ToolRegistry().register(new Tool() {
+            @Override public String name() { return "Noop"; }
+            @Override public String description() { return "noop"; }
+            @Override public JsonObject parametersSchema() { return new JsonObject(); }
+            @Override public boolean mutates() { return false; }
+            @Override public String execute(JsonObject args, ToolContext ctx) { return "ok"; }
+        });
+        java.util.concurrent.atomic.AtomicInteger calls = new java.util.concurrent.atomic.AtomicInteger();
+        ModelClient client = (connection, messages, tools, handler) -> {
+            int n = calls.getAndIncrement();
+            handler.onTextDelta("ok");
+            if (n < 45) {
+                handler.onToolCall(new ToolCall("c" + n, "Noop", "{\"n\":" + n + "}"));
+            }
+            handler.onDone(1L, 1L);
+        };
+        List<Message> history = new ArrayList<>(List.of(Message.user("长任务")));
+        String stop = new AgentLoop(registry, new DefaultToolContext(workspace, () -> false),
+                new PermissionGate(PermissionMode.ASK, Set.of(), null, 0),
+                new ApprovalBroker(), () -> false)
+                .runTurn(history, conn(), new RecordingEvents(), client);
+        assertEquals("stop", stop);
+        assertEquals(46, calls.get());
+        assertEquals(1 + 45 * 2 + 1, history.size());
+    }
+
+    @Test
+    void bashSessionApprovalIsScopedToTheProgram() {
+        ToolRegistry registry = new ToolRegistry().register(new Tool() {
+            @Override public String name() { return "Bash"; }
+            @Override public String description() { return "stub shell"; }
+            @Override public JsonObject parametersSchema() { return new JsonObject(); }
+            @Override public boolean mutates() { return true; }
+            @Override public String execute(JsonObject args, ToolContext ctx) { return "ok"; }
+        });
+        PermissionGate gate = new PermissionGate(PermissionMode.ASK, Set.of(), null, 0);
+        ApprovalBroker approvals = new ApprovalBroker();
+        Set<String> sessionAllowed = new java.util.HashSet<>();
+        List<Message> history = new ArrayList<>(List.of(Message.user("开始")));
+
+        FakeClient first = new FakeClient();
+        first.script.add(List.of(new ToolCall("c1", "Bash", "{\"command\":\"ls\"}")));
+        first.script.add(List.of());
+        RecordingEvents firstEvents = new RecordingEvents();
+        firstEvents.onApproval = approval -> approvals.preanswer(ApprovalBroker.Answer.session());
+        new AgentLoop(registry, new DefaultToolContext(workspace, () -> false), gate, approvals,
+                () -> false, sessionAllowed, "sys")
+                .runTurn(history, conn(), firstEvents, first);
+        assertEquals(1, firstEvents.approvals.size());
+
+        FakeClient sameProgram = new FakeClient();
+        sameProgram.script.add(List.of(new ToolCall("c2", "Bash", "{\"command\":\"ls -la\"}")));
+        sameProgram.script.add(List.of());
+        RecordingEvents sameEvents = new RecordingEvents();
+        new AgentLoop(registry, new DefaultToolContext(workspace, () -> false), gate, approvals,
+                () -> false, sessionAllowed, "sys")
+                .runTurn(history, conn(), sameEvents, sameProgram);
+        assertTrue(sameEvents.approvals.isEmpty(), "approving ls covers another ls invocation");
+
+        FakeClient otherProgram = new FakeClient();
+        otherProgram.script.add(List.of(new ToolCall("c3", "Bash", "{\"command\":\"echo hi\"}")));
+        otherProgram.script.add(List.of());
+        RecordingEvents otherEvents = new RecordingEvents();
+        otherEvents.onApproval = approval -> approvals.preanswer(ApprovalBroker.Answer.once());
+        new AgentLoop(registry, new DefaultToolContext(workspace, () -> false), gate, approvals,
+                () -> false, sessionAllowed, "sys")
+                .runTurn(history, conn(), otherEvents, otherProgram);
+        assertEquals(1, otherEvents.approvals.size(), "a different program must still ask");
     }
 
     @Test

@@ -30,9 +30,14 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.UUID;
 
 /// An Anthropic Messages client (`/v1/messages`).
 ///
@@ -69,15 +74,23 @@ public final class AnthropicClient implements ModelClient {
         body.addProperty("max_tokens", 8192);
         body.addProperty("stream", true);
 
-        // Anthropic wants system content as a top-level field, not a message.
-        JsonArray messageArray = new JsonArray();
         StringBuilder system = new StringBuilder();
+        JsonArray messageArray = new JsonArray();
         for (Message m : messages) {
             if (m.role() == Message.Role.SYSTEM) {
                 if (system.length() > 0) {
                     system.append('\n');
                 }
                 system.append(m.content());
+                continue;
+            }
+            if (m.role() == Message.Role.TOOL && messageArray.size() > 0
+                    && lastIsToolResult(messageArray)) {
+                // Consecutive tool results belong in the same user message so the
+                // roles alternate; strict gateways reject separate user turns.
+                JsonObject last = messageArray.get(messageArray.size() - 1).getAsJsonObject();
+                JsonArray content = last.getAsJsonArray("content");
+                content.add(toolResultBlock(m));
                 continue;
             }
             messageArray.add(toMessageJson(m));
@@ -109,15 +122,32 @@ public final class AnthropicClient implements ModelClient {
                     + ": " + abbreviate(detail));
         }
 
-        streamBody(response.body(), handler);
+        streamBody(response.body(), tools, handler);
     }
 
-    private void streamBody(InputStream in, StreamHandler handler) throws IOException {
+    private static boolean lastIsToolResult(JsonArray messageArray) {
+        JsonObject last = messageArray.get(messageArray.size() - 1).getAsJsonObject();
+        JsonElement content = last.get("content");
+        if (content == null || !content.isJsonArray() || content.getAsJsonArray().isEmpty()) {
+            return false;
+        }
+        JsonElement first = content.getAsJsonArray().get(0);
+        return first.isJsonObject()
+                && first.getAsJsonObject().has("type")
+                && "tool_result".equals(first.getAsJsonObject().get("type").getAsString());
+    }
+
+    private void streamBody(InputStream in, List<Tool> tools, StreamHandler handler) throws IOException {
         Map<Integer, String> blockIds = new HashMap<>();
         Map<Integer, String> blockNames = new HashMap<>();
         Map<Integer, StringBuilder> blockJson = new HashMap<>();
         Map<Integer, Boolean> blockIsTool = new HashMap<>();
+        Set<String> declaredNames = new LinkedHashSet<>();
+        if (tools != null) {
+            for (Tool tool : tools) declaredNames.add(tool.name());
+        }
         Long[] usage = new Long[2];
+        StringBuilder held = new StringBuilder();
 
         SseReader.read(in, event -> {
             String data = event.data();
@@ -138,9 +168,16 @@ public final class AnthropicClient implements ModelClient {
                     String blockType = block.has("type") ? block.get("type").getAsString() : "";
                     if ("tool_use".equals(blockType)) {
                         blockIsTool.put(index, true);
-                        blockIds.put(index, block.get("id").getAsString());
-                        blockNames.put(index, block.get("name").getAsString());
+                        String id = block.has("id") && block.get("id").isJsonPrimitive()
+                                ? block.get("id").getAsString() : "";
+                        blockIds.put(index, id);
+                        String name = block.has("name") && block.get("name").isJsonPrimitive()
+                                ? block.get("name").getAsString() : "";
+                        blockNames.put(index, name);
                         blockJson.put(index, new StringBuilder());
+                        if (!name.isBlank()) {
+                            handler.onToolPrepare(name);
+                        }
                     }
                 }
                 case "content_block_delta" -> {
@@ -148,7 +185,13 @@ public final class AnthropicClient implements ModelClient {
                     JsonObject delta = root.getAsJsonObject("delta");
                     String deltaType = delta.has("type") ? delta.get("type").getAsString() : "";
                     if ("text_delta".equals(deltaType)) {
-                        handler.onTextDelta(delta.get("text").getAsString());
+                        held.append(delta.get("text").getAsString());
+                        int safe = DsmlToolCalls.safeEmitLength(held);
+                        if (safe > 0) {
+                            String emit = held.substring(0, safe);
+                            held.delete(0, safe);
+                            handler.onTextDelta(emit);
+                        }
                     } else if ("thinking_delta".equals(deltaType)) {
                         if (delta.has("thinking") && delta.get("thinking").isJsonPrimitive()) {
                             handler.onThinkingDelta(delta.get("thinking").getAsString());
@@ -182,16 +225,42 @@ public final class AnthropicClient implements ModelClient {
             }
         });
 
-        for (int index = 0; index < blockNames.size(); index++) {
+        List<ToolCall> calls = new ArrayList<>();
+        TreeSet<Integer> indices = new TreeSet<>(blockNames.keySet());
+        for (int index : indices) {
             if (Boolean.TRUE.equals(blockIsTool.get(index))) {
                 String name = blockNames.get(index);
-                String id = blockIds.getOrDefault(index, "toolu_" + index);
+                if (name == null || name.isBlank()) {
+                    continue;
+                }
+                String id = blockIds.get(index);
+                if (id == null || id.isBlank()) {
+                    id = "toolu_" + UUID.randomUUID();
+                }
                 StringBuilder json = blockJson.get(index);
-                if (name != null) {
-                    handler.onToolCall(new ToolCall(id, name,
-                            json == null || json.length() == 0 ? "{}" : json.toString()));
+                calls.add(new ToolCall(id, name,
+                        json == null || json.length() == 0 ? "{}" : json.toString()));
+            }
+        }
+        if (held.length() > 0) {
+            String tail = held.toString();
+            List<DsmlToolCalls.Call> recovered = calls.isEmpty() && !declaredNames.isEmpty()
+                    ? DsmlToolCalls.parse(tail, declaredNames) : List.of();
+            if (recovered.isEmpty()) {
+                handler.onTextDelta(tail);
+            } else {
+                String before = DsmlToolCalls.strip(tail, declaredNames);
+                if (!before.isEmpty()) {
+                    handler.onTextDelta(before);
+                }
+                for (DsmlToolCalls.Call call : recovered) {
+                    calls.add(new ToolCall("call_dsml_" + calls.size(),
+                            call.name(), call.argumentsJson()));
                 }
             }
+        }
+        for (ToolCall call : calls) {
+            handler.onToolCall(call);
         }
         handler.onDone(usage[0], usage[1]);
     }
@@ -212,6 +281,17 @@ public final class AnthropicClient implements ModelClient {
         } catch (RuntimeException ignored) {
         }
         return clean + "/v1/messages";
+    }
+
+    private static JsonObject toolResultBlock(Message m) {
+        JsonObject result = new JsonObject();
+        result.addProperty("type", "tool_result");
+        result.addProperty("tool_use_id", m.toolCallId());
+        result.addProperty("content", m.content());
+        if (m.isError()) {
+            result.addProperty("is_error", true);
+        }
+        return result;
     }
 
     private static JsonObject toMessageJson(Message m) {
@@ -286,14 +366,7 @@ public final class AnthropicClient implements ModelClient {
                 // Anthropic wraps tool results in a user message.
                 o.addProperty("role", "user");
                 JsonArray content = new JsonArray();
-                JsonObject result = new JsonObject();
-                result.addProperty("type", "tool_result");
-                result.addProperty("tool_use_id", m.toolCallId());
-                result.addProperty("content", m.content());
-                if (m.isError()) {
-                    result.addProperty("is_error", true);
-                }
-                content.add(result);
+                content.add(toolResultBlock(m));
                 o.add("content", content);
             }
             default -> o.addProperty("role", "user");

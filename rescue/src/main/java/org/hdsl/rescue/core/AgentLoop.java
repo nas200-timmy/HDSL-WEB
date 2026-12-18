@@ -16,14 +16,22 @@ import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 
 /// The agent loop: run one turn of model → tools → model until the model stops
-/// asking for tools, a budget is hit, or the turn is cancelled.
+/// asking for tools or the turn is cancelled. There is no hard round cap:
+/// identical calls repeated more than twice are refused instead, so a model
+/// stuck on one failing command cannot loop forever while a long useful task
+/// is not cut off at an arbitrary step count.
 ///
 /// The loop is deliberately small. It owns the message list, the streaming
 /// call, the permission decision, the approval wait, and the tool execution —
@@ -32,18 +40,16 @@ import java.util.function.BooleanSupplier;
 @NotNullByDefault
 public final class AgentLoop {
 
-    /// How many tool-execution rounds one turn may take before it stops, so a
-    /// model stuck re-calling a failing tool cannot loop forever.
-    public static final int MAX_STEPS = 40;
+    private static final int MAX_DUPLICATE_CALLS = 2;
+    private static final int MAX_DISPLAY_RESULT = 4000;
 
     private final ToolRegistry tools;
     private final ToolContext context;
     private final PermissionGate gate;
     private final ApprovalBroker approvals;
     private final BooleanSupplier cancelled;
-    /// Tool names auto-approved for the rest of the session (choice SESSION).
-    /// Owned by the caller so it survives across turns; a new turn that
-    /// constructs a fresh AgentLoop still remembers "Approve for this session".
+    /// Free-approval keys for the rest of the session (see ShellPolicy.scopeKey).
+    /// Owned by the caller so it survives across turns.
     private final Set<String> sessionAllowed;
     private final @Nullable String systemPrompt;
     private final @Nullable java.util.Queue<Message> injections;
@@ -78,14 +84,16 @@ public final class AgentLoop {
     /// @param history    the conversation so far (mutated: the turn appends to it)
     /// @param connection the model connection
     /// @param events     the event sink
-    /// @return the stop reason (`stop`, `max_steps`, `cancelled`, or `error`)
+    /// @return the stop reason (`stop`, `cancelled`, or `error`)
     public String runTurn(List<Message> history, ModelConnection connection, LoopEvents events) {
         return runTurn(history, connection, events, ModelClients.forConnection(connection));
     }
 
     /// Repairs historical tool-call pairing before a request is sent: every
     /// assistant message with tool_calls must be followed by tool messages for
-    /// each call id, and orphan tool messages are dropped.
+    /// each call id, and orphan tool messages are dropped. Tools whose call id
+    /// streamed empty or mismatched are matched by order; only when there is no
+    /// result at all is an `interrupted` placeholder inserted.
     public static boolean sanitizeHistory(List<Message> history) {
         List<Message> out = new ArrayList<>(history.size());
         boolean changed = false;
@@ -97,30 +105,70 @@ public final class AgentLoop {
                 continue;
             }
             if (m.role() == Message.Role.ASSISTANT && !m.calls().isEmpty()) {
-                out.add(m);
-                int j = i + 1;
-                java.util.Map<String, Message> results = new java.util.LinkedHashMap<>();
-                while (j < history.size() && history.get(j).role() == Message.Role.TOOL) {
-                    Message tool = history.get(j);
-                    String id = tool.toolCallId();
-                    if (id != null && !results.containsKey(id)) {
-                        results.put(id, tool);
-                    } else {
-                        changed = true;
+                List<ToolCall> calls = new ArrayList<>(m.calls().size());
+                boolean callsChanged = false;
+                for (ToolCall call : m.calls()) {
+                    String id = call.id();
+                    if (id == null || id.isBlank()) {
+                        id = "call_recovered_" + UUID.randomUUID().toString().replace("-", "");
+                        callsChanged = true;
                     }
+                    calls.add(new ToolCall(id, call.name(), call.argumentsJson()));
+                }
+                if (callsChanged) {
+                    changed = true;
+                    out.add(Message.assistant(m.content(), calls));
+                } else {
+                    out.add(m);
+                }
+                int j = i + 1;
+                List<Message> following = new ArrayList<>();
+                while (j < history.size() && history.get(j).role() == Message.Role.TOOL) {
+                    following.add(history.get(j));
                     j++;
                 }
-                for (ToolCall call : m.calls()) {
-                    Message result = results.remove(call.id());
-                    if (result != null) {
-                        out.add(result);
-                    } else {
-                        changed = true;
-                        out.add(Message.toolResult(call.id(), call.name(),
-                                "error: tool result missing in history (recovered)", true));
+                Map<String, Message> byId = new LinkedHashMap<>();
+                for (Message tool : following) {
+                    String id = tool.toolCallId();
+                    if (id != null && !id.isBlank()) {
+                        byId.putIfAbsent(id, tool);
                     }
                 }
-                if (!results.isEmpty()) changed = true;
+                IdentityHashMap<Message, Boolean> used = new IdentityHashMap<>();
+                for (ToolCall call : calls) {
+                    Message result = byId.get(call.id());
+                    if (result != null && used.containsKey(result)) {
+                        result = null;
+                    }
+                    if (result == null) {
+                        for (Message tool : following) {
+                            if (!used.containsKey(tool)) {
+                                result = tool;
+                                break;
+                            }
+                        }
+                    }
+                    if (result == null) {
+                        changed = true;
+                        out.add(Message.toolResult(call.id(), call.name(),
+                                "{\"error\":\"interrupted\",\"message\":\"tool result missing in history (recovered)\"}",
+                                true));
+                        continue;
+                    }
+                    used.put(result, true);
+                    String resultId = result.toolCallId();
+                    if (resultId == null || !resultId.equals(call.id())) {
+                        changed = true;
+                        result = new Message(Message.Role.TOOL, result.content(), null,
+                                call.id(), result.name(), result.isError(), result.images());
+                    }
+                    out.add(result);
+                }
+                for (Message tool : following) {
+                    if (!used.containsKey(tool)) {
+                        changed = true;
+                    }
+                }
                 i = j;
                 continue;
             }
@@ -143,7 +191,8 @@ public final class AgentLoop {
             // clear that latch so this turn can ask for approvals normally.
             approvals.rearm();
             sanitizeHistory(history);
-            for (int step = 0; step < MAX_STEPS; step++) {
+            Map<String, Integer> callCounts = new HashMap<>();
+            while (true) {
                 // Drain user messages injected at step boundaries: never in the
                 // middle of a tool round, so assistant tool calls stay adjacent
                 // to their results.
@@ -175,6 +224,11 @@ public final class AgentLoop {
                     @Override
                     public void onThinkingDelta(String text) {
                         events.thinkingText(text);
+                    }
+
+                    @Override
+                    public void onToolPrepare(String name) {
+                        events.toolPrepared(name);
                     }
 
                     @Override
@@ -223,7 +277,7 @@ public final class AgentLoop {
                 // Execute each requested call, in order, through the gate. The
                 // finally guard guarantees every assistant tool_call gets a
                 // matching tool result even on cancel/interrupt/exception.
-                java.util.Set<String> answered = new java.util.HashSet<>();
+                Set<String> answered = new HashSet<>();
                 boolean cancelledMidCalls = false;
                 try {
                     for (ToolCall call : calls) {
@@ -233,7 +287,7 @@ public final class AgentLoop {
                             break;
                         }
                         events.toolCallRequested(call);
-                        Message result = executeCall(call, events);
+                        Message result = executeCall(call, events, callCounts);
                         history.add(result);
                         answered.add(call.id());
                     }
@@ -253,8 +307,6 @@ public final class AgentLoop {
                     return "cancelled";
                 }
             }
-            events.turnFinished(null, null, "max_steps");
-            return "max_steps";
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             approvals.cancelAll();
@@ -267,20 +319,43 @@ public final class AgentLoop {
         }
     }
 
-    private Message executeCall(ToolCall call, LoopEvents events) throws InterruptedException {
+    private Message executeCall(ToolCall call, LoopEvents events, Map<String, Integer> callCounts)
+            throws InterruptedException {
         Tool tool = tools.find(call.name());
         if (tool == null) {
             String reason = "unknown tool: " + call.name();
             events.toolRejected(call.id(), call.name(), reason);
-            return Message.toolResult(call.id(), call.name(), "error: " + reason, true);
+            return Message.toolResult(call.id(), call.name(),
+                    "{\"error\":\"unknown_tool\",\"message\":\"" + jsonEscape(reason) + "\"}", true);
         }
 
-        JsonObject args = parseArgs(call.argumentsJson());
+        JsonObject args;
+        String rawArgs = call.argumentsJson() == null ? "" : call.argumentsJson();
+        try {
+            args = rawArgs.isBlank() ? new JsonObject()
+                    : JsonParser.parseString(rawArgs).getAsJsonObject();
+        } catch (RuntimeException e) {
+            String body = "{\"error\":\"invalid_arguments\",\"message\":"
+                    + "\"tool arguments are not valid JSON; resend a valid object\"}";
+            events.toolExecuted(call.id(), call.name(), body, true);
+            return Message.toolResult(call.id(), call.name(), body, true);
+        }
+
+        String callKey = call.name() + "|" + rawArgs.trim();
+        int seen = callCounts.merge(callKey, 1, Integer::sum);
+        if (seen > MAX_DUPLICATE_CALLS) {
+            String body = "{\"error\":\"duplicate_call\",\"message\":"
+                    + "\"同样的调用已重复多次，换个思路或直接问用户。\"}";
+            events.toolExecuted(call.id(), call.name(), body, true);
+            return Message.toolResult(call.id(), call.name(), body, true);
+        }
+
         SessionRuntime runtime = context.runtime();
         if (runtime != null && runtime.planMode()) {
             if ("TaskStop".equals(tool.name())) {
                 events.toolRejected(call.id(), call.name(), "Plan 模式下不能停止后台任务");
-                return Message.toolResult(call.id(), call.name(), "error: blocked in plan mode", true);
+                return Message.toolResult(call.id(), call.name(),
+                        "{\"error\":\"plan_mode\",\"message\":\"blocked in plan mode\"}", true);
             }
             if ("Write".equals(tool.name()) || "Edit".equals(tool.name())) {
                 String path = args.has("path") && args.get("path").isJsonPrimitive()
@@ -288,7 +363,8 @@ public final class AgentLoop {
                 if (!path.contains(".rescue/plan")) {
                     events.toolRejected(call.id(), call.name(), "Plan 模式下只允许写计划文件");
                     return Message.toolResult(call.id(), call.name(),
-                            "error: plan mode only allows editing .rescue/plan.md", true);
+                            "{\"error\":\"plan_mode\",\"message\":\"plan mode only allows editing .rescue/plan.md\"}",
+                            true);
                 }
             }
         }
@@ -298,19 +374,18 @@ public final class AgentLoop {
             String reason = gate.refusalReason(tool, args);
             String why = reason == null ? "blocked by the permission policy" : reason;
             events.toolRejected(call.id(), call.name(), why);
-            return Message.toolResult(call.id(), call.name(), "error: " + why, true);
+            return Message.toolResult(call.id(), call.name(),
+                    "{\"error\":\"permission_denied\",\"message\":\"" + jsonEscape(why) + "\"}", true);
         }
 
-        if (decision == Decision.ASK && sessionAllowed.contains(tool.name())) {
+        String scopeKey = ShellPolicy.scopeKey(tool.name(), args);
+        if (decision == Decision.ASK && sessionAllowed.contains(scopeKey)) {
             events.approvalBypassed(call, "session_allowed");
         }
-        if (decision == Decision.ASK && !sessionAllowed.contains(tool.name())) {
+        if (decision == Decision.ASK && !sessionAllowed.contains(scopeKey)) {
             Approval approval = new Approval(
-                    "ap-" + java.util.UUID.randomUUID().toString().replace("-", "").substring(0, 10),
+                    "ap-" + UUID.randomUUID().toString().replace("-", "").substring(0, 10),
                     call, previewOf(call), riskOf(tool), scopeOf(tool));
-            // Register the pending approval BEFORE broadcasting: a surface that
-            // resolves immediately (or reloads/bootstrap concurrently) must find
-            // the pending entry, and bootstrap snapshots must include it.
             java.util.concurrent.CompletableFuture<ApprovalBroker.Answer> future =
                     approvals.await(approval.approvalId(), approval);
             events.approvalRequested(approval);
@@ -323,13 +398,15 @@ public final class AgentLoop {
             if (answer == null || answer.choice() == Approval.Choice.REJECT
                     || answer.choice() == Approval.Choice.REJECT_WITH_REASON) {
                 String reason = answer != null && answer.reason() != null && !answer.reason().isBlank()
-                        ? "the user rejected this call: " + answer.reason()
+                        ? answer.reason()
                         : "the user rejected this call";
                 events.toolRejected(call.id(), call.name(), reason);
-                return Message.toolResult(call.id(), call.name(), "error: " + reason, true);
+                return Message.toolResult(call.id(), call.name(),
+                        "{\"error\":\"denied_by_user\",\"message\":\"" + jsonEscape(reason) + "\"}",
+                        true);
             }
             if (answer.choice() == Approval.Choice.SESSION) {
-                sessionAllowed.add(tool.name());
+                sessionAllowed.add(scopeKey);
             }
         }
 
@@ -339,19 +416,30 @@ public final class AgentLoop {
             return Message.toolResult(call.id(), call.name(), output, false);
         } catch (Exception e) {
             String message = e.getMessage() == null ? String.valueOf(e) : e.getMessage();
-            events.toolExecuted(call.id(), call.name(), "error: " + message, true);
-            return Message.toolResult(call.id(), call.name(), "error: " + message, true);
+            String body = "{\"error\":\"tool_failed\",\"message\":\"" + jsonEscape(message) + "\"}";
+            events.toolExecuted(call.id(), call.name(), body, true);
+            return Message.toolResult(call.id(), call.name(), body, true);
         }
     }
 
-    private static JsonObject parseArgs(String argumentsJson) {
-        try {
-            return argumentsJson == null || argumentsJson.isBlank()
-                    ? new JsonObject()
-                    : JsonParser.parseString(argumentsJson).getAsJsonObject();
-        } catch (RuntimeException e) {
-            return new JsonObject();
+    private static String jsonEscape(String value) {
+        if (value == null) return "";
+        StringBuilder out = new StringBuilder(value.length() + 8);
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            switch (c) {
+                case '"' -> out.append("\\\"");
+                case '\\' -> out.append("\\\\");
+                case '\n' -> out.append("\\n");
+                case '\r' -> out.append("\\r");
+                case '\t' -> out.append("\\t");
+                default -> {
+                    if (c < 0x20) out.append(String.format("\\u%04x", (int) c));
+                    else out.append(c);
+                }
+            }
         }
+        return out.toString();
     }
 
     private static String previewOf(ToolCall call) {
@@ -388,6 +476,8 @@ public final class AgentLoop {
         if (text == null) {
             return "";
         }
-        return text.length() > 4000 ? text.substring(0, 4000) + "\n…(truncated)" : text;
+        return text.length() > MAX_DISPLAY_RESULT
+                ? text.substring(0, MAX_DISPLAY_RESULT) + "\n…(truncated)"
+                : text;
     }
 }

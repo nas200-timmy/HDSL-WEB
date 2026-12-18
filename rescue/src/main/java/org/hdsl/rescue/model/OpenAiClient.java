@@ -29,9 +29,14 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.UUID;
 
 /// An OpenAI Chat Completions client (`/v1/chat/completions`), covering
 /// DeepSeek, Kimi, Qwen, OpenAI and the vast majority of compatible gateways.
@@ -39,7 +44,9 @@ import java.util.Map;
 /// Streaming tool calls arrive as fragments: the first delta carries the call
 /// id and name, later deltas carry pieces of the JSON argument string keyed by
 /// the call's `index`. They are reassembled here before `onToolCall` fires, so
-/// the loop only ever sees complete calls.
+/// the loop only ever sees complete calls. Text that is actually a DSML tool
+/// call block is held back during streaming and converted into calls at the
+/// end instead of leaking into the visible reply.
 @NotNullByDefault
 public final class OpenAiClient implements ModelClient {
 
@@ -68,6 +75,7 @@ public final class OpenAiClient implements ModelClient {
         body.add("messages", toMessagesJson(messages));
         if (tools != null && !tools.isEmpty()) {
             body.add("tools", toToolsJson(tools));
+            body.addProperty("tool_choice", "auto");
         }
 
         HttpRequest.Builder request = HttpRequest.newBuilder()
@@ -88,14 +96,19 @@ public final class OpenAiClient implements ModelClient {
                     + ": " + abbreviate(detail));
         }
 
-        streamBody(response.body(), handler);
+        streamBody(response.body(), tools, handler);
     }
 
-    private void streamBody(InputStream in, StreamHandler handler) throws IOException {
+    private void streamBody(InputStream in, List<Tool> tools, StreamHandler handler) throws IOException {
         Map<Integer, StringBuilder> argBuffers = new HashMap<>();
         Map<Integer, String> callIds = new HashMap<>();
         Map<Integer, String> callNames = new HashMap<>();
+        Set<String> declaredNames = new LinkedHashSet<>();
+        if (tools != null) {
+            for (Tool tool : tools) declaredNames.add(tool.name());
+        }
         Long[] usage = new Long[2];
+        StringBuilder held = new StringBuilder();
 
         SseReader.read(in, event -> {
             String data = event.data();
@@ -136,20 +149,31 @@ public final class OpenAiClient implements ModelClient {
                 handler.onThinkingDelta(delta.get("reasoning").getAsString());
             }
             if (delta.has("content") && delta.get("content").isJsonPrimitive()) {
-                handler.onTextDelta(delta.get("content").getAsString());
+                held.append(delta.get("content").getAsString());
+                int safe = DsmlToolCalls.safeEmitLength(held);
+                if (safe > 0) {
+                    String emit = held.substring(0, safe);
+                    held.delete(0, safe);
+                    handler.onTextDelta(emit);
+                }
             }
             if (delta.has("tool_calls") && delta.get("tool_calls").isJsonArray()) {
                 for (JsonElement el : delta.getAsJsonArray("tool_calls")) {
                     JsonObject tc = el.getAsJsonObject();
                     int index = tc.has("index") ? tc.get("index").getAsInt() : 0;
-                    if (tc.has("id") && tc.get("id").isJsonPrimitive()) {
+                    if (tc.has("id") && tc.get("id").isJsonPrimitive()
+                            && !tc.get("id").getAsString().isBlank()) {
                         callIds.put(index, tc.get("id").getAsString());
                     }
                     JsonObject fn = tc.has("function") && tc.get("function").isJsonObject()
                             ? tc.getAsJsonObject("function") : null;
                     if (fn != null) {
                         if (fn.has("name") && fn.get("name").isJsonPrimitive()) {
-                            callNames.put(index, fn.get("name").getAsString());
+                            String name = fn.get("name").getAsString();
+                            if (!name.isBlank() && !callNames.containsKey(index)) {
+                                handler.onToolPrepare(name);
+                            }
+                            callNames.put(index, name);
                         }
                         if (fn.has("arguments") && fn.get("arguments").isJsonPrimitive()) {
                             argBuffers.computeIfAbsent(index, k -> new StringBuilder())
@@ -160,10 +184,8 @@ public final class OpenAiClient implements ModelClient {
             }
         });
 
-        // Emit one complete tool call per index, in order. Some compatible
-        // servers omit the `arguments` field entirely for no-argument tools
-        // (e.g. panel_status), so a missing buffer still means `{}`.
-        java.util.TreeSet<Integer> indices = new java.util.TreeSet<>();
+        List<ToolCall> calls = new ArrayList<>();
+        TreeSet<Integer> indices = new TreeSet<>();
         indices.addAll(callIds.keySet());
         indices.addAll(callNames.keySet());
         indices.addAll(argBuffers.keySet());
@@ -172,10 +194,36 @@ public final class OpenAiClient implements ModelClient {
             if (name == null || name.isBlank()) {
                 continue;
             }
-            String id = callIds.getOrDefault(index, "call_" + index);
+            String id = callIds.get(index);
+            if (id == null || id.isBlank()) {
+                id = "call_" + UUID.randomUUID();
+            }
             StringBuilder args = argBuffers.get(index);
             String arguments = args == null || args.length() == 0 ? "{}" : args.toString();
-            handler.onToolCall(new ToolCall(id, name, arguments));
+            calls.add(new ToolCall(id, name, arguments));
+        }
+
+        // Flush the held tail. Only parse DSML when there are no native calls and
+        // the block names a tool actually declared for this request.
+        if (held.length() > 0) {
+            String tail = held.toString();
+            List<DsmlToolCalls.Call> recovered = calls.isEmpty() && !declaredNames.isEmpty()
+                    ? DsmlToolCalls.parse(tail, declaredNames) : List.of();
+            if (recovered.isEmpty()) {
+                handler.onTextDelta(tail);
+            } else {
+                String before = DsmlToolCalls.strip(tail, declaredNames);
+                if (!before.isEmpty()) {
+                    handler.onTextDelta(before);
+                }
+                for (DsmlToolCalls.Call call : recovered) {
+                    calls.add(new ToolCall("call_dsml_" + calls.size(),
+                            call.name(), call.argumentsJson()));
+                }
+            }
+        }
+        for (ToolCall call : calls) {
+            handler.onToolCall(call);
         }
         handler.onDone(usage[0], usage[1]);
     }

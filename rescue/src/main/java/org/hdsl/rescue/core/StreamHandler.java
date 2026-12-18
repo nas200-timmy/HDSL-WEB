@@ -27,6 +27,11 @@ public interface StreamHandler {
     default void onThinkingDelta(String text) {
     }
 
+    /// The model has just named a tool it is about to call; arguments are
+    /// still streaming. Lets a surface show "preparing <tool>" immediately.
+    default void onToolPrepare(String name) {
+    }
+
     /// A complete tool call was parsed from the stream.
     void onToolCall(ToolCall call);
 

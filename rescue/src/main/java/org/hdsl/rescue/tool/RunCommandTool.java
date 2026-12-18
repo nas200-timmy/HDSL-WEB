@@ -23,20 +23,30 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 /// Runs a shell command inside the workspace.
 ///
-/// The shell is probed in order: `bash`, then `sh`, then `busybox sh`, then a
-/// direct argv exec when the system has no shell at all. The command runs with
-/// a minimal environment (no panel secrets), a hard timeout that kills the
-/// whole process tree, and bounded output.
+/// The shell runtime is probed rather than assumed (POSIX `bash`/`sh`/`busybox sh`,
+/// Windows `pwsh`/`powershell`/`cmd`, then direct argv exec when there is no
+/// shell at all). The command runs with a minimal environment — credentials
+/// are dropped, while CA trust, library paths and toolchain cache variables
+/// that minimal containers need are passed through. Output is drained while
+/// running so timeouts work, bounded, and the process tree is killed on
+/// timeout or cancellation. The result is a JSON object so the UI can render
+/// command, exit code, output, cwd and shell consistently.
 @NotNullByDefault
 public final class RunCommandTool implements Tool {
 
-    private static final int MAX_OUTPUT = 12000;
+    private static final int MAX_OUTPUT = 16000;
     private static final long DEFAULT_TIMEOUT_SECONDS = 120;
+
+    private record Runtime(String name, List<String> prefix) {
+    }
+
+    private static volatile Runtime cachedRuntime;
 
     @Override
     public String name() {
@@ -45,10 +55,11 @@ public final class RunCommandTool implements Tool {
 
     @Override
     public String description() {
-        return "Run a shell command inside the workspace. The command executes "
-                + "with the workspace as its working directory and a minimal "
-                + "environment. Output is captured (stdout+stderr), bounded, and "
-                + "the process tree is killed if it exceeds the timeout.";
+        return "Run a shell command in the workspace and return its output. "
+                + "Uses the available shell (bash/sh/busybox on POSIX, pwsh/powershell/cmd on Windows). "
+                + "The environment is minimal (no panel credentials) but keeps CA certificates and "
+                + "toolchain cache paths. The process tree is killed on timeout or cancellation. "
+                + "Use run_in_background for long commands; manage them with TaskOutput/TaskList/TaskStop.";
     }
 
     @Override
@@ -57,6 +68,7 @@ public final class RunCommandTool implements Tool {
         props.add("command", ToolSupport.prop("string", "The shell command to run"));
         props.add("timeoutSeconds", ToolSupport.prop("integer", "Timeout in seconds (default 120, max 600)"));
         props.add("run_in_background", ToolSupport.prop("boolean", "Run as a background task and return its task id"));
+        props.add("purpose", ToolSupport.prop("string", "One line describing why the command is run (shown to the approver)"));
         return ToolSupport.objectSchema(props, "command");
     }
 
@@ -72,23 +84,46 @@ public final class RunCommandTool implements Tool {
                 ToolSupport.intOr(args, "timeoutSeconds", (int) DEFAULT_TIMEOUT_SECONDS)));
         if (ToolSupport.boolOr(args, "run_in_background", false) && ctx.runtime() != null) {
             var task = ctx.runtime().tasks().start(command, ctx.workspace(), timeoutSeconds, ctx);
-            return "后台任务已启动: task_id=" + task.id
+            JsonObject started = new JsonObject();
+            started.addProperty("background", true);
+            started.addProperty("taskId", task.id);
+            String message = "后台任务已启动: " + task.id
                     + "\n使用 TaskOutput / TaskList / TaskStop / WaitFor 管理。";
+            started.addProperty("output", message);
+            started.addProperty("message", message);
+            started.addProperty("command", command);
+            return ToolSupportGson.GSON.toJson(started);
         }
 
-        List<String> argv = ctx.wrapCommand(buildArgv(command));
+        Runtime runtime = detectRuntime();
+        List<String> argv = ctx.wrapCommand(buildArgv(runtime, command));
         ProcessBuilder builder = new ProcessBuilder(argv);
         builder.directory(ctx.workspace().toFile());
         builder.redirectErrorStream(true);
-        // Minimal environment: keep the search path and locale, drop everything
-        // that could carry a panel credential into a child process.
         Map<String, String> env = builder.environment();
         env.clear();
-        env.put("PATH", System.getenv("PATH") == null
-                ? "/usr/local/bin:/usr/bin:/bin" : System.getenv("PATH"));
+        String path = System.getenv("PATH");
+        env.put("PATH", path == null || path.isBlank() ? defaultPath() : path);
         env.put("HOME", ctx.workspace().toString());
         env.put("LANG", "C.UTF-8");
         env.put("HDSL_DATA", ctx.workspace().toString());
+        // Non-sensitive runtime variables that minimal containers / panel
+        // toolchains inject; dropping them breaks curl/git/npm/node with CA or
+        // shared-library errors.
+        for (String key : List.of(
+                "SSL_CERT_FILE", "SSL_CERT_DIR", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE",
+                "GIT_SSL_CAINFO", "NODE_EXTRA_CA_CERTS", "LD_LIBRARY_PATH",
+                "LOCPATH", "TERMINFO_DIRS", "TERM", "TMPDIR",
+                "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME",
+                "npm_config_cache", "NPM_CONFIG_CACHE", "COREPACK_HOME", "PNPM_STORE_DIR")) {
+            copyEnv(env, key);
+        }
+        if (isWindows()) {
+            for (String key : List.of("SystemRoot", "SystemDrive", "PATHEXT", "COMSPEC", "TEMP", "TMP")) {
+                copyEnv(env, key);
+            }
+            env.putIfAbsent("USERPROFILE", ctx.workspace().toString());
+        }
         ctx.prepareChildEnvironment(env);
 
         Process process;
@@ -98,18 +133,24 @@ public final class RunCommandTool implements Tool {
             throw new ToolException("could not start the command: " + e.getMessage(), e);
         }
 
-        StringBuilder output = new StringBuilder();
+        final byte[][] holder = new byte[1][];
+        final boolean[] overflow = new boolean[1];
         Thread reader = new Thread(() -> {
             try (InputStream in = process.getInputStream()) {
-                byte[] buffer = new byte[8192];
+                java.io.ByteArrayOutputStream buf = new java.io.ByteArrayOutputStream();
+                byte[] chunk = new byte[8192];
                 int read;
-                while ((read = in.read(buffer)) >= 0) {
-                    synchronized (output) {
-                        if (output.length() < MAX_OUTPUT * 2) {
-                            output.append(new String(buffer, 0, read, StandardCharsets.UTF_8));
-                        }
+                int cap = MAX_OUTPUT * 4;
+                while ((read = in.read(chunk)) >= 0) {
+                    if (buf.size() < cap) {
+                        int room = cap - buf.size();
+                        buf.write(chunk, 0, Math.min(read, room));
+                        if (read > room) overflow[0] = true;
+                    } else {
+                        overflow[0] = true;
                     }
                 }
+                holder[0] = buf.toByteArray();
             } catch (IOException ignored) {
             }
         }, "rescue-cmd-reader");
@@ -138,48 +179,108 @@ public final class RunCommandTool implements Tool {
         }
         reader.join(2000);
         int exit = process.exitValue();
-        String text;
-        synchronized (output) {
-            text = output.toString();
+        byte[] bytes = holder[0] == null ? new byte[0] : holder[0];
+        String text = new String(bytes, StandardCharsets.UTF_8);
+        boolean truncated = overflow[0] || text.length() > MAX_OUTPUT;
+        if (text.length() > MAX_OUTPUT) {
+            text = text.substring(0, MAX_OUTPUT);
         }
-        return "exit code: " + exit + "\n" + ToolSupport.bound(text, MAX_OUTPUT);
+        JsonObject o = new JsonObject();
+        o.addProperty("command", command);
+        o.addProperty("exitCode", exit);
+        o.addProperty("output", text);
+        o.addProperty("truncated", truncated);
+        o.addProperty("cwd", ctx.workspace().toString());
+        o.addProperty("shell", runtime.name());
+        return ToolSupportGson.GSON.toJson(o);
     }
 
-    /// Builds the argv, choosing a shell when one exists.
-    private static List<String> buildArgv(String command) {
-        String shell = probeShell();
-        List<String> argv = new ArrayList<>();
-        if (shell != null) {
-            argv.add(shell);
-            argv.add("-c");
+    private static List<String> buildArgv(Runtime runtime, String command) {
+        if (runtime != null) {
+            List<String> argv = new ArrayList<>(runtime.prefix());
             argv.add(command);
-        } else {
-            // No shell at all: split on whitespace and exec directly. Pipes and
-            // redirects will not work, but simple commands still run.
-            for (String token : command.trim().split("\\s+")) {
-                if (!token.isEmpty()) {
-                    argv.add(token);
-                }
+            return argv;
+        }
+        List<String> argv = new ArrayList<>();
+        for (String token : command.trim().split("\\s+")) {
+            if (!token.isEmpty()) {
+                argv.add(token);
             }
         }
         return argv;
     }
 
-    /// The first usable shell on this system, or null.
-    private static @Nullable String probeShell() {
+    private static Runtime detectRuntime() {
+        Runtime cached = cachedRuntime;
+        if (cached != null) {
+            return cached;
+        }
+        Runtime runtime;
+        if (isWindows()) {
+            runtime = detectWindowsRuntime();
+        } else {
+            runtime = detectPosixRuntime();
+        }
+        cachedRuntime = runtime;
+        return runtime;
+    }
+
+    private static Runtime detectPosixRuntime() {
         for (String candidate : List.of("/bin/bash", "/usr/bin/bash", "/bin/sh", "/usr/bin/sh")) {
             if (Files.isExecutable(Path.of(candidate))) {
-                return candidate;
+                return new Runtime(Path.of(candidate).getFileName().toString(),
+                        List.of(candidate, "-c"));
             }
         }
-        // busybox may be the only shell: check for a busybox binary and use its
-        // `sh` applet.
         for (String candidate : List.of("/bin/busybox", "/usr/bin/busybox")) {
             if (Files.isExecutable(Path.of(candidate))) {
-                return candidate + " sh";
+                return new Runtime("busybox", List.of(candidate, "sh", "-c"));
             }
         }
         return null;
+    }
+
+    private static Runtime detectWindowsRuntime() {
+        if (probeWindows("pwsh")) {
+            return new Runtime("pwsh", List.of("pwsh", "-NoProfile", "-NonInteractive", "-Command"));
+        }
+        if (probeWindows("powershell")) {
+            return new Runtime("powershell",
+                    List.of("powershell", "-NoProfile", "-NonInteractive", "-Command"));
+        }
+        if (probeWindows("cmd")) {
+            return new Runtime("cmd", List.of("cmd", "/d", "/s", "/c"));
+        }
+        return null;
+    }
+
+    private static boolean probeWindows(String exe) {
+        try {
+            List<String> argv = "cmd".equals(exe)
+                    ? List.of(exe, "/d", "/c", "exit 0")
+                    : List.of(exe, "-NoProfile", "-NonInteractive", "-Command", "exit 0");
+            Process p = new ProcessBuilder(argv)
+                    .redirectErrorStream(true).start();
+            p.getInputStream().readAllBytes();
+            return p.waitFor(3, TimeUnit.SECONDS) && p.exitValue() == 0;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private static boolean isWindows() {
+        return System.getProperty("os.name", "").toLowerCase(Locale.ROOT).startsWith("windows");
+    }
+
+    private static String defaultPath() {
+        return isWindows() ? "C:\\Windows\\System32;C:\\Windows" : "/usr/local/bin:/usr/bin:/bin";
+    }
+
+    private static void copyEnv(Map<String, String> env, String key) {
+        String value = System.getenv(key);
+        if (value != null && !value.isBlank()) {
+            env.put(key, value);
+        }
     }
 
     private static void destroyTree(Process process) {
@@ -190,5 +291,10 @@ public final class RunCommandTool implements Tool {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
+    }
+
+    /// Local Gson holder so this class keeps a tiny dependency surface.
+    private static final class ToolSupportGson {
+        static final com.google.gson.Gson GSON = new com.google.gson.Gson();
     }
 }

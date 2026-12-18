@@ -9,6 +9,7 @@
  */
 package org.jackhuang.hmcl.web.rescue;
 
+import com.google.gson.JsonObject;
 import org.hdsl.rescue.core.ModelConnection;
 import org.jackhuang.hmcl.dsh.AccountModels;
 import org.jackhuang.hmcl.dsh.DshAccount;
@@ -36,7 +37,9 @@ public final class RescueConnections {
     /// One selectable connection, as the UI lists it. The API key is masked and
     /// never leaves the backend.
     public record Option(String id, String displayName, String protocol, String maskedKey,
-                         @Nullable String defaultModel, List<String> models, String source) {
+                         @Nullable String defaultModel, List<String> models, String source,
+                         String billingKind, String vendor,
+                         java.util.Map<String, JsonObject> modelCapabilities) {
     }
 
     /// Every usable connection, panel accounts first, then environment fallbacks.
@@ -56,8 +59,12 @@ public final class RescueConnections {
             String defaultModel = !account.modelOrDefault().isBlank()
                     ? account.modelOrDefault()
                     : models.isEmpty() ? null : models.get(0);
+            DshVendor vendor = account.vendor();
             out.add(new Option("account:" + account.key(), account.displayName(), protocol,
-                    account.maskedKey(), defaultModel, models, "panel"));
+                    account.maskedKey(), defaultModel, models, "panel",
+                    vendor == null ? "" : vendor.kind(),
+                    vendor == null ? account.vendorId() : vendor.displayName(),
+                    capabilitiesOf(models, protocol)));
         }
         // 2. Explicit rescue environment override (highest operator intent).
         addEnvOption(out, "env:HDSL_RESCUE", "Rescue 环境变量", "HDSL_RESCUE_API_KEY",
@@ -139,8 +146,35 @@ public final class RescueConnections {
         String model = System.getenv(modelVar);
         String protocol = protocolVar != null && System.getenv(protocolVar) != null
                 && "anthropic".equalsIgnoreCase(System.getenv(protocolVar)) ? "anthropic" : "openai";
+        List<String> models = model == null || model.isBlank() ? List.of() : List.of(model);
         out.add(new Option(id, label, protocol, mask(key), model == null || model.isBlank() ? null : model,
-                List.of(), "env"));
+                models, "env", "", "环境变量", capabilitiesOf(models, protocol)));
+    }
+
+    /// Model capabilities for the picker badges and context-window hints. Uses
+    /// the same resolver as chat (manual overrides need a store; null falls
+    /// back to vendor presets, catalog and built-in rules).
+    private static java.util.Map<String, JsonObject> capabilitiesOf(List<String> models, String protocol) {
+        java.util.Map<String, JsonObject> out = new java.util.LinkedHashMap<>();
+        String wireProtocol = ModelConnection.PROTOCOL_ANTHROPIC.equalsIgnoreCase(protocol)
+                ? "anthropic-messages" : "openai-completions";
+        for (String model : models) {
+            try {
+                var caps = org.jackhuang.hmcl.web.chat.ChatCapabilities.resolve(null, null, model, wireProtocol);
+                JsonObject o = new JsonObject();
+                o.addProperty("vision", caps.vision());
+                o.addProperty("files", caps.files());
+                o.addProperty("reasoning", caps.reasoning());
+                o.addProperty("tools", caps.tools());
+                o.addProperty("maxContext", caps.maxContext());
+                o.addProperty("maxOutput", caps.maxOutput());
+                o.addProperty("source", caps.source());
+                out.put(model, o);
+            } catch (Exception ignored) {
+                // A single unknown model must not break the model picker.
+            }
+        }
+        return out;
     }
 
     private static @Nullable ModelConnection fromEnv(String connectionId, @Nullable String modelOverride) {

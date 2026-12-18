@@ -1,12 +1,16 @@
 /*
- * 应急 Agent 独立整页工作台（/rescue）。不套面板 Decorator，布局：
- * 左侧会话栏 + 居中对话流 + 底部输入卡 + 可收起右侧面板（文件改动 / 任务 / 子 Agent）。
+ * 应急 Agent 独立整页工作台（/rescue）。
+ *
+ * 布局与展示沿用 Studio 写作台：左侧会话栏 + 居中对话时间线 + 底部输入条，
+ * 复用 AssistantTimeline / ShellStep / ToolApprovalDock / ModelPicker / AccountsManager，
+ * 并保留应急 Agent 独有的工作区、权限模式、计划/待办、文件/改动/任务抽屉、终端与提权。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { withBase } from "../base";
 import {
   AddIcon,
   ArrowBackIcon,
+  ArrowForwardIcon,
   CloseIcon,
   ContentCopyIcon,
   InfoIcon,
@@ -16,8 +20,26 @@ import {
   TerminalIcon,
 } from "../components/icons";
 import { TerminalWindow, type TerminalTargetInfo } from "../components/TerminalWindow";
+import { AccountsManager } from "../components/AccountsManager";
+import { SnackbarHost } from "../components/Snackbar";
 import { api } from "../api";
 import { Markdown } from "../pages/chat/Markdown";
+import { ModelPicker, type ModelGroup } from "../pages/chat/ModelPicker";
+import type { ChatModelCapabilities } from "../types";
+import {
+  AssistantTimeline,
+  dropUnstartedTools,
+  prepareTimelineTool,
+  pushTimelineText,
+  settleTimelineTool,
+  startTimelineTool,
+  type TimelineEntry,
+} from "../studio/AssistantTimeline";
+import {
+  ToolApprovalDock,
+  type ApprovalChoice,
+  type ToolApprovalRequest,
+} from "../studio/ToolApprovalDock";
 import {
   rescueApi,
   subscribeRescueStream,
@@ -32,15 +54,11 @@ import {
 } from "./rescueApi";
 import "./workbench.css";
 
-type ToolStatus = "running" | "done" | "error" | "rejected";
-type TimelineItem =
-  | { key: string; kind: "user"; text: string; images?: string[] }
-  | { key: string; kind: "assistant"; text: string }
-  | { key: string; kind: "thinking"; text: string }
-  | { key: string; kind: "tool"; id: string; name: string; args?: string; detail?: string; status: ToolStatus; startedAt?: number; finishedAt?: number }
-  | { key: string; kind: "error"; text: string }
-  | { key: string; kind: "compaction"; text: string }
-  | { key: string; kind: "notice"; text: string };
+type AssistantItem = { key: string; role: "assistant"; entries: TimelineEntry[]; live?: boolean };
+type ChatItem =
+  | { key: string; role: "user"; text: string; images?: string[] }
+  | AssistantItem
+  | { key: string; role: "notice"; kind: "error" | "compaction" | "info"; text: string };
 
 type AgentRow = { id: string; description: string; type: string; status: string; result?: string };
 type TaskRow = { id: string; command: string; status: string; exitCode: number; startedAt: number; finishedAt: number };
@@ -65,17 +83,213 @@ const SLASH = [
   { cmd: "/help", desc: "查看全部命令" },
 ];
 
+const TOOL_LABEL: Record<string, string> = {
+  Read: "读取文件",
+  Write: "写入文件",
+  Edit: "编辑文件",
+  Bash: "执行命令",
+  Grep: "搜索内容",
+  Glob: "查找文件",
+  TodoList: "待办清单",
+  AskUserQuestion: "提问",
+  ExitPlanMode: "提交计划",
+  Agent: "子 Agent",
+  TaskList: "任务列表",
+  TaskOutput: "读取任务输出",
+  TaskStop: "停止任务",
+  WaitFor: "等待任务",
+  FetchURL: "读取网页",
+  panel_status: "面板状态",
+  panel_self_check: "面板自检",
+  panel_logs: "面板日志",
+  panel_diagnose_instance: "诊断实例",
+  panel_instance_action: "实例操作",
+  panel_instances_list: "实例列表",
+  panel_accounts_list: "账户列表",
+  panel_models_list: "模型列表",
+  panel_config_show: "查看配置",
+  panel_audit_log: "审计日志",
+  panel_transcode_status: "转码状态",
+  panel_transcode_action: "转码操作",
+  panel_node_status: "节点状态",
+  panel_mc_status: "MC 状态",
+  panel_mc_action: "MC 操作",
+  build_panel: "构建面板",
+};
+
+const labelOf = (name: string) => TOOL_LABEL[name] ?? name;
+
+const UNKNOWN_CAPS: ChatModelCapabilities = {
+  vision: false,
+  files: false,
+  reasoning: false,
+  tools: true,
+  maxContext: 0,
+  maxOutput: 0,
+  source: "unknown",
+};
+
+function lastIndexWhere<T>(items: T[], match: (item: T) => boolean): number {
+  for (let i = items.length - 1; i >= 0; i--) {
+    if (match(items[i])) return i;
+  }
+  return -1;
+}
+
+function safeParseObject(text?: string | null): Record<string, unknown> {
+  if (!text || !text.trim()) return {};
+  try {
+    const parsed = JSON.parse(text);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function parseToolResult(raw: string | undefined, isError: boolean): Record<string, unknown> {
+  if (!raw) return isError ? { error: "tool_failed", message: "工具执行失败" } : {};
+  const text = raw.trim();
+  try {
+    const parsed = JSON.parse(text);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+  } catch {
+    // Plain text result; wrap below.
+  }
+  if (isError) {
+    return { error: "tool_failed", message: text.startsWith("error:") ? text.slice(6).trim() : text };
+  }
+  const diffAt = text.indexOf("--- a/");
+  if (diffAt >= 0) {
+    return { output: text.slice(0, diffAt).trim(), diff: text.slice(diffAt) };
+  }
+  return { output: text };
+}
+
+function appendToLiveAssistant(
+  items: ChatItem[],
+  update: (entries: TimelineEntry[]) => TimelineEntry[],
+): ChatItem[] {
+  const next = [...items];
+  let idx = lastIndexWhere(next, (item) => item.role === "assistant" && !!item.live);
+  if (idx < 0) {
+    const fresh: AssistantItem = { key: nk(), role: "assistant", entries: [], live: true };
+    next.push(fresh);
+    idx = next.length - 1;
+  }
+  const current = next[idx] as AssistantItem;
+  next[idx] = { ...current, entries: update(current.entries) };
+  return next;
+}
+
+function settleInAssistant(
+  items: ChatItem[],
+  name: string,
+  result: Record<string, unknown>,
+  ms?: number,
+): ChatItem[] {
+  const next = [...items];
+  let idx = lastIndexWhere(next, (item) => item.role === "assistant" && !!item.live);
+  if (idx < 0) idx = lastIndexWhere(next, (item) => item.role === "assistant");
+  if (idx < 0) return next;
+  const current = next[idx] as AssistantItem;
+  next[idx] = { ...current, entries: settleTimelineTool(current.entries, name, result, ms) };
+  return next;
+}
+
+function historyToChatItems(session: RescueSession): ChatItem[] {
+  const items: ChatItem[] = [];
+  let assistant: AssistantItem | null = null;
+  const toolIndex = new Map<string, { item: AssistantItem; index: number }>();
+
+  for (const m of session.history) {
+    if (m.role === "user" && (m.content || (m.images && m.images.length > 0))) {
+      assistant = null;
+      items.push({ key: nk(), role: "user", text: m.content ?? "", images: m.images });
+      continue;
+    }
+    if (m.role === "assistant") {
+      if (!assistant) {
+        assistant = { key: nk(), role: "assistant", entries: [] };
+        items.push(assistant);
+      }
+      if (m.content) assistant.entries.push({ kind: "text", text: m.content });
+      for (const call of m.toolCalls ?? []) {
+        assistant.entries.push({
+          kind: "tool",
+          name: call.name,
+          args: safeParseObject(call.arguments),
+          result: {},
+          pending: true,
+        });
+        toolIndex.set(call.id, { item: assistant, index: assistant.entries.length - 1 });
+      }
+      continue;
+    }
+    if (m.role === "tool") {
+      const result = parseToolResult(m.content, !!m.isError);
+      const hit = m.toolCallId ? toolIndex.get(m.toolCallId) : undefined;
+      if (hit) {
+        const entry = hit.item.entries[hit.index];
+        if (entry && entry.kind === "tool") {
+          hit.item.entries[hit.index] = { ...entry, result, pending: false };
+        }
+      } else {
+        if (!assistant) {
+          assistant = { key: nk(), role: "assistant", entries: [] };
+          items.push(assistant);
+        }
+        assistant.entries.push({
+          kind: "tool",
+          name: m.name ?? "tool",
+          result,
+          pending: false,
+        });
+      }
+    }
+  }
+  if (session.running) {
+    const last = items[items.length - 1];
+    if (last && last.role === "assistant") {
+      last.live = true;
+    } else {
+      items.push({ key: nk(), role: "assistant", entries: [], live: true });
+    }
+  }
+  return items;
+}
+
+function parseApprovalRequest(approval: RescueEvent | null, fallbackWorkspace?: string): ToolApprovalRequest | null {
+  if (!approval || !approval.approvalId) return null;
+  const args = safeParseObject(approval.arguments);
+  const ctx = approval.context ?? {};
+  return {
+    id: approval.approvalId,
+    tool: approval.tool ?? "tool",
+    summary: approval.summary ?? approval.preview ?? "",
+    context: {
+      command: ctx.command ?? (typeof args.command === "string" ? args.command : undefined),
+      cwd: ctx.cwd ?? ctx.workspace ?? fallbackWorkspace,
+      purpose: ctx.purpose ?? (typeof args.purpose === "string" ? args.purpose : undefined),
+      scopeKey: ctx.scopeKey,
+      outsideWorkspace: ctx.outsideWorkspace === true,
+      workspace: ctx.workspace ?? fallbackWorkspace,
+    },
+  };
+}
+
 export function RescueWorkbench() {
   const [status, setStatus] = useState<RescueStatus | null>(null);
   const [bootstrap, setBootstrap] = useState<RescueBootstrap | null>(null);
   const [sessions, setSessions] = useState<RescueSessionItem[]>([]);
   const [current, setCurrent] = useState<RescueSession | null>(null);
-  const [timeline, setTimeline] = useState<TimelineItem[]>([]);
+  const [chatItems, setChatItems] = useState<ChatItem[]>([]);
   const [input, setInput] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [approval, setApproval] = useState<RescueEvent | null>(null);
-  const [rejectReason, setRejectReason] = useState("");
   const [question, setQuestion] = useState<RescueEvent | null>(null);
   const [answers, setAnswers] = useState<Record<number, string[]>>({});
   const [planRequest, setPlanRequest] = useState<RescueEvent | null>(null);
@@ -109,6 +323,8 @@ export function RescueWorkbench() {
   const [todoOpen, setTodoOpen] = useState(false);
   const [draftMode, setDraftMode] = useState("ask");
   const [modeMenuOpen, setModeMenuOpen] = useState(false);
+  const [draftConnectionId, setDraftConnectionId] = useState<string | null>(null);
+  const [draftModel, setDraftModel] = useState<string | null>(null);
   const [fileEntries, setFileEntries] = useState<{ name: string; path: string; dir: boolean; size?: number }[]>([]);
   const [filePath, setFilePath] = useState("");
   const [openFile, setOpenFile] = useState<{ path: string; content: string; size: number } | null>(null);
@@ -117,10 +333,12 @@ export function RescueWorkbench() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [diagOpen, setDiagOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<"models" | "settings">("models");
   const [overview, setOverview] = useState<RescueOverview | null>(null);
   const [checkpoints, setCheckpoints] = useState<RescueCheckpoint[]>([]);
   const [terminalTarget, setTerminalTarget] = useState<TerminalTargetInfo | null>(null);
   const streamRef = useRef<(RescueStreamHandle & { sessionId: string }) | null>(null);
+  const toolStartsRef = useRef<Record<string, number[]>>({});
   const bottomRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const currentRef = useRef<RescueSession | null>(null);
@@ -131,12 +349,28 @@ export function RescueWorkbench() {
   runningRef.current = !!status?.running;
 
   const scrollBottom = useCallback(() => {
-    requestAnimationFrame(() => bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" }));
+    requestAnimationFrame(() => bottomRef.current?.scrollIntoView({ block: "end" }));
+  }, []);
+
+  const beginTool = useCallback((name: string) => {
+    const list = toolStartsRef.current[name] ?? (toolStartsRef.current[name] = []);
+    list.push(Date.now());
+  }, []);
+
+  const endTool = useCallback((name: string): number | undefined => {
+    const list = toolStartsRef.current[name];
+    if (!list || list.length === 0) return undefined;
+    const started = list.pop();
+    return started == null ? undefined : Math.max(0, Date.now() - started);
   }, []);
 
   const handleEvent = useCallback(
     (event: RescueEvent) => {
-      if (event.contextWindow != null || event.contextTokens != null || event.contextPercent != null) {
+      if (
+        event.contextWindow != null
+        || event.contextTokens != null
+        || event.contextPercent != null
+      ) {
         setCurrent((c) => (c ? {
           ...c,
           contextWindow: event.contextWindow ?? c.contextWindow,
@@ -146,31 +380,53 @@ export function RescueWorkbench() {
       }
       switch (event.type) {
         case "thinking_delta":
-          setTimeline((prev) => appendDelta(prev, "thinking", event.text ?? ""));
+          setChatItems((prev) => appendToLiveAssistant(prev,
+            (entries) => pushTimelineText(entries, "thinking", event.text ?? "")));
           scrollBottom();
           break;
         case "assistant_delta":
-          setTimeline((prev) => appendDelta(prev, "assistant", event.text ?? ""));
+          setChatItems((prev) => appendToLiveAssistant(prev,
+            (entries) => pushTimelineText(entries, "text", event.text ?? "")));
           scrollBottom();
           break;
-        case "tool_call":
-          setTimeline((prev) => upsertTool(prev, event, "running", Date.now()));
+        case "tool_prepare":
+          if (event.name) {
+            setChatItems((prev) => appendToLiveAssistant(prev,
+              (entries) => prepareTimelineTool(entries, event.name!)));
+          }
+          break;
+        case "tool_call": {
+          const name = event.name ?? "tool";
+          beginTool(name);
+          const args = safeParseObject(event.arguments);
+          setChatItems((prev) => appendToLiveAssistant(prev,
+            (entries) => startTimelineTool(entries, name, args)));
           scrollBottom();
           break;
-        case "tool_result":
-          setTimeline((prev) => upsertTool(prev, event, event.isError ? "error" : "done", Date.now()));
+        }
+        case "tool_result": {
+          const name = event.name ?? "tool";
+          const result = parseToolResult(event.result, !!event.isError);
+          const ms = endTool(name);
+          setChatItems((prev) => settleInAssistant(prev, name, result, ms));
           scrollBottom();
           break;
-        case "tool_rejected":
-          setTimeline((prev) => upsertTool(prev, event, "rejected"));
+        }
+        case "tool_rejected": {
+          const name = event.name ?? "tool";
+          const ms = endTool(name);
+          const result = { error: "denied_by_user", message: event.reason ?? "已拒绝" };
+          setChatItems((prev) => settleInAssistant(prev, name, result, ms));
           break;
+        }
         case "approval_request":
           setApproval(event);
-          setRejectReason("");
           scrollBottom();
           break;
         case "approval_resolved":
-          setApproval((prev) => (prev && (!event.approvalId || prev.approvalId === event.approvalId) ? null : prev));
+          setApproval((prev) => (
+            prev && (!event.approvalId || prev.approvalId === event.approvalId) ? null : prev
+          ));
           break;
         case "question_request":
           setQuestion(event);
@@ -191,7 +447,9 @@ export function RescueWorkbench() {
         case "title":
           if (event.title) {
             setCurrent((c) => (c ? { ...c, title: event.title! } : c));
-            setSessions((prev) => prev.map((s2) => (s2.id === currentRef.current?.id ? { ...s2, title: event.title! } : s2)));
+            setSessions((prev) => prev.map((s) => (
+              s.id === currentRef.current?.id ? { ...s, title: event.title! } : s
+            )));
           }
           break;
         case "workspace_changed":
@@ -201,8 +459,17 @@ export function RescueWorkbench() {
           }
           break;
         case "background_task":
-          setTimeline((prev) => [...prev, { key: nk(), kind: "notice", text: `后台任务 ${event.id ?? ""} ${event.status ?? "结束"}${event.command ? `：${event.command}` : ""}` }]);
-          if (currentRef.current) void rescueApi.openSession(currentRef.current.id).then((sess) => setTasks(sess.tasks ?? [])).catch(() => {});
+          setChatItems((prev) => [...prev, {
+            key: nk(),
+            role: "notice",
+            kind: "info",
+            text: `后台任务 ${event.id ?? ""} ${event.status ?? "结束"}${event.command ? `：${event.command}` : ""}`,
+          }]);
+          if (currentRef.current) {
+            void rescueApi.openSession(currentRef.current.id)
+              .then((sess) => setTasks(sess.tasks ?? []))
+              .catch(() => {});
+          }
           break;
         case "model_changed":
           if (event.model) setCurrent((c) => (c ? { ...c, model: event.model! } : c));
@@ -239,23 +506,39 @@ export function RescueWorkbench() {
           }
           break;
         case "compaction":
-          setTimeline((prev) => [...prev, { key: nk(), kind: "compaction", text: event.summary ?? "上下文已压缩" }]);
+          setChatItems((prev) => [...prev, {
+            key: nk(),
+            role: "notice",
+            kind: "compaction",
+            text: event.summary ?? "上下文已压缩",
+          }]);
           break;
         case "turn_finished":
         case "turn_end":
+          toolStartsRef.current = {};
           setApproval(null);
           setPlanRequest(null);
           setCurrent((c) => (c ? { ...c, running: false } : c));
+          setChatItems((prev) => prev
+            .map((item) => (item.role === "assistant" && item.live
+              ? { ...item, entries: dropUnstartedTools(item.entries), live: false }
+              : item))
+            .filter((item) => !(item.role === "assistant" && item.entries.length === 0)));
           break;
         case "error":
-          setTimeline((prev) => [...prev, { key: nk(), kind: "error", text: event.message ?? "发生错误" }]);
+          setChatItems((prev) => [...prev, {
+            key: nk(),
+            role: "notice",
+            kind: "error",
+            text: event.message ?? "发生错误",
+          }]);
           setCurrent((c) => (c ? { ...c, running: false } : c));
           break;
         default:
           break;
       }
     },
-    [scrollBottom],
+    [beginTool, endTool, scrollBottom],
   );
 
   const stopStream = useCallback(() => {
@@ -277,21 +560,19 @@ export function RescueWorkbench() {
 
   useEffect(() => () => stopStream(), [stopStream]);
 
-  const applySession = useCallback(
-    (session: RescueSession) => {
-      setCurrent(session);
-      setTimeline(historyToTimeline(session));
-      setTodos(session.todos ?? []);
-      setPlanMode(!!session.planMode);
-      setTasks(session.tasks ?? []);
-      if (session.workspace) setActiveWorkspace(session.workspace);
-      if (session.permissionMode) setDraftMode(session.permissionMode);
-      setApproval(session.pendingApproval ?? null);
-      setQuestion(session.pendingQuestion ?? null);
-      setPlanRequest(session.pendingPlan ?? null);
-    },
-    [],
-  );
+  const applySession = useCallback((session: RescueSession) => {
+    setCurrent(session);
+    toolStartsRef.current = {};
+    setChatItems(historyToChatItems(session));
+    setTodos(session.todos ?? []);
+    setPlanMode(!!session.planMode);
+    setTasks(session.tasks ?? []);
+    if (session.workspace) setActiveWorkspace(session.workspace);
+    if (session.permissionMode) setDraftMode(session.permissionMode);
+    setApproval(session.pendingApproval ?? null);
+    setQuestion(session.pendingQuestion ?? null);
+    setPlanRequest(session.pendingPlan ?? null);
+  }, []);
 
   const openSession = useCallback(
     async (id: string) => {
@@ -322,13 +603,19 @@ export function RescueWorkbench() {
   const createNewSession = useCallback(async (boot?: RescueBootstrap | null) => {
     const b = boot ?? bootstrapRef.current;
     if (!b) return null;
-    const connectionId = b.defaultConnectionId ?? b.connections[0]?.id;
+    const connectionId = draftConnectionId ?? b.defaultConnectionId ?? b.connections[0]?.id;
     if (!connectionId) {
-      setError("没有可用模型账户，请先在面板「账户」中添加");
+      setError("没有可用模型账户，请先在「模型管理」中添加");
       return null;
     }
     try {
-      const session = await rescueApi.createSession("新会话", connectionId, null, draftMode, activeWorkspace || b.defaultWorkspace || b.workspace);
+      const session = await rescueApi.createSession(
+        "新会话",
+        connectionId,
+        draftModel,
+        draftMode,
+        activeWorkspace || b.defaultWorkspace || b.workspace,
+      );
       setSessions((prev) => [
         { id: session.id, title: session.title, model: session.model, createdAt: Date.now(), running: false },
         ...prev,
@@ -341,7 +628,7 @@ export function RescueWorkbench() {
       setError(e instanceof Error ? e.message : "创建会话失败");
       return null;
     }
-  }, [activeWorkspace, applySession, draftMode, ensureStream, status?.running]);
+  }, [activeWorkspace, applySession, draftConnectionId, draftMode, draftModel, ensureStream, status?.running]);
 
   const loadBootstrap = useCallback(async () => {
     try {
@@ -372,11 +659,8 @@ export function RescueWorkbench() {
   }, [loadBootstrap, openSession, refreshStatus, createNewSession]);
 
   useEffect(() => {
-    if (!status?.running) {
-      stopStream();
-    }
+    if (!status?.running) stopStream();
   }, [status?.running, stopStream]);
-
 
   const runCommand = useCallback(
     async (raw: string) => {
@@ -388,34 +672,29 @@ export function RescueWorkbench() {
         return true;
       }
       if (cmd === "/status") {
-        setTimeline((prev) => [
-          ...prev,
-          {
-            key: nk(),
-            kind: "assistant",
-            text: `- 模型：${cur?.model ?? "—"}\n- 权限模式：${cur?.permissionMode ?? "—"}\n- Plan 模式：${planMode ? "开" : "关"}\n- 工作区：${status?.workspace ?? "—"}\n- 会话：${cur?.title ?? "—"}`,
-          },
-        ]);
+        setChatItems((prev) => [...prev, {
+          key: nk(),
+          role: "notice",
+          kind: "info",
+          text: `模型：${cur?.model ?? "—"} · 权限模式：${cur?.permissionMode ?? "—"}`
+            + ` · Plan：${planMode ? "开" : "关"} · 工作区：${cur?.workspace ?? status?.workspace ?? "—"}`,
+        }]);
         return true;
       }
       if (cmd === "/help") {
-        setTimeline((prev) => [
-          ...prev,
-          { key: nk(), kind: "assistant", text: SLASH.map((s) => `- \`${s.cmd}\` ${s.desc}`).join("\n") },
-        ]);
+        setChatItems((prev) => [...prev, {
+          key: nk(),
+          role: "notice",
+          kind: "info",
+          text: SLASH.map((s) => `${s.cmd} ${s.desc}`).join(" · "),
+        }]);
         return true;
       }
       if (cmd === "/plan") {
         if (!cur) return true;
-        if (arg === "on" || arg === "off") {
-          const on = arg === "on";
-          await rescueApi.setPlanMode(cur.id, on);
-          setPlanMode(on);
-        } else {
-          const next = !planMode;
-          await rescueApi.setPlanMode(cur.id, next);
-          setPlanMode(next);
-        }
+        const next = arg === "on" ? true : arg === "off" ? false : !planMode;
+        await rescueApi.setPlanMode(cur.id, next);
+        setPlanMode(next);
         return true;
       }
       if (cmd === "/compact") {
@@ -453,13 +732,23 @@ export function RescueWorkbench() {
         return true;
       }
       if (cmd === "/model") {
-        setError("模型切换请在面板账户中配置后新建会话");
+        openSettings("models");
         return true;
       }
       return false;
     },
-    [applySession, ensureStream, planMode],
+    [applySession, createNewSession, ensureStream, planMode, status?.workspace],
   );
+
+  const openSettings = useCallback((tab: "models" | "settings") => {
+    setSettingsTab(tab);
+    setSettingsOpen(true);
+  }, []);
+
+  const closeSettings = useCallback(() => {
+    setSettingsOpen(false);
+    void loadBootstrap();
+  }, [loadBootstrap]);
 
   const effectiveMode = current?.permissionMode ?? draftMode;
 
@@ -494,7 +783,12 @@ export function RescueWorkbench() {
     const imageUrlsNow = attachments.map((a) => a.dataUrl);
     if (current?.running) {
       try {
-        setTimeline((prev) => [...prev, { key: nk(), kind: "user", text, images: imageUrlsNow.length > 0 ? imageUrlsNow : undefined }]);
+        setChatItems((prev) => [...prev, {
+          key: nk(),
+          role: "user",
+          text,
+          images: imageUrlsNow.length > 0 ? imageUrlsNow : undefined,
+        }]);
         setInput("");
         setAttachments([]);
         await rescueApi.sendMessage(current.id, text, imageUrlsNow, delivery);
@@ -509,14 +803,16 @@ export function RescueWorkbench() {
     try {
       let target = current;
       if (!target) {
-        const connectionId = bootstrap.defaultConnectionId ?? bootstrap.connections[0]?.id;
-        if (!connectionId) throw new Error("没有可用模型账户，请先在面板「账户」中添加");
-        const created = await rescueApi.createSession("新会话", connectionId, null, draftMode, activeWorkspace);
+        const connectionId = draftConnectionId ?? bootstrap.defaultConnectionId ?? bootstrap.connections[0]?.id;
+        if (!connectionId) throw new Error("没有可用模型账户，请先在「模型管理」中添加");
+        const created = await rescueApi.createSession(
+          "新会话", connectionId, draftModel, draftMode, activeWorkspace,
+        );
         setSessions((prev) => [
           { id: created.id, title: created.title, model: created.model, createdAt: Date.now(), running: true },
           ...prev,
         ]);
-        setTimeline([]);
+        setChatItems([]);
         applySession(created);
         target = created;
         await ensureStream(created.id);
@@ -524,7 +820,11 @@ export function RescueWorkbench() {
         await ensureStream(target.id);
       }
       const imageUrls = attachments.map((a) => a.dataUrl);
-      setTimeline((prev) => [...prev, { key: nk(), kind: "user", text, images: imageUrls.length > 0 ? imageUrls : undefined }]);
+      setChatItems((prev) => [
+        ...prev,
+        { key: nk(), role: "user", text, images: imageUrls.length > 0 ? imageUrls : undefined },
+        { key: nk(), role: "assistant", entries: [], live: true },
+      ]);
       setInput("");
       setAttachments([]);
       setSlashClosed(false);
@@ -536,46 +836,44 @@ export function RescueWorkbench() {
         setError("当前会话仍有上一回合在执行");
       }
     } catch (e) {
-      setTimeline((prev) => [...prev, { key: nk(), kind: "error", text: e instanceof Error ? e.message : "发送失败" }]);
+      setChatItems((prev) => [...prev, {
+        key: nk(),
+        role: "notice",
+        kind: "error",
+        text: e instanceof Error ? e.message : "发送失败",
+      }]);
       setCurrent((c) => (c ? { ...c, running: false } : c));
     } finally {
       setSending(false);
     }
   };
 
-  const approve = useCallback(
-    (choice: string) => {
+  const resolveApprovalDock = useCallback(
+    (choice: ApprovalChoice, reason: string) => {
       const cur = currentRef.current;
-      if (!cur || !approval?.approvalId) return;
-      const answeredId = approval.approvalId;
-      const reason = choice === "reject_with_reason" ? rejectReason : undefined;
+      const approvalId = approval?.approvalId;
+      if (!cur || !approvalId) return;
+      const mapped = choice === 1 ? "once"
+        : choice === 2 ? "session"
+          : choice === 3 ? "reject" : "reject_with_reason";
       rescueApi
-        .approve(cur.id, answeredId, choice, reason)
-        // Only clear if the card still shows the approval we answered; a second
-        // approval for the next tool call may already have arrived over SSE.
-        .then(() => setApproval((prev) => (prev?.approvalId === answeredId ? null : prev)))
+        .approve(cur.id, approvalId, mapped, choice === 4 ? reason : undefined)
+        .then(() => setApproval((prev) => (prev?.approvalId === approvalId ? null : prev)))
         .catch((e) => setError(e instanceof Error ? e.message : "提交审批失败"));
     },
-    [approval?.approvalId, rejectReason],
+    [approval?.approvalId],
   );
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const t = e.target as HTMLElement | null;
-      const typing = t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable);
-      if (approval && !typing) {
-        if (e.key === "1") approve("once");
-        else if (e.key === "2") approve("session");
-        else if (e.key === "3") approve("reject");
-        else if (e.key === "4") document.getElementById("rw-reject-reason")?.focus();
-        else if (e.key === "Escape") approve("reject");
-      } else if (e.key === "Escape" && currentRef.current?.running) {
+      if (e.key === "Escape" && !approval && !settingsOpen && !workspaceModal && !renameOpen
+          && !deleteOpen && !elevateOpen && !diagOpen && currentRef.current?.running) {
         void rescueApi.cancel(currentRef.current.id);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [approval, approve]);
+  }, [approval, deleteOpen, diagOpen, elevateOpen, renameOpen, settingsOpen, workspaceModal]);
 
   const submitQuestion = async () => {
     const cur = currentRef.current;
@@ -621,25 +919,21 @@ export function RescueWorkbench() {
 
   const changedFiles = useMemo(() => {
     const map = new Map<string, { kind: string; diff: string }>();
-    for (const item of timeline) {
-      if (item.kind === "tool" && (item.name === "Write" || item.name === "Edit")) {
-        try {
-          const a = JSON.parse(item.args || "{}");
-          if (a.path) {
-            const detail = item.detail ?? "";
-            const idx = detail.indexOf("--- a/");
-            map.set(String(a.path), {
-              kind: item.name === "Write" ? "写入" : "编辑",
-              diff: idx >= 0 ? detail.slice(idx) : "",
-            });
-          }
-        } catch {
-          // ignore malformed args
-        }
+    for (const item of chatItems) {
+      if (item.role !== "assistant") continue;
+      for (const entry of item.entries) {
+        if (entry.kind !== "tool" || (entry.name !== "Write" && entry.name !== "Edit")) continue;
+        const path = typeof entry.args?.path === "string" ? entry.args.path : "";
+        if (!path) continue;
+        const result = entry.result ?? {};
+        const diff = typeof result.diff === "string" ? result.diff
+          : typeof result.output === "string" && result.output.includes("--- a/")
+            ? result.output.slice(result.output.indexOf("--- a/")) : "";
+        map.set(path, { kind: entry.name === "Write" ? "写入" : "编辑", diff });
       }
     }
     return Array.from(map.entries());
-  }, [timeline]);
+  }, [chatItems]);
 
   const loadFiles = useCallback(async (path?: string) => {
     try {
@@ -679,7 +973,9 @@ export function RescueWorkbench() {
       const reader = new FileReader();
       reader.onload = () => {
         const dataUrl = String(reader.result ?? "");
-        if (dataUrl) setAttachments((prev) => prev.length >= 8 ? prev : [...prev, { name: f.name, dataUrl }]);
+        if (dataUrl) {
+          setAttachments((prev) => (prev.length >= 8 ? prev : [...prev, { name: f.name, dataUrl }]));
+        }
       };
       reader.readAsDataURL(f);
     }
@@ -688,11 +984,19 @@ export function RescueWorkbench() {
   const mentionMatch = input.match(/(?:^|\s)@([^\s@]*)$/);
   const mentionQuery = mentionMatch ? mentionMatch[1] : null;
   useEffect(() => {
-    if (mentionQuery === null) { setMentionItems([]); return; }
+    if (mentionQuery === null) {
+      setMentionItems([]);
+      return;
+    }
     let alive = true;
     const t = setTimeout(() => {
       void rescueApi.searchFiles(mentionQuery, currentRef.current?.id)
-        .then((res) => { if (alive) { setMentionItems(res.paths.slice(0, 30)); setMentionIndex(0); } })
+        .then((res) => {
+          if (alive) {
+            setMentionItems(res.paths.slice(0, 30));
+            setMentionIndex(0);
+          }
+        })
         .catch(() => { if (alive) setMentionItems([]); });
     }, 120);
     return () => { alive = false; clearTimeout(t); };
@@ -711,7 +1015,7 @@ export function RescueWorkbench() {
     try {
       await api.elevateDeveloper(elevatePassword);
       if (currentRef.current) {
-        try { await rescueApi.elevate(currentRef.current.id, elevatePassword); } catch { /* session scope optional */ }
+        try { await rescueApi.elevate(currentRef.current.id, elevatePassword); } catch { /* optional */ }
       }
       setElevatePassword("");
       setElevateOpen(false);
@@ -724,98 +1028,208 @@ export function RescueWorkbench() {
     }
   };
 
-  const filteredSessions = sessions.filter((s) =>
-    !search.trim() || s.title.toLowerCase().includes(search.trim().toLowerCase()),
+  const modelGroups = useMemo<ModelGroup[]>(() => {
+    return (bootstrap?.connections ?? []).map((c) => {
+      const billing = c.billingKind === "plan" ? "订阅"
+        : c.billingKind === "payg" ? "按量"
+          : c.source === "env" ? "环境变量" : "面板账户";
+      const modelIds = Array.from(new Set([
+        ...(c.models ?? []),
+        ...(c.defaultModel ? [c.defaultModel] : []),
+      ])).filter(Boolean);
+      return {
+        name: c.id,
+        label: `${c.displayName} · ${billing}`,
+        vendor: c.vendor || c.source,
+        models: modelIds.map((id) => ({
+          id,
+          capabilities: c.modelCapabilities?.[id] ?? UNKNOWN_CAPS,
+        })),
+      };
+    }).filter((group) => group.models.length > 0);
+  }, [bootstrap]);
+
+  const activeConnectionId = current?.connectionId
+    ?? draftConnectionId
+    ?? bootstrap?.defaultConnectionId
+    ?? bootstrap?.connections[0]?.id
+    ?? null;
+  const activeModel = current?.model
+    ?? draftModel
+    ?? bootstrap?.connections.find((c) => c.id === activeConnectionId)?.defaultModel
+    ?? bootstrap?.connections[0]?.defaultModel
+    ?? null;
+
+  const pickModel = async (connectionId: string, model: string) => {
+    setDraftConnectionId(connectionId);
+    setDraftModel(model);
+    const cur = currentRef.current;
+    if (!cur) return;
+    if (cur.running) {
+      setError("回合进行中，结束后可切换模型");
+      return;
+    }
+    try {
+      const updated = await rescueApi.setModel(cur.id, connectionId, model);
+      setCurrent((c) => (c ? {
+        ...c,
+        model: updated.model,
+        connectionId: updated.connectionId,
+        contextWindow: updated.contextWindow ?? c.contextWindow,
+        contextTokens: updated.contextTokens ?? c.contextTokens,
+        contextPercent: updated.contextPercent ?? c.contextPercent,
+      } : c));
+      setDraftModel(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "切换模型失败");
+    }
+  };
+
+  const approvalRequest = useMemo(
+    () => parseApprovalRequest(approval, current?.workspace ?? status?.workspace),
+    [approval, current?.workspace, status?.workspace],
   );
-  const running = current?.running || sending;
+
+  const filteredSessions = sessions.filter((s) => (
+    !search.trim() || s.title.toLowerCase().includes(search.trim().toLowerCase())
+  ));
+  const running = !!(current?.running || sending);
   const slashQuery = input.startsWith("/") && !input.includes(" ") && !slashClosed ? input : null;
-  const slashItems = slashQuery ? SLASH.filter((s) => s.cmd.startsWith(slashQuery) || (s.alias ?? "").startsWith(slashQuery)) : [];
+  const slashItems = slashQuery
+    ? SLASH.filter((s) => s.cmd.startsWith(slashQuery) || (s.alias ?? "").startsWith(slashQuery))
+    : [];
   useEffect(() => { setSlashIndex(0); }, [slashQuery]);
 
   return (
-    <div className="rw-root">
-      {sidebarOpen && <div className="rw-scrim" onClick={() => setSidebarOpen(false)} />}
-      <aside className={`rw-sidebar${sidebarOpen ? " open" : ""}`}>
-        <div className="rw-side-top">
-          <span className="rw-logo">⚡</span>
-          <span className="rw-brand">应急 Agent</span>
+    <div className="rw-root rescue-shell studio-shell">
+      {sidebarOpen && <div className="studio-scrim" onClick={() => setSidebarOpen(false)} />}
+      <div className={`studio-left rescue-left${sidebarOpen ? " is-open" : ""}`}>
+        <div className="studio-brand">
+          <span className="rescue-brand-mark">⚡</span>
+          <span className="studio-brand-text">应急 Agent</span>
           <span className={`rw-dot ${status?.running ? "on" : ""}`} title={status?.running ? "运行中" : "已停止"} />
-          <button className="rw-icon-btn" title="返回面板" onClick={() => (window.location.href = withBase("/instances?view=brands&brand=rescue"))}>
+          <button
+            className="rw-icon-btn"
+            title="返回面板"
+            onClick={() => { window.location.href = withBase("/instances?view=brands&brand=rescue"); }}
+          >
             <ArrowBackIcon size={16} />
           </button>
         </div>
-        <button className="rw-new-chat" disabled={!status?.running} onClick={() => void createNewSession()}>
-          <AddIcon size={16} /> 新建会话
-        </button>
-        <div className="rw-search">
-          <input placeholder="搜索会话" value={search} onChange={(e) => setSearch(e.target.value)} />
+        <div className="studio-left-body">
+          <aside className="studio-secondary rescue-secondary">
+            <div className="studio-secondary-head">
+              <span className="studio-secondary-title">会话</span>
+            </div>
+            <div className="studio-secondary-body">
+              <div className="studio-secondary-panel studio-session-panel">
+                <div className="studio-secondary-section">
+                  <button
+                    className="chat-new-btn ripple-host"
+                    disabled={!status?.running}
+                    onClick={() => void createNewSession()}
+                  >
+                    <AddIcon size={16} /> 新建会话
+                  </button>
+                  <label className="chat-search">
+                    <input
+                      placeholder="搜索会话"
+                      value={search}
+                      onChange={(e) => setSearch(e.target.value)}
+                    />
+                  </label>
+                  <div className="rescue-workspace-row">
+                    <span className="studio-secondary-label">项目 / 工作区</span>
+                    <div className="rescue-workspace-controls">
+                      <select
+                        className="input"
+                        value={activeWorkspace}
+                        title="当前工作区"
+                        onChange={(e) => {
+                          const next = e.target.value;
+                          setActiveWorkspace(next);
+                          if (current) {
+                            void rescueApi.setWorkspace(current.id, next)
+                              .then((sess) => setCurrent((c) => (c ? { ...c, workspace: sess.workspace } : c)))
+                              .catch((err) => setError(err instanceof Error ? err.message : "切换工作区失败"));
+                          }
+                        }}
+                      >
+                        {Array.from(new Set([
+                          ...(workspaces.length ? workspaces : []),
+                          activeWorkspace,
+                        ].filter(Boolean))).map((w) => (
+                          <option key={w} value={w}>{w}</option>
+                        ))}
+                      </select>
+                      <button
+                        className="rw-icon-btn"
+                        title="添加工作区"
+                        onClick={() => { setWorkspaceInput(""); setWorkspaceModal(true); }}
+                      >＋</button>
+                    </div>
+                  </div>
+                </div>
+                <div className="chat-session-list scroll">
+                  {filteredSessions.length === 0 ? (
+                    <div className="chat-session-empty">暂无会话</div>
+                  ) : filteredSessions.map((s) => (
+                    <div
+                      key={s.id}
+                      className={`chat-session-item${current?.id === s.id ? " selected" : ""}`}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => void openSession(s.id)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          void openSession(s.id);
+                        }
+                      }}
+                    >
+                      <div className="chat-session-main">
+                        <div className="chat-session-title">{s.title || "新会话"}</div>
+                        <div className="chat-session-preview">{s.model || "—"}</div>
+                      </div>
+                      {current?.id === s.id && current.running && <span className="rw-dot on small" />}
+                    </div>
+                  ))}
+                </div>
+                <div className="studio-secondary-foot rescue-side-foot">
+                  <span className={`rw-tag ${status?.running ? "on" : ""}`}>
+                    {status?.running ? "运行中" : "已停止"}
+                  </span>
+                  <button className="chat-foot-btn ripple-host" onClick={() => openSettings("settings")}>
+                    <SettingsIcon size={15} /> 设置与授权
+                  </button>
+                  <button
+                    className="chat-foot-btn ripple-host"
+                    onClick={() => setTerminalTarget({ kind: "rescue", id: "rescue", name: "应急 Agent" })}
+                  >
+                    <TerminalIcon size={15} /> 终端
+                  </button>
+                </div>
+              </div>
+            </div>
+          </aside>
         </div>
-        <div className="rw-group-title">项目 / 工作区</div>
-        <div className="rw-workspace-row">
-          <select
-            className="rw-workspace-select"
-            value={activeWorkspace}
-            title="当前工作区"
-            onChange={(e) => {
-              const next = e.target.value;
-              setActiveWorkspace(next);
-              if (current) {
-                void rescueApi.setWorkspace(current.id, next)
-                  .then((sess) => setCurrent((c) => (c ? { ...c, workspace: sess.workspace } : c)))
-                  .catch((err) => setError(err instanceof Error ? err.message : "切换工作区失败"));
-              }
-            }}
-          >
-            {Array.from(new Set([...(workspaces.length ? workspaces : []), activeWorkspace].filter(Boolean))).map((w) => (
-              <option key={w} value={w}>{w}</option>
-            ))}
-          </select>
-          <button className="rw-icon-btn" title="添加工作区" onClick={() => { setWorkspaceInput(""); setWorkspaceModal(true); }}>＋</button>
-        </div>
-        <div className="rw-group-title">会话</div>
-        <div className="rw-session-list">
-          {filteredSessions.length === 0 && <div className="rw-empty-small">暂无会话</div>}
-          {filteredSessions.map((s) => (
-            <button
-              key={s.id}
-              className={`rw-session${current?.id === s.id ? " active" : ""}`}
-              onClick={() => void openSession(s.id)}
-            >
-              <span className="rw-session-name">{s.title}</span>
-              <span className="rw-session-meta">{s.model}</span>
-              {current?.id === s.id && current.running && <span className="rw-dot on small" />}
-            </button>
-          ))}
-        </div>
-        <div className="rw-side-foot">
-          {status?.running ? (
-            <span className="rw-tag on">运行中</span>
-          ) : (
-            <span className="rw-tag">已停止</span>
-          )}
-          <button className="rw-foot-btn" onClick={() => setSettingsOpen(true)}>
-            <SettingsIcon size={15} /> 设置与授权
-          </button>
-          <button
-            className="rw-foot-btn"
-            onClick={() => setTerminalTarget({ kind: "rescue", id: "rescue", name: "应急 Agent" })}
-          >
-            <TerminalIcon size={15} /> 终端
-          </button>
-        </div>
-      </aside>
+      </div>
 
-      <main className="rw-main">
-        <header className="rw-topbar">
-          <button className="rw-icon-btn rw-only-mobile" onClick={() => setSidebarOpen(true)}>
-            <MenuIcon size={18} />
+      <div className="studio-main">
+        <header className="studio-topbar">
+          <button
+            className="studio-menu-btn icon-btn"
+            aria-label="打开导航"
+            onClick={() => setSidebarOpen(true)}
+          >
+            <MenuIcon size={20} />
           </button>
-          <div className="rw-breadcrumb">
-            <span className="rw-crumb-ws">{status?.workspace ?? "/data"}</span>
-            <span className="rw-crumb-sep">/</span>
-            <span className="rw-crumb-title">{current?.title ?? "新会话"}</span>
+          <div className="rescue-breadcrumb">
+            <span className="rescue-crumb-ws">{current?.workspace ?? status?.workspace ?? "/data"}</span>
+            <span className="rescue-crumb-sep">/</span>
+            <span className="studio-topbar-title rescue-crumb-title">{current?.title ?? "新会话"}</span>
           </div>
-          <span className="rw-spacer" />
+          <span className="studio-topbar-spacer" />
           {planMode && <span className="rw-tag plan">Plan 模式</span>}
           <button className="rw-icon-btn" title="诊断 / 检查点" onClick={() => void openDiag()}>
             <InfoIcon size={17} />
@@ -823,7 +1237,11 @@ export function RescueWorkbench() {
           <button className="rw-icon-btn" title="会话操作" onClick={() => setMenuOpen((v) => !v)}>
             <MoreVertIcon size={17} />
           </button>
-          <button className={`rw-icon-btn${rightOpen ? " active" : ""}`} title="右侧面板" onClick={() => setRightOpen((v) => !v)}>
+          <button
+            className={`rw-icon-btn${rightOpen ? " active" : ""}`}
+            title="文件 / 改动 / 任务"
+            onClick={() => setRightOpen((v) => !v)}
+          >
             ▥
           </button>
           {menuOpen && current && (
@@ -831,11 +1249,27 @@ export function RescueWorkbench() {
               <button onClick={() => { setRenameValue(current.title); setRenameOpen(true); setMenuOpen(false); }}>
                 重命名
               </button>
-              <button onClick={() => { void rescueApi.undo(current.id).then(applySession); setMenuOpen(false); }}>撤销上一条</button>
-              <button onClick={() => { void rescueApi.forkSession(current.id).then((f) => { setSessions((p) => [{ id: f.id, title: f.title, model: f.model, createdAt: Date.now(), running: false }, ...p]); applySession(f); }); setMenuOpen(false); }}>
+              <button onClick={() => { void rescueApi.undo(current.id).then(applySession); setMenuOpen(false); }}>
+                撤销上一条
+              </button>
+              <button onClick={() => {
+                void rescueApi.forkSession(current.id).then((f) => {
+                  setSessions((p) => [
+                    { id: f.id, title: f.title, model: f.model, createdAt: Date.now(), running: false },
+                    ...p,
+                  ]);
+                  applySession(f);
+                });
+                setMenuOpen(false);
+              }}>
                 分叉
               </button>
-              <button onClick={() => { void runCommand("/export"); setMenuOpen(false); }}>导出 Markdown</button>
+              <button onClick={() => { void runCommand("/export"); setMenuOpen(false); }}>
+                导出 Markdown
+              </button>
+              <button onClick={() => { void rescueApi.compact(current.id).then(applySession); setMenuOpen(false); }}>
+                压缩上下文
+              </button>
               <button className="danger" onClick={() => { setDeleteOpen(true); setMenuOpen(false); }}>
                 删除
               </button>
@@ -843,344 +1277,454 @@ export function RescueWorkbench() {
           )}
         </header>
 
-        <div className="rw-transcript">
-          {!status?.running && (
-            <div className="rw-empty">
-              <div className="rw-empty-title">应急 Agent 当前已停止</div>
-              <div className="rw-empty-sub">在面板「实例 → 品牌实例 → 应急 Agent」点击启动后即可使用。</div>
-            </div>
-          )}
-          {status?.running && timeline.length === 0 && (
-            <div className="rw-empty">
-              <div className="rw-empty-logo">⚡</div>
-              <div className="rw-empty-sub">还没有消息 —— 在下方输入开始对话</div>
-            </div>
-          )}
-          {renderTimeline(timeline)}
-          {running && (
-            <div className="rw-working"><span className="rw-working-dot" /> 正在处理…</div>
-          )}
-          <div ref={bottomRef} />
-        </div>
-
-        <div className="rw-dock">
-          {tasks.some((t) => t.status === "running") && (
-            <div className="rw-task-chip">
-              <span className="rw-task-chip-icon">▣</span>
-              后台 Bash
-              <span className="rw-task-chip-count">
-                当前进度 {tasks.filter((t) => t.status === "done").length}/{tasks.length}
-              </span>
-            </div>
-          )}
-          {todos.length > 0 && (
-            <div className="rw-todo-dock">
-              <button className="rw-todo-head" onClick={() => setTodoOpen((v) => !v)}>
-                待办清单
-                <span className="rw-todo-count">{todos.filter((t) => t.status === "done").length}/{todos.length}</span>
-                <span className="rw-tool-caret">{todoOpen ? "▾" : "▸"}</span>
-              </button>
-              {todoOpen && todos.map((t, i) => (
-                <div key={i} className={`rw-todo-item ${t.status}`}>
-                  <span className="rw-todo-mark">{t.status === "done" ? "✓" : t.status === "in_progress" ? "◐" : "○"}</span>
-                  {t.title}
+        <main className="studio-body rescue-body">
+          <div className="studio-create">
+            <div className="rescue-chat-scroll chat-scroll">
+              {!status?.running && (
+                <div className="rescue-empty">
+                  <div className="rescue-empty-logo">⚡</div>
+                  <div className="rescue-empty-title">应急 Agent 当前已停止</div>
+                  <div className="rescue-empty-sub">在面板「实例 → 品牌实例 → 应急 Agent」点击启动后即可使用。</div>
                 </div>
-              ))}
+              )}
+              {status?.running && chatItems.length === 0 && (
+                <div className="rescue-empty">
+                  <div className="rescue-empty-logo">⚡</div>
+                  <div className="rescue-empty-sub">还没有消息 —— 在下方输入开始对话</div>
+                </div>
+              )}
+              {chatItems.map((item) => {
+                if (item.role === "user") {
+                  return (
+                    <div key={item.key} className="chat-msg user">
+                      <div className="chat-msg-avatar studio-avatar">你</div>
+                      <div className="chat-msg-body">
+                        <div className="chat-msg-user-head">
+                          <span className="chat-msg-name">你</span>
+                        </div>
+                        <div className="chat-bubble">
+                          {item.images && item.images.length > 0 && (
+                            <div className="rescue-user-images">
+                              {item.images.map((src, i) => (
+                                <img
+                                  key={i}
+                                  src={src}
+                                  alt={`图片 ${i + 1}`}
+                                  onClick={() => window.open(src, "_blank", "noopener")}
+                                />
+                              ))}
+                            </div>
+                          )}
+                          {item.text && <span>{item.text}</span>}
+                        </div>
+                        <div className="chat-msg-actions studio-user-actions">
+                          <button
+                            type="button"
+                            className="chat-msg-action"
+                            title="复制"
+                            onClick={() => void navigator.clipboard?.writeText(item.text)}
+                          >
+                            <ContentCopyIcon size={13} /> 复制
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                }
+                if (item.role === "assistant") {
+                  const live = !!item.live && running;
+                  return (
+                    <div key={item.key} className="chat-msg assistant">
+                      <div className="chat-msg-avatar studio-avatar-wrap">
+                        <span className="studio-avatar">⚡</span>
+                      </div>
+                      <div className="chat-msg-body">
+                        <div className="chat-msg-name">应急 Agent</div>
+                        {item.entries.length > 0 ? (
+                          <AssistantTimeline
+                            entries={item.entries}
+                            citations={{}}
+                            sources={[]}
+                            labelOf={labelOf}
+                            live={live}
+                          />
+                        ) : (
+                          <div className="chat-bubble chat-thinking">
+                            <span className="chat-dot" />
+                            <span className="chat-dot" />
+                            <span className="chat-dot" />
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                }
+                return (
+                  <div key={item.key} className={`rw-notice-row is-${item.kind}`}>
+                    <InfoIcon size={14} />
+                    <span>{item.kind === "compaction" ? `上下文已压缩：${item.text}` : item.text}</span>
+                  </div>
+                );
+              })}
+              {running && (
+                <div className="studio-timeline-live rescue-working">
+                  <span className="studio-timeline-spinner" aria-hidden="true" />
+                  <span>正在处理…</span>
+                </div>
+              )}
+              <div ref={bottomRef} />
             </div>
-          )}
-          {question && (
-            <div className="rw-dock-card">
-              <div className="rw-dock-title">需要你的确认</div>
-              {(question.questions ?? []).map((q, qi) => (
-                <div key={qi} className="rw-question">
-                  <div className="rw-question-title">{q.header ? `${q.header} · ` : ""}{q.question}</div>
-                  <div className="rw-question-options">
-                    {(q.options ?? []).map((opt) => {
-                      const sel = (answers[qi] ?? []).includes(opt.label);
-                      return (
-                        <button
-                          key={opt.label}
-                          className={`rw-option${sel ? " selected" : ""}`}
-                          onClick={() => setAnswers((prev) => {
-                            const cur = prev[qi] ?? [];
-                            return { ...prev, [qi]: q.multi_select ? (sel ? cur.filter((x) => x !== opt.label) : [...cur, opt.label]) : [opt.label] };
-                          })}
-                        >
-                          <b>{opt.label}</b>
-                          {opt.description && <span>{opt.description}</span>}
-                        </button>
-                      );
-                    })}
+
+            <div className="rescue-dock">
+              {tasks.some((t) => t.status === "running") && (
+                <div className="rw-task-chip">
+                  <span className="rw-task-chip-icon">▣</span>
+                  后台 Bash
+                  <span className="rw-task-chip-count">
+                    当前进度 {tasks.filter((t) => t.status === "done").length}/{tasks.length}
+                  </span>
+                </div>
+              )}
+              {todos.length > 0 && (
+                <div className="rw-todo-dock">
+                  <button className="rw-todo-head" onClick={() => setTodoOpen((v) => !v)}>
+                    待办清单
+                    <span className="rw-todo-count">
+                      {todos.filter((t) => t.status === "done").length}/{todos.length}
+                    </span>
+                    <span className="rw-tool-caret">{todoOpen ? "▾" : "▸"}</span>
+                  </button>
+                  {todoOpen && todos.map((t, i) => (
+                    <div key={i} className={`rw-todo-item ${t.status}`}>
+                      <span className="rw-todo-mark">
+                        {t.status === "done" ? "✓" : t.status === "in_progress" ? "◐" : "○"}
+                      </span>
+                      {t.title}
+                    </div>
+                  ))}
+                </div>
+              )}
+              {question && (
+                <div className="rw-dock-card">
+                  <div className="rw-dock-title">需要你的确认</div>
+                  {(question.questions ?? []).map((q, qi) => (
+                    <div key={qi} className="rw-question">
+                      <div className="rw-question-title">
+                        {q.header ? `${q.header} · ` : ""}{q.question}
+                      </div>
+                      <div className="rw-question-options">
+                        {(q.options ?? []).map((opt) => {
+                          const sel = (answers[qi] ?? []).includes(opt.label);
+                          return (
+                            <button
+                              key={opt.label}
+                              className={`rw-option${sel ? " selected" : ""}`}
+                              onClick={() => setAnswers((prev) => {
+                                const cur = prev[qi] ?? [];
+                                return {
+                                  ...prev,
+                                  [qi]: q.multi_select
+                                    ? (sel ? cur.filter((x) => x !== opt.label) : [...cur, opt.label])
+                                    : [opt.label],
+                                };
+                              })}
+                            >
+                              <b>{opt.label}</b>
+                              {opt.description && <span>{opt.description}</span>}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ))}
+                  <div className="rw-dock-actions">
+                    <button className="btn btn-raised" onClick={() => void submitQuestion()}>提交回答</button>
+                    <button className="btn btn-text" onClick={() => setQuestion(null)}>关闭</button>
                   </div>
                 </div>
-              ))}
-              <div className="rw-dock-actions">
-                <button className="rw-btn primary" onClick={() => void submitQuestion()}>提交回答</button>
-                <button className="rw-btn" onClick={() => setQuestion(null)}>关闭</button>
-              </div>
-            </div>
-          )}
-          {planRequest && (
-            <div className="rw-dock-card plan">
-              <div className="rw-dock-title">计划审批</div>
-              <pre className="rw-plan-preview">{planRequest.plan ?? ""}</pre>
-              {(planRequest.options ?? []).length > 0 && (
-                <div className="rw-plan-options">
-                  {(planRequest.options ?? []).map((o) => <span key={o.label} className="rw-tag">{o.label}：{o.description}</span>)}
+              )}
+              {planRequest && (
+                <div className="rw-dock-card plan">
+                  <div className="rw-dock-title">计划审批</div>
+                  <pre className="rw-plan-preview">{planRequest.plan ?? ""}</pre>
+                  {(planRequest.options ?? []).length > 0 && (
+                    <div className="rw-plan-options">
+                      {(planRequest.options ?? []).map((o) => (
+                        <span key={o.label} className="rw-tag">{o.label}：{o.description}</span>
+                      ))}
+                    </div>
+                  )}
+                  <input
+                    className="input"
+                    placeholder="修改意见（可选）"
+                    value={planFeedback}
+                    onChange={(e) => setPlanFeedback(e.target.value)}
+                  />
+                  <div className="rw-dock-actions">
+                    <button className="btn btn-raised" onClick={() => void submitPlan(true)}>1 批准执行</button>
+                    <button className="btn btn-outline" onClick={() => void submitPlan(false)}>3 拒绝</button>
+                  </div>
                 </div>
               )}
-              <input
-                className="rw-input"
-                placeholder="修改意见（可选）"
-                value={planFeedback}
-                onChange={(e) => setPlanFeedback(e.target.value)}
-              />
-              <div className="rw-dock-actions">
-                <button className="rw-btn primary" onClick={() => void submitPlan(true)}>1 批准执行</button>
-                <button className="rw-btn danger" onClick={() => void submitPlan(false)}>3 拒绝</button>
-              </div>
             </div>
-          )}
-          {approval && (
-            <div className={`rw-dock-card approval risk-${approval.risk ?? "exec"}`}>
-              <div className="rw-approval-head">
-                <span className="rw-tag">{riskLabel(approval.risk)}</span>
-                <b>{approval.tool}</b>
-                {approval.scope && <span className="rw-tag">需要 {approval.scope}</span>}
-                <span className="rw-spacer" />
-                <span className="rw-hint">1 同意一次 · 2 本会话 · 3 拒绝 · 4 拒绝并说明</span>
-              </div>
-              <pre className="rw-approval-preview">{approval.preview}</pre>
-              {approval.arguments && approval.arguments !== approval.preview && (
-                <pre className="rw-approval-preview dim">{approval.arguments}</pre>
-              )}
-              <div className="rw-approval-actions">
-                <button className="rw-btn primary" onClick={() => approve("once")}>1 同意一次</button>
-                <button className="rw-btn" onClick={() => approve("session")}>2 本会话同意</button>
-                <button className="rw-btn danger" onClick={() => approve("reject")}>3 拒绝</button>
-                <input
-                  id="rw-reject-reason"
-                  className="rw-input"
-                  placeholder="拒绝理由…"
-                  value={rejectReason}
-                  onChange={(e) => setRejectReason(e.target.value)}
-                  onKeyDown={(e) => { if (e.key === "Enter" && rejectReason.trim()) approve("reject_with_reason"); }}
+
+            {approvalRequest && (
+              <div className="studio-approval-dock" aria-live="polite">
+                <ToolApprovalDock
+                  request={approvalRequest}
+                  labelOf={labelOf}
+                  onResolve={resolveApprovalDock}
                 />
-                <button className="rw-btn danger" disabled={!rejectReason.trim()} onClick={() => approve("reject_with_reason")}>4 拒绝并说明</button>
               </div>
-            </div>
-          )}
+            )}
 
-          <div className="rw-composer">
-            {attachments.length > 0 && (
-              <div className="rw-attach-rail">
-                {attachments.map((a, i) => (
-                  <div key={i} className="rw-attach-thumb">
-                    <img src={a.dataUrl} alt={a.name} />
-                    <span className="rw-attach-index">{i + 1}</span>
-                    <button title="移除" onClick={() => setAttachments((prev) => prev.filter((_, j) => j !== i))}>
-                      <CloseIcon size={11} />
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-            {mentionItems.length > 0 && !slashQuery && (
-              <div className="rw-slash-menu rw-mention-menu">
-                <div className="rw-slash-title">引用文件</div>
-                {mentionItems.map((path, i) => (
-                  <button
-                    key={path}
-                    className={i === mentionIndex ? "selected" : ""}
-                    onMouseEnter={() => setMentionIndex(i)}
-                    onClick={() => insertMention(path)}
-                  >
-                    <b>@</b>
-                    <span className="rw-slash-desc rw-mono">{path}</span>
-                    <span className="rw-slash-key">{i === mentionIndex ? "↵ 引用" : ""}</span>
-                  </button>
-                ))}
-                <div className="rw-slash-foot">↑↓ 切换 · Enter 引用 · Esc 关闭</div>
-              </div>
-            )}
-            {slashQuery && slashItems.length > 0 && (
-              <div className="rw-slash-menu">
-                <div className="rw-slash-title">命令</div>
-                {slashItems.map((item, i) => (
-                  <button
-                    key={item.cmd}
-                    className={i === slashIndex ? "selected" : ""}
-                    onMouseEnter={() => setSlashIndex(i)}
-                    onClick={() => {
-                      void runCommand(item.cmd).then(() => { setInput(""); setSlashClosed(false); }).catch((e) => setError(String(e)));
-                    }}
-                  >
-                    <b>{item.cmd.replace(/^\//, "")}</b>
-                    <span className="rw-slash-alias">{item.alias ?? ""}</span>
-                    <span className="rw-slash-desc">{item.desc}</span>
-                    <span className="rw-slash-key">{i === slashIndex ? "↵ 执行" : ""}</span>
-                  </button>
-                ))}
-                <div className="rw-slash-foot">↑↓ 切换 · Enter 选择 · Esc 关闭</div>
-              </div>
-            )}
-            <textarea
-              ref={inputRef}
-              className="rw-textarea"
-              rows={attachments.length > 0 ? 2 : 2}
-              placeholder={status?.running ? "输入 @ 引用文件，以 / 开头使用命令或技能" : "应急 Agent 未启动"}
-              disabled={!status?.running}
-              value={input}
-              onChange={(e) => { setInput(e.target.value); setSlashClosed(false); }}
-              onPaste={(e) => {
-                const files = Array.from(e.clipboardData.files).filter((f) => f.type.startsWith("image/"));
-                if (files.length > 0) {
-                  e.preventDefault();
-                  addImages(files);
-                }
-              }}
-              onKeyDown={(e) => {
-                if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
-                  e.preventDefault();
-                  void send("steer");
-                  return;
-                }
-                if (mentionItems.length > 0 && !slashQuery) {
-                  if (e.key === "ArrowDown") { e.preventDefault(); setMentionIndex((i) => (i + 1) % mentionItems.length); return; }
-                  if (e.key === "ArrowUp") { e.preventDefault(); setMentionIndex((i) => (i - 1 + mentionItems.length) % mentionItems.length); return; }
-                  if (e.key === "Escape") { e.preventDefault(); setMentionItems([]); return; }
-                  if (e.key === "Enter" || e.key === "Tab") {
-                    e.preventDefault();
-                    insertMention(mentionItems[mentionIndex] ?? mentionItems[0]);
-                    return;
-                  }
-                }
-                if (slashItems.length > 0) {
-                  if (e.key === "ArrowDown") { e.preventDefault(); setSlashIndex((i) => (i + 1) % slashItems.length); return; }
-                  if (e.key === "ArrowUp") { e.preventDefault(); setSlashIndex((i) => (i - 1 + slashItems.length) % slashItems.length); return; }
-                  if (e.key === "Escape") { e.preventDefault(); setSlashClosed(true); return; }
-                  if (e.key === "Enter" || e.key === "Tab") {
-                    e.preventDefault();
-                    const item = slashItems[slashIndex] ?? slashItems[0];
-                    void runCommand(item.cmd).then(() => { setInput(""); setSlashClosed(false); }).catch((err) => setError(String(err)));
-                    return;
-                  }
-                }
-                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-                  e.preventDefault();
-                  void send();
-                }
-              }}
-            />
-            <div className="rw-composer-bar">
-              <button className="rw-icon-btn" title="添加图片" disabled={!status?.running} onClick={() => fileInputRef.current?.click()}>＋</button>
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept="image/*"
-                multiple
-                style={{ display: "none" }}
-                onChange={(e) => { if (e.target.files) addImages(e.target.files); e.target.value = ""; }}
-              />
-              <div className="rw-mode-wrap">
-                <button
-                  className="rw-mode-btn"
-                  disabled={!status?.running}
-                  title="审批权限模式"
-                  onClick={() => setModeMenuOpen((v) => !v)}
-                >
-                  <span className="rw-mode-shield">◈</span>
-                  {MODES.find((m) => m.id === effectiveMode)?.label ?? "始终询问"}
-                  <span className="rw-caret">⌄</span>
-                </button>
-                {modeMenuOpen && (
-                  <div className="rw-mode-menu">
-                    {MODES.map((m) => (
+            <div className="studio-composer rescue-composer">
+              {attachments.length > 0 && (
+                <div className="rw-attach-rail">
+                  {attachments.map((a, i) => (
+                    <div key={i} className="rw-attach-thumb">
+                      <img src={a.dataUrl} alt={a.name} />
+                      <span className="rw-attach-index">{i + 1}</span>
                       <button
-                        key={m.id}
-                        className={m.id === effectiveMode ? "selected" : ""}
-                        onClick={() => void selectMode(m.id)}
+                        title="移除"
+                        onClick={() => setAttachments((prev) => prev.filter((_, j) => j !== i))}
                       >
-                        <span className="rw-mode-item-label">
-                          {m.id === effectiveMode ? "✓ " : ""}{m.label}
-                        </span>
-                        <span className="rw-mode-item-desc">{m.desc}</span>
+                        <CloseIcon size={11} />
                       </button>
-                    ))}
-                  </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {mentionItems.length > 0 && !slashQuery && (
+                <div className="rw-slash-menu rw-mention-menu">
+                  <div className="rw-slash-title">引用文件</div>
+                  {mentionItems.map((path, i) => (
+                    <button
+                      key={path}
+                      className={i === mentionIndex ? "selected" : ""}
+                      onMouseEnter={() => setMentionIndex(i)}
+                      onClick={() => insertMention(path)}
+                    >
+                      <b>@</b>
+                      <span className="rw-slash-desc rw-mono">{path}</span>
+                      <span className="rw-slash-key">{i === mentionIndex ? "↵ 引用" : ""}</span>
+                    </button>
+                  ))}
+                  <div className="rw-slash-foot">↑↓ 切换 · Enter 引用 · Esc 关闭</div>
+                </div>
+              )}
+              {slashQuery && slashItems.length > 0 && (
+                <div className="rw-slash-menu">
+                  <div className="rw-slash-title">命令</div>
+                  {slashItems.map((item, i) => (
+                    <button
+                      key={item.cmd}
+                      className={i === slashIndex ? "selected" : ""}
+                      onMouseEnter={() => setSlashIndex(i)}
+                      onClick={() => {
+                        void runCommand(item.cmd)
+                          .then(() => { setInput(""); setSlashClosed(false); })
+                          .catch((e) => setError(String(e)));
+                      }}
+                    >
+                      <b>{item.cmd.replace(/^\//, "")}</b>
+                      <span className="rw-slash-alias">{item.alias ?? ""}</span>
+                      <span className="rw-slash-desc">{item.desc}</span>
+                      <span className="rw-slash-key">{i === slashIndex ? "↵ 执行" : ""}</span>
+                    </button>
+                  ))}
+                  <div className="rw-slash-foot">↑↓ 切换 · Enter 选择 · Esc 关闭</div>
+                </div>
+              )}
+              <textarea
+                ref={inputRef}
+                className="studio-composer-input rescue-composer-input"
+                rows={2}
+                placeholder={status?.running ? "输入 @ 引用文件，以 / 开头使用命令或技能" : "应急 Agent 未启动"}
+                disabled={!status?.running}
+                value={input}
+                onChange={(e) => { setInput(e.target.value); setSlashClosed(false); }}
+                onPaste={(e) => {
+                  const files = Array.from(e.clipboardData.files).filter((f) => f.type.startsWith("image/"));
+                  if (files.length > 0) {
+                    e.preventDefault();
+                    addImages(files);
+                  }
+                }}
+                onKeyDown={(e) => {
+                  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+                    e.preventDefault();
+                    void send("steer");
+                    return;
+                  }
+                  if (mentionItems.length > 0 && !slashQuery) {
+                    if (e.key === "ArrowDown") { e.preventDefault(); setMentionIndex((i) => (i + 1) % mentionItems.length); return; }
+                    if (e.key === "ArrowUp") { e.preventDefault(); setMentionIndex((i) => (i - 1 + mentionItems.length) % mentionItems.length); return; }
+                    if (e.key === "Escape") { e.preventDefault(); setMentionItems([]); return; }
+                    if (e.key === "Enter" || e.key === "Tab") {
+                      e.preventDefault();
+                      insertMention(mentionItems[mentionIndex] ?? mentionItems[0]);
+                      return;
+                    }
+                  }
+                  if (slashItems.length > 0) {
+                    if (e.key === "ArrowDown") { e.preventDefault(); setSlashIndex((i) => (i + 1) % slashItems.length); return; }
+                    if (e.key === "ArrowUp") { e.preventDefault(); setSlashIndex((i) => (i - 1 + slashItems.length) % slashItems.length); return; }
+                    if (e.key === "Escape") { e.preventDefault(); setSlashClosed(true); return; }
+                    if (e.key === "Enter" || e.key === "Tab") {
+                      e.preventDefault();
+                      const item = slashItems[slashIndex] ?? slashItems[0];
+                      void runCommand(item.cmd)
+                        .then(() => { setInput(""); setSlashClosed(false); })
+                        .catch((err) => setError(String(err)));
+                      return;
+                    }
+                  }
+                  if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                    e.preventDefault();
+                    void send();
+                  }
+                }}
+              />
+              <div className="studio-composer-row">
+                <div className="studio-composer-tools">
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept="image/*"
+                    multiple
+                    hidden
+                    onChange={(e) => {
+                      if (e.target.files) addImages(e.target.files);
+                      e.target.value = "";
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="studio-tool-btn studio-attach-btn"
+                    title="添加图片"
+                    disabled={!status?.running}
+                    onClick={() => fileInputRef.current?.click()}
+                  >
+                    ＋ 图片
+                  </button>
+                </div>
+                <div className="rw-mode-wrap">
+                  <button
+                    className="rw-mode-btn"
+                    disabled={!status?.running}
+                    title="审批权限模式"
+                    onClick={() => setModeMenuOpen((v) => !v)}
+                  >
+                    <span className="rw-mode-shield">◈</span>
+                    {MODES.find((m) => m.id === effectiveMode)?.label ?? "始终询问"}
+                    <span className="rw-caret">⌄</span>
+                  </button>
+                  {modeMenuOpen && (
+                    <div className="rw-mode-menu">
+                      {MODES.map((m) => (
+                        <button
+                          key={m.id}
+                          className={m.id === effectiveMode ? "selected" : ""}
+                          onClick={() => void selectMode(m.id)}
+                        >
+                          <span className="rw-mode-item-label">
+                            {m.id === effectiveMode ? "✓ " : ""}{m.label}
+                          </span>
+                          <span className="rw-mode-item-desc">{m.desc}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+                <div className="studio-field rescue-model-field">
+                  <span>模型</span>
+                  <ModelPicker
+                    groups={modelGroups}
+                    account={activeConnectionId}
+                    model={activeModel}
+                    disabled={!status?.running || !!current?.running}
+                    onPick={(connectionId, model) => void pickModel(connectionId, model)}
+                    onManage={() => openSettings("models")}
+                    onAdd={() => openSettings("models")}
+                  />
+                </div>
+                <span className="studio-composer-spacer" />
+                <span
+                  className="rw-context studio-estimate"
+                  title={contextTitle(current, chatItems)}
+                >
+                  <span
+                    className="rw-context-ring"
+                    style={{
+                      borderTopColor: contextPercentOf(current, chatItems) >= 85
+                        ? "var(--monet-error)" : undefined,
+                    }}
+                  />
+                  {Math.round(contextPercentOf(current, chatItems))}%
+                </span>
+                {current?.running && (
+                  <button
+                    className="btn btn-text"
+                    disabled={!input.trim() && attachments.length === 0}
+                    title="注入当前运行中的回合 (Ctrl+S)"
+                    onClick={() => void send("steer")}
+                  >
+                    注入
+                  </button>
+                )}
+                {current?.running ? (
+                  <button
+                    className="btn btn-text studio-stop"
+                    onClick={() => { if (current) void rescueApi.cancel(current.id); }}
+                  >
+                    <span className="studio-stop-mark" aria-hidden="true" />
+                    停止
+                  </button>
+                ) : (
+                  <button
+                    className="btn btn-raised studio-send"
+                    disabled={!status?.running || (!input.trim() && attachments.length === 0) || sending}
+                    title="发送 (Enter)"
+                    onClick={() => void send()}
+                  >
+                    <ArrowForwardIcon size={16} />
+                  </button>
                 )}
               </div>
-              <span className="rw-spacer" />
-              <span
-                className="rw-context"
-                title={contextTitle(current, timeline)}
-              >
-                <span
-                  className="rw-context-ring"
-                  style={{ borderTopColor: contextPercentOf(current, timeline) >= 85 ? "var(--rw-danger)" : undefined }}
-                />
-                {Math.round(contextPercentOf(current, timeline))}%
-              </span>
-              <select
-                className="rw-mini-select rw-model-select"
-                value={current?.model ?? bootstrap?.connections[0]?.defaultModel ?? ""}
-                disabled={!current || current.running}
-                title={current?.running ? "回合进行中，结束后可切换模型" : "切换当前会话模型"}
-                onChange={(e) => {
-                  const nextModel = e.target.value;
-                  if (!current) return;
-                  const conn = (bootstrap?.connections ?? []).find((c) => c.models?.includes(nextModel))
-                    ?? (bootstrap?.connections ?? []).find((c) => c.id === current.connectionId)
-                    ?? bootstrap?.connections?.[0];
-                  void rescueApi
-                    .setModel(current.id, conn?.id ?? current.connectionId, nextModel)
-                    .then((updated) => setCurrent((c) => (c ? { ...c, model: updated.model, connectionId: updated.connectionId } : c)))
-                    .catch((err) => setError(err instanceof Error ? err.message : "切换模型失败"));
-                }}
-              >
-                {Array.from(new Set([
-                  ...(current?.model ? [current.model] : []),
-                  ...(bootstrap?.connections ?? []).flatMap((c) => c.models ?? []),
-                  ...(bootstrap?.connections ?? []).map((c) => c.defaultModel).filter(Boolean) as string[],
-                ])).map((m) => <option key={m} value={m}>{m}</option>)}
-              </select>
-              {current?.running && (
-                <button className="rw-chip-btn" disabled={!input.trim() && attachments.length === 0} title="注入当前运行中的回合 (Ctrl+S)" onClick={() => void send("steer")}>
-                  注入
-                </button>
-              )}
-              {current?.running ? (
-                <button className="rw-send stop" onClick={() => void rescueApi.cancel(current.id)}>停止</button>
-              ) : (
-                <button className="rw-send" disabled={!status?.running || (!input.trim() && attachments.length === 0) || sending} onClick={() => void send()}>
-                  ↑
-                </button>
+              {error && (
+                <div className="rw-error">
+                  <span>{error}</span>
+                  {error.includes("developer_elevation_required") && (
+                    <button
+                      className="btn btn-outline"
+                      onClick={() => { setElevatePassword(""); setElevateError(null); setElevateOpen(true); }}
+                    >
+                      提权
+                    </button>
+                  )}
+                  <button className="rw-icon-btn" onClick={() => setError(null)}>
+                    <CloseIcon size={14} />
+                  </button>
+                </div>
               )}
             </div>
           </div>
-          {error && (
-            <div className="rw-error">
-              <span>{error}</span>
-              {error.includes("developer_elevation_required") && (
-                <button className="rw-btn" onClick={() => { setElevatePassword(""); setElevateError(null); setElevateOpen(true); }}>提权</button>
-              )}
-              <button className="rw-icon-btn" onClick={() => setError(null)}><CloseIcon size={14} /></button>
-            </div>
-          )}
-        </div>
-      </main>
+        </main>
+      </div>
 
       {rightOpen && (
         <>
           <div className="rw-right-scrim" onClick={() => setRightOpen(false)} />
           <aside className="rw-right">
             <div className="rw-right-head">
-              <span className="rw-right-ws">{status?.workspace ?? "workspace"}</span>
-              <button className="rw-icon-btn" onClick={() => setRightOpen(false)} title="关闭"><CloseIcon size={15} /></button>
+              <span className="rw-right-ws">{current?.workspace ?? status?.workspace ?? "workspace"}</span>
+              <button className="rw-icon-btn" onClick={() => setRightOpen(false)} title="关闭">
+                <CloseIcon size={15} />
+              </button>
             </div>
             <div className="rw-right-tabs">
               <button className={rightTab === "files" ? "active" : ""} onClick={() => setRightTab("files")}>文件</button>
-              <button className={rightTab === "files" && false ? "active" : ""} style={{ display: "none" }}>侧边聊天</button>
               <button className={rightTab === "changes" ? "active" : ""} onClick={() => setRightTab("changes")}>
                 改动 {changedFiles.length > 0 && <span className="rw-badge">{changedFiles.length}</span>}
               </button>
@@ -1198,7 +1742,11 @@ export function RescueWorkbench() {
                   {openFile ? (
                     <div className="rw-preview">
                       <div className="rw-preview-head">
-                        <button className="rw-icon-btn" title="返回文件列表" onClick={() => { setOpenFile(null); void loadFiles(); }}>←</button>
+                        <button
+                          className="rw-icon-btn"
+                          title="返回文件列表"
+                          onClick={() => { setOpenFile(null); void loadFiles(); }}
+                        >←</button>
                         <span className="rw-mono rw-preview-path">{openFile.path}</span>
                         <button className={`rw-chip-btn${previewMode ? " active" : ""}`} onClick={() => setPreviewMode(true)}>预览</button>
                         <button className={`rw-chip-btn${!previewMode ? " active" : ""}`} onClick={() => setPreviewMode(false)}>源码</button>
@@ -1215,16 +1763,24 @@ export function RescueWorkbench() {
                     <>
                       <div className="rw-file-crumb">
                         {filePath && (
-                          <button className="rw-icon-btn" title="上一级" onClick={() => {
-                            const parent = filePath.includes("/") ? filePath.slice(0, filePath.lastIndexOf("/")) : "";
-                            void loadFiles(parent || undefined);
-                          }}>←</button>
+                          <button
+                            className="rw-icon-btn"
+                            title="上一级"
+                            onClick={() => {
+                              const parent = filePath.includes("/") ? filePath.slice(0, filePath.lastIndexOf("/")) : "";
+                              void loadFiles(parent || undefined);
+                            }}
+                          >←</button>
                         )}
                         <span className="rw-mono">/{filePath}</span>
                       </div>
                       <div className="rw-right-section-title">可打开</div>
                       {changedFiles.length > 0 ? changedFiles.map(([path, info]) => (
-                        <button key={path} className="rw-file-row clickable" onClick={() => { setDiffPath(path); setOpenFile(null); setRightTab("changes"); }}>
+                        <button
+                          key={path}
+                          className="rw-file-row clickable"
+                          onClick={() => { setDiffPath(path); setOpenFile(null); setRightTab("changes"); }}
+                        >
                           <span className="rw-tag">{info.kind}</span><span className="rw-mono">{path}</span>
                         </button>
                       )) : <div className="rw-empty-small">本轮暂无改动文件</div>}
@@ -1249,7 +1805,10 @@ export function RescueWorkbench() {
                 changedFiles.length === 0 ? <div className="rw-empty-small">本轮还没有文件改动</div> :
                 changedFiles.map(([path, info]) => (
                   <div key={path} className="rw-change-block">
-                    <button className="rw-file-row clickable" onClick={() => setDiffPath(diffPath === path ? null : path)}>
+                    <button
+                      className="rw-file-row clickable"
+                      onClick={() => setDiffPath(diffPath === path ? null : path)}
+                    >
                       <span className="rw-tag">{info.kind}</span><span className="rw-mono">{path}</span>
                     </button>
                     {diffPath === path && (
@@ -1264,7 +1823,10 @@ export function RescueWorkbench() {
                 tasks.length === 0 ? <div className="rw-empty-small">暂无后台任务</div> :
                 tasks.map((t) => (
                   <div key={t.id} className="rw-task-card">
-                    <div className="rw-task-head"><b>{t.id}</b><span className={`rw-tag ${t.status === "running" ? "on" : ""}`}>{t.status}</span></div>
+                    <div className="rw-task-head">
+                      <b>{t.id}</b>
+                      <span className={`rw-tag ${t.status === "running" ? "on" : ""}`}>{t.status}</span>
+                    </div>
                     <div className="rw-mono rw-task-cmd">{t.command}</div>
                   </div>
                 ))
@@ -1273,7 +1835,10 @@ export function RescueWorkbench() {
                 Object.values(agents).length === 0 ? <div className="rw-empty-small">暂无子 Agent</div> :
                 Object.values(agents).map((a) => (
                   <div key={a.id} className="rw-task-card">
-                    <div className="rw-task-head"><b>{a.description}</b><span className={`rw-tag ${a.status === "running" ? "on" : ""}`}>{a.status}</span></div>
+                    <div className="rw-task-head">
+                      <b>{a.description}</b>
+                      <span className={`rw-tag ${a.status === "running" ? "on" : ""}`}>{a.status}</span>
+                    </div>
                     <div className="rw-mono">{a.type}</div>
                     {a.result && <pre className="rw-agent-result">{a.result}</pre>}
                   </div>
@@ -1300,9 +1865,13 @@ export function RescueWorkbench() {
               <div key={cp.backupName} className="rw-file-row">
                 <span className="rw-mono">{cp.originalPath ?? cp.backupName}</span>
                 <button
-                  className="rw-btn"
+                  className="btn btn-outline"
                   disabled={!status?.running || !cp.originalPath}
-                  onClick={() => void rescueApi.restoreCheckpoint(undefined, cp.backupName).then(() => openDiag()).catch((e) => setError(String(e)))}
+                  onClick={() => {
+                    void rescueApi.restoreCheckpoint(undefined, cp.backupName)
+                      .then(() => openDiag())
+                      .catch((e) => setError(String(e)));
+                  }}
                 >
                   恢复
                 </button>
@@ -1312,49 +1881,109 @@ export function RescueWorkbench() {
         </div>
       </RwModal>
 
-      <RwModal open={settingsOpen} title="设置与授权" onClose={() => setSettingsOpen(false)}>
-        <div className="rw-settings">
-          <p>开发者授权（15 分钟有效）解锁实例管理与面板功能工具；密码只提交给面板验证，不进入模型上下文。</p>
-          <button className="rw-btn primary" onClick={() => { setElevatePassword(""); setElevateError(null); setElevateOpen(true); }}>
-            输入开发者密码提权
-          </button>
-          <hr />
-          <p>工作区：<span className="rw-mono">{status?.workspace ?? "—"}</span></p>
-          <p>权限模式：始终询问（仅自动读取）/ 必要时询问（自动完成常规修改和命令，高危操作/提问/计划仍询问）/ 完全自动（全部自动完成，计划模式下计划仍需审阅）；敏感文件、面板进程与运行中 jar 在任何模式下都硬阻断。</p>
-          <p>独立 TUI：<code>java -jar hdsl-web.jar rescue --data &lt;数据目录&gt;</code>，也可点击左侧「终端」通过 Web Shell 打开。</p>
+      <RwModal open={settingsOpen} title="设置" onClose={closeSettings} wide>
+        <div className="rescue-settings">
+          <div className="rescue-settings-tabs">
+            <button
+              className={`btn ${settingsTab === "models" ? "btn-raised" : "btn-text"}`}
+              onClick={() => setSettingsTab("models")}
+            >模型管理</button>
+            <button
+              className={`btn ${settingsTab === "settings" ? "btn-raised" : "btn-text"}`}
+              onClick={() => setSettingsTab("settings")}
+            >授权与设置</button>
+            <span className="studio-composer-spacer" />
+            {settingsTab === "models" && (
+              <button className="btn btn-text" onClick={() => void loadBootstrap()}>
+                刷新连接
+              </button>
+            )}
+          </div>
+          {settingsTab === "models" ? (
+            <div className="rescue-accounts">
+              <p className="chat-settings-hint">
+                面板账户是唯一事实来源：在这里添加 / 验证 / 拉取模型 / 设置默认模型；
+                列表会按「订阅 / 按量」标注计费方式，输入条模型选择器同步显示。
+              </p>
+              <AccountsManager onClose={closeSettings} />
+            </div>
+          ) : (
+            <div className="rw-settings">
+              <p>开发者授权（15 分钟有效）解锁实例管理与面板功能工具；密码只提交给面板验证，不进入模型上下文。</p>
+              <button
+                className="btn btn-raised"
+                onClick={() => { setElevatePassword(""); setElevateError(null); setElevateOpen(true); }}
+              >
+                输入开发者密码提权
+              </button>
+              <hr />
+              <p>工作区：<span className="rw-mono">{current?.workspace ?? status?.workspace ?? "—"}</span></p>
+              <p>
+                权限模式：始终询问（仅自动读取）/ 必要时询问（自动完成常规修改和命令，高危操作/提问/计划仍询问）/
+                完全自动（全部自动完成，计划模式下计划仍需审阅）；敏感文件、面板进程与运行中 jar 在任何模式下都硬阻断。
+              </p>
+              <p>
+                Harness 约束：命令在降权身份下执行、最小环境（保留 CA 与工具链缓存）、工作区外操作在审批卡提示、
+                所有审批与工具执行写入审计日志。
+              </p>
+              <p>独立 TUI：<code>java -jar hdsl-web.jar rescue --data &lt;数据目录&gt;</code>，也可点击左侧「终端」通过 Web Shell 打开。</p>
+            </div>
+          )}
         </div>
       </RwModal>
 
       <RwModal open={workspaceModal} title="添加工作区" onClose={() => setWorkspaceModal(false)}>
         <div className="rw-form">
-          <label>工作区目录<span className="rw-mono" style={{ marginTop: 4 }}>例如 /data 或 /data/HDSL-WEB</span>
-            <input className="rw-input" value={workspaceInput} onChange={(e) => setWorkspaceInput(e.target.value)} placeholder="/data" />
+          <label>
+            工作区目录
+            <span className="rw-mono" style={{ marginTop: 4 }}>例如 /data 或 /data/HDSL-WEB</span>
+            <input
+              className="input"
+              value={workspaceInput}
+              onChange={(e) => setWorkspaceInput(e.target.value)}
+              placeholder="/data"
+            />
           </label>
           <div className="rw-form-actions">
-            <button className="rw-btn" onClick={() => setWorkspaceModal(false)}>取消</button>
-            <button className="rw-btn primary" disabled={!workspaceInput.trim()} onClick={() => {
-              void rescueApi.addWorkspace(workspaceInput.trim()).then((res) => {
-                setWorkspaces(res.workspaces);
-                setActiveWorkspace(workspaceInput.trim());
-                setWorkspaceModal(false);
-              }).catch((err) => setError(err instanceof Error ? err.message : "添加工作区失败"));
-            }}>添加</button>
+            <button className="btn btn-text" onClick={() => setWorkspaceModal(false)}>取消</button>
+            <button
+              className="btn btn-raised"
+              disabled={!workspaceInput.trim()}
+              onClick={() => {
+                void rescueApi.addWorkspace(workspaceInput.trim()).then((res) => {
+                  setWorkspaces(res.workspaces);
+                  setActiveWorkspace(workspaceInput.trim());
+                  setWorkspaceModal(false);
+                }).catch((err) => setError(err instanceof Error ? err.message : "添加工作区失败"));
+              }}
+            >添加</button>
           </div>
         </div>
       </RwModal>
 
       <RwModal open={renameOpen} title="重命名会话" onClose={() => setRenameOpen(false)}>
         <div className="rw-form">
-          <input className="rw-input" value={renameValue} onChange={(e) => setRenameValue(e.target.value)} autoFocus />
+          <input
+            className="input"
+            value={renameValue}
+            onChange={(e) => setRenameValue(e.target.value)}
+            autoFocus
+          />
           <div className="rw-form-actions">
-            <button className="rw-btn" onClick={() => setRenameOpen(false)}>取消</button>
-            <button className="rw-btn primary" disabled={!renameValue.trim()} onClick={() => {
-              if (current) void rescueApi.renameSession(current.id, renameValue.trim()).then((sess) => {
-                setCurrent((c) => (c ? { ...c, title: sess.title } : c));
-                setSessions((prev) => prev.map((it) => (it.id === sess.id ? { ...it, title: sess.title } : it)));
-              }).catch((err) => setError(String(err)));
-              setRenameOpen(false);
-            }}>保存</button>
+            <button className="btn btn-text" onClick={() => setRenameOpen(false)}>取消</button>
+            <button
+              className="btn btn-raised"
+              disabled={!renameValue.trim()}
+              onClick={() => {
+                if (current) {
+                  void rescueApi.renameSession(current.id, renameValue.trim()).then((sess) => {
+                    setCurrent((c) => (c ? { ...c, title: sess.title } : c));
+                    setSessions((prev) => prev.map((it) => (it.id === sess.id ? { ...it, title: sess.title } : it)));
+                  }).catch((err) => setError(String(err)));
+                }
+                setRenameOpen(false);
+              }}
+            >保存</button>
           </div>
         </div>
       </RwModal>
@@ -1363,30 +1992,48 @@ export function RescueWorkbench() {
         <div className="rw-form">
           <div>确定删除会话「{current?.title}」？删除后无法恢复。</div>
           <div className="rw-form-actions">
-            <button className="rw-btn" onClick={() => setDeleteOpen(false)}>取消</button>
-            <button className="rw-btn danger" onClick={() => {
-              if (current) void rescueApi.deleteSession(current.id).then(() => {
-                setSessions((prev) => prev.filter((it) => it.id !== current.id));
-                stopStream();
-                setCurrent(null);
-                setTimeline([]);
-              });
-              setDeleteOpen(false);
-            }}>删除</button>
+            <button className="btn btn-text" onClick={() => setDeleteOpen(false)}>取消</button>
+            <button
+              className="btn btn-outline"
+              style={{ color: "var(--monet-error)" }}
+              onClick={() => {
+                if (current) {
+                  void rescueApi.deleteSession(current.id).then(() => {
+                    setSessions((prev) => prev.filter((it) => it.id !== current.id));
+                    stopStream();
+                    setCurrent(null);
+                    setChatItems([]);
+                  });
+                }
+                setDeleteOpen(false);
+              }}
+            >删除</button>
           </div>
         </div>
       </RwModal>
 
       <RwModal open={elevateOpen} title="开发者授权" onClose={() => setElevateOpen(false)}>
         <div className="rw-form">
-          <div className="rw-empty-small" style={{ padding: 0 }}>解锁面板实例管理 scope 与开发者守卫，15 分钟有效；密码仅提交面板验证。</div>
-          <input className="rw-input" type="password" autoFocus placeholder="开发者密码" value={elevatePassword}
+          <div className="rw-empty-small" style={{ padding: 0 }}>
+            解锁面板实例管理 scope 与开发者守卫，15 分钟有效；密码仅提交面板验证。
+          </div>
+          <input
+            className="input"
+            type="password"
+            autoFocus
+            placeholder="开发者密码"
+            value={elevatePassword}
             onChange={(e) => setElevatePassword(e.target.value)}
-            onKeyDown={(e) => { if (e.key === "Enter") void doElevate(); }} />
-          {elevateError && <div className="rw-form-warn" style={{ color: "var(--rw-danger)" }}>{elevateError}</div>}
+            onKeyDown={(e) => { if (e.key === "Enter") void doElevate(); }}
+          />
+          {elevateError && <div className="rw-form-warn" style={{ color: "var(--monet-error)" }}>{elevateError}</div>}
           <div className="rw-form-actions">
-            <button className="rw-btn" onClick={() => setElevateOpen(false)}>取消</button>
-            <button className="rw-btn primary" disabled={!elevatePassword || elevateBusy} onClick={() => void doElevate()}>
+            <button className="btn btn-text" onClick={() => setElevateOpen(false)}>取消</button>
+            <button
+              className="btn btn-raised"
+              disabled={!elevatePassword || elevateBusy}
+              onClick={() => void doElevate()}
+            >
               {elevateBusy ? "验证中…" : "解锁"}
             </button>
           </div>
@@ -1394,6 +2041,7 @@ export function RescueWorkbench() {
       </RwModal>
 
       <TerminalWindow target={terminalTarget} onClose={() => setTerminalTarget(null)} />
+      <SnackbarHost />
     </div>
   );
 }
@@ -1402,7 +2050,14 @@ function DiffPre({ text }: { text: string }) {
   return (
     <pre className="rw-diff-pre">
       {text.split("\n").map((line, i) => (
-        <div key={i} className={`rw-diff-line${line.startsWith("+") && !line.startsWith("+++") ? " add" : line.startsWith("-") && !line.startsWith("---") ? " del" : line.startsWith("@@") ? " hunk" : ""}`}>
+        <div
+          key={i}
+          className={`rw-diff-line${
+            line.startsWith("+") && !line.startsWith("+++") ? " add"
+              : line.startsWith("-") && !line.startsWith("---") ? " del"
+                : line.startsWith("@@") ? " hunk" : ""
+          }`}
+        >
           {line || " "}
         </div>
       ))}
@@ -1437,256 +2092,12 @@ function RwModal({
   );
 }
 
-function renderTimeline(items: TimelineItem[]) {
-  const out: JSX.Element[] = [];
-  let group: TimelineItem[] = [];
-  const flush = () => {
-    if (group.length === 0) return;
-    if (group.length === 1) {
-      out.push(<TimelineRow key={group[0].key} item={group[0]} />);
-    } else {
-      out.push(<ActivityGroup key={`g-${group[0].key}`} items={group} />);
-    }
-    group = [];
-  };
-  for (const item of items) {
-    if (item.kind === "tool" || item.kind === "thinking") {
-      group.push(item);
-    } else {
-      flush();
-      out.push(<TimelineRow key={item.key} item={item} />);
-    }
-  }
-  flush();
-  return out;
-}
-
-function ActivityGroup({ items }: { items: TimelineItem[] }) {
-  const running = items.some((i) => i.kind === "tool" && i.status === "running");
-  const [open, setOpen] = useState(running || items.length <= 2);
-  useEffect(() => { if (running) setOpen(true); }, [running]);
-  const tools = items.filter((i): i is Extract<TimelineItem, { kind: "tool" }> => i.kind === "tool");
-  const cmdCount = tools.filter((t) => t.name === "Bash").length;
-  const writeCount = tools.filter((t) => t.name === "Write" || t.name === "Edit").length;
-  const otherCount = tools.length - cmdCount - writeCount;
-  const first = tools.find((t) => t.startedAt)?.startedAt;
-  const last = [...tools].reverse().find((t) => t.finishedAt)?.finishedAt;
-  const seconds = first && last ? Math.max(0, Math.round((last - first) / 1000)) : 0;
-  const parts: string[] = [];
-  if (cmdCount > 0) parts.push(`运行了 ${cmdCount} 条命令`);
-  if (writeCount > 0) parts.push(`${writeCount === 1 ? "编辑了 1 处" : `编辑了 ${writeCount} 处`}`);
-  if (otherCount > 0) parts.push(`调用了 ${otherCount} 次工具`);
-  if (seconds > 0) parts.push(`${seconds}s`);
-  return (
-    <div className={`rw-activity${open ? " open" : ""}`}>
-      <button className="rw-activity-head" onClick={() => setOpen((v) => !v)}>
-        {parts.length > 0 ? parts.join(" · ") : "活动记录"}
-        <span className="rw-tool-caret">{open ? "▾" : "▸"}</span>
-      </button>
-      {open && (
-        <div className="rw-activity-body">
-          {items.map((item) => (
-            <TimelineRow key={item.key} item={item} compact />
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-
-function TimelineRow({ item, compact }: { item: TimelineItem; compact?: boolean }) {
-  if (item.kind === "user") {
-    return (
-      <div className="rw-turn-user">
-        <div className="rw-user-bubble">
-          {item.images && item.images.length > 0 && (
-            <div className="rw-user-images">
-              {item.images.map((src, i) => (
-                <img key={i} src={src} alt={`图片 ${i + 1}`} onClick={() => window.open(src, "_blank", "noopener")} />
-              ))}
-            </div>
-          )}
-          {item.text && <span>{item.text}</span>}
-        </div>
-        <div className="rw-user-actions">
-          <button title="复制" onClick={() => void navigator.clipboard?.writeText(item.text)}><ContentCopyIcon size={13} /></button>
-        </div>
-      </div>
-    );
-  }
-  if (item.kind === "assistant") {
-    return (
-      <div className="rw-assistant">
-        <Markdown content={item.text} />
-      </div>
-    );
-  }
-  if (item.kind === "thinking") return <ThinkingBlock text={item.text} compact={compact} />;
-  if (item.kind === "error") return <div className="rw-error-row">⚠ {item.text}</div>;
-  if (item.kind === "compaction") {
-    return <div className="rw-compaction"><InfoIcon size={14} /> 上下文已压缩：{item.text}</div>;
-  }
-  if (item.kind === "notice") {
-    return <div className="rw-compaction"><InfoIcon size={14} /> {item.text}</div>;
-  }
-  return <ToolCard item={item} />;
-}
-
-function ThinkingBlock({ text, compact }: { text: string; compact?: boolean }) {
-  const [open, setOpen] = useState(false);
-  return (
-    <div className="rw-thinking">
-      <button onClick={() => setOpen((v) => !v)}>
-        <span className="rw-row-icon">✦</span> 思考过程
-        {compact ? "" : ` · ${text.length} 字`} <span className="rw-tool-caret">{open ? "▾" : "▸"}</span>
-      </button>
-      {open && <pre>{text}</pre>}
-    </div>
-  );
-}
-
-function ToolCard({ item }: { item: Extract<TimelineItem, { kind: "tool" }> }) {
-  const [open, setOpen] = useState(item.status === "running");
-  const argText = argsSummary(item);
-  const statusLabel = item.status === "running" ? "运行中" : item.status === "done" ? "完成" : item.status === "rejected" ? "已拒绝" : "失败";
-  const icon = item.status === "done" ? "✓" : item.status === "running" ? "◌" : item.status === "rejected" ? "⊘" : "✗";
-  const secs = item.startedAt && item.finishedAt ? Math.max(0, Math.round((item.finishedAt - item.startedAt) / 1000)) : 0;
-  const label = item.name === "Bash"
-    ? `运行 ${argText || "命令"}`
-    : item.name === "Write" ? `写入了 ${argText || "文件"}`
-      : item.name === "Edit" ? `编辑了 ${argText || "文件"}`
-        : item.name === "Read" ? `读取 ${argText || "文件"}`
-          : item.name === "Grep" ? `搜索 ${argText || ""}`
-            : item.name === "Glob" ? `查找 ${argText || ""}`
-              : item.name === "Agent" ? `子 Agent ${argText || ""}`
-                : `${item.name}${argText ? ` ${argText}` : ""}`;
-  return (
-    <div className={`rw-tool ${item.status}`}>
-      <button className="rw-tool-head" onClick={() => setOpen((v) => !v)}>
-        <span className={`rw-tool-icon ${item.status}`}>{icon}</span>
-        <span className="rw-tool-line">{label}</span>
-        <span className="rw-spacer" />
-        {secs > 0 && <span className="rw-tool-status">{secs}s</span>}
-        {item.status !== "done" && <span className="rw-tool-status">{statusLabel}</span>}
-        <span className="rw-tool-caret">{open ? "▾" : "▸"}</span>
-      </button>
-      {open && (
-        <div className="rw-tool-body">
-          {item.name === "Bash" && item.args && <pre className="rw-tool-pre">{commandOf(item)}</pre>}
-          {item.name !== "Bash" && item.args && <pre className="rw-tool-pre">{pretty(item.args)}</pre>}
-          {item.detail && (
-            <>
-              <div className="rw-tool-output-label">输出 {secs > 0 ? `· ${secs}s` : ""}</div>
-              {(() => {
-                const idx = item.detail.indexOf("--- a/");
-                if (idx < 0) return <pre className="rw-tool-pre">{item.detail}</pre>;
-                return (
-                  <>
-                    {idx > 0 && <pre className="rw-tool-pre">{item.detail.slice(0, idx).trim()}</pre>}
-                    <DiffPre text={item.detail.slice(idx)} />
-                  </>
-                );
-              })()}
-            </>
-          )}
-        </div>
-      )}
-    </div>
-  );
-}
-
-function commandOf(item: Extract<TimelineItem, { kind: "tool" }>): string {
-  try {
-    const a = JSON.parse(item.args || "{}");
-    return String(a.command ?? item.args);
-  } catch {
-    return item.args ?? "";
-  }
-}
-
-function appendDelta(prev: TimelineItem[], kind: "assistant" | "thinking", delta: string): TimelineItem[] {
-  const last = prev[prev.length - 1];
-  if (last && last.kind === kind) {
-    return [...prev.slice(0, -1), { ...last, text: last.text + delta }];
-  }
-  return [...prev, { key: nk(), kind, text: delta }];
-}
-
-function upsertTool(prev: TimelineItem[], event: RescueEvent, status: ToolStatus, at?: number): TimelineItem[] {
-  const id = event.id ?? "";
-  const detail = event.result ?? event.reason ?? undefined;
-  const exists = prev.some((i) => i.kind === "tool" && i.id === id && id !== "");
-  if (exists) {
-    return prev.map((i) =>
-      i.kind === "tool" && i.id === id
-        ? {
-            ...i,
-            name: event.name || i.name,
-            status,
-            detail: detail ?? i.detail,
-            args: event.arguments ?? i.args,
-            startedAt: i.startedAt ?? at,
-            finishedAt: status === "running" ? i.finishedAt : at,
-          }
-        : i,
-    );
-  }
-  return [...prev, { key: nk(), kind: "tool", id, name: event.name ?? "tool", status, detail, args: event.arguments, startedAt: at, finishedAt: status === "running" ? undefined : at }];
-}
-
-function historyToTimeline(session: RescueSession): TimelineItem[] {
-  const items: TimelineItem[] = [];
-  const toolAt = new Map<string, number>();
-  for (const m of session.history) {
-    if (m.role === "user" && (m.content || (m.images && m.images.length > 0))) items.push({ key: nk(), kind: "user", text: m.content ?? "", images: m.images });
-    else if (m.role === "assistant") {
-      if (m.content) items.push({ key: nk(), kind: "assistant", text: m.content });
-      for (const c of m.toolCalls ?? []) {
-        toolAt.set(c.id, items.length);
-        items.push({ key: nk(), kind: "tool", id: c.id, name: c.name, args: c.arguments, status: "done" });
-      }
-    } else if (m.role === "tool") {
-      const id = m.toolCallId ?? "";
-      const at = toolAt.get(id);
-      if (at !== undefined) {
-        const prev = items[at];
-        if (prev.kind === "tool") items[at] = { ...prev, status: m.isError ? "error" : "done", detail: m.content };
-      } else {
-        items.push({ key: nk(), kind: "tool", id, name: m.name ?? "tool", status: m.isError ? "error" : "done", detail: m.content });
-      }
-    }
-  }
-  return items;
-}
-
-function argsSummary(item: Extract<TimelineItem, { kind: "tool" }>): string {
-  try {
-    const a = JSON.parse(item.args || "{}");
-    if (a.path) return String(a.path);
-    if (a.command) return String(a.command).slice(0, 80);
-    if (a.pattern) return String(a.pattern);
-    if (a.description) return String(a.description);
-    if (a.action) return String(a.action);
-    return "";
-  } catch {
-    return "";
-  }
-}
-
-function pretty(text: string): string {
-  try {
-    return JSON.stringify(JSON.parse(text), null, 2);
-  } catch {
-    return text;
-  }
-}
-
-function contextTokensOf(session: RescueSession | null, items: TimelineItem[]): number {
+function contextTokensOf(session: RescueSession | null, items: ChatItem[]): number {
   if (session?.contextTokens != null && session.contextTokens > 0) return session.contextTokens;
   return Math.round(historyChars(items) / 3);
 }
 
-function contextPercentOf(session: RescueSession | null, items: TimelineItem[]): number {
+function contextPercentOf(session: RescueSession | null, items: ChatItem[]): number {
   if (session?.contextPercent != null) return Math.min(100, session.contextPercent);
   const used = contextTokensOf(session, items);
   const win = session?.contextWindow ?? 0;
@@ -1694,7 +2105,7 @@ function contextPercentOf(session: RescueSession | null, items: TimelineItem[]):
   return Math.min(99, Math.round((historyChars(items) / 400000) * 100));
 }
 
-function contextTitle(session: RescueSession | null, items: TimelineItem[]): string {
+function contextTitle(session: RescueSession | null, items: ChatItem[]): string {
   const used = contextTokensOf(session, items);
   const win = session?.contextWindow ?? 0;
   const fmt = (n: number) => n >= 1_000_000 ? `${(n / 1_000_000).toFixed(n % 1_000_000 === 0 ? 0 : 1)}M`
@@ -1704,15 +2115,20 @@ function contextTitle(session: RescueSession | null, items: TimelineItem[]): str
     : `上下文占用估算：${fmt(used)} tokens`;
 }
 
-function historyChars(items: TimelineItem[]): number {
-  return items.reduce((n, i) => n + (i.kind === "tool" ? (i.detail?.length ?? 0) + (i.args?.length ?? 0) : "text" in i ? i.text.length : 0), 0);
-}
-
-function riskLabel(risk?: string): string {
-  switch (risk) {
-    case "edit": return "编辑文件";
-    case "danger": return "危险操作";
-    case "exec": return "执行命令";
-    default: return "操作";
+function historyChars(items: ChatItem[]): number {
+  let total = 0;
+  for (const item of items) {
+    if (item.role === "user") total += item.text.length;
+    else if (item.role === "notice") total += item.text.length;
+    else {
+      for (const entry of item.entries) {
+        if (entry.kind === "tool") {
+          total += JSON.stringify(entry.result ?? {}).length + JSON.stringify(entry.args ?? {}).length;
+        } else {
+          total += entry.text.length;
+        }
+      }
+    }
   }
+  return total;
 }

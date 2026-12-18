@@ -12,17 +12,26 @@ Node/Python/git、网络受限到连不上外网时，只要面板 JVM 还活着
   不再塞进主导航侧栏；行内控制与其它品牌一致（启动/停止、打开、设置、更多）。
   因为锁死单实例，卡片下方直接平铺 **实例设置**（开发者授权、权限模式、工作区、账户、TUI）与
   **状态监控**（实例摘要、`launch.log`、`panel_status`），常用控制不用再进独立管理页；
-  行内「终端」用 Web Shell 打开应急 TUI，「打开」在新标签页进入 `/rescue` 对话页，
-  日志与检查点在「更多」里进入 `/rescue?tab=logs`。
-- **统一实例页 `/rescue`**（套面板 Shell/Decorator，顶栏统一返回品牌实例，风格与面板其它实例页一致）：
-  左侧分区导航切换 **对话 / 概览 / 日志与检查点 / 设置**，不再拆成两个独立页面。
-  - **对话**：会话列表、流式时间线、工具卡片、**固定在输入框上方的四态审批卡**、底部输入框常驻
-    （未选会话时发送自动创建会话）；自动选中最近会话，窄屏会话列表收为抽屉。
-  - **概览**：`panel_status` 工具链矩阵、实例数、磁盘/内存与实例摘要。
-  - **日志与检查点**：`launch.log` + 文件编辑备份一键回滚（需先在设置里开发者授权）。
-  - **设置**：开发者授权解锁实例管理、权限模式说明、工作区说明、账户复用与独立 TUI 命令。
-- **账户**：直接复用面板账户库（打开就能选模型，不用重填 key）；面板账户为空或损坏时降级到
-  `HDSL_RESCUE_*` / `OPENAI_*` / `ANTHROPIC_*` 环境变量，或内网免密端点。
+  行内「终端」用 Web Shell 打开应急 TUI，「打开」在新标签页进入 `/rescue` 工作台，
+  日志、工具链诊断与检查点回滚在页面顶栏的诊断按钮里查看。
+- **工作台 `/rescue`**（独立整页，复用写作台的会话栏、时间线、工具卡与输入条布局）：
+  - 左侧会话栏：工作区切换、搜索、会话列表、设置与授权、终端入口。
+  - 中间对话流：正文 / 思考过程 / 工具组交错时间线（连续命令折叠为「运行了 N 条命令」），
+    `Bash` 以命令 + 退出码 + 输出块展示，文件写入/编辑展示 diff。
+  - **固定在输入框上方的四态审批卡**：`1 同意一次` / `2 本会话同意同类操作`（Bash 按程序名，
+    批准过 `ls` 不会顺带批准 `rm`） / `3 拒绝` / `4 拒绝并说明理由`（理由回注模型）；支持
+    1–4 数字键、Enter 确认、Esc 拒绝。
+  - 输入条：`@` 引用工作区文件、`/` 命令菜单、图片上传/粘贴、权限模式选择、模型选择器
+    （按「订阅 / 按量」标注来源与模型能力徽标）、上下文占用圆环、运行中「注入 / 停止」。
+  - 底部与抽屉：待办清单、计划审批、结构化提问卡；右侧抽屉包含文件树/预览、本轮改动与 diff、
+    后台任务、子 Agent；诊断面板展示工具链诊断、启动日志与检查点回滚。
+  - 设置弹窗：**模型管理**直接复用面板账户管理（添加/验证/拉取模型/设置默认模型）与
+    「授权与设置」页签（开发者授权、工作区说明、权限模式与 Harness 约束说明）。
+- **账户**：直接复用面板账户库（打开就能选模型，不用重填 key），并标注计费类型；面板账户为空
+  或损坏时降级到 `HDSL_RESCUE_*` / `OPENAI_*` / `ANTHROPIC_*` 环境变量，或内网免密端点。
+- **引擎**：自适应模型输出（OpenAI 兼容与 Anthropic 两种协议、思考流、流式工具预备事件、
+  DSML 文本工具调用识别与流式拦截、空/错配 tool_call id 的历史修复）；不设硬轮次上限，改为
+  同一调用重复超过两次拒绝；自动压缩按模型真实上下文窗口的 92% 触发。
 - **独立 TUI**：`java -jar hdsl-web.jar rescue`（standalone 直连核心，**面板 Web 层挂了也能用**；
   读 `launcher-settings.json` 共享面板账户）。也可以在实例卡片行或 `/rescue` 顶部点击「终端」，
   通过面板的 **Web Shell PTY**（`/api/rescue/terminal` → `/ws/terminal/{ticket}`）在浏览器里直接
@@ -31,7 +40,7 @@ Node/Python/git、网络受限到连不上外网时，只要面板 JVM 还活着
 
 ## 工具集
 
-**通用（自包含，绝望环境也能用）**：`Read` / `Write` / `Edit` / `Glob` / `Grep`（纯 Java，不依赖 rg/grep）/ `Bash`（bash→sh→busybox 降级，前台/后台任务、超时杀进程树）；
+**通用（自包含，绝望环境也能用）**：`Read` / `Write` / `Edit` / `Glob` / `Grep`（纯 Java，不依赖 rg/grep）/ `Bash`（POSIX 上 bash→sh→busybox，Windows 上 pwsh→powershell→cmd 自动探测；最小环境但透传 CA 证书与工具链缓存变量；前台/后台任务、超时/取消立即杀进程树；结果返回结构化命令/退出码/输出/cwd/shell）；
 流程与协作工具：`TodoList` / `AskUserQuestion` / `ExitPlanMode` / `Agent` / `TaskList` / `TaskOutput` / `TaskStop` / `WaitFor` / `FetchURL`。
 
 **面板诊断（只读，默认放行）**：`panel_status`、`panel_self_check`、`panel_config_show`、`panel_audit_log`、`panel_logs`、`panel_diagnose_instance`、`panel_instances_list`、`panel_accounts_list`、`panel_models_list`、`panel_transcode_status`、`panel_node_status`、`panel_mc_status`。

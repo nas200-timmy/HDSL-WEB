@@ -13,6 +13,9 @@ export interface RescueConnection {
   defaultModel?: string;
   models: string[];
   source: string;
+  billingKind?: string;
+  vendor?: string;
+  modelCapabilities?: Record<string, import("../types").ChatModelCapabilities>;
 }
 
 export interface RescueSessionItem {
@@ -91,8 +94,17 @@ export interface RescueEvent {
   choice?: string;
   tool?: string;
   preview?: string;
+  summary?: string;
   risk?: string;
   scope?: string;
+  context?: {
+    command?: string;
+    cwd?: string;
+    purpose?: string;
+    scopeKey?: string;
+    outsideWorkspace?: boolean;
+    workspace?: string;
+  };
   inputTokens?: number;
   outputTokens?: number;
   message?: string;
@@ -116,7 +128,6 @@ export interface RescueEvent {
   description?: string;
   subagentType?: string;
   status?: string;
-  summary?: string;
   questionId?: string;
   images?: string[];
 }

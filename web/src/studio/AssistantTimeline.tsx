@@ -54,11 +54,23 @@ function groupEntries(entries: TimelineEntry[]): Block[] {
   return blocks;
 }
 
+/// 查询/执行类工具在不同入口里可能叫 shell_exec（Studio）或 Bash（Rescue）。
+export function isShellTool(name: string): boolean {
+  return name === "shell_exec" || name === "Bash";
+}
+
 function toolIcon(name: string) {
-  if (name === "shell_exec") return <TerminalIcon size={14} />;
-  if (name === "web_search" || name === "search_web") return <SearchIcon size={14} />;
-  if (name === "asset_search" || name === "asset_view") return <FolderIcon size={14} />;
-  if (name.startsWith("style_") || name.startsWith("character_")) return <ExtensionIcon size={14} />;
+  if (isShellTool(name)) return <TerminalIcon size={14} />;
+  if (name === "web_search" || name === "search_web" || name === "Grep" || name === "Glob" || name === "FetchURL") {
+    return <SearchIcon size={14} />;
+  }
+  if (name === "asset_search" || name === "asset_view" || name === "Read" || name === "Write" || name === "Edit") {
+    return <FolderIcon size={14} />;
+  }
+  if (name.startsWith("style_") || name.startsWith("character_") || name === "TodoList"
+      || name === "AskUserQuestion" || name === "ExitPlanMode" || name === "Agent") {
+    return <ExtensionIcon size={14} />;
+  }
   return <PublicIcon size={14} />;
 }
 
@@ -67,7 +79,7 @@ function groupTitle(items: ToolEntry[], labelOf: (name: string) => string): stri
   const names = new Set(items.map((item) => item.name));
   if (names.size === 1) {
     const only = items[0].name;
-    if (only === "shell_exec") return `运行了 ${items.length} 条命令`;
+    if (isShellTool(only)) return `运行了 ${items.length} 条命令`;
     return `${labelOf(only)} × ${items.length}`;
   }
   return `执行了 ${items.length} 个步骤`;
@@ -219,7 +231,7 @@ function ToolGroup({
 function isFailure(item: ToolEntry): boolean {
   const result = item.result ?? {};
   if (typeof result.error === "string" && result.error) return true;
-  if (item.name === "shell_exec" && typeof result.exitCode === "number") {
+  if (isShellTool(item.name) && typeof result.exitCode === "number") {
     return result.exitCode !== 0;
   }
   return false;
@@ -234,18 +246,23 @@ function ToolRow({
   const [open, setOpen] = useState(false);
   // 只见到工具名、参数还没到：说「准备调用」，别拿通用标签充数（shell 会显示成
   // 「执行命令」，看不到命令本身）。
+  const shell = isShellTool(item.name);
+  const result = item.result ?? {};
+  const output = typeof result.output === "string" ? result.output : "";
+  const diff = typeof result.diff === "string" ? result.diff : "";
+  const plainOutput = Object.keys(result).every((key) => key === "output" || key === "truncated");
   const summary = item.prepared
     ? `准备调用 ${labelOf(item.name)}`
-    : item.name === "shell_exec"
-      ? shellCommandSummary(item.pending
-          ? { command: item.args?.command } : item.result ?? {})
+    : shell
+      ? shellCommandSummary(item.pending || typeof result.command !== "string"
+          ? { command: item.args?.command } : result)
       : labelOf(item.name);
   const state = item.prepared
     ? "准备中…"
     : item.pending
       ? "运行中…"
-      : item.name === "shell_exec"
-        ? shellStepState(item.result ?? {})
+      : shell
+        ? shellStepState(result)
         : isFailure(item) ? "失败" : "完成";
   return (
     <div className={`studio-toolrow${item.pending ? " is-running" : ""}`}>
@@ -272,10 +289,17 @@ function ToolRow({
             ) : (
               <div className="studio-muted studio-toolrow-waiting">没有参数。</div>
             )
-          ) : item.name === "shell_exec" ? (
-            <ShellStep result={item.result ?? {}} />
+          ) : shell ? (
+            <ShellStep result={result} />
+          ) : diff ? (
+            <>
+              {output.trim() !== "" && <pre className="studio-step-result">{output}</pre>}
+              <pre className="studio-step-result studio-diff-pre">{diff}</pre>
+            </>
+          ) : plainOutput && output !== "" ? (
+            <pre className="studio-step-result">{output}</pre>
           ) : (
-            <pre className="studio-step-result">{JSON.stringify(item.result ?? {}, null, 2)}</pre>
+            <pre className="studio-step-result">{JSON.stringify(result, null, 2)}</pre>
           )}
         </div>
       )}
@@ -346,7 +370,7 @@ export function settleTimelineTool(
   for (let i = entries.length - 1; i >= 0; i--) {
     const entry = entries[i];
     if (entry.kind === "tool" && entry.pending && entry.name === name) {
-      const settled: ToolEntry = { kind: "tool", name, result, ms };
+      const settled: ToolEntry = { ...entry, result, ms, pending: false, prepared: false };
       return [...entries.slice(0, i), settled, ...entries.slice(i + 1)];
     }
   }

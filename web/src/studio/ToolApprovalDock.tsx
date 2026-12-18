@@ -120,7 +120,7 @@ export function ToolApprovalDock({
   };
 
   const command = request.context?.command ?? "";
-  const program = request.context?.scopeKey ?? "";
+  const program = (request.context?.scopeKey ?? "").replace(/^Bash:/, "");
   const outside = request.context?.outsideWorkspace === true;
   const options = outside ? SANDBOX_OPTIONS : DEFAULT_OPTIONS;
 
@@ -144,6 +144,9 @@ export function ToolApprovalDock({
         )}
       </div>
       {command && <pre className="studio-toolapproval-command">{command}</pre>}
+      {!command && request.summary && (
+        <pre className="studio-toolapproval-command">{request.summary}</pre>
+      )}
       {request.context?.purpose && (
         <div className="studio-toolapproval-purpose">{request.context.purpose}</div>
       )}

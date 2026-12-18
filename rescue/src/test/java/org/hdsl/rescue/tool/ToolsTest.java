@@ -113,14 +113,20 @@ class ToolsTest {
     @Test
     void runCommandCapturesOutput() throws Exception {
         String result = new RunCommandTool().execute(args("command", "echo rescue-test"), ctx());
-        assertTrue(result.contains("exit code: 0"));
-        assertTrue(result.contains("rescue-test"));
+        JsonObject o = com.google.gson.JsonParser.parseString(result).getAsJsonObject();
+        assertEquals(0, o.get("exitCode").getAsInt());
+        assertTrue(o.get("output").getAsString().contains("rescue-test"));
+        assertEquals("echo rescue-test", o.get("command").getAsString());
+        assertTrue(o.has("cwd"));
+        assertTrue(o.has("shell"));
+        assertFalse(o.get("truncated").getAsBoolean());
     }
 
     @Test
     void runCommandReportsExitCode() throws Exception {
         String result = new RunCommandTool().execute(args("command", "exit 3"), ctx());
-        assertTrue(result.contains("exit code: 3"));
+        JsonObject o = com.google.gson.JsonParser.parseString(result).getAsJsonObject();
+        assertEquals(3, o.get("exitCode").getAsInt());
     }
 
     @Test

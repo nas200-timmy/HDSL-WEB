@@ -121,17 +121,7 @@ public final class PermissionGate {
             return true;
         }
         if ("Bash".equals(name)) {
-            String command = stringArg(args, "command");
-            if (command == null) {
-                return false;
-            }
-            String lower = command.toLowerCase(Locale.ROOT);
-            return lower.matches("(?s).*(^|[\\s;&|(`])(rm|rmdir|sudo|su|doas|chmod|chown|chgrp|chattr"
-                    + "|dd|mkfs\\w*|shutdown|reboot|poweroff|halt|kill|pkill|killall|systemctl|service"
-                    + "|mount|umount|crontab|passwd|usermod|useradd|userdel|truncate|tee)([\\s;&|)`]|$).*")
-                    || lower.matches("(?s).*\\bgit\\s+(reset|clean|push|checkout|rebase)\\b.*")
-                    || lower.matches("(?s).*\\bfind\\b.*\\s-delete\\b.*")
-                    || lower.matches("(?s).*\\bxargs\\b.*\\brm\\b.*");
+            return ShellPolicy.isSensitive(stringArg(args, "command"));
         }
         return false;
     }

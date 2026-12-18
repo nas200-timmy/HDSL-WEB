@@ -634,11 +634,16 @@ public final class RescueApiServlet extends HttpServlet {
                 o.addProperty("defaultModel", option.defaultModel());
             }
             o.addProperty("source", option.source());
+            o.addProperty("billingKind", option.billingKind());
+            o.addProperty("vendor", option.vendor());
             JsonArray models = new JsonArray();
             for (String m : option.models()) {
                 models.add(m);
             }
             o.add("models", models);
+            JsonObject caps = new JsonObject();
+            option.modelCapabilities().forEach(caps::add);
+            o.add("modelCapabilities", caps);
             out.add(o);
         }
         return out;

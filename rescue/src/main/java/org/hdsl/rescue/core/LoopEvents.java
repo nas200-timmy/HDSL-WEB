@@ -30,6 +30,11 @@ public interface LoopEvents {
     default void userMessageInjected(String text, @Nullable java.util.List<String> images) {
     }
 
+    /// The model named a tool it is about to invoke, before its arguments have
+    /// finished streaming. Surfaces may show a "preparing" placeholder.
+    default void toolPrepared(String name) {
+    }
+
     /// The model asked for a tool call (before permission evaluation).
     void toolCallRequested(ToolCall call);
 
