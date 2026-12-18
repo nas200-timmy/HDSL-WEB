@@ -400,6 +400,35 @@ class AgentLoopTest {
         assertTrue(events.rejected.stream().anyMatch((r) -> r.startsWith("Bash:") && r.contains("Plan 模式")));
     }
 
+    /// Plan mode allows reading git history but not changing it: `status` is a
+    /// read, `commit` is a mutation. The tool's static `mutates()` flag is true
+    /// for both, so plan mode has to ask the per-action policy.
+    @Test
+    void planModeAllowsReadOnlyGitAndBlocksCommit() throws IOException {
+        SessionRuntime runtime = new SessionRuntime();
+        runtime.setPlanMode(true);
+        ToolContext ctx = new DefaultToolContext(workspace, () -> false, runtime);
+        PermissionGate gate = new PermissionGate(PermissionMode.YOLO, Set.of(), null, 0);
+
+        FakeClient client = new FakeClient();
+        client.script.add(List.of(
+                new ToolCall("c1", "Git", "{\"action\":\"status\"}"),
+                new ToolCall("c2", "Git", "{\"action\":\"commit\",\"message\":\"x\"}")
+        ));
+        client.script.add(List.of());
+        RecordingEvents events = new RecordingEvents();
+        List<Message> history = new ArrayList<>(List.of(Message.user("规划一下")));
+        String stop = new AgentLoop(CommonTools.registry(), ctx, gate, new ApprovalBroker(),
+                () -> false, new java.util.HashSet<>(), "sys")
+                .runTurn(history, conn(), events, client);
+
+        assertEquals("stop", stop);
+        assertTrue(events.rejected.stream().anyMatch((r) -> r.startsWith("Git:") && r.contains("Plan 模式")),
+                "commit must be rejected in plan mode: " + events.rejected);
+        assertFalse(events.rejected.stream().anyMatch((r) -> r.contains("status")),
+                "status is a read and must not be rejected: " + events.rejected);
+    }
+
     @Test
     void fullAutoModeRefusesAskUserQuestion() {
         FakeClient client = new FakeClient();

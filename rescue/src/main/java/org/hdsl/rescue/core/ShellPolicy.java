@@ -45,6 +45,11 @@ public final class ShellPolicy {
             String programs = programSetOf(command);
             return "Bash:" + (programs.isBlank() ? "?" : programs);
         }
+        if ("Git".equals(name)) {
+            // Approving `git commit` must not also approve `git push`/`reset`.
+            String action = GitPolicy.actionOf(args);
+            return "Git:" + (action == null ? "?" : action);
+        }
         return name;
     }
 

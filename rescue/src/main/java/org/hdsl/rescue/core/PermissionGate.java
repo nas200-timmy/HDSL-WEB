@@ -133,12 +133,16 @@ public final class PermissionGate {
         if ("Bash".equals(name)) {
             return ShellPolicy.isSensitive(stringArg(args, "command"));
         }
+        if ("Git".equals(name)) {
+            return GitPolicy.isSensitive(args);
+        }
         return false;
     }
 
     /// Whether this specific call mutates state. Most tools answer statically
-    /// ([Tool#mutates]); a multi-action tool like `git` mutates only for some
-    /// actions (checkout), which is decided from its arguments here.
+    /// ([Tool#mutates]); a multi-action tool like the `Git` tool mutates only
+    /// for some actions (commit, checkout), which is decided from its arguments
+    /// here so `status`/`diff`/`log` need no approval while `commit` does.
     private static boolean isMutatingCall(Tool tool, JsonObject args) {
         if ("Bash".equals(tool.name())) {
             String command = stringArg(args, "command");
@@ -147,13 +151,10 @@ public final class PermissionGate {
             }
             return true;
         }
-        if (tool.mutates()) {
-            return true;
+        if ("Git".equals(tool.name())) {
+            return GitPolicy.isMutating(args);
         }
-        if ("git".equals(tool.name())) {
-            return false;
-        }
-        return false;
+        return tool.mutates();
     }
 
     /// The refusal reason for a hard-blocked or scope-blocked call, or null.
@@ -208,7 +209,36 @@ public final class PermissionGate {
                 return cmdBlock;
             }
         }
+        if ("Git".equals(name)) {
+            // Same rule as the shell: naming a secret path is blocked in every
+            // mode. Staging the whole repository (no path named) stays allowed.
+            if ("add".equals(GitPolicy.actionOf(args))) {
+                for (String raw : gitPaths(args)) {
+                    String secret = secretPath(raw);
+                    if (secret != null) {
+                        return "access to '" + raw + "' is blocked: it names a secret or panel-private file";
+                    }
+                }
+            }
+        }
         return null;
+    }
+
+    /// The paths a `Git` call names explicitly (`path` and any `paths` array).
+    private static java.util.List<String> gitPaths(JsonObject args) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        String path = stringArg(args, "path");
+        if (path != null && !path.isBlank()) {
+            out.add(path);
+        }
+        if (args != null && args.has("paths") && args.get("paths").isJsonArray()) {
+            for (com.google.gson.JsonElement el : args.getAsJsonArray("paths")) {
+                if (el.isJsonPrimitive()) {
+                    out.add(el.getAsString());
+                }
+            }
+        }
+        return out;
     }
 
     private @Nullable String secretPath(@Nullable String path) {

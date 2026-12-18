@@ -436,6 +436,15 @@ public final class AgentLoop {
                             "{\"error\":\"plan_mode\",\"message\":\"plan mode only allows read-only commands; write the plan to .rescue/plan.md and call ExitPlanMode\"}",
                             true);
                 }
+            } else if ("Git".equals(tool.name())) {
+                if (GitPolicy.isMutating(args)) {
+                    events.toolRejected(call.id(), call.name(), "Plan 模式下只允许只读 Git 操作");
+                    return Message.toolResult(call.id(), call.name(),
+                            "{\"error\":\"plan_mode\",\"message\":\"plan mode only allows read-only Git actions "
+                                    + "(status/diff/log/branch list); committing, checking out and resetting are "
+                                    + "changes—write the plan to .rescue/plan.md and call ExitPlanMode\"}",
+                            true);
+                }
             } else if (tool.mutates()) {
                 events.toolRejected(call.id(), call.name(), "Plan 模式下不允许修改操作");
                 return Message.toolResult(call.id(), call.name(),

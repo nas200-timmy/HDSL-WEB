@@ -73,9 +73,11 @@ class PermissionGateTest {
         };
     }
 
-    private static JsonObject args(String key, String value) {
+    private static JsonObject args(String... kv) {
         JsonObject o = new JsonObject();
-        o.addProperty(key, value);
+        for (int i = 0; i + 1 < kv.length; i += 2) {
+            o.addProperty(kv[i], kv[i + 1]);
+        }
         return o;
     }
 
@@ -253,5 +255,45 @@ class PermissionGateTest {
     void noReasonWhenAllowed() {
         PermissionGate gate = new PermissionGate(PermissionMode.ASK, Set.of(), null, 0);
         assertNull(gate.refusalReason(readTool(), args("path", "a.txt")));
+    }
+
+    /// The `Git` tool is one call name with many actions: the gate must read
+    /// the action, not the static `mutates()` flag. Read-only actions run free,
+    /// commit asks only in ASK mode, and reset/checkout/push still ask in
+    /// "ask when needed" — the same split the shell policy applies to git.
+    @Test
+    void gitToolMutatesPerAction() {
+        Tool git = stub("Git", true);
+        PermissionGate ask = new PermissionGate(PermissionMode.ASK, Set.of(), null, 0, workspace);
+        assertEquals(Decision.ALLOW, ask.decide(git, args("action", "status")));
+        assertEquals(Decision.ALLOW, ask.decide(git, args("action", "diff")));
+        assertEquals(Decision.ALLOW, ask.decide(git, args("action", "log")));
+        assertEquals(Decision.ALLOW, ask.decide(git, args("action", "branch")));
+        assertEquals(Decision.ASK, ask.decide(git, args("action", "commit")));
+        assertEquals(Decision.ASK, ask.decide(git, args("action", "add")));
+        assertEquals(Decision.ASK, ask.decide(git, args("action", "branch", "name", "feature")));
+
+        PermissionGate autoEdit = new PermissionGate(PermissionMode.AUTO_EDIT, Set.of(), null, 0, workspace);
+        assertEquals(Decision.ALLOW, autoEdit.decide(git, args("action", "commit")));
+        assertEquals(Decision.ALLOW, autoEdit.decide(git, args("action", "add")));
+        assertEquals(Decision.ASK, autoEdit.decide(git, args("action", "reset", "ref", "HEAD~1")));
+        assertEquals(Decision.ASK, autoEdit.decide(git, args("action", "push")));
+        assertEquals(Decision.ASK, autoEdit.decide(git, args("action", "checkout", "ref", "main")));
+
+        PermissionGate yolo = new PermissionGate(PermissionMode.YOLO, Set.of(), null, 0, workspace);
+        assertEquals(Decision.ALLOW, yolo.decide(git, args("action", "reset", "ref", "HEAD~1")));
+    }
+
+    @Test
+    void gitAddOfASecretPathIsHardBlockedInEveryMode() {
+        Tool git = stub("Git", true);
+        PermissionGate yolo = new PermissionGate(PermissionMode.YOLO, Set.of(), null, 0, workspace);
+        assertEquals(Decision.DENY, yolo.decide(git, args("action", "add", "path", "server.yaml")));
+        assertEquals(Decision.DENY, yolo.decide(git, args("action", "add", "path", "auth/users.json")));
+        assertNotNull(yolo.refusalReason(git, args("action", "add", "path", "server.yaml")));
+        // Staging the whole repository names no path, so it stays allowed.
+        assertEquals(Decision.ALLOW, yolo.decide(git, args("action", "add")));
+        // Commit itself is not a path read.
+        assertEquals(Decision.ALLOW, yolo.decide(git, args("action", "commit")));
     }
 }

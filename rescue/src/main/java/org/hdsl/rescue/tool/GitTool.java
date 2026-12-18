@@ -1,0 +1,632 @@
+/*
+ * HDSL Rescue
+ * Copyright (C) 2026  HDSL-web contributors
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ */
+package org.hdsl.rescue.tool;
+
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import org.eclipse.jgit.api.CheckoutCommand;
+import org.eclipse.jgit.api.DiffCommand;
+import org.eclipse.jgit.api.Git;
+import org.eclipse.jgit.api.LogCommand;
+import org.eclipse.jgit.api.ResetCommand;
+import org.eclipse.jgit.api.Status;
+import org.eclipse.jgit.api.errors.GitAPIException;
+import org.eclipse.jgit.lib.ObjectId;
+import org.eclipse.jgit.lib.PersonIdent;
+import org.eclipse.jgit.lib.Ref;
+import org.eclipse.jgit.lib.Repository;
+import org.eclipse.jgit.revwalk.RevCommit;
+import org.eclipse.jgit.storage.file.FileRepositoryBuilder;
+import org.eclipse.jgit.transport.CredentialItem;
+import org.eclipse.jgit.transport.CredentialsProvider;
+import org.eclipse.jgit.transport.PushResult;
+import org.eclipse.jgit.transport.RefSpec;
+import org.eclipse.jgit.transport.RemoteRefUpdate;
+import org.eclipse.jgit.transport.URIish;
+import org.hdsl.rescue.core.GitPolicy;
+import org.hdsl.rescue.core.Tool;
+import org.hdsl.rescue.core.ToolContext;
+import org.hdsl.rescue.core.ToolException;
+import org.jetbrains.annotations.NotNullByDefault;
+import org.jetbrains.annotations.Nullable;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+
+/// Git through the panel's own JGit, with no `git` executable involved.
+///
+/// The last-resort environment may have no system git at all (a trimmed
+/// container, a BusyBox image, a destroyed PATH) — this tool still reads the
+/// repository, stages changes, commits, branches, and pushes to a local remote,
+/// because JGit is pure Java inside the panel jar.
+///
+/// Scope: the repository must live inside the workspace (same rule as every
+/// file tool), so no operation can reach a repository the agent is not trusted
+/// with. Nothing prompts for credentials: local/file remotes work, and an
+/// authenticated https remote fails with an explanation instead of hanging.
+@NotNullByDefault
+public final class GitTool implements Tool {
+
+    private static final int MAX_DIFF_CHARS = 12000;
+    private static final int MAX_STATUS_CHARS = 8000;
+    private static final DateTimeFormatter DATE =
+            DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.ROOT).withZone(ZoneId.systemDefault());
+
+    /// Never answers a credential prompt: an unattended agent must fail fast on
+    /// an authenticated remote instead of blocking the turn forever.
+    private static final CredentialsProvider NON_INTERACTIVE = new CredentialsProvider() {
+        @Override
+        public boolean isInteractive() {
+            return false;
+        }
+
+        @Override
+        public boolean supports(CredentialItem... items) {
+            return false;
+        }
+
+        @Override
+        public boolean get(URIish uri, CredentialItem... items) {
+            return false;
+        }
+    };
+
+    @Override
+    public String name() {
+        return "Git";
+    }
+
+    @Override
+    public String description() {
+        return "Git operations through the panel's built-in JGit — works when no `git` executable exists. "
+                + "action=status (branch, HEAD, staged/unstaged/untracked files), diff (staged=false working tree "
+                + "vs index, staged=true index vs HEAD; optional path), log (limit, path), branch (list; pass "
+                + "name to create a branch at HEAD), init (create a repository), add (stage changes; pass path or "
+                + "paths to limit, otherwise stages everything in the repository including deletions), commit "
+                + "(message required; add_all=true stages everything first; author_name/author_email default to "
+                + "the repository config), checkout (ref; create=true makes a new branch), reset (ref default "
+                + "HEAD; mode soft|mixed|hard), push (remote default origin, branch). The repository must be "
+                + "inside the workspace; pass path to pick one under the workspace. Remotes must not need "
+                + "credentials (local path/file URL, or an anonymous https remote).";
+    }
+
+    @Override
+    public JsonObject parametersSchema() {
+        JsonObject props = new JsonObject();
+        props.add("action", ToolSupport.prop("string",
+                "One of: " + String.join(", ", GitPolicy.ACTIONS)));
+        props.add("path", ToolSupport.prop("string",
+                "Repository directory (or a path inside it) for status/diff/log/add/commit/branch/checkout/reset/push; "
+                        + "for init the directory to create the repository in; for add/diff/log also the file or "
+                        + "directory to limit the call to. Relative to the workspace or absolute."));
+        props.add("paths", ToolSupport.prop("array",
+                "add only: file/directory paths to stage, relative to the workspace; default is the whole repository"));
+        props.add("message", ToolSupport.prop("string", "commit only: commit message (required)"));
+        props.add("add_all", ToolSupport.prop("boolean",
+                "commit only: stage every change in the repository before committing (like git add -A)"));
+        props.add("author_name", ToolSupport.prop("string",
+                "commit only: author/committer name when the repository has no user.name configured"));
+        props.add("author_email", ToolSupport.prop("string",
+                "commit only: author/committer email when the repository has no user.email configured"));
+        props.add("staged", ToolSupport.prop("boolean",
+                "diff only: show the staged diff (index vs HEAD) instead of the working tree (default false)"));
+        props.add("limit", ToolSupport.prop("integer", "log only: number of commits (default 10, max 50)"));
+        props.add("name", ToolSupport.prop("string", "branch only: create a branch with this name at HEAD"));
+        props.add("ref", ToolSupport.prop("string",
+                "checkout/reset: branch name or commit-ish (reset defaults to HEAD)"));
+        props.add("create", ToolSupport.prop("boolean", "checkout only: create the branch before switching to it"));
+        props.add("mode", ToolSupport.prop("string", "reset only: soft | mixed (default) | hard"));
+        props.add("remote", ToolSupport.prop("string", "push only: remote name or URL (default origin)"));
+        props.add("branch", ToolSupport.prop("string", "push only: branch to push (default: the current branch)"));
+        return ToolSupport.objectSchema(props, "action");
+    }
+
+    /// Always true: the call name alone cannot say whether `status` or `commit`
+    /// is running, so every approval decision asks [GitPolicy] instead (see
+    /// [PermissionGate] and [org.hdsl.rescue.core.AgentLoop] plan mode).
+    @Override
+    public boolean mutates() {
+        return true;
+    }
+
+    @Override
+    public String execute(JsonObject args, ToolContext ctx) throws Exception {
+        String action = GitPolicy.actionOf(args);
+        if (action == null || !GitPolicy.ACTIONS.contains(action)) {
+            throw new ToolException("action is required and must be one of: " + String.join(", ", GitPolicy.ACTIONS));
+        }
+        long since = System.currentTimeMillis() - 1000;
+        if ("init".equals(action)) {
+            return init(args, ctx);
+        }
+        try (Repository repo = open(ctx, args)) {
+            String result;
+            try {
+                result = switch (action) {
+                    case "status" -> status(repo);
+                    case "diff" -> diff(repo, args, ctx);
+                    case "log" -> log(repo, args, ctx);
+                    case "branch" -> branch(repo, args);
+                    case "add" -> add(repo, args, ctx);
+                    case "commit" -> commit(repo, args, ctx);
+                    case "checkout" -> checkout(repo, args);
+                    case "reset" -> reset(repo, args);
+                    case "push" -> push(repo, args);
+                    default -> throw new ToolException("unsupported action: " + action);
+                };
+            } catch (GitAPIException | IOException e) {
+                throw new ToolException("git " + action + " failed: " + describe(e));
+            }
+            if (GitPolicy.isMutating(args)) {
+                handOver(ctx, repo, since);
+            }
+            return result;
+        }
+    }
+
+    // ------------------------------------------------------------------ actions
+
+    private String init(JsonObject args, ToolContext ctx) throws Exception {
+        Path dir = baseDir(ctx, args);
+        if (!Files.isDirectory(dir)) {
+            throw new ToolException("not a directory: " + dir);
+        }
+        FileRepositoryBuilder existing = new FileRepositoryBuilder().findGitDir(dir.toFile());
+        if (existing.getGitDir() != null) {
+            return "already a git repository: " + existing.getGitDir();
+        }
+        long since = System.currentTimeMillis() - 1000;
+        Git git = null;
+        try {
+            git = Git.init()
+                    .setDirectory(dir.toFile())
+                    .setInitialBranch("main")
+                    .call();
+            Repository repo = git.getRepository();
+            handOver(ctx, repo, since);
+            return "initialized empty git repository at " + repo.getDirectory().getAbsolutePath();
+        } catch (GitAPIException e) {
+            throw new ToolException("git init failed: " + describe(e));
+        } finally {
+            if (git != null) {
+                git.close();
+            }
+        }
+    }
+
+    private String status(Repository repo) throws Exception {
+        requireWorkTree(repo, "status");
+        Status st = new Git(repo).status().call();
+        StringBuilder out = new StringBuilder();
+        out.append("repo: ").append(repo.getWorkTree().getAbsolutePath()).append('\n');
+        out.append("branch: ").append(branchLabel(repo)).append('\n');
+        out.append("HEAD: ").append(headSummary(repo)).append('\n');
+        List<String> staged = new ArrayList<>();
+        for (String p : st.getAdded()) staged.add("A " + p);
+        for (String p : st.getChanged()) staged.add("M " + p);
+        for (String p : st.getRemoved()) staged.add("D " + p);
+        List<String> unstaged = new ArrayList<>();
+        for (String p : st.getModified()) unstaged.add("M " + p);
+        for (String p : st.getMissing()) unstaged.add("D " + p);
+        List<String> untracked = new ArrayList<>(st.getUntracked());
+        List<String> conflicting = new ArrayList<>(st.getConflicting());
+        if (staged.isEmpty() && unstaged.isEmpty() && untracked.isEmpty() && conflicting.isEmpty()) {
+            out.append("working tree clean");
+            return out.toString();
+        }
+        if (!staged.isEmpty()) {
+            out.append("staged (index vs HEAD):\n  ").append(String.join("\n  ", sort(staged))).append('\n');
+        }
+        if (!unstaged.isEmpty()) {
+            out.append("unstaged (working tree vs index):\n  ").append(String.join("\n  ", sort(unstaged))).append('\n');
+        }
+        if (!untracked.isEmpty()) {
+            out.append("untracked:\n  ").append(String.join("\n  ", sort(untracked))).append('\n');
+        }
+        if (!conflicting.isEmpty()) {
+            out.append("conflicts:\n  ").append(String.join("\n  ", sort(conflicting))).append('\n');
+        }
+        return ToolSupport.bound(out.toString().stripTrailing(), MAX_STATUS_CHARS);
+    }
+
+    private String diff(Repository repo, JsonObject args, ToolContext ctx) throws Exception {
+        requireWorkTree(repo, "diff");
+        boolean staged = ToolSupport.boolOr(args, "staged", false);
+        String only = optionalRepoPath(repo, args, ctx);
+        // Formatting through the command's own output stream, not a separate
+        // DiffFormatter over DiffEntry: for a working-tree diff the "new" side
+        // only exists as a file, and looking its blob up in the object store
+        // fails with "Missing blob". The command keeps the iterator that reads
+        // the file, so it can also tell changes from no changes.
+        ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+        DiffCommand command = new Git(repo).diff().setCached(staged).setOutputStream(buffer);
+        if (only != null) {
+            command.setPathFilter(org.eclipse.jgit.treewalk.filter.PathFilter.create(only));
+        }
+        command.call();
+        String text = buffer.toString(StandardCharsets.UTF_8);
+        if (text.isBlank()) {
+            return "no " + (staged ? "staged " : "working tree ") + "changes"
+                    + (only != null ? " for " + only : "") + " (untracked files need action=add or Read)";
+        }
+        return ToolSupport.bound(text, MAX_DIFF_CHARS);
+    }
+
+    private String log(Repository repo, JsonObject args, ToolContext ctx) throws Exception {
+        int limit = Math.max(1, Math.min(50, ToolSupport.intOr(args, "limit", 10)));
+        String only = optionalRepoPath(repo, args, ctx);
+        LogCommand command = new Git(repo).log().setMaxCount(limit);
+        if (only != null) {
+            command.addPath(only);
+        }
+        Iterable<RevCommit> commits;
+        try {
+            commits = command.call();
+        } catch (org.eclipse.jgit.api.errors.NoHeadException e) {
+            return "no commits yet (branch " + branchLabel(repo) + ")";
+        }
+        StringBuilder out = new StringBuilder();
+        int count = 0;
+        for (RevCommit commit : commits) {
+            if (count > 0) {
+                out.append('\n');
+            }
+            out.append(commit.abbreviate(8).name()).append(' ')
+                    .append(DATE.format(commit.getCommitterIdent().getWhenAsInstant()))
+                    .append(' ').append(commit.getAuthorIdent().getName())
+                    .append('\n').append(commit.getFullMessage().stripTrailing()).append('\n');
+            count++;
+        }
+        return count == 0 ? "no commits matched" : ToolSupport.bound(out.toString().stripTrailing(), 8000);
+    }
+
+    private String branch(Repository repo, JsonObject args) throws Exception {
+        String name = GitPolicy.textArg(args, "name");
+        if (name == null) {
+            List<Ref> refs = new Git(repo).branchList().call();
+            String current = currentBranch(repo);
+            if (refs.isEmpty()) {
+                return "no branches yet (no commits); current: " + branchLabel(repo);
+            }
+            List<String> names = new ArrayList<>();
+            for (Ref ref : refs) {
+                String shortName = Repository.shortenRefName(ref.getName());
+                names.add(shortName.equals(current) ? "* " + shortName : "  " + shortName);
+            }
+            return "branches:\n" + String.join("\n", sort(names));
+        }
+        Ref created = new Git(repo).branchCreate().setName(name).call();
+        return "created branch " + Repository.shortenRefName(created.getName())
+                + " at " + created.getObjectId().abbreviate(8).name();
+    }
+
+    private String add(Repository repo, JsonObject args, ToolContext ctx) throws Exception {
+        requireWorkTree(repo, "add");
+        List<String> raw = new ArrayList<>();
+        String single = GitPolicy.textArg(args, "path");
+        if (single != null) {
+            raw.add(single);
+        }
+        JsonElement array = args.get("paths");
+        if (array != null && array.isJsonArray()) {
+            for (JsonElement el : array.getAsJsonArray()) {
+                if (el.isJsonPrimitive()) {
+                    raw.add(el.getAsString());
+                }
+            }
+        }
+        List<String> patterns = new ArrayList<>();
+        if (raw.isEmpty()) {
+            patterns.add(".");
+        } else {
+            for (String path : raw) {
+                patterns.add(repoRelPath(repo, ctx, path));
+            }
+        }
+        Git git = new Git(repo);
+        for (String pattern : patterns) {
+            git.add().addFilepattern(pattern).setAll(false).call();
+            // Stage deletions/modifications of tracked files too, like `git add -A`.
+            git.add().addFilepattern(pattern).setUpdate(true).call();
+        }
+        Status st = git.status().call();
+        List<String> staged = new ArrayList<>();
+        for (String p : st.getAdded()) staged.add("A " + p);
+        for (String p : st.getChanged()) staged.add("M " + p);
+        for (String p : st.getRemoved()) staged.add("D " + p);
+        if (staged.isEmpty()) {
+            return "nothing new staged for " + String.join(", ", patterns);
+        }
+        return ToolSupport.bound("staged:\n  " + String.join("\n  ", sort(staged)), MAX_STATUS_CHARS);
+    }
+
+    private String commit(Repository repo, JsonObject args, ToolContext ctx) throws Exception {
+        requireWorkTree(repo, "commit");
+        String message = ToolSupport.requireStr(args, "message",
+                new ToolException("message is required: describe the commit"));
+        Git git = new Git(repo);
+        if (ToolSupport.boolOr(args, "add_all", false)) {
+            git.add().addFilepattern(".").setAll(true).call();
+        }
+        Status st = git.status().call();
+        List<String> staged = new ArrayList<>();
+        for (String p : st.getAdded()) staged.add("A " + p);
+        for (String p : st.getChanged()) staged.add("M " + p);
+        for (String p : st.getRemoved()) staged.add("D " + p);
+        if (staged.isEmpty()) {
+            throw new ToolException("nothing staged to commit; call action=add first, or pass add_all=true");
+        }
+        PersonIdent who = identity(repo, args);
+        RevCommit commit = git.commit().setMessage(message).setAuthor(who).setCommitter(who).call();
+        StringBuilder out = new StringBuilder();
+        out.append("commit ").append(commit.getName()).append('\n');
+        out.append("branch ").append(branchLabel(repo)).append('\n');
+        out.append("files (").append(staged.size()).append("):\n  ")
+                .append(String.join("\n  ", sort(staged)));
+        return ToolSupport.bound(out.toString(), MAX_STATUS_CHARS);
+    }
+
+    private String checkout(Repository repo, JsonObject args) throws Exception {
+        requireWorkTree(repo, "checkout");
+        String ref = ToolSupport.requireStr(args, "ref",
+                new ToolException("ref is required: the branch or commit to check out"));
+        boolean create = ToolSupport.boolOr(args, "create", false);
+        CheckoutCommand command = new Git(repo).checkout().setName(ref).setCreateBranch(create);
+        Ref result = command.call();
+        return "checked out " + (result == null || result.getName() == null
+                ? "(detached)"
+                : Repository.shortenRefName(result.getName()))
+                + " at " + headSummary(repo);
+    }
+
+    private String reset(Repository repo, JsonObject args) throws Exception {
+        requireWorkTree(repo, "reset");
+        String modeArg = GitPolicy.textArg(args, "mode");
+        String mode = modeArg == null ? "mixed" : modeArg.trim().toLowerCase(Locale.ROOT);
+        ResetCommand.ResetType type = switch (mode) {
+            case "soft" -> ResetCommand.ResetType.SOFT;
+            case "mixed" -> ResetCommand.ResetType.MIXED;
+            case "hard" -> ResetCommand.ResetType.HARD;
+            default -> throw new ToolException("mode must be soft, mixed or hard");
+        };
+        String ref = GitPolicy.textArg(args, "ref");
+        if (ref == null) {
+            ref = "HEAD";
+        }
+        new Git(repo).reset().setMode(type).setRef(ref).call();
+        return "reset (" + mode + ") to " + ref + "\nHEAD: " + headSummary(repo)
+                + "\nbranch: " + branchLabel(repo);
+    }
+
+    private String push(Repository repo, JsonObject args) throws Exception {
+        String remote = GitPolicy.textArg(args, "remote");
+        if (remote == null) {
+            remote = "origin";
+        }
+        String branch = GitPolicy.textArg(args, "branch");
+        var command = new Git(repo).push()
+                .setRemote(remote)
+                .setCredentialsProvider(NON_INTERACTIVE)
+                .setTimeout(30);
+        if (branch != null) {
+            command.setRefSpecs(new RefSpec("refs/heads/" + branch + ":refs/heads/" + branch));
+        }
+        Iterable<PushResult> results;
+        try {
+            results = command.call();
+        } catch (GitAPIException e) {
+            throw new ToolException("git push failed: " + describe(e)
+                    + " — the tool never prompts for credentials; a local path remote or an anonymous https "
+                    + "remote works, an authenticated remote does not");
+        }
+        StringBuilder out = new StringBuilder();
+        boolean anyFailure = false;
+        for (PushResult result : results) {
+            for (RemoteRefUpdate update : result.getRemoteUpdates()) {
+                out.append(update.getRemoteName()).append(' ').append(update.getStatus());
+                if (update.getMessage() != null && !update.getMessage().isBlank()) {
+                    out.append(" (").append(update.getMessage()).append(')');
+                }
+                out.append('\n');
+                if (update.getStatus() != RemoteRefUpdate.Status.OK
+                        && update.getStatus() != RemoteRefUpdate.Status.UP_TO_DATE) {
+                    anyFailure = true;
+                }
+            }
+        }
+        String text = out.length() == 0 ? "push produced no ref updates" : out.toString().stripTrailing();
+        if (anyFailure) {
+            throw new ToolException("push to " + remote + " did not fully succeed:\n" + text);
+        }
+        return "pushed to " + remote + ":\n" + text;
+    }
+
+    // ------------------------------------------------------------------ helpers
+
+    /// The directory to operate on: the `path` argument resolved inside the
+    /// workspace, or the workspace itself.
+    private static Path baseDir(ToolContext ctx, JsonObject args) throws ToolException {
+        String raw = GitPolicy.textArg(args, "path");
+        return raw == null ? ctx.workspace() : ctx.resolve(raw);
+    }
+
+    /// Opens the repository containing `baseDir` (or at `baseDir`), refusing a
+    /// repository outside the workspace so no git action can reach beyond it.
+    private static Repository open(ToolContext ctx, JsonObject args) throws Exception {
+        Path base = baseDir(ctx, args);
+        FileRepositoryBuilder builder = new FileRepositoryBuilder().findGitDir(base.toFile());
+        if (builder.getGitDir() == null && looksBare(base)) {
+            builder.setGitDir(base.toFile());
+        }
+        if (builder.getGitDir() == null) {
+            throw new ToolException("not a git repository: " + base
+                    + " (use action=init to create one, or path= to point at a repository in the workspace)");
+        }
+        Repository repo;
+        try {
+            repo = builder.build();
+        } catch (IOException e) {
+            throw new ToolException("could not open the repository at " + base + ": " + e.getMessage());
+        }
+        Path ws = ctx.workspace().toAbsolutePath().normalize();
+        Path root = repo.isBare()
+                ? repo.getDirectory().toPath().toAbsolutePath().normalize()
+                : repo.getWorkTree().toPath().toAbsolutePath().normalize();
+        if (!root.startsWith(ws)) {
+            repo.close();
+            throw new ToolException("repository " + root + " is outside the workspace " + ws
+                    + "; only repositories inside the workspace can be used");
+        }
+        return repo;
+    }
+
+    private static boolean looksBare(Path dir) {
+        return Files.isRegularFile(dir.resolve("HEAD"))
+                && Files.isDirectory(dir.resolve("objects"))
+                && Files.isDirectory(dir.resolve("refs"));
+    }
+
+    private static void requireWorkTree(Repository repo, String action) throws ToolException {
+        if (repo.isBare()) {
+            throw new ToolException("action=" + action + " needs a work tree; "
+                    + repo.getDirectory().getAbsolutePath() + " is a bare repository");
+        }
+    }
+
+    /// An optional path filter as a repository-relative path, or null when the
+    /// call names no path — or names the repository root itself, which is the
+    /// same as no filter. (JGit's `addPath(".")` matches nothing, so returning
+    /// "." here would silently filter every commit and diff away.)
+    private static @Nullable String optionalRepoPath(Repository repo, JsonObject args, ToolContext ctx)
+            throws ToolException {
+        String raw = GitPolicy.textArg(args, "path");
+        if (raw == null) {
+            return null;
+        }
+        String rel = repoRelPath(repo, ctx, raw);
+        return ".".equals(rel) ? null : rel;
+    }
+
+    /// Resolves a path inside the workspace and expresses it relative to the
+    /// repository root (`"."` for the root itself).
+    private static String repoRelPath(Repository repo, ToolContext ctx, String raw) throws ToolException {
+        if (repo.isBare()) {
+            throw new ToolException("a bare repository has no work-tree paths to match");
+        }
+        Path target = ctx.resolve(raw).toAbsolutePath().normalize();
+        Path root = repo.getWorkTree().toPath().toAbsolutePath().normalize();
+        if (!target.startsWith(root)) {
+            throw new ToolException("path '" + raw + "' is outside the repository " + root);
+        }
+        String rel = root.relativize(target).toString().replace('\\', '/');
+        return rel.isEmpty() ? "." : rel;
+    }
+
+    /// The author/committer identity: explicit args, else the repository config.
+    /// An emergency environment usually has no `~/.gitconfig`, so a missing
+    /// identity is an actionable error rather than a silent fallback.
+    private static PersonIdent identity(Repository repo, JsonObject args) throws ToolException {
+        String name = GitPolicy.textArg(args, "author_name");
+        String email = GitPolicy.textArg(args, "author_email");
+        if (name == null) {
+            name = repo.getConfig().getString("user", null, "name");
+        }
+        if (email == null) {
+            email = repo.getConfig().getString("user", null, "email");
+        }
+        if (name == null || name.isBlank() || email == null || email.isBlank()) {
+            throw new ToolException("cannot commit: no git identity configured in " + repo.getDirectory()
+                    + "; pass author_name and author_email (the host may have no ~/.gitconfig)");
+        }
+        return new PersonIdent(name.trim(), email.trim());
+    }
+
+    private static String branchLabel(Repository repo) {
+        try {
+            String branch = repo.getBranch();
+            if (branch != null && !branch.isBlank() && !ObjectId.isId(branch)) {
+                return branch;
+            }
+        } catch (IOException ignored) {
+        }
+        return "(detached HEAD)";
+    }
+
+    private static String currentBranch(Repository repo) {
+        try {
+            String branch = repo.getBranch();
+            return branch != null && !ObjectId.isId(branch) ? branch : "";
+        } catch (IOException e) {
+            return "";
+        }
+    }
+
+    private static String headSummary(Repository repo) {
+        try {
+            ObjectId head = repo.resolve("HEAD");
+            if (head == null) {
+                return "(no commits yet)";
+            }
+            RevCommit commit = new org.eclipse.jgit.revwalk.RevWalk(repo).parseCommit(head);
+            return commit.abbreviate(8).name() + " " + commit.getShortMessage();
+        } catch (IOException e) {
+            return "(unavailable: " + e.getMessage() + ")";
+        }
+    }
+
+    private static List<String> sort(List<String> items) {
+        List<String> copy = new ArrayList<>(items);
+        copy.sort(String::compareTo);
+        return copy;
+    }
+
+    private static String describe(Exception e) {
+        String message = e.getMessage();
+        if (message == null || message.isBlank()) {
+            return e.getClass().getSimpleName();
+        }
+        return message;
+    }
+
+    /// Hands every file a git action created or rewrote under `.git` to the
+    /// host: the panel writes as root while child processes (a Bash `git`)
+    /// run as uid 1000, and a root-owned loose object directory would lock
+    /// them out. Bounded to files touched by this call.
+    private static void handOver(ToolContext ctx, Repository repo, long sinceMillis) {
+        Path gitDir = repo.getDirectory().toPath().toAbsolutePath().normalize();
+        try (var stream = Files.walk(gitDir, 8)) {
+            int handed = 0;
+            for (Path path : stream.toList()) {
+                if (handed >= 500) {
+                    break;
+                }
+                if (!Files.isRegularFile(path)) {
+                    continue;
+                }
+                try {
+                    if (Files.getLastModifiedTime(path).toMillis() >= sinceMillis) {
+                        ctx.afterFileWritten(path);
+                        handed++;
+                    }
+                } catch (IOException ignored) {
+                }
+            }
+        } catch (IOException ignored) {
+        }
+    }
+}
