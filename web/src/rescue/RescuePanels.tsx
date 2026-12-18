@@ -78,9 +78,9 @@ export function RescueSettings({
       <div className="comp-row">
         <span className="comp-label">权限模式</span>
         <span className="comp-value" style={{ fontSize: 12, lineHeight: 1.7 }}>
-          <div><b>Ask（默认）</b>：只读自动放行；写文件、执行命令、面板写操作逐个审批。</div>
-          <div><b>Auto Edit</b>：工作区内文件编辑自动放行；命令与面板写操作仍需审批。</div>
-          <div><b>YOLO</b>：常规操作自动放行；敏感文件、面板进程/运行中 jar、自毁命令仍硬阻断。</div>
+          <div><b>始终询问（默认）</b>：仅自动读取，其余操作逐一向你确认。</div>
+          <div><b>必要时询问</b>：自动完成常规修改和命令；高危操作、提问和计划仍会问你。</div>
+          <div><b>完全自动</b>：所有操作和判断自动完成；只有计划模式下的计划仍会等你审阅。敏感文件、面板进程/运行中 jar 仍硬阻断。</div>
           <div style={{ color: "var(--monet-on-surface-variant)", marginTop: 2 }}>
             在新建会话或对话顶栏按会话切换；生命线硬保护在任何模式下都不可关闭。
           </div>

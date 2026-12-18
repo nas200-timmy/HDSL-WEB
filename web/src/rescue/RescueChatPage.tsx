@@ -395,9 +395,9 @@ export function RescueChatPanel({
               onChange={(e) => switchMode(e.target.value)}
               title="当前会话权限模式"
             >
-              <option value="ask">Ask（逐个审批）</option>
-              <option value="auto_edit">Auto Edit</option>
-              <option value="yolo">YOLO</option>
+              <option value="ask">始终询问</option>
+              <option value="auto_edit">必要时询问</option>
+              <option value="yolo">完全自动</option>
             </select>
           )}
           {current?.running && (
@@ -608,9 +608,9 @@ function NewSessionForm({
       <label className="rescue-field">
         <span>权限模式</span>
         <select className="input" value={mode} onChange={(e) => setMode(e.target.value)}>
-          <option value="ask">Ask（写与执行都需批准）</option>
-          <option value="auto_edit">Auto Edit（文件编辑自动，命令需批准）</option>
-          <option value="yolo">YOLO（常规自动，危险仍拦截）</option>
+          <option value="ask">始终询问</option>
+          <option value="auto_edit">必要时询问</option>
+          <option value="yolo">完全自动</option>
         </select>
       </label>
       <div className="rescue-form-actions">
