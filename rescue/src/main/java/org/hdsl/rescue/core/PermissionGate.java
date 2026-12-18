@@ -109,32 +109,100 @@ public final class PermissionGate {
             return Decision.DENY;
         }
 
-        // 3. Mode: read-only is always free; mutation follows the mode.
+        // 3. The git-control-path guard (kimi code's git-control-path-access-ask):
+        //    a file tool whose path names a `.git` directory still asks in
+        //    Always Ask and Ask When Needed; only Never Ask approves it.
+        if (mode != PermissionMode.YOLO && touchesGitControlPath(tool, args)) {
+            return Decision.ASK;
+        }
+
+        // 4. Mode: read-only is always free; mutation follows the mode.
         if (!isMutatingCall(tool, args)) {
             return Decision.ALLOW;
         }
         return switch (mode) {
-            case ASK -> Decision.ASK;
-            // "Ask when needed": ordinary edits and commands run freely; only
-            // high-impact operations (rm/sudo/chmod/kill/git reset, panel
-            // management actions, plan review) still ask.
-            case AUTO_EDIT -> needsApprovalWhenNeeded(tool, args) ? Decision.ASK : Decision.ALLOW;
+            case ASK -> gitWorkTreeWriteApproved(tool, args) ? Decision.ALLOW : Decision.ASK;
+            // "Ask when needed", matching kimi code's Ask When Needed: ordinary
+            // edits and commands run freely; only the built-in dangerous-command
+            // guard (shutdown/reboot/rm -rf outside /tmp/mkfs/systemctl
+            // poweroff/dd to a device …) still asks. Unanalyzable commands are
+            // approved, as kimi code does in this mode.
+            case AUTO_EDIT -> asksWhenNeeded(tool, args) ? Decision.ASK : Decision.ALLOW;
             case YOLO -> Decision.ALLOW;
         };
     }
 
-    /// High-impact operations that still ask in "ask when needed" mode.
-    private static boolean needsApprovalWhenNeeded(Tool tool, JsonObject args) {
+    /// The dangerous-command guard: the one built-in policy that still asks in
+    /// "ask when needed" mode (kimi code's dangerous-command-ask). Everything
+    /// else — panel actions, the Git tool, Read/Write/Edit outside `.git` — runs
+    /// freely.
+    private static boolean asksWhenNeeded(Tool tool, JsonObject args) {
+        if ("Bash".equals(tool.name())) {
+            return ShellDanger.isDangerousCommand(stringArg(args, "command"));
+        }
+        return false;
+    }
+
+    /// kimi code's git-cwd-write-approve: a Write/Edit whose target stays
+    /// inside the workspace runs without a card when the workspace is a git
+    /// working tree — git keeps the previous state, so the edit is reversible.
+    private boolean gitWorkTreeWriteApproved(Tool tool, JsonObject args) {
         String name = tool.name();
-        if ("panel_instance_action".equals(name) || "panel_mc_action".equals(name)
-                || "panel_transcode_action".equals(name)) {
-            return true;
+        if (!"Write".equals(name) && !"Edit".equals(name)) {
+            return false;
         }
-        if ("Bash".equals(name)) {
-            return ShellPolicy.isSensitive(stringArg(args, "command"));
+        if (workspace == null) {
+            return false;
         }
-        if ("Git".equals(name)) {
-            return GitPolicy.isSensitive(args);
+        String path = stringArg(args, "path");
+        if (path == null || path.isBlank()) {
+            return false;
+        }
+        Path target;
+        try {
+            Path raw = Path.of(path);
+            target = (raw.isAbsolute() ? raw : workspace.resolve(raw)).normalize();
+        } catch (RuntimeException e) {
+            return false;
+        }
+        if (!target.startsWith(workspace)) {
+            return false;
+        }
+        return insideGitWorkTree(workspace);
+    }
+
+    /// Whether `start` (or an ancestor) carries a `.git` directory or a
+    /// `gitdir:` pointer file — a git working tree, the same probe kimi code
+    /// uses (findGitWorkTree).
+    private static boolean insideGitWorkTree(Path start) {
+        Path dir = start.toAbsolutePath().normalize();
+        while (dir != null) {
+            Path dotGit = dir.resolve(".git");
+            if (java.nio.file.Files.isDirectory(dotGit)
+                    || java.nio.file.Files.isRegularFile(dotGit)) {
+                return true;
+            }
+            dir = dir.getParent();
+        }
+        return false;
+    }
+
+    /// Whether a file tool's `path` names a `.git` control directory. The same
+    /// rule kimi code applies to every file access (git-control-path-access-ask).
+    private static boolean touchesGitControlPath(Tool tool, JsonObject args) {
+        String name = tool.name();
+        if (!"Read".equals(name) && !"Write".equals(name) && !"Edit".equals(name)
+                && !"Glob".equals(name) && !"Grep".equals(name)) {
+            return false;
+        }
+        String path = stringArg(args, "path");
+        if (path == null || path.isBlank()) {
+            return false;
+        }
+        for (String part : path.split("[/\\\\]+")) {
+            if (".git".equalsIgnoreCase(part)) {
+                return true;
+            }
         }
         return false;
     }

@@ -68,8 +68,8 @@ let seq = 0;
 const nk = () => `k${++seq}`;
 
 const MODES = [
-  { id: "ask", label: "始终询问", desc: "仅自动读取，其余操作逐一向你确认" },
-  { id: "auto_edit", label: "必要时询问", desc: "自动完成常规修改和命令；高危操作、提问和计划仍会问你" },
+  { id: "ask", label: "始终询问", desc: "只读自动放行（git 工作树里的文件编辑也自动）；其余操作逐一向你确认" },
+  { id: "auto_edit", label: "必要时询问", desc: "自动完成常规修改和命令；只有危险命令（关机、rm -rf 非 /tmp 等）与 .git 控制路径仍会问你" },
   { id: "yolo", label: "完全自动", desc: "所有操作和判断自动完成；只有计划模式下的计划仍会等你审阅" },
 ];
 

@@ -143,24 +143,6 @@ public final class ShellPolicy {
         return program;
     }
 
-    /// High-impact commands that still need approval in "ask when needed" mode.
-    public static boolean isSensitive(@Nullable String command) {
-        if (command == null || command.isBlank()) {
-            return false;
-        }
-        String c = command.toLowerCase(Locale.ROOT);
-        return c.matches("(?s).*(^|[\\s;&|(`])(rm|rmdir|del|mv|sudo|su|doas|chmod|chown|chgrp|chattr"
-                + "|mkfs\\w*|dd|shutdown|reboot|poweroff|halt|kill|pkill|killall|systemctl|service"
-                + "|mount|umount|crontab|passwd|usermod|useradd|userdel|truncate|tee)([\\s;&|)`]|$).*")
-                || c.matches("(?s).*(^|[\\s;&|(`])(env|printenv|export|set)([\\s;&|)`]|$).*")
-                || c.matches("(?s).*\\.(env|pem|key)|_key|_token|secret|passw|credential|id_rsa|\\.ssh|/etc/.*")
-                || c.matches("(?s).*(curl|wget|scp|rsync).*(-f|--data|--upload|-t|@).*")
-                || c.matches("(?s).*>\\s*/.*")
-                || c.matches("(?s).*\\bgit\\s+(reset|clean|push|checkout|rebase)\\b.*")
-                || c.matches("(?s).*\\bfind\\b.*\\s-delete\\b.*")
-                || c.matches("(?s).*\\bxargs\\b.*\\brm\\b.*");
-    }
-
     /// Whether a command may touch paths outside the workspace. This is a
     /// policy hint for the approval card, not an OS sandbox: the host still
     /// enforces uid dropping and hard blocks.

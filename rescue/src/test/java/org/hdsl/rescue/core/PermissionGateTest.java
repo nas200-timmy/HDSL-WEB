@@ -193,15 +193,65 @@ class PermissionGateTest {
         assertEquals(Decision.DENY, gate.decide(writeTool(), args("path", jar.toString())));
     }
 
+    /// "必要时询问" matches kimi code's Ask When Needed: ordinary commands and
+    /// edits run freely; only the statically dangerous commands still ask
+    /// (sudo apt update / git reset / git push / chmod / kill are NOT dangerous).
     @Test
     void askWhenNeededOnlyStopsCriticalCommands() {
-        PermissionGate gate = new PermissionGate(PermissionMode.AUTO_EDIT, Set.of(), null, 0);
+        PermissionGate gate = new PermissionGate(PermissionMode.AUTO_EDIT, Set.of(), null, 0, workspace);
         assertEquals(Decision.ALLOW, gate.decide(commandTool(), args("command", "ls")));
         assertEquals(Decision.ALLOW, gate.decide(writeTool(), args("path", "a.txt")));
         assertEquals(Decision.ASK, gate.decide(commandTool(), args("command", "rm -rf build")));
-        assertEquals(Decision.ASK, gate.decide(commandTool(), args("command", "sudo apt update")));
-        assertEquals(Decision.ASK, gate.decide(commandTool(), args("command", "git reset --hard")));
+        assertEquals(Decision.ASK, gate.decide(commandTool(), args("command", "sudo rm -rf build")));
+        assertEquals(Decision.ASK, gate.decide(commandTool(), args("command", "systemctl poweroff")));
+        assertEquals(Decision.ASK, gate.decide(commandTool(), args("command", "dd of=/dev/sda")));
+        // Our own life-line hard blocks still win over the guard (kimi code would ask).
+        assertEquals(Decision.DENY, gate.decide(commandTool(), args("command", "shutdown -h now")));
+        assertEquals(Decision.DENY, gate.decide(commandTool(), args("command", "rm -rf /data")));
+        assertEquals(Decision.ALLOW, gate.decide(commandTool(), args("command", "sudo apt update")));
+        assertEquals(Decision.ALLOW, gate.decide(commandTool(), args("command", "git reset --hard")));
+        assertEquals(Decision.ALLOW, gate.decide(commandTool(), args("command", "git push origin main")));
+        assertEquals(Decision.ALLOW, gate.decide(commandTool(), args("command", "chmod +x build.sh")));
+        assertEquals(Decision.ALLOW, gate.decide(commandTool(), args("command", "kill 1234")));
+        assertEquals(Decision.ALLOW, gate.decide(commandTool(), args("command", "rm -rf /tmp/build")));
         assertEquals(Decision.DENY, gate.decide(commandTool(), args("command", "cat /data/auth/users.json")));
+    }
+
+    /// The git-control-path guard: a file tool whose path names `.git` still
+    /// asks in Always Ask and Ask When Needed; Never Ask approves it.
+    @Test
+    void gitControlPathAccessStillAsksUnlessNeverAsk() {
+        for (PermissionMode mode : new PermissionMode[]{PermissionMode.ASK, PermissionMode.AUTO_EDIT}) {
+            PermissionGate gate = new PermissionGate(mode, Set.of(), null, 0, workspace);
+            assertEquals(Decision.ASK, gate.decide(writeTool(), args("path", ".git/config")), mode.name());
+            assertEquals(Decision.ASK, gate.decide(readTool(), args("path", "repo/.git/HEAD")), mode.name());
+            assertEquals(Decision.ASK, gate.decide(writeTool(), args("path", ".git")), mode.name());
+        }
+        PermissionGate yolo = new PermissionGate(PermissionMode.YOLO, Set.of(), null, 0, workspace);
+        assertEquals(Decision.ALLOW, yolo.decide(writeTool(), args("path", ".git/config")));
+        // A path that merely contains ".git" as a substring is not a control path.
+        PermissionGate gate = new PermissionGate(PermissionMode.AUTO_EDIT, Set.of(), null, 0, workspace);
+        assertEquals(Decision.ALLOW, gate.decide(writeTool(), args("path", "src/.github/x.yml")));
+        assertEquals(Decision.ALLOW, gate.decide(writeTool(), args("path", "docs/git-notes.md")));
+    }
+
+    /// kimi code's git-cwd-write-approve: in Always Ask, Write/Edit whose
+    /// target is inside the workspace runs without a card when the workspace
+    /// is a git working tree — the edit is reversible with git.
+    @Test
+    void gitWorkTreeWriteApprovedInAlwaysAsk() throws Exception {
+        PermissionGate plain = new PermissionGate(PermissionMode.ASK, Set.of(), null, 0, workspace);
+        assertEquals(Decision.ASK, plain.decide(writeTool(), args("path", "src/a.ts")));
+
+        Files.createDirectories(workspace.resolve(".git"));
+        PermissionGate inGit = new PermissionGate(PermissionMode.ASK, Set.of(), null, 0, workspace);
+        assertEquals(Decision.ALLOW, inGit.decide(writeTool(), args("path", "src/a.ts")));
+        assertEquals(Decision.ALLOW, inGit.decide(stub("Edit", true), args("path", "src/a.ts")));
+        // git control files still ask, and a path outside the workspace asks.
+        assertEquals(Decision.ASK, inGit.decide(writeTool(), args("path", ".git/config")));
+        assertEquals(Decision.ASK, inGit.decide(writeTool(), args("path", "/tmp/other/a.ts")));
+        // Bash inside a git cwd still asks in Always Ask (kimi code: same).
+        assertEquals(Decision.ASK, inGit.decide(commandTool(), args("command", "touch x")));
     }
 
     @Test
@@ -259,8 +309,9 @@ class PermissionGateTest {
 
     /// The `Git` tool is one call name with many actions: the gate must read
     /// the action, not the static `mutates()` flag. Read-only actions run free,
-    /// commit asks only in ASK mode, and reset/checkout/push still ask in
-    /// "ask when needed" — the same split the shell policy applies to git.
+    /// mutating ones ask only in ASK mode, and in "ask when needed" every git
+    /// action runs freely — kimi code's Ask When Needed only asks about the
+    /// dangerous-command list, which has no git entries.
     @Test
     void gitToolMutatesPerAction() {
         Tool git = stub("Git", true);
@@ -276,9 +327,9 @@ class PermissionGateTest {
         PermissionGate autoEdit = new PermissionGate(PermissionMode.AUTO_EDIT, Set.of(), null, 0, workspace);
         assertEquals(Decision.ALLOW, autoEdit.decide(git, args("action", "commit")));
         assertEquals(Decision.ALLOW, autoEdit.decide(git, args("action", "add")));
-        assertEquals(Decision.ASK, autoEdit.decide(git, args("action", "reset", "ref", "HEAD~1")));
-        assertEquals(Decision.ASK, autoEdit.decide(git, args("action", "push")));
-        assertEquals(Decision.ASK, autoEdit.decide(git, args("action", "checkout", "ref", "main")));
+        assertEquals(Decision.ALLOW, autoEdit.decide(git, args("action", "reset", "ref", "HEAD~1")));
+        assertEquals(Decision.ALLOW, autoEdit.decide(git, args("action", "push")));
+        assertEquals(Decision.ALLOW, autoEdit.decide(git, args("action", "checkout", "ref", "main")));
 
         PermissionGate yolo = new PermissionGate(PermissionMode.YOLO, Set.of(), null, 0, workspace);
         assertEquals(Decision.ALLOW, yolo.decide(git, args("action", "reset", "ref", "HEAD~1")));

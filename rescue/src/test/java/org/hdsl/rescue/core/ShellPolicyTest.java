@@ -63,16 +63,6 @@ class ShellPolicyTest {
     }
 
     @Test
-    void sensitiveCommandsNeedApprovalButPlainOnesDoNot() {
-        assertTrue(ShellPolicy.isSensitive("rm -rf build"));
-        assertTrue(ShellPolicy.isSensitive("git push origin main"));
-        assertTrue(ShellPolicy.isSensitive("env | sort"));
-        assertTrue(ShellPolicy.isSensitive("find . -name '*.tmp' -delete"));
-        assertFalse(ShellPolicy.isSensitive("ls -la"));
-        assertFalse(ShellPolicy.isSensitive("echo hello"));
-    }
-
-    @Test
     void readOnlyCommandsAreRecognisedConservatively() {
         assertTrue(ShellPolicy.isReadOnlyCommand("ls -la"));
         assertTrue(ShellPolicy.isReadOnlyCommand("cat README.md"));

@@ -56,13 +56,6 @@ public final class GitPolicy {
         };
     }
 
-    /// High-impact actions that still ask in "ask when needed" mode, matching
-    /// what the shell policy does for `git reset|checkout|push`.
-    public static boolean isSensitive(@Nullable JsonObject args) {
-        String action = actionOf(args);
-        return "reset".equals(action) || "checkout".equals(action) || "push".equals(action);
-    }
-
     /// A non-blank text argument, or null.
     public static @Nullable String textArg(@Nullable JsonObject args, String key) {
         if (args == null || !args.has(key) || !args.get(key).isJsonPrimitive()) {

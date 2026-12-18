@@ -67,7 +67,7 @@ Node/Python/git、网络受限到连不上外网时，只要面板 JVM 还活着
 **通用（自包含，绝望环境也能用）**：`Read` / `Write` / `Edit` / `Glob` / `Grep`（纯 Java，不依赖 rg/grep）/ `Bash`（POSIX 上 bash→sh→busybox，Windows 上 pwsh→powershell→cmd 自动探测；最小环境但透传 CA 证书与工具链缓存变量；前台/后台任务、超时/取消立即杀进程树；结果返回结构化命令/退出码/输出/cwd/shell）；
 **文件写入边界**：`Read` 成功读取会记录文件指纹（mtime + 大小 + SHA-256）；对已存在文件的 `Write`（覆盖/追加）和 `Edit` 必须先在本会话 `Read` 过，且执行时指纹仍一致，否则以 `stale_file` 拒绝并提示重新 `Read`（新建文件无需预先读取）；`Write`/`Edit` 成功后刷新指纹，因此连续编辑无需重复读取；外部修改、检查点回滚、Bash 改文件等造成的磁盘变化都会被拦截；`Edit` 还拒绝 `old_string == new_string`。`old_string` 匹配不到时会附上近似提示（最可能是把 `Read` 的行号前缀一起粘进去了；否则给出首个匹配行的行号与附近原文）。
 流程与协作工具：`TodoList` / `AskUserQuestion` / `ExitPlanMode` / `Agent` / `TaskList` / `TaskOutput` / `TaskStop` / `WaitFor` / `FetchURL` / `CompactContext`（模型主动压缩上下文，带 `keep` 保留要求；只在主面板会话可用，子会话与独立 TUI 会明确告知不可用）/ `RecallContext`（检索压缩归档，读回被压缩丢掉的消息原文；只读，主会话与子 Agent 均可用）。
-**版本管理（优先系统 git，回退面板内置 JGit）**：`Git` 工具每次调用先探测 PATH（与 `Bash` 同一 PATH）与常见安装位置有没有可运行的 `git`（`git --version` 能跑通，结果缓存 30 秒）：有就用系统 `git`（经与 `Bash` 相同的降权子进程边界，`--no-pager`、`safe.directory=<仓库>`、`core.quotepath=false`，`GIT_TERMINAL_PROMPT=0`、SSH `BatchMode=yes`，60 秒超时并杀进程树），**没有才回退到面板内置的纯 Java JGit**（`jgit-core`，进程内、不启动子进程，极端环境/裁剪容器/BusyBox 仍可提交与推送）。`backend=auto|system|jgit` 可强制后端（`system` 找不到就报错，不悄悄降级）；每条结果末尾带 `[backend: system git 2.47.3 (/usr/bin/git)]` 或 `[backend: JGit …]`，`action=which` 单独报告两个后端与本次会用哪个。`action=status|diff|log|branch|init|add|commit|checkout|reset|push|which`：`status`/`diff`/`log`/`which` 与不带 `name` 的 `branch` 只读（即使 `ask` 模式也直接放行），`add`/`commit`（`message` 必填，`add_all=true` 等价 `git add -A`，`author_name`/`author_email` 缺省读仓库配置，两者都没有时给出可操作的报错）/`branch name=…`/`init` 属于修改类，`checkout`/`reset`/`push` 在 `auto_edit` 模式仍需审批（与 shell 的 `git reset|checkout|push` 同一口径）；计划模式只允许只读 Git 动作；仓库必须位于工作区内（`path` 只是工作区内的仓库或路径），任何 Git 动作显式点名敏感路径（`diff`/`log` 会读内容、`add` 会提交）都与 `Read`/`Bash` 一样硬阻断；`push` 只支持本地路径/`file://` 或免密 https 远端（永不弹凭据，认证远端直接报错说明）；JGit 以进程内 root 写入的 `.git` 文件会自动交还给 agent uid，避免下一次子进程 `git` 写不进去。
+**版本管理（优先系统 git，回退面板内置 JGit）**：`Git` 工具每次调用先探测 PATH（与 `Bash` 同一 PATH）与常见安装位置有没有可运行的 `git`（`git --version` 能跑通，结果缓存 30 秒）：有就用系统 `git`（经与 `Bash` 相同的降权子进程边界，`--no-pager`、`safe.directory=<仓库>`、`core.quotepath=false`，`GIT_TERMINAL_PROMPT=0`、SSH `BatchMode=yes`，60 秒超时并杀进程树），**没有才回退到面板内置的纯 Java JGit**（`jgit-core`，进程内、不启动子进程，极端环境/裁剪容器/BusyBox 仍可提交与推送）。`backend=auto|system|jgit` 可强制后端（`system` 找不到就报错，不悄悄降级）；每条结果末尾带 `[backend: system git 2.47.3 (/usr/bin/git)]` 或 `[backend: JGit …]`，`action=which` 单独报告两个后端与本次会用哪个。`action=status|diff|log|branch|init|add|commit|checkout|reset|push|which`：`status`/`diff`/`log`/`which` 与不带 `name` 的 `branch` 只读（即使 `ask` 模式也直接放行），`add`/`commit`（`message` 必填，`add_all=true` 等价 `git add -A`，`author_name`/`author_email` 缺省读仓库配置，两者都没有时给出可操作的报错）/`branch name=…`/`init` 属于修改类，`ask` 模式里修改类动作逐个审批；`auto_edit`（必要时询问）与 `yolo` 下 `checkout`/`reset`/`push` 直接执行（kimi code 的 Ask When Needed 只对内置危险命令列表询问，git 不在其中；`.git` 控制路径访问仍会询问）；计划模式只允许只读 Git 动作；仓库必须位于工作区内（`path` 只是工作区内的仓库或路径），任何 Git 动作显式点名敏感路径（`diff`/`log` 会读内容、`add` 会提交）都与 `Read`/`Bash` 一样硬阻断；`push` 只支持本地路径/`file://` 或免密 https 远端（永不弹凭据，认证远端直接报错说明）；JGit 以进程内 root 写入的 `.git` 文件会自动交还给 agent uid，避免下一次子进程 `git` 写不进去。
 
 **面板诊断（只读，默认放行）**：`panel_status`、`panel_self_check`、`panel_config_show`、`panel_audit_log`、`panel_logs`、`panel_diagnose_instance`、`panel_instances_list`、`panel_accounts_list`、`panel_models_list`、`panel_transcode_status`、`panel_node_status`、`panel_mc_status`。`panel_instances_list` 默认每项只给 id/路径与 instance.json 的少量字段（`filter` 按 id/名称过滤，`verbose=true` 才带原始 meta）；`panel_logs source=panel` 取最新的面板进程 `.log`（审计用的 `audit-*.jsonl` 由 `panel_audit_log` 读）。
 
@@ -75,8 +75,15 @@ Node/Python/git、网络受限到连不上外网时，只要面板 JVM 还活着
 
 ## 权限与底线
 
-- **三档模式**：`ask`（默认，写与执行逐个审批）/ `auto_edit`（文件编辑自动，命令审批）/
-  `yolo`（常规自动，危险仍拦截）。
+- **三档模式（对齐 kimi code 的权限语义）**：`ask`（始终询问，对应 kimi 的 Always Ask：只读工具与能静态判定只读的
+  Shell 命令自动放行；工作区是 git 工作树时，工作区内的 `Write`/`Edit` 也自动放行——kimi 的
+  `git-cwd-write-approve`，git 能回退；其余写/执行逐个审批）/ `auto_edit`（必要时询问，对应 kimi 的 Ask When
+  Needed：普通工具调用与常规命令直接执行，只有内置护栏仍会询问——`shutdown`/`reboot`/`mkfs`/`wipefs`/
+  `dd of=/dev/…`（安全设备除外）/`systemctl poweroff|reboot|halt|kexec`/`init 0|6`，以及 `rm -rf` 运算符不全在
+  `/tmp`、`/temp` 下时，经 `sudo`/`doas`/`env`/`command`/`exec`/`nohup`/`builtin`/`nice`/嵌套 shell `-c`/`eval`/
+  `busybox`/`$(…)`/反引号解包后仍会被识别；分析不了的命令（`$CMD`、未闭合引号）在本模式放行；任何文件工具访问
+  `.git` 控制路径仍会询问）/ `yolo`（完全自动，对应 kimi 的 Never Ask：所有工具审批自动处理且不再向 `AskUserQuestion`
+  提问，生命线硬阻断仍生效）。
 - **审批四态**：`1 同意一次` / `2 本会话同类同意`（跨回合保持） / `3 拒绝` / `4 拒绝并说明理由`（理由回注模型）。
   「本会话同意」对 `Bash` 按命令里**所有**被调用的程序记（`cd x && grep f | head` 记为
   `grep+head`，`cd` 不参与），所以批准一次 `cd ... && grep` 不会顺带批准别的 `cd ... && ...`。
