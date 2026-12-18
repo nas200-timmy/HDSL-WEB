@@ -54,4 +54,19 @@ public interface ToolContext {
     /// the reduced uid).
     default void prepareChildEnvironment(java.util.Map<String, String> environment) {
     }
+
+    /// Records the fingerprint of a file the agent just read or wrote so a
+    /// later Edit/Write can detect external changes.
+    default void recordFileState(Path path, FileStamp stamp) {
+        SessionRuntime runtime = runtime();
+        if (runtime != null) {
+            runtime.recordFileState(path, stamp);
+        }
+    }
+
+    /// The last fingerprint recorded for a file in this session, or null.
+    default @Nullable FileStamp fileState(Path path) {
+        SessionRuntime runtime = runtime();
+        return runtime == null ? null : runtime.fileState(path);
+    }
 }

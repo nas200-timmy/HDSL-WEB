@@ -25,6 +25,7 @@ import java.util.function.Consumer;
 public final class SessionRuntime {
 
     private final JsonArray todos = new JsonArray();
+    private final Map<String, FileStamp> fileStates = new ConcurrentHashMap<>();
     private volatile boolean planMode;
     private volatile String planContent = "";
     private volatile CompletableFuture<JsonObject> pendingPlan = null;
@@ -68,6 +69,24 @@ public final class SessionRuntime {
         if (next != null) {
             todos.addAll(next);
         }
+    }
+
+    private static String fileKey(java.nio.file.Path path) {
+        return path.toAbsolutePath().normalize().toString();
+    }
+
+    public void recordFileState(java.nio.file.Path path, FileStamp stamp) {
+        if (path != null && stamp != null) {
+            fileStates.put(fileKey(path), stamp);
+        }
+    }
+
+    public @Nullable FileStamp fileState(java.nio.file.Path path) {
+        return path == null ? null : fileStates.get(fileKey(path));
+    }
+
+    public void clearFileStates() {
+        fileStates.clear();
     }
 
     public boolean planMode() {

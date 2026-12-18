@@ -10,6 +10,7 @@
 package org.hdsl.rescue.tool;
 
 import com.google.gson.JsonObject;
+import org.hdsl.rescue.core.FileGuard;
 import org.hdsl.rescue.core.Tool;
 import org.hdsl.rescue.core.ToolContext;
 import org.hdsl.rescue.core.ToolException;
@@ -31,9 +32,11 @@ public final class EditFileTool implements Tool {
 
     @Override
     public String description() {
-        return "Perform an exact replacement in an existing file. Drop line-number prefixes and tabs from Read output; "
-                + "match only file content. old_string must match exactly once (add surrounding context if ambiguous) "
-                + "or pass replace_all=true to replace every occurrence. The file is backed up before editing.";
+        return "Perform an exact replacement in an existing file. The target must have been read with Read in this "
+                + "session and is rejected if the file changed on disk since that read — Read it again first. "
+                + "Drop line-number prefixes and tabs from Read output; match only file content. old_string and new_string "
+                + "must differ; old_string must match exactly once (add surrounding context if ambiguous) or pass "
+                + "replace_all=true to replace every occurrence. The file is backed up before editing.";
     }
 
     @Override
@@ -57,6 +60,9 @@ public final class EditFileTool implements Tool {
         String oldStr = ToolSupport.requireStr(args, "old_string", new ToolException("old_string is required"));
         String newStr = ToolSupport.requireStr(args, "new_string", new ToolException("new_string is required"));
         boolean replaceAll = ToolSupport.boolOr(args, "replace_all", false);
+        if (oldStr.equals(newStr)) {
+            throw new ToolException("old_string and new_string are identical; no changes to make");
+        }
         Path file = ctx.resolve(raw);
         if (!org.hdsl.rescue.core.AgentAccess.canWrite(file)) {
             throw new ToolException("当前 agent 身份（uid " + org.hdsl.rescue.core.AgentAccess.agentUid()
@@ -65,6 +71,7 @@ public final class EditFileTool implements Tool {
         if (!Files.isRegularFile(file)) {
             throw new ToolException("not a regular file: " + raw);
         }
+        FileGuard.requireFresh(ctx, file, raw);
         String text = Files.readString(file, StandardCharsets.UTF_8);
 
         int occurrences = countOccurrences(text, oldStr);
@@ -82,6 +89,7 @@ public final class EditFileTool implements Tool {
                 : text.replaceFirst(java.util.regex.Pattern.quote(oldStr),
                         java.util.regex.Matcher.quoteReplacement(newStr));
         Files.writeString(file, updated, StandardCharsets.UTF_8);
+        FileGuard.record(ctx, file);
         String diff = org.hdsl.rescue.core.DiffUtil.unified(raw, text, updated);
         return "edited " + file + " (replaced " + (replaceAll ? occurrences : 1)
                 + " occurrence" + (replaceAll && occurrences > 1 ? "s" : "") + ")"

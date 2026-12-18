@@ -10,12 +10,16 @@
 package org.hdsl.rescue.tool;
 
 import com.google.gson.JsonObject;
+import org.hdsl.rescue.core.FileGuard;
 import org.hdsl.rescue.core.Tool;
 import org.hdsl.rescue.core.ToolContext;
 import org.hdsl.rescue.core.ToolException;
 import org.jetbrains.annotations.NotNullByDefault;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -70,11 +74,27 @@ public final class ReadFileTool implements Tool {
             throw new ToolException("file is too large to read directly ("
                     + Files.size(file) + " bytes); use search or read a range instead");
         }
-        List<String> lines = Files.readAllLines(file, StandardCharsets.UTF_8);
+        long mtime = Files.getLastModifiedTime(file).toMillis();
+        byte[] bytes = Files.readAllBytes(file);
+        String decoded;
+        try {
+            decoded = StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(bytes)).toString();
+        } catch (CharacterCodingException e) {
+            throw new ToolException("file is not valid UTF-8 text: " + raw);
+        }
+        long mtimeAfter = Files.getLastModifiedTime(file).toMillis();
+        if (mtimeAfter != mtime || Files.size(file) != bytes.length) {
+            throw new ToolException("file changed while reading; call Read again");
+        }
+        List<String> lines = decoded.lines().toList();
         int offset = Math.max(1, ToolSupport.intOr(args, "offset", 1));
         int limit = Math.max(1, Math.min(2000, ToolSupport.intOr(args, "limit", 400)));
         int from = Math.min(offset - 1, lines.size());
         int to = Math.min(from + limit, lines.size());
+        FileGuard.record(ctx, file, bytes, mtimeAfter);
 
         StringBuilder out = new StringBuilder();
         for (int i = from; i < to; i++) {

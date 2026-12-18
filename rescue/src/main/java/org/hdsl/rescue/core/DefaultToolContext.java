@@ -26,6 +26,8 @@ public final class DefaultToolContext implements ToolContext {
     private final @org.jetbrains.annotations.Nullable SessionRuntime runtime;
     private final java.util.function.UnaryOperator<java.util.List<String>> commandWrapper;
     private final java.util.function.Consumer<java.util.Map<String, String>> environmentPreparer;
+    private final java.util.Map<String, FileStamp> localFileStates =
+            new java.util.concurrent.ConcurrentHashMap<>();
 
     public DefaultToolContext(Path workspace, BooleanSupplier cancelled) {
         this(workspace, cancelled, null);
@@ -55,6 +57,22 @@ public final class DefaultToolContext implements ToolContext {
     @Override
     public void prepareChildEnvironment(java.util.Map<String, String> environment) {
         environmentPreparer.accept(environment);
+    }
+
+    @Override
+    public void recordFileState(Path path, FileStamp stamp) {
+        if (runtime != null) {
+            runtime.recordFileState(path, stamp);
+        } else if (path != null && stamp != null) {
+            localFileStates.put(path.toAbsolutePath().normalize().toString(), stamp);
+        }
+    }
+
+    @Override
+    public @org.jetbrains.annotations.Nullable FileStamp fileState(Path path) {
+        if (path == null) return null;
+        if (runtime != null) return runtime.fileState(path);
+        return localFileStates.get(path.toAbsolutePath().normalize().toString());
     }
 
     @Override

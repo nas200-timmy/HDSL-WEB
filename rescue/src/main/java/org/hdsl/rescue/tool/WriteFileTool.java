@@ -10,6 +10,7 @@
 package org.hdsl.rescue.tool;
 
 import com.google.gson.JsonObject;
+import org.hdsl.rescue.core.FileGuard;
 import org.hdsl.rescue.core.Tool;
 import org.hdsl.rescue.core.ToolContext;
 import org.hdsl.rescue.core.ToolException;
@@ -33,10 +34,11 @@ public final class WriteFileTool implements Tool {
     @Override
     public String description() {
         return "Create, append to, or replace a file entirely inside the workspace (creates missing parent "
-                + "directories). Read an existing file before overwriting it. mode=overwrite (default) "
-                + "replaces the content; mode=append adds to the end. For content too large for one call, "
-                + "overwrite with the first chunk then append the rest; never chunk to modify an existing file. "
-                + "The content is written literally (no line-number prefixes). The previous content is backed up automatically.";
+                + "directories). Writing to an existing file (overwrite or append) requires a prior Read of that file "
+                + "in this session and is rejected if the file changed on disk since that read — Read it again first; "
+                + "creating a new file is exempt. mode=overwrite (default) replaces the content; mode=append adds to the end. "
+                + "For content too large for one call, overwrite with the first chunk then append the rest; never chunk to "
+                + "modify an existing file. The content is written literally (no line-number prefixes). The previous content is backed up automatically.";
     }
 
     @Override
@@ -69,6 +71,13 @@ public final class WriteFileTool implements Tool {
                     + "）无权写入: " + raw);
         }
 
+        if (Files.exists(file)) {
+            if (!Files.isRegularFile(file)) {
+                throw new ToolException("not a regular file: " + raw);
+            }
+            FileGuard.requireFresh(ctx, file, raw);
+        }
+
         String backupNote = "";
         String oldText = "";
         if (Files.exists(file)) {
@@ -88,6 +97,7 @@ public final class WriteFileTool implements Tool {
             Files.writeString(file, content, StandardCharsets.UTF_8,
                     StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING);
         }
+        FileGuard.record(ctx, file);
         String newText = append ? oldText + content : content;
         String diff = allowDiff ? org.hdsl.rescue.core.DiffUtil.unified(raw, oldText, newText) : "";
         return "wrote " + Files.size(file) + " bytes to " + file + backupNote

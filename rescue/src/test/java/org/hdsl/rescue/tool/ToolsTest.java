@@ -61,8 +61,10 @@ class ToolsTest {
     @Test
     void editReplacesAUniqueString() throws Exception {
         Files.writeString(workspace.resolve("code.txt"), "int a = 1;\nint b = 2;\n");
+        ToolContext c = ctx();
+        new ReadFileTool().execute(args("path", "code.txt"), c);
         String result = new EditFileTool().execute(
-                args("path", "code.txt", "old_string", "int b = 2;", "new_string", "int b = 42;"), ctx());
+                args("path", "code.txt", "old_string", "int b = 2;", "new_string", "int b = 42;"), c);
         assertTrue(result.contains("edited"));
         assertTrue(Files.readString(workspace.resolve("code.txt")).contains("int b = 42;"));
     }
@@ -70,19 +72,83 @@ class ToolsTest {
     @Test
     void editRefusesANonUniqueString() throws Exception {
         Files.writeString(workspace.resolve("dup.txt"), "x = 1;\nx = 1;\n");
+        ToolContext c = ctx();
+        new ReadFileTool().execute(args("path", "dup.txt"), c);
         ToolException e = assertThrows(ToolException.class, () ->
                 new EditFileTool().execute(args("path", "dup.txt", "old_string", "x = 1;",
-                        "new_string", "y = 1;"), ctx()));
+                        "new_string", "y = 1;"), c));
         assertTrue(e.getMessage().contains("2 times") || e.getMessage().contains("unique"));
     }
 
     @Test
-    void editRefusesAMissingString() {
-        assertThrows(ToolException.class, () -> {
-            Files.writeString(workspace.resolve("f.txt"), "hello");
-            new EditFileTool().execute(args("path", "f.txt", "old_string", "nothere",
-                    "new_string", "x"), ctx());
-        });
+    void editRefusesAMissingString() throws Exception {
+        Files.writeString(workspace.resolve("f.txt"), "hello");
+        ToolContext c = ctx();
+        new ReadFileTool().execute(args("path", "f.txt"), c);
+        assertThrows(ToolException.class, () ->
+                new EditFileTool().execute(args("path", "f.txt", "old_string", "nothere",
+                        "new_string", "x"), c));
+    }
+
+    @Test
+    void editRequiresPriorReadAndRejectsExternalChange() throws Exception {
+        Files.writeString(workspace.resolve("f.txt"), "one");
+        ToolContext c = ctx();
+        ToolException missing = assertThrows(ToolException.class, () ->
+                new EditFileTool().execute(args("path", "f.txt", "old_string", "one",
+                        "new_string", "two"), c));
+        assertTrue(missing.getMessage().contains("has not been read"), missing.getMessage());
+        assertEquals("one", Files.readString(workspace.resolve("f.txt")));
+
+        new ReadFileTool().execute(args("path", "f.txt"), c);
+        // Simulate an external change (undo checkpoint restore, shell command, user edit...).
+        Files.writeString(workspace.resolve("f.txt"), "external edit");
+        ToolException stale = assertThrows(ToolException.class, () ->
+                new EditFileTool().execute(args("path", "f.txt", "old_string", "external edit",
+                        "new_string", "model edit"), c));
+        assertTrue(stale.getMessage().contains("changed on disk"), stale.getMessage());
+        assertEquals("external edit", Files.readString(workspace.resolve("f.txt")));
+
+        new ReadFileTool().execute(args("path", "f.txt"), c);
+        String ok = new EditFileTool().execute(args("path", "f.txt", "old_string", "external edit",
+                "new_string", "model edit"), c);
+        assertTrue(ok.contains("edited"));
+        assertEquals("model edit", Files.readString(workspace.resolve("f.txt")));
+    }
+
+    @Test
+    void writeRequiresPriorReadForExistingFileAndUpdatesState() throws Exception {
+        Files.writeString(workspace.resolve("existing.txt"), "old");
+        ToolContext c = ctx();
+        ToolException missing = assertThrows(ToolException.class, () ->
+                new WriteFileTool().execute(args("path", "existing.txt", "content", "new"), c));
+        assertTrue(missing.getMessage().contains("has not been read"), missing.getMessage());
+        assertEquals("old", Files.readString(workspace.resolve("existing.txt")));
+
+        // Creating a new file is exempt; its write updates the stamp so Edit works without a re-read.
+        new WriteFileTool().execute(args("path", "fresh.txt", "content", "a"), c);
+        new EditFileTool().execute(args("path", "fresh.txt", "old_string", "a", "new_string", "b"), c);
+        assertEquals("b", Files.readString(workspace.resolve("fresh.txt")));
+
+        // Existing file: read first, then overwrite is allowed.
+        new ReadFileTool().execute(args("path", "existing.txt"), c);
+        new WriteFileTool().execute(args("path", "existing.txt", "content", "updated"), c);
+        assertEquals("updated", Files.readString(workspace.resolve("existing.txt")));
+        // And Edit right after Write is allowed (stamp was refreshed by our own write).
+        new EditFileTool().execute(args("path", "existing.txt", "old_string", "updated",
+                "new_string", "again"), c);
+        assertEquals("again", Files.readString(workspace.resolve("existing.txt")));
+    }
+
+    @Test
+    void editRejectsIdenticalOldAndNewStrings() throws Exception {
+        Files.writeString(workspace.resolve("same.txt"), "x");
+        ToolContext c = ctx();
+        new ReadFileTool().execute(args("path", "same.txt"), c);
+        ToolException e = assertThrows(ToolException.class, () ->
+                new EditFileTool().execute(args("path", "same.txt", "old_string", "x",
+                        "new_string", "x"), c));
+        assertTrue(e.getMessage().contains("identical"), e.getMessage());
     }
 
     @Test
