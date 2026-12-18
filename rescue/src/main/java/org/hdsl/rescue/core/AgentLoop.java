@@ -215,6 +215,26 @@ public final class AgentLoop {
                     events.turnFinished(null, null, "cancelled");
                     return "cancelled";
                 }
+                // A CompactContext call only records the request; the rewrite
+                // happens here, between tool rounds, so the assistant's tool
+                // calls stay adjacent to their results.
+                SessionRuntime runtime = context.runtime();
+                if (runtime != null) {
+                    String keep = runtime.takeContextCompaction();
+                    if (keep != null) {
+                        java.util.function.Consumer<String> compactor = runtime.contextCompactor();
+                        if (compactor != null) {
+                            try {
+                                compactor.accept(keep);
+                            } catch (RuntimeException e) {
+                                // The host reports its own failure; the turn goes on
+                                // with whatever history it still has.
+                                events.error("context compaction failed: "
+                                        + (e.getMessage() == null ? String.valueOf(e) : e.getMessage()));
+                            }
+                        }
+                    }
+                }
 
                 StringBuilder assistantText = new StringBuilder();
                 List<ToolCall> calls = new ArrayList<>();

@@ -199,6 +199,14 @@ final class RescueExtraTools {
             } catch (IOException ignored) {
             }
             out.append("root 属主条目(前2层): ").append(rootOwned).append('\n');
+            // Whether child processes actually drop to the agent uid: a
+            // container running as root without a usable util-linux setpriv
+            // (BusyBox-only) runs them as root — the Rescue file tools are
+            // in-process Java and unaffected.
+            out.append("子进程降权: ").append(org.jackhuang.hmcl.util.platform.Privileges.dropActive()
+                    ? "生效" : (org.jackhuang.hmcl.util.platform.Privileges.dropsChildren()
+                            ? "未生效（缺 util-linux setpriv，子进程与面板同 uid）"
+                            : "不适用（非容器 root）")).append('\n');
             String err = tail(dataDir.resolve("logs/latest.log"), 8);
             if (!err.isBlank()) out.append("\n最近日志尾部:\n").append(err).append('\n');
             return out.toString();

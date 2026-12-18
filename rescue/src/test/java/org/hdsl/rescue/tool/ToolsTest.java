@@ -18,6 +18,8 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -40,6 +42,27 @@ class ToolsTest {
             o.addProperty(kv[i], kv[i + 1]);
         }
         return o;
+    }
+
+    /// The host runs as root in a container while the tools act as uid 1000: a
+    /// freshly written file would be owned by root and unwritable for the
+    /// agent's next Edit. Both file tools therefore report each successful
+    /// write (create, overwrite, edit) so the host can hand the file over.
+    @Test
+    void fileToolsReportEveryWriteToTheHost() throws Exception {
+        List<Path> written = new ArrayList<>();
+        ToolContext c = new DefaultToolContext(workspace, () -> false, null,
+                argv -> argv, env -> { }, written::add);
+        new WriteFileTool().execute(args("path", "a.txt", "content", "one"), c);
+        new ReadFileTool().execute(args("path", "a.txt"), c);
+        new EditFileTool().execute(args("path", "a.txt", "old_string", "one", "new_string", "two"), c);
+        new WriteFileTool().execute(args("path", "a.txt", "content", "three"), c);
+
+        assertEquals(3, written.size(), "create, edit, overwrite");
+        for (Path p : written) {
+            assertEquals(workspace.resolve("a.txt").toAbsolutePath().normalize(),
+                    p.toAbsolutePath().normalize());
+        }
     }
 
     @Test

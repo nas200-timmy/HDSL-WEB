@@ -90,6 +90,7 @@ public final class EditFileTool implements Tool {
                         java.util.regex.Matcher.quoteReplacement(newStr));
         Files.writeString(file, updated, StandardCharsets.UTF_8);
         FileGuard.record(ctx, file);
+        ctx.afterFileWritten(file);
         String diff = org.hdsl.rescue.core.DiffUtil.unified(raw, text, updated);
         return "edited " + file + " (replaced " + (replaceAll ? occurrences : 1)
                 + " occurrence" + (replaceAll && occurrences > 1 ? "s" : "") + ")"

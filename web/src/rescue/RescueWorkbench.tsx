@@ -100,6 +100,7 @@ const TOOL_LABEL: Record<string, string> = {
   TaskStop: "停止任务",
   WaitFor: "等待任务",
   FetchURL: "读取网页",
+  CompactContext: "压缩上下文",
   panel_status: "面板状态",
   panel_self_check: "面板自检",
   panel_logs: "面板日志",

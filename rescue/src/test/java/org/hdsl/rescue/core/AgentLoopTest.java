@@ -491,4 +491,69 @@ class AgentLoopTest {
         assertEquals("error", stop);
         assertEquals(1, calls.get(), "retrying would duplicate the streamed text");
     }
+
+    /// The model asks for context compaction (the user said "you can compact
+    /// now, keep X"): the tool only records the request, the loop calls the
+    /// host's compactor at the next step boundary, and the following request is
+    /// built from the compacted history — never mid tool round.
+    @Test
+    void theModelCanRequestCompactionAndItRunsAtTheStepBoundary() {
+        SessionRuntime runtime = new SessionRuntime();
+        List<Message> history = new ArrayList<>(List.of(Message.user("开始长任务")));
+        List<String> requests = new ArrayList<>();
+        List<Integer> historyAtCompaction = new ArrayList<>();
+        runtime.setContextCompactor(keep -> {
+            requests.add(keep);
+            synchronized (history) {
+                historyAtCompaction.add(history.size());
+                history.clear();
+                history.add(Message.user("[历史上下文压缩摘要]\n摘要"));
+            }
+        });
+        FakeClient client = new FakeClient();
+        client.script.add(List.of(new ToolCall("c1", "CompactContext",
+                "{\"keep\":\"最终要提交到 host 的 web-shell 分支，不要加 AI 署名\"}")));
+        client.script.add(List.of());
+
+        ToolContext ctx = new DefaultToolContext(workspace, () -> false, runtime);
+        PermissionGate gate = new PermissionGate(PermissionMode.YOLO, Set.of(), null, 0);
+        String stop = new AgentLoop(CommonTools.registry(), ctx, gate, new ApprovalBroker(),
+                () -> false, new java.util.HashSet<>(), "SYS")
+                .runTurn(history, conn(), new RecordingEvents(), client);
+
+        assertEquals("stop", stop);
+        assertEquals(2, client.calls, "one tool round, then a text answer");
+        assertEquals(List.of("最终要提交到 host 的 web-shell 分支，不要加 AI 署名"), requests);
+        // The compactor ran after the tool result was in history (3 messages:
+        // user, assistant(tool_call), tool result), not in the middle of it.
+        assertEquals(List.of(3), historyAtCompaction);
+        // The second request was built from the compacted history: [system,
+        // summary, ...] — the pre-compaction user turn is gone.
+        assertEquals(Message.Role.SYSTEM, client.lastMessages.get(0).role());
+        assertEquals("[历史上下文压缩摘要]\n摘要", client.lastMessages.get(1).content());
+        assertTrue(client.lastMessages.stream().noneMatch(m -> "开始长任务".equals(m.content())));
+        // The turn finished normally: the answer is appended to the compacted history.
+        assertEquals(Message.Role.ASSISTANT, history.get(history.size() - 1).role());
+    }
+
+    /// Without a compactor the tool refuses instead of promising something the
+    /// host will not do, and the turn carries on.
+    @Test
+    void compactionIsRefusedWhenTheHostHasNone() {
+        SessionRuntime runtime = new SessionRuntime();
+        List<Message> history = new ArrayList<>(List.of(Message.user("开始")));
+        FakeClient client = new FakeClient();
+        client.script.add(List.of(new ToolCall("c1", "CompactContext", "{\"keep\":\"x\"}")));
+        client.script.add(List.of());
+        RecordingEvents events = new RecordingEvents();
+        String stop = new AgentLoop(CommonTools.registry(),
+                new DefaultToolContext(workspace, () -> false, runtime),
+                new PermissionGate(PermissionMode.YOLO, Set.of(), null, 0),
+                new ApprovalBroker(), () -> false, new java.util.HashSet<>(), "SYS")
+                .runTurn(history, conn(), events, client);
+        assertEquals("stop", stop);
+        assertEquals(2, client.calls);
+        assertTrue(history.stream().anyMatch(m -> m.role() == Message.Role.TOOL
+                && m.content() != null && m.content().contains("not available")), history.toString());
+    }
 }

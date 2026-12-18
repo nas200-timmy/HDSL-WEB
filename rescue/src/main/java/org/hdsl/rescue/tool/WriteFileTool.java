@@ -99,6 +99,7 @@ public final class WriteFileTool implements Tool {
                     StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING);
         }
         FileGuard.record(ctx, file);
+        ctx.afterFileWritten(file);
         if (!existed) {
             // Brand-new file: its whole content is the change, so echoing it
             // back as a diff would just repeat what the model already wrote.

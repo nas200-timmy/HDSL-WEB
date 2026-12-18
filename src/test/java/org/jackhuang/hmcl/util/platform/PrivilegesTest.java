@@ -73,7 +73,7 @@ class PrivilegesTest {
     void droppingPrefixesSetprivAndKeepsTheCommandIntact() {
         List<String> command = List.of("/opt/node/bin/node", "--version");
 
-        List<String> wrapped = Privileges.wrap(command, true, List.of(44, 109));
+        List<String> wrapped = Privileges.wrap(command, true, List.of(44, 109), "/usr/bin/setpriv");
 
         assertEquals("--reuid=" + Privileges.AGENT_UID, wrapped.get(1), wrapped.toString());
         assertEquals("--regid=" + Privileges.AGENT_UID, wrapped.get(2), wrapped.toString());
@@ -81,7 +81,23 @@ class PrivilegesTest {
         assertEquals("--", wrapped.get(4), wrapped.toString());
         assertEquals(command, wrapped.subList(5, wrapped.size()),
                 "the agent's argv must arrive unchanged after the separator");
-        assertTrue(wrapped.get(0).endsWith("setpriv"), wrapped.get(0));
+        assertEquals("/usr/bin/setpriv", wrapped.get(0), wrapped.get(0));
+    }
+
+    /// A BusyBox-only container that never provisioned the util-linux closure:
+    /// the busybox `setpriv` applet rejects `--reuid=`, so prefixing a bare
+    /// `setpriv` would fail every launch with `unrecognized option`. With no
+    /// usable program the command runs undropped (and one warning records it),
+    /// instead of being wrapped by something that cannot work.
+    @Test
+    void withoutAUsableSetprivTheCommandRunsUndropped() {
+        List<String> command = List.of("/bin/sh", "-c", "id");
+
+        assertEquals(command, Privileges.wrap(command, true, List.of(), null));
+        assertEquals(command, Privileges.wrap(command, true, List.of(44), null));
+        assertFalse(Privileges.dropActive() && Privileges.hasUsableSetpriv() == false
+                        && Privileges.inContainer() && Privileges.euid() == 0,
+                "a container without setpriv must report the drop as inactive");
     }
 
     /// A busybox applet named `setpriv` understands none of the options the
@@ -108,7 +124,7 @@ class PrivilegesTest {
     void noSupplementaryGroupsLeavesOnlyTheClearGroupsFlag() {
         List<String> command = List.of("/opt/node/bin/node", "--version");
 
-        List<String> wrapped = Privileges.wrap(command, true, List.of());
+        List<String> wrapped = Privileges.wrap(command, true, List.of(), "/usr/bin/setpriv");
 
         assertEquals("--clear-groups", wrapped.get(3), wrapped.toString());
         assertEquals("--", wrapped.get(4), wrapped.toString());
@@ -394,7 +410,7 @@ class PrivilegesTest {
                 java.util.List.of(), java.util.List.of(44), java.util.List.of(44, 109));
         for (java.util.List<Integer> groups : cases) {
             java.util.List<String> wrapped = Privileges.wrap(
-                    java.util.List.of("true"), true, groups);
+                    java.util.List.of("true"), true, groups, "/usr/bin/setpriv");
             long options = wrapped.stream().filter(argument ->
                     argument.equals("--clear-groups") || argument.equals("--keep-groups")
                             || argument.equals("--init-groups") || argument.startsWith("--groups="))

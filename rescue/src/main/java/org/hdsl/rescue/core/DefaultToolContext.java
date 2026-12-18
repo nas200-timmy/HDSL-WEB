@@ -26,6 +26,7 @@ public final class DefaultToolContext implements ToolContext {
     private final @org.jetbrains.annotations.Nullable SessionRuntime runtime;
     private final java.util.function.UnaryOperator<java.util.List<String>> commandWrapper;
     private final java.util.function.Consumer<java.util.Map<String, String>> environmentPreparer;
+    private final java.util.function.Consumer<Path> fileWritten;
     private final java.util.Map<String, FileStamp> localFileStates =
             new java.util.concurrent.ConcurrentHashMap<>();
 
@@ -35,18 +36,34 @@ public final class DefaultToolContext implements ToolContext {
 
     public DefaultToolContext(Path workspace, BooleanSupplier cancelled,
                               @org.jetbrains.annotations.Nullable SessionRuntime runtime) {
-        this(workspace, cancelled, runtime, argv -> argv, env -> { });
+        this(workspace, cancelled, runtime, argv -> argv, env -> { }, path -> { });
     }
 
     public DefaultToolContext(Path workspace, BooleanSupplier cancelled,
                               @org.jetbrains.annotations.Nullable SessionRuntime runtime,
                               java.util.function.UnaryOperator<java.util.List<String>> commandWrapper,
                               java.util.function.Consumer<java.util.Map<String, String>> environmentPreparer) {
+        this(workspace, cancelled, runtime, commandWrapper, environmentPreparer, path -> { });
+    }
+
+    public DefaultToolContext(Path workspace, BooleanSupplier cancelled,
+                              @org.jetbrains.annotations.Nullable SessionRuntime runtime,
+                              java.util.function.UnaryOperator<java.util.List<String>> commandWrapper,
+                              java.util.function.Consumer<java.util.Map<String, String>> environmentPreparer,
+                              java.util.function.Consumer<Path> fileWritten) {
         this.workspace = workspace.toAbsolutePath().normalize();
         this.cancelled = cancelled;
         this.runtime = runtime;
         this.commandWrapper = commandWrapper;
         this.environmentPreparer = environmentPreparer;
+        this.fileWritten = fileWritten;
+    }
+
+    @Override
+    public void afterFileWritten(Path path) {
+        if (path != null) {
+            fileWritten.accept(path);
+        }
     }
 
     @Override

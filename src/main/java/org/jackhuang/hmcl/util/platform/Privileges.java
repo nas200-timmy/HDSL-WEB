@@ -964,11 +964,38 @@ public final class Privileges {
     /// @param groups  the supplementary gids to grant
     /// @return the argv to hand to the process builder
     static List<String> wrap(List<String> command, boolean drop, List<Integer> groups) {
+        return wrap(command, drop, groups, setpriv());
+    }
+
+    /// The wrapping with the `setpriv` chosen by the caller, so a test can drive
+    /// the "no util-linux setpriv anywhere" branch on any machine.
+    ///
+    /// A `null` executable is the busybox-only container: the panel is root, but
+    /// the image has only BusyBox's `setpriv` applet (which knows none of the
+    /// `--reuid`/`--regid`/`--groups` options) and no registered bootstrap copy.
+    /// Prefixing a bare `setpriv` would make every child die with
+    /// `unrecognized option '--reuid=1000'`; instead the command runs without the
+    /// drop and one loud warning records that the uid split is not active,
+    /// because a stripped image that cannot drop must still be able to launch
+    /// something — refusing every child would leave the panel unable to start
+    /// anything at all.
+    ///
+    /// @param command the program and its arguments
+    /// @param drop    whether to prefix `setpriv`
+    /// @param groups  the supplementary gids to grant
+    /// @param setpriv the util-linux `setpriv` to exec, or `null` when there is none
+    /// @return the argv to hand to the process builder
+    static List<String> wrap(List<String> command, boolean drop, List<Integer> groups,
+                             @Nullable String setpriv) {
         if (!drop || command.isEmpty()) {
             return command;
         }
+        if (setpriv == null) {
+            warnNoSetprivOnce();
+            return command;
+        }
         List<String> wrapped = new ArrayList<>(command.size() + 6);
-        wrapped.add(setpriv());
+        wrapped.add(setpriv);
         wrapped.add("--reuid=" + AGENT_UID);
         wrapped.add("--regid=" + AGENT_UID);
         // setpriv(1) 的四个组选项互斥: --groups 自己就会整体替换附加组集合,
@@ -988,6 +1015,27 @@ public final class Privileges {
         wrapped.add("--");
         wrapped.addAll(command);
         return wrapped;
+    }
+
+    private static final java.util.concurrent.atomic.AtomicBoolean NO_SETPRIV_WARNED =
+            new java.util.concurrent.atomic.AtomicBoolean();
+
+    private static void warnNoSetprivOnce() {
+        if (NO_SETPRIV_WARNED.compareAndSet(false, true)) {
+            org.jackhuang.hmcl.util.logging.Logger.LOG.warning(
+                    "No util-linux setpriv is available (BusyBox's applet does not understand"
+                            + " --reuid/--groups and the bootstrap closure registered none): child"
+                            + " processes are NOT dropped to uid " + AGENT_UID
+                            + " and run with the panel's own uid instead — the uid split is"
+                            + " inactive; install util-linux or provision setpriv to restore it");
+        }
+    }
+
+    /// Whether child processes can actually be dropped to the agent uid on this
+    /// host: false outside a container (nobody to drop), or in a container when
+    /// the panel is not root, or when no usable `setpriv` exists.
+    public static boolean dropActive() {
+        return DROP_CHILDREN && setpriv() != null;
     }
 
     /// The supplementary groups an agent process should keep.
@@ -1109,7 +1157,7 @@ public final class Privileges {
         }
     }
 
-    /// The `setpriv` to exec, resolved when the panel can see it.
+    /// The `setpriv` to exec, or `null` when this host has none that works.
     ///
     /// The system one is preferred: it is the version the image ships and was
     /// tested with. A minimal image has none, which is exactly what the bootstrap
@@ -1125,16 +1173,25 @@ public final class Privileges {
     /// that, so the shadow is skipped and the closure's util-linux build — the
     /// one the panel verified and registered — takes over.
     ///
-    /// @return the program to exec
-    private static String setpriv() {
-        return Executables.resolve("setpriv")
+    /// When neither exists (a busybox-only container that never provisioned the
+    /// closure), the answer is `null`, **not** the bare name `setpriv`: that name
+    /// resolves to the busybox applet and would fail every launch with
+    /// `unrecognized option`. [wrap] handles the null by running the command
+    /// without the drop and warning once.
+    ///
+    /// @return the program to exec, or `null` when there is no usable one
+    private static @Nullable String setpriv() {
+        java.util.Optional<String> fromPath = Executables.resolve("setpriv")
                 .filter(Privileges::isRealSetpriv)
-                .map(Path::toString)
-                .orElseGet(() -> {
-                    Path bundled = bootstrapSetpriv;
-                    return bundled != null && Files.isExecutable(bundled)
-                            ? bundled.toString() : "setpriv";
-                });
+                .map(Path::toString);
+        if (fromPath.isPresent()) {
+            return fromPath.get();
+        }
+        Path bundled = bootstrapSetpriv;
+        if (bundled != null && Files.isExecutable(bundled) && isRealSetpriv(bundled)) {
+            return bundled.toString();
+        }
+        return null;
     }
 
     private static final java.util.Map<String, Boolean> SETPRIV_KIND_CACHE =

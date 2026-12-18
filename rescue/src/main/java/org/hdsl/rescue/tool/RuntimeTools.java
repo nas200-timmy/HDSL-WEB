@@ -351,4 +351,63 @@ public final class RuntimeTools {
             return "HTTP " + res.statusCode() + "\n" + ToolSupport.bound(text, 12000);
         }
     }
+
+    /// Lets the model itself ask for the conversation to be compacted — the
+    /// user says "you can compact now, remember this requirement", or the model
+    /// sees the window filling up and would rather summarise on its own terms
+    /// than be cut off by the host's automatic compaction.
+    ///
+    /// The tool only records the request: rewriting the history in the middle
+    /// of a tool round would leave an assistant `tool_calls` message without its
+    /// results. The loop drains it at the next step boundary and calls the
+    /// host's compactor, which replaces the history in place.
+    public static final class CompactContextTool implements Tool {
+        @Override
+        public String name() {
+            return "CompactContext";
+        }
+
+        @Override
+        public String description() {
+            return "Ask the host to compact the conversation context before the next model step. "
+                    + "Use it when the user asks to free context (e.g. \"压缩一下上下文\") or when you "
+                    + "judge the window is filling up and want a controlled hand-over summary. "
+                    + "Pass `keep`: what the summary must preserve — the user's current requirements "
+                    + "and constraints, key decisions, file paths, open items. The conversation is "
+                    + "replaced by a hand-over summary plus the latest user request; the summary is "
+                    + "not live state, so re-check files and processes with tools before relying on it.";
+        }
+
+        @Override
+        public JsonObject parametersSchema() {
+            JsonObject props = new JsonObject();
+            props.add("keep", ToolSupport.prop("string",
+                    "What the summary must preserve (requirements, constraints, decisions, paths, open items)"));
+            return ToolSupport.objectSchema(props, "keep");
+        }
+
+        @Override
+        public boolean mutates() {
+            return false;
+        }
+
+        @Override
+        public String execute(JsonObject args, ToolContext ctx) throws Exception {
+            SessionRuntime rt = runtime(ctx);
+            if (rt.contextCompactor() == null) {
+                throw new ToolException("context compaction is not available in this host "
+                        + "(only the main panel session can compact); answer the user without it");
+            }
+            String keep = ToolSupport.requireStr(args, "keep",
+                    new ToolException("keep is required: name what the summary must preserve"));
+            if (keep.length() > 8000) {
+                keep = keep.substring(0, 8000) + "\n…(truncated)";
+            }
+            rt.requestContextCompaction(keep);
+            return "context compaction scheduled: it runs before your next step and replaces the "
+                    + "earlier conversation with a hand-over summary that must preserve: " + keep
+                    + " — the latest user request stays verbatim. Do not repeat this call; "
+                    + "continue with the user's request after the compaction.";
+        }
+    }
 }

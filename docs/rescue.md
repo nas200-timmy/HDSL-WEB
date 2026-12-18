@@ -37,7 +37,9 @@ Node/Python/git、网络受限到连不上外网时，只要面板 JVM 还活着
   或损坏时降级到 `HDSL_RESCUE_*` / `OPENAI_*` / `ANTHROPIC_*` 环境变量，或内网免密端点。
 - **引擎**：自适应模型输出（OpenAI 兼容与 Anthropic 两种协议、思考流、流式工具预备事件、
   DSML 文本工具调用识别与流式拦截、空/错配 tool_call id 的历史修复）；不设硬轮次上限，改为
-  同一调用重复超过两次拒绝；自动压缩按模型真实上下文窗口的 92% 触发，模型报上下文超限时
+  同一调用重复超过两次拒绝；**模型可主动压缩**：`CompactContext` 工具让模型按用户要求或自行
+  判断请求压缩并写明 `keep`（必须保留的要求/约束/决定/路径/未决项），在下一步边界执行，
+  摘要必须原样保留 `keep`；自动压缩按模型真实上下文窗口的 92% 触发，模型报上下文超限时
   自动压缩并重试一次；压缩时保留最新用户请求及其后续消息（不截断工具轮次），并注入压缩后的
   上下文恢复提醒。
 - **运行时上下文**：系统提示词保持静态；日期、数据目录、工作区、PID/jar、权限模式、Plan 模式
@@ -61,7 +63,7 @@ Node/Python/git、网络受限到连不上外网时，只要面板 JVM 还活着
 
 **通用（自包含，绝望环境也能用）**：`Read` / `Write` / `Edit` / `Glob` / `Grep`（纯 Java，不依赖 rg/grep）/ `Bash`（POSIX 上 bash→sh→busybox，Windows 上 pwsh→powershell→cmd 自动探测；最小环境但透传 CA 证书与工具链缓存变量；前台/后台任务、超时/取消立即杀进程树；结果返回结构化命令/退出码/输出/cwd/shell）；
 **文件写入边界**：`Read` 成功读取会记录文件指纹（mtime + 大小 + SHA-256）；对已存在文件的 `Write`（覆盖/追加）和 `Edit` 必须先在本会话 `Read` 过，且执行时指纹仍一致，否则以 `stale_file` 拒绝并提示重新 `Read`（新建文件无需预先读取）；`Write`/`Edit` 成功后刷新指纹，因此连续编辑无需重复读取；外部修改、检查点回滚、Bash 改文件等造成的磁盘变化都会被拦截；`Edit` 还拒绝 `old_string == new_string`。`old_string` 匹配不到时会附上近似提示（最可能是把 `Read` 的行号前缀一起粘进去了；否则给出首个匹配行的行号与附近原文）。
-流程与协作工具：`TodoList` / `AskUserQuestion` / `ExitPlanMode` / `Agent` / `TaskList` / `TaskOutput` / `TaskStop` / `WaitFor` / `FetchURL`。
+流程与协作工具：`TodoList` / `AskUserQuestion` / `ExitPlanMode` / `Agent` / `TaskList` / `TaskOutput` / `TaskStop` / `WaitFor` / `FetchURL` / `CompactContext`（模型主动压缩上下文，带 `keep` 保留要求；只在主面板会话可用，子会话与独立 TUI 会明确告知不可用）。
 
 **面板诊断（只读，默认放行）**：`panel_status`、`panel_self_check`、`panel_config_show`、`panel_audit_log`、`panel_logs`、`panel_diagnose_instance`、`panel_instances_list`、`panel_accounts_list`、`panel_models_list`、`panel_transcode_status`、`panel_node_status`、`panel_mc_status`。`panel_instances_list` 默认每项只给 id/路径与 instance.json 的少量字段（`filter` 按 id/名称过滤，`verbose=true` 才带原始 meta）；`panel_logs source=panel` 取最新的面板进程 `.log`（审计用的 `audit-*.jsonl` 由 `panel_audit_log` 读）。
 
@@ -89,6 +91,12 @@ Node/Python/git、网络受限到连不上外网时，只要面板 JVM 还活着
   界面给一条「模型流中断…重试中」提示；4xx 请求错误与已经流式输出过的失败不重试。
 - **Esc 取消**：应急工作台按 Esc 取消正在跑的回合需要连按两次（第一次只在「正在处理…」旁提示
   「再按一次 Esc 停止」），避免关弹窗等误触把回合打断。
+- **降权与属主**：容器里面板以 root 跑、子进程用 util-linux `setpriv` 降到 agent uid；`Write`/`Edit`
+  落盘后把文件（以及这次写入产生的、agent 写不进的 root 属主目录）交给 agent uid，否则非 setgid
+  目录里新建的文件下一次 `Edit`/`Bash` 会被 uid 1000 权限检查拒绝。只有 BusyBox、没有 util-linux
+  `setpriv` 也没有自举 `setpriv` 时：不再硬拼一个裸 `setpriv`（BusyBox 的 applet 不认 `--reuid`，
+  每条命令都会 `unrecognized option` 失败），改为不降权直接运行并打一条 WARNING 说明 uid 隔离未生效；
+  文件工具是进程内纯 Java、不依赖外部 shell 或 setpriv，BusyBox-only 环境下读写改文件照常可用。
 
 ## 会话与持久化
 

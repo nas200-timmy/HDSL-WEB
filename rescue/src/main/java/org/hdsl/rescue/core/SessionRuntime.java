@@ -34,6 +34,14 @@ public final class SessionRuntime {
     private @Nullable SubagentRunner subagents;
     private volatile @Nullable Consumer<JsonObject> eventSink;
     private volatile @Nullable JsonObject pendingPlanPayload;
+    /// Compacts the conversation when the model asks for it (the `CompactContext`
+    /// tool). Set by the host that owns the history; null when the surface has
+    /// no compaction (the tool then reports it is unavailable).
+    private volatile @Nullable Consumer<String> contextCompactor;
+    /// A pending compaction request: the `keep` text the model wants preserved,
+    /// or null when none is pending. Polled by the loop at a step boundary so
+    /// the rewrite never happens in the middle of a tool round.
+    private volatile @Nullable String pendingContextCompaction;
 
     public void setEventSink(@Nullable Consumer<JsonObject> sink) {
         this.eventSink = sink;
@@ -48,6 +56,39 @@ public final class SessionRuntime {
 
     public @Nullable JsonObject pendingPlanPayload() {
         return pendingPlanPayload == null ? null : pendingPlanPayload.deepCopy();
+    }
+
+    /// Registers the host's compaction routine. The consumer receives the
+    /// `keep` text (empty when the model did not name anything) and rewrites the
+    /// conversation in place.
+    public void setContextCompactor(@Nullable Consumer<String> compactor) {
+        this.contextCompactor = compactor;
+    }
+
+    public @Nullable Consumer<String> contextCompactor() {
+        return contextCompactor;
+    }
+
+    /// Asks for the conversation to be compacted at the next step boundary,
+    /// preserving `keep`. A second request before the boundary replaces the
+    /// first (only one compaction can run per boundary anyway).
+    public void requestContextCompaction(@Nullable String keep) {
+        this.pendingContextCompaction = keep == null ? "" : keep;
+    }
+
+    /// The pending compaction request, consumed once, or null when none.
+    public @Nullable String takeContextCompaction() {
+        String pending = pendingContextCompaction;
+        if (pending != null) {
+            pendingContextCompaction = null;
+        }
+        return pending;
+    }
+
+    /// Drops a pending compaction request (a cancelled turn must not leave one
+    /// behind for the next turn).
+    public void clearContextCompaction() {
+        pendingContextCompaction = null;
     }
 
     public @Nullable SubagentRunner subagents() {

@@ -55,6 +55,13 @@ public interface ToolContext {
     default void prepareChildEnvironment(java.util.Map<String, String> environment) {
     }
 
+    /// Called after a file tool wrote `path`. The panel runs as root in a
+    /// container while the agent acts as uid 1000, so a freshly written file
+    /// would be owned by root and (outside a setgid directory) unwritable for
+    /// the agent's next Edit or Write; the host hands it over here.
+    default void afterFileWritten(Path path) {
+    }
+
     /// Records the fingerprint of a file the agent just read or wrote so a
     /// later Edit/Write can detect external changes.
     default void recordFileState(Path path, FileStamp stamp) {
