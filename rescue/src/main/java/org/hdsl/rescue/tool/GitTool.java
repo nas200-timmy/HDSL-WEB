@@ -93,16 +93,19 @@ public final class GitTool implements Tool {
 
     @Override
     public String description() {
-        return "Git operations through the panel's built-in JGit — works when no `git` executable exists. "
+        return "Git operations: prefers the system `git` executable when it is installed and runnable, and falls "
+                + "back to the panel's built-in pure-Java JGit when there is none (trimmed container / BusyBox). "
+                + "Every result ends with the backend that served it; action=which reports both. "
                 + "action=status (branch, HEAD, staged/unstaged/untracked files), diff (staged=false working tree "
                 + "vs index, staged=true index vs HEAD; optional path), log (limit, path), branch (list; pass "
                 + "name to create a branch at HEAD), init (create a repository), add (stage changes; pass path or "
                 + "paths to limit, otherwise stages everything in the repository including deletions), commit "
                 + "(message required; add_all=true stages everything first; author_name/author_email default to "
                 + "the repository config), checkout (ref; create=true makes a new branch), reset (ref default "
-                + "HEAD; mode soft|mixed|hard), push (remote default origin, branch). The repository must be "
-                + "inside the workspace; pass path to pick one under the workspace. Remotes must not need "
-                + "credentials (local path/file URL, or an anonymous https remote).";
+                + "HEAD; mode soft|mixed|hard), push (remote default origin, branch), which (show which git "
+                + "backends are available). backend=auto (default), system, or jgit forces one. The repository "
+                + "must be inside the workspace; pass path to pick one under the workspace. Remotes must not "
+                + "need credentials (local path/file URL or an anonymous https remote; SSH runs non-interactively).";
     }
 
     @Override
@@ -110,6 +113,8 @@ public final class GitTool implements Tool {
         JsonObject props = new JsonObject();
         props.add("action", ToolSupport.prop("string",
                 "One of: " + String.join(", ", GitPolicy.ACTIONS)));
+        props.add("backend", ToolSupport.prop("string",
+                "Which git to run: auto (default — system git if usable, else built-in JGit), system, or jgit"));
         props.add("path", ToolSupport.prop("string",
                 "Repository directory (or a path inside it) for status/diff/log/add/commit/branch/checkout/reset/push; "
                         + "for init the directory to create the repository in; for add/diff/log also the file or "
@@ -144,44 +149,140 @@ public final class GitTool implements Tool {
         return true;
     }
 
+    /// Which backend a call asked for: `auto` (default), `system` or `jgit`.
+    private enum Backend {AUTO, SYSTEM, JGIT}
+
+    private static Backend backendOf(JsonObject args) throws ToolException {
+        String raw = ToolSupport.str(args, "backend");
+        if (raw == null || raw.isBlank()) {
+            return Backend.AUTO;
+        }
+        return switch (raw.trim().toLowerCase(Locale.ROOT)) {
+            case "auto" -> Backend.AUTO;
+            case "system", "git" -> Backend.SYSTEM;
+            case "jgit", "builtin", "built-in" -> Backend.JGIT;
+            default -> throw new ToolException("backend must be auto, system or jgit");
+        };
+    }
+
     @Override
     public String execute(JsonObject args, ToolContext ctx) throws Exception {
         String action = GitPolicy.actionOf(args);
         if (action == null || !GitPolicy.ACTIONS.contains(action)) {
             throw new ToolException("action is required and must be one of: " + String.join(", ", GitPolicy.ACTIONS));
         }
+        Backend backend = backendOf(args);
+        SystemGit.Found system = backend == Backend.JGIT ? null : SystemGit.probe(ctx);
+        if ("which".equals(action)) {
+            return describeBackends(backend, system);
+        }
+        // auto: use the system git when it is usable, JGit when it is not.
+        // system: refuse instead of silently downgrading.
+        boolean useSystem;
+        if (backend == Backend.JGIT) {
+            useSystem = false;
+        } else if (backend == Backend.SYSTEM) {
+            if (system == null) {
+                throw new ToolException("backend=system was requested but no runnable git was found "
+                        + "(checked PATH and the usual install locations); use backend=auto or backend=jgit");
+            }
+            useSystem = true;
+        } else {
+            useSystem = system != null;
+        }
         long since = System.currentTimeMillis() - 1000;
         if ("init".equals(action)) {
-            return init(args, ctx);
+            String result = init(args, ctx, useSystem ? system : null);
+            return withFooter(result, backend, system);
         }
         try (Repository repo = open(ctx, args)) {
             String result;
-            try {
-                result = switch (action) {
-                    case "status" -> status(repo);
-                    case "diff" -> diff(repo, args, ctx);
-                    case "log" -> log(repo, args, ctx);
-                    case "branch" -> branch(repo, args);
-                    case "add" -> add(repo, args, ctx);
-                    case "commit" -> commit(repo, args, ctx);
-                    case "checkout" -> checkout(repo, args);
-                    case "reset" -> reset(repo, args);
-                    case "push" -> push(repo, args);
-                    default -> throw new ToolException("unsupported action: " + action);
-                };
-            } catch (GitAPIException | IOException e) {
-                throw new ToolException("git " + action + " failed: " + describe(e));
+            if (useSystem) {
+                try {
+                    result = SystemGit.execute(system, action, args, ctx, repo);
+                } catch (IOException e) {
+                    // The system git was probed a moment ago but cannot be
+                    // started now: auto falls back to the in-process backend
+                    // instead of failing the call.
+                    if (backend != Backend.AUTO) {
+                        throw new ToolException("system git failed to run: " + describe(e));
+                    }
+                    result = executeJgit(action, args, ctx, repo);
+                    if (GitPolicy.isMutating(args)) {
+                        handOver(repo.getDirectory().toPath(), ctx, since);
+                    }
+                    return result + "\n[backend: JGit " + SystemGit.jgitVersion()
+                            + "（系统 git 启动失败，已回退）]";
+                }
+            } else {
+                result = executeJgit(action, args, ctx, repo);
             }
             if (GitPolicy.isMutating(args)) {
-                handOver(ctx, repo, since);
+                handOver(repo.getDirectory().toPath(), ctx, since);
             }
-            return result;
+            return withFooter(result, backend, system);
         }
+    }
+
+    private String executeJgit(String action, JsonObject args, ToolContext ctx, Repository repo)
+            throws Exception {
+        try {
+            return switch (action) {
+                case "status" -> status(repo);
+                case "diff" -> diff(repo, args, ctx);
+                case "log" -> log(repo, args, ctx);
+                case "branch" -> branch(repo, args);
+                case "add" -> add(repo, args, ctx);
+                case "commit" -> commit(repo, args, ctx);
+                case "checkout" -> checkout(repo, args);
+                case "reset" -> reset(repo, args);
+                case "push" -> push(repo, args);
+                default -> throw new ToolException("unsupported action: " + action);
+            };
+        } catch (GitAPIException | IOException e) {
+            throw new ToolException("git " + action + " failed: " + describe(e));
+        }
+    }
+
+    /// The one-line trailer every result carries, so the model (and the user
+    /// reading the transcript) can see whether the system git or the built-in
+    /// JGit served the call.
+    private static String withFooter(String result, Backend backend, @Nullable SystemGit.Found system) {
+        String trailer;
+        if (backend == Backend.JGIT) {
+            trailer = "[backend: JGit " + SystemGit.jgitVersion() + "（backend=jgit 强制）]";
+        } else if (system != null) {
+            trailer = "[backend: system git " + system.number() + " (" + system.executable() + ")]";
+        } else {
+            trailer = "[backend: JGit " + SystemGit.jgitVersion() + "（未找到可用的系统 git）]";
+        }
+        return result + "\n" + trailer;
+    }
+
+    private static String describeBackends(Backend backend, @Nullable SystemGit.Found system) {
+        StringBuilder out = new StringBuilder();
+        if (system != null) {
+            out.append("system git: ").append(system.version()).append(" (").append(system.executable()).append(")\n");
+        } else {
+            out.append("system git: 不可用（PATH 与常见安装位置都没有可运行的 git；Git 工具会使用内置 JGit）\n");
+        }
+        out.append("JGit: ").append(SystemGit.jgitVersion()).append("（内置、进程内，始终可用）\n");
+        String chosen = switch (backend) {
+            case JGIT -> "JGit（backend=jgit 强制）";
+            case SYSTEM -> system == null
+                    ? "无法使用：backend=system 但系统 git 不可用"
+                    : "system git（backend=system 强制）";
+            case AUTO -> system == null
+                    ? "JGit（未找到系统 git，回退到内置 JGit）"
+                    : "system git（默认优先系统 git，不可用时回退 JGit）";
+        };
+        out.append("this call's backend: ").append(chosen);
+        return out.toString();
     }
 
     // ------------------------------------------------------------------ actions
 
-    private String init(JsonObject args, ToolContext ctx) throws Exception {
+    private String init(JsonObject args, ToolContext ctx, @Nullable SystemGit.Found system) throws Exception {
         Path dir = baseDir(ctx, args);
         if (!Files.isDirectory(dir)) {
             throw new ToolException("not a directory: " + dir);
@@ -191,6 +292,11 @@ public final class GitTool implements Tool {
             return "already a git repository: " + existing.getGitDir();
         }
         long since = System.currentTimeMillis() - 1000;
+        if (system != null) {
+            String out = SystemGit.init(system, ctx, dir);
+            handOver(dir.resolve(".git"), ctx, since);
+            return out;
+        }
         Git git = null;
         try {
             git = Git.init()
@@ -198,7 +304,7 @@ public final class GitTool implements Tool {
                     .setInitialBranch("main")
                     .call();
             Repository repo = git.getRepository();
-            handOver(ctx, repo, since);
+            handOver(repo.getDirectory().toPath(), ctx, since);
             return "initialized empty git repository at " + repo.getDirectory().getAbsolutePath();
         } catch (GitAPIException e) {
             throw new ToolException("git init failed: " + describe(e));
@@ -512,7 +618,7 @@ public final class GitTool implements Tool {
     /// call names no path — or names the repository root itself, which is the
     /// same as no filter. (JGit's `addPath(".")` matches nothing, so returning
     /// "." here would silently filter every commit and diff away.)
-    private static @Nullable String optionalRepoPath(Repository repo, JsonObject args, ToolContext ctx)
+    static @Nullable String optionalRepoPath(Repository repo, JsonObject args, ToolContext ctx)
             throws ToolException {
         String raw = GitPolicy.textArg(args, "path");
         if (raw == null) {
@@ -524,7 +630,7 @@ public final class GitTool implements Tool {
 
     /// Resolves a path inside the workspace and expresses it relative to the
     /// repository root (`"."` for the root itself).
-    private static String repoRelPath(Repository repo, ToolContext ctx, String raw) throws ToolException {
+    static String repoRelPath(Repository repo, ToolContext ctx, String raw) throws ToolException {
         if (repo.isBare()) {
             throw new ToolException("a bare repository has no work-tree paths to match");
         }
@@ -556,7 +662,7 @@ public final class GitTool implements Tool {
         return new PersonIdent(name.trim(), email.trim());
     }
 
-    private static String branchLabel(Repository repo) {
+    static String branchLabel(Repository repo) {
         try {
             String branch = repo.getBranch();
             if (branch != null && !branch.isBlank() && !ObjectId.isId(branch)) {
@@ -607,8 +713,8 @@ public final class GitTool implements Tool {
     /// host: the panel writes as root while child processes (a Bash `git`)
     /// run as uid 1000, and a root-owned loose object directory would lock
     /// them out. Bounded to files touched by this call.
-    private static void handOver(ToolContext ctx, Repository repo, long sinceMillis) {
-        Path gitDir = repo.getDirectory().toPath().toAbsolutePath().normalize();
+    static void handOver(Path gitDirPath, ToolContext ctx, long sinceMillis) {
+        Path gitDir = gitDirPath.toAbsolutePath().normalize();
         try (var stream = Files.walk(gitDir, 8)) {
             int handed = 0;
             for (Path path : stream.toList()) {

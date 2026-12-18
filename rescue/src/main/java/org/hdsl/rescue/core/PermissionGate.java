@@ -210,14 +210,14 @@ public final class PermissionGate {
             }
         }
         if ("Git".equals(name)) {
-            // Same rule as the shell: naming a secret path is blocked in every
-            // mode. Staging the whole repository (no path named) stays allowed.
-            if ("add".equals(GitPolicy.actionOf(args))) {
-                for (String raw : gitPaths(args)) {
-                    String secret = secretPath(raw);
-                    if (secret != null) {
-                        return "access to '" + raw + "' is blocked: it names a secret or panel-private file";
-                    }
+            // Same rule as the shell and the file tools: naming a secret path is
+            // blocked in every mode — `diff`/`log` on it would read its content,
+            // `add` would commit it. Calls that name no path (whole repository)
+            // stay allowed.
+            for (String raw : gitPaths(args)) {
+                String secret = secretPath(raw);
+                if (secret != null) {
+                    return "access to '" + raw + "' is blocked: it names a secret or panel-private file";
                 }
             }
         }

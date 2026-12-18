@@ -28,9 +28,10 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/// The in-process `Git` tool: pure-Java JGit, so an environment with no `git`
-/// executable can still read, stage, commit, branch and push. Every test here
-/// runs against a real repository — none of it shells out to `git`.
+/// The `Git` tool: the system `git` executable when the host has one, the
+/// panel's built-in pure-Java JGit when it does not (trimmed container /
+/// BusyBox). Every test runs against a real repository, and the JGit backend
+/// is exercised explicitly so the fallback never depends on the test machine.
 class GitToolTest {
 
     @TempDir
@@ -38,6 +39,19 @@ class GitToolTest {
 
     private ToolContext ctx() {
         return new DefaultToolContext(workspace, () -> false);
+    }
+
+    /// A context whose `wrapCommand` redirects every child process to a path
+    /// that does not exist — a host with no usable `git` at all.
+    private ToolContext noSystemGitCtx() {
+        return new DefaultToolContext(workspace, () -> false, null,
+                argv -> java.util.List.of("/nonexistent/git-for-test"), env -> {
+        });
+    }
+
+    private static void skipWithoutSystemGit(ToolContext ctx) {
+        SystemGit.Found found = SystemGit.probe(ctx);
+        org.junit.jupiter.api.Assumptions.assumeTrue(found != null, "no system git on this machine");
     }
 
     private static JsonObject args(String... kv) {
@@ -253,5 +267,112 @@ class GitToolTest {
     void unknownActionIsRejected() {
         ToolException error = assertThrows(ToolException.class, () -> run(args("action", "rebase")));
         assertTrue(error.getMessage().contains("status"), error.getMessage());
+    }
+
+    // ---------------------------------------------------------------- backends
+
+    /// `which` reports both backends and which one this call would use, so the
+    /// agent never has to guess whether the host has a real git.
+    @Test
+    void whichReportsSystemGitAndJGit() throws Exception {
+        String out = run(args("action", "which"));
+        assertTrue(out.contains("JGit:"), out);
+        assertTrue(out.contains("system git:"), out);
+        assertTrue(out.contains("this call's backend:"), out);
+        assertFalse(out.contains("[backend:"), "which reports instead of running: " + out);
+        String forced = run(args("action", "which", "backend", "jgit"));
+        assertTrue(forced.contains("JGit（backend=jgit 强制）"), forced);
+    }
+
+    /// The built-in JGit backend still does the whole flow on its own — that is
+    /// the fallback for a machine with no git at all.
+    @Test
+    void forcedJgitBackendDoesTheWholeFlowAndSaysSo() throws Exception {
+        String init = run(args("action", "init", "backend", "jgit"));
+        assertTrue(init.contains("initialized"), init);
+        assertTrue(init.contains("[backend: JGit"), init);
+        Files.writeString(workspace.resolve("a.txt"), "one\n");
+        String staged = run(args("action", "add", "backend", "jgit"));
+        assertTrue(staged.contains("A a.txt"), staged);
+        assertTrue(staged.contains("[backend: JGit"), staged);
+        String committed = run(commitArgs("jgit commit", "backend", "jgit"));
+        assertTrue(committed.contains("commit "), committed);
+        assertTrue(committed.contains("[backend: JGit"), committed);
+        assertTrue(run(args("action", "status", "backend", "jgit")).contains("working tree clean"));
+        assertTrue(run(args("action", "log", "backend", "jgit")).contains("jgit commit"));
+        assertTrue(run(args("action", "branch", "backend", "jgit")).contains("* main"));
+    }
+
+    /// auto: when no system git can be started, the tool falls back to JGit and
+    /// says so in its trailer instead of failing the call.
+    @Test
+    void autoFallsBackToJgitWhenSystemGitCannotStart() throws Exception {
+        SystemGit.clearProbeCache();
+        try {
+            ToolContext ctx = noSystemGitCtx();
+            GitTool tool = new GitTool();
+            String init = tool.execute(args("action", "init"), ctx);
+            assertTrue(init.contains("[backend: JGit"), init);
+            assertTrue(init.contains("未找到可用的系统 git"), init);
+            Files.writeString(workspace.resolve("a.txt"), "one\n");
+            String committed = tool.execute(commitArgs("fallback commit", "add_all", "true"), ctx);
+            assertTrue(committed.contains("commit "), committed);
+            assertTrue(committed.contains("未找到可用的系统 git"), committed);
+            String which = tool.execute(args("action", "which"), ctx);
+            assertTrue(which.contains("system git: 不可用"), which);
+            assertTrue(which.contains("回退到内置 JGit"), which);
+        } finally {
+            SystemGit.clearProbeCache();
+        }
+    }
+
+    /// backend=system never silently downgrades: no runnable git is an error,
+    /// while `which` only reports the situation.
+    @Test
+    void forcedSystemBackendRefusesWhenNoGitCanBeStarted() throws Exception {
+        SystemGit.clearProbeCache();
+        try {
+            ToolContext ctx = noSystemGitCtx();
+            GitTool tool = new GitTool();
+            String which = tool.execute(args("action", "which", "backend", "system"), ctx);
+            assertTrue(which.contains("无法使用"), which);
+            ToolException error = assertThrows(ToolException.class,
+                    () -> tool.execute(args("action", "status", "backend", "system"), ctx));
+            assertTrue(error.getMessage().contains("no runnable git"), error.getMessage());
+        } finally {
+            SystemGit.clearProbeCache();
+        }
+    }
+
+    /// The two backends must be interchangeable for the agent: a repository
+    /// created and committed through one reads the same through the other.
+    @Test
+    void systemAndJgitBackendsAgreeOnStatusLogAndDiff() throws Exception {
+        SystemGit.clearProbeCache();
+        try {
+            ToolContext ctx = ctx();
+            skipWithoutSystemGit(ctx);
+            GitTool tool = new GitTool();
+            tool.execute(args("action", "init", "backend", "system"), ctx);
+            Files.writeString(workspace.resolve("a.txt"), "one\n");
+            tool.execute(commitArgs("first commit", "add_all", "true", "backend", "system"), ctx);
+            Files.writeString(workspace.resolve("a.txt"), "one\ntwo\n");
+
+            String statusSystem = tool.execute(args("action", "status", "backend", "system"), ctx);
+            String statusJgit = tool.execute(args("action", "status", "backend", "jgit"), ctx);
+            assertTrue(statusSystem.contains("[backend: system git"), statusSystem);
+            assertTrue(statusJgit.contains("[backend: JGit"), statusJgit);
+            for (String expected : new String[]{"branch: main", "unstaged (working tree vs index):",
+                    "M a.txt"}) {
+                assertTrue(statusSystem.contains(expected), statusSystem);
+                assertTrue(statusJgit.contains(expected), statusJgit);
+            }
+            assertTrue(tool.execute(args("action", "log", "backend", "system"), ctx).contains("first commit"));
+            assertTrue(tool.execute(args("action", "log", "backend", "jgit"), ctx).contains("first commit"));
+            assertTrue(tool.execute(args("action", "diff", "backend", "system"), ctx).contains("+two"));
+            assertTrue(tool.execute(args("action", "diff", "backend", "jgit"), ctx).contains("+two"));
+        } finally {
+            SystemGit.clearProbeCache();
+        }
     }
 }

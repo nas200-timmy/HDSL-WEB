@@ -291,9 +291,14 @@ class PermissionGateTest {
         assertEquals(Decision.DENY, yolo.decide(git, args("action", "add", "path", "server.yaml")));
         assertEquals(Decision.DENY, yolo.decide(git, args("action", "add", "path", "auth/users.json")));
         assertNotNull(yolo.refusalReason(git, args("action", "add", "path", "server.yaml")));
+        // diff/log on a secret path would read its content, so they are blocked
+        // by the same rule as Read and `cat` — not only `add`.
+        assertEquals(Decision.DENY, yolo.decide(git, args("action", "diff", "path", "server.yaml")));
+        assertEquals(Decision.DENY, yolo.decide(git, args("action", "log", "path", "config/.env")));
         // Staging the whole repository names no path, so it stays allowed.
         assertEquals(Decision.ALLOW, yolo.decide(git, args("action", "add")));
         // Commit itself is not a path read.
         assertEquals(Decision.ALLOW, yolo.decide(git, args("action", "commit")));
+        assertEquals(Decision.ALLOW, yolo.decide(git, args("action", "which")));
     }
 }
