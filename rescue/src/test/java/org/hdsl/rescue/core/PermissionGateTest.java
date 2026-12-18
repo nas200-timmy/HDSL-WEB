@@ -105,6 +105,50 @@ class PermissionGateTest {
     }
 
     @Test
+    void recursiveRmIsBlockedOnlyForWholeTreeTargets() {
+        PermissionGate gate = new PermissionGate(PermissionMode.YOLO, Set.of(), null, 0);
+        // A subdirectory under /data is an ordinary mutation, not a self-destruct.
+        assertEquals(Decision.ALLOW, gate.decide(commandTool(), args("command", "rm -rf /data/kimi-code")));
+        assertEquals(Decision.ALLOW, gate.decide(commandTool(), args("command", "rm -rf build")));
+        // Whole-tree targets stay blocked in every mode.
+        assertEquals(Decision.DENY, gate.decide(commandTool(), args("command", "rm -rf /")));
+        assertEquals(Decision.DENY, gate.decide(commandTool(), args("command", "rm -rf /*")));
+        assertEquals(Decision.DENY, gate.decide(commandTool(), args("command", "rm -rf ~")));
+        assertEquals(Decision.DENY, gate.decide(commandTool(), args("command", "rm -rf /data")));
+        assertEquals(Decision.DENY, gate.decide(commandTool(), args("command", "rm -rf /data/")));
+        assertEquals(Decision.DENY, gate.decide(commandTool(), args("command", "rm -rf /data/*")));
+        assertEquals(Decision.DENY, gate.decide(commandTool(), args("command", "cd / && rm -rf /app")));
+        assertEquals(Decision.DENY, gate.decide(commandTool(), args("command", "rm -r -f /etc")));
+    }
+
+    @Test
+    void readingTheRunningJarIsAllowedButWritingItIsBlocked() {
+        PermissionGate gate = new PermissionGate(PermissionMode.YOLO, Set.of(),
+                Path.of("/app/hdsl-web.jar"), 0);
+        assertEquals(Decision.ALLOW, gate.decide(commandTool(),
+                args("command", "stat -c '%y %s' /app/hdsl-web.jar 2>&1 | head")));
+        assertEquals(Decision.ALLOW, gate.decide(commandTool(),
+                args("command", "unzip -l /app/hdsl-web.jar 2>/dev/null | grep -i rescue")));
+        assertEquals(Decision.ALLOW, gate.decide(commandTool(),
+                args("command", "sha256sum /app/hdsl-web.jar")));
+        assertEquals(Decision.DENY, gate.decide(commandTool(),
+                args("command", "echo bad > /app/hdsl-web.jar")));
+        assertEquals(Decision.DENY, gate.decide(commandTool(),
+                args("command", "rm -f /app/hdsl-web.jar")));
+        assertEquals(Decision.DENY, gate.decide(commandTool(),
+                args("command", "cp /tmp/x.jar /app/hdsl-web.jar")));
+        assertEquals(Decision.DENY, gate.decide(commandTool(),
+                args("command", "mv /tmp/x.jar /app/hdsl-web.jar")));
+    }
+
+    @Test
+    void mentioningShutdownInAnArgumentIsNotABlock() {
+        PermissionGate gate = new PermissionGate(PermissionMode.YOLO, Set.of(), null, 0);
+        assertEquals(Decision.ALLOW, gate.decide(commandTool(), args("command", "grep -rn shutdown src")));
+        assertEquals(Decision.DENY, gate.decide(commandTool(), args("command", "shutdown -h now")));
+    }
+
+    @Test
     void killingThePanelProcessIsHardBlocked() {
         PermissionGate gate = new PermissionGate(PermissionMode.YOLO, Set.of(), null, 4321);
         assertEquals(Decision.DENY, gate.decide(commandTool(), args("command", "kill -9 4321")));

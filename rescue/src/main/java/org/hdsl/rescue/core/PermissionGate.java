@@ -41,11 +41,21 @@ public final class PermissionGate {
             "/auth", "/certs", "/etc/shadow", "/etc/passwd", "/etc/sudoers",
             "chpasswd");
 
-    /// Command fragments that are refused regardless of mode.
-    private static final List<String> DESTRUCTIVE_COMMANDS = List.of(
-            "rm -rf /", "rm -rf /*", "rm -rf ~", "rm -rf /data", "rm -rf /app",
-            "rm -rf /data/", "rm -rf /app/", ":(){ :|:&", "mkfs",
-            "dd if=", "shutdown", "poweroff", "halt", "> /dev/sda");
+    /// Command fragments that are refused regardless of mode. `rm -rf` targets
+    /// are handled by [destructiveRmTarget] instead of a substring list: a
+    /// plain `contains("rm -rf /data")` also matches the perfectly ordinary
+    /// `rm -rf /data/kimi-code`.
+    private static final List<String> DESTRUCTIVE_FRAGMENTS = List.of(
+            ":(){ :|:&", "mkfs", "dd if=", "> /dev/sda");
+
+    /// Programs that power the machine off; matched as the program of a
+    /// command segment so that `grep shutdown notes.md` is not blocked.
+    private static final Set<String> SHUTDOWN_PROGRAMS = Set.of(
+            "shutdown", "poweroff", "halt", "reboot");
+
+    /// Redirections that discard output or duplicate a descriptor — not writes.
+    private static final java.util.regex.Pattern SAFE_REDIRECT = java.util.regex.Pattern.compile(
+            "\\d?>&\\d|\\d?>>?\\s*/dev/(?:null|stdout|stderr|tty)\\b|&>\\s*/dev/null\\b");
 
     private volatile PermissionMode mode;
     private final Set<String> elevatedScopes;
@@ -269,10 +279,22 @@ public final class PermissionGate {
             return null;
         }
         String lower = command.toLowerCase(Locale.ROOT);
-        for (String destructive : DESTRUCTIVE_COMMANDS) {
-            if (lower.contains(destructive)) {
-                return "command is blocked as self-destructive: " + destructive;
+        for (String fragment : DESTRUCTIVE_FRAGMENTS) {
+            if (lower.contains(fragment)) {
+                return "command is blocked as self-destructive: " + fragment;
             }
+        }
+        // Shutdown-style programs are matched as the program of a command
+        // segment, so a mere mention (grep shutdown notes.md) is not blocked.
+        for (String segment : ShellPolicy.splitSegments(command)) {
+            String program = ShellPolicy.programOf(segment).toLowerCase(Locale.ROOT);
+            if (SHUTDOWN_PROGRAMS.contains(program)) {
+                return "command is blocked as self-destructive: " + program;
+            }
+        }
+        String rmTarget = destructiveRmTarget(command);
+        if (rmTarget != null) {
+            return "command is blocked as self-destructive: removing " + rmTarget;
         }
         // Refuse to signal the panel's own process (killing it kills the agent),
         // whether by PID, by its jar name, or by pkill java.
@@ -298,17 +320,139 @@ public final class PermissionGate {
         if (lower.matches("(?s).*(^|[\\s/'\"])\\.env(\\s|$|['\"/=]).*")) {
             return "command is blocked: it references .env";
         }
-        // The running jar must never be replaced or truncated, even in YOLO.
-        if (lower.contains("hdsl-web.jar") || (panelJarPath != null
-                && lower.contains(panelJarPath.getFileName().toString().toLowerCase(Locale.ROOT)))) {
-            boolean writes = lower.contains(">") || lower.contains("rm ")
-                    || lower.contains("mv ") || lower.contains("cp ") || lower.contains("tee")
-                    || lower.contains("truncate") || lower.contains("dd ") || lower.contains("chmod");
-            if (writes) {
-                return "command is blocked: it would modify or remove the panel's running jar";
+        // The running jar must never be replaced or truncated, even in YOLO —
+        // but reading it (`stat`, `unzip -l`, `sha256sum`, even with `2>&1`
+        // or `2>/dev/null`) is a diagnosis we want the agent to be able to run.
+        if (mentionsPanelJar(lower) && writesPanelJar(command, lower)) {
+            return "command is blocked: it would modify or remove the panel's running jar";
+        }
+        return null;
+    }
+
+    /// The target of a recursive `rm` that would wipe the root, `$HOME`, or a
+    /// whole top-level directory (`/data`, `/app`, `/etc`, `/data/*`), or null
+    /// when the command has no such invocation. Subdirectories such as
+    /// `/data/kimi-code` are ordinary mutations that go through approval.
+    static @Nullable String destructiveRmTarget(@Nullable String command) {
+        if (command == null || command.isBlank()) {
+            return null;
+        }
+        for (String segment : ShellPolicy.splitSegments(command)) {
+            String[] tokens = segment.trim().split("\\s+");
+            int i = 0;
+            while (i < tokens.length - 1 && isWrapperToken(tokens[i])) {
+                i++;
+            }
+            if (i >= tokens.length) {
+                continue;
+            }
+            String program = tokens[i];
+            int slash = Math.max(program.lastIndexOf('/'), program.lastIndexOf('\\'));
+            if (slash >= 0 && slash < program.length() - 1) {
+                program = program.substring(slash + 1);
+            }
+            if (!"rm".equals(program)) {
+                continue;
+            }
+            boolean recursive = false;
+            List<String> targets = new java.util.ArrayList<>();
+            for (int j = i + 1; j < tokens.length; j++) {
+                String token = tokens[j];
+                if (token.startsWith("--")) {
+                    if (token.equals("--recursive")) {
+                        recursive = true;
+                    }
+                    continue;
+                }
+                if (token.startsWith("-") && token.length() > 1) {
+                    if (token.indexOf('r') >= 0 || token.indexOf('R') >= 0) {
+                        recursive = true;
+                    }
+                    continue;
+                }
+                targets.add(token.replaceAll("^['\"]|['\"]$", ""));
+            }
+            if (!recursive) {
+                continue;
+            }
+            for (String raw : targets) {
+                if (isRootLikeTarget(raw)) {
+                    return raw;
+                }
             }
         }
         return null;
+    }
+
+    private static boolean isWrapperToken(String token) {
+        return "sudo".equals(token) || "env".equals(token)
+                || "command".equals(token) || "nice".equals(token)
+                || token.matches("^[A-Za-z_][A-Za-z0-9_]*=.*");
+    }
+
+    private static boolean isRootLikeTarget(String raw) {
+        String target = raw.replaceAll("/+$", "");
+        if (target.isEmpty() && raw.startsWith("/")) {
+            target = "/";
+        }
+        if (target.equals("/") || target.equals("/*") || target.equals("~") || target.equals("~/*")
+                || target.equals("$HOME") || target.equals("${HOME}")) {
+            return true;
+        }
+        // A whole top-level directory, or everything inside it.
+        if (target.matches("^/[^/]+$") || target.matches("^/[^/]+/\\*$")) {
+            return true;
+        }
+        // Windows drive root (C:\, C:/, C:\*).
+        return target.matches("(?i)^[a-z]:[\\\\/]?$") || target.matches("(?i)^[a-z]:[\\\\/]\\*$");
+    }
+
+    private boolean mentionsPanelJar(String lower) {
+        if (lower.contains("hdsl-web.jar")) {
+            return true;
+        }
+        if (panelJarPath == null) {
+            return false;
+        }
+        String name = panelJarPath.getFileName().toString().toLowerCase(Locale.ROOT);
+        return !name.isBlank() && lower.contains(name);
+    }
+
+    /// Whether a command naming the running jar would actually write it: a
+    /// real redirection (not `2>&1` / `>/dev/null`), or a writing program.
+    private static boolean writesPanelJar(String command, String lower) {
+        String cleaned = SAFE_REDIRECT.matcher(lower).replaceAll(" ");
+        if (cleaned.contains(">")) {
+            return true;
+        }
+        for (String segment : ShellPolicy.splitSegments(command)) {
+            String program = ShellPolicy.programOf(segment).toLowerCase(Locale.ROOT);
+            switch (program) {
+                case "rm", "mv", "cp", "tee", "truncate", "dd", "chmod", "chown", "chgrp",
+                     "ln", "install", "rsync", "patch", "touch", "jar" -> {
+                    return true;
+                }
+                case "sed" -> {
+                    if (segment.matches("(?s).*\\s-[a-zA-Z]*i.*")) {
+                        return true;
+                    }
+                }
+                case "perl" -> {
+                    if (segment.matches("(?s).*\\s-[a-zA-Z]*i.*")) {
+                        return true;
+                    }
+                }
+                case "unzip" -> {
+                    // `unzip -l/-t/-v/-p` only inspects the archive.
+                    if (!segment.matches("(?s).*\\s-(l|t|v|p|Z)(\\s|$).*")) {
+                        return true;
+                    }
+                }
+                default -> {
+                }
+            }
+        }
+        return false;
     }
 
     /// The developer scope a tool requires, or null for an ungated tool.

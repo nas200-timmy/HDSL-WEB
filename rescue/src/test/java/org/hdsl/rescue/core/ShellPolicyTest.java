@@ -37,6 +37,32 @@ class ShellPolicyTest {
     }
 
     @Test
+    void scopeKeyCoversEveryProgramInACompoundCommand() {
+        JsonObject args = new JsonObject();
+        // `cd` is not the approved program: one approval of `cd ... && grep` must
+        // not auto-approve every future `cd ... && ...` line.
+        args.addProperty("command", "cd /data/HDSL-WEB && grep -rn foo src | head -20");
+        assertEquals("Bash:grep+head", ShellPolicy.scopeKey("Bash", args));
+        args.addProperty("command", "cd /data && rm -rf build");
+        assertEquals("Bash:rm", ShellPolicy.scopeKey("Bash", args));
+        args.addProperty("command", "cd /data/HDSL-WEB");
+        assertEquals("Bash:cd", ShellPolicy.scopeKey("Bash", args));
+    }
+
+    @Test
+    void compoundReadOnlyCommandsAreRecognised() {
+        assertTrue(ShellPolicy.isReadOnlyCommand("cd /data/HDSL-WEB && grep -rn foo src | head -20"));
+        assertTrue(ShellPolicy.isReadOnlyCommand("git diff --stat | head"));
+        assertTrue(ShellPolicy.isReadOnlyCommand("cat file.txt 2>/dev/null"));
+        assertTrue(ShellPolicy.isReadOnlyCommand("stat -c '%y' /app/x.jar 2>&1 | head"));
+        assertTrue(ShellPolicy.isReadOnlyCommand("unzip -l x.jar"));
+        assertFalse(ShellPolicy.isReadOnlyCommand("cd /data && rm -rf build"));
+        assertFalse(ShellPolicy.isReadOnlyCommand("ls && touch x"));
+        assertFalse(ShellPolicy.isReadOnlyCommand("echo x > out.txt"));
+        assertFalse(ShellPolicy.isReadOnlyCommand("unzip x.zip -d /tmp/out"));
+    }
+
+    @Test
     void sensitiveCommandsNeedApprovalButPlainOnesDoNot() {
         assertTrue(ShellPolicy.isSensitive("rm -rf build"));
         assertTrue(ShellPolicy.isSensitive("git push origin main"));

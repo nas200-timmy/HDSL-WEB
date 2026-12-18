@@ -34,17 +34,82 @@ public final class ShellPolicy {
     }
 
     /// Free-approval granularity for a call: shell calls are keyed by the
-    /// program they run (so approving `cat` does not approve `rm`); other tools
-    /// are keyed by their name.
+    /// programs they run (so approving `cat` does not approve `rm`, and a
+    /// compound `cd x && grep ...` is keyed by `grep`, not by `cd`); other
+    /// tools are keyed by their name.
     public static String scopeKey(@Nullable String toolName, @Nullable JsonObject args) {
         String name = toolName == null ? "" : toolName;
         if ("Bash".equals(name)) {
             String command = args != null && args.has("command") && args.get("command").isJsonPrimitive()
                     ? args.get("command").getAsString() : "";
-            String program = programOf(command);
-            return "Bash:" + (program.isBlank() ? "?" : program);
+            String programs = programSetOf(command);
+            return "Bash:" + (programs.isBlank() ? "?" : programs);
         }
         return name;
+    }
+
+    /// Every program a shell line runs, in order and de-duplicated, joined with
+    /// `+` (e.g. `cd /data && grep x f | head` → `grep+head`). `cd` is dropped
+    /// because keying on it would let one approval cover every `cd ... && ...`
+    /// command; a line that only changes directory keeps `cd`.
+    public static String programSetOf(@Nullable String command) {
+        if (command == null || command.isBlank()) {
+            return "";
+        }
+        java.util.LinkedHashSet<String> programs = new java.util.LinkedHashSet<>();
+        for (String segment : splitSegments(command)) {
+            String program = programOf(segment);
+            if (program.isBlank() || "cd".equals(program)) {
+                continue;
+            }
+            programs.add(program);
+        }
+        if (programs.isEmpty()) {
+            return programOf(command);
+        }
+        return String.join("+", programs);
+    }
+
+    /// Splits a shell line into the simple commands it composes, honouring
+    /// single/double quotes so a `;` or `|` inside a quoted argument does not
+    /// split the command.
+    static List<String> splitSegments(@Nullable String command) {
+        List<String> out = new ArrayList<>();
+        if (command == null || command.isBlank()) {
+            return out;
+        }
+        StringBuilder current = new StringBuilder();
+        char quote = 0;
+        for (int i = 0; i < command.length(); i++) {
+            char c = command.charAt(i);
+            if (quote != 0) {
+                current.append(c);
+                if (c == quote) {
+                    quote = 0;
+                }
+                continue;
+            }
+            if (c == '\'' || c == '"') {
+                quote = c;
+                current.append(c);
+                continue;
+            }
+            boolean separator = c == ';' || c == '\n' || c == '|'
+                    || (c == '&' && (i + 1 >= command.length() || command.charAt(i + 1) != '>'));
+            if (separator) {
+                out.add(current.toString());
+                current.setLength(0);
+                // Skip the second half of && / || so it does not become an empty segment.
+                if ((c == '&' || c == '|') && i + 1 < command.length()
+                        && command.charAt(i + 1) == c) {
+                    i++;
+                }
+                continue;
+            }
+            current.append(c);
+        }
+        out.add(current.toString());
+        return out;
     }
 
     /// The command's program name, skipping wrappers like `sudo`/`env`/`nice`
@@ -150,29 +215,54 @@ public final class ShellPolicy {
             "ls", "pwd", "cat", "head", "tail", "wc", "stat", "file", "du", "df",
             "free", "uptime", "hostname", "uname", "id", "whoami", "which", "readlink",
             "realpath", "basename", "dirname", "nl", "diff", "cmp", "date", "ps",
-            "grep", "rg", "egrep", "fgrep", "find", "git", "sed", "sort", "cut");
+            "grep", "rg", "egrep", "fgrep", "find", "git", "sed", "sort", "cut",
+            "cd", "echo", "printf", "printenv", "unzip", "sha256sum", "md5sum");
 
     private static final java.util.Set<String> READ_ONLY_GIT = java.util.Set.of(
             "status", "diff", "log", "show", "rev-parse", "describe", "blame", "ls-files",
             "branch", "tag", "remote");
 
+    /// Redirections that discard output or duplicate a descriptor (`2>&1`,
+    /// `>/dev/null`, `&>/dev/null`). They are not writes, so they do not stop
+    /// a command from counting as read-only.
+    private static final Pattern SAFE_REDIRECT = Pattern.compile(
+            "\\d?>&\\d|\\d?>>?\\s*/dev/(?:null|stdout|stderr|tty)\\b|&>\\s*/dev/null\\b");
+
     /// Conservative read-only command check used by plan mode and by the
     /// permission gate so simple inspection commands (ls/cat/git status) do not
-    /// need approval in "always ask"/plan mode. Anything with shell composition,
-    /// redirection, substitution, or a mutating flag is treated as not read-only.
+    /// need approval in "always ask"/plan mode. A compound line (`cd x && grep
+    /// ... | head`) is read-only when every part is; `2>&1` / `>/dev/null`
+    /// redirections are allowed because they do not write a file. Anything with
+    /// output redirection to a file, substitution, background `&`, or a
+    /// mutating flag is treated as not read-only.
     public static boolean isReadOnlyCommand(@Nullable String command) {
         if (command == null) return false;
         String c = command.trim();
         if (c.isEmpty()) return false;
-        for (String bad : List.of(";", "\n", "\r", "|", "&", ">", "<", "`", "$", "(", ")", "{", "}")) {
+        for (String bad : List.of("`", "$", "(", ")", "{", "}", "<", "\r")) {
             if (c.contains(bad)) return false;
         }
-        String[] tokens = c.split("\\s+");
+        String cleaned = SAFE_REDIRECT.matcher(c).replaceAll(" ");
+        if (cleaned.contains(">") || cleaned.contains("&>")) return false;
+        boolean any = false;
+        for (String segment : splitSegments(cleaned)) {
+            String seg = segment.trim();
+            if (seg.isEmpty()) continue;
+            // A lone `&` backgrounds the command; treat it as a mutation.
+            if (seg.contains("&")) return false;
+            if (!isReadOnlySegment(seg)) return false;
+            any = true;
+        }
+        return any;
+    }
+
+    private static boolean isReadOnlySegment(String segment) {
+        String[] tokens = segment.split("\\s+");
         if (tokens.length == 0) return false;
         for (String token : tokens) {
             if (token.equals("sudo") || token.equals("su") || token.equals("doas")) return false;
         }
-        String program = programOf(c).toLowerCase(Locale.ROOT);
+        String program = programOf(segment).toLowerCase(Locale.ROOT);
         if (!READ_ONLY_PROGRAMS.contains(program)) return false;
         // Collect arguments after the program token.
         int progIndex = 0;
@@ -234,7 +324,7 @@ public final class ShellPolicy {
             }
             case "sort" -> {
                 for (String arg : args) {
-                    if (arg.equals("-o") || arg.startsWith("--output") || arg.startsWith("-o")) return false;
+                    if (arg.equals("-o") || arg.startsWith("--output")) return false;
                 }
             }
             case "date" -> {
@@ -244,6 +334,18 @@ public final class ShellPolicy {
             }
             case "hostname" -> {
                 if (!args.isEmpty() && !args.get(0).startsWith("-")) return false;
+            }
+            case "unzip" -> {
+                // Listing / testing is read-only; extracting writes files.
+                boolean listing = false;
+                for (String arg : args) {
+                    if (arg.equals("-l") || arg.equals("-t") || arg.equals("-v")
+                            || arg.equals("-p") || arg.equals("-Z") || arg.equals("--list")) {
+                        listing = true;
+                    }
+                    if (arg.equals("-d") || arg.equals("-o")) return false;
+                }
+                if (!listing) return false;
             }
             default -> { }
         }
