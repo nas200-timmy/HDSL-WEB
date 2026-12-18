@@ -397,6 +397,8 @@ export function RescueWorkbench() {
           if (event.name) {
             setChatItems((prev) => appendToLiveAssistant(prev,
               (entries) => prepareTimelineTool(entries, event.name!)));
+            // 上一步（思考/正文）在这一帧自动折起，内容变矮；贴回底部别让视口停在半空。
+            scrollBottom();
           }
           break;
         case "tool_call": {
@@ -528,6 +530,8 @@ export function RescueWorkbench() {
               ? { ...item, entries: dropUnstartedTools(item.entries), live: false }
               : item))
             .filter((item) => !(item.role === "assistant" && item.entries.length === 0)));
+          // 本轮结束，最后一块思考/工具组折起；仍停在底部。
+          scrollBottom();
           break;
         case "notice":
           if (event.message) {

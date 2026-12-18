@@ -1843,8 +1843,17 @@
   color: var(--monet-on-surface);
 }
 
+/* 正在思考时这块里放的是「转圈 + 思考中…」，转圈要跟着文字基线居中。 */
 .studio-think-chars {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   opacity: 0.65;
+}
+
+/* 当前这一步还在想：标题行跟着主色走，配合转圈让人一眼看出模型没卡死。 */
+.studio-think.is-live .studio-think-head {
+  color: var(--monet-primary);
 }
 
 .studio-think-body {

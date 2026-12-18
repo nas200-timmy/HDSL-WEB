@@ -132,6 +132,7 @@ export function AssistantTimeline({
             key={`g${index}`}
             items={block.items}
             labelOf={labelOf}
+            live={live && isLast}
             autoOpen={live && isLast && block.items.some((item) => item.pending)}
           />
         );
@@ -155,21 +156,28 @@ function runningTool(entries: TimelineEntry[]): ToolEntry | null {
   return null;
 }
 
-/// autoOpen 变 true 过一次就锁存：别在用户看着的时候自己折回去——那一下内容高度
-/// 骤变（思考全文、搜索结果动辄上千 px），滚动位置会被顶得上下拉扯。手动点过就以
-/// 手动为准。
-function useLatchedOpen(autoOpen: boolean): [boolean, () => void] {
+/// 自动展开只在「这一步还在跑（live）」期间成立：下一步一来（思考→正文/工具、工具组
+/// →下一步）或本轮结束，live 一落回 false 就同帧折回默认折叠——和面板聊天 Timeline
+/// 的「锁存只在这一轮内生效」同一套语义，让人一眼看出模型还在动、没卡死，也不至于整
+/// 屏都是展开的长思考。手动点过就以手动为准。
+///
+/// @param autoOpen 这一步是否值得自动展开（思考：是；工具组：组里还有 pending 的调用）
+/// @param live     这一步是不是当前正在跑的最后一步
+function useLiveOpen(autoOpen: boolean, live: boolean): [boolean, () => void] {
   const [manual, setManual] = useState<boolean | null>(null);
-  const [latched, setLatched] = useState(false);
+  // 本轮内展开过就记一笔：工具组跑完后到下一步开始之前保持可见，别刚跑完就折。
+  const [seen, setSeen] = useState(false);
   // 派生状态：prop 变化时在 render 阶段同步一次（React 认可的写法），立即重渲染。
-  if (autoOpen && !latched) setLatched(true);
-  const open = manual ?? (autoOpen || latched);
+  if (live && autoOpen && !seen) setSeen(true);
+  if (!live && seen) setSeen(false);
+  const open = manual ?? (live && (autoOpen || seen));
   return [open, () => setManual(!open)];
 }
 
-/// 思考过程：流式时自动展开并滚到底，之后保持展开；手动点过就以手动为准。
+/// 思考过程：是当前这一步时自动展开并滚到底；下一步开始（或本轮结束）自动折起。
+/// 手动点过就以手动为准。
 function ThinkingBlock({ text, live }: { text: string; live: boolean }) {
-  const [open, toggle] = useLatchedOpen(live);
+  const [open, toggle] = useLiveOpen(live, live);
   const bodyRef = useRef<HTMLDivElement | null>(null);
 
   // 流式时跟着滚到底，否则只能看到开头几行、以为它停住了。
@@ -180,7 +188,7 @@ function ThinkingBlock({ text, live }: { text: string; live: boolean }) {
   }, [text, open, live]);
 
   return (
-    <div className={`studio-think${open ? " is-open" : ""}`}>
+    <div className={`studio-think${open ? " is-open" : ""}${live ? " is-live" : ""}`}>
       <button
         type="button"
         className="studio-think-head"
@@ -189,7 +197,9 @@ function ThinkingBlock({ text, live }: { text: string; live: boolean }) {
         <span className="studio-toolgroup-chevron" aria-hidden="true">{open ? "▾" : "▸"}</span>
         <span className="studio-think-bulb" aria-hidden="true">💡</span>
         <span>思考过程</span>
-        <span className="studio-think-chars">{text.length} 字</span>
+        {live
+          ? <span className="studio-think-chars"><span className="studio-timeline-spinner" aria-hidden="true" />思考中…</span>
+          : <span className="studio-think-chars">{text.length} 字</span>}
       </button>
       {open && <div className="studio-think-body" ref={bodyRef}>{text}</div>}
     </div>
@@ -197,14 +207,16 @@ function ThinkingBlock({ text, live }: { text: string; live: boolean }) {
 }
 
 function ToolGroup({
-  items, labelOf, autoOpen,
+  items, labelOf, live, autoOpen,
 }: {
   items: ToolEntry[];
   labelOf: (name: string) => string;
+  /** 这组是当前正在跑的最后一步：下一步开始就折起。 */
+  live: boolean;
   /** 这轮还在跑且组里有 pending：自动展开。手动点过就以手动为准。 */
   autoOpen: boolean;
 }) {
-  const [open, toggle] = useLatchedOpen(autoOpen);
+  const [open, toggle] = useLiveOpen(autoOpen, live);
   const ms = totalMs(items);
   const failed = items.filter((item) => !item.pending && isFailure(item)).length;
   return (
