@@ -45,6 +45,7 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -691,6 +692,9 @@ public final class RescueService {
             // calls this between tool rounds, so the rewrite lands at a step
             // boundary and the base pointer moves with it.
             session.runtime.setContextCompactor(keep -> compactDuringTurn(session, keep, baseSize));
+            // RecallContext: everything an earlier compaction dropped is kept in
+            // the append-only archive so the model can read it back on demand.
+            session.runtime.setContextArchive(archiveFor(session));
             ToolContext context = new DefaultToolContext(ws, session.cancelled::get, session.runtime,
                     argv -> org.jackhuang.hmcl.util.platform.Privileges.asAgent(argv),
                     env -> org.jackhuang.hmcl.util.platform.Privileges.prepareDroppedChildEnvironment(env),
@@ -1518,6 +1522,8 @@ public final class RescueService {
     private void compactDuringTurn(RescueSession session, @Nullable String keep,
                                    java.util.concurrent.atomic.AtomicInteger baseSize) {
         try {
+            LOG.info("Model-initiated compaction of rescue session " + session.id + " at step boundary (keep="
+                    + (keep == null ? 0 : keep.length()) + " chars)");
             doCompact(session, compactionInstruction(keep));
             synchronized (session.history) {
                 baseSize.set(session.history.size());
@@ -1593,12 +1599,6 @@ public final class RescueService {
             throw new IllegalStateException("压缩失败: " + e.getMessage(), e);
         }
         JsonObject ev = event("compaction", "summary", summary);
-        List<Message> kept = new ArrayList<>();
-        kept.add(Message.user("[历史上下文压缩摘要]\n" + summary));
-        kept.add(Message.user(SYSTEM_REMINDER_START
-                + "上下文已压缩：较早对话已由上面的摘要代表，摘要不是实时状态；"
-                + "涉及文件内容、进程、任务或权限时请用工具重新确认，不要凭摘要猜测。\n"
-                + "</system-reminder>"));
         // Keep the latest real user prompt and everything after it (assistant
         // replies, tool rounds, runtime context) instead of cutting a tool pair.
         int keepFrom = -1;
@@ -1614,6 +1614,32 @@ public final class RescueService {
                 && snapshot.get(keepFrom).role() == Message.Role.TOOL) {
             keepFrom--;
         }
+        // Archive what this compaction drops BEFORE rewriting the file: the
+        // summary is lossy, and `RecallContext` lets the model read the dropped
+        // messages back by keyword or index instead of guessing.
+        int archived = 0;
+        if (keepFrom > 0) {
+            for (Message m : snapshot.subList(0, keepFrom)) {
+                try {
+                    store.appendArchive(session.id, m);
+                    archived++;
+                } catch (IOException e) {
+                    LOG.warning("Could not archive a dropped message of session " + session.id
+                            + ": " + e.getMessage());
+                    break;
+                }
+            }
+        }
+        List<Message> kept = new ArrayList<>();
+        kept.add(Message.user("[历史上下文压缩摘要]\n" + summary));
+        kept.add(Message.user(SYSTEM_REMINDER_START
+                + "上下文已压缩：较早对话已由上面的摘要代表，摘要不是实时状态；"
+                + "涉及文件内容、进程、任务或权限时请用工具重新确认，不要凭摘要猜测。"
+                + (archived > 0
+                        ? "被压缩掉的 " + archived + " 条消息原文已归档，需要精确内容时用 RecallContext 工具"
+                        + "按关键字查询或用 from/count 按顺序翻找，不要凭摘要猜测。"
+                        : "")
+                + "\n</system-reminder>"));
         if (keepFrom < snapshot.size()) {
             kept.addAll(snapshot.subList(keepFrom, snapshot.size()));
         }
@@ -1636,8 +1662,55 @@ public final class RescueService {
         } catch (IOException e) {
             LOG.warning("Could not rewrite compacted session " + session.id + ": " + e.getMessage());
         }
+        LOG.info("Compacted rescue session " + session.id + ": " + snapshot.size() + " -> " + kept.size()
+                + " messages, archived " + archived + " for RecallContext");
         fillContextInfo(ev, session);
         broadcast(session, ev);
+    }
+
+    /// The `RecallContext` view over the messages earlier compactions dropped.
+    /// The archive is append-only on disk, so the index a message keeps stays
+    /// stable across compactions and the model can page through it.
+    private SessionRuntime.ContextArchive archiveFor(RescueSession session) {
+        return (query, from, count) -> {
+            List<Message> all;
+            try {
+                all = store.readArchive(session.id);
+            } catch (IOException e) {
+                LOG.warning("Could not read the archive of session " + session.id + ": " + e.getMessage());
+                all = List.of();
+            }
+            String needle = query == null || query.isBlank() ? null : query.toLowerCase(Locale.ROOT);
+            List<SessionRuntime.ArchivedMessage> hits = new ArrayList<>();
+            int total = 0;
+            for (int i = 0; i < all.size(); i++) {
+                Message m = all.get(i);
+                if (needle != null && !archiveMatches(m, needle)) continue;
+                if (total >= from && hits.size() < count) {
+                    hits.add(new SessionRuntime.ArchivedMessage(i, m));
+                }
+                total++;
+            }
+            return new SessionRuntime.ArchivePage(all.size(), total, from, hits);
+        };
+    }
+
+    private static boolean archiveMatches(Message m, String needle) {
+        if (m.content() != null && m.content().toLowerCase(Locale.ROOT).contains(needle)) {
+            return true;
+        }
+        if (m.name() != null && m.name().toLowerCase(Locale.ROOT).contains(needle)) {
+            return true;
+        }
+        for (ToolCall c : m.calls()) {
+            if (c.name().toLowerCase(Locale.ROOT).contains(needle)) {
+                return true;
+            }
+            if (c.argumentsJson() != null && c.argumentsJson().toLowerCase(Locale.ROOT).contains(needle)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static String idOf(RescueSession session) {
@@ -1835,6 +1908,8 @@ public final class RescueService {
             boolean readOnlyAgent = "plan".equals(type) || "explore".equals(type);
             rt.setPlanMode(parent.runtime.planMode() || readOnlyAgent);
             rt.setPlanContent(parent.runtime.planContent());
+            // Sub-agents may read the parent session's compaction archive.
+            rt.setContextArchive(parent.runtime.contextArchive());
             PermissionGate gate = new PermissionGate(parent.mode, parent.activeScopes(),
                     panelJarPath, ProcessHandle.current().pid(), parentWs);
             ToolContext ctx = new DefaultToolContext(parentWs, parent.cancelled::get, rt,
@@ -1899,10 +1974,10 @@ public final class RescueService {
     private ToolRegistry subagentRegistry(String type) {
         ToolRegistry out = new ToolRegistry();
         java.util.Set<String> exploreTools = java.util.Set.of(
-                "Read", "Grep", "Glob", "Bash", "FetchURL", "TaskList", "TaskOutput");
+                "Read", "Grep", "Glob", "Bash", "FetchURL", "TaskList", "TaskOutput", "RecallContext");
         java.util.Set<String> planTools = java.util.Set.of(
                 "Read", "Grep", "Glob", "Bash", "FetchURL", "TodoList", "TaskList", "TaskOutput",
-                "AskUserQuestion", "ExitPlanMode");
+                "AskUserQuestion", "ExitPlanMode", "RecallContext");
         for (var tool : CommonTools.registry().all()) {
             if ("Agent".equals(tool.name())) continue;
             if ("explore".equals(type) && !exploreTools.contains(tool.name())) continue;

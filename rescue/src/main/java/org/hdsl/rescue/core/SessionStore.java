@@ -104,8 +104,35 @@ public final class SessionStore {
         return null;
     }
 
+    /// The archive file holding the messages an earlier compaction dropped
+    /// from the active conversation. Append-only, so a message keeps its
+    /// index across compactions and `RecallContext` can page through it.
+    public Path archiveFile(String sessionId) {
+        return root.resolve(sessionId + ".archive.jsonl");
+    }
+
+    /// Appends one message dropped by compaction to the session's archive.
+    public synchronized void appendArchive(String sessionId, Message message) throws IOException {
+        Files.createDirectories(root);
+        Files.writeString(archiveFile(sessionId), GSON.toJson(messageToJson(message)) + "\n",
+                StandardCharsets.UTF_8, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+    }
+
+    /// Replays every message an earlier compaction dropped, oldest first.
+    public List<Message> readArchive(String sessionId) throws IOException {
+        List<Message> messages = new ArrayList<>();
+        for (JsonObject line : readAllFile(archiveFile(sessionId))) {
+            Message m = jsonToMessage(line);
+            if (m != null) {
+                messages.add(m);
+            }
+        }
+        return messages;
+    }
+
     /// Replaces the session file with one meta line and the given messages
-    /// (used after compaction/undo so reloads see the trimmed history).
+    /// (used after compaction/undo so reloads see the trimmed history). What a
+    /// compaction drops belongs in the archive ([appendArchive]), not here.
     public synchronized void rewrite(String sessionId, JsonObject meta, List<Message> messages) throws IOException {
         Files.createDirectories(root);
         StringBuilder sb = new StringBuilder();
@@ -187,7 +214,11 @@ public final class SessionStore {
             return List.of();
         }
         try (var stream = Files.list(root)) {
-            return stream.filter(p -> p.getFileName().toString().endsWith(".jsonl"))
+            return stream.filter(p -> {
+                        String name = p.getFileName().toString();
+                        // A compaction archive is not a session of its own.
+                        return name.endsWith(".jsonl") && !name.endsWith(".archive.jsonl");
+                    })
                     .sorted((a, b) -> {
                         try {
                             return Long.compare(
@@ -204,9 +235,10 @@ public final class SessionStore {
         }
     }
 
-    /// Deletes a session file.
+    /// Deletes a session file and its compaction archive.
     public boolean delete(String sessionId) {
         try {
+            Files.deleteIfExists(archiveFile(sessionId));
             return Files.deleteIfExists(file(sessionId));
         } catch (IOException e) {
             return false;
@@ -216,7 +248,12 @@ public final class SessionStore {
     /// Reads and repairs a session file: parses complete lines, drops a torn
     /// tail (the partial write left by a crash).
     private List<JsonObject> readAll(String sessionId) throws IOException {
-        Path f = file(sessionId);
+        return readAllFile(file(sessionId));
+    }
+
+    /// The same torn-tail-safe read against any conversation JSONL file
+    /// (a session file or its compaction archive).
+    private List<JsonObject> readAllFile(Path f) throws IOException {
         List<JsonObject> out = new ArrayList<>();
         if (!Files.isRegularFile(f)) {
             return out;

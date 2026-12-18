@@ -36,6 +36,7 @@ public final class CommonTools {
                 .register(new RuntimeTools.TaskStopTool())
                 .register(new RuntimeTools.WaitForTool())
                 .register(new RuntimeTools.FetchUrlTool())
-                .register(new RuntimeTools.CompactContextTool());
+                .register(new RuntimeTools.CompactContextTool())
+                .register(new RuntimeTools.RecallContextTool());
     }
 }

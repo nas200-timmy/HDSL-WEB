@@ -11,8 +11,10 @@ package org.hdsl.rescue.tool;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import org.hdsl.rescue.core.Message;
 import org.hdsl.rescue.core.SessionRuntime;
 import org.hdsl.rescue.core.Tool;
+import org.hdsl.rescue.core.ToolCall;
 import org.hdsl.rescue.core.ToolContext;
 import org.hdsl.rescue.core.ToolException;
 import org.jetbrains.annotations.NotNullByDefault;
@@ -28,7 +30,8 @@ import java.time.Duration;
 import java.util.UUID;
 
 /// Session workflow tools: TodoList, AskUserQuestion, ExitPlanMode, Agent,
-/// background task controls, and FetchURL.
+/// background task controls, FetchURL, and the context tools (CompactContext,
+/// RecallContext).
 @NotNullByDefault
 public final class RuntimeTools {
 
@@ -406,8 +409,113 @@ public final class RuntimeTools {
             rt.requestContextCompaction(keep);
             return "context compaction scheduled: it runs before your next step and replaces the "
                     + "earlier conversation with a hand-over summary that must preserve: " + keep
-                    + " — the latest user request stays verbatim. Do not repeat this call; "
+                    + " — the latest user request stays verbatim. The dropped messages are archived, "
+                    + "so RecallContext can still read them back later. Do not repeat this call; "
                     + "continue with the user's request after the compaction.";
+        }
+    }
+
+    /// Lets the model read back the conversation earlier compactions dropped.
+    /// A summary is lossy on purpose; when a detail it lost matters (an exact
+    /// path, command output, the user's original wording) the model searches
+    /// the archive instead of guessing or redoing the work.
+    public static final class RecallContextTool implements Tool {
+        private static final int DEFAULT_COUNT = 5;
+        private static final int MAX_COUNT = 20;
+        private static final int MAX_MESSAGE_CHARS = 1500;
+
+        @Override
+        public String name() {
+            return "RecallContext";
+        }
+
+        @Override
+        public String description() {
+            return "Search the older conversation that earlier compactions dropped from your active context. "
+                    + "The active context keeps only a hand-over summary; use this when you need the exact "
+                    + "earlier wording, a file path, or command output the summary no longer has. `query` "
+                    + "matches case-insensitively on message text and tool names/arguments; omit it to page "
+                    + "through the whole archive in order with `from` (0-based match) and `count` "
+                    + "(default " + DEFAULT_COUNT + ", max " + MAX_COUNT + "). Each hit shows its archive "
+                    + "index, role and text; text longer than " + MAX_MESSAGE_CHARS + " characters is truncated.";
+        }
+
+        @Override
+        public JsonObject parametersSchema() {
+            JsonObject props = new JsonObject();
+            props.add("query", ToolSupport.prop("string",
+                    "Keyword to search for (case-insensitive); omit to list archived messages in order"));
+            props.add("from", ToolSupport.prop("integer", "First match to return, 0-based (default 0)"));
+            props.add("count", ToolSupport.prop("integer",
+                    "How many matches to return (default " + DEFAULT_COUNT + ", max " + MAX_COUNT + ")"));
+            return ToolSupport.objectSchema(props);
+        }
+
+        @Override
+        public boolean mutates() {
+            return false;
+        }
+
+        @Override
+        public String execute(JsonObject args, ToolContext ctx) throws Exception {
+            SessionRuntime rt = runtime(ctx);
+            SessionRuntime.ContextArchive archive = rt.contextArchive();
+            if (archive == null) {
+                throw new ToolException("the conversation archive is not available in this host "
+                        + "(only the main panel session keeps one); answer without it");
+            }
+            String query = ToolSupport.str(args, "query");
+            if (query != null && query.isBlank()) {
+                query = null;
+            }
+            int from = Math.max(0, ToolSupport.intOr(args, "from", 0));
+            int count = Math.max(1, Math.min(MAX_COUNT, ToolSupport.intOr(args, "count", DEFAULT_COUNT)));
+            SessionRuntime.ArchivePage page = archive.search(query, from, count);
+            if (page.size() == 0) {
+                return "压缩归档为空：还没有消息因压缩被归档。";
+            }
+            StringBuilder out = new StringBuilder();
+            out.append("压缩归档共 ").append(page.size()).append(" 条消息（编号 0 起，按归档顺序）");
+            if (query != null) {
+                out.append("，匹配 \"").append(query).append("\" 的 ").append(page.total()).append(" 条");
+            }
+            out.append("。\n");
+            if (page.messages().isEmpty()) {
+                out.append("没有匹配的消息（from=").append(from).append("）。");
+                return out.toString();
+            }
+            for (SessionRuntime.ArchivedMessage hit : page.messages()) {
+                Message m = hit.message();
+                out.append("\n#").append(hit.index()).append(' ').append(roleLabel(m));
+                if (m.name() != null && !m.name().isBlank()) {
+                    out.append(" (").append(m.name()).append(')');
+                }
+                out.append('\n').append(ToolSupport.bound(textOf(m), MAX_MESSAGE_CHARS)).append('\n');
+            }
+            int shown = from + page.messages().size();
+            if (shown < page.total()) {
+                out.append("\n还有 ").append(page.total() - shown)
+                        .append(" 条匹配未显示，用 from=").append(shown).append(" 继续。");
+            }
+            return out.toString();
+        }
+
+        private static String roleLabel(Message m) {
+            return m.role().name().toLowerCase(java.util.Locale.ROOT);
+        }
+
+        private static String textOf(Message m) {
+            StringBuilder sb = new StringBuilder();
+            if (m.content() != null) {
+                sb.append(m.content());
+            }
+            for (ToolCall c : m.calls()) {
+                if (sb.length() > 0) {
+                    sb.append('\n');
+                }
+                sb.append("[tool_call] ").append(c.name()).append(' ').append(c.argumentsJson());
+            }
+            return sb.toString();
         }
     }
 }

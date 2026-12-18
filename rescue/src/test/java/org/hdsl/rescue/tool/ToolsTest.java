@@ -284,4 +284,54 @@ class ToolsTest {
         String result = new GlobTool().execute(args("pattern", "*.txt"), ctx());
         assertTrue(result.contains("afile.txt"));
     }
+
+    /// `RecallContext` reads back what a compaction dropped: search by keyword
+    /// (case-insensitive) and page through the archive by index. Without a host
+    /// archive it must say so instead of inventing history.
+    @Test
+    void recallContextSearchesAndPagesTheArchive() throws Exception {
+        List<org.hdsl.rescue.core.Message> archived = List.of(
+                org.hdsl.rescue.core.Message.user("旧问题：面板的 jgit 是否可用"),
+                org.hdsl.rescue.core.Message.assistant("旧回答：可用", null),
+                org.hdsl.rescue.core.Message.toolResult("c1", "Bash", "jgit 0.7.34 ok", false),
+                org.hdsl.rescue.core.Message.user("另一条无关消息"));
+        org.hdsl.rescue.core.SessionRuntime rt = new org.hdsl.rescue.core.SessionRuntime();
+        rt.setContextArchive((query, from, count) -> {
+            String needle = query == null ? null : query.toLowerCase(java.util.Locale.ROOT);
+            List<org.hdsl.rescue.core.SessionRuntime.ArchivedMessage> hits = new ArrayList<>();
+            int total = 0;
+            for (int i = 0; i < archived.size(); i++) {
+                var m = archived.get(i);
+                boolean match = needle == null
+                        || (m.content() != null && m.content().toLowerCase(java.util.Locale.ROOT).contains(needle));
+                if (!match) continue;
+                if (total >= from && hits.size() < count) {
+                    hits.add(new org.hdsl.rescue.core.SessionRuntime.ArchivedMessage(i, m));
+                }
+                total++;
+            }
+            return new org.hdsl.rescue.core.SessionRuntime.ArchivePage(archived.size(), total, from, hits);
+        });
+        ToolContext c = new DefaultToolContext(workspace, () -> false, rt);
+
+        String all = new RuntimeTools.RecallContextTool().execute(new JsonObject(), c);
+        assertTrue(all.contains("共 4 条"));
+        assertTrue(all.contains("#0 user"));
+        assertTrue(all.contains("#2 tool (Bash)"));
+
+        String hit = new RuntimeTools.RecallContextTool().execute(args("query", "JGIT"), c);
+        assertTrue(hit.contains("匹配 \"JGIT\" 的 2 条"));
+        assertTrue(hit.contains("#0 user"));
+        assertTrue(hit.contains("#2 tool (Bash)"));
+        assertFalse(hit.contains("#3"));
+
+        String paged = new RuntimeTools.RecallContextTool().execute(args("from", "1", "count", "1"), c);
+        assertTrue(paged.contains("#1 assistant"));
+        assertFalse(paged.contains("#0 user"));
+        assertTrue(paged.contains("from="));
+
+        // Without a registered archive the tool refuses instead of guessing.
+        assertThrows(ToolException.class, () ->
+                new RuntimeTools.RecallContextTool().execute(new JsonObject(), ctx()));
+    }
 }

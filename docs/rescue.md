@@ -41,7 +41,10 @@ Node/Python/git、网络受限到连不上外网时，只要面板 JVM 还活着
   判断请求压缩并写明 `keep`（必须保留的要求/约束/决定/路径/未决项），在下一步边界执行，
   摘要必须原样保留 `keep`；自动压缩按模型真实上下文窗口的 92% 触发，模型报上下文超限时
   自动压缩并重试一次；压缩时保留最新用户请求及其后续消息（不截断工具轮次），并注入压缩后的
-  上下文恢复提醒。
+  上下文恢复提醒。**压缩归档**：被压缩丢掉的消息在重写会话文件前按顺序追加到
+  `<会话id>.archive.jsonl`（append-only，编号跨多次压缩保持稳定，随会话一起删除），
+  模型可用 `RecallContext` 工具按关键字（不区分大小写，匹配正文与工具名/参数）检索或用
+  `from`/`count` 翻页读回精确原文，摘要不再丢信息。
 - **运行时上下文**：系统提示词保持静态；日期、数据目录、工作区、PID/jar、权限模式、Plan 模式
   与工作区根目录 `AGENTS.md` 作为 `<system-reminder>` user 消息在首轮/变化时追加到最新用户
   消息之后，旧历史前缀不变，保留前缀缓存。`AGENTS.md` 有大小上限并做符号链接/敏感文件防护。
@@ -63,7 +66,7 @@ Node/Python/git、网络受限到连不上外网时，只要面板 JVM 还活着
 
 **通用（自包含，绝望环境也能用）**：`Read` / `Write` / `Edit` / `Glob` / `Grep`（纯 Java，不依赖 rg/grep）/ `Bash`（POSIX 上 bash→sh→busybox，Windows 上 pwsh→powershell→cmd 自动探测；最小环境但透传 CA 证书与工具链缓存变量；前台/后台任务、超时/取消立即杀进程树；结果返回结构化命令/退出码/输出/cwd/shell）；
 **文件写入边界**：`Read` 成功读取会记录文件指纹（mtime + 大小 + SHA-256）；对已存在文件的 `Write`（覆盖/追加）和 `Edit` 必须先在本会话 `Read` 过，且执行时指纹仍一致，否则以 `stale_file` 拒绝并提示重新 `Read`（新建文件无需预先读取）；`Write`/`Edit` 成功后刷新指纹，因此连续编辑无需重复读取；外部修改、检查点回滚、Bash 改文件等造成的磁盘变化都会被拦截；`Edit` 还拒绝 `old_string == new_string`。`old_string` 匹配不到时会附上近似提示（最可能是把 `Read` 的行号前缀一起粘进去了；否则给出首个匹配行的行号与附近原文）。
-流程与协作工具：`TodoList` / `AskUserQuestion` / `ExitPlanMode` / `Agent` / `TaskList` / `TaskOutput` / `TaskStop` / `WaitFor` / `FetchURL` / `CompactContext`（模型主动压缩上下文，带 `keep` 保留要求；只在主面板会话可用，子会话与独立 TUI 会明确告知不可用）。
+流程与协作工具：`TodoList` / `AskUserQuestion` / `ExitPlanMode` / `Agent` / `TaskList` / `TaskOutput` / `TaskStop` / `WaitFor` / `FetchURL` / `CompactContext`（模型主动压缩上下文，带 `keep` 保留要求；只在主面板会话可用，子会话与独立 TUI 会明确告知不可用）/ `RecallContext`（检索压缩归档，读回被压缩丢掉的消息原文；只读，主会话与子 Agent 均可用）。
 
 **面板诊断（只读，默认放行）**：`panel_status`、`panel_self_check`、`panel_config_show`、`panel_audit_log`、`panel_logs`、`panel_diagnose_instance`、`panel_instances_list`、`panel_accounts_list`、`panel_models_list`、`panel_transcode_status`、`panel_node_status`、`panel_mc_status`。`panel_instances_list` 默认每项只给 id/路径与 instance.json 的少量字段（`filter` 按 id/名称过滤，`verbose=true` 才带原始 meta）；`panel_logs source=panel` 取最新的面板进程 `.log`（审计用的 `audit-*.jsonl` 由 `panel_audit_log` 读）。
 

@@ -14,6 +14,7 @@ import com.google.gson.JsonObject;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -42,6 +43,10 @@ public final class SessionRuntime {
     /// or null when none is pending. Polled by the loop at a step boundary so
     /// the rewrite never happens in the middle of a tool round.
     private volatile @Nullable String pendingContextCompaction;
+    /// Searches what earlier compactions dropped from the conversation (the
+    /// `RecallContext` tool). Set by the host that owns the session store; null
+    /// when the surface keeps no archive (the tool then reports it unavailable).
+    private volatile @Nullable ContextArchive contextArchive;
 
     public void setEventSink(@Nullable Consumer<JsonObject> sink) {
         this.eventSink = sink;
@@ -89,6 +94,37 @@ public final class SessionRuntime {
     /// behind for the next turn).
     public void clearContextCompaction() {
         pendingContextCompaction = null;
+    }
+
+    /// One message an earlier compaction dropped, with the position it keeps in
+    /// the append-only archive (0-based, oldest first).
+    public record ArchivedMessage(int index, Message message) {
+    }
+
+    /// One page of a search over the archive.
+    ///
+    /// @param size     total messages in the archive
+    /// @param total    messages matching the query
+    /// @param from     index of the first returned match (0-based within matches)
+    /// @param messages the page itself
+    public record ArchivePage(int size, int total, int from, List<ArchivedMessage> messages) {
+    }
+
+    /// Reads the conversation an earlier compaction dropped. The active history
+    /// only holds a hand-over summary; this is how the model gets exact earlier
+    /// wording, paths or command output back instead of guessing.
+    public interface ContextArchive {
+        /// Archived messages matching `query` (case-insensitive; null or blank
+        /// matches everything), starting at the `from`-th match, up to `count`.
+        ArchivePage search(@Nullable String query, int from, int count);
+    }
+
+    public void setContextArchive(@Nullable ContextArchive archive) {
+        this.contextArchive = archive;
+    }
+
+    public @Nullable ContextArchive contextArchive() {
+        return contextArchive;
     }
 
     public @Nullable SubagentRunner subagents() {

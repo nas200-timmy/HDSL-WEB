@@ -18,6 +18,7 @@ import java.nio.file.Path;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -85,5 +86,41 @@ class SessionStoreTest {
         SessionStore store = new SessionStore(dir);
         assertTrue(store.load("absent").isEmpty());
         assertNull(store.meta("absent"));
+    }
+
+    /// Compaction drops old messages from the session file; they are appended
+    /// to a separate archive so `RecallContext` can read them back. The archive
+    /// is append-only, keeps its indexes across compactions, is not listed as a
+    /// session of its own, and is removed with the session.
+    @Test
+    void compactionArchiveRoundTripsAndIsNotASession() throws Exception {
+        SessionStore store = new SessionStore(dir);
+        String id = store.create("t", "m", "ask");
+        store.appendMessage(id, Message.user("当前请求"));
+        store.appendArchive(id, Message.user("旧问题"));
+        store.appendArchive(id, Message.assistant("旧回答", null));
+        store.appendArchive(id, Message.toolResult("c1", "Bash", "旧输出", false));
+
+        List<Message> archive = store.readArchive(id);
+        assertEquals(3, archive.size());
+        assertEquals("旧问题", archive.get(0).content());
+        assertEquals("旧回答", archive.get(1).content());
+        assertEquals(Message.Role.TOOL, archive.get(2).role());
+        assertEquals("Bash", archive.get(2).name());
+        assertEquals("旧输出", archive.get(2).content());
+
+        // Active conversation and session listing do not see the archive.
+        assertEquals(1, store.load(id).size());
+        assertEquals(List.of(id), store.list());
+        assertTrue(Files.exists(store.archiveFile(id)));
+
+        // A second compaction appends and keeps earlier indexes stable.
+        store.appendArchive(id, Message.user("第二轮压缩"));
+        assertEquals(4, store.readArchive(id).size());
+        assertEquals("旧问题", store.readArchive(id).get(0).content());
+
+        assertTrue(store.delete(id));
+        assertFalse(Files.exists(store.archiveFile(id)));
+        assertTrue(store.readArchive(id).isEmpty());
     }
 }
