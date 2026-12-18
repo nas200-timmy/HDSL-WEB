@@ -36,9 +36,19 @@ import java.util.concurrent.TimeUnit;
 public final class RescuePanelTools {
 
     private final Path dataDir;
+    private final @Nullable org.jackhuang.hmcl.web.chat.ChatStore chatStore;
 
     public RescuePanelTools(Path dataDir) {
+        this(dataDir, null);
+    }
+
+    /// @param chatStore the panel's chat settings store, used by `WebSearch`
+    ///                  to reuse 「聊天设置 → 联网搜索」 (providers, keys, cache);
+    ///                  null hides `WebSearch` (bare deployment / tests)
+    public RescuePanelTools(Path dataDir,
+                            @Nullable org.jackhuang.hmcl.web.chat.ChatStore chatStore) {
         this.dataDir = dataDir;
+        this.chatStore = chatStore;
     }
 
     /// The registry of panel tools to merge into a session's tool set.
@@ -49,6 +59,9 @@ public final class RescuePanelTools {
                 .register(new DiagnoseInstanceTool())
                 .register(new InstanceActionTool());
         for (Tool tool : RescueExtraTools.registry(dataDir).all()) {
+            registry.register(tool);
+        }
+        for (Tool tool : RescueWebTools.registry(dataDir, chatStore).all()) {
             registry.register(tool);
         }
         return registry;
