@@ -205,6 +205,10 @@ function historyToChatItems(session: RescueSession): ChatItem[] {
   const toolIndex = new Map<string, { item: AssistantItem; index: number }>();
 
   for (const m of session.history) {
+    if (m.role === "user" && (m.runtimeContext
+        || (m.content ?? "").startsWith("<system-reminder>\n<runtime-context>"))) {
+      continue;
+    }
     if (m.role === "user" && (m.content || (m.images && m.images.length > 0))) {
       assistant = null;
       items.push({ key: nk(), role: "user", text: m.content ?? "", images: m.images });
