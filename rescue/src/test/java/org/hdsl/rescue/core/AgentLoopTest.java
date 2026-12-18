@@ -242,6 +242,20 @@ class AgentLoopTest {
     }
 
     @Test
+    void sanitizeHistoryRepairsMissingToolResults() {
+        ToolCall call = new ToolCall("c1", "Bash", "{\"command\":\"ls\"}");
+        List<Message> history = new ArrayList<>();
+        history.add(Message.user("run"));
+        history.add(Message.assistant("", List.of(call)));
+        history.add(Message.user("next"));
+        assertTrue(AgentLoop.sanitizeHistory(history));
+        assertEquals(Message.Role.TOOL, history.get(2).role());
+        assertEquals("c1", history.get(2).toolCallId());
+        assertTrue(history.get(2).isError());
+        assertEquals(Message.Role.USER, history.get(3).role());
+    }
+
+    @Test
     void systemPromptIsSentButNotPersistedIntoHistory() {
         FakeClient client = new FakeClient();
         client.script.add(List.of());

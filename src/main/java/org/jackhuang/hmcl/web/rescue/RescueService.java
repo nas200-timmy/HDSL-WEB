@@ -463,6 +463,20 @@ public final class RescueService {
             session.contextWindow = resolveContextWindow(connection);
             installTaskListener(session);
             session.history.addAll(store.load(id));
+            if (AgentLoop.sanitizeHistory(session.history)) {
+                try {
+                    JsonObject metaFix = store.meta(id);
+                    if (metaFix != null) {
+                        metaFix.addProperty("title", title);
+                        metaFix.addProperty("model", session.connection.model());
+                        metaFix.addProperty("permissionMode", session.permissionModeId);
+                        if (session.connectionId != null) metaFix.addProperty("connectionId", session.connectionId);
+                        if (session.workspace != null) metaFix.addProperty("workspace", session.workspace.toString());
+                        store.rewrite(id, metaFix, session.history);
+                    }
+                } catch (IOException ignored) {
+                }
+            }
             session.lastAccessAt = System.currentTimeMillis();
             evictIdleSessionsIfNeeded();
             sessions.put(id, session);
@@ -613,6 +627,20 @@ public final class RescueService {
         try {
             synchronized (session.eventLock) {
                 session.turnEvents.clear();
+            }
+            if (AgentLoop.sanitizeHistory(session.history)) {
+                try {
+                    JsonObject metaFix = store.meta(session.id);
+                    if (metaFix != null) {
+                        metaFix.addProperty("title", session.title);
+                        metaFix.addProperty("model", session.connection.model());
+                        metaFix.addProperty("permissionMode", session.mode.id());
+                        if (session.connectionId != null) metaFix.addProperty("connectionId", session.connectionId);
+                        if (session.workspace != null) metaFix.addProperty("workspace", session.workspace.toString());
+                        store.rewrite(session.id, metaFix, session.history);
+                    }
+                } catch (IOException ignored) {
+                }
             }
             Message user = Message.user(text, images);
             synchronized (session.history) {

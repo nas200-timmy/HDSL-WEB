@@ -83,6 +83,57 @@ public final class AgentLoop {
         return runTurn(history, connection, events, ModelClients.forConnection(connection));
     }
 
+    /// Repairs historical tool-call pairing before a request is sent: every
+    /// assistant message with tool_calls must be followed by tool messages for
+    /// each call id, and orphan tool messages are dropped.
+    public static boolean sanitizeHistory(List<Message> history) {
+        List<Message> out = new ArrayList<>(history.size());
+        boolean changed = false;
+        for (int i = 0; i < history.size(); ) {
+            Message m = history.get(i);
+            if (m.role() == Message.Role.TOOL) {
+                changed = true;
+                i++;
+                continue;
+            }
+            if (m.role() == Message.Role.ASSISTANT && !m.calls().isEmpty()) {
+                out.add(m);
+                int j = i + 1;
+                java.util.Map<String, Message> results = new java.util.LinkedHashMap<>();
+                while (j < history.size() && history.get(j).role() == Message.Role.TOOL) {
+                    Message tool = history.get(j);
+                    String id = tool.toolCallId();
+                    if (id != null && !results.containsKey(id)) {
+                        results.put(id, tool);
+                    } else {
+                        changed = true;
+                    }
+                    j++;
+                }
+                for (ToolCall call : m.calls()) {
+                    Message result = results.remove(call.id());
+                    if (result != null) {
+                        out.add(result);
+                    } else {
+                        changed = true;
+                        out.add(Message.toolResult(call.id(), call.name(),
+                                "error: tool result missing in history (recovered)", true));
+                    }
+                }
+                if (!results.isEmpty()) changed = true;
+                i = j;
+                continue;
+            }
+            out.add(m);
+            i++;
+        }
+        if (changed) {
+            history.clear();
+            history.addAll(out);
+        }
+        return changed;
+    }
+
     /// Runs one turn against an explicit client. Package-visible so a test can
     /// drive the loop without a network.
     String runTurn(List<Message> history, ModelConnection connection, LoopEvents events,
@@ -91,6 +142,7 @@ public final class AgentLoop {
             // A previous turn may have been cancelled or the instance stopped;
             // clear that latch so this turn can ask for approvals normally.
             approvals.rearm();
+            sanitizeHistory(history);
             for (int step = 0; step < MAX_STEPS; step++) {
                 // Drain user messages injected at step boundaries: never in the
                 // middle of a tool round, so assistant tool calls stay adjacent
@@ -168,16 +220,37 @@ public final class AgentLoop {
                     return "stop";
                 }
 
-                // Execute each requested call, in order, through the gate.
-                for (ToolCall call : calls) {
-                    if (cancelled.getAsBoolean()) {
-                        approvals.cancelAll();
-                        events.turnFinished(usage[0], usage[1], "cancelled");
-                        return "cancelled";
+                // Execute each requested call, in order, through the gate. The
+                // finally guard guarantees every assistant tool_call gets a
+                // matching tool result even on cancel/interrupt/exception.
+                java.util.Set<String> answered = new java.util.HashSet<>();
+                boolean cancelledMidCalls = false;
+                try {
+                    for (ToolCall call : calls) {
+                        if (cancelled.getAsBoolean()) {
+                            cancelledMidCalls = true;
+                            approvals.cancelAll();
+                            break;
+                        }
+                        events.toolCallRequested(call);
+                        Message result = executeCall(call, events);
+                        history.add(result);
+                        answered.add(call.id());
                     }
-                    events.toolCallRequested(call);
-                    Message result = executeCall(call, events);
-                    history.add(result);
+                } finally {
+                    for (ToolCall pendingCall : calls) {
+                        if (!answered.contains(pendingCall.id())) {
+                            events.toolRejected(pendingCall.id(), pendingCall.name(),
+                                    cancelledMidCalls ? "cancelled" : "interrupted");
+                            history.add(Message.toolResult(pendingCall.id(), pendingCall.name(),
+                                    cancelledMidCalls ? "error: cancelled before execution"
+                                            : "error: interrupted before execution", true));
+                        }
+                    }
+                }
+                if (cancelledMidCalls) {
+                    events.turnFinished(usage[0], usage[1], "cancelled");
+                    return "cancelled";
                 }
             }
             events.turnFinished(null, null, "max_steps");
