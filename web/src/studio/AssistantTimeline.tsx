@@ -8,8 +8,9 @@ import { useEffect, useRef, useState } from "react";
 import { Markdown } from "../pages/chat/Markdown";
 import type { ChatSearchHit } from "../types";
 import {
-  ErrorIcon, ExtensionIcon, FolderIcon, PublicIcon, SearchIcon, TerminalIcon,
+  AddCircleIcon, EditIcon, ErrorIcon, ExtensionIcon, FolderIcon, PublicIcon, SearchIcon, TerminalIcon,
 } from "../components/icons";
+import { DiffView, diffStats } from "./DiffView";
 import { ShellStep, shellCommandSummary, shellStepState } from "./ShellStep";
 
 export type TimelineEntry =
@@ -61,10 +62,12 @@ export function isShellTool(name: string): boolean {
 
 function toolIcon(name: string) {
   if (isShellTool(name)) return <TerminalIcon size={14} />;
+  if (name === "Edit") return <EditIcon size={14} />;
+  if (name === "Write") return <AddCircleIcon size={14} />;
   if (name === "web_search" || name === "search_web" || name === "Grep" || name === "Glob" || name === "FetchURL") {
     return <SearchIcon size={14} />;
   }
-  if (name === "asset_search" || name === "asset_view" || name === "Read" || name === "Write" || name === "Edit") {
+  if (name === "asset_search" || name === "asset_view" || name === "Read") {
     return <FolderIcon size={14} />;
   }
   if (name.startsWith("style_") || name.startsWith("character_") || name === "TodoList"
@@ -232,7 +235,12 @@ function ToolGroup({
       {open && (
         <div className="studio-toolgroup-body">
           {items.map((item, index) => (
-            <ToolRow key={index} item={item} labelOf={labelOf} />
+            <ToolRow
+              key={index}
+              item={item}
+              labelOf={labelOf}
+              live={live && index === items.length - 1}
+            />
           ))}
         </div>
       )}
@@ -249,36 +257,53 @@ function isFailure(item: ToolEntry): boolean {
   return false;
 }
 
+/// 编辑 / 写入类工具在标题里带上文件名（`编辑文件 Foo.java`），否则光看「编辑文件」
+/// 不知道动的是哪个文件。
+function fileLabel(item: ToolEntry, labelOf: (name: string) => string): string {
+  const path = typeof item.args?.path === "string" ? item.args.path : "";
+  if (!path) return labelOf(item.name);
+  const base = path.split(/[\\/]/).pop() || path;
+  return `${labelOf(item.name)} ${base}`;
+}
+
 function ToolRow({
-  item, labelOf,
+  item, labelOf, live = false,
 }: {
   item: ToolEntry;
   labelOf: (name: string) => string;
+  /** 这行是当前回合最后一个工具：刚改完文件时自动展开 diff，下一步开始就折回。 */
+  live?: boolean;
 }) {
-  const [open, setOpen] = useState(false);
   // 只见到工具名、参数还没到：说「准备调用」，别拿通用标签充数（shell 会显示成
   // 「执行命令」，看不到命令本身）。
   const shell = isShellTool(item.name);
   const result = item.result ?? {};
   const output = typeof result.output === "string" ? result.output : "";
   const diff = typeof result.diff === "string" ? result.diff : "";
+  // 改完文件（有 diff）且是当前这一步：自动展开给人看改了哪儿；下一步一来（或本轮结束）
+  // 自动折起。手动点过就以手动为准。没有 diff 的行（读文件、命令等）保持手动展开。
+  const [open, toggle] = useLiveOpen(diff !== "", live);
   const plainOutput = Object.keys(result).every((key) => key === "output" || key === "truncated");
+  // 改动的增删行数：标题行里直接给 `+N -M`，一眼能看出改了哪里、改了多少。
+  const stats = diff ? diffStats(diff) : null;
+  // Write 新建文件时不带 diff（整篇都是新增，回显等于重复内容），用「已创建」区分。
+  const created = item.name === "Write" && !diff && output.startsWith("created ");
   const summary = item.prepared
     ? `准备调用 ${labelOf(item.name)}`
     : shell
       ? shellCommandSummary(item.pending || typeof result.command !== "string"
           ? { command: item.args?.command } : result)
-      : labelOf(item.name);
+      : fileLabel(item, labelOf);
   const state = item.prepared
     ? "准备中…"
     : item.pending
       ? "运行中…"
       : shell
         ? shellStepState(result)
-        : isFailure(item) ? "失败" : "完成";
+        : isFailure(item) ? "失败" : created ? "已创建" : "完成";
   return (
     <div className={`studio-toolrow${item.pending ? " is-running" : ""}`}>
-      <button type="button" className="studio-toolrow-head" onClick={() => setOpen(!open)}>
+      <button type="button" className="studio-toolrow-head" onClick={toggle}>
         <span className="studio-toolgroup-chevron" aria-hidden="true">{open ? "▾" : "▸"}</span>
         <span className="studio-toolrow-icon" aria-hidden="true">
           {item.pending
@@ -286,6 +311,12 @@ function ToolRow({
             : isFailure(item) ? <ErrorIcon size={14} /> : toolIcon(item.name)}
         </span>
         <span className="studio-toolrow-name">{summary}</span>
+        {stats && (stats.added > 0 || stats.removed > 0) && (
+          <span className="studio-toolrow-diffstat">
+            {stats.added > 0 && <span className="add">+{stats.added}</span>}
+            {stats.removed > 0 && <span className="del">-{stats.removed}</span>}
+          </span>
+        )}
         <span className="studio-toolrow-state">{state}</span>
         {item.ms != null && item.ms > 0 && (
           <span className="studio-toolrow-ms">{formatMs(item.ms)}</span>
@@ -304,10 +335,7 @@ function ToolRow({
           ) : shell ? (
             <ShellStep result={result} />
           ) : diff ? (
-            <>
-              {output.trim() !== "" && <pre className="studio-step-result">{output}</pre>}
-              <pre className="studio-step-result studio-diff-pre">{diff}</pre>
-            </>
+            <DiffView diff={diff} />
           ) : plainOutput && output !== "" ? (
             <pre className="studio-step-result">{output}</pre>
           ) : (

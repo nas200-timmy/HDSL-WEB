@@ -1963,6 +1963,18 @@
   opacity: 0.75;
 }
 
+/* 编辑 / 写入行的增删行数：`+N` 绿、`-M` 红，标题行上直接看出改了多少。 */
+.studio-toolrow-diffstat {
+  flex: none;
+  display: inline-flex;
+  gap: 5px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.studio-toolrow-diffstat .add { color: #15803d; }
+.studio-toolrow-diffstat .del { color: #b91c1c; }
+
 .studio-toolrow.is-running .studio-toolrow-state {
   color: var(--monet-primary);
   opacity: 1;
@@ -1971,6 +1983,101 @@
 .studio-toolrow-body {
   margin: 2px 0 6px 23px;
 }
+
+/* ---------------- 文件改动 diff（工具行展开态 / 应急工作台改动抽屉共用） ----------------
+   新增行绿底、删除行红底、hunk 头灰底；暗色主题换成更亮的前景色，避免暗底上看不清。 */
+.studio-diff {
+  border: 1px solid var(--monet-outline-variant);
+  border-radius: 6px;
+  background: var(--monet-surface-container-lowest);
+  overflow: hidden;
+  font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+
+.studio-diff-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 9px;
+  background: var(--monet-surface-container-low);
+  border-bottom: 1px solid var(--monet-outline-variant);
+  font-size: 11.5px;
+  color: var(--monet-on-surface);
+}
+
+.studio-diff-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.studio-diff-count {
+  flex: none;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.studio-diff-count.add { color: #15803d; }
+.studio-diff-count.del { color: #b91c1c; }
+
+.studio-diff-body {
+  max-height: 340px;
+  overflow: auto;
+  padding: 3px 0;
+}
+
+.studio-diff-line {
+  display: flex;
+  white-space: pre;
+}
+
+.studio-diff-mark {
+  flex: none;
+  width: 18px;
+  text-align: center;
+  opacity: 0.55;
+  user-select: none;
+}
+
+.studio-diff-code {
+  flex: 1;
+  min-width: 0;
+  padding-right: 10px;
+  white-space: pre;
+}
+
+.studio-diff-line.add { background: rgb(22 163 74 / 13%); color: #166534; }
+.studio-diff-line.add .studio-diff-mark { color: #16a34a; opacity: 1; }
+.studio-diff-line.del { background: rgb(220 38 38 / 11%); color: #991b1b; }
+.studio-diff-line.del .studio-diff-mark { color: #dc2626; opacity: 1; }
+.studio-diff-line.ctx { color: var(--monet-on-surface-variant); }
+
+.studio-diff-line.hunk {
+  padding: 2px 9px 2px 18px;
+  background: var(--monet-surface-container-low);
+  color: var(--monet-on-surface-variant);
+  font-size: 11px;
+}
+
+.studio-diff-line.meta {
+  padding: 2px 9px 2px 18px;
+  color: var(--monet-on-surface-variant);
+  font-style: italic;
+  white-space: pre-wrap;
+}
+
+[data-theme="dark"] .studio-toolrow-diffstat .add,
+[data-theme="dark"] .studio-diff-count.add { color: #4ade80; }
+[data-theme="dark"] .studio-toolrow-diffstat .del,
+[data-theme="dark"] .studio-diff-count.del { color: #f87171; }
+[data-theme="dark"] .studio-diff-line.add { background: rgb(34 197 94 / 18%); color: #86efac; }
+[data-theme="dark"] .studio-diff-line.add .studio-diff-mark { color: #4ade80; }
+[data-theme="dark"] .studio-diff-line.del { background: rgb(239 68 68 / 18%); color: #fca5a5; }
+[data-theme="dark"] .studio-diff-line.del .studio-diff-mark { color: #f87171; }
 
 /* 正在跑：底部状态行 + 转圈。 */
 .studio-timeline-live {

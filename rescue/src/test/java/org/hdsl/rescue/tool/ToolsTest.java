@@ -170,6 +170,39 @@ class ToolsTest {
     }
 
     @Test
+    void editAndWriteReturnAUnifiedDiffThatShowsOnlyTheChange() throws Exception {
+        StringBuilder before = new StringBuilder();
+        for (int i = 1; i <= 30; i++) {
+            before.append("line ").append(i).append('\n');
+        }
+        Files.writeString(workspace.resolve("big.txt"), before.toString());
+        ToolContext c = ctx();
+        new ReadFileTool().execute(args("path", "big.txt"), c);
+
+        String edited = new EditFileTool().execute(args("path", "big.txt",
+                "old_string", "line 15", "new_string", "line 15 changed"), c);
+        assertTrue(edited.contains("--- a/big.txt"), edited);
+        assertTrue(edited.contains("@@ -12,7 +12,7 @@"), edited);
+        assertTrue(edited.contains("\n-line 15\n"), edited);
+        assertTrue(edited.contains("\n+line 15 changed\n"), edited);
+        // Only the changed region with context — not the whole 30-line file.
+        assertFalse(edited.contains("line 1\n"), edited);
+        assertFalse(edited.contains("line 30\n"), edited);
+
+        // Overwriting an existing file also yields a diff...
+        String overwritten = new WriteFileTool().execute(args("path", "big.txt",
+                "content", "only line\n"), c);
+        assertTrue(overwritten.contains("wrote "), overwritten);
+        assertTrue(overwritten.contains("--- a/big.txt"), overwritten);
+        // ...while creating a brand-new file reports "created" without echoing its content.
+        String created = new WriteFileTool().execute(args("path", "fresh.txt",
+                "content", "one\ntwo\n"), c);
+        assertTrue(created.startsWith("created "), created);
+        assertFalse(created.contains("--- a/"), created);
+        assertFalse(created.contains("+one"), created);
+    }
+
+    @Test
     void searchFindsContentAndFileNames() throws Exception {
         Files.writeString(workspace.resolve("Main.java"), "class Main { void panel_status() {} }");
         Files.createDirectories(workspace.resolve("sub"));

@@ -40,6 +40,7 @@ import {
   type ApprovalChoice,
   type ToolApprovalRequest,
 } from "../studio/ToolApprovalDock";
+import { DiffView } from "../studio/DiffView";
 import {
   rescueApi,
   subscribeRescueStream,
@@ -2148,22 +2149,8 @@ export function RescueWorkbench() {
 }
 
 function DiffPre({ text }: { text: string }) {
-  return (
-    <pre className="rw-diff-pre">
-      {text.split("\n").map((line, i) => (
-        <div
-          key={i}
-          className={`rw-diff-line${
-            line.startsWith("+") && !line.startsWith("+++") ? " add"
-              : line.startsWith("-") && !line.startsWith("---") ? " del"
-                : line.startsWith("@@") ? " hunk" : ""
-          }`}
-        >
-          {line || " "}
-        </div>
-      ))}
-    </pre>
-  );
+  // 与时间线里的工具行共用同一个 diff 视图（绿加红删）；这里上面已经有路径行，不再重复标题。
+  return <DiffView diff={text} showHeader={false} />;
 }
 
 function RwModal({

@@ -819,20 +819,7 @@ button.rw-tag:disabled { opacity: 0.4; cursor: default; }
 
 .rw-change-block { display: flex; flex-direction: column; gap: 4px; }
 
-.rw-diff-pre {
-  margin: 0;
-  padding: 6px 8px;
-  border-radius: 4px;
-  background: var(--monet-surface-container);
-  font-size: 11.5px;
-  line-height: 1.5;
-  overflow-x: auto;
-}
-
-.rw-diff-line { white-space: pre; }
-.rw-diff-line.add { color: #15803d; background: rgba(22, 163, 74, 0.1); }
-.rw-diff-line.del { color: #b91c1c; background: rgba(220, 38, 38, 0.1); }
-.rw-diff-line.hunk { color: var(--monet-on-surface-variant); }
+/* 改动抽屉里的 diff 用共享的 .studio-diff（studio.css）：新增绿、删除红。 */
 
 .rw-task-card {
   padding: 8px;

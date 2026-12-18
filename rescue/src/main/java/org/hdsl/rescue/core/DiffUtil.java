@@ -9,53 +9,193 @@
  */
 package org.hdsl.rescue.core;
 
+import org.jetbrains.annotations.NotNullByDefault;
+import org.jetbrains.annotations.Nullable;
+
 import java.util.ArrayList;
 import java.util.List;
 
 /// Small line-based unified diff for tool results and the change viewer.
+///
+/// Output is `diff -u` shaped: `--- a/<path>` / `+++ b/<path>` headers, then one
+/// `@@ -oldStart,oldCount +newStart,newCount @@` hunk per changed region, each
+/// with a few lines of context and nearby changes merged. The workbench colours
+/// `+` lines green and `-` lines red; the model only receives the changed
+/// regions instead of the whole file on every edit.
+@NotNullByDefault
 public final class DiffUtil {
+
+    /// Lines of unchanged context kept on each side of a change.
+    private static final int CONTEXT = 3;
+    /// Files longer than this on either side are diffed only up to this many
+    /// lines, keeping the O(n*m) table and the tool result bounded.
+    private static final int MAX_LINES = 1200;
+    private static final int MAX_CHARS = 16000;
+
     private DiffUtil() {
     }
 
+    /// Unified diff of `oldText` → `newText`, or an empty string when they are
+    /// identical.
     public static String unified(String path, String oldText, String newText) {
-        String a = oldText == null ? "" : oldText;
-        String b = newText == null ? "" : newText;
-        if (a.equals(b)) return "";
-        List<String> la = truncate(a.split("\n", -1));
-        List<String> lb = truncate(b.split("\n", -1));
-        int n = la.size(), m = lb.size();
+        List<String> a = lines(oldText);
+        List<String> b = lines(newText);
+        if (a.equals(b)) {
+            return "";
+        }
+        boolean truncated = false;
+        if (a.size() > MAX_LINES) {
+            a = new ArrayList<>(a.subList(0, MAX_LINES));
+            truncated = true;
+        }
+        if (b.size() > MAX_LINES) {
+            b = new ArrayList<>(b.subList(0, MAX_LINES));
+            truncated = true;
+        }
+
+        List<Op> ops = ops(a, b);
+        StringBuilder out = new StringBuilder();
+        out.append("--- a/").append(path).append('\n');
+        out.append("+++ b/").append(path).append('\n');
+        int oldBefore = 0;
+        int newBefore = 0;
+        int cursor = 0;
+        for (int[] hunk : hunks(ops)) {
+            while (cursor < hunk[0]) {
+                Op skipped = ops.get(cursor++);
+                if (skipped.kind != '+') {
+                    oldBefore++;
+                }
+                if (skipped.kind != '-') {
+                    newBefore++;
+                }
+            }
+            int oldCount = 0;
+            int newCount = 0;
+            for (int i = hunk[0]; i < hunk[1]; i++) {
+                Op op = ops.get(i);
+                if (op.kind != '+') {
+                    oldCount++;
+                }
+                if (op.kind != '-') {
+                    newCount++;
+                }
+            }
+            int oldStart = oldCount == 0 ? oldBefore : oldBefore + 1;
+            int newStart = newCount == 0 ? newBefore : newBefore + 1;
+            out.append("@@ -").append(oldStart).append(',').append(oldCount)
+                    .append(" +").append(newStart).append(',').append(newCount).append(" @@\n");
+            for (int i = hunk[0]; i < hunk[1]; i++) {
+                Op op = ops.get(i);
+                out.append(op.kind).append(op.text).append('\n');
+            }
+            oldBefore += oldCount;
+            newBefore += newCount;
+            cursor = hunk[1];
+        }
+
+        String text = out.toString();
+        if (truncated) {
+            text += "… (diff truncated: file longer than " + MAX_LINES + " lines)\n";
+        }
+        if (text.length() > MAX_CHARS) {
+            int cut = text.lastIndexOf('\n', MAX_CHARS);
+            if (cut < 0) {
+                cut = MAX_CHARS;
+            }
+            text = text.substring(0, cut) + "\n… (diff truncated)\n";
+        }
+        return text;
+    }
+
+    /// Splits text into lines the way an editor counts them: no phantom empty
+    /// line for a trailing newline, and empty text has no lines at all.
+    private static List<String> lines(@Nullable String text) {
+        List<String> out = new ArrayList<>();
+        if (text == null || text.isEmpty()) {
+            return out;
+        }
+        String t = text;
+        if (t.endsWith("\n")) {
+            t = t.substring(0, t.length() - 1);
+        }
+        if (t.isEmpty()) {
+            out.add("");
+            return out;
+        }
+        for (String line : t.split("\n", -1)) {
+            out.add(line);
+        }
+        return out;
+    }
+
+    private static final class Op {
+        final char kind;
+        final String text;
+
+        Op(char kind, String text) {
+            this.kind = kind;
+            this.text = text;
+        }
+    }
+
+    /// Line operations turning `a` into `b` via a longest-common-subsequence
+    /// table. Deletions come before insertions at a change so a replaced line
+    /// reads `-old` then `+new`.
+    private static List<Op> ops(List<String> a, List<String> b) {
+        int n = a.size();
+        int m = b.size();
         int[][] dp = new int[n + 1][m + 1];
         for (int i = n - 1; i >= 0; i--) {
             for (int j = m - 1; j >= 0; j--) {
-                dp[i][j] = la.get(i).equals(lb.get(j)) ? dp[i + 1][j + 1] + 1
+                dp[i][j] = a.get(i).equals(b.get(j)) ? dp[i + 1][j + 1] + 1
                         : Math.max(dp[i + 1][j], dp[i][j + 1]);
             }
         }
-        StringBuilder body = new StringBuilder();
-        int i = 0, j = 0;
+        List<Op> out = new ArrayList<>();
+        int i = 0;
+        int j = 0;
         while (i < n && j < m) {
-            if (la.get(i).equals(lb.get(j))) {
-                body.append(' ').append(la.get(i)).append('\n');
+            if (a.get(i).equals(b.get(j))) {
+                out.add(new Op(' ', a.get(i)));
                 i++;
                 j++;
             } else if (dp[i + 1][j] >= dp[i][j + 1]) {
-                body.append('-').append(la.get(i++)).append('\n');
+                out.add(new Op('-', a.get(i++)));
             } else {
-                body.append('+').append(lb.get(j++)).append('\n');
+                out.add(new Op('+', b.get(j++)));
             }
         }
-        while (i < n) body.append('-').append(la.get(i++)).append('\n');
-        while (j < m) body.append('+').append(lb.get(j++)).append('\n');
-        String text = body.toString();
-        if (text.length() > 16000) text = text.substring(0, 16000) + "\n… (diff truncated)";
-        return "--- a/" + path + "\n+++ b/" + path + "\n@@ -1," + n + " +1," + m + " @@\n" + text;
+        while (i < n) {
+            out.add(new Op('-', a.get(i++)));
+        }
+        while (j < m) {
+            out.add(new Op('+', b.get(j++)));
+        }
+        return out;
     }
 
-    private static List<String> truncate(String[] lines) {
-        List<String> out = new ArrayList<>();
-        for (String l : lines) {
-            if (out.size() >= 800) { out.add("… (file too large)"); break; }
-            out.add(l);
+    /// Groups changed operations into hunks `[start, end)` with [CONTEXT] lines
+    /// of context around each change; changes closer than twice the context are
+    /// merged into one hunk.
+    private static List<int[]> hunks(List<Op> ops) {
+        List<int[]> out = new ArrayList<>();
+        int start = -1;
+        int lastChange = -1;
+        for (int i = 0; i < ops.size(); i++) {
+            if (ops.get(i).kind == ' ') {
+                continue;
+            }
+            if (start < 0) {
+                start = Math.max(0, i - CONTEXT);
+            } else if (i - lastChange > 2 * CONTEXT + 1) {
+                out.add(new int[]{start, Math.min(ops.size(), lastChange + 1 + CONTEXT)});
+                start = Math.max(0, i - CONTEXT);
+            }
+            lastChange = i;
+        }
+        if (start >= 0) {
+            out.add(new int[]{start, Math.min(ops.size(), lastChange + 1 + CONTEXT)});
         }
         return out;
     }

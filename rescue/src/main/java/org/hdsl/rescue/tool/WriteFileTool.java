@@ -71,7 +71,8 @@ public final class WriteFileTool implements Tool {
                     + "）无权写入: " + raw);
         }
 
-        if (Files.exists(file)) {
+        boolean existed = Files.exists(file);
+        if (existed) {
             if (!Files.isRegularFile(file)) {
                 throw new ToolException("not a regular file: " + raw);
             }
@@ -80,10 +81,10 @@ public final class WriteFileTool implements Tool {
 
         String backupNote = "";
         String oldText = "";
-        if (Files.exists(file)) {
+        if (existed) {
             try { oldText = Files.readString(file, StandardCharsets.UTF_8); } catch (Exception ignored) {}
         }
-        if (Files.exists(file) && !append) {
+        if (existed && !append) {
             Path backup = Checkpoints.backup(ctx.workspace(), file);
             backupNote = backup == null ? "" : "\nprevious content backed up to " + backup;
         }
@@ -98,6 +99,11 @@ public final class WriteFileTool implements Tool {
                     StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING);
         }
         FileGuard.record(ctx, file);
+        if (!existed) {
+            // Brand-new file: its whole content is the change, so echoing it
+            // back as a diff would just repeat what the model already wrote.
+            return "created " + Files.size(file) + " bytes at " + file;
+        }
         String newText = append ? oldText + content : content;
         String diff = allowDiff ? org.hdsl.rescue.core.DiffUtil.unified(raw, oldText, newText) : "";
         return "wrote " + Files.size(file) + " bytes to " + file + backupNote
