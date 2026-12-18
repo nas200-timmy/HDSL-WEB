@@ -1,0 +1,238 @@
+/*
+ * HDSL Rescue
+ * Copyright (C) 2026  HDSL-web contributors
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ */
+package org.hdsl.rescue.model;
+
+import com.google.gson.JsonObject;
+import org.hdsl.rescue.core.ModelConnection;
+import org.hdsl.rescue.core.ReasoningMode;
+import org.jetbrains.annotations.NotNullByDefault;
+import org.jetbrains.annotations.Nullable;
+
+import java.util.List;
+import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/// Turns the thinking level a user picked into each vendor's request fields.
+/// A port of the panel chat's `OpenAiProtocol.applyReasoning` and
+/// `AnthropicProtocol` thinking block, so the rescue agent's model picker
+/// behaves the same as chat's:
+///
+/// - OpenAI-compatible, unknown vendor: `reasoning_effort` (only when the model
+///   declared the value — an unknown relay rejects unknown fields with a 400);
+///   `off` sends nothing unless the declaration knows `none`, and `off` is
+///   never sent when the model cannot disable thinking;
+/// - DeepSeek official: `reasoning_effort` = none/low/high/max with the
+///   official mapping (minimal→low, medium/xhigh→high);
+/// - Zhipu: `thinking: {type: enabled|disabled}`;
+/// - DashScope / Qwen: `enable_thinking` + `thinking_budget`;
+/// - Anthropic Messages: `thinking: {type: enabled, budget_tokens}` for Claude
+///   3.7/4/5, with `max_tokens` raised above the budget.
+///
+/// No level means no change to the request: the model keeps its own default.
+@NotNullByDefault
+public final class ReasoningParams {
+
+    private ReasoningParams() {
+    }
+
+    /// Applies the thinking level to an OpenAI-compatible request body.
+    public static void applyOpenAi(JsonObject body, @Nullable String base, @Nullable String model,
+                                   @Nullable String level, @Nullable ReasoningMode mode) {
+        if (level == null || level.isBlank()) {
+            return;
+        }
+        if (mode != null && !mode.usable()) {
+            return;
+        }
+        String normalized = level.trim().toLowerCase(Locale.ROOT);
+        boolean off = "off".equals(normalized) || "none".equals(normalized);
+        boolean canDisable = mode == null || mode.canDisable();
+        String family = vendorFamily(base);
+
+        // DashScope / Qwen (compatible-mode extension fields)
+        if ("dashscope".equals(family)) {
+            if (off) {
+                if (!canDisable) {
+                    return;
+                }
+                body.addProperty("enable_thinking", false);
+                return;
+            }
+            body.addProperty("enable_thinking", true);
+            body.addProperty("thinking_budget", budgetFor(normalized, mode));
+            return;
+        }
+        // Zhipu GLM-4.5+ OpenAI-compatible endpoint
+        if ("zhipu".equals(family)) {
+            if (off && !canDisable) {
+                return;
+            }
+            JsonObject thinking = new JsonObject();
+            thinking.addProperty("type", off ? "disabled" : "enabled");
+            body.add("thinking", thinking);
+            return;
+        }
+        // DeepSeek official: reasoning_effort = none/low/high/max
+        if ("deepseek".equals(family)) {
+            if (off) {
+                if (!canDisable) {
+                    return;
+                }
+                body.addProperty("reasoning_effort", "none");
+                return;
+            }
+            String canonical = deepseekEffort(normalized);
+            if (mode != null && !mode.efforts().isEmpty() && !mode.efforts().contains(canonical)) {
+                canonical = mapEffort(mode, normalized);
+            }
+            body.addProperty("reasoning_effort", canonical);
+            return;
+        }
+        if (off) {
+            if (!canDisable) {
+                return;
+            }
+            if (allowsEffort(mode, "none")) {
+                body.addProperty("reasoning_effort", "none");
+            }
+            return;
+        }
+        body.addProperty("reasoning_effort", mapEffort(mode, normalized));
+    }
+
+    /// Applies the thinking level to an Anthropic Messages request body and
+    /// returns the `max_tokens` to use (raised to fit the budget when thinking
+    /// is on). Mirrors `AnthropicProtocol.prepare`.
+    public static int applyAnthropic(JsonObject body, int maxTokens, @Nullable String model,
+                                     @Nullable String level, @Nullable ReasoningMode mode) {
+        boolean thinking = supportsAnthropicThinking(model) && levelOn(level)
+                && (mode == null || mode.usable());
+        if (!thinking) {
+            return maxTokens;
+        }
+        int budget = budgetFor(level, mode);
+        int effectiveMax = Math.max(maxTokens, budget + 1_024);
+        JsonObject thinkingBody = new JsonObject();
+        thinkingBody.addProperty("type", "enabled");
+        thinkingBody.addProperty("budget_tokens", budget);
+        body.add("thinking", thinkingBody);
+        return effectiveMax;
+    }
+
+    /// Whether this connection's thinking level actually goes out on the wire
+    /// (used by tests and capabilities display).
+    public static boolean active(ModelConnection connection) {
+        return levelOn(connection.level())
+                && (connection.reasoningMode() == null || connection.reasoningMode().usable());
+    }
+
+    /// Which vendor's syntax the endpoint speaks, from the base URL only —
+    /// anything else is the generic `reasoning_effort` form.
+    static String vendorFamily(@Nullable String base) {
+        String value = base == null ? "" : base.toLowerCase(Locale.ROOT);
+        if (value.contains("dashscope") || value.contains("aliyuncs")) {
+            return "dashscope";
+        }
+        if (value.contains("bigmodel") || value.contains("zhipu")) {
+            return "zhipu";
+        }
+        if (value.contains("api.deepseek.com")) {
+            return "deepseek";
+        }
+        return "generic";
+    }
+
+    /// DeepSeek only accepts none/low/high/max (its docs map medium→high and
+    /// xhigh→high, minimal→low).
+    static String deepseekEffort(String level) {
+        return switch (level) {
+            case "minimal", "low" -> "low";
+            case "medium", "high", "xhigh" -> "high";
+            case "max" -> "max";
+            default -> level;
+        };
+    }
+
+    private static boolean allowsEffort(@Nullable ReasoningMode mode, String value) {
+        // Unknown declaration: better to send nothing than a value the relay rejects.
+        return mode != null && (mode.efforts().isEmpty() || mode.efforts().contains(value));
+    }
+
+    /// Maps the picker's four steps onto the level names the model declared,
+    /// moving towards the nearest declared neighbour.
+    private static String mapEffort(@Nullable ReasoningMode mode, String level) {
+        if (mode == null || mode.efforts().isEmpty()) {
+            return level;
+        }
+        for (String candidate : synonyms(level)) {
+            if (mode.efforts().contains(candidate)) {
+                return candidate;
+            }
+        }
+        return mode.efforts().get(mode.efforts().size() - 1);
+    }
+
+    private static List<String> synonyms(String level) {
+        return switch (level) {
+            case "minimal" -> List.of("minimal", "low", "medium", "high");
+            case "low" -> List.of("low", "minimal", "medium", "high");
+            case "high" -> List.of("high", "medium", "xhigh", "max");
+            case "xhigh" -> List.of("xhigh", "max", "high");
+            default -> List.of("medium", "low", "high");
+        };
+    }
+
+    /// Budget in tokens for a level (used by DashScope and Anthropic).
+    static int budgetFor(@Nullable String level, @Nullable ReasoningMode mode) {
+        String value = level == null ? "" : level.trim().toLowerCase(Locale.ROOT);
+        int budget = switch (value) {
+            case "low" -> 1_024;
+            case "high" -> 16_384;
+            case "xhigh", "max" -> 32_768;
+            default -> 4_096;
+        };
+        if (mode != null) {
+            if (mode.minBudget() > 0) {
+                budget = Math.max(budget, mode.minBudget());
+            }
+            if (mode.maxBudget() > 0) {
+                budget = Math.min(budget, mode.maxBudget());
+            }
+        }
+        return budget;
+    }
+
+    private static boolean levelOn(@Nullable String level) {
+        if (level == null || level.isBlank()) {
+            return false;
+        }
+        String value = level.trim().toLowerCase(Locale.ROOT);
+        return !"off".equals(value) && !"none".equals(value);
+    }
+
+    private static final Pattern CLAUDE_VERSION = Pattern.compile("claude[^0-9]*(\\d+)(?:[.-](\\d+))?");
+
+    /// Extended thinking is supported by Claude 3.7 / 4 / 5 (and anything
+    /// explicitly named `*thinking*`).
+    static boolean supportsAnthropicThinking(@Nullable String model) {
+        String id = model == null ? "" : model.toLowerCase(Locale.ROOT);
+        if (id.contains("thinking")) {
+            return true;
+        }
+        Matcher matcher = CLAUDE_VERSION.matcher(id);
+        if (!matcher.find()) {
+            return false;
+        }
+        int major = Integer.parseInt(matcher.group(1));
+        int minor = matcher.group(2) == null ? 0 : Integer.parseInt(matcher.group(2));
+        return major >= 4 || (major == 3 && minor >= 7);
+    }
+}

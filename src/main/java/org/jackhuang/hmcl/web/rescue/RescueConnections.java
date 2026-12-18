@@ -64,7 +64,7 @@ public final class RescueConnections {
                     account.maskedKey(), defaultModel, models, "panel",
                     vendor == null ? "" : vendor.kind(),
                     vendor == null ? account.vendorId() : vendor.displayName(),
-                    capabilitiesOf(models, protocol)));
+                    capabilitiesOf(models, protocol, endpoint)));
         }
         // 2. Explicit rescue environment override (highest operator intent).
         addEnvOption(out, "env:HDSL_RESCUE", "Rescue 环境变量", "HDSL_RESCUE_API_KEY",
@@ -102,8 +102,7 @@ public final class RescueConnections {
                     if (model == null || model.isBlank()) {
                         return null;
                     }
-                    return new ModelConnection(protocolOf(account.vendor()), endpoint,
-                            account.apiKey(), model);
+                    return connect(protocolOf(account.vendor()), endpoint, account.apiKey(), model);
                 }
             }
             return null;
@@ -114,7 +113,7 @@ public final class RescueConnections {
         if (connectionId.startsWith("local:")) {
             String baseUrl = connectionId.substring("local:".length());
             String model = modelOverride == null || modelOverride.isBlank() ? "default" : modelOverride;
-            return new ModelConnection("openai", baseUrl, null, model);
+            return connect("openai", baseUrl, null, model);
         }
         return null;
     }
@@ -148,13 +147,16 @@ public final class RescueConnections {
                 && "anthropic".equalsIgnoreCase(System.getenv(protocolVar)) ? "anthropic" : "openai";
         List<String> models = model == null || model.isBlank() ? List.of() : List.of(model);
         out.add(new Option(id, label, protocol, mask(key), model == null || model.isBlank() ? null : model,
-                models, "env", "", "环境变量", capabilitiesOf(models, protocol)));
+                models, "env", "", "环境变量", capabilitiesOf(models, protocol, base)));
     }
 
     /// Model capabilities for the picker badges and context-window hints. Uses
     /// the same resolver as chat (manual overrides need a store; null falls
-    /// back to vendor presets, catalog and built-in rules).
-    private static java.util.Map<String, JsonObject> capabilitiesOf(List<String> models, String protocol) {
+    /// back to vendor presets, catalog and built-in rules). `reasoningMode` is
+    /// the same declaration the chat's ThinkingPicker reads, so the rescue
+    /// picker offers the same thinking steps as chat for the same model.
+    private static java.util.Map<String, JsonObject> capabilitiesOf(List<String> models, String protocol,
+                                                                     @Nullable String base) {
         java.util.Map<String, JsonObject> out = new java.util.LinkedHashMap<>();
         String wireProtocol = ModelConnection.PROTOCOL_ANTHROPIC.equalsIgnoreCase(protocol)
                 ? "anthropic-messages" : "openai-completions";
@@ -169,12 +171,48 @@ public final class RescueConnections {
                 o.addProperty("maxContext", caps.maxContext());
                 o.addProperty("maxOutput", caps.maxOutput());
                 o.addProperty("source", caps.source());
+                o.add("reasoningMode", toJson(org.jackhuang.hmcl.web.chat.ChatCapabilities.reasoningMode(
+                        caps, wireProtocol, base, model)));
                 out.put(model, o);
             } catch (Exception ignored) {
                 // A single unknown model must not break the model picker.
             }
         }
         return out;
+    }
+
+    /// Builds a connection with its thinking-control declaration resolved, so
+    /// the model clients know which level names (or budget) the model accepts.
+    private static ModelConnection connect(String protocol, String base,
+                                           @Nullable String key, String model) {
+        return new ModelConnection(protocol, base, key, model, null, rescueMode(protocol, base, model));
+    }
+
+    /// The rescue-side reasoning declaration for one model, or null when it
+    /// cannot be resolved (the clients then stay conservative).
+    static @Nullable org.hdsl.rescue.core.ReasoningMode rescueMode(String protocol,
+                                                                   @Nullable String base,
+                                                                   @Nullable String model) {
+        try {
+            String wireProtocol = ModelConnection.PROTOCOL_ANTHROPIC.equalsIgnoreCase(protocol)
+                    ? "anthropic-messages" : "openai-completions";
+            String id = model == null ? "" : model;
+            var caps = org.jackhuang.hmcl.web.chat.ChatCapabilities.resolve(null, null, id, wireProtocol);
+            return toRescue(org.jackhuang.hmcl.web.chat.ChatCapabilities.reasoningMode(
+                    caps, wireProtocol, base, id));
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static org.hdsl.rescue.core.ReasoningMode toRescue(
+            org.jackhuang.hmcl.web.chat.ChatCapabilities.ReasoningMode mode) {
+        return new org.hdsl.rescue.core.ReasoningMode(mode.kind(), mode.canDisable(), mode.efforts(),
+                mode.minBudget(), mode.maxBudget(), mode.source());
+    }
+
+    private static JsonObject toJson(org.jackhuang.hmcl.web.chat.ChatCapabilities.ReasoningMode mode) {
+        return toRescue(mode).toJson();
     }
 
     private static @Nullable ModelConnection fromEnv(String connectionId, @Nullable String modelOverride) {
@@ -190,7 +228,7 @@ public final class RescueConnections {
         String resolved = modelOverride != null && !modelOverride.isBlank()
                 ? modelOverride
                 : model == null || model.isBlank() ? "default" : model;
-        return new ModelConnection(protocol, base, key, resolved);
+        return connect(protocol, base, key, resolved);
     }
 
     private static List<DshAccount> accounts() {

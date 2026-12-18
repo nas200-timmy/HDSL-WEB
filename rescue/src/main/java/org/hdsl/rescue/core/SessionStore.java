@@ -184,6 +184,19 @@ public final class SessionStore {
         return mode;
     }
 
+    /// The most recent persisted thinking level for a session, or null when
+    /// none was ever set (the model's own default applies).
+    public @Nullable String lastReasoningLevel(String sessionId) throws IOException {
+        String level = null;
+        for (JsonObject line : readAll(sessionId)) {
+            if (line.has("type") && "reasoning".equals(line.get("type").getAsString())
+                    && line.has("level")) {
+                level = line.get("level").getAsString();
+            }
+        }
+        return level;
+    }
+
     /// The most recent persisted plan-mode toggle for a session, or null.
     public @Nullable Boolean lastPlanMode(String sessionId) throws IOException {
         Boolean on = null;
@@ -319,10 +332,28 @@ public final class SessionStore {
         if (m.isError()) {
             o.addProperty("isError", true);
         }
-        if (m.images() != null && !m.images().isEmpty()) {
+        // Attached files are persisted as metadata; when a message carries
+        // attachments the image data URLs are left out of the JSONL too (they
+        // are rebuilt from the attachment store on load), which keeps large
+        // base64 payloads and document text out of the session file.
+        java.util.List<Message.Attachment> attachments = m.attachments();
+        if (attachments.isEmpty() && m.images() != null && !m.images().isEmpty()) {
             JsonArray imgs = new JsonArray();
             for (String img : m.images()) imgs.add(img);
             o.add("images", imgs);
+        }
+        if (!attachments.isEmpty()) {
+            JsonArray arr = new JsonArray();
+            for (Message.Attachment a : attachments) {
+                JsonObject entry = new JsonObject();
+                entry.addProperty("id", a.id());
+                entry.addProperty("name", a.name());
+                entry.addProperty("mime", a.mime());
+                entry.addProperty("kind", a.kind());
+                entry.addProperty("size", a.size());
+                arr.add(entry);
+            }
+            o.add("attachments", arr);
         }
         return o;
     }
@@ -343,7 +374,35 @@ public final class SessionStore {
                         if (el.isJsonPrimitive()) images.add(el.getAsString());
                     }
                 }
-                return Message.user(content, images);
+                // Attachments are stored as metadata only (id/name/mime/kind/
+                // size); the rescue service rehydrates image data URLs and
+                // extracted text from the attachment store when the session is
+                // used, so the JSONL never carries base64 or document text.
+                java.util.List<Message.Attachment> attachments = new ArrayList<>();
+                if (o.has("attachments") && o.get("attachments").isJsonArray()) {
+                    for (JsonElement el : o.getAsJsonArray("attachments")) {
+                        if (!el.isJsonObject()) {
+                            continue;
+                        }
+                        JsonObject a = el.getAsJsonObject();
+                        String id = a.has("id") && a.get("id").isJsonPrimitive()
+                                ? a.get("id").getAsString() : "";
+                        if (id.isBlank()) {
+                            continue;
+                        }
+                        attachments.add(new Message.Attachment(
+                                id,
+                                a.has("name") && a.get("name").isJsonPrimitive()
+                                        ? a.get("name").getAsString() : "附件",
+                                a.has("mime") && a.get("mime").isJsonPrimitive()
+                                        ? a.get("mime").getAsString() : "",
+                                a.has("kind") && a.get("kind").isJsonPrimitive()
+                                        ? a.get("kind").getAsString() : "text",
+                                a.has("size") && a.get("size").isJsonPrimitive()
+                                        ? a.get("size").getAsLong() : 0L));
+                    }
+                }
+                return Message.user(content, images, attachments);
             }
             case "assistant": {
                 List<ToolCall> calls = new ArrayList<>();

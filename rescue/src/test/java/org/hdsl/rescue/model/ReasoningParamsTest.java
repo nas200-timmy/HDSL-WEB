@@ -1,0 +1,190 @@
+/*
+ * HDSL Rescue
+ * Copyright (C) 2026  HDSL-web contributors
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ */
+package org.hdsl.rescue.model;
+
+import com.google.gson.JsonObject;
+import org.hdsl.rescue.core.ModelConnection;
+import org.hdsl.rescue.core.ReasoningMode;
+import org.junit.jupiter.api.Test;
+
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/// The thinking-level request fields, matching the panel chat's protocol
+/// adapters: OpenAI-compatible `reasoning_effort`, DeepSeek's mapping, Zhipu's
+/// `thinking.type`, DashScope's `enable_thinking` + budget, and Anthropic's
+/// `thinking.budget_tokens` with a raised `max_tokens`.
+class ReasoningParamsTest {
+
+    private static final ReasoningMode EFFORT_LOW_MED_HIGH =
+            new ReasoningMode("effort", true, List.of("low", "medium", "high"), 0, 0, "catalog");
+
+    private static JsonObject body() {
+        return new JsonObject();
+    }
+
+    @Test
+    void noLevelLeavesTheBodyUntouched() {
+        JsonObject b = body();
+        ReasoningParams.applyOpenAi(b, "https://api.openai.com", "gpt-5", null, EFFORT_LOW_MED_HIGH);
+        ReasoningParams.applyOpenAi(b, "https://api.openai.com", "gpt-5", "", EFFORT_LOW_MED_HIGH);
+        assertTrue(b.entrySet().isEmpty(), b.toString());
+        assertFalse(ReasoningParams.active(
+                new ModelConnection("openai", "https://api.openai.com", "k", "gpt-5")));
+    }
+
+    @Test
+    void genericEndpointSendsReasoningEffortMappedToDeclaredValues() {
+        JsonObject b = body();
+        ReasoningParams.applyOpenAi(b, "https://api.openai.com", "gpt-5", "high", EFFORT_LOW_MED_HIGH);
+        assertEquals("high", b.get("reasoning_effort").getAsString());
+
+        // xhigh not declared -> falls to the nearest declared value (high)
+        JsonObject c = body();
+        ReasoningParams.applyOpenAi(c, "https://api.openai.com", "gpt-5", "xhigh", EFFORT_LOW_MED_HIGH);
+        assertEquals("high", c.get("reasoning_effort").getAsString());
+
+        // off with a model that knows none -> none
+        JsonObject d = body();
+        ReasoningParams.applyOpenAi(d, "https://api.example.com", "m",
+                "off", new ReasoningMode("effort", true, List.of("none", "low", "high"), 0, 0, "vendor"));
+        assertEquals("none", d.get("reasoning_effort").getAsString());
+
+        // off with unknown declaration -> nothing (relays reject unknown values)
+        JsonObject e = body();
+        ReasoningParams.applyOpenAi(e, "https://api.example.com", "m", "off", null);
+        assertTrue(e.entrySet().isEmpty());
+
+        // off with a model that cannot disable -> nothing
+        JsonObject f = body();
+        ReasoningParams.applyOpenAi(f, "https://api.example.com", "m", "off",
+                new ReasoningMode("effort", false, List.of("low", "high"), 0, 0, "catalog"));
+        assertTrue(f.entrySet().isEmpty());
+    }
+
+    @Test
+    void deepSeekOfficialMapsMediumAndXhigh() {
+        JsonObject low = body();
+        ReasoningParams.applyOpenAi(low, "https://api.deepseek.com", "deepseek-chat", "minimal", null);
+        assertEquals("low", low.get("reasoning_effort").getAsString());
+
+        JsonObject med = body();
+        ReasoningParams.applyOpenAi(med, "https://api.deepseek.com", "deepseek-chat", "medium", null);
+        assertEquals("high", med.get("reasoning_effort").getAsString());
+
+        JsonObject xh = body();
+        ReasoningParams.applyOpenAi(xh, "https://api.deepseek.com", "deepseek-chat", "xhigh", null);
+        assertEquals("high", xh.get("reasoning_effort").getAsString());
+
+        JsonObject max = body();
+        ReasoningParams.applyOpenAi(max, "https://api.deepseek.com", "deepseek-chat", "max", null);
+        assertEquals("max", max.get("reasoning_effort").getAsString());
+
+        JsonObject off = body();
+        ReasoningParams.applyOpenAi(off, "https://api.deepseek.com", "deepseek-chat", "off", null);
+        assertEquals("none", off.get("reasoning_effort").getAsString());
+    }
+
+    @Test
+    void zhipuUsesThinkingType() {
+        JsonObject on = body();
+        ReasoningParams.applyOpenAi(on, "https://open.bigmodel.cn/api/paas/v4", "glm-4.6", "high", null);
+        assertEquals("enabled", on.getAsJsonObject("thinking").get("type").getAsString());
+
+        JsonObject off = body();
+        ReasoningParams.applyOpenAi(off, "https://open.bigmodel.cn/api/paas/v4", "glm-4.6", "off", null);
+        assertEquals("disabled", off.getAsJsonObject("thinking").get("type").getAsString());
+    }
+
+    @Test
+    void dashscopeUsesEnableThinkingAndBudget() {
+        JsonObject on = body();
+        ReasoningParams.applyOpenAi(on, "https://dashscope.aliyuncs.com/compatible-mode/v1",
+                "qwen3-max", "high", null);
+        assertTrue(on.get("enable_thinking").getAsBoolean());
+        assertEquals(16384, on.get("thinking_budget").getAsInt());
+
+        JsonObject off = body();
+        ReasoningParams.applyOpenAi(off, "https://dashscope.aliyuncs.com/compatible-mode/v1",
+                "qwen3-max", "off", null);
+        assertFalse(off.get("enable_thinking").getAsBoolean());
+    }
+
+    @Test
+    void aModeThatCannotUseThinkingNeverSendsAnything() {
+        JsonObject b = body();
+        ReasoningParams.applyOpenAi(b, "https://api.openai.com", "o3", "high", ReasoningMode.FORCED);
+        assertTrue(b.entrySet().isEmpty());
+        ReasoningParams.applyOpenAi(b, "https://api.openai.com", "gpt-4o", "high", ReasoningMode.NONE);
+        assertTrue(b.entrySet().isEmpty());
+    }
+
+    @Test
+    void anthropicEnabledThinkingRaisesMaxTokensAndSendsBudget() {
+        JsonObject b = body();
+        int maxTokens = ReasoningParams.applyAnthropic(b, 8192, "claude-sonnet-4-5", "low",
+                new ReasoningMode("budget", true, List.of(), 1024, 32768, "vendor"));
+        assertEquals(1024, b.getAsJsonObject("thinking").get("budget_tokens").getAsInt());
+        assertEquals("enabled", b.getAsJsonObject("thinking").get("type").getAsString());
+        assertEquals(8192, maxTokens, "default 8192 already exceeds 1024 + 1024");
+
+        JsonObject high = body();
+        int highMax = ReasoningParams.applyAnthropic(high, 8192, "claude-sonnet-4-5", "xhigh",
+                new ReasoningMode("budget", true, List.of(), 1024, 32768, "vendor"));
+        assertEquals(32768, high.getAsJsonObject("thinking").get("budget_tokens").getAsInt());
+        assertEquals(32768 + 1024, highMax, "max_tokens must exceed the thinking budget");
+    }
+
+    @Test
+    void anthropicOffOrOldModelsDoNotEnableThinking() {
+        JsonObject off = body();
+        int max1 = ReasoningParams.applyAnthropic(off, 8192, "claude-sonnet-4-5", "off",
+                new ReasoningMode("budget", true, List.of(), 1024, 32768, "vendor"));
+        assertFalse(off.has("thinking"));
+        assertEquals(8192, max1);
+
+        JsonObject old = body();
+        int max2 = ReasoningParams.applyAnthropic(old, 8192, "claude-3-5-sonnet", "high",
+                new ReasoningMode("budget", true, List.of(), 1024, 32768, "vendor"));
+        assertFalse(old.has("thinking"), "Claude 3.5 does not support extended thinking");
+        assertEquals(8192, max2);
+
+        JsonObject unknown = body();
+        ReasoningParams.applyAnthropic(unknown, 8192, "some-model", "high", null);
+        assertFalse(unknown.has("thinking"));
+
+        assertTrue(ReasoningParams.supportsAnthropicThinking("claude-opus-4-1"));
+        assertTrue(ReasoningParams.supportsAnthropicThinking("claude-3-7-sonnet"));
+        assertTrue(ReasoningParams.supportsAnthropicThinking("my-thinking-model"));
+        assertFalse(ReasoningParams.supportsAnthropicThinking("claude-3-opus"));
+    }
+
+    @Test
+    void connectionCarriesLevelAndModeAndCanBeReset() {
+        ReasoningMode mode = new ReasoningMode("effort", true, List.of("low", "high"), 0, 0, "vendor");
+        ModelConnection base = new ModelConnection("openai", "https://api.deepseek.com", "k",
+                "deepseek-chat", null, mode);
+        ModelConnection picked = base.withReasoningLevel("high");
+        assertEquals("high", picked.level());
+        assertEquals(mode, picked.reasoningMode());
+        assertTrue(ReasoningParams.active(picked));
+        assertEquals("", picked.withReasoningLevel("").level());
+        assertEquals("", picked.withoutReasoning().level());
+        assertEquals(null, picked.withoutReasoning().reasoningMode());
+        assertEquals("", base.level());
+        assertFalse(ReasoningParams.active(base));
+        // JSON round trip used by the connections API
+        ReasoningMode parsed = ReasoningMode.fromJson(mode.toJson());
+        assertEquals(mode, parsed);
+    }
+}

@@ -30,6 +30,8 @@ export interface RescueHistoryMessage {
   role: string;
   content?: string;
   images?: string[];
+  /** 附件元数据（与聊天页 ChatAttachment 同形；图片缩略图/预览走附件 URL） */
+  attachments?: import("../types").ChatAttachment[];
   runtimeContext?: boolean;
   injectedContext?: boolean;
   toolCalls?: { id: string; name: string; arguments: string }[];
@@ -50,6 +52,8 @@ export interface RescueSession {
   protocol: string;
   baseUrl: string;
   permissionMode: string;
+  /** 思考挡位；空字符串 = 模型默认。与聊天页 ThinkingPicker 的取值一致。 */
+  reasoningLevel?: string;
   running: boolean;
   elevated: boolean;
   elevatedUntil: number;
@@ -114,6 +118,8 @@ export interface RescueEvent {
   mode?: string;
   model?: string;
   connectionId?: string;
+  /** reasoning_changed 事件：新的思考挡位（空字符串 = 模型默认） */
+  level?: string;
   title?: string;
   workspace?: string;
   command?: string;
@@ -200,22 +206,44 @@ export const rescueApi = {
     ),
   bootstrap: () => request<RescueBootstrap>("/api/rescue/bootstrap"),
   listSessions: () => request<{ sessions: RescueSessionItem[] }>("/api/rescue/sessions"),
-  createSession: (title: string, connectionId: string, model: string | null, permissionMode: string, workspace?: string) =>
-    request<RescueSession>("/api/rescue/sessions", jsonInit("POST", { title, connectionId, model, permissionMode, workspace })),
+  createSession: (title: string, connectionId: string, model: string | null, permissionMode: string, workspace?: string,
+                  reasoningLevel?: string) =>
+    request<RescueSession>("/api/rescue/sessions", jsonInit("POST", {
+      title, connectionId, model, permissionMode, workspace,
+      ...(reasoningLevel ? { reasoningLevel } : {}),
+    })),
   openSession: (id: string) => request<RescueSession>(`/api/rescue/sessions/${encodeURIComponent(id)}`),
   deleteSession: (id: string) =>
     request<{ deleted: boolean }>(`/api/rescue/sessions/${encodeURIComponent(id)}`, { method: "DELETE" }),
-  sendMessage: (id: string, text: string, images?: string[], delivery?: string) =>
+  sendMessage: (id: string, text: string, opts?: { images?: string[]; attachments?: string[]; delivery?: string }) =>
     request<{ started: boolean }>(
       `/api/rescue/sessions/${encodeURIComponent(id)}/messages`,
       jsonInit("POST", {
         text,
-        ...(images && images.length > 0 ? { images } : {}),
-        ...(delivery ? { delivery } : {}),
+        ...(opts?.images && opts.images.length > 0 ? { images: opts.images } : {}),
+        ...(opts?.attachments && opts.attachments.length > 0 ? { attachments: opts.attachments } : {}),
+        ...(opts?.delivery ? { delivery: opts.delivery } : {}),
       }),
     ),
   setModel: (id: string, connectionId: string | undefined, model: string | undefined) =>
     request<RescueSession>(`/api/rescue/sessions/${encodeURIComponent(id)}/model`, jsonInit("POST", { connectionId, model })),
+  setReasoning: (id: string, level: string) =>
+    request<RescueSession>(`/api/rescue/sessions/${encodeURIComponent(id)}/reasoning`, jsonInit("POST", { level })),
+  uploadAttachment: (sessionId: string | undefined, file: File) => {
+    const fd = new FormData();
+    fd.append("file", file);
+    return request<import("../types").ChatAttachment>(
+      `/api/rescue/attachments${sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : ""}`,
+      { method: "POST", body: fd },
+    );
+  },
+  attachmentUrl: (id: string) => `/api/rescue/attachments/${encodeURIComponent(id)}`,
+  attachmentDownloadUrl: (id: string) =>
+    `/api/rescue/attachments/${encodeURIComponent(id)}?download=1`,
+  attachmentText: (id: string, offset = 0, limit = 65536) =>
+    request<import("../types").ChatAttachmentText>(
+      `/api/rescue/attachments/${encodeURIComponent(id)}/text?offset=${offset}&limit=${limit}`,
+    ),
   searchFiles: (q: string, sessionId?: string) =>
     request<{ paths: string[] }>(
       `/api/rescue/files/search?q=${encodeURIComponent(q)}${sessionId ? `&sessionId=${encodeURIComponent(sessionId)}` : ""}`,

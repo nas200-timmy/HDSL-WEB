@@ -619,4 +619,95 @@ public final class ChatAttachments {
         return error.getMessage() == null || error.getMessage().isBlank()
                 ? error.getClass().getSimpleName() : error.getMessage();
     }
+
+    // ------------------------------------------------- shared with rescue --
+
+    /// Entry points for the rescue agent's own attachment store
+    /// (`org.jackhuang.hmcl.web.rescue.RescueAttachments`): the same type
+    /// checks, size limits and text extraction as panel chat, without the
+    /// SQLite session tables — rescue sessions live in JSONL files.
+
+    /// The attachment kind for an extension + sniffed mime, or null when the
+    /// type is not accepted.
+    public static @Nullable String detectKind(String extension, @Nullable String mime) {
+        return kind(extension, mime);
+    }
+
+    /// The MIME type implied by an extension.
+    public static String mimeFor(String extension) {
+        return mimeOf(extension);
+    }
+
+    /// Content-based MIME sniffing for the bytes at the head of a file.
+    public static @Nullable String sniffMimeType(byte[] head) {
+        return sniffMime(head);
+    }
+
+    /// Whether the head bytes are a type that must be refused (executable,
+    /// SVG, HTML).
+    public static boolean isDangerousContent(byte[] head) {
+        return isDangerous(head);
+    }
+
+    /// Whether the extension is a macro-enabled Office document.
+    public static boolean isMacroExtension(String extension) {
+        return isMacro(extension);
+    }
+
+    /// A display/file name with path separators and control characters removed.
+    public static String safeFileName(String name) {
+        return sanitizeName(name);
+    }
+
+    /// The lower-case extension of a name, or empty.
+    public static String fileExtension(String name) {
+        return extensionOf(name);
+    }
+
+    /// The largest accepted size for this extension: images 20 MB, others 50 MB.
+    public static long maxBytesFor(String extension) {
+        return IMAGE_EXT.contains(extension) ? MAX_IMAGE_BYTES : MAX_DOCUMENT_BYTES;
+    }
+
+    /// Copies at most `max` bytes from `input` into `target`, refusing more.
+    public static long copyWithLimit(InputStream input, Path target, long max) throws IOException {
+        return copyCapped(input, target, max);
+    }
+
+    /// Validates an image and re-encodes JPEG/PNG (dropping EXIF); WebP/GIF
+    /// are only validated.
+    public static void checkAndSanitizeImage(Path path, String extension) throws IOException {
+        validateImage(path);
+        if (!"webp".equals(extension)) {
+            sanitizeImage(path, extension);
+        }
+    }
+
+    /// Extracts plain text from a stored document or text file synchronously
+    /// (the chat store runs this in its bounded executor with a timeout; the
+    /// rescue store runs it inline). Applies the same NUL/CRLF cleanup and
+    /// 400k character limit.
+    public static @Nullable String extractPlain(Path path, String extension, String kind) throws Exception {
+        if (Set.of("docx", "pptx", "xlsx").contains(extension)) {
+            checkZipBomb(path);
+        }
+        String text = switch (extension) {
+            case "pdf" -> pdf(path);
+            case "docx" -> docx(path);
+            case "doc" -> doc(path);
+            case "pptx" -> pptx(path);
+            case "ppt" -> ppt(path);
+            case "xlsx" -> xlsx(path);
+            case "xls" -> xls(path);
+            default -> kind.equals("text") ? text(path) : null;
+        };
+        if (text == null) {
+            return null;
+        }
+        text = text.replace("\u0000", "").replace("\r\n", "\n").trim();
+        if (text.length() > MAX_EXTRACTED_CHARS) {
+            text = text.substring(0, (int) MAX_EXTRACTED_CHARS) + "\n\n[内容过长，已截断]";
+        }
+        return text.isEmpty() ? null : text;
+    }
 }

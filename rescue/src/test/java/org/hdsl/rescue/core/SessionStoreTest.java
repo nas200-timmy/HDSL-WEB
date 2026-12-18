@@ -123,4 +123,49 @@ class SessionStoreTest {
         assertFalse(Files.exists(store.archiveFile(id)));
         assertTrue(store.readArchive(id).isEmpty());
     }
+
+    /// Attachment messages persist metadata only: no data URLs, no extracted
+    /// text in the JSONL (the rescue service rehydrates both from the
+    /// attachment store), so large base64 payloads and documents stay out of
+    /// the session file.
+    @Test
+    void attachmentMessagesArePersistedAsMetadataOnly() throws Exception {
+        SessionStore store = new SessionStore(dir);
+        String id = store.create("t", "m", "ask");
+        Message.Attachment image = new Message.Attachment("att-1", "shot.png", "image/png", "image", 12345);
+        Message.Attachment doc = new Message.Attachment("att-2", "report.pdf", "application/pdf",
+                "document", 99999, "抽取出来的正文内容");
+        store.appendMessage(id, Message.user("看下这两个",
+                List.of("data:image/png;base64,AAAA"), List.of(image, doc)));
+
+        String raw = Files.readString(store.file(id), StandardCharsets.UTF_8);
+        assertFalse(raw.contains("data:image/png"), "image data URL must not be persisted: " + raw);
+        assertFalse(raw.contains("抽取出来的正文内容"), "extracted text must not be persisted: " + raw);
+        assertTrue(raw.contains("\"attachments\""), raw);
+        assertTrue(raw.contains("report.pdf"), raw);
+
+        List<Message> loaded = store.load(id);
+        assertEquals(1, loaded.size());
+        Message m = loaded.get(0);
+        assertEquals(null, m.images(), "images are rebuilt from the attachment store on load");
+        assertEquals(2, m.attachments().size());
+        assertEquals("att-1", m.attachments().get(0).id());
+        assertEquals("image", m.attachments().get(0).kind());
+        assertEquals("report.pdf", m.attachments().get(1).name());
+        assertEquals("document", m.attachments().get(1).kind());
+        assertEquals(99999L, m.attachments().get(1).size());
+        assertEquals(null, m.attachments().get(1).text(), "text is filled in memory later");
+    }
+
+    /// A legacy message without attachments still round-trips its inline
+    /// images as before.
+    @Test
+    void legacyMessagesKeepTheirInlineImages() throws Exception {
+        SessionStore store = new SessionStore(dir);
+        String id = store.create("t", "m", "ask");
+        store.appendMessage(id, Message.user("旧图片", List.of("data:image/png;base64,AAAA")));
+        Message loaded = store.load(id).get(0);
+        assertEquals(1, loaded.images().size());
+        assertTrue(loaded.attachments().isEmpty());
+    }
 }

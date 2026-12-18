@@ -532,11 +532,16 @@ public final class HdslServer {
                         new org.jackhuang.hmcl.web.rescue.RescuePanelTools(config.dataDir,
                                 chat == null ? null : chat.store()).registry(),
                         chat == null ? null : chat.store());
-        context.addServlet(new ServletHolder(
+        ServletHolder rescueHolder = new ServletHolder(
                 new org.jackhuang.hmcl.web.rescue.RescueApiServlet(
                         rescueService, config, developerElevation, authService, tlsActive,
-                        terminals, terminalTickets, developerAuth, emergencyStop)),
-                "/api/rescue/*");
+                        terminals, terminalTickets, developerAuth, emergencyStop));
+        // Attachment uploads (images ≤ 20 MB, documents ≤ 50 MB) arrive as
+        // multipart, same limits as the chat page's attachment endpoint.
+        rescueHolder.getRegistration().setMultipartConfig(
+                new jakarta.servlet.MultipartConfigElement(
+                        uploadStaging.toString(), 60L * 1024 * 1024, 65L * 1024 * 1024, 1024 * 1024));
+        context.addServlet(rescueHolder, "/api/rescue/*");
         context.addServlet(new ServletHolder(new org.jackhuang.hmcl.web.developer.DeveloperApiServlet(
                 developerAuth, agentAuth, developerElevation, authService, config, tlsActive,
                 emergencyStop, terminals, runtime, peerIdentity, mainConnector::getLocalPort,

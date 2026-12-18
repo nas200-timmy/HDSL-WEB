@@ -120,6 +120,28 @@ Node/Python/git、网络受限到连不上外网时，只要面板 JVM 还活着
 会话存 `<data>/rescue/sessions/<id>.jsonl`（一行一个 JSON 事件），append-only，崩溃撕裂行
 自动截断修复。文件编辑前自动备份到 `<workspace>/.rescue/checkpoints/`。
 
+- **思考挡位（`reasoningLevel`）**：与聊天页同一套模型能力声明（`modelCapabilities[id].reasoningMode`：
+  `effort` 挡位 / `budget` 预算 / `toggle` 开关 / `forced` / `none`），输入区模型旁的 `ThinkingPicker`
+  选项完全由声明决定；会话级设置，`POST /api/rescue/sessions/{id}/reasoning` 修改并持久化为一条
+  `{"type":"reasoning","level":…}` 事件（`SessionStore.lastReasoningLevel` 回放），新会话可在创建请求里带
+  `reasoningLevel`；切换模型保留挡位（新模型不支持时按声明忽略），压缩摘要请求用 `withoutReasoning()`
+  不带思考预算；请求参数与聊天协议同规则：DeepSeek 官方 `reasoning_effort`（none/low/high/max 映射）、
+  智谱 `thinking.type`、百炼 `enable_thinking` + `thinking_budget`、其它 OpenAI 兼容 `reasoning_effort`、
+  Anthropic `thinking.budget_tokens` 并抬高 `max_tokens`。
+- **附件（对齐聊天页）**：`POST /api/rescue/attachments`（multipart `file`）把上传存到
+  `<data>/rescue/attachments`（内容寻址 `<sha256>.<ext>` + 抽取文本 `<sha256>.txt` + `index.json`），
+  类型校验、大小上限（图片 20 MB / 其它 50 MB，最多 8 个）、MIME 嗅探、拒绝可执行/SVG/HTML/宏文档、
+  图片校验与 EXIF 剥离、PDF/Office/文本抽取全部复用聊天页的 `ChatAttachments`。`GET
+  /api/rescue/attachments/{id}`（inline / `?download=1`，支持单区间 Range，PDF 查看器与视频差量拖动依赖
+  206）与 `GET /api/rescue/attachments/{id}/text?offset&limit`（文本/文档分页）供预览栏使用。
+  输入区支持选文件、拖拽、粘贴文件，粘贴超过 1800 字的长文本转成 `.txt` 附件，大图在浏览器压到最长边
+  2048；附件芯片与消息里的附件都可点击在右侧栏「预览」打开（图片/音频/视频/PDF/文本分页/CSV 表格，
+  与聊天页共用 `AttachmentPreview`）。**会话 JSONL 只存附件元数据**（id/name/mime/kind/size），
+  不存 data URL 与抽取文本：重开/发送前由 `RescueService` 从附件库回填图片 data URL 与文本，所以会话
+  文件不会因 base64 或大文档膨胀；旧会话（只有 `images`）仍按原样回放。模型请求里文档/文本附件按
+  `[附件: 名称]\n<抽取文本>` 拼进用户消息（与聊天页无原生文件能力时的形态一致），图片仍以 image
+  块发送，音视频保存可预览但不发给模型；上下文占用把抽取文本计入，压缩摘要也带上附件文本。
+
 ## 极限环境表现
 
 | 缺失 | 表现 |

@@ -72,8 +72,12 @@ public final class AnthropicClient implements ModelClient {
             throws IOException, InterruptedException {
         JsonObject body = new JsonObject();
         body.addProperty("model", connection.model());
-        body.addProperty("max_tokens", 8192);
         body.addProperty("stream", true);
+        // Thinking level: extended thinking on Claude 3.7/4/5 raises max_tokens
+        // above the budget (mirrors the panel chat's Anthropic protocol).
+        int maxTokens = ReasoningParams.applyAnthropic(body, 8192, connection.model(),
+                connection.reasoningLevel(), connection.reasoningMode());
+        body.addProperty("max_tokens", maxTokens);
 
         StringBuilder system = new StringBuilder();
         JsonArray messageArray = new JsonArray();
@@ -318,11 +322,12 @@ public final class AnthropicClient implements ModelClient {
                 o.addProperty("role", "user");
                 if (m.images() != null && !m.images().isEmpty()) {
                     JsonArray content = new JsonArray();
-                    if (m.content() != null && !m.content().isEmpty()) {
-                        JsonObject text = new JsonObject();
-                        text.addProperty("type", "text");
-                        text.addProperty("text", m.content());
-                        content.add(text);
+                    String text = m.textWithAttachments();
+                    if (!text.isEmpty()) {
+                        JsonObject textPart = new JsonObject();
+                        textPart.addProperty("type", "text");
+                        textPart.addProperty("text", text);
+                        content.add(textPart);
                     }
                     for (String img : m.images()) {
                         String mediaType = "image/png";
@@ -345,7 +350,7 @@ public final class AnthropicClient implements ModelClient {
                     }
                     o.add("content", content);
                 } else {
-                    o.addProperty("content", m.content());
+                    o.addProperty("content", m.textWithAttachments());
                 }
             }
             case ASSISTANT -> {

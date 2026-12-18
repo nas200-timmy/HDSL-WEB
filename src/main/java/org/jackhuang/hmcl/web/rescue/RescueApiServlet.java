@@ -141,6 +141,15 @@ public final class RescueApiServlet extends HttpServlet {
                 send(resp, workspaceFile(req.getParameter("path"), req.getParameter("sessionId")));
                 return;
             }
+            if (path.startsWith("/attachments/")) {
+                String tail = path.substring("/attachments/".length());
+                if (tail.endsWith("/text")) {
+                    attachmentText(req, resp, tail.substring(0, tail.length() - "/text".length()));
+                    return;
+                }
+                attachmentDownload(req, resp, tail, "1".equals(req.getParameter("download")));
+                return;
+            }
             if (path.equals("/connections")) {
                 JsonObject out = new JsonObject();
                 out.add("connections", connections());
@@ -183,6 +192,10 @@ public final class RescueApiServlet extends HttpServlet {
     protected void doPost(HttpServletRequest req, HttpServletResponse resp) throws IOException {
         String path = path(req);
         try {
+            if (path.equals("/attachments")) {
+                uploadAttachment(req, resp);
+                return;
+            }
             if (path.equals("/start")) {
                 JsonObject body = body(req);
                 service.startService(body.has("acknowledge") && body.get("acknowledge").getAsBoolean());
@@ -219,7 +232,8 @@ public final class RescueApiServlet extends HttpServlet {
                         str(body, "title"), str(body, "connectionId") == null || str(body, "connectionId").isBlank()
                                 ? java.util.Objects.toString(RescueConnections.defaultConnectionId(), "")
                                 : str(body, "connectionId"),
-                        str(body, "model"), str(body, "permissionMode"), str(body, "workspace"));
+                        str(body, "model"), str(body, "permissionMode"), str(body, "workspace"),
+                        str(body, "reasoningLevel"));
                 send(resp, session);
                 return;
             }
@@ -237,12 +251,23 @@ public final class RescueApiServlet extends HttpServlet {
                                 if (el.isJsonPrimitive()) images.add(el.getAsString());
                             }
                         }
+                        List<String> attachmentIds = new ArrayList<>();
+                        if (body.has("attachments") && body.get("attachments").isJsonArray()) {
+                            for (var el : body.getAsJsonArray("attachments")) {
+                                if (el.isJsonPrimitive()) {
+                                    attachmentIds.add(el.getAsString());
+                                } else if (el.isJsonObject() && el.getAsJsonObject().has("id")
+                                        && el.getAsJsonObject().get("id").isJsonPrimitive()) {
+                                    attachmentIds.add(el.getAsJsonObject().get("id").getAsString());
+                                }
+                            }
+                        }
                         String msgText = str(body, "text");
-                        if ((msgText == null || msgText.isBlank()) && images.isEmpty()) {
+                        if ((msgText == null || msgText.isBlank()) && images.isEmpty() && attachmentIds.isEmpty()) {
                             throw new IllegalArgumentException("missing field: text");
                         }
                         boolean started = service.sendMessage(id, msgText == null ? "" : msgText, images,
-                                str(body, "delivery"));
+                                attachmentIds, str(body, "delivery"));
                         JsonObject out = new JsonObject();
                         out.addProperty("started", started);
                         send(resp, out);
@@ -275,6 +300,7 @@ public final class RescueApiServlet extends HttpServlet {
                         send(resp, ok());
                     }
                     case "model" -> send(resp, service.setModel(id, str(body, "connectionId"), str(body, "model")));
+                    case "reasoning" -> send(resp, service.setReasoningLevel(id, str(body, "level")));
                     case "workspace" -> send(resp, service.setWorkspace(id, require(body, "workspace")));
                     case "rename" -> send(resp, service.renameSession(id, require(body, "title")));
                     case "fork" -> send(resp, service.forkSession(id));
@@ -618,6 +644,177 @@ public final class RescueApiServlet extends HttpServlet {
         } finally {
             service.unsubscribe(sessionId, listener);
         }
+    }
+
+    // ---------------------------------------------------------- attachments
+
+    /// `POST /api/rescue/attachments` (multipart field `file`): stores the
+    /// upload in the rescue attachment store and answers 201 with metadata in
+    /// the same shape the chat page uses, so [AttachmentPreview] and the
+    /// composer chips work unchanged.
+    private void uploadAttachment(HttpServletRequest req, HttpServletResponse resp) throws IOException {
+        jakarta.servlet.http.Part part;
+        try {
+            part = req.getPart("file");
+        } catch (jakarta.servlet.ServletException e) {
+            error(resp, HttpServletResponse.SC_BAD_REQUEST, e.getMessage());
+            return;
+        }
+        if (part == null || part.getSize() == 0) {
+            error(resp, HttpServletResponse.SC_BAD_REQUEST, "a file part is required");
+            return;
+        }
+        try {
+            JsonObject out = service.ingestAttachment(part);
+            resp.setStatus(HttpServletResponse.SC_CREATED);
+            resp.setContentType("application/json;charset=utf-8");
+            resp.getWriter().write(GSON.toJson(out));
+        } catch (org.jackhuang.hmcl.web.chat.ChatAttachments.Refused e) {
+            error(resp, HttpServletResponse.SC_BAD_REQUEST, e.getMessage());
+        }
+    }
+
+    /// `GET /api/rescue/attachments/{id}` — inline preview or `?download=1`;
+    /// supports a single `Range` (PDF viewer and video seeking need 206).
+    private void attachmentDownload(HttpServletRequest req, HttpServletResponse resp, String id,
+                                    boolean asDownload) throws IOException {
+        RescueAttachments.Stored stored = service.findAttachment(id);
+        if (stored == null) {
+            error(resp, HttpServletResponse.SC_NOT_FOUND, "attachment not found");
+            return;
+        }
+        Path path = service.attachmentFile(stored);
+        if (path == null) {
+            error(resp, HttpServletResponse.SC_NOT_FOUND, "attachment file is missing");
+            return;
+        }
+        long size = Files.size(path);
+        ByteRange range;
+        try {
+            range = parseRange(req.getHeader("Range"), size);
+        } catch (RangeNotSatisfiable e) {
+            resp.setStatus(HttpServletResponse.SC_REQUESTED_RANGE_NOT_SATISFIABLE);
+            resp.setHeader("Content-Range", "bytes */" + size);
+            return;
+        }
+        long start = range == null ? 0 : range.start();
+        long length = range == null ? size : range.end() - range.start() + 1;
+        resp.setStatus(range == null ? 200 : 206);
+        String mime = stored.mime() == null || stored.mime().isBlank()
+                ? "application/octet-stream" : stored.mime();
+        if (textual(mime)) {
+            resp.setContentType(mime + "; charset="
+                    + org.jackhuang.hmcl.web.chat.ChatAttachments.sniffTextCharset(path).name());
+        } else {
+            resp.setContentType(mime);
+        }
+        resp.setHeader("X-Content-Type-Options", "nosniff");
+        resp.setHeader("Accept-Ranges", "bytes");
+        resp.setHeader("Cache-Control", "private, max-age=3600");
+        resp.setContentLengthLong(length);
+        if (range != null) {
+            resp.setHeader("Content-Range", "bytes " + start + "-" + range.end() + "/" + size);
+        }
+        String encoded = java.net.URLEncoder.encode(stored.name(), StandardCharsets.UTF_8)
+                .replace("+", "%20");
+        resp.setHeader("Content-Disposition",
+                (asDownload ? "attachment" : "inline") + "; filename*=UTF-8''" + encoded);
+        try (java.io.InputStream input = Files.newInputStream(path)) {
+            input.skipNBytes(start);
+            byte[] buffer = new byte[64 * 1024];
+            long remaining = length;
+            while (remaining > 0) {
+                int read = input.read(buffer, 0, (int) Math.min(buffer.length, remaining));
+                if (read < 0) {
+                    break;
+                }
+                resp.getOutputStream().write(buffer, 0, read);
+                remaining -= read;
+            }
+        }
+    }
+
+    /// `GET /api/rescue/attachments/{id}/text?offset=&limit=` — one page of a
+    /// text or document attachment's text (same body as the chat endpoint).
+    private void attachmentText(HttpServletRequest req, HttpServletResponse resp, String id) throws IOException {
+        RescueAttachments.Stored stored = service.findAttachment(id);
+        if (stored == null) {
+            error(resp, HttpServletResponse.SC_NOT_FOUND, "attachment not found");
+            return;
+        }
+        int offset = intParameter(req, "offset", 0, 0, 10_000_000);
+        int limit = intParameter(req, "limit", 65_536, 1, 200_000);
+        try {
+            send(resp, service.attachmentTextPage(stored, offset, limit));
+        } catch (IOException e) {
+            error(resp, HttpServletResponse.SC_UNSUPPORTED_MEDIA_TYPE,
+                    e.getMessage() == null ? "attachment text unavailable" : e.getMessage());
+        }
+    }
+
+    private static boolean textual(String mime) {
+        String lower = mime.toLowerCase(java.util.Locale.ROOT);
+        return lower.startsWith("text/") || "application/json".equals(lower)
+                || "application/xml".equals(lower) || lower.endsWith("+json");
+    }
+
+    private static int intParameter(HttpServletRequest request, String name, int fallback,
+                                    int min, int max) {
+        String raw = request.getParameter(name);
+        if (raw == null || raw.isBlank()) {
+            return fallback;
+        }
+        try {
+            return Math.max(min, Math.min(max, Integer.parseInt(raw.trim())));
+        } catch (NumberFormatException e) {
+            return fallback;
+        }
+    }
+
+    private record ByteRange(long start, long end) {
+    }
+
+    private static final class RangeNotSatisfiable extends Exception {
+    }
+
+    /// Parses one `bytes=` range (first range only); empty range header = full body.
+    private static @Nullable ByteRange parseRange(@Nullable String header, long size)
+            throws RangeNotSatisfiable {
+        if (header == null || !header.startsWith("bytes=") || size <= 0) {
+            return null;
+        }
+        String spec = header.substring("bytes=".length()).trim();
+        int comma = spec.indexOf(',');
+        if (comma >= 0) {
+            spec = spec.substring(0, comma).trim();
+        }
+        int dash = spec.indexOf('-');
+        if (dash < 0) {
+            throw new RangeNotSatisfiable();
+        }
+        String from = spec.substring(0, dash).trim();
+        String to = spec.substring(dash + 1).trim();
+        long start;
+        long end;
+        try {
+            if (from.isEmpty()) {
+                long suffix = Long.parseLong(to);
+                if (suffix <= 0) {
+                    throw new RangeNotSatisfiable();
+                }
+                start = Math.max(0, size - suffix);
+                end = size - 1;
+            } else {
+                start = Long.parseLong(from);
+                end = to.isEmpty() ? size - 1 : Long.parseLong(to);
+            }
+        } catch (NumberFormatException e) {
+            throw new RangeNotSatisfiable();
+        }
+        if (start < 0 || start >= size || start > end) {
+            throw new RangeNotSatisfiable();
+        }
+        return new ByteRange(start, Math.min(end, size - 1));
     }
 
     // ------------------------------------------------------------ helpers

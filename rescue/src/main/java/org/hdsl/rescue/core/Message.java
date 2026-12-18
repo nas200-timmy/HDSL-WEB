@@ -25,38 +25,113 @@ import java.util.List;
 /// @param toolCallId  the call this is the result for (tool role only)
 /// @param name        the tool name (tool role only)
 /// @param isError     whether a tool result reports a failure
+/// @param images      image data URLs attached to a user message
+/// @param attachments files (image / document / text / audio / video) attached
+///                    to a user message; see [Attachment]
 public record Message(Role role,
                       String content,
                       @Nullable List<ToolCall> toolCalls,
                       @Nullable String toolCallId,
                       @Nullable String name,
                       boolean isError,
-                      @Nullable java.util.List<String> images) {
+                      @Nullable java.util.List<String> images,
+                      @Nullable java.util.List<Attachment> attachments) {
 
     public enum Role {SYSTEM, USER, ASSISTANT, TOOL}
 
+    /// One file attached to a user message. The session file keeps only the
+    /// metadata (id / name / mime / kind / size); [text] is the extracted text
+    /// of a document or text attachment, filled in memory when the history is
+    /// hydrated and never written into the JSONL.
+    ///
+    /// @param id   the attachment store id (`/api/rescue/attachments/{id}`)
+    /// @param kind `image`, `document`, `text`, `audio` or `video`
+    /// @param size original size in bytes
+    /// @param text extracted text (documents and text files), or null
+    public record Attachment(String id, String name, String mime, String kind, long size,
+                             @Nullable String text) {
+
+        public Attachment(String id, String name, String mime, String kind, long size) {
+            this(id, name, mime, kind, size, null);
+        }
+
+        public Attachment withText(@Nullable String text) {
+            return new Attachment(id, name, mime, kind, size, text);
+        }
+    }
+
+    /// The seven-argument form: a message without attachments.
+    public Message(Role role, String content, @Nullable List<ToolCall> toolCalls,
+                   @Nullable String toolCallId, @Nullable String name, boolean isError,
+                   @Nullable java.util.List<String> images) {
+        this(role, content, toolCalls, toolCallId, name, isError, images, null);
+    }
+
+    /// Never null: an empty list when the message carries no attachments.
+    public List<Attachment> attachments() {
+        return attachments == null ? List.of() : attachments;
+    }
+
     public static Message system(String text) {
-        return new Message(Role.SYSTEM, text, null, null, null, false, null);
+        return new Message(Role.SYSTEM, text, null, null, null, false, null, null);
     }
 
     public static Message user(String text) {
-        return new Message(Role.USER, text, null, null, null, false, null);
+        return new Message(Role.USER, text, null, null, null, false, null, null);
     }
 
     public static Message user(String text, @Nullable java.util.List<String> images) {
+        return user(text, images, null);
+    }
+
+    public static Message user(String text, @Nullable java.util.List<String> images,
+                               @Nullable java.util.List<Attachment> attachments) {
         return new Message(Role.USER, text, null, null, null, false,
-                images == null || images.isEmpty() ? null : java.util.List.copyOf(images));
+                images == null || images.isEmpty() ? null : java.util.List.copyOf(images),
+                attachments == null || attachments.isEmpty() ? null : java.util.List.copyOf(attachments));
     }
 
     public static Message assistant(String text, @Nullable List<ToolCall> calls) {
-        return new Message(Role.ASSISTANT, text == null ? "" : text, calls, null, null, false, null);
+        return new Message(Role.ASSISTANT, text == null ? "" : text, calls, null, null, false, null, null);
     }
 
     public static Message toolResult(String toolCallId, String name, String content, boolean isError) {
-        return new Message(Role.TOOL, content, null, toolCallId, name, isError, null);
+        return new Message(Role.TOOL, content, null, toolCallId, name, isError, null, null);
     }
 
     public List<ToolCall> calls() {
         return toolCalls == null ? List.of() : toolCalls;
+    }
+
+    /// The text sent to the model for this message: the content plus one
+    /// quoted block per document/text attachment (the same shape panel chat
+    /// gives a model without native file support), and a short note for
+    /// audio/video attachments, which are stored and previewable but not sent.
+    /// Image attachments travel separately as [images].
+    public String textWithAttachments() {
+        String base = content == null ? "" : content;
+        if (attachments == null || attachments.isEmpty()) {
+            return base;
+        }
+        StringBuilder sb = new StringBuilder(base);
+        for (Attachment a : attachments) {
+            switch (a.kind()) {
+                case "image" -> {
+                    // Images are sent as image blocks via `images`, not as text.
+                }
+                case "text", "document" -> {
+                    sb.append("\n\n[附件: ").append(a.name()).append(']');
+                    String text = a.text();
+                    if (text != null && !text.isBlank()) {
+                        sb.append('\n').append(text);
+                    } else {
+                        sb.append("\n（未抽取到文本，仅收到文件名）");
+                    }
+                }
+                default -> sb.append("\n\n[附件: ").append(a.name())
+                        .append("（音视频，已保存可预览，未发送给模型）]");
+            }
+        }
+        return sb.toString();
     }
 }

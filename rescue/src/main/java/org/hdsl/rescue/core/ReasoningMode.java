@@ -1,0 +1,92 @@
+/*
+ * HDSL Rescue
+ * Copyright (C) 2026  HDSL-web contributors
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ */
+package org.hdsl.rescue.core;
+
+import org.jetbrains.annotations.NotNullByDefault;
+import org.jetbrains.annotations.Nullable;
+
+import java.util.List;
+
+/// How a model's thinking level is controlled — the same shape the panel
+/// chat resolves from model declarations (`ChatCapabilities.ReasoningMode`),
+/// carried into the rescue core so the model clients can apply a level without
+/// depending on the panel's classes (the standalone TUI needs this too).
+///
+/// @param kind       `none` (no thinking), `forced` (always thinks), `toggle`
+///                   (on/off), `effort` (named levels) or `budget` (token count)
+/// @param canDisable whether "off" is a valid choice
+/// @param efforts    the level names the model accepts (effort kind)
+/// @param minBudget  minimum thinking budget in tokens (budget kind)
+/// @param maxBudget  maximum thinking budget in tokens (budget kind)
+/// @param source     where the declaration came from (catalog / vendor / builtin)
+@NotNullByDefault
+public record ReasoningMode(String kind, boolean canDisable, List<String> efforts,
+                            int minBudget, int maxBudget, String source) {
+
+    public static final ReasoningMode NONE =
+            new ReasoningMode("none", false, List.of(), 0, 0, "none");
+    public static final ReasoningMode FORCED =
+            new ReasoningMode("forced", false, List.of(), 0, 0, "builtin");
+
+    public ReasoningMode {
+        efforts = efforts == null ? List.of() : List.copyOf(efforts);
+    }
+
+    /// Whether a level chosen by the user can actually be sent to this model.
+    public boolean usable() {
+        return !"none".equals(kind) && !"forced".equals(kind);
+    }
+
+    /// The JSON shape the model picker reads (same names as the chat API).
+    public com.google.gson.JsonObject toJson() {
+        com.google.gson.JsonObject o = new com.google.gson.JsonObject();
+        o.addProperty("kind", kind);
+        o.addProperty("canDisable", canDisable);
+        com.google.gson.JsonArray values = new com.google.gson.JsonArray();
+        for (String effort : efforts) {
+            values.add(effort);
+        }
+        o.add("efforts", values);
+        o.addProperty("minBudget", minBudget);
+        o.addProperty("maxBudget", maxBudget);
+        o.addProperty("source", source);
+        return o;
+    }
+
+    /// Parses the JSON form, or null when absent/invalid.
+    public static @Nullable ReasoningMode fromJson(@Nullable com.google.gson.JsonElement element) {
+        if (element == null || !element.isJsonObject()) {
+            return null;
+        }
+        com.google.gson.JsonObject o = element.getAsJsonObject();
+        if (!o.has("kind") || !o.get("kind").isJsonPrimitive()) {
+            return null;
+        }
+        List<String> efforts = new java.util.ArrayList<>();
+        if (o.has("efforts") && o.get("efforts").isJsonArray()) {
+            for (com.google.gson.JsonElement el : o.getAsJsonArray("efforts")) {
+                if (el.isJsonPrimitive()) {
+                    efforts.add(el.getAsString());
+                }
+            }
+        }
+        return new ReasoningMode(
+                o.get("kind").getAsString(),
+                o.has("canDisable") && o.get("canDisable").isJsonPrimitive()
+                        && o.get("canDisable").getAsBoolean(),
+                efforts,
+                o.has("minBudget") && o.get("minBudget").isJsonPrimitive()
+                        ? o.get("minBudget").getAsInt() : 0,
+                o.has("maxBudget") && o.get("maxBudget").isJsonPrimitive()
+                        ? o.get("maxBudget").getAsInt() : 0,
+                o.has("source") && o.get("source").isJsonPrimitive()
+                        ? o.get("source").getAsString() : "builtin");
+    }
+}

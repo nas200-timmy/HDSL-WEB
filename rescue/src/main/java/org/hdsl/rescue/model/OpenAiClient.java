@@ -78,6 +78,10 @@ public final class OpenAiClient implements ModelClient {
             body.add("tools", toToolsJson(tools));
             body.addProperty("tool_choice", "auto");
         }
+        // The thinking level picked in the model picker (same vendor rules as
+        // the panel chat: reasoning_effort / thinking.type / enable_thinking).
+        ReasoningParams.applyOpenAi(body, connection.base(), connection.model(),
+                connection.reasoningLevel(), connection.reasoningMode());
 
         HttpRequest.Builder request = HttpRequest.newBuilder()
                 .uri(URI.create(chatCompletionsUrl(connection.base())))
@@ -279,11 +283,12 @@ public final class OpenAiClient implements ModelClient {
                 o.addProperty("content", m.content());
             } else if (m.role() == Message.Role.USER && m.images() != null && !m.images().isEmpty()) {
                 JsonArray parts = new JsonArray();
-                if (m.content() != null && !m.content().isEmpty()) {
-                    JsonObject text = new JsonObject();
-                    text.addProperty("type", "text");
-                    text.addProperty("text", m.content());
-                    parts.add(text);
+                String text = m.textWithAttachments();
+                if (!text.isEmpty()) {
+                    JsonObject textPart = new JsonObject();
+                    textPart.addProperty("type", "text");
+                    textPart.addProperty("text", text);
+                    parts.add(textPart);
                 }
                 for (String img : m.images()) {
                     JsonObject part = new JsonObject();
@@ -295,7 +300,8 @@ public final class OpenAiClient implements ModelClient {
                 }
                 o.add("content", parts);
             } else {
-                o.addProperty("content", m.content());
+                o.addProperty("content", m.role() == Message.Role.USER
+                        ? m.textWithAttachments() : m.content());
                 if (m.role() == Message.Role.ASSISTANT && !m.calls().isEmpty()) {
                     JsonArray calls = new JsonArray();
                     for (ToolCall c : m.calls()) {

@@ -946,3 +946,78 @@ button.rw-tag:disabled { opacity: 0.4; cursor: default; }
   .rescue-chat-scroll .rescue-working { padding-left: 34px; }
   .rw-right { width: 100vw; }
 }
+
+/* ---------------------------------------------------------------- attachments */
+
+/* 用户消息里的附件：图片缩略图与文件 chip（与输入区 AttachmentChips 呼应）。 */
+.rescue-user-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 6px;
+  justify-content: flex-end;
+}
+
+.rw-msg-attachment {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 220px;
+  padding: 3px 8px 3px 4px;
+  border: 1px solid var(--monet-outline-variant);
+  border-radius: 8px;
+  background: var(--monet-surface-container-low);
+  color: inherit;
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.rw-msg-attachment:hover { border-color: var(--monet-primary); }
+
+.rw-msg-attachment-thumb {
+  width: 42px;
+  height: 42px;
+  object-fit: cover;
+  border-radius: 5px;
+  flex: none;
+}
+
+.rw-msg-attachment-kind {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 5px;
+  background: var(--monet-secondary-container);
+  color: var(--monet-on-secondary-container);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  flex: none;
+}
+
+.rw-msg-attachment-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 输入区拖拽提示沿用聊天的 .chat-drop-hint（chat.css 已全局引入）。 */
+.rescue-composer.is-dragging {
+  outline: 2px dashed var(--monet-primary);
+  outline-offset: -4px;
+}
+
+/* 预览在应急工作台右侧栏里铺满整栏（聊天页的 .chat-preview 是带固定宽度的侧栏）。 */
+.rw-right-body .chat-preview {
+  width: 100%;
+  min-width: 0;
+  max-width: none;
+  flex: 1;
+  min-height: 0;
+  border-left: 0;
+  background: transparent;
+}

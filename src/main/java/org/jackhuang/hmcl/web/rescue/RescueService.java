@@ -74,6 +74,7 @@ public final class RescueService {
 
     private final ServerConfig config;
     private final SessionStore store;
+    private final RescueAttachments attachments;
     private final @Nullable org.jackhuang.hmcl.web.chat.ChatStore chatStore;
     private final ToolRegistry extraTools;
     // A cached daemon pool rather than virtual threads: the panel jar compiles to
@@ -108,6 +109,7 @@ public final class RescueService {
         this.config = config;
         this.chatStore = chatStore;
         this.store = new SessionStore(config.dataDir.resolve("rescue").resolve("sessions"));
+        this.attachments = new RescueAttachments(config.dataDir);
         this.extraTools = extraTools == null ? new ToolRegistry() : extraTools;
         this.workspace = defaultWorkspace(config);
         this.panelJarPath = locatePanelJar();
@@ -274,7 +276,8 @@ public final class RescueService {
 
     /// One live session: its history, model connection, loop, approval broker,
     /// event subscribers, and the flag that serializes turns.
-    private record QueuedPrompt(String text, @Nullable List<String> images) { }
+    private record QueuedPrompt(String text, @Nullable List<String> images,
+                                @Nullable List<Message.Attachment> attachments) { }
 
     private static final class RescueSession {
         final String id;
@@ -285,6 +288,10 @@ public final class RescueService {
         final List<Message> history = new CopyOnWriteArrayList<>();
         volatile ModelConnection connection;
         volatile String connectionId;
+        /// The thinking level picked for this session (empty = model default;
+        /// off/on/minimal/low/medium/high/xhigh/max). Applied to
+        /// [connection] before every request.
+        volatile String reasoningLevel = "";
         volatile Path workspace;
         volatile boolean titleAuto;
         volatile int contextWindow;
@@ -365,6 +372,16 @@ public final class RescueService {
             for (ToolCall c : m.calls()) {
                 if (c.argumentsJson() != null) chars += c.argumentsJson().length();
             }
+            // Extracted text of document/text attachments counts as text; an
+            // attachment whose text was not hydrated yet is estimated from its
+            // size so a huge PDF still moves the meter.
+            for (Message.Attachment a : m.attachments()) {
+                if (a.text() != null) {
+                    chars += a.text().length();
+                } else if ("document".equals(a.kind()) || "text".equals(a.kind())) {
+                    chars += Math.min(a.size(), 400_000);
+                }
+            }
             if (m.images() != null) media += m.images().size() * 1000L;
         }
         long est = chars / 3 + media;
@@ -389,15 +406,23 @@ public final class RescueService {
 
     public JsonObject createSession(String title, String connectionId, @Nullable String modelOverride,
                                     String permissionMode, @Nullable String workspacePath) {
+        return createSession(title, connectionId, modelOverride, permissionMode, workspacePath, null);
+    }
+
+    public JsonObject createSession(String title, String connectionId, @Nullable String modelOverride,
+                                    String permissionMode, @Nullable String workspacePath,
+                                    @Nullable String reasoningLevel) {
         if (!isRunning()) {
             throw new IllegalStateException("rescue_not_running: 应急 Agent 未启动，请先在实例列表中启动它");
         }
-        ModelConnection connection = RescueConnections.resolve(connectionId, modelOverride);
-        if (connection == null) {
+        ModelConnection resolved = RescueConnections.resolve(connectionId, modelOverride);
+        if (resolved == null) {
             throw new IllegalArgumentException(
                     "无法解析模型连接 '" + connectionId + "'：账户缺少可用模型或端点，"
                             + "请在面板「账户」中设置默认模型，或在新建会话时指定模型");
         }
+        String level = normalizeReasoningLevel(reasoningLevel);
+        ModelConnection connection = resolved.withReasoningLevel(level);
         PermissionMode mode = PermissionMode.parse(permissionMode, PermissionMode.ASK);
         boolean auto = title == null || title.isBlank() || "rescue".equals(title) || "新会话".equals(title);
         String realTitle = auto ? "新会话" : title.trim();
@@ -406,11 +431,13 @@ public final class RescueService {
             java.util.Map<String, String> extra = new java.util.HashMap<>();
             extra.put("connectionId", connectionId);
             extra.put("workspace", ws.toString());
+            extra.put("reasoningLevel", level);
             String id = store.create(realTitle, connection.model(), mode.id(), extra);
             RescueSession session = new RescueSession(id, realTitle, connection, mode, Set.of(), 0);
             session.connectionId = connectionId;
             session.workspace = ws;
             session.titleAuto = auto;
+            session.reasoningLevel = level;
             session.contextWindow = resolveContextWindow(connection);
             installTaskListener(session);
             sessions.put(id, session);
@@ -418,6 +445,170 @@ public final class RescueService {
         } catch (IOException e) {
             throw new IllegalStateException("无法创建会话: " + e.getMessage(), e);
         }
+    }
+
+    /// The accepted thinking-level values (the same steps the chat's
+    /// ThinkingPicker produces); anything else is treated as empty (model
+    /// default) so a stale or hand-edited value never breaks a request.
+    private static final java.util.Set<String> REASONING_LEVELS = java.util.Set.of(
+            "off", "on", "minimal", "low", "medium", "high", "xhigh", "max");
+
+    static String normalizeReasoningLevel(@Nullable String level) {
+        if (level == null || level.isBlank()) {
+            return "";
+        }
+        String value = level.trim().toLowerCase(java.util.Locale.ROOT);
+        return REASONING_LEVELS.contains(value) ? value : "";
+    }
+
+    /// Sets the session's thinking level (empty = model default). Takes effect
+    /// on the next model request; a running turn keeps the level it started with.
+    public JsonObject setReasoningLevel(String id, @Nullable String level) {
+        RescueSession session = sessions.get(id);
+        if (session == null) {
+            openSession(id);
+            session = sessions.get(id);
+        }
+        if (session == null) throw new IllegalArgumentException("会话不存在: " + id);
+        String next = normalizeReasoningLevel(level);
+        session.reasoningLevel = next;
+        session.connection = session.connection.withReasoningLevel(next);
+        JsonObject ev = event("reasoning_changed", "level", next);
+        broadcast(session, ev);
+        try {
+            // Persisted like permission_mode / plan_mode: a small event line
+            // read back by SessionStore.lastReasoningLevel on reload.
+            JsonObject persisted = new JsonObject();
+            persisted.addProperty("type", "reasoning");
+            persisted.addProperty("level", next);
+            store.append(id, persisted);
+        } catch (IOException ignored) {
+        }
+        audit(session, "reasoning_changed", ev);
+        return sessionBootstrap(session);
+    }
+
+    // ---------------------------------------------------------- attachments
+
+    /// Stores one uploaded file in the rescue attachment store and returns its
+    /// metadata in the shape the frontend and [AttachmentPreview] expect.
+    public JsonObject ingestAttachment(jakarta.servlet.http.Part part) throws IOException {
+        return attachmentJson(attachments.ingest(part));
+    }
+
+    /// One stored attachment, or null when the id is unknown.
+    public @Nullable RescueAttachments.Stored findAttachment(String id) {
+        return attachments.get(id);
+    }
+
+    /// The attachment metadata as JSON (same fields as the chat attachment).
+    public JsonObject attachmentJson(RescueAttachments.Stored stored) {
+        JsonObject o = new JsonObject();
+        o.addProperty("id", stored.id());
+        o.addProperty("name", stored.name());
+        o.addProperty("mime", stored.mime());
+        o.addProperty("kind", stored.kind());
+        o.addProperty("size", stored.size());
+        o.addProperty("extractStatus", stored.extractStatus());
+        if (stored.extractError() != null && !stored.extractError().isBlank()) {
+            o.addProperty("extractError", stored.extractError());
+        }
+        o.addProperty("url", "/api/rescue/attachments/" + stored.id());
+        o.addProperty("downloadUrl", "/api/rescue/attachments/" + stored.id() + "?download=1");
+        return o;
+    }
+
+    /// A page of a text/document attachment's text (for the preview pane).
+    public JsonObject attachmentTextPage(RescueAttachments.Stored stored, int offset, int limit)
+            throws IOException {
+        RescueAttachments.TextPage page = attachments.textPage(stored, offset, limit);
+        JsonObject o = new JsonObject();
+        o.addProperty("text", page.text());
+        o.addProperty("offset", page.offset());
+        o.addProperty("nextOffset", page.nextOffset());
+        o.addProperty("hasMore", page.hasMore());
+        o.addProperty("charset", page.charset());
+        o.addProperty("extracted", page.extracted());
+        return o;
+    }
+
+    /// The stored attachment file for download/preview, or null.
+    public @Nullable Path attachmentFile(RescueAttachments.Stored stored) {
+        Path file = attachments.fileOf(stored);
+        return java.nio.file.Files.isRegularFile(file) ? file : null;
+    }
+
+    /// The data URL for an image attachment (used to put images into the model request).
+    private @Nullable String attachmentDataUrl(RescueAttachments.Stored stored) {
+        try {
+            byte[] bytes = java.nio.file.Files.readAllBytes(attachments.fileOf(stored));
+            String mime = stored.mime() == null || stored.mime().isBlank() ? "image/png" : stored.mime();
+            return "data:" + mime + ";base64," + java.util.Base64.getEncoder().encodeToString(bytes);
+        } catch (IOException e) {
+            LOG.warning("Could not read rescue attachment " + stored.id() + ": " + e.getMessage());
+            return null;
+        }
+    }
+
+    /// Rehydrates attachment text and image data URLs for every user message in
+    /// the session history from the attachment store: the JSONL carries only
+    /// the metadata (id/name/mime/kind/size), so a reloaded session still gives
+    /// the model the document text and the images.
+    private void hydrateSessionAttachments(RescueSession session) {
+        List<Message> history = session.history;
+        for (int i = 0; i < history.size(); i++) {
+            Message m = history.get(i);
+            if (m.role() != Message.Role.USER || m.attachments().isEmpty()) {
+                continue;
+            }
+            Message hydrated = hydrateMessage(m);
+            if (hydrated != m) {
+                try {
+                    history.set(i, hydrated);
+                } catch (RuntimeException ignored) {
+                }
+            }
+        }
+    }
+
+    private Message hydrateMessage(Message m) {
+        boolean changed = false;
+        List<Message.Attachment> list = new ArrayList<>();
+        for (Message.Attachment a : m.attachments()) {
+            RescueAttachments.Stored stored = attachments.get(a.id());
+            String name = stored != null ? stored.name() : a.name();
+            String mime = stored != null ? stored.mime() : a.mime();
+            String kind = stored != null ? stored.kind() : a.kind();
+            long size = stored != null ? stored.size() : a.size();
+            String text = a.text();
+            if (("text".equals(kind) || "document".equals(kind)) && text == null && stored != null) {
+                text = attachments.readText(stored);
+            }
+            if (!name.equals(a.name()) || !mime.equals(a.mime()) || !kind.equals(a.kind())
+                    || size != a.size() || !java.util.Objects.equals(text, a.text())) {
+                changed = true;
+            }
+            list.add(new Message.Attachment(a.id(), name, mime, kind, size, text));
+        }
+        List<String> images = m.images() == null ? new ArrayList<>() : new ArrayList<>(m.images());
+        boolean hasImage = list.stream().anyMatch(a -> "image".equals(a.kind()));
+        if (hasImage && images.isEmpty()) {
+            for (Message.Attachment a : list) {
+                if (!"image".equals(a.kind())) {
+                    continue;
+                }
+                RescueAttachments.Stored stored = attachments.get(a.id());
+                String dataUrl = stored == null ? null : attachmentDataUrl(stored);
+                if (dataUrl != null) {
+                    images.add(dataUrl);
+                    changed = true;
+                }
+            }
+        }
+        if (!changed) {
+            return m;
+        }
+        return Message.user(m.content() == null ? "" : m.content(), images, list);
     }
 
     /// Resumes an existing session from disk.
@@ -458,9 +649,16 @@ public final class RescueService {
             if (connection == null) {
                 return null;
             }
+            String reasoning = store.lastReasoningLevel(id);
+            if (reasoning == null) {
+                reasoning = meta.has("reasoningLevel") ? meta.get("reasoningLevel").getAsString() : "";
+            }
+            String level = normalizeReasoningLevel(reasoning);
+            connection = connection.withReasoningLevel(level);
             RescueSession session = new RescueSession(id, title, connection,
                     PermissionMode.parse(modeId, PermissionMode.ASK), Set.of(), 0);
             session.connectionId = connectionId;
+            session.reasoningLevel = level;
             String wsMeta = meta.has("workspace") ? meta.get("workspace").getAsString() : null;
             session.workspace = resolveWorkspacePath(wsMeta);
             session.titleAuto = "新会话".equals(title) || "rescue".equals(title);
@@ -526,6 +724,7 @@ public final class RescueService {
         if (session.connectionId != null) o.addProperty("connectionId", session.connectionId);
         o.addProperty("workspace", (session.workspace == null ? workspace : session.workspace).toString());
         o.addProperty("permissionMode", session.permissionModeId);
+        o.addProperty("reasoningLevel", session.reasoningLevel);
         fillContextInfo(o, session);
         o.addProperty("protocol", session.connection.protocol());
         o.addProperty("baseUrl", session.connection.base());
@@ -582,23 +781,65 @@ public final class RescueService {
     }
 
     public boolean sendMessage(String id, String text, @Nullable List<String> images, @Nullable String delivery) {
+        return sendMessage(id, text, images, null, delivery);
+    }
+
+    /// Sends a user message. `images` are legacy inline data URLs; `attachmentIds`
+    /// name uploaded attachments (`/api/rescue/attachments`), whose image bytes
+    /// become the message's images and whose extracted text rides with the
+    /// message for the model — the same split panel chat uses.
+    public boolean sendMessage(String id, String text, @Nullable List<String> images,
+                               @Nullable List<String> attachmentIds, @Nullable String delivery) {
         if (!isRunning()) {
             throw new IllegalStateException("rescue_not_running: 应急 Agent 已停止，无法发送新指令");
         }
-        if ((text == null || text.isBlank()) && (images == null || images.isEmpty())) {
+        List<String> resolvedImages = images == null ? new ArrayList<>() : new ArrayList<>(images);
+        List<Message.Attachment> resolvedAttachments = new ArrayList<>();
+        if (attachmentIds != null && !attachmentIds.isEmpty()) {
+            if (attachmentIds.size() > 8) {
+                throw new IllegalArgumentException("单条消息最多 8 个附件");
+            }
+            for (String attachmentId : attachmentIds) {
+                if (attachmentId == null || attachmentId.isBlank()) {
+                    continue;
+                }
+                RescueAttachments.Stored stored = attachments.get(attachmentId.trim());
+                if (stored == null) {
+                    throw new IllegalArgumentException("附件不存在或已过期: " + attachmentId);
+                }
+                String textValue = null;
+                if ("text".equals(stored.kind()) || "document".equals(stored.kind())) {
+                    textValue = attachments.readText(stored);
+                }
+                resolvedAttachments.add(new Message.Attachment(stored.id(), stored.name(),
+                        stored.mime(), stored.kind(), stored.size(), textValue));
+                if ("image".equals(stored.kind())) {
+                    String dataUrl = attachmentDataUrl(stored);
+                    if (dataUrl != null) {
+                        resolvedImages.add(dataUrl);
+                    }
+                }
+            }
+        }
+        List<String> finalImages = resolvedImages.isEmpty() ? null : resolvedImages;
+        List<Message.Attachment> finalAttachments = resolvedAttachments.isEmpty() ? null : resolvedAttachments;
+        if ((text == null || text.isBlank())
+                && (finalImages == null || finalImages.isEmpty())
+                && (finalAttachments == null || finalAttachments.isEmpty())) {
             throw new IllegalArgumentException("指令不能为空");
         }
-        if (images != null && images.size() > 8) {
+        if (finalImages != null && finalImages.size() > 8) {
             throw new IllegalArgumentException("图片数量上限 8 张");
         }
         long imageBytes = 0;
-        if (images != null) {
-            for (String img : images) imageBytes += img == null ? 0 : img.length();
+        if (finalImages != null) {
+            for (String img : finalImages) imageBytes += img == null ? 0 : img.length();
             if (imageBytes > 24_000_000) {
                 throw new IllegalArgumentException("图片总大小过大（上限约 18MB 原始数据）");
             }
         }
-        if (text.length() > 100_000) {
+        String messageText = text == null ? "" : text;
+        if (messageText.length() > 100_000) {
             throw new IllegalArgumentException("指令过长（上限 100,000 字符），请拆短或写入文件后让 Agent 读取");
         }
         RescueSession session = sessions.get(id);
@@ -608,14 +849,14 @@ public final class RescueService {
         session.lastAccessAt = System.currentTimeMillis();
         if (session.running.get()) {
             if ("steer".equalsIgnoreCase(delivery)) {
-                session.injections.add(Message.user(text == null ? "" : text, images));
+                session.injections.add(Message.user(messageText, finalImages, finalAttachments));
                 return true;
             }
             if (session.queued.size() >= 20) {
                 throw new IllegalStateException("排队消息已达上限（20 条）");
             }
-            session.queued.add(new QueuedPrompt(text == null ? "" : text, images));
-            JsonObject q = event("queued", "text", text == null ? "" : text);
+            session.queued.add(new QueuedPrompt(messageText, finalImages, finalAttachments));
+            JsonObject q = event("queued", "text", messageText);
             broadcast(session, q);
             return true;
         }
@@ -623,15 +864,20 @@ public final class RescueService {
             return false;
         }
         session.cancelled.set(false);
-        executor.submit(() -> runTurn(session, text, images));
+        executor.submit(() -> runTurn(session, messageText, finalImages, finalAttachments));
         return true;
     }
 
     private void runTurn(RescueSession session, String text) {
-        runTurn(session, text, null);
+        runTurn(session, text, null, null);
     }
 
     private void runTurn(RescueSession session, String text, @Nullable List<String> images) {
+        runTurn(session, text, images, null);
+    }
+
+    private void runTurn(RescueSession session, String text, @Nullable List<String> images,
+                         @Nullable List<Message.Attachment> messageAttachments) {
         // First history index not yet written to the session file. An
         // AtomicInteger because a mid-turn compaction (CompactContext) rewrites
         // the file and moves this pointer from the loop's thread.
@@ -655,7 +901,11 @@ public final class RescueService {
                 } catch (IOException ignored) {
                 }
             }
-            Message user = Message.user(text, images);
+            // Rehydrate earlier messages' attachments (image data URLs and
+            // extracted text) from the attachment store before the loop sends
+            // the history to the model — the JSONL only carries metadata.
+            hydrateSessionAttachments(session);
+            Message user = Message.user(text, images, messageAttachments);
             synchronized (session.history) {
                 session.history.add(user);
             }
@@ -665,6 +915,19 @@ public final class RescueService {
                 JsonArray arr = new JsonArray();
                 for (String img : images) arr.add(img);
                 userEvent.add("images", arr);
+            }
+            if (messageAttachments != null && !messageAttachments.isEmpty()) {
+                JsonArray arr = new JsonArray();
+                for (Message.Attachment a : messageAttachments) {
+                    JsonObject o = new JsonObject();
+                    o.addProperty("id", a.id());
+                    o.addProperty("name", a.name());
+                    o.addProperty("mime", a.mime());
+                    o.addProperty("kind", a.kind());
+                    o.addProperty("size", a.size());
+                    arr.add(o);
+                }
+                userEvent.add("attachments", arr);
             }
             broadcast(session, userEvent);
             ensureRuntimeContext(session);
@@ -738,7 +1001,7 @@ public final class RescueService {
             QueuedPrompt next = session.queued.poll();
             if (next != null) {
                 session.cancelled.set(false);
-                executor.submit(() -> runTurn(session, next.text(), next.images()));
+                executor.submit(() -> runTurn(session, next.text(), next.images(), next.attachments()));
             } else {
                 session.running.set(false);
             }
@@ -759,6 +1022,9 @@ public final class RescueService {
         ModelConnection next = RescueConnections.resolve(cid,
                 model == null || model.isBlank() ? session.connection.model() : model);
         if (next == null) throw new IllegalArgumentException("无法解析模型连接: " + cid);
+        // Keep the session's thinking level across a model switch; the new
+        // model's declaration decides whether the level has any effect.
+        next = next.withReasoningLevel(session.reasoningLevel);
         session.connection = next;
         session.connectionId = cid;
         session.contextWindow = resolveContextWindow(next);
@@ -1437,9 +1703,13 @@ public final class RescueService {
         }
         if (source == null) throw new IllegalArgumentException("会话不存在: " + id);
         try {
+            java.util.Map<String, String> forkMeta = new java.util.HashMap<>();
+            if (source.connectionId != null) {
+                forkMeta.put("connectionId", source.connectionId);
+            }
+            forkMeta.put("reasoningLevel", source.reasoningLevel);
             String forkId = store.create(source.title + " (fork)", source.connection.model(),
-                    source.mode.id(), source.connectionId == null ? null
-                            : java.util.Map.of("connectionId", source.connectionId));
+                    source.mode.id(), forkMeta);
             List<Message> copy = new ArrayList<>(source.history);
             for (Message m : copy) {
                 store.appendMessage(forkId, m);
@@ -1447,6 +1717,7 @@ public final class RescueService {
             RescueSession fork = new RescueSession(forkId, source.title + " (fork)",
                     source.connection, source.mode, Set.of(), 0);
             fork.connectionId = source.connectionId;
+            fork.reasoningLevel = source.reasoningLevel;
             fork.history.addAll(copy);
             fork.runtime.setTodos(source.runtime.todos());
             fork.runtime.setPlanMode(source.runtime.planMode());
@@ -1602,7 +1873,10 @@ public final class RescueService {
             req.add(Message.system(COMPACTION_PROMPT));
             req.add(Message.user((instruction == null || instruction.isBlank() ? "" : "压缩要求: " + instruction + "\n")
                     + "对话内容:\n" + exportHistoryText(snapshot)));
-            ModelClients.forConnection(session.connection).streamChat(session.connection, req, List.of(), h);
+            // The summary request must not spend the session's thinking budget:
+            // it is a utility call, not a turn the user reads.
+            ModelConnection summaryConnection = session.connection.withoutReasoning();
+            ModelClients.forConnection(summaryConnection).streamChat(summaryConnection, req, List.of(), h);
             summary = out.toString();
             if (summary.isBlank()) summary = "(压缩结果为空)";
         } catch (Exception e) {
@@ -1878,7 +2152,10 @@ public final class RescueService {
         StringBuilder sb = new StringBuilder();
         for (Message m : history) {
             if (isInjectedReminder(m)) continue;
-            sb.append("[").append(m.role()).append("] ").append(m.content() == null ? "" : m.content()).append('\n');
+            // Include attached document/text content so a compaction summary
+            // still knows what the attachments said.
+            String text = m.role() == Message.Role.USER ? m.textWithAttachments() : m.content();
+            sb.append("[").append(m.role()).append("] ").append(text == null ? "" : text).append('\n');
         }
         return sb.toString();
     }
@@ -2167,7 +2444,7 @@ public final class RescueService {
         }
     }
 
-    private static JsonObject messageToJson(Message m) {
+    private JsonObject messageToJson(Message m) {
         JsonObject o = new JsonObject();
         o.addProperty("role", m.role().name().toLowerCase(java.util.Locale.ROOT));
         if (m.content() != null && !m.content().isEmpty()) {
@@ -2189,10 +2466,35 @@ public final class RescueService {
             o.addProperty("name", m.name());
             o.addProperty("isError", m.isError());
         }
-        if (m.images() != null && !m.images().isEmpty()) {
+        // With attachments present the images are rebuilt from the attachment
+        // store on load and the frontend renders thumbnails from the attachment
+        // URLs instead, so the bootstrap payload stays small.
+        if (m.attachments().isEmpty() && m.images() != null && !m.images().isEmpty()) {
             JsonArray imgs = new JsonArray();
             for (String img : m.images()) imgs.add(img);
             o.add("images", imgs);
+        }
+        if (!m.attachments().isEmpty()) {
+            JsonArray arr = new JsonArray();
+            for (Message.Attachment a : m.attachments()) {
+                JsonObject entry = new JsonObject();
+                entry.addProperty("id", a.id());
+                entry.addProperty("name", a.name());
+                entry.addProperty("mime", a.mime());
+                entry.addProperty("kind", a.kind());
+                entry.addProperty("size", a.size());
+                // Same shape as the upload response, so the frontend can hand
+                // the entry straight to AttachmentPreview.
+                entry.addProperty("url", "/api/rescue/attachments/" + a.id());
+                entry.addProperty("downloadUrl", "/api/rescue/attachments/" + a.id() + "?download=1");
+                RescueAttachments.Stored stored = attachments.get(a.id());
+                entry.addProperty("extractStatus", stored == null ? "skipped" : stored.extractStatus());
+                if (stored != null && stored.extractError() != null && !stored.extractError().isBlank()) {
+                    entry.addProperty("extractError", stored.extractError());
+                }
+                arr.add(entry);
+            }
+            o.add("attachments", arr);
         }
         if (isInjectedReminder(m)) {
             o.addProperty("injectedContext", true);

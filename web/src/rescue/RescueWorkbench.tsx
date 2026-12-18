@@ -25,7 +25,12 @@ import { SnackbarHost } from "../components/Snackbar";
 import { api } from "../api";
 import { Markdown } from "../pages/chat/Markdown";
 import { ModelPicker, type ModelGroup } from "../pages/chat/ModelPicker";
-import type { ChatModelCapabilities } from "../types";
+import { ThinkingPicker } from "../pages/chat/ThinkingPicker";
+import { AttachmentChips } from "../pages/chat/AttachmentChips";
+import { AttachmentPreview } from "../pages/chat/AttachmentPreview";
+import { isImageFile, prepareImage } from "../pages/chat/attachmentFiles";
+import { CHAT_ATTACHMENT_ACCEPT, LONG_TEXT_ATTACH_CHARS, MAX_ATTACHMENTS } from "../pages/chat/attachmentLimits";
+import type { ChatAttachment, ChatModelCapabilities, ChatReasoningMode } from "../types";
 import {
   AssistantTimeline,
   dropUnstartedTools,
@@ -57,7 +62,7 @@ import "./workbench.css";
 
 type AssistantItem = { key: string; role: "assistant"; entries: TimelineEntry[]; live?: boolean };
 type ChatItem =
-  | { key: string; role: "user"; text: string; images?: string[] }
+  | { key: string; role: "user"; text: string; images?: string[]; attachments?: ChatAttachment[] }
   | AssistantItem
   | { key: string; role: "notice"; kind: "error" | "compaction" | "info"; text: string };
 
@@ -214,9 +219,16 @@ function historyToChatItems(session: RescueSession): ChatItem[] {
         || (m.content ?? "").startsWith("<system-reminder>\n")) {
       continue;
     }
-    if (m.role === "user" && (m.content || (m.images && m.images.length > 0))) {
+    if (m.role === "user"
+        && (m.content || (m.images && m.images.length > 0) || (m.attachments && m.attachments.length > 0))) {
       assistant = null;
-      items.push({ key: nk(), role: "user", text: m.content ?? "", images: m.images });
+      items.push({
+        key: nk(),
+        role: "user",
+        text: m.content ?? "",
+        images: m.images,
+        attachments: m.attachments,
+      });
       continue;
     }
     if (m.role === "assistant") {
@@ -310,11 +322,16 @@ export function RescueWorkbench() {
   const [tasks, setTasks] = useState<TaskRow[]>([]);
   const [agents, setAgents] = useState<Record<string, AgentRow>>({});
   const [rightOpen, setRightOpen] = useState(false);
-  const [rightTab, setRightTab] = useState<"files" | "changes" | "tasks" | "agents">("files");
+  const [rightTab, setRightTab] = useState<"files" | "changes" | "tasks" | "agents" | "preview">("files");
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [menuOpen, setMenuOpen] = useState(false);
-  const [attachments, setAttachments] = useState<{ name: string; dataUrl: string }[]>([]);
+  /** 待发送附件（与聊天页同一套 ChatAttachment，走 /api/rescue/attachments 存储与抽取） */
+  const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
+  const [uploading, setUploading] = useState(false);
+  const [dragOver, setDragOver] = useState(false);
+  /** 正在右侧栏预览的附件（点击输入区 chip 或消息里的附件） */
+  const [previewAttachment, setPreviewAttachment] = useState<ChatAttachment | null>(null);
   const [activeWorkspace, setActiveWorkspace] = useState("");
   const [workspaces, setWorkspaces] = useState<string[]>([]);
   const [workspaceModal, setWorkspaceModal] = useState(false);
@@ -334,6 +351,7 @@ export function RescueWorkbench() {
   const [todoOpen, setTodoOpen] = useState(false);
   const [draftMode, setDraftMode] = useState("ask");
   const [modeMenuOpen, setModeMenuOpen] = useState(false);
+  const [draftReasoningLevel, setDraftReasoningLevel] = useState("");
   const [draftConnectionId, setDraftConnectionId] = useState<string | null>(null);
   const [draftModel, setDraftModel] = useState<string | null>(null);
   const [fileEntries, setFileEntries] = useState<{ name: string; path: string; dir: boolean; size?: number }[]>([]);
@@ -488,6 +506,12 @@ export function RescueWorkbench() {
           if (event.model) setCurrent((c) => (c ? { ...c, model: event.model! } : c));
           if (event.connectionId) setCurrent((c) => (c ? { ...c, connectionId: event.connectionId } : c));
           break;
+        case "reasoning_changed":
+          if (typeof event.level === "string") {
+            setCurrent((c) => (c ? { ...c, reasoningLevel: event.level as string } : c));
+            setDraftReasoningLevel(event.level);
+          }
+          break;
         case "mode_changed":
         case "permission_mode":
           if (event.mode) setCurrent((c) => (c ? { ...c, permissionMode: event.mode! } : c));
@@ -592,8 +616,11 @@ export function RescueWorkbench() {
     setTodos(session.todos ?? []);
     setPlanMode(!!session.planMode);
     setTasks(session.tasks ?? []);
+    setPreviewAttachment(null);
+    setRightTab((tab) => (tab === "preview" ? "files" : tab));
     if (session.workspace) setActiveWorkspace(session.workspace);
     if (session.permissionMode) setDraftMode(session.permissionMode);
+    setDraftReasoningLevel(session.reasoningLevel ?? "");
     setApproval(session.pendingApproval ?? null);
     setQuestion(session.pendingQuestion ?? null);
     setPlanRequest(session.pendingPlan ?? null);
@@ -640,6 +667,7 @@ export function RescueWorkbench() {
         draftModel,
         draftMode,
         activeWorkspace || b.defaultWorkspace || b.workspace,
+        draftReasoningLevel || undefined,
       );
       setSessions((prev) => [
         { id: session.id, title: session.title, model: session.model, createdAt: Date.now(), running: false },
@@ -653,7 +681,7 @@ export function RescueWorkbench() {
       setError(e instanceof Error ? e.message : "创建会话失败");
       return null;
     }
-  }, [activeWorkspace, applySession, draftConnectionId, draftMode, draftModel, ensureStream, status?.running]);
+  }, [activeWorkspace, applySession, draftConnectionId, draftMode, draftModel, draftReasoningLevel, ensureStream, status?.running]);
 
   const loadBootstrap = useCallback(async () => {
     try {
@@ -784,10 +812,8 @@ export function RescueWorkbench() {
       applySession(updated);
       if (lastUser && lastUser.role === "user") {
         setInput(lastUser.text ?? "");
-        setAttachments((lastUser.images ?? []).map((dataUrl, index) => ({
-          name: `image-${index + 1}.png`,
-          dataUrl,
-        })));
+        // 撤回后把原消息的附件放回输入区（与聊天页一致的还原方式）
+        setAttachments(lastUser.attachments ?? []);
         setTimeout(() => inputRef.current?.focus(), 30);
       }
     } catch (e) {
@@ -825,18 +851,19 @@ export function RescueWorkbench() {
         return;
       }
     }
-    const imageUrlsNow = attachments.map((a) => a.dataUrl);
+    const pendingAttachments = attachments;
+    const attachmentIds = pendingAttachments.map((a) => a.id);
     if (current?.running) {
       try {
         setChatItems((prev) => [...prev, {
           key: nk(),
           role: "user",
           text,
-          images: imageUrlsNow.length > 0 ? imageUrlsNow : undefined,
+          attachments: pendingAttachments.length > 0 ? pendingAttachments : undefined,
         }]);
         setInput("");
         setAttachments([]);
-        await rescueApi.sendMessage(current.id, text, imageUrlsNow, delivery);
+        await rescueApi.sendMessage(current.id, text, { attachments: attachmentIds, delivery });
         scrollBottom();
       } catch (e) {
         setError(e instanceof Error ? e.message : "排队/注入失败");
@@ -852,6 +879,7 @@ export function RescueWorkbench() {
         if (!connectionId) throw new Error("没有可用模型账户，请先在「模型管理」中添加");
         const created = await rescueApi.createSession(
           "新会话", connectionId, draftModel, draftMode, activeWorkspace,
+          draftReasoningLevel || undefined,
         );
         setSessions((prev) => [
           { id: created.id, title: created.title, model: created.model, createdAt: Date.now(), running: true },
@@ -864,10 +892,10 @@ export function RescueWorkbench() {
       } else {
         await ensureStream(target.id);
       }
-      const imageUrls = attachments.map((a) => a.dataUrl);
       setChatItems((prev) => [
         ...prev,
-        { key: nk(), role: "user", text, images: imageUrls.length > 0 ? imageUrls : undefined },
+        { key: nk(), role: "user", text,
+          attachments: pendingAttachments.length > 0 ? pendingAttachments : undefined },
         { key: nk(), role: "assistant", entries: [], live: true },
       ]);
       setInput("");
@@ -875,7 +903,7 @@ export function RescueWorkbench() {
       setSlashClosed(false);
       setCurrent((c) => (c ? { ...c, running: true } : c));
       scrollBottom();
-      const res = await rescueApi.sendMessage(target.id, text, imageUrls);
+      const res = await rescueApi.sendMessage(target.id, text, { attachments: attachmentIds });
       if (!res.started) {
         setCurrent((c) => (c ? { ...c, running: false } : c));
         setError("当前会话仍有上一回合在执行");
@@ -1030,18 +1058,63 @@ export function RescueWorkbench() {
     }
   }, [rightOpen, rightTab, current?.id, loadFiles]);
 
-  const addImages = (files: FileList | File[]) => {
-    const list = Array.from(files).filter((f) => f.type.startsWith("image/"));
-    for (const f of list.slice(0, 8 - attachments.length)) {
-      const reader = new FileReader();
-      reader.onload = () => {
-        const dataUrl = String(reader.result ?? "");
-        if (dataUrl) {
-          setAttachments((prev) => (prev.length >= 8 ? prev : [...prev, { name: f.name, dataUrl }]));
-        }
-      };
-      reader.readAsDataURL(f);
+  /// 上传一个附件到救援附件存储（服务端做类型/大小校验与 PDF/Office 文本抽取），
+  /// 成功后进入待发送列表。与聊天页同一套限制：图片 20 MB，其它 50 MB，最多 8 个。
+  const uploadOne = async (file: File, sessionId: string | undefined): Promise<ChatAttachment | null> => {
+    try {
+      const uploaded = await rescueApi.uploadAttachment(sessionId, file);
+      setAttachments((prev) => (prev.length >= MAX_ATTACHMENTS ? prev : [...prev, uploaded]));
+      return uploaded;
+    } catch (e) {
+      setError(e instanceof Error ? e.message : `上传 ${file.name} 失败`);
+      return null;
     }
+  };
+
+  const addFiles = async (files: FileList | File[] | null) => {
+    if (!files || files.length === 0) return;
+    setUploading(true);
+    setError(null);
+    try {
+      for (const raw of Array.from(files)) {
+        if (attachments.length >= MAX_ATTACHMENTS) {
+          setError(`单条消息最多 ${MAX_ATTACHMENTS} 个附件`);
+          break;
+        }
+        const image = isImageFile(raw);
+        const limit = image ? 20 * 1024 * 1024 : 50 * 1024 * 1024;
+        if (raw.size > limit) {
+          setError(`${raw.name} 超过 ${image ? 20 : 50} MB`);
+          continue;
+        }
+        // 大图在浏览器里压到最长边 2048（与聊天页一致），GIF 原样上传
+        const file = image ? await prepareImage(raw) : raw;
+        await uploadOne(file, currentRef.current?.id);
+      }
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  /// 粘贴的长文本不灌满输入框：超过阈值转成 .txt 附件（与聊天页相同的 1800 字阈值）。
+  const uploadLongText = async (text: string) => {
+    const file = new File([text], `粘贴文本-${Date.now()}.txt`, { type: "text/plain" });
+    setUploading(true);
+    try {
+      await uploadOne(file, currentRef.current?.id);
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const openAttachmentPreview = (attachment: ChatAttachment) => {
+    setPreviewAttachment(attachment);
+    setRightTab("preview");
+    setRightOpen(true);
+  };
+
+  const removeAttachment = (id: string) => {
+    setAttachments((prev) => prev.filter((a) => a.id !== id));
   };
 
   const mentionMatch = input.match(/(?:^|\s)@([^\s@]*)$/);
@@ -1122,6 +1195,32 @@ export function RescueWorkbench() {
     ?? bootstrap?.connections.find((c) => c.id === activeConnectionId)?.defaultModel
     ?? bootstrap?.connections[0]?.defaultModel
     ?? null;
+
+  // 思考挡位：能力声明来自与聊天页同一套 modelCapabilities（reasoningMode），
+  // 所以同一个模型在应急页和聊天页给出的挡位选项一致。
+  const activeConn = bootstrap?.connections.find((c) => c.id === activeConnectionId)
+    ?? bootstrap?.connections.find((c) => (c.models ?? []).includes(activeModel ?? ""));
+  const activeCaps: ChatModelCapabilities | undefined = activeModel
+    ? activeConn?.modelCapabilities?.[activeModel]
+    : undefined;
+  const reasoningMode: ChatReasoningMode | undefined = activeCaps?.reasoningMode
+    ?? (activeCaps?.reasoning
+      ? { kind: "effort", canDisable: true, efforts: ["low", "medium", "high"],
+          minBudget: 0, maxBudget: 0, source: "builtin" }
+      : undefined);
+  const effectiveReasoning = current?.reasoningLevel ?? draftReasoningLevel;
+
+  const selectReasoning = async (level: string) => {
+    setDraftReasoningLevel(level);
+    const cur = currentRef.current;
+    if (!cur || !status?.running) return;
+    try {
+      const updated = await rescueApi.setReasoning(cur.id, level);
+      setCurrent((c) => (c ? { ...c, reasoningLevel: updated.reasoningLevel ?? level } : c));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "切换思考挡位失败");
+    }
+  };
 
   const pickModel = async (connectionId: string, model: string) => {
     setDraftConnectionId(connectionId);
@@ -1390,17 +1489,46 @@ export function RescueWorkbench() {
                       </div>
                       <div className="chat-msg-body">
                         <div className="chat-bubble">
-                          {item.images && item.images.length > 0 && (
-                            <div className="rescue-user-images">
-                              {item.images.map((src, i) => (
-                                <img
-                                  key={i}
-                                  src={src}
-                                  alt={`图片 ${i + 1}`}
-                                  onClick={() => window.open(src, "_blank", "noopener")}
-                                />
+                          {item.attachments && item.attachments.length > 0 ? (
+                            <div className="rescue-user-attachments">
+                              {item.attachments.map((a) => (
+                                <button
+                                  key={a.id}
+                                  type="button"
+                                  className="rw-msg-attachment"
+                                  title={`${a.name}（点击预览）`}
+                                  onClick={() => openAttachmentPreview(a)}
+                                >
+                                  {a.kind === "image" ? (
+                                    <img
+                                      src={rescueApi.attachmentUrl(a.id)}
+                                      alt={a.name}
+                                      className="rw-msg-attachment-thumb"
+                                    />
+                                  ) : (
+                                    <span className="rw-msg-attachment-kind">
+                                      {a.kind === "document" ? "DOC"
+                                        : a.kind === "audio" ? "AUD"
+                                          : a.kind === "video" ? "VID" : "TXT"}
+                                    </span>
+                                  )}
+                                  <span className="rw-msg-attachment-name">{a.name}</span>
+                                </button>
                               ))}
                             </div>
+                          ) : (
+                            item.images && item.images.length > 0 && (
+                              <div className="rescue-user-images">
+                                {item.images.map((src, i) => (
+                                  <img
+                                    key={i}
+                                    src={src}
+                                    alt={`图片 ${i + 1}`}
+                                    onClick={() => window.open(src, "_blank", "noopener")}
+                                  />
+                                ))}
+                              </div>
+                            )
                           )}
                           {item.text && <span>{item.text}</span>}
                         </div>
@@ -1576,22 +1704,24 @@ export function RescueWorkbench() {
               </div>
             )}
 
-            <div className="studio-composer rescue-composer">
+            <div
+              className={`studio-composer rescue-composer${dragOver ? " is-dragging" : ""}`}
+              onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
+              onDragLeave={() => setDragOver(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setDragOver(false);
+                void addFiles(e.dataTransfer.files);
+              }}
+            >
+              {dragOver && <div className="chat-drop-hint">松开上传附件</div>}
               {attachments.length > 0 && (
-                <div className="rw-attach-rail">
-                  {attachments.map((a, i) => (
-                    <div key={i} className="rw-attach-thumb">
-                      <img src={a.dataUrl} alt={a.name} />
-                      <span className="rw-attach-index">{i + 1}</span>
-                      <button
-                        title="移除"
-                        onClick={() => setAttachments((prev) => prev.filter((_, j) => j !== i))}
-                      >
-                        <CloseIcon size={11} />
-                      </button>
-                    </div>
-                  ))}
-                </div>
+                <AttachmentChips
+                  attachments={attachments}
+                  resolveUrl={(id) => rescueApi.attachmentUrl(id)}
+                  onRemove={removeAttachment}
+                  onPreview={openAttachmentPreview}
+                />
               )}
               {mentionItems.length > 0 && !slashQuery && (
                 <div className="rw-slash-menu rw-mention-menu">
@@ -1643,10 +1773,17 @@ export function RescueWorkbench() {
                 value={input}
                 onChange={(e) => { setInput(e.target.value); setSlashClosed(false); }}
                 onPaste={(e) => {
-                  const files = Array.from(e.clipboardData.files).filter((f) => f.type.startsWith("image/"));
+                  const files = Array.from(e.clipboardData.files);
                   if (files.length > 0) {
                     e.preventDefault();
-                    addImages(files);
+                    void addFiles(files);
+                    return;
+                  }
+                  // 长文本粘贴不灌满输入框：超过 1800 字转成 .txt 附件（与聊天页一致）
+                  const pasted = e.clipboardData.getData("text/plain");
+                  if (pasted.length > LONG_TEXT_ATTACH_CHARS) {
+                    e.preventDefault();
+                    void uploadLongText(pasted);
                   }
                 }}
                 onKeyDown={(e) => {
@@ -1689,22 +1826,22 @@ export function RescueWorkbench() {
                   <input
                     ref={fileInputRef}
                     type="file"
-                    accept="image/*"
+                    accept={CHAT_ATTACHMENT_ACCEPT}
                     multiple
                     hidden
                     onChange={(e) => {
-                      if (e.target.files) addImages(e.target.files);
+                      if (e.target.files) void addFiles(e.target.files);
                       e.target.value = "";
                     }}
                   />
                   <button
                     type="button"
                     className="studio-tool-btn studio-attach-btn"
-                    title="添加图片"
-                    disabled={!status?.running}
+                    title="添加图片 / PDF / Office / 文本"
+                    disabled={!status?.running || uploading}
                     onClick={() => fileInputRef.current?.click()}
                   >
-                    ＋ 图片
+                    {uploading ? "上传中…" : "＋ 附件"}
                   </button>
                 </div>
                 <div className="rw-mode-wrap">
@@ -1748,6 +1885,16 @@ export function RescueWorkbench() {
                     onAdd={() => openSettings("models")}
                   />
                 </div>
+                {reasoningMode && reasoningMode.kind !== "none" && (
+                  <div className="studio-field rescue-thinking-field">
+                    <ThinkingPicker
+                      level={effectiveReasoning}
+                      mode={reasoningMode}
+                      disabled={!status?.running}
+                      onPick={(level) => void selectReasoning(level)}
+                    />
+                  </div>
+                )}
                 <span className="studio-composer-spacer" />
                 <span
                   className="rw-context studio-estimate"
@@ -1840,9 +1987,27 @@ export function RescueWorkbench() {
               <button className={rightTab === "agents" ? "active" : ""} onClick={() => setRightTab("agents")}>
                 子 Agent {Object.keys(agents).length > 0 && <span className="rw-badge">{Object.keys(agents).length}</span>}
               </button>
+              {previewAttachment && (
+                <button className={rightTab === "preview" ? "active" : ""} onClick={() => setRightTab("preview")}>
+                  预览
+                </button>
+              )}
             </div>
             <div className="rw-right-body">
               {fileError && <div className="rw-error"><span>{fileError}</span></div>}
+              {rightTab === "preview" && previewAttachment && (
+                <AttachmentPreview
+                  key={previewAttachment.id}
+                  attachment={previewAttachment}
+                  onClose={() => {
+                    setPreviewAttachment(null);
+                    setRightTab("files");
+                  }}
+                  resolveUrl={(id) => rescueApi.attachmentUrl(id)}
+                  downloadUrl={(id) => rescueApi.attachmentDownloadUrl(id)}
+                  loadText={(id, offset, limit) => rescueApi.attachmentText(id, offset, limit)}
+                />
+              )}
               {rightTab === "files" && (
                 <>
                   {openFile ? (
