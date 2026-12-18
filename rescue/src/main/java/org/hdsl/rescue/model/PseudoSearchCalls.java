@@ -64,12 +64,23 @@ public final class PseudoSearchCalls {
     private static final int MAX_OPEN_TAG_CHARS = 64;
 
     /// How much of `buffer` is safe to emit to the client right now: the
-    /// smallest of the DSML hold and the `<search …>` hold.
+    /// smallest of the DSML hold, the `<search …>` hold, and the hold of a
+    /// possibly split character at the very tail.
+    ///
+    /// A high surrogate at the tail may be the first half of a surrogate pair
+    /// that arrives in the next delta, and a `\r` may be the first half of a
+    /// `\r\n`. Emitting them now would make the sanitizer turn the pair into
+    /// replacement characters or produce a doubled newline.
     public static int safeEmitLength(CharSequence buffer) {
         String text = buffer.toString();
-        int dsml = DsmlToolCalls.safeEmitLength(text);
-        int search = holdStart(text);
-        return Math.min(dsml, search);
+        int hold = Math.min(DsmlToolCalls.safeEmitLength(text), holdStart(text));
+        if (!text.isEmpty()) {
+            char last = text.charAt(text.length() - 1);
+            if (Character.isHighSurrogate(last) || last == '\r') {
+                hold = Math.min(hold, text.length() - 1);
+            }
+        }
+        return hold;
     }
 
     /// The index from which the buffer has to be held, or `text.length()` when

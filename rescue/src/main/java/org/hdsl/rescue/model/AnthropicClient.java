@@ -20,6 +20,7 @@ import org.hdsl.rescue.core.ModelConnection;
 import org.hdsl.rescue.core.StreamHandler;
 import org.hdsl.rescue.core.Tool;
 import org.hdsl.rescue.core.ToolCall;
+import org.hdsl.rescue.core.UntrustedContent;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
@@ -122,7 +123,10 @@ public final class AnthropicClient implements ModelClient {
                     + ": " + abbreviate(detail));
         }
 
-        streamBody(response.body(), tools, handler);
+        // Every emitted text/thinking delta is sanitized (control characters,
+        // bidi overrides, zero-width, lone surrogates removed) so nothing
+        // read from a web page can garble the transcript or the terminal.
+        streamBody(response.body(), tools, UntrustedContent.sanitizing(handler));
     }
 
     private static boolean lastIsToolResult(JsonArray messageArray) {

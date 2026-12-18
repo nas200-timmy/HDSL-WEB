@@ -83,4 +83,51 @@ class UntrustedContentTest {
         assertEquals("", UntrustedContent.sanitize(null));
         assertEquals("", UntrustedContent.defang(null));
     }
+
+    /// The stream-handler wrapper cleans text/thinking deltas on their way to
+    /// the transcript and forwards everything else unchanged.
+    @Test
+    void theSanitizingHandlerCleansTextAndThinkingOnly() {
+        StringBuilder text = new StringBuilder();
+        StringBuilder thinking = new StringBuilder();
+        StringBuilder calls = new StringBuilder();
+        boolean[] done = {false};
+        StreamHandler delegate = new StreamHandler() {
+            @Override
+            public void onTextDelta(String chunk) {
+                text.append(chunk);
+            }
+
+            @Override
+            public void onThinkingDelta(String chunk) {
+                thinking.append(chunk);
+            }
+
+            @Override
+            public void onToolCall(ToolCall call) {
+                calls.append(call.name());
+            }
+
+            @Override
+            public void onDone(Long in, Long out) {
+                done[0] = true;
+            }
+
+            @Override
+            public void onError(String message) {
+                throw new AssertionError(message);
+            }
+        };
+        StreamHandler wrapped = UntrustedContent.sanitizing(delegate);
+        wrapped.onTextDelta("hi\u0000 there\u001B[31m\u202E");
+        wrapped.onTextDelta("\u200B");
+        wrapped.onTextDelta("ok \uD83D\uDE00");
+        wrapped.onThinkingDelta("think\u0007ing");
+        wrapped.onToolCall(new ToolCall("c1", "WebSearch", "{}"));
+        wrapped.onDone(1L, 2L);
+        assertEquals("hi thereok \uD83D\uDE00", text.toString());
+        assertEquals("thinking", thinking.toString());
+        assertEquals("WebSearch", calls.toString());
+        assertTrue(done[0]);
+    }
 }

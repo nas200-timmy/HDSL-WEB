@@ -199,4 +199,17 @@ class PseudoSearchCallsTest {
         assertEquals(2, PseudoSearchCalls.safeEmitLength("hi<"));
         assertEquals("plain".length(), PseudoSearchCalls.safeEmitLength("plain"));
     }
+
+    /// A delta can end in the middle of a surrogate pair or a CRLF; those two
+    /// characters are held one delta longer so the sanitizer neither splits an
+    /// emoji nor doubles a newline.
+    @Test
+    void aSplitSurrogateOrCrLfIsHeldOneDeltaLonger() {
+        String half = "ok \uD83D";
+        assertEquals(3, PseudoSearchCalls.safeEmitLength(half));
+        assertEquals(2, PseudoSearchCalls.safeEmitLength("ok\r"));
+        // Once the pair completes (or the CR is not followed by LF) it is emitted.
+        assertEquals("ok \uD83D\uDE00".length(), PseudoSearchCalls.safeEmitLength("ok \uD83D\uDE00"));
+        assertEquals("ok\rx".length(), PseudoSearchCalls.safeEmitLength("ok\rx"));
+    }
 }

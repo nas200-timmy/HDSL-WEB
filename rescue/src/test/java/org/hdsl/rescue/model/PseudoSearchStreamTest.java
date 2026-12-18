@@ -119,17 +119,35 @@ class PseudoSearchStreamTest {
     private static String openAiSse(List<String> deltas) {
         StringBuilder sb = new StringBuilder();
         for (String delta : deltas) {
-            JsonObject content = new JsonObject();
-            content.addProperty("content", delta);
-            JsonObject choice = new JsonObject();
-            choice.add("delta", content);
-            JsonObject root = new JsonObject();
-            root.add("choices", new com.google.gson.JsonArray());
-            root.getAsJsonArray("choices").add(choice);
-            sb.append("data: ").append(root).append("\n\n");
+            sb.append("data: {\"choices\":[{\"delta\":{\"content\":")
+                    .append(jsonString(delta)).append("}}]}\n\n");
         }
         sb.append("data: [DONE]\n\n");
         return sb.toString();
+    }
+
+    /// Escapes non-ASCII and control characters as \\uXXXX so a lone surrogate
+    /// survives the UTF-8 HTTP body (a raw lone surrogate would become '?').
+    private static String jsonString(String text) {
+        StringBuilder sb = new StringBuilder("\"");
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            switch (c) {
+                case '"' -> sb.append("\\\"");
+                case '\\' -> sb.append("\\\\");
+                case '\n' -> sb.append("\\n");
+                case '\r' -> sb.append("\\r");
+                case '\t' -> sb.append("\\t");
+                default -> {
+                    if (c < 0x20 || c > 0x7E) {
+                        sb.append(String.format("\\u%04x", (int) c));
+                    } else {
+                        sb.append(c);
+                    }
+                }
+            }
+        }
+        return sb.append('"').toString();
     }
 
     private static ModelConnection openAi(HttpServer server) {
@@ -185,6 +203,31 @@ class PseudoSearchStreamTest {
         }
     }
 
+    /// Deltas that split a surrogate pair, a CRLF, or carry control characters
+    /// come out as clean text: no replacement characters, no doubled newline,
+    /// no ESC/bidi/NUL.
+    @Test
+    void splitCharactersAndControlCharactersAreCleanedWithoutCorruptingText() throws Exception {
+        List<String> deltas = List.of(
+                "hi \uD83D", "\uDE00 there\u0000\u001B[31m\u202E", "\u200B", " line\r", "\nnext");
+        HttpServer server = server(exchange -> sendSse(exchange, deltas));
+        try {
+            Recorder rec = new Recorder();
+            new OpenAiClient().streamChat(openAi(server), List.of(Message.user("q")),
+                    List.of(WEB_SEARCH), rec);
+            String text = rec.text.toString();
+            assertEquals("hi \uD83D\uDE00 there line\nnext", text);
+            assertFalse(text.contains("\uFFFD"), "no replacement characters: " + text);
+            assertFalse(text.contains("\u0000"));
+            assertFalse(text.contains("\u001B"));
+            assertFalse(text.contains("\u202E"));
+            assertFalse(text.contains("\u200B"));
+            assertFalse(text.contains("\n\n"), "CRLF must not double: " + text);
+        } finally {
+            server.stop(0);
+        }
+    }
+
     @Test
     void theAnthropicStreamBehavesTheSame() throws Exception {
         String full = "查一下：\n<search><query>node 24 lts</query></search>\n就这些。";
@@ -215,14 +258,9 @@ class PseudoSearchStreamTest {
     private static String anthropicSse(List<String> deltas) {
         StringBuilder sb = new StringBuilder();
         for (String delta : deltas) {
-            JsonObject deltaObj = new JsonObject();
-            deltaObj.addProperty("type", "text_delta");
-            deltaObj.addProperty("text", delta);
-            JsonObject root = new JsonObject();
-            root.addProperty("type", "content_block_delta");
-            root.addProperty("index", 0);
-            root.add("delta", deltaObj);
-            sb.append("event: content_block_delta\ndata: ").append(root).append("\n\n");
+            sb.append("event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,"
+                    + "\"delta\":{\"type\":\"text_delta\",\"text\":")
+                    .append(jsonString(delta)).append("}}\n\n");
         }
         sb.append("event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n");
         return sb.toString();

@@ -44,6 +44,12 @@ public final class UntrustedContent {
     private static final Pattern SEARCH_TAG = Pattern.compile(
             "(?i)<(?=(?:/\\s*)?(?:search|search_web|websearch)(?=[\\s/>]|$))");
 
+    /// Whole ANSI escape sequences: CSI (`ESC [ … letter`), OSC
+    /// (`ESC ] … BEL | ESC \`) and the two-byte `ESC x` forms. Removed as a
+    /// unit so terminal color codes do not leave their `[31m` remains behind.
+    private static final Pattern ANSI_SEQUENCE = Pattern.compile(
+            "\\u001B(?:\\[[0-?]*[ -/]*[@-~]|\\][^\\u0007\\u001B]*(?:\\u0007|\\u001B\\\\)?|[@-Z\\\\-_])");
+
     /// Removes characters that must never reach the chat, the terminal or the
     /// model, normalizes line endings, and replaces broken UTF-16 surrogates.
     /// Never returns null.
@@ -51,6 +57,7 @@ public final class UntrustedContent {
         if (text == null || text.isEmpty()) {
             return "";
         }
+        text = ANSI_SEQUENCE.matcher(text).replaceAll("");
         StringBuilder out = new StringBuilder(text.length());
         for (int i = 0; i < text.length(); i++) {
             char c = text.charAt(i);
@@ -117,5 +124,50 @@ public final class UntrustedContent {
         }
         String out = DSML_START.matcher(clean).replaceAll("< ");
         return SEARCH_TAG.matcher(out).replaceAll("< ");
+    }
+
+    /// A [StreamHandler] whose text and thinking deltas pass through
+    /// [sanitize], so stray control characters (ESC/ANSI, zero-width, bidi
+    /// overrides, lone surrogates) never reach the transcript, the stored
+    /// session or a terminal — from the model itself or from web text it
+    /// quoted. Everything else is forwarded unchanged.
+    public static StreamHandler sanitizing(StreamHandler delegate) {
+        return new StreamHandler() {
+            @Override
+            public void onTextDelta(String text) {
+                String clean = sanitize(text);
+                if (!clean.isEmpty()) {
+                    delegate.onTextDelta(clean);
+                }
+            }
+
+            @Override
+            public void onThinkingDelta(String text) {
+                String clean = sanitize(text);
+                if (!clean.isEmpty()) {
+                    delegate.onThinkingDelta(clean);
+                }
+            }
+
+            @Override
+            public void onToolPrepare(String name) {
+                delegate.onToolPrepare(name);
+            }
+
+            @Override
+            public void onToolCall(ToolCall call) {
+                delegate.onToolCall(call);
+            }
+
+            @Override
+            public void onDone(@Nullable Long inputTokens, @Nullable Long outputTokens) {
+                delegate.onDone(inputTokens, outputTokens);
+            }
+
+            @Override
+            public void onError(String message) {
+                delegate.onError(message);
+            }
+        };
     }
 }
