@@ -170,8 +170,9 @@ public final class RescueTui {
         ToolContext context = new DefaultToolContext(workspace, () -> cancelled[0], runtime);
         ApprovalBroker approvals = new ApprovalBroker();
         Set<String> sessionAllowed = new java.util.HashSet<>();
-        String systemPrompt = "你是 HDSL 应急修复 Agent 的独立终端模式。数据目录/工作区: " + dataDir
-                + "。先只读诊断，再用最小改动修复；敏感文件与面板 jar 硬阻断。回答保持简洁中文。";
+        String systemPrompt = "你是 HDSL 应急修复 Agent 的独立终端模式。先只读诊断，再用最小改动修复；"
+                + "敏感文件与面板 jar 硬阻断。需要确认当前工作目录、时间或数据目录时用 Bash 的 pwd/date 查看，"
+                + "不要猜测。回答保持简洁中文。";
         AgentLoop loop = new AgentLoop(registry, context, gate, approvals,
                 () -> cancelled[0], sessionAllowed, systemPrompt);
 
