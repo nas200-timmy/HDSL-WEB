@@ -1363,11 +1363,13 @@ export function RescueWorkbench() {
                 if (item.role === "user") {
                   return (
                     <div key={item.key} className="chat-msg user">
-                      <div className="chat-msg-avatar studio-avatar">你</div>
+                      {/* 与写作台一致：头部行（名字 + 头像）在气泡上方整行右对齐，
+                          气泡与操作行在 body 里靠右，用户消息因此自动贴右，助手消息贴左。 */}
+                      <div className="chat-msg-user-head">
+                        <span className="chat-msg-name">你</span>
+                        <span className="studio-avatar">你</span>
+                      </div>
                       <div className="chat-msg-body">
-                        <div className="chat-msg-user-head">
-                          <span className="chat-msg-name">你</span>
-                        </div>
                         <div className="chat-bubble">
                           {item.images && item.images.length > 0 && (
                             <div className="rescue-user-images">

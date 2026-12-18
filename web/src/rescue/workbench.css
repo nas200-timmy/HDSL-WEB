@@ -231,10 +231,12 @@ button.rw-tag:disabled { opacity: 0.4; cursor: default; }
   gap: 14px;
 }
 
+/* 消息行铺满对话区，由角色决定贴哪一侧：助手（头像在左）贴左、用户（头像在右）
+   贴右。气泡自身仍受 chat.css 的 max-width: min(72%, 820px) 限制，长文本不会拉成
+   一整行。不要再给消息行加 max-width + margin auto —— 那会把两侧都缩进成居中的窄列，
+   看起来既没靠左也没靠右。 */
 .rescue-chat-scroll .chat-msg {
   width: 100%;
-  max-width: 860px;
-  margin: 0 auto;
 }
 
 .rescue-chat-scroll .studio-avatar {
@@ -264,10 +266,11 @@ button.rw-tag:disabled { opacity: 0.4; cursor: default; }
   cursor: zoom-in;
 }
 
+/* 状态提示行（压缩、出错、后台任务）与助手正文左缘对齐：头像 30px + 间距 10px。 */
 .rw-notice-row {
   width: 100%;
   max-width: 860px;
-  margin: 0 auto;
+  padding-left: 40px;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -301,10 +304,14 @@ button.rw-tag:disabled { opacity: 0.4; cursor: default; }
 .rescue-empty-title { font-size: 15px; color: var(--monet-on-surface); }
 .rescue-empty-sub { font-size: 12.5px; }
 
-.rescue-working {
+/* 需要两级选择器：.studio-timeline-live 自身带 `padding: 2px 0`，且 studio.css
+   在产物里排在 workbench.css 之后，同级会被它盖掉。 */
+.rescue-chat-scroll .rescue-working {
   width: 100%;
   max-width: 860px;
-  margin: 0 auto;
+  /* 与助手正文左缘对齐（头像 30px + 间距 10px）。用 padding 而不是 margin，
+     保证 width: 100% 时不会顶出容器。 */
+  padding-left: 40px;
 }
 
 /* ---------------- 输入条上方的待办 / 提问 / 计划 ---------------- */
@@ -936,5 +943,8 @@ button.rw-tag:disabled { opacity: 0.4; cursor: default; }
   .rescue-crumb-title { max-width: 100%; }
   .rescue-chat-scroll .chat-msg { gap: 8px; }
   .rescue-chat-scroll .studio-avatar { width: 26px; height: 26px; }
+  /* 窄屏头像更小、气泡全宽，提示行缩进跟着收紧到头像 26px + 间距 8px。 */
+  .rw-notice-row,
+  .rescue-chat-scroll .rescue-working { padding-left: 34px; }
   .rw-right { width: 100vw; }
 }
