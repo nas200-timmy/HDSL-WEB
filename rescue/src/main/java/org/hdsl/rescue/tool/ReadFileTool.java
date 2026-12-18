@@ -34,9 +34,11 @@ public final class ReadFileTool implements Tool {
 
     @Override
     public String description() {
-        return "Read a UTF-8 text file inside the workspace. Returns the content "
-                + "with line numbers. Use offset/limit to page large files; the "
-                + "result is bounded so huge files do not flood the context.";
+        return "Read a UTF-8 text file inside the workspace (or an absolute path the agent may access). "
+                + "Output is `<line-number>\\t<content>` per line; use offset (1-based line) and limit "
+                + "to page large files, and continue with the returned next offset when a page is incomplete. "
+                + "When you need several files, issue Read calls in parallel. Do not use Bash cat/head/tail "
+                + "for a known file path; after a successful Write/Edit do not re-read solely to prove the write landed.";
     }
 
     @Override

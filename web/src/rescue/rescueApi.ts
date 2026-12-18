@@ -31,6 +31,7 @@ export interface RescueHistoryMessage {
   content?: string;
   images?: string[];
   runtimeContext?: boolean;
+  injectedContext?: boolean;
   toolCalls?: { id: string; name: string; arguments: string }[];
   toolCallId?: string;
   name?: string;

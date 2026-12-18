@@ -55,11 +55,18 @@ public final class RunCommandTool implements Tool {
 
     @Override
     public String description() {
-        return "Run a shell command in the workspace and return its output. "
-                + "Uses the available shell (bash/sh/busybox on POSIX, pwsh/powershell/cmd on Windows). "
-                + "The environment is minimal (no panel credentials) but keeps CA certificates and "
-                + "toolchain cache paths. The process tree is killed on timeout or cancellation. "
-                + "Use run_in_background for long commands; manage them with TaskOutput/TaskList/TaskStop.";
+        return "Execute a shell command in the workspace and return structured JSON "
+                + "(command, exitCode, output, truncated, cwd, shell). Use this for shell semantics — pipes, env, "
+                + "processes, git, package managers, build/test runners, anything multi-step. "
+                + "Translate known-file reads/list/search to Read/Grep/Glob, and file writes to Write/Edit. "
+                + "Each call runs in a fresh shell: variables and cd do not persist, so pass absolute paths or cd inline. "
+                + "Uses the available shell (bash/sh/busybox on POSIX, pwsh/powershell/cmd on Windows) with a minimal "
+                + "environment (no panel credentials; CA certs and toolchain caches preserved). "
+                + "Do not run interactive or never-exiting commands. Long commands: use run_in_background=true and manage "
+                + "them with TaskOutput/TaskList/TaskStop/WaitFor; the process tree is killed on timeout or cancellation. "
+                + "Use && for dependent commands and parallel tool calls for independent read-only commands. "
+                + "Avoid paths outside the working directory and superuser privileges unless the user asked; run "
+                + "git commit/push/reset/rebase only when the user asked. Run `which <cmd>` before relying on uncommon tools.";
     }
 
     @Override

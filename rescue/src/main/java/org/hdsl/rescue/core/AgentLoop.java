@@ -359,14 +359,34 @@ public final class AgentLoop {
             }
             if ("Write".equals(tool.name()) || "Edit".equals(tool.name())) {
                 String path = args.has("path") && args.get("path").isJsonPrimitive()
-                        ? args.get("path").getAsString() : "";
+                        ? args.get("path").getAsString().replace('\\', '/') : "";
                 if (!path.contains(".rescue/plan")) {
                     events.toolRejected(call.id(), call.name(), "Plan 模式下只允许写计划文件");
                     return Message.toolResult(call.id(), call.name(),
                             "{\"error\":\"plan_mode\",\"message\":\"plan mode only allows editing .rescue/plan.md\"}",
                             true);
                 }
+            } else if ("Bash".equals(tool.name())) {
+                String command = args.has("command") && args.get("command").isJsonPrimitive()
+                        ? args.get("command").getAsString() : "";
+                if (!ShellPolicy.isReadOnlyCommand(command)) {
+                    events.toolRejected(call.id(), call.name(), "Plan 模式下只允许只读命令");
+                    return Message.toolResult(call.id(), call.name(),
+                            "{\"error\":\"plan_mode\",\"message\":\"plan mode only allows read-only commands; write the plan to .rescue/plan.md and call ExitPlanMode\"}",
+                            true);
+                }
+            } else if (tool.mutates()) {
+                events.toolRejected(call.id(), call.name(), "Plan 模式下不允许修改操作");
+                return Message.toolResult(call.id(), call.name(),
+                        "{\"error\":\"plan_mode\",\"message\":\"blocked in plan mode (read-only)\"}", true);
             }
+        }
+
+        if (gate.mode() == PermissionMode.YOLO && "AskUserQuestion".equals(tool.name())) {
+            events.toolRejected(call.id(), call.name(), "完全自动模式下不向用户提问");
+            return Message.toolResult(call.id(), call.name(),
+                    "{\"error\":\"auto_mode\",\"message\":\"auto permission mode is active: do not ask the user questions; decide from context and record the assumption in your final reply\"}",
+                    true);
         }
 
         Decision decision = gate.decide(tool, args);

@@ -157,6 +157,18 @@ public final class SessionStore {
         return mode;
     }
 
+    /// The most recent persisted plan-mode toggle for a session, or null.
+    public @Nullable Boolean lastPlanMode(String sessionId) throws IOException {
+        Boolean on = null;
+        for (JsonObject line : readAll(sessionId)) {
+            if (line.has("type") && "plan_mode".equals(line.get("type").getAsString())
+                    && line.has("enabled")) {
+                on = line.get("enabled").getAsBoolean();
+            }
+        }
+        return on;
+    }
+
     /// Replays the whole conversation of a session.
     public List<Message> load(String sessionId) throws IOException {
         List<Message> messages = new ArrayList<>();

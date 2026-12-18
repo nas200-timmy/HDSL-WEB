@@ -47,6 +47,29 @@ class ShellPolicyTest {
     }
 
     @Test
+    void readOnlyCommandsAreRecognisedConservatively() {
+        assertTrue(ShellPolicy.isReadOnlyCommand("ls -la"));
+        assertTrue(ShellPolicy.isReadOnlyCommand("cat README.md"));
+        assertTrue(ShellPolicy.isReadOnlyCommand("git status --short"));
+        assertTrue(ShellPolicy.isReadOnlyCommand("git diff HEAD -- src"));
+        assertTrue(ShellPolicy.isReadOnlyCommand("grep -rn TODO src"));
+        assertTrue(ShellPolicy.isReadOnlyCommand("find . -name '*.md'"));
+        assertTrue(ShellPolicy.isReadOnlyCommand("sed -n 1,20p README.md"));
+        assertFalse(ShellPolicy.isReadOnlyCommand("rm -rf build"));
+        assertFalse(ShellPolicy.isReadOnlyCommand("ls; rm -rf build"));
+        assertFalse(ShellPolicy.isReadOnlyCommand("ls | sh"));
+        assertFalse(ShellPolicy.isReadOnlyCommand("echo x > out.txt"));
+        assertFalse(ShellPolicy.isReadOnlyCommand("cat $(pwd)/secret"));
+        assertFalse(ShellPolicy.isReadOnlyCommand("sudo ls"));
+        assertFalse(ShellPolicy.isReadOnlyCommand("git push origin main"));
+        assertFalse(ShellPolicy.isReadOnlyCommand("git branch -D old"));
+        assertFalse(ShellPolicy.isReadOnlyCommand("find . -delete"));
+        assertFalse(ShellPolicy.isReadOnlyCommand("sed -i s/a/b/ file.txt"));
+        assertFalse(ShellPolicy.isReadOnlyCommand("sort -o out.txt in.txt"));
+        assertFalse(ShellPolicy.isReadOnlyCommand("touch x"));
+    }
+
+    @Test
     void leavesWorkspaceDetectsAbsoluteAndParentPaths() {
         Path root = Path.of("/data/workspace");
         assertFalse(ShellPolicy.leavesWorkspace("ls src/main", root));

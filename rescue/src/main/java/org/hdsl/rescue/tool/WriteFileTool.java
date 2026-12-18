@@ -32,9 +32,11 @@ public final class WriteFileTool implements Tool {
 
     @Override
     public String description() {
-        return "Write a text file inside the workspace (creates missing parent "
-                + "directories). mode=overwrite replaces the file; mode=append adds "
-                + "to the end. The previous content is backed up automatically.";
+        return "Create, append to, or replace a file entirely inside the workspace (creates missing parent "
+                + "directories). Read an existing file before overwriting it. mode=overwrite (default) "
+                + "replaces the content; mode=append adds to the end. For content too large for one call, "
+                + "overwrite with the first chunk then append the rest; never chunk to modify an existing file. "
+                + "The content is written literally (no line-number prefixes). The previous content is backed up automatically.";
     }
 
     @Override

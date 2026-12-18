@@ -181,11 +181,15 @@ class PermissionGateTest {
     void modeDecidesMutation() {
         PermissionGate ask = new PermissionGate(PermissionMode.ASK, Set.of(), null, 0);
         assertEquals(Decision.ASK, ask.decide(writeTool(), args("path", "a.txt")));
-        assertEquals(Decision.ASK, ask.decide(commandTool(), args("command", "ls")));
+        assertEquals(Decision.ALLOW, ask.decide(commandTool(), args("command", "ls")));
+        assertEquals(Decision.ASK, ask.decide(commandTool(), args("command", "touch a.txt")));
 
         PermissionGate autoEdit = new PermissionGate(PermissionMode.AUTO_EDIT, Set.of(), null, 0);
         assertEquals(Decision.ALLOW, autoEdit.decide(writeTool(), args("path", "a.txt")));
         assertEquals(Decision.ALLOW, autoEdit.decide(commandTool(), args("command", "ls")));
+
+        assertEquals(Decision.ALLOW, ask.decide(commandTool(), args("command", "git status")));
+        assertEquals(Decision.ASK, ask.decide(commandTool(), args("command", "git push origin main")));
 
         PermissionGate yolo = new PermissionGate(PermissionMode.YOLO, Set.of(), null, 0);
         assertEquals(Decision.ALLOW, yolo.decide(commandTool(), args("command", "ls")));

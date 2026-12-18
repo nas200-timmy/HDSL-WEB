@@ -130,7 +130,13 @@
 }
 
 .rw-tag.on { background: #dcfce7; color: #15803d; }
-.rw-tag.plan { background: var(--monet-primary-container); color: var(--monet-on-primary-container); }
+.rw-tag.plan {
+  background: var(--monet-primary-container);
+  color: var(--monet-on-primary-container);
+  border: 0;
+}
+button.rw-tag.plan { cursor: pointer; }
+button.rw-tag:disabled { opacity: 0.4; cursor: default; }
 
 .rw-dot {
   width: 7px;
@@ -482,6 +488,19 @@
 .rw-mode-btn:disabled { opacity: 0.4; cursor: default; }
 .rw-mode-shield { color: var(--monet-primary); }
 .rw-caret { font-size: 10px; opacity: 0.7; }
+.rw-mode-hint {
+  margin-top: 4px;
+  padding: 6px 10px 4px;
+  border-top: 1px solid var(--monet-outline-variant);
+  font-size: 10.5px;
+  color: var(--monet-on-surface-variant);
+}
+.rw-context-detail {
+  font-size: 11px;
+  color: var(--monet-on-surface-variant);
+  opacity: 0.85;
+  font-variant-numeric: tabular-nums;
+}
 
 .rw-mode-menu {
   position: absolute;
@@ -907,6 +926,7 @@
 .rw-form-warn { font-size: 12px; }
 
 @media (max-width: 768px) {
+  .rw-context-detail { display: none; }
   .rescue-chat-scroll { padding: 14px 12px 10px; }
   .rescue-composer { padding: 8px 10px 10px; }
   .rescue-dock { padding: 0 10px 6px; }

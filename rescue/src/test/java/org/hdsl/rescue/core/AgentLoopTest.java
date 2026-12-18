@@ -343,7 +343,7 @@ class AgentLoopTest {
         List<Message> history = new ArrayList<>(List.of(Message.user("开始")));
 
         FakeClient first = new FakeClient();
-        first.script.add(List.of(new ToolCall("c1", "Bash", "{\"command\":\"ls\"}")));
+        first.script.add(List.of(new ToolCall("c1", "Bash", "{\"command\":\"touch a.txt\"}")));
         first.script.add(List.of());
         RecordingEvents firstEvents = new RecordingEvents();
         firstEvents.onApproval = approval -> approvals.preanswer(ApprovalBroker.Answer.session());
@@ -353,16 +353,16 @@ class AgentLoopTest {
         assertEquals(1, firstEvents.approvals.size());
 
         FakeClient sameProgram = new FakeClient();
-        sameProgram.script.add(List.of(new ToolCall("c2", "Bash", "{\"command\":\"ls -la\"}")));
+        sameProgram.script.add(List.of(new ToolCall("c2", "Bash", "{\"command\":\"touch b.txt\"}")));
         sameProgram.script.add(List.of());
         RecordingEvents sameEvents = new RecordingEvents();
         new AgentLoop(registry, new DefaultToolContext(workspace, () -> false), gate, approvals,
                 () -> false, sessionAllowed, "sys")
                 .runTurn(history, conn(), sameEvents, sameProgram);
-        assertTrue(sameEvents.approvals.isEmpty(), "approving ls covers another ls invocation");
+        assertTrue(sameEvents.approvals.isEmpty(), "approving touch covers another touch invocation");
 
         FakeClient otherProgram = new FakeClient();
-        otherProgram.script.add(List.of(new ToolCall("c3", "Bash", "{\"command\":\"echo hi\"}")));
+        otherProgram.script.add(List.of(new ToolCall("c3", "Bash", "{\"command\":\"mkdir sub\"}")));
         otherProgram.script.add(List.of());
         RecordingEvents otherEvents = new RecordingEvents();
         otherEvents.onApproval = approval -> approvals.preanswer(ApprovalBroker.Answer.once());
@@ -370,6 +370,50 @@ class AgentLoopTest {
                 () -> false, sessionAllowed, "sys")
                 .runTurn(history, conn(), otherEvents, otherProgram);
         assertEquals(1, otherEvents.approvals.size(), "a different program must still ask");
+    }
+
+    @Test
+    void planModeBlocksMutatingToolsButAllowsPlanFileAndReadOnlyBash() throws IOException {
+        SessionRuntime runtime = new SessionRuntime();
+        runtime.setPlanMode(true);
+        ToolContext ctx = new DefaultToolContext(workspace, () -> false, runtime);
+        PermissionGate gate = new PermissionGate(PermissionMode.YOLO, Set.of(), null, 0);
+
+        FakeClient client = new FakeClient();
+        client.script.add(List.of(
+                new ToolCall("c1", "Write", "{\"path\":\"blocked.txt\",\"content\":\"x\"}"),
+                new ToolCall("c2", "Write", "{\"path\":\".rescue/plan.md\",\"content\":\"# plan\"}"),
+                new ToolCall("c3", "Bash", "{\"command\":\"touch should-not-exist.txt\"}")
+        ));
+        client.script.add(List.of());
+        RecordingEvents events = new RecordingEvents();
+        List<Message> history = new ArrayList<>(List.of(Message.user("规划一下")));
+        String stop = new AgentLoop(CommonTools.registry(), ctx, gate, new ApprovalBroker(),
+                () -> false, new java.util.HashSet<>(), "sys")
+                .runTurn(history, conn(), events, client);
+
+        assertEquals("stop", stop);
+        assertFalse(Files.exists(workspace.resolve("blocked.txt")));
+        assertFalse(Files.exists(workspace.resolve("should-not-exist.txt")));
+        assertTrue(Files.exists(workspace.resolve(".rescue/plan.md")));
+        assertTrue(events.rejected.stream().anyMatch((r) -> r.startsWith("Write:") && r.contains("Plan 模式")));
+        assertTrue(events.rejected.stream().anyMatch((r) -> r.startsWith("Bash:") && r.contains("Plan 模式")));
+    }
+
+    @Test
+    void fullAutoModeRefusesAskUserQuestion() {
+        FakeClient client = new FakeClient();
+        client.script.add(List.of(new ToolCall("c1", "AskUserQuestion",
+                "{\"questions\":[{\"question\":\"pick?\",\"options\":[{\"label\":\"a\"}]}]}")));
+        client.script.add(List.of());
+        RecordingEvents events = new RecordingEvents();
+        List<Message> history = new ArrayList<>(List.of(Message.user("做")));
+        String stop = loop(PermissionMode.YOLO, new ApprovalBroker())
+                .runTurn(history, conn(), events, client);
+        assertEquals("stop", stop);
+        assertTrue(events.rejected.stream().anyMatch((r) -> r.contains("AskUserQuestion")));
+        assertTrue(history.stream().anyMatch((m) -> m.role() == Message.Role.TOOL
+                && m.content() != null && m.content().contains("auto_mode")));
     }
 
     @Test

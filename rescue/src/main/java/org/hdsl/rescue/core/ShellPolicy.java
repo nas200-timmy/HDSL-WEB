@@ -14,6 +14,8 @@ import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -141,6 +143,111 @@ public final class ShellPolicy {
         return lower.matches("(?s).*(^|[\\s;&|])(npm|pnpm|yarn)\\s+.*(-g|--global)([\\s;&|]|$).*")
                 || lower.matches("(?s).*(^|[\\s;&|])(apt|apt-get|dnf|yum|apk|pacman|brew|"
                 + "systemctl|service|mount|umount|chroot|docker|podman)([\\s;&|]|$).*");
+    }
+
+
+    private static final java.util.Set<String> READ_ONLY_PROGRAMS = java.util.Set.of(
+            "ls", "pwd", "cat", "head", "tail", "wc", "stat", "file", "du", "df",
+            "free", "uptime", "hostname", "uname", "id", "whoami", "which", "readlink",
+            "realpath", "basename", "dirname", "nl", "diff", "cmp", "date", "ps",
+            "grep", "rg", "egrep", "fgrep", "find", "git", "sed", "sort", "cut");
+
+    private static final java.util.Set<String> READ_ONLY_GIT = java.util.Set.of(
+            "status", "diff", "log", "show", "rev-parse", "describe", "blame", "ls-files",
+            "branch", "tag", "remote");
+
+    /// Conservative read-only command check used by plan mode and by the
+    /// permission gate so simple inspection commands (ls/cat/git status) do not
+    /// need approval in "always ask"/plan mode. Anything with shell composition,
+    /// redirection, substitution, or a mutating flag is treated as not read-only.
+    public static boolean isReadOnlyCommand(@Nullable String command) {
+        if (command == null) return false;
+        String c = command.trim();
+        if (c.isEmpty()) return false;
+        for (String bad : List.of(";", "\n", "\r", "|", "&", ">", "<", "`", "$", "(", ")", "{", "}")) {
+            if (c.contains(bad)) return false;
+        }
+        String[] tokens = c.split("\\s+");
+        if (tokens.length == 0) return false;
+        for (String token : tokens) {
+            if (token.equals("sudo") || token.equals("su") || token.equals("doas")) return false;
+        }
+        String program = programOf(c).toLowerCase(Locale.ROOT);
+        if (!READ_ONLY_PROGRAMS.contains(program)) return false;
+        // Collect arguments after the program token.
+        int progIndex = 0;
+        while (progIndex < tokens.length
+                && (tokens[progIndex].equals("env") || tokens[progIndex].equals("command")
+                || tokens[progIndex].equals("nice") || tokens[progIndex].contains("="))) {
+            progIndex++;
+        }
+        if (progIndex >= tokens.length) return false;
+        List<String> args = new ArrayList<>();
+        for (int i = progIndex + 1; i < tokens.length; i++) args.add(tokens[i]);
+        switch (program) {
+            case "find" -> {
+                for (String arg : args) {
+                    if (arg.equals("-delete") || arg.startsWith("-exec") || arg.startsWith("-ok")
+                            || arg.equals("-fls") || arg.equals("-fprint") || arg.equals("-fprint0")
+                            || arg.equals("-fprintf")) {
+                        return false;
+                    }
+                }
+            }
+            case "git" -> {
+                String sub = args.isEmpty() ? "" : args.get(0);
+                if (!READ_ONLY_GIT.contains(sub)) return false;
+                if ("branch".equals(sub)) {
+                    for (String arg : args) {
+                        if (arg.startsWith("-d") || arg.startsWith("-D") || arg.startsWith("-m")
+                                || arg.startsWith("-M") || arg.startsWith("-c") || arg.startsWith("-C")) {
+                            return false;
+                        }
+                    }
+                }
+                if ("remote".equals(sub) && args.size() > 1) {
+                    for (String action : List.of("add", "remove", "rm", "rename", "set-url", "set-head")) {
+                        if (args.contains(action)) return false;
+                    }
+                }
+                if ("tag".equals(sub)) {
+                    for (String arg : args) {
+                        if (arg.startsWith("-d") || arg.startsWith("-a") || arg.startsWith("-s")) return false;
+                    }
+                }
+            }
+            case "sed" -> {
+                boolean printing = false;
+                for (String arg : args) {
+                    if (arg.equals("-i") || arg.startsWith("--in-place")) return false;
+                    if (arg.equals("-n")) printing = true;
+                }
+                if (!printing) return false;
+                boolean scriptChecked = false;
+                for (String arg : args) {
+                    if (arg.startsWith("-")) continue;
+                    if (!scriptChecked) {
+                        if (!arg.matches("^[0-9,$p=n; ]+$")) return false;
+                        scriptChecked = true;
+                    }
+                }
+            }
+            case "sort" -> {
+                for (String arg : args) {
+                    if (arg.equals("-o") || arg.startsWith("--output") || arg.startsWith("-o")) return false;
+                }
+            }
+            case "date" -> {
+                for (String arg : args) {
+                    if (arg.equals("-s") || arg.startsWith("--set")) return false;
+                }
+            }
+            case "hostname" -> {
+                if (!args.isEmpty() && !args.get(0).startsWith("-")) return false;
+            }
+            default -> { }
+        }
+        return true;
     }
 
     private static String stripQuotes(String value) {

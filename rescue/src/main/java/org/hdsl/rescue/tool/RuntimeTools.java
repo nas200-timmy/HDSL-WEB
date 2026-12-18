@@ -23,6 +23,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.UUID;
 
@@ -50,8 +51,10 @@ public final class RuntimeTools {
 
         @Override
         public String description() {
-            return "Read or update the session todo list. Provide todos as an array of "
-                    + "{title, status: pending|in_progress|done}; omit todos to read, pass [] to clear.";
+            return "Maintain a structured todo list for multi-step work; it is shown to the user as a live progress panel. "
+                    + "Provide todos as an array of {title, status: pending|in_progress|done}; omit todos to read, pass [] to clear. "
+                    + "Keep exactly one item in_progress and mark an item done as soon as it is finished; in plan mode write the "
+                    + "plan to .rescue/plan.md instead of tracking it here. Skip this tool for trivial or conversational replies.";
         }
 
         @Override
@@ -95,8 +98,11 @@ public final class RuntimeTools {
 
         @Override
         public String description() {
-            return "Ask the user 1-4 structured multiple-choice questions. Each question has "
-                    + "question, header, options [{label, description}], optional multi_select.";
+            return "Ask the user 1-4 structured multiple-choice questions during execution. Each question has "
+                    + "question, header, options [{label, description}], optional multi_select. Only use when the answer "
+                    + "genuinely changes your next action and cannot be inferred from code/config/context; do not use for "
+                    + "trivial choices or to ask for plan approval in plan mode (use ExitPlanMode). Unavailable in full-auto "
+                    + "permission mode: decide from context and state the assumption in your final reply.";
         }
 
         @Override
@@ -140,16 +146,17 @@ public final class RuntimeTools {
 
         @Override
         public String description() {
-            return "Submit the current plan for user review and exit plan mode. "
-                    + "Provide plan text; optional options [{label, description}] for alternatives.";
+            return "Submit the plan written to .rescue/plan.md for user review and exit plan mode. "
+                    + "If `plan` is omitted the tool reads .rescue/plan.md from the workspace. "
+                    + "Optional options [{label, description}] when proposing alternative approaches.";
         }
 
         @Override
         public JsonObject parametersSchema() {
             JsonObject props = new JsonObject();
-            props.add("plan", ToolSupport.prop("string", "The plan to present"));
+            props.add("plan", ToolSupport.prop("string", "The plan to present (optional; defaults to .rescue/plan.md)"));
             props.add("options", ToolSupport.prop("array", "Optional alternative options"));
-            return ToolSupport.objectSchema(props, "plan");
+            return ToolSupport.objectSchema(props);
         }
 
         @Override
@@ -162,7 +169,20 @@ public final class RuntimeTools {
             SessionRuntime rt = runtime(ctx);
             String plan = ToolSupport.str(args, "plan");
             if (plan == null || plan.isBlank()) {
+                Path planFile = ctx.workspace().resolve(".rescue").resolve("plan.md");
+                try {
+                    if (java.nio.file.Files.isRegularFile(planFile)) {
+                        plan = java.nio.file.Files.readString(planFile,
+                                java.nio.charset.StandardCharsets.UTF_8);
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+            if (plan == null || plan.isBlank()) {
                 plan = rt.planContent();
+            }
+            if (plan == null || plan.isBlank()) {
+                throw new ToolException("plan is empty: write the plan to .rescue/plan.md before calling ExitPlanMode");
             }
             JsonArray options = args.has("options") && args.get("options").isJsonArray()
                     ? args.getAsJsonArray("options").deepCopy() : null;
@@ -185,8 +205,11 @@ public final class RuntimeTools {
 
         @Override
         public String description() {
-            return "Delegate a focused subtask to a sub-agent (coder/explore/plan) in its own "
-                    + "context, then return its final report. Provide prompt and description.";
+            return "Delegate a focused subtask to a sub-agent in its own context and return its final report. "
+                    + "Types: coder (full local toolset, can edit), explore (read-only search/inspection), plan (read-only planning). "
+                    + "Do not launch unless the user explicitly asks for a subagent or a project/skill instruction requires it; "
+                    + "for large multi-part work brief the subagent with exact paths/commands you already know, and do not redo its "
+                    + "work in parallel. Provide prompt and description; subagent_type defaults to coder.";
         }
 
         @Override

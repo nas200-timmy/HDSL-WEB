@@ -205,8 +205,8 @@ function historyToChatItems(session: RescueSession): ChatItem[] {
   const toolIndex = new Map<string, { item: AssistantItem; index: number }>();
 
   for (const m of session.history) {
-    if (m.role === "user" && (m.runtimeContext
-        || (m.content ?? "").startsWith("<system-reminder>\n<runtime-context>"))) {
+    if (m.runtimeContext || m.injectedContext
+        || (m.content ?? "").startsWith("<system-reminder>\n")) {
       continue;
     }
     if (m.role === "user" && (m.content || (m.images && m.images.length > 0))) {
@@ -529,6 +529,16 @@ export function RescueWorkbench() {
               : item))
             .filter((item) => !(item.role === "assistant" && item.entries.length === 0)));
           break;
+        case "notice":
+          if (event.message) {
+            setChatItems((prev) => [...prev, {
+              key: nk(),
+              role: "notice",
+              kind: "info",
+              text: event.message!,
+            }]);
+          }
+          break;
         case "error":
           setChatItems((prev) => [...prev, {
             key: nk(),
@@ -754,6 +764,26 @@ export function RescueWorkbench() {
     void loadBootstrap();
   }, [loadBootstrap]);
 
+  const undoLastPrompt = useCallback(async () => {
+    const cur = currentRef.current;
+    if (!cur) return;
+    const lastUser = [...chatItems].reverse().find((item) => item.role === "user");
+    try {
+      const updated = await rescueApi.undo(cur.id);
+      applySession(updated);
+      if (lastUser && lastUser.role === "user") {
+        setInput(lastUser.text ?? "");
+        setAttachments((lastUser.images ?? []).map((dataUrl, index) => ({
+          name: `image-${index + 1}.png`,
+          dataUrl,
+        })));
+        setTimeout(() => inputRef.current?.focus(), 30);
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "撤销失败");
+    }
+  }, [applySession, chatItems]);
+
   const effectiveMode = current?.permissionMode ?? draftMode;
 
   const selectMode = async (mode: string) => {
@@ -870,14 +900,24 @@ export function RescueWorkbench() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !approval && !settingsOpen && !workspaceModal && !renameOpen
-          && !deleteOpen && !elevateOpen && !diagOpen && currentRef.current?.running) {
+      const modalOpen = settingsOpen || workspaceModal || renameOpen || deleteOpen
+          || elevateOpen || diagOpen;
+      if (e.key === "Tab" && e.shiftKey && !modalOpen && !approval && status?.running) {
+        e.preventDefault();
+        const currentMode = currentRef.current?.permissionMode ?? draftMode;
+        const index = MODES.findIndex((mode) => mode.id === currentMode);
+        const next = MODES[(index + 1) % MODES.length];
+        void selectMode(next.id);
+        return;
+      }
+      if (e.key === "Escape" && !approval && !modalOpen && currentRef.current?.running) {
         void rescueApi.cancel(currentRef.current.id);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [approval, deleteOpen, diagOpen, elevateOpen, renameOpen, settingsOpen, workspaceModal]);
+  }, [approval, deleteOpen, diagOpen, draftMode, elevateOpen, renameOpen, selectMode,
+      settingsOpen, status?.running, workspaceModal]);
 
   const submitQuestion = async () => {
     const cur = currentRef.current;
@@ -1094,6 +1134,14 @@ export function RescueWorkbench() {
     [approval, current?.workspace, status?.workspace],
   );
 
+  const lastUserKey = (() => {
+    for (let i = chatItems.length - 1; i >= 0; i--) {
+      const item = chatItems[i];
+      if (item.role === "user") return item.key;
+    }
+    return null;
+  })();
+
   const filteredSessions = sessions.filter((s) => (
     !search.trim() || s.title.toLowerCase().includes(search.trim().toLowerCase())
   ));
@@ -1234,7 +1282,21 @@ export function RescueWorkbench() {
             <span className="studio-topbar-title rescue-crumb-title">{current?.title ?? "新会话"}</span>
           </div>
           <span className="studio-topbar-spacer" />
-          {planMode && <span className="rw-tag plan">Plan 模式</span>}
+          <button
+            className={`rw-tag${planMode ? " plan" : ""}`}
+            title={planMode ? "Plan 模式开启中，点击关闭" : "开启 Plan 模式（只读规划）"}
+            disabled={!status?.running}
+            onClick={() => {
+              if (!current) return;
+              const next = !planMode;
+              void rescueApi.setPlanMode(current.id, next).then(() => {
+                setPlanMode(next);
+                setCurrent((c) => (c ? { ...c, planMode: next } : c));
+              }).catch((err) => setError(err instanceof Error ? err.message : "切换 Plan 模式失败"));
+            }}
+          >
+            {planMode ? "Plan 模式" : "Plan"}
+          </button>
           <button className="rw-icon-btn" title="诊断 / 检查点" onClick={() => void openDiag()}>
             <InfoIcon size={17} />
           </button>
@@ -1253,8 +1315,8 @@ export function RescueWorkbench() {
               <button onClick={() => { setRenameValue(current.title); setRenameOpen(true); setMenuOpen(false); }}>
                 重命名
               </button>
-              <button onClick={() => { void rescueApi.undo(current.id).then(applySession); setMenuOpen(false); }}>
-                撤销上一条
+              <button onClick={() => { void undoLastPrompt(); setMenuOpen(false); }}>
+                撤回上一条并编辑
               </button>
               <button onClick={() => {
                 void rescueApi.forkSession(current.id).then((f) => {
@@ -1330,6 +1392,16 @@ export function RescueWorkbench() {
                           >
                             <ContentCopyIcon size={13} /> 复制
                           </button>
+                          {item.key === lastUserKey && !running && (
+                            <button
+                              type="button"
+                              className="chat-msg-action"
+                              title="撤回这条消息并把内容放回输入框"
+                              onClick={() => void undoLastPrompt()}
+                            >
+                              撤回
+                            </button>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -1638,6 +1710,7 @@ export function RescueWorkbench() {
                           <span className="rw-mode-item-desc">{m.desc}</span>
                         </button>
                       ))}
+                      <div className="rw-mode-hint">Shift+Tab 快速切换权限模式</div>
                     </div>
                   )}
                 </div>
@@ -1666,6 +1739,13 @@ export function RescueWorkbench() {
                     }}
                   />
                   {Math.round(contextPercentOf(current, chatItems))}%
+                  {(current?.contextWindow ?? 0) > 0 && (
+                    <span className="rw-context-detail">
+                      {formatTokenCount(contextTokensOf(current, chatItems))}
+                      {" / "}
+                      {formatTokenCount(current?.contextWindow ?? 0)}
+                    </span>
+                  )}
                 </span>
                 {current?.running && (
                   <button
@@ -2107,6 +2187,12 @@ function contextPercentOf(session: RescueSession | null, items: ChatItem[]): num
   const win = session?.contextWindow ?? 0;
   if (win > 0) return Math.min(100, (used / win) * 100);
   return Math.min(99, Math.round((historyChars(items) / 400000) * 100));
+}
+
+function formatTokenCount(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(n % 1_000_000 === 0 ? 0 : 1)}M`;
+  if (n >= 1000) return `${Math.round(n / 1000)}K`;
+  return String(n);
 }
 
 function contextTitle(session: RescueSession | null, items: ChatItem[]): string {

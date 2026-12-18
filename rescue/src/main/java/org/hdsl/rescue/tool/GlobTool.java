@@ -40,8 +40,10 @@ public final class GlobTool implements Tool {
 
     @Override
     public String description() {
-        return "Find files matching a glob pattern (e.g. **/*.java or *.log) inside the workspace. "
-                + "Returns matching paths sorted by modification time.";
+        return "Find files matching a glob pattern (e.g. *.ts, src/*.ts, **/*.java) inside the workspace, "
+                + "sorted by modification time (most recent first). Pure Java, no shell or ripgrep needed; "
+                + "dependency/build directories (.git, node_modules, build, dist) are skipped. "
+                + "Use this instead of shell find/recursive ls; paths returned are relative to the search root.";
     }
 
     @Override

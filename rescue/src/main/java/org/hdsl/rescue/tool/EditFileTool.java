@@ -31,10 +31,9 @@ public final class EditFileTool implements Tool {
 
     @Override
     public String description() {
-        return "Replace an exact string in a file. old_string must match exactly "
-                + "once (use enough surrounding context to make it unique), or pass "
-                + "replace_all=true to replace every occurrence. The file is backed "
-                + "up before editing.";
+        return "Perform an exact replacement in an existing file. Drop line-number prefixes and tabs from Read output; "
+                + "match only file content. old_string must match exactly once (add surrounding context if ambiguous) "
+                + "or pass replace_all=true to replace every occurrence. The file is backed up before editing.";
     }
 
     @Override

@@ -728,8 +728,8 @@ function historyToTimeline(session: RescueSession): TimelineItem[] {
   const items: TimelineItem[] = [];
   const toolIndex = new Map<string, number>();
   for (const m of session.history) {
-    if (m.runtimeContext
-        || (m.content ?? "").startsWith("<system-reminder>\n<runtime-context>")) {
+    if (m.runtimeContext || m.injectedContext
+        || (m.content ?? "").startsWith("<system-reminder>\n")) {
       continue;
     }
     if (m.role === "user" && m.content) {

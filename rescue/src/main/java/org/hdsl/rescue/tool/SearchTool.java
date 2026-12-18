@@ -40,9 +40,11 @@ public final class SearchTool implements Tool {
 
     @Override
     public String description() {
-        return "Search the workspace. Set `pattern` to a regex to search file "
-                + "contents, and/or `glob` (e.g. *.java) to match file names. "
-                + "Returns matching paths, or path:line: text for content matches.";
+        return "Search file contents and/or file names inside the workspace. Set `pattern` to a regex for "
+                + "contents and/or `glob` (e.g. *.java) to filter file names; `path` narrows the directory. "
+                + "Returns path:line: text for content matches, or matching paths for name-only searches. "
+                + "Pure Java, no ripgrep needed; skips dependency/build directories and secret/panel-private files. "
+                + "Use this to find unknown content or locations; use Read directly for a known file.";
     }
 
     @Override

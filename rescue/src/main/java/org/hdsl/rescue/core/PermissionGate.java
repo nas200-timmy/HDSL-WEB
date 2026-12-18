@@ -130,6 +130,13 @@ public final class PermissionGate {
     /// ([Tool#mutates]); a multi-action tool like `git` mutates only for some
     /// actions (checkout), which is decided from its arguments here.
     private static boolean isMutatingCall(Tool tool, JsonObject args) {
+        if ("Bash".equals(tool.name())) {
+            String command = stringArg(args, "command");
+            if (command != null && ShellPolicy.isReadOnlyCommand(command)) {
+                return false;
+            }
+            return true;
+        }
         if (tool.mutates()) {
             return true;
         }
@@ -159,6 +166,11 @@ public final class PermissionGate {
         if (next != null) {
             this.mode = next;
         }
+    }
+
+    /// The current permission mode.
+    public PermissionMode mode() {
+        return mode;
     }
 
     /// Whether a call is hard-blocked (deny) vs merely needing a scope.
