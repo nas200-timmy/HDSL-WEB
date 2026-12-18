@@ -88,6 +88,7 @@ export interface RescueEvent {
   isError?: boolean;
   reason?: string;
   approvalId?: string;
+  choice?: string;
   tool?: string;
   preview?: string;
   risk?: string;

@@ -105,9 +105,35 @@ public final class PermissionGate {
         }
         return switch (mode) {
             case ASK -> Decision.ASK;
-            case AUTO_EDIT -> isFileTool(tool) ? Decision.ALLOW : Decision.ASK;
+            // "Ask when needed": ordinary edits and commands run freely; only
+            // high-impact operations (rm/sudo/chmod/kill/git reset, panel
+            // management actions, plan review) still ask.
+            case AUTO_EDIT -> needsApprovalWhenNeeded(tool, args) ? Decision.ASK : Decision.ALLOW;
             case YOLO -> Decision.ALLOW;
         };
+    }
+
+    /// High-impact operations that still ask in "ask when needed" mode.
+    private static boolean needsApprovalWhenNeeded(Tool tool, JsonObject args) {
+        String name = tool.name();
+        if ("panel_instance_action".equals(name) || "panel_mc_action".equals(name)
+                || "panel_transcode_action".equals(name)) {
+            return true;
+        }
+        if ("Bash".equals(name)) {
+            String command = stringArg(args, "command");
+            if (command == null) {
+                return false;
+            }
+            String lower = command.toLowerCase(Locale.ROOT);
+            return lower.matches("(?s).*(^|[\\s;&|(`])(rm|rmdir|sudo|su|doas|chmod|chown|chgrp|chattr"
+                    + "|dd|mkfs\\w*|shutdown|reboot|poweroff|halt|kill|pkill|killall|systemctl|service"
+                    + "|mount|umount|crontab|passwd|usermod|useradd|userdel|truncate|tee)([\\s;&|)`]|$).*")
+                    || lower.matches("(?s).*\\bgit\\s+(reset|clean|push|checkout|rebase)\\b.*")
+                    || lower.matches("(?s).*\\bfind\\b.*\\s-delete\\b.*")
+                    || lower.matches("(?s).*\\bxargs\\b.*\\brm\\b.*");
+        }
+        return false;
     }
 
     /// Whether this specific call mutates state. Most tools answer statically

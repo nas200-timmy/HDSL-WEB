@@ -148,10 +148,23 @@ class PermissionGateTest {
     }
 
     @Test
-    void autoEditStillAsksForBash() {
+    void askWhenNeededOnlyStopsCriticalCommands() {
         PermissionGate gate = new PermissionGate(PermissionMode.AUTO_EDIT, Set.of(), null, 0);
-        assertEquals(Decision.ASK, gate.decide(commandTool(), args("command", "ls")));
+        assertEquals(Decision.ALLOW, gate.decide(commandTool(), args("command", "ls")));
+        assertEquals(Decision.ALLOW, gate.decide(writeTool(), args("path", "a.txt")));
+        assertEquals(Decision.ASK, gate.decide(commandTool(), args("command", "rm -rf build")));
+        assertEquals(Decision.ASK, gate.decide(commandTool(), args("command", "sudo apt update")));
+        assertEquals(Decision.ASK, gate.decide(commandTool(), args("command", "git reset --hard")));
         assertEquals(Decision.DENY, gate.decide(commandTool(), args("command", "cat /data/auth/users.json")));
+    }
+
+    @Test
+    void yoloNeverAsksForMutatingTools() {
+        PermissionGate gate = new PermissionGate(PermissionMode.YOLO, Set.of(), null, 0);
+        assertEquals(Decision.ALLOW, gate.decide(commandTool(), args("command", "rm -rf build")));
+        assertEquals(Decision.ALLOW, gate.decide(writeTool(), args("path", "a.txt")));
+        // hard blocks still hold even in YOLO
+        assertEquals(Decision.DENY, gate.decide(commandTool(), args("command", "rm -rf /")));
     }
 
     @Test
@@ -172,7 +185,7 @@ class PermissionGateTest {
 
         PermissionGate autoEdit = new PermissionGate(PermissionMode.AUTO_EDIT, Set.of(), null, 0);
         assertEquals(Decision.ALLOW, autoEdit.decide(writeTool(), args("path", "a.txt")));
-        assertEquals(Decision.ASK, autoEdit.decide(commandTool(), args("command", "ls")));
+        assertEquals(Decision.ALLOW, autoEdit.decide(commandTool(), args("command", "ls")));
 
         PermissionGate yolo = new PermissionGate(PermissionMode.YOLO, Set.of(), null, 0);
         assertEquals(Decision.ALLOW, yolo.decide(commandTool(), args("command", "ls")));

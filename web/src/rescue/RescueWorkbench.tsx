@@ -49,9 +49,9 @@ let seq = 0;
 const nk = () => `k${++seq}`;
 
 const MODES = [
-  { id: "ask", label: "逐项确认", desc: "只读自动放行；写文件、命令、面板操作逐个审批" },
-  { id: "auto_edit", label: "必要时询问", desc: "文件编辑自动放行；命令与面板操作仍需审批" },
-  { id: "yolo", label: "完全自动", desc: "常规操作自动放行；敏感文件、面板进程/ jar 仍硬阻断" },
+  { id: "ask", label: "全需要批准", desc: "只读自动放行；写入、命令、面板操作逐个审批" },
+  { id: "auto_edit", label: "必要时询问", desc: "常规编辑与命令自动放行；Plan、rm、sudo 等关键操作与面板管理仍需批准" },
+  { id: "yolo", label: "完全自动", desc: "无人值守：全部自动放行；敏感文件、面板进程/ jar 仍硬阻断" },
 ];
 
 const SLASH = [
@@ -168,6 +168,9 @@ export function RescueWorkbench() {
           setApproval(event);
           setRejectReason("");
           scrollBottom();
+          break;
+        case "approval_resolved":
+          setApproval((prev) => (prev && (!event.approvalId || prev.approvalId === event.approvalId) ? null : prev));
           break;
         case "question_request":
           setQuestion(event);
@@ -325,7 +328,7 @@ export function RescueWorkbench() {
       return null;
     }
     try {
-      const session = await rescueApi.createSession("新会话", connectionId, null, "ask", activeWorkspace || b.defaultWorkspace || b.workspace);
+      const session = await rescueApi.createSession("新会话", connectionId, null, draftMode, activeWorkspace || b.defaultWorkspace || b.workspace);
       setSessions((prev) => [
         { id: session.id, title: session.title, model: session.model, createdAt: Date.now(), running: false },
         ...prev,
@@ -338,7 +341,7 @@ export function RescueWorkbench() {
       setError(e instanceof Error ? e.message : "创建会话失败");
       return null;
     }
-  }, [activeWorkspace, applySession, ensureStream, status?.running]);
+  }, [activeWorkspace, applySession, draftMode, ensureStream, status?.running]);
 
   const loadBootstrap = useCallback(async () => {
     try {
@@ -508,7 +511,7 @@ export function RescueWorkbench() {
       if (!target) {
         const connectionId = bootstrap.defaultConnectionId ?? bootstrap.connections[0]?.id;
         if (!connectionId) throw new Error("没有可用模型账户，请先在面板「账户」中添加");
-        const created = await rescueApi.createSession(text.slice(0, 20), connectionId, null, draftMode);
+        const created = await rescueApi.createSession("新会话", connectionId, null, draftMode, activeWorkspace);
         setSessions((prev) => [
           { id: created.id, title: created.title, model: created.model, createdAt: Date.now(), running: true },
           ...prev,
@@ -1317,7 +1320,7 @@ export function RescueWorkbench() {
           </button>
           <hr />
           <p>工作区：<span className="rw-mono">{status?.workspace ?? "—"}</span></p>
-          <p>权限模式：逐项确认 / 必要时询问 / 完全自动；敏感文件、面板进程与运行中 jar 在任何模式下都硬阻断。</p>
+          <p>权限模式：全需要批准 / 必要时询问（仅 Plan、rm、sudo 等关键操作需批准）/ 完全自动；敏感文件、面板进程与运行中 jar 在任何模式下都硬阻断。</p>
           <p>独立 TUI：<code>java -jar hdsl-web.jar rescue --data &lt;数据目录&gt;</code>，也可点击左侧「终端」通过 Web Shell 打开。</p>
         </div>
       </RwModal>

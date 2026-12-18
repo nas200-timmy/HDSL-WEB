@@ -432,19 +432,41 @@ public final class RescueApiServlet extends HttpServlet {
         return out;
     }
 
+    private record IndexedWorkspace(long builtAt, java.util.List<String> paths) {
+    }
+
+    private static final java.util.Map<String, IndexedWorkspace> SEARCH_CACHE =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
     private JsonObject searchWorkspaceFiles(@Nullable String query, @Nullable String sessionId) throws IOException {
         String q = query == null ? "" : query.toLowerCase(java.util.Locale.ROOT);
         Path root = service.sessionWorkspace(sessionId);
+        String key = root.toAbsolutePath().normalize().toString();
+        IndexedWorkspace cached = SEARCH_CACHE.get(key);
+        java.util.List<String> all;
+        if (cached == null || System.currentTimeMillis() - cached.builtAt() > 15000) {
+            java.util.List<String> list = new java.util.ArrayList<>();
+            try (var walk = Files.walk(root, 6)) {
+                walk.filter(Files::isRegularFile).forEach(p -> {
+                    String rel = root.relativize(p).toString().replace('\\', '/');
+                    if (rel.startsWith(".git/") || rel.contains("/node_modules/") || rel.contains("/.gradle/")
+                            || rel.contains("/build/") || rel.contains("/dist/") || rel.startsWith(".rescue/")
+                            || rel.startsWith(".npm-cache/") || rel.startsWith(".jtmp/")) return;
+                    if (org.hdsl.rescue.core.PermissionGate.secretMarker(p.toString()) != null) return;
+                    if (list.size() < 5000) list.add(rel);
+                });
+            } catch (IOException | RuntimeException ignored) {
+            }
+            cached = new IndexedWorkspace(System.currentTimeMillis(), java.util.List.copyOf(list));
+            SEARCH_CACHE.put(key, cached);
+        }
+        all = cached.paths();
         JsonArray out = new JsonArray();
-        try (var walk = Files.walk(root, 7)) {
-            walk.filter(Files::isRegularFile).filter(p -> {
-                String rel = root.relativize(p).toString().replace('\\', '/');
-                if (rel.startsWith(".git/") || rel.contains("/node_modules/") || rel.contains("/.gradle/")
-                        || rel.contains("/build/") || rel.startsWith(".rescue/")) return false;
-                if (org.hdsl.rescue.core.PermissionGate.secretMarker(p.toString()) != null) return false;
-                return q.isEmpty() || rel.toLowerCase(java.util.Locale.ROOT).contains(q);
-            }).limit(60).forEach(p -> out.add(root.relativize(p).toString().replace('\\', '/')));
-        } catch (IOException | RuntimeException ignored) {
+        for (String rel : all) {
+            if (q.isEmpty() || rel.toLowerCase(java.util.Locale.ROOT).contains(q)) {
+                out.add(rel);
+                if (out.size() >= 60) break;
+            }
         }
         JsonObject res = new JsonObject();
         res.add("paths", out);

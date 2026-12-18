@@ -202,6 +202,9 @@ public final class RescueService {
         for (RescueSession session : sessions.values()) {
             session.cancelled.set(true);
             session.approvals.cancelAll();
+            session.runtime.questions().cancelAll();
+            session.queued.clear();
+            session.injections.clear();
         }
         boolean wasRunning = running;
         running = false;
@@ -632,6 +635,7 @@ public final class RescueService {
             Path ws = session.workspace == null ? workspace : session.workspace;
             PermissionGate gate = new PermissionGate(session.mode, session.activeScopes(),
                     panelJarPath, ProcessHandle.current().pid(), ws);
+            session.activeGate = gate;
             installTaskListener(session);
             session.runtime.setEventSink(ev -> broadcast(session, ev));
             session.runtime.setSubagents(new SubagentRunner() {
@@ -660,10 +664,20 @@ public final class RescueService {
         }
         persistTail(session, baseSize);
         maybeAutoTitle(session);
-        QueuedPrompt next = session.queued.poll();
-        if (next != null && isRunning() && session.running.compareAndSet(false, true)) {
-            session.cancelled.set(false);
-            executor.submit(() -> runTurn(session, next.text(), next.images()));
+        if (!isRunning() || session.cancelled.get()) {
+            session.queued.clear();
+            return;
+        }
+        // Claim the next turn atomically BEFORE polling so a concurrent send()
+        // cannot win the CAS and leave a polled prompt lost.
+        if (session.running.compareAndSet(false, true)) {
+            QueuedPrompt next = session.queued.poll();
+            if (next != null) {
+                session.cancelled.set(false);
+                executor.submit(() -> runTurn(session, next.text(), next.images()));
+            } else {
+                session.running.set(false);
+            }
         }
     }
 
@@ -813,6 +827,7 @@ public final class RescueService {
             data.addProperty("choice", "auto_after_mode_change");
             data.addProperty("tool", pending.call().name());
             audit(session, "approval_resolved", data);
+            broadcast(session, resolvedEvent(pending.approvalId(), "auto_after_mode_change"));
         } else if (decision == Decision.DENY) {
             String why = gate.refusalReason(tool, args);
             session.approvals.resolve(pending.approvalId(),
@@ -822,7 +837,14 @@ public final class RescueService {
             data.addProperty("choice", "deny_after_mode_change");
             data.addProperty("reason", why == null ? "" : why);
             audit(session, "approval_resolved", data);
+            broadcast(session, resolvedEvent(pending.approvalId(), "deny_after_mode_change"));
         }
+    }
+
+    private static JsonObject resolvedEvent(@Nullable String approvalId, String choice) {
+        JsonObject o = event("approval_resolved", "approvalId", approvalId == null ? "" : approvalId);
+        o.addProperty("choice", choice);
+        return o;
     }
 
     private static final class GsonParser {
@@ -838,6 +860,9 @@ public final class RescueService {
         if (session != null) {
             session.cancelled.set(true);
             session.approvals.cancelAll();
+            session.runtime.questions().cancelAll();
+            session.queued.clear();
+            session.injections.clear();
         }
     }
 
@@ -872,6 +897,7 @@ public final class RescueService {
                 data.addProperty("reason", reason);
             }
             audit(session, "approval_resolved", data);
+            broadcast(session, resolvedEvent(approvalId, parsed.name().toLowerCase(java.util.Locale.ROOT)));
         }
         return resolved;
     }
