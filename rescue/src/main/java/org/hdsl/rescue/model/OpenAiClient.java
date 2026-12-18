@@ -150,7 +150,7 @@ public final class OpenAiClient implements ModelClient {
             }
             if (delta.has("content") && delta.get("content").isJsonPrimitive()) {
                 held.append(delta.get("content").getAsString());
-                int safe = DsmlToolCalls.safeEmitLength(held);
+                int safe = PseudoSearchCalls.safeEmitLength(held);
                 if (safe > 0) {
                     String emit = held.substring(0, safe);
                     held.delete(0, safe);
@@ -203,14 +203,29 @@ public final class OpenAiClient implements ModelClient {
             calls.add(new ToolCall(id, name, arguments));
         }
 
-        // Flush the held tail. Only parse DSML when there are no native calls and
-        // the block names a tool actually declared for this request.
+        // Flush the held tail. Only parse pseudo tool calls when there are no
+        // native calls and the markup names a tool actually declared for this
+        // request; anything that is not a call is emitted as plain text so no
+        // part of the answer is ever dropped.
         if (held.length() > 0) {
             String tail = held.toString();
             List<DsmlToolCalls.Call> recovered = calls.isEmpty() && !declaredNames.isEmpty()
                     ? DsmlToolCalls.parse(tail, declaredNames) : List.of();
             if (recovered.isEmpty()) {
-                handler.onTextDelta(tail);
+                List<DsmlToolCalls.Call> searchCalls = calls.isEmpty() && !declaredNames.isEmpty()
+                        ? PseudoSearchCalls.parse(tail, declaredNames) : List.of();
+                if (searchCalls.isEmpty()) {
+                    handler.onTextDelta(tail);
+                } else {
+                    String before = PseudoSearchCalls.strip(tail, declaredNames);
+                    if (!before.isEmpty()) {
+                        handler.onTextDelta(before);
+                    }
+                    for (DsmlToolCalls.Call call : searchCalls) {
+                        calls.add(new ToolCall("call_search_" + calls.size(),
+                                call.name(), call.argumentsJson()));
+                    }
+                }
             } else {
                 String before = DsmlToolCalls.strip(tail, declaredNames);
                 if (!before.isEmpty()) {

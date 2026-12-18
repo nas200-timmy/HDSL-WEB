@@ -186,7 +186,7 @@ public final class AnthropicClient implements ModelClient {
                     String deltaType = delta.has("type") ? delta.get("type").getAsString() : "";
                     if ("text_delta".equals(deltaType)) {
                         held.append(delta.get("text").getAsString());
-                        int safe = DsmlToolCalls.safeEmitLength(held);
+                        int safe = PseudoSearchCalls.safeEmitLength(held);
                         if (safe > 0) {
                             String emit = held.substring(0, safe);
                             held.delete(0, safe);
@@ -247,7 +247,20 @@ public final class AnthropicClient implements ModelClient {
             List<DsmlToolCalls.Call> recovered = calls.isEmpty() && !declaredNames.isEmpty()
                     ? DsmlToolCalls.parse(tail, declaredNames) : List.of();
             if (recovered.isEmpty()) {
-                handler.onTextDelta(tail);
+                List<DsmlToolCalls.Call> searchCalls = calls.isEmpty() && !declaredNames.isEmpty()
+                        ? PseudoSearchCalls.parse(tail, declaredNames) : List.of();
+                if (searchCalls.isEmpty()) {
+                    handler.onTextDelta(tail);
+                } else {
+                    String before = PseudoSearchCalls.strip(tail, declaredNames);
+                    if (!before.isEmpty()) {
+                        handler.onTextDelta(before);
+                    }
+                    for (DsmlToolCalls.Call call : searchCalls) {
+                        calls.add(new ToolCall("call_search_" + calls.size(),
+                                call.name(), call.argumentsJson()));
+                    }
+                }
             } else {
                 String before = DsmlToolCalls.strip(tail, declaredNames);
                 if (!before.isEmpty()) {

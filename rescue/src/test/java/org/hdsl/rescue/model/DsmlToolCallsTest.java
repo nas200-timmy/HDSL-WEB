@@ -85,4 +85,25 @@ class DsmlToolCallsTest {
                 .replace("Bash", "ImaginaryTool");
         assertTrue(DsmlToolCalls.parse(block, TOOLS).isEmpty());
     }
+
+    /// Models that learned the panel chat's tool name write `search_web` in
+    /// DSML even though the rescue tool is declared as `WebSearch`; the call
+    /// maps to the declared tool instead of being dropped.
+    @Test
+    void aSearchAliasInDsmlMapsToTheDeclaredSearchTool() {
+        String block = "<|DSML|calls><|DSML|invoke name=\"search_web\">"
+                + "<|DSML|parameter name=\"query\" string=\"true\">deepseek v4</|DSML|parameter>"
+                + "</|DSML|invoke></|DSML|calls>";
+        List<DsmlToolCalls.Call> calls = DsmlToolCalls.parse(block, Set.of("Bash", "WebSearch"));
+        assertEquals(1, calls.size());
+        assertEquals("WebSearch", calls.get(0).name());
+        assertTrue(calls.get(0).argumentsJson().contains("deepseek v4"));
+
+        // No search tool declared -> still rejected.
+        assertTrue(DsmlToolCalls.parse(block, Set.of("Bash")).isEmpty());
+
+        // An unclosed block naming the alias counts as a declared tool too.
+        String truncated = "前言\n<|DSML|calls><|DSML|invoke name=\"search_web\">";
+        assertEquals("前言", DsmlToolCalls.strip(truncated, Set.of("WebSearch")));
+    }
 }

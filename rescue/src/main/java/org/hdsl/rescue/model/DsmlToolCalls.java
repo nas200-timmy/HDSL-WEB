@@ -12,6 +12,7 @@ package org.hdsl.rescue.model;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import org.jetbrains.annotations.NotNullByDefault;
+import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
@@ -88,8 +89,8 @@ public final class DsmlToolCalls {
         Set<String> allowed = allowedNames == null ? Set.of() : new LinkedHashSet<>(allowedNames);
         Matcher invoke = INVOKE.matcher(block.group());
         while (invoke.find()) {
-            String name = invoke.group(1);
-            if (!allowed.isEmpty() && !allowed.contains(name)) continue;
+            String name = mapToolName(invoke.group(1), allowed);
+            if (name == null) continue;
             JsonObject arguments = new JsonObject();
             Matcher param = PARAM.matcher(invoke.group(2));
             while (param.find()) {
@@ -110,6 +111,28 @@ public final class DsmlToolCalls {
             calls.add(new Call(name, arguments.toString()));
         }
         return calls;
+    }
+
+    /// Tool names models are known to use for a web search. When the request
+    /// declared a search tool under another spelling (our tool is
+    /// `WebSearch`, the panel chat used `search_web`), the invocation maps to
+    /// the declared tool instead of being dropped.
+    private static final List<String> SEARCH_TOOL_ALIASES = List.of(
+            "search_web", "web_search", "websearch", "google_search");
+
+    /// The declared tool name this invocation names, or null when the request
+    /// declared no such tool (an empty allowed set accepts any name, as before).
+    static @Nullable String mapToolName(String name, Set<String> allowed) {
+        if (allowed.isEmpty()) return name;
+        if (allowed.contains(name)) return name;
+        if (!SEARCH_TOOL_ALIASES.contains(name.toLowerCase(java.util.Locale.ROOT))) return null;
+        for (String candidate : allowed) {
+            String lower = candidate.toLowerCase(java.util.Locale.ROOT);
+            if (lower.equals("websearch") || lower.equals("search_web") || lower.equals("web_search")) {
+                return candidate;
+            }
+        }
+        return null;
     }
 
     /// Removes a DSML block from visible text, but only when it actually names a
@@ -133,7 +156,7 @@ public final class DsmlToolCalls {
         if (allowedNames == null || allowedNames.isEmpty()) return false;
         Matcher head = INVOKE_HEAD.matcher(normalize(text));
         while (head.find()) {
-            if (allowedNames.contains(head.group(1))) return true;
+            if (mapToolName(head.group(1), allowedNames) != null) return true;
         }
         return false;
     }

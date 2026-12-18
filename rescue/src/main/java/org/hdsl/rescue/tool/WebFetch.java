@@ -167,6 +167,11 @@ final class WebFetch {
             } else {
                 content = text.strip();
             }
+            // The page is untrusted: strip control characters / bidi controls /
+            // lone surrogates and defang pseudo tool-call markup so quoting it
+            // in a reply can never look like a call or garble the UI. Then cap
+            // the length.
+            content = org.hdsl.rescue.core.UntrustedContent.defang(content);
             boolean truncated = false;
             if (content.length() > MAX_CHARS) {
                 content = content.substring(0, MAX_CHARS)
