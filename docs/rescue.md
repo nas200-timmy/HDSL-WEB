@@ -41,8 +41,10 @@ Node/Python/git、网络受限到连不上外网时，只要面板 JVM 还活着
 - **运行时上下文**：系统提示词保持静态；日期、数据目录、工作区、PID/jar、权限模式、Plan 模式
   与工作区根目录 `AGENTS.md` 作为 `<system-reminder>` user 消息在首轮/变化时追加到最新用户
   消息之后，旧历史前缀不变，保留前缀缓存。`AGENTS.md` 有大小上限并做符号链接/敏感文件防护。
-- **权限与 Plan 模式**：`Bash` 的只读命令（ls/cat/git status/diff/log/find/grep/sed -n 等）在
-  始终询问模式下自动放行，带管道/重定向/命令拼接或写操作一律按修改处理；Plan 模式持久化到会话，
+- **权限与 Plan 模式**：`Bash` 的只读命令（ls/cat/git status/diff/log/find/grep/sed -n/unzip -l 等）在
+  始终询问模式下自动放行；`cd x && grep ... | head` 这类组合命令按段判定，**每一段都只读**才算
+  只读，`2>&1` / `>/dev/null` 这类不落盘的重定向不影响判定，写文件、命令替换、后台 `&` 或写操作
+  一律按修改处理；Plan 模式持久化到会话，
   只允许读工具、只读 Bash 和写 `.rescue/plan.md`，`ExitPlanMode` 会自动读取计划文件提交审批；
   完全自动模式下 `AskUserQuestion` 被拒绝（要求模型自行决定并说明假设）。
 - **子 Agent**：`explore`/`plan` 为只读工具集且强制只读模式，`coder` 使用完整本地工具集；
@@ -56,10 +58,10 @@ Node/Python/git、网络受限到连不上外网时，只要面板 JVM 还活着
 ## 工具集
 
 **通用（自包含，绝望环境也能用）**：`Read` / `Write` / `Edit` / `Glob` / `Grep`（纯 Java，不依赖 rg/grep）/ `Bash`（POSIX 上 bash→sh→busybox，Windows 上 pwsh→powershell→cmd 自动探测；最小环境但透传 CA 证书与工具链缓存变量；前台/后台任务、超时/取消立即杀进程树；结果返回结构化命令/退出码/输出/cwd/shell）；
-**文件写入边界**：`Read` 成功读取会记录文件指纹（mtime + 大小 + SHA-256）；对已存在文件的 `Write`（覆盖/追加）和 `Edit` 必须先在本会话 `Read` 过，且执行时指纹仍一致，否则以 `stale_file` 拒绝并提示重新 `Read`（新建文件无需预先读取）；`Write`/`Edit` 成功后刷新指纹，因此连续编辑无需重复读取；外部修改、检查点回滚、Bash 改文件等造成的磁盘变化都会被拦截；`Edit` 还拒绝 `old_string == new_string`。
+**文件写入边界**：`Read` 成功读取会记录文件指纹（mtime + 大小 + SHA-256）；对已存在文件的 `Write`（覆盖/追加）和 `Edit` 必须先在本会话 `Read` 过，且执行时指纹仍一致，否则以 `stale_file` 拒绝并提示重新 `Read`（新建文件无需预先读取）；`Write`/`Edit` 成功后刷新指纹，因此连续编辑无需重复读取；外部修改、检查点回滚、Bash 改文件等造成的磁盘变化都会被拦截；`Edit` 还拒绝 `old_string == new_string`。`old_string` 匹配不到时会附上近似提示（最可能是把 `Read` 的行号前缀一起粘进去了；否则给出首个匹配行的行号与附近原文）。
 流程与协作工具：`TodoList` / `AskUserQuestion` / `ExitPlanMode` / `Agent` / `TaskList` / `TaskOutput` / `TaskStop` / `WaitFor` / `FetchURL`。
 
-**面板诊断（只读，默认放行）**：`panel_status`、`panel_self_check`、`panel_config_show`、`panel_audit_log`、`panel_logs`、`panel_diagnose_instance`、`panel_instances_list`、`panel_accounts_list`、`panel_models_list`、`panel_transcode_status`、`panel_node_status`、`panel_mc_status`。
+**面板诊断（只读，默认放行）**：`panel_status`、`panel_self_check`、`panel_config_show`、`panel_audit_log`、`panel_logs`、`panel_diagnose_instance`、`panel_instances_list`、`panel_accounts_list`、`panel_models_list`、`panel_transcode_status`、`panel_node_status`、`panel_mc_status`。`panel_instances_list` 默认每项只给 id/路径与 instance.json 的少量字段（`filter` 按 id/名称过滤，`verbose=true` 才带原始 meta）；`panel_logs source=panel` 取最新的面板进程 `.log`（审计用的 `audit-*.jsonl` 由 `panel_audit_log` 读）。
 
 **实例管理（需开发者授权）**：`panel_instance_action`（stop / repair 目录属主）、`panel_transcode_action`、`panel_mc_action`。
 
@@ -68,14 +70,23 @@ Node/Python/git、网络受限到连不上外网时，只要面板 JVM 还活着
 - **三档模式**：`ask`（默认，写与执行逐个审批）/ `auto_edit`（文件编辑自动，命令审批）/
   `yolo`（常规自动，危险仍拦截）。
 - **审批四态**：`1 同意一次` / `2 本会话同类同意`（跨回合保持） / `3 拒绝` / `4 拒绝并说明理由`（理由回注模型）。
+  「本会话同意」对 `Bash` 按命令里**所有**被调用的程序记（`cd x && grep f | head` 记为
+  `grep+head`，`cd` 不参与），所以批准一次 `cd ... && grep` 不会顺带批准别的 `cd ... && ...`。
 - **开发者授权**：实例管理需输入开发者密码解锁（短期分域票据，15 分钟过期）。
 - **生命线铁律（任何模式/授权不可绕过）**：
   - 面板自身进程不可杀（PID / `pkill java` / `hdsl-web.jar` 硬阻断）；
-  - 正在运行的面板 jar 不可删除/覆盖（文件工具与 shell 写操作都拦截）；
+  - 正在运行的面板 jar 不可删除/覆盖（文件工具与 shell 写操作都拦截）；**读它**（`stat`、
+    `unzip -l`、`sha256sum`，即便带 `2>&1` / `2>/dev/null`）是允许的诊断；
   - `auth/`、`certs/`、`server.yaml`、`.env`、SSH 私钥、`launcher-settings.json` 等敏感文件硬阻断
     （含符号链接与 `read_logs` / `search` / `git diff` 旁路）；
-  - `rm -rf /`、`rm -rf /data`、关机等自毁命令硬阻断；
+  - 递归 `rm` 只在整个树级目标上硬阻断（`/`、`/*`、`~`、`/data`、`/data/*`、`/app` 等顶层目录）；
+    `/data/kimi-code` 这类子目录按普通修改走审批；
+  - `shutdown` / `poweroff` / `reboot` / `halt` 按命令段的主程序判定（`grep shutdown f` 不拦）；
   - 开发者守卫 `proxy` 及以上档位会同时锁住 `/rescue` 页面与**整个 `/api/rescue/*`**（含读与 SSE）。
+- **模型流重试**：传输层中断 / 429 / 5xx 在尚未输出任何内容时自动重试 2 次（退避 0.8s、1.6s），
+  界面给一条「模型流中断…重试中」提示；4xx 请求错误与已经流式输出过的失败不重试。
+- **Esc 取消**：应急工作台按 Esc 取消正在跑的回合需要连按两次（第一次只在「正在处理…」旁提示
+  「再按一次 Esc 停止」），避免关弹窗等误触把回合打断。
 
 ## 会话与持久化
 

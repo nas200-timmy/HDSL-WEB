@@ -293,6 +293,8 @@ export function RescueWorkbench() {
   const [input, setInput] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
+  // 取消需要连按两次 Esc：一次误触不会把正在跑的回合打断。
+  const [cancelArmed, setCancelArmed] = useState(false);
   const [approval, setApproval] = useState<RescueEvent | null>(null);
   const [question, setQuestion] = useState<RescueEvent | null>(null);
   const [answers, setAnswers] = useState<Record<number, string[]>>({});
@@ -915,13 +917,21 @@ export function RescueWorkbench() {
         return;
       }
       if (e.key === "Escape" && !approval && !modalOpen && currentRef.current?.running) {
-        void rescueApi.cancel(currentRef.current.id);
+        // 连按两次 Esc 才取消：单次误触（关弹窗、关侧边栏）不会把正在跑的回合打断。
+        e.preventDefault();
+        if (cancelArmed) {
+          setCancelArmed(false);
+          void rescueApi.cancel(currentRef.current.id);
+        } else {
+          setCancelArmed(true);
+          window.setTimeout(() => setCancelArmed(false), 1600);
+        }
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [approval, deleteOpen, diagOpen, draftMode, elevateOpen, renameOpen, selectMode,
-      settingsOpen, status?.running, workspaceModal]);
+  }, [approval, cancelArmed, deleteOpen, diagOpen, draftMode, elevateOpen, renameOpen,
+      selectMode, settingsOpen, status?.running, workspaceModal]);
 
   const submitQuestion = async () => {
     const cur = currentRef.current;
@@ -1452,6 +1462,7 @@ export function RescueWorkbench() {
                 <div className="studio-timeline-live rescue-working">
                   <span className="studio-timeline-spinner" aria-hidden="true" />
                   <span>正在处理…</span>
+                  {cancelArmed && <span className="rw-cancel-hint">再按一次 Esc 停止</span>}
                 </div>
               )}
               <div ref={bottomRef} />

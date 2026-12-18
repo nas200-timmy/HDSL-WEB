@@ -42,6 +42,13 @@ public final class AgentLoop {
 
     private static final int MAX_DUPLICATE_CALLS = 2;
     private static final int MAX_DISPLAY_RESULT = 4000;
+    /// How many times a transient stream failure (connect/read error, 429, 5xx)
+    /// is retried before the turn ends with an error. Only failures before any
+    /// output was streamed are retried, so nothing is duplicated on screen.
+    private static final int MAX_STREAM_RETRIES = 2;
+    private static final long STREAM_RETRY_BACKOFF_MILLIS = 800;
+    private static final java.util.regex.Pattern HTTP_STATUS =
+            java.util.regex.Pattern.compile("(?i)http\\s+(\\d{3})");
 
     private final ToolRegistry tools;
     private final ToolContext context;
@@ -212,42 +219,6 @@ public final class AgentLoop {
                 StringBuilder assistantText = new StringBuilder();
                 List<ToolCall> calls = new ArrayList<>();
                 Long[] usage = new Long[2];
-                AtomicBoolean failed = new AtomicBoolean(false);
-
-                StreamHandler stream = new StreamHandler() {
-                    @Override
-                    public void onTextDelta(String text) {
-                        assistantText.append(text);
-                        events.assistantText(text);
-                    }
-
-                    @Override
-                    public void onThinkingDelta(String text) {
-                        events.thinkingText(text);
-                    }
-
-                    @Override
-                    public void onToolPrepare(String name) {
-                        events.toolPrepared(name);
-                    }
-
-                    @Override
-                    public void onToolCall(ToolCall call) {
-                        calls.add(call);
-                    }
-
-                    @Override
-                    public void onDone(@Nullable Long inputTokens, @Nullable Long outputTokens) {
-                        usage[0] = inputTokens;
-                        usage[1] = outputTokens;
-                    }
-
-                    @Override
-                    public void onError(String message) {
-                        failed.set(true);
-                    }
-                };
-
                 List<Message> request;
                 if (systemPrompt != null && !systemPrompt.isBlank()) {
                     request = new ArrayList<>(history.size() + 1);
@@ -256,12 +227,82 @@ public final class AgentLoop {
                 } else {
                     request = List.copyOf(history);
                 }
-                client.streamChat(connection, request, tools.all(), stream);
 
-                if (failed.get()) {
-                    events.error("the model stream failed");
-                    events.turnFinished(usage[0], usage[1], "error");
-                    return "error";
+                // One request/stream round, retried on a transient failure
+                // while nothing has been emitted yet.
+                int attempt = 0;
+                while (true) {
+                    assistantText.setLength(0);
+                    calls.clear();
+                    usage[0] = null;
+                    usage[1] = null;
+                    AtomicBoolean failed = new AtomicBoolean(false);
+                    AtomicBoolean emitted = new AtomicBoolean(false);
+
+                    StreamHandler stream = new StreamHandler() {
+                        @Override
+                        public void onTextDelta(String text) {
+                            emitted.set(true);
+                            assistantText.append(text);
+                            events.assistantText(text);
+                        }
+
+                        @Override
+                        public void onThinkingDelta(String text) {
+                            emitted.set(true);
+                            events.thinkingText(text);
+                        }
+
+                        @Override
+                        public void onToolPrepare(String name) {
+                            emitted.set(true);
+                            events.toolPrepared(name);
+                        }
+
+                        @Override
+                        public void onToolCall(ToolCall call) {
+                            calls.add(call);
+                        }
+
+                        @Override
+                        public void onDone(@Nullable Long inputTokens, @Nullable Long outputTokens) {
+                            usage[0] = inputTokens;
+                            usage[1] = outputTokens;
+                        }
+
+                        @Override
+                        public void onError(String message) {
+                            failed.set(true);
+                        }
+                    };
+
+                    java.io.IOException ioFailure = null;
+                    try {
+                        client.streamChat(connection, request, tools.all(), stream);
+                    } catch (java.io.IOException e) {
+                        ioFailure = e;
+                    }
+
+                    String failure = ioFailure != null ? failureMessage(ioFailure)
+                            : failed.get() ? "the model stream failed" : null;
+                    if (failure == null) {
+                        break;
+                    }
+                    boolean canRetry = attempt < MAX_STREAM_RETRIES
+                            && !emitted.get()
+                            && !cancelled.getAsBoolean()
+                            && retryableFailure(failure);
+                    if (!canRetry) {
+                        if (ioFailure != null) {
+                            throw ioFailure;
+                        }
+                        events.error(failure);
+                        events.turnFinished(usage[0], usage[1], "error");
+                        return "error";
+                    }
+                    attempt++;
+                    events.streamRetrying(attempt, failure);
+                    Thread.sleep(STREAM_RETRY_BACKOFF_MILLIS * attempt);
                 }
 
                 // Record the assistant's message (text + any tool calls).
@@ -440,6 +481,39 @@ public final class AgentLoop {
             events.toolExecuted(call.id(), call.name(), body, true);
             return Message.toolResult(call.id(), call.name(), body, true);
         }
+    }
+
+    private static String failureMessage(Exception e) {
+        String message = e.getMessage();
+        if (message == null || message.isBlank()) {
+            message = e.getClass().getSimpleName();
+        }
+        return message.length() > 300 ? message.substring(0, 300) + "…" : message;
+    }
+
+    /// Request errors (400/401/403/404/413/422…) and context-overflow errors
+    /// will not succeed on a plain retry; timeouts (408), conflicts (409),
+    /// rate limits (429), 5xx and bare transport errors are retried.
+    static boolean retryableFailure(@Nullable String reason) {
+        if (reason == null || reason.isBlank()) {
+            return true;
+        }
+        String lower = reason.toLowerCase(java.util.Locale.ROOT);
+        if (lower.contains("context_length_exceeded") || lower.contains("context length")
+                || lower.contains("maximum context") || lower.contains("context window")
+                || lower.contains("too many tokens") || lower.contains("prompt is too long")
+                || lower.contains("input is too long") || lower.contains("exceeds the context")
+                || lower.contains("reduce the length")) {
+            return false;
+        }
+        java.util.regex.Matcher matcher = HTTP_STATUS.matcher(lower);
+        if (matcher.find()) {
+            int code = Integer.parseInt(matcher.group(1));
+            if (code >= 400 && code < 500 && code != 408 && code != 409 && code != 429) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static String jsonEscape(String value) {

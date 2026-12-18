@@ -91,6 +91,24 @@ class ToolsTest {
     }
 
     @Test
+    void aMissingOldStringExplainsTheNearMiss() throws Exception {
+        Files.writeString(workspace.resolve("f.txt"), "line one\nline two\nline three\n");
+        ToolContext c = ctx();
+        new ReadFileTool().execute(args("path", "f.txt"), c);
+        // Read's "2\t" prefix pasted into old_string is the most common mistake.
+        ToolException prefixed = assertThrows(ToolException.class, () ->
+                new EditFileTool().execute(args("path", "f.txt",
+                        "old_string", "1\tline one\n2\tline two", "new_string", "x"), c));
+        assertTrue(prefixed.getMessage().contains("line-number prefixes"), prefixed.getMessage());
+        // First line matches somewhere: point at the line and show nearby content.
+        ToolException drifted = assertThrows(ToolException.class, () ->
+                new EditFileTool().execute(args("path", "f.txt",
+                        "old_string", "line two\nWRONG", "new_string", "x"), c));
+        assertTrue(drifted.getMessage().contains("line 2"), drifted.getMessage());
+        assertTrue(drifted.getMessage().contains("line three"), drifted.getMessage());
+    }
+
+    @Test
     void editRequiresPriorReadAndRejectsExternalChange() throws Exception {
         Files.writeString(workspace.resolve("f.txt"), "one");
         ToolContext c = ctx();

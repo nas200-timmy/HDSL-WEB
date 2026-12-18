@@ -314,6 +314,17 @@ button.rw-tag:disabled { opacity: 0.4; cursor: default; }
   padding-left: 40px;
 }
 
+/* 「再按一次 Esc 停止」：Esc 取消需要连按两次，第一次按下只提示、不打断回合。 */
+.rw-cancel-hint {
+  margin-left: 8px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--monet-error);
+  color: var(--monet-on-error, #fff);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
 /* ---------------- 输入条上方的待办 / 提问 / 计划 ---------------- */
 
 .rescue-dock {

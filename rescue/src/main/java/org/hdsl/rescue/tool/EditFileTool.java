@@ -76,7 +76,7 @@ public final class EditFileTool implements Tool {
 
         int occurrences = countOccurrences(text, oldStr);
         if (occurrences == 0) {
-            throw new ToolException("old_string was not found in " + raw);
+            throw new ToolException("old_string was not found in " + raw + nearMiss(text, oldStr));
         }
         if (!replaceAll && occurrences > 1) {
             throw new ToolException("old_string matched " + occurrences
@@ -94,6 +94,76 @@ public final class EditFileTool implements Tool {
         return "edited " + file + " (replaced " + (replaceAll ? occurrences : 1)
                 + " occurrence" + (replaceAll && occurrences > 1 ? "s" : "") + ")"
                 + (diff.isBlank() ? "" : "\n" + diff);
+    }
+
+    private static final java.util.regex.Pattern READ_LINE_PREFIX =
+            java.util.regex.Pattern.compile("(?m)^\\s*\\d+\\t");
+
+    /// A short hint when `old_string` does not occur: the most common mistake is
+    /// pasting Read's `N\t` line-number prefixes, and otherwise the first line
+    /// of old_string tells us where the context drifted.
+    static String nearMiss(String text, String oldStr) {
+        StringBuilder hint = new StringBuilder();
+        if (READ_LINE_PREFIX.matcher(oldStr).find()) {
+            hint.append("\nnote: old_string looks like it includes Read's line-number prefixes "
+                    + "(e.g. \"12\\t\"); strip the line numbers and tabs and match the file text only");
+        }
+        String firstLine = null;
+        for (String line : oldStr.split("\n")) {
+            if (!line.isBlank()) {
+                firstLine = line;
+                break;
+            }
+        }
+        if (firstLine == null) {
+            return hint.toString();
+        }
+        String needle = firstLine.trim();
+        if (needle.isEmpty()) {
+            return hint.toString();
+        }
+        int at = text.indexOf(needle);
+        if (at < 0) {
+            String collapsedText = text.replaceAll("\\s+", " ");
+            String collapsedNeedle = needle.replaceAll("\\s+", " ");
+            if (collapsedText.contains(collapsedNeedle)) {
+                hint.append("\nnote: the first line of old_string matches only when whitespace is "
+                        + "collapsed — the indentation or spacing differs");
+                return hint.toString();
+            }
+            return hint.toString();
+        }
+        int line = 1;
+        for (int i = 0; i < at; i++) {
+            if (text.charAt(i) == '\n') {
+                line++;
+            }
+        }
+        hint.append("\nfirst line of old_string occurs at line ").append(line)
+                .append("; the surrounding text differs. nearby content:\n")
+                .append(excerptAround(text, at, 320));
+        return hint.toString();
+    }
+
+    private static String excerptAround(String text, int at, int budget) {
+        int start = Math.max(0, at - budget / 4);
+        int lastNl = text.lastIndexOf('\n', start);
+        if (lastNl >= 0) {
+            start = lastNl + 1;
+        }
+        int end = Math.min(text.length(), at + budget);
+        int nextNl = text.indexOf('\n', end);
+        if (nextNl >= 0) {
+            end = nextNl;
+        }
+        String excerpt = text.substring(start, end);
+        if (start > 0) {
+            excerpt = "…\n" + excerpt;
+        }
+        if (end < text.length()) {
+            excerpt = excerpt + "\n…";
+        }
+        return excerpt;
     }
 
     private static int countOccurrences(String haystack, String needle) {

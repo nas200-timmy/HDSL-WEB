@@ -246,7 +246,7 @@ public final class RescuePanelTools {
                 Path logs = dataDir.resolve("logs");
                 if (Files.isDirectory(logs)) {
                     try (var stream = Files.list(logs)) {
-                        stream.filter(Files::isRegularFile)
+                        List<Path> readable = stream.filter(Files::isRegularFile)
                                 .filter(RescuePanelTools::isLogFile)
                                 .filter(p -> org.hdsl.rescue.core.PermissionGate
                                         .secretMarker(p.toString()) == null)
@@ -258,10 +258,26 @@ public final class RescuePanelTools {
                                         return false;
                                     }
                                 })
-                                .sorted((a, b) -> -a.getFileName().toString()
-                                        .compareTo(b.getFileName().toString()))
+                                .toList();
+                        // Panel process logs (.log, newest first) are what "面板日志"
+                        // means; the dated audit-*.jsonl files sort first by name but
+                        // are served by panel_audit_log. Fall back to any log file
+                        // when only jsonl is present.
+                        List<Path> processLogs = readable.stream()
+                                .filter(RescuePanelTools::isProcessLog)
+                                .sorted(java.util.Comparator.comparingLong(
+                                        RescuePanelTools::lastModifiedOrZero).reversed())
                                 .limit(3)
-                                .forEach(candidates::add);
+                                .toList();
+                        if (!processLogs.isEmpty()) {
+                            candidates.addAll(processLogs);
+                        } else {
+                            readable.stream()
+                                    .sorted(java.util.Comparator.comparingLong(
+                                            RescuePanelTools::lastModifiedOrZero).reversed())
+                                    .limit(3)
+                                    .forEach(candidates::add);
+                        }
                     } catch (IOException ignored) {
                     }
                 }
@@ -554,6 +570,22 @@ public final class RescuePanelTools {
         }
         String path = file.toString().replace('\\', '/').toLowerCase(java.util.Locale.ROOT);
         return path.contains("/logs/");
+    }
+
+    /// A panel process log (e.g. `2026-12-18T12-53-01.log`) as opposed to a
+    /// dated audit JSONL. `panel logs` should show what the panel wrote, not
+    /// the login audit trail (that is `panel_audit_log`).
+    private static boolean isProcessLog(Path file) {
+        String name = file.getFileName().toString().toLowerCase(java.util.Locale.ROOT);
+        return name.endsWith(".log") || name.endsWith(".txt") || name.endsWith(".out");
+    }
+
+    private static long lastModifiedOrZero(Path file) {
+        try {
+            return Files.getLastModifiedTime(file).toMillis();
+        } catch (IOException e) {
+            return 0L;
+        }
     }
 
     private static boolean validInstanceId(String id) {

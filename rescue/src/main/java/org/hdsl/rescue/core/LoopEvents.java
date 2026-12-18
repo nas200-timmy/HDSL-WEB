@@ -59,6 +59,11 @@ public interface LoopEvents {
     /// @param stopReason   `stop`, `max_steps`, `cancelled`, or `error`
     void turnFinished(@Nullable Long inputTokens, @Nullable Long outputTokens, String stopReason);
 
+    /// A transient model-stream failure is being retried. Surfaces show a
+    /// notice so the user knows the turn is still alive, not stuck.
+    default void streamRetrying(int attempt, String reason) {
+    }
+
     /// The loop failed.
     void error(String message);
 }

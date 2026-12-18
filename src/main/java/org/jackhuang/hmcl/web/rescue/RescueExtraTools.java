@@ -92,9 +92,18 @@ final class RescueExtraTools {
     }
 
     private static JsonArray instancesJson(Path dataDir, String category, boolean nested) {
+        return instancesJson(dataDir, category, nested, null, false);
+    }
+
+    /// The instance inventory. By default each entry is compact (id, path and
+    /// a handful of fields pulled out of instance.json — `meta` as raw JSON
+    /// made a full listing ~19 KB and got truncated by the model's tool-output
+    /// window); `verbose=true` returns the raw meta again, and `filter`
+    /// narrows to ids/names containing it.
+    private static JsonArray instancesJson(Path dataDir, String category, boolean nested,
+                                           @Nullable String filter, boolean verbose) {
         JsonArray arr = new JsonArray();
         List<Path> dirs = new ArrayList<>();
-        Path base = dataDir.resolve(category);
         if (nested) {
             for (Path brand : instanceDirs(dataDir, category)) {
                 dirs.addAll(instanceDirs(brand, "instances"));
@@ -102,18 +111,40 @@ final class RescueExtraTools {
         } else {
             dirs.addAll(instanceDirs(dataDir, category));
         }
+        String needle = filter == null ? "" : filter.trim().toLowerCase(java.util.Locale.ROOT);
         for (Path dir : dirs) {
+            String id = dir.getFileName().toString();
             JsonObject o = new JsonObject();
-            o.addProperty("id", dir.getFileName().toString());
+            o.addProperty("id", id);
             o.addProperty("category", category);
             o.addProperty("path", dir.toString());
             Path meta = dir.resolve("instance.json");
+            JsonObject parsed = null;
+            String rawMeta = null;
             if (Files.isRegularFile(meta)) {
                 try {
-                    String text = Files.readString(meta, StandardCharsets.UTF_8);
-                    o.addProperty("meta", text.length() > 800 ? text.substring(0, 800) : text);
-                } catch (IOException ignored) {
+                    rawMeta = Files.readString(meta, StandardCharsets.UTF_8);
+                    if (rawMeta.length() > 4000) {
+                        rawMeta = rawMeta.substring(0, 4000);
+                    }
+                    parsed = com.google.gson.JsonParser.parseString(rawMeta).getAsJsonObject();
+                } catch (IOException | RuntimeException ignored) {
                 }
+            }
+            if (parsed != null) {
+                for (String key : List.of("name", "brand", "version", "port", "lastPort",
+                        "webEnabled", "nodeRuntime", "accountId")) {
+                    if (parsed.has(key) && parsed.get(key).isJsonPrimitive()) {
+                        o.add(key, parsed.get(key));
+                    }
+                }
+                if (verbose && rawMeta != null) {
+                    o.addProperty("meta", rawMeta);
+                }
+            }
+            String haystack = (id + " " + o.toString()).toLowerCase(java.util.Locale.ROOT);
+            if (!needle.isEmpty() && !haystack.contains(needle)) {
+                continue;
             }
             arr.add(o);
         }
@@ -255,15 +286,28 @@ final class RescueExtraTools {
         private final Path dataDir;
         InstancesListTool(Path dataDir) { this.dataDir = dataDir; }
         @Override public String name() { return "panel_instances_list"; }
-        @Override public String description() { return "List panel instances: dsh, brand, minecraft, zcode with ids and paths."; }
-        @Override public JsonObject parametersSchema() { return schema(new JsonObject()); }
+        @Override public String description() {
+            return "List panel instances: dsh, brand, minecraft, zcode with ids, paths and a few "
+                    + "fields from instance.json (name/brand/version/port/webEnabled). Optional "
+                    + "filter narrows the list by id/name; verbose=true adds the raw meta JSON.";
+        }
+        @Override public JsonObject parametersSchema() {
+            JsonObject props = new JsonObject();
+            props.add("filter", prop("string", "Only instances whose id/name contains this (optional)"));
+            props.add("verbose", prop("boolean", "Include the raw instance.json meta (default false)"));
+            return schema(props);
+        }
         @Override public boolean mutates() { return false; }
         @Override public String execute(JsonObject args, ToolContext ctx) {
+            String filter = args.has("filter") && args.get("filter").isJsonPrimitive()
+                    ? args.get("filter").getAsString() : null;
+            boolean verbose = args.has("verbose") && args.get("verbose").isJsonPrimitive()
+                    && args.get("verbose").getAsBoolean();
             JsonObject o = new JsonObject();
-            o.add("dsh", instancesJson(dataDir, "hdsl/instances", false));
-            o.add("brands", instancesJson(dataDir, "brands", true));
-            o.add("minecraft", instancesJson(dataDir, "minecraft/instances", false));
-            o.add("zcode", instancesJson(dataDir, "zcode/instances", false));
+            o.add("dsh", instancesJson(dataDir, "hdsl/instances", false, filter, verbose));
+            o.add("brands", instancesJson(dataDir, "brands", true, filter, verbose));
+            o.add("minecraft", instancesJson(dataDir, "minecraft/instances", false, filter, verbose));
+            o.add("zcode", instancesJson(dataDir, "zcode/instances", false, filter, verbose));
             return o.toString();
         }
     }

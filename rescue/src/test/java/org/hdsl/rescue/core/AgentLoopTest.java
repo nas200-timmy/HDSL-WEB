@@ -430,4 +430,65 @@ class AgentLoopTest {
         assertEquals("RESCUE-SYSTEM", client.lastMessages.get(0).content());
         assertEquals(2, history.size(), "the system message must not enter persisted history");
     }
+
+    @Test
+    void aTransientStreamFailureIsRetriedBeforeGivingUp() {
+        java.util.concurrent.atomic.AtomicInteger calls = new java.util.concurrent.atomic.AtomicInteger();
+        ModelClient client = (connection, messages, tools, handler) -> {
+            if (calls.incrementAndGet() <= 2) {
+                throw new IOException("java.net.ConnectException: connection refused");
+            }
+            handler.onTextDelta("ok");
+            handler.onDone(1L, 1L);
+        };
+        List<Message> history = new ArrayList<>(List.of(Message.user("你好")));
+        String stop = loop(PermissionMode.ASK, new ApprovalBroker())
+                .runTurn(history, conn(), new RecordingEvents(), client);
+        assertEquals("stop", stop);
+        assertEquals(3, calls.get(), "two transport failures then a success");
+        assertEquals(2, history.size());
+    }
+
+    @Test
+    void aPersistentStreamFailureStopsAfterTwoRetries() {
+        java.util.concurrent.atomic.AtomicInteger calls = new java.util.concurrent.atomic.AtomicInteger();
+        ModelClient client = (connection, messages, tools, handler) -> {
+            calls.incrementAndGet();
+            throw new IOException("connection reset");
+        };
+        List<Message> history = new ArrayList<>(List.of(Message.user("你好")));
+        String stop = loop(PermissionMode.ASK, new ApprovalBroker())
+                .runTurn(history, conn(), new RecordingEvents(), client);
+        assertEquals("error", stop);
+        assertEquals(3, calls.get(), "one attempt plus two retries");
+    }
+
+    @Test
+    void aRequestErrorIsNotRetried() {
+        java.util.concurrent.atomic.AtomicInteger calls = new java.util.concurrent.atomic.AtomicInteger();
+        ModelClient client = (connection, messages, tools, handler) -> {
+            calls.incrementAndGet();
+            throw new IOException("model endpoint answered HTTP 401: invalid key");
+        };
+        List<Message> history = new ArrayList<>(List.of(Message.user("你好")));
+        String stop = loop(PermissionMode.ASK, new ApprovalBroker())
+                .runTurn(history, conn(), new RecordingEvents(), client);
+        assertEquals("error", stop);
+        assertEquals(1, calls.get());
+    }
+
+    @Test
+    void aFailureAfterTextWasStreamedIsNotRetried() {
+        java.util.concurrent.atomic.AtomicInteger calls = new java.util.concurrent.atomic.AtomicInteger();
+        ModelClient client = (connection, messages, tools, handler) -> {
+            calls.incrementAndGet();
+            handler.onTextDelta("partial");
+            throw new IOException("connection reset");
+        };
+        List<Message> history = new ArrayList<>(List.of(Message.user("你好")));
+        String stop = loop(PermissionMode.ASK, new ApprovalBroker())
+                .runTurn(history, conn(), new RecordingEvents(), client);
+        assertEquals("error", stop);
+        assertEquals(1, calls.get(), "retrying would duplicate the streamed text");
+    }
 }
