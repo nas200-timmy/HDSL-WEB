@@ -451,6 +451,27 @@ public final class DshPluginCatalog {
         }
     }
 
+    /// The last copy kept on disk, read without the network.
+    ///
+    /// The catalogue is a twenty-megabyte document that takes ten to forty seconds to
+    /// arrive. Drawing the kept copy at once and refreshing behind the page is what keeps
+    /// the market from looking broken on every cache expiry.
+    ///
+    /// @return the kept catalogue, or `null` when there is none or it cannot be parsed
+    public static @Nullable Catalog readCachedCopy() {
+        Path file = cachedFile(catalogUrl());
+        String body = readCached(file);
+        if (body == null) {
+            return null;
+        }
+        try {
+            return parse(body);
+        } catch (RuntimeException e) {
+            LOG.warning("The kept plugin catalogue at " + file + " could not be parsed", e);
+            return null;
+        }
+    }
+
     /// Removes every kept copy.
     ///
     /// @return how many files were removed

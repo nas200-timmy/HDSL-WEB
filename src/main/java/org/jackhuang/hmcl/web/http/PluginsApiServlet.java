@@ -46,8 +46,13 @@ public final class PluginsApiServlet extends HttpServlet {
     private static final long CACHE_TTL_MILLIS = java.time.Duration.ofMinutes(10).toMillis();
 
     private final Object cacheLock = new Object();
-    private @Nullable DshPluginCatalog.Catalog cached;
+    /// The catalogue as the page reads it, built once per refresh.
+    private @Nullable String cachedJson;
+    /// The same document gzipped: thirteen megabytes of JSON compress to about one.
+    private @Nullable byte[] cachedGzip;
     private long cachedAtMillis;
+    /// One background refresh at a time.
+    private boolean refreshing;
 
     @Override
     protected void doGet(HttpServletRequest request, HttpServletResponse response) throws IOException {
@@ -176,23 +181,39 @@ public final class PluginsApiServlet extends HttpServlet {
     private void catalog(HttpServletRequest request, HttpServletResponse response) throws IOException {
         boolean refresh = "1".equals(request.getParameter("refresh"))
                 || "true".equals(request.getParameter("refresh"));
-        DshPluginCatalog.Catalog catalog;
-        synchronized (cacheLock) {
-            long now = System.currentTimeMillis();
-            if (!refresh && cached != null && now - cachedAtMillis < CACHE_TTL_MILLIS) {
-                catalog = cached;
-            } else {
-                try {
-                    catalog = DshPluginCatalog.fetch();
-                } catch (DshException e) {
-                    Json.error(response, HttpServletResponse.SC_BAD_GATEWAY, e.getMessage());
-                    return;
+        try {
+            synchronized (cacheLock) {
+                long now = System.currentTimeMillis();
+                boolean fresh = cachedJson != null && now - cachedAtMillis < CACHE_TTL_MILLIS;
+                if (refresh) {
+                    remember(DshPluginCatalog.fetch(), now);
+                } else if (!fresh) {
+                    if (cachedJson == null) {
+                        // After a restart the kept copy is already on disk and answers in a
+                        // second or two. Draw it at once and refresh behind the page: the
+                        // document is tens of megabytes and takes tens of seconds to arrive,
+                        // which is what makes the market look broken on every expiry.
+                        DshPluginCatalog.Catalog kept = DshPluginCatalog.readCachedCopy();
+                        if (kept != null) {
+                            remember(kept, now);
+                        }
+                    }
+                    if (cachedJson != null) {
+                        refreshInBackground();
+                    } else {
+                        remember(DshPluginCatalog.fetch(), now);
+                    }
                 }
-                cached = catalog;
-                cachedAtMillis = now;
             }
+        } catch (DshException e) {
+            Json.error(response, HttpServletResponse.SC_BAD_GATEWAY, e.getMessage());
+            return;
         }
+        writeCatalog(request, response);
+    }
 
+    /// Builds the response document once and keeps it, plain and gzipped.
+    private void remember(DshPluginCatalog.Catalog catalog, long now) {
         JsonArray plugins = new JsonArray();
         for (DshPluginCatalog.Plugin plugin : catalog.plugins()) {
             JsonObject entry = new JsonObject();
@@ -217,7 +238,73 @@ public final class PluginsApiServlet extends HttpServlet {
             plugins.add(entry);
         }
         JsonObject body = new JsonObject();
+        body.addProperty("updated", catalog.updated());
         body.add("plugins", plugins);
-        Json.writePreservingNulls(response, body);
+        cachedJson = Json.toJsonPreservingNulls(body);
+        cachedGzip = gzip(cachedJson);
+        cachedAtMillis = now;
+    }
+
+    /// One fetch at a time, off the request thread.
+    private void refreshInBackground() {
+        if (refreshing) {
+            return;
+        }
+        refreshing = true;
+        Thread worker = new Thread(() -> {
+            try {
+                DshPluginCatalog.Catalog fresh = DshPluginCatalog.fetch();
+                synchronized (cacheLock) {
+                    remember(fresh, System.currentTimeMillis());
+                }
+            } catch (DshException | RuntimeException e) {
+                org.jackhuang.hmcl.util.logging.Logger.LOG.info(
+                        "Could not refresh the plugin catalogue: " + e.getMessage());
+            } finally {
+                synchronized (cacheLock) {
+                    refreshing = false;
+                }
+            }
+        }, "plugin-catalog-refresh");
+        worker.setDaemon(true);
+        worker.start();
+    }
+
+    private void writeCatalog(HttpServletRequest request, HttpServletResponse response) throws IOException {
+        String json;
+        byte[] gzip;
+        synchronized (cacheLock) {
+            json = cachedJson;
+            gzip = cachedGzip;
+        }
+        if (json == null) {
+            Json.error(response, HttpServletResponse.SC_BAD_GATEWAY, "the plugin catalogue is empty");
+            return;
+        }
+        response.setStatus(HttpServletResponse.SC_OK);
+        response.setContentType(Json.CONTENT_TYPE);
+        String accept = request.getHeader("Accept-Encoding");
+        if (gzip != null && accept != null && accept.contains("gzip")) {
+            response.setHeader("Content-Encoding", "gzip");
+            response.setHeader("Vary", "Accept-Encoding");
+            response.setContentLength(gzip.length);
+            response.getOutputStream().write(gzip);
+        } else {
+            response.setCharacterEncoding("UTF-8");
+            response.getWriter().write(json);
+        }
+    }
+
+    private static byte[] gzip(String text) {
+        try {
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            try (java.util.zip.GZIPOutputStream zip = new java.util.zip.GZIPOutputStream(out)) {
+                zip.write(text.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            }
+            return out.toByteArray();
+        } catch (IOException e) {
+            // Compression is an optimisation; the uncompressed path still works.
+            return null;
+        }
     }
 }

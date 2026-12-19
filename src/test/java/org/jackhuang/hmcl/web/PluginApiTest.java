@@ -141,6 +141,8 @@ class PluginApiTest {
 
             HttpResponse<String> first = get(client, base + "/api/plugins/catalog");
             assertEquals(200, first.statusCode(), first.body());
+            assertEquals("2026-01-01", json(first).get("updated").getAsString(),
+                    "the page shows which day's catalogue it is looking at");
             JsonArray plugins = json(first).getAsJsonArray("plugins");
             assertEquals(1, plugins.size());
             JsonObject alpha = plugins.get(0).getAsJsonObject();

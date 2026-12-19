@@ -70,6 +70,8 @@ export function PluginDiscovery({ instanceId, instanceVersion, installed }: Prop
   const [firstParty, setFirstParty] = useState<{ packageName: string; version: string }[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /// 目录自己带的生成日期；用来在页面上说清"看到的是哪天的"
+  const [updated, setUpdated] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState("");
   const [hideIncompatible, setHideIncompatible] = useState(true);
@@ -77,12 +79,13 @@ export function PluginDiscovery({ instanceId, instanceVersion, installed }: Prop
   const [fits, setFits] = useState<Record<string, FitAnswer>>({});
   const [busy, setBusy] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (refresh = false) => {
     setLoading(true);
     setError(null);
     try {
-      const r = await api.pluginCatalog();
+      const r = await api.pluginCatalog(refresh);
       setCatalog(r.plugins ?? []);
+      setUpdated(r.updated ?? null);
     } catch (e) {
       setError(errMsg(e));
     } finally {
@@ -241,10 +244,13 @@ export function PluginDiscovery({ instanceId, instanceVersion, installed }: Prop
           />
           只看能装的（dsh {instanceVersion}）
         </label>
+        {updated && (
+          <span style={{ fontSize: 12, color: "var(--monet-on-surface-variant)" }}>目录更新于 {updated}</span>
+        )}
         <span className="spacer" />
-        <button className="tool-btn ripple-host" disabled={loading} onClick={() => void load()}>
+        <button className="tool-btn ripple-host" disabled={loading} onClick={() => void load(true)}>
           <SearchIcon size={18} />
-          刷新目录
+          {loading ? "刷新中…" : "刷新目录"}
         </button>
       </div>
 
@@ -268,11 +274,29 @@ export function PluginDiscovery({ instanceId, instanceVersion, installed }: Prop
       )}
 
       {loading && !catalog ? (
-        <div className="card" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(260px, 1fr))", gap: 10, padding: 12 }}>
-          {Array.from({ length: 6 }).map((_, index) => (
-            <div key={index} style={{ height: 96, borderRadius: 8, background: "var(--monet-surface-variant)", opacity: 0.4 }} />
-          ))}
-        </div>
+        <>
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 8,
+              padding: "0 4px",
+              fontSize: 12,
+              color: "var(--monet-on-surface-variant)",
+            }}
+          >
+            <span className="spinner" />
+            正在拉取插件目录（约 20 MB；首次或过期后要十几秒到几十秒，缓存命中时立刻返回）…
+          </div>
+          <div
+            className="card"
+            style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(260px, 1fr))", gap: 10, padding: 12 }}
+          >
+            {Array.from({ length: 6 }).map((_, index) => (
+              <div key={index} style={{ height: 96, borderRadius: 8, background: "var(--monet-surface-variant)", opacity: 0.4 }} />
+            ))}
+          </div>
+        </>
       ) : error && !catalog ? (
         <div className="empty-state">
           <span>{error}</span>

@@ -467,8 +467,14 @@ export const api = {
 
   // ---------- Phase 3：插件 ----------
 
+  /// 目录是 20+ MB 的文档，首次或过期后的拉取要十几到几十秒：给足超时，
+  /// 不要让 30 秒的默认值把还在下载的请求掐掉。
   pluginCatalog: (refresh = false) =>
-    request<{ plugins: PluginCatalogItem[] }>(`/api/plugins/catalog${refresh ? "?refresh=1" : ""}`),
+    request<{ plugins: PluginCatalogItem[]; updated?: string | null }>(
+      `/api/plugins/catalog${refresh ? "?refresh=1" : ""}`,
+      undefined,
+      { timeoutMs: 180_000 },
+    ),
 
   instancePlugins: (id: string) =>
     // `bundles` is the profile's `dsh.profile.bundles`: package names only, no version — the

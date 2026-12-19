@@ -41,6 +41,20 @@ public final class Json {
     private Json() {
     }
 
+    /// Serialises a body to text without writing a response.
+    ///
+    /// Used where the same document is served many times and only changes when it is
+    /// refreshed: the plugin catalogue is thirteen megabytes of JSON and re-serialising it
+    /// per request is the difference between a page and a pause.
+    public static String toJson(Object body) {
+        return GSON.toJson(body);
+    }
+
+    /// Serialises a body keeping explicit `null` members, as [writePreservingNulls] does.
+    public static String toJsonPreservingNulls(Object body) {
+        return GSON_WITH_NULLS.toJson(body);
+    }
+
     /// Writes `body` as JSON with status 200.
     public static void write(HttpServletResponse response, Object body) throws IOException {
         write(response, 200, body);
