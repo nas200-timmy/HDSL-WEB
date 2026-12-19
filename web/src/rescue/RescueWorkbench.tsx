@@ -275,10 +275,21 @@ function historyToChatItems(session: RescueSession): ChatItem[] {
   }
   if (session.running) {
     const last = items[items.length - 1];
+    let live: AssistantItem;
     if (last && last.role === "assistant") {
       last.live = true;
+      live = last;
     } else {
-      items.push({ key: nk(), role: "assistant", entries: [], live: true });
+      live = { key: nk(), role: "assistant", entries: [], live: true };
+      items.push(live);
+    }
+    // 当前这一步正在流式输出、尚未写进 history 的思考/正文（断线重连快照会带上，
+    // 否则重连后只能看到上一步结束的位置）。
+    if (session.liveThinking) {
+      live.entries = pushTimelineText(live.entries, "thinking", session.liveThinking);
+    }
+    if (session.liveText) {
+      live.entries = pushTimelineText(live.entries, "text", session.liveText);
     }
   }
   return items;
@@ -368,7 +379,12 @@ export function RescueWorkbench() {
   const [overview, setOverview] = useState<RescueOverview | null>(null);
   const [checkpoints, setCheckpoints] = useState<RescueCheckpoint[]>([]);
   const [terminalTarget, setTerminalTarget] = useState<TerminalTargetInfo | null>(null);
-  const streamRef = useRef<(RescueStreamHandle & { sessionId: string }) | null>(null);
+  const streamRef = useRef<(RescueStreamHandle & { sessionId: string; token: number }) | null>(null);
+  const streamTokenRef = useRef(0);
+  const reconnectTimerRef = useRef<number | null>(null);
+  const reconnectAttemptRef = useRef(0);
+  const applySessionRef = useRef<(session: RescueSession, opts?: { keepPanels?: boolean }) => void>(() => {});
+  const openStreamRef = useRef<(sessionId: string) => Promise<void>>(async () => {});
   const toolStartsRef = useRef<Record<string, number[]>>({});
   const bottomRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -410,6 +426,40 @@ export function RescueWorkbench() {
         } : c));
       }
       switch (event.type) {
+        case "snapshot": {
+          // 每次建立 SSE 连接时服务端先发一份完整会话快照（history + 待处理审批/
+          // 提问/计划 + 正在流式输出的部分文本）。断线重连后靠它无缝补上断线期间
+          // 完成的步骤，并避免重放旧事件造成重复。
+          const snap = event as unknown as RescueSession;
+          if (snap.id && currentRef.current && snap.id !== currentRef.current.id) break;
+          applySessionRef.current?.(snap, { keepPanels: true });
+          scrollBottom();
+          break;
+        }
+        case "user": {
+          // 本标签页发送时会先画一条乐观气泡；快照重放、另一个标签页或排队消息
+          // 真正开始时需要由事件补上，已有同文本的最近用户消息就不重复添加。
+          const text = event.text ?? "";
+          const atts = event.attachments ?? [];
+          setChatItems((prev) => {
+            const from = Math.max(0, prev.length - 6);
+            for (let i = prev.length - 1; i >= from; i--) {
+              const it = prev[i];
+              if (it.role === "user" && it.text === text
+                  && (it.attachments?.length ?? 0) === atts.length) {
+                return prev;
+              }
+            }
+            return [...prev, {
+              key: nk(),
+              role: "user",
+              text,
+              attachments: atts.length > 0 ? atts : undefined,
+            }];
+          });
+          scrollBottom();
+          break;
+        }
         case "thinking_delta":
           setChatItems((prev) => appendToLiveAssistant(prev,
             (entries) => pushTimelineText(entries, "thinking", event.text ?? "")));
@@ -592,34 +642,109 @@ export function RescueWorkbench() {
     [beginTool, endTool, scrollBottom],
   );
 
-  const stopStream = useCallback(() => {
-    streamRef.current?.stop();
-    streamRef.current = null;
+  const clearReconnectTimer = useCallback(() => {
+    if (reconnectTimerRef.current != null) {
+      window.clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
   }, []);
+
+  const stopStream = useCallback(() => {
+    clearReconnectTimer();
+    reconnectAttemptRef.current = 0;
+    streamTokenRef.current += 1;
+    const h = streamRef.current;
+    streamRef.current = null;
+    h?.stop();
+  }, [clearReconnectTimer]);
+
+  const scheduleReconnect = useCallback((sessionId: string) => {
+    if (reconnectTimerRef.current != null) return;
+    if (!runningRef.current) return;
+    if (currentRef.current?.id !== sessionId) return;
+    const attempt = ++reconnectAttemptRef.current;
+    const delay = Math.min(1000 * 2 ** Math.min(attempt - 1, 3), 8000);
+    reconnectTimerRef.current = window.setTimeout(() => {
+      reconnectTimerRef.current = null;
+      const cur = currentRef.current;
+      if (!cur || cur.id !== sessionId || !runningRef.current) return;
+      void openStreamRef.current(sessionId);
+    }, delay);
+  }, []);
+
+  const openStream = useCallback((sessionId: string): Promise<void> => {
+    clearReconnectTimer();
+    const token = ++streamTokenRef.current;
+    const prev = streamRef.current;
+    streamRef.current = null;
+    prev?.stop();
+    const handle = subscribeRescueStream(
+      sessionId,
+      (event) => {
+        if (streamTokenRef.current !== token) return;
+        reconnectAttemptRef.current = 0;
+        handleEvent(event);
+      },
+      (info) => {
+        if (streamTokenRef.current !== token) return;
+        if (streamRef.current?.token === token) streamRef.current = null;
+        // 4xx（会话不存在、登录过期等）重连也不会好，交给用户操作/刷新；
+        // 网络错误与 5xx 才自动重连。
+        const status = info?.status;
+        if (status != null && status >= 400 && status < 500
+            && status !== 408 && status !== 429) {
+          return;
+        }
+        scheduleReconnect(sessionId);
+      },
+    );
+    streamRef.current = { ...handle, sessionId, token };
+    return handle.ready;
+  }, [clearReconnectTimer, handleEvent, scheduleReconnect]);
+
+  openStreamRef.current = openStream;
 
   const ensureStream = useCallback(
     (sessionId: string): Promise<void> => {
       const existing = streamRef.current;
       if (existing && existing.sessionId === sessionId) return existing.ready;
-      stopStream();
-      const h = subscribeRescueStream(sessionId, handleEvent);
-      streamRef.current = { ...h, sessionId };
-      return h.ready;
+      return openStream(sessionId);
     },
-    [handleEvent, stopStream],
+    [openStream],
   );
 
   useEffect(() => () => stopStream(), [stopStream]);
 
-  const applySession = useCallback((session: RescueSession) => {
+  // 手机切网、锁屏唤醒后旧连接往往已经半开：回到前台或网络恢复时检查心跳
+  // 是否还在流动，不新鲜就主动重连（新连接会先收到快照，把断线期间的输出补齐）。
+  useEffect(() => {
+    const revive = () => {
+      if (document.visibilityState === "hidden") return;
+      const cur = currentRef.current;
+      if (!cur || !runningRef.current) return;
+      const h = streamRef.current;
+      if (h && h.sessionId === cur.id && Date.now() - h.lastActivity() < 30_000) return;
+      void openStream(cur.id);
+    };
+    document.addEventListener("visibilitychange", revive);
+    window.addEventListener("online", revive);
+    return () => {
+      document.removeEventListener("visibilitychange", revive);
+      window.removeEventListener("online", revive);
+    };
+  }, [openStream]);
+
+  const applySession = useCallback((session: RescueSession, opts?: { keepPanels?: boolean }) => {
     setCurrent(session);
     toolStartsRef.current = {};
     setChatItems(historyToChatItems(session));
     setTodos(session.todos ?? []);
     setPlanMode(!!session.planMode);
     setTasks(session.tasks ?? []);
-    setPreviewAttachment(null);
-    setRightTab((tab) => (tab === "preview" ? "files" : tab));
+    if (!opts?.keepPanels) {
+      setPreviewAttachment(null);
+      setRightTab((tab) => (tab === "preview" ? "files" : tab));
+    }
     if (session.workspace) setActiveWorkspace(session.workspace);
     if (session.permissionMode) setDraftMode(session.permissionMode);
     setDraftReasoningLevel(session.reasoningLevel ?? "");
@@ -627,6 +752,7 @@ export function RescueWorkbench() {
     setQuestion(session.pendingQuestion ?? null);
     setPlanRequest(session.pendingPlan ?? null);
   }, []);
+  applySessionRef.current = applySession;
 
   const openSession = useCallback(
     async (id: string) => {

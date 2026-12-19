@@ -48,6 +48,18 @@ Node/Python/git、网络受限到连不上外网时，只要面板 JVM 还活着
 - **运行时上下文**：系统提示词保持静态；日期、数据目录、工作区、PID/jar、权限模式、Plan 模式
   与工作区根目录 `AGENTS.md` 作为 `<system-reminder>` user 消息在首轮/变化时追加到最新用户
   消息之后，旧历史前缀不变，保留前缀缓存。`AGENTS.md` 有大小上限并做符号链接/敏感文件防护。
+- **SSE 事件流与断线重连**：`GET /api/rescue/sessions/{id}/stream` 每次建立连接先在会话锁内
+  原子地注册监听并发送一条 `snapshot` 事件（同 `GET /api/rescue/sessions/{id}` 的会话快照：
+  完整 history、待处理审批/提问/计划、`running`，以及当前这一步正在流式输出、尚未写入
+  history 的 `liveThinking` / `liveText`），随后才是实时事件；事件先入连接队列由流线程取出
+  写 socket，慢客户端不会阻塞回合广播。服务端每 15 秒发 `: keepalive` 注释；前端（
+  `subscribeRescueStream`）以 45 秒收不到任何字节判定连接半开并主动断开，连接异常关闭时
+  按 1s/2s/4s/8s 退避自动重连（4xx 不重试），回到前台（`visibilitychange`）或 `online` 时
+  若心跳不新鲜也会重连——新连接的 `snapshot` 会把断线期间完成的步骤和正在流式的文本补齐，
+  不再出现「后端已开始输出、页面一直停在正在处理…、刷新后才看到」的情况。`ready` 在首个
+  snapshot 事件应用之后才 resolve，保证发送消息前监听已挂上且状态已对齐。流式创建后会话
+  若不在内存中（面板重启、会话被换出）会先从磁盘加载再订阅；不存在的会话返回 404 而不是
+  挂起空流。
 - **权限与 Plan 模式**：`Bash` 的只读命令（ls/cat/git status/diff/log/find/grep/sed -n/unzip -l 等）在
   始终询问模式下自动放行；`cd x && grep ... | head` 这类组合命令按段判定，**每一段都只读**才算
   只读，`2>&1` / `>/dev/null` 这类不落盘的重定向不影响判定，写文件、命令替换、后台 `&` 或写操作

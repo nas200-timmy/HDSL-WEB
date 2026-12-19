@@ -587,61 +587,66 @@ public final class RescueApiServlet extends HttpServlet {
     // ------------------------------------------------------------ SSE stream
 
     /// Streams a session's events as SSE until the client disconnects.
+    ///
+    /// Every connection starts with one `snapshot` event holding the session's
+    /// current state (history, pending approvals/questions/plans and the
+    /// partial thinking/text of the step that is streaming right now). It is
+    /// built and queued atomically with the subscription, so a client that
+    /// reconnects after a dropped connection (mobile network switch, sleeping
+    /// laptop, tab resumed hours later) catches up with no gap and no
+    /// duplicates. Events are enqueued by the session and drained on this
+    /// thread: a slow client never blocks the turn's broadcast, and a write
+    /// error ends the connection at the next flush.
     private void stream(String sessionId, HttpServletResponse resp) throws IOException {
+        java.util.concurrent.LinkedBlockingQueue<JsonObject> queue =
+                new java.util.concurrent.LinkedBlockingQueue<>();
+        java.util.function.Consumer<JsonObject> listener = queue::add;
+        if (!service.subscribeWithSnapshot(sessionId, listener)) {
+            error(resp, HttpServletResponse.SC_NOT_FOUND, "会话不存在: " + sessionId);
+            return;
+        }
         resp.setStatus(HttpServletResponse.SC_OK);
         resp.setContentType("text/event-stream;charset=utf-8");
-        resp.setHeader("Cache-Control", "no-cache");
+        resp.setHeader("Cache-Control", "no-cache, no-transform");
         resp.setHeader("Connection", "keep-alive");
         resp.setHeader("X-Accel-Buffering", "no");
-
         PrintWriter writer = resp.getWriter();
-        final boolean[] open = {true};
-        java.util.function.Consumer<JsonObject> listener = event -> {
-            synchronized (writer) {
-                if (!open[0]) {
-                    return;
-                }
-                try {
-                    writer.write("data: " + GSON.toJson(event) + "\n\n");
-                    writer.flush();
-                    if (writer.checkError()) {
-                        open[0] = false;
-                    }
-                } catch (RuntimeException e) {
-                    open[0] = false;
-                }
-            }
-        };
-        // Register (and replay the current turn) BEFORE flushing headers: the
-        // client's fetch resolves when headers arrive, so a listener registered
-        // after that point can miss the first assistant delta/tool call.
-        // No replay of finished/previous events: a fresh page loads history via
-        // openSession, and normal sending waits for ready before posting. That
-        // avoids duplicating streamed text when a tab is reopened mid-turn.
-        service.subscribeWithReplay(sessionId, listener, false);
-        JsonObject pending = service.pendingApprovalJson(sessionId);
-        if (pending != null) {
-            listener.accept(pending);
-        }
-        resp.flushBuffer();
         try {
-            // Keep the connection alive with periodic heartbeats; the listener
-            // flags itself closed when the client goes away.
-            while (open[0]) {
-                Thread.sleep(15000);
+            synchronized (writer) {
+                JsonObject first = queue.poll();
+                if (first != null) {
+                    writer.write("data: " + GSON.toJson(first) + "\n\n");
+                }
+                writer.flush();
+            }
+            resp.flushBuffer();
+            boolean open = !writer.checkError();
+            while (open) {
+                JsonObject event;
+                try {
+                    event = queue.poll(15, java.util.concurrent.TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
                 synchronized (writer) {
-                    if (!open[0]) {
+                    if (writer.checkError()) {
                         break;
                     }
-                    writer.write(": keepalive\n\n");
+                    if (event != null) {
+                        writer.write("data: " + GSON.toJson(event) + "\n\n");
+                    } else {
+                        // Periodic heartbeat: lets the browser tell a live
+                        // connection from a half-open one and resets proxies'
+                        // idle timers.
+                        writer.write(": keepalive\n\n");
+                    }
                     writer.flush();
                     if (writer.checkError()) {
-                        open[0] = false;
+                        open = false;
                     }
                 }
             }
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
         } finally {
             service.unsubscribe(sessionId, listener);
         }

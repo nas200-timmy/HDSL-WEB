@@ -55,6 +55,9 @@ export interface RescueSession {
   /** 思考挡位；空字符串 = 模型默认。与聊天页 ThinkingPicker 的取值一致。 */
   reasoningLevel?: string;
   running: boolean;
+  /** 当前这一步模型正在流式输出的思考/正文（尚未写入 history，断线重连快照用）。 */
+  liveThinking?: string;
+  liveText?: string;
   elevated: boolean;
   elevatedUntil: number;
   history: RescueHistoryMessage[];
@@ -138,6 +141,8 @@ export interface RescueEvent {
   status?: string;
   questionId?: string;
   images?: string[];
+  /** user / user_injected 事件携带的附件（与历史消息同形的 ChatAttachment） */
+  attachments?: import("../types").ChatAttachment[];
 }
 
 class RescueApiError extends Error {
@@ -299,23 +304,85 @@ export const rescueApi = {
 
 export interface RescueStreamHandle {
   stop: () => void;
-  /** Resolves once the SSE connection's headers arrived (listener is registered server-side). */
+  /**
+   * Resolves once the connection is usable: the initial `snapshot` event has
+   * been delivered (so the caller can safely send a message right after), or
+   * the connection failed / timed out waiting for it.
+   */
   ready: Promise<void>;
+  /** Timestamp (ms) of the last bytes received — keepalive comments included. */
+  lastActivity: () => number;
 }
 
-/// 订阅一个会话的 SSE 事件流。`ready` 让调用方在发送第一条消息前确认监听
-/// 已经挂上——否则「新建会话后立即发送」会在监听建立前丢掉整轮事件。
+/// 服务端每 15 秒发一次 `: keepalive` 注释；超过这个时间连注释都没收到，
+/// 说明连接已经半开（手机切网、休眠唤醒后常见），主动断开让上层重连。
+const STREAM_IDLE_TIMEOUT_MS = 45_000;
+/// 兼容不发送初始 snapshot 的旧服务端：等待首个事件的上限。
+const STREAM_READY_FALLBACK_MS = 8_000;
+
+/// 订阅一个会话的 SSE 事件流。
+///
+/// `ready` 在收到服务端的首个 `snapshot` 事件（或超时/失败）后才 resolve，
+/// 让调用方在发送第一条消息前确认：监听已挂上且当前状态已应用——否则
+/// 「断线重连后立刻发送」可能被快照覆盖刚加的乐观气泡，或在监听建立前丢事件。
+///
+/// 连接被服务端关闭、网络错误或 45 秒收不到任何字节（包括 keepalive）时
+/// 触发 `onClosed`（只会触发一次；调用 `stop()` 主动停止时不会触发），
+/// 上层据此自动重连并重新拿到快照。旧实现没有重连，手机切网/锁屏后连接
+/// 悄悄死掉，界面就一直停在「正在处理…」，直到刷新页面。
 export function subscribeRescueStream(
   sessionId: string,
   onEvent: (event: RescueEvent) => void,
-  onClosed?: () => void,
+  onClosed?: (info?: { status?: number }) => void,
 ): RescueStreamHandle {
   const controller = new AbortController();
   let stopped = false;
+  let readyResolved = false;
+  let closedReported = false;
+  let lastActivity = Date.now();
+  let idleTimer: ReturnType<typeof setTimeout> | null = null;
+  let readyTimer: ReturnType<typeof setTimeout> | null = null;
   let resolveReady: () => void = () => {};
   const ready = new Promise<void>((resolve) => {
     resolveReady = resolve;
   });
+
+  const clearTimers = () => {
+    if (idleTimer != null) {
+      clearTimeout(idleTimer);
+      idleTimer = null;
+    }
+    if (readyTimer != null) {
+      clearTimeout(readyTimer);
+      readyTimer = null;
+    }
+  };
+  const finishReady = () => {
+    if (readyResolved) return;
+    readyResolved = true;
+    if (readyTimer != null) {
+      clearTimeout(readyTimer);
+      readyTimer = null;
+    }
+    resolveReady();
+  };
+  const reportClosed = (info?: { status?: number }) => {
+    if (stopped || closedReported) return;
+    closedReported = true;
+    clearTimers();
+    finishReady();
+    onClosed?.(info);
+  };
+  const armIdle = () => {
+    if (idleTimer != null) clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => {
+      if (stopped || closedReported) return;
+      controller.abort();
+      reportClosed();
+    }, STREAM_IDLE_TIMEOUT_MS);
+  };
+  armIdle();
+  readyTimer = setTimeout(finishReady, STREAM_READY_FALLBACK_MS);
 
   (async () => {
     try {
@@ -326,17 +393,17 @@ export function subscribeRescueStream(
         headers: { Accept: "text/event-stream" },
       });
       if (!res.ok || !res.body) {
-        resolveReady();
-        onClosed?.();
+        reportClosed({ status: res.status });
         return;
       }
-      resolveReady();
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
       let buffer = "";
       for (;;) {
         const { done, value } = await reader.read();
         if (done) break;
+        lastActivity = Date.now();
+        armIdle();
         buffer += decoder.decode(value, { stream: true });
         let idx;
         while ((idx = buffer.indexOf("\n\n")) >= 0) {
@@ -349,24 +416,29 @@ export function subscribeRescueStream(
                 const parsed = safeJson(data);
                 if (parsed && typeof parsed === "object") {
                   onEvent(parsed as RescueEvent);
+                  // The server always leads with its snapshot; once applied
+                  // the send path may proceed.
+                  finishReady();
                 }
               }
             }
           }
         }
       }
-      if (!stopped) onClosed?.();
+      reportClosed();
     } catch {
-      resolveReady();
-      if (!stopped) onClosed?.();
+      reportClosed();
     }
   })();
 
   return {
     stop: () => {
       stopped = true;
+      clearTimers();
+      finishReady();
       controller.abort();
     },
     ready,
+    lastActivity: () => lastActivity,
   };
 }

@@ -325,6 +325,13 @@ public final class RescueService {
         // after the first message was sent (the create-then-send race).
         final List<JsonObject> turnEvents = new ArrayList<>();
         final Object eventLock = new Object();
+        // Partial thinking/assistant text of the model call that is streaming
+        // right now. It is not in [history] until the step's assistant message
+        // is committed, so a snapshot taken mid-turn (a client reconnecting
+        // its SSE stream) carries it separately to restore what was already
+        // displayed without duplicating finished steps.
+        private final StringBuilder liveThinking = new StringBuilder();
+        private final StringBuilder liveText = new StringBuilder();
         String permissionModeId;
 
         RescueSession(String id, String title, ModelConnection connection,
@@ -336,6 +343,31 @@ public final class RescueService {
             this.permissionModeId = mode.id();
             this.elevatedScopes = elevatedScopes;
             this.elevatedUntil = elevatedUntil;
+        }
+
+        synchronized void appendLiveThinking(String delta) {
+            if (delta != null && !delta.isEmpty()) {
+                liveThinking.append(delta);
+            }
+        }
+
+        synchronized void appendLiveText(String delta) {
+            if (delta != null && !delta.isEmpty()) {
+                liveText.append(delta);
+            }
+        }
+
+        synchronized void clearLiveStep() {
+            liveThinking.setLength(0);
+            liveText.setLength(0);
+        }
+
+        synchronized String liveThinking() {
+            return liveThinking.toString();
+        }
+
+        synchronized String liveText() {
+            return liveText.toString();
         }
 
         void elevate(Set<String> scopes, long until) {
@@ -734,6 +766,8 @@ public final class RescueService {
         o.addProperty("baseUrl", session.connection.base());
         o.addProperty("permissionMode", session.permissionModeId);
         o.addProperty("running", session.running.get());
+        o.addProperty("liveThinking", session.liveThinking());
+        o.addProperty("liveText", session.liveText());
         o.addProperty("elevated", !session.activeScopes().isEmpty());
         o.addProperty("elevatedUntil", session.elevatedUntil);
         // Replay any unanswered approval so a reload or a send-before-SSE race
@@ -891,6 +925,7 @@ public final class RescueService {
             synchronized (session.eventLock) {
                 session.turnEvents.clear();
             }
+            session.clearLiveStep();
             if (AgentLoop.sanitizeHistory(session.history)) {
                 try {
                     JsonObject metaFix = store.meta(session.id);
@@ -929,6 +964,13 @@ public final class RescueService {
                     o.addProperty("mime", a.mime());
                     o.addProperty("kind", a.kind());
                     o.addProperty("size", a.size());
+                    // Same shape as the upload response / history entries, so a
+                    // surface that missed the optimistic send (another tab, or
+                    // a reconnect) can render the attachment straight away.
+                    o.addProperty("url", "/api/rescue/attachments/" + a.id());
+                    o.addProperty("downloadUrl", "/api/rescue/attachments/" + a.id() + "?download=1");
+                    RescueAttachments.Stored stored = attachments.get(a.id());
+                    o.addProperty("extractStatus", stored == null ? "skipped" : stored.extractStatus());
                     arr.add(o);
                 }
                 userEvent.add("attachments", arr);
@@ -988,6 +1030,7 @@ public final class RescueService {
             broadcast(session, event("turn_end", "reason", stopReason));
         } catch (Exception e) {
             LOG.warning("Rescue turn failed for " + session.id, e);
+            session.clearLiveStep();
             broadcast(session, event("error", "message",
                     e.getMessage() == null ? String.valueOf(e) : e.getMessage()));
             broadcast(session, event("turn_end", "reason", "error"));
@@ -1555,11 +1598,13 @@ public final class RescueService {
 
         @Override
         public void assistantText(String delta) {
+            session.appendLiveText(delta);
             broadcast(session, event("assistant_delta", "text", delta));
         }
 
         @Override
         public void thinkingText(String delta) {
+            session.appendLiveThinking(delta);
             broadcast(session, event("thinking_delta", "text", delta));
         }
 
@@ -1589,6 +1634,10 @@ public final class RescueService {
 
         @Override
         public void toolCallRequested(ToolCall call) {
+            // The step's assistant message (text + tool calls) is already in
+            // the history at this point; the live partial copy is no longer
+            // needed for snapshots.
+            session.clearLiveStep();
             JsonObject o = event("tool_call", "name", call.name());
             o.addProperty("id", call.id());
             o.addProperty("arguments", call.argumentsJson());
@@ -1635,6 +1684,9 @@ public final class RescueService {
         @Override
         public void turnFinished(@Nullable Long inputTokens, @Nullable Long outputTokens,
                                  String stopReason) {
+            // The final assistant message is committed to history before
+            // turnFinished is emitted; clear the snapshot-only partial text.
+            session.clearLiveStep();
             JsonObject o = event("turn_finished", "reason", stopReason);
             if (inputTokens != null) {
                 session.lastInputTokens = inputTokens;
@@ -2346,11 +2398,14 @@ public final class RescueService {
     /// Subscribes and, when requested, replays the current turn's events before
     /// adding the listener. Replay and registration share one lock so events
     /// emitted in between are neither missed nor ordered after newer ones.
-    public void subscribeWithReplay(String sessionId, java.util.function.Consumer<JsonObject> listener,
-                                    boolean replayCurrentTurn) {
-        RescueSession session = sessions.get(sessionId);
+    ///
+    /// @return whether the session exists (it is loaded from disk when it is
+    ///         not in memory yet)
+    public boolean subscribeWithReplay(String sessionId, java.util.function.Consumer<JsonObject> listener,
+                                       boolean replayCurrentTurn) {
+        RescueSession session = resolveSession(sessionId);
         if (session == null) {
-            return;
+            return false;
         }
         synchronized (session.eventLock) {
             if (replayCurrentTurn) {
@@ -2363,6 +2418,54 @@ public final class RescueService {
             }
             session.subscribers.add(listener);
         }
+        return true;
+    }
+
+    /// Subscribes a listener and atomically sends it a full session snapshot
+    /// before any live event.
+    ///
+    /// The snapshot (`type: "snapshot"`, otherwise the same shape as the
+    /// `GET /sessions/{id}` body) is built and queued under the session's
+    /// event lock together with the listener registration, so a client that
+    /// reconnects mid-turn — after its SSE connection died on a mobile network
+    /// or a sleeping laptop — receives the completed history, pending
+    /// approvals/questions/plans and the partial thinking/text of the call
+    /// currently streaming, with no gap and no duplicated event. The listener
+    /// is expected to enqueue rather than block (the SSE servlet does), so no
+    /// network I/O happens while the lock is held.
+    ///
+    /// @return whether the session exists (it is loaded from disk when it is
+    ///         not in memory yet)
+    public boolean subscribeWithSnapshot(String sessionId,
+                                         java.util.function.Consumer<JsonObject> listener) {
+        RescueSession session = resolveSession(sessionId);
+        if (session == null) {
+            return false;
+        }
+        synchronized (session.eventLock) {
+            JsonObject snapshot = sessionBootstrap(session);
+            snapshot.addProperty("type", "snapshot");
+            try {
+                listener.accept(snapshot);
+            } catch (RuntimeException ignored) {
+            }
+            session.subscribers.add(listener);
+        }
+        return true;
+    }
+
+    /// The in-memory session, loading it from disk when needed; `null` when no
+    /// such session exists.
+    private @Nullable RescueSession resolveSession(String sessionId) {
+        RescueSession session = sessions.get(sessionId);
+        if (session != null) {
+            session.lastAccessAt = System.currentTimeMillis();
+            return session;
+        }
+        if (openSession(sessionId) == null) {
+            return null;
+        }
+        return sessions.get(sessionId);
     }
 
     /// Removes a listener.
