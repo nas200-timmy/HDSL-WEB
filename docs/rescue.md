@@ -83,13 +83,35 @@ Node/Python/git、网络受限到连不上外网时，只要面板 JVM 还活着
 - `WebSearch`（`query` 必填，可选 `count` 1–10、`provider`）：**复用面板「聊天设置 → 联网搜索」那一套**——同一批服务商（博查 / DeepSeek / 智谱 / Tavily / Brave / Exa）、同一份按服务商保存的 key、DeepSeek 可回落面板 DeepSeek 账户、同一个 1 小时结果缓存与同一份结果格式（`query` / `provider` / `retrievedAt` / `items[{id,index,title,url,site,publishedDate,text}]`，并标注为不可信外部资料）。每次调用都重读聊天设置，改设置/换 key 无需重启；未配置 key 或所选服务商缺 key 时报可操作的错误（指出「聊天设置 → 联网搜索」和已配置的服务商），不重试；空结果会提示换更具体的关键词。面板没有聊天存储（裸部署 / 测试）时不注册该工具。
 - `FetchURL`（`url` 必填，纯 Java、无 key、独立 TUI 也能用）：只接受完整 http(s) URL；最多跟 10 跳重定向（逐跳校验协议）；**总超时 30 秒**（连超时 + 重定向 + 正文读取，超时看门狗会关掉卡住的流）；正文上限 5 MB；HTML 页面提取正文（保留标题，去掉 script/style/noscript/nav/footer/aside/form 等与标签，解码实体，优先 `<main>`/`<article>`/`<body>`，保留列表项与段落换行），纯文本 / Markdown / JSON / XML 原样透传；结果开头注明是「提取正文」还是「完整响应原文」、HTTP 状态、最终 URL（有重定向时写明 from）、Content-Type，并提醒引用与「不可信外部资料」；超过 12000 字符截断并注明总长度；对只靠 JavaScript 渲染的空页面、非文本内容类型、4xx/5xx、无效 URL 给出可操作的报错。
   `FetchURL` 不带目标站点登录态：需要登录的页面只会返回登录页/落地页或错误，遇到时按「登录墙」处理（用带凭据的 CLI/接口），不要当答案。
+- `http_request`（纯 Java、类 curl，无 curl 二进制也能用）：`method`（GET/HEAD/OPTIONS/POST/PUT/PATCH/DELETE）、`url`（仅 http/https）、`headers`（对象）、`body`、`timeoutSeconds`（默认 30，最大 300）、`followRedirects`（默认 false）、`insecureTls`（默认 false；仅 `-k` 等价语义）。返回 JSON：`status` / `url` / `finalUrl` / `elapsedMs` / `truncated` / `headers` / `body`（经 `UntrustedContent` 净化，超 20000 字符截断）/ `meta{panelTokenAttached,untrusted}`。GET/HEAD/OPTIONS 只读放行（Plan 模式也允许），其余方法按修改动作走审批门（`ask` 弹卡，`auto_edit`/`yolo` 自动）并写审计。**面板 token 只对面板本机回环 API 基址自动附带**：当会话持有面板 API token（见下方「授权卡片」）时，只有请求的 scheme/host/port 与运行时上下文给出的 `panelApiBase` 完全一致且路径在其前缀下，才加 `Authorization: Bearer <token>`；其他任何主机（包括同机不同端口、外部域名）永不附带。token 原文不进入模型上下文、不出现在工具结果里。
 - **网页内容净化（`UntrustedContent`）**：`WebSearch` 的标题/摘要/站点名与 `FetchURL` 的正文在进入上下文前统一清理——整段去掉 ANSI 转义（CSI/OSC，`ESC[31m` 这种不会留下 `[31m`）、NUL 等 C0/C1 控制字符（ESC/ANSI 会让终端与页面花屏）、DEL、零宽字符、bidi 嵌入/覆盖/隔离字符（`U+202A–202E`、`U+2066–2069`）、孤立代理项（换成 `U+FFFD`），`\r\n`/`\r` 归一为 `\n`，NBSP 转空格，`U+2028/2029` 转换行；并把伪工具调用标记去势（`<|DSML|…>` → `< |DSML|…>`，`<search>`/`</search>` → `< search>`/`< /search>`），保证引用网页原文时不会被误认成工具调用；普通文本（`<tag>`、`a < b`、`x > y`）不动。模型流（`OpenAiClient`/`AnthropicClient`）的文本与思考增量也过同一套清理（每个 delta 清洗，代理对/CRLF 被拆在相邻 delta 时先扣住半个字符再发，不会把 emoji 拆坏或把 `\r\n` 变成两个换行）。
 - **`<search>` 伪工具调用恢复（对齐聊天 0.6.102 的教训）**：模型可能把搜索写成 `<search><query>…</query></search>`（也接受 `search_web`/`websearch` 标签与 DSML 里 `search_web`/`web_search`/`websearch` 的别名，映射到声明的 `WebSearch`）。**只有真正解析出非空 `<query>` 时才当成调用**并从正文剥掉匹配块；仅仅在正文里提到 `<search>`（没有可解析的 `<query>`）时原文一字不动，绝不再出现 0.6.102「从 `<search` 起把后面整段回答截掉」的问题。流式期间只扣住仍可能是调用的开头（`<`…`<search…>` 前缀、`<search …>` 后紧跟空白或 `<query` 的块、以及 DSML 起始标记），开标签后不是 `<query` 时立刻放行，未闭合块最多扣 2000 字符后放行，流末凡是没被识别成调用的扣留文本一律按正文补发，任何情况下不丢字。
 **版本管理（优先系统 git，回退面板内置 JGit）**：`Git` 工具每次调用先探测 PATH（与 `Bash` 同一 PATH）与常见安装位置有没有可运行的 `git`（`git --version` 能跑通，结果缓存 30 秒）：有就用系统 `git`（经与 `Bash` 相同的降权子进程边界，`--no-pager`、`safe.directory=<仓库>`、`core.quotepath=false`，`GIT_TERMINAL_PROMPT=0`、SSH `BatchMode=yes`，60 秒超时并杀进程树），**没有才回退到面板内置的纯 Java JGit**（`jgit-core`，进程内、不启动子进程，极端环境/裁剪容器/BusyBox 仍可提交与推送）。`backend=auto|system|jgit` 可强制后端（`system` 找不到就报错，不悄悄降级）；每条结果末尾带 `[backend: system git 2.47.3 (/usr/bin/git)]` 或 `[backend: JGit …]`，`action=which` 单独报告两个后端与本次会用哪个。`action=status|diff|log|branch|init|add|commit|checkout|reset|push|which`：`status`/`diff`/`log`/`which` 与不带 `name` 的 `branch` 只读（即使 `ask` 模式也直接放行），`add`/`commit`（`message` 必填，`add_all=true` 等价 `git add -A`，`author_name`/`author_email` 缺省读仓库配置，两者都没有时给出可操作的报错）/`branch name=…`/`init` 属于修改类，`ask` 模式里修改类动作逐个审批；`auto_edit`（必要时询问）与 `yolo` 下 `checkout`/`reset`/`push` 直接执行（kimi code 的 Ask When Needed 只对内置危险命令列表询问，git 不在其中；`.git` 控制路径访问仍会询问）；计划模式只允许只读 Git 动作；仓库必须位于工作区内（`path` 只是工作区内的仓库或路径），任何 Git 动作显式点名敏感路径（`diff`/`log` 会读内容、`add` 会提交）都与 `Read`/`Bash` 一样硬阻断；`push` 只支持本地路径/`file://` 或免密 https 远端（永不弹凭据，认证远端直接报错说明）；JGit 以进程内 root 写入的 `.git` 文件会自动交还给 agent uid，避免下一次子进程 `git` 写不进去。
 
 **面板诊断（只读，默认放行）**：`panel_status`、`panel_self_check`、`panel_config_show`、`panel_audit_log`、`panel_logs`、`panel_diagnose_instance`、`panel_instances_list`、`panel_accounts_list`、`panel_models_list`、`panel_transcode_status`、`panel_node_status`、`panel_mc_status`。`panel_instances_list` 默认每项只给 id/路径与 instance.json 的少量字段（`filter` 按 id/名称过滤，`verbose=true` 才带原始 meta）；`panel_logs source=panel` 取最新的面板进程 `.log`（审计用的 `audit-*.jsonl` 由 `panel_audit_log` 读）。
 
-**实例管理（需开发者授权）**：`panel_instance_action`（stop / repair 目录属主）、`panel_transcode_action`、`panel_mc_action`。
+**实例管理（B：进程内管理，需开发者密码全权限授权）**：`panel_instance_action` 支持 brand / dsh / zcode 三类实例的
+`status`（只读、免 scope、任何模式放行）、`start` / `launch`、`stop`、`restart`、`repair`（目录属主移交）——在面板进程内直接调用
+`BrandRuntime` / `InstanceRuntime` / `ZcodeRuntime` 等运行时对象，不经 HTTP、不需要任何 cookie/token（所以也绕过了 HTTP 自杀闸；
+启停实例以本工具为准）。`start`/`stop`/`restart`/`repair` 需要 `instances:manage` scope（开发者密码全权限授权，30 分钟），并走权限门
+（`ask` 弹审批卡、`auto_edit`/`yolo` 自动）与审计；`start` 对 brand/zcode 会等待就绪并返回状态，对 dsh 返回 `state=starting`。
+另有 `panel_transcode_action`、`panel_mc_action`。
+
+**授权卡片（`/rescue` 设置与授权、左下角状态入口或管理页的开发者授权入口）**：
+- **① 全权限授权（开发者密码，30 分钟）**：验证通过后授予 rescue 会话 `instances:manage` / `mc:admin` / `transcode` /
+  `root:system` scope（B 及 pkg/root_file），同时为当前面板会话完成开发者提权（与设置页提权同一 `DeveloperElevation` 窗口），
+  并**自动附带一张全功能面板 API token**（C：`AgentScopes.KNOWN` 全部 12 类 scope，`MintedBy.SESSION`，内部转入会话内存，不回传前端、
+  不进入模型上下文）。`GET /api/rescue/sessions/{id}` 与运行时上下文只显示 scope 与剩余时间。
+- **② 部分授权（只面板 API C，细粒度 scope）**：沿用面板原有规则——`/api/developer/agent-auth` 的语义不改：
+  开发者守卫必须为 `instance`/`all`（否则 `agent_password_not_applicable`），且必须存在人类开发者提权窗口（`latestHumanExpiry() != null`，
+  否则 `agent_password_not_elevated`）；rescue 弹窗里验证 **agent 密码**（`DeveloperAuth.openAgent`）通过后，上限取该密码在面板
+  「设置 → 开发者模式 → agent 访问」里配置的 `scopes()`，用户可勾选其子集，面板内部 `mintAgentToken(..., MintedBy.PASSWORD)`
+  签票并存入会话内存，token 不需要手工输入。也可在弹窗里**粘贴已有 token 或整段提示词**（解析 `Bearer <token>`，用
+  `agentGrant(token)` 校验有效性/提权窗口，然后存入会话）。撤销时吊销本次内部签发的 grant 并清空会话授权。
+  `http_request` 使用该 token 时仍受服务端 `AuthFilter` + `AgentScopes` 逐路由校验（没给的 scope 调就是 403）；
+  来自面板 JVM 自身的请求经 `PeerIdentity` 属于「身份不明」，同一张票对 stop/delete/terminal 等致命操作仍返回 409
+  `self_operation_refused`（实例启停请走 B 的 `panel_instance_action`）。
+- 授权状态在左下角显示为 `运行中 · 未授权 / 实例管理已授权 / 部分授权 / 全权限`，点击打开同一张授权大卡片。
 
 **系统环境修复（仅面板以 root 运行时注册；变更动作需 `root:system` 开发者授权；`HDSL_RESCUE_ROOT_TOOL=0/false/off/no` 可整体关闭）**：
 - `pkg`（系统包管理器抽象，`PackageManager` / `PackageTool`）：从 `/etc/os-release` 与 PATH（只信任 root 属主且组/其他不可写的目录，避免被 agent 可写目录里的假 `apt-get` 劫持）探测发行版与包管理器，支持 **apt**（Debian/Ubuntu）、**apk**（Alpine）、**dnf** / **yum**（Fedora/RHEL 系）、**zypper**（openSUSE/SLES）、**pacman**（Arch）。动作：`detect`（发行版/管理器/版本/源文件/可用镜像）、`search`（`query`）、`info` / `status` / `verify`（`packages` 必填，`verify` 另外可用 `binaries` 解析 PATH 顺序并运行 `--version`，报告被遮蔽的副本，如面板托管的 `/opt/node/bin/node` 与 apt 装的 `/usr/bin/node`）、`update`（刷新索引）、`install` / `remove`（`packages`，apt 索引为空时自动先 `update`；安装后自动执行 verify 并提示容器可写层限制）、`sources_list`、`sources_set_mirror`（`mirror` 主机名，如 `mirrors.tuna.tsinghua.edu.cn`；只改写源文件里的 URL 主机，保留协议/路径/选项，支持 deb822 `.sources`、`.list`、apk `repositories`、dnf/zypper `.repo` 的 `baseurl=`、pacman `mirrorlist` 的 `Server =`；改写前备份到 `<workspace>/.rescue/root-backups/`，随后执行 `update` 验证，失败自动还原）。包名/查询/二进制名一律校验（拒绝 `-` 开头、空白、shell 元字符、路径分隔符），命令全部固定 argv 不走 shell，子进程只带 PATH/HOME/代理/TLS 等最小环境并加 `LC_ALL=C`、`DEBIAN_FRONTEND=noninteractive` 等非交互变量；变更操作进程内串行加锁（避免 dpkg 锁冲突）；超时默认读 60 秒、写 300 秒（最大 900），超时杀进程树，输出保留头尾并截断。只读动作（`detect`/`search`/`info`/`status`/`verify`/`sources_list`）不需要 scope，任何模式放行。
@@ -110,8 +132,9 @@ Node/Python/git、网络受限到连不上外网时，只要面板 JVM 还活着
 - **审批四态**：`1 同意一次` / `2 本会话同类同意`（跨回合保持） / `3 拒绝` / `4 拒绝并说明理由`（理由回注模型）。
   「本会话同意」对 `Bash` 按命令里**所有**被调用的程序记（`cd x && grep f | head` 记为
   `grep+head`，`cd` 不参与），所以批准一次 `cd ... && grep` 不会顺带批准别的 `cd ... && ...`。
-- **开发者授权**：实例管理需输入开发者密码解锁（短期分域票据，15 分钟过期），一次解锁授予
-  `instances:manage`、`mc:admin`、`transcode` 与 `root:system`（面板以 root 运行时用于 `pkg` / `root_file` 的变更动作）。
+- **开发者授权**：实例管理需输入开发者密码完成全权限授权（30 分钟有效），一次解锁授予
+  `instances:manage`、`mc:admin`、`transcode` 与 `root:system`（面板以 root 运行时用于 `pkg` / `root_file` 的变更动作），
+  并自动附带全功能面板 API token（仅对面板回环基址由 `http_request` 附带）。
 - **生命线铁律（任何模式/授权不可绕过）**：
   - 面板自身进程不可杀（PID / `pkill java` / `hdsl-web.jar` 硬阻断）；
   - 正在运行的面板 jar 不可删除/覆盖（文件工具与 shell 写操作都拦截）；**读它**（`stat`、

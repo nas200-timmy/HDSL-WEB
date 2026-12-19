@@ -49,6 +49,7 @@ import { DiffView } from "../studio/DiffView";
 import {
   rescueApi,
   subscribeRescueStream,
+  type RescueAuthStatus,
   type RescueBootstrap,
   type RescueCheckpoint,
   type RescueEvent,
@@ -109,6 +110,7 @@ const TOOL_LABEL: Record<string, string> = {
   CompactContext: "压缩上下文",
   RecallContext: "检索压缩归档",
   Git: "Git 版本管理",
+  http_request: "HTTP 请求",
   pkg: "系统包管理",
   root_file: "Root 文件读写",
   panel_status: "面板状态",
@@ -130,6 +132,26 @@ const TOOL_LABEL: Record<string, string> = {
 };
 
 const labelOf = (name: string) => TOOL_LABEL[name] ?? name;
+
+const AGENT_SCOPE_LABEL: Record<string, string> = {
+  read: "读取面板",
+  mc: "Minecraft 服务器",
+  "mc-console": "MC 控制台",
+  system: "系统性能",
+  instances: "创建/删除实例",
+  config: "面板配置",
+  plugins: "安装插件",
+  transcode: "转码队列",
+  "transcode-raw": "转码原始文件",
+  "chat-read": "读取聊天",
+  "chat-write": "发送聊天",
+  "chat-search": "执行搜索",
+};
+
+function remainingMinutes(until: number | undefined): number {
+  if (!until || until <= 0) return 0;
+  return Math.max(0, Math.floor((until - Date.now()) / 60000));
+}
 
 const UNKNOWN_CAPS: ChatModelCapabilities = {
   vision: false,
@@ -353,6 +375,15 @@ export function RescueWorkbench() {
   const [elevatePassword, setElevatePassword] = useState("");
   const [elevateError, setElevateError] = useState<string | null>(null);
   const [elevateBusy, setElevateBusy] = useState(false);
+  const [agentPwStatus, setAgentPwStatus] = useState<{ set: boolean; applicable: boolean; scopes: string[] } | null>(null);
+  const [agentPassword, setAgentPassword] = useState("");
+  const [agentScopes, setAgentScopes] = useState<string[]>([]);
+  const [agentAuthBusy, setAgentAuthBusy] = useState(false);
+  const [agentAuthMsg, setAgentAuthMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [panelTokenText, setPanelTokenText] = useState("");
+  const [panelTokenBusy, setPanelTokenBusy] = useState(false);
+  const [panelTokenMsg, setPanelTokenMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [revokeBusy, setRevokeBusy] = useState(false);
   const [renameOpen, setRenameOpen] = useState(false);
   const [renameValue, setRenameValue] = useState("");
   const [deleteOpen, setDeleteOpen] = useState(false);
@@ -1272,18 +1303,50 @@ export function RescueWorkbench() {
     inputRef.current?.focus();
   };
 
+  const applyAuth = useCallback((auth?: RescueAuthStatus) => {
+    if (!auth) return;
+    setCurrent((c) => (c ? {
+      ...c,
+      auth,
+      elevated: auth.developerElevated,
+      elevatedUntil: auth.developerUntil,
+    } : c));
+  }, []);
+
+  const openAuthModal = useCallback(() => {
+    setElevatePassword("");
+    setElevateError(null);
+    setAgentPassword("");
+    setAgentAuthMsg(null);
+    setPanelTokenText("");
+    setPanelTokenMsg(null);
+    setElevateOpen(true);
+    void api.agentPassword().then((st) => {
+      const scopes = st.scopes ?? [];
+      setAgentPwStatus({ set: !!st.set, applicable: !!st.applicable, scopes });
+      setAgentScopes(scopes);
+    }).catch(() => setAgentPwStatus(null));
+  }, []);
+
   const doElevate = async () => {
     if (!elevatePassword || elevateBusy) return;
+    const cur = currentRef.current;
+    if (!cur) {
+      setElevateError("请先打开或新建一个会话");
+      return;
+    }
     setElevateBusy(true);
     setElevateError(null);
     try {
       await api.elevateDeveloper(elevatePassword);
-      if (currentRef.current) {
-        try { await rescueApi.elevate(currentRef.current.id, elevatePassword); } catch { /* optional */ }
+      const resp = await rescueApi.elevate(cur.id, elevatePassword);
+      if (resp.elevated === false) {
+        setElevateError(resp.error ?? "验证失败");
+        return;
       }
+      applyAuth(resp.auth);
       setElevatePassword("");
-      setElevateOpen(false);
-      setSettingsOpen(false);
+      setAgentAuthMsg({ ok: true, text: "已完成全权限授权：实例管理 B 与开发者提权已解锁，并附带全功能面板 API token（30 分钟）" });
       setError(null);
     } catch (e) {
       setElevateError(e instanceof Error ? e.message : "验证失败");
@@ -1291,6 +1354,77 @@ export function RescueWorkbench() {
       setElevateBusy(false);
     }
   };
+
+  const doAgentAuth = async () => {
+    const cur = currentRef.current;
+    if (!cur || !agentPassword || agentScopes.length === 0 || agentAuthBusy) return;
+    setAgentAuthBusy(true);
+    setAgentAuthMsg(null);
+    try {
+      const resp = await rescueApi.agentAuth(cur.id, agentPassword, agentScopes);
+      if (resp.ok === false) {
+        setAgentAuthMsg({ ok: false, text: resp.error ?? "agent 授权失败" });
+        return;
+      }
+      setAgentPassword("");
+      applyAuth(resp.auth);
+      setAgentAuthMsg({
+        ok: true,
+        text: `已生成并启用细粒度面板 API token（scope: ${(resp.scopes ?? []).join(", ")}，剩余 ${remainingMinutes(resp.expiresAt)} 分钟）`,
+      });
+    } catch (e) {
+      setAgentAuthMsg({ ok: false, text: e instanceof Error ? e.message : "agent 授权失败" });
+    } finally {
+      setAgentAuthBusy(false);
+    }
+  };
+
+  const doSetPanelToken = async () => {
+    const cur = currentRef.current;
+    if (!cur || !panelTokenText.trim() || panelTokenBusy) return;
+    setPanelTokenBusy(true);
+    setPanelTokenMsg(null);
+    try {
+      const resp = await rescueApi.setPanelToken(cur.id, panelTokenText);
+      if (resp.ok === false) {
+        setPanelTokenMsg({ ok: false, text: resp.error ?? "token 无效" });
+        return;
+      }
+      setPanelTokenText("");
+      applyAuth(resp.auth);
+      setPanelTokenMsg({
+        ok: true,
+        text: `已解析并启用 token（scope: ${(resp.scopes ?? []).join(", ")}，剩余 ${remainingMinutes(resp.expiresAt)} 分钟）`,
+      });
+    } catch (e) {
+      setPanelTokenMsg({ ok: false, text: e instanceof Error ? e.message : "token 解析失败" });
+    } finally {
+      setPanelTokenBusy(false);
+    }
+  };
+
+  const doRevokeAuth = async () => {
+    const cur = currentRef.current;
+    if (!cur || revokeBusy) return;
+    setRevokeBusy(true);
+    setAgentAuthMsg(null);
+    setPanelTokenMsg(null);
+    try {
+      const resp = await rescueApi.revokeAuth(cur.id);
+      applyAuth(resp.auth);
+      setAgentAuthMsg({ ok: true, text: "已撤销本会话的 B 授权与 C token" });
+    } catch (e) {
+      setAgentAuthMsg({ ok: false, text: e instanceof Error ? e.message : "撤销失败" });
+    } finally {
+      setRevokeBusy(false);
+    }
+  };
+
+  const auth = current?.auth;
+  let authBadge = "未授权";
+  if (auth?.developerElevated && auth?.panelToken?.configured) authBadge = "全权限";
+  else if (auth?.developerElevated) authBadge = "实例管理已授权";
+  else if (auth?.panelToken?.configured) authBadge = "部分授权";
 
   const modelGroups = useMemo<ModelGroup[]>(() => {
     return (bootstrap?.connections ?? []).map((c) => {
@@ -1494,9 +1628,13 @@ export function RescueWorkbench() {
                   ))}
                 </div>
                 <div className="studio-secondary-foot rescue-side-foot">
-                  <span className={`rw-tag ${status?.running ? "on" : ""}`}>
-                    {status?.running ? "运行中" : "已停止"}
-                  </span>
+                  <button
+                    className={`rw-tag ${status?.running ? "on" : ""}`}
+                    title="点击打开授权卡片（全权限 B / 部分授权 C）"
+                    onClick={() => (currentRef.current ? openAuthModal() : openSettings("settings"))}
+                  >
+                    {status?.running ? "运行中" : "已停止"} · {authBadge}
+                  </button>
                   <button className="chat-foot-btn ripple-host" onClick={() => openSettings("settings")}>
                     <SettingsIcon size={15} /> 设置与授权
                   </button>
@@ -2079,9 +2217,9 @@ export function RescueWorkbench() {
                   {error.includes("developer_elevation_required") && (
                     <button
                       className="btn btn-outline"
-                      onClick={() => { setElevatePassword(""); setElevateError(null); setElevateOpen(true); }}
+                      onClick={() => openAuthModal()}
                     >
-                      提权
+                      授权
                     </button>
                   )}
                   <button className="rw-icon-btn" onClick={() => setError(null)}>
@@ -2308,13 +2446,20 @@ export function RescueWorkbench() {
             </div>
           ) : (
             <div className="rw-settings">
-              <p>开发者授权（15 分钟有效）解锁实例管理与面板功能工具；密码只提交给面板验证，不进入模型上下文。</p>
-              <button
-                className="btn btn-raised"
-                onClick={() => { setElevatePassword(""); setElevateError(null); setElevateOpen(true); }}
-              >
-                输入开发者密码提权
-              </button>
+              <p>
+                授权卡片（30 分钟有效）分为两块：<b>全权限授权</b>（开发者密码）解锁实例管理 B、面板开发者提权
+                与 pkg/root_file，并自动附带全功能面板 API token；<b>部分授权</b>（agent 密码或粘贴 token）
+                只授予面板 API 的细粒度 scope。密码只提交面板验证，token 不进入模型上下文，模型不可见。
+              </p>
+              <button className="btn btn-raised" onClick={() => openAuthModal()}>打开授权卡片</button>
+              <p style={{ marginTop: 8 }}>
+                当前状态：B {auth?.developerElevated
+                  ? `已授权（${auth.developerScopes.join(", ") || "instances:manage"}，剩余 ${remainingMinutes(auth.developerUntil)} 分钟）`
+                  : "未授权"}
+                ；C {auth?.panelToken?.configured
+                  ? `已配置 token（${(auth.panelToken.scopes ?? []).join(", ")}，剩余 ${remainingMinutes(auth.panelToken.expiresAt)} 分钟）`
+                  : "未配置"}
+              </p>
               <hr />
               <p>工作区：<span className="rw-mono">{current?.workspace ?? status?.workspace ?? "—"}</span></p>
               <p>
@@ -2417,30 +2562,143 @@ export function RescueWorkbench() {
         </div>
       </RwModal>
 
-      <RwModal open={elevateOpen} title="开发者授权" onClose={() => setElevateOpen(false)}>
-        <div className="rw-form">
+      <RwModal open={elevateOpen} title="授权" onClose={() => setElevateOpen(false)} wide>
+        <div className="rw-form" style={{ gap: 14 }}>
           <div className="rw-empty-small" style={{ padding: 0 }}>
-            解锁面板实例管理 scope 与开发者守卫，15 分钟有效；密码仅提交面板验证。
+            当前状态 — B 实例管理：{auth?.developerElevated
+              ? `已授权（scope: ${auth.developerScopes.join(", ") || "instances:manage"}，剩余 ${remainingMinutes(auth.developerUntil)} 分钟）`
+              : "未授权"}
+            ；C 面板 API：{auth?.panelToken?.configured
+              ? `已配置 token（scope: ${(auth.panelToken.scopes ?? []).join(", ")}，剩余 ${remainingMinutes(auth.panelToken.expiresAt)} 分钟）`
+              : "未配置"}
+            {auth?.panelApiBase ? `；API 基址：${auth.panelApiBase}` : ""}
           </div>
-          <input
-            className="input"
-            type="password"
-            autoFocus
-            placeholder="开发者密码"
-            value={elevatePassword}
-            onChange={(e) => setElevatePassword(e.target.value)}
-            onKeyDown={(e) => { if (e.key === "Enter") void doElevate(); }}
-          />
-          {elevateError && <div className="rw-form-warn" style={{ color: "var(--monet-error)" }}>{elevateError}</div>}
+          <hr />
+
+          <div>
+            <div style={{ fontWeight: 600, marginBottom: 4 }}>① 全权限授权（开发者密码，30 分钟）</div>
+            <div className="rw-empty-small" style={{ padding: 0, marginBottom: 8 }}>
+              解锁 B：panel_instance_action（brand/dsh/zcode 的 start/stop/restart/repair）、panel_mc_action、
+              panel_transcode_action 与 pkg/root_file 的 root:system；同时为当前面板会话完成开发者提权，
+              并自动附带一张全功能面板 API token（C：http_request 可调用全部 /api/*，仍受服务端 scope 与自杀闸限制）。
+              密码仅提交面板验证，token 不进入模型上下文。
+            </div>
+            <input
+              className="input"
+              type="password"
+              autoFocus
+              placeholder="开发者密码"
+              value={elevatePassword}
+              onChange={(e) => setElevatePassword(e.target.value)}
+              onKeyDown={(e) => { if (e.key === "Enter") void doElevate(); }}
+            />
+            {elevateError && <div className="rw-form-warn" style={{ color: "var(--monet-error)" }}>{elevateError}</div>}
+            <div className="rw-form-actions">
+              <button
+                className="btn btn-raised"
+                disabled={!elevatePassword || elevateBusy}
+                onClick={() => void doElevate()}
+              >
+                {elevateBusy ? "验证中…" : "全权限解锁"}
+              </button>
+            </div>
+          </div>
+          <hr />
+
+          <div>
+            <div style={{ fontWeight: 600, marginBottom: 4 }}>② 部分授权（仅面板 API · 细粒度 scope）</div>
+            <div className="rw-empty-small" style={{ padding: 0, marginBottom: 8 }}>
+              agent 密码沿用面板原有规则：开发者守卫需为 instance/all，且必须已有开发者提权窗口（先完成上方全权限授权）；
+              可授予范围被面板「设置 → 开发者模式 → agent 访问」里的 agent 密码配置锁死，只能勾选其子集。
+              勾选后由面板内部签发 token 并保存到本会话，无需手工输入 token。
+            </div>
+            {agentPwStatus && !agentPwStatus.applicable && (
+              <div className="rw-form-warn">
+                当前开发者守卫档位未开启到 instance/all，agent 密码不可用（保持与其他 agent 一致）。
+              </div>
+            )}
+            {agentPwStatus && agentPwStatus.applicable && !agentPwStatus.set && (
+              <div className="rw-form-warn">
+                尚未设置 agent 密码：请先到面板「设置 → 开发者模式 → agent 访问」设置密码与可授予范围。
+              </div>
+            )}
+            {agentPwStatus?.set && agentPwStatus.applicable && (
+              <>
+                <input
+                  className="input"
+                  type="password"
+                  placeholder="agent 密码"
+                  value={agentPassword}
+                  onChange={(e) => setAgentPassword(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === "Enter") void doAgentAuth(); }}
+                />
+                <div style={{ display: "flex", flexWrap: "wrap", gap: "6px 14px", margin: "8px 0" }}>
+                  {agentPwStatus.scopes.map((scope) => (
+                    <label key={scope} style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 12 }}>
+                      <input
+                        type="checkbox"
+                        checked={agentScopes.includes(scope)}
+                        onChange={(e) => {
+                          setAgentScopes((prev) => e.target.checked
+                            ? [...prev, scope]
+                            : prev.filter((s) => s !== scope));
+                        }}
+                      />
+                      {AGENT_SCOPE_LABEL[scope] ?? scope}
+                      <span className="rw-mono" style={{ opacity: 0.6 }}>{scope}</span>
+                    </label>
+                  ))}
+                </div>
+                <div className="rw-form-actions">
+                  <button
+                    className="btn btn-raised"
+                    disabled={!agentPassword || agentScopes.length === 0 || agentAuthBusy}
+                    onClick={() => void doAgentAuth()}
+                  >
+                    {agentAuthBusy ? "生成中…" : "生成并启用细粒度 token"}
+                  </button>
+                </div>
+              </>
+            )}
+            {agentAuthMsg && (
+              <div className="rw-form-warn" style={{ color: agentAuthMsg.ok ? "var(--monet-primary)" : "var(--monet-error)" }}>
+                {agentAuthMsg.text}
+              </div>
+            )}
+
+            <div style={{ marginTop: 12, marginBottom: 4 }}>或粘贴已有 token / 面板复制过来的整段提示词：</div>
+            <textarea
+              className="input"
+              rows={2}
+              placeholder="Authorization: Bearer <token> 或整段提示词"
+              value={panelTokenText}
+              onChange={(e) => setPanelTokenText(e.target.value)}
+            />
+            <div className="rw-form-actions">
+              <button
+                className="btn btn-outline"
+                disabled={!panelTokenText.trim() || panelTokenBusy}
+                onClick={() => void doSetPanelToken()}
+              >
+                {panelTokenBusy ? "解析中…" : "解析并启用 token"}
+              </button>
+            </div>
+            {panelTokenMsg && (
+              <div className="rw-form-warn" style={{ color: panelTokenMsg.ok ? "var(--monet-primary)" : "var(--monet-error)" }}>
+                {panelTokenMsg.text}
+              </div>
+            )}
+          </div>
+          <hr />
           <div className="rw-form-actions">
-            <button className="btn btn-text" onClick={() => setElevateOpen(false)}>取消</button>
             <button
-              className="btn btn-raised"
-              disabled={!elevatePassword || elevateBusy}
-              onClick={() => void doElevate()}
+              className="btn btn-text"
+              disabled={!current || revokeBusy}
+              onClick={() => void doRevokeAuth()}
             >
-              {elevateBusy ? "验证中…" : "解锁"}
+              {revokeBusy ? "撤销中…" : "撤销本会话全部授权"}
             </button>
+            <button className="btn btn-raised" onClick={() => setElevateOpen(false)}>关闭</button>
           </div>
         </div>
       </RwModal>

@@ -454,6 +454,24 @@ public final class AgentLoop {
                                     + "write the plan to .rescue/plan.md and call ExitPlanMode\"}",
                             true);
                 }
+            } else if ("http_request".equals(tool.name())) {
+                String method = args.has("method") && args.get("method").isJsonPrimitive()
+                        ? args.get("method").getAsString().trim().toUpperCase(java.util.Locale.ROOT) : "";
+                if (!(method.equals("GET") || method.equals("HEAD") || method.equals("OPTIONS"))) {
+                    events.toolRejected(call.id(), call.name(), "Plan 模式下只允许只读 HTTP 请求");
+                    return Message.toolResult(call.id(), call.name(),
+                            "{\"error\":\"plan_mode\",\"message\":\"plan mode only allows GET/HEAD/OPTIONS http_request calls\"}",
+                            true);
+                }
+            } else if ("panel_instance_action".equals(tool.name())) {
+                String action = args.has("action") && args.get("action").isJsonPrimitive()
+                        ? args.get("action").getAsString().trim() : "";
+                if (!"status".equalsIgnoreCase(action)) {
+                    events.toolRejected(call.id(), call.name(), "Plan 模式下只允许查看实例状态");
+                    return Message.toolResult(call.id(), call.name(),
+                            "{\"error\":\"plan_mode\",\"message\":\"plan mode only allows panel_instance_action action=status\"}",
+                            true);
+                }
             } else if (tool.mutates()) {
                 events.toolRejected(call.id(), call.name(), "Plan 模式下不允许修改操作");
                 return Message.toolResult(call.id(), call.name(),

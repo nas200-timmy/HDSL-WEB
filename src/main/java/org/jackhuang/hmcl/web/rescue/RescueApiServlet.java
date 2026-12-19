@@ -319,8 +319,27 @@ public final class RescueApiServlet extends HttpServlet {
                         send(resp, out);
                     }
                     case "elevate" -> {
-                        send(resp, service.elevate(id, require(body, "password")));
+                        send(resp, service.elevate(id, require(body, "password"), keyOf(req)));
                     }
+                    case "agent-auth" -> {
+                        List<String> scopes = new ArrayList<>();
+                        if (body.has("scopes") && body.get("scopes").isJsonArray()) {
+                            for (var el : body.getAsJsonArray("scopes")) {
+                                if (el.isJsonPrimitive()) {
+                                    scopes.add(el.getAsString());
+                                }
+                            }
+                        }
+                        send(resp, service.agentAuth(id, require(body, "password"), scopes));
+                    }
+                    case "panel-token" -> {
+                        String text = str(body, "text");
+                        if (text == null || text.isBlank()) {
+                            text = str(body, "token");
+                        }
+                        send(resp, service.setPanelToken(id, text));
+                    }
+                    case "revoke-auth" -> send(resp, service.revokeAuth(id));
                     default -> error(resp, HttpServletResponse.SC_NOT_FOUND, "unknown action: " + action);
                 }
                 return;

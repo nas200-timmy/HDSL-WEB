@@ -440,4 +440,33 @@ class PermissionGateTest {
         // Writing elsewhere is still allowed.
         assertEquals(Decision.ALLOW, yolo.decide(rootFile, args("action", "write", "path", dir.resolve("other.conf").toString())));
     }
+
+    @Test
+    void httpRequestIsReadOnlyForGetHeadOptionsAndMutatingForWrites() {
+        Tool http = stub("http_request", true);
+        PermissionGate ask = new PermissionGate(PermissionMode.ASK, Set.of(), null, 0, workspace);
+        assertEquals(Decision.ALLOW, ask.decide(http, args("method", "GET", "url", "http://127.0.0.1:3080/api/health")));
+        assertEquals(Decision.ALLOW, ask.decide(http, args("method", "HEAD", "url", "http://127.0.0.1:3080/api/health")));
+        assertEquals(Decision.ALLOW, ask.decide(http, args("method", "OPTIONS", "url", "http://127.0.0.1:3080/api/health")));
+        assertEquals(Decision.ASK, ask.decide(http, args("method", "POST", "url", "http://127.0.0.1:3080/api/instances/x/stop")));
+        assertEquals(Decision.ASK, ask.decide(http, args("method", "DELETE", "url", "http://127.0.0.1:3080/api/x")));
+        // No developer scope is required for http_request itself: the panel's
+        // own scope filter still checks the bearer token server-side.
+        assertEquals(Decision.ALLOW, new PermissionGate(PermissionMode.YOLO, Set.of(), null, 0, workspace)
+                .decide(http, args("method", "POST", "url", "https://example.com/api")));
+    }
+
+    @Test
+    void instanceStatusIsReadOnlyWithoutScopeButOtherActionsNeedInstancesManage() {
+        Tool action = stub("panel_instance_action", true);
+        PermissionGate ask = new PermissionGate(PermissionMode.ASK, Set.of(), null, 0, workspace);
+        assertEquals(Decision.ALLOW, ask.decide(action, args("action", "status", "id", "abc")));
+        // start/stop are refused without the instances:manage scope in every mode.
+        PermissionGate yolo = new PermissionGate(PermissionMode.YOLO, Set.of(), null, 0, workspace);
+        assertEquals(Decision.DENY, yolo.decide(action, args("action", "start", "id", "abc")));
+        assertEquals(Decision.DENY, yolo.decide(action, args("action", "stop", "id", "abc")));
+        PermissionGate elevated = new PermissionGate(PermissionMode.ASK, Set.of("instances:manage"), null, 0, workspace);
+        assertEquals(Decision.ASK, elevated.decide(action, args("action", "start", "id", "abc")));
+        assertEquals(Decision.ASK, elevated.decide(action, args("action", "stop", "id", "abc")));
+    }
 }

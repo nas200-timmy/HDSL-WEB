@@ -60,6 +60,9 @@ export interface RescueSession {
   liveText?: string;
   elevated: boolean;
   elevatedUntil: number;
+  /** B（实例管理 scope）与 C（面板 API token）的授权状态；token 原文永不下发。 */
+  auth?: RescueAuthStatus;
+  panelApiBase?: string;
   history: RescueHistoryMessage[];
   pendingApproval?: RescueEvent;
   todos?: { title: string; status: string }[];
@@ -68,6 +71,27 @@ export interface RescueSession {
   tasks?: { id: string; command: string; status: string; exitCode: number; startedAt: number; finishedAt: number }[];
   pendingQuestion?: RescueEvent;
   pendingPlan?: RescueEvent;
+}
+
+export interface RescueAuthStatus {
+  developerElevated: boolean;
+  developerUntil: number;
+  developerScopes: string[];
+  panelToken: {
+    configured: boolean;
+    scopes?: string[];
+    expiresAt?: number;
+  };
+  panelApiBase?: string;
+}
+
+export interface RescueAuthResult {
+  ok?: boolean;
+  elevated?: boolean;
+  error?: string;
+  scopes?: string[];
+  expiresAt?: number;
+  auth?: RescueAuthStatus;
 }
 
 export interface RescueStatus {
@@ -296,9 +320,27 @@ export const rescueApi = {
   exportMd: (id: string) =>
     request<{ markdown: string }>(`/api/rescue/sessions/${encodeURIComponent(id)}/export`, jsonInit("POST", {})),
   elevate: (id: string, password: string) =>
-    request<{ elevated: boolean; until?: number; scopes?: string; error?: string }>(
+    request<RescueAuthResult & { until?: number; scopes?: string }>(
       `/api/rescue/sessions/${encodeURIComponent(id)}/elevate`,
       jsonInit("POST", { password }),
+    ),
+  /** 部分授权：用 agent 密码按面板设置里允许的上限生成细粒度 token（需已有开发者提权窗口）。 */
+  agentAuth: (id: string, password: string, scopes: string[]) =>
+    request<RescueAuthResult>(
+      `/api/rescue/sessions/${encodeURIComponent(id)}/agent-auth`,
+      jsonInit("POST", { password, scopes }),
+    ),
+  /** 粘贴已有 token（或设置页复制的整段提示词）解析并保存到会话。 */
+  setPanelToken: (id: string, text: string) =>
+    request<RescueAuthResult>(
+      `/api/rescue/sessions/${encodeURIComponent(id)}/panel-token`,
+      jsonInit("POST", { text }),
+    ),
+  /** 撤销本会话的 B scope 与 C token。 */
+  revokeAuth: (id: string) =>
+    request<RescueAuthResult>(
+      `/api/rescue/sessions/${encodeURIComponent(id)}/revoke-auth`,
+      jsonInit("POST", {}),
     ),
 };
 

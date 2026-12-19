@@ -231,6 +231,15 @@ public final class PermissionGate {
         if ("pkg".equals(tool.name()) || "root_file".equals(tool.name())) {
             return RootPolicy.isMutating(tool.name(), args);
         }
+        if ("http_request".equals(tool.name())) {
+            String method = stringArg(args, "method");
+            String m = method == null ? "" : method.trim().toUpperCase(Locale.ROOT);
+            return !(m.equals("GET") || m.equals("HEAD") || m.equals("OPTIONS"));
+        }
+        if ("panel_instance_action".equals(tool.name())) {
+            String action = stringArg(args, "action");
+            return action == null || !"status".equalsIgnoreCase(action.trim());
+        }
         return tool.mutates();
     }
 
@@ -581,7 +590,12 @@ public final class PermissionGate {
     /// installing packages or writing `/etc` needs `root:system`.
     private static @Nullable String requiredScope(Tool tool, JsonObject args) {
         return switch (tool.name()) {
-            case "panel_instance_action", "build_panel" -> "instances:manage";
+            case "panel_instance_action" -> {
+                String action = stringArg(args, "action");
+                yield action != null && "status".equalsIgnoreCase(action.trim())
+                        ? null : "instances:manage";
+            }
+            case "build_panel" -> "instances:manage";
             case "panel_mc_action" -> "mc:admin";
             case "panel_transcode_action" -> "transcode";
             case "pkg", "root_file" -> RootPolicy.isMutating(tool.name(), args)

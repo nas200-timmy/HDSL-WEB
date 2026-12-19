@@ -68,15 +68,22 @@ public final class RescueService {
     private static final Logger LOG = Logger.LOG;
     private static final Gson GSON = new GsonBuilder().disableHtmlEscaping().create();
 
-    /// How long a developer elevation stays valid, after which the session
-    /// falls back to its base scopes.
-    private static final long ELEVATION_TTL_MILLIS = 15 * 60 * 1000;
+    /// How long a developer elevation (and a token minted from it) stays valid
+    /// for this rescue session: thirty minutes, aligned with the panel's own
+    /// developer elevation window.
+    private static final long ELEVATION_TTL_MILLIS = 30 * 60 * 1000;
 
     private final ServerConfig config;
     private final SessionStore store;
     private final RescueAttachments attachments;
     private final @Nullable org.jackhuang.hmcl.web.chat.ChatStore chatStore;
     private final ToolRegistry extraTools;
+    /// The panel's elevation registry (same instance the developer routes use):
+    /// used for the panel session's human elevation and for minting/revoking
+    /// the agent token that `http_request` sends to the loopback API.
+    private final @Nullable org.jackhuang.hmcl.web.developer.DeveloperElevation developerElevation;
+    private final @Nullable java.util.function.IntSupplier panelPort;
+    private final @Nullable java.util.function.BooleanSupplier tlsActive;
     // A cached daemon pool rather than virtual threads: the panel jar compiles to
     // the Java 17 API, and a rescue turn blocks on SSE reads and approval waits,
     // which a platform thread carries just as well at one active turn per session.
@@ -109,8 +116,19 @@ public final class RescueService {
 
     public RescueService(ServerConfig config, ToolRegistry extraTools,
                          @Nullable org.jackhuang.hmcl.web.chat.ChatStore chatStore) {
+        this(config, extraTools, chatStore, null, null, null);
+    }
+
+    public RescueService(ServerConfig config, ToolRegistry extraTools,
+                         @Nullable org.jackhuang.hmcl.web.chat.ChatStore chatStore,
+                         @Nullable org.jackhuang.hmcl.web.developer.DeveloperElevation developerElevation,
+                         @Nullable java.util.function.IntSupplier panelPort,
+                         @Nullable java.util.function.BooleanSupplier tlsActive) {
         this.config = config;
         this.chatStore = chatStore;
+        this.developerElevation = developerElevation;
+        this.panelPort = panelPort;
+        this.tlsActive = tlsActive;
         this.store = new SessionStore(config.dataDir.resolve("rescue").resolve("sessions"));
         this.attachments = new RescueAttachments(config.dataDir);
         this.extraTools = extraTools == null ? new ToolRegistry() : extraTools;
@@ -315,6 +333,14 @@ public final class RescueService {
         // subscriber list while new subscribers attach to the new one.
         volatile Set<String> elevatedScopes;
         volatile long elevatedUntil;
+        // Panel API (C) bearer token for this session: minted internally from
+        // the developer card or the agent-password card, or parsed from a pasted
+        // token. Held in memory only and never serialized into the JSONL or
+        // shown to the model.
+        volatile String panelToken;
+        volatile String panelTokenGrantId;
+        volatile Set<String> panelTokenScopes = Set.of();
+        volatile long panelTokenExpiresAt;
         volatile long lastAccessAt = System.currentTimeMillis();
         // "Approve for this session" survives across turns; one AgentLoop is
         // constructed per turn, so the set lives with the session.
@@ -373,6 +399,21 @@ public final class RescueService {
         void elevate(Set<String> scopes, long until) {
             this.elevatedScopes = scopes;
             this.elevatedUntil = until;
+        }
+
+        synchronized void setPanelToken(@Nullable String token, Set<String> scopes,
+                                        long expiresAt, @Nullable String grantId) {
+            this.panelToken = token;
+            this.panelTokenScopes = scopes == null ? Set.of() : Set.copyOf(scopes);
+            this.panelTokenExpiresAt = expiresAt;
+            this.panelTokenGrantId = grantId;
+        }
+
+        synchronized void clearPanelToken() {
+            this.panelToken = null;
+            this.panelTokenGrantId = null;
+            this.panelTokenScopes = Set.of();
+            this.panelTokenExpiresAt = 0;
         }
 
         Set<String> activeScopes() {
@@ -770,6 +811,8 @@ public final class RescueService {
         o.addProperty("liveText", session.liveText());
         o.addProperty("elevated", !session.activeScopes().isEmpty());
         o.addProperty("elevatedUntil", session.elevatedUntil);
+        o.add("auth", authJson(session));
+        o.addProperty("panelApiBase", panelApiBase() == null ? "" : panelApiBase());
         // Replay any unanswered approval so a reload or a send-before-SSE race
         // never leaves the turn waiting on an approval card nobody can see.
         Approval pending = session.approvals.pendingApproval();
@@ -1005,10 +1048,11 @@ public final class RescueService {
             // RecallContext: everything an earlier compaction dropped is kept in
             // the append-only archive so the model can read it back on demand.
             session.runtime.setContextArchive(archiveFor(session));
-            ToolContext context = new DefaultToolContext(ws, session.cancelled::get, session.runtime,
+            DefaultToolContext context = new DefaultToolContext(ws, session.cancelled::get, session.runtime,
                     argv -> org.jackhuang.hmcl.util.platform.Privileges.asAgent(argv),
                     env -> org.jackhuang.hmcl.util.platform.Privileges.prepareDroppedChildEnvironment(env),
                     this::handWrittenFile);
+            context.setPanelApi(panelApiBase(), () -> validPanelToken(session));
             maybeAutoCompact(session);
             AgentLoop loop = new AgentLoop(registry, context, gate, session.approvals,
                     session.cancelled::get, session.sessionAllowed, SYSTEM_PROMPT, session.injections);
@@ -1109,8 +1153,14 @@ public final class RescueService {
             + "确认真实原因再动手；不要猜测文件内容或工具结果。\n"
             + "- 修改配置或源码前先用 Read 读取目标；Write / Edit 会自动备份，"
             + "可以在检查点里回滚；改动后用命令或读取验证结果。\n"
-            + "- 需要管理实例时使用 panel_instances_list / panel_instance_action（需开发者授权 scope）；"
-            + "不要用 Bash 杀 Java 面板进程或修改面板运行中的 jar。\n"
+            + "- 需要管理实例时使用 panel_instances_list / panel_instance_action（支持 brand/dsh/zcode 的 "
+            + "status/start/stop/restart/repair；status 无需授权，其余需要开发者密码「全权限授权」授予的 "
+            + "instances:manage）；不要用 Bash 杀 Java 面板进程或修改面板运行中的 jar。\n"
+            + "- 面板 API 调用：用 http_request（纯 Java，类 curl，支持 GET/HEAD/OPTIONS/POST/PUT/PATCH/DELETE、"
+            + "headers、body）；当会话持有面板 API token 时，运行时上下文会给出面板 API 基址与 scope，"
+            + "http_request 只对那个回环基址自动附带 Authorization: Bearer（其他主机永不附带）。"
+            + "全权限授权会自动附带全功能 token；部分授权由用户在「授权」卡片里用 agent 密码按细粒度 scope 勾选生成。"
+            + "不要用 Bash 里的 curl 调面板 API（没有凭据），也不要在回复里输出或索要 token 原文。\n"
             + "- 系统级环境修复：面板以 root 运行时提供 pkg（apt/apk/dnf/yum/zypper/pacman 的探测、搜索、安装、"
             + "卸载、更新、verify 与软件源管理）和 root_file（root 身份读取/写入普通工具改不了的系统文件，"
             + "如 /etc、/usr/local）；补装 nodejs/gcc/CA 证书等缺失软件、改软件源、检查安装结果优先用 pkg，"
@@ -1270,6 +1320,7 @@ public final class RescueService {
                 + "；运行中的 jar: " + jar);
         lines.add("Agent 工作身份: " + identityLine());
         lines.add("Root 工具: " + rootToolsContextLine());
+        lines.add("面板授权: " + authContextLine(session));
         lines.add("权限模式: " + permissionModeText(session.mode));
         if (session.runtime.planMode()) {
             lines.add("计划模式: 开启 — 只读规划中：除 .rescue/plan.md 外禁止修改系统，"
@@ -1545,9 +1596,99 @@ public final class RescueService {
 
     // ------------------------------------------------------------- elevation
 
-    /// Verifies a developer password against the panel's developer store and,
-    /// when it matches, elevates this session to the granted scopes for a TTL.
-    public JsonObject elevate(String sessionId, String password) {
+    private @Nullable String panelApiBase() {
+        int port = panelPort == null ? -1 : panelPort.getAsInt();
+        if (port <= 0) {
+            return null;
+        }
+        String scheme = tlsActive != null && tlsActive.getAsBoolean() ? "https" : "http";
+        String basePath = config.basePath == null || config.basePath.isBlank() ? "" : config.basePath;
+        if (!basePath.isEmpty() && !basePath.startsWith("/")) {
+            basePath = "/" + basePath;
+        }
+        while (basePath.endsWith("/")) {
+            basePath = basePath.substring(0, basePath.length() - 1);
+        }
+        return scheme + "://127.0.0.1:" + port + basePath;
+    }
+
+    /// The session's panel API token if it is still valid: not expired and
+    /// still accepted by the panel's elevation registry (the human window may
+    /// have ended). Never exposes the token to snapshots — callers only use
+    /// it inside `http_request` for the loopback panel base.
+    private @Nullable String validPanelToken(RescueSession session) {
+        String token = session.panelToken;
+        if (token == null || token.isBlank()) {
+            return null;
+        }
+        if (System.currentTimeMillis() >= session.panelTokenExpiresAt) {
+            return null;
+        }
+        if (developerElevation != null && developerElevation.agentGrant(token) == null) {
+            return null;
+        }
+        return token;
+    }
+
+    /// The auth block of a session snapshot (the token itself never appears).
+    private JsonObject authJson(RescueSession session) {
+        JsonObject a = new JsonObject();
+        Set<String> devScopes = session.activeScopes();
+        a.addProperty("developerElevated", !devScopes.isEmpty());
+        a.addProperty("developerUntil", devScopes.isEmpty() ? 0L : session.elevatedUntil);
+        JsonArray dev = new JsonArray();
+        devScopes.forEach(dev::add);
+        a.add("developerScopes", dev);
+        String token = validPanelToken(session);
+        JsonObject t = new JsonObject();
+        t.addProperty("configured", token != null);
+        if (token != null) {
+            JsonArray scopes = new JsonArray();
+            session.panelTokenScopes.forEach(scopes::add);
+            t.add("scopes", scopes);
+            t.addProperty("expiresAt", session.panelTokenExpiresAt);
+        }
+        a.add("panelToken", t);
+        String base = panelApiBase();
+        if (base != null) {
+            a.addProperty("panelApiBase", base);
+        }
+        return a;
+    }
+
+    /// One runtime-context line describing the current B/C authorization.
+    private String authContextLine(RescueSession session) {
+        StringBuilder out = new StringBuilder();
+        Set<String> dev = session.activeScopes();
+        if (dev.isEmpty()) {
+            out.append("B 实例管理未授权（需开发者密码全权限授权）");
+        } else {
+            long mins = Math.max(0, (session.elevatedUntil - System.currentTimeMillis()) / 60000);
+            out.append("B 实例管理已授权（scope: ").append(String.join(",", dev))
+                    .append("，剩余 ").append(mins).append(" 分钟）");
+        }
+        String token = validPanelToken(session);
+        if (token == null) {
+            out.append("；C 面板 API token 未配置");
+            JsonObject t = authJson(session).getAsJsonObject("panelToken");
+            if (t != null && t.has("configured") && !t.get("configured").getAsBoolean()) {
+                // 没有可用 token 时也不泄漏旧 token 状态。
+            }
+        } else {
+            long mins = Math.max(0, (session.panelTokenExpiresAt - System.currentTimeMillis()) / 60000);
+            out.append("；C 面板 API token 已配置（scope: ")
+                    .append(String.join(",", session.panelTokenScopes))
+                    .append("，剩余 ").append(mins).append(" 分钟）");
+        }
+        String base = panelApiBase();
+        if (base != null) {
+            out.append("；面板 API 基址: ").append(base)
+                    .append("（http_request 只对此地址自动附带 Bearer token）");
+        }
+        return out.toString();
+    }
+
+    private RescueSession requireSession(String sessionId) {
         RescueSession session = sessions.get(sessionId);
         if (session == null) {
             // A session that exists on disk but was not opened yet (e.g. right
@@ -1559,6 +1700,28 @@ public final class RescueService {
         if (session == null) {
             throw new IllegalArgumentException("会话不存在: " + sessionId);
         }
+        return session;
+    }
+
+    private void revokeSessionToken(RescueSession session) {
+        String grantId = session.panelTokenGrantId;
+        if (grantId != null && !grantId.isBlank() && developerElevation != null) {
+            developerElevation.revokeAgent(grantId);
+        }
+        session.clearPanelToken();
+    }
+
+    /// Verifies a developer password against the panel's developer store and,
+    /// when it matches, elevates this session to the granted scopes for a TTL.
+    /// With the full-authorization card this is also the "human present"
+    /// proof: the panel session itself is elevated (when its token is given)
+    /// and a full-scope panel API token is minted and kept in memory.
+    public JsonObject elevate(String sessionId, String password) {
+        return elevate(sessionId, password, null);
+    }
+
+    public JsonObject elevate(String sessionId, String password, @Nullable String browserSessionKey) {
+        RescueSession session = requireSession(sessionId);
         boolean ok;
         try {
             org.jackhuang.hmcl.web.developer.DeveloperAuth auth =
@@ -1573,16 +1736,197 @@ public final class RescueService {
             out.addProperty("error", "开发者密码不正确或未设置");
             return out;
         }
+        // The full-authorization card also proves the developer password for
+        // the panel session itself, so agent-password minting (which requires
+        // a live human elevation window) works the same way it does for the
+        // settings page's agent access card.
+        if (developerElevation != null && browserSessionKey != null && !browserSessionKey.isBlank()) {
+            developerElevation.elevate(browserSessionKey);
+        }
         // Elevate in place (never swap the session object). The base design
         // grants the panel management scopes together; a future per-scope UI
         // can narrow them.
         session.elevate(Set.of("instances:manage", "mc:admin", "transcode",
                         org.hdsl.rescue.core.RootPolicy.ROOT_SCOPE),
                 System.currentTimeMillis() + ELEVATION_TTL_MILLIS);
+        // Full authorization automatically attaches a full-scope panel API
+        // token (C) so `http_request` can call the loopback API; the token is
+        // kept in memory and never returned to the model.
+        if (developerElevation != null) {
+            java.time.Instant humanExpiry = developerElevation.latestHumanExpiry();
+            if (humanExpiry != null) {
+                revokeSessionToken(session);
+                String token = developerElevation.mintAgentToken(
+                        "rescue:" + sessionId,
+                        org.jackhuang.hmcl.web.developer.AgentScopes.KNOWN,
+                        null,
+                        java.time.Duration.ofMillis(ELEVATION_TTL_MILLIS),
+                        humanExpiry,
+                        org.jackhuang.hmcl.web.developer.DeveloperElevation.MintedBy.SESSION);
+                var grant = developerElevation.agentGrant(token);
+                if (grant != null) {
+                    session.setPanelToken(token, grant.scopes(),
+                            grant.expiresAt().toEpochMilli(), grant.id());
+                }
+            }
+        }
         out.addProperty("elevated", true);
         out.addProperty("until", session.elevatedUntil);
         out.addProperty("scopes", String.join(",", session.activeScopes()));
+        out.add("auth", authJson(session));
         return out;
+    }
+
+    /// Partial authorization (C only): mints a panel API token for the chosen
+    /// subset of the agent password's configured scope cap.
+    ///
+    /// The original panel rules stay in force: agent password minting requires
+    /// the panel's developer guard to cover instance actions (`instance`/`all`)
+    /// and a live human developer elevation window (borrowed power). The UI
+    /// obtains that window through the full-authorization card first.
+    public JsonObject agentAuth(String sessionId, String password,
+                                @Nullable List<String> requestedScopes) {
+        RescueSession session = requireSession(sessionId);
+        if (!config.developerGuard.scope.coversInstanceActions()) {
+            throw new IllegalStateException("agent_password_not_applicable: 当前开发者守卫档位（"
+                    + config.developerGuard.scope.wireName()
+                    + "）不适用 agent 密码；请先把开发者守卫设为 instance 或 all");
+        }
+        if (developerElevation == null) {
+            throw new IllegalStateException("agent_password_unavailable: 当前面板未启用开发者提权组件");
+        }
+        if (developerElevation.latestHumanExpiry() == null) {
+            throw new IllegalStateException("agent_password_not_elevated: 当前没有开发者提权窗口 — "
+                    + "请先在上方完成开发者密码「全权限授权」；agent 密码只在人类提权窗口内有效");
+        }
+        org.jackhuang.hmcl.web.developer.DeveloperAuth agentAuth;
+        try {
+            agentAuth = org.jackhuang.hmcl.web.developer.DeveloperAuth.openAgent(config.dataDir);
+        } catch (IOException e) {
+            throw new IllegalStateException("无法读取 agent 密码配置: " + e.getMessage(), e);
+        }
+        if (!agentAuth.isSet()) {
+            throw new IllegalStateException("agent_password_not_set: 尚未在面板设置中配置 agent 密码");
+        }
+        JsonObject out = new JsonObject();
+        if (password == null || !agentAuth.verify(password)) {
+            out.addProperty("ok", false);
+            out.addProperty("error", "agent 密码不正确");
+            return out;
+        }
+        java.util.List<String> capList = agentAuth.scopes();
+        Set<String> cap = capList == null ? Set.of() : new java.util.LinkedHashSet<>(capList);
+        Set<String> requested = new java.util.LinkedHashSet<>();
+        if (requestedScopes != null) {
+            for (String scope : requestedScopes) {
+                if (scope != null && !scope.isBlank()) {
+                    requested.add(scope.trim());
+                }
+            }
+        }
+        if (requested.isEmpty()) {
+            requested.addAll(cap);
+        }
+        for (String scope : requested) {
+            if (!org.jackhuang.hmcl.web.developer.AgentScopes.known(scope)) {
+                throw new IllegalArgumentException("unknown_scope: " + scope);
+            }
+        }
+        Set<String> granted = new java.util.LinkedHashSet<>();
+        for (String scope : requested) {
+            if (cap.contains(scope)) {
+                granted.add(scope);
+            }
+        }
+        if (granted.isEmpty()) {
+            out.addProperty("ok", false);
+            out.addProperty("error", "agent_scope_denied: 该 agent 密码不允许申请所选权限（"
+                    + String.join(",", requested) + "）；它最多只能授予 " + cap);
+            return out;
+        }
+        revokeSessionToken(session);
+        java.time.Instant humanExpiry = developerElevation.latestHumanExpiry();
+        String token = developerElevation.mintAgentToken(
+                "rescue:" + sessionId, granted, null,
+                java.time.Duration.ofMillis(ELEVATION_TTL_MILLIS),
+                humanExpiry,
+                org.jackhuang.hmcl.web.developer.DeveloperElevation.MintedBy.PASSWORD);
+        var grant = developerElevation.agentGrant(token);
+        if (grant == null) {
+            out.addProperty("ok", false);
+            out.addProperty("error", "token 签发后不可用（开发者提权窗口可能刚刚结束）");
+            return out;
+        }
+        session.setPanelToken(token, grant.scopes(), grant.expiresAt().toEpochMilli(), grant.id());
+        out.addProperty("ok", true);
+        out.addProperty("expiresAt", grant.expiresAt().toEpochMilli());
+        JsonArray scopes = new JsonArray();
+        grant.scopes().forEach(scopes::add);
+        out.add("scopes", scopes);
+        out.add("auth", authJson(session));
+        return out;
+    }
+
+    /// Stores a panel API token pasted by the operator (a bare token or the
+    /// whole prompt copied from the settings page). The token is validated
+    /// against the elevation registry — invalid, expired or borrowed without a
+    /// live human window is refused.
+    public JsonObject setPanelToken(String sessionId, @Nullable String text) {
+        RescueSession session = requireSession(sessionId);
+        if (developerElevation == null) {
+            throw new IllegalStateException("panel_token_unavailable: 当前面板未启用开发者提权组件");
+        }
+        JsonObject out = new JsonObject();
+        String token = extractToken(text);
+        if (token == null) {
+            out.addProperty("ok", false);
+            out.addProperty("error", "无法从输入中解析出 token（请粘贴 Bearer <token> 或设置页复制的整段提示词）");
+            return out;
+        }
+        var grant = developerElevation.agentGrant(token);
+        if (grant == null) {
+            out.addProperty("ok", false);
+            out.addProperty("error", "token 无效、已过期，或当前没有开发者提权窗口（请先完成全权限授权/面板提权）");
+            return out;
+        }
+        revokeSessionToken(session);
+        session.setPanelToken(token, grant.scopes(), grant.expiresAt().toEpochMilli(), grant.id());
+        out.addProperty("ok", true);
+        out.addProperty("expiresAt", grant.expiresAt().toEpochMilli());
+        JsonArray scopes = new JsonArray();
+        grant.scopes().forEach(scopes::add);
+        out.add("scopes", scopes);
+        out.add("auth", authJson(session));
+        return out;
+    }
+
+    /// Revokes every authorization of this rescue session (B scopes, C token
+    /// and the internally minted grant).
+    public JsonObject revokeAuth(String sessionId) {
+        RescueSession session = requireSession(sessionId);
+        session.elevate(Set.of(), 0);
+        revokeSessionToken(session);
+        JsonObject out = new JsonObject();
+        out.addProperty("ok", true);
+        out.add("auth", authJson(session));
+        return out;
+    }
+
+    static @Nullable String extractToken(@Nullable String text) {
+        if (text == null || text.isBlank()) {
+            return null;
+        }
+        String trimmed = text.trim();
+        if (trimmed.matches("[A-Za-z0-9_-]{20,}")) {
+            return trimmed;
+        }
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("(?i)bearer\\s+([A-Za-z0-9_-]{20,})")
+                .matcher(trimmed);
+        if (m.find()) {
+            return m.group(1);
+        }
+        return null;
     }
 
     // ------------------------------------------------------------- events
@@ -2294,10 +2638,11 @@ public final class RescueService {
             rt.setContextArchive(parent.runtime.contextArchive());
             PermissionGate gate = new PermissionGate(parent.mode, parent.activeScopes(),
                     panelJarPath, ProcessHandle.current().pid(), parentWs);
-            ToolContext ctx = new DefaultToolContext(parentWs, parent.cancelled::get, rt,
+            DefaultToolContext ctx = new DefaultToolContext(parentWs, parent.cancelled::get, rt,
                     argv -> org.jackhuang.hmcl.util.platform.Privileges.asAgent(argv),
                     env -> org.jackhuang.hmcl.util.platform.Privileges.prepareDroppedChildEnvironment(env),
                     this::handWrittenFile);
+            ctx.setPanelApi(panelApiBase(), () -> validPanelToken(parent));
             String sys = "你是主 Agent 派生的 " + type + " 子 Agent。独立上下文工作，"
                     + "只完成给定子任务，最后用简洁中文汇报结果。"
                     + "需要确认当前工作目录、时间或数据目录时用 Bash 的 pwd/date 或面板工具查看，不要猜测。"

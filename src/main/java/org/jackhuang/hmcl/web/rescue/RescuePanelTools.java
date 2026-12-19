@@ -37,6 +37,9 @@ public final class RescuePanelTools {
 
     private final Path dataDir;
     private final @Nullable org.jackhuang.hmcl.web.chat.ChatStore chatStore;
+    private final @Nullable org.jackhuang.hmcl.web.instance.InstanceRuntime dshRuntime;
+    private final @Nullable org.jackhuang.hmcl.web.terminal.TerminalManager terminals;
+    private final @Nullable org.jackhuang.hmcl.web.config.ServerConfig config;
 
     public RescuePanelTools(Path dataDir) {
         this(dataDir, null);
@@ -47,8 +50,23 @@ public final class RescuePanelTools {
     ///                  null hides `WebSearch` (bare deployment / tests)
     public RescuePanelTools(Path dataDir,
                             @Nullable org.jackhuang.hmcl.web.chat.ChatStore chatStore) {
+        this(dataDir, chatStore, null, null, null);
+    }
+
+    /// The full form used by the panel: `dshRuntime`, `terminals` and `config`
+    /// let `panel_instance_action` start/stop dsh, ZCode and brand instances
+    /// in-process (the same runtime objects the HTTP servlets use), without
+    /// going through HTTP or needing credentials.
+    public RescuePanelTools(Path dataDir,
+                            @Nullable org.jackhuang.hmcl.web.chat.ChatStore chatStore,
+                            @Nullable org.jackhuang.hmcl.web.instance.InstanceRuntime dshRuntime,
+                            @Nullable org.jackhuang.hmcl.web.terminal.TerminalManager terminals,
+                            @Nullable org.jackhuang.hmcl.web.config.ServerConfig config) {
         this.dataDir = dataDir;
         this.chatStore = chatStore;
+        this.dshRuntime = dshRuntime;
+        this.terminals = terminals;
+        this.config = config;
     }
 
     /// The registry of panel tools to merge into a session's tool set.
@@ -525,16 +543,18 @@ public final class RescuePanelTools {
 
         @Override
         public String description() {
-            return "Manage a panel instance (requires the 'instances:manage' "
-                    + "developer scope). action=stop stops a brand instance; "
-                    + "action=repair fixes root-owned files in its directory so the "
-                    + "agent (uid 1000) can write again. NEVER use this on the panel itself.";
+            return "Manage a panel instance in-process (brand / dsh / zcode), using the panel's own runtime objects "
+                    + "(no HTTP, no credentials). action=status is read-only and needs no scope; "
+                    + "action=start|launch, stop, restart and repair require the 'instances:manage' developer scope "
+                    + "(from the 全权限授权 developer-password card), and still go through the permission gate. "
+                    + "status reports {kind, brand, id, state, error}; start waits for readiness (brand/zcode) or "
+                    + "returns state=starting (dsh). NEVER use this on the panel itself.";
         }
 
         @Override
         public JsonObject parametersSchema() {
             JsonObject props = new JsonObject();
-            props.add("action", prop("string", "stop or repair"));
+            props.add("action", prop("string", "status | start | stop | restart | repair (launch = start)"));
             props.add("id", prop("string", "The instance id"));
             return objectSchema(props, "action", "id");
         }
@@ -546,25 +566,205 @@ public final class RescuePanelTools {
 
         @Override
         public String execute(JsonObject args, ToolContext ctx) throws ToolException {
-            String action = require(args, "action");
+            String action = require(args, "action").trim().toLowerCase(java.util.Locale.ROOT);
             String id = require(args, "id");
             if (!validInstanceId(id)) {
                 throw new ToolException("实例 id 不合法: " + id);
             }
-            return switch (action.toLowerCase(java.util.Locale.ROOT)) {
+            return switch (action) {
+                case "status" -> status(id);
+                case "start", "launch" -> start(id);
                 case "stop" -> stop(id);
+                case "restart" -> restart(id);
                 case "repair" -> repair(id);
-                default -> throw new ToolException("未知 action: " + action + "（支持 stop / repair）");
+                default -> throw new ToolException("未知 action: " + action
+                        + "（支持 status / start / stop / restart / repair）");
             };
         }
 
-        private String stop(String id) throws ToolException {
-            try {
-                org.jackhuang.hmcl.web.brand.BrandRuntime.stop(id);
-                return "已停止品牌实例 " + id;
-            } catch (Exception e) {
-                throw new ToolException("停止实例失败: " + e.getMessage(), e);
+        private String status(String id) throws ToolException {
+            BrandHit hit = findBrandInstance(id);
+            if (hit != null) {
+                org.jackhuang.hmcl.web.brand.BrandRuntime.Status status =
+                        org.jackhuang.hmcl.web.brand.BrandRuntime.status(id);
+                return statusJson("brand", hit.brand().id(), id,
+                        status.state().name().toLowerCase(java.util.Locale.ROOT), status.error());
             }
+            org.jackhuang.hmcl.dsh.DshInstance dsh = org.jackhuang.hmcl.dsh.DshInstanceManager.find(id);
+            if (dsh != null) {
+                String state = dshRuntime == null ? "unknown" : dshRuntime.stateOf(id);
+                return statusJson("dsh", "dsh", id, state.toLowerCase(java.util.Locale.ROOT), null);
+            }
+            org.jackhuang.hmcl.web.zcode.ZcodeInstanceManager zmanager = zcodeManager();
+            org.jackhuang.hmcl.web.zcode.ZcodeInstance zinst = zmanager.find(id);
+            if (zinst != null) {
+                org.jackhuang.hmcl.web.zcode.ZcodeRuntime.Status status =
+                        org.jackhuang.hmcl.web.zcode.ZcodeRuntime.status(id);
+                return statusJson("zcode", "zcode", id,
+                        status.state().name().toLowerCase(java.util.Locale.ROOT), status.error());
+            }
+            throw new ToolException("找不到实例 '" + id + "'（已检查 brands / dsh / zcode）");
+        }
+
+        private String start(String id) throws ToolException {
+            BrandHit hit = findBrandInstance(id);
+            if (hit != null) {
+                if (org.jackhuang.hmcl.web.brand.BrandRuntime.isRunning(id)) {
+                    return status(id);
+                }
+                org.jackhuang.hmcl.web.brand.BrandPaths.bind(dataDir);
+                org.jackhuang.hmcl.web.brand.BrandRuntime.bindPolicy(
+                        new org.jackhuang.hmcl.web.brand.BrandPolicy(dataDir), dataDir);
+                Path packageDir = org.jackhuang.hmcl.web.brand.BrandInstaller.packageDir(
+                        hit.brand(), hit.root(), hit.instance().version());
+                if (packageDir == null) {
+                    throw new ToolException("品牌 " + hit.brand().id() + " 的版本 " + hit.instance().version()
+                            + " 尚未安装（先安装对应 release）");
+                }
+                if (terminals != null) {
+                    terminals.terminate(hit.brand().id(), id);
+                }
+                org.jackhuang.hmcl.web.brand.BrandRuntime.Status status =
+                        org.jackhuang.hmcl.web.brand.BrandRuntime.launch(
+                                hit.brand(), hit.manager(), hit.instance(), publicHost(), packageDir);
+                if (status.state() == org.jackhuang.hmcl.web.brand.BrandRuntime.State.ERROR) {
+                    throw new ToolException("启动品牌实例失败: " + status.error());
+                }
+                return statusJson("brand", hit.brand().id(), id,
+                        status.state().name().toLowerCase(java.util.Locale.ROOT), status.error());
+            }
+            org.jackhuang.hmcl.dsh.DshInstance dsh = org.jackhuang.hmcl.dsh.DshInstanceManager.find(id);
+            if (dsh != null) {
+                if (dshRuntime == null) {
+                    throw new ToolException("dsh 运行时未注入，无法启停（独立 TUI 下不可用）");
+                }
+                if (terminals != null) {
+                    terminals.terminate("dsh", id);
+                }
+                String state = dshRuntime.stateOf(id);
+                if ("RUNNING".equals(state) || "STARTING".equals(state)) {
+                    return statusJson("dsh", "dsh", id, state.toLowerCase(java.util.Locale.ROOT), null);
+                }
+                if ("STOPPING".equals(state)) {
+                    throw new ToolException("实例正在停止中，请稍后再试");
+                }
+                if (!org.jackhuang.hmcl.dsh.DshVersionManager.isUsable(dsh)) {
+                    throw new ToolException("dsh 版本尚未安装完整（请先在面板完成安装）: " + dsh.version());
+                }
+                dshRuntime.launchAsync(dsh, publicHost());
+                return statusJson("dsh", "dsh", id, "starting", null);
+            }
+            org.jackhuang.hmcl.web.zcode.ZcodeInstanceManager zmanager = zcodeManager();
+            org.jackhuang.hmcl.web.zcode.ZcodeInstance zinst = zmanager.find(id);
+            if (zinst != null) {
+                Path packageDir = zcodePackageDir(zinst);
+                if (!Files.isRegularFile(packageDir.resolve("bin/zcode.mjs"))) {
+                    throw new ToolException("ZCode 版本 " + (zinst.version() == null ? "(current)" : zinst.version())
+                            + " 还没有构建（缺 bin/zcode.mjs）: " + packageDir);
+                }
+                if (terminals != null) {
+                    terminals.terminate(org.jackhuang.hmcl.web.terminal.ZcodeTui.BRAND, id);
+                }
+                Path node;
+                try {
+                    node = org.jackhuang.hmcl.web.terminal.ZcodeTui.resolveNode(
+                            config == null ? null : config.zcode.nodePath);
+                } catch (IOException e) {
+                    throw new ToolException("找不到可用的 Node.js: " + e.getMessage(), e);
+                }
+                java.util.Map<String, String> env = new java.util.HashMap<>(System.getenv());
+                env.put("PATH", node.getParent() + java.io.File.pathSeparator
+                        + env.getOrDefault("PATH", ""));
+                org.jackhuang.hmcl.web.zcode.ZcodeRuntime.Status status =
+                        org.jackhuang.hmcl.web.zcode.ZcodeRuntime.launch(
+                                zmanager, zinst, env, node.toString(), packageDir);
+                if (status.state() == org.jackhuang.hmcl.web.zcode.ZcodeRuntime.State.ERROR) {
+                    throw new ToolException("启动 ZCode 失败: " + status.error());
+                }
+                return statusJson("zcode", "zcode", id,
+                        status.state().name().toLowerCase(java.util.Locale.ROOT), status.error());
+            }
+            throw new ToolException("找不到实例 '" + id + "'（已检查 brands / dsh / zcode）");
+        }
+
+        private String stop(String id) throws ToolException {
+            BrandHit hit = findBrandInstance(id);
+            if (hit != null) {
+                if (terminals != null) {
+                    terminals.terminate(hit.brand().id(), id);
+                }
+                org.jackhuang.hmcl.web.brand.BrandRuntime.stop(id);
+                org.jackhuang.hmcl.web.brand.BrandRuntime.Status status =
+                        org.jackhuang.hmcl.web.brand.BrandRuntime.status(id);
+                return statusJson("brand", hit.brand().id(), id,
+                        status.state().name().toLowerCase(java.util.Locale.ROOT), status.error());
+            }
+            org.jackhuang.hmcl.dsh.DshInstance dsh = org.jackhuang.hmcl.dsh.DshInstanceManager.find(id);
+            if (dsh != null) {
+                if (dshRuntime == null) {
+                    throw new ToolException("dsh 运行时未注入，无法启停（独立 TUI 下不可用）");
+                }
+                if (terminals != null) {
+                    terminals.terminate("dsh", id);
+                }
+                String state = dshRuntime.stateOf(id);
+                if ("RUNNING".equals(state) || "STARTING".equals(state) || "STOPPING".equals(state)) {
+                    dshRuntime.stopAsync(id);
+                    return statusJson("dsh", "dsh", id, "stopping", null);
+                }
+                return statusJson("dsh", "dsh", id, "stopped", null);
+            }
+            org.jackhuang.hmcl.web.zcode.ZcodeInstanceManager zmanager = zcodeManager();
+            org.jackhuang.hmcl.web.zcode.ZcodeInstance zinst = zmanager.find(id);
+            if (zinst != null) {
+                if (terminals != null) {
+                    terminals.terminate(org.jackhuang.hmcl.web.terminal.ZcodeTui.BRAND, id);
+                }
+                org.jackhuang.hmcl.web.zcode.ZcodeRuntime.stop(id);
+                org.jackhuang.hmcl.web.zcode.ZcodeRuntime.Status status =
+                        org.jackhuang.hmcl.web.zcode.ZcodeRuntime.status(id);
+                return statusJson("zcode", "zcode", id,
+                        status.state().name().toLowerCase(java.util.Locale.ROOT), status.error());
+            }
+            throw new ToolException("找不到实例 '" + id + "'（已检查 brands / dsh / zcode）");
+        }
+
+        private String restart(String id) throws ToolException {
+            BrandHit hit = findBrandInstance(id);
+            if (hit != null) {
+                stop(id);
+                return start(id);
+            }
+            org.jackhuang.hmcl.dsh.DshInstance dsh = org.jackhuang.hmcl.dsh.DshInstanceManager.find(id);
+            if (dsh != null) {
+                stop(id);
+                if (dshRuntime != null) {
+                    long deadline = System.currentTimeMillis() + 20_000;
+                    while (System.currentTimeMillis() < deadline) {
+                        String state = dshRuntime.stateOf(id);
+                        if ("RUNNING".equals(state) || "STARTING".equals(state)) {
+                            return status(id);
+                        }
+                        if ("STOPPED".equals(state) || "CREATED".equals(state) || "ERROR".equals(state)) {
+                            break;
+                        }
+                        try {
+                            Thread.sleep(250);
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            break;
+                        }
+                    }
+                }
+                return start(id);
+            }
+            org.jackhuang.hmcl.web.zcode.ZcodeInstanceManager zmanager = zcodeManager();
+            org.jackhuang.hmcl.web.zcode.ZcodeInstance zinst = zmanager.find(id);
+            if (zinst != null) {
+                stop(id);
+                return start(id);
+            }
+            throw new ToolException("找不到实例 '" + id + "'（已检查 brands / dsh / zcode）");
         }
 
         private String repair(String id) throws ToolException {
@@ -575,6 +775,80 @@ public final class RescuePanelTools {
             int handed = org.jackhuang.hmcl.util.platform.Privileges.handTreeToAgent(dir);
             return "已修复 " + id + "：移交 " + handed + " 个条目给 agent（uid 1000）";
         }
+    }
+
+    private record BrandHit(org.jackhuang.hmcl.web.brand.Brand brand,
+                            org.jackhuang.hmcl.web.brand.BrandInstanceManager manager,
+                            org.jackhuang.hmcl.web.brand.BrandInstance instance,
+                            Path root) {
+    }
+
+    private @Nullable BrandHit findBrandInstance(String id) {
+        Path brandsRoot = dataDir.resolve("brands");
+        if (!Files.isDirectory(brandsRoot)) {
+            return null;
+        }
+        for (org.jackhuang.hmcl.web.brand.Brand brand : org.jackhuang.hmcl.web.brand.Brand.values()) {
+            Path root = brandsRoot.resolve(brand.id());
+            org.jackhuang.hmcl.web.brand.BrandInstanceManager manager =
+                    new org.jackhuang.hmcl.web.brand.BrandInstanceManager(brand, root.resolve("instances"));
+            org.jackhuang.hmcl.web.brand.BrandInstance instance = manager.find(id);
+            if (instance != null) {
+                return new BrandHit(brand, manager, instance, root);
+            }
+        }
+        return null;
+    }
+
+    private org.jackhuang.hmcl.web.zcode.ZcodeInstanceManager zcodeManager() {
+        return new org.jackhuang.hmcl.web.zcode.ZcodeInstanceManager(
+                dataDir.resolve("zcode").resolve("instances"));
+    }
+
+    private Path zcodePackageDir(org.jackhuang.hmcl.web.zcode.ZcodeInstance instance) {
+        Path root = dataDir.resolve("zcode");
+        String configured = config == null ? null : config.zcode.packageDir;
+        if (configured != null && !configured.isBlank()) {
+            return Path.of(configured).toAbsolutePath().normalize();
+        }
+        String version = instance.version();
+        if (version == null || version.isBlank()) {
+            return org.jackhuang.hmcl.web.zcode.ZcodeBuilder.currentPackage(root);
+        }
+        Path direct = root.resolve("releases").resolve(version);
+        if (Files.isRegularFile(direct.resolve("bin/zcode.mjs"))) {
+            return direct;
+        }
+        String stripped = version.startsWith("v") || version.startsWith("V") ? version.substring(1) : version;
+        Path byVersion = root.resolve("releases").resolve(stripped);
+        if (Files.isRegularFile(byVersion.resolve("bin/zcode.mjs"))) {
+            return byVersion;
+        }
+        return org.jackhuang.hmcl.web.zcode.ZcodeBuilder.currentPackage(root);
+    }
+
+    private @Nullable String publicHost() {
+        if (config == null || config.publicBaseUrl == null || config.publicBaseUrl.isBlank()) {
+            return null;
+        }
+        try {
+            String host = java.net.URI.create(config.publicBaseUrl.trim()).getHost();
+            return host == null || host.isBlank() ? null : host;
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    private static String statusJson(String kind, String brand, String id, String state, @Nullable String error) {
+        JsonObject o = new JsonObject();
+        o.addProperty("kind", kind);
+        o.addProperty("brand", brand);
+        o.addProperty("id", id);
+        o.addProperty("state", state);
+        if (error != null && !error.isBlank()) {
+            o.addProperty("error", error);
+        }
+        return o.toString();
     }
 
     // ------------------------------------------------------------- small helpers

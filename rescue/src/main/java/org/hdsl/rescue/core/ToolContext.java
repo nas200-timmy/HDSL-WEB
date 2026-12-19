@@ -87,4 +87,20 @@ public interface ToolContext {
     default java.util.Map<String, FileStamp> fileStates() {
         return java.util.Map.of();
     }
+
+    /// The panel's own loopback API base URL (`https://127.0.0.1:<port>`), or
+    /// null when the host has no panel API (standalone TUI, tests).
+    ///
+    /// `http_request` compares the target URL against this before attaching
+    /// the session's panel bearer token; no other host ever receives it.
+    default @Nullable String panelApiBase() {
+        return null;
+    }
+
+    /// The panel API bearer token granted to this session, or null when no
+    /// authorization is in effect. The token is held in the panel's memory and
+    /// never written to the conversation; tools only send it to [#panelApiBase].
+    default @Nullable String panelToken() {
+        return null;
+    }
 }

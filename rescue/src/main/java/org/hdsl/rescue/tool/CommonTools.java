@@ -43,7 +43,8 @@ public final class CommonTools {
                 .register(new RuntimeTools.FetchUrlTool())
                 .register(new RuntimeTools.CompactContextTool())
                 .register(new RuntimeTools.RecallContextTool())
-                .register(new GitTool());
+                .register(new GitTool())
+                .register(new HttpRequestTool());
         if (RootAccess.rootToolsEnabled()) {
             registry.register(new PackageTool());
             registry.register(new RootFileTool());

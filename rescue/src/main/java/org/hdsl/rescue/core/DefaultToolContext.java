@@ -29,6 +29,8 @@ public final class DefaultToolContext implements ToolContext {
     private final java.util.function.Consumer<Path> fileWritten;
     private final java.util.Map<String, FileStamp> localFileStates =
             new java.util.concurrent.ConcurrentHashMap<>();
+    private volatile @org.jetbrains.annotations.Nullable String panelApiBase;
+    private volatile @org.jetbrains.annotations.Nullable java.util.function.Supplier<String> panelToken;
 
     public DefaultToolContext(Path workspace, BooleanSupplier cancelled) {
         this(workspace, cancelled, null);
@@ -98,6 +100,25 @@ public final class DefaultToolContext implements ToolContext {
             return runtime.fileStates();
         }
         return java.util.Map.copyOf(localFileStates);
+    }
+
+    @Override
+    public @org.jetbrains.annotations.Nullable String panelApiBase() {
+        return panelApiBase;
+    }
+
+    @Override
+    public @org.jetbrains.annotations.Nullable String panelToken() {
+        java.util.function.Supplier<String> supplier = panelToken;
+        return supplier == null ? null : supplier.get();
+    }
+
+    /// Registers the panel's loopback API base and the (dynamic) bearer token
+    /// supplier used by `http_request`. Called by the host once per turn.
+    public void setPanelApi(@org.jetbrains.annotations.Nullable String base,
+                            @org.jetbrains.annotations.Nullable java.util.function.Supplier<String> tokenSupplier) {
+        this.panelApiBase = base;
+        this.panelToken = tokenSupplier;
     }
 
     @Override
