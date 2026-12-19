@@ -36,7 +36,7 @@ export function RescueSettings({
       const res = await rescueApi.elevate(sessionId, password);
       if (res.elevated) {
         setPassword("");
-        setMessage("已解锁全权限授权（30 分钟有效，含全功能面板 API token）");
+        setMessage("已验证开发者密码：全部权限已开启，30 分钟内有效");
         onElevated?.();
       } else {
         setMessage(res.error ?? "授权失败");
@@ -51,7 +51,7 @@ export function RescueSettings({
   return (
     <>
       <div className="comp-row">
-        <span className="comp-label">开发者授权</span>
+        <span className="comp-label">开发者密码授权</span>
         <span className="comp-value" style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
           <input
             type="password"
@@ -63,15 +63,14 @@ export function RescueSettings({
             onKeyDown={(e) => e.key === "Enter" && void elevate()}
           />
           <button className="btn btn-raised" disabled={!password || busy} onClick={() => void elevate()}>
-            {busy ? "验证中…" : "解锁实例管理"}
+            {busy ? "验证中…" : "验证并开启全部权限"}
           </button>
         </span>
       </div>
       <p style={{ fontSize: 12, color: "var(--monet-on-surface-variant)", lineHeight: 1.6, padding: "2px 8px 8px" }}>
-        默认仅开放通用文件/搜索/命令工具与只读诊断。输入开发者密码解锁
-        <span className="mono"> instances:manage</span>、<span className="mono"> mc:admin</span> 与
-        <span className="mono"> root:system</span>（面板以 root 运行时用于 pkg / root_file 的变更动作，30 分钟有效），
-        并自动附带全功能面板 API token（C：http_request 调用 /api/*），密码与 token 均不进入模型上下文。
+        默认只能查看和做只读诊断。输入开发者密码后 30 分钟内有效：Agent 可启停 / 重启 / 修复实例、
+        安装系统软件包、读写系统文件，并可调用面板 API 的全部功能。密码和授权只在面板内存里，
+        不会写进对话，也不会被模型看到；更细的部分权限可在「工作台 → 设置与授权」里用 agent 密码或授权票开启。
         {message && <span style={{ display: "block", color: "var(--monet-primary)", marginTop: 4 }}>{message}</span>}
       </p>
 

@@ -100,7 +100,7 @@ export function RescueManagePage() {
   const tabs = useMemo(() => TABS, []);
 
   return (
-    <div className="page-content rescue-shell">
+    <div className="page-content rescue-shell rescue-theme">
       <div className="rescue-workspace">
         <aside className="rescue-subnav">
           <div className="rescue-subnav-title">应急 Agent</div>

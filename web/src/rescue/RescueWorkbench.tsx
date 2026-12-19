@@ -134,23 +134,49 @@ const TOOL_LABEL: Record<string, string> = {
 const labelOf = (name: string) => TOOL_LABEL[name] ?? name;
 
 const AGENT_SCOPE_LABEL: Record<string, string> = {
-  read: "读取面板",
+  read: "查看面板",
   mc: "Minecraft 服务器",
   "mc-console": "MC 控制台",
-  system: "系统性能",
-  instances: "创建/删除实例",
-  config: "面板配置",
-  plugins: "安装插件",
+  system: "系统负载",
+  instances: "实例启停/增删",
+  config: "面板设置",
+  plugins: "插件与整合包",
   transcode: "转码队列",
-  "transcode-raw": "转码原始文件",
-  "chat-read": "读取聊天",
-  "chat-write": "发送聊天",
-  "chat-search": "执行搜索",
+  "transcode-raw": "转码原文件",
+  "chat-read": "读聊天记录",
+  "chat-write": "发聊天消息",
+  "chat-search": "联网搜索",
 };
+
+const AGENT_SCOPE_HINT: Record<string, string> = {
+  read: "查看实例、任务、设置页面",
+  mc: "启停 MC 服务器、发控制台命令、看日志",
+  "mc-console": "连上 MC 服务器终端（实时读写）",
+  system: "看 CPU、内存、磁盘、网络占用",
+  instances: "创建、删除、启停其它实例",
+  config: "改账号、模型、TLS、网络",
+  plugins: "安装/卸载插件与整合包",
+  transcode: "看转码队列、预设、启停任务",
+  "transcode-raw": "浏览媒体目录、改原始参数、删文件",
+  "chat-read": "看聊天助手、会话与消息",
+  "chat-write": "新建会话、发消息、上传附件",
+  "chat-search": "执行联网搜索（会消耗搜索额度）",
+};
+
+const ALL_SCOPES_COUNT = Object.keys(AGENT_SCOPE_LABEL).length;
 
 function remainingMinutes(until: number | undefined): number {
   if (!until || until <= 0) return 0;
   return Math.max(0, Math.floor((until - Date.now()) / 60000));
+}
+
+/// 把 scope 列表翻成人话摘要："查看面板、实例启停/增删 等 5 项" / "全部 12 项"。
+function scopeSummary(scopes: string[] | undefined): string {
+  const list = scopes ?? [];
+  if (list.length === 0) return "没有可用权限";
+  if (list.length >= ALL_SCOPES_COUNT) return "全部权限";
+  const names = list.slice(0, 3).map((s) => AGENT_SCOPE_LABEL[s] ?? s);
+  return list.length > 3 ? `${names.join("、")} 等 ${list.length} 项` : names.join("、");
 }
 
 const UNKNOWN_CAPS: ChatModelCapabilities = {
@@ -1346,7 +1372,7 @@ export function RescueWorkbench() {
       }
       applyAuth(resp.auth);
       setElevatePassword("");
-      setAgentAuthMsg({ ok: true, text: "已完成全权限授权：实例管理 B 与开发者提权已解锁，并附带全功能面板 API token（30 分钟）" });
+      setAgentAuthMsg({ ok: true, text: "已验证开发者密码：实例管理与全部面板 API 权限已开启，30 分钟内有效" });
       setError(null);
     } catch (e) {
       setElevateError(e instanceof Error ? e.message : "验证失败");
@@ -1370,7 +1396,7 @@ export function RescueWorkbench() {
       applyAuth(resp.auth);
       setAgentAuthMsg({
         ok: true,
-        text: `已生成并启用细粒度面板 API token（scope: ${(resp.scopes ?? []).join(", ")}，剩余 ${remainingMinutes(resp.expiresAt)} 分钟）`,
+        text: `已开启面板 API 权限：${scopeSummary(resp.scopes)}，剩余 ${remainingMinutes(resp.expiresAt)} 分钟`,
       });
     } catch (e) {
       setAgentAuthMsg({ ok: false, text: e instanceof Error ? e.message : "agent 授权失败" });
@@ -1394,7 +1420,7 @@ export function RescueWorkbench() {
       applyAuth(resp.auth);
       setPanelTokenMsg({
         ok: true,
-        text: `已解析并启用 token（scope: ${(resp.scopes ?? []).join(", ")}，剩余 ${remainingMinutes(resp.expiresAt)} 分钟）`,
+        text: `已启用这张授权票：${scopeSummary(resp.scopes)}，剩余 ${remainingMinutes(resp.expiresAt)} 分钟`,
       });
     } catch (e) {
       setPanelTokenMsg({ ok: false, text: e instanceof Error ? e.message : "token 解析失败" });
@@ -1412,7 +1438,7 @@ export function RescueWorkbench() {
     try {
       const resp = await rescueApi.revokeAuth(cur.id);
       applyAuth(resp.auth);
-      setAgentAuthMsg({ ok: true, text: "已撤销本会话的 B 授权与 C token" });
+      setAgentAuthMsg({ ok: true, text: "已撤销本会话的全部授权" });
     } catch (e) {
       setAgentAuthMsg({ ok: false, text: e instanceof Error ? e.message : "撤销失败" });
     } finally {
@@ -1422,9 +1448,9 @@ export function RescueWorkbench() {
 
   const auth = current?.auth;
   let authBadge = "未授权";
-  if (auth?.developerElevated && auth?.panelToken?.configured) authBadge = "全权限";
-  else if (auth?.developerElevated) authBadge = "实例管理已授权";
-  else if (auth?.panelToken?.configured) authBadge = "部分授权";
+  if (auth?.developerElevated && auth?.panelToken?.configured) authBadge = "全部权限";
+  else if (auth?.developerElevated) authBadge = "仅实例管理";
+  else if (auth?.panelToken?.configured) authBadge = "仅面板 API";
 
   const modelGroups = useMemo<ModelGroup[]>(() => {
     return (bootstrap?.connections ?? []).map((c) => {
@@ -1533,7 +1559,7 @@ export function RescueWorkbench() {
   useEffect(() => { setSlashIndex(0); }, [slashQuery]);
 
   return (
-    <div className="rw-root rescue-shell studio-shell">
+    <div className="rw-root rescue-shell studio-shell rescue-theme">
       {sidebarOpen && <div className="studio-scrim" onClick={() => setSidebarOpen(false)} />}
       <div className={`studio-left rescue-left${sidebarOpen ? " is-open" : ""}`}>
         <div className="studio-brand">
@@ -1630,7 +1656,7 @@ export function RescueWorkbench() {
                 <div className="studio-secondary-foot rescue-side-foot">
                   <button
                     className={`rw-tag ${status?.running ? "on" : ""}`}
-                    title="点击打开授权卡片（全权限 B / 部分授权 C）"
+                    title="点击管理授权（开发者密码＝全部权限，agent 密码/授权票＝部分面板 API 权限）"
                     onClick={() => (currentRef.current ? openAuthModal() : openSettings("settings"))}
                   >
                     {status?.running ? "运行中" : "已停止"} · {authBadge}
@@ -2447,18 +2473,28 @@ export function RescueWorkbench() {
           ) : (
             <div className="rw-settings">
               <p>
-                授权卡片（30 分钟有效）分为两块：<b>全权限授权</b>（开发者密码）解锁实例管理 B、面板开发者提权
-                与 pkg/root_file，并自动附带全功能面板 API token；<b>部分授权</b>（agent 密码或粘贴 token）
-                只授予面板 API 的细粒度 scope。密码只提交面板验证，token 不进入模型上下文，模型不可见。
+                应急 Agent 默认只能看、不能替你操作。需要它动手时，在这里给它授权（每次 30 分钟有效）：
               </p>
-              <button className="btn btn-raised" onClick={() => openAuthModal()}>打开授权卡片</button>
+              <p>
+                <b>开发者密码（全部权限）</b>：能启停/重启/修复实例、安装系统软件包、读写系统文件，
+                并能调用面板 API 的全部功能。同时面板本身也会提权 30 分钟，效果和在设置页里输开发者密码一样。
+              </p>
+              <p>
+                <b>agent 密码 / 已有授权票（部分权限）</b>：只想让它调一部分面板接口时用，比如只允许查看，
+                或只允许启停实例；不能动系统文件。具体能做什么，取决于面板里 agent 密码允许的范围或这张票带的权限。
+              </p>
+              <p style={{ color: "var(--monet-on-surface-variant)", fontSize: 12 }}>
+                密码只发给面板校验，不会写进对话，模型也看不到；随时可以在下方撤销。
+              </p>
+              <button className="btn btn-raised" onClick={() => openAuthModal()}>管理授权…</button>
               <p style={{ marginTop: 8 }}>
-                当前状态：B {auth?.developerElevated
-                  ? `已授权（${auth.developerScopes.join(", ") || "instances:manage"}，剩余 ${remainingMinutes(auth.developerUntil)} 分钟）`
-                  : "未授权"}
-                ；C {auth?.panelToken?.configured
-                  ? `已配置 token（${(auth.panelToken.scopes ?? []).join(", ")}，剩余 ${remainingMinutes(auth.panelToken.expiresAt)} 分钟）`
-                  : "未配置"}
+                实例管理：{auth?.developerElevated
+                  ? `已开启，剩余 ${remainingMinutes(auth.developerUntil)} 分钟`
+                  : "未开启"}
+                <br />
+                面板 API：{auth?.panelToken?.configured
+                  ? `已开启（${scopeSummary(auth.panelToken.scopes)}），剩余 ${remainingMinutes(auth.panelToken.expiresAt)} 分钟`
+                  : "未开启"}
               </p>
               <hr />
               <p>工作区：<span className="rw-mono">{current?.workspace ?? status?.workspace ?? "—"}</span></p>
@@ -2562,26 +2598,35 @@ export function RescueWorkbench() {
         </div>
       </RwModal>
 
-      <RwModal open={elevateOpen} title="授权" onClose={() => setElevateOpen(false)} wide>
+      <RwModal open={elevateOpen} title="应急 Agent 授权" onClose={() => setElevateOpen(false)} wide>
         <div className="rw-form" style={{ gap: 14 }}>
           <div className="rw-empty-small" style={{ padding: 0 }}>
-            当前状态 — B 实例管理：{auth?.developerElevated
-              ? `已授权（scope: ${auth.developerScopes.join(", ") || "instances:manage"}，剩余 ${remainingMinutes(auth.developerUntil)} 分钟）`
-              : "未授权"}
-            ；C 面板 API：{auth?.panelToken?.configured
-              ? `已配置 token（scope: ${(auth.panelToken.scopes ?? []).join(", ")}，剩余 ${remainingMinutes(auth.panelToken.expiresAt)} 分钟）`
-              : "未配置"}
-            {auth?.panelApiBase ? `；API 基址：${auth.panelApiBase}` : ""}
+            授权只对当前会话有效，最长 30 分钟，到期自动失效。密码只发给面板校验，不会出现在对话里，模型也看不到。
+          </div>
+          <div className="rw-empty-small" style={{ padding: 0, lineHeight: 1.8 }}>
+            <b>实例管理</b>：{auth?.developerElevated
+              ? `已开启，剩余 ${remainingMinutes(auth.developerUntil)} 分钟`
+              : "未开启（Agent 不能启停实例、安装软件或改系统文件）"}
+            <br />
+            <b>面板 API</b>：{auth?.panelToken?.configured
+              ? `已开启（${scopeSummary(auth.panelToken.scopes)}），剩余 ${remainingMinutes(auth.panelToken.expiresAt)} 分钟`
+              : "未开启（Agent 不能调用面板接口）"}
+            {auth?.panelApiBase ? (
+              <>
+                <br />
+                面板 API 地址：<span className="rw-mono">{auth.panelApiBase}</span>
+                （Agent 只会对这个地址自动带上授权，不会发给其它网站）
+              </>
+            ) : null}
           </div>
           <hr />
 
           <div>
-            <div style={{ fontWeight: 600, marginBottom: 4 }}>① 全权限授权（开发者密码，30 分钟）</div>
+            <div style={{ fontWeight: 600, marginBottom: 4 }}>① 开发者密码：开启全部权限（30 分钟）</div>
             <div className="rw-empty-small" style={{ padding: 0, marginBottom: 8 }}>
-              解锁 B：panel_instance_action（brand/dsh/zcode 的 start/stop/restart/repair）、panel_mc_action、
-              panel_transcode_action 与 pkg/root_file 的 root:system；同时为当前面板会话完成开发者提权，
-              并自动附带一张全功能面板 API token（C：http_request 可调用全部 /api/*，仍受服务端 scope 与自杀闸限制）。
-              密码仅提交面板验证，token 不进入模型上下文。
+              输入开发者密码后，应急 Agent 可以：启动 / 停止 / 重启 / 修复实例、安装或卸载系统软件包、
+              读写系统文件，并通过面板 API 调用全部功能。面板本身也会同时提权 30 分钟（和设置页里提权一样）。
+              危险操作仍会先问你；面板进程、证书、密码等硬性安全限制始终生效。
             </div>
             <input
               className="input"
@@ -2599,27 +2644,37 @@ export function RescueWorkbench() {
                 disabled={!elevatePassword || elevateBusy}
                 onClick={() => void doElevate()}
               >
-                {elevateBusy ? "验证中…" : "全权限解锁"}
+                {elevateBusy ? "验证中…" : "验证并开启全部权限"}
               </button>
             </div>
+            {agentAuthMsg && (
+              <div className="rw-form-warn" style={{ color: agentAuthMsg.ok ? "var(--monet-primary)" : "var(--monet-error)" }}>
+                {agentAuthMsg.text}
+              </div>
+            )}
           </div>
           <hr />
 
           <div>
-            <div style={{ fontWeight: 600, marginBottom: 4 }}>② 部分授权（仅面板 API · 细粒度 scope）</div>
+            <div style={{ fontWeight: 600, marginBottom: 4 }}>② agent 密码：只开放部分面板 API 权限</div>
             <div className="rw-empty-small" style={{ padding: 0, marginBottom: 8 }}>
-              agent 密码沿用面板原有规则：开发者守卫需为 instance/all，且必须已有开发者提权窗口（先完成上方全权限授权）；
-              可授予范围被面板「设置 → 开发者模式 → agent 访问」里的 agent 密码配置锁死，只能勾选其子集。
-              勾选后由面板内部签发 token 并保存到本会话，无需手工输入 token。
+              不想交出开发者密码时用这个。输入面板里设置的 agent 密码，再勾选这次要开放给 Agent 的能力
+              （只能勾选面板「设置 → 开发者模式 → agent 访问」里允许授予的范围）。
+              Agent 只能通过面板 API 做勾选的事，不能改系统文件，也不能直接启停实例。
+            </div>
+            <div className="rw-empty-small" style={{ padding: 0, marginBottom: 8 }}>
+              使用前提：①「设置 → 开发者模式」里的开发者守卫开着「实例」或「全部」档；
+              ② 本会话已先在上面输入过开发者密码（人类提权窗口内）；
+              ③ 面板里已设置 agent 密码。
             </div>
             {agentPwStatus && !agentPwStatus.applicable && (
               <div className="rw-form-warn">
-                当前开发者守卫档位未开启到 instance/all，agent 密码不可用（保持与其他 agent 一致）。
+                当前面板的开发者守卫档位不是「实例 / 全部」，agent 密码不能使用（与面板里其它 agent 相同）。
               </div>
             )}
             {agentPwStatus && agentPwStatus.applicable && !agentPwStatus.set && (
               <div className="rw-form-warn">
-                尚未设置 agent 密码：请先到面板「设置 → 开发者模式 → agent 访问」设置密码与可授予范围。
+                还没设置 agent 密码：请先到面板「设置 → 开发者模式 → agent 访问」里设置密码并勾选它最多能给的权限。
               </div>
             )}
             {agentPwStatus?.set && agentPwStatus.applicable && (
@@ -2634,7 +2689,11 @@ export function RescueWorkbench() {
                 />
                 <div style={{ display: "flex", flexWrap: "wrap", gap: "6px 14px", margin: "8px 0" }}>
                   {agentPwStatus.scopes.map((scope) => (
-                    <label key={scope} style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 12 }}>
+                    <label
+                      key={scope}
+                      title={AGENT_SCOPE_HINT[scope] ?? scope}
+                      style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 12 }}
+                    >
                       <input
                         type="checkbox"
                         checked={agentScopes.includes(scope)}
@@ -2655,22 +2714,25 @@ export function RescueWorkbench() {
                     disabled={!agentPassword || agentScopes.length === 0 || agentAuthBusy}
                     onClick={() => void doAgentAuth()}
                   >
-                    {agentAuthBusy ? "生成中…" : "生成并启用细粒度 token"}
+                    {agentAuthBusy ? "验证中…" : "验证并开启所选权限"}
                   </button>
                 </div>
               </>
             )}
-            {agentAuthMsg && (
-              <div className="rw-form-warn" style={{ color: agentAuthMsg.ok ? "var(--monet-primary)" : "var(--monet-error)" }}>
-                {agentAuthMsg.text}
+            {panelTokenMsg && (
+              <div className="rw-form-warn" style={{ color: panelTokenMsg.ok ? "var(--monet-primary)" : "var(--monet-error)" }}>
+                {panelTokenMsg.text}
               </div>
             )}
 
-            <div style={{ marginTop: 12, marginBottom: 4 }}>或粘贴已有 token / 面板复制过来的整段提示词：</div>
+            <div style={{ marginTop: 12, marginBottom: 4 }}>或者直接贴一张面板里生成过的授权票：</div>
+            <div className="rw-empty-small" style={{ padding: 0, marginBottom: 6 }}>
+              「设置 → 开发者模式 → agent 访问」里生成的整段说明，或者只有 token 本身都可以。
+            </div>
             <textarea
               className="input"
               rows={2}
-              placeholder="Authorization: Bearer <token> 或整段提示词"
+              placeholder="粘贴整段说明，或 Authorization: Bearer <token>"
               value={panelTokenText}
               onChange={(e) => setPanelTokenText(e.target.value)}
             />
@@ -2680,14 +2742,9 @@ export function RescueWorkbench() {
                 disabled={!panelTokenText.trim() || panelTokenBusy}
                 onClick={() => void doSetPanelToken()}
               >
-                {panelTokenBusy ? "解析中…" : "解析并启用 token"}
+                {panelTokenBusy ? "验证中…" : "使用这张票"}
               </button>
             </div>
-            {panelTokenMsg && (
-              <div className="rw-form-warn" style={{ color: panelTokenMsg.ok ? "var(--monet-primary)" : "var(--monet-error)" }}>
-                {panelTokenMsg.text}
-              </div>
-            )}
           </div>
           <hr />
           <div className="rw-form-actions">
