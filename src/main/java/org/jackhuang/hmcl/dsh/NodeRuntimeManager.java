@@ -79,13 +79,63 @@ public final class NodeRuntimeManager {
     /// @return `linux-x64`, `darwin-arm64`, `win-x64` …
     /// @throws DshException when the current system has no Node build
     public static String platformTag() throws DshException {
-        if (PythonRuntimeManager.isMusl()) {
-            throw new DshException(
-                    "Official Node.js Linux builds link glibc and do not run on musl;"
+        return platformTag(Platform.SYSTEM_PLATFORM, PythonRuntimeManager.isMusl());
+    }
+
+    /// The platform tag on a musl host, which is the glibc tag with `-musl`
+    /// appended. nodejs.org publishes no musl archive, so the tag is only
+    /// meaningful together with [NodeSource#UNOFFICIAL].
+    ///
+    /// @param platform the platform to name
+    /// @param musl     whether the host links musl
+    /// @return the tag that appears in the archive's file name
+    /// @throws DshException when no musl build exists for that platform
+    static String platformTag(Platform platform, boolean musl) throws DshException {
+        if (!musl || platform.os() != OperatingSystem.LINUX) {
+            return platformTag(platform);
+        }
+        return switch (platform.arch()) {
+            case X86_64 -> "linux-x64-musl";
+            case ARM64 -> "linux-arm64-musl";
+            default -> throw new DshException(
+                    "Node.js publishes no musl build for " + platform.arch() + " on Linux;"
                             + " install nodejs and npm with the system package manager"
                             + " (Alpine: apk add nodejs npm), and the panel will use them from PATH");
+        };
+    }
+
+    /// The source an install actually fetches from. A musl host can only use
+    /// the unofficial musl builds, so any chosen source resolves to that.
+    ///
+    /// @param source the requested source
+    /// @return the source to fetch from
+    public static NodeSource effectiveSource(NodeSource source) {
+        return effectiveSource(source, PythonRuntimeManager.isMusl());
+    }
+
+    static NodeSource effectiveSource(NodeSource source, boolean musl) {
+        return musl ? NodeSource.UNOFFICIAL : source;
+    }
+
+    /// The sources to try, in order. On musl only the unofficial builds carry
+    /// an archive; elsewhere the unofficial host is skipped because its index
+    /// has no glibc entries.
+    ///
+    /// @param source the requested source
+    /// @param musl   whether the host links musl
+    /// @return the candidate sources, never empty
+    static List<NodeSource> candidateSources(NodeSource source, boolean musl) {
+        if (musl) {
+            return List.of(NodeSource.UNOFFICIAL);
         }
-        return platformTag(Platform.SYSTEM_PLATFORM);
+        List<NodeSource> candidates = new ArrayList<>();
+        candidates.add(source == NodeSource.UNOFFICIAL ? NodeSource.OFFICIAL : source);
+        for (NodeSource other : NodeSource.values()) {
+            if (other != NodeSource.UNOFFICIAL && !candidates.contains(other)) {
+                candidates.add(other);
+            }
+        }
+        return candidates;
     }
 
     /// Returns the platform tag Node publishes a build under for a platform.
@@ -376,13 +426,7 @@ public final class NodeRuntimeManager {
         // blocked address family, a moment of downtime — while the other one answers in
         // milliseconds. Trying the other costs nothing when the first works, which is why the order
         // still says which one was asked for.
-        List<NodeSource> candidates = new ArrayList<>();
-        candidates.add(source);
-        for (NodeSource other : NodeSource.values()) {
-            if (other != source) {
-                candidates.add(other);
-            }
-        }
+        List<NodeSource> candidates = candidateSources(source, PythonRuntimeManager.isMusl());
 
         JsonElement parsed = null;
         List<String> failures = new ArrayList<>();
@@ -486,14 +530,15 @@ public final class NodeRuntimeManager {
             throw new DshException("Failed to prepare " + staging, e);
         }
 
-        String url = source.archiveUrl(normalized, fileName);
+        NodeSource effective = effectiveSource(source);
+        String url = effective.archiveUrl(normalized, fileName);
 
         try {
             stage(onStage, "Downloading " + fileName);
             download(url, archive, onStage);
 
             stage(onStage, "Verifying " + fileName);
-            verifyChecksum(archive, normalized, fileName, source);
+            verifyChecksum(archive, normalized, fileName, effective);
 
             stage(onStage, "Unpacking " + fileName);
             extractArchive(archive, staging);
@@ -948,13 +993,7 @@ public final class NodeRuntimeManager {
     /// @param source   the chosen source
     /// @return the published hash, or `null` when neither source has it
     static @Nullable String publishedChecksum(String version, String fileName, NodeSource source) {
-        List<NodeSource> candidates = new ArrayList<>();
-        candidates.add(source);
-        for (NodeSource other : NodeSource.values()) {
-            if (other != source) {
-                candidates.add(other);
-            }
-        }
+        List<NodeSource> candidates = candidateSources(source, PythonRuntimeManager.isMusl());
         for (NodeSource candidate : candidates) {
             try {
                 HttpURLConnection connection = NetworkUtils.createHttpConnection(

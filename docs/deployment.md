@@ -942,9 +942,12 @@ origin** 下，而浏览器只按 origin（协议 + 域名 + 端口）隔离 `lo
 
 ## 10. 裸部署（systemd）
 
-> **libc 基线：glibc 优先，musl 有限支持。** dsh 的托管 Node、托管 CPython、ComfyUI（PyTorch）、
+> **libc 基线：glibc 优先，musl 有限支持。** 托管 CPython、ComfyUI（PyTorch）、
 > Octop 便携包与 glibc 版自举工具链均按 glibc 构建，在 musl（Alpine）上会被自举层拦截并提示改用
 > 系统包（如 `apk add nodejs npm build-base python3 git`），不会下载后无法启动。
+> 托管 Node 在 musl 上自动改用 Node.js 官方非官方构建站（`unofficial-builds.nodejs.org`）的
+> `linux-x64-musl` / `linux-arm64-musl` 归档（同样校验 SHASUMS256），所以「设置 → Node.js」
+> 可以像 glibc 主机一样一键安装；其它架构仍需系统包。
 > 实例安装器在 musl 上会按品牌自动调整：原生提供 musl 构建的品牌（OpenCode `-musl`、MiMo `-musl`）
 > 以及纯 Node 品牌（Kimi Code、PI WEB、Infinite Canvas、Claude Web、MoeKoe、Qwen、MiniMax）
 > 直接使用系统 Node 安装；**Octop 自动从 glibc 便携包切换为源码构建**（使用系统 Python 3.12 +
@@ -973,7 +976,7 @@ origin** 下，而浏览器只按 origin（协议 + 域名 + 端口）隔离 `lo
   `HOSTLDFLAGS`、`BISON_PKGDATADIR` 与 `M4`），安装后可在页面切换默认便携工具链
   （`POST /api/bootstrap/preference`）；musl Linux 则提供「静态 musl GCC 工具链」
   （Alpine GCC + binutils + make + musl sysroot），并自动拦截所有 glibc 自举包
-  （glibc GCC/Zig、locales、原生 git、托管 Node）。
+  （glibc GCC/Zig、locales、原生 git）；托管 Node 则改从 musl 归档安装。
 
 不用容器、直接 `java -jar` 的 Linux 部署通常交给 systemd。最小单元：
 
