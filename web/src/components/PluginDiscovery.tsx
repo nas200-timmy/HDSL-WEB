@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
 import { seedTasks, toast } from "../store";
 import type { PluginCatalogItem } from "../types";
@@ -78,6 +78,9 @@ export function PluginDiscovery({ instanceId, instanceVersion, installed }: Prop
   const [limit, setLimit] = useState(PAGE_SIZE);
   const [fits, setFits] = useState<Record<string, FitAnswer>>({});
   const [busy, setBusy] = useState<string | null>(null);
+  /// 滚动容器：目录页是 flex:1 的固定高度区域，内容再多也得自己滚，
+  /// 不然会被外层 `.page-content { overflow: hidden }` 裁掉，只剩头几行。
+  const scrollRef = useRef<HTMLDivElement | null>(null);
 
   const load = useCallback(async (refresh = false) => {
     setLoading(true);
@@ -186,6 +189,20 @@ export function PluginDiscovery({ instanceId, instanceVersion, installed }: Prop
     };
   }, [page, fits, instanceId]);
 
+  /// 滚到接近底部就再放一页：一万六千条目录，靠一次次点「加载更多」不现实。
+  const handleScroll = () => {
+    const el = scrollRef.current;
+    if (!el || loading) {
+      return;
+    }
+    if (el.scrollHeight - el.scrollTop - el.clientHeight < 600) {
+      setLimit((n) => {
+        const next = Math.min(n + PAGE_SIZE, filtered.length);
+        return next === n ? n : next;
+      });
+    }
+  };
+
   const install = async (plugin: PluginCatalogItem) => {
     const spec = specOf(plugin);
     if (!spec) {
@@ -273,6 +290,20 @@ export function PluginDiscovery({ instanceId, instanceVersion, installed }: Prop
         </div>
       )}
 
+      <div
+        ref={scrollRef}
+        onScroll={handleScroll}
+        className="scroll-hover"
+        style={{
+          flex: 1,
+          minHeight: 0,
+          overflowY: "auto",
+          display: "flex",
+          flexDirection: "column",
+          gap: 10,
+          paddingRight: 2,
+        }}
+      >
       {loading && !catalog ? (
         <>
           <div
@@ -396,6 +427,7 @@ export function PluginDiscovery({ instanceId, instanceVersion, installed }: Prop
           </div>
         </>
       )}
+      </div>
     </div>
   );
 }
