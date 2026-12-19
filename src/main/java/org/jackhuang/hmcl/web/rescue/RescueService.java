@@ -1068,6 +1068,12 @@ public final class RescueService {
             + "可以在检查点里回滚；改动后用命令或读取验证结果。\n"
             + "- 需要管理实例时使用 panel_instances_list / panel_instance_action（需开发者授权 scope）；"
             + "不要用 Bash 杀 Java 面板进程或修改面板运行中的 jar。\n"
+            + "- 系统级环境修复：面板以 root 运行时提供 pkg（apt/apk/dnf/yum/zypper/pacman 的探测、搜索、安装、"
+            + "卸载、更新、verify 与软件源管理）和 root_file（root 身份读取/写入普通工具改不了的系统文件，"
+            + "如 /etc、/usr/local）；补装 nodejs/gcc/CA 证书等缺失软件、改软件源、检查安装结果优先用 pkg，"
+            + "不要在 Bash 里直接跑包管理器（Bash 以 uid 1000 降权运行，装不了系统包）。"
+            + "两者的变更动作需要 root:system 开发者授权，写入前会自动备份，可用 root_file list_backups/restore 回滚；"
+            + "容器内安装的软件在容器重建后会丢失。\n"
             + "- 执行命令用 Bash，复杂/长时任务用 run_in_background 配合 TaskOutput/TaskList/TaskStop；"
             + "环境是精简容器或最小 Linux，不要假设有 bash/python/node，先探测再执行；"
             + "命令失败时读错误、换方式，不要原样重复超过两次。\n"
@@ -1194,6 +1200,17 @@ public final class RescueService {
                 : "文件工具在面板进程内按 agent uid 权限位判定");
     }
 
+    /// Whether the root-only tools are registered in this panel process.
+    private static String rootToolsContextLine() {
+        if (org.hdsl.rescue.core.RootAccess.rootToolsEnabled()) {
+            return "pkg 与 root_file 已注册（面板以 root 运行；变更动作需 root:system 开发者授权；可补装系统软件包、"
+                    + "管理软件源、以 root 读写 /etc 等系统文件）";
+        }
+        return org.hdsl.rescue.core.RootAccess.isRoot()
+                ? "pkg 与 root_file 已禁用（HDSL_RESCUE_ROOT_TOOL 已关闭）"
+                : "pkg 与 root_file 未注册（面板非 root）";
+    }
+
     /// The runtime-context facts as one line per item. Kept as a list so a
     /// change can be reported as a short delta instead of resending the whole
     /// snapshot (each duplicate snapshot burns context and cache prefixes).
@@ -1209,6 +1226,7 @@ public final class RescueService {
         lines.add("面板进程 PID: " + ProcessHandle.current().pid()
                 + "；运行中的 jar: " + jar);
         lines.add("Agent 工作身份: " + identityLine());
+        lines.add("Root 工具: " + rootToolsContextLine());
         lines.add("权限模式: " + permissionModeText(session.mode));
         if (session.runtime.planMode()) {
             lines.add("计划模式: 开启 — 只读规划中：除 .rescue/plan.md 外禁止修改系统，"
@@ -1515,7 +1533,8 @@ public final class RescueService {
         // Elevate in place (never swap the session object). The base design
         // grants the panel management scopes together; a future per-scope UI
         // can narrow them.
-        session.elevate(Set.of("instances:manage", "mc:admin", "transcode"),
+        session.elevate(Set.of("instances:manage", "mc:admin", "transcode",
+                        org.hdsl.rescue.core.RootPolicy.ROOT_SCOPE),
                 System.currentTimeMillis() + ELEVATION_TTL_MILLIS);
         out.addProperty("elevated", true);
         out.addProperty("until", session.elevatedUntil);

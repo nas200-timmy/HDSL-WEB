@@ -445,6 +445,15 @@ public final class AgentLoop {
                                     + "changes—write the plan to .rescue/plan.md and call ExitPlanMode\"}",
                             true);
                 }
+            } else if ("pkg".equals(tool.name()) || "root_file".equals(tool.name())) {
+                if (RootPolicy.isMutating(tool.name(), args)) {
+                    events.toolRejected(call.id(), call.name(), "Plan 模式下只允许只读的包管理/系统文件查询");
+                    return Message.toolResult(call.id(), call.name(),
+                            "{\"error\":\"plan_mode\",\"message\":\"plan mode only allows read-only pkg/root_file "
+                                    + "actions (detect/search/info/status/verify/sources_list, read/stat/list_backups); "
+                                    + "write the plan to .rescue/plan.md and call ExitPlanMode\"}",
+                            true);
+                }
             } else if (tool.mutates()) {
                 events.toolRejected(call.id(), call.name(), "Plan 模式下不允许修改操作");
                 return Message.toolResult(call.id(), call.name(),
@@ -567,6 +576,17 @@ public final class AgentLoop {
 
     private static String previewOf(ToolCall call) {
         String args = call.argumentsJson() == null ? "{}" : call.argumentsJson();
+        if ("pkg".equals(call.name()) || "root_file".equals(call.name())) {
+            try {
+                JsonObject parsed = JsonParser.parseString(args).getAsJsonObject();
+                String friendly = RootPolicy.preview(call.name(), parsed);
+                if (friendly != null) {
+                    return friendly;
+                }
+            } catch (RuntimeException ignored) {
+                // Fall back to the raw one-liner below.
+            }
+        }
         String oneLine = args.replace('\n', ' ').replaceAll("\\s+", " ").trim();
         if (oneLine.length() > 140) {
             oneLine = oneLine.substring(0, 140) + "…";
@@ -580,7 +600,8 @@ public final class AgentLoop {
         }
         return switch (tool.name()) {
             case "Write", "Edit" -> "edit";
-            case "panel_instance_action", "panel_mc_action", "panel_transcode_action", "build_panel" -> "danger";
+            case "panel_instance_action", "panel_mc_action", "panel_transcode_action", "build_panel",
+                 "pkg", "root_file" -> "danger";
             case "Bash", "TaskStop" -> "exec";
             default -> "exec";
         };
@@ -591,6 +612,7 @@ public final class AgentLoop {
             case "panel_instance_action", "build_panel" -> "instances:manage";
             case "panel_mc_action" -> "mc:admin";
             case "panel_transcode_action" -> "transcode";
+            case "pkg", "root_file" -> RootPolicy.ROOT_SCOPE;
             default -> null;
         };
     }

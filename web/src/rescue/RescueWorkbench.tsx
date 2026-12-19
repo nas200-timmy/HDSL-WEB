@@ -109,6 +109,8 @@ const TOOL_LABEL: Record<string, string> = {
   CompactContext: "压缩上下文",
   RecallContext: "检索压缩归档",
   Git: "Git 版本管理",
+  pkg: "系统包管理",
+  root_file: "Root 文件读写",
   panel_status: "面板状态",
   panel_self_check: "面板自检",
   panel_logs: "面板日志",
@@ -2196,6 +2198,12 @@ export function RescueWorkbench() {
               <p>
                 Harness 约束：命令与文件工具都在降权身份（与品牌实例同一 uid）下执行、最小环境（保留 CA 与工具链缓存）、
                 工作区外操作在审批卡提示、所有审批与工具执行写入审计日志。
+              </p>
+              <p>
+                面板以 root 运行时额外提供 <span className="rw-mono">pkg</span>（apt / apk / dnf / yum / zypper / pacman
+                的探测、安装、卸载、更新、软件源与安装结果检查）与 <span className="rw-mono">root_file</span>（root
+                身份读写系统文件，自动备份可回滚）；变更动作需要开发者授权 <span className="rw-mono">root:system</span>，
+                在「必要时询问」模式下仍会弹审批卡。
               </p>
               <p>独立 TUI：<code>java -jar hdsl-web.jar rescue --data &lt;数据目录&gt;</code>，也可点击左侧「终端」通过 Web Shell 打开。</p>
             </div>

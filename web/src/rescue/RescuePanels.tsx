@@ -69,7 +69,8 @@ export function RescueSettings({
       </div>
       <p style={{ fontSize: 12, color: "var(--monet-on-surface-variant)", lineHeight: 1.6, padding: "2px 8px 8px" }}>
         默认仅开放通用文件/搜索/命令工具与只读诊断。输入开发者密码解锁
-        <span className="mono"> instances:manage</span> 与 <span className="mono"> mc:admin</span>（15 分钟有效），
+        <span className="mono"> instances:manage</span>、<span className="mono"> mc:admin</span> 与
+        <span className="mono"> root:system</span>（面板以 root 运行时用于 pkg / root_file 的变更动作，15 分钟有效），
         密码仅提交给面板验证，不进入模型上下文。
         {message && <span style={{ display: "block", color: "var(--monet-primary)", marginTop: 4 }}>{message}</span>}
       </p>

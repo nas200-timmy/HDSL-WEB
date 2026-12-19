@@ -9,10 +9,15 @@
  */
 package org.hdsl.rescue.tool;
 
+import org.hdsl.rescue.core.RootAccess;
 import org.hdsl.rescue.core.ToolRegistry;
 import org.jetbrains.annotations.NotNullByDefault;
 
 /// The built-in, self-contained tool set every rescue session starts with.
+///
+/// `pkg` and `root_file` act with the panel's own identity, so they exist only
+/// when the panel runs as root (and `HDSL_RESCUE_ROOT_TOOL` is not `0`). A
+/// bare deployment never sees them.
 @NotNullByDefault
 public final class CommonTools {
 
@@ -20,7 +25,7 @@ public final class CommonTools {
     }
 
     public static ToolRegistry registry() {
-        return new ToolRegistry()
+        ToolRegistry registry = new ToolRegistry()
                 .register(new ReadFileTool())
                 .register(new WriteFileTool())
                 .register(new EditFileTool())
@@ -39,5 +44,10 @@ public final class CommonTools {
                 .register(new RuntimeTools.CompactContextTool())
                 .register(new RuntimeTools.RecallContextTool())
                 .register(new GitTool());
+        if (RootAccess.rootToolsEnabled()) {
+            registry.register(new PackageTool());
+            registry.register(new RootFileTool());
+        }
+        return registry;
     }
 }

@@ -20,6 +20,7 @@ import java.util.Set;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /// The permission gate: hard blocks win over every mode, scopes gate panel
 /// tools, and the mode decides the rest.
@@ -351,5 +352,92 @@ class PermissionGateTest {
         // Commit itself is not a path read.
         assertEquals(Decision.ALLOW, yolo.decide(git, args("action", "commit")));
         assertEquals(Decision.ALLOW, yolo.decide(git, args("action", "which")));
+    }
+
+    /// `pkg` and `root_file` gate only their mutating actions: detection and
+    /// reading are diagnostics (allowed even in always-ask), while installing,
+    /// removing, updating, switching mirrors and writing files need the
+    /// `root:system` scope and approval.
+    @Test
+    void rootToolsGateOnlyTheirMutatingActions() {
+        Tool pkg = stub("pkg", true);
+        Tool rootFile = stub("root_file", true);
+
+        PermissionGate ask = new PermissionGate(PermissionMode.ASK, Set.of(), null, 0, workspace);
+        for (String readAction : new String[]{"detect", "search", "info", "status", "verify", "sources_list"}) {
+            assertEquals(Decision.ALLOW, ask.decide(pkg, args("action", readAction)),
+                    "read-only pkg action should be free: " + readAction);
+        }
+        for (String readAction : new String[]{"read", "stat", "list_backups"}) {
+            assertEquals(Decision.ALLOW, ask.decide(rootFile, args("action", readAction, "path", "/etc/hostname")),
+                    "read-only root_file action should be free: " + readAction);
+        }
+
+        // Mutating without the scope is refused in every mode, even YOLO.
+        PermissionGate yolo = new PermissionGate(PermissionMode.YOLO, Set.of(), null, 0, workspace);
+        assertEquals(Decision.DENY, yolo.decide(pkg, args("action", "install")));
+        assertEquals(Decision.DENY, yolo.decide(pkg, args("action", "update")));
+        assertEquals(Decision.DENY, yolo.decide(pkg, args("action", "sources_set_mirror", "mirror", "x.example")));
+        assertEquals(Decision.DENY, yolo.decide(rootFile, args("action", "write", "path", "/etc/hostname")));
+        assertEquals(Decision.DENY, yolo.decide(rootFile, args("action", "restore")));
+        assertNotNull(yolo.refusalReason(pkg, args("action", "install")));
+        assertTrue(yolo.refusalReason(pkg, args("action", "install")).contains("root:system"));
+        // Unknown actions err closed.
+        assertEquals(Decision.DENY, yolo.decide(pkg, args("action", "whatever")));
+    }
+
+    @Test
+    void elevatedRootScopeAsksInAskAndAutoEditButRunsFreeInYolo() {
+        Set<String> scope = Set.of(RootPolicy.ROOT_SCOPE);
+        Tool pkg = stub("pkg", true);
+        Tool rootFile = stub("root_file", true);
+
+        PermissionGate ask = new PermissionGate(PermissionMode.ASK, scope, null, 0, workspace);
+        assertEquals(Decision.ASK, ask.decide(pkg, args("action", "install")));
+        assertEquals(Decision.ASK, ask.decide(rootFile, args("action", "write", "path", "/etc/hostname")));
+
+        // auto_edit still asks for root mutations: system changes cannot be
+        // rolled back with git.
+        PermissionGate autoEdit = new PermissionGate(PermissionMode.AUTO_EDIT, scope, null, 0, workspace);
+        assertEquals(Decision.ASK, autoEdit.decide(pkg, args("action", "install")));
+        assertEquals(Decision.ASK, autoEdit.decide(pkg, args("action", "sources_set_mirror")));
+        assertEquals(Decision.ASK, autoEdit.decide(rootFile, args("action", "write", "path", "/etc/hostname")));
+        // ...while read-only actions stay free.
+        assertEquals(Decision.ALLOW, autoEdit.decide(pkg, args("action", "detect")));
+        assertEquals(Decision.ALLOW, autoEdit.decide(rootFile, args("action", "read", "path", "/etc/hostname")));
+
+        PermissionGate yolo = new PermissionGate(PermissionMode.YOLO, scope, null, 0, workspace);
+        assertEquals(Decision.ALLOW, yolo.decide(pkg, args("action", "install")));
+        assertEquals(Decision.ALLOW, yolo.decide(rootFile, args("action", "write", "path", "/etc/hostname")));
+    }
+
+    @Test
+    void rootFileHardBlocksSurviveElevationAndYolo() {
+        Set<String> scope = Set.of(RootPolicy.ROOT_SCOPE);
+        Tool rootFile = stub("root_file", true);
+        PermissionGate yolo = new PermissionGate(PermissionMode.YOLO, scope, null, 0, workspace);
+
+        assertEquals(Decision.DENY, yolo.decide(rootFile, args("action", "write", "path", "/auth/users.json")));
+        assertEquals(Decision.DENY, yolo.decide(rootFile, args("action", "read", "path", "/etc/shadow")));
+        assertEquals(Decision.DENY, yolo.decide(rootFile, args("action", "read", "path", "/etc/gshadow")));
+        assertEquals(Decision.DENY, yolo.decide(rootFile, args("action", "read", "path", "/data/server.yaml")));
+        assertEquals(Decision.DENY, yolo.decide(rootFile, args("action", "write", "path", "/certs/panel.key")));
+        assertEquals(Decision.DENY, yolo.decide(rootFile, args("action", "write", "path", "/proc/sysrq-trigger")));
+        assertEquals(Decision.DENY, yolo.decide(rootFile, args("action", "read", "path", "/proc/self/environ")));
+        assertEquals(Decision.DENY, yolo.decide(rootFile, args("action", "write", "path", "/sys/kernel/x")));
+        assertEquals(Decision.DENY, yolo.decide(rootFile, args("action", "write", "path", "/dev/sda")));
+        assertEquals(Decision.DENY, yolo.decide(rootFile, args("action", "write", "path", "relative/path")));
+        // An ordinary system file is fine once elevated.
+        assertEquals(Decision.ALLOW, yolo.decide(rootFile, args("action", "write", "path", "/etc/hostname")));
+    }
+
+    @Test
+    void rootFilePathGuardAlsoBlocksThePanelJar(@TempDir Path dir) throws Exception {
+        Path jar = Files.writeString(dir.resolve("hdsl-web.jar"), "jar");
+        Tool rootFile = stub("root_file", true);
+        PermissionGate yolo = new PermissionGate(PermissionMode.YOLO, Set.of(RootPolicy.ROOT_SCOPE), jar, 0, workspace);
+        assertEquals(Decision.DENY, yolo.decide(rootFile, args("action", "write", "path", jar.toString())));
+        // Writing elsewhere is still allowed.
+        assertEquals(Decision.ALLOW, yolo.decide(rootFile, args("action", "write", "path", dir.resolve("other.conf").toString())));
     }
 }

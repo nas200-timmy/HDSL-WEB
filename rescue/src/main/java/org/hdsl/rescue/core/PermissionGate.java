@@ -39,7 +39,7 @@ public final class PermissionGate {
             ".pem", "server.yaml", "developer.json", "agent.json", "users.json",
             "auth/", "certs/", ".ssh/", "launcher-settings",
             "/auth", "/certs", "/etc/shadow", "/etc/passwd", "/etc/sudoers",
-            "chpasswd");
+            "/etc/gshadow", "/etc/security/opasswd", "chpasswd");
 
     /// Command fragments that are refused regardless of mode. `rm -rf` targets
     /// are handled by [destructiveRmTarget] instead of a substring list: a
@@ -104,7 +104,7 @@ public final class PermissionGate {
 
         // 2. Scope gates: a tool that names a required scope refuses until the
         //    session carries it.
-        String requiredScope = requiredScope(tool.name());
+        String requiredScope = requiredScope(tool, args);
         if (requiredScope != null && !elevatedScopes.contains(requiredScope)) {
             return Decision.DENY;
         }
@@ -135,10 +135,16 @@ public final class PermissionGate {
     /// The dangerous-command guard: the one built-in policy that still asks in
     /// "ask when needed" mode (kimi code's dangerous-command-ask). Everything
     /// else — panel actions, the Git tool, Read/Write/Edit outside `.git` — runs
-    /// freely.
+    /// freely. The root-only tools are the exception: changing system packages
+    /// or root-owned files cannot be undone with git, so mutating `pkg` /
+    /// `root_file` actions still ask in this mode.
     private static boolean asksWhenNeeded(Tool tool, JsonObject args) {
-        if ("Bash".equals(tool.name())) {
+        String name = tool.name();
+        if ("Bash".equals(name)) {
             return ShellDanger.isDangerousCommand(stringArg(args, "command"));
+        }
+        if ("pkg".equals(name) || "root_file".equals(name)) {
+            return RootPolicy.isMutating(name, args);
         }
         return false;
     }
@@ -192,7 +198,7 @@ public final class PermissionGate {
     private static boolean touchesGitControlPath(Tool tool, JsonObject args) {
         String name = tool.name();
         if (!"Read".equals(name) && !"Write".equals(name) && !"Edit".equals(name)
-                && !"Glob".equals(name) && !"Grep".equals(name)) {
+                && !"Glob".equals(name) && !"Grep".equals(name) && !"root_file".equals(name)) {
             return false;
         }
         String path = stringArg(args, "path");
@@ -222,6 +228,9 @@ public final class PermissionGate {
         if ("Git".equals(tool.name())) {
             return GitPolicy.isMutating(args);
         }
+        if ("pkg".equals(tool.name()) || "root_file".equals(tool.name())) {
+            return RootPolicy.isMutating(tool.name(), args);
+        }
         return tool.mutates();
     }
 
@@ -231,7 +240,7 @@ public final class PermissionGate {
         if (block != null) {
             return block;
         }
-        String requiredScope = requiredScope(tool.name());
+        String requiredScope = requiredScope(tool, args);
         if (requiredScope != null && !elevatedScopes.contains(requiredScope)) {
             return "tool '" + tool.name() + "' requires the '" + requiredScope
                     + "' developer scope; the user must elevate this session first";
@@ -286,6 +295,18 @@ public final class PermissionGate {
                 String secret = secretPath(raw);
                 if (secret != null) {
                     return "access to '" + raw + "' is blocked: it names a secret or panel-private file";
+                }
+            }
+        }
+        if ("root_file".equals(name)) {
+            // The root-only file tool obeys the same secret/jar/kernel-tree
+            // rules as the ordinary file tools — root does not lift them.
+            String path = stringArg(args, "path");
+            if (path != null && !path.isBlank()) {
+                boolean write = RootPolicy.isMutating(name, args);
+                String reason = RootPolicy.pathBlockReason(path, write, panelJarPath);
+                if (reason != null) {
+                    return reason;
                 }
             }
         }
@@ -554,11 +575,17 @@ public final class PermissionGate {
     }
 
     /// The developer scope a tool requires, or null for an ungated tool.
-    private static @Nullable String requiredScope(String toolName) {
-        return switch (toolName) {
+    ///
+    /// `pkg` and `root_file` gate only their mutating actions: detecting the
+    /// package manager or reading a root-owned config is a diagnostic, while
+    /// installing packages or writing `/etc` needs `root:system`.
+    private static @Nullable String requiredScope(Tool tool, JsonObject args) {
+        return switch (tool.name()) {
             case "panel_instance_action", "build_panel" -> "instances:manage";
             case "panel_mc_action" -> "mc:admin";
             case "panel_transcode_action" -> "transcode";
+            case "pkg", "root_file" -> RootPolicy.isMutating(tool.name(), args)
+                    ? RootPolicy.ROOT_SCOPE : null;
             default -> null;
         };
     }

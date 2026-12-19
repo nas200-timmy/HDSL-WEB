@@ -79,6 +79,11 @@ Node/Python/git、网络受限到连不上外网时，只要面板 JVM 还活着
 
 **实例管理（需开发者授权）**：`panel_instance_action`（stop / repair 目录属主）、`panel_transcode_action`、`panel_mc_action`。
 
+**系统环境修复（仅面板以 root 运行时注册；变更动作需 `root:system` 开发者授权；`HDSL_RESCUE_ROOT_TOOL=0/false/off/no` 可整体关闭）**：
+- `pkg`（系统包管理器抽象，`PackageManager` / `PackageTool`）：从 `/etc/os-release` 与 PATH（只信任 root 属主且组/其他不可写的目录，避免被 agent 可写目录里的假 `apt-get` 劫持）探测发行版与包管理器，支持 **apt**（Debian/Ubuntu）、**apk**（Alpine）、**dnf** / **yum**（Fedora/RHEL 系）、**zypper**（openSUSE/SLES）、**pacman**（Arch）。动作：`detect`（发行版/管理器/版本/源文件/可用镜像）、`search`（`query`）、`info` / `status` / `verify`（`packages` 必填，`verify` 另外可用 `binaries` 解析 PATH 顺序并运行 `--version`，报告被遮蔽的副本，如面板托管的 `/opt/node/bin/node` 与 apt 装的 `/usr/bin/node`）、`update`（刷新索引）、`install` / `remove`（`packages`，apt 索引为空时自动先 `update`；安装后自动执行 verify 并提示容器可写层限制）、`sources_list`、`sources_set_mirror`（`mirror` 主机名，如 `mirrors.tuna.tsinghua.edu.cn`；只改写源文件里的 URL 主机，保留协议/路径/选项，支持 deb822 `.sources`、`.list`、apk `repositories`、dnf/zypper `.repo` 的 `baseurl=`、pacman `mirrorlist` 的 `Server =`；改写前备份到 `<workspace>/.rescue/root-backups/`，随后执行 `update` 验证，失败自动还原）。包名/查询/二进制名一律校验（拒绝 `-` 开头、空白、shell 元字符、路径分隔符），命令全部固定 argv 不走 shell，子进程只带 PATH/HOME/代理/TLS 等最小环境并加 `LC_ALL=C`、`DEBIAN_FRONTEND=noninteractive` 等非交互变量；变更操作进程内串行加锁（避免 dpkg 锁冲突）；超时默认读 60 秒、写 300 秒（最大 900），超时杀进程树，输出保留头尾并截断。只读动作（`detect`/`search`/`info`/`status`/`verify`/`sources_list`）不需要 scope，任何模式放行。
+- `root_file`（root 身份的 cat / 写，`RootFileTool`）：`read`（`path` 必填，可选 `offset`/`limit`，UTF-8 文本行号输出，目录返回条目列表；拒绝二进制与 >8 MB 文件）、`write`（`path`、`content`，`mode=overwrite|append`，`createDirs`；覆盖前自动备份到 `<workspace>/.rescue/root-backups/` 并返回 diff，临时文件 + 原子 rename 替换并保留原 mode/owner，新文件 0644）、`stat`、`list_backups`、`restore`（`backup`，按侧车元数据还原原路径、权限与属主，还原前先把当前文件也备份）。路径必须是绝对路径，并经过与普通文件工具同一份硬阻断：`auth/`、`certs/`、`server.yaml`、`.env`、SSH 私钥、`users.json`/`developer.json`/`agent.json`/`launcher-settings`、`/etc/shadow`、`/etc/gshadow`、`/etc/passwd`、`/etc/sudoers`、`/etc/security/opasswd` 及符号链接目标；`/proc`、`/sys`、`/dev` 一并拒绝；写入面板自身运行中的 jar 拒绝。只读动作（`read`/`stat`/`list_backups`）不需要 scope。
+- 独立 TUI 只有以 root 启动且未关闭开关时才注册这两个工具，并自动携带 `root:system`；Web Shell 打开的 TUI 以 agent uid 运行，不注册。`explore`/`plan` 只读子 Agent 不包含这两个工具，`coder` 在 root 时可用。
+
 ## 权限与底线
 
 - **三档模式（对齐 kimi code 的权限语义）**：`ask`（始终询问，对应 kimi 的 Always Ask：只读工具与能静态判定只读的
@@ -93,7 +98,8 @@ Node/Python/git、网络受限到连不上外网时，只要面板 JVM 还活着
 - **审批四态**：`1 同意一次` / `2 本会话同类同意`（跨回合保持） / `3 拒绝` / `4 拒绝并说明理由`（理由回注模型）。
   「本会话同意」对 `Bash` 按命令里**所有**被调用的程序记（`cd x && grep f | head` 记为
   `grep+head`，`cd` 不参与），所以批准一次 `cd ... && grep` 不会顺带批准别的 `cd ... && ...`。
-- **开发者授权**：实例管理需输入开发者密码解锁（短期分域票据，15 分钟过期）。
+- **开发者授权**：实例管理需输入开发者密码解锁（短期分域票据，15 分钟过期），一次解锁授予
+  `instances:manage`、`mc:admin`、`transcode` 与 `root:system`（面板以 root 运行时用于 `pkg` / `root_file` 的变更动作）。
 - **生命线铁律（任何模式/授权不可绕过）**：
   - 面板自身进程不可杀（PID / `pkill java` / `hdsl-web.jar` 硬阻断）；
   - 正在运行的面板 jar 不可删除/覆盖（文件工具与 shell 写操作都拦截）；**读它**（`stat`、
@@ -122,7 +128,14 @@ Node/Python/git、网络受限到连不上外网时，只要面板 JVM 还活着
   一条 WARNING 说明 uid 隔离未生效；文件工具是纯 Java、不依赖外部 shell 或 setpriv，BusyBox-only
   环境下读写改文件照常可用。`Privileges.asAgent` 幂等：多层都调用也只会套一次 `setpriv`（重复降权在
   非 root 身份下会 `setgroups failed`，例如应急 TUI 的 Web Shell 终端）。`panel_self_check` 与运行时
-  上下文会显示面板进程身份、Agent 工作身份（uid/gid/附加组）以及子进程/文件工具降权是否生效。
+  上下文会显示面板进程身份、Agent 工作身份（uid/gid/附加组）、子进程/文件工具降权是否生效，以及
+  Root 工具（`pkg` / `root_file`）是否注册与检测到的系统包管理器。
+- **root 工具（`pkg` / `root_file`）的权限**：只在面板进程 uid 为 0 且 `HDSL_RESCUE_ROOT_TOOL` 未关闭时注册
+  （裸部署看不到）；变更动作（`pkg update/install/remove/sources_set_mirror`、`root_file write/restore`）
+  在 `ask` 与 `auto_edit` 模式下都弹审批卡（系统包与 `/etc` 改错不能像工作区那样用 git 回退），`yolo` 下
+  自动放行但硬阻断仍生效（敏感文件、`/proc`、`/sys`、`/dev`、面板 jar 在所有模式下拒绝）；审批卡预览显示
+  `pkg install nodejs` / `root_file write /etc/xxx` 这类摘要，`panel_audit_log` / `audit.jsonl` 记录每次
+  调用的动作与结果。
 
 ## 会话与持久化
 

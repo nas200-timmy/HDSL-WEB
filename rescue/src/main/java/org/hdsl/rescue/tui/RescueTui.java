@@ -164,7 +164,12 @@ public final class RescueTui {
         }
 
         ToolRegistry registry = CommonTools.registry();
-        PermissionGate gate = new PermissionGate(mode, Set.of(), locateJar(),
+        // A standalone TUI started as root already holds root authority, so the
+        // root-only tools (pkg / root_file) carry their scope; a TUI dropped to
+        // the agent uid (Web Shell) never registers them in the first place.
+        Set<String> scopes = org.hdsl.rescue.core.RootAccess.rootToolsEnabled()
+                ? Set.of(org.hdsl.rescue.core.RootPolicy.ROOT_SCOPE) : Set.of();
+        PermissionGate gate = new PermissionGate(mode, scopes, locateJar(),
                 ProcessHandle.current().pid(), workspace);
         boolean[] cancelled = {false};
         ToolContext context = new DefaultToolContext(workspace, () -> cancelled[0], runtime);

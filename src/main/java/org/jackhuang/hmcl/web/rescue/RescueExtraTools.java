@@ -215,6 +215,18 @@ final class RescueExtraTools {
             out.append("文件工具降权: ").append(RescueAgentExec.available(null)
                     ? "生效（Read/Write/Edit/Glob/Grep 以 agent 身份在 helper 子进程执行）"
                     : "未启用（面板进程内按 agent uid 权限位判定，写后交还属主）").append('\n');
+            // Root-only tools (pkg / root_file): only registered when the panel
+            // itself is root and HDSL_RESCUE_ROOT_TOOL is not 0.
+            out.append("Root 工具(pkg/root_file): ").append(
+                    org.hdsl.rescue.core.RootAccess.rootToolsEnabled()
+                            ? "可用（面板以 root 运行；变更动作需 root:system 开发者授权）"
+                            : (org.hdsl.rescue.core.RootAccess.isRoot()
+                            ? "已禁用（HDSL_RESCUE_ROOT_TOOL=0）"
+                            : "未启用（面板非 root，不注册）")).append('\n');
+            var pkgManager = org.hdsl.rescue.core.PackageManager.detect();
+            out.append("系统包管理器: ").append(pkgManager
+                    .map(org.hdsl.rescue.core.PackageManager::describe)
+                    .orElse("未检测到受支持的包管理器（apt/apk/dnf/yum/zypper/pacman）")).append('\n');
             String err = tail(dataDir.resolve("logs/latest.log"), 8);
             if (!err.isBlank()) out.append("\n最近日志尾部:\n").append(err).append('\n');
             return out.toString();
