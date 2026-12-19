@@ -67,6 +67,10 @@ final class RescueAttachments {
             o.addProperty("kind", kind);
             o.addProperty("size", size);
             o.addProperty("sha256", sha256);
+            // The stored file is `<sha256>.<extension>`; the extension has to
+            // round-trip through the index or a reloaded store points at a
+            // file that does not exist (`<sha256>` with no suffix).
+            o.addProperty("extension", extension);
             o.addProperty("extractStatus", extractStatus);
             if (extractError != null && !extractError.isBlank()) {
                 o.addProperty("extractError", extractError);
@@ -76,14 +80,21 @@ final class RescueAttachments {
         }
 
         static Stored fromJson(JsonObject o) {
+            String name = string(o, "name", "attachment");
+            String extension = string(o, "extension", "");
+            if (extension.isBlank()) {
+                // An index written before the extension was serialized: derive
+                // it from the original name so existing uploads stay readable.
+                extension = ChatAttachments.fileExtension(name);
+            }
             return new Stored(
                     string(o, "id", ""),
-                    string(o, "name", "attachment"),
+                    name,
                     string(o, "mime", "application/octet-stream"),
                     string(o, "kind", "text"),
                     o.has("size") && o.get("size").isJsonPrimitive() ? o.get("size").getAsLong() : 0L,
                     string(o, "sha256", ""),
-                    string(o, "extension", ""),
+                    extension,
                     string(o, "extractStatus", "skipped"),
                     o.has("extractError") && o.get("extractError").isJsonPrimitive()
                             ? o.get("extractError").getAsString() : null,

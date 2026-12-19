@@ -125,6 +125,38 @@ class RescueAttachmentsTest {
         assertEquals("same content", reloaded.readText(again));
     }
 
+    /// The stored file is `<sha256>.<extension>`; a reloaded index must keep
+    /// the extension or `fileOf` points at a file without its suffix (image
+    /// attachments then fail to load after a panel restart).
+    @Test
+    void theExtensionRoundTripsThroughTheIndexAndOldIndexesAreHealed() throws Exception {
+        BufferedImage image = new BufferedImage(4, 4, BufferedImage.TYPE_INT_RGB);
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        ImageIO.write(image, "png", out);
+        RescueAttachments store = new RescueAttachments(dataDir);
+        RescueAttachments.Stored stored = store.ingest("Shot.PNG", new ByteArrayInputStream(out.toByteArray()));
+        assertEquals("png", stored.extension());
+
+        RescueAttachments reloaded = new RescueAttachments(dataDir);
+        RescueAttachments.Stored again = reloaded.get(stored.id());
+        assertNotNull(again);
+        assertEquals("png", again.extension());
+        assertTrue(Files.isRegularFile(reloaded.fileOf(again)), "reloaded store still finds the image file");
+
+        // Legacy index line written without "extension": derive it from the name.
+        Path index = dataDir.resolve("rescue/attachments/index.json");
+        String legacy = Files.readString(index, StandardCharsets.UTF_8)
+                .replace("\"extension\":\"png\"", "\"extension\":\"\"");
+        // Put a legacy entry in that has no extension key at all.
+        String noKey = legacy.replace(",\"extension\":\"\"", "");
+        Files.writeString(index, noKey, StandardCharsets.UTF_8);
+        RescueAttachments healed = new RescueAttachments(dataDir);
+        RescueAttachments.Stored old = healed.get(stored.id());
+        assertNotNull(old);
+        assertEquals("png", old.extension(), "old index entries derive the extension from the name");
+        assertTrue(Files.isRegularFile(healed.fileOf(old)));
+    }
+
     @Test
     void unknownIdsAreNullAndNonTextAttachmentsHaveNoTextPage() throws Exception {
         RescueAttachments store = new RescueAttachments(dataDir);
