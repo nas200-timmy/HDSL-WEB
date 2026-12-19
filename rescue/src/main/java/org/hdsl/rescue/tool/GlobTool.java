@@ -72,6 +72,10 @@ public final class GlobTool implements Tool {
         Files.walkFileTree(base, new SimpleFileVisitor<>() {
             @Override
             public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
+                // 目录按 agent uid 的权限位判断能否进入（与降权 helper 的视角一致）。
+                if (!org.hdsl.rescue.core.AgentAccess.canRead(dir)) {
+                    return FileVisitResult.SKIP_SUBTREE;
+                }
                 if (!dir.equals(base) && SKIP.contains(dir.getFileName().toString())) {
                     return FileVisitResult.SKIP_SUBTREE;
                 }

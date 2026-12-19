@@ -199,21 +199,30 @@ final class RescueExtraTools {
             } catch (IOException ignored) {
             }
             out.append("root 属主条目(前2层): ").append(rootOwned).append('\n');
+            // Who the agent works as: the panel JVM is root in a container
+            // while the agent and every brand instance share the image's uid.
+            out.append("面板进程身份: ").append(org.jackhuang.hmcl.util.platform.Privileges.panelIdentityText())
+                    .append('\n');
+            out.append("Agent 工作身份: ").append(org.jackhuang.hmcl.util.platform.Privileges.agentIdentityText())
+                    .append('\n');
             // Whether child processes actually drop to the agent uid: a
             // container running as root without a usable util-linux setpriv
-            // (BusyBox-only) runs them as root — the Rescue file tools are
-            // in-process Java and unaffected.
+            // (BusyBox-only) runs them as root.
             out.append("子进程降权: ").append(org.jackhuang.hmcl.util.platform.Privileges.dropActive()
                     ? "生效" : (org.jackhuang.hmcl.util.platform.Privileges.dropsChildren()
                             ? "未生效（缺 util-linux setpriv，子进程与面板同 uid）"
                             : "不适用（非容器 root）")).append('\n');
+            out.append("文件工具降权: ").append(RescueAgentExec.available(null)
+                    ? "生效（Read/Write/Edit/Glob/Grep 以 agent 身份在 helper 子进程执行）"
+                    : "未启用（面板进程内按 agent uid 权限位判定，写后交还属主）").append('\n');
             String err = tail(dataDir.resolve("logs/latest.log"), 8);
             if (!err.isBlank()) out.append("\n最近日志尾部:\n").append(err).append('\n');
             return out.toString();
         }
         private static String probe(String... cmd) {
             try {
-                var p = new ProcessBuilder(cmd).redirectErrorStream(true).start();
+                var p = org.jackhuang.hmcl.util.platform.Privileges
+                        .agentProcessBuilder(List.of(cmd)).redirectErrorStream(true).start();
                 if (!p.waitFor(4, java.util.concurrent.TimeUnit.SECONDS)) {
                     p.destroyForcibly();
                     return "(超时)";

@@ -166,6 +166,12 @@ public final class SessionRuntime {
         fileStates.clear();
     }
 
+    /// A snapshot of every recorded file fingerprint, keyed by normalized
+    /// absolute path ([ToolContext#fileStates]).
+    public java.util.Map<String, FileStamp> fileStates() {
+        return java.util.Map.copyOf(fileStates);
+    }
+
     public boolean planMode() {
         return planMode;
     }

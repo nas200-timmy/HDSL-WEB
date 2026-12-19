@@ -578,8 +578,9 @@ public final class RescueApiServlet extends HttpServlet {
         environment.put("COLORTERM", "truecolor");
         environment.put("HDSL_DATA", service.dataDir().toAbsolutePath().normalize().toString());
         org.jackhuang.hmcl.util.platform.Privileges.prepareDroppedChildEnvironment(environment);
-        List<String> wrapped = org.jackhuang.hmcl.util.platform.Privileges.asAgent(command);
-        return new TerminalTarget(TERMINAL_BRAND, TERMINAL_INSTANCE, wrapped,
+        // Pty.spawn 统一对终端命令做 asAgent 降权；这里只准备环境，不再自行套
+        // setpriv（重复降权在非 root 身份下会 setgroups 失败，TUI 直接起不来）。
+        return new TerminalTarget(TERMINAL_BRAND, TERMINAL_INSTANCE, command,
                 service.workspace(), environment);
     }
 

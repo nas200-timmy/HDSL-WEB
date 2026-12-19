@@ -946,6 +946,22 @@ public final class Privileges {
         return wrap(command, DROP_CHILDREN);
     }
 
+    /// A [ProcessBuilder] for a command that must run as the agent.
+    ///
+    /// Combines the two halves every caller otherwise has to remember:
+    /// [asAgent] for the argv and [prepareDroppedChildEnvironment] for the
+    /// child's HOME/cache variables. A short diagnostic probe (`node --version`,
+    /// `git --version`) that skips this runs as the panel's own uid — root in a
+    /// container — and can leave root-owned files in the agent's caches.
+    ///
+    /// @param command the program and its arguments
+    /// @return a builder already wrapped and with an agent-usable environment
+    public static ProcessBuilder agentProcessBuilder(List<String> command) {
+        ProcessBuilder builder = new ProcessBuilder(asAgent(command));
+        prepareDroppedChildEnvironment(builder.environment());
+        return builder;
+    }
+
     /// The wrapping itself, with the decision named so a test can drive both
     /// branches on any machine.
     ///
@@ -994,6 +1010,13 @@ public final class Privileges {
             warnNoSetprivOnce();
             return command;
         }
+        // 已经是降权 argv（例如调用方先 asAgent 了一次，随后 PTY/ProcessBuilder
+        // 这一层又 asAgent 一次）：再套一层 setpriv 会以非 root 身份执行
+        // `setgroups`，直接 `setgroups failed: Operation not permitted`。幂等，
+        // 让 `asAgent` 可以放心地用在每一层。
+        if (alreadyWrapped(command, setpriv)) {
+            return command;
+        }
         List<String> wrapped = new ArrayList<>(command.size() + 6);
         wrapped.add(setpriv);
         wrapped.add("--reuid=" + AGENT_UID);
@@ -1015,6 +1038,113 @@ public final class Privileges {
         wrapped.add("--");
         wrapped.addAll(command);
         return wrapped;
+    }
+
+    /// Whether `command` already starts with a setpriv drop, so [#asAgent] must
+    /// not prefix a second one.
+    ///
+    /// Recognises the resolved program this host would use, and any argv whose
+    /// first word is `setpriv` followed (before `--`) by `--reuid=…` — the
+    /// exact shape [#wrap] produces. A bare BusyBox applet named `setpriv` is
+    /// caught by the same rule, which is harmless: it never runs with `--reuid`
+    /// through this class because [#wrap] refuses it.
+    ///
+    /// @param command the argv about to be prefixed
+    /// @param setpriv the resolved util-linux setpriv, or `null`
+    /// @return whether the prefix is already there
+    static boolean alreadyWrapped(List<String> command, @Nullable String setpriv) {
+        if (command.isEmpty()) {
+            return false;
+        }
+        String first = command.get(0);
+        if (setpriv != null && first.equals(setpriv)) {
+            return true;
+        }
+        String name = Path.of(first).getFileName() == null ? first : Path.of(first).getFileName().toString();
+        if (!"setpriv".equals(name)) {
+            return false;
+        }
+        for (int i = 1; i < command.size(); i++) {
+            String arg = command.get(i);
+            if ("--".equals(arg)) {
+                break;
+            }
+            if (arg.startsWith("--reuid=")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// The identity an agent process actually runs with, for self-checks and
+    /// diagnostics: `uid 1000 (hdsl) gid 1000 (hdsl) groups 105 (render)`.
+    ///
+    /// Names are looked up from `/etc/passwd` and `/etc/group`; a minimal image
+    /// that ships neither still gets the bare numbers.
+    ///
+    /// @return a one-line description of [#AGENT_UID] and its groups
+    public static String agentIdentityText() {
+        return identityText(AGENT_UID);
+    }
+
+    /// The identity of the current panel process (`uid 0 (root) …`), or a note
+    /// when the platform has no uid notion.
+    ///
+    /// @return a one-line description
+    public static String panelIdentityText() {
+        int uid = euid();
+        return uid < 0 ? "(平台无 uid 概念)" : identityText(uid);
+    }
+
+    static String identityText(int uid) {
+        StringBuilder out = new StringBuilder();
+        out.append("uid ").append(uid);
+        if (uid >= 0) {
+            String passwd = readQuietly(Path.of("/etc/passwd"));
+            String group = readQuietly(Path.of("/etc/group"));
+            String user = userNameForUid(passwd, uid);
+            if (user != null) {
+                out.append(" (").append(user).append(')');
+            }
+            out.append(" gid ").append(uid);
+            String groupName = groupNameForGid(group, uid);
+            if (groupName != null) {
+                out.append(" (").append(groupName).append(')');
+            }
+            List<Integer> groups = uid == AGENT_UID ? agentGroups() : List.of();
+            if (!groups.isEmpty()) {
+                out.append(" groups ");
+                for (int i = 0; i < groups.size(); i++) {
+                    if (i > 0) {
+                        out.append(',');
+                    }
+                    int gid = groups.get(i);
+                    out.append(gid);
+                    String name = groupNameForGid(group, gid);
+                    if (name != null) {
+                        out.append(" (").append(name).append(')');
+                    }
+                }
+            }
+        }
+        return out.toString();
+    }
+
+    static @Nullable String groupNameForGid(@Nullable String groupFile, int gid) {
+        if (groupFile == null) {
+            return null;
+        }
+        for (String line : groupFile.split("\\R")) {
+            if (line.isBlank() || line.startsWith("#")) {
+                continue;
+            }
+            String[] fields = line.split(":", -1);
+            if (fields.length >= 3 && fields[2].trim().equals(Integer.toString(gid))
+                    && !fields[0].isBlank()) {
+                return fields[0];
+            }
+        }
+        return null;
     }
 
     private static final java.util.concurrent.atomic.AtomicBoolean NO_SETPRIV_WARNED =

@@ -83,7 +83,10 @@ public final class RescuePanelTools {
 
     private static String run(String... command) {
         try {
-            ProcessBuilder builder = new ProcessBuilder(command);
+            // 探针命令也走 agent 身份：面板在容器里是 root，不降权的 `node --version`
+            // 之类会在 agent 的缓存目录里留下 root 属主文件。
+            ProcessBuilder builder = org.jackhuang.hmcl.util.platform.Privileges
+                    .agentProcessBuilder(List.of(command));
             builder.redirectErrorStream(true);
             Process process = builder.start();
             if (!process.waitFor(5, TimeUnit.SECONDS)) {

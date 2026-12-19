@@ -250,6 +250,30 @@ class ToolsTest {
         assertFalse(result.contains("node_modules"));
     }
 
+    /// The JVM may be root while the agent is uid 1000: Grep must not read a
+    /// file whose mode bits deny the agent, even when some back door left it
+    /// reachable. (When the dropped helper runs, the kernel enforces the same
+    /// rule; this keeps the in-process fallback honest.)
+    @Test
+    void searchSkipsFilesTheAgentUidCannotRead() throws Exception {
+        if (!Files.getFileStore(workspace).supportsFileAttributeView("posix")) {
+            return;
+        }
+        Path locked = workspace.resolve("locked.txt");
+        Files.writeString(locked, "needle hidden");
+        Files.writeString(workspace.resolve("open.txt"), "needle visible");
+        Files.setPosixFilePermissions(locked,
+                java.nio.file.attribute.PosixFilePermissions.fromString("---------"));
+        try {
+            String grep = new SearchTool().execute(args("pattern", "needle"), ctx());
+            assertTrue(grep.contains("open.txt"), grep);
+            assertFalse(grep.contains("locked.txt"), grep);
+        } finally {
+            Files.setPosixFilePermissions(locked,
+                    java.nio.file.attribute.PosixFilePermissions.fromString("rw-r--r--"));
+        }
+    }
+
     @Test
     void runCommandCapturesOutput() throws Exception {
         String result = new RunCommandTool().execute(args("command", "echo rescue-test"), ctx());

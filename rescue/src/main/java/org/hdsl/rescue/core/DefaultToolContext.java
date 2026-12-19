@@ -93,6 +93,14 @@ public final class DefaultToolContext implements ToolContext {
     }
 
     @Override
+    public java.util.Map<String, FileStamp> fileStates() {
+        if (runtime != null) {
+            return runtime.fileStates();
+        }
+        return java.util.Map.copyOf(localFileStates);
+    }
+
+    @Override
     public @org.jetbrains.annotations.Nullable SessionRuntime runtime() {
         return runtime;
     }

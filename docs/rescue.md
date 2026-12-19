@@ -108,12 +108,21 @@ Node/Python/git、网络受限到连不上外网时，只要面板 JVM 还活着
   界面给一条「模型流中断…重试中」提示；4xx 请求错误与已经流式输出过的失败不重试。
 - **Esc 取消**：应急工作台按 Esc 取消正在跑的回合需要连按两次（第一次只在「正在处理…」旁提示
   「再按一次 Esc 停止」），避免关弹窗等误触把回合打断。
-- **降权与属主**：容器里面板以 root 跑、子进程用 util-linux `setpriv` 降到 agent uid；`Write`/`Edit`
-  落盘后把文件（以及这次写入产生的、agent 写不进的 root 属主目录）交给 agent uid，否则非 setgid
-  目录里新建的文件下一次 `Edit`/`Bash` 会被 uid 1000 权限检查拒绝。只有 BusyBox、没有 util-linux
-  `setpriv` 也没有自举 `setpriv` 时：不再硬拼一个裸 `setpriv`（BusyBox 的 applet 不认 `--reuid`，
-  每条命令都会 `unrecognized option` 失败），改为不降权直接运行并打一条 WARNING 说明 uid 隔离未生效；
-  文件工具是进程内纯 Java、不依赖外部 shell 或 setpriv，BusyBox-only 环境下读写改文件照常可用。
+- **降权与属主**：容器里面板以 root 跑、agent 与品牌实例共用镜像的 uid（`setpriv` 降权）；
+  **Bash / 后台任务 / Web Shell 终端 / 自检探针**都以该 uid 运行，**文件工具（`Read`/`Write`/`Edit`/
+  `Glob`/`Grep`）在可降权的宿主机上同样以该 uid 真实执行**：面板把一次文件工具调用交给
+  `org.hdsl.rescue.tool.AgentToolRunner` helper 子进程（前置 `setpriv`，JVM 启动时已是 agent uid），
+  读写由内核按 agent 权限位放行/拒绝、新建文件从一开始就归 agent uid；调用方把会话的
+  `fileStates` 指纹传给 helper 并在返回后合并回来，`Read` 后 `Edit`/`Write` 的 stale 检查与进程内一致。
+  面板诊断/管理工具（`panel_*`）仍在面板进程内、以面板身份运行。没有 `setpriv`（裸部署 / BusyBox-only）
+  时文件工具在面板进程内用 `AgentAccess` 按 agent uid 权限位判定（`Grep`/`Glob` 也跳过 agent 读不了的
+  文件/目录），`Write`/`Edit` 落盘后把文件（及这次写入产生的、agent 写不进的 root 属主目录）交给
+  agent uid。只有 BusyBox、没有 util-linux `setpriv` 也没有自举 `setpriv` 时：不再硬拼一个裸 `setpriv`
+  （BusyBox 的 applet 不认 `--reuid`，每条命令都会 `unrecognized option` 失败），改为不降权直接运行并打
+  一条 WARNING 说明 uid 隔离未生效；文件工具是纯 Java、不依赖外部 shell 或 setpriv，BusyBox-only
+  环境下读写改文件照常可用。`Privileges.asAgent` 幂等：多层都调用也只会套一次 `setpriv`（重复降权在
+  非 root 身份下会 `setgroups failed`，例如应急 TUI 的 Web Shell 终端）。`panel_self_check` 与运行时
+  上下文会显示面板进程身份、Agent 工作身份（uid/gid/附加组）以及子进程/文件工具降权是否生效。
 
 ## 会话与持久化
 

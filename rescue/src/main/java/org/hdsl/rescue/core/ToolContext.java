@@ -76,4 +76,15 @@ public interface ToolContext {
         SessionRuntime runtime = runtime();
         return runtime == null ? null : runtime.fileState(path);
     }
+
+    /// Every file fingerprint recorded in this session, keyed by normalized
+    /// absolute path.
+    ///
+    /// A host that executes a file tool in a dropped child process (uid 1000)
+    /// passes this map to the helper so its read-before-modify checks see the
+    /// same state, then merges the helper's updated map back via
+    /// [#recordFileState].
+    default java.util.Map<String, FileStamp> fileStates() {
+        return java.util.Map.of();
+    }
 }

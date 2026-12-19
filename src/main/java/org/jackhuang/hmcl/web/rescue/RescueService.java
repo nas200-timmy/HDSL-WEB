@@ -88,6 +88,9 @@ public final class RescueService {
     private final Map<String, RescueSession> sessions = new ConcurrentHashMap<>();
     private final Path workspace;
     private final Path panelJarPath;
+    /// Runs the file tools under the agent uid (uid 1000 in a container) instead
+    /// of the panel's root JVM when the host can actually drop children.
+    private final RescueAgentExec agentExec;
 
     // 开发者模式开关与单实例运行状态（<data>/rescue/policy.json）。
     // 面板重启后一律回到 stopped：应急 Agent 必须由人明确启动，不随面板自启。
@@ -113,6 +116,7 @@ public final class RescueService {
         this.extraTools = extraTools == null ? new ToolRegistry() : extraTools;
         this.workspace = defaultWorkspace(config);
         this.panelJarPath = locatePanelJar();
+        this.agentExec = new RescueAgentExec(panelJarPath);
         Path rescueDir = config.dataDir.resolve("rescue");
         this.policyFile = rescueDir.resolve("policy.json");
         this.launchLog = rescueDir.resolve("launch.log");
@@ -939,6 +943,7 @@ public final class RescueService {
             for (var tool : extraTools.all()) {
                 registry.register(tool);
             }
+            registry = withAgentDrop(registry);
             Path ws = session.workspace == null ? workspace : session.workspace;
             PermissionGate gate = new PermissionGate(session.mode, session.activeScopes(),
                     panelJarPath, ProcessHandle.current().pid(), ws);
@@ -1054,7 +1059,7 @@ public final class RescueService {
             + "精确时间与实时路径可用 Bash 的 pwd/date 或 panel_status / panel_self_check 确认，不要猜测。\n"
             + "生命线：面板进程与运行中的 jar 不可杀、不可覆盖；auth/、certs/、server.yaml、.env、"
             + "SSH 私钥和账户文件硬阻断，任何权限模式下都不可绕过。\n"
-            + "Harness 约束：工具执行受工作区边界、降权子进程、硬阻断表和审批门保护；"
+            + "Harness 约束：工具执行受工作区边界、降权子进程（Bash 与文件工具都按品牌实例同一 uid 运行）、硬阻断表和审批门保护；"
             + "审批与执行都会写入 <data>/rescue/audit.jsonl；不要尝试修改或绕过这些约束。\n"
             + "工作方式:\n"
             + "- 先只读诊断（panel_status / panel_self_check / panel_logs / panel_diagnose_instance / Glob / Grep / Read），"
@@ -1171,6 +1176,24 @@ public final class RescueService {
         }
     }
 
+    /// One line describing which identity the agent's work runs as: the panel
+    /// JVM is root in a container while child processes and file tools work as
+    /// the image's agent uid — the same identity a brand instance runs with.
+    private String identityLine() {
+        String panel = org.jackhuang.hmcl.util.platform.Privileges.panelIdentityText();
+        String agent = org.jackhuang.hmcl.util.platform.Privileges.agentIdentityText();
+        if (!org.jackhuang.hmcl.util.platform.Privileges.dropsChildren()) {
+            return "与面板相同（" + panel + "；非容器 root 部署，不降权）";
+        }
+        if (!org.jackhuang.hmcl.util.platform.Privileges.dropActive()) {
+            return "子进程未降权（面板 " + panel + "；缺 util-linux setpriv，子进程与面板同 uid）";
+        }
+        return "子进程与 Bash 以 " + agent + " 运行（面板进程本身 " + panel + "）；"
+                + (agentExec.active()
+                ? "文件工具以同一 agent 身份在降权 helper 中执行，与品牌实例同权限"
+                : "文件工具在面板进程内按 agent uid 权限位判定");
+    }
+
     /// The runtime-context facts as one line per item. Kept as a list so a
     /// change can be reported as a short delta instead of resending the whole
     /// snapshot (each duplicate snapshot burns context and cache prefixes).
@@ -1185,6 +1208,7 @@ public final class RescueService {
         lines.add("当前会话工作区（文件工具限制在此目录内）: " + ws);
         lines.add("面板进程 PID: " + ProcessHandle.current().pid()
                 + "；运行中的 jar: " + jar);
+        lines.add("Agent 工作身份: " + identityLine());
         lines.add("权限模式: " + permissionModeText(session.mode));
         if (session.runtime.planMode()) {
             lines.add("计划模式: 开启 — 只读规划中：除 .rescue/plan.md 外禁止修改系统，"
@@ -2269,12 +2293,28 @@ public final class RescueService {
             if ("Agent".equals(tool.name())) continue;
             if ("explore".equals(type) && !exploreTools.contains(tool.name())) continue;
             if ("plan".equals(type) && !planTools.contains(tool.name())) continue;
-            out.register(tool);
+            out.register(agentExec.wrap(tool));
         }
         for (var tool : extraTools.all()) {
             if ("Agent".equals(tool.name())) continue;
             if (("explore".equals(type) || "plan".equals(type)) && tool.mutates()) continue;
             out.register(tool);
+        }
+        return out;
+    }
+
+    /// Wraps the file tools (`Read`/`Write`/`Edit`/`Glob`/`Grep`) so they run
+    /// as the agent's own uid in a dropped helper process when the panel is
+    /// root in a container (brand instances share this uid). Everything else —
+    /// Bash and the panel diagnostic/management tools — keeps the privilege
+    /// handling it already has.
+    private ToolRegistry withAgentDrop(ToolRegistry registry) {
+        if (!agentExec.active()) {
+            return registry;
+        }
+        ToolRegistry out = new ToolRegistry();
+        for (var tool : registry.all()) {
+            out.register(agentExec.wrap(tool));
         }
         return out;
     }

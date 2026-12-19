@@ -83,6 +83,11 @@ public final class SearchTool implements Tool {
             @Override
             public java.nio.file.FileVisitResult preVisitDirectory(Path dir,
                                                                    java.nio.file.attribute.BasicFileAttributes attrs) {
+                // 按 agent uid 的权限位判断目录能否进入：进程内回退路径以面板
+                // （容器里是 root）跑，不拦就会读到 uid 1000 读不到的目录。
+                if (!org.hdsl.rescue.core.AgentAccess.canRead(dir)) {
+                    return java.nio.file.FileVisitResult.SKIP_SUBTREE;
+                }
                 if (!dir.equals(base) && SKIP_DIRS.contains(dir.getFileName().toString())) {
                     return java.nio.file.FileVisitResult.SKIP_SUBTREE;
                 }
@@ -116,6 +121,9 @@ public final class SearchTool implements Tool {
                 // Content search on text files only, bounded in size.
                 try {
                     if (attrs.size() > 2L * 1024 * 1024) {
+                        return java.nio.file.FileVisitResult.CONTINUE;
+                    }
+                    if (!org.hdsl.rescue.core.AgentAccess.canRead(file)) {
                         return java.nio.file.FileVisitResult.CONTINUE;
                     }
                     List<String> lines = Files.readAllLines(file, StandardCharsets.UTF_8);

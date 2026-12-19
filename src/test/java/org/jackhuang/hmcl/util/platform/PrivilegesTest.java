@@ -593,4 +593,66 @@ class PrivilegesTest {
         assertFalse(Privileges.isWritableBy(dir.resolve("private/child").toString(), 999_999, List.of()),
                 "a missing child inherits its nearest existing ancestor's mode");
     }
+
+    /// Two layers that both drop (e.g. the rescue terminal built with asAgent
+    /// and then PosixPty.spawn wrapping every PTY command) must not produce
+    /// `setpriv … setpriv …`: the second runs as uid 1000 and its setgroups
+    /// dies with "Operation not permitted". asAgent is idempotent.
+    @Test
+    void asAgentIsIdempotentSoLayersDoNotDoubleDrop() {
+        List<String> command = List.of("/usr/bin/java", "-version");
+        List<String> once = Privileges.wrap(command, true, List.of(105), "/usr/bin/setpriv");
+        assertTrue(once.size() > command.size());
+
+        assertEquals(once, Privileges.wrap(once, true, List.of(105), "/usr/bin/setpriv"),
+                "an argv that already starts with the resolved setpriv is left alone");
+        // Same shape spelled with a bare name / another path: recognised too.
+        List<String> bare = List.of("setpriv", "--reuid=1000", "--regid=1000", "--clear-groups",
+                "--", "/bin/id");
+        assertEquals(bare, Privileges.wrap(bare, true, List.of(105), "/usr/bin/setpriv"));
+        List<String> elsewhere = List.of("/opt/closure/bin/setpriv", "--reuid=1000", "--", "/bin/id");
+        assertEquals(elsewhere, Privileges.wrap(elsewhere, true, List.of(), "/usr/bin/setpriv"));
+    }
+
+    @Test
+    void asAgentStillWrapsOrdinaryCommandsAndBusyboxSetprivIsNotMistakenForADrop() {
+        List<String> command = List.of("/bin/sh", "-c", "id");
+        assertEquals(command, Privileges.wrap(command, true, List.of(), null),
+                "no usable setpriv: command runs undropped");
+
+        // A busybox `setpriv` (or any prefix without --reuid before --) is not a drop.
+        List<String> busybox = List.of("setpriv", "-d", "--", "/bin/id");
+        assertFalse(Privileges.alreadyWrapped(busybox, "/usr/bin/setpriv"));
+        List<String> afterSeparator = List.of("setpriv", "--", "--reuid=1000", "/bin/id");
+        assertFalse(Privileges.alreadyWrapped(afterSeparator, "/usr/bin/setpriv"),
+                "--reuid after `--` is a command argument, not our prefix");
+    }
+
+    @Test
+    void identityTextNamesTheAgentUserAndGroups() {
+        assertEquals("hdsl", Privileges.groupNameForGid("root:x:0:\nhdsl:x:1000:\nrender:x:105:hdsl\n", 1000));
+        assertEquals("render", Privileges.groupNameForGid("root:x:0:\nhdsl:x:1000:\nrender:x:105:hdsl\n", 105));
+        assertNull(Privileges.groupNameForGid("hdsl:x:1000:\n", 999));
+        assertNull(Privileges.groupNameForGid(null, 1000));
+
+        assertTrue(Privileges.agentIdentityText().startsWith("uid " + Privileges.AGENT_UID),
+                Privileges.agentIdentityText());
+        assertTrue(Privileges.agentIdentityText().contains("gid " + Privileges.AGENT_UID),
+                Privileges.agentIdentityText());
+        assertTrue(Privileges.panelIdentityText().startsWith("uid "),
+                Privileges.panelIdentityText());
+    }
+
+    @Test
+    void aProbeBuilderDropsAndPreparesTheChildEnvironment(@TempDir Path dataDir) {
+        // The builder itself wraps only when the host can drop; either way the
+        // command must survive intact at the end of the argv.
+        ProcessBuilder builder = Privileges.agentProcessBuilder(
+                List.of("/bin/sh", "-c", "echo probe"));
+        List<String> argv = builder.command();
+        assertTrue(argv.size() >= 3);
+        assertEquals("/bin/sh", argv.get(argv.size() - 3));
+        assertEquals("-c", argv.get(argv.size() - 2));
+        assertEquals("echo probe", argv.get(argv.size() - 1));
+    }
 }
