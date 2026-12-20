@@ -364,7 +364,7 @@ public final class OpenAiProtocol implements ChatProtocol {
             JsonElement usage = json.get("usage");
             if (usage != null && usage.isJsonObject()) {
                 JsonObject u = usage.getAsJsonObject();
-                int input = intOf(u, "prompt_tokens", intOf(u, "input_tokens", 0));
+                int input = promptTokens(u);
                 int output = intOf(u, "completion_tokens", intOf(u, "output_tokens", 0));
                 if (input > 0 || output > 0) {
                     sink.usage(input, output);
@@ -478,6 +478,21 @@ public final class OpenAiProtocol implements ChatProtocol {
         JsonElement element = object.get(name);
         return element != null && element.isJsonPrimitive() && element.getAsJsonPrimitive().isNumber()
                 ? element.getAsInt() : fallback;
+    }
+
+    /// Prompt-side tokens of one usage object. `prompt_tokens` on the OpenAI
+    /// shape already includes cached input (`prompt_tokens_details.cached_tokens`
+    /// is a subset and is never added). A gateway that reports the Anthropic
+    /// shape under the OpenAI route exposes `input_tokens` without the cached
+    /// prefix, so the cache fields are added only when `prompt_tokens` is absent.
+    static int promptTokens(JsonObject usage) {
+        int prompt = intOf(usage, "prompt_tokens", 0);
+        if (prompt > 0) {
+            return prompt;
+        }
+        return intOf(usage, "input_tokens", 0)
+                + intOf(usage, "cache_read_input_tokens", 0)
+                + intOf(usage, "cache_creation_input_tokens", 0);
     }
 
     /// OpenAI 的 delta.content 通常是字符串，但兼容网关有时给 parts 数组。

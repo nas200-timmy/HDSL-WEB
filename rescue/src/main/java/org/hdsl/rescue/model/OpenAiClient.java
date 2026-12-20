@@ -73,6 +73,12 @@ public final class OpenAiClient implements ModelClient {
         JsonObject body = new JsonObject();
         body.addProperty("model", connection.model());
         body.addProperty("stream", true);
+        // Streaming usage is opt-in on the OpenAI API: without it the final
+        // usage chunk is omitted and the context meter has no provider number
+        // to show (the panel chat already sends this).
+        JsonObject streamOptions = new JsonObject();
+        streamOptions.addProperty("include_usage", true);
+        body.add("stream_options", streamOptions);
         body.add("messages", toMessagesJson(messages));
         if (tools != null && !tools.isEmpty()) {
             body.add("tools", toToolsJson(tools));
@@ -134,8 +140,11 @@ public final class OpenAiClient implements ModelClient {
             }
             if (root.has("usage") && root.get("usage").isJsonObject()) {
                 JsonObject usageObj = root.getAsJsonObject("usage");
-                Long in2 = longOrNull(usageObj, "prompt_tokens");
+                Long in2 = promptTokens(usageObj);
                 Long out2 = longOrNull(usageObj, "completion_tokens");
+                if (out2 == null) {
+                    out2 = longOrNull(usageObj, "output_tokens");
+                }
                 if (in2 != null) {
                     usage[0] = in2;
                 }
@@ -343,6 +352,28 @@ public final class OpenAiClient implements ModelClient {
     private static @Nullable Long longOrNull(JsonObject o, String key) {
         return o.has(key) && o.get(key).isJsonPrimitive()
                 ? o.get(key).getAsLong() : null;
+    }
+
+    /// Prompt-side tokens of one usage object. The OpenAI shape's
+    /// `prompt_tokens` already includes cached input (the `cached_tokens`
+    /// detail is a subset and must not be added again). Gateways that speak an
+    /// Anthropic-shaped usage under the OpenAI route report `input_tokens`
+    /// without the cached prefix, so the Anthropic-style cache fields are
+    /// added only when `prompt_tokens` is absent.
+    static @Nullable Long promptTokens(JsonObject usage) {
+        Long prompt = longOrNull(usage, "prompt_tokens");
+        if (prompt != null && prompt > 0) {
+            return prompt;
+        }
+        Long input = longOrNull(usage, "input_tokens");
+        Long cacheRead = longOrNull(usage, "cache_read_input_tokens");
+        Long cacheWrite = longOrNull(usage, "cache_creation_input_tokens");
+        if (input == null && cacheRead == null && cacheWrite == null) {
+            return prompt;
+        }
+        return (input == null ? 0 : input)
+                + (cacheRead == null ? 0 : cacheRead)
+                + (cacheWrite == null ? 0 : cacheWrite);
     }
 
     private static String readBody(InputStream in) {

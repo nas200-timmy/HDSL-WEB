@@ -294,7 +294,12 @@ public final class DeepseekProtocol implements ChatProtocol {
         if (usage == null) {
             return;
         }
-        int input = intOf(usage, "input_tokens", 0);
+        // DeepSeek's Anthropic-compatible mode follows the same usage shape:
+        // input_tokens is the uncached part; the cached prefix is reported as
+        // cache_read_input_tokens / cache_creation_input_tokens.
+        int input = intOf(usage, "input_tokens", 0)
+                + intOf(usage, "cache_read_input_tokens", 0)
+                + intOf(usage, "cache_creation_input_tokens", 0);
         int output = intOf(usage, "output_tokens", 0);
         if (input > 0 || output > 0) {
             sink.usage(input, output);

@@ -483,7 +483,7 @@ export function RescueChatPanel({
               sessionInput={current.sessionInputTokens ?? 0}
               sessionOutput={current.sessionOutputTokens ?? 0}
               popupClassName="rescue-theme"
-              hint="当前占用是模型这一轮实际看到的 tokens（系统提示 + 历史 + 附件）；构成按字符估算（约 3 字符/token，图片按 1K/张），接近 92% 时自动压缩。"
+              hint="当前占用是模型这一轮实际看到的 tokens（含缓存前缀；上一次服务商用量 + 之后新增内容的估算）；构成按字符估算（约 3 字符/token，图片按 1K/张），接近窗口上限前自动压缩。"
             />
           )}
           {current && status.running && (

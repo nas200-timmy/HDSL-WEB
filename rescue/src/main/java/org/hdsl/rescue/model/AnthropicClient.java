@@ -216,18 +216,30 @@ public final class AnthropicClient implements ModelClient {
                 }
                 case "message_delta" -> {
                     if (root.has("usage") && root.get("usage").isJsonObject()) {
-                        Long out = longOrNull(root.getAsJsonObject("usage"), "output_tokens");
+                        JsonObject u = root.getAsJsonObject("usage");
+                        Long out = longOrNull(u, "output_tokens");
                         if (out != null) {
                             usage[1] = out;
+                        }
+                        // Some gateways repeat the prompt side in message_delta;
+                        // take it only when it names a non-zero count.
+                        Long promptAgain = promptTokens(u);
+                        if (promptAgain != null && promptAgain > 0) {
+                            usage[0] = promptAgain;
                         }
                     }
                 }
                 case "message_start" -> {
                     JsonObject msg = root.getAsJsonObject("message");
                     if (msg != null && msg.has("usage") && msg.get("usage").isJsonObject()) {
-                        Long input = longOrNull(msg.getAsJsonObject("usage"), "input_tokens");
+                        JsonObject u = msg.getAsJsonObject("usage");
+                        Long input = promptTokens(u);
                         if (input != null) {
                             usage[0] = input;
+                        }
+                        Long out = longOrNull(u, "output_tokens");
+                        if (out != null) {
+                            usage[1] = out;
                         }
                     }
                 }
@@ -414,6 +426,27 @@ public final class AnthropicClient implements ModelClient {
     private static @Nullable Long longOrNull(JsonObject o, String key) {
         return o.has(key) && o.get(key).isJsonPrimitive()
                 ? o.get(key).getAsLong() : null;
+    }
+
+    /// Prompt-side tokens of one Anthropic usage object.
+    ///
+    /// On the Anthropic Messages API `input_tokens` counts only the **uncached**
+    /// part of the prompt: the cached prefix is reported separately as
+    /// `cache_read_input_tokens` (cache hits) and `cache_creation_input_tokens`
+    /// (cache writes). All three are part of what the model saw, so the context
+    /// meter must add them — otherwise a long cached conversation looks a
+    /// fraction of its real size and the meter never moves.
+    static @Nullable Long promptTokens(JsonObject usage) {
+        Long input = longOrNull(usage, "input_tokens");
+        Long cacheRead = longOrNull(usage, "cache_read_input_tokens");
+        Long cacheWrite = longOrNull(usage, "cache_creation_input_tokens");
+        if (input == null && cacheRead == null && cacheWrite == null) {
+            return null;
+        }
+        long total = (input == null ? 0 : input)
+                + (cacheRead == null ? 0 : cacheRead)
+                + (cacheWrite == null ? 0 : cacheWrite);
+        return total;
     }
 
     private static String readBody(InputStream in) {

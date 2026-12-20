@@ -285,7 +285,7 @@ public final class AnthropicProtocol implements ChatProtocol {
                 case "message_start" -> {
                     JsonObject message = objectOf(json.get("message"));
                     JsonObject usage = message == null ? null : objectOf(message.get("usage"));
-                    int input = usage == null ? 0 : intOf(usage, "input_tokens", 0);
+                    int input = usage == null ? 0 : promptTokens(usage);
                     int output = usage == null ? 0 : intOf(usage, "output_tokens", 0);
                     if (input > 0 || output > 0) {
                         sink.usage(input, output);
@@ -326,8 +326,9 @@ public final class AnthropicProtocol implements ChatProtocol {
                     JsonObject usage = objectOf(json.get("usage"));
                     if (usage != null) {
                         int output = intOf(usage, "output_tokens", 0);
-                        if (output > 0) {
-                            sink.usage(0, output);
+                        int input = promptTokens(usage);
+                        if (output > 0 || input > 0) {
+                            sink.usage(input, output);
                         }
                     }
                 }
@@ -414,5 +415,15 @@ public final class AnthropicProtocol implements ChatProtocol {
         JsonElement element = object.get(name);
         return element != null && element.isJsonPrimitive() && element.getAsJsonPrimitive().isNumber()
                 ? element.getAsInt() : fallback;
+    }
+
+    /// Prompt-side tokens of one Anthropic usage object: `input_tokens` counts
+    /// only the uncached part of the prompt, so the cached prefix reported as
+    /// `cache_read_input_tokens` (hits) and `cache_creation_input_tokens`
+    /// (writes) must be added — otherwise a cached conversation looks tiny.
+    static int promptTokens(JsonObject usage) {
+        return intOf(usage, "input_tokens", 0)
+                + intOf(usage, "cache_read_input_tokens", 0)
+                + intOf(usage, "cache_creation_input_tokens", 0);
     }
 }

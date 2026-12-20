@@ -261,9 +261,16 @@ public final class SessionStore {
         return new long[]{input, output};
     }
 
-    /// The most recent persisted context usage: `{input, output}` of the last
-    /// model step (the live context size), or of the baseline's saved context
-    /// after a rewrite; null when the live context was reset (compaction/undo).
+    /// The most recent persisted context usage: `{input, output, at}` of the
+    /// last model step (the live context size), or of the baseline's saved
+    /// context after a rewrite; null when the live context was reset
+    /// (compaction/undo).
+    ///
+    /// `at` is how many history messages existed when that usage sample was
+    /// taken (the prompt that the provider measured); messages loaded after
+    /// that index are trailing content that was not part of the measured
+    /// prompt and must be estimated on top of it. `-1` when unknown (old
+    /// session files or a baseline without `contextAt`).
     public @Nullable long[] lastUsage(String sessionId) throws IOException {
         long[] last = null;
         for (JsonObject line : readAll(sessionId)) {
@@ -272,11 +279,13 @@ public final class SessionStore {
             }
             if (line.has("baseline") && line.get("baseline").getAsBoolean()) {
                 last = line.has("contextInput")
-                        ? new long[]{longField(line, "contextInput"), longField(line, "contextOutput")}
+                        ? new long[]{longField(line, "contextInput"), longField(line, "contextOutput"),
+                                line.has("contextAt") ? longField(line, "contextAt") : -1L}
                         : null;
                 continue;
             }
-            last = new long[]{longField(line, "input"), longField(line, "output")};
+            last = new long[]{longField(line, "input"), longField(line, "output"),
+                    line.has("at") ? longField(line, "at") : -1L};
         }
         return last;
     }

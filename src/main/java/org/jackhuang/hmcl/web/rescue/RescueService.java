@@ -336,6 +336,14 @@ public final class RescueService {
         /// System prompt + tool declarations token estimate, computed when the
         /// turn's registry is built; 0 until then.
         volatile long contextSystemTokens;
+        /// Index in [history] of the first message that was NOT part of the
+        /// prompt the last provider usage sample measured. Messages from this
+        /// index on are trailing content estimated on top of the sample. -1
+        /// when no sample anchor is known (no usage yet, or stale).
+        volatile int contextSampleIndex = -1;
+        /// The model's declared output cap, used to reserve room in the auto
+        /// compaction threshold.
+        volatile int contextMaxOutput;
         volatile PermissionMode mode;
         volatile PermissionGate activeGate;
         // Last runtime-context snapshot rendered into the history, so a change
@@ -451,8 +459,9 @@ public final class RescueService {
         return resolveContextWindow(chatStore, connection, connectionId);
     }
 
-    /// The window plus where it came from (for the context popup's「上限来源」).
-    record ResolvedContext(int maxContext, String source) {
+    /// The window plus where it came from (for the context popup's「上限来源」),
+    /// and the model's output ceiling (reserved in the compaction threshold).
+    record ResolvedContext(int maxContext, int maxOutput, String source) {
     }
 
     /// The store-taking form, testable without a full service.
@@ -469,12 +478,13 @@ public final class RescueService {
             var caps = org.jackhuang.hmcl.web.chat.ChatCapabilities.resolve(
                     chatStore, accountNameOf(connectionId), model, protocol);
             if (caps.maxContext() > 0 && !"unknown".equals(caps.source())) {
-                return new ResolvedContext(caps.maxContext(), caps.source());
+                return new ResolvedContext(caps.maxContext(), caps.maxOutput(), caps.source());
             }
         } catch (Exception ignored) {
         }
         int ctx = org.jackhuang.hmcl.dsh.ModelContexts.contextOf(model);
-        return new ResolvedContext(ctx > 0 ? ctx : org.jackhuang.hmcl.dsh.ModelContexts.FALLBACK, "table");
+        return new ResolvedContext(ctx > 0 ? ctx : org.jackhuang.hmcl.dsh.ModelContexts.FALLBACK,
+                org.jackhuang.hmcl.dsh.ModelContexts.outputOf(model), "table");
     }
 
     /// The account key a rescue connection id names (`account:<key>`), or null
@@ -499,6 +509,7 @@ public final class RescueService {
                 session.lastInputTokens, session.connection.model());
         session.contextWindow = window;
         session.contextSource = resolved.source();
+        session.contextMaxOutput = resolved.maxOutput();
         return window;
     }
 
@@ -508,6 +519,7 @@ public final class RescueService {
         ResolvedContext resolved = resolveContext(chatStore, connection, connectionId);
         session.contextWindow = resolved.maxContext();
         session.contextSource = resolved.source();
+        session.contextMaxOutput = resolved.maxOutput();
     }
 
     /// The pure part of [effectiveContextWindow]: a window that was already
@@ -575,12 +587,46 @@ public final class RescueService {
                 tokensOf(attachmentChars) + images * 1000L, images);
     }
 
+    /// The context size in tokens, the way other agents compute it (pi's
+    /// `estimateContextTokens`, dsh's `projectedTokens`): the provider's last
+    /// usage sample is exact for the prompt it measured plus the reply it
+    /// generated (input + output), and every message appended after that
+    /// assistant reply (tool results, new user turns) is estimated on top.
+    ///
+    /// Without a usable anchor (old session files, right after compaction) the
+    /// larger of the full-history character estimate and the sample wins: the
+    /// sample is a lower bound for what the provider already accepted.
+    static long contextTokens(long lastInputTokens, long lastOutputTokens, int sampleIndex,
+                              long systemTokens, List<Message> history) {
+        ContextEstimate full = estimateContext(SYSTEM_PROMPT, null, history);
+        long system = systemTokens > 0 ? systemTokens : full.system();
+        long estimated = system + full.history() + full.attachments();
+        long sample = lastInputTokens + (lastInputTokens > 0 ? lastOutputTokens : 0);
+        if (lastInputTokens > 0 && sampleIndex >= 0 && sampleIndex <= history.size()) {
+            long trailing = sampleIndex == history.size() ? 0
+                    : estimateContext(null, null, history.subList(sampleIndex, history.size())).total();
+            return sample + trailing;
+        }
+        return Math.max(estimated, sample);
+    }
+
     private long estimateTokens(RescueSession session) {
-        ContextEstimate est = estimateContext(SYSTEM_PROMPT, null, session.history);
-        long system = session.contextSystemTokens > 0 ? session.contextSystemTokens : est.system();
-        long total = system + est.history() + est.attachments();
-        // Provider-reported input tokens are a stronger lower bound when available.
-        return Math.max(total, session.lastInputTokens);
+        return contextTokens(session.lastInputTokens, session.lastOutputTokens,
+                session.contextSampleIndex, session.contextSystemTokens, session.history);
+    }
+
+    /// The token count at which auto-compaction triggers: leave room for the
+    /// next completion the way pi (`window − reserveTokens`, 16K) and dsh
+    /// (`window − reservedCompletionTokens − headroom`) do, but never below
+    /// 80% of the window so a small window still gets to use most of itself.
+    static long compactThreshold(int window, int maxOutput) {
+        long reserve = 16_384L;
+        if (maxOutput > 0) {
+            reserve = Math.max(reserve, Math.min(maxOutput, window / 5L));
+        }
+        long threshold = window - reserve;
+        long floor = (long) (window * 0.8);
+        return Math.min(window, Math.max(floor, threshold));
     }
 
     /// The `usage` baseline line written after a session-file rewrite so the
@@ -596,7 +642,12 @@ public final class RescueService {
         if (includeContext && session.lastInputTokens > 0) {
             b.addProperty("contextInput", session.lastInputTokens);
             b.addProperty("contextOutput", session.lastOutputTokens);
+            if (session.contextSampleIndex >= 0) {
+                b.addProperty("contextAt", session.contextSampleIndex);
+            }
         }
+        // A rewrite that keeps the history (sanitizeHistory repair) also keeps
+        // the anchor; the compaction path passes includeContext=false.
         return b;
     }
 
@@ -620,7 +671,10 @@ public final class RescueService {
         o.add("contextBreakdown", ctx);
         o.addProperty("sessionInputTokens", session.sessionInputTokens);
         o.addProperty("sessionOutputTokens", session.sessionOutputTokens);
-        o.addProperty("contextEstimated", used > session.lastInputTokens);
+        // Only true when no provider number has been seen at all (the meter
+        // then shows ≈ and says the number is an estimate). Trailing messages
+        // added to a real sample keep the number authoritative.
+        o.addProperty("contextEstimated", session.lastInputTokens <= 0);
         if (session.lastOutputTokens > 0) o.addProperty("lastOutputTokens", session.lastOutputTokens);
     }
 
@@ -896,6 +950,7 @@ public final class RescueService {
             if (lastUsage != null) {
                 session.lastInputTokens = lastUsage[0];
                 session.lastOutputTokens = lastUsage[1];
+                session.contextSampleIndex = lastUsage[2] >= 0 ? (int) lastUsage[2] : -1;
             }
             Boolean savedPlan = store.lastPlanMode(id);
             if (savedPlan != null) {
@@ -1290,6 +1345,7 @@ public final class RescueService {
         refreshContextWindow(session, next, cid);
         session.lastInputTokens = 0;
         session.lastOutputTokens = 0;
+        session.contextSampleIndex = -1;
         JsonObject ev = event("model_changed", "model", next.model());
         ev.addProperty("connectionId", cid);
         fillContextInfo(ev, session);
@@ -2235,9 +2291,19 @@ public final class RescueService {
             // Each model step's billed usage: update the live context size and
             // the session totals, persist the step line, and broadcast so the
             // context meter moves during tool rounds too (not only at the end).
+            //
+            // The loop calls this right after the step's stream ended and
+            // before the assistant message joins history, so `history.size()`
+            // is exactly the number of messages the provider's prompt covered.
+            // Messages appended after that point are estimated on top of the
+            // sample (see [contextTokens]).
+            int promptMessages = session.history.size();
             if (inputTokens != null) {
                 session.lastInputTokens = inputTokens;
                 session.sessionInputTokens += inputTokens;
+                // The assistant reply about to be appended is covered by
+                // `outputTokens`, so trailing estimation starts after it.
+                session.contextSampleIndex = promptMessages + 1;
             }
             if (outputTokens != null) {
                 session.lastOutputTokens = outputTokens;
@@ -2245,7 +2311,10 @@ public final class RescueService {
             }
             JsonObject line = new JsonObject();
             line.addProperty("type", "usage");
-            if (inputTokens != null) line.addProperty("input", inputTokens);
+            if (inputTokens != null) {
+                line.addProperty("input", inputTokens);
+                line.addProperty("at", promptMessages + 1);
+            }
             if (outputTokens != null) line.addProperty("output", outputTokens);
             try {
                 store.append(session.id, line);
@@ -2429,6 +2498,12 @@ public final class RescueService {
         // The removed tail may have carried the runtime-context reminder;
         // forget the snapshot so the next turn re-derives it from history.
         session.runtimeContextSnapshot = null;
+        // The last provider usage measured a prompt that no longer exists
+        // after the undo: drop the sample anchor so the meter estimates from
+        // the trimmed history until the next model step reports real usage.
+        session.lastInputTokens = 0;
+        session.lastOutputTokens = 0;
+        session.contextSampleIndex = -1;
         broadcastState(session);
         return sessionBootstrap(session);
     }
@@ -2454,8 +2529,9 @@ public final class RescueService {
     private void maybeAutoCompact(RescueSession session) {
         int window = effectiveContextWindow(session);
         long used = estimateTokens(session);
-        // Leave room for the next completion; never compact tiny short chats.
-        long threshold = (long) (window * 0.92);
+        // Leave room for the next completion (see [compactThreshold]); never
+        // compact tiny short chats.
+        long threshold = compactThreshold(window, session.contextMaxOutput);
         if (used >= threshold && session.history.size() > 4) {
             try {
                 LOG.info("Auto compacting rescue session " + session.id + ": " + used + "/" + window + " tokens");
@@ -2632,6 +2708,7 @@ public final class RescueService {
         }
         session.lastInputTokens = 0;
         session.lastOutputTokens = 0;
+        session.contextSampleIndex = -1;
         LOG.info("Compacted rescue session " + session.id + ": " + snapshot.size() + " -> " + kept.size()
                 + " messages, archived " + archived + " for RecallContext");
         fillContextInfo(ev, session);

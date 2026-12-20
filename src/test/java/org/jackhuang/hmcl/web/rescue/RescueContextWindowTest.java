@@ -150,4 +150,45 @@ class RescueContextWindowTest {
         // The total is system + history + attachments.
         assertEquals(est.system() + est.history() + est.attachments(), est.total());
     }
+
+    /// Context size = the provider's last usage sample (input for the prompt,
+    /// output for the reply it produced) + an estimate of every message
+    /// appended after that reply. This is how pi and dsh avoid a meter that
+    /// sits at the old value between tool rounds.
+    @Test
+    void contextTokensAnchorOnTheLastUsageSamplePlusTrailingMessages() {
+        List<org.hdsl.rescue.core.Message> history = List.of(
+                org.hdsl.rescue.core.Message.user("问题的正文"),
+                org.hdsl.rescue.core.Message.assistant("回答正文", null),
+                org.hdsl.rescue.core.Message.toolResult("c1", "Bash", "工具输出".repeat(100), false));
+        // The sample measured the prompt through the assistant reply (index 2).
+        long measured = RescueService.contextTokens(10_000, 500, 2, 1_000, history);
+        // Trailing tool output: 400 chars / 3 = 133 tokens.
+        assertEquals(10_000 + 500 + (400 / 3), measured);
+
+        // Everything covered by the sample: no trailing estimate remains.
+        assertEquals(10_500, RescueService.contextTokens(10_000, 500, history.size(), 1_000, history));
+
+        // Without an anchor (unknown sample position) the larger of the full
+        // estimate and the sample is used; the sample still acts as a lower bound.
+        long noAnchor = RescueService.contextTokens(20_000, 500, -1, 1_000, history);
+        assertEquals(20_500, noAnchor);
+        long tinySample = RescueService.contextTokens(1, 1, -1, 1_000, history);
+        assertTrue(tinySample > 1_000, "full-history estimate wins over a tiny sample: " + tinySample);
+    }
+
+    /// Auto-compaction leaves room for the next completion (pi: 16K reserve;
+    /// dsh: output reservation + headroom), with 80% of the window as a floor
+    /// so a small window still gets used before compacting.
+    @Test
+    void compactThresholdReservesRoomForTheNextCompletion() {
+        // 1M window with a 384K output ceiling: reserve is capped at window/5.
+        assertEquals(1_000_000 - 200_000, RescueService.compactThreshold(1_000_000, 384_000));
+        // A generous window leaves the default 16K reserve when the output cap is smaller.
+        assertEquals(1_000_000 - 16_384, RescueService.compactThreshold(1_000_000, 8_192));
+        // 128K model: window − 25.6K turns into the floor at 80%.
+        assertEquals((long) (128_000 * 0.8), RescueService.compactThreshold(128_000, 32_768));
+        // 64K window: 64K − 16K = 48K is below the 80% floor, so the floor wins.
+        assertEquals((long) (64_000 * 0.8), RescueService.compactThreshold(64_000, 8_000));
+    }
 }
