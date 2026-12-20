@@ -2566,15 +2566,34 @@ public final class BrandInstaller {
             }
         });
 
+        // The dashboard build is the one step that runs npm. On a musl host
+        // there is usually no system npm, and a managed runtime's bin directory
+        // is not on the panel's PATH — so the runtime is named here instead of
+        // letting `npm` fail with "Cannot run program" after the source download.
+        DshNodeRuntime node = DshNodeRuntime.detectSupported()
+                .orElseThrow(() -> new BrandException("Octop 源码构建需要 Node.js，但 PATH 上"
+                        + "没有，也没有面板托管运行时；请先到「设置 → Node.js」安装一个再重试"));
+        if (!node.isNodeSupported()) {
+            throw new BrandException("Octop 源码构建需要受支持的 Node.js（"
+                    + DshNodeRuntime.NODE_RANGE + "），但当前只有 " + node.nodeVersion()
+                    + "；请到「设置 → Node.js」安装一个受支持的运行时后重试");
+        }
+        if (node.npm() == null) {
+            throw new BrandException("Octop 源码构建需要 npm，但当前 Node.js（"
+                    + node.nodeVersion() + "）没有 npm；请到「设置 → Node.js」安装托管运行时，"
+                    + "或用系统包管理器补上 npm 后重试");
+        }
+        String npm = node.npm().toString();
+        message.accept("构建用 Node " + node.nodeVersion() + "（" + npm + "）");
         String registry = npmRegistry(message);
         Path dashboard = target.resolve("dashboard");
-        Map<String, String> npmEnv = new HashMap<>();
+        Map<String, String> npmEnv = new HashMap<>(node.pathEnvironment());
         npmEnv.put("NPM_CONFIG_REGISTRY", registry);
         toolchain.applyTo(npmEnv);
         stage(message, 2, total, "安装前端依赖（npm ci）", 0.07, 0.35, 240, () ->
                 runWithPackageCount(dashboard.resolve("node_modules"), dashboard.resolve("package-lock.json"),
                         message, "npm ci", () ->
-                                runChecked(List.of("npm", "ci", "--no-audit", "--no-fund", "--registry=" + registry),
+                                runChecked(List.of(npm, "ci", "--no-audit", "--no-fund", "--registry=" + registry),
                                         dashboard, npmEnv, log, message, "installing dashboard dependencies")));
         npmEnv.put("VITE_BASE_PATH", "./");
         int dashboardHeapMb = dashboardHeapMb();
@@ -2586,7 +2605,7 @@ public final class BrandInstaller {
         // opens the page and sees a blank screen" — the TeamDrawer `Link` import was exactly that.
         stage(message, 3, total, "构建 dashboard（含类型检查）", 0.42, 0.15, 150, () -> {
             try {
-                runChecked(List.of("npm", "run", "build"),
+                runChecked(List.of(npm, "run", "build"),
                         dashboard, npmEnv, log, message, "building the dashboard");
             } catch (BrandException e) {
                 // exit 134 是 V8 堆耗尽后的 SIGABRT，光给退出码没人看得懂：把这次用的
