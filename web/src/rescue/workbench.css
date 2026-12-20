@@ -49,13 +49,18 @@
 .rescue-brand-mark {
   width: 24px;
   height: 24px;
-  border-radius: 6px;
+  border-radius: 7px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: var(--monet-primary);
-  color: var(--monet-on-primary, #fff);
-  font-size: 13px;
+  /* 柔和的 Monet 容器色渐变 + 发丝描边，替代原来高饱和的纯色块。 */
+  background: linear-gradient(
+    135deg,
+    var(--monet-primary-container),
+    color-mix(in srgb, var(--monet-primary) 22%, var(--monet-surface-container))
+  );
+  color: var(--monet-on-primary-container);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--monet-outline-variant) 65%, transparent);
   flex: none;
 }
 

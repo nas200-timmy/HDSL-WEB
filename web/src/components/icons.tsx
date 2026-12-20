@@ -38,6 +38,12 @@ export const PhotoCameraIcon = makeIcon(
   "0 -960 960 960",
 );
 
+// 应急 Agent 品牌标志：手绘四角星芒（sparkle），24px 视口、currentColor 上色。
+// 四段凹弧收出细尖角，比闪电更沉稳；标题栏小尺寸下轮廓依然清晰。
+export const RescueSparkIcon = makeIcon(
+  "M12 2C12.9 7.3 16.7 11.1 22 12C16.7 12.9 12.9 16.7 12 22C11.1 16.7 7.3 12.9 2 12C7.3 11.1 11.1 7.3 12 2Z",
+);
+
 // 右侧面板开关：Material Symbols `dock_to_right`（新版 Symbols 视口）。
 export const DockToRightIcon = makeIcon(
   "M200-120q-33 0-56.5-23.5T120-200v-560q0-33 23.5-56.5T200-840h560q33 0 56.5 23.5T840-760v560q0 33-23.5 56.5T760-120H200Zm440-80h120v-560H640v560Zm-80 0v-560H200v560h360Zm80 0h120-120Z",

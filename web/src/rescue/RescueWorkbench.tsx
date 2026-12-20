@@ -18,6 +18,7 @@ import {
   InfoIcon,
   MenuIcon,
   MoreVertIcon,
+  RescueSparkIcon,
   SettingsIcon,
   TerminalIcon,
 } from "../components/icons";
@@ -1946,7 +1947,7 @@ export function RescueWorkbench() {
       {sidebarOpen && <div className="studio-scrim" onClick={() => setSidebarOpen(false)} />}
       <div className={`studio-left rescue-left${sidebarOpen ? " is-open" : ""}`}>
         <div className="studio-brand">
-          <span className="rescue-brand-mark"><BoltIcon size={14} /></span>
+          <span className="rescue-brand-mark"><RescueSparkIcon size={16} /></span>
           <span className="studio-brand-text">应急 Agent</span>
           <span className={`rw-dot ${status?.running ? "on" : ""}`} title={status?.running ? "运行中" : "已停止"} />
           <button
