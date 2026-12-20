@@ -2006,10 +2006,12 @@
 }
 
 .studio-agentcard {
-  display: flex;
+  /* grid：第一行「主体 + 展开箭头」，参数展开后独占第二行全宽，
+     不会把标题/箭头挤成竖排。 */
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: 6px;
-  flex-wrap: wrap;
   width: 100%;
   padding: 8px 10px;
   border: 1px solid var(--monet-outline-variant);
@@ -2032,7 +2034,6 @@
 }
 
 .studio-agentcard-main {
-  flex: 1;
   min-width: 0;
   display: flex;
   align-items: center;
@@ -2097,7 +2098,6 @@
 }
 
 .studio-agentcard-toggle {
-  flex: none;
   width: 22px;
   height: 22px;
   border: 0;
@@ -2114,7 +2114,8 @@
 }
 
 .studio-agentcard-args {
-  flex: 1 0 100%;
+  grid-column: 1 / -1;
+  min-width: 0;
   margin: 2px 0 0;
   max-height: 200px;
   overflow: auto;

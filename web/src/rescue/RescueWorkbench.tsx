@@ -533,7 +533,9 @@ export function RescueWorkbench() {
   const [planMode, setPlanMode] = useState(false);
   const [tasks, setTasks] = useState<TaskRow[]>([]);
   const [agents, setAgents] = useState<Record<string, AgentRow>>({});
-  /// 正在二级视图里查看的子 Agent id（点「子 Agent」卡片或主时间线的 Agent 行打开）
+  /// 右侧统一面板里打开的子 Agent 标签页（按打开顺序）；agentViewId 是当前激活的一个。
+  /// 关闭标签只移出标签列表，子 Agent 记录仍在「子 Agent」列表里，可再次打开。
+  const [agentTabs, setAgentTabs] = useState<string[]>([]);
   const [agentViewId, setAgentViewId] = useState<string | null>(null);
   const [agentResumeDrafts, setAgentResumeDrafts] = useState<Record<string, string>>({});
   const [agentActionBusy, setAgentActionBusy] = useState<string | null>(null);
@@ -1075,6 +1077,7 @@ export function RescueWorkbench() {
     setTasks(session.tasks ?? []);
     setAgents(agentsFromSession(session));
     if (!opts?.keepPanels) {
+      setAgentTabs([]);
       setAgentViewId(null);
       setPreviewAttachment(null);
       setRightTab((tab) => (tab === "preview" ? "files" : tab));
@@ -1851,13 +1854,26 @@ export function RescueWorkbench() {
   const running = !!(current?.running || sending);
   const agentView = agentViewId ? agents[agentViewId] ?? null : null;
   const agentCards = useMemo(() => agentCardsOf(agents), [agents]);
+  /// 打开（或聚焦）一个子 Agent 标签页：右侧统一面板切到子 Agent 视图。
+  const openAgentView = (id: string) => {
+    setAgentTabs((prev) => (prev.includes(id) ? prev : [...prev, id]));
+    setAgentViewId(id);
+    setRightTab("agents");
+    setRightOpen(true);
+  };
+  /// 关闭一个子 Agent 标签页：只关标签，不删记录。关的是激活页就切到相邻标签；
+  /// 一个标签都不剩时退回「子 Agent」列表（面板本身用右上角 × 关闭）。
   const closeAgentView = (id: string) => {
-    setAgentViewId((prev) => {
-      if (prev !== id) return prev;
-      const rest = Object.values(agents).filter((a) => a.id !== id);
-      const pick = rest.find((a) => a.status === "running") ?? rest[rest.length - 1];
-      return pick ? pick.id : null;
-    });
+    const rest = agentTabs.filter((t) => t !== id && agents[t]);
+    setAgentTabs(rest);
+    if (agentViewId === id) {
+      if (rest.length > 0) {
+        const idx = agentTabs.indexOf(id);
+        setAgentViewId(rest[Math.min(Math.max(idx - 1, 0), rest.length - 1)]);
+      } else {
+        setAgentViewId(null);
+      }
+    }
   };
   const stopManagedTask = async (taskId: string) => {
     if (!current || agentActionBusy) return;
@@ -1882,7 +1898,7 @@ export function RescueWorkbench() {
     try {
       await rescueApi.resumeAgent(current.id, agentId, prompt);
       setAgentResumeDrafts((prev) => ({ ...prev, [agentId]: "" }));
-      setAgentViewId(agentId);
+      openAgentView(agentId);
       const session = await rescueApi.openSession(current.id);
       setTasks(session.tasks ?? []);
     } catch (err) {
@@ -2082,8 +2098,16 @@ export function RescueWorkbench() {
           </button>
           <button
             className={`rw-icon-btn${rightOpen ? " active" : ""}`}
-            title="文件 / 改动 / 任务"
-            onClick={() => setRightOpen((v) => !v)}
+            title="文件 / 改动 / 任务 / 子 Agent"
+            onClick={() => {
+              if (rightOpen) {
+                setRightOpen(false);
+              } else {
+                // 有打开的子 Agent 标签就回到子 Agent 视图，否则回到上次的工具标签。
+                if (agentViewId && agentTabs.includes(agentViewId)) setRightTab("agents");
+                setRightOpen(true);
+              }
+            }}
           >
             ▥
           </button>
@@ -2254,7 +2278,7 @@ export function RescueWorkbench() {
                             agents={agentCards}
                             onOpenAgent={(callId) => {
                               const hit = agentCards[callId];
-                              if (hit) setAgentViewId(hit.id);
+                              if (hit) openAgentView(hit.id);
                             }}
                           />
                         ) : (
@@ -2660,35 +2684,65 @@ export function RescueWorkbench() {
         </main>
         </div>
 
-        {agentView && (
-          <aside className="rw-agent-pane" aria-label="子 Agent 过程">
+        {rightOpen && (
+          <aside className="rw-agent-pane" aria-label="工作区与子 Agent 面板">
             <div className="rw-agent-pane-tabs" role="tablist">
-              {Object.values(agents).map((a) => (
-                <button
-                  key={a.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={a.id === agentView.id}
-                  className={`rw-agent-pane-tab${a.id === agentView.id ? " active" : ""}${a.status === "running" ? " running" : ""}`}
-                  onClick={() => setAgentViewId(a.id)}
-                  title={`${a.description || a.id} · ${a.type}`}
-                >
-                  {a.status === "running"
-                    ? <span className="studio-timeline-spinner" aria-hidden="true" />
-                    : <span className="rw-agent-pane-tab-dot" aria-hidden="true" />}
-                  <span className="rw-agent-pane-tab-name">{a.description || a.id}</span>
-                  <span
-                    className="rw-agent-pane-tab-close"
-                    role="button"
-                    aria-label="关闭"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      closeAgentView(a.id);
-                    }}
-                  >×</span>
+              <button className={rightTab === "files" ? "active" : ""} onClick={() => setRightTab("files")}>文件</button>
+              <button className={rightTab === "changes" ? "active" : ""} onClick={() => setRightTab("changes")}>
+                改动 {changedFiles.length > 0 && <span className="rw-badge">{changedFiles.length}</span>}
+              </button>
+              <button className={rightTab === "tasks" ? "active" : ""} onClick={() => setRightTab("tasks")}>
+                任务 {tasks.length > 0 && <span className="rw-badge">{tasks.length}</span>}
+              </button>
+              <button className={rightTab === "agents" && !agentView ? "active" : ""} onClick={() => { setAgentViewId(null); setRightTab("agents"); }}>
+                子 Agent {Object.keys(agents).length > 0 && <span className="rw-badge">{Object.keys(agents).length}</span>}
+              </button>
+              {previewAttachment && (
+                <button className={rightTab === "preview" ? "active" : ""} onClick={() => setRightTab("preview")}>
+                  预览
                 </button>
-              ))}
+              )}
+              {agentTabs.filter((id) => agents[id]).map((id) => {
+                const a = agents[id];
+                const active = rightTab === "agents" && agentViewId === id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    className={`rw-agent-pane-tab${active ? " active" : ""}${a.status === "running" ? " running" : ""}`}
+                    onClick={() => { setRightTab("agents"); setAgentViewId(id); }}
+                    title={`${a.description || a.id} · ${a.type}`}
+                  >
+                    {a.status === "running"
+                      ? <span className="studio-timeline-spinner" aria-hidden="true" />
+                      : <span className="rw-agent-pane-tab-dot" aria-hidden="true" />}
+                    <span className="rw-agent-pane-tab-name">{a.description || a.id}</span>
+                    <span
+                      className="rw-agent-pane-tab-close"
+                      role="button"
+                      aria-label="关闭标签"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        closeAgentView(id);
+                      }}
+                    >×</span>
+                  </button>
+                );
+              })}
+              <span className="rw-agent-pane-tabs-spacer" />
+              <button
+                type="button"
+                className="rw-icon-btn rw-agent-pane-close"
+                title="关闭侧边栏"
+                aria-label="关闭侧边栏"
+                onClick={() => setRightOpen(false)}
+              >
+                <CloseIcon size={15} />
+              </button>
             </div>
+            {rightTab === "agents" && agentView ? (
             <div className="rw-agent-pane-body">
               <div className="rw-agent-meta">
                 <span className={`rw-tag ${agentView.status === "running" ? "on" : ""}`}>
@@ -2804,38 +2858,7 @@ export function RescueWorkbench() {
                 </div>
               )}
             </div>
-          </aside>
-        )}
-        </div>
-      </div>
-
-      {rightOpen && (
-        <>
-          <div className="rw-right-scrim" onClick={() => setRightOpen(false)} />
-          <aside className="rw-right">
-            <div className="rw-right-head">
-              <span className="rw-right-ws">{current?.workspace ?? status?.workspace ?? "workspace"}</span>
-              <button className="rw-icon-btn" onClick={() => setRightOpen(false)} title="关闭">
-                <CloseIcon size={15} />
-              </button>
-            </div>
-            <div className="rw-right-tabs">
-              <button className={rightTab === "files" ? "active" : ""} onClick={() => setRightTab("files")}>文件</button>
-              <button className={rightTab === "changes" ? "active" : ""} onClick={() => setRightTab("changes")}>
-                改动 {changedFiles.length > 0 && <span className="rw-badge">{changedFiles.length}</span>}
-              </button>
-              <button className={rightTab === "tasks" ? "active" : ""} onClick={() => setRightTab("tasks")}>
-                任务 {tasks.length > 0 && <span className="rw-badge">{tasks.length}</span>}
-              </button>
-              <button className={rightTab === "agents" ? "active" : ""} onClick={() => setRightTab("agents")}>
-                子 Agent {Object.keys(agents).length > 0 && <span className="rw-badge">{Object.keys(agents).length}</span>}
-              </button>
-              {previewAttachment && (
-                <button className={rightTab === "preview" ? "active" : ""} onClick={() => setRightTab("preview")}>
-                  预览
-                </button>
-              )}
-            </div>
+            ) : (
             <div className="rw-right-body">
               {fileError && <div className="rw-error"><span>{fileError}</span></div>}
               {rightTab === "preview" && previewAttachment && (
@@ -2951,7 +2974,7 @@ export function RescueWorkbench() {
                         <button
                           type="button"
                           className="btn btn-outline rw-agent-open"
-                          onClick={() => setAgentViewId(t.agentId!)}
+                          onClick={() => openAgentView(t.agentId!)}
                         >
                           查看子 Agent
                         </button>
@@ -2991,7 +3014,7 @@ export function RescueWorkbench() {
                       <button
                         type="button"
                         className="btn btn-outline rw-agent-open"
-                        onClick={() => setAgentViewId(a.id)}
+                        onClick={() => openAgentView(a.id)}
                       >
                         {a.status === "running" ? "查看过程" : "继续"}
                       </button>
@@ -3014,9 +3037,11 @@ export function RescueWorkbench() {
                 ))
               )}
             </div>
+            )}
           </aside>
-        </>
-      )}
+        )}
+        </div>
+      </div>
 
 
       <RwModal open={diagOpen} title="诊断、日志与检查点" onClose={() => setDiagOpen(false)} wide>
