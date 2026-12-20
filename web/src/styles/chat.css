@@ -3622,6 +3622,18 @@
   font-variant-numeric: tabular-nums;
 }
 
+.context-meter-percent {
+  font-weight: 600;
+}
+
+.context-meter.warn .context-meter-percent {
+  color: #e3a008;
+}
+
+.context-meter.danger .context-meter-percent {
+  color: var(--monet-error);
+}
+
 @media (max-width: 760px) {
   .context-meter-text {
     font-size: 9px;

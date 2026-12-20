@@ -630,9 +630,9 @@ web/src/pages/chat/
 
 ### 12.3.0 上下文占用
 
-- 标题栏右侧是一个占用环 + `98K / 1M`：分子是**最近一次服务商返回的用量（`input + output`，
-  即实测的提示与它生成的回复）加上那之后新增内容按字符的估算**，分母是当前模型的
-  `maxContext`；≥80% 变黄、≥95% 变红。常驻标签只显示绝对数量，百分比放在浮窗里——避免用户一直盯着百分比。
+- 标题栏右侧是一个占用环 + `64% (623K/977K)`：先显示整体占用百分比，括号里是绝对数量；
+  分子是**最近一次服务商返回的用量（`input + output`，即实测的提示与它生成的回复）加上那之后
+  新增内容按字符的估算**，分母是当前模型的 `maxContext`；百分比与环 ≥80% 变黄、≥95% 变红。
 - **prompt 侧包含缓存**：Anthropic / DeepSeek 的 `input_tokens` 只是未缓存部分，解析时会把
   `cache_read_input_tokens` 与 `cache_creation_input_tokens` 加回来；OpenAI 形状的
   `prompt_tokens` 已含缓存（`cached_tokens` 只是明细），不重复相加。流式期间助手文字增量

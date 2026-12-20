@@ -31,9 +31,10 @@ const sourceLabel = (source: string | null | undefined) =>
   source ? SOURCE_LABELS[source] ?? source : "未知";
 
 /**
- * 上下文占用环：分子是最近一次回复的 input tokens（系统提示 + 历史 + 附件），
- * 分母是当前模型的 maxContext。始终显示绝对数量（98K / 1M），百分比只在浮窗里，
- * 避免盯着百分比焦虑。点开可以看这一轮的构成估算。
+ * 上下文占用环：分子是最近一次服务商用量 + 其后新增内容的估算，
+ * 分母是当前模型的 maxContext。常驻标签先显示整体占用百分比，再括号里显示
+ * 绝对数量（例如 `64% (623K/977K)`），百分比按 warn ≥80% / danger ≥95% 变色。
+ * 点开可以看这一轮的构成估算。
  */
 export function ContextMeter({
   used, max, maxSource, estimated, context, lastOutput, sessionInput, sessionOutput, disabled,
@@ -91,7 +92,14 @@ export function ContextMeter({
           />
         </svg>
         <span className="context-meter-text">
-          {usedLabel} / {maxLabel}
+          {percent == null
+            ? `— (${usedLabel}/${maxLabel})`
+            : (
+              <>
+                <span className="context-meter-percent">{Math.round(percent)}%</span>
+                {` (${usedLabel}/${maxLabel})`}
+              </>
+            )}
         </span>
       </button>
 
