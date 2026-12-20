@@ -44,6 +44,13 @@ public final class RescueConnections {
 
     /// Every usable connection, panel accounts first, then environment fallbacks.
     public static List<Option> list() {
+        return list(null);
+    }
+
+    /// The same list with the chat capability store: per-account manual/probe
+    /// overrides (context window etc.) are then reflected in the model picker
+    /// badges, the same values the chat page and the rescue session use.
+    public static List<Option> list(@Nullable org.jackhuang.hmcl.web.chat.ChatStore chatStore) {
         List<Option> out = new ArrayList<>();
         // 1. Panel accounts.
         for (DshAccount account : accounts()) {
@@ -64,7 +71,7 @@ public final class RescueConnections {
                     account.maskedKey(), defaultModel, models, "panel",
                     vendor == null ? "" : vendor.kind(),
                     vendor == null ? account.vendorId() : vendor.displayName(),
-                    capabilitiesOf(models, protocol, endpoint)));
+                    capabilitiesOf(chatStore, account.key(), models, protocol, endpoint)));
         }
         // 2. Explicit rescue environment override (highest operator intent).
         addEnvOption(out, "env:HDSL_RESCUE", "Rescue 环境变量", "HDSL_RESCUE_API_KEY",
@@ -147,7 +154,7 @@ public final class RescueConnections {
                 && "anthropic".equalsIgnoreCase(System.getenv(protocolVar)) ? "anthropic" : "openai";
         List<String> models = model == null || model.isBlank() ? List.of() : List.of(model);
         out.add(new Option(id, label, protocol, mask(key), model == null || model.isBlank() ? null : model,
-                models, "env", "", "环境变量", capabilitiesOf(models, protocol, base)));
+                models, "env", "", "环境变量", capabilitiesOf(null, null, models, protocol, base)));
     }
 
     /// Model capabilities for the picker badges and context-window hints. Uses
@@ -155,14 +162,16 @@ public final class RescueConnections {
     /// back to vendor presets, catalog and built-in rules). `reasoningMode` is
     /// the same declaration the chat's ThinkingPicker reads, so the rescue
     /// picker offers the same thinking steps as chat for the same model.
-    private static java.util.Map<String, JsonObject> capabilitiesOf(List<String> models, String protocol,
-                                                                     @Nullable String base) {
+    private static java.util.Map<String, JsonObject> capabilitiesOf(
+            @Nullable org.jackhuang.hmcl.web.chat.ChatStore store, @Nullable String accountKey,
+            List<String> models, String protocol, @Nullable String base) {
         java.util.Map<String, JsonObject> out = new java.util.LinkedHashMap<>();
         String wireProtocol = ModelConnection.PROTOCOL_ANTHROPIC.equalsIgnoreCase(protocol)
                 ? "anthropic-messages" : "openai-completions";
         for (String model : models) {
             try {
-                var caps = org.jackhuang.hmcl.web.chat.ChatCapabilities.resolve(null, null, model, wireProtocol);
+                var caps = org.jackhuang.hmcl.web.chat.ChatCapabilities.resolve(
+                        store, accountKey, model, wireProtocol);
                 JsonObject o = new JsonObject();
                 o.addProperty("vision", caps.vision());
                 o.addProperty("files", caps.files());

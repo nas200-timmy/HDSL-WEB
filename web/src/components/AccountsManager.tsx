@@ -18,6 +18,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../api";
 import { ConfirmDialog, Dialog } from "../components/Dialog";
+import { ModelCapabilityDialog } from "../components/ModelCapabilityDialog";
 import {
   AddIcon,
   CheckCircleIcon,
@@ -28,10 +29,23 @@ import {
   StarIcon,
 } from "../components/icons";
 import { loadAccounts, loadModelProviders, toast, useAppState } from "../store";
-import type { Account, CreateAccountBody, ModelProvider, PatchAccountBody } from "../types";
+import type {
+  Account,
+  ChatModelCapabilities,
+  CreateAccountBody,
+  ModelProvider,
+  PatchAccountBody,
+} from "../types";
 import { errMsg } from "../utils";
 
 const CUSTOM_VENDOR = "__custom";
+
+/// 上下文的紧凑显示：1000000 → 1M，262144 → 262K。手动改错时一眼能看出来。
+function formatContext(tokens: number): string {
+  if (!tokens || tokens <= 0) return "—";
+  if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(tokens % 1_000_000 === 0 ? 0 : 1)}M`;
+  return `${Math.round(tokens / 1000)}K`;
+}
 
 /// 账户管理：聊天「模型服务」那套两栏布局，搬到面板账户上。
 ///
@@ -50,6 +64,9 @@ export function AccountsManager({ onClose }: { onClose?: () => void }) {
   const [models, setModels] = useState<string[]>([]);
   const [modelQuery, setModelQuery] = useState("");
   const [probe, setProbe] = useState<{ ok: boolean; text: string } | null>(null);
+  const [capsMap, setCapsMap] = useState<Record<string, ChatModelCapabilities>>({});
+  const [capTarget, setCapTarget] = useState<string | null>(null);
+  const [capLoading, setCapLoading] = useState(false);
 
   const [addOpen, setAddOpen] = useState(false);
   const [providerQuery, setProviderQuery] = useState("");
@@ -84,6 +101,43 @@ export function AccountsManager({ onClose }: { onClose?: () => void }) {
     setModelQuery("");
     setProbe(null);
   }, [account]);
+
+  /// 能力（尤其上下文上限）跟着账户一起读出来：模型列表里每个模型显示自己的
+  /// 上下文，点「能力」能手动改（手动覆盖压过内置模型表 / models.dev 的自动判断）。
+  useEffect(() => {
+    if (!account) {
+      setCapsMap({});
+      return;
+    }
+    let alive = true;
+    void api.chat.models(account.name).then((result) => {
+      if (!alive) return;
+      const next: Record<string, ChatModelCapabilities> = {};
+      for (const item of result.models) next[item.id] = item.capabilities;
+      setCapsMap(next);
+    }).catch(() => {
+      if (alive) setCapsMap({});
+    });
+    return () => {
+      alive = false;
+    };
+  }, [account?.name]);
+
+  const openCapability = async (modelId: string) => {
+    if (!account) return;
+    setCapTarget(modelId);
+    if (capsMap[modelId]) return;
+    setCapLoading(true);
+    try {
+      const result = await api.chat.models(account.name, modelId);
+      const found = result.models.find((item) => item.id === modelId);
+      if (found) setCapsMap((prev) => ({ ...prev, [modelId]: found.capabilities }));
+    } catch (error) {
+      toast("error", `读取模型能力失败：${errMsg(error)}`);
+    } finally {
+      setCapLoading(false);
+    }
+  };
 
   const visibleAccounts = accounts.filter((item) => {
     const text = `${item.label ?? ""} ${item.name} ${item.vendor}`.toLowerCase();
@@ -400,6 +454,9 @@ export function AccountsManager({ onClose }: { onClose?: () => void }) {
               <div className="chat-settings-card-title">
                 模型 <span className="chat-count">{models.length}</span>
               </div>
+              <div className="hint" style={{ margin: 0 }}>
+                上下文上限按内置模型表 → models.dev 自动判断；判断不对时点模型右侧的「能力」手动改（手动值覆盖自动判断，聊天与应急 Agent 共用）。
+              </div>
               <label className="chat-search compact">
                 <SearchIcon size={14} />
                 <input
@@ -411,6 +468,7 @@ export function AccountsManager({ onClose }: { onClose?: () => void }) {
               <div className="chat-model-list">
                 {visibleModels.map((id) => {
                   const isDefault = id === form.model;
+                  const caps = capsMap[id];
                   return (
                     <div className={`chat-model-row${isDefault ? " default" : ""}`} key={id}>
                       <button
@@ -423,6 +481,24 @@ export function AccountsManager({ onClose }: { onClose?: () => void }) {
                       <span className="chat-model-id" title={id} onClick={() => void chooseModel(id)}>
                         {id}
                       </span>
+                      {caps && (
+                        <span
+                          className="chat-model-context"
+                          title={`上下文 ${caps.maxContext} tokens · 输出 ${caps.maxOutput} · 来源 ${caps.source}`}
+                        >
+                          {formatContext(caps.maxContext)}
+                        </span>
+                      )}
+                      <button
+                        className="btn btn-text"
+                        title="手动改上下文上限 / 模型能力"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          void openCapability(id);
+                        }}
+                      >
+                        能力
+                      </button>
                     </div>
                   );
                 })}
@@ -537,6 +613,16 @@ export function AccountsManager({ onClose }: { onClose?: () => void }) {
           </div>
         </div>
       </Dialog>
+
+      <ModelCapabilityDialog
+        open={capTarget !== null}
+        accountName={account?.name ?? ""}
+        modelId={capTarget ?? ""}
+        caps={capTarget ? capsMap[capTarget] ?? null : null}
+        loading={capLoading}
+        onClose={() => setCapTarget(null)}
+        onSaved={(modelId, caps) => setCapsMap((prev) => ({ ...prev, [modelId]: caps }))}
+      />
 
       <ConfirmDialog
         open={deleteTarget !== null}

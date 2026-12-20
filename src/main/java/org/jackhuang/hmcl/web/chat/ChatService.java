@@ -653,25 +653,37 @@ public final class ChatService {
     }
 
     public JsonObject models(String accountName) throws ChatException, SQLException {
+        return models(accountName, null);
+    }
+
+    /// 账户的模型列表与能力徽标。`model` 非空且不在列表里时也把它算进去——
+    /// 面板账户页（不需要先建聊天 profile）要能查/改任意模型的能力覆盖。
+    public JsonObject models(String accountName, @Nullable String model) throws ChatException, SQLException {
         DshAccount account = ChatEndpoints.account(accountName);
         if (account == null) {
             throw new ChatException(404, "account_not_found", "account not found");
         }
         ChatEndpoints.Profile profile = ChatEndpoints.profile(store, account.key());
+        String protocol = profile == null ? ChatEndpoints.defaultProtocol(account) : profile.protocol();
+        String base = profile == null ? null : profile.base();
         JsonObject json = new JsonObject();
         json.addProperty("account", account.key());
-        json.addProperty("protocol", profile == null ? ChatEndpoints.defaultProtocol(account)
-                : profile.protocol());
+        json.addProperty("protocol", protocol);
         JsonArray models = new JsonArray();
+        java.util.Set<String> listed = new java.util.HashSet<>();
         if (profile != null) {
-            for (String model : profile.models()) {
-                models.add(modelJson(account.key(), model, profile.protocol(), profile.base()));
+            for (String id : profile.models()) {
+                if (listed.add(id)) {
+                    models.add(modelJson(account.key(), id, protocol, base));
+                }
             }
         }
-        if (models.isEmpty() && account.model() != null && !account.model().isBlank()) {
-            models.add(modelJson(account.key(), account.model(), profile == null
-                    ? ChatEndpoints.defaultProtocol(account) : profile.protocol(),
-                    profile == null ? null : profile.base()));
+        if (models.isEmpty() && account.model() != null && !account.model().isBlank()
+                && listed.add(account.model())) {
+            models.add(modelJson(account.key(), account.model(), protocol, base));
+        }
+        if (model != null && !model.isBlank() && listed.add(model.trim())) {
+            models.add(modelJson(account.key(), model.trim(), protocol, base));
         }
         json.add("models", models);
         return json;

@@ -846,7 +846,7 @@ public final class RescueApiServlet extends HttpServlet {
 
     private JsonArray connections() {
         JsonArray out = new JsonArray();
-        for (RescueConnections.Option option : RescueConnections.list()) {
+        for (RescueConnections.Option option : RescueConnections.list(service.chatStore())) {
             JsonObject o = new JsonObject();
             o.addProperty("id", option.id());
             o.addProperty("displayName", option.displayName());

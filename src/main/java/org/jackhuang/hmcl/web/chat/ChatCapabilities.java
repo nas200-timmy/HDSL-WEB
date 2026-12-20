@@ -27,7 +27,11 @@ import java.util.Locale;
 
 /// 模型能力（docs/chat.md §9）。
 ///
-/// 优先级：用户在聊天页手动覆盖 > 供应商预设 > 内置常见模型表 > unknown。
+/// 优先级：用户在聊天页手动覆盖 > 识图实测 > 供应商预设 > 内置模型表（知名模型
+/// 以表为准）> models.dev 目录 > unknown。目录是外部数据：同一个 id 在不同供应商
+/// 下窗口不一，投票取最小值后会把 1M 的知名模型压成 256K（阿里云 token plan 之类
+/// 的网关条目尤其不能信），所以内置表认识这个模型时以表为准；表不认识的才看目录。
+/// 手动覆盖仍然压过一切，供目录和表都不对时用户自己改。
 /// 这里只回答“能不能”，不改变模型实际行为；发送前的附件映射与 reasoning 折叠都读它。
 @NotNullByDefault
 public final class ChatCapabilities {
@@ -58,10 +62,13 @@ public final class ChatCapabilities {
 
     /// 能力解析。`store` 可以为 null：Studio 的启动交接在面板聊天库尚未打开时
     /// 也要给出保守能力（此时只有模型规则 / 模型目录，没有手动覆盖）。
-    public static Capabilities resolve(@Nullable ChatStore store, String accountName, String model,
-                                       String protocol) throws SQLException {
+    /// `accountName` 也可以为 null：没有账户上下文（独立 TUI、环境变量连接）时
+    /// 跳过按账户保存的手动覆盖，其余照常。
+    public static Capabilities resolve(@Nullable ChatStore store, @Nullable String accountName,
+                                       String model, String protocol) throws SQLException {
         String cleaned = model == null ? "" : model.trim();
-        ChatStore.Capability saved = store == null ? null : store.capability(accountName, cleaned);
+        ChatStore.Capability saved = store == null || accountName == null
+                ? null : store.capability(accountName, cleaned);
         // 手动覆盖与「识图实测」都是用户/真实调用得出的结论，压过一切推断。
         if (saved != null && "manual".equals(saved.source())) {
             return of(saved);
@@ -73,13 +80,16 @@ public final class ChatCapabilities {
         if (preset != null) {
             return preset;
         }
-        Capabilities catalog = ChatModelCatalog.resolve(cleaned);
-        if (catalog != null) {
-            return catalog;
-        }
+        // 知名模型先查内置表：models.dev 的条目来自各家供应商的投票（取最小窗口），
+        // 会把 `deepseek-v4.1-flash-1017` 这种 1M 模型报成 256K——阿里云 token plan
+        // 之类的条目不能真信。内置表没命中的新模型才交给目录。
         Capabilities known = knownModel(cleaned);
         if (known != null) {
             return known;
+        }
+        Capabilities catalog = ChatModelCatalog.resolve(cleaned);
+        if (catalog != null) {
+            return catalog;
         }
         if (saved != null) {
             return of(saved);

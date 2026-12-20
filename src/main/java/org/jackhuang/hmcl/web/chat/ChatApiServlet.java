@@ -391,7 +391,7 @@ public final class ChatApiServlet extends HttpServlet {
             if (account == null || account.isBlank()) {
                 throw new ChatException(400, "account_required", "account is required");
             }
-            Json.write(response, chat.models(account));
+            Json.write(response, chat.models(account, request.getParameter("model")));
             return;
         }
 

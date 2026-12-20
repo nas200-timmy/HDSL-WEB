@@ -987,7 +987,14 @@ export function RescueWorkbench() {
   const closeSettings = useCallback(() => {
     setSettingsOpen(false);
     void loadBootstrap();
-  }, [loadBootstrap]);
+    // 模型管理里可能刚改过上下文上限/能力：刷新当前会话，让占用环立刻按新窗口算。
+    const cur = currentRef.current;
+    if (cur) {
+      void rescueApi.openSession(cur.id)
+        .then((session) => applySession(session, { keepPanels: true }))
+        .catch(() => {});
+    }
+  }, [loadBootstrap, applySession]);
 
   const undoLastPrompt = useCallback(async () => {
     const cur = currentRef.current;

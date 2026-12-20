@@ -1621,9 +1621,9 @@ export const api = {
     backupNow: () => request<ChatBackup>("/api/chat/backup", jsonInit("POST", {})),
 
     accounts: () => request<{ accounts: ChatAccountProfile[] }>("/api/chat/accounts"),
-    models: (account: string) =>
+    models: (account: string, model?: string) =>
       request<{ account: string; protocol: string; models: ChatModelInfo[] }>(
-        `/api/chat/models?account=${encodeURIComponent(account)}`,
+        `/api/chat/models?account=${encodeURIComponent(account)}${model ? `&model=${encodeURIComponent(model)}` : ""}`,
       ),
     saveAccountProfile: (account: string, body: Record<string, unknown>) =>
       request<ChatAccountProfile>(

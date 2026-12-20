@@ -243,4 +243,42 @@ class ChatContractTest {
         // 目录是全局状态，测完清掉，别影响同 JVM 的其他用例
         ChatModelCatalog.install(Files.createTempDirectory("hdsl-catalog-empty"));
     }
+
+    /// models.dev 的上下文是外部数据（同一 id 多家供应商投票取最小）：阿里云
+    /// token plan 之类把 1M 的 `deepseek-v4.1-flash-1017` 报成 256K。内置知名
+    /// 模型表认识它时必须按表（1M）算，否则占用环会显示超 100% 并提前自动压缩。
+    @Test
+    void knownModelTableWinsOverCatalogForContext() throws Exception {
+        Path dir = Files.createTempDirectory("hdsl-catalog-wrong");
+        try {
+            Files.writeString(dir.resolve("models.dev.json"), """
+                    {"updatedAt": 123, "models": {
+                      "deepseek-v4.1-flash-1017": {"vision": true, "tools": true, "reasoning": true, "context": 256000, "output": 32768}
+                    }}""");
+            ChatModelCatalog.install(dir);
+            // 目录本身确实把它报成 256K（问题存在）
+            ChatCapabilities.Capabilities fromCatalog = ChatModelCatalog.resolve("deepseek-v4.1-flash-1017");
+            assertNotNull(fromCatalog);
+            assertEquals(256_000, fromCatalog.maxContext());
+
+            // 但能力解析先查内置表：1M，source=builtin
+            ChatCapabilities.Capabilities resolved =
+                    ChatCapabilities.resolve(null, null, "deepseek-v4.1-flash-1017", "openai-completions");
+            assertEquals(1_000_000, resolved.maxContext());
+            assertEquals("builtin", resolved.source());
+
+            // 表里没有的新模型仍然由目录补上
+            Files.writeString(dir.resolve("models.dev.json"), """
+                    {"updatedAt": 123, "models": {
+                      "brand-new-model-9b": {"vision": true, "tools": true, "reasoning": false, "context": 512000, "output": 16000}
+                    }}""");
+            ChatModelCatalog.install(dir);
+            ChatCapabilities.Capabilities fromCatalogOnly =
+                    ChatCapabilities.resolve(null, null, "brand-new-model-9b", "openai-completions");
+            assertEquals(512_000, fromCatalogOnly.maxContext());
+            assertEquals("catalog", fromCatalogOnly.source());
+        } finally {
+            ChatModelCatalog.install(Files.createTempDirectory("hdsl-catalog-empty"));
+        }
+    }
 }

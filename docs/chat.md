@@ -429,7 +429,10 @@ record ModelCapabilities(
 ```
 
 - 存储：`chat_model_capability`，按 `account_name + model` 唯一。
-- 来源优先级：用户手动覆盖 > 识图实测 > vendor 预设 > models.dev 目录 > 内置模型表 > unknown。
+- 来源优先级：用户手动覆盖 > 识图实测 > vendor 预设 > 内置模型表 > models.dev 目录 > unknown。
+  内置表认识这个模型（知名模型）时以表为准，目录只补表里没有的新模型：models.dev 的
+  上下文是多家供应商投票取最小值的外部数据，会把 1M 的模型压成 256K（例如阿里云 token plan
+  下的 `deepseek-v4.1-flash-1017` 被报成 256000，内置表是 1_000_000）；判断不对时用能力弹窗手动覆盖。
 - 内置模型表（`ChatModelRules`）：按模型 id 的**词元序列**匹配，不是子串。
   `qwen3.8-flash` → `qwen 3 . 8 - flash`，`tokens("qwen","3","8")` 命中；
   `qwen3-8b` 里的 `8b` 是参数量，会被跳过，不会误判成 3.8。
@@ -440,7 +443,7 @@ record ModelCapabilities(
   另有 `vision`/`vl`/`omni` 关键词兜底。认不出来的 id 仍是 `unknown`（能力全关），
   不靠猜——猜错会直接变成 400。
 - `files` 在实现里表示**原生文件块**（PDF）：Anthropic 默认开；OpenAI/Gemini/Qwen/GLM/Kimi 默认关，关闭时走文本抽取。
-- **能力设置入口在聊天页的模型菜单**，不在主界面账户页；避免和 dsh 共用账户时互相影响。
+- **能力设置入口**：聊天页的模型菜单有完整能力弹窗（含识图实测）；面板账户页与应急 Agent 的「模型管理」（同一个 `AccountsManager`）在每个模型行右侧也有「能力」按钮，用来直接改上下文/输出上限和图片/文件/思考/工具开关（同一张 `chat_model_capability` 表，`source=manual` 覆盖自动判断）。
 - UI：模型列表逐行显示「图片 / 文件 / 思考 / 工具」文字徽章和来源（内置识别 / 模型目录 /
   识图实测 / 供应商预设 / 手动覆盖 / 未识别）；模型选择器的每条模型也带同一套徽章，
   认不出来时显示「能力未识别」。能力弹窗打开开关和上下文/输出上限，可「恢复默认」。

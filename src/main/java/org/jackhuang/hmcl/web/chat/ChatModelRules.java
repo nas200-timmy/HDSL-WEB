@@ -229,11 +229,23 @@ final class ChatModelRules {
             if (isMagnitude(tokens, i)) {
                 continue;
             }
-            if (sequence.get(index).contains(tokens.get(i))) {
+            if (alternativeMatches(sequence.get(index), tokens.get(i))) {
                 index++;
                 if (index == sequence.size()) {
                     return true;
                 }
+            }
+        }
+        return false;
+    }
+
+    /// 一个序列词元可以是 `a|b` 这样的**精确备选**，不是子串：曾经按
+    /// `sequence.contains(token)` 判断，模型 id 里任何单个字母（比如 `-9b`
+    /// 剩下的 `b`）都会命中 `doubao`，把未知模型的窗口错判成 256K。
+    private static boolean alternativeMatches(String alternative, String token) {
+        for (String option : alternative.split("\\|")) {
+            if (option.equals(token)) {
+                return true;
             }
         }
         return false;

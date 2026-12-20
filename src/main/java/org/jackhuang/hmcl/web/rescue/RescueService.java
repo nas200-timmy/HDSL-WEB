@@ -148,6 +148,13 @@ public final class RescueService {
         return config.dataDir;
     }
 
+    /// The chat capability store (model overrides, prompts), or null in a bare
+    /// deployment. Exposed so the rescue bootstrap lists connections with the
+    /// same manual context overrides the chat page uses.
+    public @Nullable org.jackhuang.hmcl.web.chat.ChatStore chatStore() {
+        return chatStore;
+    }
+
     /// The trusted workspace root for generic file/command tools.
     public Path workspace() {
         return workspace;
@@ -422,14 +429,26 @@ public final class RescueService {
     }
 
     /// Resolves the real context window for a model: manual/probe overrides in
-    /// the chat capability store, then models.dev catalogue, then the built-in
-    /// model table. Never guesses 128K when the model actually advertises more.
-    private int resolveContextWindow(ModelConnection connection) {
+    /// the chat capability store (keyed by the account this connection names),
+    /// then the built-in known-model table, then models.dev catalogue, then the
+    /// dsh model table. Never guesses 128K when the model actually advertises more.
+    ///
+    /// The account matters: a manual override saved for `alibaba-token-plan` /
+    /// `deepseek-v4.1-flash-1017` only applies when the connection names that
+    /// account. Passing null here used to skip the override entirely, so an
+    /// edited context limit never reached the rescue session.
+    private int resolveContextWindow(ModelConnection connection, @Nullable String connectionId) {
+        return resolveContextWindow(chatStore, connection, connectionId);
+    }
+
+    /// The store-taking form, testable without a full service.
+    static int resolveContextWindow(@Nullable org.jackhuang.hmcl.web.chat.ChatStore chatStore,
+                                    ModelConnection connection, @Nullable String connectionId) {
         String model = connection.model();
         String protocol = connection.isAnthropic() ? "anthropic-messages" : "openai-completions";
         try {
             var caps = org.jackhuang.hmcl.web.chat.ChatCapabilities.resolve(
-                    chatStore, null, model, protocol);
+                    chatStore, accountNameOf(connectionId), model, protocol);
             if (caps.maxContext() > 0 && !"unknown".equals(caps.source())) {
                 return caps.maxContext();
             }
@@ -437,6 +456,42 @@ public final class RescueService {
         }
         int ctx = org.jackhuang.hmcl.dsh.ModelContexts.contextOf(model);
         return ctx > 0 ? ctx : org.jackhuang.hmcl.dsh.ModelContexts.FALLBACK;
+    }
+
+    /// The account key a rescue connection id names (`account:<key>`), or null
+    /// for an env/local connection.
+    static @Nullable String accountNameOf(@Nullable String connectionId) {
+        if (connectionId != null && connectionId.startsWith("account:")) {
+            return connectionId.substring("account:".length());
+        }
+        return null;
+    }
+
+    /// The window to show and to compact against, resolved fresh (a manual edit
+    /// in 模型管理 takes effect without restarting the session).
+    ///
+    /// A provider that already accepted a request larger than the claimed window
+    /// proves the claim wrong (a bad catalogue entry). We never show >100% or
+    /// compact against a window we have exceeded: fall back to the known-model
+    /// table, and at minimum to the tokens actually used.
+    private int effectiveContextWindow(RescueSession session) {
+        int window = effectiveWindow(resolveContextWindow(session.connection, session.connectionId),
+                session.lastInputTokens, session.connection.model());
+        session.contextWindow = window;
+        return window;
+    }
+
+    /// The pure part of [effectiveContextWindow]: a window that was already
+    /// exceeded by the tokens a provider accepted is raised to at least the
+    /// known-model table value and at least the accepted usage.
+    static int effectiveWindow(int resolved, long lastInputTokens, @Nullable String model) {
+        int window = resolved > 0 ? resolved : org.jackhuang.hmcl.dsh.ModelContexts.FALLBACK;
+        if (lastInputTokens > window) {
+            int table = model == null ? 0 : org.jackhuang.hmcl.dsh.ModelContexts.contextOf(model);
+            long raised = Math.max((long) window, Math.max(lastInputTokens, table > 0 ? table : 0));
+            window = (int) Math.min(Integer.MAX_VALUE, raised);
+        }
+        return window;
     }
 
     /// Rough token estimate for the current history (mixed zh/en ~3 chars/token,
@@ -467,8 +522,7 @@ public final class RescueService {
     }
 
     private void fillContextInfo(JsonObject o, RescueSession session) {
-        int window = session.contextWindow > 0 ? session.contextWindow : resolveContextWindow(session.connection);
-        session.contextWindow = window;
+        int window = effectiveContextWindow(session);
         long used = estimateTokens(session);
         o.addProperty("contextWindow", window);
         o.addProperty("contextTokens", used);
@@ -515,7 +569,7 @@ public final class RescueService {
             session.workspace = ws;
             session.titleAuto = auto;
             session.reasoningLevel = level;
-            session.contextWindow = resolveContextWindow(connection);
+            session.contextWindow = resolveContextWindow(connection, connectionId);
             installTaskListener(session);
             sessions.put(id, session);
             return sessionBootstrap(session);
@@ -739,7 +793,7 @@ public final class RescueService {
             String wsMeta = meta.has("workspace") ? meta.get("workspace").getAsString() : null;
             session.workspace = resolveWorkspacePath(wsMeta);
             session.titleAuto = "新会话".equals(title) || "rescue".equals(title);
-            session.contextWindow = resolveContextWindow(connection);
+            session.contextWindow = resolveContextWindow(connection, connectionId);
             Boolean savedPlan = store.lastPlanMode(id);
             if (savedPlan != null) {
                 session.runtime.setPlanMode(savedPlan);
@@ -1119,7 +1173,7 @@ public final class RescueService {
         next = next.withReasoningLevel(session.reasoningLevel);
         session.connection = next;
         session.connectionId = cid;
-        session.contextWindow = resolveContextWindow(next);
+        session.contextWindow = resolveContextWindow(next, cid);
         session.lastInputTokens = 0;
         JsonObject ev = event("model_changed", "model", next.model());
         ev.addProperty("connectionId", cid);
@@ -2223,9 +2277,16 @@ public final class RescueService {
 
     /// Auto-compacts only when the real model context window is near full
     /// (~92%): a 1M window compacts near 960k tokens, not at 128k.
+    ///
+    /// The window is re-resolved here rather than trusting a cached value: a
+    /// manual edit in 模型管理 or a corrected known-model table must stop a
+    /// wrongly-small window from compacting the conversation away. And the
+    /// window is never allowed to be smaller than what the provider has already
+    /// accepted (`lastInputTokens`) — a request that succeeded with 260k tokens
+    /// proves the claimed 256k window is wrong, so compaction against it would
+    /// throw away a context the model would have taken.
     private void maybeAutoCompact(RescueSession session) {
-        int window = session.contextWindow > 0 ? session.contextWindow : resolveContextWindow(session.connection);
-        session.contextWindow = window;
+        int window = effectiveContextWindow(session);
         long used = estimateTokens(session);
         // Leave room for the next completion; never compact tiny short chats.
         long threshold = (long) (window * 0.92);
