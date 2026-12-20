@@ -221,6 +221,15 @@ button.rw-tag:disabled { opacity: 0.4; cursor: default; }
 
 .rescue-body { overflow: hidden; }
 
+/* 滚动区 + 悬浮的「查看完成结果」按钮：按钮挂在滚动区内部的右下角，不随内容滚走。 */
+.rescue-scroll-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
 .rescue-chat-scroll {
   flex: 1;
   min-height: 0;
@@ -229,6 +238,31 @@ button.rw-tag:disabled { opacity: 0.4; cursor: default; }
   display: flex;
   flex-direction: column;
   gap: 14px;
+}
+
+/* 回合完成、用户不在底部时出现：不自动抢滚动，点了才回到底部。 */
+.rw-jump-bottom {
+  position: absolute;
+  left: 50%;
+  bottom: 12px;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 16px;
+  border-radius: 999px;
+  border: 1px solid var(--monet-outline-variant);
+  background: var(--monet-surface-container-high, var(--monet-surface-container));
+  color: var(--monet-on-surface);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.16);
+  font-size: 12.5px;
+  white-space: nowrap;
+  cursor: pointer;
+  z-index: 6;
+}
+
+.rw-jump-bottom:hover {
+  background: var(--monet-surface-container-highest, var(--monet-surface-container-high, var(--monet-surface-container)));
 }
 
 /* 消息行铺满对话区，由角色决定贴哪一侧：助手（头像在左）贴左、用户（头像在右）

@@ -4,7 +4,7 @@
  * 外壳（标题栏、返回、侧栏导航）交给面板 Decorator 与 RescueManagePage，
  * 这里只负责会话列表、流式时间线、工具卡片与输入框上方固定的四态审批卡。
  */
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AddIcon, CloseIcon, MenuIcon, SettingsIcon } from "../components/icons";
 import { Dialog } from "../components/Dialog";
 import { withBase } from "../base";
@@ -54,12 +54,34 @@ export function RescueChatPanel({
   const [rejectReason, setRejectReason] = useState("");
   const streamRef = useRef<(RescueStreamHandle & { sessionId: string }) | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  /// 是否跟随最新内容：用户往上翻立刻放开，滚回底部或点「查看完成结果」才重新接管。
+  const followRef = useRef(true);
+  const expectedTopRef = useRef(-1);
+  const wasRunningRef = useRef(false);
+  const [doneNotice, setDoneNotice] = useState(false);
   const openedInitialRef = useRef(false);
   const statusRunningRef = useRef(status.running);
   statusRunningRef.current = status.running;
 
   const scrollBottom = useCallback(() => {
-    requestAnimationFrame(() => bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" }));
+    requestAnimationFrame(() => {
+      const el = scrollRef.current;
+      if (!el || !followRef.current) return;
+      el.scrollTop = el.scrollHeight;
+      expectedTopRef.current = el.scrollTop;
+    });
+  }, []);
+
+  const jumpToBottom = useCallback(() => {
+    followRef.current = true;
+    setDoneNotice(false);
+    requestAnimationFrame(() => {
+      const el = scrollRef.current;
+      if (!el) return;
+      el.scrollTop = el.scrollHeight;
+      expectedTopRef.current = el.scrollTop;
+    });
   }, []);
 
   const handleEvent = useCallback(
@@ -143,6 +165,8 @@ export function RescueChatPanel({
         if (statusRunningRef.current) {
           await ensureStream(id);
         }
+        followRef.current = true;
+        setDoneNotice(false);
         setTimeout(scrollBottom, 50);
       } catch (e) {
         setError(e instanceof Error ? e.message : "打开会话失败");
@@ -234,6 +258,8 @@ export function RescueChatPanel({
       setTimeline((prev) => [...prev, { key: nextKey(), kind: "user", text }]);
       setInput("");
       setCurrent((c) => (c ? { ...c, running: true } : c));
+      followRef.current = true;
+      setDoneNotice(false);
       scrollBottom();
       const result = await rescueApi.sendMessage(target.id, text);
       if (!result.started) {
@@ -356,6 +382,32 @@ export function RescueChatPanel({
     </>
   );
 
+  const running = !!(current?.running || sending);
+
+  // 跟滚：内容变化或回合状态变化时，只有用户没往上翻才贴底。
+  useLayoutEffect(() => {
+    if (!followRef.current) return;
+    const el = scrollRef.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+    expectedTopRef.current = el.scrollTop;
+  }, [timeline, running]);
+
+  // 回合结束（模型停止输出）：仍在底部就贴底；用户在上面看结果时不打扰，只浮出按钮。
+  useEffect(() => {
+    const was = wasRunningRef.current;
+    wasRunningRef.current = running;
+    if (!was || running) return;
+    const el = scrollRef.current;
+    if (!el) return;
+    const away = el.scrollHeight - el.scrollTop - el.clientHeight > 8;
+    if (away) {
+      setDoneNotice(true);
+    } else {
+      followRef.current = true;
+    }
+  }, [running]);
+
   return (
     <div className="rescue-chat">
       <aside className="rescue-side">{sessionListContent}</aside>
@@ -417,7 +469,24 @@ export function RescueChatPanel({
           </button>
         </div>
 
-        <div className="rescue-timeline">
+        <div className="rescue-timeline-wrap">
+        <div
+          className="rescue-timeline"
+          ref={scrollRef}
+          onWheel={(e) => {
+            if (e.deltaY < 0) followRef.current = false;
+          }}
+          onTouchMove={() => {
+            followRef.current = false;
+          }}
+          onScroll={(e) => {
+            const el = e.currentTarget;
+            if (Math.abs(el.scrollTop - expectedTopRef.current) <= 2) return;
+            const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= 4;
+            followRef.current = atBottom;
+            if (atBottom) setDoneNotice(false);
+          }}
+        >
           {!status.running ? (
             <div className="rescue-placeholder">
               <div className="rescue-placeholder-title">应急 Agent 未启动</div>
@@ -460,6 +529,17 @@ export function RescueChatPanel({
             </>
           )}
           <div ref={bottomRef} />
+        </div>
+        {doneNotice && (
+          <button
+            type="button"
+            className="rw-jump-bottom"
+            title="本回合已完成，点击回到最新结果"
+            onClick={jumpToBottom}
+          >
+            ↓ 查看完成结果
+          </button>
+        )}
         </div>
 
         {approval && (

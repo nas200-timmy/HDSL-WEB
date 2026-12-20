@@ -5,7 +5,7 @@
  * 复用 AssistantTimeline / ShellStep / ToolApprovalDock / ModelPicker / AccountsManager，
  * 并保留应急 Agent 独有的工作区、权限模式、计划/待办、文件/改动/任务抽屉、终端与提权。
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { withBase } from "../base";
 import {
   AddIcon,
@@ -445,6 +445,15 @@ export function RescueWorkbench() {
   const openStreamRef = useRef<(sessionId: string) => Promise<void>>(async () => {});
   const toolStartsRef = useRef<Record<string, number[]>>({});
   const bottomRef = useRef<HTMLDivElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  /// 是否还在跟随最新内容：用户往上翻时立刻放开，滚回底部（或点“查看完成结果”）才重新接管。
+  /// 跑工具/流式输出期间绝不把正在看历史结果的用户拽回底部。
+  const followRef = useRef(true);
+  /// 上一次由程序写入的 scrollTop，用来区分“是我们在滚”还是“用户在滚”（避免跟滚被自己的事件打断）。
+  const expectedTopRef = useRef(-1);
+  const wasRunningRef = useRef(false);
+  /// 回合完成时用户不在底部：浮出「查看完成结果」按钮，点了才回到底部。
+  const [doneNotice, setDoneNotice] = useState(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const currentRef = useRef<RescueSession | null>(null);
   currentRef.current = current;
@@ -454,7 +463,25 @@ export function RescueWorkbench() {
   runningRef.current = !!status?.running;
 
   const scrollBottom = useCallback(() => {
-    requestAnimationFrame(() => bottomRef.current?.scrollIntoView({ block: "end" }));
+    requestAnimationFrame(() => {
+      const el = scrollRef.current;
+      // 用户正在往上翻（followRef=false）时不跟滚，绝不把视口拽回底部。
+      if (!el || !followRef.current) return;
+      el.scrollTop = el.scrollHeight;
+      expectedTopRef.current = el.scrollTop;
+    });
+  }, []);
+
+  /// 点「查看完成结果」：重新接管跟滚并回到最底部。
+  const jumpToBottom = useCallback(() => {
+    followRef.current = true;
+    setDoneNotice(false);
+    requestAnimationFrame(() => {
+      const el = scrollRef.current;
+      if (!el) return;
+      el.scrollTop = el.scrollHeight;
+      expectedTopRef.current = el.scrollTop;
+    });
   }, []);
 
   const beginTool = useCallback((name: string) => {
@@ -820,6 +847,8 @@ export function RescueWorkbench() {
         const session = await rescueApi.openSession(id);
         applySession(session);
         if (runningRef.current) await ensureStream(id);
+        followRef.current = true;
+        setDoneNotice(false);
         setTimeout(scrollBottom, 60);
       } catch (e) {
         setError(e instanceof Error ? e.message : "打开会话失败");
@@ -860,6 +889,8 @@ export function RescueWorkbench() {
         ...prev,
       ]);
       applySession(session);
+      followRef.current = true;
+      setDoneNotice(false);
       if (status?.running) await ensureStream(session.id);
       setTimeout(() => inputRef.current?.focus(), 50);
       return session;
@@ -1057,6 +1088,8 @@ export function RescueWorkbench() {
         setInput("");
         setAttachments([]);
         await rescueApi.sendMessage(current.id, text, { attachments: attachmentIds, delivery });
+        followRef.current = true;
+        setDoneNotice(false);
         scrollBottom();
       } catch (e) {
         setError(e instanceof Error ? e.message : "排队/注入失败");
@@ -1095,6 +1128,8 @@ export function RescueWorkbench() {
       setAttachments([]);
       setSlashClosed(false);
       setCurrent((c) => (c ? { ...c, running: true } : c));
+      followRef.current = true;
+      setDoneNotice(false);
       scrollBottom();
       const res = await rescueApi.sendMessage(target.id, text, { attachments: attachmentIds });
       if (!res.started) {
@@ -1560,6 +1595,32 @@ export function RescueWorkbench() {
     !search.trim() || s.title.toLowerCase().includes(search.trim().toLowerCase())
   ));
   const running = !!(current?.running || sending);
+
+  // 跟滚：内容变化或回合状态变化时，只要用户没往上翻（followRef=true），当帧贴到底部。
+  // 用户在读历史结果时 followRef=false，这里什么都不做——运行工具/流式输出都不打扰。
+  useLayoutEffect(() => {
+    if (!followRef.current) return;
+    const el = scrollRef.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+    expectedTopRef.current = el.scrollTop;
+  }, [chatItems, running]);
+
+  // 回合结束（模型停止输出）：仍停在底部就直接贴底；用户在上面看结果时绝不拽回去，
+  // 只在底部浮出「查看完成结果」按钮，点了才回到最新。
+  useEffect(() => {
+    const was = wasRunningRef.current;
+    wasRunningRef.current = running;
+    if (!was || running) return;
+    const el = scrollRef.current;
+    if (!el) return;
+    const away = el.scrollHeight - el.scrollTop - el.clientHeight > 8;
+    if (away) {
+      setDoneNotice(true);
+    } else {
+      followRef.current = true;
+    }
+  }, [running]);
   const slashQuery = input.startsWith("/") && !input.includes(" ") && !slashClosed ? input : null;
   const slashItems = slashQuery
     ? SLASH.filter((s) => s.cmd.startsWith(slashQuery) || (s.alias ?? "").startsWith(slashQuery))
@@ -1763,7 +1824,27 @@ export function RescueWorkbench() {
 
         <main className="studio-body rescue-body">
           <div className="studio-create">
-            <div className="rescue-chat-scroll chat-scroll">
+            <div className="rescue-scroll-wrap">
+            <div
+              className="rescue-chat-scroll chat-scroll"
+              ref={scrollRef}
+              onWheel={(e) => {
+                // 一有上翻意图立刻放开跟滚，不留余量——否则会被先拽回底部一段才挣脱。
+                if (e.deltaY < 0) followRef.current = false;
+              }}
+              onTouchMove={() => {
+                // 手指一动就交出跟滚，避免跟滚和惯性滚动抢位置；拖回底部时 onScroll 重新接手。
+                followRef.current = false;
+              }}
+              onScroll={(e) => {
+                const el = e.currentTarget;
+                // 这个位置是我们自己写进去的 → 不是用户在滚，保持现状。
+                if (Math.abs(el.scrollTop - expectedTopRef.current) <= 2) return;
+                const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= 4;
+                followRef.current = atBottom;
+                if (atBottom) setDoneNotice(false);
+              }}
+            >
               {!status?.running && (
                 <div className="rescue-empty">
                   <div className="rescue-empty-logo">⚡</div>
@@ -1899,6 +1980,17 @@ export function RescueWorkbench() {
                 </div>
               )}
               <div ref={bottomRef} />
+            </div>
+            {doneNotice && (
+              <button
+                type="button"
+                className="rw-jump-bottom"
+                title="本回合已完成，点击回到最新结果"
+                onClick={jumpToBottom}
+              >
+                ↓ 查看完成结果
+              </button>
+            )}
             </div>
 
             <div className="rescue-dock">
