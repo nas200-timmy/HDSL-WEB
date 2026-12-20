@@ -18,6 +18,7 @@ import java.nio.file.Path;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -468,5 +469,81 @@ class PermissionGateTest {
         PermissionGate elevated = new PermissionGate(PermissionMode.ASK, Set.of("instances:manage"), null, 0, workspace);
         assertEquals(Decision.ASK, elevated.decide(action, args("action", "start", "id", "abc")));
         assertEquals(Decision.ASK, elevated.decide(action, args("action", "stop", "id", "abc")));
+    }
+
+    /// Scopes are read live on every decision: revoking or letting the window
+    /// expire mid-turn makes the very next call refuse, instead of the turn
+    /// keeping the snapshot it was constructed with.
+    @Test
+    void scopesAreReadLiveSoRevocationAppliesMidTurn() {
+        Tool action = stub("panel_instance_action", true);
+        java.util.concurrent.atomic.AtomicReference<Set<String>> live =
+                new java.util.concurrent.atomic.AtomicReference<>(Set.of("instances:manage"));
+        PermissionGate gate = new PermissionGate(PermissionMode.YOLO, live::get,
+                null, 0, workspace, false);
+        assertEquals(Decision.ALLOW, gate.decide(action, args("action", "start", "id", "abc")));
+        live.set(Set.of());
+        assertEquals(Decision.DENY, gate.decide(action, args("action", "start", "id", "abc")));
+        assertNotNull(gate.refusalReason(action, args("action", "start", "id", "abc")));
+        assertEquals(Decision.ALLOW, gate.decide(action, args("action", "status", "id", "abc")),
+                "status is read-only and needs no scope");
+    }
+
+    /// When the panel is root in a container but no usable setpriv exists, the
+    /// uid split is gone: mutating tools and the root-only tools fail closed
+    /// (refused outright), while read-only tools keep working.
+    @Test
+    void brokenUidIsolationFailsClosedForMutatingAndRootTools() {
+        Tool bash = stub("Bash", true);
+        Tool read = readTool();
+        Tool pkg = stub("pkg", true);
+        PermissionGate gate = new PermissionGate(PermissionMode.YOLO, Set.of("root:system"),
+                null, 0, workspace, true);
+        assertEquals(Decision.DENY, gate.decide(bash, args("command", "touch x")));
+        assertEquals(Decision.DENY, gate.decide(writeTool(), args("path", "a.txt")));
+        assertEquals(Decision.DENY, gate.decide(pkg, args("action", "search", "query", "x")));
+        assertEquals(Decision.ALLOW, gate.decide(read, args("path", "a.txt")));
+        assertEquals(Decision.ALLOW, gate.decide(bash, args("command", "ls")));
+        assertNotNull(gate.refusalReason(bash, args("command", "touch x")));
+        // With isolation working the ordinary policy applies again.
+        PermissionGate healthy = new PermissionGate(PermissionMode.YOLO, Set.of("root:system"),
+                null, 0, workspace, false);
+        assertEquals(Decision.ALLOW, healthy.decide(bash, args("command", "touch x")));
+    }
+
+    /// Instance credentials (`home/.credentials.yaml`, `*.credentials`) are
+    /// owned by the agent uid, so the kernel lets the agent read them — the
+    /// hard block is what keeps them out of the model's context. Quoting the
+    /// path (`au"th"`) must not bypass the check either.
+    @Test
+    void instanceCredentialsAndQuotedSecretPathsAreHardBlocked() {
+        PermissionGate gate = new PermissionGate(PermissionMode.YOLO, Set.of(), null, 0, workspace);
+        assertEquals(Decision.DENY, gate.decide(readTool(),
+                args("path", "/data/hdsl/instances/x/home/.credentials.yaml")));
+        assertEquals(Decision.DENY, gate.decide(readTool(),
+                args("path", "/data/hdsl/instances/x/home/foo.credentials")));
+        assertEquals(Decision.DENY, gate.decide(commandTool(),
+                args("command", "cat /data/hdsl/instances/x/home/.credentials.yaml")));
+        assertEquals(Decision.DENY, gate.decide(commandTool(),
+                args("command", "cat /data/au\"th\"/users.json")));
+        assertEquals(Decision.DENY, gate.decide(commandTool(),
+                args("command", "cat /data/hdsl/instances/x/home/.cre\"dentials\".yaml")));
+    }
+
+    /// Interpreters and other high-risk programs never get "approve for this
+    /// session": one approval of `python3` would allow every later `python3 -c`.
+    @Test
+    void interpretersAreNotSessionApprovable() {
+        assertFalse(ShellPolicy.sessionApprovalAllowed("Bash",
+                args("command", "python3 -c 'print(1)'")));
+        assertFalse(ShellPolicy.sessionApprovalAllowed("Bash",
+                args("command", "bash scripts/fix.sh")));
+        assertFalse(ShellPolicy.sessionApprovalAllowed("Bash",
+                args("command", "ssh host uptime")));
+        assertTrue(ShellPolicy.sessionApprovalAllowed("Bash",
+                args("command", "touch a.txt")));
+        assertTrue(ShellPolicy.sessionApprovalAllowed("Bash",
+                args("command", "cd /data && grep -rn x .")));
+        assertTrue(ShellPolicy.sessionApprovalAllowed("Write", args("path", "a.txt")));
     }
 }

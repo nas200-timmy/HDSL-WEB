@@ -138,6 +138,8 @@ export interface RescueEvent {
     purpose?: string;
     scopeKey?: string;
     outsideWorkspace?: boolean;
+    /** false = 解释器/高风险程序，不提供「本会话同意」。 */
+    sessionApprovable?: boolean;
     workspace?: string;
   };
   inputTokens?: number;

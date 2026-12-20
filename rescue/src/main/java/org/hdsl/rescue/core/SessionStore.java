@@ -143,7 +143,22 @@ public final class SessionStore {
         for (Message message : messages) {
             sb.append(GSON.toJson(messageToJson(message))).append('\n');
         }
-        Files.writeString(file(sessionId), sb.toString(), StandardCharsets.UTF_8);
+        // Write to a sibling temp file, fsync it, then atomically replace: a
+        // crash mid-write leaves the previous session file intact instead of a
+        // truncated one (compaction rewrites the whole file).
+        Path target = file(sessionId);
+        Path temp = root.resolve(sessionId + ".jsonl.tmp");
+        Files.writeString(temp, sb.toString(), StandardCharsets.UTF_8);
+        try (java.nio.channels.FileChannel channel = java.nio.channels.FileChannel.open(
+                temp, StandardOpenOption.WRITE)) {
+            channel.force(true);
+        }
+        try {
+            Files.move(temp, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                    java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+        } catch (java.nio.file.AtomicMoveNotSupportedException e) {
+            Files.move(temp, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        }
     }
 
     /// The most recent persisted title event for a session, or null.

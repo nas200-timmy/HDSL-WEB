@@ -1084,8 +1084,8 @@ public final class RescueService {
             }
             registry = withAgentDrop(registry);
             Path ws = session.workspace == null ? workspace : session.workspace;
-            PermissionGate gate = new PermissionGate(session.mode, session.activeScopes(),
-                    panelJarPath, ProcessHandle.current().pid(), ws);
+            PermissionGate gate = new PermissionGate(session.mode, session::activeScopes,
+                    panelJarPath, ProcessHandle.current().pid(), ws, uidIsolationBroken());
             session.activeGate = gate;
             installTaskListener(session);
             session.runtime.setEventSink(ev -> broadcast(session, ev));
@@ -1132,11 +1132,17 @@ public final class RescueService {
             broadcast(session, event("error", "message",
                     e.getMessage() == null ? String.valueOf(e) : e.getMessage()));
             broadcast(session, event("turn_end", "reason", "error"));
+        }
+        // Persist the turn's tail BEFORE releasing `running`: a sender that
+        // wins the CAS on running=false would otherwise append a new message
+        // while this thread is still writing the old ones (duplicate or
+        // out-of-order lines in the session file).
+        try {
+            persistTail(session, baseSize.get());
+            maybeAutoTitle(session);
         } finally {
             session.running.set(false);
         }
-        persistTail(session, baseSize.get());
-        maybeAutoTitle(session);
         if (!isRunning() || session.cancelled.get()) {
             session.queued.clear();
             return;
@@ -1355,6 +1361,15 @@ public final class RescueService {
                 : "文件工具在面板进程内按 agent uid 权限位判定");
     }
 
+    /// The panel is root in a container but has no usable util-linux setpriv:
+    /// children run as the panel's own uid instead of the agent uid, so the uid
+    /// split the security model rests on is gone. Wired into PermissionGate so
+    /// mutating tools fail closed instead of relying on string matching alone.
+    private static boolean uidIsolationBroken() {
+        return org.jackhuang.hmcl.util.platform.Privileges.dropsChildren()
+                && !org.jackhuang.hmcl.util.platform.Privileges.dropActive();
+    }
+
     /// Whether the root-only tools are registered in this panel process.
     private static String rootToolsContextLine() {
         if (org.hdsl.rescue.core.RootAccess.rootToolsEnabled()) {
@@ -1569,8 +1584,8 @@ public final class RescueService {
         } catch (RuntimeException e) {
             args = new JsonObject();
         }
-        PermissionGate gate = new PermissionGate(session.mode, session.activeScopes(),
-                panelJarPath, ProcessHandle.current().pid(), workspace);
+        PermissionGate gate = new PermissionGate(session.mode, session::activeScopes,
+                panelJarPath, ProcessHandle.current().pid(), workspace, uidIsolationBroken());
         Decision decision = gate.decide(tool, args);
         if (decision == Decision.ALLOW) {
             session.approvals.resolve(pending.approvalId(), ApprovalBroker.Answer.once());
@@ -1963,11 +1978,22 @@ public final class RescueService {
     }
 
     /// Revokes every authorization of this rescue session (B scopes, C token
-    /// and the internally minted grant).
+    /// and the internally minted grant). Withdrawing authorization mid-turn
+    /// cancels the running turn too: the gate already re-reads the live scopes
+    /// on every call, and cancelling stops a pending approval from blocking the
+    /// model on a privilege the user just took back.
     public JsonObject revokeAuth(String sessionId) {
         RescueSession session = requireSession(sessionId);
         session.elevate(Set.of(), 0);
         revokeSessionToken(session);
+        if (session.running.get()) {
+            session.cancelled.set(true);
+            session.approvals.cancelAll();
+            session.runtime.questions().cancelAll();
+            session.queued.clear();
+            session.injections.clear();
+            session.runtime.clearContextCompaction();
+        }
         JsonObject out = new JsonObject();
         out.addProperty("ok", true);
         out.add("auth", authJson(session));
@@ -2425,7 +2451,9 @@ public final class RescueService {
         }
         // Archive what this compaction drops BEFORE rewriting the file: the
         // summary is lossy, and `RecallContext` lets the model read the dropped
-        // messages back by keyword or index instead of guessing.
+        // messages back by keyword or index instead of guessing. If the archive
+        // write fails, the compaction is aborted (nothing is dropped) rather
+        // than silently throwing away messages that can no longer be recalled.
         int archived = 0;
         if (keepFrom > 0) {
             for (Message m : snapshot.subList(0, keepFrom)) {
@@ -2433,9 +2461,8 @@ public final class RescueService {
                     store.appendArchive(session.id, m);
                     archived++;
                 } catch (IOException e) {
-                    LOG.warning("Could not archive a dropped message of session " + session.id
-                            + ": " + e.getMessage());
-                    break;
+                    throw new IllegalStateException("压缩已中止：归档失败（" + e.getMessage()
+                            + "），未丢弃任何消息", e);
                 }
             }
         }
@@ -2762,8 +2789,8 @@ public final class RescueService {
             rt.setPlanContent(parent.runtime.planContent());
             // Sub-agents may read the parent session's compaction archive.
             rt.setContextArchive(parent.runtime.contextArchive());
-            PermissionGate gate = new PermissionGate(parent.mode, parent.activeScopes(),
-                    panelJarPath, ProcessHandle.current().pid(), parentWs);
+            PermissionGate gate = new PermissionGate(parent.mode, parent::activeScopes,
+                    panelJarPath, ProcessHandle.current().pid(), parentWs, uidIsolationBroken());
             DefaultToolContext ctx = new DefaultToolContext(parentWs, parent.cancelled::get, rt,
                     argv -> org.jackhuang.hmcl.util.platform.Privileges.asAgent(argv),
                     env -> org.jackhuang.hmcl.util.platform.Privileges.prepareDroppedChildEnvironment(env),
@@ -3025,6 +3052,9 @@ public final class RescueService {
             context.addProperty("purpose", args.get("purpose").getAsString());
         }
         context.addProperty("scopeKey", org.hdsl.rescue.core.ShellPolicy.scopeKey(toolName, args));
+        context.addProperty("sessionApprovable",
+                approval.sessionApprovable()
+                        && org.hdsl.rescue.core.ShellPolicy.sessionApprovalAllowed(toolName, args));
         o.add("context", context);
         return o;
     }

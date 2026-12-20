@@ -313,7 +313,10 @@ export function RescueChatPanel({
         return;
       }
       if (e.key === "1") approve("once");
-      else if (e.key === "2") approve("session");
+      else if (e.key === "2") {
+        // 解释器/高风险程序不提供「本会话同意」。
+        if (approval.context?.sessionApprovable !== false) approve("session");
+      }
       else if (e.key === "3") approve("reject");
       else if (e.key === "4") document.getElementById("rescue-reject-reason")?.focus();
       else if (e.key === "Escape") approve("reject");
@@ -740,9 +743,11 @@ function ApprovalCard({
         <button className="ap-once" onClick={() => onApprove("once")}>
           1 同意一次
         </button>
-        <button className="ap-session" onClick={() => onApprove("session")}>
-          2 本会话同意
-        </button>
+        {approval.context?.sessionApprovable !== false && (
+          <button className="ap-session" onClick={() => onApprove("session")}>
+            2 本会话同意
+          </button>
+        )}
         <button className="ap-reject" onClick={() => onApprove("reject")}>
           3 拒绝
         </button>

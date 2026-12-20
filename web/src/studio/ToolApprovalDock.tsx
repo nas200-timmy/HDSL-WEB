@@ -22,6 +22,8 @@ export interface ToolApprovalRequest {
     scopeKey?: string;
     /** true = 这条命令会离开工作区，选项文案与 scope 都换成沙箱语义。 */
     outsideWorkspace?: boolean;
+    /** false = 解释器/高风险程序，不提供「本会话同意」（后端也会把 SESSION 降级成单次）。 */
+    sessionApprovable?: boolean;
     workspace?: string;
   };
   timeoutMs?: number;
@@ -33,6 +35,13 @@ export type ApprovalChoice = 1 | 2 | 3 | 4;
 const DEFAULT_OPTIONS: { choice: ApprovalChoice; label: string; hint: string }[] = [
   { choice: 1, label: "同意", hint: "只这一次（Approve once）" },
   { choice: 2, label: "本会话同意", hint: "本会话不再问同类命令（Approve for this session）" },
+  { choice: 3, label: "拒绝", hint: "不运行（Reject）" },
+  { choice: 4, label: "拒绝并说明", hint: "把理由告诉模型（Reject with feedback）" },
+];
+
+/// 解释器/高风险程序：不提供「本会话同意」，卡片只留单次/拒绝/拒绝并说明。
+const ONCE_ONLY_OPTIONS: { choice: ApprovalChoice; label: string; hint: string }[] = [
+  { choice: 1, label: "同意一次", hint: "只这一次（Approve once）" },
   { choice: 3, label: "拒绝", hint: "不运行（Reject）" },
   { choice: 4, label: "拒绝并说明", hint: "把理由告诉模型（Reject with feedback）" },
 ];
@@ -94,6 +103,8 @@ export function ToolApprovalDock({
     }
     if (event.key === "1" || event.key === "2" || event.key === "3" || event.key === "4") {
       event.preventDefault();
+      // 解释器/高风险程序不提供「2 本会话同意」：2 键不响应，避免按错成批量放行。
+      if (onceOnly && event.key === "2") return;
       choose(Number(event.key) as ApprovalChoice);
       return;
     }
@@ -110,19 +121,24 @@ export function ToolApprovalDock({
     }
     if (event.key === "ArrowRight" || event.key === "ArrowDown") {
       event.preventDefault();
-      setSelected((current) => (current === 4 ? 1 : ((current + 1) as ApprovalChoice)));
+      const order = options.map((option) => option.choice);
+      const at = order.indexOf(selected);
+      setSelected(order[(at + 1) % order.length] ?? order[0]);
       return;
     }
     if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
       event.preventDefault();
-      setSelected((current) => (current === 1 ? 4 : ((current - 1) as ApprovalChoice)));
+      const order = options.map((option) => option.choice);
+      const at = order.indexOf(selected);
+      setSelected(order[(at - 1 + order.length) % order.length] ?? order[0]);
     }
   };
 
   const command = request.context?.command ?? "";
   const program = (request.context?.scopeKey ?? "").replace(/^Bash:/, "");
   const outside = request.context?.outsideWorkspace === true;
-  const options = outside ? SANDBOX_OPTIONS : DEFAULT_OPTIONS;
+  const onceOnly = request.context?.sessionApprovable === false;
+  const options = outside ? SANDBOX_OPTIONS : onceOnly ? ONCE_ONLY_OPTIONS : DEFAULT_OPTIONS;
 
   return (
     <div
@@ -195,7 +211,9 @@ export function ToolApprovalDock({
           按 1–4 选择，Enter 确认，Esc 拒绝
           {outside
             ? "；选 2 后不再管理离开工作区的授权"
-            : program ? `；选 2 后本会话不再询问 ${program} 命令` : ""}
+            : onceOnly
+              ? "；解释器/高风险程序只允许单次同意，本会话不再询问不适用"
+              : program ? `；选 2 后本会话不再询问 ${program} 命令` : ""}
         </div>
       )}
     </div>

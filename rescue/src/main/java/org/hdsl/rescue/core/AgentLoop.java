@@ -15,6 +15,8 @@ import org.hdsl.rescue.model.ModelClients;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -436,8 +438,8 @@ public final class AgentLoop {
             }
             if ("Write".equals(tool.name()) || "Edit".equals(tool.name())) {
                 String path = args.has("path") && args.get("path").isJsonPrimitive()
-                        ? args.get("path").getAsString().replace('\\', '/') : "";
-                if (!path.contains(".rescue/plan")) {
+                        ? args.get("path").getAsString() : "";
+                if (!isPlanFile(path)) {
                     events.toolRejected(call.id(), call.name(), "Plan 模式下只允许写计划文件");
                     return Message.toolResult(call.id(), call.name(),
                             "{\"error\":\"plan_mode\",\"message\":\"plan mode only allows editing .rescue/plan.md\"}",
@@ -512,13 +514,18 @@ public final class AgentLoop {
         }
 
         String scopeKey = ShellPolicy.scopeKey(tool.name(), args);
-        if (decision == Decision.ASK && sessionAllowed.contains(scopeKey)) {
+        // "Approve for this session" is not offered for interpreters and other
+        // high-risk programs (python3 -c, bash, ssh …): one approval would hand
+        // the session arbitrary code execution. An older surface may still send
+        // SESSION; it is downgraded to a single-call answer below.
+        boolean sessionApprovable = ShellPolicy.sessionApprovalAllowed(tool.name(), args);
+        if (decision == Decision.ASK && sessionApprovable && sessionAllowed.contains(scopeKey)) {
             events.approvalBypassed(call, "session_allowed");
         }
-        if (decision == Decision.ASK && !sessionAllowed.contains(scopeKey)) {
+        if (decision == Decision.ASK && !(sessionApprovable && sessionAllowed.contains(scopeKey))) {
             Approval approval = new Approval(
                     "ap-" + UUID.randomUUID().toString().replace("-", "").substring(0, 10),
-                    call, previewOf(call), riskOf(tool), scopeOf(tool));
+                    call, previewOf(call), riskOf(tool), scopeOf(tool), sessionApprovable);
             java.util.concurrent.CompletableFuture<ApprovalBroker.Answer> future =
                     approvals.await(approval.approvalId(), approval);
             events.approvalRequested(approval);
@@ -538,7 +545,7 @@ public final class AgentLoop {
                         "{\"error\":\"denied_by_user\",\"message\":\"" + jsonEscape(reason) + "\"}",
                         true);
             }
-            if (answer.choice() == Approval.Choice.SESSION) {
+            if (answer.choice() == Approval.Choice.SESSION && sessionApprovable) {
                 sessionAllowed.add(scopeKey);
             }
         }
@@ -608,6 +615,36 @@ public final class AgentLoop {
             }
         }
         return true;
+    }
+
+    /// Whether a Write/Edit target in plan mode is the one file plan mode may
+    /// touch: the workspace's own `.rescue/plan.md`.
+    ///
+    /// Checked on the resolved path, never as a substring: the old rule
+    /// (`path.contains(".rescue/plan")`) let `.rescue/plan/../../src/Main.java`
+    /// pass the string test while the writer normalised it to `src/Main.java`,
+    /// so a "read-only" plan (and the explore/plan sub-agents that inherit plan
+    /// mode) could edit any workspace file.
+    private boolean isPlanFile(@Nullable String rawPath) {
+        if (rawPath == null || rawPath.isBlank()) {
+            return false;
+        }
+        try {
+            Path raw = Path.of(rawPath.trim());
+            Path absolute = (raw.isAbsolute() ? raw : context.workspace().resolve(raw)).normalize();
+            Path plan = context.workspace().resolve(".rescue").resolve("plan.md").normalize();
+            if (!absolute.equals(plan)) {
+                return false;
+            }
+            // A symlink named .rescue/plan.md (or a symlinked .rescue) pointing at
+            // another file would still be a write outside the plan file.
+            if (Files.exists(absolute)) {
+                return Files.exists(plan) && absolute.toRealPath().equals(plan.toRealPath());
+            }
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     private static String jsonEscape(String value) {

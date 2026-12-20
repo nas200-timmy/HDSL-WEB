@@ -209,6 +209,38 @@ public final class ShellPolicy {
             "status", "diff", "log", "show", "rev-parse", "describe", "blame", "ls-files",
             "branch", "tag", "remote");
 
+    /// Programs whose "approve for this session" would hand the session an
+    /// arbitrary-code-execution primitive: an interpreter takes the code on its
+    /// command line or in a script file, so approving `python3` once would let
+    /// every later `python3 -c …` run without a card. `ssh`/`su`/`sudo`/`env`
+    /// reach other machines or other identities. These always ask.
+    private static final java.util.Set<String> HIGH_RISK_SESSION_PROGRAMS = java.util.Set.of(
+            "python", "python2", "python3", "pypy", "pypy3", "node", "nodejs", "deno", "bun",
+            "bash", "sh", "zsh", "dash", "ksh", "ash", "fish", "csh", "tcsh",
+            "perl", "ruby", "php", "lua", "luajit", "tclsh", "wish",
+            "ssh", "scp", "sftp", "rsync", "nc", "ncat", "netcat", "socat", "telnet",
+            "sudo", "doas", "su", "env", "xargs", "eval", "exec", "source", ".");
+
+    /// Whether "approve for this session" may cover this call. Interpreters and
+    /// other high-risk programs are excluded: it is always a single-call
+    /// approval they take, whatever the card's second button says.
+    public static boolean sessionApprovalAllowed(@Nullable String toolName, @Nullable JsonObject args) {
+        if (!"Bash".equals(toolName == null ? "" : toolName)) {
+            return true;
+        }
+        String command = args != null && args.has("command") && args.get("command").isJsonPrimitive()
+                ? args.get("command").getAsString() : "";
+        if (command == null || command.isBlank()) {
+            return true;
+        }
+        for (String program : programSetOf(command).split("\\+")) {
+            if (HIGH_RISK_SESSION_PROGRAMS.contains(program.toLowerCase(Locale.ROOT))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     /// Redirections that discard output or duplicate a descriptor (`2>&1`,
     /// `>/dev/null`, `&>/dev/null`). They are not writes, so they do not stop
     /// a command from counting as read-only.

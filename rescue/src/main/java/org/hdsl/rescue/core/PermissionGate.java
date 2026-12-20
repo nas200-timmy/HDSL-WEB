@@ -38,6 +38,10 @@ public final class PermissionGate {
             "/.env", "/id_rsa", "/id_ed25519", "/id_dsa", "/id_ecdsa",
             ".pem", "server.yaml", "developer.json", "agent.json", "users.json",
             "auth/", "certs/", ".ssh/", "launcher-settings",
+            // Per-instance provider credentials kept by dsh/brands (`home/.credentials.yaml`,
+            // `*.credentials`): owned by the agent uid with 0600, so the kernel grants the
+            // agent access — only this hard block keeps them out of the model's context.
+            ".credentials", "credentials.yaml", "credentials.yml",
             "/auth", "/certs", "/etc/shadow", "/etc/passwd", "/etc/sudoers",
             "/etc/gshadow", "/etc/security/opasswd", "chpasswd");
 
@@ -58,10 +62,17 @@ public final class PermissionGate {
             "\\d?>&\\d|\\d?>>?\\s*/dev/(?:null|stdout|stderr|tty)\\b|&>\\s*/dev/null\\b");
 
     private volatile PermissionMode mode;
-    private final Set<String> elevatedScopes;
+    /// Live scope supplier: read on every decision so a revocation or an expiry
+    /// takes effect mid-turn. A plain Set is wrapped in a constant supplier.
+    private final java.util.function.Supplier<Set<String>> elevatedScopes;
     private final @Nullable Path panelJarPath;
     private final long panelPid;
     private final @Nullable Path workspace;
+    /// The panel is root in a container, but no usable setpriv exists, so child
+    /// processes run with the panel's own root uid — the uid split the security
+    /// model rests on is inactive. Mutating tools and the root-only tools refuse
+    /// (fail-closed) instead of pretending the sandbox still holds.
+    private final boolean uidIsolationBroken;
 
     public PermissionGate(PermissionMode mode, Set<String> elevatedScopes,
                           @Nullable Path panelJarPath, long panelPid) {
@@ -71,11 +82,46 @@ public final class PermissionGate {
     public PermissionGate(PermissionMode mode, Set<String> elevatedScopes,
                           @Nullable Path panelJarPath, long panelPid,
                           @Nullable Path workspace) {
+        this(mode, constantScopes(elevatedScopes), panelJarPath, panelPid, workspace, false);
+    }
+
+    /// The live form: scopes are re-read on every decision (the session owns a
+    /// mutable elevation window) and `uidIsolationBroken` turns on fail-closed
+    /// behaviour when the OS uid split is unavailable.
+    public PermissionGate(PermissionMode mode, java.util.function.Supplier<Set<String>> elevatedScopes,
+                          @Nullable Path panelJarPath, long panelPid,
+                          @Nullable Path workspace, boolean uidIsolationBroken) {
         this.mode = mode;
-        this.elevatedScopes = elevatedScopes == null ? Set.of() : Set.copyOf(elevatedScopes);
+        this.elevatedScopes = elevatedScopes == null ? PermissionGate::noScopes : elevatedScopes;
         this.panelJarPath = panelJarPath;
         this.panelPid = panelPid;
         this.workspace = workspace == null ? null : workspace.toAbsolutePath().normalize();
+        this.uidIsolationBroken = uidIsolationBroken;
+    }
+
+    /// Constant scopes with the fail-closed flag (tests, one-shot gates).
+    public PermissionGate(PermissionMode mode, Set<String> elevatedScopes,
+                          @Nullable Path panelJarPath, long panelPid,
+                          @Nullable Path workspace, boolean uidIsolationBroken) {
+        this(mode, constantScopes(elevatedScopes), panelJarPath, panelPid, workspace, uidIsolationBroken);
+    }
+
+    private static java.util.function.Supplier<Set<String>> constantScopes(@Nullable Set<String> scopes) {
+        Set<String> copy = scopes == null ? Set.of() : Set.copyOf(scopes);
+        return () -> copy;
+    }
+
+    private static Set<String> noScopes() {
+        return Set.of();
+    }
+
+    private static boolean isRootTool(String name) {
+        return "pkg".equals(name) || "root_file".equals(name);
+    }
+
+    private Set<String> currentScopes() {
+        Set<String> scopes = elevatedScopes.get();
+        return scopes == null ? Set.of() : scopes;
     }
 
     /// Whether a path names a secret or panel-private file, or null when it is
@@ -103,9 +149,18 @@ public final class PermissionGate {
         }
 
         // 2. Scope gates: a tool that names a required scope refuses until the
-        //    session carries it.
+        //    session carries it. The scopes are read live so a revocation or an
+        //    expiry mid-turn takes effect on the next call.
         String requiredScope = requiredScope(tool, args);
-        if (requiredScope != null && !elevatedScopes.contains(requiredScope)) {
+        if (requiredScope != null && !currentScopes().contains(requiredScope)) {
+            return Decision.DENY;
+        }
+
+        // 2b. Fail closed when the uid split is gone: the panel is root in a
+        //     container but cannot drop children (no util-linux setpriv), so
+        //     child processes and file tools run as root. Hard blocks and string
+        //     matching cannot stand in for the kernel; only read-only tools run.
+        if (uidIsolationBroken && (isMutatingCall(tool, args) || isRootTool(tool.name()))) {
             return Decision.DENY;
         }
 
@@ -260,9 +315,14 @@ public final class PermissionGate {
             return block;
         }
         String requiredScope = requiredScope(tool, args);
-        if (requiredScope != null && !elevatedScopes.contains(requiredScope)) {
+        if (requiredScope != null && !currentScopes().contains(requiredScope)) {
             return "tool '" + tool.name() + "' requires the '" + requiredScope
                     + "' developer scope; the user must elevate this session first";
+        }
+        if (uidIsolationBroken && (isMutatingCall(tool, args) || isRootTool(tool.name()))) {
+            return "uid isolation is inactive (panel runs as root in a container but no util-linux "
+                    + "setpriv is available), so child processes would run as root: mutating tools "
+                    + "and root tools are refused until setpriv is installed";
         }
         return null;
     }
@@ -451,11 +511,18 @@ public final class PermissionGate {
             return "command is blocked: it would modify system account/password files";
         }
         // Reading credentials through a shell is the same leak as read_file.
+        // Quotes split a path into pieces the substring check would miss
+        // (`cat /data/au"th"/users.json`), so the check runs on both the raw
+        // text and the text with quoting characters removed.
         String marker = secretMarker(lower);
+        if (marker == null) {
+            marker = secretMarker(dequoteShell(lower));
+        }
         if (marker != null) {
             return "command is blocked: it references a secret or panel-private path (" + marker + ")";
         }
-        if (lower.matches("(?s).*(^|[\\s/'\"])\\.env(\\s|$|['\"/=]).*")) {
+        if (lower.matches("(?s).*(^|[\\s/'\"])\\.env(\\s|$|['\"/=]).*")
+                || dequoteShell(lower).matches("(?s).*(^|[\\s/])\\.env(\\s|$|[/=]).*")) {
             return "command is blocked: it references .env";
         }
         // The running jar must never be replaced or truncated, even in YOLO —
@@ -465,6 +532,20 @@ public final class PermissionGate {
             return "command is blocked: it would modify or remove the panel's running jar";
         }
         return null;
+    }
+
+    /// Strips shell quoting characters so a secret path split across quotes
+    /// (`au"th"`) is still seen as one path by the substring checks.
+    private static String dequoteShell(String command) {
+        StringBuilder out = new StringBuilder(command.length());
+        for (int i = 0; i < command.length(); i++) {
+            char c = command.charAt(i);
+            if (c == '"' || c == '\'' || c == '\\') {
+                continue;
+            }
+            out.append(c);
+        }
+        return out.toString();
     }
 
     /// The target of a recursive `rm` that would wipe the root, `$HOME`, or a

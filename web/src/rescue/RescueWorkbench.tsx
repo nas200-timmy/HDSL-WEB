@@ -360,6 +360,7 @@ function parseApprovalRequest(approval: RescueEvent | null, fallbackWorkspace?: 
       purpose: ctx.purpose ?? (typeof args.purpose === "string" ? args.purpose : undefined),
       scopeKey: ctx.scopeKey,
       outsideWorkspace: ctx.outsideWorkspace === true,
+      sessionApprovable: ctx.sessionApprovable !== false,
       workspace: ctx.workspace ?? fallbackWorkspace,
     },
   };

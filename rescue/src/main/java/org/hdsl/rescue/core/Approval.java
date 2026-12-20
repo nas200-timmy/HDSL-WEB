@@ -19,12 +19,21 @@ import org.jetbrains.annotations.Nullable;
 /// @param preview    a human-readable one-line preview of what will run
 /// @param risk       `edit`, `exec`, or `danger`
 /// @param scope      the developer scope the tool needs, when any
+/// @param sessionApprovable whether "approve for this session" is offered at
+///                    all: interpreters and other high-risk programs always ask
 @NotNullByDefault
 public record Approval(String approvalId,
                        ToolCall call,
                        String preview,
                        String risk,
-                       @Nullable String scope) {
+                       @Nullable String scope,
+                       boolean sessionApprovable) {
+
+    /// The pre-`sessionApprovable` form (tests and callers that do not care).
+    public Approval(String approvalId, ToolCall call, String preview, String risk,
+                    @Nullable String scope) {
+        this(approvalId, call, preview, risk, scope, true);
+    }
 
     /// The user's decision.
     public enum Choice {

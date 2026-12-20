@@ -302,6 +302,27 @@ class ToolsTest {
                 new WriteFileTool().execute(args("path", "/etc/evil", "content", "x"), ctx));
     }
 
+    /// A symlink whose link file lives inside the workspace but whose target is
+    /// outside must be refused: the old `&&` combined check accepted it because
+    /// the link's own path passed while the real target escaped.
+    @Test
+    void aSymlinkPointingOutsideTheWorkspaceIsRefused() throws Exception {
+        Path outsideDir = Files.createTempDirectory("hdsl-outside");
+        try {
+            Path outside = Files.writeString(outsideDir.resolve("secret.txt"), "outside");
+            Files.createSymbolicLink(workspace.resolve("escape.txt"), outside);
+            ToolContext c = ctx();
+            ToolException e = assertThrows(ToolException.class, () ->
+                    new ReadFileTool().execute(args("path", "escape.txt"), c));
+            assertTrue(e.getMessage().contains("escapes the workspace"), e.getMessage());
+            assertThrows(ToolException.class, () ->
+                    new WriteFileTool().execute(args("path", "escape.txt", "content", "x"), c));
+            assertEquals("outside", Files.readString(outside));
+        } finally {
+            Files.deleteIfExists(workspace.resolve("escape.txt"));
+        }
+    }
+
     @Test
     void globFindsFilesByPattern() throws Exception {
         Files.writeString(workspace.resolve("afile.txt"), "x");

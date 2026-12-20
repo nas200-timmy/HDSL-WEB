@@ -35,7 +35,9 @@ Node/Python/git、网络受限到连不上外网时，只要面板 JVM 还活着
     （模型停止输出）且用户仍不在底部时，才在滚动区底部浮出「↓ 查看完成结果」按钮，点击回到底部
     并重新接管跟滚（发送新消息也会重新跟随）。统一实例页的对话面板（`RescueChatPanel`）同一套行为。
   - **固定在输入框上方的四态审批卡**：`1 同意一次` / `2 本会话同意同类操作`（Bash 按程序名，
-    批准过 `ls` 不会顺带批准 `rm`） / `3 拒绝` / `4 拒绝并说明理由`（理由回注模型）；支持
+    批准过 `ls` 不会顺带批准 `rm`；**解释器/高风险程序不提供第 2 项**：`python3`/`node`/`bash`/`sh`/
+    `perl`/`ruby`/`php`/`ssh`/`sudo`/`env`/`xargs` 等只允许单次同意，后端对残留的 SESSION 回答也按单次处理） /
+    `3 拒绝` / `4 拒绝并说明理由`（理由回注模型）；支持
     1–4 数字键、Enter 确认、Esc 拒绝。
   - 输入条：`@` 引用工作区文件、`/` 命令菜单、图片上传/粘贴、权限模式选择（支持 `Shift+Tab`
     循环切换）、模型选择器（按「订阅 / 按量」标注来源与模型能力徽标）、上下文占用圆环与
@@ -86,8 +88,9 @@ Node/Python/git、网络受限到连不上外网时，只要面板 JVM 还活着
   始终询问模式下自动放行；`cd x && grep ... | head` 这类组合命令按段判定，**每一段都只读**才算
   只读，`2>&1` / `>/dev/null` 这类不落盘的重定向不影响判定，写文件、命令替换、后台 `&` 或写操作
   一律按修改处理；Plan 模式持久化到会话，
-  只允许读工具、只读 Bash 和写 `.rescue/plan.md`，`ExitPlanMode` 会自动读取计划文件提交审批；
+  只允许读工具、只读 Bash 和写 `.rescue/plan.md`（**按规范化后的绝对路径判定**，等于 `<workspace>/.rescue/plan.md` 且真实路径一致；`.rescue/plan/../../src/Main.java`、`.rescue/plan-notes.md`、symlink 冒充等一律拒绝），`ExitPlanMode` 会自动读取计划文件提交审批；
   完全自动模式下 `AskUserQuestion` 被拒绝（要求模型自行决定并说明假设）。
+- **工作区边界**：`DefaultToolContext.resolve` 同时校验字面路径**与**解析后的真实路径（二者都必须落在工作区内）：指向工作区外的符号链接在 `Read`/`Write`/`Edit`/`Glob`/`Grep` 全部拒绝。
 - **子 Agent**：`explore`/`plan` 为只读工具集且强制只读模式，`coder` 使用完整本地工具集；
   所有子 Agent 不可递归派生 Agent，并继承父会话工作区、计划模式与权限模式。
 - **独立 TUI**：`java -jar hdsl-web.jar rescue`（standalone 直连核心，**面板 Web 层挂了也能用**；
@@ -158,15 +161,21 @@ Node/Python/git、网络受限到连不上外网时，只要面板 JVM 还活着
 - **审批四态**：`1 同意一次` / `2 本会话同类同意`（跨回合保持） / `3 拒绝` / `4 拒绝并说明理由`（理由回注模型）。
   「本会话同意」对 `Bash` 按命令里**所有**被调用的程序记（`cd x && grep f | head` 记为
   `grep+head`，`cd` 不参与），所以批准一次 `cd ... && grep` 不会顺带批准别的 `cd ... && ...`。
+  **解释器及高风险程序不参与「本会话同意」**（`bash`/`sh`/`python3`/`node`/`perl`/`ruby`/`php`/
+  `ssh`/`sudo`/`env`/`xargs` 等）：审批卡不显示第 2 项、2 键不响应、后端也把 SESSION 回答降级为单次，
+  下一次仍会询问。
 - **开发者授权**：实例管理需输入开发者密码完成全权限授权（30 分钟有效），一次解锁授予
   `instances:manage`、`mc:admin`、`transcode` 与 `root:system`（面板以 root 运行时用于 `pkg` / `root_file` 的变更动作），
-  并自动附带全功能面板 API token（仅对面板回环基址由 `http_request` 附带）。
+  并自动附带全功能面板 API token（仅对面板回环基址由 `http_request` 附带）。**权限闸每次判定都实时读取会话的
+  scope**（不是回合开始时的快照）：撤销授权或 30 分钟到期后，正在跑的回合下一步调用就会被拒绝；
+  `撤销本会话全部授权` 还会同时取消运行中的回合与待审批请求。
 - **生命线铁律（任何模式/授权不可绕过）**：
   - 面板自身进程不可杀（PID / `pkill java` / `hdsl-web.jar` 硬阻断）；
   - 正在运行的面板 jar 不可删除/覆盖（文件工具与 shell 写操作都拦截）；**读它**（`stat`、
     `unzip -l`、`sha256sum`，即便带 `2>&1` / `2>/dev/null`）是允许的诊断；
-  - `auth/`、`certs/`、`server.yaml`、`.env`、SSH 私钥、`launcher-settings.json` 等敏感文件硬阻断
-    （含符号链接与 `read_logs` / `search` / `git diff` 旁路）；
+  - `auth/`、`certs/`、`server.yaml`、`.env`、SSH 私钥、`launcher-settings.json`、**实例凭据**
+    （`home/.credentials.yaml`、`*.credentials`）等敏感文件硬阻断
+    （含符号链接、shell 引号拆分 `au"th"` 与 `read_logs` / `search` / `git diff` 旁路）；
   - 递归 `rm` 只在整个树级目标上硬阻断（`/`、`/*`、`~`、`/data`、`/data/*`、`/app` 等顶层目录）；
     `/data/kimi-code` 这类子目录按普通修改走审批；
   - `shutdown` / `poweroff` / `reboot` / `halt` 按命令段的主程序判定（`grep shutdown f` 不拦）；
@@ -189,7 +198,9 @@ Node/Python/git、网络受限到连不上外网时，只要面板 JVM 还活着
   文件/目录），`Write`/`Edit` 落盘后把文件（及这次写入产生的、agent 写不进的 root 属主目录）交给
   agent uid。只有 BusyBox、没有 util-linux `setpriv` 也没有自举 `setpriv` 时：不再硬拼一个裸 `setpriv`
   （BusyBox 的 applet 不认 `--reuid`，每条命令都会 `unrecognized option` 失败），改为不降权直接运行并打
-  一条 WARNING 说明 uid 隔离未生效；文件工具是纯 Java、不依赖外部 shell 或 setpriv，BusyBox-only
+  一条 WARNING 说明 uid 隔离未生效。**此时权限闸 fail-closed**：容器里面板是 root 却无法降权时，
+  修改类工具与 `pkg`/`root_file` 一律拒绝（只读工具仍可用），不再只靠字符串匹配假装隔离还在；
+  文件工具是纯 Java、不依赖外部 shell 或 setpriv，BusyBox-only
   环境下读写改文件照常可用。`Privileges.asAgent` 幂等：多层都调用也只会套一次 `setpriv`（重复降权在
   非 root 身份下会 `setgroups failed`，例如应急 TUI 的 Web Shell 终端）。`panel_self_check` 与运行时
   上下文会显示面板进程身份、Agent 工作身份（uid/gid/附加组）、子进程/文件工具降权是否生效，以及
@@ -204,7 +215,9 @@ Node/Python/git、网络受限到连不上外网时，只要面板 JVM 还活着
 ## 会话与持久化
 
 会话存 `<data>/rescue/sessions/<id>.jsonl`（一行一个 JSON 事件），append-only，崩溃撕裂行
-自动截断修复。文件编辑前自动备份到 `<workspace>/.rescue/checkpoints/`。
+自动截断修复；压缩/撤销后的整文件重写先写临时文件、fsync、再原子 rename（崩溃不会留下半截会话）；
+压缩时若归档写入失败则**中止压缩**（不丢弃任何消息）。回合结束时先落盘本轮消息再释放 `running` 标志，
+避免下一条消息与落盘并发写入。文件编辑前自动备份到 `<workspace>/.rescue/checkpoints/`。
 
 - **思考挡位（`reasoningLevel`）**：与聊天页同一套模型能力声明（`modelCapabilities[id].reasoningMode`：
   `effort` 挡位 / `budget` 预算 / `toggle` 开关 / `forced` / `none`），输入区模型旁的 `ThinkingPicker`

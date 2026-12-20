@@ -385,6 +385,48 @@ class AgentLoopTest {
         assertEquals(1, otherEvents.approvals.size(), "a different program must still ask");
     }
 
+    /// Interpreters never get a session-level pass: answering SESSION to
+    /// `python3 -c` must not approve the next `python3 -c` (and the card itself
+    /// is marked not session-approvable).
+    @Test
+    void interpreterCommandsAlwaysAskEvenIfSessionWasApproved() {
+        ToolRegistry registry = new ToolRegistry().register(new Tool() {
+            @Override public String name() { return "Bash"; }
+            @Override public String description() { return "stub shell"; }
+            @Override public JsonObject parametersSchema() { return new JsonObject(); }
+            @Override public boolean mutates() { return true; }
+            @Override public String execute(JsonObject args, ToolContext ctx) { return "ok"; }
+        });
+        PermissionGate gate = new PermissionGate(PermissionMode.ASK, Set.of(), null, 0);
+        ApprovalBroker approvals = new ApprovalBroker();
+        Set<String> sessionAllowed = new java.util.HashSet<>();
+        List<Message> history = new ArrayList<>(List.of(Message.user("开始")));
+
+        FakeClient first = new FakeClient();
+        first.script.add(List.of(new ToolCall("c1", "Bash", "{\"command\":\"python3 -c 'print(1)'\"}")));
+        first.script.add(List.of());
+        RecordingEvents firstEvents = new RecordingEvents();
+        firstEvents.onApproval = approval -> {
+            assertFalse(approval.sessionApprovable(), "interpreter card must not offer 本会话同意");
+            approvals.preanswer(ApprovalBroker.Answer.session());
+        };
+        new AgentLoop(registry, new DefaultToolContext(workspace, () -> false), gate, approvals,
+                () -> false, sessionAllowed, "sys")
+                .runTurn(history, conn(), firstEvents, first);
+        assertEquals(1, firstEvents.approvals.size());
+        assertTrue(sessionAllowed.isEmpty(), "SESSION answer for an interpreter must not be remembered: " + sessionAllowed);
+
+        FakeClient second = new FakeClient();
+        second.script.add(List.of(new ToolCall("c2", "Bash", "{\"command\":\"python3 -c 'print(2)'\"}")));
+        second.script.add(List.of());
+        RecordingEvents secondEvents = new RecordingEvents();
+        secondEvents.onApproval = approval -> approvals.preanswer(ApprovalBroker.Answer.once());
+        new AgentLoop(registry, new DefaultToolContext(workspace, () -> false), gate, approvals,
+                () -> false, sessionAllowed, "sys")
+                .runTurn(history, conn(), secondEvents, second);
+        assertEquals(1, secondEvents.approvals.size(), "the next interpreter call must ask again");
+    }
+
     @Test
     void planModeBlocksMutatingToolsButAllowsPlanFileAndReadOnlyBash() throws IOException {
         SessionRuntime runtime = new SessionRuntime();
@@ -411,6 +453,44 @@ class AgentLoopTest {
         assertTrue(Files.exists(workspace.resolve(".rescue/plan.md")));
         assertTrue(events.rejected.stream().anyMatch((r) -> r.startsWith("Write:") && r.contains("Plan 模式")));
         assertTrue(events.rejected.stream().anyMatch((r) -> r.startsWith("Bash:") && r.contains("Plan 模式")));
+    }
+
+    /// The old substring check let a path that merely *contained* `.rescue/plan`
+    /// through while the writer normalised it to a different file — a traversal
+    /// escaped the read-only plan mode. Only the resolved `.rescue/plan.md` may
+    /// be written; the traversal and a look-alike path are refused.
+    @Test
+    void planModeRefusesPlanPathLookalikesAndTraversal() throws IOException {
+        SessionRuntime runtime = new SessionRuntime();
+        runtime.setPlanMode(true);
+        ToolContext ctx = new DefaultToolContext(workspace, () -> false, runtime);
+        PermissionGate gate = new PermissionGate(PermissionMode.YOLO, Set.of(), null, 0);
+        Files.createDirectories(workspace.resolve(".rescue"));
+
+        FakeClient client = new FakeClient();
+        client.script.add(List.of(
+                new ToolCall("c1", "Write",
+                        "{\"path\":\".rescue/plan/../../src/Main.java\",\"content\":\"x\"}"),
+                new ToolCall("c2", "Write",
+                        "{\"path\":\".rescue/plan-notes.md\",\"content\":\"x\"}"),
+                new ToolCall("c3", "Write",
+                        "{\"path\":\"/tmp/elsewhere/.rescue/plan.md\",\"content\":\"x\"}"),
+                new ToolCall("c4", "Write",
+                        "{\"path\":\".rescue/plan.md\",\"content\":\"# plan\"}")
+        ));
+        client.script.add(List.of());
+        RecordingEvents events = new RecordingEvents();
+        List<Message> history = new ArrayList<>(List.of(Message.user("规划一下")));
+        String stop = new AgentLoop(CommonTools.registry(), ctx, gate, new ApprovalBroker(),
+                () -> false, new java.util.HashSet<>(), "sys")
+                .runTurn(history, conn(), events, client);
+
+        assertEquals("stop", stop);
+        assertFalse(Files.exists(workspace.resolve("src/Main.java")), "traversal must not write");
+        assertFalse(Files.exists(workspace.resolve(".rescue/plan-notes.md")));
+        assertTrue(Files.exists(workspace.resolve(".rescue/plan.md")));
+        assertTrue(events.rejected.stream().filter((r) -> r.startsWith("Write:")).count() >= 3,
+                "three look-alike/traversal writes must be rejected: " + events.rejected);
     }
 
     /// Plan mode allows reading git history but not changing it: `status` is a

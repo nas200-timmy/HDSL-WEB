@@ -131,6 +131,19 @@ public final class DefaultToolContext implements ToolContext {
         return workspace;
     }
 
+    /// The workspace with symlinks resolved, for comparing against
+    /// `toRealPath()` results. Falls back to the normalized workspace when it
+    /// does not exist yet.
+    private Path realWorkspace() {
+        try {
+            if (Files.exists(workspace)) {
+                return workspace.toRealPath();
+            }
+        } catch (IOException ignored) {
+        }
+        return workspace;
+    }
+
     @Override
     public boolean isCancelled() {
         return cancelled.getAsBoolean();
@@ -146,7 +159,10 @@ public final class DefaultToolContext implements ToolContext {
                 ? raw.normalize()
                 : workspace.resolve(raw).normalize();
         // Follow symlinks when the target exists so a link pointing outside the
-        // workspace is rejected too, not just a textual `..`.
+        // workspace is rejected too, not just a textual `..`. Both the textual
+        // path AND the real target must stay inside the workspace — an `&&` here
+        // used to accept a link inside the workspace whose target was outside
+        // (the link itself passed, so the real escape went through).
         Path effective = candidate;
         try {
             if (Files.exists(candidate)) {
@@ -155,7 +171,7 @@ public final class DefaultToolContext implements ToolContext {
         } catch (IOException ignored) {
             // A path that cannot be resolved is checked textually below.
         }
-        if (!effective.startsWith(workspace) && !candidate.startsWith(workspace)) {
+        if (!candidate.startsWith(workspace) || !effective.startsWith(realWorkspace())) {
             throw new ToolException("path escapes the workspace: " + path
                     + " (workspace is " + workspace + ")");
         }
