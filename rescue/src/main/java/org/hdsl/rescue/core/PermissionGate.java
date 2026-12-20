@@ -277,7 +277,7 @@ public final class PermissionGate {
     /// ([Tool#mutates]); a multi-action tool like the `Git` tool mutates only
     /// for some actions (commit, checkout), which is decided from its arguments
     /// here so `status`/`diff`/`log` need no approval while `commit` does.
-    private static boolean isMutatingCall(Tool tool, JsonObject args) {
+    static boolean isMutatingCall(Tool tool, JsonObject args) {
         if ("Bash".equals(tool.name())) {
             String command = stringArg(args, "command");
             if (command != null && ShellPolicy.isReadOnlyCommand(command)) {

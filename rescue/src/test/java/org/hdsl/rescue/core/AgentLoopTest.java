@@ -777,4 +777,142 @@ class AgentLoopTest {
                 .runTurn(history, conn(), new RecordingEvents(), client);
         assertNull(history.get(history.size() - 1).thinking());
     }
+
+    /// A step with several read-only tool calls runs them concurrently, yet
+    /// the tool results are appended to history in call order (so tool_call
+    /// ids stay paired) and every call still reports its own active call id.
+    @Test
+    void readOnlyCallsInOneStepRunInParallelAndKeepResultOrder() {
+        java.util.concurrent.atomic.AtomicInteger active = new java.util.concurrent.atomic.AtomicInteger();
+        java.util.concurrent.atomic.AtomicInteger peak = new java.util.concurrent.atomic.AtomicInteger();
+        java.util.concurrent.ConcurrentLinkedQueue<String> seenCallIds =
+                new java.util.concurrent.ConcurrentLinkedQueue<>();
+        ToolRegistry registry = new ToolRegistry();
+        for (String name : List.of("EchoA", "EchoB", "EchoC")) {
+            registry.register(new Tool() {
+                @Override public String name() { return name; }
+                @Override public String description() { return "test"; }
+                @Override public JsonObject parametersSchema() { return new JsonObject(); }
+                @Override public boolean mutates() { return false; }
+                @Override public String execute(JsonObject args, ToolContext ctx) throws Exception {
+                    int now = active.incrementAndGet();
+                    peak.accumulateAndGet(now, Math::max);
+                    if (ctx.activeCallId() != null) seenCallIds.add(name + "=" + ctx.activeCallId());
+                    try {
+                        Thread.sleep(180);
+                    } finally {
+                        active.decrementAndGet();
+                    }
+                    return name + "-done";
+                }
+            });
+        }
+        registry.register(new Tool() {
+            @Override public String name() { return "Mutate"; }
+            @Override public String description() { return "test"; }
+            @Override public JsonObject parametersSchema() { return new JsonObject(); }
+            @Override public boolean mutates() { return true; }
+            @Override public String execute(JsonObject args, ToolContext ctx) { return "mutated"; }
+        });
+        FakeClient client = new FakeClient();
+        client.script.add(List.of(
+                new ToolCall("c1", "EchoA", "{}"),
+                new ToolCall("c2", "EchoB", "{}"),
+                new ToolCall("c3", "EchoC", "{}")));
+        client.script.add(List.of());
+        ToolContext ctx = new DefaultToolContext(workspace, () -> false);
+        PermissionGate gate = new PermissionGate(PermissionMode.ASK, Set.of(), null, 0);
+        List<Message> history = new ArrayList<>(List.of(Message.user("并行读")));
+        String stop = new AgentLoop(registry, ctx, gate, new ApprovalBroker(), () -> false)
+                .runTurn(history, conn(), new RecordingEvents(), client);
+
+        assertEquals("stop", stop);
+        assertEquals(2, client.calls);
+        assertTrue(peak.get() >= 2, "read-only calls must run concurrently, peak=" + peak.get());
+        // history: user, assistant(3 calls), tool c1, tool c2, tool c3, assistant(text)
+        assertEquals(6, history.size());
+        assertEquals("c1", history.get(2).toolCallId());
+        assertEquals("EchoA-done", history.get(2).content());
+        assertEquals("c2", history.get(3).toolCallId());
+        assertEquals("EchoB-done", history.get(3).content());
+        assertEquals("c3", history.get(4).toolCallId());
+        assertEquals("EchoC-done", history.get(4).content());
+        assertEquals(3, seenCallIds.size(), "each worker sees its own call id: " + seenCallIds);
+        assertTrue(seenCallIds.contains("EchoA=c1") && seenCallIds.contains("EchoB=c2")
+                && seenCallIds.contains("EchoC=c3"), seenCallIds.toString());
+    }
+
+    /// A mutating call breaks the parallel batch: it runs alone (and is never
+    /// started before the earlier batch finished).
+    @Test
+    void aMutatingCallIsNeverLaunchedInParallelWithReadOnlyOnes() {
+        java.util.concurrent.atomic.AtomicInteger active = new java.util.concurrent.atomic.AtomicInteger();
+        java.util.concurrent.atomic.AtomicInteger peak = new java.util.concurrent.atomic.AtomicInteger();
+        ToolRegistry registry = new ToolRegistry();
+        registry.register(new Tool() {
+            @Override public String name() { return "EchoA"; }
+            @Override public String description() { return "test"; }
+            @Override public JsonObject parametersSchema() { return new JsonObject(); }
+            @Override public boolean mutates() { return false; }
+            @Override public String execute(JsonObject args, ToolContext ctx) throws Exception {
+                peak.accumulateAndGet(active.incrementAndGet(), Math::max);
+                Thread.sleep(120);
+                active.decrementAndGet();
+                return "a";
+            }
+        });
+        registry.register(new Tool() {
+            @Override public String name() { return "Mutate"; }
+            @Override public String description() { return "test"; }
+            @Override public JsonObject parametersSchema() { return new JsonObject(); }
+            @Override public boolean mutates() { return true; }
+            @Override public String execute(JsonObject args, ToolContext ctx) throws Exception {
+                peak.accumulateAndGet(active.incrementAndGet(), Math::max);
+                Thread.sleep(120);
+                active.decrementAndGet();
+                return "m";
+            }
+        });
+        FakeClient client = new FakeClient();
+        client.script.add(List.of(
+                new ToolCall("c1", "EchoA", "{}"),
+                new ToolCall("c2", "Mutate", "{}")));
+        client.script.add(List.of());
+        ToolContext ctx = new DefaultToolContext(workspace, () -> false);
+        PermissionGate gate = new PermissionGate(PermissionMode.YOLO, Set.of(), null, 0);
+        List<Message> history = new ArrayList<>(List.of(Message.user("混合")));
+        String stop = new AgentLoop(registry, ctx, gate, new ApprovalBroker(), () -> false)
+                .runTurn(history, conn(), new RecordingEvents(), client);
+
+        assertEquals("stop", stop);
+        assertEquals(1, peak.get(), "a mutating call must run alone");
+        assertEquals("m", history.get(3).content());
+    }
+
+    /// A sub-agent loop shares its parent's approval broker but must not reset
+    /// it: the parent may be waiting on an approval card while the sub-agent
+    /// starts (or two sub-agents run in parallel).
+    @Test
+    void aSubagentLoopDoesNotClearTheParentsPendingApprovals() {
+        ApprovalBroker broker = new ApprovalBroker();
+        Approval parentPending = new Approval("ap-parent",
+                new ToolCall("c1", "Write", "{\"path\":\"a.txt\"}"), "写入文件", "edit", null);
+        var future = broker.await(parentPending.approvalId(), parentPending);
+        assertTrue(broker.hasPending());
+
+        FakeClient client = new FakeClient();
+        client.script.add(List.of());
+        ToolContext ctx = new DefaultToolContext(workspace, () -> false);
+        PermissionGate gate = new PermissionGate(PermissionMode.ASK, Set.of(), null, 0);
+        List<Message> history = new ArrayList<>(List.of(Message.user("子任务")));
+        String stop = new AgentLoop(CommonTools.registry(), ctx, gate, broker, () -> false,
+                new java.util.HashSet<>(), "SYS", null, false)
+                .runTurn(history, conn(), new RecordingEvents(), client);
+
+        assertEquals("stop", stop);
+        assertTrue(broker.hasPending(), "the parent's pending approval must survive the sub-agent start");
+        assertEquals("ap-parent", broker.pendingApproval().approvalId());
+        assertTrue(broker.resolve("ap-parent", ApprovalBroker.Answer.once()));
+        assertEquals(Approval.Choice.ONCE, future.join().choice());
+    }
 }

@@ -77,6 +77,9 @@ export interface RescueSubagent {
   endedAt?: number;
   entries?: RescueSubagentEntry[];
   result?: string;
+  /** 子 Agent 继承的模型 id 与思考挡位（展示在任务标签下方） */
+  model?: string;
+  reasoningLevel?: string;
 }
 
 export interface RescueSession {
@@ -114,6 +117,8 @@ export interface RescueSession {
   panelApiBase?: string;
   history: RescueHistoryMessage[];
   pendingApproval?: RescueEvent;
+  /** 并行子代理可同时产生多张待审批卡：完整队列（旧的在前） */
+  pendingApprovals?: RescueEvent[];
   todos?: { title: string; status: string }[];
   planMode?: boolean;
   planContent?: string;
@@ -228,6 +233,8 @@ export interface RescueEvent {
   /** subagent_start / subagent_end 事件：开始与结束的时间戳 */
   startedAt?: number;
   endedAt?: number;
+  /** subagent_start 事件：子代理继承的思考挡位（model 字段见上方） */
+  reasoningLevel?: string;
   status?: string;
   questionId?: string;
   images?: string[];

@@ -112,15 +112,25 @@ Node/Python/git、网络受限到连不上外网时，只要面板 JVM 还活着
 - **子 Agent**：`explore`/`plan` 为只读工具集且强制只读模式，`coder` 使用完整本地工具集；
   所有子 Agent 不可递归派生 Agent，并继承父会话工作区、计划模式与权限模式。
   **可观察过程**：子 Agent 与主 Agent 走同一套 `LoopEvents`，逐段广播 `subagent_start`（含
-  `callId` 对应主会话的 `Agent` 工具调用、`prompt`、`startedAt`）、`subagent_thinking` /
-  `subagent_delta`（思考与正文增量）、`subagent_tool_request` / `subagent_tool_result`（工具
-  名、参数、结果、错误标记）与 `subagent_end`（状态、最终结果）。子 Agent 的转录以
-  `{kind:"thinking"|"text"|"tool", …}` 的 `entries` 存在会话的 `subagents` 记录里，随会话快照
-  （`GET /sessions/{id}` 与 SSE `snapshot`）下发，并以 `subagent` 行写进会话 JSONL（开始与结束
-  各写一次，加载时按 id 取最后一行；压缩重写会话文件后会补写回去），重开会话/刷新仍能看到完整
-  过程。前端 `/rescue` 的右栏「子 Agent」卡片显示状态与「查看过程」按钮，主时间线的 `Agent`
-  工具行也带「查看子 Agent」链接，点开弹出二级视图（复用 `AssistantTimeline`）：任务提示词、
-  逐步思考（折叠/展开）、正文、工具调用与结果、最终汇报；运行中实时更新，结束保持可查。
+  `callId` 对应主会话的 `Agent` 工具调用、`prompt`、`model`/`reasoningLevel`、`startedAt`）、
+  `subagent_thinking` / `subagent_delta`（思考与正文增量）、`subagent_tool_request` /
+  `subagent_tool_result`（工具名、参数、结果、错误标记）与 `subagent_end`（状态、最终结果）。
+  子 Agent 的转录以 `{kind:"thinking"|"text"|"tool", …}` 的 `entries` 存在会话的 `subagents`
+  记录里，随会话快照（`GET /sessions/{id}` 与 SSE `snapshot`）下发，并以 `subagent` 行写进会话
+  JSONL（开始与结束各写一次，加载时按 id 取最后一行；压缩重写会话文件后会补写回去），重开会话/
+  刷新仍能看到完整过程。前端 `/rescue`：主时间线里 `Agent` 工具渲染成「Agent 运行中 N / 总共 M」
+  卡片组（任务名、「类型 · 模型 · 思考挡位」、运行/完成/失败徽标，右侧小箭头展开参数）；点卡片
+  在**右侧并排面板**打开该子 Agent 的实时转录（顶部可按标签切换本次运行里的多个子 Agent，每个
+  标签带运行状态点与关闭按钮），面板复用 `AssistantTimeline` 展示任务提示词、逐步思考（折叠/
+  展开）、正文、工具调用与结果、最终汇报；右栏「子 Agent」页签也有卡片与「查看过程/步数」。
+  **并发**：同一模型步骤里的连续只读工具（只读 Bash、Read/Grep/Glob、FetchURL、WebSearch、
+  面板查询与 Agent 等，且权限门直接放行、无需审批）走线程池并行执行（每批最多 8 个），
+  写操作/需审批/会话状态类工具（TodoList、AskUserQuestion、ExitPlanMode、CompactContext、
+  TaskStop）保持串行；结果始终按调用顺序写回 history，每个工作线程拿到独立的调用上下文
+  （`activeCallId` 互不覆盖），重复调用计数与「本会话同意」集合线程安全。并行子 Agent 共享父会话
+  的审批 broker，但子 Agent 启动不会重置父会话的待审批（`rearmApprovals=false`）；审批 broker
+  支持多张待审批并存（按到达顺序排队），快照同时带 `pendingApprovals` 队列与旧的单张
+  `pendingApproval`。
 - **独立 TUI**：`java -jar hdsl-web.jar rescue`（standalone 直连核心，**面板 Web 层挂了也能用**；
   读 `launcher-settings.json` 共享面板账户）。也可以在实例卡片行或 `/rescue` 顶部点击「终端」，
   通过面板的 **Web Shell PTY**（`/api/rescue/terminal` → `/ws/terminal/{ticket}`）在浏览器里直接

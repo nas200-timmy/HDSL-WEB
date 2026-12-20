@@ -1049,6 +1049,17 @@ public final class RescueService {
             o.add("pendingApproval", approvalToJson(pending,
                     session.workspace == null ? workspace : session.workspace));
         }
+        // Parallel sub-agents can raise several approval cards at once; the
+        // snapshot carries the whole queue (oldest first) next to the single
+        // `pendingApproval` kept for older surfaces.
+        JsonArray pendingQueue = new JsonArray();
+        for (Approval approval : session.approvals.pendingApprovals()) {
+            pendingQueue.add(approvalToJson(approval,
+                    session.workspace == null ? workspace : session.workspace));
+        }
+        if (pendingQueue.size() > 0) {
+            o.add("pendingApprovals", pendingQueue);
+        }
         JsonArray history = new JsonArray();
         synchronized (session.history) {
             for (Message m : session.history) {
@@ -3050,6 +3061,10 @@ public final class RescueService {
             record.addProperty("callId", parentToolCallId);
         }
         record.addProperty("prompt", prompt == null ? "" : prompt);
+        // The model and thinking level the sub-agent runs with (it inherits the
+        // parent's connection): the UI shows them under the task label.
+        record.addProperty("model", parent.connection.model());
+        record.addProperty("reasoningLevel", parent.reasoningLevel == null ? "" : parent.reasoningLevel);
         record.addProperty("status", "running");
         record.addProperty("startedAt", System.currentTimeMillis());
         record.add("entries", new JsonArray());
@@ -3059,6 +3074,8 @@ public final class RescueService {
         start.addProperty("subagentType", type);
         if (record.has("callId")) start.addProperty("callId", record.get("callId").getAsString());
         start.addProperty("prompt", record.get("prompt").getAsString());
+        start.addProperty("model", record.get("model").getAsString());
+        start.addProperty("reasoningLevel", record.get("reasoningLevel").getAsString());
         start.addProperty("startedAt", record.get("startedAt").getAsLong());
         broadcast(parent, start);
         persistSubagent(parent, record);
@@ -3085,8 +3102,11 @@ public final class RescueService {
                     + ("explore".equals(type) || "plan".equals(type)
                     ? "你是只读子 Agent：不要修改文件或执行会改变系统的命令。"
                     : "你的最终消息就是交给主 Agent 的全部交接内容，写清改了什么、路径、验证结果与剩余事项。");
+            // rearmApprovals=false: a sub-agent shares the parent's approval
+            // broker (and may run in parallel with its siblings), so it must not
+            // reset the parent's pending approvals when its own loop starts.
             AgentLoop loop = new AgentLoop(registry, ctx, gate, parent.approvals,
-                    parent.cancelled::get, parent.sessionAllowed, sys);
+                    parent.cancelled::get, parent.sessionAllowed, sys, null, false);
             List<Message> history = new ArrayList<>();
             history.add(Message.user(prompt));
             history.add(Message.user(SYSTEM_REMINDER_START

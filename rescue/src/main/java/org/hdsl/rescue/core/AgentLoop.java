@@ -26,6 +26,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 
@@ -57,6 +62,24 @@ public final class AgentLoop {
     private static final long STREAM_RETRY_MAX_MILLIS = 30_000;
     private static final java.util.regex.Pattern HTTP_STATUS =
             java.util.regex.Pattern.compile("(?i)http\\s+(\\d{3})");
+    /// Tools whose calls mutate shared session state or must stay strictly
+    /// ordered, so a batch containing one of them runs sequentially even when
+    /// every call looks read-only. (Read-only Bash, Read/Grep/Glob, FetchURL,
+    /// WebSearch, panel queries and Agent all qualify for parallel execution.)
+    private static final Set<String> SERIAL_ONLY_TOOLS = Set.of(
+            "TodoList", "AskUserQuestion", "ExitPlanMode", "CompactContext", "TaskStop");
+    /// Cap on one parallel batch: a model that asks for 20 reads at once still
+    /// gets them, just in waves, so a single step cannot spawn unbounded
+    /// processes or connections.
+    private static final int MAX_PARALLEL_TOOLS = 8;
+    /// Daemon pool for concurrent read-only tool calls in one model step.
+    /// A cached pool rather than the common ForkJoin pool: tools block on
+    /// process I/O and approvals, which must not starve the shared pool.
+    private static final ExecutorService PARALLEL_POOL = Executors.newCachedThreadPool(runnable -> {
+        Thread thread = new Thread(runnable, "rescue-tool");
+        thread.setDaemon(true);
+        return thread;
+    });
 
     private final ToolRegistry tools;
     private final ToolContext context;
@@ -68,22 +91,35 @@ public final class AgentLoop {
     private final Set<String> sessionAllowed;
     private final @Nullable String systemPrompt;
     private final @Nullable java.util.Queue<Message> injections;
+    /// Whether runTurn resets the shared approval broker on entry. True for a
+    /// top-level turn; false for a sub-agent loop, which shares its parent's
+    /// broker and must not clear the parent's pending approval or cancellation
+    /// latch when it starts.
+    private final boolean rearmApprovals;
 
     public AgentLoop(ToolRegistry tools, ToolContext context, PermissionGate gate,
                      ApprovalBroker approvals, BooleanSupplier cancelled) {
-        this(tools, context, gate, approvals, cancelled, new HashSet<>(), null, null);
+        this(tools, context, gate, approvals, cancelled, new HashSet<>(), null, null, true);
     }
 
     public AgentLoop(ToolRegistry tools, ToolContext context, PermissionGate gate,
                      ApprovalBroker approvals, BooleanSupplier cancelled,
                      Set<String> sessionAllowed, @Nullable String systemPrompt) {
-        this(tools, context, gate, approvals, cancelled, sessionAllowed, systemPrompt, null);
+        this(tools, context, gate, approvals, cancelled, sessionAllowed, systemPrompt, null, true);
     }
 
     public AgentLoop(ToolRegistry tools, ToolContext context, PermissionGate gate,
                      ApprovalBroker approvals, BooleanSupplier cancelled,
                      Set<String> sessionAllowed, @Nullable String systemPrompt,
                      @Nullable java.util.Queue<Message> injections) {
+        this(tools, context, gate, approvals, cancelled, sessionAllowed, systemPrompt, injections, true);
+    }
+
+    public AgentLoop(ToolRegistry tools, ToolContext context, PermissionGate gate,
+                     ApprovalBroker approvals, BooleanSupplier cancelled,
+                     Set<String> sessionAllowed, @Nullable String systemPrompt,
+                     @Nullable java.util.Queue<Message> injections,
+                     boolean rearmApprovals) {
         this.tools = tools;
         this.context = context;
         this.gate = gate;
@@ -92,6 +128,7 @@ public final class AgentLoop {
         this.sessionAllowed = sessionAllowed;
         this.systemPrompt = systemPrompt;
         this.injections = injections;
+        this.rearmApprovals = rearmApprovals;
     }
 
     /// Runs one turn.
@@ -204,9 +241,13 @@ public final class AgentLoop {
         try {
             // A previous turn may have been cancelled or the instance stopped;
             // clear that latch so this turn can ask for approvals normally.
-            approvals.rearm();
+            // A sub-agent shares its parent's broker and must not reset it:
+            // the parent may be waiting on an approval card right now.
+            if (rearmApprovals) {
+                approvals.rearm();
+            }
             sanitizeHistory(history);
-            Map<String, Integer> callCounts = new HashMap<>();
+            Map<String, Integer> callCounts = new ConcurrentHashMap<>();
             while (true) {
                 // Drain user messages injected at step boundaries: never in the
                 // middle of a tool round, so assistant tool calls stay adjacent
@@ -360,22 +401,68 @@ public final class AgentLoop {
                     return "stop";
                 }
 
-                // Execute each requested call, in order, through the gate. The
+                // Execute each requested call through the gate: consecutive
+                // read-only calls (no approval needed) run in parallel so a
+                // step like "run these 6 inspections" is as fast as its
+                // slowest command, while any mutating / approval-gated /
+                // stateful call runs alone, in order. Results are appended to
+                // history in call order regardless of completion order. The
                 // finally guard guarantees every assistant tool_call gets a
                 // matching tool result even on cancel/interrupt/exception.
                 Set<String> answered = new HashSet<>();
                 boolean cancelledMidCalls = false;
                 try {
-                    for (ToolCall call : calls) {
+                    int i = 0;
+                    while (i < calls.size()) {
                         if (cancelled.getAsBoolean()) {
                             cancelledMidCalls = true;
                             approvals.cancelAll();
                             break;
                         }
+                        int end = i;
+                        while (end < calls.size() && end - i < MAX_PARALLEL_TOOLS
+                                && parallelizable(calls.get(end))) {
+                            end++;
+                        }
+                        if (end - i >= 2) {
+                            List<ToolCall> batch = calls.subList(i, end);
+                            for (ToolCall call : batch) {
+                                events.toolCallRequested(call);
+                            }
+                            List<Future<Message>> futures = new ArrayList<>();
+                            for (ToolCall call : batch) {
+                                futures.add(PARALLEL_POOL.submit(() -> executeCallQuiet(call, events, callCounts)));
+                            }
+                            for (int k = 0; k < batch.size(); k++) {
+                                ToolCall call = batch.get(k);
+                                Message result;
+                                try {
+                                    result = futures.get(k).get();
+                                } catch (InterruptedException e) {
+                                    for (Future<Message> f : futures) {
+                                        f.cancel(true);
+                                    }
+                                    throw e;
+                                } catch (ExecutionException e) {
+                                    String message = e.getCause() == null ? "tool failed"
+                                            : e.getCause().getMessage() == null ? String.valueOf(e.getCause())
+                                                    : e.getCause().getMessage();
+                                    result = Message.toolResult(call.id(), call.name(),
+                                            "{\"error\":\"tool_failed\",\"message\":\"" + jsonEscape(message) + "\"}",
+                                            true);
+                                }
+                                history.add(result);
+                                answered.add(call.id());
+                            }
+                            i = end;
+                            continue;
+                        }
+                        ToolCall call = calls.get(i);
                         events.toolCallRequested(call);
                         Message result = executeCall(call, events, callCounts);
                         history.add(result);
                         answered.add(call.id());
+                        i++;
                     }
                 } finally {
                     for (ToolCall pendingCall : calls) {
@@ -403,6 +490,78 @@ public final class AgentLoop {
             events.turnFinished(null, null, "error");
             return "error";
         }
+    }
+
+    /// Whether this call may run concurrently with the next one in the same
+    /// model step: a known tool that is read-only under the current arguments
+    /// and would be allowed by the gate without asking. Anything that mutates,
+    /// needs approval, is unknown, or touches shared session state stays on the
+    /// serial path.
+    private boolean parallelizable(ToolCall call) {
+        if (SERIAL_ONLY_TOOLS.contains(call.name())) {
+            return false;
+        }
+        Tool tool = tools.find(call.name());
+        if (tool == null) {
+            return false;
+        }
+        JsonObject args;
+        try {
+            String raw = call.argumentsJson();
+            args = raw == null || raw.isBlank() ? new JsonObject()
+                    : JsonParser.parseString(raw).getAsJsonObject();
+        } catch (RuntimeException e) {
+            return false;
+        }
+        if (PermissionGate.isMutatingCall(tool, args)) {
+            return false;
+        }
+        return gate.decide(tool, args) == Decision.ALLOW;
+    }
+
+    /// Runs one call on a pool thread; an unexpected runtime failure becomes
+    /// the call's tool result instead of killing the future silently.
+    private Message executeCallQuiet(ToolCall call, LoopEvents events, Map<String, Integer> callCounts) {
+        try {
+            return executeCall(call, events, callCounts);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return Message.toolResult(call.id(), call.name(),
+                    "{\"error\":\"cancelled\",\"message\":\"interrupted\"}", true);
+        } catch (RuntimeException e) {
+            String message = e.getMessage() == null ? String.valueOf(e) : e.getMessage();
+            String body = "{\"error\":\"tool_failed\",\"message\":\"" + jsonEscape(message) + "\"}";
+            events.toolExecuted(call.id(), call.name(), body, true);
+            return Message.toolResult(call.id(), call.name(), body, true);
+        }
+    }
+
+    /// A per-call view of the shared [ToolContext] whose [activeCallId] and
+    /// [setActiveCallId] are local to this call, so concurrent workers never
+    /// clobber each other's call id (sub-agents link back to the Agent call
+    /// that spawned them). Everything else is delegated to the shared context.
+    private static final class CallScopedContext implements ToolContext {
+        private final ToolContext base;
+        private volatile @Nullable String activeCallId;
+
+        CallScopedContext(ToolContext base) {
+            this.base = base;
+        }
+
+        @Override public Path workspace() { return base.workspace(); }
+        @Override public boolean isCancelled() { return base.isCancelled(); }
+        @Override public Path resolve(String path) throws ToolException { return base.resolve(path); }
+        @Override public @Nullable SessionRuntime runtime() { return base.runtime(); }
+        @Override public java.util.List<String> wrapCommand(java.util.List<String> argv) { return base.wrapCommand(argv); }
+        @Override public void prepareChildEnvironment(java.util.Map<String, String> environment) { base.prepareChildEnvironment(environment); }
+        @Override public void afterFileWritten(Path path) { base.afterFileWritten(path); }
+        @Override public void recordFileState(Path path, FileStamp stamp) { base.recordFileState(path, stamp); }
+        @Override public @Nullable FileStamp fileState(Path path) { return base.fileState(path); }
+        @Override public java.util.Map<String, FileStamp> fileStates() { return base.fileStates(); }
+        @Override public @Nullable String panelApiBase() { return base.panelApiBase(); }
+        @Override public @Nullable String panelToken() { return base.panelToken(); }
+        @Override public @Nullable String activeCallId() { return activeCallId; }
+        @Override public void setActiveCallId(@Nullable String callId) { this.activeCallId = callId; }
     }
 
     private Message executeCall(ToolCall call, LoopEvents events, Map<String, Integer> callCounts)
@@ -526,10 +685,15 @@ public final class AgentLoop {
         // the session arbitrary code execution. An older surface may still send
         // SESSION; it is downgraded to a single-call answer below.
         boolean sessionApprovable = ShellPolicy.sessionApprovalAllowed(tool.name(), args);
-        if (decision == Decision.ASK && sessionApprovable && sessionAllowed.contains(scopeKey)) {
+        // The allowed-key set can be shared with parallel sub-agents (and a
+        // caller-provided plain HashSet in tests), so guard the read and the
+        // add. Decide once and reuse: another worker may add the key while
+        // this call waits for its answer.
+        boolean preApproved = decision == Decision.ASK && sessionApprovable && sessionKeyAllowed(scopeKey);
+        if (preApproved) {
             events.approvalBypassed(call, "session_allowed");
         }
-        if (decision == Decision.ASK && !(sessionApprovable && sessionAllowed.contains(scopeKey))) {
+        if (decision == Decision.ASK && !preApproved) {
             Approval approval = new Approval(
                     "ap-" + UUID.randomUUID().toString().replace("-", "").substring(0, 10),
                     call, previewOf(call), riskOf(tool), scopeOf(tool), sessionApprovable);
@@ -553,13 +717,16 @@ public final class AgentLoop {
                         true);
             }
             if (answer.choice() == Approval.Choice.SESSION && sessionApprovable) {
-                sessionAllowed.add(scopeKey);
+                synchronized (sessionAllowed) {
+                    sessionAllowed.add(scopeKey);
+                }
             }
         }
 
+        ToolContext callContext = new CallScopedContext(context);
         try {
-            context.setActiveCallId(call.id());
-            String output = tool.execute(args, context);
+            callContext.setActiveCallId(call.id());
+            String output = tool.execute(args, callContext);
             events.toolExecuted(call.id(), call.name(), abbreviate(output), false);
             return Message.toolResult(call.id(), call.name(), output, false);
         } catch (Exception e) {
@@ -568,7 +735,13 @@ public final class AgentLoop {
             events.toolExecuted(call.id(), call.name(), body, true);
             return Message.toolResult(call.id(), call.name(), body, true);
         } finally {
-            context.setActiveCallId(null);
+            callContext.setActiveCallId(null);
+        }
+    }
+
+    private boolean sessionKeyAllowed(String scopeKey) {
+        synchronized (sessionAllowed) {
+            return sessionAllowed.contains(scopeKey);
         }
     }
 

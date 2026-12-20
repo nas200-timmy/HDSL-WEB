@@ -6,9 +6,11 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Markdown } from "../pages/chat/Markdown";
+import { modelDisplayName } from "../pages/chat/modelDisplay";
+import { thinkingLabel } from "../pages/chat/ThinkingPicker";
 import type { ChatSearchHit } from "../types";
 import {
-  AddCircleIcon, EditIcon, ErrorIcon, ExtensionIcon, FolderIcon, PublicIcon, SearchIcon, TerminalIcon,
+  AddCircleIcon, CheckIcon, EditIcon, ErrorIcon, ExtensionIcon, FolderIcon, PublicIcon, SearchIcon, TerminalIcon,
 } from "../components/icons";
 import { DiffView, diffStats } from "./DiffView";
 import { ShellStep, shellCommandSummary, shellStepState } from "./ShellStep";
@@ -31,17 +33,32 @@ export type TimelineEntry =
 
 type ToolEntry = Extract<TimelineEntry, { kind: "tool" }>;
 
+/// 子 Agent 的实时摘要（卡片上显示的状态、模型与思考挡位），按工具调用 id 关联。
+export interface AgentCardInfo {
+  id: string;
+  status: string;
+  model?: string | null;
+  reasoningLevel?: string | null;
+}
+
 type Block =
   | { kind: "text"; text: string }
   | { kind: "thinking"; text: string }
-  | { kind: "tools"; items: ToolEntry[] };
+  | { kind: "tools"; items: ToolEntry[] }
+  | { kind: "agents"; items: ToolEntry[] };
 
 /// 连续的 tool 条目合成一组；文本/思考各自成块，顺序保持不变。
+/// `Agent` 工具单独成块（Agent 卡片组），不和普通工具混在一起。
 function groupEntries(entries: TimelineEntry[]): Block[] {
   const blocks: Block[] = [];
   for (const entry of entries) {
     if (entry.kind === "tool") {
       const last = blocks[blocks.length - 1];
+      if (entry.name === "Agent") {
+        if (last?.kind === "agents") last.items.push(entry);
+        else blocks.push({ kind: "agents", items: [entry] });
+        continue;
+      }
       if (last?.kind === "tools") last.items.push(entry);
       else blocks.push({ kind: "tools", items: [entry] });
       continue;
@@ -101,7 +118,7 @@ function totalMs(items: ToolEntry[]): number {
 }
 
 export function AssistantTimeline({
-  entries, citations, sources, labelOf, live, onOpenAgent,
+  entries, citations, sources, labelOf, live, onOpenAgent, agents,
 }: {
   entries: TimelineEntry[];
   citations: Record<string, string>;
@@ -111,6 +128,8 @@ export function AssistantTimeline({
   live: boolean;
   /** 点 `Agent` 工具行上的「查看子 Agent」时回调（参数是工具调用 id）。 */
   onOpenAgent?: (callId: string) => void;
+  /** 子 Agent 摘要（按工具调用 id 关联）：Agent 卡片显示运行状态、模型与思考挡位。 */
+  agents?: Record<string, AgentCardInfo>;
 }) {
   const blocks = groupEntries(entries);
   const running = live ? runningTool(entries) : null;
@@ -134,6 +153,18 @@ export function AssistantTimeline({
           );
         }
         const isLast = index === blocks.length - 1;
+        if (block.kind === "agents") {
+          return (
+            <AgentGroup
+              key={`a${index}`}
+              items={block.items}
+              labelOf={labelOf}
+              live={live && isLast}
+              agents={agents}
+              onOpenAgent={onOpenAgent}
+            />
+          );
+        }
         return (
           <ToolGroup
             key={`g${index}`}
@@ -250,6 +281,106 @@ function ToolGroup({
             />
           ))}
         </div>
+      )}
+    </div>
+  );
+}
+
+/// `Agent` 工具特别版分组：标题行「Agent 运行中 N / 总共 M」+ 每行一张子 Agent
+/// 卡片（任务名、类型 · 模型 · 思考挡位、状态徽标）；卡片主体点开即打开该子 Agent
+/// 的实时转录视图，卡片右侧的小箭头展开参数（完整提示词）。
+function AgentGroup({
+  items, labelOf, live, agents, onOpenAgent,
+}: {
+  items: ToolEntry[];
+  labelOf: (name: string) => string;
+  live: boolean;
+  agents?: Record<string, AgentCardInfo>;
+  onOpenAgent?: (callId: string) => void;
+}) {
+  const run = items.filter((item) => item.pending).length;
+  return (
+    <div className="studio-agentgroup">
+      <div className="studio-agentgroup-head">
+        <span className="studio-toolgroup-title">{labelOf("Agent")}</span>
+        <span className="studio-agentgroup-count">{run} / {items.length}</span>
+        {live && <span className="studio-agentgroup-live" aria-hidden="true" />}
+      </div>
+      <div className="studio-agentgroup-body">
+        {items.map((item, index) => (
+          <AgentCard
+            key={index}
+            item={item}
+            labelOf={labelOf}
+            agents={agents}
+            onOpenAgent={onOpenAgent}
+          />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function AgentCard({
+  item, labelOf, agents, onOpenAgent,
+}: {
+  item: ToolEntry;
+  labelOf: (name: string) => string;
+  agents?: Record<string, AgentCardInfo>;
+  onOpenAgent?: (callId: string) => void;
+}) {
+  const [open, toggle] = useLiveOpen(false, false);
+  const args = item.args ?? {};
+  const description = typeof args.description === "string" && args.description.trim()
+    ? args.description.trim()
+    : "";
+  const agentType = typeof args.subagent_type === "string" && args.subagent_type.trim()
+    ? args.subagent_type.trim()
+    : "coder";
+  const info = item.callId && agents ? agents[item.callId] : undefined;
+  const status = item.pending ? (info?.status ?? "running") : "done";
+  const running = status === "running" && item.pending;
+  const failed = isFailure(item) || status === "error";
+  const model = modelDisplayName(info?.model);
+  const level = info?.reasoningLevel ? thinkingLabel(info.reasoningLevel) : "";
+  const detail = [
+    agentType,
+    model && model !== "默认" ? model : "",
+    level ? `思考 ${level}` : "",
+  ].filter(Boolean).join(" · ");
+  const canOpen = !!item.callId && !!onOpenAgent;
+  return (
+    <div className={`studio-agentcard${running ? " is-running" : ""}${failed ? " is-failed" : ""}`}>
+      <button
+        type="button"
+        className="studio-agentcard-main"
+        disabled={!canOpen}
+        onClick={() => item.callId && onOpenAgent?.(item.callId)}
+        title={canOpen ? "查看这个子 Agent 的思考、工具调用与结果" : undefined}
+      >
+        <span className="studio-agentcard-avatar" aria-hidden="true">
+          {running
+            ? <span className="studio-timeline-spinner" />
+            : failed ? <ErrorIcon size={15} /> : <CheckIcon size={15} />}
+        </span>
+        <span className="studio-agentcard-text">
+          <span className="studio-agentcard-title">{description || labelOf("Agent")}</span>
+          <span className="studio-agentcard-detail">{detail}</span>
+        </span>
+      </button>
+      <button
+        type="button"
+        className="studio-agentcard-toggle"
+        aria-label="展开参数"
+        title="展开任务参数"
+        onClick={toggle}
+      >
+        {open ? "▾" : "▸"}
+      </button>
+      {open && (
+        <pre className="studio-step-result studio-agentcard-args">
+          {JSON.stringify(args, null, 2)}
+        </pre>
       )}
     </div>
   );

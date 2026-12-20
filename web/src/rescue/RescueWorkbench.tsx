@@ -26,7 +26,8 @@ import { api } from "../api";
 import { Markdown } from "../pages/chat/Markdown";
 import { ContextMeter } from "../pages/chat/ContextMeter";
 import { ModelPicker, type ModelGroup } from "../pages/chat/ModelPicker";
-import { ThinkingPicker } from "../pages/chat/ThinkingPicker";
+import { ThinkingPicker, thinkingLabel } from "../pages/chat/ThinkingPicker";
+import { modelDisplayName } from "../pages/chat/modelDisplay";
 import { AttachmentChips } from "../pages/chat/AttachmentChips";
 import { AttachmentPreview } from "../pages/chat/AttachmentPreview";
 import { isImageFile, prepareImage } from "../pages/chat/attachmentFiles";
@@ -79,6 +80,9 @@ type AgentRow = {
   prompt?: string;
   startedAt?: number;
   endedAt?: number;
+  /** 子 Agent 继承的模型与思考挡位（卡片第二行显示） */
+  model?: string;
+  reasoningLevel?: string;
   entries: TimelineEntry[];
 };
 type TaskRow = { id: string; command: string; status: string; exitCode: number; startedAt: number; finishedAt: number };
@@ -338,7 +342,26 @@ function agentsFromSession(session: RescueSession): Record<string, AgentRow> {
       prompt: agent.prompt,
       startedAt: agent.startedAt,
       endedAt: agent.endedAt,
+      model: agent.model,
+      reasoningLevel: agent.reasoningLevel,
       entries: subagentEntriesToTimeline(agent.entries),
+    };
+  }
+  return out;
+}
+
+/// 主时间线 Agent 卡片用的摘要映射：按工具调用 id 关联到子 Agent 记录。
+function agentCardsOf(agents: Record<string, AgentRow>): Record<string, {
+  id: string; status: string; model?: string | null; reasoningLevel?: string | null;
+}> {
+  const out: Record<string, { id: string; status: string; model?: string | null; reasoningLevel?: string | null }> = {};
+  for (const agent of Object.values(agents)) {
+    if (!agent.callId) continue;
+    out[agent.callId] = {
+      id: agent.id,
+      status: agent.status,
+      model: agent.model,
+      reasoningLevel: agent.reasoningLevel,
     };
   }
   return out;
@@ -462,7 +485,9 @@ export function RescueWorkbench() {
   const [sending, setSending] = useState(false);
   // 取消需要连按两次 Esc：一次误触不会把正在跑的回合打断。
   const [cancelArmed, setCancelArmed] = useState(false);
-  const [approval, setApproval] = useState<RescueEvent | null>(null);
+  /// 待审批队列：并行子 Agent 可以同时产生多张审批卡，一次只显示最旧的一张。
+  const [approvalQueue, setApprovalQueue] = useState<RescueEvent[]>([]);
+  const approval = approvalQueue[0] ?? null;
   const [question, setQuestion] = useState<RescueEvent | null>(null);
   const [answers, setAnswers] = useState<Record<number, string[]>>({});
   const [planRequest, setPlanRequest] = useState<RescueEvent | null>(null);
@@ -690,12 +715,16 @@ export function RescueWorkbench() {
           break;
         }
         case "approval_request":
-          setApproval(event);
+          // 同一 approvalId 重放（断线重连、快照重放）不重复入队；新卡排到队尾。
+          setApprovalQueue((prev) => (
+            event.approvalId && prev.some((a) => a.approvalId === event.approvalId)
+              ? prev : [...prev, event]
+          ));
           scrollBottom();
           break;
         case "approval_resolved":
-          setApproval((prev) => (
-            prev && (!event.approvalId || prev.approvalId === event.approvalId) ? null : prev
+          setApprovalQueue((prev) => (
+            !event.approvalId ? prev : prev.filter((a) => a.approvalId !== event.approvalId)
           ));
           break;
         case "question_request":
@@ -767,11 +796,11 @@ export function RescueWorkbench() {
                 callId: event.callId,
                 prompt: event.prompt,
                 startedAt: event.startedAt,
+                model: event.model,
+                reasoningLevel: event.reasoningLevel,
                 entries: [],
               },
             }));
-            setRightTab("agents");
-            setRightOpen(true);
           }
           break;
         case "subagent_thinking":
@@ -829,7 +858,7 @@ export function RescueWorkbench() {
         case "turn_finished":
         case "turn_end":
           toolStartsRef.current = {};
-          setApproval(null);
+          setApprovalQueue([]);
           setPlanRequest(null);
           setCurrent((c) => (c ? { ...c, running: false } : c));
           setChatItems((prev) => prev
@@ -974,7 +1003,9 @@ export function RescueWorkbench() {
     if (session.workspace) setActiveWorkspace(session.workspace);
     if (session.permissionMode) setDraftMode(session.permissionMode);
     setDraftReasoningLevel(session.reasoningLevel ?? "");
-    setApproval(session.pendingApproval ?? null);
+    setApprovalQueue(session.pendingApprovals && session.pendingApprovals.length > 0
+      ? session.pendingApprovals
+      : session.pendingApproval ? [session.pendingApproval] : []);
     setQuestion(session.pendingQuestion ?? null);
     setPlanRequest(session.pendingPlan ?? null);
   }, []);
@@ -1300,7 +1331,7 @@ export function RescueWorkbench() {
           : choice === 3 ? "reject" : "reject_with_reason";
       rescueApi
         .approve(cur.id, approvalId, mapped, choice === 4 ? reason : undefined)
-        .then(() => setApproval((prev) => (prev?.approvalId === approvalId ? null : prev)))
+        .then(() => setApprovalQueue((prev) => prev.filter((a) => a.approvalId !== approvalId)))
         .catch((e) => setError(e instanceof Error ? e.message : "提交审批失败"));
     },
     [approval?.approvalId],
@@ -1740,6 +1771,15 @@ export function RescueWorkbench() {
   ));
   const running = !!(current?.running || sending);
   const agentView = agentViewId ? agents[agentViewId] ?? null : null;
+  const agentCards = useMemo(() => agentCardsOf(agents), [agents]);
+  const closeAgentView = (id: string) => {
+    setAgentViewId((prev) => {
+      if (prev !== id) return prev;
+      const rest = Object.values(agents).filter((a) => a.id !== id);
+      const pick = rest.find((a) => a.status === "running") ?? rest[rest.length - 1];
+      return pick ? pick.id : null;
+    });
+  };
 
   // 跟滚：内容变化或回合状态变化时，只要用户没往上翻（followRef=true），当帧贴到底部。
   // 用户在读历史结果时 followRef=false，这里什么都不做——运行工具/流式输出都不打扰。
@@ -1892,6 +1932,8 @@ export function RescueWorkbench() {
       </div>
 
       <div className="studio-main">
+        <div className="rw-split">
+        <div className="rw-chat-col">
         <header className="studio-topbar">
           <button
             className="studio-menu-btn icon-btn"
@@ -2098,8 +2140,9 @@ export function RescueWorkbench() {
                             sources={[]}
                             labelOf={labelOf}
                             live={live}
+                            agents={agentCards}
                             onOpenAgent={(callId) => {
-                              const hit = Object.values(agents).find((a) => a.callId === callId);
+                              const hit = agentCards[callId];
                               if (hit) setAgentViewId(hit.id);
                             }}
                           />
@@ -2237,6 +2280,12 @@ export function RescueWorkbench() {
 
             {approvalRequest && (
               <div className="studio-approval-dock" aria-live="polite">
+                {approvalQueue.length > 1 && (
+                  <div className="rw-approval-queue">
+                    还有 {approvalQueue.length - 1} 项待审批（{approvalQueue.slice(1, 3).map((a) => labelOf(a.tool ?? "tool")).join("、")}
+                    {approvalQueue.length > 3 ? "…" : ""}）
+                  </div>
+                )}
                 <ToolApprovalDock
                   request={approvalRequest}
                   labelOf={labelOf}
@@ -2498,6 +2547,83 @@ export function RescueWorkbench() {
             </div>
           </div>
         </main>
+        </div>
+
+        {agentView && (
+          <aside className="rw-agent-pane" aria-label="子 Agent 过程">
+            <div className="rw-agent-pane-tabs" role="tablist">
+              {Object.values(agents).map((a) => (
+                <button
+                  key={a.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={a.id === agentView.id}
+                  className={`rw-agent-pane-tab${a.id === agentView.id ? " active" : ""}${a.status === "running" ? " running" : ""}`}
+                  onClick={() => setAgentViewId(a.id)}
+                  title={`${a.description || a.id} · ${a.type}`}
+                >
+                  {a.status === "running"
+                    ? <span className="studio-timeline-spinner" aria-hidden="true" />
+                    : <span className="rw-agent-pane-tab-dot" aria-hidden="true" />}
+                  <span className="rw-agent-pane-tab-name">{a.description || a.id}</span>
+                  <span
+                    className="rw-agent-pane-tab-close"
+                    role="button"
+                    aria-label="关闭"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      closeAgentView(a.id);
+                    }}
+                  >×</span>
+                </button>
+              ))}
+            </div>
+            <div className="rw-agent-pane-body">
+              <div className="rw-agent-meta">
+                <span className={`rw-tag ${agentView.status === "running" ? "on" : ""}`}>
+                  {agentView.status === "running" ? "运行中" : agentView.status === "error" ? "失败" : "已完成"}
+                </span>
+                <span className="rw-mono">{agentView.type}</span>
+                {agentView.model && (
+                  <span className="rw-agent-model" title={agentView.model}>
+                    {modelDisplayName(agentView.model)}
+                    {agentView.reasoningLevel ? ` · 思考 ${thinkingLabel(agentView.reasoningLevel)}` : ""}
+                  </span>
+                )}
+                {agentView.endedAt && agentView.startedAt && (
+                  <span className="rw-agent-duration">{Math.max(0, Math.round((agentView.endedAt - agentView.startedAt) / 1000))} 秒</span>
+                )}
+                <span className="rw-mono rw-agent-id">{agentView.id}</span>
+              </div>
+              {agentView.prompt && (
+                <details className="rw-agent-prompt">
+                  <summary>任务提示词（{agentView.prompt.length} 字）</summary>
+                  <pre className="rw-pre">{agentView.prompt}</pre>
+                </details>
+              )}
+              {agentView.entries.length > 0 ? (
+                <AssistantTimeline
+                  entries={agentView.entries}
+                  citations={{}}
+                  sources={[]}
+                  labelOf={labelOf}
+                  live={agentView.status === "running"}
+                />
+              ) : (
+                <div className="rw-empty-small">
+                  {agentView.status === "running" ? "等待模型开始输出…" : "这次子 Agent 没有可展示的过程记录（旧版本会话只保存了结果）。"}
+                </div>
+              )}
+              {agentView.result && (
+                <div className="rw-agent-final">
+                  <div className="rw-right-section-title">最终汇报</div>
+                  <pre className="rw-agent-result">{agentView.result}</pre>
+                </div>
+              )}
+            </div>
+          </aside>
+        )}
+        </div>
       </div>
 
       {rightOpen && (
@@ -2642,9 +2768,15 @@ export function RescueWorkbench() {
                   <div key={a.id} className="rw-task-card">
                     <div className="rw-task-head">
                       <b>{a.description}</b>
-                      <span className={`rw-tag ${a.status === "running" ? "on" : ""}`}>{a.status}</span>
+                      <span className={`rw-tag ${a.status === "running" ? "on" : ""}`}>
+                        {a.status === "running" ? "运行中" : a.status === "error" ? "失败" : "已完成"}
+                      </span>
                     </div>
-                    <div className="rw-mono">{a.type}</div>
+                    <div className="rw-mono">
+                      {a.type}
+                      {a.model ? ` · ${modelDisplayName(a.model)}` : ""}
+                      {a.reasoningLevel ? ` · 思考 ${thinkingLabel(a.reasoningLevel)}` : ""}
+                    </div>
                     <div className="rw-agent-card-foot">
                       <button
                         type="button"
@@ -2666,52 +2798,6 @@ export function RescueWorkbench() {
         </>
       )}
 
-      {agentView && (
-        <RwModal
-          open
-          title={`子 Agent · ${agentView.description || agentView.id}`}
-          onClose={() => setAgentViewId(null)}
-          wide
-        >
-          <div className="rw-agent-view">
-            <div className="rw-agent-meta">
-              <span className={`rw-tag ${agentView.status === "running" ? "on" : ""}`}>
-                {agentView.status === "running" ? "运行中" : agentView.status === "error" ? "失败" : "已完成"}
-              </span>
-              <span className="rw-mono">{agentView.type}</span>
-              <span className="rw-mono rw-agent-id">{agentView.id}</span>
-              {agentView.endedAt && agentView.startedAt && (
-                <span className="rw-agent-duration">{Math.max(0, Math.round((agentView.endedAt - agentView.startedAt) / 1000))} 秒</span>
-              )}
-            </div>
-            {agentView.prompt && (
-              <details className="rw-agent-prompt">
-                <summary>任务提示词（{agentView.prompt.length} 字）</summary>
-                <pre className="rw-pre">{agentView.prompt}</pre>
-              </details>
-            )}
-            {agentView.entries.length > 0 ? (
-              <AssistantTimeline
-                entries={agentView.entries}
-                citations={{}}
-                sources={[]}
-                labelOf={labelOf}
-                live={agentView.status === "running"}
-              />
-            ) : (
-              <div className="rw-empty-small">
-                {agentView.status === "running" ? "等待模型开始输出…" : "这次子 Agent 没有可展示的过程记录（旧版本会话只保存了结果）。"}
-              </div>
-            )}
-            {agentView.result && (
-              <div className="rw-agent-final">
-                <div className="rw-right-section-title">最终汇报</div>
-                <pre className="rw-agent-result">{agentView.result}</pre>
-              </div>
-            )}
-          </div>
-        </RwModal>
-      )}
 
       <RwModal open={diagOpen} title="诊断、日志与检查点" onClose={() => setDiagOpen(false)} wide>
         <div className="rw-diag">
