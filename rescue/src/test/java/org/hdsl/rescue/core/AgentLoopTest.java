@@ -27,6 +27,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
@@ -43,6 +44,7 @@ class AgentLoopTest {
         final Queue<List<ToolCall>> script = new ArrayDeque<>();
         final StringBuilder text = new StringBuilder();
         List<Message> lastMessages = List.of();
+        String thinking = "";
         int calls;
 
         @Override
@@ -50,6 +52,9 @@ class AgentLoopTest {
                                List<Tool> tools, StreamHandler handler) {
             calls++;
             lastMessages = messages;
+            if (!thinking.isEmpty()) {
+                handler.onThinkingDelta(thinking);
+            }
             handler.onTextDelta("ok");
             List<ToolCall> turn = script.poll();
             if (turn != null) {
@@ -63,6 +68,7 @@ class AgentLoopTest {
 
     private static final class RecordingEvents implements LoopEvents {
         final List<String> assistant = new ArrayList<>();
+        final List<String> thinking = new ArrayList<>();
         final List<String> tools = new ArrayList<>();
         final List<String> rejected = new ArrayList<>();
         final List<String> approvals = new ArrayList<>();
@@ -72,6 +78,11 @@ class AgentLoopTest {
         @Override
         public void assistantText(String delta) {
             assistant.add(delta);
+        }
+
+        @Override
+        public void thinkingText(String delta) {
+            thinking.add(delta);
         }
 
         @Override
@@ -627,5 +638,36 @@ class AgentLoopTest {
         assertEquals(2, client.calls);
         assertTrue(history.stream().anyMatch(m -> m.role() == Message.Role.TOOL
                 && m.content() != null && m.content().contains("not available")), history.toString());
+    }
+
+    /// 思考过程随助手消息一起保存在 history 里（供刷新/重开后审查），
+    /// 并且实时事件照常发给前端。
+    @Test
+    void thinkingTextIsKeptOnTheAssistantMessageForReview() {
+        FakeClient client = new FakeClient();
+        client.thinking = "先看日志再决定";
+        client.script.add(List.of());
+        RecordingEvents events = new RecordingEvents();
+        List<Message> history = new ArrayList<>(List.of(Message.user("查一下")));
+        String stop = loop(PermissionMode.ASK, new ApprovalBroker())
+                .runTurn(history, conn(), events, client);
+        assertEquals("stop", stop);
+        assertEquals(List.of("先看日志再决定"), events.thinking);
+        Message assistant = history.get(history.size() - 1);
+        assertEquals(Message.Role.ASSISTANT, assistant.role());
+        assertEquals("先看日志再决定", assistant.thinking());
+        // 思考只给人和审查看；下一次请求的输入消息里不带 thinking 的文本。
+        assertTrue(client.lastMessages.stream().allMatch(m -> m.thinking() == null));
+    }
+
+    /// 没有思考增量的响应（非思考模型）thinking 为 null，不产生空字段。
+    @Test
+    void aResponseWithoutThinkingLeavesThinkingNull() {
+        FakeClient client = new FakeClient();
+        client.script.add(List.of());
+        List<Message> history = new ArrayList<>(List.of(Message.user("你好")));
+        loop(PermissionMode.ASK, new ApprovalBroker())
+                .runTurn(history, conn(), new RecordingEvents(), client);
+        assertNull(history.get(history.size() - 1).thinking());
     }
 }

@@ -29,6 +29,8 @@ export interface RescueSessionItem {
 export interface RescueHistoryMessage {
   role: string;
   content?: string;
+  /** 模型这一步的思考过程文本（只供审查，不回传给模型；旧会话没有该字段） */
+  thinking?: string;
   images?: string[];
   /** 附件元数据（与聊天页 ChatAttachment 同形；图片缩略图/预览走附件 URL） */
   attachments?: import("../types").ChatAttachment[];

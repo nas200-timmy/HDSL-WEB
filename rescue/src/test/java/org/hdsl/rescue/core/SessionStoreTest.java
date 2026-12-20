@@ -81,6 +81,39 @@ class SessionStoreTest {
         assertEquals("{\"command\":\"ls\"}", history.get(0).calls().get(0).argumentsJson());
     }
 
+    /// The model's thinking text persists with the assistant message so a
+    /// reopened session can show it for review.
+    @Test
+    void thinkingTextSurvivesTheRoundTrip() throws Exception {
+        SessionStore store = new SessionStore(dir);
+        String id = store.create("t", "m", "ask");
+        store.appendMessage(id, Message.assistant("答案", null, "先看日志，再修配置"));
+        // 只含思考、还没有正文/工具调用的中间步骤也要保留。
+        store.appendMessage(id, Message.assistant("", null, "只有思考"));
+
+        List<Message> history = store.load(id);
+        assertEquals(2, history.size());
+        assertEquals("先看日志，再修配置", history.get(0).thinking());
+        assertEquals("答案", history.get(0).content());
+        assertEquals("只有思考", history.get(1).thinking());
+        assertEquals("", history.get(1).content());
+    }
+
+    /// Old session files have no thinking field: loading them yields null, not
+    /// an error, and writing them back omits the field.
+    @Test
+    void legacyMessagesWithoutThinkingLoadAsNull() throws Exception {
+        SessionStore store = new SessionStore(dir);
+        String id = store.create("t", "m", "ask");
+        Files.writeString(store.file(id),
+                "{\"type\":\"message\",\"role\":\"assistant\",\"content\":\"旧回答\"}\n",
+                StandardCharsets.UTF_8, java.nio.file.StandardOpenOption.APPEND);
+        List<Message> history = store.load(id);
+        assertEquals(1, history.size());
+        assertEquals("旧回答", history.get(0).content());
+        assertNull(history.get(0).thinking());
+    }
+
     @Test
     void missingSessionLoadsEmptyAndMetaIsNull() throws Exception {
         SessionStore store = new SessionStore(dir);

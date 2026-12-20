@@ -28,6 +28,9 @@ import java.util.List;
 /// @param images      image data URLs attached to a user message
 /// @param attachments files (image / document / text / audio / video) attached
 ///                    to a user message; see [Attachment]
+/// @param thinking    the model's reasoning/thinking text for this assistant
+///                    message, kept for review only (never sent back to the
+///                    model: most providers reject reasoning_content in input)
 public record Message(Role role,
                       String content,
                       @Nullable List<ToolCall> toolCalls,
@@ -35,7 +38,8 @@ public record Message(Role role,
                       @Nullable String name,
                       boolean isError,
                       @Nullable java.util.List<String> images,
-                      @Nullable java.util.List<Attachment> attachments) {
+                      @Nullable java.util.List<Attachment> attachments,
+                      @Nullable String thinking) {
 
     public enum Role {SYSTEM, USER, ASSISTANT, TOOL}
 
@@ -64,7 +68,15 @@ public record Message(Role role,
     public Message(Role role, String content, @Nullable List<ToolCall> toolCalls,
                    @Nullable String toolCallId, @Nullable String name, boolean isError,
                    @Nullable java.util.List<String> images) {
-        this(role, content, toolCalls, toolCallId, name, isError, images, null);
+        this(role, content, toolCalls, toolCallId, name, isError, images, null, null);
+    }
+
+    /// The eight-argument form: a message without thinking.
+    public Message(Role role, String content, @Nullable List<ToolCall> toolCalls,
+                   @Nullable String toolCallId, @Nullable String name, boolean isError,
+                   @Nullable java.util.List<String> images,
+                   @Nullable java.util.List<Attachment> attachments) {
+        this(role, content, toolCalls, toolCallId, name, isError, images, attachments, null);
     }
 
     /// Never null: an empty list when the message carries no attachments.
@@ -73,11 +85,11 @@ public record Message(Role role,
     }
 
     public static Message system(String text) {
-        return new Message(Role.SYSTEM, text, null, null, null, false, null, null);
+        return new Message(Role.SYSTEM, text, null, null, null, false, null, null, null);
     }
 
     public static Message user(String text) {
-        return new Message(Role.USER, text, null, null, null, false, null, null);
+        return new Message(Role.USER, text, null, null, null, false, null, null, null);
     }
 
     public static Message user(String text, @Nullable java.util.List<String> images) {
@@ -88,15 +100,25 @@ public record Message(Role role,
                                @Nullable java.util.List<Attachment> attachments) {
         return new Message(Role.USER, text, null, null, null, false,
                 images == null || images.isEmpty() ? null : java.util.List.copyOf(images),
-                attachments == null || attachments.isEmpty() ? null : java.util.List.copyOf(attachments));
+                attachments == null || attachments.isEmpty() ? null : java.util.List.copyOf(attachments),
+                null);
     }
 
     public static Message assistant(String text, @Nullable List<ToolCall> calls) {
-        return new Message(Role.ASSISTANT, text == null ? "" : text, calls, null, null, false, null, null);
+        return assistant(text, calls, null);
+    }
+
+    /// An assistant message that also carries the model's thinking text, which
+    /// is shown for review but never sent back to the model.
+    public static Message assistant(String text, @Nullable List<ToolCall> calls,
+                                    @Nullable String thinking) {
+        String reason = thinking == null || thinking.isBlank() ? null : thinking;
+        return new Message(Role.ASSISTANT, text == null ? "" : text, calls, null, null, false,
+                null, null, reason);
     }
 
     public static Message toolResult(String toolCallId, String name, String content, boolean isError) {
-        return new Message(Role.TOOL, content, null, toolCallId, name, isError, null, null);
+        return new Message(Role.TOOL, content, null, toolCallId, name, isError, null, null, null);
     }
 
     public List<ToolCall> calls() {

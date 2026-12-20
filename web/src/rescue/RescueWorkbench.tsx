@@ -287,6 +287,8 @@ function historyToChatItems(session: RescueSession): ChatItem[] {
         assistant = { key: nk(), role: "assistant", entries: [] };
         items.push(assistant);
       }
+      // 落盘的思考过程放在这一步的最前面（与实时时间线的顺序一致：先想再答再调工具）。
+      if (m.thinking) assistant.entries.push({ kind: "thinking", text: m.thinking });
       if (m.content) assistant.entries.push({ kind: "text", text: m.content });
       for (const call of m.toolCalls ?? []) {
         assistant.entries.push({

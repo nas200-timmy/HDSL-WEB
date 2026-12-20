@@ -312,6 +312,11 @@ public final class SessionStore {
         if (m.content() != null && !m.content().isEmpty()) {
             o.addProperty("content", m.content());
         }
+        // The model's thinking text is persisted so a reopened session can show
+        // it for review (the model clients never send it back to the provider).
+        if (m.thinking() != null && !m.thinking().isBlank()) {
+            o.addProperty("thinking", m.thinking());
+        }
         if (m.toolCalls() != null && !m.toolCalls().isEmpty()) {
             JsonArray calls = new JsonArray();
             for (ToolCall c : m.toolCalls()) {
@@ -415,7 +420,9 @@ public final class SessionStore {
                                 c.has("arguments") ? c.get("arguments").getAsString() : "{}"));
                     }
                 }
-                return Message.assistant(content, calls.isEmpty() ? null : calls);
+                String thinking = o.has("thinking") && o.get("thinking").isJsonPrimitive()
+                        ? o.get("thinking").getAsString() : null;
+                return Message.assistant(content, calls.isEmpty() ? null : calls, thinking);
             }
             case "tool":
                 return new Message(Message.Role.TOOL, content, null,

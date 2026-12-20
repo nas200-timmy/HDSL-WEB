@@ -130,7 +130,7 @@ public final class AgentLoop {
                 }
                 if (callsChanged) {
                     changed = true;
-                    out.add(Message.assistant(m.content(), calls));
+                    out.add(Message.assistant(m.content(), calls, m.thinking()));
                 } else {
                     out.add(m);
                 }
@@ -244,6 +244,7 @@ public final class AgentLoop {
                 }
 
                 StringBuilder assistantText = new StringBuilder();
+                StringBuilder assistantThinking = new StringBuilder();
                 List<ToolCall> calls = new ArrayList<>();
                 Long[] usage = new Long[2];
                 List<Message> request;
@@ -260,6 +261,7 @@ public final class AgentLoop {
                 int attempt = 0;
                 while (true) {
                     assistantText.setLength(0);
+                    assistantThinking.setLength(0);
                     calls.clear();
                     usage[0] = null;
                     usage[1] = null;
@@ -277,6 +279,7 @@ public final class AgentLoop {
                         @Override
                         public void onThinkingDelta(String text) {
                             emitted.set(true);
+                            assistantThinking.append(text);
                             events.thinkingText(text);
                         }
 
@@ -335,9 +338,12 @@ public final class AgentLoop {
                     Thread.sleep(wait);
                 }
 
-                // Record the assistant's message (text + any tool calls).
+                // Record the assistant's message (thinking + text + any tool calls).
+                // The thinking text stays on the message so a reopened session
+                // can show it for review; model clients never send it back.
                 Message assistant = Message.assistant(assistantText.toString(),
-                        calls.isEmpty() ? null : calls);
+                        calls.isEmpty() ? null : calls,
+                        assistantThinking.length() == 0 ? null : assistantThinking.toString());
                 history.add(assistant);
 
                 if (calls.isEmpty()) {

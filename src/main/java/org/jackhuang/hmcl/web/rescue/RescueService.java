@@ -2707,6 +2707,16 @@ public final class RescueService {
             // still knows what the attachments said.
             String text = m.role() == Message.Role.USER ? m.textWithAttachments() : m.content();
             sb.append("[").append(m.role()).append("] ").append(text == null ? "" : text).append('\n');
+            // Thinking is review-only (never sent back to the model), but a
+            // summary that drops it also drops why a step was taken; keep a
+            // bounded excerpt ahead of the answer.
+            if (m.thinking() != null && !m.thinking().isBlank()) {
+                String reason = m.thinking().strip();
+                if (reason.length() > 4000) {
+                    reason = reason.substring(0, 4000) + "\n…(thinking truncated)";
+                }
+                sb.append("[THINKING] ").append(reason).append('\n');
+            }
         }
         return sb.toString();
     }
@@ -2723,8 +2733,12 @@ public final class RescueService {
         for (Message m : session.history) {
             if (isInjectedReminder(m)) continue;
             if (m.role() == Message.Role.USER) sb.append("## 用户\n\n").append(m.content()).append("\n\n");
-            else if (m.role() == Message.Role.ASSISTANT && m.content() != null && !m.content().isBlank())
+            else if (m.role() == Message.Role.ASSISTANT && m.content() != null && !m.content().isBlank()) {
+                if (m.thinking() != null && !m.thinking().isBlank()) {
+                    sb.append("### 思考过程\n\n").append(m.thinking().strip()).append("\n\n");
+                }
                 sb.append("## 助手\n\n").append(m.content()).append("\n\n");
+            }
         }
         return sb.toString();
     }
@@ -3068,6 +3082,11 @@ public final class RescueService {
         o.addProperty("role", m.role().name().toLowerCase(java.util.Locale.ROOT));
         if (m.content() != null && !m.content().isEmpty()) {
             o.addProperty("content", m.content());
+        }
+        // The model's thinking text is sent to the workbench so a reopened
+        // session can show it for review; the model clients never send it back.
+        if (m.thinking() != null && !m.thinking().isBlank()) {
+            o.addProperty("thinking", m.thinking());
         }
         if (!m.calls().isEmpty()) {
             JsonArray calls = new JsonArray();

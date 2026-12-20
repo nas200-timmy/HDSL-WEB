@@ -27,6 +27,7 @@ type ToolStatus = "running" | "done" | "error" | "rejected";
 
 type TimelineItem =
   | { key: string; kind: "user"; text: string }
+  | { key: string; kind: "thinking"; text: string }
   | { key: string; kind: "assistant"; text: string }
   | { key: string; kind: "tool"; id: string; name: string; status: ToolStatus; detail?: string }
   | { key: string; kind: "error"; text: string };
@@ -92,6 +93,10 @@ export function RescueChatPanel({
           break;
         case "assistant_delta":
           setTimeline((prev) => appendAssistantDelta(prev, event.text ?? ""));
+          scrollBottom();
+          break;
+        case "thinking_delta":
+          setTimeline((prev) => appendThinkingDelta(prev, event.text ?? ""));
           scrollBottom();
           break;
         case "tool_call":
@@ -779,6 +784,8 @@ function TimelineRow({ item }: { item: TimelineItem }) {
           </div>
         </div>
       );
+    case "thinking":
+      return <ThinkingRow item={item} />;
     case "tool":
       return <ToolRow item={item} />;
     case "error":
@@ -802,6 +809,21 @@ function ToolRow({ item }: { item: Extract<TimelineItem, { kind: "tool" }> }) {
   );
 }
 
+/// 思考过程：默认折起成一行「思考过程 · N 字」，点开看全文（历史与实时都走这里）。
+function ThinkingRow({ item }: { item: Extract<TimelineItem, { kind: "thinking" }> }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className={`rescue-row rescue-row-thinking${open ? " is-open" : ""}`}>
+      <button className="rescue-think-head" onClick={() => setOpen((v) => !v)}>
+        <span className="rescue-tool-caret">{open ? "▾" : "▸"}</span>
+        <span>💡 思考过程</span>
+        <span className="rescue-think-chars">{item.text.length} 字</span>
+      </button>
+      {open && <div className="rescue-think-body">{item.text}</div>}
+    </div>
+  );
+}
+
 // ---------------------------------------------------------- 辅助
 
 function historyToTimeline(session: RescueSession): TimelineItem[] {
@@ -815,6 +837,7 @@ function historyToTimeline(session: RescueSession): TimelineItem[] {
     if (m.role === "user" && m.content) {
       items.push({ key: nextKey(), kind: "user", text: m.content });
     } else if (m.role === "assistant") {
+      if (m.thinking) items.push({ key: nextKey(), kind: "thinking", text: m.thinking });
       if (m.content) items.push({ key: nextKey(), kind: "assistant", text: m.content });
       for (const call of m.toolCalls ?? []) {
         if (toolIndex.has(call.id)) continue;
@@ -870,6 +893,14 @@ function appendAssistantDelta(prev: TimelineItem[], delta: string): TimelineItem
     return [...prev.slice(0, -1), { ...last, text: last.text + delta }];
   }
   return [...prev, { key: nextKey(), kind: "assistant", text: delta }];
+}
+
+function appendThinkingDelta(prev: TimelineItem[], delta: string): TimelineItem[] {
+  const last = prev[prev.length - 1];
+  if (last && last.kind === "thinking") {
+    return [...prev.slice(0, -1), { ...last, text: last.text + delta }];
+  }
+  return [...prev, { key: nextKey(), kind: "thinking", text: delta }];
 }
 
 function riskLabel(risk?: string): string {
