@@ -494,8 +494,9 @@ class BootstrapEnvironmentTest {
                 java.util.List.of(), java.util.List.of(), base, Files::exists, true);
 
         String ld = additions.get("LD_LIBRARY_PATH");
-        assertTrue(ld.startsWith(buildLib + File.pathSeparator
-                + muslRuntime.resolve("lib") + File.pathSeparator + "/host/lib"), ld);
+        assertTrue(ld.startsWith(buildLib + File.pathSeparator), ld);
+        assertTrue(ld.endsWith(muslRuntime.resolve("lib") + File.pathSeparator + "/host/lib"), ld);
+        assertTrue(ld.indexOf(buildLib.toString()) < ld.indexOf(muslRuntime.resolve("lib").toString()), ld);
         String path = additions.get("PATH");
         assertTrue(path.contains(muslRuntime.resolve("bin").toString()), path);
         assertTrue(path.contains(buildBin.toString()), path);

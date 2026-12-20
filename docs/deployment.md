@@ -947,7 +947,10 @@ origin** 下，而浏览器只按 origin（协议 + 域名 + 端口）隔离 `lo
 > 系统包（如 `apk add nodejs npm build-base python3 git`），不会下载后无法启动。
 > 托管 Node 在 musl 上自动改用 Node.js 官方非官方构建站（`unofficial-builds.nodejs.org`）的
 > `linux-x64-musl` / `linux-arm64-musl` 归档（同样校验 SHASUMS256），所以「设置 → Node.js」
-> 可以像 glibc 主机一样一键安装；其它架构仍需系统包。
+> 可以像 glibc 主机一样一键安装；其它架构仍需系统包。非官方 musl 归档动态链接
+> `libstdc++.so.6` 与 `libgcc_s.so.1`，Alpine 底包没有这两个库，因此首次使用或安装 Node 前，
+> 面板的 musl 运行时闭包会自动下载固定版本的 Alpine `libstdc++` / `libgcc` 并注入子进程环境
+> （宿主已有则优先用宿主的；也可手动 `apk add libstdc++ libgcc`）。
 > 实例安装器在 musl 上会按品牌自动调整：原生提供 musl 构建的品牌（OpenCode `-musl`、MiMo `-musl`）
 > 以及纯 Node 品牌（Kimi Code、PI WEB、Infinite Canvas、Claude Web、MoeKoe、Qwen、MiniMax）
 > 直接使用系统 Node 安装；**Octop 自动从 glibc 便携包切换为源码构建**（使用系统 Python 3.12 +

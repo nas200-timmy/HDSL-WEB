@@ -292,6 +292,20 @@ class BootstrapRuntimeManagerTest {
         assertTrue(BootstrapRuntimeManager.missingNodeLibraries(search, Files::exists).isEmpty());
     }
 
+    @Test
+    void muslNodeLibrariesAreAnswerableWithoutTheRealFilesystem(@TempDir Path directory) {
+        List<Path> search = List.of(directory);
+        assertEquals(List.of("libstdc++.so.6", "libgcc_s.so.1"),
+                BootstrapRuntimeManager.missingHostMuslNodeLibraries(search, path -> false));
+
+        assertTrue(write(directory.resolve("libstdc++.so.6")));
+        assertEquals(List.of("libgcc_s.so.1"),
+                BootstrapRuntimeManager.missingHostMuslNodeLibraries(search, Files::exists));
+
+        assertTrue(write(directory.resolve("libgcc_s.so.1")));
+        assertTrue(BootstrapRuntimeManager.missingHostMuslNodeLibraries(search, Files::exists).isEmpty());
+    }
+
     /// The closure must not vouch for itself: the injection decision asks
     /// whether the *host* provides the libraries, with the closure's own
     /// directory excluded. Counting it made the panel answer "the host is

@@ -2494,7 +2494,7 @@
     }
   },
   "muslRuntime": {
-    "version": "alpine3.21-setpriv-2.40.4",
+    "version": "alpine3.21-musl-2.40.4-gcc14.2.0",
     "artifacts": {
       "x64": [
         {
@@ -2529,6 +2529,42 @@
             },
             {
               "prefix": "usr/lib/libcap-ng.so.0",
+              "destination": "lib"
+            }
+          ]
+        },
+        {
+          "name": "libstdc++",
+          "archive": "tar.gz",
+          "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/x86_64/libstdc++-14.2.0-r4.apk",
+          "mirrors": [
+            "https://mirrors.tuna.tsinghua.edu.cn/alpine/v3.21/main/x86_64/libstdc++-14.2.0-r4.apk"
+          ],
+          "sha256": "5899f66390aba2ac908f0912fc62a49775830f523fa38fab406c1761821dfb07",
+          "size": 942494,
+          "includes": [
+            {
+              "prefix": "usr/lib/libstdc++.so.6.0.33",
+              "destination": "lib"
+            },
+            {
+              "prefix": "usr/lib/libstdc++.so.6",
+              "destination": "lib"
+            }
+          ]
+        },
+        {
+          "name": "libgcc",
+          "archive": "tar.gz",
+          "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/x86_64/libgcc-14.2.0-r4.apk",
+          "mirrors": [
+            "https://mirrors.tuna.tsinghua.edu.cn/alpine/v3.21/main/x86_64/libgcc-14.2.0-r4.apk"
+          ],
+          "sha256": "8675867db77b5af11b88fd19186450333202d94cccd84a76a066dccd5b6e8cf1",
+          "size": 81487,
+          "includes": [
+            {
+              "prefix": "usr/lib/libgcc_s.so.1",
               "destination": "lib"
             }
           ]
@@ -2567,6 +2603,42 @@
             },
             {
               "prefix": "usr/lib/libcap-ng.so.0",
+              "destination": "lib"
+            }
+          ]
+        },
+        {
+          "name": "libstdc++",
+          "archive": "tar.gz",
+          "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/aarch64/libstdc++-14.2.0-r4.apk",
+          "mirrors": [
+            "https://mirrors.tuna.tsinghua.edu.cn/alpine/v3.21/main/aarch64/libstdc++-14.2.0-r4.apk"
+          ],
+          "sha256": "93dded5af4e42ca59a2e981ffc5acc59c5d7110cec4adaeb15b84dc224526b63",
+          "size": 906144,
+          "includes": [
+            {
+              "prefix": "usr/lib/libstdc++.so.6.0.33",
+              "destination": "lib"
+            },
+            {
+              "prefix": "usr/lib/libstdc++.so.6",
+              "destination": "lib"
+            }
+          ]
+        },
+        {
+          "name": "libgcc",
+          "archive": "tar.gz",
+          "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/aarch64/libgcc-14.2.0-r4.apk",
+          "mirrors": [
+            "https://mirrors.tuna.tsinghua.edu.cn/alpine/v3.21/main/aarch64/libgcc-14.2.0-r4.apk"
+          ],
+          "sha256": "7cfdc00f102d3b98fe563b31e7a59a7b7ab61850c1751915f34e419e83ef2653",
+          "size": 66943,
+          "includes": [
+            {
+              "prefix": "usr/lib/libgcc_s.so.1",
               "destination": "lib"
             }
           ]

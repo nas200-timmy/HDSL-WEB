@@ -51,7 +51,16 @@ public class BootstrapCatalogTest {
         assertNotNull(catalog.uv().sha256("linux-x64-musl"));
         assertNotNull(catalog.uv().sha256("linux-arm64-musl"));
         assertNotNull(catalog.muslRuntime());
-        assertEquals(2, catalog.muslRuntime().artifacts("x64").size());
+        assertEquals(4, catalog.muslRuntime().artifacts("x64").size());
+        assertEquals(4, catalog.muslRuntime().artifacts("arm64").size());
+        assertTrue(catalog.muslRuntime().artifacts("x64").stream()
+                .anyMatch(artifact -> artifact.name().equals("libstdc++")));
+        assertTrue(catalog.muslRuntime().artifacts("x64").stream()
+                .anyMatch(artifact -> artifact.name().equals("libgcc")));
+        for (BootstrapCatalog.ToolchainArtifact artifact : catalog.muslRuntime().artifacts("x64")) {
+            assertTrue(artifact.sha256().matches("[0-9a-f]{64}"), artifact.name());
+            assertTrue(artifact.size() > 0, artifact.name());
+        }
         assertEquals(64, catalog.uv().sha256("linux-x64").length());
 
         assertNotNull(catalog.python());

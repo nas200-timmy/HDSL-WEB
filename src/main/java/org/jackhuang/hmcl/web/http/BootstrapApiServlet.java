@@ -225,10 +225,22 @@ public final class BootstrapApiServlet extends HttpServlet {
         if (org.jackhuang.hmcl.dsh.PythonRuntimeManager.isMusl()) {
             boolean hasSetpriv = org.jackhuang.hmcl.dsh.BootstrapRuntimeManager.currentMuslSetprivDir() != null
                     || org.jackhuang.hmcl.util.platform.Privileges.hasUsableSetpriv();
-            return bundle("closure", "运行时闭包", "not-applicable",
-                    hasSetpriv ? "musl 无需 glibc 闭包；setpriv 已就绪"
-                            : "musl 无需 glibc 闭包（musl setpriv 将在首次需要时自动安装）",
-                    why, null, null, null, false);
+            boolean hasNodeLibraries = org.jackhuang.hmcl.dsh.BootstrapRuntimeManager.muslNodeLibrariesAvailable()
+                    || org.jackhuang.hmcl.dsh.BootstrapRuntimeManager.muslBundleHasNodeLibraries();
+            boolean ready = hasSetpriv && hasNodeLibraries;
+            String detail;
+            if (ready) {
+                detail = hasNodeLibraries
+                        ? "musl：libstdc++ / libgcc 与 setpriv 已就绪"
+                        : "musl：setpriv 已就绪";
+            } else if (!hasNodeLibraries) {
+                detail = "musl 缺少 libstdc++ / libgcc，首次安装 Node.js 时会自动补齐"
+                        + "（或执行 apk add libstdc++ libgcc）";
+            } else {
+                detail = "musl setpriv 将在首次需要时自动安装";
+            }
+            return bundle("closure", "运行时闭包", ready ? "ready" : "not-applicable",
+                    detail, why, null, null, null, false);
         }
         BootstrapRuntimeManager.Installed installed = BootstrapRuntimeManager.currentRuntimeClosure();
         List<String> missing = BootstrapRuntimeManager.missingNodeLibraries();

@@ -781,7 +781,11 @@ public final class NodeRuntimeManager {
     ///
     /// @throws DshException naming the missing libraries and both ways to fix it
     static void checkRuntimeClosure() throws DshException {
-        if (OperatingSystem.CURRENT_OS != OperatingSystem.LINUX || PythonRuntimeManager.isMusl()) {
+        if (OperatingSystem.CURRENT_OS != OperatingSystem.LINUX) {
+            return;
+        }
+        if (PythonRuntimeManager.isMusl()) {
+            checkMuslRuntimeClosure();
             return;
         }
         if (BootstrapRuntimeManager.nodeLibrariesAvailable()) {
@@ -802,6 +806,56 @@ public final class NodeRuntimeManager {
             return;
         }
         throw missingClosureError(missing, attempt);
+    }
+
+    /// Makes sure the unofficial musl Node.js build can start on this host.
+    ///
+    /// Unlike the official glibc archives, the unofficial Linux musl builds are
+    /// dynamically linked against `libstdc++.so.6` and `libgcc_s.so.1`, and
+    /// Alpine's base image ships neither. The panel's pinned musl runtime
+    /// bundle supplies both and the child environment points the loader at it;
+    /// if the host already has them, nothing is downloaded.
+    ///
+    /// @throws DshException naming the missing libraries and how to install them
+    static void checkMuslRuntimeClosure() throws DshException {
+        if (BootstrapRuntimeManager.muslNodeLibrariesAvailable()) {
+            BootstrapTrace.note("closure", "musl: the host provides libstdc++ and libgcc_s;"
+                    + " nothing is downloaded");
+            return;
+        }
+        @Nullable String attempt = null;
+        try {
+            BootstrapRuntimeManager.ensureMuslSetpriv(BootstrapRuntimeManager.Progress.NONE);
+        } catch (IOException | RuntimeException e) {
+            attempt = e.getMessage();
+        }
+        if (BootstrapRuntimeManager.muslBundleHasNodeLibraries()) {
+            BootstrapTrace.note("closure", "musl: the panel's pinned musl runtime bundle supplies"
+                    + " libstdc++ and libgcc_s");
+            return;
+        }
+        throw missingMuslClosureError(BootstrapRuntimeManager.missingHostMuslNodeLibraries(), attempt);
+    }
+
+    /// The actionable refusal for a musl host whose loader cannot find the
+    /// Node.js C++ runtime libraries and whose pinned bundle could not be
+    /// installed.
+    ///
+    /// @param missing what the loader cannot find
+    /// @param attempt why installing the musl bundle did not help, or `null` when it did not run
+    /// @return the exception to throw
+    static DshException missingMuslClosureError(List<String> missing, @Nullable String attempt) {
+        BootstrapTrace.refused("closure", "node", "musl missing " + String.join(", ", missing)
+                + (attempt == null ? "" : "; installing the musl bundle did not help: " + attempt));
+        String detail = attempt == null || attempt.isBlank()
+                ? " The panel's pinned musl runtime bundle could not be installed."
+                : " Installing the panel's pinned musl runtime bundle did not help: " + attempt;
+        return new DshException("node_runtime_closure_missing: this musl host has no "
+                + String.join(", ", missing)
+                + " visible to the dynamic loader, so Node.js would unpack but not start."
+                + detail
+                + " Install them with the system package manager (Alpine: apk add libstdc++ libgcc)"
+                + " and retry.");
     }
 
     /// The actionable refusal, with its inputs named so the wording is testable.
@@ -856,13 +910,17 @@ public final class NodeRuntimeManager {
         }
         FileUtils.deleteQuietly(runtime.directory());
         PROBES.remove(runtime.directory());
+        String hint = PythonRuntimeManager.isMusl()
+                ? " (Alpine: apk add libstdc++ libgcc). The panel's pinned musl runtime bundle"
+                        + " supplies libstdc++.so.6 and libgcc_s.so.1; install it from"
+                        + " Settings -> Node.js or run that apk command and retry."
+                : " (libatomic1/libstdc++6 on Debian-based images). The panel's bootstrap"
+                        + " runtime closure supplies libstdc++.so.6, libgcc_s.so.1 and libatomic.so.1;"
+                        + " install it from Settings -> Node.js, or apt-get install libstdc++6"
+                        + " libgcc-s1 libatomic1 and retry.";
         throw new DshException("Node.js " + runtime.version() + " unpacked but does not run: "
                 + probe.detail()
-                + " — the base image is missing a shared library Node.js needs"
-                + " (libatomic1/libstdc++6 on Debian-based images). The panel's bootstrap"
-                + " runtime closure supplies libstdc++.so.6, libgcc_s.so.1 and libatomic.so.1;"
-                + " install it from Settings -> Node.js, or apt-get install libstdc++6"
-                + " libgcc-s1 libatomic1 and retry.");
+                + " — the base image is missing a shared library Node.js needs" + hint);
     }
 
     /// Adopts a Node installation the user already has.

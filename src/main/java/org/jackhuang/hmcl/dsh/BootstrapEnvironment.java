@@ -97,10 +97,17 @@ public final class BootstrapEnvironment {
         return runtime;
     }
 
-    /// The musl `setpriv` bundle directory when this musl host needs it, else `null`.
+    /// The musl runtime bundle directory when this musl host needs it, else `null`.
+    ///
+    /// Besides `setpriv` and its `libcap-ng`, the bundle carries the
+    /// `libstdc++` and `libgcc` the unofficial musl Node.js builds link against.
+    /// It is injected when the host has no usable `setpriv` **or** when the
+    /// host's own library paths lack those two libraries (the Alpine base
+    /// image does).
     private static @Nullable Path muslSetprivDirectory() {
         if (OperatingSystem.CURRENT_OS == OperatingSystem.LINUX && PythonRuntimeManager.isMusl()
-                && !org.jackhuang.hmcl.util.platform.Privileges.hasUsableSetpriv()) {
+                && (!org.jackhuang.hmcl.util.platform.Privileges.hasUsableSetpriv()
+                || !BootstrapRuntimeManager.muslNodeLibrariesAvailable())) {
             return BootstrapRuntimeManager.currentMuslSetprivDir();
         }
         return null;
@@ -297,8 +304,17 @@ public final class BootstrapEnvironment {
         }
         if (muslSetprivDir != null && exists.test(muslSetprivDir.resolve("bin/setpriv"))) {
             pathPrefixes.add(muslSetprivDir.resolve("bin"));
-            additions.put(keyOf(base, "LD_LIBRARY_PATH"), prepend(muslSetprivDir.resolve("lib"),
-                    lookup(base, "LD_LIBRARY_PATH")));
+            String muslLib = prepend(muslSetprivDir.resolve("lib"),
+                    lookup(base, "LD_LIBRARY_PATH"));
+            // Host libraries come first: a musl host that already ships its own
+            // (possibly newer) libstdc++/libgcc must not be shadowed by the
+            // bundle's Alpine 3.21 copies. Only when the host lacks them does
+            // the bundle supply the two libraries.
+            List<Path> host = BootstrapRuntimeManager.nodeLibrarySearchDirectories(false);
+            for (int i = host.size() - 1; i >= 0; i--) {
+                muslLib = prepend(host.get(i), muslLib);
+            }
+            additions.put(keyOf(base, "LD_LIBRARY_PATH"), muslLib);
         }
         if (buildLib != null && exists.test(buildLib)) {
             // Chain onto what is already assembled (e.g. the musl setpriv lib),

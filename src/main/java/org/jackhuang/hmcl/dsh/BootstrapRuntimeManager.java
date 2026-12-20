@@ -96,6 +96,13 @@ public final class BootstrapRuntimeManager {
     static final List<String> NODE_LIBRARIES = List.of(
             "libstdc++.so.6", "libgcc_s.so.1", "libatomic.so.1");
 
+    /// The libraries the unofficial Linux musl Node.js builds link. They are
+    /// dynamically linked against musl's libstdc++ and libgcc rather than
+    /// carrying them the way the official glibc builds do; Alpine's base image
+    /// ships neither, so the pinned musl bundle supplies them.
+    static final List<String> MUSL_NODE_LIBRARIES = List.of(
+            "libstdc++.so.6", "libgcc_s.so.1");
+
     /// The `setpriv` half of the closure and the library it needs.
     static final List<String> SETPRIV_FILES = List.of("bin/setpriv", "lib/libcap-ng.so.0");
 
@@ -978,6 +985,44 @@ public final class BootstrapRuntimeManager {
         return missingNodeLibraries(nodeLibrarySearchDirectories(), Files::exists);
     }
 
+    /// The musl Node.js libraries the host's own paths do not provide.
+    ///
+    /// @return the missing file names, empty when the host has both
+    public static List<String> missingHostMuslNodeLibraries() {
+        return missingHostMuslNodeLibraries(nodeLibrarySearchDirectories(false), Files::exists);
+    }
+
+    /// The pure form, with the search path named so a test can drive it.
+    ///
+    /// @param directories where to look
+    /// @param exists      how to ask whether a file is there
+    /// @return the missing file names
+    static List<String> missingHostMuslNodeLibraries(List<Path> directories, Predicate<Path> exists) {
+        return missingLibraries(MUSL_NODE_LIBRARIES, directories, exists);
+    }
+
+    /// Whether the musl host's own library directories provide libstdc++ and libgcc.
+    public static boolean muslNodeLibrariesAvailable() {
+        return missingHostMuslNodeLibraries().isEmpty();
+    }
+
+    /// Whether the installed pinned musl bundle carries libstdc++ and libgcc.
+    ///
+    /// The child processes get the bundle's `lib` on `LD_LIBRARY_PATH`, so this
+    /// answers "will Node.js start with the environment the panel sets up".
+    public static boolean muslBundleHasNodeLibraries() {
+        Path dir = currentMuslSetprivDir();
+        if (dir == null) {
+            return false;
+        }
+        for (String library : MUSL_NODE_LIBRARIES) {
+            if (!Files.exists(dir.resolve("lib").resolve(library))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     /// The Node.js libraries the host's own paths do not provide.
     ///
     /// The closure's directory is excluded on purpose: this is the question the
@@ -995,8 +1040,14 @@ public final class BootstrapRuntimeManager {
     /// @param exists      how to ask whether a file is there
     /// @return the missing file names
     static List<String> missingNodeLibraries(List<Path> directories, Predicate<Path> exists) {
+        return missingLibraries(NODE_LIBRARIES, directories, exists);
+    }
+
+    /// Reports which of `libraries` is absent from every search directory.
+    static List<String> missingLibraries(List<String> libraries, List<Path> directories,
+                                         Predicate<Path> exists) {
         List<String> missing = new ArrayList<>();
-        for (String library : NODE_LIBRARIES) {
+        for (String library : libraries) {
             boolean present = false;
             for (Path directory : directories) {
                 if (exists.test(directory.resolve(library))) {
@@ -1116,18 +1167,22 @@ public final class BootstrapRuntimeManager {
             Privileges.registerBootstrapSetpriv(installed.resolve("bin/setpriv"));
             return;
         }
-        if (Privileges.hasUsableSetpriv()) {
+        boolean needSetpriv = !Privileges.hasUsableSetpriv();
+        boolean needNodeLibraries = !muslNodeLibrariesAvailable();
+        if (!needSetpriv && !needNodeLibraries) {
             return;
         }
         try {
             Path dir = ensureMuslSetpriv(Progress.NONE);
             Privileges.registerBootstrapSetpriv(dir.resolve("bin/setpriv"));
         } catch (IOException | RuntimeException e) {
-            LOG.warning("bootstrap: could not provision the musl setpriv bundle: " + e.getMessage());
+            LOG.warning("bootstrap: could not provision the musl runtime bundle: " + e.getMessage());
         }
     }
 
-    /// Downloads and publishes the pinned musl `setpriv` + `libcap-ng` bundle.
+    /// Downloads and publishes the pinned musl runtime bundle: the `setpriv` +
+    /// `libcap-ng` pair plus the Alpine `libstdc++` and `libgcc` the unofficial
+    /// musl Node.js builds link against.
     public static Path ensureMuslSetpriv(Progress progress) throws IOException {
         synchronized (MUSL_SETPRIV_LOCK) {
             Path existing = currentMuslSetprivDir();
