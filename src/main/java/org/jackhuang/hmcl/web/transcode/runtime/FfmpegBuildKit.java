@@ -508,6 +508,12 @@ public final class FfmpegBuildKit {
                 .redirectErrorStream(true);
         Map<String, String> env = builder.environment();
         env.putAll(toolchain.environment());
+        // The toolchain's own LD_LIBRARY_PATH must not replace the bootstrap
+        // closure's: on a musl host the `setpriv` that starts this command lives
+        // in that closure and links libcap-ng there. Applying the additions
+        // again after the merge keeps both (the toolchain's bin/lib are
+        // prepended, the closure's stay behind them).
+        BootstrapEnvironment.apply(builder, false);
         env.put("LC_ALL", "C");
         env.put("LANG", "C");
         if (OperatingSystem.CURRENT_OS == OperatingSystem.WINDOWS) {

@@ -753,6 +753,10 @@ public final class FfmpegFullBuildKit {
                 .redirectErrorStream(true);
         Map<String, String> env = builder.environment();
         env.putAll(environment);
+        // See FfmpegBuildKit: the toolchain environment carries its own
+        // LD_LIBRARY_PATH, and replacing the bootstrap closure's breaks the
+        // musl `setpriv` that launches this command (libcap-ng not found).
+        BootstrapEnvironment.apply(builder, false);
         if (OperatingSystem.CURRENT_OS == OperatingSystem.WINDOWS) {
             env.put("TEMP", temp.toString());
             env.put("TMP", temp.toString());

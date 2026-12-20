@@ -697,6 +697,10 @@ bundle 里还有**不经过 Vite 资产管线**的根绝对静态引用（`publi
 自带的海外演示数据（jsdelivr/twimg/linux.do），本网络下加载失败属于外部源问题，不是代理。
 面板的 WebSocket 中继已关掉 Jetty 默认的 30 秒空闲回收（两端 `setIdleTimeout(ZERO)`）：
 canvas 的存储事件长连接经常长时间无消息，不断的话前端会周期性闪"连接断开"。
+musl（Alpine）上它依赖的 `fs-native-extensions` 没有现成轮子：面板会在安装时用静态
+musl GCC（或系统 `cc`）编译一个最小 N-API 锁实现，写进 `prebuilds/linux-<arch>-musl/`，
+满足它唯一的 `tryLock` 用途；需要 Node 的 `node_api.h`（托管 Node 自带，系统 Node 需要
+`apk add nodejs-dev`）。
 项目、素材、模型渠道密钥全部留在实例数据目录；模型账户与面板
 Studio 的账户体系不互通，各管各的。
 

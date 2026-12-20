@@ -637,6 +637,10 @@ public final class FfmpegToolchainManager {
         }
         ProcessBuilder builder = BootstrapEnvironment.agentProcess(command).redirectErrorStream(true);
         builder.environment().putAll(environment);
+        // Re-apply after the caller's environment: a toolchain map carries its
+        // own LD_LIBRARY_PATH, and on musl that is where the closure's
+        // libcap-ng (needed by the `setpriv` in the argv) would otherwise be lost.
+        BootstrapEnvironment.apply(builder, false);
         Process process = builder.start();
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         Thread reader = new Thread(() -> {

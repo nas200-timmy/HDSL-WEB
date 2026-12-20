@@ -1045,6 +1045,7 @@ public final class BrandInstaller {
         }
         if (installed) {
             message.accept(brand.sourceLabel() + " " + version + " is already installed");
+            ensureMuslInfiniteCanvasAddon(brand, brandRoot, target, message);
             handReleaseToAgent(target);
             pointCurrentAt(brandRoot, target);
             return;
@@ -1227,10 +1228,198 @@ public final class BrandInstaller {
             message.accept("Building the OpenCode " + version + " web UI from source");
             OpenCodeSource.build(version, brandRoot, message);
         }
+        ensureMuslInfiniteCanvasAddon(brand, brandRoot, target, message);
         handReleaseToAgent(target);
         pointCurrentAt(brandRoot, target);
         message.accept("Installed " + brand.npmPackage(version) + " " + version);
         LOG.info("Installed " + brand.npmPackage(version) + " " + version + " into " + target);
+    }
+
+    /// Gives a musl host the one native addon infinite-canvas imports.
+    ///
+    /// `fs-native-extensions` publishes prebuilds for linux-x64/linux-arm64,
+    /// darwin and win32, but none for musl, and `index.js` imports `tryLock`
+    /// from it while the bundle is loading — so without this the server dies
+    /// with `No native build was found for platform=linux arch=x64 libc=musl`.
+    /// The only export infinite-canvas uses is an `fcntl(2)` record lock (the
+    /// workspace's single-writer guard), so the panel compiles a minimal N-API
+    /// addon for that one function and writes it where `require-addon`
+    /// resolves `prebuilds/<os>-<arch>-musl`.
+    ///
+    /// Compilation needs Node's N-API headers. A managed runtime carries them
+    /// (`include/node`); a system Node needs its `-dev` package. Nothing here
+    /// runs on glibc, where the published prebuild is used.
+    ///
+    /// @param brand   the brand being installed
+    /// @param brandRoot the brand's root, for the install log
+    /// @param target  the release directory holding `node_modules`
+    /// @param message progress sink
+    /// @throws BrandException when the addon cannot be built or loaded
+    private static void ensureMuslInfiniteCanvasAddon(Brand brand, Path brandRoot, Path target,
+                                                      Sink message) throws BrandException {
+        if (brand != Brand.INFINITE_CANVAS || !PythonRuntimeManager.isMusl()) {
+            return;
+        }
+        String platform = UvRuntime.platformTag();
+        List<Path> packages = fsNativeExtensionPackages(target);
+        if (packages.isEmpty()) {
+            throw new BrandException("fs-native-extensions is missing under " + target
+                    + "; the release cannot start (its install log should name the failed pnpm step)");
+        }
+        List<Path> missing = new ArrayList<>();
+        for (Path pkg : packages) {
+            if (!Files.isRegularFile(pkg.resolve("prebuilds").resolve(platform)
+                    .resolve("fs-native-extensions.node"))) {
+                missing.add(pkg);
+            }
+        }
+        if (missing.isEmpty()) {
+            return;
+        }
+
+        DshNodeRuntime runtime = DshNodeRuntime.detectWithPnpm()
+                .orElseThrow(() -> new BrandException("musl 上要为 fs-native-extensions 编译锁实现，"
+                        + "但 PATH 上没有可用的 Node.js，也没有面板托管运行时；请先到"
+                        + "「设置 → Node.js」安装一个后重试"));
+        Path include = nodeApiHeaders(runtime);
+        Path log = brandRoot.resolve(INSTALL_LOG);
+        Map<String, String> environment = new HashMap<>(runtime.pathEnvironment());
+
+        String cc = org.jackhuang.hmcl.util.platform.Executables.resolve("cc")
+                .map(Path::toString).orElse(null);
+        if (cc == null) {
+            BuildToolchainManager.Toolchain toolchain =
+                    ensureSourceBuildToolchain("Infinite Canvas", message);
+            String path = toolchain.pathOf("cc");
+            if (path == null) {
+                throw new BrandException("musl 上要为 fs-native-extensions 编译锁实现，"
+                        + "但没有找到 C 编译器；请安装 build-base（Alpine: apk add build-base）"
+                        + "后在「自举」页安装静态 musl GCC 工具链，或直接重试");
+            }
+            cc = path;
+            toolchain.applyTo(environment);
+        }
+
+        Path source = null;
+        try {
+            source = Files.createTempDirectory("hdsl-fs-ext-").resolve("trylock.c");
+            try (InputStream in = BrandInstaller.class.getResourceAsStream(
+                    "/musl/fs-native-extensions-trylock.c")) {
+                if (in == null) {
+                    throw new BrandException("This panel build is missing"
+                            + " /musl/fs-native-extensions-trylock.c");
+                }
+                Files.write(source, in.readAllBytes());
+            }
+            Privileges.handTreeToAgent(source.getParent());
+            source.toFile().setReadable(true, false);
+
+            for (Path pkg : missing) {
+                Path prebuilds = pkg.resolve("prebuilds").resolve(platform);
+                Files.createDirectories(prebuilds);
+                Privileges.handTreeToAgent(prebuilds);
+                Path addon = prebuilds.resolve("fs-native-extensions.node");
+                message.accept("编译 musl 的 fs-native-extensions 锁实现（" + platform + "）");
+                runChecked(List.of(cc, "-shared", "-fPIC", "-O2", "-I", include.toString(),
+                                "-o", addon.toString(), source.toString()),
+                        pkg, environment, log, message, "building the musl fs-native-extensions addon");
+                String version = packageVersion(pkg);
+                if (version != null) {
+                    Files.copy(addon, prebuilds.resolve(
+                                    "fs-native-extensions@" + version + ".node"),
+                            StandardCopyOption.REPLACE_EXISTING);
+                }
+                runChecked(List.of(runtime.node().toString(), "-e",
+                                "require(process.argv[1])", addon.toString()),
+                        pkg, environment, log, message, "loading the musl fs-native-extensions addon");
+            }
+        } catch (IOException e) {
+            throw new BrandException("musl 上编译 fs-native-extensions 锁实现失败: "
+                    + e.getMessage(), e);
+        } finally {
+            if (source != null) {
+                FileUtils.deleteDirectoryQuietly(source.getParent());
+            }
+        }
+    }
+
+    /// The installed copies of `fs-native-extensions`.
+    ///
+    /// pnpm's isolated layout keeps them under `.pnpm/fs-native-extensions@…`;
+    /// a hoisted layout (Windows, or a brand that asks for it) keeps one at the
+    /// top. Both are returned so a future layout change does not silently skip
+    /// the addon.
+    ///
+    /// @param target the release directory
+    /// @return the package directories, possibly empty
+    static List<Path> fsNativeExtensionPackages(Path target) {
+        List<Path> packages = new ArrayList<>();
+        Path direct = target.resolve("node_modules").resolve("fs-native-extensions");
+        if (Files.isDirectory(direct)) {
+            packages.add(direct);
+        }
+        Path store = target.resolve("node_modules").resolve(".pnpm");
+        if (Files.isDirectory(store)) {
+            try (Stream<Path> entries = Files.list(store)) {
+                for (Path entry : entries.toList()) {
+                    if (!entry.getFileName().toString().startsWith("fs-native-extensions@")) {
+                        continue;
+                    }
+                    Path pkg = entry.resolve("node_modules").resolve("fs-native-extensions");
+                    if (Files.isDirectory(pkg)) {
+                        packages.add(pkg);
+                    }
+                }
+            } catch (IOException e) {
+                LOG.warning("Could not list the pnpm store under " + store, e);
+            }
+        }
+        packages.sort(Comparator.comparing(Path::toString));
+        return packages;
+    }
+
+    /// The directory holding `node_api.h` for a runtime.
+    ///
+    /// @param runtime the Node.js runtime the brand was installed with
+    /// @return the include directory
+    /// @throws BrandException when neither the runtime nor the host ships the headers
+    private static Path nodeApiHeaders(DshNodeRuntime runtime) throws BrandException {
+        List<Path> candidates = new ArrayList<>();
+        Path bin = runtime.node().getParent();
+        if (bin != null && bin.getParent() != null) {
+            candidates.add(bin.getParent().resolve("include").resolve("node"));
+        }
+        candidates.add(Path.of("/usr/include/node"));
+        candidates.add(Path.of("/usr/local/include/node"));
+        String home = System.getProperty("user.home");
+        if (home != null && !home.isBlank()) {
+            candidates.add(Path.of(home).resolve(".cache").resolve("node-gyp")
+                    .resolve(runtime.nodeVersion()).resolve("include").resolve("node"));
+        }
+        for (Path candidate : candidates) {
+            if (Files.isRegularFile(candidate.resolve("node_api.h"))) {
+                return candidate;
+            }
+        }
+        throw new BrandException("musl 上要为 fs-native-extensions 编译锁实现，但找不到 Node "
+                + runtime.nodeVersion() + " 的 N-API 头文件（node_api.h）。面板托管的 Node"
+                + " 自带 include/node；使用系统 Node 时请安装开发包"
+                + "（Alpine: apk add nodejs-dev），或在「设置 → Node.js」安装托管运行时后重试。");
+    }
+
+    /// A package's `version` field, or `null` when it cannot be read.
+    ///
+    /// @param packageDirectory the package root
+    /// @return the version string, or `null`
+    private static @Nullable String packageVersion(Path packageDirectory) {
+        try {
+            JsonElement parsed = JsonParser.parseString(
+                    Files.readString(packageDirectory.resolve("package.json"), StandardCharsets.UTF_8));
+            return parsed.isJsonObject() && parsed.getAsJsonObject().has("version")
+                    ? parsed.getAsJsonObject().get("version").getAsString() : null;
+        } catch (IOException | RuntimeException e) {
+            return null;
+        }
     }
 
     /// The PI WEB install: one pnpm command adds the web app and the Pi SDK it

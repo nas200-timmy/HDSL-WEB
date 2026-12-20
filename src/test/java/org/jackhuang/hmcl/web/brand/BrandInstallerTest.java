@@ -67,6 +67,29 @@ class BrandInstallerTest {
     }
 
     @Test
+    void fsNativeExtensionsIsFoundInBothPnpmLayouts() throws IOException {
+        Path release = Files.createDirectories(root.resolve("release"));
+        Path hoisted = Files.createDirectories(release.resolve(
+                "node_modules/fs-native-extensions"));
+        Path isolated = Files.createDirectories(release.resolve(
+                "node_modules/.pnpm/fs-native-extensions@1.6.0/node_modules/fs-native-extensions"));
+        Files.writeString(hoisted.resolve("package.json"), "{\"version\":\"1.5.3\"}");
+        Files.writeString(isolated.resolve("package.json"), "{\"version\":\"1.6.0\"}");
+
+        List<Path> packages = BrandInstaller.fsNativeExtensionPackages(release);
+
+        assertEquals(2, packages.size(), packages.toString());
+        assertTrue(packages.contains(hoisted), packages.toString());
+        assertTrue(packages.contains(isolated), packages.toString());
+        // A second version in the store is a second copy the addon has to reach.
+        Path older = Files.createDirectories(release.resolve(
+                "node_modules/.pnpm/fs-native-extensions@1.5.3/node_modules/fs-native-extensions"));
+        List<Path> all = BrandInstaller.fsNativeExtensionPackages(release);
+        assertEquals(3, all.size(), all.toString());
+        assertTrue(all.contains(older), all.toString());
+    }
+
+    @Test
     void releasesAreNewestFirstAndFlagTheCurrentLink() throws IOException {
         install(Brand.KIMI, "2.0.2");
         Path current = install(Brand.KIMI, "2.1.1");
