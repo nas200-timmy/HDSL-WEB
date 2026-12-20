@@ -33,17 +33,37 @@ public final class BackgroundTasks {
     public static final class Task {
         public final String id;
         public final String command;
-        public final long startedAt = System.currentTimeMillis();
+        public final String kind;
+        public final @Nullable String description;
+        public final @Nullable String agentId;
+        public final @Nullable String subagentType;
+        public final @Nullable String parentToolCallId;
+        public final boolean detached;
+        public volatile long startedAt = System.currentTimeMillis();
         public volatile long finishedAt;
         public volatile String status = "running";
         public volatile int exitCode = 0;
         public final StringBuffer output = new StringBuffer(256 * 1024);
         public volatile Process process;
         public volatile boolean cancelled;
+        private volatile @Nullable Runnable stopHook;
 
         Task(String id, String command) {
+            this(id, command, "process", null, null, null, null, true, null);
+        }
+
+        Task(String id, String command, String kind, @Nullable String description,
+             @Nullable String agentId, @Nullable String subagentType,
+             @Nullable String parentToolCallId, boolean detached, @Nullable Runnable stopHook) {
             this.id = id;
             this.command = command;
+            this.kind = kind;
+            this.description = description;
+            this.agentId = agentId;
+            this.subagentType = subagentType;
+            this.parentToolCallId = parentToolCallId;
+            this.detached = detached;
+            this.stopHook = stopHook;
         }
     }
 
@@ -125,6 +145,66 @@ public final class BackgroundTasks {
         return task;
     }
 
+    /// Registers a sub-agent run in the same task namespace as background
+    /// shells. Foreground agents are listed and stoppable too, but only detached
+    /// runs send an automatic completion notification to the parent.
+    public Task startAgent(String description, String agentId, String subagentType,
+                           @Nullable String parentToolCallId, boolean detached, Runnable stopHook) {
+        String id = "task-" + (seq.incrementAndGet());
+        Task task = new Task(id, "Agent: " + description, "agent", description,
+                agentId, subagentType, parentToolCallId, detached, stopHook);
+        tasks.put(id, task);
+        return task;
+    }
+
+    /// Recreates the task view of a persisted sub-agent after a panel restart.
+    /// No process survives that restart, so a formerly running record is shown
+    /// as lost and can be resumed by agent_id.
+    public Task restoreAgent(String taskId, String description, String agentId, String subagentType,
+                             @Nullable String parentToolCallId, boolean detached, String status,
+                             long startedAt, long finishedAt, @Nullable String output) {
+        String id = taskId == null || taskId.isBlank() ? "task-" + (seq.incrementAndGet()) : taskId;
+        if (id.startsWith("task-")) {
+            try {
+                seq.accumulateAndGet(Integer.parseInt(id.substring(5)), Math::max);
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        Task task = new Task(id, "Agent: " + description, "agent", description,
+                agentId, subagentType, parentToolCallId, detached, null);
+        task.status = status == null || status.isBlank() ? "lost" : status;
+        task.startedAt = startedAt;
+        task.finishedAt = finishedAt;
+        if (output != null) {
+            synchronized (task.output) {
+                task.output.append(output);
+            }
+        }
+        tasks.put(id, task);
+        return task;
+    }
+
+    /// Completes a managed agent task. A user stop wins over the worker's later
+    /// exit, and stopped tasks never wake the parent with a spurious completion.
+    public void finishAgent(String id, String status, @Nullable String output) {
+        Task task = find(id);
+        if (task == null) return;
+        if (output != null) {
+            synchronized (task.output) {
+                task.output.setLength(0);
+                task.output.append(output);
+            }
+        }
+        if (!"running".equals(task.status)) return;
+        task.status = status;
+        task.exitCode = "done".equals(status) ? 0 : 1;
+        task.finishedAt = System.currentTimeMillis();
+        java.util.function.Consumer<Task> cb = onFinished;
+        if (cb != null && task.detached && !"stopped".equals(status)) {
+            try { cb.accept(task); } catch (RuntimeException ignored) { }
+        }
+    }
+
     public @Nullable Task find(String id) {
         return id == null ? null : tasks.get(id);
     }
@@ -138,7 +218,13 @@ public final class BackgroundTasks {
         for (Task t : tasks.values()) {
             JsonObject o = new JsonObject();
             o.addProperty("id", t.id);
+            o.addProperty("kind", t.kind);
             o.addProperty("command", t.command);
+            if (t.description != null) o.addProperty("description", t.description);
+            if (t.agentId != null) o.addProperty("agentId", t.agentId);
+            if (t.subagentType != null) o.addProperty("subagentType", t.subagentType);
+            if (t.parentToolCallId != null) o.addProperty("callId", t.parentToolCallId);
+            o.addProperty("detached", t.detached);
             o.addProperty("status", t.status);
             o.addProperty("exitCode", t.exitCode);
             o.addProperty("startedAt", t.startedAt);
@@ -160,23 +246,25 @@ public final class BackgroundTasks {
 
     public boolean stop(String id) {
         Task t = find(id);
-        if (t == null) {
+        if (t == null || !"running".equals(t.status)) {
             return false;
         }
         t.cancelled = true;
-        destroy(t);
         t.status = "stopped";
         t.finishedAt = System.currentTimeMillis();
+        Runnable hook = t.stopHook;
+        if (hook != null) {
+            try { hook.run(); } catch (RuntimeException ignored) { }
+        } else {
+            destroy(t);
+        }
         return true;
     }
 
     public void stopAll() {
         for (Task t : tasks.values()) {
             if ("running".equals(t.status)) {
-                t.cancelled = true;
-                destroy(t);
-                t.status = "stopped";
-                t.finishedAt = System.currentTimeMillis();
+                stop(t.id);
             }
         }
     }

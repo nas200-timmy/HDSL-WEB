@@ -10,14 +10,26 @@
 package org.hdsl.rescue.core;
 
 import org.jetbrains.annotations.NotNullByDefault;
+import org.jetbrains.annotations.Nullable;
 
 /// Runs one sub-agent turn against the session's model connection.
 @NotNullByDefault
 public interface SubagentRunner {
-    /// Executes a sub-agent task and returns its final text.
-    /// @param description short label shown in the UI
-    /// @param subagentType profile name (`coder`, `explore`, `plan`)
-    /// @param prompt      complete task description
-    /// @param parentToolCallId id of the parent Agent call
-    String run(String description, String subagentType, String prompt, String parentToolCallId);
+
+    /// A new delegation or another turn of an existing sub-agent. The agent id,
+    /// type and model stay stable across resumes; the host assigns a fresh task
+    /// id to each run so TaskOutput and TaskStop never address the wrong turn.
+    record Request(String description,
+                   @Nullable String subagentType,
+                   String prompt,
+                   @Nullable String parentToolCallId,
+                   @Nullable String resume,
+                   boolean runInBackground,
+                   @Nullable String model) {
+    }
+
+    /// Executes or schedules a sub-agent task and returns its model-facing
+    /// status. Foreground requests return the final report; background requests
+    /// return immediately with task_id and agent_id.
+    String run(Request request);
 }

@@ -276,6 +276,13 @@ public final class RescueApiServlet extends HttpServlet {
                         service.cancel(id);
                         send(resp, ok());
                     }
+                    case "stop-task" -> {
+                        JsonObject out = new JsonObject();
+                        out.addProperty("stopped", service.stopTask(id, require(body, "taskId")));
+                        send(resp, out);
+                    }
+                    case "resume-agent" -> send(resp, service.resumeSubagent(id,
+                            require(body, "agentId"), require(body, "prompt")));
                     case "mode" -> {
                         service.setPermissionMode(id, require(body, "mode"));
                         JsonObject session = service.openSession(id);

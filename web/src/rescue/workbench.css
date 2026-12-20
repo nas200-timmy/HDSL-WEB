@@ -915,6 +915,97 @@ button.rw-tag:disabled { opacity: 0.4; cursor: default; }
   margin-bottom: 4px;
 }
 
+.rw-agent-actions,
+.rw-agent-resume-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.rw-agent-actions > span,
+.rw-agent-resume-foot > span {
+  flex: 1;
+  min-width: 160px;
+  color: var(--monet-on-surface-variant);
+  font-size: 11.5px;
+}
+
+.rw-agent-stop-reason {
+  padding: 6px 8px;
+  border-radius: 5px;
+  background: var(--monet-surface-container-high);
+  color: var(--monet-on-surface-variant);
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 12px;
+}
+
+.rw-agent-runs > summary,
+.rw-agent-run > summary {
+  cursor: pointer;
+  color: var(--monet-on-surface-variant);
+  font-size: 12px;
+}
+
+.rw-agent-run-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.rw-agent-run {
+  padding: 6px 8px;
+  border: 1px solid var(--monet-outline-variant);
+  border-radius: 5px;
+}
+
+.rw-agent-run .rw-pre,
+.rw-agent-run .rw-agent-result {
+  max-height: 220px;
+  overflow: auto;
+  white-space: pre-wrap;
+}
+
+.rw-agent-resume {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+  border: 1px solid var(--monet-outline-variant);
+  border-radius: 7px;
+  background: var(--monet-surface-container-lowest);
+}
+
+.rw-agent-resume > label {
+  font-weight: 600;
+  font-size: 12px;
+}
+
+.rw-agent-resume textarea {
+  width: 100%;
+  min-height: 72px;
+  resize: vertical;
+  padding: 8px;
+  border: 1px solid var(--monet-outline-variant);
+  border-radius: 5px;
+  background: var(--monet-surface);
+  outline: none;
+}
+
+.rw-agent-resume textarea:focus {
+  border-color: var(--monet-primary);
+}
+
+.rw-agent-resume-foot {
+  flex-wrap: nowrap;
+}
+
+.rw-agent-resume-foot > button {
+  flex: none;
+}
+
 /* ---------------- 主区域：对话列 + 并排的子 Agent 面板 ---------------- */
 
 .rw-split {

@@ -317,11 +317,16 @@ public final class RuntimeTools {
 
         @Override
         public String description() {
-            return "Delegate a focused subtask to a sub-agent in its own context and return its final report. "
-                    + "Types: coder (full local toolset, can edit), explore (read-only search/inspection), plan (read-only planning). "
-                    + "Do not launch unless the user explicitly asks for a subagent or a project/skill instruction requires it; "
-                    + "for large multi-part work brief the subagent with exact paths/commands you already know, and do not redo its "
-                    + "work in parallel. Provide prompt and description; subagent_type defaults to coder.";
+            return "Delegate a focused subtask to a sub-agent in its own context. Types: coder (full local toolset, "
+                    + "can edit), explore (read-only search/inspection), plan (read-only planning). Do not launch unless "
+                    + "the user explicitly asks for a subagent or a project/skill instruction requires it. Brief it with "
+                    + "the goal, exact paths/commands you already know, and relevant findings; do not redo its work in "
+                    + "parallel. Provide prompt and description; subagent_type defaults to coder. With "
+                    + "run_in_background=true, return immediately and let the completion notification wake you in a "
+                    + "later turn; continue other work instead of polling. When the next step needs the result, use the "
+                    + "foreground. Every result includes agent_id. To continue the same agent with its prior context, "
+                    + "call Agent(resume=agent_id, prompt=...); do not pass subagent_type or model when resuming. "
+                    + "Optional model selects another model on the parent's current connection for a new agent.";
         }
 
         @Override
@@ -329,7 +334,13 @@ public final class RuntimeTools {
             JsonObject props = new JsonObject();
             props.add("prompt", ToolSupport.prop("string", "Complete task description for the sub-agent"));
             props.add("description", ToolSupport.prop("string", "Short 3-5 word label"));
-            props.add("subagent_type", ToolSupport.prop("string", "coder, explore, or plan"));
+            props.add("subagent_type", ToolSupport.prop("string", "coder, explore, or plan; omit when resuming"));
+            props.add("resume", ToolSupport.prop("string",
+                    "Existing agent_id to resume with its preserved context; do not combine with subagent_type or model"));
+            props.add("run_in_background", ToolSupport.prop("boolean",
+                    "Return immediately; the result arrives automatically in a later turn"));
+            props.add("model", ToolSupport.prop("string",
+                    "Optional model id on the current connection for a new sub-agent; omitted when resuming"));
             return ToolSupport.objectSchema(props, "prompt", "description");
         }
 
@@ -348,19 +359,48 @@ public final class RuntimeTools {
             String prompt = ToolSupport.requireStr(args, "prompt", new ToolException("prompt is required"));
             String description = ToolSupport.str(args, "description");
             String type = ToolSupport.str(args, "subagent_type");
+            String resume = ToolSupport.str(args, "resume");
+            String model = ToolSupport.str(args, "model");
+            if (resume != null && !resume.isBlank() && type != null && !type.isBlank()) {
+                throw new ToolException("Cannot set subagent_type when resuming an existing agent. Resume by agent id only.");
+            }
+            if (resume != null && !resume.isBlank() && model != null && !model.isBlank()) {
+                throw new ToolException("Cannot set model when resuming an existing agent. Resumed subagents keep their existing model.");
+            }
             String callId = ctx.activeCallId();
-            return runner.run(description == null ? "subagent" : description,
-                    type == null ? "coder" : type, prompt, callId == null ? "" : callId);
+            return runner.run(new org.hdsl.rescue.core.SubagentRunner.Request(
+                    description == null ? "subagent" : description,
+                    type == null || type.isBlank() ? "coder" : type,
+                    prompt, callId, resume,
+                    ToolSupport.boolOr(args, "run_in_background", false), model));
         }
     }
 
     public static final class TaskListTool implements Tool {
         @Override public String name() { return "TaskList"; }
-        @Override public String description() { return "List background tasks for this session."; }
-        @Override public JsonObject parametersSchema() { return ToolSupport.objectSchema(new JsonObject()); }
+        @Override public String description() { return "List background shell and sub-agent tasks for this session. active_only defaults to true; set false to include finished, failed, stopped and lost tasks."; }
+        @Override public JsonObject parametersSchema() {
+            JsonObject p = new JsonObject();
+            p.add("active_only", ToolSupport.prop("boolean", "Only running tasks (default true)"));
+            return ToolSupport.objectSchema(p);
+        }
         @Override public boolean mutates() { return false; }
         @Override public String execute(JsonObject args, ToolContext ctx) throws Exception {
-            return runtime(ctx).tasks().toJson().toString();
+            boolean activeOnly = ToolSupport.boolOr(args, "active_only", true);
+            JsonArray out = new JsonArray();
+            for (var task : runtime(ctx).tasks().all()) {
+                if (!activeOnly || "running".equals(task.status)) {
+                    JsonObject json = new JsonObject();
+                    json.addProperty("id", task.id);
+                    json.addProperty("kind", task.kind);
+                    json.addProperty("status", task.status);
+                    if (task.description != null) json.addProperty("description", task.description);
+                    if (task.agentId != null) json.addProperty("agentId", task.agentId);
+                    if (task.command != null) json.addProperty("command", task.command);
+                    out.add(json);
+                }
+            }
+            return out.toString();
         }
     }
 
@@ -380,7 +420,11 @@ public final class RuntimeTools {
             if (task == null) throw new ToolException("unknown task: " + id);
             JsonObject o = new JsonObject();
             o.addProperty("id", task.id);
+            o.addProperty("kind", task.kind);
             o.addProperty("status", task.status);
+            if (task.description != null) o.addProperty("description", task.description);
+            if (task.agentId != null) o.addProperty("agentId", task.agentId);
+            if (task.subagentType != null) o.addProperty("subagentType", task.subagentType);
             o.addProperty("exitCode", task.exitCode);
             o.addProperty("output", ToolSupport.bound(rt.tasks().output(id), 12000));
             return o.toString();
@@ -398,8 +442,10 @@ public final class RuntimeTools {
         @Override public boolean mutates() { return true; }
         @Override public String execute(JsonObject args, ToolContext ctx) throws Exception {
             String id = ToolSupport.requireStr(args, "task_id", new ToolException("task_id is required"));
+            var task = runtime(ctx).tasks().find(id);
+            if (task == null) return "unknown task: " + id;
             boolean ok = runtime(ctx).tasks().stop(id);
-            return ok ? "stopped " + id : "unknown task: " + id;
+            return ok ? "stopped " + id : "task is not running: " + id + " (status=" + task.status + ")";
         }
     }
 

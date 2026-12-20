@@ -111,6 +111,17 @@ Node/Python/git、网络受限到连不上外网时，只要面板 JVM 还活着
 - **工作区边界**：`DefaultToolContext.resolve` 同时校验字面路径**与**解析后的真实路径（二者都必须落在工作区内）：指向工作区外的符号链接在 `Read`/`Write`/`Edit`/`Glob`/`Grep` 全部拒绝。
 - **子 Agent**：`explore`/`plan` 为只读工具集且强制只读模式，`coder` 使用完整本地工具集；
   所有子 Agent 不可递归派生 Agent，并继承父会话工作区、计划模式与权限模式。
+  `Agent` 新任务支持 `description` / `subagent_type` / `prompt`、可选 `model`（当前连接上的其它模型）与
+  `run_in_background`；每次结果都返回稳定的 `agent_id`。继续已有子 Agent 用
+  `Agent(resume=agent_id, prompt=...)`，恢复时禁止同时传 `subagent_type` 或 `model`，会复用原模型、连接、
+  思考挡位与完整消息历史；同一个 `agent_id` 每轮分配新的 `task_id`，且不能并发恢复同一实例。
+  后台调用立即返回，父回合可以先结束；只有后台子 Agent 完成/失败才以 `task.completed` / `task.failed`
+  通知自动唤醒父 Agent，前台完成、人工停止与已结束任务不会产生伪唤醒。父回合普通取消不会误杀已分离的
+  后台子 Agent；停止服务才会停止全部任务。失败或停止时已流式输出的正文会作为部分结果保留。
+  面板重启后，仍在运行的子 Agent 记录与统一任务视图恢复为 `lost`（`stop_reason=panel_restart`），
+  模型或人都可按 `agent_id` 继续。工作台详情面板可单独停止当前子 Agent（不影响父回合与兄弟任务），
+  非运行状态可输入下一步指令继续，并查看前后台、轮数、每轮 task_id、停止原因、多轮提示词与结果；
+  右栏「任务」统一列出 shell 与 Agent 任务，所有运行中任务均可单独停止。
   **可观察过程**：子 Agent 与主 Agent 走同一套 `LoopEvents`，逐段广播 `subagent_start`（含
   `callId` 对应主会话的 `Agent` 工具调用、`prompt`、`model`/`reasoningLevel`、`startedAt`）、
   `subagent_thinking` / `subagent_delta`（思考与正文增量）、`subagent_tool_request` /

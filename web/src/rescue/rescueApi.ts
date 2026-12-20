@@ -65,14 +65,33 @@ export interface RescueSubagentEntry {
   isError?: boolean;
 }
 
+/** 子代理的一次运行；agent_id 不变，每轮使用新的 task_id。 */
+export interface RescueSubagentRun {
+  prompt: string;
+  taskId: string;
+  callId?: string;
+  status: string;
+  startedAt: number;
+  endedAt?: number;
+  result?: string;
+}
+
 /** 一个子代理的完整记录：快照/JSONL 的 `subagent` 行，也用于 SSE 事件。 */
 export interface RescueSubagent {
   id: string;
   description: string;
   subagentType: string;
   callId?: string;
+  callIds?: string[];
   prompt?: string;
   status: string;
+  taskId?: string;
+  runInBackground?: boolean;
+  resumed?: boolean;
+  runCount?: number;
+  stopReason?: string;
+  error?: string;
+  runs?: RescueSubagentRun[];
   startedAt?: number;
   endedAt?: number;
   entries?: RescueSubagentEntry[];
@@ -80,6 +99,21 @@ export interface RescueSubagent {
   /** 子 Agent 继承的模型 id 与思考挡位（展示在任务标签下方） */
   model?: string;
   reasoningLevel?: string;
+}
+
+export interface RescueTask {
+  id: string;
+  kind: "process" | "agent" | string;
+  command: string;
+  status: string;
+  exitCode: number;
+  startedAt: number;
+  finishedAt: number;
+  description?: string;
+  agentId?: string;
+  subagentType?: string;
+  callId?: string;
+  detached?: boolean;
 }
 
 export interface RescueSession {
@@ -122,7 +156,7 @@ export interface RescueSession {
   todos?: { title: string; status: string }[];
   planMode?: boolean;
   planContent?: string;
-  tasks?: { id: string; command: string; status: string; exitCode: number; startedAt: number; finishedAt: number }[];
+  tasks?: RescueTask[];
   /** 子代理记录（含转录：思考/正文/工具调用与结果）。 */
   subagents?: RescueSubagent[];
   pendingQuestion?: RescueEvent;
@@ -220,7 +254,7 @@ export interface RescueEvent {
   todos?: { title: string; status: string }[];
   planMode?: boolean;
   planContent?: string;
-  tasks?: { id: string; command: string; status: string; exitCode: number; startedAt: number; finishedAt: number }[];
+  tasks?: RescueTask[];
   questions?: { question: string; header?: string; options?: { label: string; description?: string }[]; multi_select?: boolean }[];
   plan?: string;
   options?: { label: string; description?: string }[];
@@ -233,6 +267,13 @@ export interface RescueEvent {
   /** subagent_start / subagent_end 事件：开始与结束的时间戳 */
   startedAt?: number;
   endedAt?: number;
+  taskId?: string;
+  agentId?: string;
+  runInBackground?: boolean;
+  resumed?: boolean;
+  runCount?: number;
+  stopReason?: string;
+  error?: string;
   /** subagent_start 事件：子代理继承的思考挡位（model 字段见上方） */
   reasoningLevel?: string;
   status?: string;
@@ -369,6 +410,12 @@ export const rescueApi = {
     request<RescueSession>(`/api/rescue/sessions/${encodeURIComponent(id)}/workspace`, jsonInit("POST", { workspace })),
   cancel: (id: string) =>
     request<{ ok: boolean }>(`/api/rescue/sessions/${encodeURIComponent(id)}/cancel`, jsonInit("POST", {})),
+  stopTask: (id: string, taskId: string) =>
+    request<{ stopped: boolean }>(`/api/rescue/sessions/${encodeURIComponent(id)}/stop-task`, jsonInit("POST", { taskId })),
+  resumeAgent: (id: string, agentId: string, prompt: string) =>
+    request<{ started: boolean; agentId: string; taskId: string; status: string }>(
+      `/api/rescue/sessions/${encodeURIComponent(id)}/resume-agent`, jsonInit("POST", { agentId, prompt }),
+    ),
   setMode: (id: string, mode: string) =>
     request<RescueSession>(`/api/rescue/sessions/${encodeURIComponent(id)}/mode`, jsonInit("POST", { mode })),
   approve: (id: string, approvalId: string, choice: string, reason?: string) =>

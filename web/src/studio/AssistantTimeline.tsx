@@ -39,6 +39,9 @@ export interface AgentCardInfo {
   status: string;
   model?: string | null;
   reasoningLevel?: string | null;
+  subagentType?: string | null;
+  runInBackground?: boolean;
+  runCount?: number;
 }
 
 type Block =
@@ -334,17 +337,20 @@ function AgentCard({
   const description = typeof args.description === "string" && args.description.trim()
     ? args.description.trim()
     : "";
-  const agentType = typeof args.subagent_type === "string" && args.subagent_type.trim()
-    ? args.subagent_type.trim()
-    : "coder";
   const info = item.callId && agents ? agents[item.callId] : undefined;
-  const status = item.pending ? (info?.status ?? "running") : "done";
-  const running = status === "running" && item.pending;
-  const failed = isFailure(item) || status === "error";
+  const agentType = info?.subagentType
+    ?? (typeof args.subagent_type === "string" && args.subagent_type.trim()
+      ? args.subagent_type.trim()
+      : args.resume ? "subagent" : "coder");
+  const status = info?.status ?? (item.pending ? "running" : "done");
+  const running = status === "running";
+  const failed = isFailure(item) || status === "error" || status === "lost";
   const model = modelDisplayName(info?.model);
   const level = info?.reasoningLevel ? thinkingLabel(info.reasoningLevel) : "";
   const detail = [
     agentType,
+    info?.runInBackground ? "后台" : "",
+    info?.runCount && info.runCount > 1 ? `第 ${info.runCount} 轮` : "",
     model && model !== "默认" ? model : "",
     level ? `思考 ${level}` : "",
   ].filter(Boolean).join(" · ");

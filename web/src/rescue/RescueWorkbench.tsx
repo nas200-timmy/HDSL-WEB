@@ -61,6 +61,8 @@ import {
   type RescueStatus,
   type RescueStreamHandle,
   type RescueSubagentEntry,
+  type RescueSubagentRun,
+  type RescueTask,
 } from "./rescueApi";
 import "./workbench.css";
 
@@ -77,7 +79,15 @@ type AgentRow = {
   status: string;
   result?: string;
   callId?: string;
+  callIds?: string[];
   prompt?: string;
+  taskId?: string;
+  runInBackground?: boolean;
+  resumed?: boolean;
+  runCount?: number;
+  stopReason?: string;
+  error?: string;
+  runs?: RescueSubagentRun[];
   startedAt?: number;
   endedAt?: number;
   /** 子 Agent 继承的模型与思考挡位（卡片第二行显示） */
@@ -85,7 +95,7 @@ type AgentRow = {
   reasoningLevel?: string;
   entries: TimelineEntry[];
 };
-type TaskRow = { id: string; command: string; status: string; exitCode: number; startedAt: number; finishedAt: number };
+type TaskRow = RescueTask;
 
 let seq = 0;
 const nk = () => `k${++seq}`;
@@ -182,6 +192,16 @@ const AGENT_SCOPE_HINT: Record<string, string> = {
 };
 
 const ALL_SCOPES_COUNT = Object.keys(AGENT_SCOPE_LABEL).length;
+
+function agentStatusLabel(status: string): string {
+  switch (status) {
+    case "running": return "运行中";
+    case "error": return "失败";
+    case "stopped": return "已停止";
+    case "lost": return "中断，可恢复";
+    default: return "已完成";
+  }
+}
 
 function remainingMinutes(until: number | undefined): number {
   if (!until || until <= 0) return 0;
@@ -339,7 +359,15 @@ function agentsFromSession(session: RescueSession): Record<string, AgentRow> {
       status: agent.status ?? "done",
       result: agent.result,
       callId: agent.callId,
+      callIds: agent.callIds,
       prompt: agent.prompt,
+      taskId: agent.taskId,
+      runInBackground: agent.runInBackground,
+      resumed: agent.resumed,
+      runCount: agent.runCount,
+      stopReason: agent.stopReason,
+      error: agent.error,
+      runs: agent.runs,
       startedAt: agent.startedAt,
       endedAt: agent.endedAt,
       model: agent.model,
@@ -353,16 +381,25 @@ function agentsFromSession(session: RescueSession): Record<string, AgentRow> {
 /// 主时间线 Agent 卡片用的摘要映射：按工具调用 id 关联到子 Agent 记录。
 function agentCardsOf(agents: Record<string, AgentRow>): Record<string, {
   id: string; status: string; model?: string | null; reasoningLevel?: string | null;
+  subagentType?: string | null; runInBackground?: boolean; runCount?: number;
 }> {
-  const out: Record<string, { id: string; status: string; model?: string | null; reasoningLevel?: string | null }> = {};
+  const out: Record<string, {
+    id: string; status: string; model?: string | null; reasoningLevel?: string | null;
+    subagentType?: string | null; runInBackground?: boolean; runCount?: number;
+  }> = {};
   for (const agent of Object.values(agents)) {
-    if (!agent.callId) continue;
-    out[agent.callId] = {
-      id: agent.id,
-      status: agent.status,
-      model: agent.model,
-      reasoningLevel: agent.reasoningLevel,
-    };
+    const callIds = [...(agent.callIds ?? []), ...(agent.callId ? [agent.callId] : [])];
+    for (const callId of new Set(callIds)) {
+      out[callId] = {
+        id: agent.id,
+        status: agent.status,
+        model: agent.model,
+        reasoningLevel: agent.reasoningLevel,
+        subagentType: agent.type,
+        runInBackground: agent.runInBackground,
+        runCount: agent.runCount,
+      };
+    }
   }
   return out;
 }
@@ -498,6 +535,8 @@ export function RescueWorkbench() {
   const [agents, setAgents] = useState<Record<string, AgentRow>>({});
   /// 正在二级视图里查看的子 Agent id（点「子 Agent」卡片或主时间线的 Agent 行打开）
   const [agentViewId, setAgentViewId] = useState<string | null>(null);
+  const [agentResumeDrafts, setAgentResumeDrafts] = useState<Record<string, string>>({});
+  const [agentActionBusy, setAgentActionBusy] = useState<string | null>(null);
   const [rightOpen, setRightOpen] = useState(false);
   const [rightTab, setRightTab] = useState<"files" | "changes" | "tasks" | "agents" | "preview">("files");
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -786,21 +825,47 @@ export function RescueWorkbench() {
           break;
         case "subagent_start":
           if (event.id) {
-            setAgents((prev) => ({
-              ...prev,
-              [event.id!]: {
-                id: event.id!,
-                description: event.description ?? "subagent",
-                type: event.subagentType ?? "coder",
-                status: "running",
-                callId: event.callId,
-                prompt: event.prompt,
-                startedAt: event.startedAt,
-                model: event.model,
-                reasoningLevel: event.reasoningLevel,
-                entries: [],
-              },
-            }));
+            setAgents((prev) => {
+              const existing = prev[event.id!];
+              const callIds = [...(existing?.callIds ?? [])];
+              if (event.callId && !callIds.includes(event.callId)) callIds.push(event.callId);
+              const runs = [...(existing?.runs ?? [])];
+              if (event.taskId && !runs.some((run) => run.taskId === event.taskId)) {
+                runs.push({
+                  taskId: event.taskId,
+                  callId: event.callId,
+                  prompt: event.prompt ?? "",
+                  status: "running",
+                  startedAt: event.startedAt ?? Date.now(),
+                });
+              }
+              return {
+                ...prev,
+                [event.id!]: {
+                  ...existing,
+                  id: event.id!,
+                  description: event.description ?? existing?.description ?? "subagent",
+                  type: event.subagentType ?? existing?.type ?? "coder",
+                  status: "running",
+                  callId: event.callId ?? existing?.callId,
+                  callIds,
+                  prompt: event.prompt ?? existing?.prompt,
+                  taskId: event.taskId,
+                  runInBackground: event.runInBackground,
+                  resumed: event.resumed,
+                  runCount: event.runCount,
+                  stopReason: undefined,
+                  error: undefined,
+                  result: undefined,
+                  startedAt: event.startedAt,
+                  endedAt: undefined,
+                  model: event.model ?? existing?.model,
+                  reasoningLevel: event.reasoningLevel ?? existing?.reasoningLevel,
+                  entries: existing?.entries ?? [],
+                  runs,
+                },
+              };
+            });
           }
           break;
         case "subagent_thinking":
@@ -835,16 +900,30 @@ export function RescueWorkbench() {
               const existing = prev[event.id!] ?? {
                 id: event.id!, description: "subagent", type: "coder", status: "running", entries: [],
               };
+              const status = event.status ?? "done";
               return {
                 ...prev,
                 [event.id!]: {
                   ...existing,
-                  status: event.status ?? "done",
+                  status,
                   result: event.result,
+                  taskId: event.taskId ?? existing.taskId,
+                  stopReason: event.stopReason,
+                  error: event.error,
                   endedAt: event.endedAt,
+                  runs: existing.runs?.map((run) => (
+                    run.taskId === (event.taskId ?? existing.taskId)
+                      ? { ...run, status, result: event.result, endedAt: event.endedAt }
+                      : run
+                  )),
                 },
               };
             });
+            if (currentRef.current) {
+              void rescueApi.openSession(currentRef.current.id)
+                .then((sess) => setTasks(sess.tasks ?? []))
+                .catch(() => {});
+            }
           }
           break;
         case "compaction":
@@ -1780,6 +1859,38 @@ export function RescueWorkbench() {
       return pick ? pick.id : null;
     });
   };
+  const stopManagedTask = async (taskId: string) => {
+    if (!current || agentActionBusy) return;
+    setAgentActionBusy(taskId);
+    setError(null);
+    try {
+      const result = await rescueApi.stopTask(current.id, taskId);
+      const session = await rescueApi.openSession(current.id);
+      setTasks(session.tasks ?? []);
+      if (!result.stopped) setError("任务已经结束，无需停止");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "停止任务失败");
+    } finally {
+      setAgentActionBusy(null);
+    }
+  };
+  const resumeManagedAgent = async (agentId: string) => {
+    const prompt = (agentResumeDrafts[agentId] ?? "").trim();
+    if (!current || !prompt || agentActionBusy) return;
+    setAgentActionBusy(agentId);
+    setError(null);
+    try {
+      await rescueApi.resumeAgent(current.id, agentId, prompt);
+      setAgentResumeDrafts((prev) => ({ ...prev, [agentId]: "" }));
+      setAgentViewId(agentId);
+      const session = await rescueApi.openSession(current.id);
+      setTasks(session.tasks ?? []);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "继续子 Agent 失败");
+    } finally {
+      setAgentActionBusy(null);
+    }
+  };
 
   // 跟滚：内容变化或回合状态变化时，只要用户没往上翻（followRef=true），当帧贴到底部。
   // 用户在读历史结果时 followRef=false，这里什么都不做——运行工具/流式输出都不打扰。
@@ -2581,8 +2692,10 @@ export function RescueWorkbench() {
             <div className="rw-agent-pane-body">
               <div className="rw-agent-meta">
                 <span className={`rw-tag ${agentView.status === "running" ? "on" : ""}`}>
-                  {agentView.status === "running" ? "运行中" : agentView.status === "error" ? "失败" : "已完成"}
+                  {agentStatusLabel(agentView.status)}
                 </span>
+                <span className="rw-tag">{agentView.runInBackground ? "后台" : "前台"}</span>
+                {(agentView.runCount ?? 1) > 1 && <span>第 {agentView.runCount} 轮</span>}
                 <span className="rw-mono">{agentView.type}</span>
                 {agentView.model && (
                   <span className="rw-agent-model" title={agentView.model}>
@@ -2594,11 +2707,47 @@ export function RescueWorkbench() {
                   <span className="rw-agent-duration">{Math.max(0, Math.round((agentView.endedAt - agentView.startedAt) / 1000))} 秒</span>
                 )}
                 <span className="rw-mono rw-agent-id">{agentView.id}</span>
+                {agentView.taskId && <span className="rw-mono rw-agent-id">本轮 {agentView.taskId}</span>}
               </div>
+              {agentView.status === "running" && agentView.taskId && (
+                <div className="rw-agent-actions">
+                  <button
+                    type="button"
+                    className="btn btn-outline"
+                    disabled={agentActionBusy === agentView.taskId}
+                    onClick={() => void stopManagedTask(agentView.taskId!)}
+                  >
+                    {agentActionBusy === agentView.taskId ? "正在停止…" : "停止此子 Agent"}
+                  </button>
+                  <span>只停止这个子 Agent，不取消主会话或其它任务。</span>
+                </div>
+              )}
+              {agentView.stopReason && (
+                <div className="rw-agent-stop-reason">停止原因：{agentView.stopReason}</div>
+              )}
+              {agentView.error && (
+                <div className="rw-agent-stop-reason">错误：{agentView.error}</div>
+              )}
               {agentView.prompt && (
                 <details className="rw-agent-prompt">
-                  <summary>任务提示词（{agentView.prompt.length} 字）</summary>
+                  <summary>本轮任务提示词（{agentView.prompt.length} 字）</summary>
                   <pre className="rw-pre">{agentView.prompt}</pre>
+                </details>
+              )}
+              {(agentView.runs?.length ?? 0) > 1 && (
+                <details className="rw-agent-runs">
+                  <summary>运行记录（{agentView.runs!.length} 轮）</summary>
+                  <div className="rw-agent-run-list">
+                    {agentView.runs!.map((run, index) => (
+                      <details key={run.taskId} className="rw-agent-run">
+                        <summary>
+                          第 {index + 1} 轮 · {agentStatusLabel(run.status)} · {run.taskId}
+                        </summary>
+                        <pre className="rw-pre">{run.prompt}</pre>
+                        {run.result && <pre className="rw-agent-result">{run.result}</pre>}
+                      </details>
+                    ))}
+                  </div>
                 </details>
               )}
               {agentView.entries.length > 0 ? (
@@ -2616,8 +2765,42 @@ export function RescueWorkbench() {
               )}
               {agentView.result && (
                 <div className="rw-agent-final">
-                  <div className="rw-right-section-title">最终汇报</div>
+                  <div className="rw-right-section-title">
+                    {agentView.status === "done" ? "最终汇报" : "部分输出"}
+                  </div>
                   <pre className="rw-agent-result">{agentView.result}</pre>
+                </div>
+              )}
+              {agentView.status !== "running" && (
+                <div className="rw-agent-resume">
+                  <label htmlFor={`resume-${agentView.id}`}>继续这个子 Agent</label>
+                  <textarea
+                    id={`resume-${agentView.id}`}
+                    value={agentResumeDrafts[agentView.id] ?? ""}
+                    placeholder="补充下一步指令；会保留它此前的完整上下文"
+                    disabled={!status?.running || agentActionBusy === agentView.id}
+                    onChange={(e) => setAgentResumeDrafts((prev) => ({
+                      ...prev, [agentView.id]: e.target.value,
+                    }))}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                        e.preventDefault();
+                        void resumeManagedAgent(agentView.id);
+                      }
+                    }}
+                  />
+                  <div className="rw-agent-resume-foot">
+                    <span>同一个 agent_id，新起一轮 task_id；完成后自动通知主 Agent。</span>
+                    <button
+                      type="button"
+                      className="btn btn-raised"
+                      disabled={!status?.running || !(agentResumeDrafts[agentView.id] ?? "").trim()
+                        || agentActionBusy === agentView.id}
+                      onClick={() => void resumeManagedAgent(agentView.id)}
+                    >
+                      {agentActionBusy === agentView.id ? "正在继续…" : "继续"}
+                    </button>
+                  </div>
                 </div>
               )}
             </div>
@@ -2751,14 +2934,39 @@ export function RescueWorkbench() {
                 ))
               )}
               {rightTab === "tasks" && (
-                tasks.length === 0 ? <div className="rw-empty-small">暂无后台任务</div> :
+                tasks.length === 0 ? <div className="rw-empty-small">暂无任务</div> :
                 tasks.map((t) => (
                   <div key={t.id} className="rw-task-card">
                     <div className="rw-task-head">
-                      <b>{t.id}</b>
-                      <span className={`rw-tag ${t.status === "running" ? "on" : ""}`}>{t.status}</span>
+                      <b>{t.kind === "agent" ? (t.description ?? "子 Agent") : t.id}</b>
+                      <span className={`rw-tag ${t.status === "running" ? "on" : ""}`}>
+                        {t.kind === "agent" ? agentStatusLabel(t.status) : t.status}
+                      </span>
                     </div>
-                    <div className="rw-mono rw-task-cmd">{t.command}</div>
+                    <div className="rw-mono rw-task-cmd">
+                      {t.kind === "agent" ? `${t.id} · ${t.agentId ?? ""}` : t.command}
+                    </div>
+                    <div className="rw-agent-card-foot">
+                      {t.kind === "agent" && t.agentId && agents[t.agentId] && (
+                        <button
+                          type="button"
+                          className="btn btn-outline rw-agent-open"
+                          onClick={() => setAgentViewId(t.agentId!)}
+                        >
+                          查看子 Agent
+                        </button>
+                      )}
+                      {t.status === "running" && (
+                        <button
+                          type="button"
+                          className="btn btn-outline rw-agent-open"
+                          disabled={agentActionBusy === t.id}
+                          onClick={() => void stopManagedTask(t.id)}
+                        >
+                          {agentActionBusy === t.id ? "正在停止…" : "停止"}
+                        </button>
+                      )}
+                    </div>
                   </div>
                 ))
               )}
@@ -2769,11 +2977,13 @@ export function RescueWorkbench() {
                     <div className="rw-task-head">
                       <b>{a.description}</b>
                       <span className={`rw-tag ${a.status === "running" ? "on" : ""}`}>
-                        {a.status === "running" ? "运行中" : a.status === "error" ? "失败" : "已完成"}
+                        {agentStatusLabel(a.status)}
                       </span>
                     </div>
                     <div className="rw-mono">
                       {a.type}
+                      {a.runInBackground ? " · 后台" : " · 前台"}
+                      {(a.runCount ?? 1) > 1 ? ` · ${a.runCount} 轮` : ""}
                       {a.model ? ` · ${modelDisplayName(a.model)}` : ""}
                       {a.reasoningLevel ? ` · 思考 ${thinkingLabel(a.reasoningLevel)}` : ""}
                     </div>
@@ -2783,8 +2993,18 @@ export function RescueWorkbench() {
                         className="btn btn-outline rw-agent-open"
                         onClick={() => setAgentViewId(a.id)}
                       >
-                        查看过程
+                        {a.status === "running" ? "查看过程" : "继续"}
                       </button>
+                      {a.status === "running" && a.taskId && (
+                        <button
+                          type="button"
+                          className="btn btn-outline rw-agent-open"
+                          disabled={agentActionBusy === a.taskId}
+                          onClick={() => void stopManagedTask(a.taskId!)}
+                        >
+                          停止
+                        </button>
+                      )}
                       {a.entries.length > 0 && (
                         <span className="rw-agent-steps">已 {a.entries.length} 步</span>
                       )}

@@ -31,6 +31,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -124,6 +125,11 @@ class RescueSubagentTranscriptTest {
             assertEquals("explore", agent.get("subagentType").getAsString());
             assertEquals("call_agent_1", agent.get("callId").getAsString());
             assertEquals("看看系统状态", agent.get("prompt").getAsString());
+            assertEquals(1, agent.get("runCount").getAsInt());
+            assertEquals("task-1", agent.get("taskId").getAsString());
+            assertFalse(agent.has("history"), "snapshot must keep the internal history private");
+            assertEquals("agent", snapshot.getAsJsonArray("tasks").get(0).getAsJsonObject()
+                    .get("kind").getAsString());
             JsonArray entries = agent.getAsJsonArray("entries");
             assertNotNull(entries, "record must carry the entries transcript");
             boolean sawThinking = false;

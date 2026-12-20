@@ -411,7 +411,7 @@ public final class SessionStore {
         return out;
     }
 
-    private static JsonObject messageToJson(Message m) {
+    public static JsonObject messageToJson(Message m) {
         JsonObject o = new JsonObject();
         o.addProperty("type", "message");
         o.addProperty("role", m.role().name().toLowerCase(java.util.Locale.ROOT));
@@ -469,7 +469,7 @@ public final class SessionStore {
         return o;
     }
 
-    private static @Nullable Message jsonToMessage(JsonObject o) {
+    public static @Nullable Message jsonToMessage(JsonObject o) {
         if (!o.has("role")) {
             return null;
         }
