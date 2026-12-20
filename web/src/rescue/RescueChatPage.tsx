@@ -5,7 +5,7 @@
  * 这里只负责会话列表、流式时间线、工具卡片与输入框上方固定的四态审批卡。
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { AddIcon, CloseIcon, MenuIcon, SettingsIcon } from "../components/icons";
+import { AddIcon, CloseIcon, LightbulbIcon, MenuIcon, SettingsIcon, WarningIcon } from "../components/icons";
 import { Dialog } from "../components/Dialog";
 import { withBase } from "../base";
 import { requestDeveloperPassword } from "../elevation";
@@ -832,7 +832,7 @@ function TimelineRow({ item }: { item: TimelineItem }) {
     case "tool":
       return <ToolRow item={item} />;
     case "error":
-      return <div className="rescue-row rescue-row-error">⚠ {item.text}</div>;
+      return <div className="rescue-row rescue-row-error"><WarningIcon size={14} /> {item.text}</div>;
   }
 }
 
@@ -859,7 +859,8 @@ function ThinkingRow({ item }: { item: Extract<TimelineItem, { kind: "thinking" 
     <div className={`rescue-row rescue-row-thinking${open ? " is-open" : ""}`}>
       <button className="rescue-think-head" onClick={() => setOpen((v) => !v)}>
         <span className="rescue-tool-caret">{open ? "▾" : "▸"}</span>
-        <span>💡 思考过程</span>
+        <span className="studio-think-bulb" aria-hidden="true"><LightbulbIcon size={13} /></span>
+        <span>思考过程</span>
         <span className="rescue-think-chars">{item.text.length} 字</span>
       </button>
       {open && <div className="rescue-think-body">{item.text}</div>}

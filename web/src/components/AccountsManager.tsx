@@ -24,6 +24,7 @@ import {
   CheckCircleIcon,
   DeleteIcon,
   ErrorIcon,
+  KeyIcon,
   RefreshIcon,
   SearchIcon,
   StarIcon,
@@ -375,7 +376,7 @@ export function AccountsManager({ onClose }: { onClose?: () => void }) {
       <section className="chat-provider-detail">
         {!account ? (
           <div className="chat-provider-detail-empty">
-            <span className="chat-provider-empty-icon">🔑</span>
+            <span className="chat-provider-empty-icon"><KeyIcon size={30} /></span>
             <h2>还没有账户</h2>
             <p>添加一个供应商账户；品牌实例注入会用它生成对应工具的环境变量。</p>
             <button className="btn btn-raised ripple-host" onClick={openAdd}>添加账户</button>

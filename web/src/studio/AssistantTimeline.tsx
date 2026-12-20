@@ -10,7 +10,7 @@ import { modelDisplayName } from "../pages/chat/modelDisplay";
 import { thinkingLabel } from "../pages/chat/ThinkingPicker";
 import type { ChatSearchHit } from "../types";
 import {
-  AddCircleIcon, CheckIcon, EditIcon, ErrorIcon, ExtensionIcon, FolderIcon, PublicIcon, SearchIcon, TerminalIcon,
+  AddCircleIcon, CheckIcon, EditIcon, ErrorIcon, ExtensionIcon, FolderIcon, LightbulbIcon, PublicIcon, SearchIcon, TerminalIcon,
 } from "../components/icons";
 import { DiffView, diffStats } from "./DiffView";
 import { ShellStep, shellCommandSummary, shellStepState } from "./ShellStep";
@@ -237,7 +237,7 @@ function ThinkingBlock({ text, live }: { text: string; live: boolean }) {
         onClick={toggle}
       >
         <span className="studio-toolgroup-chevron" aria-hidden="true">{open ? "▾" : "▸"}</span>
-        <span className="studio-think-bulb" aria-hidden="true">💡</span>
+        <span className="studio-think-bulb" aria-hidden="true"><LightbulbIcon size={14} /></span>
         <span>思考过程</span>
         {live
           ? <span className="studio-think-chars"><span className="studio-timeline-spinner" aria-hidden="true" />思考中…</span>

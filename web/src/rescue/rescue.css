@@ -437,7 +437,10 @@
   color: var(--monet-error);
   font-size: 13px;
   padding: 4px 0;
+  align-items: center;
+  gap: 6px;
 }
+.rescue-row-error > svg { flex: none; }
 
 /* ---------------- 思考过程 ---------------- */
 .rescue-row-thinking {

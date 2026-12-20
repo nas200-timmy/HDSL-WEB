@@ -9,7 +9,7 @@ import type {
   MediaServiceKey, MediaServiceModel, MediaServiceProvider,
 } from "../../types";
 import {
-  AddIcon, CheckCircleIcon, DeleteIcon, ErrorIcon, RefreshIcon, SearchIcon,
+  AddIcon, CheckCircleIcon, DeleteIcon, ErrorIcon, PowerIcon, RefreshIcon, SearchIcon,
 } from "../../components/icons";
 import { ModelCaps, capabilitySourceLabel } from "../../pages/chat/ModelCaps";
 import type { StudioApi } from "../studioApi";
@@ -648,7 +648,7 @@ export default function ModelServicesPanel({ api }: { api: StudioApi }) {
         <section className="chat-provider-detail">
           {!selectedGroup ? (
             <div className="chat-provider-detail-empty">
-              <span className="chat-provider-empty-icon">🔌</span>
+              <span className="chat-provider-empty-icon"><PowerIcon size={30} /></span>
               <h2>还没有模型服务</h2>
               <p>到面板「账户」里添加语言模型，或在媒体来源里填独立 key。</p>
             </div>

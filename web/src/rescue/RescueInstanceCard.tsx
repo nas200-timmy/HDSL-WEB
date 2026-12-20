@@ -6,7 +6,7 @@
  */
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { TerminalIcon } from "../components/icons";
+import { BoltIcon, TerminalIcon } from "../components/icons";
 import { rescueApi, type RescueStatus } from "./rescueApi";
 
 export function RescueInstanceCard({
@@ -71,7 +71,7 @@ export function RescueInstanceCard({
   return (
     <div className="card rescue-status-card">
       <div className="tlli" style={{ padding: "10px 12px", alignItems: "flex-start" }}>
-        <span className="rescue-avatar" aria-hidden="true">⚕</span>
+        <span className="rescue-avatar" aria-hidden="true"><BoltIcon size={18} /></span>
         <span className="tlli-text" style={{ flex: 1, minWidth: 0 }}>
           <span className="tlli-title" style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
             应急 Agent

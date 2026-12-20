@@ -11,8 +11,10 @@ import {
   AddIcon,
   ArrowBackIcon,
   ArrowForwardIcon,
+  BoltIcon,
   CloseIcon,
   ContentCopyIcon,
+  DockToRightIcon,
   InfoIcon,
   MenuIcon,
   MoreVertIcon,
@@ -1944,7 +1946,7 @@ export function RescueWorkbench() {
       {sidebarOpen && <div className="studio-scrim" onClick={() => setSidebarOpen(false)} />}
       <div className={`studio-left rescue-left${sidebarOpen ? " is-open" : ""}`}>
         <div className="studio-brand">
-          <span className="rescue-brand-mark">⚡</span>
+          <span className="rescue-brand-mark"><BoltIcon size={14} /></span>
           <span className="studio-brand-text">应急 Agent</span>
           <span className={`rw-dot ${status?.running ? "on" : ""}`} title={status?.running ? "运行中" : "已停止"} />
           <button
@@ -2109,7 +2111,7 @@ export function RescueWorkbench() {
               }
             }}
           >
-            ▥
+            <DockToRightIcon size={17} />
           </button>
           {menuOpen && current && (
             <div className="rw-menu" onMouseLeave={() => setMenuOpen(false)}>
@@ -2169,14 +2171,14 @@ export function RescueWorkbench() {
             >
               {!status?.running && (
                 <div className="rescue-empty">
-                  <div className="rescue-empty-logo">⚡</div>
+                  <div className="rescue-empty-logo"><BoltIcon size={22} /></div>
                   <div className="rescue-empty-title">应急 Agent 当前已停止</div>
                   <div className="rescue-empty-sub">在面板「实例 → 品牌实例 → 应急 Agent」点击启动后即可使用。</div>
                 </div>
               )}
               {status?.running && chatItems.length === 0 && (
                 <div className="rescue-empty">
-                  <div className="rescue-empty-logo">⚡</div>
+                  <div className="rescue-empty-logo"><BoltIcon size={22} /></div>
                   <div className="rescue-empty-sub">还没有消息 —— 在下方输入开始对话</div>
                 </div>
               )}
@@ -2264,7 +2266,7 @@ export function RescueWorkbench() {
                   return (
                     <div key={item.key} className="chat-msg assistant">
                       <div className="chat-msg-avatar studio-avatar-wrap">
-                        <span className="studio-avatar">⚡</span>
+                        <span className="studio-avatar"><BoltIcon size={17} /></span>
                       </div>
                       <div className="chat-msg-body">
                         <div className="chat-msg-name">应急 Agent</div>

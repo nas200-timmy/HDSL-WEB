@@ -4,7 +4,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { StudioSecondary, useStudio } from "../StudioContext";
 import { assetList, type Asset } from "../studioApi";
-import { ArchiveIcon, StarIcon } from "../../components/icons";
+import { ArchiveIcon, MusicNoteIcon, StarIcon } from "../../components/icons";
 import { MediaViewer, type MediaViewerItem } from "../MediaViewer";
 
 type KindFilter = "all" | "image" | "video";
@@ -184,7 +184,7 @@ export default function StudioAssetsPage() {
                         <span className="studio-asset-play">▶</span>
                       </>
                     ) : asset.kind === "audio" ? (
-                      <div className="studio-asset-play">♪</div>
+                      <div className="studio-asset-play"><MusicNoteIcon size={22} /></div>
                     ) : (
                       <img
                         src={api.assetUrl(`api/assets/${asset.id}/thumb`)}
