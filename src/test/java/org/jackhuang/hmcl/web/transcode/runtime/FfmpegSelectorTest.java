@@ -39,6 +39,16 @@ class FfmpegSelectorTest {
     }
 
     @Test
+    void muslHostGetsSystemPackageHintsInsteadOfABinaryEntry() {
+        FfmpegCatalog.Catalog catalog = catalog(entry("eight", "8.1.3", "2.28", "libx264"));
+        IOException error = assertThrows(IOException.class, () -> FfmpegSelector.select(
+                catalog, new FfmpegCapabilities.Host("linux", "x64", "musl", "1.2.5"), Set.of()));
+
+        assertTrue(error.getMessage().contains("apk add ffmpeg"), error.getMessage());
+        assertTrue(error.getMessage().contains("apk add cmake"), error.getMessage());
+    }
+
+    @Test
     void autoPrefersTheHighestSatisfiableMajor() throws Exception {
         FfmpegCatalog.Catalog catalog = catalog(
                 entry("seven", "7.1.5", "2.28", "libx264"),

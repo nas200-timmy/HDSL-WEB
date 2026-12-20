@@ -317,9 +317,16 @@ public final class BootstrapApiServlet extends HttpServlet {
                     toolchain.directory(), false);
         }
         if (org.jackhuang.hmcl.dsh.PythonRuntimeManager.isMusl()) {
-            return bundle("toolchain", label, "not-applicable",
-                    "musl 系统不运行 glibc 工具链；请用系统包安装（Alpine: apk add build-base python3）",
-                    why, null, null, null, false);
+            if (!BuildToolchainManager.muslAvailable()) {
+                return bundle("toolchain", "构建工具链（静态 musl GCC）", "not-applicable",
+                        "此 musl 平台未固定工具链；请用系统包安装（Alpine: apk add build-base）",
+                        why, null, null, null, false);
+            }
+            return bundle("toolchain", "构建工具链（静态 musl GCC）", "missing",
+                    "未安装；点击下载 " + BuildToolchainManager.muslVersion()
+                            + "（Alpine GCC 14.2 + binutils + make + pkgconf + musl sysroot，"
+                            + "SHA-256 校验）",
+                    why, null, null, null, true);
         }
         return bundle("toolchain", label, "missing",
                 toolchain.missing().isEmpty() ? "没有可用的编译器"
@@ -335,8 +342,8 @@ public final class BootstrapApiServlet extends HttpServlet {
 static JsonObject portableToolchain() {
         if (org.jackhuang.hmcl.dsh.PythonRuntimeManager.isMusl()) {
             String why = "musl 系统（如 Alpine）不运行 glibc 工具链；此静态 musl GCC + binutils + make"
-                    + " + musl sysroot 供 node-gyp 编译原生模块（如 MiniMax 的 better-sqlite3）使用。"
-                    + "编译原生 npm 模块还需宿主 python3（Alpine: apk add python3）。";
+                    + " + pkgconf + musl sysroot 供 node-gyp、ffmpeg 源码/全编码构建使用；"
+                    + "原生模块需要 Python 时可用面板 CPython 3.12（或宿主 python3）。";
             BuildToolchainManager.Toolchain installed =
                     BuildToolchainManager.defaultManager().installedMusl();
             if (installed != null && installed.usable()) {

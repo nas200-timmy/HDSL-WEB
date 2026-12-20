@@ -45,6 +45,13 @@ class McJavaSourcesTest {
                 McJavaSources.rewrite(McJavaSources.TUNA_ADOPTIUM,
                         "https://github.com/adoptium/temurin17-binaries/releases/download/"
                                 + "jdk-17.0.13%2B11/OpenJDK17U-jdk_aarch64_mac_hotspot_17.0.13_11.tar.gz"));
+        assertEquals(
+                "https://mirrors.tuna.tsinghua.edu.cn/Adoptium/25/jdk/x64/alpine-linux/"
+                        + "OpenJDK25U-jdk_x64_alpine-linux_hotspot_25.0.5.1_2.tar.gz",
+                McJavaSources.rewrite(McJavaSources.TUNA_ADOPTIUM,
+                        "https://github.com/adoptium/temurin25-binaries/releases/download/"
+                                + "jdk-25.0.5.1%2B2/"
+                                + "OpenJDK25U-jdk_x64_alpine-linux_hotspot_25.0.5.1_2.tar.gz"));
     }
 
     @Test

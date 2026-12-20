@@ -599,6 +599,7 @@ public final class McJavaRuntimes {
             // server runs as a different uid, so the modes are set explicitly
             // here instead of trusted from the archive headers.
             normalizeModes(target);
+            verifyRunnable(javaBinOf(target), target, feature);
             long bytes = sizeOf(target);
             JsonObject record = new JsonObject();
             record.addProperty("feature", feature);
@@ -636,6 +637,55 @@ public final class McJavaRuntimes {
             if (staging != null) {
                 deleteRecursively(staging);
             }
+        }
+    }
+
+    /// Refuses a JDK whose `bin/java` cannot actually start on this host.
+    ///
+    /// A glibc archive on a musl host passes the SHA-256 check and unpacks
+    /// cleanly; the failure only appears when its ELF interpreter is looked up
+    /// (`error=2, No such file or directory`). Running `-version` here turns that
+    /// into an install-time error instead of a runtime that "installed" but can
+    /// never launch a server.
+    private static void verifyRunnable(@Nullable Path executable, Path target, int feature)
+            throws McException {
+        if (executable == null) {
+            deleteRecursively(target);
+            throw new McException("the JDK " + feature + " archive has no bin/java");
+        }
+        try {
+            Process process = new ProcessBuilder(executable.toString(), "-version")
+                    .redirectErrorStream(true)
+                    .start();
+            String output;
+            try (InputStream in = process.getInputStream()) {
+                output = new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            }
+            if (!process.waitFor(10, java.util.concurrent.TimeUnit.SECONDS)) {
+                process.destroyForcibly();
+                deleteRecursively(target);
+                throw new McException("the JDK " + feature
+                        + " unpacked but `java -version` did not finish within 10 seconds");
+            }
+            if (process.exitValue() != 0) {
+                deleteRecursively(target);
+                String tail = output.strip().lines().findFirst().orElse("");
+                throw new McException("the JDK " + feature
+                        + " unpacked but `java -version` exited with " + process.exitValue()
+                        + (tail.isEmpty() ? "" : ": " + tail));
+            }
+        } catch (IOException e) {
+            deleteRecursively(target);
+            String hint = org.jackhuang.hmcl.dsh.PythonRuntimeManager.isMusl()
+                    ? " (this musl host needs a musl JDK; Eclipse Temurin publishes an"
+                            + " alpine-linux build, or install openjdk with apk)"
+                    : "";
+            throw new McException("the JDK " + feature + " unpacked but cannot run on this host: "
+                    + e.getMessage() + hint, e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            deleteRecursively(target);
+            throw new McException("interrupted while checking the JDK " + feature);
         }
     }
 
@@ -701,6 +751,21 @@ public final class McJavaRuntimes {
             return 16;
         }
         return 8;
+    }
+
+    /// The distributions this host can actually install.
+    ///
+    /// Microsoft Build of OpenJDK and the OpenJDK project's reference builds
+    /// are published for glibc Linux only (through Foojay DisCo); only Eclipse
+    /// Temurin publishes an Alpine Linux (musl) build, through its Adoptium
+    /// API with `os=alpine-linux`.
+    public static List<Vendor> vendorsForHost() {
+        return vendorsForHost(org.jackhuang.hmcl.dsh.PythonRuntimeManager.isMusl());
+    }
+
+    /// The pure form, with musl named explicitly so a test can pin it.
+    public static List<Vendor> vendorsForHost(boolean musl) {
+        return musl ? List.of(Vendor.TEMURIN) : List.of(Vendor.values());
     }
 
     private List<Release> fetchAdoptium() throws McException {
@@ -775,6 +840,11 @@ public final class McJavaRuntimes {
     /// the hash is read from there. A package whose checksum cannot be read is
     /// skipped: an unverifiable 200 MB archive is not something to unpack.
     private List<Release> fetchFoojay(Vendor vendor) throws McException {
+        if (org.jackhuang.hmcl.dsh.PythonRuntimeManager.isMusl()) {
+            throw new McException(vendor.label() + " publishes no musl (Alpine Linux) build;"
+                    + " use Eclipse Temurin, which the panel fetches as alpine-linux"
+                    + " for " + platformLabel());
+        }
         String os = foojayOs();
         String arch = platformArch();
         String archive = "windows".equals(os) ? "zip" : "tar.gz";
@@ -1129,10 +1199,17 @@ public final class McJavaRuntimes {
     }
 
     private static String platformOs() {
+        return platformOs(org.jackhuang.hmcl.dsh.PythonRuntimeManager.isMusl());
+    }
+
+    /// Adoptium's `os` parameter: `alpine-linux` on a musl host, whose archives
+    /// are linked against musl and run on Alpine. Passing `linux` there returns
+    /// a glibc build that unpacks and then dies with a loader error.
+    static String platformOs(boolean musl) {
         return switch (OperatingSystem.CURRENT_OS) {
             case WINDOWS -> "windows";
             case MACOS -> "mac";
-            default -> "linux";
+            default -> musl ? "alpine-linux" : "linux";
         };
     }
 

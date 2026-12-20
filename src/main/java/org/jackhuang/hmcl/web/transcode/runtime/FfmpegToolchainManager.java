@@ -376,13 +376,16 @@ public final class FfmpegToolchainManager {
         boolean portableAvailable = (portable != null && portable.usable())
                 || BuildToolchainManager.portableAvailable();
         boolean windows = OperatingSystem.CURRENT_OS == OperatingSystem.WINDOWS;
-        String label = windows ? "w64devkit（便携）" : "Zig（便携）";
+        boolean musl = org.jackhuang.hmcl.dsh.PythonRuntimeManager.isMusl();
+        String label = windows ? "w64devkit（便携）"
+                : musl ? "静态 musl GCC（便携）" : "Zig（便携）";
         String detail;
         if (portable != null && portable.usable()) {
             detail = portable.describe();
         } else if (BuildToolchainManager.portableAvailable()) {
             detail = "未安装；选择它时下载 " + (windows
                     ? "w64devkit " + windowsPortableVersion()
+                    : musl ? BuildToolchainManager.muslVersion()
                     : "Zig " + BuildToolchainManager.zigVersion())
                     + "（官方源与镜像自动测速）";
         } else {

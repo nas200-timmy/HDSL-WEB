@@ -942,22 +942,30 @@ origin** 下，而浏览器只按 origin（协议 + 域名 + 端口）隔离 `lo
 
 ## 10. 裸部署（systemd）
 
-> **libc 基线：glibc 优先，musl 有限支持。** 托管 CPython、ComfyUI（PyTorch）、
-> Octop 便携包与 glibc 版自举工具链均按 glibc 构建，在 musl（Alpine）上会被自举层拦截并提示改用
-> 系统包（如 `apk add nodejs npm build-base python3 git`），不会下载后无法启动。
-> 托管 Node 在 musl 上自动改用 Node.js 官方非官方构建站（`unofficial-builds.nodejs.org`）的
+> **libc 基线：glibc 优先，musl（Alpine）已覆盖主要运行时。** ComfyUI（PyTorch）、
+> Octop 便携包与 glibc 版自举工具链仍按 glibc 构建，在 musl 上会被自举层拦截并提示改用
+> 系统包（如 `apk add git`），不会下载后无法启动。
+> **托管 Node** 在 musl 上自动改用 Node.js 非官方构建站（`unofficial-builds.nodejs.org`）的
 > `linux-x64-musl` / `linux-arm64-musl` 归档（同样校验 SHASUMS256），所以「设置 → Node.js」
 > 可以像 glibc 主机一样一键安装；其它架构仍需系统包。非官方 musl 归档动态链接
 > `libstdc++.so.6` 与 `libgcc_s.so.1`，Alpine 底包没有这两个库，因此首次使用或安装 Node 前，
 > 面板的 musl 运行时闭包会自动下载固定版本的 Alpine `libstdc++` / `libgcc` 并注入子进程环境
 > （宿主已有则优先用宿主的；也可手动 `apk add libstdc++ libgcc`）。
+> **托管 CPython** 同样钉了 `linux-x64-musl` / `linux-arm64-musl` 归档（python-build-standalone
+> 的 musl 构建，SHA-256 校验），源码构建的 Octop 等品牌可直接复用共享 CPython 3.12；其它架构仍需
+> `apk add python3`。
+> **托管 JDK** 在 musl 上只提供 Eclipse Temurin，并通过 Adoptium API 的 `os=alpine-linux`
+> 获取 musl 构建（Microsoft / OpenJDK 参考构建没有 musl 包，在列表与安装接口上会被过滤并说明）；
+> 安装后执行 `java -version` 校验可运行性。宿主 `/usr/lib/jvm` 的扫描会跳过 `jre -> .` 这类符号链接环。
+> **ffmpeg** 的二进制目录仍只有 glibc 条目：musl 上请在 Alpine 用 `apk add ffmpeg` 后选系统运行时，
+> 或用完整源码构建（需先 `apk add cmake`；面板会使用静态 musl GCC 工具链，其中已包含 pkgconf 与 nasm 源码构建）。
 > 实例安装器在 musl 上会按品牌自动调整：原生提供 musl 构建的品牌（OpenCode `-musl`、MiMo `-musl`）
 > 以及纯 Node 品牌（Kimi Code、PI WEB、Infinite Canvas、Claude Web、MoeKoe、Qwen、MiniMax）
-> 直接使用系统 Node 安装；**Octop 自动从 glibc 便携包切换为源码构建**（使用系统 Python 3.12 +
-> musllinux wheel）；Hermes（锁定 glibc CPython 3.14）、ComfyUI（PyTorch 无 musl wheel）与
+> 直接使用系统 Node 安装；**Octop 自动从 glibc 便携包切换为源码构建**（使用面板 CPython 3.12 或
+> 系统 Python + musllinux wheel）；Hermes（锁定 glibc CPython 3.14）、ComfyUI（PyTorch 无 musl wheel）与
 > Grok Build（无 musl 平台包）会在安装前明确拦截并说明原因。需要现场编译原生 npm 模块
 > （如 MiniMax 的 `better-sqlite3`）时，可在「自举」页安装**静态 musl GCC 工具链**
-> （Alpine v3.21 GCC 14.2 + binutils + make + musl sysroot，配合宿主 `apk add python3`）。
+> （Alpine v3.21 GCC 14.2 + binutils + make + pkgconf + musl sysroot）。
 > 精简 musl 环境缺少真正的 util-linux `setpriv` 时，面板会自动安装 24KB 的 musl 原生 `setpriv`
 > （自动识别并拒绝 BusyBox 硬链接副本，绝不复用 glibc `setpriv`）；`uv` 在 musl 上使用钉死摘要的
 > musllinux 构建；系统 Node 自带 pnpm 缺失或低于 10.9 时，自动用系统 `npm` 将 pnpm 11 安装到
@@ -978,8 +986,9 @@ origin** 下，而浏览器只按 origin（协议 + 域名 + 端口）隔离 `lo
   `gawk`、`diffutils`、`libelf`、`openssl` 开发包；自动注入 `PKG_CONFIG_SYSROOT_DIR`、`HOSTCFLAGS`、
   `HOSTLDFLAGS`、`BISON_PKGDATADIR` 与 `M4`），安装后可在页面切换默认便携工具链
   （`POST /api/bootstrap/preference`）；musl Linux 则提供「静态 musl GCC 工具链」
-  （Alpine GCC + binutils + make + musl sysroot），并自动拦截所有 glibc 自举包
-  （glibc GCC/Zig、locales、原生 git）；托管 Node 则改从 musl 归档安装。
+  （Alpine GCC + binutils + make + pkgconf + musl sysroot），并自动拦截所有 glibc 自举包
+  （glibc GCC/Zig、locales、原生 git）；托管 Node 与 CPython 改从 musl 归档安装，
+  托管 JDK 使用 Temurin alpine-linux，ffmpeg 二进制仍走系统包或完整源码构建（需系统 cmake）。
 
 不用容器、直接 `java -jar` 的 Linux 部署通常交给 systemd。最小单元：
 

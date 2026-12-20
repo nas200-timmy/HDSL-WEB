@@ -1360,7 +1360,8 @@ public final class BuildToolchainManager {
     private static final List<String> MUSL_SHARED_LIB_PREFIXES = List.of(
             "libstdc++.so", "libgomp.so", "libgcc_s.so", "libatomic.so", "libz.so",
             "libzstd.so", "libisl.so", "libmpc.so", "libmpfr.so", "libgmp.so",
-            "libbfd", "libctf", "libopcodes", "libjansson.so", "libsframe.so");
+            "libbfd", "libctf", "libopcodes", "libjansson.so", "libsframe.so",
+            "libpkgconf.so");
 
     /// The installed static musl GCC bundle, or `null`.
     public @Nullable Toolchain installedMusl() {
@@ -1387,10 +1388,14 @@ public final class BuildToolchainManager {
         tools.add(toolAt("ar", bin.resolve("ar"), Map.of(), "GNU binutils"));
         tools.add(toolAt("ranlib", bin.resolve("ranlib"), Map.of(), "GNU binutils"));
         tools.add(toolAt("ld", bin.resolve("ld"), Map.of(), "GNU binutils"));
+        Path pkgConfig = bin.resolve("pkg-config");
+        if (Files.isRegularFile(pkgConfig) || Files.isSymbolicLink(pkgConfig)) {
+            tools.add(toolAt("pkg-config", pkgConfig, Map.of(), "pkgconf 2.3.0"));
+        }
         return posixFromTools(tools, bin, true,
                 "Static musl GCC toolchain with musl sysroot at " + version
-                        + " (" + triplet + "). Native node-gyp builds also need host python3"
-                        + " (Alpine: apk add python3).");
+                        + " (" + triplet + "). Native node-gyp builds can use the panel's"
+                        + " CPython 3.12 (or a host python3).");
     }
 
     /// Downloads and assembles the static musl GCC toolchain on a musl host.

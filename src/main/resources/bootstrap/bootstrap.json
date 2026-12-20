@@ -222,6 +222,20 @@
         "sha256": "97bca1d0960240b721b6e58ec2dc080519fcd11f979bf64356434ae9d0f96947",
         "size": 29460203,
         "archive": "tar.gz"
+      },
+      {
+        "platform": "linux-x64-musl",
+        "asset": "cpython-3.12.16+20261123-x86_64-unknown-linux-musl-install_only_stripped.tar.gz",
+        "sha256": "7693f27c5f1536b6c4b75108ae6d3888b7f84fa1d430001fa0f0cc9b2fc0af3b",
+        "size": 28212814,
+        "archive": "tar.gz"
+      },
+      {
+        "platform": "linux-arm64-musl",
+        "asset": "cpython-3.12.16+20261123-aarch64-unknown-linux-musl-install_only_stripped.tar.gz",
+        "sha256": "6baa1c3d442c380a0521d6a45005430dc877b70789f56713733bea7894902f42",
+        "size": 28576739,
+        "archive": "tar.gz"
       }
     ]
   },
@@ -1392,7 +1406,7 @@
       }
     },
     "musl": {
-      "version": "14.2.0+alpine3.21",
+      "version": "14.2.0+alpine3.21-pkgconf",
       "artifacts": {
         "x64": [
           {
@@ -1683,6 +1697,34 @@
               {
                 "prefix": "usr/",
                 "destination": "rootfs/usr"
+              }
+            ]
+          },
+          {
+            "name": "pkgconf",
+            "archive": "tar.gz",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/x86_64/pkgconf-2.3.0-r0.apk",
+            "mirrors": [
+              "https://mirrors.tuna.tsinghua.edu.cn/alpine/v3.21/main/x86_64/pkgconf-2.3.0-r0.apk"
+            ],
+            "sha256": "df410a0e485d40a2bd0bf9b36d1e26f7577c5fe60e25b99906a7d63a426e0d29",
+            "size": 49880,
+            "includes": [
+              {
+                "prefix": "usr/bin/pkgconf",
+                "destination": "bin"
+              },
+              {
+                "prefix": "usr/bin/pkg-config",
+                "destination": "bin"
+              },
+              {
+                "prefix": "usr/lib/libpkgconf.so.5.0.0",
+                "destination": "lib"
+              },
+              {
+                "prefix": "usr/lib/libpkgconf.so.5",
+                "destination": "lib"
               }
             ]
           }
@@ -1976,6 +2018,34 @@
               {
                 "prefix": "usr/",
                 "destination": "rootfs/usr"
+              }
+            ]
+          },
+          {
+            "name": "pkgconf",
+            "archive": "tar.gz",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/aarch64/pkgconf-2.3.0-r0.apk",
+            "mirrors": [
+              "https://mirrors.tuna.tsinghua.edu.cn/alpine/v3.21/main/aarch64/pkgconf-2.3.0-r0.apk"
+            ],
+            "sha256": "132f883dbf420ac171cefad9599a9c5a387a90aa78ef7a7db131bd25a311b219",
+            "size": 53600,
+            "includes": [
+              {
+                "prefix": "usr/bin/pkgconf",
+                "destination": "bin"
+              },
+              {
+                "prefix": "usr/bin/pkg-config",
+                "destination": "bin"
+              },
+              {
+                "prefix": "usr/lib/libpkgconf.so.5.0.0",
+                "destination": "lib"
+              },
+              {
+                "prefix": "usr/lib/libpkgconf.so.5",
+                "destination": "lib"
               }
             ]
           }

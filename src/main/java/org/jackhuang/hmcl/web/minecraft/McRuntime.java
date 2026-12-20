@@ -33,9 +33,15 @@ import org.jetbrains.annotations.Nullable;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileVisitOption;
+import java.nio.file.FileVisitResult;
+import java.nio.file.FileSystemLoopException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.time.Duration;
+import java.util.EnumSet;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -658,8 +664,30 @@ public final class McRuntime {
         if (!Files.isDirectory(root)) {
             return found;
         }
-        try (var stream = Files.walk(root, depth, java.nio.file.FileVisitOption.FOLLOW_LINKS)) {
-            stream.filter(McRuntime::isJavaExecutable).forEach(path -> found.add(path.toAbsolutePath()));
+        // Follow symlinks (images link `java-21-openjdk-amd64 -> /opt/java/21`),
+        // but skip only the looping branch: Alpine's `/usr/lib/jvm/default-jvm`
+        // plus its `jre` link makes `Files.walk(..., FOLLOW_LINKS)` abort the
+        // whole scan with FileSystemLoopException, hiding every real JDK below.
+        try {
+            Files.walkFileTree(root, EnumSet.of(FileVisitOption.FOLLOW_LINKS), depth,
+                    new SimpleFileVisitor<>() {
+                        @Override
+                        public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
+                            if (isJavaExecutable(file)) {
+                                found.add(file.toAbsolutePath());
+                            }
+                            return FileVisitResult.CONTINUE;
+                        }
+
+                        @Override
+                        public FileVisitResult visitFileFailed(Path file, IOException exc) {
+                            if (!(exc instanceof FileSystemLoopException)) {
+                                LOG.debug("Skipping " + root + " entry " + file + ": "
+                                        + exc.getMessage());
+                            }
+                            return FileVisitResult.CONTINUE;
+                        }
+                    });
         } catch (IOException | RuntimeException e) {
             // An unreadable JVM directory is not worth failing a start over; the
             // panel's own java still works for everything that does not need 25.
@@ -1313,10 +1341,14 @@ public final class McRuntime {
             return;
         }
         if (java.major() > 0 && java.major() < required) {
+            String muslHint = org.jackhuang.hmcl.dsh.PythonRuntimeManager.isMusl()
+                    ? " (on musl/Alpine install Eclipse Temurin from Settings -> Java runtime,"
+                            + " or `apk add openjdk" + required + "` if available)"
+                    : " (install Eclipse Temurin from Settings -> Java runtime, or a distribution JDK)";
             throw new McException("Minecraft " + instance.version() + " needs Java " + required
                     + " or newer, but `" + java.path() + "` is Java " + java.major()
-                    + "; install a newer JDK/JRE (the container image ships JDK 25 under /usr/lib/jvm)"
-                    + " or point mc.java_path at one");
+                    + "; install a newer JDK/JRE via Settings -> Java runtime" + muslHint
+                    + ", or point mc.java_path at one");
         }
     }
 

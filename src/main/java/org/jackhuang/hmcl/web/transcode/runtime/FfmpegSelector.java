@@ -104,7 +104,8 @@ public final class FfmpegSelector {
 
         if (platformCandidates.isEmpty()) {
             throw new IOException("ffmpeg_no_candidate: no catalog entry for "
-                    + host.describe() + libcSuffix(host) + describeRequired(required));
+                    + host.describe() + libcSuffix(host) + describeRequired(required)
+                    + muslHint(host));
         }
 
         if (!AUTO.equals(requested)) {
@@ -134,7 +135,7 @@ public final class FfmpegSelector {
         if (eligible.isEmpty()) {
             throw new IOException("ffmpeg_no_candidate: no catalog entry for "
                     + host.describe() + libcSuffix(host) + describeRequired(required)
-                    + summarize(rejected));
+                    + summarize(rejected) + muslHint(host));
         }
 
         String chosenMajor = highestMajor(eligible);
@@ -362,6 +363,13 @@ public final class FfmpegSelector {
         int limit = Math.min(5, rejected.size());
         String joined = String.join("; ", rejected.subList(0, limit));
         return "; rejected: " + joined + (rejected.size() > limit ? "; …" : "");
+    }
+
+    private static String muslHint(FfmpegCapabilities.Host host) {
+        return "musl".equalsIgnoreCase(host.libc())
+                ? " — musl 暂无已钉版本的二进制条目：请用系统包安装 ffmpeg（Alpine: apk add ffmpeg），"
+                        + "或安装 cmake（Alpine: apk add cmake）后使用完整源码构建"
+                : "";
     }
 
     private static String libcSuffix(FfmpegCapabilities.Host host) {

@@ -166,9 +166,19 @@ public final class DshDoctor {
         // that is not one.
         boolean linux = org.jackhuang.hmcl.util.platform.OperatingSystem.CURRENT_OS
                 == org.jackhuang.hmcl.util.platform.OperatingSystem.LINUX;
-        out.println("  runtime closure: " + (linux
-                ? formatClosure(closure, BootstrapRuntimeManager.missingNodeLibraries(), true)
-                : formatClosure(closure, java.util.List.of(), false)));
+        if (linux && PythonRuntimeManager.isMusl()) {
+            java.util.List<String> missingMusl = BootstrapRuntimeManager.muslNodeLibrariesAvailable()
+                    ? java.util.List.of() : BootstrapRuntimeManager.missingHostMuslNodeLibraries();
+            out.println("  runtime closure: " + (missingMusl.isEmpty()
+                    ? "musl libstdc++/libgcc provided"
+                            + (BootstrapRuntimeManager.muslBundleHasNodeLibraries()
+                            ? " (pinned musl bundle)" : " (host)")
+                    : "missing musl " + String.join(", ", missingMusl)));
+        } else {
+            out.println("  runtime closure: " + (linux
+                    ? formatClosure(closure, BootstrapRuntimeManager.missingNodeLibraries(), true)
+                    : formatClosure(closure, java.util.List.of(), false)));
+        }
         BootstrapRuntimeManager.CaInstalled ca = BootstrapRuntimeManager.currentCaBundle();
         out.println("  ca bundle:       " + (ca == null
                 ? "not installed (child processes fall back to the JVM's trust store)"

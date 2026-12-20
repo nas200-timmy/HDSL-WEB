@@ -1105,7 +1105,9 @@ MC 服务端与 AI agent 是同一类工作负载：执行第三方代码、不�
   只有 26.x 这类要 25 的版本才用 25。
 - **版本与 Java 的对应**：2026 年的 `26.x` 服务端要求 Java 25+。容器镜像里直接可用；
   裸部署只装了 JDK 21 的机器仍建议在创建实例时选 `1.21.x`（`1.21.11` 已于 Windows 裸部署
-  真机跑通），或自己装一份 JDK 25 ——面板会自己找到它，不必改配置。
+  真机跑通），或自己装一份 JDK 25 ——面板会自己找到它，不必改配置。musl（Alpine）上托管
+  JDK 只提供 Eclipse Temurin 的 `alpine-linux` 构建（Adoptium `os=alpine-linux`），安装后会
+  执行 `java -version` 验证；扫描 `/usr/lib/jvm` 时会跳过 `jre -> .` 一类的符号链接环。
   面板会按所选版本在启动前拒绝并给出实际 Java 版本，不会拖到 `UnsupportedClassVersionError`
   才说话。
 - **编码**：子进程固定 `-Dfile.encoding=UTF-8`（含 `sun.stdout/stderr.encoding`），与 pipe

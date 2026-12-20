@@ -333,11 +333,27 @@ public final class FfmpegFullBuildKit {
             ensureNotCancelled(cancelled);
             Path installed = cache.resolve(dependency.id() + "-" + safe(dependency.version()));
             if ("cmake".equals(dependency.id())) {
-                cmake = installed.resolve("bin").resolve("cmake");
-                if (!Files.isRegularFile(cmake)) {
-                    cmake = installCmake(dependency, installed, work, temp, toolchain, log, cancelled);
+                if (org.jackhuang.hmcl.dsh.PythonRuntimeManager.isMusl()) {
+                    // The pinned CMake tarball is a glibc binary; on musl it cannot
+                    // execute. Use the host's (Alpine package) cmake instead and
+                    // fail early with the package command when it is absent.
+                    Path system = Executables.resolve("cmake").orElse(null);
+                    if (system == null) {
+                        throw new IOException("ffmpeg_full_build_failed: this musl host"
+                                + " cannot run the pinned glibc CMake binary; install cmake"
+                                + " (Alpine: apk add cmake), or install ffmpeg itself"
+                                + " (Alpine: apk add ffmpeg) and select the system runtime");
+                    }
+                    cmake = system;
+                    cmakeVersion = "system";
+                    log.line("using system cmake " + system);
+                } else {
+                    cmake = installed.resolve("bin").resolve("cmake");
+                    if (!Files.isRegularFile(cmake)) {
+                        cmake = installCmake(dependency, installed, work, temp, toolchain, log, cancelled);
+                    }
+                    cmakeVersion = dependency.version();
                 }
-                cmakeVersion = dependency.version();
             } else if ("nasm".equals(dependency.id())) {
                 nasm = installed.resolve("bin").resolve("nasm");
                 if (!Files.isRegularFile(nasm)) {

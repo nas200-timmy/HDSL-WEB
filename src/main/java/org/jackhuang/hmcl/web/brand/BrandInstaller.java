@@ -1069,7 +1069,7 @@ public final class BrandInstaller {
         }
         if (brand == Brand.OCTOP) {
             if (PythonRuntimeManager.isMusl()) {
-                message.accept("musl 系统不运行 glibc 便携包，自动改用源码构建 Octop（使用系统 Python 3.12）");
+                message.accept("musl 系统不运行 glibc 便携包，自动改用源码构建 Octop（使用面板 CPython 3.12 或系统 Python）");
                 installOctopSource(brand, version, brandRoot, target, progress);
             } else {
                 installOctop(brand, version, brandRoot, target, message);
@@ -3348,12 +3348,6 @@ public final class BrandInstaller {
                     + PythonResolver.policy().name().toLowerCase(java.util.Locale.ROOT)
                     + " forbids downloading the shared CPython; install python" + majorMinor
                     + " or set HDSL_PYTHON");
-        }
-        if (PythonRuntimeManager.isMusl()) {
-            throw new BrandException("python_runtime_unavailable: no system Python " + majorMinor
-                    + " found on musl; the shared CPython is glibc-only and cannot run here."
-                    + " Install Python " + majorMinor + " with the system package manager"
-                    + " (Alpine: apk add python3) or set HDSL_PYTHON");
         }
         return ensureSharedPython(message).interpreter();
     }

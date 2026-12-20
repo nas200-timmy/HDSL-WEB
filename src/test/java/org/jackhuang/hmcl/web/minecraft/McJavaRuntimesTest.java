@@ -236,6 +236,34 @@ class McJavaRuntimesTest {
     }
 
     @Test
+    void muslHostsUseAdoptiumAlpineLinuxAndTemurinOnly() {
+        assertEquals("alpine-linux", McJavaRuntimes.platformOs(true));
+        assertEquals("linux", McJavaRuntimes.platformOs(false));
+        assertEquals(java.util.List.of(McJavaRuntimes.Vendor.TEMURIN),
+                McJavaRuntimes.vendorsForHost(true));
+        assertTrue(McJavaRuntimes.vendorsForHost(false).contains(McJavaRuntimes.Vendor.MICROSOFT));
+        assertTrue(McJavaRuntimes.vendorsForHost(false).contains(McJavaRuntimes.Vendor.TEMURIN));
+    }
+
+    @Test
+    void anArchiveWhoseJavaCannotRunIsRejectedAndRemoved(@TempDir Path dir) throws Exception {
+        byte[] pkg = zipJre("#!/bin/sh\nexit 1\n");
+        HttpServer adoptium = fakeAdoptium(pkg, sha256(pkg), "jre.zip");
+        try {
+            String base = "http://127.0.0.1:" + adoptium.getAddress().getPort();
+            McJavaRuntimes runtimes = new McJavaRuntimes(dir.resolve("java"), URI.create(base));
+            McException error = assertThrows(McException.class, () -> runtimes.install(21, null));
+            assertTrue(error.getMessage().contains("cannot run")
+                            || error.getMessage().contains("exited"),
+                    error.getMessage());
+            assertFalse(Files.exists(dir.resolve("java").resolve("21")),
+                    "a runtime that cannot start must not stay installed");
+        } finally {
+            adoptium.stop(0);
+        }
+    }
+
+    @Test
     void refusesOracleDownloadHosts() {
         assertFalse(McJavaRuntimes.isRedistributable(URI.create(
                 "https://download.oracle.com/java/21/latest/jdk-21_linux-x64_bin.tar.gz")));

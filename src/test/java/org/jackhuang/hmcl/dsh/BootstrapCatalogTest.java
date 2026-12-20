@@ -65,8 +65,18 @@ public class BootstrapCatalogTest {
 
         assertNotNull(catalog.python());
         assertNotNull(catalog.python().artifact("linux-x64"));
-        assertTrue(catalog.python().url(catalog.python().artifact("linux-x64"))
-                .startsWith(catalog.python().releaseBase()));
+        assertNotNull(catalog.python().artifact("linux-arm64"));
+        assertNotNull(catalog.python().artifact("linux-x64-musl"));
+        assertNotNull(catalog.python().artifact("linux-arm64-musl"));
+        for (String platform : java.util.List.of(
+                "linux-x64", "linux-arm64", "linux-x64-musl", "linux-arm64-musl")) {
+            BootstrapCatalog.PythonArtifact artifact = catalog.python().artifact(platform);
+            assertTrue(artifact.asset().contains(platform.contains("musl") ? "linux-musl" : "linux-gnu"),
+                    artifact.asset());
+            assertTrue(artifact.sha256().matches("[0-9a-f]{64}"), artifact.asset());
+            assertTrue(artifact.size() > 0, artifact.asset());
+            assertTrue(catalog.python().url(artifact).startsWith(catalog.python().releaseBase()));
+        }
 
         assertNotNull(catalog.toolchain());
         assertNotNull(catalog.toolchain().windows());

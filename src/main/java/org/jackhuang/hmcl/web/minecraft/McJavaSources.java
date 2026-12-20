@@ -144,7 +144,7 @@ public final class McJavaSources {
             return null;
         }
         String mirrorOs = switch (os) {
-            case "linux", "windows", "mac" -> os;
+            case "linux", "windows", "mac", "alpine-linux" -> os;
             default -> null;
         };
         if (mirrorOs == null) {

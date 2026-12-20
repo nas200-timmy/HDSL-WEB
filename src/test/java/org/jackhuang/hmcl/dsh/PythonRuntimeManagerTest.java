@@ -312,13 +312,22 @@ class PythonRuntimeManagerTest {
     }
 
     @Test
-    void muslIsRecognisedAndRefusedRatherThanServedAGlibcArchive() {
+    void muslIsRecognisedAndUsesItsOwnPlatformKey() {
         assertTrue(PythonRuntimeManager.isMusl(path -> path.toString().equals("/etc/alpine-release")));
         assertTrue(PythonRuntimeManager.isMusl(
                 path -> path.toString().equals("/lib/ld-musl-x86_64.so.1")));
         assertTrue(PythonRuntimeManager.isMusl(
                 path -> path.toString().equals("/lib/ld-musl-armhf.so.1")));
         assertFalse(PythonRuntimeManager.isMusl(path -> false));
+
+        String glibc = PythonRuntimeManager.platformTag(false);
+        String musl = PythonRuntimeManager.platformTag(true);
+        if (OperatingSystem.CURRENT_OS == OperatingSystem.LINUX) {
+            assertFalse(glibc.endsWith("-musl"), glibc);
+            assertEquals(glibc + "-musl", musl);
+        } else {
+            assertEquals(glibc, musl, "only Linux carries the musl suffix");
+        }
     }
 
     @Test
