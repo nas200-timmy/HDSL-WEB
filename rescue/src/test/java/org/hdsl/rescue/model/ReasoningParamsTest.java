@@ -107,6 +107,44 @@ class ReasoningParamsTest {
     }
 
     @Test
+    void qwenBehindGenericRelayAlsoGetsDashscopeThinkingFields() {
+        // 中转（非 dashscope 域名）上的 qwen：reasoning_effort 照发，
+        // 同时补 enable_thinking + thinking_budget，否则中转只认扩展字段、
+        // 思考流被静默关掉。
+        JsonObject on = body();
+        ReasoningParams.applyOpenAi(on, "https://relay.example.com/v1", "qwen4-max", "high", null);
+        assertEquals("high", on.get("reasoning_effort").getAsString());
+        assertTrue(on.get("enable_thinking").getAsBoolean());
+        assertEquals(16384, on.get("thinking_budget").getAsInt());
+
+        // 带厂商前缀与小写变体也认得出来
+        JsonObject prefixed = body();
+        ReasoningParams.applyOpenAi(prefixed, "https://relay.example.com/v1", "alibaba/Qwen3-Max", "low", null);
+        assertTrue(prefixed.get("enable_thinking").getAsBoolean());
+        assertEquals(1024, prefixed.get("thinking_budget").getAsInt());
+
+        // off：扩展字段关思考，标准字段按声明补 none
+        JsonObject off = body();
+        ReasoningParams.applyOpenAi(off, "https://relay.example.com/v1", "qwen4-max", "off",
+                new ReasoningMode("effort", true, List.of("none", "low", "high"), 0, 0, "catalog"));
+        assertFalse(off.get("enable_thinking").getAsBoolean());
+        assertEquals("none", off.get("reasoning_effort").getAsString());
+        assertFalse(off.has("thinking_budget"));
+
+        // 非 qwen 模型不受影响：只有标准 reasoning_effort
+        JsonObject other = body();
+        ReasoningParams.applyOpenAi(other, "https://relay.example.com/v1", "gpt-5", "high", null);
+        assertEquals("high", other.get("reasoning_effort").getAsString());
+        assertFalse(other.has("enable_thinking"));
+        assertFalse(other.has("thinking_budget"));
+
+        assertTrue(ReasoningParams.isQwenModel("qwq-32b"));
+        assertTrue(ReasoningParams.isQwenModel("QVQ-max"));
+        assertFalse(ReasoningParams.isQwenModel("deepseek-v4.1-flash"));
+        assertFalse(ReasoningParams.isQwenModel(null));
+    }
+
+    @Test
     void dashscopeUsesEnableThinkingAndBudget() {
         JsonObject on = body();
         ReasoningParams.applyOpenAi(on, "https://dashscope.aliyuncs.com/compatible-mode/v1",

@@ -204,6 +204,15 @@ export interface RescueBootstrap {
   status: RescueStatus;
 }
 
+/// AskUserQuestion 的一道结构化选择题（kimi-code 同款：2-4 个选项，
+/// UI 自动补一个自由输入的「其他」）。
+export interface RescueQuestionItem {
+  question: string;
+  header?: string;
+  options?: { label: string; description?: string }[];
+  multi_select?: boolean;
+}
+
 export interface RescueEvent {
   type: string;
   text?: string;
@@ -255,7 +264,7 @@ export interface RescueEvent {
   planMode?: boolean;
   planContent?: string;
   tasks?: RescueTask[];
-  questions?: { question: string; header?: string; options?: { label: string; description?: string }[]; multi_select?: boolean }[];
+  questions?: RescueQuestionItem[];
   plan?: string;
   options?: { label: string; description?: string }[];
   description?: string;

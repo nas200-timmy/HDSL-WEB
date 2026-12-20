@@ -429,26 +429,165 @@ button.rw-tag:disabled { opacity: 0.4; cursor: default; }
 
 .rw-dock-title { font-size: 12.5px; font-weight: 600; margin-bottom: 6px; }
 
-.rw-question + .rw-question { margin-top: 8px; }
-.rw-question-title { font-size: 12.5px; margin-bottom: 4px; }
+/* ---------------- AskUserQuestion 问答向导（kimi-code 同款） ---------------- */
 
-.rw-question-options { display: flex; flex-wrap: wrap; gap: 6px; }
+.rw-qw { padding: 0; overflow: hidden; }
 
-.rw-option {
+.rw-qw-head {
   display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 1px;
-  padding: 6px 10px;
-  border: 1px solid var(--monet-outline-variant);
-  border-radius: 5px;
-  background: var(--monet-surface);
-  font-size: 12px;
-  text-align: left;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 8px 6px 12px;
+  border-bottom: 1px solid var(--monet-outline-variant);
 }
 
-.rw-option span { color: var(--monet-on-surface-variant); font-size: 11px; }
-.rw-option.selected { border-color: var(--monet-primary); background: var(--monet-primary-container); }
+.rw-qw-progress {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--monet-on-surface-variant);
+  font-variant-numeric: tabular-nums;
+}
+
+.rw-qw-head-spacer { flex: 1; }
+
+.rw-qw-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px 12px;
+}
+
+.rw-qw-title {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--monet-on-surface);
+}
+
+.rw-qw-num {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--monet-primary-container);
+  color: var(--monet-on-primary-container);
+  font-size: 11.5px;
+  align-self: center;
+}
+
+.rw-qw-header {
+  margin-right: 6px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--monet-surface-container-high);
+  color: var(--monet-on-surface-variant);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+.rw-qw-hint { font-size: 11px; color: var(--monet-on-surface-variant); }
+
+.rw-qw-options { display: flex; flex-direction: column; gap: 4px; }
+
+.rw-qw-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 10px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  text-align: left;
+  transition: background 100ms var(--ease), border-color 100ms var(--ease);
+}
+
+.rw-qw-option:hover:not(:disabled) { background: var(--monet-surface-container); }
+.rw-qw-option:disabled { opacity: 0.55; }
+
+.rw-qw-option.selected {
+  border-color: color-mix(in srgb, var(--monet-primary) 55%, var(--monet-outline-variant));
+  background: color-mix(in srgb, var(--monet-primary-container) 55%, transparent);
+}
+
+.rw-qw-option-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.rw-qw-option-text b { font-size: 12.5px; font-weight: 600; color: var(--monet-on-surface); }
+.rw-qw-option-text span { font-size: 11.5px; color: var(--monet-on-surface-variant); }
+
+.rw-qw-key {
+  flex: none;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 4px;
+  border-radius: 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--monet-surface-container-high);
+  color: var(--monet-on-surface-variant);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.rw-qw-option.selected .rw-qw-key {
+  background: var(--monet-primary);
+  color: var(--monet-on-primary);
+}
+
+.rw-qw-custom {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 2px;
+}
+
+.rw-qw-custom-label { flex: none; font-size: 12.5px; font-weight: 600; }
+
+.rw-qw-custom input {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 10px;
+  border: 1px solid var(--monet-outline-variant);
+  border-radius: 6px;
+  background: var(--monet-surface);
+  color: var(--monet-on-surface);
+  font-size: 12.5px;
+  outline: none;
+}
+
+.rw-qw-custom input:focus { border-color: var(--monet-primary); }
+
+.rw-qw-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.rw-qw-esc {
+  margin-left: 4px;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: color-mix(in srgb, currentColor 12%, transparent);
+  font-size: 10.5px;
+  opacity: 0.8;
+}
 
 .rw-plan-preview {
   margin: 0 0 6px;

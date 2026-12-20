@@ -109,6 +109,14 @@ Node/Python/git、网络受限到连不上外网时，只要面板 JVM 还活着
   一律按修改处理；Plan 模式持久化到会话，
   只允许读工具、只读 Bash 和写 `.rescue/plan.md`（**按规范化后的绝对路径判定**，等于 `<workspace>/.rescue/plan.md` 且真实路径一致；`.rescue/plan/../../src/Main.java`、`.rescue/plan-notes.md`、symlink 冒充等一律拒绝），`ExitPlanMode` 会自动读取计划文件提交审批；
   完全自动模式下 `AskUserQuestion` 被拒绝（要求模型自行决定并说明假设）。
+- **结构化提问（`AskUserQuestion`，对齐 kimi-code）**：一次 1-4 题、每题 2-4 个选项
+  （`{label, description}`）、可选 `multi_select`；schema 声明完整条目结构与上下限，执行前校验
+  题干唯一、选项标签唯一且非空，不合法直接报错让模型改参重试。UI 是输入区上方的**问答向导卡片**：
+  「当前进度 n/N」逐题作答，选项带数字键提示（1-4），系统自动补一个自由输入的「其他」（数字键 5），
+  单选点击即进下一题、多选勾选后「下一题/提交」，「上一题」可回改；键盘数字直选、Enter 下一题、
+  Esc 放弃，输入框聚焦时不抢键。结果回给模型的是 JSON `{"answers": {题干: 答案}}`（多选逗号分隔、
+  「其他」为用户原话）；**放弃/回合取消返回空 answers + dismissed note**，模型按上下文自行决策并
+  说明假设，不再把沉默当同意。
 - **工作区边界**：`DefaultToolContext.resolve` 同时校验字面路径**与**解析后的真实路径（二者都必须落在工作区内）：指向工作区外的符号链接在 `Read`/`Write`/`Edit`/`Glob`/`Grep` 全部拒绝。
 - **子 Agent**：`explore`/`plan` 为只读工具集且强制只读模式，`coder` 使用完整本地工具集；
   所有子 Agent 不可递归派生 Agent，并继承父会话工作区、计划模式与权限模式。
@@ -278,7 +286,10 @@ Node/Python/git、网络受限到连不上外网时，只要面板 JVM 还活着
   `reasoningLevel`；切换模型保留挡位（新模型不支持时按声明忽略），压缩摘要请求用 `withoutReasoning()`
   不带思考预算；请求参数与聊天协议同规则：DeepSeek 官方 `reasoning_effort`（none/low/high/max 映射）、
   智谱 `thinking.type`、百炼 `enable_thinking` + `thinking_budget`、其它 OpenAI 兼容 `reasoning_effort`、
-  Anthropic `thinking.budget_tokens` 并抬高 `max_tokens`。
+  Anthropic `thinking.budget_tokens` 并抬高 `max_tokens`。**中转上的 Qwen**：generic 端点按模型名
+  （qwen*/qwq*/qvq*，含厂商前缀）额外补发 `enable_thinking` + `thinking_budget`（关闭时
+  `enable_thinking=false`）——很多中转只认 DashScope 扩展字段、丢弃 `reasoning_effort`，
+  不补发会导致思考流被静默关掉；其它模型不受影响。
 - **附件（对齐聊天页）**：`POST /api/rescue/attachments`（multipart `file`）把上传存到
   `<data>/rescue/attachments`（内容寻址 `<sha256>.<ext>` + 抽取文本 `<sha256>.txt` + `index.json`），
   类型校验、大小上限（图片 20 MB / 其它 50 MB，最多 8 个）、MIME 嗅探、拒绝可执行/SVG/HTML/宏文档、

@@ -23,6 +23,7 @@ import {
   TerminalIcon,
 } from "../components/icons";
 import { TerminalWindow, type TerminalTargetInfo } from "../components/TerminalWindow";
+import { QuestionWizard } from "./QuestionWizard";
 import { AccountsManager } from "../components/AccountsManager";
 import { SnackbarHost } from "../components/Snackbar";
 import { api } from "../api";
@@ -529,7 +530,7 @@ export function RescueWorkbench() {
   const [approvalQueue, setApprovalQueue] = useState<RescueEvent[]>([]);
   const approval = approvalQueue[0] ?? null;
   const [question, setQuestion] = useState<RescueEvent | null>(null);
-  const [answers, setAnswers] = useState<Record<number, string[]>>({});
+  const [questionBusy, setQuestionBusy] = useState(false);
   const [planRequest, setPlanRequest] = useState<RescueEvent | null>(null);
   const [planFeedback, setPlanFeedback] = useState("");
   const [todos, setTodos] = useState<{ title: string; status: string }[]>([]);
@@ -773,7 +774,6 @@ export function RescueWorkbench() {
           break;
         case "question_request":
           setQuestion(event);
-          setAnswers({});
           scrollBottom();
           break;
         case "plan_request":
@@ -1451,21 +1451,19 @@ export function RescueWorkbench() {
   }, [approval, cancelArmed, deleteOpen, diagOpen, draftMode, elevateOpen, renameOpen,
       selectMode, settingsOpen, status?.running, workspaceModal]);
 
-  const submitQuestion = async () => {
+  /// 提交整组答案；空数组 = 放弃（后端给模型 dismissed note，模型自行决策）。
+  const submitQuestion = async (payload: { question: string; answer: string }[]) => {
     const cur = currentRef.current;
-    if (!cur || !question?.id) return;
-    const qs = question.questions ?? [];
-    const payload = qs.map((q, i) => ({
-      question: q.question,
-      answer: (answers[i] ?? []).join(", "),
-    }));
+    if (!cur || !question?.id || questionBusy) return;
+    setQuestionBusy(true);
     try {
       const answeredId = question.id;
       await rescueApi.answerQuestion(cur.id, answeredId, payload);
       setQuestion((prev) => (prev?.id === answeredId ? null : prev));
-      setAnswers({});
     } catch (e) {
       setError(e instanceof Error ? e.message : "提交回答失败");
+    } finally {
+      setQuestionBusy(false);
     }
   };
 
@@ -2353,43 +2351,13 @@ export function RescueWorkbench() {
                 </div>
               )}
               {question && (
-                <div className="rw-dock-card">
-                  <div className="rw-dock-title">需要你的确认</div>
-                  {(question.questions ?? []).map((q, qi) => (
-                    <div key={qi} className="rw-question">
-                      <div className="rw-question-title">
-                        {q.header ? `${q.header} · ` : ""}{q.question}
-                      </div>
-                      <div className="rw-question-options">
-                        {(q.options ?? []).map((opt) => {
-                          const sel = (answers[qi] ?? []).includes(opt.label);
-                          return (
-                            <button
-                              key={opt.label}
-                              className={`rw-option${sel ? " selected" : ""}`}
-                              onClick={() => setAnswers((prev) => {
-                                const cur = prev[qi] ?? [];
-                                return {
-                                  ...prev,
-                                  [qi]: q.multi_select
-                                    ? (sel ? cur.filter((x) => x !== opt.label) : [...cur, opt.label])
-                                    : [opt.label],
-                                };
-                              })}
-                            >
-                              <b>{opt.label}</b>
-                              {opt.description && <span>{opt.description}</span>}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  ))}
-                  <div className="rw-dock-actions">
-                    <button className="btn btn-raised" onClick={() => void submitQuestion()}>提交回答</button>
-                    <button className="btn btn-text" onClick={() => setQuestion(null)}>关闭</button>
-                  </div>
-                </div>
+                <QuestionWizard
+                  questionId={question.id ?? "q"}
+                  questions={question.questions ?? []}
+                  busy={questionBusy}
+                  onSubmit={(payload) => void submitQuestion(payload)}
+                  onDismiss={() => void submitQuestion([])}
+                />
               )}
               {planRequest && (
                 <div className="rw-dock-card plan">

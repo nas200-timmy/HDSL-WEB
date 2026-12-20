@@ -100,12 +100,44 @@ public final class ReasoningParams {
             if (!canDisable) {
                 return;
             }
+            // A Qwen served behind a generic relay (not a dashscope/aliyuncs
+            // host) still speaks the DashScope extension fields; send them so
+            // the relay can turn the thinking stream on/off. The standard
+            // reasoning_effort=none goes along for relays that map it.
+            if (isQwenModel(model)) {
+                body.addProperty("enable_thinking", false);
+            }
             if (allowsEffort(mode, "none")) {
                 body.addProperty("reasoning_effort", "none");
             }
             return;
         }
         body.addProperty("reasoning_effort", mapEffort(mode, normalized));
+        // Qwen behind a generic relay: also send the DashScope extension
+        // fields (enable_thinking + thinking_budget) — many relays only look
+        // at those and drop reasoning_effort, which silently disables the
+        // visible thinking stream. Unknown fields are ignored by other
+        // OpenAI-compatible servers, so this is additive, not a replacement.
+        if (isQwenModel(model)) {
+            body.addProperty("enable_thinking", true);
+            body.addProperty("thinking_budget", budgetFor(normalized, mode));
+        }
+    }
+
+    /// Whether a model id looks like a Qwen-family model (qwen3/qwen4/qwq/qvq,
+    /// any casing, optional vendor prefix like `alibaba/qwen-max`). Used to add
+    /// DashScope thinking extension fields on generic OpenAI-compatible relays.
+    static boolean isQwenModel(@Nullable String model) {
+        if (model == null) {
+            return false;
+        }
+        String value = model.toLowerCase(Locale.ROOT);
+        int slash = value.lastIndexOf('/');
+        if (slash >= 0) {
+            value = value.substring(slash + 1);
+        }
+        return value.startsWith("qwen") || value.startsWith("qwq") || value.startsWith("qvq")
+                || value.contains("-qwen") || value.contains("qwen3") || value.contains("qwen4");
     }
 
     /// Applies the thinking level to an Anthropic Messages request body and

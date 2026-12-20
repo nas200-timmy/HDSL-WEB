@@ -10,6 +10,7 @@
 package org.hdsl.rescue.tool;
 
 import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import org.hdsl.rescue.core.Message;
 import org.hdsl.rescue.core.SessionRuntime;
@@ -33,6 +34,11 @@ public final class RuntimeTools {
 
     private RuntimeTools() {
     }
+
+    /// JSON for tool results / quoted error fragments (no HTML escaping so
+    /// Chinese text and quotes stay readable in the transcript).
+    private static final com.google.gson.Gson GSON =
+            new com.google.gson.GsonBuilder().disableHtmlEscaping().create();
 
     private static SessionRuntime runtime(ToolContext ctx) throws ToolException {
         SessionRuntime rt = ctx.runtime();
@@ -210,17 +216,50 @@ public final class RuntimeTools {
 
         @Override
         public String description() {
-            return "Ask the user 1-4 structured multiple-choice questions during execution. Each question has "
-                    + "question, header, options [{label, description}], optional multi_select. Only use when the answer "
-                    + "genuinely changes your next action and cannot be inferred from code/config/context; do not use for "
-                    + "trivial choices or to ask for plan approval in plan mode (use ExitPlanMode). Unavailable in full-auto "
-                    + "permission mode: decide from context and state the assumption in your final reply.";
+            return "Ask the user 1-4 structured multiple-choice questions during execution: collect preferences, "
+                    + "resolve ambiguous instructions, or let the user decide between implementation approaches. "
+                    + "Each question has question (specific, ends with '?'), header (short tag, max 12 chars), "
+                    + "2-4 options [{label (1-5 words), description}] and optional multi_select. Do NOT add an "
+                    + "'Other' option — the UI adds a free-text one automatically. Question texts must be unique "
+                    + "across the call and option labels unique within each question. Group related questions "
+                    + "into one call; list a recommended option first. Only use when the answer genuinely changes "
+                    + "your next action and cannot be inferred from code/config/context — overusing it interrupts "
+                    + "the user; never use it for trivial choices or plan approval in plan mode (use ExitPlanMode). "
+                    + "The result is JSON {\"answers\": {question text: chosen label(s)}}; multi_select answers are "
+                    + "comma-separated labels, and a free-text 'Other' answer is the user's own words. If answers "
+                    + "is empty with a dismissal note, the user chose not to answer: decide from context, state "
+                    + "the assumption, and do not re-ask. Unavailable in full-auto permission mode.";
         }
 
         @Override
         public JsonObject parametersSchema() {
+            JsonObject optionProps = new JsonObject();
+            optionProps.add("label", ToolSupport.prop("string",
+                    "Concise display text (1-5 words). If recommended, append '(Recommended)'."));
+            optionProps.add("description", ToolSupport.prop("string",
+                    "Brief explanation of trade-offs or implications."));
+            JsonObject option = ToolSupport.objectSchema(optionProps, "label");
+
+            JsonObject options = ToolSupport.prop("array",
+                    "2-4 meaningful, distinct options. Do NOT include an 'Other' option — the UI adds one automatically.");
+            options.addProperty("minItems", 2);
+            options.addProperty("maxItems", 4);
+            options.add("items", option);
+
+            JsonObject questionProps = new JsonObject();
+            questionProps.add("question", ToolSupport.prop("string", "A specific, actionable question. End with '?'."));
+            questionProps.add("header", ToolSupport.prop("string", "Short category tag (max 12 chars, e.g. 'Auth', 'Style')."));
+            questionProps.add("options", options);
+            questionProps.add("multi_select", ToolSupport.prop("boolean", "Whether the user can select multiple options."));
+            JsonObject question = ToolSupport.objectSchema(questionProps, "question", "options");
+
+            JsonObject questions = ToolSupport.prop("array", "The questions to ask the user (1-4 questions).");
+            questions.addProperty("minItems", 1);
+            questions.addProperty("maxItems", 4);
+            questions.add("items", question);
+
             JsonObject props = new JsonObject();
-            props.add("questions", ToolSupport.prop("array", "Questions to ask the user"));
+            props.add("questions", questions);
             return ToolSupport.objectSchema(props, "questions");
         }
 
@@ -232,21 +271,96 @@ public final class RuntimeTools {
         @Override
         public String execute(JsonObject args, ToolContext ctx) throws Exception {
             SessionRuntime rt = runtime(ctx);
-            Object q = args.get("questions");
-            if (q == null || !((com.google.gson.JsonElement) q).isJsonArray()) {
+            JsonElement q = args.get("questions");
+            if (q == null || !q.isJsonArray()) {
                 throw new ToolException("questions array is required");
+            }
+            JsonArray questions = q.getAsJsonArray();
+            String invalid = validateQuestions(questions);
+            if (invalid != null) {
+                throw new ToolException(invalid);
             }
             String id = "q-" + UUID.randomUUID().toString().substring(0, 8);
             JsonObject payload = new JsonObject();
             payload.addProperty("id", id);
-            payload.add("questions", ((com.google.gson.JsonElement) q).deepCopy());
+            payload.add("questions", questions.deepCopy());
             var future = rt.questions().await(id, payload);
             JsonObject askEvent = payload.deepCopy();
             askEvent.addProperty("type", "question_request");
             askEvent.addProperty("id", id);
             rt.emit(askEvent);
             JsonArray answers = future.get();
-            return "用户回答: " + answers;
+
+            // Kimi-style result: {"answers": {question text: answer string}}.
+            // An empty array (dismissed / cancelled turn) becomes an explicit
+            // dismissal note so the model decides from context instead of
+            // treating silence as agreement.
+            JsonObject byQuestion = new JsonObject();
+            for (JsonElement el : answers) {
+                if (!el.isJsonObject()) {
+                    continue;
+                }
+                JsonObject entry = el.getAsJsonObject();
+                String text = ToolSupport.str(entry, "question");
+                String answer = ToolSupport.str(entry, "answer");
+                if (text != null && answer != null && !answer.isBlank()) {
+                    byQuestion.addProperty(text, answer);
+                }
+            }
+            JsonObject result = new JsonObject();
+            result.add("answers", byQuestion);
+            if (byQuestion.size() == 0) {
+                result.addProperty("note", "User dismissed the question without answering. Decide based on "
+                        + "context and do not re-ask the same question.");
+            }
+            return GSON.toJson(result);
+        }
+
+        /// Structural validation mirroring kimi-code's AskUserQuestion schema:
+        /// 1-4 questions, unique question texts, 2-4 options with unique
+        /// non-blank labels per question. Returns an actionable error or null.
+        static @Nullable String validateQuestions(JsonArray questions) {
+            if (questions.size() < 1 || questions.size() > 4) {
+                return "questions must contain 1-4 questions (got " + questions.size() + ")";
+            }
+            java.util.Set<String> texts = new java.util.HashSet<>();
+            for (JsonElement el : questions) {
+                if (!el.isJsonObject()) {
+                    return "each question must be an object with question/options";
+                }
+                JsonObject question = el.getAsJsonObject();
+                String text = ToolSupport.str(question, "question");
+                if (text == null || text.isBlank()) {
+                    return "each question needs a non-blank 'question' text ending with '?'";
+                }
+                if (!texts.add(text)) {
+                    return "duplicate question text " + GSON.toJson(text)
+                            + "; question texts must be unique — rephrase and call again";
+                }
+                JsonElement opts = question.get("options");
+                if (opts == null || !opts.isJsonArray()) {
+                    return "question " + GSON.toJson(text) + " needs an options array";
+                }
+                JsonArray options = opts.getAsJsonArray();
+                if (options.size() < 2 || options.size() > 4) {
+                    return "question " + GSON.toJson(text) + " needs 2-4 options (got "
+                            + options.size() + "); do not add an 'Other' option, the UI adds one";
+                }
+                java.util.Set<String> labels = new java.util.HashSet<>();
+                for (JsonElement optEl : options) {
+                    String label = optEl.isJsonObject() ? ToolSupport.str(optEl.getAsJsonObject(), "label") : null;
+                    if (label == null || label.isBlank()) {
+                        return "each option in question " + GSON.toJson(text)
+                                + " needs a non-blank 'label'";
+                    }
+                    if (!labels.add(label)) {
+                        return "duplicate option label " + GSON.toJson(label)
+                                + " in question " + GSON.toJson(text)
+                                + "; labels must be unique — rephrase and call again";
+                    }
+                }
+            }
+            return null;
         }
     }
 
