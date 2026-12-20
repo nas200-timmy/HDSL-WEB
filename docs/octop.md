@@ -141,6 +141,9 @@ Octop 的管理员账号是它自己的一层，和面板账号无关。面板�
   宿主**不要**设 `NODE_ENV=production`（或给 `npm ci` 加 `--include=dev`），否则 `typescript` 不在。
 - **进度与停止**：面板显示阶段（下载 → 解包写盘 → 编译 → `uv sync`）、速度与逐包日志；
   「停止」会杀掉构建起的进程树并中断下载，半成品由启动时的对账清理。
+- **musl（Alpine）跳过两个依赖**：`playwright` 与 `sqlite-vec` 只发布 glibc 轮子且没有 sdist，
+  `uv sync` 会因为它们整体失败。musl 上这两个包不安装（`--no-install-package`），
+  其余功能正常；浏览器页会如实显示 `playwright not installed`，向量存储不可用。
 
 ### 半安装与自动修复
 

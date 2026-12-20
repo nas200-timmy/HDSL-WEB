@@ -2649,10 +2649,27 @@ public final class BrandInstaller {
             pythonEnv.put("PYTHON", pythonInterpreter.toString());
             UvWatcher uvProgress = new UvWatcher(message, brandRoot,
                     target.resolve(".venv"), brandRoot.resolve("cache/uv/archive-v0"));
+            // Two locked packages publish glibc-only wheels (manylinux / macOS /
+            // Windows) and no sdist, so uv refuses the whole sync on musl:
+            // - playwright: imported lazily, only the browser pages need it;
+            // - sqlite-vec: a dependency of langgraph-checkpoint-sqlite, whose
+            //   checkpoint classes never import the vector store path.
+            // Skipping them keeps the rest of Octop installable; the browser
+            // page then reports "playwright not installed" instead of the
+            // install failing.
+            List<String> sync = new ArrayList<>(List.of(uv.toString(), "sync", "--frozen",
+                    "--no-dev", "--python", pythonInterpreter.toString()));
+            if (PythonRuntimeManager.isMusl()) {
+                for (String excluded : List.of("playwright", "sqlite-vec")) {
+                    sync.add("--no-install-package");
+                    sync.add(excluded);
+                }
+                message.accept("musl 缺少 Playwright 与 sqlite-vec 的轮子，跳过这两个依赖"
+                        + "（浏览器/向量存储不可用，其余功能正常）");
+            }
             try (uvProgress) {
-                runChecked(List.of(uv.toString(), "sync", "--frozen", "--no-dev",
-                                "--python", pythonInterpreter.toString()),
-                        target, pythonEnv, log, uvProgress, "installing the Python environment");
+                runChecked(sync, target, pythonEnv, log, uvProgress,
+                        "installing the Python environment");
             }
         });
 
