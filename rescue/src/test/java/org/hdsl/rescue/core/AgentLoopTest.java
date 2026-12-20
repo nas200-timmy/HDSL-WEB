@@ -72,6 +72,7 @@ class AgentLoopTest {
         final List<String> tools = new ArrayList<>();
         final List<String> rejected = new ArrayList<>();
         final List<String> approvals = new ArrayList<>();
+        final List<Long> stepInputs = new ArrayList<>();
         final AtomicBoolean finished = new AtomicBoolean();
         java.util.function.Consumer<Approval> onApproval;
 
@@ -83,6 +84,13 @@ class AgentLoopTest {
         @Override
         public void thinkingText(String delta) {
             thinking.add(delta);
+        }
+
+        @Override
+        public void stepUsage(Long inputTokens, Long outputTokens) {
+            if (inputTokens != null) {
+                stepInputs.add(inputTokens);
+            }
         }
 
         @Override
@@ -142,6 +150,25 @@ class AgentLoopTest {
         assertEquals(2, history.size());
         assertEquals(Message.Role.ASSISTANT, history.get(1).role());
         assertTrue(events.finished.get());
+    }
+
+    /// Every model step reports its billed usage, including the intermediate
+    /// tool rounds — the context meter must move during a long turn, not only
+    /// when the whole turn ends.
+    @Test
+    void usageIsReportedOncePerModelStep() throws IOException {
+        Files.writeString(workspace.resolve("note.txt"), "面板状态正常");
+        FakeClient client = new FakeClient();
+        client.script.add(List.of(new ToolCall("c1", "Read", "{\"path\":\"note.txt\"}")));
+        client.script.add(List.of());
+        RecordingEvents events = new RecordingEvents();
+        List<Message> history = new ArrayList<>(List.of(Message.user("看下 note.txt")));
+
+        loop(PermissionMode.ASK, new ApprovalBroker()).runTurn(history, conn(), events, client);
+
+        assertEquals(2, client.calls);
+        assertEquals(List.of(10L, 10L), events.stepInputs,
+                "one usage report per model step, in order");
     }
 
     @Test

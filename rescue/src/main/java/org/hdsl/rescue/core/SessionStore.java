@@ -134,12 +134,24 @@ public final class SessionStore {
     /// (used after compaction/undo so reloads see the trimmed history). What a
     /// compaction drops belongs in the archive ([appendArchive]), not here.
     public synchronized void rewrite(String sessionId, JsonObject meta, List<Message> messages) throws IOException {
+        rewriteWithUsage(sessionId, meta, messages, null);
+    }
+
+    /// The same rewrite, optionally recording a `usage` baseline line right
+    /// after the meta line: the session's cumulative billed totals must survive
+    /// the file rewrite (compaction), and the live context can be recorded or
+    /// reset (`contextInput` absent = reset).
+    public synchronized void rewriteWithUsage(String sessionId, JsonObject meta, List<Message> messages,
+                                              @Nullable JsonObject usageBaseline) throws IOException {
         Files.createDirectories(root);
         StringBuilder sb = new StringBuilder();
         JsonObject m = meta == null ? new JsonObject() : meta;
         m.addProperty("type", "meta");
         m.addProperty("id", sessionId);
         sb.append(GSON.toJson(m)).append('\n');
+        if (usageBaseline != null) {
+            sb.append(GSON.toJson(usageBaseline)).append('\n');
+        }
         for (Message message : messages) {
             sb.append(GSON.toJson(messageToJson(message))).append('\n');
         }
@@ -222,6 +234,55 @@ public final class SessionStore {
             }
         }
         return on;
+    }
+
+    /// The session's cumulative billed usage, summed from the persisted `usage`
+    /// lines: each model step appends `{type:"usage", input, output}`, and a
+    /// baseline line (`{baseline:true, totalInput, totalOutput}`) replaces the
+    /// running totals after a file rewrite (compaction) so earlier steps are
+    /// not lost.
+    ///
+    /// @return `{inputTokens, outputTokens}`; zeros when nothing was recorded
+    public long[] usageTotals(String sessionId) throws IOException {
+        long input = 0;
+        long output = 0;
+        for (JsonObject line : readAll(sessionId)) {
+            if (!line.has("type") || !"usage".equals(line.get("type").getAsString())) {
+                continue;
+            }
+            if (line.has("baseline") && line.get("baseline").getAsBoolean()) {
+                input = longField(line, "totalInput");
+                output = longField(line, "totalOutput");
+                continue;
+            }
+            input += longField(line, "input");
+            output += longField(line, "output");
+        }
+        return new long[]{input, output};
+    }
+
+    /// The most recent persisted context usage: `{input, output}` of the last
+    /// model step (the live context size), or of the baseline's saved context
+    /// after a rewrite; null when the live context was reset (compaction/undo).
+    public @Nullable long[] lastUsage(String sessionId) throws IOException {
+        long[] last = null;
+        for (JsonObject line : readAll(sessionId)) {
+            if (!line.has("type") || !"usage".equals(line.get("type").getAsString())) {
+                continue;
+            }
+            if (line.has("baseline") && line.get("baseline").getAsBoolean()) {
+                last = line.has("contextInput")
+                        ? new long[]{longField(line, "contextInput"), longField(line, "contextOutput")}
+                        : null;
+                continue;
+            }
+            last = new long[]{longField(line, "input"), longField(line, "output")};
+        }
+        return last;
+    }
+
+    private static long longField(JsonObject o, String key) {
+        return o.has(key) && o.get(key).isJsonPrimitive() ? o.get(key).getAsLong() : 0L;
     }
 
     /// Replays the whole conversation of a session.

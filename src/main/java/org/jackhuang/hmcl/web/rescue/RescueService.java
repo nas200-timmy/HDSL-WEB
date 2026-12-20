@@ -324,8 +324,18 @@ public final class RescueService {
         volatile Path workspace;
         volatile boolean titleAuto;
         volatile int contextWindow;
+        /// Where [contextWindow] came from (manual / probe / vendor / builtin /
+        /// catalog / table), shown as「上限来源」in the context popup.
+        volatile String contextSource = "";
         volatile long lastInputTokens;
         volatile long lastOutputTokens;
+        /// Cumulative billed usage over the whole session (persisted as `usage`
+        /// lines in the JSONL, summed back on open).
+        volatile long sessionInputTokens;
+        volatile long sessionOutputTokens;
+        /// System prompt + tool declarations token estimate, computed when the
+        /// turn's registry is built; 0 until then.
+        volatile long contextSystemTokens;
         volatile PermissionMode mode;
         volatile PermissionGate activeGate;
         // Last runtime-context snapshot rendered into the history, so a change
@@ -441,21 +451,30 @@ public final class RescueService {
         return resolveContextWindow(chatStore, connection, connectionId);
     }
 
+    /// The window plus where it came from (for the context popup's「上限来源」).
+    record ResolvedContext(int maxContext, String source) {
+    }
+
     /// The store-taking form, testable without a full service.
     static int resolveContextWindow(@Nullable org.jackhuang.hmcl.web.chat.ChatStore chatStore,
                                     ModelConnection connection, @Nullable String connectionId) {
+        return resolveContext(chatStore, connection, connectionId).maxContext();
+    }
+
+    static ResolvedContext resolveContext(@Nullable org.jackhuang.hmcl.web.chat.ChatStore chatStore,
+                                          ModelConnection connection, @Nullable String connectionId) {
         String model = connection.model();
         String protocol = connection.isAnthropic() ? "anthropic-messages" : "openai-completions";
         try {
             var caps = org.jackhuang.hmcl.web.chat.ChatCapabilities.resolve(
                     chatStore, accountNameOf(connectionId), model, protocol);
             if (caps.maxContext() > 0 && !"unknown".equals(caps.source())) {
-                return caps.maxContext();
+                return new ResolvedContext(caps.maxContext(), caps.source());
             }
         } catch (Exception ignored) {
         }
         int ctx = org.jackhuang.hmcl.dsh.ModelContexts.contextOf(model);
-        return ctx > 0 ? ctx : org.jackhuang.hmcl.dsh.ModelContexts.FALLBACK;
+        return new ResolvedContext(ctx > 0 ? ctx : org.jackhuang.hmcl.dsh.ModelContexts.FALLBACK, "table");
     }
 
     /// The account key a rescue connection id names (`account:<key>`), or null
@@ -475,10 +494,20 @@ public final class RescueService {
     /// compact against a window we have exceeded: fall back to the known-model
     /// table, and at minimum to the tokens actually used.
     private int effectiveContextWindow(RescueSession session) {
-        int window = effectiveWindow(resolveContextWindow(session.connection, session.connectionId),
+        ResolvedContext resolved = resolveContext(chatStore, session.connection, session.connectionId);
+        int window = effectiveWindow(resolved.maxContext(),
                 session.lastInputTokens, session.connection.model());
         session.contextWindow = window;
+        session.contextSource = resolved.source();
         return window;
+    }
+
+    /// Sets the session's window and source from a freshly resolved connection.
+    private void refreshContextWindow(RescueSession session, ModelConnection connection,
+                                      @Nullable String connectionId) {
+        ResolvedContext resolved = resolveContext(chatStore, connection, connectionId);
+        session.contextWindow = resolved.maxContext();
+        session.contextSource = resolved.source();
     }
 
     /// The pure part of [effectiveContextWindow]: a window that was already
@@ -496,37 +525,103 @@ public final class RescueService {
 
     /// Rough token estimate for the current history (mixed zh/en ~3 chars/token,
     /// images charged ~1000 tokens each, tool payloads included).
-    private long estimateTokens(RescueSession session) {
-        long chars = 0;
-        long media = 0;
-        for (Message m : session.history) {
-            if (m.content() != null) chars += m.content().length();
-            for (ToolCall c : m.calls()) {
-                if (c.argumentsJson() != null) chars += c.argumentsJson().length();
+    ///
+    /// Split into the same three buckets the chat page's context popup shows
+    /// (`ChatContextBudget`): system prompt + tool declarations, history
+    /// messages (user / assistant / tool results), and attachments (extracted
+    /// text + images). `history` excludes attachment text, which is counted
+    /// under `attachments`; the sum is the same total.
+    record ContextEstimate(long system, long history, long attachments, int images) {
+        long total() {
+            return system + history + attachments;
+        }
+    }
+
+    private static long tokensOf(long chars) {
+        return chars <= 0 ? 0 : chars / 3;
+    }
+
+    /// The pure composition estimate, testable without a session.
+    static ContextEstimate estimateContext(@Nullable String systemPrompt,
+                                           List<org.hdsl.rescue.core.Tool> tools,
+                                           List<Message> history) {
+        long systemChars = systemPrompt == null ? 0 : systemPrompt.length();
+        if (tools != null) {
+            for (var tool : tools) {
+                systemChars += tool.name().length() + tool.description().length()
+                        + (tool.parametersSchema() == null ? 0
+                                : tool.parametersSchema().toString().length());
             }
-            // Extracted text of document/text attachments counts as text; an
-            // attachment whose text was not hydrated yet is estimated from its
-            // size so a huge PDF still moves the meter.
+        }
+        long historyChars = 0;
+        long attachmentChars = 0;
+        int images = 0;
+        for (Message m : history) {
+            if (m.content() != null) historyChars += m.content().length();
+            for (ToolCall c : m.calls()) {
+                if (c.argumentsJson() != null) historyChars += c.argumentsJson().length();
+            }
             for (Message.Attachment a : m.attachments()) {
-                if (a.text() != null) {
-                    chars += a.text().length();
+                if ("image".equals(a.kind())) {
+                    images++;
                 } else if ("document".equals(a.kind()) || "text".equals(a.kind())) {
-                    chars += Math.min(a.size(), 400_000);
+                    attachmentChars += a.text() != null ? a.text().length()
+                            : Math.min(a.size(), 400_000);
                 }
             }
-            if (m.images() != null) media += m.images().size() * 1000L;
+            if (m.images() != null) images += m.images().size();
         }
-        long est = chars / 3 + media;
+        return new ContextEstimate(tokensOf(systemChars), tokensOf(historyChars),
+                tokensOf(attachmentChars) + images * 1000L, images);
+    }
+
+    private long estimateTokens(RescueSession session) {
+        ContextEstimate est = estimateContext(SYSTEM_PROMPT, null, session.history);
+        long system = session.contextSystemTokens > 0 ? session.contextSystemTokens : est.system();
+        long total = system + est.history() + est.attachments();
         // Provider-reported input tokens are a stronger lower bound when available.
-        return Math.max(est, session.lastInputTokens);
+        return Math.max(total, session.lastInputTokens);
+    }
+
+    /// The `usage` baseline line written after a session-file rewrite so the
+    /// cumulative billed totals (and optionally the live context size) are not
+    /// lost when the old `usage` lines are replaced. `includeContext=false`
+    /// resets the live context (after compaction the next request is smaller).
+    private static JsonObject usageBaseline(RescueSession session, boolean includeContext) {
+        JsonObject b = new JsonObject();
+        b.addProperty("type", "usage");
+        b.addProperty("baseline", true);
+        b.addProperty("totalInput", session.sessionInputTokens);
+        b.addProperty("totalOutput", session.sessionOutputTokens);
+        if (includeContext && session.lastInputTokens > 0) {
+            b.addProperty("contextInput", session.lastInputTokens);
+            b.addProperty("contextOutput", session.lastOutputTokens);
+        }
+        return b;
     }
 
     private void fillContextInfo(JsonObject o, RescueSession session) {
         int window = effectiveContextWindow(session);
+        ContextEstimate composition = estimateContext(SYSTEM_PROMPT, null, session.history);
         long used = estimateTokens(session);
         o.addProperty("contextWindow", window);
         o.addProperty("contextTokens", used);
         o.addProperty("contextPercent", window <= 0 ? 0 : Math.min(100, (used * 100.0) / window));
+        o.addProperty("contextSource", session.contextSource == null ? "" : session.contextSource);
+        JsonObject ctx = new JsonObject();
+        ctx.addProperty("system", session.contextSystemTokens > 0 ? session.contextSystemTokens : composition.system());
+        ctx.addProperty("history", composition.history());
+        ctx.addProperty("attachments", composition.attachments());
+        if (composition.images() > 0) ctx.addProperty("images", composition.images());
+        ctx.addProperty("max", window);
+        ctx.addProperty("source", session.contextSource == null ? "" : session.contextSource);
+        // `contextBreakdown`, not `context`: an approval event already uses
+        // `context` for the command/workspace block.
+        o.add("contextBreakdown", ctx);
+        o.addProperty("sessionInputTokens", session.sessionInputTokens);
+        o.addProperty("sessionOutputTokens", session.sessionOutputTokens);
+        o.addProperty("contextEstimated", used > session.lastInputTokens);
+        if (session.lastOutputTokens > 0) o.addProperty("lastOutputTokens", session.lastOutputTokens);
     }
 
     /// Creates a session and returns its bootstrap record.
@@ -569,7 +664,7 @@ public final class RescueService {
             session.workspace = ws;
             session.titleAuto = auto;
             session.reasoningLevel = level;
-            session.contextWindow = resolveContextWindow(connection, connectionId);
+            refreshContextWindow(session, connection, connectionId);
             installTaskListener(session);
             sessions.put(id, session);
             return sessionBootstrap(session);
@@ -793,7 +888,15 @@ public final class RescueService {
             String wsMeta = meta.has("workspace") ? meta.get("workspace").getAsString() : null;
             session.workspace = resolveWorkspacePath(wsMeta);
             session.titleAuto = "新会话".equals(title) || "rescue".equals(title);
-            session.contextWindow = resolveContextWindow(connection, connectionId);
+            refreshContextWindow(session, connection, connectionId);
+            long[] totals = store.usageTotals(id);
+            session.sessionInputTokens = totals[0];
+            session.sessionOutputTokens = totals[1];
+            long[] lastUsage = store.lastUsage(id);
+            if (lastUsage != null) {
+                session.lastInputTokens = lastUsage[0];
+                session.lastOutputTokens = lastUsage[1];
+            }
             Boolean savedPlan = store.lastPlanMode(id);
             if (savedPlan != null) {
                 session.runtime.setPlanMode(savedPlan);
@@ -809,7 +912,8 @@ public final class RescueService {
                         metaFix.addProperty("permissionMode", session.permissionModeId);
                         if (session.connectionId != null) metaFix.addProperty("connectionId", session.connectionId);
                         if (session.workspace != null) metaFix.addProperty("workspace", session.workspace.toString());
-                        store.rewrite(id, metaFix, session.history);
+                        store.rewriteWithUsage(id, metaFix, session.history,
+                                usageBaseline(session, true));
                     }
                 } catch (IOException ignored) {
                 }
@@ -1032,7 +1136,8 @@ public final class RescueService {
                         metaFix.addProperty("permissionMode", session.mode.id());
                         if (session.connectionId != null) metaFix.addProperty("connectionId", session.connectionId);
                         if (session.workspace != null) metaFix.addProperty("workspace", session.workspace.toString());
-                        store.rewrite(session.id, metaFix, session.history);
+                        store.rewriteWithUsage(session.id, metaFix, session.history,
+                                usageBaseline(session, true));
                     }
                 } catch (IOException ignored) {
                 }
@@ -1083,6 +1188,9 @@ public final class RescueService {
                 registry.register(tool);
             }
             registry = withAgentDrop(registry);
+            // System prompt + tool declarations are part of every request; keep
+            // their size for the context popup's break-down.
+            session.contextSystemTokens = estimateContext(SYSTEM_PROMPT, registry.all(), List.of()).system();
             Path ws = session.workspace == null ? workspace : session.workspace;
             PermissionGate gate = new PermissionGate(session.mode, session::activeScopes,
                     panelJarPath, ProcessHandle.current().pid(), ws, uidIsolationBroken());
@@ -1179,8 +1287,9 @@ public final class RescueService {
         next = next.withReasoningLevel(session.reasoningLevel);
         session.connection = next;
         session.connectionId = cid;
-        session.contextWindow = resolveContextWindow(next, cid);
+        refreshContextWindow(session, next, cid);
         session.lastInputTokens = 0;
+        session.lastOutputTokens = 0;
         JsonObject ev = event("model_changed", "model", next.model());
         ev.addProperty("connectionId", cid);
         fillContextInfo(ev, session);
@@ -2122,12 +2231,43 @@ public final class RescueService {
         }
 
         @Override
+        public void stepUsage(@Nullable Long inputTokens, @Nullable Long outputTokens) {
+            // Each model step's billed usage: update the live context size and
+            // the session totals, persist the step line, and broadcast so the
+            // context meter moves during tool rounds too (not only at the end).
+            if (inputTokens != null) {
+                session.lastInputTokens = inputTokens;
+                session.sessionInputTokens += inputTokens;
+            }
+            if (outputTokens != null) {
+                session.lastOutputTokens = outputTokens;
+                session.sessionOutputTokens += outputTokens;
+            }
+            JsonObject line = new JsonObject();
+            line.addProperty("type", "usage");
+            if (inputTokens != null) line.addProperty("input", inputTokens);
+            if (outputTokens != null) line.addProperty("output", outputTokens);
+            try {
+                store.append(session.id, line);
+            } catch (IOException ignored) {
+            }
+            JsonObject o = event("context_usage", "kind", "step");
+            if (inputTokens != null) o.addProperty("inputTokens", inputTokens);
+            if (outputTokens != null) o.addProperty("outputTokens", outputTokens);
+            fillContextInfo(o, session);
+            broadcast(session, o);
+        }
+
+        @Override
         public void turnFinished(@Nullable Long inputTokens, @Nullable Long outputTokens,
                                  String stopReason) {
             // The final assistant message is committed to history before
             // turnFinished is emitted; clear the snapshot-only partial text.
             session.clearLiveStep();
             JsonObject o = event("turn_finished", "reason", stopReason);
+            // stepUsage already recorded and accumulated the step's usage; only
+            // mirror it here (a path that never called stepUsage still lands the
+            // latest numbers, without double-counting the session totals).
             if (inputTokens != null) {
                 session.lastInputTokens = inputTokens;
                 o.addProperty("inputTokens", inputTokens);
@@ -2483,10 +2623,15 @@ public final class RescueService {
             meta.addProperty("permissionMode", session.mode.id());
             if (session.connectionId != null) meta.addProperty("connectionId", session.connectionId);
             if (session.workspace != null) meta.addProperty("workspace", session.workspace.toString());
-            store.rewrite(idOf(session), meta, kept);
+            // The compacted history is smaller than what the last model step
+            // saw: reset the live context (the next step reports the real size)
+            // while keeping the cumulative billed totals in the baseline line.
+            store.rewriteWithUsage(idOf(session), meta, kept, usageBaseline(session, false));
         } catch (IOException e) {
             LOG.warning("Could not rewrite compacted session " + session.id + ": " + e.getMessage());
         }
+        session.lastInputTokens = 0;
+        session.lastOutputTokens = 0;
         LOG.info("Compacted rescue session " + session.id + ": " + snapshot.size() + " -> " + kept.size()
                 + " messages, archived " + archived + " for RecallContext");
         fillContextInfo(ev, session);

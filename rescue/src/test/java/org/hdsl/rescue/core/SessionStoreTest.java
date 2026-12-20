@@ -201,4 +201,83 @@ class SessionStoreTest {
         assertEquals(1, loaded.images().size());
         assertTrue(loaded.attachments().isEmpty());
     }
+
+    /// Each model step appends a `usage` line; the cumulative totals sum them
+    /// and the last one is the live context size.
+    @Test
+    void usageLinesAccumulateAndTheLastOneIsTheLiveContext() throws Exception {
+        SessionStore store = new SessionStore(dir);
+        String id = store.create("t", "m", "ask");
+        com.google.gson.JsonObject first = new com.google.gson.JsonObject();
+        first.addProperty("type", "usage");
+        first.addProperty("input", 1000);
+        first.addProperty("output", 200);
+        store.append(id, first);
+        com.google.gson.JsonObject second = new com.google.gson.JsonObject();
+        second.addProperty("type", "usage");
+        second.addProperty("input", 1500);
+        second.addProperty("output", 300);
+        store.append(id, second);
+
+        long[] totals = store.usageTotals(id);
+        assertEquals(2500, totals[0]);
+        assertEquals(500, totals[1]);
+        long[] last = store.lastUsage(id);
+        assertNotNull(last);
+        assertEquals(1500, last[0]);
+        assertEquals(300, last[1]);
+    }
+
+    /// After a rewrite (compaction) a baseline line keeps the cumulative totals
+    /// while the live context is reset or restored as requested.
+    @Test
+    void rewriteWithUsageBaselineKeepsTotalsAndResetsOrRestoresContext() throws Exception {
+        SessionStore store = new SessionStore(dir);
+        String id = store.create("t", "m", "ask");
+        com.google.gson.JsonObject earlier = new com.google.gson.JsonObject();
+        earlier.addProperty("type", "usage");
+        earlier.addProperty("input", 9000);
+        earlier.addProperty("output", 1000);
+        store.append(id, earlier);
+
+        com.google.gson.JsonObject baseline = new com.google.gson.JsonObject();
+        baseline.addProperty("type", "usage");
+        baseline.addProperty("baseline", true);
+        baseline.addProperty("totalInput", 9000);
+        baseline.addProperty("totalOutput", 1000);
+        // contextInput/contextOutput absent: the live context was reset.
+        store.rewriteWithUsage(id, store.meta(id), List.of(Message.user("摘要")), baseline);
+
+        long[] totals = store.usageTotals(id);
+        assertEquals(9000, totals[0]);
+        assertEquals(1000, totals[1]);
+        assertNull(store.lastUsage(id), "compaction resets the live context");
+
+        // A later step adds on top of the baseline.
+        com.google.gson.JsonObject next = new com.google.gson.JsonObject();
+        next.addProperty("type", "usage");
+        next.addProperty("input", 400);
+        next.addProperty("output", 100);
+        store.append(id, next);
+        long[] after = store.usageTotals(id);
+        assertEquals(9400, after[0]);
+        assertEquals(1100, after[1]);
+        long[] last = store.lastUsage(id);
+        assertNotNull(last);
+        assertEquals(400, last[0]);
+
+        // A baseline that carries contextInput/contextOutput restores the live context.
+        com.google.gson.JsonObject keep = new com.google.gson.JsonObject();
+        keep.addProperty("type", "usage");
+        keep.addProperty("baseline", true);
+        keep.addProperty("totalInput", 9400);
+        keep.addProperty("totalOutput", 1100);
+        keep.addProperty("contextInput", 8000);
+        keep.addProperty("contextOutput", 700);
+        store.rewriteWithUsage(id, store.meta(id), List.of(Message.user("摘要")), keep);
+        long[] restored = store.lastUsage(id);
+        assertNotNull(restored);
+        assertEquals(8000, restored[0]);
+        assertEquals(700, restored[1]);
+    }
 }

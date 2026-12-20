@@ -24,6 +24,7 @@ import { AccountsManager } from "../components/AccountsManager";
 import { SnackbarHost } from "../components/Snackbar";
 import { api } from "../api";
 import { Markdown } from "../pages/chat/Markdown";
+import { ContextMeter } from "../pages/chat/ContextMeter";
 import { ModelPicker, type ModelGroup } from "../pages/chat/ModelPicker";
 import { ThinkingPicker } from "../pages/chat/ThinkingPicker";
 import { AttachmentChips } from "../pages/chat/AttachmentChips";
@@ -505,12 +506,24 @@ export function RescueWorkbench() {
         event.contextWindow != null
         || event.contextTokens != null
         || event.contextPercent != null
+        || event.contextSource != null
+        || event.contextBreakdown != null
+        || event.sessionInputTokens != null
+        || event.sessionOutputTokens != null
+        || event.contextEstimated != null
+        || event.lastOutputTokens != null
       ) {
         setCurrent((c) => (c ? {
           ...c,
           contextWindow: event.contextWindow ?? c.contextWindow,
           contextTokens: event.contextTokens ?? c.contextTokens,
           contextPercent: event.contextPercent ?? c.contextPercent,
+          contextSource: event.contextSource ?? c.contextSource,
+          contextBreakdown: event.contextBreakdown ?? c.contextBreakdown,
+          sessionInputTokens: event.sessionInputTokens ?? c.sessionInputTokens,
+          sessionOutputTokens: event.sessionOutputTokens ?? c.sessionOutputTokens,
+          contextEstimated: event.contextEstimated ?? c.contextEstimated,
+          lastOutputTokens: event.lastOutputTokens ?? c.lastOutputTokens,
         } : c));
       }
       switch (event.type) {
@@ -1574,6 +1587,9 @@ export function RescueWorkbench() {
         contextWindow: updated.contextWindow ?? c.contextWindow,
         contextTokens: updated.contextTokens ?? c.contextTokens,
         contextPercent: updated.contextPercent ?? c.contextPercent,
+        contextSource: updated.contextSource ?? c.contextSource,
+        contextBreakdown: updated.contextBreakdown ?? c.contextBreakdown,
+        contextEstimated: updated.contextEstimated ?? c.contextEstimated,
       } : c));
       setDraftModel(null);
     } catch (err) {
@@ -2291,26 +2307,19 @@ export function RescueWorkbench() {
                   </div>
                 )}
                 <span className="studio-composer-spacer" />
-                <span
-                  className="rw-context studio-estimate"
-                  title={contextTitle(current, chatItems)}
-                >
-                  <span
-                    className="rw-context-ring"
-                    style={{
-                      borderTopColor: contextPercentOf(current, chatItems) >= 85
-                        ? "var(--monet-error)" : undefined,
-                    }}
-                  />
-                  {Math.round(contextPercentOf(current, chatItems))}%
-                  {(current?.contextWindow ?? 0) > 0 && (
-                    <span className="rw-context-detail">
-                      {formatTokenCount(contextTokensOf(current, chatItems))}
-                      {" / "}
-                      {formatTokenCount(current?.contextWindow ?? 0)}
-                    </span>
-                  )}
-                </span>
+                <ContextMeter
+                  used={contextUsedOf(current, chatItems)}
+                  max={contextWindowOf(current, activeCaps)}
+                  maxSource={current?.contextSource || activeCaps?.source || null}
+                  estimated={current?.contextEstimated ?? current?.contextTokens == null}
+                  context={current?.contextBreakdown ?? null}
+                  lastOutput={current?.lastOutputTokens ?? null}
+                  sessionInput={current?.sessionInputTokens ?? 0}
+                  sessionOutput={current?.sessionOutputTokens ?? 0}
+                  disabled={!current}
+                  popupClassName="rescue-theme"
+                  hint="当前占用是模型这一轮实际看到的 tokens（系统提示 + 历史 + 附件）；构成按字符估算（约 3 字符/token，图片按 1K/张），接近 92% 时自动压缩。"
+                />
                 {current?.running && (
                   <button
                     className="btn btn-text"
@@ -2901,33 +2910,20 @@ function RwModal({
   );
 }
 
-function contextTokensOf(session: RescueSession | null, items: ChatItem[]): number {
-  if (session?.contextTokens != null && session.contextTokens > 0) return session.contextTokens;
+/// 上下文占用的分子：优先用服务端给的实际用量（最后一次模型步骤的 input tokens
+/// 与服务端估算的较大者）；只有在服务端还没给出任何数字时才按当前渲染的消息估算。
+function contextUsedOf(session: RescueSession | null, items: ChatItem[]): number | null {
+  if (!session) return null;
+  if (session.contextTokens != null && session.contextTokens > 0) return session.contextTokens;
   return Math.round(historyChars(items) / 3);
 }
 
-function contextPercentOf(session: RescueSession | null, items: ChatItem[]): number {
-  if (session?.contextPercent != null) return Math.min(100, session.contextPercent);
-  const used = contextTokensOf(session, items);
+/// 上下文占用的分母：服务端解析出的有效窗口（已处理「窗口不得小于已接受输入」），
+/// 没有时退回当前模型能力的 maxContext。
+function contextWindowOf(session: RescueSession | null, caps: ChatModelCapabilities | undefined): number {
   const win = session?.contextWindow ?? 0;
-  if (win > 0) return Math.min(100, (used / win) * 100);
-  return Math.min(99, Math.round((historyChars(items) / 400000) * 100));
-}
-
-function formatTokenCount(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(n % 1_000_000 === 0 ? 0 : 1)}M`;
-  if (n >= 1000) return `${Math.round(n / 1000)}K`;
-  return String(n);
-}
-
-function contextTitle(session: RescueSession | null, items: ChatItem[]): string {
-  const used = contextTokensOf(session, items);
-  const win = session?.contextWindow ?? 0;
-  const fmt = (n: number) => n >= 1_000_000 ? `${(n / 1_000_000).toFixed(n % 1_000_000 === 0 ? 0 : 1)}M`
-    : n >= 1000 ? `${Math.round(n / 1000)}K` : String(n);
-  return win > 0
-    ? `上下文占用：${fmt(used)} / ${fmt(win)} tokens（约 ${contextPercentOf(session, items).toFixed(0)}%，接近 92% 时自动压缩）`
-    : `上下文占用估算：${fmt(used)} tokens`;
+  if (win > 0) return win;
+  return caps?.maxContext ?? 0;
 }
 
 function historyChars(items: ChatItem[]): number {

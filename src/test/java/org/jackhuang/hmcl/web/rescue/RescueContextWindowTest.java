@@ -26,9 +26,11 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /// The rescue session's context window: an account's manual override applies,
 /// the built-in known-model table beats the models.dev catalogue, and a window
@@ -99,5 +101,53 @@ class RescueContextWindowTest {
                 RescueService.effectiveWindow(1_000_000, 260_000, "deepseek-v4.1-flash-1017"));
         // No usage reported yet: unchanged.
         assertEquals(262_144, RescueService.effectiveWindow(262_144, 0, "some-unknown-model"));
+    }
+
+    /// The resolved window carries its source, which the context popup shows as
+    /// 「上限来源」: a manual override says manual, the built-in table says builtin.
+    @Test
+    void resolveContextReportsWhereTheWindowCameFrom() throws Exception {
+        ModelConnection conn = new ModelConnection("openai",
+                "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+                "sk-test", "deepseek-v4.1-flash-1017");
+        var builtin = RescueService.resolveContext(null, conn, "account:alibaba-token-plan");
+        assertEquals(1_000_000, builtin.maxContext());
+        assertEquals("builtin", builtin.source());
+
+        ChatStore store = new ChatStore(dataDir);
+        try {
+            store.saveCapability(new ChatStore.Capability(
+                    "alibaba-token-plan", "deepseek-v4.1-flash-1017",
+                    true, false, true, true, 400_000, 32_768, "manual", 1L));
+            var manual = RescueService.resolveContext(store, conn, "account:alibaba-token-plan");
+            assertEquals(400_000, manual.maxContext());
+            assertEquals("manual", manual.source());
+        } finally {
+            store.close();
+        }
+    }
+
+    /// The context popup splits the estimate into system (prompt + tool
+    /// declarations), history messages, and attachments (extracted text +
+    /// images) — the same buckets the chat page shows.
+    @Test
+    void estimateContextSplitsSystemHistoryAndAttachments() {
+        List<org.hdsl.rescue.core.Message> history = List.of(
+                org.hdsl.rescue.core.Message.user("请看附件",
+                        List.of("data:image/png;base64,AAAA"),
+                        List.of(new org.hdsl.rescue.core.Message.Attachment(
+                                "att-1", "notes.md", "text/markdown", "text", 100, "抽取出来的正文内容".repeat(10)))),
+                org.hdsl.rescue.core.Message.assistant("收到", null));
+        var tools = org.hdsl.rescue.tool.CommonTools.registry().all();
+        var est = RescueService.estimateContext("系统提示".repeat(3), tools, history);
+        // System includes the prompt plus every declared tool's name/description/schema.
+        assertTrue(est.system() > 0, "system prompt and tool declarations count");
+        // History = user text + assistant text (attachment text is in its own bucket).
+        assertEquals((("请看附件".length() + "收到".length()) / 3), est.history());
+        // Attachments = extracted text / 3 + one image at 1000 tokens.
+        assertEquals(("抽取出来的正文内容".repeat(10).length() / 3) + 1000, est.attachments());
+        assertEquals(1, est.images());
+        // The total is system + history + attachments.
+        assertEquals(est.system() + est.history() + est.attachments(), est.total());
     }
 }

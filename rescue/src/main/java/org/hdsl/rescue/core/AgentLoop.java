@@ -340,6 +340,13 @@ public final class AgentLoop {
                     Thread.sleep(wait);
                 }
 
+                // Billed usage of this model step: report it before the next
+                // tool round so the context meter and the running session
+                // totals update live instead of only at the end of the turn.
+                if (usage[0] != null || usage[1] != null) {
+                    events.stepUsage(usage[0], usage[1]);
+                }
+
                 // Record the assistant's message (thinking + text + any tool calls).
                 // The thinking text stays on the message so a reopened session
                 // can show it for review; model clients never send it back.

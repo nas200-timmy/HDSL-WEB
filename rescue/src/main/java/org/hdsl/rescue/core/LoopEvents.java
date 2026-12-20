@@ -52,6 +52,16 @@ public interface LoopEvents {
     /// A call was refused by a hard block or a user rejection.
     void toolRejected(String toolCallId, String name, String reason);
 
+    /// One model step finished and reported its billed usage (a turn can span
+    /// several model calls: tool rounds). Surfaces that show a context meter
+    /// use this to update the live context size and the session totals before
+    /// the whole turn ends.
+    ///
+    /// @param inputTokens  prompt tokens of this step, when reported
+    /// @param outputTokens completion tokens of this step, when reported
+    default void stepUsage(@Nullable Long inputTokens, @Nullable Long outputTokens) {
+    }
+
     /// The turn ended.
     ///
     /// @param inputTokens  prompt tokens, when reported

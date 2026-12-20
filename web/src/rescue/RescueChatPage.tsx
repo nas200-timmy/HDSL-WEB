@@ -10,6 +10,7 @@ import { Dialog } from "../components/Dialog";
 import { withBase } from "../base";
 import { requestDeveloperPassword } from "../elevation";
 import { Markdown } from "../pages/chat/Markdown";
+import { ContextMeter } from "../pages/chat/ContextMeter";
 import {
   rescueApi,
   subscribeRescueStream,
@@ -62,6 +63,8 @@ export function RescueChatPanel({
   const wasRunningRef = useRef(false);
   const [doneNotice, setDoneNotice] = useState(false);
   const openedInitialRef = useRef(false);
+  const currentIdRef = useRef<string | null>(null);
+  currentIdRef.current = current?.id ?? null;
   const statusRunningRef = useRef(status.running);
   statusRunningRef.current = status.running;
 
@@ -87,7 +90,28 @@ export function RescueChatPanel({
 
   const handleEvent = useCallback(
     (event: RescueEvent) => {
+      if (
+        event.contextWindow != null
+        || event.contextTokens != null
+        || event.contextPercent != null
+        || event.contextSource != null
+        || event.contextBreakdown != null
+        || event.sessionInputTokens != null
+        || event.sessionOutputTokens != null
+        || event.contextEstimated != null
+        || event.lastOutputTokens != null
+      ) {
+        setCurrent((c) => (c ? mergeContextFields(c, event as unknown as Partial<RescueSession>) : c));
+      }
       switch (event.type) {
+        case "snapshot": {
+          // 每次建立 SSE 连接时服务端先发一份完整会话快照；断线重连后用它
+          // 把会话元数据与上下文用量对齐，但不要回退本地已显示的运行状态。
+          const snap = event as unknown as RescueSession;
+          if (snap.id && currentIdRef.current && snap.id !== currentIdRef.current) break;
+          setCurrent((c) => (c ? mergeContextFields(c, snap) : c));
+          break;
+        }
         case "user":
           // 本地发送时已经加入时间线，忽略服务端回声。
           break;
@@ -448,6 +472,20 @@ export function RescueChatPanel({
             </div>
           </div>
           <span className="spacer" />
+          {current && (
+            <ContextMeter
+              used={current.contextTokens ?? null}
+              max={current.contextWindow ?? 0}
+              maxSource={current.contextSource || null}
+              estimated={current.contextEstimated ?? current.contextTokens == null}
+              context={current.contextBreakdown ?? null}
+              lastOutput={current.lastOutputTokens ?? null}
+              sessionInput={current.sessionInputTokens ?? 0}
+              sessionOutput={current.sessionOutputTokens ?? 0}
+              popupClassName="rescue-theme"
+              hint="当前占用是模型这一轮实际看到的 tokens（系统提示 + 历史 + 附件）；构成按字符估算（约 3 字符/token，图片按 1K/张），接近 92% 时自动压缩。"
+            />
+          )}
           {current && status.running && (
             <select
               className="input rescue-mode-select"
@@ -830,6 +868,22 @@ function ThinkingRow({ item }: { item: Extract<TimelineItem, { kind: "thinking" 
 }
 
 // ---------------------------------------------------------- 辅助
+
+/// 把上下文用量相关字段从事件/快照合并进当前会话，未带到的字段保留旧值。
+function mergeContextFields(session: RescueSession, patch: Partial<RescueSession>): RescueSession {
+  return {
+    ...session,
+    contextWindow: patch.contextWindow ?? session.contextWindow,
+    contextTokens: patch.contextTokens ?? session.contextTokens,
+    contextPercent: patch.contextPercent ?? session.contextPercent,
+    contextSource: patch.contextSource ?? session.contextSource,
+    contextBreakdown: patch.contextBreakdown ?? session.contextBreakdown,
+    contextEstimated: patch.contextEstimated ?? session.contextEstimated,
+    lastOutputTokens: patch.lastOutputTokens ?? session.lastOutputTokens,
+    sessionInputTokens: patch.sessionInputTokens ?? session.sessionInputTokens,
+    sessionOutputTokens: patch.sessionOutputTokens ?? session.sessionOutputTokens,
+  };
+}
 
 function historyToTimeline(session: RescueSession): TimelineItem[] {
   const items: TimelineItem[] = [];

@@ -42,6 +42,16 @@ export interface RescueHistoryMessage {
   isError?: boolean;
 }
 
+/** 上下文构成估算（与聊天页 ChatContextUsage 同形；用于占用浮窗的三块拆分）。 */
+export interface RescueContextBreakdown {
+  system: number;
+  history: number;
+  attachments: number;
+  images?: number;
+  max?: number;
+  source?: string;
+}
+
 export interface RescueSession {
   id: string;
   title: string;
@@ -51,6 +61,16 @@ export interface RescueSession {
   contextWindow?: number;
   contextTokens?: number;
   contextPercent?: number;
+  /** 上下文上限来源（manual/probe/vendor/builtin/catalog/table）。 */
+  contextSource?: string;
+  contextBreakdown?: RescueContextBreakdown;
+  /** 会话累计计费用量（跨回合、跨压缩保留）。 */
+  sessionInputTokens?: number;
+  sessionOutputTokens?: number;
+  /** used 是不是纯估算（服务商还没返回过用量）。 */
+  contextEstimated?: boolean;
+  /** 最近一步的 completion tokens（浮窗「本轮输出」）。 */
+  lastOutputTokens?: number;
   protocol: string;
   baseUrl: string;
   permissionMode: string;
@@ -157,6 +177,12 @@ export interface RescueEvent {
   contextWindow?: number;
   contextTokens?: number;
   contextPercent?: number;
+  contextSource?: string;
+  contextBreakdown?: RescueContextBreakdown;
+  sessionInputTokens?: number;
+  sessionOutputTokens?: number;
+  contextEstimated?: boolean;
+  lastOutputTokens?: number;
   todos?: { title: string; status: string }[];
   planMode?: boolean;
   planContent?: string;
