@@ -29,7 +29,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class BrandMuslInstallTest {
 
     private static final Set<Brand> MUSL_UNSUPPORTED = Set.of(
-            Brand.HERMES, Brand.COMFY, Brand.GROK);
+            Brand.HERMES, Brand.COMFY, Brand.OCTOP, Brand.GROK);
 
     @Test
     void muslRefusesOnlyBrandsWithoutAMuslPath() {

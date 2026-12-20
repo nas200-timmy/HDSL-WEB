@@ -792,6 +792,12 @@ public enum Brand {
                 return "ComfyUI 暂不支持 musl（Alpine）：其核心依赖 PyTorch 只发布 glibc"
                         + "（manylinux）预编译包，没有 musl wheel。请在 glibc 主机或容器中使用。";
             }
+            if (this == OCTOP) {
+                return "Octop 暂不支持 musl（Alpine）：它的 Python 依赖（playwright、"
+                        + "sqlite-vec、pynput/evdev 等）没有 musl 轮子，源码构建也会在编译阶段失败；"
+                        + "砍掉这些依赖后浏览器、向量存储与桌面控制都不可用，装上也用不了。"
+                        + "请在 glibc 主机或容器中使用，或改用纯 Node 品牌（Kimi Code、PI WEB 等）。";
+            }
             if (this == GROK) {
                 return "Grok Build 暂不支持 musl（Alpine）：上游只发布 grok-linux-x64 / arm64"
                         + " 平台包，没有 musl 构建。可改用原生提供 musl 包的 OpenCode / MiMo Code。";

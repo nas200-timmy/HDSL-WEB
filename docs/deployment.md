@@ -952,7 +952,7 @@ origin** 下，而浏览器只按 origin（协议 + 域名 + 端口）隔离 `lo
 > 面板的 musl 运行时闭包会自动下载固定版本的 Alpine `libstdc++` / `libgcc` 并注入子进程环境
 > （宿主已有则优先用宿主的；也可手动 `apk add libstdc++ libgcc`）。
 > **托管 CPython** 同样钉了 `linux-x64-musl` / `linux-arm64-musl` 归档（python-build-standalone
-> 的 musl 构建，SHA-256 校验），源码构建的 Octop 等品牌可直接复用共享 CPython 3.12；其它架构仍需
+> 的 musl 构建，SHA-256 校验），需要 Python 的品牌可直接复用共享 CPython 3.12；其它架构仍需
 > `apk add python3`。
 > **托管 JDK** 在 musl 上只提供 Eclipse Temurin，并通过 Adoptium API 的 `os=alpine-linux`
 > 获取 musl 构建（Microsoft / OpenJDK 参考构建没有 musl 包，在列表与安装接口上会被过滤并说明）；
@@ -961,9 +961,9 @@ origin** 下，而浏览器只按 origin（协议 + 域名 + 端口）隔离 `lo
 > 或用完整源码构建（需先 `apk add cmake`；面板会使用静态 musl GCC 工具链，其中已包含 pkgconf 与 nasm 源码构建）。
 > 实例安装器在 musl 上会按品牌自动调整：原生提供 musl 构建的品牌（OpenCode `-musl`、MiMo `-musl`）
 > 以及纯 Node 品牌（Kimi Code、PI WEB、Infinite Canvas、Claude Web、MoeKoe、Qwen、MiniMax）
-> 直接使用系统 Node 安装；**Octop 自动从 glibc 便携包切换为源码构建**（使用面板 CPython 3.12 或
-> 系统 Python + musllinux wheel）；Hermes（锁定 glibc CPython 3.14）、ComfyUI（PyTorch 无 musl wheel）与
-> Grok Build（无 musl 平台包）会在安装前明确拦截并说明原因。需要现场编译原生 npm 模块
+> 直接使用系统 Node 安装；Hermes（锁定 glibc CPython 3.14）、ComfyUI（PyTorch 无 musl wheel）、
+> Octop（playwright / sqlite-vec / pynput 等依赖没有 musl 轮子）与 Grok Build（无 musl 平台包）
+> 会在安装前明确拦截并说明原因。需要现场编译原生 npm 模块
 > （如 MiniMax 的 `better-sqlite3`）时，可在「自举」页安装**静态 musl GCC 工具链**
 > （Alpine v3.21 GCC 14.2 + binutils + make + pkgconf + musl sysroot）。
 > 精简 musl 环境缺少真正的 util-linux `setpriv` 时，面板会自动安装 24KB 的 musl 原生 `setpriv`

@@ -809,6 +809,13 @@ public final class BrandApiServlet extends HttpServlet {
         if (body == null) {
             return;
         }
+        // The page hides the button on a platform this brand cannot run on; the
+        // endpoint has to say no for the same reason, before a task is queued.
+        String unsupported = brand.notInstallableReason(OperatingSystem.CURRENT_OS);
+        if (unsupported != null) {
+            Json.error(response, HttpServletResponse.SC_BAD_REQUEST, unsupported);
+            return;
+        }
         String version = stringField(body, "version");
         if (version == null || version.isBlank()) {
             Json.error(response, HttpServletResponse.SC_BAD_REQUEST, "version is required");
@@ -829,9 +836,7 @@ public final class BrandApiServlet extends HttpServlet {
                     brand.id() + " has no terminal-only release; only pi-web does");
             return;
         }
-        boolean sourceBuild = brand == Brand.OCTOP
-                && (policy.get(brand).sourceBuild()
-                        || org.jackhuang.hmcl.dsh.PythonRuntimeManager.isMusl());
+        boolean sourceBuild = brand == Brand.OCTOP && policy.get(brand).sourceBuild();
         // Reinstalling deletes the target directory, so it must not happen under
         // a running instance — whatever the install path. (The source build has
         // the same rule for its own reason: it would rebuild the tree the

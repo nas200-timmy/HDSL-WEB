@@ -1011,6 +1011,10 @@ public final class BrandInstaller {
         if (mode != Mode.FULL && brand != Brand.PI_WEB) {
             throw new BrandException(brand.id() + " has no terminal-only release; only pi-web does");
         }
+        String unsupported = brand.notInstallableReason(OperatingSystem.CURRENT_OS);
+        if (unsupported != null) {
+            throw new BrandException(unsupported);
+        }
         if (brand == Brand.OPENCODE && OpenCodeSource.isV2(version) && !OpenCodeSource.isSource(version)) {
             throw new BrandException("OpenCode " + version + " predates base-path support (2.4.0);"
                     + " install 2.4.0 or newer to run it under /i/<id>/");
@@ -1037,11 +1041,7 @@ public final class BrandInstaller {
         if (installed && brand == Brand.OCTOP) {
             // A source-built release has the same marker; asking for the
             // package layout must replace it, not report "already installed".
-            // On musl the glibc portable archive cannot run, so source is the
-            // only supported layout.
-            installed = PythonRuntimeManager.isMusl()
-                    ? "source".equals(markerMode(target))
-                    : "package".equals(markerMode(target));
+            installed = "package".equals(markerMode(target));
         }
         if (installed) {
             message.accept(brand.sourceLabel() + " " + version + " is already installed");
@@ -1068,12 +1068,7 @@ public final class BrandInstaller {
             return;
         }
         if (brand == Brand.OCTOP) {
-            if (PythonRuntimeManager.isMusl()) {
-                message.accept("musl 系统不运行 glibc 便携包，自动改用源码构建 Octop（使用面板 CPython 3.12 或系统 Python）");
-                installOctopSource(brand, version, brandRoot, target, progress);
-            } else {
-                installOctop(brand, version, brandRoot, target, message);
-            }
+            installOctop(brand, version, brandRoot, target, message);
             handReleaseToAgent(target);
             pointCurrentAt(brandRoot, target);
             message.accept("Installed " + brand.sourceLabel() + " " + version);
@@ -2483,6 +2478,10 @@ public final class BrandInstaller {
     /// manage, and the portable archive already works.
     static void installOctopSource(Brand brand, String version, Path brandRoot, Path target,
                                    Progress progress) throws BrandException {
+        String unsupported = brand.notInstallableReason(OperatingSystem.CURRENT_OS);
+        if (unsupported != null) {
+            throw new BrandException(unsupported);
+        }
         Sink message = new Sink(progress);
         // Keep the previous release until the new build is complete: a failed
         // source build must not take a working package install with it.
@@ -2526,6 +2525,10 @@ public final class BrandInstaller {
         if (OperatingSystem.CURRENT_OS == OperatingSystem.WINDOWS) {
             throw new BrandException("local source compilation is not supported on Windows; "
                     + "turn sourceBuild off and use the prebuilt portable archive");
+        }
+        String unsupported = brand.notInstallableReason(OperatingSystem.CURRENT_OS);
+        if (unsupported != null) {
+            throw new BrandException(unsupported);
         }
         if (Files.exists(target)) {
             FileUtils.deleteDirectoryQuietly(target);
@@ -2649,27 +2652,10 @@ public final class BrandInstaller {
             pythonEnv.put("PYTHON", pythonInterpreter.toString());
             UvWatcher uvProgress = new UvWatcher(message, brandRoot,
                     target.resolve(".venv"), brandRoot.resolve("cache/uv/archive-v0"));
-            // Two locked packages publish glibc-only wheels (manylinux / macOS /
-            // Windows) and no sdist, so uv refuses the whole sync on musl:
-            // - playwright: imported lazily, only the browser pages need it;
-            // - sqlite-vec: a dependency of langgraph-checkpoint-sqlite, whose
-            //   checkpoint classes never import the vector store path.
-            // Skipping them keeps the rest of Octop installable; the browser
-            // page then reports "playwright not installed" instead of the
-            // install failing.
-            List<String> sync = new ArrayList<>(List.of(uv.toString(), "sync", "--frozen",
-                    "--no-dev", "--python", pythonInterpreter.toString()));
-            if (PythonRuntimeManager.isMusl()) {
-                for (String excluded : List.of("playwright", "sqlite-vec")) {
-                    sync.add("--no-install-package");
-                    sync.add(excluded);
-                }
-                message.accept("musl 缺少 Playwright 与 sqlite-vec 的轮子，跳过这两个依赖"
-                        + "（浏览器/向量存储不可用，其余功能正常）");
-            }
             try (uvProgress) {
-                runChecked(sync, target, pythonEnv, log, uvProgress,
-                        "installing the Python environment");
+                runChecked(List.of(uv.toString(), "sync", "--frozen", "--no-dev",
+                                "--python", pythonInterpreter.toString()),
+                        target, pythonEnv, log, uvProgress, "installing the Python environment");
             }
         });
 
