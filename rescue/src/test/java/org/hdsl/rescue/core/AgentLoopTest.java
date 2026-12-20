@@ -26,7 +26,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
 /// The agent loop, driven by a scripted client instead of a network: a plain
 /// answer, a read-only tool round, an approval round, and a hard-blocked call.
@@ -479,7 +481,7 @@ class AgentLoopTest {
     }
 
     @Test
-    void aPersistentStreamFailureStopsAfterTwoRetries() {
+    void aPersistentStreamFailureStopsAfterThreeRetries() {
         java.util.concurrent.atomic.AtomicInteger calls = new java.util.concurrent.atomic.AtomicInteger();
         ModelClient client = (connection, messages, tools, handler) -> {
             calls.incrementAndGet();
@@ -489,7 +491,7 @@ class AgentLoopTest {
         String stop = loop(PermissionMode.ASK, new ApprovalBroker())
                 .runTurn(history, conn(), new RecordingEvents(), client);
         assertEquals("error", stop);
-        assertEquals(3, calls.get(), "one attempt plus two retries");
+        assertEquals(4, calls.get(), "one attempt plus three retries");
     }
 
     @Test
@@ -529,10 +531,10 @@ class AgentLoopTest {
     void theModelCanRequestCompactionAndItRunsAtTheStepBoundary() {
         SessionRuntime runtime = new SessionRuntime();
         List<Message> history = new ArrayList<>(List.of(Message.user("开始长任务")));
-        List<String> requests = new ArrayList<>();
+        List<SessionRuntime.CompactionRequest> requests = new ArrayList<>();
         List<Integer> historyAtCompaction = new ArrayList<>();
-        runtime.setContextCompactor(keep -> {
-            requests.add(keep);
+        runtime.setContextCompactor(request -> {
+            requests.add(request);
             synchronized (history) {
                 historyAtCompaction.add(history.size());
                 history.clear();
@@ -541,7 +543,8 @@ class AgentLoopTest {
         });
         FakeClient client = new FakeClient();
         client.script.add(List.of(new ToolCall("c1", "CompactContext",
-                "{\"keep\":\"最终要提交到 host 的 web-shell 分支，不要加 AI 署名\"}")));
+                "{\"keep\":\"最终要提交到 host 的 web-shell 分支，不要加 AI 署名\","
+                        + "\"handover\":\"正在改 SessionRuntime；下一步跑测试\"}")));
         client.script.add(List.of());
 
         ToolContext ctx = new DefaultToolContext(workspace, () -> false, runtime);
@@ -552,7 +555,11 @@ class AgentLoopTest {
 
         assertEquals("stop", stop);
         assertEquals(2, client.calls, "one tool round, then a text answer");
-        assertEquals(List.of("最终要提交到 host 的 web-shell 分支，不要加 AI 署名"), requests);
+        assertEquals(1, requests.size());
+        // Both halves reach the host: the instruction for the summariser and the
+        // model's own words, which the host keeps verbatim.
+        assertEquals("最终要提交到 host 的 web-shell 分支，不要加 AI 署名", requests.get(0).keep());
+        assertEquals("正在改 SessionRuntime；下一步跑测试", requests.get(0).handover());
         // The compactor ran after the tool result was in history (3 messages:
         // user, assistant(tool_call), tool result), not in the middle of it.
         assertEquals(List.of(3), historyAtCompaction);
@@ -563,6 +570,42 @@ class AgentLoopTest {
         assertTrue(client.lastMessages.stream().noneMatch(m -> "开始长任务".equals(m.content())));
         // The turn finished normally: the answer is appended to the compacted history.
         assertEquals(Message.Role.ASSISTANT, history.get(history.size() - 1).role());
+    }
+
+    /// A hand-over alone is enough: the model may write what it was doing
+    /// without restating requirements for the summariser.
+    @Test
+    void aHandoverAloneIsAcceptedAndKeepIsOptional() throws Exception {
+        SessionRuntime runtime = new SessionRuntime();
+        runtime.setContextCompactor(request -> { });
+        ToolCall call = new ToolCall("c1", "CompactContext", "{\"handover\":\"只写交接\"}");
+        Tool tool = CommonTools.registry().find("CompactContext");
+        assertNotNull(tool);
+        tool.execute(com.google.gson.JsonParser.parseString(call.argumentsJson()).getAsJsonObject(),
+                new DefaultToolContext(workspace, () -> false, runtime));
+        // The tool only records the request; the loop drains it at a boundary.
+        SessionRuntime.CompactionRequest request = runtime.takeContextCompaction();
+        assertNotNull(request);
+        assertEquals("只写交接", request.handover());
+        assertTrue(request.keep() == null || request.keep().isBlank());
+    }
+
+    /// Neither field: refused with an explanation, and nothing is scheduled —
+    /// an empty request would rewrite the history for no reason.
+    @Test
+    void aCompactionRequestWithNeitherFieldIsRefused() {
+        SessionRuntime runtime = new SessionRuntime();
+        runtime.setContextCompactor(request -> { });
+        Tool tool = CommonTools.registry().find("CompactContext");
+        assertNotNull(tool);
+        try {
+            tool.execute(new com.google.gson.JsonObject(),
+                    new DefaultToolContext(workspace, () -> false, runtime));
+            fail("expected the tool to refuse an empty request");
+        } catch (Exception e) {
+            assertTrue(e.getMessage() != null && e.getMessage().contains("handover"));
+        }
+        assertTrue(runtime.takeContextCompaction() == null);
     }
 
     /// Without a compactor the tool refuses instead of promising something the

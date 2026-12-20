@@ -128,6 +128,7 @@ const TOOL_LABEL: Record<string, string> = {
   panel_node_status: "节点状态",
   panel_mc_status: "MC 状态",
   panel_mc_action: "MC 操作",
+  panel_disk_cleanup: "磁盘清理",
   build_panel: "构建面板",
 };
 

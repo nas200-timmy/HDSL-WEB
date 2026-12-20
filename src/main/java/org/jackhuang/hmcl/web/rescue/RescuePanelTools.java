@@ -411,10 +411,12 @@ public final class RescuePanelTools {
 
         @Override
         public String description() {
-            return "Inspect one instance: whether its directory and config exist, "
-                    + "recent log errors, the SDK/Node version it expects, and whether "
-                    + "its files are owned by root (a common cause of EACCES failures). "
-                    + "Read-only, no approval.";
+            return "Inspect one instance the way a launch failure is actually diagnosed: whether its directory and "
+                    + "instance.json exist and parse, the port it would bind and whether that port is already taken "
+                    + "(EADDRINUSE is the most common reason an instance will not start), the Node.js it would run on "
+                    + "and whether that version satisfies what the release declares, whether its files are owned by "
+                    + "root (the classic uid 1000 EACCES), and the error lines of every log file it has — not just the "
+                    + "first one that happens to contain the word \"error\". Read-only, no approval.";
         }
 
         @Override
@@ -444,6 +446,10 @@ public final class RescuePanelTools {
             out.append("目录: ").append(dir).append('\n');
             out.append("存在: ").append(Files.isDirectory(dir)).append('\n');
 
+            // instance.json: a truncated or half-written file makes every
+            // manager answer "not found", which reads like a deleted instance.
+            JsonObject meta = readInstanceMeta(dir, out);
+
             // Ownership: a root-owned file an agent must write is the classic
             // EACCES cause.
             int rootOwned = 0;
@@ -463,20 +469,234 @@ public final class RescuePanelTools {
             out.append("root 属主文件(前3层): ").append(rootOwned)
                     .append(rootOwned > 0 ? "  ⚠ 可能导致 uid 1000 写失败" : "  ✓").append('\n');
 
-            // Recent errors from known log files.
-            for (String logName : List.of("logs/pi-host.log", "logs/native.log",
-                    "logs/latest.log", "latest.log")) {
-                Path log = dir.resolve(logName);
-                if (!isLogFileForInstance(log) || !insideDataDir(dir)) {
-                    continue;
+            // The port: EADDRINUSE is the most common reason an instance refuses
+            // to start, and the panel's log then only says "exited".
+            appendPortCheck(out, meta);
+            // The Node.js it would run on, against what the release declares.
+            appendNodeCheck(out, id, dir, meta);
+            // Logs: every known log file, not just the first one with "error".
+            appendLogScan(out, dir);
+            return out.toString();
+        }
+
+        /// Reads `instance.json`, reporting the three states that matter: absent,
+        /// unparseable (truncated write / disk full), and present with the
+        /// fields a diagnosis needs.
+        private @Nullable JsonObject readInstanceMeta(Path dir, StringBuilder out) {
+            Path meta = dir.resolve("instance.json");
+            if (!Files.isRegularFile(meta)) {
+                out.append("instance.json: 不存在（启动会失败，实例管理器读不到配置）\n");
+                return null;
+            }
+            try {
+                String raw = Files.readString(meta, StandardCharsets.UTF_8);
+                if (raw.isBlank()) {
+                    out.append("instance.json: 空文件（写入中断？）\n");
+                    return null;
                 }
-                String content = tail(log, 12, "error");
-                if (content != null && !content.isBlank()) {
-                    out.append("\n最近错误 (").append(logName).append("):\n").append(content).append('\n');
-                    break;
+                JsonObject o = com.google.gson.JsonParser.parseString(raw).getAsJsonObject();
+                StringBuilder fields = new StringBuilder();
+                for (String key : List.of("version", "brand", "port", "lastPort", "portMode",
+                        "nodeRuntime", "homeMode", "workspace", "profile")) {
+                    if (o.has(key) && o.get(key).isJsonPrimitive()) {
+                        if (fields.length() > 0) fields.append(", ");
+                        fields.append(key).append('=').append(o.get(key).getAsString());
+                    }
+                }
+                out.append("instance.json: 可解析");
+                if (fields.length() > 0) {
+                    out.append("（").append(fields).append("）");
+                }
+                out.append('\n');
+                return o;
+            } catch (IOException e) {
+                out.append("instance.json: 读取失败 (").append(e.getClass().getSimpleName()).append(")\n");
+                return null;
+            } catch (RuntimeException e) {
+                out.append("instance.json: 无法解析为 JSON（")
+                        .append(e.getClass().getSimpleName())
+                        .append("）——实例管理器会当作不存在，先修好或恢复这个文件\n");
+                return null;
+            }
+        }
+
+        /// Probes the port the instance would bind. A free port proves nothing
+        /// by itself, but a taken one explains a start failure outright.
+        private void appendPortCheck(StringBuilder out, @Nullable JsonObject meta) {
+            int port = 0;
+            if (meta != null) {
+                for (String key : List.of("port", "lastPort")) {
+                    if (meta.has(key) && meta.get(key).isJsonPrimitive()) {
+                        try {
+                            port = meta.get(key).getAsInt();
+                        } catch (RuntimeException ignored) {
+                        }
+                    }
                 }
             }
-            return out.toString();
+            if (port <= 0) {
+                out.append("端口: 未在 instance.json 中固定（portMode=auto 时由面板分配）\n");
+                return;
+            }
+            boolean free = portIsFree(port);
+            out.append("端口 ").append(port).append(": ")
+                    .append(free ? "空闲 ✓" : "被占用 ⚠（EADDRINUSE——实例起不来最常见的原因；"
+                            + "改端口或停掉占用它的进程）")
+                    .append('\n');
+        }
+
+        /// Whether a listener can bind the port on the loopback interface. The
+        /// same probe the launcher uses, so the answer matches what a start
+        /// attempt would meet.
+        private boolean portIsFree(int port) {
+            if (port <= 0 || port > 65535) {
+                return false;
+            }
+            try (java.net.ServerSocket socket = new java.net.ServerSocket()) {
+                socket.setReuseAddress(false);
+                socket.bind(new java.net.InetSocketAddress(
+                        java.net.InetAddress.getLoopbackAddress(), port));
+                return true;
+            } catch (IOException e) {
+                return false;
+            }
+        }
+
+        /// The Node.js the instance would actually run on, and whether it
+        /// satisfies the range the release declares. A brand pinned to a runtime
+        /// built under another Node ABI dies with ERR_DLOPEN_FAILED, which the
+        /// log only reports as a module error.
+        ///
+        /// Which Node.js it runs on is not always `node` on PATH:
+        /// `nodeRuntime=managed` uses the panel's bundled runtime, `system` and
+        /// `inherit` use PATH, and `auto` picks the first one that satisfies the
+        /// declared range — so the check must look at the same candidate list the
+        /// launcher uses, and say which one it picked.
+        private void appendNodeCheck(StringBuilder out, String id, Path dir,
+                                     @Nullable JsonObject meta) {
+            String declared = null;
+            String label = "dsh";
+            String version = null;
+            String runtimeMode = meta != null && meta.has("nodeRuntime")
+                    && meta.get("nodeRuntime").isJsonPrimitive()
+                    ? meta.get("nodeRuntime").getAsString() : null;
+            if (meta != null && meta.has("version") && meta.get("version").isJsonPrimitive()) {
+                version = meta.get("version").getAsString();
+            }
+            if (version != null) {
+                declared = org.jackhuang.hmcl.dsh.DshNodeRuntime.nodeRangeFor(version);
+            }
+            BrandHit hit = findBrandInstance(id);
+            if (hit != null) {
+                label = hit.brand().id();
+                declared = org.jackhuang.hmcl.web.brand.BrandNodeRequirement.of(
+                        dataDir, hit.brand(), hit.instance().version());
+                runtimeMode = hit.instance().nodeRuntime();
+            }
+            // The candidates, in the order the launcher tries them.
+            String systemVersion = run("node", "--version");
+            var managed = org.jackhuang.hmcl.dsh.DshNodeRuntime.detectManaged().orElse(null);
+            String managedVersion = managed == null ? null : managed.nodeVersion();
+            boolean preferManaged = "managed".equalsIgnoreCase(runtimeMode)
+                    || (hit != null && hit.brand().prefersManagedNode() && !"system".equalsIgnoreCase(runtimeMode));
+            String chosenVersion = preferManaged ? firstNonNull(managedVersion, systemVersion)
+                    : firstNonNull(systemVersion, managedVersion);
+            String chosenSource = chosenVersion == null ? "(无)"
+                    : chosenVersion.equals(systemVersion) ? "PATH 上的 node"
+                    : "面板托管的 Node（" + managed.binDirectory() + "）";
+            if (chosenVersion == null) {
+                out.append("Node: 未找到（PATH 与面板托管目录都没有 node；品牌实例无法启动）\n");
+                return;
+            }
+            String clean = chosenVersion.startsWith("v") || chosenVersion.startsWith("V")
+                    ? chosenVersion.substring(1) : chosenVersion;
+            out.append("Node: ").append(chosenVersion).append("（").append(chosenSource)
+                    .append("；nodeRuntime=").append(runtimeMode == null ? "未设置" : runtimeMode)
+                    .append("）· ").append(label).append(" 声明 ")
+                    .append(declared == null ? "无" : declared);
+            if (declared == null) {
+                out.append(" · 无法判定（该版本没声明 engines.node）\n");
+            } else {
+                boolean ok = org.jackhuang.hmcl.dsh.NodeSemver.satisfies(clean, declared);
+                out.append(ok ? " ✓ 满足\n" : " ⚠ 不满足——启动可能失败或行为异常\n");
+            }
+            // When the two runtimes disagree, that disagreement is the bug: the
+            // operator tuned PATH, the launcher used the bundled one. Compared
+            // without the `v` prefix: `node --version` prints it, the managed
+            // runtime records the bare version.
+            if (managedVersion != null && systemVersion != null
+                    && !stripV(managedVersion).equals(stripV(systemVersion))) {
+                out.append("   两个运行时不一致：PATH=").append(systemVersion)
+                        .append("，托管=").append(managedVersion).append('\n');
+            }
+        }
+
+        private static String stripV(String version) {
+            String v = version.trim();
+            return v.startsWith("v") || v.startsWith("V") ? v.substring(1) : v;
+        }
+
+        private static @Nullable String firstNonNull(@Nullable String a, @Nullable String b) {
+            return a != null ? a : b;
+        }
+
+        /// Error lines from every log file the instance keeps. Stopping at the
+        /// first file with a match hides the log that actually explains the
+        /// failure (a launcher log full of old errors, say).
+        private void appendLogScan(StringBuilder out, Path dir) {
+            List<Path> logs = new ArrayList<>();
+            for (String name : List.of("logs/pi-host.log", "logs/native.log",
+                    "logs/latest.log", "latest.log", "logs/launch.log", "launch.log")) {
+                Path log = dir.resolve(name);
+                if (isLogFileForInstance(log) && insideDataDir(dir) && !logs.contains(log)) {
+                    logs.add(log);
+                }
+            }
+            Path logsDir = dir.resolve("logs");
+            if (Files.isDirectory(logsDir) && insideDataDir(dir)) {
+                try (var stream = Files.list(logsDir)) {
+                    stream.filter(p -> isLogFileForInstance(p) && isReadableLog(p))
+                            .filter(Files::isRegularFile)
+                            .forEach(p -> {
+                                if (!logs.contains(p)) {
+                                    logs.add(p);
+                                }
+                            });
+                } catch (IOException ignored) {
+                }
+            }
+            if (logs.isEmpty()) {
+                out.append("\n日志: 该实例没有任何可读日志文件（从未启动过？）\n");
+                return;
+            }
+            // Newest first, and a hard cap: a directory of rotated logs must not
+            // turn one diagnosis into a wall of text.
+            logs.sort((a, b) -> Long.compare(lastModifiedOrZero(b), lastModifiedOrZero(a)));
+            int shown = 0;
+            int withErrors = 0;
+            for (Path log : logs) {
+                String content = tail(log, 6, "error");
+                if (content == null || content.isBlank()) {
+                    content = tail(log, 6, "Error");
+                }
+                if (content == null || content.isBlank()) {
+                    continue;
+                }
+                withErrors++;
+                if (shown >= 3) {
+                    continue;
+                }
+                shown++;
+                out.append("\n最近错误 (").append(dir.relativize(log)).append("):\n")
+                        .append(content).append('\n');
+            }
+            if (withErrors == 0) {
+                out.append("\n日志: 检查了 ").append(logs.size())
+                        .append(" 个文件，没有含 error 的行（启动失败时先看最新的那个日志）\n");
+            } else if (withErrors > shown) {
+                out.append("\n另有 ").append(withErrors - shown)
+                        .append(" 个日志也含错误行，用 panel_logs 或 Read 单独查看。\n");
+            }
         }
 
         private @Nullable Path findInstanceDir(String id) {
@@ -528,6 +748,17 @@ public final class RescuePanelTools {
         try {
             return Files.isRegularFile(file) && !Files.isSymbolicLink(file)
                     && org.hdsl.rescue.core.PermissionGate.secretMarker(file.toString()) == null;
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    /// Whether the agent may read the file at all: a rotated log under a
+    /// root-only directory (0600, the panel's own process logs) is a file the
+    /// diagnosis must skip instead of failing the whole call with EACCES.
+    private static boolean isReadableLog(Path file) {
+        try {
+            return Files.isReadable(file);
         } catch (RuntimeException e) {
             return false;
         }

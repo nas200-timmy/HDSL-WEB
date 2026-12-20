@@ -48,7 +48,8 @@ final class RescueExtraTools {
                 .register(new TranscodeActionTool(dataDir))
                 .register(new NodeStatusTool())
                 .register(new McStatusTool(dataDir))
-                .register(new McActionTool(dataDir));
+                .register(new McActionTool(dataDir))
+                .register(new DiskCleanupTool(dataDir));
     }
 
     private static JsonObject schema(JsonObject props, String... required) {
@@ -494,6 +495,360 @@ final class RescueExtraTools {
                 return "已移交 " + handed + " 个条目给 agent（uid 1000）";
             }
             throw new ToolException("支持 action=inspect|repair");
+        }
+    }
+
+    /// Frees disk space by deleting only from a fixed allowlist, and only after
+    /// showing exactly what would go (`dry_run`, the default).
+    ///
+    /// The panel's own `rm` through Bash needs an approval card per call and can
+    /// name anything; when the disk is what is broken, that is both too slow and
+    /// too easy to get wrong. This tool deletes logs and rebuildable caches and
+    /// nothing else — no instance data, no configuration, no jar.
+    private static final class DiskCleanupTool implements Tool {
+        /// One allowlisted target: what to delete, the exact directories to look
+        /// in, and how deep to walk under each. Enumerating instance `logs/`
+        /// directories up front keeps `instance_logs` from walking the whole data
+        /// directory (which also holds node_modules and worlds).
+        private record Target(String key, String description, List<Path> roots, int depth) {
+        }
+
+        private final Path dataDir;
+        DiskCleanupTool(Path dataDir) { this.dataDir = dataDir; }
+
+        @Override public String name() { return "panel_disk_cleanup"; }
+
+        @Override public String description() {
+            return "Free disk space from a fixed allowlist of disposable files. ALWAYS call with dry_run=true "
+                    + "first (that is the default) and read the listing: it names every file, its age and how much "
+                    + "space each target would free. Then call again with dry_run=false and the same `targets` to "
+                    + "delete them. Targets:\n"
+                    + "- `old_logs`: rotated panel logs (*.log.xz / *.log.gz / *.log.1) under <data>/logs — the "
+                    + "current log is never touched.\n"
+                    + "- `instance_logs`: rotated logs inside every instance's logs/ directory.\n"
+                    + "- `gradle_cache`: <data>/.gradle-home caches (rebuilt by the next build; kills nothing).\n"
+                    + "- `pnpm_store` / `npm_cache`: pnpm and npm download caches (re-downloaded on demand).\n"
+                    + "- `tmp`: the agent workspace's own .rescue/tmp and <data>/rescue/tmp.\n"
+                    + "Nothing else can be named: no instance data, no configuration, no jar, no database. Deletion "
+                    + "is a real mutation and needs approval in ask modes; `olderThanDays` (default 7) keeps recent "
+                    + "files. Omit `targets` to list the available targets with their sizes.";
+        }
+
+        @Override public JsonObject parametersSchema() {
+            JsonObject p = new JsonObject();
+            p.add("dry_run", prop("boolean", "true (default) lists only; false deletes what the listing showed"));
+            p.add("targets", prop("array", "Target keys to clean (old_logs, instance_logs, gradle_cache, pnpm_store, npm_cache, tmp)"));
+            p.add("older_than_days", prop("integer", "Only delete files not modified in this many days (default 7)"));
+            return schema(p);
+        }
+
+        @Override public boolean mutates() { return true; }
+
+        @Override public String execute(JsonObject args, ToolContext ctx) throws ToolException {
+            boolean dryRun = !args.has("dry_run") || !args.get("dry_run").isJsonPrimitive()
+                    || args.get("dry_run").getAsBoolean();
+            int olderThanDays = args.has("older_than_days") && args.get("older_than_days").isJsonPrimitive()
+                    ? Math.max(0, args.get("older_than_days").getAsInt()) : 7;
+            long cutoff = System.currentTimeMillis() - olderThanDays * 24L * 60 * 60 * 1000;
+
+            List<Target> all = targets(ctx);
+            List<Target> chosen = new ArrayList<>();
+            if (args.has("targets") && args.get("targets").isJsonArray()) {
+                List<String> unknown = new ArrayList<>();
+                for (var el : args.getAsJsonArray("targets")) {
+                    if (!el.isJsonPrimitive()) continue;
+                    String key = el.getAsString().trim();
+                    Target match = all.stream().filter(t -> t.key().equals(key)).findFirst().orElse(null);
+                    if (match == null) unknown.add(key); else chosen.add(match);
+                }
+                if (!chosen.isEmpty() && !unknown.isEmpty()) {
+                    throw new ToolException("未知的 target: " + String.join(", ", unknown)
+                            + "（可用：" + String.join(", ", all.stream().map(Target::key).toList()) + "）");
+                }
+                if (chosen.isEmpty() && !unknown.isEmpty()) {
+                    throw new ToolException("未知的 target: " + String.join(", ", unknown)
+                            + "（可用：" + String.join(", ", all.stream().map(Target::key).toList()) + "）");
+                }
+            }
+
+            if (chosen.isEmpty()) {
+                // No targets: report the menu with sizes, so the model can pick.
+                StringBuilder out = new StringBuilder("磁盘清理可用目标（未指定 targets，仅列出）\n");
+                out.append("磁盘: ").append(freeSpaceText()).append('\n');
+                for (Target t : all) {
+                    out.append("- ").append(t.key()).append(": ").append(t.description())
+                            .append(" · ").append(sizeText(t)).append('\n');
+                }
+                out.append("下一步：先 panel_disk_cleanup 带 dry_run=true 预览，再带 dry_run=false 真删。");
+                return out.toString();
+            }
+
+            StringBuilder out = new StringBuilder();
+            out.append(dryRun ? "【预览，不会删除任何文件】\n" : "【执行删除】\n");
+            out.append("磁盘: ").append(freeSpaceText()).append('\n');
+            out.append("只清理 ").append(olderThanDays).append(" 天前的文件。\n");
+            long totalBytes = 0;
+            int totalFiles = 0;
+            List<String> errors = new ArrayList<>();
+            for (Target target : chosen) {
+                out.append('\n').append(target.key()).append(" (")
+                        .append(target.roots().isEmpty() ? "(无目录)" : target.roots().get(0))
+                        .append(target.roots().size() > 1
+                                ? " 等 " + target.roots().size() + " 个目录" : "")
+                        .append(")\n");
+                if (target.roots().stream().noneMatch(Files::isDirectory)) {
+                    out.append("  （该目标不存在，跳过）\n");
+                    continue;
+                }
+                List<Path> victims = new ArrayList<>();
+                for (Path root : target.roots()) {
+                    if (!Files.isDirectory(root)) {
+                        continue;
+                    }
+                    try (var stream = Files.walk(root, target.depth())) {
+                        stream.filter(Files::isRegularFile)
+                                .filter(p -> !Files.isSymbolicLink(p))
+                                .filter(p -> matchesTarget(target.key(), p))
+                                .filter(p -> lastModified(p) <= cutoff)
+                                .filter(p -> safeToDelete(p, dataDir))
+                                .forEach(victims::add);
+                    } catch (IOException e) {
+                        errors.add(target.key() + ": " + e.getMessage());
+                    }
+                }
+                if (victims.isEmpty()) {
+                    out.append("  （没有符合条件的文件）\n");
+                    continue;
+                }
+                victims.sort((a, b) -> Long.compare(lastModified(a), lastModified(b)));
+                int listed = 0;
+                for (Path file : victims) {
+                    long size = sizeOf(file);
+                    totalBytes += size;
+                    totalFiles++;
+                    if (listed < 12) {
+                        out.append("  ").append(ageText(file)).append(' ')
+                                .append(sizeText(size)).append(' ')
+                                .append(file).append('\n');
+                        listed++;
+                    }
+                }
+                if (victims.size() > listed) {
+                    out.append("  …另有 ").append(victims.size() - listed).append(" 个文件\n");
+                }
+                out.append("  合计 ").append(victims.size()).append(" 个 / ")
+                        .append(sizeText(sum(victims))).append('\n');
+                if (!dryRun) {
+                    int deleted = 0;
+                    for (Path file : victims) {
+                        try {
+                            Files.deleteIfExists(file);
+                            deleted++;
+                        } catch (IOException e) {
+                            errors.add(file + ": " + e.getMessage());
+                        }
+                    }
+                    out.append("  已删除 ").append(deleted).append(" 个文件\n");
+                }
+            }
+            out.append('\n').append(dryRun ? "将清理" : "已清理").append(": ")
+                    .append(totalFiles).append(" 个文件 / ").append(sizeText(totalBytes))
+                    .append('\n');
+            if (dryRun && totalFiles > 0) {
+                out.append("确认无误后重新调用，带 dry_run=false 与相同的 targets。\n");
+            }
+            out.append("磁盘: ").append(freeSpaceText()).append('\n');
+            if (!errors.isEmpty()) {
+                out.append("\n跳过/失败:\n");
+                for (String e : errors.subList(0, Math.min(8, errors.size()))) {
+                    out.append("  ").append(e).append('\n');
+                }
+            }
+            return out.toString();
+        }
+
+        /// The allowlist for this host. Paths outside the data directory are
+        /// only the two caches the agent's own toolchain owns.
+        ///
+        /// `instance_logs` enumerates the instance `logs/` directories instead of
+        /// walking `<data>`: the data directory also holds `node_modules`,
+        /// worlds and release trees, and a 6-deep walk over all of it is both
+        /// slow and needless when the directories can be named exactly.
+        private List<Target> targets(ToolContext ctx) {
+            List<Target> out = new ArrayList<>();
+            out.add(new Target("old_logs", "面板轮转日志（当前日志保留）",
+                    List.of(dataDir.resolve("logs")), 2));
+            out.add(new Target("instance_logs", "各实例 logs/ 下的轮转日志",
+                    instanceLogDirs(), 2));
+            Path home = Path.of(System.getProperty("user.home", "/"));
+            out.add(new Target("gradle_cache", "Gradle 缓存（下次构建重建）",
+                    List.of(dataDir.resolve(".gradle-home")), 3));
+            out.add(new Target("pnpm_store", "pnpm 下载缓存",
+                    List.of(home.resolve(".local/share/pnpm")), 3));
+            out.add(new Target("npm_cache", "npm 下载缓存", List.of(home.resolve(".npm")), 3));
+            out.add(new Target("tmp", "应急会话临时目录",
+                    List.of(dataDir.resolve("rescue/tmp")), 3));
+            if (ctx != null) {
+                try {
+                    Path wsTmp = ctx.workspace().resolve(".rescue").resolve("tmp");
+                    if (wsTmp.toAbsolutePath().normalize().startsWith(dataDir)) {
+                        out.add(new Target("workspace_tmp", "工作区 .rescue/tmp",
+                                List.of(wsTmp), 3));
+                    }
+                } catch (RuntimeException ignored) {
+                }
+            }
+            return out;
+        }
+
+        /// Every `logs/` directory an instance keeps: dsh, zcode, Minecraft and
+        /// each brand's instances. Only directories that really sit inside the
+        /// data directory are returned (a symlinked brand dir is skipped).
+        private List<Path> instanceLogDirs() {
+            List<Path> dirs = new ArrayList<>();
+            for (String category : List.of("hdsl/instances", "zcode/instances", "minecraft/instances")) {
+                addInstanceLogDirs(dataDir.resolve(category), dirs);
+            }
+            Path brands = dataDir.resolve("brands");
+            if (Files.isDirectory(brands)) {
+                try (var stream = Files.list(brands)) {
+                    for (Path brand : stream.filter(Files::isDirectory).toList()) {
+                        addInstanceLogDirs(brand.resolve("instances"), dirs);
+                    }
+                } catch (IOException ignored) {
+                }
+            }
+            return dirs;
+        }
+
+        private void addInstanceLogDirs(Path instancesDir, List<Path> out) {
+            if (!Files.isDirectory(instancesDir)) {
+                return;
+            }
+            try (var stream = Files.list(instancesDir)) {
+                for (Path instance : stream.filter(Files::isDirectory).toList()) {
+                    Path logs = instance.resolve("logs");
+                    if (Files.isDirectory(logs)
+                            && logs.toAbsolutePath().normalize().startsWith(dataDir)) {
+                        out.add(logs);
+                    }
+                }
+            } catch (IOException ignored) {
+            }
+        }
+
+        /// Which files a target may delete. Never "everything under the root":
+        /// `instance_logs` walks all of `<data>`, so only *rotated* log names
+        /// match — a live instance's current `latest.log` and the panel's own
+        /// running log survive, because they are the files being diagnosed.
+        private static boolean matchesTarget(String key, Path file) {
+            String name = file.getFileName().toString().toLowerCase(java.util.Locale.ROOT);
+            return switch (key) {
+                case "old_logs", "instance_logs" ->
+                        name.endsWith(".log.xz") || name.endsWith(".log.gz")
+                                || name.endsWith(".log.1") || name.endsWith(".log.old")
+                                || name.matches(".*\\.log\\.\\d+");
+                case "gradle_cache" -> true;
+                case "pnpm_store", "npm_cache" -> true;
+                case "tmp", "workspace_tmp" -> true;
+                default -> false;
+            };
+        }
+
+        /// Whether deleting `file` is inside the boundary this tool promises: the
+        /// data directory, or one of the two caches the agent's toolchain owns
+        /// (which live under the agent's home). Resolved through the real path so
+        /// a symlink cannot point the deletion somewhere else.
+        private static boolean safeToDelete(Path file, Path dataDir) {
+            try {
+                Path real = file.toRealPath();
+                Path base = dataDir.toRealPath();
+                if (real.startsWith(base)) {
+                    return true;
+                }
+                Path home = Path.of(System.getProperty("user.home", "/")).toRealPath();
+                return real.startsWith(home.resolve(".npm"))
+                        || real.startsWith(home.resolve(".local/share/pnpm"));
+            } catch (IOException | RuntimeException e) {
+                return false;
+            }
+        }
+
+        private String freeSpaceText() {
+            try {
+                var store = Files.getFileStore(dataDir);
+                long usable = store.getUsableSpace() / (1024 * 1024);
+                long total = store.getTotalSpace() / (1024 * 1024);
+                return usable + " MB 可用 / " + total + " MB";
+            } catch (IOException e) {
+                return "(无法读取)";
+            }
+        }
+
+        private static String sizeText(Target target) {
+            if (target.roots().stream().noneMatch(Files::isDirectory)) {
+                return "(不存在)";
+            }
+            return sizeText(sum(target));
+        }
+
+        private static long sum(Target target) {
+            long total = 0;
+            for (Path root : target.roots()) {
+                if (!Files.isDirectory(root)) {
+                    continue;
+                }
+                try (var stream = Files.walk(root, target.depth())) {
+                    total += stream.filter(Files::isRegularFile)
+                            .mapToLong(RescueExtraTools.DiskCleanupTool::sizeOf)
+                            .sum();
+                } catch (IOException ignored) {
+                }
+            }
+            return total;
+        }
+
+        private static long sum(List<Path> files) {
+            long total = 0;
+            for (Path file : files) {
+                total += sizeOf(file);
+            }
+            return total;
+        }
+
+        private static long sizeOf(Path file) {
+            try {
+                return Files.size(file);
+            } catch (IOException e) {
+                return 0;
+            }
+        }
+
+        private static long lastModified(Path file) {
+            try {
+                return Files.getLastModifiedTime(file).toMillis();
+            } catch (IOException e) {
+                return 0L;
+            }
+        }
+
+        private static String ageText(Path file) {
+            long days = Math.max(0, (System.currentTimeMillis() - lastModified(file))
+                    / (24L * 60 * 60 * 1000));
+            return days + "天";
+        }
+
+        private static String sizeText(long bytes) {
+            if (bytes < 1024) {
+                return bytes + " B";
+            }
+            if (bytes < 1024 * 1024) {
+                return String.format(java.util.Locale.ROOT, "%.0f KB", bytes / 1024.0);
+            }
+            if (bytes < 1024L * 1024 * 1024) {
+                return String.format(java.util.Locale.ROOT, "%.1f MB", bytes / (1024.0 * 1024));
+            }
+            return String.format(java.util.Locale.ROOT, "%.1f GB", bytes / (1024.0 * 1024 * 1024));
         }
     }
 }

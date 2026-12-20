@@ -97,8 +97,11 @@ public final class OpenAiClient implements ModelClient {
                 HttpResponse.BodyHandlers.ofInputStream());
         if (response.statusCode() / 100 != 2) {
             String detail = readBody(response.body());
-            throw new IOException("model endpoint answered HTTP " + response.statusCode()
-                    + ": " + abbreviate(detail));
+            // A typed failure carries the status and `Retry-After`, so the loop
+            // can wait as long as the endpoint asked instead of guessing.
+            throw new ModelHttpException(response.statusCode(), abbreviate(detail),
+                    ModelHttpException.parseRetryAfter(
+                            response.headers().firstValue("Retry-After").orElse(null)));
         }
 
         // Every emitted text/thinking delta is sanitized (control characters,

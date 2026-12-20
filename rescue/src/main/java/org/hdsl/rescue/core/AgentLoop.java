@@ -45,8 +45,14 @@ public final class AgentLoop {
     /// How many times a transient stream failure (connect/read error, 429, 5xx)
     /// is retried before the turn ends with an error. Only failures before any
     /// output was streamed are retried, so nothing is duplicated on screen.
-    private static final int MAX_STREAM_RETRIES = 2;
-    private static final long STREAM_RETRY_BACKOFF_MILLIS = 800;
+    private static final int MAX_STREAM_RETRIES = 3;
+    /// Exponential backoff, in seconds: 1, 2, 4 … A rate limiter that asks the
+    /// caller to wait is answered with 800 ms far too fast — the retry only
+    /// spends the quota the pause was protecting. When the endpoint names
+    /// `Retry-After`, that pause wins (clamped by
+    /// [ModelHttpException#MAX_RETRY_AFTER_MILLIS]).
+    private static final long STREAM_RETRY_BASE_MILLIS = 1_000;
+    private static final long STREAM_RETRY_MAX_MILLIS = 30_000;
     private static final java.util.regex.Pattern HTTP_STATUS =
             java.util.regex.Pattern.compile("(?i)http\\s+(\\d{3})");
 
@@ -220,12 +226,13 @@ public final class AgentLoop {
                 // calls stay adjacent to their results.
                 SessionRuntime runtime = context.runtime();
                 if (runtime != null) {
-                    String keep = runtime.takeContextCompaction();
-                    if (keep != null) {
-                        java.util.function.Consumer<String> compactor = runtime.contextCompactor();
+                    SessionRuntime.CompactionRequest request = runtime.takeContextCompaction();
+                    if (request != null) {
+                        java.util.function.Consumer<SessionRuntime.CompactionRequest> compactor =
+                                runtime.contextCompactor();
                         if (compactor != null) {
                             try {
-                                compactor.accept(keep);
+                                compactor.accept(request);
                             } catch (RuntimeException e) {
                                 // The host reports its own failure; the turn goes on
                                 // with whatever history it still has.
@@ -321,8 +328,11 @@ public final class AgentLoop {
                         return "error";
                     }
                     attempt++;
-                    events.streamRetrying(attempt, failure);
-                    Thread.sleep(STREAM_RETRY_BACKOFF_MILLIS * attempt);
+                    // A rate limit that named its pause is obeyed; everything
+                    // else gets exponential backoff (1s, 2s, 4s …).
+                    long wait = retryDelayMillis(attempt, ioFailure);
+                    events.streamRetrying(attempt, failure, wait);
+                    Thread.sleep(wait);
                 }
 
                 // Record the assistant's message (text + any tool calls).
@@ -545,6 +555,28 @@ public final class AgentLoop {
             message = e.getClass().getSimpleName();
         }
         return message.length() > 300 ? message.substring(0, 300) + "…" : message;
+    }
+
+    /// How long to wait before retry number `attempt` (1-based).
+    ///
+    /// A 429/503 that carried `Retry-After` decides: waiting less than the
+    /// endpoint asked is exactly what turns one rate limit into five. Otherwise
+    /// the delay doubles from [STREAM_RETRY_BASE_MILLIS], capped at
+    /// [STREAM_RETRY_MAX_MILLIS].
+    ///
+    /// @param attempt the retry about to happen, 1-based
+    /// @param failure the failure that triggered it, or null for a bare
+    ///                stream-reported error
+    /// @return the pause in milliseconds
+    static long retryDelayMillis(int attempt, @Nullable Exception failure) {
+        if (failure instanceof org.hdsl.rescue.model.ModelHttpException http && http.hasRetryAfter()
+                && http.retryAfterMillis() > 0) {
+            return Math.min(http.retryAfterMillis(),
+                    org.hdsl.rescue.model.ModelHttpException.MAX_RETRY_AFTER_MILLIS);
+        }
+        int steps = Math.max(0, attempt - 1);
+        long delay = STREAM_RETRY_BASE_MILLIS << Math.min(steps, 10);
+        return Math.min(delay, STREAM_RETRY_MAX_MILLIS);
     }
 
     /// Request errors (400/401/403/404/413/422…) and context-overflow errors

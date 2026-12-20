@@ -21,6 +21,8 @@ import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 
 /// Session workflow tools: TodoList, AskUserQuestion, ExitPlanMode, Agent,
@@ -49,15 +51,36 @@ public final class RuntimeTools {
         @Override
         public String description() {
             return "Maintain a structured todo list for multi-step work; it is shown to the user as a live progress panel. "
-                    + "Provide todos as an array of {title, status: pending|in_progress|done}; omit todos to read, pass [] to clear. "
-                    + "Keep exactly one item in_progress and mark an item done as soon as it is finished; in plan mode write the "
-                    + "plan to .rescue/plan.md instead of tracking it here. Skip this tool for trivial or conversational replies.";
+                    + "Pass `todos` as an array of {title, status: pending|in_progress|done}; a plain array of strings is "
+                    + "accepted too and counts as pending items. Omit `todos` to read the current list, pass [] to clear it. "
+                    + "The result echoes the list that is now stored, so check it against what you meant to write rather "
+                    + "than assuming the call took effect. Keep exactly one item in_progress and mark an item done as soon "
+                    + "as it is finished. In plan mode write the plan to .rescue/plan.md instead of tracking it here. "
+                    + "Skip this tool for trivial or conversational replies.";
         }
 
         @Override
         public JsonObject parametersSchema() {
             JsonObject props = new JsonObject();
-            props.add("todos", ToolSupport.prop("array", "Todo items"));
+            JsonObject item = new JsonObject();
+            item.addProperty("type", "object");
+            JsonObject itemProps = new JsonObject();
+            itemProps.add("title", ToolSupport.prop("string", "What this step does, short and concrete"));
+            JsonObject status = ToolSupport.prop("string", "pending | in_progress | done");
+            JsonArray statuses = new JsonArray();
+            statuses.add("pending");
+            statuses.add("in_progress");
+            statuses.add("done");
+            status.add("enum", statuses);
+            itemProps.add("status", status);
+            item.add("properties", itemProps);
+            JsonArray itemRequired = new JsonArray();
+            itemRequired.add("title");
+            item.add("required", itemRequired);
+            JsonObject todos = ToolSupport.prop("array",
+                    "Todo items, in order; each {title, status}. A bare string is treated as a pending title.");
+            todos.add("items", item);
+            props.add("todos", todos);
             return ToolSupport.objectSchema(props);
         }
 
@@ -72,18 +95,110 @@ public final class RuntimeTools {
             if (args.has("todos") && args.get("todos").isJsonArray()) {
                 JsonArray items = args.getAsJsonArray("todos");
                 JsonArray clean = new JsonArray();
+                List<String> rejected = new ArrayList<>();
                 for (var el : items) {
-                    if (!el.isJsonObject()) continue;
-                    JsonObject o = el.getAsJsonObject();
-                    JsonObject item = new JsonObject();
-                    item.addProperty("title", ToolSupport.str(o, "title") == null ? "" : ToolSupport.str(o, "title"));
-                    String status = ToolSupport.str(o, "status");
-                    item.addProperty("status", status == null ? "pending" : status);
-                    clean.add(item);
+                    JsonObject item = normalizeItem(el);
+                    if (item == null) {
+                        rejected.add(shorten(el));
+                    } else {
+                        clean.add(item);
+                    }
+                }
+                // A model that lost its list (after a compaction, say) tends to
+                // send whitespace or titles it never filled in. Refusing keeps
+                // the previous list instead of silently wiping it and letting
+                // the model retry the same empty write — the loop that made
+                // this tool look broken.
+                if (!items.isEmpty() && clean.isEmpty()) {
+                    return "未写入：todos 里 " + items.size() + " 项都不含可用的 title（收到 "
+                            + String.join(" | ", rejected.stream().limit(3).toList())
+                            + "）。清单保持不变：" + rt.todos();
                 }
                 rt.setTodos(clean);
+                if (!rejected.isEmpty()) {
+                    return "已写入 " + clean.size() + " 项，跳过 " + rejected.size()
+                            + " 项没有 title 的条目。当前清单：" + describe(clean);
+                }
             }
-            return rt.todos().toString();
+            return describe(rt.todos());
+        }
+
+        /// Accepts the shapes models actually send: an object with `title` and
+        /// `status` (any case, `completed`/`done`/`完成` all mean done), or a
+        /// bare string standing for a pending title.
+        private static @Nullable JsonObject normalizeItem(com.google.gson.JsonElement el) {
+            String title = null;
+            String status = null;
+            if (el.isJsonPrimitive()) {
+                title = el.getAsString();
+            } else if (el.isJsonObject()) {
+                JsonObject o = el.getAsJsonObject();
+                title = ToolSupport.str(o, "title");
+                if (title == null) {
+                    title = ToolSupport.str(o, "text");
+                }
+                if (title == null) {
+                    title = ToolSupport.str(o, "content");
+                }
+                status = ToolSupport.str(o, "status");
+            }
+            if (title == null || title.isBlank()) {
+                return null;
+            }
+            JsonObject item = new JsonObject();
+            item.addProperty("title", title.trim());
+            item.addProperty("status", normalizeStatus(status));
+            return item;
+        }
+
+        /// `in_progress` / `doing` / `active` → in_progress; `done` /
+        /// `completed` / `完成` → done; anything else is pending, because a
+        /// mistyped status must not hide a step the user is waiting on.
+        private static String normalizeStatus(@Nullable String raw) {
+            if (raw == null) {
+                return "pending";
+            }
+            return switch (raw.trim().toLowerCase(java.util.Locale.ROOT)) {
+                case "in_progress", "in-progress", "inprogress", "doing", "active", "进行中" -> "in_progress";
+                case "done", "completed", "complete", "finished", "完成", "已完成" -> "done";
+                default -> "pending";
+            };
+        }
+
+        /// The stored list as the model should read it back: a progress count
+        /// first (so an empty or half-written list is obvious), then one line
+        /// per item.
+        private static String describe(JsonArray list) {
+            if (list.isEmpty()) {
+                return "清单为空。传入 todos 数组开始记录（省略 todos 只读取）。";
+            }
+            int done = 0;
+            int active = 0;
+            for (var el : list) {
+                String status = el.getAsJsonObject().get("status").getAsString();
+                if ("done".equals(status)) {
+                    done++;
+                } else if ("in_progress".equals(status)) {
+                    active++;
+                }
+            }
+            StringBuilder out = new StringBuilder();
+            out.append("清单 ").append(done).append('/').append(list.size()).append(" 完成");
+            if (active == 0 && done < list.size()) {
+                out.append("（没有进行中的项——把当前这一步标为 in_progress）");
+            }
+            for (int i = 0; i < list.size(); i++) {
+                JsonObject o = list.get(i).getAsJsonObject();
+                out.append('\n').append(i + 1).append(". [")
+                        .append(o.get("status").getAsString()).append("] ")
+                        .append(o.get("title").getAsString());
+            }
+            return out.toString();
+        }
+
+        private static String shorten(com.google.gson.JsonElement el) {
+            String text = el.toString().replaceAll("\\s+", " ");
+            return text.length() > 40 ? text.substring(0, 40) + "…" : text;
         }
     }
 
@@ -385,7 +500,16 @@ public final class RuntimeTools {
     /// of a tool round would leave an assistant `tool_calls` message without its
     /// results. The loop drains it at the next step boundary and calls the
     /// host's compactor, which replaces the history in place.
+    ///
+    /// Two inputs, because a summary written by another call loses what only
+    /// this model knew it was doing: `keep` steers the summariser, `handover`
+    /// is the model's own text and is carried over **word for word**.
     public static final class CompactContextTool implements Tool {
+        /// A hand-over is the model's own working memory for the next step, not
+        /// another summary; past this it only competes with the summary.
+        private static final int MAX_HANDOVER_CHARS = 6000;
+        private static final int MAX_KEEP_CHARS = 4000;
+
         @Override
         public String name() {
             return "CompactContext";
@@ -393,21 +517,31 @@ public final class RuntimeTools {
 
         @Override
         public String description() {
-            return "Ask the host to compact the conversation context before the next model step. "
-                    + "Use it when the user asks to free context (e.g. \"压缩一下上下文\") or when you "
-                    + "judge the window is filling up and want a controlled hand-over summary. "
-                    + "Pass `keep`: what the summary must preserve — the user's current requirements "
-                    + "and constraints, key decisions, file paths, open items. The conversation is "
-                    + "replaced by a hand-over summary plus the latest user request; the summary is "
-                    + "not live state, so re-check files and processes with tools before relying on it.";
+            return "Compact the conversation before your next model step, keeping a hand-over you write yourself. "
+                    + "Use it when the user asks to free context (e.g. \"压缩一下上下文\") or when the window is "
+                    + "filling up. Two fields, both optional but at least one required:\n"
+                    + "- `handover` — YOUR words, kept verbatim after the summary. This is the important one: write "
+                    + "what the next step needs that a summary would smooth away — what you were in the middle of, "
+                    + "decisions already made and why, dead ends not to retry, exact paths/commands/values, what is "
+                    + "verified vs assumed, and the immediate next action. Write it to be read by yourself with no "
+                    + "memory of this conversation.\n"
+                    + "- `keep` — an instruction to the summariser about what must not be dropped (a short list).\n"
+                    + "The conversation becomes: the summary, then your hand-over, then the latest user request "
+                    + "verbatim. Dropped messages are archived and RecallContext can read them back. Do not call "
+                    + "this twice in a row, and do not keep working as if nothing happened — after it, re-check the "
+                    + "files and processes you are about to change.";
         }
 
         @Override
         public JsonObject parametersSchema() {
             JsonObject props = new JsonObject();
+            props.add("handover", ToolSupport.prop("string",
+                    "Your own hand-over text, kept verbatim: current state, decisions and why, dead ends, exact "
+                            + "paths/commands, next concrete step"));
             props.add("keep", ToolSupport.prop("string",
-                    "What the summary must preserve (requirements, constraints, decisions, paths, open items)"));
-            return ToolSupport.objectSchema(props, "keep");
+                    "Short instruction for the summariser: what it must preserve (requirements, constraints, "
+                            + "decisions, open items)"));
+            return ToolSupport.objectSchema(props);
         }
 
         @Override
@@ -422,17 +556,36 @@ public final class RuntimeTools {
                 throw new ToolException("context compaction is not available in this host "
                         + "(only the main panel session can compact); answer the user without it");
             }
-            String keep = ToolSupport.requireStr(args, "keep",
-                    new ToolException("keep is required: name what the summary must preserve"));
-            if (keep.length() > 8000) {
-                keep = keep.substring(0, 8000) + "\n…(truncated)";
+            String keep = bound(ToolSupport.str(args, "keep"), MAX_KEEP_CHARS);
+            String handover = bound(ToolSupport.str(args, "handover"), MAX_HANDOVER_CHARS);
+            if ((keep == null || keep.isBlank()) && (handover == null || handover.isBlank())) {
+                throw new ToolException("至少给一个：handover（你自己写的交接文字，原样保留）或 keep"
+                        + "（要求摘要保留的要点）。只想读取当前上下文占用时不必调用本工具。");
             }
-            rt.requestContextCompaction(keep);
-            return "context compaction scheduled: it runs before your next step and replaces the "
-                    + "earlier conversation with a hand-over summary that must preserve: " + keep
-                    + " — the latest user request stays verbatim. The dropped messages are archived, "
-                    + "so RecallContext can still read them back later. Do not repeat this call; "
-                    + "continue with the user's request after the compaction.";
+            rt.requestContextCompaction(keep, handover);
+            StringBuilder out = new StringBuilder(
+                    "context compaction scheduled: it runs before your next step and replaces the earlier "
+                            + "conversation with a summary plus your hand-over, followed by the latest user "
+                            + "request verbatim. The dropped messages are archived, so RecallContext can read "
+                            + "them back later. ");
+            if (handover != null && !handover.isBlank()) {
+                out.append("Your hand-over is carried over word for word (").append(handover.length())
+                        .append(" chars). ");
+            }
+            if (keep != null && !keep.isBlank()) {
+                out.append("The summary must preserve: ").append(keep).append(". ");
+            }
+            out.append("Do not repeat this call; continue with the user's request after the compaction, "
+                    + "re-reading the state you are about to act on.");
+            return out.toString();
+        }
+
+        private static @Nullable String bound(@Nullable String text, int max) {
+            if (text == null || text.isBlank()) {
+                return null;
+            }
+            String trimmed = text.strip();
+            return trimmed.length() <= max ? trimmed : trimmed.substring(0, max) + "\n…(truncated)";
         }
     }
 

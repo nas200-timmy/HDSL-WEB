@@ -146,6 +146,11 @@ public final class PermissionGate {
         if ("pkg".equals(name) || "root_file".equals(name)) {
             return RootPolicy.isMutating(name, args);
         }
+        // Deleting files cannot be undone with git the way an edit can, even
+        // when the files are caches: the user still sees the listing first.
+        if ("panel_disk_cleanup".equals(name)) {
+            return isMutatingCall(tool, args);
+        }
         return false;
     }
 
@@ -239,6 +244,11 @@ public final class PermissionGate {
         if ("panel_instance_action".equals(tool.name())) {
             String action = stringArg(args, "action");
             return action == null || !"status".equalsIgnoreCase(action.trim());
+        }
+        // A dry run only reads the disk; only a real deletion is a mutation.
+        if ("panel_disk_cleanup".equals(tool.name())) {
+            return args != null && args.has("dry_run") && args.get("dry_run").isJsonPrimitive()
+                    && !args.get("dry_run").getAsBoolean();
         }
         return tool.mutates();
     }

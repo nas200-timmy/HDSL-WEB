@@ -1044,7 +1044,7 @@ public final class RescueService {
             // The CompactContext tool: the model asks for compaction, the loop
             // calls this between tool rounds, so the rewrite lands at a step
             // boundary and the base pointer moves with it.
-            session.runtime.setContextCompactor(keep -> compactDuringTurn(session, keep, baseSize));
+            session.runtime.setContextCompactor(request -> compactDuringTurn(session, request, baseSize));
             // RecallContext: everything an earlier compaction dropped is kept in
             // the append-only archive so the model can read it back on demand.
             session.runtime.setContextArchive(archiveFor(session));
@@ -1174,9 +1174,11 @@ public final class RescueService {
             + "多步骤高风险任务可建议用户开启 Plan 模式。计划模式开启时只读（仅可写 .rescue/plan.md），"
             + "写完计划后调用 ExitPlanMode 提交审批，不要在正文里要求用户批准计划。\n"
             + "- 上下文：用户要求压缩上下文（如「现在可以压缩了，保留…」）或你判断即将写满时，"
-            + "调用 CompactContext 并在 keep 里写明必须保留的要求/约束/决定/路径/未决项；"
-            + "它会在此步之后把较早对话替换成交接摘要（最新一条用户请求原样保留）。"
-            + "不要等自动压缩在写满时硬切；摘要不是实时状态，涉及文件/进程时用工具重新确认。\n"
+            + "调用 CompactContext：在 handover 里用你自己的话写交接（当前进行到哪、已定的决策与原因、"
+            + "别重试的死路、精确路径/命令/取值、哪些已验证哪些是假设、下一步具体动作），"
+            + "它会原样保留在摘要之后；需要摘要额外保留的要求/约束/决定写进 keep。"
+            + "它会在此步之后把较早对话替换成摘要 + 你的交接（最新一条用户请求原样保留）。"
+            + "不要等自动压缩在写满时硬切；摘要和交接都不是实时状态，涉及文件/进程时用工具重新确认。\n"
             + "- 版本管理：git 操作用内置 Git 工具（action=status/diff/log/branch/add/commit/checkout/reset/push/which）："
             + "它默认优先用系统 git，找不到可运行的 git 时自动回退到面板内置 JGit（极端环境也能提交），"
             + "结果末尾会标 [backend: …]，用 action=which 可先看当前后端；提交用 commit（message 必填，"
@@ -1207,10 +1209,16 @@ public final class RescueService {
     private static final String RUNTIME_CONTEXT_CHANGES_END =
             "</runtime-context-changes>\n</system-reminder>";
 
-    private static boolean isCompactionSummary(Message m) {
+    /// Prefix of the hand-over message a model-written compaction inserts: the
+    /// model's own words, which must not be mistaken for a new user prompt when
+    /// the next compaction looks for the latest real request.
+    private static final String HANDOVER_PREFIX = "[压缩前模型自己写的交接]";
+
+    static boolean isCompactionSummary(Message m) {
         return m.role() == Message.Role.USER
                 && m.content() != null
-                && m.content().startsWith("[历史上下文压缩摘要]");
+                && (m.content().startsWith("[历史上下文压缩摘要]")
+                        || m.content().startsWith(HANDOVER_PREFIX));
     }
 
     private static boolean isInjectedReminder(Message m) {
@@ -1970,10 +1978,18 @@ public final class RescueService {
         }
 
         @Override
-        public void streamRetrying(int attempt, String reason) {
+        public void streamRetrying(int attempt, String reason, long delayMillis) {
             JsonObject o = event("notice", "message",
-                    "模型流中断（" + abbreviateReason(reason) + "），第 " + attempt + " 次重试…");
+                    "模型流中断（" + abbreviateReason(reason) + "），" + formatWait(delayMillis)
+                    + "后第 " + attempt + " 次重试…");
             broadcast(session, o);
+        }
+
+        /// A pause the user can read: a rate limit that asked for 90 seconds
+        /// must not look like the same "retrying…" as a quick reconnect.
+        private static String formatWait(long delayMillis) {
+            long seconds = Math.max(1, Math.round(delayMillis / 1000.0));
+            return seconds + " 秒";
         }
 
         @Override
@@ -2234,17 +2250,20 @@ public final class RescueService {
             + "不要写套话，不要编造未验证的结果；不确定的明确标注。不要强套固定小标题，按任务形状组织。";
 
     /// Model-initiated compaction (the `CompactContext` tool): the loop calls
-    /// this at a step boundary with the `keep` text. The history is rewritten in
-    /// place and the caller's base pointer moves to the new size, because
-    /// [doCompact] already rewrote the session file — appending from the old
-    /// index would duplicate kept messages. A failure is reported as a notice
-    /// and a reminder in the history, not as a failed turn.
-    private void compactDuringTurn(RescueSession session, @Nullable String keep,
+    /// this at a step boundary with what the model asked to preserve and its
+    /// own hand-over text. The history is rewritten in place and the caller's
+    /// base pointer moves to the new size, because [doCompact] already rewrote
+    /// the session file — appending from the old index would duplicate kept
+    /// messages. A failure is reported as a notice and a reminder in the
+    /// history, not as a failed turn.
+    private void compactDuringTurn(RescueSession session,
+                                   SessionRuntime.CompactionRequest request,
                                    java.util.concurrent.atomic.AtomicInteger baseSize) {
         try {
             LOG.info("Model-initiated compaction of rescue session " + session.id + " at step boundary (keep="
-                    + (keep == null ? 0 : keep.length()) + " chars)");
-            doCompact(session, compactionInstruction(keep));
+                    + (request.keep() == null ? 0 : request.keep().length()) + " chars, handover="
+                    + (request.handover() == null ? 0 : request.handover().length()) + " chars)");
+            doCompact(session, compactionInstruction(request.keep()), request.handover());
             synchronized (session.history) {
                 baseSize.set(session.history.size());
             }
@@ -2298,6 +2317,12 @@ public final class RescueService {
     }
 
     private void doCompact(RescueSession session, @Nullable String instruction) {
+        doCompact(session, instruction, null);
+    }
+
+    /// @param handover the model's own hand-over text, kept **verbatim** right
+    ///                 after the summary, or null for automatic compaction
+    private void doCompact(RescueSession session, @Nullable String instruction, @Nullable String handover) {
         List<Message> snapshot = new ArrayList<>(session.history);
         String summary;
         try {
@@ -2353,19 +2378,8 @@ public final class RescueService {
                 }
             }
         }
-        List<Message> kept = new ArrayList<>();
-        kept.add(Message.user("[历史上下文压缩摘要]\n" + summary));
-        kept.add(Message.user(SYSTEM_REMINDER_START
-                + "上下文已压缩：较早对话已由上面的摘要代表，摘要不是实时状态；"
-                + "涉及文件内容、进程、任务或权限时请用工具重新确认，不要凭摘要猜测。"
-                + (archived > 0
-                        ? "被压缩掉的 " + archived + " 条消息原文已归档，需要精确内容时用 RecallContext 工具"
-                        + "按关键字查询或用 from/count 按顺序翻找，不要凭摘要猜测。"
-                        : "")
-                + "\n</system-reminder>"));
-        if (keepFrom < snapshot.size()) {
-            kept.addAll(snapshot.subList(keepFrom, snapshot.size()));
-        }
+        List<Message> kept = buildCompactedHistory(summary, handover, archived,
+                keepFrom < snapshot.size() ? snapshot.subList(keepFrom, snapshot.size()) : List.of());
         synchronized (session.history) {
             session.history.clear();
             session.history.addAll(kept);
@@ -2389,6 +2403,43 @@ public final class RescueService {
                 + " messages, archived " + archived + " for RecallContext");
         fillContextInfo(ev, session);
         broadcast(session, ev);
+    }
+
+    /// The history a compaction leaves behind: the summary, the model's own
+    /// hand-over (verbatim), a reminder saying both are not live state, then the
+    /// kept tail of the conversation.
+    ///
+    /// Extracted so a test can assert the order and the verbatim hand-over
+    /// without a model call.
+    ///
+    /// @param summary  the summariser's text
+    /// @param handover the model's own words, or null/blank for none
+    /// @param archived how many dropped messages were archived for RecallContext
+    /// @param tail     the messages kept from the end of the conversation
+    /// @return the new history
+    static List<Message> buildCompactedHistory(String summary, @Nullable String handover,
+                                               int archived, List<Message> tail) {
+        List<Message> kept = new ArrayList<>();
+        kept.add(Message.user("[历史上下文压缩摘要]\n" + summary));
+        if (handover != null && !handover.isBlank()) {
+            // The model's own words, unchanged: the summary is a second-hand
+            // account, this is what the model knew it was doing. It goes before
+            // the reminder so the reminder stays the last thing read.
+            kept.add(Message.user(HANDOVER_PREFIX + "\n" + handover.strip()));
+        }
+        kept.add(Message.user(SYSTEM_REMINDER_START
+                + "上下文已压缩：较早对话已由上面的摘要代表，摘要不是实时状态；"
+                + (handover != null && !handover.isBlank()
+                        ? "摘要后面的那段交接是压缩前你自己写的，同样不是实时状态；"
+                        : "")
+                + "涉及文件内容、进程、任务或权限时请用工具重新确认，不要凭摘要猜测。"
+                + (archived > 0
+                        ? "被压缩掉的 " + archived + " 条消息原文已归档，需要精确内容时用 RecallContext 工具"
+                        + "按关键字查询或用 from/count 按顺序翻找，不要凭摘要猜测。"
+                        : "")
+                + "\n</system-reminder>"));
+        kept.addAll(tail);
+        return kept;
     }
 
     /// The `RecallContext` view over the messages earlier compactions dropped.

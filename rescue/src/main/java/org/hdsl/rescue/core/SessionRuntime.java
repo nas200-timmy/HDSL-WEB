@@ -38,11 +38,12 @@ public final class SessionRuntime {
     /// Compacts the conversation when the model asks for it (the `CompactContext`
     /// tool). Set by the host that owns the history; null when the surface has
     /// no compaction (the tool then reports it is unavailable).
-    private volatile @Nullable Consumer<String> contextCompactor;
-    /// A pending compaction request: the `keep` text the model wants preserved,
-    /// or null when none is pending. Polled by the loop at a step boundary so
-    /// the rewrite never happens in the middle of a tool round.
-    private volatile @Nullable String pendingContextCompaction;
+    private volatile @Nullable Consumer<CompactionRequest> contextCompactor;
+    /// A pending compaction request: what the model asked to preserve and the
+    /// hand-over text it wrote itself, or null when none is pending. Polled by
+    /// the loop at a step boundary so the rewrite never happens in the middle
+    /// of a tool round.
+    private volatile @Nullable CompactionRequest pendingContextCompaction;
     /// Searches what earlier compactions dropped from the conversation (the
     /// `RecallContext` tool). Set by the host that owns the session store; null
     /// when the surface keeps no archive (the tool then reports it unavailable).
@@ -64,26 +65,49 @@ public final class SessionRuntime {
     }
 
     /// Registers the host's compaction routine. The consumer receives the
-    /// `keep` text (empty when the model did not name anything) and rewrites the
-    /// conversation in place.
-    public void setContextCompactor(@Nullable Consumer<String> compactor) {
+    /// model's request (what the summary must preserve, and the model's own
+    /// verbatim hand-over text) and rewrites the conversation in place.
+    public void setContextCompactor(@Nullable Consumer<CompactionRequest> compactor) {
         this.contextCompactor = compactor;
     }
 
-    public @Nullable Consumer<String> contextCompactor() {
+    public @Nullable Consumer<CompactionRequest> contextCompactor() {
         return contextCompactor;
+    }
+
+    /// What the model asks a compaction to carry over.
+    ///
+    /// Two parts, because a pure summary loses what only the model knew it was
+    /// doing: `keep` is an instruction to the summariser (what must not be
+    /// dropped), `handover` is text the model wrote itself and which the host
+    /// keeps **verbatim** next to the summary — the place to say "I was in the
+    /// middle of X, the next step is Y, don't redo Z".
+    ///
+    /// @param keep     what the summary must preserve, or null
+    /// @param handover the model's own words, inserted unchanged, or null
+    public record CompactionRequest(@Nullable String keep, @Nullable String handover) {
+
+        /// Whether the request asks for anything at all.
+        public boolean isEmpty() {
+            return (keep == null || keep.isBlank()) && (handover == null || handover.isBlank());
+        }
     }
 
     /// Asks for the conversation to be compacted at the next step boundary,
     /// preserving `keep`. A second request before the boundary replaces the
     /// first (only one compaction can run per boundary anyway).
     public void requestContextCompaction(@Nullable String keep) {
-        this.pendingContextCompaction = keep == null ? "" : keep;
+        requestContextCompaction(keep, null);
+    }
+
+    /// Asks for a compaction that also carries the model's own hand-over text.
+    public void requestContextCompaction(@Nullable String keep, @Nullable String handover) {
+        this.pendingContextCompaction = new CompactionRequest(keep, handover);
     }
 
     /// The pending compaction request, consumed once, or null when none.
-    public @Nullable String takeContextCompaction() {
-        String pending = pendingContextCompaction;
+    public @Nullable CompactionRequest takeContextCompaction() {
+        CompactionRequest pending = pendingContextCompaction;
         if (pending != null) {
             pendingContextCompaction = null;
         }

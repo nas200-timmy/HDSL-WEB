@@ -41,8 +41,11 @@ Node/Python/git、网络受限到连不上外网时，只要面板 JVM 还活着
 - **引擎**：自适应模型输出（OpenAI 兼容与 Anthropic 两种协议、思考流、流式工具预备事件、
   DSML 文本工具调用识别与流式拦截、空/错配 tool_call id 的历史修复）；不设硬轮次上限，改为
   同一调用重复超过两次拒绝；**模型可主动压缩**：`CompactContext` 工具让模型按用户要求或自行
-  判断请求压缩并写明 `keep`（必须保留的要求/约束/决定/路径/未决项），在下一步边界执行，
-  摘要必须原样保留 `keep`；自动压缩按模型真实上下文窗口的 92% 触发，模型报上下文超限时
+  判断请求压缩，并分两部分交代：`handover` 是模型自己写的交接文字（进行到哪、已定决策与原因、
+  别重试的死路、精确路径/命令/取值、已验证 vs 假设、下一步动作），**原样保留**在摘要之后；
+  `keep` 是要求摘要额外保留的要点（要求/约束/决定）。两者至少给一个，只写 `handover` 也接受。
+  压缩在下一步边界执行，历史变成「摘要 → 模型交接 → 提醒（声明两者都不是实时状态）→ 最新请求
+  及其后续消息」；自动压缩按模型真实上下文窗口的 92% 触发，模型报上下文超限时
   自动压缩并重试一次；压缩时保留最新用户请求及其后续消息（不截断工具轮次），并注入压缩后的
   上下文恢复提醒。**压缩归档**：被压缩丢掉的消息在重写会话文件前按顺序追加到
   `<会话id>.archive.jsonl`（append-only，编号跨多次压缩保持稳定，随会话一起删除），
@@ -81,7 +84,7 @@ Node/Python/git、网络受限到连不上外网时，只要面板 JVM 还活着
 
 **通用（自包含，绝望环境也能用）**：`Read` / `Write` / `Edit` / `Glob` / `Grep`（纯 Java，不依赖 rg/grep）/ `Bash`（POSIX 上 bash→sh→busybox，Windows 上 pwsh→powershell→cmd 自动探测；最小环境但透传 CA 证书与工具链缓存变量；前台/后台任务、超时/取消立即杀进程树；结果返回结构化命令/退出码/输出/cwd/shell）；
 **文件写入边界**：`Read` 成功读取会记录文件指纹（mtime + 大小 + SHA-256）；对已存在文件的 `Write`（覆盖/追加）和 `Edit` 必须先在本会话 `Read` 过，且执行时指纹仍一致，否则以 `stale_file` 拒绝并提示重新 `Read`（新建文件无需预先读取）；`Write`/`Edit` 成功后刷新指纹，因此连续编辑无需重复读取；外部修改、检查点回滚、Bash 改文件等造成的磁盘变化都会被拦截；`Edit` 还拒绝 `old_string == new_string`。`old_string` 匹配不到时会附上近似提示（最可能是把 `Read` 的行号前缀一起粘进去了；否则给出首个匹配行的行号与附近原文）。
-流程与协作工具：`TodoList` / `AskUserQuestion` / `ExitPlanMode` / `Agent` / `TaskList` / `TaskOutput` / `TaskStop` / `WaitFor` / `CompactContext`（模型主动压缩上下文，带 `keep` 保留要求；只在主面板会话可用，子会话与独立 TUI 会明确告知不可用）/ `RecallContext`（检索压缩归档，读回被压缩丢掉的消息原文；只读，主会话与子 Agent 均可用）。
+流程与协作工具：`TodoList` / `AskUserQuestion` / `ExitPlanMode` / `Agent` / `TaskList` / `TaskOutput` / `TaskStop` / `WaitFor` / `CompactContext`（模型主动压缩上下文：`handover` 原样保留、`keep` 约束摘要，两者至少给一个；只在主面板会话可用，子会话与独立 TUI 会明确告知不可用）/ `RecallContext`（检索压缩归档，读回被压缩丢掉的消息原文；只读，主会话与子 Agent 均可用）。`TodoList` 的条目兼容模型实际会发的形状：`{title, status}`（`status` 接受 `completed`/`doing`/`完成` 等写法并归一为 `pending|in_progress|done`）、纯字符串条目、以及 `text`/`content` 当 title 别名；结果回显当前清单（`清单 1/4 完成` + 每项一行），**整批条目都没有 title 时拒绝写入并保留旧清单**（以前会静默清空并返回 `[]`，模型于是反复重试同一次空写，看起来像工具坏了）；`schema` 声明了条目结构，模型不再自行发明形状。
 **联网（只读、三档模式都直接放行；explore / plan 只读子 Agent 同样可用）**：
 - `WebSearch`（`query` 必填，可选 `count` 1–10、`provider`）：**复用面板「聊天设置 → 联网搜索」那一套**——同一批服务商（博查 / DeepSeek / 智谱 / Tavily / Brave / Exa）、同一份按服务商保存的 key、DeepSeek 可回落面板 DeepSeek 账户、同一个 1 小时结果缓存与同一份结果格式（`query` / `provider` / `retrievedAt` / `items[{id,index,title,url,site,publishedDate,text}]`，并标注为不可信外部资料）。每次调用都重读聊天设置，改设置/换 key 无需重启；未配置 key 或所选服务商缺 key 时报可操作的错误（指出「聊天设置 → 联网搜索」和已配置的服务商），不重试；空结果会提示换更具体的关键词。面板没有聊天存储（裸部署 / 测试）时不注册该工具。
 - `FetchURL`（`url` 必填，纯 Java、无 key、独立 TUI 也能用）：只接受完整 http(s) URL；最多跟 10 跳重定向（逐跳校验协议）；**总超时 30 秒**（连超时 + 重定向 + 正文读取，超时看门狗会关掉卡住的流）；正文上限 5 MB；HTML 页面提取正文（保留标题，去掉 script/style/noscript/nav/footer/aside/form 等与标签，解码实体，优先 `<main>`/`<article>`/`<body>`，保留列表项与段落换行），纯文本 / Markdown / JSON / XML 原样透传；结果开头注明是「提取正文」还是「完整响应原文」、HTTP 状态、最终 URL（有重定向时写明 from）、Content-Type，并提醒引用与「不可信外部资料」；超过 12000 字符截断并注明总长度；对只靠 JavaScript 渲染的空页面、非文本内容类型、4xx/5xx、无效 URL 给出可操作的报错。
@@ -92,6 +95,8 @@ Node/Python/git、网络受限到连不上外网时，只要面板 JVM 还活着
 **版本管理（优先系统 git，回退面板内置 JGit）**：`Git` 工具每次调用先探测 PATH（与 `Bash` 同一 PATH）与常见安装位置有没有可运行的 `git`（`git --version` 能跑通，结果缓存 30 秒）：有就用系统 `git`（经与 `Bash` 相同的降权子进程边界，`--no-pager`、`safe.directory=<仓库>`、`core.quotepath=false`，`GIT_TERMINAL_PROMPT=0`、SSH `BatchMode=yes`，60 秒超时并杀进程树），**没有才回退到面板内置的纯 Java JGit**（`jgit-core`，进程内、不启动子进程，极端环境/裁剪容器/BusyBox 仍可提交与推送）。`backend=auto|system|jgit` 可强制后端（`system` 找不到就报错，不悄悄降级）；每条结果末尾带 `[backend: system git 2.47.3 (/usr/bin/git)]` 或 `[backend: JGit …]`，`action=which` 单独报告两个后端与本次会用哪个。`action=status|diff|log|branch|init|add|commit|checkout|reset|push|which`：`status`/`diff`/`log`/`which` 与不带 `name` 的 `branch` 只读（即使 `ask` 模式也直接放行），`add`/`commit`（`message` 必填，`add_all=true` 等价 `git add -A`，`author_name`/`author_email` 缺省读仓库配置，两者都没有时给出可操作的报错）/`branch name=…`/`init` 属于修改类，`ask` 模式里修改类动作逐个审批；`auto_edit`（必要时询问）与 `yolo` 下 `checkout`/`reset`/`push` 直接执行（kimi code 的 Ask When Needed 只对内置危险命令列表询问，git 不在其中；`.git` 控制路径访问仍会询问）；计划模式只允许只读 Git 动作；仓库必须位于工作区内（`path` 只是工作区内的仓库或路径），任何 Git 动作显式点名敏感路径（`diff`/`log` 会读内容、`add` 会提交）都与 `Read`/`Bash` 一样硬阻断；`push` 只支持本地路径/`file://` 或免密 https 远端（永不弹凭据，认证远端直接报错说明）；JGit 以进程内 root 写入的 `.git` 文件会自动交还给 agent uid，避免下一次子进程 `git` 写不进去。
 
 **面板诊断（只读，默认放行）**：`panel_status`、`panel_self_check`、`panel_config_show`、`panel_audit_log`、`panel_logs`、`panel_diagnose_instance`、`panel_instances_list`、`panel_accounts_list`、`panel_models_list`、`panel_transcode_status`、`panel_node_status`、`panel_mc_status`。`panel_instances_list` 默认每项只给 id/路径与 instance.json 的少量字段（`filter` 按 id/名称过滤，`verbose=true` 才带原始 meta）；`panel_logs source=panel` 取最新的面板进程 `.log`（审计用的 `audit-*.jsonl` 由 `panel_audit_log` 读）。
+
+`panel_diagnose_instance` 按「启动失败到底为什么」来查，不再只看目录与 root 属主：`instance.json` 是否存在/为空/**能否解析**（截断的配置会让实例管理器当成不存在，看起来像实例被删了）、它记录的端口**是否已被占用**（`EADDRINUSE` 是起不来最常见的原因，日志里往往只写 exited）、实际 `node --version` 与发布声明范围（dsh 用 `DshNodeRuntime.nodeRangeFor`，品牌用 `BrandNodeProfile`/`BrandNodeRequirement`，`engines.node` 或 `install.json` 的构建 Node）**是否满足**（原生模块 ABI 不匹配只会在日志里报 ERR_DLOPEN_FAILED）、以及**每个**日志文件的 error 行（按修改时间倒序，最多展示 3 个、并报出还有几个也含错误），不再是找到第一个含 error 的文件就 break。
 
 **实例管理（B：进程内管理，需开发者密码全权限授权）**：`panel_instance_action` 支持 brand / dsh / zcode 三类实例的
 `status`（只读、免 scope、任何模式放行）、`start` / `launch`、`stop`、`restart`、`repair`（目录属主移交）——在面板进程内直接调用
@@ -121,6 +126,8 @@ Node/Python/git、网络受限到连不上外网时，只要面板 JVM 还活着
 - `root_file`（root 身份的 cat / 写，`RootFileTool`）：`read`（`path` 必填，可选 `offset`/`limit`，UTF-8 文本行号输出，目录返回条目列表；拒绝二进制与 >8 MB 文件）、`write`（`path`、`content`，`mode=overwrite|append`，`createDirs`；覆盖前自动备份到 `<workspace>/.rescue/root-backups/` 并返回 diff，临时文件 + 原子 rename 替换并保留原 mode/owner，新文件 0644）、`stat`、`list_backups`、`restore`（`backup`，按侧车元数据还原原路径、权限与属主，还原前先把当前文件也备份）。路径必须是绝对路径，并经过与普通文件工具同一份硬阻断：`auth/`、`certs/`、`server.yaml`、`.env`、SSH 私钥、`users.json`/`developer.json`/`agent.json`/`launcher-settings`、`/etc/shadow`、`/etc/gshadow`、`/etc/passwd`、`/etc/sudoers`、`/etc/security/opasswd` 及符号链接目标；`/proc`、`/sys`、`/dev` 一并拒绝；写入面板自身运行中的 jar 拒绝。只读动作（`read`/`stat`/`list_backups`）不需要 scope。
 - 独立 TUI 只有以 root 启动且未关闭开关时才注册这两个工具，并自动携带 `root:system`；Web Shell 打开的 TUI 以 agent uid 运行，不注册。`explore`/`plan` 只读子 Agent 不包含这两个工具，`coder` 在 root 时可用。
 
+**磁盘应急清理（`panel_disk_cleanup`，白名单）**：磁盘写满时唯一安全的删除入口。目标固定为 `old_logs`（`<data>/logs` 下的轮转日志 `.log.xz`/`.gz`/`.1`/`.old`/`.log.N`，当前日志永不动）、`instance_logs`（各实例 `logs/` 下的轮转日志，当前 `latest.log` 永不动）、`gradle_cache`（`<data>/.gradle-home`，下次构建重建）、`pnpm_store` / `npm_cache`（下载缓存，按需重下）、`tmp` / `workspace_tmp`。**不能点名任何其他路径**：实例数据、配置、数据库、jar 都不在候选里，未知 target 直接拒绝并列出可用项。默认 `dry_run=true`：逐条列出文件名、天数、大小与每个目标的合计，不删任何东西；模型看完再带 `dry_run=false` 与同样的 `targets` 执行。`older_than_days`（默认 7）保留新文件。权限门把 dry-run 视为只读（`ask` 模式也直接放行），真删除视为修改（`ask` 弹卡、`auto_edit` 也弹卡，因为删文件不像编辑那样能 git 回退）。
+
 ## 权限与底线
 
 - **三档模式（对齐 kimi code 的权限语义）**：`ask`（始终询问，对应 kimi 的 Always Ask：只读工具与能静态判定只读的
@@ -148,8 +155,11 @@ Node/Python/git、网络受限到连不上外网时，只要面板 JVM 还活着
     `/data/kimi-code` 这类子目录按普通修改走审批；
   - `shutdown` / `poweroff` / `reboot` / `halt` 按命令段的主程序判定（`grep shutdown f` 不拦）；
   - 开发者守卫 `proxy` 及以上档位会同时锁住 `/rescue` 页面与**整个 `/api/rescue/*`**（含读与 SSE）。
-- **模型流重试**：传输层中断 / 429 / 5xx 在尚未输出任何内容时自动重试 2 次（退避 0.8s、1.6s），
-  界面给一条「模型流中断…重试中」提示；4xx 请求错误与已经流式输出过的失败不重试。
+- **模型流重试**：传输层中断 / 429 / 5xx 在尚未输出任何内容时自动重试 3 次，退避按秒级指数增长
+  （1s、2s、4s，封顶 30s）；端点用 `Retry-After`（秒数或 HTTP 日期）声明等待时间时优先按它等
+  （封顶 120 秒，超过就结束本回合而不是静默挂十分钟）。客户端把非 2xx 抛成 `ModelHttpException`
+  （带状态码与 `Retry-After`），界面提示会写明「X 秒后第 N 次重试」；4xx 请求错误（401/400/413…）
+  与已经流式输出过的失败不重试。
 - **Esc 取消**：应急工作台按 Esc 取消正在跑的回合需要连按两次（第一次只在「正在处理…」旁提示
   「再按一次 Esc 停止」），避免关弹窗等误触把回合打断。
 - **降权与属主**：容器里面板以 root 跑、agent 与品牌实例共用镜像的 uid（`setpriv` 降权）；
@@ -210,4 +220,5 @@ Node/Python/git、网络受限到连不上外网时，只要面板 JVM 还活着
 | 无 bash / 只有 busybox | `run_command` 自动降级到 sh / busybox |
 | 无外网 | 只需能连一个 OpenAI 兼容模型端点（含内网 Ollama/vLLM）；`WebSearch` 缺 key 时报可操作错误、`FetchURL` 报网络错误，其余工具照常 |
 | 面板 Web 层挂了 | `java -jar hdsl-web.jar rescue` standalone 直连核心；文件/命令/git/`FetchURL` 纯 Java 照常可用，`WebSearch` 依赖面板聊天搜索设置（面板起来后才能配置使用） |
-| 其他实例全部卡死 | `panel_status` / `panel_logs` / `panel_diagnose_instance` 定位，`panel_instance_action` 修复 |
+| 其他实例全部卡死 | `panel_status` / `panel_logs` / `panel_diagnose_instance` 定位（端口占用 / instance.json 损坏 / Node 版本不匹配 / 每个日志的错误行），`panel_instance_action` 修复 |
+| 磁盘写满 | `panel_disk_cleanup` 先 dry-run 列出轮转日志与可重建缓存，确认后按白名单删除；实例数据与配置永不在候选里 |

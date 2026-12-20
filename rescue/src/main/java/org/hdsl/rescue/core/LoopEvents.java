@@ -60,8 +60,13 @@ public interface LoopEvents {
     void turnFinished(@Nullable Long inputTokens, @Nullable Long outputTokens, String stopReason);
 
     /// A transient model-stream failure is being retried. Surfaces show a
-    /// notice so the user knows the turn is still alive, not stuck.
-    default void streamRetrying(int attempt, String reason) {
+    /// notice so the user knows the turn is still alive and how long the loop
+    /// will wait, not stuck.
+    ///
+    /// @param attempt     the retry about to happen (1-based)
+    /// @param reason      the failure, abbreviated
+    /// @param delayMillis how long the loop waits before retrying
+    default void streamRetrying(int attempt, String reason, long delayMillis) {
     }
 
     /// The loop failed.
