@@ -1938,6 +1938,35 @@
   color: var(--monet-on-surface);
 }
 
+/* Agent 行：左边是可展开的工具行，右边单独一个「查看子 Agent」链接。 */
+.studio-toolrow-head-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.studio-toolrow-head-row .studio-toolrow-head {
+  flex: 1;
+  min-width: 0;
+}
+
+.studio-toolrow-agent-link {
+  flex: none;
+  padding: 2px 8px;
+  border: 1px solid var(--monet-outline-variant);
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--monet-primary);
+  background: transparent;
+  white-space: nowrap;
+}
+
+.studio-toolrow-agent-link:hover {
+  background: var(--monet-primary-container);
+  color: var(--monet-on-primary-container);
+}
+
 .studio-toolrow-icon {
   width: 16px;
   flex: none;

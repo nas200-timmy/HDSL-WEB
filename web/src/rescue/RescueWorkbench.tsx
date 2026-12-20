@@ -59,6 +59,7 @@ import {
   type RescueSessionItem,
   type RescueStatus,
   type RescueStreamHandle,
+  type RescueSubagentEntry,
 } from "./rescueApi";
 import "./workbench.css";
 
@@ -68,7 +69,18 @@ type ChatItem =
   | AssistantItem
   | { key: string; role: "notice"; kind: "error" | "compaction" | "info"; text: string };
 
-type AgentRow = { id: string; description: string; type: string; status: string; result?: string };
+type AgentRow = {
+  id: string;
+  description: string;
+  type: string;
+  status: string;
+  result?: string;
+  callId?: string;
+  prompt?: string;
+  startedAt?: number;
+  endedAt?: number;
+  entries: TimelineEntry[];
+};
 type TaskRow = { id: string; command: string; status: string; exitCode: number; startedAt: number; finishedAt: number };
 
 let seq = 0;
@@ -261,6 +273,77 @@ function settleInAssistant(
   return next;
 }
 
+/// 更新一个子 Agent 记录的时间线；记录不存在时忽略。
+function updateAgentEntry(
+  prev: Record<string, AgentRow>,
+  id: string,
+  update: (entries: TimelineEntry[]) => TimelineEntry[],
+): Record<string, AgentRow> {
+  const existing = prev[id];
+  if (!existing) return prev;
+  return { ...prev, [id]: { ...existing, entries: update(existing.entries ?? []) } };
+}
+
+/// 子 Agent 的工具结果优先按 callId 落位，没有 id 时退回按名字匹配最后一条 pending。
+function settleTimelineToolForCall(
+  entries: TimelineEntry[],
+  name: string,
+  callId: string | undefined,
+  result: Record<string, unknown>,
+): TimelineEntry[] {
+  if (callId) {
+    for (let i = entries.length - 1; i >= 0; i--) {
+      const entry = entries[i];
+      if (entry.kind === "tool" && entry.pending && entry.callId === callId) {
+        return [...entries.slice(0, i), { ...entry, result, pending: false }, ...entries.slice(i + 1)];
+      }
+    }
+  }
+  return settleTimelineTool(entries, name, result);
+}
+
+/// 把后端记录里的子代理转录（thinking/text/tool）转成时间线条目。
+function subagentEntriesToTimeline(entries: RescueSubagentEntry[] | undefined): TimelineEntry[] {
+  const out: TimelineEntry[] = [];
+  for (const entry of entries ?? []) {
+    if (entry.kind === "thinking" && entry.text) {
+      out.push({ kind: "thinking", text: entry.text });
+    } else if (entry.kind === "text" && entry.text) {
+      out.push({ kind: "text", text: entry.text });
+    } else if (entry.kind === "tool" && entry.name) {
+      out.push({
+        kind: "tool",
+        name: entry.name,
+        callId: entry.id,
+        args: entry.args ?? safeParseObject(entry.argsRaw),
+        result: entry.pending ? {} : parseToolResult(entry.result, !!entry.isError),
+        pending: !!entry.pending,
+      });
+    }
+  }
+  return out;
+}
+
+/// 把 snapshot/会话里的 subagents 数组转成 Record<id, AgentRow>。
+function agentsFromSession(session: RescueSession): Record<string, AgentRow> {
+  const out: Record<string, AgentRow> = {};
+  for (const agent of session.subagents ?? []) {
+    out[agent.id] = {
+      id: agent.id,
+      description: agent.description ?? "subagent",
+      type: agent.subagentType ?? "coder",
+      status: agent.status ?? "done",
+      result: agent.result,
+      callId: agent.callId,
+      prompt: agent.prompt,
+      startedAt: agent.startedAt,
+      endedAt: agent.endedAt,
+      entries: subagentEntriesToTimeline(agent.entries),
+    };
+  }
+  return out;
+}
+
 function historyToChatItems(session: RescueSession): ChatItem[] {
   const items: ChatItem[] = [];
   let assistant: AssistantItem | null = null;
@@ -295,6 +378,7 @@ function historyToChatItems(session: RescueSession): ChatItem[] {
         assistant.entries.push({
           kind: "tool",
           name: call.name,
+          callId: call.id,
           args: safeParseObject(call.arguments),
           result: {},
           pending: true,
@@ -387,6 +471,8 @@ export function RescueWorkbench() {
   const [planMode, setPlanMode] = useState(false);
   const [tasks, setTasks] = useState<TaskRow[]>([]);
   const [agents, setAgents] = useState<Record<string, AgentRow>>({});
+  /// 正在二级视图里查看的子 Agent id（点「子 Agent」卡片或主时间线的 Agent 行打开）
+  const [agentViewId, setAgentViewId] = useState<string | null>(null);
   const [rightOpen, setRightOpen] = useState(false);
   const [rightTab, setRightTab] = useState<"files" | "changes" | "tasks" | "agents" | "preview">("files");
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -584,7 +670,7 @@ export function RescueWorkbench() {
           beginTool(name);
           const args = safeParseObject(event.arguments);
           setChatItems((prev) => appendToLiveAssistant(prev,
-            (entries) => startTimelineTool(entries, name, args)));
+            (entries) => startTimelineTool(entries, name, args, event.id)));
           scrollBottom();
           break;
         }
@@ -678,21 +764,58 @@ export function RescueWorkbench() {
                 description: event.description ?? "subagent",
                 type: event.subagentType ?? "coder",
                 status: "running",
+                callId: event.callId,
+                prompt: event.prompt,
+                startedAt: event.startedAt,
+                entries: [],
               },
             }));
             setRightTab("agents");
+            setRightOpen(true);
+          }
+          break;
+        case "subagent_thinking":
+          if (event.id) {
+            setAgents((prev) => updateAgentEntry(prev, event.id!, (entries) =>
+              pushTimelineText(entries, "thinking", event.text ?? "")));
+          }
+          break;
+        case "subagent_delta":
+          if (event.id) {
+            setAgents((prev) => updateAgentEntry(prev, event.id!, (entries) =>
+              pushTimelineText(entries, "text", event.text ?? "")));
+          }
+          break;
+        case "subagent_tool_request":
+          if (event.id && event.name) {
+            setAgents((prev) => updateAgentEntry(prev, event.id!, (entries) =>
+              startTimelineTool(entries, event.name!, safeParseObject(event.arguments),
+                event.callId)));
+          }
+          break;
+        case "subagent_tool_result":
+          if (event.id && event.name) {
+            setAgents((prev) => updateAgentEntry(prev, event.id!, (entries) =>
+              settleTimelineToolForCall(entries, event.name!, event.callId,
+                parseToolResult(event.result, !!event.isError))));
           }
           break;
         case "subagent_end":
           if (event.id) {
-            setAgents((prev) => ({
-              ...prev,
-              [event.id!]: {
-                ...(prev[event.id!] ?? { id: event.id!, description: "subagent", type: "coder" }),
-                status: event.status ?? "done",
-                result: event.result,
-              },
-            }));
+            setAgents((prev) => {
+              const existing = prev[event.id!] ?? {
+                id: event.id!, description: "subagent", type: "coder", status: "running", entries: [],
+              };
+              return {
+                ...prev,
+                [event.id!]: {
+                  ...existing,
+                  status: event.status ?? "done",
+                  result: event.result,
+                  endedAt: event.endedAt,
+                },
+              };
+            });
           }
           break;
         case "compaction":
@@ -842,7 +965,9 @@ export function RescueWorkbench() {
     setTodos(session.todos ?? []);
     setPlanMode(!!session.planMode);
     setTasks(session.tasks ?? []);
+    setAgents(agentsFromSession(session));
     if (!opts?.keepPanels) {
+      setAgentViewId(null);
       setPreviewAttachment(null);
       setRightTab((tab) => (tab === "preview" ? "files" : tab));
     }
@@ -1614,6 +1739,7 @@ export function RescueWorkbench() {
     !search.trim() || s.title.toLowerCase().includes(search.trim().toLowerCase())
   ));
   const running = !!(current?.running || sending);
+  const agentView = agentViewId ? agents[agentViewId] ?? null : null;
 
   // 跟滚：内容变化或回合状态变化时，只要用户没往上翻（followRef=true），当帧贴到底部。
   // 用户在读历史结果时 followRef=false，这里什么都不做——运行工具/流式输出都不打扰。
@@ -1972,6 +2098,10 @@ export function RescueWorkbench() {
                             sources={[]}
                             labelOf={labelOf}
                             live={live}
+                            onOpenAgent={(callId) => {
+                              const hit = Object.values(agents).find((a) => a.callId === callId);
+                              if (hit) setAgentViewId(hit.id);
+                            }}
                           />
                         ) : (
                           <div className="chat-bubble chat-thinking">
@@ -2515,6 +2645,18 @@ export function RescueWorkbench() {
                       <span className={`rw-tag ${a.status === "running" ? "on" : ""}`}>{a.status}</span>
                     </div>
                     <div className="rw-mono">{a.type}</div>
+                    <div className="rw-agent-card-foot">
+                      <button
+                        type="button"
+                        className="btn btn-outline rw-agent-open"
+                        onClick={() => setAgentViewId(a.id)}
+                      >
+                        查看过程
+                      </button>
+                      {a.entries.length > 0 && (
+                        <span className="rw-agent-steps">已 {a.entries.length} 步</span>
+                      )}
+                    </div>
                     {a.result && <pre className="rw-agent-result">{a.result}</pre>}
                   </div>
                 ))
@@ -2522,6 +2664,53 @@ export function RescueWorkbench() {
             </div>
           </aside>
         </>
+      )}
+
+      {agentView && (
+        <RwModal
+          open
+          title={`子 Agent · ${agentView.description || agentView.id}`}
+          onClose={() => setAgentViewId(null)}
+          wide
+        >
+          <div className="rw-agent-view">
+            <div className="rw-agent-meta">
+              <span className={`rw-tag ${agentView.status === "running" ? "on" : ""}`}>
+                {agentView.status === "running" ? "运行中" : agentView.status === "error" ? "失败" : "已完成"}
+              </span>
+              <span className="rw-mono">{agentView.type}</span>
+              <span className="rw-mono rw-agent-id">{agentView.id}</span>
+              {agentView.endedAt && agentView.startedAt && (
+                <span className="rw-agent-duration">{Math.max(0, Math.round((agentView.endedAt - agentView.startedAt) / 1000))} 秒</span>
+              )}
+            </div>
+            {agentView.prompt && (
+              <details className="rw-agent-prompt">
+                <summary>任务提示词（{agentView.prompt.length} 字）</summary>
+                <pre className="rw-pre">{agentView.prompt}</pre>
+              </details>
+            )}
+            {agentView.entries.length > 0 ? (
+              <AssistantTimeline
+                entries={agentView.entries}
+                citations={{}}
+                sources={[]}
+                labelOf={labelOf}
+                live={agentView.status === "running"}
+              />
+            ) : (
+              <div className="rw-empty-small">
+                {agentView.status === "running" ? "等待模型开始输出…" : "这次子 Agent 没有可展示的过程记录（旧版本会话只保存了结果）。"}
+              </div>
+            )}
+            {agentView.result && (
+              <div className="rw-agent-final">
+                <div className="rw-right-section-title">最终汇报</div>
+                <pre className="rw-agent-result">{agentView.result}</pre>
+              </div>
+            )}
+          </div>
+        </RwModal>
       )}
 
       <RwModal open={diagOpen} title="诊断、日志与检查点" onClose={() => setDiagOpen(false)} wide>

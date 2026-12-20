@@ -52,6 +52,33 @@ export interface RescueContextBreakdown {
   source?: string;
 }
 
+/** 子代理记录的转录步骤（与 ChatItem 时间线的 TimelineEntry 同形，由前端转换成时间线）。 */
+export interface RescueSubagentEntry {
+  kind: "text" | "thinking" | "tool";
+  text?: string;
+  id?: string;
+  name?: string;
+  args?: Record<string, unknown>;
+  argsRaw?: string;
+  pending?: boolean;
+  result?: string;
+  isError?: boolean;
+}
+
+/** 一个子代理的完整记录：快照/JSONL 的 `subagent` 行，也用于 SSE 事件。 */
+export interface RescueSubagent {
+  id: string;
+  description: string;
+  subagentType: string;
+  callId?: string;
+  prompt?: string;
+  status: string;
+  startedAt?: number;
+  endedAt?: number;
+  entries?: RescueSubagentEntry[];
+  result?: string;
+}
+
 export interface RescueSession {
   id: string;
   title: string;
@@ -91,6 +118,8 @@ export interface RescueSession {
   planMode?: boolean;
   planContent?: string;
   tasks?: { id: string; command: string; status: string; exitCode: number; startedAt: number; finishedAt: number }[];
+  /** 子代理记录（含转录：思考/正文/工具调用与结果）。 */
+  subagents?: RescueSubagent[];
   pendingQuestion?: RescueEvent;
   pendingPlan?: RescueEvent;
 }
@@ -192,6 +221,13 @@ export interface RescueEvent {
   options?: { label: string; description?: string }[];
   description?: string;
   subagentType?: string;
+  /** subagent_* 事件：对应主会话里的 Agent 工具调用 id */
+  callId?: string;
+  /** subagent_start 事件：子代理收到的完整任务提示词 */
+  prompt?: string;
+  /** subagent_start / subagent_end 事件：开始与结束的时间戳 */
+  startedAt?: number;
+  endedAt?: number;
   status?: string;
   questionId?: string;
   images?: string[];

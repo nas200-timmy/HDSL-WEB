@@ -25,6 +25,8 @@ export type TimelineEntry =
       args?: Record<string, unknown>;
       /** 只见到工具名、还没真正开始执行（tool_prepare）。结束时没被执行的要清掉。 */
       prepared?: boolean;
+      /** 工具调用 id（有它时 `Agent` 行可以跳转到对应子 Agent 的详情）。 */
+      callId?: string;
     };
 
 type ToolEntry = Extract<TimelineEntry, { kind: "tool" }>;
@@ -99,7 +101,7 @@ function totalMs(items: ToolEntry[]): number {
 }
 
 export function AssistantTimeline({
-  entries, citations, sources, labelOf, live,
+  entries, citations, sources, labelOf, live, onOpenAgent,
 }: {
   entries: TimelineEntry[];
   citations: Record<string, string>;
@@ -107,6 +109,8 @@ export function AssistantTimeline({
   labelOf: (name: string) => string;
   /** 这轮还在跑：最后一组保持展开，并在末尾显示实时状态行。 */
   live: boolean;
+  /** 点 `Agent` 工具行上的「查看子 Agent」时回调（参数是工具调用 id）。 */
+  onOpenAgent?: (callId: string) => void;
 }) {
   const blocks = groupEntries(entries);
   const running = live ? runningTool(entries) : null;
@@ -137,6 +141,7 @@ export function AssistantTimeline({
             labelOf={labelOf}
             live={live && isLast}
             autoOpen={live && isLast && block.items.some((item) => item.pending)}
+            onOpenAgent={onOpenAgent}
           />
         );
       })}
@@ -210,7 +215,7 @@ function ThinkingBlock({ text, live }: { text: string; live: boolean }) {
 }
 
 function ToolGroup({
-  items, labelOf, live, autoOpen,
+  items, labelOf, live, autoOpen, onOpenAgent,
 }: {
   items: ToolEntry[];
   labelOf: (name: string) => string;
@@ -218,6 +223,7 @@ function ToolGroup({
   live: boolean;
   /** 这轮还在跑且组里有 pending：自动展开。手动点过就以手动为准。 */
   autoOpen: boolean;
+  onOpenAgent?: (callId: string) => void;
 }) {
   const [open, toggle] = useLiveOpen(autoOpen, live);
   const ms = totalMs(items);
@@ -240,6 +246,7 @@ function ToolGroup({
               item={item}
               labelOf={labelOf}
               live={live && index === items.length - 1}
+              onOpenAgent={onOpenAgent}
             />
           ))}
         </div>
@@ -267,12 +274,13 @@ function fileLabel(item: ToolEntry, labelOf: (name: string) => string): string {
 }
 
 function ToolRow({
-  item, labelOf, live = false,
+  item, labelOf, live = false, onOpenAgent,
 }: {
   item: ToolEntry;
   labelOf: (name: string) => string;
   /** 这行是当前回合最后一个工具：刚改完文件时自动展开 diff，下一步开始就折回。 */
   live?: boolean;
+  onOpenAgent?: (callId: string) => void;
 }) {
   // 只见到工具名、参数还没到：说「准备调用」，别拿通用标签充数（shell 会显示成
   // 「执行命令」，看不到命令本身）。
@@ -301,27 +309,43 @@ function ToolRow({
       : shell
         ? shellStepState(result)
         : isFailure(item) ? "失败" : created ? "已创建" : "完成";
+  const agentCallId = item.name === "Agent" && item.callId && onOpenAgent ? item.callId : null;
+  const head = (
+    <button type="button" className="studio-toolrow-head" onClick={toggle}>
+      <span className="studio-toolgroup-chevron" aria-hidden="true">{open ? "▾" : "▸"}</span>
+      <span className="studio-toolrow-icon" aria-hidden="true">
+        {item.pending
+          ? <span className="studio-timeline-spinner" />
+          : isFailure(item) ? <ErrorIcon size={14} /> : toolIcon(item.name)}
+      </span>
+      <span className="studio-toolrow-name">{summary}</span>
+      {stats && (stats.added > 0 || stats.removed > 0) && (
+        <span className="studio-toolrow-diffstat">
+          {stats.added > 0 && <span className="add">+{stats.added}</span>}
+          {stats.removed > 0 && <span className="del">-{stats.removed}</span>}
+        </span>
+      )}
+      <span className="studio-toolrow-state">{state}</span>
+      {item.ms != null && item.ms > 0 && (
+        <span className="studio-toolrow-ms">{formatMs(item.ms)}</span>
+      )}
+    </button>
+  );
   return (
     <div className={`studio-toolrow${item.pending ? " is-running" : ""}`}>
-      <button type="button" className="studio-toolrow-head" onClick={toggle}>
-        <span className="studio-toolgroup-chevron" aria-hidden="true">{open ? "▾" : "▸"}</span>
-        <span className="studio-toolrow-icon" aria-hidden="true">
-          {item.pending
-            ? <span className="studio-timeline-spinner" />
-            : isFailure(item) ? <ErrorIcon size={14} /> : toolIcon(item.name)}
-        </span>
-        <span className="studio-toolrow-name">{summary}</span>
-        {stats && (stats.added > 0 || stats.removed > 0) && (
-          <span className="studio-toolrow-diffstat">
-            {stats.added > 0 && <span className="add">+{stats.added}</span>}
-            {stats.removed > 0 && <span className="del">-{stats.removed}</span>}
-          </span>
-        )}
-        <span className="studio-toolrow-state">{state}</span>
-        {item.ms != null && item.ms > 0 && (
-          <span className="studio-toolrow-ms">{formatMs(item.ms)}</span>
-        )}
-      </button>
+      {agentCallId ? (
+        <div className="studio-toolrow-head-row">
+          {head}
+          <button
+            type="button"
+            className="studio-toolrow-agent-link"
+            onClick={() => onOpenAgent!(agentCallId)}
+            title="查看这个子 Agent 的思考、工具调用与结果"
+          >
+            查看子 Agent
+          </button>
+        </div>
+      ) : head}
       {open && (
         <div className="studio-toolrow-body">
           {item.prepared ? (
@@ -377,17 +401,19 @@ export function prepareTimelineTool(entries: TimelineEntry[], name: string): Tim
 }
 
 /// 真正开始执行：把同名的「准备调用」升格（补参数）；没有就追加。
+/// `callId` 是模型给出的工具调用 id：带上它，`Agent` 行可以链接到子 Agent。
 export function startTimelineTool(
-  entries: TimelineEntry[], name: string, args?: Record<string, unknown>
+  entries: TimelineEntry[], name: string, args?: Record<string, unknown>,
+  callId?: string
 ): TimelineEntry[] {
   for (let i = 0; i < entries.length; i++) {
     const entry = entries[i];
     if (entry.kind === "tool" && entry.pending && entry.prepared && entry.name === name) {
-      const started: ToolEntry = { ...entry, args, prepared: false };
+      const started: ToolEntry = { ...entry, args, prepared: false, callId };
       return [...entries.slice(0, i), started, ...entries.slice(i + 1)];
     }
   }
-  return [...entries, { kind: "tool", name, result: {}, pending: true, args }];
+  return [...entries, { kind: "tool", name, result: {}, pending: true, args, callId }];
 }
 
 /// 这轮结束：模型流了工具名但最后没执行的（或被截断的）清掉，别留幽灵行。

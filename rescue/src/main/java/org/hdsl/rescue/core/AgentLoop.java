@@ -558,6 +558,7 @@ public final class AgentLoop {
         }
 
         try {
+            context.setActiveCallId(call.id());
             String output = tool.execute(args, context);
             events.toolExecuted(call.id(), call.name(), abbreviate(output), false);
             return Message.toolResult(call.id(), call.name(), output, false);
@@ -566,6 +567,8 @@ public final class AgentLoop {
             String body = "{\"error\":\"tool_failed\",\"message\":\"" + jsonEscape(message) + "\"}";
             events.toolExecuted(call.id(), call.name(), body, true);
             return Message.toolResult(call.id(), call.name(), body, true);
+        } finally {
+            context.setActiveCallId(null);
         }
     }
 

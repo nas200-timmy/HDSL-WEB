@@ -348,8 +348,9 @@ public final class RuntimeTools {
             String prompt = ToolSupport.requireStr(args, "prompt", new ToolException("prompt is required"));
             String description = ToolSupport.str(args, "description");
             String type = ToolSupport.str(args, "subagent_type");
+            String callId = ctx.activeCallId();
             return runner.run(description == null ? "subagent" : description,
-                    type == null ? "coder" : type, prompt, "");
+                    type == null ? "coder" : type, prompt, callId == null ? "" : callId);
         }
     }
 

@@ -12,6 +12,7 @@ package org.jackhuang.hmcl.web.rescue;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import org.hdsl.rescue.core.AgentLoop;
@@ -376,6 +377,13 @@ public final class RescueService {
         // after the first message was sent (the create-then-send race).
         final List<JsonObject> turnEvents = new ArrayList<>();
         final Object eventLock = new Object();
+        // Live sub-agent records of the current turn, keyed by sub-agent id:
+        // the same shape the `subagent` JSONL lines carry ({id, description,
+        // subagentType, status, prompt, callId, entries, result, ...}). Kept in
+        // memory while the sub-agent runs and written to the session file when
+        // it starts and again when it ends, so a reopened session replays the
+        // whole transcript (thinking + tools + answer), not only the result.
+        final Map<String, JsonObject> subagents = new ConcurrentHashMap<>();
         // Partial thinking/assistant text of the model call that is streaming
         // right now. It is not in [history] until the step's assistant message
         // is committed, so a snapshot taken mid-turn (a client reconnecting
@@ -958,6 +966,14 @@ public final class RescueService {
             }
             installTaskListener(session);
             session.history.addAll(store.load(id));
+            for (JsonElement agent : store.lastSubagents(id)) {
+                if (agent.isJsonObject()) {
+                    JsonObject a = agent.getAsJsonObject();
+                    if (a.has("id") && a.get("id").isJsonPrimitive()) {
+                        session.subagents.put(a.get("id").getAsString(), a);
+                    }
+                }
+            }
             if (AgentLoop.sanitizeHistory(session.history)) {
                 try {
                     JsonObject metaFix = store.meta(id);
@@ -1044,6 +1060,16 @@ public final class RescueService {
         o.addProperty("planMode", session.runtime.planMode());
         o.addProperty("planContent", session.runtime.planContent());
         o.add("tasks", session.runtime.tasks().toJson());
+        JsonArray agents = new JsonArray();
+        for (JsonObject agent : session.subagents.values()) {
+            // The record is appended from the sub-agent's loop thread while a
+            // snapshot may be built from an HTTP/SSE thread: copy under the
+            // same lock so a half-written entries array is never serialized.
+            synchronized (agent) {
+                agents.add(agent.deepCopy());
+            }
+        }
+        o.add("subagents", agents);
         String qid = session.runtime.questions().pendingId();
         JsonObject q = session.runtime.questions().pendingPayload();
         if (qid != null && q != null) {
@@ -1255,7 +1281,7 @@ public final class RescueService {
             session.runtime.setSubagents(new SubagentRunner() {
                 @Override
                 public String run(String description, String subagentType, String prompt, String parentToolCallId) {
-                    return runSubagent(session, description, subagentType, prompt);
+                    return runSubagent(session, description, subagentType, prompt, parentToolCallId);
                 }
             });
             // The CompactContext tool: the model asks for compaction, the loop
@@ -2703,6 +2729,12 @@ public final class RescueService {
             // saw: reset the live context (the next step reports the real size)
             // while keeping the cumulative billed totals in the baseline line.
             store.rewriteWithUsage(idOf(session), meta, kept, usageBaseline(session, false));
+            // The compaction rewrite only carries the meta line and the kept
+            // messages: put the sub-agent records back so a reloaded session
+            // still has the sub-agent transcripts.
+            for (JsonObject agent : session.subagents.values()) {
+                persistSubagent(session, agent);
+            }
         } catch (IOException e) {
             LOG.warning("Could not rewrite compacted session " + session.id + ": " + e.getMessage());
         }
@@ -2993,17 +3025,46 @@ public final class RescueService {
     }
 
     /// Runs a focused sub-agent with its own context and emits live status.
+    ///
+    /// Besides the one-line `subagent_*` status events the first version sent,
+    /// the whole step is streamed in the same shape as the main loop
+    /// (`subagent_thinking` / `subagent_delta` / `subagent_tool_request` /
+    /// `subagent_tool_result`) and an `entries` transcript is kept on the
+    /// sub-agent's record (broadcast in the session snapshot and persisted as
+    /// `subagent` lines in the JSONL), so the workbench can open a secondary
+    /// view showing exactly what the sub-agent thought, said and called.
     private String runSubagent(RescueSession parent, String description,
-                               String subagentType, String prompt) {
+                               String subagentType, String prompt, @Nullable String parentToolCallId) {
         String agentId = "sub-" + java.util.UUID.randomUUID().toString().substring(0, 6);
+        String type = subagentType == null || subagentType.isBlank()
+                ? "coder" : subagentType.trim().toLowerCase(java.util.Locale.ROOT);
+        // The shared record: start fields, then `entries` appended live by the
+        // loop adapter, and the final status/result at the end. It lives in
+        // the session map so a snapshot taken mid-run shows the transcript.
+        JsonObject record = new JsonObject();
+        record.addProperty("type", "subagent");
+        record.addProperty("id", agentId);
+        record.addProperty("description", description == null ? "" : description);
+        record.addProperty("subagentType", type);
+        if (parentToolCallId != null && !parentToolCallId.isBlank()) {
+            record.addProperty("callId", parentToolCallId);
+        }
+        record.addProperty("prompt", prompt == null ? "" : prompt);
+        record.addProperty("status", "running");
+        record.addProperty("startedAt", System.currentTimeMillis());
+        record.add("entries", new JsonArray());
+        parent.subagents.put(agentId, record);
         JsonObject start = event("subagent_start", "id", agentId);
-        start.addProperty("description", description);
-        start.addProperty("subagentType", subagentType);
+        start.addProperty("description", record.get("description").getAsString());
+        start.addProperty("subagentType", type);
+        if (record.has("callId")) start.addProperty("callId", record.get("callId").getAsString());
+        start.addProperty("prompt", record.get("prompt").getAsString());
+        start.addProperty("startedAt", record.get("startedAt").getAsLong());
         broadcast(parent, start);
+        persistSubagent(parent, record);
         String result;
         Path parentWs = parent.workspace == null ? workspace : parent.workspace;
         try {
-            String type = subagentType == null || subagentType.isBlank() ? "coder" : subagentType.trim().toLowerCase(java.util.Locale.ROOT);
             ToolRegistry registry = subagentRegistry(type);
             SessionRuntime rt = new SessionRuntime();
             boolean readOnlyAgent = "plan".equals(type) || "explore".equals(type);
@@ -3034,22 +3095,94 @@ public final class RescueService {
                     ? "计划模式开启（只读；仅可写 .rescue/plan.md，结束时调用 ExitPlanMode）。"
                     : "计划模式关闭。") + "\n</system-reminder>"));
             LoopEvents events = new LoopEvents() {
-                final StringBuilder text = new StringBuilder();
                 @Override public void assistantText(String delta) {
-                    text.append(delta);
+                    appendSubagentText(record, "text", delta);
                     JsonObject e = event("subagent_delta", "id", agentId);
                     e.addProperty("text", delta);
                     broadcast(parent, e);
                 }
-                @Override public void toolCallRequested(ToolCall call) { }
+                @Override public void thinkingText(String delta) {
+                    appendSubagentText(record, "thinking", delta);
+                    JsonObject e = event("subagent_thinking", "id", agentId);
+                    e.addProperty("text", delta);
+                    broadcast(parent, e);
+                }
+                @Override public void toolCallRequested(ToolCall call) {
+                    JsonObject entry = new JsonObject();
+                    entry.addProperty("kind", "tool");
+                    entry.addProperty("id", call.id());
+                    entry.addProperty("name", call.name());
+                    entry.addProperty("pending", true);
+                    try {
+                        JsonElement parsed = JsonParser.parseString(
+                                call.argumentsJson() == null || call.argumentsJson().isBlank()
+                                        ? "{}" : call.argumentsJson());
+                        if (parsed.isJsonObject()) entry.add("args", parsed);
+                    } catch (RuntimeException ignored) {
+                        // Malformed arguments still show the raw preview below.
+                    }
+                    if (!entry.has("args")) entry.addProperty("argsRaw", call.argumentsJson());
+                    synchronized (record) {
+                        record.getAsJsonArray("entries").add(entry);
+                    }
+                    JsonObject e = event("subagent_tool_request", "id", agentId);
+                    e.addProperty("callId", call.id());
+                    e.addProperty("name", call.name());
+                    e.addProperty("arguments", call.argumentsJson());
+                    broadcast(parent, e);
+                }
                 @Override public void approvalRequested(Approval a) { broadcast(parent, approvalToJson(a, parentWs)); }
-                @Override public void toolExecuted(String id, String name, String r, boolean err) {
-                    JsonObject e = event("subagent_tool", "id", agentId);
+                @Override public void toolExecuted(String callId, String name, String r, boolean err) {
+                    synchronized (record) {
+                        JsonArray entries = record.getAsJsonArray("entries");
+                        for (int i = entries.size() - 1; i >= 0; i--) {
+                            if (!entries.get(i).isJsonObject()) continue;
+                            JsonObject entry = entries.get(i).getAsJsonObject();
+                            if (entry.has("kind") && "tool".equals(entry.get("kind").getAsString())
+                                    && entry.has("pending") && entry.get("pending").getAsBoolean()
+                                    && entry.has("name") && name.equals(entry.get("name").getAsString())
+                                    && (!entry.has("id") || callId == null
+                                            || callId.equals(entry.get("id").getAsString()))) {
+                                entry.addProperty("pending", false);
+                                entry.addProperty("result", r == null ? "" : r);
+                                entry.addProperty("isError", err);
+                                break;
+                            }
+                        }
+                    }
+                    JsonObject e = event("subagent_tool_result", "id", agentId);
+                    e.addProperty("callId", callId == null ? "" : callId);
                     e.addProperty("name", name);
+                    e.addProperty("result", r == null ? "" : r);
                     e.addProperty("isError", err);
                     broadcast(parent, e);
                 }
-                @Override public void toolRejected(String id, String name, String reason) { }
+                @Override public void toolRejected(String callId, String name, String reason) {
+                    synchronized (record) {
+                        JsonArray entries = record.getAsJsonArray("entries");
+                        for (int i = entries.size() - 1; i >= 0; i--) {
+                            if (!entries.get(i).isJsonObject()) continue;
+                            JsonObject entry = entries.get(i).getAsJsonObject();
+                            if (entry.has("kind") && "tool".equals(entry.get("kind").getAsString())
+                                    && entry.has("pending") && entry.get("pending").getAsBoolean()
+                                    && entry.has("name") && name.equals(entry.get("name").getAsString())) {
+                                entry.addProperty("pending", false);
+                                entry.addProperty("result", "{\"error\":\"denied_by_user\",\"message\":\""
+                                        + String.valueOf(reason).replace("\\", "\\\\").replace("\"", "\\\"")
+                                        + "\"}");
+                                entry.addProperty("isError", true);
+                                break;
+                            }
+                        }
+                    }
+                    JsonObject e = event("subagent_tool_result", "id", agentId);
+                    e.addProperty("callId", callId == null ? "" : callId);
+                    e.addProperty("name", name);
+                    e.addProperty("result", "{\"error\":\"denied_by_user\",\"message\":\""
+                            + String.valueOf(reason).replace("\\", "\\\\").replace("\"", "\\\"") + "\"}");
+                    e.addProperty("isError", true);
+                    broadcast(parent, e);
+                }
                 @Override public void turnFinished(@Nullable Long in, @Nullable Long out, String reason) { }
                 @Override public void error(String message) { }
             };
@@ -3064,11 +3197,52 @@ public final class RescueService {
         } catch (Exception e) {
             result = "sub-agent failed: " + e.getMessage();
         }
+        boolean failed = result.startsWith("sub-agent failed");
+        synchronized (record) {
+            record.addProperty("status", failed ? "error" : "done");
+            record.addProperty("result", result);
+            record.addProperty("endedAt", System.currentTimeMillis());
+        }
+        persistSubagent(parent, record);
         JsonObject end = event("subagent_end", "id", agentId);
-        end.addProperty("status", result.startsWith("sub-agent failed") ? "error" : "done");
+        end.addProperty("status", failed ? "error" : "done");
         end.addProperty("result", result);
+        end.addProperty("endedAt", record.get("endedAt").getAsLong());
         broadcast(parent, end);
         return result;
+    }
+
+    /// Appends a thinking/text delta to the sub-agent record's transcript,
+    /// coalescing consecutive deltas of the same kind into one entry.
+    private static void appendSubagentText(JsonObject record, String kind, String delta) {
+        if (delta == null || delta.isEmpty()) return;
+        synchronized (record) {
+            JsonArray entries = record.getAsJsonArray("entries");
+            JsonObject last = entries.size() > 0 && entries.get(entries.size() - 1).isJsonObject()
+                    ? entries.get(entries.size() - 1).getAsJsonObject() : null;
+            if (last != null && last.has("kind") && kind.equals(last.get("kind").getAsString())
+                    && last.has("text") && last.get("text").isJsonPrimitive()) {
+                last.addProperty("text", last.get("text").getAsString() + delta);
+            } else {
+                JsonObject entry = new JsonObject();
+                entry.addProperty("kind", kind);
+                entry.addProperty("text", delta);
+                entries.add(entry);
+            }
+        }
+    }
+
+    /// Writes the sub-agent record as one `subagent` line in the session
+    /// JSONL; the last line for an id wins on reload.
+    private void persistSubagent(RescueSession parent, JsonObject record) {
+        try {
+            JsonObject copy;
+            synchronized (record) {
+                copy = record.deepCopy();
+            }
+            store.append(parent.id, copy);
+        } catch (IOException ignored) {
+        }
     }
 
     /// Tool subset per subagent type: explore/plan stay read-only, coder gets

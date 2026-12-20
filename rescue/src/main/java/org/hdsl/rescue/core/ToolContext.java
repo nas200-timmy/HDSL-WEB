@@ -103,4 +103,16 @@ public interface ToolContext {
     default @Nullable String panelToken() {
         return null;
     }
+
+    /// The id of the tool call currently being executed, set by the loop right
+    /// before [#execute] and cleared after. A tool that delegates to a
+    /// sub-agent (the `Agent` tool) hands this id to the host so the sub-agent
+    /// can be linked back to the tool row that spawned it.
+    default @Nullable String activeCallId() {
+        return null;
+    }
+
+    /// Records the tool call about to execute; a no-op for stateless contexts.
+    default void setActiveCallId(@Nullable String callId) {
+    }
 }

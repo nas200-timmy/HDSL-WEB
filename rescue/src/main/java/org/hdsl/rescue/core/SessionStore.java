@@ -261,6 +261,27 @@ public final class SessionStore {
         return new long[]{input, output};
     }
 
+    /// The persisted sub-agent records of a session, one per sub-agent id
+    /// (later lines win, so a start line followed by an end line yields the
+    /// finished transcript). Each record is `{id, description, subagentType,
+    /// status, prompt, entries?, result?, ...}` as written by the host.
+    public JsonArray lastSubagents(String sessionId) throws IOException {
+        java.util.LinkedHashMap<String, JsonObject> byId = new java.util.LinkedHashMap<>();
+        for (JsonObject line : readAll(sessionId)) {
+            if (line.has("type") && "subagent".equals(line.get("type").getAsString())
+                    && line.has("id") && line.get("id").isJsonPrimitive()) {
+                byId.put(line.get("id").getAsString(), line);
+            }
+        }
+        JsonArray out = new JsonArray();
+        for (JsonObject record : byId.values()) {
+            JsonObject copy = record.deepCopy();
+            copy.remove("type");
+            out.add(copy);
+        }
+        return out;
+    }
+
     /// The most recent persisted context usage: `{input, output, at}` of the
     /// last model step (the live context size), or of the baseline's saved
     /// context after a rewrite; null when the live context was reset

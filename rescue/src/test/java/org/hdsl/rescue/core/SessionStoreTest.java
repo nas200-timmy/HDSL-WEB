@@ -280,4 +280,41 @@ class SessionStoreTest {
         assertEquals(8000, restored[0]);
         assertEquals(700, restored[1]);
     }
+
+    /// Sub-agent records are persisted as `subagent` lines; a later line for
+    /// the same id (the end record) replaces the start one, and the type tag
+    /// is stripped from the returned records.
+    @Test
+    void subagentRecordsKeepTheLatestLinePerId() throws Exception {
+        SessionStore store = new SessionStore(dir);
+        String id = store.create("t", "m", "ask");
+        com.google.gson.JsonObject start = new com.google.gson.JsonObject();
+        start.addProperty("type", "subagent");
+        start.addProperty("id", "sub-aaa");
+        start.addProperty("description", "巡检");
+        start.addProperty("status", "running");
+        store.append(id, start);
+        com.google.gson.JsonObject other = new com.google.gson.JsonObject();
+        other.addProperty("type", "subagent");
+        other.addProperty("id", "sub-bbb");
+        other.addProperty("description", "第二个");
+        other.addProperty("status", "done");
+        store.append(id, other);
+        com.google.gson.JsonObject end = new com.google.gson.JsonObject();
+        end.addProperty("type", "subagent");
+        end.addProperty("id", "sub-aaa");
+        end.addProperty("description", "巡检");
+        end.addProperty("status", "done");
+        end.addProperty("result", "一切正常");
+        store.append(id, end);
+
+        var agents = store.lastSubagents(id);
+        assertEquals(2, agents.size());
+        com.google.gson.JsonObject first = agents.get(0).getAsJsonObject();
+        assertEquals("sub-aaa", first.get("id").getAsString());
+        assertEquals("done", first.get("status").getAsString());
+        assertEquals("一切正常", first.get("result").getAsString());
+        assertTrue(!first.has("type"), "the type tag is stripped from the record");
+        assertEquals("sub-bbb", agents.get(1).getAsJsonObject().get("id").getAsString());
+    }
 }

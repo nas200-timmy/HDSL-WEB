@@ -31,6 +31,7 @@ public final class DefaultToolContext implements ToolContext {
             new java.util.concurrent.ConcurrentHashMap<>();
     private volatile @org.jetbrains.annotations.Nullable String panelApiBase;
     private volatile @org.jetbrains.annotations.Nullable java.util.function.Supplier<String> panelToken;
+    private volatile @org.jetbrains.annotations.Nullable String activeCallId;
 
     public DefaultToolContext(Path workspace, BooleanSupplier cancelled) {
         this(workspace, cancelled, null);
@@ -119,6 +120,16 @@ public final class DefaultToolContext implements ToolContext {
                             @org.jetbrains.annotations.Nullable java.util.function.Supplier<String> tokenSupplier) {
         this.panelApiBase = base;
         this.panelToken = tokenSupplier;
+    }
+
+    @Override
+    public @org.jetbrains.annotations.Nullable String activeCallId() {
+        return activeCallId;
+    }
+
+    @Override
+    public void setActiveCallId(@org.jetbrains.annotations.Nullable String callId) {
+        this.activeCallId = callId;
     }
 
     @Override
