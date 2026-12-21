@@ -169,6 +169,47 @@ class ChatContractTest {
         assertEquals(true, ChatCapabilities.knownModel("qwen2.5-vl-72b").vision());
     }
 
+    /// 国内模型的窗口/输出以官方规格为准，压过 models.dev 的投票条目
+    /// （MiMo v2.6 被 free/中转条目投到 200K、MiniMax M3 被投到 131K 都不可信）。
+    @Test
+    void domesticModelWindowsFollowVendorSpecs() {
+        // 小米 MiMo
+        assertEquals(1_000_000, ChatCapabilities.knownModel("mimo-v2.6-pro").maxContext());
+        assertEquals(131_072, ChatCapabilities.knownModel("mimo-v2.6-pro").maxOutput());
+        assertTrue(ChatCapabilities.knownModel("mimo-v2.6-pro").vision());
+        assertEquals(1_000_000, ChatCapabilities.knownModel("mimo-v2.6-flash").maxContext());
+        assertEquals(1_000_000, ChatCapabilities.knownModel("mimo-v2.6-pro-ultraspeed").maxContext());
+        assertEquals(262_144, ChatCapabilities.knownModel("mimo-v2.5-pro").maxContext());
+        assertEquals(1_000_000, ChatCapabilities.knownModel("mimo-v2-pro").maxContext());
+        assertEquals(262_144, ChatCapabilities.knownModel("mimo-v2-flash").maxContext());
+        // MiniMax：M2 系 200K，M3 起 1M
+        assertEquals(204_800, ChatCapabilities.knownModel("minimax-m2.7").maxContext());
+        assertEquals(131_072, ChatCapabilities.knownModel("minimax-m2.7").maxOutput());
+        assertEquals(204_800, ChatCapabilities.knownModel("minimax-m2.1-lightning").maxContext());
+        assertEquals(1_000_000, ChatCapabilities.knownModel("minimax-m3").maxContext());
+        assertEquals(1_000_000, ChatCapabilities.knownModel("minimax-m3.1-flash").maxContext());
+        assertEquals(1_000_000, ChatCapabilities.knownModel("minimax-m4").maxContext());
+        // 智谱 GLM：4.6 起 200K，5.2 起 1M
+        assertEquals(200_000, ChatCapabilities.knownModel("glm-4.6").maxContext());
+        assertEquals(200_000, ChatCapabilities.knownModel("glm-4.7").maxContext());
+        assertEquals(200_000, ChatCapabilities.knownModel("glm-5.1").maxContext());
+        assertEquals(1_000_000, ChatCapabilities.knownModel("glm-5.2").maxContext());
+        assertEquals(1_000_000, ChatCapabilities.knownModel("glm-5.3").maxContext());
+        assertEquals(1_000_000, ChatCapabilities.knownModel("glm-5.3-flash").maxContext());
+        // Kimi：k2 系 256K，k2.8 / k3 起 1M
+        assertEquals(256_000, ChatCapabilities.knownModel("kimi-k2.6").maxContext());
+        assertEquals(256_000, ChatCapabilities.knownModel("kimi-k2.7-code").maxContext());
+        assertEquals(1_000_000, ChatCapabilities.knownModel("kimi-k2.8").maxContext());
+        assertEquals(1_000_000, ChatCapabilities.knownModel("kimi-k3.1-pro").maxContext());
+        assertEquals(131_072, ChatCapabilities.knownModel("kimi-k3").maxOutput());
+        // 豆包 2.x 输出上限 128K；阶跃 / 混元 / 长猫
+        assertEquals(131_072, ChatCapabilities.knownModel("doubao-seed-2-0-pro").maxOutput());
+        assertEquals(1_000_000, ChatCapabilities.knownModel("step-5").maxContext());
+        assertEquals(262_144, ChatCapabilities.knownModel("step-3.7-flash").maxContext());
+        assertEquals(256_000, ChatCapabilities.knownModel("hunyuan-4").maxContext());
+        assertEquals(1_000_000, ChatCapabilities.knownModel("longcat-2.0").maxContext());
+    }
+
     @Test
     void capabilityRulesPickUpModelsThatDoReadImages() {
         // 面板上真实挂着的模型：能识图的默认就要是 true，不该逼用户手改。

@@ -440,7 +440,13 @@ record ModelCapabilities(
   压过家族通配（`qwen3.8`、`glm5`、`deepseek-v4`），同分规则取并集。
   规则来自 RikkaHub `ModelRegistry` 的同款做法，覆盖 GPT / Gemini / Claude / DeepSeek /
   Qwen / GLM / Kimi / 豆包 / Grok / MiniMax / MiMo / 混元 / 阶跃 / 商汤 等常见家族，
-  另有 `vision`/`vl`/`omni` 关键词兜底。认不出来的 id 仍是 `unknown`（能力全关），
+  另有 `vision`/`vl`/`omni` 关键词兜底。国内模型的窗口/输出按官方规格维护并压过
+  models.dev 投票值：MiMo v2.6 系 1M/128K（v2.5-pro 256K、v2-flash 256K）、
+  MiniMax M2 系 200K/128K 而 M3 起 1M、GLM 4.6 起 200K 而 5.2 起 1M、
+  Kimi k2 系 256K 而 k2.8/k3 起 1M、豆包 2.x 输出 128K、阶跃 step-5 1M / step-3 系 256K、
+  混元 256K、LongCat 2.0 1M。`builtin-models.txt` 同步补了 xiaomi / minimax /
+  moonshotai-cn / zai 各厂商的兜底型号（models.dev 不可达时账户页仍有真实 id）。
+  认不出来的 id 仍是 `unknown`（能力全关），
   不靠猜——猜错会直接变成 400。
 - `files` 在实现里表示**原生文件块**（PDF）：Anthropic 默认开；OpenAI/Gemini/Qwen/GLM/Kimi 默认关，关闭时走文本抽取。
 - **能力设置入口**：聊天页的模型菜单有完整能力弹窗（含识图实测）；面板账户页与应急 Agent 的「模型管理」（同一个 `AccountsManager`）在每个模型行右侧也有「能力」按钮，用来直接改上下文/输出上限和图片/文件/思考/工具开关（同一张 `chat_model_capability` 表，`source=manual` 覆盖自动判断）。

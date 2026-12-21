@@ -58,3 +58,34 @@ qwen-token-plan-cn|qwen3.7-plus|Qwen3.7 Plus|1000000|65536|true|true|true
 qwen-token-plan-cn|qwen3.6-plus|Qwen3.6 Plus|1000000|65536|true|true|true
 qwen-token-plan-cn|qwen3.6-flash|Qwen3.6 Flash|1000000|65536|true|true|true
 qwen-token-plan-cn|qwen4-max-preview|Qwen4 Max Preview|1000000|393216|true|true|true
+# 国内厂商兜底（models.dev 不可达时账户页仍有真实型号；窗口/输出以官方规格为准）
+xiaomi|mimo-v2.6-pro|MiMo v2.6 Pro|1000000|131072|true|true|true
+xiaomi|mimo-v2.6-pro-ultraspeed|MiMo v2.6 Pro Ultraspeed|1000000|131072|true|true|true
+xiaomi|mimo-v2.6-flash|MiMo v2.6 Flash|1000000|131072|true|true|true
+xiaomi|mimo-v2.5-pro|MiMo v2.5 Pro|262144|131072|true|true|true
+xiaomi|mimo-v2-pro|MiMo v2 Pro|1000000|65536|false|true|true
+xiaomi|mimo-v2-flash|MiMo v2 Flash|262144|65536|false|true|true
+xiaomi-token-plan-cn|mimo-v2.6-pro|MiMo v2.6 Pro|1000000|131072|true|true|true
+xiaomi-token-plan-cn|mimo-v2.6-flash|MiMo v2.6 Flash|1000000|131072|true|true|true
+xiaomi-token-plan-ams|mimo-v2.6-pro|MiMo v2.6 Pro|1000000|131072|true|true|true
+xiaomi-token-plan-ams|mimo-v2.6-flash|MiMo v2.6 Flash|1000000|131072|true|true|true
+minimax|minimax-m4|MiniMax M4|1000000|131072|true|true|true
+minimax|minimax-m3.1-flash|MiniMax M3.1 Flash|1000000|131072|true|true|true
+minimax|minimax-m3|MiniMax M3|1000000|131072|true|true|true
+minimax|minimax-m2.7|MiniMax M2.7|204800|131072|false|true|true
+minimax|minimax-m2.5|MiniMax M2.5|204800|131072|false|true|true
+minimax-cn|minimax-m4|MiniMax M4|1000000|131072|true|true|true
+minimax-cn|minimax-m3.1-flash|MiniMax M3.1 Flash|1000000|131072|true|true|true
+minimax-cn|minimax-m2.7|MiniMax M2.7|204800|131072|false|true|true
+minimax-cn-coding-plan|minimax-m3.1-flash|MiniMax M3.1 Flash|1000000|131072|true|true|true
+minimax-cn-coding-plan|minimax-m2.7|MiniMax M2.7|204800|131072|false|true|true
+moonshotai-cn|kimi-k3|Kimi K3|1000000|131072|true|true|true
+moonshotai-cn|kimi-k2.8|Kimi K2.8|1000000|131072|true|true|true
+moonshotai-cn|kimi-k2.7-code|Kimi K2.7 Code|262144|16384|true|true|true
+moonshotai-cn|kimi-k2.6|Kimi K2.6|262144|16384|true|true|true
+zai|glm-5.3|GLM-5.3|1000000|131072|false|true|true
+zai|glm-5.2|GLM-5.2|1000000|131072|false|true|true
+zai|glm-5.1|GLM-5.1|200000|65536|false|true|true
+zai|glm-4.7|GLM-4.7|200000|16384|false|true|true
+zai-coding-cn|glm-5.3|GLM-5.3|1000000|131072|false|true|true
+zai-coding-cn|glm-4.7|GLM-4.7|200000|16384|false|true|true

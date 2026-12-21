@@ -38,6 +38,13 @@ class ModelContextsTest {
         assertEquals(32768, ModelContexts.contextOf("qwen3-8b"));
         assertEquals(32768, ModelContexts.contextOf("qwen-max"));
         assertEquals(204800, ModelContexts.contextOf("glm-4.6"));
+        // 小米 / MiniMax：与 ChatModelRules 的官方规格对齐
+        assertEquals(1048576, ModelContexts.contextOf("mimo-v2.6-pro"));
+        assertEquals(1048576, ModelContexts.contextOf("mimo-v2.6-flash"));
+        assertEquals(262144, ModelContexts.contextOf("mimo-v2.5-pro"));
+        assertEquals(262144, ModelContexts.contextOf("mimo-v2-flash"));
+        assertEquals(1048576, ModelContexts.contextOf("minimax-m3.1-flash"));
+        assertEquals(204800, ModelContexts.contextOf("minimax-m2.7"));
     }
 
     @Test
@@ -46,6 +53,9 @@ class ModelContextsTest {
         assertEquals(384000, ModelContexts.outputOf("deepseek-chat"));
         assertEquals(8192, ModelContexts.outputOf("qwen-max"));
         assertEquals(1048576, ModelContexts.outputOf("kimi-k3"));
+        assertEquals(131072, ModelContexts.outputOf("mimo-v2.6-pro"));
+        assertEquals(131072, ModelContexts.outputOf("minimax-m4"));
+        assertEquals(262144, ModelContexts.outputOf("minimax-m4-highspeed"));
     }
 
     @Test
