@@ -59,13 +59,44 @@ class ChatReasoningTest {
 
     @Test
     void zhipuGetsThinkingObject() throws Exception {
+        // GLM-5.2+：thinking.type 控开关，reasoning_effort 控强度（文档：仅 GLM-5.2 及以上支持）
         JsonObject on = capture("bigmodel/api/paas/v4",
                 ChatEndpoints.OPENAI_COMPLETIONS, "glm-5.2", "low");
         assertEquals("enabled", on.getAsJsonObject("thinking").get("type").getAsString());
+        assertEquals("low", on.get("reasoning_effort").getAsString());
 
         JsonObject off = capture("bigmodel/api/paas/v4",
                 ChatEndpoints.OPENAI_COMPLETIONS, "glm-5.2", "off");
         assertEquals("disabled", off.getAsJsonObject("thinking").get("type").getAsString());
+        assertFalse(off.has("reasoning_effort"));
+
+        // GLM-4.6 / 4.5 / 5 没有 reasoning_effort，只有 thinking.type 开关
+        JsonObject older = capture("bigmodel/api/paas/v4",
+                ChatEndpoints.OPENAI_COMPLETIONS, "glm-4.6", "high");
+        assertEquals("enabled", older.getAsJsonObject("thinking").get("type").getAsString());
+        assertFalse(older.has("reasoning_effort"));
+    }
+
+    /// Kimi 两种方言：K3 系列始终开启思考、只认顶层 reasoning_effort（low/high/max）；
+    /// K2.6/K2.7 是 thinking.type 开关（默认 enabled，传 disabled 可关）。
+    @Test
+    void kimiK3UsesReasoningEffortWhileK2UsesThinkingType() throws Exception {
+        JsonObject k3 = capture("v1", ChatEndpoints.OPENAI_COMPLETIONS, "kimi-k3.1-pro", "high");
+        assertEquals("high", k3.get("reasoning_effort").getAsString());
+        assertFalse(k3.has("thinking"), "K3 must not send the thinking object");
+
+        JsonObject k3On = capture("v1", ChatEndpoints.OPENAI_COMPLETIONS, "kimi-k3", "on");
+        assertEquals("max", k3On.get("reasoning_effort").getAsString());
+
+        JsonObject k27 = capture("v1", ChatEndpoints.OPENAI_COMPLETIONS, "kimi-k2.7-code", "high");
+        assertEquals("enabled", k27.getAsJsonObject("thinking").get("type").getAsString());
+        assertFalse(k27.has("reasoning_effort"));
+
+        JsonObject k27Off = capture("v1", ChatEndpoints.OPENAI_COMPLETIONS, "kimi-k2.7-code", "off");
+        assertEquals("disabled", k27Off.getAsJsonObject("thinking").get("type").getAsString());
+
+        assertEquals("kimi", OpenAiProtocol.vendorFamily("kimi-k3.1-pro"));
+        assertEquals("kimi", OpenAiProtocol.vendorFamily("moonshot/kimi-k2.7-code"));
     }
 
     @Test
@@ -155,9 +186,14 @@ class ChatReasoningTest {
             assertEquals(2_048, anthropic.minBudget());
             assertEquals(8_192, anthropic.maxBudget());
 
+            // GLM-5.2+ 支持 reasoning_effort（文档：仅 GLM-5.2 及以上），是 effort 档位不再是 toggle
             ChatCapabilities.ReasoningMode zhipu = ChatCapabilities.reasoningMode(
                     reasoning, ChatEndpoints.OPENAI_COMPLETIONS, "https://open.bigmodel.cn/api/paas/v4", "glm-5.2");
-            assertEquals("toggle", zhipu.kind());
+            assertEquals("effort", zhipu.kind());
+            // GLM-4.6 没有 reasoning_effort，仍只有 thinking.type 开关
+            ChatCapabilities.ReasoningMode zhipuOld = ChatCapabilities.reasoningMode(
+                    reasoning, ChatEndpoints.OPENAI_COMPLETIONS, "https://open.bigmodel.cn/api/paas/v4", "glm-4.6");
+            assertEquals("toggle", zhipuOld.kind());
 
             ChatCapabilities.ReasoningMode deepseek = ChatCapabilities.reasoningMode(
                     reasoning, ChatEndpoints.OPENAI_COMPLETIONS, "https://api.deepseek.com", "deepseek-reasoner");

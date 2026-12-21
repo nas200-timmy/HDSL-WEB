@@ -802,6 +802,22 @@ public final class LlmService {
             JsonObject thinking = new JsonObject();
             thinking.addProperty("type", off ? "disabled" : "enabled");
             body.add("thinking", thinking);
+            if (!off && !on && zhipuEffortSupported(id)) {
+                body.addProperty("reasoning_effort", effortMapped(level));
+            }
+            return;
+        }
+        if (id.contains("kimi") || id.contains("moonshot")) {
+            int slash = id.lastIndexOf('/');
+            String bare = slash >= 0 ? id.substring(slash + 1) : id;
+            if (bare.startsWith("kimi-k3") || bare.startsWith("k3") || bare.contains("-k3")) {
+                // K3 系列始终开启思考，只认顶层 reasoning_effort（low/high/max）
+                body.addProperty("reasoning_effort", off ? "low" : on ? "max" : effortMapped(level));
+                return;
+            }
+            JsonObject thinking = new JsonObject();
+            thinking.addProperty("type", off ? "disabled" : "enabled");
+            body.add("thinking", thinking);
             return;
         }
         if (id.contains("qwen") || id.contains("qwq") || id.contains("qvq")) {
@@ -839,6 +855,26 @@ public final class LlmService {
             return;
         }
         body.addProperty("reasoning_effort", level);
+    }
+
+    /// 智谱 reasoning_effort 仅 GLM-5.2 及以上支持（docs.bigmodel.cn）。
+    private static boolean zhipuEffortSupported(String modelId) {
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("glm-(\\d+)(?:\\.(\\d+))?").matcher(modelId);
+        if (!m.find()) {
+            return false;
+        }
+        int major = Integer.parseInt(m.group(1));
+        int minor = m.group(2) == null ? 0 : Integer.parseInt(m.group(2));
+        return major > 5 || (major == 5 && minor >= 2);
+    }
+
+    private static String effortMapped(String level) {
+        return switch (level) {
+            case "minimal", "low" -> "low";
+            case "medium", "high", "xhigh" -> "high";
+            case "max" -> "max";
+            default -> level;
+        };
     }
 
     /**

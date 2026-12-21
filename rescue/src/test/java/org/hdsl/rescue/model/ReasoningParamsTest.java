@@ -204,10 +204,11 @@ class ReasoningParamsTest {
         assertEquals("none", off.get("reasoning_effort").getAsString());
         assertFalse(off.has("enable_thinking"));
 
-        // GLM on the same relay gets Zhipu's thinking.type, not enable_thinking.
+        // GLM-5.3 on the relay: thinking.type 开关 + reasoning_effort 强度（GLM-5.2+ 才支持）
         JsonObject glm = body();
         ReasoningParams.applyOpenAi(glm, relay, "glm-5.3", "high", null);
         assertEquals("enabled", glm.getAsJsonObject("thinking").get("type").getAsString());
+        assertEquals("high", glm.get("reasoning_effort").getAsString());
         assertFalse(glm.has("enable_thinking"));
 
         // A qwen model on the same relay gets ONLY the DashScope fields — never
@@ -234,15 +235,51 @@ class ReasoningParamsTest {
         assertEquals("high", deepseek.get("reasoning_effort").getAsString());
         assertFalse(deepseek.has("enable_thinking"));
 
-        // kimi/minimax/mimo names declare no vendor: the generic field, not
+        // minimax/mimo names declare no vendor: the generic field, not
         // the DashScope extensions a host guess would send.
-        for (String model : List.of("kimi-k2.7-code", "MiniMax-M2.7", "mimo-v2.5-pro")) {
+        for (String model : List.of("MiniMax-M2.7", "mimo-v2.5-pro")) {
             JsonObject other = body();
             ReasoningParams.applyOpenAi(other, bailian, model, "high", null);
             assertEquals("high", other.get("reasoning_effort").getAsString(), model);
             assertFalse(other.has("enable_thinking"), model);
             assertFalse(other.has("thinking"), model);
         }
+    }
+
+    /// Kimi 两种方言（platform.kimi.com/docs/api/chat）：K3 系列始终开启思考、
+    /// 只认顶层 reasoning_effort（low/high/max，默认 max）；K2.6/K2.7 是
+    /// thinking.type 开关（默认 enabled，传 disabled 可关），没有 effort 档位。
+    @Test
+    void kimiK3UsesReasoningEffortWhileK2UsesThinkingType() {
+        JsonObject k3 = body();
+        ReasoningParams.applyOpenAi(k3, "https://api.moonshot.cn/v1", "kimi-k3.1-pro", "high", null);
+        assertEquals("high", k3.get("reasoning_effort").getAsString());
+        assertFalse(k3.has("thinking"), "K3 must not send the thinking object");
+
+        JsonObject k3On = body();
+        ReasoningParams.applyOpenAi(k3On, "https://api.moonshot.cn/v1", "kimi-k3", "on", null);
+        assertEquals("max", k3On.get("reasoning_effort").getAsString());
+
+        JsonObject k3Off = body();
+        ReasoningParams.applyOpenAi(k3Off, "https://api.moonshot.cn/v1", "kimi-k3", "off",
+                new ReasoningMode("effort", false, List.of("low", "high", "max"), 0, 0, "catalog"));
+        assertTrue(k3Off.entrySet().isEmpty(), "K3 cannot disable thinking: nothing sent");
+
+        JsonObject k27 = body();
+        ReasoningParams.applyOpenAi(k27, "https://api.moonshot.cn/v1", "kimi-k2.7-code", "high", null);
+        assertEquals("enabled", k27.getAsJsonObject("thinking").get("type").getAsString());
+        assertFalse(k27.has("reasoning_effort"));
+
+        JsonObject k27Off = body();
+        ReasoningParams.applyOpenAi(k27Off, "https://api.moonshot.cn/v1", "kimi-k2.7-code", "off", null);
+        assertEquals("disabled", k27Off.getAsJsonObject("thinking").get("type").getAsString());
+
+        assertEquals("kimi", ReasoningParams.vendorFamily("kimi-k3.1-pro"));
+        assertEquals("kimi", ReasoningParams.vendorFamily("moonshot/kimi-k2.7-code"));
+        assertTrue(ReasoningParams.isKimiK3("kimi-k3"));
+        assertFalse(ReasoningParams.isKimiK3("kimi-k2.7-code"));
+        assertTrue(ReasoningParams.supportsZhipuEffort("glm-5.2"));
+        assertFalse(ReasoningParams.supportsZhipuEffort("glm-4.6"));
     }
 
     /// `on` 是 toggle 类模型菜单里的「开」，不是任何端点的合法 wire 值：qwen →
@@ -261,7 +298,7 @@ class ReasoningParamsTest {
         assertEquals("high", deepseek.get("reasoning_effort").getAsString());
 
         JsonObject generic = body();
-        ReasoningParams.applyOpenAi(generic, "https://relay.example.com/v1", "kimi-k2.7-code", "on", null);
+        ReasoningParams.applyOpenAi(generic, "https://relay.example.com/v1", "some-unknown-model", "on", null);
         assertTrue(generic.entrySet().isEmpty(), "on must never go out as reasoning_effort:\"on\"");
     }
 

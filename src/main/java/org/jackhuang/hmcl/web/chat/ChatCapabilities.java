@@ -126,8 +126,28 @@ public final class ChatCapabilities {
             return new ReasoningMode("toggle", true, List.of(), 0, 0,
                     "vendor");
         }
-        // 智谱只认 thinking.type 开关
+        // 智谱：GLM-5.2 及以上支持 reasoning_effort（low/high/max，另 GLM-5.2 还接受
+        // medium/xhigh/none/minimal），此前只把它当 toggle 开关，档位白扔；
+        // GLM-4.5/4.6/5 只有 thinking.type 开关。
         if ("zhipu".equals(family)) {
+            if (org.hdsl.rescue.model.ReasoningParams.supportsZhipuEffort(model)) {
+                List<String> values = declared.isEmpty()
+                        ? List.of("low", "medium", "high", "max") : declared;
+                return new ReasoningMode("effort", true, values, 0, 0,
+                        entry == null ? "vendor" : "catalog");
+            }
+            return new ReasoningMode("toggle", true, List.of(), 0, 0,
+                    entry == null ? "vendor" : "catalog");
+        }
+        // Kimi：K3 系列始终开启思考、只认顶层 reasoning_effort（low/high/max）；
+        // K2.6/K2.7 是 thinking.type 开关。
+        if ("kimi".equals(family)) {
+            if (org.hdsl.rescue.model.ReasoningParams.isKimiK3(model)) {
+                List<String> values = declared.isEmpty()
+                        ? List.of("low", "high", "max") : declared;
+                return new ReasoningMode("effort", false, values, 0, 0,
+                        entry == null ? "vendor" : "catalog");
+            }
             return new ReasoningMode("toggle", true, List.of(), 0, 0,
                     entry == null ? "vendor" : "catalog");
         }

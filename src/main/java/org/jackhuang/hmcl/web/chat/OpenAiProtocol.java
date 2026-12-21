@@ -152,6 +152,9 @@ public final class OpenAiProtocol implements ChatProtocol {
         if (id.contains("glm")) {
             return "zhipu";
         }
+        if (id.contains("kimi") || id.contains("moonshot")) {
+            return "kimi";
+        }
         return "generic";
     }
 
@@ -188,8 +191,36 @@ public final class OpenAiProtocol implements ChatProtocol {
             }
             return;
         }
-        // 智谱：thinking.type（GLM-4.5 起的 OpenAI 兼容接口）
+        // 智谱：thinking.type 控开关；GLM-5.2+ 另认 reasoning_effort（文档：
+        // 仅 GLM-5.2 及其以上模型支持，thinking 开启时生效，默认 max；
+        // GLM-5.3/5.4 只支持 low/high/max）。
         if ("zhipu".equals(family)) {
+            if (off && !canDisable) {
+                return;
+            }
+            JsonObject thinking = new JsonObject();
+            thinking.addProperty("type", off ? "disabled" : "enabled");
+            body.add("thinking", thinking);
+            if (!off && !on
+                    && org.hdsl.rescue.model.ReasoningParams.supportsZhipuEffort(model)) {
+                body.addProperty("reasoning_effort", mapEffort(mode, normalized));
+            }
+            return;
+        }
+        // Kimi（Moonshot）：K3 系列始终开启思考、只认顶层 reasoning_effort
+        // （low/high/max，默认 max，不发 thinking）；K2.6/K2.7 是 thinking.type 开关。
+        if ("kimi".equals(family)) {
+            if (org.hdsl.rescue.model.ReasoningParams.isKimiK3(model)) {
+                if (off) {
+                    if (!canDisable) {
+                        return;
+                    }
+                    body.addProperty("reasoning_effort", "low");
+                    return;
+                }
+                body.addProperty("reasoning_effort", on ? "max" : mapEffort(mode, normalized));
+                return;
+            }
             if (off && !canDisable) {
                 return;
             }

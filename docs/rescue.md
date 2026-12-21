@@ -299,8 +299,12 @@ Node/Python/git、网络受限到连不上外网时，只要面板 JVM 还活着
   映射，含非官方端点）、含 `qwen*/qwq*/qvq*` → 百炼 `enable_thinking` + `thinking_budget`
   （**单方言**：不再同时补 `reasoning_effort`——百炼端点明确拒绝两者并存，HTTP 400
   `'reasoning_effort' and 'thinking_budget' cannot be set simultaneously`；关闭时只发
-  `enable_thinking=false`）、含 `glm` → 智谱
-  `thinking.type`；认不出的模型名（kimi/minimax/mimo 等）走通用 `reasoning_effort`（事实标准，
+  `enable_thinking=false`）、含 `glm` → 智谱 `thinking.type` 控开关，**GLM-5.2 及以上另发
+  `reasoning_effort` 控强度**（docs.bigmodel.cn：仅 GLM-5.2+ 支持，thinking 开启时生效，默认
+  max；GLM-5.3/5.4 只认 low/high/max；GLM-4.5/4.6/5 仅开关）、含 `kimi`/`moonshot` →
+  **Kimi K3 系列始终开启思考、只认顶层 `reasoning_effort`（low/high/max，默认 max），不发
+  `thinking`**；K2.6/K2.7 是 `thinking.type` 开关（默认 enabled，传 disabled 可关，
+  platform.kimi.com 文档）；认不出的模型名（minimax/mimo 等）走通用 `reasoning_effort`（事实标准，
   兼容端点要么认识要么安全忽略），Anthropic `thinking.budget_tokens` 并抬高 `max_tokens`。
   历史教训：此前按域名判定时，`aliyuncs` 域名上的 deepseek 被错发 `enable_thinking`（该通道
   不认识、思考静默关闭，实测 11% vs 官方端点 100%）；改成模型名优先后仍留了“域名兜底”，

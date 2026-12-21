@@ -89,8 +89,39 @@ public final class ReasoningParams {
             // （HTTP 400）。单方言是唯一安全做法。`on` 不带 budget，让端点用自己的默认预算。
             return;
         }
-        // Zhipu GLM-4.5+ (any endpoint serving a glm model)
+        // Zhipu GLM (any endpoint serving a glm model).
+        // 文档（docs.bigmodel.cn）：thinking 控制开关；reasoning_effort 控制强度
+        // （GLM-5.2+ 才支持，默认 max；GLM-5.3/5.4 只认 low/high/max；GLM-5.2 把
+        // low/medium 映射为 high、xhigh 映射为 max）。GLM-4.5/4.6/5 只认 thinking.type。
         if ("zhipu".equals(family)) {
+            if (off && !canDisable) {
+                return;
+            }
+            JsonObject thinking = new JsonObject();
+            thinking.addProperty("type", off ? "disabled" : "enabled");
+            body.add("thinking", thinking);
+            if (!off && !on && supportsZhipuEffort(model)) {
+                body.addProperty("reasoning_effort", mapEffort(mode, normalized));
+            }
+            return;
+        }
+        // Kimi（Moonshot，platform.kimi.com/docs/api/chat）有两种方言：
+        //   - K3 系列：始终开启思考，顶层 reasoning_effort（low/high/max，默认 max），
+        //     不发 thinking 参数；
+        //   - K2.6 / K2.7：thinking.type（默认 enabled，传 disabled 可关），没有 effort。
+        if ("kimi".equals(family)) {
+            if (isKimiK3(model)) {
+                if (off) {
+                    if (!canDisable) {
+                        return;
+                    }
+                    // K3 无法关闭思考（alwaysThinking），只能压到最低档
+                    body.addProperty("reasoning_effort", "low");
+                    return;
+                }
+                body.addProperty("reasoning_effort", on ? "max" : mapEffort(mode, normalized));
+                return;
+            }
             if (off && !canDisable) {
                 return;
             }
@@ -198,7 +229,32 @@ public final class ReasoningParams {
         if (id.contains("glm")) {
             return "zhipu";
         }
+        if (id.contains("kimi") || id.contains("moonshot")) {
+            return "kimi";
+        }
         return "generic";
+    }
+
+    /// Kimi K3 系列（K3 / K3.1-pro 等）：始终开启思考，只认顶层 reasoning_effort
+    /// （low/high/max），没有 thinking 开关。K2.6 / K2.7 是 thinking.type 开关。
+    public static boolean isKimiK3(@Nullable String model) {
+        String id = model == null ? "" : model.toLowerCase(Locale.ROOT);
+        int slash = id.lastIndexOf('/');
+        String bare = slash >= 0 ? id.substring(slash + 1) : id;
+        return bare.startsWith("kimi-k3") || bare.startsWith("k3") || bare.contains("-k3");
+    }
+
+    /// 智谱 reasoning_effort 只在其 GLM-5.2 及以上支持（文档原话：仅 GLM-5.2 及其
+    /// 以上模型支持）；GLM-4.5/4.6/5 只有 thinking.type 开关。
+    public static boolean supportsZhipuEffort(@Nullable String model) {
+        String id = model == null ? "" : model.toLowerCase(Locale.ROOT);
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("glm-(\\d+)(?:\\.(\\d+))?").matcher(id);
+        if (!m.find()) {
+            return false;
+        }
+        int major = Integer.parseInt(m.group(1));
+        int minor = m.group(2) == null ? 0 : Integer.parseInt(m.group(2));
+        return major > 5 || (major == 5 && minor >= 2);
     }
 
     /// DeepSeek only accepts none/low/high/max (its docs map medium→high and
