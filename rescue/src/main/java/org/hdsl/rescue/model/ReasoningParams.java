@@ -253,10 +253,16 @@ public final class ReasoningParams {
     private static final Pattern CLAUDE_VERSION = Pattern.compile("claude[^0-9]*(\\d+)(?:[.-](\\d+))?");
 
     /// Extended thinking is supported by Claude 3.7 / 4 / 5 (and anything
-    /// explicitly named `*thinking*`).
+    /// explicitly named `*thinking*`), and by Qwen-family models served behind
+    /// an Anthropic-protocol relay — those relays translate the Messages
+    /// `thinking` block into the DashScope extension fields, the same bet the
+    /// OpenAI path already makes with `enable_thinking`.
     static boolean supportsAnthropicThinking(@Nullable String model) {
         String id = model == null ? "" : model.toLowerCase(Locale.ROOT);
         if (id.contains("thinking")) {
+            return true;
+        }
+        if (isQwenModel(id)) {
             return true;
         }
         Matcher matcher = CLAUDE_VERSION.matcher(id);

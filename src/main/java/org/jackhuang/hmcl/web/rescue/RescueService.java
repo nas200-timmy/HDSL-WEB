@@ -3348,6 +3348,11 @@ public final class RescueService {
             rt.setPlanContent(parent.runtime.planContent());
             rt.setContextArchive(parent.runtime.contextArchive());
             rt.setEventSink(ev -> broadcast(parent, ev));
+            // Share the parent's question broker: a sub-agent's AskUserQuestion
+            // card is answered (and cancelled) through the parent session, and
+            // the snapshot's pendingQuestion covers it. Same reasoning as the
+            // shared approvals broker below.
+            rt.setQuestions(parent.runtime.questions());
             PermissionGate gate = new PermissionGate(parent.mode, parent::activeScopes,
                     panelJarPath, ProcessHandle.current().pid(), parentWs, uidIsolationBroken());
             java.util.function.BooleanSupplier cancelled = () -> stopRequested.get() || !running

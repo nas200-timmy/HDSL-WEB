@@ -150,9 +150,12 @@ Node/Python/git、网络受限到连不上外网时，只要面板 JVM 还活着
   写操作/需审批/会话状态类工具（TodoList、AskUserQuestion、ExitPlanMode、CompactContext、
   TaskStop）保持串行；结果始终按调用顺序写回 history，每个工作线程拿到独立的调用上下文
   （`activeCallId` 互不覆盖），重复调用计数与「本会话同意」集合线程安全。并行子 Agent 共享父会话
-  的审批 broker，但子 Agent 启动不会重置父会话的待审批（`rearmApprovals=false`）；审批 broker
-  支持多张待审批并存（按到达顺序排队），快照同时带 `pendingApprovals` 队列与旧的单张
-  `pendingApproval`。
+  的审批 broker 与**提问 broker**（子 Agent 的 AskUserQuestion 卡片通过父会话回答与取消，
+  快照的 `pendingQuestion` 一并覆盖），但子 Agent 启动不会重置父会话的待审批
+  （`rearmApprovals=false`）；审批 broker 支持多张待审批并存（按到达顺序排队），快照同时带
+  `pendingApprovals` 队列与旧的单张 `pendingApproval`。回合被取消/中断时，等待中的
+  AskUserQuestion 会丢弃自己的 broker 条目并以错误结束该调用（不会把僵尸问题留在队列里），
+  回合异常收尾也会释放全部待审批与待回答问题。
 - **独立 TUI**：`java -jar hdsl-web.jar rescue`（standalone 直连核心，**面板 Web 层挂了也能用**；
   读 `launcher-settings.json` 共享面板账户）。也可以在实例卡片行或 `/rescue` 顶部点击「终端」，
   通过面板的 **Web Shell PTY**（`/api/rescue/terminal` → `/ws/terminal/{ticket}`）在浏览器里直接
@@ -289,7 +292,9 @@ Node/Python/git、网络受限到连不上外网时，只要面板 JVM 还活着
   Anthropic `thinking.budget_tokens` 并抬高 `max_tokens`。**中转上的 Qwen**：generic 端点按模型名
   （qwen*/qwq*/qvq*，含厂商前缀）额外补发 `enable_thinking` + `thinking_budget`（关闭时
   `enable_thinking=false`）——很多中转只认 DashScope 扩展字段、丢弃 `reasoning_effort`，
-  不补发会导致思考流被静默关掉；其它模型不受影响。
+  不补发会导致思考流被静默关掉；Anthropic 协议路径同样对 Qwen 系模型下发 `thinking` 块
+  （中转会翻译成扩展字段）；其它模型不受影响。OpenAI 客户端按（模型, 端点, 挡位）去重后
+  在面板日志记录一次实际发出的思考字段，便于排查中转丢字段。
 - **附件（对齐聊天页）**：`POST /api/rescue/attachments`（multipart `file`）把上传存到
   `<data>/rescue/attachments`（内容寻址 `<sha256>.<ext>` + 抽取文本 `<sha256>.txt` + `index.json`），
   类型校验、大小上限（图片 20 MB / 其它 50 MB，最多 8 个）、MIME 嗅探、拒绝可执行/SVG/HTML/宏文档、

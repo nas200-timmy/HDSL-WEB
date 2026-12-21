@@ -289,7 +289,19 @@ public final class RuntimeTools {
             askEvent.addProperty("type", "question_request");
             askEvent.addProperty("id", id);
             rt.emit(askEvent);
-            JsonArray answers = future.get();
+            JsonArray answers;
+            try {
+                answers = future.get();
+            } catch (java.util.concurrent.CancellationException e) {
+                throw new ToolException("question cancelled");
+            } catch (InterruptedException e) {
+                // The turn (or this sub-agent) was stopped while the user had
+                // not answered: remove our broker entry so no zombie question
+                // survives, then fail the call instead of hanging.
+                Thread.currentThread().interrupt();
+                rt.questions().drop(id);
+                throw new ToolException("question cancelled: the turn was interrupted before the user answered");
+            }
 
             // Kimi-style result: {"answers": {question text: answer string}}.
             // An empty array (dismissed / cancelled turn) becomes an explicit

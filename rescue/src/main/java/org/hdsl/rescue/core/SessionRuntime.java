@@ -31,7 +31,7 @@ public final class SessionRuntime {
     private volatile String planContent = "";
     private volatile CompletableFuture<JsonObject> pendingPlan = null;
     private final BackgroundTasks tasks = new BackgroundTasks();
-    private final QuestionBroker questions = new QuestionBroker();
+    private volatile QuestionBroker questions = new QuestionBroker();
     private @Nullable SubagentRunner subagents;
     private volatile @Nullable Consumer<JsonObject> eventSink;
     private volatile @Nullable JsonObject pendingPlanPayload;
@@ -220,6 +220,13 @@ public final class SessionRuntime {
         return questions;
     }
 
+    /// Replaces the question broker. Sub-agents share the parent session's
+    /// broker so their AskUserQuestion cards are answerable and cancellable
+    /// through the parent (the broker itself is thread-safe).
+    public void setQuestions(QuestionBroker broker) {
+        this.questions = broker;
+    }
+
     public synchronized void submitPlan(String plan, JsonArray options) {
         this.planContent = plan == null ? "" : plan;
         JsonObject payload = new JsonObject();
@@ -274,6 +281,18 @@ public final class SessionRuntime {
             }
             f.complete(answers == null ? new JsonArray() : answers);
             return true;
+        }
+
+        /// Removes one pending question without answering it: used when the
+        /// waiting tool thread is interrupted (turn cancelled, sub-agent
+        /// stopped) so no zombie entry survives in the broker. Completes the
+        /// future empty in case another thread waits on the same id.
+        public void drop(String id) {
+            payloads.remove(id);
+            CompletableFuture<JsonArray> f = pending.remove(id);
+            if (f != null) {
+                f.complete(new JsonArray());
+            }
         }
 
         public void cancelAll() {

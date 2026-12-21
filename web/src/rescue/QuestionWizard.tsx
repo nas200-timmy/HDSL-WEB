@@ -54,8 +54,6 @@ export function QuestionWizard({
     if (customOpen) customRef.current?.focus();
   }, [customOpen]);
 
-  if (!q) return null;
-
   const goto = (next: number, nextAnswers: Record<number, string[]>) => {
     setAnswers(nextAnswers);
     setIndex(next);
@@ -122,6 +120,7 @@ export function QuestionWizard({
   useEffect(() => {
     if (collapsed) return;
     const onKey = (e: KeyboardEvent) => {
+      if (!q) return;
       const target = e.target as HTMLElement | null;
       const typing = !!target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA"
         || target.isContentEditable);
@@ -161,6 +160,9 @@ export function QuestionWizard({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   });
+
+  // 所有 hook 都在上面跑完（React 要求 hook 顺序稳定），空问题才允许早退。
+  if (!q) return null;
 
   return (
     <div className="rw-dock-card rw-qw">

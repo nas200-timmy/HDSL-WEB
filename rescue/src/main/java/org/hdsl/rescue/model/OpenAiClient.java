@@ -38,6 +38,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
+import java.util.logging.Logger;
 
 /// An OpenAI Chat Completions client (`/v1/chat/completions`), covering
 /// DeepSeek, Kimi, Qwen, OpenAI and the vast majority of compatible gateways.
@@ -51,6 +52,9 @@ import java.util.UUID;
 @NotNullByDefault
 public final class OpenAiClient implements ModelClient {
 
+    private static final Logger LOG = Logger.getLogger(OpenAiClient.class.getName());
+    /// Thinking-field signatures already logged once (see streamChat).
+    private static final Set<String> LOGGED_THINKING_SIGNATURES = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private static final Gson GSON = new Gson();
     private final HttpClient http;
     private final Duration readTimeout;
@@ -88,6 +92,20 @@ public final class OpenAiClient implements ModelClient {
         // the panel chat: reasoning_effort / thinking.type / enable_thinking).
         ReasoningParams.applyOpenAi(body, connection.base(), connection.model(),
                 connection.reasoningLevel(), connection.reasoningMode());
+
+        // Debug: log the thinking fields once per (model, endpoint, level) so a
+        // relay that silently drops them can be diagnosed from the panel log
+        // without flooding it on every request.
+        if (body.has("enable_thinking") || body.has("thinking_budget") || body.has("reasoning_effort")) {
+            String signature = connection.model() + " @ " + connection.base() + " level="
+                    + connection.reasoningLevel() + " -> enable_thinking="
+                    + (body.has("enable_thinking") ? body.get("enable_thinking") : "absent")
+                    + ", thinking_budget=" + (body.has("thinking_budget") ? body.get("thinking_budget") : "absent")
+                    + ", reasoning_effort=" + (body.has("reasoning_effort") ? body.get("reasoning_effort") : "absent");
+            if (LOGGED_THINKING_SIGNATURES.add(signature)) {
+                LOG.info("OpenAI request thinking fields: " + signature);
+            }
+        }
 
         HttpRequest.Builder request = HttpRequest.newBuilder()
                 .uri(URI.create(chatCompletionsUrl(connection.base())))

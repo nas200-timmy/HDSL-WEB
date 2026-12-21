@@ -205,6 +205,16 @@ class ReasoningParamsTest {
         assertTrue(ReasoningParams.supportsAnthropicThinking("claude-3-7-sonnet"));
         assertTrue(ReasoningParams.supportsAnthropicThinking("my-thinking-model"));
         assertFalse(ReasoningParams.supportsAnthropicThinking("claude-3-opus"));
+
+        // Qwen behind an Anthropic-protocol relay gets the thinking block too
+        // (the relay translates it into the DashScope extension fields).
+        JsonObject qwen = body();
+        int qwenMax = ReasoningParams.applyAnthropic(qwen, 8192, "qwen3.7-plus", "high",
+                new ReasoningMode("effort", true, List.of("low", "medium", "high"), 0, 0, "builtin"));
+        assertEquals("enabled", qwen.getAsJsonObject("thinking").get("type").getAsString());
+        assertEquals(16384, qwen.getAsJsonObject("thinking").get("budget_tokens").getAsInt());
+        assertEquals(16384 + 1024, qwenMax);
+        assertTrue(ReasoningParams.supportsAnthropicThinking("qwen4-max"));
     }
 
     @Test

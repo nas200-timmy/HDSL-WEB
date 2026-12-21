@@ -641,6 +641,37 @@ class AgentLoopTest {
         assertEquals(1, calls.get(), "retrying would duplicate the streamed text");
     }
 
+    /// A tool blocked on a pending question must not pin the turn thread when
+    /// the turn is interrupted: AskUserQuestion drops its broker entry on
+    /// InterruptedException and fails the call, and the loop's cancellation
+    /// path releases every remaining pending approval/question.
+    @Test
+    void anInterruptedTurnReleasesPendingQuestions() throws Exception {
+        SessionRuntime runtime = new SessionRuntime();
+        ToolContext ctx = new DefaultToolContext(workspace, () -> false, runtime);
+        ToolRegistry registry = new ToolRegistry();
+        registry.register(new org.hdsl.rescue.tool.RuntimeTools.AskUserQuestionTool());
+        FakeClient client = new FakeClient();
+        client.script.add(List.of(new ToolCall("c1", "AskUserQuestion",
+                "{\"questions\":[{\"question\":\"继续吗?\",\"options\":[{\"label\":\"继续\"},{\"label\":\"停止\"}]}]}")));
+        client.script.add(List.of());
+
+        Thread turn = new Thread(() -> new AgentLoop(registry, ctx,
+                new PermissionGate(PermissionMode.ASK, Set.of(), null, 0),
+                new ApprovalBroker(), () -> false)
+                .runTurn(new ArrayList<>(List.of(Message.user("go"))), conn(), new RecordingEvents(), client));
+        turn.start();
+        // Wait until the question is pending, then interrupt the turn.
+        for (int i = 0; i < 200 && runtime.questions().pendingId() == null; i++) {
+            Thread.sleep(10);
+        }
+        assertNotNull(runtime.questions().pendingId(), "the tool should have registered a question");
+        turn.interrupt();
+        turn.join(10_000);
+        assertFalse(turn.isAlive(), "the turn thread must not stay blocked on the question");
+        assertNull(runtime.questions().pendingId(), "the pending question must be released");
+    }
+
     /// The model asks for context compaction (the user said "you can compact
     /// now, keep X"): the tool only records the request, the loop calls the
     /// host's compactor at the next step boundary, and the following request is

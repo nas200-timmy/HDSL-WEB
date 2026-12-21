@@ -482,13 +482,27 @@ public final class AgentLoop {
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            approvals.cancelAll();
+            releaseInteractions();
             events.turnFinished(null, null, "cancelled");
             return "cancelled";
         } catch (Exception e) {
+            // A tool thread (or a parallel worker) may still be blocked on a
+            // pending approval/question when the turn dies here: release them
+            // so no thread and no broker entry is left behind.
+            releaseInteractions();
             events.error(e.getMessage() == null ? String.valueOf(e) : e.getMessage());
             events.turnFinished(null, null, "error");
             return "error";
+        }
+    }
+
+    /// Completes every pending approval and question of this session so a turn
+    /// that dies mid-call cannot leave a blocked tool thread behind.
+    private void releaseInteractions() {
+        approvals.cancelAll();
+        SessionRuntime rt = context.runtime();
+        if (rt != null) {
+            rt.questions().cancelAll();
         }
     }
 

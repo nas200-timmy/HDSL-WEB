@@ -944,6 +944,9 @@ export function RescueWorkbench() {
           toolStartsRef.current = {};
           setApprovalQueue([]);
           setPlanRequest(null);
+          // 回合结束（含取消/出错）后不可能再有待回答的问题：卡片若还在就是
+          // 取消留下的僵尸卡，清掉。正常提交路径早已自行清除。
+          setQuestion(null);
           setCurrent((c) => (c ? { ...c, running: false } : c));
           setChatItems((prev) => prev
             .map((item) => (item.role === "assistant" && item.live
