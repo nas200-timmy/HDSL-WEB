@@ -271,6 +271,150 @@ class ChatProbeTest {
         }
     }
 
+    /// 默认就思考的模型（DeepSeek 官方 / GLM-5.4 之类）：必须能靠「哪个字段
+    /// 真的关掉了思考」判断方言，不能把「发了字段后仍有思考」误当成百炼方言。
+    @Test
+    void defaultThinkingModelIsClassifiedByWhatTurnsItOff() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/chat/completions", exchange -> {
+            JsonObject body = readJson(exchange);
+            // 端点只认 reasoning_effort：非法值 400（说明它被校验），合法值里
+            // none 也仍然思考（强制思考模型）；未知的 enable_thinking / thinking
+            // 被忽略（200）。
+            String effort = body.has("reasoning_effort") ? body.get("reasoning_effort").getAsString() : null;
+            if (effort != null && "__hdsl_invalid__".equals(effort)) {
+                writeError(exchange, 400, "invalid reasoning_effort");
+                return;
+            }
+            if ("none".equals(effort)) {
+                writeSse(exchange, "{\"reasoning_content\":\"默认思考\"}");
+                return;
+            }
+            writeSse(exchange, "{\"reasoning_content\":\"思考中\"}");
+        });
+        server.start();
+        Path data = Files.createTempDirectory("hdsl-reasoning-default-thinking");
+        ChatStore store = new ChatStore(data);
+        try {
+            ChatProbeService probes = new ChatProbeService(store, data);
+            String base = "http://127.0.0.1:" + server.getAddress().getPort() + "/v1";
+            ChatEndpoints.Profile profile = new ChatEndpoints.Profile(
+                    "probe-account", ChatEndpoints.OPENAI_COMPLETIONS, base,
+                    "/models", "/chat/completions", "bearer", Map.of(),
+                    List.of("deepseek-flash"), null, null);
+
+            // 注意：这个假端点的 none 仍会思考（强制思考模型），所以它测出来应是
+            // 强制思考（forced）而不是可关闭的 effort。
+            JsonObject result = probes.reasoningTest(profile, "deepseek-flash");
+            assertEquals("probed", result.get("verdict").getAsString(), result.toString());
+            assertTrue(result.get("defaultThinking").getAsBoolean(), "baseline 就该产出思考");
+            assertEquals("effort", result.get("dialect").getAsString(), result.toString());
+            assertFalse(result.get("canDisable").getAsBoolean());
+        } finally {
+            server.stop(0);
+            store.close();
+        }
+    }
+
+    /// 默认思考、且 reasoning_effort=none 能关掉：判成 effort + canDisable。
+    @Test
+    void defaultThinkingButDisableableEffortIsDetected() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/chat/completions", exchange -> {
+            JsonObject body = readJson(exchange);
+            String effort = body.has("reasoning_effort") ? body.get("reasoning_effort").getAsString() : null;
+            if ("none".equals(effort)) {
+                writeSse(exchange, "{\"content\":\"4,3\"}");
+                return;
+            }
+            writeSse(exchange, "{\"reasoning_content\":\"默认思考\"}");
+        });
+        server.start();
+        Path data = Files.createTempDirectory("hdsl-reasoning-disableable");
+        ChatStore store = new ChatStore(data);
+        try {
+            ChatProbeService probes = new ChatProbeService(store, data);
+            String base = "http://127.0.0.1:" + server.getAddress().getPort() + "/v1";
+            ChatEndpoints.Profile profile = new ChatEndpoints.Profile(
+                    "probe-account", ChatEndpoints.OPENAI_COMPLETIONS, base,
+                    "/models", "/chat/completions", "bearer", Map.of(),
+                    List.of("deepseek-v4-pro"), null, null);
+
+            JsonObject result = probes.reasoningTest(profile, "deepseek-v4-pro");
+            assertEquals("probed", result.get("verdict").getAsString(), result.toString());
+            assertEquals("effort", result.get("dialect").getAsString());
+            assertTrue(result.get("canDisable").getAsBoolean());
+            assertTrue(result.get("saved").getAsBoolean());
+        } finally {
+            server.stop(0);
+            store.close();
+        }
+    }
+
+    /// 非聊天模型过滤：图像/语音/视频/向量不探测，普通聊天模型照常探测。
+    @Test
+    void looksLikeChatModelSkipsNonChatModels() {
+        assertTrue(ChatProbeService.looksLikeChatModel("qwen3.8-max"));
+        assertTrue(ChatProbeService.looksLikeChatModel("deepseek-v4-pro"));
+        assertTrue(ChatProbeService.looksLikeChatModel("kimi-k3"));
+        assertTrue(ChatProbeService.looksLikeChatModel("glm-5.4"));
+        assertTrue(ChatProbeService.looksLikeChatModel("vanchin/deepseek-v4.1-flash-1017"));
+        assertFalse(ChatProbeService.looksLikeChatModel("qwen-image-3.0-pro"));
+        assertFalse(ChatProbeService.looksLikeChatModel("wan2.7-image"));
+        assertFalse(ChatProbeService.looksLikeChatModel("qwen3-tts-flash"));
+        assertFalse(ChatProbeService.looksLikeChatModel("qwen3.7-text-embedding-flash"));
+        assertFalse(ChatProbeService.looksLikeChatModel("qwen-audio-3.0-asr-flash"));
+        assertFalse(ChatProbeService.looksLikeChatModel("qwen3.8-livetranslate-flash-realtime"));
+        assertFalse(ChatProbeService.looksLikeChatModel("qwen-vl-ocr"));
+        assertFalse(ChatProbeService.looksLikeChatModel("wan3.0-video"));
+        assertFalse(ChatProbeService.looksLikeChatModel(""));
+    }
+
+    /// 批量探测：跳过非聊天模型，逐个写入声明，批次状态可查。
+    @Test
+    void batchProbeSkipsNonChatModelsAndRecordsResults() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/chat/completions", exchange -> {
+            JsonObject body = readJson(exchange);
+            if (body.get("model").getAsString().contains("tts")) {
+                writeError(exchange, 400, "not a chat model");
+                return;
+            }
+            boolean think = body.has("enable_thinking") && body.get("enable_thinking").getAsBoolean();
+            writeSse(exchange, think ? "{\"reasoning_content\":\"思考\"}" : "{\"content\":\"4,3\"}");
+        });
+        server.start();
+        Path data = Files.createTempDirectory("hdsl-reasoning-batch");
+        ChatStore store = new ChatStore(data);
+        try {
+            ChatProbeService probes = new ChatProbeService(store, data);
+            String base = "http://127.0.0.1:" + server.getAddress().getPort() + "/v1";
+            ChatEndpoints.Profile profile = new ChatEndpoints.Profile(
+                    "probe-account", ChatEndpoints.OPENAI_COMPLETIONS, base,
+                    "/models", "/chat/completions", "bearer", Map.of(),
+                    List.of("qwen4-35b-a3b", "qwen3-tts-flash"), null, null);
+
+            ChatProbeService.Batch batch = probes.startBatch(
+                    profile, List.of("qwen4-35b-a3b", "qwen3-tts-flash"));
+            long deadline = System.currentTimeMillis() + 10_000;
+            while (!batch.finished() && System.currentTimeMillis() < deadline) {
+                Thread.sleep(50);
+            }
+            assertTrue(batch.finished());
+            assertEquals(1, batch.total(), "tts 模型应被跳过");
+            JsonObject state = batch.toJson();
+            assertEquals(1, state.get("done").getAsInt());
+            assertEquals("qwen4-35b-a3b",
+                    state.getAsJsonArray("results").get(0).getAsJsonObject().get("model").getAsString());
+            assertEquals("probed",
+                    state.getAsJsonArray("results").get(0).getAsJsonObject().get("verdict").getAsString());
+            assertNotNull(store.capability("probe-account", "qwen4-35b-a3b"));
+        } finally {
+            server.stop(0);
+            store.close();
+        }
+    }
+
     private static JsonObject readJson(HttpExchange exchange) throws IOException {
         byte[] raw = exchange.getRequestBody().readAllBytes();
         return JsonParser.parseString(new String(raw, StandardCharsets.UTF_8)).getAsJsonObject();

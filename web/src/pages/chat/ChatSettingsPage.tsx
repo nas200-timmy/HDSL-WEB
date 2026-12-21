@@ -17,6 +17,7 @@ import { readAttachmentPreview, writeAttachmentPreview } from "./attachmentPrevi
 import { AvatarView } from "./AvatarView";
 import { AvatarCropDialog } from "./AvatarCropDialog";
 import { ModelCaps, capabilitySourceLabel } from "./ModelCaps";
+import { ReasoningBatchControl } from "../../components/ReasoningBatchControl";
 
 type Run = <T>(action: () => Promise<T>) => Promise<T>;
 type Tab = "profile" | "models" | "search" | "data" | "security";
@@ -799,6 +800,17 @@ function ProvidersPanel({
                 {settings.catalogModels ? ` 模型目录（models.dev）已加载 ${settings.catalogModels} 个模型。` :
                   " 还没拉取 models.dev 目录，能力判断只用内置表（不影响使用）。"}
               </div>
+              <ReasoningBatchControl
+                accountName={account.name}
+                onFinished={async () => {
+                  try {
+                    const result = await api.chat.models(account.name);
+                    setModels(result.models);
+                  } catch {
+                    // Keep the current list.
+                  }
+                }}
+              />
               <div className="chat-model-list">
                 {visibleModels.length === 0 ? (
                   <div className="chat-provider-empty">这个服务还没有模型列表；点「拉取模型」或手填默认模型。</div>

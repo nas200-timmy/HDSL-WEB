@@ -834,6 +834,35 @@ public final class ChatService {
         return result;
     }
 
+    /// 一键批量探测：对当前源所有（看起来可聊天的）模型跑思考档位探测。
+    /// 异步执行，立即返回批次快照，进度用 [reasoningBatch] 轮询。
+    public JsonObject startReasoningBatch(String accountName, @Nullable List<String> models)
+            throws ChatException, SQLException, IOException {
+        ChatProbeService.Batch batch = probes.startBatch(accountName, models, settings);
+        JsonObject json = batch.toJson();
+        return json;
+    }
+
+    /// 批量探测进度与结果；没跑过返回 null。
+    public @Nullable JsonObject reasoningBatch(String accountName) {
+        ChatProbeService.Batch batch = probes.batch(accountName);
+        if (batch == null) {
+            return null;
+        }
+        return batch.toJson();
+    }
+
+    /// 取消批量探测。
+    public JsonObject cancelReasoningBatch(String accountName) {
+        ChatProbeService.Batch batch = probes.batch(accountName);
+        if (batch != null) {
+            batch.cancel();
+        }
+        JsonObject o = new JsonObject();
+        o.addProperty("ok", true);
+        return o;
+    }
+
     public List<String> refreshModels(String accountName) throws ChatException, SQLException, IOException {
         try {
             List<String> models = ChatEndpoints.refreshModels(store, accountName, settings);

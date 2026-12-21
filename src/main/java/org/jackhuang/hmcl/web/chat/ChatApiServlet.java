@@ -460,6 +460,43 @@ public final class ChatApiServlet extends HttpServlet {
                 Json.write(response, chat.reasoningTest(account, model));
                 return;
             }
+            if ("/reasoning-batch".equals(action)) {
+                if ("GET".equals(method)) {
+                    JsonObject state = chat.reasoningBatch(account);
+                    if (state == null) {
+                        Json.error(response, HttpServletResponse.SC_NOT_FOUND, "no batch for this account");
+                        return;
+                    }
+                    Json.write(response, state);
+                    return;
+                }
+                if ("POST".equals(method)) {
+                    if (!requireElevation(request, response)) {
+                        return;
+                    }
+                    JsonObject body = readBody(request, response);
+                    List<String> models = null;
+                    if (body != null && body.has("models") && body.get("models").isJsonArray()) {
+                        models = new ArrayList<>();
+                        for (JsonElement el : body.getAsJsonArray("models")) {
+                            if (el.isJsonPrimitive()) {
+                                models.add(el.getAsString());
+                            }
+                        }
+                    }
+                    Json.write(response, chat.startReasoningBatch(account, models));
+                    return;
+                }
+                if ("DELETE".equals(method)) {
+                    if (!requireElevation(request, response)) {
+                        return;
+                    }
+                    Json.write(response, chat.cancelReasoningBatch(account));
+                    return;
+                }
+                method(response, "GET, POST, DELETE");
+                return;
+            }
             if ("/models/refresh".equals(action) && "POST".equals(method)) {
                 if (!requireElevation(request, response)) {
                     return;

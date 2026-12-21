@@ -83,6 +83,7 @@ import type {
   ChatSearchStatus,
   ChatSearchResult,
   ChatChatTest,
+  ChatReasoningBatch,
   ChatReasoningTest,
   ChatVisionTest,
   ChatTurnOutcome,
@@ -1655,6 +1656,20 @@ export const api = {
         `/api/chat/accounts/${encodeURIComponent(account)}/reasoning-test`,
         jsonInit("POST", { model }),
         { timeoutMs: 300000 },
+      ),
+    startReasoningBatch: (account: string, models?: string[]) =>
+      request<ChatReasoningBatch>(
+        `/api/chat/accounts/${encodeURIComponent(account)}/reasoning-batch`,
+        jsonInit("POST", models && models.length ? { models } : {}),
+      ),
+    reasoningBatch: (account: string) =>
+      request<ChatReasoningBatch>(
+        `/api/chat/accounts/${encodeURIComponent(account)}/reasoning-batch`,
+      ),
+    cancelReasoningBatch: (account: string) =>
+      request<{ ok: boolean }>(
+        `/api/chat/accounts/${encodeURIComponent(account)}/reasoning-batch`,
+        { method: "DELETE" },
       ),
     refreshModels: (account: string) =>
       request<{ models: string[] }>(

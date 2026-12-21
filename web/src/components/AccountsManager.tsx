@@ -19,6 +19,7 @@ import { useEffect, useMemo, useState } from "react";
 import { api } from "../api";
 import { ConfirmDialog, Dialog } from "../components/Dialog";
 import { ModelCapabilityDialog } from "../components/ModelCapabilityDialog";
+import { ReasoningBatchControl } from "../components/ReasoningBatchControl";
 import {
   AddIcon,
   CheckCircleIcon,
@@ -105,6 +106,17 @@ export function AccountsManager({ onClose }: { onClose?: () => void }) {
 
   /// 能力（尤其上下文上限）跟着账户一起读出来：模型列表里每个模型显示自己的
   /// 上下文，点「能力」能手动改（手动覆盖压过内置模型表 / models.dev 的自动判断）。
+  const refreshCaps = async (accountName: string) => {
+    try {
+      const result = await api.chat.models(accountName);
+      const next: Record<string, ChatModelCapabilities> = {};
+      for (const item of result.models) next[item.id] = item.capabilities;
+      setCapsMap(next);
+    } catch {
+      // Keep the current capabilities.
+    }
+  };
+
   useEffect(() => {
     if (!account) {
       setCapsMap({});
@@ -458,6 +470,10 @@ export function AccountsManager({ onClose }: { onClose?: () => void }) {
               <div className="hint" style={{ margin: 0 }}>
                 上下文上限按内置模型表 → models.dev 自动判断；判断不对时点模型右侧的「能力」手动改（手动值覆盖自动判断，聊天与应急 Agent 共用）。
               </div>
+              <ReasoningBatchControl
+                accountName={account.name}
+                onFinished={() => { void refreshCaps(account.name); }}
+              />
               <label className="chat-search compact">
                 <SearchIcon size={14} />
                 <input

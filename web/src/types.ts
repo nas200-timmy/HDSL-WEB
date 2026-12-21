@@ -1931,8 +1931,22 @@ export interface ChatReasoningTest {
   canDisable: boolean;
   efforts: string[];
   saved: boolean;
+  /** 不带任何思考字段时模型是否也会产出思考 */
+  defaultThinking?: boolean;
   error?: string;
   trials: ChatReasoningTestTrial[];
+}
+
+/** POST/GET /api/chat/accounts/{name}/reasoning-batch：一键批量探测的进度与结果。 */
+export interface ChatReasoningBatch {
+  account: string;
+  total: number;
+  done: number;
+  finished: boolean;
+  cancelled: boolean;
+  startedAt: number;
+  finishedAt?: number;
+  results: ChatReasoningTest[];
 }
 
 export interface ChatTurnOutcome {
