@@ -169,22 +169,18 @@ public final class OpenAiProtocol implements ChatProtocol {
         boolean canDisable = mode == null || mode.canDisable();
 
         // 阿里百炼 / 通义：enable_thinking + thinking_budget（compatible-mode 的扩展字段）。
-        // 标准 reasoning_effort 一并发：中转认哪套的都有，双发是加法兼容，
-        // 不认识的字段会被 OpenAI 兼容服务安全忽略。
+        // 不再同时发 reasoning_effort：百炼端点明确拒绝两者并存
+        // （'reasoning_effort' and 'thinking_budget' cannot be set simultaneously → 400）。
         if ("dashscope".equals(family)) {
             if (off) {
                 if (!canDisable) {
                     return;
                 }
                 body.addProperty("enable_thinking", false);
-                if (allowsEffort(mode, "none")) {
-                    body.addProperty("reasoning_effort", "none");
-                }
                 return;
             }
             body.addProperty("enable_thinking", true);
             body.addProperty("thinking_budget", budgetFor(normalized, mode));
-            body.addProperty("reasoning_effort", mapEffort(mode, normalized));
             return;
         }
         // 智谱：thinking.type（GLM-4.5 起的 OpenAI 兼容接口）

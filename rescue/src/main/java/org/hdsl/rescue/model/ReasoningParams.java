@@ -74,19 +74,13 @@ public final class ReasoningParams {
                     return;
                 }
                 body.addProperty("enable_thinking", false);
-                // The standard field goes along for relays that map effort but
-                // drop the extensions (when the declaration knows `none`).
-                if (allowsEffort(mode, "none")) {
-                    body.addProperty("reasoning_effort", "none");
-                }
                 return;
             }
             body.addProperty("enable_thinking", true);
             body.addProperty("thinking_budget", budgetFor(normalized, mode));
-            // Qwen always also carries `reasoning_effort`: relays differ in
-            // which of the two they honour, and unknown fields are ignored by
-            // OpenAI-compatible servers, so the pair is additive, not a guess.
-            body.addProperty("reasoning_effort", mapEffort(mode, normalized));
+            // 只发 DashScope 方言，不再同时补 reasoning_effort：百炼端点明确拒绝
+            // `'reasoning_effort' and 'thinking_budget' cannot be set simultaneously`
+            // （HTTP 400）。单方言是唯一安全做法。
             return;
         }
         // Zhipu GLM-4.5+ (any endpoint serving a glm model)
@@ -120,33 +114,22 @@ public final class ReasoningParams {
             if (!canDisable) {
                 return;
             }
-            // A Qwen served behind a generic relay (not a dashscope/aliyuncs
-            // host) still speaks the DashScope extension fields; send them so
-            // the relay can turn the thinking stream on/off. The standard
-            // reasoning_effort=none goes along for relays that map it.
-            if (isQwenModel(model)) {
-                body.addProperty("enable_thinking", false);
-            }
+            // Qwen never reaches here: vendorFamily() routes every qwen*/qwq*/qvq*
+            // model to the dashscope branch above. No additive pairing — mixing
+            // the two dialects is a hard 400 on DashScope (`reasoning_effort`
+            // and `thinking_budget` cannot be set simultaneously).
             if (allowsEffort(mode, "none")) {
                 body.addProperty("reasoning_effort", "none");
             }
             return;
         }
         body.addProperty("reasoning_effort", mapEffort(mode, normalized));
-        // Qwen behind a generic relay: also send the DashScope extension
-        // fields (enable_thinking + thinking_budget) — many relays only look
-        // at those and drop reasoning_effort, which silently disables the
-        // visible thinking stream. Unknown fields are ignored by other
-        // OpenAI-compatible servers, so this is additive, not a replacement.
-        if (isQwenModel(model)) {
-            body.addProperty("enable_thinking", true);
-            body.addProperty("thinking_budget", budgetFor(normalized, mode));
-        }
     }
 
     /// Whether a model id looks like a Qwen-family model (qwen3/qwen4/qwq/qvq,
-    /// any casing, optional vendor prefix like `alibaba/qwen-max`). Used to add
-    /// DashScope thinking extension fields on generic OpenAI-compatible relays.
+    /// any casing, optional vendor prefix like `alibaba/qwen-max`). Kept as a
+    /// helper for tests / callers; vendorFamily() decides the dialect from the
+    /// model name.
     static boolean isQwenModel(@Nullable String model) {
         if (model == null) {
             return false;

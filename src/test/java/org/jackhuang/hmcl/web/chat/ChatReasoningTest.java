@@ -53,8 +53,8 @@ class ChatReasoningTest {
                 ChatEndpoints.OPENAI_COMPLETIONS, "qwen3.8-flash", "medium");
         assertTrue(body.get("enable_thinking").getAsBoolean());
         assertEquals(4096, body.get("thinking_budget").getAsInt());
-        // 标准字段一并发（中转认哪套的都有，双发是加法兼容）
-        assertEquals("medium", body.get("reasoning_effort").getAsString());
+        // 不再同时发 reasoning_effort：百炼端点明确拒绝两者并存（HTTP 400）
+        assertFalse(body.has("reasoning_effort"));
     }
 
     @Test
@@ -212,7 +212,8 @@ class ChatReasoningTest {
         JsonObject qwenOnGeneric = capture("v1",
                 ChatEndpoints.OPENAI_COMPLETIONS, "qwen3.8-flash", "high");
         assertTrue(qwenOnGeneric.get("enable_thinking").getAsBoolean());
-        assertEquals("high", qwenOnGeneric.get("reasoning_effort").getAsString());
+        assertFalse(qwenOnGeneric.has("reasoning_effort"),
+                "qwen always speaks the DashScope dialect only; mixing the two is a 400");
     }
 
     @Test

@@ -108,27 +108,29 @@ class ReasoningParamsTest {
 
     @Test
     void qwenBehindGenericRelayAlsoGetsDashscopeThinkingFields() {
-        // 中转（非 dashscope 域名）上的 qwen：reasoning_effort 照发，
-        // 同时补 enable_thinking + thinking_budget，否则中转只认扩展字段、
-        // 思考流被静默关掉。
+        // Qwen 一律走 DashScope 方言（enable_thinking + thinking_budget），
+        // 无论端点域名是什么；不再同时发 reasoning_effort——百炼端点明确
+        // 拒绝两者并存（HTTP 400: reasoning_effort and thinking_budget
+        // cannot be set simultaneously）。
         JsonObject on = body();
         ReasoningParams.applyOpenAi(on, "https://relay.example.com/v1", "qwen4-max", "high", null);
-        assertEquals("high", on.get("reasoning_effort").getAsString());
         assertTrue(on.get("enable_thinking").getAsBoolean());
         assertEquals(16384, on.get("thinking_budget").getAsInt());
+        assertFalse(on.has("reasoning_effort"), "no mixed dialect: DashScope fields only");
 
         // 带厂商前缀与小写变体也认得出来
         JsonObject prefixed = body();
         ReasoningParams.applyOpenAi(prefixed, "https://relay.example.com/v1", "alibaba/Qwen3-Max", "low", null);
         assertTrue(prefixed.get("enable_thinking").getAsBoolean());
         assertEquals(1024, prefixed.get("thinking_budget").getAsInt());
+        assertFalse(prefixed.has("reasoning_effort"));
 
-        // off：扩展字段关思考，标准字段按声明补 none
+        // off：只发 enable_thinking=false，不带 reasoning_effort（同款 400 风险）
         JsonObject off = body();
         ReasoningParams.applyOpenAi(off, "https://relay.example.com/v1", "qwen4-max", "off",
                 new ReasoningMode("effort", true, List.of("none", "low", "high"), 0, 0, "catalog"));
         assertFalse(off.get("enable_thinking").getAsBoolean());
-        assertEquals("none", off.get("reasoning_effort").getAsString());
+        assertFalse(off.has("reasoning_effort"));
         assertFalse(off.has("thinking_budget"));
 
         // 非 qwen 模型不受影响：只有标准 reasoning_effort
@@ -208,13 +210,14 @@ class ReasoningParamsTest {
         assertEquals("enabled", glm.getAsJsonObject("thinking").get("type").getAsString());
         assertFalse(glm.has("enable_thinking"));
 
-        // A qwen model on the same relay keeps the DashScope fields AND the
-        // standard field: relays differ in which one they honour, and the
-        // pair is additive (unknown fields are ignored), never a guess.
+        // A qwen model on the same relay gets ONLY the DashScope fields — never
+        // both dialects (Bailian rejects `reasoning_effort` + `thinking_budget`
+        // together with a 400).
         JsonObject qwen = body();
         ReasoningParams.applyOpenAi(qwen, relay, "qwen3-max", "high", null);
         assertTrue(qwen.get("enable_thinking").getAsBoolean());
-        assertEquals("high", qwen.get("reasoning_effort").getAsString());
+        assertFalse(qwen.has("reasoning_effort"),
+                "no mixed dialect: DashScope fields only");
     }
 
     /// The endpoint URL is never consulted for the dialect. Bailian sells

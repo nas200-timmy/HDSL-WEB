@@ -296,9 +296,10 @@ Node/Python/git、网络受限到连不上外网时，只要面板 JVM 还活着
   不带思考预算；请求参数与聊天协议同规则，**方言只按模型名判定、端点 URL 不参与**（一个端点
   卖多家模型是常态：百炼同一 `aliyuncs` 域名上就有 qwen/deepseek/glm/kimi/minimax，按域名猜方言
   会静默发错字段、思考被关掉）：模型名含 `deepseek` → `reasoning_effort`（none/low/high/max
-  映射，含非官方端点）、含 `qwen*/qwq*/qvq*` → 百炼 `enable_thinking` + `thinking_budget` 且
-  **同时补发** `reasoning_effort`（中转认哪套的都有，双发是加法兼容不是猜测；关闭时
-  `enable_thinking=false` + 声明含 none 时 `reasoning_effort=none`）、含 `glm` → 智谱
+  映射，含非官方端点）、含 `qwen*/qwq*/qvq*` → 百炼 `enable_thinking` + `thinking_budget`
+  （**单方言**：不再同时补 `reasoning_effort`——百炼端点明确拒绝两者并存，HTTP 400
+  `'reasoning_effort' and 'thinking_budget' cannot be set simultaneously`；关闭时只发
+  `enable_thinking=false`）、含 `glm` → 智谱
   `thinking.type`；认不出的模型名（kimi/minimax/mimo 等）走通用 `reasoning_effort`（事实标准，
   兼容端点要么认识要么安全忽略），Anthropic `thinking.budget_tokens` 并抬高 `max_tokens`。
   历史教训：此前按域名判定时，`aliyuncs` 域名上的 deepseek 被错发 `enable_thinking`（该通道

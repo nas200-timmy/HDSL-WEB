@@ -785,8 +785,9 @@ public final class LlmService {
      * 思考强度落到模型自己的方言上：只看模型名，端点 URL 不参与（一个端点卖多家
      * 模型是常态——百炼的 aliyuncs 域名上同时有 qwen/deepseek/glm，按域名猜会把
      * deepseek 的思考静默关掉）。规则与面板聊天一致：deepseek → reasoning_effort
-     * （medium/xhigh→high，minimal→low）；qwen → enable_thinking + thinking_budget，
-     * 同时补 reasoning_effort；glm → thinking.type；其余沿用 reasoning_effort。
+     * （medium/xhigh→high，minimal→low）；qwen → enable_thinking + thinking_budget
+     * （不再同时补 reasoning_effort：百炼拒绝两者并存）；glm → thinking.type；
+     * 其余沿用 reasoning_effort。
      */
     static void applyReasoning(JsonObject body, @Nullable String model, @Nullable String effort) {
         if (effort == null || effort.isBlank()) {
@@ -814,7 +815,6 @@ public final class LlmService {
                 default -> 4_096;
             };
             body.addProperty("thinking_budget", budget);
-            body.addProperty("reasoning_effort", level);
             return;
         }
         if (off) {
