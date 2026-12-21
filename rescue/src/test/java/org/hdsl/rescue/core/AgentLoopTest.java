@@ -1047,6 +1047,39 @@ class AgentLoopTest {
         assertEquals(1, duplicate, "the third banner-only variant must be refused");
     }
 
+    /// The banner-stripped key must not keep the separator the stripped
+    /// segment left behind: `echo x; grep y` and a bare `grep y` are the same
+    /// query, so their keys collide and the third occurrence is refused.
+    @Test
+    void aBareCommandAndItsEchoWrappedVariantAreDuplicates() {
+        ToolRegistry registry = new ToolRegistry().register(new Tool() {
+            @Override public String name() { return "Bash"; }
+            @Override public String description() { return "stub shell"; }
+            @Override public JsonObject parametersSchema() { return new JsonObject(); }
+            @Override public boolean mutates() { return true; }
+            @Override public String execute(JsonObject args, ToolContext ctx) { return "ok"; }
+        });
+        FakeClient client = new FakeClient();
+        client.script.add(List.of(new ToolCall("c0", "Bash",
+                "{\"command\":\"grep foo /data/sessions\"}")));
+        client.script.add(List.of(new ToolCall("c1", "Bash",
+                "{\"command\":\"echo step-1; grep foo /data/sessions\"}")));
+        client.script.add(List.of(new ToolCall("c2", "Bash",
+                "{\"command\":\"echo another banner; grep foo /data/sessions\"}")));
+        client.script.add(List.of());
+        ToolContext ctx = new DefaultToolContext(workspace, () -> false);
+        PermissionGate gate = new PermissionGate(PermissionMode.YOLO, Set.of(), null, 0);
+        List<Message> history = new ArrayList<>(List.of(Message.user("同一查询")));
+        new AgentLoop(registry, ctx, gate, new ApprovalBroker(), () -> false)
+                .runTurn(history, conn(), new RecordingEvents(), client);
+
+        long duplicate = history.stream()
+                .filter(m -> m.role() == Message.Role.TOOL)
+                .filter(m -> m.content() != null && m.content().contains("duplicate_call"))
+                .count();
+        assertEquals(1, duplicate, "the echo-wrapped variants must collide with the bare command");
+    }
+
     /// Fifteen consecutive read-only calls with no mutation inject exactly one
     /// system-reminder at the next step boundary; a successful write resets
     /// the streak so normal investigate-then-edit work is never nudged.

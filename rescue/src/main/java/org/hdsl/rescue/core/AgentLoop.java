@@ -853,13 +853,17 @@ public final class AgentLoop {
 
     /// Drops `echo …` / `printf …` segments (up to the next `;`, `&&`, `||` or
     /// newline) and collapses whitespace, so commands that differ only in
-    /// their printed banner compare equal. Quoted separators inside the echo
-    /// text may cut the segment early — the remainder still contains the
-    /// banner text, which at worst makes the key more specific, never less.
+    /// their printed banner compare equal. Leading separators left behind by
+    /// the stripped segments are removed too, so `echo x; grep y` and a bare
+    /// `grep y` produce the same key. Quoted separators inside the echo text
+    /// may cut the segment early — the remainder still contains the banner
+    /// text, which at worst makes the key more specific, never less.
     static String stripEchoSegments(String command) {
         String stripped = command.replaceAll(
                 "(?m)(^|[;&|]\\s*|&&\\s*|\\|\\|\\s*)(echo|printf)\\b[^;\\n]*", "$1");
-        return stripped.replaceAll("\\s+", " ").trim();
+        return stripped.replaceAll("\\s+", " ")
+                .replaceAll("(?m)^[;&|]+\\s*|\\s*[;&|]+$", "")
+                .trim();
     }
 
     /// Per-turn loop guards: semantic read-range tracking and the read-only
