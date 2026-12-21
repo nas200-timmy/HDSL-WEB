@@ -192,6 +192,14 @@ public final class ChatCapabilities {
         if ("anthropic-messages".equals(protocol)) {
             boolean reasoning = model.contains("claude-3-7") || model.contains("claude-4")
                     || model.contains("claude-sonnet-4") || model.contains("thinking");
+            // The Anthropic protocol preset only describes Claude itself. A
+            // relay may serve any model over the Messages API (MiniMax-M4,
+            // mimo, qwen, kimi …): those must fall through to the built-in
+            // model table, or every one of them would be capped at 200K / 8K
+            // with reasoning switched off.
+            if (!model.toLowerCase(Locale.ROOT).contains("claude") && !model.contains("thinking")) {
+                return null;
+            }
             return new Capabilities(true, true, reasoning, true, 200_000,
                     reasoning ? 32_000 : 8_192, "vendor");
         }

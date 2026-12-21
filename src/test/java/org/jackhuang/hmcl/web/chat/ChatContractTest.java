@@ -210,6 +210,38 @@ class ChatContractTest {
         assertEquals(1_000_000, ChatCapabilities.knownModel("longcat-2.0").maxContext());
     }
 
+    /// Anthropic 协议中转上的非 Claude 模型（MiniMax-M4、mimo、qwen、kimi 等）
+    /// 必须落到内置模型表，不能被 Claude 的 200K/8K 预设压住。
+    @Test
+    void anthropicRelayModelsUseTheBuiltInTableNotTheClaudePreset() throws Exception {
+        // 走 Messages 协议的中转模型：窗口/输出/reasoning 来自内置表
+        var m4 = ChatCapabilities.resolve(null, null, "MiniMax-M4", "anthropic-messages");
+        assertEquals(1_000_000, m4.maxContext());
+        assertEquals(131_072, m4.maxOutput());
+        assertTrue(m4.reasoning());
+        assertEquals("builtin", m4.source());
+
+        var mimo = ChatCapabilities.resolve(null, null, "mimo-v2.6-pro", "anthropic-messages");
+        assertEquals(1_000_000, mimo.maxContext());
+        assertTrue(mimo.reasoning());
+
+        // Claude 自己仍然用预设
+        var claude = ChatCapabilities.resolve(null, null, "claude-sonnet-4-5", "anthropic-messages");
+        assertEquals(200_000, claude.maxContext());
+        assertEquals(32_000, claude.maxOutput());
+        assertEquals("vendor", claude.source());
+
+        // DeepSeek 官方扩展模式不受影响
+        var ds = ChatCapabilities.resolve(null, null, "deepseek-chat",
+                ChatEndpoints.DEEPSEEK_ANTHROPIC);
+        assertEquals(1_000_000, ds.maxContext());
+        assertEquals("vendor", ds.source());
+
+        // 同一模型在两种协议下得到同一份内置表结果
+        assertEquals(ChatCapabilities.resolve(null, null, "MiniMax-M4", "openai-completions").maxContext(),
+                m4.maxContext());
+    }
+
     @Test
     void capabilityRulesPickUpModelsThatDoReadImages() {
         // 面板上真实挂着的模型：能识图的默认就要是 true，不该逼用户手改。

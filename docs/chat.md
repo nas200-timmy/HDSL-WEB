@@ -433,6 +433,9 @@ record ModelCapabilities(
   内置表认识这个模型（知名模型）时以表为准，目录只补表里没有的新模型：models.dev 的
   上下文是多家供应商投票取最小值的外部数据，会把 1M 的模型压成 256K（例如阿里云 token plan
   下的 `deepseek-v4.1-flash-1017` 被报成 256000，内置表是 1_000_000）；判断不对时用能力弹窗手动覆盖。
+  vendor 预设只描述厂商自己的模型：Anthropic 协议预设仅对 Claude 系（含 `thinking` 命名）
+  生效，中转用 Messages API 提供的其它模型（MiniMax-M4、MiMo、Qwen、Kimi 等）落到内置表，
+  否则会被压成 200K / 8K 输出且 reasoning 关闭。
 - 内置模型表（`ChatModelRules`）：按模型 id 的**词元序列**匹配，不是子串。
   `qwen3.8-flash` → `qwen 3 . 8 - flash`，`tokens("qwen","3","8")` 命中；
   `qwen3-8b` 里的 `8b` 是参数量，会被跳过，不会误判成 3.8。
