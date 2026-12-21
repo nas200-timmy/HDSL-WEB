@@ -223,28 +223,44 @@ public final class ReasoningParams {
         return mode != null && (mode.efforts().isEmpty() || mode.efforts().contains(value));
     }
 
-    /// Maps the picker's four steps onto the level names the model declared,
-    /// moving towards the nearest declared neighbour.
+    /// The canonical effort ladder, lowest to highest. Used to pick the
+    /// nearest declared level when the model does not offer the requested
+    /// word. (`xhigh` lives on the ladder because catalogues declare it for
+    /// some models; `none` so an off request can be matched to it.)
+    static final List<String> EFFORT_LADDER =
+            List.of("none", "minimal", "low", "medium", "high", "xhigh", "max");
+
+    /// Maps the picker's level onto the nearest value the model declared.
+    /// Distance is measured on [EFFORT_LADDER]; a tie goes to the higher level
+    /// (upgrading thinking is the safer default — DeepSeek maps medium→high by
+    /// the same rule). A word that is not on the ladder (a vendor-specific
+    /// name) falls back to the middle of the declaration, not its last entry:
+    /// a declaration is not guaranteed to be sorted (kimi-code does the same).
     private static String mapEffort(@Nullable ReasoningMode mode, String level) {
         if (mode == null || mode.efforts().isEmpty()) {
             return level;
         }
-        for (String candidate : synonyms(level)) {
-            if (mode.efforts().contains(candidate)) {
-                return candidate;
+        List<String> efforts = mode.efforts();
+        int target = EFFORT_LADDER.indexOf(level.trim().toLowerCase(Locale.ROOT));
+        if (target < 0) {
+            return efforts.get(efforts.size() / 2);
+        }
+        String best = null;
+        int bestDistance = Integer.MAX_VALUE;
+        int bestIndex = -1;
+        for (String effort : efforts) {
+            int index = EFFORT_LADDER.indexOf(effort.trim().toLowerCase(Locale.ROOT));
+            if (index < 0) {
+                continue;
+            }
+            int distance = Math.abs(index - target);
+            if (distance < bestDistance || (distance == bestDistance && index > bestIndex)) {
+                best = effort;
+                bestDistance = distance;
+                bestIndex = index;
             }
         }
-        return mode.efforts().get(mode.efforts().size() - 1);
-    }
-
-    private static List<String> synonyms(String level) {
-        return switch (level) {
-            case "minimal" -> List.of("minimal", "low", "medium", "high");
-            case "low" -> List.of("low", "minimal", "medium", "high");
-            case "high" -> List.of("high", "medium", "xhigh", "max");
-            case "xhigh" -> List.of("xhigh", "max", "high");
-            default -> List.of("medium", "low", "high");
-        };
+        return best != null ? best : efforts.get(efforts.size() / 2);
     }
 
     /// Budget in tokens for a level (used by DashScope and Anthropic).

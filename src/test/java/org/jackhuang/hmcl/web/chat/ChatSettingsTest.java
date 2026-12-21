@@ -74,4 +74,26 @@ class ChatSettingsTest {
                 defaults);
         assertEquals(131072, tooHigh.agentChatMaxInputTokens());
     }
+
+    /// 思考托底开关：默认关，PATCH 可开，落盘后读回一致，旧设置缺字段时仍为关。
+    @Test
+    void forceThinkingDefaultsOffAndRoundTrips(@TempDir Path data) throws Exception {
+        ChatStore store = new ChatStore(data);
+        try {
+            ChatSettings.Settings defaults = ChatSettings.defaults(data);
+            assertFalse(defaults.forceThinking());
+
+            ChatSettings.Settings on = ChatSettings.merge(defaults,
+                    JsonParser.parseString("{\"forceThinking\":true}").getAsJsonObject(), defaults);
+            assertTrue(on.forceThinking());
+
+            ChatSettings.save(store, on);
+            assertTrue(ChatSettings.load(store, data).forceThinking());
+
+            JsonObject legacy = JsonParser.parseString("{\"searchProvider\":\"bocha\"}").getAsJsonObject();
+            assertFalse(ChatSettings.merge(defaults, legacy, defaults).forceThinking());
+        } finally {
+            store.close();
+        }
+    }
 }

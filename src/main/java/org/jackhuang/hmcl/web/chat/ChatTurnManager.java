@@ -97,6 +97,9 @@ public final class ChatTurnManager {
     /// 每个会话最近一次是否开着联网搜索：重新生成/编辑时沿用，免得「重新生成就不搜了」。
     private final Map<String, Boolean> searchSessions = new ConcurrentHashMap<>();
     private static final int MAX_TOOL_ROUNDS = 3;
+    /// 「思考托底」开启且用户没选档位时用的默认档位：要求思考，强度居中。
+    /// 与 400 降级（档位被端点拒绝时退回它）共用同一个值。
+    private static final String FORCE_THINKING_LEVEL = "medium";
     /// DeepSeek 在 OpenAI 兼容模式下偶尔把工具调用写成 DSML 文本，而不是 tool_calls JSON。
     /// 这里做一个最小兼容：识别、转成 ToolCall、并从正文里删掉，避免把调用指令当答案存下来。
     /// The tag is `calls` in DeepSeek's examples but `tool_calls` in what
@@ -697,6 +700,11 @@ public final class ChatTurnManager {
         String sessionLevel = session == null ? null : session.reasoningLevel();
         turn.reasoningLevel = sessionLevel != null ? sessionLevel
                 : assistant == null ? null : assistant.reasoningLevel();
+        // 思考托底：开启后默认启用思考——没选档位（空）时用中间档 medium，
+        // 而不是「什么都不发、让模型自己决定」。
+        if ((turn.reasoningLevel == null || turn.reasoningLevel.isBlank()) && settings.forceThinking()) {
+            turn.reasoningLevel = FORCE_THINKING_LEVEL;
+        }
         turn.titleEnabled = turn.resolved.deepseek() && store.titleAuto(turn.sessionId);
         bySession.put(turn.sessionId, turn);
         byId.put(turn.id, turn);
@@ -784,6 +792,23 @@ public final class ChatTurnManager {
                             // Nothing to release.
                         }
                         // 降级重试不占工具轮次：for 的 update 会把 round 加回去。
+                        round--;
+                        continue;
+                    }
+                    if (response.statusCode() == 400
+                            && !turn.thinkingDowngraded
+                            && turn.reasoningLevel != null && !turn.reasoningLevel.isBlank()
+                            && !"off".equals(turn.reasoningLevel) && !"none".equals(turn.reasoningLevel)
+                            && !FORCE_THINKING_LEVEL.equals(turn.reasoningLevel)) {
+                        // 档位被端点拒绝（400）时不能静默丢掉「要求思考」：降级到
+                        // 中间档 medium 重试一次，仍然要求模型思考。
+                        turn.thinkingDowngraded = true;
+                        turn.reasoningLevel = FORCE_THINKING_LEVEL;
+                        try {
+                            response.body().close();
+                        } catch (IOException ignored) {
+                            // Nothing to release.
+                        }
                         round--;
                         continue;
                     }
@@ -2537,6 +2562,8 @@ public final class ChatTurnManager {
         volatile String searchProvider = "";
         volatile boolean toolEnabled;
         volatile boolean toolDowngraded;
+        /// 思考档位被端点拒绝后的降级重试只做一次（退回 medium，不丢思考）。
+        volatile boolean thinkingDowngraded;
         volatile boolean titleEnabled;
         volatile boolean deepseekDowngraded;
         volatile String generatedTitle;

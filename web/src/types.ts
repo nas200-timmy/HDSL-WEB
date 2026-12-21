@@ -1875,6 +1875,8 @@ export interface ChatSettings {
   deepseekPresetEnabled?: boolean;
   /** agent 票 chat-write 的单次输入 token 上限；0 = 不限制 */
   agentChatMaxInputTokens?: number;
+  /** 思考托底：默认启用思考；档位被端点拒绝时降级为 medium 重试而不是静默关掉 */
+  forceThinking?: boolean;
 }
 
 /** POST /api/chat/accounts/{name}/chat-test 的结果（会消耗少量 token）。 */

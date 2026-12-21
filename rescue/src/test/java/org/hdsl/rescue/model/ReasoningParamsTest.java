@@ -144,6 +144,28 @@ class ReasoningParamsTest {
         assertFalse(ReasoningParams.isQwenModel(null));
     }
 
+    /// 档位映射按规范阶梯找最近档：并列取较高档（medium 在 [low, high] 上落
+    /// high，与 DeepSeek 官方 medium→high 一致）；阶梯外的词回退到声明的中位，
+    /// 不再取最后一个（声明不保证有序）。
+    @Test
+    void effortMappingUsesTheLadderWithHigherTiesAndMiddleFallback() {
+        ReasoningMode lowHigh = new ReasoningMode("effort", true, List.of("low", "high"), 0, 0, "catalog");
+        JsonObject tie = body();
+        ReasoningParams.applyOpenAi(tie, "https://relay.example.com/v1", "some-model", "medium", lowHigh);
+        assertEquals("high", tie.get("reasoning_effort").getAsString());
+
+        JsonObject down = body();
+        ReasoningParams.applyOpenAi(down, "https://relay.example.com/v1", "some-model", "minimal", lowHigh);
+        assertEquals("low", down.get("reasoning_effort").getAsString());
+
+        ReasoningMode unsorted = new ReasoningMode("effort", true,
+                List.of("max", "low", "high"), 0, 0, "catalog");
+        JsonObject unknown = body();
+        ReasoningParams.applyOpenAi(unknown, "https://relay.example.com/v1", "some-model", "custom-level", unsorted);
+        assertEquals("low", unknown.get("reasoning_effort").getAsString(),
+                "a word off the ladder falls back to the middle of the declaration");
+    }
+
     @Test
     void dashscopeUsesEnableThinkingAndBudget() {
         JsonObject on = body();

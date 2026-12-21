@@ -105,7 +105,10 @@ public final class ChatCapabilities {
             return ReasoningMode.NONE;
         }
         String id = model == null ? "" : model.trim().toLowerCase(Locale.ROOT);
-        String endpoint = base == null ? "" : base.toLowerCase(Locale.ROOT);
+        // 方言与默认挡位按模型名判定，端点 URL 不参与：一个端点卖多家模型是常态
+        // （百炼的 aliyuncs 域名上同时有 qwen/deepseek/glm/kimi），按域名猜会把
+        // 该给 deepseek 的挡位表错给成通义的。
+        String family = OpenAiProtocol.vendorFamily(model);
         ChatModelCatalog.Entry entry = ChatModelCatalog.entry(id);
         String kind = entry == null ? "none" : entry.reasoningKind();
         List<String> declared = entry == null ? List.of() : entry.reasoningValues();
@@ -124,13 +127,13 @@ public final class ChatCapabilities {
                     "vendor");
         }
         // 智谱只认 thinking.type 开关
-        if (endpoint.contains("bigmodel") || endpoint.contains("zhipu")) {
+        if ("zhipu".equals(family)) {
             return new ReasoningMode("toggle", true, List.of(), 0, 0,
                     entry == null ? "vendor" : "catalog");
         }
-        // DeepSeek 官方接口认 reasoning_effort = none/low/high/max（medium/xhigh 会被它
+        // DeepSeek 认 reasoning_effort = none/low/high/max（medium/xhigh 会被它
         // 自己映射成 low/high），所以挡位是真的能控；只有老的 reasoner 是纯思考模型。
-        if (endpoint.contains("api.deepseek.com")) {
+        if ("deepseek".equals(family)) {
             if (id.contains("reasoner")) {
                 return ReasoningMode.FORCED;
             }
@@ -143,8 +146,8 @@ public final class ChatCapabilities {
             return new ReasoningMode("effort", true, List.copyOf(values),
                     0, 0, entry == null ? "vendor" : "catalog");
         }
-        // 百炼用 enable_thinking + thinking_budget；对用户仍然呈现强度档
-        if (endpoint.contains("dashscope") || endpoint.contains("aliyuncs")) {
+        // 百炼/通义用 enable_thinking + thinking_budget；对用户仍然呈现强度档
+        if ("dashscope".equals(family)) {
             List<String> values = declared.isEmpty() ? List.of("low", "medium", "high", "xhigh") : declared;
             return new ReasoningMode("effort", true, values, 0, 0,
                     entry == null ? "vendor" : "catalog");
@@ -169,12 +172,6 @@ public final class ChatCapabilities {
             return new ReasoningMode("effort", none,
                     none ? List.of("none", "minimal", "low", "medium", "high")
                             : List.of("minimal", "low", "medium", "high"), 0, 0, "builtin");
-        }
-        if (id.contains("glm")) {
-            return new ReasoningMode("toggle", true, List.of(), 0, 0, "builtin");
-        }
-        if (id.contains("deepseek") && (id.contains("reasoner") || id.contains("v4"))) {
-            return ReasoningMode.FORCED;
         }
         return new ReasoningMode("effort", true, List.of("low", "medium", "high"), 0, 0, "builtin");
     }

@@ -179,6 +179,7 @@ export function ChatSettingsPage() {
                 onSaved={setSettings}
               />
               <PresetPanel settings={settings} accounts={accounts} run={run} onSaved={setSettings} />
+              <ThinkingFallbackPanel settings={settings} run={run} onSaved={setSettings} />
             </div>
           ) : tab === "search" ? (
             <SearchPanel settings={settings} run={run} onSaved={setSettings} />
@@ -1259,6 +1260,61 @@ function PresetPanel({
           ? `已检测到 DeepSeek 账户：${deepseek.label || deepseek.name}${deepseek.maskedKey ? `（${deepseek.maskedKey}）` : ""}`
           : "还没有检测到带 key 的 DeepSeek 账户。启用后角色仍会显示，但发送前需要先在账户页添加 DeepSeek 账户。"}
       </p>
+    </div>
+  );
+}
+
+/** 思考托底：默认启用思考；端点拒绝档位时降级为 medium 重试而非静默关掉。聊天与 rescue agent 共用。 */
+function ThinkingFallbackPanel({
+  settings, run, onSaved,
+}: {
+  settings: ChatSettings;
+  run: Run;
+  onSaved: (settings: ChatSettings) => void;
+}) {
+  const [enabled, setEnabled] = useState(settings.forceThinking ?? false);
+  const [busy, setBusy] = useState(false);
+
+  const save = async (next: boolean) => {
+    setBusy(true);
+    try {
+      const saved = await run(() => api.chat.updateSettings({ forceThinking: next }));
+      setEnabled(saved.forceThinking ?? next);
+      onSaved(saved);
+      toast("success", next ? "思考托底已开启" : "思考托底已关闭");
+    } catch (error) {
+      toast("error", `保存失败：${errMsg(error)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="chat-settings-card">
+      <div className="chat-settings-card-title">思考托底</div>
+      <p className="chat-settings-desc">
+        开启后，聊天与应急 Agent 在没选思考档位时也默认启用思考（以 medium 下发）。
+        端点若拒绝该档位（400），会降级为 medium 重试一次，而不是静默丢掉「要求思考」。
+      </p>
+      <div className="chat-settings-form-grid">
+        <div className="chat-settings-toggle-row">
+          <div className="chat-settings-toggle-title">默认强制思考</div>
+          <button
+            type="button"
+            className={`switch ${enabled ? "on" : ""}`}
+            role="switch"
+            aria-checked={enabled}
+            aria-label="默认强制思考"
+            disabled={busy}
+            style={{ border: 0, padding: 0, opacity: busy ? 0.5 : 1 }}
+            onClick={() => {
+              const next = !enabled;
+              setEnabled(next);
+              void save(next);
+            }}
+          />
+        </div>
+      </div>
     </div>
   );
 }

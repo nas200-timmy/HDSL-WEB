@@ -1116,4 +1116,26 @@ class AgentLoopTest {
                         && m.content() != null && m.content().contains("<system-reminder>")),
                 "a productive turn must not be nudged");
     }
+
+    /// 思考档位被端点拒绝（400）时不静默丢掉思考：降级到 medium 重试一次。
+    @Test
+    void rejectedThinkingLevelDowngradesToMediumAndRetries() {
+        java.util.List<String> levelsSeen = new ArrayList<>();
+        ModelClient client = (connection, messages, tools, handler) -> {
+            levelsSeen.add(connection.level());
+            if (!"medium".equals(connection.level())) {
+                throw new org.hdsl.rescue.model.ModelHttpException(400,
+                        "unsupported reasoning_effort", null);
+            }
+            handler.onTextDelta("ok");
+            handler.onDone(10L, 5L);
+        };
+        ModelConnection conn = new ModelConnection("openai", "https://example.invalid", null,
+                "test", "xhigh", null);
+        List<Message> history = new ArrayList<>(List.of(Message.user("你好")));
+        String stop = loop(PermissionMode.YOLO, new ApprovalBroker())
+                .runTurn(history, conn, new RecordingEvents(), client);
+        assertEquals("stop", stop);
+        assertEquals(List.of("xhigh", "medium"), levelsSeen);
+    }
 }

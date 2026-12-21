@@ -259,6 +259,9 @@ public final class AgentLoop {
             sanitizeHistory(history);
             Map<String, Integer> callCounts = new ConcurrentHashMap<>();
             LoopGuards guards = new LoopGuards();
+            // 档位被端点拒绝（400）时不静默丢思考：退回 medium 再试一次。
+            ModelConnection activeConnection = connection;
+            boolean thinkingDowngraded = false;
             while (true) {
                 // Drain user messages injected at step boundaries: never in the
                 // middle of a tool round, so assistant tool calls stay adjacent
@@ -373,7 +376,7 @@ public final class AgentLoop {
 
                     java.io.IOException ioFailure = null;
                     try {
-                        client.streamChat(connection, request, tools.all(), stream);
+                        client.streamChat(activeConnection, request, tools.all(), stream);
                     } catch (java.io.IOException e) {
                         ioFailure = e;
                     }
@@ -382,6 +385,18 @@ public final class AgentLoop {
                             : failed.get() ? "the model stream failed" : null;
                     if (failure == null) {
                         break;
+                    }
+                    if (!thinkingDowngraded && !emitted.get()
+                            && ioFailure instanceof org.hdsl.rescue.model.ModelHttpException http
+                            && http.statusCode() == 400
+                            && !activeConnection.level().isBlank()
+                            && !"off".equalsIgnoreCase(activeConnection.level())
+                            && !"none".equalsIgnoreCase(activeConnection.level())
+                            && !"medium".equalsIgnoreCase(activeConnection.level())) {
+                        // 思考档位被端点拒绝：降级到 medium 重试一次，仍然要求思考。
+                        thinkingDowngraded = true;
+                        activeConnection = activeConnection.withReasoningLevel("medium");
+                        continue;
                     }
                     boolean canRetry = attempt < MAX_STREAM_RETRIES
                             && !emitted.get()

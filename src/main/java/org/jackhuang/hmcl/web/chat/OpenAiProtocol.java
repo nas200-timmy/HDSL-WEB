@@ -65,7 +65,7 @@ public final class OpenAiProtocol implements ChatProtocol {
                 body.addProperty("max_tokens", request.maxTokens());
             }
         }
-        applyReasoning(body, vendorFamily(profile.base()), request.model(),
+        applyReasoning(body, vendorFamily(request.model()), request.model(),
                 request.reasoningLevel(), request.reasoning());
 
         JsonArray messages = new JsonArray();
@@ -136,19 +136,21 @@ public final class OpenAiProtocol implements ChatProtocol {
     }
 
     /// 思考挡位落到各家自己的参数上。只有用户显式选过才会走到这里；
-    /// 认不出的端点沿用 OpenAI 的 `reasoning_effort`，`off` 不乱发参数，
+    /// 认不出的模型沿用 OpenAI 的 `reasoning_effort`，`off` 不乱发参数，
     /// 免得把不认识的字段丢给中转站换一个 400。
-    /// 端点属于哪家的语法。只认地址里的关键字，认不出就是 generic。
-    static String vendorFamily(@Nullable String base) {
-        String value = base == null ? "" : base.toLowerCase(java.util.Locale.ROOT);
-        if (value.contains("dashscope") || value.contains("aliyuncs")) {
+    /// 模型说哪家的语法：只按模型名判定（端点 URL 不参与——一个端点卖多家
+    /// 模型是常态，百炼的 aliyuncs 域名上同时有 qwen/deepseek/glm/kimi，
+    /// 按域名猜方言会把 deepseek 的思考静默关掉）。认不出就是 generic。
+    static String vendorFamily(@Nullable String model) {
+        String id = model == null ? "" : model.toLowerCase(java.util.Locale.ROOT);
+        if (id.contains("deepseek")) {
+            return "deepseek";
+        }
+        if (id.contains("qwen") || id.contains("qwq") || id.contains("qvq")) {
             return "dashscope";
         }
-        if (value.contains("bigmodel") || value.contains("zhipu")) {
+        if (id.contains("glm")) {
             return "zhipu";
-        }
-        if (value.contains("api.deepseek.com")) {
-            return "deepseek";
         }
         return "generic";
     }
@@ -166,17 +168,23 @@ public final class OpenAiProtocol implements ChatProtocol {
         boolean off = "off".equals(normalized) || "none".equals(normalized);
         boolean canDisable = mode == null || mode.canDisable();
 
-        // 阿里百炼 / 通义：enable_thinking + thinking_budget（compatible-mode 的扩展字段）
+        // 阿里百炼 / 通义：enable_thinking + thinking_budget（compatible-mode 的扩展字段）。
+        // 标准 reasoning_effort 一并发：中转认哪套的都有，双发是加法兼容，
+        // 不认识的字段会被 OpenAI 兼容服务安全忽略。
         if ("dashscope".equals(family)) {
             if (off) {
                 if (!canDisable) {
                     return;
                 }
                 body.addProperty("enable_thinking", false);
+                if (allowsEffort(mode, "none")) {
+                    body.addProperty("reasoning_effort", "none");
+                }
                 return;
             }
             body.addProperty("enable_thinking", true);
             body.addProperty("thinking_budget", budgetFor(normalized, mode));
+            body.addProperty("reasoning_effort", mapEffort(mode, normalized));
             return;
         }
         // 智谱：thinking.type（GLM-4.5 起的 OpenAI 兼容接口）
@@ -233,27 +241,38 @@ public final class OpenAiProtocol implements ChatProtocol {
         return mode != null && (mode.efforts().isEmpty() || mode.efforts().contains(value));
     }
 
-    /// 把 UI 的四档映射到模型声明里真实存在的词。声明里没有中间档时向邻近档靠。
+    /// 把 UI 的四档映射到模型声明里真实存在的词：按规范阶梯（从低到高）找最近
+    /// 的一档；并列时取较高的一档（提质更安全，DeepSeek 官方也是 medium→high
+    /// 的映射）。不在阶梯上的词（厂商自定义名）回退到声明列表的中间，而不是
+    /// 最后一个——声明不保证有序（kimi-code 同样取中位）。
+    private static final java.util.List<String> EFFORT_LADDER =
+            java.util.List.of("none", "minimal", "low", "medium", "high", "xhigh", "max");
+
     private static String mapEffort(@Nullable ChatCapabilities.ReasoningMode mode, String level) {
         if (mode == null || mode.efforts().isEmpty()) {
             return level;
         }
-        for (String candidate : synonyms(level)) {
-            if (mode.efforts().contains(candidate)) {
-                return candidate;
+        java.util.List<String> efforts = mode.efforts();
+        int target = EFFORT_LADDER.indexOf(level.trim().toLowerCase(java.util.Locale.ROOT));
+        if (target < 0) {
+            return efforts.get(efforts.size() / 2);
+        }
+        String best = null;
+        int bestDistance = Integer.MAX_VALUE;
+        int bestIndex = -1;
+        for (String effort : efforts) {
+            int index = EFFORT_LADDER.indexOf(effort.trim().toLowerCase(java.util.Locale.ROOT));
+            if (index < 0) {
+                continue;
+            }
+            int distance = Math.abs(index - target);
+            if (distance < bestDistance || (distance == bestDistance && index > bestIndex)) {
+                best = effort;
+                bestDistance = distance;
+                bestIndex = index;
             }
         }
-        return mode.efforts().get(mode.efforts().size() - 1);
-    }
-
-    private static java.util.List<String> synonyms(String level) {
-        return switch (level) {
-            case "minimal" -> java.util.List.of("minimal", "low", "medium", "high");
-            case "low" -> java.util.List.of("low", "minimal", "medium", "high");
-            case "high" -> java.util.List.of("high", "medium", "xhigh", "max");
-            case "xhigh" -> java.util.List.of("xhigh", "max", "high");
-            default -> java.util.List.of("medium", "low", "high");
-        };
+        return best != null ? best : efforts.get(efforts.size() / 2);
     }
 
     private static int budgetFor(@Nullable String level, @Nullable ChatCapabilities.ReasoningMode mode) {

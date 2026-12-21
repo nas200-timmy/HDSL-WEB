@@ -53,7 +53,8 @@ class ChatReasoningTest {
                 ChatEndpoints.OPENAI_COMPLETIONS, "qwen3.8-flash", "medium");
         assertTrue(body.get("enable_thinking").getAsBoolean());
         assertEquals(4096, body.get("thinking_budget").getAsInt());
-        assertFalse(body.has("reasoning_effort"));
+        // 标准字段一并发（中转认哪套的都有，双发是加法兼容）
+        assertEquals("medium", body.get("reasoning_effort").getAsString());
     }
 
     @Test
@@ -69,7 +70,7 @@ class ChatReasoningTest {
 
     @Test
     void offDoesNotPushUnknownFieldsToGenericEndpoints() throws Exception {
-        JsonObject body = capture("v1", ChatEndpoints.OPENAI_COMPLETIONS, "qwen3.8-flash", "off");
+        JsonObject body = capture("v1", ChatEndpoints.OPENAI_COMPLETIONS, "gpt-5.4-mini", "off");
         assertFalse(body.has("reasoning_effort"));
         assertFalse(body.has("enable_thinking"));
         assertFalse(body.has("thinking"));
@@ -97,11 +98,11 @@ class ChatReasoningTest {
         ChatCapabilities.ReasoningMode onlyHigh = new ChatCapabilities.ReasoningMode(
                 "effort", false, List.of("high", "max"), 0, 0, "catalog");
         // 声明里没有 medium/low：向邻近档靠，而不是照发一个模型不认的词
-        JsonObject medium = capture("v1", ChatEndpoints.OPENAI_COMPLETIONS, "glm-5.2",
+        JsonObject medium = capture("v1", ChatEndpoints.OPENAI_COMPLETIONS, "acme-chat-1",
                 "medium", null, 512, onlyHigh);
         assertEquals("high", medium.get("reasoning_effort").getAsString());
         // 声明不允许关：off 时一个字段都不发
-        JsonObject off = capture("v1", ChatEndpoints.OPENAI_COMPLETIONS, "glm-5.2",
+        JsonObject off = capture("v1", ChatEndpoints.OPENAI_COMPLETIONS, "acme-chat-1",
                 "off", null, 512, onlyHigh);
         assertFalse(off.has("reasoning_effort"));
         // 声明里允许 none 才发 none
@@ -131,7 +132,7 @@ class ChatReasoningTest {
         java.nio.file.Path dir = Files.createTempDirectory("hdsl-reasoning-catalog");
         Files.writeString(dir.resolve("models.dev.json"), """
                 {"updatedAt": 1, "models": {
-                  "glm-5.2": {"vision": false, "tools": true, "reasoning": true, "context": 128000,
+                  "acme-effort-1": {"vision": false, "tools": true, "reasoning": true, "context": 128000,
                               "output": 16384, "reasoningKind": "effort",
                               "reasoningValues": ["high", "max"]},
                   "claude-sonnet-4-5": {"vision": true, "tools": true, "reasoning": true,
@@ -143,7 +144,7 @@ class ChatReasoningTest {
             ChatCapabilities.Capabilities reasoning = new ChatCapabilities.Capabilities(
                     false, false, true, true, 128_000, 16_384, "catalog");
             ChatCapabilities.ReasoningMode effortMode = ChatCapabilities.reasoningMode(
-                    reasoning, ChatEndpoints.OPENAI_COMPLETIONS, "http://127.0.0.1/v1", "glm-5.2");
+                    reasoning, ChatEndpoints.OPENAI_COMPLETIONS, "http://127.0.0.1/v1", "acme-effort-1");
             assertEquals("effort", effortMode.kind());
             assertFalse(effortMode.canDisable());
             assertEquals(List.of("high", "max"), effortMode.efforts());
@@ -192,9 +193,26 @@ class ChatReasoningTest {
                 ChatCapabilities.ReasoningMode.FORCED);
         assertFalse(forced.has("reasoning_effort"));
 
-        assertEquals("deepseek", OpenAiProtocol.vendorFamily("https://api.deepseek.com"));
-        assertEquals("dashscope", OpenAiProtocol.vendorFamily("https://dashscope.aliyuncs.com/compatible-mode/v1"));
-        assertEquals("generic", OpenAiProtocol.vendorFamily("http://127.0.0.1:3199/v1"));
+        assertEquals("deepseek", OpenAiProtocol.vendorFamily("deepseek-v4.1-flash-1017"));
+        assertEquals("dashscope", OpenAiProtocol.vendorFamily("qwen3.8-flash"));
+        assertEquals("zhipu", OpenAiProtocol.vendorFamily("glm-5.2"));
+        assertEquals("generic", OpenAiProtocol.vendorFamily("gpt-5.4-mini"));
+    }
+
+    /// 方言只看模型名，不看端点：百炼的 aliyuncs 域名上同时卖 qwen/deepseek/glm，
+    /// 按域名猜会把 deepseek 的思考静默关掉（实测 11% vs 官方端点 100%）。
+    @Test
+    void modelNameBeatsHostOnMultiVendorRelays() throws Exception {
+        JsonObject deepseekOnBailian = capture("dashscope/compatible-mode/v1",
+                ChatEndpoints.OPENAI_COMPLETIONS, "deepseek-v4.1-flash-1017", "high");
+        assertEquals("high", deepseekOnBailian.get("reasoning_effort").getAsString());
+        assertFalse(deepseekOnBailian.has("enable_thinking"),
+                "deepseek on the dashscope host must not get DashScope fields");
+
+        JsonObject qwenOnGeneric = capture("v1",
+                ChatEndpoints.OPENAI_COMPLETIONS, "qwen3.8-flash", "high");
+        assertTrue(qwenOnGeneric.get("enable_thinking").getAsBoolean());
+        assertEquals("high", qwenOnGeneric.get("reasoning_effort").getAsString());
     }
 
     @Test

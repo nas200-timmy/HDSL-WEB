@@ -663,9 +663,8 @@ public final class LlmService {
         JsonObject body = new JsonObject();
         body.addProperty("model", modelOverride != null && !modelOverride.isBlank()
                 ? modelOverride : r.model());
-        if (reasoningEffort != null && !reasoningEffort.isBlank()) {
-            body.addProperty("reasoning_effort", reasoningEffort);
-        }
+        applyReasoning(body, modelOverride != null && !modelOverride.isBlank()
+                ? modelOverride : r.model(), reasoningEffort);
         body.add("messages", messages);
         body.addProperty("stream", true);
         if (tools != null && !tools.isEmpty()) {
@@ -781,6 +780,58 @@ public final class LlmService {
     }
 
     // ------------------------------------------------- anthropic messages
+
+    /**
+     * 思考强度落到模型自己的方言上：只看模型名，端点 URL 不参与（一个端点卖多家
+     * 模型是常态——百炼的 aliyuncs 域名上同时有 qwen/deepseek/glm，按域名猜会把
+     * deepseek 的思考静默关掉）。规则与面板聊天一致：deepseek → reasoning_effort
+     * （medium/xhigh→high，minimal→low）；qwen → enable_thinking + thinking_budget，
+     * 同时补 reasoning_effort；glm → thinking.type；其余沿用 reasoning_effort。
+     */
+    static void applyReasoning(JsonObject body, @Nullable String model, @Nullable String effort) {
+        if (effort == null || effort.isBlank()) {
+            return;
+        }
+        String level = effort.trim().toLowerCase(java.util.Locale.ROOT);
+        boolean off = "off".equals(level) || "none".equals(level);
+        String id = model == null ? "" : model.toLowerCase(java.util.Locale.ROOT);
+        if (id.contains("glm")) {
+            JsonObject thinking = new JsonObject();
+            thinking.addProperty("type", off ? "disabled" : "enabled");
+            body.add("thinking", thinking);
+            return;
+        }
+        if (id.contains("qwen") || id.contains("qwq") || id.contains("qvq")) {
+            if (off) {
+                body.addProperty("enable_thinking", false);
+                return;
+            }
+            body.addProperty("enable_thinking", true);
+            int budget = switch (level) {
+                case "low" -> 1_024;
+                case "high" -> 16_384;
+                case "xhigh", "max" -> 32_768;
+                default -> 4_096;
+            };
+            body.addProperty("thinking_budget", budget);
+            body.addProperty("reasoning_effort", level);
+            return;
+        }
+        if (off) {
+            body.addProperty("reasoning_effort", "none");
+            return;
+        }
+        if (id.contains("deepseek")) {
+            body.addProperty("reasoning_effort", switch (level) {
+                case "minimal", "low" -> "low";
+                case "medium", "high", "xhigh" -> "high";
+                case "max" -> "max";
+                default -> level;
+            });
+            return;
+        }
+        body.addProperty("reasoning_effort", level);
+    }
 
     /**
      * Anthropic Messages 一轮对话（流式）。AgentLoop 仍用 OpenAI 的

@@ -857,6 +857,7 @@ public final class ChatService {
         json.addProperty("persistToolTrail", current.persistToolTrail());
         json.addProperty("deepseekPresetEnabled", current.deepseekPresetEnabled());
         json.addProperty("agentChatMaxInputTokens", current.agentChatMaxInputTokens());
+        json.addProperty("forceThinking", current.forceThinking());
         addNullable(json, "searchKeyMasked", maskKey(current.searchKey(current.searchProvider())));
         addNullable(json, "defaultAccount", current.defaultAccount());
         addNullable(json, "defaultModel", current.defaultModel());

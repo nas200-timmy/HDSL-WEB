@@ -174,7 +174,7 @@ Node/Python/git、网络受限到连不上外网时，只要面板 JVM 还活着
 **文件写入边界**：`Read` 成功读取会记录文件指纹（mtime + 大小 + SHA-256）；对已存在文件的 `Write`（覆盖/追加）和 `Edit` 必须先在本会话 `Read` 过，且执行时指纹仍一致，否则以 `stale_file` 拒绝并提示重新 `Read`（新建文件无需预先读取）；`Write`/`Edit` 成功后刷新指纹，因此连续编辑无需重复读取；外部修改、检查点回滚、Bash 改文件等造成的磁盘变化都会被拦截；`Edit` 还拒绝 `old_string == new_string`。`old_string` 匹配不到时会附上近似提示（最可能是把 `Read` 的行号前缀一起粘进去了；否则给出首个匹配行的行号与附近原文）。
 流程与协作工具：`TodoList` / `AskUserQuestion` / `ExitPlanMode` / `Agent` / `TaskList` / `TaskOutput` / `TaskStop` / `WaitFor` / `CompactContext`（模型主动压缩上下文：`handover` 原样保留、`keep` 约束摘要，两者至少给一个；只在主面板会话可用，子会话与独立 TUI 会明确告知不可用）/ `RecallContext`（检索压缩归档，读回被压缩丢掉的消息原文；只读，主会话与子 Agent 均可用）。`TodoList` 的条目兼容模型实际会发的形状：`{title, status}`（`status` 接受 `completed`/`doing`/`完成` 等写法并归一为 `pending|in_progress|done`）、纯字符串条目、以及 `text`/`content` 当 title 别名；结果回显当前清单（`清单 1/4 完成` + 每项一行），**整批条目都没有 title 时拒绝写入并保留旧清单**（以前会静默清空并返回 `[]`，模型于是反复重试同一次空写，看起来像工具坏了）；`schema` 声明了条目结构，模型不再自行发明形状。
 **联网（只读、三档模式都直接放行；explore / plan 只读子 Agent 同样可用）**：
-- `WebSearch`（`query` 必填，可选 `count` 1–10、`provider`）：**复用面板「聊天设置 → 联网搜索」那一套**——同一批服务商（博查 / DeepSeek / 智谱 / Tavily / Brave / Exa）、同一份按服务商保存的 key、DeepSeek 可回落面板 DeepSeek 账户、同一个 1 小时结果缓存与同一份结果格式（`query` / `provider` / `retrievedAt` / `items[{id,index,title,url,site,publishedDate,text}]`，并标注为不可信外部资料）。每次调用都重读聊天设置，改设置/换 key 无需重启；未配置 key 或所选服务商缺 key 时报可操作的错误（指出「聊天设置 → 联网搜索」和已配置的服务商），不重试；空结果会提示换更具体的关键词。面板没有聊天存储（裸部署 / 测试）时不注册该工具。
+- `WebSearch`（`query` 必填，可选 `count` 1–10、`provider`）：**复用面板「聊天设置 → 联网搜索」那一套**——同一批服务商（博查 / DeepSeek / 智谱 / Tavily / Brave / Exa）、同一份按服务商保存的 key、DeepSeek 可回落面板 DeepSeek 账户、同一个 1 小时结果缓存与同一份结果格式（`query` / `provider` / `retrievedAt` / `items[{id,index,title,url,site,publishedDate,text}]`，并标注为不可信外部资料）。**模型可主动指定来源**：`provider` 参数接受服务商 id 或模型常写的别名（`智谱`/`智谱搜索`→zhipu、`博查`→bocha、`deepseek搜索`→deepseek、`Brave Search`→brave），工具描述与 schema 会带上当前已配置的服务商与默认项，方便模型在默认服务商结果差时换一家用同一查询重试一次（空结果的提示也会列出可换的服务商）。每次调用都重读聊天设置，改设置/换 key 无需重启；未配置 key 或所选服务商缺 key 时报可操作的错误（指出「聊天设置 → 联网搜索」和已配置的服务商），不重试；空结果会提示换更具体的关键词。面板没有聊天存储（裸部署 / 测试）时不注册该工具。
 - `FetchURL`（`url` 必填，纯 Java、无 key、独立 TUI 也能用）：只接受完整 http(s) URL；最多跟 10 跳重定向（逐跳校验协议）；**总超时 30 秒**（连超时 + 重定向 + 正文读取，超时看门狗会关掉卡住的流）；正文上限 5 MB；HTML 页面提取正文（保留标题，去掉 script/style/noscript/nav/footer/aside/form 等与标签，解码实体，优先 `<main>`/`<article>`/`<body>`，保留列表项与段落换行），纯文本 / Markdown / JSON / XML 原样透传；结果开头注明是「提取正文」还是「完整响应原文」、HTTP 状态、最终 URL（有重定向时写明 from）、Content-Type，并提醒引用与「不可信外部资料」；超过 12000 字符截断并注明总长度；对只靠 JavaScript 渲染的空页面、非文本内容类型、4xx/5xx、无效 URL 给出可操作的报错。
   `FetchURL` 不带目标站点登录态：需要登录的页面只会返回登录页/落地页或错误，遇到时按「登录墙」处理（用带凭据的 CLI/接口），不要当答案。
 - `http_request`（纯 Java、类 curl，无 curl 二进制也能用）：`method`（GET/HEAD/OPTIONS/POST/PUT/PATCH/DELETE）、`url`（仅 http/https）、`headers`（对象）、`body`、`timeoutSeconds`（默认 30，最大 300）、`followRedirects`（默认 false）、`insecureTls`（默认 false；仅 `-k` 等价语义）。返回 JSON：`status` / `url` / `finalUrl` / `elapsedMs` / `truncated` / `headers` / `body`（经 `UntrustedContent` 净化，超 20000 字符截断）/ `meta{panelTokenAttached,untrusted}`。GET/HEAD/OPTIONS 只读放行（Plan 模式也允许），其余方法按修改动作走审批门（`ask` 弹卡，`auto_edit`/`yolo` 自动）并写审计。**面板 token 只对面板本机回环 API 基址自动附带**：当会话持有面板 API token（见下方「授权卡片」）时，只有请求的 scheme/host/port 与运行时上下文给出的 `panelApiBase` 完全一致且路径在其前缀下，才加 `Authorization: Bearer <token>`；其他任何主机（包括同机不同端口、外部域名）永不附带。token 原文不进入模型上下文、不出现在工具结果里。
@@ -306,7 +306,12 @@ Node/Python/git、网络受限到连不上外网时，只要面板 JVM 还活着
   而兜底同样会把 kimi/minimax 等认不出的模型错发通义字段——域名本就说明不了模型方言，
   最终彻底移除域名判定。Anthropic 协议路径同样对 Qwen 系模型下发 `thinking` 块
   （中转会翻译成扩展字段）；其它模型不受影响。OpenAI 客户端按（模型, 端点, 挡位）去重后
-  在面板日志记录一次实际发出的思考字段，便于排查中转丢字段。
+  在面板日志记录一次实际发出的思考字段，便于排查中转丢字段。**档位映射**：按规范阶梯
+  `none < minimal < low < medium < high < xhigh < max` 找离请求档最近、且模型声明里真是存在的
+  词（并列取较高档；声明外的词回退到声明列表的中位而不是最后一个，声明不保证有序）。
+  **思考托底（`forceThinking`，与聊天页共用同一开关，聊天设置 → 模型页可切）**：开启后
+  会话/聊天没选档位时默认以 `medium` 下发（默认值改为强制思考）；档位被端点拒绝（HTTP 400）
+  时降级到 `medium` 重试一次，不静默丢掉「要求思考」。
 - **附件（对齐聊天页）**：`POST /api/rescue/attachments`（multipart `file`）把上传存到
   `<data>/rescue/attachments`（内容寻址 `<sha256>.<ext>` + 抽取文本 `<sha256>.txt` + `index.json`），
   类型校验、大小上限（图片 20 MB / 其它 50 MB，最多 8 个）、MIME 嗅探、拒绝可执行/SVG/HTML/宏文档、

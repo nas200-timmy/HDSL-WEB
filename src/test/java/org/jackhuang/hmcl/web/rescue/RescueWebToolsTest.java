@@ -219,6 +219,29 @@ class RescueWebToolsTest {
         }
     }
 
+    /// 模型主动声明搜索来源：provider 参数接受各家 id 与模型常写的别名
+    /// （智谱/博查/deepseek搜索），且工具描述会带上当前已配置的服务商与默认项，
+    /// 这样默认服务商效果差时模型能换一家重试而不是在差服务商上反复烧回合。
+    @Test
+    void providerAliasesAndConfiguredSummaryHelpTheModelChoose() throws Exception {
+        assertEquals("zhipu", RescueWebTools.WebSearchTool.normalizeProvider("智谱"));
+        assertEquals("zhipu", RescueWebTools.WebSearchTool.normalizeProvider("智谱搜索"));
+        assertEquals("bocha", RescueWebTools.WebSearchTool.normalizeProvider("博查"));
+        assertEquals("deepseek", RescueWebTools.WebSearchTool.normalizeProvider("deepseek搜索"));
+        assertEquals("brave", RescueWebTools.WebSearchTool.normalizeProvider("Brave Search"));
+        assertEquals("exa", RescueWebTools.WebSearchTool.normalizeProvider("exa"));
+        try (ChatStore store = storeWithSettings("bocha", "bocha-key", 5)) {
+            Tool tool = RescueWebTools.registry(dataDir, store).find("WebSearch");
+            String description = tool.description();
+            assertTrue(description.contains("PROVIDER CHOICE"), description);
+            assertTrue(description.contains("当前已配置的服务商"), description);
+            assertTrue(description.contains("bocha(博查)"), description);
+            String providerSchema = tool.parametersSchema().getAsJsonObject("properties")
+                    .getAsJsonObject("provider").get("description").getAsString();
+            assertTrue(providerSchema.contains("当前已配置的服务商"), providerSchema);
+        }
+    }
+
     @Test
     void emptyResultsSayNotToRepeatTheSameQuery() throws Exception {
         HttpServer server = server(exchange -> {
