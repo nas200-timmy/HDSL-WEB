@@ -64,6 +64,10 @@ public final class GitTool implements Tool {
 
     private static final int MAX_DIFF_CHARS = 12000;
     private static final int MAX_STATUS_CHARS = 8000;
+    /// Actions that need a work tree (index / working-tree reads and writes).
+    private static final java.util.Set<String> WORK_TREE_ACTIONS = java.util.Set.of(
+            "status", "diff", "ls-files", "add", "commit", "checkout", "reset",
+            "pull", "merge", "rebase", "cherry-pick", "stash", "rm", "mv");
     private static final DateTimeFormatter DATE =
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.ROOT).withZone(ZoneId.systemDefault());
 
@@ -108,8 +112,16 @@ public final class GitTool implements Tool {
                 + "commit (message required; add_all=true stages everything first; author_name/author_email default "
                 + "to the repository config), checkout (ref; create=true makes a new branch), reset (ref default "
                 + "HEAD; mode soft|mixed|hard), push (remote default origin, branch). backend=auto (default), "
-                + "system, or jgit forces one. The repository must be inside the workspace; pass path to pick one "
-                + "under the workspace. Remotes must not need credentials (local path/file URL or an anonymous "
+                + "system, or jgit forces one. Branch integration: fetch (remote default origin, prunes deleted "
+                + "refs), pull (remote default origin; branch optional; rebase=true replays instead of merging), "
+                + "merge (ref required: branch/tag/commit; message optional; no_commit=true / squash=true; "
+                + "abort=true aborts an in-progress merge), rebase (ref = upstream to replay onto; op=continue|skip|"
+                + "abort drives an in-progress rebase), cherry-pick (ref = commit to apply), stash (op=push|list|"
+                + "apply|pop|drop, default push; message; include_untracked=true; index=N or stash@{N}, default 0), "
+                + "rm (path or paths; cached=true only untracks), mv (from, to: renames a tracked file and stages it). "
+                + "On conflicts these return an error listing the conflicted files and the next step (resolve, add, "
+                + "then commit / rebase op=continue). The repository must be inside the workspace; pass path to pick "
+                + "one under the workspace. Remotes must not need credentials (local path/file URL or an anonymous "
                 + "https remote; SSH runs non-interactively).";
     }
 
@@ -122,12 +134,13 @@ public final class GitTool implements Tool {
                 "Which git to run: auto (default — system git if usable, else built-in JGit), system, or jgit"));
         props.add("path", ToolSupport.prop("string",
                 "Repository directory (or a path inside it) for status/diff/log/show/ls-files/add/commit/branch/"
-                        + "checkout/reset/push; for init the directory to create the repository in; for "
-                        + "add/diff/log/show/ls-files also the file or directory to limit the call to. "
+                        + "checkout/reset/push/rm; for init the directory to create the repository in; for "
+                        + "add/diff/log/show/ls-files/rm also the file or directory to limit the call to. "
                         + "Relative to the workspace or absolute."));
         props.add("paths", ToolSupport.prop("array",
-                "add only: file/directory paths to stage, relative to the workspace; default is the whole repository"));
-        props.add("message", ToolSupport.prop("string", "commit only: commit message (required)"));
+                "add/rm: file/directory paths, relative to the workspace; add defaults to the whole repository"));
+        props.add("message", ToolSupport.prop("string",
+                "commit: commit message (required); merge/stash push: optional message"));
         props.add("add_all", ToolSupport.prop("boolean",
                 "commit only: stage every change in the repository before committing (like git add -A)"));
         props.add("author_name", ToolSupport.prop("string",
@@ -147,8 +160,22 @@ public final class GitTool implements Tool {
                         + "reset/show/rev-parse default to HEAD"));
         props.add("create", ToolSupport.prop("boolean", "checkout only: create the branch before switching to it"));
         props.add("mode", ToolSupport.prop("string", "reset only: soft | mixed (default) | hard"));
-        props.add("remote", ToolSupport.prop("string", "push only: remote name or URL (default origin)"));
-        props.add("branch", ToolSupport.prop("string", "push only: branch to push (default: the current branch)"));
+        props.add("remote", ToolSupport.prop("string", "push/fetch/pull: remote name or URL (default origin)"));
+        props.add("branch", ToolSupport.prop("string",
+                "push: branch to push (default: the current branch); pull: remote branch to pull"));
+        props.add("rebase", ToolSupport.prop("boolean", "pull only: rebase instead of merge (default false)"));
+        props.add("abort", ToolSupport.prop("boolean", "merge only: abort an in-progress merge"));
+        props.add("no_commit", ToolSupport.prop("boolean", "merge only: merge but do not commit (default false)"));
+        props.add("squash", ToolSupport.prop("boolean", "merge only: squash the merged commits into staged changes"));
+        props.add("op", ToolSupport.prop("string",
+                "rebase: continue | skip | abort (drives an in-progress rebase); "
+                        + "stash: push | list | apply | pop | drop (default push)"));
+        props.add("index", ToolSupport.prop("string",
+                "stash apply/pop/drop: stash number N or stash@{N} (default 0)"));
+        props.add("include_untracked", ToolSupport.prop("boolean", "stash push only: also stash untracked files"));
+        props.add("cached", ToolSupport.prop("boolean", "rm only: untrack without deleting the file (default false)"));
+        props.add("from", ToolSupport.prop("string", "mv only: tracked source path"));
+        props.add("to", ToolSupport.prop("string", "mv only: destination path"));
         return ToolSupport.objectSchema(props, "action");
     }
 
@@ -207,9 +234,10 @@ public final class GitTool implements Tool {
             return withFooter(result, backend, system);
         }
         try (Repository repo = open(ctx, args)) {
-            // ls-files reads the index: both backends need a work tree for it,
-            // and the system git would only fail with a less helpful message.
-            if ("ls-files".equals(action)) {
+            // These actions read or rewrite the work tree/index: both backends
+            // need one, and the system git would only fail with a less helpful
+            // message on a bare repository.
+            if (WORK_TREE_ACTIONS.contains(action)) {
                 requireWorkTree(repo, action);
             }
             String result;
@@ -258,6 +286,14 @@ public final class GitTool implements Tool {
                 case "checkout" -> checkout(repo, args);
                 case "reset" -> reset(repo, args);
                 case "push" -> push(repo, args);
+                case "fetch" -> fetch(repo, args);
+                case "pull" -> pull(repo, args);
+                case "merge" -> merge(repo, args, ctx);
+                case "rebase" -> rebase(repo, args);
+                case "cherry-pick" -> cherryPick(repo, args);
+                case "stash" -> stash(repo, args, ctx);
+                case "rm" -> rm(repo, args, ctx);
+                case "mv" -> mv(repo, args, ctx);
                 default -> throw new ToolException("unsupported action: " + action);
             };
         } catch (GitAPIException | IOException e) {
@@ -343,6 +379,10 @@ public final class GitTool implements Tool {
         out.append("repo: ").append(repo.getWorkTree().getAbsolutePath()).append('\n');
         out.append("branch: ").append(branchLabel(repo)).append('\n');
         out.append("HEAD: ").append(headSummary(repo)).append('\n');
+        String state = inProgressState(repo);
+        if (state != null) {
+            out.append("state: ").append(state).append('\n');
+        }
         List<String> staged = new ArrayList<>();
         for (String p : st.getAdded()) staged.add("A " + p);
         for (String p : st.getChanged()) staged.add("M " + p);
@@ -844,6 +884,367 @@ public final class GitTool implements Tool {
         return "pushed to " + remote + ":\n" + text;
     }
 
+    // ------------------------------------------------- branch integration actions
+
+    /// Fetches refs from a remote (or URL) into the remote-tracking refs.
+    private String fetch(Repository repo, JsonObject args) throws Exception {
+        String remote = GitPolicy.textArg(args, "remote");
+        if (remote == null) {
+            remote = "origin";
+        }
+        org.eclipse.jgit.api.FetchCommand command = new Git(repo).fetch()
+                .setRemote(remote)
+                .setRemoveDeletedRefs(true)
+                .setCredentialsProvider(NON_INTERACTIVE)
+                .setTimeout(30);
+        org.eclipse.jgit.transport.FetchResult result;
+        try {
+            result = command.call();
+        } catch (GitAPIException e) {
+            throw new ToolException("git fetch failed: " + describe(e)
+                    + " — the tool never prompts for credentials; a local path remote or an anonymous https "
+                    + "remote works, an authenticated remote does not");
+        }
+        return fetchSummary(remote, result);
+    }
+
+    /// Fetch + merge (or rebase) the upstream branch into the current one.
+    private String pull(Repository repo, JsonObject args) throws Exception {
+        requireWorkTree(repo, "pull");
+        String remote = GitPolicy.textArg(args, "remote");
+        if (remote == null) {
+            remote = "origin";
+        }
+        boolean rebase = ToolSupport.boolOr(args, "rebase", false);
+        org.eclipse.jgit.api.PullCommand command = new Git(repo).pull()
+                .setRemote(remote)
+                .setRebase(rebase)
+                .setCredentialsProvider(NON_INTERACTIVE)
+                .setTimeout(30);
+        String branch = GitPolicy.textArg(args, "branch");
+        if (branch != null) {
+            command.setRemoteBranchName(branch);
+        }
+        org.eclipse.jgit.api.PullResult result;
+        try {
+            result = command.call();
+        } catch (GitAPIException e) {
+            throw new ToolException("git pull failed: " + describe(e));
+        }
+        StringBuilder out = new StringBuilder();
+        out.append("pulled from ").append(remote).append(":\n");
+        out.append(fetchSummaryBody(result.getFetchResult())).append('\n');
+        if (rebase && result.getRebaseResult() != null) {
+            out.append(rebaseBody(result.getRebaseResult()));
+        } else if (result.getMergeResult() != null) {
+            out.append(mergeBody(result.getMergeResult()));
+        }
+        return ToolSupport.bound(out.toString().stripTrailing(), MAX_STATUS_CHARS);
+    }
+
+    /// Merges `ref` (a branch, tag or commit) into the current branch.
+    private String merge(Repository repo, JsonObject args, ToolContext ctx) throws Exception {
+        requireWorkTree(repo, "merge");
+        if (ToolSupport.boolOr(args, "abort", false)) {
+            new Git(repo).reset().setMode(org.eclipse.jgit.api.ResetCommand.ResetType.HARD).call();
+            return "merge aborted; working tree reset to HEAD";
+        }
+        String ref = ToolSupport.requireStr(args, "ref",
+                new ToolException("ref is required: the branch, tag or commit to merge (or abort=true to abort)"));
+        ObjectId id = repo.resolve(ref);
+        if (id == null) {
+            throw new ToolException("cannot resolve " + ref + unresolvedHint(repo));
+        }
+        applyIdentity(repo, args);
+        String message = GitPolicy.textArg(args, "message");
+        org.eclipse.jgit.api.MergeCommand command = new Git(repo).merge()
+                .include(ref, id)
+                .setCommit(!ToolSupport.boolOr(args, "no_commit", false))
+                .setSquash(ToolSupport.boolOr(args, "squash", false));
+        if (message != null) {
+            command.setMessage(message);
+        } else {
+            command.setMessage("Merge " + ref);
+        }
+        org.eclipse.jgit.api.MergeResult result = command.call();
+        String body = mergeBody(result);
+        if (!result.getMergeStatus().isSuccessful()) {
+            throw new ToolException("git merge did not succeed:\n" + body);
+        }
+        return body;
+    }
+
+    /// Replays the current branch on top of `ref`, or continues/skips/aborts
+    /// an in-progress rebase (`op`).
+    private String rebase(Repository repo, JsonObject args) throws Exception {
+        requireWorkTree(repo, "rebase");
+        applyIdentity(repo, args);
+        String op = GitPolicy.textArg(args, "op");
+        org.eclipse.jgit.api.RebaseCommand command = new Git(repo).rebase();
+        if (op != null) {
+            org.eclipse.jgit.api.RebaseCommand.Operation operation = switch (op.toLowerCase(Locale.ROOT)) {
+                case "continue" -> org.eclipse.jgit.api.RebaseCommand.Operation.CONTINUE;
+                case "skip" -> org.eclipse.jgit.api.RebaseCommand.Operation.SKIP;
+                case "abort" -> org.eclipse.jgit.api.RebaseCommand.Operation.ABORT;
+                default -> throw new ToolException("op must be continue, skip or abort");
+            };
+            command.setOperation(operation);
+        } else {
+            String ref = ToolSupport.requireStr(args, "ref",
+                    new ToolException("ref is required: the upstream branch/commit to rebase onto (or op=continue|skip|abort)"));
+            command.setUpstream(ref);
+        }
+        org.eclipse.jgit.api.RebaseResult result;
+        try {
+            result = command.call();
+        } catch (org.eclipse.jgit.api.errors.RefNotFoundException e) {
+            throw new ToolException("cannot resolve the rebase upstream: " + describe(e));
+        }
+        String body = rebaseBody(result);
+        if (!result.getStatus().isSuccessful()) {
+            throw new ToolException("git rebase did not succeed:\n" + body);
+        }
+        return body;
+    }
+
+    /// Applies the change introduced by `ref` onto the current branch.
+    private String cherryPick(Repository repo, JsonObject args) throws Exception {
+        requireWorkTree(repo, "cherry-pick");
+        applyIdentity(repo, args);
+        String ref = ToolSupport.requireStr(args, "ref",
+                new ToolException("ref is required: the commit to cherry-pick"));
+        ObjectId id = repo.resolve(ref);
+        if (id == null) {
+            throw new ToolException("cannot resolve " + ref + unresolvedHint(repo));
+        }
+        org.eclipse.jgit.api.CherryPickResult result = new Git(repo).cherryPick().include(id).call();
+        StringBuilder out = new StringBuilder();
+        out.append("cherry-pick ").append(result.getStatus());
+        if (result.getNewHead() != null) {
+            out.append('\n').append("HEAD: ").append(result.getNewHead().abbreviate(8).name())
+                    .append(' ').append(result.getNewHead().getShortMessage());
+        }
+        if (result.getFailingPaths() != null && !result.getFailingPaths().isEmpty()) {
+            out.append('\n').append("conflicts:\n  ")
+                    .append(String.join("\n  ", sort(new ArrayList<>(result.getFailingPaths().keySet()))));
+        }
+        if (result.getStatus() != org.eclipse.jgit.api.CherryPickResult.CherryPickStatus.OK) {
+            throw new ToolException("git cherry-pick did not succeed:\n" + out);
+        }
+        return out.toString();
+    }
+
+    /// Stashes working-tree changes (`op=push`, default), lists them (`list`),
+    /// applies (`apply`/`pop`) or drops (`drop`) a stash entry.
+    private String stash(Repository repo, JsonObject args, ToolContext ctx) throws Exception {
+        requireWorkTree(repo, "stash");
+        String op = GitPolicy.textArg(args, "op");
+        if (op == null) {
+            op = "push";
+        }
+        Git git = new Git(repo);
+        switch (op.toLowerCase(Locale.ROOT)) {
+            case "list" -> {
+                java.util.Collection<RevCommit> stashes = git.stashList().call();
+                if (stashes.isEmpty()) {
+                    return "no stashes";
+                }
+                List<String> lines = new ArrayList<>();
+                int index = 0;
+                for (RevCommit commit : stashes) {
+                    lines.add("stash@{" + index + "} " + commit.abbreviate(8).name() + " "
+                            + DATE.format(commit.getCommitterIdent().getWhenAsInstant()) + " "
+                            + commit.getShortMessage());
+                    index++;
+                }
+                return ToolSupport.bound("stashes:\n  " + String.join("\n  ", lines), MAX_STATUS_CHARS);
+            }
+            case "push" -> {
+                applyIdentity(repo, args);
+                org.eclipse.jgit.api.StashCreateCommand command = git.stashCreate()
+                        .setIncludeUntracked(ToolSupport.boolOr(args, "include_untracked", false));
+                String message = GitPolicy.textArg(args, "message");
+                if (message != null) {
+                    command.setWorkingDirectoryMessage(message);
+                }
+                RevCommit commit = command.call();
+                if (commit == null) {
+                    return "no local changes to save";
+                }
+                return "stashed changes as " + commit.abbreviate(8).name() + " " + commit.getShortMessage();
+            }
+            case "apply", "pop" -> {
+                int index = stashIndex(args);
+                git.stashApply().setStashRef("stash@{" + index + "}").call();
+                if ("pop".equals(op.toLowerCase(Locale.ROOT))) {
+                    git.stashDrop().setStashRef(index).call();
+                    return "applied and dropped stash@{" + index + "}";
+                }
+                return "applied stash@{" + index + "}";
+            }
+            case "drop" -> {
+                int index = stashIndex(args);
+                git.stashDrop().setStashRef(index).call();
+                return "dropped stash@{" + index + "}";
+            }
+            default -> throw new ToolException("op must be push, list, apply, pop or drop");
+        }
+    }
+
+    private static int stashIndex(JsonObject args) throws ToolException {
+        String raw = GitPolicy.textArg(args, "index");
+        if (raw == null) {
+            return 0;
+        }
+        String cleaned = raw.trim().toLowerCase(Locale.ROOT);
+        if (cleaned.startsWith("stash@{") && cleaned.endsWith("}")) {
+            cleaned = cleaned.substring("stash@{".length(), cleaned.length() - 1);
+        }
+        try {
+            int index = Integer.parseInt(cleaned);
+            if (index < 0) {
+                throw new NumberFormatException();
+            }
+            return index;
+        } catch (NumberFormatException e) {
+            throw new ToolException("index must be a non-negative stash number (or stash@{N}), got: " + raw);
+        }
+    }
+
+    /// Removes tracked files from the work tree and the index (`cached=true`
+    /// only untracks them).
+    private String rm(Repository repo, JsonObject args, ToolContext ctx) throws Exception {
+        requireWorkTree(repo, "rm");
+        List<String> patterns = new ArrayList<>();
+        String single = GitPolicy.textArg(args, "path");
+        if (single != null) {
+            patterns.add(repoRelPath(repo, ctx, single));
+        }
+        JsonElement array = args.get("paths");
+        if (array != null && array.isJsonArray()) {
+            for (JsonElement el : array.getAsJsonArray()) {
+                if (el.isJsonPrimitive()) {
+                    patterns.add(repoRelPath(repo, ctx, el.getAsString()));
+                }
+            }
+        }
+        if (patterns.isEmpty()) {
+            throw new ToolException("path or paths is required: the tracked file(s) to remove");
+        }
+        boolean cached = ToolSupport.boolOr(args, "cached", false);
+        org.eclipse.jgit.api.RmCommand command = new Git(repo).rm().setCached(cached);
+        for (String pattern : patterns) {
+            command.addFilepattern(pattern);
+        }
+        command.call();
+        return (cached ? "untracked (kept on disk):\n  " : "removed:\n  ")
+                + String.join("\n  ", sort(patterns));
+    }
+
+    /// Renames/moves a tracked file in the work tree and stages the rename.
+    /// JGit has no rename command, so this moves the file and stages both sides.
+    private String mv(Repository repo, JsonObject args, ToolContext ctx) throws Exception {
+        requireWorkTree(repo, "mv");
+        String from = ToolSupport.requireStr(args, "from",
+                new ToolException("from is required: the tracked source path"));
+        String to = ToolSupport.requireStr(args, "to",
+                new ToolException("to is required: the destination path"));
+        Path source = ctx.resolve(from).toAbsolutePath().normalize();
+        Path target = ctx.resolve(to).toAbsolutePath().normalize();
+        Path root = repo.getWorkTree().toPath().toAbsolutePath().normalize();
+        if (!source.startsWith(root) || !target.startsWith(root)) {
+            throw new ToolException("from/to must stay inside the repository " + root);
+        }
+        if (!Files.isRegularFile(source)) {
+            throw new ToolException("not a file: " + source);
+        }
+        if (Files.exists(target)) {
+            throw new ToolException("destination already exists: " + target);
+        }
+        String fromRel = root.relativize(source).toString().replace('\\', '/');
+        String toRel = root.relativize(target).toString().replace('\\', '/');
+        Files.createDirectories(target.getParent());
+        Files.move(source, target);
+        Git git = new Git(repo);
+        git.add().addFilepattern(toRel).call();
+        git.rm().addFilepattern(fromRel).call();
+        return "renamed " + fromRel + " -> " + toRel + " (staged)";
+    }
+
+    // ------------------------------------------------- result formatting helpers
+
+    /// The one-line state of an in-progress merge/rebase/cherry-pick, or null.
+    static @Nullable String inProgressState(Repository repo) {
+        org.eclipse.jgit.lib.RepositoryState state = repo.getRepositoryState();
+        return switch (state) {
+            case MERGING, MERGING_RESOLVED -> "merge in progress";
+            case CHERRY_PICKING, CHERRY_PICKING_RESOLVED -> "cherry-pick in progress";
+            case REVERTING, REVERTING_RESOLVED -> "revert in progress";
+            case REBASING, REBASING_REBASING, REBASING_MERGE, REBASING_INTERACTIVE -> "rebase in progress";
+            case BISECTING -> "bisect in progress";
+            default -> null;
+        };
+    }
+
+    static String unresolvedHint(Repository repo) {
+        try {
+            if (repo.resolve("HEAD") == null) {
+                return " (the repository has no commits yet)";
+            }
+        } catch (IOException ignored) {
+        }
+        return "";
+    }
+
+    /// Fetch summary lines: one per updated tracking ref, or "(no ref updates)".
+    static String fetchSummaryBody(org.eclipse.jgit.transport.FetchResult result) {
+        List<String> lines = new ArrayList<>();
+        for (org.eclipse.jgit.transport.TrackingRefUpdate update : result.getTrackingRefUpdates()) {
+            lines.add("  " + update.getResult() + " " + update.getLocalName()
+                    + " " + update.getNewObjectId().abbreviate(8).name());
+        }
+        String messages = result.getMessages();
+        if (messages != null && !messages.isBlank()) {
+            lines.add(messages.strip());
+        }
+        return lines.isEmpty() ? "(no ref updates)" : String.join("\n", lines);
+    }
+
+    private String fetchSummary(String remote, org.eclipse.jgit.transport.FetchResult result) {
+        return "fetched from " + remote + ":\n" + fetchSummaryBody(result);
+    }
+
+    /// Merge result body shared by merge and pull.
+    static String mergeBody(org.eclipse.jgit.api.MergeResult result) {
+        StringBuilder out = new StringBuilder();
+        out.append("merge ").append(result.getMergeStatus());
+        if (result.getNewHead() != null) {
+            out.append('\n').append("HEAD: ").append(result.getNewHead().abbreviate(8).name());
+        }
+        if (result.getConflicts() != null && !result.getConflicts().isEmpty()) {
+            out.append('\n').append("conflicts:\n  ")
+                    .append(String.join("\n  ", sort(new ArrayList<>(result.getConflicts().keySet()))));
+            out.append('\n').append("resolve the conflicts, then action=add and action=commit");
+        }
+        return out.toString();
+    }
+
+    /// Rebase result body shared by rebase and pull --rebase.
+    static String rebaseBody(org.eclipse.jgit.api.RebaseResult result) {
+        StringBuilder out = new StringBuilder();
+        out.append("rebase ").append(result.getStatus());
+        if (result.getCurrentCommit() != null) {
+            out.append('\n').append("at: ").append(result.getCurrentCommit().abbreviate(8).name())
+                    .append(' ').append(result.getCurrentCommit().getShortMessage());
+        }
+        if (result.getConflicts() != null && !result.getConflicts().isEmpty()) {
+            out.append('\n').append("conflicts:\n  ").append(String.join("\n  ", sort(result.getConflicts())));
+            out.append('\n').append("resolve the conflicts, action=add, then action=rebase op=continue "
+                    + "(or op=skip / op=abort)");
+        }
+        return out.toString();
+    }
+
     // ------------------------------------------------------------------ helpers
 
     /// The directory to operate on: the `path` argument resolved inside the
@@ -942,6 +1343,33 @@ public final class GitTool implements Tool {
                     + "; pass author_name and author_email (the host may have no ~/.gitconfig)");
         }
         return new PersonIdent(name.trim(), email.trim());
+    }
+
+    /// JGit's merge/rebase/cherry-pick/stash read the committer identity from
+    /// the repository config (they expose no per-call setter). When the call
+    /// carries explicit author_name/author_email, persist them into the local
+    /// config first so those commands use the same identity as `commit`.
+    private static void applyIdentity(Repository repo, JsonObject args) throws ToolException {
+        String name = GitPolicy.textArg(args, "author_name");
+        String email = GitPolicy.textArg(args, "author_email");
+        if (name == null && email == null) {
+            return;
+        }
+        // Validate the full identity (explicit args or existing config) so a
+        // missing one fails with the same actionable message as `commit`.
+        identity(repo, args);
+        try {
+            org.eclipse.jgit.lib.StoredConfig config = repo.getConfig();
+            if (name != null) {
+                config.setString("user", null, "name", name.trim());
+            }
+            if (email != null) {
+                config.setString("user", null, "email", email.trim());
+            }
+            config.save();
+        } catch (IOException e) {
+            throw new ToolException("could not set the git identity: " + describe(e));
+        }
     }
 
     static String branchLabel(Repository repo) {

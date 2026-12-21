@@ -265,7 +265,7 @@ class GitToolTest {
 
     @Test
     void unknownActionIsRejected() {
-        ToolException error = assertThrows(ToolException.class, () -> run(args("action", "rebase")));
+        ToolException error = assertThrows(ToolException.class, () -> run(args("action", "bisect")));
         assertTrue(error.getMessage().contains("status"), error.getMessage());
     }
 
@@ -532,5 +532,232 @@ class GitToolTest {
     private static String bodyOf(String output) {
         int idx = output.lastIndexOf("\n[backend:");
         return idx < 0 ? output : output.substring(0, idx);
+    }
+
+    /// Persists a committer identity into the repository config so commands
+    /// that create commits (merge/rebase/cherry-pick/stash) work without a
+    /// ~/.gitconfig on the host.
+    private void setIdentity() throws Exception {
+        try (Repository repo = new FileRepositoryBuilder()
+                .setGitDir(workspace.resolve(".git").toFile()).build()) {
+            repo.getConfig().setString("user", null, "name", "nas200-timmy");
+            repo.getConfig().setString("user", null, "email", "nas200-timmy@users.noreply.github.com");
+            repo.getConfig().save();
+        }
+    }
+
+    // ------------------------------------------------- branch integration actions
+
+    /// merge / cherry-pick / rebase / rm / mv all work through the tool and the
+    /// conflicted merge reports the files plus the next step.
+    @Test
+    void mergeCherryPickRebaseRmMvRoundTrip() throws Exception {
+        run(args("action", "init"));
+        setIdentity();
+        Files.writeString(workspace.resolve("a.txt"), "one\n");
+        run(commitArgs("base", "add_all", "true"));
+
+        // feature branch diverges, then merges back into main
+        run(args("action", "branch", "name", "feature"));
+        run(args("action", "checkout", "ref", "feature"));
+        Files.writeString(workspace.resolve("feature.txt"), "feature\n");
+        run(commitArgs("feature work", "add_all", "true"));
+        run(args("action", "checkout", "ref", "main"));
+        Files.writeString(workspace.resolve("main.txt"), "main\n");
+        run(commitArgs("main work", "add_all", "true"));
+
+        String merged = run(args("action", "merge", "ref", "feature"));
+        assertTrue(merged.contains("merge"), merged);
+        assertTrue(Files.exists(workspace.resolve("feature.txt")), "merge brings feature.txt");
+        assertTrue(Files.exists(workspace.resolve("main.txt")), "merge keeps main.txt");
+        assertTrue(run(args("action", "status")).contains("working tree clean"));
+
+        // cherry-pick the feature commit onto a fresh topic branch
+        run(args("action", "checkout", "ref", "main"));
+        String featureSha = bodyOf(run(args("action", "rev-parse", "ref", "feature"))).strip();
+        run(args("action", "checkout", "ref", "topic", "create", "true"));
+        // topic is at main HEAD which already has the merge; reset to base first
+        run(args("action", "reset", "ref", "HEAD~2", "mode", "hard"));
+        String picked = run(args("action", "cherry-pick", "ref", featureSha));
+        assertTrue(picked.contains("cherry-pick"), picked);
+        assertTrue(Files.exists(workspace.resolve("feature.txt")), "cherry-pick applies feature.txt");
+
+        // rebase topic onto main (fast-forward / replay)
+        String rebased = run(args("action", "rebase", "ref", "main"));
+        assertTrue(rebased.contains("rebase"), rebased);
+
+        // rm removes a tracked file; mv renames one
+        Files.writeString(workspace.resolve("gone.txt"), "bye\n");
+        run(commitArgs("add gone", "add_all", "true"));
+        String removed = run(args("action", "rm", "path", "gone.txt"));
+        assertTrue(removed.contains("removed"), removed);
+        assertFalse(Files.exists(workspace.resolve("gone.txt")), "rm deletes the file");
+        run(commitArgs("remove gone"));
+
+        Files.writeString(workspace.resolve("src.txt"), "data\n");
+        run(commitArgs("add src", "add_all", "true"));
+        String renamed = run(args("action", "mv", "from", "src.txt", "to", "dst.txt"));
+        assertTrue(renamed.contains("renamed src.txt -> dst.txt"), renamed);
+        assertFalse(Files.exists(workspace.resolve("src.txt")), "mv removes the source");
+        assertTrue(Files.exists(workspace.resolve("dst.txt")), "mv creates the destination");
+        assertTrue(run(args("action", "status")).contains("dst.txt"), "rename is staged");
+    }
+
+    /// A conflicting merge fails with the conflicted file and the next step,
+    /// and merge abort=true restores the working tree.
+    @Test
+    void conflictingMergeReportsFilesAndAbortRestores() throws Exception {
+        run(args("action", "init"));
+        setIdentity();
+        Files.writeString(workspace.resolve("a.txt"), "base\n");
+        run(commitArgs("base", "add_all", "true"));
+        run(args("action", "branch", "name", "other"));
+        run(args("action", "checkout", "ref", "other"));
+        Files.writeString(workspace.resolve("a.txt"), "other side\n");
+        run(commitArgs("other change", "add_all", "true"));
+        run(args("action", "checkout", "ref", "main"));
+        Files.writeString(workspace.resolve("a.txt"), "main side\n");
+        run(commitArgs("main change", "add_all", "true"));
+
+        ToolException conflict = assertThrows(ToolException.class,
+                () -> run(args("action", "merge", "ref", "other")));
+        assertTrue(conflict.getMessage().contains("a.txt"), conflict.getMessage());
+        assertTrue(run(args("action", "status")).contains("merge in progress"), "status shows the merge state");
+
+        String aborted = run(args("action", "merge", "abort", "true"));
+        assertTrue(aborted.contains("aborted"), aborted);
+        assertEquals("main side\n", Files.readString(workspace.resolve("a.txt")));
+        assertTrue(run(args("action", "status")).contains("working tree clean"));
+    }
+
+    /// stash push / list / pop round-trips working-tree changes.
+    @Test
+    void stashPushListPopRoundTrip() throws Exception {
+        run(args("action", "init"));
+        setIdentity();
+        Files.writeString(workspace.resolve("a.txt"), "one\n");
+        run(commitArgs("base", "add_all", "true"));
+
+        assertTrue(run(args("action", "stash", "op", "list")).contains("no stashes"));
+        Files.writeString(workspace.resolve("a.txt"), "one\ntwo\n");
+        String pushed = run(args("action", "stash", "message", "wip"));
+        assertTrue(pushed.contains("stash"), pushed);
+        assertEquals("one\n", Files.readString(workspace.resolve("a.txt")), "stash restores the work tree");
+        String listed = run(args("action", "stash", "op", "list"));
+        assertTrue(listed.contains("stash@{0}"), listed);
+
+        String popped = run(args("action", "stash", "op", "pop"));
+        assertTrue(popped.contains("applied and dropped"), popped);
+        assertEquals("one\ntwo\n", Files.readString(workspace.resolve("a.txt")), "pop restores the change");
+        assertTrue(run(args("action", "stash", "op", "list")).contains("no stashes"));
+    }
+
+    /// fetch and pull from a local bare remote bring new commits in.
+    @Test
+    void fetchAndPullFromLocalBareRemote() throws Exception {
+        // The bare remote lives outside the repo workspace (the tool only opens
+        // repositories inside the workspace, but a remote may be anywhere).
+        Path remote = Files.createTempDirectory("git-remote-");
+        try (Git bare = Git.init().setBare(true).setDirectory(remote.toFile()).call()) {
+            assertTrue(bare.getRepository().isBare());
+        }
+        run(args("action", "init"));
+        setIdentity();
+        Files.writeString(workspace.resolve("a.txt"), "one\n");
+        run(commitArgs("first", "add_all", "true"));
+        run(args("action", "push", "remote", remote.toString(), "branch", "main"));
+
+        // a second working copy (its own workspace) advances the remote
+        Path clone = Files.createTempDirectory("git-clone-");
+        ToolContext cloneCtx = new DefaultToolContext(clone, () -> false);
+        GitTool tool = new GitTool();
+        tool.execute(args("action", "init"), cloneCtx);
+        try (Repository repo = new FileRepositoryBuilder().setGitDir(clone.resolve(".git").toFile()).build()) {
+            repo.getConfig().setString("user", null, "name", "nas200-timmy");
+            repo.getConfig().setString("user", null, "email", "nas200-timmy@users.noreply.github.com");
+            repo.getConfig().setString("remote", "origin", "url", remote.toString());
+            repo.getConfig().setString("remote", "origin", "fetch", "+refs/heads/*:refs/remotes/origin/*");
+            repo.getConfig().setString("branch", "main", "remote", "origin");
+            repo.getConfig().setString("branch", "main", "merge", "refs/heads/main");
+            repo.getConfig().save();
+        }
+        tool.execute(args("action", "pull", "remote", "origin"), cloneCtx);
+        Files.writeString(clone.resolve("b.txt"), "two\n");
+        JsonObject cloneCommit = commitArgs("second");
+        cloneCommit.addProperty("add_all", true);
+        tool.execute(cloneCommit, cloneCtx);
+        tool.execute(args("action", "push", "remote", "origin", "branch", "main"), cloneCtx);
+
+        // the first repo fetches and pulls the new commit
+        try (Repository repo = new FileRepositoryBuilder().setGitDir(workspace.resolve(".git").toFile()).build()) {
+            repo.getConfig().setString("remote", "origin", "url", remote.toString());
+            repo.getConfig().setString("remote", "origin", "fetch", "+refs/heads/*:refs/remotes/origin/*");
+            repo.getConfig().setString("branch", "main", "remote", "origin");
+            repo.getConfig().setString("branch", "main", "merge", "refs/heads/main");
+            repo.getConfig().save();
+        }
+        String fetched = run(args("action", "fetch", "remote", "origin"));
+        assertTrue(fetched.contains("fetched from origin"), fetched);
+        String pulled = run(args("action", "pull", "remote", "origin"));
+        assertTrue(pulled.contains("pulled from origin"), pulled);
+        assertTrue(Files.exists(workspace.resolve("b.txt")), "pull brings b.txt");
+    }
+
+    /// The new integration actions behave the same on both backends.
+    @Test
+    void systemAndJgitBackendsAgreeOnIntegrationActions() throws Exception {
+        SystemGit.clearProbeCache();
+        try {
+            ToolContext ctx = ctx();
+            skipWithoutSystemGit(ctx);
+            GitTool tool = new GitTool();
+            for (String backend : new String[]{"system", "jgit"}) {
+                // fresh repo per backend
+                Path repoDir = workspace.resolve("repo-" + backend);
+                Files.createDirectories(repoDir);
+                ToolContext repoCtx = new DefaultToolContext(repoDir, () -> false);
+                tool.execute(args("action", "init", "backend", backend), repoCtx);
+                try (Repository repo = new FileRepositoryBuilder()
+                        .setGitDir(repoDir.resolve(".git").toFile()).build()) {
+                    repo.getConfig().setString("user", null, "name", "nas200-timmy");
+                    repo.getConfig().setString("user", null, "email", "nas200-timmy@users.noreply.github.com");
+                    repo.getConfig().save();
+                }
+                Files.writeString(repoDir.resolve("a.txt"), "base\n");
+                tool.execute(commitArgs("base", "add_all", "true", "backend", backend), repoCtx);
+                tool.execute(args("action", "branch", "name", "feature", "backend", backend), repoCtx);
+                tool.execute(args("action", "checkout", "ref", "feature", "backend", backend), repoCtx);
+                Files.writeString(repoDir.resolve("f.txt"), "feature\n");
+                tool.execute(commitArgs("feature work", "add_all", "true", "backend", backend), repoCtx);
+                tool.execute(args("action", "checkout", "ref", "main", "backend", backend), repoCtx);
+
+                String merged = tool.execute(args("action", "merge", "ref", "feature", "backend", backend), repoCtx);
+                assertTrue(merged.contains("merge"), merged);
+                assertTrue(Files.exists(repoDir.resolve("f.txt")), backend + " merge brings f.txt");
+
+                Files.writeString(repoDir.resolve("gone.txt"), "bye\n");
+                tool.execute(commitArgs("add gone", "add_all", "true", "backend", backend), repoCtx);
+                String removed = tool.execute(args("action", "rm", "path", "gone.txt", "backend", backend), repoCtx);
+                assertTrue(removed.contains("removed"), removed);
+                assertFalse(Files.exists(repoDir.resolve("gone.txt")), backend + " rm deletes");
+
+                Files.writeString(repoDir.resolve("src.txt"), "data\n");
+                tool.execute(commitArgs("add src", "add_all", "true", "backend", backend), repoCtx);
+                String renamed = tool.execute(args("action", "mv", "from", "src.txt", "to", "dst.txt",
+                        "backend", backend), repoCtx);
+                assertTrue(renamed.contains("renamed src.txt -> dst.txt"), renamed);
+                assertTrue(Files.exists(repoDir.resolve("dst.txt")), backend + " mv creates destination");
+
+                Files.writeString(repoDir.resolve("a.txt"), "base\nstash me\n");
+                String pushed = tool.execute(args("action", "stash", "message", "wip", "backend", backend), repoCtx);
+                assertTrue(pushed.toLowerCase().contains("stash"), pushed);
+                String listed = tool.execute(args("action", "stash", "op", "list", "backend", backend), repoCtx);
+                assertTrue(listed.contains("stash"), listed);
+                String popped = tool.execute(args("action", "stash", "op", "pop", "backend", backend), repoCtx);
+                assertTrue(popped.toLowerCase().contains("applied"), popped);
+            }
+        } finally {
+            SystemGit.clearProbeCache();
+        }
     }
 }

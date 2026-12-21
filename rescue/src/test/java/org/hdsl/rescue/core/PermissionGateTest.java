@@ -327,6 +327,16 @@ class PermissionGateTest {
         assertEquals(Decision.ALLOW, ask.decide(git, args("action", "tag")));
         assertEquals(Decision.ALLOW, ask.decide(git, args("action", "remote")));
         assertEquals(Decision.ALLOW, ask.decide(git, args("action", "branch")));
+        assertEquals(Decision.ALLOW, ask.decide(git, args("action", "stash", "op", "list")));
+        assertEquals(Decision.ASK, ask.decide(git, args("action", "stash")));
+        assertEquals(Decision.ASK, ask.decide(git, args("action", "stash", "op", "push")));
+        assertEquals(Decision.ASK, ask.decide(git, args("action", "merge", "ref", "feature")));
+        assertEquals(Decision.ASK, ask.decide(git, args("action", "rebase", "ref", "main")));
+        assertEquals(Decision.ASK, ask.decide(git, args("action", "fetch")));
+        assertEquals(Decision.ASK, ask.decide(git, args("action", "pull")));
+        assertEquals(Decision.ASK, ask.decide(git, args("action", "cherry-pick", "ref", "abc")));
+        assertEquals(Decision.ASK, ask.decide(git, args("action", "rm", "path", "a.txt")));
+        assertEquals(Decision.ASK, ask.decide(git, args("action", "mv", "from", "a.txt", "to", "b.txt")));
         assertEquals(Decision.ASK, ask.decide(git, args("action", "commit")));
         assertEquals(Decision.ASK, ask.decide(git, args("action", "add")));
         assertEquals(Decision.ASK, ask.decide(git, args("action", "branch", "name", "feature")));
@@ -355,6 +365,10 @@ class PermissionGateTest {
         assertEquals(Decision.DENY, yolo.decide(git, args("action", "log", "path", "config/.env")));
         // Staging the whole repository names no path, so it stays allowed.
         assertEquals(Decision.ALLOW, yolo.decide(git, args("action", "add")));
+        // rm/mv naming a secret path are blocked too (from/to are scanned).
+        assertEquals(Decision.DENY, yolo.decide(git, args("action", "rm", "path", "server.yaml")));
+        assertEquals(Decision.DENY, yolo.decide(git, args("action", "mv", "from", "server.yaml", "to", "x.yaml")));
+        assertEquals(Decision.DENY, yolo.decide(git, args("action", "mv", "from", "a.txt", "to", "auth/users.json")));
         // Commit itself is not a path read.
         assertEquals(Decision.ALLOW, yolo.decide(git, args("action", "commit")));
         assertEquals(Decision.ALLOW, yolo.decide(git, args("action", "which")));

@@ -392,12 +392,19 @@ public final class PermissionGate {
         return null;
     }
 
-    /// The paths a `Git` call names explicitly (`path` and any `paths` array).
+    /// The paths a `Git` call names explicitly (`path`, any `paths` array, and
+    /// the `from`/`to` of a rename).
     private static java.util.List<String> gitPaths(JsonObject args) {
         java.util.List<String> out = new java.util.ArrayList<>();
         String path = stringArg(args, "path");
         if (path != null && !path.isBlank()) {
             out.add(path);
+        }
+        for (String key : new String[]{"from", "to"}) {
+            String value = stringArg(args, key);
+            if (value != null && !value.isBlank()) {
+                out.add(value);
+            }
         }
         if (args != null && args.has("paths") && args.get("paths").isJsonArray()) {
             for (com.google.gson.JsonElement el : args.getAsJsonArray("paths")) {

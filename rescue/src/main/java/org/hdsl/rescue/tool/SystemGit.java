@@ -190,6 +190,14 @@ final class SystemGit {
             case "checkout" -> checkout(found, args, ctx, repo);
             case "reset" -> reset(found, args, ctx, repo);
             case "push" -> push(found, args, ctx, repo);
+            case "fetch" -> fetch(found, args, ctx, repo);
+            case "pull" -> pull(found, args, ctx, repo);
+            case "merge" -> merge(found, args, ctx, repo);
+            case "rebase" -> rebase(found, args, ctx, repo);
+            case "cherry-pick" -> cherryPick(found, args, ctx, repo);
+            case "stash" -> stash(found, args, ctx, repo);
+            case "rm" -> rm(found, args, ctx, repo);
+            case "mv" -> mv(found, args, ctx, repo);
             default -> throw new ToolException("unsupported action: " + action);
         };
     }
@@ -256,6 +264,10 @@ final class SystemGit {
         out.append("repo: ").append(root).append('\n');
         out.append("branch: ").append(branch == null ? GitTool.branchLabel(repo) : branch).append('\n');
         out.append("HEAD: ").append(headSummary(found, ctx, cwd, root)).append('\n');
+        String state = GitTool.inProgressState(repo);
+        if (state != null) {
+            out.append("state: ").append(state).append('\n');
+        }
         if (staged.isEmpty() && unstaged.isEmpty() && untracked.isEmpty() && conflicts.isEmpty()) {
             out.append("working tree clean");
             return out.toString();
@@ -615,22 +627,10 @@ final class SystemGit {
         if (staged.isEmpty()) {
             throw new ToolException("nothing staged to commit; call action=add first, or pass add_all=true");
         }
-        String name = GitPolicy.textArg(args, "author_name");
-        String email = GitPolicy.textArg(args, "author_email");
-        if (name == null) {
-            name = configValue(found, ctx, cwd, root, "user.name");
-        }
-        if (email == null) {
-            email = configValue(found, ctx, cwd, root, "user.email");
-        }
-        if (name == null || name.isBlank() || email == null || email.isBlank()) {
-            throw new ToolException("cannot commit: no git identity configured in " + repo.getDirectory()
-                    + "; pass author_name and author_email (the host may have no ~/.gitconfig)");
-        }
-        List<String> argv = new ArrayList<>(List.of(
-                "-c", "user.name=" + name.trim(),
-                "-c", "user.email=" + email.trim(),
-                "commit", "-m", message));
+        List<String> argv = new ArrayList<>(identityArgs(found, ctx, cwd, root, args));
+        argv.add("commit");
+        argv.add("-m");
+        argv.add(message);
         Result result = run(found, ctx, cwd, root, argv, 60);
         if (result.exit() != 0) {
             throw new ToolException("git commit failed: " + firstLines(result.output()));
@@ -642,6 +642,27 @@ final class SystemGit {
         out.append("files (").append(staged.size()).append("):\n  ")
                 .append(String.join("\n  ", sorted(staged)));
         return ToolSupport.bound(out.toString(), 8000);
+    }
+
+    /// The `-c user.name=… -c user.email=…` prefix for commands that create
+    /// commits (commit, merge, rebase, cherry-pick, stash). Explicit
+    /// author_name/author_email args win, else the repository config; a missing
+    /// identity is an actionable error rather than a silent fallback.
+    private static List<String> identityArgs(Found found, ToolContext ctx, Path cwd, Path root,
+                                             JsonObject args) throws ToolException, IOException {
+        String name = GitPolicy.textArg(args, "author_name");
+        String email = GitPolicy.textArg(args, "author_email");
+        if (name == null) {
+            name = configValue(found, ctx, cwd, root, "user.name");
+        }
+        if (email == null) {
+            email = configValue(found, ctx, cwd, root, "user.email");
+        }
+        if (name == null || name.isBlank() || email == null || email.isBlank()) {
+            throw new ToolException("no git identity configured in " + root
+                    + "; pass author_name and author_email (the host may have no ~/.gitconfig)");
+        }
+        return List.of("-c", "user.name=" + name.trim(), "-c", "user.email=" + email.trim());
     }
 
     private static String checkout(Found found, JsonObject args, ToolContext ctx, Repository repo)
@@ -700,6 +721,258 @@ final class SystemGit {
                     + "for credentials, and SSH runs with BatchMode=yes)");
         }
         return "pushed to " + remote + ":\n" + (text.isEmpty() ? "(no ref updates)" : text);
+    }
+
+    // ------------------------------------------------- branch integration actions
+
+    private static String fetch(Found found, JsonObject args, ToolContext ctx, Repository repo)
+            throws ToolException, IOException {
+        String remote = GitPolicy.textArg(args, "remote");
+        if (remote == null) {
+            remote = "origin";
+        }
+        Path cwd = workDir(repo);
+        Path root = repoRoot(repo);
+        Result result = run(found, ctx, cwd, root, List.of("fetch", "--prune", remote), 60);
+        if (result.exit() != 0) {
+            throw new ToolException("git fetch failed: " + firstLines(result.output())
+                    + "\n(a local path remote or an anonymous https remote works; the tool never prompts "
+                    + "for credentials, and SSH runs with BatchMode=yes)");
+        }
+        String text = result.output().strip();
+        return "fetched from " + remote + ":\n" + (text.isEmpty() ? "(no ref updates)" : text);
+    }
+
+    private static String pull(Found found, JsonObject args, ToolContext ctx, Repository repo)
+            throws ToolException, IOException {
+        String remote = GitPolicy.textArg(args, "remote");
+        if (remote == null) {
+            remote = "origin";
+        }
+        boolean rebase = ToolSupport.boolOr(args, "rebase", false);
+        Path cwd = workDir(repo);
+        Path root = repoRoot(repo);
+        List<String> argv = new ArrayList<>(List.of("pull", "--no-edit"));
+        if (rebase) {
+            argv.add("--rebase");
+        }
+        argv.add(remote);
+        String branch = GitPolicy.textArg(args, "branch");
+        if (branch != null) {
+            argv.add(branch);
+        }
+        Result result = run(found, ctx, cwd, root, argv, 60);
+        String text = result.output().strip();
+        if (result.exit() != 0) {
+            throw new ToolException("git pull did not succeed:\n" + firstLines(text));
+        }
+        return "pulled from " + remote + ":\n" + (text.isEmpty() ? "(up to date)" : text);
+    }
+
+    private static String merge(Found found, JsonObject args, ToolContext ctx, Repository repo)
+            throws ToolException, IOException {
+        Path cwd = workDir(repo);
+        Path root = repoRoot(repo);
+        if (ToolSupport.boolOr(args, "abort", false)) {
+            runOk(found, ctx, cwd, root, List.of("merge", "--abort"), "merge");
+            return "merge aborted; working tree reset to HEAD";
+        }
+        String ref = ToolSupport.requireStr(args, "ref",
+                new ToolException("ref is required: the branch, tag or commit to merge (or abort=true to abort)"));
+        List<String> argv = new ArrayList<>(identityArgs(found, ctx, cwd, root, args));
+        argv.add("merge");
+        argv.add("--no-edit");
+        if (ToolSupport.boolOr(args, "no_commit", false)) {
+            argv.add("--no-commit");
+        }
+        if (ToolSupport.boolOr(args, "squash", false)) {
+            argv.add("--squash");
+        }
+        String message = GitPolicy.textArg(args, "message");
+        if (message != null) {
+            argv.add("-m");
+            argv.add(message);
+        }
+        argv.add(ref);
+        Result result = run(found, ctx, cwd, root, argv, 60);
+        String text = result.output().strip();
+        if (result.exit() != 0) {
+            throw new ToolException("git merge did not succeed:\n" + firstLines(text)
+                    + "\nresolve the conflicts, then action=add and action=commit (or merge abort=true)");
+        }
+        return "merge " + ref + ":\n" + (text.isEmpty() ? "(merged)" : text);
+    }
+
+    private static String rebase(Found found, JsonObject args, ToolContext ctx, Repository repo)
+            throws ToolException, IOException {
+        Path cwd = workDir(repo);
+        Path root = repoRoot(repo);
+        String op = GitPolicy.textArg(args, "op");
+        List<String> argv = new ArrayList<>(identityArgs(found, ctx, cwd, root, args));
+        argv.add("rebase");
+        if (op != null) {
+            String normalized = op.toLowerCase(Locale.ROOT);
+            if (!normalized.equals("continue") && !normalized.equals("skip") && !normalized.equals("abort")) {
+                throw new ToolException("op must be continue, skip or abort");
+            }
+            argv.add("--" + normalized);
+        } else {
+            String ref = ToolSupport.requireStr(args, "ref",
+                    new ToolException("ref is required: the upstream branch/commit to rebase onto (or op=continue|skip|abort)"));
+            argv.add(ref);
+        }
+        Result result = run(found, ctx, cwd, root, argv, 60);
+        String text = result.output().strip();
+        if (result.exit() != 0) {
+            throw new ToolException("git rebase did not succeed:\n" + firstLines(text)
+                    + "\nresolve the conflicts, action=add, then action=rebase op=continue (or op=skip / op=abort)");
+        }
+        return "rebase:\n" + (text.isEmpty() ? "(done)" : text);
+    }
+
+    private static String cherryPick(Found found, JsonObject args, ToolContext ctx, Repository repo)
+            throws ToolException, IOException {
+        String ref = ToolSupport.requireStr(args, "ref",
+                new ToolException("ref is required: the commit to cherry-pick"));
+        Path cwd = workDir(repo);
+        Path root = repoRoot(repo);
+        List<String> argv = new ArrayList<>(identityArgs(found, ctx, cwd, root, args));
+        argv.add("cherry-pick");
+        argv.add(ref);
+        Result result = run(found, ctx, cwd, root, argv, 60);
+        String text = result.output().strip();
+        if (result.exit() != 0) {
+            throw new ToolException("git cherry-pick did not succeed:\n" + firstLines(text)
+                    + "\nresolve the conflicts, then action=add and action=commit");
+        }
+        return "cherry-pick " + ref + ":\n" + (text.isEmpty() ? "(applied)" : text);
+    }
+
+    private static String stash(Found found, JsonObject args, ToolContext ctx, Repository repo)
+            throws ToolException, IOException {
+        Path cwd = workDir(repo);
+        Path root = repoRoot(repo);
+        String op = GitPolicy.textArg(args, "op");
+        if (op == null) {
+            op = "push";
+        }
+        switch (op.toLowerCase(Locale.ROOT)) {
+            case "list" -> {
+                Result result = runOk(found, ctx, cwd, root,
+                        List.of("stash", "list", "--abbrev=8", "--date=format:%Y-%m-%d %H:%M",
+                                "--format=%h %ad %gs"), "stash");
+                List<String> lines = new ArrayList<>();
+                int index = 0;
+                for (String line : result.output().split("\n")) {
+                    String trimmed = line.strip();
+                    if (!trimmed.isEmpty()) {
+                        lines.add("  stash@{" + index + "} " + trimmed);
+                        index++;
+                    }
+                }
+                return lines.isEmpty() ? "no stashes" : "stashes:\n" + String.join("\n", lines);
+            }
+            case "push" -> {
+                List<String> argv = new ArrayList<>(identityArgs(found, ctx, cwd, root, args));
+                argv.add("stash");
+                argv.add("push");
+                if (ToolSupport.boolOr(args, "include_untracked", false)) {
+                    argv.add("--include-untracked");
+                }
+                String message = GitPolicy.textArg(args, "message");
+                if (message != null) {
+                    argv.add("-m");
+                    argv.add(message);
+                }
+                Result result = runOk(found, ctx, cwd, root, argv, "stash");
+                String text = result.output().strip();
+                if (text.isEmpty() || text.contains("No local changes")) {
+                    return "no local changes to save";
+                }
+                return "stashed changes: " + text;
+            }
+            case "apply", "pop" -> {
+                int index = stashIndex(args);
+                String sub = "pop".equals(op.toLowerCase(Locale.ROOT)) ? "pop" : "apply";
+                Result result = runOk(found, ctx, cwd, root, List.of("stash", sub, "stash@{" + index + "}"), "stash");
+                String text = result.output().strip();
+                return ("pop".equals(sub) ? "applied and dropped" : "applied") + " stash@{" + index + "}"
+                        + (text.isEmpty() ? "" : "\n" + text);
+            }
+            case "drop" -> {
+                int index = stashIndex(args);
+                Result result = runOk(found, ctx, cwd, root, List.of("stash", "drop", "stash@{" + index + "}"), "stash");
+                String text = result.output().strip();
+                return text.isEmpty() ? "dropped stash@{" + index + "}" : text;
+            }
+            default -> throw new ToolException("op must be push, list, apply, pop or drop");
+        }
+    }
+
+    private static int stashIndex(JsonObject args) throws ToolException {
+        String raw = GitPolicy.textArg(args, "index");
+        if (raw == null) {
+            return 0;
+        }
+        String cleaned = raw.trim().toLowerCase(Locale.ROOT);
+        if (cleaned.startsWith("stash@{") && cleaned.endsWith("}")) {
+            cleaned = cleaned.substring("stash@{".length(), cleaned.length() - 1);
+        }
+        try {
+            int index = Integer.parseInt(cleaned);
+            if (index < 0) {
+                throw new NumberFormatException();
+            }
+            return index;
+        } catch (NumberFormatException e) {
+            throw new ToolException("index must be a non-negative stash number (or stash@{N}), got: " + raw);
+        }
+    }
+
+    private static String rm(Found found, JsonObject args, ToolContext ctx, Repository repo)
+            throws ToolException, IOException {
+        List<String> patterns = new ArrayList<>();
+        String single = GitPolicy.textArg(args, "path");
+        if (single != null) {
+            patterns.add(GitTool.repoRelPath(repo, ctx, single));
+        }
+        JsonElement array = args.get("paths");
+        if (array != null && array.isJsonArray()) {
+            for (JsonElement el : array.getAsJsonArray()) {
+                if (el.isJsonPrimitive()) {
+                    patterns.add(GitTool.repoRelPath(repo, ctx, el.getAsString()));
+                }
+            }
+        }
+        if (patterns.isEmpty()) {
+            throw new ToolException("path or paths is required: the tracked file(s) to remove");
+        }
+        boolean cached = ToolSupport.boolOr(args, "cached", false);
+        Path cwd = workDir(repo);
+        Path root = repoRoot(repo);
+        List<String> argv = new ArrayList<>(List.of("rm", "-q"));
+        if (cached) {
+            argv.add("--cached");
+        }
+        argv.add("--");
+        argv.addAll(patterns);
+        runOk(found, ctx, cwd, root, argv, "rm");
+        return (cached ? "untracked (kept on disk):\n  " : "removed:\n  ")
+                + String.join("\n  ", sorted(patterns));
+    }
+
+    private static String mv(Found found, JsonObject args, ToolContext ctx, Repository repo)
+            throws ToolException, IOException {
+        String from = ToolSupport.requireStr(args, "from",
+                new ToolException("from is required: the tracked source path"));
+        String to = ToolSupport.requireStr(args, "to",
+                new ToolException("to is required: the destination path"));
+        Path cwd = workDir(repo);
+        Path root = repoRoot(repo);
+        String fromRel = GitTool.repoRelPath(repo, ctx, from);
+        String toRel = GitTool.repoRelPath(repo, ctx, to);
+        runOk(found, ctx, cwd, root, List.of("mv", fromRel, toRel), "mv");
+        return "renamed " + fromRel + " -> " + toRel + " (staged)";
     }
 
     // ------------------------------------------------------------------ helpers
