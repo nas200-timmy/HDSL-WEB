@@ -96,16 +96,21 @@ public final class GitTool implements Tool {
         return "Git operations: prefers the system `git` executable when it is installed and runnable, and falls "
                 + "back to the panel's built-in pure-Java JGit when there is none (trimmed container / BusyBox). "
                 + "Every result ends with the backend that served it; action=which reports both. "
-                + "action=status (branch, HEAD, staged/unstaged/untracked files), diff (staged=false working tree "
-                + "vs index, staged=true index vs HEAD; optional path), log (limit, path), branch (list; pass "
-                + "name to create a branch at HEAD), init (create a repository), add (stage changes; pass path or "
-                + "paths to limit, otherwise stages everything in the repository including deletions), commit "
-                + "(message required; add_all=true stages everything first; author_name/author_email default to "
-                + "the repository config), checkout (ref; create=true makes a new branch), reset (ref default "
-                + "HEAD; mode soft|mixed|hard), push (remote default origin, branch), which (show which git "
-                + "backends are available). backend=auto (default), system, or jgit forces one. The repository "
-                + "must be inside the workspace; pass path to pick one under the workspace. Remotes must not "
-                + "need credentials (local path/file URL or an anonymous https remote; SSH runs non-interactively).";
+                + "Read-only actions: status (branch, HEAD, staged/unstaged/untracked files), diff (staged=false "
+                + "working tree vs index, staged=true index vs HEAD; optional path; stat=true gives per-file +/- "
+                + "line counts instead of the full diff), log (limit, path; oneline=true gives one line per commit "
+                + "instead of the full message), show (ref default HEAD: commit header + message + diff; ref=REV:path "
+                + "shows that file's content at the revision; optional path limits the diff), ls-files (tracked "
+                + "files; optional path), rev-parse (ref default HEAD -> full sha), tag (list tags), remote (list "
+                + "remotes with URLs), branch (list; pass name to create a branch at HEAD), which (show which git "
+                + "backends are available). Mutating actions: init (create a repository), add (stage changes; pass "
+                + "path or paths to limit, otherwise stages everything in the repository including deletions), "
+                + "commit (message required; add_all=true stages everything first; author_name/author_email default "
+                + "to the repository config), checkout (ref; create=true makes a new branch), reset (ref default "
+                + "HEAD; mode soft|mixed|hard), push (remote default origin, branch). backend=auto (default), "
+                + "system, or jgit forces one. The repository must be inside the workspace; pass path to pick one "
+                + "under the workspace. Remotes must not need credentials (local path/file URL or an anonymous "
+                + "https remote; SSH runs non-interactively).";
     }
 
     @Override
@@ -116,9 +121,10 @@ public final class GitTool implements Tool {
         props.add("backend", ToolSupport.prop("string",
                 "Which git to run: auto (default — system git if usable, else built-in JGit), system, or jgit"));
         props.add("path", ToolSupport.prop("string",
-                "Repository directory (or a path inside it) for status/diff/log/add/commit/branch/checkout/reset/push; "
-                        + "for init the directory to create the repository in; for add/diff/log also the file or "
-                        + "directory to limit the call to. Relative to the workspace or absolute."));
+                "Repository directory (or a path inside it) for status/diff/log/show/ls-files/add/commit/branch/"
+                        + "checkout/reset/push; for init the directory to create the repository in; for "
+                        + "add/diff/log/show/ls-files also the file or directory to limit the call to. "
+                        + "Relative to the workspace or absolute."));
         props.add("paths", ToolSupport.prop("array",
                 "add only: file/directory paths to stage, relative to the workspace; default is the whole repository"));
         props.add("message", ToolSupport.prop("string", "commit only: commit message (required)"));
@@ -130,10 +136,15 @@ public final class GitTool implements Tool {
                 "commit only: author/committer email when the repository has no user.email configured"));
         props.add("staged", ToolSupport.prop("boolean",
                 "diff only: show the staged diff (index vs HEAD) instead of the working tree (default false)"));
+        props.add("stat", ToolSupport.prop("boolean",
+                "diff only: summarise changed files with +/- line counts (like git diff --stat) instead of the full diff"));
         props.add("limit", ToolSupport.prop("integer", "log only: number of commits (default 10, max 50)"));
+        props.add("oneline", ToolSupport.prop("boolean",
+                "log only: one line per commit (short hash, date, author, subject) instead of the full message"));
         props.add("name", ToolSupport.prop("string", "branch only: create a branch with this name at HEAD"));
         props.add("ref", ToolSupport.prop("string",
-                "checkout/reset: branch name or commit-ish (reset defaults to HEAD)"));
+                "checkout/reset/show/rev-parse: branch name, commit-ish or REV:path (:path only for show); "
+                        + "reset/show/rev-parse default to HEAD"));
         props.add("create", ToolSupport.prop("boolean", "checkout only: create the branch before switching to it"));
         props.add("mode", ToolSupport.prop("string", "reset only: soft | mixed (default) | hard"));
         props.add("remote", ToolSupport.prop("string", "push only: remote name or URL (default origin)"));
@@ -196,6 +207,11 @@ public final class GitTool implements Tool {
             return withFooter(result, backend, system);
         }
         try (Repository repo = open(ctx, args)) {
+            // ls-files reads the index: both backends need a work tree for it,
+            // and the system git would only fail with a less helpful message.
+            if ("ls-files".equals(action)) {
+                requireWorkTree(repo, action);
+            }
             String result;
             if (useSystem) {
                 try {
@@ -231,6 +247,11 @@ public final class GitTool implements Tool {
                 case "status" -> status(repo);
                 case "diff" -> diff(repo, args, ctx);
                 case "log" -> log(repo, args, ctx);
+                case "show" -> show(repo, args, ctx);
+                case "ls-files" -> lsFiles(repo, args, ctx);
+                case "rev-parse" -> revParse(repo, args);
+                case "tag" -> tags(repo);
+                case "remote" -> remotes(repo);
                 case "branch" -> branch(repo, args);
                 case "add" -> add(repo, args, ctx);
                 case "commit" -> commit(repo, args, ctx);
@@ -353,6 +374,7 @@ public final class GitTool implements Tool {
     private String diff(Repository repo, JsonObject args, ToolContext ctx) throws Exception {
         requireWorkTree(repo, "diff");
         boolean staged = ToolSupport.boolOr(args, "staged", false);
+        boolean stat = ToolSupport.boolOr(args, "stat", false);
         String only = optionalRepoPath(repo, args, ctx);
         // Formatting through the command's own output stream, not a separate
         // DiffFormatter over DiffEntry: for a working-tree diff the "new" side
@@ -370,11 +392,113 @@ public final class GitTool implements Tool {
             return "no " + (staged ? "staged " : "working tree ") + "changes"
                     + (only != null ? " for " + only : "") + " (untracked files need action=add or Read)";
         }
+        if (stat) {
+            return diffStat(text);
+        }
         return ToolSupport.bound(text, MAX_DIFF_CHARS);
+    }
+
+    /// A `git diff --stat`-like summary computed from the unified diff text,
+    /// so the system git and JGit backends print the same summary.
+    static String diffStat(String diffText) {
+        List<String> rows = new ArrayList<>();
+        String oldPath = null;
+        String newPath = null;
+        int adds = 0;
+        int dels = 0;
+        boolean binary = false;
+        boolean inHunk = false;
+        int totalAdd = 0;
+        int totalDel = 0;
+
+        for (String line : diffText.split("\n", -1)) {
+            if (line.startsWith("diff --git ")) {
+                if (oldPath != null || newPath != null) {
+                    String path = newPath != null ? newPath : oldPath;
+                    if (binary) {
+                        rows.add(path + " | binary");
+                    } else {
+                        rows.add(path + " | +" + adds + " -" + dels);
+                    }
+                    totalAdd += adds;
+                    totalDel += dels;
+                }
+                oldPath = null;
+                newPath = null;
+                adds = 0;
+                dels = 0;
+                binary = false;
+                inHunk = false;
+                continue;
+            }
+            if (line.startsWith("--- ") && !inHunk) {
+                String p = stripDiffPrefix(line.substring(4), "a/");
+                if (p != null && !"/dev/null".equals(p)) {
+                    oldPath = p;
+                }
+                continue;
+            }
+            if (line.startsWith("+++ ") && !inHunk) {
+                String p = stripDiffPrefix(line.substring(4), "b/");
+                if (p != null && !"/dev/null".equals(p)) {
+                    newPath = p;
+                }
+                continue;
+            }
+            if (line.startsWith("@@")) {
+                inHunk = true;
+                continue;
+            }
+            if (!inHunk) {
+                if (line.startsWith("Binary files ")) {
+                    binary = true;
+                }
+                continue;
+            }
+            if (line.startsWith("+")) {
+                adds++;
+            } else if (line.startsWith("-")) {
+                dels++;
+            }
+        }
+        if (oldPath != null || newPath != null) {
+            String path = newPath != null ? newPath : oldPath;
+            if (binary) {
+                rows.add(path + " | binary");
+            } else {
+                rows.add(path + " | +" + adds + " -" + dels);
+            }
+            totalAdd += adds;
+            totalDel += dels;
+        }
+        if (rows.isEmpty()) {
+            return "no changes";
+        }
+        List<String> out = new ArrayList<>(rows);
+        out.add(rows.size() + " files changed, " + totalAdd + " insertions(+), " + totalDel + " deletions(-)");
+        return ToolSupport.bound(String.join("\n", out), MAX_STATUS_CHARS);
+    }
+
+    /// Strips the `a/` or `b/` prefix unified diff headers carry (unless the
+    /// path is a quoted `"/dev/null"`-style name); returns null for /dev/null.
+    private static @Nullable String stripDiffPrefix(String raw, String prefix) {
+        String p = raw;
+        if (p.startsWith("\"")) {
+            // Quoted path (odd characters): drop quotes, keep as-is.
+            p = p.replace("\"", "");
+        }
+        if (p.equals("/dev/null")) {
+            return null;
+        }
+        if (p.startsWith(prefix)) {
+            return p.substring(prefix.length());
+        }
+        return p;
     }
 
     private String log(Repository repo, JsonObject args, ToolContext ctx) throws Exception {
         int limit = Math.max(1, Math.min(50, ToolSupport.intOr(args, "limit", 10)));
+        boolean oneline = ToolSupport.boolOr(args, "oneline", false);
         String only = optionalRepoPath(repo, args, ctx);
         LogCommand command = new Git(repo).log().setMaxCount(limit);
         if (only != null) {
@@ -392,13 +516,171 @@ public final class GitTool implements Tool {
             if (count > 0) {
                 out.append('\n');
             }
-            out.append(commit.abbreviate(8).name()).append(' ')
-                    .append(DATE.format(commit.getCommitterIdent().getWhenAsInstant()))
-                    .append(' ').append(commit.getAuthorIdent().getName())
-                    .append('\n').append(commit.getFullMessage().stripTrailing()).append('\n');
+            if (oneline) {
+                out.append(commit.abbreviate(8).name()).append(' ')
+                        .append(DATE.format(commit.getCommitterIdent().getWhenAsInstant()))
+                        .append(' ').append(commit.getAuthorIdent().getName())
+                        .append(' ').append(commit.getShortMessage());
+            } else {
+                out.append(commit.abbreviate(8).name()).append(' ')
+                        .append(DATE.format(commit.getCommitterIdent().getWhenAsInstant()))
+                        .append(' ').append(commit.getAuthorIdent().getName())
+                        .append('\n').append(commit.getFullMessage().stripTrailing()).append('\n');
+            }
             count++;
         }
         return count == 0 ? "no commits matched" : ToolSupport.bound(out.toString().stripTrailing(), 8000);
+    }
+
+    /// Commit details (`ref` default HEAD, optional path to limit the diff) or
+    /// the content of a file at a revision when `ref` is a `REV:path` spec.
+    private String show(Repository repo, JsonObject args, ToolContext ctx) throws Exception {
+        String ref = GitPolicy.textArg(args, "ref");
+        if (ref == null) {
+            ref = "HEAD";
+        }
+        if (ref.contains(":")) {
+            ObjectId id = repo.resolve(ref);
+            if (id == null) {
+                throw new ToolException("cannot resolve " + ref + " (use a REV:path spec like HEAD:README.md)");
+            }
+            org.eclipse.jgit.lib.ObjectLoader loader = repo.open(id);
+            if (loader.getType() == org.eclipse.jgit.lib.Constants.OBJ_BLOB) {
+                String text = new String(loader.getBytes(), StandardCharsets.UTF_8);
+                return ToolSupport.bound(text.isBlank() ? "(empty file)" : text, MAX_DIFF_CHARS);
+            }
+            if (loader.getType() == org.eclipse.jgit.lib.Constants.OBJ_TREE) {
+                List<String> names = new ArrayList<>();
+                try (org.eclipse.jgit.treewalk.TreeWalk tw = new org.eclipse.jgit.treewalk.TreeWalk(repo)) {
+                    tw.addTree(id);
+                    tw.setRecursive(false);
+                    while (tw.next()) {
+                        names.add(tw.getNameString() + (tw.isSubtree() ? "/" : ""));
+                    }
+                }
+                if (names.isEmpty()) {
+                    return "(empty tree)";
+                }
+                return ToolSupport.bound(String.join("\n", sort(names)), MAX_STATUS_CHARS);
+            }
+            throw new ToolException("cannot show " + ref + ": not a blob or tree");
+        }
+        ObjectId id = repo.resolve(ref);
+        if (id == null) {
+            throw new ToolException("cannot resolve " + ref
+                    + (headUnborn(repo) ? " (the repository has no commits yet)" : " (try action=log or action=branch)"));
+        }
+        String only = optionalRepoPath(repo, args, ctx);
+        try (org.eclipse.jgit.revwalk.RevWalk walk = new org.eclipse.jgit.revwalk.RevWalk(repo)) {
+            RevCommit commit;
+            try {
+                commit = walk.parseCommit(id);
+            } catch (org.eclipse.jgit.errors.IncorrectObjectTypeException e) {
+                throw new ToolException("cannot show " + ref + ": not a commit");
+            }
+            StringBuilder out = new StringBuilder();
+            out.append("commit ").append(commit.getName()).append('\n');
+            out.append("author ").append(commit.getAuthorIdent().getName()).append('\n');
+            out.append("date ").append(DATE.format(commit.getCommitterIdent().getWhenAsInstant())).append('\n');
+            out.append('\n').append(commit.getFullMessage().stripTrailing()).append('\n');
+            ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+            DiffCommand command = new Git(repo).diff().setOutputStream(buffer);
+            if (commit.getParentCount() > 0) {
+                RevCommit parent = walk.parseCommit(commit.getParent(0));
+                command.setOldTree(new org.eclipse.jgit.treewalk.CanonicalTreeParser(
+                        null, walk.getObjectReader(), parent.getTree()));
+            } else {
+                command.setOldTree(new org.eclipse.jgit.treewalk.EmptyTreeIterator());
+            }
+            command.setNewTree(new org.eclipse.jgit.treewalk.CanonicalTreeParser(
+                    null, walk.getObjectReader(), commit.getTree()));
+            if (only != null) {
+                command.setPathFilter(org.eclipse.jgit.treewalk.filter.PathFilter.create(only));
+            }
+            command.call();
+            String diff = buffer.toString(StandardCharsets.UTF_8);
+            if (!diff.isBlank()) {
+                out.append('\n').append(diff.stripTrailing()).append('\n');
+            }
+            return ToolSupport.bound(out.toString().stripTrailing(), MAX_DIFF_CHARS + 2000);
+        }
+    }
+
+    private static boolean headUnborn(Repository repo) {
+        try {
+            return repo.resolve("HEAD") == null;
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    /// Tracked files from the index, optionally limited to a path (a file or
+    /// directory prefix).
+    private String lsFiles(Repository repo, JsonObject args, ToolContext ctx) throws Exception {
+        String only = optionalRepoPath(repo, args, ctx);
+        org.eclipse.jgit.dircache.DirCache index = org.eclipse.jgit.dircache.DirCache.read(repo);
+        List<String> files = new ArrayList<>();
+        for (int i = 0; i < index.getEntryCount(); i++) {
+            String path = index.getEntry(i).getPathString();
+            if (only != null && !path.equals(only) && !path.startsWith(only + "/")) {
+                continue;
+            }
+            files.add(path);
+        }
+        if (files.isEmpty()) {
+            return "no tracked files" + (only != null ? " under " + only : "");
+        }
+        return ToolSupport.bound(String.join("\n", sort(files)), MAX_STATUS_CHARS);
+    }
+
+    /// Resolves a revision to its full object id (annotated tags are peeled).
+    private String revParse(Repository repo, JsonObject args) throws Exception {
+        String ref = GitPolicy.textArg(args, "ref");
+        if (ref == null) {
+            ref = "HEAD";
+        }
+        ObjectId id = repo.resolve(ref);
+        if (id == null) {
+            throw new ToolException("cannot resolve " + ref
+                    + (headUnborn(repo) ? " (the repository has no commits yet)" : ""));
+        }
+        try (org.eclipse.jgit.revwalk.RevWalk walk = new org.eclipse.jgit.revwalk.RevWalk(repo)) {
+            org.eclipse.jgit.revwalk.RevObject peeled = walk.peel(walk.parseAny(id));
+            return peeled.getId().getName();
+        }
+    }
+
+    private String tags(Repository repo) throws Exception {
+        List<Ref> refs = new Git(repo).tagList().call();
+        if (refs.isEmpty()) {
+            return "no tags";
+        }
+        List<String> names = new ArrayList<>();
+        for (Ref ref : refs) {
+            names.add(Repository.shortenRefName(ref.getName()));
+        }
+        return ToolSupport.bound("tags:\n  " + String.join("\n  ", sort(names)), MAX_STATUS_CHARS);
+    }
+
+    private String remotes(Repository repo) throws Exception {
+        List<org.eclipse.jgit.transport.RemoteConfig> configs = new Git(repo).remoteList().call();
+        if (configs.isEmpty()) {
+            return "no remotes";
+        }
+        List<String> lines = new ArrayList<>();
+        for (org.eclipse.jgit.transport.RemoteConfig rc : configs) {
+            List<String> fetch = new ArrayList<>();
+            for (org.eclipse.jgit.transport.URIish uri : rc.getURIs()) {
+                fetch.add(uri.toString());
+                lines.add("  " + rc.getName() + " " + uri);
+            }
+            for (org.eclipse.jgit.transport.URIish uri : rc.getPushURIs()) {
+                if (!fetch.contains(uri.toString())) {
+                    lines.add("  " + rc.getName() + " " + uri + " (push)");
+                }
+            }
+        }
+        return ToolSupport.bound("remotes:\n" + String.join("\n", sort(lines)), MAX_STATUS_CHARS);
     }
 
     private String branch(Repository repo, JsonObject args) throws Exception {

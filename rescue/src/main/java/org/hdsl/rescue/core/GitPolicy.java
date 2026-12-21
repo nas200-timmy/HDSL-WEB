@@ -27,7 +27,8 @@ public final class GitPolicy {
 
     /// Every action the `Git` tool accepts, in the order the description lists.
     public static final List<String> ACTIONS = List.of(
-            "status", "diff", "log", "branch", "init", "add", "commit", "checkout", "reset", "push", "which");
+            "status", "diff", "log", "show", "ls-files", "rev-parse", "tag", "remote",
+            "branch", "init", "add", "commit", "checkout", "reset", "push", "which");
 
     private GitPolicy() {
     }
@@ -49,7 +50,7 @@ public final class GitPolicy {
             return false;
         }
         return switch (action) {
-            case "status", "diff", "log", "which" -> false;
+            case "status", "diff", "log", "show", "ls-files", "rev-parse", "tag", "remote", "which" -> false;
             // `branch` lists refs; naming a branch creates one.
             case "branch" -> textArg(args, "name") != null;
             default -> true;

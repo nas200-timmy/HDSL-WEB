@@ -321,6 +321,11 @@ class PermissionGateTest {
         assertEquals(Decision.ALLOW, ask.decide(git, args("action", "status")));
         assertEquals(Decision.ALLOW, ask.decide(git, args("action", "diff")));
         assertEquals(Decision.ALLOW, ask.decide(git, args("action", "log")));
+        assertEquals(Decision.ALLOW, ask.decide(git, args("action", "show")));
+        assertEquals(Decision.ALLOW, ask.decide(git, args("action", "ls-files")));
+        assertEquals(Decision.ALLOW, ask.decide(git, args("action", "rev-parse")));
+        assertEquals(Decision.ALLOW, ask.decide(git, args("action", "tag")));
+        assertEquals(Decision.ALLOW, ask.decide(git, args("action", "remote")));
         assertEquals(Decision.ALLOW, ask.decide(git, args("action", "branch")));
         assertEquals(Decision.ASK, ask.decide(git, args("action", "commit")));
         assertEquals(Decision.ASK, ask.decide(git, args("action", "add")));

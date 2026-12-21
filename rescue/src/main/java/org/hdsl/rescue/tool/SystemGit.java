@@ -179,6 +179,11 @@ final class SystemGit {
             case "status" -> status(found, ctx, repo);
             case "diff" -> diff(found, args, ctx, repo);
             case "log" -> log(found, args, ctx, repo);
+            case "show" -> show(found, args, ctx, repo);
+            case "ls-files" -> lsFiles(found, args, ctx, repo);
+            case "rev-parse" -> revParse(found, args, ctx, repo);
+            case "tag" -> tags(found, ctx, repo);
+            case "remote" -> remotes(found, ctx, repo);
             case "branch" -> branch(found, args, ctx, repo);
             case "add" -> add(found, args, ctx, repo);
             case "commit" -> commit(found, args, ctx, repo);
@@ -322,15 +327,20 @@ final class SystemGit {
             return "no " + (staged ? "staged " : "working tree ") + "changes"
                     + (only != null ? " for " + only : "") + " (untracked files need action=add or Read)";
         }
+        if (ToolSupport.boolOr(args, "stat", false)) {
+            return GitTool.diffStat(text);
+        }
         return ToolSupport.bound(text, 12_000);
     }
 
     private static String log(Found found, JsonObject args, ToolContext ctx, Repository repo)
             throws ToolException, IOException {
         int limit = Math.max(1, Math.min(50, ToolSupport.intOr(args, "limit", 10)));
+        boolean oneline = ToolSupport.boolOr(args, "oneline", false);
         String only = GitTool.optionalRepoPath(repo, args, ctx);
         List<String> argv = new ArrayList<>(List.of("log", "-n", String.valueOf(limit), "--abbrev=8",
-                "--date=format:%Y-%m-%d %H:%M", "--format=format:%h %ad %an%n%B%x00"));
+                "--date=format:%Y-%m-%d %H:%M",
+                oneline ? "--format=format:%h %ad %an %s" : "--format=format:%h %ad %an%n%B%x00"));
         if (only != null) {
             argv.add("--");
             argv.add(only);
@@ -343,6 +353,17 @@ final class SystemGit {
             }
             throw new ToolException("git log failed: " + firstLines(out));
         }
+        if (oneline) {
+            List<String> lines = new ArrayList<>();
+            for (String line : result.output().split("\n")) {
+                String trimmed = line.strip();
+                if (!trimmed.isEmpty()) {
+                    lines.add(trimmed);
+                }
+            }
+            return lines.isEmpty() ? "no commits matched"
+                    : ToolSupport.bound(String.join("\n", lines), 8000);
+        }
         List<String> entries = new ArrayList<>();
         for (String chunk : result.output().split("\0")) {
             String entry = chunk.strip();
@@ -354,6 +375,170 @@ final class SystemGit {
             return "no commits matched";
         }
         return ToolSupport.bound(String.join("\n\n", entries), 8000);
+    }
+
+    /// Commit details (`ref` default HEAD, optional path to limit the diff) or
+    /// the content of a file at a revision when `ref` is a `REV:path` spec.
+    private static String show(Found found, JsonObject args, ToolContext ctx, Repository repo)
+            throws ToolException, IOException {
+        String ref = GitPolicy.textArg(args, "ref");
+        if (ref == null) {
+            ref = "HEAD";
+        }
+        Path cwd = workDir(repo);
+        Path root = repoRoot(repo);
+        if (ref.contains(":")) {
+            Result type = run(found, ctx, cwd, root, List.of("cat-file", "-t", ref), 15);
+            if (type.exit() != 0) {
+                throw new ToolException("cannot resolve " + ref + " (use a REV:path spec like HEAD:README.md)");
+            }
+            String kind = type.output().strip();
+            if ("blob".equals(kind)) {
+                Result content = runOk(found, ctx, cwd, root, List.of("show", "--no-color", ref), "show");
+                String text = content.output();
+                return ToolSupport.bound(text.isBlank() ? "(empty file)" : text, 12_000);
+            }
+            if ("tree".equals(kind)) {
+                Result entries = runOk(found, ctx, cwd, root, List.of("ls-tree", ref), "show");
+                List<String> names = new ArrayList<>();
+                for (String line : entries.output().split("\n")) {
+                    int tab = line.indexOf('\t');
+                    if (tab < 0) {
+                        continue;
+                    }
+                    String meta = line.substring(0, tab);
+                    String name = line.substring(tab + 1);
+                    boolean isTree = meta.contains(" tree ");
+                    names.add(name + (isTree ? "/" : ""));
+                }
+                if (names.isEmpty()) {
+                    return "(empty tree)";
+                }
+                return ToolSupport.bound(String.join("\n", sorted(names)), 8000);
+            }
+            throw new ToolException("cannot show " + ref + ": not a blob or tree");
+        }
+        String only = GitTool.optionalRepoPath(repo, args, ctx);
+        List<String> argv = new ArrayList<>(List.of("show", "--no-color",
+                "--date=format:%Y-%m-%d %H:%M",
+                "--format=format:commit %H%nauthor %an%ndate %ad%n%n%B"));
+        argv.add(ref);
+        if (only != null) {
+            argv.add("--");
+            argv.add(only);
+        }
+        Result result = run(found, ctx, cwd, root, argv, 30);
+        if (result.exit() != 0) {
+            String out = result.output();
+            if (out.contains("unknown revision") || out.contains("ambiguous argument")
+                    || out.contains("bad revision") || out.contains("does not have any commits")) {
+                throw new ToolException("cannot resolve " + ref + unresolvedHint(repo));
+            }
+            throw new ToolException("git show failed: " + firstLines(out));
+        }
+        return ToolSupport.bound(result.output().stripTrailing(), 14_000);
+    }
+
+    /// Tracked files from the index, optionally limited to a path.
+    private static String lsFiles(Found found, JsonObject args, ToolContext ctx, Repository repo)
+            throws ToolException, IOException {
+        String only = GitTool.optionalRepoPath(repo, args, ctx);
+        List<String> argv = new ArrayList<>(List.of("ls-files"));
+        if (only != null) {
+            argv.add("--");
+            argv.add(only);
+        }
+        Result result = runOk(found, ctx, workDir(repo), repoRoot(repo), argv, "ls-files");
+        List<String> files = new ArrayList<>();
+        for (String line : result.output().split("\n")) {
+            String trimmed = line.strip();
+            if (!trimmed.isEmpty()) {
+                files.add(trimmed);
+            }
+        }
+        if (files.isEmpty()) {
+            return "no tracked files" + (only != null ? " under " + only : "");
+        }
+        return ToolSupport.bound(String.join("\n", sorted(files)), 8000);
+    }
+
+    /// Resolves a revision to its full object id (annotated tags are peeled).
+    private static String revParse(Found found, JsonObject args, ToolContext ctx, Repository repo)
+            throws ToolException, IOException {
+        String ref = GitPolicy.textArg(args, "ref");
+        if (ref == null) {
+            ref = "HEAD";
+        }
+        Result result = run(found, ctx, workDir(repo), repoRoot(repo),
+                List.of("rev-parse", "--verify", "--quiet", ref + "^{}"), 15);
+        if (result.exit() != 0) {
+            throw new ToolException("cannot resolve " + ref + unresolvedHint(repo));
+        }
+        return result.output().strip();
+    }
+
+    private static String tags(Found found, ToolContext ctx, Repository repo)
+            throws ToolException, IOException {
+        Result result = runOk(found, ctx, workDir(repo), repoRoot(repo),
+                List.of("for-each-ref", "--format=%(refname:short)", "refs/tags"), "tag");
+        List<String> names = new ArrayList<>();
+        for (String line : result.output().split("\n")) {
+            String trimmed = line.strip();
+            if (!trimmed.isEmpty()) {
+                names.add(trimmed);
+            }
+        }
+        if (names.isEmpty()) {
+            return "no tags";
+        }
+        return ToolSupport.bound("tags:\n  " + String.join("\n  ", sorted(names)), 8000);
+    }
+
+    private static String remotes(Found found, ToolContext ctx, Repository repo)
+            throws ToolException, IOException {
+        Result result = runOk(found, ctx, workDir(repo), repoRoot(repo), List.of("remote", "-v"), "remote");
+        java.util.Map<String, List<String>> fetch = new java.util.TreeMap<>();
+        java.util.Map<String, List<String>> push = new java.util.TreeMap<>();
+        for (String line : result.output().split("\n")) {
+            int tab = line.indexOf('\t');
+            if (tab < 0) {
+                continue;
+            }
+            String name = line.substring(0, tab).strip();
+            String rest = line.substring(tab + 1).strip();
+            boolean isPush = rest.endsWith("(push)");
+            String url = (isPush ? rest.substring(0, rest.length() - "(push)".length()) : rest).strip();
+            if (isPush) {
+                push.computeIfAbsent(name, k -> new ArrayList<>()).add(url);
+            } else {
+                fetch.computeIfAbsent(name, k -> new ArrayList<>()).add(url);
+            }
+        }
+        if (fetch.isEmpty() && push.isEmpty()) {
+            return "no remotes";
+        }
+        List<String> lines = new ArrayList<>();
+        for (String name : sorted(new ArrayList<>(fetch.keySet()))) {
+            for (String url : fetch.get(name)) {
+                lines.add("  " + name + " " + url);
+            }
+            for (String url : push.getOrDefault(name, List.of())) {
+                if (!fetch.get(name).contains(url)) {
+                    lines.add("  " + name + " " + url + " (push)");
+                }
+            }
+        }
+        return ToolSupport.bound("remotes:\n" + String.join("\n", sorted(lines)), 8000);
+    }
+
+    private static String unresolvedHint(Repository repo) {
+        try {
+            if (repo.resolve("HEAD") == null) {
+                return " (the repository has no commits yet)";
+            }
+        } catch (IOException ignored) {
+        }
+        return "";
     }
 
     private static String branch(Found found, JsonObject args, ToolContext ctx, Repository repo)

@@ -269,6 +269,103 @@ class GitToolTest {
         assertTrue(error.getMessage().contains("status"), error.getMessage());
     }
 
+    /// 只读动作补齐：show（提交详情 / REV:path 文件内容）、ls-files、rev-parse、
+    /// tag、remote，和 Bash 只读 git 白名单对齐。
+    @Test
+    void readOnlyActionsCoverShowLsFilesRevParseTagRemote() throws Exception {
+        run(args("action", "init"));
+        Files.writeString(workspace.resolve("a.txt"), "one\n");
+        JsonObject first = commitArgs("first commit");
+        first.addProperty("add_all", true);
+        run(first);
+        Files.writeString(workspace.resolve("a.txt"), "one\ntwo\n");
+        JsonObject second = commitArgs("second commit");
+        second.addProperty("add_all", true);
+        run(second);
+        try (Repository repo = new FileRepositoryBuilder()
+                .setGitDir(workspace.resolve(".git").toFile()).build()) {
+            try (Git git = new Git(repo)) {
+                git.tag().setName("v1.0").call();
+            }
+            repo.getConfig().setString("remote", "origin", "url", "https://example.com/demo.git");
+            repo.getConfig().save();
+        }
+
+        // ls-files：跟踪文件列表，可按路径过滤
+        String files = run(args("action", "ls-files"));
+        assertTrue(files.contains("a.txt"), files);
+        assertTrue(run(args("action", "ls-files", "path", "a.txt")).contains("a.txt"));
+        assertTrue(run(args("action", "ls-files", "path", "nope")).contains("no tracked files"));
+
+        // rev-parse：解析完整 sha（与 show 的 commit 行一致）
+        String sha = run(args("action", "rev-parse")).strip().split("\n")[0];
+        assertEquals(40, sha.length(), sha);
+        String head = run(args("action", "rev-parse", "ref", "HEAD~1")).strip().split("\n")[0];
+        assertFalse(head.equals(sha), "HEAD~1 must differ from HEAD");
+        ToolException badRef = assertThrows(ToolException.class,
+                () -> run(args("action", "rev-parse", "ref", "no-such-ref")));
+        assertTrue(badRef.getMessage().contains("cannot resolve"), badRef.getMessage());
+
+        // show：默认 HEAD 的提交详情 + diff；REV:path 看文件内容
+        String show = run(args("action", "show"));
+        assertTrue(show.contains("commit " + sha), show);
+        assertTrue(show.contains("second commit"), show);
+        assertTrue(show.contains("+two"), show);
+        assertTrue(run(args("action", "show", "ref", "HEAD~1")).contains("first commit"));
+        String content = run(args("action", "show", "ref", "HEAD:a.txt"));
+        assertTrue(content.contains("one") && content.contains("two"), content);
+        assertTrue(run(args("action", "show", "ref", "HEAD")).contains("a.txt"));
+
+        // tag / remote：只列表
+        String tags = run(args("action", "tag"));
+        assertTrue(tags.contains("tags:"), tags);
+        assertTrue(tags.contains("v1.0"), tags);
+        String remotes = run(args("action", "remote"));
+        assertTrue(remotes.contains("remotes:"), remotes);
+        assertTrue(remotes.contains("origin https://example.com/demo.git"), remotes);
+    }
+
+    @Test
+    void logOnelineGivesOneLinePerCommit() throws Exception {
+        run(args("action", "init"));
+        Files.writeString(workspace.resolve("a.txt"), "one\n");
+        JsonObject first = commitArgs("first commit\n\nbody line");
+        first.addProperty("add_all", true);
+        run(first);
+        Files.writeString(workspace.resolve("a.txt"), "one\ntwo\n");
+        JsonObject second = commitArgs("second commit");
+        second.addProperty("add_all", true);
+        run(second);
+
+        String oneline = bodyOf(run(args("action", "log", "oneline", "true")));
+        String[] lines = oneline.strip().split("\n");
+        assertEquals(2, lines.length, oneline);
+        assertTrue(lines[0].contains("second commit"), oneline);
+        assertTrue(lines[1].contains("first commit"), oneline);
+        assertFalse(oneline.contains("body line"), "oneline must drop the message body: " + oneline);
+        // 默认仍是完整格式（带正文）
+        assertTrue(run(args("action", "log")).contains("body line"));
+    }
+
+    @Test
+    void diffStatSummarisesFilesInsteadOfFullDiff() throws Exception {
+        run(args("action", "init"));
+        Files.writeString(workspace.resolve("a.txt"), "one\n");
+        Files.writeString(workspace.resolve("b.txt"), "hello\n");
+        JsonObject first = commitArgs("first");
+        first.addProperty("add_all", true);
+        run(first);
+        Files.writeString(workspace.resolve("a.txt"), "one\ntwo\nthree\n");
+        Files.writeString(workspace.resolve("b.txt"), "hello\nworld\n");
+
+        String stat = run(args("action", "diff", "stat", "true"));
+        assertTrue(stat.contains("a.txt | +2 -0"), stat);
+        assertTrue(stat.contains("b.txt | +1 -0"), stat);
+        assertTrue(stat.contains("2 files changed, 3 insertions(+), 0 deletions(-)"), stat);
+        assertFalse(stat.contains("+two"), "stat must not include the full diff: " + stat);
+        assertTrue(run(args("action", "diff")).contains("+two"), "default diff stays full");
+    }
+
     // ---------------------------------------------------------------- backends
 
     /// `which` reports both backends and which one this call would use, so the
@@ -374,5 +471,66 @@ class GitToolTest {
         } finally {
             SystemGit.clearProbeCache();
         }
+    }
+
+    /// New read-only actions and the oneline/stat switches must agree across
+    /// backends too — otherwise a host without git would behave differently.
+    @Test
+    void systemAndJgitBackendsAgreeOnReadOnlyActions() throws Exception {
+        SystemGit.clearProbeCache();
+        try {
+            ToolContext ctx = ctx();
+            skipWithoutSystemGit(ctx);
+            GitTool tool = new GitTool();
+            tool.execute(args("action", "init", "backend", "system"), ctx);
+            Files.writeString(workspace.resolve("a.txt"), "one\n");
+            tool.execute(commitArgs("first commit", "add_all", "true", "backend", "system"), ctx);
+            Files.writeString(workspace.resolve("a.txt"), "one\ntwo\n");
+            tool.execute(commitArgs("second commit", "add_all", "true", "backend", "system"), ctx);
+            try (Repository repo = new FileRepositoryBuilder()
+                    .setGitDir(workspace.resolve(".git").toFile()).build()) {
+                try (Git git = new Git(repo)) {
+                    git.tag().setName("v1.0").call();
+                }
+                repo.getConfig().setString("remote", "origin", "url", "https://example.com/demo.git");
+                repo.getConfig().save();
+            }
+
+            for (String backend : new String[]{"system", "jgit"}) {
+                String show = tool.execute(args("action", "show", "backend", backend), ctx);
+                assertTrue(show.contains("commit "), show);
+                assertTrue(show.contains("second commit"), show);
+                assertTrue(show.contains("+two"), show);
+                assertTrue(tool.execute(args("action", "show", "ref", "HEAD~1", "backend", backend), ctx)
+                        .contains("first commit"));
+                String blob = bodyOf(tool.execute(args("action", "show", "ref", "HEAD:a.txt", "backend", backend), ctx));
+                assertTrue(blob.startsWith("one\ntwo"), blob);
+                String files = tool.execute(args("action", "ls-files", "backend", backend), ctx);
+                assertTrue(files.contains("a.txt"), files);
+                String sha = bodyOf(tool.execute(args("action", "rev-parse", "backend", backend), ctx)).strip();
+                assertEquals(40, sha.split("\n")[0].length(), sha);
+                String tags = tool.execute(args("action", "tag", "backend", backend), ctx);
+                assertTrue(tags.contains("v1.0"), tags);
+                String remotes = tool.execute(args("action", "remote", "backend", backend), ctx);
+                assertTrue(remotes.contains("origin https://example.com/demo.git"), remotes);
+                String oneline = bodyOf(tool.execute(args("action", "log", "oneline", "true", "backend", backend), ctx));
+                assertEquals(2, oneline.strip().split("\n").length, oneline);
+                assertTrue(oneline.contains("second commit"), oneline);
+            }
+            // diff stat: identical on both backends
+            Files.writeString(workspace.resolve("a.txt"), "one\ntwo\nthree\n");
+            String statSystem = bodyOf(tool.execute(args("action", "diff", "stat", "true", "backend", "system"), ctx));
+            String statJgit = bodyOf(tool.execute(args("action", "diff", "stat", "true", "backend", "jgit"), ctx));
+            assertTrue(statSystem.contains("a.txt | +1 -0"), statSystem);
+            assertEquals(statSystem, statJgit, "diff stat must be identical across backends");
+        } finally {
+            SystemGit.clearProbeCache();
+        }
+    }
+
+    /// The result text with the `[backend: …]` footer removed.
+    private static String bodyOf(String output) {
+        int idx = output.lastIndexOf("\n[backend:");
+        return idx < 0 ? output : output.substring(0, idx);
     }
 }
