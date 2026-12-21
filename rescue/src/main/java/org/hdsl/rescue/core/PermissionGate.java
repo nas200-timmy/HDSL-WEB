@@ -147,7 +147,39 @@ public final class PermissionGate {
         if (block != null) {
             return Decision.DENY;
         }
+        return decideInner(tool, args);
+    }
 
+    /// Whether a call would be hard-blocked, need approval, or run free —
+    /// without executing anything and without side effects. The answer for a
+    /// model that wants to know if a command is safe to send before it burns
+    /// a tool round on a refusal.
+    public String preview(Tool tool, JsonObject args) {
+        String block = hardBlock(tool, args);
+        if (block != null) {
+            return "blocked: " + block;
+        }
+        String scope = requiredScope(tool, args);
+        if (scope != null && !currentScopes().contains(scope)) {
+            return "blocked: tool '" + tool.name() + "' requires the '" + scope
+                    + "' developer scope; the user must elevate this session first";
+        }
+        if (uidIsolationBroken && (isMutatingCall(tool, args) || isRootTool(tool.name()))) {
+            return "blocked: uid isolation is inactive, mutating tools are refused";
+        }
+        return switch (decideInner(tool, args)) {
+            case ALLOW -> isMutatingCall(tool, args)
+                    ? "allowed: mutating; will run without approval (" + mode.id() + " mode)"
+                    : "allowed: read-only; runs free in every mode";
+            case ASK -> "allowed, but approval will be requested (" + mode.id() + " mode)";
+            case DENY -> "blocked: denied by the permission policy";
+        };
+    }
+
+    /// The decision after hard blocks have already passed; the scope gates and
+    /// the uid-isolation fail-closed check run here too so [decide] and
+    /// [preview] can never disagree.
+    private Decision decideInner(Tool tool, JsonObject args) {
         // 2. Scope gates: a tool that names a required scope refuses until the
         //    session carries it. The scopes are read live so a revocation or an
         //    expiry mid-turn takes effect on the next call.
@@ -196,7 +228,7 @@ public final class PermissionGate {
     private static boolean asksWhenNeeded(Tool tool, JsonObject args) {
         String name = tool.name();
         if ("Bash".equals(name)) {
-            return ShellDanger.isDangerousCommand(stringArg(args, "command"));
+            return ShellDanger.isDangerousCommand(bashCommandOf(args));
         }
         if ("pkg".equals(name) || "root_file".equals(name)) {
             return RootPolicy.isMutating(name, args);
@@ -273,13 +305,23 @@ public final class PermissionGate {
         return false;
     }
 
+    /// The command text a Bash call wants to run: `command`, or `script` in
+    /// script mode (which is the same text to every policy that inspects it).
+    private static @Nullable String bashCommandOf(JsonObject args) {
+        String command = stringArg(args, "command");
+        if (command == null || command.isBlank()) {
+            command = stringArg(args, "script");
+        }
+        return command;
+    }
+
     /// Whether this specific call mutates state. Most tools answer statically
     /// ([Tool#mutates]); a multi-action tool like the `Git` tool mutates only
     /// for some actions (commit, checkout), which is decided from its arguments
     /// here so `status`/`diff`/`log` need no approval while `commit` does.
     static boolean isMutatingCall(Tool tool, JsonObject args) {
         if ("Bash".equals(tool.name())) {
-            String command = stringArg(args, "command");
+            String command = bashCommandOf(args);
             if (command != null && ShellPolicy.isReadOnlyCommand(command)) {
                 return false;
             }
@@ -359,7 +401,7 @@ public final class PermissionGate {
             }
         }
         if ("Bash".equals(name)) {
-            String command = stringArg(args, "command");
+            String command = bashCommandOf(args);
             String cmdBlock = commandBlock(command);
             if (cmdBlock != null) {
                 return cmdBlock;

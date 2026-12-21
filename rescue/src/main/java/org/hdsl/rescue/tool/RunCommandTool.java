@@ -60,6 +60,10 @@ public final class RunCommandTool implements Tool {
                 + "processes, git, package managers, build/test runners, anything multi-step. "
                 + "Translate known-file reads/list/search to Read/Grep/Glob, and file writes to Write/Edit. "
                 + "Each call runs in a fresh shell: variables and cd do not persist, so pass absolute paths or cd inline. "
+                + "When the command needs tricky quoting (parentheses, $, heredocs in heredocs), pass `script` instead "
+                + "of `command`: the text runs verbatim from a temp file, no shell-level escaping. "
+                + "Use BashPreview to pre-flight a command you are unsure about — it reports blocks and approval "
+                + "expectations without executing anything. "
                 + "Uses the available shell (bash/sh/busybox on POSIX, pwsh/powershell/cmd on Windows) with a minimal "
                 + "environment (no panel credentials; CA certs and toolchain caches preserved). "
                 + "Do not run interactive or never-exiting commands. Long commands: use run_in_background=true and manage "
@@ -73,6 +77,11 @@ public final class RunCommandTool implements Tool {
     public JsonObject parametersSchema() {
         JsonObject props = new JsonObject();
         props.add("command", ToolSupport.prop("string", "The shell command to run"));
+        props.add("script", ToolSupport.prop("string",
+                "A full script to run verbatim (script mode): written to a temp file under the workspace and executed "
+                        + "with the detected shell (`bash/sh/busybox sh <file>`), so quotes, $, parentheses, heredocs "
+                        + "and multi-line logic need no shell-level escaping. Mutually exclusive with command; use it "
+                        + "whenever the command contains complex quoting that would break as a one-liner"));
         props.add("timeoutSeconds", ToolSupport.prop("integer", "Timeout in seconds (default 120, max 600)"));
         props.add("run_in_background", ToolSupport.prop("boolean", "Run as a background task and return its task id"));
         props.add("purpose", ToolSupport.prop("string", "One line describing why the command is run (shown to the approver)"));
@@ -86,24 +95,69 @@ public final class RunCommandTool implements Tool {
 
     @Override
     public String execute(JsonObject args, ToolContext ctx) throws Exception {
-        String command = ToolSupport.requireStr(args, "command", new ToolException("command is required"));
+        String command = ToolSupport.str(args, "command");
+        String script = ToolSupport.str(args, "script");
+        if (command == null && script == null) {
+            throw new ToolException("command is required");
+        }
+        if (command != null && script != null) {
+            throw new ToolException("command and script are mutually exclusive: pass one");
+        }
+        Path scriptFile = null;
+        if (script != null) {
+            // Script mode: the text lands in a temp file under the workspace
+            // and runs as `bash <file>`, so quotes, $, parentheses and
+            // heredocs never pass through a shell -c quoting layer. The file
+            // is removed afterwards, success or not.
+            if (script.isBlank()) {
+                throw new ToolException("script must not be empty");
+            }
+            Path dir = ctx.workspace().resolve(".rescue").resolve("tmp");
+            Files.createDirectories(dir);
+            scriptFile = Files.createTempFile(dir, "script-", ".sh");
+            Files.writeString(scriptFile, script, StandardCharsets.UTF_8);
+            command = scriptFile.toString();
+        }
         int timeoutSeconds = Math.max(1, Math.min(600,
                 ToolSupport.intOr(args, "timeoutSeconds", (int) DEFAULT_TIMEOUT_SECONDS)));
         if (ToolSupport.boolOr(args, "run_in_background", false) && ctx.runtime() != null) {
-            var task = ctx.runtime().tasks().start(command, ctx.workspace(), timeoutSeconds, ctx);
+            // Background script mode: the temp file must outlive this call, so
+            // the task runner gets `<shell> <file>` as its one-liner and the
+            // file stays until the task finishes (the output notes where it is).
+            // The shell name comes from the same probe the foreground path
+            // uses, so a BusyBox-only container runs `busybox sh <file>`.
+            String startedCommand = command;
+            if (scriptFile != null) {
+                Runtime runtime = detectRuntime();
+                if (runtime == null) {
+                    throw new ToolException("script mode requires a shell, none was found");
+                }
+                // The probe's prefix minus its trailing -c/Command flag, plus
+                // the file: `/bin/bash <file>`, `/bin/busybox sh <file>`,
+                // `pwsh -NoProfile -NonInteractive <file>` — the same shell
+                // the foreground path would run, never a hard-coded `bash`.
+                List<String> head = new ArrayList<>(runtime.prefix().subList(
+                        0, runtime.prefix().size() - 1));
+                head.add(scriptFile.toString());
+                startedCommand = String.join(" ", head);
+            }
+            var task = ctx.runtime().tasks().start(startedCommand, ctx.workspace(), timeoutSeconds, ctx);
             JsonObject started = new JsonObject();
             started.addProperty("background", true);
             started.addProperty("taskId", task.id);
             String message = "后台任务已启动: " + task.id
                     + "\n使用 TaskOutput / TaskList / TaskStop / WaitFor 管理。";
+            if (scriptFile != null) {
+                message += "\n脚本文件: " + scriptFile + "（任务结束后可删除）";
+            }
             started.addProperty("output", message);
             started.addProperty("message", message);
-            started.addProperty("command", command);
+            started.addProperty("command", startedCommand);
             return ToolSupportGson.GSON.toJson(started);
         }
 
         Runtime runtime = detectRuntime();
-        List<String> argv = ctx.wrapCommand(buildArgv(runtime, command));
+        List<String> argv = ctx.wrapCommand(buildArgv(runtime, command, scriptFile != null));
         ProcessBuilder builder = new ProcessBuilder(argv);
         builder.directory(ctx.workspace().toFile());
         builder.redirectErrorStream(true);
@@ -169,22 +223,32 @@ public final class RunCommandTool implements Tool {
         // until its timeout expires.
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds);
         boolean finished = false;
-        while (System.nanoTime() < deadline) {
-            if (ctx.isCancelled()) {
+        try {
+            while (System.nanoTime() < deadline) {
+                if (ctx.isCancelled()) {
+                    destroyTree(process);
+                    throw new ToolException("command cancelled");
+                }
+                if (process.waitFor(200, TimeUnit.MILLISECONDS)) {
+                    finished = true;
+                    break;
+                }
+            }
+            if (!finished) {
                 destroyTree(process);
-                throw new ToolException("command cancelled");
+                throw new ToolException("command timed out after " + timeoutSeconds
+                        + " seconds and was killed");
             }
-            if (process.waitFor(200, TimeUnit.MILLISECONDS)) {
-                finished = true;
-                break;
+            reader.join(2000);
+        } finally {
+            if (scriptFile != null) {
+                try {
+                    Files.deleteIfExists(scriptFile);
+                } catch (IOException ignored) {
+                    // The workspace tmp cleaner will catch the leftovers.
+                }
             }
         }
-        if (!finished) {
-            destroyTree(process);
-            throw new ToolException("command timed out after " + timeoutSeconds
-                    + " seconds and was killed");
-        }
-        reader.join(2000);
         int exit = process.exitValue();
         byte[] bytes = holder[0] == null ? new byte[0] : holder[0];
         String text = new String(bytes, StandardCharsets.UTF_8);
@@ -200,6 +264,24 @@ public final class RunCommandTool implements Tool {
         o.addProperty("cwd", ctx.workspace().toString());
         o.addProperty("shell", runtime.name());
         return ToolSupportGson.GSON.toJson(o);
+    }
+
+    private static List<String> buildArgv(Runtime runtime, String command, boolean scriptFileMode)
+            throws ToolException {
+        if (scriptFileMode) {
+            // Script mode never goes through a shell -c layer: the file is the
+            // script. bash <file> (or sh/busybox fallback) reads it verbatim,
+            // so $, quotes, parentheses and heredocs need no escaping. The
+            // direct-argv fallback (no shell at all) cannot run scripts and
+            // is excluded up front.
+            if (runtime == null) {
+                throw new ToolException("script mode requires a shell, none was found");
+            }
+            List<String> argv = new ArrayList<>(runtime.prefix());
+            argv.set(argv.size() - 1, command);
+            return argv;
+        }
+        return buildArgv(runtime, command);
     }
 
     private static List<String> buildArgv(Runtime runtime, String command) {

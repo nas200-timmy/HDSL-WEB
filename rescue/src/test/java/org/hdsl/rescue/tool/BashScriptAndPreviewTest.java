@@ -1,0 +1,172 @@
+/*
+ * HDSL Rescue
+ * Copyright (C) 2026  HDSL-web contributors
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ */
+package org.hdsl.rescue.tool;
+
+import com.google.gson.JsonObject;
+import org.hdsl.rescue.core.DefaultToolContext;
+import org.hdsl.rescue.core.PermissionGate;
+import org.hdsl.rescue.core.PermissionMode;
+import org.hdsl.rescue.core.ToolException;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Set;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/// Script mode (the `script` parameter of the Bash tool) and the read-only
+/// `BashPreview` pre-flight tool.
+class BashScriptAndPreviewTest {
+
+    @TempDir
+    Path workspace;
+
+    private JsonObject runScript(String script) throws Exception {
+        JsonObject args = new JsonObject();
+        args.addProperty("script", script);
+        String json = new RunCommandTool().execute(args,
+                new DefaultToolContext(workspace, () -> false));
+        return com.google.gson.JsonParser.parseString(json).getAsJsonObject();
+    }
+
+    /// The whole point of script mode: parentheses, $ and quotes reach the
+    /// shell verbatim instead of being mangled by a `sh -c` quoting layer.
+    @Test
+    void scriptModeRunsTrickyQuotingVerbatim() throws Exception {
+        JsonObject out = runScript(
+                "s='single $dollar and (parens)'\n"
+                        + "d=\"double $s\"\n"
+                        + "printf '%s\\n' \"$d\"\n"
+                        + "echo 'line two (with parens)'\n");
+        assertEquals(0, out.get("exitCode").getAsInt(), out.toString());
+        assertTrue(out.get("output").getAsString().contains("(parens)"),
+                "the parenthesized text survives verbatim: " + out.get("output"));
+        assertTrue(out.get("output").getAsString().contains("single $dollar"),
+                "the $ inside single quotes stays literal: " + out.get("output"));
+    }
+
+    /// Multi-line control flow (a loop over quoted items) is the shape that
+    /// breaks as a one-liner and works as a script.
+    @Test
+    void scriptModeHandlesMultiLineLogic() throws Exception {
+        JsonObject out = runScript(
+                "for i in 1 2 3; do\n"
+                        + "  echo \"round $i\"\n"
+                        + "done\n");
+        assertEquals(0, out.get("exitCode").getAsInt());
+        String text = out.get("output").getAsString();
+        assertTrue(text.contains("round 1") && text.contains("round 3"), text);
+    }
+
+    /// A failing script reports the exit code; the temp file is cleaned up
+    /// either way.
+    @Test
+    void scriptModeCleansUpAndReportsExitCode() throws Exception {
+        JsonObject out = runScript("echo before\nexit 3\n");
+        assertEquals(3, out.get("exitCode").getAsInt());
+        try (var listing = Files.list(workspace.resolve(".rescue").resolve("tmp"))) {
+            assertEquals(0, listing.count(),
+                    "the temp script file must be deleted after a foreground run");
+        }
+    }
+
+    @Test
+    void commandAndScriptAreMutuallyExclusive() {
+        JsonObject args = new JsonObject();
+        args.addProperty("command", "echo hi");
+        args.addProperty("script", "echo hi");
+        ToolException e = assertThrows(ToolException.class, () ->
+                new RunCommandTool().execute(args, new DefaultToolContext(workspace, () -> false)));
+        assertTrue(e.getMessage().contains("mutually exclusive"), e.getMessage());
+    }
+
+    @Test
+    void neitherCommandNorScriptIsRejected() {
+        JsonObject args = new JsonObject();
+        args.addProperty("timeoutSeconds", 5);
+        ToolException e = assertThrows(ToolException.class, () ->
+                new RunCommandTool().execute(args, new DefaultToolContext(workspace, () -> false)));
+        assertTrue(e.getMessage().contains("command is required"), e.getMessage());
+    }
+
+    /// The pre-flight tool answers from the same rules Bash itself passes
+    /// through: a panel-jar write is blocked with the reason, an innocent
+    /// read-only command is allowed, and nothing is executed.
+    @Test
+    void bashPreviewReportsBlocksAndAllowances() throws Exception {
+        Path jar = Files.createFile(workspace.resolve("panel.jar"));
+        PermissionGate gate = new PermissionGate(PermissionMode.YOLO, Set.of(), jar, 4242,
+                workspace, false);
+        DefaultToolContext ctx = new DefaultToolContext(workspace, () -> false);
+        ctx.setPreviewGate(gate);
+        BashPreviewTool preview = new BashPreviewTool();
+
+        JsonObject blocked = com.google.gson.JsonParser.parseString(preview.execute(
+                argsOf("command", "cp " + jar + " /tmp/x"), ctx)).getAsJsonObject();
+        assertTrue(blocked.get("policy").getAsString().startsWith("blocked:"),
+                "a jar write must be pre-flighted as blocked: " + blocked);
+
+        JsonObject fine = com.google.gson.JsonParser.parseString(preview.execute(
+                argsOf("command", "ls -la " + workspace), ctx)).getAsJsonObject();
+        assertTrue(fine.get("policy").getAsString().startsWith("allowed:"),
+                "a plain listing must be pre-flighted as allowed: " + fine);
+        assertTrue(fine.get("readOnlyCommand").getAsBoolean());
+        assertNull(fine.get("dangerousFragment"));
+
+        // Script text is previewed through the same path.
+        JsonObject scriptFine = com.google.gson.JsonParser.parseString(preview.execute(
+                argsOf("script", "echo hi\nls\n"), ctx)).getAsJsonObject();
+        assertTrue(scriptFine.get("policy").getAsString().startsWith("allowed:"),
+                scriptFine.toString());
+
+        // Nothing was executed: the workspace still has exactly the jar file.
+        try (var listing = Files.list(workspace)) {
+            assertEquals(1, listing.count(), "preview must not execute anything");
+        }
+    }
+
+    /// Preview works without a gate too (bare context): it degrades to the
+    /// shell danger analysis and says so instead of failing.
+    @Test
+    void bashPreviewDegradesWithoutAGate() throws Exception {
+        JsonObject out = com.google.gson.JsonParser.parseString(new BashPreviewTool().execute(
+                argsOf("command", "ls"), new DefaultToolContext(workspace, () -> false)))
+                .getAsJsonObject();
+        assertTrue(out.get("hardBlock").getAsString().contains("no gate"), out.toString());
+        assertFalse(out.get("readOnlyCommand").getAsBoolean() == false
+                && out.get("readOnlyCommand") == null);
+    }
+
+    /// A destructive fragment is named in the preview so the model knows what
+    /// to change before it sends anything.
+    @Test
+    void bashPreviewNamesTheDangerousFragment() throws Exception {
+        PermissionGate gate = new PermissionGate(PermissionMode.YOLO, Set.of(), null, 4242,
+                workspace, false);
+        DefaultToolContext ctx = new DefaultToolContext(workspace, () -> false);
+        ctx.setPreviewGate(gate);
+        JsonObject out = com.google.gson.JsonParser.parseString(new BashPreviewTool().execute(
+                argsOf("command", "shutdown now"), ctx)).getAsJsonObject();
+        assertTrue(out.toString().contains("shutdown") || out.toString().contains("dangerous"),
+                out.toString());
+    }
+
+    private static JsonObject argsOf(String key, String value) {
+        JsonObject args = new JsonObject();
+        args.addProperty(key, value);
+        return args;
+    }
+}

@@ -32,6 +32,7 @@ public final class CommonTools {
                 .register(new GlobTool())
                 .register(new SearchTool())
                 .register(new RunCommandTool())
+                .register(new BashPreviewTool())
                 .register(new RuntimeTools.TodoListTool())
                 .register(new RuntimeTools.AskUserQuestionTool())
                 .register(new RuntimeTools.ExitPlanModeTool())

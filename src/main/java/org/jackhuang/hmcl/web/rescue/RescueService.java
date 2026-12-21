@@ -1348,6 +1348,7 @@ public final class RescueService {
                     env -> org.jackhuang.hmcl.util.platform.Privileges.prepareDroppedChildEnvironment(env),
                     this::handWrittenFile);
             context.setPanelApi(panelApiBase(), () -> validPanelToken(session));
+            context.setPreviewGate(gate);
             maybeAutoCompact(session);
             AgentLoop loop = new AgentLoop(registry, context, gate, session.approvals,
                     session.cancelled::get, session.sessionAllowed, SYSTEM_PROMPT, session.injections);
@@ -1477,7 +1478,11 @@ public final class RescueService {
             + "两者的变更动作需要 root:system 开发者授权，写入前会自动备份，可用 root_file list_backups/restore 回滚；"
             + "容器内安装的软件在容器重建后会丢失。\n"
             + "- 执行命令用 Bash，复杂/长时任务用 run_in_background 配合 TaskOutput/TaskList/TaskStop；"
-            + "环境是精简容器或最小 Linux，不要假设有 bash/python/node，先探测再执行；"
+            + "环境是精简容器或最小 Linux（可能是 busybox-only，没有 bash/python/node），不要假设工具存在，先探测再执行；"
+            + "命令文本里的括号/$/引号容易在 shell 层碎掉——遇到复杂引号或 heredoc 嵌套时改传 script 参数"
+            + "（脚本写入临时文件后由探测到的 shell 原样执行，bash/sh/busybox 都支持），不要在 command 里硬拼转义；"
+            + "对可能触碰面板路径/jar/kill 的命令先发 BashPreview 预检（只读、不执行），"
+            + "返回会不会被硬阻断及原因，避免撞一次浪费一回合；"
             + "命令失败时读错误、换方式，不要原样重复超过两次。\n"
             + "- 复杂任务用 TodoList 维护清单；需要并行调研时用 Agent 派生子 Agent；"
             + "多步骤高风险任务可建议用户开启 Plan 模式。计划模式开启时只读（仅可写 .rescue/plan.md），"
@@ -3374,6 +3379,7 @@ public final class RescueService {
                     env -> org.jackhuang.hmcl.util.platform.Privileges.prepareDroppedChildEnvironment(env),
                     this::handWrittenFile);
             ctx.setPanelApi(panelApiBase(), () -> validPanelToken(parent));
+            ctx.setPreviewGate(gate);
             String sys = "你是主 Agent 派生的 " + type + " 子 Agent。独立上下文工作，"
                     + "只完成给定子任务，最后用简洁中文汇报结果。"
                     + "需要确认当前工作目录、时间或数据目录时用 Bash 的 pwd/date 或面板工具查看，不要猜测。"

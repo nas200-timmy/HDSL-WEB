@@ -31,6 +31,7 @@ public final class DefaultToolContext implements ToolContext {
             new java.util.concurrent.ConcurrentHashMap<>();
     private volatile @org.jetbrains.annotations.Nullable String panelApiBase;
     private volatile @org.jetbrains.annotations.Nullable java.util.function.Supplier<String> panelToken;
+    private volatile @org.jetbrains.annotations.Nullable PermissionGate previewGate;
     private volatile @org.jetbrains.annotations.Nullable String activeCallId;
 
     public DefaultToolContext(Path workspace, BooleanSupplier cancelled) {
@@ -120,6 +121,17 @@ public final class DefaultToolContext implements ToolContext {
                             @org.jetbrains.annotations.Nullable java.util.function.Supplier<String> tokenSupplier) {
         this.panelApiBase = base;
         this.panelToken = tokenSupplier;
+    }
+
+    /// Registers the session's permission gate so read-only pre-flight tools
+    /// can answer "would this be blocked?" without executing anything.
+    public void setPreviewGate(@org.jetbrains.annotations.Nullable PermissionGate gate) {
+        this.previewGate = gate;
+    }
+
+    @Override
+    public @org.jetbrains.annotations.Nullable PermissionGate previewGate() {
+        return previewGate;
     }
 
     @Override

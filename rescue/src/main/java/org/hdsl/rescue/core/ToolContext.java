@@ -104,6 +104,13 @@ public interface ToolContext {
         return null;
     }
 
+    /// The session's permission gate, or null in a bare context. Read-only
+    /// pre-flight tools ([BashPreviewTool]) use it to answer "would this call
+    /// be blocked / need approval?" without executing anything.
+    default @Nullable PermissionGate previewGate() {
+        return null;
+    }
+
     /// The id of the tool call currently being executed, set by the loop right
     /// before [#execute] and cleared after. A tool that delegates to a
     /// sub-agent (the `Agent` tool) hands this id to the host so the sub-agent

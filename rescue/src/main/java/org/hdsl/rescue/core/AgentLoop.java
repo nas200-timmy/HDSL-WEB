@@ -597,6 +597,7 @@ public final class AgentLoop {
         @Override public java.util.Map<String, FileStamp> fileStates() { return base.fileStates(); }
         @Override public @Nullable String panelApiBase() { return base.panelApiBase(); }
         @Override public @Nullable String panelToken() { return base.panelToken(); }
+        @Override public @Nullable PermissionGate previewGate() { return base.previewGate(); }
         @Override public @Nullable String activeCallId() { return activeCallId; }
         @Override public void setActiveCallId(@Nullable String callId) { this.activeCallId = callId; }
     }
