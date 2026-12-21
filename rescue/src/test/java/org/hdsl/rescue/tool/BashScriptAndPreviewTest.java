@@ -147,6 +147,28 @@ class BashScriptAndPreviewTest {
         assertTrue(e.getMessage().contains("command is required"), e.getMessage());
     }
 
+    /// The script file must be readable by the shell that runs it. The panel
+    /// writes as root while the command runs dropped to the agent uid, so a
+    /// createTempFile 0600/root file fails with "Permission denied" — the bug
+    /// the live panel hit. The created file must therefore be world-readable
+    /// (and be handed to the agent uid where the host has that mechanism).
+    @Test
+    void scriptFileIsReadableByTheDroppedShell() throws Exception {
+        java.util.List<Path> handedOver = new java.util.ArrayList<>();
+        // A context that records the hand-over calls (the panel hands a
+        // root-written file to the agent uid exactly this way).
+        DefaultToolContext spied = new DefaultToolContext(workspace, () -> false, null,
+                argv -> argv, env -> { }, handedOver::add);
+        JsonObject args = new JsonObject();
+        args.addProperty("script", "echo readable\n");
+        String json = new RunCommandTool().execute(args, spied);
+        JsonObject out = com.google.gson.JsonParser.parseString(json).getAsJsonObject();
+        assertEquals(0, out.get("exitCode").getAsInt(), out.toString());
+        assertTrue(out.get("output").getAsString().contains("readable"), out.toString());
+        assertEquals(1, handedOver.size(), "the script file must be handed over to the agent uid");
+        assertTrue(handedOver.get(0).toString().contains("hdsl-script-"), handedOver.toString());
+    }
+
     /// The pre-flight tool answers from the same rules Bash itself passes
     /// through: a panel-jar write is blocked with the reason, an innocent
     /// read-only command is allowed, and nothing is executed.

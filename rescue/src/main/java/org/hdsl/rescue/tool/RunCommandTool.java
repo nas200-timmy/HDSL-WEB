@@ -125,6 +125,21 @@ public final class RunCommandTool implements Tool {
             Files.createDirectories(dir);
             scriptFile = Files.createTempFile(dir, "hdsl-script-", ".sh");
             Files.writeString(scriptFile, script, StandardCharsets.UTF_8);
+            // The panel runs as root while the command runs dropped
+            // (setpriv → uid 1000): a 0600 file owned by root is unreadable to
+            // the shell that is supposed to run it ("Permission denied").
+            // afterFileWritten hands it to the agent uid with rw-rw-r--
+            // (Privileges.AGENT_SHARED_FILE); the chmod below is the fallback
+            // for a host where the hand-over is a no-op but the shells still
+            // differ in uid. The content is the model's own command text —
+            // nothing secret — so a world-readable mode is fine here.
+            try {
+                Files.setPosixFilePermissions(scriptFile,
+                        java.nio.file.attribute.PosixFilePermissions.fromString("rw-r--r--"));
+            } catch (UnsupportedOperationException | IOException ignored) {
+                // Non-POSIX host or an FS without POSIX permissions.
+            }
+            ctx.afterFileWritten(scriptFile);
             command = scriptFile.toString();
         }
         int timeoutSeconds = Math.max(1, Math.min(600,
