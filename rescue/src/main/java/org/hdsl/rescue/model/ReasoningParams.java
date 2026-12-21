@@ -64,6 +64,10 @@ public final class ReasoningParams {
         }
         String normalized = level.trim().toLowerCase(Locale.ROOT);
         boolean off = "off".equals(normalized) || "none".equals(normalized);
+        // `on` is what the picker offers for toggle-style models: "thinking on,
+        // the model's own intensity". It is not a wire value anywhere — sending
+        // it through as `reasoning_effort: "on"` is a guaranteed 400.
+        boolean on = "on".equals(normalized);
         boolean canDisable = mode == null || mode.canDisable();
         String family = vendorFamily(model);
 
@@ -77,10 +81,12 @@ public final class ReasoningParams {
                 return;
             }
             body.addProperty("enable_thinking", true);
-            body.addProperty("thinking_budget", budgetFor(normalized, mode));
+            if (!on) {
+                body.addProperty("thinking_budget", budgetFor(normalized, mode));
+            }
             // 只发 DashScope 方言，不再同时补 reasoning_effort：百炼端点明确拒绝
             // `'reasoning_effort' and 'thinking_budget' cannot be set simultaneously`
-            // （HTTP 400）。单方言是唯一安全做法。
+            // （HTTP 400）。单方言是唯一安全做法。`on` 不带 budget，让端点用自己的默认预算。
             return;
         }
         // Zhipu GLM-4.5+ (any endpoint serving a glm model)
@@ -94,7 +100,7 @@ public final class ReasoningParams {
             return;
         }
         // DeepSeek (any endpoint serving a deepseek model): reasoning_effort =
-        // none/low/high/max
+        // none/low/high/max. `on` maps to the official default effort, high.
         if ("deepseek".equals(family)) {
             if (off) {
                 if (!canDisable) {
@@ -103,11 +109,16 @@ public final class ReasoningParams {
                 body.addProperty("reasoning_effort", "none");
                 return;
             }
-            String canonical = deepseekEffort(normalized);
+            String canonical = on ? "high" : deepseekEffort(normalized);
             if (mode != null && !mode.efforts().isEmpty() && !mode.efforts().contains(canonical)) {
                 canonical = mapEffort(mode, normalized);
             }
             body.addProperty("reasoning_effort", canonical);
+            return;
+        }
+        if (on) {
+            // A toggle-style model on an unknown dialect: no field is valid
+            // everywhere, so "on" means "the model's own default" (silent).
             return;
         }
         if (off) {

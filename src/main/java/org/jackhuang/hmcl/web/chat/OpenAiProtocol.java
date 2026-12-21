@@ -166,6 +166,9 @@ public final class OpenAiProtocol implements ChatProtocol {
         }
         String normalized = level.trim().toLowerCase(java.util.Locale.ROOT);
         boolean off = "off".equals(normalized) || "none".equals(normalized);
+        // `on` 是 toggle 类模型（kimi/mimo 等）菜单里的「开」：不是任何端点的合法
+        // wire 值，原样透传成 reasoning_effort:"on" 必然 400。
+        boolean on = "on".equals(normalized);
         boolean canDisable = mode == null || mode.canDisable();
 
         // 阿里百炼 / 通义：enable_thinking + thinking_budget（compatible-mode 的扩展字段）。
@@ -180,7 +183,9 @@ public final class OpenAiProtocol implements ChatProtocol {
                 return;
             }
             body.addProperty("enable_thinking", true);
-            body.addProperty("thinking_budget", budgetFor(normalized, mode));
+            if (!on) {
+                body.addProperty("thinking_budget", budgetFor(normalized, mode));
+            }
             return;
         }
         // 智谱：thinking.type（GLM-4.5 起的 OpenAI 兼容接口）
@@ -202,11 +207,15 @@ public final class OpenAiProtocol implements ChatProtocol {
                 body.addProperty("reasoning_effort", "none");
                 return;
             }
-            String canonical = deepseekEffort(normalized);
+            String canonical = on ? "high" : deepseekEffort(normalized);
             if (mode != null && !mode.efforts().isEmpty() && !mode.efforts().contains(canonical)) {
                 canonical = mapEffort(mode, normalized);
             }
             body.addProperty("reasoning_effort", canonical);
+            return;
+        }
+        if (on) {
+            // 认不出方言的 toggle 模型：「开」= 用模型自己的默认（不发字段）
             return;
         }
         if (off) {

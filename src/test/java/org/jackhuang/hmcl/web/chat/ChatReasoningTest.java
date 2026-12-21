@@ -216,6 +216,24 @@ class ChatReasoningTest {
                 "qwen always speaks the DashScope dialect only; mixing the two is a 400");
     }
 
+    /// `on`（toggle 类模型的「开」）不是任何端点的合法 wire 值，绝不能原样发出。
+    @Test
+    void onIsNeverSentAsAWireValue() throws Exception {
+        JsonObject qwen = capture("dashscope/compatible-mode/v1",
+                ChatEndpoints.OPENAI_COMPLETIONS, "qwen4-max", "on");
+        assertTrue(qwen.get("enable_thinking").getAsBoolean());
+        assertFalse(qwen.has("thinking_budget"));
+        assertFalse(qwen.has("reasoning_effort"));
+
+        JsonObject deepseek = capture("v1",
+                ChatEndpoints.OPENAI_COMPLETIONS, "deepseek-flash", "on");
+        assertEquals("high", deepseek.get("reasoning_effort").getAsString());
+
+        JsonObject generic = capture("v1",
+                ChatEndpoints.OPENAI_COMPLETIONS, "kimi-k2.7-code", "on");
+        assertFalse(generic.has("reasoning_effort"), "on must never go out as reasoning_effort:\"on\"");
+    }
+
     @Test
     void deepseekCanAlwaysBeTurnedOffEvenWhenTheDirectoryForgetsNone() throws Exception {
         java.nio.file.Path dir = Files.createTempDirectory("hdsl-deepseek-catalog");

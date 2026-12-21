@@ -795,6 +795,8 @@ public final class LlmService {
         }
         String level = effort.trim().toLowerCase(java.util.Locale.ROOT);
         boolean off = "off".equals(level) || "none".equals(level);
+        // `on` 不是任何端点的合法 wire 值（toggle 类模型的「开」）：原样发出必然 400。
+        boolean on = "on".equals(level);
         String id = model == null ? "" : model.toLowerCase(java.util.Locale.ROOT);
         if (id.contains("glm")) {
             JsonObject thinking = new JsonObject();
@@ -808,13 +810,15 @@ public final class LlmService {
                 return;
             }
             body.addProperty("enable_thinking", true);
-            int budget = switch (level) {
-                case "low" -> 1_024;
-                case "high" -> 16_384;
-                case "xhigh", "max" -> 32_768;
-                default -> 4_096;
-            };
-            body.addProperty("thinking_budget", budget);
+            if (!on) {
+                int budget = switch (level) {
+                    case "low" -> 1_024;
+                    case "high" -> 16_384;
+                    case "xhigh", "max" -> 32_768;
+                    default -> 4_096;
+                };
+                body.addProperty("thinking_budget", budget);
+            }
             return;
         }
         if (off) {
@@ -824,10 +828,14 @@ public final class LlmService {
         if (id.contains("deepseek")) {
             body.addProperty("reasoning_effort", switch (level) {
                 case "minimal", "low" -> "low";
-                case "medium", "high", "xhigh" -> "high";
+                case "medium", "high", "xhigh", "on" -> "high";
                 case "max" -> "max";
                 default -> level;
             });
+            return;
+        }
+        if (on) {
+            // 认不出方言的模型：「开」= 用模型自己的默认（不发字段）
             return;
         }
         body.addProperty("reasoning_effort", level);

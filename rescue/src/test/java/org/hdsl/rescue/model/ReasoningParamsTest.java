@@ -245,6 +245,26 @@ class ReasoningParamsTest {
         }
     }
 
+    /// `on` 是 toggle 类模型菜单里的「开」，不是任何端点的合法 wire 值：qwen →
+    /// 只开不设预算；deepseek → 官方默认档 high；认不出方言的模型 → 不发字段。
+    @Test
+    void onIsNeverSentAsAWireValue() {
+        JsonObject qwen = body();
+        ReasoningParams.applyOpenAi(qwen, "https://dashscope.aliyuncs.com/compatible-mode/v1",
+                "qwen4-max", "on", null);
+        assertTrue(qwen.get("enable_thinking").getAsBoolean());
+        assertFalse(qwen.has("thinking_budget"), "on leaves the budget to the endpoint default");
+        assertFalse(qwen.has("reasoning_effort"));
+
+        JsonObject deepseek = body();
+        ReasoningParams.applyOpenAi(deepseek, "https://api.deepseek.com", "deepseek-flash", "on", null);
+        assertEquals("high", deepseek.get("reasoning_effort").getAsString());
+
+        JsonObject generic = body();
+        ReasoningParams.applyOpenAi(generic, "https://relay.example.com/v1", "kimi-k2.7-code", "on", null);
+        assertTrue(generic.entrySet().isEmpty(), "on must never go out as reasoning_effort:\"on\"");
+    }
+
     @Test
     void aModeThatCannotUseThinkingNeverSendsAnything() {
         JsonObject b = body();
