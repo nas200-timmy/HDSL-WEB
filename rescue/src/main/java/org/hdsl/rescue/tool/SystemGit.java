@@ -216,6 +216,42 @@ final class SystemGit {
         return "initialized empty git repository at " + dir.resolve(".git").toAbsolutePath();
     }
 
+    /// Clones `url` into `dir` (absolute, inside the workspace). Runs from the
+    /// workspace so the child cwd always exists; git creates the target and
+    /// its parents. `branch` may be a branch or tag; `depth>0` is shallow.
+    static String clone(Found found, ToolContext ctx, Path dir, String url,
+                        @Nullable String branch, int depth) throws ToolException, IOException {
+        List<String> argv = new ArrayList<>(List.of("clone", "--quiet"));
+        if (branch != null) {
+            argv.add("--branch");
+            argv.add(branch);
+        }
+        if (depth > 0) {
+            argv.add("--depth");
+            argv.add(String.valueOf(depth));
+        }
+        // git ignores --depth for plain local paths (hardlink clone); file://
+        // forces the transport so shallow works for local sources too.
+        String effectiveUrl = depth > 0 && java.nio.file.Files.isDirectory(java.nio.file.Path.of(url))
+                ? "file://" + java.nio.file.Path.of(url).toAbsolutePath().normalize()
+                : url;
+        argv.add(effectiveUrl);
+        argv.add(dir.toString());
+        Result result = run(found, ctx, ctx.workspace(), null, argv, 300);
+        if (result.exit() != 0) {
+            throw new ToolException("git clone failed: " + firstLines(result.output())
+                    + "\n(a local path or an anonymous https remote works; the tool never prompts "
+                    + "for credentials, and SSH runs with BatchMode=yes)");
+        }
+        String head = run(found, ctx, dir, dir,
+                List.of("log", "-1", "--abbrev=8", "--format=%h %s"), 15).output().strip();
+        Result branchResult = run(found, ctx, dir, dir, List.of("symbolic-ref", "--short", "-q", "HEAD"), 15);
+        String branchName = branchResult.exit() == 0 && !branchResult.output().isBlank()
+                ? branchResult.output().strip() : "(detached HEAD)";
+        return "cloned " + url + " into " + dir + "\nHEAD: " + (head.isEmpty() ? "(no commits)" : head)
+                + "\nbranch: " + branchName;
+    }
+
     private static String status(Found found, ToolContext ctx, Repository repo)
             throws ToolException, IOException {
         Path cwd = workDir(repo);

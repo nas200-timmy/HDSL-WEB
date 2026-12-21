@@ -28,7 +28,7 @@ public final class GitPolicy {
     /// Every action the `Git` tool accepts, in the order the description lists.
     public static final List<String> ACTIONS = List.of(
             "status", "diff", "log", "show", "ls-files", "rev-parse", "tag", "remote",
-            "branch", "init", "add", "commit", "checkout", "reset", "push",
+            "branch", "init", "clone", "add", "commit", "checkout", "reset", "push",
             "fetch", "pull", "merge", "rebase", "cherry-pick", "stash", "rm", "mv", "which");
 
     private GitPolicy() {

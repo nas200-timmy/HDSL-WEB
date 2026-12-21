@@ -333,6 +333,7 @@ class PermissionGateTest {
         assertEquals(Decision.ASK, ask.decide(git, args("action", "merge", "ref", "feature")));
         assertEquals(Decision.ASK, ask.decide(git, args("action", "rebase", "ref", "main")));
         assertEquals(Decision.ASK, ask.decide(git, args("action", "fetch")));
+        assertEquals(Decision.ASK, ask.decide(git, args("action", "clone", "url", "https://example.com/r.git")));
         assertEquals(Decision.ASK, ask.decide(git, args("action", "pull")));
         assertEquals(Decision.ASK, ask.decide(git, args("action", "cherry-pick", "ref", "abc")));
         assertEquals(Decision.ASK, ask.decide(git, args("action", "rm", "path", "a.txt")));

@@ -546,6 +546,115 @@ class GitToolTest {
         }
     }
 
+    // ------------------------------------------------- clone
+
+    /// A local source repository with two commits and a tag, used as the
+    /// clone source (no network needed in tests).
+    private Path localSource() throws Exception {
+        Path src = Files.createTempDirectory("git-clone-src-");
+        ToolContext srcCtx = new DefaultToolContext(src, () -> false);
+        GitTool tool = new GitTool();
+        tool.execute(args("action", "init"), srcCtx);
+        try (Repository repo = new FileRepositoryBuilder().setGitDir(src.resolve(".git").toFile()).build()) {
+            repo.getConfig().setString("user", null, "name", "nas200-timmy");
+            repo.getConfig().setString("user", null, "email", "nas200-timmy@users.noreply.github.com");
+            repo.getConfig().save();
+        }
+        Files.writeString(src.resolve("a.txt"), "one\n");
+        tool.execute(commitArgs("first", "add_all", "true"), srcCtx);
+        Files.writeString(src.resolve("a.txt"), "one\ntwo\n");
+        tool.execute(commitArgs("second", "add_all", "true"), srcCtx);
+        try (Repository repo = new FileRepositoryBuilder().setGitDir(src.resolve(".git").toFile()).build();
+             Git git = new Git(repo)) {
+            git.tag().setName("v1").call();
+        }
+        return src;
+    }
+
+    @Test
+    void cloneFromLocalPathChecksOutTheWorkTree() throws Exception {
+        Path src = localSource();
+        String out = run(args("action", "clone", "url", src.toString(), "path", "cloned"));
+        assertTrue(out.contains("cloned"), out);
+        assertTrue(out.contains("second"), out);
+        assertTrue(out.contains("branch: main"), out);
+        Path dir = workspace.resolve("cloned");
+        assertEquals("one\ntwo\n", Files.readString(dir.resolve("a.txt")));
+        assertTrue(Files.isDirectory(dir.resolve(".git")));
+        // The clone is a fully usable repository: status/log work on it.
+        assertTrue(run(args("action", "status", "path", "cloned")).contains("working tree clean"));
+        assertTrue(run(args("action", "log", "path", "cloned", "oneline", "true")).contains("first"));
+    }
+
+    @Test
+    void cloneDerivesTheTargetDirectoryFromTheUrl() throws Exception {
+        Path src = localSource(); // ends with a random name, no .git suffix
+        String out = run(args("action", "clone", "url", src.toString()));
+        assertTrue(out.contains("cloned"), out);
+        assertTrue(Files.isDirectory(workspace.resolve(src.getFileName().toString()).resolve(".git")));
+        // .git suffix is stripped
+        Path bare = Files.createTempDirectory("git-clone-bare-");
+        Path named = bare.resolve("demo.git");
+        try (Git ignored = Git.init().setBare(true).setDirectory(named.toFile()).call()) {
+            // push the source into it so it has content
+        }
+        ToolContext srcCtx = new DefaultToolContext(src, () -> false);
+        new GitTool().execute(args("action", "push", "remote", named.toString(), "branch", "main"), srcCtx);
+        run(args("action", "clone", "url", named.toString()));
+        assertTrue(Files.isDirectory(workspace.resolve("demo").resolve(".git")), ".git suffix stripped");
+    }
+
+    @Test
+    void cloneBranchTagAndDepth() throws Exception {
+        Path src = localSource();
+        String tagged = run(args("action", "clone", "url", src.toString(), "path", "at-tag",
+                "branch", "v1", "depth", "1"));
+        assertTrue(tagged.contains("cloned"), tagged);
+        assertTrue(tagged.contains("(detached HEAD)"), tagged);
+        // shallow: only one commit in history
+        String log = bodyOf(run(args("action", "log", "path", "at-tag", "oneline", "true")));
+        assertEquals(1, log.strip().split("\n").length, log);
+        // bad branch is an actionable error
+        ToolException bad = assertThrows(ToolException.class,
+                () -> run(args("action", "clone", "url", src.toString(), "path", "bad", "branch", "nope")));
+        assertTrue(bad.getMessage().contains("clone failed"), bad.getMessage());
+    }
+
+    @Test
+    void cloneRefusesNonEmptyTargetAndMissingUrl() throws Exception {
+        Path src = localSource();
+        Files.createDirectories(workspace.resolve("occupied"));
+        Files.writeString(workspace.resolve("occupied").resolve("x.txt"), "x");
+        ToolException nonEmpty = assertThrows(ToolException.class,
+                () -> run(args("action", "clone", "url", src.toString(), "path", "occupied")));
+        assertTrue(nonEmpty.getMessage().contains("not empty"), nonEmpty.getMessage());
+        ToolException noUrl = assertThrows(ToolException.class, () -> run(args("action", "clone")));
+        assertTrue(noUrl.getMessage().contains("url is required"), noUrl.getMessage());
+    }
+
+    /// Both backends clone the same content from a local source.
+    @Test
+    void systemAndJgitBackendsAgreeOnClone() throws Exception {
+        SystemGit.clearProbeCache();
+        try {
+            skipWithoutSystemGit(ctx());
+            Path src = localSource();
+            GitTool tool = new GitTool();
+            for (String backend : new String[]{"system", "jgit"}) {
+                String out = tool.execute(args("action", "clone", "url", src.toString(),
+                        "path", "clone-" + backend, "backend", backend), ctx());
+                assertTrue(out.contains("cloned"), out);
+                assertTrue(out.contains("second"), out);
+                assertEquals("one\ntwo\n",
+                        Files.readString(workspace.resolve("clone-" + backend).resolve("a.txt")));
+                assertTrue(tool.execute(args("action", "status", "path", "clone-" + backend), ctx())
+                        .contains("working tree clean"));
+            }
+        } finally {
+            SystemGit.clearProbeCache();
+        }
+    }
+
     // ------------------------------------------------- branch integration actions
 
     /// merge / cherry-pick / rebase / rm / mv all work through the tool and the

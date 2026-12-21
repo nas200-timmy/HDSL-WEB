@@ -107,7 +107,9 @@ public final class GitTool implements Tool {
                 + "shows that file's content at the revision; optional path limits the diff), ls-files (tracked "
                 + "files; optional path), rev-parse (ref default HEAD -> full sha), tag (list tags), remote (list "
                 + "remotes with URLs), branch (list; pass name to create a branch at HEAD), which (show which git "
-                + "backends are available). Mutating actions: init (create a repository), add (stage changes; pass "
+                + "backends are available). Mutating actions: init (create a repository), clone (url required: "
+                + "repository URL or local path; path = target directory, defaults to the repository name derived "
+                + "from the URL; branch = branch/tag to check out; depth=N for a shallow clone), add (stage changes; pass "
                 + "path or paths to limit, otherwise stages everything in the repository including deletions), "
                 + "commit (message required; add_all=true stages everything first; author_name/author_email default "
                 + "to the repository config), checkout (ref; create=true makes a new branch), reset (ref default "
@@ -134,9 +136,14 @@ public final class GitTool implements Tool {
                 "Which git to run: auto (default — system git if usable, else built-in JGit), system, or jgit"));
         props.add("path", ToolSupport.prop("string",
                 "Repository directory (or a path inside it) for status/diff/log/show/ls-files/add/commit/branch/"
-                        + "checkout/reset/push/rm; for init the directory to create the repository in; for "
+                        + "checkout/reset/push/rm; for init the directory to create the repository in; for clone "
+                        + "the target directory (defaults to the repository name from url); for "
                         + "add/diff/log/show/ls-files/rm also the file or directory to limit the call to. "
                         + "Relative to the workspace or absolute."));
+        props.add("url", ToolSupport.prop("string",
+                "clone only: repository URL (anonymous https, git://, ssh) or local path to clone"));
+        props.add("depth", ToolSupport.prop("integer",
+                "clone only: shallow clone depth (number of commits); omit for the full history"));
         props.add("paths", ToolSupport.prop("array",
                 "add/rm: file/directory paths, relative to the workspace; add defaults to the whole repository"));
         props.add("message", ToolSupport.prop("string",
@@ -162,7 +169,8 @@ public final class GitTool implements Tool {
         props.add("mode", ToolSupport.prop("string", "reset only: soft | mixed (default) | hard"));
         props.add("remote", ToolSupport.prop("string", "push/fetch/pull: remote name or URL (default origin)"));
         props.add("branch", ToolSupport.prop("string",
-                "push: branch to push (default: the current branch); pull: remote branch to pull"));
+                "push: branch to push (default: the current branch); pull: remote branch to pull; "
+                        + "clone: branch or tag to check out (default: the remote's HEAD)"));
         props.add("rebase", ToolSupport.prop("boolean", "pull only: rebase instead of merge (default false)"));
         props.add("abort", ToolSupport.prop("boolean", "merge only: abort an in-progress merge"));
         props.add("no_commit", ToolSupport.prop("boolean", "merge only: merge but do not commit (default false)"));
@@ -231,6 +239,10 @@ public final class GitTool implements Tool {
         long since = System.currentTimeMillis() - 1000;
         if ("init".equals(action)) {
             String result = init(args, ctx, useSystem ? system : null);
+            return withFooter(result, backend, system);
+        }
+        if ("clone".equals(action)) {
+            String result = clone(args, ctx, useSystem ? system : null);
             return withFooter(result, backend, system);
         }
         try (Repository repo = open(ctx, args)) {
@@ -370,6 +382,86 @@ public final class GitTool implements Tool {
                 git.close();
             }
         }
+    }
+
+    /// Clones `url` into `path` (default: the repository name derived from the
+    /// URL) inside the workspace, checks out `branch` (default: remote HEAD),
+    /// optionally shallow (`depth`). Both backends create parent directories
+    /// and refuse a non-empty destination.
+    private String clone(JsonObject args, ToolContext ctx, @Nullable SystemGit.Found system) throws Exception {
+        String url = ToolSupport.requireStr(args, "url",
+                new ToolException("url is required: the repository URL or local path to clone"));
+        Path dir = cloneTarget(ctx, args, url);
+        if (Files.isDirectory(dir)) {
+            try (var listing = Files.list(dir)) {
+                if (listing.findAny().isPresent()) {
+                    throw new ToolException("clone target already exists and is not empty: " + dir
+                            + " (pick another path, or use fetch/pull on the existing repository)");
+                }
+            }
+        }
+        String branch = GitPolicy.textArg(args, "branch");
+        int depth = ToolSupport.intOr(args, "depth", 0);
+        if (depth < 0) {
+            throw new ToolException("depth must be a positive number of commits");
+        }
+        long since = System.currentTimeMillis() - 1000;
+        String result;
+        if (system != null) {
+            result = SystemGit.clone(system, ctx, dir, url, branch, depth);
+        } else {
+            org.eclipse.jgit.api.CloneCommand command = Git.cloneRepository()
+                    .setURI(url)
+                    .setDirectory(dir.toFile())
+                    .setCredentialsProvider(NON_INTERACTIVE)
+                    .setTimeout(120);
+            if (branch != null) {
+                command.setBranch(branch);
+            }
+            if (depth > 0) {
+                command.setDepth(depth);
+            }
+            try (Git git = command.call()) {
+                Repository repo = git.getRepository();
+                result = "cloned " + url + " into " + dir + "\nHEAD: " + headSummary(repo)
+                        + "\nbranch: " + branchLabel(repo);
+            } catch (GitAPIException | org.eclipse.jgit.api.errors.JGitInternalException e) {
+                throw new ToolException("git clone failed: " + describe(e)
+                        + " — the tool never prompts for credentials; a local path or an anonymous https "
+                        + "remote works, an authenticated remote does not");
+            }
+        }
+        // Hand over BOTH .git and the checked-out work tree: JGit writes as the
+        // panel's root uid, and root-owned work-tree files would block the
+        // agent's next Edit/Write (the .git-only handOver is not enough here).
+        handOver(dir.resolve(".git"), ctx, since, 5000);
+        handOver(dir, ctx, since, 5000);
+        return result;
+    }
+
+    /// The clone destination: explicit `path` inside the workspace, or the
+    /// repository name derived from the URL (last path segment minus `.git`).
+    private static Path cloneTarget(ToolContext ctx, JsonObject args, String url) throws ToolException {
+        String raw = GitPolicy.textArg(args, "path");
+        if (raw != null) {
+            return ctx.resolve(raw);
+        }
+        String name;
+        try {
+            String path = new URIish(url).getPath();
+            String trimmed = path == null ? "" : path.replaceAll("/+$", "");
+            int slash = trimmed.lastIndexOf('/');
+            name = slash >= 0 ? trimmed.substring(slash + 1) : trimmed;
+        } catch (java.net.URISyntaxException e) {
+            throw new ToolException("cannot parse the repository URL: " + url);
+        }
+        if (name.endsWith(".git")) {
+            name = name.substring(0, name.length() - 4);
+        }
+        if (name.isBlank() || name.equals(".") || name.equals("..")) {
+            throw new ToolException("cannot derive a directory name from " + url + "; pass path=");
+        }
+        return ctx.resolve(name);
     }
 
     private String status(Repository repo) throws Exception {
@@ -1424,11 +1516,16 @@ public final class GitTool implements Tool {
     /// run as uid 1000, and a root-owned loose object directory would lock
     /// them out. Bounded to files touched by this call.
     static void handOver(Path gitDirPath, ToolContext ctx, long sinceMillis) {
+        handOver(gitDirPath, ctx, sinceMillis, 500);
+    }
+
+    /// Same, with an explicit cap: a clone can create thousands of files.
+    static void handOver(Path gitDirPath, ToolContext ctx, long sinceMillis, int maxFiles) {
         Path gitDir = gitDirPath.toAbsolutePath().normalize();
-        try (var stream = Files.walk(gitDir, 8)) {
+        try (var stream = Files.walk(gitDir, 16)) {
             int handed = 0;
             for (Path path : stream.toList()) {
-                if (handed >= 500) {
+                if (handed >= maxFiles) {
                     break;
                 }
                 if (!Files.isRegularFile(path)) {
