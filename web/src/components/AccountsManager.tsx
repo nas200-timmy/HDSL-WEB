@@ -498,6 +498,14 @@ export function AccountsManager({ onClose }: { onClose?: () => void }) {
                       <span className="chat-model-id" title={id} onClick={() => void chooseModel(id)}>
                         {id}
                       </span>
+                      {caps?.reasoningHealth?.stale && (
+                        <span
+                          className="chat-reasoning-stale"
+                          title={`最近 ${caps.reasoningHealth.misses} 次要求思考却收到 0 字思考——探测声明可能过期，建议重新探测`}
+                        >
+                          思考失效
+                        </span>
+                      )}
                       {caps && (
                         <span
                           className="chat-model-context"

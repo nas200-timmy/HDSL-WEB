@@ -1782,6 +1782,15 @@ export interface ChatToolRound {
   hits: ChatSearchHit[];
 }
 
+/** 运行时思考健康：要求了思考却连续 0 字 → 声明可能过期，应重测。 */
+export interface ChatReasoningHealth {
+  misses: number;
+  samples: number;
+  stale: boolean;
+  level?: string;
+  lastMissedAt?: number;
+}
+
 export interface ChatModelCapabilities {
   vision: boolean;
   files: boolean;
@@ -1791,6 +1800,7 @@ export interface ChatModelCapabilities {
   maxOutput: number;
   source: string;
   reasoningMode?: ChatReasoningMode;
+  reasoningHealth?: ChatReasoningHealth;
 }
 
 /** 面板用户的聊天资料：名字 + 头像（`img:<id>` 或 null）。 */

@@ -442,6 +442,9 @@ public final class ChatProbeService {
                     current.maxContext(), current.maxOutput(),
                     "probe", System.currentTimeMillis(),
                     declared.toJson().toString()));
+            // 重新探测成功：清掉运行时健康里的连续 miss 记录（声明已刷新，
+            // 之前的失效标记作废）。
+            store.clearReasoningHealth(accountName, model);
             json.addProperty("verdict", "probed");
             json.addProperty("saved", true);
         } else if (trials.stream().noneMatch(Trial::accepted)) {

@@ -2992,6 +2992,17 @@
   text-overflow: ellipsis;
 }
 
+.chat-reasoning-stale {
+  flex: none;
+  font-size: 10.5px;
+  line-height: 16px;
+  padding: 0 6px;
+  border-radius: 8px;
+  color: #fff;
+  background: #c62828;
+  cursor: help;
+}
+
 .chat-model-caps {
   display: flex;
   gap: 2px;

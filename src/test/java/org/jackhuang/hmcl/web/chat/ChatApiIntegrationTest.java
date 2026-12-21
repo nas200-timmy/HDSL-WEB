@@ -37,6 +37,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -191,6 +192,60 @@ class ChatApiIntegrationTest {
         }
     }
 
+    /// 要求思考但模型 0 字思考：两次后模型接口暴露 stale=true（模型管理标红）。
+    @Test
+    void aTurnThatAsksForThinkingButGetsNoneIsFlaggedStale(@TempDir Path dataDir) throws Exception {
+        AtomicInteger calls = new AtomicInteger();
+        HttpServer provider = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        provider.createContext("/v1/chat/completions", exchange -> {
+            calls.incrementAndGet();
+            // 请求里带了思考档位，但响应只有正文、0 字思考（端点静默忽略字段）。
+            exchange.getResponseHeaders().add("Content-Type", "text/event-stream");
+            exchange.sendResponseHeaders(200, 0);
+            try (var output = exchange.getResponseBody()) {
+                output.write(("data: {\"choices\":[{\"delta\":{\"content\":\"answer\"},\"finish_reason\":\"stop\"}]}\n\n")
+                        .getBytes(StandardCharsets.UTF_8));
+                output.write("data: [DONE]\n\n".getBytes(StandardCharsets.UTF_8));
+                output.flush();
+            }
+        });
+        provider.start();
+        try (TestSupport.RunningServer running = TestSupport.start(dataDir, Map.of(),
+                config -> {
+                    config.auth.disabled = true;
+                    config.bindHost = "127.0.0.1";
+                })) {
+            SettingsManager.settings().getAccounts().add(new DshAccount(
+                    DshAccount.AccountKind.THIRD_PARTY, "reasoning-fake", "test-key",
+                    "http://127.0.0.1:" + provider.getAddress().getPort() + "/v1",
+                    null, "fake-model", null));
+
+            JsonObject create = new JsonObject();
+            create.addProperty("reasoningLevel", "high");
+            create.addProperty("account", "reasoning-fake");
+            JsonObject session = post(running, "/api/chat/sessions", create);
+            String sessionId = session.get("id").getAsString();
+
+            // 两次回合都要求思考、都拿不到思考
+            for (int i = 0; i < 2; i++) {
+                JsonObject body = new JsonObject();
+                body.addProperty("text", "hello " + i);
+                postWhenIdle(running, "/api/chat/sessions/" + sessionId + "/messages", body);
+                waitForContent(running, sessionId, Duration.ofSeconds(15), 2 * i + 2);
+            }
+            assertTrue(calls.get() >= 2);
+
+            JsonObject models = get(running, "/api/chat/models?account=reasoning-fake&model=fake-model");
+            JsonObject health = models.getAsJsonArray("models").get(0).getAsJsonObject()
+                    .getAsJsonObject("capabilities").getAsJsonObject("reasoningHealth");
+            assertNotNull(health, "两次 0 字思考应产生 reasoningHealth");
+            assertTrue(health.get("stale").getAsBoolean(), health.toString());
+            assertTrue(health.get("misses").getAsInt() >= 2);
+        } finally {
+            provider.stop(0);
+        }
+    }
+
     private static String uploadText(TestSupport.RunningServer running, String content) throws Exception {
         JsonObject session = post(running, "/api/chat/sessions", new JsonObject());
         String sessionId = session.get("id").getAsString();
@@ -228,13 +283,18 @@ class ChatApiIntegrationTest {
 
     private static String waitForContent(TestSupport.RunningServer running, String sessionId,
                                          Duration timeout) throws Exception {
+        return waitForContent(running, sessionId, timeout, 2);
+    }
+
+    private static String waitForContent(TestSupport.RunningServer running, String sessionId,
+                                         Duration timeout, int expectedNodes) throws Exception {
         long deadline = System.nanoTime() + timeout.toNanos();
         String last = "";
         while (System.nanoTime() < deadline) {
             JsonObject detail = get(running, "/api/chat/sessions/" + sessionId);
             JsonArray nodes = detail.getAsJsonArray("nodes");
-            if (nodes.size() >= 2) {
-                JsonArray variants = nodes.get(1).getAsJsonObject().getAsJsonArray("variants");
+            if (nodes.size() >= expectedNodes) {
+                JsonArray variants = nodes.get(expectedNodes - 1).getAsJsonObject().getAsJsonArray("variants");
                 if (variants.size() > 0) {
                     JsonObject message = variants.get(0).getAsJsonObject();
                     last = message.get("content").getAsString();
@@ -258,6 +318,21 @@ class ChatApiIntegrationTest {
                 HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
         assertEquals(200, response.statusCode(), response.body());
         return JsonParser.parseString(response.body()).getAsJsonObject();
+    }
+
+    /// chat_busy 是上一回合还在收尾（消息状态已 done、turn 还在 bySession 里）时
+    /// 短暂会出现的竞态：短轮询重试，不把测试写成偶发失败。
+    private static JsonObject postWhenIdle(TestSupport.RunningServer running, String path,
+                                           JsonObject body) throws Exception {
+        long deadline = System.currentTimeMillis() + 10_000;
+        while (true) {
+            try {
+                return post(running, path, body);
+            } catch (AssertionError e) {
+                if (System.currentTimeMillis() >= deadline) throw e;
+                Thread.sleep(50);
+            }
+        }
     }
 
     private static JsonObject post(TestSupport.RunningServer running, String path, JsonObject body)

@@ -827,6 +827,11 @@ function ProvidersPanel({
                         <StarIcon size={15} />
                       </button>
                       <span className="chat-model-id" title={item.id}>{item.id}</span>
+                      {caps.reasoningHealth?.stale && (
+                        <span className="chat-reasoning-stale" title={`最近 ${caps.reasoningHealth.misses} 次要求思考却收到 0 字思考——探测声明可能过期，建议重新探测`}>
+                          思考失效
+                        </span>
+                      )}
                       <span className="chat-model-caps"><ModelCaps caps={caps} /></span>
                       <span className={`chat-cap-source ${caps.source}`} title="能力来源：内置识别按模型名自动判断，可随时手动覆盖">
                         {capabilitySourceLabel(caps.source)}
@@ -1256,6 +1261,19 @@ function CapabilityDialog({
           {caps.reasoningMode ? (caps.reasoningMode.canDisable ? " · 可关闭" : " · 不可关闭") : ""}
           {caps.reasoningMode?.source ? ` · 来源：${capabilitySourceLabel(caps.reasoningMode.source)}` : ""}
         </div>
+        {caps.reasoningHealth?.stale && (
+          <div className="chat-vision-result unsupported">
+            <span>
+              思考失效：最近 {caps.reasoningHealth.misses}/{caps.reasoningHealth.samples} 次要求了思考却收到 0 字思考。
+              探测声明可能过期（端点改了行为），请重新「测试当前模型」。
+            </span>
+          </div>
+        )}
+        {caps.reasoningHealth && !caps.reasoningHealth.stale && caps.reasoningHealth.samples > 0 && (
+          <div className="chat-capability-source">
+            运行时健康：要求思考 {caps.reasoningHealth.samples} 次，其中 {caps.reasoningHealth.misses} 次未收到思考。
+          </div>
+        )}
         {reasoningTest && (
           <div className={`chat-vision-result ${reasoningTest.verdict === "probed" ? "supported" : reasoningTest.verdict === "error" ? "unsupported" : "uncertain"}`}>
             <div>

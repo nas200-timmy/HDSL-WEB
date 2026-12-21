@@ -2208,6 +2208,7 @@ public final class ChatTurnManager {
                     store.setTitleAuto(turn.sessionId, false);
                 }
                 store.touchSession(turn.sessionId);
+                recordReasoningHealth(turn);
             } catch (SQLException e) {
                 org.jackhuang.hmcl.util.logging.Logger.LOG.warning(
                         "Could not persist chat message " + turn.messageId, e);
@@ -2237,6 +2238,29 @@ public final class ChatTurnManager {
         }
         bySession.remove(turn.sessionId, turn);
         byId.remove(turn.id, turn);
+    }
+
+    /// 运行时思考健康观测：这一轮明确要求了思考（档位非空且不是 off/none），
+    /// 却收到 0 字思考时记一次 miss。连续 miss 达到阈值后模型管理里标红提示
+    /// 重测——探测声明可能过期（端点改了行为），这是探测之外的第二道防线。
+    /// 只观察、不自动重探测、不改变请求本身。
+    private void recordReasoningHealth(ActiveTurn turn) {
+        String level = turn.reasoningLevel;
+        if (level == null || level.isBlank()
+                || "off".equalsIgnoreCase(level) || "none".equalsIgnoreCase(level)) {
+            return;
+        }
+        if (turn.resolved == null || turn.resolved.account() == null) {
+            return;
+        }
+        boolean thought = turn.reasoning.length() > 0;
+        try {
+            store.recordReasoningSample(turn.resolved.account(), turn.resolved.model(),
+                    level, thought);
+        } catch (SQLException e) {
+            org.jackhuang.hmcl.util.logging.Logger.LOG.warning(
+                    "Could not record reasoning health for " + turn.resolved.model(), e);
+        }
     }
 
     private void persistParts(ActiveTurn turn) throws SQLException {

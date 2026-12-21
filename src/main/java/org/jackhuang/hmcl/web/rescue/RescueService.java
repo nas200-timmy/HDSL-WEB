@@ -1383,8 +1383,11 @@ public final class RescueService {
                 }
                 AgentLoop retry = new AgentLoop(registry, context, gate, session.approvals,
                         session.cancelled::get, session.sessionAllowed, SYSTEM_PROMPT, session.injections);
-                stopReason = retry.runTurn(historyView(session), turnConnection,
-                        new EventAdapter(session));
+                EventAdapter retryAdapter = new EventAdapter(session);
+                stopReason = retry.runTurn(historyView(session), turnConnection, retryAdapter);
+                retryAdapter.recordReasoningHealth(turnConnection);
+            } else {
+                adapter.recordReasoningHealth(turnConnection);
             }
             broadcast(session, event("turn_end", "reason", stopReason));
         } catch (Exception e) {
@@ -2344,9 +2347,35 @@ public final class RescueService {
     private final class EventAdapter implements LoopEvents {
         private final RescueSession session;
         volatile String lastError;
+        /// 本回合累计收到的思考字数：用于回合结束时的运行时健康观测
+        /// （要求了思考却 0 字 → 记一次 miss，模型管理标红提示重测）。
+        private final java.util.concurrent.atomic.AtomicLong thinkingChars =
+                new java.util.concurrent.atomic.AtomicLong();
 
         EventAdapter(RescueSession session) {
             this.session = session;
+        }
+
+        /// 记本回合的思考健康：`connection` 是本回合实际使用的连接（含档位）。
+        /// 只在明确要求思考（档位非空且不是 off/none）时记；只观察不改请求。
+        void recordReasoningHealth(ModelConnection connection) {
+            String level = connection.level();
+            if (level == null || level.isBlank()
+                    || "off".equalsIgnoreCase(level) || "none".equalsIgnoreCase(level)) {
+                return;
+            }
+            String account = accountNameOf(session.connectionId);
+            if (account == null || connection.model() == null || connection.model().isBlank()) {
+                return;
+            }
+            boolean thought = thinkingChars.get() > 0;
+            try {
+                if (chatStore != null) {
+                    chatStore.recordReasoningSample(account, connection.model(), level, thought);
+                }
+            } catch (java.sql.SQLException e) {
+                LOG.warning("Could not record rescue reasoning health for " + connection.model(), e);
+            }
         }
 
         @Override
@@ -2357,6 +2386,9 @@ public final class RescueService {
 
         @Override
         public void thinkingText(String delta) {
+            if (delta != null) {
+                thinkingChars.addAndGet(delta.length());
+            }
             session.appendLiveThinking(delta);
             broadcast(session, event("thinking_delta", "text", delta));
         }

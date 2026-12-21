@@ -731,6 +731,21 @@ public final class ChatService {
         mode.addProperty("source", reasoning.source());
         mode.addProperty("dialect", reasoning.dialect());
         caps.add("reasoningMode", mode);
+        // 运行时健康：要求了思考却连续 0 字 → 声明可能过期，前端标红提示重测。
+        if (store != null && accountName != null && !accountName.isBlank()) {
+            ChatStore.ReasoningHealth health = store.reasoningHealth(accountName, model);
+            if (health != null && health.samples() > 0) {
+                JsonObject h = new JsonObject();
+                h.addProperty("misses", health.misses());
+                h.addProperty("samples", health.samples());
+                h.addProperty("stale", health.stale());
+                h.addProperty("level", health.level());
+                if (health.lastMissedAt() != null) {
+                    h.addProperty("lastMissedAt", health.lastMissedAt());
+                }
+                caps.add("reasoningHealth", h);
+            }
+        }
         json.add("capabilities", caps);
         return json;
     }
@@ -776,6 +791,7 @@ public final class ChatService {
         String model = required(body, "model", "model is required");
         if (body.has("reset") && body.get("reset").getAsBoolean()) {
             store.deleteCapability(account.key(), model);
+            store.clearReasoningHealth(account.key(), model);
             broadcast("accounts-changed", null);
             ChatEndpoints.Profile profile = ChatEndpoints.profile(store, account.key());
             return modelJson(account.key(), model, profile == null

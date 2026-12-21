@@ -38,6 +38,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -544,6 +545,98 @@ class ChatProbeTest {
             assertEquals(0, batch.done());
         } finally {
             release.countDown();
+            server.stop(0);
+            store.close();
+        }
+    }
+
+    /// 运行时健康：要求思考却 0 字连续 2 次 → stale；一次有思考就归零。
+    @Test
+    void reasoningHealthTracksConsecutiveMissesAndClearsOnSuccess() throws Exception {
+        Path data = Files.createTempDirectory("hdsl-reasoning-health");
+        ChatStore store = new ChatStore(data);
+        try {
+            store.recordReasoningSample("acc", "m1", "high", false);
+            ChatStore.ReasoningHealth one = store.reasoningHealth("acc", "m1");
+            assertNotNull(one);
+            assertEquals(1, one.misses());
+            assertEquals(1, one.samples());
+            assertFalse(one.stale(), "一次 miss 还不够标红");
+
+            store.recordReasoningSample("acc", "m1", "high", false);
+            store.recordReasoningSample("acc", "m1", "high", false);
+            ChatStore.ReasoningHealth stale = store.reasoningHealth("acc", "m1");
+            assertNotNull(stale);
+            assertEquals(3, stale.misses());
+            assertTrue(stale.stale(), "连续 2 次以上应标记 stale");
+
+            // 一次有思考就把连续 miss 归零
+            store.recordReasoningSample("acc", "m1", "high", true);
+            ChatStore.ReasoningHealth ok = store.reasoningHealth("acc", "m1");
+            assertEquals(0, ok.misses());
+            assertEquals(4, ok.samples());
+            assertFalse(ok.stale());
+
+            // 清掉记录
+            store.clearReasoningHealth("acc", "m1");
+            assertNull(store.reasoningHealth("acc", "m1"));
+        } finally {
+            store.close();
+        }
+    }
+
+    /// 模型 JSON 暴露 reasoningHealth（仅当有样本时），并在 stale 时给出真值。
+    @Test
+    void modelJsonExposesReasoningHealth() throws Exception {
+        Path data = Files.createTempDirectory("hdsl-reasoning-health-json");
+        ChatStore store = new ChatStore(data);
+        try {
+            JsonObject noHealth = ChatService.modelJson(store, "acc", "m1",
+                    ChatEndpoints.OPENAI_COMPLETIONS, "http://127.0.0.1:1/v1");
+            assertFalse(noHealth.getAsJsonObject("capabilities").has("reasoningHealth"));
+
+            store.recordReasoningSample("acc", "m1", "medium", false);
+            store.recordReasoningSample("acc", "m1", "medium", false);
+            JsonObject withHealth = ChatService.modelJson(store, "acc", "m1",
+                    ChatEndpoints.OPENAI_COMPLETIONS, "http://127.0.0.1:1/v1");
+            JsonObject health = withHealth.getAsJsonObject("capabilities")
+                    .getAsJsonObject("reasoningHealth");
+            assertNotNull(health);
+            assertTrue(health.get("stale").getAsBoolean());
+            assertEquals(2, health.get("misses").getAsInt());
+            assertEquals(2, health.get("samples").getAsInt());
+        } finally {
+            store.close();
+        }
+    }
+
+    /// 探测成功会清掉该模型的健康记录（声明刷新后旧的 stale 作废）。
+    @Test
+    void successfulProbeClearsReasoningHealth() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/chat/completions", exchange -> {
+            JsonObject body = readJson(exchange);
+            boolean think = body.has("enable_thinking") && body.get("enable_thinking").getAsBoolean();
+            writeSse(exchange, think ? "{\"reasoning_content\":\"思考\"}" : "{\"content\":\"4,3\"}");
+        });
+        server.start();
+        Path data = Files.createTempDirectory("hdsl-reasoning-probe-clears-health");
+        ChatStore store = new ChatStore(data);
+        try {
+            ChatProbeService probes = new ChatProbeService(store, data);
+            String base = "http://127.0.0.1:" + server.getAddress().getPort() + "/v1";
+            ChatEndpoints.Profile profile = new ChatEndpoints.Profile(
+                    "probe-account", ChatEndpoints.OPENAI_COMPLETIONS, base,
+                    "/models", "/chat/completions", "bearer", Map.of(),
+                    List.of("qwen4-35b-a3b"), null, null);
+            store.recordReasoningSample("probe-account", "qwen4-35b-a3b", "medium", false);
+            store.recordReasoningSample("probe-account", "qwen4-35b-a3b", "medium", false);
+            assertTrue(store.reasoningHealth("probe-account", "qwen4-35b-a3b").stale());
+
+            JsonObject result = probes.reasoningTest(profile, "qwen4-35b-a3b");
+            assertEquals("probed", result.get("verdict").getAsString(), result.toString());
+            assertNull(store.reasoningHealth("probe-account", "qwen4-35b-a3b"));
+        } finally {
             server.stop(0);
             store.close();
         }
