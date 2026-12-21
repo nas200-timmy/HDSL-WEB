@@ -855,11 +855,14 @@ public final class ChatService {
     /// 取消批量探测。
     public JsonObject cancelReasoningBatch(String accountName) {
         ChatProbeService.Batch batch = probes.batch(accountName);
-        if (batch != null) {
-            batch.cancel();
-        }
         JsonObject o = new JsonObject();
         o.addProperty("ok", true);
+        if (batch != null) {
+            batch.cancel();
+            o.add("batch", batch.toJson());
+        } else {
+            o.add("batch", null);
+        }
         return o;
     }
 

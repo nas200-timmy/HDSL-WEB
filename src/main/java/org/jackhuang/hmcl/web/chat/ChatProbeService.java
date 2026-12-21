@@ -185,14 +185,20 @@ public final class ChatProbeService {
 
     JsonObject reasoningTest(ChatEndpoints.Profile profile, String model)
             throws ChatException, SQLException, IOException {
+        return reasoningTest(profile, model, null);
+    }
+
+    private JsonObject reasoningTest(ChatEndpoints.Profile profile, String model, @Nullable Batch batch)
+            throws ChatException, SQLException, IOException {
         String accountName = profile.accountName();
         ChatProtocol protocol = protocol(profile);
         JsonObject json = new JsonObject();
         json.addProperty("model", model);
         if (!(protocol instanceof OpenAiProtocol)) {
-            json.addProperty("verdict", "unsupported");
+            addReasoningDetails(json, "", "none", false, List.of(), List.of());
+            json.addProperty("verdict", "skipped");
             json.addProperty("saved", false);
-            json.addProperty("error", "该协议使用固定的思考字段，不支持方言探测");
+            json.addProperty("error", "该协议使用固定的思考参数，无需探测");
             return json;
         }
 
@@ -205,9 +211,17 @@ public final class ChatProbeService {
         // 0) 基线对照：不带任何思考字段。DeepSeek 官方、GLM-5.4、Kimi K3 等
         //    模型默认就思考——没有这个对照，「发了字段后仍有思考」会把所有
         //    默认思考模型误判成百炼方言（7 个模型全被判成 dashscope）。
-        Trial baseline = probeCall(profile, protocol, model, "baseline（不带思考字段）", new JsonObject());
+        Trial baseline = probeCall(profile, protocol, model, batch, "baseline（不带思考字段）", new JsonObject());
         trials.add(baseline);
         boolean defaultThinking = baseline.reasoned();
+        if (baselineShouldAbort(baseline)) {
+            addReasoningDetails(json, "", "none", false, List.of(), trials);
+            json.addProperty("defaultThinking", false);
+            json.addProperty("verdict", "error");
+            json.addProperty("saved", false);
+            json.addProperty("error", baseline.error() == null ? "基线请求未成功" : baseline.error());
+            return json;
+        }
 
         if (!defaultThinking) {
             // 模型默认不思考：发字段后产出思考才是字段生效的证据。
@@ -216,7 +230,7 @@ public final class ChatProbeService {
             JsonObject dsBudget = new JsonObject();
             dsBudget.addProperty("enable_thinking", true);
             dsBudget.addProperty("thinking_budget", 1_024);
-            Trial dsTrial = probeCall(profile, protocol, model, "enable_thinking + thinking_budget", dsBudget);
+            Trial dsTrial = probeCall(profile, protocol, model, batch, "enable_thinking + thinking_budget", dsBudget);
             trials.add(dsTrial);
             if (dsTrial.reasoned()) {
                 dialect = ChatCapabilities.ReasoningMode.DIALECT_DASHSCOPE;
@@ -224,7 +238,7 @@ public final class ChatProbeService {
                 efforts = List.of("low", "medium", "high", "xhigh");
                 JsonObject off = new JsonObject();
                 off.addProperty("enable_thinking", false);
-                Trial offTrial = probeCall(profile, protocol, model, "enable_thinking=false", off);
+                Trial offTrial = probeCall(profile, protocol, model, batch, "enable_thinking=false", off);
                 trials.add(offTrial);
                 canDisable = offTrial.accepted() && offTrial.reasoningChars() == 0;
             }
@@ -235,7 +249,7 @@ public final class ChatProbeService {
                 for (String effort : List.of("low", "medium", "high", "max")) {
                     JsonObject body = new JsonObject();
                     body.addProperty("reasoning_effort", effort);
-                    Trial t = probeCall(profile, protocol, model, "reasoning_effort=" + effort, body);
+                    Trial t = probeCall(profile, protocol, model, batch, "reasoning_effort=" + effort, body);
                     trials.add(t);
                     if (t.reasoned()) {
                         accepted.add(effort);
@@ -249,7 +263,7 @@ public final class ChatProbeService {
                     efforts = List.copyOf(accepted);
                     JsonObject off = new JsonObject();
                     off.addProperty("reasoning_effort", "none");
-                    Trial offTrial = probeCall(profile, protocol, model, "reasoning_effort=none", off);
+                    Trial offTrial = probeCall(profile, protocol, model, batch, "reasoning_effort=none", off);
                     trials.add(offTrial);
                     canDisable = offTrial.accepted() && offTrial.reasoningChars() == 0;
                 }
@@ -259,14 +273,14 @@ public final class ChatProbeService {
             if (dialect.isEmpty()) {
                 JsonObject toggle = new JsonObject();
                 toggle.addProperty("enable_thinking", true);
-                Trial t = probeCall(profile, protocol, model, "enable_thinking", toggle);
+                Trial t = probeCall(profile, protocol, model, batch, "enable_thinking", toggle);
                 trials.add(t);
                 if (t.reasoned()) {
                     dialect = ChatCapabilities.ReasoningMode.DIALECT_DASHSCOPE_TOGGLE;
                     kind = "toggle";
                     JsonObject off = new JsonObject();
                     off.addProperty("enable_thinking", false);
-                    Trial offTrial = probeCall(profile, protocol, model, "enable_thinking=false", off);
+                    Trial offTrial = probeCall(profile, protocol, model, batch, "enable_thinking=false", off);
                     trials.add(offTrial);
                     canDisable = offTrial.accepted() && offTrial.reasoningChars() == 0;
                 }
@@ -278,7 +292,7 @@ public final class ChatProbeService {
                 thinking.addProperty("type", "enabled");
                 JsonObject body = new JsonObject();
                 body.add("thinking", thinking);
-                Trial t = probeCall(profile, protocol, model, "thinking.type=enabled", body);
+                Trial t = probeCall(profile, protocol, model, batch, "thinking.type=enabled", body);
                 trials.add(t);
                 if (t.reasoned()) {
                     dialect = ChatCapabilities.ReasoningMode.DIALECT_THINKING;
@@ -286,7 +300,7 @@ public final class ChatProbeService {
                     JsonObject disabled = new JsonObject();
                     disabled.addProperty("type", "disabled");
                     off.add("thinking", disabled);
-                    Trial offTrial = probeCall(profile, protocol, model, "thinking.type=disabled", off);
+                    Trial offTrial = probeCall(profile, protocol, model, batch, "thinking.type=disabled", off);
                     trials.add(offTrial);
                     canDisable = offTrial.accepted() && offTrial.reasoningChars() == 0;
                     kind = canDisable ? "toggle" : "forced";
@@ -297,7 +311,7 @@ public final class ChatProbeService {
             // 关不掉的是强制思考模型，再用端点的参数校验（400）区分。
             JsonObject effortNone = new JsonObject();
             effortNone.addProperty("reasoning_effort", "none");
-            Trial noneTrial = probeCall(profile, protocol, model, "reasoning_effort=none", effortNone);
+            Trial noneTrial = probeCall(profile, protocol, model, batch, "reasoning_effort=none", effortNone);
             trials.add(noneTrial);
             if (noneTrial.accepted() && noneTrial.reasoningChars() == 0) {
                 dialect = ChatCapabilities.ReasoningMode.DIALECT_EFFORT;
@@ -309,7 +323,7 @@ public final class ChatProbeService {
             if (dialect.isEmpty()) {
                 JsonObject off = new JsonObject();
                 off.addProperty("enable_thinking", false);
-                enableOff = probeCall(profile, protocol, model, "enable_thinking=false", off);
+                enableOff = probeCall(profile, protocol, model, batch, "enable_thinking=false", off);
                 trials.add(enableOff);
                 if (enableOff.accepted() && enableOff.reasoningChars() == 0) {
                     dialect = ChatCapabilities.ReasoningMode.DIALECT_DASHSCOPE;
@@ -325,7 +339,7 @@ public final class ChatProbeService {
                 JsonObject thinking = new JsonObject();
                 thinking.addProperty("type", "disabled");
                 body.add("thinking", thinking);
-                thinkOff = probeCall(profile, protocol, model, "thinking.type=disabled", body);
+                thinkOff = probeCall(profile, protocol, model, batch, "thinking.type=disabled", body);
                 trials.add(thinkOff);
                 if (thinkOff.accepted() && thinkOff.reasoningChars() == 0) {
                     dialect = ChatCapabilities.ReasoningMode.DIALECT_THINKING;
@@ -342,7 +356,7 @@ public final class ChatProbeService {
                 if (!effortValidated) {
                     JsonObject probe = new JsonObject();
                     probe.addProperty("reasoning_effort", "__hdsl_invalid__");
-                    Trial invalid = probeCall(profile, protocol, model, "reasoning_effort=<invalid>", probe);
+                    Trial invalid = probeCall(profile, protocol, model, batch, "reasoning_effort=<invalid>", probe);
                     trials.add(invalid);
                     effortValidated = invalid.status() != null && invalid.status() == 400;
                 }
@@ -351,7 +365,7 @@ public final class ChatProbeService {
                     JsonObject thinking = new JsonObject();
                     thinking.addProperty("type", "__hdsl_invalid__");
                     body.add("thinking", thinking);
-                    Trial invalid = probeCall(profile, protocol, model, "thinking.type=<invalid>", body);
+                    Trial invalid = probeCall(profile, protocol, model, batch, "thinking.type=<invalid>", body);
                     trials.add(invalid);
                     thinkingValidated = invalid.status() != null && invalid.status() == 400;
                 }
@@ -379,7 +393,7 @@ public final class ChatProbeService {
                 for (String effort : List.of("low", "medium", "high", "max")) {
                     JsonObject body = new JsonObject();
                     body.addProperty("reasoning_effort", effort);
-                    Trial t = probeCall(profile, protocol, model, "reasoning_effort=" + effort, body);
+                    Trial t = probeCall(profile, protocol, model, batch, "reasoning_effort=" + effort, body);
                     trials.add(t);
                     if (t.accepted()) {
                         accepted.add(effort);
@@ -391,14 +405,14 @@ public final class ChatProbeService {
                 // 校验 reasoning_effort 时才把它列进档位（避免把忽略未知字段的端点误标）。
                 JsonObject invalid = new JsonObject();
                 invalid.addProperty("reasoning_effort", "__hdsl_invalid__");
-                Trial invalidTrial = probeCall(profile, protocol, model, "reasoning_effort=<invalid>", invalid);
+                Trial invalidTrial = probeCall(profile, protocol, model, batch, "reasoning_effort=<invalid>", invalid);
                 trials.add(invalidTrial);
                 if (invalidTrial.status() != null && invalidTrial.status() == 400) {
                     List<String> accepted = new ArrayList<>();
                     for (String effort : List.of("low", "medium", "high", "max")) {
                         JsonObject body = new JsonObject();
                         body.addProperty("reasoning_effort", effort);
-                        Trial t = probeCall(profile, protocol, model, "reasoning_effort=" + effort, body);
+                        Trial t = probeCall(profile, protocol, model, batch, "reasoning_effort=" + effort, body);
                         trials.add(t);
                         if (t.accepted()) {
                             accepted.add(effort);
@@ -413,32 +427,12 @@ public final class ChatProbeService {
         }
 
         json.addProperty("defaultThinking", defaultThinking);
-        json.addProperty("dialect", dialect);
-        json.addProperty("kind", kind);
-        json.addProperty("canDisable", canDisable);
-        com.google.gson.JsonArray effortArray = new com.google.gson.JsonArray();
-        efforts.forEach(effortArray::add);
-        json.add("efforts", effortArray);
-        com.google.gson.JsonArray trialArray = new com.google.gson.JsonArray();
-        for (Trial t : trials) {
-            JsonObject o = new JsonObject();
-            o.addProperty("label", t.label());
-            o.addProperty("accepted", t.accepted());
-            o.addProperty("reasoned", t.reasoned());
-            o.addProperty("reasoningChars", t.reasoningChars());
-            o.addProperty("answer", t.answer());
-            o.addProperty("latencyMs", t.latencyMs());
-            if (t.status() != null) {
-                o.addProperty("status", t.status());
-            }
-            if (t.error() != null) {
-                o.addProperty("error", t.error());
-            }
-            trialArray.add(o);
-        }
-        json.add("trials", trialArray);
+        addReasoningDetails(json, dialect, kind, canDisable, efforts, trials);
 
         if (!dialect.isEmpty()) {
+            if (batch != null) {
+                batch.checkCancelled();
+            }
             ChatCapabilities.Capabilities current =
                     ChatCapabilities.resolve(store, accountName, model, profile.protocol());
             ChatCapabilities.ReasoningMode declared = new ChatCapabilities.ReasoningMode(
@@ -450,11 +444,58 @@ public final class ChatProbeService {
                     declared.toJson().toString()));
             json.addProperty("verdict", "probed");
             json.addProperty("saved", true);
+        } else if (trials.stream().noneMatch(Trial::accepted)) {
+            String failure = "所有探测请求均失败";
+            for (Trial trial : trials) {
+                if (trial.error() != null) {
+                    failure = trial.error();
+                    break;
+                }
+            }
+            json.addProperty("verdict", "error");
+            json.addProperty("saved", false);
+            json.addProperty("error", failure);
         } else {
             json.addProperty("verdict", "unsupported");
             json.addProperty("saved", false);
         }
         return json;
+    }
+
+    private static boolean baselineShouldAbort(Trial baseline) {
+        if (baseline.accepted()) {
+            return false;
+        }
+        Integer status = baseline.status();
+        return status == null || (status != 400 && status != 422);
+    }
+
+    private static void addReasoningDetails(JsonObject json, String dialect, String kind,
+                                            boolean canDisable, List<String> efforts, List<Trial> trials) {
+        json.addProperty("dialect", dialect);
+        json.addProperty("kind", kind);
+        json.addProperty("canDisable", canDisable);
+        JsonArray effortArray = new JsonArray();
+        efforts.forEach(effortArray::add);
+        json.add("efforts", effortArray);
+        JsonArray trialArray = new JsonArray();
+        for (Trial trial : trials) {
+            JsonObject item = new JsonObject();
+            item.addProperty("label", trial.label());
+            item.addProperty("accepted", trial.accepted());
+            item.addProperty("reasoned", trial.reasoned());
+            item.addProperty("reasoningChars", trial.reasoningChars());
+            item.addProperty("answer", trial.answer());
+            item.addProperty("latencyMs", trial.latencyMs());
+            if (trial.status() != null) {
+                item.addProperty("status", trial.status());
+            }
+            if (trial.error() != null) {
+                item.addProperty("error", trial.error());
+            }
+            trialArray.add(item);
+        }
+        json.add("trials", trialArray);
     }
 
     /// 只探测看起来是聊天/文本的模型：图像、语音、视频、embedding、rerank、
@@ -501,10 +542,15 @@ public final class ChatProbeService {
         private final String accountName;
         private final List<String> models;
         private final Map<String, JsonObject> results = new java.util.LinkedHashMap<>();
+        private final java.util.Set<java.util.concurrent.CompletableFuture<?>> requests =
+                java.util.concurrent.ConcurrentHashMap.newKeySet();
+        private final java.util.Set<InputStream> responseBodies =
+                java.util.concurrent.ConcurrentHashMap.newKeySet();
+        private volatile List<java.util.concurrent.Future<?>> jobs = List.of();
         private volatile int done;
         private volatile boolean finished;
         private volatile boolean cancelled;
-        private volatile long startedAt = System.currentTimeMillis();
+        private final long startedAt = System.currentTimeMillis();
         private volatile long finishedAt;
 
         Batch(String accountName, List<String> models) {
@@ -532,15 +578,79 @@ public final class ChatProbeService {
             return finished;
         }
 
-        public void cancel() {
+        public synchronized void cancel() {
+            if (finished) {
+                return;
+            }
             cancelled = true;
+            for (java.util.concurrent.Future<?> job : jobs) {
+                job.cancel(true);
+            }
+            for (java.util.concurrent.CompletableFuture<?> request : requests) {
+                request.cancel(true);
+            }
+            for (InputStream body : responseBodies) {
+                closeQuietly(body);
+            }
         }
 
         public boolean cancelled() {
             return cancelled;
         }
 
-        public JsonObject toJson() {
+        void checkCancelled() {
+            if (cancelled) {
+                throw new java.util.concurrent.CancellationException("探测已取消");
+            }
+        }
+
+        void jobs(List<java.util.concurrent.Future<?>> jobs) {
+            this.jobs = List.copyOf(jobs);
+            if (cancelled) {
+                for (java.util.concurrent.Future<?> job : jobs) {
+                    job.cancel(true);
+                }
+            }
+        }
+
+        void track(java.util.concurrent.CompletableFuture<?> request) {
+            requests.add(request);
+            if (cancelled && requests.remove(request)) {
+                request.cancel(true);
+                checkCancelled();
+            }
+            try {
+                checkCancelled();
+            } catch (java.util.concurrent.CancellationException e) {
+                requests.remove(request);
+                request.cancel(true);
+                throw e;
+            }
+        }
+
+        void untrack(java.util.concurrent.CompletableFuture<?> request) {
+            requests.remove(request);
+        }
+
+        void track(InputStream body) {
+            responseBodies.add(body);
+            if (cancelled && responseBodies.remove(body)) {
+                closeQuietly(body);
+            }
+            try {
+                checkCancelled();
+            } catch (java.util.concurrent.CancellationException e) {
+                responseBodies.remove(body);
+                closeQuietly(body);
+                throw e;
+            }
+        }
+
+        void untrack(InputStream body) {
+            responseBodies.remove(body);
+        }
+
+        public synchronized JsonObject toJson() {
             JsonObject o = new JsonObject();
             o.addProperty("account", accountName);
             o.addProperty("total", models.size());
@@ -552,10 +662,8 @@ public final class ChatProbeService {
                 o.addProperty("finishedAt", finishedAt);
             }
             JsonArray items = new JsonArray();
-            synchronized (results) {
-                for (JsonObject r : results.values()) {
-                    items.add(r);
-                }
+            for (JsonObject result : results.values()) {
+                items.add(result);
             }
             o.add("results", items);
             return o;
@@ -566,17 +674,16 @@ public final class ChatProbeService {
             done++;
         }
 
-        synchronized void note(String model, String label) {
-            JsonObject n = new JsonObject();
-            n.addProperty("model", model);
-            n.addProperty("note", label);
-            results.put(model, n);
-            done++;
-        }
-
-        void markFinished() {
+        synchronized void markFinished() {
             finished = true;
             finishedAt = System.currentTimeMillis();
+        }
+
+        private static void closeQuietly(InputStream body) {
+            try {
+                body.close();
+            } catch (IOException ignored) {
+            }
         }
     }
 
@@ -602,7 +709,7 @@ public final class ChatProbeService {
     }
 
     /// Package-private form: tests drive it with a fake profile directly.
-    Batch startBatch(ChatEndpoints.Profile profile, List<String> models) {
+    Batch startBatch(ChatEndpoints.Profile profile, List<String> models) throws ChatException {
         String accountName = profile.accountName();
         List<String> targets = new ArrayList<>();
         if (models != null && !models.isEmpty()) {
@@ -616,18 +723,25 @@ public final class ChatProbeService {
                 }
             }
         }
-        List<String> chatModels = new ArrayList<>();
+        java.util.Set<String> chatModels = new java.util.LinkedHashSet<>();
         for (String m : targets) {
             if (looksLikeChatModel(m)) chatModels.add(m);
         }
-        Batch batch = new Batch(profile.accountName(), chatModels);
-        Batch previous = batches.put(profile.accountName(), batch);
-        if (previous != null) previous.cancel();
+        Batch batch = new Batch(profile.accountName(), new ArrayList<>(chatModels));
+        synchronized (batches) {
+            Batch previous = batches.get(accountName);
+            if (previous != null && !previous.finished()) {
+                throw new ChatException(409, "reasoning_batch_running", "该来源已有探测任务，请先等待完成或取消");
+            }
+            batches.put(accountName, batch);
+        }
         batchPool.execute(() -> {
-            ChatProtocol protocol;
             try {
-                protocol = protocol(profile);
+                protocol(profile);
             } catch (ChatException e) {
+                for (String model : batch.models()) {
+                    batch.record(errorResult(model, e));
+                }
                 batch.markFinished();
                 return;
             }
@@ -644,19 +758,28 @@ public final class ChatProbeService {
                     futures.add(workers.submit(() -> {
                         if (batch.cancelled()) return;
                         try {
-                            JsonObject r = reasoningTest(profile, model);
-                            batch.record(r);
+                            JsonObject result = reasoningTest(profile, model, batch);
+                            if (!batch.cancelled()) {
+                                batch.record(result);
+                            }
+                        } catch (java.util.concurrent.CancellationException e) {
+                            // 取消只保留已经完成的模型结果。
                         } catch (ChatException | SQLException | IOException | RuntimeException e) {
-                            JsonObject err = new JsonObject();
-                            err.addProperty("model", model);
-                            err.addProperty("verdict", "error");
-                            err.addProperty("error", e.getMessage() == null ? e.toString() : e.getMessage());
-                            batch.record(err);
+                            if (!batch.cancelled()) {
+                                batch.record(errorResult(model, e));
+                            }
                         }
                     }));
                 }
-                for (java.util.concurrent.Future<?> f : futures) {
-                    try { f.get(); } catch (Exception ignored) {}
+                batch.jobs(futures);
+                for (java.util.concurrent.Future<?> future : futures) {
+                    try {
+                        future.get();
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        batch.cancel();
+                    } catch (ExecutionException | java.util.concurrent.CancellationException ignored) {
+                    }
                 }
             } finally {
                 workers.shutdownNow();
@@ -664,6 +787,14 @@ public final class ChatProbeService {
             }
         });
         return batch;
+    }
+
+    private static JsonObject errorResult(String model, Exception error) {
+        JsonObject result = new JsonObject();
+        result.addProperty("model", model);
+        result.addProperty("verdict", "error");
+        result.addProperty("error", error.getMessage() == null ? error.toString() : error.getMessage());
+        return result;
     }
 
     private static final String REASONING_PROBE_PROMPT =
@@ -682,7 +813,10 @@ public final class ChatProbeService {
     }
 
     private Trial probeCall(ChatEndpoints.Profile profile, ChatProtocol protocol,
-                            String model, String label, JsonObject extra) {
+                            String model, @Nullable Batch batch, String label, JsonObject extra) {
+        if (batch != null) {
+            batch.checkCancelled();
+        }
         JsonObject body = new JsonObject();
         body.addProperty("model", model);
         body.addProperty("stream", true);
@@ -716,41 +850,72 @@ public final class ChatProbeService {
         }
         Collector sink = new Collector();
         int status = -1;
+        java.util.concurrent.CompletableFuture<HttpResponse<InputStream>> pending =
+                client.sendAsync(httpRequest, HttpResponse.BodyHandlers.ofInputStream());
+        if (batch != null) {
+            batch.track(pending);
+        }
         try {
-            HttpResponse<InputStream> response = client
-                    .sendAsync(httpRequest, HttpResponse.BodyHandlers.ofInputStream())
-                    .get(120, TimeUnit.SECONDS);
+            HttpResponse<InputStream> response = pending.get(120, TimeUnit.SECONDS);
             status = response.statusCode();
             if (status < 200 || status >= 300) {
                 String text;
                 try (InputStream errorBody = response.body()) {
-                    text = new String(errorBody.readNBytes(8192), StandardCharsets.UTF_8)
-                            .replaceAll("\\s+", " ").trim();
+                    if (batch != null) {
+                        batch.track(errorBody);
+                    }
+                    try {
+                        text = new String(errorBody.readNBytes(8192), StandardCharsets.UTF_8)
+                                .replaceAll("\\s+", " ").trim();
+                    } finally {
+                        if (batch != null) {
+                            batch.untrack(errorBody);
+                        }
+                    }
                 }
                 return new Trial(label, status, 0, "", false, truncate(text),
                         System.currentTimeMillis() - start);
             }
             try (InputStream responseBody = response.body()) {
-                protocol.read(responseBody, sink);
+                if (batch != null) {
+                    batch.track(responseBody);
+                }
+                try {
+                    protocol.read(responseBody, sink);
+                } finally {
+                    if (batch != null) {
+                        batch.untrack(responseBody);
+                    }
+                }
             }
         } catch (TimeoutException e) {
+            if (batch != null) batch.checkCancelled();
+            pending.cancel(true);
             return new Trial(label, null, 0, sink.text(), false, "探测超时（120s）",
                     System.currentTimeMillis() - start);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+            if (batch != null) batch.checkCancelled();
+            pending.cancel(true);
             return new Trial(label, null, 0, sink.text(), false, "探测被打断",
                     System.currentTimeMillis() - start);
         } catch (ExecutionException e) {
+            if (batch != null) batch.checkCancelled();
             Throwable cause = e.getCause() == null ? e : e.getCause();
             return new Trial(label, null, 0, sink.text(), false, "请求失败：" + message(cause),
                     System.currentTimeMillis() - start);
         } catch (IOException e) {
+            if (batch != null) batch.checkCancelled();
             return new Trial(label, status < 0 ? null : status, 0, sink.text(), false,
                     "读取响应失败：" + message(e), System.currentTimeMillis() - start);
+        } finally {
+            if (batch != null) {
+                batch.untrack(pending);
+            }
         }
         long latency = System.currentTimeMillis() - start;
         return new Trial(label, status, sink.reasoning().length(), truncate(sink.text()),
-                true, sink.error, latency);
+                sink.error == null, sink.error, latency);
     }
 
     private static String classify(Call call) {

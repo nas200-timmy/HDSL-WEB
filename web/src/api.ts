@@ -1667,7 +1667,7 @@ export const api = {
         `/api/chat/accounts/${encodeURIComponent(account)}/reasoning-batch`,
       ),
     cancelReasoningBatch: (account: string) =>
-      request<{ ok: boolean }>(
+      request<{ ok: boolean; batch: ChatReasoningBatch | null }>(
         `/api/chat/accounts/${encodeURIComponent(account)}/reasoning-batch`,
         { method: "DELETE" },
       ),

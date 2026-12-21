@@ -16,12 +16,13 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 import { useEffect, useRef, useState } from "react";
-import { api } from "../api";
+import { api, ApiError } from "../api";
 import { toast } from "../store";
 import { errMsg } from "../utils";
-import type { ChatReasoningBatch } from "../types";
+import type { ChatReasoningBatch, ChatReasoningTest } from "../types";
+import { CloseIcon, RefreshIcon } from "./icons";
+import { ProgressBar } from "./ProgressBar";
 
-/** 方言的中文说法：与能力弹窗里的标签保持一致。 */
 export function reasoningDialectLabel(dialect: string | undefined): string {
   switch (dialect) {
     case "dashscope": return "百炼 enable_thinking + thinking_budget";
@@ -34,31 +35,49 @@ export function reasoningDialectLabel(dialect: string | undefined): string {
   }
 }
 
-/**
- * 一键探测当前模型源（账户）所有可聊天模型的思考档位。
- *
- * 后端异步跑一个批次（POST /reasoning-batch），这里每 2 秒轮询进度，
- * 每个模型测完就把统一档位声明写进 chat_model_capability（source=probe）。
- * 批次只存在内存里（面板重启即丢），进度是顺手展示的，结果本身已写库。
- */
+function verdictLabel(verdict: ChatReasoningTest["verdict"]): string {
+  switch (verdict) {
+    case "probed": return "已识别";
+    case "unsupported": return "未识别";
+    case "skipped": return "无需探测";
+    default: return "失败";
+  }
+}
+
+function resultDetail(item: ChatReasoningTest): string {
+  if (item.verdict === "probed") {
+    return `${reasoningDialectLabel(item.dialect)}${item.efforts?.length ? ` · 档位 ${item.efforts.join(" / ")}` : ""}${item.canDisable ? " · 可关闭思考" : " · 不可关闭思考"}`;
+  }
+  if (item.verdict === "skipped") {
+    return item.error ?? "该协议使用固定思考参数，未修改现有设置。";
+  }
+  if (item.verdict === "unsupported") {
+    return `没有验证到可用的思考参数，已保留现有设置。${item.error ? ` ${item.error}` : ""}`;
+  }
+  return item.error ?? "请求未完成，已保留现有设置。";
+}
+
 export function ReasoningBatchControl({
   accountName,
   onFinished,
 }: {
   accountName: string;
-  /** 批次结束（或每完成一个模型）时回调，宿主用它刷新模型能力列表。 */
   onFinished?: () => void;
 }) {
   const [batch, setBatch] = useState<ChatReasoningBatch | null>(null);
   const [busy, setBusy] = useState(false);
+  const [cancelBusy, setCancelBusy] = useState(false);
   const onFinishedRef = useRef(onFinished);
-  onFinishedRef.current = onFinished;
+  const accountRef = useRef(accountName);
   const knownDoneRef = useRef(0);
+  onFinishedRef.current = onFinished;
+  accountRef.current = accountName;
 
-  // 切换账户时读一次当前批次（可能上一次还没跑完）。
   useEffect(() => {
     let alive = true;
     setBatch(null);
+    setBusy(false);
+    setCancelBusy(false);
     knownDoneRef.current = 0;
     if (!accountName) return;
     void api.chat.reasoningBatch(accountName).then((state) => {
@@ -71,97 +90,165 @@ export function ReasoningBatchControl({
     };
   }, [accountName]);
 
-  // 批次未结束时每 2 秒轮询；有新结果就通知宿主刷新能力。
+  useEffect(() => {
+    if (!batch || batch.done <= knownDoneRef.current) return;
+    knownDoneRef.current = batch.done;
+    onFinishedRef.current?.();
+  }, [batch?.done]);
+
   useEffect(() => {
     if (!accountName || !batch || batch.finished) return;
-    const timer = window.setInterval(() => {
-      void api.chat.reasoningBatch(accountName).then((state) => {
+    let alive = true;
+    let timer = 0;
+    const poll = async () => {
+      try {
+        const state = await api.chat.reasoningBatch(accountName);
+        if (!alive) return;
         setBatch(state);
-        if (state.done > knownDoneRef.current) {
-          knownDoneRef.current = state.done;
-          onFinishedRef.current?.();
+        if (!state.finished) {
+          timer = window.setTimeout(() => void poll(), state.cancelled ? 300 : 1500);
         }
-        if (state.finished) onFinishedRef.current?.();
-      }).catch(() => {
-        // 面板重启后批次消失（404）；下一轮轮询会停，这里不弹错。
-      });
-    }, 2000);
-    return () => window.clearInterval(timer);
-  }, [accountName, batch?.finished]);
+      } catch {
+        if (alive) setBatch(null);
+      }
+    };
+    timer = window.setTimeout(() => void poll(), batch.cancelled ? 300 : 1500);
+    return () => {
+      alive = false;
+      window.clearTimeout(timer);
+    };
+  }, [accountName, batch?.finished, batch?.cancelled]);
 
   const start = async () => {
     if (!accountName) return;
+    const target = accountName;
     setBusy(true);
     try {
-      const state = await api.chat.startReasoningBatch(accountName);
+      const state = await api.chat.startReasoningBatch(target);
+      if (accountRef.current !== target) return;
       knownDoneRef.current = 0;
       setBatch(state);
       if (state.total === 0) {
-        toast("info", "当前源没有可探测的聊天模型（已跳过图像/语音/视频/向量模型）");
+        toast("info", "当前来源没有可探测的聊天模型");
       } else {
-        toast("info", `开始探测 ${state.total} 个模型的思考档位，每完成一个就写入统一声明`);
+        toast("info", `已开始探测 ${state.total} 个模型，识别成功后自动保存`);
       }
     } catch (error) {
-      toast("error", `批量探测失败：${errMsg(error)}`);
+      if (accountRef.current !== target) return;
+      if (error instanceof ApiError && error.status === 409) {
+        try {
+          const current = await api.chat.reasoningBatch(target);
+          if (accountRef.current === target) {
+            setBatch(current);
+            toast("info", "该来源已有探测任务，已同步当前进度");
+          }
+          return;
+        } catch {
+          // 任务可能刚好结束，回退到普通错误提示。
+        }
+      }
+      if (accountRef.current === target) {
+        toast("error", `无法启动探测：${errMsg(error)}`);
+      }
     } finally {
-      setBusy(false);
+      if (accountRef.current === target) setBusy(false);
     }
   };
 
   const cancel = async () => {
-    if (!accountName) return;
+    if (!accountName || cancelBusy) return;
+    const target = accountName;
+    setCancelBusy(true);
     try {
-      await api.chat.cancelReasoningBatch(accountName);
-      setBatch((current) => current ? { ...current, cancelled: true } : current);
+      const response = await api.chat.cancelReasoningBatch(target);
+      if (accountRef.current !== target) return;
+      setBatch(response.batch);
+      toast("info", response.batch?.finished ? "探测已取消，已完成的结果已保留" : "正在取消探测，已完成的结果会保留");
     } catch (error) {
-      toast("error", `取消失败：${errMsg(error)}`);
+      if (accountRef.current === target) {
+        toast("error", `取消失败：${errMsg(error)}`);
+      }
+    } finally {
+      if (accountRef.current === target) setCancelBusy(false);
     }
   };
 
   const running = batch !== null && !batch.finished;
-  const probed = batch?.results.filter((item) => item.verdict === "probed").length ?? 0;
-  const unsupported = batch?.results.filter((item) => item.verdict === "unsupported").length ?? 0;
-  const errors = batch?.results.filter((item) => item.verdict === "error").length ?? 0;
+  const results = batch?.results.filter((item) => item.model) ?? [];
+  const probed = results.filter((item) => item.verdict === "probed").length;
+  const unsupported = results.filter((item) => item.verdict === "unsupported").length;
+  const skipped = results.filter((item) => item.verdict === "skipped").length;
+  const errors = results.filter((item) => item.verdict === "error").length;
+  const status = busy
+    ? "正在创建探测任务…"
+    : batch?.finished
+      ? batch.cancelled ? "已取消，保留已完成的结果" : "本轮探测完成"
+      : batch?.cancelled
+        ? "正在停止请求并保留已完成的结果…"
+        : "正在探测，最多同时测试 3 个模型";
 
   return (
-    <div className="chat-vision-test">
-      <div className="chat-vision-test-head">
-        <span>思考档位 · 一键探测全部模型</span>
-        <span className="spacer" />
+    <section className="reasoning-probe-card" aria-label="思考参数实测">
+      <div className="reasoning-probe-head">
+        <div className="reasoning-probe-heading">
+          <div className="reasoning-probe-title">思考参数实测</div>
+          <p className="reasoning-probe-desc">
+            发送少量最小请求，验证各模型实际接受的思考参数与档位。识别成功后自动保存，聊天与应急 Agent 共用；未识别或失败不会覆盖现有设置。
+          </p>
+        </div>
         {running ? (
-          <button className="btn btn-outline" onClick={() => void cancel()}>取消</button>
+          <button
+            className="btn btn-outline reasoning-probe-action"
+            disabled={cancelBusy || batch?.cancelled}
+            onClick={() => void cancel()}
+          >
+            <CloseIcon size={14} />
+            {batch?.cancelled ? "正在停止…" : cancelBusy ? "取消中…" : "取消探测"}
+          </button>
         ) : (
-          <button className="btn btn-outline" disabled={busy || !accountName} onClick={() => void start()}>
-            {busy ? "启动中…" : "一键探测当前源"}
+          <button className="btn btn-outline reasoning-probe-action" disabled={busy || !accountName} onClick={() => void start()}>
+            <RefreshIcon size={14} />
+            {busy ? "正在启动…" : batch ? "重新探测当前源" : "探测当前源"}
           </button>
         )}
       </div>
-      <div className="hint">
-        对当前源的所有聊天模型逐个发最小请求，确认每个模型真实接受的思考字段与档位，
-        结论写入统一档位声明（聊天与应急 Agent 共用）。会自动跳过图像、语音、视频、
-        向量等非聊天模型；每个模型消耗几次很小的请求。
-      </div>
+      <div className="reasoning-probe-note">非聊天模型会自动跳过，最多同时测试 3 个模型；探测会产生少量 API 调用费用。</div>
+
       {batch && (
-        <div className="chat-vision-answer">
-          <div>
-            {batch.finished
-              ? (batch.cancelled
-                ? `已取消 · ${batch.done}/${batch.total}`
-                : `完成 · ${batch.done}/${batch.total} · 测出 ${probed} 个方言 · 不支持 ${unsupported} · 失败 ${errors}`)
-              : `进行中 · ${batch.done}/${batch.total}（已测出 ${probed}）`}
+        <div className={`reasoning-probe-status${batch.cancelled ? " cancelled" : ""}`} aria-live="polite">
+          <div className="reasoning-probe-status-head">
+            <span>{status}</span>
+            <strong>{batch.done} / {batch.total}</strong>
           </div>
-          {batch.results.filter((item) => item.model).map((item) => (
-            <div key={item.model}>
-              {item.model}：
-              {item.verdict === "probed"
-                ? `${reasoningDialectLabel(item.dialect)}${item.efforts?.length ? ` · 档位 ${item.efforts.join("/")}` : ""}${item.canDisable ? " · 可关闭" : " · 不可关闭"}`
-                : item.verdict === "unsupported"
-                  ? `未测出可用方言${item.error ? `（${item.error}）` : ""}`
-                  : `失败${item.error ? `：${item.error}` : ""}`}
+          <ProgressBar fraction={batch.total > 0 ? batch.done / batch.total : 1} />
+          {batch.total === 0 ? (
+            <div className="reasoning-probe-empty">当前来源没有可探测的聊天模型。</div>
+          ) : (
+            <div className="reasoning-probe-stats">
+              <span className="probed">已识别 <strong>{probed}</strong></span>
+              <span>未识别 <strong>{unsupported}</strong></span>
+              <span className="skipped">无需探测 <strong>{skipped}</strong></span>
+              <span className="error">失败 <strong>{errors}</strong></span>
             </div>
-          ))}
+          )}
+          {results.length > 0 && (
+            <details className="reasoning-probe-details">
+              <summary>查看各模型结果 <span>{results.length}</span></summary>
+              <div className="reasoning-probe-results">
+                {results.map((item) => (
+                  <div className={`reasoning-probe-result ${item.verdict}`} key={item.model}>
+                    <div className="reasoning-probe-result-head">
+                      <span className="reasoning-probe-model" title={item.model}>{item.model}</span>
+                      <span className={`reasoning-probe-verdict ${item.verdict}`}>{verdictLabel(item.verdict)}</span>
+                    </div>
+                    <div className="reasoning-probe-result-detail">{resultDetail(item)}</div>
+                  </div>
+                ))}
+              </div>
+            </details>
+          )}
         </div>
       )}
-    </div>
+    </section>
   );
 }

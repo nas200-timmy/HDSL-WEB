@@ -1241,15 +1241,14 @@ function CapabilityDialog({
       </div>
       <div className="chat-vision-test">
         <div className="chat-vision-test-head">
-          <span>思考档位探测</span>
+          <span>思考参数实测</span>
           <span className="spacer" />
           <button className="btn btn-outline" disabled={reasoningBusy || busy} onClick={() => void probeReasoning()}>
-            {reasoningBusy ? "探测中…" : "探测思考参数"}
+            {reasoningBusy ? "正在探测…" : "测试当前模型"}
           </button>
         </div>
         <div className="hint">
-          依次发送几个最小请求，确认这个端点/模型真正接受哪种思考字段（百炼 enable_thinking+thinking_budget、reasoning_effort、enable_thinking、thinking.type），
-          以及支持哪些档位、能否关闭思考。测出的结论会写入统一档位声明（聊天与 Rescue 共用），压过按模型名和目录的推断。
+          通过少量真实请求验证思考开关、强度和关闭方式。只有结果明确时才保存，并作为聊天与应急 Agent 的共同设置。
         </div>
         <div className="chat-capability-source">
           当前档位声明：{dialectLabel(caps.reasoningMode?.dialect)} · {caps.reasoningMode?.kind ?? "none"}
@@ -1258,21 +1257,30 @@ function CapabilityDialog({
           {caps.reasoningMode?.source ? ` · 来源：${capabilitySourceLabel(caps.reasoningMode.source)}` : ""}
         </div>
         {reasoningTest && (
-          <div className={`chat-vision-result ${reasoningTest.verdict === "probed" ? "supported" : reasoningTest.verdict === "unsupported" ? "unsupported" : "uncertain"}`}>
+          <div className={`chat-vision-result ${reasoningTest.verdict === "probed" ? "supported" : reasoningTest.verdict === "error" ? "unsupported" : "uncertain"}`}>
             <div>
               <span>
                 {reasoningTest.verdict === "probed"
-                  ? `探测成功：${dialectLabel(reasoningTest.dialect)}${reasoningTest.efforts.length ? ` · 档位 ${reasoningTest.efforts.join("/")}` : ""}${reasoningTest.canDisable ? " · 可关闭" : " · 不可关闭"} · 已写入档位声明`
-                  : `未测出可用方言${reasoningTest.error ? `：${reasoningTest.error}` : ""}（没写库，保持现有声明）`}
+                  ? `已识别：${dialectLabel(reasoningTest.dialect)}${reasoningTest.efforts?.length ? ` · 档位 ${reasoningTest.efforts.join("/")}` : ""}${reasoningTest.canDisable ? " · 可关闭思考" : " · 不可关闭思考"} · 已保存`
+                  : reasoningTest.verdict === "skipped"
+                    ? "该协议使用固定思考参数，无需探测；现有设置未修改。"
+                    : reasoningTest.verdict === "error"
+                      ? `探测失败${reasoningTest.error ? `：${reasoningTest.error}` : ""}；现有设置未修改。`
+                      : `未识别到可验证的思考参数${reasoningTest.error ? `：${reasoningTest.error}` : ""}；已保留现有设置。`}
               </span>
             </div>
-            <div className="chat-vision-answer">
-              {reasoningTest.trials.map((trial) => (
-                <div key={trial.label}>
-                  {trial.label}：{trial.accepted ? (trial.reasoned ? `产出思考 ${trial.reasoningChars} 字` : "接受但无思考") : `失败${trial.status ? ` HTTP ${trial.status}` : ""}${trial.error ? ` · ${trial.error}` : ""}`}
+            {reasoningTest.trials?.length ? (
+              <details className="reasoning-probe-details">
+                <summary>查看本次请求记录 <span>{reasoningTest.trials.length}</span></summary>
+                <div className="chat-vision-answer">
+                  {reasoningTest.trials.map((trial) => (
+                    <div key={trial.label}>
+                      {trial.label}：{trial.accepted ? (trial.reasoned ? `产出思考 ${trial.reasoningChars} 字` : "接受但无思考") : `失败${trial.status ? ` HTTP ${trial.status}` : ""}${trial.error ? ` · ${trial.error}` : ""}`}
+                    </div>
+                  ))}
                 </div>
-              ))}
-            </div>
+              </details>
+            ) : null}
           </div>
         )}
       </div>

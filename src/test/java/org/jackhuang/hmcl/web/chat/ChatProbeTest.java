@@ -30,11 +30,15 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /// 识图/对话测试要真的走一遍协议：假端点会说明 SSE、4xx 与「答非所问」分别该归成什么。
@@ -410,6 +414,136 @@ class ChatProbeTest {
                     state.getAsJsonArray("results").get(0).getAsJsonObject().get("verdict").getAsString());
             assertNotNull(store.capability("probe-account", "qwen4-35b-a3b"));
         } finally {
+            server.stop(0);
+            store.close();
+        }
+    }
+
+    @Test
+    void fixedThinkingProtocolIsSkippedWithoutBreakingResultShape() throws Exception {
+        Path data = Files.createTempDirectory("hdsl-reasoning-fixed-protocol");
+        ChatStore store = new ChatStore(data);
+        try {
+            ChatProbeService probes = new ChatProbeService(store, data);
+            ChatEndpoints.Profile profile = new ChatEndpoints.Profile(
+                    "fixed-account", ChatEndpoints.ANTHROPIC_MESSAGES, "http://127.0.0.1:1",
+                    "/models", "/messages", "bearer", Map.of(),
+                    List.of("fixed-model"), null, null);
+
+            JsonObject result = probes.reasoningTest(profile, "fixed-model");
+            assertEquals("skipped", result.get("verdict").getAsString());
+            assertFalse(result.get("saved").getAsBoolean());
+            assertEquals(0, result.getAsJsonArray("efforts").size());
+            assertEquals(0, result.getAsJsonArray("trials").size());
+            assertTrue(store.capability("fixed-account", "fixed-model") == null);
+        } finally {
+            store.close();
+        }
+    }
+
+    @Test
+    void baselineFailureIsAnErrorAndStopsTheProbe() throws Exception {
+        AtomicInteger calls = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/chat/completions", exchange -> {
+            readJson(exchange);
+            calls.incrementAndGet();
+            writeError(exchange, 401, "invalid api key");
+        });
+        server.start();
+        Path data = Files.createTempDirectory("hdsl-reasoning-baseline-error");
+        ChatStore store = new ChatStore(data);
+        try {
+            ChatProbeService probes = new ChatProbeService(store, data);
+            ChatEndpoints.Profile profile = new ChatEndpoints.Profile(
+                    "error-account", ChatEndpoints.OPENAI_COMPLETIONS,
+                    "http://127.0.0.1:" + server.getAddress().getPort() + "/v1",
+                    "/models", "/chat/completions", "bearer", Map.of(),
+                    List.of("error-model"), null, null);
+
+            JsonObject result = probes.reasoningTest(profile, "error-model");
+            assertEquals("error", result.get("verdict").getAsString());
+            assertTrue(result.get("error").getAsString().contains("invalid api key"));
+            assertEquals(1, calls.get());
+            assertEquals(1, result.getAsJsonArray("trials").size());
+        } finally {
+            server.stop(0);
+            store.close();
+        }
+    }
+
+    @Test
+    void allRejectedRequestsAreReportedAsErrorInsteadOfUnsupported() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/chat/completions", exchange -> {
+            readJson(exchange);
+            writeError(exchange, 400, "reasoning_effort is required");
+        });
+        server.start();
+        Path data = Files.createTempDirectory("hdsl-reasoning-all-rejected");
+        ChatStore store = new ChatStore(data);
+        try {
+            ChatProbeService probes = new ChatProbeService(store, data);
+            ChatEndpoints.Profile profile = new ChatEndpoints.Profile(
+                    "rejected-account", ChatEndpoints.OPENAI_COMPLETIONS,
+                    "http://127.0.0.1:" + server.getAddress().getPort() + "/v1",
+                    "/models", "/chat/completions", "bearer", Map.of(),
+                    List.of("rejected-model"), null, null);
+
+            JsonObject result = probes.reasoningTest(profile, "rejected-model");
+            assertEquals("error", result.get("verdict").getAsString(), result.toString());
+            assertTrue(result.get("error").getAsString().contains("reasoning_effort"));
+            assertFalse(result.get("saved").getAsBoolean());
+            assertTrue(store.capability("rejected-account", "rejected-model") == null);
+        } finally {
+            server.stop(0);
+            store.close();
+        }
+    }
+
+    @Test
+    void batchRejectsConcurrentStartsAndCancelsActiveRequests() throws Exception {
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/chat/completions", exchange -> {
+            readJson(exchange);
+            entered.countDown();
+            try {
+                release.await(30, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            writeSse(exchange, "{\"content\":\"4,3\"}");
+        });
+        server.start();
+        Path data = Files.createTempDirectory("hdsl-reasoning-batch-cancel");
+        ChatStore store = new ChatStore(data);
+        try {
+            ChatProbeService probes = new ChatProbeService(store, data);
+            ChatEndpoints.Profile profile = new ChatEndpoints.Profile(
+                    "cancel-account", ChatEndpoints.OPENAI_COMPLETIONS,
+                    "http://127.0.0.1:" + server.getAddress().getPort() + "/v1",
+                    "/models", "/chat/completions", "bearer", Map.of(),
+                    List.of("cancel-model"), null, null);
+
+            ChatProbeService.Batch batch = probes.startBatch(profile, List.of("cancel-model"));
+            assertTrue(entered.await(5, TimeUnit.SECONDS));
+            ChatException conflict = assertThrows(ChatException.class,
+                    () -> probes.startBatch(profile, List.of("cancel-model")));
+            assertEquals(409, conflict.status());
+            assertTrue(batch == probes.batch("cancel-account"));
+
+            batch.cancel();
+            long deadline = System.currentTimeMillis() + 5_000;
+            while (!batch.finished() && System.currentTimeMillis() < deadline) {
+                Thread.sleep(25);
+            }
+            assertTrue(batch.finished(), "取消不应等待正在进行的 HTTP 请求超时");
+            assertTrue(batch.cancelled());
+            assertEquals(0, batch.done());
+        } finally {
+            release.countDown();
             server.stop(0);
             store.close();
         }

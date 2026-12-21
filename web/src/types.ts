@@ -1925,16 +1925,16 @@ export interface ChatReasoningTestTrial {
 
 export interface ChatReasoningTest {
   model: string;
-  verdict: "probed" | "unsupported" | "error";
-  dialect: string;
-  kind: string;
-  canDisable: boolean;
-  efforts: string[];
-  saved: boolean;
+  verdict: "probed" | "unsupported" | "skipped" | "error";
+  dialect?: string;
+  kind?: string;
+  canDisable?: boolean;
+  efforts?: string[];
+  saved?: boolean;
   /** 不带任何思考字段时模型是否也会产出思考 */
   defaultThinking?: boolean;
   error?: string;
-  trials: ChatReasoningTestTrial[];
+  trials?: ChatReasoningTestTrial[];
 }
 
 /** POST/GET /api/chat/accounts/{name}/reasoning-batch：一键批量探测的进度与结果。 */
