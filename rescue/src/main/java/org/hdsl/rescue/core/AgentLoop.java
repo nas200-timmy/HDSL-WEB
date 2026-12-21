@@ -48,6 +48,16 @@ import java.util.function.BooleanSupplier;
 public final class AgentLoop {
 
     private static final int MAX_DUPLICATE_CALLS = 2;
+    /// How many times the same file range may be re-read before the call is
+    /// refused as a duplicate. More forgiving than [MAX_DUPLICATE_CALLS]:
+    /// re-checking a file once or twice while working is normal; paging back
+    /// over ranges already read is the loop signature this catches.
+    private static final int MAX_READ_RANGE_REPEATS = 3;
+    /// After this many consecutive read-only tool calls with no successful
+    /// mutation, a system-reminder is injected telling the model to implement
+    /// or explain the blocker. Repeats every N calls, so a genuinely long
+    /// investigation is nudged, not cut off.
+    private static final int READ_ONLY_STREAK_LIMIT = 15;
     private static final int MAX_DISPLAY_RESULT = 4000;
     /// How many times a transient stream failure (connect/read error, 429, 5xx)
     /// is retried before the turn ends with an error. Only failures before any
@@ -248,6 +258,7 @@ public final class AgentLoop {
             }
             sanitizeHistory(history);
             Map<String, Integer> callCounts = new ConcurrentHashMap<>();
+            LoopGuards guards = new LoopGuards();
             while (true) {
                 // Drain user messages injected at step boundaries: never in the
                 // middle of a tool round, so assistant tool calls stay adjacent
@@ -258,6 +269,17 @@ public final class AgentLoop {
                         history.add(injected);
                         events.userMessageInjected(injected.content(), injected.images());
                     }
+                }
+                // Idle-loop nudge from the previous tool round (see LoopGuards).
+                if (guards.reminderPending) {
+                    guards.reminderPending = false;
+                    Message reminder = Message.user(
+                            "<system-reminder>\n已连续 " + guards.readOnlyStreak
+                                    + " 次只读工具调用，没有产生任何成功修改。不要继续重复读取已看过的文件"
+                                    + "或重复同一查询——信息足够就直接用 Edit/Write/Bash 实施改动；"
+                                    + "确实卡住就说明卡点，或换用带思考流的模型继续长任务。\n</system-reminder>");
+                    history.add(reminder);
+                    events.userMessageInjected(reminder.content(), null);
                 }
                 if (cancelled.getAsBoolean()) {
                     approvals.cancelAll();
@@ -431,7 +453,7 @@ public final class AgentLoop {
                             }
                             List<Future<Message>> futures = new ArrayList<>();
                             for (ToolCall call : batch) {
-                                futures.add(PARALLEL_POOL.submit(() -> executeCallQuiet(call, events, callCounts)));
+                                futures.add(PARALLEL_POOL.submit(() -> executeCallQuiet(call, events, callCounts, guards)));
                             }
                             for (int k = 0; k < batch.size(); k++) {
                                 ToolCall call = batch.get(k);
@@ -459,7 +481,7 @@ public final class AgentLoop {
                         }
                         ToolCall call = calls.get(i);
                         events.toolCallRequested(call);
-                        Message result = executeCall(call, events, callCounts);
+                        Message result = executeCall(call, events, callCounts, guards);
                         history.add(result);
                         answered.add(call.id());
                         i++;
@@ -535,9 +557,10 @@ public final class AgentLoop {
 
     /// Runs one call on a pool thread; an unexpected runtime failure becomes
     /// the call's tool result instead of killing the future silently.
-    private Message executeCallQuiet(ToolCall call, LoopEvents events, Map<String, Integer> callCounts) {
+    private Message executeCallQuiet(ToolCall call, LoopEvents events, Map<String, Integer> callCounts,
+                                     LoopGuards guards) {
         try {
-            return executeCall(call, events, callCounts);
+            return executeCall(call, events, callCounts, guards);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return Message.toolResult(call.id(), call.name(),
@@ -578,7 +601,8 @@ public final class AgentLoop {
         @Override public void setActiveCallId(@Nullable String callId) { this.activeCallId = callId; }
     }
 
-    private Message executeCall(ToolCall call, LoopEvents events, Map<String, Integer> callCounts)
+    private Message executeCall(ToolCall call, LoopEvents events, Map<String, Integer> callCounts,
+                                LoopGuards guards)
             throws InterruptedException {
         Tool tool = tools.find(call.name());
         if (tool == null) {
@@ -600,9 +624,26 @@ public final class AgentLoop {
             return Message.toolResult(call.id(), call.name(), body, true);
         }
 
-        String callKey = call.name() + "|" + rawArgs.trim();
+        // Semantic duplicate first: re-reading a range of a file already read
+        // (even with a different offset) is the paging-loop signature the
+        // exact call-key check cannot see. Its verdict is authoritative for
+        // Read — an unchanged re-read within the repeat budget must not be
+        // refused by the raw key check just because the arguments match.
+        boolean readRangeChecked = false;
+        if ("Read".equals(call.name())) {
+            String duplicate = guards.readRangeDuplicate(args);
+            readRangeChecked = duplicate == null;
+            if (duplicate != null) {
+                guards.observe(call.name(), args, false);
+                String body = "{\"error\":\"duplicate_read\",\"message\":\"" + jsonEscape(duplicate) + "\"}";
+                events.toolExecuted(call.id(), call.name(), body, true);
+                return Message.toolResult(call.id(), call.name(), body, true);
+            }
+        }
+        String callKey = semanticCallKey(call.name(), args, rawArgs);
         int seen = callCounts.merge(callKey, 1, Integer::sum);
-        if (seen > MAX_DUPLICATE_CALLS) {
+        if (seen > MAX_DUPLICATE_CALLS && !readRangeChecked) {
+            guards.observe(call.name(), args, false);
             String body = "{\"error\":\"duplicate_call\",\"message\":"
                     + "\"同样的调用已重复多次，换个思路或直接问用户。\"}";
             events.toolExecuted(call.id(), call.name(), body, true);
@@ -742,15 +783,183 @@ public final class AgentLoop {
         try {
             callContext.setActiveCallId(call.id());
             String output = tool.execute(args, callContext);
+            // A successful Read pins the fingerprint it actually saw: the
+            // range guard compares against this, not against whatever the
+            // host happens to have recorded (or not recorded).
+            if ("Read".equals(call.name())) {
+                guards.pinReadStamp(args, callContext);
+            }
+            guards.observe(call.name(), args, true);
             events.toolExecuted(call.id(), call.name(), abbreviate(output), false);
             return Message.toolResult(call.id(), call.name(), output, false);
         } catch (Exception e) {
+            guards.observe(call.name(), args, false);
             String message = e.getMessage() == null ? String.valueOf(e) : e.getMessage();
             String body = "{\"error\":\"tool_failed\",\"message\":\"" + jsonEscape(message) + "\"}";
             events.toolExecuted(call.id(), call.name(), body, true);
             return Message.toolResult(call.id(), call.name(), body, true);
         } finally {
             callContext.setActiveCallId(null);
+        }
+    }
+
+    /// The duplicate-detection key of a call. Most tools key on the exact
+    /// arguments; two get a semantic key so a model cannot dodge the check by
+    /// changing cosmetic details:
+    ///
+    /// - Read: path + offset + limit only (an extra `purpose` string is noise);
+    ///   overlapping re-reads are caught separately by [LoopGuards].
+    /// - Bash: the command with echo/print banner segments stripped, so the
+    ///   same query wrapped in a differently-worded `echo "…"` still collides.
+    private static String semanticCallKey(String name, JsonObject args, String rawArgs) {
+        if ("Read".equals(name)) {
+            String path = stringArgOf(args, "path");
+            if (path != null && !path.isBlank()) {
+                return "Read|" + path.trim() + "|" + intArgOf(args, "offset", 1)
+                        + "|" + intArgOf(args, "limit", 400);
+            }
+        }
+        if ("Bash".equals(name)) {
+            String command = stringArgOf(args, "command");
+            if (command != null && !command.isBlank()) {
+                String core = stripEchoSegments(command);
+                if (!core.isBlank()) {
+                    return "Bash|" + core;
+                }
+            }
+        }
+        return name + "|" + rawArgs.trim();
+    }
+
+    private static @Nullable String stringArgOf(JsonObject args, String key) {
+        if (!args.has(key) || !args.get(key).isJsonPrimitive()
+                || !args.get(key).getAsJsonPrimitive().isString()) {
+            return null;
+        }
+        return args.get(key).getAsString();
+    }
+
+    private static int intArgOf(JsonObject args, String key, int fallback) {
+        try {
+            if (!args.has(key) || !args.get(key).isJsonPrimitive()
+                    || !args.get(key).getAsJsonPrimitive().isNumber()) {
+                return fallback;
+            }
+            return args.get(key).getAsInt();
+        } catch (RuntimeException e) {
+            return fallback;
+        }
+    }
+
+    /// Drops `echo …` / `printf …` segments (up to the next `;`, `&&`, `||` or
+    /// newline) and collapses whitespace, so commands that differ only in
+    /// their printed banner compare equal. Quoted separators inside the echo
+    /// text may cut the segment early — the remainder still contains the
+    /// banner text, which at worst makes the key more specific, never less.
+    static String stripEchoSegments(String command) {
+        String stripped = command.replaceAll(
+                "(?m)(^|[;&|]\\s*|&&\\s*|\\|\\|\\s*)(echo|printf)\\b[^;\\n]*", "$1");
+        return stripped.replaceAll("\\s+", " ").trim();
+    }
+
+    /// Per-turn loop guards: semantic read-range tracking and the read-only
+    /// streak. One instance per runTurn, shared by the serial path and the
+    /// parallel pool workers, so every mutable member is synchronized or
+    /// atomic.
+    private final class LoopGuards {
+        /// file path → (fingerprint at last read, merged line ranges read).
+        private final Map<String, ReadTrack> reads = new HashMap<>();
+        private final java.util.concurrent.atomic.AtomicInteger readOnlyStreak =
+                new java.util.concurrent.atomic.AtomicInteger();
+        volatile boolean reminderPending;
+
+        private record ReadTrack(@Nullable FileStamp stamp, List<int[]> ranges) {
+        }
+
+        /// Returns a refusal message when this Read re-covers ranges already
+        /// read too many times while the file is unchanged; otherwise records
+        /// the requested range and returns null. A file whose on-disk
+        /// fingerprint changed since the last read starts fresh — re-reading
+        /// after an edit is legitimate.
+        synchronized @Nullable String readRangeDuplicate(JsonObject args) {
+            String raw = stringArgOf(args, "path");
+            if (raw == null || raw.isBlank()) {
+                return null;
+            }
+            Path file;
+            try {
+                file = context.resolve(raw);
+            } catch (Exception e) {
+                return null; // the tool itself will report the bad path
+            }
+            FileStamp current;
+            try {
+                current = FileGuard.stamp(file);
+            } catch (Exception e) {
+                return null; // unreadable/missing: the tool itself will report it
+            }
+            int offset = Math.max(1, intArgOf(args, "offset", 1));
+            int limit = Math.max(1, Math.min(2000, intArgOf(args, "limit", 400)));
+            int from = offset;
+            int to = offset + limit - 1;
+            ReadTrack track = reads.get(file.toString());
+            if (track == null || !current.equals(track.stamp())) {
+                List<int[]> ranges = new ArrayList<>();
+                ranges.add(new int[]{from, to});
+                reads.put(file.toString(), new ReadTrack(current, ranges));
+                return null;
+            }
+            int maxOverlap = 0;
+            for (int[] range : track.ranges()) {
+                if (range[0] <= to && from <= range[1]) {
+                    maxOverlap++;
+                }
+            }
+            if (maxOverlap >= MAX_READ_RANGE_REPEATS) {
+                return "该文件的这一区间本轮已重复读取多次（offset=" + offset + " limit=" + limit
+                        + "）。已读内容就在上文，不要翻页重读；直接基于已有信息实施改动或说明卡点。";
+            }
+            track.ranges().add(new int[]{from, to});
+            return null;
+        }
+
+        /// Pins the fingerprint of a file just read successfully, so the next
+        /// Read of the same unchanged file is compared against what the model
+        /// actually saw (independent of whether the host records file states).
+        synchronized void pinReadStamp(JsonObject args, ToolContext callContext) {
+            String raw = stringArgOf(args, "path");
+            if (raw == null || raw.isBlank()) {
+                return;
+            }
+            try {
+                Path file = context.resolve(raw);
+                FileStamp stamp = callContext.fileState(file);
+                if (stamp == null) {
+                    stamp = FileGuard.stamp(file);
+                }
+                ReadTrack track = reads.get(file.toString());
+                List<int[]> ranges = track == null ? new ArrayList<>() : track.ranges();
+                reads.put(file.toString(), new ReadTrack(stamp, ranges));
+            } catch (Exception ignored) {
+                // Best effort: without a stamp the next read simply starts fresh.
+            }
+        }
+
+        /// Tracks progress after a call was handled: a successful mutation
+        /// resets the read-only streak; anything else (read-only calls,
+        /// failed mutations, duplicate refusals) grows it — a loop is a loop
+        /// whether or not the calls execute. Every [READ_ONLY_STREAK_LIMIT]
+        /// calls a reminder is queued for the next step boundary.
+        void observe(String name, JsonObject args, boolean success) {
+            Tool tool = tools.find(name);
+            boolean mutating = tool != null && PermissionGate.isMutatingCall(tool, args);
+            if (mutating && success) {
+                readOnlyStreak.set(0);
+                return;
+            }
+            if (readOnlyStreak.incrementAndGet() % READ_ONLY_STREAK_LIMIT == 0) {
+                reminderPending = true;
+            }
         }
     }
 

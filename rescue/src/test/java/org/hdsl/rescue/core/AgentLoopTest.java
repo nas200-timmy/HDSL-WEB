@@ -365,7 +365,14 @@ class AgentLoopTest {
                 .runTurn(history, conn(), new RecordingEvents(), client);
         assertEquals("stop", stop);
         assertEquals(46, calls.get());
-        assertEquals(1 + 45 * 2 + 1, history.size());
+        // The turn is never cut off; the only extra messages are the idle-loop
+        // nudges (one per 15 read-only calls, so three across 45 calls).
+        long reminders = history.stream()
+                .filter(m -> m.role() == Message.Role.USER)
+                .filter(m -> m.content() != null && m.content().contains("<system-reminder>"))
+                .count();
+        assertEquals(3, reminders);
+        assertEquals(1 + 45 * 2 + 1 + 3, history.size());
     }
 
     @Test
@@ -945,5 +952,135 @@ class AgentLoopTest {
         assertEquals("ap-parent", broker.pendingApproval().approvalId());
         assertTrue(broker.resolve("ap-parent", ApprovalBroker.Answer.once()));
         assertEquals(Approval.Choice.ONCE, future.join().choice());
+    }
+
+    /// The paging-loop signature: the model re-reads overlapping ranges of an
+    /// unchanged file with a different offset each time, so the exact call-key
+    /// check never fires. The semantic range guard must refuse the fourth
+    /// overlapping read while disjoint paging stays free.
+    @Test
+    void reReadingTheSameRangeWithNewOffsetsIsRefused() throws IOException {
+        StringBuilder big = new StringBuilder();
+        for (int i = 1; i <= 500; i++) {
+            big.append("line ").append(i).append('\n');
+        }
+        Files.writeString(workspace.resolve("big.txt"), big.toString());
+        FakeClient client = new FakeClient();
+        int[] offsets = {1, 11, 21, 31, 401};
+        for (int i = 0; i < offsets.length; i++) {
+            client.script.add(List.of(new ToolCall("c" + i, "Read",
+                    "{\"path\":\"big.txt\",\"offset\":" + offsets[i] + ",\"limit\":100}")));
+        }
+        client.script.add(List.of());
+        List<Message> history = new ArrayList<>(List.of(Message.user("读大文件")));
+        loop(PermissionMode.YOLO, new ApprovalBroker())
+                .runTurn(history, conn(), new RecordingEvents(), client);
+
+        List<Message> results = history.stream()
+                .filter(m -> m.role() == Message.Role.TOOL).toList();
+        assertEquals(5, results.size());
+        assertFalse(results.get(2).content().contains("duplicate_read"));
+        assertTrue(results.get(3).content().contains("duplicate_read"),
+                "the fourth overlapping read must be refused: " + results.get(3).content());
+        assertFalse(results.get(4).content().contains("duplicate"),
+                "a disjoint range is fresh information, not a loop");
+    }
+
+    /// After a successful edit the file's fingerprint changes, so re-reading
+    /// the same range is legitimate again — the guard must start fresh.
+    @Test
+    void reReadingAfterAnEditIsAllowedAgain() throws IOException {
+        StringBuilder big = new StringBuilder();
+        for (int i = 1; i <= 500; i++) {
+            big.append("line ").append(i).append('\n');
+        }
+        Files.writeString(workspace.resolve("big.txt"), big.toString());
+        FakeClient client = new FakeClient();
+        for (int i = 0; i < 3; i++) {
+            client.script.add(List.of(new ToolCall("r" + i, "Read",
+                    "{\"path\":\"big.txt\",\"offset\":1,\"limit\":100}")));
+        }
+        client.script.add(List.of(new ToolCall("w1", "Write",
+                "{\"path\":\"big.txt\",\"content\":\"rewritten\"}")));
+        client.script.add(List.of(new ToolCall("r3", "Read",
+                "{\"path\":\"big.txt\",\"offset\":1,\"limit\":100}")));
+        client.script.add(List.of());
+        List<Message> history = new ArrayList<>(List.of(Message.user("改完再读")));
+        loop(PermissionMode.YOLO, new ApprovalBroker())
+                .runTurn(history, conn(), new RecordingEvents(), client);
+
+        List<Message> results = history.stream()
+                .filter(m -> m.role() == Message.Role.TOOL).toList();
+        assertEquals(5, results.size());
+        assertTrue(results.stream().noneMatch(m -> m.content().contains("duplicate")),
+                "three identical reads are within the repeat budget, and the edit resets the ranges");
+        assertTrue(results.get(4).content().contains("rewritten"));
+    }
+
+    /// The echo-banner dodge: the same read-only command wrapped in a
+    /// differently-worded `echo "step N"` still counts as the same call.
+    @Test
+    void bashCommandsDifferingOnlyInEchoBannersAreDuplicates() {
+        ToolRegistry registry = new ToolRegistry().register(new Tool() {
+            @Override public String name() { return "Bash"; }
+            @Override public String description() { return "stub shell"; }
+            @Override public JsonObject parametersSchema() { return new JsonObject(); }
+            @Override public boolean mutates() { return true; }
+            @Override public String execute(JsonObject args, ToolContext ctx) { return "ok"; }
+        });
+        FakeClient client = new FakeClient();
+        for (int i = 0; i < 3; i++) {
+            client.script.add(List.of(new ToolCall("c" + i, "Bash",
+                    "{\"command\":\"echo step-" + i + "; ls -la /data\"}")));
+        }
+        client.script.add(List.of());
+        ToolContext ctx = new DefaultToolContext(workspace, () -> false);
+        PermissionGate gate = new PermissionGate(PermissionMode.YOLO, Set.of(), null, 0);
+        List<Message> history = new ArrayList<>(List.of(Message.user("查目录")));
+        new AgentLoop(registry, ctx, gate, new ApprovalBroker(), () -> false)
+                .runTurn(history, conn(), new RecordingEvents(), client);
+
+        long duplicate = history.stream()
+                .filter(m -> m.role() == Message.Role.TOOL)
+                .filter(m -> m.content() != null && m.content().contains("duplicate_call"))
+                .count();
+        assertEquals(1, duplicate, "the third banner-only variant must be refused");
+    }
+
+    /// Fifteen consecutive read-only calls with no mutation inject exactly one
+    /// system-reminder at the next step boundary; a successful write resets
+    /// the streak so normal investigate-then-edit work is never nudged.
+    @Test
+    void aReadOnlyStreakInjectsAReminderAndAWritingTurnStaysQuiet() throws IOException {
+        Files.writeString(workspace.resolve("note.txt"), "内容");
+        FakeClient client = new FakeClient();
+        for (int i = 0; i < 15; i++) {
+            client.script.add(List.of(new ToolCall("g" + i, "Glob", "{\"pattern\":\"*.txt\"}")));
+        }
+        client.script.add(List.of());
+        RecordingEvents events = new RecordingEvents();
+        List<Message> history = new ArrayList<>(List.of(Message.user("一直只读")));
+        loop(PermissionMode.YOLO, new ApprovalBroker()).runTurn(history, conn(), events, client);
+
+        List<Message> reminders = history.stream()
+                .filter(m -> m.role() == Message.Role.USER)
+                .filter(m -> m.content() != null && m.content().contains("<system-reminder>"))
+                .toList();
+        assertEquals(1, reminders.size(), "one nudge after 15 read-only calls");
+        assertTrue(reminders.get(0).content().contains("15"));
+
+        FakeClient writer = new FakeClient();
+        for (int i = 0; i < 14; i++) {
+            writer.script.add(List.of(new ToolCall("h" + i, "Glob", "{\"pattern\":\"*.txt\"}")));
+        }
+        writer.script.add(List.of(new ToolCall("w1", "Write",
+                "{\"path\":\"out.txt\",\"content\":\"done\"}")));
+        writer.script.add(List.of());
+        List<Message> history2 = new ArrayList<>(List.of(Message.user("查完就写")));
+        loop(PermissionMode.YOLO, new ApprovalBroker())
+                .runTurn(history2, conn(), new RecordingEvents(), writer);
+        assertTrue(history2.stream().noneMatch(m -> m.role() == Message.Role.USER
+                        && m.content() != null && m.content().contains("<system-reminder>")),
+                "a productive turn must not be nudged");
     }
 }
