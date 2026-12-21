@@ -55,7 +55,7 @@ public final class ReasoningParams {
         String normalized = level.trim().toLowerCase(Locale.ROOT);
         boolean off = "off".equals(normalized) || "none".equals(normalized);
         boolean canDisable = mode == null || mode.canDisable();
-        String family = vendorFamily(base);
+        String family = vendorFamily(base, model);
 
         // DashScope / Qwen (compatible-mode extension fields)
         if ("dashscope".equals(family)) {
@@ -64,10 +64,21 @@ public final class ReasoningParams {
                     return;
                 }
                 body.addProperty("enable_thinking", false);
+                // Same additive pairing as below: a generic relay may also
+                // expect the standard field when the declaration knows `none`.
+                if ("generic".equals(hostFamily(base)) && allowsEffort(mode, "none")) {
+                    body.addProperty("reasoning_effort", "none");
+                }
                 return;
             }
             body.addProperty("enable_thinking", true);
             body.addProperty("thinking_budget", budgetFor(normalized, mode));
+            // A Qwen model behind a generic relay also carries
+            // `reasoning_effort`: same additive pairing the generic branch
+            // applies, for relays that map effort but drop the extensions.
+            if ("generic".equals(hostFamily(base))) {
+                body.addProperty("reasoning_effort", mapEffort(mode, normalized));
+            }
             return;
         }
         // Zhipu GLM-4.5+ OpenAI-compatible endpoint
@@ -166,9 +177,32 @@ public final class ReasoningParams {
                 && (connection.reasoningMode() == null || connection.reasoningMode().usable());
     }
 
-    /// Which vendor's syntax the endpoint speaks, from the base URL only —
+    /// Which vendor's syntax this model speaks. The model name comes first:
+    /// one relay (e.g. an aliyuncs TokenPlan endpoint) serves several vendors'
+    /// models through a single URL, so the host name only tells who runs the
+    /// relay, not whose request dialect the model expects. A `deepseek-*`
+    /// model served through an `aliyuncs` URL must still get DeepSeek's
+    /// `reasoning_effort`, not DashScope's `enable_thinking` (which the
+    /// relay's deepseek channel ignores — thinking stays silently off).
+    /// When the model name declares nothing, fall back to the base URL:
     /// anything else is the generic `reasoning_effort` form.
-    static String vendorFamily(@Nullable String base) {
+    static String vendorFamily(@Nullable String base, @Nullable String model) {
+        String id = model == null ? "" : model.toLowerCase(Locale.ROOT);
+        if (id.contains("deepseek")) {
+            return "deepseek";
+        }
+        if (id.contains("qwen") || id.contains("qwq") || id.contains("qvq")) {
+            return "dashscope";
+        }
+        if (id.contains("glm")) {
+            return "zhipu";
+        }
+        return hostFamily(base);
+    }
+
+    /// The vendor dialect the base URL speaks, for models whose names declare
+    /// nothing. Anything else is the generic `reasoning_effort` form.
+    static String hostFamily(@Nullable String base) {
         String value = base == null ? "" : base.toLowerCase(Locale.ROOT);
         if (value.contains("dashscope") || value.contains("aliyuncs")) {
             return "dashscope";

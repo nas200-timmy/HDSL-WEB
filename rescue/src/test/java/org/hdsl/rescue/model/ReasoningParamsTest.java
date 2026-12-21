@@ -158,6 +158,43 @@ class ReasoningParamsTest {
         assertFalse(off.get("enable_thinking").getAsBoolean());
     }
 
+    /// The model name beats the host name: one relay serves several vendors'
+    /// models through a single URL. A deepseek model on an aliyuncs relay must
+    /// still get DeepSeek's `reasoning_effort` — the relay's deepseek channel
+    /// ignores `enable_thinking`, leaving thinking silently off (the live
+    /// symptom: 11% thinking via relay vs 100% via the official endpoint).
+    @Test
+    void modelNameBeatsHostNameOnMultiVendorRelays() {
+        String relay = "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1";
+
+        JsonObject deepseek = body();
+        ReasoningParams.applyOpenAi(deepseek, relay, "deepseek-v4.1-flash-1017", "high", null);
+        assertEquals("high", deepseek.get("reasoning_effort").getAsString());
+        assertFalse(deepseek.has("enable_thinking"),
+                "a deepseek model must not get DashScope fields just because the relay is aliyuncs");
+        assertFalse(deepseek.has("thinking_budget"));
+
+        // …and the off level speaks the same dialect.
+        JsonObject off = body();
+        ReasoningParams.applyOpenAi(off, relay, "deepseek-v4.1-flash-1017", "off", null);
+        assertEquals("none", off.get("reasoning_effort").getAsString());
+        assertFalse(off.has("enable_thinking"));
+
+        // GLM on the same relay gets Zhipu's thinking.type, not enable_thinking.
+        JsonObject glm = body();
+        ReasoningParams.applyOpenAi(glm, relay, "glm-5.3", "high", null);
+        assertEquals("enabled", glm.getAsJsonObject("thinking").get("type").getAsString());
+        assertFalse(glm.has("enable_thinking"));
+
+        // A qwen model on the same relay keeps the DashScope fields — and the
+        // aliyuncs host adds no extra reasoning_effort alongside them.
+        JsonObject qwen = body();
+        ReasoningParams.applyOpenAi(qwen, relay, "qwen3-max", "high", null);
+        assertTrue(qwen.get("enable_thinking").getAsBoolean());
+        assertFalse(qwen.has("reasoning_effort"),
+                "the aliyuncs host speaks DashScope natively; no additive pairing there");
+    }
+
     @Test
     void aModeThatCannotUseThinkingNeverSendsAnything() {
         JsonObject b = body();
