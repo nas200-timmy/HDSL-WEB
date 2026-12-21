@@ -293,18 +293,19 @@ Node/Python/git、网络受限到连不上外网时，只要面板 JVM 还活着
   选项完全由声明决定；会话级设置，`POST /api/rescue/sessions/{id}/reasoning` 修改并持久化为一条
   `{"type":"reasoning","level":…}` 事件（`SessionStore.lastReasoningLevel` 回放），新会话可在创建请求里带
   `reasoningLevel`；切换模型保留挡位（新模型不支持时按声明忽略），压缩摘要请求用 `withoutReasoning()`
-  不带思考预算；请求参数与聊天协议同规则，**方言按模型名优先、域名兜底**（一个端点多厂商的中转
-  如百炼 TokenPlan 会同时卖 deepseek/qwen/glm，按域名猜方言会猜错）：模型名含 `deepseek` →
-  `reasoning_effort`（none/low/high/max 映射，含非官方端点）、含 `qwen*/qwq*/qvq*` → 百炼
-  `enable_thinking` + `thinking_budget`、含 `glm` → 智谱 `thinking.type`；模型名认不出再按域名
-  判（dashscope/aliyuncs → 百炼字段、bigmodel/zhipu → thinking.type、api.deepseek.com →
-  reasoning_effort、其余 `reasoning_effort`），Anthropic `thinking.budget_tokens` 并抬高 `max_tokens`。
-  **通用中转上的 Qwen**（域名非百炼/智谱）在扩展字段之外同时补发 `reasoning_effort`（关闭时
-  `enable_thinking=false` + `reasoning_effort=none`）——很多中转只认 DashScope 扩展字段、丢弃
-  `reasoning_effort`，反之亦然，双发兼容两种中转；Anthropic 协议路径同样对 Qwen 系模型下发
-  `thinking` 块（中转会翻译成扩展字段）；其它模型不受影响。此前按域名判定时，`aliyuncs` 域名上的
-  deepseek 模型会被错发 `enable_thinking`（该通道不认识、思考被静默关掉，实测思考率 11% vs
-  官方端点 100%），模型名优先后修复。OpenAI 客户端按（模型, 端点, 挡位）去重后
+  不带思考预算；请求参数与聊天协议同规则，**方言只按模型名判定、端点 URL 不参与**（一个端点
+  卖多家模型是常态：百炼同一 `aliyuncs` 域名上就有 qwen/deepseek/glm/kimi/minimax，按域名猜方言
+  会静默发错字段、思考被关掉）：模型名含 `deepseek` → `reasoning_effort`（none/low/high/max
+  映射，含非官方端点）、含 `qwen*/qwq*/qvq*` → 百炼 `enable_thinking` + `thinking_budget` 且
+  **同时补发** `reasoning_effort`（中转认哪套的都有，双发是加法兼容不是猜测；关闭时
+  `enable_thinking=false` + 声明含 none 时 `reasoning_effort=none`）、含 `glm` → 智谱
+  `thinking.type`；认不出的模型名（kimi/minimax/mimo 等）走通用 `reasoning_effort`（事实标准，
+  兼容端点要么认识要么安全忽略），Anthropic `thinking.budget_tokens` 并抬高 `max_tokens`。
+  历史教训：此前按域名判定时，`aliyuncs` 域名上的 deepseek 被错发 `enable_thinking`（该通道
+  不认识、思考静默关闭，实测 11% vs 官方端点 100%）；改成模型名优先后仍留了“域名兜底”，
+  而兜底同样会把 kimi/minimax 等认不出的模型错发通义字段——域名本就说明不了模型方言，
+  最终彻底移除域名判定。Anthropic 协议路径同样对 Qwen 系模型下发 `thinking` 块
+  （中转会翻译成扩展字段）；其它模型不受影响。OpenAI 客户端按（模型, 端点, 挡位）去重后
   在面板日志记录一次实际发出的思考字段，便于排查中转丢字段。
 - **附件（对齐聊天页）**：`POST /api/rescue/attachments`（multipart `file`）把上传存到
   `<data>/rescue/attachments`（内容寻址 `<sha256>.<ext>` + 抽取文本 `<sha256>.txt` + `index.json`），

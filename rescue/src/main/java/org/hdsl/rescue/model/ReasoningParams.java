@@ -23,16 +23,21 @@ import java.util.regex.Pattern;
 /// Turns the thinking level a user picked into each vendor's request fields.
 /// A port of the panel chat's `OpenAiProtocol.applyReasoning` and
 /// `AnthropicProtocol` thinking block, so the rescue agent's model picker
-/// behaves the same as chat's:
+/// behaves the same as chat's. The dialect is chosen from the MODEL NAME
+/// alone — never from the endpoint URL, because one endpoint routinely
+/// serves several vendors' models (Bailian sells qwen/deepseek/glm/kimi/
+/// minimax on one host) and a host-based guess silently sends the wrong
+/// fields (thinking then stays off):
 ///
-/// - OpenAI-compatible, unknown vendor: `reasoning_effort` (only when the model
-///   declared the value — an unknown relay rejects unknown fields with a 400);
-///   `off` sends nothing unless the declaration knows `none`, and `off` is
-///   never sent when the model cannot disable thinking;
-/// - DeepSeek official: `reasoning_effort` = none/low/high/max with the
-///   official mapping (minimal→low, medium/xhigh→high);
-/// - Zhipu: `thinking: {type: enabled|disabled}`;
-/// - DashScope / Qwen: `enable_thinking` + `thinking_budget`;
+/// - `deepseek*`: `reasoning_effort` = none/low/high/max with the official
+///   mapping (minimal→low, medium/xhigh→high), any endpoint;
+/// - `qwen*/qwq*/qvq*`: DashScope `enable_thinking` + `thinking_budget`,
+///   plus `reasoning_effort` alongside (relays differ in which they honour);
+/// - `glm*`: Zhipu `thinking: {type: enabled|disabled}`;
+/// - anything else: the generic `reasoning_effort` form (only when the model
+///   declared the value — an unknown relay rejects unknown fields with a
+///   400); `off` sends nothing unless the declaration knows `none`, and
+///   `off` is never sent when the model cannot disable thinking;
 /// - Anthropic Messages: `thinking: {type: enabled, budget_tokens}` for Claude
 ///   3.7/4/5, with `max_tokens` raised above the budget.
 ///
@@ -44,6 +49,11 @@ public final class ReasoningParams {
     }
 
     /// Applies the thinking level to an OpenAI-compatible request body.
+    ///
+    /// @param base the endpoint URL — kept for signature stability and
+    ///             logging, but deliberately NOT used to pick the dialect
+    ///             (one endpoint serves several vendors' models; see
+    ///             [#vendorFamily])
     public static void applyOpenAi(JsonObject body, @Nullable String base, @Nullable String model,
                                    @Nullable String level, @Nullable ReasoningMode mode) {
         if (level == null || level.isBlank()) {
@@ -55,7 +65,7 @@ public final class ReasoningParams {
         String normalized = level.trim().toLowerCase(Locale.ROOT);
         boolean off = "off".equals(normalized) || "none".equals(normalized);
         boolean canDisable = mode == null || mode.canDisable();
-        String family = vendorFamily(base, model);
+        String family = vendorFamily(model);
 
         // DashScope / Qwen (compatible-mode extension fields)
         if ("dashscope".equals(family)) {
@@ -64,24 +74,22 @@ public final class ReasoningParams {
                     return;
                 }
                 body.addProperty("enable_thinking", false);
-                // Same additive pairing as below: a generic relay may also
-                // expect the standard field when the declaration knows `none`.
-                if ("generic".equals(hostFamily(base)) && allowsEffort(mode, "none")) {
+                // The standard field goes along for relays that map effort but
+                // drop the extensions (when the declaration knows `none`).
+                if (allowsEffort(mode, "none")) {
                     body.addProperty("reasoning_effort", "none");
                 }
                 return;
             }
             body.addProperty("enable_thinking", true);
             body.addProperty("thinking_budget", budgetFor(normalized, mode));
-            // A Qwen model behind a generic relay also carries
-            // `reasoning_effort`: same additive pairing the generic branch
-            // applies, for relays that map effort but drop the extensions.
-            if ("generic".equals(hostFamily(base))) {
-                body.addProperty("reasoning_effort", mapEffort(mode, normalized));
-            }
+            // Qwen always also carries `reasoning_effort`: relays differ in
+            // which of the two they honour, and unknown fields are ignored by
+            // OpenAI-compatible servers, so the pair is additive, not a guess.
+            body.addProperty("reasoning_effort", mapEffort(mode, normalized));
             return;
         }
-        // Zhipu GLM-4.5+ OpenAI-compatible endpoint
+        // Zhipu GLM-4.5+ (any endpoint serving a glm model)
         if ("zhipu".equals(family)) {
             if (off && !canDisable) {
                 return;
@@ -91,7 +99,8 @@ public final class ReasoningParams {
             body.add("thinking", thinking);
             return;
         }
-        // DeepSeek official: reasoning_effort = none/low/high/max
+        // DeepSeek (any endpoint serving a deepseek model): reasoning_effort =
+        // none/low/high/max
         if ("deepseek".equals(family)) {
             if (off) {
                 if (!canDisable) {
@@ -177,16 +186,14 @@ public final class ReasoningParams {
                 && (connection.reasoningMode() == null || connection.reasoningMode().usable());
     }
 
-    /// Which vendor's syntax this model speaks. The model name comes first:
-    /// one relay (e.g. an aliyuncs TokenPlan endpoint) serves several vendors'
-    /// models through a single URL, so the host name only tells who runs the
-    /// relay, not whose request dialect the model expects. A `deepseek-*`
-    /// model served through an `aliyuncs` URL must still get DeepSeek's
-    /// `reasoning_effort`, not DashScope's `enable_thinking` (which the
-    /// relay's deepseek channel ignores — thinking stays silently off).
-    /// When the model name declares nothing, fall back to the base URL:
-    /// anything else is the generic `reasoning_effort` form.
-    static String vendorFamily(@Nullable String base, @Nullable String model) {
+    /// Which vendor's syntax this model speaks, from the model name alone.
+    /// The base URL is NOT consulted: one endpoint routinely serves several
+    /// vendors' models (Bailian sells qwen/deepseek/glm/kimi/minimax on the
+    /// same `aliyuncs` host), so the host says nothing about the dialect a
+    /// model expects. Unknown names fall back to the generic
+    /// `reasoning_effort` form — the de-facto standard every OpenAI-compatible
+    /// server either understands or safely ignores.
+    static String vendorFamily(@Nullable String model) {
         String id = model == null ? "" : model.toLowerCase(Locale.ROOT);
         if (id.contains("deepseek")) {
             return "deepseek";
@@ -196,22 +203,6 @@ public final class ReasoningParams {
         }
         if (id.contains("glm")) {
             return "zhipu";
-        }
-        return hostFamily(base);
-    }
-
-    /// The vendor dialect the base URL speaks, for models whose names declare
-    /// nothing. Anything else is the generic `reasoning_effort` form.
-    static String hostFamily(@Nullable String base) {
-        String value = base == null ? "" : base.toLowerCase(Locale.ROOT);
-        if (value.contains("dashscope") || value.contains("aliyuncs")) {
-            return "dashscope";
-        }
-        if (value.contains("bigmodel") || value.contains("zhipu")) {
-            return "zhipu";
-        }
-        if (value.contains("api.deepseek.com")) {
-            return "deepseek";
         }
         return "generic";
     }

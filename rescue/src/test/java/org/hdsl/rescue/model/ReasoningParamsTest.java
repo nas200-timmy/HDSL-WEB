@@ -186,13 +186,38 @@ class ReasoningParamsTest {
         assertEquals("enabled", glm.getAsJsonObject("thinking").get("type").getAsString());
         assertFalse(glm.has("enable_thinking"));
 
-        // A qwen model on the same relay keeps the DashScope fields — and the
-        // aliyuncs host adds no extra reasoning_effort alongside them.
+        // A qwen model on the same relay keeps the DashScope fields AND the
+        // standard field: relays differ in which one they honour, and the
+        // pair is additive (unknown fields are ignored), never a guess.
         JsonObject qwen = body();
         ReasoningParams.applyOpenAi(qwen, relay, "qwen3-max", "high", null);
         assertTrue(qwen.get("enable_thinking").getAsBoolean());
-        assertFalse(qwen.has("reasoning_effort"),
-                "the aliyuncs host speaks DashScope natively; no additive pairing there");
+        assertEquals("high", qwen.get("reasoning_effort").getAsString());
+    }
+
+    /// The endpoint URL is never consulted for the dialect. Bailian sells
+    /// deepseek/glm/kimi/minimax on the dashscope host itself, so a
+    /// host-based guess would send DashScope fields to models that do not
+    /// speak them.
+    @Test
+    void theDashscopeHostSellsOtherVendorsModelsToo() {
+        String bailian = "https://dashscope.aliyuncs.com/compatible-mode/v1";
+
+        // deepseek on the dashscope host still gets DeepSeek's field.
+        JsonObject deepseek = body();
+        ReasoningParams.applyOpenAi(deepseek, bailian, "deepseek-v4-pro", "high", null);
+        assertEquals("high", deepseek.get("reasoning_effort").getAsString());
+        assertFalse(deepseek.has("enable_thinking"));
+
+        // kimi/minimax/mimo names declare no vendor: the generic field, not
+        // the DashScope extensions a host guess would send.
+        for (String model : List.of("kimi-k2.7-code", "MiniMax-M2.7", "mimo-v2.5-pro")) {
+            JsonObject other = body();
+            ReasoningParams.applyOpenAi(other, bailian, model, "high", null);
+            assertEquals("high", other.get("reasoning_effort").getAsString(), model);
+            assertFalse(other.has("enable_thinking"), model);
+            assertFalse(other.has("thinking"), model);
+        }
     }
 
     @Test
