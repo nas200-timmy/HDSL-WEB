@@ -106,6 +106,12 @@ public final class BashPreviewTool implements Tool {
             out.addProperty("policy", gate.preview(
                     new org.hdsl.rescue.tool.RunCommandTool(), bashArgs));
         }
+        // Script mode is POSIX-only: previewing a script on Windows must say
+        // so instead of "allowed", or the model would send a call that fails.
+        if (script != null && System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT)
+                .startsWith("windows")) {
+            out.addProperty("scriptMode", "not available on Windows: pass `command` instead");
+        }
         return ToolSupportGson.GSON.toJson(out);
     }
 

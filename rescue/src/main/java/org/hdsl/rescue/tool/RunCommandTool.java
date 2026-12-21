@@ -61,7 +61,7 @@ public final class RunCommandTool implements Tool {
                 + "Translate known-file reads/list/search to Read/Grep/Glob, and file writes to Write/Edit. "
                 + "Each call runs in a fresh shell: variables and cd do not persist, so pass absolute paths or cd inline. "
                 + "When the command needs tricky quoting (parentheses, $, heredocs in heredocs), pass `script` instead "
-                + "of `command`: the text runs verbatim from a temp file, no shell-level escaping. "
+                + "of `command` (POSIX hosts only): the text runs verbatim from a temp file, no shell-level escaping. "
                 + "Use BashPreview to pre-flight a command you are unsure about — it reports blocks and approval "
                 + "expectations without executing anything. "
                 + "Uses the available shell (bash/sh/busybox on POSIX, pwsh/powershell/cmd on Windows) with a minimal "
@@ -78,11 +78,13 @@ public final class RunCommandTool implements Tool {
         JsonObject props = new JsonObject();
         props.add("command", ToolSupport.prop("string", "The shell command to run"));
         props.add("script", ToolSupport.prop("string",
-                "A full script to run verbatim (script mode): written to a temp file under the workspace and executed "
-                        + "with the detected shell (`bash/sh/busybox sh <file>`), so quotes, $, parentheses, heredocs "
-                        + "and multi-line logic need no shell-level escaping. Mutually exclusive with command; use it "
-                        + "whenever the command contains complex quoting that would break as a one-liner"));
-        props.add("timeoutSeconds", ToolSupport.prop("integer", "Timeout in seconds (default 120, max 600)"));
+                "A full POSIX script to run verbatim (script mode, POSIX hosts only): written to a temp file in the "
+                        + "system temp dir and executed with the detected shell (`bash/sh/busybox sh <file>`), so "
+                        + "quotes, $, parentheses, heredocs and multi-line logic need no shell-level escaping. "
+                        + "Not available on Windows (refused with a clear error); mutually exclusive with command"));
+        props.add("timeoutSeconds", ToolSupport.prop("integer",
+                "Timeout in seconds. Foreground: default 120, max 600. Background: default 0 = no timeout, "
+                        + "max 86400; the process tree is killed on timeout"));
         props.add("run_in_background", ToolSupport.prop("boolean", "Run as a background task and return its task id"));
         props.add("purpose", ToolSupport.prop("string", "One line describing why the command is run (shown to the approver)"));
         return ToolSupport.objectSchema(props, "command");
@@ -105,51 +107,57 @@ public final class RunCommandTool implements Tool {
         }
         Path scriptFile = null;
         if (script != null) {
-            // Script mode: the text lands in a temp file under the workspace
-            // and runs as `bash <file>`, so quotes, $, parentheses and
-            // heredocs never pass through a shell -c quoting layer. The file
-            // is removed afterwards, success or not.
+            // Script mode: the text lands in a temp file in the system temp
+            // directory (not the workspace) and runs as `<shell> <file>`, so
+            // quotes, $, parentheses and heredocs never pass through a
+            // shell -c quoting layer. POSIX only: cmd cannot run a .sh file
+            // at all and pwsh -Command would re-parse the path, so Windows
+            // refuses script mode instead of silently misrunning it.
             if (script.isBlank()) {
                 throw new ToolException("script must not be empty");
             }
-            Path dir = ctx.workspace().resolve(".rescue").resolve("tmp");
+            if (isWindows()) {
+                throw new ToolException("script mode is not available on Windows: the detected "
+                        + "shell there (pwsh/powershell/cmd) cannot run a POSIX script file; "
+                        + "pass the command as `command` instead");
+            }
+            Path dir = Path.of(System.getProperty("java.io.tmpdir", "/tmp"));
             Files.createDirectories(dir);
-            scriptFile = Files.createTempFile(dir, "script-", ".sh");
+            scriptFile = Files.createTempFile(dir, "hdsl-script-", ".sh");
             Files.writeString(scriptFile, script, StandardCharsets.UTF_8);
             command = scriptFile.toString();
         }
         int timeoutSeconds = Math.max(1, Math.min(600,
                 ToolSupport.intOr(args, "timeoutSeconds", (int) DEFAULT_TIMEOUT_SECONDS)));
         if (ToolSupport.boolOr(args, "run_in_background", false) && ctx.runtime() != null) {
+            // A background task may legitimately run for hours (builds, test
+            // suites, watchers): the foreground 600s cap does not apply.
+            // timeoutSeconds<=0 (or the explicit 0) means "no timeout".
+            long backgroundTimeout = Math.min(86_400L,
+                    ToolSupport.intOr(args, "timeoutSeconds", 0));
             // Background script mode: the temp file must outlive this call, so
-            // the task runner gets `<shell> <file>` as its one-liner and the
-            // file stays until the task finishes (the output notes where it is).
-            // The shell name comes from the same probe the foreground path
-            // uses, so a BusyBox-only container runs `busybox sh <file>`.
+            // the task runs `<shell> -c "<shell> <file>; rm -f <file>"` — the
+            // trailing rm fires whether the script succeeds or fails, so no
+            // script file is ever left behind. The inner shell is the same
+            // probe the foreground path uses (busybox → `busybox sh <file>`).
             String startedCommand = command;
             if (scriptFile != null) {
                 Runtime runtime = detectRuntime();
                 if (runtime == null) {
                     throw new ToolException("script mode requires a shell, none was found");
                 }
-                // The probe's prefix minus its trailing -c/Command flag, plus
-                // the file: `/bin/bash <file>`, `/bin/busybox sh <file>`,
-                // `pwsh -NoProfile -NonInteractive <file>` — the same shell
-                // the foreground path would run, never a hard-coded `bash`.
                 List<String> head = new ArrayList<>(runtime.prefix().subList(
                         0, runtime.prefix().size() - 1));
-                head.add(scriptFile.toString());
-                startedCommand = String.join(" ", head);
+                String inner = String.join(" ", head) + " " + scriptFile
+                        + "; rm -f " + scriptFile;
+                startedCommand = inner;
             }
-            var task = ctx.runtime().tasks().start(startedCommand, ctx.workspace(), timeoutSeconds, ctx);
+            var task = ctx.runtime().tasks().start(startedCommand, ctx.workspace(), backgroundTimeout, ctx);
             JsonObject started = new JsonObject();
             started.addProperty("background", true);
             started.addProperty("taskId", task.id);
             String message = "后台任务已启动: " + task.id
                     + "\n使用 TaskOutput / TaskList / TaskStop / WaitFor 管理。";
-            if (scriptFile != null) {
-                message += "\n脚本文件: " + scriptFile + "（任务结束后可删除）";
-            }
             started.addProperty("output", message);
             started.addProperty("message", message);
             started.addProperty("command", startedCommand);
@@ -271,11 +279,12 @@ public final class RunCommandTool implements Tool {
         if (scriptFileMode) {
             // Script mode never goes through a shell -c layer: the file is the
             // script. bash <file> (or sh/busybox fallback) reads it verbatim,
-            // so $, quotes, parentheses and heredocs need no escaping. The
-            // direct-argv fallback (no shell at all) cannot run scripts and
-            // is excluded up front.
-            if (runtime == null) {
-                throw new ToolException("script mode requires a shell, none was found");
+            // so $, quotes, parentheses and heredocs need no escaping. Only
+            // POSIX runtimes ever reach here — Windows refuses script mode at
+            // the entry check, because cmd cannot run a .sh file and pwsh
+            // -Command would re-parse the path.
+            if (runtime == null || isWindows()) {
+                throw new ToolException("script mode requires a POSIX shell, none was found");
             }
             List<String> argv = new ArrayList<>(runtime.prefix());
             argv.set(argv.size() - 1, command);

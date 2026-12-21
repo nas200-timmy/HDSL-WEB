@@ -72,14 +72,59 @@ class BashScriptAndPreviewTest {
     }
 
     /// A failing script reports the exit code; the temp file is cleaned up
-    /// either way.
+    /// either way — and the file lives in the system temp dir, never the
+    /// workspace.
     @Test
     void scriptModeCleansUpAndReportsExitCode() throws Exception {
         JsonObject out = runScript("echo before\nexit 3\n");
         assertEquals(3, out.get("exitCode").getAsInt());
-        try (var listing = Files.list(workspace.resolve(".rescue").resolve("tmp"))) {
+        try (var listing = Files.list(workspace)) {
             assertEquals(0, listing.count(),
-                    "the temp script file must be deleted after a foreground run");
+                    "script mode must not write anything into the workspace");
+        }
+        Path tmp = Path.of(System.getProperty("java.io.tmpdir", "/tmp"));
+        try (var listing = Files.list(tmp)) {
+            assertEquals(0, listing.filter(p -> {
+                String n = p.getFileName().toString();
+                return n.startsWith("hdsl-script-") && n.endsWith(".sh");
+            }).count(), "the temp script file must be deleted after a foreground run");
+        }
+    }
+
+    /// Background script mode self-cleans: the started command carries a
+    /// trailing `rm -f`, so the file disappears whether the script succeeds
+    /// or fails.
+    @Test
+    void backgroundScriptModeSelfCleansItsTempFile() throws Exception {
+        org.hdsl.rescue.core.SessionRuntime runtime = new org.hdsl.rescue.core.SessionRuntime();
+        DefaultToolContext ctx = new DefaultToolContext(workspace, () -> false, runtime);
+        JsonObject args = new JsonObject();
+        args.addProperty("script", "echo bg work\nsleep 0.3\n");
+        args.addProperty("run_in_background", true);
+        String json = new RunCommandTool().execute(args, ctx);
+        JsonObject started = com.google.gson.JsonParser.parseString(json).getAsJsonObject();
+        assertTrue(started.get("background").getAsBoolean());
+        String taskCommand = started.get("command").getAsString();
+        assertTrue(taskCommand.contains("rm -f"),
+                "the background task must carry the self-cleanup: " + taskCommand);
+
+        // Wait for the task to finish, then confirm the temp file is gone.
+        String taskId = started.get("taskId").getAsString();
+        for (int i = 0; i < 40; i++) {
+            boolean stillRunning = runtime.tasks().all().stream()
+                    .anyMatch(t -> t.id.equals(taskId) && "running".equals(t.status));
+            if (!stillRunning) {
+                break;
+            }
+            Thread.sleep(100);
+        }
+        Thread.sleep(300);
+        Path tmp = Path.of(System.getProperty("java.io.tmpdir", "/tmp"));
+        try (var listing = Files.list(tmp)) {
+            assertEquals(0, listing.filter(p -> {
+                String n = p.getFileName().toString();
+                return n.startsWith("hdsl-script-") && n.endsWith(".sh");
+            }).count(), "the background script file must be removed by its trailing rm -f");
         }
     }
 
