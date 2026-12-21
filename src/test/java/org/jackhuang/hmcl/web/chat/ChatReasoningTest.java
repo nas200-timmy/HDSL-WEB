@@ -57,6 +57,27 @@ class ChatReasoningTest {
         assertFalse(body.has("reasoning_effort"));
     }
 
+    /// 探测出的方言压过模型名推断：qwen 名字但探测结果是 reasoning_effort 时，
+    /// 就按 reasoning_effort 发，不再补百炼字段。
+    @Test
+    void probedDialectOverridesModelNameInference() throws Exception {
+        ChatCapabilities.ReasoningMode effort = new ChatCapabilities.ReasoningMode(
+                "effort", true, List.of("low", "medium", "high"), 0, 0, "probe", "effort");
+        JsonObject body = capture("dashscope/compatible-mode/v1", ChatEndpoints.OPENAI_COMPLETIONS,
+                "qwen4-35b-a3b", "high", null, 512, effort);
+        assertEquals("high", body.get("reasoning_effort").getAsString());
+        assertFalse(body.has("enable_thinking"));
+        assertFalse(body.has("thinking_budget"));
+
+        ChatCapabilities.ReasoningMode toggle = new ChatCapabilities.ReasoningMode(
+                "toggle", true, List.of(), 0, 0, "probe", "dashscope-toggle");
+        JsonObject on = capture("dashscope/compatible-mode/v1", ChatEndpoints.OPENAI_COMPLETIONS,
+                "qwen4-35b-a3b", "on", null, 512, toggle);
+        assertTrue(on.get("enable_thinking").getAsBoolean());
+        assertFalse(on.has("thinking_budget"));
+        assertFalse(on.has("reasoning_effort"));
+    }
+
     @Test
     void zhipuGetsThinkingObject() throws Exception {
         // GLM-5.2+：thinking.type 控开关，reasoning_effort 控强度（文档：仅 GLM-5.2 及以上支持）

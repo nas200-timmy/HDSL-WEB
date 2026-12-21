@@ -704,7 +704,7 @@ public final class RescueService {
         if (!isRunning()) {
             throw new IllegalStateException("rescue_not_running: 应急 Agent 未启动，请先在实例列表中启动它");
         }
-        ModelConnection resolved = RescueConnections.resolve(connectionId, modelOverride);
+        ModelConnection resolved = RescueConnections.resolve(chatStore, connectionId, modelOverride);
         if (resolved == null) {
             throw new IllegalArgumentException(
                     "无法解析模型连接 '" + connectionId + "'：账户缺少可用模型或端点，"
@@ -948,10 +948,10 @@ public final class RescueService {
                 if (change[1] != null && !change[1].isBlank()) model = change[1];
             }
             ModelConnection connection = connectionId == null ? null
-                    : RescueConnections.resolve(connectionId, model);
+                    : RescueConnections.resolve(chatStore, connectionId, model);
             if (connection == null) {
                 connection = RescueConnections.resolve(
-                        RescueConnections.defaultConnectionId(), model);
+                        chatStore, RescueConnections.defaultConnectionId(), model);
             }
             if (connection == null) {
                 return null;
@@ -1438,7 +1438,7 @@ public final class RescueService {
         String cid = (connectionId == null || connectionId.isBlank())
                 ? (session.connectionId == null ? RescueConnections.defaultConnectionId() : session.connectionId)
                 : connectionId;
-        ModelConnection next = RescueConnections.resolve(cid,
+        ModelConnection next = RescueConnections.resolve(chatStore, cid,
                 model == null || model.isBlank() ? session.connection.model() : model);
         if (next == null) throw new IllegalArgumentException("无法解析模型连接: " + cid);
         // Keep the session's thinking level across a model switch; the new
@@ -3324,7 +3324,7 @@ public final class RescueService {
             String connectionId = record.has("connectionId") ? record.get("connectionId").getAsString()
                     : parent.connectionId;
             String model = record.has("model") ? record.get("model").getAsString() : parent.connection.model();
-            ModelConnection restored = RescueConnections.resolve(
+            ModelConnection restored = RescueConnections.resolve(chatStore,
                     connectionId == null ? RescueConnections.defaultConnectionId() : connectionId, model);
             if (restored == null) {
                 throw new IllegalArgumentException("Cannot restore the sub-agent model connection " + connectionId
@@ -3339,7 +3339,7 @@ public final class RescueService {
         }
         String connectionId = parent.connectionId == null
                 ? RescueConnections.defaultConnectionId() : parent.connectionId;
-        ModelConnection selected = RescueConnections.resolve(connectionId, requestedModel);
+        ModelConnection selected = RescueConnections.resolve(chatStore, connectionId, requestedModel);
         if (selected == null) {
             throw new IllegalArgumentException("Cannot resolve sub-agent model \"" + requestedModel
                     + "\" on connection " + connectionId);

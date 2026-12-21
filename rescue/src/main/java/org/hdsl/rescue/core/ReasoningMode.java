@@ -25,18 +25,34 @@ import java.util.List;
 /// @param efforts    the level names the model accepts (effort kind)
 /// @param minBudget  minimum thinking budget in tokens (budget kind)
 /// @param maxBudget  maximum thinking budget in tokens (budget kind)
-/// @param source     where the declaration came from (catalog / vendor / builtin)
+/// @param source     where the declaration came from (catalog / vendor / builtin / probe)
+/// @param dialect    the wire dialect measured by a real probe (`dashscope`,
+///                   `dashscope-toggle`, `effort`, `thinking`, `none`), or
+///                   empty to infer it from the model name
 @NotNullByDefault
 public record ReasoningMode(String kind, boolean canDisable, List<String> efforts,
-                            int minBudget, int maxBudget, String source) {
+                            int minBudget, int maxBudget, String source, String dialect) {
+
+    public static final String DIALECT_DASHSCOPE = "dashscope";
+    public static final String DIALECT_DASHSCOPE_TOGGLE = "dashscope-toggle";
+    public static final String DIALECT_EFFORT = "effort";
+    public static final String DIALECT_THINKING = "thinking";
+    public static final String DIALECT_NONE = "none";
 
     public static final ReasoningMode NONE =
             new ReasoningMode("none", false, List.of(), 0, 0, "none");
     public static final ReasoningMode FORCED =
             new ReasoningMode("forced", false, List.of(), 0, 0, "builtin");
 
+    /// Backwards-compatible constructor: dialect left empty (name-based inference).
+    public ReasoningMode(String kind, boolean canDisable, List<String> efforts,
+                         int minBudget, int maxBudget, String source) {
+        this(kind, canDisable, efforts, minBudget, maxBudget, source, "");
+    }
+
     public ReasoningMode {
         efforts = efforts == null ? List.of() : List.copyOf(efforts);
+        dialect = dialect == null ? "" : dialect;
     }
 
     /// Whether a level chosen by the user can actually be sent to this model.
@@ -57,6 +73,7 @@ public record ReasoningMode(String kind, boolean canDisable, List<String> effort
         o.addProperty("minBudget", minBudget);
         o.addProperty("maxBudget", maxBudget);
         o.addProperty("source", source);
+        o.addProperty("dialect", dialect);
         return o;
     }
 
@@ -87,6 +104,8 @@ public record ReasoningMode(String kind, boolean canDisable, List<String> effort
                 o.has("maxBudget") && o.get("maxBudget").isJsonPrimitive()
                         ? o.get("maxBudget").getAsInt() : 0,
                 o.has("source") && o.get("source").isJsonPrimitive()
-                        ? o.get("source").getAsString() : "builtin");
+                        ? o.get("source").getAsString() : "builtin",
+                o.has("dialect") && o.get("dialect").isJsonPrimitive()
+                        ? o.get("dialect").getAsString() : "");
     }
 }

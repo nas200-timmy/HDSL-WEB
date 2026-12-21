@@ -1737,6 +1737,8 @@ export interface ChatReasoningMode {
   minBudget: number;
   maxBudget: number;
   source: string;
+  /** 实测探测出的线方言（dashscope / dashscope-toggle / effort / thinking / none）；空 = 按模型名推断 */
+  dialect?: string;
 }
 
 export interface ChatSearchHit {
@@ -1907,6 +1909,30 @@ export interface ChatVisionTest {
   expected: string;
   /** 判定确定时已写入能力库（source=probe） */
   saved: boolean;
+}
+
+/** POST /api/chat/accounts/{name}/reasoning-test 的结果（思考档位方言探测）。 */
+export interface ChatReasoningTestTrial {
+  label: string;
+  accepted: boolean;
+  reasoned: boolean;
+  reasoningChars: number;
+  answer: string;
+  latencyMs: number;
+  status?: number;
+  error?: string;
+}
+
+export interface ChatReasoningTest {
+  model: string;
+  verdict: "probed" | "unsupported" | "error";
+  dialect: string;
+  kind: string;
+  canDisable: boolean;
+  efforts: string[];
+  saved: boolean;
+  error?: string;
+  trials: ChatReasoningTestTrial[];
 }
 
 export interface ChatTurnOutcome {

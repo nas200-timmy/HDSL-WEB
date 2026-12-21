@@ -32,6 +32,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.sql.SQLException;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -157,15 +158,264 @@ public final class ChatProbeService {
         if ("supported".equals(verdict) || "unsupported".equals(verdict)) {
             ChatCapabilities.Capabilities current =
                     ChatCapabilities.resolve(store, accountName, model, profile.protocol());
+            ChatStore.Capability existing = store.capability(accountName, model);
             store.saveCapability(new ChatStore.Capability(accountName, model,
                     "supported".equals(verdict), current.files(), current.reasoning(),
                     current.tools(), current.maxContext(), current.maxOutput(),
-                    "probe", System.currentTimeMillis()));
+                    "probe", System.currentTimeMillis(),
+                    existing == null ? null : existing.reasoningModeJson()));
             json.addProperty("saved", true);
         } else {
             json.addProperty("saved", false);
         }
         return json;
+    }
+
+    /// 思考档位探测：真实发几次最小请求，确定这个端点/模型真正接受哪一种
+    /// 思考字段（方言）以及哪些档位，把结论写成统一的档位声明
+    /// （`chat_model_capability.reasoning_mode_json`，source=probe）。
+    /// 与识图测试同一原则：只有明确测出「哪种字段真的让模型产出思考」才写库，
+    /// 猜不出就只回结果、不动声明。
+    public JsonObject reasoningTest(String accountName, String model, ChatSettings.Settings settings)
+            throws ChatException, SQLException, IOException {
+        return reasoningTest(profile(accountName, settings), model);
+    }
+
+    JsonObject reasoningTest(ChatEndpoints.Profile profile, String model)
+            throws ChatException, SQLException, IOException {
+        String accountName = profile.accountName();
+        ChatProtocol protocol = protocol(profile);
+        JsonObject json = new JsonObject();
+        json.addProperty("model", model);
+        if (!(protocol instanceof OpenAiProtocol)) {
+            json.addProperty("verdict", "unsupported");
+            json.addProperty("saved", false);
+            json.addProperty("error", "该协议使用固定的思考字段，不支持方言探测");
+            return json;
+        }
+
+        List<Trial> trials = new ArrayList<>();
+        String dialect = "";
+        String kind = "none";
+        boolean canDisable = false;
+        List<String> efforts = List.of();
+
+        // 1) 百炼 / DashScope：enable_thinking + thinking_budget
+        JsonObject dsBudget = new JsonObject();
+        dsBudget.addProperty("enable_thinking", true);
+        dsBudget.addProperty("thinking_budget", 1_024);
+        Trial dsTrial = probeCall(profile, protocol, model, "enable_thinking + thinking_budget", dsBudget);
+        trials.add(dsTrial);
+        if (dsTrial.reasoned()) {
+            dialect = ChatCapabilities.ReasoningMode.DIALECT_DASHSCOPE;
+            kind = "effort";
+            efforts = List.of("low", "medium", "high", "xhigh");
+            JsonObject off = new JsonObject();
+            off.addProperty("enable_thinking", false);
+            Trial offTrial = probeCall(profile, protocol, model, "enable_thinking=false", off);
+            trials.add(offTrial);
+            canDisable = offTrial.accepted() && offTrial.reasoningChars() == 0;
+        }
+
+        // 2) 通用 reasoning_effort
+        if (dialect.isEmpty()) {
+            List<String> accepted = new ArrayList<>();
+            Trial first = null;
+            for (String effort : List.of("low", "medium", "high", "max")) {
+                JsonObject body = new JsonObject();
+                body.addProperty("reasoning_effort", effort);
+                Trial t = probeCall(profile, protocol, model, "reasoning_effort=" + effort, body);
+                trials.add(t);
+                if (first == null) {
+                    first = t;
+                }
+                if (t.reasoned()) {
+                    accepted.add(effort);
+                } else if (effort.equals("low") && !t.accepted()) {
+                    break; // 这个字段直接被拒，不必再试其它档位
+                }
+            }
+            if (!accepted.isEmpty()) {
+                dialect = ChatCapabilities.ReasoningMode.DIALECT_EFFORT;
+                kind = "effort";
+                efforts = List.copyOf(accepted);
+                JsonObject off = new JsonObject();
+                off.addProperty("reasoning_effort", "none");
+                Trial offTrial = probeCall(profile, protocol, model, "reasoning_effort=none", off);
+                trials.add(offTrial);
+                canDisable = offTrial.accepted() && offTrial.reasoningChars() == 0;
+            } else if (first != null && first.accepted() && first.reasoningChars() == 0) {
+                // 端点接受了字段但没产出思考：不确定，继续看别的方言
+            }
+        }
+
+        // 3) 百炼开关：只有 enable_thinking（不带 budget）
+        if (dialect.isEmpty()) {
+            JsonObject toggle = new JsonObject();
+            toggle.addProperty("enable_thinking", true);
+            Trial t = probeCall(profile, protocol, model, "enable_thinking", toggle);
+            trials.add(t);
+            if (t.reasoned()) {
+                dialect = ChatCapabilities.ReasoningMode.DIALECT_DASHSCOPE_TOGGLE;
+                kind = "toggle";
+                JsonObject off = new JsonObject();
+                off.addProperty("enable_thinking", false);
+                Trial offTrial = probeCall(profile, protocol, model, "enable_thinking=false", off);
+                trials.add(offTrial);
+                canDisable = offTrial.accepted() && offTrial.reasoningChars() == 0;
+            }
+        }
+
+        // 4) thinking.type 开关（智谱 / Kimi K2 等）
+        if (dialect.isEmpty()) {
+            JsonObject thinking = new JsonObject();
+            thinking.addProperty("type", "enabled");
+            JsonObject body = new JsonObject();
+            body.add("thinking", thinking);
+            Trial t = probeCall(profile, protocol, model, "thinking.type=enabled", body);
+            trials.add(t);
+            if (t.reasoned()) {
+                dialect = ChatCapabilities.ReasoningMode.DIALECT_THINKING;
+                JsonObject off = new JsonObject();
+                JsonObject disabled = new JsonObject();
+                disabled.addProperty("type", "disabled");
+                off.add("thinking", disabled);
+                Trial offTrial = probeCall(profile, protocol, model, "thinking.type=disabled", off);
+                trials.add(offTrial);
+                canDisable = offTrial.accepted() && offTrial.reasoningChars() == 0;
+                kind = canDisable ? "toggle" : "forced";
+            }
+        }
+
+        json.addProperty("dialect", dialect);
+        json.addProperty("kind", kind);
+        json.addProperty("canDisable", canDisable);
+        com.google.gson.JsonArray effortArray = new com.google.gson.JsonArray();
+        efforts.forEach(effortArray::add);
+        json.add("efforts", effortArray);
+        com.google.gson.JsonArray trialArray = new com.google.gson.JsonArray();
+        for (Trial t : trials) {
+            JsonObject o = new JsonObject();
+            o.addProperty("label", t.label());
+            o.addProperty("accepted", t.accepted());
+            o.addProperty("reasoned", t.reasoned());
+            o.addProperty("reasoningChars", t.reasoningChars());
+            o.addProperty("answer", t.answer());
+            o.addProperty("latencyMs", t.latencyMs());
+            if (t.status() != null) {
+                o.addProperty("status", t.status());
+            }
+            if (t.error() != null) {
+                o.addProperty("error", t.error());
+            }
+            trialArray.add(o);
+        }
+        json.add("trials", trialArray);
+
+        if (!dialect.isEmpty()) {
+            ChatCapabilities.Capabilities current =
+                    ChatCapabilities.resolve(store, accountName, model, profile.protocol());
+            ChatCapabilities.ReasoningMode declared = new ChatCapabilities.ReasoningMode(
+                    kind, canDisable, efforts, 0, 0, "probe", dialect);
+            store.saveCapability(new ChatStore.Capability(accountName, model,
+                    current.vision(), current.files(), true, current.tools(),
+                    current.maxContext(), current.maxOutput(),
+                    "probe", System.currentTimeMillis(),
+                    declared.toJson().toString()));
+            json.addProperty("verdict", "probed");
+            json.addProperty("saved", true);
+        } else {
+            json.addProperty("verdict", "unsupported");
+            json.addProperty("saved", false);
+        }
+        return json;
+    }
+
+    private static final String REASONING_PROBE_PROMPT =
+            "一个笼子里有鸡和兔共 7 只，脚共 20 只。鸡和兔各有几只？请思考后只回复两个数字，用逗号分隔。";
+
+    private static final int REASONING_PROBE_MAX_TOKENS = 1_024;
+
+    /// 一次探测调用的结果。`accepted` 表示 HTTP 2xx 且流读完；
+    /// `reasoned` 表示这次响应里真的产出了思考文本。
+    private record Trial(String label, @Nullable Integer status, int reasoningChars,
+                         String answer, boolean accepted, @Nullable String error,
+                         long latencyMs) {
+        boolean reasoned() {
+            return accepted && reasoningChars > 0;
+        }
+    }
+
+    private Trial probeCall(ChatEndpoints.Profile profile, ChatProtocol protocol,
+                            String model, String label, JsonObject extra) {
+        JsonObject body = new JsonObject();
+        body.addProperty("model", model);
+        body.addProperty("stream", true);
+        JsonObject streamOptions = new JsonObject();
+        streamOptions.addProperty("include_usage", true);
+        body.add("stream_options", streamOptions);
+        body.addProperty("max_tokens", REASONING_PROBE_MAX_TOKENS);
+        com.google.gson.JsonArray messages = new com.google.gson.JsonArray();
+        JsonObject message = new JsonObject();
+        message.addProperty("role", "user");
+        message.addProperty("content", REASONING_PROBE_PROMPT);
+        messages.add(message);
+        body.add("messages", messages);
+        for (Map.Entry<String, com.google.gson.JsonElement> entry : extra.entrySet()) {
+            body.add(entry.getKey(), entry.getValue());
+        }
+        long start = System.currentTimeMillis();
+        HttpRequest httpRequest;
+        try {
+            HttpRequest.Builder builder = HttpRequest.newBuilder(java.net.URI.create(profile.chatUri().toString()))
+                    .timeout(Duration.ofMinutes(2))
+                    .header("Content-Type", "application/json")
+                    .header("Accept", "text/event-stream")
+                    .header("User-Agent", org.jackhuang.hmcl.Metadata.NAME + "/" + org.jackhuang.hmcl.Metadata.VERSION)
+                    .POST(HttpRequest.BodyPublishers.ofString(body.toString(), StandardCharsets.UTF_8));
+            ChatEndpoints.applyAuth(builder, profile);
+            httpRequest = builder.build();
+        } catch (RuntimeException e) {
+            return new Trial(label, null, 0, "", false, "请求构造失败：" + message(e),
+                    System.currentTimeMillis() - start);
+        }
+        Collector sink = new Collector();
+        int status = -1;
+        try {
+            HttpResponse<InputStream> response = client
+                    .sendAsync(httpRequest, HttpResponse.BodyHandlers.ofInputStream())
+                    .get(120, TimeUnit.SECONDS);
+            status = response.statusCode();
+            if (status < 200 || status >= 300) {
+                String text;
+                try (InputStream errorBody = response.body()) {
+                    text = new String(errorBody.readNBytes(8192), StandardCharsets.UTF_8)
+                            .replaceAll("\\s+", " ").trim();
+                }
+                return new Trial(label, status, 0, "", false, truncate(text),
+                        System.currentTimeMillis() - start);
+            }
+            try (InputStream responseBody = response.body()) {
+                protocol.read(responseBody, sink);
+            }
+        } catch (TimeoutException e) {
+            return new Trial(label, null, 0, sink.text(), false, "探测超时（120s）",
+                    System.currentTimeMillis() - start);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return new Trial(label, null, 0, sink.text(), false, "探测被打断",
+                    System.currentTimeMillis() - start);
+        } catch (ExecutionException e) {
+            Throwable cause = e.getCause() == null ? e : e.getCause();
+            return new Trial(label, null, 0, sink.text(), false, "请求失败：" + message(cause),
+                    System.currentTimeMillis() - start);
+        } catch (IOException e) {
+            return new Trial(label, status < 0 ? null : status, 0, sink.text(), false,
+                    "读取响应失败：" + message(e), System.currentTimeMillis() - start);
+        }
+        long latency = System.currentTimeMillis() - start;
+        return new Trial(label, status, sink.reasoning().length(), truncate(sink.text()),
+                true, sink.error, latency);
     }
 
     private static String classify(Call call) {

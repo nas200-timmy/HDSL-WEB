@@ -173,11 +173,66 @@ public final class OpenAiProtocol implements ChatProtocol {
         // wire 值，原样透传成 reasoning_effort:"on" 必然 400。
         boolean on = "on".equals(normalized);
         boolean canDisable = mode == null || mode.canDisable();
+        String dialect = mode == null ? "" : mode.dialect();
+
+        // 实测探测出的方言优先于按模型名推断：同一个模型名在不同端点上真正
+        // 接受的字段可能不同（例如某个网关上的 qwen 只认 reasoning_effort），
+        // 只有探测才知道。空串 = 没探测过，继续走下面的按名字规则。
+        if (!dialect.isEmpty()) {
+            switch (dialect) {
+                case ChatCapabilities.ReasoningMode.DIALECT_NONE -> {
+                    return;
+                }
+                case ChatCapabilities.ReasoningMode.DIALECT_DASHSCOPE_TOGGLE -> {
+                    if (off) {
+                        if (!canDisable) {
+                            return;
+                        }
+                        body.addProperty("enable_thinking", false);
+                        return;
+                    }
+                    body.addProperty("enable_thinking", true);
+                    return;
+                }
+                case ChatCapabilities.ReasoningMode.DIALECT_THINKING -> {
+                    if (off && !canDisable) {
+                        return;
+                    }
+                    JsonObject thinking = new JsonObject();
+                    thinking.addProperty("type", off ? "disabled" : "enabled");
+                    body.add("thinking", thinking);
+                    return;
+                }
+                case ChatCapabilities.ReasoningMode.DIALECT_EFFORT -> {
+                    if (on) {
+                        return;
+                    }
+                    if (off) {
+                        if (!canDisable) {
+                            return;
+                        }
+                        if (allowsEffort(mode, "none")) {
+                            body.addProperty("reasoning_effort", "none");
+                        }
+                        return;
+                    }
+                    body.addProperty("reasoning_effort", mapEffort(mode, normalized));
+                    return;
+                }
+                case ChatCapabilities.ReasoningMode.DIALECT_DASHSCOPE -> {
+                    // 落到下面的百炼分支（方言与模型名判定结果一致）
+                }
+                default -> {
+                    // 未知方言：按模型名推断
+                }
+            }
+        }
 
         // 阿里百炼 / 通义：enable_thinking + thinking_budget（compatible-mode 的扩展字段）。
         // 不再同时发 reasoning_effort：百炼端点明确拒绝两者并存
         // （'reasoning_effort' and 'thinking_budget' cannot be set simultaneously → 400）。
-        if ("dashscope".equals(family)) {
+        if ("dashscope".equals(family)
+                || ChatCapabilities.ReasoningMode.DIALECT_DASHSCOPE.equals(dialect)) {
             if (off) {
                 if (!canDisable) {
                     return;

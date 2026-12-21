@@ -182,6 +182,34 @@ class ReasoningParamsTest {
         assertFalse(off.get("enable_thinking").getAsBoolean());
     }
 
+    /// 探测出的方言压过模型名推断：同一个 qwen 模型在只认 reasoning_effort
+    /// 的端点上也按探测结果发字段。
+    @Test
+    void probedDialectOverridesModelNameInference() {
+        ReasoningMode effortDialect = new ReasoningMode("effort", true,
+                List.of("low", "medium", "high"), 0, 0, "probe", "effort");
+        JsonObject effort = body();
+        ReasoningParams.applyOpenAi(effort, "https://relay.example.com/v1", "qwen4-35b-a3b",
+                "high", effortDialect);
+        assertEquals("high", effort.get("reasoning_effort").getAsString());
+        assertFalse(effort.has("enable_thinking"));
+        assertFalse(effort.has("thinking_budget"));
+
+        ReasoningMode toggle = new ReasoningMode("toggle", true, List.of(), 0, 0, "probe",
+                "dashscope-toggle");
+        JsonObject on = body();
+        ReasoningParams.applyOpenAi(on, "https://relay.example.com/v1", "qwen4-35b-a3b", "on", toggle);
+        assertTrue(on.get("enable_thinking").getAsBoolean());
+        assertFalse(on.has("thinking_budget"));
+
+        ReasoningMode thinking = new ReasoningMode("toggle", true, List.of(), 0, 0, "probe", "thinking");
+        JsonObject type = body();
+        ReasoningParams.applyOpenAi(type, "https://relay.example.com/v1", "qwen4-35b-a3b", "high", thinking);
+        assertEquals("enabled", type.getAsJsonObject("thinking").get("type").getAsString());
+        assertFalse(type.has("enable_thinking"));
+        assertFalse(type.has("reasoning_effort"));
+    }
+
     /// The model name beats the host name: one relay serves several vendors'
     /// models through a single URL. A deepseek model on an aliyuncs relay must
     /// still get DeepSeek's `reasoning_effort` — the relay's deepseek channel

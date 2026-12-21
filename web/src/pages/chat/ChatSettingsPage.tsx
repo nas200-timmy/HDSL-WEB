@@ -10,7 +10,7 @@ import { isElevationRequired, requestDeveloperPassword } from "../../elevation";
 import { toast } from "../../store";
 import type {
   ChatAccountProfile, ChatBackup, ChatChatTest, ChatModelInfo, ChatProbe, ChatProfile,
-  ChatSearchResult, ChatSettings, ChatVisionTest, CreateAccountBody, ModelProvider,
+  ChatReasoningTest, ChatSearchResult, ChatSettings, ChatVisionTest, CreateAccountBody, ModelProvider,
 } from "../../types";
 import { errMsg } from "../../utils";
 import { readAttachmentPreview, writeAttachmentPreview } from "./attachmentPreviewSetting";
@@ -1074,12 +1074,15 @@ function CapabilityDialog({
   const [busy, setBusy] = useState(false);
   const [visionBusy, setVisionBusy] = useState(false);
   const [visionTest, setVisionTest] = useState<ChatVisionTest | null>(null);
+  const [reasoningBusy, setReasoningBusy] = useState(false);
+  const [reasoningTest, setReasoningTest] = useState<ChatReasoningTest | null>(null);
 
   // 只在这个模型换了的时候重置；实测写库会更新 model 的引用，但 id 不变，
   // 结果面板要留着给用户看。
   useEffect(() => {
     setCaps(model?.capabilities ?? null);
     setVisionTest(null);
+    setReasoningTest(null);
   }, [model?.id]);
 
   if (!model || !caps || !account) return null;
@@ -1102,6 +1105,39 @@ function CapabilityDialog({
       toast("error", `识图测试失败：${errMsg(error)}`);
     } finally {
       setVisionBusy(false);
+    }
+  };
+
+  const probeReasoning = async () => {
+    setReasoningBusy(true);
+    setReasoningTest(null);
+    try {
+      const result = await run(() => api.chat.reasoningTest(account.name, model.id));
+      setReasoningTest(result);
+      if (result.saved) {
+        const list = await api.chat.models(account.name);
+        const updated = list.models.find((item) => item.id === model.id);
+        if (updated) {
+          setCaps(updated.capabilities);
+          onUpdated(updated);
+        }
+      }
+    } catch (error) {
+      toast("error", `思考探测失败：${errMsg(error)}`);
+    } finally {
+      setReasoningBusy(false);
+    }
+  };
+
+  const dialectLabel = (dialect: string | undefined) => {
+    switch (dialect) {
+      case "dashscope": return "百炼 enable_thinking + thinking_budget";
+      case "dashscope-toggle": return "百炼 enable_thinking（开关）";
+      case "effort": return "reasoning_effort";
+      case "thinking": return "thinking.type（开关）";
+      case "none": return "不发思考字段";
+      case "": case undefined: return "按模型名推断";
+      default: return dialect;
     }
   };
 
@@ -1156,7 +1192,7 @@ function CapabilityDialog({
         {caps.source === "builtin" && " · 按模型名从内置模型表自动判断，不用手改"}
         {caps.source === "unknown" && " · 模型名没匹配到内置表，能力默认全关，可在这里手动打开"}
         {caps.source === "manual" && " · 你手动改过的值会一直覆盖自动判断，直到「恢复默认」"}
-        {caps.source === "probe" && " · 用内置图片实测得出的结论，压过自动判断，直到「恢复默认」"}
+        {caps.source === "probe" && " · 实测探测得出的结论，压过自动判断，直到「恢复默认」"}
         {caps.source === "catalog" && " · 来自 models.dev 模型目录（联网缓存）"}
       </div>
       <div className="hint">「原生文件」只在服务端支持 file/document 块时建议打开；关闭后 PDF/Office 以抽取文本发送。</div>
@@ -1187,6 +1223,43 @@ function CapabilityDialog({
             <div className="chat-vision-answer">
               模型回答：{visionTest.answer || (visionTest.reasoningChars ? "（只有思考输出，正文为空）" : "（空）")}
               {visionTest.reasoningChars ? `　· 思考 ${visionTest.reasoningChars} 字` : ""}
+            </div>
+          </div>
+        )}
+      </div>
+      <div className="chat-vision-test">
+        <div className="chat-vision-test-head">
+          <span>思考档位探测</span>
+          <span className="spacer" />
+          <button className="btn btn-outline" disabled={reasoningBusy || busy} onClick={() => void probeReasoning()}>
+            {reasoningBusy ? "探测中…" : "探测思考参数"}
+          </button>
+        </div>
+        <div className="hint">
+          依次发送几个最小请求，确认这个端点/模型真正接受哪种思考字段（百炼 enable_thinking+thinking_budget、reasoning_effort、enable_thinking、thinking.type），
+          以及支持哪些档位、能否关闭思考。测出的结论会写入统一档位声明（聊天与 Rescue 共用），压过按模型名和目录的推断。
+        </div>
+        <div className="chat-capability-source">
+          当前档位声明：{dialectLabel(caps.reasoningMode?.dialect)} · {caps.reasoningMode?.kind ?? "none"}
+          {caps.reasoningMode?.efforts?.length ? ` · 档位 ${caps.reasoningMode.efforts.join("/")}` : ""}
+          {caps.reasoningMode ? (caps.reasoningMode.canDisable ? " · 可关闭" : " · 不可关闭") : ""}
+          {caps.reasoningMode?.source ? ` · 来源：${capabilitySourceLabel(caps.reasoningMode.source)}` : ""}
+        </div>
+        {reasoningTest && (
+          <div className={`chat-vision-result ${reasoningTest.verdict === "probed" ? "supported" : reasoningTest.verdict === "unsupported" ? "unsupported" : "uncertain"}`}>
+            <div>
+              <span>
+                {reasoningTest.verdict === "probed"
+                  ? `探测成功：${dialectLabel(reasoningTest.dialect)}${reasoningTest.efforts.length ? ` · 档位 ${reasoningTest.efforts.join("/")}` : ""}${reasoningTest.canDisable ? " · 可关闭" : " · 不可关闭"} · 已写入档位声明`
+                  : `未测出可用方言${reasoningTest.error ? `：${reasoningTest.error}` : ""}（没写库，保持现有声明）`}
+              </span>
+            </div>
+            <div className="chat-vision-answer">
+              {reasoningTest.trials.map((trial) => (
+                <div key={trial.label}>
+                  {trial.label}：{trial.accepted ? (trial.reasoned ? `产出思考 ${trial.reasoningChars} 字` : "接受但无思考") : `失败${trial.status ? ` HTTP ${trial.status}` : ""}${trial.error ? ` · ${trial.error}` : ""}`}
+                </div>
+              ))}
             </div>
           </div>
         )}

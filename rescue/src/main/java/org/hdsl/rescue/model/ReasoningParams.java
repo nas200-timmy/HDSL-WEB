@@ -70,9 +70,59 @@ public final class ReasoningParams {
         boolean on = "on".equals(normalized);
         boolean canDisable = mode == null || mode.canDisable();
         String family = vendorFamily(model);
+        String dialect = mode == null ? "" : mode.dialect();
+
+        // 实测探测出的方言优先于按模型名推断：同一模型名在不同端点上真正接受的
+        // 字段可能不同，只有探测才知道。空串 = 未探测，走下面的名字规则。
+        if (!dialect.isEmpty()) {
+            switch (dialect) {
+                case ReasoningMode.DIALECT_NONE -> {
+                    return;
+                }
+                case ReasoningMode.DIALECT_DASHSCOPE_TOGGLE -> {
+                    if (off) {
+                        if (!canDisable) {
+                            return;
+                        }
+                        body.addProperty("enable_thinking", false);
+                        return;
+                    }
+                    body.addProperty("enable_thinking", true);
+                    return;
+                }
+                case ReasoningMode.DIALECT_THINKING -> {
+                    if (off && !canDisable) {
+                        return;
+                    }
+                    JsonObject thinking = new JsonObject();
+                    thinking.addProperty("type", off ? "disabled" : "enabled");
+                    body.add("thinking", thinking);
+                    return;
+                }
+                case ReasoningMode.DIALECT_EFFORT -> {
+                    if (on) {
+                        return;
+                    }
+                    if (off) {
+                        if (!canDisable) {
+                            return;
+                        }
+                        if (allowsEffort(mode, "none")) {
+                            body.addProperty("reasoning_effort", "none");
+                        }
+                        return;
+                    }
+                    body.addProperty("reasoning_effort", mapEffort(mode, normalized));
+                    return;
+                }
+                default -> {
+                    // dashscope / 未知方言：按模型名规则继续
+                }
+            }
+        }
 
         // DashScope / Qwen (compatible-mode extension fields)
-        if ("dashscope".equals(family)) {
+        if ("dashscope".equals(family) || ReasoningMode.DIALECT_DASHSCOPE.equals(dialect)) {
             if (off) {
                 if (!canDisable) {
                     return;

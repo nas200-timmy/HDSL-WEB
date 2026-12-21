@@ -52,7 +52,7 @@ import java.util.UUID;
 @NotNullByDefault
 public final class ChatStore implements AutoCloseable {
 
-    private static final int SCHEMA_VERSION = 5;
+    private static final int SCHEMA_VERSION = 6;
     private static final String DEFAULT_ASSISTANT_ID = "default";
 
     private final Path root;
@@ -238,6 +238,11 @@ public final class ChatStore implements AutoCloseable {
                 // 会话配置快照：助手提示词在首个消息时冻结，之后改助手不再追溯
                 // 影响老会话；NULL = 升级前的会话，按助手现值回退。
                 statement.execute("ALTER TABLE chat_session ADD COLUMN system_prompt TEXT");
+            }
+            if (version < 6) {
+                // 思考探测/统一档位声明：实测得出的方言与档位（ReasoningMode JSON）。
+                // NULL = 还没探测过，按模型名与目录推断。
+                statement.execute("ALTER TABLE chat_model_capability ADD COLUMN reasoning_mode_json TEXT");
             }
             statement.execute("PRAGMA user_version=" + SCHEMA_VERSION);
             connection.commit();
@@ -1568,7 +1573,16 @@ public final class ChatStore implements AutoCloseable {
 
     public record Capability(
             String accountName, String model, boolean vision, boolean files, boolean reasoning,
-            boolean tools, int maxContext, int maxOutput, String source, long updatedAt) {
+            boolean tools, int maxContext, int maxOutput, String source, long updatedAt,
+            @Nullable String reasoningModeJson) {
+
+        /// 兼容旧调用：没有思考声明。
+        public Capability(String accountName, String model, boolean vision, boolean files,
+                          boolean reasoning, boolean tools, int maxContext, int maxOutput,
+                          String source, long updatedAt) {
+            this(accountName, model, vision, files, reasoning, tools, maxContext, maxOutput,
+                    source, updatedAt, null);
+        }
     }
 
     public synchronized @Nullable Capability capability(String accountName, String model)
@@ -1584,7 +1598,8 @@ public final class ChatStore implements AutoCloseable {
                 return new Capability(accountName, model, rs.getInt("vision") != 0,
                         rs.getInt("files") != 0, rs.getInt("reasoning") != 0,
                         rs.getInt("tools") != 0, rs.getInt("max_context"),
-                        rs.getInt("max_output"), rs.getString("source"), rs.getLong("updated_at"));
+                        rs.getInt("max_output"), rs.getString("source"), rs.getLong("updated_at"),
+                        rs.getString("reasoning_mode_json"));
             }
         }
     }
@@ -1592,12 +1607,15 @@ public final class ChatStore implements AutoCloseable {
     public synchronized void saveCapability(Capability capability) throws SQLException {
         try (PreparedStatement statement = connection.prepareStatement("""
                 INSERT INTO chat_model_capability
-                  (account_name, model, vision, files, reasoning, tools, max_context, max_output, source, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                  (account_name, model, vision, files, reasoning, tools, max_context, max_output,
+                   source, updated_at, reasoning_mode_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(account_name, model) DO UPDATE SET
                   vision=excluded.vision, files=excluded.files, reasoning=excluded.reasoning,
                   tools=excluded.tools, max_context=excluded.max_context,
-                  max_output=excluded.max_output, source=excluded.source, updated_at=excluded.updated_at""")) {
+                  max_output=excluded.max_output, source=excluded.source,
+                  updated_at=excluded.updated_at,
+                  reasoning_mode_json=excluded.reasoning_mode_json""")) {
             statement.setString(1, capability.accountName());
             statement.setString(2, capability.model());
             statement.setInt(3, capability.vision() ? 1 : 0);
@@ -1608,6 +1626,11 @@ public final class ChatStore implements AutoCloseable {
             statement.setInt(8, capability.maxOutput());
             statement.setString(9, capability.source());
             statement.setLong(10, capability.updatedAt());
+            if (capability.reasoningModeJson() == null) {
+                statement.setNull(11, java.sql.Types.VARCHAR);
+            } else {
+                statement.setString(11, capability.reasoningModeJson());
+            }
             statement.executeUpdate();
         }
     }
@@ -1632,7 +1655,8 @@ public final class ChatStore implements AutoCloseable {
                             rs.getInt("vision") != 0, rs.getInt("files") != 0,
                             rs.getInt("reasoning") != 0, rs.getInt("tools") != 0,
                             rs.getInt("max_context"), rs.getInt("max_output"),
-                            rs.getString("source"), rs.getLong("updated_at")));
+                            rs.getString("source"), rs.getLong("updated_at"),
+                            rs.getString("reasoning_mode_json")));
                 }
             }
         }

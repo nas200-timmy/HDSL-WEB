@@ -90,6 +90,16 @@ public final class RescueConnections {
 
     /// Resolves a connection id (from [list] or `local:`) to a live connection.
     public static @Nullable ModelConnection resolve(String connectionId, @Nullable String modelOverride) {
+        return resolve(null, connectionId, modelOverride);
+    }
+
+    /// Store-aware form: a probed/manual reasoning declaration saved for the
+    /// account is carried into the connection, so the rescue agent sends the
+    /// same dialect the model actually answered to (chat and rescue share one
+    /// declaration).
+    public static @Nullable ModelConnection resolve(
+            @Nullable org.jackhuang.hmcl.web.chat.ChatStore chatStore,
+            String connectionId, @Nullable String modelOverride) {
         if (connectionId == null || connectionId.isBlank()) {
             return null;
         }
@@ -109,7 +119,8 @@ public final class RescueConnections {
                     if (model == null || model.isBlank()) {
                         return null;
                     }
-                    return connect(protocolOf(account.vendor()), endpoint, account.apiKey(), model);
+                    return connect(chatStore, key, protocolOf(account.vendor()),
+                            endpoint, account.apiKey(), model);
                 }
             }
             return null;
@@ -120,7 +131,7 @@ public final class RescueConnections {
         if (connectionId.startsWith("local:")) {
             String baseUrl = connectionId.substring("local:".length());
             String model = modelOverride == null || modelOverride.isBlank() ? "default" : modelOverride;
-            return connect("openai", baseUrl, null, model);
+            return connect(chatStore, null, "openai", baseUrl, null, model);
         }
         return null;
     }
@@ -194,7 +205,15 @@ public final class RescueConnections {
     /// the model clients know which level names (or budget) the model accepts.
     private static ModelConnection connect(String protocol, String base,
                                            @Nullable String key, String model) {
-        return new ModelConnection(protocol, base, key, model, null, rescueMode(protocol, base, model));
+        return connect(null, null, protocol, base, key, model);
+    }
+
+    private static ModelConnection connect(
+            @Nullable org.jackhuang.hmcl.web.chat.ChatStore chatStore,
+            @Nullable String accountKey, String protocol, String base,
+            @Nullable String key, String model) {
+        return new ModelConnection(protocol, base, key, model, null,
+                rescueMode(chatStore, accountKey, protocol, base, model));
     }
 
     /// The rescue-side reasoning declaration for one model, or null when it
@@ -202,11 +221,19 @@ public final class RescueConnections {
     static @Nullable org.hdsl.rescue.core.ReasoningMode rescueMode(String protocol,
                                                                    @Nullable String base,
                                                                    @Nullable String model) {
+        return rescueMode(null, null, protocol, base, model);
+    }
+
+    static @Nullable org.hdsl.rescue.core.ReasoningMode rescueMode(
+            @Nullable org.jackhuang.hmcl.web.chat.ChatStore chatStore,
+            @Nullable String accountKey, String protocol,
+            @Nullable String base, @Nullable String model) {
         try {
             String wireProtocol = ModelConnection.PROTOCOL_ANTHROPIC.equalsIgnoreCase(protocol)
                     ? "anthropic-messages" : "openai-completions";
             String id = model == null ? "" : model;
-            var caps = org.jackhuang.hmcl.web.chat.ChatCapabilities.resolve(null, null, id, wireProtocol);
+            var caps = org.jackhuang.hmcl.web.chat.ChatCapabilities.resolve(
+                    chatStore, accountKey, id, wireProtocol);
             return toRescue(org.jackhuang.hmcl.web.chat.ChatCapabilities.reasoningMode(
                     caps, wireProtocol, base, id));
         } catch (Exception e) {
@@ -217,7 +244,7 @@ public final class RescueConnections {
     private static org.hdsl.rescue.core.ReasoningMode toRescue(
             org.jackhuang.hmcl.web.chat.ChatCapabilities.ReasoningMode mode) {
         return new org.hdsl.rescue.core.ReasoningMode(mode.kind(), mode.canDisable(), mode.efforts(),
-                mode.minBudget(), mode.maxBudget(), mode.source());
+                mode.minBudget(), mode.maxBudget(), mode.source(), mode.dialect());
     }
 
     private static JsonObject toJson(org.jackhuang.hmcl.web.chat.ChatCapabilities.ReasoningMode mode) {

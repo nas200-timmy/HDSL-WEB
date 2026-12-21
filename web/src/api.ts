@@ -83,6 +83,7 @@ import type {
   ChatSearchStatus,
   ChatSearchResult,
   ChatChatTest,
+  ChatReasoningTest,
   ChatVisionTest,
   ChatTurnOutcome,
   MediaServiceGroup,
@@ -1648,6 +1649,12 @@ export const api = {
         `/api/chat/accounts/${encodeURIComponent(account)}/vision-test`,
         jsonInit("POST", { model }),
         { timeoutMs: 130000 },
+      ),
+    reasoningTest: (account: string, model: string) =>
+      request<ChatReasoningTest>(
+        `/api/chat/accounts/${encodeURIComponent(account)}/reasoning-test`,
+        jsonInit("POST", { model }),
+        { timeoutMs: 300000 },
       ),
     refreshModels: (account: string) =>
       request<{ models: string[] }>(

@@ -17,11 +17,16 @@
  */
 package org.jackhuang.hmcl.web.chat;
 
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import org.jackhuang.hmcl.dsh.DshAccount;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
 import java.sql.SQLException;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
@@ -38,22 +43,107 @@ public final class ChatCapabilities {
 
     public record Capabilities(
             boolean vision, boolean files, boolean reasoning, boolean tools,
-            int maxContext, int maxOutput, String source) {
+            int maxContext, int maxOutput, String source,
+            @Nullable ReasoningMode probedReasoning) {
+
+        /// 兼容旧构造：没有探测出的思考声明。
+        public Capabilities(boolean vision, boolean files, boolean reasoning, boolean tools,
+                            int maxContext, int maxOutput, String source) {
+            this(vision, files, reasoning, tools, maxContext, maxOutput, source, null);
+        }
     }
 
     /// 这个模型的思考「怎么控」：kind = none / toggle / effort / budget / forced，
     /// efforts 是模型声明允许的英文挡位（none/minimal/low/medium/high/xhigh/max），
     /// budget 是数字预算范围。UI 只展示这里有的档，协议按厂商语法下发时再夹一次。
+    ///
+    /// dialect 是实测（探测）出来的真实线方言：空 = 按模型名推断（老路径）；
+    /// `dashscope` = enable_thinking + thinking_budget；`dashscope-toggle` = 只有
+    /// enable_thinking；`effort` = reasoning_effort；`thinking` = thinking.type；
+    /// `none` = 不发任何思考字段。
     public record ReasoningMode(String kind, boolean canDisable, List<String> efforts,
-                                int minBudget, int maxBudget, String source) {
+                                int minBudget, int maxBudget, String source, String dialect) {
+
+        public static final String DIALECT_DASHSCOPE = "dashscope";
+        public static final String DIALECT_DASHSCOPE_TOGGLE = "dashscope-toggle";
+        public static final String DIALECT_EFFORT = "effort";
+        public static final String DIALECT_THINKING = "thinking";
+        public static final String DIALECT_NONE = "none";
 
         public static final ReasoningMode NONE =
                 new ReasoningMode("none", false, List.of(), 0, 0, "none");
         public static final ReasoningMode FORCED =
                 new ReasoningMode("forced", false, List.of(), 0, 0, "builtin");
 
+        /// 兼容旧构造：方言留空（按模型名推断）。
+        public ReasoningMode(String kind, boolean canDisable, List<String> efforts,
+                             int minBudget, int maxBudget, String source) {
+            this(kind, canDisable, efforts, minBudget, maxBudget, source, "");
+        }
+
+        public ReasoningMode {
+            efforts = efforts == null ? List.of() : List.copyOf(efforts);
+            dialect = dialect == null ? "" : dialect;
+        }
+
         public boolean usable() {
             return !"none".equals(kind) && !"forced".equals(kind);
+        }
+
+        /// 探测声明的持久化形状（写入 chat_model_capability.reasoning_mode_json）。
+        public JsonObject toJson() {
+            JsonObject o = new JsonObject();
+            o.addProperty("kind", kind);
+            o.addProperty("canDisable", canDisable);
+            JsonArray values = new JsonArray();
+            for (String effort : efforts) {
+                values.add(effort);
+            }
+            o.add("efforts", values);
+            o.addProperty("minBudget", minBudget);
+            o.addProperty("maxBudget", maxBudget);
+            o.addProperty("source", source);
+            o.addProperty("dialect", dialect);
+            return o;
+        }
+
+        public static @Nullable ReasoningMode fromJson(@Nullable String json) {
+            if (json == null || json.isBlank()) {
+                return null;
+            }
+            try {
+                JsonElement parsed = JsonParser.parseString(json);
+                if (!parsed.isJsonObject()) {
+                    return null;
+                }
+                JsonObject o = parsed.getAsJsonObject();
+                if (!o.has("kind") || !o.get("kind").isJsonPrimitive()) {
+                    return null;
+                }
+                List<String> efforts = new ArrayList<>();
+                if (o.has("efforts") && o.get("efforts").isJsonArray()) {
+                    for (JsonElement el : o.getAsJsonArray("efforts")) {
+                        if (el.isJsonPrimitive()) {
+                            efforts.add(el.getAsString());
+                        }
+                    }
+                }
+                return new ReasoningMode(
+                        o.get("kind").getAsString(),
+                        o.has("canDisable") && o.get("canDisable").isJsonPrimitive()
+                                && o.get("canDisable").getAsBoolean(),
+                        efforts,
+                        o.has("minBudget") && o.get("minBudget").isJsonPrimitive()
+                                ? o.get("minBudget").getAsInt() : 0,
+                        o.has("maxBudget") && o.get("maxBudget").isJsonPrimitive()
+                                ? o.get("maxBudget").getAsInt() : 0,
+                        o.has("source") && o.get("source").isJsonPrimitive()
+                                ? o.get("source").getAsString() : "probe",
+                        o.has("dialect") && o.get("dialect").isJsonPrimitive()
+                                ? o.get("dialect").getAsString() : "");
+            } catch (RuntimeException e) {
+                return null;
+            }
         }
     }
 
@@ -69,32 +159,44 @@ public final class ChatCapabilities {
         String cleaned = model == null ? "" : model.trim();
         ChatStore.Capability saved = store == null || accountName == null
                 ? null : store.capability(accountName, cleaned);
+        // 探测出的思考声明（实测方言与档位）无论能力行来源是什么都附带上：
+        // 它是真实请求得到的结论，比按模型名的推断可靠。
+        ReasoningMode probed = saved == null
+                ? null : ReasoningMode.fromJson(saved.reasoningModeJson());
         // 手动覆盖与「识图实测」都是用户/真实调用得出的结论，压过一切推断。
         if (saved != null && "manual".equals(saved.source())) {
-            return of(saved);
+            return withProbed(of(saved), probed);
         }
         if (saved != null && "probe".equals(saved.source())) {
-            return of(saved);
+            return withProbed(of(saved), probed);
         }
         Capabilities preset = preset(protocol, cleaned);
         if (preset != null) {
-            return preset;
+            return withProbed(preset, probed);
         }
         // 知名模型先查内置表：models.dev 的条目来自各家供应商的投票（取最小窗口），
         // 会把 `deepseek-v4.1-flash-1017` 这种 1M 模型报成 256K——阿里云 token plan
         // 之类的条目不能真信。内置表没命中的新模型才交给目录。
         Capabilities known = knownModel(cleaned);
         if (known != null) {
-            return known;
+            return withProbed(known, probed);
         }
         Capabilities catalog = ChatModelCatalog.resolve(cleaned);
         if (catalog != null) {
-            return catalog;
+            return withProbed(catalog, probed);
         }
         if (saved != null) {
-            return of(saved);
+            return withProbed(of(saved), probed);
         }
-        return new Capabilities(false, false, false, false, 32_768, 4_096, "unknown");
+        return new Capabilities(false, false, false, false, 32_768, 4_096, "unknown", probed);
+    }
+
+    private static Capabilities withProbed(Capabilities caps, @Nullable ReasoningMode probed) {
+        if (probed == null) {
+            return caps;
+        }
+        return new Capabilities(caps.vision(), caps.files(), caps.reasoning() || probed.usable(),
+                caps.tools(), caps.maxContext(), caps.maxOutput(), caps.source(), probed);
     }
 
     /// 解析思考控制方式：模型声明（models.dev）优先，其次是各家的语法/内置规则。
@@ -103,6 +205,11 @@ public final class ChatCapabilities {
                                               @Nullable String base, String model) {
         if (!caps.reasoning()) {
             return ReasoningMode.NONE;
+        }
+        // 实测探测出的声明压过一切推断（模型名规则与 models.dev 目录）：
+        // 同一个模型名在不同端点上的方言可能不同，只有真发过一次请求才知道。
+        if (caps.probedReasoning() != null) {
+            return caps.probedReasoning();
         }
         String id = model == null ? "" : model.trim().toLowerCase(Locale.ROOT);
         // 方言与默认挡位按模型名判定，端点 URL 不参与：一个端点卖多家模型是常态

@@ -729,6 +729,7 @@ public final class ChatService {
         mode.addProperty("minBudget", reasoning.minBudget());
         mode.addProperty("maxBudget", reasoning.maxBudget());
         mode.addProperty("source", reasoning.source());
+        mode.addProperty("dialect", reasoning.dialect());
         caps.add("reasoningMode", mode);
         json.add("capabilities", caps);
         return json;
@@ -784,6 +785,7 @@ public final class ChatService {
         ChatEndpoints.Profile profile = ChatEndpoints.profile(store, account.key());
         ChatCapabilities.Capabilities current = ChatCapabilities.resolve(store, account.key(), model,
                 profile == null ? ChatEndpoints.defaultProtocol(account) : profile.protocol());
+        ChatStore.Capability existing = store.capability(account.key(), model);
         ChatStore.Capability capability = new ChatStore.Capability(account.key(), model,
                 body.has("vision") ? body.get("vision").getAsBoolean() : current.vision(),
                 body.has("files") ? body.get("files").getAsBoolean() : current.files(),
@@ -791,7 +793,8 @@ public final class ChatService {
                 body.has("tools") ? body.get("tools").getAsBoolean() : current.tools(),
                 body.has("maxContext") ? body.get("maxContext").getAsInt() : current.maxContext(),
                 body.has("maxOutput") ? body.get("maxOutput").getAsInt() : current.maxOutput(),
-                "manual", System.currentTimeMillis());
+                "manual", System.currentTimeMillis(),
+                existing == null ? null : existing.reasoningModeJson());
         store.saveCapability(capability);
         broadcast("accounts-changed", null);
         return modelJson(account.key(), model, profile == null
@@ -818,6 +821,15 @@ public final class ChatService {
             throws ChatException, SQLException, IOException {
         JsonObject result = probes.visionTest(accountName, model, settings);
         // 识图实测会写 capability（source=probe），占用环和模型徽章要跟着刷新。
+        broadcast("accounts-changed", null);
+        return result;
+    }
+
+    /// 思考档位探测：真实发几个最小请求，确认这个端点/模型接受哪一种思考
+    /// 字段与档位，并把结论写进统一的档位声明（聊天与 rescue 共用）。
+    public JsonObject reasoningTest(String accountName, String model)
+            throws ChatException, SQLException, IOException {
+        JsonObject result = probes.reasoningTest(accountName, model, settings);
         broadcast("accounts-changed", null);
         return result;
     }
