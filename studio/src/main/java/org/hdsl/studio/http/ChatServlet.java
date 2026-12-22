@@ -27,6 +27,7 @@ import org.hdsl.studio.provider.ModelSpec;
 import org.hdsl.studio.provider.ProviderKeys;
 import org.hdsl.studio.provider.ProviderRegistry;
 import org.hdsl.studio.server.Json;
+import org.hdsl.studio.server.Log;
 import org.jetbrains.annotations.Nullable;
 
 /**
@@ -859,11 +860,37 @@ public final class ChatServlet extends HttpServlet {
                     deleteMessage(assistantRow[0]);
                 }
             }
-            JsonObject o = new JsonObject();
-            o.addProperty("code", e instanceof org.hdsl.studio.llm.LlmService.LlmException le
-                    ? le.code : "internal");
-            o.addProperty("message", String.valueOf(e.getMessage()));
-            send(out, "error", o);
+            String code = e instanceof org.hdsl.studio.llm.LlmService.LlmException le
+                    ? le.code : "internal";
+            String msg = String.valueOf(e.getMessage());
+            // 把失败原因写进服务端日志与数据库，避免用户刷新后只剩一条「退回了、没回复」的空洞：
+            // 之前空回复会被 deleteMessage 删掉、错误只存在于瞬时 SSE 里，前端 reloadSession 一拉就彻底消失。
+            Log.warn("[studio] chat failed conv=" + conversationId + " model=" + llmModel
+                    + " code=" + code + ": " + msg);
+            if (full.isEmpty() && reasoning.isEmpty() && toolLines.isEmpty() && assistantRow[0] != null) {
+                try {
+                    String failText = "生成失败（" + code + "）：" + msg
+                            + "\n\n提示：本次输入已保留在会话记录中，可直接重发；若刚切换了新的模型来源，"
+                            + "可先点「重试」或检查该模型的档位/上下文上限。";
+                    updateMessage(assistantRow[0], failText, null, null, toolHistoryJson(toolHistory));
+                    JsonObject errEvent = new JsonObject();
+                    errEvent.addProperty("code", code);
+                    errEvent.addProperty("message", failText);
+                    errEvent.addProperty("persisted", true);
+                    send(out, "error", errEvent);
+                } catch (SQLException persistErr) {
+                    Log.warn("[studio] failed to persist error message: " + persistErr.getMessage());
+                    JsonObject errEvent = new JsonObject();
+                    errEvent.addProperty("code", code);
+                    errEvent.addProperty("message", msg);
+                    send(out, "error", errEvent);
+                }
+            } else {
+                JsonObject errEvent = new JsonObject();
+                errEvent.addProperty("code", code);
+                errEvent.addProperty("message", msg);
+                send(out, "error", errEvent);
+            }
         } finally {
             if (conversationId != null) STREAMING.remove(conversationId);
             out.flush();

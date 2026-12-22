@@ -238,4 +238,42 @@ class LlmServiceAnthropicTest {
             return out;
         }
     }
+
+    @Test
+    void anthropicErrorCodesAndRetryableStatusAreClassified() throws Exception {
+        var m = LlmService.class.getDeclaredMethod("toHttpException", int.class, String.class);
+        m.setAccessible(true);
+        for (int code : new int[]{400, 422}) {
+            LlmService.LlmException ex = (LlmService.LlmException) m.invoke(null, code, "{\"error\":\"bad\"}");
+            org.junit.jupiter.api.Assertions.assertEquals("invalid_params", ex.code);
+        }
+        org.junit.jupiter.api.Assertions.assertEquals("rate_limited",
+                ((LlmService.LlmException) m.invoke(null, 429, "limit")).code);
+        org.junit.jupiter.api.Assertions.assertEquals("unauthorized",
+                ((LlmService.LlmException) m.invoke(null, 401, "bad key")).code);
+
+        var r = LlmService.class.getDeclaredMethod("isRetryableStatus", int.class);
+        r.setAccessible(true);
+        org.junit.jupiter.api.Assertions.assertEquals(true, r.invoke(null, 429));
+        org.junit.jupiter.api.Assertions.assertEquals(true, r.invoke(null, 503));
+        org.junit.jupiter.api.Assertions.assertEquals(false, r.invoke(null, 400));
+    }
+
+    @Test
+    void kimiAndMinimaxAnthropicReasoningParamsAreApplied() {
+        com.google.gson.JsonObject k = new com.google.gson.JsonObject();
+        LlmService.applyAnthropicReasoning(k, "k3.2-flash", "low");
+        org.junit.jupiter.api.Assertions.assertEquals("low", k.get("reasoning_effort").getAsString());
+        org.junit.jupiter.api.Assertions.assertFalse(k.has("thinking"));
+
+        com.google.gson.JsonObject kOff = new com.google.gson.JsonObject();
+        LlmService.applyAnthropicReasoning(kOff, "k3.2-flash", "off");
+        org.junit.jupiter.api.Assertions.assertFalse(kOff.has("reasoning_effort"),
+                "K3.2 Flash 强制思考 off 不发 none");
+
+        com.google.gson.JsonObject m4 = new com.google.gson.JsonObject();
+        LlmService.applyAnthropicReasoning(m4, "MiniMax-M4", "high");
+        org.junit.jupiter.api.Assertions.assertEquals("high",
+                m4.getAsJsonObject("output_config").get("effort").getAsString());
+    }
 }

@@ -75,34 +75,140 @@ public final class LlmService {
     }
 
     /** 真正发 Anthropic 请求的传输层：完整 URL + x-api-key/Bearer + SSE。 */
-    public static final AnthropicTransport HTTP_ANTHROPIC = (chatUrl, apiKey, authStyle, body, sink) -> {
-        HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(chatUrl))
-                .timeout(REQUEST_TIMEOUT)
-                .header("Content-Type", "application/json")
-                .header("Accept", "text/event-stream")
-                // Anthropic 协议要求版本头；用 Bearer 的兼容网关也会忽略它。
-                .header("anthropic-version", "2023-06-01")
-                .POST(HttpRequest.BodyPublishers.ofString(body.toString()));
-        applyAnthropicAuth(builder, apiKey, authStyle);
-        HttpResponse<java.io.InputStream> res = newClient().send(builder.build(),
-                HttpResponse.BodyHandlers.ofInputStream());
-        if (res.statusCode() != 200) {
-            String err = new String(res.body().readAllBytes(), StandardCharsets.UTF_8);
-            throw new LlmException("provider_unavailable",
-                    "LLM 接口 " + res.statusCode() + ": "
-                            + err.substring(0, Math.min(200, err.length())));
-        }
-        try (BufferedReader reader = new BufferedReader(
-                new InputStreamReader(res.body(), StandardCharsets.UTF_8))) {
-            String line;
-            while ((line = reader.readLine()) != null) {
-                if (!line.startsWith("data:")) continue;
-                String data = line.substring(5).strip();
-                if (data.equals("[DONE]")) break;
-                sink.accept(data);
+        public static final AnthropicTransport HTTP_ANTHROPIC = (chatUrl, apiKey, authStyle, body, sink) -> {
+        int maxAttempts = 3;
+        LlmException lastError = null;
+        for (int attempt = 1; attempt <= maxAttempts; attempt++) {
+            HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(chatUrl))
+                    .timeout(REQUEST_TIMEOUT)
+                    .header("Content-Type", "application/json")
+                    .header("Accept", "text/event-stream")
+                    // Anthropic 协议要求版本头；用 Bearer 的兼容网关也会忽略它。
+                    .header("anthropic-version", "2023-06-01")
+                    .POST(HttpRequest.BodyPublishers.ofString(body.toString(), StandardCharsets.UTF_8));
+            applyAnthropicAuth(builder, apiKey, authStyle);
+            HttpResponse<java.io.InputStream> res;
+            try {
+                res = newClient().send(builder.build(), HttpResponse.BodyHandlers.ofInputStream());
+            } catch (java.io.IOException ioe) {
+                lastError = new LlmException("provider_unavailable", "LLM 连接失败：" + ioe.getMessage());
+                if (attempt < maxAttempts && sleepBackoff(attempt, null)) continue;
+                throw lastError;
             }
+            if (res.statusCode() != 200) {
+                String err;
+                try (java.io.InputStream eb = res.body()) {
+                    err = new String(eb.readNBytes(8192), StandardCharsets.UTF_8);
+                }
+                lastError = toHttpException(res.statusCode(), err);
+                if (attempt < maxAttempts && isRetryableStatus(res.statusCode())) {
+                    if (sleepBackoff(attempt, res.headers().firstValue("Retry-After").orElse(null))) continue;
+                }
+                throw lastError;
+            }
+            boolean emitted = false;
+            try (BufferedReader reader = new BufferedReader(
+                    new InputStreamReader(res.body(), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    if (!line.startsWith("data:")) continue;
+                    String data = line.substring(5).strip();
+                    if (data.equals("[DONE]")) break;
+                    emitted = true;
+                    sink.accept(data);
+                }
+            } catch (java.io.IOException readErr) {
+                // 已经吐出部分内容时不能重试（会重复输出），直接抛错
+                lastError = new LlmException("provider_unavailable",
+                        "LLM 流式读取中断：" + readErr.getMessage());
+                if (!emitted && attempt < maxAttempts && sleepBackoff(attempt, null)) continue;
+                throw lastError;
+            }
+            return;
         }
+        if (lastError != null) throw lastError;
     };
+
+    private static boolean isRetryableStatus(int code) {
+        return code == 429 || code == 502 || code == 503 || code == 504;
+    }
+
+    private static boolean sleepBackoff(int attempt, @Nullable String retryAfterSec) {
+        long delayMs = retryAfterSec != null ? parseSeconds(retryAfterSec) : 0L;
+        if (delayMs <= 0) delayMs = (long) (800 * Math.pow(2, attempt - 1)); // 800ms, 1600ms
+        try {
+            Thread.sleep(delayMs);
+            return true;
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+    }
+
+    private static long parseSeconds(String raw) {
+        try {
+            long v = Long.parseLong(raw.trim());
+            return v > 0 && v < 120 ? v * 1000L : 0L;
+        } catch (Exception e) {
+            return 0L;
+        }
+    }
+
+    private static LlmException toHttpException(int status, String err) {
+        String snippet = err == null ? "" : err.replaceAll("\\s+", " ").trim();
+        snippet = snippet.substring(0, Math.min(300, snippet.length()));
+        String code = switch (status) {
+            case 400, 422 -> "invalid_params";
+            case 401, 403 -> "unauthorized";
+            case 404 -> "model_not_found";
+            case 429 -> "rate_limited";
+            case 408 -> "provider_timeout";
+            default -> status >= 500 ? "provider_unavailable" : "bad_request";
+        };
+        return new LlmException(code, "LLM 接口 " + status + "：" + snippet);
+    }
+
+    /// Anthropic Messages 协议下的思考参数：Kimi 用顶层 reasoning_effort，MiniMax M4 用 output_config.effort，
+    /// MiniMax M3 用 thinking.type=adaptive/disabled。与面板聊天同口径，不发 Claude budget_tokens 给 MiniMax/Kimi。
+    static void applyAnthropicReasoning(JsonObject body, String model, @Nullable String effort) {
+        if (effort == null || effort.isBlank()) return;
+        String level = effort.trim().toLowerCase(java.util.Locale.ROOT);
+        boolean off = "off".equals(level) || "none".equals(level);
+        String id = model == null ? "" : model.toLowerCase(java.util.Locale.ROOT);
+        if (id.contains("minimax")) {
+            boolean forced = id.contains("m4") || id.contains("m3.1");
+            if (forced) {
+                if (off) return; // MiniMax M4 强制思考，不发 disabled/none
+                JsonObject oc = new JsonObject();
+                oc.addProperty("effort", switch (level) {
+                    case "low", "medium", "high", "xhigh", "max" -> level;
+                    case "minimal" -> "low";
+                    default -> "high";
+                });
+                body.add("output_config", oc);
+            } else {
+                JsonObject th = new JsonObject();
+                th.addProperty("type", off ? "disabled" : "adaptive");
+                body.add("thinking", th);
+            }
+            return;
+        }
+        if (id.contains("kimi") || id.contains("moonshot") || id.startsWith("k3") || id.startsWith("k2")) {
+            if (off) {
+                // K3 普通版不可关思考压到 low；K3.2 Flash 强制思考 off 不发字段
+                if (!(id.startsWith("k3.2") || id.contains("-k3.2"))) {
+                    body.addProperty("reasoning_effort", "low");
+                }
+                return;
+            }
+            body.addProperty("reasoning_effort", switch (level) {
+                case "minimal", "low" -> "low";
+                case "medium", "high" -> "high";
+                case "xhigh", "max", "on" -> "max";
+                default -> level;
+            });
+        }
+    }
 
     private static void applyAnthropicAuth(HttpRequest.Builder builder, String apiKey,
                                            @Nullable String authStyle) {
@@ -658,7 +764,7 @@ public final class LlmService {
             // Anthropic 的请求/响应形状与 OpenAI 完全不同：单独走一条路径，
             // 避免把 OpenAI 的 tool_calls 消息直接发给 /messages 得到 400。
             return chatAnthropic(r, messages, tools, onText, onReasoning, modelOverride,
-                    onToolPrepare);
+                    onToolPrepare, reasoningEffort);
         }
         JsonObject body = new JsonObject();
         body.addProperty("model", modelOverride != null && !modelOverride.isBlank()
@@ -926,7 +1032,8 @@ public final class LlmService {
                                    Consumer<String> onText,
                                    @Nullable Consumer<String> onReasoning,
                                    @Nullable String modelOverride,
-                                   @Nullable java.util.function.ObjIntConsumer<String> onToolPrepare)
+                                   @Nullable java.util.function.ObjIntConsumer<String> onToolPrepare,
+                                   @Nullable String reasoningEffort)
             throws Exception {
         JsonObject body = new JsonObject();
         body.addProperty("model", modelOverride != null && !modelOverride.isBlank()
@@ -935,6 +1042,8 @@ public final class LlmService {
         // Claude 模型的输出上限，也足够一轮工具调用 + 正文。
         body.addProperty("max_tokens", 4096);
         body.addProperty("stream", true);
+        applyAnthropicReasoning(body, modelOverride != null && !modelOverride.isBlank()
+                ? modelOverride : r.model(), reasoningEffort);
         String system = systemText(messages);
         if (!system.isBlank()) {
             body.addProperty("system", system);

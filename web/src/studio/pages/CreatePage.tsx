@@ -1658,6 +1658,7 @@ export default function StudioCreatePage() {
 
     const abort = new AbortController();
     abortRef.current = abort;
+    let failedInStream = false;
     let activeConversationId = options.conversationId;
     activeRef.current = {
       kind: "agent", msgId: asstId, conversationId: options.conversationId,
@@ -1736,13 +1737,15 @@ export default function StudioCreatePage() {
             return;
           }
           if (event === "error") {
+            failedInStream = true;
             const message = typeof d.message === "string" ? d.message : "生成失败";
+            const alreadyPrefix = message.startsWith("生成失败");
             setMessages((prev) => {
               const last = prev[prev.length - 1];
               if (last?.role !== "assistant") return prev;
               return [...prev.slice(0, -1), {
                 ...last,
-                content: `生成失败：${message}`,
+                content: alreadyPrefix ? message : `生成失败：${message}`,
                 timeline: last.timeline ? dropUnstartedTools(last.timeline) : undefined,
               }];
             });
@@ -1902,8 +1905,17 @@ export default function StudioCreatePage() {
         ? { ...m, timeline: dropUnstartedTools(m.timeline) } : m));
       void loadSessions();
       // 正常结束后把本地乐观消息换成服务端 id，撤回/分叉/重新生成才拿得到真 id。
+      // 流内刚收到 error 事件时不要立刻 reload：后端落库失败占位消息可能晚一拍或尚未落库，
+      // 立即 reload 会把屏幕上刚显示的「生成失败：原因」抹成「退回了、没回复」。
+      // 延迟 1.2s 再拉一次服务端结果（后端此时已把失败原因写入该 assistant 行），既保留即时提示又拿到真 id。
       if (!stoppedMessages.current.has(asstId) && activeConversationId) {
-        await reloadSession(activeConversationId);
+        if (failedInStream) {
+          // 把刚才被清空的输入内容还给输入框（仅在用户还没有敲新内容时），方便直接重发
+          setText((prev) => prev.trim() ? prev : prompt);
+          window.setTimeout(() => { void reloadSession(activeConversationId!); }, 1200);
+        } else {
+          await reloadSession(activeConversationId);
+        }
       }
     }
   };
