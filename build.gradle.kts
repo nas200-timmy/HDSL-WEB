@@ -511,6 +511,16 @@ val packageFirstPartyPlugins by tasks.registering {
 
 tasks.named<ProcessResources>("processResources") {
     dependsOn(packageFirstPartyPlugins)
+    val stagedPluginDir = layout.buildDirectory.dir("resources/main/first-party-plugins").get().asFile
+    val expectedPluginFiles = firstPartyPlugins.map { it.fileName }.toSet() + "index.json"
+    doFirst {
+        // ProcessResources is a Copy task, not a Sync: old plugin versions deleted
+        // from pluginsOutput would otherwise linger in build/resources/main and
+        // keep getting packed into the jar alongside current ones.
+        for (f in stagedPluginDir.listFiles() ?: emptyArray()) {
+            if (f.isFile && f.name !in expectedPluginFiles) f.delete()
+        }
+    }
     from(pluginsOutput) { into("first-party-plugins") }
 }
 
