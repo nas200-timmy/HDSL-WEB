@@ -150,7 +150,7 @@ class ChatReasoningTest {
             ChatCapabilities.ReasoningMode mode = ChatCapabilities.reasoningMode(
                     caps, ChatEndpoints.ANTHROPIC_MESSAGES, "https://api.kimi.com/coding", model);
             assertTrue(mode.canDisable() && mode.efforts().contains("xhigh"), mode.toString());
-            assertEquals("kimi-output-config", mode.dialect());
+            assertEquals("output-config-effort", mode.dialect());
         }
     }
 
@@ -211,6 +211,39 @@ class ChatReasoningTest {
                 "high", null, 2_000, narrow);
         assertEquals(8_192, body.getAsJsonObject("thinking").get("budget_tokens").getAsInt());
         assertTrue(body.get("max_tokens").getAsInt() > 8_192);
+    }
+
+    /// 探测出的 effort 方言 canDisable=true：off 必须发 reasoning_effort=none，
+    /// 即使 efforts 列表里不含 "none"（probeEfforts 只收档位不收 none）。
+    /// 这是公开 API 上 kimi-k3.1-pro / kimi-k3 选「关」失效的根因。
+    @Test
+    void probedEffortOffSendsNoneEvenWhenEffortsListOmitsNone() throws Exception {
+        ChatCapabilities.ReasoningMode probed = new ChatCapabilities.ReasoningMode(
+                "effort", true, List.of("low", "medium", "high", "xhigh", "max"),
+                0, 0, "probe", ChatCapabilities.ReasoningMode.DIALECT_EFFORT);
+        for (String model : new String[]{"kimi-k3.1-pro", "kimi-k3"}) {
+            JsonObject off = capture("v1", ChatEndpoints.OPENAI_COMPLETIONS, model, "off",
+                    null, 2048, probed);
+            assertEquals("none", off.get("reasoning_effort").getAsString(), model);
+            assertFalse(off.has("thinking"));
+        }
+
+        // Anthropic output-config-effort：探测 canDisable=true 时 off 发 effort=none；
+        // MiniMax 强制思考 canDisable=false 时 off 不发字段。
+        ChatCapabilities.ReasoningMode kimiOc = new ChatCapabilities.ReasoningMode(
+                "effort", true, List.of("low", "medium", "high", "xhigh", "max"),
+                0, 0, "probe", ChatCapabilities.ReasoningMode.DIALECT_OUTPUT_CONFIG_EFFORT);
+        JsonObject kOff = capture("v1", ChatEndpoints.ANTHROPIC_MESSAGES, "k3.2-flash",
+                "off", null, 2048, kimiOc);
+        assertEquals("none", kOff.getAsJsonObject("output_config").get("effort").getAsString());
+        assertFalse(kOff.has("thinking"));
+
+        ChatCapabilities.ReasoningMode mmOc = new ChatCapabilities.ReasoningMode(
+                "effort", false, List.of("low", "medium", "high", "xhigh", "max"),
+                0, 0, "probe", ChatCapabilities.ReasoningMode.DIALECT_OUTPUT_CONFIG_EFFORT);
+        JsonObject mOff = capture("v1", ChatEndpoints.ANTHROPIC_MESSAGES, "MiniMax-M4",
+                "off", null, 2048, mmOc);
+        assertFalse(mOff.has("output_config"), "MiniMax M4 off 不能发 effort=none（会 400）");
     }
 
     /// MiniMax 官方（platform.minimax.cn）：M4/M4-Highspeed/M3.1-Flash 强制思考、

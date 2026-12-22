@@ -1153,7 +1153,6 @@ function CapabilityDialog({
       case "effort": return "reasoning_effort";
       case "thinking": return "thinking.type（开关）";
       case "output-config-effort": return "Anthropic output_config.effort";
-      case "kimi-output-config": return "Kimi output_config.effort（含 none）";
       case "adaptive-thinking": return "thinking.type adaptive/disabled";
       case "anthropic-budget": return "Anthropic thinking.budget_tokens";
       case "none": return "不发思考字段";

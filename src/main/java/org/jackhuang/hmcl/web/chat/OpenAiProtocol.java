@@ -232,9 +232,10 @@ public final class OpenAiProtocol implements ChatProtocol {
                         if (!canDisable) {
                             return;
                         }
-                        if (allowsEffort(mode, "none")) {
-                            body.addProperty("reasoning_effort", "none");
-                        }
+                        // canDisable 已由探测/内置表确认（probe 测过 effort=none 真关掉思考）。
+                        // 不要求 efforts 列表里含 "none"：probeEfforts 只收档位不收 none，
+                        // 以前这里因此漏发 none，导致 Kimi K3/K3.1 等「关」失效。
+                        body.addProperty("reasoning_effort", "none");
                         return;
                     }
                     body.addProperty("reasoning_effort", mapEffort(mode, normalized));
@@ -368,7 +369,7 @@ public final class OpenAiProtocol implements ChatProtocol {
                 // 模型声明里没有「关」：宁可什么都不发，也不发一个会被拒的值
                 return;
             }
-            if (allowsEffort(mode, "none")) {
+            if (mode != null) {
                 body.addProperty("reasoning_effort", "none");
             }
             return;
@@ -384,11 +385,6 @@ public final class OpenAiProtocol implements ChatProtocol {
             case "max" -> "max";
             default -> level;
         };
-    }
-
-    private static boolean allowsEffort(@Nullable ChatCapabilities.ReasoningMode mode, String value) {
-        // 没声明（mode == null）时宁可少发：中转站不认识的字段会直接换 400
-        return mode != null && (mode.efforts().isEmpty() || mode.efforts().contains(value));
     }
 
     /// 把 UI 的四档映射到模型声明里真实存在的词：按规范阶梯（从低到高）找最近

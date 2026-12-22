@@ -805,6 +805,51 @@ class ChatProbeTest {
         }
     }
 
+    /// Kimi Code 的 Anthropic 口（k3.2-flash）：thinking.type=disabled 返回 400，
+    /// 但 output_config.effort=none 返回 200 且 0 思考。探测应判 canDisable=true，
+    /// 而不是像 MiniMax 那样判成不可关。
+    @Test
+    void anthropicProbeChecksOutputConfigNoneForKimiStyleEndpoints() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/messages", exchange -> {
+            JsonObject body = readJson(exchange);
+            String oc = body.has("output_config")
+                    ? body.getAsJsonObject("output_config").get("effort").getAsString() : null;
+            if (body.has("thinking")
+                    && "disabled".equals(body.getAsJsonObject("thinking").get("type").getAsString())) {
+                writeError(exchange, 400, "does not support disabled thinking mode");
+                return;
+            }
+            String sse = "none".equals(oc)
+                    ? "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"4,3\"}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+                    : "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"思考\"}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
+            byte[] out = sse.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "text/event-stream");
+            exchange.sendResponseHeaders(200, out.length);
+            exchange.getResponseBody().write(out);
+            exchange.close();
+        });
+        server.start();
+        Path data = Files.createTempDirectory("hdsl-reasoning-anthropic-kimi");
+        ChatStore store = new ChatStore(data);
+        try {
+            ChatProbeService probes = new ChatProbeService(store, data);
+            String base = "http://127.0.0.1:" + server.getAddress().getPort() + "/v1";
+            ChatEndpoints.Profile profile = new ChatEndpoints.Profile(
+                    "probe-account", ChatEndpoints.ANTHROPIC_MESSAGES, base,
+                    "/models", "/messages", "anthropic", Map.of(),
+                    List.of("k3.2-flash"), null, null);
+            JsonObject result = probes.reasoningTest(profile, "k3.2-flash");
+            assertEquals("probed", result.get("verdict").getAsString(), result.toString());
+            assertEquals("output-config-effort", result.get("dialect").getAsString());
+            assertTrue(result.get("canDisable").getAsBoolean(), result.toString());
+            assertEquals(5, result.getAsJsonArray("efforts").size());
+        } finally {
+            server.stop(0);
+            store.close();
+        }
+    }
+
     private static JsonObject readJson(HttpExchange exchange) throws IOException {
         byte[] raw = exchange.getRequestBody().readAllBytes();
         return JsonParser.parseString(new String(raw, StandardCharsets.UTF_8)).getAsJsonObject();

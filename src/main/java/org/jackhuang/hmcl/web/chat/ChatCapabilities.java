@@ -75,9 +75,6 @@ public final class ChatCapabilities {
         public static final String DIALECT_ADAPTIVE_THINKING = "adaptive-thinking";
         /// Anthropic Messages: Claude 的 thinking.type=enabled + budget_tokens。
         public static final String DIALECT_ANTHROPIC_BUDGET = "anthropic-budget";
-        /// Kimi K3.2 Flash 的 Anthropic 口：output_config.effort 支持 none（关思考），
-        /// 与 MiniMax 的 output-config-effort（强制思考、off 不发字段）区分开。
-        public static final String DIALECT_KIMI_OUTPUT_CONFIG = "kimi-output-config";
 
         public static final ReasoningMode NONE =
                 new ReasoningMode("none", false, List.of(), 0, 0, "none");
@@ -245,11 +242,10 @@ public final class ChatCapabilities {
             }
             if (org.hdsl.rescue.model.ReasoningParams.isKimiK32Flash(model)) {
                 // K3.2 Flash 的 Anthropic 口认 output_config.effort 五档 + none 关思考，
-                // thinking.type=disabled 反而 400。菜单里给「关」用 none 表达。
-                List<String> values = new java.util.ArrayList<>(List.of("none"));
-                values.addAll(org.hdsl.rescue.model.ReasoningParams.kimiK32FlashEfforts());
-                return new ReasoningMode("effort", true, List.copyOf(values), 0, 0, "vendor",
-                        ReasoningMode.DIALECT_KIMI_OUTPUT_CONFIG);
+                // thinking.type=disabled 反而 400。canDisable=true 时 off 发 effort=none。
+                return new ReasoningMode("effort", true,
+                        org.hdsl.rescue.model.ReasoningParams.kimiK32FlashEfforts(),
+                        0, 0, "vendor", ReasoningMode.DIALECT_OUTPUT_CONFIG_EFFORT);
             }
             if ("kimi".equals(family) && org.hdsl.rescue.model.ReasoningParams.isKimiK3(model)) {
                 // 老 K3 在 Anthropic 兼容口：thinking.type=disabled 实测可关（发 disabled 而非 budget）。

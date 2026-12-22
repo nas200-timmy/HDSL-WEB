@@ -72,35 +72,30 @@ public final class AnthropicProtocol implements ChatProtocol {
         boolean on = "on".equals(normalized);
         boolean canDisable = mode == null || mode.canDisable();
         boolean thinking = false;
-        if (ChatCapabilities.ReasoningMode.DIALECT_KIMI_OUTPUT_CONFIG.equals(dialect)
-                || org.hdsl.rescue.model.ReasoningParams.isKimiK32Flash(request.model())) {
-            // Kimi K3.2 Flash 的 Anthropic 口：output_config.effort 五档，none 关思考；
-            // thinking.type=disabled 会 400（does not support disabled thinking mode）。
-            // 档位为空时不发字段，保持模型默认。
-            if (off || levelOn(request.reasoningLevel())) {
-                JsonObject outputConfig = new JsonObject();
-                outputConfig.addProperty("effort",
-                        off ? "none" : mapEffort(mode, on ? "max" : normalized));
-                body.add("output_config", outputConfig);
-            }
-        } else if (minimax || ChatCapabilities.ReasoningMode.DIALECT_OUTPUT_CONFIG_EFFORT.equals(dialect)
-                || ChatCapabilities.ReasoningMode.DIALECT_ADAPTIVE_THINKING.equals(dialect)) {
-            if (org.hdsl.rescue.model.ReasoningParams.isMinimaxForcedEffort(request.model())
-                    || ChatCapabilities.ReasoningMode.DIALECT_OUTPUT_CONFIG_EFFORT.equals(dialect)) {
-                if (!off && levelOn(request.reasoningLevel())) {
+        if (ChatCapabilities.ReasoningMode.DIALECT_OUTPUT_CONFIG_EFFORT.equals(dialect)
+                || org.hdsl.rescue.model.ReasoningParams.isKimiK32Flash(request.model())
+                || (minimax && org.hdsl.rescue.model.ReasoningParams.isMinimaxForcedEffort(request.model())
+                        && dialect.isEmpty())) {
+            // output_config.effort 方言：MiniMax M4/M3.1 强制思考（off 不发字段，effort=none 会 400）；
+            // Kimi（K3.2 Flash 等，探测出 canDisable=true）off 发 effort=none 关思考。
+            if (off) {
+                if (canDisable) {
                     JsonObject outputConfig = new JsonObject();
-                    outputConfig.addProperty("effort",
-                            mapEffort(mode, on ? "max" : normalized));
+                    outputConfig.addProperty("effort", "none");
                     body.add("output_config", outputConfig);
                 }
-                // 强制思考模型：off 不发字段（disabled/none 会 400）。
-            } else {
-                // M3 及历史模型：adaptive / disabled 开关。
-                if (!off || canDisable) {
-                    JsonObject thinkingBody = new JsonObject();
-                    thinkingBody.addProperty("type", off ? "disabled" : "adaptive");
-                    body.add("thinking", thinkingBody);
-                }
+            } else if (levelOn(request.reasoningLevel())) {
+                JsonObject outputConfig = new JsonObject();
+                outputConfig.addProperty("effort",
+                        mapEffort(mode, on ? "max" : normalized));
+                body.add("output_config", outputConfig);
+            }
+        } else if (minimax || ChatCapabilities.ReasoningMode.DIALECT_ADAPTIVE_THINKING.equals(dialect)) {
+            // M3 及历史模型：adaptive / disabled 开关。
+            if (!off || canDisable) {
+                JsonObject thinkingBody = new JsonObject();
+                thinkingBody.addProperty("type", off ? "disabled" : "adaptive");
+                body.add("thinking", thinkingBody);
             }
         } else {
             thinking = supportsThinking(request.model()) && levelOn(request.reasoningLevel())

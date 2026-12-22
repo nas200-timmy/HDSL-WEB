@@ -46,7 +46,6 @@ public record ReasoningMode(String kind, boolean canDisable, List<String> effort
     /// Anthropic Messages: Claude 的 thinking.type=enabled + budget_tokens。
     public static final String DIALECT_ANTHROPIC_BUDGET = "anthropic-budget";
     /// Kimi K3.2 Flash 的 Anthropic 口：output_config.effort 支持 none（关思考）。
-    public static final String DIALECT_KIMI_OUTPUT_CONFIG = "kimi-output-config";
 
     public static final ReasoningMode NONE =
             new ReasoningMode("none", false, List.of(), 0, 0, "none");

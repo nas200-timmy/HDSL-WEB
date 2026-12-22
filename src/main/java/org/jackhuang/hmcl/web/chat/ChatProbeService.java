@@ -359,14 +359,19 @@ public final class ChatProbeService {
                     canDisable = true;
                 }
                 if (dialect.isEmpty()) {
-                    // MiniMax M4/M3.1-Flash：强制 adaptive，用 output_config.effort 调深度。
+                    // MiniMax M4/M3.1-Flash 或 Kimi K3.2/K3.1（Kimi Code 的 Anthropic 口）：
+                    // 用 output_config.effort 调深度。MiniMax 不可关；Kimi 的 Anthropic 口
+                    // 不吃 thinking.type=disabled（400），但 output_config.effort=none 能关。
                     Trial ocTrial = probeCall(profile, protocol, model, batch,
                             "output_config.effort=low", outputConfigBody("low"));
                     trials.add(ocTrial);
                     if (ocTrial.accepted()) {
                         dialect = ChatCapabilities.ReasoningMode.DIALECT_OUTPUT_CONFIG_EFFORT;
                         kind = "effort";
-                        canDisable = false;
+                        Trial ocNone = probeCall(profile, protocol, model, batch,
+                                "output_config.effort=none", outputConfigBody("none"));
+                        trials.add(ocNone);
+                        canDisable = ocNone.accepted() && ocNone.silent();
                         efforts = probeOutputConfigEfforts(profile, protocol, model, batch, trials);
                     }
                 }

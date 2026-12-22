@@ -115,9 +115,7 @@ public final class ReasoningParams {
                         if (!canDisable) {
                             return;
                         }
-                        if (allowsEffort(mode, "none")) {
-                            body.addProperty("reasoning_effort", "none");
-                        }
+                        body.addProperty("reasoning_effort", "none");
                         return;
                     }
                     body.addProperty("reasoning_effort", mapEffort(mode, normalized));
@@ -254,7 +252,7 @@ public final class ReasoningParams {
             // model to the dashscope branch above. No additive pairing — mixing
             // the two dialects is a hard 400 on DashScope (`reasoning_effort`
             // and `thinking_budget` cannot be set simultaneously).
-            if (allowsEffort(mode, "none")) {
+            if (mode != null) {
                 body.addProperty("reasoning_effort", "none");
             }
             return;
@@ -292,22 +290,19 @@ public final class ReasoningParams {
         // MiniMax Anthropic 兼容接口：输出深度用 output_config.effort，
         // M3 开关用 thinking.type=adaptive/disabled（不是 Claude 的 enabled+budget_tokens）。
         boolean minimax = isMinimaxModel(model);
-        if (ReasoningMode.DIALECT_KIMI_OUTPUT_CONFIG.equals(dialect)
-                || isKimiK32Flash(model)) {
-            // Kimi K3.2 Flash 的 Anthropic 口：output_config.effort 五档 + none 关思考；
-            // thinking.type=disabled 会 400。档位为空时不发字段。
-            if (off || levelOn(level)) {
-                JsonObject outputConfig = new JsonObject();
-                outputConfig.addProperty("effort",
-                        off ? "none" : mapEffort(mode, on ? "max" : normalized));
-                body.add("output_config", outputConfig);
-            }
-            return maxTokens;
-        }
         if (ReasoningMode.DIALECT_OUTPUT_CONFIG_EFFORT.equals(dialect)
+                || isKimiK32Flash(model)
                 || (minimax && isMinimaxForcedEffort(model) && dialect.isEmpty())) {
-            if (off || !levelOn(level)) {
-                // M4/M3.1-Flash 强制思考，传 disabled / effort none 会 400；不发字段。
+            // output_config.effort：MiniMax 强制思考（off 不发字段）；Kimi 若探测 canDisable 则 off 发 none。
+            if (off) {
+                if (canDisable) {
+                    JsonObject outputConfig = new JsonObject();
+                    outputConfig.addProperty("effort", "none");
+                    body.add("output_config", outputConfig);
+                }
+                return maxTokens;
+            }
+            if (!levelOn(level)) {
                 return maxTokens;
             }
             JsonObject outputConfig = new JsonObject();
@@ -474,11 +469,6 @@ public final class ReasoningParams {
             case "max" -> "max";
             default -> level;
         };
-    }
-
-    private static boolean allowsEffort(@Nullable ReasoningMode mode, String value) {
-        // Unknown declaration: better to send nothing than a value the relay rejects.
-        return mode != null && (mode.efforts().isEmpty() || mode.efforts().contains(value));
     }
 
     /// The canonical effort ladder, lowest to highest. Used to pick the
