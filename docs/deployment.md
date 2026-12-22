@@ -337,7 +337,7 @@ HTTPS——明文下 `POST /api/developer/password` 与 `/api/developer/elevate`
 [security.md §2.10](security.md#210-证书acme-凭据与-sni)。启用 HTTPS 后例外自动失效。
 若不需要这个便利，也可以恢复无条件提权（移除该豁免）。
 
-可执行验收（用临时面板；`<jar>` 换成 `build/libs/hdsl-web-0.7.10.jar`）：
+可执行验收（用临时面板；`<jar>` 换成 `build/libs/hdsl-web-0.7.20.jar`）：
 
 ```bash
 # 明文 + 已设开发者密码 + developer_guard=all：
@@ -625,7 +625,7 @@ docker.io/library/node:22-bookworm-slim: … dial tcp 208.77.47.172:443: connect
 ./docker-install.sh                          # 菜单：国内（推荐/备选）/ 官方
 ./docker-install.sh --no-mirror              # 官方源：npmjs / nodejs.org / Docker Hub
 ./docker-install.sh --base-registry docker.1ms.run   # 只换底座仓库，npm/Node 照旧
-./docker-install.sh --pull 0.7.10            # 不构建，直接拉已发布的镜像
+./docker-install.sh --pull 0.7.20            # 不构建，直接拉已发布的镜像
 
 # 手工构建时对应三个 ARG
 docker build --build-arg HDSL_WEB_BASE=<仓库>/library/node:22-bookworm-slim \
@@ -1200,11 +1200,28 @@ CI 的构建矩阵里——属于「能用，但没纳入发布验收」的平�
 | ZCode | **不可构建**：构建要装 Electron 桌面端，而 Electron 没有 FreeBSD 构建；实验性品类在 FreeBSD 上直接拒绝 |
 | Minecraft 控制台 | pipe（日志 + 命令框），不是 PTY；启动横幅会写「PTY console not enabled」 |
 | 系统指标页 | 大部分为空：CPU / 磁盘 / 网络 / GPU 依赖 `/proc`、`/sys`，FreeBSD 默认不挂 procfs |
-| uid 分离 | 不支持（`Privileges` 只在 Linux/macOS 实现），面板与 agent 同用户 |
+| uid 探测与属主保护 | **支持**：`euid()` 与属主/权限检查走 `HostPlatform` 与 POSIX 属性（不依赖 `/proc`）；root 裸机运行时新文件会交还父目录非 root 属主 |
+| 子进程降权到固定 uid 1000 | 仅容器内 root + util-linux `setpriv` 生效；裸机（非容器）上面板与 agent 同用户运行，不做固定 uid 1000 降权 |
+
+### 12.1 OpenBSD（裸 jar，实验）
+
+OpenBSD 是独立的 `OperatingSystem.OPENBSD` 枚举，不会落进 Linux 下载分支：
+
+- **可用**：面板 HTTP/REST/WS 与登录设置、纯 JS 网页品牌（Kimi 等 `installableOn` 放行的品牌）与
+  Web Shell PTY（`openpty` 优先 libc、libutil 兜底，`F_DUPFD_CLOEXEC` 使用 OpenBSD 值 **10**）、
+  `pkg_add` 系统包管理（救援 root `pkg` 工具的 OpenBSD 支持）与系统 ffmpeg（`pkg_add ffmpeg`）。
+- **明确不可用/拒绝**：托管 Node（用系统 `pkg_add node` + npm/corepack pnpm）、dsh 实例
+  （原生 `node-addon-require-builtin` 无 OpenBSD 构建）、OpenCode 与 Grok（上游无二进制包）、
+  Hermes 与 ComfyUI（无对应锁定 Python/glibc 依赖）、ZCode（Electron 无 OpenBSD 构建）、Octop
+  （无 portable，且源码构建只允许 Linux/macOS）、MC 托管 JDK 自动下载（foojay 无 OpenBSD 源）。
+  上述限制同时在品牌 `installableOn` / `DshVersionManager.installableOn` / `ZcodeBuilder` 与
+  「平台兼容性」卡片里给出原因。
+- **权限与指标**：euid 探测与属主保护可用；裸机非容器不降权到固定 uid 1000；未挂 procfs 时系统
+  指标页大部分为空。OpenBSD 未纳入 CI 发布验收矩阵，未做真机回归背书。
 
 这张表在面板里也有一份：**设置 → 通用 → 平台兼容性**（`GET /api/system/platform`），
 显示当前内核版本、整体结论和逐项差异；`procfs` 是否挂载会在运行时探测（挂了就不再报
-「系统指标为空」）。未纳入发布验收的平台（FreeBSD / UNKNOWN）才会展开这张卡。
+「系统指标为空」）。未纳入发布验收的平台（FreeBSD / OpenBSD / UNKNOWN）会展开这张卡。
 
 准备：
 
@@ -1315,12 +1332,21 @@ systemd 单元也写了 `Environment=HDSL_DATA=...`，第 1 条永远优先。
 
 ### 13.1.1 怎么构建，以及验过什么
 
+先备好前端与 Pi Agent Host 依赖（Gradle 的 `processResources` 会把两者一起打进 jar，缺
+`brands/pi-web/out/host/manifest.json` 会被 `checkPiWebHost` 拒绝）：
+
 ```powershell
-.\gradlew.bat jpackageImage -PreleaseVersion=0.7.10    # build/jpackage/out/HDSL/
-.\gradlew.bat jpackageInstaller -PreleaseVersion=0.7.10 # build/jpackage/installer/HDSL-0.7.10.exe
+Push-Location web; npm ci; Pop-Location
+Push-Location brands/pi-web; npm ci; Pop-Location
+
+.\gradlew.bat jpackageImage -PreleaseVersion=0.7.20    # build/jpackage/out/HDSL/
+.\gradlew.bat jpackageInstaller -PreleaseVersion=0.7.20 # build/jpackage/installer/HDSL-0.7.20.exe
 ```
 
-CI 再把 `HDSL/` 内嵌进 Go 启动器，产出单文件 `HDSL-web-<版本>-windows-<arch>.exe`。
+CI 再把 `HDSL/` 内嵌进 Go 启动器，产出单文件 `HDSL-web-<版本>-windows-<arch>.exe`。一键脚本
+`package.sh` / `package.cmd` 会自动安装 `web` 和 `brands/pi-web` 两处依赖后再调 Gradle。
+Linux/macOS 本地跑 `./gradlew shadowJar` 同样要先在 `web` 与 `brands/pi-web` 各执行一次 `npm ci`
+（或先在 `brands/pi-web` 执行 `npm ci && npm run build` 留下 `out/host`）。
 
 不带 `-PreleaseVersion` 时版本是开发版 `0.1.0`（jpackage 只收数字）；CI 从 tag 自动传。
 

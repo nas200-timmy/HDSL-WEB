@@ -216,18 +216,25 @@ interface ChatProtocol {
 会话级 `reasoning_level`（NULL = 跟随助手的 `reasoning_level`，等于「模型自己的默认」），
 输入区的「思考·…」写它；只影响下一轮，不改历史。**选项不是固定四档**，而是按模型声明生成：
 
-- 声明来源：models.dev 的 `reasoning_options`（本地缓存）优先，缺失时按家族兜底。
-  三种形态：`toggle`（只有开关）、`effort`（`none/minimal/low/medium/high/xhigh/max`
-  的子集）、`budget_tokens`（数字 + min/max）。同一模型在多个供应商下出现时取
-  **出现最多**的那份声明，而不是并集——并集会把「只能 high/max」的模型误判成能关、能选低。
-- 菜单映射：`off` → 关；`minimal|low` → 低；`medium` → 中；`high` → 高；`xhigh|max` → 极高；
-  声明里没有的档不显示；没有 `none` 且不允许关的模型（例如只声明 `high/max`）就只剩强度档，
-  UI 不会给「关」。`budget` 类型直接在选项里标出 tokens。
-- 下发（只在下过挡位时）：OpenAI 兼容 `reasoning_effort`，按声明向邻近档夹取；
-  百炼 `enable_thinking` + `thinking_budget`（低 1024 / 中 4096 / 高 16384 / 极高 32768，
-  再按声明 min/max 夹）；智谱 `thinking.type`；Anthropic `budget_tokens`（自动保证
-  `max_tokens > budget`、去掉 temperature）；DeepSeek 不下发；声明 `forced` 时一个字段都不发。
-- 认不出的端点：`off` 时不发任何字段，避免把不认识的参数丢给中转站换 400。
+- 声明来源：**手工覆盖与实测探测结果优先**（探测写回的 `reasoningMode` 可携带实测 `dialect`），
+  其次是厂商/模型家族内置规则，最后才回落 models.dev `reasoning_options`。内置规则覆盖厂商特例：
+  Kimi K3（`reasoning_effort` low/high/max）与 K3.2 Flash（五档 effort、始终思考）、K2.6/K2.7 开关；
+  MiniMax M4/M3.1-Flash 强制思考五档与 M3 `adaptive/disabled` 开关；DeepSeek `none/low/high/max`
+  （老 `reasoner` 纯思考）；GLM-5.2+ `thinking.type` + `reasoning_effort` 与更早 GLM 的开关；
+  百炼/Qwen 开关+budget 与纯开关。对 UI 统一呈现 `effort` / `toggle` / `budget` / `forced` / `none`。
+- 菜单映射：`off` → 关；`minimal|low` → 低；`medium` → 中；`high` → 高；`xhigh|max` → 极高/顶格；
+  声明没有的档不显示；始终思考模型（如 K3、M4、强制 effort 型号）不提供关闭项（`off` 也不会发出
+  非法的 `thinking=disabled` 或 `reasoning_effort` 硬关参数），`toggle` 类型只显示开/关。
+- **单方言下发**：Chat / Rescue / Studio 共用 `ReasoningParams` 编码。若模型探测保存了 `dialect`
+  优先按它编码，否则**按模型名判定家族方言**（中转端点 URL 不参与判定，避免百炼域名上的 DeepSeek
+  错发通义字段），且同一请求**只发一种方言**——百炼/Qwen 只发 `enable_thinking`（按需加
+  `thinking_budget`）而不再同发 `reasoning_effort`（否则 400）；`on` 这种 UI 内部状态绝不原样作为
+  `reasoning_effort` 发到线上。DeepSeek 官方映射 `none/low/high/max`（`medium`→`high`、
+  `xhigh`→`max` 按阶梯映射），未知家族按声明档位阶梯夹取；Anthropic Messages 发 `thinking` /
+  `budget_tokens`（自动保证 `max_tokens > budget`、去掉 temperature）或厂商特定 `output_config.effort`。
+  会话没选档位（默认）时按模型自身默认或强制思考兜底规则处理；端点用 400 明确拒绝某档时，运行时按
+  规则降到 `medium` 重试一次，并可通过批量「思考探测」把真实可用档位写回能力库。要求思考却收到
+  0 字思考的运行时健康观测会在界面标红提示重测。
 
 ## 6. SQLite 存储
 

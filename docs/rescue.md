@@ -174,7 +174,7 @@ Node/Python/git、网络受限到连不上外网时，只要面板 JVM 还活着
 **文件写入边界**：`Read` 成功读取会记录文件指纹（mtime + 大小 + SHA-256）；对已存在文件的 `Write`（覆盖/追加）和 `Edit` 必须先在本会话 `Read` 过，且执行时指纹仍一致，否则以 `stale_file` 拒绝并提示重新 `Read`（新建文件无需预先读取）；`Write`/`Edit` 成功后刷新指纹，因此连续编辑无需重复读取；外部修改、检查点回滚、Bash 改文件等造成的磁盘变化都会被拦截；`Edit` 还拒绝 `old_string == new_string`。`old_string` 匹配不到时会附上近似提示（最可能是把 `Read` 的行号前缀一起粘进去了；否则给出首个匹配行的行号与附近原文）。
 内置纯 Java 补充工具（不依赖 python/jq/tar/lsof 等外部命令，均在面板 JVM 内执行；优先顺序见各工具 description 的 PREFERENCE ORDER）：
 - `JsonEdit`（`path`/`action=get|set|remove`/`key` 点号路径如 `server.port` 或 `items[0].name`/`value`/`valueRaw`）：改单个 JSON 字段不用写 python/jq 一行命令；同样要求先 Read 并自动备份、原子写。
-- `Archive`（`action=extract|list|create`/`archive`/`dest`/`sources`/`entries`）：支持 `.zip`/`.jar` 与 `.tar`/`.tar.gz`/`.tgz`，纯 JDK zip + 手写 ustar（支持 GNU 长文件名），解压强制防 Zip Slip 与绝对路径条目。
+- `Archive`（`action=extract|list|create`/`archive`/`dest`/`sources`/`entries`）：支持 `.zip`/`.jar` 与 `.tar`/`.tar.gz`/`.tgz`，纯 JDK zip + 手写 ustar（支持 GNU 长文件名）。`list` 按只读动作判定（`ask` 模式免审批、uid 隔离失效时也可读）；`extract` 强制防 Zip Slip 与绝对路径条目，拒绝目标文件软链接和逃逸出目标真实路径的父目录软链接，并落实单条目 **1 GiB**、总解压量 **4 GiB**、**50,000** 个文件三重防爆上限（流式边写边计数，超限即停）；所有解压目标仍受 `ctx.resolve` 工作区与软链接真实路径约束。
 - `NetInfo`（`ports` 逗号分隔端口，`processFilter` 关键字，`maxProcesses`）：通过直接 socket bind/connect 判断端口 free/in_use，用 JDK `ProcessHandle` 列进程；Linux 下纯 Java 读 `/proc/net/tcp` 反查监听 PID，绝不 fork `lsof`/`ss`/`netstat`/`ps`。
 - `Patch`（`path` + `patch` unified diff）：按 `@@` hunk 上下文校验，±30 行内定位，任一 hunk 不匹配则全部不落盘（原子性），备份后原子写并回显 DiffUtil 预览。
 - `CopyDir`（`source`/`dest`/`overwrite`）：递归复制目录，拒绝把目标放进源目录内、不跟随符号链接、返回正常布尔成功（无 robocopy 退出码陷阱）。
@@ -186,7 +186,7 @@ Node/Python/git、网络受限到连不上外网时，只要面板 JVM 还活着
 - `WebSearch`（`query` 必填，可选 `count` 1–10、`provider`）：**复用面板「聊天设置 → 联网搜索」那一套**——同一批服务商（博查 / DeepSeek / 智谱 / Tavily / Brave / Exa）、同一份按服务商保存的 key、DeepSeek 可回落面板 DeepSeek 账户、同一个 1 小时结果缓存与同一份结果格式（`query` / `provider` / `retrievedAt` / `items[{id,index,title,url,site,publishedDate,text}]`，并标注为不可信外部资料）。**模型可主动指定来源**：`provider` 参数接受服务商 id 或模型常写的别名（`智谱`/`智谱搜索`→zhipu、`博查`→bocha、`deepseek搜索`→deepseek、`Brave Search`→brave），工具描述与 schema 会带上当前已配置的服务商与默认项，方便模型在默认服务商结果差时换一家用同一查询重试一次（空结果的提示也会列出可换的服务商）。每次调用都重读聊天设置，改设置/换 key 无需重启；未配置 key 或所选服务商缺 key 时报可操作的错误（指出「聊天设置 → 联网搜索」和已配置的服务商），不重试；空结果会提示换更具体的关键词。面板没有聊天存储（裸部署 / 测试）时不注册该工具。
 - `FetchURL`（`url` 必填，纯 Java、无 key、独立 TUI 也能用）：只接受完整 http(s) URL；最多跟 10 跳重定向（逐跳校验协议）；**总超时 30 秒**（连超时 + 重定向 + 正文读取，超时看门狗会关掉卡住的流）；正文上限 5 MB；HTML 页面提取正文（保留标题，去掉 script/style/noscript/nav/footer/aside/form 等与标签，解码实体，优先 `<main>`/`<article>`/`<body>`，保留列表项与段落换行），纯文本 / Markdown / JSON / XML 原样透传；结果开头注明是「提取正文」还是「完整响应原文」、HTTP 状态、最终 URL（有重定向时写明 from）、Content-Type，并提醒引用与「不可信外部资料」；超过 12000 字符截断并注明总长度；对只靠 JavaScript 渲染的空页面、非文本内容类型、4xx/5xx、无效 URL 给出可操作的报错。
   `FetchURL` 不带目标站点登录态：需要登录的页面只会返回登录页/落地页或错误，遇到时按「登录墙」处理（用带凭据的 CLI/接口），不要当答案。
-- `http_request`（纯 Java、类 curl，无 curl 二进制也能用）：`method`（GET/HEAD/OPTIONS/POST/PUT/PATCH/DELETE）、`url`（仅 http/https）、`headers`（对象）、`body`、`timeoutSeconds`（默认 30，最大 300）、`followRedirects`（默认 false）、`insecureTls`（默认 false；仅 `-k` 等价语义）。返回 JSON：`status` / `url` / `finalUrl` / `elapsedMs` / `truncated` / `headers` / `body`（经 `UntrustedContent` 净化，超 20000 字符截断）/ `meta{panelTokenAttached,untrusted}`。GET/HEAD/OPTIONS 只读放行（Plan 模式也允许），其余方法按修改动作走审批门（`ask` 弹卡，`auto_edit`/`yolo` 自动）并写审计。**面板 token 只对面板本机回环 API 基址自动附带**：当会话持有面板 API token（见下方「授权卡片」）时，只有请求的 scheme/host/port 与运行时上下文给出的 `panelApiBase` 完全一致且路径在其前缀下，才加 `Authorization: Bearer <token>`；其他任何主机（包括同机不同端口、外部域名）永不附带。token 原文不进入模型上下文、不出现在工具结果里。
+- `http_request`（纯 Java、类 curl，无 curl 二进制也能用）：`method`（GET/HEAD/OPTIONS/POST/PUT/PATCH/DELETE）、`url`（仅 http/https）、`headers`（对象）、`body`、`timeoutSeconds`（默认 30，最大 300）、`followRedirects`（默认 false）、`insecureTls`（默认 false；仅 `-k` 等价语义）。返回 JSON：`status` / `url` / `finalUrl` / `elapsedMs` / `truncated` / `headers` / `body`（经 `UntrustedContent` 净化，超 20000 字符截断）/ `meta{panelTokenAttached,untrusted}`。GET/HEAD/OPTIONS 只读放行（Plan 模式也允许），其余方法按修改动作走审批门（`ask` 弹卡，`auto_edit`/`yolo` 自动）并写审计。**面板 token 只对面板本机回环 API 基址自动附带**：当会话持有面板 API token（见下方「授权卡片」）时，只有请求的 scheme/host/port 与运行时上下文给出的 `panelApiBase` 完全一致且路径在其前缀下，才加 `Authorization: Bearer <token>`；其他任何主机（包括同机不同端口、外部域名）永不附带。token 原文不进入模型上下文、不出现在工具结果里。**重定向安全**：开启 `followRedirects` 后由工具逐跳手动跟随（上限 10 跳，拒绝非 http(s) 跳转与 HTTPS→HTTP 降级，301/302/303 非 307/308 改写为 GET）：每一跳重新判断目标是否仍精确匹配 `panelApiBase` 才附带面板 token；跨源跳转剥离原有的 `Authorization` 与 `Cookie`，自动回环自签证书的 trust-all 也只用于当前跳仍命中面板基址的请求，绝不随 302 带给外部主机。
 - **网页内容净化（`UntrustedContent`）**：`WebSearch` 的标题/摘要/站点名与 `FetchURL` 的正文在进入上下文前统一清理——整段去掉 ANSI 转义（CSI/OSC，`ESC[31m` 这种不会留下 `[31m`）、NUL 等 C0/C1 控制字符（ESC/ANSI 会让终端与页面花屏）、DEL、零宽字符、bidi 嵌入/覆盖/隔离字符（`U+202A–202E`、`U+2066–2069`）、孤立代理项（换成 `U+FFFD`），`\r\n`/`\r` 归一为 `\n`，NBSP 转空格，`U+2028/2029` 转换行；并把伪工具调用标记去势（`<|DSML|…>` → `< |DSML|…>`，`<search>`/`</search>` → `< search>`/`< /search>`），保证引用网页原文时不会被误认成工具调用；普通文本（`<tag>`、`a < b`、`x > y`）不动。模型流（`OpenAiClient`/`AnthropicClient`）的文本与思考增量也过同一套清理（每个 delta 清洗，代理对/CRLF 被拆在相邻 delta 时先扣住半个字符再发，不会把 emoji 拆坏或把 `\r\n` 变成两个换行）。
 - **`<search>` 伪工具调用恢复（对齐聊天 0.6.102 的教训）**：模型可能把搜索写成 `<search><query>…</query></search>`（也接受 `search_web`/`websearch` 标签与 DSML 里 `search_web`/`web_search`/`websearch` 的别名，映射到声明的 `WebSearch`）。**只有真正解析出非空 `<query>` 时才当成调用**并从正文剥掉匹配块；仅仅在正文里提到 `<search>`（没有可解析的 `<query>`）时原文一字不动，绝不再出现 0.6.102「从 `<search` 起把后面整段回答截掉」的问题。流式期间只扣住仍可能是调用的开头（`<`…`<search…>` 前缀、`<search …>` 后紧跟空白或 `<query` 的块、以及 DSML 起始标记），开标签后不是 `<query` 时立刻放行，未闭合块最多扣 2000 字符后放行，流末凡是没被识别成调用的扣留文本一律按正文补发，任何情况下不丢字。
 **版本管理（优先系统 git，回退面板内置 JGit）**：`Git` 工具每次调用先探测 PATH（与 `Bash` 同一 PATH）与常见安装位置有没有可运行的 `git`（`git --version` 能跑通，结果缓存 30 秒）：有就用系统 `git`（经与 `Bash` 相同的降权子进程边界，`--no-pager`、`safe.directory=<仓库>`、`core.quotepath=false`，`GIT_TERMINAL_PROMPT=0`、SSH `BatchMode=yes`，60 秒超时并杀进程树），**没有才回退到面板内置的纯 Java JGit**（`jgit-core`，进程内、不启动子进程，极端环境/裁剪容器/BusyBox 仍可提交、推送与克隆）。`backend=auto|system|jgit` 可强制后端（`system` 找不到就报错，不悄悄降级），系统提示词已告知模型可在任意 Git 调用参数里加 `backend=jgit`/`backend=system` 验证或强制后端（缺省 `auto` 仍优先系统 git）；每条结果末尾带 `[backend: system git 2.47.3 (/usr/bin/git)]` 或 `[backend: JGit …]`，`action=which` 单独报告两个后端与本次会用哪个。`action=status|diff|log|show|ls-files|rev-parse|tag|remote|branch|init|clone|add|commit|checkout|reset|push|fetch|pull|merge|rebase|cherry-pick|stash|rm|mv|which`：`status`/`diff`/`log`/`show`/`ls-files`/`rev-parse`/`tag`/`remote`/`which` 与不带 `name` 的 `branch`、`stash op=list` 只读（即使 `ask` 模式也直接放行，并可进入并行只读批）；`diff` 支持 `staged=true` 与 `stat=true`（只给各文件 `+N -M` 增删行数与汇总行，不返回整段 diff，由统一 diff 文本计算，两个后端输出一致）；`log` 支持 `limit`/`path` 与 `oneline=true`（每条一行：短哈希 日期 作者 主题，省略正文）；`show` 默认展示 HEAD 的提交详情（`commit <完整 sha>`、作者、日期、完整 message 与相对父提交的 diff，`path` 可限定 diff 范围），`ref=REV:path` 则返回该修订下文件的原文（blob）或目录条目；`ls-files` 列出索引跟踪文件（可按路径过滤）；`rev-parse` 把 ref 解析成完整 sha（附注标签会被 peel）；`tag`/`remote` 只列表不创建（`remote` 带 URL，push URL 与 fetch 不同时标 `(push)`）；**克隆**：`clone`（`url` 必填=仓库地址或本地路径，`path` 可选目标目录（缺省按 URL 末段去 `.git` 推导，必须在工作区内且为空/不存在），`branch` 可选分支/标签（标签会 detached），`depth=N` 浅克隆（系统 git 对本地路径自动转 `file://` 使 depth 生效）；克隆后 `.git` 与**工作树文件**都交还给 agent uid（上限 5000 文件），后续 Edit/Write 不受 root 属主阻挡；**分支集成**：`fetch`（`remote` 默认 origin，`--prune` 清理已删远端分支）、`pull`（`remote` 默认 origin，`branch` 可选，`rebase=true` 改用 rebase）、`merge`（`ref` 必填=分支/标签/提交，`message` 可选，`no_commit=true`/`squash=true`，`abort=true` 中止进行中的合并）、`rebase`（`ref`=要变基到的上游；进行中用 `op=continue|skip|abort`）、`cherry-pick`（`ref`=要拣选的提交）、`stash`（`op=push|list|apply|pop|drop` 默认 push，`message`、`include_untracked=true`、`index=N` 或 `stash@{N}` 默认 0）、`rm`（`path`/`paths`，`cached=true` 只取消跟踪不删文件）、`mv`（`from`/`to` 重命名跟踪文件并暂存）；这些动作冲突时返回错误并列出冲突文件与下一步（解决后 add+commit，或 rebase op=continue），`status` 会显示 `state: merge/rebase/cherry-pick in progress`；创建提交的动作（merge/rebase/cherry-pick/stash）与 commit 一样接受 `author_name`/`author_email`（缺省读仓库配置，缺失给可操作报错）；`add`/`commit`（`message` 必填，`add_all=true` 等价 `git add -A`，`author_name`/`author_email` 缺省读仓库配置，两者都没有时给出可操作的报错）/`branch name=…`/`init` 属于修改类，`ask` 模式里修改类动作逐个审批；`auto_edit`（必要时询问）与 `yolo` 下 `checkout`/`reset`/`push` 直接执行（kimi code 的 Ask When Needed 只对内置危险命令列表询问，git 不在其中；`.git` 控制路径访问仍会询问）；计划模式只允许只读 Git 动作；仓库必须位于工作区内（`path` 只是工作区内的仓库或路径），任何 Git 动作显式点名敏感路径（`diff`/`log` 会读内容、`add` 会提交）都与 `Read`/`Bash` 一样硬阻断；`push` 只支持本地路径/`file://` 或免密 https 远端（永不弹凭据，认证远端直接报错说明）；JGit 以进程内 root 写入的 `.git` 文件会自动交还给 agent uid，避免下一次子进程 `git` 写不进去。
@@ -205,7 +205,7 @@ Node/Python/git、网络受限到连不上外网时，只要面板 JVM 还活着
 **授权卡片（`/rescue` 设置与授权、左下角状态入口或管理页的开发者授权入口）**：
 - **① 全权限授权（开发者密码，30 分钟）**：验证通过后授予 rescue 会话 `instances:manage` / `mc:admin` / `transcode` /
   `root:system` scope（B 及 pkg/root_file），同时为当前面板会话完成开发者提权（与设置页提权同一 `DeveloperElevation` 窗口），
-  并**自动附带一张全功能面板 API token**（C：`AgentScopes.KNOWN` 全部 12 类 scope，`MintedBy.SESSION`，内部转入会话内存，不回传前端、
+  并**自动附带一张全功能面板 API token**（C：`AgentScopes.KNOWN` 全部 13 类 scope，`MintedBy.SESSION`，内部转入会话内存，不回传前端、
   不进入模型上下文）。`GET /api/rescue/sessions/{id}` 与运行时上下文只显示 scope 与剩余时间。
 - **② 部分授权（只面板 API C，细粒度 scope）**：沿用面板原有规则——`/api/developer/agent-auth` 的语义不改：
   开发者守卫必须为 `instance`/`all`（否则 `agent_password_not_applicable`），且必须存在人类开发者提权窗口（`latestHumanExpiry() != null`，
@@ -257,7 +257,16 @@ Node/Python/git、网络受限到连不上外网时，只要面板 JVM 还活着
   - 递归 `rm` 只在整个树级目标上硬阻断（`/`、`/*`、`~`、`/data`、`/data/*`、`/app` 等顶层目录）；
     `/data/kimi-code` 这类子目录按普通修改走审批；
   - `shutdown` / `poweroff` / `reboot` / `halt` 按命令段的主程序判定（`grep shutdown f` 不拦）；
-  - 开发者守卫 `proxy` 及以上档位会同时锁住 `/rescue` 页面与**整个 `/api/rescue/*`**（含读与 SSE）。
+  - 开发者守卫 `proxy` 及以上档位会同时锁住 `/rescue` 页面与**整个 `/api/rescue/*`**（含读与 SSE）；
+    外部 agent Bearer 票据被 `AgentScopes.forbidden` 整体拒绝访问 `/api/rescue/*`（拿满 scope 也不行）。
+  - **工作区与符号链接**：文件工具的 `ctx.resolve` 对尚不存在的目标也会解析最近已存在祖先的
+    `toRealPath()` 并跟踪悬挂软链接，父目录软链接指向工作区外时连新建文件也会拒绝；面板预览接口
+    `/api/rescue/file` 与目录列表同样核对真实路径与敏感标记。
+  - **检查点回滚授权**：`POST /api/rescue/checkpoints/restore` 要求**浏览器会话自身的开发者提权窗口**
+    或指定 `sessionId` 对应会话当前持有 `instances:manage` scope；只读的部分授权 scope、别的会话的提权
+    或省略 `sessionId` 都不能解锁。恢复前再次备份当前文件，且拒绝把备份写到 `.env`/`auth` 等敏感路径，
+    也拒绝软链接 checkpoint、软链接 `.orig` 与指向工作区外的软链接父目录；`root_file` 的
+    `RootBackups` 备份与 `.meta` 侧车同样拒绝符号链接。
 - **模型流重试**：传输层中断 / 429 / 5xx 在尚未输出任何内容时自动重试 3 次，退避按秒级指数增长
   （1s、2s、4s，封顶 30s）；端点用 `Retry-After`（秒数或 HTTP 日期）声明等待时间时优先按它等
   （封顶 120 秒，超过就结束本回合而不是静默挂十分钟）。客户端把非 2xx 抛成 `ModelHttpException`
@@ -294,6 +303,12 @@ Node/Python/git、网络受限到连不上外网时，只要面板 JVM 还活着
 
 ## 会话与持久化
 
+**紧急停机（E-Stop）与应急 Agent**：触发 E-Stop 时，`EmergencyStop` 装配期注册的 `onEngage` 钩子会执行
+`RescueService.stopService()`：立即取消所有运行中的回合、模型流、前台/后台命令、子 Agent 与待审批/提问，
+并把实例标记为停止（`enabled` 总开关不变）。冷却解除后需人工重新点「启动」才会恢复运行；停机期间守卫冻结
+`/rescue` 页面与 `/api/rescue/*` 的变更请求。同一组钩子还会停掉全部 Pi 原生进程、品牌实例、ZCode 与 MC
+实例，不只停 dsh。
+
 会话存 `<data>/rescue/sessions/<id>.jsonl`（一行一个 JSON 事件），append-only，崩溃撕裂行
 自动截断修复；压缩/撤销后的整文件重写先写临时文件、fsync、再原子 rename（崩溃不会留下半截会话）；
 压缩时若归档写入失败则**中止压缩**（不丢弃任何消息）。回合结束时先落盘本轮消息再释放 `running` 标志，
@@ -304,7 +319,7 @@ Node/Python/git、网络受限到连不上外网时，只要面板 JVM 还活着
   选项完全由声明决定；会话级设置，`POST /api/rescue/sessions/{id}/reasoning` 修改并持久化为一条
   `{"type":"reasoning","level":…}` 事件（`SessionStore.lastReasoningLevel` 回放），新会话可在创建请求里带
   `reasoningLevel`；切换模型保留挡位（新模型不支持时按声明忽略），压缩摘要请求用 `withoutReasoning()`
-  不带思考预算；请求参数与聊天协议同规则，**方言只按模型名判定、端点 URL 不参与**（一个端点
+  不带思考预算；请求参数与聊天协议同规则，**方言优先用该模型实测探测保存的 `dialect`，未探测时只按模型名判定、端点 URL 不参与**（一个端点
   卖多家模型是常态：百炼同一 `aliyuncs` 域名上就有 qwen/deepseek/glm/kimi/minimax，按域名猜方言
   会静默发错字段、思考被关掉）：模型名含 `deepseek` → `reasoning_effort`（none/low/high/max
   映射，含非官方端点）、含 `qwen*/qwq*/qvq*` → 百炼 `enable_thinking` + `thinking_budget`

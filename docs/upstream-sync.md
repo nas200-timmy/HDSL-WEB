@@ -130,8 +130,10 @@ git diff --stat main...HEAD -- src/main/java/org/jackhuang/hmcl/web/brand src/ma
 grep -rn "DshPluginRequirements\|DshPluginBundle\|DshModpacks" \
   src/main/java/org/jackhuang/hmcl/web/brand src/main/java/org/jackhuang/hmcl/web/proxy
 
-# 4) 全量（照 CI）
-(cd web && npm ci --no-audit --no-fund && npm run typecheck && npm run build && npm run compat) && ./gradlew --no-daemon build
+# 4) 全量（照 CI：含 Pi Agent Host、入口兼容闸门与全部 web 单测）
+(cd web && npm ci --no-audit --no-fund && npm run typecheck && npm run build && npm run compat && npm test) \
+  && (cd brands/pi-web && npm ci --no-audit --no-fund && npm run typecheck && npm run build) \
+  && ./gradlew --no-daemon build
 ```## 2026-10-25 扫描（v0.5.81）：没有要搬的
 
 按「每月扫一遍」的流程跑了一次，结论是**这一批没有需要移植的上游改动**。

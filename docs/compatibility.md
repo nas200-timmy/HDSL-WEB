@@ -68,7 +68,7 @@ Win7 的最后一版）、Safari/iOS 15.6。基准声明在 `web/package.json` �
 > 复核记录（2026-11-29）：用户要求确认 Pi 页满足 Firefox 117，同时 JDK 17 的 CI 腿
 > 因 `PlainLegacyTest` 等待时间过短偶发失败，测试等待由 15 s 放宽到 45 s。
 
-### Pi 新版前端（pi-desktop 内核，`/pi/<id>`，v0.7.24）
+### Pi 新版前端（pi-desktop 内核，`/pi/<id>`，v0.7.20）
 
 - **JS 语法与 API**：与面板共用 `target: es2020`、`es-check es2020` 和 `compat-check.mjs`
   黑名单。上游用到的 `.at()`、`Object.hasOwn()`、`String.replaceAll()`、
@@ -85,15 +85,19 @@ Win7 的最后一版）、Safari/iOS 15.6。基准声明在 `web/package.json` �
   主题变量（如 `var(--accent)`），边框/阴影的透明混合层次略少于现代浏览器，不影响布局
   与可读性；`backdrop-filter` 等纯装饰差异不单独移植。经典版（`legacy`）样式完全不变。
 
-## 守门体系（CI，`build.yml` 的 Compatibility gate / `npm run compat`）
+## 守门体系（CI，`build.yml` 的 Compatibility gate / `npm run compat` + `npm test`）
 
 0. **入口版本闸门**（`web/test/entryGate.test.ts`）：低于底线的浏览器被送去 `/plain`，不加载 bundle。
+   `npm test`（`node --test test/*.test.ts`）把 `web/test/` 下全部单测（分组、复制文本、时间线、
+   媒体 job、OpenCode 版本线、终端选择等）一并跑，不再只跑入口闸门那一个文件。
 1. **JS 语法**：`es-check es2020` 扫描产物，超纲语法直接红。
 2. **CSS 黑名单**（`web/scripts/compat-check.mjs`）：`:has()`、`text-wrap`、`[popover]`
    出现在产物即红（这些 esbuild/Vite 不会转译）。
-3. **typecheck**：`tsc --noEmit` 已并入 SPA 构建步骤。
+3. **typecheck**：面板 `tsc --noEmit` 在 CI 显式执行；`brands/pi-web` 的 `npm run typecheck` 也在
+   新增的 CI「Build Pi Agent Host」步骤里执行。
 4. **首屏 JS 预算**（`web/scripts/check-first-load.mjs`，4600 KB）：`index.html` 直接拉到的
-   JS（entry + 它 modulepreload 的共享 chunk）不能超。当前实测约 4.0 MB——**所有页面都是
+   JS（entry + 它 modulepreload 的共享 chunk）不能超。当前实测约 **4418 KB**（预算内偏紧，
+   改动静态 import 链前先跑 `npm run compat` 看实测值）——**所有页面都是
    静态导入，没有路由级拆分**，这是刻意的：
 
    > 曾经把 19 个页面改成 `React.lazy`，首屏降到 1.17 MB，并配了「登录后空闲预取」+

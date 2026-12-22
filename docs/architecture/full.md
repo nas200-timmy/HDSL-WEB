@@ -23,6 +23,8 @@ flowchart LR
     proxy["InstanceProxyServlet<br/>/i/* + WS 中继"]
     wsgw["WsGateway<br/>/ws/*"]
     termws["TerminalWebSocket<br/>/ws/terminal/*"]
+    piws["PiNativeWebSocket<br/>/ws/pi-native/{id}"]
+    pigate["WsUpgradeAuthGate + 开发者守卫<br/>E-Stop · 提权检查（不经过 Filter）"]
     apiguard["ApiGuardFilter<br/>JSON 500"]
   end
 
@@ -38,7 +40,9 @@ flowchart LR
     ffrt["FfmpegRuntimeManager<br/>Catalog · Selector · Capabilities<br/>Toolchain · FullBuild"]
     boot["BootstrapRuntimeManager<br/>闭包 · CA · CPython · 构建工具链 · uv<br/>Catalog · Trace"]
     chat["ChatModule<br/>Store · TurnManager · Attachments<br/>EndpointResolver · Backup"]
-    pi["PiNativeManager / PiRpcProcess<br/>RPC · SSE 扇出 · 会话存储"]
+    pi["PiNativeManager / PiHostProcess / PiRpcProcess<br/>原生 Host + 经典 RPC · 会话/模型/key · 账户注入"]
+    rescue["RescueService + :rescue AgentLoop<br/>权限门 · 工具集 · 子 Agent · 压缩 · 检查点"]
+    pluginmig["DshPluginPatch / DshPluginMigration<br/>cordis.patch.yml 启停 · 版本锁 · 迁移回滚"]
     media["MediaLibrary / MediaPlayback<br/>媒体库 · 播放缓存"]
     comfy["ComfyManifest / ComfyPlan<br/>组件树 · 硬件探测"]
     studiofeed["StudioModelFeed / StudioAccountFeed<br/>内部账户 · 模型清单"]
@@ -67,7 +71,9 @@ flowchart LR
   subgraph procs["进程 / 伪终端"]
     direction TB
     dshp["dsh web"]
-    brandp["Kimi · OpenCode · Claude Web · Octop<br/>Hermes · PI WEB · ComfyUI · Studio<br/>Infinite Canvas · MoeKoe · Grok"]
+    brandp["Kimi · OpenCode · Claude Web · Octop<br/>Hermes · 旧 pi-web 网页 · ComfyUI · Studio<br/>Infinite Canvas · MoeKoe · Grok"]
+    pihost["Pi Agent Host（Node）/ pi --mode rpc<br/>复用实例 SDK · 无监听端口"]
+    rescuep["救援 Bash / 文件 helper / 子 Agent 子进程<br/>uid 1000（root 工具另走面板 root）"]
     mcp["Minecraft Java + RCON"]
     zcodep["ZCode 构建 / 运行进程"]
     ffmpegp["ffmpeg / ffprobe<br/>编码 · 探测 · 质量评测"]
@@ -89,6 +95,8 @@ flowchart LR
     txd["transcode/<br/>feature.json · queue.json<br/>presets/ · logs/<br/>tools/ffmpeg（受控运行时 + current）"]
     tcd["toolchains/<br/>runtime · ca · python · build · uv<br/>（root 拥有，agent 不可写）"]
     chatd["chat/<br/>chat.db · files/"]
+    rescued["rescue/<br/>policy.json · sessions/*.jsonl<br/>workspaces.json · launch/audit log"]
+    pluginstate["实例侧插件状态<br/>cordis.patch.yml · lock.json · migration.json"]
     backupd["backup/<br/>chat-backup-*/"]
     identity["instance-id<br/>会话 cookie 的实例键"]
     media["媒体根（不在 /data）<br/>HDSL_MEDIA_ROOT / transcode.media_root<br/>容器 /home/hdsl/video"]
@@ -132,6 +140,10 @@ flowchart LR
   api --> boot
   api --> chat
   api --> pi
+  api --> rescue
+  api --> pluginmig
+  piws --> pigate
+  pigate --> pi
   api --> media
   api --> comfy
   api --> studiofeed
@@ -195,6 +207,14 @@ flowchart LR
   audit --> logs
   dshrt --> hdsl
   brandrt --> brandsd
+  pi --> pihost
+  pihost --> brandsd
+  pi --> brandsd
+  rescue --> rescued
+  rescue --> rescuep
+  rescue --> chatd
+  pluginmig --> pluginstate
+  pluginmig --> hdsl
   zcodert --> hdsl
   nodert --> hdsl
   mcrt --> mcd
@@ -237,11 +257,13 @@ flowchart LR
 | `/api/tasks/*` | `TasksApiServlet` | 任务列表、取消、进度 |
 | `/api/node/*` | `NodeApiServlet` | 托管 Node 运行时与消费者视图 |
 | `/api/bootstrap`、`/api/bootstrap/install` | `BootstrapApiServlet` | 自举缺口目录（闭包 / CA / CPython / 构建工具链 / uv）与安装任务；安装在 `TaskService` 里跑 |
-| `/api/plugins/*`、`/api/dsh/*` | `PluginsApiServlet`、`DshApiServlet` | 第一方 TUI 插件与 dsh 目录 |
+| `/api/plugins/*`、`/api/dsh/*` | `PluginsApiServlet`、`DshApiServlet` | 插件市场（缓存 + gzip + `fits` 懒判定）、第一方 TUI 插件；实例级启停、版本锁、换版本预演/迁移/回滚在 `/api/instances/{id}/plugins...`、`preview`、`migration...` |
 | `/api/packs/*`、`/api/exports/*` | `PacksApiServlet`、`ExportsApiServlet` | 整合包与实例导出 |
 | `/api/doctor`、`/api/accounts/*`、`/api/vendors`、`/api/models/*` | 对应 Servlet | 自检、账户、供应商、模型目录 |
 | `/api/zcode/*` | `ZcodeApiServlet` | ZCode 实验性构建与运行 |
-| `/api/brands/*` | `BrandApiServlet` | 品牌安装、实例、日志、终端、反代入口 |
+| `/api/brands/*` | `BrandApiServlet` | 品牌安装、实例、日志、终端、反代入口（版本锁 `versionLocked`、Pi SDK 升级、内联设置） |
+| `/api/pi-native/*` | `PiNativeApiServlet` | 原生 Pi 工作台 REST：info/bootstrap、sessions、RPC command、启停/重启、默认模型、key/provider、工作区；配 `/ws/pi-native/{id}`（新版）与 `/api/pi-native/{id}/events`（经典） |
+| `/api/rescue/*` | `RescueApiServlet` | 应急 Agent：policy/start/stop、overview/checkpoints 与恢复、workspaces、会话 CRUD/消息/审批/问答/计划/授权、附件与 SSE `stream`、Web Shell 终端票据 |
 | `/api/developer/*` | `DeveloperApiServlet` | 开发者提权、Agent 票据、E-Stop |
 | `/api/settings/*` | `TlsApiServlet`、registry / 日志保留 / 品牌源 | TLS、registry、品牌源、日志保留 |
 | `/api/settings/certificates/*` | `CertificatesApiServlet` | 按主域名管理证书：列表/创建/更新/删除、签发、切换 `active`、迁移状态 |
@@ -265,6 +287,7 @@ flowchart LR
 | `25565` / `25575` | MC | 对玩家开放的游戏端口 / RCON，每个实例可单独配置 |
 | `/i/{id}/` | 反代 | 只代理 dsh、品牌、ZCode；MC 不走这里 |
 | `/ws/terminal/{ticket}` | 终端 | 一次性 ticket 换取 PTY 连接 |
+| `/pi/{id}` + `/ws/pi-native/{id}` | 原生 Pi | 面板页路径与 Pi Host WebSocket；不监听实例 loopback 端口（经典 RPC 走 `/api/pi-native/{id}/command` + SSE `/events`） |
 | — | 转码 | 不监听端口：队列在面板 JVM 内，由它拉起 `ffmpeg` / `ffprobe` 子进程 |
 | — | 自举 / 源码构建 | 不监听端口：安装与编译都是 `TaskService` 里的任务，产物落 `/data/toolchains/` 与 `/data/transcode/tools/` |
 | — | 聊天 | 不监听端口：REST + 既有 `/ws`；SQLite 在 `<data>/chat/`，备份在 `/data/backup/` |
@@ -300,6 +323,7 @@ flowchart LR
   minecraft --> eula["eula.json"]
   data --> tx["transcode/"]
   data --> chatd2["chat/<br/>chat.db · files/"]
+  data --> rescued2["rescue/<br/>policy.json · sessions/ · workspaces.json"]
   data --> backupd2["backup/<br/>chat-backup-*/"]
   tx --> txfeature["feature.json"]
   tx --> txqueue["queue.json"]

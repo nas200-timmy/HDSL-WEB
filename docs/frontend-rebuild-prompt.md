@@ -49,7 +49,9 @@ SQLite 聊天存档……），而前端**不见了**。
    （前端路由靠它 boot）；`web/pi.html` 是 Pi 独立页 `/pi/<id>` 的入口。少一个，
    对应页面就是 404 `not found`。
 3. **构建入口**：Gradle `buildWeb` 跑的是 `web/package.json` 里的 `build` 脚本。
-   换框架随意，但 `npm run build` 必须产出 `web/dist/`。没有 npm 且没有 dist 时，
+   换框架随意，但 `npm run build` 必须产出 `web/dist/`。注意 jar 还要求
+   `brands/pi-web/out/host/manifest.json`（Pi Agent Host，独立后端资源，不属于被删的面板前端）。
+   没有 npm 且没有 dist 时，
    `checkWebDist` 会让构建直接失败——这是故意的（防止打出没有前端的 jar），别删它。
 4. **共享图片**：`src/main/resources/assets/img/**` 由 `web/scripts/sync-assets.mjs`
    拷到 `web/public/assets-img/`，页面用 `/assets-img/...` 引用（favicon、壁纸、品牌
@@ -114,8 +116,9 @@ SQLite 聊天存档……），而前端**不见了**。
 ## 6. 验收
 
 ```bash
-cd web && npm run typecheck && npm run build && npm run compat
-node --test test/*.test.ts             # 前端纯函数单测：有就补，别删现有
+cd brands/pi-web && npm ci && npm run build   # Pi Host 是后端资源（不在 web/ 里），删面板前端不影响它，但 jar 必带
+cd ../web && npm run typecheck && npm run build && npm run compat
+npm test                             # test/*.test.ts 全部前端单测，别删现有
 cd .. && ./gradlew test                # 后端两千多个用例，不许弄红
 ./gradlew shadowJar -PreleaseVersion=<版本>
 unzip -l build/libs/hdsl-web-*.jar | grep -c "web/assets/"    # 必须非 0

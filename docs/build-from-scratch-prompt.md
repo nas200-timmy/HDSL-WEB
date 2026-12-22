@@ -17,7 +17,7 @@
 
 三条硬边界，破了任何一条都不是这个项目：
 
-1. **单 jar、离线可用**。一条命令产出 `hdsl-web.jar`，前端静态资源与两个第一方插件包
+1. **单 jar、离线可用**。一条命令产出 `hdsl-web.jar`，前端静态资源与当前三个第一方插件包（TUI、ACP、皮肤）
    都在里面，目标机器没有 npm、没有 registry 也能装。
 2. **不用 UI 组件库、不用 CSS 框架**；Java 17 release 编译；GPL-3.0-or-later。
 3. **种子地图内核零依赖**、可脱离面板单独编译运行（它只用 JDK 标准库）。
@@ -109,7 +109,7 @@ E-Stop 是断路器：三步确认（含手打短语），原子地冻结一切�
 
 ### 2.11 面板 agent 的票
 让跑在面板里的 agent 能查实例、必要时启停，而不把管理员会话交给它。agent 密码
-换票，票带十二类 scope，**权限在服务端判定**，客户端传什么不算数。带"自杀闸"：
+换票，票带十三类 scope（含 `chat-probe`），**权限在服务端判定**，客户端传什么不算数。带"自杀闸"：
 不许停掉自己所在的实例、不给自己开终端。它复用**身份**这块地基，不新建鉴权路径。
 
 ### 2.12 种子地图内核（旁路）
@@ -283,8 +283,11 @@ Minecraft 服务端。覆盖 1.12.2 到最新正式版，用三层差分验证�
 # 后端 + 两个插件（用 flock 串行，避免并发 Gradle 争锁）
 flock /tmp/hdsl-gradle.lock ./gradlew --no-daemon check
 
-# 前端三连
-cd web && npm run typecheck && npm run build && npm run compat
+# Pi Agent Host（内嵌进 jar 的后端资源，缺它 checkPiWebHost 失败）
+(cd brands/pi-web && npm ci && npm run typecheck && npm run build)
+
+# 前端检查与单测
+cd web && npm run typecheck && npm run build && npm run compat && npm test
 
 # 插件（零依赖 + 行为测试）
 node plugins/dsh-inproc-tui/scripts/check.mjs && node plugins/dsh-acp-tui/scripts/check.mjs
@@ -322,7 +325,7 @@ java -cp build/classes/java/main:build/classes/java/test:build/resources/main \
 
 **单 jar**
 flock /tmp/hdsl-gradle.lock ./gradlew --no-daemon shadowJar -PreleaseVersion=<版本>
-unzip -l build/libs/hdsl-web-<版本>.jar | grep -c first-party-plugins   # 必须是 2 个 tgz + index.json
+unzip -l build/libs/hdsl-web-<版本>.jar | grep -c first-party-plugins   # 当前是 3 个 tgz + index.json，无旧版本残留
 
 # 入口脚本：它是镜像里 root 阶段跑的那段 shell（Dockerfile 里 printf 的那串单引号），
 # 构建前先在本地渲染出来做语法检查——否则要等构建到那一层才发现少一个引号（§5.20）。

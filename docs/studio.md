@@ -334,8 +334,9 @@ public interface JobHandle {
 > 账户；这与"把 key 交给 Studio 进程"是同一级别的信任。单用户自托管接受这一点；
 > 多租户部署应改为面板侧代理 LLM 请求，key 不出面板。
 
-聊天路径与生成路径共用同一份 `reasoning_effort`、模型能力标签（`vision` /
-`reasoning` / `tool_call`）。能力来自面板交接；当 `source=unknown` 时，Studio
+聊天路径与生成路径共用同一份模型思考配置（`reasoning_effort` / 厂商方言与能力标签
+`vision` / `reasoning` / `tool_call`，Anthropic 协议按 `ReasoningParams` 转 `thinking` 参数，
+限流 429 按 `Retry-After` 退避，HTTP 错误原样呈现不被吞成「没回复」）。能力来自面板交接；当 `source=unknown` 时，Studio
 不会默认「没有视觉」，而是在使用该模型前调用 `/internal/studio/vision-probe`，
 复用聊天里的「发图读数字」探针实测一次。面板已经给出 true/false（包括聊天里测过的
 `source=probe`）时直接采用，不重复花钱。
@@ -392,6 +393,10 @@ Anthropic 适配只在 `LlmService` 边界转换：AgentLoop 内部始终是 Ope
 
 这是**策略边界**而不是内核级隔离：拼接出来的路径仍可能绕过，真正不可信的环境
 应把 workspace 放在权限受限的账号/容器里。
+
+**输出与超时**：结果只回传前 **20,000** 字节（超出时 `truncated=true`），但读取线程持续排空管道到
+EOF——若在 20 KB 处提前关流，正常的大输出命令（如目录项很多的 `ls`）会被管道写死成 `SIGPIPE`
+（exit 141）并被误报失败。超时触发时连同命令的子进程树一起强杀。
 
 **内置风格预设**（`builtin=true`，随 v10 迁移播种；可停用、可改内容，不可删除）：
 「二次元设定板」（三视图 + 8 表情 + 4 服装 + 7 道具的横版设定板，1:1 像素、
@@ -595,15 +600,19 @@ invalid_params | insufficient_balance | content_policy | internal
 ## 7. 状态机
 
 ```
-                    ┌── approve ──► QUEUED ─┬─► RUNNING ─┬─► DONE
-AWAITING_APPROVAL ──┤                       │            ├─► FAILED ──► (retryable?) ──► QUEUED
-                    └── reject ──► REJECTED │            └─► BLOCKED（审核拒绝，不可重试）
-                                            └─► cancelled ◄── cancel
+                    ┌── approve ──► QUEUED ──► RUNNING ──► DONE（终态）
+AWAITING_APPROVAL ──┤                  │           ├─► FAILED / BLOCKED（终态）
+                    └── reject ──► REJECTED          └─► 可重试供应商错：退避后重入 QUEUED（仅非终态）
+
+QUEUED / RUNNING ── cancel ──► CANCELLED（终态）
 ```
 
 - `AWAITING_APPROVAL` 只产生于 agent/自动流；人工快速生成直接 `QUEUED`
 - 重启后 `RUNNING` 转 `UNKNOWN`，对账向供应商查询真实状态（**不可直接判失败**）
 - `queue_position` 来自供应商，拿不到给 `null`，不瞎算
+- **终态不可逆**：`DONE` / `FAILED` / `BLOCKED` / `CANCELLED` / `REJECTED` 一旦写入，worker 的完成/重试/错误
+  分支与迟到的 webhook 回调都不会把它覆盖或复活回 `QUEUED`（SQL 非终态条件更新，先落终态者胜）。
+  重试是在非终态的 `QUEUED`/`RUNNING` 内回队，不经过终态 `FAILED`。
 
 ---
 
@@ -612,7 +621,7 @@ AWAITING_APPROVAL ──┤                       │            ├─► FAILE
 | 类别 | 要求 | 不做会怎样 |
 |---|---|---|
 | 幂等 | `client_request_id` 唯一键 + webhook 去重表 | 重复出图、重复扣费 |
-| 重试 | 429/5xx 退避；审核拒绝与参数错**不重试** | 越重试越糟 |
+| 重试 | 429/5xx 退避；审核拒绝与参数错**不重试**；重试回队只允许从 `QUEUED`/`RUNNING` 原子转移 | 越重试越糟；终态绝不复活 |
 | 限额 | 每用户/供应商/key/每日预算；超限给可读原因 | 视频按秒计费，误点几十块 |
 | 审批 | agent 花钱过审批门，判断留 audit | agent 失控烧钱 |
 | 审核 | 输入 + 输出双端；上传素材同过输入审核 | 平台静默拒绝，用户不知道 |

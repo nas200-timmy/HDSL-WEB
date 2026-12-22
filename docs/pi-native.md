@@ -19,7 +19,7 @@ Pi（`@earendil-works/pi-coding-agent`）在面板里是一个普通品牌实例
 ```text
 浏览器（/pi/<id>）
    │  GET /api/pi-native/<id>/info         → { frontend, instance, wsUrl }
-   │  WS  /ws/pi-native/<id>（面板登录 Cookie 鉴权，复用 WireMessage JSON）
+   │  WS  /ws/pi-native/<id>（Cookie 鉴权 + E-Stop + 开发者守卫门禁，WireMessage JSON）
    ▼
 Java 后端
    ├─ PiNativeApiServlet / PiNativeWebSocket
@@ -75,10 +75,34 @@ Node 子进程：pi-host.mjs（brands/pi-web/src/web/host-stdio.ts）
 后端返回的原因，并可点「查看实例日志」内联读取 `logs/pi-host.log` 尾部
 （`GET /api/pi-native/<id>/host-log`）。
 
+## 安全门禁
+
+`PiNativeApiServlet` 与 `PiNativeWebSocket` 只面向浏览器会话，且与实例网页执行面等价：
+
+- **登录与 Agent 票据**：REST 与 WS 都要求面板会话 Cookie（`auth.disabled=true` 的本机开发配置除外）。
+  `/api/pi-native/*` 在 `AgentScopes.forbidden` 里整体对外部 agent Bearer 票据关闭——包括 `GET`
+  `bootstrap`/`events`（经典分支的它们会顺手拉起 Pi 进程），任何 scope 的票据都拿不到 200；
+  `/ws/*` 本身也从不接受 agent 票据。
+- **开发者守卫**：`developer_guard.scope` 为 `proxy` / `instance` / `all` 时，`/pi` 与 `/pi/<id>`
+  页面、`/api/pi-native/*` **全部方法**（含 `command` / `restart` / `auth` / `workspace` / `sessions`
+  删除与 `bootstrap`）以及 `/ws/pi-native/*` 握手一律要求开发者提权。因为这条面直接驱动能跑
+  shell 的编码 Agent，不能只锁 `instanceMutation` 里的面板实例 CRUD。`scope=off` 时不加第二因子，
+  只靠面板会话本身。远端裸 HTTP 且已设开发者密码时守卫仍按 `ALL` 提升（WebSocket 升级按
+  `developer_guard.scope.coversProxy()` 检查，与 `/i/*` WS 中继一致）。
+- **紧急停机**：E-Stop 生效期间页面与写操作被守卫拦截，WS 握手在升级前直接回 `503`；
+  `PiNativeManager.attachHost` / `sendHost` 也会实时检查 E-Stop（即使 Host 早已启动，也不能
+  在停机期间继续附着或发帧）。触发 E-Stop 时会调用 `PiNativeManager.stopAll()` 停掉所有已运行的
+  Pi Host 与 RPC 进程；该方法不关闭内部空闲回收器，因此一小时冷却结束解除后 Pi 仍能正常再启动。
+
 ## 构建与 Docker
 
 - `brands/pi-web` 的 `npm run build` 会依次执行 `tsup` 与 `scripts/write-manifest.mjs`，
   生成 `out/host/manifest.json`（记录 `revision`、钉住的 `piVersion` 与文件清单）。
+- **本地打 jar 的前提**：根 `processResources` 依赖 `stagePiWebRuntime → buildPiWebHost + checkPiWebHost`。
+  干净克隆必须先执行 `(cd brands/pi-web && npm ci)`，Gradle 才会运行 `buildPiWebHost`；若只装了 `web`
+  依赖，任务因缺 `node_modules` 跳过，`checkPiWebHost` 会让构建直接失败。已预置 `out/host/manifest.json`
+  且 build 阶段无 npm（Docker）时可直接复用。CI 的 `build.yml`、`package.yml` 与本地 `package.sh`、
+  `package.cmd` 都已显式安装这两处依赖。
 - 根 `Dockerfile` 含独立的 `piweb` 阶段（`npm ci && npm run build`），`build` 阶段把
   `out/host` 与许可证拷入，并由 `checkPiWebHost` 与 jar 内容断言把关；直接
   `docker compose build` 即可完整构建，无需手工预编译。
@@ -94,8 +118,8 @@ Node 子进程：pi-host.mjs（brands/pi-web/src/web/host-stdio.ts）
 
 ## 验证
 
-1. `cd brands/pi-web && npm ci && npm run build && node scripts/smoke-host.mjs`
-2. `cd web && npx tsc --noEmit && npm run build && npm run compat`
+1. `cd brands/pi-web && npm ci && npm run typecheck && npm run build && node scripts/smoke-host.mjs`
+2. `cd web && npm ci && npm run typecheck && npm run build && npm run compat && npm test`
 3. `./gradlew test --tests 'org.jackhuang.hmcl.web.pi.*' --tests 'org.jackhuang.hmcl.web.brand.BrandPolicyTest'`
 4. 打开 `/pi/<id>`：新建会话、流式回复、切换模型、文件树/预览、MCP 设置；
    切到「经典版」确认历史会话可见且可继续对话，再切回「新版」。
