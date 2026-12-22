@@ -88,7 +88,12 @@ public final class EditFileTool implements Tool {
                 ? text.replace(oldStr, newStr)
                 : text.replaceFirst(java.util.regex.Pattern.quote(oldStr),
                         java.util.regex.Matcher.quoteReplacement(newStr));
-        Files.writeString(file, updated, StandardCharsets.UTF_8);
+        try {
+            AtomicWrites.writeString(file, updated);
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            throw new ToolException("写入被中断: " + raw);
+        }
         FileGuard.record(ctx, file);
         ctx.afterFileWritten(file);
         String diff = org.hdsl.rescue.core.DiffUtil.unified(raw, text, updated);

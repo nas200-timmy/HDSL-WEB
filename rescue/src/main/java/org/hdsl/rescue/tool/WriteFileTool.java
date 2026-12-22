@@ -95,8 +95,14 @@ public final class WriteFileTool implements Tool {
             Files.writeString(file, content, StandardCharsets.UTF_8,
                     StandardOpenOption.CREATE, StandardOpenOption.APPEND);
         } else {
-            Files.writeString(file, content, StandardCharsets.UTF_8,
-                    StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING);
+            try {
+                AtomicWrites.writeString(file, content);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                throw new ToolException("写入被中断: " + raw);
+            } catch (java.io.IOException io) {
+                throw new ToolException("写入失败: " + io.getMessage());
+            }
         }
         FileGuard.record(ctx, file);
         ctx.afterFileWritten(file);

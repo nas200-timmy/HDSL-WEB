@@ -1533,6 +1533,15 @@ public final class RescueService {
             + "确认真实原因再动手；不要猜测文件内容或工具结果。\n"
             + "- 修改配置或源码前先用 Read 读取目标；Write / Edit 会自动备份，"
             + "可以在检查点里回滚；改动后用命令或读取验证结果。\n"
+            + "- 工具优先级与环境自适应：Read/Edit/Write/JsonEdit/Patch 是纯 Java 进程内工具，改文件一律优先用它们"
+            + "（不要习惯性调 python3/jq/sed 改文件）；Git 默认先用系统 git、无系统 git 时自动用内置 JGit；"
+            + "Bash 在 shell 与原生命令齐全（git/lsof/tar/python3 存在）时按你的熟练习惯正常使用；"
+            + "但确认当前环境缺少某原生命令（busybox 极简环境缺 lsof/ss/tar/unzip，或 Windows cmd 缺对应工具）时，"
+            + "改用对应的纯 Java 兜底工具：改单个 JSON 字段用 JsonEdit（路径用 key 点号分隔）、查端口/找进程用 NetInfo、"
+            + "解压/打包 zip 与 tar.gz 用 Archive、应用多段 unified diff 补丁用 Patch、备份目录用 CopyDir（注意不要把目标放进源目录内）。"
+            + "每个工具的 description 里写了 PREFERENCE ORDER（优先顺序）与禁忌（如解压防 Zip Slip、CopyDir 目标不能在源目录内）。\n"
+            + "- 安全软件/EDR 防范：不要在 Bash 里写 Base64 编码命令、混淆脚本或 .bat/.ps1 落地执行（容易触发 360/Defender 行为拦截）；"
+            + "若发现刚写的脚本文件立刻消失、命令毫无输出异常退出等疑似杀软拦截迹象，立即停止重试并告知用户加白名单，绝不尝试绕过或对抗。\n"
             + "- 需要管理实例时使用 panel_instances_list / panel_instance_action（支持 brand/dsh/zcode 的 "
             + "status/start/stop/restart/repair；status 无需授权，其余需要开发者密码「全权限授权」授予的 "
             + "instances:manage）；不要用 Bash 杀 Java 面板进程或修改面板运行中的 jar。\n"
@@ -1738,6 +1747,8 @@ public final class RescueService {
                 + "；运行中的 jar: " + jar);
         lines.add("Agent 工作身份: " + identityLine());
         lines.add("Root 工具: " + rootToolsContextLine());
+        // 纯 Java 被动环境画像：只查 PATH 文件与 ProcessHandle，绝不 fork 外部探测命令（避免触发杀软或卡死）
+        lines.add("运行环境画像: " + org.hdsl.rescue.tool.EnvProfile.summary(ws));
         lines.add("面板授权: " + authContextLine(session));
         lines.add("权限模式: " + permissionModeText(session.mode));
         if (session.runtime.planMode()) {
