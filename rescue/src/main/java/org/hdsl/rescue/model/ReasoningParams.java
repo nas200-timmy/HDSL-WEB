@@ -163,11 +163,21 @@ public final class ReasoningParams {
             }
             return;
         }
-        // Kimi（Moonshot，platform.kimi.com/docs/api/chat）有两种方言：
-        //   - K3 系列：始终开启思考，顶层 reasoning_effort（low/high/max，默认 max），
-        //     不发 thinking 参数；
+        // Kimi（Moonshot）：
+        //   - K3.2 Flash：reasoning_effort 五档 low/medium/high/xhigh/max，none 可关；
+        //   - K3 系列：始终开启思考，顶层 reasoning_effort（low/high/max，默认 max）；
         //   - K2.6 / K2.7：thinking.type（默认 enabled，传 disabled 可关），没有 effort。
         if ("kimi".equals(family)) {
+            if (isKimiK32Flash(model)) {
+                if (off) {
+                    if (canDisable) {
+                        body.addProperty("reasoning_effort", "none");
+                    }
+                    return;
+                }
+                body.addProperty("reasoning_effort", on ? "max" : mapEffort(mode, normalized));
+                return;
+            }
             if (isKimiK3(model)) {
                 if (off) {
                     if (!canDisable) {
@@ -282,6 +292,18 @@ public final class ReasoningParams {
         // MiniMax Anthropic 兼容接口：输出深度用 output_config.effort，
         // M3 开关用 thinking.type=adaptive/disabled（不是 Claude 的 enabled+budget_tokens）。
         boolean minimax = isMinimaxModel(model);
+        if (ReasoningMode.DIALECT_KIMI_OUTPUT_CONFIG.equals(dialect)
+                || isKimiK32Flash(model)) {
+            // Kimi K3.2 Flash 的 Anthropic 口：output_config.effort 五档 + none 关思考；
+            // thinking.type=disabled 会 400。档位为空时不发字段。
+            if (off || levelOn(level)) {
+                JsonObject outputConfig = new JsonObject();
+                outputConfig.addProperty("effort",
+                        off ? "none" : mapEffort(mode, on ? "max" : normalized));
+                body.add("output_config", outputConfig);
+            }
+            return maxTokens;
+        }
         if (ReasoningMode.DIALECT_OUTPUT_CONFIG_EFFORT.equals(dialect)
                 || (minimax && isMinimaxForcedEffort(model) && dialect.isEmpty())) {
             if (off || !levelOn(level)) {
@@ -379,7 +401,7 @@ public final class ReasoningParams {
         if (id.contains("glm")) {
             return "zhipu";
         }
-        if (id.contains("kimi") || id.contains("moonshot")) {
+        if (id.contains("kimi") || id.contains("moonshot") || isKimiBareId(id)) {
             return "kimi";
         }
         if (id.contains("minimax")) {
@@ -388,13 +410,46 @@ public final class ReasoningParams {
         return "generic";
     }
 
-    /// Kimi K3 系列（K3 / K3.1-pro 等）：始终开启思考，只认顶层 reasoning_effort
-    /// （low/high/max），没有 thinking 开关。K2.6 / K2.7 是 thinking.type 开关。
+    private static boolean isKimiBareId(String id) {
+        String bare = id;
+        int slash = bare.lastIndexOf('/');
+        if (slash >= 0) {
+            bare = bare.substring(slash + 1);
+        }
+        return bare.matches("k[23](?:[-.][a-z0-9]+)*");
+    }
+
+    /// Kimi K3 系列（K3 / K3.1-pro 等，不含 K3.2 Flash）：始终开启思考，只认顶层
+    /// reasoning_effort（low/high/max），没有 thinking 开关。K2.6 / K2.7 是开关。
     public static boolean isKimiK3(@Nullable String model) {
+        if (isKimiK32Flash(model)) {
+            return false;
+        }
         String id = model == null ? "" : model.toLowerCase(Locale.ROOT);
         int slash = id.lastIndexOf('/');
         String bare = slash >= 0 ? id.substring(slash + 1) : id;
         return bare.startsWith("kimi-k3") || bare.startsWith("k3") || bare.contains("-k3");
+    }
+
+    /// Kimi K3.2 Flash（id 可能是 `kimi-k3.2-flash` 或 kimi-coding 的裸 `k3.2-flash`）：
+    /// 实测（2026-12-22，kimi-coding 账户）与 K3 不同——OpenAI Chat 认
+    /// reasoning_effort 五档 low/medium/high/xhigh/max，`none` 真能关思考；
+    /// Anthropic Messages 认 output_config.effort（五档 + none 关思考），而
+    /// thinking.type=disabled 会 400（does not support disabled thinking mode）。
+    public static boolean isKimiK32Flash(@Nullable String model) {
+        if (model == null) {
+            return false;
+        }
+        String id = model.toLowerCase(Locale.ROOT);
+        int slash = id.lastIndexOf('/');
+        String bare = slash >= 0 ? id.substring(slash + 1) : id;
+        return bare.startsWith("kimi-k3.2") || bare.startsWith("k3.2")
+                || bare.contains("-k3.2");
+    }
+
+    /// K3.2 Flash 五档思考强度（OpenAI reasoning_effort / Anthropic output_config.effort）。
+    public static List<String> kimiK32FlashEfforts() {
+        return List.of("low", "medium", "high", "xhigh", "max");
     }
 
     /// 智谱 reasoning_effort 只在其 GLM-5.2 及以上支持（文档原话：仅 GLM-5.2 及其

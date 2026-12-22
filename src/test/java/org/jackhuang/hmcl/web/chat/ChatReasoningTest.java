@@ -120,6 +120,40 @@ class ChatReasoningTest {
         assertEquals("kimi", OpenAiProtocol.vendorFamily("moonshot/kimi-k2.7-code"));
     }
 
+    /// Kimi K3.2 Flash（今天新上）：与 K3 不同——OpenAI 口五档 reasoning_effort +
+    /// none 关思考；Anthropic 口 output_config.effort（none 关思考），不能发
+    /// thinking.type=disabled（端点 400）。裸 id（k3.2-flash）也走同一套规则。
+    @Test
+    void kimiK32FlashSupportsFiveEffortsAndNoneOnBothProtocols() throws Exception {
+        for (String model : new String[]{"kimi-k3.2-flash", "k3.2-flash"}) {
+            assertEquals("kimi", OpenAiProtocol.vendorFamily(model));
+            JsonObject low = capture("v1", ChatEndpoints.OPENAI_COMPLETIONS, model, "low");
+            assertEquals("low", low.get("reasoning_effort").getAsString());
+            JsonObject xhigh = capture("v1", ChatEndpoints.OPENAI_COMPLETIONS, model, "xhigh");
+            assertEquals("xhigh", xhigh.get("reasoning_effort").getAsString());
+            JsonObject off = capture("v1", ChatEndpoints.OPENAI_COMPLETIONS, model, "off");
+            assertEquals("none", off.get("reasoning_effort").getAsString());
+            assertFalse(off.has("thinking"), "K3.2 Flash 发 thinking.disabled 会 400");
+
+            JsonObject aLow = capture("v1", ChatEndpoints.ANTHROPIC_MESSAGES, model, "low");
+            assertEquals("low", aLow.getAsJsonObject("output_config").get("effort").getAsString());
+            assertFalse(aLow.has("thinking"));
+            JsonObject aOff = capture("v1", ChatEndpoints.ANTHROPIC_MESSAGES, model, "off");
+            assertEquals("none", aOff.getAsJsonObject("output_config").get("effort").getAsString());
+            assertFalse(aOff.has("thinking"));
+
+            // 内置表规格：1M 上下文 + 视觉 + 思考；reasoningMode 声明可关闭的五档
+            ChatCapabilities.Capabilities caps = ChatCapabilities.resolve(
+                    null, null, model, ChatEndpoints.OPENAI_COMPLETIONS);
+            assertEquals(1_000_000, caps.maxContext(), model);
+            assertTrue(caps.vision() && caps.reasoning(), model);
+            ChatCapabilities.ReasoningMode mode = ChatCapabilities.reasoningMode(
+                    caps, ChatEndpoints.ANTHROPIC_MESSAGES, "https://api.kimi.com/coding", model);
+            assertTrue(mode.canDisable() && mode.efforts().contains("xhigh"), mode.toString());
+            assertEquals("kimi-output-config", mode.dialect());
+        }
+    }
+
     @Test
     void offDoesNotPushUnknownFieldsToGenericEndpoints() throws Exception {
         JsonObject body = capture("v1", ChatEndpoints.OPENAI_COMPLETIONS, "gpt-5.4-mini", "off");

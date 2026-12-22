@@ -807,9 +807,13 @@ public final class LlmService {
             }
             return;
         }
-        if (id.contains("kimi") || id.contains("moonshot")) {
-            int slash = id.lastIndexOf('/');
-            String bare = slash >= 0 ? id.substring(slash + 1) : id;
+        if (id.contains("kimi") || id.contains("moonshot") || bareKimiId(id)) {
+            String bare = id.substring(id.lastIndexOf('/') + 1);
+            if (bare.startsWith("k3.2") || bare.contains("-k3.2")) {
+                // K3.2 Flash：五档 reasoning_effort（保留 medium/xhigh），none 真能关思考
+                body.addProperty("reasoning_effort", off ? "none" : on ? "max" : minimaxEffortMapped(level));
+                return;
+            }
             if (bare.startsWith("kimi-k3") || bare.startsWith("k3") || bare.contains("-k3")) {
                 // K3 系列始终开启思考，只认顶层 reasoning_effort（low/high/max）
                 body.addProperty("reasoning_effort", off ? "low" : on ? "max" : effortMapped(level));
@@ -905,6 +909,11 @@ public final class LlmService {
             case "minimal" -> "low";
             default -> "medium";
         };
+    }
+
+    private static boolean bareKimiId(String id) {
+        String bare = id.substring(id.lastIndexOf('/') + 1);
+        return bare.matches("k[23](?:[-.][a-z0-9]+)*");
     }
 
     /**

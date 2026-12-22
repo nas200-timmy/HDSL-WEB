@@ -259,6 +259,7 @@ public final class ModelContexts {
     /// once the catalogue is wired in.
     private static final List<Rule> RULES = List.of(
             // Kimi / Moonshot
+            new Rule("k3.2-flash", 1048576),
             new Rule("kimi-k3", 1048576),
             new Rule("kimi-k2.8", 1048576),
             new Rule("kimi-k2-instruct", 131072),

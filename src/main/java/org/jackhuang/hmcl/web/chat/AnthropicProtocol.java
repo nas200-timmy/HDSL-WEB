@@ -72,7 +72,18 @@ public final class AnthropicProtocol implements ChatProtocol {
         boolean on = "on".equals(normalized);
         boolean canDisable = mode == null || mode.canDisable();
         boolean thinking = false;
-        if (minimax || ChatCapabilities.ReasoningMode.DIALECT_OUTPUT_CONFIG_EFFORT.equals(dialect)
+        if (ChatCapabilities.ReasoningMode.DIALECT_KIMI_OUTPUT_CONFIG.equals(dialect)
+                || org.hdsl.rescue.model.ReasoningParams.isKimiK32Flash(request.model())) {
+            // Kimi K3.2 Flash 的 Anthropic 口：output_config.effort 五档，none 关思考；
+            // thinking.type=disabled 会 400（does not support disabled thinking mode）。
+            // 档位为空时不发字段，保持模型默认。
+            if (off || levelOn(request.reasoningLevel())) {
+                JsonObject outputConfig = new JsonObject();
+                outputConfig.addProperty("effort",
+                        off ? "none" : mapEffort(mode, on ? "max" : normalized));
+                body.add("output_config", outputConfig);
+            }
+        } else if (minimax || ChatCapabilities.ReasoningMode.DIALECT_OUTPUT_CONFIG_EFFORT.equals(dialect)
                 || ChatCapabilities.ReasoningMode.DIALECT_ADAPTIVE_THINKING.equals(dialect)) {
             if (org.hdsl.rescue.model.ReasoningParams.isMinimaxForcedEffort(request.model())
                     || ChatCapabilities.ReasoningMode.DIALECT_OUTPUT_CONFIG_EFFORT.equals(dialect)) {

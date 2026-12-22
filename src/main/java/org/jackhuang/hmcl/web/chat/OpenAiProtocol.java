@@ -152,13 +152,24 @@ public final class OpenAiProtocol implements ChatProtocol {
         if (id.contains("glm")) {
             return "zhipu";
         }
-        if (id.contains("kimi") || id.contains("moonshot")) {
+        if (id.contains("kimi") || id.contains("moonshot") || isKimiBareId(id)) {
             return "kimi";
         }
         if (id.contains("minimax")) {
             return "minimax";
         }
         return "generic";
+    }
+
+    /// kimi-coding 订阅的裸模型 id（`k3`、`k3.1-pro`、`k3.2-flash` 等）
+    /// 不带 `kimi-` 前缀，但走的是 Kimi 的规则。
+    private static boolean isKimiBareId(String id) {
+        String bare = id;
+        int slash = bare.lastIndexOf('/');
+        if (slash >= 0) {
+            bare = bare.substring(slash + 1);
+        }
+        return bare.matches("k[23](?:[-.][a-z0-9]+)*");
     }
 
     static void applyReasoning(JsonObject body, String family, String model,
@@ -273,8 +284,20 @@ public final class OpenAiProtocol implements ChatProtocol {
             return;
         }
         // Kimi（Moonshot）：K3 系列始终开启思考、只认顶层 reasoning_effort
-        // （low/high/max，默认 max，不发 thinking）；K2.6/K2.7 是 thinking.type 开关。
+        // （low/high/max，默认 max，不发 thinking）；K3.2 Flash 认五档 effort
+        // 且 none 真能关思考（thinking.type=disabled 会 400）；K2.6/K2.7 是开关。
         if ("kimi".equals(family)) {
+            if (org.hdsl.rescue.model.ReasoningParams.isKimiK32Flash(model)) {
+                if (off) {
+                    if (canDisable) {
+                        body.addProperty("reasoning_effort", "none");
+                    }
+                    return;
+                }
+                body.addProperty("reasoning_effort",
+                        on ? "max" : mapEffort(mode, normalized));
+                return;
+            }
             if (org.hdsl.rescue.model.ReasoningParams.isKimiK3(model)) {
                 if (off) {
                     if (!canDisable) {

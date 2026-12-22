@@ -80,6 +80,8 @@ minimax-cn|minimax-m2.7|MiniMax M2.7|204800|131072|false|true|true
 minimax-cn-coding-plan|minimax-m3.1-flash|MiniMax M3.1 Flash|1000000|131072|true|true|true
 minimax-cn-coding-plan|minimax-m2.7|MiniMax M2.7|204800|131072|false|true|true
 moonshotai-cn|kimi-k3|Kimi K3|1000000|131072|true|true|true
+moonshotai-cn|kimi-k3.2-flash|Kimi K3.2 Flash|1000000|131072|true|true|true
+kimi-coding|k3.2-flash|Kimi K3.2 Flash|1000000|131072|true|true|true
 moonshotai-cn|kimi-k2.8|Kimi K2.8|1000000|131072|true|true|true
 moonshotai-cn|kimi-k2.7-code|Kimi K2.7 Code|262144|16384|true|true|true
 moonshotai-cn|kimi-k2.6|Kimi K2.6|262144|16384|true|true|true

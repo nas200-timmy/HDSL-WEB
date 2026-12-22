@@ -339,6 +339,10 @@ final class ChatModelRules {
             def().tokens("glm").ctx(128_000).out(8_192).build(),
 
             // Kimi / Moonshot：k2 系 256K，k2.8 / k3 起 1M。
+            // K3.2 Flash（今天发布，1M 上下文、原生视觉）：带前缀与 kimi-coding 裸 id 都要有，
+            // 否则裸 `k3.2-flash` 会掉到 unknown（32K/4K、无视觉无思考）。
+            def().tokens("kimi", "k", "3", "2", "flash").vision().reasoning().ctx(1_000_000).out(131_072).build(),
+            def().tokens("k", "3", "2", "flash").vision().reasoning().ctx(1_000_000).out(131_072).build(),
             def().tokens("kimi", "k", "3").vision().reasoning().ctx(1_000_000).out(131_072).build(),
             def().tokens("kimi", "k", "2", "8").vision().reasoning().ctx(1_000_000).out(131_072).build(),
             def().tokens("kimi", "k", "2", "5").vision().reasoning().ctx(256_000).out(16_384).build(),
@@ -347,6 +351,7 @@ final class ChatModelRules {
             def().tokens("kimi", "k", "2").reasoning().ctx(256_000).out(16_384).build(),
             def().tokens("kimi|moonshot").ctx(256_000).out(16_384).build(),
             def().exact("k3").vision().reasoning().ctx(1_000_000).out(131_072).build(),
+            def().tokens("k", "3", "2").notTokens("flash").vision().reasoning().ctx(1_000_000).out(131_072).build(),
 
             // 字节豆包：2.x 系 256K、输出上限 128K（models.dev 官方条目）。
             def().tokens("doubao", "2", "1").vision().reasoning().ctx(256_000).out(131_072).build(),
