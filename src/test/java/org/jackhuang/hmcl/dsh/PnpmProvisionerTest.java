@@ -73,6 +73,34 @@ class PnpmProvisionerTest {
         assertTrue(!Files.exists(temp.resolve("npm-args.txt")));
     }
 
+    @Test
+    void unusableInstalledPnpmFailsClosedInsteadOfReturningNullVersion() throws Exception {
+        Path bin = temp.resolve("bad-node-bin");
+        Files.createDirectories(bin);
+        Path node = script(bin.resolve("node"), "echo 'v22.19.0'");
+        Path oldPnpm = script(bin.resolve("pnpm"), "echo '9.15.9'");
+        Path npm = script(bin.resolve("npm"), """
+                prefix=""
+                while [ $# -gt 0 ]; do
+                  if [ "$1" = "--prefix" ]; then prefix="$2"; shift 2; else shift; fi
+                done
+                mkdir -p "$prefix/node_modules/.bin"
+                printf '#!/bin/sh\\nexit 1\\n' > "$prefix/node_modules/.bin/pnpm"
+                chmod +x "$prefix/node_modules/.bin/pnpm"
+                """);
+
+        DshNodeRuntime oldRuntime = new DshNodeRuntime(node, "22.19.0", npm, "10.0.0",
+                oldPnpm, "9.15.9");
+        org.junit.jupiter.api.Assertions.assertThrows(DshException.class,
+                () -> PnpmProvisioner.ensure(oldRuntime, temp.resolve("bad-store"), null));
+        org.junit.jupiter.api.Assertions.assertFalse(isUsableForTest(null));
+        org.junit.jupiter.api.Assertions.assertTrue(isUsableForTest("10.9.0"));
+    }
+
+    private static boolean isUsableForTest(String version) {
+        return PnpmProvisioner.isUsablePnpmVersion(version);
+    }
+
     private static Path script(Path path, String body) throws Exception {
         Files.writeString(path, "#!/bin/sh\n" + body + "\n");
         path.toFile().setExecutable(true);

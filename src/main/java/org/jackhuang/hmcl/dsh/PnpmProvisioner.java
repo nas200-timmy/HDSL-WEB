@@ -105,7 +105,7 @@ public final class PnpmProvisioner {
         if (runtime == null || !runtime.isNodeSupported() || !runtime.canInstall()) {
             return runtime;
         }
-        if (runtime.canManagePlugins() && !DshVersionManager.isPnpmTooOld(runtime.pnpmVersion())) {
+        if (runtime.canManagePlugins() && isUsablePnpmVersion(runtime.pnpmVersion())) {
             return runtime;
         }
         java.util.Map<String, String> probeEnv = new java.util.HashMap<>();
@@ -114,22 +114,47 @@ public final class PnpmProvisioner {
         BootstrapEnvironment.apply(probeEnv);
         Privileges.prepareRootInstallerEnvironment(probeEnv);
         Path binary = installedBinary(root);
-        String probed = binary == null ? null : DshNodeRuntime.versionOf(binary, probeEnv);
-        if (binary == null || DshVersionManager.isPnpmTooOld(probed)) {
+        String probed = binary == null ? null : probeVersionRetrying(binary, probeEnv);
+        if (!isUsablePnpmVersion(probed)) {
             synchronized (LOCK) {
                 binary = installedBinary(root);
-                probed = binary == null ? null : DshNodeRuntime.versionOf(binary, probeEnv);
-                if (binary == null || DshVersionManager.isPnpmTooOld(probed)) {
+                probed = binary == null ? null : probeVersionRetrying(binary, probeEnv);
+                if (!isUsablePnpmVersion(probed)) {
                     binary = install(runtime, root, onStage);
-                    probed = DshNodeRuntime.versionOf(binary, probeEnv);
+                    probed = probeVersionRetrying(binary, probeEnv);
                 }
             }
         }
-        if (binary == null || DshVersionManager.isPnpmTooOld(probed)) {
-            throw new DshException("panel-private pnpm " + VERSION + " did not become usable");
+        if (binary == null || !isUsablePnpmVersion(probed)) {
+            throw new DshException("panel-private pnpm " + VERSION + " did not become usable"
+                    + (probed == null ? "（版本探测无有效输出）" : "（探测到 " + probed + "）"));
         }
         return new DshNodeRuntime(runtime.node(), runtime.nodeVersion(), runtime.npm(),
                 runtime.npmVersion(), binary, probed);
+    }
+
+    static boolean isUsablePnpmVersion(@Nullable String version) {
+        return version != null && !version.isBlank() && !DshVersionManager.isPnpmTooOld(version);
+    }
+
+    /// Process spawn / stdout read on a loaded host can fail transiently; a
+    /// single null probe must not trigger a redundant install or slip a null
+    /// version past `isPnpmTooOld(null) == false`.
+    private static @Nullable String probeVersionRetrying(Path binary, java.util.Map<String, String> env)
+            throws DshException {
+        for (int attempt = 1; attempt <= 3; attempt++) {
+            String probed = DshNodeRuntime.versionOf(binary, env);
+            if (probed != null) return probed;
+            if (attempt < 3) {
+                try {
+                    Thread.sleep(150L * attempt);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new DshException("pnpm version probe was interrupted", e);
+                }
+            }
+        }
+        return null;
     }
 
     private static Path install(DshNodeRuntime runtime, Path root, @Nullable Consumer<String> onStage)
