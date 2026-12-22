@@ -128,21 +128,9 @@ public final class Privileges {
     }
 
     /// The effective uid, or `-1` where the platform has no such notion.
+    /// Covers Linux, macOS and BSDs (no `/proc` on macOS/FreeBSD/OpenBSD).
     static int euid() {
-        if (OperatingSystem.CURRENT_OS != OperatingSystem.LINUX
-                && OperatingSystem.CURRENT_OS != OperatingSystem.MACOS) {
-            return -1;
-        }
-        try {
-            return (int) Files.getAttribute(Path.of("/proc/self"), "unix:uid");
-        } catch (Exception e) {
-            // macOS has no /proc; ask the account database instead.
-            try {
-                return (int) new com.sun.security.auth.module.UnixSystem().getUid();
-            } catch (Exception | LinkageError ignored) {
-                return -1;
-            }
-        }
+        return org.hdsl.rescue.core.HostPlatform.effectiveUid();
     }
 
     /// Whether a file or directory is one the agent reads *and* the panel writes with a
@@ -522,6 +510,36 @@ public final class Privileges {
     /// @return whether the file was handed over
     public static boolean handToAgent(Path path, Set<PosixFilePermission> permissions) {
         return DROP_CHILDREN && handTo(path, permissions, AGENT_UID, AGENT_UID);
+    }
+
+    /**
+     * 非容器裸机以 root 运行面板时（例如 macOS / BSD 上有人 sudo 启动面板），
+     * 不能降到固定 uid 1000（那可能是另一个真实用户或不存在），但也不能把
+     * root 属主文件留在用户的项目目录里。这里把 root 新写的文件交还给它的
+     * 父目录属主（仅当文件当前属主是 root 且父目录属主非 root 时）。
+     *
+     * @return 是否执行了属主交还
+     */
+    public static boolean handToDirectoryOwner(Path path) {
+        if (!rootOutsideContainer() || path == null) {
+            return false;
+        }
+        try {
+            if (ownerOf(path) != 0) {
+                return false;
+            }
+            Path parent = path.getParent();
+            if (parent == null) return false;
+            int parentUid = ownerOf(parent);
+            if (parentUid <= 0) return false;
+            Object gidAttr = Files.getAttribute(parent, "unix:gid", java.nio.file.LinkOption.NOFOLLOW_LINKS);
+            int parentGid = gidAttr instanceof Integer value ? value : parentUid;
+            Files.setAttribute(path, "unix:uid", parentUid, java.nio.file.LinkOption.NOFOLLOW_LINKS);
+            Files.setAttribute(path, "unix:gid", parentGid, java.nio.file.LinkOption.NOFOLLOW_LINKS);
+            return true;
+        } catch (Exception | LinkageError e) {
+            return false;
+        }
     }
 
     /// The two calls handing over consists of, with the numbers named so a test

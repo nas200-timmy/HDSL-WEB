@@ -1550,8 +1550,8 @@ public final class RescueService {
             + "http_request 只对那个回环基址自动附带 Authorization: Bearer（其他主机永不附带）。"
             + "全权限授权会自动附带全功能 token；部分授权由用户在「授权」卡片里用 agent 密码按细粒度 scope 勾选生成。"
             + "不要用 Bash 里的 curl 调面板 API（没有凭据），也不要在回复里输出或索要 token 原文。\n"
-            + "- 系统级环境修复：面板以 root 运行时提供 pkg（apt/apk/dnf/yum/zypper/pacman 的探测、搜索、安装、"
-            + "卸载、更新、verify 与软件源管理）和 root_file（root 身份读取/写入普通工具改不了的系统文件，"
+            + "- 系统级环境修复：面板以 root 运行时提供 pkg（Linux apt/apk/dnf/yum/zypper/pacman、FreeBSD pkg、OpenBSD pkg_add；"
+            + "macOS 普通用户下提供 brew）的探测、搜索、安装、卸载、更新与 verify；pkg 另支持软件源管理，root_file 提供 root 身份读取/写入系统文件，"
             + "如 /etc、/usr/local）；补装 nodejs/gcc/CA 证书等缺失软件、改软件源、检查安装结果优先用 pkg，"
             + "不要在 Bash 里直接跑包管理器（Bash 以 uid 1000 降权运行，装不了系统包）。"
             + "两者的变更动作需要 root:system 开发者授权，写入前会自动备份，可用 root_file list_backups/restore 回滚；"
@@ -1713,6 +1713,9 @@ public final class RescueService {
         if (org.hdsl.rescue.core.RootAccess.rootToolsEnabled()) {
             return "pkg 与 root_file 已注册（面板以 root 运行；变更动作需 root:system 开发者授权；可补装系统软件包、"
                     + "管理软件源、以 root 读写 /etc 等系统文件）";
+        }
+        if (org.hdsl.rescue.core.PackageManager.allowWithoutPanelRoot()) {
+            return "pkg（macOS Homebrew）已注册（以当前桌面用户身份执行，Homebrew 拒绝 root；变更需 root:system 授权）；root_file 未注册（面板非 root）";
         }
         return org.hdsl.rescue.core.RootAccess.isRoot()
                 ? "pkg 与 root_file 已禁用（HDSL_RESCUE_ROOT_TOOL 已关闭）"
@@ -2861,6 +2864,7 @@ public final class RescueService {
     private void handWrittenFile(Path file) {
         try {
             Path target = file.toAbsolutePath().normalize();
+            org.jackhuang.hmcl.util.platform.Privileges.handToDirectoryOwner(target);
             if (org.jackhuang.hmcl.util.platform.Privileges.ownerOf(target) == 0) {
                 org.jackhuang.hmcl.util.platform.Privileges.handToAgent(
                         target, org.jackhuang.hmcl.util.platform.Privileges.AGENT_SHARED_FILE);

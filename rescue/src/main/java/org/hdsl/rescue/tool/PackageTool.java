@@ -99,18 +99,17 @@ public final class PackageTool implements Tool {
 
     @Override
     public String description() {
-        return "System package manager for the panel's own root identity (apt, apk, dnf/yum, zypper, pacman). "
-                + "Use it to restore a missing software environment (e.g. apt-get install -y nodejs gcc), "
+        return "System package manager (apt, apk, dnf/yum, zypper, pacman, FreeBSD pkg, OpenBSD pkg_add/pkg_info, "
+                + "and macOS Homebrew). On Linux/FreeBSD/OpenBSD it uses the panel's root identity; on macOS brew "
+                + "runs as the desktop user (Homebrew refuses root). Use it to restore a missing software environment, "
                 + "inspect or change package sources, and check installation results. "
                 + "Actions: detect (distro, manager, source files, suggested mirrors); search (query); "
                 + "info / status / verify (packages, and optionally binaries to resolve on PATH and run --version); "
                 + "update (refresh package index); install / remove (packages); "
-                + "sources_list; sources_set_mirror (mirror host, e.g. mirrors.tuna.tsinghua.edu.cn — rewrites "
-                + "source URLs, backs up, runs update and restores on failure). "
+                + "sources_list; sources_set_mirror (Linux/BSD URL-based sources only; not for Homebrew). "
                 + "Read-only actions run free; update/install/remove/sources_set_mirror need the 'root:system' "
                 + "developer scope (and approval in non-auto modes). Package names must be plain names; flags are "
-                + "fixed. Packages installed here live in the container's writable layer and are lost on container "
-                + "recreation — long-lived runtimes should use the panel's own runtime manager.";
+                + "fixed. Packages installed in a container live in the writable layer and are lost on recreation.";
     }
 
     @Override
@@ -133,7 +132,15 @@ public final class PackageTool implements Tool {
 
     @Override
     public String execute(JsonObject args, ToolContext ctx) throws Exception {
-        RootAccess.requireRoot(forceRoot);
+        Optional<PackageManager> pre = managers.get();
+        boolean brew = pre.isPresent() && pre.get().runsAsNonRootUser();
+        // macOS Homebrew 必须以桌面用户身份运行；其余包管理器沿用面板 root 身份。
+        if (!brew) {
+            RootAccess.requireRoot(forceRoot);
+        } else if (forceRoot) {
+            throw new ToolException("Homebrew (brew) 拒绝以 root 身份运行；当前面板以 root 启动，"
+                    + "请改用普通 macOS 桌面用户身份启动面板后再用 brew。");
+        }
         String action = ToolSupport.requireStr(args, "action",
                 new ToolException("action is required (detect/search/info/status/update/install/remove/verify/sources_list/sources_set_mirror)"))
                 .trim().toLowerCase(Locale.ROOT);
@@ -161,8 +168,9 @@ public final class PackageTool implements Tool {
         Optional<PackageManager> found = managers.get();
         if (found.isEmpty()) {
             PackageManager.Distro distro = PackageManager.readOsRelease(fsRoot.resolve("etc/os-release"));
-            throw new ToolException("未检测到受支持的包管理器（apt/apk/dnf/yum/zypper/pacman）。发行版: "
-                    + distro.label() + "；当前环境可能只有 busybox 或 PATH 被裁剪。root_file 仍可用于直接读写文件。");
+            throw new ToolException("未检测到受支持的包管理器（apt/apk/dnf/yum/zypper/pacman、FreeBSD pkg、OpenBSD pkg_add、macOS brew）。发行版: "
+                    + distro.label() + "（id=" + distro.id() + ", os.name=" + System.getProperty("os.name", "?")
+                    + "）；当前环境可能只有 busybox、未安装对应管理器或 PATH 被裁剪。可用 Bash 检查 /usr/local/sbin/pkg 或 /opt/homebrew/bin/brew。");
         }
         return found.get();
     }
@@ -342,6 +350,11 @@ public final class PackageTool implements Tool {
 
     private String sourcesSetMirror(JsonObject args, ToolContext ctx, long timeout) throws ToolException {
         PackageManager pm = requireManager();
+        if (pm.kind() == PackageManager.Kind.BREW) {
+            throw new ToolException("Homebrew 不支持 sources_set_mirror：brew 的镜像通过环境变量 "
+                    + "HOMEBREW_API_DOMAIN / HOMEBREW_BOTTLE_DOMAIN 或 git tap remote 配置，"
+                    + "请用普通 Bash 在用户会话中设置并告知用户持久化位置。");
+        }
         String host = PackageSources.normalizeHost(ToolSupport.str(args, "mirror"));
         if (host == null) {
             throw new ToolException("mirror is required: pass a mirror host such as mirrors.tuna.tsinghua.edu.cn "
@@ -679,7 +692,7 @@ public final class PackageTool implements Tool {
             }
         }
         if (!env.containsKey("PATH")) {
-            env.put("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin");
+            env.put("PATH", org.hdsl.rescue.core.HostPlatform.POSIX_DEFAULT_PATH);
         }
         env.put("LC_ALL", "C");
         env.put("LANG", "C");

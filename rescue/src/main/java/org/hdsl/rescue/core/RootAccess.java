@@ -36,10 +36,10 @@ public final class RootAccess {
     }
 
     /// The effective uid of the running JVM, or `-1` when the platform has no
-    /// notion of one (or /proc is unavailable and the account database cannot
-    /// be asked).
+    /// notion of one. Linux reads `/proc/self/status`; macOS / FreeBSD / OpenBSD
+    /// (no `/proc`) fall back to POSIX `id -u` via [HostPlatform].
     public static int effectiveUid() {
-        return parseEffectiveUid(readQuietly(Path.of("/proc/self/status")));
+        return HostPlatform.effectiveUid();
     }
 
     /// The pure form of [#effectiveUid] over `/proc/self/status` contents.

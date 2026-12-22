@@ -43,7 +43,10 @@ public final class PackageManager {
         DNF("dnf", "dnf", "Fedora/RHEL dnf"),
         YUM("yum", "yum", "RHEL/CentOS yum"),
         ZYPPER("zypper", "zypper", "openSUSE zypper"),
-        PACMAN("pacman", "pacman", "Arch pacman");
+        PACMAN("pacman", "pacman", "Arch pacman"),
+        FREEBSD_PKG("freebsd-pkg", "pkg", "FreeBSD pkg"),
+        OPENBSD_PKG("openbsd-pkg", "pkg_add", "OpenBSD pkg_add"),
+        BREW("brew", "brew", "macOS Homebrew");
 
         private final String id;
         private final String executable;
@@ -126,7 +129,8 @@ public final class PackageManager {
         return switch (kind) {
             case APT -> "apt-cache";
             case DNF, YUM, ZYPPER -> "rpm";
-            case APK, PACMAN -> kind.executable;
+            case OPENBSD_PKG -> "pkg_info";
+            default -> kind.executable;
         };
     }
 
@@ -134,8 +138,19 @@ public final class PackageManager {
         return switch (kind) {
             case APT -> "dpkg-query";
             case DNF, YUM, ZYPPER -> "rpm";
-            case APK, PACMAN -> kind.executable;
+            case OPENBSD_PKG -> "pkg_info";
+            default -> kind.executable;
         };
+    }
+
+    /// 该系统包管理器是否必须以非 root 用户身份执行（macOS Homebrew 拒绝 root）。
+    public boolean runsAsNonRootUser() {
+        return kind == Kind.BREW;
+    }
+
+    /// 是否允许面板非 root 时注册 pkg 工具（macOS Homebrew 走当前用户身份）。
+    public static boolean allowWithoutPanelRoot() {
+        return HostPlatform.current() == HostPlatform.Kind.MACOS;
     }
 
     public Kind kind() {
@@ -167,7 +182,33 @@ public final class PackageManager {
 
     /// Detects the host's package manager from `/etc/os-release` and PATH.
     public static Optional<PackageManager> detect() {
-        return detect(readOsRelease(Path.of("/etc/os-release")), PackageManager::findTrustedExecutable);
+        return detectFor(HostPlatform.current(), readOsRelease(Path.of("/etc/os-release")),
+                PackageManager::findTrustedExecutable);
+    }
+
+    /// 根据宿主 OS 限定原生包管理器，避免在 BSD/macOS 上误配 Linux 工具。
+    public static Optional<PackageManager> detectFor(HostPlatform.Kind hostOs, Distro distro,
+                                                     java.util.function.Function<String, Optional<String>> finder) {
+        switch (hostOs) {
+            case MACOS -> { return findKind(Kind.BREW, new Distro("macos", "", "macOS"), finder); }
+            case FREEBSD -> { return findKind(Kind.FREEBSD_PKG, new Distro("freebsd", "", "FreeBSD"), finder); }
+            case OPENBSD -> { return findKind(Kind.OPENBSD_PKG, new Distro("openbsd", "", "OpenBSD"), finder); }
+            case WINDOWS -> { return Optional.empty(); }
+            default -> { return detect(distro, finder); }
+        }
+    }
+
+    private static Optional<PackageManager> findKind(Kind kind, Distro distro,
+                                                     java.util.function.Function<String, Optional<String>> finder) {
+        if (kind == Kind.BREW) {
+            for (String candidate : List.of("/opt/homebrew/bin/brew", "/usr/local/bin/brew")) {
+                Path p = Path.of(candidate);
+                if (Files.isRegularFile(p) && Files.isExecutable(p)) {
+                    return Optional.of(new PackageManager(kind, candidate, distro));
+                }
+            }
+        }
+        return tryFamily(kind, distro, finder);
     }
 
     /// The detection with its inputs named so a test can drive every branch.
@@ -383,6 +424,9 @@ public final class PackageManager {
             case DNF, YUM -> List.of(executable, "-q", "search", query);
             case ZYPPER -> List.of(executable, "--non-interactive", "--no-refresh", "search", query);
             case PACMAN -> List.of(executable, "-Ss", query);
+            case FREEBSD_PKG -> List.of(executable, "search", query);
+            case OPENBSD_PKG -> List.of(statusTool, "-Q", query);
+            case BREW -> List.of(executable, "search", "--quiet", query);
         };
     }
 
@@ -393,6 +437,9 @@ public final class PackageManager {
             case DNF, YUM -> List.of(executable, "-q", "info", pkg);
             case ZYPPER -> List.of(executable, "--non-interactive", "info", pkg);
             case PACMAN -> List.of(executable, "-Si", pkg);
+            case FREEBSD_PKG -> List.of(executable, "search", "--raw", pkg);
+            case OPENBSD_PKG -> List.of(statusTool, "-Q", pkg);
+            case BREW -> List.of(executable, "info", pkg);
         };
     }
 
@@ -403,6 +450,9 @@ public final class PackageManager {
             case APK -> List.of(executable, "info", "-e", "-v");
             case DNF, YUM, ZYPPER -> List.of(statusTool, "-q");
             case PACMAN -> List.of(executable, "-Q");
+            case FREEBSD_PKG -> List.of(executable, "info");
+            case OPENBSD_PKG -> List.of(statusTool, "-e");
+            case BREW -> List.of(executable, "list", "--versions");
         };
         List<String> out = new ArrayList<>(base);
         out.addAll(pkgs);
@@ -417,6 +467,9 @@ public final class PackageManager {
             case APK -> List.of(executable, "info", "-e", "-v", pkg);
             case DNF, YUM, ZYPPER -> List.of(statusTool, "-q", pkg);
             case PACMAN -> List.of(executable, "-Q", pkg);
+            case FREEBSD_PKG -> List.of(executable, "info", "-e", pkg);
+            case OPENBSD_PKG -> List.of(statusTool, "-e", pkg);
+            case BREW -> List.of(executable, "list", "--versions", pkg);
         };
     }
 
@@ -427,6 +480,9 @@ public final class PackageManager {
             case DNF, YUM -> List.of(executable, "-q", "makecache");
             case ZYPPER -> List.of(executable, "--non-interactive", "refresh");
             case PACMAN -> List.of(executable, "-Sy", "--noconfirm");
+            case FREEBSD_PKG -> List.of(executable, "update", "-q");
+            case OPENBSD_PKG -> List.of(executable, "-U");
+            case BREW -> List.of(executable, "update", "--quiet");
         };
     }
 
@@ -437,6 +493,9 @@ public final class PackageManager {
             case DNF, YUM -> List.of(executable, "install", "-y");
             case ZYPPER -> List.of(executable, "--non-interactive", "install");
             case PACMAN -> List.of(executable, "-S", "--noconfirm", "--needed");
+            case FREEBSD_PKG -> List.of(executable, "install", "-y");
+            case OPENBSD_PKG -> List.of(executable, "-I");
+            case BREW -> List.of(executable, "install");
         };
         List<String> cmd = new ArrayList<>(out);
         cmd.addAll(pkgs);
@@ -450,10 +509,18 @@ public final class PackageManager {
             case DNF, YUM -> List.of(executable, "remove", "-y");
             case ZYPPER -> List.of(executable, "--non-interactive", "remove");
             case PACMAN -> List.of(executable, "-R", "--noconfirm");
+            case FREEBSD_PKG -> List.of(executable, "delete", "-y");
+            case OPENBSD_PKG -> List.of(pkgDeleteExecutable(), "-I");
+            case BREW -> List.of(executable, "uninstall");
         };
         List<String> cmd = new ArrayList<>(out);
         cmd.addAll(pkgs);
         return cmd;
+    }
+
+    private String pkgDeleteExecutable() {
+        int slash = executable.lastIndexOf('/');
+        return slash >= 0 ? executable.substring(0, slash + 1) + "pkg_delete" : "pkg_delete";
     }
 
     // ------------------------------------------------------------ sources
@@ -469,6 +536,10 @@ public final class PackageManager {
             case DNF, YUM -> repoFiles(root.resolve("etc/yum.repos.d"));
             case ZYPPER -> repoFiles(root.resolve("etc/zypp/repos.d"));
             case PACMAN -> existing(List.of(root.resolve("etc/pacman.d/mirrorlist")));
+            case FREEBSD_PKG -> existing(List.of(root.resolve("etc/pkg/FreeBSD.conf"),
+                    root.resolve("usr/local/etc/pkg/repos/FreeBSD.conf")));
+            case OPENBSD_PKG -> existing(List.of(root.resolve("etc/installurl")));
+            case BREW -> List.of(); // Homebrew tap 源由 brew/git remote 管理，不走改 URL 主机流程
         };
     }
 

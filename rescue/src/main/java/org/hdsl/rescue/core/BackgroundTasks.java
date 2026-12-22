@@ -89,8 +89,7 @@ public final class BackgroundTasks {
         pb.redirectErrorStream(true);
         Map<String, String> env = pb.environment();
         env.clear();
-        env.put("PATH", System.getenv("PATH") == null
-                ? "/usr/local/bin:/usr/bin:/bin" : System.getenv("PATH"));
+        env.put("PATH", HostPlatform.defaultPath());
         env.put("HOME", cwd.toString());
         env.put("LANG", "C.UTF-8");
         env.put("HDSL_DATA", cwd.toString());

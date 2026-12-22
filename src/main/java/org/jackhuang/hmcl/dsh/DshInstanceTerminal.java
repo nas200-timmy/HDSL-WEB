@@ -287,9 +287,14 @@ public final class DshInstanceTerminal {
     /// Returns the shell a session leaves open.
     ///
     /// @return the user's shell, or bash
+    /// Returns the user's shell, falling back to a shell that actually exists
+    /// on this OS (macOS/FreeBSD default to /bin/sh or /bin/zsh when $SHELL is unset).
     static String shell() {
         String shell = System.getenv("SHELL");
-        return shell == null || shell.isBlank() ? "/bin/bash" : shell;
+        if (shell != null && !shell.isBlank() && java.nio.file.Files.isExecutable(Path.of(shell))) {
+            return shell;
+        }
+        return org.hdsl.rescue.core.HostPlatform.defaultLoginShellArgv().get(0);
     }
 
     /// Makes a file executable.

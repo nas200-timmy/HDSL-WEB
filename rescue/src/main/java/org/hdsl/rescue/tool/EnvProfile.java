@@ -39,8 +39,16 @@ public final class EnvProfile {
         }
         // shell 可用性（直接查 PATH 下的可执行文件，不 fork）
         List<String> present = new ArrayList<>();
-        String sh = windows ? findOnPath("cmd.exe") : firstExisting("/bin/bash", "/usr/bin/bash", "/bin/sh", "/bin/busybox");
+        String sh = windows ? findOnPath("cmd.exe")
+                : firstExisting("/bin/bash", "/usr/bin/bash", "/bin/zsh", "/usr/bin/zsh", "/bin/sh", "/usr/bin/sh", "/bin/busybox");
         sb.append("；shell=").append(sh != null ? sh : "未找到可用 shell（Bash 工具不可用，改用纯 Java 工具）");
+        org.hdsl.rescue.core.HostPlatform.Kind hostKind = org.hdsl.rescue.core.HostPlatform.current();
+        if (hostKind == org.hdsl.rescue.core.HostPlatform.Kind.MACOS) {
+            sb.append("（macOS：自带 /bin/bash 是 3.2，勿用 declare -A/${var^^}/mapfile 等 Bash 4+ 语法；"
+                    + "软件安装用非 root 的 brew，不要用 apt；访问桌面/文档目录可能受 macOS 隐私 TCC 拦截）");
+        } else if (org.hdsl.rescue.core.HostPlatform.isBsd()) {
+            sb.append("（BSD：包管理用 pkg（FreeBSD）或 pkg_add（OpenBSD），无 systemd/util-linux setpriv，脚本优先 POSIX sh）");
+        }
         for (String tool : List.of("git", "python3", "python", "node", "jq", "tar", "lsof")) {
             String p = findOnPath(tool + (windows ? ".exe" : ""));
             if (p != null) present.add(tool);

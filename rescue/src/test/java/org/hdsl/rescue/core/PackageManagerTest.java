@@ -228,4 +228,44 @@ class PackageManagerTest {
         assertTrue(text.contains("Debian/Ubuntu apt"), text);
         assertTrue(text.contains("Debian GNU/Linux 13"), text);
     }
+
+    @Test
+    void detectsBsdAndBrewManagersPerHostOsWithoutCrossMatching() {
+        java.util.function.Function<String, java.util.Optional<String>> finder = name -> {
+            if (name.equals("pkg") || name.equals("pkg_add") || name.equals("pkg_info")
+                    || name.equals("apt-get")) {
+                return java.util.Optional.of("/usr/bin/" + name);
+            }
+            return java.util.Optional.empty();
+        };
+        var bsd = PackageManager.detectFor(HostPlatform.Kind.FREEBSD,
+                new PackageManager.Distro("unknown", "", "unknown"), finder);
+        assertTrue(bsd.isPresent());
+        assertEquals(PackageManager.Kind.FREEBSD_PKG, bsd.get().kind());
+        assertFalse(PackageManager.detectFor(HostPlatform.Kind.FREEBSD,
+                new PackageManager.Distro("unknown", "", "unknown"),
+                name -> name.equals("apt-get") ? java.util.Optional.of("/usr/bin/apt-get") : java.util.Optional.empty()).isPresent(),
+                "FreeBSD 上绝不能把 PATH 里的 apt-get 认成包管理器");
+
+        var obsd = PackageManager.detectFor(HostPlatform.Kind.OPENBSD,
+                new PackageManager.Distro("unknown", "", "unknown"), finder);
+        assertTrue(obsd.isPresent());
+        assertEquals(PackageManager.Kind.OPENBSD_PKG, obsd.get().kind());
+        assertEquals(List.of("/usr/bin/pkg_info", "-e", "node"), obsd.get().singleStatusCommand("node"));
+        assertTrue(obsd.get().removeCommand(List.of("node")).get(0).endsWith("pkg_delete"));
+    }
+
+    @Test
+    void freeBsdAndBrewCommandMappingsAreNonInteractive() {
+        PackageManager fbsd = new PackageManager(PackageManager.Kind.FREEBSD_PKG, "/usr/local/sbin/pkg",
+                new PackageManager.Distro("freebsd", "14", "FreeBSD"));
+        assertEquals(List.of("/usr/local/sbin/pkg", "install", "-y", "nodejs"), fbsd.installCommand(List.of("nodejs")));
+        assertEquals(List.of("/usr/local/sbin/pkg", "info", "-e", "nodejs"), fbsd.singleStatusCommand("nodejs"));
+
+        PackageManager brew = new PackageManager(PackageManager.Kind.BREW, "/opt/homebrew/bin/brew",
+                new PackageManager.Distro("macos", "", "macOS"));
+        assertTrue(brew.runsAsNonRootUser());
+        assertEquals(List.of("/opt/homebrew/bin/brew", "install", "ffmpeg"), brew.installCommand(List.of("ffmpeg")));
+        assertEquals(List.of(), brew.sourceFiles(java.nio.file.Path.of("/")));
+    }
 }

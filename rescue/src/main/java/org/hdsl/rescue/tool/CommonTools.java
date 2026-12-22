@@ -9,6 +9,7 @@
  */
 package org.hdsl.rescue.tool;
 
+import org.hdsl.rescue.core.PackageManager;
 import org.hdsl.rescue.core.RootAccess;
 import org.hdsl.rescue.core.ToolRegistry;
 import org.jetbrains.annotations.NotNullByDefault;
@@ -51,8 +52,10 @@ public final class CommonTools {
                 .register(new NetInfoTool())
                 .register(new PatchTool())
                 .register(new CopyDirTool());
-        if (RootAccess.rootToolsEnabled()) {
+        if (RootAccess.rootToolsEnabled() || PackageManager.allowWithoutPanelRoot()) {
             registry.register(new PackageTool());
+        }
+        if (RootAccess.rootToolsEnabled()) {
             registry.register(new RootFileTool());
         }
         return registry;

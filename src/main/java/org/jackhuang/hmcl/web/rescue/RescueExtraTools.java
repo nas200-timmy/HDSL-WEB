@@ -227,7 +227,7 @@ final class RescueExtraTools {
             var pkgManager = org.hdsl.rescue.core.PackageManager.detect();
             out.append("系统包管理器: ").append(pkgManager
                     .map(org.hdsl.rescue.core.PackageManager::describe)
-                    .orElse("未检测到受支持的包管理器（apt/apk/dnf/yum/zypper/pacman）")).append('\n');
+                    .orElse("未检测到受支持的包管理器（apt/apk/dnf/yum/zypper/pacman、FreeBSD pkg、OpenBSD pkg_add 或 brew）")).append('\n');
             String err = tail(dataDir.resolve("logs/latest.log"), 8);
             if (!err.isBlank()) out.append("\n最近日志尾部:\n").append(err).append('\n');
             return out.toString();

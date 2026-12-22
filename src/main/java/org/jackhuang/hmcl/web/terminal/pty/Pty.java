@@ -63,7 +63,8 @@ public interface Pty extends AutoCloseable {
             throws IOException {
         OperatingSystem os = OperatingSystem.CURRENT_OS;
         if (os == OperatingSystem.LINUX || os == OperatingSystem.MACOS
-                || os == OperatingSystem.FREEBSD) {
+                || os == OperatingSystem.FREEBSD
+                || org.hdsl.rescue.core.HostPlatform.current() == org.hdsl.rescue.core.HostPlatform.Kind.OPENBSD) {
             return PosixPty.spawn(command, cwd, environment, size);
         }
         if (os == OperatingSystem.WINDOWS) {

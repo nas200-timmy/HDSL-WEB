@@ -188,8 +188,8 @@ public final class RunCommandTool implements Tool {
         builder.redirectErrorStream(true);
         Map<String, String> env = builder.environment();
         env.clear();
-        String path = System.getenv("PATH");
-        env.put("PATH", path == null || path.isBlank() ? defaultPath() : path);
+        String path = org.hdsl.rescue.core.HostPlatform.defaultPath();
+        env.put("PATH", path);
         env.put("HOME", ctx.workspace().toString());
         env.put("LANG", "C.UTF-8");
         env.put("HDSL_DATA", ctx.workspace().toString());
@@ -392,7 +392,7 @@ public final class RunCommandTool implements Tool {
     }
 
     private static String defaultPath() {
-        return isWindows() ? "C:\\Windows\\System32;C:\\Windows" : "/usr/local/bin:/usr/bin:/bin";
+        return org.hdsl.rescue.core.HostPlatform.defaultPath();
     }
 
     private static void copyEnv(Map<String, String> env, String key) {

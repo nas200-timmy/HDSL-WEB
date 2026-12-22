@@ -317,4 +317,25 @@ class PackageToolTest {
                 () -> tool(apt(), runner, fsRoot).execute(args("action", "upgrade-everything"), ctx(workspace)));
         assertTrue(e.getMessage().contains("unknown action"), e.getMessage());
     }
+
+    @Test
+    void homebrewRunsWithoutPanelRootAndRefusesRootPanel(@TempDir Path fsRoot, @TempDir Path workspace) throws Exception {
+        PackageManager brew = new PackageManager(PackageManager.Kind.BREW, "/opt/homebrew/bin/brew",
+                new PackageManager.Distro("macos", "", "macOS"));
+        List<List<String>> ran = new java.util.ArrayList<>();
+        PackageTool asUser = new PackageTool(false, () -> java.util.Optional.of(brew),
+                (argv, timeout) -> { ran.add(argv); return new PackageTool.RunResult(0, "brew 4.4", false); }, fsRoot);
+        String out = asUser.execute(args("action", "search", "query", "node"), ctx(workspace));
+        assertFalse(ran.isEmpty());
+        assertEquals(List.of("/opt/homebrew/bin/brew", "search", "--quiet", "node"), ran.get(0));
+
+        PackageTool asRoot = new PackageTool(true, () -> java.util.Optional.of(brew),
+                (argv, timeout) -> { throw new AssertionError("brew must not run as root"); }, fsRoot);
+        ToolException e = assertThrows(ToolException.class, () -> asRoot.execute(args("action", "install", "packages", "node"), ctx(workspace)));
+        assertTrue(e.getMessage().contains("拒绝以 root"), e.getMessage());
+
+        ToolException mirror = assertThrows(ToolException.class, () -> asUser.execute(
+                args("action", "sources_set_mirror", "mirror", "mirrors.tuna.tsinghua.edu.cn"), ctx(workspace)));
+        assertTrue(mirror.getMessage().contains("HOMEBREW"), mirror.getMessage());
+    }
 }

@@ -189,9 +189,9 @@ final class PosixPty implements Pty {
         Memory winsize = winsize(size);
         int rc;
         try {
-            rc = LibUtil.INSTANCE.openpty(master, slave, null, null, winsize);
+            rc = openPty(master, slave, winsize);
         } catch (UnsatisfiedLinkError e) {
-            throw new PtyException("libutil does not provide openpty: " + e.getMessage());
+            throw new PtyException("openpty is unavailable in libc/libutil: " + e.getMessage());
         }
         if (rc != 0) {
             throw new PtyException("openpty", Native.getLastError());
@@ -778,8 +778,18 @@ final class PosixPty implements Pty {
         }
     }
 
-    /// `openpty` lives in libutil on glibc, macOS and FreeBSD (`/usr/lib/libutil.so`
-    /// is part of the base system there).
+    /// `openpty` lives in libutil on glibc, macOS and FreeBSD; on OpenBSD (and
+    /// minimal BSD setups without a separate libutil) it is exported directly by
+    /// libc. Resolve lazily with fallback so a missing `libutil.so` never kills
+    /// `LibUtil` class initialization with `ExceptionInInitializerError`.
+    private static int openPty(IntByReference master, IntByReference slave, Pointer winsize) {
+        try {
+            return LibUtil.INSTANCE.openpty(master, slave, null, null, winsize);
+        } catch (UnsatisfiedLinkError | ExceptionInInitializerError e) {
+            return LibC.INSTANCE.openpty(master, slave, null, null, winsize);
+        }
+    }
+
     private interface LibUtil extends Library {
         LibUtil INSTANCE = Native.load("util", LibUtil.class);
 
@@ -788,6 +798,8 @@ final class PosixPty implements Pty {
 
     private interface LibC extends Library {
         LibC INSTANCE = Native.load("c", LibC.class);
+
+        int openpty(IntByReference amaster, IntByReference aslave, Pointer name, Pointer termp, Pointer winp);
 
         int posix_spawn_file_actions_init(Pointer fileActions);
 
