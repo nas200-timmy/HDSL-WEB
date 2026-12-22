@@ -448,7 +448,9 @@ public final class ChatApiServlet extends HttpServlet {
                 return;
             }
             if ("/reasoning-test".equals(action) && "POST".equals(method)) {
-                if (!requireElevation(request, response)) {
+                // Agent 持 chat-probe scope 时可直接探测（AuthFilter 已校验 scope）：
+                // 该接口只发测试请求并写能力库，不回显 API key，不需要人工开发者密码提权。
+                if (!AuthFilter.isAgent(request) && !requireElevation(request, response)) {
                     return;
                 }
                 JsonObject body = readBody(request, response);

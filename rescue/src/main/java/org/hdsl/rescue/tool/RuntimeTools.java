@@ -504,29 +504,23 @@ public final class RuntimeTools {
 
     public static final class TaskListTool implements Tool {
         @Override public String name() { return "TaskList"; }
-        @Override public String description() { return "List background shell and sub-agent tasks for this session. active_only defaults to true; set false to include finished, failed, stopped and lost tasks."; }
+        @Override public String description() { return "List background shell and sub-agent tasks for this session, newest first, as compact summaries (id/kind/status/description). active_only defaults to true; limit defaults to 15. Use TaskOutput for details."; }
         @Override public JsonObject parametersSchema() {
             JsonObject p = new JsonObject();
             p.add("active_only", ToolSupport.prop("boolean", "Only running tasks (default true)"));
+            p.add("limit", ToolSupport.prop("integer", "Max tasks returned, newest first (default 15, max 50)"));
             return ToolSupport.objectSchema(p);
         }
         @Override public boolean mutates() { return false; }
         @Override public String execute(JsonObject args, ToolContext ctx) throws Exception {
             boolean activeOnly = ToolSupport.boolOr(args, "active_only", true);
-            JsonArray out = new JsonArray();
-            for (var task : runtime(ctx).tasks().all()) {
-                if (!activeOnly || "running".equals(task.status)) {
-                    JsonObject json = new JsonObject();
-                    json.addProperty("id", task.id);
-                    json.addProperty("kind", task.kind);
-                    json.addProperty("status", task.status);
-                    if (task.description != null) json.addProperty("description", task.description);
-                    if (task.agentId != null) json.addProperty("agentId", task.agentId);
-                    if (task.command != null) json.addProperty("command", task.command);
-                    out.add(json);
-                }
-            }
-            return out.toString();
+            int limit = Math.max(1, Math.min(50, ToolSupport.intOr(args, "limit", 15)));
+            JsonArray out = runtime(ctx).tasks().summaryJson(activeOnly, limit);
+            JsonObject result = new JsonObject();
+            result.addProperty("returned", out.size());
+            result.addProperty("note", "Sorted newest-first. Use TaskOutput(task_id) for one task's output.");
+            result.add("tasks", out);
+            return result.toString();
         }
     }
 
@@ -577,11 +571,11 @@ public final class RuntimeTools {
 
     public static final class WaitForTool implements Tool {
         @Override public String name() { return "WaitFor"; }
-        @Override public String description() { return "Wait until a background task finishes, or timeout (seconds, max 90)."; }
+        @Override public String description() { return "Wait until a specific background task finishes (pass task_id), or timeout (seconds, max 90). Returns only that task's status and tail of output — never unrelated tasks."; }
         @Override public JsonObject parametersSchema() {
             JsonObject p = new JsonObject();
-            p.add("task_id", ToolSupport.prop("string", "Optional task id"));
-            p.add("timeout", ToolSupport.prop("integer", "Timeout seconds (max 90)"));
+            p.add("task_id", ToolSupport.prop("string", "Task id to wait for (strongly recommended; omitting waits for any running task)"));
+            p.add("timeout", ToolSupport.prop("integer", "Timeout seconds (default 30, max 90)"));
             return ToolSupport.objectSchema(p);
         }
         @Override public boolean mutates() { return false; }
@@ -590,20 +584,54 @@ public final class RuntimeTools {
             String id = ToolSupport.str(args, "task_id");
             int timeout = Math.max(1, Math.min(90, ToolSupport.intOr(args, "timeout", 30)));
             long deadline = System.currentTimeMillis() + timeout * 1000L;
+            boolean specific = id != null && !id.isBlank();
             while (System.currentTimeMillis() < deadline && !ctx.isCancelled()) {
-                var list = rt.tasks().all();
-                boolean anyRunning = false;
-                for (var t : list) {
-                    if (id != null && !id.isBlank() && !t.id.equals(id)) continue;
-                    if ("running".equals(t.status)) anyRunning = true;
-                    else if (id != null && !id.isBlank() && t.id.equals(id)) {
-                        return "任务结束: " + t.id + " status=" + t.status + "\n" + ToolSupport.bound(rt.tasks().output(t.id), 4000);
+                if (specific) {
+                    var t = rt.tasks().find(id);
+                    if (t == null) throw new ToolException("unknown task: " + id);
+                    if (!"running".equals(t.status)) {
+                        return taskSummary(t.id, t.kind, t.status, t.exitCode, tail(rt.tasks().output(t.id), 4000));
+                    }
+                } else {
+                    boolean anyRunning = false;
+                    var finished = new java.util.ArrayList<String>();
+                    for (var t : rt.tasks().all()) {
+                        if ("running".equals(t.status)) {
+                            anyRunning = true;
+                        } else if (System.currentTimeMillis() - t.finishedAt < 60_000 && t.finishedAt > 0) {
+                            finished.add(t.id + "(" + t.status + ")");
+                        }
+                    }
+                    if (!anyRunning) {
+                        return "没有正在运行的任务。最近一分钟结束的任务: "
+                                + (finished.isEmpty() ? "(无)" : String.join(", ", finished))
+                                + "。用 TaskOutput(task_id) 查看具体输出。";
                     }
                 }
-                if (!anyRunning) break;
                 Thread.sleep(300);
             }
-            return "等待结束；当前任务: " + rt.tasks().toJson();
+            if (specific) {
+                var t = rt.tasks().find(id);
+                return "等待超时（任务仍在运行）: " + taskSummary(t.id, t.kind, t.status, t.exitCode,
+                        tail(rt.tasks().output(t.id), 2000));
+            }
+            return "等待超时；当前运行中任务: " + rt.tasks().summaryJson(true, 15).toString();
+        }
+
+        private static String taskSummary(String id, String kind, String status, int exitCode, String tail) {
+            JsonObject o = new JsonObject();
+            o.addProperty("id", id);
+            o.addProperty("kind", kind);
+            o.addProperty("status", status);
+            o.addProperty("exitCode", exitCode);
+            o.addProperty("outputTail", tail);
+            return o.toString();
+        }
+
+        private static String tail(String s, int maxChars) {
+            if (s == null || s.length() <= maxChars) return s;
+            return "…(只显示末尾 " + maxChars + " 字，全文用 TaskOutput 查看)…\n"
+                    + s.substring(s.length() - maxChars);
         }
     }
 
@@ -779,22 +807,30 @@ public final class RuntimeTools {
         @Override
         public String description() {
             return "Search the older conversation that earlier compactions dropped from your active context. "
-                    + "The active context keeps only a hand-over summary; use this when you need the exact "
-                    + "earlier wording, a file path, or command output the summary no longer has. `query` "
-                    + "matches case-insensitively on message text and tool names/arguments; omit it to page "
-                    + "through the whole archive in order with `from` (0-based match) and `count` "
-                    + "(default " + DEFAULT_COUNT + ", max " + MAX_COUNT + "). Each hit shows its archive "
-                    + "index, role and text; text longer than " + MAX_MESSAGE_CHARS + " characters is truncated.";
+                    + "Use this when you need exact earlier wording, a file path, or command output the summary "
+                    + "lost. `query` matches case-insensitively on text and tool names/arguments. Set "
+                    + "`reverse=true` to search NEWEST-first (best right after a compaction when you only remember "
+                    + "something from the recent exchange); set `role` to filter by speaker (user/assistant/tool); "
+                    + "set `around` to an archive #index (e.g. around:120) to read the raw chronological messages "
+                    + "around a hit (crucial for recovering '那个文件/刚才说的' references). `from` is the 0-based "
+                    + "offset in the matched result list (default 0), `count` default " + DEFAULT_COUNT
+                    + ", max " + MAX_COUNT + ". Each message is capped at " + MAX_MESSAGE_CHARS + " characters.";
         }
 
         @Override
         public JsonObject parametersSchema() {
             JsonObject props = new JsonObject();
             props.add("query", ToolSupport.prop("string",
-                    "Keyword to search for (case-insensitive); omit to list archived messages in order"));
-            props.add("from", ToolSupport.prop("integer", "First match to return, 0-based (default 0)"));
+                    "Keyword to search for (case-insensitive); omit to list archived messages"));
+            props.add("reverse", ToolSupport.prop("boolean",
+                    "true = search newest messages first (recommended when looking for recent details)"));
+            props.add("role", ToolSupport.prop("string",
+                    "Optional speaker filter: user, assistant, or tool"));
+            props.add("around", ToolSupport.prop("integer",
+                    "Archive index (#N from a previous hit) — return raw chronological messages around it instead of searching"));
+            props.add("from", ToolSupport.prop("integer", "Offset in the matched result list, 0-based (default 0)"));
             props.add("count", ToolSupport.prop("integer",
-                    "How many matches to return (default " + DEFAULT_COUNT + ", max " + MAX_COUNT + ")"));
+                    "How many messages to return (default " + DEFAULT_COUNT + ", max " + MAX_COUNT + ")"));
             return ToolSupport.objectSchema(props);
         }
 
@@ -811,27 +847,53 @@ public final class RuntimeTools {
                 throw new ToolException("the conversation archive is not available in this host "
                         + "(only the main panel session keeps one); answer without it");
             }
-            String query = ToolSupport.str(args, "query");
-            if (query != null && query.isBlank()) {
-                query = null;
-            }
-            int from = Math.max(0, ToolSupport.intOr(args, "from", 0));
             int count = Math.max(1, Math.min(MAX_COUNT, ToolSupport.intOr(args, "count", DEFAULT_COUNT)));
-            SessionRuntime.ArchivePage page = archive.search(query, from, count);
+            if (args.has("around") && args.get("around").isJsonPrimitive()) {
+                int center = args.get("around").getAsInt();
+                java.util.List<SessionRuntime.ArchivedMessage> list = archive.around(center, count);
+                StringBuilder sb = new StringBuilder();
+                sb.append("归档 #").append(center).append(" 附近的原文（按时间正序，共 ")
+                        .append(list.size()).append(" 条）：");
+                for (SessionRuntime.ArchivedMessage hit : list) {
+                    if (ctx.isCancelled()) {
+                        sb.append("\n(调用已取消，提前停止)"); break;
+                    }
+                    Message m = hit.message();
+                    sb.append("\n#").append(hit.index()).append(' ').append(roleLabel(m));
+                    if (m.name() != null && !m.name().isBlank()) sb.append(" (").append(m.name()).append(')');
+                    sb.append('\n').append(ToolSupport.bound(textOf(m), MAX_MESSAGE_CHARS)).append('\n');
+                }
+                return sb.toString();
+            }
+
+            String query = ToolSupport.str(args, "query");
+            if (query != null && query.isBlank()) query = null;
+            String role = ToolSupport.str(args, "role");
+            if (role != null && role.isBlank()) role = null;
+            boolean reverse = ToolSupport.boolOr(args, "reverse", false);
+            int from = Math.max(0, ToolSupport.intOr(args, "from", 0));
+            if (ctx.isCancelled()) {
+                return "RecallContext 已取消（回合正在中止）。如仍需归档原文，下一轮不带 cancelled 状态重新调用即可。";
+            }
+            SessionRuntime.ArchivePage page = archive.search(query, from, count, reverse, role);
             if (page.size() == 0) {
                 return "压缩归档为空：还没有消息因压缩被归档。";
             }
             StringBuilder out = new StringBuilder();
-            out.append("压缩归档共 ").append(page.size()).append(" 条消息（编号 0 起，按归档顺序）");
-            if (query != null) {
-                out.append("，匹配 \"").append(query).append("\" 的 ").append(page.total()).append(" 条");
-            }
-            out.append("。\n");
+            out.append("压缩归档共 ").append(page.size()).append(" 条消息");
+            if (query != null) out.append("，匹配 \"").append(query).append("\"");
+            if (role != null) out.append("，role=").append(role);
+            out.append(" 的 ").append(page.total()).append(" 条");
+            out.append(reverse ? "（已按从新到旧排列）" : "（按归档正序，编号 0 起）").append("。\n");
             if (page.messages().isEmpty()) {
                 out.append("没有匹配的消息（from=").append(from).append("）。");
                 return out.toString();
             }
             for (SessionRuntime.ArchivedMessage hit : page.messages()) {
+                if (ctx.isCancelled()) {
+                    out.append("\n(调用已取消，提前停止)");
+                    break;
+                }
                 Message m = hit.message();
                 out.append("\n#").append(hit.index()).append(' ').append(roleLabel(m));
                 if (m.name() != null && !m.name().isBlank()) {
@@ -842,7 +904,8 @@ public final class RuntimeTools {
             int shown = from + page.messages().size();
             if (shown < page.total()) {
                 out.append("\n还有 ").append(page.total() - shown)
-                        .append(" 条匹配未显示，用 from=").append(shown).append(" 继续。");
+                        .append(" 条匹配未显示，用 from=").append(shown)
+                        .append(reverse ? "（继续往更早翻）" : "（继续往后翻）").append("。");
             }
             return out.toString();
         }
@@ -852,14 +915,9 @@ public final class RuntimeTools {
         }
 
         private static String textOf(Message m) {
-            StringBuilder sb = new StringBuilder();
-            if (m.content() != null) {
-                sb.append(m.content());
-            }
+            StringBuilder sb = new StringBuilder(m.content() == null ? "" : m.content());
             for (ToolCall c : m.calls()) {
-                if (sb.length() > 0) {
-                    sb.append('\n');
-                }
+                if (sb.length() > 0) sb.append('\n');
                 sb.append("[tool_call] ").append(c.name()).append(' ').append(c.argumentsJson());
             }
             return sb.toString();

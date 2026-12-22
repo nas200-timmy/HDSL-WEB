@@ -67,8 +67,9 @@ public final class FileGuard {
         String label = displayPath == null || displayPath.isBlank() ? file.toString() : displayPath;
         FileStamp known = ctx.fileState(file);
         if (known == null) {
-            throw new ToolException("stale_file: '" + label
-                    + "' already exists but has not been read in this session; call Read on it before modifying it");
+            throw new ToolException("not_read: '" + label
+                    + "' has NOT been read with the Read tool in this session (the file was NOT changed by someone else)."
+                    + " Read the target region with Read first, then Edit/Write. If you modified it via a script, re-read it first.");
         }
         FileStamp current;
         try {
@@ -78,7 +79,8 @@ public final class FileGuard {
         }
         if (!current.equals(known)) {
             throw new ToolException("stale_file: '" + label
-                    + "' changed on disk since it was last read; call Read again before modifying it");
+                    + "' DID change on disk since your last Read/Edit (e.g. modified by a script, git, or external tool)."
+                    + " Call Read again to refresh the file contents before Edit/Write.");
         }
     }
 

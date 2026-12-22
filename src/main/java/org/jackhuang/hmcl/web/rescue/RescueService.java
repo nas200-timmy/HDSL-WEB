@@ -3036,27 +3036,77 @@ public final class RescueService {
     /// The archive is append-only on disk, so the index a message keeps stays
     /// stable across compactions and the model can page through it.
     private SessionRuntime.ContextArchive archiveFor(RescueSession session) {
-        return (query, from, count) -> {
-            List<Message> all;
-            try {
-                all = store.readArchive(session.id);
-            } catch (IOException e) {
-                LOG.warning("Could not read the archive of session " + session.id + ": " + e.getMessage());
-                all = List.of();
+        return new SessionRuntime.ContextArchive() {
+            @Override
+            public SessionRuntime.ArchivePage search(String query, int from, int count) {
+                return search(query, from, count, false, null);
             }
-            String needle = query == null || query.isBlank() ? null : query.toLowerCase(Locale.ROOT);
-            List<SessionRuntime.ArchivedMessage> hits = new ArrayList<>();
-            int total = 0;
-            for (int i = 0; i < all.size(); i++) {
-                Message m = all.get(i);
-                if (needle != null && !archiveMatches(m, needle)) continue;
-                if (total >= from && hits.size() < count) {
-                    hits.add(new SessionRuntime.ArchivedMessage(i, m));
+
+            @Override
+            public SessionRuntime.ArchivePage search(String query, int from, int count,
+                                                     boolean reverse, String role) {
+                List<Message> all = readAllArchive(session);
+                String needle = query == null || query.isBlank() ? null : query.toLowerCase(Locale.ROOT);
+                String roleFilter = role == null || role.isBlank() ? null
+                        : role.trim().toLowerCase(Locale.ROOT);
+                List<SessionRuntime.ArchivedMessage> hits = new ArrayList<>();
+                int total = 0;
+                if (reverse) {
+                    for (int i = all.size() - 1; i >= 0; i--) {
+                        Message m = all.get(i);
+                        if (!archiveMatchFilters(m, needle, roleFilter)) continue;
+                        if (total >= from && hits.size() < count) {
+                            hits.add(new SessionRuntime.ArchivedMessage(i, m));
+                        }
+                        total++;
+                    }
+                } else {
+                    for (int i = 0; i < all.size(); i++) {
+                        Message m = all.get(i);
+                        if (!archiveMatchFilters(m, needle, roleFilter)) continue;
+                        if (total >= from && hits.size() < count) {
+                            hits.add(new SessionRuntime.ArchivedMessage(i, m));
+                        }
+                        total++;
+                    }
                 }
-                total++;
+                return new SessionRuntime.ArchivePage(all.size(), total, from, hits);
             }
-            return new SessionRuntime.ArchivePage(all.size(), total, from, hits);
+
+            @Override
+            public List<SessionRuntime.ArchivedMessage> around(int index, int count) {
+                List<Message> all = readAllArchive(session);
+                if (all.isEmpty() || index < 0 || index >= all.size()) return List.of();
+                int half = Math.max(1, count / 2);
+                int lo = Math.max(0, index - half);
+                int hi = Math.min(all.size(), index + (count - half));
+                List<SessionRuntime.ArchivedMessage> out = new ArrayList<>();
+                for (int i = lo; i < hi; i++) {
+                    out.add(new SessionRuntime.ArchivedMessage(i, all.get(i)));
+                }
+                return out;
+            }
+
+            private List<Message> readAllArchive(RescueSession s) {
+                try {
+                    return store.readArchive(s.id);
+                } catch (IOException e) {
+                    LOG.warning("Could not read the archive of session " + s.id + ": " + e.getMessage());
+                    return List.of();
+                }
+            }
         };
+    }
+
+    private static boolean archiveMatchFilters(Message m, String needle, @Nullable String role) {
+        if (role != null) {
+            String actual = m.role() == null ? "" : m.role().name().toLowerCase(Locale.ROOT);
+            if (!role.equals(actual)) {
+                // 兼容"user提问"里包裹的用户原话与 role 别名：严格按消息角色过滤即可
+                return false;
+            }
+        }
+        return needle == null || archiveMatches(m, needle);
     }
 
     private static boolean archiveMatches(Message m, String needle) {

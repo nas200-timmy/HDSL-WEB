@@ -104,4 +104,21 @@ class DiffUtilTest {
         assertTrue(diff.contains(" b\n"), diff);
         assertFalse(diff.contains("\n-"), diff);
     }
+
+    @Test
+    void largeFileTailIsNotReportedAsDeleted() {
+        StringBuilder a = new StringBuilder();
+        StringBuilder b = new StringBuilder();
+        for (int i = 1; i <= 1300; i++) {
+            String line = "line-" + i;
+            a.append(line).append('\n');
+            b.append(i == 50 ? "line-50-edited" : line).append('\n');
+        }
+        String diff = DiffUtil.unified("big.java", a.toString(), b.toString());
+        // 只应包含第 50 行的 hunk，绝不能出现文件末尾 line-1298 被删的假 hunk
+        org.junit.jupiter.api.Assertions.assertFalse(diff.contains("line-1298"),
+                "1200 行后的未改动尾部不得出现在 diff 里:\n" + diff);
+        org.junit.jupiter.api.Assertions.assertTrue(diff.contains("@@ -47,"), diff);
+        org.junit.jupiter.api.Assertions.assertTrue(diff.contains("-line-50\n+line-50-edited"), diff);
+    }
 }

@@ -547,7 +547,7 @@ GET    /api/chat/backups
   `/api/chat/accounts/{name}/capabilities`。
 - 权限：普通聊天只要求面板 session；`/api/chat/settings`、`/api/chat/backup`、
   `/api/chat/accounts/*`（PATCH/capabilities/probe/refresh）额外要求 developer elevation；
-  聊天读写按 `chat-read` / `chat-write` / `chat-search` scope 开放；设置、备份、账户、删除仍要求 developer elevation（见 13.1）。
+  聊天读写按 `chat-read` / `chat-write` / `chat-search` scope 开放；`POST /accounts/<a>/reasoning-test` 单独由 `chat-probe` scope 开放给 agent（探测思考档位并写库，不回显 key，免人工提权）；其余设置、备份、账户、删除仍要求 developer elevation（见 13.1）。
 
 ## 11. WS 协议
 

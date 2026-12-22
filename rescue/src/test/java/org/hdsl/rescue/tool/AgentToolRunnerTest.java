@@ -83,7 +83,7 @@ class AgentToolRunnerTest {
         JsonObject stale = run(request(workspace.toString(), "Edit",
                 args("path", "docs/a.txt", "old_string", "hello", "new_string", "bye"), null));
         assertFalse(stale.get("ok").getAsBoolean());
-        assertTrue(stale.get("error").getAsString().contains("stale_file"), stale.toString());
+        assertTrue(stale.get("error").getAsString().contains("not_read"), stale.toString());
 
         // ...and succeeds when the parent passes the state the helper returned.
         JsonObject edited = run(request(workspace.toString(), "Edit",

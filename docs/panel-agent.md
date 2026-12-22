@@ -93,6 +93,7 @@ agent 密码**不是**一条独立的路。用它换票之前，必须已经有�
 | `chat-read` | 助手、会话、消息、来源与附件下载 |
 | `chat-write` | 建会话、发/编辑/重生成/取消、附件；受 `agentChatMaxInputTokens` 上限 |
 | `chat-search` | 搜索状态/测试，以及发送时打开搜索；单独控制搜索成本 |
+| `chat-probe` | `POST /api/chat/accounts/<account>/reasoning-test` 探测模型思考档位（只发测试请求并写能力库，不回显 key，无需人工 developer elevation） |
 
 `mc-console` 单独一类，是因为它不是"再发一条命令"：附着上去的是一条**双向的活终端**——历史、
 输出流、实时回显全都有。只勾 `mc` 时，agent 仍能启停、发 `console/input`、读日志，但拿不到

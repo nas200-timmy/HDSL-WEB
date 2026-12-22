@@ -138,7 +138,7 @@ class ToolsTest {
         ToolException missing = assertThrows(ToolException.class, () ->
                 new EditFileTool().execute(args("path", "f.txt", "old_string", "one",
                         "new_string", "two"), c));
-        assertTrue(missing.getMessage().contains("has not been read"), missing.getMessage());
+        assertTrue(missing.getMessage().contains("not_read"), missing.getMessage());
         assertEquals("one", Files.readString(workspace.resolve("f.txt")));
 
         new ReadFileTool().execute(args("path", "f.txt"), c);
@@ -147,7 +147,7 @@ class ToolsTest {
         ToolException stale = assertThrows(ToolException.class, () ->
                 new EditFileTool().execute(args("path", "f.txt", "old_string", "external edit",
                         "new_string", "model edit"), c));
-        assertTrue(stale.getMessage().contains("changed on disk"), stale.getMessage());
+        assertTrue(stale.getMessage().contains("stale_file"), stale.getMessage());
         assertEquals("external edit", Files.readString(workspace.resolve("f.txt")));
 
         new ReadFileTool().execute(args("path", "f.txt"), c);
@@ -163,7 +163,7 @@ class ToolsTest {
         ToolContext c = ctx();
         ToolException missing = assertThrows(ToolException.class, () ->
                 new WriteFileTool().execute(args("path", "existing.txt", "content", "new"), c));
-        assertTrue(missing.getMessage().contains("has not been read"), missing.getMessage());
+        assertTrue(missing.getMessage().contains("not_read"), missing.getMessage());
         assertEquals("old", Files.readString(workspace.resolve("existing.txt")));
 
         // Creating a new file is exempt; its write updates the stamp so Edit works without a re-read.
@@ -378,5 +378,81 @@ class ToolsTest {
         // Without a registered archive the tool refuses instead of guessing.
         assertThrows(ToolException.class, () ->
                 new RuntimeTools.RecallContextTool().execute(new JsonObject(), ctx()));
+    }
+
+    @Test
+    void recallContextSupportsReverseRoleAndAround() throws Exception {
+        List<org.hdsl.rescue.core.Message> archived = List.of(
+                org.hdsl.rescue.core.Message.user("早期提到 /tmp/old.txt"),
+                org.hdsl.rescue.core.Message.assistant("好的", null),
+                org.hdsl.rescue.core.Message.user("改成用 /tmp/middle.txt 那个文件"),
+                org.hdsl.rescue.core.Message.assistant("收到", null),
+                org.hdsl.rescue.core.Message.user("只看那个文件就行"));
+        org.hdsl.rescue.core.SessionRuntime rt = new org.hdsl.rescue.core.SessionRuntime();
+        rt.setContextArchive(new org.hdsl.rescue.core.SessionRuntime.ContextArchive() {
+            public org.hdsl.rescue.core.SessionRuntime.ArchivePage search(String query, int from, int count) {
+                return search(query, from, count, false, null);
+            }
+            public org.hdsl.rescue.core.SessionRuntime.ArchivePage search(String query, int from, int count,
+                                                                          boolean reverse, String role) {
+                List<org.hdsl.rescue.core.SessionRuntime.ArchivedMessage> all = new ArrayList<>();
+                for (int i = 0; i < archived.size(); i++) {
+                    var m = archived.get(i);
+                    if (role != null && !m.role().name().equalsIgnoreCase(role)) continue;
+                    all.add(new org.hdsl.rescue.core.SessionRuntime.ArchivedMessage(i, m));
+                }
+                if (reverse) java.util.Collections.reverse(all);
+                int total = all.size();
+                List<org.hdsl.rescue.core.SessionRuntime.ArchivedMessage> page =
+                        all.subList(Math.min(from, total), Math.min(total, from + count));
+                return new org.hdsl.rescue.core.SessionRuntime.ArchivePage(archived.size(), total, from, page);
+            }
+            public List<org.hdsl.rescue.core.SessionRuntime.ArchivedMessage> around(int index, int count) {
+                List<org.hdsl.rescue.core.SessionRuntime.ArchivedMessage> out = new ArrayList<>();
+                for (int i = Math.max(0, index - 1); i <= Math.min(archived.size() - 1, index + 1); i++) {
+                    out.add(new org.hdsl.rescue.core.SessionRuntime.ArchivedMessage(i, archived.get(i)));
+                }
+                return out;
+            }
+        });
+        ToolContext c = new DefaultToolContext(workspace, () -> false, rt);
+
+        String rev = new RuntimeTools.RecallContextTool().execute(jsonOf("role", "user", "reverse", true, "count", 1), c);
+        org.junit.jupiter.api.Assertions.assertTrue(rev.contains("#4 user"), rev);
+        org.junit.jupiter.api.Assertions.assertFalse(rev.contains("#0 user"), rev);
+
+        String around = new RuntimeTools.RecallContextTool().execute(jsonOf("around", 2, "count", 3), c);
+        org.junit.jupiter.api.Assertions.assertTrue(around.contains("/tmp/middle.txt"), around);
+        org.junit.jupiter.api.Assertions.assertTrue(around.contains("收到"), "around 必须包含上下文里的指代对象线索");
+    }
+
+    @Test
+    void taskListAndWaitForReturnCompactSummariesOnly() throws Exception {
+        org.hdsl.rescue.core.SessionRuntime rt = new org.hdsl.rescue.core.SessionRuntime();
+        rt.tasks().start("printf 'hello-task'", workspace, 10);
+        Thread.sleep(300);
+        ToolContext c = new DefaultToolContext(workspace, () -> false, rt);
+
+        String list = new RuntimeTools.TaskListTool().execute(jsonOf("active_only", false), c);
+        org.junit.jupiter.api.Assertions.assertFalse(list.contains("agentId"), list);
+        org.junit.jupiter.api.Assertions.assertFalse(list.contains("startedAt"), list);
+        org.junit.jupiter.api.Assertions.assertTrue(list.contains("tasks"), list);
+
+        String taskId = rt.tasks().all().get(0).id;
+        String waited = new RuntimeTools.WaitForTool().execute(jsonOf("task_id", taskId, "timeout", 5), c);
+        org.junit.jupiter.api.Assertions.assertTrue(waited.contains(taskId), waited);
+        org.junit.jupiter.api.Assertions.assertFalse(waited.contains("kind\":\"agent"), "WaitFor 不得附带无关历史任务");
+    }
+
+    private static JsonObject jsonOf(Object... kv) {
+        JsonObject o = new JsonObject();
+        for (int i = 0; i < kv.length; i += 2) {
+            Object v = kv[i + 1];
+            String k = (String) kv[i];
+            if (v instanceof Boolean b) o.addProperty(k, b);
+            else if (v instanceof Number n) o.addProperty(k, n);
+            else o.addProperty(k, (String) v);
+        }
+        return o;
     }
 }

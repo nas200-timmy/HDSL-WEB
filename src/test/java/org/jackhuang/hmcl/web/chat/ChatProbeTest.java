@@ -838,8 +838,8 @@ class ChatProbeTest {
             ChatEndpoints.Profile profile = new ChatEndpoints.Profile(
                     "probe-account", ChatEndpoints.ANTHROPIC_MESSAGES, base,
                     "/models", "/messages", "anthropic", Map.of(),
-                    List.of("k3.2-flash"), null, null);
-            JsonObject result = probes.reasoningTest(profile, "k3.2-flash");
+                    List.of("kimi-custom-x"), null, null);
+            JsonObject result = probes.reasoningTest(profile, "kimi-custom-x");
             assertEquals("probed", result.get("verdict").getAsString(), result.toString());
             assertEquals("output-config-effort", result.get("dialect").getAsString());
             assertTrue(result.get("canDisable").getAsBoolean(), result.toString());

@@ -3613,6 +3613,7 @@ const AGENT_SCOPE_LABEL: Record<string, string> = {
   "chat-read": "读取聊天",
   "chat-write": "发送聊天",
   "chat-search": "执行搜索",
+  "chat-probe": "探测模型档位",
 };
 
 const AGENT_SCOPE_HINT: Record<string, string> = {
@@ -3628,6 +3629,7 @@ const AGENT_SCOPE_HINT: Record<string, string> = {
   "chat-read": "助手、会话、消息与来源；不含设置和账户",
   "chat-write": "建会话、发消息、编辑/重生成、取消与附件；受输入上限",
   "chat-search": "触发搜索测试/检索；消耗搜索额度",
+  "chat-probe": "测试模型思考档位（reasoning-test），可能消耗少量额度；不返回密钥",
 };
 
 /// 距离某个 ISO 时间还有多少秒。

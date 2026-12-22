@@ -80,7 +80,7 @@ public final class BackgroundTasks {
     }
 
     public Task start(String command, Path cwd, long timeoutSeconds, @Nullable ToolContext ctx) throws IOException {
-        String id = "task-" + (seq.incrementAndGet());
+        String id = nextId();
         Task task = new Task(id, command);
         List<String> argv = shellArgv(command);
         if (ctx != null) argv = ctx.wrapCommand(argv);
@@ -150,7 +150,7 @@ public final class BackgroundTasks {
     /// runs send an automatic completion notification to the parent.
     public Task startAgent(String description, String agentId, String subagentType,
                            @Nullable String parentToolCallId, boolean detached, Runnable stopHook) {
-        String id = "task-" + (seq.incrementAndGet());
+        String id = nextId();
         Task task = new Task(id, "Agent: " + description, "agent", description,
                 agentId, subagentType, parentToolCallId, detached, stopHook);
         tasks.put(id, task);
@@ -166,7 +166,8 @@ public final class BackgroundTasks {
         String id = taskId == null || taskId.isBlank() ? "task-" + (seq.incrementAndGet()) : taskId;
         if (id.startsWith("task-")) {
             try {
-                seq.accumulateAndGet(Integer.parseInt(id.substring(5)), Math::max);
+                String num = id.substring(5).split("-")[0];
+                seq.accumulateAndGet(Integer.parseInt(num), Math::max);
             } catch (NumberFormatException ignored) {
             }
         }
@@ -209,8 +210,45 @@ public final class BackgroundTasks {
         return id == null ? null : tasks.get(id);
     }
 
+    private synchronized String nextId() {
+        // 单调递增并叠加毫秒时间：重启恢复历史记录（restoreAgent 带入旧 task-N）时，
+        // 再也不会和新的 task-N 撞号或顺序混淆。
+        int n = seq.incrementAndGet();
+        String id = "task-" + n;
+        while (tasks.containsKey(id)) {
+            id = "task-" + (++n) + "-" + (System.currentTimeMillis() % 100000);
+        }
+        seq.accumulateAndGet(n, Math::max);
+        return id;
+    }
+
+    /// Tasks sorted newest-first by startedAt so listings show what the model is
+    /// actually working on instead of stale history from hours ago.
     public List<Task> all() {
-        return new ArrayList<>(tasks.values());
+        List<Task> list = new ArrayList<>(tasks.values());
+        list.sort((x, y) -> Long.compare(y.startedAt, x.startedAt));
+        return list;
+    }
+
+    /// Compact summary for tool results: only id/kind/status/description/exitCode,
+    /// never dumps the full task records or internal fields.
+    public JsonArray summaryJson(boolean activeOnly, int limit) {
+        JsonArray arr = new JsonArray();
+        int added = 0;
+        for (Task t : all()) {
+            if (activeOnly && !"running".equals(t.status)) continue;
+            if (added++ >= limit) break;
+            JsonObject o = new JsonObject();
+            o.addProperty("id", t.id);
+            o.addProperty("kind", t.kind);
+            o.addProperty("status", t.status);
+            if (t.description != null) o.addProperty("description", t.description);
+            else if (t.command != null) o.addProperty("command",
+                    t.command.length() > 120 ? t.command.substring(0, 120) + "…" : t.command);
+            if (!"running".equals(t.status)) o.addProperty("exitCode", t.exitCode);
+            arr.add(o);
+        }
+        return arr;
     }
 
     public JsonArray toJson() {

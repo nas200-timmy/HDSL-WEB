@@ -178,6 +178,7 @@ const AGENT_SCOPE_LABEL: Record<string, string> = {
   "chat-read": "读聊天记录",
   "chat-write": "发聊天消息",
   "chat-search": "联网搜索",
+  "chat-probe": "模型探测",
 };
 
 const AGENT_SCOPE_HINT: Record<string, string> = {
@@ -193,6 +194,7 @@ const AGENT_SCOPE_HINT: Record<string, string> = {
   "chat-read": "看聊天助手、会话与消息",
   "chat-write": "新建会话、发消息、上传附件",
   "chat-search": "执行联网搜索（会消耗搜索额度）",
+  "chat-probe": "测试模型思考档位（会发测试请求，不返回密钥）",
 };
 
 const ALL_SCOPES_COUNT = Object.keys(AGENT_SCOPE_LABEL).length;

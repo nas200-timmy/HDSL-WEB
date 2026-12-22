@@ -53,6 +53,8 @@ class ChatContractTest {
         assertEquals(AgentScopes.CHAT_WRITE, AgentScopes.required("POST", "/api/chat/turns/a/cancel"));
         assertEquals(AgentScopes.CHAT_SEARCH, AgentScopes.required("GET", "/api/chat/search/status"));
         assertEquals(AgentScopes.CHAT_SEARCH, AgentScopes.required("POST", "/api/chat/search/test"));
+        assertEquals(AgentScopes.CHAT_PROBE, AgentScopes.required("POST", "/api/chat/accounts/moonshotai-cn/reasoning-test"));
+        assertEquals(null, AgentScopes.required("GET", "/api/chat/accounts/moonshotai-cn/reasoning-test"));
 
         assertNull(AgentScopes.required("GET", "/api/chat"));
         assertNull(AgentScopes.required("GET", "/api/chat/settings"));

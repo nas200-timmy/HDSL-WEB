@@ -22,14 +22,20 @@ import java.util.List;
 /// with a few lines of context and nearby changes merged. The workbench colours
 /// `+` lines green and `-` lines red; the model only receives the changed
 /// regions instead of the whole file on every edit.
+///
+/// Large files: we strip the common prefix AND suffix first and only run the
+/// LCS table over the differing middle window. Never truncate the file to its
+/// first N lines before diffing — that used to turn an unchanged tail beyond
+/// line 1200 into phantom `-deleted` hunks at the bottom of the preview.
 @NotNullByDefault
 public final class DiffUtil {
 
     /// Lines of unchanged context kept on each side of a change.
     private static final int CONTEXT = 3;
-    /// Files longer than this on either side are diffed only up to this many
-    /// lines, keeping the O(n*m) table and the tool result bounded.
-    private static final int MAX_LINES = 1200;
+    /// Maximum size of the differing middle window fed to the LCS table.
+    /// Normal edits are a handful of lines; keeping this bounded caps the
+    /// O(n*m) table at ~400x400 (~1.3 MB) even on multi-megabyte files.
+    private static final int MAX_DIFF_WINDOW = 400;
     private static final int MAX_CHARS = 16000;
 
     private DiffUtil() {
@@ -43,22 +49,37 @@ public final class DiffUtil {
         if (a.equals(b)) {
             return "";
         }
-        boolean truncated = false;
-        if (a.size() > MAX_LINES) {
-            a = new ArrayList<>(a.subList(0, MAX_LINES));
-            truncated = true;
+        // Common prefix/suffix (line-exact) so unchanged file tails never show up as deletions.
+        int limit = Math.min(a.size(), b.size());
+        int prefix = 0;
+        while (prefix < limit && a.get(prefix).equals(b.get(prefix))) {
+            prefix++;
         }
-        if (b.size() > MAX_LINES) {
-            b = new ArrayList<>(b.subList(0, MAX_LINES));
-            truncated = true;
+        int suffix = 0;
+        while (suffix < limit - prefix
+                && a.get(a.size() - 1 - suffix).equals(b.get(b.size() - 1 - suffix))) {
+            suffix++;
+        }
+        // 保留公共区边界各 CONTEXT 行，保证单个改动的 hunk 仍带上下文（且 hunk 头行号准确）。
+        int contextPrefix = Math.min(prefix, CONTEXT);
+        int contextSuffix = Math.min(suffix, CONTEXT);
+        int startIndex = prefix - contextPrefix;
+        List<String> aMid = new ArrayList<>(a.subList(startIndex, a.size() - suffix + contextSuffix));
+        List<String> bMid = new ArrayList<>(b.subList(startIndex, b.size() - suffix + contextSuffix));
+        boolean windowTruncated = aMid.size() > MAX_DIFF_WINDOW || bMid.size() > MAX_DIFF_WINDOW;
+        if (aMid.size() > MAX_DIFF_WINDOW) {
+            aMid = new ArrayList<>(aMid.subList(0, MAX_DIFF_WINDOW));
+        }
+        if (bMid.size() > MAX_DIFF_WINDOW) {
+            bMid = new ArrayList<>(bMid.subList(0, MAX_DIFF_WINDOW));
         }
 
-        List<Op> ops = ops(a, b);
+        List<Op> ops = ops(aMid, bMid);
         StringBuilder out = new StringBuilder();
         out.append("--- a/").append(path).append('\n');
         out.append("+++ b/").append(path).append('\n');
-        int oldBefore = 0;
-        int newBefore = 0;
+        int oldBefore = startIndex;
+        int newBefore = startIndex;
         int cursor = 0;
         for (int[] hunk : hunks(ops)) {
             while (cursor < hunk[0]) {
@@ -95,15 +116,17 @@ public final class DiffUtil {
         }
 
         String text = out.toString();
-        if (truncated) {
-            text += "… (diff truncated: file longer than " + MAX_LINES + " lines)\n";
+        if (windowTruncated) {
+            text += "… (diff preview truncated: large changed region — only the first part is shown; "
+                    + "the file was written in full)\n";
         }
         if (text.length() > MAX_CHARS) {
             int cut = text.lastIndexOf('\n', MAX_CHARS);
             if (cut < 0) {
                 cut = MAX_CHARS;
             }
-            text = text.substring(0, cut) + "\n… (diff truncated)\n";
+            text = text.substring(0, cut)
+                    + "\n… (diff preview truncated by size: remaining hunks omitted, file was written in full)\n";
         }
         return text;
     }

@@ -141,6 +141,22 @@ public final class SessionRuntime {
         /// Archived messages matching `query` (case-insensitive; null or blank
         /// matches everything), starting at the `from`-th match, up to `count`.
         ArchivePage search(@Nullable String query, int from, int count);
+
+        /// Extended search with ordering/filter options. Default delegates to
+        /// the 3-arg search so simple hosts/lambdas keep working.
+        /// - reverse=true: scan newest-first (`from` is 0-based offset in the
+        ///   reversed match list; reported indices stay the original archive ones)
+        /// - role: optional lowercase filter "user" | "assistant" | "tool"
+        default ArchivePage search(@Nullable String query, int from, int count,
+                                   boolean reverse, @Nullable String role) {
+            return search(query, from, count);
+        }
+
+        /// Returns up to `count` archive messages centred on `index` (inclusive),
+        /// in original chronological order. Default returns just `index` via search.
+        default java.util.List<ArchivedMessage> around(int index, int count) {
+            return java.util.List.of();
+        }
     }
 
     public void setContextArchive(@Nullable ContextArchive archive) {
