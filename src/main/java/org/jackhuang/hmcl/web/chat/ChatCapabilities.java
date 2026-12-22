@@ -209,6 +209,30 @@ public final class ChatCapabilities {
     /// 只有模型确实声明了 `reasoning` 才返回可用挡位，否则 UI 不该出现选择器。
     public static ReasoningMode reasoningMode(Capabilities caps, String protocol,
                                               @Nullable String base, String model) {
+        return enforceAlwaysThinking(model, reasoningModeInternal(caps, protocol, base, model));
+    }
+
+    /// 官方明确「始终思考、不支持关闭」的模型（MiniMax M4/M4-Highspeed/M3.1-Flash、
+    /// Kimi K3.2 Flash）：即便某个网关用非标准 effort=none 静默映射关掉了思考，
+    /// 探测/旧库记录也可能因此带上 canDisable=true。换到正式 API 时 none 会被拒或
+    /// 继续思考，触发误标红。这里统一强制 canDisable=false，off 不发关闭字段。
+    private static ReasoningMode enforceAlwaysThinking(String model, ReasoningMode mode) {
+        if (mode == null || !mode.canDisable()) {
+            return mode;
+        }
+        boolean always = org.hdsl.rescue.model.ReasoningParams.isMinimaxForcedEffort(model)
+                || org.hdsl.rescue.model.ReasoningParams.isKimiK32Flash(model);
+        if (!always) {
+            return mode;
+        }
+        List<String> efforts = mode.efforts().isEmpty()
+                ? org.hdsl.rescue.model.ReasoningParams.minimaxEfforts() : mode.efforts();
+        return new ReasoningMode("effort", false, efforts, mode.minBudget(), mode.maxBudget(),
+                mode.source(), mode.dialect());
+    }
+
+    private static ReasoningMode reasoningModeInternal(Capabilities caps, String protocol,
+                                                       @Nullable String base, String model) {
         if (!caps.reasoning()) {
             return ReasoningMode.NONE;
         }
@@ -241,9 +265,9 @@ public final class ChatCapabilities {
                         ReasoningMode.DIALECT_ADAPTIVE_THINKING);
             }
             if (org.hdsl.rescue.model.ReasoningParams.isKimiK32Flash(model)) {
-                // K3.2 Flash 的 Anthropic 口认 output_config.effort 五档 + none 关思考，
-                // thinking.type=disabled 反而 400。canDisable=true 时 off 发 effort=none。
-                return new ReasoningMode("effort", true,
+                // K3.2 Flash 官方：始终开启思考（不支持关闭），五档 effort。
+                // 不发 thinking.disabled（400），也不依赖 Kimi Code 网关的 effort=none 静默映射。
+                return new ReasoningMode("effort", false,
                         org.hdsl.rescue.model.ReasoningParams.kimiK32FlashEfforts(),
                         0, 0, "vendor", ReasoningMode.DIALECT_OUTPUT_CONFIG_EFFORT);
             }
@@ -278,10 +302,10 @@ public final class ChatCapabilities {
         // K3.2 Flash 五档 low/medium/high/xhigh/max 且可关（none）；K2.6/K2.7 是开关。
         if ("kimi".equals(family)) {
             if (org.hdsl.rescue.model.ReasoningParams.isKimiK32Flash(model)) {
-                List<String> values = new java.util.ArrayList<>(List.of("none"));
-                values.addAll(org.hdsl.rescue.model.ReasoningParams.kimiK32FlashEfforts());
-                return new ReasoningMode("effort", true, List.copyOf(values), 0, 0, "vendor",
-                        ReasoningMode.DIALECT_EFFORT);
+                // 官方 reasoning_effort 五档，默认 max，不支持关闭（off 不发字段）
+                return new ReasoningMode("effort", false,
+                        org.hdsl.rescue.model.ReasoningParams.kimiK32FlashEfforts(),
+                        0, 0, "vendor", ReasoningMode.DIALECT_EFFORT);
             }
             if (org.hdsl.rescue.model.ReasoningParams.isKimiK3(model)) {
                 List<String> values = declared.isEmpty()

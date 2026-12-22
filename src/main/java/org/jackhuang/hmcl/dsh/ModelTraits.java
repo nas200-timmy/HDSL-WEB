@@ -86,8 +86,8 @@ public final class ModelTraits {
                     List.of("low", "high", "max"), "high")),
 
             // Kimi: k3.2-flash 支持五档 + none；k3 accepts low/high/max; k2.7-code is always-on.
-            new Rule("k3.2-flash", new Traits(true, false,
-                    List.of("none", "low", "medium", "high", "xhigh", "max"), "max")),
+            new Rule("k3.2-flash", new Traits(true, true,
+                    List.of("low", "medium", "high", "xhigh", "max"), "high")),
             new Rule("kimi-k3", new Traits(true, false,
                     List.of("low", "high", "max"), "max")),
             new Rule("kimi-k2.7-code", ALWAYS),

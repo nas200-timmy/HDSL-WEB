@@ -55,7 +55,9 @@ public final class OpenAiProtocol implements ChatProtocol {
         JsonObject streamOptions = new JsonObject();
         streamOptions.addProperty("include_usage", true);
         body.add("stream_options", streamOptions);
-        if (request.temperature() != null) {
+        // K3.2 Flash 官方固定 temperature=1.0、top_p=0.95，文档明确要求不要显式传入。
+        boolean fixedTempKimi = org.hdsl.rescue.model.ReasoningParams.isKimiK32Flash(request.model());
+        if (request.temperature() != null && !fixedTempKimi) {
             body.addProperty("temperature", request.temperature());
         }
         if (request.maxTokens() != null && request.maxTokens() > 0) {
@@ -289,10 +291,8 @@ public final class OpenAiProtocol implements ChatProtocol {
         // 且 none 真能关思考（thinking.type=disabled 会 400）；K2.6/K2.7 是开关。
         if ("kimi".equals(family)) {
             if (org.hdsl.rescue.model.ReasoningParams.isKimiK32Flash(model)) {
+                // K3.2 Flash 始终思考：off 不发字段（不发 none，尽管部分网关临时容忍）
                 if (off) {
-                    if (canDisable) {
-                        body.addProperty("reasoning_effort", "none");
-                    }
                     return;
                 }
                 body.addProperty("reasoning_effort",

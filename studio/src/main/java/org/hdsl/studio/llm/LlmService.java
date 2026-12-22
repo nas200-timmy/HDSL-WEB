@@ -810,8 +810,9 @@ public final class LlmService {
         if (id.contains("kimi") || id.contains("moonshot") || bareKimiId(id)) {
             String bare = id.substring(id.lastIndexOf('/') + 1);
             if (bare.startsWith("k3.2") || bare.contains("-k3.2")) {
-                // K3.2 Flash：五档 reasoning_effort（保留 medium/xhigh），none 真能关思考
-                body.addProperty("reasoning_effort", off ? "none" : on ? "max" : minimaxEffortMapped(level));
+                // K3.2 Flash：五档 reasoning_effort，官方始终思考不可关（off 不发 none）
+                if (off) return;
+                body.addProperty("reasoning_effort", on ? "max" : minimaxEffortMapped(level));
                 return;
             }
             if (bare.startsWith("kimi-k3") || bare.startsWith("k3") || bare.contains("-k3")) {

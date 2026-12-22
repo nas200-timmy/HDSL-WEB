@@ -505,6 +505,17 @@ public final class ChatProbeService {
         }
 
         json.addProperty("defaultThinking", defaultThinking);
+        // 官方始终思考的模型（MiniMax M4/M4-Highspeed/M3.1-Flash、Kimi K3.2 Flash）：
+        // 不采用网关非标准 effort=none 的静默关闭结果，统一 canDisable=false 写库。
+        if (canDisable && (org.hdsl.rescue.model.ReasoningParams.isMinimaxForcedEffort(model)
+                || org.hdsl.rescue.model.ReasoningParams.isKimiK32Flash(model))) {
+            canDisable = false;
+            kind = "effort";
+            if (efforts.isEmpty()) {
+                efforts = ChatCapabilities.minimaxEfforts();
+            }
+        }
+
         addReasoningDetails(json, dialect, kind, canDisable, efforts, trials);
 
         if (!dialect.isEmpty()) {

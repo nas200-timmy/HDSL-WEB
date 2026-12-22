@@ -113,7 +113,8 @@ public final class AnthropicProtocol implements ChatProtocol {
         if (request.system() != null && !request.system().isBlank()) {
             body.addProperty("system", request.system());
         }
-        if (request.temperature() != null && !thinking && !minimax) {
+        boolean fixedTempKimi = org.hdsl.rescue.model.ReasoningParams.isKimiK32Flash(request.model());
+        if (request.temperature() != null && !thinking && !minimax && !fixedTempKimi) {
             body.addProperty("temperature", request.temperature());
         }
 
