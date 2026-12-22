@@ -201,6 +201,32 @@ public final class DefaultToolContext implements ToolContext {
         try { hook.run(); } catch (RuntimeException ignored) { }
     }
 
+    /// Real location a read or a brand-new write will land on. For a target
+    /// that does not exist yet, resolves the nearest existing ancestor through
+    /// any symlinks and appends the remaining names — otherwise `ws/link/new.txt`
+    /// with `link -> /outside` passes a purely lexical check.
+    private static Path realTarget(Path candidate) throws IOException {
+        java.util.List<Path> tail = new java.util.ArrayList<>();
+        Path current = candidate;
+        int links = 0;
+        while (current != null && !Files.exists(current)) {
+            if (Files.isSymbolicLink(current)) {
+                if (++links > 32) throw new IOException("too many symbolic links");
+                Path link = Files.readSymbolicLink(current);
+                Path parent = current.getParent();
+                current = (parent == null ? link : parent.resolve(link)).normalize();
+                continue;
+            }
+            Path name = current.getFileName();
+            if (name != null) tail.add(0, name);
+            current = current.getParent();
+        }
+        Path base = current == null ? candidate.getRoot() : current.toRealPath();
+        if (base == null) throw new IOException("path has no filesystem root");
+        for (Path segment : tail) base = base.resolve(segment);
+        return base.normalize();
+    }
+
     @Override
     public Path resolve(String path) throws ToolException {
         if (path == null || path.isBlank()) {
@@ -215,13 +241,11 @@ public final class DefaultToolContext implements ToolContext {
         // path AND the real target must stay inside the workspace — an `&&` here
         // used to accept a link inside the workspace whose target was outside
         // (the link itself passed, so the real escape went through).
-        Path effective = candidate;
+        Path effective;
         try {
-            if (Files.exists(candidate)) {
-                effective = candidate.toRealPath();
-            }
-        } catch (IOException ignored) {
-            // A path that cannot be resolved is checked textually below.
+            effective = realTarget(candidate);
+        } catch (IOException | RuntimeException e) {
+            throw new ToolException("cannot resolve path safely: " + path);
         }
         if (!candidate.startsWith(workspace) || !effective.startsWith(realWorkspace())) {
             throw new ToolException("path escapes the workspace: " + path

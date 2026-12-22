@@ -116,6 +116,30 @@ class DeveloperGuardFilterTest {
     }
 
     @Test
+    void piNativeSurfaceIsGatedLikeInstanceProxy() {
+        assertFalse(DeveloperGuardFilter.gated(DeveloperGuardScope.OFF, "/pi/abc", "GET"));
+        assertFalse(DeveloperGuardFilter.gated(DeveloperGuardScope.OFF, "/api/pi-native/abc/command", "POST"));
+        assertFalse(DeveloperGuardFilter.gated(DeveloperGuardScope.PROXY, "/plugins", "GET"));
+
+        for (DeveloperGuardScope scope : new DeveloperGuardScope[]{
+                DeveloperGuardScope.PROXY, DeveloperGuardScope.INSTANCE, DeveloperGuardScope.ALL}) {
+            assertTrue(DeveloperGuardFilter.gated(scope, "/pi/abc", "GET"), scope.name());
+            assertTrue(DeveloperGuardFilter.gated(scope, "/api/pi-native/abc/bootstrap", "GET"), scope.name());
+            assertTrue(DeveloperGuardFilter.gated(scope, "/api/pi-native/abc/command", "POST"), scope.name());
+            assertTrue(DeveloperGuardFilter.gated(scope, "/api/pi-native/abc/workspace", "POST"), scope.name());
+            assertTrue(DeveloperGuardFilter.gated(scope, "/api/pi-native/abc/auth", "DELETE"), scope.name());
+        }
+
+        assertTrue(DeveloperGuardFilter.blockedByEmergency("/pi/abc", "GET"));
+        assertTrue(DeveloperGuardFilter.blockedByEmergency("/api/pi-native/abc/command", "POST"));
+        assertFalse(DeveloperGuardFilter.blockedByEmergency("/api/pi-native/abc/info", "GET"));
+
+        assertTrue(AgentScopes.forbidden("GET", "/api/pi-native/abc/bootstrap"));
+        assertTrue(AgentScopes.forbidden("POST", "/api/pi-native/abc/command"));
+        assertTrue(AgentScopes.forbidden("DELETE", "/api/pi-native/abc/auth"));
+    }
+
+    @Test
     void rescueAgentIsPolicedAtEveryGuardScope() {
         // OFF changes nothing.
         assertFalse(DeveloperGuardFilter.gated(DeveloperGuardScope.OFF, "/rescue", "GET"));

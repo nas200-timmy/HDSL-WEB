@@ -435,6 +435,8 @@ public final class HdslServer {
         // the basic PROXY scope).
         context.addFilter(new FilterHolder(guardFilter), "/rescue", EnumSet.of(DispatcherType.REQUEST));
         context.addFilter(new FilterHolder(guardFilter), "/rescue/*", EnumSet.of(DispatcherType.REQUEST));
+        context.addFilter(new FilterHolder(guardFilter), "/pi", EnumSet.of(DispatcherType.REQUEST));
+        context.addFilter(new FilterHolder(guardFilter), "/pi/*", EnumSet.of(DispatcherType.REQUEST));
         context.addFilter(new FilterHolder(new ChatCryptoFilter(chatCrypto)),
                 "/api/chat/*", EnumSet.of(DispatcherType.REQUEST));
         context.addServlet(new ServletHolder(new org.jackhuang.hmcl.web.system.SystemApiServlet(
@@ -682,6 +684,24 @@ public final class HdslServer {
                 new org.jackhuang.hmcl.web.minecraft.McRuntime(
                         mcInstances, terminals, mcFeature, mcJava, mcVersionsRoot, mcJavaRoot,
                         config.mc.allowBundledJava);
+        // E-Stop kills dsh processes in DeveloperApiServlet; these hooks extend
+        // that brake to every other runtime and to in-process agent work. Each
+        // hook runs independently on first engage only (PiNativeManager.stopAll
+        // deliberately does not shut down its reaper, so Pi can restart later).
+        emergencyStop.onEngage(piNative::stopAll);
+        emergencyStop.onEngage(() -> {
+            try {
+                rescueService.stopService();
+            } catch (java.io.IOException e) {
+                throw new java.io.UncheckedIOException(e);
+            }
+        });
+        emergencyStop.onEngage(() ->
+                org.jackhuang.hmcl.web.brand.BrandRuntime.stopAll(1500));
+        emergencyStop.onEngage(() ->
+                org.jackhuang.hmcl.web.zcode.ZcodeRuntime.killAllForcibly());
+        emergencyStop.onEngage(() ->
+                mcRuntime.stopAll(java.time.Duration.ofSeconds(1)));
         org.jackhuang.hmcl.web.minecraft.McRuntime.JavaInfo mcJavaInfo = mcRuntime.javaInfo();
         logger.info("Minecraft console: " + org.jackhuang.hmcl.web.minecraft.McRuntime.consoleKind()
                 + "; java: " + (mcJavaInfo.path().isBlank() ? "(none)" : mcJavaInfo.path())
@@ -764,7 +784,8 @@ public final class HdslServer {
         // endpoint configurator. This handler is the gate instead: upgrade
         // requests to `/ws` without a session are answered 401 right here,
         // before the context ever negotiates.
-        WsUpgradeAuthGate wsAuthGate = new WsUpgradeAuthGate(authService, config.auth.disabled);
+        WsUpgradeAuthGate wsAuthGate = new WsUpgradeAuthGate(authService, config.auth.disabled,
+                config, developerElevation, emergencyStop);
 
         Handler handler = new Handler.Sequence(instanceUpgrades, wsAuthGate, context);
         if (config.https.enabled) {
@@ -796,29 +817,64 @@ public final class HdslServer {
     private static final class WsUpgradeAuthGate extends Handler.Abstract {
         private final AuthService authService;
         private final boolean authDisabled;
+        private final ServerConfig config;
+        private final org.jackhuang.hmcl.web.developer.DeveloperElevation elevation;
+        private final org.jackhuang.hmcl.web.emergency.EmergencyStop emergency;
 
-        private WsUpgradeAuthGate(AuthService authService, boolean authDisabled) {
+        private WsUpgradeAuthGate(AuthService authService, boolean authDisabled, ServerConfig config,
+                                  org.jackhuang.hmcl.web.developer.DeveloperElevation elevation,
+                                  org.jackhuang.hmcl.web.emergency.EmergencyStop emergency) {
             this.authService = authService;
             this.authDisabled = authDisabled;
+            this.config = config;
+            this.elevation = elevation;
+            this.emergency = emergency;
         }
 
         @Override
         public boolean handle(Request request, Response response, Callback callback) {
-            if (authDisabled || !request.getHeaders().contains(HttpHeader.UPGRADE)) {
+            if (!request.getHeaders().contains(HttpHeader.UPGRADE)) {
                 return false;
             }
             String path = request.getHttpURI().getPath();
-            if (!path.equals("/ws") && !path.startsWith("/ws/")) {
-                return false;
+            if (!config.basePath.isEmpty() && path.startsWith(config.basePath)) {
+                path = path.substring(config.basePath.length());
             }
-            if (hasSession(authService, request.getHeaders())) {
-                return false;
+            boolean piNative = path.equals("/ws/pi-native") || path.startsWith("/ws/pi-native/");
+            if (!piNative) {
+                if (authDisabled || (!path.equals("/ws") && !path.startsWith("/ws/"))) {
+                    return false;
+                }
+                if (hasSession(authService, request.getHeaders())) {
+                    return false;
+                }
+                refuse(response, 401, "{\"error\":\"unauthorized\"}", callback);
+                return true;
             }
-            response.setStatus(401);
+            // Pi's desktop socket never goes through the servlet filter chain
+            // for its WebSocket frames, and attach/send can drive an already
+            // running Agent Host. Gate the handshake itself like `/i/*`.
+            if (!authDisabled && !hasSession(authService, request.getHeaders())) {
+                refuse(response, 401, "{\"error\":\"unauthorized\"}", callback);
+                return true;
+            }
+            if (emergency != null && emergency.isEngaged()) {
+                refuse(response, 503, "{\"error\":\"emergency_stop\"}", callback);
+                return true;
+            }
+            if (config.developerGuard.scope.coversProxy()
+                    && !elevated(authService, elevation, request.getHeaders())) {
+                refuse(response, 403, "{\"error\":\"developer_elevation_required\"}", callback);
+                return true;
+            }
+            return false;
+        }
+
+        private static void refuse(Response response, int status, String json, Callback callback) {
+            response.setStatus(status);
             response.getHeaders().put(HttpHeader.CONTENT_TYPE, "application/json; charset=utf-8");
-            byte[] body = "{\"error\":\"unauthorized\"}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
-            response.write(true, java.nio.ByteBuffer.wrap(body), callback);
-            return true;
+            response.write(true, java.nio.ByteBuffer.wrap(json.getBytes(java.nio.charset.StandardCharsets.UTF_8)),
+                    callback);
         }
     }
 
@@ -894,7 +950,12 @@ public final class HdslServer {
     private static boolean elevated(AuthService authService,
                                      org.jackhuang.hmcl.web.developer.DeveloperElevation elevation,
                                      org.eclipse.jetty.websocket.server.ServerUpgradeRequest request) {
-        org.eclipse.jetty.http.HttpFields headers = request.getHeaders();
+        return elevated(authService, elevation, request.getHeaders());
+    }
+
+    private static boolean elevated(AuthService authService,
+                                     org.jackhuang.hmcl.web.developer.DeveloperElevation elevation,
+                                     org.eclipse.jetty.http.HttpFields headers) {
         String cookie = headers.get(HttpHeader.COOKIE);
         if (cookie != null) {
             for (String pair : cookie.split(";")) {

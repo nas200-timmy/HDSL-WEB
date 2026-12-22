@@ -58,6 +58,35 @@ class CheckpointsTest {
     }
 
     @Test
+    void restoreRefusesSecretTargetsSymlinkBackupsAndSymlinkParents() throws Exception {
+        Path file = workspace.resolve("notes.txt");
+        Files.writeString(file, "v1");
+        Path first = Checkpoints.backup(workspace, file);
+        String name = first.getFileName().toString();
+        Path dir = workspace.resolve(".rescue/checkpoints");
+        Path outside = Files.createTempDirectory("hdsl-cp-outside");
+
+        Files.writeString(workspace.resolve(".env"), "secret=1");
+        Files.writeString(dir.resolve("fake-orig.orig"), ".env");
+        Files.copy(first, dir.resolve("fake-orig"), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        assertThrows(IOException.class, () -> Checkpoints.restore(workspace, "fake-orig"));
+
+        Files.createSymbolicLink(dir.resolve("linked"), outside.resolve("anything"));
+        Files.writeString(dir.resolve("linked.orig"), "notes.txt");
+        assertThrows(IOException.class, () -> Checkpoints.restore(workspace, "linked"));
+
+        Path sub = workspace.resolve("sub");
+        Files.createDirectories(sub);
+        Files.writeString(sub.resolve("inner.txt"), "inner-v1");
+        Path innerBackup = Checkpoints.backup(workspace, sub.resolve("inner.txt"));
+        String innerName = innerBackup.getFileName().toString();
+        Files.delete(sub.resolve("inner.txt"));
+        Files.delete(sub);
+        Files.createSymbolicLink(sub, outside);
+        assertThrows(IOException.class, () -> Checkpoints.restore(workspace, innerName));
+    }
+
+    @Test
     void restoringBacksUpCurrentContentFirst() throws Exception {
         Path file = workspace.resolve("note.txt");
         Files.writeString(file, "v1");

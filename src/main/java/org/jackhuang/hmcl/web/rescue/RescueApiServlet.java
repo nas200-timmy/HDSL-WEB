@@ -222,7 +222,9 @@ public final class RescueApiServlet extends HttpServlet {
             }
             if (path.equals("/checkpoints/restore")) {
                 JsonObject body = body(req);
-                service.restoreCheckpoint(str(body, "sessionId"), require(body, "file"));
+                boolean browserElevated = !AuthFilter.isAgent(req)
+                        && AuthFilter.elevationSatisfied(req, elevation, keyOf(req), sessionAlive(req));
+                service.restoreCheckpoint(str(body, "sessionId"), require(body, "file"), browserElevated);
                 send(resp, ok());
                 return;
             }
@@ -454,7 +456,8 @@ public final class RescueApiServlet extends HttpServlet {
     private JsonObject workspaceFiles(@Nullable String rel, @Nullable String sessionId) throws IOException {
         Path root = service.sessionWorkspace(sessionId);
         Path dir = rel == null || rel.isBlank() ? root : root.resolve(rel).normalize();
-        if (!dir.startsWith(root) || !Files.isDirectory(dir)) {
+        if (!dir.startsWith(root) || !Files.isDirectory(dir)
+                || !dir.toRealPath().startsWith(root.toRealPath())) {
             throw new IllegalArgumentException("directory not found or outside workspace");
         }
         JsonObject out = new JsonObject();
@@ -534,11 +537,16 @@ public final class RescueApiServlet extends HttpServlet {
                 || !org.hdsl.rescue.core.AgentAccess.canRead(file)) {
             throw new IllegalArgumentException("file not readable or outside workspace");
         }
-        long size = Files.size(file);
+        Path real = file.toRealPath();
+        if (!real.startsWith(root.toRealPath())
+                || org.hdsl.rescue.core.PermissionGate.secretMarker(real.toString()) != null) {
+            throw new IllegalArgumentException("file not readable or outside workspace");
+        }
+        long size = Files.size(real);
         if (size > 512 * 1024) {
             throw new IllegalArgumentException("file too large to preview (" + size + " bytes)");
         }
-        String content = Files.readString(file, StandardCharsets.UTF_8);
+        String content = Files.readString(real, StandardCharsets.UTF_8);
         JsonObject out = new JsonObject();
         out.addProperty("path", root.relativize(file).toString().replace('\\', '/'));
         out.addProperty("size", size);

@@ -118,32 +118,62 @@ public final class HttpRequestTool implements Tool {
         URI panelBase = parseOptional(ctx.panelApiBase());
         String panelToken = ctx.panelToken();
         boolean panelTarget = panelBase != null && isSameOriginAndBase(uri, panelBase);
-        boolean loopbackTls = panelTarget && "https".equalsIgnoreCase(uri.getScheme());
-        if (panelTarget && panelToken != null && !panelToken.isBlank()
-                && !containsHeader(headers, "authorization")) {
-            headers.put("Authorization", "Bearer " + panelToken);
-        }
-        // Auto loopback TLS is only used for the panel's own self-signed
-        // loopback certificate; a general insecure request requires the caller
-        // to ask for it explicitly.
-        boolean trustAll = insecure || loopbackTls;
 
         boolean hasBody = body != null && !body.isEmpty() && !"GET".equals(method)
                 && !"HEAD".equals(method) && !"OPTIONS".equals(method);
         long start = System.nanoTime();
+        long deadline = start + Duration.ofSeconds(timeout).toNanos();
         Resp response;
         try {
-            if (trustAll && "https".equalsIgnoreCase(uri.getScheme())) {
-                // The JDK HttpClient always enforces hostname verification
-                // (the panel's self-signed loopback certificate has no
-                // 127.0.0.1 SAN), so the trust-all path speaks HTTP/1.1 over
-                // a plain SSLSocket with a trust-all context.
-                response = rawHttps(method, uri, headers, body, hasBody, timeout, follow, ctx);
-            } else {
-                response = httpClientRequest(method, uri, headers, body, hasBody, timeout, follow, ctx);
+            URI current = uri;
+            String curMethod = method;
+            String curBody = body;
+            boolean curHasBody = hasBody;
+            for (int hop = 0; ; hop++) {
+                Map<String, String> hopHeaders = headersForHop(headers, current, panelBase, panelToken);
+                boolean hopTrustAll = insecure
+                        || (panelBase != null && isSameOriginAndBase(current, panelBase)
+                            && "https".equalsIgnoreCase(current.getScheme()));
+                if (hopTrustAll && "https".equalsIgnoreCase(current.getScheme())) {
+                    response = rawHttpsOnce(curMethod, current, hopHeaders, curBody, curHasBody, deadline, ctx);
+                } else {
+                    response = httpClientOnce(curMethod, current, hopHeaders, curBody, curHasBody, deadline, ctx);
+                }
+                if (!follow || hop >= MAX_REDIRECTS || !isRedirect(response.status())) {
+                    break;
+                }
+                String location = firstHeader(response.headers(), "location");
+                if (location == null || location.isBlank()) {
+                    break;
+                }
+                URI next;
+                try {
+                    next = current.resolve(location.trim());
+                } catch (IllegalArgumentException e) {
+                    break;
+                }
+                String scheme = next.getScheme();
+                if (scheme == null || !(scheme.equalsIgnoreCase("http") || scheme.equalsIgnoreCase("https"))) {
+                    break;
+                }
+                if ("https".equalsIgnoreCase(current.getScheme()) && "http".equalsIgnoreCase(next.getScheme())) {
+                    break;
+                }
+                if (!sameOrigin(current, next)) {
+                    headers = withoutRedirectCredentials(headers, current, next);
+                }
+                if (response.status() != 307 && response.status() != 308) {
+                    curMethod = "GET";
+                    curBody = null;
+                    curHasBody = false;
+                }
+                current = next;
             }
         } catch (HttpTimeoutException e) {
             throw new ToolException("请求超时（" + timeout + " 秒）: " + uri);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new ToolException("请求被中断: " + uri);
         } catch (IOException e) {
             throw new ToolException("请求失败: " + uri + " — " + describe(e));
         }
@@ -189,12 +219,43 @@ public final class HttpRequestTool implements Tool {
                         byte[] body, boolean truncated) {
     }
 
-    private static Resp httpClientRequest(String method, URI uri, Map<String, String> headers,
-                                          @Nullable String body, boolean hasBody,
-                                          int timeout, boolean follow, ToolContext ctx)
+    private static Map<String, String> headersForHop(Map<String, String> base, URI current,
+                                                      @Nullable URI panelBase, @Nullable String panelToken) {
+        Map<String, String> out = new LinkedHashMap<>(base);
+        if (panelBase != null && isSameOriginAndBase(current, panelBase)
+                && panelToken != null && !panelToken.isBlank() && !containsHeader(out, "authorization")) {
+            out.put("Authorization", "Bearer " + panelToken);
+        }
+        return out;
+    }
+
+    private static Map<String, String> withoutRedirectCredentials(Map<String, String> base, URI from, URI to) {
+        Map<String, String> out = new LinkedHashMap<>(base);
+        if (!sameOrigin(from, to)) {
+            removeHeader(out, "Authorization");
+            removeHeader(out, "Cookie");
+        }
+        return out;
+    }
+
+    private static void removeHeader(Map<String, String> headers, String name) {
+        headers.keySet().removeIf(key -> key.equalsIgnoreCase(name));
+    }
+
+    private static boolean sameOrigin(URI a, URI b) {
+        return a.getScheme() != null && b.getScheme() != null
+                && a.getScheme().equalsIgnoreCase(b.getScheme())
+                && a.getHost() != null && a.getHost().equalsIgnoreCase(b.getHost())
+                && effectivePort(a) == effectivePort(b);
+    }
+
+    private static Resp httpClientOnce(String method, URI uri, Map<String, String> headers,
+                                       @Nullable String body, boolean hasBody,
+                                       long deadline, ToolContext ctx)
             throws IOException, InterruptedException {
+        long remainingMs = Math.max(500L, (deadline - System.nanoTime()) / 1_000_000L);
         HttpRequest.Builder builder = HttpRequest.newBuilder(uri)
-                .timeout(Duration.ofSeconds(timeout));
+                .timeout(Duration.ofMillis(remainingMs));
         for (Map.Entry<String, String> header : headers.entrySet()) {
             builder.header(header.getKey(), header.getValue());
         }
@@ -204,8 +265,8 @@ public final class HttpRequestTool implements Tool {
             builder.method(method, HttpRequest.BodyPublishers.noBody());
         }
         HttpClient client = HttpClient.newBuilder()
-                .connectTimeout(Duration.ofSeconds(Math.min(10, timeout)))
-                .followRedirects(follow ? HttpClient.Redirect.NORMAL : HttpClient.Redirect.NEVER)
+                .connectTimeout(Duration.ofMillis(Math.min(10_000L, remainingMs)))
+                .followRedirects(HttpClient.Redirect.NEVER)
                 .build();
         HttpResponse<InputStream> response = client.send(builder.build(),
                 HttpResponse.BodyHandlers.ofInputStream());
@@ -243,46 +304,6 @@ public final class HttpRequestTool implements Tool {
     /// Minimal HTTP/1.1 over SSLSocket with a trust-all context and no
     /// hostname verification (the `curl -k` meaning), used for the panel's
     /// self-signed loopback certificate and for `insecureTls=true`.
-    private static Resp rawHttps(String method, URI uri, Map<String, String> headers,
-                                 @Nullable String body, boolean hasBody,
-                                 int timeout, boolean follow, ToolContext ctx) throws IOException {
-        long deadline = System.nanoTime() + Duration.ofSeconds(timeout).toNanos();
-        URI current = uri;
-        String curMethod = method;
-        String curBody = body;
-        boolean curHasBody = hasBody;
-        for (int hop = 0; ; hop++) {
-            Resp resp = rawHttpsOnce(curMethod, current, headers, curBody, curHasBody, deadline, ctx);
-            if (!follow || hop >= MAX_REDIRECTS || !isRedirect(resp.status())) {
-                return resp;
-            }
-            String location = firstHeader(resp.headers(), "location");
-            if (location == null || location.isBlank()) {
-                return resp;
-            }
-            URI next;
-            try {
-                next = current.resolve(location.trim());
-            } catch (IllegalArgumentException e) {
-                return resp;
-            }
-            String scheme = next.getScheme();
-            if (scheme == null || !(scheme.equalsIgnoreCase("http") || scheme.equalsIgnoreCase("https"))) {
-                return resp;
-            }
-            // HttpClient.Redirect.NORMAL never downgrades https to http.
-            if ("https".equalsIgnoreCase(current.getScheme()) && "http".equalsIgnoreCase(next.getScheme())) {
-                return resp;
-            }
-            if (resp.status() != 307 && resp.status() != 308) {
-                curMethod = "GET";
-                curBody = null;
-                curHasBody = false;
-            }
-            current = next;
-        }
-    }
-
     private static Resp rawHttpsOnce(String method, URI uri, Map<String, String> headers,
                                      @Nullable String body, boolean hasBody, long deadline,
                                      ToolContext ctx) throws IOException {

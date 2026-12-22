@@ -346,6 +346,10 @@ public final class PermissionGate {
             String m = method == null ? "" : method.trim().toUpperCase(Locale.ROOT);
             return !(m.equals("GET") || m.equals("HEAD") || m.equals("OPTIONS"));
         }
+        if ("Archive".equals(tool.name())) {
+            String action = stringArg(args, "action");
+            return action == null || !"list".equalsIgnoreCase(action.trim());
+        }
         if ("panel_instance_action".equals(tool.name())) {
             String action = stringArg(args, "action");
             return action == null || !"status".equalsIgnoreCase(action.trim());

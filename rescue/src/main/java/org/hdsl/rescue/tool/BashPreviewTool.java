@@ -52,7 +52,7 @@ public final class BashPreviewTool implements Tool {
                 "The shell command to pre-flight (same text you would pass to Bash)"));
         props.add("script", ToolSupport.prop("string",
                 "The script-mode text to pre-flight (same text you would pass to Bash script mode)"));
-        return ToolSupport.objectSchema(props, null);
+        return ToolSupport.objectSchema(props, (String[]) null);
     }
 
     @Override

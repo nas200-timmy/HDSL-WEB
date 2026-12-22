@@ -95,6 +95,21 @@ class EmergencyStopTest {
     }
 
     @Test
+    void engageHooksRunOnceEvenWhenOneThrows() {
+        EmergencyStop stop = new EmergencyStop();
+        java.util.List<String> calls = new java.util.ArrayList<>();
+        stop.onEngage(() -> {
+            calls.add("first:" + stop.isEngaged());
+            throw new IllegalStateException("boom");
+        });
+        stop.onEngage(() -> calls.add("second"));
+
+        assertTrue(stop.engage("alice", null, T0));
+        assertFalse(stop.engage("bob", null, T0.plusSeconds(10)));
+        assertEquals(java.util.List.of("first:true", "second"), calls);
+    }
+
+    @Test
     void theStateLivesInMemoryOnly() {
         // A new object is a new panel boot: the stop is gone. This is the
         // documented recovery path ("restart the process or the container"),

@@ -31,9 +31,10 @@ import java.time.Instant;
 /// the only one: there is no "force release" endpoint, and while the cooldown
 /// runs nobody can lift the stop, developer or not.
 ///
-/// The class only knows *when* the stop was engaged; what it does to running
-/// work is [org.jackhuang.hmcl.web.developer.DeveloperApiServlet]'s engage
-/// sequence (terminals first, then every instance's process tree).
+/// The class knows *when* the stop was engaged and runs the cleanup hooks
+/// registered at server assembly on the first engage. After they finish,
+/// [org.jackhuang.hmcl.web.developer.DeveloperApiServlet]'s engage sequence
+/// closes terminals and kills dsh processes.
 @NotNullByDefault
 public final class EmergencyStop {
 
@@ -42,6 +43,8 @@ public final class EmergencyStop {
     public static final Duration COOLDOWN = Duration.ofHours(1);
 
     private final Object lock = new Object();
+    private final java.util.concurrent.CopyOnWriteArrayList<Runnable> engageHooks =
+            new java.util.concurrent.CopyOnWriteArrayList<>();
     private @Nullable Instant engagedAt;
     private @Nullable String actor;
     private @Nullable String reason;
@@ -108,7 +111,23 @@ public final class EmergencyStop {
             this.engagedAt = now;
             this.actor = actor;
             this.reason = reason;
-            return true;
+        }
+        for (Runnable hook : engageHooks) {
+            try {
+                hook.run();
+            } catch (RuntimeException e) {
+                org.jackhuang.hmcl.util.logging.Logger.LOG.warning(
+                        "Emergency-stop cleanup hook failed", e);
+            }
+        }
+        return true;
+    }
+
+    /// Registers a cleanup action run once, on the transition into engaged.
+    /// Hooks run after `isEngaged()` is already true so new work stays refused.
+    public void onEngage(Runnable hook) {
+        if (hook != null) {
+            engageHooks.add(hook);
         }
     }
 

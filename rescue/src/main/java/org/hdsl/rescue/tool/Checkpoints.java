@@ -9,11 +9,13 @@
  */
 package org.hdsl.rescue.tool;
 
+import org.hdsl.rescue.core.PermissionGate;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.time.Instant;
@@ -104,18 +106,34 @@ public final class Checkpoints {
         }
         Path dir = workspace.resolve(DIR);
         Path backup = dir.resolve(backupName);
-        if (!Files.isRegularFile(backup)) {
+        if (Files.isSymbolicLink(backup) || !Files.isRegularFile(backup, LinkOption.NOFOLLOW_LINKS)) {
             throw new IOException("checkpoint not found: " + backupName);
         }
         String original = readOriginalPath(dir, backupName);
         if (original == null || original.isBlank()) {
             throw new IOException("checkpoint has no recorded original path (created by an older build)");
         }
-        Path target = workspace.toAbsolutePath().normalize().resolve(original).normalize();
-        if (!target.startsWith(workspace.toAbsolutePath().normalize())) {
-            throw new IOException("checkpoint original path escapes the workspace");
+        Path ws = workspace.toAbsolutePath().normalize();
+        Path target = ws.resolve(original).normalize();
+        if (!target.startsWith(ws) || PermissionGate.secretMarker(target.toString()) != null
+                || Files.isSymbolicLink(target)) {
+            throw new IOException("checkpoint original path is unsafe or outside the workspace");
         }
-        backup(workspace, target);
+        Path wsReal = ws.toRealPath();
+        Path ancestor = target.getParent();
+        while (ancestor != null && !Files.exists(ancestor)) {
+            ancestor = ancestor.getParent();
+        }
+        if (ancestor == null || !ancestor.toRealPath().startsWith(wsReal)) {
+            throw new IOException("checkpoint original path resolves outside the workspace");
+        }
+        if (Files.exists(target)) {
+            Path real = target.toRealPath();
+            if (!real.startsWith(wsReal) || PermissionGate.secretMarker(real.toString()) != null) {
+                throw new IOException("checkpoint original path resolves to an unsafe target");
+            }
+        }
+        backup(ws, target);
         if (target.getParent() != null) {
             Files.createDirectories(target.getParent());
         }
@@ -126,7 +144,7 @@ public final class Checkpoints {
     private static @Nullable String readOriginalPath(Path dir, String backupName) {
         try {
             Path meta = dir.resolve(backupName + ".orig");
-            return Files.isRegularFile(meta)
+            return !Files.isSymbolicLink(meta) && Files.isRegularFile(meta, LinkOption.NOFOLLOW_LINKS)
                     ? Files.readString(meta, java.nio.charset.StandardCharsets.UTF_8).trim() : null;
         } catch (IOException e) {
             return null;

@@ -39,6 +39,8 @@ import java.util.zip.ZipOutputStream;
 public final class ArchiveTool implements Tool {
 
     private static final long MAX_ENTRY_BYTES = 1024L * 1024L * 1024L; // 单条目 1 GiB 防爆
+    private static final long MAX_TOTAL_BYTES = 4L * 1024L * 1024L * 1024L;
+    private static final int MAX_ENTRIES = 50_000;
 
     @Override
     public String name() {
@@ -100,6 +102,7 @@ public final class ArchiveTool implements Tool {
                 throw new ToolException("归档不存在或不可读: " + archiveRaw);
             }
             Files.createDirectories(dest);
+            Path realDest = dest.toRealPath();
             String prefix = ToolSupport.str(args, "entries"); // 可选：逗号分隔前缀过滤
             int[] count = {0};
             long[] bytesWritten = {0};
@@ -112,16 +115,33 @@ public final class ArchiveTool implements Tool {
                     }
                     if (!match) return;
                 }
-                Path target = safeTarget(dest, name);
+                if (size > MAX_ENTRY_BYTES) {
+                    throw new ToolException("归档条目超过 1 GiB 上限: " + name);
+                }
+                Path target = safeTarget(realDest, name);
                 if (dir) {
                     Files.createDirectories(target);
                     return;
                 }
-                Files.createDirectories(target.getParent());
-                try (OutputStream out = Files.newOutputStream(target)) {
-                    long copied = in.transferTo(out);
-                    bytesWritten[0] += copied;
+                if (count[0] >= MAX_ENTRIES) {
+                    throw new ToolException("归档文件数超过 " + MAX_ENTRIES + " 上限");
                 }
+                Files.createDirectories(target.getParent());
+                long entryWritten = 0;
+                try (OutputStream out = Files.newOutputStream(target)) {
+                    byte[] buf = new byte[65536];
+                    int n;
+                    while ((n = in.read(buf)) >= 0) {
+                        if (n == 0) continue;
+                        entryWritten += n;
+                        if (entryWritten > MAX_ENTRY_BYTES
+                                || bytesWritten[0] + entryWritten > MAX_TOTAL_BYTES) {
+                            throw new ToolException("归档解压体积超过安全上限（单条目 1 GiB / 总计 4 GiB）");
+                        }
+                        out.write(buf, 0, n);
+                    }
+                }
+                bytesWritten[0] += entryWritten;
                 count[0]++;
             });
             return "extracted " + count[0] + " files (" + bytesWritten[0] + " bytes) to " + dest + "（归档内全部路径已校验无越界）";
@@ -299,8 +319,19 @@ public final class ArchiveTool implements Tool {
         }
         Path realRoot = dest.toAbsolutePath().normalize();
         Path target = realRoot.resolve(clean).normalize();
-        if (!target.startsWith(realRoot)) {
+        if (!target.startsWith(realRoot) || Files.isSymbolicLink(target)) {
             throw new ToolException("拒绝归档路径穿越（Zip Slip）条目: " + entryName);
+        }
+        Path ancestor = target.getParent();
+        while (ancestor != null && !Files.exists(ancestor)) {
+            ancestor = ancestor.getParent();
+        }
+        try {
+            if (ancestor == null || !ancestor.toRealPath().startsWith(realRoot)) {
+                throw new ToolException("拒绝通过符号链接目录越界解压: " + entryName);
+            }
+        } catch (java.io.IOException e) {
+            throw new ToolException("无法校验解压目标路径: " + entryName);
         }
         return target;
     }
@@ -337,6 +368,9 @@ public final class ArchiveTool implements Tool {
                     if (allZero) break;
                     long size = parseOctal(header, 124, 12);
                     byte type = header[156];
+                    if (size < 0 || size > MAX_ENTRY_BYTES) {
+                        throw new ToolException("归档条目大小非法或超过 1 GiB 上限: " + name);
+                    }
                     String entryName = tarString(header, 0, 100);
                     String prefix = tarString(header, 345, 155);
                     if (!prefix.isEmpty()) entryName = prefix + "/" + entryName;

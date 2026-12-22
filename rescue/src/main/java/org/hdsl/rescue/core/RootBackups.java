@@ -132,12 +132,12 @@ public final class RootBackups {
 
     private static @Nullable Entry readEntry(Path dir, String name) {
         Path file = dir.resolve(name);
-        if (!Files.isRegularFile(file)) {
+        if (Files.isSymbolicLink(file) || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
             return null;
         }
         try {
             Path metaFile = dir.resolve(name + ".meta");
-            if (!Files.isRegularFile(metaFile)) {
+            if (Files.isSymbolicLink(metaFile) || !Files.isRegularFile(metaFile, LinkOption.NOFOLLOW_LINKS)) {
                 return null;
             }
             JsonObject meta = JsonParser.parseString(Files.readString(metaFile, StandardCharsets.UTF_8))
@@ -163,7 +163,7 @@ public final class RootBackups {
             throw new IOException("invalid backup name: " + backupName);
         }
         Path file = workspace.resolve(DIR).resolve(backupName);
-        if (!Files.isRegularFile(file)) {
+        if (Files.isSymbolicLink(file) || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
             throw new IOException("backup not found: " + backupName);
         }
         return Files.readAllBytes(file);

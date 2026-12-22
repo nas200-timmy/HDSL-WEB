@@ -4015,6 +4015,11 @@ public final class RescueService {
     /// directly, it requires the session to hold an active developer elevation
     /// (not merely an open login).
     public void restoreCheckpoint(@Nullable String sessionId, String backupName) throws IOException {
+        restoreCheckpoint(sessionId, backupName, false);
+    }
+
+    public void restoreCheckpoint(@Nullable String sessionId, String backupName,
+                                  boolean browserElevated) throws IOException {
         if (!isRunning()) {
             throw new IllegalStateException("rescue_not_running: 请先启动应急 Agent 再执行回滚");
         }
@@ -4023,16 +4028,16 @@ public final class RescueService {
             openSession(sessionId);
             session = sessions.get(sessionId);
         }
-        // Any live session holding developer elevation may trigger a restore:
-        // the management page elevates a dedicated session that need not be
-        // the first session in the list.
-        boolean elevated = (session != null && !session.activeScopes().isEmpty())
-                || sessions.values().stream().anyMatch(s -> !s.activeScopes().isEmpty());
-        if (!elevated) {
+        // Only the browser's own elevation window or this session's manage
+        // scope authorizes an overwrite. A partial read-only scope, or an
+        // unrelated session that happens to be elevated, must not unlock it.
+        boolean sessionManage = session != null && session.activeScopes().contains("instances:manage");
+        if (!browserElevated && !sessionManage) {
             throw new IllegalStateException(
                     "developer_elevation_required: 回滚会直接覆盖工作区文件，请先输入开发者密码解锁实例管理权限");
         }
-        Checkpoints.restore(workspace, backupName);
+        Path root = session != null && session.workspace != null ? session.workspace : workspace;
+        Checkpoints.restore(root, backupName);
     }
 
     /// Keeps the in-memory session cache bounded: idle sessions stay on disk and

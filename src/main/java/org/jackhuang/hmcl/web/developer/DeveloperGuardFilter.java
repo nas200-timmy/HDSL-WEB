@@ -197,19 +197,19 @@ public final class DeveloperGuardFilter implements Filter {
         if (DeveloperGuardScope.alwaysAllowed(path)) {
             return false;
         }
-        if (path.startsWith("/i/") || isRescuePage(path)) {
-            // The rescue agent's page is the same browser surface as
-            // `/i/<id>/`, so even the basic PROXY scope gates it behind the
-            // developer password.
+        if (path.startsWith("/i/") || isRescuePage(path) || isPiPage(path)) {
+            // The rescue agent and the native Pi desktop page are the same
+            // browser surface as `/i/<id>/`, so even the basic PROXY scope
+            // gates them behind the developer password.
             return scope.coversProxy();
         }
         if (!path.startsWith("/api/")) {
             return false;
         }
-        // The rescue agent holds host-level shell/file tools; every guard scope
-        // (including PROXY) must lock its whole API, not only writes. At ALL
-        // scope this is already covered by the branch below.
-        if (isRescueApi(path)) {
+        // Both surfaces drive an agent that can run shell commands and write
+        // files; PROXY and above must lock their whole API, not only the panel
+        // instance lifecycle routes.
+        if (isRescueApi(path) || isPiNativeApi(path)) {
             return scope.coversProxy();
         }
         if (scope.coversAllApi()) {
@@ -225,9 +225,17 @@ public final class DeveloperGuardFilter implements Filter {
         return path.equals("/rescue") || path.startsWith("/rescue/");
     }
 
+    private static boolean isPiPage(String path) {
+        return path.equals("/pi") || path.startsWith("/pi/");
+    }
+
     /// Every `/api/rescue*` request, including reads and the SSE stream.
     private static boolean isRescueApi(String path) {
         return path.equals("/api/rescue") || path.startsWith("/api/rescue/");
+    }
+
+    private static boolean isPiNativeApi(String path) {
+        return path.equals("/api/pi-native") || path.startsWith("/api/pi-native/");
     }
 
     /// Whether the emergency stop refuses this request.
@@ -237,7 +245,7 @@ public final class DeveloperGuardFilter implements Filter {
     /// developer routes stay open — the status has to be readable, and the
     /// release button has to reach the server.
     static boolean blockedByEmergency(String path, String method) {
-        if (path.startsWith("/i/") || isRescuePage(path)) {
+        if (path.startsWith("/i/") || isRescuePage(path) || isPiPage(path)) {
             return true;
         }
         if (!path.startsWith("/api/")) {
@@ -261,7 +269,7 @@ public final class DeveloperGuardFilter implements Filter {
     private void refuse(HttpServletResponse response, boolean navigation, String path,
                         int status, String code, String zh, String en, boolean elevationRequired)
             throws IOException {
-        if (navigation && (path.startsWith("/i/") || isRescuePage(path))) {
+        if (navigation && (path.startsWith("/i/") || isRescuePage(path) || isPiPage(path))) {
             response.setStatus(status);
             response.setContentType("text/html; charset=utf-8");
             response.setHeader("Cache-Control", "no-store");

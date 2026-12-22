@@ -177,6 +177,7 @@ public final class PiNativeManager implements AutoCloseable {
     /// Attaches a WebSocket viewer to the desktop Agent Host, starting it on
     /// first use.
     public PiHostProcess.Viewer attachHost(String instanceId) {
+        requireNotEmergency();
         if (!"desktop".equals(frontend())) {
             throw new PiNativeException(HttpServletResponse.SC_CONFLICT,
                     "this Pi brand is switched to the legacy frontend");
@@ -197,6 +198,7 @@ public final class PiNativeManager implements AutoCloseable {
     }
 
     public void sendHost(String instanceId, String json) {
+        requireNotEmergency();
         Managed state = managed.get(instanceId);
         PiHostProcess process = state == null ? null : state.host;
         if (process == null || !process.isAlive()) {
@@ -633,13 +635,19 @@ public final class PiNativeManager implements AutoCloseable {
         return body;
     }
 
-    @Override
-    public void close() {
-        reaper.shutdownNow();
+    /// Stops every Pi process while keeping the manager usable for a later
+    /// start (used by the emergency stop, unlike [close]).
+    public void stopAll() {
         for (String id : new ArrayList<>(managed.keySet())) {
             stop(id);
         }
         managed.clear();
+    }
+
+    @Override
+    public void close() {
+        reaper.shutdownNow();
+        stopAll();
     }
 
     private PiRpcProcess ensure(String instanceId) {
@@ -793,10 +801,7 @@ public final class PiNativeManager implements AutoCloseable {
             throw new PiNativeException(HttpServletResponse.SC_FORBIDDEN,
                     "this instance is disabled by the single-instance policy");
         }
-        if (emergency != null && emergency.isEngaged()) {
-            throw new PiNativeException(HttpServletResponse.SC_CONFLICT,
-                    "the emergency stop is engaged");
-        }
+        requireNotEmergency();
         Path root = dataDir.resolve("brands").resolve(BRAND);
         Path packageDir = BrandInstaller.packageDir(Brand.PI_WEB, root, instance.version());
         if (packageDir == null) {
@@ -813,6 +818,13 @@ public final class PiNativeManager implements AutoCloseable {
         Path workspaceRoot = instances.workspaceDirectory(instance);
         return new Resolved(instance, home, workspaceOf(home, workspaceRoot),
                 workspaceRoot, packageDir, cli);
+    }
+
+    private void requireNotEmergency() {
+        if (emergency != null && emergency.isEngaged()) {
+            throw new PiNativeException(HttpServletResponse.SC_CONFLICT,
+                    "the emergency stop is engaged");
+        }
     }
 
     private static Path workspaceOf(Path home, Path root) {

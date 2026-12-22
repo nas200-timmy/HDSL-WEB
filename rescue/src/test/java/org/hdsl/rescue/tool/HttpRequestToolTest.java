@@ -207,6 +207,44 @@ class HttpRequestToolTest {
     }
 
     @Test
+    void crossOriginRedirectNeverLeaksPanelTokenOrCallerAuthorization() throws Exception {
+        AtomicReference<String> seenAuth = new AtomicReference<>("unset");
+        HttpServer target = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        target.createContext("/landing", exchange -> {
+            seenAuth.set(exchange.getRequestHeaders().getFirst("Authorization"));
+            byte[] body = "ok".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        target.start();
+
+        HttpServer panel = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        panel.createContext("/api/start", exchange -> {
+            String location = "http://127.0.0.1:" + target.getAddress().getPort() + "/landing";
+            exchange.getResponseHeaders().add("Location", location);
+            exchange.sendResponseHeaders(302, -1);
+            exchange.close();
+        });
+        panel.start();
+        try {
+            String base = "http://127.0.0.1:" + panel.getAddress().getPort();
+            DefaultToolContext ctx = new DefaultToolContext(workspace, () -> false);
+            ctx.setPanelApi(base, () -> "panel-secret-token-abcdef");
+            JsonObject out = JsonParser.parseString(new HttpRequestTool().execute(
+                    args("method", "GET", "url", base + "/api/start", "followRedirects", "true"), ctx))
+                    .getAsJsonObject();
+            assertEquals(200, out.get("status").getAsInt());
+            assertEquals(null, seenAuth.get(), "cross-origin redirect must not receive the panel token");
+            assertFalse(out.getAsJsonObject("meta").get("panelTokenAttached").getAsBoolean()
+                    && "Bearer panel-secret-token-abcdef".equals(seenAuth.get()));
+        } finally {
+            panel.stop(0);
+            target.stop(0);
+        }
+    }
+
+    @Test
     void panelBaseMatchingRequiresExactSchemeHostPortAndPathPrefix() {
         URI base = URI.create("https://127.0.0.1:3080/panel");
         assertTrue(HttpRequestTool.isSameOriginAndBase(URI.create("https://127.0.0.1:3080/panel/api/x"), base));

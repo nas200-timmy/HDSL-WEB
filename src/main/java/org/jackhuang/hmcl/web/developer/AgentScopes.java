@@ -152,6 +152,11 @@ public final class AgentScopes {
         if (route.equals("/api/rescue") || route.startsWith("/api/rescue/")) {
             return true;
         }
+        // Pi native UI drives an interactive coding agent (and legacy GET
+        // bootstrap/events start its process). Browser sessions only.
+        if (route.equals("/api/pi-native") || route.startsWith("/api/pi-native/")) {
+            return true;
+        }
         // Settings are an operator decision; an agent may run jobs, not change
         // the unattended failure policy behind the operator's back.
         if (route.startsWith("/api/transcode/settings")
