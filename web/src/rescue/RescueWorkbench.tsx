@@ -2099,11 +2099,16 @@ export function RescueWorkbench() {
                 </div>
                 <div className="studio-secondary-foot rescue-side-foot">
                   <button
-                    className={`rw-tag ${status?.running ? "on" : ""}`}
+                    className={`rw-auth-card ${status?.running ? "on" : ""}`}
                     title="点击管理授权（开发者密码＝全部权限，agent 密码/授权票＝部分面板 API 权限）"
                     onClick={() => (currentRef.current ? openAuthModal() : openSettings("settings"))}
                   >
-                    {status?.running ? "运行中" : "已停止"} · {authBadge}
+                    <span className={`rw-dot ${status?.running ? "on" : ""}`} />
+                    <span className="rw-auth-card-text">
+                      <b>{status?.running ? "运行中" : "已停止"}</b>
+                      <span>{authBadge}</span>
+                    </span>
+                    <span className="rw-auth-card-arrow">›</span>
                   </button>
                   <button className="chat-foot-btn ripple-host" onClick={() => openSettings("settings")}>
                     <SettingsIcon size={15} /> 设置与授权
@@ -2521,6 +2526,7 @@ export function RescueWorkbench() {
                   <div className="rw-slash-foot">↑↓ 切换 · Enter 选择 · Esc 关闭</div>
                 </div>
               )}
+              <div className={`rescue-composer-box${dragOver ? " is-dragging" : ""}`}>
               <textarea
                 ref={inputRef}
                 className="studio-composer-input rescue-composer-input"
@@ -2704,6 +2710,7 @@ export function RescueWorkbench() {
                     </button>
                   )}
                 </div>
+              </div>
               </div>
               {error && (
                 <div className="rw-error">
@@ -3272,164 +3279,176 @@ export function RescueWorkbench() {
         </div>
       </RwModal>
 
-      <RwModal open={elevateOpen} title="应急 Agent 授权" onClose={() => setElevateOpen(false)} wide>
-        <div className="rw-form" style={{ gap: 14 }}>
-          <div className="rw-empty-small" style={{ padding: 0 }}>
-            授权只对当前会话有效，最长 30 分钟，到期自动失效。密码只发给面板校验，不会出现在对话里，模型也看不到。
-          </div>
-          <div className="rw-empty-small" style={{ padding: 0, lineHeight: 1.8 }}>
-            <b>实例管理</b>：{auth?.developerElevated
-              ? `已开启，剩余 ${remainingMinutes(auth.developerUntil)} 分钟`
-              : "未开启（Agent 不能启停实例、安装软件或改系统文件）"}
-            <br />
-            <b>面板 API</b>：{auth?.panelToken?.configured
-              ? `已开启（${scopeSummary(auth.panelToken.scopes)}），剩余 ${remainingMinutes(auth.panelToken.expiresAt)} 分钟`
-              : "未开启（Agent 不能调用面板接口）"}
-            {auth?.panelApiBase ? (
-              <>
-                <br />
-                面板 API 地址：<span className="rw-mono">{auth.panelApiBase}</span>
-                （Agent 只会对这个地址自动带上授权，不会发给其它网站）
-              </>
-            ) : null}
-          </div>
-          <hr />
-
-          <div>
-            <div style={{ fontWeight: 600, marginBottom: 4 }}>① 开发者密码：开启全部权限（30 分钟）</div>
-            <div className="rw-empty-small" style={{ padding: 0, marginBottom: 8 }}>
-              输入开发者密码后，应急 Agent 可以：启动 / 停止 / 重启 / 修复实例、安装或卸载系统软件包、
-              读写系统文件，并通过面板 API 调用全部功能。面板本身也会同时提权 30 分钟（和设置页里提权一样）。
-              危险操作仍会先问你；面板进程、证书、密码等硬性安全限制始终生效。
+      <RwModal open={elevateOpen} title="应急 Agent 授权" onClose={() => setElevateOpen(false)} wide className="rw-modal-auth">
+        <div className="rw-auth-dialog">
+          <div className="rw-auth-banner">
+            <div className="rw-auth-banner-text">
+              授权只对当前会话有效，最长 30 分钟到期自动失效。密码仅发给面板校验，不会出现在对话里，模型也看不到。
             </div>
-            <input
-              className="input"
-              type="password"
-              autoFocus
-              placeholder="开发者密码"
-              value={elevatePassword}
-              onChange={(e) => setElevatePassword(e.target.value)}
-              onKeyDown={(e) => { if (e.key === "Enter") void doElevate(); }}
-            />
-            {elevateError && <div className="rw-form-warn" style={{ color: "var(--monet-error)" }}>{elevateError}</div>}
-            <div className="rw-form-actions">
+            <div className="rw-auth-status-grid">
+              <div className={`rw-auth-status-pill ${auth?.developerElevated ? "ok" : ""}`}>
+                <span className="rw-auth-status-title">实例与系统权限</span>
+                <b>{auth?.developerElevated
+                  ? `已开启 · 剩 ${remainingMinutes(auth.developerUntil)} 分钟`
+                  : "未开启"}</b>
+                <small>启停/修复实例、系统软件与文件</small>
+              </div>
+              <div className={`rw-auth-status-pill ${auth?.panelToken?.configured ? "ok" : ""}`}>
+                <span className="rw-auth-status-title">面板 API 权限</span>
+                <b>{auth?.panelToken?.configured ? "已开启" : "未开启"}</b>
+                {auth?.panelToken?.configured && (
+                  <small>{scopeSummary(auth.panelToken.scopes)} · 剩 {remainingMinutes(auth.panelToken.expiresAt)} 分</small>
+                )}
+              </div>
+            </div>
+            {auth?.panelApiBase && (
+              <div className="rw-auth-api-base">
+                <span className="rw-mono">{auth.panelApiBase}</span>
+                <span>（授权只发给此回环地址，不会发给外部网站）</span>
+              </div>
+            )}
+          </div>
+
+          <section className="rw-auth-card-block">
+            <div className="rw-auth-block-head">
+              <span className="rw-auth-step">1</span>
+              <div>
+                <h4>开发者密码：一键开启全部权限</h4>
+                <p>开启后 Agent 可启停/修复实例、安装软件包、读写系统文件及调用全部面板接口（有效期 30 分钟）。危险操作仍需你确认，硬阻断规则始终生效。</p>
+              </div>
+            </div>
+            <div className="rw-auth-inline-row">
+              <input
+                className="input"
+                type="password"
+                autoFocus
+                placeholder="输入开发者密码"
+                value={elevatePassword}
+                onChange={(e) => setElevatePassword(e.target.value)}
+                onKeyDown={(e) => { if (e.key === "Enter") void doElevate(); }}
+              />
               <button
-                className="btn btn-raised"
+                className="btn btn-raised rw-auth-submit"
                 disabled={!elevatePassword || elevateBusy}
                 onClick={() => void doElevate()}
               >
                 {elevateBusy ? "验证中…" : "验证并开启全部权限"}
               </button>
             </div>
+            {elevateError && <div className="rw-form-warn" style={{ color: "var(--monet-error)" }}>{elevateError}</div>}
             {agentAuthMsg && (
-              <div className="rw-form-warn" style={{ color: agentAuthMsg.ok ? "var(--monet-primary)" : "var(--monet-error)" }}>
-                {agentAuthMsg.text}
-              </div>
+              <div className={`rw-auth-msg ${agentAuthMsg.ok ? "ok" : "err"}`}>{agentAuthMsg.text}</div>
             )}
-          </div>
-          <hr />
+          </section>
 
-          <div>
-            <div style={{ fontWeight: 600, marginBottom: 4 }}>② agent 密码：只开放部分面板 API 权限</div>
-            <div className="rw-empty-small" style={{ padding: 0, marginBottom: 8 }}>
-              不想交出开发者密码时用这个。输入面板里设置的 agent 密码，再勾选这次要开放给 Agent 的能力
-              （只能勾选面板「设置 → 开发者模式 → agent 访问」里允许授予的范围）。
-              Agent 只能通过面板 API 做勾选的事，不能改系统文件，也不能直接启停实例。
+          <section className="rw-auth-card-block">
+            <div className="rw-auth-block-head">
+              <span className="rw-auth-step">2</span>
+              <div>
+                <h4>agent 密码：按需勾选面板 API 权限</h4>
+                <p>不想交出开发者密码时使用。输入面板里设置的 agent 密码并勾选开放的能力（仅限面板「设置 → 开发者模式 → agent 访问」允许的范围）。</p>
+              </div>
             </div>
-            <div className="rw-empty-small" style={{ padding: 0, marginBottom: 8 }}>
-              使用前提：①「设置 → 开发者模式」里的开发者守卫开着「实例」或「全部」档；
-              ② 本会话已先在上面输入过开发者密码（人类提权窗口内）；
-              ③ 面板里已设置 agent 密码。
+            <div className="rw-auth-prereq">
+              前提：开发者守卫开启「实例/全部」档 · 本会话已先输入开发者密码（提权窗口内） · 已设置 agent 密码
             </div>
             {agentPwStatus && !agentPwStatus.applicable && (
-              <div className="rw-form-warn">
-                当前面板的开发者守卫档位不是「实例 / 全部」，agent 密码不能使用（与面板里其它 agent 相同）。
-              </div>
+              <div className="rw-auth-msg err">当前面板的开发者守卫档位不是「实例 / 全部」，agent 密码不能使用。</div>
             )}
             {agentPwStatus && agentPwStatus.applicable && !agentPwStatus.set && (
-              <div className="rw-form-warn">
-                还没设置 agent 密码：请先到面板「设置 → 开发者模式 → agent 访问」里设置密码并勾选它最多能给的权限。
+              <div className="rw-auth-msg err">
+                还没设置 agent 密码：请先到「设置 → 开发者模式 → agent 访问」设置密码并勾选可授予权限。
               </div>
             )}
             {agentPwStatus?.set && agentPwStatus.applicable && (
               <>
-                <input
-                  className="input"
-                  type="password"
-                  placeholder="agent 密码"
-                  value={agentPassword}
-                  onChange={(e) => setAgentPassword(e.target.value)}
-                  onKeyDown={(e) => { if (e.key === "Enter") void doAgentAuth(); }}
-                />
-                <div style={{ display: "flex", flexWrap: "wrap", gap: "6px 14px", margin: "8px 0" }}>
-                  {agentPwStatus.scopes.map((scope) => (
-                    <label
-                      key={scope}
-                      title={AGENT_SCOPE_HINT[scope] ?? scope}
-                      style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 12 }}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={agentScopes.includes(scope)}
-                        onChange={(e) => {
-                          setAgentScopes((prev) => e.target.checked
-                            ? [...prev, scope]
-                            : prev.filter((s) => s !== scope));
-                        }}
-                      />
-                      {AGENT_SCOPE_LABEL[scope] ?? scope}
-                      <span className="rw-mono" style={{ opacity: 0.6 }}>{scope}</span>
-                    </label>
-                  ))}
-                </div>
-                <div className="rw-form-actions">
+                <div className="rw-auth-inline-row">
+                  <input
+                    className="input"
+                    type="password"
+                    placeholder="输入 agent 密码"
+                    value={agentPassword}
+                    onChange={(e) => setAgentPassword(e.target.value)}
+                    onKeyDown={(e) => { if (e.key === "Enter") void doAgentAuth(); }}
+                  />
                   <button
-                    className="btn btn-raised"
+                    className="btn btn-raised rw-auth-submit"
                     disabled={!agentPassword || agentScopes.length === 0 || agentAuthBusy}
                     onClick={() => void doAgentAuth()}
                   >
                     {agentAuthBusy ? "验证中…" : "验证并开启所选权限"}
                   </button>
                 </div>
+                <div className="rw-auth-scope-head">
+                  <span>选择开放范围（已选 {agentScopes.length} 项）</span>
+                  <span className="rw-auth-scope-actions">
+                    <button type="button" onClick={() => setAgentScopes(agentPwStatus.scopes)}>全选</button>
+                    <button type="button" onClick={() => setAgentScopes([])}>清空</button>
+                  </span>
+                </div>
+                <div className="rw-auth-scopes">
+                  {agentPwStatus.scopes.map((scope) => {
+                    const checked = agentScopes.includes(scope);
+                    return (
+                      <label
+                        key={scope}
+                        className={`rw-auth-scope-item${checked ? " checked" : ""}`}
+                        title={AGENT_SCOPE_HINT[scope] ?? scope}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={(e) => {
+                            setAgentScopes((prev) => e.target.checked
+                              ? [...prev, scope]
+                              : prev.filter((s) => s !== scope));
+                          }}
+                        />
+                        <span className="rw-auth-scope-name">{AGENT_SCOPE_LABEL[scope] ?? scope}</span>
+                        <span className="rw-auth-scope-key">{scope}</span>
+                      </label>
+                    );
+                  })}
+                </div>
               </>
             )}
             {panelTokenMsg && (
-              <div className="rw-form-warn" style={{ color: panelTokenMsg.ok ? "var(--monet-primary)" : "var(--monet-error)" }}>
-                {panelTokenMsg.text}
-              </div>
+              <div className={`rw-auth-msg ${panelTokenMsg.ok ? "ok" : "err"}`}>{panelTokenMsg.text}</div>
             )}
 
-            <div style={{ marginTop: 12, marginBottom: 4 }}>或者直接贴一张面板里生成过的授权票：</div>
-            <div className="rw-empty-small" style={{ padding: 0, marginBottom: 6 }}>
-              「设置 → 开发者模式 → agent 访问」里生成的整段说明，或者只有 token 本身都可以。
-            </div>
-            <textarea
-              className="input"
-              rows={2}
-              placeholder="粘贴整段说明，或 Authorization: Bearer <token>"
-              value={panelTokenText}
-              onChange={(e) => setPanelTokenText(e.target.value)}
-            />
-            <div className="rw-form-actions">
-              <button
-                className="btn btn-outline"
-                disabled={!panelTokenText.trim() || panelTokenBusy}
-                onClick={() => void doSetPanelToken()}
-              >
-                {panelTokenBusy ? "验证中…" : "使用这张票"}
-              </button>
-            </div>
-          </div>
-          <hr />
-          <div className="rw-form-actions">
+            <details className="rw-auth-ticket">
+              <summary>或者直接粘贴面板生成过的授权票</summary>
+              <div className="rw-empty-small" style={{ padding: "6px 0" }}>
+                粘贴「设置 → 开发者模式 → agent 访问」里生成的整段说明，或只有 token 本身（含 Authorization: Bearer）均可。
+              </div>
+              <textarea
+                className="input rw-auth-ticket-input"
+                rows={3}
+                placeholder="粘贴整段授权说明，或 Authorization: Bearer <token>"
+                value={panelTokenText}
+                onChange={(e) => setPanelTokenText(e.target.value)}
+              />
+              <div className="rw-form-actions" style={{ marginTop: 8 }}>
+                <button
+                  className="btn btn-outline"
+                  disabled={!panelTokenText.trim() || panelTokenBusy}
+                  onClick={() => void doSetPanelToken()}
+                >
+                  {panelTokenBusy ? "验证中…" : "使用这张票"}
+                </button>
+              </div>
+            </details>
+          </section>
+
+          <div className="rw-auth-footer">
             <button
-              className="btn btn-text"
+              className="btn btn-text rw-auth-revoke"
               disabled={!current || revokeBusy}
               onClick={() => void doRevokeAuth()}
             >
               {revokeBusy ? "撤销中…" : "撤销本会话全部授权"}
             </button>
-            <button className="btn btn-raised" onClick={() => setElevateOpen(false)}>关闭</button>
+            <button className="btn btn-raised" onClick={() => setElevateOpen(false)}>完成</button>
           </div>
         </div>
       </RwModal>
@@ -3450,18 +3469,20 @@ function RwModal({
   title,
   onClose,
   wide,
+  className,
   children,
 }: {
   open: boolean;
   title: string;
   onClose: () => void;
   wide?: boolean;
+  className?: string;
   children: React.ReactNode;
 }) {
   if (!open) return null;
   return (
     <div className="rw-modal-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className={`rw-modal${wide ? " wide" : ""}`} role="dialog" aria-modal="true">
+      <div className={`rw-modal${wide ? " wide" : ""}${className ? " " + className : ""}`} role="dialog" aria-modal="true">
         <div className="rw-modal-head">
           <span>{title}</span>
           <button className="rw-icon-btn" onClick={onClose}><CloseIcon size={16} /></button>
