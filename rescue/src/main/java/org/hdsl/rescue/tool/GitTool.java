@@ -99,7 +99,14 @@ public final class GitTool implements Tool {
     public String description() {
         return "Git operations: prefers the system `git` executable when it is installed and runnable, and falls "
                 + "back to the panel's built-in pure-Java JGit when there is none (trimmed container / BusyBox). "
-                + "Every result ends with the backend that served it; action=which reports both. "
+                + "You can FORCE the built-in pure-Java engine on ANY call by passing backend=\"jgit\" (or backend=\"system\" "
+                + "to force system git and fail instead of falling back): with backend=\"jgit\" you can init/clone/add/commit/"
+                + "log/diff/branch/checkout/push entirely in-process in pure Java — NO git binary required, ideal for "
+                + "committing or pushing in minimal containers, busybox, or Windows machines without git installed, or when "
+                + "you want to guarantee JGit is used. Examples: Git(action=\"commit\", message=\"...\", backend=\"jgit\"), "
+                + "Git(action=\"push\", backend=\"jgit\"), Git(action=\"clone\", url=\"...\", backend=\"jgit\"). "
+                + "Every result ends with the backend that served it ([backend: JGit ...] or [backend: system git ...]); "
+                + "action=which reports both. "
                 + "Read-only actions: status (branch, HEAD, staged/unstaged/untracked files), diff (staged=false "
                 + "working tree vs index, staged=true index vs HEAD; optional path; stat=true gives per-file +/- "
                 + "line counts instead of the full diff), log (limit, path; oneline=true gives one line per commit "
@@ -133,7 +140,9 @@ public final class GitTool implements Tool {
         props.add("action", ToolSupport.prop("string",
                 "One of: " + String.join(", ", GitPolicy.ACTIONS)));
         props.add("backend", ToolSupport.prop("string",
-                "Which git to run: auto (default — system git if usable, else built-in JGit), system, or jgit"));
+                "Which git to run: auto (default — system git if usable, else built-in JGit); "
+                        + "jgit = FORCE the panel's built-in pure-Java JGit for this call (works without any system git binary, "
+                        + "great for forcing JGit commits/pushes); system = force system git only, error if missing"));
         props.add("path", ToolSupport.prop("string",
                 "Repository directory (or a path inside it) for status/diff/log/show/ls-files/add/commit/branch/"
                         + "checkout/reset/push/rm; for init the directory to create the repository in; for clone "
