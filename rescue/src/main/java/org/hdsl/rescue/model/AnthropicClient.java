@@ -52,7 +52,7 @@ public final class AnthropicClient implements ModelClient {
     private static final Gson GSON = new Gson();
     private static final String API_VERSION = "2023-06-01";
 
-    private final HttpClient http;
+    private final CancellableHttpStream transport;
     private final Duration readTimeout;
 
     public AnthropicClient() {
@@ -62,8 +62,13 @@ public final class AnthropicClient implements ModelClient {
     }
 
     AnthropicClient(HttpClient http, Duration readTimeout) {
-        this.http = http;
+        this.transport = new CancellableHttpStream(http);
         this.readTimeout = readTimeout;
+    }
+
+    @Override
+    public void cancelCurrent() {
+        transport.cancelCurrent();
     }
 
     @Override
@@ -119,21 +124,15 @@ public final class AnthropicClient implements ModelClient {
             request.header("x-api-key", connection.apiKey());
         }
 
-        HttpResponse<InputStream> response = http.send(request.build(),
-                HttpResponse.BodyHandlers.ofInputStream());
-        if (response.statusCode() / 100 != 2) {
-            String detail = readBody(response.body());
-            // A typed failure carries the status and `Retry-After`: Anthropic
-            // uses 429 + `retry-after` for both rate limits and overload.
-            throw new ModelHttpException(response.statusCode(), abbreviate(detail),
-                    ModelHttpException.parseRetryAfter(
-                            response.headers().firstValue("Retry-After").orElse(null)));
-        }
-
-        // Every emitted text/thinking delta is sanitized (control characters,
-        // bidi overrides, zero-width, lone surrogates removed) so nothing
-        // read from a web page can garble the transcript or the terminal.
-        streamBody(response.body(), tools, UntrustedContent.sanitizing(handler));
+        transport.execute(request.build(), (response, responseBody) -> {
+            if (response.statusCode() / 100 != 2) {
+                String detail = readBody(responseBody);
+                throw new ModelHttpException(response.statusCode(), abbreviate(detail),
+                        ModelHttpException.parseRetryAfter(
+                                response.headers().firstValue("Retry-After").orElse(null)));
+            }
+            streamBody(responseBody, tools, UntrustedContent.sanitizing(handler));
+        });
     }
 
     private static boolean lastIsToolResult(JsonArray messageArray) {

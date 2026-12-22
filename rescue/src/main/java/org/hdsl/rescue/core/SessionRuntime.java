@@ -259,6 +259,13 @@ public final class SessionRuntime {
         }
     }
 
+    public synchronized void cancelPendingPlan() {
+        JsonObject answer = new JsonObject();
+        answer.addProperty("approved", false);
+        answer.addProperty("reason", "cancelled");
+        resolvePlan(answer);
+    }
+
     /// Resolves an AskUserQuestion request from a surface.
     public static final class QuestionBroker {
         private final Map<String, CompletableFuture<JsonArray>> pending = new ConcurrentHashMap<>();

@@ -353,7 +353,7 @@ button.rw-tag:disabled { opacity: 0.4; cursor: default; }
   padding-left: 40px;
 }
 
-/* 「再按一次 Esc 停止」：Esc 取消需要连按两次，第一次按下只提示、不打断回合。 */
+/* 旧版本提示胶囊样式，保留类名兼容历史静态页面。 */
 .rw-cancel-hint {
   margin-left: 8px;
   padding: 1px 7px;
@@ -652,6 +652,21 @@ button.rw-tag:disabled { opacity: 0.4; cursor: default; }
   align-items: center;
   gap: 6px;
 }
+
+.rescue-bar-primary,
+.rescue-bar-secondary {
+  display: contents;
+}
+
+.rw-root.rescue-theme .rescue-composer .studio-composer-tools { order: 1; }
+.rw-root.rescue-theme .rescue-composer .rw-mode-wrap { order: 2; }
+.rw-root.rescue-theme .rescue-composer .rescue-model-field { order: 3; }
+.rw-root.rescue-theme .rescue-composer .rescue-thinking-field { order: 4; }
+.rw-root.rescue-theme .rescue-composer .studio-composer-spacer { order: 5; }
+.rw-root.rescue-theme .rescue-composer .context-meter { order: 6; }
+.rw-root.rescue-theme .rescue-composer .rescue-inject-btn { order: 7; }
+.rw-root.rescue-theme .rescue-composer .rescue-stop-btn,
+.rw-root.rescue-theme .rescue-composer .rescue-send-btn { order: 8; }
 
 .rescue-composer .rw-error {
   display: flex;
@@ -1360,6 +1375,162 @@ button.rw-tag:disabled { opacity: 0.4; cursor: default; }
   /* 窄屏头像更小、气泡全宽，提示行缩进跟着收紧到头像 26px + 间距 8px。 */
   .rw-notice-row,
   .rescue-chat-scroll .rescue-working { padding-left: 34px; }
+
+  .rw-root.rescue-theme .rescue-composer {
+    padding: 7px 8px calc(8px + env(safe-area-inset-bottom));
+    gap: 6px;
+  }
+  .rw-root.rescue-theme .rescue-composer .rescue-composer-input {
+    min-height: 44px;
+    max-height: 120px;
+    padding: 8px 10px;
+    border-radius: 6px;
+    font-size: 13.5px;
+    line-height: 1.45;
+    resize: none;
+  }
+  .rw-root.rescue-theme .rescue-composer .studio-composer-row {
+    flex-direction: column;
+    flex-wrap: nowrap;
+    align-items: stretch;
+    gap: 6px;
+  }
+  .rw-root.rescue-theme .rescue-composer .rescue-bar-primary,
+  .rw-root.rescue-theme .rescue-composer .rescue-bar-secondary {
+    display: flex;
+    flex-direction: row;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    min-width: 0;
+  }
+  .rw-root.rescue-theme .rescue-composer .rescue-bar-primary > * {
+    order: 0;
+  }
+  .rw-root.rescue-theme .rescue-composer .studio-composer-tools {
+    flex: 0 0 auto;
+    width: auto;
+    gap: 0;
+  }
+  .rw-root.rescue-theme .rescue-composer .studio-attach-btn {
+    height: 32px;
+    min-height: 32px;
+    padding: 0 8px;
+    border: 1px solid var(--monet-outline-variant);
+    border-radius: 999px;
+    background: var(--monet-surface-container-low);
+    font-size: 11.5px;
+  }
+  .rw-root.rescue-theme .rescue-composer .rw-mode-wrap {
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+  .rw-root.rescue-theme .rescue-composer .rw-mode-btn {
+    height: 32px;
+    max-width: 104px;
+    padding: 0 7px;
+    overflow: hidden;
+    border-radius: 999px;
+    font-size: 11.5px;
+  }
+  .rw-root.rescue-theme .rescue-composer .studio-field.rescue-thinking-field {
+    flex: 0 1 auto;
+    width: auto;
+    min-width: 0;
+    max-width: 96px;
+  }
+  .rw-root.rescue-theme .rescue-composer .chat-thinking-button {
+    height: 32px;
+    min-height: 32px;
+    padding: 2px 6px;
+    font-size: 11px;
+  }
+  .rw-root.rescue-theme .rescue-composer .studio-composer-spacer {
+    display: none;
+  }
+  .rw-root.rescue-theme .rescue-composer .context-meter {
+    flex: 0 0 auto;
+    height: 28px;
+    min-height: 28px;
+    margin-left: auto;
+    padding: 2px 5px 2px 3px;
+  }
+  .rw-root.rescue-theme .rescue-composer .context-meter-text {
+    font-size: 0;
+  }
+  .rw-root.rescue-theme .rescue-composer .context-meter-percent {
+    font-size: 10px;
+  }
+  .rw-root.rescue-theme .rescue-composer .studio-field.rescue-model-field {
+    flex: 1 1 auto;
+    width: auto;
+    min-width: 0;
+    overflow: hidden;
+  }
+  .rw-root.rescue-theme .rescue-composer .rescue-model-field > span:first-child {
+    display: none;
+  }
+  .rw-root.rescue-theme .rescue-composer .rescue-model-field .chat-model-button {
+    width: 100%;
+    max-width: none;
+    min-width: 0;
+    height: 32px;
+    min-height: 32px;
+    padding: 2px 6px;
+    border: 1px solid var(--monet-outline-variant);
+    border-radius: 6px;
+  }
+  .rw-root.rescue-theme .rescue-composer .chat-model-button-provider {
+    display: none;
+  }
+  .rw-root.rescue-theme .rescue-composer .chat-model-button-label {
+    font-size: 11.5px;
+  }
+  .rw-root.rescue-theme .rescue-composer .rescue-inject-btn {
+    flex: 0 0 auto;
+    height: 32px;
+    min-height: 32px;
+    padding: 0 6px;
+    font-size: 12px;
+  }
+  .rw-root.rescue-theme .rescue-composer .rescue-stop-btn {
+    flex: 0 0 auto;
+    width: auto;
+    height: 32px;
+    min-height: 32px;
+    padding: 0 10px;
+    justify-content: center;
+    gap: 5px;
+    border: 1px solid color-mix(in srgb, var(--monet-error) 40%, transparent);
+    border-radius: 6px;
+    background: color-mix(in srgb, var(--monet-error-container) 45%, transparent);
+    color: var(--monet-error);
+    font-size: 12px;
+  }
+  .rw-root.rescue-theme .rescue-composer .rescue-stop-btn:disabled {
+    opacity: 0.65;
+  }
+  .rw-root.rescue-theme .rescue-composer .rescue-send-btn {
+    flex: 0 0 32px;
+    width: 32px;
+    height: 32px;
+    min-height: 32px;
+    padding: 0;
+    justify-content: center;
+    border-radius: 6px;
+  }
+}
+
+@media (max-width: 380px) {
+  .rw-root.rescue-theme .rescue-composer .rescue-attach-label {
+    display: none;
+  }
+  .rw-root.rescue-theme .rescue-composer .studio-attach-btn {
+    width: 32px;
+    padding: 0;
+    justify-content: center;
+  }
 }
 
 /* ---------------------------------------------------------------- attachments */

@@ -524,8 +524,9 @@ export function RescueWorkbench() {
   const [input, setInput] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
-  // 取消需要连按两次 Esc：一次误触不会把正在跑的回合打断。
-  const [cancelArmed, setCancelArmed] = useState(false);
+  const [stopping, setStopping] = useState(false);
+  const stoppingRef = useRef(false);
+  const stopTimerRef = useRef<number | null>(null);
   /// 待审批队列：并行子 Agent 可以同时产生多张审批卡，一次只显示最旧的一张。
   const [approvalQueue, setApprovalQueue] = useState<RescueEvent[]>([]);
   const approval = approvalQueue[0] ?? null;
@@ -655,6 +656,53 @@ export function RescueWorkbench() {
     const started = list.pop();
     return started == null ? undefined : Math.max(0, Date.now() - started);
   }, []);
+
+  const clearStopTimer = useCallback(() => {
+    if (stopTimerRef.current !== null) {
+      window.clearTimeout(stopTimerRef.current);
+      stopTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => () => {
+    if (stopTimerRef.current !== null) window.clearTimeout(stopTimerRef.current);
+  }, []);
+
+  const requestStop = useCallback(() => {
+    const cur = currentRef.current;
+    if (!cur || !cur.running || stoppingRef.current) return;
+    stoppingRef.current = true;
+    setStopping(true);
+    setApprovalQueue([]);
+    setQuestion(null);
+    setPlanRequest(null);
+    const id = cur.id;
+    clearStopTimer();
+    rescueApi.cancel(id).then(() => {
+      if (!stoppingRef.current || stopTimerRef.current !== null) return;
+      stopTimerRef.current = window.setTimeout(() => {
+        stopTimerRef.current = null;
+        rescueApi.openSession(id).then((session) => {
+          stoppingRef.current = false;
+          setStopping(false);
+          if (currentRef.current?.id !== id) return;
+          if (!session.running) {
+            applySessionRef.current?.(session, { keepPanels: true });
+          } else {
+            setError("停止超时：后台仍有任务未结束，可再次点击停止");
+          }
+        }).catch(() => {
+          stoppingRef.current = false;
+          setStopping(false);
+        });
+      }, 6000);
+    }).catch((e) => {
+      clearStopTimer();
+      stoppingRef.current = false;
+      setStopping(false);
+      setError(e instanceof Error ? e.message : "停止失败");
+    });
+  }, [clearStopTimer]);
 
   const handleEvent = useCallback(
     (event: RescueEvent) => {
@@ -939,8 +987,18 @@ export function RescueWorkbench() {
             text: event.summary ?? "上下文已压缩",
           }]);
           break;
+        case "cancel_requested":
+          stoppingRef.current = true;
+          setStopping(true);
+          setApprovalQueue([]);
+          setPlanRequest(null);
+          setQuestion(null);
+          break;
         case "turn_finished":
         case "turn_end":
+          clearStopTimer();
+          stoppingRef.current = false;
+          setStopping(false);
           toolStartsRef.current = {};
           setApprovalQueue([]);
           setPlanRequest(null);
@@ -967,6 +1025,9 @@ export function RescueWorkbench() {
           }
           break;
         case "error":
+          clearStopTimer();
+          stoppingRef.current = false;
+          setStopping(false);
           setChatItems((prev) => [...prev, {
             key: nk(),
             role: "notice",
@@ -979,7 +1040,7 @@ export function RescueWorkbench() {
           break;
       }
     },
-    [beginTool, endTool, scrollBottom],
+    [beginTool, clearStopTimer, endTool, scrollBottom],
   );
 
   const clearReconnectTimer = useCallback(() => {
@@ -1103,6 +1164,9 @@ export function RescueWorkbench() {
     async (id: string) => {
       setError(null);
       setSidebarOpen(false);
+      clearStopTimer();
+      stoppingRef.current = false;
+      setStopping(false);
       try {
         const session = await rescueApi.openSession(id);
         applySession(session);
@@ -1114,7 +1178,7 @@ export function RescueWorkbench() {
         setError(e instanceof Error ? e.message : "打开会话失败");
       }
     },
-    [applySession, ensureStream, scrollBottom],
+    [applySession, clearStopTimer, ensureStream, scrollBottom],
   );
 
   const refreshStatus = useCallback(async () => {
@@ -1438,20 +1502,13 @@ export function RescueWorkbench() {
         return;
       }
       if (e.key === "Escape" && !approval && !modalOpen && currentRef.current?.running) {
-        // 连按两次 Esc 才取消：单次误触（关弹窗、关侧边栏）不会把正在跑的回合打断。
         e.preventDefault();
-        if (cancelArmed) {
-          setCancelArmed(false);
-          void rescueApi.cancel(currentRef.current.id);
-        } else {
-          setCancelArmed(true);
-          window.setTimeout(() => setCancelArmed(false), 1600);
-        }
+        requestStop();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [approval, cancelArmed, deleteOpen, diagOpen, draftMode, elevateOpen, renameOpen,
+  }, [approval, deleteOpen, diagOpen, draftMode, elevateOpen, renameOpen, requestStop,
       selectMode, settingsOpen, status?.running, workspaceModal]);
 
   /// 提交整组答案；空数组 = 放弃（后端给模型 dismissed note，模型自行决策）。
@@ -2306,8 +2363,7 @@ export function RescueWorkbench() {
               {running && (
                 <div className="studio-timeline-live rescue-working">
                   <span className="studio-timeline-spinner" aria-hidden="true" />
-                  <span>正在处理…</span>
-                  {cancelArmed && <span className="rw-cancel-hint">再按一次 Esc 停止</span>}
+                  <span>{stopping ? "正在停止…" : "正在处理…"}</span>
                 </div>
               )}
               <div ref={bottomRef} />
@@ -2521,121 +2577,131 @@ export function RescueWorkbench() {
                 }}
               />
               <div className="studio-composer-row">
-                <div className="studio-composer-tools">
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    accept={CHAT_ATTACHMENT_ACCEPT}
-                    multiple
-                    hidden
-                    onChange={(e) => {
-                      if (e.target.files) void addFiles(e.target.files);
-                      e.target.value = "";
-                    }}
-                  />
-                  <button
-                    type="button"
-                    className="studio-tool-btn studio-attach-btn"
-                    title="添加图片 / PDF / Office / 文本"
-                    disabled={!status?.running || uploading}
-                    onClick={() => fileInputRef.current?.click()}
-                  >
-                    {uploading ? "上传中…" : "＋ 附件"}
-                  </button>
-                </div>
-                <div className="rw-mode-wrap">
-                  <button
-                    className="rw-mode-btn"
-                    disabled={!status?.running}
-                    title="审批权限模式"
-                    onClick={() => setModeMenuOpen((v) => !v)}
-                  >
-                    <span className="rw-mode-shield">◈</span>
-                    {MODES.find((m) => m.id === effectiveMode)?.label ?? "始终询问"}
-                    <span className="rw-caret">⌄</span>
-                  </button>
-                  {modeMenuOpen && (
-                    <div className="rw-mode-menu">
-                      {MODES.map((m) => (
-                        <button
-                          key={m.id}
-                          className={m.id === effectiveMode ? "selected" : ""}
-                          onClick={() => void selectMode(m.id)}
-                        >
-                          <span className="rw-mode-item-label">
-                            {m.id === effectiveMode ? "✓ " : ""}{m.label}
-                          </span>
-                          <span className="rw-mode-item-desc">{m.desc}</span>
-                        </button>
-                      ))}
-                      <div className="rw-mode-hint">Shift+Tab 快速切换权限模式</div>
+                <div className="rescue-bar-primary">
+                  <div className="studio-composer-tools">
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      accept={CHAT_ATTACHMENT_ACCEPT}
+                      multiple
+                      hidden
+                      onChange={(e) => {
+                        if (e.target.files) void addFiles(e.target.files);
+                        e.target.value = "";
+                      }}
+                    />
+                    <button
+                      type="button"
+                      className="studio-tool-btn studio-attach-btn"
+                      title="添加图片 / PDF / Office / 文本"
+                      aria-label="添加附件"
+                      disabled={!status?.running || uploading}
+                      onClick={() => fileInputRef.current?.click()}
+                    >
+                      <span aria-hidden="true">＋</span>
+                      <span className="rescue-attach-label">{uploading ? "上传中…" : "附件"}</span>
+                    </button>
+                  </div>
+                  <div className="rw-mode-wrap">
+                    <button
+                      className="rw-mode-btn"
+                      disabled={!status?.running}
+                      title="审批权限模式"
+                      onClick={() => setModeMenuOpen((v) => !v)}
+                    >
+                      <span className="rw-mode-shield">◈</span>
+                      {MODES.find((m) => m.id === effectiveMode)?.label ?? "始终询问"}
+                      <span className="rw-caret">⌄</span>
+                    </button>
+                    {modeMenuOpen && (
+                      <div className="rw-mode-menu">
+                        {MODES.map((m) => (
+                          <button
+                            key={m.id}
+                            className={m.id === effectiveMode ? "selected" : ""}
+                            onClick={() => void selectMode(m.id)}
+                          >
+                            <span className="rw-mode-item-label">
+                              {m.id === effectiveMode ? "✓ " : ""}{m.label}
+                            </span>
+                            <span className="rw-mode-item-desc">{m.desc}</span>
+                          </button>
+                        ))}
+                        <div className="rw-mode-hint">Shift+Tab 快速切换权限模式</div>
+                      </div>
+                    )}
+                  </div>
+                  {reasoningMode && reasoningMode.kind !== "none" && (
+                    <div className="studio-field rescue-thinking-field">
+                      <ThinkingPicker
+                        level={effectiveReasoning}
+                        mode={reasoningMode}
+                        disabled={!status?.running}
+                        onPick={(level) => void selectReasoning(level)}
+                      />
                     </div>
                   )}
-                </div>
-                <div className="studio-field rescue-model-field">
-                  <span>模型</span>
-                  <ModelPicker
-                    groups={modelGroups}
-                    account={activeConnectionId}
-                    model={activeModel}
-                    disabled={!status?.running || !!current?.running}
-                    onPick={(connectionId, model) => void pickModel(connectionId, model)}
-                    onManage={() => openSettings("models")}
-                    onAdd={() => openSettings("models")}
+                  <span className="studio-composer-spacer" />
+                  <ContextMeter
+                    used={contextUsedOf(current, chatItems)}
+                    max={contextWindowOf(current, activeCaps)}
+                    maxSource={current?.contextSource || activeCaps?.source || null}
+                    estimated={current?.contextEstimated ?? current?.contextTokens == null}
+                    context={current?.contextBreakdown ?? null}
+                    lastOutput={current?.lastOutputTokens ?? null}
+                    sessionInput={current?.sessionInputTokens ?? 0}
+                    sessionOutput={current?.sessionOutputTokens ?? 0}
+                    disabled={!current}
+                    popupClassName="rescue-theme"
+                    hint="当前占用是模型这一轮实际看到的 tokens（含缓存前缀；上一次服务商用量 + 之后新增内容的估算）；构成按字符估算（约 3 字符/token，图片按 1K/张），接近窗口上限前自动压缩。"
                   />
                 </div>
-                {reasoningMode && reasoningMode.kind !== "none" && (
-                  <div className="studio-field rescue-thinking-field">
-                    <ThinkingPicker
-                      level={effectiveReasoning}
-                      mode={reasoningMode}
-                      disabled={!status?.running}
-                      onPick={(level) => void selectReasoning(level)}
+                <div className="rescue-bar-secondary">
+                  <div className="studio-field rescue-model-field">
+                    <span>模型</span>
+                    <ModelPicker
+                      groups={modelGroups}
+                      account={activeConnectionId}
+                      model={activeModel}
+                      disabled={!status?.running || !!current?.running}
+                      onPick={(connectionId, model) => void pickModel(connectionId, model)}
+                      onManage={() => openSettings("models")}
+                      onAdd={() => openSettings("models")}
                     />
                   </div>
-                )}
-                <span className="studio-composer-spacer" />
-                <ContextMeter
-                  used={contextUsedOf(current, chatItems)}
-                  max={contextWindowOf(current, activeCaps)}
-                  maxSource={current?.contextSource || activeCaps?.source || null}
-                  estimated={current?.contextEstimated ?? current?.contextTokens == null}
-                  context={current?.contextBreakdown ?? null}
-                  lastOutput={current?.lastOutputTokens ?? null}
-                  sessionInput={current?.sessionInputTokens ?? 0}
-                  sessionOutput={current?.sessionOutputTokens ?? 0}
-                  disabled={!current}
-                  popupClassName="rescue-theme"
-                  hint="当前占用是模型这一轮实际看到的 tokens（含缓存前缀；上一次服务商用量 + 之后新增内容的估算）；构成按字符估算（约 3 字符/token，图片按 1K/张），接近窗口上限前自动压缩。"
-                />
-                {current?.running && (
-                  <button
-                    className="btn btn-text"
-                    disabled={!input.trim() && attachments.length === 0}
-                    title="注入当前运行中的回合 (Ctrl+S)"
-                    onClick={() => void send("steer")}
-                  >
-                    注入
-                  </button>
-                )}
-                {current?.running ? (
-                  <button
-                    className="btn btn-text studio-stop"
-                    onClick={() => { if (current) void rescueApi.cancel(current.id); }}
-                  >
-                    <span className="studio-stop-mark" aria-hidden="true" />
-                    停止
-                  </button>
-                ) : (
-                  <button
-                    className="btn btn-raised studio-send"
-                    disabled={!status?.running || (!input.trim() && attachments.length === 0) || sending}
-                    title="发送 (Enter)"
-                    onClick={() => void send()}
-                  >
-                    <ArrowForwardIcon size={16} />
-                  </button>
-                )}
+                  {current?.running && (
+                    <button
+                      className="btn btn-text rescue-inject-btn"
+                      disabled={stopping || (!input.trim() && attachments.length === 0)}
+                      title="注入当前运行中的回合 (Ctrl+S)"
+                      onClick={() => void send("steer")}
+                    >
+                      注入
+                    </button>
+                  )}
+                  {current?.running ? (
+                    <button
+                      className="btn btn-outline studio-stop rescue-stop-btn"
+                      disabled={stopping}
+                      aria-label={stopping ? "正在停止" : "停止当前回合"}
+                      title="停止当前回合 (Esc)"
+                      onClick={requestStop}
+                    >
+                      <span className="studio-stop-mark" aria-hidden="true" />
+                      {stopping ? "停止中…" : "停止"}
+                    </button>
+                  ) : (
+                    <button
+                      className="btn btn-raised studio-send rescue-send-btn"
+                      disabled={!status?.running || (!input.trim() && attachments.length === 0) || sending}
+                      aria-label="发送"
+                      title="发送 (Enter)"
+                      onClick={() => void send()}
+                    >
+                      <ArrowForwardIcon size={16} />
+                    </button>
+                  )}
+                </div>
               </div>
               {error && (
                 <div className="rw-error">

@@ -21,6 +21,13 @@ import java.util.function.BooleanSupplier;
 @NotNullByDefault
 public final class DefaultToolContext implements ToolContext {
 
+    private static final java.util.concurrent.ScheduledExecutorService CANCEL_POLL =
+            java.util.concurrent.Executors.newSingleThreadScheduledExecutor(runnable -> {
+                Thread thread = new Thread(runnable, "rescue-tool-cancel");
+                thread.setDaemon(true);
+                return thread;
+            });
+
     private final Path workspace;
     private final BooleanSupplier cancelled;
     private final @org.jetbrains.annotations.Nullable SessionRuntime runtime;
@@ -170,6 +177,28 @@ public final class DefaultToolContext implements ToolContext {
     @Override
     public boolean isCancelled() {
         return cancelled.getAsBoolean();
+    }
+
+    @Override
+    public Runnable onCancel(Runnable hook) {
+        if (isCancelled()) {
+            runHook(hook);
+            return () -> { };
+        }
+        java.util.concurrent.atomic.AtomicBoolean closed = new java.util.concurrent.atomic.AtomicBoolean();
+        java.util.concurrent.ScheduledFuture<?> future = CANCEL_POLL.scheduleAtFixedRate(() -> {
+            if (closed.get()) return;
+            if (isCancelled() && closed.compareAndSet(false, true)) {
+                runHook(hook);
+            }
+        }, 25, 75, java.util.concurrent.TimeUnit.MILLISECONDS);
+        return () -> {
+            if (closed.compareAndSet(false, true)) future.cancel(false);
+        };
+    }
+
+    private static void runHook(Runnable hook) {
+        try { hook.run(); } catch (RuntimeException ignored) { }
     }
 
     @Override

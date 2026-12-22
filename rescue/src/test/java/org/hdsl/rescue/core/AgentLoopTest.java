@@ -1138,4 +1138,103 @@ class AgentLoopTest {
         assertEquals("stop", stop);
         assertEquals(List.of("xhigh", "medium"), levelsSeen);
     }
+
+    @Test
+    void modelStreamIsClosedByCancellationAndPartialOutputIsKept() throws Exception {
+        AtomicBoolean cancelled = new AtomicBoolean(false);
+        java.util.concurrent.CountDownLatch entered = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicInteger cancelCalls = new java.util.concurrent.atomic.AtomicInteger();
+        ModelClient client = new ModelClient() {
+            @Override
+            public void streamChat(ModelConnection connection, List<Message> messages,
+                                   List<Tool> tools, StreamHandler handler) {
+                handler.onThinkingDelta("部分思考");
+                handler.onTextDelta("部分正文");
+                entered.countDown();
+                while (true) {
+                    try {
+                        release.await(10, java.util.concurrent.TimeUnit.SECONDS);
+                        return;
+                    } catch (InterruptedException ignored) {
+                        // Simulate a blocking client that ignores thread interrupts.
+                    }
+                }
+            }
+
+            @Override
+            public void cancelCurrent() {
+                cancelCalls.incrementAndGet();
+                release.countDown();
+            }
+        };
+        ToolContext ctx = new DefaultToolContext(workspace, cancelled::get);
+        AgentLoop loop = new AgentLoop(CommonTools.registry(), ctx,
+                new PermissionGate(PermissionMode.ASK, Set.of(), null, 0),
+                new ApprovalBroker(), cancelled::get);
+        List<Message> history = new ArrayList<>(List.of(Message.user("开始")));
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newSingleThreadExecutor();
+        try {
+            java.util.concurrent.Future<String> result = pool.submit(
+                    () -> loop.runTurn(history, conn(), new RecordingEvents(), client));
+            assertTrue(entered.await(2, java.util.concurrent.TimeUnit.SECONDS));
+            cancelled.set(true);
+            assertEquals("cancelled", result.get(2, java.util.concurrent.TimeUnit.SECONDS));
+            assertTrue(cancelCalls.get() > 0);
+            assertEquals(1, history.stream().filter(m -> m.role() == Message.Role.ASSISTANT).count());
+            assertEquals("部分正文", history.get(history.size() - 1).content());
+            assertEquals("部分思考", history.get(history.size() - 1).thinking());
+        } finally {
+            release.countDown();
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void blockingSerialToolDoesNotHoldTurnPastCancellation() throws Exception {
+        AtomicBoolean cancelled = new AtomicBoolean(false);
+        java.util.concurrent.CountDownLatch entered = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        Tool slow = new Tool() {
+            @Override public String name() { return "SlowTool"; }
+            @Override public String description() { return "ignores interrupt"; }
+            @Override public JsonObject parametersSchema() { return new JsonObject(); }
+            @Override public boolean mutates() { return false; }
+            @Override public String execute(JsonObject args, ToolContext ctx) {
+                entered.countDown();
+                while (true) {
+                    try {
+                        release.await(10, java.util.concurrent.TimeUnit.SECONDS);
+                        return "late";
+                    } catch (InterruptedException ignored) {
+                    }
+                }
+            }
+        };
+        ModelClient client = (connection, messages, tools, handler) -> {
+            handler.onToolCall(new ToolCall("slow-1", "SlowTool", "{}"));
+            handler.onDone(1L, 1L);
+        };
+        ToolRegistry registry = new ToolRegistry().register(slow);
+        DefaultToolContext ctx = new DefaultToolContext(workspace, cancelled::get);
+        AgentLoop loop = new AgentLoop(registry, ctx,
+                new PermissionGate(PermissionMode.YOLO, Set.of(), null, 0),
+                new ApprovalBroker(), cancelled::get);
+        List<Message> history = new ArrayList<>(List.of(Message.user("运行")));
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newSingleThreadExecutor();
+        try {
+            java.util.concurrent.Future<String> result = pool.submit(
+                    () -> loop.runTurn(history, conn(), new RecordingEvents(), client));
+            assertTrue(entered.await(2, java.util.concurrent.TimeUnit.SECONDS));
+            long start = System.nanoTime();
+            cancelled.set(true);
+            assertEquals("cancelled", result.get(2, java.util.concurrent.TimeUnit.SECONDS));
+            long elapsedMs = (System.nanoTime() - start) / 1_000_000;
+            assertTrue(elapsedMs < 1500, "turn waited for tool: " + elapsedMs + "ms");
+            assertFalse(AgentLoop.sanitizeHistory(history), "tool call must keep a matching tool result");
+        } finally {
+            release.countDown();
+            pool.shutdownNow();
+        }
+    }
 }

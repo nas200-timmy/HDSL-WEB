@@ -16,6 +16,7 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import org.hdsl.rescue.core.AgentLoop;
+import org.hdsl.rescue.core.ModelClient;
 import org.hdsl.rescue.core.Approval;
 import org.hdsl.rescue.core.ApprovalBroker;
 import org.hdsl.rescue.core.Decision;
@@ -93,6 +94,12 @@ public final class RescueService {
         thread.setDaemon(true);
         return thread;
     });
+    private static final java.util.concurrent.ScheduledExecutorService UTILITY_WATCHER =
+            java.util.concurrent.Executors.newSingleThreadScheduledExecutor(runnable -> {
+                Thread thread = new Thread(runnable, "rescue-utility-watch");
+                thread.setDaemon(true);
+                return thread;
+            });
     private final Map<String, RescueSession> sessions = new ConcurrentHashMap<>();
     private final Path workspace;
     private final Path panelJarPath;
@@ -233,12 +240,7 @@ public final class RescueService {
     /// can be started again without recreating the panel.
     public synchronized void stopService() throws IOException {
         for (RescueSession session : sessions.values()) {
-            session.cancelled.set(true);
-            session.runtime.tasks().stopAll();
-            session.approvals.cancelAll();
-            session.runtime.questions().cancelAll();
-            session.queued.clear();
-            session.injections.clear();
+            cancelSessionActivity(session, false);
         }
         boolean wasRunning = running;
         running = false;
@@ -355,6 +357,8 @@ public final class RescueService {
         final List<java.util.function.Consumer<JsonObject>> subscribers = new CopyOnWriteArrayList<>();
         final AtomicBoolean running = new AtomicBoolean(false);
         final AtomicBoolean cancelled = new AtomicBoolean(false);
+        final java.util.concurrent.atomic.AtomicReference<TurnControl> activeTurn =
+                new java.util.concurrent.atomic.AtomicReference<>();
         // Mutable elevation: elevating must not swap the session object, or a
         // turn already running against it would keep broadcasting to the old
         // subscriber list while new subscribers attach to the new one.
@@ -393,6 +397,26 @@ public final class RescueService {
         private final StringBuilder liveThinking = new StringBuilder();
         private final StringBuilder liveText = new StringBuilder();
         String permissionModeId;
+
+        private static final class TurnControl {
+            final AtomicBoolean cancelled = new AtomicBoolean(false);
+            volatile Thread thread;
+
+            void attachThread(Thread value) {
+                thread = value;
+                if (cancelled.get()) value.interrupt();
+            }
+
+            void cancel() {
+                cancelled.set(true);
+                Thread value = thread;
+                if (value != null) value.interrupt();
+            }
+
+            void clearThread(Thread value) {
+                if (thread == value) thread = null;
+            }
+        }
 
         RescueSession(String id, String title, ModelConnection connection,
                       PermissionMode mode, Set<String> elevatedScopes, long elevatedUntil) {
@@ -1242,37 +1266,57 @@ public final class RescueService {
             throw new IllegalArgumentException("会话不存在: " + id);
         }
         session.lastAccessAt = System.currentTimeMillis();
-        if (session.running.get()) {
-            if ("steer".equalsIgnoreCase(delivery)) {
-                session.injections.add(Message.user(messageText, finalImages, finalAttachments));
+        synchronized (session) {
+            if (session.running.get()) {
+                if ("steer".equalsIgnoreCase(delivery)) {
+                    session.injections.add(Message.user(messageText, finalImages, finalAttachments));
+                    return true;
+                }
+                if (session.queued.size() >= 20) {
+                    throw new IllegalStateException("排队消息已达上限（20 条）");
+                }
+                session.queued.add(new QueuedPrompt(messageText, finalImages, finalAttachments));
+                JsonObject q = event("queued", "text", messageText);
+                broadcast(session, q);
                 return true;
             }
-            if (session.queued.size() >= 20) {
-                throw new IllegalStateException("排队消息已达上限（20 条）");
+        }
+        return submitTurn(session, messageText, finalImages, finalAttachments);
+    }
+
+    private boolean submitTurn(RescueSession session, String text, @Nullable List<String> images,
+                               @Nullable List<Message.Attachment> messageAttachments) {
+        synchronized (session) {
+            if (!session.running.compareAndSet(false, true)) return false;
+            session.cancelled.set(false);
+            RescueSession.TurnControl control = new RescueSession.TurnControl();
+            session.activeTurn.set(control);
+            try {
+                executor.submit(() -> runTurn(session, control, text, images, messageAttachments));
+                return true;
+            } catch (RuntimeException e) {
+                session.running.set(false);
+                session.cancelled.set(true);
+                session.activeTurn.compareAndSet(control, null);
+                throw e;
             }
-            session.queued.add(new QueuedPrompt(messageText, finalImages, finalAttachments));
-            JsonObject q = event("queued", "text", messageText);
-            broadcast(session, q);
-            return true;
         }
-        if (!session.running.compareAndSet(false, true)) {
-            return false;
-        }
-        session.cancelled.set(false);
-        executor.submit(() -> runTurn(session, messageText, finalImages, finalAttachments));
-        return true;
     }
 
-    private void runTurn(RescueSession session, String text) {
-        runTurn(session, text, null, null);
-    }
-
-    private void runTurn(RescueSession session, String text, @Nullable List<String> images) {
-        runTurn(session, text, images, null);
-    }
-
-    private void runTurn(RescueSession session, String text, @Nullable List<String> images,
+    private void runTurn(RescueSession session, RescueSession.TurnControl control, String text,
+                         @Nullable List<String> images,
                          @Nullable List<Message.Attachment> messageAttachments) {
+        Thread current = Thread.currentThread();
+        control.attachThread(current);
+        if (control.cancelled.get() || session.cancelled.get()) {
+            session.running.set(false);
+            session.activeTurn.compareAndSet(control, null);
+            control.clearThread(current);
+            Thread.interrupted();
+            broadcast(session, event("turn_end", "reason", "cancelled"));
+            return;
+        }
+        try {
         // First history index not yet written to the session file. An
         // AtomicInteger because a mid-turn compaction (CompactContext) rewrites
         // the file and moves this pointer from the loop's thread.
@@ -1367,17 +1411,18 @@ public final class RescueService {
                     this::handWrittenFile);
             context.setPanelApi(panelApiBase(), () -> validPanelToken(session));
             context.setPreviewGate(gate);
-            maybeAutoCompact(session);
+            if (!session.cancelled.get()) maybeAutoCompact(session);
             AgentLoop loop = new AgentLoop(registry, context, gate, session.approvals,
                     session.cancelled::get, session.sessionAllowed, SYSTEM_PROMPT, session.injections);
 
             EventAdapter adapter = new EventAdapter(session);
             ModelConnection turnConnection = forceThinkingConnection(session.connection);
             String stopReason = loop.runTurn(historyView(session), turnConnection, adapter);
-            if ("error".equals(stopReason) && isContextOverflow(adapter.lastError)) {
+            if ("error".equals(stopReason) && !session.cancelled.get()
+                    && isContextOverflow(adapter.lastError)) {
                 LOG.info("Rescue session " + session.id + " hit context overflow; compacting and retrying once");
                 broadcast(session, event("notice", "message", "上下文超限，已自动压缩并重试"));
-                doCompact(session, "上下文超限，压缩后重试当前请求");
+                doCompact(session, "上下文超限，压缩后重试当前请求", null, session.cancelled::get);
                 synchronized (session.history) {
                     baseSize.set(session.history.size());
                 }
@@ -1391,42 +1436,45 @@ public final class RescueService {
             }
             broadcast(session, event("turn_end", "reason", stopReason));
         } catch (Exception e) {
-            LOG.warning("Rescue turn failed for " + session.id, e);
-            session.clearLiveStep();
-            broadcast(session, event("error", "message",
-                    e.getMessage() == null ? String.valueOf(e) : e.getMessage()));
-            broadcast(session, event("turn_end", "reason", "error"));
-        }
-        // Persist the turn's tail BEFORE releasing `running`: a sender that
-        // wins the CAS on running=false would otherwise append a new message
-        // while this thread is still writing the old ones (duplicate or
-        // out-of-order lines in the session file).
-        try {
-            persistTail(session, baseSize.get());
-            maybeAutoTitle(session);
+            if (session.cancelled.get()) {
+                broadcast(session, event("turn_end", "reason", "cancelled"));
+            } else {
+                LOG.warning("Rescue turn failed for " + session.id, e);
+                session.clearLiveStep();
+                broadcast(session, event("error", "message",
+                        e.getMessage() == null ? String.valueOf(e) : e.getMessage()));
+                broadcast(session, event("turn_end", "reason", "error"));
+            }
         } finally {
-            session.running.set(false);
+            try {
+                persistTail(session, baseSize.get());
+                if (!session.cancelled.get()) maybeAutoTitle(session);
+            } finally {
+                session.running.set(false);
+            }
         }
-        if (!isRunning() || session.cancelled.get()) {
+        if (!isRunning() || session.cancelled.get() || control.cancelled.get()) {
             session.queued.clear();
             return;
         }
-        // Claim the next turn atomically BEFORE polling so a concurrent send()
-        // cannot win the CAS and leave a polled prompt lost.
-        if (session.running.compareAndSet(false, true)) {
+        synchronized (session) {
+            if (session.running.get() || session.cancelled.get()) return;
             QueuedPrompt next = session.queued.poll();
             if (next != null) {
-                session.cancelled.set(false);
-                executor.submit(() -> runTurn(session, next.text(), next.images(), next.attachments()));
+                submitTurn(session, next.text(), next.images(), next.attachments());
             } else {
                 Message injected = session.injections.poll();
                 if (injected != null) {
-                    session.cancelled.set(false);
-                    executor.submit(() -> runTurn(session, injected.content(), injected.images(), injected.attachments()));
-                } else {
-                    session.running.set(false);
+                    submitTurn(session, injected.content(), injected.images(), injected.attachments());
                 }
             }
+        }
+        } finally {
+            if (session.activeTurn.compareAndSet(control, null)) {
+                session.running.set(false);
+            }
+            control.clearThread(current);
+            Thread.interrupted();
         }
     }
 
@@ -1945,18 +1993,28 @@ public final class RescueService {
         return out;
     }
 
-    /// Cancels the running turn.
+    /// Cancels the running turn, its blocking model/tool calls and its tasks.
     public void cancel(String id) {
         RescueSession session = sessions.get(id);
         if (session != null) {
+            cancelSessionActivity(session, true);
+        }
+    }
+
+    private void cancelSessionActivity(RescueSession session, boolean notify) {
+        synchronized (session) {
             session.cancelled.set(true);
-            session.approvals.cancelAll();
-            session.runtime.questions().cancelAll();
+            RescueSession.TurnControl control = session.activeTurn.get();
+            if (control != null) control.cancel();
             session.queued.clear();
             session.injections.clear();
-            // A cancelled turn must not leave a compaction request behind for the next one.
-            session.runtime.clearContextCompaction();
         }
+        session.runtime.tasks().stopAll();
+        session.approvals.cancelAll();
+        session.runtime.questions().cancelAll();
+        session.runtime.cancelPendingPlan();
+        session.runtime.clearContextCompaction();
+        if (notify) broadcast(session, event("cancel_requested", "message", "正在停止…"));
     }
 
     /// Deletes a session.
@@ -2734,9 +2792,11 @@ public final class RescueService {
         if (used >= threshold && session.history.size() > 4) {
             try {
                 LOG.info("Auto compacting rescue session " + session.id + ": " + used + "/" + window + " tokens");
-                doCompact(session, "自动压缩：保留已完成事实、关键文件路径与未决事项");
+                doCompact(session, "自动压缩：保留已完成事实、关键文件路径与未决事项", null, session.cancelled::get);
             } catch (Exception e) {
-                LOG.warning("Auto compaction failed for " + session.id + ": " + e.getMessage());
+                if (!session.cancelled.get()) {
+                    LOG.warning("Auto compaction failed for " + session.id + ": " + e.getMessage());
+                }
             }
         }
     }
@@ -2765,11 +2825,12 @@ public final class RescueService {
             LOG.info("Model-initiated compaction of rescue session " + session.id + " at step boundary (keep="
                     + (request.keep() == null ? 0 : request.keep().length()) + " chars, handover="
                     + (request.handover() == null ? 0 : request.handover().length()) + " chars)");
-            doCompact(session, compactionInstruction(request.keep()), request.handover());
+            doCompact(session, compactionInstruction(request.keep()), request.handover(), session.cancelled::get);
             synchronized (session.history) {
                 baseSize.set(session.history.size());
             }
         } catch (Exception e) {
+            if (session.cancelled.get()) return;
             String message = e.getMessage() == null ? String.valueOf(e) : e.getMessage();
             LOG.warning("Rescue compaction failed for " + session.id + ": " + message);
             broadcast(session, event("notice", "message", "上下文压缩失败：" + message));
@@ -2825,6 +2886,11 @@ public final class RescueService {
     /// @param handover the model's own hand-over text, kept **verbatim** right
     ///                 after the summary, or null for automatic compaction
     private void doCompact(RescueSession session, @Nullable String instruction, @Nullable String handover) {
+        doCompact(session, instruction, handover, null);
+    }
+
+    private void doCompact(RescueSession session, @Nullable String instruction, @Nullable String handover,
+                           @Nullable java.util.function.BooleanSupplier turnCancel) {
         List<Message> snapshot = new ArrayList<>(session.history);
         String summary;
         try {
@@ -2842,7 +2908,10 @@ public final class RescueService {
             // The summary request must not spend the session's thinking budget:
             // it is a utility call, not a turn the user reads.
             ModelConnection summaryConnection = session.connection.withoutReasoning();
-            ModelClients.forConnection(summaryConnection).streamChat(summaryConnection, req, List.of(), h);
+            runUtilityModel(summaryConnection, req, h, turnCancel);
+            if (turnCancel != null && turnCancel.getAsBoolean()) {
+                throw new IllegalStateException("压缩已取消");
+            }
             summary = out.toString();
             if (summary.isBlank()) summary = "(压缩结果为空)";
         } catch (Exception e) {
@@ -2869,6 +2938,9 @@ public final class RescueService {
         // messages back by keyword or index instead of guessing. If the archive
         // write fails, the compaction is aborted (nothing is dropped) rather
         // than silently throwing away messages that can no longer be recalled.
+        if (turnCancel != null && turnCancel.getAsBoolean()) {
+            throw new IllegalStateException("压缩已取消");
+        }
         int archived = 0;
         if (keepFrom > 0) {
             for (Message m : snapshot.subList(0, keepFrom)) {
@@ -2884,6 +2956,9 @@ public final class RescueService {
         List<Message> kept = buildCompactedHistory(summary, handover, archived,
                 keepFrom < snapshot.size() ? snapshot.subList(keepFrom, snapshot.size()) : List.of());
         synchronized (session.history) {
+            if (turnCancel != null && turnCancel.getAsBoolean()) {
+                throw new IllegalStateException("压缩已取消");
+            }
             session.history.clear();
             session.history.addAll(kept);
         }
@@ -3040,7 +3115,7 @@ public final class RescueService {
                 List<Message> req = List.of(
                         Message.system("用不超过 20 个字符的简洁中文为以下对话生成标题，只输出标题，不要引号。"),
                         Message.user(titlePrompt));
-                ModelClients.forConnection(session.connection).streamChat(session.connection, req, List.of(), h);
+                runUtilityModel(session.connection, req, h, () -> !running);
                 String generated = out.toString().replaceAll("[\\r\\n]+", " ")
                         .replaceAll("^[\"'「]|[\"'」]$", "").strip();
                 if (generated.length() > 40) generated = generated.substring(0, 40);
@@ -3052,6 +3127,23 @@ public final class RescueService {
             } catch (Exception ignored) {
             }
         });
+    }
+
+    private static void runUtilityModel(ModelConnection connection, List<Message> request,
+                                        StreamHandler handler,
+                                        @Nullable java.util.function.BooleanSupplier cancelled) throws Exception {
+        ModelClient client = ModelClients.forConnection(connection);
+        Thread owner = Thread.currentThread();
+        java.util.concurrent.ScheduledFuture<?> watch = UTILITY_WATCHER.scheduleAtFixedRate(() -> {
+            if ((cancelled != null && cancelled.getAsBoolean()) || owner.isInterrupted()) {
+                client.cancelCurrent();
+            }
+        }, 50, 75, java.util.concurrent.TimeUnit.MILLISECONDS);
+        try {
+            client.streamChat(connection, request, List.of(), handler);
+        } finally {
+            watch.cancel(false);
+        }
     }
 
     // ------------------------------------------------------------- workspaces
@@ -3148,15 +3240,12 @@ public final class RescueService {
         if (task.description != null) ev.addProperty("description", task.description);
         broadcast(session, ev);
         broadcastTasks(session);
-        if (!isRunning()) return;
+        if (!isRunning() || session.cancelled.get()) return;
         if (session.running.get()) {
             session.injections.add(Message.user(text));
             return;
         }
-        if (session.running.compareAndSet(false, true)) {
-            session.cancelled.set(false);
-            executor.submit(() -> runTurn(session, text, null));
-        }
+        submitTurn(session, text, null, null);
     }
 
     private static String xmlAttr(String value) {
@@ -3440,7 +3529,7 @@ public final class RescueService {
             PermissionGate gate = new PermissionGate(parent.mode, parent::activeScopes,
                     panelJarPath, ProcessHandle.current().pid(), parentWs, uidIsolationBroken());
             java.util.function.BooleanSupplier cancelled = () -> stopRequested.get() || !running
-                    || (!background && parent.cancelled.get());
+                    || parent.cancelled.get();
             DefaultToolContext ctx = new DefaultToolContext(parentWs, cancelled, rt,
                     argv -> org.jackhuang.hmcl.util.platform.Privileges.asAgent(argv),
                     env -> org.jackhuang.hmcl.util.platform.Privileges.prepareDroppedChildEnvironment(env),

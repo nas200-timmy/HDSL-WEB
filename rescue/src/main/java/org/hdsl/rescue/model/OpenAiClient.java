@@ -56,7 +56,7 @@ public final class OpenAiClient implements ModelClient {
     /// Thinking-field signatures already logged once (see streamChat).
     private static final Set<String> LOGGED_THINKING_SIGNATURES = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private static final Gson GSON = new Gson();
-    private final HttpClient http;
+    private final CancellableHttpStream transport;
     private final Duration readTimeout;
 
     public OpenAiClient() {
@@ -66,8 +66,13 @@ public final class OpenAiClient implements ModelClient {
     }
 
     OpenAiClient(HttpClient http, Duration readTimeout) {
-        this.http = http;
+        this.transport = new CancellableHttpStream(http);
         this.readTimeout = readTimeout;
+    }
+
+    @Override
+    public void cancelCurrent() {
+        transport.cancelCurrent();
     }
 
     @Override
@@ -117,21 +122,15 @@ public final class OpenAiClient implements ModelClient {
             request.header("Authorization", "Bearer " + connection.apiKey());
         }
 
-        HttpResponse<InputStream> response = http.send(request.build(),
-                HttpResponse.BodyHandlers.ofInputStream());
-        if (response.statusCode() / 100 != 2) {
-            String detail = readBody(response.body());
-            // A typed failure carries the status and `Retry-After`, so the loop
-            // can wait as long as the endpoint asked instead of guessing.
-            throw new ModelHttpException(response.statusCode(), abbreviate(detail),
-                    ModelHttpException.parseRetryAfter(
-                            response.headers().firstValue("Retry-After").orElse(null)));
-        }
-
-        // Every emitted text/thinking delta is sanitized (control characters,
-        // bidi overrides, zero-width, lone surrogates removed) so nothing
-        // read from a web page can garble the transcript or the terminal.
-        streamBody(response.body(), tools, UntrustedContent.sanitizing(handler));
+        transport.execute(request.build(), (response, responseBody) -> {
+            if (response.statusCode() / 100 != 2) {
+                String detail = readBody(responseBody);
+                throw new ModelHttpException(response.statusCode(), abbreviate(detail),
+                        ModelHttpException.parseRetryAfter(
+                                response.headers().firstValue("Retry-After").orElse(null)));
+            }
+            streamBody(responseBody, tools, UntrustedContent.sanitizing(handler));
+        });
     }
 
     private void streamBody(InputStream in, List<Tool> tools, StreamHandler handler) throws IOException {

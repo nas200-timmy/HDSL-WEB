@@ -264,6 +264,10 @@ public final class RunCommandTool implements Tool {
             }
             reader.join(2000);
         } finally {
+            if (!finished) {
+                destroyTree(process);
+            }
+            reader.interrupt();
             if (scriptFile != null) {
                 try {
                     Files.deleteIfExists(scriptFile);
@@ -397,8 +401,11 @@ public final class RunCommandTool implements Tool {
     }
 
     private static void destroyTree(Process process) {
-        process.descendants().forEach(ProcessHandle::destroyForcibly);
+        java.util.List<ProcessHandle> descendants = process.descendants().toList();
         process.destroyForcibly();
+        for (int i = descendants.size() - 1; i >= 0; i--) {
+            descendants.get(i).destroyForcibly();
+        }
         try {
             process.waitFor(2, TimeUnit.SECONDS);
         } catch (InterruptedException e) {

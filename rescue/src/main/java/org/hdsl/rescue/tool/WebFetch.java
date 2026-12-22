@@ -67,6 +67,10 @@ final class WebFetch {
     }
 
     static Page fetch(@Nullable String rawUrl) throws ToolException {
+        return fetch(rawUrl, null);
+    }
+
+    static Page fetch(@Nullable String rawUrl, @Nullable org.hdsl.rescue.core.ToolContext ctx) throws ToolException {
         URI start = parseHttpUrl(rawUrl);
         long deadline = System.nanoTime() + TOTAL_TIMEOUT.toNanos();
         URI current = start;
@@ -86,17 +90,27 @@ final class WebFetch {
                     .GET()
                     .build();
             HttpResponse<InputStream> response;
+            java.util.concurrent.CompletableFuture<HttpResponse<InputStream>> pending = HTTP.sendAsync(
+                    request, HttpResponse.BodyHandlers.ofInputStream());
+            Runnable removePendingCancel = ctx == null ? () -> { } : ctx.onCancel(() -> pending.cancel(true));
             try {
-                response = HTTP.send(request, HttpResponse.BodyHandlers.ofInputStream());
-            } catch (HttpTimeoutException e) {
-                throw new ToolException("Failed to fetch URL: request timed out after "
-                        + TOTAL_TIMEOUT.toSeconds() + " seconds. " + start);
-            } catch (IOException e) {
+                response = pending.get();
+            } catch (java.util.concurrent.ExecutionException e) {
+                Throwable cause = e.getCause() == null ? e : e.getCause();
+                if (cause instanceof HttpTimeoutException) {
+                    throw new ToolException("Failed to fetch URL: request timed out after "
+                            + TOTAL_TIMEOUT.toSeconds() + " seconds. " + start);
+                }
                 throw new ToolException("Failed to fetch URL due to network error: " + current
-                        + " — " + describe(e));
+                        + " — " + describe(cause));
+            } catch (java.util.concurrent.CancellationException e) {
+                throw new ToolException("Fetching was cancelled.");
             } catch (InterruptedException e) {
+                pending.cancel(true);
                 Thread.currentThread().interrupt();
                 throw new ToolException("Fetching was interrupted.");
+            } finally {
+                removePendingCancel.run();
             }
 
             int status = response.statusCode();
@@ -134,7 +148,18 @@ final class WebFetch {
                         + declared + " bytes exceeds the " + (MAX_BYTES / (1024 * 1024)) + " MB limit). "
                         + current);
             }
-            byte[] body = readBody(response.body(), deadline, current);
+            byte[] body;
+            try (InputStream responseBody = response.body()) {
+                Runnable removeBodyCancel = ctx == null ? () -> { }
+                        : ctx.onCancel(() -> closeQuietly(responseBody));
+                try {
+                    body = readBody(responseBody, deadline, current);
+                } finally {
+                    removeBodyCancel.run();
+                }
+            } catch (java.io.IOException e) {
+                throw new ToolException("Failed to fetch URL due to read error: " + describe(e));
+            }
             String text = decode(body, contentTypeHeader);
             String contentType = mediaType(contentTypeHeader);
             boolean html = contentType.contains("html") || contentType.contains("xhtml");

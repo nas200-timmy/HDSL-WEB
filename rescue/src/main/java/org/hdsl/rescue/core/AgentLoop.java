@@ -26,11 +26,16 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 
@@ -90,6 +95,48 @@ public final class AgentLoop {
         thread.setDaemon(true);
         return thread;
     });
+    private static final ScheduledExecutorService CANCEL_WATCHER = Executors.newSingleThreadScheduledExecutor(runnable -> {
+        Thread thread = new Thread(runnable, "rescue-cancel-watch");
+        thread.setDaemon(true);
+        return thread;
+    });
+
+    private static final class StreamDraft {
+        final StringBuilder text = new StringBuilder();
+        final StringBuilder thinking = new StringBuilder();
+        final Long[] usage = new Long[2];
+        boolean open;
+
+        void reset() {
+            text.setLength(0);
+            thinking.setLength(0);
+            usage[0] = null;
+            usage[1] = null;
+            open = true;
+        }
+    }
+
+    private static void commitDraft(StreamDraft draft, List<Message> history) {
+        if (!draft.open) return;
+        draft.open = false;
+        if (!draft.text.toString().isBlank() || !draft.thinking.toString().isBlank()) {
+            history.add(Message.assistant(draft.text.toString(), null,
+                    draft.thinking.length() == 0 ? null : draft.thinking.toString()));
+        }
+    }
+
+    private final Set<Future<?>> activeTools = ConcurrentHashMap.newKeySet();
+    private volatile @Nullable ModelClient activeClient;
+
+    private void cancelOngoing() {
+        ModelClient client = activeClient;
+        if (client != null) {
+            try { client.cancelCurrent(); } catch (RuntimeException ignored) { }
+        }
+        for (Future<?> future : activeTools) {
+            future.cancel(true);
+        }
+    }
 
     private final ToolRegistry tools;
     private final ToolContext context;
@@ -248,6 +295,14 @@ public final class AgentLoop {
     /// drive the loop without a network.
     String runTurn(List<Message> history, ModelConnection connection, LoopEvents events,
                    ModelClient client) {
+        activeClient = client;
+        Thread turnThread = Thread.currentThread();
+        ScheduledFuture<?> cancelWatch = CANCEL_WATCHER.scheduleAtFixedRate(() -> {
+            if (cancelled.getAsBoolean() || turnThread.isInterrupted()) {
+                cancelOngoing();
+            }
+        }, 50, 75, TimeUnit.MILLISECONDS);
+        StreamDraft[] draftHolder = {new StreamDraft()};
         try {
             // A previous turn may have been cancelled or the instance stopped;
             // clear that latch so this turn can ask for approvals normally.
@@ -311,10 +366,12 @@ public final class AgentLoop {
                     }
                 }
 
-                StringBuilder assistantText = new StringBuilder();
-                StringBuilder assistantThinking = new StringBuilder();
+                StreamDraft draft = draftHolder[0];
+                draft.reset();
+                StringBuilder assistantText = draft.text;
+                StringBuilder assistantThinking = draft.thinking;
                 List<ToolCall> calls = new ArrayList<>();
-                Long[] usage = new Long[2];
+                Long[] usage = draft.usage;
                 /// usage 里单独报的思考 token 数（null = 服务商没报）。
                 Long[] thinkingUsage = new Long[1];
                 List<Message> request;
@@ -384,10 +441,22 @@ public final class AgentLoop {
                     };
 
                     java.io.IOException ioFailure = null;
+                    if (cancelled.getAsBoolean() || Thread.currentThread().isInterrupted()) {
+                        throw new InterruptedException("cancelled");
+                    }
                     try {
                         client.streamChat(activeConnection, request, tools.all(), stream);
                     } catch (java.io.IOException e) {
                         ioFailure = e;
+                    }
+                    if (cancelled.getAsBoolean()) {
+                        commitDraft(draft, history);
+                        releaseInteractions();
+                        events.turnFinished(usage[0], usage[1], "cancelled");
+                        return "cancelled";
+                    }
+                    if (Thread.currentThread().isInterrupted()) {
+                        throw new InterruptedException("cancelled");
                     }
 
                     String failure = ioFailure != null ? failureMessage(ioFailure)
@@ -441,6 +510,7 @@ public final class AgentLoop {
                         calls.isEmpty() ? null : calls,
                         assistantThinking.length() == 0 ? null : assistantThinking.toString());
                 history.add(assistant);
+                draft.open = false;
 
                 if (calls.isEmpty()) {
                     events.turnFinished(usage[0], usage[1], "stop");
@@ -476,47 +546,52 @@ public final class AgentLoop {
                                 events.toolCallRequested(call);
                             }
                             List<Future<Message>> futures = new ArrayList<>();
-                            for (ToolCall call : batch) {
-                                futures.add(PARALLEL_POOL.submit(() -> executeCallQuiet(call, events, callCounts, guards)));
-                            }
-                            for (int k = 0; k < batch.size(); k++) {
-                                ToolCall call = batch.get(k);
-                                Message result;
-                                try {
-                                    result = futures.get(k).get();
-                                } catch (InterruptedException e) {
-                                    for (Future<Message> f : futures) {
-                                        f.cancel(true);
-                                    }
-                                    throw e;
-                                } catch (ExecutionException e) {
-                                    String message = e.getCause() == null ? "tool failed"
-                                            : e.getCause().getMessage() == null ? String.valueOf(e.getCause())
-                                                    : e.getCause().getMessage();
-                                    result = Message.toolResult(call.id(), call.name(),
-                                            "{\"error\":\"tool_failed\",\"message\":\"" + jsonEscape(message) + "\"}",
-                                            true);
+                            try {
+                                for (ToolCall call : batch) {
+                                    Future<Message> future = PARALLEL_POOL.submit(
+                                            () -> executeCallQuiet(call, events, callCounts, guards));
+                                    futures.add(future);
+                                    activeTools.add(future);
                                 }
-                                history.add(result);
-                                answered.add(call.id());
+                                for (int k = 0; k < batch.size(); k++) {
+                                    ToolCall call = batch.get(k);
+                                    Message result = awaitTool(call, futures.get(k));
+                                    history.add(result);
+                                    answered.add(call.id());
+                                }
+                            } finally {
+                                for (Future<Message> future : futures) {
+                                    activeTools.remove(future);
+                                    if (cancelled.getAsBoolean()) future.cancel(true);
+                                }
                             }
                             i = end;
                             continue;
                         }
                         ToolCall call = calls.get(i);
                         events.toolCallRequested(call);
-                        Message result = executeCall(call, events, callCounts, guards);
+                        Future<Message> future = PARALLEL_POOL.submit(
+                                () -> executeCallQuiet(call, events, callCounts, guards));
+                        activeTools.add(future);
+                        Message result;
+                        try {
+                            result = awaitTool(call, future);
+                        } finally {
+                            activeTools.remove(future);
+                            if (cancelled.getAsBoolean()) future.cancel(true);
+                        }
                         history.add(result);
                         answered.add(call.id());
                         i++;
                     }
                 } finally {
+                    boolean cancelledNow = cancelledMidCalls || cancelled.getAsBoolean();
                     for (ToolCall pendingCall : calls) {
                         if (!answered.contains(pendingCall.id())) {
                             events.toolRejected(pendingCall.id(), pendingCall.name(),
-                                    cancelledMidCalls ? "cancelled" : "interrupted");
+                                    cancelledNow ? "cancelled" : "interrupted");
                             history.add(Message.toolResult(pendingCall.id(), pendingCall.name(),
-                                    cancelledMidCalls ? "error: cancelled before execution"
+                                    cancelledNow ? "error: cancelled before execution"
                                             : "error: interrupted before execution", true));
                         }
                     }
@@ -527,11 +602,22 @@ public final class AgentLoop {
                 }
             }
         } catch (InterruptedException e) {
+            StreamDraft draft = draftHolder[0];
+            Long input = draft.open ? draft.usage[0] : null;
+            Long output = draft.open ? draft.usage[1] : null;
+            commitDraft(draft, history);
             Thread.currentThread().interrupt();
             releaseInteractions();
-            events.turnFinished(null, null, "cancelled");
+            events.turnFinished(input, output, "cancelled");
             return "cancelled";
         } catch (Exception e) {
+            if (cancelled.getAsBoolean()) {
+                StreamDraft draft = draftHolder[0];
+                commitDraft(draft, history);
+                releaseInteractions();
+                events.turnFinished(null, null, "cancelled");
+                return "cancelled";
+            }
             // A tool thread (or a parallel worker) may still be blocked on a
             // pending approval/question when the turn dies here: release them
             // so no thread and no broker entry is left behind.
@@ -539,6 +625,12 @@ public final class AgentLoop {
             events.error(e.getMessage() == null ? String.valueOf(e) : e.getMessage());
             events.turnFinished(null, null, "error");
             return "error";
+        } finally {
+            cancelWatch.cancel(false);
+            activeClient = null;
+            if (cancelled.getAsBoolean()) {
+                cancelOngoing();
+            }
         }
     }
 
@@ -579,6 +671,27 @@ public final class AgentLoop {
         return gate.decide(tool, args) == Decision.ALLOW;
     }
 
+    private Message awaitTool(ToolCall call, Future<Message> future) throws InterruptedException {
+        while (true) {
+            try {
+                return future.get(100, TimeUnit.MILLISECONDS);
+            } catch (TimeoutException e) {
+                if (cancelled.getAsBoolean() || Thread.currentThread().isInterrupted()) {
+                    future.cancel(true);
+                    throw new InterruptedException("cancelled");
+                }
+            } catch (CancellationException e) {
+                throw new InterruptedException("cancelled");
+            } catch (ExecutionException e) {
+                String message = e.getCause() == null ? "tool failed"
+                        : e.getCause().getMessage() == null ? String.valueOf(e.getCause())
+                                : e.getCause().getMessage();
+                return Message.toolResult(call.id(), call.name(),
+                        "{\"error\":\"tool_failed\",\"message\":\"" + jsonEscape(message) + "\"}", true);
+            }
+        }
+    }
+
     /// Runs one call on a pool thread; an unexpected runtime failure becomes
     /// the call's tool result instead of killing the future silently.
     private Message executeCallQuiet(ToolCall call, LoopEvents events, Map<String, Integer> callCounts,
@@ -611,6 +724,7 @@ public final class AgentLoop {
 
         @Override public Path workspace() { return base.workspace(); }
         @Override public boolean isCancelled() { return base.isCancelled(); }
+        @Override public Runnable onCancel(Runnable hook) { return base.onCancel(hook); }
         @Override public Path resolve(String path) throws ToolException { return base.resolve(path); }
         @Override public @Nullable SessionRuntime runtime() { return base.runtime(); }
         @Override public java.util.List<String> wrapCommand(java.util.List<String> argv) { return base.wrapCommand(argv); }
@@ -629,6 +743,9 @@ public final class AgentLoop {
     private Message executeCall(ToolCall call, LoopEvents events, Map<String, Integer> callCounts,
                                 LoopGuards guards)
             throws InterruptedException {
+        if (cancelled.getAsBoolean() || Thread.currentThread().isInterrupted()) {
+            throw new InterruptedException("cancelled");
+        }
         Tool tool = tools.find(call.name());
         if (tool == null) {
             String reason = "unknown tool: " + call.name();
@@ -808,6 +925,9 @@ public final class AgentLoop {
         try {
             callContext.setActiveCallId(call.id());
             String output = tool.execute(args, callContext);
+            if (cancelled.getAsBoolean() || Thread.currentThread().isInterrupted()) {
+                throw new InterruptedException("cancelled");
+            }
             // A successful Read pins the fingerprint it actually saw: the
             // range guard compares against this, not against whatever the
             // host happens to have recorded (or not recorded).
@@ -817,7 +937,14 @@ public final class AgentLoop {
             guards.observe(call.name(), args, true);
             events.toolExecuted(call.id(), call.name(), abbreviate(output), false);
             return Message.toolResult(call.id(), call.name(), output, false);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw e;
         } catch (Exception e) {
+            if (cancelled.getAsBoolean() || Thread.currentThread().isInterrupted()) {
+                Thread.currentThread().interrupt();
+                throw new InterruptedException("cancelled");
+            }
             guards.observe(call.name(), args, false);
             String message = e.getMessage() == null ? String.valueOf(e) : e.getMessage();
             String body = "{\"error\":\"tool_failed\",\"message\":\"" + jsonEscape(message) + "\"}";

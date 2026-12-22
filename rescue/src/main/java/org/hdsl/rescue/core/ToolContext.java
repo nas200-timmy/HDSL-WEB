@@ -29,6 +29,12 @@ public interface ToolContext {
     /// Whether the current turn has been cancelled by the user.
     boolean isCancelled();
 
+    /// Runs `hook` promptly when this tool context is cancelled. The returned
+    /// runnable unregisters the hook when the tool finishes normally.
+    default Runnable onCancel(Runnable hook) {
+        return () -> { };
+    }
+
     /// Resolves a (possibly relative) path against the workspace and verifies
     /// it stays inside. Symlinks are followed so a link out of the workspace
     /// is rejected too.

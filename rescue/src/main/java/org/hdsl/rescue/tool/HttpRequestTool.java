@@ -138,9 +138,9 @@ public final class HttpRequestTool implements Tool {
                 // (the panel's self-signed loopback certificate has no
                 // 127.0.0.1 SAN), so the trust-all path speaks HTTP/1.1 over
                 // a plain SSLSocket with a trust-all context.
-                response = rawHttps(method, uri, headers, body, hasBody, timeout, follow);
+                response = rawHttps(method, uri, headers, body, hasBody, timeout, follow, ctx);
             } else {
-                response = httpClientRequest(method, uri, headers, body, hasBody, timeout, follow);
+                response = httpClientRequest(method, uri, headers, body, hasBody, timeout, follow, ctx);
             }
         } catch (HttpTimeoutException e) {
             throw new ToolException("请求超时（" + timeout + " 秒）: " + uri);
@@ -191,7 +191,8 @@ public final class HttpRequestTool implements Tool {
 
     private static Resp httpClientRequest(String method, URI uri, Map<String, String> headers,
                                           @Nullable String body, boolean hasBody,
-                                          int timeout, boolean follow) throws IOException, InterruptedException {
+                                          int timeout, boolean follow, ToolContext ctx)
+            throws IOException, InterruptedException {
         HttpRequest.Builder builder = HttpRequest.newBuilder(uri)
                 .timeout(Duration.ofSeconds(timeout));
         for (Map.Entry<String, String> header : headers.entrySet()) {
@@ -211,16 +212,24 @@ public final class HttpRequestTool implements Tool {
         ByteArrayOutputStream buf = new ByteArrayOutputStream();
         boolean truncated = false;
         try (InputStream in = response.body()) {
-            byte[] chunk = new byte[8192];
-            int n;
-            while ((n = in.read(chunk)) >= 0) {
-                int room = MAX_BODY_BYTES - buf.size();
-                if (n > room) {
-                    buf.write(chunk, 0, Math.max(0, room));
-                    truncated = true;
-                    break;
+            Runnable removeCancel = ctx.onCancel(() -> {
+                try { in.close(); } catch (IOException ignored) { }
+            });
+            try {
+                byte[] chunk = new byte[8192];
+                int n;
+                while ((n = in.read(chunk)) >= 0) {
+                    if (ctx.isCancelled()) break;
+                    int room = MAX_BODY_BYTES - buf.size();
+                    if (n > room) {
+                        buf.write(chunk, 0, Math.max(0, room));
+                        truncated = true;
+                        break;
+                    }
+                    buf.write(chunk, 0, n);
                 }
-                buf.write(chunk, 0, n);
+            } finally {
+                removeCancel.run();
             }
         } catch (IOException e) {
             truncated = true;
@@ -236,14 +245,14 @@ public final class HttpRequestTool implements Tool {
     /// self-signed loopback certificate and for `insecureTls=true`.
     private static Resp rawHttps(String method, URI uri, Map<String, String> headers,
                                  @Nullable String body, boolean hasBody,
-                                 int timeout, boolean follow) throws IOException {
+                                 int timeout, boolean follow, ToolContext ctx) throws IOException {
         long deadline = System.nanoTime() + Duration.ofSeconds(timeout).toNanos();
         URI current = uri;
         String curMethod = method;
         String curBody = body;
         boolean curHasBody = hasBody;
         for (int hop = 0; ; hop++) {
-            Resp resp = rawHttpsOnce(curMethod, current, headers, curBody, curHasBody, deadline);
+            Resp resp = rawHttpsOnce(curMethod, current, headers, curBody, curHasBody, deadline, ctx);
             if (!follow || hop >= MAX_REDIRECTS || !isRedirect(resp.status())) {
                 return resp;
             }
@@ -275,7 +284,8 @@ public final class HttpRequestTool implements Tool {
     }
 
     private static Resp rawHttpsOnce(String method, URI uri, Map<String, String> headers,
-                                     @Nullable String body, boolean hasBody, long deadline) throws IOException {
+                                     @Nullable String body, boolean hasBody, long deadline,
+                                     ToolContext ctx) throws IOException {
         long remainingMs = Math.max(500, (deadline - System.nanoTime()) / 1_000_000);
         if (remainingMs <= 0) {
             throw new java.net.SocketTimeoutException("request timed out");
@@ -289,12 +299,20 @@ public final class HttpRequestTool implements Tool {
             throw new IOException("TLS context unavailable: " + e.getMessage(), e);
         }
         try (java.net.Socket plain = new java.net.Socket()) {
-            plain.connect(new java.net.InetSocketAddress(host, port), (int) Math.min(10_000, remainingMs));
-            plain.setSoTimeout((int) Math.min(Integer.MAX_VALUE, remainingMs));
-            try (javax.net.ssl.SSLSocket tls = (javax.net.ssl.SSLSocket) context.getSocketFactory()
-                    .createSocket(plain, host, port, true)) {
-                tls.setSoTimeout((int) Math.min(Integer.MAX_VALUE, remainingMs));
-                tls.startHandshake();
+            Runnable removePlain = ctx.onCancel(() -> {
+                try { plain.close(); } catch (IOException ignored) { }
+            });
+            try {
+                plain.connect(new java.net.InetSocketAddress(host, port), (int) Math.min(10_000, remainingMs));
+                plain.setSoTimeout((int) Math.min(Integer.MAX_VALUE, remainingMs));
+                try (javax.net.ssl.SSLSocket tls = (javax.net.ssl.SSLSocket) context.getSocketFactory()
+                        .createSocket(plain, host, port, true)) {
+                    Runnable removeTls = ctx.onCancel(() -> {
+                        try { tls.close(); } catch (IOException ignored) { }
+                    });
+                    try {
+                        tls.setSoTimeout((int) Math.min(Integer.MAX_VALUE, remainingMs));
+                        tls.startHandshake();
                 StringBuilder req = new StringBuilder();
                 String target = (uri.getRawPath() == null || uri.getRawPath().isEmpty()) ? "/" : uri.getRawPath();
                 if (uri.getRawQuery() != null) {
@@ -384,7 +402,13 @@ public final class HttpRequestTool implements Tool {
                 if (noBody) {
                     truncated = false;
                 }
-                return new Resp(uri, status, respHeaders, buf.toByteArray(), truncated);
+                        return new Resp(uri, status, respHeaders, buf.toByteArray(), truncated);
+                    } finally {
+                        removeTls.run();
+                    }
+                }
+            } finally {
+                removePlain.run();
             }
         }
     }

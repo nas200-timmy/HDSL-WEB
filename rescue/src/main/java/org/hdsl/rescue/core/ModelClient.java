@@ -34,4 +34,8 @@ public interface ModelClient {
                     List<Message> messages,
                     List<Tool> tools,
                     StreamHandler handler) throws IOException, InterruptedException;
+
+    /// Aborts the in-flight HTTP request or response stream, if one is running.
+    default void cancelCurrent() {
+    }
 }
