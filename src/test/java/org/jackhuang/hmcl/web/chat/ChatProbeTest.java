@@ -230,7 +230,7 @@ class ChatProbeTest {
             assertEquals("effort", result.get("dialect").getAsString());
             assertTrue(result.get("canDisable").getAsBoolean());
             var efforts = result.getAsJsonArray("efforts");
-            assertEquals(3, efforts.size());
+            assertEquals(4, efforts.size(), efforts.toString());
             assertTrue(result.get("saved").getAsBoolean());
 
             ChatCapabilities.Capabilities caps = ChatCapabilities.resolve(
@@ -238,8 +238,9 @@ class ChatProbeTest {
             ChatCapabilities.ReasoningMode mode = ChatCapabilities.reasoningMode(
                     caps, ChatEndpoints.OPENAI_COMPLETIONS, base, "qwen4-35b-a3b");
             assertEquals("effort", mode.dialect());
-            // 探测结果压过 qwen 名字的默认推断
-            assertFalse(mode.efforts().contains("xhigh"));
+            // 探测结果压过 qwen 名字的默认推断：端点拒绝 max，探测声明里就没有 max
+            assertFalse(mode.efforts().contains("max"));
+            assertTrue(mode.efforts().contains("xhigh"));
         } finally {
             server.stop(0);
             store.close();
@@ -426,8 +427,10 @@ class ChatProbeTest {
         ChatStore store = new ChatStore(data);
         try {
             ChatProbeService probes = new ChatProbeService(store, data);
+            // Anthropic Messages 现在可探测（MiniMax/Claude）；固定协议的 DeepSeek
+            // 扩展模式（thinking.type 开关）仍是 skipped。
             ChatEndpoints.Profile profile = new ChatEndpoints.Profile(
-                    "fixed-account", ChatEndpoints.ANTHROPIC_MESSAGES, "http://127.0.0.1:1",
+                    "fixed-account", ChatEndpoints.DEEPSEEK_ANTHROPIC, "http://127.0.0.1:1",
                     "/models", "/messages", "bearer", Map.of(),
                     List.of("fixed-model"), null, null);
 
@@ -636,6 +639,117 @@ class ChatProbeTest {
             JsonObject result = probes.reasoningTest(profile, "qwen4-35b-a3b");
             assertEquals("probed", result.get("verdict").getAsString(), result.toString());
             assertNull(store.reasoningHealth("probe-account", "qwen4-35b-a3b"));
+        } finally {
+            server.stop(0);
+            store.close();
+        }
+    }
+
+    /// 强制思考的 effort 模型探测：五个档位都要探到（含 xhigh，以前漏了）；
+    /// 且 thinking 方言不会给非智谱模型乱加 reasoning_effort 档位。
+    @Test
+    void forcedEffortProbeCoversXhighAndThinkingDialectDoesNotAddEffort() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/chat/completions", exchange -> {
+            JsonObject body = readJson(exchange);
+            // 默认思考；只有 reasoning_effort=none 时拒绝（强制思考），五个档位都接受。
+            String effort = body.has("reasoning_effort") ? body.get("reasoning_effort").getAsString() : null;
+            if ("none".equals(effort)) {
+                writeError(exchange, 400, "reasoning_effort none not supported");
+                return;
+            }
+            if (body.has("thinking")) {
+                writeSse(exchange, "{\"reasoning_content\":\"思考\"}");
+                return;
+            }
+            writeSse(exchange, "{\"reasoning_content\":\"思考\"}");
+        });
+        server.start();
+        Path data = Files.createTempDirectory("hdsl-reasoning-xhigh");
+        ChatStore store = new ChatStore(data);
+        try {
+            ChatProbeService probes = new ChatProbeService(store, data);
+            String base = "http://127.0.0.1:" + server.getAddress().getPort() + "/v1";
+            ChatEndpoints.Profile profile = new ChatEndpoints.Profile(
+                    "probe-account", ChatEndpoints.OPENAI_COMPLETIONS, base,
+                    "/models", "/chat/completions", "bearer", Map.of(),
+                    List.of("MiniMax-M4"), null, null);
+
+            JsonObject result = probes.reasoningTest(profile, "MiniMax-M4");
+            assertEquals("probed", result.get("verdict").getAsString(), result.toString());
+            assertEquals("effort", result.get("dialect").getAsString());
+            assertFalse(result.get("canDisable").getAsBoolean());
+            var efforts = result.getAsJsonArray("efforts");
+            assertEquals(5, efforts.size(), efforts.toString());
+            assertEquals("xhigh", efforts.get(3).getAsString());
+        } finally {
+            server.stop(0);
+            store.close();
+        }
+    }
+
+    /// Anthropic 协议也能探测：MiniMax M4 走 output_config.effort（五档）。
+    @Test
+    void anthropicProtocolProbeDiscoversOutputConfigEffort() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/messages", exchange -> {
+            JsonObject body = readJson(exchange);
+            boolean hasOutput = body.has("output_config");
+            boolean hasThinking = body.has("thinking");
+            // M4 强制思考：基线（都不带）也会输出 thinking 块；thinking.type=disabled 400。
+            if (hasThinking && "disabled".equals(body.getAsJsonObject("thinking").get("type").getAsString())) {
+                String err = "{\"error\":{\"message\":\"requires adaptive thinking\"}}";
+                byte[] out = err.getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().add("Content-Type", "application/json");
+                exchange.sendResponseHeaders(400, out.length);
+                exchange.getResponseBody().write(out);
+                exchange.close();
+                return;
+            }
+            String sse;
+            if (hasOutput) {
+                String effort = body.getAsJsonObject("output_config").get("effort").getAsString();
+                if ("__hdsl_invalid__".equals(effort)) {
+                    writeError(exchange, 400, "invalid output_config.effort");
+                    return;
+                }
+                sse = "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"思考\"}}\n\n"
+                        + "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
+            } else {
+                sse = "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"默认思考\"}}\n\n"
+                        + "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
+            }
+            byte[] out = sse.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "text/event-stream");
+            exchange.sendResponseHeaders(200, out.length);
+            exchange.getResponseBody().write(out);
+            exchange.close();
+        });
+        server.start();
+        Path data = Files.createTempDirectory("hdsl-reasoning-anthropic-probe");
+        ChatStore store = new ChatStore(data);
+        try {
+            ChatProbeService probes = new ChatProbeService(store, data);
+            String base = "http://127.0.0.1:" + server.getAddress().getPort() + "/v1";
+            ChatEndpoints.Profile profile = new ChatEndpoints.Profile(
+                    "probe-account", ChatEndpoints.ANTHROPIC_MESSAGES, base,
+                    "/models", "/messages", "anthropic", Map.of(),
+                    List.of("MiniMax-M4"), null, null);
+
+            JsonObject result = probes.reasoningTest(profile, "MiniMax-M4");
+            assertEquals("probed", result.get("verdict").getAsString(), result.toString());
+            assertEquals("output-config-effort", result.get("dialect").getAsString());
+            assertEquals("effort", result.get("kind").getAsString());
+            assertFalse(result.get("canDisable").getAsBoolean());
+            assertEquals(5, result.getAsJsonArray("efforts").size());
+            assertTrue(result.get("saved").getAsBoolean());
+
+            ChatCapabilities.Capabilities caps = ChatCapabilities.resolve(
+                    store, "probe-account", "MiniMax-M4", ChatEndpoints.ANTHROPIC_MESSAGES);
+            ChatCapabilities.ReasoningMode mode = ChatCapabilities.reasoningMode(
+                    caps, ChatEndpoints.ANTHROPIC_MESSAGES, base, "MiniMax-M4");
+            assertEquals("output-config-effort", mode.dialect());
+            assertEquals(List.of("low", "medium", "high", "xhigh", "max"), mode.efforts());
         } finally {
             server.stop(0);
             store.close();

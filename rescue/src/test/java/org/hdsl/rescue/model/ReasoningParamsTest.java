@@ -389,6 +389,49 @@ class ReasoningParamsTest {
         assertTrue(ReasoningParams.supportsAnthropicThinking("qwen4-max"));
     }
 
+    /// MiniMax 官方（platform.minimax.cn）：M4/M4-Highspeed/M3.1-Flash 强制思考、
+    /// reasoning_effort 五档，off 不发；M3 可开关（none 跳过）。
+    @Test
+    void minimaxFollowsOfficialOpenAiAndAnthropicMatrix() {
+        ReasoningMode forced = new ReasoningMode("effort", false,
+                List.of("low", "medium", "high", "xhigh", "max"), 0, 0, "vendor");
+        JsonObject xhigh = body();
+        ReasoningParams.applyOpenAi(xhigh, "https://api.minimax.cn/v1", "MiniMax-M4", "xhigh", forced);
+        assertEquals("xhigh", xhigh.get("reasoning_effort").getAsString());
+        assertFalse(xhigh.has("thinking"));
+
+        JsonObject off = body();
+        ReasoningParams.applyOpenAi(off, "https://api.minimax.cn/v1", "MiniMax-M4", "off", forced);
+        assertFalse(off.has("reasoning_effort"));
+        assertFalse(off.has("thinking"));
+
+        JsonObject on = body();
+        ReasoningParams.applyOpenAi(on, "https://api.minimax.cn/v1", "MiniMax-M4", "on", forced);
+        assertEquals("max", on.get("reasoning_effort").getAsString());
+
+        ReasoningMode toggle = new ReasoningMode("toggle", true, List.of(), 0, 0, "vendor");
+        JsonObject m3Off = body();
+        ReasoningParams.applyOpenAi(m3Off, "https://api.minimax.cn/v1", "MiniMax-M3", "off", toggle);
+        assertEquals("none", m3Off.get("reasoning_effort").getAsString());
+        JsonObject m3On = body();
+        ReasoningParams.applyOpenAi(m3On, "https://api.minimax.cn/v1", "MiniMax-M3", "high", toggle);
+        assertFalse(m3On.has("reasoning_effort"));
+        assertFalse(m3On.has("thinking"));
+
+        // Anthropic 兼容接口：M4 用 output_config.effort，M3 用 thinking.type=adaptive/disabled。
+        JsonObject anthropicM4 = body();
+        int max = ReasoningParams.applyAnthropic(anthropicM4, 8192, "MiniMax-M4", "high", forced);
+        assertEquals("high", anthropicM4.getAsJsonObject("output_config").get("effort").getAsString());
+        assertFalse(anthropicM4.has("thinking"));
+        assertEquals(8192, max, "output_config effort does not raise max_tokens");
+
+        JsonObject anthropicM3 = body();
+        ReasoningParams.applyAnthropic(anthropicM3, 8192, "MiniMax-M3", "on", toggle);
+        assertEquals("adaptive", anthropicM3.getAsJsonObject("thinking").get("type").getAsString());
+        assertFalse(anthropicM3.has("budget_tokens"));
+        assertFalse(anthropicM3.getAsJsonObject("thinking").has("budget_tokens"));
+    }
+
     @Test
     void connectionCarriesLevelAndModeAndCanBeReset() {
         ReasoningMode mode = new ReasoningMode("effort", true, List.of("low", "high"), 0, 0, "vendor");

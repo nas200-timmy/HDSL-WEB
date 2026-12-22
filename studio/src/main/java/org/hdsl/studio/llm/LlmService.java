@@ -837,6 +837,26 @@ public final class LlmService {
             }
             return;
         }
+        if (id.contains("minimax")) {
+            // MiniMax：M4/M4-Highspeed/M3.1-Flash 强制思考、reasoning_effort 五档
+            // （low/medium/high/xhigh/max，默认 max）；M3 可开关（OpenAI Chat 下
+            // effort none 跳过思考）；M2.x 历史模型沿用通用 reasoning_effort。
+            boolean forced = id.contains("m4") || id.contains("m3.1");
+            boolean m3 = id.contains("m3") && !id.contains("m3.1");
+            if (forced) {
+                if (off) {
+                    return; // 强制思考：不发字段（none 会 400）
+                }
+                body.addProperty("reasoning_effort", on ? "max" : minimaxEffortMapped(level));
+                return;
+            }
+            if (m3) {
+                if (off) {
+                    body.addProperty("reasoning_effort", "none");
+                }
+                return; // 省略即开启思考，不支持深度调节
+            }
+        }
         if (off) {
             body.addProperty("reasoning_effort", "none");
             return;
@@ -874,6 +894,15 @@ public final class LlmService {
             case "medium", "high", "xhigh" -> "high";
             case "max" -> "max";
             default -> level;
+        };
+    }
+
+    /// MiniMax effort ladder (official matrix: low/medium/high/xhigh/max).
+    private static String minimaxEffortMapped(String level) {
+        return switch (level) {
+            case "low", "medium", "high", "xhigh", "max" -> level;
+            case "minimal" -> "low";
+            default -> "medium";
         };
     }
 

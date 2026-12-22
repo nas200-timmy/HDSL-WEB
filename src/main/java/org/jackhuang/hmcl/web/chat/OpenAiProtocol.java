@@ -155,6 +155,9 @@ public final class OpenAiProtocol implements ChatProtocol {
         if (id.contains("kimi") || id.contains("moonshot")) {
             return "kimi";
         }
+        if (id.contains("minimax")) {
+            return "minimax";
+        }
         return "generic";
     }
 
@@ -283,6 +286,32 @@ public final class OpenAiProtocol implements ChatProtocol {
             thinking.addProperty("type", off ? "disabled" : "enabled");
             body.add("thinking", thinking);
             return;
+        }
+        // MiniMax（platform.minimax.cn 文档）：
+        //   - M4 / M4-Highspeed / M3.1-Flash：强制 adaptive，reasoning_effort 五档
+        //     （low/medium/high/xhigh/max，默认 max）；不支持关闭（effort none 会 400）。
+        //   - M3：可开关（thinking adaptive/disabled），不支持深度调节；Chat 下省略
+        //     即开启思考，effort none 可跳过思考。
+        //   - M2.x 历史模型：沿用通用 reasoning_effort。
+        if ("minimax".equals(family)) {
+            if (org.hdsl.rescue.model.ReasoningParams.isMinimaxForcedEffort(model)) {
+                if (off) {
+                    // 强制思考：不能发 disabled/none（会 400），宁可不发字段。
+                    return;
+                }
+                body.addProperty("reasoning_effort", on ? "max" : mapEffort(mode, normalized));
+                return;
+            }
+            if (org.hdsl.rescue.model.ReasoningParams.isMinimaxToggle(model)) {
+                if (off) {
+                    if (!canDisable) {
+                        return;
+                    }
+                    body.addProperty("reasoning_effort", "none");
+                    return;
+                }
+                return;
+            }
         }
         // DeepSeek：reasoning_effort = none/low/high/max；medium/xhigh 按官方文档映射
         if ("deepseek".equals(family)) {

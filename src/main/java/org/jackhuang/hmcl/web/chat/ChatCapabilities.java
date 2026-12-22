@@ -69,6 +69,12 @@ public final class ChatCapabilities {
         public static final String DIALECT_EFFORT = "effort";
         public static final String DIALECT_THINKING = "thinking";
         public static final String DIALECT_NONE = "none";
+        /// Anthropic Messages: MiniMax 系用 output_config.effort 调思考深度。
+        public static final String DIALECT_OUTPUT_CONFIG_EFFORT = "output-config-effort";
+        /// thinking.type = adaptive / disabled（MiniMax M3 的开关语法）。
+        public static final String DIALECT_ADAPTIVE_THINKING = "adaptive-thinking";
+        /// Anthropic Messages: Claude 的 thinking.type=enabled + budget_tokens。
+        public static final String DIALECT_ANTHROPIC_BUDGET = "anthropic-budget";
 
         public static final ReasoningMode NONE =
                 new ReasoningMode("none", false, List.of(), 0, 0, "none");
@@ -222,8 +228,18 @@ public final class ChatCapabilities {
         int min = entry == null ? 0 : entry.reasoningMin();
         int max = entry == null ? 0 : entry.reasoningMax();
 
-        // Anthropic 的语法就是 budget_tokens，模型声明只用来定范围
+        // Anthropic 的语法就是 budget_tokens，模型声明只用来定范围；
+        // 但 MiniMax 的 Anthropic 兼容接口不用 budget_tokens：M4/M3.1-Flash 用
+        // output_config.effort（五档，强制思考），M3 用 thinking.type=adaptive/disabled。
         if ("anthropic-messages".equals(protocol)) {
+            if (isMinimaxModel(model)) {
+                if (org.hdsl.rescue.model.ReasoningParams.isMinimaxForcedEffort(model)) {
+                    return new ReasoningMode("effort", false, minimaxEfforts(), 0, 0, "vendor",
+                            ReasoningMode.DIALECT_OUTPUT_CONFIG_EFFORT);
+                }
+                return new ReasoningMode("toggle", true, List.of(), 0, 0, "vendor",
+                        ReasoningMode.DIALECT_ADAPTIVE_THINKING);
+            }
             return new ReasoningMode("budget", true, List.of(),
                     Math.max(1_024, min), max > 0 ? Math.min(max, 32_768) : 32_768,
                     entry == null ? "vendor" : "catalog");
@@ -257,6 +273,17 @@ public final class ChatCapabilities {
             }
             return new ReasoningMode("toggle", true, List.of(), 0, 0,
                     entry == null ? "vendor" : "catalog");
+        }
+        // MiniMax（platform.minimax.cn）：M4/M4-Highspeed/M3.1-Flash 强制思考、
+        // reasoning_effort 五档（low/medium/high/xhigh/max，默认 max）；M3 可开关
+        // （adaptive/disabled），不支持深度调节；M2.x 历史模型沿用目录/通用规则。
+        if ("minimax".equals(family)) {
+            if (org.hdsl.rescue.model.ReasoningParams.isMinimaxForcedEffort(model)) {
+                return new ReasoningMode("effort", false, minimaxEfforts(), 0, 0, "vendor");
+            }
+            if (org.hdsl.rescue.model.ReasoningParams.isMinimaxToggle(model)) {
+                return new ReasoningMode("toggle", true, List.of(), 0, 0, "vendor");
+            }
         }
         // DeepSeek 认 reasoning_effort = none/low/high/max（medium/xhigh 会被它
         // 自己映射成 low/high），所以挡位是真的能控；只有老的 reasoner 是纯思考模型。
@@ -306,6 +333,16 @@ public final class ChatCapabilities {
     private static Capabilities of(ChatStore.Capability saved) {
         return new Capabilities(saved.vision(), saved.files(), saved.reasoning(),
                 saved.tools(), saved.maxContext(), saved.maxOutput(), saved.source());
+    }
+
+    /// MiniMax family check (any spelling or vendor prefix).
+    public static boolean isMinimaxModel(@Nullable String model) {
+        return model != null && model.toLowerCase(Locale.ROOT).contains("minimax");
+    }
+
+    /// MiniMax effort ladder from the official model matrix.
+    public static List<String> minimaxEfforts() {
+        return List.of("low", "medium", "high", "xhigh", "max");
     }
 
     private static Capabilities preset(String protocol, String model) {

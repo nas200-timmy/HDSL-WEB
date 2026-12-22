@@ -194,7 +194,9 @@ public final class ChatProbeService {
         ChatProtocol protocol = protocol(profile);
         JsonObject json = new JsonObject();
         json.addProperty("model", model);
-        if (!(protocol instanceof OpenAiProtocol)) {
+        boolean anthropic = protocol instanceof AnthropicProtocol
+                || ChatEndpoints.ANTHROPIC_MESSAGES.equals(profile.protocol());
+        if (!(protocol instanceof OpenAiProtocol) && !anthropic) {
             addReasoningDetails(json, "", "none", false, List.of(), List.of());
             json.addProperty("verdict", "skipped");
             json.addProperty("saved", false);
@@ -207,11 +209,15 @@ public final class ChatProbeService {
         String kind = "none";
         boolean canDisable = false;
         List<String> efforts = List.of();
+        // 官方 MiniMax 的 Anthropic 兼容接口（M4/M3.1-Flash 强制思考用
+        // output_config.effort；M3 用 thinking.type=adaptive/disabled）。
+        boolean minimaxToggle = org.hdsl.rescue.model.ReasoningParams.isMinimaxToggle(model);
 
         // 0) 基线对照：不带任何思考字段。DeepSeek 官方、GLM-5.4、Kimi K3 等
         //    模型默认就思考——没有这个对照，「发了字段后仍有思考」会把所有
         //    默认思考模型误判成百炼方言（7 个模型全被判成 dashscope）。
-        Trial baseline = probeCall(profile, protocol, model, batch, "baseline（不带思考字段）", new JsonObject());
+        Trial baseline = probeCall(profile, protocol, model, batch,
+                "baseline（不带思考字段）", new JsonObject());
         trials.add(baseline);
         boolean defaultThinking = baseline.reasoned();
         if (baselineShouldAbort(baseline)) {
@@ -226,199 +232,261 @@ public final class ChatProbeService {
         if (!defaultThinking) {
             // 模型默认不思考：发字段后产出思考才是字段生效的证据。
 
-            // 1) 百炼 / DashScope：enable_thinking + thinking_budget
-            JsonObject dsBudget = new JsonObject();
-            dsBudget.addProperty("enable_thinking", true);
-            dsBudget.addProperty("thinking_budget", 1_024);
-            Trial dsTrial = probeCall(profile, protocol, model, batch, "enable_thinking + thinking_budget", dsBudget);
-            trials.add(dsTrial);
-            if (dsTrial.reasoned()) {
-                dialect = ChatCapabilities.ReasoningMode.DIALECT_DASHSCOPE;
-                kind = "effort";
-                efforts = List.of("low", "medium", "high", "xhigh");
-                JsonObject off = new JsonObject();
-                off.addProperty("enable_thinking", false);
-                Trial offTrial = probeCall(profile, protocol, model, batch, "enable_thinking=false", off);
-                trials.add(offTrial);
-                canDisable = offTrial.accepted() && offTrial.reasoningChars() == 0;
-            }
-
-            // 2) 通用 reasoning_effort
-            if (dialect.isEmpty()) {
-                List<String> accepted = new ArrayList<>();
-                for (String effort : List.of("low", "medium", "high", "max")) {
-                    JsonObject body = new JsonObject();
-                    body.addProperty("reasoning_effort", effort);
-                    Trial t = probeCall(profile, protocol, model, batch, "reasoning_effort=" + effort, body);
-                    trials.add(t);
-                    if (t.reasoned()) {
-                        accepted.add(effort);
-                    } else if (effort.equals("low") && !t.accepted()) {
-                        break; // 这个字段直接被拒，不必再试其它档位
-                    }
-                }
-                if (!accepted.isEmpty()) {
-                    dialect = ChatCapabilities.ReasoningMode.DIALECT_EFFORT;
+            if (anthropic) {
+                // Anthropic Messages：先试 MiniMax 的 output_config.effort，
+                // 再试 adaptive 开关，最后才试 Claude 的 enabled+budget_tokens。
+                Trial ocTrial = probeCall(profile, protocol, model, batch,
+                        "output_config.effort=low", outputConfigBody("low"));
+                trials.add(ocTrial);
+                if (ocTrial.reasoned()) {
+                    dialect = ChatCapabilities.ReasoningMode.DIALECT_OUTPUT_CONFIG_EFFORT;
                     kind = "effort";
-                    efforts = List.copyOf(accepted);
-                    JsonObject off = new JsonObject();
-                    off.addProperty("reasoning_effort", "none");
-                    Trial offTrial = probeCall(profile, protocol, model, batch, "reasoning_effort=none", off);
-                    trials.add(offTrial);
-                    canDisable = offTrial.accepted() && offTrial.reasoningChars() == 0;
+                    canDisable = false;
+                    efforts = probeOutputConfigEfforts(profile, protocol, model, batch, trials);
                 }
-            }
-
-            // 3) 百炼开关：只有 enable_thinking（不带 budget）
-            if (dialect.isEmpty()) {
-                JsonObject toggle = new JsonObject();
-                toggle.addProperty("enable_thinking", true);
-                Trial t = probeCall(profile, protocol, model, batch, "enable_thinking", toggle);
-                trials.add(t);
-                if (t.reasoned()) {
-                    dialect = ChatCapabilities.ReasoningMode.DIALECT_DASHSCOPE_TOGGLE;
-                    kind = "toggle";
+            } else {
+                // 1) 百炼 / DashScope：enable_thinking + thinking_budget
+                JsonObject dsBudget = new JsonObject();
+                dsBudget.addProperty("enable_thinking", true);
+                dsBudget.addProperty("thinking_budget", 1_024);
+                Trial dsTrial = probeCall(profile, protocol, model, batch, "enable_thinking + thinking_budget", dsBudget);
+                trials.add(dsTrial);
+                if (dsTrial.reasoned()) {
+                    dialect = ChatCapabilities.ReasoningMode.DIALECT_DASHSCOPE;
+                    kind = "effort";
+                    efforts = List.of("low", "medium", "high", "xhigh");
                     JsonObject off = new JsonObject();
                     off.addProperty("enable_thinking", false);
                     Trial offTrial = probeCall(profile, protocol, model, batch, "enable_thinking=false", off);
                     trials.add(offTrial);
                     canDisable = offTrial.accepted() && offTrial.reasoningChars() == 0;
                 }
-            }
 
-            // 4) thinking.type 开关（智谱 / Kimi K2 等）
-            if (dialect.isEmpty()) {
-                JsonObject thinking = new JsonObject();
-                thinking.addProperty("type", "enabled");
-                JsonObject body = new JsonObject();
-                body.add("thinking", thinking);
-                Trial t = probeCall(profile, protocol, model, batch, "thinking.type=enabled", body);
-                trials.add(t);
-                if (t.reasoned()) {
-                    dialect = ChatCapabilities.ReasoningMode.DIALECT_THINKING;
-                    JsonObject off = new JsonObject();
-                    JsonObject disabled = new JsonObject();
-                    disabled.addProperty("type", "disabled");
-                    off.add("thinking", disabled);
-                    Trial offTrial = probeCall(profile, protocol, model, batch, "thinking.type=disabled", off);
-                    trials.add(offTrial);
-                    canDisable = offTrial.accepted() && offTrial.reasoningChars() == 0;
-                    kind = canDisable ? "toggle" : "forced";
-                }
-            }
-        } else {
-            // 模型默认就思考：只能靠「哪个字段真的能把思考关掉」来认方言；
-            // 关不掉的是强制思考模型，再用端点的参数校验（400）区分。
-            JsonObject effortNone = new JsonObject();
-            effortNone.addProperty("reasoning_effort", "none");
-            Trial noneTrial = probeCall(profile, protocol, model, batch, "reasoning_effort=none", effortNone);
-            trials.add(noneTrial);
-            if (noneTrial.accepted() && noneTrial.reasoningChars() == 0) {
-                dialect = ChatCapabilities.ReasoningMode.DIALECT_EFFORT;
-                kind = "effort";
-                canDisable = true;
-            }
-
-            Trial enableOff = null;
-            if (dialect.isEmpty()) {
-                JsonObject off = new JsonObject();
-                off.addProperty("enable_thinking", false);
-                enableOff = probeCall(profile, protocol, model, batch, "enable_thinking=false", off);
-                trials.add(enableOff);
-                if (enableOff.accepted() && enableOff.reasoningChars() == 0) {
-                    dialect = ChatCapabilities.ReasoningMode.DIALECT_DASHSCOPE;
-                    kind = "effort";
-                    canDisable = true;
-                    efforts = List.of("low", "medium", "high", "xhigh");
-                }
-            }
-
-            Trial thinkOff = null;
-            if (dialect.isEmpty()) {
-                JsonObject body = new JsonObject();
-                JsonObject thinking = new JsonObject();
-                thinking.addProperty("type", "disabled");
-                body.add("thinking", thinking);
-                thinkOff = probeCall(profile, protocol, model, batch, "thinking.type=disabled", body);
-                trials.add(thinkOff);
-                if (thinkOff.accepted() && thinkOff.reasoningChars() == 0) {
-                    dialect = ChatCapabilities.ReasoningMode.DIALECT_THINKING;
-                    kind = "toggle";
-                    canDisable = true;
-                }
-            }
-
-            // 强制思考：用非法值看哪个字段真被端点校验（400 且提到该字段）。
-            if (dialect.isEmpty()) {
-                boolean effortValidated = noneTrial.status() != null && noneTrial.status() == 400;
-                boolean thinkingValidated = thinkOff != null && thinkOff.status() != null && thinkOff.status() == 400;
-                boolean dashscopeValidated = enableOff != null && enableOff.status() != null && enableOff.status() == 400;
-                if (!effortValidated) {
-                    JsonObject probe = new JsonObject();
-                    probe.addProperty("reasoning_effort", "__hdsl_invalid__");
-                    Trial invalid = probeCall(profile, protocol, model, batch, "reasoning_effort=<invalid>", probe);
-                    trials.add(invalid);
-                    effortValidated = invalid.status() != null && invalid.status() == 400;
-                }
-                if (!thinkingValidated) {
-                    JsonObject body = new JsonObject();
-                    JsonObject thinking = new JsonObject();
-                    thinking.addProperty("type", "__hdsl_invalid__");
-                    body.add("thinking", thinking);
-                    Trial invalid = probeCall(profile, protocol, model, batch, "thinking.type=<invalid>", body);
-                    trials.add(invalid);
-                    thinkingValidated = invalid.status() != null && invalid.status() == 400;
-                }
-                int validated = (effortValidated ? 1 : 0) + (thinkingValidated ? 1 : 0)
-                        + (dashscopeValidated ? 1 : 0);
-                if (validated == 1) {
-                    if (thinkingValidated) {
-                        dialect = ChatCapabilities.ReasoningMode.DIALECT_THINKING;
-                        kind = "forced";
-                    } else if (effortValidated) {
-                        dialect = ChatCapabilities.ReasoningMode.DIALECT_EFFORT;
-                        kind = "effort";
-                    } else {
-                        dialect = ChatCapabilities.ReasoningMode.DIALECT_DASHSCOPE;
-                        kind = "effort";
-                    }
-                }
-                canDisable = false;
-            }
-
-            // 已确定方言后，探测它支持的档位（强制思考模型无法用「有无思考」判断，
-            // 只看端点是否拒绝该档位）。
-            if (ChatCapabilities.ReasoningMode.DIALECT_EFFORT.equals(dialect) && efforts.isEmpty()) {
-                List<String> accepted = new ArrayList<>();
-                for (String effort : List.of("low", "medium", "high", "max")) {
-                    JsonObject body = new JsonObject();
-                    body.addProperty("reasoning_effort", effort);
-                    Trial t = probeCall(profile, protocol, model, batch, "reasoning_effort=" + effort, body);
-                    trials.add(t);
-                    if (t.accepted()) {
-                        accepted.add(effort);
-                    }
-                }
-                efforts = List.copyOf(accepted);
-            } else if (ChatCapabilities.ReasoningMode.DIALECT_THINKING.equals(dialect) && efforts.isEmpty()) {
-                // 智谱 GLM-5.2+：thinking.type 开关 + reasoning_effort 强度。只有端点
-                // 校验 reasoning_effort 时才把它列进档位（避免把忽略未知字段的端点误标）。
-                JsonObject invalid = new JsonObject();
-                invalid.addProperty("reasoning_effort", "__hdsl_invalid__");
-                Trial invalidTrial = probeCall(profile, protocol, model, batch, "reasoning_effort=<invalid>", invalid);
-                trials.add(invalidTrial);
-                if (invalidTrial.status() != null && invalidTrial.status() == 400) {
+                // 2) 通用 reasoning_effort
+                if (dialect.isEmpty()) {
                     List<String> accepted = new ArrayList<>();
-                    for (String effort : List.of("low", "medium", "high", "max")) {
+                    for (String effort : EFFORT_LEVELS) {
                         JsonObject body = new JsonObject();
                         body.addProperty("reasoning_effort", effort);
                         Trial t = probeCall(profile, protocol, model, batch, "reasoning_effort=" + effort, body);
                         trials.add(t);
-                        if (t.accepted()) {
+                        if (t.reasoned()) {
                             accepted.add(effort);
+                        } else if (effort.equals("low") && !t.accepted()) {
+                            break; // 这个字段直接被拒，不必再试其它档位
                         }
                     }
-                    efforts = List.copyOf(accepted);
+                    if (!accepted.isEmpty()) {
+                        dialect = ChatCapabilities.ReasoningMode.DIALECT_EFFORT;
+                        kind = "effort";
+                        efforts = List.copyOf(accepted);
+                        JsonObject off = new JsonObject();
+                        off.addProperty("reasoning_effort", "none");
+                        Trial offTrial = probeCall(profile, protocol, model, batch, "reasoning_effort=none", off);
+                        trials.add(offTrial);
+                        canDisable = offTrial.accepted() && offTrial.reasoningChars() == 0;
+                    }
+                }
+
+                // 3) 百炼开关：只有 enable_thinking（不带 budget）
+                if (dialect.isEmpty()) {
+                    JsonObject toggle = new JsonObject();
+                    toggle.addProperty("enable_thinking", true);
+                    Trial t = probeCall(profile, protocol, model, batch, "enable_thinking", toggle);
+                    trials.add(t);
+                    if (t.reasoned()) {
+                        dialect = ChatCapabilities.ReasoningMode.DIALECT_DASHSCOPE_TOGGLE;
+                        kind = "toggle";
+                        JsonObject off = new JsonObject();
+                        off.addProperty("enable_thinking", false);
+                        Trial offTrial = probeCall(profile, protocol, model, batch, "enable_thinking=false", off);
+                        trials.add(offTrial);
+                        canDisable = offTrial.accepted() && offTrial.reasoningChars() == 0;
+                    }
+                }
+
+                // 4) thinking.type 开关（智谱 / Kimi K2 等）
+                if (dialect.isEmpty()) {
+                    Trial t = probeCall(profile, protocol, model, batch,
+                            "thinking.type=enabled", thinkingBody("enabled"));
+                    trials.add(t);
+                    if (t.reasoned()) {
+                        dialect = ChatCapabilities.ReasoningMode.DIALECT_THINKING;
+                        Trial offTrial = probeCall(profile, protocol, model, batch,
+                                "thinking.type=disabled", thinkingBody("disabled"));
+                        trials.add(offTrial);
+                        canDisable = offTrial.accepted() && offTrial.reasoningChars() == 0;
+                        kind = canDisable ? "toggle" : "forced";
+                    }
+                }
+            }
+
+            if (anthropic && dialect.isEmpty()) {
+                // thinking.type = adaptive / disabled（MiniMax M3 的开关语法）。
+                Trial adaptive = probeCall(profile, protocol, model, batch,
+                        "thinking.type=adaptive", thinkingBody("adaptive"));
+                trials.add(adaptive);
+                if (adaptive.reasoned()) {
+                    dialect = ChatCapabilities.ReasoningMode.DIALECT_ADAPTIVE_THINKING;
+                    kind = "toggle";
+                    Trial offTrial = probeCall(profile, protocol, model, batch,
+                            "thinking.type=disabled", thinkingBody("disabled"));
+                    trials.add(offTrial);
+                    canDisable = offTrial.accepted() && offTrial.reasoningChars() == 0;
+                }
+            }
+            if (anthropic && dialect.isEmpty()) {
+                // Claude 扩展思考：thinking.type=enabled + budget_tokens。
+                Trial budgetTrial = probeCall(profile, protocol, model, batch,
+                        "thinking.type=enabled + budget_tokens", anthropicBudgetBody(1_024));
+                trials.add(budgetTrial);
+                if (budgetTrial.reasoned()) {
+                    dialect = ChatCapabilities.ReasoningMode.DIALECT_ANTHROPIC_BUDGET;
+                    kind = "budget";
+                    canDisable = false;
+                }
+            }
+        } else {
+            // 模型默认就思考：只能靠「哪个字段真的能把思考关掉」来认方言；
+            // 关不掉的是强制思考模型，再用「哪个字段被端点接受」来区分。
+            if (anthropic) {
+                Trial thinkOff = probeCall(profile, protocol, model, batch,
+                        "thinking.type=disabled", thinkingBody("disabled"));
+                trials.add(thinkOff);
+                if (thinkOff.accepted() && thinkOff.reasoningChars() == 0) {
+                    dialect = ChatCapabilities.ReasoningMode.DIALECT_ADAPTIVE_THINKING;
+                    kind = "toggle";
+                    canDisable = true;
+                }
+                if (dialect.isEmpty()) {
+                    // MiniMax M4/M3.1-Flash：强制 adaptive，用 output_config.effort 调深度。
+                    Trial ocTrial = probeCall(profile, protocol, model, batch,
+                            "output_config.effort=low", outputConfigBody("low"));
+                    trials.add(ocTrial);
+                    if (ocTrial.accepted()) {
+                        dialect = ChatCapabilities.ReasoningMode.DIALECT_OUTPUT_CONFIG_EFFORT;
+                        kind = "effort";
+                        canDisable = false;
+                        efforts = probeOutputConfigEfforts(profile, protocol, model, batch, trials);
+                    }
+                }
+                if (dialect.isEmpty()) {
+                    Trial budgetTrial = probeCall(profile, protocol, model, batch,
+                            "thinking.type=enabled + budget_tokens", anthropicBudgetBody(1_024));
+                    trials.add(budgetTrial);
+                    if (budgetTrial.accepted()) {
+                        dialect = ChatCapabilities.ReasoningMode.DIALECT_ANTHROPIC_BUDGET;
+                        kind = "budget";
+                        canDisable = false;
+                    }
+                }
+            } else {
+                JsonObject effortNone = new JsonObject();
+                effortNone.addProperty("reasoning_effort", "none");
+                Trial noneTrial = probeCall(profile, protocol, model, batch, "reasoning_effort=none", effortNone);
+                trials.add(noneTrial);
+                if (noneTrial.accepted() && noneTrial.reasoningChars() == 0) {
+                    dialect = ChatCapabilities.ReasoningMode.DIALECT_EFFORT;
+                    kind = minimaxToggle ? "toggle" : "effort";
+                    canDisable = true;
+                }
+
+                Trial enableOff = null;
+                if (dialect.isEmpty()) {
+                    JsonObject off = new JsonObject();
+                    off.addProperty("enable_thinking", false);
+                    enableOff = probeCall(profile, protocol, model, batch, "enable_thinking=false", off);
+                    trials.add(enableOff);
+                    if (enableOff.accepted() && enableOff.reasoningChars() == 0) {
+                        dialect = ChatCapabilities.ReasoningMode.DIALECT_DASHSCOPE;
+                        kind = "effort";
+                        canDisable = true;
+                        efforts = List.of("low", "medium", "high", "xhigh");
+                    }
+                }
+
+                Trial thinkOff = null;
+                if (dialect.isEmpty()) {
+                    thinkOff = probeCall(profile, protocol, model, batch,
+                            "thinking.type=disabled", thinkingBody("disabled"));
+                    trials.add(thinkOff);
+                    if (thinkOff.accepted() && thinkOff.reasoningChars() == 0) {
+                        dialect = ChatCapabilities.ReasoningMode.DIALECT_THINKING;
+                        kind = "toggle";
+                        canDisable = true;
+                    }
+                }
+
+                // 强制思考（关不掉）：用「哪个档位字段被接受」区分方言；都被拒时
+                // 再看非法值是否被端点校验（400）。
+                if (dialect.isEmpty()) {
+                    Trial effortLow = probeCall(profile, protocol, model, batch,
+                            "reasoning_effort=low", effortBody("low"));
+                    trials.add(effortLow);
+                    if (effortLow.accepted()) {
+                        dialect = ChatCapabilities.ReasoningMode.DIALECT_EFFORT;
+                        kind = "effort";
+                        efforts = probeEfforts(profile, protocol, model, batch, trials);
+                    }
+                }
+                if (dialect.isEmpty()) {
+                    boolean effortValidated = noneTrial.status() != null && noneTrial.status() == 400
+                            && mentionsField(noneTrial.error(), "reasoning_effort");
+                    boolean thinkingValidated = thinkOff != null && thinkOff.status() != null
+                            && thinkOff.status() == 400 && mentionsField(thinkOff.error(), "thinking");
+                    boolean dashscopeValidated = enableOff != null && enableOff.status() != null
+                            && enableOff.status() == 400
+                            && (mentionsField(enableOff.error(), "enable_thinking")
+                                    || mentionsField(enableOff.error(), "thinking_budget"));
+                    if (!effortValidated) {
+                        Trial invalid = probeCall(profile, protocol, model, batch,
+                                "reasoning_effort=<invalid>", effortBody("__hdsl_invalid__"));
+                        trials.add(invalid);
+                        effortValidated = invalid.status() != null && invalid.status() == 400
+                                && mentionsField(invalid.error(), "reasoning_effort");
+                    }
+                    if (!thinkingValidated) {
+                        Trial invalid = probeCall(profile, protocol, model, batch,
+                                "thinking.type=<invalid>", thinkingBody("__hdsl_invalid__"));
+                        trials.add(invalid);
+                        thinkingValidated = invalid.status() != null && invalid.status() == 400
+                                && mentionsField(invalid.error(), "thinking");
+                    }
+                    int validated = (effortValidated ? 1 : 0) + (thinkingValidated ? 1 : 0)
+                            + (dashscopeValidated ? 1 : 0);
+                    if (validated == 1) {
+                        if (thinkingValidated) {
+                            dialect = ChatCapabilities.ReasoningMode.DIALECT_THINKING;
+                            kind = "forced";
+                        } else if (effortValidated) {
+                            dialect = ChatCapabilities.ReasoningMode.DIALECT_EFFORT;
+                            kind = "effort";
+                        } else {
+                            dialect = ChatCapabilities.ReasoningMode.DIALECT_DASHSCOPE;
+                            kind = "effort";
+                        }
+                    }
+                    canDisable = false;
+                }
+            }
+
+            // 已确定方言后，探测它支持的档位（强制思考模型无法用「有无思考」判断，
+            // 只看端点是否接受该档位）。
+            if (ChatCapabilities.ReasoningMode.DIALECT_EFFORT.equals(dialect) && efforts.isEmpty()
+                    && !"toggle".equals(kind)) {
+                efforts = probeEfforts(profile, protocol, model, batch, trials);
+            } else if (ChatCapabilities.ReasoningMode.DIALECT_THINKING.equals(dialect) && efforts.isEmpty()
+                    && !"toggle".equals(kind)
+                    && org.hdsl.rescue.model.ReasoningParams.supportsZhipuEffort(model)) {
+                // 智谱 GLM-5.2+：thinking.type 开关 + reasoning_effort 强度。只有端点
+                // 校验 reasoning_effort 时才把它列进档位（避免把忽略未知字段的端点误标）。
+                // 其它 thinking 方言模型（如 MiniMax M3）不支持深度调节，不能无差别补档。
+                Trial invalidTrial = probeCall(profile, protocol, model, batch,
+                        "reasoning_effort=<invalid>", effortBody("__hdsl_invalid__"));
+                trials.add(invalidTrial);
+                if (invalidTrial.status() != null && invalidTrial.status() == 400) {
+                    List<String> accepted = probeEfforts(profile, protocol, model, batch, trials);
+                    efforts = accepted;
                     if (!efforts.isEmpty()) {
                         kind = "effort";
                     }
@@ -473,6 +541,74 @@ public final class ChatProbeService {
         return status == null || (status != 400 && status != 422);
     }
 
+    /// Effort ladder tried during probing, lowest to highest (includes xhigh:
+    /// MiniMax M4/M3.1-Flash and GLM-5.2+ accept it).
+    private static final List<String> EFFORT_LEVELS =
+            List.of("low", "medium", "high", "xhigh", "max");
+
+    private static JsonObject thinkingBody(String type) {
+        JsonObject thinking = new JsonObject();
+        thinking.addProperty("type", type);
+        JsonObject body = new JsonObject();
+        body.add("thinking", thinking);
+        return body;
+    }
+
+    private static JsonObject outputConfigBody(String effort) {
+        JsonObject config = new JsonObject();
+        config.addProperty("effort", effort);
+        JsonObject body = new JsonObject();
+        body.add("output_config", config);
+        return body;
+    }
+
+    private static JsonObject anthropicBudgetBody(int budget) {
+        JsonObject thinking = new JsonObject();
+        thinking.addProperty("type", "enabled");
+        thinking.addProperty("budget_tokens", budget);
+        JsonObject body = new JsonObject();
+        body.add("thinking", thinking);
+        return body;
+    }
+
+    private static JsonObject effortBody(String effort) {
+        JsonObject body = new JsonObject();
+        body.addProperty("reasoning_effort", effort);
+        return body;
+    }
+
+    private List<String> probeEfforts(ChatEndpoints.Profile profile, ChatProtocol protocol,
+                                      String model, @Nullable Batch batch, List<Trial> trials) {
+        List<String> accepted = new ArrayList<>();
+        for (String effort : EFFORT_LEVELS) {
+            Trial t = probeCall(profile, protocol, model, batch,
+                    "reasoning_effort=" + effort, effortBody(effort));
+            trials.add(t);
+            if (t.accepted()) {
+                accepted.add(effort);
+            }
+        }
+        return List.copyOf(accepted);
+    }
+
+    private List<String> probeOutputConfigEfforts(ChatEndpoints.Profile profile, ChatProtocol protocol,
+                                                  String model, @Nullable Batch batch, List<Trial> trials) {
+        List<String> accepted = new ArrayList<>();
+        for (String effort : EFFORT_LEVELS) {
+            Trial t = probeCall(profile, protocol, model, batch,
+                    "output_config.effort=" + effort, outputConfigBody(effort));
+            trials.add(t);
+            if (t.accepted()) {
+                accepted.add(effort);
+            }
+        }
+        return List.copyOf(accepted);
+    }
+
+    private static boolean mentionsField(@Nullable String error, String field) {
+        return error != null && error.toLowerCase(Locale.ROOT).contains(field.toLowerCase(Locale.ROOT));
+    }
+
     private static void addReasoningDetails(JsonObject json, String dialect, String kind,
                                             boolean canDisable, List<String> efforts, List<Trial> trials) {
         json.addProperty("dialect", dialect);
@@ -522,7 +658,12 @@ public final class ChatProbeService {
         if (bare.contains("image") || bare.contains("video") || bare.contains("video-")
                 || bare.contains("wan") || bare.startsWith("z-image") || bare.startsWith("cogview")
                 || bare.startsWith("cogvideo") || bare.contains("sora") || bare.contains("seedream")
-                || bare.contains("seedance") || bare.contains("kling") || bare.contains("hailuo")) {
+                || bare.contains("seedance") || bare.contains("kling") || bare.contains("hailuo")
+                || bare.contains("speech")) {
+            return false;
+        }
+        // MiniMax 视频系列（MiniMax-H3*）与语音模型不是聊天模型。
+        if (bare.startsWith("minimax-h3") || bare.startsWith("minimax-h2")) {
             return false;
         }
         if (bare.contains("ocr") || bare.contains("audio") || bare.contains("voiceclone")
@@ -823,9 +964,13 @@ public final class ChatProbeService {
         JsonObject body = new JsonObject();
         body.addProperty("model", model);
         body.addProperty("stream", true);
-        JsonObject streamOptions = new JsonObject();
-        streamOptions.addProperty("include_usage", true);
-        body.add("stream_options", streamOptions);
+        boolean anthropic = protocol instanceof AnthropicProtocol
+                || ChatEndpoints.ANTHROPIC_MESSAGES.equals(profile.protocol());
+        if (!anthropic) {
+            JsonObject streamOptions = new JsonObject();
+            streamOptions.addProperty("include_usage", true);
+            body.add("stream_options", streamOptions);
+        }
         body.addProperty("max_tokens", REASONING_PROBE_MAX_TOKENS);
         com.google.gson.JsonArray messages = new com.google.gson.JsonArray();
         JsonObject message = new JsonObject();

@@ -179,6 +179,88 @@ class ChatReasoningTest {
         assertTrue(body.get("max_tokens").getAsInt() > 8_192);
     }
 
+    /// MiniMax 官方（platform.minimax.cn）：M4/M4-Highspeed/M3.1-Flash 强制思考、
+    /// reasoning_effort 五档（low/medium/high/xhigh/max，默认 max），不支持关闭。
+    @Test
+    void minimaxForcedModelsGetReasoningEffortAndRefuseOff() throws Exception {
+        for (String model : List.of("MiniMax-M4", "MiniMax-M4-Highspeed", "MiniMax-M3.1-Flash")) {
+            JsonObject body = capture("v1", ChatEndpoints.OPENAI_COMPLETIONS, model, "xhigh");
+            assertEquals("xhigh", body.get("reasoning_effort").getAsString(), model);
+            assertFalse(body.has("enable_thinking"));
+            assertFalse(body.has("thinking"));
+
+            JsonObject off = capture("v1", ChatEndpoints.OPENAI_COMPLETIONS, model, "off");
+            assertFalse(off.has("reasoning_effort"), model + " must not send none/disabled");
+            assertFalse(off.has("thinking"));
+
+            JsonObject on = capture("v1", ChatEndpoints.OPENAI_COMPLETIONS, model, "on");
+            assertEquals("max", on.get("reasoning_effort").getAsString(), model + " on -> max");
+        }
+    }
+
+    /// MiniMax M3：可开关（OpenAI Chat 下 none 跳过思考），但不支持深度调节。
+    @Test
+    void minimaxM3IsToggleWithoutEffortLevels() throws Exception {
+        JsonObject off = capture("v1", ChatEndpoints.OPENAI_COMPLETIONS, "MiniMax-M3", "off");
+        assertEquals("none", off.get("reasoning_effort").getAsString());
+
+        JsonObject on = capture("v1", ChatEndpoints.OPENAI_COMPLETIONS, "MiniMax-M3", "high");
+        assertFalse(on.has("reasoning_effort"), "M3 has no effort levels");
+        assertFalse(on.has("thinking"));
+    }
+
+    /// MiniMax 官方 Anthropic 兼容接口：M4 用 output_config.effort，M3 用
+    /// thinking.type=adaptive/disabled，不再发 Claude 的 budget_tokens。
+    @Test
+    void minimaxAnthropicUsesOutputConfigAndAdaptiveThinking() throws Exception {
+        ChatCapabilities.ReasoningMode m4Mode = new ChatCapabilities.ReasoningMode(
+                "effort", false, List.of("low", "medium", "high", "xhigh", "max"), 0, 0,
+                "vendor", ChatCapabilities.ReasoningMode.DIALECT_OUTPUT_CONFIG_EFFORT);
+        JsonObject m4 = capture("v1", ChatEndpoints.ANTHROPIC_MESSAGES, "MiniMax-M4",
+                "xhigh", 42.0, 2_000, m4Mode);
+        assertEquals("xhigh", m4.getAsJsonObject("output_config").get("effort").getAsString());
+        assertFalse(m4.has("thinking"));
+        assertFalse(m4.has("temperature"), "MiniMax 固定 temperature");
+
+        ChatCapabilities.ReasoningMode m3Mode = new ChatCapabilities.ReasoningMode(
+                "toggle", true, List.of(), 0, 0, "vendor",
+                ChatCapabilities.ReasoningMode.DIALECT_ADAPTIVE_THINKING);
+        JsonObject m3 = capture("v1", ChatEndpoints.ANTHROPIC_MESSAGES, "MiniMax-M3",
+                "on", null, 2_000, m3Mode);
+        assertEquals("adaptive", m3.getAsJsonObject("thinking").get("type").getAsString());
+        assertFalse(m3.has("output_config"));
+
+        JsonObject m3Off = capture("v1", ChatEndpoints.ANTHROPIC_MESSAGES, "MiniMax-M3",
+                "off", null, 2_000, m3Mode);
+        assertEquals("disabled", m3Off.getAsJsonObject("thinking").get("type").getAsString());
+    }
+
+    @Test
+    void minimaxModeDeclarationsFollowOfficialMatrix() {
+        ChatCapabilities.Capabilities caps = new ChatCapabilities.Capabilities(
+                true, false, true, true, 1_000_000, 131_072, "builtin");
+        ChatCapabilities.ReasoningMode openAi = ChatCapabilities.reasoningMode(
+                caps, ChatEndpoints.OPENAI_COMPLETIONS, "https://api.minimax.cn/v1", "MiniMax-M4");
+        assertEquals("effort", openAi.kind());
+        assertFalse(openAi.canDisable());
+        assertEquals(List.of("low", "medium", "high", "xhigh", "max"), openAi.efforts());
+
+        ChatCapabilities.ReasoningMode anthropic = ChatCapabilities.reasoningMode(
+                caps, ChatEndpoints.ANTHROPIC_MESSAGES, "https://api.minimaxi.com/anthropic", "MiniMax-M4");
+        assertEquals("output-config-effort", anthropic.dialect());
+        assertEquals("effort", anthropic.kind());
+
+        ChatCapabilities.ReasoningMode m3 = ChatCapabilities.reasoningMode(
+                caps, ChatEndpoints.ANTHROPIC_MESSAGES, "https://api.minimaxi.com/anthropic", "MiniMax-M3");
+        assertEquals("adaptive-thinking", m3.dialect());
+        assertEquals("toggle", m3.kind());
+
+        ChatCapabilities.ReasoningMode m31 = ChatCapabilities.reasoningMode(
+                caps, ChatEndpoints.OPENAI_COMPLETIONS, "https://api.minimax.cn/v1", "MiniMax-M3.1-Flash");
+        assertEquals("effort", m31.kind());
+        assertEquals(List.of("low", "medium", "high", "xhigh", "max"), m31.efforts());
+    }
+
     @Test
     void reasoningModesFollowVendorSyntaxAndCatalogDeclaration() throws Exception {
         java.nio.file.Path dir = Files.createTempDirectory("hdsl-reasoning-catalog");

@@ -34,6 +34,9 @@ import java.util.regex.Pattern;
 /// - `qwen*/qwq*/qvq*`: DashScope `enable_thinking` + `thinking_budget`,
 ///   plus `reasoning_effort` alongside (relays differ in which they honour);
 /// - `glm*`: Zhipu `thinking: {type: enabled|disabled}`;
+/// - `minimax*`: M4/M3.1-Flash `reasoning_effort` (low/medium/high/xhigh/max,
+///   forced, default max); M3 toggle (adaptive/disabled); Anthropic Messages
+///   uses `output_config.effort` (M4/M3.1) or `thinking.type` (M3);
 /// - anything else: the generic `reasoning_effort` form (only when the model
 ///   declared the value — an unknown relay rejects unknown fields with a
 ///   400); `off` sends nothing unless the declaration knows `none`, and
@@ -180,6 +183,33 @@ public final class ReasoningParams {
             body.add("thinking", thinking);
             return;
         }
+        // MiniMax（platform.minimax.cn 文档）：
+        //   - M4 / M4-Highspeed / M3.1-Flash：强制 adaptive，reasoning_effort 五档
+        //     （low/medium/high/xhigh/max，默认 max）；不支持关闭（effort none 会 400）。
+        //   - M3：可开关（thinking adaptive/disabled），不支持深度调节；OpenAI Chat
+        //     下省略即开启，effort none 可跳过思考。
+        //   - M2.x 历史模型：沿用通用 reasoning_effort。
+        if ("minimax".equals(family)) {
+            if (isMinimaxForcedEffort(model)) {
+                if (off) {
+                    // 强制思考：不接受 disabled / none，宁可不发字段。
+                    return;
+                }
+                body.addProperty("reasoning_effort", on ? "max" : mapEffort(mode, normalized));
+                return;
+            }
+            if (isMinimaxToggle(model)) {
+                if (off) {
+                    if (!canDisable) {
+                        return;
+                    }
+                    body.addProperty("reasoning_effort", "none");
+                    return;
+                }
+                // 省略即开启思考；M3 不支持深度调节，不发档位字段。
+                return;
+            }
+        }
         // DeepSeek (any endpoint serving a deepseek model): reasoning_effort =
         // none/low/high/max. `on` maps to the official default effort, high.
         if ("deepseek".equals(family)) {
@@ -240,8 +270,45 @@ public final class ReasoningParams {
     /// is on). Mirrors `AnthropicProtocol.prepare`.
     public static int applyAnthropic(JsonObject body, int maxTokens, @Nullable String model,
                                      @Nullable String level, @Nullable ReasoningMode mode) {
-        boolean thinking = supportsAnthropicThinking(model) && levelOn(level)
-                && (mode == null || mode.usable());
+        String dialect = mode == null ? "" : mode.dialect();
+        String normalized = level == null ? "" : level.trim().toLowerCase(Locale.ROOT);
+        boolean off = "off".equals(normalized) || "none".equals(normalized);
+        boolean on = "on".equals(normalized);
+        boolean canDisable = mode == null || mode.canDisable();
+        // MiniMax Anthropic 兼容接口：输出深度用 output_config.effort，
+        // M3 开关用 thinking.type=adaptive/disabled（不是 Claude 的 enabled+budget_tokens）。
+        boolean minimax = isMinimaxModel(model);
+        if (ReasoningMode.DIALECT_OUTPUT_CONFIG_EFFORT.equals(dialect)
+                || (minimax && isMinimaxForcedEffort(model) && dialect.isEmpty())) {
+            if (off || !levelOn(level)) {
+                // M4/M3.1-Flash 强制思考，传 disabled / effort none 会 400；不发字段。
+                return maxTokens;
+            }
+            JsonObject outputConfig = new JsonObject();
+            outputConfig.addProperty("effort", mapEffort(mode, on ? "max" : normalized));
+            body.add("output_config", outputConfig);
+            return maxTokens;
+        }
+        if (ReasoningMode.DIALECT_ADAPTIVE_THINKING.equals(dialect)
+                || (minimax && dialect.isEmpty() && (isMinimaxToggle(model) || !isMinimaxForcedEffort(model)))) {
+            if (off) {
+                if (!canDisable) {
+                    return maxTokens;
+                }
+                JsonObject thinkingBody = new JsonObject();
+                thinkingBody.addProperty("type", "disabled");
+                body.add("thinking", thinkingBody);
+                return maxTokens;
+            }
+            JsonObject thinkingBody = new JsonObject();
+            thinkingBody.addProperty("type", "adaptive");
+            body.add("thinking", thinkingBody);
+            return maxTokens;
+        }
+        // Dialect probed as Claude budget, or old Claude model detection.
+        boolean thinking = (ReasoningMode.DIALECT_ANTHROPIC_BUDGET.equals(dialect)
+                || (!minimax && supportsAnthropicThinking(model)))
+                && levelOn(level) && (mode == null || mode.usable());
         if (!thinking) {
             return maxTokens;
         }
@@ -252,6 +319,35 @@ public final class ReasoningParams {
         thinkingBody.addProperty("budget_tokens", budget);
         body.add("thinking", thinkingBody);
         return effectiveMax;
+    }
+
+    /// Whether a model id is a MiniMax family model (any spelling/prefix).
+    public static boolean isMinimaxModel(@Nullable String model) {
+        return model != null && model.toLowerCase(Locale.ROOT).contains("minimax");
+    }
+
+    /// MiniMax M4 / M4-Highspeed / M3.1-Flash: forced adaptive thinking with
+    /// five effort levels (low/medium/high/xhigh/max, default max).
+    public static boolean isMinimaxForcedEffort(@Nullable String model) {
+        if (!isMinimaxModel(model)) {
+            return false;
+        }
+        String id = model.toLowerCase(Locale.ROOT);
+        return id.contains("m4") || id.contains("m3.1");
+    }
+
+    /// MiniMax M3 (not M3.1): toggle thinking (adaptive/disabled), no effort levels.
+    public static boolean isMinimaxToggle(@Nullable String model) {
+        if (!isMinimaxModel(model)) {
+            return false;
+        }
+        String id = model.toLowerCase(Locale.ROOT);
+        return id.contains("m3") && !id.contains("m3.1");
+    }
+
+    /// MiniMax effort ladder (official matrix: low/medium/high/xhigh/max).
+    public static List<String> minimaxEfforts() {
+        return List.of("low", "medium", "high", "xhigh", "max");
     }
 
     /// Whether this connection's thinking level actually goes out on the wire
@@ -281,6 +377,9 @@ public final class ReasoningParams {
         }
         if (id.contains("kimi") || id.contains("moonshot")) {
             return "kimi";
+        }
+        if (id.contains("minimax")) {
+            return "minimax";
         }
         return "generic";
     }

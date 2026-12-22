@@ -38,6 +38,13 @@ public record ReasoningMode(String kind, boolean canDisable, List<String> effort
     public static final String DIALECT_EFFORT = "effort";
     public static final String DIALECT_THINKING = "thinking";
     public static final String DIALECT_NONE = "none";
+    /// Anthropic Messages: MiniMax 系用 output_config.effort 调思考深度
+    /// （Claude 的 thinking.budget_tokens 对 MiniMax 无效/会被拒）。
+    public static final String DIALECT_OUTPUT_CONFIG_EFFORT = "output-config-effort";
+    /// thinking.type = adaptive / disabled（MiniMax M3 的开关语法，不是 enabled）。
+    public static final String DIALECT_ADAPTIVE_THINKING = "adaptive-thinking";
+    /// Anthropic Messages: Claude 的 thinking.type=enabled + budget_tokens。
+    public static final String DIALECT_ANTHROPIC_BUDGET = "anthropic-budget";
 
     public static final ReasoningMode NONE =
             new ReasoningMode("none", false, List.of(), 0, 0, "none");

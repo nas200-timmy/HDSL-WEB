@@ -1152,6 +1152,9 @@ function CapabilityDialog({
       case "dashscope-toggle": return "百炼 enable_thinking（开关）";
       case "effort": return "reasoning_effort";
       case "thinking": return "thinking.type（开关）";
+      case "output-config-effort": return "Anthropic output_config.effort";
+      case "adaptive-thinking": return "thinking.type adaptive/disabled";
+      case "anthropic-budget": return "Anthropic thinking.budget_tokens";
       case "none": return "不发思考字段";
       case "": case undefined: return "按模型名推断";
       default: return dialect;
