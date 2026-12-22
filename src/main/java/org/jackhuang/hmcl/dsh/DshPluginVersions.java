@@ -98,8 +98,10 @@ public final class DshPluginVersions {
     /// @param published     when it was published, or `null` when the registry did not say
     /// @param harnessPeers  what it declares about the harness's own packages
     /// @param claimed       the harness versions the declaration names, newest first
+    /// @param enginesRange  the version's `engines.dsh`, which decides alone when present
     public record Published(String version, Channel channel, @Nullable Instant published,
-                            JsonObject harnessPeers, List<String> claimed) {
+                            JsonObject harnessPeers, List<String> claimed,
+                            @Nullable String enginesRange) {
     }
 
     /// A run of versions shown under one heading.
@@ -139,7 +141,7 @@ public final class DshPluginVersions {
             }
             JsonObject peers = harnessPeers(object(manifest, "peerDependencies"));
             published.add(new Published(version, channelOf(version, tags), moment(times, version),
-                    peers, claimedOf(peers)));
+                    peers, claimedOf(peers), DshPluginRequirements.enginesRange(manifest)));
         }
 
         published.sort(Comparator.comparing(Published::published,
@@ -254,12 +256,23 @@ public final class DshPluginVersions {
     /// [DshPluginRequirements#fits] does, or — when those could not be read — against the harness version
     /// itself, which is the rule the harness applies to a plugin it is installing.
     ///
+    /// `engines.dsh` outranks every peer range when a version declares it: the harness judges such a
+    /// plugin against its own version and ignores the peers, so this reads it the same way. That is
+    /// what keeps the panel from calling a plugin compatible that DSH will refuse to load.
+    ///
     /// @param version        the version
     /// @param harnessVersion the harness version, or `null` when there is none to judge against
     /// @param harnessCore    the harness packages that version holds, or `null` when they could not be read
     /// @return what it says
     public static Fit fitOf(Published version, @Nullable String harnessVersion,
                             @Nullable Map<String, String> harnessCore) {
+        if (version.enginesRange() != null) {
+            if (harnessVersion == null || harnessVersion.isBlank()) {
+                return Fit.UNCLAIMED;
+            }
+            return DshPluginRequirements.satisfies(version.enginesRange(), harnessVersion)
+                    ? Fit.FITS : Fit.NOT_FITS;
+        }
         if (version.harnessPeers().isEmpty()) {
             return Fit.UNCLAIMED;
         }

@@ -1,0 +1,1590 @@
+import {
+  initialRightPanelPreferredWidth,
+  persistRightPanelPreferredWidth,
+  loadBrowserPanelPreferredWidth,
+} from "@/lib/panel-preferences";
+import { useSessionList } from "@/hooks/useSessionList";
+import { call, subscribe } from "@/lib/api-client";
+import {
+  useState,
+  useReducer,
+  useCallback,
+  useRef,
+  useEffect,
+  useSyncExternalStore,
+  type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
+import { SessionSidebar } from "./SessionSidebar";
+import { ChatWindow } from "./ChatWindow";
+import { BranchNavigator } from "./BranchNavigator";
+import type { SessionBranchNavigation } from "@/lib/branch-navigator-model";
+import { SessionInfoPanel } from "./SessionInfoPanel";
+import { SessionPresentationStore } from "@/lib/session-presentation-store";
+import { FileExplorer } from "./FileExplorer";
+import { FileViewer } from "./FileViewer";
+import { TabBar } from "./TabBar";
+import {
+  RightPanelHome,
+  RightPanelToolIcon,
+  RightPanelToolTab,
+  usePanelTabStrip,
+  type RightPanelToolKind,
+} from "./RightPanelTabs";
+import type { SettingsTab } from "./SettingsConfig";
+import { preloadSettingsConfig, scheduleSettingsConfigPreload, SettingsConfig, TerminalDock } from "./DeferredPanels";
+import { useMcpSettingsRequests } from "../hooks/useMcpSettingsRequests";
+import { QuickChannelBinding } from "./channels/QuickChannelBinding";
+import { BrowserDock } from "./browser/BrowserDock";
+import { BrowserAuthorizationDialog } from "./browser/BrowserAuthorizationDialog";
+import { ProcessPanel } from "./ProcessPanel";
+import { useTheme } from "@/hooks/useTheme";
+import { useIsMobile } from "@/hooks/useIsMobile";
+import { useI18n } from "@/i18n";
+import { getFileName } from "@/lib/file-paths";
+import { getSessionDisplayTitle } from "@/lib/session-list";
+import { formatNumber } from "@/lib/locale-format";
+import { beginSessionLoadTrace } from "@/lib/session-performance";
+import { PANEL_HOME_TAB_ID, reduceFileTabState } from "@/lib/file-tab-state";
+import { initialRightPanelTabState, usePersistedRightPanelTools, useProjectPanelTabs } from "@/hooks/useRightPanelTabs";
+import { readSessionIdFromSearch, routerCompat } from "@/lib/router-compat";
+import { SessionProfiler } from "./SessionProfiler";
+import { buildAtMentionText } from "@/lib/file-fuzzy";
+import { ThinkingExpansionRegistry } from "@/lib/thinking-expansion-store";
+import {
+  RIGHT_PANEL_DEFAULT_WIDTH,
+  RIGHT_PANEL_MIN_WIDTH,
+  clampRightPanelWidth,
+  getKeyboardAdjustedRightPanelWidth,
+  getRightPanelWidthBounds,
+  shouldCollapseSidebarForRightPanel,
+  type RightPanelResizeKey,
+} from "@/lib/layout-preferences";
+import type { SessionInfo } from "@/lib/types";
+import type { ChatInputHandle } from "./ChatInput";
+import type { ChannelsSnapshot } from "@shared/channel-types";
+import type { ChatAppearancePreferences } from "@shared/chat-appearance";
+import { worktreePathsEqual } from "@shared/worktree-path";
+import type { BrowserAgentAuthorizationRequest, BrowserAgentAuthorizationDecision } from "../../contract/browser";
+import { isManagedProcessActiveState } from "@contract/processes";
+import { QuickHerdrFleet } from "./herdr/QuickHerdrFleet";
+import type { HerdrPane } from "@contract/herdr";
+
+const EXPLORER_TAB_ID = "explorer";
+const BROWSER_TAB_ID = "browser";
+const PROCESSES_TAB_ID = "processes";
+const HERDR_TERMINAL_TAB_ID = "herdr-terminal";
+const RIGHT_PANEL_TOOL_IDS: RightPanelToolKind[] = (
+  [EXPLORER_TAB_ID, BROWSER_TAB_ID, PROCESSES_TAB_ID, HERDR_TERMINAL_TAB_ID] as RightPanelToolKind[]
+).filter((id) => window.piBridge?.isDesktop !== false || (id !== BROWSER_TAB_ID && id !== HERDR_TERMINAL_TAB_ID));
+const HERDR_TERMINAL_PANEL_RATIO = 0.55;
+const HERDR_TERMINAL_EXPANDED_RATIO = 0.72;
+const EMPTY_CHANNELS: ChannelsSnapshot = { accounts: [], statuses: [], pairings: [], bindings: [], activities: [] };
+
+export function AppShell({
+  chatAppearance,
+  chatAppearanceSaving,
+  onChatAppearanceChange,
+}: {
+  chatAppearance: ChatAppearancePreferences;
+  chatAppearanceSaving: boolean;
+  onChatAppearanceChange: (preferences: ChatAppearancePreferences) => Promise<void>;
+}) {
+  const router = routerCompat;
+  const { isDark, toggleTheme } = useTheme();
+  const { language, t } = useI18n();
+  const sessionList = useSessionList();
+  const isMobile = useIsMobile();
+  const [selectedSession, setSelectedSession] = useState<SessionInfo | null>(null);
+  const [presentationStore] = useState(() => new SessionPresentationStore());
+  const presentation = useSyncExternalStore(
+    presentationStore.subscribe,
+    presentationStore.getSnapshot,
+    presentationStore.getSnapshot,
+  );
+  const displayedSession =
+    presentation?.sessionId === selectedSession?.id ? (presentation?.info ?? selectedSession) : selectedSession;
+
+  // When user clicks +, we only store the cwd — no fake session id
+  const [newSessionCwd, setNewSessionCwd] = useState<string | null>(null);
+  const [worktreesRefreshKey, setWorktreesRefreshKey] = useState(0);
+  const [sessionKey, setSessionKey] = useState(0);
+  const [explorerRefreshKey, setExplorerRefreshKey] = useState(0);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>("general");
+  const [settingsNavigationRequestId, setSettingsNavigationRequestId] = useState(0);
+  const [authorizationSettingsSessionId, setAuthorizationSettingsSessionId] = useState<string | null>(null);
+  useMcpSettingsRequests(
+    setSettingsOpen,
+    setSettingsInitialTab,
+    setAuthorizationSettingsSessionId,
+    setSettingsNavigationRequestId,
+  );
+  const [browserAuthorization, setBrowserAuthorization] = useState<BrowserAgentAuthorizationRequest | null>(null);
+  const [channelSnapshot, setChannelSnapshot] = useState<ChannelsSnapshot>(EMPTY_CHANNELS);
+  const [modelsRefreshKey, setModelsRefreshKey] = useState(0);
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [mobileSidebarReady, setMobileSidebarReady] = useState(false);
+
+  // On mobile the sidebar is an overlay drawer; hide it by default so the chat
+  // is visible on load. Runs once the breakpoint resolves after hydration.
+  useEffect(() => {
+    if (isMobile) setSidebarOpen(false);
+  }, [isMobile]);
+  useEffect(() => {
+    setMobileSidebarReady(true);
+  }, []);
+  // Warm the deferred Settings chunk once the UI is idle so the first open does not wait on it.
+  useEffect(() => scheduleSettingsConfigPreload(), []);
+  const chatInputRef = useRef<ChatInputHandle | null>(null);
+  const thinkingExpansionRegistryRef = useRef(new ThinkingExpansionRegistry());
+  const processDetailsExpansionRegistryRef = useRef(new ThinkingExpansionRegistry());
+
+  const refreshChannelSnapshot = useCallback(async () => {
+    try {
+      setChannelSnapshot(await call("channels.list"));
+    } catch {
+      // Channels are optional; the rest of the desktop remains usable if Host is still starting.
+    }
+  }, []);
+
+  useEffect(() => {
+    let disposed = false;
+    const unsubs: Array<() => void> = [];
+    void refreshChannelSnapshot();
+    void Promise.all([
+      subscribe("channels.binding", "*", () => void refreshChannelSnapshot()),
+      subscribe("channels.status", "*", () => void refreshChannelSnapshot()),
+    ])
+      .then((items) => {
+        if (disposed) items.forEach((unsubscribe) => unsubscribe());
+        else unsubs.push(...items);
+      })
+      .catch(() => undefined);
+    return () => {
+      disposed = true;
+      unsubs.forEach((unsubscribe) => unsubscribe());
+    };
+  }, [refreshChannelSnapshot]);
+
+  const [activeTopPanel, setActiveTopPanel] = useState<"session" | null>(null);
+  const [branchNavigation, setBranchNavigation] = useState<SessionBranchNavigation | null>(null);
+
+  const toggleTopPanel = useCallback(() => {
+    if (isMobile) setSidebarOpen(false);
+    setActiveTopPanel((cur) => (cur === "session" ? null : "session"));
+  }, [isMobile]);
+
+  const openSessionStatsPanel = useCallback(() => {
+    if (isMobile) setSidebarOpen(false);
+    setActiveTopPanel("session");
+  }, [isMobile]);
+
+  const handleSidebarToggle = useCallback(() => {
+    if (isMobile) setActiveTopPanel(null);
+    setSidebarOpen((open) => !open);
+  }, [isMobile]);
+
+  // Right panel — file tabs only
+  const [{ tools: openToolTabs, tabs: fileTabs, activeTabId: activeFileTabId }, dispatchFileTab] = useReducer(
+    reduceFileTabState,
+    RIGHT_PANEL_TOOL_IDS,
+    initialRightPanelTabState,
+  );
+  usePersistedRightPanelTools(openToolTabs);
+  const [rightPanelOpen, setRightPanelOpen] = useState(false);
+  const [rightPanelBounds, setRightPanelBounds] = useState(() =>
+    getRightPanelWidthBounds(window.innerWidth, sidebarOpen),
+  );
+  const rightPanelPreferredWidthRef = useRef(RIGHT_PANEL_DEFAULT_WIDTH);
+  const rightPanelKindRef = useRef<"files" | "browser" | "processes" | "terminal">("files");
+  const [herdrTerminalPane, setHerdrTerminalPane] = useState<HerdrPane | null>(null);
+  const [herdrTerminalExpanded, setHerdrTerminalExpanded] = useState(false);
+  const herdrTerminalRestoreRef = useRef<{ width: number; sidebarOpen: boolean } | null>(null);
+  const [managedProcessCount, setManagedProcessCount] = useState(0);
+  const [managedProcessAttention, setManagedProcessAttention] = useState(false);
+  const [rightPanelWidth, setRightPanelWidth] = useState(() => {
+    const preferredWidth = initialRightPanelPreferredWidth();
+    rightPanelPreferredWidthRef.current = preferredWidth;
+    return clampRightPanelWidth(preferredWidth, window.innerWidth, sidebarOpen);
+  });
+  const [rightPanelResizing, setRightPanelResizing] = useState(false);
+  const rightPanelResizeCleanupRef = useRef<(() => void) | null>(null);
+  const rightPanelMaxRatio =
+    activeFileTabId === HERDR_TERMINAL_TAB_ID
+      ? herdrTerminalExpanded
+        ? HERDR_TERMINAL_EXPANDED_RATIO
+        : HERDR_TERMINAL_PANEL_RATIO
+      : undefined;
+
+  useEffect(() => {
+    let disposed = false;
+    let unsubscribe: (() => void) | undefined;
+    const refreshCount = () => {
+      void call("processes.list", { includeExited: true })
+        .then((snapshot) => {
+          if (!disposed) {
+            setManagedProcessCount(
+              snapshot.processes.filter((process) => isManagedProcessActiveState(process.state)).length,
+            );
+            setManagedProcessAttention(
+              snapshot.processes.some(
+                (process) => process.state === "failed" || process.state === "lost" || process.exit?.code,
+              ),
+            );
+          }
+        })
+        .catch(() => undefined);
+    };
+    refreshCount();
+    void subscribe("processes.changed", "*", (event) => {
+      refreshCount();
+      if (event.reason === "created" && event.activateUi) {
+        if (isMobile) setSidebarOpen(false);
+        dispatchFileTab({ type: "openTool", toolId: PROCESSES_TAB_ID });
+        setRightPanelOpen(true);
+      }
+    }).then((value) => {
+      if (disposed) value();
+      else unsubscribe = value;
+    });
+    return () => {
+      disposed = true;
+      unsubscribe?.();
+    };
+  }, [isMobile]);
+
+  const handleRightPanelResizeStart = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      if (isMobile || event.button !== 0) return;
+      event.preventDefault();
+      rightPanelResizeCleanupRef.current?.();
+
+      const startX = event.clientX;
+      const startWidth = rightPanelWidth;
+      let finalWidth = startWidth;
+      let didResize = false;
+
+      const handleMove = (moveEvent: PointerEvent) => {
+        if (moveEvent.clientX !== startX) didResize = true;
+        finalWidth = clampRightPanelWidth(
+          startWidth + startX - moveEvent.clientX,
+          window.innerWidth,
+          sidebarOpen,
+          rightPanelMaxRatio,
+        );
+        setRightPanelBounds(getRightPanelWidthBounds(window.innerWidth, sidebarOpen, rightPanelMaxRatio));
+        setRightPanelWidth(finalWidth);
+      };
+      const cleanup = (commit: boolean) => {
+        window.removeEventListener("pointermove", handleMove);
+        window.removeEventListener("pointerup", handlePointerUp);
+        window.removeEventListener("pointercancel", handlePointerCancel);
+        document.body.style.cursor = "";
+        document.body.style.userSelect = "";
+        setRightPanelResizing(false);
+        rightPanelResizeCleanupRef.current = null;
+        if (commit && didResize && !herdrTerminalExpanded && finalWidth >= RIGHT_PANEL_MIN_WIDTH) {
+          rightPanelPreferredWidthRef.current = finalWidth;
+          persistRightPanelPreferredWidth(finalWidth, activeFileTabId === BROWSER_TAB_ID);
+        }
+      };
+      const handlePointerUp = () => cleanup(true);
+      const handlePointerCancel = () => cleanup(false);
+
+      rightPanelResizeCleanupRef.current = () => cleanup(false);
+      setRightPanelResizing(true);
+      document.body.style.cursor = "col-resize";
+      document.body.style.userSelect = "none";
+      window.addEventListener("pointermove", handleMove);
+      window.addEventListener("pointerup", handlePointerUp);
+      window.addEventListener("pointercancel", handlePointerCancel);
+    },
+    [activeFileTabId, herdrTerminalExpanded, isMobile, rightPanelMaxRatio, rightPanelWidth, sidebarOpen],
+  );
+
+  useEffect(() => () => rightPanelResizeCleanupRef.current?.(), []);
+
+  useEffect(() => {
+    if (isMobile) return;
+    const nextKind =
+      activeFileTabId === BROWSER_TAB_ID
+        ? "browser"
+        : activeFileTabId === PROCESSES_TAB_ID
+          ? "processes"
+          : activeFileTabId === HERDR_TERMINAL_TAB_ID
+            ? "terminal"
+            : "files";
+    if (rightPanelKindRef.current === nextKind) return;
+    persistRightPanelPreferredWidth(rightPanelPreferredWidthRef.current, rightPanelKindRef.current === "browser");
+    rightPanelKindRef.current = nextKind;
+    const preferred =
+      nextKind === "browser"
+        ? loadBrowserPanelPreferredWidth()
+        : nextKind === "terminal"
+          ? Math.max(520, initialRightPanelPreferredWidth())
+          : initialRightPanelPreferredWidth();
+    rightPanelPreferredWidthRef.current = preferred;
+    const maxRatio = nextKind === "terminal" ? HERDR_TERMINAL_PANEL_RATIO : undefined;
+    setRightPanelBounds(getRightPanelWidthBounds(window.innerWidth, sidebarOpen, maxRatio));
+    setRightPanelWidth(clampRightPanelWidth(preferred, window.innerWidth, sidebarOpen, maxRatio));
+  }, [activeFileTabId, isMobile, sidebarOpen]);
+
+  useEffect(() => {
+    if (isMobile) return;
+    const fitToWindow = () => {
+      const bounds = getRightPanelWidthBounds(window.innerWidth, sidebarOpen, rightPanelMaxRatio);
+      setRightPanelBounds(bounds);
+      setRightPanelWidth(
+        activeFileTabId === HERDR_TERMINAL_TAB_ID && herdrTerminalExpanded
+          ? bounds.maxWidth
+          : clampRightPanelWidth(
+              rightPanelPreferredWidthRef.current,
+              window.innerWidth,
+              sidebarOpen,
+              rightPanelMaxRatio,
+            ),
+      );
+    };
+    fitToWindow();
+    window.addEventListener("resize", fitToWindow);
+    return () => window.removeEventListener("resize", fitToWindow);
+  }, [activeFileTabId, herdrTerminalExpanded, isMobile, rightPanelMaxRatio, sidebarOpen]);
+
+  const openRightPanel = useCallback(() => {
+    const closeSidebar = isMobile || shouldCollapseSidebarForRightPanel(window.innerWidth);
+    const nextSidebarOpen = closeSidebar ? false : sidebarOpen;
+    if (closeSidebar) setSidebarOpen(false);
+    if (!isMobile) {
+      setRightPanelBounds(getRightPanelWidthBounds(window.innerWidth, nextSidebarOpen, rightPanelMaxRatio));
+      setRightPanelWidth(
+        clampRightPanelWidth(
+          rightPanelPreferredWidthRef.current,
+          window.innerWidth,
+          nextSidebarOpen,
+          rightPanelMaxRatio,
+        ),
+      );
+    }
+    setRightPanelOpen(true);
+  }, [isMobile, rightPanelMaxRatio, sidebarOpen]);
+
+  const handleRightPanelToggle = useCallback(() => {
+    if (rightPanelOpen) setRightPanelOpen(false);
+    else openRightPanel();
+  }, [openRightPanel, rightPanelOpen]);
+
+  useEffect(() => {
+    const openBrowserTab = (event: Event) => {
+      const tabId = (event as CustomEvent<{ tabId?: string }>).detail?.tabId;
+      dispatchFileTab({ type: "openTool", toolId: BROWSER_TAB_ID });
+      openRightPanel();
+      if (tabId) void window.piBridge.browserActivateTab(tabId).catch(() => undefined);
+    };
+    window.addEventListener("pi-desktop:open-browser-tab", openBrowserTab);
+    return () => window.removeEventListener("pi-desktop:open-browser-tab", openBrowserTab);
+  }, [openRightPanel]);
+
+  useEffect(
+    () =>
+      window.piBridge.onBrowserEvent((event) => {
+        if (event.type !== "tab-created" || !event.tab.ownerSessionId) return;
+        void window.piBridge.browserGetSettings().then((settings) => {
+          if (!settings.settings.panel.openOnAgentUse) return;
+          dispatchFileTab({ type: "openTool", toolId: BROWSER_TAB_ID });
+          openRightPanel();
+        });
+      }),
+    [openRightPanel],
+  );
+
+  useEffect(
+    () =>
+      window.piBridge.onBrowserEvent((event) => {
+        if (event.type === "agent-authorization-request") {
+          setBrowserAuthorization(event.request);
+          void window.piBridge.browserSetSurfaceVisible({ visible: false }).catch(() => undefined);
+        } else if (event.type === "agent-authorization-resolved") {
+          setBrowserAuthorization((current) => (current?.id === event.requestId ? null : current));
+          setAuthorizationSettingsSessionId(null);
+        }
+      }),
+    [],
+  );
+
+  const respondToBrowserAuthorization = useCallback(
+    (decision: BrowserAgentAuthorizationDecision) => {
+      const requestId = browserAuthorization?.id;
+      if (!requestId) return;
+      void window.piBridge
+        .browserRespondAgentAuthorization(requestId, decision)
+        .catch(() => undefined)
+        .finally(() => setBrowserAuthorization((current) => (current?.id === requestId ? null : current)));
+    },
+    [browserAuthorization?.id],
+  );
+
+  const handleRightPanelResizeKeyDown = useCallback(
+    (event: ReactKeyboardEvent<HTMLDivElement>) => {
+      if (
+        isMobile ||
+        !(["ArrowLeft", "ArrowRight", "Home", "End"] as const).includes(event.key as RightPanelResizeKey)
+      ) {
+        return;
+      }
+      event.preventDefault();
+      const nextWidth = getKeyboardAdjustedRightPanelWidth(
+        rightPanelWidth,
+        event.key as RightPanelResizeKey,
+        window.innerWidth,
+        sidebarOpen,
+        event.shiftKey,
+        rightPanelMaxRatio,
+      );
+      setRightPanelBounds(getRightPanelWidthBounds(window.innerWidth, sidebarOpen, rightPanelMaxRatio));
+      setRightPanelWidth(nextWidth);
+      if (!herdrTerminalExpanded && nextWidth >= RIGHT_PANEL_MIN_WIDTH) {
+        rightPanelPreferredWidthRef.current = nextWidth;
+        persistRightPanelPreferredWidth(nextWidth, activeFileTabId === BROWSER_TAB_ID);
+      }
+    },
+    [activeFileTabId, herdrTerminalExpanded, isMobile, rightPanelMaxRatio, rightPanelWidth, sidebarOpen],
+  );
+
+  const restoreHerdrTerminalLayout = useCallback(() => {
+    const restore = herdrTerminalRestoreRef.current;
+    const restoreSidebar = restore?.sidebarOpen ?? sidebarOpen;
+    const restoreWidth = restore?.width ?? Math.max(520, initialRightPanelPreferredWidth());
+    herdrTerminalRestoreRef.current = null;
+    setHerdrTerminalExpanded(false);
+    setSidebarOpen(restoreSidebar);
+    setRightPanelBounds(getRightPanelWidthBounds(window.innerWidth, restoreSidebar, HERDR_TERMINAL_PANEL_RATIO));
+    setRightPanelWidth(
+      clampRightPanelWidth(restoreWidth, window.innerWidth, restoreSidebar, HERDR_TERMINAL_PANEL_RATIO),
+    );
+  }, [sidebarOpen]);
+
+  const toggleHerdrTerminalExpanded = useCallback(() => {
+    if (herdrTerminalExpanded) {
+      restoreHerdrTerminalLayout();
+      return;
+    }
+    herdrTerminalRestoreRef.current = { width: rightPanelWidth, sidebarOpen };
+    if (sidebarOpen) setSidebarOpen(false);
+    const bounds = getRightPanelWidthBounds(window.innerWidth, false, HERDR_TERMINAL_EXPANDED_RATIO);
+    setRightPanelBounds(bounds);
+    setRightPanelWidth(bounds.maxWidth);
+    setHerdrTerminalExpanded(true);
+  }, [herdrTerminalExpanded, restoreHerdrTerminalLayout, rightPanelWidth, sidebarOpen]);
+
+  useEffect(() => {
+    if ((activeFileTabId === HERDR_TERMINAL_TAB_ID && rightPanelOpen) || !herdrTerminalExpanded) return;
+    restoreHerdrTerminalLayout();
+  }, [activeFileTabId, herdrTerminalExpanded, restoreHerdrTerminalLayout, rightPanelOpen]);
+
+  // Same @mention format as the chat input's @ autocomplete, so the agent's
+  // read tool resolves it the same way (it strips the @ prefix).
+  const handleAtMention = useCallback((relativePath: string, isDir: boolean) => {
+    chatInputRef.current?.insertText(buildAtMentionText(relativePath, isDir));
+  }, []);
+
+  const [initialSessionId] = useState<string | null>(() => readSessionIdFromSearch(window.location.search));
+  const [activeCwd, setActiveCwd] = useState<string | null>(null);
+  const [activeProjectRoot, setActiveProjectRoot] = useState<string | null>(null);
+  // True once the initial ?session= URL param has been resolved (or confirmed absent)
+  const [initialSessionRestored, setInitialSessionRestored] = useState<boolean>(() => !initialSessionId);
+  // Suppresses sessionKey bump in handleCwdChange during the initial URL restore
+  const suppressCwdBumpRef = useRef(false);
+
+  // Deep link + menu actions from Electron main
+  useEffect(() => {
+    const offDeep = window.piBridge?.onDeepLinkSession?.((sessionId) => {
+      void (async () => {
+        try {
+          const sessions = await sessionList.refresh();
+          const found = sessions.find((s) => s.id === sessionId);
+          if (found) {
+            setNewSessionCwd(null);
+            setSelectedSession(found as SessionInfo);
+            setSessionKey((k) => k + 1);
+            router.replace(`?session=${encodeURIComponent(sessionId)}`);
+          }
+        } catch (error) {
+          console.error("deep link open failed", error);
+        }
+      })();
+    });
+    const offNew = window.piBridge?.onMenu?.("new-session", () => {
+      if (activeCwd) {
+        setSelectedSession(null);
+        setNewSessionCwd(activeCwd);
+        setSessionKey((k) => k + 1);
+      }
+    });
+    const offSettings = window.piBridge?.onMenu?.("settings", () => {
+      setSettingsInitialTab("general");
+      setSettingsNavigationRequestId((id) => id + 1);
+      setSettingsOpen(true);
+    });
+    const offCheckForUpdates = window.piBridge?.onMenu?.("check-for-updates", () => {
+      setSettingsInitialTab("about");
+      setSettingsNavigationRequestId((id) => id + 1);
+      setSettingsOpen(true);
+      void window.piBridge.checkForUpdates().catch(() => undefined);
+    });
+    const offShowUpdate = window.piBridge?.onMenu?.("show-update", () => {
+      setSettingsInitialTab("about");
+      setSettingsNavigationRequestId((id) => id + 1);
+      setSettingsOpen(true);
+    });
+    // ISSUE-016: Switch Session palette — focus sidebar / open project list
+    const offSwitch = window.piBridge?.onMenu?.("switch-session", () => {
+      setSidebarOpen(true);
+      void sessionList.refresh().catch(() => {});
+      setWorktreesRefreshKey((k) => k + 1);
+    });
+    return () => {
+      offDeep?.();
+      offNew?.();
+      offSettings?.();
+      offCheckForUpdates?.();
+      offShowUpdate?.();
+      offSwitch?.();
+    };
+  }, [activeCwd, router, sessionList]);
+
+  const handleCwdChange = useCallback(
+    (cwd: string | null, projectRoot?: string | null) => {
+      setActiveCwd(cwd);
+      setActiveProjectRoot(cwd ? (projectRoot ?? cwd) : null);
+      // Skip if cwd is null (initial mount) or during the initial URL restore.
+      if (!cwd) return;
+      if (suppressCwdBumpRef.current) {
+        suppressCwdBumpRef.current = false;
+        return;
+      }
+      // Worktrees of one repo share a project root. Moving the effective cwd
+      // within the same project (e.g. switching worktree, or clicking a session
+      // that lives in another worktree) must not close the open session.
+      // Path strings may differ in separators/casing depending on their source
+      // (session file vs git output), so compare with worktreePathsEqual.
+      const newProject = projectRoot ?? cwd;
+      if (selectedSession && worktreePathsEqual(selectedSession.projectRoot ?? selectedSession.cwd, newProject)) {
+        return;
+      }
+      // Close any session that belongs to a different project — it no longer
+      // matches the selected project directory.
+      setSelectedSession(null);
+      setNewSessionCwd((prev) => {
+        if (prev && prev !== cwd) return null;
+        return prev;
+      });
+      setSessionKey((k) => k + 1);
+      setActiveTopPanel(null);
+      router.replace("/", { scroll: false });
+    },
+    [router, selectedSession],
+  );
+
+  const handleSelectSession = useCallback(
+    (session: SessionInfo, isRestore = false) => {
+      beginSessionLoadTrace(session.id, isRestore ? "restore" : "selection");
+      setNewSessionCwd(null);
+      setSelectedSession(session);
+      setSessionKey((k) => k + 1);
+      setInitialSessionRestored(true);
+      // On mobile, collapse the overlay drawer so the chat is revealed after pick.
+      if (isMobile && !isRestore) setSidebarOpen(false);
+      if (isRestore) {
+        // Suppress the redundant sessionKey bump that would come from the
+        // onCwdChange effect firing after setSelectedCwd in the sidebar
+        suppressCwdBumpRef.current = true;
+      }
+      // Skip router.replace when restoring from URL — the param is already correct
+      // and replacing it during the initial desktop restore causes a remount loop
+      if (!isRestore) {
+        router.replace(`?session=${encodeURIComponent(session.id)}`, { scroll: false });
+      }
+    },
+    [router, isMobile],
+  );
+
+  const handleNewSession = useCallback(
+    (_sessionId: string, cwd: string) => {
+      setSelectedSession(null);
+      setNewSessionCwd(cwd);
+      setSessionKey((k) => k + 1);
+      setActiveTopPanel(null);
+      if (isMobile) setSidebarOpen(false);
+      router.replace("/", { scroll: false });
+    },
+    [router, isMobile],
+  );
+
+  const hydrateSelectedSession = useCallback(
+    (sessionId: string) => {
+      void sessionList
+        .findSession(sessionId)
+        .then((full) => {
+          if (!full) return;
+          setSelectedSession((prev) => (prev && prev.id === sessionId && !prev.projectRoot ? full : prev));
+        })
+        .catch(() => {});
+    },
+    [sessionList],
+  );
+
+  // Called by ChatWindow when a new session gets its real id from pi
+  const handleSessionCreated = useCallback(
+    (session: SessionInfo) => {
+      setNewSessionCwd(null);
+      setSelectedSession(session);
+      sessionList.ensureIndexed(session.id);
+      hydrateSelectedSession(session.id);
+      router.replace(`?session=${encodeURIComponent(session.id)}`, { scroll: false });
+    },
+    [router, hydrateSelectedSession, sessionList],
+  );
+
+  const handleAgentEnd = useCallback(() => {
+    if (selectedSession?.id) sessionList.ensureIndexed(selectedSession.id);
+    sessionList.refreshIfDisconnected();
+    setWorktreesRefreshKey((k) => k + 1);
+    setExplorerRefreshKey((k) => k + 1);
+  }, [sessionList, selectedSession?.id]);
+
+  const handleSessionForked = useCallback(
+    (fork: string | SessionInfo) => {
+      if (typeof fork !== "string") {
+        suppressCwdBumpRef.current = activeCwd !== fork.cwd;
+        sessionList.ensureIndexed(fork.id);
+        handleSelectSession(fork);
+        return;
+      }
+      const newSessionId = fork;
+      setSessionKey((k) => k + 1);
+      setNewSessionCwd(null);
+      setSelectedSession((prev) => ({
+        ...(prev ?? { path: "", cwd: "", created: "", modified: "", messageCount: 0, firstMessage: "" }),
+        id: newSessionId,
+      }));
+      hydrateSelectedSession(newSessionId);
+      router.replace(`?session=${encodeURIComponent(newSessionId)}`, { scroll: false });
+    },
+    [activeCwd, handleSelectSession, hydrateSelectedSession, router, sessionList],
+  );
+
+  const handleInitialRestoreDone = useCallback(() => {
+    setInitialSessionRestored(true);
+  }, []);
+
+  const handleSessionDeleted = useCallback(
+    (sessionId: string) => {
+      thinkingExpansionRegistryRef.current.delete(sessionId);
+      processDetailsExpansionRegistryRef.current.delete(sessionId);
+      if (selectedSession?.id === sessionId) {
+        const cwd = selectedSession.cwd;
+        setSelectedSession(null);
+        setNewSessionCwd(cwd ?? null);
+        setSessionKey((k) => k + 1);
+        setActiveTopPanel(null);
+        router.replace("/", { scroll: false });
+      }
+    },
+    [selectedSession, router],
+  );
+
+  const handleOpenFile = useCallback(
+    (filePath: string, fileName: string, sourceSessionId?: string | null) => {
+      const tabId = `file:${filePath}`;
+      dispatchFileTab({
+        type: "open",
+        tab: { id: tabId, label: fileName, filePath, sourceSessionId },
+      });
+      openRightPanel();
+    },
+    [openRightPanel],
+  );
+
+  const handleOpenLinkedFile = useCallback(
+    (filePath: string) => {
+      handleOpenFile(filePath, getFileName(filePath), selectedSession?.id ?? null);
+    },
+    [handleOpenFile, selectedSession?.id],
+  );
+
+  useEffect(() => {
+    if (window.piBridge?.isDesktop !== false) return;
+    const openFile = (event: Event) => {
+      const filePath = (event as CustomEvent<{ filePath?: string }>).detail?.filePath;
+      if (filePath) handleOpenLinkedFile(filePath);
+    };
+    window.addEventListener("pi-desktop:open-file", openFile);
+    return () => window.removeEventListener("pi-desktop:open-file", openFile);
+  }, [handleOpenLinkedFile]);
+
+  // Closing the last tab leaves the pinned home page, from which any panel can be reopened.
+  const handleCloseFileTab = useCallback((tabId: string) => {
+    if (tabId === HERDR_TERMINAL_TAB_ID) setHerdrTerminalPane(null);
+    dispatchFileTab({ type: "close", tabId, fallbackTabId: PANEL_HOME_TAB_ID });
+  }, []);
+  const openRightPanelTool = useCallback((toolId: RightPanelToolKind) => {
+    dispatchFileTab({ type: "openTool", toolId });
+  }, []);
+  const handleMovePanelTab = useCallback((tabId: string, targetTabId: string, after: boolean) => {
+    dispatchFileTab({ type: "move", tabId, targetTabId, after });
+  }, []);
+  const tabStrip = usePanelTabStrip<HTMLDivElement>(handleMovePanelTab);
+
+  // Show chat area if a session is selected, or if we have a cwd to start a new session in
+  const effectiveNewSessionCwd = newSessionCwd ?? (selectedSession === null && activeCwd ? activeCwd : null);
+  const showChat = selectedSession !== null || effectiveNewSessionCwd !== null;
+  // While restoring initial session from URL, don't show the placeholder
+  const showPlaceholder = initialSessionRestored && !showChat;
+
+  const activeFileTab = fileTabs.find((t) => t.id === activeFileTabId) ?? null;
+  const rightPanelToolLabels: Record<RightPanelToolKind, string> = {
+    [EXPLORER_TAB_ID]: t("explorer", "Explorer"),
+    [BROWSER_TAB_ID]: t("browser", "Browser"),
+    [PROCESSES_TAB_ID]: t("processes", "Processes"),
+    [HERDR_TERMINAL_TAB_ID]: t("herdrTerminal", "Herdr Terminal"),
+  };
+  const rightPanelToolDescriptions: Record<RightPanelToolKind, string> = {
+    [EXPLORER_TAB_ID]: t("panelHomeExplorerHint", "Browse the project's files and open them in tabs."),
+    [BROWSER_TAB_ID]: t("panelHomeBrowserHint", "Built-in browser shared with the agent's browser tools."),
+    [PROCESSES_TAB_ID]: t("panelHomeProcessesHint", "Dev servers and watchers started for this project."),
+    [HERDR_TERMINAL_TAB_ID]: t("panelHomeHerdrHint", "Watch or take over a Herdr agent pane."),
+  };
+  const processBadge =
+    managedProcessCount > 0 || managedProcessAttention ? (
+      <span
+        style={{
+          minWidth: 16,
+          height: 16,
+          padding: "0 4px",
+          display: "inline-grid",
+          placeItems: "center",
+          borderRadius: 8,
+          background: managedProcessAttention ? "#dc2626" : "var(--accent)",
+          color: "white",
+          fontSize: 9,
+          fontWeight: 700,
+        }}
+      >
+        {managedProcessCount > 0 ? managedProcessCount : "!"}
+      </span>
+    ) : undefined;
+  const explorerCwd = activeCwd ?? selectedSession?.cwd ?? newSessionCwd;
+
+  useProjectPanelTabs({
+    dispatch: dispatchFileTab,
+    fileTabs,
+    activeTabId: activeFileTabId,
+    activeCwd,
+    activeProjectRoot,
+    explorerTabId: EXPLORER_TAB_ID,
+    selectExplorerOnCwdChange: !isMobile,
+  });
+
+  const sidebarContent = (
+    <>
+      <SessionSidebar
+        selectedSessionId={selectedSession?.id ?? null}
+        onSelectSession={handleSelectSession}
+        onNewSession={handleNewSession}
+        initialSessionId={initialSessionId}
+        onInitialRestoreDone={handleInitialRestoreDone}
+        sessionList={sessionList}
+        worktreesRefreshKey={worktreesRefreshKey}
+        onSessionDeleted={handleSessionDeleted}
+        selectedCwd={selectedSession?.cwd ?? newSessionCwd ?? null}
+        onCwdChange={handleCwdChange}
+      />
+      <div style={{ padding: "8px", flexShrink: 0 }}>
+        <button
+          type="button"
+          onClick={() => setSettingsOpen(true)}
+          title={t("settings", "Settings")}
+          style={{
+            width: "100%",
+            height: 34,
+            padding: "0 12px",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            gap: 7,
+            background: "none",
+            border: "none",
+            borderRadius: 9,
+            color: "var(--text-muted)",
+            cursor: "pointer",
+            fontSize: 12,
+            transition: "background 0.12s, color 0.12s",
+          }}
+          onFocus={() => {
+            void preloadSettingsConfig().catch(() => undefined);
+          }}
+          onMouseEnter={(e) => {
+            void preloadSettingsConfig().catch(() => undefined);
+            e.currentTarget.style.background = "var(--bg-hover)";
+            e.currentTarget.style.color = "var(--text)";
+          }}
+          onMouseLeave={(e) => {
+            e.currentTarget.style.background = "none";
+            e.currentTarget.style.color = "var(--text-muted)";
+          }}
+        >
+          <svg
+            width="15"
+            height="15"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <circle cx="12" cy="12" r="3" />
+            <path d="M19.4 15a1.7 1.7 0 0 0 .34 1.88l.06.06-2.83 2.83-.06-.06A1.7 1.7 0 0 0 15 19.4a1.7 1.7 0 0 0-1 .6 1.7 1.7 0 0 0-.4 1.1V21h-4v-.09A1.7 1.7 0 0 0 8.6 19.4a1.7 1.7 0 0 0-1.88.34l-.06.06-2.83-2.83.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-.6-1 1.7 1.7 0 0 0-1.1-.4H3v-4h.09A1.7 1.7 0 0 0 4.6 8.6a1.7 1.7 0 0 0-.34-1.88l-.06-.06 2.83-2.83.06.06A1.7 1.7 0 0 0 9 4.6a1.7 1.7 0 0 0 1-.6 1.7 1.7 0 0 0 .4-1.1V3h4v.09A1.7 1.7 0 0 0 15.4 4.6a1.7 1.7 0 0 0 1.88-.34l.06-.06 2.83 2.83-.06.06A1.7 1.7 0 0 0 19.4 9c.12.38.33.72.6 1 .3.29.69.42 1.1.4h.09v4h-.09a1.7 1.7 0 0 0-1.7.6Z" />
+          </svg>
+          {t("settings", "Settings")}
+        </button>
+      </div>
+    </>
+  );
+
+  return (
+    <>
+      <style>{`
+      @keyframes session-info-pop {
+        0% {
+          opacity: 0;
+          transform: translateY(-24px);
+          filter: blur(6px);
+          box-shadow: 0 2px 8px rgba(0,0,0,0);
+        }
+        55% {
+          opacity: 1;
+          transform: translateY(0);
+          filter: blur(0);
+          background: color-mix(in srgb, var(--accent) 8%, var(--bg-panel));
+          box-shadow: 0 18px 44px color-mix(in srgb, var(--accent) 18%, transparent);
+        }
+        100% {
+          opacity: 1;
+          transform: translateY(0);
+          filter: blur(0);
+          background: var(--bg-panel);
+          box-shadow: 0 10px 28px rgba(0,0,0,0.10);
+        }
+      }
+      @keyframes session-info-light-wash {
+        0% {
+          opacity: 0;
+          transform: translateX(-110%) skewX(-16deg);
+        }
+        24% {
+          opacity: 0.42;
+        }
+        100% {
+          opacity: 0;
+          transform: translateX(115%) skewX(-16deg);
+        }
+      }
+      .session-info-popover {
+        position: relative;
+        overflow: hidden;
+        transform-origin: top right;
+        animation: session-info-pop 360ms ease-out both;
+        will-change: transform, opacity, filter, background, box-shadow;
+      }
+      .session-info-popover::after {
+        content: "";
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        left: 0;
+        width: 44%;
+        pointer-events: none;
+        background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--accent) 24%, transparent), transparent);
+        animation: session-info-light-wash 620ms ease-out both;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .session-info-popover,
+        .session-info-popover::after {
+          animation: none;
+        }
+      }
+      @media (max-width: 640px) {
+        .sidebar-overlay-backdrop.sidebar-mobile-pending {
+          opacity: 0 !important;
+          pointer-events: none !important;
+        }
+        .sidebar-container.sidebar-mobile-pending.sidebar-open {
+          transform: translateX(-100%);
+          box-shadow: none;
+        }
+      }
+    `}</style>
+      <div style={{ display: "flex", height: "100dvh", overflow: "hidden", background: "var(--bg)" }}>
+        {/* Mobile overlay backdrop */}
+        <div
+          className={`sidebar-overlay-backdrop${mobileSidebarReady ? "" : " sidebar-mobile-pending"}`}
+          onClick={() => setSidebarOpen(false)}
+          style={{
+            position: "fixed",
+            inset: 0,
+            zIndex: 199,
+            background: "rgba(0,0,0,0.4)",
+            opacity: sidebarOpen ? 1 : 0,
+            pointerEvents: sidebarOpen ? "auto" : "none",
+            transition: "opacity 0.25s ease",
+          }}
+        />
+
+        {/* Left sidebar */}
+        <div
+          className={`sidebar-container${sidebarOpen ? " sidebar-open" : " sidebar-closed"}${mobileSidebarReady ? "" : " sidebar-mobile-pending"}`}
+          inert={!sidebarOpen ? "" : undefined}
+          style={{
+            background: "var(--bg-panel)",
+            borderRight: "1px solid var(--border)",
+            display: "flex",
+            flexDirection: "column",
+            flexShrink: 0,
+            zIndex: 200,
+          }}
+        >
+          {sidebarContent}
+        </div>
+
+        {/* Center: chat */}
+        <div
+          style={{
+            flex: 1,
+            display: "flex",
+            flexDirection: "column",
+            overflow: "hidden",
+            minWidth: 0,
+            position: "relative",
+          }}
+        >
+          {/* Top bar with sidebar toggle */}
+          <header
+            style={{
+              display: "flex",
+              alignItems: "center",
+              flexShrink: 0,
+              borderBottom: "1px solid var(--border)",
+              height: 44,
+              background: "var(--bg-panel)",
+              position: "relative",
+              zIndex: 2,
+            }}
+          >
+            {window.piBridge?.isDesktop === false && (
+              <a
+                href="/instances"
+                title="返回面板实例列表"
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 4,
+                  height: 36,
+                  padding: "0 10px",
+                  borderRight: "1px solid var(--border)",
+                  color: "var(--text-muted)",
+                  fontSize: 12,
+                  textDecoration: "none",
+                  flexShrink: 0,
+                }}
+              >
+                ← 面板
+              </a>
+            )}
+            <button
+              onClick={handleSidebarToggle}
+              title={sidebarOpen ? t("hideSidebar", "Hide sidebar") : t("showSidebar", "Show sidebar")}
+              aria-label={sidebarOpen ? t("hideSidebar", "Hide sidebar") : t("showSidebar", "Show sidebar")}
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                width: 36,
+                height: 36,
+                padding: 0,
+                background: "none",
+                border: "none",
+                borderRight: "1px solid var(--border)",
+                color: "var(--text-muted)",
+                cursor: "pointer",
+                flexShrink: 0,
+                transition: "color 0.12s",
+              }}
+              onMouseEnter={(e) => {
+                e.currentTarget.style.color = "var(--text)";
+              }}
+              onMouseLeave={(e) => {
+                e.currentTarget.style.color = "var(--text-muted)";
+              }}
+            >
+              {sidebarOpen ? (
+                <svg
+                  width="16"
+                  height="16"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <rect x="3" y="3" width="18" height="18" rx="2" />
+                  <line x1="9" y1="3" x2="9" y2="21" />
+                </svg>
+              ) : (
+                <svg
+                  width="18"
+                  height="18"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                >
+                  <line x1="3" y1="6" x2="21" y2="6" />
+                  <line x1="3" y1="12" x2="21" y2="12" />
+                  <line x1="3" y1="18" x2="21" y2="18" />
+                </svg>
+              )}
+            </button>
+            <button
+              onClick={(e) => {
+                const rect = e.currentTarget.getBoundingClientRect();
+                toggleTheme({ x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 });
+              }}
+              title={isDark ? t("switchToLight", "Switch to light mode") : t("switchToDark", "Switch to dark mode")}
+              aria-label={
+                isDark ? t("switchToLight", "Switch to light mode") : t("switchToDark", "Switch to dark mode")
+              }
+              aria-pressed={isDark}
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                width: 36,
+                height: 36,
+                padding: 0,
+                background: "none",
+                border: "none",
+                borderRight: "1px solid var(--border)",
+                color: "var(--text-muted)",
+                cursor: "pointer",
+                flexShrink: 0,
+                transition: "color 0.12s",
+              }}
+              onMouseEnter={(e) => {
+                e.currentTarget.style.color = "var(--text)";
+              }}
+              onMouseLeave={(e) => {
+                e.currentTarget.style.color = "var(--text-muted)";
+              }}
+            >
+              {isDark ? (
+                <svg
+                  width="16"
+                  height="16"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <circle cx="12" cy="12" r="5" />
+                  <line x1="12" y1="1" x2="12" y2="3" />
+                  <line x1="12" y1="21" x2="12" y2="23" />
+                  <line x1="4.22" y1="4.22" x2="5.64" y2="5.64" />
+                  <line x1="18.36" y1="18.36" x2="19.78" y2="19.78" />
+                  <line x1="1" y1="12" x2="3" y2="12" />
+                  <line x1="21" y1="12" x2="23" y2="12" />
+                  <line x1="4.22" y1="19.78" x2="5.64" y2="18.36" />
+                  <line x1="18.36" y1="5.64" x2="19.78" y2="4.22" />
+                </svg>
+              ) : (
+                <svg
+                  width="16"
+                  height="16"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+                </svg>
+              )}
+            </button>
+            {branchNavigation && branchNavigation.sessionId === selectedSession?.id && (
+              <div className="flex shrink-0 items-center self-stretch">
+                <BranchNavigator
+                  key={branchNavigation.sessionId}
+                  tree={branchNavigation.tree}
+                  activeLeafId={branchNavigation.activeLeafId}
+                  onLeafChange={branchNavigation.onLeafChange}
+                  onOpen={() => setActiveTopPanel(null)}
+                />
+              </div>
+            )}
+            {selectedSession && !isMobile && (
+              <div
+                role="heading"
+                aria-level={1}
+                title={getSessionDisplayTitle(displayedSession ?? selectedSession, 240)}
+                style={{
+                  flex: "1 1 auto",
+                  minWidth: 0,
+                  padding: "0 12px",
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                  whiteSpace: "nowrap",
+                  color: "var(--text)",
+                  fontSize: 13,
+                  fontWeight: 650,
+                }}
+              >
+                {getSessionDisplayTitle(displayedSession ?? selectedSession)}
+              </div>
+            )}
+            {selectedSession && window.piBridge?.isDesktop !== false && (
+              <QuickChannelBinding
+                sessionId={selectedSession.id}
+                snapshot={channelSnapshot}
+                isMobile={isMobile}
+                onSnapshotChange={setChannelSnapshot}
+              />
+            )}
+            {showChat && window.piBridge?.isDesktop !== false && (
+              <QuickHerdrFleet
+                isMobile={isMobile}
+                alignRight={!selectedSession}
+                rightInset={!selectedSession && !rightPanelOpen ? 44 : 0}
+                onOpenTerminal={(pane) => {
+                  setHerdrTerminalPane(pane);
+                  dispatchFileTab({ type: "openTool", toolId: HERDR_TERMINAL_TAB_ID });
+                  openRightPanel();
+                }}
+              />
+            )}
+            <SessionInfoPanel
+              store={presentationStore}
+              showChat={showChat}
+              activeTopPanel={activeTopPanel}
+              toggleTopPanel={toggleTopPanel}
+              rightPanelOpen={rightPanelOpen}
+              isMobile={isMobile}
+            />
+          </header>
+
+          {/* Chat content */}
+          <div style={{ flex: 1, overflow: "hidden", position: "relative" }}>
+            {showChat ? (
+              <SessionProfiler key={sessionKey} id="ChatWindow">
+                <ChatWindow
+                  session={selectedSession}
+                  onBranchDataChange={setBranchNavigation}
+                  newSessionCwd={effectiveNewSessionCwd}
+                  onAgentEnd={handleAgentEnd}
+                  onSessionCreated={handleSessionCreated}
+                  onSessionForked={handleSessionForked}
+                  modelsRefreshKey={modelsRefreshKey}
+                  chatInputRef={chatInputRef}
+                  presentationStore={presentationStore}
+                  onSessionStatsPanelOpen={openSessionStatsPanel}
+                  onOpenFile={handleOpenLinkedFile}
+                  thinkingExpansionStore={thinkingExpansionRegistryRef.current.get(
+                    selectedSession?.id ?? `new:${effectiveNewSessionCwd ?? "untitled"}`,
+                  )}
+                  processDetailsExpansionStore={processDetailsExpansionRegistryRef.current.get(
+                    selectedSession?.id ?? `new:${effectiveNewSessionCwd ?? "untitled"}`,
+                  )}
+                />
+              </SessionProfiler>
+            ) : showPlaceholder ? (
+              activeCwd ? (
+                <div
+                  style={{
+                    height: "100%",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    color: "var(--text-muted)",
+                    fontSize: 15,
+                  }}
+                >
+                  {t("selectSession", "Select a session from the sidebar")}
+                </div>
+              ) : (
+                <div
+                  style={{
+                    position: "absolute",
+                    top: 12,
+                    left: 12,
+                    display: "flex",
+                    alignItems: "flex-start",
+                    gap: 8,
+                    userSelect: "none",
+                    pointerEvents: "none",
+                  }}
+                >
+                  <svg
+                    width="44"
+                    height="44"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="var(--accent)"
+                    strokeWidth="1.5"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    style={{ opacity: 0.7, flexShrink: 0 }}
+                  >
+                    <line x1="20" y1="12" x2="4" y2="12" />
+                    <polyline points="10 6 4 12 10 18" />
+                  </svg>
+                  <div>
+                    <div style={{ fontSize: 18, fontWeight: 600, color: "var(--text)", marginBottom: 8 }}>
+                      {t("getStarted", "Get Started")}
+                    </div>
+                    <div style={{ fontSize: 12, color: "var(--text-muted)", lineHeight: 1.8 }}>
+                      <span style={{ color: "var(--text-dim)", marginRight: 6 }}>1.</span>
+                      {t("selectProject", "Select a project directory from the sidebar")}
+                      <br />
+                      <span style={{ color: "var(--text-dim)", marginRight: 6 }}>2.</span>
+                      {t("addModelsFromSettings", "Open Settings at the bottom, then add models")}
+                    </div>
+                  </div>
+                </div>
+              )
+            ) : null}
+          </div>
+        </div>
+
+        {/* Right panel: Browser, Explorer, managed processes and file previews */}
+        <div
+          id="workspace-right-panel"
+          className={`right-panel-container${rightPanelOpen ? " right-panel-open" : " right-panel-closed"}${rightPanelResizing ? " right-panel-resizing" : ""}`}
+          inert={!rightPanelOpen ? "" : undefined}
+          style={
+            {
+              display: "flex",
+              flexDirection: "column",
+              borderLeft: "1px solid var(--border)",
+              background: "var(--bg)",
+              "--right-panel-width": `${rightPanelWidth}px`,
+              "--right-panel-min-width": `${rightPanelBounds.minWidth}px`,
+            } as CSSProperties
+          }
+        >
+          <div
+            className="right-panel-resizer"
+            role="separator"
+            aria-label={t("resizeRightPanel", "Resize right panel")}
+            aria-orientation="vertical"
+            aria-valuemin={rightPanelBounds.minWidth}
+            aria-valuemax={rightPanelBounds.maxWidth}
+            aria-valuenow={Math.round(rightPanelWidth)}
+            aria-valuetext={t("rightPanelWidthPixels", "{width} pixels").replace(
+              "{width}",
+              formatNumber(Math.round(rightPanelWidth), language),
+            )}
+            tabIndex={isMobile ? -1 : 0}
+            onPointerDown={handleRightPanelResizeStart}
+            onKeyDown={handleRightPanelResizeKeyDown}
+          />
+          {/* Right panel tab bar */}
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              flexShrink: 0,
+              background: "var(--bg-panel)",
+              borderBottom: "1px solid var(--border)",
+              height: 36,
+              paddingRight: 36,
+              boxSizing: "border-box",
+            }}
+          >
+            <button
+              type="button"
+              onClick={() => dispatchFileTab({ type: "select", tabId: PANEL_HOME_TAB_ID })}
+              aria-pressed={activeFileTabId === PANEL_HOME_TAB_ID}
+              title={t("panelHome", "Home")}
+              aria-label={t("panelHome", "Home")}
+              className="right-panel-home-tab"
+              style={{
+                position: "relative",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                width: 38,
+                height: 36,
+                padding: 0,
+                flexShrink: 0,
+                background: activeFileTabId === PANEL_HOME_TAB_ID ? "var(--bg)" : "var(--bg-panel)",
+                border: "none",
+                borderRight: "1px solid var(--border)",
+                color: activeFileTabId === PANEL_HOME_TAB_ID ? "var(--text)" : "var(--text-muted)",
+                cursor: "pointer",
+              }}
+            >
+              <RightPanelToolIcon kind="home" size={14} />
+              {!openToolTabs.includes(PROCESSES_TAB_ID) && (managedProcessCount > 0 || managedProcessAttention) && (
+                <span
+                  aria-label={t("processes", "Processes")}
+                  style={{
+                    position: "absolute",
+                    top: 8,
+                    right: 8,
+                    width: 6,
+                    height: 6,
+                    borderRadius: "50%",
+                    background: managedProcessAttention ? "#dc2626" : "var(--accent)",
+                  }}
+                />
+              )}
+            </button>
+            <div
+              ref={tabStrip.ref}
+              onScroll={tabStrip.onScroll}
+              onWheel={tabStrip.onWheel}
+              className="right-panel-tab-strip"
+              style={{
+                flex: 1,
+                minWidth: 0,
+                display: "flex",
+                overflowX: "auto",
+                overflowY: "hidden",
+                ...tabStrip.style,
+              }}
+            >
+              {openToolTabs.map((toolId) => (
+                <RightPanelToolTab
+                  key={toolId}
+                  kind={toolId as RightPanelToolKind}
+                  label={rightPanelToolLabels[toolId as RightPanelToolKind]}
+                  active={activeFileTabId === toolId}
+                  badge={toolId === PROCESSES_TAB_ID ? processBadge : undefined}
+                  onSelect={() => dispatchFileTab({ type: "select", tabId: toolId })}
+                  onClose={() => handleCloseFileTab(toolId)}
+                />
+              ))}
+              <TabBar
+                tabs={fileTabs}
+                projectRoot={activeProjectRoot ?? activeCwd ?? undefined}
+                activeTabId={activeFileTabId}
+                onSelectTab={(tabId) => dispatchFileTab({ type: "select", tabId })}
+                onCloseTab={handleCloseFileTab}
+              />
+            </div>
+            {activeFileTabId === EXPLORER_TAB_ID && explorerCwd && (
+              <button
+                type="button"
+                onClick={() => setExplorerRefreshKey((key) => key + 1)}
+                title={t("refreshExplorer", "Refresh explorer")}
+                aria-label={t("refreshExplorer", "Refresh explorer")}
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  width: 34,
+                  height: 34,
+                  padding: 0,
+                  marginRight: 2,
+                  flexShrink: 0,
+                  background: "none",
+                  border: "none",
+                  color: "var(--text-dim)",
+                  cursor: "pointer",
+                  borderRadius: 5,
+                }}
+                onMouseEnter={(e) => {
+                  e.currentTarget.style.color = "var(--text)";
+                  e.currentTarget.style.background = "var(--bg-hover)";
+                }}
+                onMouseLeave={(e) => {
+                  e.currentTarget.style.color = "var(--text-dim)";
+                  e.currentTarget.style.background = "none";
+                }}
+              >
+                <svg
+                  width="13"
+                  height="13"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+                  <path d="M3 3v5h5" />
+                </svg>
+              </button>
+            )}
+          </div>
+
+          {/* Browser, Explorer, Processes or file content */}
+          <div style={{ flex: 1, overflow: "hidden" }}>
+            {activeFileTabId === BROWSER_TAB_ID ? (
+              <BrowserDock
+                visible={rightPanelOpen && !settingsOpen && !browserAuthorization}
+                ownerSessionId={selectedSession?.id ?? null}
+              />
+            ) : activeFileTabId === PROCESSES_TAB_ID ? (
+              <ProcessPanel
+                onActiveCountChange={setManagedProcessCount}
+                onOpenBrowser={() => dispatchFileTab({ type: "openTool", toolId: BROWSER_TAB_ID })}
+              />
+            ) : activeFileTabId === HERDR_TERMINAL_TAB_ID ? (
+              <TerminalDock
+                pane={herdrTerminalPane}
+                visible={rightPanelOpen && !settingsOpen && !browserAuthorization}
+                expanded={herdrTerminalExpanded}
+                onToggleExpanded={toggleHerdrTerminalExpanded}
+                onPaneUnavailable={() => setHerdrTerminalPane(null)}
+              />
+            ) : activeFileTabId === EXPLORER_TAB_ID ? (
+              explorerCwd ? (
+                <div style={{ height: "100%", overflowY: "auto", overflowX: "hidden", paddingTop: 4 }}>
+                  <FileExplorer
+                    cwd={explorerCwd}
+                    onOpenFile={handleOpenFile}
+                    refreshKey={explorerRefreshKey}
+                    onAtMention={handleAtMention}
+                  />
+                </div>
+              ) : (
+                <div
+                  style={{
+                    height: "100%",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    color: "var(--text-dim)",
+                    fontSize: 12,
+                  }}
+                >
+                  {t("selectProjectToBrowseFiles", "Select a project to browse files")}
+                </div>
+              )
+            ) : activeFileTab?.filePath ? (
+              <FileViewer
+                key={activeFileTab.id ?? activeFileTab.filePath}
+                filePath={activeFileTab.filePath}
+                cwd={activeCwd ?? undefined}
+                sourceSessionId={activeFileTab.sourceSessionId}
+              />
+            ) : (
+              <RightPanelHome
+                items={RIGHT_PANEL_TOOL_IDS.map((kind) => ({
+                  kind,
+                  label: rightPanelToolLabels[kind],
+                  description: rightPanelToolDescriptions[kind],
+                  open: openToolTabs.includes(kind),
+                  badge: kind === PROCESSES_TAB_ID ? processBadge : undefined,
+                }))}
+                onOpen={openRightPanelTool}
+              />
+            )}
+          </div>
+        </div>
+      </div>
+      {/* File panel toggle — always visible at top-right */}
+      <button
+        aria-controls="workspace-right-panel"
+        aria-expanded={rightPanelOpen}
+        onClick={handleRightPanelToggle}
+        title={rightPanelOpen ? t("hideFilePanel", "Hide file panel") : t("showFilePanel", "Show file panel")}
+        aria-label={rightPanelOpen ? t("hideFilePanel", "Hide file panel") : t("showFilePanel", "Show file panel")}
+        style={{
+          position: "fixed",
+          top: 0,
+          right: 0,
+          zIndex: 300,
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          width: 36,
+          height: 36,
+          padding: 0,
+          background: "var(--bg-panel)",
+          border: "none",
+          borderLeft: "1px solid var(--border)",
+          borderBottom: "1px solid var(--border)",
+          color: rightPanelOpen ? "var(--text)" : "var(--text-muted)",
+          cursor: "pointer",
+          transition: "color 0.12s",
+        }}
+        onMouseEnter={(e) => {
+          e.currentTarget.style.color = "var(--text)";
+        }}
+        onMouseLeave={(e) => {
+          e.currentTarget.style.color = rightPanelOpen ? "var(--text)" : "var(--text-muted)";
+        }}
+      >
+        <svg
+          width="16"
+          height="16"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        >
+          <rect x="3" y="3" width="18" height="18" rx="2" />
+          <line x1="15" y1="3" x2="15" y2="21" />
+        </svg>
+      </button>
+      {settingsOpen && (
+        <SettingsConfig
+          cwd={activeCwd ?? selectedSession?.cwd ?? newSessionCwd ?? null}
+          sessionId={authorizationSettingsSessionId ?? selectedSession?.id ?? null}
+          initialTab={settingsInitialTab}
+          navigationRequestId={settingsNavigationRequestId}
+          onClose={() => {
+            setSettingsOpen(false);
+            setSettingsInitialTab("general");
+          }}
+          onModelsChanged={() => setModelsRefreshKey((key) => key + 1)}
+          onPluginsReloaded={() => setSessionKey((key) => key + 1)}
+          onChannelsChanged={setChannelSnapshot}
+          chatAppearance={chatAppearance}
+          chatAppearanceSaving={chatAppearanceSaving}
+          onChatAppearanceChange={onChatAppearanceChange}
+        />
+      )}
+      {browserAuthorization && !settingsOpen && (
+        <BrowserAuthorizationDialog
+          request={browserAuthorization}
+          sessionTitle={
+            selectedSession?.id === browserAuthorization.sessionId
+              ? getSessionDisplayTitle(displayedSession ?? selectedSession, 240)
+              : browserAuthorization.sessionId
+          }
+          onRespond={respondToBrowserAuthorization}
+          onManage={() => {
+            setAuthorizationSettingsSessionId(browserAuthorization.sessionId);
+            setSettingsInitialTab("browser");
+            setSettingsNavigationRequestId((value) => value + 1);
+            setSettingsOpen(true);
+          }}
+        />
+      )}
+    </>
+  );
+}

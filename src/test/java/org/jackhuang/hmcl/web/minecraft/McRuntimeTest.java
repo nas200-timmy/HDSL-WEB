@@ -442,6 +442,29 @@ class McRuntimeTest {
         assertEquals(1, found.size(), "the decoys must be excluded: " + found);
     }
 
+    /// Alpine's JDK layout links `jre -> .` and `default-jvm -> java-21-openjdk`;
+    /// following symlinks into that loop must skip the loop branch without
+    /// losing the real JDK beside it.
+    @Test
+    void scanSurvivesSymlinkLoopsLikeAlpinesJdkLayout(@TempDir Path dir) throws Exception {
+        Path root = Files.createDirectories(dir.resolve("jvm"));
+        Path jdk = Files.createDirectories(root.resolve("java-21-openjdk").resolve("bin"));
+        Files.writeString(jdk.resolve("java"), "#!/bin/sh\n");
+        try {
+            Files.createSymbolicLink(root.resolve("java-21-openjdk").resolve("jre"), Path.of("."));
+            Files.createSymbolicLink(root.resolve("default-jvm"), Path.of("java-21-openjdk"));
+        } catch (UnsupportedOperationException | java.io.IOException e) {
+            Assumptions.assumeTrue(false, "symlinks are not available here: " + e.getMessage());
+            return;
+        }
+
+        List<Path> found = McRuntime.scanForJava(root, 3);
+
+        Path expected = root.resolve("java-21-openjdk").resolve("bin").resolve("java")
+                .toAbsolutePath();
+        assertTrue(found.contains(expected), found.toString());
+    }
+
     /// The scan against whatever this machine actually has. The depth is the part
     /// that can silently break: `/usr/lib/jvm/<jdk>/bin/java` is three levels
     /// below the root, and an off-by-one finds nothing and reports "no suitable

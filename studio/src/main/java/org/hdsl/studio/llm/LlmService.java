@@ -75,34 +75,140 @@ public final class LlmService {
     }
 
     /** 真正发 Anthropic 请求的传输层：完整 URL + x-api-key/Bearer + SSE。 */
-    public static final AnthropicTransport HTTP_ANTHROPIC = (chatUrl, apiKey, authStyle, body, sink) -> {
-        HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(chatUrl))
-                .timeout(REQUEST_TIMEOUT)
-                .header("Content-Type", "application/json")
-                .header("Accept", "text/event-stream")
-                // Anthropic 协议要求版本头；用 Bearer 的兼容网关也会忽略它。
-                .header("anthropic-version", "2023-06-01")
-                .POST(HttpRequest.BodyPublishers.ofString(body.toString()));
-        applyAnthropicAuth(builder, apiKey, authStyle);
-        HttpResponse<java.io.InputStream> res = newClient().send(builder.build(),
-                HttpResponse.BodyHandlers.ofInputStream());
-        if (res.statusCode() != 200) {
-            String err = new String(res.body().readAllBytes(), StandardCharsets.UTF_8);
-            throw new LlmException("provider_unavailable",
-                    "LLM 接口 " + res.statusCode() + ": "
-                            + err.substring(0, Math.min(200, err.length())));
-        }
-        try (BufferedReader reader = new BufferedReader(
-                new InputStreamReader(res.body(), StandardCharsets.UTF_8))) {
-            String line;
-            while ((line = reader.readLine()) != null) {
-                if (!line.startsWith("data:")) continue;
-                String data = line.substring(5).strip();
-                if (data.equals("[DONE]")) break;
-                sink.accept(data);
+        public static final AnthropicTransport HTTP_ANTHROPIC = (chatUrl, apiKey, authStyle, body, sink) -> {
+        int maxAttempts = 3;
+        LlmException lastError = null;
+        for (int attempt = 1; attempt <= maxAttempts; attempt++) {
+            HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(chatUrl))
+                    .timeout(REQUEST_TIMEOUT)
+                    .header("Content-Type", "application/json")
+                    .header("Accept", "text/event-stream")
+                    // Anthropic 协议要求版本头；用 Bearer 的兼容网关也会忽略它。
+                    .header("anthropic-version", "2023-06-01")
+                    .POST(HttpRequest.BodyPublishers.ofString(body.toString(), StandardCharsets.UTF_8));
+            applyAnthropicAuth(builder, apiKey, authStyle);
+            HttpResponse<java.io.InputStream> res;
+            try {
+                res = newClient().send(builder.build(), HttpResponse.BodyHandlers.ofInputStream());
+            } catch (java.io.IOException ioe) {
+                lastError = new LlmException("provider_unavailable", "LLM 连接失败：" + ioe.getMessage());
+                if (attempt < maxAttempts && sleepBackoff(attempt, null)) continue;
+                throw lastError;
             }
+            if (res.statusCode() != 200) {
+                String err;
+                try (java.io.InputStream eb = res.body()) {
+                    err = new String(eb.readNBytes(8192), StandardCharsets.UTF_8);
+                }
+                lastError = toHttpException(res.statusCode(), err);
+                if (attempt < maxAttempts && isRetryableStatus(res.statusCode())) {
+                    if (sleepBackoff(attempt, res.headers().firstValue("Retry-After").orElse(null))) continue;
+                }
+                throw lastError;
+            }
+            boolean emitted = false;
+            try (BufferedReader reader = new BufferedReader(
+                    new InputStreamReader(res.body(), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    if (!line.startsWith("data:")) continue;
+                    String data = line.substring(5).strip();
+                    if (data.equals("[DONE]")) break;
+                    emitted = true;
+                    sink.accept(data);
+                }
+            } catch (java.io.IOException readErr) {
+                // 已经吐出部分内容时不能重试（会重复输出），直接抛错
+                lastError = new LlmException("provider_unavailable",
+                        "LLM 流式读取中断：" + readErr.getMessage());
+                if (!emitted && attempt < maxAttempts && sleepBackoff(attempt, null)) continue;
+                throw lastError;
+            }
+            return;
         }
+        if (lastError != null) throw lastError;
     };
+
+    private static boolean isRetryableStatus(int code) {
+        return code == 429 || code == 502 || code == 503 || code == 504;
+    }
+
+    private static boolean sleepBackoff(int attempt, @Nullable String retryAfterSec) {
+        long delayMs = retryAfterSec != null ? parseSeconds(retryAfterSec) : 0L;
+        if (delayMs <= 0) delayMs = (long) (800 * Math.pow(2, attempt - 1)); // 800ms, 1600ms
+        try {
+            Thread.sleep(delayMs);
+            return true;
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+    }
+
+    private static long parseSeconds(String raw) {
+        try {
+            long v = Long.parseLong(raw.trim());
+            return v > 0 && v < 120 ? v * 1000L : 0L;
+        } catch (Exception e) {
+            return 0L;
+        }
+    }
+
+    private static LlmException toHttpException(int status, String err) {
+        String snippet = err == null ? "" : err.replaceAll("\\s+", " ").trim();
+        snippet = snippet.substring(0, Math.min(300, snippet.length()));
+        String code = switch (status) {
+            case 400, 422 -> "invalid_params";
+            case 401, 403 -> "unauthorized";
+            case 404 -> "model_not_found";
+            case 429 -> "rate_limited";
+            case 408 -> "provider_timeout";
+            default -> status >= 500 ? "provider_unavailable" : "bad_request";
+        };
+        return new LlmException(code, "LLM 接口 " + status + "：" + snippet);
+    }
+
+    /// Anthropic Messages 协议下的思考参数：Kimi 用顶层 reasoning_effort，MiniMax M4 用 output_config.effort，
+    /// MiniMax M3 用 thinking.type=adaptive/disabled。与面板聊天同口径，不发 Claude budget_tokens 给 MiniMax/Kimi。
+    static void applyAnthropicReasoning(JsonObject body, String model, @Nullable String effort) {
+        if (effort == null || effort.isBlank()) return;
+        String level = effort.trim().toLowerCase(java.util.Locale.ROOT);
+        boolean off = "off".equals(level) || "none".equals(level);
+        String id = model == null ? "" : model.toLowerCase(java.util.Locale.ROOT);
+        if (id.contains("minimax")) {
+            boolean forced = id.contains("m4") || id.contains("m3.1");
+            if (forced) {
+                if (off) return; // MiniMax M4 强制思考，不发 disabled/none
+                JsonObject oc = new JsonObject();
+                oc.addProperty("effort", switch (level) {
+                    case "low", "medium", "high", "xhigh", "max" -> level;
+                    case "minimal" -> "low";
+                    default -> "high";
+                });
+                body.add("output_config", oc);
+            } else {
+                JsonObject th = new JsonObject();
+                th.addProperty("type", off ? "disabled" : "adaptive");
+                body.add("thinking", th);
+            }
+            return;
+        }
+        if (id.contains("kimi") || id.contains("moonshot") || id.startsWith("k3") || id.startsWith("k2")) {
+            if (off) {
+                // K3 普通版不可关思考压到 low；K3.2 Flash 强制思考 off 不发字段
+                if (!(id.startsWith("k3.2") || id.contains("-k3.2"))) {
+                    body.addProperty("reasoning_effort", "low");
+                }
+                return;
+            }
+            body.addProperty("reasoning_effort", switch (level) {
+                case "minimal", "low" -> "low";
+                case "medium", "high" -> "high";
+                case "xhigh", "max", "on" -> "max";
+                default -> level;
+            });
+        }
+    }
 
     private static void applyAnthropicAuth(HttpRequest.Builder builder, String apiKey,
                                            @Nullable String authStyle) {
@@ -658,14 +764,13 @@ public final class LlmService {
             // Anthropic 的请求/响应形状与 OpenAI 完全不同：单独走一条路径，
             // 避免把 OpenAI 的 tool_calls 消息直接发给 /messages 得到 400。
             return chatAnthropic(r, messages, tools, onText, onReasoning, modelOverride,
-                    onToolPrepare);
+                    onToolPrepare, reasoningEffort);
         }
         JsonObject body = new JsonObject();
         body.addProperty("model", modelOverride != null && !modelOverride.isBlank()
                 ? modelOverride : r.model());
-        if (reasoningEffort != null && !reasoningEffort.isBlank()) {
-            body.addProperty("reasoning_effort", reasoningEffort);
-        }
+        applyReasoning(body, modelOverride != null && !modelOverride.isBlank()
+                ? modelOverride : r.model(), reasoningEffort);
         body.add("messages", messages);
         body.addProperty("stream", true);
         if (tools != null && !tools.isEmpty()) {
@@ -783,6 +888,142 @@ public final class LlmService {
     // ------------------------------------------------- anthropic messages
 
     /**
+     * 思考强度落到模型自己的方言上：只看模型名，端点 URL 不参与（一个端点卖多家
+     * 模型是常态——百炼的 aliyuncs 域名上同时有 qwen/deepseek/glm，按域名猜会把
+     * deepseek 的思考静默关掉）。规则与面板聊天一致：deepseek → reasoning_effort
+     * （medium/xhigh→high，minimal→low）；qwen → enable_thinking + thinking_budget
+     * （不再同时补 reasoning_effort：百炼拒绝两者并存）；glm → thinking.type；
+     * 其余沿用 reasoning_effort。
+     */
+    static void applyReasoning(JsonObject body, @Nullable String model, @Nullable String effort) {
+        if (effort == null || effort.isBlank()) {
+            return;
+        }
+        String level = effort.trim().toLowerCase(java.util.Locale.ROOT);
+        boolean off = "off".equals(level) || "none".equals(level);
+        // `on` 不是任何端点的合法 wire 值（toggle 类模型的「开」）：原样发出必然 400。
+        boolean on = "on".equals(level);
+        String id = model == null ? "" : model.toLowerCase(java.util.Locale.ROOT);
+        if (id.contains("glm")) {
+            JsonObject thinking = new JsonObject();
+            thinking.addProperty("type", off ? "disabled" : "enabled");
+            body.add("thinking", thinking);
+            if (!off && !on && zhipuEffortSupported(id)) {
+                body.addProperty("reasoning_effort", effortMapped(level));
+            }
+            return;
+        }
+        if (id.contains("kimi") || id.contains("moonshot") || bareKimiId(id)) {
+            String bare = id.substring(id.lastIndexOf('/') + 1);
+            if (bare.startsWith("k3.2") || bare.contains("-k3.2")) {
+                // K3.2 Flash：五档 reasoning_effort，官方始终思考不可关（off 不发 none）
+                if (off) return;
+                body.addProperty("reasoning_effort", on ? "max" : minimaxEffortMapped(level));
+                return;
+            }
+            if (bare.startsWith("kimi-k3") || bare.startsWith("k3") || bare.contains("-k3")) {
+                // K3 系列始终开启思考，只认顶层 reasoning_effort（low/high/max）
+                body.addProperty("reasoning_effort", off ? "low" : on ? "max" : effortMapped(level));
+                return;
+            }
+            JsonObject thinking = new JsonObject();
+            thinking.addProperty("type", off ? "disabled" : "enabled");
+            body.add("thinking", thinking);
+            return;
+        }
+        if (id.contains("qwen") || id.contains("qwq") || id.contains("qvq")) {
+            if (off) {
+                body.addProperty("enable_thinking", false);
+                return;
+            }
+            body.addProperty("enable_thinking", true);
+            if (!on) {
+                int budget = switch (level) {
+                    case "low" -> 1_024;
+                    case "high" -> 16_384;
+                    case "xhigh", "max" -> 32_768;
+                    default -> 4_096;
+                };
+                body.addProperty("thinking_budget", budget);
+            }
+            return;
+        }
+        if (id.contains("minimax")) {
+            // MiniMax：M4/M4-Highspeed/M3.1-Flash 强制思考、reasoning_effort 五档
+            // （low/medium/high/xhigh/max，默认 max）；M3 可开关，实测
+            // thinking.type=adaptive/disabled 才真正生效（effort none 被接受
+            // 但思考照旧）；M2.x 历史模型沿用通用 reasoning_effort。
+            boolean forced = id.contains("m4") || id.contains("m3.1");
+            boolean m3 = id.contains("m3") && !id.contains("m3.1");
+            if (forced) {
+                if (off) {
+                    return; // 强制思考：不发字段（none 会 400）
+                }
+                body.addProperty("reasoning_effort", on ? "max" : minimaxEffortMapped(level));
+                return;
+            }
+            if (m3) {
+                JsonObject thinking = new JsonObject();
+                thinking.addProperty("type", off ? "disabled" : "adaptive");
+                body.add("thinking", thinking);
+                return; // 不支持深度调节
+            }
+        }
+        if (off) {
+            body.addProperty("reasoning_effort", "none");
+            return;
+        }
+        if (id.contains("deepseek")) {
+            body.addProperty("reasoning_effort", switch (level) {
+                case "minimal", "low" -> "low";
+                case "medium", "high", "xhigh", "on" -> "high";
+                case "max" -> "max";
+                default -> level;
+            });
+            return;
+        }
+        if (on) {
+            // 认不出方言的模型：「开」= 用模型自己的默认（不发字段）
+            return;
+        }
+        body.addProperty("reasoning_effort", level);
+    }
+
+    /// 智谱 reasoning_effort 仅 GLM-5.2 及以上支持（docs.bigmodel.cn）。
+    private static boolean zhipuEffortSupported(String modelId) {
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("glm-(\\d+)(?:\\.(\\d+))?").matcher(modelId);
+        if (!m.find()) {
+            return false;
+        }
+        int major = Integer.parseInt(m.group(1));
+        int minor = m.group(2) == null ? 0 : Integer.parseInt(m.group(2));
+        return major > 5 || (major == 5 && minor >= 2);
+    }
+
+    private static String effortMapped(String level) {
+        return switch (level) {
+            case "minimal", "low" -> "low";
+            case "medium", "high", "xhigh" -> "high";
+            case "max" -> "max";
+            default -> level;
+        };
+    }
+
+    /// MiniMax effort ladder (official matrix: low/medium/high/xhigh/max).
+    private static String minimaxEffortMapped(String level) {
+        return switch (level) {
+            case "low", "medium", "high", "xhigh", "max" -> level;
+            case "minimal" -> "low";
+            default -> "medium";
+        };
+    }
+
+    private static boolean bareKimiId(String id) {
+        String bare = id.substring(id.lastIndexOf('/') + 1);
+        return bare.matches("k[23](?:[-.][a-z0-9]+)*");
+    }
+
+    /**
      * Anthropic Messages 一轮对话（流式）。AgentLoop 仍用 OpenAI 的
      * `tool_calls` 形状做内部历史；发请求前转成 `tool_use` / `tool_result`，
      * 响应里的 `tool_use` 再转回 OpenAI 形状，循环本身不用改。
@@ -791,7 +1032,8 @@ public final class LlmService {
                                    Consumer<String> onText,
                                    @Nullable Consumer<String> onReasoning,
                                    @Nullable String modelOverride,
-                                   @Nullable java.util.function.ObjIntConsumer<String> onToolPrepare)
+                                   @Nullable java.util.function.ObjIntConsumer<String> onToolPrepare,
+                                   @Nullable String reasoningEffort)
             throws Exception {
         JsonObject body = new JsonObject();
         body.addProperty("model", modelOverride != null && !modelOverride.isBlank()
@@ -800,6 +1042,8 @@ public final class LlmService {
         // Claude 模型的输出上限，也足够一轮工具调用 + 正文。
         body.addProperty("max_tokens", 4096);
         body.addProperty("stream", true);
+        applyAnthropicReasoning(body, modelOverride != null && !modelOverride.isBlank()
+                ? modelOverride : r.model(), reasoningEffort);
         String system = systemText(messages);
         if (!system.isBlank()) {
             body.addProperty("system", system);
@@ -918,6 +1162,7 @@ public final class LlmService {
                 && "assistant".equals(stringOf(out.get(0).getAsJsonObject(), "role"))) {
             out.remove(0);
         }
+        pruneOrphanAnthropicBlocks(out);
         if (out.isEmpty()) {
             JsonObject row = new JsonObject();
             row.addProperty("role", "user");
@@ -930,6 +1175,119 @@ public final class LlmService {
             out.add(row);
         }
         return out;
+    }
+
+    /**
+     * 最终配对兜底：严格网关（Kimi Code / MiniMax Anthropic 订阅端点）要求每个
+     * tool_result 都能在同一条或紧邻前一条 assistant 的 tool_use 中找到 tool_use_id，
+     * 且每个 tool_use 紧跟对应的 tool_result。历史截断（loadHistory 切在工具轮中间）、
+     * 旧库脏数据或剥离开头 assistant 都可能留下孤儿 tool_result / 缺结果的 tool_use，
+     * 这里统一清掉；user 消息里只剩非 tool_result 的块时保留 text 等普通块，整条约空了则移除。
+     */
+    private static void pruneOrphanAnthropicBlocks(JsonArray out) {
+        java.util.Set<String> answeredIds = new java.util.HashSet<>();
+        for (var el : out) {
+            JsonObject row = el.getAsJsonObject();
+            if (!"assistant".equals(stringOf(row, "role"))) continue;
+            for (var b : row.getAsJsonArray("content")) {
+                JsonObject block = b.getAsJsonObject();
+                if ("tool_use".equals(stringOf(block, "type"))) {
+                    String id = stringOf(block, "id");
+                    if (id != null && !id.isBlank()) answeredIds.add(id);
+                }
+            }
+        }
+        for (int i = out.size() - 1; i >= 0; i--) {
+            JsonObject row = out.get(i).getAsJsonObject();
+            JsonArray content = row.getAsJsonArray("content");
+            for (int j = content.size() - 1; j >= 0; j--) {
+                JsonObject block = content.get(j).getAsJsonObject();
+                if ("tool_result".equals(stringOf(block, "type"))) {
+                    String id = stringOf(block, "tool_use_id");
+                    if (id == null || id.isBlank() || !answeredIds.contains(id)) content.remove(j);
+                }
+            }
+        }
+        // 每个 tool_use 必须紧跟对应 tool_result（在同一下一条 user 消息里），否则移除该 tool_use。
+        for (int i = 0; i < out.size(); i++) {
+            JsonObject row = out.get(i).getAsJsonObject();
+            if (!"assistant".equals(stringOf(row, "role"))) continue;
+            JsonArray nextBlocks = (i + 1 < out.size()
+                    && "user".equals(stringOf(out.get(i + 1).getAsJsonObject(), "role")))
+                    ? out.get(i + 1).getAsJsonObject().getAsJsonArray("content") : new JsonArray();
+            java.util.Set<String> nextIds = new java.util.HashSet<>();
+            for (var b : nextBlocks) {
+                JsonObject block = b.getAsJsonObject();
+                if ("tool_result".equals(stringOf(block, "type"))) {
+                    nextIds.add(stringOf(block, "tool_use_id"));
+                }
+            }
+            JsonArray content = row.getAsJsonArray("content");
+            for (int j = content.size() - 1; j >= 0; j--) {
+                JsonObject block = content.get(j).getAsJsonObject();
+                if ("tool_use".equals(stringOf(block, "type"))
+                        && !nextIds.contains(stringOf(block, "id"))) {
+                    content.remove(j);
+                    // 对应的 tool_result 如果在更后面的 user 里已成孤儿，下一轮统一清。
+                }
+            }
+        }
+        // 循环两遍收敛「移除 tool_use 后新产生的孤儿 tool_result」，再剔除空行与开头 assistant。
+        for (int pass = 0; pass < 3; pass++) {
+            java.util.Set<String> useIds = new java.util.HashSet<>();
+            for (var el : out) {
+                JsonObject row = el.getAsJsonObject();
+                if (!"assistant".equals(stringOf(row, "role"))) continue;
+                for (var b : row.getAsJsonArray("content")) {
+                    JsonObject block = b.getAsJsonObject();
+                    if ("tool_use".equals(stringOf(block, "type"))) useIds.add(stringOf(block, "id"));
+                }
+            }
+            for (int i = out.size() - 1; i >= 0; i--) {
+                JsonObject row = out.get(i).getAsJsonObject();
+                JsonArray content = row.getAsJsonArray("content");
+                for (int j = content.size() - 1; j >= 0; j--) {
+                    JsonObject block = content.get(j).getAsJsonObject();
+                    if ("tool_result".equals(stringOf(block, "type"))
+                            && !useIds.contains(stringOf(block, "tool_use_id"))) {
+                        content.remove(j);
+                    }
+                }
+                if (content.isEmpty()) out.remove(i);
+            }
+            while (!out.isEmpty()
+                    && "assistant".equals(stringOf(out.get(0).getAsJsonObject(), "role"))) {
+                out.remove(0);
+            }
+            // 去掉头部没有对应 tool_use 之后留下的空 user（若有）
+            for (int i = out.size() - 1; i >= 0; i--) {
+                JsonObject row = out.get(i).getAsJsonObject();
+                if (row.getAsJsonArray("content").isEmpty()) out.remove(i);
+            }
+        }
+        // 首条不能是 tool_result 块（虽然它一定有前面的 tool_use，而首条前不应有 tool_use）。
+        if (!out.isEmpty()) {
+            JsonObject first = out.get(0).getAsJsonObject();
+            if ("user".equals(stringOf(first, "role"))) {
+                JsonArray content = first.getAsJsonArray("content");
+                for (int j = content.size() - 1; j >= 0; j--) {
+                    if ("tool_result".equals(stringOf(content.get(j).getAsJsonObject(), "type"))) {
+                        content.remove(j);
+                    }
+                }
+                if (content.isEmpty()) out.remove(0);
+            }
+        }
+        for (int i = 1; i < out.size(); i++) {
+            JsonObject prev = out.get(i - 1).getAsJsonObject();
+            JsonObject cur = out.get(i).getAsJsonObject();
+            if (stringOf(prev, "role") != null && stringOf(prev, "role").equals(stringOf(cur, "role"))) {
+                JsonArray merged = prev.getAsJsonArray("content");
+                for (var b : cur.getAsJsonArray("content")) merged.add(b);
+                out.remove(i);
+                i--;
+            }
+        }
     }
 
     static String systemText(JsonArray messages) {

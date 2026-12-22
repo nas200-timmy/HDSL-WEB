@@ -119,6 +119,9 @@ public enum DeveloperGuardScope {
         }
         return path.startsWith("/api/instances/")
                 || path.startsWith("/api/brands/")
+                || path.startsWith("/api/rescue/")
+                || path.equals("/api/pi-native")
+                || path.startsWith("/api/pi-native/")
                 || path.startsWith("/api/zcode/")
                 || path.startsWith("/api/packs/")
                 || path.startsWith("/api/settings/")

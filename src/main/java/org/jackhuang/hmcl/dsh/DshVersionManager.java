@@ -239,9 +239,10 @@ public final class DshVersionManager {
     /// installing the profile resolver.
     ///
     /// @param os the platform the panel runs on
-    /// @return `false` on FreeBSD, `true` everywhere else
+    /// @return `false` on FreeBSD / OpenBSD (no native addon build), `true` elsewhere
     static boolean installableOn(org.jackhuang.hmcl.util.platform.OperatingSystem os) {
-        return os != org.jackhuang.hmcl.util.platform.OperatingSystem.FREEBSD;
+        return os != org.jackhuang.hmcl.util.platform.OperatingSystem.FREEBSD
+                && os != org.jackhuang.hmcl.util.platform.OperatingSystem.OPENBSD;
     }
 
     /// Writes the manifest npm installs from.
@@ -1003,7 +1004,7 @@ public final class DshVersionManager {
     /// @return a runtime with pnpm
     /// @throws DshException when there is no Node.js at all
     public static DshNodeRuntime requireRuntimeWithPnpm() throws DshException {
-        return DshNodeRuntime.detectWithPnpm().orElseThrow(DshVersionManager::noRuntime);
+        return PnpmProvisioner.ensure(DshNodeRuntime.detectWithPnpm().orElseThrow(DshVersionManager::noRuntime));
     }
 
     /// The refusal for a machine with no usable Node.js at all.

@@ -219,7 +219,7 @@ public final class FfmpegCapabilities {
         if (os == OperatingSystem.WINDOWS || os == OperatingSystem.MACOS) {
             return "none";
         }
-        if (os == OperatingSystem.FREEBSD) {
+        if (os == OperatingSystem.FREEBSD || os == OperatingSystem.OPENBSD) {
             return "libc";
         }
         // Alpine and other musl distributions advertise it with a loader. The

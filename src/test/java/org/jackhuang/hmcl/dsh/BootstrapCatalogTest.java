@@ -46,14 +46,37 @@ public class BootstrapCatalogTest {
         assertNotNull(catalog.ca());
         assertNotNull(catalog.uv());
         assertEquals("0.7.13", catalog.uv().version());
-        assertEquals(6, catalog.uv().binaries().size());
+        assertEquals(8, catalog.uv().binaries().size());
         assertNotNull(catalog.uv().sha256("linux-x64"));
+        assertNotNull(catalog.uv().sha256("linux-x64-musl"));
+        assertNotNull(catalog.uv().sha256("linux-arm64-musl"));
+        assertNotNull(catalog.muslRuntime());
+        assertEquals(4, catalog.muslRuntime().artifacts("x64").size());
+        assertEquals(4, catalog.muslRuntime().artifacts("arm64").size());
+        assertTrue(catalog.muslRuntime().artifacts("x64").stream()
+                .anyMatch(artifact -> artifact.name().equals("libstdc++")));
+        assertTrue(catalog.muslRuntime().artifacts("x64").stream()
+                .anyMatch(artifact -> artifact.name().equals("libgcc")));
+        for (BootstrapCatalog.ToolchainArtifact artifact : catalog.muslRuntime().artifacts("x64")) {
+            assertTrue(artifact.sha256().matches("[0-9a-f]{64}"), artifact.name());
+            assertTrue(artifact.size() > 0, artifact.name());
+        }
         assertEquals(64, catalog.uv().sha256("linux-x64").length());
 
         assertNotNull(catalog.python());
         assertNotNull(catalog.python().artifact("linux-x64"));
-        assertTrue(catalog.python().url(catalog.python().artifact("linux-x64"))
-                .startsWith(catalog.python().releaseBase()));
+        assertNotNull(catalog.python().artifact("linux-arm64"));
+        assertNotNull(catalog.python().artifact("linux-x64-musl"));
+        assertNotNull(catalog.python().artifact("linux-arm64-musl"));
+        for (String platform : java.util.List.of(
+                "linux-x64", "linux-arm64", "linux-x64-musl", "linux-arm64-musl")) {
+            BootstrapCatalog.PythonArtifact artifact = catalog.python().artifact(platform);
+            assertTrue(artifact.asset().contains(platform.contains("musl") ? "linux-musl" : "linux-gnu"),
+                    artifact.asset());
+            assertTrue(artifact.sha256().matches("[0-9a-f]{64}"), artifact.asset());
+            assertTrue(artifact.size() > 0, artifact.asset());
+            assertTrue(catalog.python().url(artifact).startsWith(catalog.python().releaseBase()));
+        }
 
         assertNotNull(catalog.toolchain());
         assertNotNull(catalog.toolchain().windows());

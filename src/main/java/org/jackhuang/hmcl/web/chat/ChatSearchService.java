@@ -98,14 +98,15 @@ public final class ChatSearchService {
 
     /// 搜索关键词的写法。措辞参考 RikkaHub：要求关键词而不是整句，技术话题用英文、
     /// 本地话题用本地语言，专有名词原样保留。模型照抄用户原话是最常见的低质检索来源。
-    static final String QUERY_DESCRIPTION = "Concise search keywords, not a full sentence. "
+    public static final String QUERY_DESCRIPTION = "Concise search keywords, not a full sentence. "
             + "Write them in the language the best sources on the topic are written in: usually "
             + "English for technology, science and international topics; the local language for "
             + "region-specific topics such as local news, policies, communities or products. "
             + "Keep proper nouns, product names and error messages verbatim.";
 
     /// 工具返回给模型的文本。结构化 JSON 比散文省 token，也更容易被引用。
-    static String toolResult(Result result) {
+    /// public：应急 Agent 的 `WebSearch` 工具复用同一份格式（同一套搜索服务与设置）。
+    public static String toolResult(Result result) {
         JsonObject json = new JsonObject();
         json.addProperty("query", result.query());
         json.addProperty("provider", result.provider());
@@ -275,7 +276,7 @@ public final class ChatSearchService {
                 + "不要编造，也不要再请求搜索。";
     }
 
-    static String displayName(String provider) {
+    public static String displayName(@Nullable String provider) {
         return switch (provider == null ? "" : provider) {
             case "bocha" -> "博查";
             case "deepseek" -> "DeepSeek 搜索";
@@ -438,11 +439,11 @@ public final class ChatSearchService {
     }
 
     /// 有没有可用的 key：设置里的，或 DeepSeek 账户回落的。
-    static boolean configured(ChatSettings.Settings settings) {
+    public static boolean configured(ChatSettings.Settings settings) {
         return configured(settings, settings.searchProvider());
     }
 
-    static boolean configured(ChatSettings.Settings settings, String provider) {
+    public static boolean configured(ChatSettings.Settings settings, @Nullable String provider) {
         return isKnownProvider(provider) && resolveKey(settings, provider) != null;
     }
 

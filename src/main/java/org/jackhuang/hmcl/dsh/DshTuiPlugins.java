@@ -128,30 +128,31 @@ public final class DshTuiPlugins {
             new Entry(
                     "dsh-inproc-tui",
                     "@nas200-timmy/dsh-inproc-tui",
-                    "0.2.3",
+                    "0.2.4",
                     "DSH TUI（进程内）",
                     "https://github.com/nas200-timmy/HDSL-WEB",
                     "GPL-3.0-or-later",
-                    "面板自带的进程内终端（dsh 0.2.x）：真·逐字流式、思考增量、dsh 自己的工具卡片、"
+                    "面板自带的进程内终端（dsh 0.2.x / 0.3.x）：真·逐字流式、思考增量、dsh 自己的工具卡片、"
                             + "审批与追问、模型/推理强度切换、会话恢复与压缩。纯 bundle。与 ACP 版可以"
                             + "同时装——它跑不了时由 ACP 版接管。",
                     null,
                     "dsh-inproc-tui",
-                    // A bundle over dsh-base: it uses the 0.2.x agent/stream/approval seams
-                    // directly, so 0.2.0-rc.2 is the floor and 0.3.0 is where those seams
-                    // have to be re-verified. Everything between is admitted on purpose:
-                    // the terminal was re-run on 0.2.2-rc.3, and an enumerated list of
-                    // exact prereleases only left the newest harness without a terminal
-                    // every time upstream cut a new rc (0.2.1-rc.4 / -rc.5 and 0.2.2-rc.2 /
+                    // A bundle over dsh-base: it uses the agent/stream/approval seams
+                    // directly, so it is admitted on the lines those seams were verified
+                    // on — 0.2.x, and 0.3.x since 0.2.4 (booted on 0.3.0-alpha.1: the
+                    // session is created, the agent connects, the UI runs). Everything
+                    // between is admitted on purpose: an enumerated list of exact
+                    // prereleases only left the newest harness without a terminal every
+                    // time upstream cut a new rc (0.2.1-rc.4 / -rc.5 and 0.2.2-rc.2 /
                     // -rc.3 all bounced off a gate that named the previous build).
                     //
-                    // The plugin's own peers say the same (`^0.2.0-rc.1`, whose npm
-                    // expansion ends at `<0.3.0-0`), which matters: dsh judges an
-                    // installation by those peers with includePrerelease, so the range
+                    // The plugin's own peers say the same (`^0.2.0-rc.1 || ^0.3.0-alpha.1`,
+                    // whose npm expansion ends at `<0.4.0-0`), which matters: dsh judges
+                    // an installation by those peers with includePrerelease, so the range
                     // and this gate agree instead of drifting apart. The upper bound is
-                    // `<0.3.0-0`, not `<0.3.0`: with includePrerelease the latter still
-                    // admits 0.3.0-rc.1.
-                    ">=0.2.0-rc.2 <0.3.0-0",
+                    // `<0.4.0-0`, not `<0.4.0`: with includePrerelease the latter still
+                    // admits 0.4.0-rc.1.
+                    ">=0.2.0-rc.2 <0.4.0-0",
                     true,
                     "dsh-terminal",
                     true),

@@ -230,13 +230,16 @@ public final class ProvidersServlet extends HttpServlet {
                 case "/test" -> {
                     String pid = Json.body(req).get("provider").getAsString();
                     MediaProvider p = providers.get(pid);
-                    if ("qianwen".equals(pid)) {
-                        var resolved = keys.resolve("qianwen");
+                    if ("qianwen".equals(pid) || "qianwen-paid".equals(pid) || "wan".equals(pid)) {
+                        var resolved = keys.resolve(pid);
                         if (resolved == null || resolved.apiKey() == null || resolved.apiKey().isBlank()) {
                             JsonObject o = new JsonObject();
                             o.addProperty("ok", false);
                             o.addProperty("hint", "先填 API Key");
                             Json.ok(res, o);
+                        } else if ("wan".equals(pid) && resolved.baseUrl() == null) {
+                            Json.ok(res, org.hdsl.studio.provider.qianwen.QianwenVideoProvider
+                                    .probe(resolved.apiKey(), "https://dashscope.aliyuncs.com"));
                         } else {
                             Json.ok(res, org.hdsl.studio.provider.qianwen.QianwenVideoProvider
                                     .probe(resolved.apiKey(), resolved.baseUrl()));

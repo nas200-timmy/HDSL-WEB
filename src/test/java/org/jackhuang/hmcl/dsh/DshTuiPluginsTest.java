@@ -67,11 +67,14 @@ class DshTuiPluginsTest {
         assertTrue(DshTuiPlugins.fitsHost(inproc, "0.2.1"));
         assertTrue(DshTuiPlugins.fitsHost(inproc, "0.2.2-rc.1"));
         assertTrue(DshTuiPlugins.fitsHost(inproc, "0.2.2-rc.3"), "0.2.2-rc.3 is dsh@next");
-        // 0.3 is a new line: those seams have to be re-verified before the gate opens.
-        assertFalse(DshTuiPlugins.fitsHost(inproc, "0.3.0-rc.1"));
-        assertFalse(DshTuiPlugins.fitsHost(inproc, "0.3.0"));
-        String mismatch = DshTuiPlugins.hostMismatch(inproc, "0.3.0-rc.1");
-        assertTrue(mismatch.contains("0.3.0-rc.1"), mismatch);
+        // 0.3 was re-verified (0.2.4 booted on 0.3.0-alpha.1: the session is created, the agent
+        // connects, the UI runs), so the gate now admits the 0.3 line and stops at 0.4.
+        assertTrue(DshTuiPlugins.fitsHost(inproc, "0.3.0-alpha.1"));
+        assertTrue(DshTuiPlugins.fitsHost(inproc, "0.3.0-rc.1"));
+        assertTrue(DshTuiPlugins.fitsHost(inproc, "0.3.0"));
+        assertFalse(DshTuiPlugins.fitsHost(inproc, "0.4.0-alpha.1"));
+        String mismatch = DshTuiPlugins.hostMismatch(inproc, "0.4.0-alpha.1");
+        assertTrue(mismatch.contains("0.4.0-alpha.1"), mismatch);
         assertTrue(mismatch.contains("@nas200-timmy/dsh-acp-tui"), mismatch);
         String fallback = DshTuiPlugins.hostMismatch(inproc, "0.1.7-rc.1");
         assertTrue(fallback.contains("@nas200-timmy/dsh-acp-tui"), fallback);

@@ -584,7 +584,10 @@ enable transcode
   BtbN 的 arm64 构建不含 VAAPI/QSV，保留 NVENC）、Windows x64（BtbN、gyan、Jellyfin）。
   Linux musl、Windows arm64、macOS arm64 暂无二进制条目；源码条目是 `any/any/any`，但能否
   源码构建取决于该平台有没有可用工具链（Linux arm64 有 Zig 便携工具链；Windows 只有 x64
-  w64devkit；macOS 不承诺）。
+  w64devkit；macOS 不承诺）。Linux musl 上安装二进制会明确提示改用系统 ffmpeg
+  （Alpine: `apk add ffmpeg`）或全量源码构建；全量构建在 musl 上使用系统 cmake
+  （Alpine: `apk add cmake`），编译器、make、nasm 源码构建与 pkgconf 来自面板的静态 musl
+  GCC 工具链。
 - 前端只列出**当前宿主 os/arch/libc 有制品**的 vendor。否则在 Linux 上选中 gyan.dev
   （Windows 专属）会得到两个空下拉框，看起来像源坏了。
 

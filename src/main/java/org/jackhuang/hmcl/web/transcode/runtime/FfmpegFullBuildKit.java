@@ -133,8 +133,14 @@ public final class FfmpegFullBuildKit {
                                             FfmpegToolchainManager.Preference preference)
             throws IOException {
         if (OperatingSystem.CURRENT_OS != OperatingSystem.LINUX) {
+            String hint = switch (org.hdsl.rescue.core.HostPlatform.current()) {
+                case MACOS -> "；macOS 请直接使用包管理器安装（brew install ffmpeg）";
+                case FREEBSD -> "；FreeBSD 请使用 pkg install ffmpeg";
+                case OPENBSD -> "；OpenBSD 请使用 pkg_add ffmpeg";
+                default -> "";
+            };
             throw new IOException("ffmpeg_full_build_unsupported_platform:"
-                    + " the managed full build is implemented for Linux only");
+                    + " the managed full build is implemented for Linux only" + hint);
         }
         validate(entry, versionDir);
         Files.createDirectories(toolsDir);
@@ -333,11 +339,27 @@ public final class FfmpegFullBuildKit {
             ensureNotCancelled(cancelled);
             Path installed = cache.resolve(dependency.id() + "-" + safe(dependency.version()));
             if ("cmake".equals(dependency.id())) {
-                cmake = installed.resolve("bin").resolve("cmake");
-                if (!Files.isRegularFile(cmake)) {
-                    cmake = installCmake(dependency, installed, work, temp, toolchain, log, cancelled);
+                if (org.jackhuang.hmcl.dsh.PythonRuntimeManager.isMusl()) {
+                    // The pinned CMake tarball is a glibc binary; on musl it cannot
+                    // execute. Use the host's (Alpine package) cmake instead and
+                    // fail early with the package command when it is absent.
+                    Path system = Executables.resolve("cmake").orElse(null);
+                    if (system == null) {
+                        throw new IOException("ffmpeg_full_build_failed: this musl host"
+                                + " cannot run the pinned glibc CMake binary; install cmake"
+                                + " (Alpine: apk add cmake), or install ffmpeg itself"
+                                + " (Alpine: apk add ffmpeg) and select the system runtime");
+                    }
+                    cmake = system;
+                    cmakeVersion = "system";
+                    log.line("using system cmake " + system);
+                } else {
+                    cmake = installed.resolve("bin").resolve("cmake");
+                    if (!Files.isRegularFile(cmake)) {
+                        cmake = installCmake(dependency, installed, work, temp, toolchain, log, cancelled);
+                    }
+                    cmakeVersion = dependency.version();
                 }
-                cmakeVersion = dependency.version();
             } else if ("nasm".equals(dependency.id())) {
                 nasm = installed.resolve("bin").resolve("nasm");
                 if (!Files.isRegularFile(nasm)) {
@@ -737,6 +759,10 @@ public final class FfmpegFullBuildKit {
                 .redirectErrorStream(true);
         Map<String, String> env = builder.environment();
         env.putAll(environment);
+        // See FfmpegBuildKit: the toolchain environment carries its own
+        // LD_LIBRARY_PATH, and replacing the bootstrap closure's breaks the
+        // musl `setpriv` that launches this command (libcap-ng not found).
+        BootstrapEnvironment.apply(builder, false);
         if (OperatingSystem.CURRENT_OS == OperatingSystem.WINDOWS) {
             env.put("TEMP", temp.toString());
             env.put("TMP", temp.toString());

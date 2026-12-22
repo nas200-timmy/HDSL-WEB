@@ -39,6 +39,7 @@ import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
 import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
@@ -94,7 +95,10 @@ import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 ///   binary is never downloaded), then `npm run build -w web`.
 /// - **Octop** downloads the prebuilt portable archive from GitHub Releases
 ///   (CPython 3.12 + every Python dependency included) and replaces only its
-///   dashboard with the patched SPA bundled in this jar.
+///   dashboard with the patched SPA bundled in this jar. When that download
+///   route is unusable, an operator can upload the same asset through
+///   `POST /api/brands/octop/portable`; the upload is accepted only when its
+///   SHA-256 matches the digest in the release's own metadata.
 ///
 /// Two npm details are load-bearing:
 ///
@@ -951,6 +955,13 @@ public final class BrandInstaller {
     }
 
     static final String RELEASES_DIR = "releases";
+    /// Where an operator-uploaded Octop portable waits for the next install.
+    static final String PORTABLE_DIR = "portable";
+    /// The largest Octop portable an upload may carry. The current Windows
+    /// archive is about 250 MB; the download path does not hit this cap.
+    static final long MAX_PORTABLE_BYTES = 400L * 1024 * 1024;
+    private static final String PORTABLE_DIGEST_SUFFIX = ".sha256";
+
     /// The staging name the source build moves a previous release to. It is
     /// **not** a release: a killed build leaves it behind (see
     /// [#reconcileOctopReleases]).
@@ -1000,6 +1011,15 @@ public final class BrandInstaller {
         if (mode != Mode.FULL && brand != Brand.PI_WEB) {
             throw new BrandException(brand.id() + " has no terminal-only release; only pi-web does");
         }
+        if (OperatingSystem.CURRENT_OS != OperatingSystem.LINUX
+                && OperatingSystem.CURRENT_OS != OperatingSystem.MACOS) {
+            throw new BrandException("Octop 源码构建只在 Linux / macOS 提供（venv 使用 bin/python 布局）；"
+                    + "Windows 请使用便携包安装，BSD 平台暂不支持自动安装。");
+        }
+        String unsupported = brand.notInstallableReason(OperatingSystem.CURRENT_OS);
+        if (unsupported != null) {
+            throw new BrandException(unsupported);
+        }
         if (brand == Brand.OPENCODE && OpenCodeSource.isV2(version) && !OpenCodeSource.isSource(version)) {
             throw new BrandException("OpenCode " + version + " predates base-path support (2.4.0);"
                     + " install 2.4.0 or newer to run it under /i/<id>/");
@@ -1030,6 +1050,7 @@ public final class BrandInstaller {
         }
         if (installed) {
             message.accept(brand.sourceLabel() + " " + version + " is already installed");
+            ensureMuslInfiniteCanvasAddon(brand, brandRoot, target, message);
             handReleaseToAgent(target);
             pointCurrentAt(brandRoot, target);
             return;
@@ -1107,6 +1128,12 @@ public final class BrandInstaller {
                 .orElseThrow(() -> new BrandException("Node.js was not found on PATH and no panel-managed runtime "
                         + "is installed; installing " + brand.npmPackage(version) + " needs one. "
                         + "Open Settings -> Node.js for a one-click managed runtime, or install Node.js yourself."));
+        try {
+            runtime = org.jackhuang.hmcl.dsh.PnpmProvisioner.ensure(runtime, message::accept);
+        } catch (org.jackhuang.hmcl.dsh.DshException e) {
+            throw new BrandException("Could not prepare pnpm for " + brand.sourceLabel() + ": "
+                    + e.getMessage(), e);
+        }
         if (!runtime.canManagePlugins()) {
             throw new BrandException(runtime.pnpmMissing("installing " + brand.sourceLabel()).getMessage());
         }
@@ -1206,10 +1233,198 @@ public final class BrandInstaller {
             message.accept("Building the OpenCode " + version + " web UI from source");
             OpenCodeSource.build(version, brandRoot, message);
         }
+        ensureMuslInfiniteCanvasAddon(brand, brandRoot, target, message);
         handReleaseToAgent(target);
         pointCurrentAt(brandRoot, target);
         message.accept("Installed " + brand.npmPackage(version) + " " + version);
         LOG.info("Installed " + brand.npmPackage(version) + " " + version + " into " + target);
+    }
+
+    /// Gives a musl host the one native addon infinite-canvas imports.
+    ///
+    /// `fs-native-extensions` publishes prebuilds for linux-x64/linux-arm64,
+    /// darwin and win32, but none for musl, and `index.js` imports `tryLock`
+    /// from it while the bundle is loading — so without this the server dies
+    /// with `No native build was found for platform=linux arch=x64 libc=musl`.
+    /// The only export infinite-canvas uses is an `fcntl(2)` record lock (the
+    /// workspace's single-writer guard), so the panel compiles a minimal N-API
+    /// addon for that one function and writes it where `require-addon`
+    /// resolves `prebuilds/<os>-<arch>-musl`.
+    ///
+    /// Compilation needs Node's N-API headers. A managed runtime carries them
+    /// (`include/node`); a system Node needs its `-dev` package. Nothing here
+    /// runs on glibc, where the published prebuild is used.
+    ///
+    /// @param brand   the brand being installed
+    /// @param brandRoot the brand's root, for the install log
+    /// @param target  the release directory holding `node_modules`
+    /// @param message progress sink
+    /// @throws BrandException when the addon cannot be built or loaded
+    private static void ensureMuslInfiniteCanvasAddon(Brand brand, Path brandRoot, Path target,
+                                                      Sink message) throws BrandException {
+        if (brand != Brand.INFINITE_CANVAS || !PythonRuntimeManager.isMusl()) {
+            return;
+        }
+        String platform = UvRuntime.platformTag();
+        List<Path> packages = fsNativeExtensionPackages(target);
+        if (packages.isEmpty()) {
+            throw new BrandException("fs-native-extensions is missing under " + target
+                    + "; the release cannot start (its install log should name the failed pnpm step)");
+        }
+        List<Path> missing = new ArrayList<>();
+        for (Path pkg : packages) {
+            if (!Files.isRegularFile(pkg.resolve("prebuilds").resolve(platform)
+                    .resolve("fs-native-extensions.node"))) {
+                missing.add(pkg);
+            }
+        }
+        if (missing.isEmpty()) {
+            return;
+        }
+
+        DshNodeRuntime runtime = DshNodeRuntime.detectWithPnpm()
+                .orElseThrow(() -> new BrandException("musl 上要为 fs-native-extensions 编译锁实现，"
+                        + "但 PATH 上没有可用的 Node.js，也没有面板托管运行时；请先到"
+                        + "「设置 → Node.js」安装一个后重试"));
+        Path include = nodeApiHeaders(runtime);
+        Path log = brandRoot.resolve(INSTALL_LOG);
+        Map<String, String> environment = new HashMap<>(runtime.pathEnvironment());
+
+        String cc = org.jackhuang.hmcl.util.platform.Executables.resolve("cc")
+                .map(Path::toString).orElse(null);
+        if (cc == null) {
+            BuildToolchainManager.Toolchain toolchain =
+                    ensureSourceBuildToolchain("Infinite Canvas", message);
+            String path = toolchain.pathOf("cc");
+            if (path == null) {
+                throw new BrandException("musl 上要为 fs-native-extensions 编译锁实现，"
+                        + "但没有找到 C 编译器；请安装 build-base（Alpine: apk add build-base）"
+                        + "后在「自举」页安装静态 musl GCC 工具链，或直接重试");
+            }
+            cc = path;
+            toolchain.applyTo(environment);
+        }
+
+        Path source = null;
+        try {
+            source = Files.createTempDirectory("hdsl-fs-ext-").resolve("trylock.c");
+            try (InputStream in = BrandInstaller.class.getResourceAsStream(
+                    "/musl/fs-native-extensions-trylock.c")) {
+                if (in == null) {
+                    throw new BrandException("This panel build is missing"
+                            + " /musl/fs-native-extensions-trylock.c");
+                }
+                Files.write(source, in.readAllBytes());
+            }
+            Privileges.handTreeToAgent(source.getParent());
+            source.toFile().setReadable(true, false);
+
+            for (Path pkg : missing) {
+                Path prebuilds = pkg.resolve("prebuilds").resolve(platform);
+                Files.createDirectories(prebuilds);
+                Privileges.handTreeToAgent(prebuilds);
+                Path addon = prebuilds.resolve("fs-native-extensions.node");
+                message.accept("编译 musl 的 fs-native-extensions 锁实现（" + platform + "）");
+                runChecked(List.of(cc, "-shared", "-fPIC", "-O2", "-I", include.toString(),
+                                "-o", addon.toString(), source.toString()),
+                        pkg, environment, log, message, "building the musl fs-native-extensions addon");
+                String version = packageVersion(pkg);
+                if (version != null) {
+                    Files.copy(addon, prebuilds.resolve(
+                                    "fs-native-extensions@" + version + ".node"),
+                            StandardCopyOption.REPLACE_EXISTING);
+                }
+                runChecked(List.of(runtime.node().toString(), "-e",
+                                "require(process.argv[1])", addon.toString()),
+                        pkg, environment, log, message, "loading the musl fs-native-extensions addon");
+            }
+        } catch (IOException e) {
+            throw new BrandException("musl 上编译 fs-native-extensions 锁实现失败: "
+                    + e.getMessage(), e);
+        } finally {
+            if (source != null) {
+                FileUtils.deleteDirectoryQuietly(source.getParent());
+            }
+        }
+    }
+
+    /// The installed copies of `fs-native-extensions`.
+    ///
+    /// pnpm's isolated layout keeps them under `.pnpm/fs-native-extensions@…`;
+    /// a hoisted layout (Windows, or a brand that asks for it) keeps one at the
+    /// top. Both are returned so a future layout change does not silently skip
+    /// the addon.
+    ///
+    /// @param target the release directory
+    /// @return the package directories, possibly empty
+    static List<Path> fsNativeExtensionPackages(Path target) {
+        List<Path> packages = new ArrayList<>();
+        Path direct = target.resolve("node_modules").resolve("fs-native-extensions");
+        if (Files.isDirectory(direct)) {
+            packages.add(direct);
+        }
+        Path store = target.resolve("node_modules").resolve(".pnpm");
+        if (Files.isDirectory(store)) {
+            try (Stream<Path> entries = Files.list(store)) {
+                for (Path entry : entries.toList()) {
+                    if (!entry.getFileName().toString().startsWith("fs-native-extensions@")) {
+                        continue;
+                    }
+                    Path pkg = entry.resolve("node_modules").resolve("fs-native-extensions");
+                    if (Files.isDirectory(pkg)) {
+                        packages.add(pkg);
+                    }
+                }
+            } catch (IOException e) {
+                LOG.warning("Could not list the pnpm store under " + store, e);
+            }
+        }
+        packages.sort(Comparator.comparing(Path::toString));
+        return packages;
+    }
+
+    /// The directory holding `node_api.h` for a runtime.
+    ///
+    /// @param runtime the Node.js runtime the brand was installed with
+    /// @return the include directory
+    /// @throws BrandException when neither the runtime nor the host ships the headers
+    private static Path nodeApiHeaders(DshNodeRuntime runtime) throws BrandException {
+        List<Path> candidates = new ArrayList<>();
+        Path bin = runtime.node().getParent();
+        if (bin != null && bin.getParent() != null) {
+            candidates.add(bin.getParent().resolve("include").resolve("node"));
+        }
+        candidates.add(Path.of("/usr/include/node"));
+        candidates.add(Path.of("/usr/local/include/node"));
+        String home = System.getProperty("user.home");
+        if (home != null && !home.isBlank()) {
+            candidates.add(Path.of(home).resolve(".cache").resolve("node-gyp")
+                    .resolve(runtime.nodeVersion()).resolve("include").resolve("node"));
+        }
+        for (Path candidate : candidates) {
+            if (Files.isRegularFile(candidate.resolve("node_api.h"))) {
+                return candidate;
+            }
+        }
+        throw new BrandException("musl 上要为 fs-native-extensions 编译锁实现，但找不到 Node "
+                + runtime.nodeVersion() + " 的 N-API 头文件（node_api.h）。面板托管的 Node"
+                + " 自带 include/node；使用系统 Node 时请安装开发包"
+                + "（Alpine: apk add nodejs-dev），或在「设置 → Node.js」安装托管运行时后重试。");
+    }
+
+    /// A package's `version` field, or `null` when it cannot be read.
+    ///
+    /// @param packageDirectory the package root
+    /// @return the version string, or `null`
+    private static @Nullable String packageVersion(Path packageDirectory) {
+        try {
+            JsonElement parsed = JsonParser.parseString(
+                    Files.readString(packageDirectory.resolve("package.json"), StandardCharsets.UTF_8));
+            return parsed.isJsonObject() && parsed.getAsJsonObject().has("version")
+                    ? parsed.getAsJsonObject().get("version").getAsString() : null;
+        } catch (IOException | RuntimeException e) {
+            return null;
+        }
     }
 
     /// The PI WEB install: one pnpm command adds the web app and the Pi SDK it
@@ -1400,20 +1615,24 @@ public final class BrandInstaller {
             throw new BrandException("Failed to prepare " + target, e);
         }
 
+        String webVersion = Brand.isLegacyPiWebTag(version)
+                ? version : Brand.PI_LEGACY_WEB_LATEST;
         List<String> command = new ArrayList<>(List.of(pnpm, "add", "--dir", target.toString()));
         if (mode == Mode.FULL) {
-            command.add(brand.npmPackage(version) + "@" + version);
+            command.add(Brand.PI_LEGACY_WEB_PACKAGE + "@" + webVersion);
         }
         command.add(Brand.PI_SDK_PACKAGE + "@" + sdk);
         command.add("--reporter=append-only");
         command.add("--registry=" + registry);
         command.add("--config.dangerously-allow-all-builds=true");
+        // pi-web-cn's peer range stops at 1.4.0 even though the SDK works fine.
+        command.add("--config.strict-peer-dependencies=false");
         if (OperatingSystem.CURRENT_OS == OperatingSystem.WINDOWS) {
             command.add("--config.node-linker=hoisted");
         }
 
         message.accept(mode == Mode.FULL
-                ? "Installing " + brand.npmPackage(version) + " " + version + " with Pi " + sdk
+                ? "Installing Pi " + sdk + " with legacy pi-web " + webVersion
                 : "Installing only the Pi terminal (" + Brand.PI_SDK_PACKAGE + "@" + sdk + "), without the web app");
         LOG.info("Installing " + brand.sourceLabel() + " " + version + " (" + mode + "): "
                 + String.join(" ", command));
@@ -1456,7 +1675,7 @@ public final class BrandInstaller {
                     + ") is missing after the install; see " + log);
         }
         if (mode == Mode.FULL && !Files.exists(target.resolve("node_modules/.bin/pi-web"))) {
-            throw new BrandException(brand.npmPackage(version) + " " + version
+            throw new BrandException(Brand.PI_LEGACY_WEB_PACKAGE + "@" + webVersion
                     + " installed without its executable; see " + log);
         }
 
@@ -2197,8 +2416,7 @@ public final class BrandInstaller {
     /// is mounted at `/i/<token>/` and needs the runtime-base patch.
     private static void installOctop(Brand brand, String version, Path brandRoot, Path target,
                                      Sink message) throws BrandException {
-        String platform = octopPlatform();
-        String asset = "Octop-portable-" + platform + "-" + version + ".zip";
+        String asset = octopPortableAsset(version);
         BrandSources.Effective release = BrandSources.release(brand);
         String base = release.url();
         if (base.isBlank()) {
@@ -2209,11 +2427,48 @@ public final class BrandInstaller {
         if (Files.exists(target)) {
             FileUtils.deleteDirectoryQuietly(target);
         }
+        // An operator can upload the portable when GitHub's download is unreachable
+        // (the 250 MB asset is the fragile part of this install). The upload endpoint
+        // verifies the version's SHA-256 before it lands here; verify the file again
+        // so a replaced upload cannot skip the check.
+        Path uploaded = verifiedUploadedPortable(octopUploadedPortable(brandRoot, asset), message);
         int total = 2;
         stage(message, 0, total, "下载 portable 包（约 260 MB）", 0.0, 0.9, 120, () -> {
-            message.accept("Downloading " + url + " (source: " + release.source() + ")");
-            LOG.info("Downloading Octop portable archive " + url);
-            extractZip(download(url, message, "下载 portable 包"), target, message::cancelled);
+            if (uploaded != null) {
+                try (InputStream in = Files.newInputStream(uploaded)) {
+                    extractZip(in, target, message::cancelled);
+                } catch (IOException e) {
+                    throw new BrandException("Could not read the uploaded portable " + uploaded
+                            + ": " + e.getMessage(), e);
+                }
+                return;
+            }
+            // The archive is ~260 MB from GitHub Releases, and this network drops that
+            // connection often enough that a single attempt is a coin toss. Retry the
+            // whole download-and-unpack: a reset can surface either from `send` or
+            // while `extractZip` reads the body, and only a retry covers both.
+            BrandException failure = null;
+            for (int attempt = 1; attempt <= 3; attempt++) {
+                if (attempt > 1) {
+                    message.accept("Download did not finish; retrying (attempt " + attempt + " of 3)");
+                }
+                message.accept("Downloading " + url + " (source: " + release.source() + ")");
+                LOG.info("Downloading Octop portable archive " + url + " (attempt " + attempt + " of 3)");
+                try {
+                    extractZip(download(url, message, "下载 portable 包"), target, message::cancelled);
+                    failure = null;
+                    break;
+                } catch (BrandException e) {
+                    failure = e;
+                    FileUtils.deleteDirectoryQuietly(target);
+                    if (message.cancelled()) {
+                        break;
+                    }
+                }
+            }
+            if (failure != null) {
+                throw failure;
+            }
         });
         stage(message, 1, total, "换成打过挂载点补丁的 dashboard", 0.9, 0.1, 20, () -> {
             markExecutable(target.resolve("runtime/bin"));
@@ -2238,7 +2493,175 @@ public final class BrandInstaller {
             }
             writeMarker(target, "package", version);
         });
+        if (uploaded != null) {
+            // The upload did its job; keeping a 250 MB copy would just sit in the data
+            // directory. A failed install returns before this and keeps it for a retry.
+            FileUtils.deleteQuietly(uploaded);
+            FileUtils.deleteQuietly(octopPortableDigestFile(uploaded));
+        }
         message.report("Installed Octop " + version + " with the patched dashboard · 100%", 1.0);
+    }
+
+    /// The portable archive's asset name for this platform and version.
+    static String octopPortableAsset(String version) throws BrandException {
+        return "Octop-portable-" + octopPlatform() + "-" + version + ".zip";
+    }
+
+    /// Where an uploaded portable waits for the next install.
+    ///
+    /// @param brandRoot the brand's directory
+    /// @param asset     the asset name
+    /// @return `<brandRoot>/portable/<asset>`
+    static Path octopUploadedPortable(Path brandRoot, String asset) {
+        return brandRoot.resolve(PORTABLE_DIR).resolve(asset);
+    }
+
+    /// The sidecar holding the SHA-256 an upload was checked against.
+    static Path octopPortableDigestFile(Path portable) {
+        return portable.resolveSibling(portable.getFileName() + PORTABLE_DIGEST_SUFFIX);
+    }
+
+    /// Returns the uploaded portable when it matches its recorded digest.
+    ///
+    /// A mismatch (or a missing sidecar) deletes both files: an unverified archive
+    /// must not be unpacked, and leaving it behind would make the next install
+    /// delete it again. Returning `null` sends the install back to the download.
+    private static @Nullable Path verifiedUploadedPortable(Path portable, Sink message)
+            throws BrandException {
+        if (!Files.isRegularFile(portable)) {
+            return null;
+        }
+        Path digestFile = octopPortableDigestFile(portable);
+        String recorded = readStringQuietly(digestFile);
+        String actual = sha256Hex(portable);
+        if (recorded != null && recorded.strip().equalsIgnoreCase(actual)) {
+            message.accept("Using the uploaded " + portable.getFileName()
+                    + " (SHA-256 " + actual.substring(0, 12) + "… verified)");
+            LOG.info("Using manually uploaded Octop portable " + portable + " (sha256 " + actual + ")");
+            return portable;
+        }
+        FileUtils.deleteQuietly(portable);
+        FileUtils.deleteQuietly(digestFile);
+        message.accept("The uploaded portable does not match its recorded SHA-256; deleted it and downloading instead");
+        LOG.warning("Removed uploaded Octop portable " + portable + ": expected " + recorded
+                + ", got " + actual);
+        return null;
+    }
+
+    /// The SHA-256 GitHub publishes for one release asset, or `null` when the
+    /// release metadata carries none.
+    ///
+    /// `assets[].digest` is part of the release payload (there is no separate
+    /// checksum file to fetch). A missing digest must read as "cannot verify":
+    /// the caller rejects the upload rather than accepting it unchecked.
+    ///
+    /// @param version the upstream version, without the tag prefix
+    /// @param asset   the asset name
+    /// @return 64 lowercase hex characters, or `null`
+    static @Nullable String octopPortableDigest(String version, String asset) throws BrandException {
+        String tag = Brand.OCTOP.releaseTag(version);
+        String url = "https://api.github.com/repos/" + Brand.OCTOP.githubSlug()
+                + "/releases/tags/" + tag;
+        HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(url))
+                .timeout(Duration.ofSeconds(30))
+                .header("Accept", "application/vnd.github+json")
+                .header("User-Agent", "HDSL-web")
+                .GET();
+        String token = GitHubToken.get();
+        if (token != null) {
+            request.header("Authorization", "Bearer " + token);
+        }
+        // A client per call: the panel's default SSLContext changes when an
+        // operator acknowledges a TLS-inspecting proxy, and a cached client would
+        // keep the old one.
+        HttpClient client = HttpClient.newBuilder()
+                .version(HttpClient.Version.HTTP_1_1)
+                .followRedirects(HttpClient.Redirect.NORMAL)
+                .connectTimeout(Duration.ofSeconds(15))
+                .build();
+        try {
+            HttpResponse<String> response = client.send(request.build(),
+                    HttpResponse.BodyHandlers.ofString());
+            int status = response.statusCode();
+            if (status == 404) {
+                throw new BrandException("GitHub has no release " + tag + " for "
+                        + Brand.OCTOP.githubSlug());
+            }
+            if (status / 100 != 2) {
+                throw new BrandException("GitHub release metadata answered HTTP " + status
+                        + (status == 403 || status == 429
+                                ? " (rate limit; configure a GitHub token under Settings → Brand sources)"
+                                : ""));
+            }
+            return parsePortableDigest(response.body(), asset);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new BrandException("Interrupted while reading GitHub release metadata", e);
+        } catch (IOException e) {
+            throw new BrandException("Could not read GitHub release metadata: " + e.getMessage(), e);
+        }
+    }
+
+    /// Finds one asset's `sha256:` digest in a GitHub release payload.
+    ///
+    /// Package-private so the parsing is testable without a network call.
+    static @Nullable String parsePortableDigest(String json, String asset) throws BrandException {
+        try {
+            JsonObject release = JsonParser.parseString(json).getAsJsonObject();
+            JsonArray assets = release.getAsJsonArray("assets");
+            if (assets == null) {
+                return null;
+            }
+            for (JsonElement element : assets) {
+                if (!element.isJsonObject()) {
+                    continue;
+                }
+                JsonObject candidate = element.getAsJsonObject();
+                JsonElement name = candidate.get("name");
+                if (name == null || !name.isJsonPrimitive() || !asset.equals(name.getAsString())) {
+                    continue;
+                }
+                JsonElement digest = candidate.get("digest");
+                if (digest == null || !digest.isJsonPrimitive()) {
+                    return null;
+                }
+                String value = digest.getAsString();
+                if (!value.startsWith("sha256:")) {
+                    return null;
+                }
+                String hex = value.substring("sha256:".length()).trim()
+                        .toLowerCase(java.util.Locale.ROOT);
+                return hex.matches("[0-9a-f]{64}") ? hex : null;
+            }
+            return null;
+        } catch (RuntimeException e) {
+            throw new BrandException("Could not parse the GitHub release metadata: " + e.getMessage(), e);
+        }
+    }
+
+    /// Hashes one file with SHA-256.
+    private static String sha256Hex(Path file) throws BrandException {
+        try (InputStream in = Files.newInputStream(file)) {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            byte[] buffer = new byte[64 * 1024];
+            int read;
+            while ((read = in.read(buffer)) > 0) {
+                digest.update(buffer, 0, read);
+            }
+            return HexFormat.of().formatHex(digest.digest());
+        } catch (IOException e) {
+            throw new BrandException("Could not read " + file + ": " + e.getMessage(), e);
+        } catch (NoSuchAlgorithmException e) {
+            throw new BrandException("SHA-256 is unavailable in this JVM", e);
+        }
+    }
+
+    private static @Nullable String readStringQuietly(Path file) {
+        try {
+            return Files.readString(file, StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            return null;
+        }
     }
 
     /// The last-resort source build: tag archive → dashboard patch/build →
@@ -2249,6 +2672,15 @@ public final class BrandInstaller {
     /// manage, and the portable archive already works.
     static void installOctopSource(Brand brand, String version, Path brandRoot, Path target,
                                    Progress progress) throws BrandException {
+        if (OperatingSystem.CURRENT_OS != OperatingSystem.LINUX
+                && OperatingSystem.CURRENT_OS != OperatingSystem.MACOS) {
+            throw new BrandException("Octop 源码构建只在 Linux / macOS 提供（venv 使用 bin/python 布局）；"
+                    + "Windows 请使用便携包安装，BSD 平台暂不支持自动安装。");
+        }
+        String unsupported = brand.notInstallableReason(OperatingSystem.CURRENT_OS);
+        if (unsupported != null) {
+            throw new BrandException(unsupported);
+        }
         Sink message = new Sink(progress);
         // Keep the previous release until the new build is complete: a failed
         // source build must not take a working package install with it.
@@ -2293,6 +2725,15 @@ public final class BrandInstaller {
             throw new BrandException("local source compilation is not supported on Windows; "
                     + "turn sourceBuild off and use the prebuilt portable archive");
         }
+        if (OperatingSystem.CURRENT_OS != OperatingSystem.LINUX
+                && OperatingSystem.CURRENT_OS != OperatingSystem.MACOS) {
+            throw new BrandException("Octop 源码构建只在 Linux / macOS 提供（venv 使用 bin/python 布局）；"
+                    + "Windows 请使用便携包安装，BSD 平台暂不支持自动安装。");
+        }
+        String unsupported = brand.notInstallableReason(OperatingSystem.CURRENT_OS);
+        if (unsupported != null) {
+            throw new BrandException(unsupported);
+        }
         if (Files.exists(target)) {
             FileUtils.deleteDirectoryQuietly(target);
         }
@@ -2324,19 +2765,42 @@ public final class BrandInstaller {
                 throw new BrandException("Could not write the Octop dashboard patch: " + e.getMessage(), e);
             }
             message.accept("Applying " + resource.substring(resource.lastIndexOf('/') + 1));
-            runChecked(List.of("git", "apply", "--whitespace=nowarn", patch.toString()),
-                    target, Map.of(), log, message, "applying the dashboard patch");
+            try {
+                org.jackhuang.hmcl.dsh.GitService.applyPatch(target, patch);
+            } catch (IOException e) {
+                throw new BrandException("Install step failed (applying the dashboard patch): "
+                        + e.getMessage(), e);
+            }
         });
 
+        // The dashboard build is the one step that runs npm. On a musl host
+        // there is usually no system npm, and a managed runtime's bin directory
+        // is not on the panel's PATH — so the runtime is named here instead of
+        // letting `npm` fail with "Cannot run program" after the source download.
+        DshNodeRuntime node = DshNodeRuntime.detectSupported()
+                .orElseThrow(() -> new BrandException("Octop 源码构建需要 Node.js，但 PATH 上"
+                        + "没有，也没有面板托管运行时；请先到「设置 → Node.js」安装一个再重试"));
+        if (!node.isNodeSupported()) {
+            throw new BrandException("Octop 源码构建需要受支持的 Node.js（"
+                    + DshNodeRuntime.NODE_RANGE + "），但当前只有 " + node.nodeVersion()
+                    + "；请到「设置 → Node.js」安装一个受支持的运行时后重试");
+        }
+        if (node.npm() == null) {
+            throw new BrandException("Octop 源码构建需要 npm，但当前 Node.js（"
+                    + node.nodeVersion() + "）没有 npm；请到「设置 → Node.js」安装托管运行时，"
+                    + "或用系统包管理器补上 npm 后重试");
+        }
+        String npm = node.npm().toString();
+        message.accept("构建用 Node " + node.nodeVersion() + "（" + npm + "）");
         String registry = npmRegistry(message);
         Path dashboard = target.resolve("dashboard");
-        Map<String, String> npmEnv = new HashMap<>();
+        Map<String, String> npmEnv = new HashMap<>(node.pathEnvironment());
         npmEnv.put("NPM_CONFIG_REGISTRY", registry);
         toolchain.applyTo(npmEnv);
         stage(message, 2, total, "安装前端依赖（npm ci）", 0.07, 0.35, 240, () ->
                 runWithPackageCount(dashboard.resolve("node_modules"), dashboard.resolve("package-lock.json"),
                         message, "npm ci", () ->
-                                runChecked(List.of("npm", "ci", "--no-audit", "--no-fund", "--registry=" + registry),
+                                runChecked(List.of(npm, "ci", "--no-audit", "--no-fund", "--registry=" + registry),
                                         dashboard, npmEnv, log, message, "installing dashboard dependencies")));
         npmEnv.put("VITE_BASE_PATH", "./");
         int dashboardHeapMb = dashboardHeapMb();
@@ -2348,7 +2812,7 @@ public final class BrandInstaller {
         // opens the page and sees a blank screen" — the TeamDrawer `Link` import was exactly that.
         stage(message, 3, total, "构建 dashboard（含类型检查）", 0.42, 0.15, 150, () -> {
             try {
-                runChecked(List.of("npm", "run", "build"),
+                runChecked(List.of(npm, "run", "build"),
                         dashboard, npmEnv, log, message, "building the dashboard");
             } catch (BrandException e) {
                 // exit 134 是 V8 堆耗尽后的 SIGABRT，光给退出码没人看得懂：把这次用的
@@ -2387,7 +2851,7 @@ public final class BrandInstaller {
         if (!BrandSources.PYTHON_DEFAULT.equals(pythonMirror.url())) {
             pythonEnv.put("UV_PYTHON_INSTALL_MIRROR", pythonMirror.url());
         }
-        stage(message, 5, total, "安装 Python 依赖（uv sync + 共享 CPython 3.12）", 0.65, 0.30, 300, () -> {
+        stage(message, 5, total, "安装 Python 依赖（uv sync + Python 3.12）", 0.65, 0.30, 300, () -> {
             Path pythonInterpreter = buildPython(PythonRuntimeManager.defaultVersion(), message);
             pythonEnv.put("PYTHON", pythonInterpreter.toString());
             UvWatcher uvProgress = new UvWatcher(message, brandRoot,
@@ -2578,25 +3042,48 @@ public final class BrandInstaller {
 
     private static void copyVerified(InputStream in, Path destination, String expectedSha)
             throws BrandException {
+        String actual = copyAndHash(in, destination, Long.MAX_VALUE);
+        if (!actual.equalsIgnoreCase(expectedSha)) {
+            try {
+                Files.deleteIfExists(destination);
+            } catch (IOException ignored) {
+                // The mismatch is the failure to report; the stale file can be
+                // overwritten by the next attempt.
+            }
+            throw new BrandException("Downloaded artifact does not match its sha256 (expected "
+                    + expectedSha + ", got " + actual + ")");
+        }
+    }
+
+    /// Copies a stream to `destination` while hashing it, refusing more than
+    /// `maxBytes`.
+    ///
+    /// Used by the Octop portable upload, which must not let a mistaken pick
+    /// fill the data volume. The caller deletes `destination` when anything
+    /// else goes wrong.
+    ///
+    /// @return the lowercase hex SHA-256 of what was written
+    static String copyAndHash(InputStream in, Path destination, long maxBytes) throws BrandException {
         try (in) {
             Files.createDirectories(destination.getParent());
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            long total = 0;
             try (OutputStream out = Files.newOutputStream(destination,
                     StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING,
                     StandardOpenOption.WRITE)) {
                 byte[] buffer = new byte[64 * 1024];
                 int read;
                 while ((read = in.read(buffer)) > 0) {
+                    total += read;
+                    if (total > maxBytes) {
+                        throw new BrandException("The uploaded file is larger than "
+                                + (maxBytes / (1024 * 1024)) + " MB");
+                    }
                     digest.update(buffer, 0, read);
                     out.write(buffer, 0, read);
                 }
             }
-            String actual = HexFormat.of().formatHex(digest.digest());
-            if (!actual.equalsIgnoreCase(expectedSha)) {
-                Files.deleteIfExists(destination);
-                throw new BrandException("Downloaded artifact does not match its sha256 (expected "
-                        + expectedSha + ", got " + actual + ")");
-            }
+            return HexFormat.of().formatHex(digest.digest());
         } catch (IOException e) {
             throw new BrandException("Could not store " + destination + ": " + e.getMessage(), e);
         } catch (java.security.NoSuchAlgorithmException e) {
@@ -2695,6 +3182,11 @@ public final class BrandInstaller {
     /// @param target    `releases/<version>`, written **in place**
     static void installHermes(Brand brand, String version, Path brandRoot, Path target, Sink message)
             throws BrandException {
+        if (OperatingSystem.CURRENT_OS != OperatingSystem.LINUX
+                && OperatingSystem.CURRENT_OS != OperatingSystem.MACOS) {
+            throw new BrandException("Hermes 只在 Linux / macOS 提供安装（依赖 glibc CPython 与对应平台依赖）；"
+                    + "Windows 请使用 WSL，FreeBSD / OpenBSD 暂不支持自动安装。");
+        }
         String unsupported = brand.notInstallableReason(OperatingSystem.CURRENT_OS);
         if (unsupported != null) {
             throw new BrandException(unsupported);
@@ -3723,20 +4215,24 @@ public final class BrandInstaller {
     /// The platform suffix in Octop's portable asset names
     /// (`linux-amd64`, `windows-arm64`, `darwin-amd64`).
     static String octopPlatform() throws BrandException {
-        String os = switch (OperatingSystem.CURRENT_OS) {
+        return octopPlatform(OperatingSystem.CURRENT_OS, Architecture.SYSTEM_ARCH);
+    }
+
+    /// Portable Octop 自带独立 CPython 解释器（子进程运行），按物理 CPU 架构选择包，
+    /// 避免 Rosetta x64 JVM 在 Apple Silicon 上拉取 amd64 Python 与原生 arm64 环境混用。
+    static String octopPlatform(OperatingSystem os, Architecture arch) throws BrandException {
+        String osTag = switch (os) {
             case LINUX -> "linux";
             case WINDOWS -> "windows";
             case MACOS -> "darwin";
-            default -> throw new BrandException("Octop has no portable build for "
-                    + OperatingSystem.CURRENT_OS);
+            default -> throw new BrandException("Octop has no portable build for " + os);
         };
-        String arch = switch (Architecture.CURRENT_ARCH) {
+        String archTag = switch (arch) {
             case X86_64 -> "amd64";
             case ARM64 -> "arm64";
-            default -> throw new BrandException("Octop has no portable build for "
-                    + Architecture.CURRENT_ARCH);
+            default -> throw new BrandException("Octop has no portable build for " + arch);
         };
-        return os + "-" + arch;
+        return osTag + "-" + archTag;
     }
 
     /// Fetches the source zip over HTTPS. Kept separate from the unpacking so
@@ -4177,6 +4673,12 @@ public final class BrandInstaller {
 
     private static void handReleaseToAgent(Path target) {
         int handed = Privileges.handTreeToAgent(target);
+        Path releases = target.getParent();
+        Path brandRoot = releases != null && RELEASES_DIR.equals(String.valueOf(releases.getFileName()))
+                ? releases.getParent() : null;
+        if (brandRoot != null && Files.isDirectory(brandRoot.resolve("cache"))) {
+            handed += Privileges.handTreeToAgent(brandRoot.resolve("cache"));
+        }
         if (handed > 0) {
             LOG.info("Handed " + handed + " entries of " + target + " to uid " + Privileges.AGENT_UID);
         }
@@ -4211,10 +4713,12 @@ public final class BrandInstaller {
         // not name a file there — the clone's dependency step and build step are both
         // program names that have to be completed before they can be started.
         ProcessBuilder builder = new ProcessBuilder(
-                org.jackhuang.hmcl.util.platform.Executables.startable(command, environment.get("PATH")));
+                org.jackhuang.hmcl.util.platform.Executables.startable(command,
+                        org.jackhuang.hmcl.dsh.BootstrapEnvironment.pathValue(environment)));
         builder.directory(directory.toFile());
         builder.environment().putAll(environment);
         org.jackhuang.hmcl.dsh.BootstrapEnvironment.apply(builder);
+        Privileges.prepareRootInstallerEnvironment(builder.environment());
         builder.redirectErrorStream(true);
         Process process = builder.start();
         // Registered so a cancelled install can actually stop it. Interrupting the thread that

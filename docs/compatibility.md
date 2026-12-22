@@ -6,7 +6,13 @@ Win7 的最后一版）、Safari/iOS 15.6。基准声明在 `web/package.json` �
 
 ## 责任边界
 
-- **面板自身**（登录页、实例/品牌/下载/账户/设置各页）：由本文档的底线覆盖。
+- **面板自身的每一页**（登录、实例、品牌、下载、账户、设置、插件、聊天、转码、Studio、Pi）：
+  共用**同一条**底线。**没有页面级底线**——Studio 不是独立应用（见 `docs/studio.md` §1），
+  它和登录页是同一条契约下的两个路由；为某一页单独设兼容目标、单独加补丁，都是把这条
+  契约拆出了第二份。
+- **判定只在入口做一次**：`index.html` / `pi.html` 的闸门按版本执行底线，低于底线的一律
+  进 `/plain`。因此任何一个页面在支持的浏览器上失败，都是面板的问题，不是“那一页的兼容性
+  问题”。
 - **`/i/{id}/` 反代里的 dsh web、Kimi Code、OpenCode、Claude Web、ZCode 页面**：是上游的
   构建产物，兼容性归上游管。底线只保证「能在面板里正常管理这些实例」，不保证它们的
   网页界面在老浏览器里可用。
@@ -18,6 +24,23 @@ Win7 的最后一版）、Safari/iOS 15.6。基准声明在 `web/package.json` �
   `Promise.withResolvers`、正则 `v` 标志/lookbehind 等）。当前用到的最新 API 是
   `AbortSignal.timeout`（FF 100+）与 `navigator.clipboard.writeText`（FF 63+，仅 HTTPS，
   调用处已兜底）。
+
+  > **2026-12-13 补记：底线没被执行，才让 Edge 88 走进来。** `react-markdown`（及其下的
+  > `lowlight`）直接调 `Object.hasOwn`——那是 Chrome 93 / FF 92 起就有的 API，**在底线
+  > Edge 109 上完全合法**。真正的问题是运行期：旧闸门只探 `fetch + WebSocket + Promise +
+  > flex`，Edge 88 全部通过，于是加载了一个低于底线就有风险的 bundle，Studio 页（渲染
+  > markdown 的时间线）成了第一个撞上的地方。**Studio 不需要单独的兼容结论**：它是面板
+  > 的一页，底线就是面板的底线；这里记的是底线没被执行，不是“Studio 那一页不兼容”。
+  > 所以修的是两道门，而不是给某个 API 打补丁：
+  >
+  > - **入口闸门**（`index.html` / `pi.html` 同一段内联脚本）现在按 **UA 版本** 执行底线：
+  >   Chromium/Edge < 109、Firefox < 115、Safari < 15.6、EdgeHTML、IE 一律送
+  >   `/plain?legacy=1`；未知 UA 仍退回特性探测。版本底线只能按版本判断，特性探测回答不了
+  >   “是不是 109”；
+  > - **构建期检查**仍只管“有没有用到底线以上的 API”（`toSorted` 等黑名单），以及语法目标
+  >   是否有超纲；`Object.hasOwn` 不需要补丁，也不该由构建期兜底；
+  > - `web/test/entryGate.test.ts` 用例把两类浏览器的判定钉住（含 Edge 88 这个事故现场），
+  >   并断言 `index.html` 与 `pi.html` 的闸门逐字相同。
 - **CSS**：`env()` 与 `safe-area-inset-*` 自 **Firefox 65 / Chrome 69 / Safari 11** 起支持
   （MDN browser-compat-data），115 ESR 直接可用——**不需要**为它们写双声明兜底；桌面浏览器
   把安全区算作 0。其余新特性（`:has()` FF121、`text-wrap` FF121、`popover` FF125、
@@ -45,14 +68,36 @@ Win7 的最后一版）、Safari/iOS 15.6。基准声明在 `web/package.json` �
 > 复核记录（2026-11-29）：用户要求确认 Pi 页满足 Firefox 117，同时 JDK 17 的 CI 腿
 > 因 `PlainLegacyTest` 等待时间过短偶发失败，测试等待由 15 s 放宽到 45 s。
 
-## 守门体系（CI，`build.yml` 的 Compatibility gate / `npm run compat`）
+### Pi 新版前端（pi-desktop 内核，`/pi/<id>`，v0.7.20）
 
+- **JS 语法与 API**：与面板共用 `target: es2020`、`es-check es2020` 和 `compat-check.mjs`
+  黑名单。上游用到的 `.at()`、`Object.hasOwn()`、`String.replaceAll()`、
+  `Array.findLast()` / `findLastIndex()`、`Error.cause`、`inert` 属性均在
+  Chrome 109 / Firefox 115 / Safari 15.6 支持范围内（`tsconfig.json` 的 `lib` 相应标为
+  `ES2023`，仅提供类型，不改变转译目标）。
+- **React 18 适配**：上游按 React 19 编写，但组件均使用 `forwardRef`，未用 React 19
+  专属 Hook；`inert` 改为 `"" | undefined` 以在 React 18 下正确序列化布尔属性。
+- **CSS 降级**：`web/postcss.config.mjs` 接入 `@tailwindcss/postcss`、
+  `@csstools/postcss-color-mix-function` 与 `@csstools/postcss-oklab-function`
+  （`preserve: true`）。Chrome 109 / Safari 15.6 不支持的 `color-mix()` / `oklch()`
+  会先输出 `rgb()` / 主题变量兜底，再由 `@supports` 向新浏览器提供原值。
+- **已知视觉差异**：含 `var()` 的 `color-mix()` 无法静态求值时，旧浏览器回退为实色
+  主题变量（如 `var(--accent)`），边框/阴影的透明混合层次略少于现代浏览器，不影响布局
+  与可读性；`backdrop-filter` 等纯装饰差异不单独移植。经典版（`legacy`）样式完全不变。
+
+## 守门体系（CI，`build.yml` 的 Compatibility gate / `npm run compat` + `npm test`）
+
+0. **入口版本闸门**（`web/test/entryGate.test.ts`）：低于底线的浏览器被送去 `/plain`，不加载 bundle。
+   `npm test`（`node --test test/*.test.ts`）把 `web/test/` 下全部单测（分组、复制文本、时间线、
+   媒体 job、OpenCode 版本线、终端选择等）一并跑，不再只跑入口闸门那一个文件。
 1. **JS 语法**：`es-check es2020` 扫描产物，超纲语法直接红。
 2. **CSS 黑名单**（`web/scripts/compat-check.mjs`）：`:has()`、`text-wrap`、`[popover]`
    出现在产物即红（这些 esbuild/Vite 不会转译）。
-3. **typecheck**：`tsc --noEmit` 已并入 SPA 构建步骤。
+3. **typecheck**：面板 `tsc --noEmit` 在 CI 显式执行；`brands/pi-web` 的 `npm run typecheck` 也在
+   新增的 CI「Build Pi Agent Host」步骤里执行。
 4. **首屏 JS 预算**（`web/scripts/check-first-load.mjs`，4600 KB）：`index.html` 直接拉到的
-   JS（entry + 它 modulepreload 的共享 chunk）不能超。当前实测约 4.0 MB——**所有页面都是
+   JS（entry + 它 modulepreload 的共享 chunk）不能超。当前实测约 **4418 KB**（预算内偏紧，
+   改动静态 import 链前先跑 `npm run compat` 看实测值）——**所有页面都是
    静态导入，没有路由级拆分**，这是刻意的：
 
    > 曾经把 19 个页面改成 `React.lazy`，首屏降到 1.17 MB，并配了「登录后空闲预取」+

@@ -55,7 +55,9 @@ public final class OpenAiProtocol implements ChatProtocol {
         JsonObject streamOptions = new JsonObject();
         streamOptions.addProperty("include_usage", true);
         body.add("stream_options", streamOptions);
-        if (request.temperature() != null) {
+        // K3.2 Flash 官方固定 temperature=1.0、top_p=0.95，文档明确要求不要显式传入。
+        boolean fixedTempKimi = org.hdsl.rescue.model.ReasoningParams.isKimiK32Flash(request.model());
+        if (request.temperature() != null && !fixedTempKimi) {
             body.addProperty("temperature", request.temperature());
         }
         if (request.maxTokens() != null && request.maxTokens() > 0) {
@@ -65,7 +67,7 @@ public final class OpenAiProtocol implements ChatProtocol {
                 body.addProperty("max_tokens", request.maxTokens());
             }
         }
-        applyReasoning(body, vendorFamily(profile.base()), request.model(),
+        applyReasoning(body, vendorFamily(request.model()), request.model(),
                 request.reasoningLevel(), request.reasoning());
 
         JsonArray messages = new JsonArray();
@@ -136,21 +138,40 @@ public final class OpenAiProtocol implements ChatProtocol {
     }
 
     /// 思考挡位落到各家自己的参数上。只有用户显式选过才会走到这里；
-    /// 认不出的端点沿用 OpenAI 的 `reasoning_effort`，`off` 不乱发参数，
+    /// 认不出的模型沿用 OpenAI 的 `reasoning_effort`，`off` 不乱发参数，
     /// 免得把不认识的字段丢给中转站换一个 400。
-    /// 端点属于哪家的语法。只认地址里的关键字，认不出就是 generic。
-    static String vendorFamily(@Nullable String base) {
-        String value = base == null ? "" : base.toLowerCase(java.util.Locale.ROOT);
-        if (value.contains("dashscope") || value.contains("aliyuncs")) {
-            return "dashscope";
-        }
-        if (value.contains("bigmodel") || value.contains("zhipu")) {
-            return "zhipu";
-        }
-        if (value.contains("api.deepseek.com")) {
+    /// 模型说哪家的语法：只按模型名判定（端点 URL 不参与——一个端点卖多家
+    /// 模型是常态，百炼的 aliyuncs 域名上同时有 qwen/deepseek/glm/kimi，
+    /// 按域名猜方言会把 deepseek 的思考静默关掉）。认不出就是 generic。
+    static String vendorFamily(@Nullable String model) {
+        String id = model == null ? "" : model.toLowerCase(java.util.Locale.ROOT);
+        if (id.contains("deepseek")) {
             return "deepseek";
         }
+        if (id.contains("qwen") || id.contains("qwq") || id.contains("qvq")) {
+            return "dashscope";
+        }
+        if (id.contains("glm")) {
+            return "zhipu";
+        }
+        if (id.contains("kimi") || id.contains("moonshot") || isKimiBareId(id)) {
+            return "kimi";
+        }
+        if (id.contains("minimax")) {
+            return "minimax";
+        }
         return "generic";
+    }
+
+    /// kimi-coding 订阅的裸模型 id（`k3`、`k3.1-pro`、`k3.2-flash` 等）
+    /// 不带 `kimi-` 前缀，但走的是 Kimi 的规则。
+    private static boolean isKimiBareId(String id) {
+        String bare = id;
+        int slash = bare.lastIndexOf('/');
+        if (slash >= 0) {
+            bare = bare.substring(slash + 1);
+        }
+        return bare.matches("k[23](?:[-.][a-z0-9]+)*");
     }
 
     static void applyReasoning(JsonObject body, String family, String model,
@@ -164,10 +185,78 @@ public final class OpenAiProtocol implements ChatProtocol {
         }
         String normalized = level.trim().toLowerCase(java.util.Locale.ROOT);
         boolean off = "off".equals(normalized) || "none".equals(normalized);
+        // `on` 是 toggle 类模型（kimi/mimo 等）菜单里的「开」：不是任何端点的合法
+        // wire 值，原样透传成 reasoning_effort:"on" 必然 400。
+        boolean on = "on".equals(normalized);
         boolean canDisable = mode == null || mode.canDisable();
+        String dialect = mode == null ? "" : mode.dialect();
 
-        // 阿里百炼 / 通义：enable_thinking + thinking_budget（compatible-mode 的扩展字段）
-        if ("dashscope".equals(family)) {
+        // 实测探测出的方言优先于按模型名推断：同一个模型名在不同端点上真正
+        // 接受的字段可能不同（例如某个网关上的 qwen 只认 reasoning_effort），
+        // 只有探测才知道。空串 = 没探测过，继续走下面的按名字规则。
+        if (!dialect.isEmpty()) {
+            switch (dialect) {
+                case ChatCapabilities.ReasoningMode.DIALECT_NONE -> {
+                    return;
+                }
+                case ChatCapabilities.ReasoningMode.DIALECT_DASHSCOPE_TOGGLE -> {
+                    if (off) {
+                        if (!canDisable) {
+                            return;
+                        }
+                        body.addProperty("enable_thinking", false);
+                        return;
+                    }
+                    body.addProperty("enable_thinking", true);
+                    return;
+                }
+                case ChatCapabilities.ReasoningMode.DIALECT_THINKING,
+                        ChatCapabilities.ReasoningMode.DIALECT_ADAPTIVE_THINKING -> {
+                    if (off && !canDisable) {
+                        return;
+                    }
+                    JsonObject thinking = new JsonObject();
+                    // MiniMax（含百炼转售的 MiniMax/*）只认 adaptive/disabled，
+                    // enabled 会 400（invalid thinking.type）。其他家（智谱/Kimi K2）
+                    // 仍是 enabled/disabled。
+                    boolean adaptive = ChatCapabilities.ReasoningMode.DIALECT_ADAPTIVE_THINKING
+                            .equals(dialect)
+                            || org.hdsl.rescue.model.ReasoningParams.isMinimaxModel(model);
+                    thinking.addProperty("type", off ? "disabled" : adaptive ? "adaptive" : "enabled");
+                    body.add("thinking", thinking);
+                    return;
+                }
+                case ChatCapabilities.ReasoningMode.DIALECT_EFFORT -> {
+                    if (on) {
+                        return;
+                    }
+                    if (off) {
+                        if (!canDisable) {
+                            return;
+                        }
+                        // canDisable 已由探测/内置表确认（probe 测过 effort=none 真关掉思考）。
+                        // 不要求 efforts 列表里含 "none"：probeEfforts 只收档位不收 none，
+                        // 以前这里因此漏发 none，导致 Kimi K3/K3.1 等「关」失效。
+                        body.addProperty("reasoning_effort", "none");
+                        return;
+                    }
+                    body.addProperty("reasoning_effort", mapEffort(mode, normalized));
+                    return;
+                }
+                case ChatCapabilities.ReasoningMode.DIALECT_DASHSCOPE -> {
+                    // 落到下面的百炼分支（方言与模型名判定结果一致）
+                }
+                default -> {
+                    // 未知方言：按模型名推断
+                }
+            }
+        }
+
+        // 阿里百炼 / 通义：enable_thinking + thinking_budget（compatible-mode 的扩展字段）。
+        // 不再同时发 reasoning_effort：百炼端点明确拒绝两者并存
+        // （'reasoning_effort' and 'thinking_budget' cannot be set simultaneously → 400）。
+        if ("dashscope".equals(family)
+                || ChatCapabilities.ReasoningMode.DIALECT_DASHSCOPE.equals(dialect)) {
             if (off) {
                 if (!canDisable) {
                     return;
@@ -176,10 +265,14 @@ public final class OpenAiProtocol implements ChatProtocol {
                 return;
             }
             body.addProperty("enable_thinking", true);
-            body.addProperty("thinking_budget", budgetFor(normalized, mode));
+            if (!on) {
+                body.addProperty("thinking_budget", budgetFor(normalized, mode));
+            }
             return;
         }
-        // 智谱：thinking.type（GLM-4.5 起的 OpenAI 兼容接口）
+        // 智谱：thinking.type 控开关；GLM-5.2+ 另认 reasoning_effort（文档：
+        // 仅 GLM-5.2 及其以上模型支持，thinking 开启时生效，默认 max；
+        // GLM-5.3/5.4 只支持 low/high/max）。
         if ("zhipu".equals(family)) {
             if (off && !canDisable) {
                 return;
@@ -187,7 +280,69 @@ public final class OpenAiProtocol implements ChatProtocol {
             JsonObject thinking = new JsonObject();
             thinking.addProperty("type", off ? "disabled" : "enabled");
             body.add("thinking", thinking);
+            if (!off && !on
+                    && org.hdsl.rescue.model.ReasoningParams.supportsZhipuEffort(model)) {
+                body.addProperty("reasoning_effort", mapEffort(mode, normalized));
+            }
             return;
+        }
+        // Kimi（Moonshot）：K3 系列始终开启思考、只认顶层 reasoning_effort
+        // （low/high/max，默认 max，不发 thinking）；K3.2 Flash 认五档 effort
+        // 且 none 真能关思考（thinking.type=disabled 会 400）；K2.6/K2.7 是开关。
+        if ("kimi".equals(family)) {
+            if (org.hdsl.rescue.model.ReasoningParams.isKimiK32Flash(model)) {
+                // K3.2 Flash 始终思考：off 不发字段（不发 none，尽管部分网关临时容忍）
+                if (off) {
+                    return;
+                }
+                body.addProperty("reasoning_effort",
+                        on ? "max" : mapEffort(mode, normalized));
+                return;
+            }
+            if (org.hdsl.rescue.model.ReasoningParams.isKimiK3(model)) {
+                if (off) {
+                    if (!canDisable) {
+                        return;
+                    }
+                    body.addProperty("reasoning_effort", "low");
+                    return;
+                }
+                body.addProperty("reasoning_effort", on ? "max" : mapEffort(mode, normalized));
+                return;
+            }
+            if (off && !canDisable) {
+                return;
+            }
+            JsonObject thinking = new JsonObject();
+            thinking.addProperty("type", off ? "disabled" : "enabled");
+            body.add("thinking", thinking);
+            return;
+        }
+        // MiniMax（platform.minimax.cn 文档 + 实测）：
+        //   - M4 / M4-Highspeed / M3.1-Flash：强制 adaptive，reasoning_effort 五档
+        //     （low/medium/high/xhigh/max，默认 max）；不支持关闭（effort none 会 400）。
+        //   - M3：可开关，不支持深度调节。实测 thinking.type=adaptive/disabled 才
+        //     真正生效；reasoning_effort=none 会被接受但思考照旧（写进正文），
+        //     省略字段也只是「模型自己决定」，所以开关必须显式发 thinking。
+        //   - M2.x 历史模型：沿用通用 reasoning_effort。
+        if ("minimax".equals(family)) {
+            if (org.hdsl.rescue.model.ReasoningParams.isMinimaxForcedEffort(model)) {
+                if (off) {
+                    // 强制思考：不能发 disabled/none（会 400），宁可不发字段。
+                    return;
+                }
+                body.addProperty("reasoning_effort", on ? "max" : mapEffort(mode, normalized));
+                return;
+            }
+            if (org.hdsl.rescue.model.ReasoningParams.isMinimaxToggle(model)) {
+                if (off && !canDisable) {
+                    return;
+                }
+                JsonObject thinking = new JsonObject();
+                thinking.addProperty("type", off ? "disabled" : "adaptive");
+                body.add("thinking", thinking);
+                return;
+            }
         }
         // DeepSeek：reasoning_effort = none/low/high/max；medium/xhigh 按官方文档映射
         if ("deepseek".equals(family)) {
@@ -198,11 +353,15 @@ public final class OpenAiProtocol implements ChatProtocol {
                 body.addProperty("reasoning_effort", "none");
                 return;
             }
-            String canonical = deepseekEffort(normalized);
+            String canonical = on ? "high" : deepseekEffort(normalized);
             if (mode != null && !mode.efforts().isEmpty() && !mode.efforts().contains(canonical)) {
                 canonical = mapEffort(mode, normalized);
             }
             body.addProperty("reasoning_effort", canonical);
+            return;
+        }
+        if (on) {
+            // 认不出方言的 toggle 模型：「开」= 用模型自己的默认（不发字段）
             return;
         }
         if (off) {
@@ -210,7 +369,7 @@ public final class OpenAiProtocol implements ChatProtocol {
                 // 模型声明里没有「关」：宁可什么都不发，也不发一个会被拒的值
                 return;
             }
-            if (allowsEffort(mode, "none")) {
+            if (mode != null) {
                 body.addProperty("reasoning_effort", "none");
             }
             return;
@@ -228,32 +387,38 @@ public final class OpenAiProtocol implements ChatProtocol {
         };
     }
 
-    private static boolean allowsEffort(@Nullable ChatCapabilities.ReasoningMode mode, String value) {
-        // 没声明（mode == null）时宁可少发：中转站不认识的字段会直接换 400
-        return mode != null && (mode.efforts().isEmpty() || mode.efforts().contains(value));
-    }
+    /// 把 UI 的四档映射到模型声明里真实存在的词：按规范阶梯（从低到高）找最近
+    /// 的一档；并列时取较高的一档（提质更安全，DeepSeek 官方也是 medium→high
+    /// 的映射）。不在阶梯上的词（厂商自定义名）回退到声明列表的中间，而不是
+    /// 最后一个——声明不保证有序（kimi-code 同样取中位）。
+    private static final java.util.List<String> EFFORT_LADDER =
+            java.util.List.of("none", "minimal", "low", "medium", "high", "xhigh", "max");
 
-    /// 把 UI 的四档映射到模型声明里真实存在的词。声明里没有中间档时向邻近档靠。
     private static String mapEffort(@Nullable ChatCapabilities.ReasoningMode mode, String level) {
         if (mode == null || mode.efforts().isEmpty()) {
             return level;
         }
-        for (String candidate : synonyms(level)) {
-            if (mode.efforts().contains(candidate)) {
-                return candidate;
+        java.util.List<String> efforts = mode.efforts();
+        int target = EFFORT_LADDER.indexOf(level.trim().toLowerCase(java.util.Locale.ROOT));
+        if (target < 0) {
+            return efforts.get(efforts.size() / 2);
+        }
+        String best = null;
+        int bestDistance = Integer.MAX_VALUE;
+        int bestIndex = -1;
+        for (String effort : efforts) {
+            int index = EFFORT_LADDER.indexOf(effort.trim().toLowerCase(java.util.Locale.ROOT));
+            if (index < 0) {
+                continue;
+            }
+            int distance = Math.abs(index - target);
+            if (distance < bestDistance || (distance == bestDistance && index > bestIndex)) {
+                best = effort;
+                bestDistance = distance;
+                bestIndex = index;
             }
         }
-        return mode.efforts().get(mode.efforts().size() - 1);
-    }
-
-    private static java.util.List<String> synonyms(String level) {
-        return switch (level) {
-            case "minimal" -> java.util.List.of("minimal", "low", "medium", "high");
-            case "low" -> java.util.List.of("low", "minimal", "medium", "high");
-            case "high" -> java.util.List.of("high", "medium", "xhigh", "max");
-            case "xhigh" -> java.util.List.of("xhigh", "max", "high");
-            default -> java.util.List.of("medium", "low", "high");
-        };
+        return best != null ? best : efforts.get(efforts.size() / 2);
     }
 
     private static int budgetFor(@Nullable String level, @Nullable ChatCapabilities.ReasoningMode mode) {
@@ -364,10 +529,17 @@ public final class OpenAiProtocol implements ChatProtocol {
             JsonElement usage = json.get("usage");
             if (usage != null && usage.isJsonObject()) {
                 JsonObject u = usage.getAsJsonObject();
-                int input = intOf(u, "prompt_tokens", intOf(u, "input_tokens", 0));
+                int input = promptTokens(u);
                 int output = intOf(u, "completion_tokens", intOf(u, "output_tokens", 0));
                 if (input > 0 || output > 0) {
                     sink.usage(input, output);
+                }
+                JsonElement details = u.get("completion_tokens_details");
+                if (details != null && details.isJsonObject()) {
+                    JsonElement rt = details.getAsJsonObject().get("reasoning_tokens");
+                    if (rt != null && rt.isJsonPrimitive()) {
+                        sink.reasoningUsage(rt.getAsInt());
+                    }
                 }
             }
             JsonElement choices = json.get("choices");
@@ -478,6 +650,21 @@ public final class OpenAiProtocol implements ChatProtocol {
         JsonElement element = object.get(name);
         return element != null && element.isJsonPrimitive() && element.getAsJsonPrimitive().isNumber()
                 ? element.getAsInt() : fallback;
+    }
+
+    /// Prompt-side tokens of one usage object. `prompt_tokens` on the OpenAI
+    /// shape already includes cached input (`prompt_tokens_details.cached_tokens`
+    /// is a subset and is never added). A gateway that reports the Anthropic
+    /// shape under the OpenAI route exposes `input_tokens` without the cached
+    /// prefix, so the cache fields are added only when `prompt_tokens` is absent.
+    static int promptTokens(JsonObject usage) {
+        int prompt = intOf(usage, "prompt_tokens", 0);
+        if (prompt > 0) {
+            return prompt;
+        }
+        return intOf(usage, "input_tokens", 0)
+                + intOf(usage, "cache_read_input_tokens", 0)
+                + intOf(usage, "cache_creation_input_tokens", 0);
     }
 
     /// OpenAI 的 delta.content 通常是字符串，但兼容网关有时给 parts 数组。

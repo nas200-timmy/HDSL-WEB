@@ -6,10 +6,13 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Markdown } from "../pages/chat/Markdown";
+import { modelDisplayName } from "../pages/chat/modelDisplay";
+import { thinkingLabel } from "../pages/chat/ThinkingPicker";
 import type { ChatSearchHit } from "../types";
 import {
-  ErrorIcon, ExtensionIcon, FolderIcon, PublicIcon, SearchIcon, TerminalIcon,
+  AddCircleIcon, CheckIcon, EditIcon, ErrorIcon, ExtensionIcon, FolderIcon, LightbulbIcon, PublicIcon, SearchIcon, TerminalIcon,
 } from "../components/icons";
+import { DiffView, diffStats } from "./DiffView";
 import { ShellStep, shellCommandSummary, shellStepState } from "./ShellStep";
 
 export type TimelineEntry =
@@ -24,21 +27,41 @@ export type TimelineEntry =
       args?: Record<string, unknown>;
       /** 只见到工具名、还没真正开始执行（tool_prepare）。结束时没被执行的要清掉。 */
       prepared?: boolean;
+      /** 工具调用 id（有它时 `Agent` 行可以跳转到对应子 Agent 的详情）。 */
+      callId?: string;
     };
 
 type ToolEntry = Extract<TimelineEntry, { kind: "tool" }>;
 
+/// 子 Agent 的实时摘要（卡片上显示的状态、模型与思考挡位），按工具调用 id 关联。
+export interface AgentCardInfo {
+  id: string;
+  status: string;
+  model?: string | null;
+  reasoningLevel?: string | null;
+  subagentType?: string | null;
+  runInBackground?: boolean;
+  runCount?: number;
+}
+
 type Block =
   | { kind: "text"; text: string }
   | { kind: "thinking"; text: string }
-  | { kind: "tools"; items: ToolEntry[] };
+  | { kind: "tools"; items: ToolEntry[] }
+  | { kind: "agents"; items: ToolEntry[] };
 
 /// 连续的 tool 条目合成一组；文本/思考各自成块，顺序保持不变。
+/// `Agent` 工具单独成块（Agent 卡片组），不和普通工具混在一起。
 function groupEntries(entries: TimelineEntry[]): Block[] {
   const blocks: Block[] = [];
   for (const entry of entries) {
     if (entry.kind === "tool") {
       const last = blocks[blocks.length - 1];
+      if (entry.name === "Agent") {
+        if (last?.kind === "agents") last.items.push(entry);
+        else blocks.push({ kind: "agents", items: [entry] });
+        continue;
+      }
       if (last?.kind === "tools") last.items.push(entry);
       else blocks.push({ kind: "tools", items: [entry] });
       continue;
@@ -54,11 +77,59 @@ function groupEntries(entries: TimelineEntry[]): Block[] {
   return blocks;
 }
 
+/// 查询/执行类工具在不同入口里可能叫 shell_exec（Studio）或 Bash（Rescue）。
+export function isShellTool(name: string): boolean {
+  return name === "shell_exec" || name === "Bash";
+}
+
+/// Bash 里执行单条 git 命令（如 `git status`、`cd /repo && git log --oneline -5`）时返回其 git 命令文本，
+/// 让前端按 Git 卡片样式展示（标题 Git · git log、正文直接输出 git 结果），与内置 Git 工具一致；
+/// 多命令管道 / 混合 shell 脚本不强行套 Git 样式，仍走普通 shell 展示。返回 null 表示普通 shell 命令。
+function bashGitSummary(item: ToolEntry, result: Record<string, unknown>): string | null {
+  if (!isShellTool(item.name)) return null;
+  const raw = typeof item.args?.command === "string" ? item.args.command
+    : typeof result.command === "string" ? result.command : "";
+  const text = raw.trim();
+  if (!text || text.includes("\n")) return null;
+  // 允许 `cd <dir> && git ...` 形式；禁止其它命令串联（管道 |、重定向 > 等仍按 shell 展示）
+  if (/[|<>]/.test(text.replace(/"(?:[^"\\]|\\.)*"/g, "").replace(/'[^']*'/g, ""))) return null;
+  const parts = text.split(/&&/);
+  const gitPart = parts[parts.length - 1].trim();
+  for (let i = 0; i < parts.length - 1; i++) {
+    if (!parts[i].trim().startsWith("cd ")) return null;
+  }
+  if (!/^git(\s|$)/.test(gitPart)) return null;
+  return gitPart.length > 72 ? gitPart.slice(0, 72) + "…" : gitPart;
+}
+
+function BranchGitIcon({ size = 14 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="6" cy="6" r="3" />
+      <circle cx="6" cy="18" r="3" />
+      <circle cx="18" cy="6" r="3" />
+      <path d="M6 9v6" />
+      <path d="M15.5 8.5A5.5 5.5 0 0 0 10 6" />
+      <path d="M6 18h4a4 4 0 0 0 4-4v-5" />
+    </svg>
+  );
+}
+
 function toolIcon(name: string) {
-  if (name === "shell_exec") return <TerminalIcon size={14} />;
-  if (name === "web_search" || name === "search_web") return <SearchIcon size={14} />;
-  if (name === "asset_search" || name === "asset_view") return <FolderIcon size={14} />;
-  if (name.startsWith("style_") || name.startsWith("character_")) return <ExtensionIcon size={14} />;
+  if (isShellTool(name)) return <TerminalIcon size={14} />;
+  if (name === "Edit") return <EditIcon size={14} />;
+  if (name === "Write") return <AddCircleIcon size={14} />;
+  if (name === "web_search" || name === "search_web" || name === "Grep" || name === "Glob" || name === "FetchURL") {
+    return <SearchIcon size={14} />;
+  }
+  if (name === "asset_search" || name === "asset_view" || name === "Read") {
+    return <FolderIcon size={14} />;
+  }
+  if (name.startsWith("style_") || name.startsWith("character_") || name === "TodoList"
+      || name === "AskUserQuestion" || name === "ExitPlanMode" || name === "Agent") {
+    return <ExtensionIcon size={14} />;
+  }
   return <PublicIcon size={14} />;
 }
 
@@ -67,7 +138,7 @@ function groupTitle(items: ToolEntry[], labelOf: (name: string) => string): stri
   const names = new Set(items.map((item) => item.name));
   if (names.size === 1) {
     const only = items[0].name;
-    if (only === "shell_exec") return `运行了 ${items.length} 条命令`;
+    if (isShellTool(only)) return `运行了 ${items.length} 条命令`;
     return `${labelOf(only)} × ${items.length}`;
   }
   return `执行了 ${items.length} 个步骤`;
@@ -84,7 +155,7 @@ function totalMs(items: ToolEntry[]): number {
 }
 
 export function AssistantTimeline({
-  entries, citations, sources, labelOf, live,
+  entries, citations, sources, labelOf, live, onOpenAgent, agents,
 }: {
   entries: TimelineEntry[];
   citations: Record<string, string>;
@@ -92,6 +163,10 @@ export function AssistantTimeline({
   labelOf: (name: string) => string;
   /** 这轮还在跑：最后一组保持展开，并在末尾显示实时状态行。 */
   live: boolean;
+  /** 点 `Agent` 工具行上的「查看子 Agent」时回调（参数是工具调用 id）。 */
+  onOpenAgent?: (callId: string) => void;
+  /** 子 Agent 摘要（按工具调用 id 关联）：Agent 卡片显示运行状态、模型与思考挡位。 */
+  agents?: Record<string, AgentCardInfo>;
 }) {
   const blocks = groupEntries(entries);
   const running = live ? runningTool(entries) : null;
@@ -115,12 +190,26 @@ export function AssistantTimeline({
           );
         }
         const isLast = index === blocks.length - 1;
+        if (block.kind === "agents") {
+          return (
+            <AgentGroup
+              key={`a${index}`}
+              items={block.items}
+              labelOf={labelOf}
+              live={live && isLast}
+              agents={agents}
+              onOpenAgent={onOpenAgent}
+            />
+          );
+        }
         return (
           <ToolGroup
             key={`g${index}`}
             items={block.items}
             labelOf={labelOf}
+            live={live && isLast}
             autoOpen={live && isLast && block.items.some((item) => item.pending)}
+            onOpenAgent={onOpenAgent}
           />
         );
       })}
@@ -143,21 +232,28 @@ function runningTool(entries: TimelineEntry[]): ToolEntry | null {
   return null;
 }
 
-/// autoOpen 变 true 过一次就锁存：别在用户看着的时候自己折回去——那一下内容高度
-/// 骤变（思考全文、搜索结果动辄上千 px），滚动位置会被顶得上下拉扯。手动点过就以
-/// 手动为准。
-function useLatchedOpen(autoOpen: boolean): [boolean, () => void] {
+/// 自动展开只在「这一步还在跑（live）」期间成立：下一步一来（思考→正文/工具、工具组
+/// →下一步）或本轮结束，live 一落回 false 就同帧折回默认折叠——和面板聊天 Timeline
+/// 的「锁存只在这一轮内生效」同一套语义，让人一眼看出模型还在动、没卡死，也不至于整
+/// 屏都是展开的长思考。手动点过就以手动为准。
+///
+/// @param autoOpen 这一步是否值得自动展开（思考：是；工具组：组里还有 pending 的调用）
+/// @param live     这一步是不是当前正在跑的最后一步
+function useLiveOpen(autoOpen: boolean, live: boolean): [boolean, () => void] {
   const [manual, setManual] = useState<boolean | null>(null);
-  const [latched, setLatched] = useState(false);
+  // 本轮内展开过就记一笔：工具组跑完后到下一步开始之前保持可见，别刚跑完就折。
+  const [seen, setSeen] = useState(false);
   // 派生状态：prop 变化时在 render 阶段同步一次（React 认可的写法），立即重渲染。
-  if (autoOpen && !latched) setLatched(true);
-  const open = manual ?? (autoOpen || latched);
+  if (live && autoOpen && !seen) setSeen(true);
+  if (!live && seen) setSeen(false);
+  const open = manual ?? (live && (autoOpen || seen));
   return [open, () => setManual(!open)];
 }
 
-/// 思考过程：流式时自动展开并滚到底，之后保持展开；手动点过就以手动为准。
+/// 思考过程：是当前这一步时自动展开并滚到底；下一步开始（或本轮结束）自动折起。
+/// 手动点过就以手动为准。
 function ThinkingBlock({ text, live }: { text: string; live: boolean }) {
-  const [open, toggle] = useLatchedOpen(live);
+  const [open, toggle] = useLiveOpen(live, live);
   const bodyRef = useRef<HTMLDivElement | null>(null);
 
   // 流式时跟着滚到底，否则只能看到开头几行、以为它停住了。
@@ -168,16 +264,18 @@ function ThinkingBlock({ text, live }: { text: string; live: boolean }) {
   }, [text, open, live]);
 
   return (
-    <div className={`studio-think${open ? " is-open" : ""}`}>
+    <div className={`studio-think${open ? " is-open" : ""}${live ? " is-live" : ""}`}>
       <button
         type="button"
         className="studio-think-head"
         onClick={toggle}
       >
         <span className="studio-toolgroup-chevron" aria-hidden="true">{open ? "▾" : "▸"}</span>
-        <span className="studio-think-bulb" aria-hidden="true">💡</span>
+        <span className="studio-think-bulb" aria-hidden="true"><LightbulbIcon size={14} /></span>
         <span>思考过程</span>
-        <span className="studio-think-chars">{text.length} 字</span>
+        {live
+          ? <span className="studio-think-chars"><span className="studio-timeline-spinner" aria-hidden="true" />思考中…</span>
+          : <span className="studio-think-chars">{text.length} 字</span>}
       </button>
       {open && <div className="studio-think-body" ref={bodyRef}>{text}</div>}
     </div>
@@ -185,14 +283,17 @@ function ThinkingBlock({ text, live }: { text: string; live: boolean }) {
 }
 
 function ToolGroup({
-  items, labelOf, autoOpen,
+  items, labelOf, live, autoOpen, onOpenAgent,
 }: {
   items: ToolEntry[];
   labelOf: (name: string) => string;
+  /** 这组是当前正在跑的最后一步：下一步开始就折起。 */
+  live: boolean;
   /** 这轮还在跑且组里有 pending：自动展开。手动点过就以手动为准。 */
   autoOpen: boolean;
+  onOpenAgent?: (callId: string) => void;
 }) {
-  const [open, toggle] = useLatchedOpen(autoOpen);
+  const [open, toggle] = useLiveOpen(autoOpen, live);
   const ms = totalMs(items);
   const failed = items.filter((item) => !item.pending && isFailure(item)).length;
   return (
@@ -208,9 +309,118 @@ function ToolGroup({
       {open && (
         <div className="studio-toolgroup-body">
           {items.map((item, index) => (
-            <ToolRow key={index} item={item} labelOf={labelOf} />
+            <ToolRow
+              key={index}
+              item={item}
+              labelOf={labelOf}
+              live={live && index === items.length - 1}
+              onOpenAgent={onOpenAgent}
+            />
           ))}
         </div>
+      )}
+    </div>
+  );
+}
+
+/// `Agent` 工具特别版分组：标题行「Agent 运行中 N / 总共 M」+ 每行一张子 Agent
+/// 卡片（任务名、类型 · 模型 · 思考挡位、状态徽标）；卡片主体点开即打开该子 Agent
+/// 的实时转录视图，卡片右侧的小箭头展开参数（完整提示词）。
+function AgentGroup({
+  items, labelOf, live, agents, onOpenAgent,
+}: {
+  items: ToolEntry[];
+  labelOf: (name: string) => string;
+  live: boolean;
+  agents?: Record<string, AgentCardInfo>;
+  onOpenAgent?: (callId: string) => void;
+}) {
+  const run = items.filter((item) => item.pending).length;
+  return (
+    <div className="studio-agentgroup">
+      <div className="studio-agentgroup-head">
+        <span className="studio-toolgroup-title">{labelOf("Agent")}</span>
+        <span className="studio-agentgroup-count">{run} / {items.length}</span>
+        {live && <span className="studio-agentgroup-live" aria-hidden="true" />}
+      </div>
+      <div className="studio-agentgroup-body">
+        {items.map((item, index) => (
+          <AgentCard
+            key={index}
+            item={item}
+            labelOf={labelOf}
+            agents={agents}
+            onOpenAgent={onOpenAgent}
+          />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function AgentCard({
+  item, labelOf, agents, onOpenAgent,
+}: {
+  item: ToolEntry;
+  labelOf: (name: string) => string;
+  agents?: Record<string, AgentCardInfo>;
+  onOpenAgent?: (callId: string) => void;
+}) {
+  const [open, toggle] = useLiveOpen(false, false);
+  const args = item.args ?? {};
+  const description = typeof args.description === "string" && args.description.trim()
+    ? args.description.trim()
+    : "";
+  const info = item.callId && agents ? agents[item.callId] : undefined;
+  const agentType = info?.subagentType
+    ?? (typeof args.subagent_type === "string" && args.subagent_type.trim()
+      ? args.subagent_type.trim()
+      : args.resume ? "subagent" : "coder");
+  const status = info?.status ?? (item.pending ? "running" : "done");
+  const running = status === "running";
+  const failed = isFailure(item) || status === "error" || status === "lost";
+  const model = modelDisplayName(info?.model);
+  const level = info?.reasoningLevel ? thinkingLabel(info.reasoningLevel) : "";
+  const detail = [
+    agentType,
+    info?.runInBackground ? "后台" : "",
+    info?.runCount && info.runCount > 1 ? `第 ${info.runCount} 轮` : "",
+    model && model !== "默认" ? model : "",
+    level ? `思考 ${level}` : "",
+  ].filter(Boolean).join(" · ");
+  const canOpen = !!item.callId && !!onOpenAgent;
+  return (
+    <div className={`studio-agentcard${running ? " is-running" : ""}${failed ? " is-failed" : ""}`}>
+      <button
+        type="button"
+        className="studio-agentcard-main"
+        disabled={!canOpen}
+        onClick={() => item.callId && onOpenAgent?.(item.callId)}
+        title={canOpen ? "查看这个子 Agent 的思考、工具调用与结果" : undefined}
+      >
+        <span className="studio-agentcard-avatar" aria-hidden="true">
+          {running
+            ? <span className="studio-timeline-spinner" />
+            : failed ? <ErrorIcon size={15} /> : <CheckIcon size={15} />}
+        </span>
+        <span className="studio-agentcard-text">
+          <span className="studio-agentcard-title">{description || labelOf("Agent")}</span>
+          <span className="studio-agentcard-detail">{detail}</span>
+        </span>
+      </button>
+      <button
+        type="button"
+        className="studio-agentcard-toggle"
+        aria-label="展开参数"
+        title="展开任务参数"
+        onClick={toggle}
+      >
+        {open ? "▾" : "▸"}
+      </button>
+      {open && (
+        <pre className="studio-step-result studio-agentcard-args">
+          {JSON.stringify(args, null, 2)}
+        </pre>
       )}
     </div>
   );
@@ -219,49 +429,99 @@ function ToolGroup({
 function isFailure(item: ToolEntry): boolean {
   const result = item.result ?? {};
   if (typeof result.error === "string" && result.error) return true;
-  if (item.name === "shell_exec" && typeof result.exitCode === "number") {
+  if (isShellTool(item.name) && typeof result.exitCode === "number") {
     return result.exitCode !== 0;
   }
   return false;
 }
 
+/// 编辑 / 写入类工具在标题里带上文件名（`编辑文件 Foo.java`），否则光看「编辑文件」
+/// 不知道动的是哪个文件。
+function fileLabel(item: ToolEntry, labelOf: (name: string) => string): string {
+  const path = typeof item.args?.path === "string" ? item.args.path : "";
+  if (!path) return labelOf(item.name);
+  const base = path.split(/[\\/]/).pop() || path;
+  return `${labelOf(item.name)} ${base}`;
+}
+
 function ToolRow({
-  item, labelOf,
+  item, labelOf, live = false, onOpenAgent,
 }: {
   item: ToolEntry;
   labelOf: (name: string) => string;
+  /** 这行是当前回合最后一个工具：刚改完文件时自动展开 diff，下一步开始就折回。 */
+  live?: boolean;
+  onOpenAgent?: (callId: string) => void;
 }) {
-  const [open, setOpen] = useState(false);
   // 只见到工具名、参数还没到：说「准备调用」，别拿通用标签充数（shell 会显示成
   // 「执行命令」，看不到命令本身）。
+  const shell = isShellTool(item.name);
+  const result = item.result ?? {};
+  const bashGit = bashGitSummary(item, result);
+  const output = typeof result.output === "string" ? result.output : "";
+  const diff = typeof result.diff === "string" ? result.diff : "";
+  // 改完文件（有 diff）且是当前这一步：自动展开给人看改了哪儿；下一步一来（或本轮结束）
+  // 自动折起。手动点过就以手动为准。没有 diff 的行（读文件、命令等）保持手动展开。
+  const [open, toggle] = useLiveOpen(diff !== "", live);
+  const plainOutput = Object.keys(result).every((key) => key === "output" || key === "truncated");
+  // 改动的增删行数：标题行里直接给 `+N -M`，一眼能看出改了哪里、改了多少。
+  const stats = diff ? diffStats(diff) : null;
+  // Write 新建文件时不带 diff（整篇都是新增，回显等于重复内容），用「已创建」区分。
+  const created = item.name === "Write" && !diff && output.startsWith("created ");
   const summary = item.prepared
     ? `准备调用 ${labelOf(item.name)}`
-    : item.name === "shell_exec"
-      ? shellCommandSummary(item.pending
-          ? { command: item.args?.command } : item.result ?? {})
-      : labelOf(item.name);
+    : bashGit
+      ? `Git · ${bashGit}`
+      : shell
+        ? shellCommandSummary(item.pending || typeof result.command !== "string"
+            ? { command: item.args?.command } : result)
+        : fileLabel(item, labelOf);
   const state = item.prepared
     ? "准备中…"
     : item.pending
       ? "运行中…"
-      : item.name === "shell_exec"
-        ? shellStepState(item.result ?? {})
-        : isFailure(item) ? "失败" : "完成";
+      : bashGit
+        ? (isFailure(item) ? "Git · 失败" : "Git · 完成")
+        : shell
+          ? shellStepState(result)
+          : isFailure(item) ? "失败" : created ? "已创建" : "完成";
+  const agentCallId = item.name === "Agent" && item.callId && onOpenAgent ? item.callId : null;
+  const head = (
+    <button type="button" className="studio-toolrow-head" onClick={toggle}>
+      <span className="studio-toolgroup-chevron" aria-hidden="true">{open ? "▾" : "▸"}</span>
+      <span className="studio-toolrow-icon" aria-hidden="true">
+        {item.pending
+          ? <span className="studio-timeline-spinner" />
+          : isFailure(item) ? <ErrorIcon size={14} /> : bashGit ? <BranchGitIcon size={14} /> : toolIcon(item.name)}
+      </span>
+      <span className="studio-toolrow-name">{summary}</span>
+      {stats && (stats.added > 0 || stats.removed > 0) && (
+        <span className="studio-toolrow-diffstat">
+          {stats.added > 0 && <span className="add">+{stats.added}</span>}
+          {stats.removed > 0 && <span className="del">-{stats.removed}</span>}
+        </span>
+      )}
+      <span className="studio-toolrow-state">{state}</span>
+      {item.ms != null && item.ms > 0 && (
+        <span className="studio-toolrow-ms">{formatMs(item.ms)}</span>
+      )}
+    </button>
+  );
   return (
     <div className={`studio-toolrow${item.pending ? " is-running" : ""}`}>
-      <button type="button" className="studio-toolrow-head" onClick={() => setOpen(!open)}>
-        <span className="studio-toolgroup-chevron" aria-hidden="true">{open ? "▾" : "▸"}</span>
-        <span className="studio-toolrow-icon" aria-hidden="true">
-          {item.pending
-            ? <span className="studio-timeline-spinner" />
-            : isFailure(item) ? <ErrorIcon size={14} /> : toolIcon(item.name)}
-        </span>
-        <span className="studio-toolrow-name">{summary}</span>
-        <span className="studio-toolrow-state">{state}</span>
-        {item.ms != null && item.ms > 0 && (
-          <span className="studio-toolrow-ms">{formatMs(item.ms)}</span>
-        )}
-      </button>
+      {agentCallId ? (
+        <div className="studio-toolrow-head-row">
+          {head}
+          <button
+            type="button"
+            className="studio-toolrow-agent-link"
+            onClick={() => onOpenAgent!(agentCallId)}
+            title="查看这个子 Agent 的思考、工具调用与结果"
+          >
+            查看子 Agent
+          </button>
+        </div>
+      ) : head}
       {open && (
         <div className="studio-toolrow-body">
           {item.prepared ? (
@@ -272,10 +532,21 @@ function ToolRow({
             ) : (
               <div className="studio-muted studio-toolrow-waiting">没有参数。</div>
             )
-          ) : item.name === "shell_exec" ? (
-            <ShellStep result={item.result ?? {}} />
+          ) : bashGit ? (
+            <div>
+              <div className="studio-muted" style={{ fontSize: 11, marginBottom: 4 }}>$ {bashGit}</div>
+              {output.trim() !== ""
+                ? <pre className="studio-step-result">{output}</pre>
+                : <div className="studio-muted">git 命令执行完成（无输出）。</div>}
+            </div>
+          ) : shell ? (
+            <ShellStep result={result} />
+          ) : diff ? (
+            <DiffView diff={diff} />
+          ) : plainOutput && output !== "" ? (
+            <pre className="studio-step-result">{output}</pre>
           ) : (
-            <pre className="studio-step-result">{JSON.stringify(item.result ?? {}, null, 2)}</pre>
+            <pre className="studio-step-result">{JSON.stringify(result, null, 2)}</pre>
           )}
         </div>
       )}
@@ -313,17 +584,19 @@ export function prepareTimelineTool(entries: TimelineEntry[], name: string): Tim
 }
 
 /// 真正开始执行：把同名的「准备调用」升格（补参数）；没有就追加。
+/// `callId` 是模型给出的工具调用 id：带上它，`Agent` 行可以链接到子 Agent。
 export function startTimelineTool(
-  entries: TimelineEntry[], name: string, args?: Record<string, unknown>
+  entries: TimelineEntry[], name: string, args?: Record<string, unknown>,
+  callId?: string
 ): TimelineEntry[] {
   for (let i = 0; i < entries.length; i++) {
     const entry = entries[i];
     if (entry.kind === "tool" && entry.pending && entry.prepared && entry.name === name) {
-      const started: ToolEntry = { ...entry, args, prepared: false };
+      const started: ToolEntry = { ...entry, args, prepared: false, callId };
       return [...entries.slice(0, i), started, ...entries.slice(i + 1)];
     }
   }
-  return [...entries, { kind: "tool", name, result: {}, pending: true, args }];
+  return [...entries, { kind: "tool", name, result: {}, pending: true, args, callId }];
 }
 
 /// 这轮结束：模型流了工具名但最后没执行的（或被截断的）清掉，别留幽灵行。
@@ -346,7 +619,7 @@ export function settleTimelineTool(
   for (let i = entries.length - 1; i >= 0; i--) {
     const entry = entries[i];
     if (entry.kind === "tool" && entry.pending && entry.name === name) {
-      const settled: ToolEntry = { kind: "tool", name, result, ms };
+      const settled: ToolEntry = { ...entry, result, ms, pending: false, prepared: false };
       return [...entries.slice(0, i), settled, ...entries.slice(i + 1)];
     }
   }

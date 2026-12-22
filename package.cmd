@@ -52,14 +52,18 @@ echo == 版本 %VERSION%（windows-%ARCH%） ==
 
 rem ---------- 构建 ----------
 echo.
-echo == 安装前端依赖（web\） ==
+echo == 安装前端与 Pi Agent Host 依赖（web\、brands\pi-web\） ==
 pushd web
 call npm ci --no-audit --no-fund
-if errorlevel 1 goto :fail
+if errorlevel 1 goto :fail_popd
+popd
+pushd brands\pi-web
+call npm ci --no-audit --no-fund
+if errorlevel 1 goto :fail_popd
 popd
 
 echo.
-echo == 构建 jar（assemble，跳过测试；SPA 由 Gradle 调 npm 构建） ==
+echo == 构建 jar（assemble，跳过测试；SPA 与 Pi Host 由 Gradle 调 npm 构建） ==
 call gradlew.bat --no-daemon assemble -x test -PreleaseVersion=%VERSION%
 if errorlevel 1 goto :fail
 
@@ -109,3 +113,26 @@ echo.
 echo 绿色版用法：双击 HDSL-web-*-windows-*.exe，首次运行在它旁边解出 HDSL\ 并启动；
 echo 之后直接启动。数据目录 HDSL\data，删目录即卸载。
 exit /b 0
+
+:no_java
+echo [错误] 找不到 java，请安装 JDK 17+ 并加入 PATH。 1>&2
+exit /b 1
+:old_java
+echo [错误] 需要 JDK 17+，当前版本为 %JAVA_RAW%。 1>&2
+exit /b 1
+:no_jdk_tools
+echo [错误] 找不到 jpackage 或 jlink，请使用完整 JDK（不是仅 JRE）。 1>&2
+exit /b 1
+:no_node
+echo [错误] 找不到 node 或 npm，请安装 Node.js 20+。 1>&2
+exit /b 1
+:old_node
+echo [错误] 需要 Node.js 20+。 1>&2
+exit /b 1
+
+:fail_popd
+popd
+:fail
+echo.
+echo [失败] 打包失败，请查看上方错误输出。 1>&2
+exit /b 1

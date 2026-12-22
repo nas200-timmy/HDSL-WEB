@@ -373,7 +373,17 @@ public final class FfmpegInstaller {
         }
         String command;
         List<String> args;
-        if (commandExists("apt-get")) {
+        org.hdsl.rescue.core.HostPlatform.Kind host = org.hdsl.rescue.core.HostPlatform.current();
+        if (host == org.hdsl.rescue.core.HostPlatform.Kind.MACOS) {
+            command = "brew";
+            args = List.of("install", "ffmpeg"); // brew 禁止 root；由 runProcess 以面板当前用户执行
+        } else if (host == org.hdsl.rescue.core.HostPlatform.Kind.FREEBSD) {
+            command = "pkg";
+            args = List.of("install", "-y", "ffmpeg");
+        } else if (host == org.hdsl.rescue.core.HostPlatform.Kind.OPENBSD) {
+            command = "pkg_add";
+            args = List.of("ffmpeg");
+        } else if (commandExists("apt-get")) {
             command = "apt-get";
             args = List.of("install", "-y", "--no-install-recommends", "ffmpeg");
         } else if (commandExists("dnf")) {

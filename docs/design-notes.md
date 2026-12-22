@@ -220,6 +220,14 @@ Windows 上常见一种情况：杀毒软件、企业网关或 GitHub 加速器�
   `0775` 会**清掉 setgid 位**。所以 `instances/<id>` 与 `home` 从第一次启动起就已经不在
   `/data` 那条 setgid 链上了——`/data` 的 `2775` 只兜得住这两个目录之外的兄弟。任何"root 在
   home 里建的东西会自动继承 hdsl 组"的推理，从这一刻起都不成立；
+- 裸 root 最小容器（绕过官方 entrypoint，`HOME=/root`、无 `hdsl` 用户、`umask 0022`）由面板自己兜底：
+  `Privileges#prepareDroppedChildEnvironment` 把不可写的 `HOME`、`XDG_CACHE_HOME`/`XDG_CONFIG_HOME`/
+  `XDG_DATA_HOME`/`XDG_STATE_HOME`、npm/corepack 缓存、`PNPM_STORE_DIR` 与 `/root` 下的临时目录重定向到
+  `<data>` 下 agent 可写的位置（`PnpmConfigFile` 写同一个 `XDG_CONFIG_HOME`，首次派生时自愈其中的 root
+  属主条目）；默认工作区按 `Privileges#effectiveAgentHome` 解析，不再落进 `0700` 的 `/root/workspace`。
+  反过来，仍以 root 运行的安装器（`BrandInstaller`、`PnpmProvisioner`、`NodeRuntimeManager`、`ZcodeBuilder`）
+  必须调用 `Privileges#prepareRootInstallerEnvironment` 使用 `<data>/cache/root/` 下的私有缓存，否则 root 的
+  `0022` umask 会在共享缓存里留下 `0755 root:root` 子目录，让随后降权的 agent 再次 `EACCES`；
 - `setpriv` 是 exec 原地替换：进程组、PTY 会话、"不经 shell"这三条都不变。
 
 裸部署没有这一层：面板与 agent 同 uid，秘密文件对 agent 可读可写。面板**不会**拒绝以 root 启动
@@ -277,15 +285,19 @@ Windows 上常见一种情况：杀毒软件、企业网关或 GitHub 加速器�
 
 ## 10. 构建、兼容底线与发布
 
-- Dockerfile 是三阶段：web（npm 构建 SPA）→ build（Gradle 产 shadow jar）→ runtime
+- Dockerfile 是**四阶段**：`web`（npm 构建 SPA）与 `piweb`（npm 构建 `brands/pi-web` 的 Pi Agent Host）
+  → `build`（Gradle 产 shadow jar）→ `runtime`
   （**JDK** + Node + pnpm + 一套构建工具链：go / rust / gcc / python / pkg-config / wget / busybox）。
-  第三段的底座由 `HDSL_BASE` 决定（默认 Debian，可换 Fedora / openSUSE，包管理器按 `/etc/os-release`
+  runtime 段的底座由 `HDSL_BASE` 决定（默认 Debian，可换 Fedora / openSUSE，包管理器按 `/etc/os-release`
   分派，见 `docs/deployment.md §4.1`）。
   runtime 阶段另外装这套工具链是有意的：容器也是人工排障、现编现修的地方，理由与逐项说明在 Dockerfile
-  的注释里。build 阶段故意不带 npm，SPA 由 web 阶段产出后拷进去，
-  所以容器构建不需要本机的 `web/node_modules`。
-- 本地 `./gradlew build` / `shadowJar` 会检测 PATH 上的 npm 并执行 `npm run build`：
-  第一次构建前需要 `cd web && npm install`，否则因缺少 `node_modules` 失败。
+  的注释里。`build` 阶段故意不带 npm，SPA 由 `web` 阶段拷入、Pi Host `out/host` 由 `piweb` 阶段拷入
+  （`checkPiWebHost` 与 jar 内容断言双重把关），所以容器构建不需要本机的任何 `node_modules`。
+  同一镜像的 fat jar 还内嵌 `:rescue` 应急 Agent 子项目与树内 `studio/` 打出的 `studio.jar`。
+- 本地 `./gradlew build` / `shadowJar` 会检测 PATH 上的 npm 并执行 `web` 与 `brands/pi-web` 各自的
+  `npm run build`：第一次构建前需要分别在 `web/` 和 `brands/pi-web/` 执行 `npm ci`（只装前者会因缺
+  `brands/pi-web/out/host/manifest.json` 在 `checkPiWebHost` 失败）。若 build 环境无 npm，必须预置
+  `web/dist` 与 `brands/pi-web/out/host`（含 `manifest.json`）再交给 `stagePiWebRuntime` 收进 jar。
 - jar 用 `--release 17` 编译，最低运行时 JDK 17；镜像仍内置 OpenJDK 21。
 - SPA 的兼容底线是 Firefox 115 ESR / Chrome 109 / Safari 15.6。CI 的 Compatibility gate
   用 `es-check es2020` 钉 JS 语法、用 `compat-check.mjs` 拦 CSS 黑名单；底线与规则见

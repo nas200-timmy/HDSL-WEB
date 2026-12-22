@@ -183,7 +183,9 @@ class BootstrapRuntimeManagerTest {
         // The newer sections are part of the same promise: nothing in the built-in
         // catalogue may name a moving target.
         assertNotNull(catalog.uv());
-        assertEquals(6, catalog.uv().binaries().size());
+        assertEquals(8, catalog.uv().binaries().size());
+        assertNotNull(catalog.uv().sha256("linux-x64-musl"));
+        assertNotNull(catalog.muslRuntime());
         assertNotNull(catalog.python());
         assertNotNull(catalog.toolchain());
         assertNotNull(catalog.toolchain().windows());
@@ -288,6 +290,20 @@ class BootstrapRuntimeManagerTest {
         assertTrue(write(directory.resolve("libgcc_s.so.1")));
         assertTrue(write(directory.resolve("libatomic.so.1")));
         assertTrue(BootstrapRuntimeManager.missingNodeLibraries(search, Files::exists).isEmpty());
+    }
+
+    @Test
+    void muslNodeLibrariesAreAnswerableWithoutTheRealFilesystem(@TempDir Path directory) {
+        List<Path> search = List.of(directory);
+        assertEquals(List.of("libstdc++.so.6", "libgcc_s.so.1"),
+                BootstrapRuntimeManager.missingHostMuslNodeLibraries(search, path -> false));
+
+        assertTrue(write(directory.resolve("libstdc++.so.6")));
+        assertEquals(List.of("libgcc_s.so.1"),
+                BootstrapRuntimeManager.missingHostMuslNodeLibraries(search, Files::exists));
+
+        assertTrue(write(directory.resolve("libgcc_s.so.1")));
+        assertTrue(BootstrapRuntimeManager.missingHostMuslNodeLibraries(search, Files::exists).isEmpty());
     }
 
     /// The closure must not vouch for itself: the injection decision asks

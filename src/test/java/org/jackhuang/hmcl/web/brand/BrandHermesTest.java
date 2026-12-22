@@ -108,6 +108,10 @@ class BrandHermesTest {
                 String reason = Brand.HERMES.notInstallableReason(os);
                 assertNotNull(reason);
                 assertTrue(reason.contains("WSL2"), "the way out has to be in the sentence: " + reason);
+            } else if (os == org.jackhuang.hmcl.util.platform.OperatingSystem.FREEBSD
+                    || os == org.jackhuang.hmcl.util.platform.OperatingSystem.OPENBSD) {
+                assertFalse(Brand.HERMES.installableOn(os), os + " lacks pinned glibc CPython");
+                assertNotNull(Brand.HERMES.notInstallableReason(os));
             } else {
                 assertTrue(Brand.HERMES.installableOn(os), os + " is supported");
                 assertNull(Brand.HERMES.notInstallableReason(os));
@@ -126,16 +130,27 @@ class BrandHermesTest {
                     continue;
                 }
                 if (other == Brand.COMFY
-                        && os == org.jackhuang.hmcl.util.platform.OperatingSystem.WINDOWS) {
+                        && (os == org.jackhuang.hmcl.util.platform.OperatingSystem.WINDOWS
+                            || os == org.jackhuang.hmcl.util.platform.OperatingSystem.FREEBSD
+                            || os == org.jackhuang.hmcl.util.platform.OperatingSystem.OPENBSD)) {
                     // The image instances need a POSIX venv and shell (docs/image-instance.md).
                     assertFalse(other.installableOn(os), "no POSIX venv layout on Windows");
                     String imageReason = other.notInstallableReason(os);
                     assertNotNull(imageReason);
-                    assertTrue(imageReason.contains("WSL2"), "the way out has to be in the sentence: " + imageReason);
+                    if (os == org.jackhuang.hmcl.util.platform.OperatingSystem.WINDOWS) {
+                        assertTrue(imageReason.contains("WSL2"), "the way out has to be in the sentence: " + imageReason);
+                    }
                     continue;
                 }
-                assertTrue(other.installableOn(os), other + " on " + os);
-                assertNull(other.notInstallableReason(os));
+                boolean bsdUnsupported = (os == org.jackhuang.hmcl.util.platform.OperatingSystem.FREEBSD
+                        || os == org.jackhuang.hmcl.util.platform.OperatingSystem.OPENBSD)
+                        && (other == Brand.OPENCODE || other == Brand.GROK);
+                if (bsdUnsupported) {
+                    assertFalse(other.installableOn(os), other + " has no BSD binary: " + os);
+                } else {
+                    assertTrue(other.installableOn(os), other + " on " + os);
+                    assertNull(other.notInstallableReason(os));
+                }
             }
         }
     }

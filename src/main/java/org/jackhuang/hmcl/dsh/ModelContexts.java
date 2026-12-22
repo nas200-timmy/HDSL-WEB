@@ -66,6 +66,9 @@ public final class ModelContexts {
             new OutRule("qwen3-vl-235b-a22b-instruct", 32768),
             new OutRule("qwen3-vl-235b-a22b-thinking", 32768),
             new OutRule("minimax-m3.1-flash-preview", 512000),
+            new OutRule("minimax-m4-highspeed", 262144),
+            new OutRule("minimax-m4", 131072),
+            new OutRule("minimax-m3", 131072),
             new OutRule("qwen2.5-coder-32b-instruct", 8192),
             new OutRule("deepseek-r1-0528-qwen3-8b", 32000),
             new OutRule("qwen3-vl-30b-a3b-instruct", 32768),
@@ -256,6 +259,7 @@ public final class ModelContexts {
     /// once the catalogue is wired in.
     private static final List<Rule> RULES = List.of(
             // Kimi / Moonshot
+            new Rule("k3.2-flash", 1048576),
             new Rule("kimi-k3", 1048576),
             new Rule("kimi-k2.8", 1048576),
             new Rule("kimi-k2-instruct", 131072),
@@ -395,9 +399,11 @@ public final class ModelContexts {
             new Rule("step-3", 262144),
             new Rule("step-1o", 32768),
             new Rule("step", 131072),
+            new Rule("mimo-v2.5-pro", 262144),
             new Rule("mimo-v2.5", 1048576),
             new Rule("mimo-v2.6", 1048576),
             new Rule("mimo-v2-pro", 1048576),
+            new Rule("mimo-v2-flash", 262144),
             new Rule("mimo-v2", 262144),
 
             // Baidu, Baichuan, InternLM, iFlytek, 01.AI

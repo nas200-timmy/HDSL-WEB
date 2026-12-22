@@ -6,7 +6,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   ArrowBackIcon, ArrowForwardIcon, CloseIcon, DeleteIcon, DownloadIcon,
-  InfoIcon, StarIcon,
+  InfoIcon, MusicNoteIcon, StarIcon,
 } from "../components/icons";
 import { useStudioMobile } from "./StudioContext";
 
@@ -469,7 +469,7 @@ export function MediaViewer({
                   />
                 ) : (
                   <div className="studio-viewer-audio">
-                    <span className="studio-viewer-audio-mark">♪</span>
+                    <span className="studio-viewer-audio-mark"><MusicNoteIcon size={64} /></span>
                     <audio key={item.id} src={item.src} controls preload="metadata" />
                   </div>
                 )}

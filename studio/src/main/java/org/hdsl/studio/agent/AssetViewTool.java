@@ -11,8 +11,8 @@ import org.hdsl.studio.db.Db;
  * <p>工具只返回元数据和 {@code attachAssetId}；真正的图像由 AgentLoop 在模型
  * 声明支持图片输入时，以缩略图（data URL）附到下一条消息里。视频附首帧
  * 缩略图（由 AssetThumbs/ffmpeg 生成），模型看到的是那一帧，不是视频流。
- * 模型没有视觉能力时结果会明确写 {@code visionAttached=false}，agent 必须
- * 直说看不到，而不是猜画面。
+ * 没有附图时结果会写 {@code visionAttached=false} 和原因，agent 必须按
+ * {@code note} 如实说明，而不是猜画面。
  *
  * <p>既能按 assetId 看，也能按 jobId 看任务产物——刚生成完的结果通常只先拿到
  * jobId，这样 agent 不会「生成完自己都看不到」。
@@ -33,8 +33,9 @@ public final class AssetViewTool implements Tool {
         return "查看素材库里的图片或视频：返回尺寸、提示词、模型等元数据；图片附缩略图，"
                 + "视频附首帧缩略图。assetId 从 asset_search 或生成结果里拿；也可以直接传"
                 + " jobId 看某个任务的最新产物。不知道刚生成的产物 id 时，先 asset_search"
-                + "（不填条件按时间倒序）找最新素材。返回 visionAttached=false 表示当前语言"
-                + "模型没有视觉能力，你只能读元数据，必须如实告诉用户看不到画面，不要猜内容。";
+                + "（不填条件按时间倒序）找最新素材。返回 visionAttached=true 表示缩略图已经"
+                + "附给你，可以结合画面回答；false 表示这次没有附图（模型未声明图片输入、"
+                + "素材不是图片/视频，或读取失败），按 note 如实说明，不要猜画面内容。";
     }
 
     @Override

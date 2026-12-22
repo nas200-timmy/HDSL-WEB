@@ -73,7 +73,7 @@ class PrivilegesTest {
     void droppingPrefixesSetprivAndKeepsTheCommandIntact() {
         List<String> command = List.of("/opt/node/bin/node", "--version");
 
-        List<String> wrapped = Privileges.wrap(command, true, List.of(44, 109));
+        List<String> wrapped = Privileges.wrap(command, true, List.of(44, 109), "/usr/bin/setpriv");
 
         assertEquals("--reuid=" + Privileges.AGENT_UID, wrapped.get(1), wrapped.toString());
         assertEquals("--regid=" + Privileges.AGENT_UID, wrapped.get(2), wrapped.toString());
@@ -81,7 +81,23 @@ class PrivilegesTest {
         assertEquals("--", wrapped.get(4), wrapped.toString());
         assertEquals(command, wrapped.subList(5, wrapped.size()),
                 "the agent's argv must arrive unchanged after the separator");
-        assertTrue(wrapped.get(0).endsWith("setpriv"), wrapped.get(0));
+        assertEquals("/usr/bin/setpriv", wrapped.get(0), wrapped.get(0));
+    }
+
+    /// A BusyBox-only container that never provisioned the util-linux closure:
+    /// the busybox `setpriv` applet rejects `--reuid=`, so prefixing a bare
+    /// `setpriv` would fail every launch with `unrecognized option`. With no
+    /// usable program the command runs undropped (and one warning records it),
+    /// instead of being wrapped by something that cannot work.
+    @Test
+    void withoutAUsableSetprivTheCommandRunsUndropped() {
+        List<String> command = List.of("/bin/sh", "-c", "id");
+
+        assertEquals(command, Privileges.wrap(command, true, List.of(), null));
+        assertEquals(command, Privileges.wrap(command, true, List.of(44), null));
+        assertFalse(Privileges.dropActive() && Privileges.hasUsableSetpriv() == false
+                        && Privileges.inContainer() && Privileges.euid() == 0,
+                "a container without setpriv must report the drop as inactive");
     }
 
     /// A busybox applet named `setpriv` understands none of the options the
@@ -108,7 +124,7 @@ class PrivilegesTest {
     void noSupplementaryGroupsLeavesOnlyTheClearGroupsFlag() {
         List<String> command = List.of("/opt/node/bin/node", "--version");
 
-        List<String> wrapped = Privileges.wrap(command, true, List.of());
+        List<String> wrapped = Privileges.wrap(command, true, List.of(), "/usr/bin/setpriv");
 
         assertEquals("--clear-groups", wrapped.get(3), wrapped.toString());
         assertEquals("--", wrapped.get(4), wrapped.toString());
@@ -394,7 +410,7 @@ class PrivilegesTest {
                 java.util.List.of(), java.util.List.of(44), java.util.List.of(44, 109));
         for (java.util.List<Integer> groups : cases) {
             java.util.List<String> wrapped = Privileges.wrap(
-                    java.util.List.of("true"), true, groups);
+                    java.util.List.of("true"), true, groups, "/usr/bin/setpriv");
             long options = wrapped.stream().filter(argument ->
                     argument.equals("--clear-groups") || argument.equals("--keep-groups")
                             || argument.equals("--init-groups") || argument.startsWith("--groups="))
@@ -427,5 +443,216 @@ class PrivilegesTest {
                 Privileges.sealed(java.nio.file.attribute.PosixFilePermissions
                         .fromString("rw-------"), false),
                 "an owner-only file is not widened");
+    }
+
+    @Test
+    void busyboxHardLinkCopyIsNotAMistakenForUtilLinuxSetpriv(@TempDir Path dir) throws Exception {
+        Path busybox = dir.resolve("busybox");
+        byte[] image = new byte[1_200_000];
+        byte[] banner = "BusyBox v1.36.1 (2026-01-01) multi-call binary\0".getBytes(
+                java.nio.charset.StandardCharsets.ISO_8859_1);
+        System.arraycopy(banner, 0, image, 1_090_484, banner.length);
+        Files.write(busybox, image);
+        Path hardLink = dir.resolve("setpriv");
+        Files.createLink(hardLink, busybox);
+        assertFalse(Privileges.isRealSetpriv(hardLink),
+                "a hard-linked BusyBox applet whose banner sits past 1 MB must be rejected");
+
+        Path real = dir.resolve("real-setpriv");
+        Files.writeString(real, "\u007fELF util-linux setpriv from util-linux 2.40\0--reuid\0");
+        assertTrue(Privileges.isRealSetpriv(real));
+    }
+
+    @Test
+    void droppedChildWithRootHomeIsRedirectedToAgentCache(@TempDir Path dataDir) {
+        int otherUid = 999_999;
+        var env = new java.util.HashMap<String, String>();
+        env.put("HOME", "/root");
+        env.put("HDSL_DATA", dataDir.toString());
+
+        Privileges.prepareDroppedChildEnvironment(env, true, otherUid, dataDir,
+                dataDir.resolve("missing-passwd-home"), List.of());
+
+        assertEquals(dataDir.resolve("cache/agent-home").toString(), env.get("HOME"));
+        assertEquals(dataDir.resolve("cache/npm").toString(), env.get("npm_config_cache"));
+        assertEquals(dataDir.resolve("cache/npm").toString(), env.get("NPM_CONFIG_CACHE"));
+        assertEquals(dataDir.resolve("cache/agent-home/.cache").toString(), env.get("XDG_CACHE_HOME"));
+        assertEquals(dataDir.resolve("corepack").toString(), env.get("COREPACK_HOME"));
+        assertTrue(Files.isDirectory(dataDir.resolve("cache/agent-home/.cache")));
+        assertTrue(Files.isDirectory(dataDir.resolve("cache/npm")));
+        assertTrue(Files.isDirectory(dataDir.resolve("corepack")));
+    }
+
+    @Test
+    void droppedChildKeepsAnAgentWritableInstanceHome(@TempDir Path dataDir) throws Exception {
+        Path instanceHome = Files.createDirectories(dataDir.resolve("instance-home"));
+        Files.setPosixFilePermissions(instanceHome,
+                java.nio.file.attribute.PosixFilePermissions.fromString("rwxrwxrwx"));
+        var env = new java.util.HashMap<String, String>();
+        env.put("HOME", instanceHome.toString());
+
+        Privileges.prepareDroppedChildEnvironment(env, true, 999_999, dataDir, null, List.of());
+
+        assertEquals(instanceHome.toString(), env.get("HOME"),
+                "an instance home the agent can write must not be replaced");
+        assertNull(env.get("npm_config_cache"),
+                "a valid HOME needs no npm cache override unless one was set to an unwritable path");
+    }
+
+    @Test
+    void noDropLeavesEnvironmentUntouched(@TempDir Path dataDir) {
+        var env = new java.util.HashMap<String, String>();
+        env.put("HOME", "/root");
+        Privileges.prepareDroppedChildEnvironment(env, false, 999_999, dataDir, null, List.of());
+        assertEquals(java.util.Map.of("HOME", "/root"), env);
+    }
+
+    @Test
+    void droppedChildWithRootHomeGetsAgentXdgDirsStoreAndTmp(@TempDir Path dataDir) {
+        int otherUid = 999_999;
+        var env = new java.util.HashMap<String, String>();
+        env.put("HOME", "/root");
+        env.put("TMPDIR", "/root/tmp");
+        env.put("PIP_CACHE_DIR", "/root/.cache/pip");
+        env.put("UV_CACHE_DIR", "/root/.cache/uv");
+
+        Privileges.prepareDroppedChildEnvironment(env, true, otherUid, dataDir,
+                dataDir.resolve("missing-passwd-home"), List.of());
+
+        Path agentHome = dataDir.resolve("cache/agent-home");
+        assertEquals(agentHome.toString(), env.get("HOME"));
+        assertEquals(dataDir.resolve("config").toString(), env.get("XDG_CONFIG_HOME"),
+                "pnpm's config.yaml must live where PnpmConfigFile writes it, not /root/.config");
+        assertEquals(agentHome.resolve(".local/share").toString(), env.get("XDG_DATA_HOME"));
+        assertEquals(agentHome.resolve(".local/state").toString(), env.get("XDG_STATE_HOME"));
+        assertEquals(dataDir.resolve("pnpm-store").toString(), env.get("PNPM_STORE_DIR"));
+        assertEquals(dataDir.resolve("cache/tmp").toString(), env.get("TMPDIR"));
+        assertEquals(dataDir.resolve("cache/pip").toString(), env.get("PIP_CACHE_DIR"));
+        assertEquals(dataDir.resolve("cache/uv").toString(), env.get("UV_CACHE_DIR"));
+        assertTrue(Files.isDirectory(dataDir.resolve("config")));
+        assertTrue(Files.isDirectory(dataDir.resolve("pnpm-store")));
+        assertTrue(Files.isDirectory(agentHome.resolve(".local/share")));
+    }
+
+    @Test
+    void droppedChildKeepsWritableOverridesAndRedirectsRootOnes(@TempDir Path dataDir) throws Exception {
+        int otherUid = 999_999;
+        Path instanceHome = Files.createDirectories(dataDir.resolve("instance-home"));
+        Files.setPosixFilePermissions(instanceHome,
+                java.nio.file.attribute.PosixFilePermissions.fromString("rwxrwxrwx"));
+        Path customConfig = Files.createDirectories(dataDir.resolve("custom-config"));
+        Files.setPosixFilePermissions(customConfig,
+                java.nio.file.attribute.PosixFilePermissions.fromString("rwxrwxrwx"));
+        var env = new java.util.HashMap<String, String>();
+        env.put("HOME", instanceHome.toString());
+        env.put("XDG_CONFIG_HOME", customConfig.toString());
+        env.put("XDG_DATA_HOME", "/root/.local/share");
+        env.put("TMPDIR", "/tmp");
+
+        Privileges.prepareDroppedChildEnvironment(env, true, otherUid, dataDir, null, List.of());
+
+        assertEquals(customConfig.toString(), env.get("XDG_CONFIG_HOME"),
+                "an operator's writable XDG_CONFIG_HOME is left alone");
+        assertEquals(instanceHome.resolve(".local/share").toString(), env.get("XDG_DATA_HOME"),
+                "a /root XDG_DATA_HOME is moved under the instance home");
+        assertEquals("/tmp", env.get("TMPDIR"), "a writable system temp dir is kept");
+        assertEquals(instanceHome.resolve(".config").toString(),
+                Privileges.effectiveAgentHome(env, otherUid, dataDir, null).resolve(".config").toString());
+    }
+
+    @Test
+    void effectiveAgentHomePrefersWritableHomeThenPasswdHomeThenDataCache(@TempDir Path dataDir)
+            throws Exception {
+        int otherUid = 999_999;
+        Path fallback = dataDir.resolve("cache/agent-home");
+        assertEquals(fallback, Privileges.effectiveAgentHome(
+                java.util.Map.of("HOME", "/root"), otherUid, dataDir, dataDir.resolve("absent")));
+
+        Path passwdHome = Files.createDirectories(dataDir.resolve("home/hdsl"));
+        Files.setPosixFilePermissions(passwdHome,
+                java.nio.file.attribute.PosixFilePermissions.fromString("rwxrwxrwx"));
+        assertEquals(passwdHome, Privileges.effectiveAgentHome(
+                java.util.Map.of("HOME", "/root"), otherUid, dataDir, passwdHome));
+
+        Path explicit = Files.createDirectories(dataDir.resolve("explicit"));
+        Files.setPosixFilePermissions(explicit,
+                java.nio.file.attribute.PosixFilePermissions.fromString("rwxrwxrwx"));
+        assertEquals(explicit, Privileges.effectiveAgentHome(
+                java.util.Map.of("HOME", explicit.toString()), otherUid, dataDir, passwdHome));
+    }
+
+    @Test
+    void writabilityIsJudgedFromModeBitsNotRootPrivilege(@TempDir Path dir) throws Exception {
+        int self = (Integer) Files.getAttribute(dir, "unix:uid");
+        Path privateDir = Files.createDirectory(dir.resolve("private"));
+        Files.setPosixFilePermissions(privateDir,
+                java.nio.file.attribute.PosixFilePermissions.fromString("rwx------"));
+        assertTrue(Privileges.isWritableBy(privateDir.toString(), self, List.of()));
+        assertFalse(Privileges.isWritableBy(privateDir.toString(), 999_999, List.of()),
+                "0700 owned by somebody else is not writable even when the panel runs as root");
+        assertFalse(Privileges.isWritableBy(dir.resolve("private/child").toString(), 999_999, List.of()),
+                "a missing child inherits its nearest existing ancestor's mode");
+    }
+
+    /// Two layers that both drop (e.g. the rescue terminal built with asAgent
+    /// and then PosixPty.spawn wrapping every PTY command) must not produce
+    /// `setpriv … setpriv …`: the second runs as uid 1000 and its setgroups
+    /// dies with "Operation not permitted". asAgent is idempotent.
+    @Test
+    void asAgentIsIdempotentSoLayersDoNotDoubleDrop() {
+        List<String> command = List.of("/usr/bin/java", "-version");
+        List<String> once = Privileges.wrap(command, true, List.of(105), "/usr/bin/setpriv");
+        assertTrue(once.size() > command.size());
+
+        assertEquals(once, Privileges.wrap(once, true, List.of(105), "/usr/bin/setpriv"),
+                "an argv that already starts with the resolved setpriv is left alone");
+        // Same shape spelled with a bare name / another path: recognised too.
+        List<String> bare = List.of("setpriv", "--reuid=1000", "--regid=1000", "--clear-groups",
+                "--", "/bin/id");
+        assertEquals(bare, Privileges.wrap(bare, true, List.of(105), "/usr/bin/setpriv"));
+        List<String> elsewhere = List.of("/opt/closure/bin/setpriv", "--reuid=1000", "--", "/bin/id");
+        assertEquals(elsewhere, Privileges.wrap(elsewhere, true, List.of(), "/usr/bin/setpriv"));
+    }
+
+    @Test
+    void asAgentStillWrapsOrdinaryCommandsAndBusyboxSetprivIsNotMistakenForADrop() {
+        List<String> command = List.of("/bin/sh", "-c", "id");
+        assertEquals(command, Privileges.wrap(command, true, List.of(), null),
+                "no usable setpriv: command runs undropped");
+
+        // A busybox `setpriv` (or any prefix without --reuid before --) is not a drop.
+        List<String> busybox = List.of("setpriv", "-d", "--", "/bin/id");
+        assertFalse(Privileges.alreadyWrapped(busybox, "/usr/bin/setpriv"));
+        List<String> afterSeparator = List.of("setpriv", "--", "--reuid=1000", "/bin/id");
+        assertFalse(Privileges.alreadyWrapped(afterSeparator, "/usr/bin/setpriv"),
+                "--reuid after `--` is a command argument, not our prefix");
+    }
+
+    @Test
+    void identityTextNamesTheAgentUserAndGroups() {
+        assertEquals("hdsl", Privileges.groupNameForGid("root:x:0:\nhdsl:x:1000:\nrender:x:105:hdsl\n", 1000));
+        assertEquals("render", Privileges.groupNameForGid("root:x:0:\nhdsl:x:1000:\nrender:x:105:hdsl\n", 105));
+        assertNull(Privileges.groupNameForGid("hdsl:x:1000:\n", 999));
+        assertNull(Privileges.groupNameForGid(null, 1000));
+
+        assertTrue(Privileges.agentIdentityText().startsWith("uid " + Privileges.AGENT_UID),
+                Privileges.agentIdentityText());
+        assertTrue(Privileges.agentIdentityText().contains("gid " + Privileges.AGENT_UID),
+                Privileges.agentIdentityText());
+        assertTrue(Privileges.panelIdentityText().startsWith("uid "),
+                Privileges.panelIdentityText());
+    }
+
+    @Test
+    void aProbeBuilderDropsAndPreparesTheChildEnvironment(@TempDir Path dataDir) {
+        // The builder itself wraps only when the host can drop; either way the
+        // command must survive intact at the end of the argv.
+        ProcessBuilder builder = Privileges.agentProcessBuilder(
+                List.of("/bin/sh", "-c", "echo probe"));
+        List<String> argv = builder.command();
+        assertTrue(argv.size() >= 3);
+        assertEquals("/bin/sh", argv.get(argv.size() - 3));
+        assertEquals("-c", argv.get(argv.size() - 2));
+        assertEquals("echo probe", argv.get(argv.size() - 1));
     }
 }

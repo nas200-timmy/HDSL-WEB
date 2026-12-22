@@ -391,7 +391,7 @@ public final class ChatApiServlet extends HttpServlet {
             if (account == null || account.isBlank()) {
                 throw new ChatException(400, "account_required", "account is required");
             }
-            Json.write(response, chat.models(account));
+            Json.write(response, chat.models(account, request.getParameter("model")));
             return;
         }
 
@@ -445,6 +445,58 @@ public final class ChatApiServlet extends HttpServlet {
                     return;
                 }
                 Json.write(response, chat.visionTest(account, model));
+                return;
+            }
+            if ("/reasoning-test".equals(action) && "POST".equals(method)) {
+                // Agent 持 chat-probe scope 时可直接探测（AuthFilter 已校验 scope）：
+                // 该接口只发测试请求并写能力库，不回显 API key，不需要人工开发者密码提权。
+                if (!AuthFilter.isAgent(request) && !requireElevation(request, response)) {
+                    return;
+                }
+                JsonObject body = readBody(request, response);
+                String model = body == null ? null : nullable(body, "model");
+                if (model == null || model.isBlank()) {
+                    Json.error(response, HttpServletResponse.SC_BAD_REQUEST, "model is required");
+                    return;
+                }
+                Json.write(response, chat.reasoningTest(account, model));
+                return;
+            }
+            if ("/reasoning-batch".equals(action)) {
+                if ("GET".equals(method)) {
+                    JsonObject state = chat.reasoningBatch(account);
+                    if (state == null) {
+                        Json.error(response, HttpServletResponse.SC_NOT_FOUND, "no batch for this account");
+                        return;
+                    }
+                    Json.write(response, state);
+                    return;
+                }
+                if ("POST".equals(method)) {
+                    if (!requireElevation(request, response)) {
+                        return;
+                    }
+                    JsonObject body = readBody(request, response);
+                    List<String> models = null;
+                    if (body != null && body.has("models") && body.get("models").isJsonArray()) {
+                        models = new ArrayList<>();
+                        for (JsonElement el : body.getAsJsonArray("models")) {
+                            if (el.isJsonPrimitive()) {
+                                models.add(el.getAsString());
+                            }
+                        }
+                    }
+                    Json.write(response, chat.startReasoningBatch(account, models));
+                    return;
+                }
+                if ("DELETE".equals(method)) {
+                    if (!requireElevation(request, response)) {
+                        return;
+                    }
+                    Json.write(response, chat.cancelReasoningBatch(account));
+                    return;
+                }
+                method(response, "GET, POST, DELETE");
                 return;
             }
             if ("/models/refresh".equals(action) && "POST".equals(method)) {

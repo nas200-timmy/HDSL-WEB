@@ -46,4 +46,36 @@ class ProviderKeysTest {
         // 按 id（尾号）覆盖：能拿到 key 说明行还在，且不抛异常。
         assertNotNull(keys.resolve("bailian"));
     }
+
+    @Test
+    void remoteKeyWinsOverTheLocalTable() throws Exception {
+        keys.add("minimax-image", "local-key-1111", null, null);
+        keys.setRemote(provider -> "minimax-image".equals(provider)
+                ? new ProviderKeys.Resolved("panel-key-2222", "https://api.minimax.cn")
+                : null);
+        ProviderKeys.Resolved resolved = keys.resolve("minimax-image");
+        assertNotNull(resolved);
+        assertEquals("panel-key-2222", resolved.apiKey());
+        assertEquals("https://api.minimax.cn", resolved.baseUrl());
+    }
+
+    @Test
+    void missingRemoteKeyFallsBackToTheLocalTable() throws Exception {
+        keys.add("fal", "local-key-3333", "https://fal.run", null);
+        keys.setRemote(provider -> null);
+        ProviderKeys.Resolved resolved = keys.resolve("fal");
+        assertNotNull(resolved);
+        assertEquals("local-key-3333", resolved.apiKey());
+    }
+
+    @Test
+    void exportAllDecryptsWhatTheMigrationPushes() throws Exception {
+        keys.add("qianwen", "sk-export-9876", "https://token-plan.cn-beijing.maas.aliyuncs.com",
+                "面板账户");
+        var stored = keys.exportAll();
+        assertEquals(1, stored.size());
+        assertEquals("qianwen", stored.get(0).provider());
+        assertEquals("sk-export-9876", stored.get(0).apiKey());
+        assertEquals("面板账户", stored.get(0).label());
+    }
 }

@@ -72,6 +72,16 @@ public final class WorkspaceDirectory {
         return home.resolve(FOLDER_NAME).toAbsolutePath().normalize();
     }
 
+    /// The default workspace for this process: under the agent's effective home
+    /// rather than the panel's `/root` when children are dropped in a bare root
+    /// container, and under `HOME` otherwise.
+    public static Path resolveDefault(Map<String, String> env) {
+        Path home = org.jackhuang.hmcl.util.platform.Privileges.dropsChildren()
+                ? org.jackhuang.hmcl.util.platform.Privileges.effectiveAgentHome()
+                : org.jackhuang.hmcl.util.platform.UserHome.directory(env);
+        return resolve(env, home);
+    }
+
     /// Resolves the workspace, creates it, and makes it the launcher's selected
     /// directory — so an instance created through the panel opens on it. Never
     /// throws: a deployment whose workspace cannot be made usable keeps the
@@ -83,9 +93,15 @@ public final class WorkspaceDirectory {
     /// @return the registered directory, or null when the workspace could not
     ///         be made usable
     public static @Nullable GameDirectory install(Map<String, String> env, Path home, Logger logger) {
-        Path workspace = resolve(env, home);
+        boolean drop = org.jackhuang.hmcl.util.platform.Privileges.dropsChildren();
+        Path workspace = drop ? resolveDefault(env) : resolve(env, home);
         try {
-            Files.createDirectories(workspace);
+            if (drop) {
+                org.jackhuang.hmcl.util.platform.Privileges.prepareAgentDirectory(
+                        workspace, org.jackhuang.hmcl.util.platform.Privileges.AGENT_SHARED_DIRECTORY);
+            } else {
+                Files.createDirectories(workspace);
+            }
             if (!Files.isDirectory(workspace)) {
                 logger.warning("The workspace " + workspace + " is not a directory;"
                         + " instances will open on the launcher's own folder instead");

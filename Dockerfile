@@ -3,10 +3,11 @@
 # No `# syntax=` directive on purpose: this Dockerfile uses no frontend-specific
 # feature, so it builds with the built-in frontend and needs no extra pull.
 
-# Three stages, each with one job:
+# Four stages, each with one job:
 #
 #   web      node:22-bookworm-slim   builds the React panel SPA into /web/dist
-#   build    eclipse-temurin:21-jdk  embeds that dist and produces the shadow jar
+#   piweb    node:22-bookworm-slim   builds the pi-desktop Agent Host bundle
+#   build    eclipse-temurin:21-jdk  embeds both and produces the shadow jar
 #   runtime  debian:trixie-slim      full Debian + OpenJDK 21 (JDK) + Node 22 +
 #                                    pnpm + a build toolchain (go / rust / gcc /
 #                                    python), running as the unprivileged `hdsl`
@@ -72,6 +73,27 @@ RUN test -f /web/dist/assets-img/wallpapers/2021-08-26.jpg
 
 
 # =============================================================================
+# Stage 1b — piweb: the pi-desktop Agent Host (brands/pi-web)
+# =============================================================================
+# build 阶段的 JDK 镜像没有 Node；而 build.gradle.kts 的 checkPiWebHost 要求
+# brands/pi-web/out/host/manifest.json 已经存在。这里用同一个 Node 底座先出好
+# Host bundle 与 manifest（npm run build = tsup + write-manifest.mjs）。
+FROM --platform=$BUILDPLATFORM ${HDSL_WEB_BASE} AS piweb
+
+ARG NPM_REGISTRY=https://registry.npmjs.org/
+
+WORKDIR /pi-web
+
+COPY brands/pi-web/package.json brands/pi-web/package-lock.json ./
+RUN --mount=type=cache,target=/root/.npm \
+    npm ci --no-audit --no-fund --registry="${NPM_REGISTRY}"
+
+COPY brands/pi-web/ ./
+RUN npm run build
+RUN test -f /pi-web/out/host/manifest.json && test -f /pi-web/out/host/pi-host.mjs
+
+
+# =============================================================================
 # Stage 2 — build: the single executable jar
 # =============================================================================
 # A JDK, not a JRE: the Gradle wrapper compiles gradle/wrapper/GradleWrapperNeo.java
@@ -89,6 +111,12 @@ COPY gradlew ./
 COPY gradle ./gradle
 COPY settings.gradle.kts build.gradle.kts ./
 COPY src ./src
+# The built-in last-resort agent (Rescue) is a pure-Java subproject declared in
+# settings.gradle.kts (`include("rescue")`) and merged into the same shadowJar
+# via `implementation(project(":rescue"))`. Without this COPY the container
+# build fails at configuration time because the `rescue` project has no build
+# file or sources.
+COPY rescue ./rescue
 # The first-party terminals ship as npm tarballs packed from `plugins/` by the
 # `packageFirstPartyPlugins` task that shadowJar depends on. Without this COPY
 # the task has no input, the index comes out empty and the jar quietly has no
@@ -112,6 +140,11 @@ RUN chmod +x ./gradlew
 # exists; this image has neither, so `buildWeb` is skipped and `syncWebDist`
 # packs exactly the dist copied here into src/main/resources/web -> the jar.
 COPY --from=web /web/dist ./web/dist
+
+# piweb 阶段产出的 Host bundle 与许可证；没有 npm 的 build 阶段由
+# stagePiWebRuntime 原样收进 jar 的 /pi-web/host/。
+COPY --from=piweb /pi-web/out/host ./brands/pi-web/out/host
+COPY brands/pi-web/LICENSE brands/pi-web/NOTICE brands/pi-web/THIRD_PARTY_NOTICES.md ./brands/pi-web/
 
 # repo1.maven.org measures ~18 KB/s on a China network while the Aliyun mirror
 # is ~1 MB/s (60x). The init script prepends the mirror to the repositories the
@@ -138,13 +171,18 @@ RUN --mount=type=cache,target=/root/.gradle \
 # 兜底断言：第一方终端必须以 tarball 形式真的进了 jar。索引为空时面板会「假装」
 # 有插件，用户点开才失败——那比构建失败糟糕得多，所以这里当场失败。
 RUN test "$(jar tf "$(ls /src/build/libs/hdsl-web-*.jar | head -1)" | grep -c '^first-party-plugins/.*\.tgz$')" -ge 1
+# 同理：Pi 新版前端的 Host 必须在 jar 里，缺了部署后 /pi/<id> 会连不上 Agent Host。
+RUN jar tf "$(ls /src/build/libs/hdsl-web-*.jar | head -1)" | grep -q '^pi-web/host/manifest.json$'
+RUN jar tf "$(ls /src/build/libs/hdsl-web-*.jar | head -1)" | grep -q '^pi-web/host/pi-host.mjs$'
 
 
 # =============================================================================
 # Stage 3 — runtime: JDK + Node 22 + pnpm, on Debian by default
 # =============================================================================
 # Debian 13 (trixie) carries openjdk-21-jre-headless as a first-class package
-# (21.0.11+10-1~deb13u2), so no backports are involved.
+# (21.0.13.1+2-1~deb13u1 as of the 2026-11 CSPU), so no backports are involved —
+# and that build carries the CVE-2026-114938 (Java4Shell) fix, which is why the
+# entrypoint's guard is now version-gated instead of unconditional.
 #
 # The base is a build argument because the same jar was measured on Fedora 44
 # (JDK 25) and openSUSE Tumbleweed (JDK 21) with identical behaviour — see
@@ -620,15 +658,42 @@ RUN printf '%s\n' \
       '  export COREPACK_NPM_REGISTRY' \
       'fi' \
       '' \
-      '# CVE-2026-114938 (Java4Shell): until the runtime JDK carries the fix,' \
-      '# keep HotSpot off the AVX-512 VBMI Base64 intrinsic on hosts that' \
-      '# expose it. -XX:UseAVX=2 is x86-only; the guard is skipped elsewhere' \
-      '# and can be disabled with HDSL_JAVA4SHELL_GUARD=0 after a JDK upgrade.' \
+      '# CVE-2026-114938 (Java4Shell): HotSpot can be driven out of bounds through' \
+      '# its AVX-512 VBMI Base64 decoder. Two conditions meet to make a host' \
+      '# vulnerable — an x86-64 CPU that exposes avx512_vbmi, and a JDK from before' \
+      '# the November 2026 fix (17.0.22+ / 21.0.13.1+ / 25.0.6+ / 27.0.2+). This' \
+      '# image ships a fixed runtime, but the runtime base is selectable (Fedora,' \
+      '# openSUSE), so the guard stays as a fallback for a base that is behind.' \
+      '# It disables just the Base64 intrinsic, not AVX-512 codegen as a whole:' \
+      '# -XX:UseAVX=2 cost every other hot loop its widest instructions.' \
+      '# HDSL_JAVA4SHELL_GUARD=0 turns it off for good.' \
+      'version_at_least() {' \
+      '  [ "$1" = "$2" ] && return 0' \
+      '  [ "$(printf "%s\n%s\n" "$1" "$2" | sort -V | head -n 1)" = "$2" ]' \
+      '}' \
       'if [ "${HDSL_JAVA4SHELL_GUARD:-1}" != "0" ] && [ "$(uname -m)" = "x86_64" ] && grep -qw avx512_vbmi /proc/cpuinfo 2>/dev/null; then' \
-      '  case " ${JAVA_OPTS:-} " in' \
-      '    *" -XX:UseAVX=0 "*|*" -XX:UseAVX=1 "*|*" -XX:UseAVX=2 "*) ;;' \
-      '    *) JAVA_OPTS="${JAVA_OPTS:-} -XX:UseAVX=2" ;;' \
+      '  jdk_version="$(java -version 2>&1 | sed -n "1s/.*version \"\([^\"]*\)\".*/\1/p")"' \
+      '  guarded=1' \
+      '  case "$jdk_version" in' \
+      '    # 17.0.0-17.0.5 are older than the vulnerable intrinsic, so this threshold' \
+      '    # guards a few builds it need not; the cost is one intrinsic on a 2018 JDK,' \
+      '    # and the alternative is a per-patch table that rots.' \
+      '    17.*) version_at_least "$jdk_version" 17.0.22 && guarded=0 ;;' \
+      '    21.*) version_at_least "$jdk_version" 21.0.13.1 && guarded=0 ;;' \
+      '    25.*) version_at_least "$jdk_version" 25.0.6 && guarded=0 ;;' \
+      '    27.*) version_at_least "$jdk_version" 27.0.2 && guarded=0 ;;' \
+      '    # Every other line is outside the affected range (8 standard, 11, 22-24, 26).' \
+      '    # An unreadable version keeps the guard: the flag costs one intrinsic, a' \
+      '    # missed mitigation costs the process.' \
+      '    "") ;;' \
+      '    *) guarded=0 ;;' \
       '  esac' \
+      '  if [ "$guarded" = "1" ]; then' \
+      '    case " ${JAVA_OPTS:-} " in' \
+      '      *" -XX:+UseBASE64Intrinsics "*|*" -XX:-UseBASE64Intrinsics "*) ;;' \
+      '      *) JAVA_OPTS="${JAVA_OPTS:-} -XX:-UseBASE64Intrinsics" ;;' \
+      '    esac' \
+      '  fi' \
       'fi' \
       '# Word splitting is the point: JAVA_OPTS is a list of JVM options.' \
       'exec java ${JAVA_OPTS:-} "$@"' \

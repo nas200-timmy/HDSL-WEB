@@ -54,7 +54,8 @@ ComfyUI；Studio 只把它的 loopback 地址接成供应商（§4.6），重活
 |---|---|---|
 | 身份 | 登录、会话、开发者守卫（`scope=all` 时连读都要提权） | 不再有自己的登录页；managed 下只认 loopback + 启动令牌 |
 | 语言模型账户 | **单一事实来源**：账户列表、key、base_url、默认模型 | 启动时继承面板账户（内存态，不落盘），用它们编排 |
-| 媒体供应商 key | 不参与 | **自己管**：图片/视频/音频供应商的 key、base_url、模型目录 |
+| 媒体供应商 key | **单一事实来源**：图片/视频供应商目录、key 池、base_url
+（`/api/media/*`） | 启动时继承；只保留调用实现与 standalone 本地回退 |
 | TLS | 面板终止 TLS（ACME / 上传证书） | managed 下不关心 TLS；独立后端调试时可自签 |
 | 端口与入口 | 分配端口、反代 `/i/<id>/api/*`、给出打开地址 `/studio/<id>` | 只听 `127.0.0.1:<port>` |
 | 实例生命周期 | 安装、启动、停止、升级、日志 | 进程内优雅退出（SIGTERM：取消队列、落盘、关库） |
@@ -278,8 +279,17 @@ public interface JobHandle {
 ```
 
 已接入：`placeholder`（无 key 演示）、`siliconflow`（Kolors/FLUX）、`fal`
-（kling T2V/I2V、flux）、`qianwen`（万相视频，原生 HTTP）、`bailian`（DashScope 原生异步）、
-`comfyui`（面板里跑的节点工作台）。
+（kling T2V/I2V、flux）、`qianwen`（千问订阅媒体）、`qianwen-paid`（千问按量媒体）、
+`wan`（万相 `wan-sk.` 独立 AccessKey）、`bailian`（DashScope 图片）、
+`minimax-image` / `minimax`、`comfyui`（面板里跑的节点工作台）。
+
+> **按来源管理**：设置 → 模型服务按「厂商 → 独立来源」展开，语言账户（订阅 / 按量）
+> 与每个媒体供应商各自独立。媒体源可保存独立 key，或通过
+> `PUT /api/media/providers/{id}/binding`（持久化在 `mediaProviderBindings`）显式绑定
+> 一个面板账户；未绑定时按厂商前缀取第一个匹配账户（确定性，不再后写覆盖）。
+> `wan-sk.` 开头的万相 AccessKey 只流向 `wan`，不会误继承给百炼/千问；MiniMax 视频
+> 只从非 Coding Plan 账户继承。模型列表提供「全部 / 大语言模型 / 生图·视频」主切换
+> 及「语言 / 图片 / 视频 / 语音」细分筛选。素材网格缩略图固定 1:1 裁剪（长截图不撑高行）。
 
 > `qianwen` 直接用千问 AI 平台 / Token Plan 的 API Key：
 > **视频**走 `POST /services/aigc/video-generation/video-synthesis`（`X-DashScope-Async: enable`）
@@ -296,8 +306,9 @@ public interface JobHandle {
 - 同 capability **多供应商路由**：主失败自动切次
 - 供应商健康：成功率 / 延迟 / 队列长度，后台定时探
 
-**媒体 key 由 Studio 自己管**（`provider_key`，AES-GCM 落盘，只回显尾号）。
-语言模型 key **不在这里**——见 §0.3。
+**媒体 key 由面板统一持有**（`launcher-settings.json` 的 `mediaProviderKeys`，
+只回显尾号；设置页 `/api/media/*` 增删）。Studio 在 managed 模式下通过启动交接
+拿到 key，`provider_key` 只在 standalone / 老面板时作为本地回退与迁移来源——见 §0.3。
 
 ### 4.2 语言模型
 
@@ -312,7 +323,9 @@ public interface JobHandle {
    **写进子进程的 stdin 后立即关闭**（`HDSL_STUDIO_HANDOFF=1`）；
 2. Studio 启动时读一次 stdin，把账户注册成 `panel:<id>` 的内存 profile，
    `LlmService` 优先解析它们；**不走网络、不落盘、不进环境变量、不进日志**；
-3. 媒体供应商 key 也从这段 JSON 播种（Token Plan → 视频，百炼 → 图片）；
+3. 媒体供应商 key 也在这段 JSON 的 `mediaProviders` 里下发（面板按服务组解析：
+   Token Plan → 视频，百炼 → 图片，MiniMax 同一 key 接图片与视频）；Studio
+   生成时先问面板，面板没有该供应商才回退本地 `provider_key`；
 4. 只有老面板（没有交接）才回退到 loopback 请求
    `/internal/studio/accounts`；该兜底用 `HttpsURLConnection` 并只对这一次请求
    关闭主机名校验（面板证书签给域名，而连接地址是 127.0.0.1）。
@@ -321,8 +334,12 @@ public interface JobHandle {
 > 账户；这与"把 key 交给 Studio 进程"是同一级别的信任。单用户自托管接受这一点；
 > 多租户部署应改为面板侧代理 LLM 请求，key 不出面板。
 
-聊天路径与生成路径共用同一份 `reasoning_effort`、模型能力标签（`vision` /
-`reasoning` / `tool_call`，来自 models.dev）。
+聊天路径与生成路径共用同一份模型思考配置（`reasoning_effort` / 厂商方言与能力标签
+`vision` / `reasoning` / `tool_call`，Anthropic 协议按 `ReasoningParams` 转 `thinking` 参数，
+限流 429 按 `Retry-After` 退避，HTTP 错误原样呈现不被吞成「没回复」）。能力来自面板交接；当 `source=unknown` 时，Studio
+不会默认「没有视觉」，而是在使用该模型前调用 `/internal/studio/vision-probe`，
+复用聊天里的「发图读数字」探针实测一次。面板已经给出 true/false（包括聊天里测过的
+`source=probe`）时直接采用，不重复花钱。
 
 Anthropic 适配只在 `LlmService` 边界转换：AgentLoop 内部始终是 OpenAI 的工具形状，
 发请求时转成 `tool_use` / `tool_result`，流式响应里的 `content_block_delta` /
@@ -356,9 +373,30 @@ Anthropic 适配只在 `LlmService` 边界转换：AgentLoop 内部始终是 Ope
 | `style_create` | 创建风格档案：positive/negative 片段 + 可选参考图 + 默认尺寸/档位 | 否 |
 | `character_create` | 创建角色卡：素材图作 subject 参考（可选，无图也可先建文字卡） | 否 |
 | `asset_search` / `asset_view` | 检索；看图（有视觉能力时附缩略图，否则声明看不到） | 否 |
-| `shell_exec` | 在实例 workspace 执行命令（默认关闭；off / 首词白名单 / 全部放行） | 否 |
+| `shell_exec` | 在实例 workspace 执行命令（默认关闭；off / 首词白名单 / 全部放行；离开 workspace 默认要授权） | 否 |
 | MCP 外部工具 | 联网搜索、读文件…… | 视工具声明 |
 | `comfyui_workflow`（§4.6） | 查 ComfyUI 节点/模型，提交 API/UI 工作流并轮询产物 | 否（本地） |
+
+#### 工作区沙箱
+
+`shell_exec` 默认受工作区边界约束（设置 → Agent 权限 → 工作区沙箱）：
+
+- `workspace`（默认）：命令在工作目录内直接执行；出现绝对路径、`..` 穿越、
+  `~其他用户`、`--flag=/abs`、引号里动态代码的绝对路径时，执行前弹授权。
+  `/dev/null`、`/dev/stdout`、`/dev/stderr` 这类无害设备不拦。
+- `all`（完全权限，不再管理）：不再检查工作区边界，但 shell 模式、白名单和
+  命令审批仍然生效。
+
+授权卡对越界命令给两种放行：**仅本次允许**，或 **全部允许**（把
+`agent.shell.sandbox` 持久化成 `all`，以后不再管理）。拒绝理由会作为工具结果
+回给模型。
+
+这是**策略边界**而不是内核级隔离：拼接出来的路径仍可能绕过，真正不可信的环境
+应把 workspace 放在权限受限的账号/容器里。
+
+**输出与超时**：结果只回传前 **20,000** 字节（超出时 `truncated=true`），但读取线程持续排空管道到
+EOF——若在 20 KB 处提前关流，正常的大输出命令（如目录项很多的 `ls`）会被管道写死成 `SIGPIPE`
+（exit 141）并被误报失败。超时触发时连同命令的子进程树一起强杀。
 
 **内置风格预设**（`builtin=true`，随 v10 迁移播种；可停用、可改内容，不可删除）：
 「二次元设定板」（三视图 + 8 表情 + 4 服装 + 7 道具的横版设定板，1:1 像素、
@@ -473,7 +511,7 @@ character(id, project_id, name, description,
 prompt_template(id, scene, name, body, builtin, created_at)
 
 provider_key(id, provider, label, key_enc, key_tail, base_url,
-             priority, balance_cache, status, created_at)   -- 媒体 key（§4.1）
+             priority, balance_cache, status, created_at)   -- 本地回退/迁移（§4.1）
 llm_key / llm_service(...)                     -- 过渡期：§4.2 目标后只剩 base_url+model
 usage(id, owner_id, provider, model, kind, units, unit_price, amount, created_at)
 audit(id, owner_id, action, subject, detail_json, ip, created_at)
@@ -531,7 +569,7 @@ Studio 的接口都挂在实例挂载点下（面板反代）：
 | `GET/POST` | `prompts` | 模板库 |
 | `GET` | `export` | zip：命名模板 + 标识选项 |
 | `GET` | `providers`、`POST providers/{id}/test` | 供应商、模型、价格、连通性 |
-| `GET/POST` | `providers/{id}/keys` | 媒体密钥池（只回尾号） |
+| `GET/POST` | `providers/{id}/keys` | 本地回退密钥池（managed 用面板 `/api/media/*`） |
 | `GET` | `llm/services` | 语言模型服务（内置 + 自定义） |
 | `POST` | `llm/services/models` | 拉取/读缓存模型列表 |
 | `GET` | `llm/models/caps?service=` | 能力标签（models.dev） |
@@ -546,6 +584,7 @@ Studio 的接口都挂在实例挂载点下（面板反代）：
 |---|---|---|
 | `GET` | `/api/studio/accounts` | 面板账户列表（只回尾号） |
 | `POST` | `/internal/studio/search` | 只给 Studio 进程：带启动令牌代搜（沿用聊天设置的 provider/key） |
+| `POST` | `/internal/studio/vision-probe` | 只给 Studio 进程：复用聊天识图探针实测模型的读图能力，确定结果写进能力库 |
 
 错误码必须分类，前端据此决定是否重试：
 
@@ -561,15 +600,19 @@ invalid_params | insufficient_balance | content_policy | internal
 ## 7. 状态机
 
 ```
-                    ┌── approve ──► QUEUED ─┬─► RUNNING ─┬─► DONE
-AWAITING_APPROVAL ──┤                       │            ├─► FAILED ──► (retryable?) ──► QUEUED
-                    └── reject ──► REJECTED │            └─► BLOCKED（审核拒绝，不可重试）
-                                            └─► cancelled ◄── cancel
+                    ┌── approve ──► QUEUED ──► RUNNING ──► DONE（终态）
+AWAITING_APPROVAL ──┤                  │           ├─► FAILED / BLOCKED（终态）
+                    └── reject ──► REJECTED          └─► 可重试供应商错：退避后重入 QUEUED（仅非终态）
+
+QUEUED / RUNNING ── cancel ──► CANCELLED（终态）
 ```
 
 - `AWAITING_APPROVAL` 只产生于 agent/自动流；人工快速生成直接 `QUEUED`
 - 重启后 `RUNNING` 转 `UNKNOWN`，对账向供应商查询真实状态（**不可直接判失败**）
 - `queue_position` 来自供应商，拿不到给 `null`，不瞎算
+- **终态不可逆**：`DONE` / `FAILED` / `BLOCKED` / `CANCELLED` / `REJECTED` 一旦写入，worker 的完成/重试/错误
+  分支与迟到的 webhook 回调都不会把它覆盖或复活回 `QUEUED`（SQL 非终态条件更新，先落终态者胜）。
+  重试是在非终态的 `QUEUED`/`RUNNING` 内回队，不经过终态 `FAILED`。
 
 ---
 
@@ -578,7 +621,7 @@ AWAITING_APPROVAL ──┤                       │            ├─► FAILE
 | 类别 | 要求 | 不做会怎样 |
 |---|---|---|
 | 幂等 | `client_request_id` 唯一键 + webhook 去重表 | 重复出图、重复扣费 |
-| 重试 | 429/5xx 退避；审核拒绝与参数错**不重试** | 越重试越糟 |
+| 重试 | 429/5xx 退避；审核拒绝与参数错**不重试**；重试回队只允许从 `QUEUED`/`RUNNING` 原子转移 | 越重试越糟；终态绝不复活 |
 | 限额 | 每用户/供应商/key/每日预算；超限给可读原因 | 视频按秒计费，误点几十块 |
 | 审批 | agent 花钱过审批门，判断留 audit | agent 失控烧钱 |
 | 审核 | 输入 + 输出双端；上传素材同过输入审核 | 平台静默拒绝，用户不知道 |

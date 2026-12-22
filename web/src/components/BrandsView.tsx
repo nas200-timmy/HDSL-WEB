@@ -7,6 +7,8 @@ import { withBase } from "../base";
 import { isTuiBrand } from "../brandKind";
 import { AdminCredentialsDialog } from "../components/AdminCredentialsDialog";
 import { CollapsibleNote } from "../components/CollapsibleNote";
+import { RescueBrandPanel } from "../rescue/RescueBrandPanel";
+import { rescueApi, type RescueStatus } from "../rescue/rescueApi";
 import { ConfirmDialog, Dialog } from "../components/Dialog";
 import { BrandIcon } from "../components/BrandIcon";
 import { HermesEndpointBar } from "../components/HermesEndpointBar";
@@ -258,13 +260,16 @@ function sleep(ms: number): Promise<void> {
  * 默认折叠成一行摘要）→ 实例卡（吃掉剩余高度、卡内滚动）。
  * 实例状态一律只读 store.external（唯一状态源），本视图只负责触发 refreshExternal()。
  */
+/// 品牌页签的键：常规品牌，或开发者模式开启后追加的「应急 Agent」（面板原生单实例）。
+export type BrandViewKey = BrandKey | "rescue";
+
 export function BrandsView({
   brand,
   onSelect,
 }: {
-  brand: BrandKey;
+  brand: BrandViewKey;
   /** 换品牌：由调用方写进查询串（视图自己不碰路由） */
-  onSelect: (brand: BrandKey) => void;
+  onSelect: (brand: BrandViewKey) => void;
 }) {
   const s = useAppState();
   // 窄屏页签用短名（去掉「（实验）」）：五个品牌全带后缀时一行放不下，
@@ -273,9 +278,23 @@ export function BrandsView({
   const [capabilities, setCapabilities] = useState<
     Record<string, { installable: boolean; reason?: string }>
   >({});
+  const [rescueStatus, setRescueStatus] = useState<RescueStatus | null>(null);
 
   useEffect(() => {
     void refreshExternal();
+  }, []);
+
+  useEffect(() => {
+    let alive = true;
+    rescueApi
+      .status()
+      .then((st) => {
+        if (alive) setRescueStatus(st);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
   }, []);
 
   useEffect(() => {
@@ -297,7 +316,9 @@ export function BrandsView({
     };
   }, []);
 
-  const warning = I18N["dsh.brand.thirdparty.warning"].replace("%s", BRAND_TITLE[brand]);
+  const warning = brand === "rescue"
+    ? "应急 Agent · 面板最后手段，权限过大"
+    : I18N["dsh.brand.thirdparty.warning"].replace("%s", BRAND_TITLE[brand]);
 
   const renderBrandTab = (k: BrandKey) => {
     const count = s.external.filter((e) => e.brand === k).length;
@@ -332,11 +353,37 @@ export function BrandsView({
     );
   };
 
+  const renderRescueTab = () => {
+    if (!rescueStatus?.enabled) return null;
+    const active = brand === "rescue";
+    // 与常规品牌页签同一套结构、同一套选中态样式（不再单独上橙色）。
+    return (
+      <button
+        key="rescue"
+        className="tool-btn ripple-host"
+        title="面板最后手段，权限过大，不建议日常使用"
+        style={
+          active
+            ? { background: "var(--monet-secondary-container)", color: "var(--monet-on-secondary-container)" }
+            : undefined
+        }
+        onClick={() => onSelect("rescue")}
+      >
+        <RocketLaunchIcon size={mobile ? 14 : 16} />
+        {mobile ? "应急 Agent" : "应急 Agent"}
+        <span className="tag plain" style={{ marginLeft: mobile ? 2 : 4 }}>
+          1
+        </span>
+      </button>
+    );
+  };
+
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: mobile ? 6 : 8, flex: 1, minHeight: 0 }}>
       {/* 品牌页签行：带实例数（0 个就不显示标签），换页签只换下面这块内容 */}
       <div className="card toolbar-row brand-tabs" style={{ flexShrink: 0 }}>
         {BRAND_KEYS.map(renderBrandTab)}
+        {renderRescueTab()}
       </div>
 
       {/* key=品牌：换品牌即重挂载（表单、折叠态、进场动画都跟着重置） */}
@@ -348,11 +395,18 @@ export function BrandsView({
           gap: 8,
           flex: 1,
           minHeight: 0,
+          overflowY: "auto",
           animation: "slide-up-fade-in 400ms var(--ease)",
         }}
       >
         {/* 移动端长警示收成一行 + 详情展开（CollapsibleNote 内部分支），桌面端原样 */}
-        {brand === "studio" ? (
+        {brand === "rescue" ? (
+          <div className="hint warning" style={{ flexShrink: 0, display: "grid", gap: 4 }}>
+            <CollapsibleNote summary={<span>应急 Agent · 面板最后手段，不可以经常日常使用。权限过大，请确认你明白自己在做什么。</span>}>
+              <span>应急 Agent 是面板原生单实例（半独立），不是第三方工具，也不能新建或删除。它可以直接读写面板工作区、执行命令、修复实例与目录属主；面板进程与运行中的 jar 受硬保护不可杀，但你仍需对每一次批准与命令负责。</span>
+            </CollapsibleNote>
+          </div>
+        ) : brand === "studio" ? (
           // Studio 是面板自己的功能，不是第三方工具：这里说清数据、账户与 key 的归属。
           <div className="hint" style={{ flexShrink: 0, display: "grid", gap: 4 }}>
             <CollapsibleNote summary={<span>HDSL Studio · 面板自带的美术生产台</span>}>
@@ -371,7 +425,13 @@ export function BrandsView({
           </div>
         )}
 
-        {brand === "zcode" ? (
+        {brand === "rescue" ? (
+          rescueStatus ? (
+            <RescueBrandPanel status={rescueStatus} onStatusChange={setRescueStatus} />
+          ) : (
+            <div className="card" style={{ padding: 16 }}>正在读取应急 Agent 状态…</div>
+          )
+        ) : brand === "zcode" ? (
           <>
             <ZcodeVersionsCard />
             <ZcodeSection />
@@ -474,6 +534,7 @@ export function TuiBrandsView({
           gap: 8,
           flex: 1,
           minHeight: 0,
+          overflowY: "auto",
           animation: "slide-up-fade-in 400ms var(--ease)",
         }}
       >
@@ -620,6 +681,7 @@ export function MediaBrandsView({
           gap: 8,
           flex: 1,
           minHeight: 0,
+          overflowY: "auto",
           animation: "slide-up-fade-in 400ms var(--ease)",
         }}
       >
@@ -782,6 +844,8 @@ function VersionCard({
   const [installing, setInstalling] = useState(false);
   const [installStatus, setInstallStatus] = useState<BrandInstallStatus | null>(null);
   const [installLogOpen, setInstallLogOpen] = useState(false);
+  const [uploadingPortable, setUploadingPortable] = useState(false);
+  const portableInputRef = useRef<HTMLInputElement | null>(null);
   const nav = useNavigate();
   const [installLog, setInstallLog] = useState<string[]>([]);
   const [installTaskId, setInstallTaskId] = useState<string | null>(null);
@@ -989,7 +1053,8 @@ function VersionCard({
   const doInstall = async (mode?: "full" | "terminal-only") => {
     if (!selected) return;
     setBusy(true);
-    if (!(await requireNode())) {
+    // Octop 的 portable 自带运行时，不需要 Node.js；其余品牌（npm / 源码构建）才需要。
+    if (brand !== "octop" && !(await requireNode())) {
       setBusy(false);
       return;
     }
@@ -1010,6 +1075,22 @@ function VersionCard({
       toast("error", `安装失败：${errMsg(e)}`);
     } finally {
       setBusy(false);
+    }
+  };
+
+  /// GitHub 的 260 MB portable 下不动时的手动入口：上传 → 校验版本与 SHA-256 →
+  /// 直接开始安装。服务端校验失败会删除文件，并在错误里给出期望/实际哈希。
+  const uploadPortable = async (file: File) => {
+    if (!selected) return;
+    setUploadingPortable(true);
+    try {
+      const result = await api.brandPortableUpload(brand, selected, file);
+      toast("success", `校验通过（SHA-256 ${result.sha256.slice(0, 12)}…），跳过下载开始安装`);
+      await doInstall();
+    } catch (e) {
+      toast("error", `上传失败：${errMsg(e)}`);
+    } finally {
+      setUploadingPortable(false);
     }
   };
 
@@ -1290,15 +1371,38 @@ function VersionCard({
             </select>
             <button
               className="btn btn-raised ripple-host"
-              disabled={busy || installing || !selected || selectedInstalled || unsupported}
+              disabled={busy || installing || uploadingPortable || !selected || (selectedInstalled && brand !== "pi-web") || unsupported}
               onClick={() => void doInstall()}
             >
               {installing
                 ? I18N["dsh.launch.launching"]
                 : selectedInstalled
-                  ? I18N["dsh.brand.installed"]
+                  ? (brand === "pi-web" ? "重装 / 修复" : I18N["dsh.brand.installed"])
                   : I18N["button.install"]}
             </button>
+            {brand === "octop" && (
+              <>
+                <input
+                  ref={portableInputRef}
+                  type="file"
+                  accept=".zip,application/zip"
+                  style={{ display: "none" }}
+                  onChange={(e) => {
+                    const file = e.target.files?.[0] ?? null;
+                    e.target.value = "";
+                    if (file) void uploadPortable(file);
+                  }}
+                />
+                <button
+                  className="tool-btn ripple-host"
+                  disabled={busy || installing || uploadingPortable || !selected || unsupported}
+                  title="GitHub 下载不通时：选择 Octop-portable-<平台>-<版本>.zip，SHA-256 对上后跳过下载直接安装"
+                  onClick={() => portableInputRef.current?.click()}
+                >
+                  {uploadingPortable ? "校验中…" : "上传 portable"}
+                </button>
+              </>
+            )}
             <span className="spacer" />
             <button
               className="tool-btn ripple-host"
@@ -1356,7 +1460,7 @@ function VersionCard({
                 {versions?.pairedSdk ? ` + Pi SDK ${versions.pairedSdk}` : ""}
               </span>
               <span style={{ color: "var(--monet-on-surface-variant)" }}>
-                只列出已验证配对；更早的 release 已装仍可继续使用。
+                版本列表来自官方 @earendil-works/pi-coding-agent，可直接安装最新 TUI；完整安装会附带经典版 pi-web 作为逃生通道。
               </span>
             </div>
           )}
@@ -1369,9 +1473,16 @@ function VersionCard({
                   style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 12, flexWrap: "wrap" }}
                 >
                   <span className="mono">{r.version}</span>
-                  {r.pairedSdk ? (
-                    <span style={{ color: "var(--monet-on-surface-variant)" }}>+ Pi {r.pairedSdk}</span>
+                  {(r.installedSdk || r.pairedSdk) ? (
+                    <span style={{ color: "var(--monet-on-surface-variant)" }}>
+                      · 已装 Pi SDK {r.installedSdk || r.pairedSdk}
+                    </span>
                   ) : null}
+                  {r.installedSdk && r.pairedSdk && r.installedSdk !== r.pairedSdk && (
+                    <span className="tag plain" style={{ color: "var(--monet-warning, #b26a00)" }}>
+                      可重装升级至 Pi {r.pairedSdk}
+                    </span>
+                  )}
                   {r.webAvailable === false && (
                     <span className="tag plain">{I18N["dsh.brand.pi-web.web.missing"]}</span>
                   )}
@@ -2301,7 +2412,15 @@ function InstancesCard({
   return (
     <div
       className="card"
-      style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", padding: 0 }}
+      style={{
+        flex: 1,
+        // 实例是这张卡的主体：版本卡展开安装日志时不许把它挤没。给一个下限，
+        // 多出来的高度由外层滚动（版本卡外层已改成 overflow-y:auto）。
+        minHeight: mobile ? 200 : 260,
+        display: "flex",
+        flexDirection: "column",
+        padding: 0,
+      }}
     >
       <div className="toolbar-row brand-instance-toolbar" style={{ padding: "6px 12px", flexShrink: 0 }}>
         <span style={{ fontSize: 13, fontWeight: 600, flex: "none" }}>
@@ -2561,6 +2680,18 @@ function InstancesCard({
                               : I18N["dsh.brand.studio.upgrade"]}
                           </button>
                         </>
+                      )}
+                    {brand === "pi-web" && !locked && versions?.latest
+                      && inst.installedSdk && inst.installedSdk !== versions.latest && (
+                        <button
+                          className="btn btn-outline ripple-host"
+                          style={{ height: 28, whiteSpace: "nowrap" }}
+                          disabled={busy || installing || disabled}
+                          title={`当前 Pi SDK ${inst.installedSdk}，点击安装并切换到 ${versions.latest}`}
+                          onClick={() => void pickVersion(inst, versions.latest!)}
+                        >
+                          升级 SDK 到 {versions.latest}
+                        </button>
                       )}
                     {/* 全量版本目录：已装/未装都列出来，切到未装的会先把它装上 */}
                     <select

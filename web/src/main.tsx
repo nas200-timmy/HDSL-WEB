@@ -4,7 +4,7 @@ import { BrowserRouter } from "react-router-dom";
 import App from "./App";
 import { MusicBar, MusicProvider } from "./music";
 import { installRipple } from "./components/Ripple";
-import { bindSystemThemeListener, initTheme } from "./theme";
+import { bindSystemThemeListener, initRescueTheme, initTheme } from "./theme";
 import { basePath } from "./base";
 import "./styles/monet.css";
 import "./styles/base.css";
@@ -19,6 +19,8 @@ import "katex/dist/katex.min.css";
 
 // Monet 主题：启动时用种子 #5C6BC0 生成亮/暗两套 --monet-* 变量（FIDELITY · Spec 2025）
 initTheme();
+// 应急 Agent 页面使用独立种子色（.rescue-theme），不随整站种子变化
+initRescueTheme();
 bindSystemThemeListener();
 installRipple();
 

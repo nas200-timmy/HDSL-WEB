@@ -94,11 +94,13 @@ public final class AgentScopes {
     public static final String CHAT_WRITE = "chat-write";
     /// Run a provider-backed search test / query.
     public static final String CHAT_SEARCH = "chat-search";
+    /// Run chat model capability probes (reasoning-test); does not expose keys.
+    public static final String CHAT_PROBE = "chat-probe";
 
     /// Every class a grant may name, in the order the panel presents them.
     public static final Set<String> KNOWN = Set.of(
             READ, MC, MC_CONSOLE, SYSTEM, INSTANCES, CONFIG, PLUGINS, TRANSCODE, TRANSCODE_RAW,
-            CHAT_READ, CHAT_WRITE, CHAT_SEARCH);
+            CHAT_READ, CHAT_WRITE, CHAT_SEARCH, CHAT_PROBE);
 
     /// What a grant holds when the operator ticks nothing: reading the panel,
     /// and nothing that changes it.
@@ -142,6 +144,17 @@ public final class AgentScopes {
         // Enabling or disabling the surface is an operator decision (it needs the
         // developer password), and an agent never gets to make it.
         if (route.startsWith("/api/transcode/feature")) {
+            return true;
+        }
+        // The built-in last-resort agent holds host-level shell, file and
+        // instance-repair tools. An external agent token — even one granted
+        // every scope — must never drive it or toggle its developer switch.
+        if (route.equals("/api/rescue") || route.startsWith("/api/rescue/")) {
+            return true;
+        }
+        // Pi native UI drives an interactive coding agent (and legacy GET
+        // bootstrap/events start its process). Browser sessions only.
+        if (route.equals("/api/pi-native") || route.startsWith("/api/pi-native/")) {
             return true;
         }
         // Settings are an operator decision; an agent may run jobs, not change
@@ -254,6 +267,9 @@ public final class AgentScopes {
         String route = stripTrailingSlash(path);
         if (route.equals("/api/chat")) {
             return null;
+        }
+        if (route.startsWith("/api/chat/accounts/") && route.endsWith("/reasoning-test")) {
+            return "POST".equals(method) ? CHAT_PROBE : null;
         }
         if (route.equals("/api/chat/settings") || route.startsWith("/api/chat/backup")
                 || route.startsWith("/api/chat/accounts") || route.startsWith("/api/chat/profile")

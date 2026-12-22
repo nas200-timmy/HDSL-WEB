@@ -5,7 +5,7 @@ import type { Instance } from "../types";
 import { errMsg } from "../utils";
 import { Package2Icon } from "./icons";
 
-/// 实例「自动安装」页的界面插件区段：第一方皮肤 + 市面上**真的有人在用**的网页 UI 插件。
+/// 实例「自动安装」页的界面插件区段：插件市场 + 第一方皮肤 + 市面上**真的有人在用**的网页 UI 插件。
 ///
 /// 与 TUI 终端插件不同，这些装进实例**自己的 web profile**（`instance.profile()`），
 /// 因为它们就是网页客户端插件；第一方皮肤从面板 jar 里出（`/plugins/first-party`），
@@ -35,8 +35,8 @@ interface RecommendedUi {
   /** 装进 web profile 的 spec：npm 包名 + 精确版本（可复现，也才能在界面上显示版本）。 */
   spec: string;
   pkg: string;
-  /** 皮肤 / 壁纸 / 主题 / 合集……多个「皮肤」同时装会互相盖掉，见下面的提示。 */
-  kind: "皮肤" | "壁纸" | "主题" | "合集" | "启动动画";
+  /** 皮肤 / 壁纸 / 主题 / 合集 / 市场……多个「皮肤」同时装会互相盖掉，见下面的提示。 */
+  kind: "皮肤" | "壁纸" | "主题" | "合集" | "启动动画" | "市场";
   firstParty?: boolean;
   /** 目录里的月下载量与 star，仅作「有多少人用」的参考。 */
   downloads?: number;
@@ -49,6 +49,27 @@ interface RecommendedUi {
 }
 
 const RECOMMENDED: RecommendedUi[] = [
+  // 市场排第一：它是其余插件的入口（装完在里面就能逛完这一页列的全部东西），
+  // 也是这份清单里唯一按「装机量」排在第一位的条目——月下载 171 万（2026-12-12 查目录），
+  // 比第二名高一个量级。
+  // 面板不自带它，只负责按版本装进 web profile：它的 peer 声明的 dsh 线比面板宽，
+  // 装进去之后热切换、载入顺序、诊断、恢复都由它自己在实例进程内做，面板不重复实现。
+  {
+    key: "market",
+    name: "插件市场 dsh-market",
+    description:
+      "逛 1.2 万+ 社区插件的地方：搜索、装前扫一遍它的能力、一键安装与更新、主题热切换、"
+      + "载入顺序与诊断、起不来时的恢复页与备份。装完重启实例，入口在 Plugins → Plugin Market"
+      + "（dsh 0.2.1+；0.2.0 及更旧在设置里的 Plugin Market）。",
+    spec: "dshmarket@1.88.1",
+    pkg: "dshmarket",
+    kind: "市场",
+    downloads: 1710165,
+    stars: 14490,
+    requiresDsh: "0.1.0-rc.7+（更旧的宿主上它会自行停用）",
+    caps: ["shell", "dynamic-code", "fs-write", "fs-read", "network", "env"],
+    repository: "https://github.com/dsh-market/dsh-market",
+  },
   {
     key: "skin",
     name: "HDSL 皮肤（第一方）",
@@ -59,6 +80,7 @@ const RECOMMENDED: RecommendedUi[] = [
     pkg: "@nas200-timmy/dsh-hdsl-skin",
     kind: "皮肤",
     firstParty: true,
+    requiresDsh: ">=0.1.7-rc.2 <0.4.0-0",
   },
   {
     key: "wallpaper-engine",
@@ -164,15 +186,24 @@ function formatDownloads(n: number): string {
   return String(n);
 }
 
+/** 从 spec 里取出钉住的版本；仓库 / 本地 tarball / 无版本的 spec 返回 null。 */
+function pinnedVersion(spec: string): string | null {
+  if (spec.includes("://") || spec.startsWith("file:") || spec.startsWith("github:")) return null;
+  const at = spec.indexOf("@", 1);
+  return at > 0 ? spec.slice(at + 1) : null;
+}
+
 export function RecommendedUiSection({ instance }: { instance: Instance }) {
   const id = instance.id;
-  const [installed, setInstalled] = useState<Set<string>>(new Set());
+  // 包名 → 磁盘上真实的版本号。`instancePlugins` 的 `version` 是对 profile 的声明
+  // （`file:` 装法时是整条路径），判断「装的是不是清单里这个」要用 `installedVersion`。
+  const [installed, setInstalled] = useState<Map<string, string | null>>(new Map());
   const [busy, setBusy] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
       const r = await api.instancePlugins(id);
-      setInstalled(new Set(r.plugins.map((p) => p.name)));
+      setInstalled(new Map(r.plugins.map((p) => [p.name, p.installedVersion ?? null])));
     } catch {
       // 读不到就按「未安装」显示，安装按钮仍可用。
     }
@@ -240,6 +271,13 @@ export function RecommendedUiSection({ instance }: { instance: Instance }) {
       <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
         {RECOMMENDED.map((item) => {
           const has = installed.has(item.pkg);
+          const current = installed.get(item.pkg) ?? null;
+          const pinned = pinnedVersion(item.spec);
+          // 装着、但装的是清单钉的另一个版本：这不是「已安装」，是「该更新」。
+          // 0.3.0 那次升级里，装着旧版 dshmarket 的实例会被 dsh 直接跳过，
+          // 而界面只显示「已安装」，正是这条判断缺位造成的。
+          const outdated = has && !item.firstParty && pinned !== null && current !== null
+            && current !== pinned;
           const experimental = item.key === "skin" && instance.version.startsWith("0.1.");
           const risky = (item.caps ?? []).filter((c) => c in RISKY_CAPS && c !== "network" && c !== "env");
           return (
@@ -250,9 +288,12 @@ export function RecommendedUiSection({ instance }: { instance: Instance }) {
               <span className="tlli-text">
                 <span className="tlli-title">
                   {item.name}
-                  <span className={`tag ${has ? "running" : "plain"}`}>{has ? "已安装" : "未安装"}</span>
+                  <span className={`tag ${has ? "running" : "plain"}`}>
+                    {outdated ? `已装 ${current}` : has ? "已安装" : "未安装"}
+                  </span>
                   <span className="tag plain">{item.kind}</span>
                   {item.firstParty && <span className="tag">面板自带</span>}
+                  {outdated && <span className="tag warn">可更新</span>}
                   {experimental && <span className="tag plain">0.1.x 实验</span>}
                   {risky.length > 0 && (
                     <span className="tag warn" title={risky.map((c) => RISKY_CAPS[c]).join("、")}>
@@ -290,10 +331,16 @@ export function RecommendedUiSection({ instance }: { instance: Instance }) {
               <span className="row-actions">
                 <button
                   className="btn btn-raised ripple-host"
-                  disabled={busy !== null || has}
+                  disabled={busy !== null || (has && !outdated)}
                   onClick={() => void install(item)}
                 >
-                  {busy === item.key ? "正在提交…" : has ? "已安装" : "安装"}
+                  {busy === item.key
+                    ? "正在提交…"
+                    : outdated
+                      ? `更新到 ${pinned}`
+                      : has
+                        ? "已安装"
+                        : "安装"}
                 </button>
                 {has && (
                   <button

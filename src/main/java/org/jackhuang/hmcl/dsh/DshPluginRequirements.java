@@ -162,6 +162,85 @@ public final class DshPluginRequirements {
     private static final Map<String, Map<String, String>> CORE_VERSIONS =
             new java.util.concurrent.ConcurrentHashMap<>();
 
+    /// Reads a plugin manifest's own declaration about the harness: `engines.dsh`.
+    ///
+    /// This is the declaration DSH itself treats as final — when it is present, DSH ignores
+    /// every `@deepseek-ai/*` peer range in the same manifest and judges the plugin against
+    /// exactly this version. The panel has to read it the same way, or it will call a plugin
+    /// compatible (its peers fit) that DSH then refuses to load, which is precisely what
+    /// happened to the panel's own skin on 0.3.
+    ///
+    /// @param manifest the plugin's `package.json`, or `null`
+    /// @return the declared range, or `null` when it declares none
+    public static @Nullable String enginesRange(@Nullable JsonObject manifest) {
+        if (manifest == null || !manifest.has("engines") || !manifest.get("engines").isJsonObject()) {
+            return null;
+        }
+        JsonObject engines = manifest.getAsJsonObject("engines");
+        if (!engines.has("dsh") || !engines.get("dsh").isJsonPrimitive()) {
+            return null;
+        }
+        String range = engines.get("dsh").getAsString();
+        return range == null || range.isBlank() ? null : range.trim();
+    }
+
+    /// Reads a plugin's `package.json` from an installed profile.
+    ///
+    /// @param profileDirectory the profile the plugin is installed into
+    /// @param name             the package name
+    /// @return the manifest, or `null` when the package is not on disk
+    public static @Nullable JsonObject readManifest(java.nio.file.Path profileDirectory, String name) {
+        if (name == null || name.isBlank()) {
+            return null;
+        }
+        java.nio.file.Path manifest = profileDirectory.resolve("node_modules")
+                .resolve(name).resolve("package.json");
+        if (!java.nio.file.Files.isRegularFile(manifest)) {
+            return null;
+        }
+        try {
+            JsonObject root = org.jackhuang.hmcl.util.gson.JsonUtils.fromJsonFile(manifest, JsonObject.class);
+            return root == null ? null : root;
+        } catch (java.io.IOException | RuntimeException e) {
+            LOG.warning("Could not read the manifest of " + name + " at " + manifest, e);
+            return null;
+        }
+    }
+
+    /// Reports whether the harness would load a plugin, by DSH's own rule.
+    ///
+    /// `engines.dsh` decides alone when it is present; otherwise every core peer range must be
+    /// satisfied by the packages the instance actually holds. An instance whose version cannot be
+    /// read answers `true`: refusing on ignorance would hide plugins for no reason.
+    ///
+    /// @param manifest       the plugin's manifest, or `null`
+    /// @param coreVersions   the versions of the harness's packages the instance has
+    /// @param harnessVersion the harness version the instance runs, or `null` when unknown
+    /// @return whether DSH would load it
+    public static boolean loads(@Nullable JsonObject manifest, Map<String, String> coreVersions,
+                                @Nullable String harnessVersion) {
+        String engines = enginesRange(manifest);
+        if (engines != null) {
+            if (harnessVersion == null || harnessVersion.isBlank()) {
+                return true;
+            }
+            return satisfies(engines, harnessVersion.trim());
+        }
+        return fits(manifest == null ? null : objectOf(manifest, "peerDependencies"), coreVersions);
+    }
+
+    /// Returns a manifest's object member, or `null` when it has none.
+    ///
+    /// @param manifest the manifest
+    /// @param name     the member name
+    /// @return the object, or `null`
+    private static @Nullable JsonObject objectOf(JsonObject manifest, String name) {
+        if (!manifest.has(name) || !manifest.get(name).isJsonObject()) {
+            return null;
+        }
+        return manifest.getAsJsonObject(name);
+    }
+
     /// Reports whether a plugin fits the versions an instance holds.
     ///
     /// @param peerDependencies the plugin's peer dependencies, or `null`

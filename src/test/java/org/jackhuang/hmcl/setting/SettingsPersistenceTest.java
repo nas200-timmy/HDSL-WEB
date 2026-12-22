@@ -79,6 +79,8 @@ class SettingsPersistenceTest {
         written.setAutoDownloadThreads(false);
         written.setDownloadConcurrency(16);
         written.getAccounts().add(new DshAccount("deepseek", "sk-test", null, "mine"));
+        written.getMediaProviderKeys().add(new MediaProviderKey("minimax-image",
+                "sk-media-test", "https://api.minimax.cn", "面板账户", 123L));
         written.getCustomVendors().add(DshVendor.discovered("agg", "Aggregator", "https://agg.example.com"));
         written.setActiveAccountKey("key-1");
         written.setSelectedInstance("default", "an-instance");
@@ -126,6 +128,7 @@ class SettingsPersistenceTest {
         assertEquals(written.getAccounts().get(0).key(), read.getAccounts().get(0).key());
         assertEquals(written.getCustomVendors().size(), read.getCustomVendors().size());
         assertEquals(written.getCustomVendors().get(0).id(), read.getCustomVendors().get(0).id());
+        assertEquals(written.getMediaProviderKeys(), read.getMediaProviderKeys());
         assertEquals(written.activeAccountKey(), read.activeAccountKey());
         assertEquals(Map.of("default", "an-instance"), read.getSelectedInstance());
         assertEquals(written.nodeSource(), read.nodeSource());

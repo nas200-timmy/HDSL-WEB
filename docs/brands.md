@@ -484,6 +484,10 @@ Studio 的旧版 `policy.json` 里可能有开发期的 `testMode` 字段和 `si
 `https://pypi.org/pypi/uv/<version>/json`。实测数字（本部署）：`files.pythonhosted.org` 约 40 KB/s，
 阿里云 PyPI 约 6.6 MB/s，南大 `github-release` 镜像上的 CPython 包约 6.45 MB/s，而 `github.com`
 的 Release 资产域直接超时——Octop 的 portable 包（约 260 MB）因此没有可用的国内官方镜像，只能自建。
+现在多了一条退路：安装卡片的 **「上传 portable」** 接受这个资产本身
+（`Octop-portable-<平台>-<版本>.zip`）。面板从发布的元数据（`assets[].digest`）取该版本的
+SHA-256，对不上就删除文件并给出期望/实际哈希；对上则跳过下载、直接用这份文件安装，装完
+自动删除上传件。版本取自页面当前选中的版本，上传件不会跨版本复用。
 
 ### 安装进度与停止
 
@@ -551,28 +555,33 @@ Studio 的旧版 `policy.json` 里可能有开发期的 `testMode` 字段和 `si
 > [pi-native.md](pi-native.md)），不再启动 pi-web 网关。下面的 pi-web 安装、
 > 双进程、反代与已知边界仍然成立，作为「旧版网页」逃生口保留。
 
-### 一个 release 是一个配对
+### 一个 release 就是 Pi SDK 版本（配对白名单已取消）
 
-PI WEB 的网页守进程复用宿主的 Pi SDK，而同一个 release 里的 Pi TUI 就是那份 SDK 的
-`pi`。因此面板安装的是**一对**版本，不是单独一个包：
+自面板原生 Pi 界面落地后，`Brand.PI_WEB` 的源包就是官方 `@earendil-works/pi-coding-agent`，
+版本选择器直接列**Pi SDK 版本**（如 `1.10.0`），不再受 `PI_WEB_PAIRS` 或旧 `pi-web-cn` peer
+范围（停在 `1.4.0`）限制：
 
 ```
-releases/<pi-web 版本>/
-├── node_modules/@chainingintention/pi-web-cn      ← 网页 + sessiond
-├── node_modules/@earendil-works/pi-coding-agent   ← Pi TUI + SDK
-└── release.json                                   ← 安装审计结果
+releases/<版本>/
+├── node_modules/@earendil-works/pi-coding-agent   ← Pi TUI + SDK（原生界面也复用它）
+├── node_modules/@chainingintention/pi-web-cn      ← 旧 pi-web 网页（Mode.FULL 附带作逃生口，锁定兼容版本）
+└── release.json                                   ← 安装审计结果（含 installedSdk）
 ```
 
-配对表在 `Brand.PI_WEB_PAIRS`（当前 `2.202611.8` ↔ `1.4.0`）。它是**契约**：pi-web 的
-peer 范围覆盖多个 Pi 大版本，而按 SDK `VERSION` 分支的适配（例如管理侧 MCP 认证）只对
-其中一些存在。所以版本选择器只列已验证配对；更早的 release 已装仍可继续使用（这是
-"单档可选、底层可回退"的 B 方案）。
+- `PI_WEB_PAIRS` 现在**只用于识别旧 `pi-web-cn` 版本标签**（如 `2.202611.8`）：选中这种旧标签或
+  「重装/修复」旧 release 时，`Brand.pairedSdkVersion` 把它映射到应携带的 SDK 版本，顺带把老
+  1.4.0 目录升级上去，而不是永久钉死在旧 SDK。
+- 完整安装（`Mode.FULL`）装 SDK + `pi-web-cn`（纯 SDK 版本号配 `Brand.PI_LEGACY_WEB_LATEST`，
+  pnpm 带 `--config.strict-peer-dependencies=false`，Windows 另加 `node-linker=hoisted`）；
+  纯终端模式（`Mode` 终端档）只装 SDK，不装旧网页包。安装卡如实显示 `installedSdk`；低于
+  Host 钉住版本时实例行可「升级 SDK」，且 `PiHostRuntime` 在磁盘上另有共享 SDK 兜底目录。
+- `webAvailable=false` 表示该 release 没装旧 pi-web 网页包（只影响「旧版网页」入口，原生
+  `/pi/<id>` 与 TUI 照常）；`ptyAvailable` 只与浏览器内终端能力有关。
 
-`release.json` 记录 `{piWeb, piSdk, webAvailable, ptyAvailable, installedAt}`。
-`webAvailable=false` 表示这个 release 只装了 Pi SDK（仅终端），`ptyAvailable=false`
-表示网页能跑但浏览器内终端不可用（`node-pty` 在 Linux 上没有预编译，需要 C++ 工具链）。
+### 旧 pi-web 网页的两个进程（仅经典网页逃生口）
 
-### 两个进程，一个 Node wrapper
+> 默认「打开」走面板原生 `/pi/<id>`（见上文与 [pi-native.md](pi-native.md)），**不会**启动下面的
+> wrapper/sessiond，也不经过 `/i/<id>/` 反代。下面只在显式运行旧 pi-web 网页进程时适用。
 
 `pi-web-sessiond`（会话/工具）与 `pi-web-server`（网页/API）是两个进程。web **故意不**
 启动 daemon（`SessionDaemonClient` 只连 socket/URL），所以面板生成一个
@@ -693,6 +702,10 @@ bundle 里还有**不经过 Vite 资产管线**的根绝对静态引用（`publi
 自带的海外演示数据（jsdelivr/twimg/linux.do），本网络下加载失败属于外部源问题，不是代理。
 面板的 WebSocket 中继已关掉 Jetty 默认的 30 秒空闲回收（两端 `setIdleTimeout(ZERO)`）：
 canvas 的存储事件长连接经常长时间无消息，不断的话前端会周期性闪"连接断开"。
+musl（Alpine）上它依赖的 `fs-native-extensions` 没有现成轮子：面板会在安装时用静态
+musl GCC（或系统 `cc`）编译一个最小 N-API 锁实现，写进 `prebuilds/linux-<arch>-musl/`，
+满足它唯一的 `tryLock` 用途；需要 Node 的 `node_api.h`（托管 Node 自带，系统 Node 需要
+`apk add nodejs-dev`）。
 项目、素材、模型渠道密钥全部留在实例数据目录；模型账户与面板
 Studio 的账户体系不互通，各管各的。
 
@@ -773,9 +786,10 @@ torchvision 0.24.1+cpu（必须配对），再用过滤过的 requirements 排�
 
 ## TUI 品牌实例（Qwen Code / MiMo Code / MiniMax Code / Grok Build）
 
-这三家是**纯 TUI 品牌**：`Brand.kind() == TUI`，实例只有一个 PTY，没有网页进程、没有端口、
-没有 `/i/<id>/` 挂载。实例列表左侧子侧栏新增**独立的一栏「TUI 品牌实例」**（`?view=tui`），
-只装 Qwen / MiMo / MiniMax / Grok；原来的「品牌实例」是网页品牌（含 ZCode、ComfyUI 与 Studio；媒体 / 艺术栏另列 Infinite Canvas 与 MoeKoe），两者互不混排。
+这四家是**纯 TUI 品牌**：`Brand.kind() == TUI`，实例只有一个 PTY，没有网页进程、没有端口、
+没有 `/i/<id>/` 挂载。实例列表左侧子侧栏有**独立的一栏「TUI 品牌实例」**（`?view=tui`），
+只装 Qwen / MiMo / MiniMax / Grok；「品牌实例」栏是 ZCode 与 Kimi / OpenCode / Claude Web / Octop / Hermes / Pi（PI WEB），
+Studio / ComfyUI / Infinite Canvas / MoeKoe Music 另归「媒体 / 艺术实例」栏，三者互不混排。
 实例卡只提供「进入终端 / 停终端 / 版本 / 安装日志 / 重命名 / 删除」，不再显示启动、停止、打开网页。
 
 | | Qwen Code | MiMo Code | MiniMax Code |

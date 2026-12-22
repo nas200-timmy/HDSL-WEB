@@ -230,6 +230,10 @@ public final class StudioSource {
             }
         }
         root.add("peers", peers);
+        // 媒体服务的 key 也由面板统一持有：Studio 启动时一次拿到，不再自己
+        // 从账户里推导，也不把用户填过的 key 留在实例库里。
+        root.add("mediaProviders",
+                org.jackhuang.hmcl.web.media.MediaProviderService.handoffJson());
         return root.toString();
     }
 

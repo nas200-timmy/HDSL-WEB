@@ -58,24 +58,63 @@ public final class AnthropicProtocol implements ChatProtocol {
         body.addProperty("stream", true);
         int maxTokens = request.maxTokens() == null || request.maxTokens() <= 0
                 ? 4096 : request.maxTokens();
-        // 思考挡位：只给支持 extended thinking 的 Claude（3.7 / 4 / 5）开，
-        // 而且要保证 max_tokens > budget_tokens；开了 thinking 就不能给 temperature。
+        // 思考挡位：Claude 3.7/4/5 走 thinking.type=enabled + budget_tokens
+        // （且 max_tokens 要大于 budget_tokens，开了 thinking 不能给 temperature）。
+        // MiniMax 的 Anthropic 兼容接口是另一套：M4/M3.1-Flash 用 output_config.effort
+        // （low/medium/high/xhigh/max，强制思考），M3 用 thinking.type=adaptive/disabled；
+        // 对 MiniMax 不发 budget_tokens，也不发 temperature（M4 固定 1 / 0.95）。
         ChatCapabilities.ReasoningMode mode = request.reasoning();
-        boolean thinking = supportsThinking(request.model()) && levelOn(request.reasoningLevel())
-                && (mode == null || mode.usable());
-        int budget = thinking ? budget(request.reasoningLevel(), mode) : 0;
-        if (thinking) {
-            maxTokens = Math.max(maxTokens, budget + 1_024);
-            JsonObject thinkingBody = new JsonObject();
-            thinkingBody.addProperty("type", "enabled");
-            thinkingBody.addProperty("budget_tokens", budget);
-            body.add("thinking", thinkingBody);
+        String dialect = mode == null ? "" : mode.dialect();
+        boolean minimax = ChatCapabilities.isMinimaxModel(request.model());
+        String normalized = request.reasoningLevel() == null ? ""
+                : request.reasoningLevel().trim().toLowerCase(java.util.Locale.ROOT);
+        boolean off = "off".equals(normalized) || "none".equals(normalized);
+        boolean on = "on".equals(normalized);
+        boolean canDisable = mode == null || mode.canDisable();
+        boolean thinking = false;
+        if (ChatCapabilities.ReasoningMode.DIALECT_OUTPUT_CONFIG_EFFORT.equals(dialect)
+                || org.hdsl.rescue.model.ReasoningParams.isKimiK32Flash(request.model())
+                || (minimax && org.hdsl.rescue.model.ReasoningParams.isMinimaxForcedEffort(request.model())
+                        && dialect.isEmpty())) {
+            // output_config.effort 方言：MiniMax M4/M3.1 强制思考（off 不发字段，effort=none 会 400）；
+            // Kimi（K3.2 Flash 等，探测出 canDisable=true）off 发 effort=none 关思考。
+            if (off) {
+                if (canDisable) {
+                    JsonObject outputConfig = new JsonObject();
+                    outputConfig.addProperty("effort", "none");
+                    body.add("output_config", outputConfig);
+                }
+            } else if (levelOn(request.reasoningLevel())) {
+                JsonObject outputConfig = new JsonObject();
+                outputConfig.addProperty("effort",
+                        mapEffort(mode, on ? "max" : normalized));
+                body.add("output_config", outputConfig);
+            }
+        } else if (minimax || ChatCapabilities.ReasoningMode.DIALECT_ADAPTIVE_THINKING.equals(dialect)) {
+            // M3 及历史模型：adaptive / disabled 开关。
+            if (!off || canDisable) {
+                JsonObject thinkingBody = new JsonObject();
+                thinkingBody.addProperty("type", off ? "disabled" : "adaptive");
+                body.add("thinking", thinkingBody);
+            }
+        } else {
+            thinking = supportsThinking(request.model()) && levelOn(request.reasoningLevel())
+                    && (mode == null || mode.usable());
+            int budget = thinking ? budget(request.reasoningLevel(), mode) : 0;
+            if (thinking) {
+                maxTokens = Math.max(maxTokens, budget + 1_024);
+                JsonObject thinkingBody = new JsonObject();
+                thinkingBody.addProperty("type", "enabled");
+                thinkingBody.addProperty("budget_tokens", budget);
+                body.add("thinking", thinkingBody);
+            }
         }
         body.addProperty("max_tokens", maxTokens);
         if (request.system() != null && !request.system().isBlank()) {
             body.addProperty("system", request.system());
         }
-        if (request.temperature() != null && !thinking) {
+        boolean fixedTempKimi = org.hdsl.rescue.model.ReasoningParams.isKimiK32Flash(request.model());
+        if (request.temperature() != null && !thinking && !minimax && !fixedTempKimi) {
             body.addProperty("temperature", request.temperature());
         }
 
@@ -179,6 +218,36 @@ public final class AnthropicProtocol implements ChatProtocol {
             }
         }
         return budget;
+    }
+
+    /// Maps the picker level onto the nearest value the model declared
+    /// (same ladder as OpenAiProtocol.mapEffort; tie goes higher).
+    private static String mapEffort(@Nullable ChatCapabilities.ReasoningMode mode, String level) {
+        if (mode == null || mode.efforts().isEmpty()) {
+            return level;
+        }
+        java.util.List<String> ladder =
+                java.util.List.of("none", "minimal", "low", "medium", "high", "xhigh", "max");
+        int target = ladder.indexOf(level == null ? "" : level.trim().toLowerCase(java.util.Locale.ROOT));
+        if (target < 0) {
+            return mode.efforts().get(mode.efforts().size() / 2);
+        }
+        String best = null;
+        int bestDistance = Integer.MAX_VALUE;
+        int bestIndex = -1;
+        for (String effort : mode.efforts()) {
+            int index = ladder.indexOf(effort.trim().toLowerCase(java.util.Locale.ROOT));
+            if (index < 0) {
+                continue;
+            }
+            int distance = Math.abs(index - target);
+            if (distance < bestDistance || (distance == bestDistance && index > bestIndex)) {
+                best = effort;
+                bestDistance = distance;
+                bestIndex = index;
+            }
+        }
+        return best != null ? best : mode.efforts().get(mode.efforts().size() / 2);
     }
 
     private static JsonArray content(ChatMessage message) throws IOException {
@@ -285,7 +354,7 @@ public final class AnthropicProtocol implements ChatProtocol {
                 case "message_start" -> {
                     JsonObject message = objectOf(json.get("message"));
                     JsonObject usage = message == null ? null : objectOf(message.get("usage"));
-                    int input = usage == null ? 0 : intOf(usage, "input_tokens", 0);
+                    int input = usage == null ? 0 : promptTokens(usage);
                     int output = usage == null ? 0 : intOf(usage, "output_tokens", 0);
                     if (input > 0 || output > 0) {
                         sink.usage(input, output);
@@ -326,8 +395,18 @@ public final class AnthropicProtocol implements ChatProtocol {
                     JsonObject usage = objectOf(json.get("usage"));
                     if (usage != null) {
                         int output = intOf(usage, "output_tokens", 0);
-                        if (output > 0) {
-                            sink.usage(0, output);
+                        int input = promptTokens(usage);
+                        if (output > 0 || input > 0) {
+                            sink.usage(input, output);
+                        }
+                        // MiniMax 的 Anthropic 兼容口在 output_tokens_details
+                        // 里报 thinking_tokens；思考健康观测用它兜底。
+                        JsonObject details = objectOf(usage.get("output_tokens_details"));
+                        if (details != null) {
+                            JsonElement tt = details.get("thinking_tokens");
+                            if (tt != null && tt.isJsonPrimitive()) {
+                                sink.reasoningUsage(tt.getAsInt());
+                            }
                         }
                     }
                 }
@@ -414,5 +493,15 @@ public final class AnthropicProtocol implements ChatProtocol {
         JsonElement element = object.get(name);
         return element != null && element.isJsonPrimitive() && element.getAsJsonPrimitive().isNumber()
                 ? element.getAsInt() : fallback;
+    }
+
+    /// Prompt-side tokens of one Anthropic usage object: `input_tokens` counts
+    /// only the uncached part of the prompt, so the cached prefix reported as
+    /// `cache_read_input_tokens` (hits) and `cache_creation_input_tokens`
+    /// (writes) must be added — otherwise a cached conversation looks tiny.
+    static int promptTokens(JsonObject usage) {
+        return intOf(usage, "input_tokens", 0)
+                + intOf(usage, "cache_read_input_tokens", 0)
+                + intOf(usage, "cache_creation_input_tokens", 0);
     }
 }

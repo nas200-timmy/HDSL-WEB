@@ -2,7 +2,11 @@ package org.hdsl.studio.llm;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import com.sun.net.httpserver.HttpServer;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 
 /** 面板交接里的协议/端点：有就照用，没有才保守推断。 */
@@ -76,5 +80,40 @@ class PanelAccountsTest {
         }
         assertEquals(List.of("deepseek", "custom"),
                 accounts.stream().map(a -> a.id().substring("panel:".length())).toList());
+    }
+
+    @Test
+    void probeVisionPostsTheStudioCredentialsAndReadsTheVerdict() throws Exception {
+        AtomicReference<String> method = new AtomicReference<>();
+        AtomicReference<String> instance = new AtomicReference<>();
+        AtomicReference<String> token = new AtomicReference<>();
+        AtomicReference<String> body = new AtomicReference<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/internal/studio/vision-probe", exchange -> {
+            method.set(exchange.getRequestMethod());
+            instance.set(exchange.getRequestHeaders().getFirst("X-Studio-Instance"));
+            token.set(exchange.getRequestHeaders().getFirst("X-Studio-Token"));
+            body.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            byte[] response = "{\"supported\":true,\"verdict\":\"supported\"}"
+                    .getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, response.length);
+            try (var out = exchange.getResponseBody()) {
+                out.write(response);
+            }
+        });
+        server.start();
+        try {
+            boolean supported = PanelAccounts.probeVision(
+                    "http://127.0.0.1:" + server.getAddress().getPort(),
+                    "inst", "tok", "panel:alibaba", "qwen3.8-flash");
+            assertTrue(supported);
+            assertEquals("POST", method.get());
+            assertEquals("inst", instance.get());
+            assertEquals("tok", token.get());
+            assertTrue(body.get().contains("\"account\":\"panel:alibaba\""), body.get());
+            assertTrue(body.get().contains("\"model\":\"qwen3.8-flash\""), body.get());
+        } finally {
+            server.stop(0);
+        }
     }
 }

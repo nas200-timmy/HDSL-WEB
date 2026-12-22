@@ -33,7 +33,7 @@ import {
   fallbackTuiBrand,
   isBrandKey,
   isTuiBrandKey,
-  type BrandKey,
+  type BrandViewKey,
 } from "../components/BrandsView";
 import {
   INSTANCE_NAV_ORDER,
@@ -88,7 +88,8 @@ export function InstancesPage() {
   // 各自的全局设置（下载源）。开关在「设置 → 品牌实例 → 第三方核心」。
   const mcThirdView = viewParam === "mc-third";
   const mcThirdEnabled = mcFeature?.thirdParty === true;
-  const activeBrand: BrandKey = isBrandKey(brandParam) ? brandParam : fallbackBrand(s.external);
+  // 应急 Agent 作为品牌实例页签行里的一个固定实例（开发者模式开启时出现）。
+  const activeBrand: BrandViewKey = brandParam === "rescue" ? "rescue" : isBrandKey(brandParam) ? brandParam : fallbackBrand(s.external);
   const activeTuiBrand = isTuiBrandKey(brandParam) ? brandParam : fallbackTuiBrand(s.external);
   const activeMediaBrand = isMediaBrandKey(brandParam) ? brandParam : fallbackMediaBrand(s.external);
 
@@ -99,7 +100,7 @@ export function InstancesPage() {
     void refreshExternal().then(() => setExternalLoaded(true));
   }, []);
   useEffect(() => {
-    if (!brandView || !externalLoaded || isBrandKey(brandParam)) return;
+    if (!brandView || !externalLoaded || isBrandKey(brandParam) || brandParam === "rescue") return;
     // 用 getState 读最新快照，别把这个 effect 挂到每次轮询上
     setSearchParams(
       { view: "brands", brand: fallbackBrand(getState().external) },
@@ -121,7 +122,7 @@ export function InstancesPage() {
     );
   }, [mediaView, brandParam, externalLoaded, setSearchParams]);
 
-  const showBrands = (brand: BrandKey) => setSearchParams({ view: "brands", brand });
+  const showBrands = (brand: BrandViewKey) => setSearchParams({ view: "brands", brand });
   const showTuiBrand = (brand: BrandId) => setSearchParams({ view: "tui", brand });
   const showTui = () => setSearchParams({ view: "tui", brand: activeTuiBrand });
   const showMediaBrand = (brand: BrandId) => setSearchParams({ view: "media", brand });
@@ -213,7 +214,7 @@ export function InstancesPage() {
     else void launchInstance(inst, () => {});
   };
 
-  /// 只有 dsh 实例列表这一层会把 DSH 项点亮；品牌 / TUI / 媒体 / MC 各自有自己的选中态。
+  /// 只有 dsh 实例列表这一层会把 DSH 项点亮；品牌 / TUI / 媒体 / MC / 应急 Agent 各自有自己的选中态。
   const dshView = !brandView && !tuiView && !mediaView && !mcView && !mcThirdView;
 
   /// 子侧栏每一项都按 INSTANCE_NAV_ORDER 的顺序渲染；MC 两项仍受功能开关约束。

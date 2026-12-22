@@ -12,6 +12,20 @@ import { resolve } from "node:path";
 export default defineConfig({
   base: "/",
   plugins: [react(), piEntry()],
+  resolve: {
+    alias: {
+      "@": resolve(__dirname, "src/pi/desktop"),
+      "@contract": resolve(__dirname, "src/pi/contract"),
+      "@shared": resolve(__dirname, "src/pi/shared"),
+    },
+  },
+  define: {
+    "import.meta.env.VITE_APP_VERSION": JSON.stringify("0.8.0"),
+    "import.meta.env.VITE_PI_VERSION": JSON.stringify("1.10.0"),
+    "process.env.NEXT_PUBLIC_APP_VERSION": JSON.stringify("0.8.0"),
+    "process.env.NEXT_PUBLIC_PI_VERSION": JSON.stringify("1.10.0"),
+    "process.env.NODE_ENV": JSON.stringify(process.env.NODE_ENV ?? "production"),
+  },
   build: {
     outDir: "dist",
     target: "es2020",

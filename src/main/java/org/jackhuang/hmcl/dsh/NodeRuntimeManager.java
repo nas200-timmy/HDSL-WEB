@@ -79,7 +79,63 @@ public final class NodeRuntimeManager {
     /// @return `linux-x64`, `darwin-arm64`, `win-x64` …
     /// @throws DshException when the current system has no Node build
     public static String platformTag() throws DshException {
-        return platformTag(Platform.SYSTEM_PLATFORM);
+        return platformTag(Platform.SYSTEM_PLATFORM, PythonRuntimeManager.isMusl());
+    }
+
+    /// The platform tag on a musl host, which is the glibc tag with `-musl`
+    /// appended. nodejs.org publishes no musl archive, so the tag is only
+    /// meaningful together with [NodeSource#UNOFFICIAL].
+    ///
+    /// @param platform the platform to name
+    /// @param musl     whether the host links musl
+    /// @return the tag that appears in the archive's file name
+    /// @throws DshException when no musl build exists for that platform
+    static String platformTag(Platform platform, boolean musl) throws DshException {
+        if (!musl || platform.os() != OperatingSystem.LINUX) {
+            return platformTag(platform);
+        }
+        return switch (platform.arch()) {
+            case X86_64 -> "linux-x64-musl";
+            case ARM64 -> "linux-arm64-musl";
+            default -> throw new DshException(
+                    "Node.js publishes no musl build for " + platform.arch() + " on Linux;"
+                            + " install nodejs and npm with the system package manager"
+                            + " (Alpine: apk add nodejs npm), and the panel will use them from PATH");
+        };
+    }
+
+    /// The source an install actually fetches from. A musl host can only use
+    /// the unofficial musl builds, so any chosen source resolves to that.
+    ///
+    /// @param source the requested source
+    /// @return the source to fetch from
+    public static NodeSource effectiveSource(NodeSource source) {
+        return effectiveSource(source, PythonRuntimeManager.isMusl());
+    }
+
+    static NodeSource effectiveSource(NodeSource source, boolean musl) {
+        return musl ? NodeSource.UNOFFICIAL : source;
+    }
+
+    /// The sources to try, in order. On musl only the unofficial builds carry
+    /// an archive; elsewhere the unofficial host is skipped because its index
+    /// has no glibc entries.
+    ///
+    /// @param source the requested source
+    /// @param musl   whether the host links musl
+    /// @return the candidate sources, never empty
+    static List<NodeSource> candidateSources(NodeSource source, boolean musl) {
+        if (musl) {
+            return List.of(NodeSource.UNOFFICIAL);
+        }
+        List<NodeSource> candidates = new ArrayList<>();
+        candidates.add(source == NodeSource.UNOFFICIAL ? NodeSource.OFFICIAL : source);
+        for (NodeSource other : NodeSource.values()) {
+            if (other != NodeSource.UNOFFICIAL && !candidates.contains(other)) {
+                candidates.add(other);
+            }
+        }
+        return candidates;
     }
 
     /// Returns the platform tag Node publishes a build under for a platform.
@@ -112,16 +168,19 @@ public final class NodeRuntimeManager {
             // FreeBSD archive, so the old `default` branch would download a Linux ELF,
             // unpack it, register it as installed and then fail to exec it. Refuse
             // here instead, and point at the package that does work.
-            case FREEBSD -> throw new DshException(
-                    "Node.js publishes no FreeBSD build; install node and pnpm from"
-                            + " packages (pkg install node npm), and the panel will use them"
+            case FREEBSD, OPENBSD -> throw new DshException(
+                    "Node.js publishes no BSD build; install node and npm from"
+                            + " packages (FreeBSD: pkg install node npm; OpenBSD: pkg_add node), and the panel will use them"
                             + " from PATH instead of a managed runtime");
-            default -> switch (platform.arch()) {
+            case LINUX -> switch (platform.arch()) {
                 case X86_64 -> "linux-x64";
                 case ARM64 -> "linux-arm64";
                 default -> throw new DshException(
                         "Node.js publishes no build for " + platform.arch() + " on Linux");
             };
+            default -> throw new DshException(
+                    "Node.js has no managed runtime for " + platform.os() + "/" + platform.arch()
+                            + "; install node from the system package manager instead");
         };
     }
 
@@ -370,13 +429,7 @@ public final class NodeRuntimeManager {
         // blocked address family, a moment of downtime — while the other one answers in
         // milliseconds. Trying the other costs nothing when the first works, which is why the order
         // still says which one was asked for.
-        List<NodeSource> candidates = new ArrayList<>();
-        candidates.add(source);
-        for (NodeSource other : NodeSource.values()) {
-            if (other != source) {
-                candidates.add(other);
-            }
-        }
+        List<NodeSource> candidates = candidateSources(source, PythonRuntimeManager.isMusl());
 
         JsonElement parsed = null;
         List<String> failures = new ArrayList<>();
@@ -480,14 +533,15 @@ public final class NodeRuntimeManager {
             throw new DshException("Failed to prepare " + staging, e);
         }
 
-        String url = source.archiveUrl(normalized, fileName);
+        NodeSource effective = effectiveSource(source);
+        String url = effective.archiveUrl(normalized, fileName);
 
         try {
             stage(onStage, "Downloading " + fileName);
             download(url, archive, onStage);
 
             stage(onStage, "Verifying " + fileName);
-            verifyChecksum(archive, normalized, fileName, source);
+            verifyChecksum(archive, normalized, fileName, effective);
 
             stage(onStage, "Unpacking " + fileName);
             extractArchive(archive, staging);
@@ -573,6 +627,7 @@ public final class NodeRuntimeManager {
         // `npm` runs on this runtime's node, which needs the closure's libraries
         // on LD_LIBRARY_PATH when the image is a minimal one.
         BootstrapEnvironment.apply(builder);
+        org.jackhuang.hmcl.util.platform.Privileges.prepareRootInstallerEnvironment(builder.environment());
         builder.redirectErrorStream(true);
 
         try {
@@ -732,6 +787,10 @@ public final class NodeRuntimeManager {
         if (OperatingSystem.CURRENT_OS != OperatingSystem.LINUX) {
             return;
         }
+        if (PythonRuntimeManager.isMusl()) {
+            checkMuslRuntimeClosure();
+            return;
+        }
         if (BootstrapRuntimeManager.nodeLibrariesAvailable()) {
             BootstrapTrace.note("closure", BootstrapRuntimeManager.missingHostNodeLibraries().isEmpty()
                     ? "the host's loader finds the Node libraries; nothing is downloaded"
@@ -750,6 +809,56 @@ public final class NodeRuntimeManager {
             return;
         }
         throw missingClosureError(missing, attempt);
+    }
+
+    /// Makes sure the unofficial musl Node.js build can start on this host.
+    ///
+    /// Unlike the official glibc archives, the unofficial Linux musl builds are
+    /// dynamically linked against `libstdc++.so.6` and `libgcc_s.so.1`, and
+    /// Alpine's base image ships neither. The panel's pinned musl runtime
+    /// bundle supplies both and the child environment points the loader at it;
+    /// if the host already has them, nothing is downloaded.
+    ///
+    /// @throws DshException naming the missing libraries and how to install them
+    static void checkMuslRuntimeClosure() throws DshException {
+        if (BootstrapRuntimeManager.muslNodeLibrariesAvailable()) {
+            BootstrapTrace.note("closure", "musl: the host provides libstdc++ and libgcc_s;"
+                    + " nothing is downloaded");
+            return;
+        }
+        @Nullable String attempt = null;
+        try {
+            BootstrapRuntimeManager.ensureMuslSetpriv(BootstrapRuntimeManager.Progress.NONE);
+        } catch (IOException | RuntimeException e) {
+            attempt = e.getMessage();
+        }
+        if (BootstrapRuntimeManager.muslBundleHasNodeLibraries()) {
+            BootstrapTrace.note("closure", "musl: the panel's pinned musl runtime bundle supplies"
+                    + " libstdc++ and libgcc_s");
+            return;
+        }
+        throw missingMuslClosureError(BootstrapRuntimeManager.missingHostMuslNodeLibraries(), attempt);
+    }
+
+    /// The actionable refusal for a musl host whose loader cannot find the
+    /// Node.js C++ runtime libraries and whose pinned bundle could not be
+    /// installed.
+    ///
+    /// @param missing what the loader cannot find
+    /// @param attempt why installing the musl bundle did not help, or `null` when it did not run
+    /// @return the exception to throw
+    static DshException missingMuslClosureError(List<String> missing, @Nullable String attempt) {
+        BootstrapTrace.refused("closure", "node", "musl missing " + String.join(", ", missing)
+                + (attempt == null ? "" : "; installing the musl bundle did not help: " + attempt));
+        String detail = attempt == null || attempt.isBlank()
+                ? " The panel's pinned musl runtime bundle could not be installed."
+                : " Installing the panel's pinned musl runtime bundle did not help: " + attempt;
+        return new DshException("node_runtime_closure_missing: this musl host has no "
+                + String.join(", ", missing)
+                + " visible to the dynamic loader, so Node.js would unpack but not start."
+                + detail
+                + " Install them with the system package manager (Alpine: apk add libstdc++ libgcc)"
+                + " and retry.");
     }
 
     /// The actionable refusal, with its inputs named so the wording is testable.
@@ -804,13 +913,17 @@ public final class NodeRuntimeManager {
         }
         FileUtils.deleteQuietly(runtime.directory());
         PROBES.remove(runtime.directory());
+        String hint = PythonRuntimeManager.isMusl()
+                ? " (Alpine: apk add libstdc++ libgcc). The panel's pinned musl runtime bundle"
+                        + " supplies libstdc++.so.6 and libgcc_s.so.1; install it from"
+                        + " Settings -> Node.js or run that apk command and retry."
+                : " (libatomic1/libstdc++6 on Debian-based images). The panel's bootstrap"
+                        + " runtime closure supplies libstdc++.so.6, libgcc_s.so.1 and libatomic.so.1;"
+                        + " install it from Settings -> Node.js, or apt-get install libstdc++6"
+                        + " libgcc-s1 libatomic1 and retry.";
         throw new DshException("Node.js " + runtime.version() + " unpacked but does not run: "
                 + probe.detail()
-                + " — the base image is missing a shared library Node.js needs"
-                + " (libatomic1/libstdc++6 on Debian-based images). The panel's bootstrap"
-                + " runtime closure supplies libstdc++.so.6, libgcc_s.so.1 and libatomic.so.1;"
-                + " install it from Settings -> Node.js, or apt-get install libstdc++6"
-                + " libgcc-s1 libatomic1 and retry.");
+                + " — the base image is missing a shared library Node.js needs" + hint);
     }
 
     /// Adopts a Node installation the user already has.
@@ -941,13 +1054,7 @@ public final class NodeRuntimeManager {
     /// @param source   the chosen source
     /// @return the published hash, or `null` when neither source has it
     static @Nullable String publishedChecksum(String version, String fileName, NodeSource source) {
-        List<NodeSource> candidates = new ArrayList<>();
-        candidates.add(source);
-        for (NodeSource other : NodeSource.values()) {
-            if (other != source) {
-                candidates.add(other);
-            }
-        }
+        List<NodeSource> candidates = candidateSources(source, PythonRuntimeManager.isMusl());
         for (NodeSource candidate : candidates) {
             try {
                 HttpURLConnection connection = NetworkUtils.createHttpConnection(

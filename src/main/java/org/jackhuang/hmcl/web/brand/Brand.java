@@ -131,7 +131,7 @@ public enum Brand {
     /// every request is resolved once against `document.baseURI`, and routes
     /// live in the query string. A subpath mount therefore needs no HTML, shim
     /// or router patch — see [#relativeClient].
-    PI_WEB("pi-web", Source.NPM, "@chainingintention/pi-web-cn", "pi-web", false),
+    PI_WEB("pi-web", Source.NPM, "@earendil-works/pi-coding-agent", "pi", false),
 
     /// Qwen Code (Alibaba, npm package `@qwen-code/qwen-code`): a terminal
     /// coding agent with a full-screen TUI. It also has a daemon mode
@@ -299,6 +299,12 @@ public enum Brand {
     /// The Pi SDK package a PI WEB release runs on.
     public static final String PI_SDK_PACKAGE = "@earendil-works/pi-coding-agent";
 
+    /// The optional legacy pi-web gateway, bundled on full installs as the
+    /// escape hatch. Its peer range lags behind the official SDK, so full
+    /// installs relax strict peer checking.
+    public static final String PI_LEGACY_WEB_PACKAGE = "@chainingintention/pi-web-cn";
+    public static final String PI_LEGACY_WEB_LATEST = "2.202611.11";
+
     /// The first Hermes release that pins Node 26.
     ///
     /// 0.22.5's `engines.node` was `^22.22.0 || ^24.11.0 || >=26.0.0`; 0.22.6
@@ -317,7 +323,7 @@ public enum Brand {
     /// that pinned them. Adding a new pairing is this map plus an install
     /// audit, not a UI change.
     private static final Map<String, String> PI_WEB_PAIRS = Map.of(
-            "2.202611.8", "1.4.0");
+            "2.202611.8", "1.10.0");
 
     /// @param locator the npm package (NPM) or the repository URL (GITHUB)
     /// @param aux the executable inside `node_modules/.bin/` (NPM) or the
@@ -612,12 +618,26 @@ public enum Brand {
         return this == PI_WEB;
     }
 
-    /// The Pi SDK version a PI WEB release is verified against.
+    /// The Pi SDK version a PI WEB release installs. Pure SDK versions (e.g.
+    /// `1.10.0`) install themselves; a legacy `pi-web-cn` tag (`2.202611.8`)
+    /// maps to the SDK it should carry so an in-place reinstall upgrades an
+    /// old 1.4.0 tree instead of keeping it pinned forever.
     ///
-    /// @param version the pi-web version
-    /// @return the SDK version, or `null` for other brands and unverified pairs
+    /// @param version the release or SDK version
+    /// @return the SDK version, or `null` for other brands and invalid tags
+    public static boolean isLegacyPiWebTag(String version) {
+        return PI_WEB_PAIRS.containsKey(version);
+    }
+
     public @Nullable String pairedSdkVersion(String version) {
-        return this == PI_WEB && version != null ? PI_WEB_PAIRS.get(version) : null;
+        if (this != PI_WEB || version == null) {
+            return null;
+        }
+        String mapped = PI_WEB_PAIRS.get(version);
+        if (mapped != null) {
+            return mapped;
+        }
+        return isReleaseVersion(version) ? version : null;
     }
 
     /// The Node requirement a release declares, known without installing it.
@@ -647,16 +667,14 @@ public enum Brand {
         };
     }
 
-    /// Whether this brand offers a version in its picker.
-    ///
-    /// Only PI WEB restricts the list: a release outside the verified pairs has
-    /// no Pi to install with it, so offering it would promise an install the
-    /// panel cannot complete. Older releases already installed stay usable.
+    /// Whether this brand offers a version in its picker. PI WEB lists every
+    /// published `@earendil-works/pi-coding-agent` release, so upgrading the Pi
+    /// TUI no longer waits for a panel-side pairing whitelist.
     ///
     /// @param version the upstream version
     /// @return whether the picker may show it
     public boolean offersVersion(String version) {
-        return this != PI_WEB || PI_WEB_PAIRS.containsKey(version);
+        return this != PI_WEB || isReleaseVersion(version);
     }
 
     /// Whether this brand offers the **last-resort** policy: one surviving
@@ -725,24 +743,27 @@ public enum Brand {
     /// @return whether an install is offered here
     public boolean installableOn(OperatingSystem os) {
         if (this == HERMES) {
-            return os != OperatingSystem.WINDOWS;
+            // Hermes 依赖 glibc CPython 与 Linux/macOS 轮子；Windows 无 wrapper，BSD 无锁定 Python。
+            return os != OperatingSystem.WINDOWS && os != OperatingSystem.FREEBSD
+                    && os != OperatingSystem.OPENBSD;
         }
         // The image instances build a POSIX venv (`bin/python`, shell bootstrap,
         // `sh -c` source build); none of that has a Windows layout yet.
         if (this == COMFY) {
-            return os != OperatingSystem.WINDOWS;
+            return os != OperatingSystem.WINDOWS && os != OperatingSystem.FREEBSD
+                    && os != OperatingSystem.OPENBSD;
         }
         // opencode's npm package is only a launcher: the real CLI arrives as a
         // per-platform optionalDependency and upstream publishes no FreeBSD build,
         // so its postinstall fails instead of falling back to a JS implementation.
         if (this == OPENCODE) {
-            return os != OperatingSystem.FREEBSD;
+            return os != OperatingSystem.FREEBSD && os != OperatingSystem.OPENBSD;
         }
         // Grok ships platform packages for darwin/linux/win32 only; on FreeBSD
         // npm silently skips the optionalDependency and the install leaves no
         // executable behind (the postinstall exits 0 either way).
         if (this == GROK) {
-            return os != OperatingSystem.FREEBSD;
+            return os != OperatingSystem.FREEBSD && os != OperatingSystem.OPENBSD;
         }
         return true;
     }
@@ -755,8 +776,45 @@ public enum Brand {
     /// @param os the platform the panel is running on
     /// @return the reason, or `null`
     public @Nullable String notInstallableReason(OperatingSystem os) {
-        if (installableOn(os)) {
-            return null;
+        return notInstallableReason(os, os == OperatingSystem.LINUX
+                && org.jackhuang.hmcl.dsh.PythonRuntimeManager.isMusl());
+    }
+
+    /// The pure form with the host's libc named, so tests need not run on musl.
+    @Nullable String notInstallableReason(OperatingSystem os, boolean musl) {
+        if (!installableOn(os)) {
+            return osReason(os);
+        }
+        if (musl && os == OperatingSystem.LINUX) {
+            if (this == HERMES) {
+                return "Hermes 暂不支持 musl（Alpine）：其 pm/lock.json 锁定的是 glibc 版"
+                        + " CPython 与 uv，且要求 Python 3.14，musl 上无法运行。"
+                        + "可改用原生支持 musl 的 OpenCode / MiMo Code，或纯 Node 的 Kimi Code。";
+            }
+            if (this == COMFY) {
+                return "ComfyUI 暂不支持 musl（Alpine）：其核心依赖 PyTorch 只发布 glibc"
+                        + "（manylinux）预编译包，没有 musl wheel。请在 glibc 主机或容器中使用。";
+            }
+            if (this == OCTOP) {
+                return "Octop 暂不支持 musl（Alpine）：它的 Python 依赖（playwright、"
+                        + "sqlite-vec、pynput/evdev 等）没有 musl 轮子，源码构建也会在编译阶段失败；"
+                        + "砍掉这些依赖后浏览器、向量存储与桌面控制都不可用，装上也用不了。"
+                        + "请在 glibc 主机或容器中使用，或改用纯 Node 品牌（Kimi Code、PI WEB 等）。";
+            }
+            if (this == GROK) {
+                return "Grok Build 暂不支持 musl（Alpine）：上游只发布 grok-linux-x64 / arm64"
+                        + " 平台包，没有 musl 构建。可改用原生提供 musl 包的 OpenCode / MiMo Code。";
+            }
+        }
+        return null;
+    }
+
+    private @Nullable String osReason(OperatingSystem os) {
+        if ((this == OPENCODE || this == GROK) && os == OperatingSystem.OPENBSD) {
+            return this.id() + " 上游只发布 Linux / macOS / Windows 的二进制包，没有 OpenBSD 构建。";
+        }
+        if (this == HERMES && (os == OperatingSystem.FREEBSD || os == OperatingSystem.OPENBSD)) {
+            return "Hermes 锁定了 glibc CPython 与对应平台的 uv/二进制依赖，不支持 FreeBSD / OpenBSD。";
         }
         if (this == OPENCODE && os == OperatingSystem.FREEBSD) {
             return "opencode 没有 FreeBSD 构建：上游的可选依赖只有 Linux / macOS / Windows 的"

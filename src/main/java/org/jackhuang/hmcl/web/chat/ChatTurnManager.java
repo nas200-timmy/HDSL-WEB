@@ -97,6 +97,9 @@ public final class ChatTurnManager {
     /// 每个会话最近一次是否开着联网搜索：重新生成/编辑时沿用，免得「重新生成就不搜了」。
     private final Map<String, Boolean> searchSessions = new ConcurrentHashMap<>();
     private static final int MAX_TOOL_ROUNDS = 3;
+    /// 「思考托底」开启且用户没选档位时用的默认档位：要求思考，强度居中。
+    /// 与 400 降级（档位被端点拒绝时退回它）共用同一个值。
+    private static final String FORCE_THINKING_LEVEL = "medium";
     /// DeepSeek 在 OpenAI 兼容模式下偶尔把工具调用写成 DSML 文本，而不是 tool_calls JSON。
     /// 这里做一个最小兼容：识别、转成 ToolCall、并从正文里删掉，避免把调用指令当答案存下来。
     /// The tag is `calls` in DeepSeek's examples but `tool_calls` in what
@@ -697,6 +700,11 @@ public final class ChatTurnManager {
         String sessionLevel = session == null ? null : session.reasoningLevel();
         turn.reasoningLevel = sessionLevel != null ? sessionLevel
                 : assistant == null ? null : assistant.reasoningLevel();
+        // 思考托底：开启后默认启用思考——没选档位（空）时用中间档 medium，
+        // 而不是「什么都不发、让模型自己决定」。
+        if ((turn.reasoningLevel == null || turn.reasoningLevel.isBlank()) && settings.forceThinking()) {
+            turn.reasoningLevel = FORCE_THINKING_LEVEL;
+        }
         turn.titleEnabled = turn.resolved.deepseek() && store.titleAuto(turn.sessionId);
         bySession.put(turn.sessionId, turn);
         byId.put(turn.id, turn);
@@ -709,6 +717,15 @@ public final class ChatTurnManager {
             return null;
         }
         return store.assistant(session.assistantId());
+    }
+
+    /// 模型声明的输出上限，兜一个 128K 的防呆天花板。能力表异常（0/负数）
+    /// 时退回 8192，避免发出一个必然被拒的 max_tokens。
+    static int defaultMaxTokens(int capabilityMaxOutput) {
+        if (capabilityMaxOutput <= 0) {
+            return 8_192;
+        }
+        return Math.min(capabilityMaxOutput, 131_072);
     }
 
     private void start(ActiveTurn turn, List<ChatStore.Node> context) {
@@ -730,7 +747,11 @@ public final class ChatTurnManager {
                 ensureToolResultPairs(messages);
                 ChatProtocol.ChatRequest request = new ChatProtocol.ChatRequest(
                         turn.resolved.model(), system, messages, turn.temperature,
-                        turn.maxTokens == null ? Math.min(turn.resolved.capability.maxOutput(), 8192)
+                        // 输出预算以模型声明的上限为准。思考模型的 reasoning 也
+                        // 算在 max_tokens 里，任何人为的小上限都会让它在写完结论
+                        // 前停住。128K 只是防呆天花板：真到这一步才叫离谱。
+                        turn.maxTokens == null
+                                ? defaultMaxTokens(turn.resolved.capability.maxOutput())
                                 : turn.maxTokens,
                         turn.reasoningLevel, turn.resolved.reasoning, turn.tools,
                         turn.searchEnabled, turn.titleEnabled);
@@ -771,6 +792,23 @@ public final class ChatTurnManager {
                             // Nothing to release.
                         }
                         // 降级重试不占工具轮次：for 的 update 会把 round 加回去。
+                        round--;
+                        continue;
+                    }
+                    if (response.statusCode() == 400
+                            && !turn.thinkingDowngraded
+                            && turn.reasoningLevel != null && !turn.reasoningLevel.isBlank()
+                            && !"off".equals(turn.reasoningLevel) && !"none".equals(turn.reasoningLevel)
+                            && !FORCE_THINKING_LEVEL.equals(turn.reasoningLevel)) {
+                        // 档位被端点拒绝（400）时不能静默丢掉「要求思考」：降级到
+                        // 中间档 medium 重试一次，仍然要求模型思考。
+                        turn.thinkingDowngraded = true;
+                        turn.reasoningLevel = FORCE_THINKING_LEVEL;
+                        try {
+                            response.body().close();
+                        } catch (IOException ignored) {
+                            // Nothing to release.
+                        }
                         round--;
                         continue;
                     }
@@ -2170,6 +2208,7 @@ public final class ChatTurnManager {
                     store.setTitleAuto(turn.sessionId, false);
                 }
                 store.touchSession(turn.sessionId);
+                recordReasoningHealth(turn);
             } catch (SQLException e) {
                 org.jackhuang.hmcl.util.logging.Logger.LOG.warning(
                         "Could not persist chat message " + turn.messageId, e);
@@ -2199,6 +2238,29 @@ public final class ChatTurnManager {
         }
         bySession.remove(turn.sessionId, turn);
         byId.remove(turn.id, turn);
+    }
+
+    /// 运行时思考健康观测：这一轮明确要求了思考（档位非空且不是 off/none），
+    /// 却收到 0 字思考时记一次 miss。连续 miss 达到阈值后模型管理里标红提示
+    /// 重测——探测声明可能过期（端点改了行为），这是探测之外的第二道防线。
+    /// 只观察、不自动重探测、不改变请求本身。
+    private void recordReasoningHealth(ActiveTurn turn) {
+        String level = turn.reasoningLevel;
+        if (level == null || level.isBlank()
+                || "off".equalsIgnoreCase(level) || "none".equalsIgnoreCase(level)) {
+            return;
+        }
+        if (turn.resolved == null || turn.resolved.account() == null) {
+            return;
+        }
+        boolean thought = turn.reasoning.length() > 0 || turn.reasoningTokens > 0;
+        try {
+            store.recordReasoningSample(turn.resolved.account(), turn.resolved.model(),
+                    level, thought);
+        } catch (SQLException e) {
+            org.jackhuang.hmcl.util.logging.Logger.LOG.warning(
+                    "Could not record reasoning health for " + turn.resolved.model(), e);
+        }
     }
 
     private void persistParts(ActiveTurn turn) throws SQLException {
@@ -2511,6 +2573,10 @@ public final class ChatTurnManager {
         volatile int seq;
         volatile int inputTokens;
         volatile int outputTokens;
+        /// usage 里单独报的思考 token 数（-1 = 服务商没报）。有的端点把思考
+        /// 写进正文（MiniMax coding-plan 的 M3），reasoning 事件 0 字，
+        /// 健康观测靠它兜底，避免误标红。
+        volatile int reasoningTokens = -1;
         volatile @Nullable ChatContextBudget.Estimate contextEstimate;
         volatile String systemPrompt = "";
         volatile Double temperature;
@@ -2524,6 +2590,8 @@ public final class ChatTurnManager {
         volatile String searchProvider = "";
         volatile boolean toolEnabled;
         volatile boolean toolDowngraded;
+        /// 思考档位被端点拒绝后的降级重试只做一次（退回 medium，不丢思考）。
+        volatile boolean thinkingDowngraded;
         volatile boolean titleEnabled;
         volatile boolean deepseekDowngraded;
         volatile String generatedTitle;
@@ -2571,6 +2639,13 @@ public final class ChatTurnManager {
         @Override
         public void usage(int input, int output) {
             ChatTurnManager.this.usage(this, input, output);
+        }
+
+        @Override
+        public void reasoningUsage(int tokens) {
+            if (tokens >= 0) {
+                reasoningTokens = tokens;
+            }
         }
 
         @Override

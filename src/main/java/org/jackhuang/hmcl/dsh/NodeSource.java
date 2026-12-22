@@ -43,7 +43,12 @@ public enum NodeSource {
     OFFICIAL("official", "https://nodejs.org/dist/"),
 
     /// The mirror the npm registry the launcher already reaches is run beside.
-    MIRROR("mirror", "https://npmmirror.com/mirrors/node/");
+    MIRROR("mirror", "https://npmmirror.com/mirrors/node/"),
+
+    /// The Node.js project's unofficial builds, the only place that publishes
+    /// Linux musl archives. Neither nodejs.org nor the mirror carries those, so
+    /// a musl host always fetches from here whatever source was chosen.
+    UNOFFICIAL("unofficial", "https://unofficial-builds.nodejs.org/download/release/");
 
     /// The name used in settings files.
     private final String id;

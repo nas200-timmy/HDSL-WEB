@@ -44,7 +44,17 @@ jobs:
       # （Firefox 115 ESR，Windows 7/8.1 的最后一条 ESR 线）。
       - name: Compatibility gate
         working-directory: web
-        run: npm run compat
+        run: |
+          npm run compat
+          npm test
+
+      # Pi Agent Host（brands/pi-web）也是 jar 的内嵌资源：checkPiWebHost 没有它会让 build 直接失败。
+      - name: Build Pi Agent Host
+        working-directory: brands/pi-web
+        run: |
+          npm ci --no-audit --no-fund
+          npm run typecheck
+          npm run build
 
       # 编译 + 全部测试 + shadowJar（单 jar 产物）。
       - name: Build server and run tests

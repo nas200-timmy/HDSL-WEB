@@ -72,6 +72,13 @@ dependencies {
     // ACME (Let's Encrypt and compatible CAs): DNS-01 issuance and renewal.
     implementation(libs.acme4j.client)
 
+    // In-process git (patch apply + ls-remote) so a minimal host needs no git binary.
+    implementation(libs.jgit.core)
+
+    // The built-in last-resort agent (Rescue): a pure-Java core merged into this
+    // jar. Single instance, lifecycle bound to the panel.
+    implementation(project(":rescue"))
+
     // Jetty speaks slf4j; this binding forwards it to java.util.logging, the
     // same sink HDSL-web's own logging story is built on. Server code itself
     // logs through org.jackhuang.hmcl.util.logging.Logger, never slf4j.
@@ -265,8 +272,53 @@ val syncWebLegacySsr by tasks.registering(Sync::class) {
     into(layout.projectDirectory.dir("src/main/resources/web-legacy/ssr"))
 }
 
+// ------------------------------------------------------------- pi-web host ---
+// pi-desktop 的 Agent Host（brands/pi-web/）打成单文件 pi-host.mjs 及其 worker
+// chunk，连同许可证一起放进 jar 的 /pi-web/host/。运行时由 PiHostRuntime 解出，
+// 并把 @earendil-works/* 链接到实例已安装的 Pi SDK，避免 jar 重复捆绑 200MB SDK。
+val piWebDir = layout.projectDirectory.dir("brands/pi-web")
+
+val buildPiWebHost by tasks.registering(Exec::class) {
+    onlyIf { npmAvailable && piWebDir.file("package.json").asFile.isFile && piWebDir.dir("node_modules").asFile.isDirectory }
+    group = "build"
+    description = "Builds the pi-desktop Agent Host bundle (brands/pi-web)."
+    workingDir(piWebDir)
+    commandLine(npmExecutable ?: "npm", "run", "build")
+
+    inputs.dir(piWebDir.dir("src"))
+    inputs.files(
+        piWebDir.file("package.json"),
+        piWebDir.file("package-lock.json"),
+        piWebDir.file("tsup.web.config.ts"),
+        piWebDir.file("tsconfig.json"),
+    )
+    outputs.dir(piWebDir.dir("out/host"))
+}
+
+val checkPiWebHost by tasks.registering {
+    doLast {
+        if (!piWebDir.file("out/host/manifest.json").asFile.isFile) {
+            throw GradleException(
+                "brands/pi-web has no out/host/manifest.json and cannot be built. " +
+                    "Run `npm ci && npm run build` in brands/pi-web/ first, or the jar would lack the Pi Agent Host."
+            )
+        }
+    }
+}
+
+val stagePiWebRuntime by tasks.registering(Sync::class) {
+    dependsOn(buildPiWebHost, checkPiWebHost)
+    from(piWebDir.dir("out/host")) {
+        include("*.mjs", "manifest.json")
+    }
+    from(piWebDir.file("LICENSE"))
+    from(piWebDir.file("NOTICE"))
+    from(piWebDir.file("THIRD_PARTY_NOTICES.md"))
+    into(layout.projectDirectory.dir("src/main/resources/pi-web/host"))
+}
+
 tasks.named<ProcessResources>("processResources") {
-    dependsOn(syncWebDist, syncWebLegacySsr, syncKatexAssets, stageStudio)
+    dependsOn(syncWebDist, syncWebLegacySsr, syncKatexAssets, stageStudio, stagePiWebRuntime)
     // 发行物要自带许可证与声明：GPLv3 §4/§5 要求随二进制一并传递许可证并保留声明，
     // HMCL 的附加条款（§7(b)）要求保留其版权与修改声明。依赖的 META-INF 里只有
     // 各自的 licence，没有本项目这一份，所以从仓库根显式带进 jar。
@@ -459,6 +511,16 @@ val packageFirstPartyPlugins by tasks.registering {
 
 tasks.named<ProcessResources>("processResources") {
     dependsOn(packageFirstPartyPlugins)
+    val stagedPluginDir = layout.buildDirectory.dir("resources/main/first-party-plugins").get().asFile
+    val expectedPluginFiles = firstPartyPlugins.map { it.fileName }.toSet() + "index.json"
+    doFirst {
+        // ProcessResources is a Copy task, not a Sync: old plugin versions deleted
+        // from pluginsOutput would otherwise linger in build/resources/main and
+        // keep getting packed into the jar alongside current ones.
+        for (f in stagedPluginDir.listFiles() ?: emptyArray()) {
+            if (f.isFile && f.name !in expectedPluginFiles) f.delete()
+        }
+    }
     from(pluginsOutput) { into("first-party-plugins") }
 }
 

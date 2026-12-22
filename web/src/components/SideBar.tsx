@@ -177,7 +177,6 @@ export function MainSideBar() {
           <span className="side-subtitle">与模型对话</span>
         </span>
       </button>
-
       {transcode?.enabled && (
         <>
           <div className="side-category">媒体</div>

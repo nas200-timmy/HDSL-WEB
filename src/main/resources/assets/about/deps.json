@@ -118,5 +118,10 @@
     "title": "CommonMark",
     "subtitle": "Copyright (c) 2015 Robin Stocker.\nAll rights reserved.",
     "externalLink": "https://github.com/commonmark/commonmark-java"
+  },
+  {
+    "title": "pi-desktop",
+    "subtitle": "Copyright © DLYZZT and contributors.\nLicensed under the Apache 2.0 License. Modified for HDSL-web native Pi integration.",
+    "externalLink": "https://github.com/DLYZZT/pi-desktop"
   }
 ]

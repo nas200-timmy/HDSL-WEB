@@ -63,6 +63,14 @@ public final class PiNativeApiServlet extends HttpServlet {
             String method = request.getMethod();
             if ("GET".equals(method)) {
                 switch (action) {
+                    case "info" -> Json.write(response, manager.info(instanceId));
+                    case "host-log" -> {
+                        response.setStatus(HttpServletResponse.SC_OK);
+                        response.setContentType("text/plain; charset=utf-8");
+                        response.setHeader("Cache-Control", "no-store");
+                        response.getOutputStream().write(
+                                manager.hostLog(instanceId).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    }
                     case "" , "bootstrap" -> Json.write(response, manager.bootstrap(instanceId));
                     case "sessions" -> Json.write(response, manager.sessions(instanceId));
                     case "providers" -> Json.write(response, manager.providers(instanceId));

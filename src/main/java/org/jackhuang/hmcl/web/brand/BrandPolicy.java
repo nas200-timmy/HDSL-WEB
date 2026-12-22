@@ -67,27 +67,43 @@ public final class BrandPolicy {
     /// `BrandInstance` follows when its own is `null`/`inherit`.
     public record Entry(boolean singleInstance, @Nullable String survivor,
                         boolean lockedRoute, boolean sourceBuild,
-                        @Nullable String nodeRuntime) {
+                        @Nullable String nodeRuntime, String piFrontend) {
         public static final Entry DEFAULTS = new Entry(false, null, false, false, null);
 
+        public Entry(boolean singleInstance, @Nullable String survivor,
+                     boolean lockedRoute, boolean sourceBuild,
+                     @Nullable String nodeRuntime) {
+            this(singleInstance, survivor, lockedRoute, sourceBuild, nodeRuntime, "desktop");
+        }
+
+        public Entry {
+            if (!"desktop".equals(piFrontend) && !"legacy".equals(piFrontend)) {
+                piFrontend = "desktop";
+            }
+        }
+
         public Entry withSingleInstance(boolean value) {
-            return new Entry(value, survivor, lockedRoute, sourceBuild, nodeRuntime);
+            return new Entry(value, survivor, lockedRoute, sourceBuild, nodeRuntime, piFrontend);
         }
 
         public Entry withSurvivor(@Nullable String value) {
-            return new Entry(singleInstance, value, lockedRoute, sourceBuild, nodeRuntime);
+            return new Entry(singleInstance, value, lockedRoute, sourceBuild, nodeRuntime, piFrontend);
         }
 
         public Entry withLockedRoute(boolean value) {
-            return new Entry(singleInstance, survivor, value, sourceBuild, nodeRuntime);
+            return new Entry(singleInstance, survivor, value, sourceBuild, nodeRuntime, piFrontend);
         }
 
         public Entry withSourceBuild(boolean value) {
-            return new Entry(singleInstance, survivor, lockedRoute, value, nodeRuntime);
+            return new Entry(singleInstance, survivor, lockedRoute, value, nodeRuntime, piFrontend);
         }
 
         public Entry withNodeRuntime(@Nullable String value) {
-            return new Entry(singleInstance, survivor, lockedRoute, sourceBuild, value);
+            return new Entry(singleInstance, survivor, lockedRoute, sourceBuild, value, piFrontend);
+        }
+
+        public Entry withPiFrontend(String value) {
+            return new Entry(singleInstance, survivor, lockedRoute, sourceBuild, nodeRuntime, value);
         }
     }
 
@@ -244,7 +260,7 @@ public final class BrandPolicy {
             throw new IllegalArgumentException("unknown nodeRuntime selector: " + nodeRuntime);
         }
         Entry normalized = normalize(brand, new Entry(entry.singleInstance(), survivor,
-                entry.lockedRoute(), entry.sourceBuild(), nodeRuntime));
+                entry.lockedRoute(), entry.sourceBuild(), nodeRuntime, entry.piFrontend()));
         Map<String, Entry> all = load();
         all.put(brand.id(), normalized);
         write(all);
@@ -256,7 +272,8 @@ public final class BrandPolicy {
         boolean single = entry.singleInstance() && brand.supportsSingleInstance();
         boolean locked = single && entry.lockedRoute() && brand.supportsLockedRoute();
         String survivor = single ? entry.survivor() : null;
-        return new Entry(single, survivor, locked, entry.sourceBuild(), entry.nodeRuntime());
+        return new Entry(single, survivor, locked, entry.sourceBuild(), entry.nodeRuntime(),
+                brand == Brand.PI_WEB ? entry.piFrontend() : "desktop");
     }
 
     private Map<String, Entry> load() {
@@ -285,12 +302,15 @@ public final class BrandPolicy {
                 // New writes drop `testMode`, so an explicit off chosen in the
                 // current UI is honoured.
                 boolean legacyStudio = Brand.STUDIO.id().equals(id) && object.has("testMode");
+                String piFrontend = object.has("piFrontend") && object.get("piFrontend").isJsonPrimitive()
+                        ? object.get("piFrontend").getAsString() : "desktop";
                 entries.put(id, new Entry(
                         legacyStudio || bool(object, "singleInstance"),
                         survivor == null || survivor.isBlank() ? null : survivor,
                         legacyStudio ? false : bool(object, "lockedRoute"),
                         bool(object, "sourceBuild"),
-                        nodeRuntime == null || nodeRuntime.isBlank() ? null : nodeRuntime));
+                        nodeRuntime == null || nodeRuntime.isBlank() ? null : nodeRuntime,
+                        "legacy".equals(piFrontend) ? "legacy" : "desktop"));
             }
         } catch (RuntimeException | IOException e) {
             LOG.warning("Could not read " + file + "; using default brand policy", e);
@@ -317,6 +337,9 @@ public final class BrandPolicy {
             }
             object.addProperty("lockedRoute", entry.lockedRoute());
             object.addProperty("sourceBuild", entry.sourceBuild());
+            if (item.getKey().equals(Brand.PI_WEB.id())) {
+                object.addProperty("piFrontend", entry.piFrontend());
+            }
             if (entry.nodeRuntime() == null) {
                 object.add("nodeRuntime", null);
             } else {

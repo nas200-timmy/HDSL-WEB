@@ -77,6 +77,10 @@ public final class Main {
         providers.register(new org.hdsl.studio.provider.qianwen.QianwenVideoProvider(
                 mediaKeys, assetResolver, org.hdsl.studio.provider.qianwen.QianwenVideoProvider.HTTP,
                 "qianwen-paid"));
+        // 万相 Wan 独立 AccessKey（wan-sk.）：走 DashScope 原生接口，但与百炼/千问订阅 key 不互通。
+        providers.register(new org.hdsl.studio.provider.qianwen.QianwenVideoProvider(
+                mediaKeys, assetResolver, org.hdsl.studio.provider.qianwen.QianwenVideoProvider.HTTP,
+                "wan"));
         // 预设视频供应商：Runway / 火山方舟（Seedance）/ Luma / Vidu。
         // 文档都是「建任务 → 轮询 → 下载」，没有 CLI 依赖。
         for (var style : org.hdsl.studio.provider.preset.PresetVideoProvider.Style.values()) {
@@ -113,6 +117,8 @@ public final class Main {
         // CLI 代打已经移除：同伴只可能是 ComfyUI。
         org.hdsl.studio.llm.PanelCatalog panelCatalog = org.hdsl.studio.llm.PanelCatalog.empty();
         if (config.mode() == DeploymentContext.Mode.MANAGED) {
+            String panelUrl = System.getenv("HDSL_PANEL_URL");
+            String instanceId = System.getenv("HDSL_STUDIO_INSTANCE");
             String handoff = null;
             if ("1".equals(System.getenv("HDSL_STUDIO_HANDOFF"))) {
                 try {
@@ -124,16 +130,21 @@ public final class Main {
             }
             java.util.List<org.hdsl.studio.llm.PanelAccounts.Account> accounts = java.util.List.of();
             java.util.List<org.hdsl.studio.llm.PanelAccounts.Peer> peers = java.util.List.of();
+            java.util.List<org.hdsl.studio.llm.PanelAccounts.MediaKey> panelMedia =
+                    java.util.List.of();
+            boolean mediaFromPanel = false;
             if (handoff != null && !handoff.isBlank()) {
                 try {
                     accounts = org.hdsl.studio.llm.PanelAccounts.parseAccounts(handoff);
                     peers = org.hdsl.studio.llm.PanelAccounts.parsePeers(handoff);
+                    if (org.hdsl.studio.llm.PanelAccounts.hasMediaProviders(handoff)) {
+                        panelMedia = org.hdsl.studio.llm.PanelAccounts.parseMediaProviders(handoff);
+                        mediaFromPanel = true;
+                    }
                 } catch (Exception e) {
                     Log.warn("[studio] bad handoff: " + e.getMessage());
                 }
             } else {
-                String panelUrl = System.getenv("HDSL_PANEL_URL");
-                String instanceId = System.getenv("HDSL_STUDIO_INSTANCE");
                 if (panelUrl != null && instanceId != null) {
                     try {
                         accounts = org.hdsl.studio.llm.PanelAccounts.fetch(
@@ -147,11 +158,43 @@ public final class Main {
                     } catch (Exception e) {
                         Log.warn("[studio] peers unavailable: " + e.getMessage());
                     }
+                    try {
+                        panelMedia = org.hdsl.studio.llm.PanelAccounts.fetchMedia(
+                                panelUrl, instanceId, config.launchToken());
+                        mediaFromPanel = true;
+                    } catch (Exception e) {
+                        Log.warn("[studio] panel media keys unavailable: " + e.getMessage());
+                    }
+                }
+            }
+
+            // 媒体 key 归面板：交给 ProviderKeys 一个远程来源，生成时先问面板，
+            // 面板没有该供应商时才回退实例自己的表（standalone / 老面板）。
+            if (mediaFromPanel) {
+                mediaKeys.setRemote(org.hdsl.studio.llm.PanelAccounts.mediaKeySource(
+                        panelUrl, instanceId, config.launchToken(), panelMedia, 15_000L));
+                Log.info("[studio] inherited " + panelMedia.size() + " panel media key(s)");
+                // 一次性迁移：实例里旧 provider_key 还在的先推给面板，之后以面板为准。
+                if (panelUrl != null && instanceId != null) {
+                    try {
+                        org.hdsl.studio.llm.PanelAccounts.migrateMediaKeys(
+                                panelUrl, instanceId, config.launchToken(), mediaKeys.exportAll());
+                    } catch (Exception e) {
+                        Log.warn("[studio] cannot migrate local media keys: " + e.getMessage());
+                    }
                 }
             }
 
             if (!accounts.isEmpty()) {
-                panelCatalog = new org.hdsl.studio.llm.PanelCatalog(accounts);
+                // 能力未知时不要猜：复用面板聊天的「发图读数字」探针实测一次。
+                // 探针结果会写进面板能力库，之后启动交接直接带 source=probe。
+                String probePanelUrl = panelUrl;
+                String probeInstanceId = instanceId;
+                panelCatalog = new org.hdsl.studio.llm.PanelCatalog(accounts,
+                        probePanelUrl == null || probeInstanceId == null ? null
+                                : (accountId, model) -> org.hdsl.studio.llm.PanelAccounts.probeVision(
+                                        probePanelUrl, probeInstanceId, config.launchToken(),
+                                        accountId, model));
                 llm.setPanelCatalog(panelCatalog);
                 llm.setInherited(accounts.stream().map(account ->
                         new org.hdsl.studio.llm.LlmService.Inherited(
@@ -162,40 +205,61 @@ public final class Main {
                 // 面板里的百炼 / Token Plan / MiniMax 账户也能调媒体：自动接成媒体 key。
                 // 视频优先用 Token Plan（订阅内已含 wan3.0-video），图片走百炼；
                 // MiniMax 账户（Go 套餐含 H3 Image）单独接成图片供应商。
-                org.hdsl.studio.llm.PanelAccounts.Account videoSource = null;
-                org.hdsl.studio.llm.PanelAccounts.Account imageSource = null;
-                org.hdsl.studio.llm.PanelAccounts.Account minimaxSource = null;
-                for (var account : accounts) {
-                    String base = account.baseUrl() == null ? "" : account.baseUrl();
-                    boolean tokenPlan = "alibaba-token-plan".equals(account.vendor())
-                            || base.contains("token-plan.");
-                    boolean dashscope = "dashscope-aliyuncs-com".equals(account.vendor())
-                            || base.contains("dashscope.aliyuncs.com");
-                    boolean minimax = (account.vendor() != null
-                            && account.vendor().startsWith("minimax"))
-                            || base.contains("api.minimax.cn");
-                    if (tokenPlan) {
-                        videoSource = account;          // 订阅优先
-                    } else if (dashscope && videoSource == null) {
-                        videoSource = account;          // 没有订阅时退回按量
+                // 新面板已经在交接里给出 mediaProviders，这里只服务老面板。
+                if (!mediaFromPanel) {
+                    org.hdsl.studio.llm.PanelAccounts.Account videoSource = null;
+                    org.hdsl.studio.llm.PanelAccounts.Account imageSource = null;
+                    org.hdsl.studio.llm.PanelAccounts.Account minimaxSource = null;
+                    org.hdsl.studio.llm.PanelAccounts.Account wanSource = null;
+                    for (var account : accounts) {
+                        String base = account.baseUrl() == null ? "" : account.baseUrl();
+                        String apiKey = account.apiKey() == null ? "" : account.apiKey();
+                        if (apiKey.startsWith("wan-sk.")) {
+                            if (wanSource == null) wanSource = account;
+                            continue;
+                        }
+                        boolean tokenPlan = "alibaba-token-plan".equals(account.vendor())
+                                || base.contains("token-plan.");
+                        boolean dashscope = "dashscope-aliyuncs-com".equals(account.vendor())
+                                || base.contains("dashscope.aliyuncs.com");
+                        boolean minimax = (account.vendor() != null
+                                && account.vendor().startsWith("minimax"))
+                                || base.contains("api.minimax.cn");
+                        if (tokenPlan) {
+                            if (videoSource == null) videoSource = account;
+                        } else if (dashscope && videoSource == null) {
+                            videoSource = account;          // 没有订阅时退回按量
+                        }
+                        if (dashscope && imageSource == null) imageSource = account;
+                        if (minimax && (minimaxSource == null
+                                || !account.vendor().toLowerCase(java.util.Locale.ROOT).contains("coding-plan"))) {
+                            minimaxSource = account;
+                        }
                     }
-                    if (dashscope) imageSource = account;
-                    if (minimax) minimaxSource = account;
-                }
-                if (videoSource != null) {
-                    seedMediaKey(mediaKeys, "qianwen", videoSource.apiKey(),
-                            hostOf(videoSource.baseUrl()));
-                }
-                if (imageSource != null) {
-                    seedMediaKey(mediaKeys, "bailian", imageSource.apiKey(),
-                            hostOf(imageSource.baseUrl()));
-                    // 按量实例：wan3.0-video-prime 只认 DashScope/qianwenaiapi 的 key。
-                    seedMediaKey(mediaKeys, "qianwen-paid", imageSource.apiKey(),
-                            "https://cn-beijing.maas.qianwenaiapi.com");
-                }
-                if (minimaxSource != null) {
-                    seedMediaKey(mediaKeys, "minimax-image", minimaxSource.apiKey(),
-                            hostOf(minimaxSource.baseUrl(), "https://api.minimax.cn"));
+                    if (wanSource != null) {
+                        seedMediaKey(mediaKeys, "wan", wanSource.apiKey(), "https://dashscope.aliyuncs.com");
+                    }
+                    if (videoSource != null) {
+                        seedMediaKey(mediaKeys, "qianwen", videoSource.apiKey(),
+                                hostOf(videoSource.baseUrl()));
+                    }
+                    if (imageSource != null) {
+                        seedMediaKey(mediaKeys, "bailian", imageSource.apiKey(),
+                                hostOf(imageSource.baseUrl()));
+                        // 按量实例：wan3.0-video-prime 只认 DashScope/qianwenaiapi 的 key。
+                        seedMediaKey(mediaKeys, "qianwen-paid", imageSource.apiKey(),
+                                "https://cn-beijing.maas.qianwenaiapi.com");
+                    }
+                    if (minimaxSource != null) {
+                        String minimaxBase = hostOf(minimaxSource.baseUrl(), "https://api.minimax.cn");
+                        seedMediaKey(mediaKeys, "minimax-image", minimaxSource.apiKey(), minimaxBase);
+                        // Coding Plan / Go 套餐不含视频，继承过来只会 2068；
+                        // 纯 API（payg）账户默认有视频权益，直接把同一个 key 也接给视频。
+                        String vendor = minimaxSource.vendor() == null ? "" : minimaxSource.vendor();
+                        if (!vendor.toLowerCase(java.util.Locale.ROOT).contains("coding-plan")) {
+                            seedMediaKey(mediaKeys, "minimax", minimaxSource.apiKey(), minimaxBase);
+                        }
+                    }
                 }
                 Log.info("[studio] inherited " + accounts.size() + " panel account(s)");
             }

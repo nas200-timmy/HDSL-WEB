@@ -67,6 +67,29 @@ class BrandInstallerTest {
     }
 
     @Test
+    void fsNativeExtensionsIsFoundInBothPnpmLayouts() throws IOException {
+        Path release = Files.createDirectories(root.resolve("release"));
+        Path hoisted = Files.createDirectories(release.resolve(
+                "node_modules/fs-native-extensions"));
+        Path isolated = Files.createDirectories(release.resolve(
+                "node_modules/.pnpm/fs-native-extensions@1.6.0/node_modules/fs-native-extensions"));
+        Files.writeString(hoisted.resolve("package.json"), "{\"version\":\"1.5.3\"}");
+        Files.writeString(isolated.resolve("package.json"), "{\"version\":\"1.6.0\"}");
+
+        List<Path> packages = BrandInstaller.fsNativeExtensionPackages(release);
+
+        assertEquals(2, packages.size(), packages.toString());
+        assertTrue(packages.contains(hoisted), packages.toString());
+        assertTrue(packages.contains(isolated), packages.toString());
+        // A second version in the store is a second copy the addon has to reach.
+        Path older = Files.createDirectories(release.resolve(
+                "node_modules/.pnpm/fs-native-extensions@1.5.3/node_modules/fs-native-extensions"));
+        List<Path> all = BrandInstaller.fsNativeExtensionPackages(release);
+        assertEquals(3, all.size(), all.toString());
+        assertTrue(all.contains(older), all.toString());
+    }
+
+    @Test
     void releasesAreNewestFirstAndFlagTheCurrentLink() throws IOException {
         install(Brand.KIMI, "2.0.2");
         Path current = install(Brand.KIMI, "2.1.1");
@@ -333,5 +356,77 @@ class BrandInstallerTest {
         assertTrue(explained.getMessage().contains("sun.jnu.encoding"), explained.getMessage());
         assertTrue(explained.getMessage().contains("locales"), explained.getMessage());
         assertNull(BrandInstaller.localeCannotRepresentNames(new IllegalArgumentException("something else")));
+    }
+
+    /// 手动上传的 portable 用发布元数据里的 `assets[].digest` 校验；没有
+    /// `sha256:` 前缀或找不到该资产时必须报「无法校验」，不能当作通过。
+    @Test
+    void thePortableDigestComesFromTheReleaseMetadata() throws Exception {
+        String sha = "43beacb7d20615f295de2348ae7a3c032ec14c9824fc7f8da7963737d44991fe";
+        String json = """
+                {"assets":[
+                  {"name":"octop-1.0.3b9.tar.gz","digest":"sha256:afc87c0a5dcc849d2ebba784d73645de75772b4dbbd729210a3d22bd6d90589e"},
+                  {"name":"Octop-portable-windows-amd64-1.0.3b9.zip","digest":"sha256:%s"}
+                ]}""".formatted(sha.toUpperCase(java.util.Locale.ROOT));
+        assertEquals(sha, BrandInstaller.parsePortableDigest(json,
+                "Octop-portable-windows-amd64-1.0.3b9.zip"));
+        assertNull(BrandInstaller.parsePortableDigest(json, "Octop-portable-linux-amd64-1.0.3b9.zip"),
+                "一个没出现在发布里的资产名没有哈希");
+        assertNull(BrandInstaller.parsePortableDigest(
+                "{\"assets\":[{\"name\":\"x\",\"digest\":\"md5:abc\"}]}", "x"),
+                "非 sha256 的摘要不能当作校验值");
+    }
+
+    @Test
+    void copyAndHashRefusesToWritePastTheCap() throws Exception {
+        Path destination = root.resolve("portable.zip");
+        String hex = BrandInstaller.copyAndHash(
+                new java.io.ByteArrayInputStream("abc".getBytes(StandardCharsets.UTF_8)),
+                destination, 1024);
+        assertEquals("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", hex);
+        assertThrows(BrandException.class, () -> BrandInstaller.copyAndHash(
+                new java.io.ByteArrayInputStream(new byte[32]), destination, 16));
+    }
+
+    /// 上传的 portable 对上哈希后必须跳过下载、直接解包；装成功后把上传件删掉，
+    /// 免得 250 MB 永久留在数据目录里。
+    @Test
+    void anUploadedPortableSkipsTheDownload(@TempDir Path brandRoot) throws Exception {
+        String version = "1.0.3b9";
+        String asset;
+        try {
+            asset = BrandInstaller.octopPortableAsset(version);
+        } catch (BrandException e) {
+            org.junit.jupiter.api.Assumptions.assumeTrue(false,
+                    "no Octop portable for this platform: " + e.getMessage());
+            return;
+        }
+        Path uploaded = BrandInstaller.octopUploadedPortable(brandRoot, asset);
+        Files.createDirectories(uploaded.getParent());
+        try (java.util.zip.ZipOutputStream zip =
+                     new java.util.zip.ZipOutputStream(Files.newOutputStream(uploaded))) {
+            zip.putNextEntry(new java.util.zip.ZipEntry(
+                    "Octop-portable-root/packages/octop/dashboard/index.html"));
+            zip.write("<html>placeholder</html>".getBytes(StandardCharsets.UTF_8));
+            zip.closeEntry();
+        }
+        java.security.MessageDigest digest = java.security.MessageDigest.getInstance("SHA-256");
+        try (var in = Files.newInputStream(uploaded)) {
+            byte[] buffer = new byte[8 * 1024];
+            int read;
+            while ((read = in.read(buffer)) > 0) {
+                digest.update(buffer, 0, read);
+            }
+        }
+        String hash = java.util.HexFormat.of().formatHex(digest.digest());
+        Files.writeString(BrandInstaller.octopPortableDigestFile(uploaded), hash + "\n");
+
+        BrandInstaller.install(Brand.OCTOP, version, brandRoot, (message, fraction) -> { });
+
+        Path target = brandRoot.resolve(BrandInstaller.RELEASES_DIR).resolve(version);
+        assertTrue(Files.isRegularFile(target.resolve("octop-install.json")),
+                "the install marker proves the package layout was unpacked");
+        assertTrue(Files.isRegularFile(target.resolve("packages/octop/dashboard/index.html")));
+        assertFalse(Files.exists(uploaded), "a successful install removes the upload");
     }
 }

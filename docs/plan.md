@@ -1,9 +1,12 @@
 # HDSL Web 移植计划（单容器网页版启动器）
 
-> **状态（2026-12-07）**：这是 2026-09 的初始移植计划，保留作「梦开始的地方」。
-> Phase 0–5 已全部落地；当前架构、部署与功能清单以 `docs/architecture/`、
-> `docs/deployment.md` 与 README 为准。下文是当时的设计，品牌数量、交付形态
-> （后来多了 Windows 单文件绿色版 exe）、测试规模等与现状的差异不逐条回写。
+> **状态（2026-12-23，目标版本 v0.7.20）**：这是 2026-09 的初始移植计划，保留作「梦开始的地方」。
+> Phase 0–5 早已全部落地。自 0.6.x 以来，产品已从「dsh 单品牌网页启动器」扩展为多 Agent 品牌 +
+> 四类 TUI 品牌 + 媒体/艺术实例（Studio、ComfyUI、Infinite Canvas、MoeKoe）+ Minecraft + 转码与
+> 媒体播放 + 面板多助手聊天 + 面板原生 Pi 工作台 + 插件启停/版本锁迁移 + 内置 `:rescue` 应急 Agent；
+> 平台除 Linux/Docker 与 Windows 单文件启动器 exe 外，裸 jar 另覆盖 macOS、FreeBSD / OpenBSD 与 musl。
+> 下文 Phase 0–5 的「当时设计」不逐条回写；当前架构、部署与功能契约以 `docs/architecture/`、
+> `docs/deployment.md`、各模块文档与 README 为准（§10 的构建与 CI 要求已按现状同步）。
 
 ## 目标
 
@@ -172,8 +175,8 @@ https:
 **Phase 4 — 完整功能**：PackMarket 搜索/安装（`DshPackMarket`/`DshPackInstaller`）、整合包导入导出（`DshPackForge`/`DshModpacks`）、会话/工作区管理（`DshSessions`/`DshSessionPacks`）、技能（`DshSkills`）、体检页（`DshDoctor`）、ACP 控制台（`AcpTransport` 抽象 + stdio 传输 + WS 桥，JSON-RPC 行帧↔WS 文本消息）。
 
 **Phase 5 — Docker 与交付**：多阶段 Dockerfile（node 阶段构建 SPA → gradle 阶段产出 `hdsl-web` shadowJar → **运行时基于 `debian:trixie-slim`**：apt 装 `openjdk-21-jre-headless` + 基础工具（curl/ca-certificates/tini），Node 22 LTS 按官方 nodejs.org tarball 装入 `/opt/node`（x64/arm64 双架构，对应 HDSL 的 NodeSource 策略），corepack 启用 pnpm；tini 处理信号，面板以 root 跑、agent 进程降权到 uid 1000（v0.6.44 起的身份划分，见 `docs/design-notes.md §7.5`），SIGTERM → shutdown hook `stopAll()`）；`docker-compose.yml` 便捷示例；README（quickstart、`java -jar` 裸跑说明、挂载点表、HTTPS 配置参考、证书上传步骤）。
-  后续增补：除 jar 与 Docker 镜像外，还有 **Windows 绿色版**（jpackage app-image 打的
-  单文件 exe（首次运行解压到旁边），amd64 / arm64，见 `docs/deployment.md §13`。
+  后续增补：除 jar 与 Docker 镜像外，还有 **Windows 单文件启动器绿色版 exe**（内嵌 jpackage app-image，
+  首次双击解出 `HDSL/` 到旁边后启动，amd64 / arm64，见 `docs/deployment.md §13`）。
 
 ## 测试策略
 

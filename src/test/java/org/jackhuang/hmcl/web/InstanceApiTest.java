@@ -18,6 +18,7 @@
 package org.jackhuang.hmcl.web;
 
 import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import org.jackhuang.hmcl.dsh.DshInstance;
@@ -244,6 +245,34 @@ class InstanceApiTest {
             assertEquals("/i/" + id + "/?token=" + NodeDshStub.TOKEN, runningJson.get("url").getAsString());
             assertTrue(runningJson.get("uptimeSec").getAsLong() >= 0);
             assertTrue(runningJson.get("port").getAsInt() >= 3081);
+
+            // A version lock is a sidecar flag, not a change to the instance, so it has to be
+            // settable while the instance runs — that is when locking it matters. Every other
+            // edit still waits for a stop, which is what the second call proves.
+            HttpResponse<String> lock = send(client, base + "/api/instances/" + id, "PATCH",
+                    "{\"versionLock\":true}");
+            assertEquals(200, lock.statusCode());
+            assertTrue(json(lock).getAsJsonObject("instance").get("versionLock").getAsBoolean(),
+                    "the answer must carry the new lock state");
+            HttpResponse<String> lockRead = send(client, base + "/api/instances/" + id, "GET", null);
+            assertTrue(json(lockRead).get("versionLock").getAsBoolean(),
+                    "a running instance keeps the lock it was given");
+            // The panel's store refreshes from the list, not from the detail view: a lock the
+            // list does not report is a switch that springs back on every repaint.
+            HttpResponse<String> listed = send(client, base + "/api/instances", "GET", null);
+            JsonObject listedInstance = null;
+            for (JsonElement element : json(listed).getAsJsonArray("instances")) {
+                if (element.getAsJsonObject().get("id").getAsString().equals(id)) {
+                    listedInstance = element.getAsJsonObject();
+                }
+            }
+            assertNotNull(listedInstance, "the instance must be in the list");
+            assertTrue(listedInstance.get("versionLock").getAsBoolean(),
+                    "the list has to report the lock, or the switch redraws as unlocked");
+            assertEquals(409, send(client, base + "/api/instances/" + id, "PATCH",
+                    "{\"name\":\"Renamed\"}").statusCode(), "other edits still refuse while running");
+            assertEquals(200, send(client, base + "/api/instances/" + id, "PATCH",
+                    "{\"versionLock\":false}").statusCode(), "unlocking also works while running");
 
             // The log window has the launch line and the readiness line, and
             // the launch carried the injected `--no-open`/`--trusted-host`.

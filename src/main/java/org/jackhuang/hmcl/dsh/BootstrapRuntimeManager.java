@@ -96,6 +96,13 @@ public final class BootstrapRuntimeManager {
     static final List<String> NODE_LIBRARIES = List.of(
             "libstdc++.so.6", "libgcc_s.so.1", "libatomic.so.1");
 
+    /// The libraries the unofficial Linux musl Node.js builds link. They are
+    /// dynamically linked against musl's libstdc++ and libgcc rather than
+    /// carrying them the way the official glibc builds do; Alpine's base image
+    /// ships neither, so the pinned musl bundle supplies them.
+    static final List<String> MUSL_NODE_LIBRARIES = List.of(
+            "libstdc++.so.6", "libgcc_s.so.1");
+
     /// The `setpriv` half of the closure and the library it needs.
     static final List<String> SETPRIV_FILES = List.of("bin/setpriv", "lib/libcap-ng.so.0");
 
@@ -393,6 +400,10 @@ public final class BootstrapRuntimeManager {
     /// @throws IOException when this platform has no pinned closure or the
     ///                     download/extraction fails
     public Installed ensureRuntime() throws IOException {
+        if (PythonRuntimeManager.isMusl()) {
+            throw new IOException("bootstrap_runtime_unavailable: musl does not link the glibc"
+                    + " runtime closure; the panel uses its musl setpriv bundle instead");
+        }
         Installed current = current();
         if (current != null) {
             // Not only on the first install: /etc is exactly what a container
@@ -748,7 +759,7 @@ public final class BootstrapRuntimeManager {
         }
     }
 
-    private static void verify(Path file, String expected, long size) throws IOException {
+    static void verify(Path file, String expected, long size) throws IOException {
         if (!Files.isRegularFile(file)) {
             throw new IOException("bootstrap_artifact_invalid: " + file + " was not downloaded");
         }
@@ -830,7 +841,7 @@ public final class BootstrapRuntimeManager {
         return record;
     }
 
-    private @Nullable String pointer(Path root) {
+    static @Nullable String pointer(Path root) {
         Path file = root.resolve(POINTER);
         if (!Files.isRegularFile(file)) {
             return null;
@@ -846,7 +857,7 @@ public final class BootstrapRuntimeManager {
         }
     }
 
-    private static void writeJson(Path target, String content) throws IOException {
+    static void writeJson(Path target, String content) throws IOException {
         Files.createDirectories(target.getParent());
         Path temporary = target.resolveSibling(target.getFileName() + ".tmp-" + UUID.randomUUID());
         Files.writeString(temporary, content, StandardCharsets.UTF_8,
@@ -860,7 +871,7 @@ public final class BootstrapRuntimeManager {
         }
     }
 
-    private static void move(Path source, Path target) throws IOException {
+    static void move(Path source, Path target) throws IOException {
         if (Files.exists(target)) {
             throw new IOException("target already exists: " + target);
         }
@@ -871,7 +882,7 @@ public final class BootstrapRuntimeManager {
         }
     }
 
-    private static Path safeChild(Path root, String version) {
+    static Path safeChild(Path root, String version) {
         Path directory = root.resolve(version).normalize();
         if (!directory.startsWith(root) || directory.equals(root)) {
             throw new IllegalArgumentException("bootstrap version escapes its root: " + version);
@@ -974,6 +985,44 @@ public final class BootstrapRuntimeManager {
         return missingNodeLibraries(nodeLibrarySearchDirectories(), Files::exists);
     }
 
+    /// The musl Node.js libraries the host's own paths do not provide.
+    ///
+    /// @return the missing file names, empty when the host has both
+    public static List<String> missingHostMuslNodeLibraries() {
+        return missingHostMuslNodeLibraries(nodeLibrarySearchDirectories(false), Files::exists);
+    }
+
+    /// The pure form, with the search path named so a test can drive it.
+    ///
+    /// @param directories where to look
+    /// @param exists      how to ask whether a file is there
+    /// @return the missing file names
+    static List<String> missingHostMuslNodeLibraries(List<Path> directories, Predicate<Path> exists) {
+        return missingLibraries(MUSL_NODE_LIBRARIES, directories, exists);
+    }
+
+    /// Whether the musl host's own library directories provide libstdc++ and libgcc.
+    public static boolean muslNodeLibrariesAvailable() {
+        return missingHostMuslNodeLibraries().isEmpty();
+    }
+
+    /// Whether the installed pinned musl bundle carries libstdc++ and libgcc.
+    ///
+    /// The child processes get the bundle's `lib` on `LD_LIBRARY_PATH`, so this
+    /// answers "will Node.js start with the environment the panel sets up".
+    public static boolean muslBundleHasNodeLibraries() {
+        Path dir = currentMuslSetprivDir();
+        if (dir == null) {
+            return false;
+        }
+        for (String library : MUSL_NODE_LIBRARIES) {
+            if (!Files.exists(dir.resolve("lib").resolve(library))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     /// The Node.js libraries the host's own paths do not provide.
     ///
     /// The closure's directory is excluded on purpose: this is the question the
@@ -991,8 +1040,14 @@ public final class BootstrapRuntimeManager {
     /// @param exists      how to ask whether a file is there
     /// @return the missing file names
     static List<String> missingNodeLibraries(List<Path> directories, Predicate<Path> exists) {
+        return missingLibraries(NODE_LIBRARIES, directories, exists);
+    }
+
+    /// Reports which of `libraries` is absent from every search directory.
+    static List<String> missingLibraries(List<String> libraries, List<Path> directories,
+                                         Predicate<Path> exists) {
         List<String> missing = new ArrayList<>();
-        for (String library : NODE_LIBRARIES) {
+        for (String library : libraries) {
             boolean present = false;
             for (Path directory : directories) {
                 if (exists.test(directory.resolve(library))) {
@@ -1013,7 +1068,13 @@ public final class BootstrapRuntimeManager {
     }
 
     /// The managed runtime closure, or `null` when none is installed.
+    ///
+    /// On musl this always answers `null`: a glibc closure left over from an
+    /// earlier version must never lend its glibc `setpriv` to a musl host.
     public static @Nullable Installed currentRuntimeClosure() {
+        if (PythonRuntimeManager.isMusl()) {
+            return null;
+        }
         try {
             Installed current = defaultManager().current();
             if (current != null) {
@@ -1063,8 +1124,133 @@ public final class BootstrapRuntimeManager {
     /// runs here too: `/etc` is what a container rebuild discards while `/data`
     /// survives, so "installed once" is not the same as "present now".
     public static void registerBootstrapTools() {
-        currentRuntimeClosure();
+        if (PythonRuntimeManager.isMusl()) {
+            registerMuslSetpriv();
+        } else {
+            currentRuntimeClosure();
+        }
         ensureAgentIdentity();
+    }
+
+    // --------------------------------------------------------- musl setpriv --
+
+    private static final Object MUSL_SETPRIV_LOCK = new Object();
+
+    /// `<data>/toolchains/runtime-musl`, holding the tiny Alpine `setpriv` bundle.
+    public static Path muslRuntimeRoot() {
+        return toolchainsRoot().resolve("runtime-musl");
+    }
+
+    /// The installed musl `setpriv` version directory, or `null`.
+    public static @Nullable Path currentMuslSetprivDir() {
+        if (!PythonRuntimeManager.isMusl()) {
+            return null;
+        }
+        BootstrapCatalog.Linux pinned = BootstrapCatalog.current().muslRuntime();
+        if (pinned == null) {
+            return null;
+        }
+        Path dir = muslRuntimeRoot().resolve(pinned.version());
+        Path setpriv = dir.resolve("bin/setpriv");
+        if (Files.isRegularFile(setpriv) && Files.isRegularFile(dir.resolve("lib/libcap-ng.so.0"))
+                && Privileges.useAsRoot(dir, setpriv)) {
+            return dir;
+        }
+        return null;
+    }
+
+    /// Registers the musl `setpriv` at startup, installing the 24 KB bundle when
+    /// the musl host has no real `setpriv` of its own (e.g. Alpine/BusyBox minimal).
+    public static void registerMuslSetpriv() {
+        Path installed = currentMuslSetprivDir();
+        if (installed != null) {
+            Privileges.registerBootstrapSetpriv(installed.resolve("bin/setpriv"));
+            return;
+        }
+        boolean needSetpriv = !Privileges.hasUsableSetpriv();
+        boolean needNodeLibraries = !muslNodeLibrariesAvailable();
+        if (!needSetpriv && !needNodeLibraries) {
+            return;
+        }
+        try {
+            Path dir = ensureMuslSetpriv(Progress.NONE);
+            Privileges.registerBootstrapSetpriv(dir.resolve("bin/setpriv"));
+        } catch (IOException | RuntimeException e) {
+            LOG.warning("bootstrap: could not provision the musl runtime bundle: " + e.getMessage());
+        }
+    }
+
+    /// Downloads and publishes the pinned musl runtime bundle: the `setpriv` +
+    /// `libcap-ng` pair plus the Alpine `libstdc++` and `libgcc` the unofficial
+    /// musl Node.js builds link against.
+    public static Path ensureMuslSetpriv(Progress progress) throws IOException {
+        synchronized (MUSL_SETPRIV_LOCK) {
+            Path existing = currentMuslSetprivDir();
+            if (existing != null) {
+                return existing;
+            }
+            BootstrapCatalog.Linux pinned = BootstrapCatalog.current().muslRuntime();
+            if (pinned == null) {
+                throw new IOException("bootstrap_runtime_unavailable: catalog pins no musl setpriv");
+            }
+            String arch = archTag(Architecture.CURRENT_ARCH);
+            List<BootstrapCatalog.ToolchainArtifact> artifacts = pinned.artifacts(arch);
+            if (artifacts.isEmpty()) {
+                throw new IOException("bootstrap_runtime_unavailable: no musl setpriv for " + arch);
+            }
+            Path root = muslRuntimeRoot();
+            Path target = safeChild(root, pinned.version());
+            ensureToolchainsRoot();
+            Privileges.keepRootOwnedDirectory(root);
+            deleteStaleStaging(root);
+            deleteTree(target);
+            Path staging = root.resolve("." + pinned.version() + ".installing-" + UUID.randomUUID());
+            org.jackhuang.hmcl.util.io.DownloadSourcePicker picker =
+                    new org.jackhuang.hmcl.util.io.DownloadSourcePicker();
+            boolean activated = false;
+            try {
+                Files.createDirectories(staging);
+                Privileges.keepRootOwnedDirectory(staging);
+                int index = 0;
+                for (BootstrapCatalog.ToolchainArtifact artifact : artifacts) {
+                    index++;
+                    progress.stage("downloading " + artifact.name(), 0.2 * index / artifacts.size());
+                    Path download = staging.resolve("." + artifact.name() + ".apk");
+                    var choice = picker.choose(artifact.url(), artifact.mirrors(), artifact.size(),
+                            new byte[]{(byte) 0x1F, (byte) 0x8B});
+                    try {
+                        new HttpSource().fetch(choice.url(), download);
+                    } catch (IOException e) {
+                        if (artifact.mirrors().isEmpty()) {
+                            throw e;
+                        }
+                        new HttpSource().fetch(artifact.mirrors().get(0), download);
+                    }
+                    verify(download, artifact.sha256(), artifact.size());
+                    BootstrapArchive.extractTree(download, "tar.gz", artifact.includes(), staging);
+                    Files.deleteIfExists(download);
+                }
+                RuntimeRecord record = new RuntimeRecord();
+                record.version = pinned.version();
+                record.os = "linux-musl";
+                record.arch = arch;
+                record.installedAt = Instant.now().toString();
+                writeJson(staging.resolve(RUNTIME_RECORD), GSON.toJson(record));
+                Privileges.keepRootExecutable(staging);
+                move(staging, target);
+                com.google.gson.JsonObject pointer = new com.google.gson.JsonObject();
+                pointer.addProperty("version", pinned.version());
+                writeJson(root.resolve(POINTER), pointer.toString());
+                activated = true;
+                BootstrapTrace.installed("musl-runtime", pinned.version(), "", "sha256-pinned", target);
+                return target;
+            } finally {
+                deleteTree(staging);
+                if (!activated) {
+                    deleteTree(target);
+                }
+            }
+        }
     }
 
     /// The managed CA bundle, or `null` when none is installed.
@@ -1158,6 +1344,12 @@ public final class BootstrapRuntimeManager {
         if (changed.isEmpty()) {
             return new IdentityResult(true, false,
                     "the agent's uid and gid already have passwd/group entries");
+        }
+        if (Path.of("/etc/passwd").equals(passwd.toAbsolutePath().normalize())) {
+            // getpwuid now answers /home/<userName>; make sure it exists and is
+            // writable by the agent rather than a dangling passwd entry.
+            Privileges.prepareAgentDirectory(Path.of("/home").resolve(userName),
+                    Privileges.AGENT_SHARED_DIRECTORY);
         }
         return new IdentityResult(true, true, "added the agent's entries to "
                 + String.join(", ", changed));

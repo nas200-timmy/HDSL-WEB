@@ -539,6 +539,7 @@ function BrandPolicyCard({
   const [lockedRoute, setLockedRoute] = useState(entry.lockedRoute);
   const [sourceBuild, setSourceBuild] = useState(entry.sourceBuild);
   const [nodeRuntime, setNodeRuntime] = useState(entry.nodeRuntime ?? "");
+  const [piFrontend, setPiFrontend] = useState<"desktop" | "legacy">(entry.piFrontend ?? "desktop");
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
@@ -547,6 +548,7 @@ function BrandPolicyCard({
     setLockedRoute(entry.lockedRoute);
     setSourceBuild(entry.sourceBuild);
     setNodeRuntime(entry.nodeRuntime ?? "");
+    setPiFrontend(entry.piFrontend ?? "desktop");
   }, [entry]);
 
   const capabilities = entry.capabilities ?? [];
@@ -555,6 +557,7 @@ function BrandPolicyCard({
   const canSingleInstance = capabilities.includes("singleInstance");
   /// 固定反代只属于 Octop/OpenCode；Studio 有 /studio/<id>，不需要它。
   const canLockedRoute = capabilities.includes("lockedRoute");
+  const canPiFrontend = capabilities.includes("piFrontend");
   const needsChoice = canSingleInstance && singleInstance && !survivor && instances.length > 1;
 
   const save = async () => {
@@ -579,6 +582,7 @@ function BrandPolicyCard({
           lockedRoute: canLockedRoute && singleInstance && lockedRoute,
           sourceBuild,
           nodeRuntime: nodeRuntime || null,
+          ...(canPiFrontend ? { piFrontend } : {}),
         }),
       );
       toast("success", `${entry.brand} 的策略已保存`);
@@ -682,6 +686,25 @@ function BrandPolicyCard({
               onChange={(e) => setSourceBuild(e.target.checked)}
             />
             {CAPABILITY_LABEL.sourceBuild}（Linux；下载源码 + uv + 前端，首次较慢）
+          </label>
+        )}
+
+        {canPiFrontend && (
+          <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, flexWrap: "wrap" }}>
+            聊天前端
+            <select
+              className="input"
+              style={{ flex: "none", maxWidth: 320 }}
+              value={piFrontend}
+              disabled={!editable}
+              onChange={(e) => setPiFrontend(e.target.value === "legacy" ? "legacy" : "desktop")}
+            >
+              <option value="desktop">新版（pi-desktop 内核，推荐）</option>
+              <option value="legacy">经典版（手搓 Pi 页面，逃生通道）</option>
+            </select>
+            <span style={{ fontSize: 12, color: "var(--monet-on-surface-variant)" }}>
+              保存后重开 /pi/&lt;id&gt; 生效，新旧版本共用会话记录
+            </span>
           </label>
         )}
 

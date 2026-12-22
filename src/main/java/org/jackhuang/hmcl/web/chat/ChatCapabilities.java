@@ -17,39 +17,139 @@
  */
 package org.jackhuang.hmcl.web.chat;
 
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import org.jackhuang.hmcl.dsh.DshAccount;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
 import java.sql.SQLException;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
 /// 模型能力（docs/chat.md §9）。
 ///
-/// 优先级：用户在聊天页手动覆盖 > 供应商预设 > 内置常见模型表 > unknown。
+/// 优先级：用户在聊天页手动覆盖 > 识图实测 > 供应商预设 > 内置模型表（知名模型
+/// 以表为准）> models.dev 目录 > unknown。目录是外部数据：同一个 id 在不同供应商
+/// 下窗口不一，投票取最小值后会把 1M 的知名模型压成 256K（阿里云 token plan 之类
+/// 的网关条目尤其不能信），所以内置表认识这个模型时以表为准；表不认识的才看目录。
+/// 手动覆盖仍然压过一切，供目录和表都不对时用户自己改。
 /// 这里只回答“能不能”，不改变模型实际行为；发送前的附件映射与 reasoning 折叠都读它。
 @NotNullByDefault
 public final class ChatCapabilities {
 
     public record Capabilities(
             boolean vision, boolean files, boolean reasoning, boolean tools,
-            int maxContext, int maxOutput, String source) {
+            int maxContext, int maxOutput, String source,
+            @Nullable ReasoningMode probedReasoning) {
+
+        /// 兼容旧构造：没有探测出的思考声明。
+        public Capabilities(boolean vision, boolean files, boolean reasoning, boolean tools,
+                            int maxContext, int maxOutput, String source) {
+            this(vision, files, reasoning, tools, maxContext, maxOutput, source, null);
+        }
     }
 
     /// 这个模型的思考「怎么控」：kind = none / toggle / effort / budget / forced，
     /// efforts 是模型声明允许的英文挡位（none/minimal/low/medium/high/xhigh/max），
     /// budget 是数字预算范围。UI 只展示这里有的档，协议按厂商语法下发时再夹一次。
+    ///
+    /// dialect 是实测（探测）出来的真实线方言：空 = 按模型名推断（老路径）；
+    /// `dashscope` = enable_thinking + thinking_budget；`dashscope-toggle` = 只有
+    /// enable_thinking；`effort` = reasoning_effort；`thinking` = thinking.type；
+    /// `none` = 不发任何思考字段。
     public record ReasoningMode(String kind, boolean canDisable, List<String> efforts,
-                                int minBudget, int maxBudget, String source) {
+                                int minBudget, int maxBudget, String source, String dialect) {
+
+        public static final String DIALECT_DASHSCOPE = "dashscope";
+        public static final String DIALECT_DASHSCOPE_TOGGLE = "dashscope-toggle";
+        public static final String DIALECT_EFFORT = "effort";
+        public static final String DIALECT_THINKING = "thinking";
+        public static final String DIALECT_NONE = "none";
+        /// Anthropic Messages: MiniMax 系用 output_config.effort 调思考深度。
+        public static final String DIALECT_OUTPUT_CONFIG_EFFORT = "output-config-effort";
+        /// thinking.type = adaptive / disabled（MiniMax M3 的开关语法）。
+        public static final String DIALECT_ADAPTIVE_THINKING = "adaptive-thinking";
+        /// Anthropic Messages: Claude 的 thinking.type=enabled + budget_tokens。
+        public static final String DIALECT_ANTHROPIC_BUDGET = "anthropic-budget";
 
         public static final ReasoningMode NONE =
                 new ReasoningMode("none", false, List.of(), 0, 0, "none");
         public static final ReasoningMode FORCED =
                 new ReasoningMode("forced", false, List.of(), 0, 0, "builtin");
 
+        /// 兼容旧构造：方言留空（按模型名推断）。
+        public ReasoningMode(String kind, boolean canDisable, List<String> efforts,
+                             int minBudget, int maxBudget, String source) {
+            this(kind, canDisable, efforts, minBudget, maxBudget, source, "");
+        }
+
+        public ReasoningMode {
+            efforts = efforts == null ? List.of() : List.copyOf(efforts);
+            dialect = dialect == null ? "" : dialect;
+        }
+
         public boolean usable() {
             return !"none".equals(kind) && !"forced".equals(kind);
+        }
+
+        /// 探测声明的持久化形状（写入 chat_model_capability.reasoning_mode_json）。
+        public JsonObject toJson() {
+            JsonObject o = new JsonObject();
+            o.addProperty("kind", kind);
+            o.addProperty("canDisable", canDisable);
+            JsonArray values = new JsonArray();
+            for (String effort : efforts) {
+                values.add(effort);
+            }
+            o.add("efforts", values);
+            o.addProperty("minBudget", minBudget);
+            o.addProperty("maxBudget", maxBudget);
+            o.addProperty("source", source);
+            o.addProperty("dialect", dialect);
+            return o;
+        }
+
+        public static @Nullable ReasoningMode fromJson(@Nullable String json) {
+            if (json == null || json.isBlank()) {
+                return null;
+            }
+            try {
+                JsonElement parsed = JsonParser.parseString(json);
+                if (!parsed.isJsonObject()) {
+                    return null;
+                }
+                JsonObject o = parsed.getAsJsonObject();
+                if (!o.has("kind") || !o.get("kind").isJsonPrimitive()) {
+                    return null;
+                }
+                List<String> efforts = new ArrayList<>();
+                if (o.has("efforts") && o.get("efforts").isJsonArray()) {
+                    for (JsonElement el : o.getAsJsonArray("efforts")) {
+                        if (el.isJsonPrimitive()) {
+                            efforts.add(el.getAsString());
+                        }
+                    }
+                }
+                return new ReasoningMode(
+                        o.get("kind").getAsString(),
+                        o.has("canDisable") && o.get("canDisable").isJsonPrimitive()
+                                && o.get("canDisable").getAsBoolean(),
+                        efforts,
+                        o.has("minBudget") && o.get("minBudget").isJsonPrimitive()
+                                ? o.get("minBudget").getAsInt() : 0,
+                        o.has("maxBudget") && o.get("maxBudget").isJsonPrimitive()
+                                ? o.get("maxBudget").getAsInt() : 0,
+                        o.has("source") && o.get("source").isJsonPrimitive()
+                                ? o.get("source").getAsString() : "probe",
+                        o.has("dialect") && o.get("dialect").isJsonPrimitive()
+                                ? o.get("dialect").getAsString() : "");
+            } catch (RuntimeException e) {
+                return null;
+            }
         }
     }
 
@@ -58,52 +158,124 @@ public final class ChatCapabilities {
 
     /// 能力解析。`store` 可以为 null：Studio 的启动交接在面板聊天库尚未打开时
     /// 也要给出保守能力（此时只有模型规则 / 模型目录，没有手动覆盖）。
-    public static Capabilities resolve(@Nullable ChatStore store, String accountName, String model,
-                                       String protocol) throws SQLException {
+    /// `accountName` 也可以为 null：没有账户上下文（独立 TUI、环境变量连接）时
+    /// 跳过按账户保存的手动覆盖，其余照常。
+    public static Capabilities resolve(@Nullable ChatStore store, @Nullable String accountName,
+                                       String model, String protocol) throws SQLException {
         String cleaned = model == null ? "" : model.trim();
-        ChatStore.Capability saved = store == null ? null : store.capability(accountName, cleaned);
+        ChatStore.Capability saved = store == null || accountName == null
+                ? null : store.capability(accountName, cleaned);
+        // 探测出的思考声明（实测方言与档位）无论能力行来源是什么都附带上：
+        // 它是真实请求得到的结论，比按模型名的推断可靠。
+        ReasoningMode probed = saved == null
+                ? null : ReasoningMode.fromJson(saved.reasoningModeJson());
         // 手动覆盖与「识图实测」都是用户/真实调用得出的结论，压过一切推断。
         if (saved != null && "manual".equals(saved.source())) {
-            return of(saved);
+            return withProbed(of(saved), probed);
         }
         if (saved != null && "probe".equals(saved.source())) {
-            return of(saved);
+            return withProbed(of(saved), probed);
         }
         Capabilities preset = preset(protocol, cleaned);
         if (preset != null) {
-            return preset;
+            return withProbed(preset, probed);
+        }
+        // 知名模型先查内置表：models.dev 的条目来自各家供应商的投票（取最小窗口），
+        // 会把 `deepseek-v4.1-flash-1017` 这种 1M 模型报成 256K——阿里云 token plan
+        // 之类的条目不能真信。内置表没命中的新模型才交给目录。
+        Capabilities known = knownModel(cleaned);
+        if (known != null) {
+            return withProbed(known, probed);
         }
         Capabilities catalog = ChatModelCatalog.resolve(cleaned);
         if (catalog != null) {
-            return catalog;
-        }
-        Capabilities known = knownModel(cleaned);
-        if (known != null) {
-            return known;
+            return withProbed(catalog, probed);
         }
         if (saved != null) {
-            return of(saved);
+            return withProbed(of(saved), probed);
         }
-        return new Capabilities(false, false, false, false, 32_768, 4_096, "unknown");
+        return new Capabilities(false, false, false, false, 32_768, 4_096, "unknown", probed);
+    }
+
+    private static Capabilities withProbed(Capabilities caps, @Nullable ReasoningMode probed) {
+        if (probed == null) {
+            return caps;
+        }
+        return new Capabilities(caps.vision(), caps.files(), caps.reasoning() || probed.usable(),
+                caps.tools(), caps.maxContext(), caps.maxOutput(), caps.source(), probed);
     }
 
     /// 解析思考控制方式：模型声明（models.dev）优先，其次是各家的语法/内置规则。
     /// 只有模型确实声明了 `reasoning` 才返回可用挡位，否则 UI 不该出现选择器。
     public static ReasoningMode reasoningMode(Capabilities caps, String protocol,
                                               @Nullable String base, String model) {
+        return enforceAlwaysThinking(model, reasoningModeInternal(caps, protocol, base, model));
+    }
+
+    /// 官方明确「始终思考、不支持关闭」的模型（MiniMax M4/M4-Highspeed/M3.1-Flash、
+    /// Kimi K3.2 Flash）：即便某个网关用非标准 effort=none 静默映射关掉了思考，
+    /// 探测/旧库记录也可能因此带上 canDisable=true。换到正式 API 时 none 会被拒或
+    /// 继续思考，触发误标红。这里统一强制 canDisable=false，off 不发关闭字段。
+    private static ReasoningMode enforceAlwaysThinking(String model, ReasoningMode mode) {
+        if (mode == null || !mode.canDisable()) {
+            return mode;
+        }
+        boolean always = org.hdsl.rescue.model.ReasoningParams.isMinimaxForcedEffort(model)
+                || org.hdsl.rescue.model.ReasoningParams.isKimiK32Flash(model);
+        if (!always) {
+            return mode;
+        }
+        List<String> efforts = mode.efforts().isEmpty()
+                ? org.hdsl.rescue.model.ReasoningParams.minimaxEfforts() : mode.efforts();
+        return new ReasoningMode("effort", false, efforts, mode.minBudget(), mode.maxBudget(),
+                mode.source(), mode.dialect());
+    }
+
+    private static ReasoningMode reasoningModeInternal(Capabilities caps, String protocol,
+                                                       @Nullable String base, String model) {
         if (!caps.reasoning()) {
             return ReasoningMode.NONE;
         }
+        // 实测探测出的声明压过一切推断（模型名规则与 models.dev 目录）：
+        // 同一个模型名在不同端点上的方言可能不同，只有真发过一次请求才知道。
+        if (caps.probedReasoning() != null) {
+            return caps.probedReasoning();
+        }
         String id = model == null ? "" : model.trim().toLowerCase(Locale.ROOT);
-        String endpoint = base == null ? "" : base.toLowerCase(Locale.ROOT);
+        // 方言与默认挡位按模型名判定，端点 URL 不参与：一个端点卖多家模型是常态
+        // （百炼的 aliyuncs 域名上同时有 qwen/deepseek/glm/kimi），按域名猜会把
+        // 该给 deepseek 的挡位表错给成通义的。
+        String family = OpenAiProtocol.vendorFamily(model);
         ChatModelCatalog.Entry entry = ChatModelCatalog.entry(id);
         String kind = entry == null ? "none" : entry.reasoningKind();
         List<String> declared = entry == null ? List.of() : entry.reasoningValues();
         int min = entry == null ? 0 : entry.reasoningMin();
         int max = entry == null ? 0 : entry.reasoningMax();
 
-        // Anthropic 的语法就是 budget_tokens，模型声明只用来定范围
+        // Anthropic 的语法就是 budget_tokens，模型声明只用来定范围；
+        // 但 MiniMax 的 Anthropic 兼容接口不用 budget_tokens：M4/M3.1-Flash 用
+        // output_config.effort（五档，强制思考），M3 用 thinking.type=adaptive/disabled。
         if ("anthropic-messages".equals(protocol)) {
+            if (isMinimaxModel(model)) {
+                if (org.hdsl.rescue.model.ReasoningParams.isMinimaxForcedEffort(model)) {
+                    return new ReasoningMode("effort", false, minimaxEfforts(), 0, 0, "vendor",
+                            ReasoningMode.DIALECT_OUTPUT_CONFIG_EFFORT);
+                }
+                return new ReasoningMode("toggle", true, List.of(), 0, 0, "vendor",
+                        ReasoningMode.DIALECT_ADAPTIVE_THINKING);
+            }
+            if (org.hdsl.rescue.model.ReasoningParams.isKimiK32Flash(model)) {
+                // K3.2 Flash 官方：始终开启思考（不支持关闭），五档 effort。
+                // 不发 thinking.disabled（400），也不依赖 Kimi Code 网关的 effort=none 静默映射。
+                return new ReasoningMode("effort", false,
+                        org.hdsl.rescue.model.ReasoningParams.kimiK32FlashEfforts(),
+                        0, 0, "vendor", ReasoningMode.DIALECT_OUTPUT_CONFIG_EFFORT);
+            }
+            if ("kimi".equals(family) && org.hdsl.rescue.model.ReasoningParams.isKimiK3(model)) {
+                // 老 K3 在 Anthropic 兼容口：thinking.type=disabled 实测可关（发 disabled 而非 budget）。
+                return new ReasoningMode("toggle", true, List.of(), 0, 0, "vendor",
+                        ReasoningMode.DIALECT_ADAPTIVE_THINKING);
+            }
             return new ReasoningMode("budget", true, List.of(),
                     Math.max(1_024, min), max > 0 ? Math.min(max, 32_768) : 32_768,
                     entry == null ? "vendor" : "catalog");
@@ -113,14 +285,51 @@ public final class ChatCapabilities {
             return new ReasoningMode("toggle", true, List.of(), 0, 0,
                     "vendor");
         }
-        // 智谱只认 thinking.type 开关
-        if (endpoint.contains("bigmodel") || endpoint.contains("zhipu")) {
+        // 智谱：GLM-5.2 及以上支持 reasoning_effort（low/high/max，另 GLM-5.2 还接受
+        // medium/xhigh/none/minimal），此前只把它当 toggle 开关，档位白扔；
+        // GLM-4.5/4.6/5 只有 thinking.type 开关。
+        if ("zhipu".equals(family)) {
+            if (org.hdsl.rescue.model.ReasoningParams.supportsZhipuEffort(model)) {
+                List<String> values = declared.isEmpty()
+                        ? List.of("low", "medium", "high", "max") : declared;
+                return new ReasoningMode("effort", true, values, 0, 0,
+                        entry == null ? "vendor" : "catalog");
+            }
             return new ReasoningMode("toggle", true, List.of(), 0, 0,
                     entry == null ? "vendor" : "catalog");
         }
-        // DeepSeek 官方接口认 reasoning_effort = none/low/high/max（medium/xhigh 会被它
+        // Kimi：K3 系列始终开启思考、只认顶层 reasoning_effort（low/high/max）；
+        // K3.2 Flash 五档 low/medium/high/xhigh/max 且可关（none）；K2.6/K2.7 是开关。
+        if ("kimi".equals(family)) {
+            if (org.hdsl.rescue.model.ReasoningParams.isKimiK32Flash(model)) {
+                // 官方 reasoning_effort 五档，默认 max，不支持关闭（off 不发字段）
+                return new ReasoningMode("effort", false,
+                        org.hdsl.rescue.model.ReasoningParams.kimiK32FlashEfforts(),
+                        0, 0, "vendor", ReasoningMode.DIALECT_EFFORT);
+            }
+            if (org.hdsl.rescue.model.ReasoningParams.isKimiK3(model)) {
+                List<String> values = declared.isEmpty()
+                        ? List.of("low", "high", "max") : declared;
+                return new ReasoningMode("effort", false, values, 0, 0,
+                        entry == null ? "vendor" : "catalog");
+            }
+            return new ReasoningMode("toggle", true, List.of(), 0, 0,
+                    entry == null ? "vendor" : "catalog");
+        }
+        // MiniMax（platform.minimax.cn）：M4/M4-Highspeed/M3.1-Flash 强制思考、
+        // reasoning_effort 五档（low/medium/high/xhigh/max，默认 max）；M3 可开关
+        // （adaptive/disabled），不支持深度调节；M2.x 历史模型沿用目录/通用规则。
+        if ("minimax".equals(family)) {
+            if (org.hdsl.rescue.model.ReasoningParams.isMinimaxForcedEffort(model)) {
+                return new ReasoningMode("effort", false, minimaxEfforts(), 0, 0, "vendor");
+            }
+            if (org.hdsl.rescue.model.ReasoningParams.isMinimaxToggle(model)) {
+                return new ReasoningMode("toggle", true, List.of(), 0, 0, "vendor");
+            }
+        }
+        // DeepSeek 认 reasoning_effort = none/low/high/max（medium/xhigh 会被它
         // 自己映射成 low/high），所以挡位是真的能控；只有老的 reasoner 是纯思考模型。
-        if (endpoint.contains("api.deepseek.com")) {
+        if ("deepseek".equals(family)) {
             if (id.contains("reasoner")) {
                 return ReasoningMode.FORCED;
             }
@@ -133,8 +342,8 @@ public final class ChatCapabilities {
             return new ReasoningMode("effort", true, List.copyOf(values),
                     0, 0, entry == null ? "vendor" : "catalog");
         }
-        // 百炼用 enable_thinking + thinking_budget；对用户仍然呈现强度档
-        if (endpoint.contains("dashscope") || endpoint.contains("aliyuncs")) {
+        // 百炼/通义用 enable_thinking + thinking_budget；对用户仍然呈现强度档
+        if ("dashscope".equals(family)) {
             List<String> values = declared.isEmpty() ? List.of("low", "medium", "high", "xhigh") : declared;
             return new ReasoningMode("effort", true, values, 0, 0,
                     entry == null ? "vendor" : "catalog");
@@ -160,18 +369,22 @@ public final class ChatCapabilities {
                     none ? List.of("none", "minimal", "low", "medium", "high")
                             : List.of("minimal", "low", "medium", "high"), 0, 0, "builtin");
         }
-        if (id.contains("glm")) {
-            return new ReasoningMode("toggle", true, List.of(), 0, 0, "builtin");
-        }
-        if (id.contains("deepseek") && (id.contains("reasoner") || id.contains("v4"))) {
-            return ReasoningMode.FORCED;
-        }
         return new ReasoningMode("effort", true, List.of("low", "medium", "high"), 0, 0, "builtin");
     }
 
     private static Capabilities of(ChatStore.Capability saved) {
         return new Capabilities(saved.vision(), saved.files(), saved.reasoning(),
                 saved.tools(), saved.maxContext(), saved.maxOutput(), saved.source());
+    }
+
+    /// MiniMax family check (any spelling or vendor prefix).
+    public static boolean isMinimaxModel(@Nullable String model) {
+        return model != null && model.toLowerCase(Locale.ROOT).contains("minimax");
+    }
+
+    /// MiniMax effort ladder from the official model matrix.
+    public static List<String> minimaxEfforts() {
+        return List.of("low", "medium", "high", "xhigh", "max");
     }
 
     private static Capabilities preset(String protocol, String model) {
@@ -182,6 +395,14 @@ public final class ChatCapabilities {
         if ("anthropic-messages".equals(protocol)) {
             boolean reasoning = model.contains("claude-3-7") || model.contains("claude-4")
                     || model.contains("claude-sonnet-4") || model.contains("thinking");
+            // The Anthropic protocol preset only describes Claude itself. A
+            // relay may serve any model over the Messages API (MiniMax-M4,
+            // mimo, qwen, kimi …): those must fall through to the built-in
+            // model table, or every one of them would be capped at 200K / 8K
+            // with reasoning switched off.
+            if (!model.toLowerCase(Locale.ROOT).contains("claude") && !model.contains("thinking")) {
+                return null;
+            }
             return new Capabilities(true, true, reasoning, true, 200_000,
                     reasoning ? 32_000 : 8_192, "vendor");
         }

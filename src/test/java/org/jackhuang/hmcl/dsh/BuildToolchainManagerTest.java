@@ -472,6 +472,111 @@ class BuildToolchainManagerTest {
                         List.of(), List.of("http://mirror.example/zig.tar.xz")));
     }
 
+    @Test
+    void assembleGccKeepsLibcOutOfToolchainLibAndRelativizesSysrootLinks(@TempDir Path dir)
+            throws Exception {
+        Path staging = dir.resolve("staging");
+        Path rootfs = staging.resolve("rootfs");
+        Path gccDir = rootfs.resolve("usr/lib/gcc/x86_64-linux-gnu/10");
+        Files.createDirectories(gccDir);
+        Files.writeString(gccDir.resolve("cc1"), "fake-cc1");
+        Files.createSymbolicLink(gccDir.resolve("libgomp.so"),
+                Path.of("../../../x86_64-linux-gnu/libgomp.so.1"));
+
+        Path libDir = rootfs.resolve("lib/x86_64-linux-gnu");
+        Files.createDirectories(libDir);
+        Files.writeString(libDir.resolve("libgomp.so.1"), "gomp");
+        Files.writeString(libDir.resolve("libc.so.6"), "libc");
+        Files.writeString(libDir.resolve("libpthread.so.0"), "pthread");
+
+        Path usrLib = rootfs.resolve("usr/lib/x86_64-linux-gnu");
+        Files.createDirectories(usrLib);
+        Files.createSymbolicLink(usrLib.resolve("libpthread.so"),
+                Path.of("/lib/x86_64-linux-gnu/libpthread.so.0"));
+        Files.createDirectories(rootfs.resolve("usr/include"));
+        Files.writeString(rootfs.resolve("usr/include/stdio.h"), "/* stdio */");
+        Files.createDirectories(rootfs.resolve("usr/bin"));
+        Files.writeString(rootfs.resolve("usr/bin/x86_64-linux-gnu-gcc-10"), "gcc");
+
+        BuildToolchainManager.assembleGcc(staging, "x86_64-linux-gnu");
+
+        assertTrue(Files.isRegularFile(staging.resolve("lib/libgomp.so.1")));
+        assertFalse(Files.exists(staging.resolve("lib/libc.so.6")),
+                "glibc must stay in the sysroot, never on the toolchain's LD_LIBRARY_PATH");
+        assertTrue(Files.exists(staging.resolve("lib/gcc/x86_64-linux-gnu/10/libgomp.so")),
+                "the gcc .so symlink must be re-pointed at the bundle lib/");
+        Path pthread = staging.resolve("sysroot/usr/lib/x86_64-linux-gnu/libpthread.so");
+        assertTrue(Files.isSymbolicLink(pthread));
+        assertFalse(Files.readSymbolicLink(pthread).isAbsolute());
+        assertEquals("pthread", Files.readString(pthread));
+        assertTrue(Files.readString(staging.resolve("bin/c++")).contains("--sysroot="));
+        assertFalse(Files.exists(rootfs), "rootfs must be removed after assembly");
+    }
+
+    @Test
+    void hostGccRecognizesGnuGccButNotClangOnlyHosts(@TempDir Path dir) throws Exception {
+        Path bin = dir.resolve("bin");
+        Files.createDirectories(bin);
+        for (String name : List.of("cc", "c++", "clang", "make")) {
+            Path script = bin.resolve(name);
+            Files.writeString(script, "#!/bin/sh\necho 'clang version 19.0.0'\n");
+            script.toFile().setExecutable(true);
+        }
+        BuildToolchainManager clangOnly = new BuildToolchainManager(dir.resolve("store"), bin.toString());
+        assertFalse(clangOnly.hostGcc().usable(), "clang behind cc/c++ is not a host GCC");
+
+        for (String name : List.of("gcc", "g++")) {
+            Path script = bin.resolve(name);
+            Files.writeString(script, "#!/bin/sh\necho 'gcc (Debian 12.2.0-14) 12.2.0'\n");
+            script.toFile().setExecutable(true);
+        }
+        BuildToolchainManager withGcc = new BuildToolchainManager(dir.resolve("store"), bin.toString());
+        BuildToolchainManager.Toolchain gcc = withGcc.hostGcc();
+        assertTrue(gcc.usable());
+        assertEquals(bin.resolve("gcc").toString(), gcc.pathOf("gcc"));
+        assertTrue(gcc.tools().get(0).version().contains("12.2.0"));
+    }
+
+    @Test
+    void assembleMuslLaysOutLibexecAndKeepsMuslLibcOutOfToolchainLib(@TempDir Path dir)
+            throws Exception {
+        Path staging = dir.resolve("staging");
+        Path rootfs = staging.resolve("rootfs");
+        String triplet = "x86_64-alpine-linux-musl";
+        Path gccDir = rootfs.resolve("usr/lib/gcc").resolve(triplet).resolve("14.2.0");
+        Path execDir = rootfs.resolve("usr/libexec/gcc").resolve(triplet).resolve("14.2.0");
+        Files.createDirectories(gccDir.resolve("include"));
+        Files.writeString(gccDir.resolve("libgcc.a"), "gcc-a");
+        Files.createDirectories(execDir);
+        Files.writeString(execDir.resolve("cc1"), "cc1");
+        Path usrLib = rootfs.resolve("usr/lib");
+        Files.createDirectories(usrLib);
+        Files.writeString(usrLib.resolve("libc.so"), "musl-libc");
+        Files.writeString(usrLib.resolve("libstdc++.so.6.0.33"), "stdcpp");
+        Files.createSymbolicLink(usrLib.resolve("libstdc++.so"), Path.of("libstdc++.so.6.0.33"));
+        Files.writeString(usrLib.resolve("libsframe.so.1.0.0"), "sframe");
+        Files.createSymbolicLink(usrLib.resolve("libsframe.so.1"), Path.of("libsframe.so.1.0.0"));
+        Files.createDirectories(rootfs.resolve("usr/include/c++/14.2.0"));
+        Files.createDirectories(rootfs.resolve("usr/bin"));
+        Files.writeString(rootfs.resolve("usr/bin").resolve(triplet + "-gcc"), "gcc");
+        Files.writeString(rootfs.resolve("usr/bin").resolve(triplet + "-g++"), "g++");
+
+        BuildToolchainManager.assembleMusl(staging, triplet);
+
+        assertTrue(Files.isRegularFile(staging.resolve("libexec/gcc").resolve(triplet)
+                .resolve("14.2.0/cc1")));
+        assertTrue(Files.exists(staging.resolve("lib/libstdc++.so")));
+        assertTrue(Files.exists(staging.resolve("lib/libsframe.so.1")),
+                "binutils' libbfd needs libsframe on the toolchain's own library path");
+        assertFalse(Files.exists(staging.resolve("lib/libc.so")),
+                "musl libc must stay in the sysroot, not on the compiler's library path");
+        assertEquals("musl-libc", Files.readString(staging.resolve("sysroot/usr/lib/libc.so")));
+        String wrapper = Files.readString(staging.resolve("bin/c++"));
+        assertTrue(wrapper.contains("-B\"$root/libexec/gcc/" + triplet + "/14.2.0/\""));
+        assertTrue(wrapper.contains("--sysroot=\"$root/sysroot\""));
+        assertFalse(Files.exists(rootfs));
+    }
+
     private static BuildToolchainManager.Toolchain toolchain(java.nio.file.Path cc,
                                                              java.nio.file.Path cxx,
                                                              java.nio.file.Path make) {

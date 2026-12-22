@@ -368,6 +368,11 @@ public final class BrandCatalog {
         if (entry == null || entry.fetchedAt() <= 0) {
             return false;
         }
+        // Older builds cached @chainingintention/pi-web-cn tags (2.202611.x);
+        // the catalog now tracks @earendil-works/pi-coding-agent itself.
+        if (brand == Brand.PI_WEB && entry.latest().startsWith("2.")) {
+            return false;
+        }
         long ttl = brand.fromGitHub() ? GITHUB_TTL_MILLIS : NPM_TTL_MILLIS;
         long age = now - entry.checkedAt();
         // A clock that jumped backwards must not turn a cache into "fresh for
@@ -420,9 +425,6 @@ public final class BrandCatalog {
         if (brand == Brand.OCTOP) {
             // 有内置适配包（portable）或版本专属补丁（源码构建）的都算可装
             versions = versions.stream().filter(BrandInstaller::canInstallOctop).toList();
-            latest = versions.isEmpty() ? "" : versions.get(0);
-        } else if (brand == Brand.PI_WEB) {
-            versions = versions.stream().filter(brand::offersVersion).toList();
             latest = versions.isEmpty() ? "" : versions.get(0);
         } else if (brand.source() == Brand.Source.NPM) {
             versions = versions.stream().filter(brand::isReleaseVersion).toList();
@@ -837,6 +839,9 @@ public final class BrandCatalog {
                 // brand that really has no releases costs a single extra GitHub
                 // call per restart.
                 if (versions.isEmpty()) {
+                    continue;
+                }
+                if (brand == Brand.PI_WEB && versions.get(0).startsWith("2.")) {
                     continue;
                 }
                 Entry cached = new Entry(

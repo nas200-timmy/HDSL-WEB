@@ -701,24 +701,9 @@ public final class DshPackForge {
         }
         report(onStage, "Resolving " + name + " to a commit");
         try {
-            DshCommand.Result result = DshCommand.run(
-                    List.of("git", "ls-remote", repository), null, null);
-            if (result.exitCode() != 0) {
-                throw new DshException("git could not list " + repository + ": "
-                        + String.join("\n", result.output()));
-            }
-            for (String line : result.output()) {
-                String[] parts = line.trim().split("\\s+");
-                if (parts.length == 2 && parts[0].length() >= 40) {
-                    return parts[0];
-                }
-            }
-            throw new DshException("No branch or tag was found at " + repository);
+            return GitService.resolveHead(repository);
         } catch (IOException e) {
-            throw new DshException("Failed to run git for " + name, e);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new DshException("Resolving " + name + " was interrupted", e);
+            throw new DshException("Failed to resolve " + repository + ": " + e.getMessage(), e);
         }
     }
 

@@ -168,6 +168,17 @@ public final class QianwenVideoProvider implements MediaProvider {
                     image("wan2.7-image", "2.7", 25),
                     image("wan2.7-image-pro", "2.7", 50));
         }
+        if ("wan".equals(id)) {
+            return List.of(
+                    spec("wan3.0-video", "3.0", 60),
+                    spec("wan2.7-t2v", "2.7", 60),
+                    spec("wan2.7-i2v", "2.7", 60),
+                    spec("wan2.6-t2v", "2.6", 50),
+                    spec("wan2.6-i2v", "2.6", 50),
+                    image("wan2.7-image", "2.7", 25),
+                    image("wan2.7-image-pro", "2.7", 50),
+                    image("wanx2.1-t2i-turbo", "2.1", 20));
+        }
         // 兜底清单；真实可用模型以平台控制台为准，设置页可改地址/拉取。
         return List.of(
                 spec("wan3.0-video-prime", "3.0", 80),
@@ -278,7 +289,7 @@ public final class QianwenVideoProvider implements MediaProvider {
                         "还没有配置千问视频 API Key（设置 → 媒体供应商 → 千问视频）");
             }
             key = resolved.apiKey();
-            base = normalizeBase(resolved.baseUrl());
+            base = normalizeBase(resolved.baseUrl(), id);
         } catch (ProviderException e) {
             throw e;
         } catch (Exception e) {
@@ -357,7 +368,7 @@ public final class QianwenVideoProvider implements MediaProvider {
             if (taskId == null) {
                 throw new ProviderException("provider_unavailable", "千问视频没有返回 task_id：" + response);
             }
-            return new Handle(base, key, taskId, r, transport);
+            return new Handle(base, key, taskId, r, transport, id);
         } catch (ProviderException e) {
             throw e;
         } catch (ApiException e) {
@@ -394,9 +405,17 @@ public final class QianwenVideoProvider implements MediaProvider {
 
     /// 给用户看的一句话。
     static String messageOf(ApiException error) {
+        return messageOf(null, error);
+    }
+
+    static String messageOf(String providerId, ApiException error) {
         String detail = error.detail == null || error.detail.isBlank() ? "" : "：" + error.detail;
         if (error.status == 401 || (error.status == 403
                 && (error.code == null || error.code.toLowerCase().contains("apikey")))) {
+            if ("wan".equals(providerId)) {
+                return "万相 Wan 鉴权失败（" + (error.code == null ? "HTTP " + error.status : error.code)
+                        + "）" + detail + "。请使用 wan-sk. 开头的 Wan AccessKey，与百炼 sk- / 千问订阅 sk-sp- 不互通";
+            }
             return "千问鉴权失败（" + (error.code == null ? "HTTP " + error.status : error.code)
                     + "）" + detail + "。请用千问 AI 平台的 API Key，不是 wan-sk. 开头的 Wan AccessKey";
         }
@@ -421,7 +440,7 @@ public final class QianwenVideoProvider implements MediaProvider {
                         "还没有配置千问 API Key（设置 → 媒体供应商）");
             }
             key = resolved.apiKey();
-            base = normalizeBase(resolved.baseUrl());
+            base = normalizeBase(resolved.baseUrl(), id);
         } catch (ProviderException e) {
             throw e;
         } catch (Exception e) {
@@ -638,7 +657,13 @@ public final class QianwenVideoProvider implements MediaProvider {
     }
 
     public static String normalizeBase(String raw) {
-        if (raw == null || raw.isBlank()) return DEFAULT_BASE;
+        return normalizeBase(raw, null);
+    }
+
+    public static String normalizeBase(String raw, String providerId) {
+        if (raw == null || raw.isBlank()) {
+            return "wan".equals(providerId) ? "https://dashscope.aliyuncs.com/api/v1" : DEFAULT_BASE;
+        }
         String base = raw.trim().replaceAll("/+$", "");
         if (!base.contains("/api/")) base = base + "/api/v1";
         return base;
@@ -650,15 +675,17 @@ public final class QianwenVideoProvider implements MediaProvider {
         private final String taskId;
         private final GenerateRequest request;
         private final Transport transport;
+        private final String providerId;
         private volatile boolean cancelled;
 
         Handle(String base, String key, String taskId, GenerateRequest request,
-               Transport transport) {
+               Transport transport, String providerId) {
             this.base = base;
             this.key = key;
             this.taskId = taskId;
             this.request = request;
             this.transport = transport;
+            this.providerId = providerId;
         }
 
         @Override
@@ -683,7 +710,7 @@ public final class QianwenVideoProvider implements MediaProvider {
                     default -> new PollResult(JobState.RUNNING, 0.5, null, null, null);
                 };
             } catch (ApiException e) {
-                return new PollResult(JobState.FAILED, 0, null, codeOf(e), messageOf(e));
+                return new PollResult(JobState.FAILED, 0, null, codeOf(e), messageOf(providerId, e));
             } catch (Exception e) {
                 return new PollResult(JobState.RUNNING, 0.5, null, null, null);
             }
@@ -714,7 +741,7 @@ public final class QianwenVideoProvider implements MediaProvider {
             } catch (ProviderException e) {
                 throw e;
             } catch (ApiException e) {
-                throw new ProviderException(codeOf(e), messageOf(e), e);
+                throw new ProviderException(codeOf(e), messageOf(providerId, e), e);
             } catch (Exception e) {
                 throw new ProviderException("provider_unavailable", "收集千问视频产物失败：" + e.getMessage(), e);
             }

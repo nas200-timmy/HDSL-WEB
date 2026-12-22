@@ -216,18 +216,25 @@ interface ChatProtocol {
 会话级 `reasoning_level`（NULL = 跟随助手的 `reasoning_level`，等于「模型自己的默认」），
 输入区的「思考·…」写它；只影响下一轮，不改历史。**选项不是固定四档**，而是按模型声明生成：
 
-- 声明来源：models.dev 的 `reasoning_options`（本地缓存）优先，缺失时按家族兜底。
-  三种形态：`toggle`（只有开关）、`effort`（`none/minimal/low/medium/high/xhigh/max`
-  的子集）、`budget_tokens`（数字 + min/max）。同一模型在多个供应商下出现时取
-  **出现最多**的那份声明，而不是并集——并集会把「只能 high/max」的模型误判成能关、能选低。
-- 菜单映射：`off` → 关；`minimal|low` → 低；`medium` → 中；`high` → 高；`xhigh|max` → 极高；
-  声明里没有的档不显示；没有 `none` 且不允许关的模型（例如只声明 `high/max`）就只剩强度档，
-  UI 不会给「关」。`budget` 类型直接在选项里标出 tokens。
-- 下发（只在下过挡位时）：OpenAI 兼容 `reasoning_effort`，按声明向邻近档夹取；
-  百炼 `enable_thinking` + `thinking_budget`（低 1024 / 中 4096 / 高 16384 / 极高 32768，
-  再按声明 min/max 夹）；智谱 `thinking.type`；Anthropic `budget_tokens`（自动保证
-  `max_tokens > budget`、去掉 temperature）；DeepSeek 不下发；声明 `forced` 时一个字段都不发。
-- 认不出的端点：`off` 时不发任何字段，避免把不认识的参数丢给中转站换 400。
+- 声明来源：**手工覆盖与实测探测结果优先**（探测写回的 `reasoningMode` 可携带实测 `dialect`），
+  其次是厂商/模型家族内置规则，最后才回落 models.dev `reasoning_options`。内置规则覆盖厂商特例：
+  Kimi K3（`reasoning_effort` low/high/max）与 K3.2 Flash（五档 effort、始终思考）、K2.6/K2.7 开关；
+  MiniMax M4/M3.1-Flash 强制思考五档与 M3 `adaptive/disabled` 开关；DeepSeek `none/low/high/max`
+  （老 `reasoner` 纯思考）；GLM-5.2+ `thinking.type` + `reasoning_effort` 与更早 GLM 的开关；
+  百炼/Qwen 开关+budget 与纯开关。对 UI 统一呈现 `effort` / `toggle` / `budget` / `forced` / `none`。
+- 菜单映射：`off` → 关；`minimal|low` → 低；`medium` → 中；`high` → 高；`xhigh|max` → 极高/顶格；
+  声明没有的档不显示；始终思考模型（如 K3、M4、强制 effort 型号）不提供关闭项（`off` 也不会发出
+  非法的 `thinking=disabled` 或 `reasoning_effort` 硬关参数），`toggle` 类型只显示开/关。
+- **单方言下发**：Chat / Rescue / Studio 共用 `ReasoningParams` 编码。若模型探测保存了 `dialect`
+  优先按它编码，否则**按模型名判定家族方言**（中转端点 URL 不参与判定，避免百炼域名上的 DeepSeek
+  错发通义字段），且同一请求**只发一种方言**——百炼/Qwen 只发 `enable_thinking`（按需加
+  `thinking_budget`）而不再同发 `reasoning_effort`（否则 400）；`on` 这种 UI 内部状态绝不原样作为
+  `reasoning_effort` 发到线上。DeepSeek 官方映射 `none/low/high/max`（`medium`→`high`、
+  `xhigh`→`max` 按阶梯映射），未知家族按声明档位阶梯夹取；Anthropic Messages 发 `thinking` /
+  `budget_tokens`（自动保证 `max_tokens > budget`、去掉 temperature）或厂商特定 `output_config.effort`。
+  会话没选档位（默认）时按模型自身默认或强制思考兜底规则处理；端点用 400 明确拒绝某档时，运行时按
+  规则降到 `medium` 重试一次，并可通过批量「思考探测」把真实可用档位写回能力库。要求思考却收到
+  0 字思考的运行时健康观测会在界面标红提示重测。
 
 ## 6. SQLite 存储
 
@@ -429,7 +436,13 @@ record ModelCapabilities(
 ```
 
 - 存储：`chat_model_capability`，按 `account_name + model` 唯一。
-- 来源优先级：用户手动覆盖 > 识图实测 > vendor 预设 > models.dev 目录 > 内置模型表 > unknown。
+- 来源优先级：用户手动覆盖 > 识图实测 > vendor 预设 > 内置模型表 > models.dev 目录 > unknown。
+  内置表认识这个模型（知名模型）时以表为准，目录只补表里没有的新模型：models.dev 的
+  上下文是多家供应商投票取最小值的外部数据，会把 1M 的模型压成 256K（例如阿里云 token plan
+  下的 `deepseek-v4.1-flash-1017` 被报成 256000，内置表是 1_000_000）；判断不对时用能力弹窗手动覆盖。
+  vendor 预设只描述厂商自己的模型：Anthropic 协议预设仅对 Claude 系（含 `thinking` 命名）
+  生效，中转用 Messages API 提供的其它模型（MiniMax-M4、MiMo、Qwen、Kimi 等）落到内置表，
+  否则会被压成 200K / 8K 输出且 reasoning 关闭。
 - 内置模型表（`ChatModelRules`）：按模型 id 的**词元序列**匹配，不是子串。
   `qwen3.8-flash` → `qwen 3 . 8 - flash`，`tokens("qwen","3","8")` 命中；
   `qwen3-8b` 里的 `8b` 是参数量，会被跳过，不会误判成 3.8。
@@ -437,10 +450,16 @@ record ModelCapabilities(
   压过家族通配（`qwen3.8`、`glm5`、`deepseek-v4`），同分规则取并集。
   规则来自 RikkaHub `ModelRegistry` 的同款做法，覆盖 GPT / Gemini / Claude / DeepSeek /
   Qwen / GLM / Kimi / 豆包 / Grok / MiniMax / MiMo / 混元 / 阶跃 / 商汤 等常见家族，
-  另有 `vision`/`vl`/`omni` 关键词兜底。认不出来的 id 仍是 `unknown`（能力全关），
+  另有 `vision`/`vl`/`omni` 关键词兜底。国内模型的窗口/输出按官方规格维护并压过
+  models.dev 投票值：MiMo v2.6 系 1M/128K（v2.5-pro 256K、v2-flash 256K）、
+  MiniMax M2 系 200K/128K 而 M3 起 1M、GLM 4.6 起 200K 而 5.2 起 1M、
+  Kimi k2 系 256K 而 k2.8/k3 起 1M、豆包 2.x 输出 128K、阶跃 step-5 1M / step-3 系 256K、
+  混元 256K、LongCat 2.0 1M。`builtin-models.txt` 同步补了 xiaomi / minimax /
+  moonshotai-cn / zai 各厂商的兜底型号（models.dev 不可达时账户页仍有真实 id）。
+  认不出来的 id 仍是 `unknown`（能力全关），
   不靠猜——猜错会直接变成 400。
 - `files` 在实现里表示**原生文件块**（PDF）：Anthropic 默认开；OpenAI/Gemini/Qwen/GLM/Kimi 默认关，关闭时走文本抽取。
-- **能力设置入口在聊天页的模型菜单**，不在主界面账户页；避免和 dsh 共用账户时互相影响。
+- **能力设置入口**：聊天页的模型菜单有完整能力弹窗（含识图实测）；面板账户页与应急 Agent 的「模型管理」（同一个 `AccountsManager`）在每个模型行右侧也有「能力」按钮，用来直接改上下文/输出上限和图片/文件/思考/工具开关（同一张 `chat_model_capability` 表，`source=manual` 覆盖自动判断）。
 - UI：模型列表逐行显示「图片 / 文件 / 思考 / 工具」文字徽章和来源（内置识别 / 模型目录 /
   识图实测 / 供应商预设 / 手动覆盖 / 未识别）；模型选择器的每条模型也带同一套徽章，
   认不出来时显示「能力未识别」。能力弹窗打开开关和上下文/输出上限，可「恢复默认」。
@@ -535,7 +554,7 @@ GET    /api/chat/backups
   `/api/chat/accounts/{name}/capabilities`。
 - 权限：普通聊天只要求面板 session；`/api/chat/settings`、`/api/chat/backup`、
   `/api/chat/accounts/*`（PATCH/capabilities/probe/refresh）额外要求 developer elevation；
-  聊天读写按 `chat-read` / `chat-write` / `chat-search` scope 开放；设置、备份、账户、删除仍要求 developer elevation（见 13.1）。
+  聊天读写按 `chat-read` / `chat-write` / `chat-search` scope 开放；`POST /accounts/<a>/reasoning-test` 单独由 `chat-probe` scope 开放给 agent（探测思考档位并写库，不回显 key，免人工提权）；其余设置、备份、账户、删除仍要求 developer elevation（见 13.1）。
 
 ## 11. WS 协议
 
@@ -627,9 +646,13 @@ web/src/pages/chat/
 
 ### 12.3.0 上下文占用
 
-- 标题栏右侧是一个占用环 + `98K / 1M`：分子是**最近一次回复的 `input` tokens**
-  （系统提示 + 历史 + 附件），分母是当前模型的 `maxContext`；≥80% 变黄、≥95% 变红。
-  常驻标签只显示绝对数量，百分比放在浮窗里——避免用户一直盯着百分比。
+- 标题栏右侧是一个占用环 + `64% (623K/977K)`：先显示整体占用百分比，括号里是绝对数量；
+  分子是**最近一次服务商返回的用量（`input + output`，即实测的提示与它生成的回复）加上那之后
+  新增内容按字符的估算**，分母是当前模型的 `maxContext`；百分比与环 ≥80% 变黄、≥95% 变红。
+- **prompt 侧包含缓存**：Anthropic / DeepSeek 的 `input_tokens` 只是未缓存部分，解析时会把
+  `cache_read_input_tokens` 与 `cache_creation_input_tokens` 加回来；OpenAI 形状的
+  `prompt_tokens` 已含缓存（`cached_tokens` 只是明细），不重复相加。流式期间助手文字增量
+  也按字符估算实时加在样本之后，占用环在回答过程中会持续增长。
 - 切换模型后分母立即按新模型的能力更新；能力未识别时显示「上限未知」，
   可以在模型能力弹窗里手动填 `maxContext`，占用环才会准确。
 - 点开的浮窗里有：当前占用与百分比、剩余、本轮输出、**上下文构成**（系统提示 /

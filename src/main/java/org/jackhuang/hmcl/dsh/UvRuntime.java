@@ -76,7 +76,7 @@ public final class UvRuntime {
             default -> Architecture.CURRENT_ARCH.name()
                     .toLowerCase(java.util.Locale.ROOT);
         };
-        return os + "-" + arch;
+        return os + "-" + arch + (PythonRuntimeManager.isMusl() ? "-musl" : "");
     }
 
     /// The pinned digest for this platform, or `null` when none is pinned.
@@ -136,7 +136,8 @@ public final class UvRuntime {
     public static @Nullable String githubTriple() {
         String arch = isArm() ? "aarch64" : "x86_64";
         return switch (OperatingSystem.CURRENT_OS) {
-            case LINUX -> arch + "-unknown-linux-gnu";
+            case LINUX -> arch + (PythonRuntimeManager.isMusl()
+                    ? "-unknown-linux-musl" : "-unknown-linux-gnu");
             case MACOS -> arch + "-apple-darwin";
             default -> null;
         };

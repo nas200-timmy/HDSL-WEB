@@ -64,6 +64,32 @@ class NodeArtifactNamingTest {
     }
 
     @Test
+    void muslHostsUseTheUnofficialMuslBuilds() throws DshException {
+        assertEquals("linux-x64-musl",
+                NodeRuntimeManager.platformTag(Platform.LINUX_X86_64, true));
+        assertEquals("linux-arm64-musl",
+                NodeRuntimeManager.platformTag(Platform.LINUX_ARM64, true));
+        assertEquals("linux-x64-musl", NodeRuntimeManager.indexTag("linux-x64-musl"));
+        assertEquals(".tar.xz", NodeRuntimeManager.archiveExtension("linux-x64-musl"));
+        assertEquals("node-v26.15.1-linux-x64-musl.tar.xz",
+                NodeRuntimeManager.archiveFileName("26.15.1", "linux-x64-musl"));
+        assertEquals("linux-x64", NodeRuntimeManager.platformTag(Platform.LINUX_X86_64, false));
+
+        assertEquals(NodeSource.UNOFFICIAL, NodeRuntimeManager.effectiveSource(NodeSource.MIRROR, true));
+        assertEquals(NodeSource.UNOFFICIAL, NodeRuntimeManager.effectiveSource(NodeSource.OFFICIAL, true));
+        assertEquals(NodeSource.MIRROR, NodeRuntimeManager.effectiveSource(NodeSource.MIRROR, false));
+        assertEquals(java.util.List.of(NodeSource.UNOFFICIAL),
+                NodeRuntimeManager.candidateSources(NodeSource.MIRROR, true));
+        assertEquals(java.util.List.of(NodeSource.MIRROR, NodeSource.OFFICIAL),
+                NodeRuntimeManager.candidateSources(NodeSource.MIRROR, false));
+
+        assertThrows(DshException.class,
+                () -> NodeRuntimeManager.platformTag(Platform.LINUX_RISCV64, true));
+        // The musl flag only applies to Linux; other systems keep their tag.
+        assertEquals("win-x64", NodeRuntimeManager.platformTag(Platform.WINDOWS_X86_64, true));
+    }
+
+    @Test
     void aPlatformNodeDoesNotPublishIsRefused() {
         assertThrows(DshException.class,
                 () -> NodeRuntimeManager.platformTag(Platform.WINDOWS_X86));

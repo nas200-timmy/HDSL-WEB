@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
 import { api, ApiError, isNotImplemented } from "../api";
 import { ConfirmDialog, Dialog } from "./Dialog";
 import { FileDropInput } from "./FileDropInput";
@@ -12,7 +11,6 @@ import {
   DeleteIcon,
   DownloadIcon,
   ExtensionIcon,
-  FolderOpenIcon,
   InfoIcon,
   Package2Icon,
   RefreshIcon,
@@ -20,11 +18,22 @@ import {
   SelectAllIcon,
 } from "./icons";
 import { seedTasks, toast, useTasks } from "../store";
-import type { Instance, InstalledPlugin, TaskRec } from "../types";
+import { PluginDiscovery } from "./PluginDiscovery";
+import type { Instance, InstalledPlugin, MigrationPlan, TaskRec } from "../types";
 import { errMsg, isTerminalTaskState, isWaitingApproval, normState } from "../utils";
 
 const TGZ_RE = /\.(tgz|tar\.gz)$/i;
 const MAX_PLUGIN_SIZE = 50 * 1024 * 1024;
+
+/// profile 里声明的安装来源：`file:` 是面板自带或本地包，`github:`/URL 是仓库，其余是 npm。
+/// 以前这里把包名再拼一遍（`"%s（npm 包）"`），副标题与标题完全重复，等于没写来源。
+function sourceLabel(declared: string | undefined): string {
+  const spec = declared ?? "";
+  if (spec.startsWith("file:")) return "本地包（面板自带或手动安装）";
+  if (spec.startsWith("github:") || spec.startsWith("git+") || spec.startsWith("git:")) return "Git 仓库";
+  if (spec.includes("://")) return "归档地址（tarball）";
+  return "npm 包";
+}
 
 function taskStateLabel(state: string): string {
   if (isWaitingApproval(state)) return "等待审批";
@@ -49,12 +58,12 @@ function taskStateClass(state: string): string {
  * （32px 图标 + 两行文字 + 版本徽章 + 右侧信息/删除 30px 圆钮）。
  */
 export function InstancePluginsPanel({ instance }: { instance: Instance }) {
-  const nav = useNavigate();
   const allTasks = useTasks();
   const id = instance.id;
 
   const [plugins, setPlugins] = useState<InstalledPlugin[] | null>(null);
-  const [bundles, setBundles] = useState<InstalledPlugin[]>([]);
+  /// profile 的 `dsh.profile.bundles`：只有包名，版本不在这里（版本在安装树里）。
+  const [bundles, setBundles] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState("");
@@ -75,6 +84,16 @@ export function InstancePluginsPanel({ instance }: { instance: Instance }) {
 
   const [infoTarget, setInfoTarget] = useState<InstalledPlugin | null>(null);
 
+  /** 正在切换的插件名：按行禁用，避免连点 */
+  const [toggling, setToggling] = useState<string | null>(null);
+
+  /// 已安装 / 插件市场：两个任务，不合成一个视图
+  const [tab, setTab] = useState<"installed" | "discover">("installed");
+  /// 上一次换版本留下的迁移清单；没有就是 null
+  const [migration, setMigration] = useState<MigrationPlan | null>(null);
+  /// 已装插件里哪些有能在当前版本上跑的新版
+  const [updates, setUpdates] = useState<Record<string, string>>({});
+
   /** 本面板发起的任务 id，用于进度展示与审批定位 */
   const [tracked, setTracked] = useState<string[]>([]);
 
@@ -87,6 +106,16 @@ export function InstancePluginsPanel({ instance }: { instance: Instance }) {
       const r = await api.instancePlugins(id);
       setPlugins(r.plugins ?? []);
       setBundles(r.bundles ?? []);
+      // 迁移与更新都是"顺带知道就好"：取不到不该让插件列表变成错误页。
+      void api.migration(id).then((m) => setMigration(m.migration ?? null)).catch(() => setMigration(null));
+      void api
+        .pluginUpdates(id)
+        .then((u) => {
+          const map: Record<string, string> = {};
+          for (const row of u.updates ?? []) map[row.package] = row.latest;
+          setUpdates(map);
+        })
+        .catch(() => setUpdates({}));
     } catch (e) {
       setError(isNotImplemented(e) ? "后端尚未支持插件管理" : errMsg(e));
     } finally {
@@ -98,6 +127,24 @@ export function InstancePluginsPanel({ instance }: { instance: Instance }) {
     if (installed) void load();
     void seedTasks();
   }, [id, installed, load]);
+
+  /// 启用/停用只改 profile 的补丁层：文件不动，下一次启动才生效。
+  /// 先按点击翻，失败再翻回来并整表重读——补丁层的真实内容以服务端为准。
+  const togglePlugin = async (p: InstalledPlugin, next: boolean) => {
+    if (toggling) return;
+    setToggling(p.name);
+    setPlugins((cur) => (cur ?? []).map((x) => (x.name === p.name ? { ...x, enabled: next } : x)));
+    try {
+      await api.setPluginEnabled(id, p.name, next);
+      toast("success", next ? `已启用「${p.name}」，重启实例后生效` : `已停用「${p.name}」，重启实例后生效`);
+    } catch (e) {
+      setPlugins((cur) => (cur ?? []).map((x) => (x.name === p.name ? { ...x, enabled: !next } : x)));
+      toast("error", `切换失败：${errMsg(e)}`);
+      void load();
+    } finally {
+      setToggling(null);
+    }
+  };
 
   const track = (taskId: string) => {
     setTracked((t) => [taskId, ...t.filter((x) => x !== taskId)].slice(0, 9));
@@ -222,8 +269,151 @@ export function InstancePluginsPanel({ instance }: { instance: Instance }) {
 
   const selectionMode = selected.length > 0;
 
+  /// 一个迁移项还要不要人管：三种初始动作都算待办，处理过的不算。
+  const isPendingAction = (action: string) =>
+    action === "update" || action === "disable" || action === "unknown";
+
+  const decide = async (pkg: string, action: "update" | "disable" | "remove" | "keep") => {
+    try {
+      await api.decideMigration(id, pkg, action);
+      toast("success", "已记录");
+      void load();
+    } catch (e) {
+      toast("error", `处理失败：${errMsg(e)}`);
+    }
+  };
+
+  const rollbackMigration = async () => {
+    try {
+      await api.rollbackMigration(id);
+      toast("success", `已回滚到 ${migration?.from ?? ""}`);
+      void load();
+    } catch (e) {
+      toast("error", `回滚失败：${errMsg(e)}`);
+    }
+  };
+
+  /// 两个页签是工具栏里的一组按钮，紧跟在安装来源之后——它们和「从文件安装 / 从 URL 安装」
+  /// 是同一件事的两种问法：装好的在哪、还能装什么。
+  const tabButtons = (
+    <>
+      <button
+        className={`btn ${tab === "installed" ? "btn-raised" : "btn-outline"} ripple-host`}
+        style={{ height: 30 }}
+        onClick={() => setTab("installed")}
+      >
+        已安装{(plugins ?? []).length > 0 ? `（${(plugins ?? []).length}）` : ""}
+      </button>
+      <button
+        className={`btn ${tab === "discover" ? "btn-raised" : "btn-outline"} ripple-host`}
+        style={{ height: 30 }}
+        onClick={() => setTab("discover")}
+      >
+        插件市场
+      </button>
+      {Object.keys(updates).length > 0 && (
+        <span className="tag warn" title="已装插件里有能装在当前 dsh 版本上的新版">
+          {Object.keys(updates).length} 个有新版
+        </span>
+      )}
+    </>
+  );
+
+  /// 安装来源：三个都在这一个工具栏里。
+  const sourceActions = (
+    <>
+      <button
+        className="tool-btn ripple-host"
+        disabled={loading}
+        title={I18N["button.refresh"]}
+        onClick={() => void load()}
+      >
+        <RefreshIcon size={20} />
+        {I18N["button.refresh"]}
+      </button>
+      <button
+        className="tool-btn ripple-host"
+        title={I18N["dsh.instance.plugins.add"]}
+        onClick={() => {
+          setUploadOpen(true);
+          setUploadFile(null);
+          setUploadError(null);
+        }}
+      >
+        <AddIcon size={20} />
+        {I18N["dsh.instance.plugins.add"]}
+      </button>
+      <button
+        className="tool-btn ripple-host"
+        title={I18N["dsh.instance.plugins.add.url"]}
+        onClick={() => {
+          setSourceOpen(true);
+          setSource("");
+        }}
+      >
+        <DownloadIcon size={20} />
+        {I18N["dsh.instance.plugins.add.url"]}
+      </button>
+      {tabButtons}
+    </>
+  );
+
+  if (tab === "discover") {
+    return (
+      <div className="page-content" style={{ margin: 0, background: "transparent", gap: 8 }}>
+        {/* 同一个工具栏：安装来源 + 两个页签。页签在「从 URL 安装」右边，不是另起一行。 */}
+        <div className="card toolbar-row">{sourceActions}</div>
+        <PluginDiscovery
+          instanceId={id}
+          instanceVersion={instance.version}
+          installed={(plugins ?? []).map((p) => p.name)}
+        />
+      </div>
+    );
+  }
+
   return (
     <div className="page-content" style={{ margin: 0, background: "transparent", gap: 8 }}>
+      {migration && migration.pending > 0 && (
+        <div className="card" style={{ padding: 12, display: "flex", flexDirection: "column", gap: 8 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            <span className="tag warn">迁移未完成</span>
+            <span style={{ fontSize: 13 }}>
+              {migration.from} → {migration.to} · {migration.pending} 个插件已停用或待处理
+            </span>
+            <span style={{ flex: 1 }} />
+            <button className="btn btn-outline ripple-host" onClick={() => void rollbackMigration()}>
+              回滚到 {migration.from}
+            </button>
+          </div>
+          {migration.items
+            .filter((item) => isPendingAction(item.action))
+            .map((item) => (
+              <div
+                key={item.package}
+                style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, flexWrap: "wrap" }}
+              >
+                <span className="mono">{item.package}</span>
+                <span className="tag plain">{item.installedVersion ?? "—"}</span>
+                <span className="tag plain">
+                  {item.fit === "not" ? "不兼容" : item.fit === "unknown" ? "未声明" : "可装"}
+                </span>
+                <span style={{ flex: 1 }} />
+                {item.latestCompatible && (
+                  <button className="btn btn-text ripple-host" onClick={() => void decide(item.package, "update")}>
+                    更新到 {item.latestCompatible}
+                  </button>
+                )}
+                <button className="btn btn-text ripple-host" onClick={() => void decide(item.package, "keep")}>
+                  保持停用
+                </button>
+                <button className="btn btn-text ripple-host" onClick={() => void decide(item.package, "remove")}>
+                  卸载
+                </button>
+              </div>
+            ))}
+        </div>
+      )}
       {/* 工具栏：jfx-tool-bar-button 高 37 圆角 5；选中行后变选择工具栏 */}
       <div className="card toolbar-row">
         {selectionMode ? (
@@ -255,48 +445,7 @@ export function InstancePluginsPanel({ instance }: { instance: Instance }) {
             </button>
           </>
         ) : (
-          <>
-            <button
-              className="tool-btn ripple-host"
-              disabled={loading}
-              title={I18N["button.refresh"]}
-              onClick={() => void load()}
-            >
-              <RefreshIcon size={20} />
-              {I18N["button.refresh"]}
-            </button>
-            <button
-              className="tool-btn ripple-host"
-              title={I18N["dsh.instance.plugins.add"]}
-              onClick={() => {
-                setUploadOpen(true);
-                setUploadFile(null);
-                setUploadError(null);
-              }}
-            >
-              <AddIcon size={20} />
-              {I18N["dsh.instance.plugins.add"]}
-            </button>
-            <button
-              className="tool-btn ripple-host"
-              title={I18N["dsh.instance.plugins.add.url"]}
-              onClick={() => {
-                setSourceOpen(true);
-                setSource("");
-              }}
-            >
-              <DownloadIcon size={20} />
-              {I18N["dsh.instance.plugins.add.url"]}
-            </button>
-            <button
-              className="tool-btn ripple-host"
-              title={I18N["dsh.instance.plugins.to_market"]}
-              onClick={() => nav(`/download?tab=plugin&instance=${id}`)}
-            >
-              <FolderOpenIcon size={20} />
-              {I18N["dsh.instance.plugins.to_market"]}
-            </button>
-          </>
+          sourceActions
         )}
         <span className="spacer" />
         {searchMode ? (
@@ -349,6 +498,11 @@ export function InstancePluginsPanel({ instance }: { instance: Instance }) {
           })}
         </div>
       )}
+
+      {/* 补丁层是启动时组合的：开关改的是下一次启动的加载结果，文件不删 */}
+      <div style={{ fontSize: 12, color: "var(--monet-on-surface-variant)", padding: "0 4px 6px" }}>
+        开关只改下次启动：文件不删，重启实例后生效。
+      </div>
 
       {/* 插件列表 */}
       <div className="card" style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", padding: 0 }}>
@@ -404,15 +558,63 @@ export function InstancePluginsPanel({ instance }: { instance: Instance }) {
                         {p.name}
                         {p.pending && <span className="tag warn">待生效</span>}
                         {p.bundled && <span className="tag plain">内置</span>}
+                        {p.active === false && (
+                          <span
+                            className="tag failed"
+                            title={
+                              p.requiresDsh
+                                ? `它声明要求 dsh ${p.requiresDsh}，本实例是 ${instance.version}：dsh 启动时会跳过它，装在这里不会被加载`
+                                : `它声明的 dsh 版本要求不满足本实例（${instance.version}）：dsh 启动时会跳过它`
+                            }
+                          >
+                            不会加载
+                          </span>
+                        )}
+                        {p.enabled === false && (
+                          <span
+                            className="tag plain"
+                            title="已停用：文件还在 node_modules，点开关恢复；重启实例后生效"
+                          >
+                            已停用
+                          </span>
+                        )}
+                        {updates[p.name] && (
+                          <span
+                            className="tag warn"
+                            title={`上游有 ${updates[p.name]}，它声明能跑在当前 dsh 版本上`}
+                          >
+                            有新版 {updates[p.name]}
+                          </span>
+                        )}
                       </span>
                       <span className="tlli-subtitle">
-                        {I18N["dsh.instance.plugins.source"].replace("%s", p.name)}
+                        {sourceLabel(p.version)}
+                        {p.active === false && p.requiresDsh
+                          ? ` · 要求 dsh ${p.requiresDsh}，本实例 ${instance.version}`
+                          : ""}
                       </span>
                     </span>
                     <span className="tag" style={{ flex: "none" }}>
-                      {p.version}
+                      {p.installedVersion ?? p.version}
                     </span>
                     <span className="row-actions" onClick={(e) => e.stopPropagation()}>
+                      <button
+                        className={`switch ${p.enabled === false ? "" : "on"}`}
+                        role="switch"
+                        aria-checked={p.enabled !== false}
+                        aria-label={`${p.enabled === false ? "启用" : "停用"} ${p.name}`}
+                        title={
+                          p.switchable === false
+                            ? "这个插件没有可切换的加载项（只加配置，或由别的包引入），不能在这里停用"
+                            : p.enabled === false
+                              ? "已停用：文件仍在 node_modules，点一下恢复；重启实例后生效"
+                              : (p.disabledRows ?? 0) > 0
+                                ? `有 ${p.disabledRows} 个加载项被单独停用，其余仍在运行`
+                                : "停用后文件仍在 node_modules，重启实例后不再加载"
+                        }
+                        disabled={p.switchable === false || toggling === p.name}
+                        onClick={() => void togglePlugin(p, p.enabled === false)}
+                      />
                       <button
                         className="icon-btn on-variant ripple-host"
                         title={I18N["dsh.instance.details"]}
@@ -441,20 +643,18 @@ export function InstancePluginsPanel({ instance }: { instance: Instance }) {
               运行时捆绑
             </div>
           )}
-          {bundles.map((p) => (
-            <div className="tlli" key={`bundle-${p.name}`} style={{ cursor: "default", padding: "8px 12px" }}>
+          {bundles.map((name) => (
+            <div className="tlli" key={`bundle-${name}`} style={{ cursor: "default", padding: "8px 12px" }}>
               <span className="tlli-graphic">
                 <ExtensionIcon size={32} />
               </span>
               <span className="tlli-text">
                 <span className="tlli-title">
-                  {p.name}
-                  <span className="tag plain">内置</span>
+                  {name}
                 </span>
-                <span className="tlli-subtitle">{p.name}（npm 包）</span>
-              </span>
-              <span className="tag" style={{ flex: "none" }}>
-                {p.version}
+                <span className="tlli-subtitle">
+                  运行时捆绑：随 profile 一起启动，版本由 dsh 安装决定（这里读不到，不进已安装列表）
+                </span>
               </span>
             </div>
           ))}

@@ -69,4 +69,44 @@ class BootstrapArchiveTest {
                 "a hard link must land as a real file, not a symlink");
         assertEquals("real contents", Files.readString(linked));
     }
+
+    @Test
+    void aFilePrefixDoesNotSwallowVersionedSiblingsOrSameNamedTools(@TempDir Path dir)
+            throws Exception {
+        Path archive = dir.resolve("sample.tar.gz");
+        try (OutputStream out = Files.newOutputStream(archive);
+             GZIPOutputStream gzip = new GZIPOutputStream(out);
+             TarArchiveOutputStream tar = new TarArchiveOutputStream(gzip)) {
+            for (String name : List.of("./usr/lib/libcap-ng.so.0.0.0",
+                    "./usr/lib/libcap-ng.so.0.bak", "./usr/bin/git", "./usr/bin/git-shell")) {
+                byte[] body = name.getBytes(StandardCharsets.UTF_8);
+                TarArchiveEntry entry = new TarArchiveEntry(name);
+                entry.setSize(body.length);
+                entry.setMode(0755);
+                tar.putArchiveEntry(entry);
+                tar.write(body);
+                tar.closeArchiveEntry();
+            }
+            TarArchiveEntry link = new TarArchiveEntry("./usr/lib/libcap-ng.so.0",
+                    TarConstants.LF_SYMLINK);
+            link.setLinkName("libcap-ng.so.0.0.0");
+            tar.putArchiveEntry(link);
+            tar.closeArchiveEntry();
+        }
+
+        Path root = dir.resolve("out");
+        BootstrapArchive.extractTree(archive, "tar.gz", List.of(
+                new BootstrapCatalog.Include("usr/lib/libcap-ng.so.0.0.0", "lib"),
+                new BootstrapCatalog.Include("usr/lib/libcap-ng.so.0", "lib"),
+                new BootstrapCatalog.Include("usr/bin/git", "bin")), root);
+
+        assertEquals("./usr/lib/libcap-ng.so.0.0.0",
+                Files.readString(root.resolve("lib/libcap-ng.so.0.0.0")));
+        assertTrue(Files.exists(root.resolve("lib/libcap-ng.so.0")),
+                "the .so.0 symlink must resolve to the extracted .so.0.0.0");
+        assertTrue(!Files.exists(root.resolve("lib/.0.0")), "no truncated .0.0 member");
+        assertTrue(!Files.exists(root.resolve("lib/libcap-ng.so.0.bak")));
+        assertEquals("./usr/bin/git", Files.readString(root.resolve("bin/git")));
+        assertTrue(!Files.exists(root.resolve("bin/-shell")), "git-shell must not match prefix git");
+    }
 }

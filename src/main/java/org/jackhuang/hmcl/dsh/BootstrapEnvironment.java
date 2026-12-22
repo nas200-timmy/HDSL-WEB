@@ -48,7 +48,11 @@ import java.util.function.Predicate;
 /// - an installed [BuildToolchainManager] bundle puts its `bin` first and names
 ///   `CC`, `CXX`, `MAKE`, `AR`, `LD` and `PKG_CONFIG`, so a terminal, a brand
 ///   install and a ZCode build all see the same compiler. A variable the
-///   operator already set to a non-blank value is left alone.
+///   operator already set to a non-blank value is left alone;
+/// - an installed [LocaleRuntimeManager] bundle fills `LOCPATH` and
+///   `TERMINFO_DIRS` only when the host lacks a UTF-8 locale or `xterm-256color`;
+/// - an installed [GitRuntimeManager] bundle puts its `bin` on `PATH` only when
+///   the host's `PATH` has no `git` of its own.
 ///
 /// `SHELL` is only set when a real shell exists. A child that is told
 /// `SHELL=/bin/bash` on an image without bash does not fall back; it fails when
@@ -81,6 +85,9 @@ public final class BootstrapEnvironment {
     /// libatomic, answered "the host is complete", skipped the injection, and
     /// every spawned node died on the libatomic it still could not see.
     private static @Nullable Installed environmentRuntime() {
+        if (PythonRuntimeManager.isMusl()) {
+            return null;
+        }
         Installed runtime = BootstrapRuntimeManager.currentRuntimeClosure();
         if (runtime != null && !closureNeeded(
                 BootstrapRuntimeManager.missingHostNodeLibraries().isEmpty(),
@@ -88,6 +95,22 @@ public final class BootstrapEnvironment {
             return null;
         }
         return runtime;
+    }
+
+    /// The musl runtime bundle directory when this musl host needs it, else `null`.
+    ///
+    /// Besides `setpriv` and its `libcap-ng`, the bundle carries the
+    /// `libstdc++` and `libgcc` the unofficial musl Node.js builds link against.
+    /// It is injected when the host has no usable `setpriv` **or** when the
+    /// host's own library paths lack those two libraries (the Alpine base
+    /// image does).
+    private static @Nullable Path muslSetprivDirectory() {
+        if (OperatingSystem.CURRENT_OS == OperatingSystem.LINUX && PythonRuntimeManager.isMusl()
+                && (!org.jackhuang.hmcl.util.platform.Privileges.hasUsableSetpriv()
+                || !BootstrapRuntimeManager.muslNodeLibrariesAvailable())) {
+            return BootstrapRuntimeManager.currentMuslSetprivDir();
+        }
+        return null;
     }
 
     /// The additions that would be made to the panel's own environment.
@@ -104,6 +127,11 @@ public final class BootstrapEnvironment {
                 build == null ? null : build.binDir(),
                 build == null || build.directory() == null ? null : build.directory().resolve("lib"),
                 build == null ? Map.of() : build.environment(),
+                LocaleRuntimeManager.currentShared(),
+                GitRuntimeManager.currentShared(),
+                muslSetprivDirectory(),
+                LocaleRuntimeManager.hostLocaleDirectories(),
+                LocaleRuntimeManager.hostTerminfoDirectories(),
                 System.getenv(), Files::exists, true);
     }
 
@@ -133,7 +161,13 @@ public final class BootstrapEnvironment {
                 build == null ? null : build.binDir(),
                 build == null || build.directory() == null ? null : build.directory().resolve("lib"),
                 build == null ? Map.of() : build.environment(),
+                LocaleRuntimeManager.currentShared(),
+                GitRuntimeManager.currentShared(),
+                muslSetprivDirectory(),
+                LocaleRuntimeManager.hostLocaleDirectories(),
+                LocaleRuntimeManager.hostTerminfoDirectories(),
                 environment, Files::exists, includePython));
+        org.jackhuang.hmcl.util.platform.Privileges.prepareDroppedChildEnvironment(environment);
     }
 
     /// A process builder for a child that has to run as the agent.
@@ -230,17 +264,68 @@ public final class BootstrapEnvironment {
                                          Map<String, String> buildVariables,
                                          Map<String, String> base, Predicate<Path> exists,
                                          boolean includePython) {
+        return additions(runtimeDirectory, caFile, python, buildBin, buildLib, buildVariables,
+                null, null, null, List.of(), List.of(), base, exists, includePython);
+    }
+
+    /// The full form including precompiled locales/terminfo, a native git fallback
+    /// and the musl `setpriv` bundle.
+    static Map<String, String> additions(@Nullable Path runtimeDirectory, @Nullable Path caFile,
+                                         @Nullable PythonResolver.Interpreter python,
+                                         @Nullable Path buildBin, @Nullable Path buildLib,
+                                         Map<String, String> buildVariables,
+                                         @Nullable LocaleRuntimeManager.Installed locales,
+                                         @Nullable GitRuntimeManager.Installed git,
+                                         List<Path> hostLocaleDirs, List<Path> hostTerminfoDirs,
+                                         Map<String, String> base, Predicate<Path> exists,
+                                         boolean includePython) {
+        return additions(runtimeDirectory, caFile, python, buildBin, buildLib, buildVariables,
+                locales, git, null, hostLocaleDirs, hostTerminfoDirs, base, exists, includePython);
+    }
+
+    static Map<String, String> additions(@Nullable Path runtimeDirectory, @Nullable Path caFile,
+                                         @Nullable PythonResolver.Interpreter python,
+                                         @Nullable Path buildBin, @Nullable Path buildLib,
+                                         Map<String, String> buildVariables,
+                                         @Nullable LocaleRuntimeManager.Installed locales,
+                                         @Nullable GitRuntimeManager.Installed git,
+                                         @Nullable Path muslSetprivDir,
+                                         List<Path> hostLocaleDirs, List<Path> hostTerminfoDirs,
+                                         Map<String, String> base, Predicate<Path> exists,
+                                         boolean includePython) {
         Map<String, String> additions = new LinkedHashMap<>();
         List<Path> pathPrefixes = new ArrayList<>();
         if (buildBin != null && exists.test(buildBin)) {
             pathPrefixes.add(buildBin);
         }
+        if (git != null && exists.test(git.binDir())
+                && !GitRuntimeManager.hostHasGit(lookup(base, "PATH"))) {
+            pathPrefixes.add(git.binDir());
+        }
+        if (muslSetprivDir != null && exists.test(muslSetprivDir.resolve("bin/setpriv"))) {
+            pathPrefixes.add(muslSetprivDir.resolve("bin"));
+            String muslLib = prepend(muslSetprivDir.resolve("lib"),
+                    lookup(base, "LD_LIBRARY_PATH"));
+            // Host libraries come first: a musl host that already ships its own
+            // (possibly newer) libstdc++/libgcc must not be shadowed by the
+            // bundle's Alpine 3.21 copies. Only when the host lacks them does
+            // the bundle supply the two libraries.
+            List<Path> host = BootstrapRuntimeManager.nodeLibrarySearchDirectories(false);
+            for (int i = host.size() - 1; i >= 0; i--) {
+                muslLib = prepend(host.get(i), muslLib);
+            }
+            additions.put(keyOf(base, "LD_LIBRARY_PATH"), muslLib);
+        }
         if (buildLib != null && exists.test(buildLib)) {
+            // Chain onto what is already assembled (e.g. the musl setpriv lib),
+            // never restart from `base` and overwrite it.
+            String existing = additions.get(keyOf(base, "LD_LIBRARY_PATH"));
             additions.put(keyOf(base, "LD_LIBRARY_PATH"),
-                    prepend(buildLib, lookup(base, "LD_LIBRARY_PATH")));
+                    prepend(buildLib, existing != null ? existing : lookup(base, "LD_LIBRARY_PATH")));
         }
         for (String name : List.of("CC", "CXX", "MAKE", "AR", "LD", "PKG_CONFIG",
-                "ZIG_GLOBAL_CACHE_DIR")) {
+                "ZIG_GLOBAL_CACHE_DIR", "PKG_CONFIG_SYSROOT_DIR", "PKG_CONFIG_LIBDIR",
+                "HOSTCFLAGS", "HOSTLDFLAGS", "BISON_PKGDATADIR", "M4")) {
             putIfUnusable(additions, base, name, buildVariables.get(name));
         }
         if (runtimeDirectory != null) {
@@ -293,6 +378,36 @@ public final class BootstrapEnvironment {
             putIfUnusable(additions, base, "REQUESTS_CA_BUNDLE", path);
             putIfUnusable(additions, base, "GIT_SSL_CAINFO", path);
             putIfUnusable(additions, base, "NODE_EXTRA_CA_CERTS", path);
+        }
+        if (locales != null && OperatingSystem.CURRENT_OS == OperatingSystem.LINUX) {
+            Path localeDir = locales.localePath();
+            if (localeDir != null && exists.test(localeDir)
+                    && !LocaleRuntimeManager.hostHasUtf8Locale(hostLocaleDirs, exists)) {
+                additions.put(keyOf(base, "LOCPATH"), prepend(localeDir, lookup(base, "LOCPATH")));
+                String lcAll = lookup(base, "LC_ALL");
+                String lang = lookup(base, "LANG");
+                if (isUnsetOrPosix(lcAll) && isUnsetOrPosix(lang)) {
+                    String preferred = exists.test(localeDir.resolve("C.utf8"))
+                            || exists.test(localeDir.resolve("C.UTF-8"))
+                            ? "C.UTF-8" : "en_US.UTF-8";
+                    additions.put(keyOf(base, "LC_ALL"), preferred);
+                }
+            }
+            Path terminfo = locales.terminfoPath();
+            if (terminfo != null && exists.test(terminfo)
+                    && !LocaleRuntimeManager.hostHasXterm256Color(hostTerminfoDirs, exists)) {
+                String dirs = prepend(terminfo, lookup(base, "TERMINFO_DIRS"));
+                for (Path host : hostTerminfoDirs) {
+                    if (exists.test(host)) {
+                        dirs = dirs + File.pathSeparator + host;
+                    }
+                }
+                additions.put(keyOf(base, "TERMINFO_DIRS"), dirs);
+                String term = lookup(base, "TERM");
+                if (term == null || term.isBlank()) {
+                    additions.put(keyOf(base, "TERM"), "xterm-256color");
+                }
+            }
         }
         String configured = base.get("SHELL");
         if (configured != null && !configured.isBlank() && exists.test(Path.of(configured))) {
@@ -391,6 +506,10 @@ public final class BootstrapEnvironment {
             }
         }
         return name;
+    }
+
+    private static boolean isUnsetOrPosix(@Nullable String value) {
+        return value == null || value.isBlank() || value.equals("C") || value.equals("POSIX");
     }
 
     private static void putIfUnusable(Map<String, String> additions, Map<String, String> base,

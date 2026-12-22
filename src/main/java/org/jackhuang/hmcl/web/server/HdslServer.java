@@ -147,6 +147,7 @@ public final class HdslServer {
     /// The panel-native Pi agent (RPC), one child per instance. No pi-web
     /// gateway or session daemon is involved.
     private final org.jackhuang.hmcl.web.pi.PiNativeManager piNative;
+    private final org.jackhuang.hmcl.web.rescue.RescueService rescueService;
     /// Closed on [stop] so no renderer worker writes into the data directory
     /// after Jetty has drained.
     private final org.jackhuang.hmcl.web.plain.MarkdownSsr plainSsr;
@@ -179,6 +180,7 @@ public final class HdslServer {
                        org.jackhuang.hmcl.web.system.SystemMetrics systemMetrics,
                        @Nullable ChatModule chat,
                        org.jackhuang.hmcl.web.pi.PiNativeManager piNative,
+                       org.jackhuang.hmcl.web.rescue.RescueService rescueService,
                        org.jackhuang.hmcl.web.plain.MarkdownSsr plainSsr,
                        @Nullable org.jackhuang.hmcl.web.acme.CertificateStore certificateStore,
                        Logger logger, AtomicLong startedAtMillis) {
@@ -194,6 +196,7 @@ public final class HdslServer {
         this.systemMetrics = systemMetrics;
         this.chat = chat;
         this.piNative = piNative;
+        this.rescueService = rescueService;
         this.plainSsr = plainSsr;
         this.certificateStore = certificateStore;
         this.logger = logger;
@@ -427,6 +430,13 @@ public final class HdslServer {
                         config, developerAuth, developerElevation, authService, emergencyStop, tlsActive);
         context.addFilter(new FilterHolder(guardFilter), "/api/*", EnumSet.of(DispatcherType.REQUEST));
         context.addFilter(new FilterHolder(guardFilter), "/i/*", EnumSet.of(DispatcherType.REQUEST));
+        // The rescue agent's page (`/rescue`, plus the legacy `/rescue/chat`)
+        // and its API pass the same proxy/estop guard as `/i/<id>/` (even at
+        // the basic PROXY scope).
+        context.addFilter(new FilterHolder(guardFilter), "/rescue", EnumSet.of(DispatcherType.REQUEST));
+        context.addFilter(new FilterHolder(guardFilter), "/rescue/*", EnumSet.of(DispatcherType.REQUEST));
+        context.addFilter(new FilterHolder(guardFilter), "/pi", EnumSet.of(DispatcherType.REQUEST));
+        context.addFilter(new FilterHolder(guardFilter), "/pi/*", EnumSet.of(DispatcherType.REQUEST));
         context.addFilter(new FilterHolder(new ChatCryptoFilter(chatCrypto)),
                 "/api/chat/*", EnumSet.of(DispatcherType.REQUEST));
         context.addServlet(new ServletHolder(new org.jackhuang.hmcl.web.system.SystemApiServlet(
@@ -453,6 +463,9 @@ public final class HdslServer {
         context.addServlet(new ServletHolder(new DoctorApiServlet()), "/api/doctor");
         context.addServlet(new ServletHolder(new BootstrapApiServlet(taskService)), "/api/bootstrap/*");
         context.addServlet(new ServletHolder(new AccountsApiServlet(eventBus)), "/api/accounts/*");
+        // 媒体服务与 key 的唯一后端：图片/视频供应商目录、密钥池、服务分组。
+        context.addServlet(new ServletHolder(new org.jackhuang.hmcl.web.media.MediaApiServlet()),
+                "/api/media/*");
         // Panel chat: REST commands/history/upload; token deltas ride /ws.
         // No chat module, no servlet: `/api/chat/*` then falls through to the
         // generic 404 instead of answering from a half-initialized store.
@@ -510,8 +523,28 @@ public final class HdslServer {
         // pi-web gateway, no session daemon, no ownership marker.
         org.jackhuang.hmcl.web.pi.PiNativeManager piNative =
                 new org.jackhuang.hmcl.web.pi.PiNativeManager(config.dataDir, emergencyStop);
+        org.jackhuang.hmcl.web.pi.PiNativeWebSocket.configure(piNative, authService, config.auth.disabled);
         context.addServlet(new ServletHolder(
                 new org.jackhuang.hmcl.web.pi.PiNativeApiServlet(piNative)), "/api/pi-native/*");
+        // The built-in last-resort agent (Rescue): one in-process service, single
+        // instance, lifecycle bound to the panel. The panel-side diagnosis and
+        // instance-management tools are merged into every session's tool set.
+        org.jackhuang.hmcl.web.rescue.RescueService rescueService =
+                new org.jackhuang.hmcl.web.rescue.RescueService(config,
+                        new org.jackhuang.hmcl.web.rescue.RescuePanelTools(config.dataDir,
+                                chat == null ? null : chat.store(), runtime, terminals, config).registry(),
+                        chat == null ? null : chat.store(),
+                        developerElevation, mainConnector::getLocalPort, tlsActive);
+        ServletHolder rescueHolder = new ServletHolder(
+                new org.jackhuang.hmcl.web.rescue.RescueApiServlet(
+                        rescueService, config, developerElevation, authService, tlsActive,
+                        terminals, terminalTickets, developerAuth, emergencyStop));
+        // Attachment uploads (images ≤ 20 MB, documents ≤ 50 MB) arrive as
+        // multipart, same limits as the chat page's attachment endpoint.
+        rescueHolder.getRegistration().setMultipartConfig(
+                new jakarta.servlet.MultipartConfigElement(
+                        uploadStaging.toString(), 60L * 1024 * 1024, 65L * 1024 * 1024, 1024 * 1024));
+        context.addServlet(rescueHolder, "/api/rescue/*");
         context.addServlet(new ServletHolder(new org.jackhuang.hmcl.web.developer.DeveloperApiServlet(
                 developerAuth, agentAuth, developerElevation, authService, config, tlsActive,
                 emergencyStop, terminals, runtime, peerIdentity, mainConnector::getLocalPort,
@@ -651,6 +684,24 @@ public final class HdslServer {
                 new org.jackhuang.hmcl.web.minecraft.McRuntime(
                         mcInstances, terminals, mcFeature, mcJava, mcVersionsRoot, mcJavaRoot,
                         config.mc.allowBundledJava);
+        // E-Stop kills dsh processes in DeveloperApiServlet; these hooks extend
+        // that brake to every other runtime and to in-process agent work. Each
+        // hook runs independently on first engage only (PiNativeManager.stopAll
+        // deliberately does not shut down its reaper, so Pi can restart later).
+        emergencyStop.onEngage(piNative::stopAll);
+        emergencyStop.onEngage(() -> {
+            try {
+                rescueService.stopService();
+            } catch (java.io.IOException e) {
+                throw new java.io.UncheckedIOException(e);
+            }
+        });
+        emergencyStop.onEngage(() ->
+                org.jackhuang.hmcl.web.brand.BrandRuntime.stopAll(1500));
+        emergencyStop.onEngage(() ->
+                org.jackhuang.hmcl.web.zcode.ZcodeRuntime.killAllForcibly());
+        emergencyStop.onEngage(() ->
+                mcRuntime.stopAll(java.time.Duration.ofSeconds(1)));
         org.jackhuang.hmcl.web.minecraft.McRuntime.JavaInfo mcJavaInfo = mcRuntime.javaInfo();
         logger.info("Minecraft console: " + org.jackhuang.hmcl.web.minecraft.McRuntime.consoleKind()
                 + "; java: " + (mcJavaInfo.path().isBlank() ? "(none)" : mcJavaInfo.path())
@@ -705,6 +756,7 @@ public final class HdslServer {
                 (servletContext, container) -> {
                     container.addEndpoint(WsGateway.class);
                     container.addEndpoint(org.jackhuang.hmcl.web.terminal.TerminalWebSocket.class);
+                    container.addEndpoint(org.jackhuang.hmcl.web.pi.PiNativeWebSocket.class);
                 });
 
         // Upgrades under `/i/*` are relayed to the instance's own WebSocket
@@ -732,7 +784,8 @@ public final class HdslServer {
         // endpoint configurator. This handler is the gate instead: upgrade
         // requests to `/ws` without a session are answered 401 right here,
         // before the context ever negotiates.
-        WsUpgradeAuthGate wsAuthGate = new WsUpgradeAuthGate(authService, config.auth.disabled);
+        WsUpgradeAuthGate wsAuthGate = new WsUpgradeAuthGate(authService, config.auth.disabled,
+                config, developerElevation, emergencyStop);
 
         Handler handler = new Handler.Sequence(instanceUpgrades, wsAuthGate, context);
         if (config.https.enabled) {
@@ -754,7 +807,7 @@ public final class HdslServer {
 
         HdslServer built = new HdslServer(server, httpConfig, mainConnector, redirectConnector, ssl,
                 proxyWebSocketClient, acpSessions, terminals, mcRuntime, systemMetrics, chat,
-                piNative, plainSsr, certificateStore, logger, startedAtMillis);
+                piNative, rescueService, plainSsr, certificateStore, logger, startedAtMillis);
         self.set(built);
         return built;
     }
@@ -764,29 +817,64 @@ public final class HdslServer {
     private static final class WsUpgradeAuthGate extends Handler.Abstract {
         private final AuthService authService;
         private final boolean authDisabled;
+        private final ServerConfig config;
+        private final org.jackhuang.hmcl.web.developer.DeveloperElevation elevation;
+        private final org.jackhuang.hmcl.web.emergency.EmergencyStop emergency;
 
-        private WsUpgradeAuthGate(AuthService authService, boolean authDisabled) {
+        private WsUpgradeAuthGate(AuthService authService, boolean authDisabled, ServerConfig config,
+                                  org.jackhuang.hmcl.web.developer.DeveloperElevation elevation,
+                                  org.jackhuang.hmcl.web.emergency.EmergencyStop emergency) {
             this.authService = authService;
             this.authDisabled = authDisabled;
+            this.config = config;
+            this.elevation = elevation;
+            this.emergency = emergency;
         }
 
         @Override
         public boolean handle(Request request, Response response, Callback callback) {
-            if (authDisabled || !request.getHeaders().contains(HttpHeader.UPGRADE)) {
+            if (!request.getHeaders().contains(HttpHeader.UPGRADE)) {
                 return false;
             }
             String path = request.getHttpURI().getPath();
-            if (!path.equals("/ws") && !path.startsWith("/ws/")) {
-                return false;
+            if (!config.basePath.isEmpty() && path.startsWith(config.basePath)) {
+                path = path.substring(config.basePath.length());
             }
-            if (hasSession(authService, request.getHeaders())) {
-                return false;
+            boolean piNative = path.equals("/ws/pi-native") || path.startsWith("/ws/pi-native/");
+            if (!piNative) {
+                if (authDisabled || (!path.equals("/ws") && !path.startsWith("/ws/"))) {
+                    return false;
+                }
+                if (hasSession(authService, request.getHeaders())) {
+                    return false;
+                }
+                refuse(response, 401, "{\"error\":\"unauthorized\"}", callback);
+                return true;
             }
-            response.setStatus(401);
+            // Pi's desktop socket never goes through the servlet filter chain
+            // for its WebSocket frames, and attach/send can drive an already
+            // running Agent Host. Gate the handshake itself like `/i/*`.
+            if (!authDisabled && !hasSession(authService, request.getHeaders())) {
+                refuse(response, 401, "{\"error\":\"unauthorized\"}", callback);
+                return true;
+            }
+            if (emergency != null && emergency.isEngaged()) {
+                refuse(response, 503, "{\"error\":\"emergency_stop\"}", callback);
+                return true;
+            }
+            if (config.developerGuard.scope.coversProxy()
+                    && !elevated(authService, elevation, request.getHeaders())) {
+                refuse(response, 403, "{\"error\":\"developer_elevation_required\"}", callback);
+                return true;
+            }
+            return false;
+        }
+
+        private static void refuse(Response response, int status, String json, Callback callback) {
+            response.setStatus(status);
             response.getHeaders().put(HttpHeader.CONTENT_TYPE, "application/json; charset=utf-8");
-            byte[] body = "{\"error\":\"unauthorized\"}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
-            response.write(true, java.nio.ByteBuffer.wrap(body), callback);
-            return true;
+            response.write(true, java.nio.ByteBuffer.wrap(json.getBytes(java.nio.charset.StandardCharsets.UTF_8)),
+                    callback);
         }
     }
 
@@ -862,7 +950,12 @@ public final class HdslServer {
     private static boolean elevated(AuthService authService,
                                      org.jackhuang.hmcl.web.developer.DeveloperElevation elevation,
                                      org.eclipse.jetty.websocket.server.ServerUpgradeRequest request) {
-        org.eclipse.jetty.http.HttpFields headers = request.getHeaders();
+        return elevated(authService, elevation, request.getHeaders());
+    }
+
+    private static boolean elevated(AuthService authService,
+                                     org.jackhuang.hmcl.web.developer.DeveloperElevation elevation,
+                                     org.eclipse.jetty.http.HttpFields headers) {
         String cookie = headers.get(HttpHeader.COOKIE);
         if (cookie != null) {
             for (String pair : cookie.split(";")) {
@@ -1180,6 +1273,7 @@ public final class HdslServer {
         terminals.close();
         acpSessions.closeAll();
         piNative.close();
+        rescueService.shutdown();
         if (chat != null) {
             chat.close();
         }

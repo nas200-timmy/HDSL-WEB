@@ -248,13 +248,10 @@ public final class PythonRuntimeManager {
 
     /// The pinned default line, or `null` on a platform this build does not pin.
     ///
-    /// A musl system (Alpine and its relatives) is reported as unpinned rather
-    /// than handed a glibc archive: the binary would install and then fail at
-    /// exec with a loader error that reads like a corrupt download.
+    /// A musl system (Alpine and its relatives) gets the musl archive pinned
+    /// in the catalogue, never the glibc one: a glibc binary would install and
+    /// then fail at exec with a loader error that reads like a corrupt download.
     public static @Nullable Artifact defaultArtifact() {
-        if (isMusl(Files::exists)) {
-            return null;
-        }
         Artifact canonical = pinnedArtifact();
         if (canonical == null) {
             return null;
@@ -262,14 +259,32 @@ public final class PythonRuntimeManager {
         return MIRROR_BASE == null ? canonical : relocated(canonical, MIRROR_BASE);
     }
 
-    /// Whether this is a musl Linux, where the pinned glibc archive cannot run.
-    static boolean isMusl(java.util.function.Predicate<Path> exists) {
+    /// Whether this host is a musl Linux (Alpine and relatives).
+    public static boolean isMusl() {
+        return isMusl(Files::exists);
+    }
+
+    /// Whether this is a musl Linux (Alpine and relatives).
+    public static boolean isMusl(java.util.function.Predicate<Path> exists) {
         if (OperatingSystem.CURRENT_OS != OperatingSystem.LINUX) {
             return false;
         }
-        return exists.test(Path.of("/etc/alpine-release"))
+        if (exists.test(Path.of("/etc/alpine-release"))
                 || exists.test(Path.of("/lib/ld-musl-x86_64.so.1"))
-                || exists.test(Path.of("/lib/ld-musl-aarch64.so.1"));
+                || exists.test(Path.of("/lib/ld-musl-aarch64.so.1"))
+                || exists.test(Path.of("/lib/ld-musl-armhf.so.1"))
+                || exists.test(Path.of("/lib/ld-musl-i386.so.1"))) {
+            return true;
+        }
+        Path lib = Path.of("/lib");
+        if (!exists.test(lib)) {
+            return false;
+        }
+        try (var entries = Files.list(lib)) {
+            return entries.anyMatch(path -> path.getFileName().toString().startsWith("ld-musl-"));
+        } catch (java.io.IOException | RuntimeException e) {
+            return false;
+        }
     }
 
     /// The same archive served from another base, e.g. the NJU GitHub mirror.
@@ -341,6 +356,12 @@ public final class PythonRuntimeManager {
     }
 
     private static String platformTag() {
+        return platformTag(isMusl());
+    }
+
+    /// The catalogue platform key, with the libc suffix named explicitly so a
+    /// test can pin the musl answer from a glibc host.
+    static String platformTag(boolean musl) {
         String os = switch (OperatingSystem.CURRENT_OS) {
             case LINUX -> "linux";
             case WINDOWS -> "windows";
@@ -352,7 +373,8 @@ public final class PythonRuntimeManager {
             case ARM64 -> "arm64";
             default -> Architecture.CURRENT_ARCH.name().toLowerCase(Locale.ROOT);
         };
-        return os + "-" + arch;
+        return os + "-" + arch + (musl && OperatingSystem.CURRENT_OS == OperatingSystem.LINUX
+                ? "-musl" : "");
     }
 
     // ------------------------------------------------------------------- use --
@@ -447,13 +469,13 @@ public final class PythonRuntimeManager {
         if (artifact == null) {
             String reason;
             if (isMusl(Files::exists)) {
-                reason = " (this is a musl system and only the glibc build is pinned;"
-                        + " install python3 from the distribution instead)";
-            } else if (OperatingSystem.CURRENT_OS == OperatingSystem.LINUX
-                    || OperatingSystem.CURRENT_OS == OperatingSystem.WINDOWS) {
-                reason = "";
+                reason = " (this musl host only pins the " + BootstrapCatalog.current().python().version()
+                        + " musl archive; install the requested version with the system"
+                        + " package manager, e.g. Alpine: apk add python3)";
             } else {
-                reason = " (only Linux x64 and Windows x64 are pinned)";
+                reason = " (this platform/architecture is not pinned; currently pinned: linux-x64, linux-arm64,"
+                        + " windows-x64, plus musl variants on Alpine — install Python with the system package manager"
+                        + " (macOS: brew install python; FreeBSD: pkg install python) and configure PATH)";
             }
             throw new IOException("python_runtime_unavailable: no pinned CPython " + version
                     + " archive for " + platformTag() + reason);

@@ -81,12 +81,18 @@ jobs:
       - name: Install pnpm
         run: npm install -g pnpm@11
 
-      # gradle 打包要 web/dist（同步进 jar）与 node（生成 .ico）。
-      - name: Build panel SPA
-        working-directory: web
+      # gradle 打包要 web/dist 与 Pi Agent Host（brands/pi-web/out/host）同步进 jar。
+      - name: Build panel SPA and Pi Agent Host
+        shell: pwsh
         run: |
+          Push-Location web
           npm ci --no-audit --no-fund
           npm run build
+          Pop-Location
+          Push-Location brands/pi-web
+          npm ci --no-audit --no-fund
+          npm run build
+          Pop-Location
 
       # `--type exe` 需要 WiX Toolset 3.x。windows-latest 自带；arm64 镜像不一定，
       # 缺了就用 Chocolatey 装一份。再缺就失败——静默退化成 app-image 会让人以为

@@ -653,25 +653,37 @@ public final class ChatService {
     }
 
     public JsonObject models(String accountName) throws ChatException, SQLException {
+        return models(accountName, null);
+    }
+
+    /// 账户的模型列表与能力徽标。`model` 非空且不在列表里时也把它算进去——
+    /// 面板账户页（不需要先建聊天 profile）要能查/改任意模型的能力覆盖。
+    public JsonObject models(String accountName, @Nullable String model) throws ChatException, SQLException {
         DshAccount account = ChatEndpoints.account(accountName);
         if (account == null) {
             throw new ChatException(404, "account_not_found", "account not found");
         }
         ChatEndpoints.Profile profile = ChatEndpoints.profile(store, account.key());
+        String protocol = profile == null ? ChatEndpoints.defaultProtocol(account) : profile.protocol();
+        String base = profile == null ? null : profile.base();
         JsonObject json = new JsonObject();
         json.addProperty("account", account.key());
-        json.addProperty("protocol", profile == null ? ChatEndpoints.defaultProtocol(account)
-                : profile.protocol());
+        json.addProperty("protocol", protocol);
         JsonArray models = new JsonArray();
+        java.util.Set<String> listed = new java.util.HashSet<>();
         if (profile != null) {
-            for (String model : profile.models()) {
-                models.add(modelJson(account.key(), model, profile.protocol(), profile.base()));
+            for (String id : profile.models()) {
+                if (listed.add(id)) {
+                    models.add(modelJson(account.key(), id, protocol, base));
+                }
             }
         }
-        if (models.isEmpty() && account.model() != null && !account.model().isBlank()) {
-            models.add(modelJson(account.key(), account.model(), profile == null
-                    ? ChatEndpoints.defaultProtocol(account) : profile.protocol(),
-                    profile == null ? null : profile.base()));
+        if (models.isEmpty() && account.model() != null && !account.model().isBlank()
+                && listed.add(account.model())) {
+            models.add(modelJson(account.key(), account.model(), protocol, base));
+        }
+        if (model != null && !model.isBlank() && listed.add(model.trim())) {
+            models.add(modelJson(account.key(), model.trim(), protocol, base));
         }
         json.add("models", models);
         return json;
@@ -717,7 +729,23 @@ public final class ChatService {
         mode.addProperty("minBudget", reasoning.minBudget());
         mode.addProperty("maxBudget", reasoning.maxBudget());
         mode.addProperty("source", reasoning.source());
+        mode.addProperty("dialect", reasoning.dialect());
         caps.add("reasoningMode", mode);
+        // 运行时健康：要求了思考却连续 0 字 → 声明可能过期，前端标红提示重测。
+        if (store != null && accountName != null && !accountName.isBlank()) {
+            ChatStore.ReasoningHealth health = store.reasoningHealth(accountName, model);
+            if (health != null && health.samples() > 0) {
+                JsonObject h = new JsonObject();
+                h.addProperty("misses", health.misses());
+                h.addProperty("samples", health.samples());
+                h.addProperty("stale", health.stale());
+                h.addProperty("level", health.level());
+                if (health.lastMissedAt() != null) {
+                    h.addProperty("lastMissedAt", health.lastMissedAt());
+                }
+                caps.add("reasoningHealth", h);
+            }
+        }
         json.add("capabilities", caps);
         return json;
     }
@@ -763,6 +791,7 @@ public final class ChatService {
         String model = required(body, "model", "model is required");
         if (body.has("reset") && body.get("reset").getAsBoolean()) {
             store.deleteCapability(account.key(), model);
+            store.clearReasoningHealth(account.key(), model);
             broadcast("accounts-changed", null);
             ChatEndpoints.Profile profile = ChatEndpoints.profile(store, account.key());
             return modelJson(account.key(), model, profile == null
@@ -772,6 +801,7 @@ public final class ChatService {
         ChatEndpoints.Profile profile = ChatEndpoints.profile(store, account.key());
         ChatCapabilities.Capabilities current = ChatCapabilities.resolve(store, account.key(), model,
                 profile == null ? ChatEndpoints.defaultProtocol(account) : profile.protocol());
+        ChatStore.Capability existing = store.capability(account.key(), model);
         ChatStore.Capability capability = new ChatStore.Capability(account.key(), model,
                 body.has("vision") ? body.get("vision").getAsBoolean() : current.vision(),
                 body.has("files") ? body.get("files").getAsBoolean() : current.files(),
@@ -779,7 +809,8 @@ public final class ChatService {
                 body.has("tools") ? body.get("tools").getAsBoolean() : current.tools(),
                 body.has("maxContext") ? body.get("maxContext").getAsInt() : current.maxContext(),
                 body.has("maxOutput") ? body.get("maxOutput").getAsInt() : current.maxOutput(),
-                "manual", System.currentTimeMillis());
+                "manual", System.currentTimeMillis(),
+                existing == null ? null : existing.reasoningModeJson());
         store.saveCapability(capability);
         broadcast("accounts-changed", null);
         return modelJson(account.key(), model, profile == null
@@ -808,6 +839,47 @@ public final class ChatService {
         // 识图实测会写 capability（source=probe），占用环和模型徽章要跟着刷新。
         broadcast("accounts-changed", null);
         return result;
+    }
+
+    /// 思考档位探测：真实发几个最小请求，确认这个端点/模型接受哪一种思考
+    /// 字段与档位，并把结论写进统一的档位声明（聊天与 rescue 共用）。
+    public JsonObject reasoningTest(String accountName, String model)
+            throws ChatException, SQLException, IOException {
+        JsonObject result = probes.reasoningTest(accountName, model, settings);
+        broadcast("accounts-changed", null);
+        return result;
+    }
+
+    /// 一键批量探测：对当前源所有（看起来可聊天的）模型跑思考档位探测。
+    /// 异步执行，立即返回批次快照，进度用 [reasoningBatch] 轮询。
+    public JsonObject startReasoningBatch(String accountName, @Nullable List<String> models)
+            throws ChatException, SQLException, IOException {
+        ChatProbeService.Batch batch = probes.startBatch(accountName, models, settings);
+        JsonObject json = batch.toJson();
+        return json;
+    }
+
+    /// 批量探测进度与结果；没跑过返回 null。
+    public @Nullable JsonObject reasoningBatch(String accountName) {
+        ChatProbeService.Batch batch = probes.batch(accountName);
+        if (batch == null) {
+            return null;
+        }
+        return batch.toJson();
+    }
+
+    /// 取消批量探测。
+    public JsonObject cancelReasoningBatch(String accountName) {
+        ChatProbeService.Batch batch = probes.batch(accountName);
+        JsonObject o = new JsonObject();
+        o.addProperty("ok", true);
+        if (batch != null) {
+            batch.cancel();
+            o.add("batch", batch.toJson());
+        } else {
+            o.add("batch", null);
+        }
+        return o;
     }
 
     public List<String> refreshModels(String accountName) throws ChatException, SQLException, IOException {
@@ -845,6 +917,7 @@ public final class ChatService {
         json.addProperty("persistToolTrail", current.persistToolTrail());
         json.addProperty("deepseekPresetEnabled", current.deepseekPresetEnabled());
         json.addProperty("agentChatMaxInputTokens", current.agentChatMaxInputTokens());
+        json.addProperty("forceThinking", current.forceThinking());
         addNullable(json, "searchKeyMasked", maskKey(current.searchKey(current.searchProvider())));
         addNullable(json, "defaultAccount", current.defaultAccount());
         addNullable(json, "defaultModel", current.defaultModel());

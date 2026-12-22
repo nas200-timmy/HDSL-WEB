@@ -197,16 +197,45 @@ public final class DeveloperGuardFilter implements Filter {
         if (DeveloperGuardScope.alwaysAllowed(path)) {
             return false;
         }
-        if (path.startsWith("/i/")) {
+        if (path.startsWith("/i/") || isRescuePage(path) || isPiPage(path)) {
+            // The rescue agent and the native Pi desktop page are the same
+            // browser surface as `/i/<id>/`, so even the basic PROXY scope
+            // gates them behind the developer password.
             return scope.coversProxy();
         }
         if (!path.startsWith("/api/")) {
             return false;
         }
+        // Both surfaces drive an agent that can run shell commands and write
+        // files; PROXY and above must lock their whole API, not only the panel
+        // instance lifecycle routes.
+        if (isRescueApi(path) || isPiNativeApi(path)) {
+            return scope.coversProxy();
+        }
         if (scope.coversAllApi()) {
             return true;
         }
         return scope.coversInstanceActions() && DeveloperGuardScope.instanceMutation(path, method);
+    }
+
+    /// The rescue agent's page (unified chat/settings/overview) and its legacy
+    /// standalone chat path. Any other SPA sub-path under `/rescue/` is treated
+    /// as the same page so the gate cannot be sidestepped by a trailing path.
+    private static boolean isRescuePage(String path) {
+        return path.equals("/rescue") || path.startsWith("/rescue/");
+    }
+
+    private static boolean isPiPage(String path) {
+        return path.equals("/pi") || path.startsWith("/pi/");
+    }
+
+    /// Every `/api/rescue*` request, including reads and the SSE stream.
+    private static boolean isRescueApi(String path) {
+        return path.equals("/api/rescue") || path.startsWith("/api/rescue/");
+    }
+
+    private static boolean isPiNativeApi(String path) {
+        return path.equals("/api/pi-native") || path.startsWith("/api/pi-native/");
     }
 
     /// Whether the emergency stop refuses this request.
@@ -216,7 +245,7 @@ public final class DeveloperGuardFilter implements Filter {
     /// developer routes stay open — the status has to be readable, and the
     /// release button has to reach the server.
     static boolean blockedByEmergency(String path, String method) {
-        if (path.startsWith("/i/")) {
+        if (path.startsWith("/i/") || isRescuePage(path) || isPiPage(path)) {
             return true;
         }
         if (!path.startsWith("/api/")) {
@@ -240,7 +269,7 @@ public final class DeveloperGuardFilter implements Filter {
     private void refuse(HttpServletResponse response, boolean navigation, String path,
                         int status, String code, String zh, String en, boolean elevationRequired)
             throws IOException {
-        if (navigation && path.startsWith("/i/")) {
+        if (navigation && (path.startsWith("/i/") || isRescuePage(path) || isPiPage(path))) {
             response.setStatus(status);
             response.setContentType("text/html; charset=utf-8");
             response.setHeader("Cache-Control", "no-store");
@@ -348,13 +377,33 @@ public final class DeveloperGuardFilter implements Filter {
     }
 
     private boolean sessionAlive(HttpServletRequest request) {
-        Object token = request.getAttribute(AuthFilter.SESSION_TOKEN_ATTRIBUTE);
-        return !(token instanceof String value) || value.isBlank() || auth.isAlive(value);
+        String token = sessionToken(request);
+        return token == null || auth.verify(token).isPresent();
     }
 
-    private static String key(HttpServletRequest request) {
+    private String key(HttpServletRequest request) {
+        return DeveloperElevation.key(sessionToken(request), request.getRemoteAddr());
+    }
+
+    /// The session token behind this request. On `/api/*` and `/i/*`,
+    /// [AuthFilter] has already set [AuthFilter#SESSION_TOKEN_ATTRIBUTE]; on
+    /// `/rescue/chat` (an SPA route without AuthFilter) the cookie is read here
+    /// so an already-elevated browser session is recognised instead of falling
+    /// back to an anonymous key.
+    private static @Nullable String sessionToken(HttpServletRequest request) {
         Object token = request.getAttribute(AuthFilter.SESSION_TOKEN_ATTRIBUTE);
-        return DeveloperElevation.key(token instanceof String value ? value : null, request.getRemoteAddr());
+        if (token instanceof String value && !value.isBlank()) {
+            return value;
+        }
+        jakarta.servlet.http.Cookie[] cookies = request.getCookies();
+        if (cookies != null) {
+            for (jakarta.servlet.http.Cookie cookie : cookies) {
+                if (org.jackhuang.hmcl.web.auth.SessionCookies.name().equals(cookie.getName())) {
+                    return cookie.getValue();
+                }
+            }
+        }
+        return null;
     }
 
     /// Minimal HTML escaping for the two strings above (both are ours, but the

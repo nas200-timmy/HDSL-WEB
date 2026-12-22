@@ -75,7 +75,7 @@ class BrandAccountsTest {
                 account("deepseek", "deepseek-chat", null));
         assertEquals("sk-test", openai.get("OPENAI_API_KEY"));
         assertEquals("deepseek-chat", openai.get("OPENAI_MODEL"));
-        assertFalse(openai.containsKey("OPENAI_BASE_URL"));
+        assertEquals("https://api.deepseek.com", openai.get("OPENAI_BASE_URL"));
 
         Map<String, String> anthropic = BrandAccounts.environmentFor(Brand.QWEN, null,
                 account("anthropic", "claude-sonnet", "https://gw.example.com/anthropic"));
@@ -185,5 +185,33 @@ class BrandAccountsTest {
         assertTrue(json.contains("\"deepseek-chat\":{"));
         assertTrue(json.contains("\"deepseek-reasoner\":{"));
         assertTrue(json.contains("\"model\":\"hdsl/deepseek-chat\""));
+    }
+
+    @Test
+    void claudeWebMapsKnownOpenAiBaseUrlsToAnthropicEndpoints() {
+        assertEquals("https://api.deepseek.com/anthropic",
+                BrandAccounts.anthropicBaseUrl("https://api.deepseek.com"));
+        assertEquals("https://api.deepseek.com/anthropic",
+                BrandAccounts.anthropicBaseUrl("https://api.deepseek.com/v1/"));
+        assertEquals("https://api.moonshot.cn/anthropic",
+                BrandAccounts.anthropicBaseUrl("https://api.moonshot.cn/v1"));
+        assertEquals("https://api.deepseek.com/anthropic",
+                BrandAccounts.anthropicBaseUrl("https://api.deepseek.com/anthropic"));
+        assertEquals("https://gateway.example.com/v1",
+                BrandAccounts.anthropicBaseUrl("https://gateway.example.com/v1"));
+
+        Map<String, String> env = BrandAccounts.environmentFor(Brand.CLAUDE_WEB, null,
+                account("deepseek", "deepseek-chat", "https://api.deepseek.com"));
+        assertEquals("https://api.deepseek.com/anthropic", env.get("ANTHROPIC_BASE_URL"));
+    }
+
+    @Test
+    void missingExplicitBaseUrlFallsBackToTheVendorDefault() {
+        DshAccount noEndpoint = account("deepseek", "deepseek-chat", null);
+        assertEquals("https://api.deepseek.com", noEndpoint.endpoint());
+        Map<String, String> kimi = BrandAccounts.environmentFor(Brand.KIMI, null, noEndpoint);
+        assertEquals("https://api.deepseek.com", kimi.get("KIMI_MODEL_BASE_URL"));
+        Map<String, String> qwen = BrandAccounts.environmentFor(Brand.QWEN, null, noEndpoint);
+        assertEquals("https://api.deepseek.com", qwen.get("OPENAI_BASE_URL"));
     }
 }

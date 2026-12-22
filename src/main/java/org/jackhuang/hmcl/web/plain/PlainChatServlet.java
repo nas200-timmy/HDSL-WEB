@@ -492,7 +492,7 @@ public final class PlainChatServlet extends HttpServlet {
         StringBuilder body = new StringBuilder();
         body.append("<div class=\"brand-hero\"><span class=\"legacy-logo lg\">H</span>")
                 .append("<div><strong>HDSL 面板</strong><div class=\"muted\">纯文本兼容版 · 不需要 JavaScript</div></div></div>\n");
-        body.append("<h1>登录</h1>\n");
+        body.append("<h1 class=\"login-title\">登录 HDSL-web</h1>\n");
         if (message != null) {
             body.append("<p class=\"error\">").append(PlainHtml.escape(message)).append("</p>\n");
         }
@@ -511,9 +511,14 @@ public final class PlainChatServlet extends HttpServlet {
             throws IOException, SQLException {
         StringBuilder content = new StringBuilder();
         String ua = request.getHeader("User-Agent");
-        if (ua != null && ua.toLowerCase(Locale.ROOT).contains("trident/")) {
-            content.append("<p class=\"notice\">IE11 兼容模式：聊天、附件、停止生成都可用，"
-                    + "页面通过表单与轮询更新，不加载现代前端。</p>\n");
+        // `?legacy=1` 是入口闸门加上的：浏览器低于完整面板的底线（Edge 109 / FF 115 / Safari
+        // 15.6）时它直接把人送到这里，而不是加载一个跑不动的 bundle。IE11 由 UA 判断，两种
+        // 来源共用这一条说明，免得同一件事有两种说法。
+        if ("1".equals(request.getParameter("legacy"))
+                || (ua != null && ua.toLowerCase(Locale.ROOT).contains("trident/"))) {
+            content.append("<p class=\"notice\">兼容模式：当前浏览器低于完整面板的底线"
+                    + "（Firefox 115 · Chrome/Edge 109 · Safari 15.6），所以进了纯文本版——"
+                    + "聊天、附件、停止与重新生成都能用。升级浏览器后，完整面板和 Studio 会自动回来。</p>\n");
         }
         content.append("<p class=\"muted\">登录为 ").append(PlainHtml.escape(user.username()))
                 .append("；回答生成时可用手动刷新或开启自动刷新。</p>\n");

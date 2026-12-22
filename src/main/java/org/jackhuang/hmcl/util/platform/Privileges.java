@@ -128,21 +128,9 @@ public final class Privileges {
     }
 
     /// The effective uid, or `-1` where the platform has no such notion.
+    /// Covers Linux, macOS and BSDs (no `/proc` on macOS/FreeBSD/OpenBSD).
     static int euid() {
-        if (OperatingSystem.CURRENT_OS != OperatingSystem.LINUX
-                && OperatingSystem.CURRENT_OS != OperatingSystem.MACOS) {
-            return -1;
-        }
-        try {
-            return (int) Files.getAttribute(Path.of("/proc/self"), "unix:uid");
-        } catch (Exception e) {
-            // macOS has no /proc; ask the account database instead.
-            try {
-                return (int) new com.sun.security.auth.module.UnixSystem().getUid();
-            } catch (Exception | LinkageError ignored) {
-                return -1;
-            }
-        }
+        return org.hdsl.rescue.core.HostPlatform.effectiveUid();
     }
 
     /// Whether a file or directory is one the agent reads *and* the panel writes with a
@@ -178,6 +166,300 @@ public final class Privileges {
         return DROP_CHILDREN;
     }
 
+    /// Makes sure a child that is about to be dropped to [#AGENT_UID] does not
+    /// inherit root's unwritable `$HOME` (`/root`) or cache directories.
+    ///
+    /// A minimal container started as root has `HOME=/root` (mode 0700) and no
+    /// `hdsl` user. `setpriv` drops npm to uid 1000, which then fails with
+    /// `EACCES mkdir /root/.npm/_cacache/tmp` — and npm's own hint to
+    /// `chown -R 1000:1000 /root/.npm` would hand root's directory to the agent
+    /// without fixing `/root` itself. Instead, point HOME and the tool caches
+    /// at an agent-owned directory. Explicit instance homes that are already
+    /// writable by the agent are left untouched.
+    ///
+    /// @param environment the mutable child environment
+    public static void prepareDroppedChildEnvironment(java.util.Map<String, String> environment) {
+        Path dataDir = resolveDataDir(environment);
+        prepareDroppedChildEnvironment(environment, DROP_CHILDREN, AGENT_UID,
+                dataDir, Path.of("/home/hdsl"), DROP_CHILDREN ? agentGroups() : List.of());
+    }
+
+    static void prepareDroppedChildEnvironment(java.util.Map<String, String> environment,
+                                               boolean drop, int uid, Path dataDir,
+                                               @Nullable Path passwdHome, List<Integer> groups) {
+        if (!drop || environment == null || dataDir == null) {
+            return;
+        }
+        String currentHome = environment.get("HOME");
+        boolean redirectedHome = false;
+        if (!isUsableBy(currentHome, uid, groups)) {
+            Path fallback = passwdHome != null && !isUnderRootHome(passwdHome.toString())
+                    && isWritableBy(passwdHome.toString(), uid, groups)
+                    ? passwdHome
+                    : dataDir.resolve("cache").resolve("agent-home");
+            prepareOwnedDirectory(fallback, uid);
+            environment.put("HOME", fallback.toString());
+            redirectedHome = true;
+        }
+        Path agentHome = Path.of(environment.get("HOME"));
+
+        String npmCache = firstNonBlank(environment.get("npm_config_cache"),
+                environment.get("NPM_CONFIG_CACHE"));
+        if (npmCache == null ? redirectedHome : !isUsableBy(npmCache, uid, groups)) {
+            Path cache = dataDir.resolve("cache").resolve("npm");
+            prepareSharedCache(cache, uid);
+            environment.put("npm_config_cache", cache.toString());
+            environment.put("NPM_CONFIG_CACHE", cache.toString());
+        }
+
+        String xdg = environment.get("XDG_CACHE_HOME");
+        if (!isUsableBy(xdg, uid, groups)) {
+            Path cache = agentHome.resolve(".cache");
+            prepareOwnedDirectory(cache, uid);
+            environment.put("XDG_CACHE_HOME", cache.toString());
+        }
+
+        String config = environment.get("XDG_CONFIG_HOME");
+        if (!isUsableBy(config, uid, groups)) {
+            Path dir = redirectedHome ? dataDir.resolve("config") : agentHome.resolve(".config");
+            prepareSharedCache(dir, uid);
+            environment.put("XDG_CONFIG_HOME", dir.toString());
+        }
+
+        String data = environment.get("XDG_DATA_HOME");
+        if (!isUsableBy(data, uid, groups)) {
+            Path dir = agentHome.resolve(".local").resolve("share");
+            prepareOwnedDirectory(dir, uid);
+            environment.put("XDG_DATA_HOME", dir.toString());
+        }
+
+        String state = environment.get("XDG_STATE_HOME");
+        if (!isUsableBy(state, uid, groups)) {
+            Path dir = agentHome.resolve(".local").resolve("state");
+            prepareOwnedDirectory(dir, uid);
+            environment.put("XDG_STATE_HOME", dir.toString());
+        }
+
+        for (String key : List.of("TMPDIR", "TEMP", "TMP")) {
+            String tmp = environment.get(key);
+            if (tmp != null && !tmp.isBlank() && !isUsableBy(tmp, uid, groups)) {
+                Path dir = dataDir.resolve("cache").resolve("tmp");
+                prepareSharedCache(dir, uid);
+                environment.put(key, dir.toString());
+            }
+        }
+
+        String corepack = environment.get("COREPACK_HOME");
+        if (!isUsableBy(corepack, uid, groups)) {
+            Path home = dataDir.resolve("corepack");
+            prepareSharedCache(home, uid);
+            environment.put("COREPACK_HOME", home.toString());
+        }
+
+        String pipCache = environment.get("PIP_CACHE_DIR");
+        if (pipCache != null && !pipCache.isBlank() && !isUsableBy(pipCache, uid, groups)) {
+            Path cache = dataDir.resolve("cache").resolve("pip");
+            prepareSharedCache(cache, uid);
+            environment.put("PIP_CACHE_DIR", cache.toString());
+        }
+
+        String uvCache = environment.get("UV_CACHE_DIR");
+        if (uvCache != null && !uvCache.isBlank() && !isUsableBy(uvCache, uid, groups)) {
+            Path cache = dataDir.resolve("cache").resolve("uv");
+            prepareSharedCache(cache, uid);
+            environment.put("UV_CACHE_DIR", cache.toString());
+        }
+
+        String pnpmStore = environment.get("PNPM_STORE_DIR");
+        if (!isUsableBy(pnpmStore, uid, groups)) {
+            Path store = dataDir.resolve("pnpm-store");
+            prepareSharedCache(store, uid);
+            environment.put("PNPM_STORE_DIR", store.toString());
+        }
+    }
+
+    /// The data directory resolved from the panel's environment.
+    public static Path dataDirectory() {
+        return resolveDataDir(System.getenv());
+    }
+
+    /// The home directory agent children actually get when [#dropsChildren()] is on.
+    ///
+    /// A bare root container (`debian:trixie` without the image's entrypoint) has
+    /// `HOME=/root` (0700) and no `/home/hdsl`; resolving the default workspace or
+    /// inherited dotfiles from the panel's own `HOME` would point uid 1000 into a
+    /// directory it cannot even traverse.
+    public static Path effectiveAgentHome() {
+        if (!DROP_CHILDREN) {
+            return UserHome.directory();
+        }
+        return effectiveAgentHome(System.getenv(), AGENT_UID, dataDirectory(), Path.of("/home/hdsl"));
+    }
+
+    static Path effectiveAgentHome(java.util.Map<String, String> environment, int uid,
+                                   Path dataDir, @Nullable Path passwdHome) {
+        List<Integer> groups = uid == euid() ? List.of() : agentGroups();
+        String currentHome = environment.get("HOME");
+        if (isUsableBy(currentHome, uid, groups)) {
+            return Path.of(currentHome);
+        }
+        if (passwdHome != null && !isUnderRootHome(passwdHome.toString())
+                && isWritableBy(passwdHome.toString(), uid, groups)) {
+            return passwdHome;
+        }
+        Path fallback = dataDir.resolve("cache").resolve("agent-home");
+        prepareOwnedDirectory(fallback, uid);
+        return fallback;
+    }
+
+    /// The XDG config home dropped children read; [PnpmConfigFile] writes here.
+    public static Path effectiveAgentConfigHome() {
+        if (!DROP_CHILDREN) {
+            String xdg = System.getenv("XDG_CONFIG_HOME");
+            return xdg != null && !xdg.isBlank()
+                    ? Path.of(xdg.trim())
+                    : UserHome.directory().resolve(".config");
+        }
+        List<Integer> groups = agentGroups();
+        String xdg = System.getenv("XDG_CONFIG_HOME");
+        if (isUsableBy(xdg, AGENT_UID, groups)) {
+            return Path.of(xdg);
+        }
+        String home = System.getenv("HOME");
+        if (isUsableBy(home, AGENT_UID, groups)) {
+            return Path.of(home).resolve(".config");
+        }
+        return dataDirectory().resolve("config");
+    }
+
+    /// Gives a child that intentionally keeps running as root (a panel toolchain
+    /// or brand installer) private cache/home directories instead of `/root` or
+    /// the agent's shared caches.
+    ///
+    /// Without this, `BootstrapEnvironment.apply` redirects an unwritable
+    /// `HOME=/root` to the agent's home even for a root-run `npm install` /
+    /// `uv sync`; root's `0022` umask then leaves `0755 root:root`
+    /// subdirectories inside the very cache the dropped agent must write to.
+    ///
+    /// Call **after** `BootstrapEnvironment.apply`.
+    ///
+    /// @param environment the mutable child environment
+    public static void prepareRootInstallerEnvironment(java.util.Map<String, String> environment) {
+        if (!DROP_CHILDREN || environment == null || euid() != 0) {
+            return;
+        }
+        Path dataDir = resolveDataDir(environment);
+        Path rootHome = dataDir.resolve("cache").resolve("root").resolve("home");
+        prepareRootDirectory(rootHome);
+        environment.put("HOME", rootHome.toString());
+        environment.put("XDG_CACHE_HOME", rootHome.resolve(".cache").toString());
+        environment.put("XDG_CONFIG_HOME", rootHome.resolve(".config").toString());
+        environment.put("XDG_DATA_HOME", rootHome.resolve(".local").resolve("share").toString());
+        Path npmCache = dataDir.resolve("cache").resolve("root").resolve("npm");
+        prepareRootDirectory(npmCache);
+        environment.put("npm_config_cache", npmCache.toString());
+        environment.put("NPM_CONFIG_CACHE", npmCache.toString());
+        Path corepack = dataDir.resolve("cache").resolve("root").resolve("corepack");
+        prepareRootDirectory(corepack);
+        environment.put("COREPACK_HOME", corepack.toString());
+    }
+
+    private static void prepareRootDirectory(Path dir) {
+        try {
+            Files.createDirectories(dir);
+            Files.setAttribute(dir, "unix:uid", 0, LinkOption.NOFOLLOW_LINKS);
+            Files.setAttribute(dir, "unix:gid", 0, LinkOption.NOFOLLOW_LINKS);
+            Files.setPosixFilePermissions(dir, PosixFilePermissions.fromString("rwx------"));
+        } catch (IOException | RuntimeException e) {
+            org.jackhuang.hmcl.util.logging.Logger.LOG.warning(
+                    "Could not prepare root cache directory " + dir + ": " + e.getMessage());
+        }
+    }
+
+    private static boolean isUsableBy(@Nullable String path, int uid, List<Integer> groups) {
+        return path != null && !path.isBlank() && !isUnderRootHome(path)
+                && isWritableBy(path, uid, groups);
+    }
+
+    private static boolean isUnderRootHome(String path) {
+        return path.equals("/root") || path.startsWith("/root/");
+    }
+
+    private static void prepareOwnedDirectory(Path dir, int uid) {
+        try {
+            Files.createDirectories(dir);
+            if (uid != euid()) {
+                handTo(dir, AGENT_SHARED_DIRECTORY, uid, uid);
+            }
+        } catch (IOException | RuntimeException e) {
+            org.jackhuang.hmcl.util.logging.Logger.LOG.warning(
+                    "Could not prepare agent cache directory " + dir + ": " + e.getMessage());
+        }
+    }
+
+    private static final Set<Path> REPAIRED_AGENT_CACHES =
+            java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    private static void prepareSharedCache(Path dir, int uid) {
+        prepareOwnedDirectory(dir, uid);
+        if (uid != euid() || !REPAIRED_AGENT_CACHES.add(dir) || !Files.isDirectory(dir)) {
+            return;
+        }
+        // An earlier root-run installer (or a manual `docker exec … npm`) may
+        // have populated this shared cache with `0755 root:root` subdirectories
+        // under a `0022` umask. Handing only the top directory over leaves uid
+        // 1000 unable to write inside those; repair the tree once per JVM.
+        handTreeToAgent(dir);
+    }
+
+    private static Path resolveDataDir(java.util.Map<String, String> environment) {
+        String configured = firstNonBlank(environment.get("HDSL_DATA"), System.getenv("HDSL_DATA"));
+        if (configured != null) {
+            return Path.of(configured).toAbsolutePath().normalize();
+        }
+        String launcherHome = firstNonBlank(System.getProperty("hdsl.home"), System.getenv("HDSL_USER_HOME"));
+        if (launcherHome != null) {
+            Path parent = Path.of(launcherHome).toAbsolutePath().normalize().getParent();
+            if (parent != null) {
+                return parent;
+            }
+        }
+        return Path.of("data").toAbsolutePath().normalize();
+    }
+
+    private static @Nullable String firstNonBlank(@Nullable String first, @Nullable String second) {
+        if (first != null && !first.isBlank()) return first;
+        if (second != null && !second.isBlank()) return second;
+        return null;
+    }
+
+    /// Whether `uid` can write inside `path` (or its nearest existing ancestor),
+    /// judged from POSIX owner/group/other write bits — never from
+    /// `Files.isWritable`, which is always true when the panel itself is root.
+    static boolean isWritableBy(String path, int uid, List<Integer> groups) {
+        try {
+            Path current = Path.of(path);
+            while (current != null && !Files.exists(current, LinkOption.NOFOLLOW_LINKS)) {
+                current = current.getParent();
+            }
+            if (current == null) {
+                return false;
+            }
+            Object ownerUid = Files.getAttribute(current, "unix:uid", LinkOption.NOFOLLOW_LINKS);
+            Object ownerGid = Files.getAttribute(current, "unix:gid", LinkOption.NOFOLLOW_LINKS);
+            Set<PosixFilePermission> mode = Files.getPosixFilePermissions(current, LinkOption.NOFOLLOW_LINKS);
+            if (ownerUid instanceof Integer owner && owner == uid) {
+                return mode.contains(PosixFilePermission.OWNER_WRITE);
+            }
+            if (ownerGid instanceof Integer group && (group == uid || groups.contains(group))) {
+                return mode.contains(PosixFilePermission.GROUP_WRITE);
+            }
+            return mode.contains(PosixFilePermission.OTHERS_WRITE);
+        } catch (IOException | RuntimeException e) {
+            return false;
+        }
+    }
+
     /// The `setpriv` the panel's bootstrap closure provided, if any.
     ///
     /// Set by the bootstrap manager when it finds or installs a closure. It is a
@@ -190,6 +472,11 @@ public final class Privileges {
     /// @param path the executable, or `null`
     public static void registerBootstrapSetpriv(@Nullable Path path) {
         bootstrapSetpriv = path;
+    }
+
+    /// Whether the host `PATH` provides a real util-linux `setpriv` (not BusyBox).
+    public static boolean hasUsableSetpriv() {
+        return Executables.resolve("setpriv").filter(Privileges::isRealSetpriv).isPresent();
     }
 
     /// Whether this process is root.
@@ -223,6 +510,36 @@ public final class Privileges {
     /// @return whether the file was handed over
     public static boolean handToAgent(Path path, Set<PosixFilePermission> permissions) {
         return DROP_CHILDREN && handTo(path, permissions, AGENT_UID, AGENT_UID);
+    }
+
+    /**
+     * 非容器裸机以 root 运行面板时（例如 macOS / BSD 上有人 sudo 启动面板），
+     * 不能降到固定 uid 1000（那可能是另一个真实用户或不存在），但也不能把
+     * root 属主文件留在用户的项目目录里。这里把 root 新写的文件交还给它的
+     * 父目录属主（仅当文件当前属主是 root 且父目录属主非 root 时）。
+     *
+     * @return 是否执行了属主交还
+     */
+    public static boolean handToDirectoryOwner(Path path) {
+        if (!rootOutsideContainer() || path == null) {
+            return false;
+        }
+        try {
+            if (ownerOf(path) != 0) {
+                return false;
+            }
+            Path parent = path.getParent();
+            if (parent == null) return false;
+            int parentUid = ownerOf(parent);
+            if (parentUid <= 0) return false;
+            Object gidAttr = Files.getAttribute(parent, "unix:gid", java.nio.file.LinkOption.NOFOLLOW_LINKS);
+            int parentGid = gidAttr instanceof Integer value ? value : parentUid;
+            Files.setAttribute(path, "unix:uid", parentUid, java.nio.file.LinkOption.NOFOLLOW_LINKS);
+            Files.setAttribute(path, "unix:gid", parentGid, java.nio.file.LinkOption.NOFOLLOW_LINKS);
+            return true;
+        } catch (Exception | LinkageError e) {
+            return false;
+        }
     }
 
     /// The two calls handing over consists of, with the numbers named so a test
@@ -304,7 +621,7 @@ public final class Privileges {
         int[] handed = {0};
         try (java.util.stream.Stream<Path> entries = Files.walk(root)) {
             for (Path path : entries.toList()) {
-                if (Files.isSymbolicLink(path)) {
+                if (Files.isSymbolicLink(path) || ownerOf(path) == AGENT_UID) {
                     continue;
                 }
                 try {
@@ -608,7 +925,7 @@ public final class Privileges {
         // rewrite is one where tampering with `node` survives everything else. Root-owned `0755`
         // is the correct state there, not an offender — see `NodeRuntimeManager`.
         for (String relative : List.of("hdsl/instances", "brands",
-                "zcode/instances", "minecraft/instances", "pnpm-store", "corepack")) {
+                "zcode/instances", "minecraft/instances", "pnpm-store", "corepack", "config")) {
             Path root = dataDir.resolve(relative);
             if (!Files.isDirectory(root)) {
                 continue;
@@ -647,6 +964,22 @@ public final class Privileges {
         return wrap(command, DROP_CHILDREN);
     }
 
+    /// A [ProcessBuilder] for a command that must run as the agent.
+    ///
+    /// Combines the two halves every caller otherwise has to remember:
+    /// [asAgent] for the argv and [prepareDroppedChildEnvironment] for the
+    /// child's HOME/cache variables. A short diagnostic probe (`node --version`,
+    /// `git --version`) that skips this runs as the panel's own uid — root in a
+    /// container — and can leave root-owned files in the agent's caches.
+    ///
+    /// @param command the program and its arguments
+    /// @return a builder already wrapped and with an agent-usable environment
+    public static ProcessBuilder agentProcessBuilder(List<String> command) {
+        ProcessBuilder builder = new ProcessBuilder(asAgent(command));
+        prepareDroppedChildEnvironment(builder.environment());
+        return builder;
+    }
+
     /// The wrapping itself, with the decision named so a test can drive both
     /// branches on any machine.
     ///
@@ -665,11 +998,45 @@ public final class Privileges {
     /// @param groups  the supplementary gids to grant
     /// @return the argv to hand to the process builder
     static List<String> wrap(List<String> command, boolean drop, List<Integer> groups) {
+        return wrap(command, drop, groups, setpriv());
+    }
+
+    /// The wrapping with the `setpriv` chosen by the caller, so a test can drive
+    /// the "no util-linux setpriv anywhere" branch on any machine.
+    ///
+    /// A `null` executable is the busybox-only container: the panel is root, but
+    /// the image has only BusyBox's `setpriv` applet (which knows none of the
+    /// `--reuid`/`--regid`/`--groups` options) and no registered bootstrap copy.
+    /// Prefixing a bare `setpriv` would make every child die with
+    /// `unrecognized option '--reuid=1000'`; instead the command runs without the
+    /// drop and one loud warning records that the uid split is not active,
+    /// because a stripped image that cannot drop must still be able to launch
+    /// something — refusing every child would leave the panel unable to start
+    /// anything at all.
+    ///
+    /// @param command the program and its arguments
+    /// @param drop    whether to prefix `setpriv`
+    /// @param groups  the supplementary gids to grant
+    /// @param setpriv the util-linux `setpriv` to exec, or `null` when there is none
+    /// @return the argv to hand to the process builder
+    static List<String> wrap(List<String> command, boolean drop, List<Integer> groups,
+                             @Nullable String setpriv) {
         if (!drop || command.isEmpty()) {
             return command;
         }
+        if (setpriv == null) {
+            warnNoSetprivOnce();
+            return command;
+        }
+        // 已经是降权 argv（例如调用方先 asAgent 了一次，随后 PTY/ProcessBuilder
+        // 这一层又 asAgent 一次）：再套一层 setpriv 会以非 root 身份执行
+        // `setgroups`，直接 `setgroups failed: Operation not permitted`。幂等，
+        // 让 `asAgent` 可以放心地用在每一层。
+        if (alreadyWrapped(command, setpriv)) {
+            return command;
+        }
         List<String> wrapped = new ArrayList<>(command.size() + 6);
-        wrapped.add(setpriv());
+        wrapped.add(setpriv);
         wrapped.add("--reuid=" + AGENT_UID);
         wrapped.add("--regid=" + AGENT_UID);
         // setpriv(1) 的四个组选项互斥: --groups 自己就会整体替换附加组集合,
@@ -689,6 +1056,134 @@ public final class Privileges {
         wrapped.add("--");
         wrapped.addAll(command);
         return wrapped;
+    }
+
+    /// Whether `command` already starts with a setpriv drop, so [#asAgent] must
+    /// not prefix a second one.
+    ///
+    /// Recognises the resolved program this host would use, and any argv whose
+    /// first word is `setpriv` followed (before `--`) by `--reuid=…` — the
+    /// exact shape [#wrap] produces. A bare BusyBox applet named `setpriv` is
+    /// caught by the same rule, which is harmless: it never runs with `--reuid`
+    /// through this class because [#wrap] refuses it.
+    ///
+    /// @param command the argv about to be prefixed
+    /// @param setpriv the resolved util-linux setpriv, or `null`
+    /// @return whether the prefix is already there
+    static boolean alreadyWrapped(List<String> command, @Nullable String setpriv) {
+        if (command.isEmpty()) {
+            return false;
+        }
+        String first = command.get(0);
+        if (setpriv != null && first.equals(setpriv)) {
+            return true;
+        }
+        String name = Path.of(first).getFileName() == null ? first : Path.of(first).getFileName().toString();
+        if (!"setpriv".equals(name)) {
+            return false;
+        }
+        for (int i = 1; i < command.size(); i++) {
+            String arg = command.get(i);
+            if ("--".equals(arg)) {
+                break;
+            }
+            if (arg.startsWith("--reuid=")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// The identity an agent process actually runs with, for self-checks and
+    /// diagnostics: `uid 1000 (hdsl) gid 1000 (hdsl) groups 105 (render)`.
+    ///
+    /// Names are looked up from `/etc/passwd` and `/etc/group`; a minimal image
+    /// that ships neither still gets the bare numbers.
+    ///
+    /// @return a one-line description of [#AGENT_UID] and its groups
+    public static String agentIdentityText() {
+        return identityText(AGENT_UID);
+    }
+
+    /// The identity of the current panel process (`uid 0 (root) …`), or a note
+    /// when the platform has no uid notion.
+    ///
+    /// @return a one-line description
+    public static String panelIdentityText() {
+        int uid = euid();
+        return uid < 0 ? "(平台无 uid 概念)" : identityText(uid);
+    }
+
+    static String identityText(int uid) {
+        StringBuilder out = new StringBuilder();
+        out.append("uid ").append(uid);
+        if (uid >= 0) {
+            String passwd = readQuietly(Path.of("/etc/passwd"));
+            String group = readQuietly(Path.of("/etc/group"));
+            String user = userNameForUid(passwd, uid);
+            if (user != null) {
+                out.append(" (").append(user).append(')');
+            }
+            out.append(" gid ").append(uid);
+            String groupName = groupNameForGid(group, uid);
+            if (groupName != null) {
+                out.append(" (").append(groupName).append(')');
+            }
+            List<Integer> groups = uid == AGENT_UID ? agentGroups() : List.of();
+            if (!groups.isEmpty()) {
+                out.append(" groups ");
+                for (int i = 0; i < groups.size(); i++) {
+                    if (i > 0) {
+                        out.append(',');
+                    }
+                    int gid = groups.get(i);
+                    out.append(gid);
+                    String name = groupNameForGid(group, gid);
+                    if (name != null) {
+                        out.append(" (").append(name).append(')');
+                    }
+                }
+            }
+        }
+        return out.toString();
+    }
+
+    static @Nullable String groupNameForGid(@Nullable String groupFile, int gid) {
+        if (groupFile == null) {
+            return null;
+        }
+        for (String line : groupFile.split("\\R")) {
+            if (line.isBlank() || line.startsWith("#")) {
+                continue;
+            }
+            String[] fields = line.split(":", -1);
+            if (fields.length >= 3 && fields[2].trim().equals(Integer.toString(gid))
+                    && !fields[0].isBlank()) {
+                return fields[0];
+            }
+        }
+        return null;
+    }
+
+    private static final java.util.concurrent.atomic.AtomicBoolean NO_SETPRIV_WARNED =
+            new java.util.concurrent.atomic.AtomicBoolean();
+
+    private static void warnNoSetprivOnce() {
+        if (NO_SETPRIV_WARNED.compareAndSet(false, true)) {
+            org.jackhuang.hmcl.util.logging.Logger.LOG.warning(
+                    "No util-linux setpriv is available (BusyBox's applet does not understand"
+                            + " --reuid/--groups and the bootstrap closure registered none): child"
+                            + " processes are NOT dropped to uid " + AGENT_UID
+                            + " and run with the panel's own uid instead — the uid split is"
+                            + " inactive; install util-linux or provision setpriv to restore it");
+        }
+    }
+
+    /// Whether child processes can actually be dropped to the agent uid on this
+    /// host: false outside a container (nobody to drop), or in a container when
+    /// the panel is not root, or when no usable `setpriv` exists.
+    public static boolean dropActive() {
+        return DROP_CHILDREN && setpriv() != null;
     }
 
     /// The supplementary groups an agent process should keep.
@@ -810,7 +1305,7 @@ public final class Privileges {
         }
     }
 
-    /// The `setpriv` to exec, resolved when the panel can see it.
+    /// The `setpriv` to exec, or `null` when this host has none that works.
     ///
     /// The system one is preferred: it is the version the image ships and was
     /// tested with. A minimal image has none, which is exactly what the bootstrap
@@ -826,25 +1321,39 @@ public final class Privileges {
     /// that, so the shadow is skipped and the closure's util-linux build — the
     /// one the panel verified and registered — takes over.
     ///
-    /// @return the program to exec
-    private static String setpriv() {
-        return Executables.resolve("setpriv")
+    /// When neither exists (a busybox-only container that never provisioned the
+    /// closure), the answer is `null`, **not** the bare name `setpriv`: that name
+    /// resolves to the busybox applet and would fail every launch with
+    /// `unrecognized option`. [wrap] handles the null by running the command
+    /// without the drop and warning once.
+    ///
+    /// @return the program to exec, or `null` when there is no usable one
+    private static @Nullable String setpriv() {
+        java.util.Optional<String> fromPath = Executables.resolve("setpriv")
                 .filter(Privileges::isRealSetpriv)
-                .map(Path::toString)
-                .orElseGet(() -> {
-                    Path bundled = bootstrapSetpriv;
-                    return bundled != null && Files.isExecutable(bundled)
-                            ? bundled.toString() : "setpriv";
-                });
+                .map(Path::toString);
+        if (fromPath.isPresent()) {
+            return fromPath.get();
+        }
+        Path bundled = bootstrapSetpriv;
+        if (bundled != null && Files.isExecutable(bundled) && isRealSetpriv(bundled)) {
+            return bundled.toString();
+        }
+        return null;
     }
+
+    private static final java.util.Map<String, Boolean> SETPRIV_KIND_CACHE =
+            new java.util.concurrent.ConcurrentHashMap<>();
 
     /// Whether a `setpriv` found by name is not a multicall-binary applet.
     ///
     /// Follows the symlink chain to the file actually executed; a busybox
-    /// multicall (any file whose name starts with `busybox`) is the shadow
-    /// this rejects. An unreadable path is kept: the caller asked for a
-    /// startable program and the exec will say what is wrong better than a
-    /// silent skip would.
+    /// multicall is rejected both when the target's name starts with `busybox`
+    /// and when it is a *hard link* copy named `setpriv` (BusyBox images ship
+    /// `/bin/setpriv` as a second link to `/bin/busybox`, which carries no
+    /// symlink to follow and does not understand `--reuid=1000`). An unreadable
+    /// path is kept: the caller asked for a startable program and the exec will
+    /// say what is wrong better than a silent skip would.
     ///
     /// @param executable the `PATH` hit
     /// @return whether it may be run as util-linux's `setpriv`
@@ -859,7 +1368,29 @@ public final class Privileges {
             }
         }
         Path name = target.getFileName();
-        return name == null || !name.toString().startsWith("busybox");
+        if (name != null && name.toString().startsWith("busybox")) {
+            return false;
+        }
+        try {
+            Path real = target.toRealPath();
+            String key = real + ":" + Files.size(real) + ":" + Files.getLastModifiedTime(real).toMillis();
+            return SETPRIV_KIND_CACHE.computeIfAbsent(key, ignored -> !containsBusyboxBanner(real));
+        } catch (IOException | RuntimeException e) {
+            return true;
+        }
+    }
+
+    private static boolean containsBusyboxBanner(Path file) {
+        try {
+            // The banner lives in .rodata, past 1 MB in BusyBox 1.36 (~1.09 MB
+            // in a 1.2 MB binary), so scanning only the first 256 KB misses it.
+            // The result is cached per path/size/mtime, so the whole read runs once.
+            byte[] bytes = Files.readAllBytes(file);
+            String text = new String(bytes, java.nio.charset.StandardCharsets.ISO_8859_1);
+            return text.contains("BusyBox v");
+        } catch (IOException | RuntimeException e) {
+            return false;
+        }
     }
 
     /// One line for the startup banner, or `null` when there is nothing to say.

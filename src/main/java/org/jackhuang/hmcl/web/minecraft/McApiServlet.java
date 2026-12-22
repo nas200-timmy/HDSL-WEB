@@ -994,9 +994,9 @@ public final class McApiServlet extends HttpServlet {
         boolean withCatalogue = !"0".equals(request.getParameter("catalog"));
         boolean anyVendor = false;
         String firstError = null;
-        for (McJavaRuntimes.Vendor vendor : withCatalogue
-                ? McJavaRuntimes.Vendor.values()
-                : new McJavaRuntimes.Vendor[0]) {
+        java.util.List<McJavaRuntimes.Vendor> selectable = withCatalogue
+                ? McJavaRuntimes.vendorsForHost() : java.util.List.of();
+        for (McJavaRuntimes.Vendor vendor : selectable) {
             JsonObject entry = new JsonObject();
             entry.addProperty("id", vendor.id());
             entry.addProperty("label", vendor.label());

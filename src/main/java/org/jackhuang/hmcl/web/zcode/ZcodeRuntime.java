@@ -138,6 +138,28 @@ public final class ZcodeRuntime {
         return process != null && process.isAlive();
     }
 
+    /// Immediately kills every ZCode web process tree without a drain window
+    /// (emergency stop). Running ZCode again stays possible.
+    public static int killAllForcibly() {
+        int killed = 0;
+        for (Map.Entry<String, Process> entry : List.copyOf(PROCESSES.entrySet())) {
+            Process process = entry.getValue();
+            STOPPING.add(entry.getKey());
+            try {
+                if (process != null && process.isAlive()) {
+                    org.jackhuang.hmcl.util.ProcessTree.terminate(process, 0);
+                    killed++;
+                }
+            } catch (RuntimeException e) {
+                LOG.warning("Emergency stop failed to kill ZCode instance " + entry.getKey(), e);
+            } finally {
+                PROCESSES.remove(entry.getKey(), process);
+                STATES.put(entry.getKey(), State.STOPPED);
+            }
+        }
+        return killed;
+    }
+
     /// The live ZCode instance roots as the panel's caller identification sees
     /// them ([org.jackhuang.hmcl.web.auth.PeerIdentity]).
     ///

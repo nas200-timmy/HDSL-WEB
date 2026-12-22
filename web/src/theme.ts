@@ -20,6 +20,12 @@ import {
 /// 默认种子：桌面版用的那一个，`恢复默认` 也回到它。
 export const DEFAULT_SEED = "#5C6BC0";
 
+/// 应急 Agent（/rescue）自己的种子色：不跟随整站种子，避免用户把整站设成
+/// 红/橙色时 Rescue 里的普通按钮、标签看起来像警告或危险操作。用与整站默认一致的
+/// 靛蓝 #5C6BC0（与 danger 红明显区分，且 primary 上的文字对比度正常——之前试过
+/// #2563EB，FIDELITY 生成的容器色会让按钮/标签里的文字发暗看不清）。
+export const RESCUE_SEED = "#5C6BC0";
+
 const SEED_KEY = "hdsl.theme.seed";
 const STORAGE_KEY = "hdsl.theme.mode";
 
@@ -185,6 +191,26 @@ function applySeed(): void {
 /** 启动时按存储的种子生成调色板（没存过就是默认 #5C6BC0） */
 export function initTheme(): void {
   applySeed();
+}
+
+/// 给 `.rescue-theme` 作用域生成一套独立的亮/暗 `--monet-*` 变量。
+/// 变量挂在带 `.rescue-theme` 的容器元素上，只影响应急 Agent 页面（工作台、
+/// 统一实例页等），不改变整站配色；暗色依赖 `html[data-theme="dark"]`。
+export function initRescueTheme(): void {
+  try {
+    const light = generatePalette(RESCUE_SEED, false);
+    const dark = generatePalette(RESCUE_SEED, true);
+    let style = document.getElementById("rescue-monet-runtime");
+    if (!style) {
+      style = document.createElement("style");
+      style.id = "rescue-monet-runtime";
+      document.head.appendChild(style);
+    }
+    style.textContent = `.rescue-theme {\n  ${declarations(light)}\n}\n`
+      + `[data-theme="dark"] .rescue-theme {\n  ${declarations(dark)}\n}\n`;
+  } catch {
+    // 生成失败时 Rescue 仍会沿用 :root 的站点调色板，不影响可用性。
+  }
 }
 
 /** 换种子色：立刻生效并持久化；不是 `#RRGGBB` 的输入按默认值处理 */

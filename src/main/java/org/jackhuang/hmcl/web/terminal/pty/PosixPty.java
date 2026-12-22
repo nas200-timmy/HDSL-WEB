@@ -117,15 +117,18 @@ final class PosixPty implements Pty {
     private static final int F_SETFD = 2;
     private static final int FD_CLOEXEC = 1;
 
-    /// `F_DUPFD_CLOEXEC`: the same descriptor with `FD_CLOEXEC` already set, in
-    /// one call. Its number is per-platform, like the other `fcntl` commands
-    /// here: Linux 1030, Darwin 67, FreeBSD 17 (`<sys/fcntl.h>`).
-    private static final int F_DUPFD_CLOEXEC = switch (OperatingSystem.CURRENT_OS) {
-        case LINUX -> 1030;
-        case FREEBSD -> 17;
-        // Darwin, and anything else that reaches this class through `Pty.spawn`.
-        default -> 67;
-    };
+    /// `F_DUPFD_CLOEXEC`: Linux 1030, Darwin 67, FreeBSD 17, OpenBSD 10
+    /// (`<sys/fcntl.h>` — OpenBSD must never fall into Darwin's 67).
+    private static final int F_DUPFD_CLOEXEC = dupFdCloexecCommand(OperatingSystem.CURRENT_OS);
+
+    static int dupFdCloexecCommand(OperatingSystem os) {
+        return switch (os) {
+            case LINUX -> 1030;
+            case FREEBSD -> 17;
+            case OPENBSD -> 10;
+            default -> 67;
+        };
+    }
 
     /// `TIOCSWINSZ`; the value is an ioctl request. Linux has its own number;
     /// the BSDs (macOS, FreeBSD) share `_IOW('t', 103, struct winsize)`.
@@ -189,9 +192,9 @@ final class PosixPty implements Pty {
         Memory winsize = winsize(size);
         int rc;
         try {
-            rc = LibUtil.INSTANCE.openpty(master, slave, null, null, winsize);
+            rc = openPty(master, slave, winsize);
         } catch (UnsatisfiedLinkError e) {
-            throw new PtyException("libutil does not provide openpty: " + e.getMessage());
+            throw new PtyException("openpty is unavailable in libc/libutil: " + e.getMessage());
         }
         if (rc != 0) {
             throw new PtyException("openpty", Native.getLastError());
@@ -778,8 +781,18 @@ final class PosixPty implements Pty {
         }
     }
 
-    /// `openpty` lives in libutil on glibc, macOS and FreeBSD (`/usr/lib/libutil.so`
-    /// is part of the base system there).
+    /// `openpty` lives in libutil on glibc, macOS and FreeBSD; on OpenBSD (and
+    /// minimal BSD setups without a separate libutil) it is exported directly by
+    /// libc. Resolve lazily with fallback so a missing `libutil.so` never kills
+    /// `LibUtil` class initialization with `ExceptionInInitializerError`.
+    private static int openPty(IntByReference master, IntByReference slave, Pointer winsize) {
+        try {
+            return LibUtil.INSTANCE.openpty(master, slave, null, null, winsize);
+        } catch (UnsatisfiedLinkError | ExceptionInInitializerError e) {
+            return LibC.INSTANCE.openpty(master, slave, null, null, winsize);
+        }
+    }
+
     private interface LibUtil extends Library {
         LibUtil INSTANCE = Native.load("util", LibUtil.class);
 
@@ -788,6 +801,8 @@ final class PosixPty implements Pty {
 
     private interface LibC extends Library {
         LibC INSTANCE = Native.load("c", LibC.class);
+
+        int openpty(IntByReference amaster, IntByReference aslave, Pointer name, Pointer termp, Pointer winp);
 
         int posix_spawn_file_actions_init(Pointer fileActions);
 

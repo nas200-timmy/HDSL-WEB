@@ -84,16 +84,18 @@ public final class PresetVideoProvider implements MediaProvider {
 
     @Override
     public List<ModelSpec> models() {
-        // MiniMax 视频只在用户显式配置了 `minimax` 的视频 key 后才列出：
-        // 面板继承的 Go / 入门 Token Plan 没有视频权益（提交返回 2068），
-        // 默认列出来只会让用户选中后留一条失败任务。图片走独立的
-        // minimax-image 供应商，不受这里影响。
+        // MiniMax 视频只在配置了 `minimax` 的视频 key 后才列出：
+        // 纯 API（payg）账户由面板启动时继承；Go / 入门 Coding Plan 没有视频
+        // 权益（提交返回 2068），既不继承也不默认列出，避免用户选中后留一条
+        // 失败任务。需要时可在 Studio 设置 → 媒体供应商里单独填 key。
+        // 图片走独立的 minimax-image 供应商，不受这里影响。
         if (style == Style.MINIMAX && !configured()) {
             return List.of();
         }
         List<ModelSpec> out = new ArrayList<>();
+        JsonObject schema = style == Style.MINIMAX ? minimaxVideoSchema() : videoSchema();
         for (String id : style.videoModels) {
-            out.add(new ModelSpec(id, "1.0", videoSchema(), new JsonObject(),
+            out.add(new ModelSpec(id, "1.0", schema, new JsonObject(),
                     new ModelSpec.Pricing(60, "second"), true, false, null));
         }
         if (style == Style.RUNWAY) {
@@ -109,6 +111,18 @@ public final class PresetVideoProvider implements MediaProvider {
                   "prompt":{"type":"string","title":"提示词"},
                   "aspect_ratio":{"type":"string","title":"画幅","default":"16:9"},
                   "duration":{"type":"integer","title":"时长（秒）","default":5}
+                }}
+                """).getAsJsonObject();
+    }
+
+    /// Hailuo 2.3 / 02 只接受 6 或 10 秒；默认 5 秒会被供应商直接拒绝。
+    private static JsonObject minimaxVideoSchema() {
+        return JsonParser.parseString("""
+                {"type":"object","properties":{
+                  "prompt":{"type":"string","title":"提示词"},
+                  "aspect_ratio":{"type":"string","title":"画幅","default":"16:9"},
+                  "duration":{"type":"integer","title":"时长（秒）","default":6,
+                    "enum":[6,10]}
                 }}
                 """).getAsJsonObject();
     }
@@ -146,7 +160,12 @@ public final class PresetVideoProvider implements MediaProvider {
                 ? style.base : resolved.baseUrl().replaceAll("/+$", "");
 
         String prompt = r.params().has("prompt") ? r.params().get("prompt").getAsString() : "";
-        int duration = r.params().has("duration") ? r.params().get("duration").getAsInt() : 5;
+        int duration = r.params().has("duration")
+                ? r.params().get("duration").getAsInt()
+                : (style == Style.MINIMAX ? 6 : 5);
+        if (style == Style.MINIMAX && duration != 6 && duration != 10) {
+            duration = 6;
+        }
         String ratio = r.params().has("aspect_ratio")
                 ? r.params().get("aspect_ratio").getAsString() : "16:9";
 
@@ -206,12 +225,10 @@ public final class PresetVideoProvider implements MediaProvider {
                 body.add("options", options);
             }
             case MINIMAX -> {
-                // TODO(视频套餐): Go / 入门 Token Plan 没有视频权益，提交会返回
+                // Go / 入门 Coding Plan 没有视频权益，提交会返回
                 //   base_resp.status_code=2068（已归一成 plan_unsupported）。
-                // TODO(过时参数): Hailuo-02 只接受 6/10 秒，当前 duration 默认 5
-                //   秒会被拒；H3 系列视频走 `/v2` 新端点，旧的
-                //   `/v1/video_generation` 只覆盖 Hailuo-02 / T2V-01。
-                //   等确认账号有视频权益后再按 model 分路径、分时长白名单。
+                // Hailuo 2.3 / 02 只接受 6/10 秒，schema 与这里都会把其它值
+                //   收敛到 6；H3 系列视频走 `/v2`，不在这个预设列表里。
                 body.addProperty("model", r.model());
                 path = "/v1/video_generation";
                 body.addProperty("prompt", prompt);

@@ -144,15 +144,20 @@ public final class ZcodeBuilder {
     /// @return the state the build just entered
     /// @throws ZcodeException when the version is not a plausible ref name or a
     /// build is already running
+    static boolean electronPlatformSupported(org.jackhuang.hmcl.util.platform.OperatingSystem os) {
+        return os != org.jackhuang.hmcl.util.platform.OperatingSystem.FREEBSD
+                && os != org.jackhuang.hmcl.util.platform.OperatingSystem.OPENBSD;
+    }
+
     public static Status start(Settings settings, String version) throws ZcodeException {
         // The monorepo's `packages/desktop` postinstall downloads an Electron
         // runtime, and Electron publishes no FreeBSD build — the install step of
         // the build ends there. Refusing up front is better than a ten-minute
         // build that dies in a postinstall script.
-        if (org.jackhuang.hmcl.util.platform.OperatingSystem.CURRENT_OS
-                == org.jackhuang.hmcl.util.platform.OperatingSystem.FREEBSD) {
-            throw new ZcodeException("ZCode 构建会安装 Electron 桌面依赖，Electron 没有 FreeBSD 构建；"
-                    + "这个实验性品类在 FreeBSD 上暂不支持");
+        if (!electronPlatformSupported(org.jackhuang.hmcl.util.platform.OperatingSystem.CURRENT_OS)) {
+            String osName = org.jackhuang.hmcl.util.platform.OperatingSystem.CURRENT_OS.getCheckedName();
+            throw new ZcodeException("ZCode 构建会安装 Electron 桌面依赖，Electron 没有 " + osName
+                    + " 构建；这个实验性品类在 " + osName + " 上暂不支持");
         }
         String ref = version == null ? "" : version.trim();
         if (ref.isEmpty() || ref.length() > 64 || !ref.matches("[A-Za-z0-9._/-]+")) {
@@ -962,6 +967,7 @@ public final class ZcodeBuilder {
             // node-gyp receive this build's interpreter rather than the host's.
             applyPython(pnpmBuilder.environment(), settings);
             org.jackhuang.hmcl.dsh.BootstrapEnvironment.apply(pnpmBuilder);
+            org.jackhuang.hmcl.util.platform.Privileges.prepareRootInstallerEnvironment(pnpmBuilder.environment());
             Process process = pnpmBuilder.start();
             try (var reader = new java.io.BufferedReader(
                     new java.io.InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
@@ -1083,6 +1089,7 @@ public final class ZcodeBuilder {
         if (electronMirror != null) {
             builder.environment().put("ELECTRON_MIRROR", electronMirror);
         }
+        org.jackhuang.hmcl.util.platform.Privileges.prepareRootInstallerEnvironment(builder.environment());
         step.log("$ " + String.join(" ", command));
         Process process;
         try {

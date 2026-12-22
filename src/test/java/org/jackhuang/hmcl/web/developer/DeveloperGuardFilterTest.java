@@ -114,4 +114,82 @@ class DeveloperGuardFilterTest {
         // Static assets are not under /api and not under /i: the panel still loads.
         assertFalse(DeveloperGuardFilter.blockedByEmergency("/", "GET"));
     }
+
+    @Test
+    void piNativeSurfaceIsGatedLikeInstanceProxy() {
+        assertFalse(DeveloperGuardFilter.gated(DeveloperGuardScope.OFF, "/pi/abc", "GET"));
+        assertFalse(DeveloperGuardFilter.gated(DeveloperGuardScope.OFF, "/api/pi-native/abc/command", "POST"));
+        assertFalse(DeveloperGuardFilter.gated(DeveloperGuardScope.PROXY, "/plugins", "GET"));
+
+        for (DeveloperGuardScope scope : new DeveloperGuardScope[]{
+                DeveloperGuardScope.PROXY, DeveloperGuardScope.INSTANCE, DeveloperGuardScope.ALL}) {
+            assertTrue(DeveloperGuardFilter.gated(scope, "/pi/abc", "GET"), scope.name());
+            assertTrue(DeveloperGuardFilter.gated(scope, "/api/pi-native/abc/bootstrap", "GET"), scope.name());
+            assertTrue(DeveloperGuardFilter.gated(scope, "/api/pi-native/abc/command", "POST"), scope.name());
+            assertTrue(DeveloperGuardFilter.gated(scope, "/api/pi-native/abc/workspace", "POST"), scope.name());
+            assertTrue(DeveloperGuardFilter.gated(scope, "/api/pi-native/abc/auth", "DELETE"), scope.name());
+        }
+
+        assertTrue(DeveloperGuardFilter.blockedByEmergency("/pi/abc", "GET"));
+        assertTrue(DeveloperGuardFilter.blockedByEmergency("/api/pi-native/abc/command", "POST"));
+        assertFalse(DeveloperGuardFilter.blockedByEmergency("/api/pi-native/abc/info", "GET"));
+
+        assertTrue(AgentScopes.forbidden("GET", "/api/pi-native/abc/bootstrap"));
+        assertTrue(AgentScopes.forbidden("POST", "/api/pi-native/abc/command"));
+        assertTrue(AgentScopes.forbidden("DELETE", "/api/pi-native/abc/auth"));
+    }
+
+    @Test
+    void rescueAgentIsPolicedAtEveryGuardScope() {
+        // OFF changes nothing.
+        assertFalse(DeveloperGuardFilter.gated(DeveloperGuardScope.OFF, "/rescue", "GET"));
+        assertFalse(DeveloperGuardFilter.gated(DeveloperGuardScope.OFF, "/rescue/chat", "GET"));
+        assertFalse(DeveloperGuardFilter.gated(DeveloperGuardScope.OFF, "/api/rescue/start", "POST"));
+
+        // Even the basic PROXY scope must gate the rescue page AND its whole API:
+        // otherwise the page could be bypassed by calling /api/rescue directly.
+        assertTrue(DeveloperGuardFilter.gated(DeveloperGuardScope.PROXY, "/rescue", "GET"));
+        assertTrue(DeveloperGuardFilter.gated(DeveloperGuardScope.PROXY, "/rescue/chat", "GET"));
+        assertTrue(DeveloperGuardFilter.gated(DeveloperGuardScope.PROXY, "/api/rescue/status", "GET"));
+        assertTrue(DeveloperGuardFilter.gated(DeveloperGuardScope.PROXY, "/api/rescue/bootstrap", "GET"));
+        assertTrue(DeveloperGuardFilter.gated(DeveloperGuardScope.PROXY, "/api/rescue/start", "POST"));
+        assertTrue(DeveloperGuardFilter.gated(DeveloperGuardScope.PROXY, "/api/rescue/sessions/abc/stream", "GET"));
+
+        // INSTANCE gates every rescue route too.
+        assertTrue(DeveloperGuardFilter.gated(DeveloperGuardScope.INSTANCE, "/rescue", "GET"));
+        assertTrue(DeveloperGuardFilter.gated(DeveloperGuardScope.INSTANCE, "/rescue/chat", "GET"));
+        assertTrue(DeveloperGuardFilter.gated(DeveloperGuardScope.INSTANCE, "/api/rescue/start", "POST"));
+        assertTrue(DeveloperGuardFilter.gated(DeveloperGuardScope.INSTANCE, "/api/rescue/stop", "POST"));
+        assertTrue(DeveloperGuardFilter.gated(DeveloperGuardScope.INSTANCE, "/api/rescue/policy", "PUT"));
+        assertTrue(DeveloperGuardFilter.gated(DeveloperGuardScope.INSTANCE, "/api/rescue/sessions/abc/messages", "POST"));
+        assertTrue(DeveloperGuardFilter.gated(DeveloperGuardScope.INSTANCE, "/api/rescue/sessions/abc/approval", "POST"));
+        assertTrue(DeveloperGuardFilter.gated(DeveloperGuardScope.INSTANCE, "/api/rescue/checkpoints/restore", "POST"));
+        assertTrue(DeveloperGuardFilter.gated(DeveloperGuardScope.INSTANCE, "/api/rescue/status", "GET"));
+
+        // ALL gates rescue reads too.
+        assertTrue(DeveloperGuardFilter.gated(DeveloperGuardScope.ALL, "/api/rescue/status", "GET"));
+        assertTrue(DeveloperGuardFilter.gated(DeveloperGuardScope.ALL, "/api/rescue/sessions/abc/stream", "GET"));
+    }
+
+    @Test
+    void emergencyStopFreezesTheRescueAgent() {
+        assertTrue(DeveloperGuardFilter.blockedByEmergency("/rescue", "GET"));
+        assertTrue(DeveloperGuardFilter.blockedByEmergency("/rescue/chat", "GET"));
+        assertTrue(DeveloperGuardFilter.blockedByEmergency("/api/rescue/start", "POST"));
+        assertTrue(DeveloperGuardFilter.blockedByEmergency("/api/rescue/sessions/abc/messages", "POST"));
+        assertFalse(DeveloperGuardFilter.blockedByEmergency("/api/rescue/status", "GET"));
+    }
+
+    @Test
+    void externalAgentTokensAreClosedToTheRescueAgent() {
+        // Even a fully-scoped external agent token can never drive the rescue
+        // agent or flip its developer-mode switch.
+        assertTrue(AgentScopes.forbidden("GET", "/api/rescue/status"));
+        assertTrue(AgentScopes.forbidden("GET", "/api/rescue/bootstrap"));
+        assertTrue(AgentScopes.forbidden("GET", "/api/rescue/sessions/abc"));
+        assertTrue(AgentScopes.forbidden("POST", "/api/rescue/start"));
+        assertTrue(AgentScopes.forbidden("PUT", "/api/rescue/policy"));
+        assertTrue(AgentScopes.forbidden("POST", "/api/rescue/sessions/abc/messages"));
+        assertTrue(AgentScopes.forbidden("POST", "/api/rescue/"));
+    }
 }

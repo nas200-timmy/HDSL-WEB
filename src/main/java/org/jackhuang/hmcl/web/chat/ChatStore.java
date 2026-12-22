@@ -52,7 +52,7 @@ import java.util.UUID;
 @NotNullByDefault
 public final class ChatStore implements AutoCloseable {
 
-    private static final int SCHEMA_VERSION = 5;
+    private static final int SCHEMA_VERSION = 7;
     private static final String DEFAULT_ASSISTANT_ID = "default";
 
     private final Path root;
@@ -238,6 +238,26 @@ public final class ChatStore implements AutoCloseable {
                 // 会话配置快照：助手提示词在首个消息时冻结，之后改助手不再追溯
                 // 影响老会话；NULL = 升级前的会话，按助手现值回退。
                 statement.execute("ALTER TABLE chat_session ADD COLUMN system_prompt TEXT");
+            }
+            if (version < 6) {
+                // 思考探测/统一档位声明：实测得出的方言与档位（ReasoningMode JSON）。
+                // NULL = 还没探测过，按模型名与目录推断。
+                statement.execute("ALTER TABLE chat_model_capability ADD COLUMN reasoning_mode_json TEXT");
+            }
+            if (version < 7) {
+                // 思考运行时健康：要求了思考（档位非 off）却连续收到 0 字思考时记下来，
+                // 模型管理里标红提示重测。探测之外的第二道防线（探测可能过期）。
+                statement.execute("""
+                        CREATE TABLE chat_reasoning_health (
+                          account_name TEXT NOT NULL,
+                          model TEXT NOT NULL,
+                          level TEXT NOT NULL DEFAULT '',
+                          misses INTEGER NOT NULL DEFAULT 0,
+                          samples INTEGER NOT NULL DEFAULT 0,
+                          last_missed_at INTEGER,
+                          updated_at INTEGER NOT NULL,
+                          PRIMARY KEY (account_name, model)
+                        )""");
             }
             statement.execute("PRAGMA user_version=" + SCHEMA_VERSION);
             connection.commit();
@@ -1568,7 +1588,16 @@ public final class ChatStore implements AutoCloseable {
 
     public record Capability(
             String accountName, String model, boolean vision, boolean files, boolean reasoning,
-            boolean tools, int maxContext, int maxOutput, String source, long updatedAt) {
+            boolean tools, int maxContext, int maxOutput, String source, long updatedAt,
+            @Nullable String reasoningModeJson) {
+
+        /// 兼容旧调用：没有思考声明。
+        public Capability(String accountName, String model, boolean vision, boolean files,
+                          boolean reasoning, boolean tools, int maxContext, int maxOutput,
+                          String source, long updatedAt) {
+            this(accountName, model, vision, files, reasoning, tools, maxContext, maxOutput,
+                    source, updatedAt, null);
+        }
     }
 
     public synchronized @Nullable Capability capability(String accountName, String model)
@@ -1584,7 +1613,8 @@ public final class ChatStore implements AutoCloseable {
                 return new Capability(accountName, model, rs.getInt("vision") != 0,
                         rs.getInt("files") != 0, rs.getInt("reasoning") != 0,
                         rs.getInt("tools") != 0, rs.getInt("max_context"),
-                        rs.getInt("max_output"), rs.getString("source"), rs.getLong("updated_at"));
+                        rs.getInt("max_output"), rs.getString("source"), rs.getLong("updated_at"),
+                        rs.getString("reasoning_mode_json"));
             }
         }
     }
@@ -1592,12 +1622,15 @@ public final class ChatStore implements AutoCloseable {
     public synchronized void saveCapability(Capability capability) throws SQLException {
         try (PreparedStatement statement = connection.prepareStatement("""
                 INSERT INTO chat_model_capability
-                  (account_name, model, vision, files, reasoning, tools, max_context, max_output, source, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                  (account_name, model, vision, files, reasoning, tools, max_context, max_output,
+                   source, updated_at, reasoning_mode_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(account_name, model) DO UPDATE SET
                   vision=excluded.vision, files=excluded.files, reasoning=excluded.reasoning,
                   tools=excluded.tools, max_context=excluded.max_context,
-                  max_output=excluded.max_output, source=excluded.source, updated_at=excluded.updated_at""")) {
+                  max_output=excluded.max_output, source=excluded.source,
+                  updated_at=excluded.updated_at,
+                  reasoning_mode_json=excluded.reasoning_mode_json""")) {
             statement.setString(1, capability.accountName());
             statement.setString(2, capability.model());
             statement.setInt(3, capability.vision() ? 1 : 0);
@@ -1608,6 +1641,11 @@ public final class ChatStore implements AutoCloseable {
             statement.setInt(8, capability.maxOutput());
             statement.setString(9, capability.source());
             statement.setLong(10, capability.updatedAt());
+            if (capability.reasoningModeJson() == null) {
+                statement.setNull(11, java.sql.Types.VARCHAR);
+            } else {
+                statement.setString(11, capability.reasoningModeJson());
+            }
             statement.executeUpdate();
         }
     }
@@ -1632,11 +1670,109 @@ public final class ChatStore implements AutoCloseable {
                             rs.getInt("vision") != 0, rs.getInt("files") != 0,
                             rs.getInt("reasoning") != 0, rs.getInt("tools") != 0,
                             rs.getInt("max_context"), rs.getInt("max_output"),
-                            rs.getString("source"), rs.getLong("updated_at")));
+                            rs.getString("source"), rs.getLong("updated_at"),
+                            rs.getString("reasoning_mode_json")));
                 }
             }
         }
         return result;
+    }
+
+    // --------------------------------------------------- reasoning health --
+
+    /// 某个 (账户, 模型) 的思考运行时健康快照。`misses` 是「要求了思考却收到 0 字」
+    /// 的累计次数，`samples` 是要求思考的轮次总数；`stale` 由上层按 misses 阈值判断。
+    /// 连续 2 次「要求了思考却 0 字」即视为声明失效，模型管理里标红提示重测。
+    public static final int REASONING_STALE_THRESHOLD = 2;
+
+    public record ReasoningHealth(
+            String accountName, String model, String level, int misses, int samples,
+            @Nullable Long lastMissedAt, long updatedAt) {
+
+        /// 连续 miss 达到阈值：探测声明可能已过期（端点改了行为），应重新探测。
+        public boolean stale() {
+            return misses >= REASONING_STALE_THRESHOLD;
+        }
+    }
+
+    public synchronized @Nullable ReasoningHealth reasoningHealth(String accountName, String model)
+            throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(
+                "SELECT * FROM chat_reasoning_health WHERE account_name=? AND model=?")) {
+            statement.setString(1, accountName);
+            statement.setString(2, model);
+            try (ResultSet rs = statement.executeQuery()) {
+                if (!rs.next()) {
+                    return null;
+                }
+                return readHealth(rs, accountName, model);
+            }
+        }
+    }
+
+    public synchronized List<ReasoningHealth> reasoningHealths(String accountName) throws SQLException {
+        List<ReasoningHealth> result = new ArrayList<>();
+        try (PreparedStatement statement = connection.prepareStatement(
+                "SELECT * FROM chat_reasoning_health WHERE account_name=? ORDER BY model")) {
+            statement.setString(1, accountName);
+            try (ResultSet rs = statement.executeQuery()) {
+                while (rs.next()) {
+                    result.add(readHealth(rs, accountName, rs.getString("model")));
+                }
+            }
+        }
+        return result;
+    }
+
+    private static ReasoningHealth readHealth(ResultSet rs, String accountName, String model)
+            throws SQLException {
+        long missed = rs.getLong("last_missed_at");
+        Long lastMissed = rs.wasNull() ? null : missed;
+        return new ReasoningHealth(accountName, model, rs.getString("level"),
+                rs.getInt("misses"), rs.getInt("samples"), lastMissed, rs.getLong("updated_at"));
+    }
+
+    /// 记一次「要求了思考」的回合观测。`thought` 为真时只累加 samples 并把
+    /// 连续 misses 归零；为假时累加连续 misses 并更新时间戳。
+    /// 同一 (账户, 模型) 一行，UPSERT。
+    public synchronized void recordReasoningSample(String accountName, String model,
+                                                   String level, boolean thought)
+            throws SQLException {
+        long now = System.currentTimeMillis();
+        try (PreparedStatement statement = connection.prepareStatement("""
+                INSERT INTO chat_reasoning_health
+                  (account_name, model, level, misses, samples, last_missed_at, updated_at)
+                VALUES (?, ?, ?, ?, 1, ?, ?)
+                ON CONFLICT(account_name, model) DO UPDATE SET
+                  level=excluded.level,
+                  misses=CASE WHEN ? = 1 THEN 0 ELSE misses + 1 END,
+                  samples=samples + 1,
+                  last_missed_at=CASE WHEN ? = 1 THEN last_missed_at ELSE excluded.last_missed_at END,
+                  updated_at=excluded.updated_at""")) {
+            statement.setString(1, accountName);
+            statement.setString(2, model);
+            statement.setString(3, level == null ? "" : level);
+            statement.setInt(4, thought ? 0 : 1);
+            if (thought) {
+                statement.setNull(5, java.sql.Types.INTEGER);
+            } else {
+                statement.setLong(5, now);
+            }
+            statement.setLong(6, now);
+            statement.setInt(7, thought ? 1 : 0);
+            statement.setInt(8, thought ? 1 : 0);
+            statement.executeUpdate();
+        }
+    }
+
+    /// 清掉某个模型的健康记录（重新探测成功、手动恢复默认、或用户点「知道了」时）。
+    public synchronized void clearReasoningHealth(String accountName, String model) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(
+                "DELETE FROM chat_reasoning_health WHERE account_name=? AND model=?")) {
+            statement.setString(1, accountName);
+            statement.setString(2, model);
+            statement.executeUpdate();
+        }
     }
 
     // ------------------------------------------------------------ settings --

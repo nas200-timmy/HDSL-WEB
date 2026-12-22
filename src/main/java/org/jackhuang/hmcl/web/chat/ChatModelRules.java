@@ -229,11 +229,23 @@ final class ChatModelRules {
             if (isMagnitude(tokens, i)) {
                 continue;
             }
-            if (sequence.get(index).contains(tokens.get(i))) {
+            if (alternativeMatches(sequence.get(index), tokens.get(i))) {
                 index++;
                 if (index == sequence.size()) {
                     return true;
                 }
+            }
+        }
+        return false;
+    }
+
+    /// 一个序列词元可以是 `a|b` 这样的**精确备选**，不是子串：曾经按
+    /// `sequence.contains(token)` 判断，模型 id 里任何单个字母（比如 `-9b`
+    /// 剩下的 `b`）都会命中 `doubao`，把未知模型的窗口错判成 256K。
+    private static boolean alternativeMatches(String alternative, String token) {
+        for (String option : alternative.split("\\|")) {
+            if (option.equals(token)) {
+                return true;
             }
         }
         return false;
@@ -311,28 +323,39 @@ final class ChatModelRules {
             def().tokens("qwq").reasoning().ctx(128_000).out(32_768).build(),
             def().tokens("qwen").ctx(128_000).out(8_192).build(),
 
-            // 智谱 GLM
+            // 智谱 GLM：4.5 系 128K，4.6 起 200K，5.2 起 1M（models.dev 官方条目）。
             def().tokens("glm", "4", "5", "v|vl").vision().reasoning().ctx(128_000).out(16_384).build(),
-            def().tokens("glm", "4", "6", "v|vl").vision().reasoning().ctx(128_000).out(16_384).build(),
+            def().tokens("glm", "4", "6", "v|vl").vision().reasoning().ctx(200_000).out(16_384).build(),
+            def().tokens("glm", "4", "7", "v|vl").vision().reasoning().ctx(200_000).out(16_384).build(),
+            def().tokens("glm", "5", "v|vl").vision().reasoning().ctx(200_000).out(128_000).build(),
             def().tokens("glm", "4", "v").vision().reasoning().ctx(128_000).out(16_384).build(),
-            def().tokens("glm", "5", "3", "flash").vision().reasoning().ctx(128_000).out(16_384).build(),
-            def().tokens("glm", "5").reasoning().ctx(128_000).out(16_384).build(),
+            def().tokens("glm", "5", "3", "flash").vision().reasoning().ctx(1_000_000).out(131_072).build(),
+            def().tokens("glm", "5", "2|3|4").reasoning().ctx(1_000_000).out(131_072).build(),
+            def().tokens("glm", "5", "1").reasoning().ctx(200_000).out(65_536).build(),
+            def().tokens("glm", "5").reasoning().ctx(204_800).out(131_072).build(),
             def().tokens("glm", "4", "5").reasoning().ctx(128_000).out(16_384).build(),
-            def().tokens("glm", "4", "6").reasoning().ctx(128_000).out(16_384).build(),
-            def().tokens("glm", "4", "7").reasoning().ctx(128_000).out(16_384).build(),
+            def().tokens("glm", "4", "6").reasoning().ctx(200_000).out(16_384).build(),
+            def().tokens("glm", "4", "7").reasoning().ctx(200_000).out(16_384).build(),
             def().tokens("glm").ctx(128_000).out(8_192).build(),
 
-            // Kimi / Moonshot
-            def().tokens("kimi", "k", "3").vision().reasoning().ctx(256_000).out(32_768).build(),
+            // Kimi / Moonshot：k2 系 256K，k2.8 / k3 起 1M。
+            // K3.2 Flash（今天发布，1M 上下文、原生视觉）：带前缀与 kimi-coding 裸 id 都要有，
+            // 否则裸 `k3.2-flash` 会掉到 unknown（32K/4K、无视觉无思考）。
+            def().tokens("kimi", "k", "3", "2", "flash").vision().reasoning().ctx(1_000_000).out(131_072).build(),
+            def().tokens("k", "3", "2", "flash").vision().reasoning().ctx(1_000_000).out(131_072).build(),
+            def().tokens("kimi", "k", "3").vision().reasoning().ctx(1_000_000).out(131_072).build(),
+            def().tokens("kimi", "k", "2", "8").vision().reasoning().ctx(1_000_000).out(131_072).build(),
             def().tokens("kimi", "k", "2", "5").vision().reasoning().ctx(256_000).out(16_384).build(),
             def().tokens("kimi", "k", "2", "6").vision().reasoning().ctx(256_000).out(16_384).build(),
+            def().tokens("kimi", "k", "2", "7").vision().reasoning().ctx(256_000).out(16_384).build(),
             def().tokens("kimi", "k", "2").reasoning().ctx(256_000).out(16_384).build(),
             def().tokens("kimi|moonshot").ctx(256_000).out(16_384).build(),
-            def().exact("k3").vision().reasoning().ctx(256_000).out(32_768).build(),
+            def().exact("k3").vision().reasoning().ctx(1_000_000).out(131_072).build(),
+            def().tokens("k", "3", "2").notTokens("flash").vision().reasoning().ctx(1_000_000).out(131_072).build(),
 
-            // 字节豆包
-            def().tokens("doubao", "2", "1").vision().reasoning().ctx(256_000).out(32_768).build(),
-            def().tokens("doubao", "2", "0").vision().reasoning().ctx(256_000).out(16_384).build(),
+            // 字节豆包：2.x 系 256K、输出上限 128K（models.dev 官方条目）。
+            def().tokens("doubao", "2", "1").vision().reasoning().ctx(256_000).out(131_072).build(),
+            def().tokens("doubao", "2", "0").vision().reasoning().ctx(256_000).out(131_072).build(),
             def().tokens("doubao", "1", "8").vision().reasoning().ctx(256_000).out(16_384).build(),
             def().tokens("doubao", "1", "6").vision().reasoning().ctx(256_000).out(16_384).build(),
             def().tokens("doubao").ctx(256_000).out(8_192).build(),
@@ -341,22 +364,37 @@ final class ChatModelRules {
             def().tokens("grok", "4").vision().reasoning().ctx(256_000).out(32_768).build(),
             def().tokens("grok").ctx(131_072).out(16_384).build(),
 
-            // MiniMax
-            def().tokens("minimax", "m", "3").vision().reasoning().ctx(204_000).out(32_768).build(),
-            def().tokens("minimax", "m", "2").reasoning().ctx(204_000).out(16_384).build(),
-            def().tokens("minimax").reasoning().ctx(204_000).out(16_384).build(),
+            // MiniMax：M2 系 200K（官方 196,608，向上取整到 204,800），M3 起 1M。
+            // models.dev 的投票条目把 M3 压到 131K/262K，不可信；以官方规格为准。
+            def().tokens("minimax", "m", "4").vision().reasoning().ctx(1_000_000).out(131_072).build(),
+            def().tokens("minimax", "m", "3").vision().reasoning().ctx(1_000_000).out(131_072).build(),
+            def().tokens("minimax", "m", "2", "7").reasoning().ctx(204_800).out(131_072).build(),
+            def().tokens("minimax", "m", "2", "5").reasoning().ctx(204_800).out(131_072).build(),
+            def().tokens("minimax", "m", "2", "1").reasoning().ctx(204_800).out(131_072).build(),
+            def().tokens("minimax", "m", "2").reasoning().ctx(204_800).out(131_072).build(),
+            def().tokens("minimax", "m", "1").reasoning().ctx(1_000_000).out(80_000).build(),
+            def().tokens("minimax", "text").reasoning().ctx(1_000_000).out(131_072).build(),
+            def().tokens("minimax").reasoning().ctx(204_800).out(16_384).build(),
 
             // 阶跃 / 商汤 / 小米 / 腾讯混元 / 美团 / 其它
-            def().tokens("step", "5").vision().reasoning().ctx(128_000).out(32_768).build(),
-            def().tokens("step", "3", "7", "flash").vision().reasoning().ctx(128_000).out(16_384).build(),
-            def().tokens("step", "3").vision().reasoning().ctx(128_000).out(16_384).build(),
+            def().tokens("step", "5").vision().reasoning().ctx(1_000_000).out(32_768).build(),
+            def().tokens("step", "3", "7", "flash").vision().reasoning().ctx(262_144).out(16_384).build(),
+            def().tokens("step", "3", "7").vision().reasoning().ctx(262_144).out(16_384).build(),
+            def().tokens("step", "3", "5").vision().reasoning().ctx(262_144).out(16_384).build(),
+            def().tokens("step", "3").vision().reasoning().ctx(262_144).out(16_384).build(),
             def().tokens("intern", "s", "1").vision().reasoning().ctx(128_000).out(16_384).build(),
             def().tokens("internvl").vision().ctx(128_000).out(8_192).build(),
-            def().tokens("mimo", "v", "2", "5", "pro").reasoning().ctx(128_000).out(16_384).build(),
-            def().tokens("mimo", "v", "2|3").vision().reasoning().ctx(128_000).out(16_384).build(),
-            def().tokens("hy|hunyuan", "3|4").reasoning().ctx(128_000).out(16_384).build(),
-            def().tokens("longcat", "2", "0").reasoning().ctx(128_000).out(16_384).build(),
-            def().tokens("muse", "spark|glimmer").vision().reasoning().ctx(128_000).out(16_384).build(),
+            // 小米 MiMo：v2.5-pro 起 256K，v2.6 系 1M（models.dev 官方条目 1,048,576，
+            // 个别 free/中转条目投到 200K 不可信）；v2-pro 1M、v2-flash 256K。
+            def().tokens("mimo", "v", "2", "6").vision().reasoning().ctx(1_000_000).out(131_072).build(),
+            def().tokens("mimo", "v", "2", "5", "pro").vision().reasoning().ctx(262_144).out(131_072).build(),
+            def().tokens("mimo", "v", "2", "5").vision().reasoning().ctx(1_000_000).out(131_072).build(),
+            def().tokens("mimo", "v", "2", "pro").reasoning().ctx(1_000_000).out(65_536).build(),
+            def().tokens("mimo", "v", "2", "flash").reasoning().ctx(262_144).out(65_536).build(),
+            def().tokens("mimo", "v", "2|3").vision().reasoning().ctx(262_144).out(32_768).build(),
+            def().tokens("hy|hunyuan", "3|4").reasoning().ctx(256_000).out(16_384).build(),
+            def().tokens("longcat", "2", "0").reasoning().ctx(1_000_000).out(32_768).build(),
+            def().tokens("muse", "spark|glimmer").vision().reasoning().ctx(1_000_000).out(131_072).build(),
 
             // 开源视觉/文本模型
             def().tokens("llava").vision().ctx(32_768).out(4_096).build(),

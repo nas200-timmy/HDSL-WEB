@@ -53,6 +53,8 @@ class ChatContractTest {
         assertEquals(AgentScopes.CHAT_WRITE, AgentScopes.required("POST", "/api/chat/turns/a/cancel"));
         assertEquals(AgentScopes.CHAT_SEARCH, AgentScopes.required("GET", "/api/chat/search/status"));
         assertEquals(AgentScopes.CHAT_SEARCH, AgentScopes.required("POST", "/api/chat/search/test"));
+        assertEquals(AgentScopes.CHAT_PROBE, AgentScopes.required("POST", "/api/chat/accounts/moonshotai-cn/reasoning-test"));
+        assertEquals(null, AgentScopes.required("GET", "/api/chat/accounts/moonshotai-cn/reasoning-test"));
 
         assertNull(AgentScopes.required("GET", "/api/chat"));
         assertNull(AgentScopes.required("GET", "/api/chat/settings"));
@@ -169,6 +171,79 @@ class ChatContractTest {
         assertEquals(true, ChatCapabilities.knownModel("qwen2.5-vl-72b").vision());
     }
 
+    /// 国内模型的窗口/输出以官方规格为准，压过 models.dev 的投票条目
+    /// （MiMo v2.6 被 free/中转条目投到 200K、MiniMax M3 被投到 131K 都不可信）。
+    @Test
+    void domesticModelWindowsFollowVendorSpecs() {
+        // 小米 MiMo
+        assertEquals(1_000_000, ChatCapabilities.knownModel("mimo-v2.6-pro").maxContext());
+        assertEquals(131_072, ChatCapabilities.knownModel("mimo-v2.6-pro").maxOutput());
+        assertTrue(ChatCapabilities.knownModel("mimo-v2.6-pro").vision());
+        assertEquals(1_000_000, ChatCapabilities.knownModel("mimo-v2.6-flash").maxContext());
+        assertEquals(1_000_000, ChatCapabilities.knownModel("mimo-v2.6-pro-ultraspeed").maxContext());
+        assertEquals(262_144, ChatCapabilities.knownModel("mimo-v2.5-pro").maxContext());
+        assertEquals(1_000_000, ChatCapabilities.knownModel("mimo-v2-pro").maxContext());
+        assertEquals(262_144, ChatCapabilities.knownModel("mimo-v2-flash").maxContext());
+        // MiniMax：M2 系 200K，M3 起 1M
+        assertEquals(204_800, ChatCapabilities.knownModel("minimax-m2.7").maxContext());
+        assertEquals(131_072, ChatCapabilities.knownModel("minimax-m2.7").maxOutput());
+        assertEquals(204_800, ChatCapabilities.knownModel("minimax-m2.1-lightning").maxContext());
+        assertEquals(1_000_000, ChatCapabilities.knownModel("minimax-m3").maxContext());
+        assertEquals(1_000_000, ChatCapabilities.knownModel("minimax-m3.1-flash").maxContext());
+        assertEquals(1_000_000, ChatCapabilities.knownModel("minimax-m4").maxContext());
+        // 智谱 GLM：4.6 起 200K，5.2 起 1M
+        assertEquals(200_000, ChatCapabilities.knownModel("glm-4.6").maxContext());
+        assertEquals(200_000, ChatCapabilities.knownModel("glm-4.7").maxContext());
+        assertEquals(200_000, ChatCapabilities.knownModel("glm-5.1").maxContext());
+        assertEquals(1_000_000, ChatCapabilities.knownModel("glm-5.2").maxContext());
+        assertEquals(1_000_000, ChatCapabilities.knownModel("glm-5.3").maxContext());
+        assertEquals(1_000_000, ChatCapabilities.knownModel("glm-5.3-flash").maxContext());
+        // Kimi：k2 系 256K，k2.8 / k3 起 1M
+        assertEquals(256_000, ChatCapabilities.knownModel("kimi-k2.6").maxContext());
+        assertEquals(256_000, ChatCapabilities.knownModel("kimi-k2.7-code").maxContext());
+        assertEquals(1_000_000, ChatCapabilities.knownModel("kimi-k2.8").maxContext());
+        assertEquals(1_000_000, ChatCapabilities.knownModel("kimi-k3.1-pro").maxContext());
+        assertEquals(131_072, ChatCapabilities.knownModel("kimi-k3").maxOutput());
+        // 豆包 2.x 输出上限 128K；阶跃 / 混元 / 长猫
+        assertEquals(131_072, ChatCapabilities.knownModel("doubao-seed-2-0-pro").maxOutput());
+        assertEquals(1_000_000, ChatCapabilities.knownModel("step-5").maxContext());
+        assertEquals(262_144, ChatCapabilities.knownModel("step-3.7-flash").maxContext());
+        assertEquals(256_000, ChatCapabilities.knownModel("hunyuan-4").maxContext());
+        assertEquals(1_000_000, ChatCapabilities.knownModel("longcat-2.0").maxContext());
+    }
+
+    /// Anthropic 协议中转上的非 Claude 模型（MiniMax-M4、mimo、qwen、kimi 等）
+    /// 必须落到内置模型表，不能被 Claude 的 200K/8K 预设压住。
+    @Test
+    void anthropicRelayModelsUseTheBuiltInTableNotTheClaudePreset() throws Exception {
+        // 走 Messages 协议的中转模型：窗口/输出/reasoning 来自内置表
+        var m4 = ChatCapabilities.resolve(null, null, "MiniMax-M4", "anthropic-messages");
+        assertEquals(1_000_000, m4.maxContext());
+        assertEquals(131_072, m4.maxOutput());
+        assertTrue(m4.reasoning());
+        assertEquals("builtin", m4.source());
+
+        var mimo = ChatCapabilities.resolve(null, null, "mimo-v2.6-pro", "anthropic-messages");
+        assertEquals(1_000_000, mimo.maxContext());
+        assertTrue(mimo.reasoning());
+
+        // Claude 自己仍然用预设
+        var claude = ChatCapabilities.resolve(null, null, "claude-sonnet-4-5", "anthropic-messages");
+        assertEquals(200_000, claude.maxContext());
+        assertEquals(32_000, claude.maxOutput());
+        assertEquals("vendor", claude.source());
+
+        // DeepSeek 官方扩展模式不受影响
+        var ds = ChatCapabilities.resolve(null, null, "deepseek-chat",
+                ChatEndpoints.DEEPSEEK_ANTHROPIC);
+        assertEquals(1_000_000, ds.maxContext());
+        assertEquals("vendor", ds.source());
+
+        // 同一模型在两种协议下得到同一份内置表结果
+        assertEquals(ChatCapabilities.resolve(null, null, "MiniMax-M4", "openai-completions").maxContext(),
+                m4.maxContext());
+    }
+
     @Test
     void capabilityRulesPickUpModelsThatDoReadImages() {
         // 面板上真实挂着的模型：能识图的默认就要是 true，不该逼用户手改。
@@ -242,5 +317,43 @@ class ChatContractTest {
         assertNull(ChatModelCatalog.resolve("not-in-the-catalog"));
         // 目录是全局状态，测完清掉，别影响同 JVM 的其他用例
         ChatModelCatalog.install(Files.createTempDirectory("hdsl-catalog-empty"));
+    }
+
+    /// models.dev 的上下文是外部数据（同一 id 多家供应商投票取最小）：阿里云
+    /// token plan 之类把 1M 的 `deepseek-v4.1-flash-1017` 报成 256K。内置知名
+    /// 模型表认识它时必须按表（1M）算，否则占用环会显示超 100% 并提前自动压缩。
+    @Test
+    void knownModelTableWinsOverCatalogForContext() throws Exception {
+        Path dir = Files.createTempDirectory("hdsl-catalog-wrong");
+        try {
+            Files.writeString(dir.resolve("models.dev.json"), """
+                    {"updatedAt": 123, "models": {
+                      "deepseek-v4.1-flash-1017": {"vision": true, "tools": true, "reasoning": true, "context": 256000, "output": 32768}
+                    }}""");
+            ChatModelCatalog.install(dir);
+            // 目录本身确实把它报成 256K（问题存在）
+            ChatCapabilities.Capabilities fromCatalog = ChatModelCatalog.resolve("deepseek-v4.1-flash-1017");
+            assertNotNull(fromCatalog);
+            assertEquals(256_000, fromCatalog.maxContext());
+
+            // 但能力解析先查内置表：1M，source=builtin
+            ChatCapabilities.Capabilities resolved =
+                    ChatCapabilities.resolve(null, null, "deepseek-v4.1-flash-1017", "openai-completions");
+            assertEquals(1_000_000, resolved.maxContext());
+            assertEquals("builtin", resolved.source());
+
+            // 表里没有的新模型仍然由目录补上
+            Files.writeString(dir.resolve("models.dev.json"), """
+                    {"updatedAt": 123, "models": {
+                      "brand-new-model-9b": {"vision": true, "tools": true, "reasoning": false, "context": 512000, "output": 16000}
+                    }}""");
+            ChatModelCatalog.install(dir);
+            ChatCapabilities.Capabilities fromCatalogOnly =
+                    ChatCapabilities.resolve(null, null, "brand-new-model-9b", "openai-completions");
+            assertEquals(512_000, fromCatalogOnly.maxContext());
+            assertEquals("catalog", fromCatalogOnly.source());
+        } finally {
+            ChatModelCatalog.install(Files.createTempDirectory("hdsl-catalog-empty"));
+        }
     }
 }

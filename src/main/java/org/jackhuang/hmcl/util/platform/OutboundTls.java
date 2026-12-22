@@ -32,6 +32,7 @@ import java.security.cert.X509Certificate;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
@@ -103,11 +104,14 @@ public final class OutboundTls {
     ///
     /// @param host  the host that could not be verified
     /// @param error the exception it failed with
-    public static void recordTrouble(String host, Throwable error) {
+    /// @return the recorded trouble, or `null` when this was not a certificate failure
+    public static @Nullable Trouble recordTrouble(String host, Throwable error) {
         if (!isTrustFailure(error)) {
-            return;
+            return null;
         }
-        lastTrouble = new Trouble(host, reasonOf(error), Instant.now());
+        Trouble trouble = new Trouble(host, reasonOf(error), Instant.now());
+        lastTrouble = trouble;
+        return trouble;
     }
 
     /// Opens (or closes) the acknowledgement window and applies it.
@@ -243,7 +247,7 @@ public final class OutboundTls {
 
         @Override
         public void checkServerTrusted(X509Certificate[] chain, String authType) throws CertificateException {
-            for (X509TrustManager manager : List.of(bundled, machine)) {
+            for (X509TrustManager manager : Arrays.asList(bundled, machine)) {
                 if (manager == null) {
                     continue;
                 }
@@ -264,7 +268,7 @@ public final class OutboundTls {
         @Override
         public X509Certificate[] getAcceptedIssuers() {
             List<X509Certificate> issuers = new ArrayList<>();
-            for (X509TrustManager manager : List.of(bundled, machine)) {
+            for (X509TrustManager manager : Arrays.asList(bundled, machine)) {
                 if (manager != null) {
                     issuers.addAll(List.of(manager.getAcceptedIssuers()));
                 }

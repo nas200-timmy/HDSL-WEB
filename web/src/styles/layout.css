@@ -109,6 +109,27 @@ button.titlebar-icon:hover {
   display: flex;
 }
 
+/* 长截图：生成期间盖住界面。展开滚动容器会触发一次重排，遮罩避免用户
+   看到闪动或在这期间误触。 */
+.capture-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 300;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  background: rgba(0, 0, 0, 0.4);
+  color: #fff;
+  font-size: 14px;
+  letter-spacing: 0.02em;
+}
+
+.capture-mask .spinner {
+  border-color: rgba(255, 255, 255, 0.3);
+  border-top-color: #fff;
+}
+
 .wallpaper-bg {
   position: absolute;
   inset: 0;

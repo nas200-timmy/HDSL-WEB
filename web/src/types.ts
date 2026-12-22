@@ -38,6 +38,30 @@ export interface Instance {
   nodeRuntime?: string | null;
   /** 服务端对该选择的解析结果（GET/PATCH 实例时给出） */
   nodeResolved?: NodeResolution | null;
+  /** 版本锁：为真时面板拒绝换这个实例的 dsh 版本；面板对自己的约束，不是沙箱 */
+  versionLock?: boolean;
+  /** 锁定时刻（毫秒）；未锁时缺省 */
+  versionLockedAt?: number;
+}
+
+/** 一次换版本对已装插件的影响，见 docs/plugin-management.md §4。 */
+export interface MigrationItem {
+  package: string;
+  installedVersion: string | null;
+  /** fits / not / unknown，按目标版本判 */
+  fit: string;
+  /** 上游有能装在新版本上的版本时给出 */
+  latestCompatible: string | null;
+  /** keep / update / disable / unknown，或已处理：disabled / manual / updated / removed */
+  action: string;
+}
+
+export interface MigrationPlan {
+  from: string;
+  to: string;
+  startedAt: number;
+  pending: number;
+  items: MigrationItem[];
 }
 
 /** 一次 Node.js 选择的解析结果。 */
@@ -127,6 +151,18 @@ export interface InstalledPlugin {
   version: string;
   bundled?: boolean;
   pending?: boolean;
+  /** dsh 启动时会不会加载它（读安装清单的 `engines.dsh`，没有则看 core peer）；缺省视为会加载 */
+  active?: boolean;
+  /** 让它是 active=false 的那条声明（`engines.dsh`），只在被拒时有值 */
+  requiresDsh?: string;
+  /** 磁盘上真实的版本号；`version` 是 profile 里的声明，file: 装法时是一整条路径 */
+  installedVersion?: string;
+  /** 用户有没有在 `cordis.patch.yml` 里把它停用；缺省视为启用 */
+  enabled?: boolean;
+  /** 这个包有没有可切换的加载项；false 时开关置灰（写了也会被服务端拒绝） */
+  switchable?: boolean;
+  /** 被单独停用的加载项条数：全部停用 = 已停用，部分停用 = 开关仍开但要说清 */
+  disabledRows?: number;
 }
 
 /** 面板精选的第一方插件（GET /api/dsh/tui-plugins 的 plugins[] 一条，见 DshTuiPlugins）。
@@ -543,7 +579,8 @@ export interface DoctorCheck {
 
 /// GET /api/bootstrap 的一个组件：缺什么、为什么需要、从哪来、放哪儿
 export interface BootstrapBundle {
-  id: "closure" | "ca" | "python" | "toolchain" | "toolchain-portable" | "uv";
+  id: "closure" | "ca" | "python" | "locales" | "git"
+    | "toolchain" | "toolchain-portable" | "toolchain-gcc" | "uv";
   label: string;
   /// ready：已就绪；missing：缺失，面板可以装；not-applicable：本平台不适用
   state: "ready" | "missing" | "not-applicable";
@@ -561,6 +598,8 @@ export interface BootstrapReport {
   catalog: string;
   /// auto / system-only / managed：Python 的解析策略
   pythonPolicy: string;
+  /// Linux 下默认使用的便携构建工具链
+  portablePreference: "zig" | "gcc";
   bundles: BootstrapBundle[];
   generatedAt: string;
 }
@@ -641,6 +680,8 @@ export interface BrandPolicyEntry {
   sourceBuild: boolean;
   /** 品牌默认 Node.js 选择：null = 跟随全局默认；auto / 大版本 / 精确版本 */
   nodeRuntime: string | null;
+  /** Pi Web 前端内核：desktop = pi-desktop 新版（默认）；legacy = 经典手搓版 */
+  piFrontend?: "desktop" | "legacy";
   instances: {
     id: string;
     name: string;
@@ -869,6 +910,8 @@ export interface BrandVersions {
     sha256?: string;
     /** 仅 pi-web：这个 release 配对的 Pi SDK 版本 */
     pairedSdk?: string;
+    /** 仅 pi-web：磁盘上实际安装的 Pi SDK 版本 */
+    installedSdk?: string;
     /** 仅 pi-web：这个 release 能不能起网页（false = 只装了终端的降级 release） */
     webAvailable?: boolean;
     /** 仅 pi-web：安装时自检的浏览器终端能力（node-pty） */
@@ -1021,6 +1064,8 @@ export interface BrandInstance {
   releasePtyAvailable?: boolean;
   /** 仅 pi-web：当前 release 配对的 Pi SDK */
   pairedSdk?: string;
+  /** 仅 pi-web：磁盘上实际安装的 Pi SDK 版本 */
+  installedSdk?: string;
   /** 绑定的面板账户 key；null = 不注入 */
   accountId?: string | null;
   /** 绑定账户的脱敏视图 */
@@ -1200,6 +1245,8 @@ export interface ExternalInstance {
   releasePtyAvailable?: boolean;
   /** 仅 pi-web：当前 release 配对的 Pi SDK */
   pairedSdk?: string;
+  /** 仅 pi-web：磁盘上实际安装的 Pi SDK 版本 */
+  installedSdk?: string;
   /** 绑定的面板账户 key；null = 不注入 */
   accountId?: string | null;
   /** 绑定账户的脱敏视图 */
@@ -1272,6 +1319,8 @@ export interface PatchInstanceBody {
   account?: string | null;
   /** Node.js 选择：null/省略 = 跟随默认；auto / 大版本 / 精确版本 */
   nodeRuntime?: string | null;
+  /** 版本锁：为真时面板拒绝换这个实例的 dsh 版本 */
+  versionLock?: boolean;
 }
 
 // ---------- ZCode（实验性） ----------
@@ -1688,6 +1737,8 @@ export interface ChatReasoningMode {
   minBudget: number;
   maxBudget: number;
   source: string;
+  /** 实测探测出的线方言（dashscope / dashscope-toggle / effort / thinking / none）；空 = 按模型名推断 */
+  dialect?: string;
 }
 
 export interface ChatSearchHit {
@@ -1731,6 +1782,15 @@ export interface ChatToolRound {
   hits: ChatSearchHit[];
 }
 
+/** 运行时思考健康：要求了思考却连续 0 字 → 声明可能过期，应重测。 */
+export interface ChatReasoningHealth {
+  misses: number;
+  samples: number;
+  stale: boolean;
+  level?: string;
+  lastMissedAt?: number;
+}
+
 export interface ChatModelCapabilities {
   vision: boolean;
   files: boolean;
@@ -1740,6 +1800,7 @@ export interface ChatModelCapabilities {
   maxOutput: number;
   source: string;
   reasoningMode?: ChatReasoningMode;
+  reasoningHealth?: ChatReasoningHealth;
 }
 
 /** 面板用户的聊天资料：名字 + 头像（`img:<id>` 或 null）。 */
@@ -1826,6 +1887,8 @@ export interface ChatSettings {
   deepseekPresetEnabled?: boolean;
   /** agent 票 chat-write 的单次输入 token 上限；0 = 不限制 */
   agentChatMaxInputTokens?: number;
+  /** 思考托底：默认启用思考；档位被端点拒绝时降级为 medium 重试而不是静默关掉 */
+  forceThinking?: boolean;
 }
 
 /** POST /api/chat/accounts/{name}/chat-test 的结果（会消耗少量 token）。 */
@@ -1858,9 +1921,107 @@ export interface ChatVisionTest {
   saved: boolean;
 }
 
+/** POST /api/chat/accounts/{name}/reasoning-test 的结果（思考档位方言探测）。 */
+export interface ChatReasoningTestTrial {
+  label: string;
+  accepted: boolean;
+  reasoned: boolean;
+  reasoningChars: number;
+  answer: string;
+  latencyMs: number;
+  status?: number;
+  error?: string;
+}
+
+export interface ChatReasoningTest {
+  model: string;
+  verdict: "probed" | "unsupported" | "skipped" | "error";
+  dialect?: string;
+  kind?: string;
+  canDisable?: boolean;
+  efforts?: string[];
+  saved?: boolean;
+  /** 不带任何思考字段时模型是否也会产出思考 */
+  defaultThinking?: boolean;
+  error?: string;
+  trials?: ChatReasoningTestTrial[];
+}
+
+/** POST/GET /api/chat/accounts/{name}/reasoning-batch：一键批量探测的进度与结果。 */
+export interface ChatReasoningBatch {
+  account: string;
+  total: number;
+  done: number;
+  finished: boolean;
+  cancelled: boolean;
+  startedAt: number;
+  finishedAt?: number;
+  results: ChatReasoningTest[];
+}
+
 export interface ChatTurnOutcome {
   turnId: string;
   assistantNodeId?: string;
   userMessage?: ChatMessage;
   assistantMessage?: ChatMessage;
+}
+
+// ============ 媒体服务管理（面板 /api/media/*）============
+
+/** 一个媒体供应商下保存的密钥；只回显尾号。 */
+export interface MediaServiceKey {
+  id: string;
+  label: string;
+  keyTail: string;
+  baseUrl?: string | null;
+  /** panel = 用户保存；account = 从面板账户继承（不可删） */
+  source?: "panel" | "account" | string;
+  removable?: boolean;
+}
+
+export interface MediaServiceModel {
+  id: string;
+  kind: "image" | "video" | "audio" | "text" | "unknown" | string;
+  version?: string;
+  unitCents?: number;
+  unit?: string;
+  /** static = 内置目录；cloud = 从供应商实时拉取 */
+  source?: string;
+}
+
+/** 媒体供应商（Studio 的 provider id，如 minimax-image / fal）。 */
+export interface MediaServiceProvider {
+  id: string;
+  label: string;
+  capabilities: string[];
+  configured: boolean;
+  keys: MediaServiceKey[];
+  models: MediaServiceModel[];
+  /** 可绑定的面板账户候选 */
+  bindableAccounts?: { id: string; label: string; vendor: string; maskedKey?: string | null }[];
+  /** 当前继承自哪个面板账户（未保存独立 key 时） */
+  boundAccountId?: string | null;
+  boundAccountLabel?: string | null;
+  bindingSource?: "explicit" | "auto" | "panel" | "none" | string;
+}
+
+/** 服务组里的语言账户（只读展示，编辑仍在面板账户页）。 */
+export interface MediaServiceAccount {
+  id: string;
+  vendor: string;
+  label: string;
+  baseUrl?: string | null;
+  model?: string | null;
+  maskedKey?: string | null;
+  models?: ChatModelInfo[];
+}
+
+/** 左列表的一项：同一厂商的语言账户 + 媒体供应商。 */
+export interface MediaServiceGroup {
+  id: string;
+  label: string;
+  capabilities: string[];
+  demo?: boolean;
+  llm: MediaServiceAccount[];
+  media: MediaServiceProvider[];
 }

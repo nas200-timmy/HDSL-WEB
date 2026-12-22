@@ -11,8 +11,8 @@ import { isElevationRequired, requestDeveloperPassword } from "../elevation";
 import { useMobileLayout } from "../hooks";
 import { toast } from "../store";
 import type {
-  ChatAccountProfile, ChatAssistant, ChatAttachment, ChatContextUsage, ChatSearchHit, ChatSearchStatus,
-  ChatSession, ChatSessionSummary, ChatTurnOutcome, WsEvent,
+  ChatAccountProfile, ChatAssistant, ChatAttachment, ChatContextUsage, ChatNode, ChatSearchHit,
+  ChatSearchStatus, ChatSession, ChatSessionSummary, ChatTurnOutcome, WsEvent,
 } from "../types";
 import { errMsg } from "../utils";
 import { ws } from "../ws";
@@ -27,6 +27,39 @@ import { Timeline, stepsFromLive, type TimelineStep } from "./chat/Timeline";
 import { AvatarView } from "./chat/AvatarView";
 import { ContextMeter } from "./chat/ContextMeter";
 import type { ModelGroup } from "./chat/ModelPicker";
+
+/// 与 ChatContextBudget 同一口径（约 3 字符 / token，图片按 1K 张）：
+/// 估算「最后一次服务商 usage 之后新增的内容」用了多少 token。
+function trailingTokens(text: string, reasoning?: string): number {
+  const chars = (text?.length ?? 0) + (reasoning?.length ?? 0);
+  return Math.ceil(chars / 3);
+}
+
+/// 估算 usage 样本之后追加的消息：用户新提问、后续轮次的正文与工具调用/结果。
+/// 这些消息还没有被任何一次服务商 usage 覆盖，只能按字符量估算。
+function trailingNodesTokens(nodes: ChatNode[]): number {
+  let chars = 0;
+  let images = 0;
+  for (const node of nodes) {
+    const message = node.variants.find((item) => item.id === node.activeVariantId)
+      ?? node.variants[node.variants.length - 1];
+    if (!message) continue;
+    chars += message.content?.length ?? 0;
+    for (const part of message.parts ?? []) {
+      if (part.type === "tool_calls") {
+        for (const call of part.calls ?? []) {
+          chars += (call.name?.length ?? 0) + (call.arguments?.length ?? 0);
+        }
+      } else if (part.type === "tool") {
+        chars += part.content?.length ?? 0;
+      }
+    }
+    for (const attachment of message.attachments ?? []) {
+      if (attachment.kind === "image") images++;
+    }
+  }
+  return Math.ceil(chars / 3) + images * 1000;
+}
 
 function dayLabel(at: number): string {
   const date = new Date(at);
@@ -567,6 +600,9 @@ export function ChatPage() {
         return;
       }
       if (event.type === "chat-turn-finished") {
+        if (event.finishReason === "length") {
+          toast("error", "输出达到模型上限，回答可能被截断；重试或换用输出上限更高的模型。");
+        }
         finishedTurns.current.add(event.turnId);
         if (finishedTurns.current.size > 40) {
           finishedTurns.current = new Set(Array.from(finishedTurns.current).slice(-20));
@@ -783,10 +819,12 @@ export function ChatPage() {
   }, [modelGroups, model]);
 
   const contextUsage = useMemo(() => {
+    const nodes = session?.nodes ?? [];
     let sessionInput = 0;
     let sessionOutput = 0;
-    let last: { input: number; output: number; context?: ChatContextUsage } | null = null;
-    for (const node of session?.nodes ?? []) {
+    let last: { after: number; input: number; output: number; context?: ChatContextUsage } | null = null;
+    for (let i = 0; i < nodes.length; i++) {
+      const node = nodes[i];
       if (node.role !== "assistant") continue;
       const message = node.variants.find((item) => item.id === node.activeVariantId)
         ?? node.variants[node.variants.length - 1];
@@ -798,25 +836,38 @@ export function ChatPage() {
       // 失败的消息也可能带着这一轮尝试过的上下文估算；它比上一轮成功用量更接近
       // 用户刚看到的“满了”现场。
       if (input > 0 || output > 0 || message.usage.context) {
-        last = { input, output, context: message.usage.context };
+        last = { after: i + 1, input, output, context: message.usage.context };
       }
     }
-    const live = liveUsage && session?.id === liveUsage.sessionId ? liveUsage : null;
-    const context = live?.context ?? last?.context ?? null;
+    // A live usage event measures the prompt through every persisted node; the
+    // assistant text still streaming after it is trailing content.
+    const liveEvent = liveUsage && session?.id === liveUsage.sessionId && live ? liveUsage : null;
+    const sample = liveEvent && (liveEvent.input ?? 0) > 0
+      ? { after: nodes.length, input: liveEvent.input, output: liveEvent.output ?? 0, context: liveEvent.context }
+      : last;
+    const context = sample?.context ?? null;
     const contextTotal = context ? context.system + context.history + context.attachments : null;
-    const reported = live?.input && live.input > 0
-      ? live.input
-      : last?.input && last.input > 0 ? last.input : null;
-    const used = reported ?? contextTotal;
+    let used: number | null = null;
+    if (sample && sample.input > 0) {
+      // Exact for what the provider measured (prompt + reply), plus a
+      // character estimate of everything added since — the same model pi's
+      // estimateContextTokens and dsh's projectedTokens use. While a reply
+      // streams, its partial text is trailing content not yet in `nodes`.
+      const trailing = trailingNodesTokens(nodes.slice(sample.after))
+        + (live ? trailingTokens(live.text, live.reasoning) : 0);
+      used = sample.input + sample.output + trailing;
+    } else if (contextTotal != null && contextTotal > 0) {
+      used = contextTotal;
+    }
     return {
-      used: used && used > 0 ? used : null,
-      estimated: reported == null && contextTotal != null,
+      used,
+      estimated: !(sample && sample.input > 0) && contextTotal != null,
       context,
-      lastOutput: live?.output ?? last?.output ?? null,
+      lastOutput: liveEvent?.output ?? last?.output ?? null,
       sessionInput,
       sessionOutput,
     };
-  }, [session, liveUsage]);
+  }, [session, liveUsage, live]);
 
   const pickModel = async (accountName: string, modelId: string) => {
     setSessionAccount(accountName);

@@ -26,6 +26,7 @@ import { McSeedPreviewPage } from "./pages/McSeedPreviewPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { SetupPage } from "./pages/SetupPage";
 import { TranscodePage } from "./pages/TranscodePage";
+import { RescueWorkbench } from "./rescue/RescueWorkbench";
 import { StudioPage } from "./studio/StudioPage";
 import StudioCreatePage from "./studio/pages/CreatePage";
 import StudioAssetsPage from "./studio/pages/AssetsPage";
@@ -338,6 +339,9 @@ export default function App() {
             <Route path="settings" element={<StudioSettingsPage />} />
             <Route path="logs" element={<StudioLogsPage />} />
           </Route>
+          {/* 应急 Agent 独立整页工作台：不套面板 Decorator/壁纸，自己一套极简布局。 */}
+          <Route path="/rescue" element={<RescueWorkbench />} />
+          <Route path="/rescue/chat" element={<Navigate to="/rescue" replace />} />
           <Route element={<Shell />}>
             <Route path="/" element={<MainPage />} />
             <Route path="/instances" element={<InstancesPage />} />

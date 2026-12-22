@@ -98,6 +98,23 @@ key 的价值）全是部署者的责任。
   因此：不要把实例端口直接暴露，实例只经 `/i/<id>/` 访问；要门禁就把
   `developer_guard.scope` 设为 `proxy`（`/i/<id>/` 的 HTTP 与 WebSocket 都要求提权），
   别把面板终端门当容器围栏；agent uid 不应具备 sudo / docker 等价权限。
+- **面板自绘的 Agent 执行面同样纳入守卫**：面板原生 Pi 工作台（`/pi/<id>` 页面、
+  `/api/pi-native/*` 全部方法与 `/ws/pi-native/*` WebSocket）在守卫为 `proxy` 及以上时**全部**
+  要求开发者提权——它们直接驱动能跑 shell 的编码 Agent，不能只靠面板实例 CRUD 路由挡。应急 Agent
+  的 `/rescue` 页面与整个 `/api/rescue/*` 同理。WebSocket 握手在 Jetty 升级处理器里检查守卫与
+  E-Stop（升级不经过 servlet Filter），E-Stop 期间额外拒绝 Pi Host 的 attach 与指令帧。
+
+### 2.4.1 内置应急 Agent（Rescue）的高权限边界
+
+- 默认关闭，需开发者提权打开总开关并在首次启动确认须知；它能以 agent uid 跑 shell/文件工具，且
+  在面板以 root 运行时会注册 `root_file` / `pkg` 两个 root 工具。
+- root 工具的**变更**动作必须额外持有会话内 `root:system` scope（开发者密码 30 分钟窗口），且在
+  `ask` 与 `auto_edit` 模式下仍弹审批；凭据、`auth/`、`certs/`、`server.yaml`、私钥、账户口令文件、
+  面板自身 jar/PID 等在所有模式硬阻断。
+- 容器内 root 但缺 util-linux `setpriv` 时权限门 **fail-closed**：修改类与 root 工具一律拒绝。
+  外部 agent Bearer 票据访问 `/api/rescue/*` 与 `/api/pi-native/*` 一律 `403`（与 scope 多少无关）。
+- 详细权限模型、检查点回滚授权与符号链接边界见 [`rescue.md`](rescue.md) 与
+  [`pi-native.md`](pi-native.md)。
 
 - **首次部署的提示不是安全控制。** 首页「部署检查」卡片和手机汉堡上的红点会标出「HTTP
   明文 + 非回环监听」「没设开发者密码」这类状态，但它只是提示：真正拦住未配置实例的是
@@ -106,8 +123,11 @@ key 的价值）全是部署者的责任。
 
 ### 2.5 紧急停机（E-Stop）
 
-- 三次确认，第二次要手打「紧急停机」四个字；按下后先关所有终端，再杀所有实例的进程树，
-  审计里记一笔。**不跑用户的 post-exit 脚本**——紧急停机不该再去执行用户代码。
+- 三次确认，第二次要手打「紧急停机」四个字；按下后立即置内存停机位并跑装配期注册的 `onEngage`
+  清理钩子：停掉所有 Pi 原生 Host/RPC 进程（保留回收器可再启）、取消救援 Agent 全部运行中回合与
+  子任务、停 `BrandRuntime` 品牌实例、`ZcodeRuntime` 全部进程树与 Minecraft 实例；随后关所有终端、
+  强杀所有 dsh 进程树。E-Stop 期间 Pi 的 attach/send 也会被实时拒绝。审计里记一笔。
+  **不跑用户的 post-exit 脚本**——紧急停机不该再去执行用户代码。
 - 状态只存在内存里：**重启面板或容器就解除**，这是唯一的物理恢复方式；冷却 1 小时内谁都不能解除。
 
 ### 2.6 审计
@@ -172,12 +192,12 @@ SMB/NFS export、某些 Windows 共享卷同样如此）会把**共享属主**�
   提权**；换出的票寿命被提权窗口截断，操作员登出或「停止提权」后票当场失效。
   **只在 `developer_guard.scope` 为 `instance` / `all` 时存在**：默认的 `off` 档下会话本身
   已经约等于全权限，这条门答 `409 agent_password_not_applicable`，面板上对应的按钮也不亮。
-- **scope 十二类**：`read`（`/api/*` 的 GET，**不含聊天**）、`mc`（启停、单行指令、日志）、
+- **scope 十三类**：`read`（`/api/*` 的 GET，**不含聊天**）、`mc`（启停、单行指令、日志）、
   `mc-console`（MC 的 PTY 控制台 attach，单独一类）、`system`（宿主机 CPU/内存/磁盘/网络读数）、
   `instances`、`config`、`plugins`、`transcode`、`transcode-raw`、`chat-read`、`chat-write`、
-  `chat-search`。默认只给 `read`；未分类路由一律拒绝；`/i/*`（反代）与 `/ws/*`（事件流）
-  任何 scope 都不放行；凭据类路由（`admin-password`、`/open`、`/exports`、`/developer/*`、
-  `/auth/*`）在网关拒绝。`chat-write` 的输入上限由聊天设置的 `agentChatMaxInputTokens`
+  `chat-search`、`chat-probe`（思考档位实测，不回显 key）。默认只给 `read`；未分类路由一律拒绝；
+  `/i/*`（反代）与 `/ws/*`（事件流）任何 scope 都不放行；凭据类路由（`admin-password`、`/open`、
+  `/exports`、`/developer/*`、`/auth/*`）以及高权限 Agent 面（`/api/rescue/*`、`/api/pi-native/*`）在网关拒绝。`chat-write` 的输入上限由聊天设置的 `agentChatMaxInputTokens`
   控制；`chat-search` 单独控制搜索成本。
 - **自杀闸靠内核身份，不靠自报**：面板按平台原生接口推导**调用者住在哪个实例**——Linux
   走 `/proc`（socket inode → 持有进程 → ppid 链；容器里面板是 root、实例是 uid 1000，而
@@ -379,17 +399,22 @@ CVSS 3.1 为 8.1，公开触发串存在，截至 2026-11-18 没有公开的在�
 `clientPublicKey`/`nonce`/`ciphertext`；在受影响的 JDK + CPU 上，未认证请求可以进入这条
 路径。登录限流发生在解码之后，不能阻止解码本身。缓解顺序：
 
-1. 升级到 OpenJDK `21.0.13.1+`（17/25/27 对应 `.1` 构建）；
-2. 暂时升级不了时：容器入口在 x86-64 上自动加 `-XX:-UseBASE64Intrinsics`，直接移除
-   受影响的 intrinsic，不依赖 CPU flags；`HDSL_JAVA4SHELL_GUARD=0` 可关闭。裸 jar
-   需要自己加 `-XX:-UseBASE64Intrinsics`（Java 9+）或换已修复的 JDK；
-3. 检查：运行中的容器 `jcmd 1 VM.flags | grep UseBASE64` 应包含
-   `-XX:-UseBASE64Intrinsics`；裸 jar 再用 `lscpu | grep -o avx512_vbmi` 判断是否在
-   攻击面上。
+1. 升级到修复版：17.0.22+ / **21.0.13.1+** / 25.0.6+ / 27.0.2+（Java 11 与 17.0.0–17.0.5
+   不在攻击面上）。**2026-12-13 核对：本镜像的 Debian trixie JDK 已是 21.0.13.1+2，含修复**；
+   `java -version` 与 `$JAVA_HOME/release` 的 `JAVA_VERSION` 都能看到；
+2. 暂时升级不了时（其他运行时 base、旧镜像）：容器入口在 **x86-64 且 CPU 暴露
+   `avx512_vbmi`**、且 `java -version` 早于上面那条线时，自动加
+   `-XX:-UseBASE64Intrinsics`——只移除受影响的 intrinsic，不像 `-XX:UseAVX=2` 那样把
+   整档 AVX-512 codegen 关掉。版本读不出来时按"未修复"处理（fail safe），
+   `HDSL_JAVA4SHELL_GUARD=0` 可关闭。裸 jar 需要自己加 `-XX:-UseBASE64Intrinsics`
+   （Java 9+）或换已修复的 JDK；
+3. 检查：先 `java -version` 看是否 ≥ 修复版，再 `lscpu | grep -o avx512_vbmi` 判断是否在
+   攻击面上。**两者都满足时**，`jcmd 1 VM.flags | grep UseBASE64` 才应该出现
+   `-XX:-UseBASE64Intrinsics`；已修复的 JDK 上不该出现它（出现了说明入口还在兜底，
+   检查 `HDSL_JAVA4SHELL_GUARD` 与版本解析）。
 
-不要在生产面板上直接试公开 PoC；要验证就用临时数据目录、临时端口起一个实例。升级 JDK
-并确认补丁生效后，可以去掉 `-XX:-UseBASE64Intrinsics`（它会关闭硬件加速的 Base64
-解码；修复后的 JDK 不再需要）。
+不要在生产面板上直接试公开 PoC；要验证就用临时数据目录、临时端口起一个实例。修复版的
+JDK 不需要这个参数（它会关闭硬件加速的 Base64 解码），入口也只在版本落后时才加。
 
 ## 7. 免责
 

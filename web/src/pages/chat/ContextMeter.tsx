@@ -31,12 +31,14 @@ const sourceLabel = (source: string | null | undefined) =>
   source ? SOURCE_LABELS[source] ?? source : "未知";
 
 /**
- * 上下文占用环：分子是最近一次回复的 input tokens（系统提示 + 历史 + 附件），
- * 分母是当前模型的 maxContext。始终显示绝对数量（98K / 1M），百分比只在浮窗里，
- * 避免盯着百分比焦虑。点开可以看这一轮的构成估算。
+ * 上下文占用环：分子是最近一次服务商用量 + 其后新增内容的估算，
+ * 分母是当前模型的 maxContext。常驻标签先显示整体占用百分比，再括号里显示
+ * 绝对数量（例如 `64% (623K/977K)`），百分比按 warn ≥80% / danger ≥95% 变色。
+ * 点开可以看这一轮的构成估算。
  */
 export function ContextMeter({
   used, max, maxSource, estimated, context, lastOutput, sessionInput, sessionOutput, disabled,
+  popupClassName, hint,
 }: {
   used: number | null;
   max: number;
@@ -47,6 +49,10 @@ export function ContextMeter({
   sessionInput: number;
   sessionOutput: number;
   disabled?: boolean;
+  /** 浮窗追加类名（应急 Agent 的 `.rescue-theme` 用它套用独立种子色） */
+  popupClassName?: string;
+  /** 自定义说明文案（默认是聊天页的口径说明） */
+  hint?: string;
 }) {
   const [open, setOpen] = useState(false);
   const anchor = useRef<HTMLButtonElement | null>(null);
@@ -86,11 +92,23 @@ export function ContextMeter({
           />
         </svg>
         <span className="context-meter-text">
-          {usedLabel} / {maxLabel}
+          {percent == null
+            ? `— (${usedLabel}/${maxLabel})`
+            : (
+              <>
+                <span className="context-meter-percent">{Math.round(percent)}%</span>
+                {` (${usedLabel}/${maxLabel})`}
+              </>
+            )}
         </span>
       </button>
 
-      <PopupMenu open={open} anchor={anchor.current} onClose={() => setOpen(false)} className="chat-context-popup">
+      <PopupMenu
+        open={open}
+        anchor={anchor.current}
+        onClose={() => setOpen(false)}
+        className={`chat-context-popup${popupClassName ? ` ${popupClassName}` : ""}`}
+      >
         <div className="chat-context-head">
           <span>上下文</span>
           <span className={`chat-context-percent ${tone}`}>{percent == null ? "—" : `${percent}%`}</span>
@@ -144,9 +162,9 @@ export function ContextMeter({
           <span>{sourceLabel(maxSource)}</span>
         </div>
         <div className="chat-context-hint">
-          {max <= 0
+          {hint ?? (max <= 0
             ? "这个模型的上下文上限未识别；可以在模型能力里手动填写，占用环才会准确。"
-            : "当前占用是模型这一轮实际看到的 tokens；构成按字符估算（约 3 字符/token，图片按 1K/张），与计费口径可能不同。"}
+            : "当前占用是模型这一轮实际看到的 tokens；构成按字符估算（约 3 字符/token，图片按 1K/张），与计费口径可能不同。")}
           {max > 0 && ratio >= 0.95
             ? " 已经接近上限，建议新建会话或从这里分支。"
             : ""}

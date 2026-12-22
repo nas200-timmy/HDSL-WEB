@@ -3,6 +3,7 @@ package org.hdsl.studio.llm;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import org.jetbrains.annotations.Nullable;
 
 import javax.net.ssl.HttpsURLConnection;
 import javax.net.ssl.SSLContext;
@@ -177,6 +178,110 @@ public final class PanelAccounts {
         return parsePeers(getJson(panelBaseUrl, instanceId, launchToken, "/peers").toString());
     }
 
+    /// One media-provider key as the panel hands it over. `id` is Studio's
+    /// provider id (`minimax-image`, `fal`, …).
+    public record MediaKey(String id, String apiKey, String baseUrl) {}
+
+    /// Whether a handoff JSON carries the media section at all. An old panel
+    /// does not, and then Studio keeps its historical account-derived seeding.
+    public static boolean hasMediaProviders(String json) {
+        try {
+            JsonObject root = JsonParser.parseString(json).getAsJsonObject();
+            return root.has("mediaProviders");
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    public static List<MediaKey> parseMediaProviders(String json) throws Exception {
+        JsonObject root = JsonParser.parseString(json).getAsJsonObject();
+        JsonArray array = root.has("mediaProviders")
+                ? root.getAsJsonArray("mediaProviders") : new JsonArray();
+        List<MediaKey> out = new ArrayList<>();
+        for (var element : array) {
+            if (!element.isJsonObject()) continue;
+            JsonObject item = element.getAsJsonObject();
+            String id = text(item, "id");
+            String key = text(item, "apiKey");
+            if (id == null || key == null || key.isBlank()) continue;
+            out.add(new MediaKey(id, key, text(item, "baseUrl")));
+        }
+        return out;
+    }
+
+    public static List<MediaKey> fetchMedia(String panelBaseUrl, String instanceId,
+                                            String launchToken) throws Exception {
+        return parseMediaProviders(
+                getJson(panelBaseUrl, instanceId, launchToken, "/media-providers").toString());
+    }
+
+    /// A key source for [ProviderKeys] that keeps the panel authoritative.
+    ///
+    /// <p>The handoff gives the first snapshot; a save in the panel settings is
+    /// picked up on the next generation after [ttlMillis] without restarting the
+    /// instance. A failed refresh keeps the previous snapshot, so a blip does
+    /// not take keys away.
+    public static org.hdsl.studio.provider.ProviderKeys.Remote mediaKeySource(
+            @Nullable String panelBaseUrl, @Nullable String instanceId,
+            @Nullable String launchToken, List<MediaKey> initial, long ttlMillis) {
+        java.util.concurrent.ConcurrentHashMap<String, org.hdsl.studio.provider.ProviderKeys.Resolved>
+                cache = new java.util.concurrent.ConcurrentHashMap<>();
+        for (MediaKey key : initial) {
+            cache.putIfAbsent(key.id(), new org.hdsl.studio.provider.ProviderKeys.Resolved(
+                    key.apiKey(), key.baseUrl()));
+        }
+        java.util.concurrent.atomic.AtomicLong fetchedAt =
+                new java.util.concurrent.atomic.AtomicLong(System.currentTimeMillis());
+        Object lock = new Object();
+        return provider -> {
+            if (panelBaseUrl != null && instanceId != null
+                    && System.currentTimeMillis() - fetchedAt.get() > ttlMillis) {
+                synchronized (lock) {
+                    if (System.currentTimeMillis() - fetchedAt.get() > ttlMillis) {
+                        try {
+                            List<MediaKey> fresh = fetchMedia(panelBaseUrl, instanceId, launchToken);
+                            cache.clear();
+                            for (MediaKey key : fresh) {
+                                cache.putIfAbsent(key.id(),
+                                        new org.hdsl.studio.provider.ProviderKeys.Resolved(
+                                                key.apiKey(), key.baseUrl()));
+                            }
+                        } catch (Exception e) {
+                            org.hdsl.studio.server.Log.warn(
+                                    "[studio] panel media keys refresh failed: " + e.getMessage());
+                        } finally {
+                            fetchedAt.set(System.currentTimeMillis());
+                        }
+                    }
+                }
+            }
+            return cache.get(provider);
+        };
+    }
+
+    /// Pushes the instance's pre-panel key table into the panel. Idempotent by
+    /// key value, so every managed start can call it.
+    public static void migrateMediaKeys(String panelBaseUrl, String instanceId,
+                                        String launchToken,
+                                        List<org.hdsl.studio.provider.ProviderKeys.Stored> keys)
+            throws Exception {
+        if (keys.isEmpty()) return;
+        JsonArray array = new JsonArray();
+        for (var key : keys) {
+            JsonObject item = new JsonObject();
+            item.addProperty("provider", key.provider());
+            item.addProperty("apiKey", key.apiKey());
+            if (key.baseUrl() != null) item.addProperty("baseUrl", key.baseUrl());
+            if (key.label() != null) item.addProperty("label", key.label());
+            item.addProperty("createdAt", key.createdAt());
+            array.add(item);
+        }
+        JsonObject body = new JsonObject();
+        body.add("keys", array);
+        requestJson("POST", panelBaseUrl, instanceId, launchToken,
+                "/media-providers/migrate", body);
+    }
+
     public static List<Peer> parsePeers(String json) throws Exception {
         JsonObject root = JsonParser.parseString(json).getAsJsonObject();
         JsonArray array = root.has("peers") ? root.getAsJsonArray("peers") : new JsonArray();
@@ -193,6 +298,27 @@ public final class PanelAccounts {
 
     private static JsonObject getJson(String panelBaseUrl, String instanceId, String launchToken,
                                       String path) throws Exception {
+        return requestJson("GET", panelBaseUrl, instanceId, launchToken, path, null);
+    }
+
+    /// 用面板聊天里的「发图读数字」探针实测一个模型是否真的能看图。
+    ///
+    /// <p>Studio 在能力未知时不自己猜：调用这个接口，探针会真的发一次内置图片；
+    /// 确定结果写进聊天能力库，之后启动交接和当前进程都拿到 `source=probe`。
+    public static boolean probeVision(String panelBaseUrl, String instanceId, String launchToken,
+                                      String accountId, String model) throws Exception {
+        JsonObject body = new JsonObject();
+        body.addProperty("account", accountId);
+        body.addProperty("model", model);
+        JsonObject result = requestJson("POST", panelBaseUrl, instanceId, launchToken,
+                "/vision-probe", body);
+        return result.has("supported") && result.get("supported").isJsonPrimitive()
+                && result.get("supported").getAsBoolean();
+    }
+
+    private static JsonObject requestJson(String method, String panelBaseUrl, String instanceId,
+                                          String launchToken, String path, @Nullable JsonObject body)
+            throws Exception {
         // 用 HttpsURLConnection 而不是 HttpClient：面板证书签给域名（如 nas200.top），
         // 而这里连的是 127.0.0.1，JDK HttpClient 的主机名校验无法按连接关闭，
         // 会报 certificate_unknown（SAN 不匹配）。只对这几次内部请求放开主机名校验，
@@ -204,18 +330,27 @@ public final class PanelAccounts {
             https.setHostnameVerifier((host, session) -> true);
         }
         connection.setConnectTimeout(5000);
-        connection.setReadTimeout(10000);
+        // 识图探针要等模型真的回一轮；GET 账户列表仍然只等 10 秒。
+        connection.setReadTimeout(body == null ? 10000 : 90000);
         connection.setRequestProperty("X-Studio-Instance", instanceId);
         connection.setRequestProperty("X-Studio-Token", launchToken);
 
         HttpURLConnection http = (HttpURLConnection) connection;
+        http.setRequestMethod(method);
+        if (body != null) {
+            http.setDoOutput(true);
+            http.setRequestProperty("Content-Type", "application/json");
+            try (var out = http.getOutputStream()) {
+                out.write(body.toString().getBytes(StandardCharsets.UTF_8));
+            }
+        }
         int status = http.getResponseCode();
         InputStream stream = status == 200 ? http.getInputStream() : http.getErrorStream();
-        String body = stream == null ? "" : new String(stream.readAllBytes(), StandardCharsets.UTF_8);
+        String response = stream == null ? "" : new String(stream.readAllBytes(), StandardCharsets.UTF_8);
         if (status != 200) {
-            throw new IllegalStateException("panel " + path + " HTTP " + status + ": " + body);
+            throw new IllegalStateException("panel " + path + " HTTP " + status + ": " + response);
         }
-        return JsonParser.parseString(body).getAsJsonObject();
+        return JsonParser.parseString(response).getAsJsonObject();
     }
 
     private static String text(JsonObject object, String field) {

@@ -26,6 +26,7 @@ import type {
   LogLine,
   MarketPack,
   MarketPackDetail,
+  MigrationPlan,
   ModelInfo,
   ModelProvider,
   PatchAccountBody,
@@ -82,8 +83,12 @@ import type {
   ChatSearchStatus,
   ChatSearchResult,
   ChatChatTest,
+  ChatReasoningBatch,
+  ChatReasoningTest,
   ChatVisionTest,
   ChatTurnOutcome,
+  MediaServiceGroup,
+  MediaServiceProvider,
 } from "./types";
 import { encryptPassword } from "./passwordCrypto";
 import {
@@ -326,6 +331,10 @@ export const api = {
       `/api/brands/${brand}/instances/${encodeURIComponent(id)}/terminal`,
       { method: "DELETE" },
     ),
+  /// 应急 Agent 的独立 TUI，走同一套 web-shell PTY 终端（需提权 / HTTPS）。
+  openRescueTerminal: () => request<TerminalOpen>("/api/rescue/terminal", jsonInit("POST", {})),
+  closeRescueTerminal: () =>
+    request<{ ok: boolean; killed: boolean }>("/api/rescue/terminal", { method: "DELETE" }),
   revealBrand: (brand: BrandId, id: string, target: "home" | "workspace" | "log") =>
     request<{ opened: string }>(
       `/api/brands/${brand}/instances/${encodeURIComponent(id)}/reveal`,
@@ -393,6 +402,7 @@ export const api = {
       lockedRoute: boolean;
       sourceBuild: boolean;
       nodeRuntime?: string | null;
+      piFrontend?: "desktop" | "legacy";
     },
   ) => request<{ ok: boolean }>(`/api/settings/brands/policy/${brand}`, jsonInit("PUT", body)),
   setBrandSources: (body: BrandSourcesBody) =>
@@ -459,11 +469,19 @@ export const api = {
 
   // ---------- Phase 3：插件 ----------
 
+  /// 目录是 20+ MB 的文档，首次或过期后的拉取要十几到几十秒：给足超时，
+  /// 不要让 30 秒的默认值把还在下载的请求掐掉。
   pluginCatalog: (refresh = false) =>
-    request<{ plugins: PluginCatalogItem[] }>(`/api/plugins/catalog${refresh ? "?refresh=1" : ""}`),
+    request<{ plugins: PluginCatalogItem[]; updated?: string | null }>(
+      `/api/plugins/catalog${refresh ? "?refresh=1" : ""}`,
+      undefined,
+      { timeoutMs: 180_000 },
+    ),
 
   instancePlugins: (id: string) =>
-    request<{ plugins: InstalledPlugin[]; bundles: InstalledPlugin[] }>(`/api/instances/${id}/plugins`),
+    // `bundles` is the profile's `dsh.profile.bundles`: package names only, no version — the
+    // versions live in the installation, not the profile.
+    request<{ plugins: InstalledPlugin[]; bundles: string[] }>(`/api/instances/${id}/plugins`),
 
   installPlugins: (id: string, specs: string[]) =>
     request<{ taskId: string }>(`/api/instances/${id}/plugins/install`, jsonInit("POST", { specs })),
@@ -482,6 +500,43 @@ export const api = {
 
   removePlugins: (id: string, specs: string[]) =>
     request<{ taskId: string }>(`/api/instances/${id}/plugins/remove`, jsonInit("POST", { specs })),
+
+  /// 启用/停用一个已装插件：只改 profile 的补丁层，不卸载、不删文件。
+  /// 改动在实例下次启动时生效（补丁层是启动时组合的）。
+  /// 一批目录条目在这个实例的 dsh 版本上能不能装。目录 JSON 没有 engines，
+  /// 真实来源是 registry 的包文档，服务端按包缓存。
+  pluginFits: (id: string, specs: string[]) =>
+    request<{ fits: Record<string, { fit: string; requiresDsh?: string; version?: string; reason?: string }> }>(
+      `/api/plugins/fits?instance=${encodeURIComponent(id)}&specs=${encodeURIComponent(specs.join(","))}`,
+    ),
+
+  /// 已装插件里哪些有能在当前版本上运行的新版。
+  pluginUpdates: (id: string) =>
+    request<{ updates: { package: string; installed: string; latest: string }[] }>(
+      `/api/instances/${id}/plugins/updates`,
+    ),
+
+  /// 换版本的预演：不装、不写，只回答会失去什么。
+  previewVersion: (id: string, version: string) =>
+    request<MigrationPlan>(`/api/instances/${id}/preview`, jsonInit("POST", { version })),
+
+  migration: (id: string) =>
+    request<{ migration: MigrationPlan | null }>(`/api/instances/${id}/migration`),
+
+  decideMigration: (id: string, pkg: string, action: "update" | "disable" | "remove" | "keep") =>
+    request<unknown>(
+      `/api/instances/${id}/migration/items`,
+      jsonInit("POST", { package: pkg, action }),
+    ),
+
+  rollbackMigration: (id: string) =>
+    request<{ instance?: Instance }>(`/api/instances/${id}/migration/rollback`, { method: "POST" }),
+
+  setPluginEnabled: (id: string, pkg: string, enabled: boolean) =>
+    request<{ package: string; enabled: boolean }>(
+      `/api/instances/${id}/plugins/enabled`,
+      jsonInit("POST", { package: pkg, enabled }),
+    ),
 
   // multipart 上传：不要手动设 Content-Type，浏览器会自动带 boundary
   uploadLocalPlugin: (id: string, file: File) => {
@@ -737,6 +792,8 @@ export const api = {
   bootstrap: () => request<BootstrapReport>("/api/bootstrap"),
   bootstrapInstall: (bundle: string) =>
     request<{ taskId: string }>("/api/bootstrap/install", jsonInit("POST", { bundle })),
+  bootstrapPreference: (portable: "zig" | "gcc") =>
+    request<BootstrapReport>("/api/bootstrap/preference", jsonInit("POST", { portable })),
 
   // ---------- 实验性：ZCode 品类（见 docs/zcode-experimental.md） ----------
 
@@ -849,6 +906,18 @@ export const api = {
 
   brandInstallLog: (brand: BrandId, tail = 300) =>
     request<{ lines: string[] }>(`/api/brands/${brand}/install/log?tail=${tail}`),
+
+  /** Octop：GitHub 下载不通时手动上传 portable；正文就是那个 zip，服务端按版本校验 SHA-256 */
+  brandPortableUpload: (brand: BrandId, version: string, file: File) =>
+    request<{ asset: string; sha256: string; size: number }>(
+      `/api/brands/${brand}/portable?version=${encodeURIComponent(version)}`,
+      {
+        method: "POST",
+        body: file,
+        headers: { "Content-Type": file.type || "application/zip" },
+      },
+      { timeoutMs: 30 * 60_000 },
+    ),
 
   // ---------- ComfyUI 安装时的树形组件清单（/api/comfy/*） ----------
 
@@ -1554,9 +1623,9 @@ export const api = {
     backupNow: () => request<ChatBackup>("/api/chat/backup", jsonInit("POST", {})),
 
     accounts: () => request<{ accounts: ChatAccountProfile[] }>("/api/chat/accounts"),
-    models: (account: string) =>
+    models: (account: string, model?: string) =>
       request<{ account: string; protocol: string; models: ChatModelInfo[] }>(
-        `/api/chat/models?account=${encodeURIComponent(account)}`,
+        `/api/chat/models?account=${encodeURIComponent(account)}${model ? `&model=${encodeURIComponent(model)}` : ""}`,
       ),
     saveAccountProfile: (account: string, body: Record<string, unknown>) =>
       request<ChatAccountProfile>(
@@ -1582,12 +1651,60 @@ export const api = {
         jsonInit("POST", { model }),
         { timeoutMs: 130000 },
       ),
+    reasoningTest: (account: string, model: string) =>
+      request<ChatReasoningTest>(
+        `/api/chat/accounts/${encodeURIComponent(account)}/reasoning-test`,
+        jsonInit("POST", { model }),
+        { timeoutMs: 300000 },
+      ),
+    startReasoningBatch: (account: string, models?: string[]) =>
+      request<ChatReasoningBatch>(
+        `/api/chat/accounts/${encodeURIComponent(account)}/reasoning-batch`,
+        jsonInit("POST", models && models.length ? { models } : {}),
+      ),
+    reasoningBatch: (account: string) =>
+      request<ChatReasoningBatch>(
+        `/api/chat/accounts/${encodeURIComponent(account)}/reasoning-batch`,
+      ),
+    cancelReasoningBatch: (account: string) =>
+      request<{ ok: boolean; batch: ChatReasoningBatch | null }>(
+        `/api/chat/accounts/${encodeURIComponent(account)}/reasoning-batch`,
+        { method: "DELETE" },
+      ),
     refreshModels: (account: string) =>
       request<{ models: string[] }>(
         `/api/chat/accounts/${encodeURIComponent(account)}/models/refresh`,
         jsonInit("POST", {}),
       ),
   },
+
+  // ---------- 媒体服务（面板唯一后端） ----------
+
+  mediaProviders: () =>
+    request<{ services: MediaServiceGroup[] }>("/api/media/providers"),
+
+  addMediaKey: (provider: string, body: { key: string; baseUrl?: string | null; label?: string | null }) =>
+    request<{ ok: boolean }>(
+      `/api/media/providers/${encodeURIComponent(provider)}/keys`,
+      jsonInit("POST", body),
+    ),
+
+  deleteMediaKey: (provider: string, id: string) =>
+    request<{ ok: boolean }>(
+      `/api/media/providers/${encodeURIComponent(provider)}/keys/${encodeURIComponent(id)}`,
+      { method: "DELETE" },
+    ),
+
+  setMediaProviderBinding: (provider: string, accountKey: string | null) =>
+    request<{ ok: boolean }>(
+      `/api/media/providers/${encodeURIComponent(provider)}/binding`,
+      jsonInit("PUT", { accountKey }),
+    ),
+
+  mediaModels: (provider: string) =>
+    request<{ provider: string; source: string; models: MediaServiceProvider["models"] }>(
+      `/api/media/providers/${encodeURIComponent(provider)}/models`,
+    ),
 };
 
 /// GET /api/transcode/feature：转码功能开关、媒体根与运行参数。

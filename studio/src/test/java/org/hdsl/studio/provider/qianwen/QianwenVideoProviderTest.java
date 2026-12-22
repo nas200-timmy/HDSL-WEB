@@ -81,6 +81,24 @@ class QianwenVideoProviderTest {
         assertEquals(1, transport.downloads);
     }
 
+    @Test
+    void wanProviderUsesDashScopeBaseAndWanAccessKeyHint() throws Exception {
+        keys.add("wan", "wan-sk.test-1234", null, null);
+        QianwenVideoProvider.ApiException unauthorized =
+                new QianwenVideoProvider.ApiException(401, "InvalidApiKey", "bad key");
+        assertTrue(QianwenVideoProvider.messageOf("wan", unauthorized).contains("wan-sk"));
+        assertEquals("https://dashscope.aliyuncs.com/api/v1",
+                QianwenVideoProvider.normalizeBase(null, "wan"));
+
+        List<String> ids = new ArrayList<>();
+        for (var spec : new QianwenVideoProvider(keys, null, new FakeTransport(1), "wan").models()) {
+            ids.add(spec.id());
+        }
+        assertTrue(ids.contains("wan3.0-video"));
+        assertTrue(ids.contains("wan2.7-image"));
+        assertTrue(ids.contains("wanx2.1-t2i-turbo"));
+    }
+
     /** 回一个 output.choices[].message.content[] 里带 N 个 image 的响应。 */
     private static final class FakeTransport implements QianwenVideoProvider.Transport {
         private final int count;

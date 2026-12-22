@@ -7,8 +7,9 @@
 #
 # There is no Host, no HTTP server, no browser plugin here: the terminal is the
 # whole application, and it drives the harness's own agent, tools, approval and
-# question services in-process. That is also why this plugin is 0.2.x-only —
-# those are internal seams, not the ACP contract the other terminal uses.
+# question services in-process. That is also why this plugin names the lines it
+# was verified on (0.2.x, and 0.3.x from 0.2.4 on) in its peers — those are
+# internal seams, not the ACP contract the other terminal uses.
 
 # The coding-agent persona, model-interpolated by the harness.
 - id: system-prompt

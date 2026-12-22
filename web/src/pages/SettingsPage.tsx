@@ -34,9 +34,11 @@ import {
   TuneIcon,
   WarningIcon,
   PublicIcon,
+  PhotoCameraIcon,
 } from "../components/icons";
 import { SubSideBar } from "../components/SideBar";
 import { McJavaRuntimeCard } from "../components/McJavaRuntimeCard";
+import { rescueApi, type RescueStatus } from "../rescue/rescueApi";
 import { requestDeveloperPassword, isElevationRequired } from "../elevation";
 import { refreshSetupStatus, setSetupHidden, setupSummary, useSetupHidden, useSetupStatus } from "../setup";
 import { I18N } from "../i18n";
@@ -76,6 +78,8 @@ import type {
   ForceStopResult,
 } from "../types";
 import { errMsg, formatDateTime, formatUptime, registryError } from "../utils";
+import { savePageScreenshot } from "../screenshot";
+import { useServerVersion } from "../version";
 
 /// 开发者守卫四档的中文名，按钮与状态行共用。
 const GUARD_SCOPE_LABEL: Record<DeveloperGuardScope, string> = {
@@ -134,14 +138,43 @@ export function SettingsPage() {
     ? (tabParam as SettingsTab)
     : "general";
   const setTab = (t: SettingsTab) => setSearchParams({ tab: t }, { replace: true });
+  const version = useServerVersion();
+  const [capturing, setCapturing] = useState(false);
 
   useEffect(() => bindSystemThemeListener(), []);
+
+  const capture = async () => {
+    if (capturing) return;
+    setCapturing(true);
+    try {
+      toast("success", await savePageScreenshot(I18N["settings"], version));
+    } catch (e) {
+      toast("error", `截图失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setCapturing(false);
+    }
+  };
 
   return (
     <div className="page-with-sidebar">
       <SubSideBar
         activeKey={tab}
         onSelect={(k) => setTab(k as SettingsTab)}
+        bottom={
+          <button
+            className="side-item ripple-host"
+            disabled={capturing}
+            title="把当前设置页导出为长图"
+            onClick={() => void capture()}
+          >
+            <span className="side-graphic">
+              <PhotoCameraIcon size={20} />
+            </span>
+            <span className="side-text">
+              <span className="side-title">{capturing ? "正在生成…" : "长截图"}</span>
+            </span>
+          </button>
+        }
         sections={[
           {
             items: [
@@ -218,6 +251,7 @@ export function SettingsPage() {
       <div
         className="page-content scroll"
         key={tab}
+        data-screenshot-root
         style={{ gap: 8, animation: "slide-up-fade-in 400ms var(--ease)" }}
       >
         {tab === "general" && <GeneralTab />}
@@ -231,6 +265,12 @@ export function SettingsPage() {
         {tab === "doctor" && <RuntimeTab />}
         {tab === "about" && <AboutTab />}
       </div>
+      {capturing && (
+        <div className="capture-mask" role="status" aria-live="polite">
+          <span className="spinner" />
+          <span>正在生成长图…</span>
+        </div>
+      )}
     </div>
   );
 }
@@ -3573,6 +3613,7 @@ const AGENT_SCOPE_LABEL: Record<string, string> = {
   "chat-read": "读取聊天",
   "chat-write": "发送聊天",
   "chat-search": "执行搜索",
+  "chat-probe": "探测模型档位",
 };
 
 const AGENT_SCOPE_HINT: Record<string, string> = {
@@ -3588,6 +3629,7 @@ const AGENT_SCOPE_HINT: Record<string, string> = {
   "chat-read": "助手、会话、消息与来源；不含设置和账户",
   "chat-write": "建会话、发消息、编辑/重生成、取消与附件；受输入上限",
   "chat-search": "触发搜索测试/检索；消耗搜索额度",
+  "chat-probe": "测试模型思考档位（reasoning-test），可能消耗少量额度；不返回密钥",
 };
 
 /// 距离某个 ISO 时间还有多少秒。
@@ -4152,6 +4194,37 @@ function DeveloperTab() {
     }
   };
 
+  // 应急 Agent：开发者模式下的最后手段开关，持久化在 <data>/rescue/policy.json。
+  const [rescueStatus, setRescueStatus] = useState<RescueStatus | null>(null);
+  const [rescueBusy, setRescueBusy] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    rescueApi
+      .status()
+      .then((s) => {
+        if (alive) setRescueStatus(s);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const toggleRescuePolicy = async () => {
+    if (!rescueStatus || rescueBusy) return;
+    setRescueBusy(true);
+    setFormError(null);
+    try {
+      const next = await rescueApi.setPolicy(!rescueStatus.enabled);
+      setRescueStatus(next);
+      toast("success", next.enabled ? "应急 Agent 已启用（请到实例列表启动）" : "应急 Agent 已关闭并停止");
+    } catch (e) {
+      setFormError(developerError(e));
+    } finally {
+      setRescueBusy(false);
+    }
+  };
+
   /// 终端鼠标模式：auto = 交给程序（TUI 的点击/滚动可用），keyboard = 纯键盘，
   /// 鼠标只用于本地框选，程序永远收不到鼠标事件。
   const setMouseMode = async (mode: TerminalMouseMode) => {
@@ -4496,7 +4569,7 @@ function DeveloperTab() {
           <span className="comp-label">终端鼠标</span>
           <span className="comp-value">
             <select
-              className="select"
+              className="input"
               value={status.webShellMouseMode ?? "auto"}
               disabled={busy}
               onChange={(e) => void setMouseMode(e.target.value as TerminalMouseMode)}
@@ -4512,6 +4585,36 @@ function DeveloperTab() {
           代价是程序自己的鼠标功能（菜单点选、滚轮翻页）失效。保存进
           <span className="mono"> server.yaml</span> 的
           <span className="mono"> web_shell.mouse_mode</span>。
+        </p>
+      </div>
+
+      <div className="card" style={{ borderColor: "rgba(217, 119, 6, 0.5)" }}>
+        <div className="comp-row">
+          <span className="comp-label">应急 Agent</span>
+          <span className="comp-value">
+            <span className={`tag ${rescueStatus?.running ? "running" : "plain"}`}>
+              {rescueStatus?.enabled ? (rescueStatus.running ? "运行中" : "已启用 · 未启动") : "已关闭"}
+            </span>
+            <button
+              className={`switch ${rescueStatus?.enabled ? "on" : ""}`}
+              role="switch"
+              aria-checked={rescueStatus?.enabled ?? false}
+              aria-label="启用应急 Agent"
+              style={{ border: 0, padding: 0, marginLeft: "auto" }}
+              disabled={rescueBusy || !rescueStatus}
+              onClick={() => void toggleRescuePolicy()}
+            />
+          </span>
+        </div>
+        <p style={{ fontSize: 12, color: "#b45309", padding: "4px 8px 0", lineHeight: 1.6, fontWeight: 500 }}>
+          面板最后手段，不可以经常日常使用。权限过大，请确认你明白自己在做什么。
+        </p>
+        <p style={{ fontSize: 12, color: "var(--monet-on-surface-variant)", padding: "4px 8px 0", lineHeight: 1.6 }}>
+          打开后，「实例 → 品牌实例」页签行会出现一个「应急 Agent」（面板原生，半独立，全局只有一个实例，
+          入口只在品牌实例页，不占主导航），需要手动启动才能使用。
+          它能查面板日志、读写工作区、执行命令、修复实例与目录属主；面板进程与运行中的 jar 受硬保护不可杀，
+          但你仍需对每一次批准负责。关闭开关会立即停止它。保存进
+          <span className="mono"> &lt;data&gt;/rescue/policy.json</span>。
         </p>
       </div>
 
@@ -5077,9 +5180,22 @@ function BootstrapCard() {
     }
   };
 
+  const switchPortable = async (portable: "zig" | "gcc") => {
+    setBusy("preference");
+    try {
+      const next = await withElevation(() => api.bootstrapPreference(portable));
+      setData(next);
+      toast("success", portable === "gcc" ? "默认便携工具链已切换为完整 GCC" : "默认便携工具链已切换为 Zig");
+    } catch (e) {
+      toast("error", `切换失败：${errMsg(e)}`);
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const bundles = data?.bundles ?? [];
   const missing = bundles.filter((b) => b.state === "missing"
-      && b.id !== "toolchain-portable");
+      && b.id !== "toolchain-portable" && b.id !== "toolchain-gcc");
   const summary = data == null
     ? "读取中…"
     : missing.length === 0
@@ -5152,9 +5268,19 @@ function BootstrapCard() {
                     <span style={{ display: "flex", alignItems: "center", gap: 8 }}>
                       <b>{b.label}</b>
                       <span className="tlli-subtitle">
-                        {b.id === "toolchain-portable" && b.state === "missing"
+                        {(b.id === "toolchain-portable" || b.id === "toolchain-gcc") && b.state === "missing"
                           ? "可选" : stateLabel(b.state)}
                       </span>
+                      {b.id === "toolchain-gcc" && b.state === "ready" && (
+                        <button
+                          className="btn btn-outline ripple-host"
+                          style={{ marginLeft: "auto" }}
+                          disabled={busy != null}
+                          onClick={() => void switchPortable(data?.portablePreference === "gcc" ? "zig" : "gcc")}
+                        >
+                          默认便携：{data?.portablePreference === "gcc" ? "GCC（切回 Zig）" : "Zig（切换为 GCC）"}
+                        </button>
+                      )}
                       {b.canInstall && (
                         <button
                           className="btn btn-outline ripple-host"

@@ -49,7 +49,7 @@ class BrandPlatformTest {
     @Test
     void otherBrandsKeepTheirAnswers() {
         assertFalse(Brand.HERMES.installableOn(OperatingSystem.WINDOWS));
-        assertTrue(Brand.HERMES.installableOn(OperatingSystem.FREEBSD));
+        assertFalse(Brand.HERMES.installableOn(OperatingSystem.FREEBSD));
 
         assertTrue(Brand.KIMI.installableOn(OperatingSystem.FREEBSD));
         assertTrue(Brand.CLAUDE_WEB.installableOn(OperatingSystem.FREEBSD));

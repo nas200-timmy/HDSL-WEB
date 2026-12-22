@@ -66,7 +66,10 @@ public final class ChatSettings {
             /// 是否在角色列表里启用内置的 DeepSeek 官方预设助手。
             boolean deepseekPresetEnabled,
             /// agent 票的 chat-write 单次输入上限（估算 token）；0 = 不限制。
-            int agentChatMaxInputTokens) {
+            int agentChatMaxInputTokens,
+            /// 思考托底：默认启用思考（未选档位也发思考请求），且档位被端点拒绝时
+            /// 以保守的「只要求思考」形式重试，不静默丢失思考。聊天与 rescue agent 共用。
+            boolean forceThinking) {
 
         public Settings(String retention, int retentionDays, boolean backupEnabled,
                         String backupTime, int backupKeep, String backupDir,
@@ -78,7 +81,7 @@ public final class ChatSettings {
             this(retention, retentionDays, backupEnabled, backupTime, backupKeep, backupDir,
                     privateEndpoints, privateAllowlist, longTextTokens, dailyTokenLimit,
                     streamFlushMs, defaultAccount, defaultModel, searchProvider, searchKeys,
-                    searchMaxResults, persistToolTrail, true, 8192);
+                    searchMaxResults, persistToolTrail, true, 8192, false);
         }
 
         /// 某个服务商的 key；没有配置返回 null。
@@ -111,7 +114,7 @@ public final class ChatSettings {
                     privateEndpoints, privateAllowlist, longTextTokens, dailyTokenLimit,
                     streamFlushMs, defaultAccount, defaultModel, searchProvider, searchKeys,
                     searchMaxResults, persistToolTrail, deepseekPresetEnabled,
-                    agentChatMaxInputTokens);
+                    agentChatMaxInputTokens, forceThinking);
         }
 
         /// Studio 的 web_search 可以按次指定条数（1–10），不写回面板设置。
@@ -120,7 +123,8 @@ public final class ChatSettings {
                     backupDir, privateEndpoints, privateAllowlist, longTextTokens,
                     dailyTokenLimit, streamFlushMs, defaultAccount, defaultModel,
                     searchProvider, searchKeys, Math.max(1, Math.min(10, results)),
-                    persistToolTrail, deepseekPresetEnabled, agentChatMaxInputTokens);
+                    persistToolTrail, deepseekPresetEnabled, agentChatMaxInputTokens,
+                    forceThinking);
         }
     }
 
@@ -133,7 +137,7 @@ public final class ChatSettings {
             backup = dataDir.resolve("backup");
         }
         return new Settings("forever", 0, true, "03:17", 7, backup.toString(), "allow",
-                List.of(), 4000, 0, 40, null, null, "bocha", java.util.Map.of(), 5, true, true, 8192);
+                List.of(), 4000, 0, 40, null, null, "bocha", java.util.Map.of(), 5, true, true, 8192, false);
     }
 
     public static Settings load(ChatStore store, Path dataDir) throws SQLException {
@@ -201,7 +205,8 @@ public final class ChatSettings {
                     intValue(json, "searchMaxResults", defaults.searchMaxResults()),
                     bool(json, "persistToolTrail", defaults.persistToolTrail()),
                     bool(json, "deepseekPresetEnabled", defaults.deepseekPresetEnabled()),
-                    intValue(json, "agentChatMaxInputTokens", defaults.agentChatMaxInputTokens())), defaults);
+                    intValue(json, "agentChatMaxInputTokens", defaults.agentChatMaxInputTokens()),
+                    bool(json, "forceThinking", defaults.forceThinking())), defaults);
         } catch (RuntimeException e) {
             return defaults;
         }
@@ -281,12 +286,15 @@ public final class ChatSettings {
         int agentChatMaxInputTokens = body.has("agentChatMaxInputTokens")
                 ? intValue(body, "agentChatMaxInputTokens", current.agentChatMaxInputTokens())
                 : current.agentChatMaxInputTokens();
+        boolean forceThinking = body.has("forceThinking")
+                ? bool(body, "forceThinking", current.forceThinking())
+                : current.forceThinking();
         return sanitize(new Settings(retention, retentionDays, backupEnabled, backupTime, backupKeep,
                 backupDir, privateMode, allowlist, longTextTokens, dailyTokenLimit, streamFlushMs,
                 defaultAccount, defaultModel,
                 searchProvider == null ? current.searchProvider() : searchProvider,
                 searchKeys, searchMaxResults, persistToolTrail, deepseekPresetEnabled,
-                agentChatMaxInputTokens), defaults);
+                agentChatMaxInputTokens, forceThinking), defaults);
     }
 
     private static Settings sanitize(Settings value, Settings defaults) {
@@ -317,7 +325,8 @@ public final class ChatSettings {
                 value.privateAllowlist(), longText, daily, flush,
                 blankToNull(value.defaultAccount()), blankToNull(value.defaultModel()),
                 provider, java.util.Map.copyOf(value.searchKeys()), maxResults,
-                value.persistToolTrail(), value.deepseekPresetEnabled(), agentTokens);
+                value.persistToolTrail(), value.deepseekPresetEnabled(), agentTokens,
+                value.forceThinking());
     }
 
     public static void save(ChatStore store, Settings settings) throws SQLException {
@@ -347,6 +356,7 @@ public final class ChatSettings {
         json.addProperty("persistToolTrail", settings.persistToolTrail());
         json.addProperty("deepseekPresetEnabled", settings.deepseekPresetEnabled());
         json.addProperty("agentChatMaxInputTokens", settings.agentChatMaxInputTokens());
+        json.addProperty("forceThinking", settings.forceThinking());
         store.putSetting(KEY, json.toString());
     }
 

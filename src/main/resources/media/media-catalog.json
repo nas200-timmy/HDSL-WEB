@@ -1,0 +1,227 @@
+{
+  "groups": [
+    {
+      "id": "minimax",
+      "label": "MiniMax",
+      "vendors": ["minimax"],
+      "providers": [
+        {
+          "id": "minimax-image",
+          "label": "MiniMax（H3 Image）",
+          "capabilities": ["T2I"],
+          "models": [
+            {"id": "MiniMax-H3-Image", "kind": "image", "version": "H3", "unitCents": 15, "unit": "image"},
+            {"id": "MiniMax-H3-Image-Highspeed", "kind": "image", "version": "H3", "unitCents": 23, "unit": "image"}
+          ]
+        },
+        {
+          "id": "minimax",
+          "label": "MiniMax（海螺）",
+          "capabilities": ["T2V"],
+          "models": [
+            {"id": "MiniMax-Hailuo-2.3", "kind": "video", "version": "1.0", "unitCents": 60, "unit": "second"},
+            {"id": "MiniMax-Hailuo-02", "kind": "video", "version": "1.0", "unitCents": 60, "unit": "second"},
+            {"id": "T2V-01", "kind": "video", "version": "1.0", "unitCents": 60, "unit": "second"}
+          ]
+        }
+      ]
+    },
+    {
+      "id": "alibaba",
+      "label": "阿里云百炼 · 千问",
+      "vendors": ["alibaba", "qwen-token-plan", "dashscope", "aliyun"],
+      "providers": [
+        {
+          "id": "qianwen",
+          "label": "千问 MaaS（订阅）",
+          "capabilities": ["T2I", "T2V", "I2V", "FLF2V"],
+          "models": [
+            {"id": "wan3.0-video", "kind": "video", "version": "3.0", "unitCents": 60, "unit": "second"},
+            {"id": "qwen-image-3.0-pro", "kind": "image", "version": "3.0", "unitCents": 30, "unit": "image"},
+            {"id": "wan2.7-image", "kind": "image", "version": "2.7", "unitCents": 25, "unit": "image"},
+            {"id": "wan2.7-image-pro", "kind": "image", "version": "2.7", "unitCents": 50, "unit": "image"}
+          ]
+        },
+        {
+          "id": "qianwen-paid",
+          "label": "千问 MaaS（按量）",
+          "capabilities": ["T2I", "T2V", "I2V", "FLF2V"],
+          "models": [
+            {"id": "wan3.0-video-prime", "kind": "video", "version": "3.0", "unitCents": 80, "unit": "second"},
+            {"id": "qwen-image-3.0-pro", "kind": "image", "version": "3.0", "unitCents": 30, "unit": "image"},
+            {"id": "wan2.7-image", "kind": "image", "version": "2.7", "unitCents": 25, "unit": "image"},
+            {"id": "wan2.7-image-pro", "kind": "image", "version": "2.7", "unitCents": 50, "unit": "image"},
+            {"id": "wan3.0-video", "kind": "video", "version": "3.0", "unitCents": 60, "unit": "second"},
+            {"id": "wan2.7-t2v", "kind": "video", "version": "2.7", "unitCents": 60, "unit": "second"},
+            {"id": "wan2.6-t2v", "kind": "video", "version": "2.6", "unitCents": 50, "unit": "second"},
+            {"id": "wan2.5-t2v-preview", "kind": "video", "version": "2.5", "unitCents": 40, "unit": "second"},
+            {"id": "wan2.7-i2v", "kind": "video", "version": "2.7", "unitCents": 60, "unit": "second"},
+            {"id": "wan2.6-i2v-flash", "kind": "video", "version": "2.6", "unitCents": 30, "unit": "second"},
+            {"id": "wan2.6-i2v", "kind": "video", "version": "2.6", "unitCents": 50, "unit": "second"},
+            {"id": "wan2.5-i2v-preview", "kind": "video", "version": "2.5", "unitCents": 40, "unit": "second"},
+            {"id": "wan2.2-i2v-plus", "kind": "video", "version": "2.2", "unitCents": 50, "unit": "second"}
+          ]
+        },
+        {
+          "id": "bailian",
+          "label": "阿里云百炼（图片）",
+          "capabilities": ["T2I"],
+          "models": [
+            {"id": "wanx2.1-t2i-turbo", "kind": "image", "version": "2.1", "unitCents": 20, "unit": "image"},
+            {"id": "wanx2.1-t2i-plus", "kind": "image", "version": "2.1", "unitCents": 25, "unit": "image"},
+            {"id": "wanx2.0-t2i-turbo", "kind": "image", "version": "2.0", "unitCents": 10, "unit": "image"},
+            {"id": "wan2.5-t2i-preview", "kind": "image", "version": "2.5", "unitCents": 20, "unit": "image"},
+            {"id": "wan2.7-image", "kind": "image", "version": "2.7", "unitCents": 20, "unit": "image"},
+            {"id": "qwen-image-3.0", "kind": "image", "version": "3.0", "unitCents": 20, "unit": "image"},
+            {"id": "qwen-image-3.0-pro", "kind": "image", "version": "3.0", "unitCents": 20, "unit": "image"}
+          ]
+        },
+        {
+          "id": "wan",
+          "label": "万相 Wan（wan-sk 独立密钥）",
+          "capabilities": ["T2I", "T2V", "I2V", "FLF2V"],
+          "models": [
+            {"id": "wan3.0-video", "kind": "video", "version": "3.0", "unitCents": 60, "unit": "second"},
+            {"id": "wan2.7-t2v", "kind": "video", "version": "2.7", "unitCents": 60, "unit": "second"},
+            {"id": "wan2.7-i2v", "kind": "video", "version": "2.7", "unitCents": 60, "unit": "second"},
+            {"id": "wan2.6-t2v", "kind": "video", "version": "2.6", "unitCents": 50, "unit": "second"},
+            {"id": "wan2.6-i2v", "kind": "video", "version": "2.6", "unitCents": 50, "unit": "second"},
+            {"id": "wan2.7-image", "kind": "image", "version": "2.7", "unitCents": 25, "unit": "image"},
+            {"id": "wan2.7-image-pro", "kind": "image", "version": "2.7", "unitCents": 50, "unit": "image"},
+            {"id": "wanx2.1-t2i-turbo", "kind": "image", "version": "2.1", "unitCents": 20, "unit": "image"}
+          ]
+        }
+      ]
+    },
+    {
+      "id": "fal",
+      "label": "fal.ai",
+      "vendors": [],
+      "providers": [
+        {
+          "id": "fal",
+          "label": "fal.ai",
+          "capabilities": ["T2I", "T2V", "I2V"],
+          "models": [
+            {"id": "fal-ai/kling-video/v2.1/master/text-to-video", "kind": "video", "version": "v2.1", "unitCents": 50, "unit": "second"},
+            {"id": "fal-ai/kling-video/v2.1/master/image-to-video", "kind": "video", "version": "v2.1", "unitCents": 50, "unit": "second"},
+            {"id": "fal-ai/flux/schnell", "kind": "image", "version": "1", "unitCents": 3, "unit": "image"}
+          ]
+        }
+      ]
+    },
+    {
+      "id": "runway",
+      "label": "Runway",
+      "vendors": [],
+      "providers": [
+        {
+          "id": "runway",
+          "label": "Runway",
+          "capabilities": ["T2I", "T2V"],
+          "models": [
+            {"id": "seedance2_5", "kind": "video", "version": "1.0", "unitCents": 60, "unit": "second"},
+            {"id": "veo3.1", "kind": "video", "version": "1.0", "unitCents": 60, "unit": "second"},
+            {"id": "gen4_image", "kind": "image", "version": "4.0", "unitCents": 50, "unit": "image"}
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ark",
+      "label": "火山方舟（Seedance）",
+      "vendors": [],
+      "providers": [
+        {
+          "id": "ark",
+          "label": "火山方舟（Seedance）",
+          "capabilities": ["T2V"],
+          "models": [
+            {"id": "seedance-1.0-pro", "kind": "video", "version": "1.0", "unitCents": 60, "unit": "second"},
+            {"id": "seedance-1.0-lite", "kind": "video", "version": "1.0", "unitCents": 60, "unit": "second"}
+          ]
+        }
+      ]
+    },
+    {
+      "id": "luma",
+      "label": "Luma（Ray）",
+      "vendors": [],
+      "providers": [
+        {
+          "id": "luma",
+          "label": "Luma（Ray）",
+          "capabilities": ["T2V"],
+          "models": [
+            {"id": "ray-2", "kind": "video", "version": "1.0", "unitCents": 60, "unit": "second"},
+            {"id": "ray-flash-2", "kind": "video", "version": "1.0", "unitCents": 60, "unit": "second"}
+          ]
+        }
+      ]
+    },
+    {
+      "id": "vidu",
+      "label": "Vidu",
+      "vendors": [],
+      "providers": [
+        {
+          "id": "vidu",
+          "label": "Vidu",
+          "capabilities": ["T2V"],
+          "models": [
+            {"id": "vidu-q1", "kind": "video", "version": "1.0", "unitCents": 60, "unit": "second"},
+            {"id": "vidu-2.0", "kind": "video", "version": "2.0", "unitCents": 60, "unit": "second"}
+          ]
+        }
+      ]
+    },
+    {
+      "id": "kling",
+      "label": "可灵 Kling",
+      "vendors": [],
+      "providers": [
+        {
+          "id": "kling",
+          "label": "可灵 Kling",
+          "capabilities": ["T2V"],
+          "models": [
+            {"id": "kling-4.0", "kind": "video", "version": "4.0", "unitCents": 60, "unit": "second"},
+            {"id": "kling-2.6", "kind": "video", "version": "2.6", "unitCents": 60, "unit": "second"},
+            {"id": "kling-2.5-turbo", "kind": "video", "version": "2.5", "unitCents": 60, "unit": "second"}
+          ]
+        }
+      ]
+    },
+    {
+      "id": "siliconflow",
+      "label": "硅基流动",
+      "vendors": [],
+      "providers": [
+        {
+          "id": "siliconflow",
+          "label": "硅基流动",
+          "capabilities": ["T2I"],
+          "models": [
+            {"id": "Kwai-Kolors/Kolors", "kind": "image", "version": "1", "unitCents": 10, "unit": "image"},
+            {"id": "black-forest-labs/FLUX.1-schnell", "kind": "image", "version": "1", "unitCents": 20, "unit": "image"}
+          ]
+        }
+      ]
+    },
+    {
+      "id": "comfyui",
+      "label": "ComfyUI",
+      "vendors": [],
+      "providers": [
+        {
+          "id": "comfyui",
+          "label": "ComfyUI",
+          "capabilities": ["T2I"],
+          "models": [
+            {"id": "comfyui-txt2img", "kind": "image", "version": "local", "unitCents": 0, "unit": "image"}
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -58,6 +58,34 @@ class WebhookEngineTest {
     }
 
     @Test
+    void lateErrorWebhookCannotOverwriteCompletedJob() throws Exception {
+        var params = new com.google.gson.JsonObject();
+        params.addProperty("prompt", "x");
+        params.addProperty("n", 1);
+        JobEngine.JobView job = engine.submit(null, "u1", "user", "T2I", "placeholder",
+                "placeholder-1", params, List.of(), "wh-late");
+        long deadline = System.currentTimeMillis() + 5_000;
+        while (System.currentTimeMillis() < deadline) {
+            JobEngine.JobView current = engine.get(job.id());
+            if (current.state() != null && current.state().terminal()) {
+                try (var ps = db.conn().prepareStatement(
+                        "UPDATE job SET external_id = 'ext-late' WHERE id = ?")) {
+                    ps.setString(1, job.id());
+                    ps.executeUpdate();
+                }
+                JobState terminal = current.state();
+                var payload = new com.google.gson.JsonObject();
+                payload.addProperty("error", "late failure");
+                engine.onWebhook("ext-late", "ERROR", payload);
+                assertEquals(terminal, engine.get(job.id()).state(), "终态不可被迟到 webhook 翻转");
+                return;
+            }
+            Thread.sleep(20);
+        }
+        throw new AssertionError("placeholder job did not finish in 5s");
+    }
+
+    @Test
     void unknownExternalIdIsIgnored() {
         engine.onWebhook("nobody", "ERROR", new com.google.gson.JsonObject());
         // 不炸就行

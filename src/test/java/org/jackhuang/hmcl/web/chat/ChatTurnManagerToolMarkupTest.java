@@ -25,6 +25,17 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 class ChatTurnManagerToolMarkupTest {
 
     @Test
+    void defaultMaxTokensUsesTheModelsOwnLimit() {
+        // 模型的真实输出上限原样使用，不再压到 8192/16384。
+        assertEquals(131_072, ChatTurnManager.defaultMaxTokens(131_072));
+        assertEquals(16_384, ChatTurnManager.defaultMaxTokens(16_384));
+        // 只兜一个 128K 的防呆天花板。
+        assertEquals(131_072, ChatTurnManager.defaultMaxTokens(1_000_000));
+        // 能力表异常值退回保守默认，避免必然被拒的 max_tokens。
+        assertEquals(8_192, ChatTurnManager.defaultMaxTokens(0));
+    }
+
+    @Test
     void aCompleteToolCallBlockIsStrippedButTheAnswerStays() {
         String text = "前言<tool_call><function=search_web><parameter=query>x</parameter>"
                 + "</function></tool_call>后记";

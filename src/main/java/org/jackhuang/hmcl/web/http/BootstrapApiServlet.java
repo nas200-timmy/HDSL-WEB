@@ -26,6 +26,8 @@ import jakarta.servlet.http.HttpServletResponse;
 import org.jackhuang.hmcl.dsh.BootstrapCatalog;
 import org.jackhuang.hmcl.dsh.BootstrapRuntimeManager;
 import org.jackhuang.hmcl.dsh.BuildToolchainManager;
+import org.jackhuang.hmcl.dsh.GitRuntimeManager;
+import org.jackhuang.hmcl.dsh.LocaleRuntimeManager;
 import org.jackhuang.hmcl.dsh.PythonResolver;
 import org.jackhuang.hmcl.dsh.PythonRuntimeManager;
 import org.jackhuang.hmcl.dsh.UvRuntime;
@@ -61,7 +63,7 @@ public final class BootstrapApiServlet extends HttpServlet {
 
     /// Bundles this page can provision.
     private static final List<String> BUNDLES = List.of("closure", "ca", "python",
-            "toolchain", "toolchain-portable", "uv");
+            "toolchain", "toolchain-portable", "toolchain-gcc", "locales", "git", "uv");
 
     private final TaskService tasks;
 
@@ -76,6 +78,10 @@ public final class BootstrapApiServlet extends HttpServlet {
 
     @Override
     protected void doPost(HttpServletRequest request, HttpServletResponse response) throws IOException {
+        if ("/preference".equals(request.getPathInfo())) {
+            updatePreference(request, response);
+            return;
+        }
         String bundle = bundleOf(request);
         if (bundle == null || !BUNDLES.contains(bundle)) {
             Json.error(response, HttpServletResponse.SC_BAD_REQUEST, "unknown_bundle: " + bundle);
@@ -126,6 +132,25 @@ public final class BootstrapApiServlet extends HttpServlet {
                                 live::isCancelled);
                 return toolchain.portable() ? "便携工具链已就绪" : "便携工具链已是宿主工具链";
             });
+            case "toolchain-gcc" -> tasks.submit("bootstrap-toolchain-gcc", null, live -> {
+                live.update("下载并组装完整 GCC 工具链（含 sysroot）", -1);
+                BuildToolchainManager.Toolchain toolchain = BuildToolchainManager.defaultManager()
+                        .installGcc((message, fraction) -> live.update(message, fraction),
+                                live::isCancelled);
+                return "完整 GCC 工具链已就绪";
+            });
+            case "locales" -> tasks.submit("bootstrap-locales", null, live -> {
+                live.update("下载并编译 UTF-8 locales 与 terminfo", -1);
+                LocaleRuntimeManager.Installed installed = LocaleRuntimeManager.ensureShared(
+                        (message, fraction) -> live.update(message, fraction));
+                return "Locales " + installed.version() + " 已就绪";
+            });
+            case "git" -> tasks.submit("bootstrap-git", null, live -> {
+                live.update("下载并校验原生 Git 运行时", -1);
+                GitRuntimeManager.Installed installed = GitRuntimeManager.ensureShared(
+                        (message, fraction) -> live.update(message, fraction));
+                return "原生 Git " + installed.version() + " 已就绪";
+            });
             case "uv" -> tasks.submit("bootstrap-uv", null, live -> {
                 live.update("下载并校验 uv", -1);
                 org.jackhuang.hmcl.web.brand.BrandInstaller.ensureSharedUv(
@@ -136,6 +161,36 @@ public final class BootstrapApiServlet extends HttpServlet {
         };
     }
 
+    private void updatePreference(HttpServletRequest request, HttpServletResponse response)
+            throws IOException {
+        String body = request.getReader().lines().collect(Collectors.joining("\n"));
+        String portable;
+        try {
+            JsonObject object = JsonParser.parseString(body).getAsJsonObject();
+            portable = object.get("portable").getAsString();
+        } catch (RuntimeException e) {
+            Json.error(response, HttpServletResponse.SC_BAD_REQUEST, "invalid_preference");
+            return;
+        }
+        if (!"zig".equals(portable) && !"gcc".equals(portable)) {
+            Json.error(response, HttpServletResponse.SC_BAD_REQUEST, "invalid_preference");
+            return;
+        }
+        if ("gcc".equals(portable) && BuildToolchainManager.defaultManager().installedGcc() == null) {
+            Json.error(response, HttpServletResponse.SC_CONFLICT, "gcc_not_installed: 请先安装完整 GCC 工具链");
+            return;
+        }
+        try {
+            BuildToolchainManager.defaultManager().setPortablePreference(portable);
+        } catch (IOException e) {
+            Json.error(response, HttpServletResponse.SC_INTERNAL_SERVER_ERROR, e.getMessage());
+            return;
+        }
+        AuditLog.log(AuditLog.Channel.WEB, "bootstrap.preference", portable, "updated",
+                actorOf(request), request.getRemoteAddr());
+        Json.write(response, report());
+    }
+
     /// The whole page in one response.
     ///
     /// @return the JSON body
@@ -144,12 +199,17 @@ public final class BootstrapApiServlet extends HttpServlet {
         body.addProperty("catalog", BootstrapCatalog.origin().describe());
         body.addProperty("pythonPolicy",
                 PythonResolver.policy().name().toLowerCase(java.util.Locale.ROOT));
+        body.addProperty("portablePreference",
+                BuildToolchainManager.defaultManager().portablePreference());
         JsonArray bundles = new JsonArray();
         bundles.add(closure());
         bundles.add(ca());
         bundles.add(python());
+        bundles.add(locales());
+        bundles.add(git());
         bundles.add(toolchain());
         bundles.add(portableToolchain());
+        bundles.add(gccToolchain());
         bundles.add(uv());
         body.add("bundles", bundles);
         body.addProperty("generatedAt", Instant.now().toString());
@@ -161,6 +221,26 @@ public final class BootstrapApiServlet extends HttpServlet {
         if (OperatingSystem.CURRENT_OS != OperatingSystem.LINUX) {
             return bundle("closure", "运行时闭包", "not-applicable",
                     "此系统的 Node.js 不链接 glibc 闭包", why, null, null, null, false);
+        }
+        if (org.jackhuang.hmcl.dsh.PythonRuntimeManager.isMusl()) {
+            boolean hasSetpriv = org.jackhuang.hmcl.dsh.BootstrapRuntimeManager.currentMuslSetprivDir() != null
+                    || org.jackhuang.hmcl.util.platform.Privileges.hasUsableSetpriv();
+            boolean hasNodeLibraries = org.jackhuang.hmcl.dsh.BootstrapRuntimeManager.muslNodeLibrariesAvailable()
+                    || org.jackhuang.hmcl.dsh.BootstrapRuntimeManager.muslBundleHasNodeLibraries();
+            boolean ready = hasSetpriv && hasNodeLibraries;
+            String detail;
+            if (ready) {
+                detail = hasNodeLibraries
+                        ? "musl：libstdc++ / libgcc 与 setpriv 已就绪"
+                        : "musl：setpriv 已就绪";
+            } else if (!hasNodeLibraries) {
+                detail = "musl 缺少 libstdc++ / libgcc，首次安装 Node.js 时会自动补齐"
+                        + "（或执行 apk add libstdc++ libgcc）";
+            } else {
+                detail = "musl setpriv 将在首次需要时自动安装";
+            }
+            return bundle("closure", "运行时闭包", ready ? "ready" : "not-applicable",
+                    detail, why, null, null, null, false);
         }
         BootstrapRuntimeManager.Installed installed = BootstrapRuntimeManager.currentRuntimeClosure();
         List<String> missing = BootstrapRuntimeManager.missingNodeLibraries();
@@ -236,6 +316,18 @@ public final class BootstrapApiServlet extends HttpServlet {
             return bundle("toolchain", label, "ready", detail, why, null, null,
                     toolchain.directory(), false);
         }
+        if (org.jackhuang.hmcl.dsh.PythonRuntimeManager.isMusl()) {
+            if (!BuildToolchainManager.muslAvailable()) {
+                return bundle("toolchain", "构建工具链（静态 musl GCC）", "not-applicable",
+                        "此 musl 平台未固定工具链；请用系统包安装（Alpine: apk add build-base）",
+                        why, null, null, null, false);
+            }
+            return bundle("toolchain", "构建工具链（静态 musl GCC）", "missing",
+                    "未安装；点击下载 " + BuildToolchainManager.muslVersion()
+                            + "（Alpine GCC 14.2 + binutils + make + pkgconf + musl sysroot，"
+                            + "SHA-256 校验）",
+                    why, null, null, null, true);
+        }
         return bundle("toolchain", label, "missing",
                 toolchain.missing().isEmpty() ? "没有可用的编译器"
                         : "缺 " + String.join(", ", toolchain.missing())
@@ -248,6 +340,26 @@ public final class BootstrapApiServlet extends HttpServlet {
 /// host whose compiler is incomplete). `auto` still prefers the system toolchain,
 /// so this never changes a build behind the operator's back.
 static JsonObject portableToolchain() {
+        if (org.jackhuang.hmcl.dsh.PythonRuntimeManager.isMusl()) {
+            String why = "musl 系统（如 Alpine）不运行 glibc 工具链；此静态 musl GCC + binutils + make"
+                    + " + pkgconf + musl sysroot 供 node-gyp、ffmpeg 源码/全编码构建使用；"
+                    + "原生模块需要 Python 时可用面板 CPython 3.12（或宿主 python3）。";
+            BuildToolchainManager.Toolchain installed =
+                    BuildToolchainManager.defaultManager().installedMusl();
+            if (installed != null && installed.usable()) {
+                return bundle("toolchain-portable", "静态 musl GCC 工具链", "ready",
+                        installed.describe(), why, null, null, installed.directory(), false);
+            }
+            if (!BuildToolchainManager.muslAvailable()) {
+                return bundle("toolchain-portable", "静态 musl GCC 工具链", "not-applicable",
+                        "此 musl 平台未固定工具链；请用 apk add build-base", why,
+                        null, null, null, false);
+            }
+            return bundle("toolchain-portable", "静态 musl GCC 工具链", "missing",
+                    "未安装；点击下载 GCC " + BuildToolchainManager.muslVersion()
+                            + "（官方 CDN + 镜像测速，SHA-256 校验）",
+                    why, null, null, null, true);
+        }
         boolean windows = OperatingSystem.CURRENT_OS == OperatingSystem.WINDOWS;
         String kind = windows
                 ? "w64devkit " + BuildToolchainManager.windowsPortableVersion()
@@ -264,12 +376,121 @@ static JsonObject portableToolchain() {
                     installed.directory(), false);
         }
         if (!canInstallToolchain()) {
+            String reason = org.jackhuang.hmcl.dsh.PythonRuntimeManager.isMusl()
+                    ? "musl 系统不运行 glibc 版 Zig 工具链（Alpine: apk add build-base）"
+                    : "此平台没有固定版本的便携工具链";
             return bundle("toolchain-portable", label, "not-applicable",
-                    "此平台没有固定版本的便携工具链", why, null, null, null, false);
+                    reason, why, null, null, null, false);
         }
         return bundle("toolchain-portable", label, "missing",
                 "未安装；点击下载 " + kind + "（官方源 + 内置镜像，安装前测速）",
                 why, null, null, null, true);
+    }
+
+    static JsonObject locales() {
+        String why = "精简镜像缺 locale 时子进程退回 ASCII（中文路径/文件乱码），缺 terminfo 时终端能力受限。"
+                + "提供 C.UTF-8、en_US.UTF-8、zh_CN.UTF-8 与 xterm-256color；宿主已有 UTF-8 locale 时不会注入。";
+        LocaleRuntimeManager.Installed installed = LocaleRuntimeManager.currentShared();
+        if (installed != null) {
+            return bundle("locales", "Locales 与 terminfo", "ready",
+                    installed.version() + " · " + String.join(", ", installed.record().names),
+                    why, null, null, installed.directory(), false);
+        }
+        if (OperatingSystem.CURRENT_OS != OperatingSystem.LINUX) {
+            return bundle("locales", "Locales 与 terminfo", "not-applicable",
+                    "仅 Linux 需要", why, null, null, null, false);
+        }
+        if (org.jackhuang.hmcl.dsh.PythonRuntimeManager.isMusl()) {
+            return bundle("locales", "Locales 与 terminfo", "not-applicable",
+                    "musl 系统内建 UTF-8，无需 glibc locales", why, null, null, null, false);
+        }
+        boolean hostOk = LocaleRuntimeManager.hostHasUtf8Locale(
+                LocaleRuntimeManager.hostLocaleDirectories(), Files::exists)
+                && LocaleRuntimeManager.hostHasXterm256Color(
+                        LocaleRuntimeManager.hostTerminfoDirectories(), Files::exists);
+        BootstrapCatalog.Locales pinned = BootstrapCatalog.current().locales();
+        BootstrapCatalog.ToolchainArtifact first = pinned == null || pinned.artifacts().isEmpty()
+                ? null : pinned.artifacts().get(0);
+        return bundle("locales", "Locales 与 terminfo", hostOk ? "ready" : "missing",
+                hostOk ? "宿主已提供 UTF-8 locale 与 terminfo，无需下载"
+                        : "未安装（点击下载并预编译 C.UTF-8 / en_US.UTF-8 / zh_CN.UTF-8）",
+                why, hostOk || first == null ? null : first.url(),
+                hostOk || first == null ? null : first.sha256(), null, !hostOk && pinned != null);
+    }
+
+    static JsonObject git() {
+        String why = "面板自身的补丁与解析已走进程内 JGit；此原生 Git 供 agent 终端、node-gyp、"
+                + "pnpm git 依赖使用。仅当宿主 PATH 没有 git 时才会注入，不覆盖宿主配置。";
+        GitRuntimeManager.Installed installed = GitRuntimeManager.currentShared();
+        if (installed != null) {
+            return bundle("git", "原生 Git 运行时（可选）", "ready",
+                    installed.version() + " · " + installed.directory(),
+                    why, null, null, installed.directory(), false);
+        }
+        if (!GitRuntimeManager.portableAvailable()) {
+            String reason = org.jackhuang.hmcl.dsh.PythonRuntimeManager.isMusl()
+                    ? "musl 系统请用系统包安装 git（Alpine: apk add git），面板不注入 glibc 版"
+                    : "此平台没有固定版本的原生 Git";
+            return bundle("git", "原生 Git 运行时（可选）", "not-applicable",
+                    reason, why, null, null, null, false);
+        }
+        boolean hostGit = GitRuntimeManager.hostHasGit(System.getenv("PATH"));
+        BootstrapCatalog.Git pinned = BootstrapCatalog.current().git();
+        String url = null;
+        String sha = null;
+        if (!hostGit && pinned != null) {
+            if (OperatingSystem.CURRENT_OS == OperatingSystem.WINDOWS && pinned.windows() != null) {
+                url = pinned.windows().url();
+                sha = pinned.windows().sha256();
+            } else if (OperatingSystem.CURRENT_OS == OperatingSystem.LINUX
+                    && pinned.linux() != null && !pinned.linux().artifacts(archTag()).isEmpty()) {
+                BootstrapCatalog.ToolchainArtifact first = pinned.linux().artifacts(archTag()).get(0);
+                url = first.url();
+                sha = first.sha256();
+            }
+        }
+        return bundle("git", "原生 Git 运行时（可选）", hostGit ? "ready" : "missing",
+                hostGit ? "宿主已提供 git（可不安装）" : "未安装（宿主无 git，点击下载）",
+                why, url, sha, null, !hostGit);
+    }
+
+    static JsonObject gccToolchain() {
+        String why = "完整 GNU GCC 10 + binutils + glibc sysroot（含 OpenMP、ASan/UBSan/TSan、"
+                + "编译器自举与内核构建依赖）。宿主已有可用 GCC 时优先使用宿主 GCC，无需下载；"
+                + "安装元包后可在此切换默认便携工具链。";
+        BuildToolchainManager manager = BuildToolchainManager.defaultManager();
+        BuildToolchainManager.Toolchain installed = manager.installedGcc();
+        if (installed != null && installed.usable()) {
+            return bundle("toolchain-gcc", "完整 GCC 工具链（可选）", "ready",
+                    installed.describe(), why, null, null, installed.directory(), false);
+        }
+        if (OperatingSystem.CURRENT_OS == OperatingSystem.WINDOWS) {
+            return bundle("toolchain-gcc", "完整 GCC 工具链（可选）", "not-applicable",
+                    "Windows 请使用 w64devkit（MinGW GCC）", why, null, null, null, false);
+        }
+        BuildToolchainManager.Toolchain hostGcc = manager.hostGcc();
+        if (hostGcc.usable()) {
+            BuildToolchainManager.Tool tool = hostGcc.tools().stream()
+                    .filter(t -> t.name().equals("gcc")).findFirst().orElse(null);
+            String detail = "宿主已提供 " + (tool == null ? "GCC" : tool.version())
+                    + "（" + hostGcc.pathOf("gcc") + "），构建时优先使用，无需下载";
+            return bundle("toolchain-gcc", "完整 GCC 工具链（可选）", "ready",
+                    detail, why, null, null, null, false);
+        }
+        BootstrapCatalog.Linux gcc = BootstrapCatalog.current().toolchain() == null
+                ? null : BootstrapCatalog.current().toolchain().gcc();
+        if (!BuildToolchainManager.gccAvailable() || gcc == null) {
+            String reason = org.jackhuang.hmcl.dsh.PythonRuntimeManager.isMusl()
+                    ? "musl 系统不运行 glibc sysroot（Alpine: apk add build-base）"
+                    : "此平台没有固定版本的 GCC 元包（缺 " + String.join(", ", hostGcc.missing()) + "）";
+            return bundle("toolchain-gcc", "完整 GCC 工具链（可选）", "not-applicable",
+                    reason, why, null, null, null, false);
+        }
+        BootstrapCatalog.ToolchainArtifact first = gcc.artifacts(archTag()).get(0);
+        return bundle("toolchain-gcc", "完整 GCC 工具链（可选）", "missing",
+                "未安装，且宿主缺 " + String.join(", ", hostGcc.missing())
+                        + "；点击下载并组装完整 GCC（约 90MB 下载，含 sysroot）",
+                why, first.url(), first.sha256(), null, true);
     }
 
     static JsonObject uv() {

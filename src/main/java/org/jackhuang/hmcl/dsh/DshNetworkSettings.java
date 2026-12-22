@@ -99,10 +99,10 @@ public final class DshNetworkSettings {
 
             // node-gyp runs `make` without `-j` unless it is told how many jobs it may start, and
             // it reads the count from here. This is the difference between compiling node-pty in
-            // seconds and in minutes on a machine with twelve cores.
+            // seconds and in minutes on a machine with twelve cores. `JOBS` is for make/node-gyp:
+            // npm 11.21+ no longer knows a `jobs` option and warns on `npm_config_jobs`.
             String jobs = Integer.toString(Math.max(1, Runtime.getRuntime().availableProcessors()));
             environment.put("JOBS", jobs);
-            environment.put("npm_config_jobs", jobs);
 
             Integer concurrency = settings.getDownloadConcurrency();
             if (concurrency != null && concurrency > 0) {

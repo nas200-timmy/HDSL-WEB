@@ -175,6 +175,34 @@ class ZcodeRuntimeTest {
         assertEquals(ZcodeRuntime.State.STOPPED, ZcodeRuntime.status(instance.id()).state());
     }
 
+    @Test
+    void killAllForciblyStopsEveryZcodeProcessAndAllowsRestart() throws Exception {
+        NodeDshStub.assumeNode();
+        ZcodeInstanceManager manager = manager();
+        ZcodeInstance one = manager.create("one", null, null);
+        ZcodeInstance two = manager.create("two", null, null);
+        try {
+            assertEquals(ZcodeRuntime.State.RUNNING, ZcodeRuntime.launch(manager, one,
+                    Map.of("FAKE_ZCODE_ARGS_FILE", dataDir.resolve("one.json").toString()),
+                    "node", PACKAGE).state());
+            assertEquals(ZcodeRuntime.State.RUNNING, ZcodeRuntime.launch(manager, two,
+                    Map.of("FAKE_ZCODE_ARGS_FILE", dataDir.resolve("two.json").toString()),
+                    "node", PACKAGE).state());
+
+            assertEquals(2, ZcodeRuntime.killAllForcibly());
+            assertTrue(ZcodeRuntime.liveRootPids().isEmpty());
+            assertEquals(ZcodeRuntime.State.STOPPED, ZcodeRuntime.status(one.id()).state());
+            assertEquals(ZcodeRuntime.State.STOPPED, ZcodeRuntime.status(two.id()).state());
+
+            ZcodeInstance updated = manager.find(one.id());
+            assertEquals(ZcodeRuntime.State.RUNNING, ZcodeRuntime.launch(manager, updated,
+                    Map.of("FAKE_ZCODE_ARGS_FILE", dataDir.resolve("one-re.json").toString()),
+                    "node", PACKAGE).state(), "ZCode can start again after the brake");
+        } finally {
+            ZcodeRuntime.killAllForcibly();
+        }
+    }
+
     /// The runtime host asset is staged under `<data>/zcode/assets`, while the
     /// manager's root is `<data>/zcode/instances`. The launch must name the
     /// former; naming the latter (the old behaviour) pointed upstream's lookup

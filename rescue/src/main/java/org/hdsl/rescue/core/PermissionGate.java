@@ -1,0 +1,770 @@
+/*
+ * HDSL Rescue
+ * Copyright (C) 2026  HDSL-web contributors
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ */
+package org.hdsl.rescue.core;
+
+import com.google.gson.JsonObject;
+import org.jetbrains.annotations.NotNullByDefault;
+import org.jetbrains.annotations.Nullable;
+
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+
+/// Decides whether a tool call may run, must ask, or is refused.
+///
+/// Three layers, in order, so the strictest always wins:
+///
+/// 1. **Hard blocks** — secret files, the panel's own jar and process, and
+///    self-destructive commands. These refuse in every mode and cannot be
+///    unlocked by approval, because this agent runs inside the panel: killing
+///    the panel kills the agent with it ("一荣俱荣，一损俱损").
+/// 2. **Scope gates** — tools marked with a required developer scope refuse
+///    until the session is elevated for that scope.
+/// 3. **Mode** — read-only tools always allow; mutating tools follow the
+///    session's [PermissionMode].
+@NotNullByDefault
+public final class PermissionGate {
+
+    /// Paths that must never be read or written by the generic file tools.
+    private static final List<String> SECRET_PATH_MARKERS = List.of(
+            "/.env", "/id_rsa", "/id_ed25519", "/id_dsa", "/id_ecdsa",
+            ".pem", "server.yaml", "developer.json", "agent.json", "users.json",
+            "auth/", "certs/", ".ssh/", "launcher-settings",
+            // Per-instance provider credentials kept by dsh/brands (`home/.credentials.yaml`,
+            // `*.credentials`): owned by the agent uid with 0600, so the kernel grants the
+            // agent access — only this hard block keeps them out of the model's context.
+            ".credentials", "credentials.yaml", "credentials.yml",
+            "/auth", "/certs", "/etc/shadow", "/etc/passwd", "/etc/sudoers",
+            "/etc/gshadow", "/etc/security/opasswd", "chpasswd");
+
+    /// Command fragments that are refused regardless of mode. `rm -rf` targets
+    /// are handled by [destructiveRmTarget] instead of a substring list: a
+    /// plain `contains("rm -rf /data")` also matches the perfectly ordinary
+    /// `rm -rf /data/kimi-code`.
+    private static final List<String> DESTRUCTIVE_FRAGMENTS = List.of(
+            ":(){ :|:&", "mkfs", "dd if=", "> /dev/sda");
+
+    /// Programs that power the machine off; matched as the program of a
+    /// command segment so that `grep shutdown notes.md` is not blocked.
+    private static final Set<String> SHUTDOWN_PROGRAMS = Set.of(
+            "shutdown", "poweroff", "halt", "reboot");
+
+    /// Redirections that discard output or duplicate a descriptor — not writes.
+    private static final java.util.regex.Pattern SAFE_REDIRECT = java.util.regex.Pattern.compile(
+            "\\d?>&\\d|\\d?>>?\\s*/dev/(?:null|stdout|stderr|tty)\\b|&>\\s*/dev/null\\b");
+
+    private volatile PermissionMode mode;
+    /// Live scope supplier: read on every decision so a revocation or an expiry
+    /// takes effect mid-turn. A plain Set is wrapped in a constant supplier.
+    private final java.util.function.Supplier<Set<String>> elevatedScopes;
+    private final @Nullable Path panelJarPath;
+    private final long panelPid;
+    private final @Nullable Path workspace;
+    /// The panel is root in a container, but no usable setpriv exists, so child
+    /// processes run with the panel's own root uid — the uid split the security
+    /// model rests on is inactive. Mutating tools and the root-only tools refuse
+    /// (fail-closed) instead of pretending the sandbox still holds.
+    private final boolean uidIsolationBroken;
+
+    public PermissionGate(PermissionMode mode, Set<String> elevatedScopes,
+                          @Nullable Path panelJarPath, long panelPid) {
+        this(mode, elevatedScopes, panelJarPath, panelPid, null);
+    }
+
+    public PermissionGate(PermissionMode mode, Set<String> elevatedScopes,
+                          @Nullable Path panelJarPath, long panelPid,
+                          @Nullable Path workspace) {
+        this(mode, constantScopes(elevatedScopes), panelJarPath, panelPid, workspace, false);
+    }
+
+    /// The live form: scopes are re-read on every decision (the session owns a
+    /// mutable elevation window) and `uidIsolationBroken` turns on fail-closed
+    /// behaviour when the OS uid split is unavailable.
+    public PermissionGate(PermissionMode mode, java.util.function.Supplier<Set<String>> elevatedScopes,
+                          @Nullable Path panelJarPath, long panelPid,
+                          @Nullable Path workspace, boolean uidIsolationBroken) {
+        this.mode = mode;
+        this.elevatedScopes = elevatedScopes == null ? PermissionGate::noScopes : elevatedScopes;
+        this.panelJarPath = panelJarPath;
+        this.panelPid = panelPid;
+        this.workspace = workspace == null ? null : workspace.toAbsolutePath().normalize();
+        this.uidIsolationBroken = uidIsolationBroken;
+    }
+
+    /// Constant scopes with the fail-closed flag (tests, one-shot gates).
+    public PermissionGate(PermissionMode mode, Set<String> elevatedScopes,
+                          @Nullable Path panelJarPath, long panelPid,
+                          @Nullable Path workspace, boolean uidIsolationBroken) {
+        this(mode, constantScopes(elevatedScopes), panelJarPath, panelPid, workspace, uidIsolationBroken);
+    }
+
+    private static java.util.function.Supplier<Set<String>> constantScopes(@Nullable Set<String> scopes) {
+        Set<String> copy = scopes == null ? Set.of() : Set.copyOf(scopes);
+        return () -> copy;
+    }
+
+    private static Set<String> noScopes() {
+        return Set.of();
+    }
+
+    private static boolean isRootTool(String name) {
+        return "pkg".equals(name) || "root_file".equals(name);
+    }
+
+    private Set<String> currentScopes() {
+        Set<String> scopes = elevatedScopes.get();
+        return scopes == null ? Set.of() : scopes;
+    }
+
+    /// Whether a path names a secret or panel-private file, or null when it is
+    /// safe to expose to the model. Shared with the read-only tools and search
+    /// so none of them can leak a credential the file tool would refuse.
+    public static @Nullable String secretMarker(@Nullable String path) {
+        if (path == null) {
+            return null;
+        }
+        // Windows 路径使用反斜杠（目录分隔与末尾目录路径）：统一归一为正斜杠再匹配，
+        // 防止 ".ssh/" / "auth/" 等带正斜杠的标记在反斜杠路径下漏检。
+        String lower = path.toLowerCase(Locale.ROOT).replace('\\', '/');
+        for (String marker : SECRET_PATH_MARKERS) {
+            String m = marker.toLowerCase(Locale.ROOT);
+            if (lower.contains(m)) {
+                return marker;
+            }
+            // 以 "/" 结尾的目录标记（如 ".ssh/"、"auth/"）：当路径恰好指到该目录本身
+            // （末尾没有子文件名）时同样应当命中。
+            if (m.endsWith("/") && lower.endsWith(m.substring(0, m.length() - 1))) {
+                return marker;
+            }
+        }
+        return null;
+    }
+
+    /// The decision for one tool call.
+    public Decision decide(Tool tool, JsonObject args) {
+        // 1. Hard blocks first: nothing below can relax these.
+        String block = hardBlock(tool, args);
+        if (block != null) {
+            return Decision.DENY;
+        }
+        return decideInner(tool, args);
+    }
+
+    /// Whether a call would be hard-blocked, need approval, or run free —
+    /// without executing anything and without side effects. The answer for a
+    /// model that wants to know if a command is safe to send before it burns
+    /// a tool round on a refusal.
+    public String preview(Tool tool, JsonObject args) {
+        String block = hardBlock(tool, args);
+        if (block != null) {
+            return "blocked: " + block;
+        }
+        String scope = requiredScope(tool, args);
+        if (scope != null && !currentScopes().contains(scope)) {
+            return "blocked: tool '" + tool.name() + "' requires the '" + scope
+                    + "' developer scope; the user must elevate this session first";
+        }
+        if (uidIsolationBroken && (isMutatingCall(tool, args) || isRootTool(tool.name()))) {
+            return "blocked: uid isolation is inactive, mutating tools are refused";
+        }
+        return switch (decideInner(tool, args)) {
+            case ALLOW -> isMutatingCall(tool, args)
+                    ? "allowed: mutating; will run without approval (" + mode.id() + " mode)"
+                    : "allowed: read-only; runs free in every mode";
+            case ASK -> "allowed, but approval will be requested (" + mode.id() + " mode)";
+            case DENY -> "blocked: denied by the permission policy";
+        };
+    }
+
+    /// The decision after hard blocks have already passed; the scope gates and
+    /// the uid-isolation fail-closed check run here too so [decide] and
+    /// [preview] can never disagree.
+    private Decision decideInner(Tool tool, JsonObject args) {
+        // 2. Scope gates: a tool that names a required scope refuses until the
+        //    session carries it. The scopes are read live so a revocation or an
+        //    expiry mid-turn takes effect on the next call.
+        String requiredScope = requiredScope(tool, args);
+        if (requiredScope != null && !currentScopes().contains(requiredScope)) {
+            return Decision.DENY;
+        }
+
+        // 2b. Fail closed when the uid split is gone: the panel is root in a
+        //     container but cannot drop children (no util-linux setpriv), so
+        //     child processes and file tools run as root. Hard blocks and string
+        //     matching cannot stand in for the kernel; only read-only tools run.
+        if (uidIsolationBroken && (isMutatingCall(tool, args) || isRootTool(tool.name()))) {
+            return Decision.DENY;
+        }
+
+        // 3. The git-control-path guard (kimi code's git-control-path-access-ask):
+        //    a file tool whose path names a `.git` directory still asks in
+        //    Always Ask and Ask When Needed; only Never Ask approves it.
+        if (mode != PermissionMode.YOLO && touchesGitControlPath(tool, args)) {
+            return Decision.ASK;
+        }
+
+        // 4. Mode: read-only is always free; mutation follows the mode.
+        if (!isMutatingCall(tool, args)) {
+            return Decision.ALLOW;
+        }
+        return switch (mode) {
+            case ASK -> gitWorkTreeWriteApproved(tool, args) ? Decision.ALLOW : Decision.ASK;
+            // "Ask when needed", matching kimi code's Ask When Needed: ordinary
+            // edits and commands run freely; only the built-in dangerous-command
+            // guard (shutdown/reboot/rm -rf outside /tmp/mkfs/systemctl
+            // poweroff/dd to a device …) still asks. Unanalyzable commands are
+            // approved, as kimi code does in this mode.
+            case AUTO_EDIT -> asksWhenNeeded(tool, args) ? Decision.ASK : Decision.ALLOW;
+            case YOLO -> Decision.ALLOW;
+        };
+    }
+
+    /// The dangerous-command guard: the one built-in policy that still asks in
+    /// "ask when needed" mode (kimi code's dangerous-command-ask). Everything
+    /// else — panel actions, the Git tool, Read/Write/Edit outside `.git` — runs
+    /// freely. The root-only tools are the exception: changing system packages
+    /// or root-owned files cannot be undone with git, so mutating `pkg` /
+    /// `root_file` actions still ask in this mode.
+    private static boolean asksWhenNeeded(Tool tool, JsonObject args) {
+        String name = tool.name();
+        if ("Bash".equals(name)) {
+            return ShellDanger.isDangerousCommand(bashCommandOf(args));
+        }
+        if ("pkg".equals(name) || "root_file".equals(name)) {
+            return RootPolicy.isMutating(name, args);
+        }
+        // Deleting files cannot be undone with git the way an edit can, even
+        // when the files are caches: the user still sees the listing first.
+        if ("panel_disk_cleanup".equals(name)) {
+            return isMutatingCall(tool, args);
+        }
+        return false;
+    }
+
+    /// kimi code's git-cwd-write-approve: a Write/Edit whose target stays
+    /// inside the workspace runs without a card when the workspace is a git
+    /// working tree — git keeps the previous state, so the edit is reversible.
+    private boolean gitWorkTreeWriteApproved(Tool tool, JsonObject args) {
+        String name = tool.name();
+        if (!"Write".equals(name) && !"Edit".equals(name)) {
+            return false;
+        }
+        if (workspace == null) {
+            return false;
+        }
+        String path = stringArg(args, "path");
+        if (path == null || path.isBlank()) {
+            return false;
+        }
+        Path target;
+        try {
+            Path raw = Path.of(path);
+            target = (raw.isAbsolute() ? raw : workspace.resolve(raw)).normalize();
+        } catch (RuntimeException e) {
+            return false;
+        }
+        if (!target.startsWith(workspace)) {
+            return false;
+        }
+        return insideGitWorkTree(workspace);
+    }
+
+    /// Whether `start` (or an ancestor) carries a `.git` directory or a
+    /// `gitdir:` pointer file — a git working tree, the same probe kimi code
+    /// uses (findGitWorkTree).
+    private static boolean insideGitWorkTree(Path start) {
+        Path dir = start.toAbsolutePath().normalize();
+        while (dir != null) {
+            Path dotGit = dir.resolve(".git");
+            if (java.nio.file.Files.isDirectory(dotGit)
+                    || java.nio.file.Files.isRegularFile(dotGit)) {
+                return true;
+            }
+            dir = dir.getParent();
+        }
+        return false;
+    }
+
+    /// Whether a file tool's `path` names a `.git` control directory. The same
+    /// rule kimi code applies to every file access (git-control-path-access-ask).
+    private static boolean touchesGitControlPath(Tool tool, JsonObject args) {
+        String name = tool.name();
+        if (!"Read".equals(name) && !"Write".equals(name) && !"Edit".equals(name)
+                && !"Glob".equals(name) && !"Grep".equals(name) && !"root_file".equals(name)) {
+            return false;
+        }
+        String path = stringArg(args, "path");
+        if (path == null || path.isBlank()) {
+            return false;
+        }
+        for (String part : path.split("[/\\\\]+")) {
+            if (".git".equalsIgnoreCase(part)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// The command text a Bash call wants to run: `command`, or `script` in
+    /// script mode (which is the same text to every policy that inspects it).
+    private static @Nullable String bashCommandOf(JsonObject args) {
+        String command = stringArg(args, "command");
+        if (command == null || command.isBlank()) {
+            command = stringArg(args, "script");
+        }
+        return command;
+    }
+
+    /// Whether this specific call mutates state. Most tools answer statically
+    /// ([Tool#mutates]); a multi-action tool like the `Git` tool mutates only
+    /// for some actions (commit, checkout), which is decided from its arguments
+    /// here so `status`/`diff`/`log` need no approval while `commit` does.
+    static boolean isMutatingCall(Tool tool, JsonObject args) {
+        if ("Bash".equals(tool.name())) {
+            String command = bashCommandOf(args);
+            if (command != null && ShellPolicy.isReadOnlyCommand(command)) {
+                return false;
+            }
+            return true;
+        }
+        if ("Git".equals(tool.name())) {
+            return GitPolicy.isMutating(args);
+        }
+        if ("pkg".equals(tool.name()) || "root_file".equals(tool.name())) {
+            return RootPolicy.isMutating(tool.name(), args);
+        }
+        if ("http_request".equals(tool.name())) {
+            String method = stringArg(args, "method");
+            String m = method == null ? "" : method.trim().toUpperCase(Locale.ROOT);
+            return !(m.equals("GET") || m.equals("HEAD") || m.equals("OPTIONS"));
+        }
+        if ("Archive".equals(tool.name())) {
+            String action = stringArg(args, "action");
+            return action == null || !"list".equalsIgnoreCase(action.trim());
+        }
+        if ("panel_instance_action".equals(tool.name())) {
+            String action = stringArg(args, "action");
+            return action == null || !"status".equalsIgnoreCase(action.trim());
+        }
+        // A dry run only reads the disk; only a real deletion is a mutation.
+        if ("panel_disk_cleanup".equals(tool.name())) {
+            return args != null && args.has("dry_run") && args.get("dry_run").isJsonPrimitive()
+                    && !args.get("dry_run").getAsBoolean();
+        }
+        return tool.mutates();
+    }
+
+    /// The refusal reason for a hard-blocked or scope-blocked call, or null.
+    public @Nullable String refusalReason(Tool tool, JsonObject args) {
+        String block = hardBlock(tool, args);
+        if (block != null) {
+            return block;
+        }
+        String requiredScope = requiredScope(tool, args);
+        if (requiredScope != null && !currentScopes().contains(requiredScope)) {
+            return "tool '" + tool.name() + "' requires the '" + requiredScope
+                    + "' developer scope; the user must elevate this session first";
+        }
+        if (uidIsolationBroken && (isMutatingCall(tool, args) || isRootTool(tool.name()))) {
+            return "uid isolation is inactive (panel runs as root in a container but no util-linux "
+                    + "setpriv is available), so child processes would run as root: mutating tools "
+                    + "and root tools are refused until setpriv is installed";
+        }
+        return null;
+    }
+
+    /// Updates the active mode in place so a running turn picks up a mode
+    /// switch at the next permission decision.
+    public void setMode(PermissionMode next) {
+        if (next != null) {
+            this.mode = next;
+        }
+    }
+
+    /// The current permission mode.
+    public PermissionMode mode() {
+        return mode;
+    }
+
+    /// Whether a call is hard-blocked (deny) vs merely needing a scope.
+    public boolean isHardBlocked(Tool tool, JsonObject args) {
+        return hardBlock(tool, args) != null;
+    }
+
+    private @Nullable String hardBlock(Tool tool, JsonObject args) {
+        String name = tool.name();
+        if ("Read".equals(name) || "Write".equals(name) || "Edit".equals(name)) {
+            String path = stringArg(args, "path");
+            String secret = secretPath(path);
+            if (secret != null) {
+                return "access to '" + path + "' is blocked: it names a secret or panel-private file";
+            }
+            String jarBlock = jarPathBlock(path);
+            if (jarBlock != null) {
+                return jarBlock;
+            }
+        }
+        if ("Bash".equals(name)) {
+            String command = bashCommandOf(args);
+            String cmdBlock = commandBlock(command);
+            if (cmdBlock != null) {
+                return cmdBlock;
+            }
+        }
+        if ("Git".equals(name)) {
+            // Same rule as the shell and the file tools: naming a secret path is
+            // blocked in every mode — `diff`/`log` on it would read its content,
+            // `add` would commit it. Calls that name no path (whole repository)
+            // stay allowed.
+            for (String raw : gitPaths(args)) {
+                String secret = secretPath(raw);
+                if (secret != null) {
+                    return "access to '" + raw + "' is blocked: it names a secret or panel-private file";
+                }
+            }
+        }
+        if ("root_file".equals(name)) {
+            // The root-only file tool obeys the same secret/jar/kernel-tree
+            // rules as the ordinary file tools — root does not lift them.
+            String path = stringArg(args, "path");
+            if (path != null && !path.isBlank()) {
+                boolean write = RootPolicy.isMutating(name, args);
+                String reason = RootPolicy.pathBlockReason(path, write, panelJarPath);
+                if (reason != null) {
+                    return reason;
+                }
+            }
+        }
+        return null;
+    }
+
+    /// The paths a `Git` call names explicitly (`path`, any `paths` array, and
+    /// the `from`/`to` of a rename).
+    private static java.util.List<String> gitPaths(JsonObject args) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        String path = stringArg(args, "path");
+        if (path != null && !path.isBlank()) {
+            out.add(path);
+        }
+        for (String key : new String[]{"from", "to"}) {
+            String value = stringArg(args, key);
+            if (value != null && !value.isBlank()) {
+                out.add(value);
+            }
+        }
+        if (args != null && args.has("paths") && args.get("paths").isJsonArray()) {
+            for (com.google.gson.JsonElement el : args.getAsJsonArray("paths")) {
+                if (el.isJsonPrimitive()) {
+                    out.add(el.getAsString());
+                }
+            }
+        }
+        return out;
+    }
+
+    private @Nullable String secretPath(@Nullable String path) {
+        if (path == null) {
+            return null;
+        }
+        String direct = secretMarker(path);
+        if (direct != null) {
+            return direct;
+        }
+        // A symlink with an innocent name can point at a secret; check the
+        // resolved target too, not only what the model wrote.
+        try {
+            Path raw = Path.of(path);
+            Path candidate = raw.isAbsolute()
+                    ? raw.normalize()
+                    : workspace == null ? null : workspace.resolve(raw).normalize();
+            if (candidate != null && java.nio.file.Files.exists(candidate)) {
+                String real = candidate.toRealPath().toString();
+                String marker = secretMarker(real);
+                if (marker != null) {
+                    return marker;
+                }
+                String realJar = jarPathBlock(real);
+                if (realJar != null) {
+                    return realJar;
+                }
+            } else if (candidate != null && java.nio.file.Files.isSymbolicLink(candidate)) {
+                // Dangling link: check where it points anyway (a secret file
+                // may be created between the check and the read).
+                Path target = candidate.getParent() == null
+                        ? java.nio.file.Files.readSymbolicLink(candidate)
+                        : candidate.getParent().resolve(
+                                java.nio.file.Files.readSymbolicLink(candidate)).normalize();
+                String marker = secretMarker(target.toString());
+                if (marker != null) {
+                    return marker;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
+    }
+
+    private @Nullable String jarPathBlock(@Nullable String path) {
+        if (path == null || panelJarPath == null) {
+            return null;
+        }
+        try {
+            java.nio.file.Path target = java.nio.file.Path.of(path).toAbsolutePath().normalize();
+            if (target.startsWith(panelJarPath.toAbsolutePath().normalize())) {
+                return "modifying the panel's own running jar (" + target
+                        + ") is forbidden: the agent lives inside it";
+            }
+            // The same jar reached through a symlink or a directory symlink.
+            if (java.nio.file.Files.exists(target)
+                    && target.toRealPath().startsWith(panelJarPath.toAbsolutePath().normalize())) {
+                return "modifying the panel's own running jar (" + target
+                        + ") is forbidden: the agent lives inside it";
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
+    }
+
+    private @Nullable String commandBlock(@Nullable String command) {
+        if (command == null) {
+            return null;
+        }
+        String lower = command.toLowerCase(Locale.ROOT);
+        for (String fragment : DESTRUCTIVE_FRAGMENTS) {
+            if (lower.contains(fragment)) {
+                return "command is blocked as self-destructive: " + fragment;
+            }
+        }
+        // Shutdown-style programs are matched as the program of a command
+        // segment, so a mere mention (grep shutdown notes.md) is not blocked.
+        for (String segment : ShellPolicy.splitSegments(command)) {
+            String program = ShellPolicy.programOf(segment).toLowerCase(Locale.ROOT);
+            if (SHUTDOWN_PROGRAMS.contains(program)) {
+                return "command is blocked as self-destructive: " + program;
+            }
+        }
+        String rmTarget = destructiveRmTarget(command);
+        if (rmTarget != null) {
+            return "command is blocked as self-destructive: removing " + rmTarget;
+        }
+        // Refuse to signal the panel's own process (killing it kills the agent),
+        // whether by PID, by its jar name, or by pkill java.
+        boolean signals = lower.matches("(?s).*(^|[;&|\\s])(kill|pkill|killall)(\\s|$).*");
+        if (signals) {
+            boolean targetsPanel = (panelPid > 0 && lower.matches("(?s).*\\b" + panelPid + "\\b.*"))
+                    || lower.contains("java")
+                    || lower.contains("hdsl-web")
+                    || lower.matches("(?s).*(^|[;&|\\s])kill\\s+(-\\w+\\s+)?1(\\s|$|;|&).*");
+            if (targetsPanel) {
+                return "command is blocked: it would signal the panel's own process";
+            }
+        }
+        // Password/account database mutations are blocked regardless of mode.
+        if (lower.matches("(?s).*\\b(usermod|useradd|userdel|groupadd|groupdel|chpasswd|passwd)\\b.*")) {
+            return "command is blocked: it would modify system account/password files";
+        }
+        // Reading credentials through a shell is the same leak as read_file.
+        // Quotes split a path into pieces the substring check would miss
+        // (`cat /data/au"th"/users.json`), so the check runs on both the raw
+        // text and the text with quoting characters removed.
+        String marker = secretMarker(lower);
+        if (marker == null) {
+            marker = secretMarker(dequoteShell(lower));
+        }
+        if (marker != null) {
+            return "command is blocked: it references a secret or panel-private path (" + marker + ")";
+        }
+        if (lower.matches("(?s).*(^|[\\s/'\"])\\.env(\\s|$|['\"/=]).*")
+                || dequoteShell(lower).matches("(?s).*(^|[\\s/])\\.env(\\s|$|[/=]).*")) {
+            return "command is blocked: it references .env";
+        }
+        // The running jar must never be replaced or truncated, even in YOLO —
+        // but reading it (`stat`, `unzip -l`, `sha256sum`, even with `2>&1`
+        // or `2>/dev/null`) is a diagnosis we want the agent to be able to run.
+        if (mentionsPanelJar(lower) && writesPanelJar(command, lower)) {
+            return "command is blocked: it would modify or remove the panel's running jar";
+        }
+        return null;
+    }
+
+    /// Strips shell quoting characters so a secret path split across quotes
+    /// (`au"th"`) is still seen as one path by the substring checks.
+    private static String dequoteShell(String command) {
+        StringBuilder out = new StringBuilder(command.length());
+        for (int i = 0; i < command.length(); i++) {
+            char c = command.charAt(i);
+            if (c == '"' || c == '\'' || c == '\\') {
+                continue;
+            }
+            out.append(c);
+        }
+        return out.toString();
+    }
+
+    /// The target of a recursive `rm` that would wipe the root, `$HOME`, or a
+    /// whole top-level directory (`/data`, `/app`, `/etc`, `/data/*`), or null
+    /// when the command has no such invocation. Subdirectories such as
+    /// `/data/kimi-code` are ordinary mutations that go through approval.
+    static @Nullable String destructiveRmTarget(@Nullable String command) {
+        if (command == null || command.isBlank()) {
+            return null;
+        }
+        for (String segment : ShellPolicy.splitSegments(command)) {
+            String[] tokens = segment.trim().split("\\s+");
+            int i = 0;
+            while (i < tokens.length - 1 && isWrapperToken(tokens[i])) {
+                i++;
+            }
+            if (i >= tokens.length) {
+                continue;
+            }
+            String program = tokens[i];
+            int slash = Math.max(program.lastIndexOf('/'), program.lastIndexOf('\\'));
+            if (slash >= 0 && slash < program.length() - 1) {
+                program = program.substring(slash + 1);
+            }
+            if (!"rm".equals(program)) {
+                continue;
+            }
+            boolean recursive = false;
+            List<String> targets = new java.util.ArrayList<>();
+            for (int j = i + 1; j < tokens.length; j++) {
+                String token = tokens[j];
+                if (token.startsWith("--")) {
+                    if (token.equals("--recursive")) {
+                        recursive = true;
+                    }
+                    continue;
+                }
+                if (token.startsWith("-") && token.length() > 1) {
+                    if (token.indexOf('r') >= 0 || token.indexOf('R') >= 0) {
+                        recursive = true;
+                    }
+                    continue;
+                }
+                targets.add(token.replaceAll("^['\"]|['\"]$", ""));
+            }
+            if (!recursive) {
+                continue;
+            }
+            for (String raw : targets) {
+                if (isRootLikeTarget(raw)) {
+                    return raw;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static boolean isWrapperToken(String token) {
+        return "sudo".equals(token) || "env".equals(token)
+                || "command".equals(token) || "nice".equals(token)
+                || token.matches("^[A-Za-z_][A-Za-z0-9_]*=.*");
+    }
+
+    private static boolean isRootLikeTarget(String raw) {
+        String target = raw.replaceAll("/+$", "");
+        if (target.isEmpty() && raw.startsWith("/")) {
+            target = "/";
+        }
+        if (target.equals("/") || target.equals("/*") || target.equals("~") || target.equals("~/*")
+                || target.equals("$HOME") || target.equals("${HOME}")) {
+            return true;
+        }
+        // A whole top-level directory, or everything inside it.
+        if (target.matches("^/[^/]+$") || target.matches("^/[^/]+/\\*$")) {
+            return true;
+        }
+        // Windows drive root (C:\, C:/, C:\*).
+        return target.matches("(?i)^[a-z]:[\\\\/]?$") || target.matches("(?i)^[a-z]:[\\\\/]\\*$");
+    }
+
+    private boolean mentionsPanelJar(String lower) {
+        if (lower.contains("hdsl-web.jar")) {
+            return true;
+        }
+        if (panelJarPath == null) {
+            return false;
+        }
+        String name = panelJarPath.getFileName().toString().toLowerCase(Locale.ROOT);
+        return !name.isBlank() && lower.contains(name);
+    }
+
+    /// Whether a command naming the running jar would actually write it: a
+    /// real redirection (not `2>&1` / `>/dev/null`), or a writing program.
+    private static boolean writesPanelJar(String command, String lower) {
+        String cleaned = SAFE_REDIRECT.matcher(lower).replaceAll(" ");
+        if (cleaned.contains(">")) {
+            return true;
+        }
+        for (String segment : ShellPolicy.splitSegments(command)) {
+            String program = ShellPolicy.programOf(segment).toLowerCase(Locale.ROOT);
+            switch (program) {
+                case "rm", "mv", "cp", "tee", "truncate", "dd", "chmod", "chown", "chgrp",
+                     "ln", "install", "rsync", "patch", "touch", "jar" -> {
+                    return true;
+                }
+                case "sed" -> {
+                    if (segment.matches("(?s).*\\s-[a-zA-Z]*i.*")) {
+                        return true;
+                    }
+                }
+                case "perl" -> {
+                    if (segment.matches("(?s).*\\s-[a-zA-Z]*i.*")) {
+                        return true;
+                    }
+                }
+                case "unzip" -> {
+                    // `unzip -l/-t/-v/-p` only inspects the archive.
+                    if (!segment.matches("(?s).*\\s-(l|t|v|p|Z)(\\s|$).*")) {
+                        return true;
+                    }
+                }
+                default -> {
+                }
+            }
+        }
+        return false;
+    }
+
+    /// The developer scope a tool requires, or null for an ungated tool.
+    ///
+    /// `pkg` and `root_file` gate only their mutating actions: detecting the
+    /// package manager or reading a root-owned config is a diagnostic, while
+    /// installing packages or writing `/etc` needs `root:system`.
+    private static @Nullable String requiredScope(Tool tool, JsonObject args) {
+        return switch (tool.name()) {
+            case "panel_instance_action" -> {
+                String action = stringArg(args, "action");
+                yield action != null && "status".equalsIgnoreCase(action.trim())
+                        ? null : "instances:manage";
+            }
+            case "build_panel" -> "instances:manage";
+            case "panel_mc_action" -> "mc:admin";
+            case "panel_transcode_action" -> "transcode";
+            case "pkg", "root_file" -> RootPolicy.isMutating(tool.name(), args)
+                    ? RootPolicy.ROOT_SCOPE : null;
+            default -> null;
+        };
+    }
+
+    private static boolean isFileTool(Tool tool) {
+        return switch (tool.name()) {
+            case "Write", "Edit" -> true;
+            default -> false;
+        };
+    }
+
+    private static @Nullable String stringArg(JsonObject args, String key) {
+        return args != null && args.has(key) && args.get(key).isJsonPrimitive()
+                ? args.get(key).getAsString() : null;
+    }
+}

@@ -53,23 +53,120 @@ class ChatReasoningTest {
                 ChatEndpoints.OPENAI_COMPLETIONS, "qwen3.8-flash", "medium");
         assertTrue(body.get("enable_thinking").getAsBoolean());
         assertEquals(4096, body.get("thinking_budget").getAsInt());
+        // 不再同时发 reasoning_effort：百炼端点明确拒绝两者并存（HTTP 400）
         assertFalse(body.has("reasoning_effort"));
+    }
+
+    /// 探测出的方言压过模型名推断：qwen 名字但探测结果是 reasoning_effort 时，
+    /// 就按 reasoning_effort 发，不再补百炼字段。
+    @Test
+    void probedDialectOverridesModelNameInference() throws Exception {
+        ChatCapabilities.ReasoningMode effort = new ChatCapabilities.ReasoningMode(
+                "effort", true, List.of("low", "medium", "high"), 0, 0, "probe", "effort");
+        JsonObject body = capture("dashscope/compatible-mode/v1", ChatEndpoints.OPENAI_COMPLETIONS,
+                "qwen4-35b-a3b", "high", null, 512, effort);
+        assertEquals("high", body.get("reasoning_effort").getAsString());
+        assertFalse(body.has("enable_thinking"));
+        assertFalse(body.has("thinking_budget"));
+
+        ChatCapabilities.ReasoningMode toggle = new ChatCapabilities.ReasoningMode(
+                "toggle", true, List.of(), 0, 0, "probe", "dashscope-toggle");
+        JsonObject on = capture("dashscope/compatible-mode/v1", ChatEndpoints.OPENAI_COMPLETIONS,
+                "qwen4-35b-a3b", "on", null, 512, toggle);
+        assertTrue(on.get("enable_thinking").getAsBoolean());
+        assertFalse(on.has("thinking_budget"));
+        assertFalse(on.has("reasoning_effort"));
     }
 
     @Test
     void zhipuGetsThinkingObject() throws Exception {
+        // GLM-5.2+：thinking.type 控开关，reasoning_effort 控强度（文档：仅 GLM-5.2 及以上支持）
         JsonObject on = capture("bigmodel/api/paas/v4",
                 ChatEndpoints.OPENAI_COMPLETIONS, "glm-5.2", "low");
         assertEquals("enabled", on.getAsJsonObject("thinking").get("type").getAsString());
+        assertEquals("low", on.get("reasoning_effort").getAsString());
 
         JsonObject off = capture("bigmodel/api/paas/v4",
                 ChatEndpoints.OPENAI_COMPLETIONS, "glm-5.2", "off");
         assertEquals("disabled", off.getAsJsonObject("thinking").get("type").getAsString());
+        assertFalse(off.has("reasoning_effort"));
+
+        // GLM-4.6 / 4.5 / 5 没有 reasoning_effort，只有 thinking.type 开关
+        JsonObject older = capture("bigmodel/api/paas/v4",
+                ChatEndpoints.OPENAI_COMPLETIONS, "glm-4.6", "high");
+        assertEquals("enabled", older.getAsJsonObject("thinking").get("type").getAsString());
+        assertFalse(older.has("reasoning_effort"));
+    }
+
+    /// Kimi 两种方言：K3 系列始终开启思考、只认顶层 reasoning_effort（low/high/max）；
+    /// K2.6/K2.7 是 thinking.type 开关（默认 enabled，传 disabled 可关）。
+    @Test
+    void kimiK3UsesReasoningEffortWhileK2UsesThinkingType() throws Exception {
+        JsonObject k3 = capture("v1", ChatEndpoints.OPENAI_COMPLETIONS, "kimi-k3.1-pro", "high");
+        assertEquals("high", k3.get("reasoning_effort").getAsString());
+        assertFalse(k3.has("thinking"), "K3 must not send the thinking object");
+
+        JsonObject k3On = capture("v1", ChatEndpoints.OPENAI_COMPLETIONS, "kimi-k3", "on");
+        assertEquals("max", k3On.get("reasoning_effort").getAsString());
+
+        JsonObject k27 = capture("v1", ChatEndpoints.OPENAI_COMPLETIONS, "kimi-k2.7-code", "high");
+        assertEquals("enabled", k27.getAsJsonObject("thinking").get("type").getAsString());
+        assertFalse(k27.has("reasoning_effort"));
+
+        JsonObject k27Off = capture("v1", ChatEndpoints.OPENAI_COMPLETIONS, "kimi-k2.7-code", "off");
+        assertEquals("disabled", k27Off.getAsJsonObject("thinking").get("type").getAsString());
+
+        assertEquals("kimi", OpenAiProtocol.vendorFamily("kimi-k3.1-pro"));
+        assertEquals("kimi", OpenAiProtocol.vendorFamily("moonshot/kimi-k2.7-code"));
+    }
+
+    /// Kimi K3.2 Flash：官方口径为始终思考不可关（不依赖 Kimi Code 网关的
+    /// effort=none 静默映射），OpenAI 发 reasoning_effort 五档、Anthropic 发
+    /// output_config.effort 五档，off 不发关闭字段，且显式 temperature 被剥掉。
+    @Test
+    void kimiK32FlashAlwaysThinksWithFiveEffortsAndFixedTemperature() throws Exception {
+        for (String model : new String[]{"kimi-k3.2-flash", "k3.2-flash"}) {
+            assertEquals("kimi", OpenAiProtocol.vendorFamily(model));
+            JsonObject low = capture("dashscope", ChatEndpoints.OPENAI_COMPLETIONS, model, "low", 0.7, 512);
+            // 用 pathPrefix 仅为本地假端点；再直接抓纯 OpenAI 路径验证 dialect
+            JsonObject lowPlain = capture("v1", ChatEndpoints.OPENAI_COMPLETIONS, model, "low", 0.7, 512);
+            assertEquals("low", lowPlain.get("reasoning_effort").getAsString());
+            assertFalse(lowPlain.has("temperature"), model + " 不应显式发 temperature");
+
+            JsonObject xhigh = capture("v1", ChatEndpoints.OPENAI_COMPLETIONS, model, "xhigh");
+            assertEquals("xhigh", xhigh.get("reasoning_effort").getAsString());
+
+            JsonObject off = capture("v1", ChatEndpoints.OPENAI_COMPLETIONS, model, "off", 0.7, 512);
+            assertFalse(off.has("reasoning_effort"), "K3.2 Flash off 不发 none");
+            assertFalse(off.has("thinking"), "K3.2 Flash off 不发 thinking.disabled（会 400）");
+            assertFalse(off.has("temperature"));
+
+            JsonObject aLow = capture("v1", ChatEndpoints.ANTHROPIC_MESSAGES, model, "low", 0.7, 512);
+            assertEquals("low", aLow.getAsJsonObject("output_config").get("effort").getAsString());
+            assertFalse(aLow.has("thinking"));
+            assertFalse(aLow.has("temperature"), "Anthropic 下 K3.2 也不发 temperature");
+
+            // 即便 DB 里已有网关探测的 canDisable=true 记录，reasoningMode 也强制纠正为不可关
+            ChatCapabilities.ReasoningMode gatewayClaim = new ChatCapabilities.ReasoningMode(
+                    "effort", true, List.of("low", "medium", "high", "xhigh", "max"),
+                    0, 0, "probe", ChatCapabilities.ReasoningMode.DIALECT_OUTPUT_CONFIG_EFFORT);
+            ChatCapabilities.Capabilities fakeCaps = new ChatCapabilities.Capabilities(
+                    true, false, true, true, 1_000_000, 131_072, "probe", gatewayClaim);
+            ChatCapabilities.ReasoningMode mode = ChatCapabilities.reasoningMode(
+                    fakeCaps, ChatEndpoints.ANTHROPIC_MESSAGES, "https://api.kimi.com/coding", model);
+            assertFalse(mode.canDisable(), "enforceAlwaysThinking 必须压过网关 canDisable=true");
+            assertEquals(5, mode.efforts().size());
+
+            ChatCapabilities.Capabilities caps = ChatCapabilities.resolve(
+                    null, null, model, ChatEndpoints.OPENAI_COMPLETIONS);
+            assertEquals(1_000_000, caps.maxContext(), model);
+            assertTrue(caps.vision() && caps.reasoning(), model);
+        }
     }
 
     @Test
     void offDoesNotPushUnknownFieldsToGenericEndpoints() throws Exception {
-        JsonObject body = capture("v1", ChatEndpoints.OPENAI_COMPLETIONS, "qwen3.8-flash", "off");
+        JsonObject body = capture("v1", ChatEndpoints.OPENAI_COMPLETIONS, "gpt-5.4-mini", "off");
         assertFalse(body.has("reasoning_effort"));
         assertFalse(body.has("enable_thinking"));
         assertFalse(body.has("thinking"));
@@ -97,11 +194,11 @@ class ChatReasoningTest {
         ChatCapabilities.ReasoningMode onlyHigh = new ChatCapabilities.ReasoningMode(
                 "effort", false, List.of("high", "max"), 0, 0, "catalog");
         // 声明里没有 medium/low：向邻近档靠，而不是照发一个模型不认的词
-        JsonObject medium = capture("v1", ChatEndpoints.OPENAI_COMPLETIONS, "glm-5.2",
+        JsonObject medium = capture("v1", ChatEndpoints.OPENAI_COMPLETIONS, "acme-chat-1",
                 "medium", null, 512, onlyHigh);
         assertEquals("high", medium.get("reasoning_effort").getAsString());
         // 声明不允许关：off 时一个字段都不发
-        JsonObject off = capture("v1", ChatEndpoints.OPENAI_COMPLETIONS, "glm-5.2",
+        JsonObject off = capture("v1", ChatEndpoints.OPENAI_COMPLETIONS, "acme-chat-1",
                 "off", null, 512, onlyHigh);
         assertFalse(off.has("reasoning_effort"));
         // 声明里允许 none 才发 none
@@ -126,12 +223,157 @@ class ChatReasoningTest {
         assertTrue(body.get("max_tokens").getAsInt() > 8_192);
     }
 
+    /// 探测出的 effort 方言 canDisable=true：off 必须发 reasoning_effort=none，
+    /// 即使 efforts 列表里不含 "none"（probeEfforts 只收档位不收 none）。
+    /// 这是公开 API 上 kimi-k3.1-pro / kimi-k3 选「关」失效的根因。
+    @Test
+    void probedEffortOffSendsNoneEvenWhenEffortsListOmitsNone() throws Exception {
+        ChatCapabilities.ReasoningMode probed = new ChatCapabilities.ReasoningMode(
+                "effort", true, List.of("low", "medium", "high", "xhigh", "max"),
+                0, 0, "probe", ChatCapabilities.ReasoningMode.DIALECT_EFFORT);
+        for (String model : new String[]{"kimi-k3.1-pro", "kimi-k3"}) {
+            JsonObject off = capture("v1", ChatEndpoints.OPENAI_COMPLETIONS, model, "off",
+                    null, 2048, probed);
+            assertEquals("none", off.get("reasoning_effort").getAsString(), model);
+            assertFalse(off.has("thinking"));
+        }
+
+        // Anthropic output-config-effort：探测 canDisable=true 时 off 发 effort=none；
+        // MiniMax 强制思考 canDisable=false 时 off 不发字段。
+        ChatCapabilities.ReasoningMode kimiOc = new ChatCapabilities.ReasoningMode(
+                "effort", true, List.of("low", "medium", "high", "xhigh", "max"),
+                0, 0, "probe", ChatCapabilities.ReasoningMode.DIALECT_OUTPUT_CONFIG_EFFORT);
+        JsonObject kOff = capture("v1", ChatEndpoints.ANTHROPIC_MESSAGES, "k3.2-flash",
+                "off", null, 2048, kimiOc);
+        assertEquals("none", kOff.getAsJsonObject("output_config").get("effort").getAsString());
+        assertFalse(kOff.has("thinking"));
+
+        ChatCapabilities.ReasoningMode mmOc = new ChatCapabilities.ReasoningMode(
+                "effort", false, List.of("low", "medium", "high", "xhigh", "max"),
+                0, 0, "probe", ChatCapabilities.ReasoningMode.DIALECT_OUTPUT_CONFIG_EFFORT);
+        JsonObject mOff = capture("v1", ChatEndpoints.ANTHROPIC_MESSAGES, "MiniMax-M4",
+                "off", null, 2048, mmOc);
+        assertFalse(mOff.has("output_config"), "MiniMax M4 off 不能发 effort=none（会 400）");
+    }
+
+    /// MiniMax 官方（platform.minimax.cn）：M4/M4-Highspeed/M3.1-Flash 强制思考、
+    /// reasoning_effort 五档（low/medium/high/xhigh/max，默认 max），不支持关闭。
+    @Test
+    void minimaxForcedModelsGetReasoningEffortAndRefuseOff() throws Exception {
+        for (String model : List.of("MiniMax-M4", "MiniMax-M4-Highspeed", "MiniMax-M3.1-Flash")) {
+            JsonObject body = capture("v1", ChatEndpoints.OPENAI_COMPLETIONS, model, "xhigh");
+            assertEquals("xhigh", body.get("reasoning_effort").getAsString(), model);
+            assertFalse(body.has("enable_thinking"));
+            assertFalse(body.has("thinking"));
+
+            JsonObject off = capture("v1", ChatEndpoints.OPENAI_COMPLETIONS, model, "off");
+            assertFalse(off.has("reasoning_effort"), model + " must not send none/disabled");
+            assertFalse(off.has("thinking"));
+
+            JsonObject on = capture("v1", ChatEndpoints.OPENAI_COMPLETIONS, model, "on");
+            assertEquals("max", on.get("reasoning_effort").getAsString(), model + " on -> max");
+        }
+    }
+
+    /// MiniMax M3：可开关但不支持深度调节。实测 thinking.type=adaptive/disabled
+    /// 才真正生效（reasoning_effort=none 被接受但思考照旧），开关必须显式发。
+    @Test
+    void minimaxM3IsToggleWithoutEffortLevels() throws Exception {
+        JsonObject off = capture("v1", ChatEndpoints.OPENAI_COMPLETIONS, "MiniMax-M3", "off");
+        assertEquals("disabled", off.getAsJsonObject("thinking").get("type").getAsString());
+        assertFalse(off.has("reasoning_effort"));
+
+        JsonObject on = capture("v1", ChatEndpoints.OPENAI_COMPLETIONS, "MiniMax-M3", "high");
+        assertFalse(on.has("reasoning_effort"), "M3 has no effort levels");
+        assertEquals("adaptive", on.getAsJsonObject("thinking").get("type").getAsString());
+    }
+
+    /// 百炼转售的 MiniMax/MiniMax-M3：探测出的 thinking 方言在「开」时必须发
+    /// adaptive（端点只认 adaptive/disabled，enabled 会 400 invalid thinking.type）。
+    @Test
+    void minimaxProbedThinkingDialectSendsAdaptiveOnOpenAi() throws Exception {
+        for (String dialect : new String[]{ChatCapabilities.ReasoningMode.DIALECT_THINKING,
+                ChatCapabilities.ReasoningMode.DIALECT_ADAPTIVE_THINKING}) {
+            ChatCapabilities.ReasoningMode mode = new ChatCapabilities.ReasoningMode(
+                    "toggle", true, List.of(), 0, 0, "probe", dialect);
+            JsonObject on = capture("dashscope/compatible-mode/v1", ChatEndpoints.OPENAI_COMPLETIONS,
+                    "MiniMax/MiniMax-M3", "on", null, 512, mode);
+            assertEquals("adaptive", on.getAsJsonObject("thinking").get("type").getAsString(),
+                    "dialect=" + dialect);
+            assertFalse(on.has("reasoning_effort"));
+
+            JsonObject off = capture("dashscope/compatible-mode/v1", ChatEndpoints.OPENAI_COMPLETIONS,
+                    "MiniMax/MiniMax-M3", "off", null, 512, mode);
+            assertEquals("disabled", off.getAsJsonObject("thinking").get("type").getAsString(),
+                    "dialect=" + dialect);
+        }
+        // 非 MiniMax 的 thinking 方言（智谱/Kimi K2）仍是 enabled/disabled。
+        ChatCapabilities.ReasoningMode zhipu = new ChatCapabilities.ReasoningMode(
+                "toggle", true, List.of(), 0, 0, "probe",
+                ChatCapabilities.ReasoningMode.DIALECT_THINKING);
+        JsonObject glm = capture("v1", ChatEndpoints.OPENAI_COMPLETIONS,
+                "glm-4.6", "on", null, 512, zhipu);
+        assertEquals("enabled", glm.getAsJsonObject("thinking").get("type").getAsString());
+    }
+
+    /// MiniMax 官方 Anthropic 兼容接口：M4 用 output_config.effort，M3 用
+    /// thinking.type=adaptive/disabled，不再发 Claude 的 budget_tokens。
+    @Test
+    void minimaxAnthropicUsesOutputConfigAndAdaptiveThinking() throws Exception {
+        ChatCapabilities.ReasoningMode m4Mode = new ChatCapabilities.ReasoningMode(
+                "effort", false, List.of("low", "medium", "high", "xhigh", "max"), 0, 0,
+                "vendor", ChatCapabilities.ReasoningMode.DIALECT_OUTPUT_CONFIG_EFFORT);
+        JsonObject m4 = capture("v1", ChatEndpoints.ANTHROPIC_MESSAGES, "MiniMax-M4",
+                "xhigh", 42.0, 2_000, m4Mode);
+        assertEquals("xhigh", m4.getAsJsonObject("output_config").get("effort").getAsString());
+        assertFalse(m4.has("thinking"));
+        assertFalse(m4.has("temperature"), "MiniMax 固定 temperature");
+
+        ChatCapabilities.ReasoningMode m3Mode = new ChatCapabilities.ReasoningMode(
+                "toggle", true, List.of(), 0, 0, "vendor",
+                ChatCapabilities.ReasoningMode.DIALECT_ADAPTIVE_THINKING);
+        JsonObject m3 = capture("v1", ChatEndpoints.ANTHROPIC_MESSAGES, "MiniMax-M3",
+                "on", null, 2_000, m3Mode);
+        assertEquals("adaptive", m3.getAsJsonObject("thinking").get("type").getAsString());
+        assertFalse(m3.has("output_config"));
+
+        JsonObject m3Off = capture("v1", ChatEndpoints.ANTHROPIC_MESSAGES, "MiniMax-M3",
+                "off", null, 2_000, m3Mode);
+        assertEquals("disabled", m3Off.getAsJsonObject("thinking").get("type").getAsString());
+    }
+
+    @Test
+    void minimaxModeDeclarationsFollowOfficialMatrix() {
+        ChatCapabilities.Capabilities caps = new ChatCapabilities.Capabilities(
+                true, false, true, true, 1_000_000, 131_072, "builtin");
+        ChatCapabilities.ReasoningMode openAi = ChatCapabilities.reasoningMode(
+                caps, ChatEndpoints.OPENAI_COMPLETIONS, "https://api.minimax.cn/v1", "MiniMax-M4");
+        assertEquals("effort", openAi.kind());
+        assertFalse(openAi.canDisable());
+        assertEquals(List.of("low", "medium", "high", "xhigh", "max"), openAi.efforts());
+
+        ChatCapabilities.ReasoningMode anthropic = ChatCapabilities.reasoningMode(
+                caps, ChatEndpoints.ANTHROPIC_MESSAGES, "https://api.minimaxi.com/anthropic", "MiniMax-M4");
+        assertEquals("output-config-effort", anthropic.dialect());
+        assertEquals("effort", anthropic.kind());
+
+        ChatCapabilities.ReasoningMode m3 = ChatCapabilities.reasoningMode(
+                caps, ChatEndpoints.ANTHROPIC_MESSAGES, "https://api.minimaxi.com/anthropic", "MiniMax-M3");
+        assertEquals("adaptive-thinking", m3.dialect());
+        assertEquals("toggle", m3.kind());
+
+        ChatCapabilities.ReasoningMode m31 = ChatCapabilities.reasoningMode(
+                caps, ChatEndpoints.OPENAI_COMPLETIONS, "https://api.minimax.cn/v1", "MiniMax-M3.1-Flash");
+        assertEquals("effort", m31.kind());
+        assertEquals(List.of("low", "medium", "high", "xhigh", "max"), m31.efforts());
+    }
+
     @Test
     void reasoningModesFollowVendorSyntaxAndCatalogDeclaration() throws Exception {
         java.nio.file.Path dir = Files.createTempDirectory("hdsl-reasoning-catalog");
         Files.writeString(dir.resolve("models.dev.json"), """
                 {"updatedAt": 1, "models": {
-                  "glm-5.2": {"vision": false, "tools": true, "reasoning": true, "context": 128000,
+                  "acme-effort-1": {"vision": false, "tools": true, "reasoning": true, "context": 128000,
                               "output": 16384, "reasoningKind": "effort",
                               "reasoningValues": ["high", "max"]},
                   "claude-sonnet-4-5": {"vision": true, "tools": true, "reasoning": true,
@@ -143,7 +385,7 @@ class ChatReasoningTest {
             ChatCapabilities.Capabilities reasoning = new ChatCapabilities.Capabilities(
                     false, false, true, true, 128_000, 16_384, "catalog");
             ChatCapabilities.ReasoningMode effortMode = ChatCapabilities.reasoningMode(
-                    reasoning, ChatEndpoints.OPENAI_COMPLETIONS, "http://127.0.0.1/v1", "glm-5.2");
+                    reasoning, ChatEndpoints.OPENAI_COMPLETIONS, "http://127.0.0.1/v1", "acme-effort-1");
             assertEquals("effort", effortMode.kind());
             assertFalse(effortMode.canDisable());
             assertEquals(List.of("high", "max"), effortMode.efforts());
@@ -154,9 +396,14 @@ class ChatReasoningTest {
             assertEquals(2_048, anthropic.minBudget());
             assertEquals(8_192, anthropic.maxBudget());
 
+            // GLM-5.2+ 支持 reasoning_effort（文档：仅 GLM-5.2 及以上），是 effort 档位不再是 toggle
             ChatCapabilities.ReasoningMode zhipu = ChatCapabilities.reasoningMode(
                     reasoning, ChatEndpoints.OPENAI_COMPLETIONS, "https://open.bigmodel.cn/api/paas/v4", "glm-5.2");
-            assertEquals("toggle", zhipu.kind());
+            assertEquals("effort", zhipu.kind());
+            // GLM-4.6 没有 reasoning_effort，仍只有 thinking.type 开关
+            ChatCapabilities.ReasoningMode zhipuOld = ChatCapabilities.reasoningMode(
+                    reasoning, ChatEndpoints.OPENAI_COMPLETIONS, "https://open.bigmodel.cn/api/paas/v4", "glm-4.6");
+            assertEquals("toggle", zhipuOld.kind());
 
             ChatCapabilities.ReasoningMode deepseek = ChatCapabilities.reasoningMode(
                     reasoning, ChatEndpoints.OPENAI_COMPLETIONS, "https://api.deepseek.com", "deepseek-reasoner");
@@ -192,9 +439,45 @@ class ChatReasoningTest {
                 ChatCapabilities.ReasoningMode.FORCED);
         assertFalse(forced.has("reasoning_effort"));
 
-        assertEquals("deepseek", OpenAiProtocol.vendorFamily("https://api.deepseek.com"));
-        assertEquals("dashscope", OpenAiProtocol.vendorFamily("https://dashscope.aliyuncs.com/compatible-mode/v1"));
-        assertEquals("generic", OpenAiProtocol.vendorFamily("http://127.0.0.1:3199/v1"));
+        assertEquals("deepseek", OpenAiProtocol.vendorFamily("deepseek-v4.1-flash-1017"));
+        assertEquals("dashscope", OpenAiProtocol.vendorFamily("qwen3.8-flash"));
+        assertEquals("zhipu", OpenAiProtocol.vendorFamily("glm-5.2"));
+        assertEquals("generic", OpenAiProtocol.vendorFamily("gpt-5.4-mini"));
+    }
+
+    /// 方言只看模型名，不看端点：百炼的 aliyuncs 域名上同时卖 qwen/deepseek/glm，
+    /// 按域名猜会把 deepseek 的思考静默关掉（实测 11% vs 官方端点 100%）。
+    @Test
+    void modelNameBeatsHostOnMultiVendorRelays() throws Exception {
+        JsonObject deepseekOnBailian = capture("dashscope/compatible-mode/v1",
+                ChatEndpoints.OPENAI_COMPLETIONS, "deepseek-v4.1-flash-1017", "high");
+        assertEquals("high", deepseekOnBailian.get("reasoning_effort").getAsString());
+        assertFalse(deepseekOnBailian.has("enable_thinking"),
+                "deepseek on the dashscope host must not get DashScope fields");
+
+        JsonObject qwenOnGeneric = capture("v1",
+                ChatEndpoints.OPENAI_COMPLETIONS, "qwen3.8-flash", "high");
+        assertTrue(qwenOnGeneric.get("enable_thinking").getAsBoolean());
+        assertFalse(qwenOnGeneric.has("reasoning_effort"),
+                "qwen always speaks the DashScope dialect only; mixing the two is a 400");
+    }
+
+    /// `on`（toggle 类模型的「开」）不是任何端点的合法 wire 值，绝不能原样发出。
+    @Test
+    void onIsNeverSentAsAWireValue() throws Exception {
+        JsonObject qwen = capture("dashscope/compatible-mode/v1",
+                ChatEndpoints.OPENAI_COMPLETIONS, "qwen4-max", "on");
+        assertTrue(qwen.get("enable_thinking").getAsBoolean());
+        assertFalse(qwen.has("thinking_budget"));
+        assertFalse(qwen.has("reasoning_effort"));
+
+        JsonObject deepseek = capture("v1",
+                ChatEndpoints.OPENAI_COMPLETIONS, "deepseek-flash", "on");
+        assertEquals("high", deepseek.get("reasoning_effort").getAsString());
+
+        JsonObject generic = capture("v1",
+                ChatEndpoints.OPENAI_COMPLETIONS, "kimi-k2.7-code", "on");
+        assertFalse(generic.has("reasoning_effort"), "on must never go out as reasoning_effort:\"on\"");
     }
 
     @Test

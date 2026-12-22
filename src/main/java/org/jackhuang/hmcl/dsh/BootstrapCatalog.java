@@ -39,7 +39,7 @@ import java.util.Map;
 
 /// The pinned artifacts that make a minimal image able to run the panel's tools.
 ///
-/// Two bundles live here:
+/// The bundles live here:
 ///
 /// - **runtime closure** — the shared libraries Node.js links (`libstdc++.so.6`,
 ///   `libgcc_s.so.1`, `libatomic.so.1`), plus `setpriv` and the `libcap-ng` it
@@ -47,6 +47,11 @@ import java.util.Map;
 ///   installation unpacks and then fails to start with `exit 127`.
 /// - **CA bundle** — `cacert.pem`, so npm, git and the agents trust the same
 ///   roots regardless of what the image has under `/etc/ssl`.
+/// - **uv, CPython, build toolchains** — the package manager, shared interpreter,
+///   and the portable Zig / w64devkit / full GCC (with sysroot) toolchains.
+/// - **locales** — precompiled UTF-8 locales and `xterm-256color` terminfo.
+/// - **git** — an optional native git (MinGit on Windows, `git-core` on Linux)
+///   for child processes on hosts without `git`.
 ///
 /// The catalogue is **data, not discovery**. Every entry names a fixed URL and
 /// the SHA-256 of the exact bytes; nothing here says `latest`, and the panel
@@ -95,10 +100,28 @@ public final class BootstrapCatalog {
     ///
     /// @param prefix      the archive path prefix to match
     /// @param destination the bundle-relative directory, e.g. `lib` or `bin`
-    public record Include(String prefix, String destination) {
+    /// @param exclude     member paths or trailing-slash prefixes to skip (for
+    ///                    example Debian's absolute `/lib/...` symlinks, which a
+    ///                    sysroot assembler recreates as relative links)
+    public record Include(String prefix, String destination, List<String> exclude) {
+        public Include(String prefix, String destination) {
+            this(prefix, destination, List.of());
+        }
+
         public Include {
             prefix = normalizePrefix(prefix);
             destination = normalizeDestination(destination);
+            exclude = exclude == null ? List.of()
+                    : exclude.stream().map(BootstrapCatalog::normalizePrefix).toList();
+        }
+
+        public boolean excludes(String member) {
+            for (String rule : exclude) {
+                if (member.equals(rule) || (rule.endsWith("/") && member.startsWith(rule))) {
+                    return true;
+                }
+            }
+            return false;
         }
     }
 
@@ -268,8 +291,54 @@ public final class BootstrapCatalog {
     }
 
     /// The portable build toolchains: w64devkit on Windows, Zig plus Debian
-    /// utilities on Linux.
-    public record Toolchain(@Nullable Windows windows, @Nullable Linux linux) {
+    /// utilities on glibc Linux, an optional full GCC bundle with a sysroot,
+    /// and a static musl GCC for musl hosts.
+    public record Toolchain(@Nullable Windows windows, @Nullable Linux linux,
+                            @Nullable Linux gcc, @Nullable Linux musl) {
+        /// The pre-GCC shape, for callers that only pin the default toolchains.
+        public Toolchain(@Nullable Windows windows, @Nullable Linux linux) {
+            this(windows, linux, null, null);
+        }
+
+        /// The pre-musl shape.
+        public Toolchain(@Nullable Windows windows, @Nullable Linux linux,
+                         @Nullable Linux gcc) {
+            this(windows, linux, gcc, null);
+        }
+    }
+
+    /// Precompiled UTF-8 locales and terminfo entries for minimal images.
+    ///
+    /// @param version   bundle version directory name
+    /// @param names     locales to compile with `localedef --no-archive`
+    /// @param artifacts the `locales`, `libc-bin` and `ncurses-base` packages
+    public record Locales(String version, List<String> names, List<ToolchainArtifact> artifacts) {
+        public Locales {
+            if (version == null || !version.matches("[A-Za-z0-9._+-]{1,40}")) {
+                throw new IllegalArgumentException("invalid locales version: " + version);
+            }
+            names = names == null || names.isEmpty()
+                    ? List.of("C.UTF-8", "en_US.UTF-8", "zh_CN.UTF-8") : List.copyOf(names);
+            for (String name : names) {
+                if (!name.matches("[A-Za-z0-9._-]{1,40}")) {
+                    throw new IllegalArgumentException("invalid locale name: " + name);
+                }
+            }
+            artifacts = artifacts == null ? List.of() : List.copyOf(artifacts);
+            if (artifacts.isEmpty()) {
+                throw new IllegalArgumentException("the locales bundle has no artifacts");
+            }
+        }
+    }
+
+    /// A native git runtime for child processes on hosts without `git`:
+    /// MinGit on Windows, Debian `git` plus its shared libraries on Linux.
+    public record Git(String version, @Nullable Windows windows, @Nullable Linux linux) {
+        public Git {
+            if (version == null || !version.matches("[A-Za-z0-9._+-]{1,40}")) {
+                throw new IllegalArgumentException("invalid git runtime version: " + version);
+            }
+        }
     }
 
     /// The portable MinGW build.
@@ -357,10 +426,26 @@ public final class BootstrapCatalog {
     /// The whole catalogue.
     public record Catalog(int schema, String updatedAt, @Nullable Ca ca,
                           List<Runtime> runtimes, @Nullable Uv uv, @Nullable Python python,
-                          @Nullable Toolchain toolchain) {
+                          @Nullable Toolchain toolchain, @Nullable Locales locales,
+                          @Nullable Git git, @Nullable Linux muslRuntime) {
         public Catalog {
             updatedAt = updatedAt == null ? "" : updatedAt;
             runtimes = runtimes == null ? List.of() : List.copyOf(runtimes);
+        }
+
+        /// The pre-locales/git shape.
+        public Catalog(int schema, String updatedAt, @Nullable Ca ca,
+                       List<Runtime> runtimes, @Nullable Uv uv, @Nullable Python python,
+                       @Nullable Toolchain toolchain) {
+            this(schema, updatedAt, ca, runtimes, uv, python, toolchain, null, null, null);
+        }
+
+        /// The pre-muslRuntime shape.
+        public Catalog(int schema, String updatedAt, @Nullable Ca ca,
+                       List<Runtime> runtimes, @Nullable Uv uv, @Nullable Python python,
+                       @Nullable Toolchain toolchain, @Nullable Locales locales,
+                       @Nullable Git git) {
+            this(schema, updatedAt, ca, runtimes, uv, python, toolchain, locales, git, null);
         }
 
         /// The runtime closure pinned for a host, or `null` when none is.
@@ -455,7 +540,41 @@ public final class BootstrapCatalog {
             if (object.has("toolchain") && object.get("toolchain").isJsonObject()) {
                 toolchain = parseToolchain(object.getAsJsonObject("toolchain"));
             }
-            return new Catalog(schema, updatedAt, ca, runtimes, uv, python, toolchain);
+            Locales locales = null;
+            if (object.has("locales") && object.get("locales").isJsonObject()) {
+                JsonObject value = object.getAsJsonObject("locales");
+                List<String> names = new ArrayList<>();
+                if (value.has("names") && value.get("names").isJsonArray()) {
+                    for (JsonElement element : value.getAsJsonArray("names")) {
+                        if (element.isJsonPrimitive()) {
+                            names.add(element.getAsString());
+                        }
+                    }
+                }
+                List<ToolchainArtifact> artifacts = value.has("artifacts")
+                        && value.get("artifacts").isJsonArray()
+                        ? parseToolchainArtifacts(value.getAsJsonArray("artifacts")) : List.of();
+                locales = new Locales(string(value, "version"), names, artifacts);
+            }
+            Git git = null;
+            if (object.has("git") && object.get("git").isJsonObject()) {
+                git = parseGit(object.getAsJsonObject("git"));
+            }
+            Linux muslRuntime = null;
+            if (object.has("muslRuntime") && object.get("muslRuntime").isJsonObject()) {
+                JsonObject value = object.getAsJsonObject("muslRuntime");
+                Map<String, List<ToolchainArtifact>> byArch = new LinkedHashMap<>();
+                if (value.has("artifacts") && value.get("artifacts").isJsonObject()) {
+                    for (Map.Entry<String, JsonElement> entry
+                            : value.getAsJsonObject("artifacts").entrySet()) {
+                        byArch.put(entry.getKey(),
+                                parseToolchainArtifacts(entry.getValue().getAsJsonArray()));
+                    }
+                }
+                muslRuntime = new Linux(string(value, "version"), byArch);
+            }
+            return new Catalog(schema, updatedAt, ca, runtimes, uv, python, toolchain,
+                    locales, git, muslRuntime);
         }
 
         private static Uv parseUv(JsonObject object) {
@@ -508,7 +627,54 @@ public final class BootstrapCatalog {
                 }
                 linux = new Linux(string(value, "version"), byArch);
             }
-            return new Toolchain(windows, linux);
+            Linux gcc = parseLinuxVariant(object, "gcc");
+            Linux musl = parseLinuxVariant(object, "musl");
+            return new Toolchain(windows, linux, gcc, musl);
+        }
+
+        private static @Nullable Linux parseLinuxVariant(JsonObject object, String field) {
+            if (!object.has(field) || !object.get(field).isJsonObject()) {
+                return null;
+            }
+            JsonObject value = object.getAsJsonObject(field);
+            Map<String, List<ToolchainArtifact>> byArch = new LinkedHashMap<>();
+            JsonElement artifacts = value.get("artifacts");
+            if (artifacts != null && artifacts.isJsonArray()) {
+                byArch.put("x64", parseToolchainArtifacts(artifacts.getAsJsonArray()));
+            } else if (artifacts != null && artifacts.isJsonObject()) {
+                for (Map.Entry<String, JsonElement> entry
+                        : artifacts.getAsJsonObject().entrySet()) {
+                    byArch.put(entry.getKey(),
+                            parseToolchainArtifacts(entry.getValue().getAsJsonArray()));
+                }
+            }
+            return new Linux(string(value, "version"), byArch);
+        }
+
+        private static Git parseGit(JsonObject object) {
+            Windows windows = null;
+            if (object.has("windows") && object.get("windows").isJsonObject()) {
+                JsonObject value = object.getAsJsonObject("windows");
+                windows = new Windows(string(value, "version"), string(value, "url"),
+                        string(value, "sha256"), parseMirrors(value));
+            }
+            Linux linux = null;
+            if (object.has("linux") && object.get("linux").isJsonObject()) {
+                JsonObject value = object.getAsJsonObject("linux");
+                Map<String, List<ToolchainArtifact>> byArch = new LinkedHashMap<>();
+                JsonElement artifacts = value.get("artifacts");
+                if (artifacts != null && artifacts.isJsonArray()) {
+                    byArch.put("x64", parseToolchainArtifacts(artifacts.getAsJsonArray()));
+                } else if (artifacts != null && artifacts.isJsonObject()) {
+                    for (Map.Entry<String, JsonElement> entry
+                            : artifacts.getAsJsonObject().entrySet()) {
+                        byArch.put(entry.getKey(),
+                                parseToolchainArtifacts(entry.getValue().getAsJsonArray()));
+                    }
+                }
+                linux = new Linux(string(value, "version"), byArch);
+            }
+            return new Git(string(object, "version"), windows, linux);
         }
 
         private static Runtime parseRuntime(JsonObject object) {
@@ -528,7 +694,8 @@ public final class BootstrapCatalog {
             if (object.has("includes") && object.get("includes").isJsonArray()) {
                 for (JsonElement element : object.getAsJsonArray("includes")) {
                     JsonObject include = element.getAsJsonObject();
-                    includes.add(new Include(string(include, "prefix"), string(include, "destination")));
+                    includes.add(new Include(string(include, "prefix"), string(include, "destination"),
+                            parseStringList(include, "exclude")));
                 }
             }
             return new Artifact(string(object, "name"), string(object, "archive"), string(object, "url"),
@@ -545,7 +712,7 @@ public final class BootstrapCatalog {
                     for (JsonElement item : artifact.getAsJsonArray("includes")) {
                         JsonObject include = item.getAsJsonObject();
                         includes.add(new Include(string(include, "prefix"),
-                                string(include, "destination")));
+                                string(include, "destination"), parseStringList(include, "exclude")));
                     }
                 }
                 artifacts.add(new ToolchainArtifact(string(artifact, "name"),
@@ -559,15 +726,19 @@ public final class BootstrapCatalog {
 
         /// The optional `mirrors` array of one artifact.
         private static List<String> parseMirrors(JsonObject object) {
-            List<String> mirrors = new ArrayList<>();
-            if (object.has("mirrors") && object.get("mirrors").isJsonArray()) {
-                for (JsonElement element : object.getAsJsonArray("mirrors")) {
+            return parseStringList(object, "mirrors");
+        }
+
+        private static List<String> parseStringList(JsonObject object, String field) {
+            List<String> values = new ArrayList<>();
+            if (object.has(field) && object.get(field).isJsonArray()) {
+                for (JsonElement element : object.getAsJsonArray(field)) {
                     if (element.isJsonPrimitive()) {
-                        mirrors.add(element.getAsString());
+                        values.add(element.getAsString());
                     }
                 }
             }
-            return mirrors;
+            return values;
         }
 
         private static String string(JsonObject object, String name) {
@@ -747,9 +918,9 @@ public final class BootstrapCatalog {
         }
     }
 
-    /// A `linux-x64` style platform key.
+    /// A `linux-x64` or `linux-x64-musl` style platform key.
     static void validatePlatform(@Nullable String platform) {
-        if (platform == null || !platform.matches("[a-z0-9]+-[a-z0-9]+")) {
+        if (platform == null || !platform.matches("[a-z0-9]+(?:-[a-z0-9]+)+")) {
             throw new IllegalArgumentException("invalid platform key: " + platform);
         }
     }

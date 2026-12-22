@@ -18,12 +18,32 @@ public final class ProviderKeys {
     public record Entry(String id, String provider, String label, @Nullable String baseUrl,
                         String keyTail, String status) {}
 
+    /// A key as it is stored, decrypted. Only the migration path reads this:
+    /// the UI and the API never see more than [Entry].
+    public record Stored(String provider, String apiKey, @Nullable String baseUrl,
+                         @Nullable String label, long createdAt) {}
+
+    /// A key source that lives outside the instance (the panel, in managed
+    /// mode). Returning null means "no key for this provider here"; the local
+    /// table is then used, which keeps standalone Studio working.
+    @FunctionalInterface
+    public interface Remote {
+        @Nullable Resolved resolve(String provider) throws Exception;
+    }
+
     private final Db db;
     private final KeyVault vault;
+    private volatile @Nullable Remote remote;
 
     public ProviderKeys(Db db, KeyVault vault) {
         this.db = db;
         this.vault = vault;
+    }
+
+    /// Points key resolution at the panel-owned store. Null restores the
+    /// standalone behaviour (local table only).
+    public void setRemote(@Nullable Remote remote) {
+        this.remote = remote;
     }
 
     public void add(String provider, String apiKey, @Nullable String baseUrl,
@@ -77,6 +97,16 @@ public final class ProviderKeys {
     public record Resolved(String apiKey, @Nullable String baseUrl) {}
 
     public @Nullable Resolved resolve(String provider) throws Exception {
+        Remote source = remote;
+        if (source != null) {
+            try {
+                Resolved fromPanel = source.resolve(provider);
+                if (fromPanel != null) return fromPanel;
+            } catch (Exception e) {
+                org.hdsl.studio.server.Log.warn(
+                        "[studio] panel media key unavailable for " + provider + ": " + e.getMessage());
+            }
+        }
         try (PreparedStatement ps = db.conn().prepareStatement(
                 "SELECT key_enc, base_url FROM provider_key WHERE id LIKE 'media:' || ? || ':%'"
                         + " AND status = 'ok' ORDER BY priority, created_at LIMIT 1")) {
@@ -87,5 +117,25 @@ public final class ProviderKeys {
                         : null;
             }
         }
+    }
+
+    /// Every locally stored media key, decrypted, for the one-time push to the
+    /// panel. Managed instances keep resolving from the panel afterwards; the
+    /// rows stay as a standalone fallback.
+    public List<Stored> exportAll() {
+        List<Stored> out = new ArrayList<>();
+        try (PreparedStatement ps = db.conn().prepareStatement(
+                "SELECT provider, key_enc, base_url, label, created_at FROM provider_key"
+                        + " WHERE id LIKE 'media:%' ORDER BY created_at")) {
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    out.add(new Stored(rs.getString(1), vault.open(rs.getString(2)),
+                            rs.getString(3), rs.getString(4), rs.getLong(5)));
+                }
+            }
+        } catch (Exception e) {
+            org.hdsl.studio.server.Log.warn("[studio] cannot export local media keys: " + e.getMessage());
+        }
+        return out;
     }
 }

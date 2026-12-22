@@ -71,7 +71,7 @@ public final class PiNativeManager implements AutoCloseable {
     private static final String SDK = Brand.PI_SDK_PACKAGE;
     private static final String CLI = "dist/bundle/cli.js";
     private static final long IDLE_MILLIS = 30 * 60 * 1000L;
-    private static final int SSE_QUEUE = 4096;
+    static final int SSE_QUEUE = 4096;
 
     private static final Gson PRETTY = new GsonBuilder()
             .setPrettyPrinting()
@@ -124,6 +124,7 @@ public final class PiNativeManager implements AutoCloseable {
         final Object lock = new Object();
         final Set<Client> clients = ConcurrentHashMap.newKeySet();
         volatile PiRpcProcess process;
+        volatile PiHostProcess host;
         volatile long lastActivity = System.currentTimeMillis();
     }
 
@@ -154,11 +155,88 @@ public final class PiNativeManager implements AutoCloseable {
         reaper.scheduleWithFixedDelay(this::reap, 60, 60, TimeUnit.SECONDS);
     }
 
+    String frontend() {
+        return policy.get(Brand.PI_WEB).piFrontend();
+    }
+
+    /// Lightweight page descriptor for `/pi/<id>`: picks the frontend bundle
+    /// without spawning a legacy RPC agent just to read the switch.
+    public JsonObject info(String instanceId) {
+        Resolved resolved = resolve(instanceId);
+        JsonObject body = new JsonObject();
+        body.addProperty("frontend", frontend());
+        JsonObject instance = new JsonObject();
+        instance.addProperty("id", resolved.instance().id());
+        instance.addProperty("name", resolved.instance().name());
+        instance.addProperty("version", resolved.instance().version());
+        body.add("instance", instance);
+        body.addProperty("wsUrl", "/ws/pi-native/" + resolved.instance().id());
+        return body;
+    }
+
+    /// Attaches a WebSocket viewer to the desktop Agent Host, starting it on
+    /// first use.
+    public PiHostProcess.Viewer attachHost(String instanceId) {
+        requireNotEmergency();
+        if (!"desktop".equals(frontend())) {
+            throw new PiNativeException(HttpServletResponse.SC_CONFLICT,
+                    "this Pi brand is switched to the legacy frontend");
+        }
+        PiHostProcess process = ensureHost(instanceId);
+        PiHostProcess.Viewer viewer = new PiHostProcess.Viewer();
+        process.attach(viewer);
+        return viewer;
+    }
+
+    public void detachHost(String instanceId, PiHostProcess.Viewer viewer) {
+        Managed state = managed.get(instanceId);
+        PiHostProcess process = state == null ? null : state.host;
+        if (process != null) {
+            process.detach(viewer);
+        }
+        viewer.closed = true;
+    }
+
+    public void sendHost(String instanceId, String json) {
+        requireNotEmergency();
+        Managed state = managed.get(instanceId);
+        PiHostProcess process = state == null ? null : state.host;
+        if (process == null || !process.isAlive()) {
+            throw new PiNativeException(HttpServletResponse.SC_CONFLICT,
+                    "Pi Agent Host is not running");
+        }
+        try {
+            process.send(json);
+        } catch (IOException e) {
+            throw new PiNativeException(HttpServletResponse.SC_BAD_GATEWAY, e.getMessage());
+        }
+    }
+
+    /// Last 64 KiB of the desktop Agent Host's stderr log, for the error card.
+    public String hostLog(String instanceId) {
+        Resolved resolved = resolve(instanceId);
+        Path log = resolved.home().getParent().resolve("logs").resolve("pi-host.log");
+        if (!Files.isRegularFile(log)) {
+            return "";
+        }
+        try {
+            byte[] bytes = Files.readAllBytes(log);
+            int from = Math.max(0, bytes.length - 64 * 1024);
+            return new String(bytes, from, bytes.length - from, StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            return "Could not read " + log + ": " + e.getMessage();
+        }
+    }
+
     /// Everything the native page needs for its first paint.
     public JsonObject bootstrap(String instanceId) {
+        if ("desktop".equals(frontend())) {
+            return info(instanceId);
+        }
         Resolved resolved = resolve(instanceId);
         PiRpcProcess process = ensure(instanceId);
         JsonObject body = new JsonObject();
+        body.addProperty("frontend", "legacy");
         JsonObject instance = new JsonObject();
         instance.addProperty("id", resolved.instance().id());
         instance.addProperty("name", resolved.instance().name());
@@ -498,13 +576,19 @@ public final class PiNativeManager implements AutoCloseable {
             return;
         }
         PiRpcProcess process;
+        PiHostProcess host;
         synchronized (state.lock) {
             process = state.process;
             state.process = null;
+            host = state.host;
+            state.host = null;
         }
         if (process != null) {
             broadcast(state, "{\"type\":\"native_status\",\"status\":\"stopped\"}");
             process.close();
+        }
+        if (host != null) {
+            host.close();
         }
     }
 
@@ -551,13 +635,19 @@ public final class PiNativeManager implements AutoCloseable {
         return body;
     }
 
-    @Override
-    public void close() {
-        reaper.shutdownNow();
+    /// Stops every Pi process while keeping the manager usable for a later
+    /// start (used by the emergency stop, unlike [close]).
+    public void stopAll() {
         for (String id : new ArrayList<>(managed.keySet())) {
             stop(id);
         }
         managed.clear();
+    }
+
+    @Override
+    public void close() {
+        reaper.shutdownNow();
+        stopAll();
     }
 
     private PiRpcProcess ensure(String instanceId) {
@@ -635,6 +725,73 @@ public final class PiNativeManager implements AutoCloseable {
         }
     }
 
+    private PiHostProcess ensureHost(String instanceId) {
+        Managed state = managed(instanceId);
+        synchronized (state.lock) {
+            PiHostProcess existing = state.host;
+            if (existing != null && existing.isAlive()) {
+                existing.touch();
+                return existing;
+            }
+            Resolved resolved = resolve(instanceId);
+            try {
+                Privileges.prepareAgentDirectory(resolved.home(), Privileges.AGENT_SHARED_DIRECTORY);
+                Privileges.prepareAgentDirectory(resolved.workspace(), Privileges.AGENT_SHARED_DIRECTORY);
+                PiPanelExtension.install(resolved.home());
+
+                DshAccount account = BrandAccounts.find(resolved.instance().accountId());
+                Map<String, String> accountEnv = Map.of();
+                if (account != null && account.kind() != DshAccount.AccountKind.OFFLINE) {
+                    accountEnv = PiAccountConfig.prepare(resolved.instance().id(), resolved.home(),
+                            account, AccountModels.list(account.key()));
+                } else {
+                    PiAccountConfig.restoreFromHome(resolved.home());
+                }
+
+                TerminalTarget target = new PiTui().target(resolved.packageDir(),
+                        resolved.home(), resolved.workspace(), resolved.instance().id(), null);
+                Path hostEntry = PiHostRuntime.materialize(dataDir, resolved.home(), resolved.packageDir());
+                Path defaultCwd = Files.isRegularFile(resolved.home().resolve(WORKSPACE_FILE))
+                        ? resolved.workspace() : resolved.home();
+                List<String> argv = new ArrayList<>();
+                argv.add(target.command().get(0));
+                argv.add(hostEntry.toString());
+                argv.add("--cwd");
+                argv.add(defaultCwd.toString());
+
+                Map<String, String> env = new java.util.HashMap<>(target.environment());
+                org.jackhuang.hmcl.dsh.BootstrapEnvironment.apply(env, true);
+                env.put("HDSL_PI_HOME_DIR", resolved.home().toString());
+                env.put("HDSL_PI_WORKSPACE_DIR", resolved.workspaceRoot().toString());
+                env.put("PI_CODING_AGENT_DIR",
+                        resolved.home().resolve(".pi").resolve("agent").toString());
+                env.put("PI_DESKTOP_USER_DATA",
+                        resolved.home().resolve(".pi").resolve("agent").resolve("desktop").toString());
+                env.putAll(accountEnv);
+
+                Path log = resolved.home().getParent().resolve("logs").resolve("pi-host.log");
+                PiHostProcess started = PiHostProcess.start(argv, resolved.workspace(), env, log);
+                try {
+                    started.awaitReady(30_000);
+                } catch (Exception e) {
+                    started.close();
+                    throw new PiNativeException(HttpServletResponse.SC_BAD_GATEWAY,
+                            "Pi Agent Host started but did not become ready: " + e.getMessage());
+                }
+                state.host = started;
+                state.lastActivity = System.currentTimeMillis();
+                LOG.info("Started the pi-desktop Agent Host for " + resolved.instance().id()
+                        + " (" + resolved.instance().version() + ")");
+                return started;
+            } catch (PiNativeException e) {
+                throw e;
+            } catch (IOException | RuntimeException e) {
+                throw new PiNativeException(HttpServletResponse.SC_BAD_GATEWAY,
+                        "could not start the Pi Agent Host: " + e.getMessage());
+            }
+        }
+    }
+
     private Resolved resolve(String instanceId) {
         BrandInstance instance = instances.find(instanceId);
         if (instance == null) {
@@ -644,10 +801,7 @@ public final class PiNativeManager implements AutoCloseable {
             throw new PiNativeException(HttpServletResponse.SC_FORBIDDEN,
                     "this instance is disabled by the single-instance policy");
         }
-        if (emergency != null && emergency.isEngaged()) {
-            throw new PiNativeException(HttpServletResponse.SC_CONFLICT,
-                    "the emergency stop is engaged");
-        }
+        requireNotEmergency();
         Path root = dataDir.resolve("brands").resolve(BRAND);
         Path packageDir = BrandInstaller.packageDir(Brand.PI_WEB, root, instance.version());
         if (packageDir == null) {
@@ -657,12 +811,20 @@ public final class PiNativeManager implements AutoCloseable {
         Path cli = packageDir.resolve("node_modules").resolve(SDK).resolve(CLI);
         if (!Files.isRegularFile(cli)) {
             throw new PiNativeException(HttpServletResponse.SC_CONFLICT,
-                    "this release has no Pi CLI at node_modules/" + SDK + "/" + CLI);
+                    "this release has no Pi CLI at node_modules/" + SDK + "/" + CLI
+                            + "; reinstall or upgrade the Pi release");
         }
         Path home = instances.homeDirectory(instance);
         Path workspaceRoot = instances.workspaceDirectory(instance);
         return new Resolved(instance, home, workspaceOf(home, workspaceRoot),
                 workspaceRoot, packageDir, cli);
+    }
+
+    private void requireNotEmergency() {
+        if (emergency != null && emergency.isEngaged()) {
+            throw new PiNativeException(HttpServletResponse.SC_CONFLICT,
+                    "the emergency stop is engaged");
+        }
     }
 
     private static Path workspaceOf(Path home, Path root) {
@@ -709,14 +871,16 @@ public final class PiNativeManager implements AutoCloseable {
         for (Map.Entry<String, Managed> entry : managed.entrySet()) {
             Managed state = entry.getValue();
             PiRpcProcess process = state.process;
-            if (process == null) {
+            PiHostProcess host = state.host;
+            if (process == null && host == null) {
                 continue;
             }
-            if (!process.isAlive()) {
+            if ((process != null && !process.isAlive()) || (host != null && !host.isAlive())) {
                 stop(entry.getKey());
                 continue;
             }
-            if (state.clients.isEmpty() && now - state.lastActivity > IDLE_MILLIS) {
+            long last = Math.max(state.lastActivity, host != null ? host.lastActivity() : 0L);
+            if (state.clients.isEmpty() && now - last > IDLE_MILLIS) {
                 LOG.info("Stopping the idle native Pi agent for " + entry.getKey());
                 stop(entry.getKey());
             }

@@ -519,6 +519,24 @@ public final class InstanceRuntime {
         if (selectedDirectory != null) {
             json.addProperty("selectedGameDirectoryId", selectedDirectory);
         }
+        // The version lock lives beside `instance.json` (see `DshInstanceLock`), so it is read
+        // here rather than carried by the record. Every JSON view of an instance has to say it:
+        // when only the detail endpoint did, the list — which is what the panel's store refreshes —
+        // omitted the field, so a switch that had just written the file redrew itself as "未锁"
+        // and the next click sent `true` again.
+        try {
+            org.jackhuang.hmcl.dsh.DshInstanceLock.State lock =
+                    org.jackhuang.hmcl.dsh.DshInstanceLock.read(
+                            org.jackhuang.hmcl.dsh.DshPaths.instanceDirectory(instance.id()));
+            json.addProperty("versionLock", lock.locked());
+            if (lock.locked()) {
+                json.addProperty("versionLockedAt", lock.lockedAt());
+            }
+        } catch (org.jackhuang.hmcl.dsh.DshException e) {
+            // A lock file that cannot be read answers "not locked": failing the whole instance
+            // for a sidecar flag would be worse than what the flag protects.
+            json.addProperty("versionLock", false);
+        }
         return json;
     }
 

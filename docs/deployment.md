@@ -337,7 +337,7 @@ HTTPS——明文下 `POST /api/developer/password` 与 `/api/developer/elevate`
 [security.md §2.10](security.md#210-证书acme-凭据与-sni)。启用 HTTPS 后例外自动失效。
 若不需要这个便利，也可以恢复无条件提权（移除该豁免）。
 
-可执行验收（用临时面板；`<jar>` 换成 `build/libs/hdsl-web-0.7.10.jar`）：
+可执行验收（用临时面板；`<jar>` 换成 `build/libs/hdsl-web-0.7.20.jar`）：
 
 ```bash
 # 明文 + 已设开发者密码 + developer_guard=all：
@@ -452,12 +452,14 @@ curl -k -b cookie -X PUT https://panel/api/settings/acme/credentials \
 
 ### 运行时 JDK 安全（Java4Shell / CVE-2026-114938）
 
-容器入口会在 **x86-64** 上自动给 JVM 追加 `-XX:-UseBASE64Intrinsics`，直接关闭受影响的
-Base64 intrinsic，不依赖 CPU flags；非 x86 不加。该兜底不替代 JDK 补丁：
+容器入口只在**同时满足**两件事时给 JVM 追加 `-XX:-UseBASE64Intrinsics`：**x86-64 且 CPU
+暴露 `avx512_vbmi`**，并且运行时 JDK 早于修复版。它只关受影响的 intrinsic，不碰其他
+AVX-512 codegen。该兜底不替代 JDK 补丁：
 
-- 修复版是 OpenJDK `21.0.13.1+`（以及 17/25/27 对应的 `.1` 构建）。容器当前钉在
-  Temurin 21.0.13+9 / 25.0.5+8（修复版 Linux 资产尚未发布）；升级后可用
-  `HDSL_JAVA4SHELL_GUARD=0` 关闭自动参数。
+- 修复版：17.0.22+ / **21.0.13.1+** / 25.0.6+ / 27.0.2+（Java 11 不受影响）。
+  **本镜像的 Debian trixie JDK 是 21.0.13.1+2，已含修复**，所以在现代 Xeon/Zen4 上也不会
+  再加这个参数；其他运行时 base（Fedora/openSUSE）从 `java -version` 读版本，落后时才兜底。
+  版本读不出来按未修复处理；`HDSL_JAVA4SHELL_GUARD=0` 可强制关闭。
 - **裸 jar** 不在容器入口里，受影响的机器需要自己加 `-XX:-UseBASE64Intrinsics`
   （Java 9+），或换已修复的 JDK。
 - 核查：容器内 `jcmd 1 VM.flags | grep UseBASE64` 应包含
@@ -623,7 +625,7 @@ docker.io/library/node:22-bookworm-slim: … dial tcp 208.77.47.172:443: connect
 ./docker-install.sh                          # 菜单：国内（推荐/备选）/ 官方
 ./docker-install.sh --no-mirror              # 官方源：npmjs / nodejs.org / Docker Hub
 ./docker-install.sh --base-registry docker.1ms.run   # 只换底座仓库，npm/Node 照旧
-./docker-install.sh --pull 0.7.10            # 不构建，直接拉已发布的镜像
+./docker-install.sh --pull 0.7.20            # 不构建，直接拉已发布的镜像
 
 # 手工构建时对应三个 ARG
 docker build --build-arg HDSL_WEB_BASE=<仓库>/library/node:22-bookworm-slim \
@@ -940,10 +942,53 @@ origin** 下，而浏览器只按 origin（协议 + 域名 + 端口）隔离 `lo
 
 ## 10. 裸部署（systemd）
 
-> **libc 基线：glibc。** 面板与 agent（Node 原生模块、dsh、opencode 等）都按 glibc 目标构建；
-> Alpine/musl 上这些 agent 的预编译二进制与原生模块不可用（实测跑不起来），所以面板不承诺
-> musl。能跑面板的环境至少是 glibc；ffmpeg 的便携工具链也按宿主 glibc 构建，二进制目录只选
-> `linux-*-glibc-*` 条目。没有 glibc 的环境不是支持目标，不要用 Zig 的 musl 目标去“绕”。
+> **libc 基线：glibc 优先，musl（Alpine）已覆盖主要运行时。** ComfyUI（PyTorch）、
+> Octop 便携包与 glibc 版自举工具链仍按 glibc 构建，在 musl 上会被自举层拦截并提示改用
+> 系统包（如 `apk add git`），不会下载后无法启动。
+> **托管 Node** 在 musl 上自动改用 Node.js 非官方构建站（`unofficial-builds.nodejs.org`）的
+> `linux-x64-musl` / `linux-arm64-musl` 归档（同样校验 SHASUMS256），所以「设置 → Node.js」
+> 可以像 glibc 主机一样一键安装；其它架构仍需系统包。非官方 musl 归档动态链接
+> `libstdc++.so.6` 与 `libgcc_s.so.1`，Alpine 底包没有这两个库，因此首次使用或安装 Node 前，
+> 面板的 musl 运行时闭包会自动下载固定版本的 Alpine `libstdc++` / `libgcc` 并注入子进程环境
+> （宿主已有则优先用宿主的；也可手动 `apk add libstdc++ libgcc`）。
+> **托管 CPython** 同样钉了 `linux-x64-musl` / `linux-arm64-musl` 归档（python-build-standalone
+> 的 musl 构建，SHA-256 校验），需要 Python 的品牌可直接复用共享 CPython 3.12；其它架构仍需
+> `apk add python3`。
+> **托管 JDK** 在 musl 上只提供 Eclipse Temurin，并通过 Adoptium API 的 `os=alpine-linux`
+> 获取 musl 构建（Microsoft / OpenJDK 参考构建没有 musl 包，在列表与安装接口上会被过滤并说明）；
+> 安装后执行 `java -version` 校验可运行性。宿主 `/usr/lib/jvm` 的扫描会跳过 `jre -> .` 这类符号链接环。
+> **ffmpeg** 的二进制目录仍只有 glibc 条目：musl 上请在 Alpine 用 `apk add ffmpeg` 后选系统运行时，
+> 或用完整源码构建（需先 `apk add cmake`；面板会使用静态 musl GCC 工具链，其中已包含 pkgconf 与 nasm 源码构建）。
+> 实例安装器在 musl 上会按品牌自动调整：原生提供 musl 构建的品牌（OpenCode `-musl`、MiMo `-musl`）
+> 以及纯 Node 品牌（Kimi Code、PI WEB、Infinite Canvas、Claude Web、MoeKoe、Qwen、MiniMax）
+> 直接使用系统 Node 安装；Hermes（锁定 glibc CPython 3.14）、ComfyUI（PyTorch 无 musl wheel）、
+> Octop（playwright / sqlite-vec / pynput 等依赖没有 musl 轮子）与 Grok Build（无 musl 平台包）
+> 会在安装前明确拦截并说明原因。需要现场编译原生 npm 模块
+> （如 MiniMax 的 `better-sqlite3`）时，可在「自举」页安装**静态 musl GCC 工具链**
+> （Alpine v3.21 GCC 14.2 + binutils + make + pkgconf + musl sysroot）。
+> 精简 musl 环境缺少真正的 util-linux `setpriv` 时，面板会自动安装 24KB 的 musl 原生 `setpriv`
+> （自动识别并拒绝 BusyBox 硬链接副本，绝不复用 glibc `setpriv`）；`uv` 在 musl 上使用钉死摘要的
+> musllinux 构建；系统 Node 自带 pnpm 缺失或低于 10.9 时，自动用系统 `npm` 将 pnpm 11 安装到
+> `<data>/toolchains/pnpm/`，不改动系统目录。不要用 Zig 的 musl 目标去“绕” glibc 运行时。
+
+极简镜像（slim、busybox、无编译工具的 Windows）缺什么，都可以在「设置 → 运行环境 → 自举」按需补齐，
+全部固定版本 + SHA-256 校验、root 持有落盘，安装是显式点击，不在后台自动下载：
+
+- **运行时闭包 / CA / CPython / uv**：Node 依赖库与 `setpriv`、统一根证书、共享解释器与包管理器。
+- **Locales 与 terminfo**：宿主没有 UTF-8 locale 或 `xterm-256color` 时，提供预编译的
+  `C.UTF-8` / `en_US.UTF-8` / `zh_CN.UTF-8` 与 terminfo（注入 `LOCPATH` / `TERMINFO_DIRS`，不覆盖宿主已有配置）。
+- **Git（双层）**：面板自身的补丁应用（Octop 源码注入）与 `ls-remote` 走进程内 JGit，不依赖外部 `git`；
+  「原生 Git 运行时」（Windows MinGit / Linux `git-core` + 依赖库）供 agent 终端与 `node-gyp` 使用，
+  仅当宿主 `PATH` 没有 `git` 时才注入。
+- **构建工具链**：glibc Linux / Windows 默认轻量组合（Windows w64devkit / Linux Zig + make + pkgconf + nasm）；
+  glibc Linux 可选「完整 GCC 工具链」（GCC 10 + binutils + glibc sysroot，含 OpenMP 与 Sanitizer，
+  以及自举编译器 / 编译 Linux 内核所需的 `gmp`/`mpfr`/`mpc` 开发头文件、`flex`、`bison`、`bash`、
+  `gawk`、`diffutils`、`libelf`、`openssl` 开发包；自动注入 `PKG_CONFIG_SYSROOT_DIR`、`HOSTCFLAGS`、
+  `HOSTLDFLAGS`、`BISON_PKGDATADIR` 与 `M4`），安装后可在页面切换默认便携工具链
+  （`POST /api/bootstrap/preference`）；musl Linux 则提供「静态 musl GCC 工具链」
+  （Alpine GCC + binutils + make + pkgconf + musl sysroot），并自动拦截所有 glibc 自举包
+  （glibc GCC/Zig、locales、原生 git）；托管 Node 与 CPython 改从 musl 归档安装，
+  托管 JDK 使用 Temurin alpine-linux，ffmpeg 二进制仍走系统包或完整源码构建（需系统 cmake）。
 
 不用容器、直接 `java -jar` 的 Linux 部署通常交给 systemd。最小单元：
 
@@ -1022,7 +1067,7 @@ RestrictSUIDSGID=yes
 
 | 依赖 | 谁需要它 | 缺了会怎样 |
 |---|---|---|
-| `node` `^22.19.0 \|\| >=24.0.0` | 装 dsh 版本、插件、品牌工具、ZCode 构建 | 面板在创建实例 / 开始安装之前就会预检，直接回 `409 node_missing`（首页「部署检查」卡片也会标出来）；绕过预检时安装任务会失败，错误里写的是「Node.js was not found on PATH and no panel-managed runtime is installed」；**版本不够**时是另一条：安装会先被拒，启动则报「outside the supported range」，品牌工具会在自己的 ESM loader 里崩（`node:zlib has no export named createZstdDecompress`）——分发版仓库的 `nodejs` 包常常就是 18/20，这两条报错都不会主动点出"版本"这个词，面板启动横幅会 |
+| `node` `^22.19.0 \|\| >=24.0.0`（dsh 0.3.0 起声明 `^24.22.3 \|\| >=26.13.1`） | 装 dsh 版本、插件、品牌工具、ZCode 构建 | 面板在创建实例 / 开始安装之前就会预检，直接回 `409 node_missing`（首页「部署检查」卡片也会标出来）；绕过预检时安装任务会失败，错误里写的是「Node.js was not found on PATH and no panel-managed runtime is installed」；**版本不够**时是另一条：安装会先被拒，启动则报「outside the supported range」，品牌工具会在自己的 ESM loader 里崩（`node:zlib has no export named createZstdDecompress`）——分发版仓库的 `nodejs` 包常常就是 18/20，这两条报错都不会主动点出"版本"这个词，面板启动横幅会。0.3 这条线丢了 Node 22：实测 0.3.0-alpha.1 仍能在 22.23.1 上启动并服务，所以面板只按它声明的范围提示，不拦启动 |
 | `pnpm` | `pnpm install` / `pnpm add`，插件管理也转发给它 | 任务失败在 `pnpm` 这一步；`npm` 单独存在没用 |
 
 **三条路，按省事排序：**
@@ -1155,11 +1200,28 @@ CI 的构建矩阵里——属于「能用，但没纳入发布验收」的平�
 | ZCode | **不可构建**：构建要装 Electron 桌面端，而 Electron 没有 FreeBSD 构建；实验性品类在 FreeBSD 上直接拒绝 |
 | Minecraft 控制台 | pipe（日志 + 命令框），不是 PTY；启动横幅会写「PTY console not enabled」 |
 | 系统指标页 | 大部分为空：CPU / 磁盘 / 网络 / GPU 依赖 `/proc`、`/sys`，FreeBSD 默认不挂 procfs |
-| uid 分离 | 不支持（`Privileges` 只在 Linux/macOS 实现），面板与 agent 同用户 |
+| uid 探测与属主保护 | **支持**：`euid()` 与属主/权限检查走 `HostPlatform` 与 POSIX 属性（不依赖 `/proc`）；root 裸机运行时新文件会交还父目录非 root 属主 |
+| 子进程降权到固定 uid 1000 | 仅容器内 root + util-linux `setpriv` 生效；裸机（非容器）上面板与 agent 同用户运行，不做固定 uid 1000 降权 |
+
+### 12.1 OpenBSD（裸 jar，实验）
+
+OpenBSD 是独立的 `OperatingSystem.OPENBSD` 枚举，不会落进 Linux 下载分支：
+
+- **可用**：面板 HTTP/REST/WS 与登录设置、纯 JS 网页品牌（Kimi 等 `installableOn` 放行的品牌）与
+  Web Shell PTY（`openpty` 优先 libc、libutil 兜底，`F_DUPFD_CLOEXEC` 使用 OpenBSD 值 **10**）、
+  `pkg_add` 系统包管理（救援 root `pkg` 工具的 OpenBSD 支持）与系统 ffmpeg（`pkg_add ffmpeg`）。
+- **明确不可用/拒绝**：托管 Node（用系统 `pkg_add node` + npm/corepack pnpm）、dsh 实例
+  （原生 `node-addon-require-builtin` 无 OpenBSD 构建）、OpenCode 与 Grok（上游无二进制包）、
+  Hermes 与 ComfyUI（无对应锁定 Python/glibc 依赖）、ZCode（Electron 无 OpenBSD 构建）、Octop
+  （无 portable，且源码构建只允许 Linux/macOS）、MC 托管 JDK 自动下载（foojay 无 OpenBSD 源）。
+  上述限制同时在品牌 `installableOn` / `DshVersionManager.installableOn` / `ZcodeBuilder` 与
+  「平台兼容性」卡片里给出原因。
+- **权限与指标**：euid 探测与属主保护可用；裸机非容器不降权到固定 uid 1000；未挂 procfs 时系统
+  指标页大部分为空。OpenBSD 未纳入 CI 发布验收矩阵，未做真机回归背书。
 
 这张表在面板里也有一份：**设置 → 通用 → 平台兼容性**（`GET /api/system/platform`），
 显示当前内核版本、整体结论和逐项差异；`procfs` 是否挂载会在运行时探测（挂了就不再报
-「系统指标为空」）。未纳入发布验收的平台（FreeBSD / UNKNOWN）才会展开这张卡。
+「系统指标为空」）。未纳入发布验收的平台（FreeBSD / OpenBSD / UNKNOWN）会展开这张卡。
 
 准备：
 
@@ -1270,12 +1332,21 @@ systemd 单元也写了 `Environment=HDSL_DATA=...`，第 1 条永远优先。
 
 ### 13.1.1 怎么构建，以及验过什么
 
+先备好前端与 Pi Agent Host 依赖（Gradle 的 `processResources` 会把两者一起打进 jar，缺
+`brands/pi-web/out/host/manifest.json` 会被 `checkPiWebHost` 拒绝）：
+
 ```powershell
-.\gradlew.bat jpackageImage -PreleaseVersion=0.7.10    # build/jpackage/out/HDSL/
-.\gradlew.bat jpackageInstaller -PreleaseVersion=0.7.10 # build/jpackage/installer/HDSL-0.7.10.exe
+Push-Location web; npm ci; Pop-Location
+Push-Location brands/pi-web; npm ci; Pop-Location
+
+.\gradlew.bat jpackageImage -PreleaseVersion=0.7.20    # build/jpackage/out/HDSL/
+.\gradlew.bat jpackageInstaller -PreleaseVersion=0.7.20 # build/jpackage/installer/HDSL-0.7.20.exe
 ```
 
-CI 再把 `HDSL/` 内嵌进 Go 启动器，产出单文件 `HDSL-web-<版本>-windows-<arch>.exe`。
+CI 再把 `HDSL/` 内嵌进 Go 启动器，产出单文件 `HDSL-web-<版本>-windows-<arch>.exe`。一键脚本
+`package.sh` / `package.cmd` 会自动安装 `web` 和 `brands/pi-web` 两处依赖后再调 Gradle。
+Linux/macOS 本地跑 `./gradlew shadowJar` 同样要先在 `web` 与 `brands/pi-web` 各执行一次 `npm ci`
+（或先在 `brands/pi-web` 执行 `npm ci && npm run build` 留下 `out/host`）。
 
 不带 `-PreleaseVersion` 时版本是开发版 `0.1.0`（jpackage 只收数字）；CI 从 tag 自动传。
 

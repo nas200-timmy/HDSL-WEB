@@ -72,13 +72,22 @@ public final class DshProcess {
 
     /// The readiness line for the browser surface, including its optional LAN suffix.
     ///
-    /// Three spellings are in the wild, and all three have to be read:
+    /// Four spellings are in the wild, and all four have to be read:
     ///
     /// ```text
     /// dsh web: http://127.0.0.1:4061                            ← before the browser-trust fence
     /// dsh web: http://127.0.0.1:4061/
     /// dsh web: http://127.0.0.1:4061/?token=…                  ← with the fence
+    /// dsh web: https://nas200.top/?token=…                     ← `--public-url` (0.3+)
     /// ```
+    ///
+    /// The fourth spelling is why the host is not pinned to loopback any more. From dsh 0.3
+    /// on, `--public-url` replaces the address in the printed line, and a pattern that only
+    /// admitted `http://127.0.0.1:<port>` matched nothing: the instance came up, served, and
+    /// the panel sat in `STARTING` until the start timed out. What the launcher consumes from
+    /// the line is the token and — when it carries one — the port; [web/instance/InstanceRuntime]
+    /// builds the browser address from its own `/i/{id}/` mount either way, so a public
+    /// spelling is as good as a loopback one.
     ///
     /// **The token is part of the address, not decoration on it.** It is the credential the browser
     /// presents, and a version behind the fence refuses a request without one — so the capture has to
@@ -91,8 +100,7 @@ public final class DshProcess {
     /// than as two independent optionals, because that is how they occur: a bare slash with no token
     /// is the older spelling, and a query without a slash has never been printed.
     private static final Pattern WEB_READY = Pattern.compile(
-            "^dsh web:\\s+(http://127\\.0\\.0\\.1:\\d+/?(?:\\?token=[A-Za-z0-9_-]+)?)"
-                    + "\\s*(?:\\(LAN:.*\\))?$");
+            "^dsh web:\\s+((?:https?)://[^\\s]+?)(?:\\s+\\(LAN:.*\\))?$");
 
     /// Reads the browser address out of a readiness line.
     ///
@@ -108,7 +116,15 @@ public final class DshProcess {
             return java.util.Optional.empty();
         }
         try {
-            return java.util.Optional.of(new java.net.URI(matcher.group(1)));
+            java.net.URI uri = new java.net.URI(matcher.group(1));
+            // A host is what makes this an address the launcher can open. `new URI` is happy
+            // with a registry-based authority (`127.0.0.1:not-a-port` parses, with a null host),
+            // and handing that on would store an address that is only an error message.
+            if (uri.getHost() == null || uri.getHost().isBlank()) {
+                LOG.warning("DeepSeek Harness printed a URL with no host: " + matcher.group(1));
+                return java.util.Optional.empty();
+            }
+            return java.util.Optional.of(uri);
         } catch (URISyntaxException e) {
             LOG.warning("DeepSeek Harness printed an unparsable URL: " + matcher.group(1), e);
             return java.util.Optional.empty();

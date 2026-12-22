@@ -74,9 +74,17 @@ public final class Main {
                 return;
             }
         }
+        if (args.length > 0 && "rescue".equals(args[0])) {
+            // 托底 TUI：standalone 直连核心，不需要面板 Web 层、Jetty 或 Node。
+            // 在加载 ServerConfig / 启动面板之前就分发出去——面板 Web 挂了它也能用。
+            String[] rest = java.util.Arrays.copyOfRange(args, 1, args.length);
+            int code = org.hdsl.rescue.tui.RescueTui.entry(rest);
+            System.exit(code);
+        }
         if (args.length > 0) {
             System.err.println("Unknown argument(s): " + String.join(" ", args));
-            System.err.println("Usage: hdsl-web [-version]");
+            System.err.println("Usage: hdsl-web [-version] | hdsl-web rescue [--data <dir>] [--session <id>] "
+                    + "[--connection <id>] [--model <model>] [--mode ask|auto_edit|yolo] [--title <标题>]");
             System.exit(2);
         }
 
@@ -325,8 +333,7 @@ public final class Main {
         // directory as root, the child that has to write it runs as the agent. Invisible on a
         // setgid volume, fatal on a plain bind mount. One line per offender, at boot.
         org.jackhuang.hmcl.util.platform.Privileges.auditAgentRoots(config.dataDir);
-        System.out.println("  workspace: " + WorkspaceDirectory.resolve(env,
-                org.jackhuang.hmcl.util.platform.UserHome.directory(env)));
+        System.out.println("  workspace: " + WorkspaceDirectory.resolveDefault(env));
         System.out.println("  auth     : " + (config.auth.disabled
                 ? "disabled (loopback bind only; do not expose this instance)"
                 : "enabled (session cookie)"));
@@ -431,10 +438,12 @@ public final class Main {
             // not a file there. The banner asks the same resolver as the rest of the
             // panel, so it cannot report a tool missing that the panel would go on to
             // use successfully — or the reverse, which is what it did for `pnpm`.
-            Process process = new ProcessBuilder(
+            ProcessBuilder builder = new ProcessBuilder(
                     org.jackhuang.hmcl.util.platform.Executables.startableProgram(tool), flag)
-                    .redirectErrorStream(true)
-                    .start();
+                    .redirectErrorStream(true);
+            org.jackhuang.hmcl.dsh.BootstrapEnvironment.apply(builder, false);
+            org.jackhuang.hmcl.util.platform.Privileges.prepareRootInstallerEnvironment(builder.environment());
+            Process process = builder.start();
             if (!process.waitFor(10, java.util.concurrent.TimeUnit.SECONDS)) {
                 process.destroyForcibly();
                 return null;

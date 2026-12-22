@@ -29,9 +29,11 @@ import java.util.Optional;
 
 /// Describes the JavaScript toolchain the launcher found on this machine.
 ///
-/// DeepSeek Harness needs Node `^22.19.0 || >=24.0.0`. `pnpm` is only needed
-/// for `dsh plugin`, so its absence degrades plugin management rather than
-/// preventing the launcher from working.
+/// DeepSeek Harness declares a Node range that moves with its own releases: up to 0.2.x it is
+/// `^22.19.0 || >=24.0.0`, and 0.3.0 raised it to `^24.22.3 || >=26.13.1`, dropping Node 22.
+/// Evidence in [`#nodeRangeFor(String)`] decides which range applies; an instance with no known
+/// version is judged by the older one. `pnpm` is only needed for `dsh plugin`, so its absence
+/// degrades plugin management rather than preventing the launcher from working.
 ///
 /// @param node         the resolved `node` executable
 /// @param nodeVersion  the node version string, without a leading `v`
@@ -56,6 +58,12 @@ public record DshNodeRuntime(
 
     /// The lowest supported Node 24-or-newer release.
     private static final int MINIMUM_NODE_MODERN_MAJOR = 24;
+
+    /// The lowest Node 24 release DeepSeek Harness 0.3 and newer accept.
+    private static final Version MINIMUM_NODE_24_22_3 = new Version(24, 22, 3);
+
+    /// The lowest Node 26 release DeepSeek Harness 0.3 and newer accept.
+    private static final Version MINIMUM_NODE_26_13_1 = new Version(26, 13, 1);
 
     /// A parsed `major.minor.patch` version.
     ///
@@ -370,12 +378,42 @@ public record DshNodeRuntime(
 
     /// Tests a version string against DeepSeek Harness's Node range.
     ///
+    /// The range is the union of every line this launcher can run, which is what a caller
+    /// without an instance version can answer.
+    ///
     /// @param version the version string, optionally prefixed with `v`
     /// @return whether the version is supported
     public static boolean isSupportedNodeVersion(String version) {
+        return isSupportedNodeVersion(version, false);
+    }
+
+    /// Tests a version string against the range a harness version declares.
+    ///
+    /// @param version    the version string, optionally prefixed with `v`
+    /// @param dshVersion the harness version the work is for, or `null` when it is not known
+    /// @return whether that harness accepts that Node.js
+    public static boolean isSupportedNodeVersion(String version, @Nullable String dshVersion) {
+        return isSupportedNodeVersion(version, requiresModernNode(dshVersion));
+    }
+
+    /// Tests a Node version against one of the two lines' ranges.
+    ///
+    /// @param version the version string, optionally prefixed with `v`
+    /// @param modern  whether the 0.3-and-newer range applies
+    /// @return whether the version is supported
+    private static boolean isSupportedNodeVersion(String version, boolean modern) {
         Version parsed = parse(version);
         if (parsed == null) {
             return false;
+        }
+        if (modern) {
+            // `^24.22.3 || >=26.13.1`: 24 needs the 22.3 floor, 26 needs the 13.1 floor, and
+            // 25.x is not in the range at all (a caret range stops at the next major; the
+            // `>=26.13.1` alternative is what admits 26 and later).
+            if (parsed.major() == 24) {
+                return parsed.compareTo(MINIMUM_NODE_24_22_3) >= 0;
+            }
+            return parsed.compareTo(MINIMUM_NODE_26_13_1) >= 0;
         }
         if (parsed.major() >= MINIMUM_NODE_MODERN_MAJOR) {
             return true;
@@ -385,7 +423,33 @@ public record DshNodeRuntime(
                 && parsed.compareTo(MINIMUM_NODE_22) >= 0;
     }
 
-    /// The Node.js range DeepSeek Harness runs on, as the user reads it.
+    /// Reports whether a harness version is on the line that dropped Node 22.
+    ///
+    /// Decided by the release line rather than by a prerelease-aware comparison: everything
+    /// in 0.3 — alpha, rc, stable — declares the new range, and nothing in 0.2 does.
+    ///
+    /// @param dshVersion the harness version, or `null` when it is not known
+    /// @return whether the 0.3-and-newer range applies
+    public static boolean requiresModernNode(@Nullable String dshVersion) {
+        if (dshVersion == null || dshVersion.isBlank()) {
+            return false;
+        }
+        Version parsed = parse(dshVersion);
+        return parsed != null && parsed.major() == 0 && parsed.minor() >= 3;
+    }
+
+    /// The Node.js range a harness version declares, as the user reads it.
+    ///
+    /// @param dshVersion the harness version, or `null` for the older line's range
+    /// @return the range
+    public static String nodeRangeFor(@Nullable String dshVersion) {
+        return requiresModernNode(dshVersion) ? NODE_RANGE_0_3 : NODE_RANGE;
+    }
+
+    /// The Node.js range DeepSeek Harness 0.3 and newer declare.
+    public static final String NODE_RANGE_0_3 = "^24.22.3 || >=26.13.1";
+
+    /// The Node.js range DeepSeek Harness runs on up to 0.2.x, as the user reads it.
     ///
     /// Kept apart from [#requirement] because it is the half that is about the *version*: a
     /// banner line saying "that Node.js is outside …" should name the range and nothing else.
@@ -396,6 +460,15 @@ public record DshNodeRuntime(
     /// @return a human-readable requirement string
     public static String requirement() {
         return "Node.js " + NODE_RANGE + ", plus pnpm " + MINIMUM_PNPM
+                + " or newer for installing DeepSeek Harness; pnpm is also needed for plugin management";
+    }
+
+    /// Returns the toolchain requirement for one harness version.
+    ///
+    /// @param dshVersion the harness version, or `null` when it is not known
+    /// @return a human-readable requirement string
+    public static String requirementFor(@Nullable String dshVersion) {
+        return "Node.js " + nodeRangeFor(dshVersion) + ", plus pnpm " + MINIMUM_PNPM
                 + " or newer for installing DeepSeek Harness; pnpm is also needed for plugin management";
     }
 
@@ -431,7 +504,7 @@ public record DshNodeRuntime(
     }
 
     /// @param environment extra variables for the probe (PATH prepends)
-    private static @Nullable String versionOf(Path executable, java.util.Map<String, String> environment) {
+    static @Nullable String versionOf(Path executable, java.util.Map<String, String> environment) {
         try {
             DshCommand.Result result = DshCommand.run(List.of(executable.toString(), "--version"),
                     null, environment, null);
