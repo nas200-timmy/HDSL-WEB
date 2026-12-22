@@ -276,4 +276,53 @@ class LlmServiceAnthropicTest {
         org.junit.jupiter.api.Assertions.assertEquals("high",
                 m4.getAsJsonObject("output_config").get("effort").getAsString());
     }
+
+    @Test
+    void orphanToolResultFromTruncatedHistoryIsStrippedBeforeAnthropicRequest() {
+        // 模拟 loadHistory 在工具轮中间截断：开头 assistant(tool_calls) 被剥离后，
+        // 下一条 user 里合并的 tool_result 会变成孤儿（同时带有 user 的 text 块）。
+        String json = """
+                [
+                  {"role":"assistant","content":"","tool_calls":[
+                    {"id":"call_00_aaa","type":"function","function":{"name":"shell_exec","arguments":"{}"}}
+                  ]},
+                  {"role":"tool","tool_call_id":"call_00_aaa","content":"result-a"},
+                  {"role":"user","content":"继续分析"}
+                ]
+                """;
+        JsonArray out = LlmService.anthropicMessages(JsonParser.parseString(json).getAsJsonArray());
+        assertEquals(1, out.size(), "剥离半截 assistant 后孤儿 user(tool_result) 不应残留或只留 text");
+        JsonArray content = out.get(0).getAsJsonObject().getAsJsonArray("content");
+        for (var b : content) {
+            assertNotEquals("tool_result", b.getAsJsonObject().get("type").getAsString(),
+                    "首条 user 消息里不得携带孤儿 tool_result");
+        }
+    }
+
+    @Test
+    void orphanToolResultAfterCompleteRoundIsRemovedButTextKept() {
+        String json = """
+                [
+                  {"role":"user","content":"q1"},
+                  {"role":"assistant","content":"","tool_calls":[
+                    {"id":"call_ok_1","type":"function","function":{"name":"shell_exec","arguments":"{}"}}
+                  ]},
+                  {"role":"tool","tool_call_id":"call_ok_1","content":"ok-result"},
+                  {"role":"tool","tool_call_id":"call_orphan","content":"orphan"},
+                  {"role":"user","content":"q2"}
+                ]
+                """;
+        JsonArray out = LlmService.anthropicMessages(JsonParser.parseString(json).getAsJsonArray());
+        java.util.Set<String> uses = new java.util.HashSet<>();
+        java.util.List<String> results = new ArrayList<>();
+        for (var el : out) {
+            for (var b : el.getAsJsonObject().getAsJsonArray("content")) {
+                JsonObject block = b.getAsJsonObject();
+                if ("tool_use".equals(block.get("type").getAsString())) uses.add(block.get("id").getAsString());
+                if ("tool_result".equals(block.get("type").getAsString())) results.add(block.get("tool_use_id").getAsString());
+            }
+        }
+        assertEquals(List.of("call_ok_1"), results, "孤儿 tool_result 应被剔除，正常配对保留");
+        assertEquals(java.util.Set.of("call_ok_1"), uses);
+    }
 }

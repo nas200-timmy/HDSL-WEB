@@ -1301,7 +1301,31 @@ public final class ChatServlet extends HttpServlet {
         }
         JsonArray chronological = new JsonArray();
         for (int i = recent.size() - 1; i >= 0; i--) chronological.add(recent.get(i));
-        return chronological;
+        // 截断边界对齐：上限切在工具轮中间会让历史以 assistant(tool_calls) 或孤儿 tool
+        // 开头（Anthropic 订阅网关会报 tool_call_id is not found）。从第一条 user 消息
+        // 起保留，保证工具轮成对完整；没有 user 时退到首条非 tool 消息。
+        int start = -1;
+        for (int i = 0; i < chronological.size(); i++) {
+            JsonObject m = chronological.get(i).getAsJsonObject();
+            if ("user".equals(m.has("role") ? m.get("role").getAsString() : "")) {
+                start = i;
+                break;
+            }
+        }
+        if (start < 0) {
+            for (int i = 0; i < chronological.size(); i++) {
+                JsonObject m = chronological.get(i).getAsJsonObject();
+                if (m.has("role") && !"tool".equals(m.get("role").getAsString())) {
+                    start = i;
+                    break;
+                }
+            }
+        }
+        JsonArray aligned = new JsonArray();
+        if (start >= 0) {
+            for (int i = start; i < chronological.size(); i++) aligned.add(chronological.get(i));
+        }
+        return aligned;
     }
 
     /** 设置项 {@value #DIRECT_IN_CONTEXT} 是否打开（默认关）。 */

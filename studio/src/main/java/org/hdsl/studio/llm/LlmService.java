@@ -1162,6 +1162,7 @@ public final class LlmService {
                 && "assistant".equals(stringOf(out.get(0).getAsJsonObject(), "role"))) {
             out.remove(0);
         }
+        pruneOrphanAnthropicBlocks(out);
         if (out.isEmpty()) {
             JsonObject row = new JsonObject();
             row.addProperty("role", "user");
@@ -1174,6 +1175,119 @@ public final class LlmService {
             out.add(row);
         }
         return out;
+    }
+
+    /**
+     * 最终配对兜底：严格网关（Kimi Code / MiniMax Anthropic 订阅端点）要求每个
+     * tool_result 都能在同一条或紧邻前一条 assistant 的 tool_use 中找到 tool_use_id，
+     * 且每个 tool_use 紧跟对应的 tool_result。历史截断（loadHistory 切在工具轮中间）、
+     * 旧库脏数据或剥离开头 assistant 都可能留下孤儿 tool_result / 缺结果的 tool_use，
+     * 这里统一清掉；user 消息里只剩非 tool_result 的块时保留 text 等普通块，整条约空了则移除。
+     */
+    private static void pruneOrphanAnthropicBlocks(JsonArray out) {
+        java.util.Set<String> answeredIds = new java.util.HashSet<>();
+        for (var el : out) {
+            JsonObject row = el.getAsJsonObject();
+            if (!"assistant".equals(stringOf(row, "role"))) continue;
+            for (var b : row.getAsJsonArray("content")) {
+                JsonObject block = b.getAsJsonObject();
+                if ("tool_use".equals(stringOf(block, "type"))) {
+                    String id = stringOf(block, "id");
+                    if (id != null && !id.isBlank()) answeredIds.add(id);
+                }
+            }
+        }
+        for (int i = out.size() - 1; i >= 0; i--) {
+            JsonObject row = out.get(i).getAsJsonObject();
+            JsonArray content = row.getAsJsonArray("content");
+            for (int j = content.size() - 1; j >= 0; j--) {
+                JsonObject block = content.get(j).getAsJsonObject();
+                if ("tool_result".equals(stringOf(block, "type"))) {
+                    String id = stringOf(block, "tool_use_id");
+                    if (id == null || id.isBlank() || !answeredIds.contains(id)) content.remove(j);
+                }
+            }
+        }
+        // 每个 tool_use 必须紧跟对应 tool_result（在同一下一条 user 消息里），否则移除该 tool_use。
+        for (int i = 0; i < out.size(); i++) {
+            JsonObject row = out.get(i).getAsJsonObject();
+            if (!"assistant".equals(stringOf(row, "role"))) continue;
+            JsonArray nextBlocks = (i + 1 < out.size()
+                    && "user".equals(stringOf(out.get(i + 1).getAsJsonObject(), "role")))
+                    ? out.get(i + 1).getAsJsonObject().getAsJsonArray("content") : new JsonArray();
+            java.util.Set<String> nextIds = new java.util.HashSet<>();
+            for (var b : nextBlocks) {
+                JsonObject block = b.getAsJsonObject();
+                if ("tool_result".equals(stringOf(block, "type"))) {
+                    nextIds.add(stringOf(block, "tool_use_id"));
+                }
+            }
+            JsonArray content = row.getAsJsonArray("content");
+            for (int j = content.size() - 1; j >= 0; j--) {
+                JsonObject block = content.get(j).getAsJsonObject();
+                if ("tool_use".equals(stringOf(block, "type"))
+                        && !nextIds.contains(stringOf(block, "id"))) {
+                    content.remove(j);
+                    // 对应的 tool_result 如果在更后面的 user 里已成孤儿，下一轮统一清。
+                }
+            }
+        }
+        // 循环两遍收敛「移除 tool_use 后新产生的孤儿 tool_result」，再剔除空行与开头 assistant。
+        for (int pass = 0; pass < 3; pass++) {
+            java.util.Set<String> useIds = new java.util.HashSet<>();
+            for (var el : out) {
+                JsonObject row = el.getAsJsonObject();
+                if (!"assistant".equals(stringOf(row, "role"))) continue;
+                for (var b : row.getAsJsonArray("content")) {
+                    JsonObject block = b.getAsJsonObject();
+                    if ("tool_use".equals(stringOf(block, "type"))) useIds.add(stringOf(block, "id"));
+                }
+            }
+            for (int i = out.size() - 1; i >= 0; i--) {
+                JsonObject row = out.get(i).getAsJsonObject();
+                JsonArray content = row.getAsJsonArray("content");
+                for (int j = content.size() - 1; j >= 0; j--) {
+                    JsonObject block = content.get(j).getAsJsonObject();
+                    if ("tool_result".equals(stringOf(block, "type"))
+                            && !useIds.contains(stringOf(block, "tool_use_id"))) {
+                        content.remove(j);
+                    }
+                }
+                if (content.isEmpty()) out.remove(i);
+            }
+            while (!out.isEmpty()
+                    && "assistant".equals(stringOf(out.get(0).getAsJsonObject(), "role"))) {
+                out.remove(0);
+            }
+            // 去掉头部没有对应 tool_use 之后留下的空 user（若有）
+            for (int i = out.size() - 1; i >= 0; i--) {
+                JsonObject row = out.get(i).getAsJsonObject();
+                if (row.getAsJsonArray("content").isEmpty()) out.remove(i);
+            }
+        }
+        // 首条不能是 tool_result 块（虽然它一定有前面的 tool_use，而首条前不应有 tool_use）。
+        if (!out.isEmpty()) {
+            JsonObject first = out.get(0).getAsJsonObject();
+            if ("user".equals(stringOf(first, "role"))) {
+                JsonArray content = first.getAsJsonArray("content");
+                for (int j = content.size() - 1; j >= 0; j--) {
+                    if ("tool_result".equals(stringOf(content.get(j).getAsJsonObject(), "type"))) {
+                        content.remove(j);
+                    }
+                }
+                if (content.isEmpty()) out.remove(0);
+            }
+        }
+        for (int i = 1; i < out.size(); i++) {
+            JsonObject prev = out.get(i - 1).getAsJsonObject();
+            JsonObject cur = out.get(i).getAsJsonObject();
+            if (stringOf(prev, "role") != null && stringOf(prev, "role").equals(stringOf(cur, "role"))) {
+                JsonArray merged = prev.getAsJsonArray("content");
+                for (var b : cur.getAsJsonArray("content")) merged.add(b);
+                out.remove(i);
+                i--;
+            }
+        }
     }
 
     static String systemText(JsonArray messages) {
