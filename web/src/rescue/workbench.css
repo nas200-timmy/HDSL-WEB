@@ -1346,6 +1346,15 @@ button.rw-tag:disabled { opacity: 0.4; cursor: default; }
   gap: 6px;
   margin-bottom: 10px;
 }
+.rw-modal-auth .rescue-settings-tabs { margin-bottom: 12px; }
+.rw-modal-auth .rw-settings > .rw-auth-dialog { margin-top: 2px; }
+.rw-root details.rw-settings-adv {
+  border-top: none;
+  border-radius: 10px;
+  background: var(--monet-surface-container-low);
+  padding: 10px 14px;
+}
+.rw-root details.rw-settings-adv .rw-settings { margin-top: 10px; font-size: 12px; }
 
 .rescue-accounts {
   max-height: 68vh;
