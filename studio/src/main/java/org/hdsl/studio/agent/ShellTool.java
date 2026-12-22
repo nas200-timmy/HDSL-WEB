@@ -248,16 +248,31 @@ public final class ShellTool implements Tool {
         }
 
         Process process = pb.start();
-        // 输出必须边跑边读：先读后等会在长命令上一直阻塞，超时永远触发不了。
-        final byte[][] holder = new byte[1][];
+        // 输出必须边跑边读，而且超过 20 KB 后仍要读到 EOF：提前关流会让写满管道的
+        // 正常命令吃 SIGPIPE（exit 141），Studio 把成功的大输出误报成失败。
+        final OutputBuffer output = new OutputBuffer();
         Thread reader = Thread.ofVirtual().start(() -> {
             try (InputStream in = process.getInputStream()) {
-                holder[0] = readBounded(in, MAX_OUTPUT + 1);
+                byte[] chunk = new byte[8192];
+                int n;
+                while ((n = in.read(chunk)) >= 0) {
+                    synchronized (output) {
+                        int room = MAX_OUTPUT - output.bytes.size();
+                        if (room > 0) {
+                            int keep = Math.min(room, n);
+                            output.bytes.write(chunk, 0, keep);
+                            if (keep < n) output.truncated = true;
+                        } else if (n > 0) {
+                            output.truncated = true;
+                        }
+                    }
+                }
             } catch (IOException ignored) {
             }
         });
         boolean finished = process.waitFor(timeout, TimeUnit.SECONDS);
         if (!finished) {
+            process.descendants().forEach(ProcessHandle::destroyForcibly);
             process.destroyForcibly();
             process.waitFor(2, TimeUnit.SECONDS);
             reader.join(1000);
@@ -265,9 +280,13 @@ public final class ShellTool implements Tool {
             return error("timeout", "命令超过 " + timeout + " 秒，已终止", command);
         }
         reader.join(2000);
-        byte[] out = holder[0] == null ? new byte[0] : holder[0];
+        byte[] out;
+        boolean truncated;
+        synchronized (output) {
+            out = output.bytes.toByteArray();
+            truncated = output.truncated || out.length > MAX_OUTPUT;
+        }
         int exit = process.exitValue();
-        boolean truncated = out.length > MAX_OUTPUT;
         audit(ctx, command, exit, truncated, outside);
         JsonObject o = new JsonObject();
         o.addProperty("exitCode", exit);
@@ -437,16 +456,9 @@ public final class ShellTool implements Tool {
         }
     }
 
-    private static byte[] readBounded(InputStream in, int max) throws IOException {
-        var buf = new java.io.ByteArrayOutputStream();
-        byte[] chunk = new byte[8192];
-        int n;
-        while ((n = in.read(chunk)) > 0) {
-            int room = max - buf.size();
-            if (room <= 0) break;
-            buf.write(chunk, 0, Math.min(n, room));
-        }
-        return buf.toByteArray();
+    private static final class OutputBuffer {
+        final java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+        boolean truncated;
     }
 
     private void audit(ToolContext ctx, String command, int exit, boolean truncated,

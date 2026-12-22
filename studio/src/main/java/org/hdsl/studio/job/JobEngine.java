@@ -282,7 +282,8 @@ public final class JobEngine {
         if (job.state().terminal()) return;
         JobHandle handle = running.get(jobId);
         if (handle != null) handle.cancel();
-        transition(jobId, JobState.CANCELLED, "finished_at = " + System.currentTimeMillis());
+        transitionIfNonTerminal(jobId, JobState.CANCELLED,
+                "finished_at = " + System.currentTimeMillis());
         publish(get(jobId));
     }
 
@@ -454,9 +455,9 @@ public final class JobEngine {
 
             switch (result.state()) {
                 case DONE -> complete(jobId, job, provider, handle);
-                case CANCELLED -> transition(jobId, JobState.CANCELLED,
+                case CANCELLED -> transitionIfNonTerminal(jobId, JobState.CANCELLED,
                         "finished_at = " + System.currentTimeMillis());
-                case BLOCKED -> transition(jobId, JobState.BLOCKED,
+                case BLOCKED -> transitionIfNonTerminal(jobId, JobState.BLOCKED,
                         "error_code = 'content_policy', error_message = "
                         + quote(result.errorMessage())
                         + ", finished_at = " + System.currentTimeMillis());
@@ -485,6 +486,17 @@ public final class JobEngine {
                 : null;
         db.writeLock().lock();
         try {
+            // cancel / webhook ERROR may have landed while collect() ran: never
+            // attach fresh assets to or flip a job that is already terminal.
+            try (PreparedStatement check = db.conn().prepareStatement(
+                    "SELECT state FROM job WHERE id = ?")) {
+                check.setString(1, jobId);
+                try (ResultSet rs = check.executeQuery()) {
+                    if (rs.next() && JobState.valueOf(rs.getString(1)).terminal()) {
+                        return;
+                    }
+                }
+            }
             for (MediaProvider.ArtifactDraft draft : drafts) {
                 ArtifactStore.Stored stored = artifacts.put(draft.bytes(), draft.mime());
                 String assetId = UUID.randomUUID().toString();
@@ -536,16 +548,19 @@ public final class JobEngine {
         String code = result.errorCode() != null ? result.errorCode() : "internal";
         try {
             if (ProviderException.retryable(code) && job.attempts() < MAX_ATTEMPTS) {
-                update(jobId, "attempts = attempts + 1, state = 'QUEUED'");
+                if (!requeueForRetry(jobId)) return;
                 long backoffMs = (long) Math.pow(2, job.attempts()) * 1000;
                 Thread.sleep(backoffMs);
                 enqueue(jobId);
             } else {
-                transition(jobId, "content_policy".equals(code) ? JobState.BLOCKED : JobState.FAILED,
+                transitionIfNonTerminal(jobId,
+                        "content_policy".equals(code) ? JobState.BLOCKED : JobState.FAILED,
                         "error_code = " + quote(code) + ", error_message = "
                         + quote(result.errorMessage())
                         + ", finished_at = " + System.currentTimeMillis());
             }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         } catch (Exception e) {
             onProviderError(jobId, new ProviderException("internal", String.valueOf(e), e));
         }
@@ -556,10 +571,10 @@ public final class JobEngine {
             JobView job = get(jobId);
             if (job != null && ProviderException.retryable(e.code())
                     && job.attempts() < MAX_ATTEMPTS) {
-                update(jobId, "attempts = attempts + 1, state = 'QUEUED'");
+                if (!requeueForRetry(jobId)) return;
                 enqueue(jobId);
             } else {
-                transition(jobId, JobState.FAILED, "error_code = " + quote(e.code())
+                transitionIfNonTerminal(jobId, JobState.FAILED, "error_code = " + quote(e.code())
                         + ", error_message = " + quote(e.getMessage())
                         + ", finished_at = " + System.currentTimeMillis());
                 publish(getQuietly(jobId));
@@ -570,11 +585,13 @@ public final class JobEngine {
 
     private void fail(String jobId, String code, String message) {
         try {
-            transition(jobId, JobState.FAILED, "error_code = " + quote(code)
+            if (transitionIfNonTerminal(jobId, JobState.FAILED, "error_code = " + quote(code)
                     + ", error_message = " + quote(message)
-                    + ", finished_at = " + System.currentTimeMillis());
-            publish(getQuietly(jobId));
-        } catch (SQLException ignored) {
+                    + ", finished_at = " + System.currentTimeMillis())) {
+                publish(getQuietly(jobId));
+            }
+        } catch (SQLException e) {
+            org.hdsl.studio.server.Log.error("job fail transition failed for " + jobId, e);
         }
     }
 
@@ -755,6 +772,34 @@ public final class JobEngine {
         String sql = "UPDATE job SET state = '" + to.name() + "'"
                 + (extra != null ? ", " + extra : "")
                 + " WHERE id = ? AND state = '" + from.name() + "'";
+        db.writeLock().lock();
+        try (PreparedStatement ps = db.conn().prepareStatement(sql)) {
+            ps.setString(1, jobId);
+            return ps.executeUpdate() == 1;
+        } finally {
+            db.writeLock().unlock();
+        }
+    }
+
+    /** 仅当任务还不是终态时才改状态；取消与失败回调并发时「先落终态者胜」。 */
+    private boolean transitionIfNonTerminal(String jobId, JobState to, @Nullable String extra)
+            throws SQLException {
+        String sql = "UPDATE job SET state = '" + to.name() + "'"
+                + (extra != null ? ", " + extra : "")
+                + " WHERE id = ? AND state NOT IN ('DONE','FAILED','BLOCKED','CANCELLED','REJECTED')";
+        db.writeLock().lock();
+        try (PreparedStatement ps = db.conn().prepareStatement(sql)) {
+            ps.setString(1, jobId);
+            return ps.executeUpdate() == 1;
+        } finally {
+            db.writeLock().unlock();
+        }
+    }
+
+    /** 只有仍在排队/执行中的任务才允许重试回队，绝不把终态复活成 QUEUED。 */
+    private boolean requeueForRetry(String jobId) throws SQLException {
+        String sql = "UPDATE job SET attempts = attempts + 1, state = 'QUEUED'"
+                + " WHERE id = ? AND state IN ('QUEUED','RUNNING')";
         db.writeLock().lock();
         try (PreparedStatement ps = db.conn().prepareStatement(sql)) {
             ps.setString(1, jobId);

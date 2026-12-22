@@ -106,6 +106,17 @@ class ShellToolTest {
     }
 
     @Test
+    void largeOutputIsDrainedToEofAndTruncatedNotKilledBySigpipe() throws Exception {
+        settings.put(ShellTool.MODE_KEY, "all");
+        settings.put("agent.shell.approval", "never");
+        settings.put(ShellTool.SANDBOX_KEY, ShellTool.SANDBOX_WORKSPACE);
+        JsonObject result = tool.execute(ctx, argsOf(
+                "i=0; while [ $i -lt 5000 ]; do printf '0123456789\\n'; i=$((i+1)); done"));
+        assertEquals(0, result.get("exitCode").getAsInt(), result.toString());
+        assertTrue(result.get("truncated").getAsBoolean(), result.toString());
+    }
+
+    @Test
     void sensitiveCommandsWaitForApproval() throws Exception {
         settings.put(ShellTool.MODE_KEY, "all");
         java.util.List<String> asked = new java.util.ArrayList<>();
