@@ -1011,6 +1011,11 @@ public final class BrandInstaller {
         if (mode != Mode.FULL && brand != Brand.PI_WEB) {
             throw new BrandException(brand.id() + " has no terminal-only release; only pi-web does");
         }
+        if (OperatingSystem.CURRENT_OS != OperatingSystem.LINUX
+                && OperatingSystem.CURRENT_OS != OperatingSystem.MACOS) {
+            throw new BrandException("Octop 源码构建只在 Linux / macOS 提供（venv 使用 bin/python 布局）；"
+                    + "Windows 请使用便携包安装，BSD 平台暂不支持自动安装。");
+        }
         String unsupported = brand.notInstallableReason(OperatingSystem.CURRENT_OS);
         if (unsupported != null) {
             throw new BrandException(unsupported);
@@ -2667,6 +2672,11 @@ public final class BrandInstaller {
     /// manage, and the portable archive already works.
     static void installOctopSource(Brand brand, String version, Path brandRoot, Path target,
                                    Progress progress) throws BrandException {
+        if (OperatingSystem.CURRENT_OS != OperatingSystem.LINUX
+                && OperatingSystem.CURRENT_OS != OperatingSystem.MACOS) {
+            throw new BrandException("Octop 源码构建只在 Linux / macOS 提供（venv 使用 bin/python 布局）；"
+                    + "Windows 请使用便携包安装，BSD 平台暂不支持自动安装。");
+        }
         String unsupported = brand.notInstallableReason(OperatingSystem.CURRENT_OS);
         if (unsupported != null) {
             throw new BrandException(unsupported);
@@ -2714,6 +2724,11 @@ public final class BrandInstaller {
         if (OperatingSystem.CURRENT_OS == OperatingSystem.WINDOWS) {
             throw new BrandException("local source compilation is not supported on Windows; "
                     + "turn sourceBuild off and use the prebuilt portable archive");
+        }
+        if (OperatingSystem.CURRENT_OS != OperatingSystem.LINUX
+                && OperatingSystem.CURRENT_OS != OperatingSystem.MACOS) {
+            throw new BrandException("Octop 源码构建只在 Linux / macOS 提供（venv 使用 bin/python 布局）；"
+                    + "Windows 请使用便携包安装，BSD 平台暂不支持自动安装。");
         }
         String unsupported = brand.notInstallableReason(OperatingSystem.CURRENT_OS);
         if (unsupported != null) {
@@ -3167,6 +3182,11 @@ public final class BrandInstaller {
     /// @param target    `releases/<version>`, written **in place**
     static void installHermes(Brand brand, String version, Path brandRoot, Path target, Sink message)
             throws BrandException {
+        if (OperatingSystem.CURRENT_OS != OperatingSystem.LINUX
+                && OperatingSystem.CURRENT_OS != OperatingSystem.MACOS) {
+            throw new BrandException("Octop 源码构建只在 Linux / macOS 提供（venv 使用 bin/python 布局）；"
+                    + "Windows 请使用便携包安装，BSD 平台暂不支持自动安装。");
+        }
         String unsupported = brand.notInstallableReason(OperatingSystem.CURRENT_OS);
         if (unsupported != null) {
             throw new BrandException(unsupported);
@@ -4195,20 +4215,24 @@ public final class BrandInstaller {
     /// The platform suffix in Octop's portable asset names
     /// (`linux-amd64`, `windows-arm64`, `darwin-amd64`).
     static String octopPlatform() throws BrandException {
-        String os = switch (OperatingSystem.CURRENT_OS) {
+        return octopPlatform(OperatingSystem.CURRENT_OS, Architecture.SYSTEM_ARCH);
+    }
+
+    /// Portable Octop 自带独立 CPython 解释器（子进程运行），按物理 CPU 架构选择包，
+    /// 避免 Rosetta x64 JVM 在 Apple Silicon 上拉取 amd64 Python 与原生 arm64 环境混用。
+    static String octopPlatform(OperatingSystem os, Architecture arch) throws BrandException {
+        String osTag = switch (os) {
             case LINUX -> "linux";
             case WINDOWS -> "windows";
             case MACOS -> "darwin";
-            default -> throw new BrandException("Octop has no portable build for "
-                    + OperatingSystem.CURRENT_OS);
+            default -> throw new BrandException("Octop has no portable build for " + os);
         };
-        String arch = switch (Architecture.CURRENT_ARCH) {
+        String archTag = switch (arch) {
             case X86_64 -> "amd64";
             case ARM64 -> "arm64";
-            default -> throw new BrandException("Octop has no portable build for "
-                    + Architecture.CURRENT_ARCH);
+            default -> throw new BrandException("Octop has no portable build for " + arch);
         };
-        return os + "-" + arch;
+        return osTag + "-" + archTag;
     }
 
     /// Fetches the source zip over HTTPS. Kept separate from the unpacking so

@@ -55,6 +55,10 @@ public enum OperatingSystem {
      */
     FREEBSD("freebsd", "linux"),
     /**
+     * OpenBSD (not published as Linux downloads; must never fall into Linux default tags).
+     */
+    OPENBSD("openbsd", "linux"),
+    /**
      * Unknown operating system.
      */
     UNKNOWN("universal");
@@ -225,8 +229,10 @@ public enum OperatingSystem {
             return WINDOWS;
         else if (name.contains("solaris") || name.contains("linux") || name.contains("unix") || name.contains("sunos"))
             return LINUX;
-        else if (name.equals("freebsd"))
+        else if (name.startsWith("freebsd"))
             return FREEBSD;
+        else if (name.startsWith("openbsd"))
+            return OPENBSD;
         else
             return UNKNOWN;
     }

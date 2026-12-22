@@ -743,24 +743,27 @@ public enum Brand {
     /// @return whether an install is offered here
     public boolean installableOn(OperatingSystem os) {
         if (this == HERMES) {
-            return os != OperatingSystem.WINDOWS;
+            // Hermes 依赖 glibc CPython 与 Linux/macOS 轮子；Windows 无 wrapper，BSD 无锁定 Python。
+            return os != OperatingSystem.WINDOWS && os != OperatingSystem.FREEBSD
+                    && os != OperatingSystem.OPENBSD;
         }
         // The image instances build a POSIX venv (`bin/python`, shell bootstrap,
         // `sh -c` source build); none of that has a Windows layout yet.
         if (this == COMFY) {
-            return os != OperatingSystem.WINDOWS;
+            return os != OperatingSystem.WINDOWS && os != OperatingSystem.FREEBSD
+                    && os != OperatingSystem.OPENBSD;
         }
         // opencode's npm package is only a launcher: the real CLI arrives as a
         // per-platform optionalDependency and upstream publishes no FreeBSD build,
         // so its postinstall fails instead of falling back to a JS implementation.
         if (this == OPENCODE) {
-            return os != OperatingSystem.FREEBSD;
+            return os != OperatingSystem.FREEBSD && os != OperatingSystem.OPENBSD;
         }
         // Grok ships platform packages for darwin/linux/win32 only; on FreeBSD
         // npm silently skips the optionalDependency and the install leaves no
         // executable behind (the postinstall exits 0 either way).
         if (this == GROK) {
-            return os != OperatingSystem.FREEBSD;
+            return os != OperatingSystem.FREEBSD && os != OperatingSystem.OPENBSD;
         }
         return true;
     }
@@ -807,6 +810,12 @@ public enum Brand {
     }
 
     private @Nullable String osReason(OperatingSystem os) {
+        if ((this == OPENCODE || this == GROK) && os == OperatingSystem.OPENBSD) {
+            return this.id() + " 上游只发布 Linux / macOS / Windows 的二进制包，没有 OpenBSD 构建。";
+        }
+        if (this == HERMES && (os == OperatingSystem.FREEBSD || os == OperatingSystem.OPENBSD)) {
+            return "Hermes 锁定了 glibc CPython 与对应平台的 uv/二进制依赖，不支持 FreeBSD / OpenBSD。";
+        }
         if (this == OPENCODE && os == OperatingSystem.FREEBSD) {
             return "opencode 没有 FreeBSD 构建：上游的可选依赖只有 Linux / macOS / Windows 的"
                     + "二进制包，安装会在 postinstall 阶段直接失败。";

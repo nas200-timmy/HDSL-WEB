@@ -133,8 +133,14 @@ public final class FfmpegFullBuildKit {
                                             FfmpegToolchainManager.Preference preference)
             throws IOException {
         if (OperatingSystem.CURRENT_OS != OperatingSystem.LINUX) {
+            String hint = switch (org.hdsl.rescue.core.HostPlatform.current()) {
+                case MACOS -> "；macOS 请直接使用包管理器安装（brew install ffmpeg）";
+                case FREEBSD -> "；FreeBSD 请使用 pkg install ffmpeg";
+                case OPENBSD -> "；OpenBSD 请使用 pkg_add ffmpeg";
+                default -> "";
+            };
             throw new IOException("ffmpeg_full_build_unsupported_platform:"
-                    + " the managed full build is implemented for Linux only");
+                    + " the managed full build is implemented for Linux only" + hint);
         }
         validate(entry, versionDir);
         Files.createDirectories(toolsDir);

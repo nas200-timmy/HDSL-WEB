@@ -442,7 +442,8 @@ static JsonObject portableToolchain() {
             if (OperatingSystem.CURRENT_OS == OperatingSystem.WINDOWS && pinned.windows() != null) {
                 url = pinned.windows().url();
                 sha = pinned.windows().sha256();
-            } else if (pinned.linux() != null && !pinned.linux().artifacts(archTag()).isEmpty()) {
+            } else if (OperatingSystem.CURRENT_OS == OperatingSystem.LINUX
+                    && pinned.linux() != null && !pinned.linux().artifacts(archTag()).isEmpty()) {
                 BootstrapCatalog.ToolchainArtifact first = pinned.linux().artifacts(archTag()).get(0);
                 url = first.url();
                 sha = first.sha256();

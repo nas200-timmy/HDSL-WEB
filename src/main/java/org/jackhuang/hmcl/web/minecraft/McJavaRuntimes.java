@@ -924,11 +924,12 @@ public final class McJavaRuntimes {
         return List.copyOf(releases);
     }
 
-    private static String foojayOs() {
+    private static String foojayOs() throws McException {
         return switch (OperatingSystem.CURRENT_OS) {
             case WINDOWS -> "windows";
             case MACOS -> "macos";
-            default -> "linux";
+            case LINUX -> "linux";
+            default -> throw new McException("foojay 源不支持 " + OperatingSystem.CURRENT_OS.getCheckedName());
         };
     }
 
@@ -1176,10 +1177,21 @@ public final class McJavaRuntimes {
     }
 
     private static @Nullable Path javaBinOf(Path runtimeDirectory) {
-        for (String name : List.of("java", "java.exe")) {
-            Path candidate = runtimeDirectory.resolve("bin").resolve(name);
-            if (Files.isRegularFile(candidate)) {
-                return candidate;
+        return javaBinOf(runtimeDirectory, OperatingSystem.CURRENT_OS);
+    }
+
+    /// 查找解包后的 Java 可执行文件：Linux/Windows 在 `bin/java`，
+    /// macOS 官方 JDK 归档剥掉顶层目录后真实可执行文件在 `Contents/Home/bin/java`。
+    static @Nullable Path javaBinOf(Path runtimeDirectory, OperatingSystem os) {
+        List<Path> bases = os == OperatingSystem.MACOS
+                ? List.of(runtimeDirectory.resolve("Contents").resolve("Home"), runtimeDirectory)
+                : List.of(runtimeDirectory);
+        for (Path base : bases) {
+            for (String name : List.of("java", "java.exe")) {
+                Path candidate = base.resolve("bin").resolve(name);
+                if (Files.isRegularFile(candidate)) {
+                    return candidate;
+                }
             }
         }
         return null;
@@ -1198,8 +1210,19 @@ public final class McJavaRuntimes {
         }
     }
 
-    private static String platformOs() {
-        return platformOs(org.jackhuang.hmcl.dsh.PythonRuntimeManager.isMusl());
+    private static String platformOs() throws McException {
+        return platformOs(OperatingSystem.CURRENT_OS, org.jackhuang.hmcl.dsh.PythonRuntimeManager.isMusl());
+    }
+
+    static String platformOs(OperatingSystem os, boolean musl) throws McException {
+        return switch (os) {
+            case WINDOWS -> "windows";
+            case MACOS -> "mac";
+            case LINUX -> musl ? "alpine-linux" : "linux";
+            default -> throw new McException("自动下载的预编译 JDK 暂不支持 " + os.getCheckedName()
+                    + "（上游不提供该平台原生包）；请用系统包管理器安装 OpenJDK（如 FreeBSD: pkg install openjdk21），"
+                    + "并在面板中指定 java 路径。");
+        };
     }
 
     /// Adoptium's `os` parameter: `alpine-linux` on a musl host, whose archives
@@ -1213,16 +1236,25 @@ public final class McJavaRuntimes {
         };
     }
 
-    private static String platformArch() {
-        return switch (Platform.SYSTEM_PLATFORM.arch()) {
+    private static String platformArch() throws McException {
+        return platformArch(Architecture.SYSTEM_ARCH);
+    }
+
+    /// Adoptium 的架构参数为 `x64` / `aarch64`；绝不把未知架构静默当成 x64 下载。
+    static String platformArch(Architecture arch) throws McException {
+        return switch (arch) {
             case X86_64 -> "x64";
             case ARM64 -> "aarch64";
-            default -> "x64";
+            default -> throw new McException("暂不支持自动下载架构 " + arch + " 的 JDK（仅支持 x86_64 / arm64）");
         };
     }
 
     private static String platformLabel() {
-        return platformOs() + "/" + platformArch();
+        try {
+            return platformOs() + "/" + platformArch();
+        } catch (McException e) {
+            return OperatingSystem.CURRENT_OS.getCheckedName() + "/" + Architecture.SYSTEM_ARCH.getCheckedName();
+        }
     }
 
     private JsonElement fetchJson(URI uri) throws McException {

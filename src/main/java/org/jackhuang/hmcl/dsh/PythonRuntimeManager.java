@@ -472,11 +472,10 @@ public final class PythonRuntimeManager {
                 reason = " (this musl host only pins the " + BootstrapCatalog.current().python().version()
                         + " musl archive; install the requested version with the system"
                         + " package manager, e.g. Alpine: apk add python3)";
-            } else if (OperatingSystem.CURRENT_OS == OperatingSystem.LINUX
-                    || OperatingSystem.CURRENT_OS == OperatingSystem.WINDOWS) {
-                reason = "";
             } else {
-                reason = " (only Linux x64 and Windows x64 are pinned)";
+                reason = " (this platform/architecture is not pinned; currently pinned: linux-x64, linux-arm64,"
+                        + " windows-x64, plus musl variants on Alpine — install Python with the system package manager"
+                        + " (macOS: brew install python; FreeBSD: pkg install python) and configure PATH)";
             }
             throw new IOException("python_runtime_unavailable: no pinned CPython " + version
                     + " archive for " + platformTag() + reason);

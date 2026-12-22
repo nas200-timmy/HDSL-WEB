@@ -58,7 +58,10 @@ class BrandMuslInstallTest {
                 continue; // no FreeBSD binary upstream
             }
             String reason = brand.notInstallableReason(OperatingSystem.FREEBSD, true);
-            assertNull(reason, brand + " on FreeBSD must not get a musl refusal");
+            if (reason != null) {
+                org.junit.jupiter.api.Assertions.assertFalse(reason.contains("musl") || reason.contains("Alpine"),
+                        brand + " on FreeBSD must not get a musl-specific refusal, got: " + reason);
+            }
         }
     }
 }
