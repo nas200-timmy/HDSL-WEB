@@ -455,4 +455,19 @@ class ToolsTest {
         }
         return o;
     }
+
+    @Test
+    void topLevelGitInBashIsRedirectedToGitTool() throws Exception {
+        ToolException ex = assertThrows(ToolException.class, () ->
+                new RunCommandTool().execute(args("command", "git status"), ctx()));
+        org.junit.jupiter.api.Assertions.assertTrue(ex.getMessage().contains("use_git_tool"), ex.getMessage());
+
+        ToolException chained = assertThrows(ToolException.class, () ->
+                new RunCommandTool().execute(args("command", "cd /tmp && git commit -m test"), ctx()));
+        org.junit.jupiter.api.Assertions.assertTrue(chained.getMessage().contains("use_git_tool"), chained.getMessage());
+
+        // 非顶层命令中包含 git 字样（如字符串参数、$(git ...) 内部捕获由脚本处理）不应误伤普通 shell 用法
+        String ok = new RunCommandTool().execute(args("command", "echo 'git status is shown in Git tool'"), ctx());
+        org.junit.jupiter.api.Assertions.assertTrue(ok.contains("git status"), ok);
+    }
 }
