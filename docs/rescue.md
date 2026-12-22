@@ -283,7 +283,9 @@ Node/Python/git、网络受限到连不上外网时，只要面板 JVM 还活着
   读写由内核按 agent 权限位放行/拒绝、新建文件从一开始就归 agent uid；调用方把会话的
   `fileStates` 指纹传给 helper 并在返回后合并回来，`Read` 后 `Edit`/`Write` 的 stale 检查与进程内一致。
   面板诊断/管理工具（`panel_*`）仍在面板进程内、以面板身份运行。没有 `setpriv`（裸部署 / BusyBox-only）
-  时文件工具在面板进程内用 `AgentAccess` 按 agent uid 权限位判定（`Grep`/`Glob` 也跳过 agent 读不了的
+  时文件工具在面板进程内用 `AgentAccess` 按目标 agent uid 权限位判定（仅当 JVM 本身为 root 时模拟
+  配置的 `HDSL_AGENT_UID`；非 root JVM 如非 1000 uid 的裸机面板或 helper 直接按真实 euid 与当前组
+  集合判位，不会把自己的 0600/0700 文件误判成 uid 1000 不可访问），`Grep`/`Glob` 也跳过 agent 读不了的
   文件/目录），`Write`/`Edit` 落盘后把文件（及这次写入产生的、agent 写不进的 root 属主目录）交给
   agent uid。只有 BusyBox、没有 util-linux `setpriv` 也没有自举 `setpriv` 时：不再硬拼一个裸 `setpriv`
   （BusyBox 的 applet 不认 `--reuid`，每条命令都会 `unrecognized option` 失败），改为不降权直接运行并打
