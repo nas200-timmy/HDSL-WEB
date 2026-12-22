@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /// The permission gate: hard blocks win over every mode, scopes gate panel
@@ -565,5 +566,19 @@ class PermissionGateTest {
         assertTrue(ShellPolicy.sessionApprovalAllowed("Bash",
                 args("command", "cd /data && grep -rn x .")));
         assertTrue(ShellPolicy.sessionApprovalAllowed("Write", args("path", "a.txt")));
+    }
+
+    @Test
+    void windowsBackslashPathsHitTheSameSecretMarkers() {
+        String[] blocked = {
+            "C:\\panel\\data\\auth\\", "C:\\panel\\data\\auth",
+            "C:\\Users\\Admin\\.ssh", "D:\\data\\certs\\server",
+            "C:\\data\\certs", "C:\\data\\certs\\"
+        };
+        for (String p : blocked) {
+            assertNotNull(org.hdsl.rescue.core.PermissionGate.secretMarker(p),
+                    "Windows backslash path must be blocked: " + p);
+        }
+        assertNull(org.hdsl.rescue.core.PermissionGate.secretMarker("C:\\Users\\dev\\src\\main.java"));
     }
 }

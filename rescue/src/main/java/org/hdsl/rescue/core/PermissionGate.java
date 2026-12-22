@@ -131,9 +131,17 @@ public final class PermissionGate {
         if (path == null) {
             return null;
         }
-        String lower = path.toLowerCase(Locale.ROOT);
+        // Windows 路径使用反斜杠（目录分隔与末尾目录路径）：统一归一为正斜杠再匹配，
+        // 防止 ".ssh/" / "auth/" 等带正斜杠的标记在反斜杠路径下漏检。
+        String lower = path.toLowerCase(Locale.ROOT).replace('\\', '/');
         for (String marker : SECRET_PATH_MARKERS) {
-            if (lower.contains(marker.toLowerCase(Locale.ROOT))) {
+            String m = marker.toLowerCase(Locale.ROOT);
+            if (lower.contains(m)) {
+                return marker;
+            }
+            // 以 "/" 结尾的目录标记（如 ".ssh/"、"auth/"）：当路径恰好指到该目录本身
+            // （末尾没有子文件名）时同样应当命中。
+            if (m.endsWith("/") && lower.endsWith(m.substring(0, m.length() - 1))) {
                 return marker;
             }
         }
