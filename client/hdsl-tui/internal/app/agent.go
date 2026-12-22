@@ -26,6 +26,12 @@ var agentScopes = []agentScope{
 	{"instances", "管理实例", "建删启停其它实例"},
 	{"config", "面板配置", "账号、模型、TLS"},
 	{"plugins", "插件与整合包", "装/卸插件、整合包"},
+	{"transcode", "媒体与转码", "转码队列、预设与日志"},
+	{"transcode-raw", "媒体原始参数", "浏览媒体根、原始参数与文件操作"},
+	{"chat-read", "聊天读取", "助手、会话、消息与来源"},
+	{"chat-write", "聊天写入", "建会话、发消息与取消回合"},
+	{"chat-search", "联网搜索", "搜索状态、测试与发送时搜索"},
+	{"chat-probe", "思考档位探测", "实测模型思考参数（不回显 key）"},
 }
 
 // mintAgentTicket signs a bearer grant for an agent and offers the prompt that

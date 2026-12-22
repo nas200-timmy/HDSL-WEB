@@ -31,12 +31,12 @@ type group struct {
 // is attaching to one would be offering a dead end. Its instances stay on the
 // web page. Hermes is listed because it does ship a TUI (`hermes --tui`), even
 // though that TUI cannot run next to the brand's web mode.
-var brandOrder = []string{"kimi", "opencode", "claude-web", "hermes", "pi-web", "qwen", "mimo", "minimax", "zcode"}
+var brandOrder = []string{"kimi", "opencode", "claude-web", "hermes", "pi-web", "qwen", "mimo", "minimax", "grok", "zcode"}
 
 // pureTUIBrands is the fallback for panels older than the capabilities
 // endpoint: these ship only a terminal, so offering "start instance" would be
 // a request the panel refuses with tui_only.
-var pureTUIBrands = map[string]bool{"qwen": true, "mimo": true, "minimax": true}
+var pureTUIBrands = map[string]bool{"qwen": true, "mimo": true, "minimax": true, "grok": true}
 
 func brandTitle(brand string) string {
 	switch brand {
@@ -45,13 +45,15 @@ func brandTitle(brand string) string {
 	case "hermes":
 		return "Hermes 实例（实验）"
 	case "pi-web":
-		return "PI WEB 实例（实验）"
+		return "Pi 实例"
 	case "qwen":
 		return "Qwen Code 实例（TUI）"
 	case "mimo":
 		return "MiMo Code 实例（TUI）"
 	case "minimax":
 		return "MiniMax Code 实例（TUI）"
+	case "grok":
+		return "Grok Build 实例（TUI）"
 	case "comfy":
 		return "ComfyUI 实例"
 	case "studio":
@@ -248,13 +250,19 @@ func stateText(state string) string {
 		return "状态未知"
 	case "created":
 		return "未启动"
-	case "running", "started":
+	case "running", "started", "ready":
 		return "运行中"
 	case "stopped", "exited":
 		return "已停止"
 	case "starting":
 		return "启动中"
-	case "failed":
+	case "stopping":
+		return "停止中"
+	case "installing":
+		return "安装中"
+	case "not_installed":
+		return "未安装"
+	case "failed", "error":
 		return "失败"
 	}
 	return state
@@ -401,8 +409,17 @@ func (a *App) instanceDetail(entry group, instance panel.Instance) {
 			lines = append(lines, "地址："+instance.URL)
 		}
 	}
-	if instance.Account != "" {
-		lines = append(lines, "账户："+instance.Account)
+	if account := instance.AccountDisplay(); account != "" {
+		lines = append(lines, "账户："+account)
+		if instance.AccountModel != "" {
+			lines = append(lines, "模型："+instance.AccountModel)
+		}
+	}
+	if instance.IsVersionLocked() {
+		lines = append(lines, "版本锁：已锁定当前版本")
+	}
+	if instance.NativeURL != "" {
+		lines = append(lines, "原生页面："+instance.NativeURL)
 	}
 	if instance.TerminalOpen {
 		lines = append(lines, "终端：正在运行")

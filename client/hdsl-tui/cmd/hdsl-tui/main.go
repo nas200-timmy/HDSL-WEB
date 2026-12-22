@@ -35,9 +35,10 @@ import (
 // version is stamped by the release build: -X main.version=v0.5.4.
 var version = "dev"
 
-// brands are the instance surfaces beyond dsh, in menu order: the three brand
-// categories and ZCode (its own experimental category, same terminal contract).
-var brands = []string{"kimi", "opencode", "claude-web", "pi-web", "zcode"}
+// brands is the fallback order of terminal-capable brand surfaces for panels
+// that do not answer /api/brands/capabilities. Newer panels are discovered from
+// that endpoint so additional terminal brands show up without a client rebuild.
+var brands = []string{"kimi", "opencode", "claude-web", "hermes", "pi-web", "qwen", "mimo", "minimax", "grok", "zcode"}
 
 const requestTimeout = 30 * time.Second
 
@@ -235,6 +236,18 @@ func runPlain(ctx context.Context, opts options, base *url.URL, stdin io.Reader,
 		if err != nil {
 			return fail(err)
 		}
+		if brand != "" {
+			filtered := make([]cli.Group, 0, len(groups))
+			for _, g := range groups {
+				if g.Brand == brand {
+					filtered = append(filtered, g)
+				}
+			}
+			groups = filtered
+			if len(groups) == 0 {
+				return fail(fmt.Errorf("品牌 %q 下没有可选实例", brand))
+			}
+		}
 		choice, err := cli.Pick(stdin, stderr, groups)
 		if errors.Is(err, cli.ErrQuit) {
 			return cli.ExitOK
@@ -323,16 +336,22 @@ func killTerminal(ctx context.Context, client *panel.Client, brand, id string, s
 	return cli.ExitOK
 }
 
-// collectGroups fetches the DSH list plus the three brand lists for the picker.
-// A brand that answers with an error is skipped: a panel without that brand's
-// directory is normal, not a reason to refuse the whole menu.
+// collectGroups fetches the DSH list plus every terminal-capable brand list
+// reported by the panel (falling back to the known list when capabilities are
+// absent). A brand that answers with an error is skipped, not fatal.
 func collectGroups(ctx context.Context, client *panel.Client, log logger) ([]cli.Group, error) {
 	instances, err := client.Instances(ctx)
 	if err != nil {
 		return nil, err
 	}
+	var caps []panel.BrandCapability
+	if list, err := client.BrandCapabilities(ctx); err == nil {
+		caps = list
+	} else {
+		log.Logf("读取品牌能力失败（按已知品牌列表处理）: %v", err)
+	}
 	groups := []cli.Group{{Title: "DSH 实例", Items: instances}}
-	for _, brand := range brands {
+	for _, brand := range plainBrandSurfaces(caps) {
 		items, err := client.BrandInstances(ctx, brand)
 		if err != nil {
 			log.Logf("跳过 %s 实例列表: %v", brand, err)
@@ -343,13 +362,53 @@ func collectGroups(ctx context.Context, client *panel.Client, log logger) ([]cli
 	return groups, nil
 }
 
+// plainBrandSurfaces orders terminal-capable surfaces from capabilities, then
+// appends any newer surface the client did not know statically. Without a
+// capabilities answer (older panel) it returns the fallback list.
+func plainBrandSurfaces(caps []panel.BrandCapability) []string {
+	if len(caps) == 0 {
+		return append([]string(nil), brands...)
+	}
+	attachable := map[string]bool{}
+	for _, c := range caps {
+		if c.Terminal || c.Kind == "tui" {
+			attachable[c.ID] = true
+		}
+	}
+	ordered := make([]string, 0, len(attachable))
+	seen := map[string]bool{}
+	for _, brand := range brands {
+		if attachable[brand] && !seen[brand] {
+			ordered = append(ordered, brand)
+			seen[brand] = true
+		}
+	}
+	for _, c := range caps {
+		if attachable[c.ID] && !seen[c.ID] {
+			ordered = append(ordered, c.ID)
+			seen[c.ID] = true
+		}
+	}
+	return ordered
+}
+
 // brandTitle is the picker's label for a surface.
 func brandTitle(brand string) string {
 	switch brand {
 	case "zcode":
 		return "ZCode 实例（实验）"
+	case "hermes":
+		return "Hermes 实例（实验）"
 	case "pi-web":
-		return "PI WEB 实例（实验）"
+		return "Pi 实例"
+	case "qwen":
+		return "Qwen Code 实例（TUI）"
+	case "mimo":
+		return "MiMo Code 实例（TUI）"
+	case "minimax":
+		return "MiniMax Code 实例（TUI）"
+	case "grok":
+		return "Grok Build 实例（TUI）"
 	default:
 		return brand + " 实例"
 	}
@@ -362,13 +421,29 @@ func normaliseBrand(brand string) string {
 	return brand
 }
 
+// validBrandArg lets the panel own brand existence: accept lowercase brand ids
+// (including ones added after this client was compiled) and reject junk locally.
+func validBrandArg(brand string) bool {
+	if brand == "" || brand == "dsh" {
+		return true
+	}
+	for i := 0; i < len(brand); i++ {
+		c := brand[i]
+		if c >= 'a' && c <= 'z' || c >= '0' && c <= '9' && i > 0 || c == '-' && i > 0 {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
 func parseArgs(args []string) (options, *url.URL, error) {
 	var opts options
 	flags := flag.NewFlagSet("hdsl-tui", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	flags.Usage = func() {}
 	flags.StringVar(&opts.instance, "instance", "", "直接进入该实例，不显示菜单")
-	flags.StringVar(&opts.brand, "brand", "", "品牌：kimi | opencode | claude-web | pi-web | zcode（默认 dsh）")
+	flags.StringVar(&opts.brand, "brand", "", "品牌 id：kimi | opencode | claude-web | hermes | pi-web | qwen | mimo | minimax | grok | zcode 等（默认 dsh）")
 	flags.StringVar(&opts.resume, "resume", "", "附着到该 harness 会话")
 	flags.StringVar(&opts.kernel, "kernel", "", "Claude Web 的内核：community | official（默认面板推荐）")
 	flags.StringVar(&opts.user, "user", "", "面板用户名（默认 admin）")
@@ -404,10 +479,8 @@ func parseArgs(args []string) (options, *url.URL, error) {
 	if opts.showVersion {
 		return opts, nil, nil
 	}
-	switch opts.brand {
-	case "", "dsh", "kimi", "opencode", "claude-web", "pi-web", "zcode":
-	default:
-		return options{}, nil, fmt.Errorf("--brand 只能是 kimi | opencode | claude-web | pi-web | zcode（或留空表示 dsh），收到 %q\n\n%s", opts.brand, usageText)
+	if !validBrandArg(opts.brand) {
+		return options{}, nil, fmt.Errorf("--brand 应是小写品牌 id（如 kimi、pi-web、grok、qwen 或 dsh），收到 %q\n\n%s", opts.brand, usageText)
 	}
 	switch opts.kernel {
 	case "", "community", "official":
@@ -447,7 +520,8 @@ const usageText = `hdsl-tui — 在终端里进入 HDSL-Web 面板的实例
 
 选项:
   --instance <id>   直接进入该实例的终端（仍会显示菜单）
-  --brand <name>    品牌：kimi | opencode | claude-web | pi-web | zcode（默认 dsh）
+  --brand <name>    品牌 id：kimi | opencode | claude-web | hermes | pi-web | qwen |
+                    mimo | minimax | grok | zcode 等（默认 dsh）
   --resume <id>     附着到该 harness 会话（kimi / opencode）
   --kernel <name>   Claude Web 内核：community | official（默认面板推荐）
   --user <name>     面板用户名，默认 admin；给了就不再提示

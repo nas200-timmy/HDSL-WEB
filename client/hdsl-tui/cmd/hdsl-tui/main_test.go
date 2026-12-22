@@ -69,7 +69,7 @@ func TestUsageErrors(t *testing.T) {
 		args []string
 	}{
 		{"no panel address", []string{}},
-		{"unknown brand", []string{"--brand", "vscode", "https://panel.test"}},
+		{"malformed brand id", []string{"--brand", "not_a_brand", "https://panel.test"}},
 		{"address without a scheme", []string{"panel.example.com"}},
 		{"address without a host", []string{"https://"}},
 		{"two addresses", []string{"https://a.test", "https://b.test"}},

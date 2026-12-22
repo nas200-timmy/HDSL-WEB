@@ -3,7 +3,11 @@
 // REST contract documented in docs/terminal-protocol.md and nothing else.
 package panel
 
-import "time"
+import (
+	"encoding/json"
+	"strings"
+	"time"
+)
 
 // Health is the body of GET /api/health.
 type Health struct {
@@ -35,8 +39,17 @@ type Instance struct {
 	// Error is why a failed instance failed, in the same answer that says
 	// "failed" (v0.6.x; earlier panels leave it empty).
 	Error string `json:"error"`
-	// Account is the DSH instance's provider account key, when it has one.
-	Account string `json:"account"`
+	// Account is the display name of the bound account. DSH sends a string key
+	// under "account"; brand rows send an object {id,vendor,label,model} (or null)
+	// plus accountId, which UnmarshalJSON flattens without failing the list.
+	Account      string `json:"account"`
+	AccountID    string `json:"accountId"`
+	AccountModel string `json:"-"`
+	// VersionLock is DSH's lock flag; VersionLocked is the brand counterpart.
+	VersionLock   bool `json:"versionLock"`
+	VersionLocked bool `json:"versionLocked"`
+	// NativeURL is Pi's panel-native page path when the brand offers one.
+	NativeURL string `json:"nativeUrl"`
 	// Brand is the brand id, present on brand instance rows.
 	Brand string `json:"brand"`
 	// TerminalOpen says a Web Shell terminal is up for this instance.
@@ -44,6 +57,54 @@ type Instance struct {
 	// Disabled is the brand policy's "do not launch this" flag.
 	Disabled bool `json:"disabled"`
 }
+
+// UnmarshalJSON accepts both "account" shapes (DSH string, brand object/null).
+func (i *Instance) UnmarshalJSON(data []byte) error {
+	type plain Instance
+	aux := struct {
+		Account json.RawMessage `json:"account"`
+		*plain
+	}{plain: (*plain)(i)}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	i.Account = ""
+	i.AccountModel = ""
+	raw := strings.TrimSpace(string(aux.Account))
+	if raw == "" || raw == "null" {
+		return nil
+	}
+	var s string
+	if err := json.Unmarshal(aux.Account, &s); err == nil {
+		i.Account = s
+		return nil
+	}
+	var obj struct {
+		Label string `json:"label"`
+		ID    string `json:"id"`
+		Model string `json:"model"`
+	}
+	if err := json.Unmarshal(aux.Account, &obj); err == nil {
+		i.AccountModel = obj.Model
+		i.Account = obj.Label
+		if i.Account == "" {
+			i.Account = obj.ID
+		}
+	}
+	return nil
+}
+
+// AccountDisplay is the account text for detail views (falls back to accountId
+// when the bound account no longer resolves on the panel).
+func (i Instance) AccountDisplay() string {
+	if i.Account != "" {
+		return i.Account
+	}
+	return i.AccountID
+}
+
+// IsVersionLocked reports either DSH's or a brand's version lock flag.
+func (i Instance) IsVersionLocked() bool { return i.VersionLock || i.VersionLocked }
 
 // PortOf is the port the instance listens on: DSH reports `port`, the brand
 // surfaces report `lastPort`.

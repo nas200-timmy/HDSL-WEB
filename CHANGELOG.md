@@ -59,6 +59,13 @@
 - **解压炸弹与 HTTP 重定向**：`Archive` 的 `list` 按只读动作处理（ask 模式免审批、无 setpriv fail-closed 时不被误拦），解压落实单条目 1 GiB / 总计 4 GiB / 5 万文件上限并拦截目标内预置软链接目录逃逸；`http_request` 改为逐跳手动跟随重定向，面板 token 每跳重新判定基址，跨源跳转剥离 `Authorization`/`Cookie`，自动回环自签信任不随跳转带到外部主机，禁止 HTTPS→HTTP 降级。
 - **CI 与本地打包脚本**：`.github/workflows/build.yml`、`package.yml`、`package.sh`、`package.cmd` 全部补上 `brands/pi-web` 的 `npm ci` 与 Host 构建（此前干净 runner 必在 `checkPiWebHost` 失败）；`package.cmd` 补齐全部缺失的失败/前置检查标签（`:fail`、`:fail_popd`、`:no_java`、`:old_java`、`:no_jdk_tools`、`:no_node`、`:old_node`）与弹栈清理。`build.yml` 兼容闸门后增加 `npm test` 跑全部 `web/test/*.test.ts`（新增 `"test"` 脚本，此前 CI 只跑其中 7 个入口闸门用例）。修正 Hermes 平台拒绝文案误写 Octop。另修 `processResources` 为 Copy 语义导致 `build/resources/main/first-party-plugins` 残留旧版插件 tgz（本地升级插件版本后打出的 jar 同时带着新旧多个 tgz）的清理。
 
+### Go 终端客户端（hdsl-tui）适配
+
+- **修复绑了账户后品牌实例列表整批读不出来**：品牌 `/api/brands/{brand}/instances` 的 `account` 是账户对象 `{id,vendor,label,model}`（或 null），而客户端 `Instance.Account` 原来是 `string`，一旦某实例绑定账户，整份列表 `json.Unmarshal` 报错并被 TUI 跳过。现改为自定义 `UnmarshalJSON`，字符串（dsh）、对象（品牌）与 null 全部兼容，详情展示 label、模型与 `accountId` 兜底。
+- **签票菜单补齐 13 类 scope**：此前 TUI「给 agent 签票」只有 7 类（连 transcode、chat 读写搜都勾不了），现补齐 `transcode`、`transcode-raw`、`chat-read`、`chat-write`、`chat-search` 与新增 `chat-probe`，与 `AgentScopes.KNOWN` 一一对应（补测试钉住）。
+- **品牌覆盖与状态显示**：交互菜单补 `grok`（归入纯 TUI 顺序、回退判 TUI 名单与中文标题），`pi-web` 标题改为 `Pi 实例`，补 `error`/`ready`/`installing`/`stopping`/`not_installed` 状态中文映射；详情显示版本锁与 Pi `nativeUrl`。
+- **脚本/非交互模式不再被旧白名单卡住**：`--brand` 原先只放行 5 个品牌（传 `--brand grok` 直接报用法错误），现接受任意合法小写品牌 id（存在性交给面板接口判定）；非交互实例选择 `collectGroups` 改为按 `/api/brands/capabilities` 自动发现有终端的品牌（无终端的网页品牌不进列表），并支持只传 `--brand` 时按品牌过滤候选；旧面板没有 capabilities 端点时回退到含 grok/hermes/TUI 品牌的静态表。新增对应单元测试，并通过 `go test ./...`、`go vet ./...` 与五个 Release 平台交叉编译。
+
 ### 兼容：低于底线的浏览器不再加载完整面板
 
 - 事故现场：Win8.1 上的 Edge 88 打开 Studio 页，整页 `Object.hasOwn is not a function`。

@@ -76,8 +76,12 @@
  "expiresAt":"2026-11-04T15:00:00Z"}
 ```
 
-范围限于 `read|mc|instances|config|plugins`；有效期被当前提权窗口截断，面板侧可随时吊销。
-hdsl-tui 把它和 `https://127.0.0.1:<端口>` 拼成一段提示词，并用 OSC 52 请求终端复制。
+`scopes` 须属于 `AgentScopes.KNOWN` 的 **13 类**：`read` / `mc` / `mc-console` / `system` /
+`instances` / `config` / `plugins` / `transcode` / `transcode-raw` / `chat-read` / `chat-write` /
+`chat-search` / `chat-probe`；有效期被当前提权窗口截断，面板侧可随时吊销。高权限 Agent 面
+（`/api/rescue/*`、`/api/pi-native/*`）即使票拿满 scope 也对 agent 关闭。
+`hdsl-tui` 的签票菜单列出全部 13 类，并把票和 `https://127.0.0.1:<端口>` 拼成一段提示词，
+用 OSC 52 请求终端复制。
 
 ### `GET /api/developer/status`
 
@@ -100,14 +104,24 @@ hdsl-tui 把它和 `https://127.0.0.1:<端口>` 拼成一段提示词，并用 O
 ### 实例列表
 
 - dsh：`GET /api/instances` → `{"instances":[{"id","name","state",…}]}`
-- 品牌：`GET /api/brands/{brand}/instances`，`brand ∈ {kimi, opencode, claude-web}`，
-  元素形状同上（另带 `version` 等字段）
+- 品牌：`GET /api/brands/{brand}/instances`（如 `kimi`、`pi-web`、`qwen`、`grok` 等），
+  元素形状同上（另带 `version`、`kind`、`webEnabled` 等字段）
 - ZCode（实验性品类）：`GET /api/zcode/instances`，元素形状同上（`state ∈ created /
   starting / running / stopped / error`）
 
 v0.6.x 起元素还可能带（旧面板缺字段就是空/零，客户端据此显示“面板未报告”）：
 `version`、`port`（dsh）或 `lastPort`（品牌）、`url`（浏览器挂载点）、`error`（启动失败
-原因）、`account`（dsh 的供应商账户）、`terminalOpen`、`disabled`。
+原因）、`terminalOpen`、`disabled`。
+
+**`account` 的两种类型（客户端必须兼容）**：dsh 行上是供应商账户 key 字符串（或 null），
+品牌行上是绑定账户的 **JSON 对象** `{id,vendor,label,model,protocol}`（未绑定或账户已删时
+为 null，并带独立 `accountId` 字符串字段）。v0.7.20 起 `hdsl-tui` 用自定义解码把三种形态
+（字符串 / 对象 / null）都收敛为账户显示名，绑定账户后列表反序列化不再整批失败。
+
+**v0.7.20 起的客户端适配**：详情另显示 `accountId` 回退、`model`、版本锁（dsh `versionLock`、
+品牌 `versionLocked`）与 Pi 的 `nativeUrl`；交互菜单与非交互 `--plain` 都优先按
+`GET /api/brands/capabilities` 发现有终端的品牌（含 `grok`），`--brand` 接受任意小写合法
+品牌 id（存在性由面板接口回答，不再写死 5 个品牌白名单）。
 
 ### `POST .../launch` 与 `POST .../stop`
 
