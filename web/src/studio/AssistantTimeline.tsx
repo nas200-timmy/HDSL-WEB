@@ -82,6 +82,40 @@ export function isShellTool(name: string): boolean {
   return name === "shell_exec" || name === "Bash";
 }
 
+/// Bash 里执行单条 git 命令（如 `git status`、`cd /repo && git log --oneline -5`）时返回其 git 命令文本，
+/// 让前端按 Git 卡片样式展示（标题 Git · git log、正文直接输出 git 结果），与内置 Git 工具一致；
+/// 多命令管道 / 混合 shell 脚本不强行套 Git 样式，仍走普通 shell 展示。返回 null 表示普通 shell 命令。
+function bashGitSummary(item: ToolEntry, result: Record<string, unknown>): string | null {
+  if (!isShellTool(item.name)) return null;
+  const raw = typeof item.args?.command === "string" ? item.args.command
+    : typeof result.command === "string" ? result.command : "";
+  const text = raw.trim();
+  if (!text || text.includes("\n")) return null;
+  // 允许 `cd <dir> && git ...` 形式；禁止其它命令串联（管道 |、重定向 > 等仍按 shell 展示）
+  if (/[|<>]/.test(text.replace(/"(?:[^"\\]|\\.)*"/g, "").replace(/'[^']*'/g, ""))) return null;
+  const parts = text.split(/&&/);
+  let gitPart = parts[parts.length - 1].trim();
+  for (let i = 0; i < parts.length - 1; i++) {
+    if (!parts[i].trim().startsWith("cd ")) return null;
+  }
+  if (!/^git(\s|$)/.test(gitPart)) return null;
+  return gitPart.length > 72 ? gitPart.slice(0, 72) + "…" : gitPart;
+}
+
+function BranchGitIcon({ size = 14 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="6" cy="6" r="3" />
+      <circle cx="6" cy="18" r="3" />
+      <circle cx="18" cy="6" r="3" />
+      <path d="M6 9v6" />
+      <path d="M15.5 8.5A5.5 5.5 0 0 0 10 6" />
+      <path d="M6 18h4a4 4 0 0 0 4-4v-5" />
+    </svg>
+  );
+}
+
 function toolIcon(name: string) {
   if (isShellTool(name)) return <TerminalIcon size={14} />;
   if (name === "Edit") return <EditIcon size={14} />;
@@ -423,6 +457,7 @@ function ToolRow({
   // 「执行命令」，看不到命令本身）。
   const shell = isShellTool(item.name);
   const result = item.result ?? {};
+  const bashGit = bashGitSummary(item, result);
   const output = typeof result.output === "string" ? result.output : "";
   const diff = typeof result.diff === "string" ? result.diff : "";
   // 改完文件（有 diff）且是当前这一步：自动展开给人看改了哪儿；下一步一来（或本轮结束）
@@ -435,17 +470,21 @@ function ToolRow({
   const created = item.name === "Write" && !diff && output.startsWith("created ");
   const summary = item.prepared
     ? `准备调用 ${labelOf(item.name)}`
-    : shell
-      ? shellCommandSummary(item.pending || typeof result.command !== "string"
-          ? { command: item.args?.command } : result)
-      : fileLabel(item, labelOf);
+    : bashGit
+      ? `Git · ${bashGit}`
+      : shell
+        ? shellCommandSummary(item.pending || typeof result.command !== "string"
+            ? { command: item.args?.command } : result)
+        : fileLabel(item, labelOf);
   const state = item.prepared
     ? "准备中…"
     : item.pending
       ? "运行中…"
-      : shell
-        ? shellStepState(result)
-        : isFailure(item) ? "失败" : created ? "已创建" : "完成";
+      : bashGit
+        ? (isFailure(item) ? "Git · 失败" : "Git · 完成")
+        : shell
+          ? shellStepState(result)
+          : isFailure(item) ? "失败" : created ? "已创建" : "完成";
   const agentCallId = item.name === "Agent" && item.callId && onOpenAgent ? item.callId : null;
   const head = (
     <button type="button" className="studio-toolrow-head" onClick={toggle}>
@@ -453,7 +492,7 @@ function ToolRow({
       <span className="studio-toolrow-icon" aria-hidden="true">
         {item.pending
           ? <span className="studio-timeline-spinner" />
-          : isFailure(item) ? <ErrorIcon size={14} /> : toolIcon(item.name)}
+          : isFailure(item) ? <ErrorIcon size={14} /> : bashGit ? <BranchGitIcon size={14} /> : toolIcon(item.name)}
       </span>
       <span className="studio-toolrow-name">{summary}</span>
       {stats && (stats.added > 0 || stats.removed > 0) && (
@@ -493,6 +532,13 @@ function ToolRow({
             ) : (
               <div className="studio-muted studio-toolrow-waiting">没有参数。</div>
             )
+          ) : bashGit ? (
+            <div>
+              <div className="studio-muted" style={{ fontSize: 11, marginBottom: 4 }}>$ {bashGit}</div>
+              {output.trim() !== ""
+                ? <pre className="studio-step-result">{output}</pre>
+                : <div className="studio-muted">git 命令执行完成（无输出）。</div>}
+            </div>
           ) : shell ? (
             <ShellStep result={result} />
           ) : diff ? (

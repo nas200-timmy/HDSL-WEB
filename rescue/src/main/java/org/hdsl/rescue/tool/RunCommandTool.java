@@ -57,10 +57,9 @@ public final class RunCommandTool implements Tool {
     public String description() {
         return "Execute a shell command in the workspace and return structured JSON "
                 + "(command, exitCode, output, truncated, cwd, shell). Use this for shell semantics — pipes, env, "
-                + "processes, package managers, build/test runners, anything multi-step. "
-                + "Do NOT run git via Bash: use the dedicated Git tool for ALL git operations (status/log/diff/commit/push/clone/checkout etc.) "
-                + "so the user sees structured git cards and the JGit fallback works without a system git binary. Top-level 'git ...' "
-                + "commands here are rejected and redirected to the Git tool. "
+                + "processes, git, package managers, build/test runners, anything multi-step. "
+                + "For git operations, prefer the built-in Git tool (dual backend with JGit fallback and structured display); "
+                + "running git here in Bash is allowed and will also be rendered as a git card in the UI. "
                 + "Translate known-file reads/list/search to Read/Grep/Glob, and file writes to Write/Edit. "
                 + "Each call runs in a fresh shell: variables and cd do not persist, so pass absolute paths or cd inline. "
                 + "When the command needs tricky quoting (parentheses, $, heredocs in heredocs), pass `script` instead "
@@ -107,10 +106,6 @@ public final class RunCommandTool implements Tool {
         }
         if (command != null && script != null) {
             throw new ToolException("command and script are mutually exclusive: pass one");
-        }
-        String gitRedirect = gitToolRedirect(command, script);
-        if (gitRedirect != null) {
-            throw new ToolException(gitRedirect);
         }
         Path scriptFile = null;
         if (script != null) {
@@ -423,32 +418,5 @@ public final class RunCommandTool implements Tool {
     /// Local Gson holder so this class keeps a tiny dependency surface.
     private static final class ToolSupportGson {
         static final com.google.gson.Gson GSON = new com.google.gson.Gson();
-    }
-
-    /// 拦截「顶层直接用 Bash 跑 git」的调用，引导模型使用 Git 工具（用户可看到结构化 Git 卡片，
-    /// 且没有系统 git 的极简环境可自动回退 JGit）。脚本内部 $() 捕获版本号之类的子调用不拦截。
-    static String gitToolRedirect(String command, String script) {
-        String text = command != null ? command : script;
-        if (text == null) return null;
-        // 按 &&、||、;、换行、管道符切分语句，看是否有语句的首个词就是 git（忽略 VAR=val 前缀与引号空白）
-        String[] segments = text.split("(?:&&|\\|\\||[;\\n|])");
-        for (String rawSeg : segments) {
-            String seg = rawSeg.trim();
-            seg = seg.replaceAll("^(?:[A-Za-z_][A-Za-z0-9_]*=\\S*\\s+)+", "").trim();
-            if (seg.startsWith("git ") || seg.equals("git")) {
-                return "use_git_tool: 检测到直接用 Bash 运行 git（" + abbrev(seg)
-                        + "）。请改用内置 Git 工具执行：它默认优先系统 git、无系统 git 时自动回退内置 JGit，"
-                        + "并且用户界面会显示结构化的 Git 操作卡片（你在 Bash 里跑 git 用户看不到对应卡片）。"
-                        + "例如 git status → Git(action=\"status\")；git log --oneline -5 → Git(action=\"log\", limit=5, oneline=true)；"
-                        + "git commit -m 说明 → Git(action=\"commit\", message=\"说明\")；"
-                        + "在仓库子目录操作可传 path。如果是在多行脚本里只是用 `$(git rev-parse ...)` 读取哈希，"
-                        + "请改为在脚本中避免顶层直接执行 git，或先用 Git 工具查出哈希再填入脚本。";
-            }
-        }
-        return null;
-    }
-
-    private static String abbrev(String s) {
-        return s.length() > 80 ? s.substring(0, 80) + "…" : s;
     }
 }
