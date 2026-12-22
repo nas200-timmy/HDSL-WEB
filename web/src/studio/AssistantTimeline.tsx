@@ -94,7 +94,7 @@ function bashGitSummary(item: ToolEntry, result: Record<string, unknown>): strin
   // 允许 `cd <dir> && git ...` 形式；禁止其它命令串联（管道 |、重定向 > 等仍按 shell 展示）
   if (/[|<>]/.test(text.replace(/"(?:[^"\\]|\\.)*"/g, "").replace(/'[^']*'/g, ""))) return null;
   const parts = text.split(/&&/);
-  let gitPart = parts[parts.length - 1].trim();
+  const gitPart = parts[parts.length - 1].trim();
   for (let i = 0; i < parts.length - 1; i++) {
     if (!parts[i].trim().startsWith("cd ")) return null;
   }
