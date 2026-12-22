@@ -27,6 +27,14 @@ public interface StreamHandler {
     default void onThinkingDelta(String text) {
     }
 
+    /// The provider reported a separate thinking-token count in usage
+    /// (`completion_tokens_details.reasoning_tokens` on the OpenAI shape,
+    /// `output_tokens_details.thinking_tokens` on Anthropic). Some endpoints
+    /// write the thinking into the answer text (MiniMax coding-plan's M3),
+    /// so this is the only evidence that thinking actually happened.
+    default void onThinkingUsage(long tokens) {
+    }
+
     /// The model has just named a tool it is about to call; arguments are
     /// still streaming. Lets a surface show "preparing <tool>" immediately.
     default void onToolPrepare(String name) {

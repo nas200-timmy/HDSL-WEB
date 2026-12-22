@@ -26,6 +26,12 @@ public interface LoopEvents {
     default void thinkingText(String delta) {
     }
 
+    /// The provider reported a separate thinking-token count in usage.
+    /// Some endpoints write the thinking into the answer text, so this is
+    /// the only evidence that thinking happened (health observation).
+    default void thinkingUsage(long tokens) {
+    }
+
     /// A user message was injected into the running turn at a step boundary.
     default void userMessageInjected(String text, @Nullable java.util.List<String> images) {
     }

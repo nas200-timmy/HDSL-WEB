@@ -412,11 +412,12 @@ class ReasoningParamsTest {
         ReasoningMode toggle = new ReasoningMode("toggle", true, List.of(), 0, 0, "vendor");
         JsonObject m3Off = body();
         ReasoningParams.applyOpenAi(m3Off, "https://api.minimax.cn/v1", "MiniMax-M3", "off", toggle);
-        assertEquals("none", m3Off.get("reasoning_effort").getAsString());
+        assertEquals("disabled", m3Off.getAsJsonObject("thinking").get("type").getAsString());
+        assertFalse(m3Off.has("reasoning_effort"));
         JsonObject m3On = body();
         ReasoningParams.applyOpenAi(m3On, "https://api.minimax.cn/v1", "MiniMax-M3", "high", toggle);
         assertFalse(m3On.has("reasoning_effort"));
-        assertFalse(m3On.has("thinking"));
+        assertEquals("adaptive", m3On.getAsJsonObject("thinking").get("type").getAsString());
 
         // Anthropic 兼容接口：M4 用 output_config.effort，M3 用 thinking.type=adaptive/disabled。
         JsonObject anthropicM4 = body();
@@ -430,6 +431,34 @@ class ReasoningParamsTest {
         assertEquals("adaptive", anthropicM3.getAsJsonObject("thinking").get("type").getAsString());
         assertFalse(anthropicM3.has("budget_tokens"));
         assertFalse(anthropicM3.getAsJsonObject("thinking").has("budget_tokens"));
+    }
+
+    /// 百炼转售的 MiniMax/MiniMax-M3：探测出的 thinking 方言在「开」时必须发
+    /// adaptive（端点只认 adaptive/disabled，enabled 会 400 invalid thinking.type）。
+    @Test
+    void minimaxProbedThinkingDialectSendsAdaptiveOnOpenAi() {
+        for (String dialect : new String[]{ReasoningMode.DIALECT_THINKING,
+                ReasoningMode.DIALECT_ADAPTIVE_THINKING}) {
+            ReasoningMode probed = new ReasoningMode("toggle", true, List.of(), 0, 0, "probe", dialect);
+            JsonObject on = body();
+            ReasoningParams.applyOpenAi(on, "https://dashscope.aliyuncs.com/compatible-mode/v1",
+                    "MiniMax/MiniMax-M3", "on", probed);
+            assertEquals("adaptive", on.getAsJsonObject("thinking").get("type").getAsString(),
+                    "dialect=" + dialect);
+            assertFalse(on.has("reasoning_effort"));
+
+            JsonObject off = body();
+            ReasoningParams.applyOpenAi(off, "https://dashscope.aliyuncs.com/compatible-mode/v1",
+                    "MiniMax/MiniMax-M3", "off", probed);
+            assertEquals("disabled", off.getAsJsonObject("thinking").get("type").getAsString(),
+                    "dialect=" + dialect);
+        }
+        // 非 MiniMax 的 thinking 方言（智谱/Kimi K2）仍是 enabled/disabled。
+        ReasoningMode zhipu = new ReasoningMode("toggle", true, List.of(), 0, 0, "probe",
+                ReasoningMode.DIALECT_THINKING);
+        JsonObject glm = body();
+        ReasoningParams.applyOpenAi(glm, "https://open.bigmodel.cn/api/paas/v4", "glm-4.6", "on", zhipu);
+        assertEquals("enabled", glm.getAsJsonObject("thinking").get("type").getAsString());
     }
 
     @Test

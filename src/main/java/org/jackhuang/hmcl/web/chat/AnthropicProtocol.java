@@ -392,6 +392,15 @@ public final class AnthropicProtocol implements ChatProtocol {
                         if (output > 0 || input > 0) {
                             sink.usage(input, output);
                         }
+                        // MiniMax 的 Anthropic 兼容口在 output_tokens_details
+                        // 里报 thinking_tokens；思考健康观测用它兜底。
+                        JsonObject details = objectOf(usage.get("output_tokens_details"));
+                        if (details != null) {
+                            JsonElement tt = details.get("thinking_tokens");
+                            if (tt != null && tt.isJsonPrimitive()) {
+                                sink.reasoningUsage(tt.getAsInt());
+                            }
+                        }
                     }
                 }
                 case "message_stop" -> {

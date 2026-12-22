@@ -839,8 +839,9 @@ public final class LlmService {
         }
         if (id.contains("minimax")) {
             // MiniMax：M4/M4-Highspeed/M3.1-Flash 强制思考、reasoning_effort 五档
-            // （low/medium/high/xhigh/max，默认 max）；M3 可开关（OpenAI Chat 下
-            // effort none 跳过思考）；M2.x 历史模型沿用通用 reasoning_effort。
+            // （low/medium/high/xhigh/max，默认 max）；M3 可开关，实测
+            // thinking.type=adaptive/disabled 才真正生效（effort none 被接受
+            // 但思考照旧）；M2.x 历史模型沿用通用 reasoning_effort。
             boolean forced = id.contains("m4") || id.contains("m3.1");
             boolean m3 = id.contains("m3") && !id.contains("m3.1");
             if (forced) {
@@ -851,10 +852,10 @@ public final class LlmService {
                 return;
             }
             if (m3) {
-                if (off) {
-                    body.addProperty("reasoning_effort", "none");
-                }
-                return; // 省略即开启思考，不支持深度调节
+                JsonObject thinking = new JsonObject();
+                thinking.addProperty("type", off ? "disabled" : "adaptive");
+                body.add("thinking", thinking);
+                return; // 不支持深度调节
             }
         }
         if (off) {

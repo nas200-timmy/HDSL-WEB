@@ -93,12 +93,17 @@ public final class ReasoningParams {
                     body.addProperty("enable_thinking", true);
                     return;
                 }
-                case ReasoningMode.DIALECT_THINKING -> {
+                case ReasoningMode.DIALECT_THINKING, ReasoningMode.DIALECT_ADAPTIVE_THINKING -> {
                     if (off && !canDisable) {
                         return;
                     }
                     JsonObject thinking = new JsonObject();
-                    thinking.addProperty("type", off ? "disabled" : "enabled");
+                    // MiniMax（含百炼转售的 MiniMax/*）只认 adaptive/disabled，
+                    // enabled 会 400（invalid thinking.type）。其他家（智谱/Kimi K2）
+                    // 仍是 enabled/disabled。
+                    boolean adaptive = ReasoningMode.DIALECT_ADAPTIVE_THINKING.equals(dialect)
+                            || isMinimaxModel(model);
+                    thinking.addProperty("type", off ? "disabled" : adaptive ? "adaptive" : "enabled");
                     body.add("thinking", thinking);
                     return;
                 }
@@ -183,11 +188,12 @@ public final class ReasoningParams {
             body.add("thinking", thinking);
             return;
         }
-        // MiniMax（platform.minimax.cn 文档）：
+        // MiniMax（platform.minimax.cn 文档 + 实测）：
         //   - M4 / M4-Highspeed / M3.1-Flash：强制 adaptive，reasoning_effort 五档
         //     （low/medium/high/xhigh/max，默认 max）；不支持关闭（effort none 会 400）。
-        //   - M3：可开关（thinking adaptive/disabled），不支持深度调节；OpenAI Chat
-        //     下省略即开启，effort none 可跳过思考。
+        //   - M3：可开关，不支持深度调节。实测 thinking.type=adaptive/disabled 才
+        //     真正生效；reasoning_effort=none 被接受但思考照旧（写进正文），
+        //     省略字段也只是「模型自己决定」，所以开关必须显式发 thinking。
         //   - M2.x 历史模型：沿用通用 reasoning_effort。
         if ("minimax".equals(family)) {
             if (isMinimaxForcedEffort(model)) {
@@ -199,14 +205,12 @@ public final class ReasoningParams {
                 return;
             }
             if (isMinimaxToggle(model)) {
-                if (off) {
-                    if (!canDisable) {
-                        return;
-                    }
-                    body.addProperty("reasoning_effort", "none");
+                if (off && !canDisable) {
                     return;
                 }
-                // 省略即开启思考；M3 不支持深度调节，不发档位字段。
+                JsonObject thinking = new JsonObject();
+                thinking.addProperty("type", off ? "disabled" : "adaptive");
+                body.add("thinking", thinking);
                 return;
             }
         }

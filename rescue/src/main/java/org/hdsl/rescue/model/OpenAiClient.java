@@ -169,6 +169,14 @@ public final class OpenAiClient implements ModelClient {
                 if (out2 != null) {
                     usage[1] = out2;
                 }
+                if (usageObj.has("completion_tokens_details")
+                        && usageObj.get("completion_tokens_details").isJsonObject()) {
+                    Long rt = longOrNull(usageObj.getAsJsonObject("completion_tokens_details"),
+                            "reasoning_tokens");
+                    if (rt != null) {
+                        handler.onThinkingUsage(rt);
+                    }
+                }
             }
             JsonArray choices = root.has("choices") && root.get("choices").isJsonArray()
                     ? root.getAsJsonArray("choices") : null;

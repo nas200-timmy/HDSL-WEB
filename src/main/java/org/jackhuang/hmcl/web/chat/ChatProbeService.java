@@ -259,7 +259,7 @@ public final class ChatProbeService {
                     off.addProperty("enable_thinking", false);
                     Trial offTrial = probeCall(profile, protocol, model, batch, "enable_thinking=false", off);
                     trials.add(offTrial);
-                    canDisable = offTrial.accepted() && offTrial.reasoningChars() == 0;
+                    canDisable = offTrial.accepted() && offTrial.silent();
                 }
 
                 // 2) 通用 reasoning_effort
@@ -284,7 +284,7 @@ public final class ChatProbeService {
                         off.addProperty("reasoning_effort", "none");
                         Trial offTrial = probeCall(profile, protocol, model, batch, "reasoning_effort=none", off);
                         trials.add(offTrial);
-                        canDisable = offTrial.accepted() && offTrial.reasoningChars() == 0;
+                        canDisable = offTrial.accepted() && offTrial.silent();
                     }
                 }
 
@@ -301,7 +301,7 @@ public final class ChatProbeService {
                         off.addProperty("enable_thinking", false);
                         Trial offTrial = probeCall(profile, protocol, model, batch, "enable_thinking=false", off);
                         trials.add(offTrial);
-                        canDisable = offTrial.accepted() && offTrial.reasoningChars() == 0;
+                        canDisable = offTrial.accepted() && offTrial.silent();
                     }
                 }
 
@@ -315,7 +315,7 @@ public final class ChatProbeService {
                         Trial offTrial = probeCall(profile, protocol, model, batch,
                                 "thinking.type=disabled", thinkingBody("disabled"));
                         trials.add(offTrial);
-                        canDisable = offTrial.accepted() && offTrial.reasoningChars() == 0;
+                        canDisable = offTrial.accepted() && offTrial.silent();
                         kind = canDisable ? "toggle" : "forced";
                     }
                 }
@@ -332,7 +332,7 @@ public final class ChatProbeService {
                     Trial offTrial = probeCall(profile, protocol, model, batch,
                             "thinking.type=disabled", thinkingBody("disabled"));
                     trials.add(offTrial);
-                    canDisable = offTrial.accepted() && offTrial.reasoningChars() == 0;
+                    canDisable = offTrial.accepted() && offTrial.silent();
                 }
             }
             if (anthropic && dialect.isEmpty()) {
@@ -353,7 +353,7 @@ public final class ChatProbeService {
                 Trial thinkOff = probeCall(profile, protocol, model, batch,
                         "thinking.type=disabled", thinkingBody("disabled"));
                 trials.add(thinkOff);
-                if (thinkOff.accepted() && thinkOff.reasoningChars() == 0) {
+                if (thinkOff.accepted() && thinkOff.silent()) {
                     dialect = ChatCapabilities.ReasoningMode.DIALECT_ADAPTIVE_THINKING;
                     kind = "toggle";
                     canDisable = true;
@@ -385,7 +385,7 @@ public final class ChatProbeService {
                 effortNone.addProperty("reasoning_effort", "none");
                 Trial noneTrial = probeCall(profile, protocol, model, batch, "reasoning_effort=none", effortNone);
                 trials.add(noneTrial);
-                if (noneTrial.accepted() && noneTrial.reasoningChars() == 0) {
+                if (noneTrial.accepted() && noneTrial.silent()) {
                     dialect = ChatCapabilities.ReasoningMode.DIALECT_EFFORT;
                     kind = minimaxToggle ? "toggle" : "effort";
                     canDisable = true;
@@ -397,7 +397,7 @@ public final class ChatProbeService {
                     off.addProperty("enable_thinking", false);
                     enableOff = probeCall(profile, protocol, model, batch, "enable_thinking=false", off);
                     trials.add(enableOff);
-                    if (enableOff.accepted() && enableOff.reasoningChars() == 0) {
+                    if (enableOff.accepted() && enableOff.silent()) {
                         dialect = ChatCapabilities.ReasoningMode.DIALECT_DASHSCOPE;
                         kind = "effort";
                         canDisable = true;
@@ -410,8 +410,13 @@ public final class ChatProbeService {
                     thinkOff = probeCall(profile, protocol, model, batch,
                             "thinking.type=disabled", thinkingBody("disabled"));
                     trials.add(thinkOff);
-                    if (thinkOff.accepted() && thinkOff.reasoningChars() == 0) {
-                        dialect = ChatCapabilities.ReasoningMode.DIALECT_THINKING;
+                    if (thinkOff.accepted() && thinkOff.silent()) {
+                        // MiniMax（含百炼转售的 MiniMax/*）的 OpenAI 兼容口只认
+                        // adaptive/disabled；记成 adaptive-thinking，发送侧才会在
+                        // 「开」时用 adaptive 而不是 Claude/智谱的 enabled（会 400）。
+                        dialect = org.hdsl.rescue.model.ReasoningParams.isMinimaxModel(model)
+                                ? ChatCapabilities.ReasoningMode.DIALECT_ADAPTIVE_THINKING
+                                : ChatCapabilities.ReasoningMode.DIALECT_THINKING;
                         kind = "toggle";
                         canDisable = true;
                     }
@@ -624,6 +629,9 @@ public final class ChatProbeService {
             item.addProperty("accepted", trial.accepted());
             item.addProperty("reasoned", trial.reasoned());
             item.addProperty("reasoningChars", trial.reasoningChars());
+            if (trial.reasoningTokens() >= 0) {
+                item.addProperty("reasoningTokens", trial.reasoningTokens());
+            }
             item.addProperty("answer", trial.answer());
             item.addProperty("latencyMs", trial.latencyMs());
             if (trial.status() != null) {
@@ -950,9 +958,17 @@ public final class ChatProbeService {
     /// `reasoned` 表示这次响应里真的产出了思考文本。
     private record Trial(String label, @Nullable Integer status, int reasoningChars,
                          String answer, boolean accepted, @Nullable String error,
-                         long latencyMs) {
+                         long latencyMs, int reasoningTokens) {
         boolean reasoned() {
-            return accepted && reasoningChars > 0;
+            // 有的端点把思考写进正文（MiniMax coding-plan 的 M3/M2.x：
+            // reasoning_content 恒空，usage 里却有 reasoning_tokens），
+            // 单看 reasoningChars 会把它们误判成「没思考」。
+            return accepted && (reasoningChars > 0 || reasoningTokens > 0);
+        }
+
+        /// 「思考真的关掉了」的证据：既没有思考文本，也没有思考 token。
+        boolean silent() {
+            return reasoningChars == 0 && reasoningTokens <= 0;
         }
     }
 
@@ -994,7 +1010,7 @@ public final class ChatProbeService {
             httpRequest = builder.build();
         } catch (RuntimeException e) {
             return new Trial(label, null, 0, "", false, "请求构造失败：" + message(e),
-                    System.currentTimeMillis() - start);
+                    System.currentTimeMillis() - start, -1);
         }
         Collector sink = new Collector();
         int status = -1;
@@ -1022,7 +1038,7 @@ public final class ChatProbeService {
                     }
                 }
                 return new Trial(label, status, 0, "", false, truncate(text),
-                        System.currentTimeMillis() - start);
+                        System.currentTimeMillis() - start, -1);
             }
             try (InputStream responseBody = response.body()) {
                 if (batch != null) {
@@ -1040,22 +1056,22 @@ public final class ChatProbeService {
             if (batch != null) batch.checkCancelled();
             pending.cancel(true);
             return new Trial(label, null, 0, sink.text(), false, "探测超时（120s）",
-                    System.currentTimeMillis() - start);
+                    System.currentTimeMillis() - start, sink.reasoningTokens());
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             if (batch != null) batch.checkCancelled();
             pending.cancel(true);
             return new Trial(label, null, 0, sink.text(), false, "探测被打断",
-                    System.currentTimeMillis() - start);
+                    System.currentTimeMillis() - start, sink.reasoningTokens());
         } catch (ExecutionException e) {
             if (batch != null) batch.checkCancelled();
             Throwable cause = e.getCause() == null ? e : e.getCause();
             return new Trial(label, null, 0, sink.text(), false, "请求失败：" + message(cause),
-                    System.currentTimeMillis() - start);
+                    System.currentTimeMillis() - start, sink.reasoningTokens());
         } catch (IOException e) {
             if (batch != null) batch.checkCancelled();
             return new Trial(label, status < 0 ? null : status, 0, sink.text(), false,
-                    "读取响应失败：" + message(e), System.currentTimeMillis() - start);
+                    "读取响应失败：" + message(e), System.currentTimeMillis() - start, sink.reasoningTokens());
         } finally {
             if (batch != null) {
                 batch.untrack(pending);
@@ -1063,7 +1079,7 @@ public final class ChatProbeService {
         }
         long latency = System.currentTimeMillis() - start;
         return new Trial(label, status, sink.reasoning().length(), truncate(sink.text()),
-                sink.error == null, sink.error, latency);
+                sink.error == null, sink.error, latency, sink.reasoningTokens());
     }
 
     private static String classify(Call call) {
@@ -1227,9 +1243,22 @@ public final class ChatProbeService {
         private final StringBuilder text = new StringBuilder();
         private final StringBuilder thinking = new StringBuilder();
         private volatile @Nullable String error;
+        /// usage 里单独报的思考 token 数；-1 = 服务商没报。
+        private volatile int reasoningTokens = -1;
 
         String reasoning() {
             return thinking.toString();
+        }
+
+        int reasoningTokens() {
+            return reasoningTokens;
+        }
+
+        @Override
+        public void reasoningUsage(int tokens) {
+            if (tokens >= 0) {
+                reasoningTokens = tokens;
+            }
         }
 
         String text() {

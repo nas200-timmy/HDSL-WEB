@@ -197,12 +197,19 @@ public final class OpenAiProtocol implements ChatProtocol {
                     body.addProperty("enable_thinking", true);
                     return;
                 }
-                case ChatCapabilities.ReasoningMode.DIALECT_THINKING -> {
+                case ChatCapabilities.ReasoningMode.DIALECT_THINKING,
+                        ChatCapabilities.ReasoningMode.DIALECT_ADAPTIVE_THINKING -> {
                     if (off && !canDisable) {
                         return;
                     }
                     JsonObject thinking = new JsonObject();
-                    thinking.addProperty("type", off ? "disabled" : "enabled");
+                    // MiniMax（含百炼转售的 MiniMax/*）只认 adaptive/disabled，
+                    // enabled 会 400（invalid thinking.type）。其他家（智谱/Kimi K2）
+                    // 仍是 enabled/disabled。
+                    boolean adaptive = ChatCapabilities.ReasoningMode.DIALECT_ADAPTIVE_THINKING
+                            .equals(dialect)
+                            || org.hdsl.rescue.model.ReasoningParams.isMinimaxModel(model);
+                    thinking.addProperty("type", off ? "disabled" : adaptive ? "adaptive" : "enabled");
                     body.add("thinking", thinking);
                     return;
                 }
@@ -287,11 +294,12 @@ public final class OpenAiProtocol implements ChatProtocol {
             body.add("thinking", thinking);
             return;
         }
-        // MiniMax（platform.minimax.cn 文档）：
+        // MiniMax（platform.minimax.cn 文档 + 实测）：
         //   - M4 / M4-Highspeed / M3.1-Flash：强制 adaptive，reasoning_effort 五档
         //     （low/medium/high/xhigh/max，默认 max）；不支持关闭（effort none 会 400）。
-        //   - M3：可开关（thinking adaptive/disabled），不支持深度调节；Chat 下省略
-        //     即开启思考，effort none 可跳过思考。
+        //   - M3：可开关，不支持深度调节。实测 thinking.type=adaptive/disabled 才
+        //     真正生效；reasoning_effort=none 会被接受但思考照旧（写进正文），
+        //     省略字段也只是「模型自己决定」，所以开关必须显式发 thinking。
         //   - M2.x 历史模型：沿用通用 reasoning_effort。
         if ("minimax".equals(family)) {
             if (org.hdsl.rescue.model.ReasoningParams.isMinimaxForcedEffort(model)) {
@@ -303,13 +311,12 @@ public final class OpenAiProtocol implements ChatProtocol {
                 return;
             }
             if (org.hdsl.rescue.model.ReasoningParams.isMinimaxToggle(model)) {
-                if (off) {
-                    if (!canDisable) {
-                        return;
-                    }
-                    body.addProperty("reasoning_effort", "none");
+                if (off && !canDisable) {
                     return;
                 }
+                JsonObject thinking = new JsonObject();
+                thinking.addProperty("type", off ? "disabled" : "adaptive");
+                body.add("thinking", thinking);
                 return;
             }
         }
@@ -507,6 +514,13 @@ public final class OpenAiProtocol implements ChatProtocol {
                 int output = intOf(u, "completion_tokens", intOf(u, "output_tokens", 0));
                 if (input > 0 || output > 0) {
                     sink.usage(input, output);
+                }
+                JsonElement details = u.get("completion_tokens_details");
+                if (details != null && details.isJsonObject()) {
+                    JsonElement rt = details.getAsJsonObject().get("reasoning_tokens");
+                    if (rt != null && rt.isJsonPrimitive()) {
+                        sink.reasoningUsage(rt.getAsInt());
+                    }
                 }
             }
             JsonElement choices = json.get("choices");

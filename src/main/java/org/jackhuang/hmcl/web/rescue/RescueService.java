@@ -2351,6 +2351,10 @@ public final class RescueService {
         /// （要求了思考却 0 字 → 记一次 miss，模型管理标红提示重测）。
         private final java.util.concurrent.atomic.AtomicLong thinkingChars =
                 new java.util.concurrent.atomic.AtomicLong();
+        /// usage 里单独报的思考 token 数（有的端点把思考写进正文，
+        /// thinking_delta 恒空，只有这个数字能证明思考发生了）。
+        private final java.util.concurrent.atomic.AtomicLong thinkingTokens =
+                new java.util.concurrent.atomic.AtomicLong();
 
         EventAdapter(RescueSession session) {
             this.session = session;
@@ -2368,7 +2372,7 @@ public final class RescueService {
             if (account == null || connection.model() == null || connection.model().isBlank()) {
                 return;
             }
-            boolean thought = thinkingChars.get() > 0;
+            boolean thought = thinkingChars.get() > 0 || thinkingTokens.get() > 0;
             try {
                 if (chatStore != null) {
                     chatStore.recordReasoningSample(account, connection.model(), level, thought);
@@ -2391,6 +2395,13 @@ public final class RescueService {
             }
             session.appendLiveThinking(delta);
             broadcast(session, event("thinking_delta", "text", delta));
+        }
+
+        @Override
+        public void thinkingUsage(long tokens) {
+            if (tokens > 0) {
+                thinkingTokens.addAndGet(tokens);
+            }
         }
 
         @Override

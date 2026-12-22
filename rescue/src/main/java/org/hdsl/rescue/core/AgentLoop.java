@@ -315,6 +315,8 @@ public final class AgentLoop {
                 StringBuilder assistantThinking = new StringBuilder();
                 List<ToolCall> calls = new ArrayList<>();
                 Long[] usage = new Long[2];
+                /// usage 里单独报的思考 token 数（null = 服务商没报）。
+                Long[] thinkingUsage = new Long[1];
                 List<Message> request;
                 if (systemPrompt != null && !systemPrompt.isBlank()) {
                     request = new ArrayList<>(history.size() + 1);
@@ -333,6 +335,7 @@ public final class AgentLoop {
                     calls.clear();
                     usage[0] = null;
                     usage[1] = null;
+                    thinkingUsage[0] = null;
                     AtomicBoolean failed = new AtomicBoolean(false);
                     AtomicBoolean emitted = new AtomicBoolean(false);
 
@@ -349,6 +352,12 @@ public final class AgentLoop {
                             emitted.set(true);
                             assistantThinking.append(text);
                             events.thinkingText(text);
+                        }
+
+                        @Override
+                        public void onThinkingUsage(long tokens) {
+                            thinkingUsage[0] = tokens;
+                            events.thinkingUsage(tokens);
                         }
 
                         @Override

@@ -123,6 +123,14 @@ public interface ChatProtocol {
 
         void usage(int input, int output);
 
+        /// 服务商在 usage 里单独报的思考 token 数（OpenAI 的
+        /// `completion_tokens_details.reasoning_tokens`、Anthropic 的
+        /// `output_tokens_details.thinking_tokens`）。有的端点把思考写在
+        /// 正文里（如 MiniMax coding-plan 的 M3），reasoning 事件是 0 字，
+        /// 只有这个数字能证明「真的思考了」。-1 = 服务商没报。
+        default void reasoningUsage(int tokens) {
+        }
+
         void done(String finishReason);
 
         void error(String code, String message, boolean retryable);

@@ -227,6 +227,17 @@ public final class AnthropicClient implements ModelClient {
                         if (promptAgain != null && promptAgain > 0) {
                             usage[0] = promptAgain;
                         }
+                        // MiniMax's Anthropic-compatible route reports the
+                        // thinking tokens separately; health observation uses
+                        // it when no thinking_delta ever arrived.
+                        if (u.has("output_tokens_details")
+                                && u.get("output_tokens_details").isJsonObject()) {
+                            Long tt = longOrNull(u.getAsJsonObject("output_tokens_details"),
+                                    "thinking_tokens");
+                            if (tt != null) {
+                                handler.onThinkingUsage(tt);
+                            }
+                        }
                     }
                 }
                 case "message_start" -> {

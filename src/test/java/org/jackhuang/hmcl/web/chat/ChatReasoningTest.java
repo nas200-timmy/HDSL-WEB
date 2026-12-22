@@ -198,15 +198,45 @@ class ChatReasoningTest {
         }
     }
 
-    /// MiniMax M3：可开关（OpenAI Chat 下 none 跳过思考），但不支持深度调节。
+    /// MiniMax M3：可开关但不支持深度调节。实测 thinking.type=adaptive/disabled
+    /// 才真正生效（reasoning_effort=none 被接受但思考照旧），开关必须显式发。
     @Test
     void minimaxM3IsToggleWithoutEffortLevels() throws Exception {
         JsonObject off = capture("v1", ChatEndpoints.OPENAI_COMPLETIONS, "MiniMax-M3", "off");
-        assertEquals("none", off.get("reasoning_effort").getAsString());
+        assertEquals("disabled", off.getAsJsonObject("thinking").get("type").getAsString());
+        assertFalse(off.has("reasoning_effort"));
 
         JsonObject on = capture("v1", ChatEndpoints.OPENAI_COMPLETIONS, "MiniMax-M3", "high");
         assertFalse(on.has("reasoning_effort"), "M3 has no effort levels");
-        assertFalse(on.has("thinking"));
+        assertEquals("adaptive", on.getAsJsonObject("thinking").get("type").getAsString());
+    }
+
+    /// 百炼转售的 MiniMax/MiniMax-M3：探测出的 thinking 方言在「开」时必须发
+    /// adaptive（端点只认 adaptive/disabled，enabled 会 400 invalid thinking.type）。
+    @Test
+    void minimaxProbedThinkingDialectSendsAdaptiveOnOpenAi() throws Exception {
+        for (String dialect : new String[]{ChatCapabilities.ReasoningMode.DIALECT_THINKING,
+                ChatCapabilities.ReasoningMode.DIALECT_ADAPTIVE_THINKING}) {
+            ChatCapabilities.ReasoningMode mode = new ChatCapabilities.ReasoningMode(
+                    "toggle", true, List.of(), 0, 0, "probe", dialect);
+            JsonObject on = capture("dashscope/compatible-mode/v1", ChatEndpoints.OPENAI_COMPLETIONS,
+                    "MiniMax/MiniMax-M3", "on", null, 512, mode);
+            assertEquals("adaptive", on.getAsJsonObject("thinking").get("type").getAsString(),
+                    "dialect=" + dialect);
+            assertFalse(on.has("reasoning_effort"));
+
+            JsonObject off = capture("dashscope/compatible-mode/v1", ChatEndpoints.OPENAI_COMPLETIONS,
+                    "MiniMax/MiniMax-M3", "off", null, 512, mode);
+            assertEquals("disabled", off.getAsJsonObject("thinking").get("type").getAsString(),
+                    "dialect=" + dialect);
+        }
+        // 非 MiniMax 的 thinking 方言（智谱/Kimi K2）仍是 enabled/disabled。
+        ChatCapabilities.ReasoningMode zhipu = new ChatCapabilities.ReasoningMode(
+                "toggle", true, List.of(), 0, 0, "probe",
+                ChatCapabilities.ReasoningMode.DIALECT_THINKING);
+        JsonObject glm = capture("v1", ChatEndpoints.OPENAI_COMPLETIONS,
+                "glm-4.6", "on", null, 512, zhipu);
+        assertEquals("enabled", glm.getAsJsonObject("thinking").get("type").getAsString());
     }
 
     /// MiniMax 官方 Anthropic 兼容接口：M4 用 output_config.effort，M3 用

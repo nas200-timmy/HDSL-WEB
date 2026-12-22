@@ -2253,7 +2253,7 @@ public final class ChatTurnManager {
         if (turn.resolved == null || turn.resolved.account() == null) {
             return;
         }
-        boolean thought = turn.reasoning.length() > 0;
+        boolean thought = turn.reasoning.length() > 0 || turn.reasoningTokens > 0;
         try {
             store.recordReasoningSample(turn.resolved.account(), turn.resolved.model(),
                     level, thought);
@@ -2573,6 +2573,10 @@ public final class ChatTurnManager {
         volatile int seq;
         volatile int inputTokens;
         volatile int outputTokens;
+        /// usage 里单独报的思考 token 数（-1 = 服务商没报）。有的端点把思考
+        /// 写进正文（MiniMax coding-plan 的 M3），reasoning 事件 0 字，
+        /// 健康观测靠它兜底，避免误标红。
+        volatile int reasoningTokens = -1;
         volatile @Nullable ChatContextBudget.Estimate contextEstimate;
         volatile String systemPrompt = "";
         volatile Double temperature;
@@ -2635,6 +2639,13 @@ public final class ChatTurnManager {
         @Override
         public void usage(int input, int output) {
             ChatTurnManager.this.usage(this, input, output);
+        }
+
+        @Override
+        public void reasoningUsage(int tokens) {
+            if (tokens >= 0) {
+                reasoningTokens = tokens;
+            }
         }
 
         @Override

@@ -756,6 +756,55 @@ class ChatProbeTest {
         }
     }
 
+    /// MiniMax coding-plan 的 M3：reasoning_content 恒空、思考写进正文，
+    /// 只有 usage 的 reasoning_tokens 能证明思考。thinking.type=disabled 真关掉
+    /// （tokens=0）→ 应判成 adaptive-thinking toggle；reasoning_effort=none 被
+    /// 接受但 tokens>0（没关掉）→ 不能误判成可关闭的 effort。
+    @Test
+    void minimaxInlineThinkingIsDetectedViaUsageTokens() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/chat/completions", exchange -> {
+            JsonObject body = readJson(exchange);
+            boolean disabled = body.has("thinking")
+                    && "disabled".equals(body.getAsJsonObject("thinking").get("type").getAsString());
+            // 思考写进正文（<think>…），reasoning_content 恒空；usage 报 tokens。
+            int tokens = disabled ? 0 : 25;
+            String content = disabled ? "4,3" : "<think>算一下</think>\\n\\n4,3";
+            String sse = "data: {\"choices\":[{\"delta\":{\"content\":\"" + content
+                    + "\"},\"finish_reason\":\"stop\"}]}\n\n"
+                    + "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":40,"
+                    + "\"completion_tokens_details\":{\"reasoning_tokens\":" + tokens + "}}}\n\n"
+                    + "data: [DONE]\n\n";
+            byte[] out = sse.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "text/event-stream");
+            exchange.sendResponseHeaders(200, out.length);
+            exchange.getResponseBody().write(out);
+            exchange.close();
+        });
+        server.start();
+        Path data = Files.createTempDirectory("hdsl-reasoning-inline-thinking");
+        ChatStore store = new ChatStore(data);
+        try {
+            ChatProbeService probes = new ChatProbeService(store, data);
+            String base = "http://127.0.0.1:" + server.getAddress().getPort() + "/v1";
+            ChatEndpoints.Profile profile = new ChatEndpoints.Profile(
+                    "probe-account", ChatEndpoints.OPENAI_COMPLETIONS, base,
+                    "/models", "/chat/completions", "bearer", Map.of(),
+                    List.of("MiniMax-M3"), null, null);
+
+            JsonObject result = probes.reasoningTest(profile, "MiniMax-M3");
+            assertEquals("probed", result.get("verdict").getAsString(), result.toString());
+            assertTrue(result.get("defaultThinking").getAsBoolean(),
+                    "usage tokens 也是思考证据：" + result);
+            assertEquals("adaptive-thinking", result.get("dialect").getAsString(), result.toString());
+            assertEquals("toggle", result.get("kind").getAsString());
+            assertTrue(result.get("canDisable").getAsBoolean());
+        } finally {
+            server.stop(0);
+            store.close();
+        }
+    }
+
     private static JsonObject readJson(HttpExchange exchange) throws IOException {
         byte[] raw = exchange.getRequestBody().readAllBytes();
         return JsonParser.parseString(new String(raw, StandardCharsets.UTF_8)).getAsJsonObject();

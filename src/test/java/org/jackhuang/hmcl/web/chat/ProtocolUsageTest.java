@@ -35,6 +35,12 @@ class ProtocolUsageTest {
     private static final class Sink implements ChatProtocol.ChatEventSink {
         int input;
         int output;
+        int reasoningTokens = -1;
+
+        @Override
+        public void reasoningUsage(int tokens) {
+            reasoningTokens = tokens;
+        }
 
         @Override
         public void text(String delta) {
@@ -125,5 +131,33 @@ class ProtocolUsageTest {
         anthropic.addProperty("cache_read_input_tokens", 20);
         anthropic.addProperty("cache_creation_input_tokens", 5);
         assertEquals(35, AnthropicProtocol.promptTokens(anthropic));
+    }
+
+    /// MiniMax coding-plan 把思考写进正文（reasoning_content 恒空），usage 里的
+    /// reasoning_tokens / thinking_tokens 是「真的思考了」的唯一证据，必须透出。
+    @Test
+    void reasoningTokensAreSurfacedFromUsageDetails() throws Exception {
+        String openAi = "data: {\"choices\":[{\"delta\":{\"content\":\"4,3\"}}]}\n\n"
+                + "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":200,\"completion_tokens\":80,"
+                + "\"completion_tokens_details\":{\"reasoning_tokens\":66}}}\n\n"
+                + "data: [DONE]\n\n";
+        Sink sink = new Sink();
+        new OpenAiProtocol().read(body(openAi), sink);
+        assertEquals(66, sink.reasoningTokens);
+
+        String anthropic = "event: message_delta\ndata: {\"type\":\"message_delta\","
+                + "\"delta\":{\"stop_reason\":\"end_turn\"},"
+                + "\"usage\":{\"output_tokens\":69,"
+                + "\"output_tokens_details\":{\"thinking_tokens\":63}}}\n\n"
+                + "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
+        Sink anthropicSink = new Sink();
+        new AnthropicProtocol().read(body(anthropic), anthropicSink);
+        assertEquals(63, anthropicSink.reasoningTokens);
+
+        // 没报 details 的端点：保持 -1（未知），不能当成 0。
+        Sink plain = new Sink();
+        new OpenAiProtocol().read(body("data: {\"choices\":[],\"usage\":"
+                + "{\"prompt_tokens\":10,\"completion_tokens\":5}}\n\ndata: [DONE]\n\n"), plain);
+        assertEquals(-1, plain.reasoningTokens);
     }
 }

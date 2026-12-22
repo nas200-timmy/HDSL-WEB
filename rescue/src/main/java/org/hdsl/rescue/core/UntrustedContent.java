@@ -150,6 +150,11 @@ public final class UntrustedContent {
             }
 
             @Override
+            public void onThinkingUsage(long tokens) {
+                delegate.onThinkingUsage(tokens);
+            }
+
+            @Override
             public void onToolPrepare(String name) {
                 delegate.onToolPrepare(name);
             }
