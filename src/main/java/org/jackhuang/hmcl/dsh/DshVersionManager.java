@@ -239,9 +239,10 @@ public final class DshVersionManager {
     /// installing the profile resolver.
     ///
     /// @param os the platform the panel runs on
-    /// @return `false` on FreeBSD, `true` everywhere else
+    /// @return `false` on FreeBSD / OpenBSD (no native addon build), `true` elsewhere
     static boolean installableOn(org.jackhuang.hmcl.util.platform.OperatingSystem os) {
-        return os != org.jackhuang.hmcl.util.platform.OperatingSystem.FREEBSD;
+        return os != org.jackhuang.hmcl.util.platform.OperatingSystem.FREEBSD
+                && os != org.jackhuang.hmcl.util.platform.OperatingSystem.OPENBSD;
     }
 
     /// Writes the manifest npm installs from.

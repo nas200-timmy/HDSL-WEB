@@ -3184,8 +3184,8 @@ public final class BrandInstaller {
             throws BrandException {
         if (OperatingSystem.CURRENT_OS != OperatingSystem.LINUX
                 && OperatingSystem.CURRENT_OS != OperatingSystem.MACOS) {
-            throw new BrandException("Octop 源码构建只在 Linux / macOS 提供（venv 使用 bin/python 布局）；"
-                    + "Windows 请使用便携包安装，BSD 平台暂不支持自动安装。");
+            throw new BrandException("Hermes 只在 Linux / macOS 提供安装（依赖 glibc CPython 与对应平台依赖）；"
+                    + "Windows 请使用 WSL，FreeBSD / OpenBSD 暂不支持自动安装。");
         }
         String unsupported = brand.notInstallableReason(OperatingSystem.CURRENT_OS);
         if (unsupported != null) {

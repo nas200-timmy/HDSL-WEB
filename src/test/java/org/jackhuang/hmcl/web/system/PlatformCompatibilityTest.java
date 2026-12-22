@@ -65,6 +65,19 @@ class PlatformCompatibilityTest {
     }
 
     @Test
+    void openbsdDeclaresPtyAndKnownNativeGaps() {
+        PlatformCompatibility.Report report = PlatformCompatibility.of(
+                OperatingSystem.OPENBSD, Architecture.X86_64, "7.6", false);
+        assertEquals(PlatformCompatibility.Level.LIMITED, report.level());
+        assertEquals(PlatformCompatibility.Level.SUPPORTED, item(report, "terminal").level());
+        assertEquals(PlatformCompatibility.Level.UNSUPPORTED, item(report, "dsh").level());
+        assertEquals(PlatformCompatibility.Level.UNSUPPORTED, item(report, "opencode").level());
+        assertEquals(PlatformCompatibility.Level.UNSUPPORTED, item(report, "zcode").level());
+        assertEquals(PlatformCompatibility.Level.LIMITED, item(report, "privileges").level());
+        assertFalse(item(report, "privileges").detail().contains("不支持"), item(report, "privileges").detail());
+    }
+
+    @Test
     void procfsChangesOnlyTheMetricsLine() {
         PlatformCompatibility.Report withProc = PlatformCompatibility.of(
                 OperatingSystem.FREEBSD, Architecture.X86_64, "15.1-RELEASE", true);

@@ -31,6 +31,20 @@ class PlatformDownloadMatrixTest {
         assertTrue(String.valueOf(ex.getCause().getMessage()).contains("OpenBSD")
                         || ex.getCause().getMessage().contains("node"),
                 "错误文案应引导使用系统 node 包: " + ex.getCause().getMessage());
+
+        Method dshSupported = Class.forName("org.jackhuang.hmcl.dsh.DshVersionManager")
+                .getDeclaredMethod("installableOn", OperatingSystem.class);
+        dshSupported.setAccessible(true);
+        assertFalse((Boolean) dshSupported.invoke(null, OperatingSystem.OPENBSD));
+        assertFalse((Boolean) dshSupported.invoke(null, OperatingSystem.FREEBSD));
+
+        Method electron = Class.forName("org.jackhuang.hmcl.web.zcode.ZcodeBuilder")
+                .getDeclaredMethod("electronPlatformSupported", OperatingSystem.class);
+        electron.setAccessible(true);
+        assertFalse((Boolean) electron.invoke(null, OperatingSystem.OPENBSD));
+        assertTrue((Boolean) electron.invoke(null, OperatingSystem.LINUX));
+
+        assertTrue(OperatingSystem.OPENBSD.isLinuxOrBSD());
     }
 
     @Test

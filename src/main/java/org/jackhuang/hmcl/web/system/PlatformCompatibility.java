@@ -30,10 +30,10 @@ import java.util.List;
 /// What this platform can and cannot do, stated before the operator finds out
 /// through a failed install.
 ///
-/// The panel runs on more platforms than it is *released* for. FreeBSD is the
-/// case that matters today: the panel, instances and the interactive terminal
-/// work, while the managed Node runtime, opencode and ZCode have upstream
-/// blockers. Those are facts about the platform, not bugs an operator can fix,
+/// The panel runs on more platforms than it is *released* for. FreeBSD and
+/// OpenBSD are the cases that matter today: the panel, JS brands and the
+/// interactive terminal work, while managed Node, dsh, opencode and ZCode have
+/// upstream blockers. Those are facts about the platform, not bugs an operator can fix,
 /// so they belong on the settings page rather than in a release note.
 ///
 /// Everything here is declarative except the `procfs` probe: it is the one
@@ -99,28 +99,31 @@ public final class PlatformCompatibility {
             return new Report(os.getCheckedName(), version, archName, Level.SUPPORTED,
                     "当前平台在发布验收范围内。", List.of());
         }
-        if (os != OperatingSystem.FREEBSD) {
+        if (os != OperatingSystem.FREEBSD && os != OperatingSystem.OPENBSD) {
             return new Report(os.getCheckedName(), version, archName, Level.UNSUPPORTED,
                     "这是未验证的平台：面板可以启动，但没有任何功能经过发布验收。",
                     List.of(new Item("core", Level.LIMITED, "面板核心",
                             "HTTP、登录与设置应当可用，但没有任何针对该平台的回归测试。")));
         }
 
+        boolean openbsd = os == OperatingSystem.OPENBSD;
+        String bsd = openbsd ? "OpenBSD" : "FreeBSD";
+        String nodeCmd = openbsd ? "pkg_add node" : "pkg install node npm";
         List<Item> items = new ArrayList<>();
         items.add(new Item("core", Level.SUPPORTED, "面板核心",
                 "登录、设置、实例管理、REST 与 WebSocket 正常。"));
         items.add(new Item("terminal", Level.SUPPORTED, "交互式终端（Web Shell）",
-                "PTY 走 openpty + posix_spawn，已在 FreeBSD 15.1 验证 openpty、resize、输入与退出码。"));
+                openbsd ? "PTY 走 openpty（libc 优先，libutil 兜底）+ posix_spawn。"
+                        : "PTY 走 openpty + posix_spawn，已在 FreeBSD 15.1 验证 openpty、resize、输入与退出码。"));
         items.add(new Item("dsh", Level.UNSUPPORTED, "dsh 实例",
-                "上游的 node-addon-require-builtin 原生模块没有 FreeBSD 构建，dsh-app-boot 启动时"
-                        + "强依赖它；即使绕过这一层，会话持久化用的 flock 也被上游明确拒绝"
-                        + "（ERR_FLOCK_UNSUPPORTED_PLATFORM）。面板直接拒绝安装。"));
+                "上游的 node-addon-require-builtin 原生模块没有 " + bsd + " 构建，dsh-app-boot 启动时"
+                        + "强依赖它；面板直接拒绝安装。"));
         items.add(new Item("node", Level.LIMITED, "托管 Node",
-                "nodejs.org 不发布 FreeBSD 构建；请 pkg install node npm，面板会使用 PATH 里的 Node。"));
+                "nodejs.org 不发布 " + bsd + " 构建；请 " + nodeCmd + "，面板会使用 PATH 里的 Node。"));
         items.add(new Item("opencode", Level.UNSUPPORTED, "opencode 品牌",
-                "上游只发布 Linux / macOS / Windows 二进制包，没有 FreeBSD 构建，安装会在 postinstall 失败。"));
+                "上游只发布 Linux / macOS / Windows 二进制包，没有 " + bsd + " 构建，安装会在 postinstall 失败。"));
         items.add(new Item("zcode", Level.UNSUPPORTED, "ZCode 构建",
-                "构建需要 Electron 桌面端，Electron 没有 FreeBSD 构建；这个实验性品类在 FreeBSD 上暂不支持。"));
+                "构建需要 Electron 桌面端，Electron 没有 " + bsd + " 构建；这个实验性品类在 " + bsd + " 上暂不支持。"));
         items.add(new Item("mc", Level.LIMITED, "Minecraft 控制台",
                 "只有 pipe 模式（日志 + 命令框），不是交互式 PTY。"));
         if (!procfs) {
@@ -128,10 +131,11 @@ public final class PlatformCompatibility {
                     "未挂载 procfs（/proc），CPU、磁盘、网络与 GPU 指标会大部分为空。"));
         }
         items.add(new Item("privileges", Level.LIMITED, "面板与 agent 的 uid 分离",
-                "Privileges 只在 Linux / macOS 实现；FreeBSD 上面板与 agent 以同一用户运行。"));
+                "euid 探测与属主保护已支持 BSD；裸机非容器运行时进程不降权到固定 uid 1000（面板与 agent 同用户），"
+                        + "只有容器内 root 才会用 setpriv 降权。"));
 
         return new Report(os.getCheckedName(), version, archName, Level.LIMITED,
-                "FreeBSD 是「部分可用」的平台：面板、品牌实例与交互式终端正常；dsh 实例与"
+                bsd + " 是「部分可用」的平台：面板、纯 JS 品牌实例与交互式终端可用；dsh 实例与"
                         + "依赖 Electron 的 ZCode 不可用。",
                 List.copyOf(items));
     }

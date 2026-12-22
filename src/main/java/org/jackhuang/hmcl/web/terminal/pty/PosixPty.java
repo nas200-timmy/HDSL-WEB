@@ -117,15 +117,18 @@ final class PosixPty implements Pty {
     private static final int F_SETFD = 2;
     private static final int FD_CLOEXEC = 1;
 
-    /// `F_DUPFD_CLOEXEC`: the same descriptor with `FD_CLOEXEC` already set, in
-    /// one call. Its number is per-platform, like the other `fcntl` commands
-    /// here: Linux 1030, Darwin 67, FreeBSD 17 (`<sys/fcntl.h>`).
-    private static final int F_DUPFD_CLOEXEC = switch (OperatingSystem.CURRENT_OS) {
-        case LINUX -> 1030;
-        case FREEBSD -> 17;
-        // Darwin, and anything else that reaches this class through `Pty.spawn`.
-        default -> 67;
-    };
+    /// `F_DUPFD_CLOEXEC`: Linux 1030, Darwin 67, FreeBSD 17, OpenBSD 10
+    /// (`<sys/fcntl.h>` — OpenBSD must never fall into Darwin's 67).
+    private static final int F_DUPFD_CLOEXEC = dupFdCloexecCommand(OperatingSystem.CURRENT_OS);
+
+    static int dupFdCloexecCommand(OperatingSystem os) {
+        return switch (os) {
+            case LINUX -> 1030;
+            case FREEBSD -> 17;
+            case OPENBSD -> 10;
+            default -> 67;
+        };
+    }
 
     /// `TIOCSWINSZ`; the value is an ioctl request. Linux has its own number;
     /// the BSDs (macOS, FreeBSD) share `_IOW('t', 103, struct winsize)`.

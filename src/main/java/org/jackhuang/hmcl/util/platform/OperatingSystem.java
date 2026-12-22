@@ -85,7 +85,7 @@ public enum OperatingSystem {
     }
 
     public boolean isLinuxOrBSD() {
-        return this == LINUX || this == FREEBSD;
+        return this == LINUX || this == FREEBSD || this == OPENBSD;
     }
 
     public String getJavaExecutable() {
@@ -202,7 +202,7 @@ public enum OperatingSystem {
         }
 
         Map<String, String> osRelease = Collections.emptyMap();
-        if (CURRENT_OS == LINUX || CURRENT_OS == FREEBSD) {
+        if (CURRENT_OS == LINUX || CURRENT_OS == FREEBSD || CURRENT_OS == OPENBSD) {
             Path osReleaseFile = Paths.get("/etc/os-release");
             if (Files.exists(osReleaseFile)) {
                 try {
@@ -265,6 +265,7 @@ public enum OperatingSystem {
         switch (OperatingSystem.CURRENT_OS) {
             case LINUX:
             case FREEBSD:
+            case OPENBSD:
                 return Paths.get(home, "." + folder).toAbsolutePath();
             case WINDOWS:
                 String appdata = System.getenv("APPDATA");
