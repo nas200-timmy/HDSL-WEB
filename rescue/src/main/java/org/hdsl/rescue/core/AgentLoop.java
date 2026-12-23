@@ -878,8 +878,31 @@ public final class AgentLoop {
             String reason = gate.refusalReason(tool, args);
             String why = reason == null ? "blocked by the permission policy" : reason;
             events.toolRejected(call.id(), call.name(), why);
-            return Message.toolResult(call.id(), call.name(),
-                    "{\"error\":\"permission_denied\",\"message\":\"" + jsonEscape(why) + "\"}", true);
+            JsonObject body = new JsonObject();
+            if (gate.isHardBlocked(tool, args)) {
+                body.addProperty("error", "hard_block");
+                body.addProperty("hardBlock", true);
+                body.addProperty("message", why);
+                body.addProperty("guidance",
+                        "Hard block: cannot be unlocked by any permission mode or approval. "
+                                + "Do not retry the same command or try to bypass the restriction. "
+                                + "Only search non-sensitive source directories when investigating code.");
+            } else if (why.contains("requires the") || why.contains("developer scope")) {
+                body.addProperty("error", "missing_scope");
+                body.addProperty("hardBlock", false);
+                body.addProperty("message", why);
+                body.addProperty("guidance",
+                        "Missing developer scope: repeating the call will fail until the user elevates "
+                                + "this session for the required scope. Ask the user to authorize, or continue with ungated work.");
+            } else {
+                body.addProperty("error", "sandbox_unavailable");
+                body.addProperty("hardBlock", true);
+                body.addProperty("message", why);
+                body.addProperty("guidance",
+                        "Fail-closed: mutating tools stay disabled until uid isolation (util-linux setpriv) "
+                                + "is available. Read-only tools still work.");
+            }
+            return Message.toolResult(call.id(), call.name(), body.toString(), true);
         }
 
         String scopeKey = ShellPolicy.scopeKey(tool.name(), args);

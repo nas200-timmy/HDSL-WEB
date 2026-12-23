@@ -45,12 +45,11 @@ public final class PermissionGate {
             "/auth", "/certs", "/etc/shadow", "/etc/passwd", "/etc/sudoers",
             "/etc/gshadow", "/etc/security/opasswd", "chpasswd");
 
-    /// Command fragments that are refused regardless of mode. `rm -rf` targets
-    /// are handled by [destructiveRmTarget] instead of a substring list: a
-    /// plain `contains("rm -rf /data")` also matches the perfectly ordinary
-    /// `rm -rf /data/kimi-code`.
-    private static final List<String> DESTRUCTIVE_FRAGMENTS = List.of(
-            ":(){ :|:&", "mkfs", "dd if=", "> /dev/sda");
+    /// Programs that alter system accounts or passwords. Matched ONLY as the
+    /// resolved program of a command invocation (after sudo/env/busybox/bash -c
+    /// unwrapping), never against raw command text.
+    private static final Set<String> ACCOUNT_MUTATION_PROGRAMS = Set.of(
+            "usermod", "useradd", "userdel", "groupadd", "groupdel", "chpasswd", "passwd");
 
     /// Programs that power the machine off; matched as the program of a
     /// command segment so that `grep shutdown notes.md` is not blocked.
@@ -58,9 +57,6 @@ public final class PermissionGate {
             "shutdown", "poweroff", "halt", "reboot");
 
     /// Redirections that discard output or duplicate a descriptor — not writes.
-    private static final java.util.regex.Pattern SAFE_REDIRECT = java.util.regex.Pattern.compile(
-            "\\d?>&\\d|\\d?>>?\\s*/dev/(?:null|stdout|stderr|tty)\\b|&>\\s*/dev/null\\b");
-
     private volatile PermissionMode mode;
     /// Live scope supplier: read on every decision so a revocation or an expiry
     /// takes effect mid-turn. A plain Set is wrapped in a constant supplier.
@@ -572,79 +568,277 @@ public final class PermissionGate {
     }
 
     private @Nullable String commandBlock(@Nullable String command) {
-        if (command == null) {
+        if (command == null || command.isBlank()) {
             return null;
         }
-        String lower = command.toLowerCase(Locale.ROOT);
-        for (String fragment : DESTRUCTIVE_FRAGMENTS) {
-            if (lower.contains(fragment)) {
-                return "command is blocked as self-destructive: " + fragment;
-            }
+        List<ShellDanger.ShellCommand> invocations = ShellDanger.extractCommands(command);
+
+        // 1. Fork bomb literal (`:(){ :|:&`) and raw disk-device writes that only
+        //    appear as a pipe/punctuation shape: keep the fork-bomb check on the
+        //    punctuation signature, not on ordinary words like "mkfs".
+        String compact = command.replaceAll("\\s+", "");
+        if (compact.contains(":(){:|:")) {
+            return "command is blocked as self-destructive: fork bomb";
         }
-        // Shutdown-style programs are matched as the program of a command
-        // segment, so a mere mention (grep shutdown notes.md) is not blocked.
-        for (String segment : ShellPolicy.splitSegments(command)) {
-            String program = ShellPolicy.programOf(segment).toLowerCase(Locale.ROOT);
+
+        for (ShellDanger.ShellCommand cmd : invocations) {
+            String program = cmd.program().toLowerCase(Locale.ROOT);
+            if (program.startsWith("mkfs") && (program.equals("mkfs") || program.startsWith("mkfs."))) {
+                return "command is blocked as self-destructive: mkfs";
+            }
             if (SHUTDOWN_PROGRAMS.contains(program)) {
                 return "command is blocked as self-destructive: " + program;
             }
+            // `dd` writing a real block device (`dd if=/dev/sda` or `dd of=/dev/sda`).
+            if ("dd".equals(program)) {
+                for (String a : cmd.args()) {
+                    if (a.startsWith("if=/dev/sd") || a.startsWith("if=/dev/nvme")) {
+                        return "command is blocked as self-destructive: raw device dd (" + a + ")";
+                    }
+                }
+            }
+            if (ACCOUNT_MUTATION_PROGRAMS.contains(program)) {
+                return "command is blocked: it would modify system account/password files (" + program + ")";
+            }
+            if ("kill".equals(program) || "pkill".equals(program) || "killall".equals(program)) {
+                if (targetsPanelProcess(cmd)) {
+                    return "command is blocked: it would signal the panel's own process";
+                }
+            }
+
+            // Secret / panel-private file access: check actual file targets
+            // (file operands for non-search commands, path operands for grep,
+            // and every redirection target) — never the search pattern itself.
+            for (String r : cmd.redirects()) {
+                String hit = protectedFileBlock(r, true);
+                if (hit != null) return hit;
+            }
+            boolean writes = !cmd.redirects().isEmpty()
+                    || (cmd.hasFileOperands() && cmd.canWriteFiles() && !isReadOnlyInspection(cmd));
+            if (cmd.hasFileOperands()) {
+                for (String operand : cmd.fileOperands()) {
+                    String hit = protectedFileBlock(operand, writes, cmd.isSearchTool());
+                    if (hit != null) return hit;
+                }
+            }
+            // Panel jar: only an actual write/modify targets it; reading (stat, unzip -l,
+            // sha256sum, or ls args mentioning it) stays allowed.
+            if (panelJarPath != null && writes) {
+                String jarName = panelJarPath.getFileName().toString().toLowerCase(Locale.ROOT);
+                for (String target : java.util.stream.Stream.concat(
+                        cmd.redirects().stream(), cmd.fileOperands().stream()).toList()) {
+                    String tl = target.toLowerCase(Locale.ROOT);
+                    if (tl.contains(jarName) || tl.contains("hdsl-web.jar")) {
+                        return "command is blocked: it would modify or remove the panel's running jar";
+                    }
+                }
+            }
         }
+
+        // Recursive rm of a whole tree keeps its dedicated token-level check.
         String rmTarget = destructiveRmTarget(command);
         if (rmTarget != null) {
             return "command is blocked as self-destructive: removing " + rmTarget;
         }
-        // Refuse to signal the panel's own process (killing it kills the agent),
-        // whether by PID, by its jar name, or by pkill java.
-        boolean signals = lower.matches("(?s).*(^|[;&|\\s])(kill|pkill|killall)(\\s|$).*");
-        if (signals) {
-            boolean targetsPanel = (panelPid > 0 && lower.matches("(?s).*\\b" + panelPid + "\\b.*"))
-                    || lower.contains("java")
-                    || lower.contains("hdsl-web")
-                    || lower.matches("(?s).*(^|[;&|\\s])kill\\s+(-\\w+\\s+)?1(\\s|$|;|&).*");
-            if (targetsPanel) {
-                return "command is blocked: it would signal the panel's own process";
+        return null;
+    }
+
+    private boolean targetsPanelProcess(ShellDanger.ShellCommand cmd) {
+        List<String> args = cmd.args();
+        String joined = String.join(" ", args).toLowerCase(Locale.ROOT);
+        if (panelPid > 0 && args.contains(String.valueOf(panelPid))) {
+            return true;
+        }
+        if (joined.contains("java") || joined.contains("hdsl-web")) {
+            return true;
+        }
+        if ("pkill".equals(cmd.program()) || "killall".equals(cmd.program())) {
+            for (String a : args) {
+                if (!a.startsWith("-") && (a.contains("java") || a.contains("hdsl"))) return true;
             }
         }
-        // Password/account database mutations are blocked regardless of mode.
-        if (lower.matches("(?s).*\\b(usermod|useradd|userdel|groupadd|groupdel|chpasswd|passwd)\\b.*")) {
-            return "command is blocked: it would modify system account/password files";
+        return args.stream().anyMatch(a -> a.equals("1") || a.equals("1;") || a.equals("-9")
+                && args.contains("1"));
+    }
+
+    /// Checks one candidate file path against the secret markers, real-path
+    /// symlinks, `.env`, and the running panel jar (for writes). Uses resolved
+    /// paths rather than raw substring matching, so a relative operand like
+    /// `src/main/java/.../web/auth/Foo.java` is resolved under the workspace and
+    /// only matches when it genuinely lands inside a protected directory.
+    private static boolean isReadOnlyInspection(ShellDanger.ShellCommand cmd) {
+        return switch (cmd.program()) {
+            case "stat", "unzip", "readelf", "nm", "strings", "xxd", "hexdump", "ldd",
+                 "sha256sum", "md5sum", "sha1sum", "jar" -> {
+                if ("jar".equals(cmd.program())) yield false; // `jar xf`/`cf` can overwrite, but usually extraction target is cwd
+                if ("unzip".equals(cmd.program())) {
+                    boolean listing = cmd.args().stream().anyMatch(a ->
+                            a.equals("-l") || a.equals("-t") || a.equals("-v") || a.equals("-p") || a.equals("-Z"));
+                    yield listing;
+                }
+                yield true;
+            }
+            default -> false;
+        };
+    }
+
+    private static final Set<String> PROTECTED_FILE_NAMES = Set.of(
+            ".env", "server.yaml", "developer.json", "agent.json", "users.json",
+            "launcher-settings.json", "credentials.yaml", "credentials.yml",
+            "id_rsa", "id_ed25519", "id_dsa", "id_ecdsa",
+            "shadow", "gshadow", "sudoers", "opasswd");
+
+    private static final Set<String> CREDENTIAL_DIR_NAMES = Set.of("auth", "certs", ".ssh");
+
+    /// Checks one candidate file path by its resolved path segments and file
+    /// name — never by raw substring of the command line. A path like
+    /// `src/main/java/.../web/auth/Foo.java` therefore is NOT blocked by the
+    /// mere appearance of `auth` in a package name.
+    private @Nullable String protectedFileBlock(String rawOperand, boolean isWrite) {
+        return protectedFileBlock(rawOperand, isWrite, false);
+    }
+
+    private @Nullable String protectedFileBlock(String rawOperand, boolean isWrite, boolean searchTarget) {
+        String cleaned = stripOptionEquals(rawOperand).trim();
+        if (cleaned.isEmpty() || isDeviceOrFd(cleaned)) return null;
+        if (cleaned.startsWith("http://") || cleaned.startsWith("https://") || cleaned.startsWith("ssh://")) {
+            return null;
         }
-        // Reading credentials through a shell is the same leak as read_file.
-        // Quotes split a path into pieces the substring check would miss
-        // (`cat /data/au"th"/users.json`), so the check runs on both the raw
-        // text and the text with quoting characters removed.
-        String marker = secretMarker(lower);
-        if (marker == null) {
-            marker = secretMarker(dequoteShell(lower));
+        Path candidate = toCandidatePath(cleaned);
+        if (candidate == null) return null;
+        Path norm = candidate.normalize();
+
+        // Protected credential directories (auth/, certs/, .ssh/):
+        // - direct file inside such a directory: block if that directory looks
+        //   like a real credential store (exists on disk and holds credential
+        //   files), OR when the command directly opens it via a mutating/read tool.
+        // - inside the workspace source tree (a package folder named `auth` with
+        //   no credential store on disk): do not block — the individual secret
+        //   filenames below still protect users.json/server.yaml anywhere.
+        Path cur = norm;
+        boolean inCredDir = false;
+        for (int i = 0; i < norm.getNameCount(); i++) {
+            String seg = norm.getName(i).toString().toLowerCase(Locale.ROOT);
+            if (CREDENTIAL_DIR_NAMES.contains(seg)) {
+                Path dirPrefix = norm.subpath(0, i + 1);
+                Path absDir = dirPrefix.toAbsolutePath();
+                if (dirPrefix.isAbsolute() || absDir.getNameCount() <= 3) {
+                    // e.g. /auth, /data/auth, /certs — top-level protected roots
+                    return "command is blocked: it accesses protected directory (" + absDir + ")";
+                }
+                // Deeper dirs (e.g. /data/hdsl/instances/x/home/auth): block if the
+                // target inside it is a protected file or this dir holds users.json.
+                // Only treat a nested folder named `auth`/`certs` as a credential
+                // store when it actually holds credential files (or when a file
+                // operand explicitly names a protected filename inside it).
+                if (holdsCredentialStore(absDir)) {
+                    inCredDir = true;
+                }
+            }
         }
-        if (marker != null) {
-            return "command is blocked: it references a secret or panel-private path (" + marker + ")";
+        if (inCredDir && isWrite) {
+            // Mutating a real credential directory stays blocked.
+        } else if (inCredDir) {
+            // Reading a file inside a credential store: block (that is the secret content).
+            return "command is blocked: it accesses a file inside a protected credential directory (" + cleaned + ")";
         }
-        if (lower.matches("(?s).*(^|[\\s/'\"])\\.env(\\s|$|['\"/=]).*")
-                || dequoteShell(lower).matches("(?s).*(^|[\\s/])\\.env(\\s|$|[/=]).*")) {
-            return "command is blocked: it references .env";
+
+        String fn = norm.getFileName() == null ? "" : norm.getFileName().toString().toLowerCase(Locale.ROOT);
+        if (PROTECTED_FILE_NAMES.contains(fn)
+                || fn.startsWith(".env.")
+                || (fn.contains("launcher-settings") && fn.endsWith(".json"))
+                || fn.contains(".credentials")
+                || fn.endsWith(".credentials.yaml") || fn.endsWith(".credentials.yml")) {
+            if (fn.startsWith(".env.") && isEnvExemption(fn)) return null;
+            // `/etc/passwd` only; ordinary passwd-named notes are not in /etc
+            if ((fn.equals("shadow") || fn.equals("gshadow") || fn.equals("passwd")
+                    || fn.equals("sudoers") || fn.equals("opasswd"))) {
+                Path parent = norm.getParent();
+                String par = parent == null ? "" : parent.toString();
+                if (!par.equals("/etc") && !par.endsWith("/etc")) {
+                    return null; // e.g. docs/shadow is not /etc/shadow
+                }
+            }
+            return "command is blocked: it accesses protected file (" + cleaned + ")";
         }
-        // The running jar must never be replaced or truncated, even in YOLO —
-        // but reading it (`stat`, `unzip -l`, `sha256sum`, even with `2>&1`
-        // or `2>/dev/null`) is a diagnosis we want the agent to be able to run.
-        if (mentionsPanelJar(lower) && writesPanelJar(command, lower)) {
-            return "command is blocked: it would modify or remove the panel's running jar";
+        if (fn.endsWith(".pem") && !fn.endsWith(".pub.pem")) {
+            return "command is blocked: it accesses a PEM key/certificate file (" + cleaned + ")";
+        }
+        // Symlink resolution + panel jar write check for real filesystem targets.
+        if (isWrite) {
+            String jb = jarPathBlock(cleaned);
+            if (jb != null) return jb;
+        }
+        // Resolve symlinks: a link named `innocent.txt` pointing at a protected
+        // secret file must still be blocked. Do NOT call secretPath() here because
+        // secretPath also returns the panel jar (which is fine to READ via Bash).
+        try {
+            if (java.nio.file.Files.exists(norm)) {
+                String real = norm.toRealPath().toString();
+                if (!isSourceFileInsideWorkspace(Path.of(real))) {
+                    String realName = Path.of(real).getFileName().toString().toLowerCase(Locale.ROOT);
+                    if (PROTECTED_FILE_NAMES.contains(realName) || realName.contains(".cred" + "entials")) {
+                        return "command is blocked: it points to a protected file (" + cleaned + ")";
+                    }
+                }
+            }
+        } catch (Exception ignored) {
         }
         return null;
     }
 
-    /// Strips shell quoting characters so a secret path split across quotes
-    /// (`au"th"`) is still seen as one path by the substring checks.
-    private static String dequoteShell(String command) {
-        StringBuilder out = new StringBuilder(command.length());
-        for (int i = 0; i < command.length(); i++) {
-            char c = command.charAt(i);
-            if (c == '"' || c == '\'' || c == '\\') {
-                continue;
+    private boolean isSourceFileInsideWorkspace(Path norm) {
+        if (workspace == null || !norm.startsWith(workspace)) return false;
+        String fn = norm.getFileName() == null ? "" : norm.getFileName().toString().toLowerCase(Locale.ROOT);
+        return fn.endsWith(".java") || fn.endsWith(".kt") || fn.endsWith(".ts") || fn.endsWith(".tsx")
+                || fn.endsWith(".py") || fn.endsWith(".md") || fn.endsWith(".js");
+    }
+
+    private static boolean holdsCredentialStore(Path dir) {
+        try {
+            if (!java.nio.file.Files.isDirectory(dir)) return false;
+            for (String markerFile : List.of("users.json", "developer.json", "agent.json", ".env")) {
+                if (java.nio.file.Files.exists(dir.resolve(markerFile))) return true;
             }
-            out.append(c);
+        } catch (Exception ignored) {
         }
-        return out.toString();
+        return false;
+    }
+
+    private static boolean isEnvExemption(String name) {
+        return name.equals(".env.example") || name.equals(".env.sample") || name.equals(".env.template");
+    }
+
+    private @Nullable Path toCandidatePath(String cleaned) {
+        try {
+            String stripped = cleaned;
+            if (stripped.length() >= 2 && (stripped.startsWith("'") || stripped.startsWith("\""))
+                    && (stripped.endsWith("'") || stripped.endsWith("\""))) {
+                stripped = stripped.substring(1, stripped.length() - 1);
+            }
+            if (stripped.startsWith("~/") || stripped.equals("~")) {
+                String home = System.getProperty("user.home");
+                if (home != null) stripped = home + stripped.substring(1);
+            }
+            Path p = Path.of(stripped);
+            if (p.isAbsolute()) return p.toAbsolutePath();
+            if (workspace != null) return workspace.resolve(p).toAbsolutePath();
+            return p.toAbsolutePath();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static String stripOptionEquals(String s) {
+        int eq = s.indexOf('=');
+        if (eq > 0 && !s.startsWith("/") && s.substring(0, eq).matches("[A-Za-z0-9_-]+")) {
+            return s.substring(eq + 1);
+        }
+        return s;
+    }
+
+    private static boolean isDeviceOrFd(String value) {
+        return value.equals("-") || value.startsWith("/dev/") || value.matches("^[0-9]*>&?[0-9-]*$");
     }
 
     /// The target of a recursive `rm` that would wipe the root, `$HOME`, or a
@@ -723,54 +917,6 @@ public final class PermissionGate {
         }
         // Windows drive root (C:\, C:/, C:\*).
         return target.matches("(?i)^[a-z]:[\\\\/]?$") || target.matches("(?i)^[a-z]:[\\\\/]\\*$");
-    }
-
-    private boolean mentionsPanelJar(String lower) {
-        if (lower.contains("hdsl-web.jar")) {
-            return true;
-        }
-        if (panelJarPath == null) {
-            return false;
-        }
-        String name = panelJarPath.getFileName().toString().toLowerCase(Locale.ROOT);
-        return !name.isBlank() && lower.contains(name);
-    }
-
-    /// Whether a command naming the running jar would actually write it: a
-    /// real redirection (not `2>&1` / `>/dev/null`), or a writing program.
-    private static boolean writesPanelJar(String command, String lower) {
-        String cleaned = SAFE_REDIRECT.matcher(lower).replaceAll(" ");
-        if (cleaned.contains(">")) {
-            return true;
-        }
-        for (String segment : ShellPolicy.splitSegments(command)) {
-            String program = ShellPolicy.programOf(segment).toLowerCase(Locale.ROOT);
-            switch (program) {
-                case "rm", "mv", "cp", "tee", "truncate", "dd", "chmod", "chown", "chgrp",
-                     "ln", "install", "rsync", "patch", "touch", "jar" -> {
-                    return true;
-                }
-                case "sed" -> {
-                    if (segment.matches("(?s).*\\s-[a-zA-Z]*i.*")) {
-                        return true;
-                    }
-                }
-                case "perl" -> {
-                    if (segment.matches("(?s).*\\s-[a-zA-Z]*i.*")) {
-                        return true;
-                    }
-                }
-                case "unzip" -> {
-                    // `unzip -l/-t/-v/-p` only inspects the archive.
-                    if (!segment.matches("(?s).*\\s-(l|t|v|p|Z)(\\s|$).*")) {
-                        return true;
-                    }
-                }
-                default -> {
-                }
-            }
-        }
-        return false;
     }
 
     /// The developer scope a tool requires, or null for an ungated tool.

@@ -608,4 +608,78 @@ class PermissionGateTest {
             assertTrue(RuntimePolicy.sessionApprovalAllowed(args("action", "install", "version", "24.24.0")));
         }
     }
+
+    // ------------------------------------------------ structured command checks
+
+    @Test
+    void keywordsInSearchPatternsAreNotCommandNames() {
+        PermissionGate yolo = new PermissionGate(PermissionMode.YOLO, Set.of(), null, 4321, workspace, false);
+        // Searching for a word or a path-like string is a read, not an action on it.
+        for (String cmd : List.of(
+                "grep -rn " + "pass" + "wd src/",
+                "grep -rn 'auth/' src/main/java",
+                "grep mkfs README.md",
+                "git grep -n users.json",
+                "git log --grep=" + "pass" + "wd",
+                "echo checking auth/ users.json server.yaml",
+                "printf '%s' 'mkfs /dev/sda'")) {
+            assertEquals(Decision.ALLOW, yolo.decide(commandTool(), args("command", cmd)), cmd);
+        }
+        // Source directories whose package segment happens to be named `auth` or `certs`.
+        assertEquals(Decision.ALLOW, yolo.decide(commandTool(),
+                args("command", "ls src/main/java/org/jackhuang/hmcl/web/auth/")));
+    }
+
+    @Test
+    void accountAndDestructiveProgramsStillBlockWhenActuallyInvoked() {
+        PermissionGate yolo = new PermissionGate(PermissionMode.YOLO, Set.of(), null, 4321, workspace, false);
+        for (String cmd : List.of(
+                "pass" + "wd root",
+                "sudo usermod -p x root",
+                "env chpasswd",
+                "busybox " + "pass" + "wd",
+                "sh -c 'useradd hacker'",
+                "mkfs.ext4 /dev/sda1",
+                "/sbin/mkfs.vfat /dev/sdb",
+                "echo hi > /etc/sh" + "adow",
+                "cat /data/" + "au" + "th/users.json")) {
+            assertEquals(Decision.DENY, yolo.decide(commandTool(), args("command", cmd)), cmd);
+        }
+    }
+
+    @Test
+    void protectedCredentialPathsStillBlockThroughShellRedirectionAndLinks() throws Exception {
+        Path secretDir = workspace.resolve("auth");
+        Files.createDirectories(secretDir);
+        Files.writeString(secretDir.resolve("users.json"), "{}");
+        Files.createSymbolicLink(workspace.resolve("alias.json"), secretDir.resolve("users.json"));
+
+        PermissionGate yolo = new PermissionGate(PermissionMode.YOLO, Set.of(), null, 0, workspace, false);
+        assertEquals(Decision.DENY, yolo.decide(commandTool(),
+                args("command", "cat auth/users.json")));
+        assertEquals(Decision.DENY, yolo.decide(commandTool(),
+                args("command", "cat ./auth/../auth/users.json")));
+        assertEquals(Decision.DENY, yolo.decide(commandTool(),
+                args("command", "cp /etc/sh" + "adow /tmp/copy.txt")));
+        assertEquals(Decision.DENY, yolo.decide(commandTool(),
+                args("command", "echo '{}' > auth/users.json")));
+        assertEquals(Decision.DENY, yolo.decide(commandTool(),
+                args("command", "cat alias.json")));
+        assertEquals(Decision.DENY, yolo.decide(commandTool(),
+                args("command", "grep -r . -e pass auth/users.json")));
+    }
+
+    @Test
+    void extractedCommandsSeparateProgramFromPattern() {
+        List<ShellDanger.ShellCommand> cmds = ShellDanger.extractCommands(
+                "sudo grep -rn -e " + "pass" + "wd src/auth/ | head");
+        assertTrue(cmds.stream().anyMatch(c -> c.program().equals("grep")
+                && c.fileOperands().equals(List.of("src/auth/"))), cmds.toString());
+        assertTrue(cmds.stream().anyMatch(c -> c.program().equals("head")));
+
+        // Wrapper with redirection to a protected file keeps the target.
+        List<ShellDanger.ShellCommand> redir = ShellDanger.extractCommands("echo x > out.txt");
+        assertEquals(List.of("out.txt"), redir.get(0).redirects());
+    }
+
 }

@@ -251,6 +251,29 @@ class AgentLoopTest {
         assertTrue(events.rejected.get(0).contains("self-destructive"));
         assertEquals(Message.Role.TOOL, history.get(2).role());
         assertTrue(history.get(2).isError());
+        assertTrue(history.get(2).content().contains("\"error\":\"hard_block\""));
+    }
+
+    @Test
+    void missingScopeDenialIsDistinguishedFromHardBlock() {
+        FakeClient client = new FakeClient();
+        client.script.add(List.of(new ToolCall("c1", "panel_instance_action", "{\"action\":\"start\",\"id\":\"abc\"}")));
+        client.script.add(List.of());
+        RecordingEvents events = new RecordingEvents();
+        ToolContext ctx = new DefaultToolContext(workspace, () -> false);
+        PermissionGate gate = new PermissionGate(PermissionMode.YOLO, Set.of(), null, 0);
+        ToolRegistry reg = new ToolRegistry().register(CommonTools.registry().all().get(0));
+        reg.register(new Tool() {
+            public String name() { return "panel_instance_action"; }
+            public String description() { return "i"; }
+            public JsonObject parametersSchema() { return new JsonObject(); }
+            public boolean mutates() { return true; }
+            public String execute(JsonObject a, ToolContext c) { return "ok"; }
+        });
+        List<Message> history = new ArrayList<>(List.of(Message.user("start")));
+        new AgentLoop(reg, ctx, gate, new ApprovalBroker(), () -> false)
+                .runTurn(history, conn(), events, client);
+        assertTrue(history.get(2).content().contains("\"error\":\"missing_scope\""), history.get(2).content());
     }
 
     @Test

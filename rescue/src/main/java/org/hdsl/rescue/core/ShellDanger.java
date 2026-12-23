@@ -98,6 +98,217 @@ public final class ShellDanger {
     private ShellDanger() {
     }
 
+    // ------------------------------------------------- structured extraction
+    //
+    // Exposes the same shell parser for callers that need to know WHICH program
+    // runs and WHICH files it touches (hard-block rules), instead of substring
+    // scanning raw command text where a search keyword looks like running it.
+
+    private static final Set<String> SEARCH_PATTERN_PROGRAMS = Set.of(
+            "grep", "egrep", "fgrep", "rg", "ag", "ack", "git-grep");
+
+    /// One statically resolved command invocation after unwrapping
+    /// `sudo`/`env`/`bash -c`/`eval`/`busybox` and expanding `$(...)` bodies.
+    ///
+    /// @param program       normalized program basename (e.g. `grep`, `cat`)
+    /// @param args          literal arguments after the program (unresolved words omitted)
+    /// @param fileOperands  non-option arguments that denote file/directory paths
+    ///                      (for search tools: excludes the search pattern)
+    /// @param redirects     file targets of `>`, `>>`, `<`, `&>` (never `/dev/null` or `2>&1`)
+    /// @param hasUnresolved true when a word contained an expansion/glob so it could not be resolved
+    public record ShellCommand(String program, List<String> args, List<String> fileOperands,
+                               List<String> redirects, boolean hasUnresolved) {
+
+        public ShellCommand {
+            args = List.copyOf(args);
+            fileOperands = List.copyOf(fileOperands);
+            redirects = List.copyOf(redirects);
+        }
+
+        public boolean isSearchTool() {
+            return SEARCH_PATTERN_PROGRAMS.contains(program);
+        }
+
+        /// Text-producing or non-file commands (`echo`, `printf`, `true` ...) — their
+        /// arguments are strings, never filenames to read.
+        public boolean hasFileOperands() {
+            return switch (program) {
+                case "echo", "printf", "print", "true", "false", "yes", "test", "[", "sleep", "pwd",
+                     "date", "expr", "seq", "basename", "dirname", "hostname", "uname", "id", "whoami",
+                     "tput", "command", "which" -> false;
+                default -> true;
+            };
+        }
+
+        /// Whether this program can modify file contents or metadata.
+        public boolean canWriteFiles() {
+            return switch (program) {
+                case "cat", "ls", "head", "tail", "wc", "stat", "file", "du", "df", "free", "uptime",
+                     "hostname", "uname", "id", "whoami", "which", "readlink", "realpath", "nl",
+                     "diff", "cmp", "date", "ps", "grep", "egrep", "fgrep", "rg", "ag", "ack",
+                     "sort", "cut", "uniq", "tr", "awk", "git-grep" -> false;
+                case "sed" -> args.contains("-i") || args.stream().anyMatch(a -> a.startsWith("--in-place"));
+                default -> true;
+            };
+        }
+    }
+
+    /// Extracts every command invocation this line can statically run (including
+    /// command substitutions and nested `sh -c` / `eval` bodies).
+    public static List<ShellCommand> extractCommands(@Nullable String command) {
+        List<ShellCommand> out = new ArrayList<>();
+        if (command == null || command.isBlank()) {
+            return out;
+        }
+        collectCommands(command, 0, out);
+        return out;
+    }
+
+    private static void collectCommands(String source, int depth, List<ShellCommand> out) {
+        if (depth > MAX_NESTED_DEPTH) {
+            out.add(new ShellCommand("<dynamic>", List.of(), List.of(), List.of(), true));
+            return;
+        }
+        Parsed parsed = parse(source);
+        for (String inner : parsed.nested) {
+            collectCommands(inner, depth + 1, out);
+        }
+        for (ParsedCommand pc : parsed.commandLines) {
+            List<String> tokens = stripKeywords(pc.tokens);
+            if (tokens.isEmpty()) {
+                continue;
+            }
+            if (tokens.get(0) == null) {
+                out.add(new ShellCommand("<dynamic>", List.of(), List.of(), pc.redirects, true));
+                continue;
+            }
+            List<String> literal = new ArrayList<>();
+            boolean unresolved = false;
+            for (String t : tokens.subList(1, tokens.size())) {
+                if (t == null) unresolved = true;
+                else literal.add(t);
+            }
+            expandInvocation(normalize(tokens.get(0)), literal, pc.redirects, unresolved, depth, out);
+        }
+    }
+
+    private static void expandInvocation(String name, List<String> args, List<String> redirects,
+                                         boolean unresolved, int depth, List<ShellCommand> out) {
+        if (depth > MAX_NESTED_DEPTH) {
+            out.add(new ShellCommand("<dynamic>", List.of(), List.of(), redirects, true));
+            return;
+        }
+        if (PRIVILEGE_WRAPPERS.contains(name)) {
+            List<String> rest = dropLeadingOptions(args, PRIVILEGE_VALUE_OPTIONS);
+            if (rest.isEmpty()) return;
+            expandInvocation(normalize(rest.get(0)), tail(rest), redirects, unresolved, depth, out);
+            return;
+        }
+        if (LAUNCH_WRAPPERS.contains(name)) {
+            if ("command".equals(name)) {
+                for (String arg : args) {
+                    if ("--".equals(arg)) break;
+                    if ("-".equals(arg)) continue;
+                    if (!arg.startsWith("-")) break;
+                    if (arg.indexOf('v') >= 0 || arg.indexOf('V') >= 0) return; // `command -v` only prints
+                }
+            }
+            List<String> rest = dropLaunchWrapperOperands(name, args);
+            if (rest.isEmpty()) return;
+            expandInvocation(normalize(rest.get(0)), tail(rest), redirects, unresolved, depth, out);
+            return;
+        }
+        if (NESTED_SHELLS.contains(name)) {
+            String payload = nestedShellPayload(args);
+            if (payload != null) {
+                collectCommands(payload, depth + 1, out);
+            }
+            out.addAll(redirectOnly(redirects, unresolved));
+            return;
+        }
+        if ("eval".equals(name) && !args.isEmpty()) {
+            collectCommands(String.join(" ", args), depth + 1, out);
+            out.addAll(redirectOnly(redirects, unresolved));
+            return;
+        }
+        if ("busybox".equals(name) && !args.isEmpty() && !args.get(0).startsWith("-")) {
+            expandInvocation(normalize(args.get(0)), tail(args), redirects, unresolved, depth, out);
+            return;
+        }
+        if ("git".equals(name) && !args.isEmpty() && "grep".equals(args.get(0))) {
+            List<String> gitArgs = tail(args);
+            out.add(new ShellCommand("git-grep", gitArgs, searchFileOperands(gitArgs), redirects, unresolved));
+            return;
+        }
+        List<String> files = SEARCH_PATTERN_PROGRAMS.contains(name)
+                ? searchFileOperands(args) : plainOperands(args);
+        out.add(new ShellCommand(name, args, files, redirects, unresolved));
+    }
+
+    private static List<ShellCommand> redirectOnly(List<String> redirects, boolean unresolved) {
+        if (redirects.isEmpty()) return List.of();
+        List<ShellCommand> one = new ArrayList<>();
+        one.add(new ShellCommand("<redirect>", List.of(), List.of(), redirects, unresolved));
+        return one;
+    }
+
+    private static String nestedShellPayload(List<String> args) {
+        for (int i = 0; i < args.size(); i++) {
+            String arg = args.get(i);
+            if ("--".equals(arg)) return null;
+            if (SHORT_FLAGS.matcher(arg).matches()) {
+                if (arg.indexOf('c') >= 0) {
+                    return i + 1 < args.size() ? args.get(i + 1) : null;
+                }
+            } else {
+                return null;
+            }
+        }
+        return null;
+    }
+
+    private static List<String> plainOperands(List<String> args) {
+        List<String> out = new ArrayList<>();
+        boolean optionsEnded = false;
+        for (int i = 0; i < args.size(); i++) {
+            String a = args.get(i);
+            if (!optionsEnded && "--".equals(a)) { optionsEnded = true; continue; }
+            if (!optionsEnded && a.startsWith("-") && a.length() > 1) continue;
+            out.add(a);
+        }
+        return out;
+    }
+
+    /// For grep-family tools: skip the search pattern (first free argument, or
+    /// the value of `-e`/`--regexp`), keep only real path targets (`-f FILE`
+    /// still reads a pattern file, so it stays in fileOperands).
+    private static List<String> searchFileOperands(List<String> args) {
+        List<String> out = new ArrayList<>();
+        boolean patternSeen = false;
+        boolean optionsEnded = false;
+        for (int i = 0; i < args.size(); i++) {
+            String a = args.get(i);
+            if (!optionsEnded && "--".equals(a)) { optionsEnded = true; continue; }
+            if (!optionsEnded && a.startsWith("-") && a.length() > 1) {
+                if (a.equals("-e") || a.equals("--regexp")) {
+                    patternSeen = true;
+                    i++;
+                } else if (a.equals("-f") || a.equals("--file")) {
+                    patternSeen = true;
+                    if (i + 1 < args.size()) out.add(args.get(++i));
+                } else if (a.equals("-m") || a.equals("--max-count") || a.equals("-A") || a.equals("-B")
+                        || a.equals("-C") || a.equals("-g") || a.equals("--glob") || a.equals("-t")
+                        || a.equals("--type") || a.equals("--color") || a.equals("--colour")) {
+                    i++;
+                }
+                continue;
+            }
+            if (!patternSeen) { patternSeen = true; continue; }
+            out.add(a);
+        }
+        return out;
+    }
+
     /// Whether this command is one the built-in guard must still ask about in
     /// "Ask When Needed" mode. Unanalyzable commands are not dangerous.
     public static boolean isDangerousCommand(@Nullable String command) {
@@ -405,8 +616,14 @@ public final class ShellDanger {
     /// The simple commands of a source line (each a token list whose entries
     /// are the literal word text, or null when the word cannot be resolved),
     /// plus the bodies of any `$(...)` / backtick / process substitutions.
+    private static final class ParsedCommand {
+        final List<String> tokens = new ArrayList<>();
+        final List<String> redirects = new ArrayList<>();
+    }
+
     private static final class Parsed {
         final List<List<String>> commands = new ArrayList<>();
+        final List<ParsedCommand> commandLines = new ArrayList<>();
         final List<String> nested = new ArrayList<>();
     }
 
@@ -414,10 +631,19 @@ public final class ShellDanger {
         final Parsed out = new Parsed();
         final List<String> tokens = new ArrayList<>();
         final StringBuilder word = new StringBuilder();
+        final List<String> redirects = new ArrayList<>();
         boolean started;
         boolean skipNextWord;
+        boolean redirectNextWord;
         String heredocDelimiter;
         boolean heredocStripTabs;
+
+        void captureRedirectWord(String text) {
+            if (!isDigits(text) && !text.startsWith("&") && !text.equals("-")
+                    && !text.matches("/dev/(null|stdout|stderr|tty)")) {
+                redirects.add(text);
+            }
+        }
 
         void appendChar(char c) {
             word.append(c);
@@ -433,6 +659,10 @@ public final class ShellDanger {
             started = false;
             if (skipNextWord) {
                 skipNextWord = false;
+                if (redirectNextWord) {
+                    redirectNextWord = false;
+                    captureRedirectWord(text);
+                }
                 return;
             }
             // kimi's UNSAFE_OPERAND: an expansion, glob or tilde cannot be
@@ -444,9 +674,15 @@ public final class ShellDanger {
             flushWord();
             if (!tokens.isEmpty()) {
                 out.commands.add(new ArrayList<>(tokens));
+                ParsedCommand pc = new ParsedCommand();
+                pc.tokens.addAll(tokens);
+                pc.redirects.addAll(redirects);
+                out.commandLines.add(pc);
                 tokens.clear();
             }
+            redirects.clear();
             skipNextWord = false;
+            redirectNextWord = false;
         }
     }
 
@@ -589,6 +825,7 @@ public final class ShellDanger {
                         continue;
                     }
                     b.skipNextWord = true;
+                    b.redirectNextWord = true;
                     i = k;
                     continue;
                 }
@@ -596,6 +833,7 @@ public final class ShellDanger {
                     j++;
                 }
                 b.skipNextWord = true;
+                b.redirectNextWord = true;
                 i = j;
                 continue;
             }
@@ -614,6 +852,7 @@ public final class ShellDanger {
                         j++;
                     }
                     b.skipNextWord = true;
+                    b.redirectNextWord = true;
                     i = j;
                     continue;
                 }
