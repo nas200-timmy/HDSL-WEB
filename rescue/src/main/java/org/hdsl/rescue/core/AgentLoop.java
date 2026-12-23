@@ -836,6 +836,11 @@ public final class AgentLoop {
                                     + "write the plan to .rescue/plan.md and call ExitPlanMode\"}",
                             true);
                 }
+            } else if ("transcode_manage".equals(tool.name())) {
+                events.toolRejected(call.id(), call.name(), "Plan 模式下只允许只读转码查询（可用 transcode_inspect），不能提交或管理转码队列");
+                return Message.toolResult(call.id(), call.name(),
+                        "{\"error\":\"plan_mode\",\"message\":\"plan mode only allows read-only transcode inspection via transcode_inspect; write the plan and call ExitPlanMode\"}",
+                        true);
             } else if ("http_request".equals(tool.name())) {
                 String method = args.has("method") && args.get("method").isJsonPrimitive()
                         ? args.get("method").getAsString().trim().toUpperCase(java.util.Locale.ROOT) : "";
@@ -896,7 +901,7 @@ public final class AgentLoop {
         if (decision == Decision.ASK && !preApproved) {
             Approval approval = new Approval(
                     "ap-" + UUID.randomUUID().toString().replace("-", "").substring(0, 10),
-                    call, previewOf(tool, call), riskOf(tool), scopeOf(tool), sessionApprovable);
+                    call, previewOf(tool, call), riskOf(tool), scopeOf(tool, args), sessionApprovable);
             java.util.concurrent.CompletableFuture<ApprovalBroker.Answer> future =
                     approvals.await(approval.approvalId(), approval);
             events.approvalRequested(approval);
@@ -1276,11 +1281,20 @@ public final class AgentLoop {
         };
     }
 
-    private static @Nullable String scopeOf(Tool tool) {
+    private static @Nullable String scopeOf(Tool tool, JsonObject args) {
         return switch (tool.name()) {
             case "panel_instance_action", "build_panel" -> "instances:manage";
             case "panel_mc_action" -> "mc:admin";
-            case "panel_transcode_action" -> "transcode";
+            case "panel_transcode_action", "transcode_manage" -> {
+                if ("transcode_manage".equals(tool.name()) && args != null) {
+                    String a = args.has("action") && args.get("action").isJsonPrimitive()
+                            ? args.get("action").getAsString().trim().toLowerCase(java.util.Locale.ROOT) : "";
+                    if (java.util.Set.of("ffmpeg_install", "ffmpeg_select", "ffmpeg_rollback", "ffmpeg_cancel_install").contains(a)) {
+                        yield RootPolicy.ROOT_SCOPE;
+                    }
+                }
+                yield "transcode";
+            }
             case "pkg", "root_file" -> RootPolicy.ROOT_SCOPE;
             default -> null;
         };

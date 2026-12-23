@@ -91,6 +91,8 @@ public final class RescuePanelTools {
             registry.register(tool);
         }
         registry.register(new RuntimeManageTool(dataDir, config, taskService));
+        registry.register(new TranscodeInspectTool());
+        registry.register(new TranscodeManageTool());
         for (Tool tool : RescueWebTools.registry(dataDir, chatStore).all()) {
             registry.register(tool);
         }

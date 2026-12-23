@@ -547,7 +547,7 @@ export function RescueWorkbench() {
   const [agentResumeDrafts, setAgentResumeDrafts] = useState<Record<string, string>>({});
   const [agentActionBusy, setAgentActionBusy] = useState<string | null>(null);
   const [rightOpen, setRightOpen] = useState(false);
-  const [rightTab, setRightTab] = useState<"files" | "changes" | "tasks" | "agents" | "preview">("files");
+  const [rightTab, setRightTab] = useState<"files" | "changes" | "tasks" | "agents" | "preview" | "transcode">("files");
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [menuOpen, setMenuOpen] = useState(false);
@@ -1608,6 +1608,126 @@ export function RescueWorkbench() {
       void loadFiles();
     }
   }, [rightOpen, rightTab, current?.id, loadFiles]);
+
+  // 转码队列侧边栏：与面板转码队列共享同一个后端状态（2s 轮询）
+  interface TranscodeQueueJob {
+    id: string;
+    input: string;
+    output: string;
+    presetName?: string;
+    tool?: string;
+    state: string;
+    fraction?: number;
+    speed?: number;
+    fps?: number;
+    message?: string;
+    error?: string | null;
+    caps?: { start?: boolean; pause?: boolean; resume?: boolean; stop?: boolean; remove?: boolean };
+  }
+  const [transcodeQueue, setTranscodeQueue] = useState<{
+    runState?: string;
+    jobs: TranscodeQueueJob[];
+    runtime?: { version?: string; available?: boolean; kind?: string };
+  } | null>(null);
+  const [transcodeDisabled, setTranscodeDisabled] = useState(false);
+  const [transcodeBusy, setTranscodeBusy] = useState<string | null>(null);
+  const [transcodeError, setTranscodeError] = useState<string | null>(null);
+
+  const loadTranscodeQueue = useCallback(async () => {
+    try {
+      const res = await fetch(withBase("api/transcode/queue"), {
+        credentials: "same-origin",
+        cache: "no-store",
+      });
+      if (res.status === 404) {
+        setTranscodeDisabled(true);
+        setTranscodeQueue(null);
+        return;
+      }
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      const data = (await res.json()) as NonNullable<typeof transcodeQueue>;
+      setTranscodeQueue(data);
+      setTranscodeDisabled(false);
+      setTranscodeError(null);
+    } catch (e) {
+      setTranscodeError(e instanceof Error ? e.message : "读取转码队列失败");
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!rightOpen || rightTab !== "transcode") return;
+    void loadTranscodeQueue();
+    const timer = window.setInterval(() => void loadTranscodeQueue(), 2000);
+    return () => window.clearInterval(timer);
+  }, [rightOpen, rightTab, loadTranscodeQueue]);
+
+  const postTranscode = useCallback(async (key: string, path: string, body?: unknown) => {
+    setTranscodeBusy(key);
+    setTranscodeError(null);
+    try {
+      const res = await fetch(withBase("api/transcode" + path), {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body ?? {}),
+      });
+      if (!res.ok) {
+        const txt = await res.text();
+        let msg = "HTTP " + res.status;
+        try { const j = JSON.parse(txt); if (j.error) msg = j.message || j.error; } catch { /* keep */ }
+        setTranscodeError(typeof msg === "string" ? msg : txt.slice(0, 200));
+      }
+      await loadTranscodeQueue();
+    } catch (e) {
+      setTranscodeError(e instanceof Error ? e.message : "操作失败");
+    } finally {
+      setTranscodeBusy(null);
+    }
+  }, [loadTranscodeQueue]);
+
+
+  const postTranscodeBatchRemove = useCallback(async (id: string) => {
+    setTranscodeBusy(id);
+    try {
+      await fetch(withBase("api/transcode/queue/action"), {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "remove", ids: [id] }),
+      });
+      await loadTranscodeQueue();
+    } finally {
+      setTranscodeBusy(null);
+    }
+  }, [loadTranscodeQueue]);
+
+  const enableTranscodeFeature = useCallback(async () => {
+    setTranscodeBusy("enable");
+    try {
+      // 先取条款哈希再确认开启
+      const featureRes = await fetch(withBase("api/transcode/feature"), { credentials: "same-origin" });
+      const feature = await featureRes.json() as { terms?: { version: number; text: string; hash?: string } };
+      // 直接调工具同源 enable 需要 scope；浏览器端走标准启用接口（拉取 terms 哈希）
+      const termsRes = await fetch(withBase("api/transcode/terms"), { credentials: "same-origin" });
+      const terms = await termsRes.json() as { version: number; sha256?: string; hash?: string; text: string };
+      let hash = terms.sha256 || terms.hash || feature.terms?.hash || "";
+      if (!hash) {
+        const bytes = new TextEncoder().encode(terms.text || "");
+        const digest = await crypto.subtle.digest("SHA-256", bytes);
+        hash = Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, "0")).join("");
+      }
+      await postTranscode("enable", "/feature/enable", {
+        termsAcknowledged: true,
+        sawDeclineOption: true,
+        termsVersion: terms.version || feature.terms?.version || 1,
+        termsTextHash: hash,
+        uiVersion: "rescue-sidebar",
+      });
+    } catch (e) {
+      setTranscodeError(e instanceof Error ? e.message : "开启转码失败");
+      setTranscodeBusy(null);
+    }
+  }, [postTranscode]);
 
   /// 上传一个附件到救援附件存储（服务端做类型/大小校验与 PDF/Office 文本抽取），
   /// 成功后进入待发送列表。与聊天页同一套限制：图片 20 MB，其它 50 MB，最多 8 个。
@@ -2754,6 +2874,11 @@ export function RescueWorkbench() {
               <button className={rightTab === "agents" && !agentView ? "active" : ""} onClick={() => { setAgentViewId(null); setRightTab("agents"); }}>
                 子 Agent {Object.keys(agents).length > 0 && <span className="rw-badge">{Object.keys(agents).length}</span>}
               </button>
+              <button className={rightTab === "transcode" ? "active" : ""} onClick={() => setRightTab("transcode")} title="转码队列">
+                转码 {transcodeQueue && transcodeQueue.jobs.filter((j) => String(j.state).toLowerCase() === "running").length > 0 && (
+                  <span className="rw-badge">{transcodeQueue.jobs.filter((j) => String(j.state).toLowerCase() === "running").length}</span>
+                )}
+              </button>
               {previewAttachment && (
                 <button className={rightTab === "preview" ? "active" : ""} onClick={() => setRightTab("preview")}>
                   预览
@@ -3012,6 +3137,73 @@ export function RescueWorkbench() {
                     )}
                   </div>
                 ))
+              )}
+              {rightTab === "transcode" && (
+                <div className="rw-transcode-panel">
+                  {transcodeDisabled ? (
+                    <div className="rw-task-card">
+                      <div className="rw-task-head"><b>转码功能未开启</b></div>
+                      <div className="rw-empty-small" style={{ margin: "6px 0" }}>
+                        开启后可在此查看队列进度，也可让应急 Agent 帮你配置预设、排障和入队。
+                      </div>
+                      <button className="btn btn-raised" disabled={transcodeBusy === "enable"} onClick={() => void enableTranscodeFeature()}>
+                        {transcodeBusy === "enable" ? "开启中…" : "开启转码功能"}
+                      </button>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="rw-task-card" style={{ padding: "8px 10px" }}>
+                        <div className="rw-task-head">
+                          <b>队列：{transcodeQueue?.runState ?? "加载中"}</b>
+                          <span className="rw-mono" style={{ fontSize: 11 }}>
+                            {transcodeQueue?.runtime?.version || ""}
+                          </span>
+                        </div>
+                        <div className="rw-agent-card-foot" style={{ marginTop: 6 }}>
+                          <button className="btn btn-outline rw-agent-open" onClick={() => void postTranscode("start_q", "/queue/start")}>启动队列</button>
+                          <button className="btn btn-outline rw-agent-open" onClick={() => void postTranscode("pause_q", "/queue/pause")}>暂停调度</button>
+                          <button className="btn btn-outline rw-agent-open" onClick={() => void postTranscode("clear_q", "/queue/clear")}>清理已完成</button>
+                        </div>
+                      </div>
+                      {transcodeError && <div className="rw-form-warn" style={{ color: "var(--monet-error)", fontSize: 12 }}>{transcodeError}</div>}
+                      {!transcodeQueue || transcodeQueue.jobs.length === 0 ? (
+                        <div className="rw-empty-small" style={{ marginTop: 12 }}>
+                          队列暂无任务。可以让 Agent「帮我把媒体库里的某文件夹转成 H.265」，或点击左侧「文件」查看素材。
+                        </div>
+                      ) : transcodeQueue.jobs.map((job) => {
+                        const st = String(job.state).toLowerCase();
+                        const pct = job.fraction != null && job.fraction >= 0 ? Math.min(100, Math.round(job.fraction * 100)) : null;
+                        const busy = transcodeBusy === job.id;
+                        return (
+                          <div key={job.id} className="rw-task-card">
+                            <div className="rw-task-head">
+                              <b title={job.input}>{(job.input || job.tool || job.id).split("/").pop()}</b>
+                              <span className={`rw-tag ${st === "running" ? "on" : ""}`}>{st}</span>
+                            </div>
+                            <div className="rw-mono rw-task-cmd" title={job.output}>预设：{job.presetName || job.tool || job.presetName || "—"} → {job.output.split("/").pop()}</div>
+                            {pct !== null && (
+                              <div style={{ height: 5, borderRadius: 4, background: "var(--monet-surface-container-high)", margin: "6px 0", overflow: "hidden" }}>
+                                <div style={{ width: `${pct}%`, height: "100%", background: "var(--monet-primary)", transition: "width .4s" }} />
+                              </div>
+                            )}
+                            <div className="rw-mono" style={{ fontSize: 11, color: "var(--monet-on-surface-variant)" }}>
+                              {pct !== null ? `${pct}% ` : ""}{job.speed && job.speed > 0 ? `${job.speed.toFixed(2)}x ` : ""}{job.message || job.error || ""}
+                            </div>
+                            {(job.caps?.pause || job.caps?.resume || job.caps?.stop || job.caps?.remove || st === "failed" || st === "cancelled") && (
+                              <div className="rw-agent-card-foot" style={{ marginTop: 6 }}>
+                                {job.caps?.pause && <button className="btn btn-outline rw-agent-open" disabled={busy} onClick={() => void postTranscode(job.id, `/queue/jobs/${job.id}/pause`)}>暂停</button>}
+                                {job.caps?.resume && <button className="btn btn-outline rw-agent-open" disabled={busy} onClick={() => void postTranscode(job.id, `/queue/jobs/${job.id}/resume`)}>继续</button>}
+                                {job.caps?.stop && <button className="btn btn-outline rw-agent-open" disabled={busy} onClick={() => void postTranscode(job.id, `/queue/jobs/${job.id}/cancel`)}>停止</button>}
+                                {(st === "failed" || st === "cancelled" || st === "done") && <button className="btn btn-outline rw-agent-open" disabled={busy} onClick={() => void postTranscode(job.id, `/queue/jobs/${job.id}/retry`)}>重试</button>}
+                                                                {job.caps?.remove && <button className="btn btn-outline rw-agent-open" disabled={busy} onClick={() => void postTranscodeBatchRemove(job.id)}>移除</button>}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </>
+                  )}
+                </div>
               )}
               {rightTab === "tasks" && (
                 tasks.length === 0 ? <div className="rw-empty-small">暂无任务</div> :

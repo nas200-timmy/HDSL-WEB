@@ -368,6 +368,15 @@ public final class PermissionGate {
         if (RuntimePolicy.TOOL_NAME.equals(tool.name())) {
             return RuntimePolicy.isMutating(args);
         }
+        if ("transcode_inspect".equals(tool.name())) {
+            return false;
+        }
+        if ("transcode_manage".equals(tool.name())) {
+            String action = stringArg(args, "action");
+            String a = action == null ? "" : action.trim().toLowerCase(Locale.ROOT);
+            // 所有现有 transcode_manage 动作均有副作用；保留显式判断以便扩展只读子动作。
+            return !a.isEmpty();
+        }
         // A dry run only reads the disk; only a real deletion is a mutation.
         if ("panel_disk_cleanup".equals(tool.name())) {
             return args != null && args.has("dry_run") && args.get("dry_run").isJsonPrimitive()
@@ -764,6 +773,13 @@ public final class PermissionGate {
             case "build_panel" -> "instances:manage";
             case "panel_mc_action" -> "mc:admin";
             case "panel_transcode_action" -> "transcode";
+            case "transcode_manage" -> {
+                String action = stringArg(args, "action");
+                String a = action == null ? "" : action.trim().toLowerCase(Locale.ROOT);
+                yield ("ffmpeg_install".equals(a) || "ffmpeg_select".equals(a)
+                        || "ffmpeg_rollback".equals(a) || "ffmpeg_cancel_install".equals(a))
+                        ? RootPolicy.ROOT_SCOPE : "transcode";
+            }
             case RuntimePolicy.TOOL_NAME -> RuntimePolicy.requiredScope(args);
             case "pkg", "root_file" -> RootPolicy.isMutating(tool.name(), args)
                     ? RootPolicy.ROOT_SCOPE : null;
