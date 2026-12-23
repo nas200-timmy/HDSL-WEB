@@ -424,7 +424,8 @@ public final class PermissionGate {
 
     private @Nullable String hardBlock(Tool tool, JsonObject args) {
         String name = tool.name();
-        if ("Read".equals(name) || "Write".equals(name) || "Edit".equals(name)) {
+        if ("Read".equals(name) || "Write".equals(name) || "Edit".equals(name)
+                || "Patch".equals(name) || "JsonEdit".equals(name)) {
             String path = stringArg(args, "path");
             String secret = secretPath(path);
             if (secret != null) {
@@ -433,6 +434,20 @@ public final class PermissionGate {
             String jarBlock = jarPathBlock(path);
             if (jarBlock != null) {
                 return jarBlock;
+            }
+        }
+        if ("Archive".equals(name) || "CopyDir".equals(name)) {
+            for (String key : new String[]{"path", "archive", "dest", "source", "sources"}) {
+                String p = stringArg(args, key);
+                if (p == null || p.isBlank()) continue;
+                for (String part : p.split(",")) {
+                    String secret = secretPath(part.trim());
+                    if (secret != null) {
+                        return "access to '" + part.trim() + "' is blocked: it names a secret or panel-private file";
+                    }
+                    String jb = jarPathBlock(part.trim());
+                    if (jb != null) return jb;
+                }
             }
         }
         if ("Bash".equals(name)) {

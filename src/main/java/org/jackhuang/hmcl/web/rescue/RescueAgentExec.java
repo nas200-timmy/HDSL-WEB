@@ -65,7 +65,7 @@ final class RescueAgentExec {
 
     private static final Logger LOG = Logger.LOG;
     private static final Gson GSON = new GsonBuilder().disableHtmlEscaping().create();
-    private static final Set<String> FILE_TOOLS = Set.of("Read", "Write", "Edit", "Glob", "Grep");
+    private static final Set<String> FILE_TOOLS = Set.of("Read", "Write", "Edit", "Glob", "Grep", "Patch", "JsonEdit", "Archive", "CopyDir");
     private static final String HELPER_MAIN = "org.hdsl.rescue.tool.AgentToolRunner";
     private static final long TIMEOUT_SECONDS = 120;
     private static final int MAX_CAPTURE = 8 * 1024 * 1024;

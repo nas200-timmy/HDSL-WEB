@@ -27,6 +27,12 @@ public final class ToolRegistry {
         return this;
     }
 
+    /// Removes a tool from the exposed set (e.g. when the host does not back it).
+    public ToolRegistry remove(String name) {
+        tools.remove(name);
+        return this;
+    }
+
     public @Nullable Tool find(String name) {
         return tools.get(name);
     }

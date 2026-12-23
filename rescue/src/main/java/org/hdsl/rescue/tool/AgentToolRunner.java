@@ -106,6 +106,10 @@ public final class AgentToolRunner {
             case "Edit" -> new EditFileTool();
             case "Glob" -> new GlobTool();
             case "Grep" -> new SearchTool();
+            case "Patch" -> new PatchTool();
+            case "JsonEdit" -> new JsonEditTool();
+            case "Archive" -> new ArchiveTool();
+            case "CopyDir" -> new CopyDirTool();
             default -> throw new ToolException("unsupported tool for agent helper: " + name);
         };
     }

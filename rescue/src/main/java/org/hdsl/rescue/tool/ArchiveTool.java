@@ -106,7 +106,15 @@ public final class ArchiveTool implements Tool {
             String prefix = ToolSupport.str(args, "entries"); // 可选：逗号分隔前缀过滤
             int[] count = {0};
             long[] bytesWritten = {0};
-            forEachEntry(archive, (name, size, dir, in) -> {
+            forEachEntry(archive, new EntryConsumer() {
+                @Override public void accept(String name, long size, boolean dir, InputStream in) throws Exception {
+                    // dir 分支不需要 mode
+                    acceptEntry(name, size, dir, 0644, in);
+                }
+                @Override public void acceptWithMode(String name, long size, boolean dir, int mode, char type, String linkName, InputStream in) throws Exception {
+                    acceptEntry(name, size, dir, mode, in);
+                }
+                private void acceptEntry(String name, long size, boolean dir, int mode, InputStream in) throws Exception {
                 if (prefix != null && !prefix.isBlank()) {
                     boolean match = false;
                     for (String p : prefix.split(",")) {
@@ -126,6 +134,12 @@ public final class ArchiveTool implements Tool {
                 if (count[0] >= MAX_ENTRIES) {
                     throw new ToolException("归档文件数超过 " + MAX_ENTRIES + " 上限");
                 }
+                if (Files.exists(target)) {
+                    if (!AgentAccess.canWrite(target)) {
+                        throw new ToolException("无权覆盖已存在的文件: " + target);
+                    }
+                    org.hdsl.rescue.core.FileGuard.requireFresh(ctx, target, target.toString());
+                }
                 Files.createDirectories(target.getParent());
                 long entryWritten = 0;
                 try (OutputStream out = Files.newOutputStream(target)) {
@@ -143,6 +157,26 @@ public final class ArchiveTool implements Tool {
                 }
                 bytesWritten[0] += entryWritten;
                 count[0]++;
+                if (!dir && mode > 0) {
+                    try {
+                        java.util.Set<java.nio.file.attribute.PosixFilePermission> pset = new java.util.HashSet<>();
+                        if ((mode & 0400) != 0) pset.add(java.nio.file.attribute.PosixFilePermission.OWNER_READ);
+                        if ((mode & 0200) != 0) pset.add(java.nio.file.attribute.PosixFilePermission.OWNER_WRITE);
+                        if ((mode & 0100) != 0) pset.add(java.nio.file.attribute.PosixFilePermission.OWNER_EXECUTE);
+                        if ((mode & 0040) != 0) pset.add(java.nio.file.attribute.PosixFilePermission.GROUP_READ);
+                        if ((mode & 0020) != 0) pset.add(java.nio.file.attribute.PosixFilePermission.GROUP_WRITE);
+                        if ((mode & 0010) != 0) pset.add(java.nio.file.attribute.PosixFilePermission.GROUP_EXECUTE);
+                        if ((mode & 0004) != 0) pset.add(java.nio.file.attribute.PosixFilePermission.OTHERS_READ);
+                        if ((mode & 0002) != 0) pset.add(java.nio.file.attribute.PosixFilePermission.OTHERS_WRITE);
+                        if ((mode & 0001) != 0) pset.add(java.nio.file.attribute.PosixFilePermission.OTHERS_EXECUTE);
+                        if (!pset.isEmpty()) Files.setPosixFilePermissions(target, pset);
+                    } catch (Exception ignored) {
+                        // 非 POSIX 文件系统（如 Windows FAT/NTFS 限制）忽略权限恢复，不阻断解压。
+                    }
+                }
+                ctx.afterFileWritten(target);
+                org.hdsl.rescue.core.FileGuard.record(ctx, target);
+                }
             });
             return "extracted " + count[0] + " files (" + bytesWritten[0] + " bytes) to " + dest + "（归档内全部路径已校验无越界）";
         }
@@ -173,6 +207,7 @@ public final class ArchiveTool implements Tool {
                     count = addTar(sources, out);
                 }
             }
+            ctx.afterFileWritten(archive);
             FileGuard.record(ctx, archive);
             return "created archive " + archive + " (" + count + " entries, " + Files.size(archive) + " bytes)";
         }
@@ -231,7 +266,8 @@ public final class ArchiveTool implements Tool {
                         writeLongNameHeader(rawOut, nameBytes);
                     }
                     System.arraycopy(nameBytes, 0, header, 0, Math.min(nameBytes.length, 100));
-                    writeOctal(header, 100, 8, 0644);
+                    int mode = dir ? 0755 : tarFileMode(file);
+                    writeOctal(header, 100, 8, mode);
                     writeOctal(header, 108, 8, 0);
                     writeOctal(header, 116, 8, 0);
                     writeOctal(header, 124, 12, size);
@@ -273,6 +309,30 @@ public final class ArchiveTool implements Tool {
         return count[0];
     }
 
+    private static int tarFileMode(Path file) {
+        try {
+            java.util.Set<java.nio.file.attribute.PosixFilePermission> perms =
+                    Files.getPosixFilePermissions(file, java.nio.file.LinkOption.NOFOLLOW_LINKS);
+            int mode = 0;
+            if (perms.contains(java.nio.file.attribute.PosixFilePermission.OWNER_READ)) mode |= 0400;
+            if (perms.contains(java.nio.file.attribute.PosixFilePermission.OWNER_WRITE)) mode |= 0200;
+            if (perms.contains(java.nio.file.attribute.PosixFilePermission.OWNER_EXECUTE)) mode |= 0100;
+            if (perms.contains(java.nio.file.attribute.PosixFilePermission.GROUP_READ)) mode |= 0040;
+            if (perms.contains(java.nio.file.attribute.PosixFilePermission.GROUP_WRITE)) mode |= 0020;
+            if (perms.contains(java.nio.file.attribute.PosixFilePermission.GROUP_EXECUTE)) mode |= 0010;
+            if (perms.contains(java.nio.file.attribute.PosixFilePermission.OTHERS_READ)) mode |= 0004;
+            if (perms.contains(java.nio.file.attribute.PosixFilePermission.OTHERS_WRITE)) mode |= 0002;
+            if (perms.contains(java.nio.file.attribute.PosixFilePermission.OTHERS_EXECUTE)) mode |= 0001;
+            return mode > 0 ? mode : (dirCheckExec(file) ? 0755 : 0644);
+        } catch (Exception e) {
+            return dirCheckExec(file) ? 0755 : 0644;
+        }
+    }
+
+    private static boolean dirCheckExec(Path file) {
+        return Files.isExecutable(file);
+    }
+
     private static void writeLongNameHeader(OutputStream out, byte[] nameBytes) throws IOException {
         byte[] header = new byte[512];
         System.arraycopy("././@LongLink".getBytes(java.nio.charset.StandardCharsets.US_ASCII), 0, header, 0, 13);
@@ -297,6 +357,10 @@ public final class ArchiveTool implements Tool {
         byte[] sb = s.getBytes(java.nio.charset.StandardCharsets.US_ASCII);
         System.arraycopy(sb, 0, header, start, Math.min(sb.length, len - 1));
         header[offset + len - 1] = 0;
+    }
+
+    private static int parseOctalSafe(byte[] block, int offset, int len) {
+        try { return (int) parseOctal(block, offset, len); } catch (RuntimeException e) { return 0644; }
     }
 
     private static long parseOctal(byte[] block, int offset, int len) {
@@ -338,6 +402,9 @@ public final class ArchiveTool implements Tool {
 
     private interface EntryConsumer {
         void accept(String name, long size, boolean dir, InputStream in) throws Exception;
+        default void acceptWithMode(String name, long size, boolean dir, int mode, char type, String linkName, InputStream in) throws Exception {
+            accept(name, size, dir, in);
+        }
     }
 
     /// 顺序读取归档条目，逐条回调消费（流由本方法统一管理并关闭，回调内必须立即读完当前条目）。
@@ -389,7 +456,37 @@ public final class ArchiveTool implements Tool {
                     }
                     long finalSize = size;
                     String finalEntryName = entryName;
+                    // PAX 扩展头（'x' 扩展下一条、'g' 全局）和 GNU LongLink 一样不是用户文件：
+                    // 读取并跳过其载荷（可顺带解析 path= 覆盖文件名），绝不落盘成文件。
+                    if (type == 'x' || type == 'g') {
+                        byte[] paxData = base.readNBytes((int) Math.min(size, 1_048_576));
+                        long paxRem = toSkip - paxData.length;
+                        while (paxRem > 0) {
+                            long r = base.skip(paxRem);
+                            if (r <= 0) break;
+                            paxRem -= r;
+                        }
+                        if (type == 'x') {
+                            String txt = new String(paxData, java.nio.charset.StandardCharsets.UTF_8);
+                            for (String line : txt.split("\n")) {
+                                int sp = line.indexOf(' ');
+                                int eq = sp > 0 ? line.indexOf('=', sp) : -1;
+                                if (eq > 0 && line.substring(sp + 1, eq).equals("path")) {
+                                    String p = line.substring(eq + 1).replace("\r", "");
+                                    if (!p.isEmpty()) pendingLongName = p;
+                                }
+                            }
+                        }
+                        continue;
+                    }
                     boolean isDir = type == '5' || entryName.endsWith("/");
+                    if (type == '2' || type == '1') {
+                        // 软链接/硬链接：不做任意目标链接（防 symlink pivot），跳过链接体并记录提示，不伪装成普通空文件。
+                        long skipped = 0;
+                        while (skipped < toSkip) skipped += Math.max(1, base.skip(toSkip - skipped));
+                        // 不在磁盘上创建空目录或链接占位，直接跳过（防 symlink pivot 污染工作区）。
+                        continue;
+                    }
                     if (isDir) {
                         consumer.accept(entryName, 0, true, null);
                         long skipped = 0;
@@ -410,7 +507,7 @@ public final class ArchiveTool implements Tool {
                                 return n;
                             }
                         };
-                        consumer.accept(finalEntryName, finalSize, false, slice);
+                        consumer.acceptWithMode(finalEntryName, finalSize, false, parseOctalSafe(header, 100, 8), '0', "", slice);
                         // 把当前条目剩余字节和尾部 padding 全部跳过
                         long remain = (toSkip - finalSize) + left[0];
                         while (remain > 0) {

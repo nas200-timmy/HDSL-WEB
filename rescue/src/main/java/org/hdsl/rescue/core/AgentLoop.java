@@ -445,7 +445,7 @@ public final class AgentLoop {
                         throw new InterruptedException("cancelled");
                     }
                     try {
-                        client.streamChat(activeConnection, request, tools.all(), stream);
+                        client.streamChat(activeConnection, request, visibleToolsForHost(tools.all(), context.runtime()), stream);
                     } catch (java.io.IOException e) {
                         ioFailure = e;
                     }
@@ -1266,6 +1266,22 @@ public final class AgentLoop {
             oneLine = oneLine.substring(0, 140) + "…";
         }
         return call.name() + " " + oneLine;
+    }
+
+    /// Only advertise host-backed tools to the model. A bare TUI without a
+    /// compactor or context archive must never show CompactContext/RecallContext
+    /// in tool schemas and then fail with "not available in this host" on call.
+    static java.util.List<Tool> visibleToolsForHost(java.util.List<Tool> all, @Nullable SessionRuntime runtime) {
+        boolean hasCompactor = runtime != null && runtime.contextCompactor() != null;
+        boolean hasArchive = runtime != null && runtime.contextArchive() != null;
+        if (hasCompactor && hasArchive) return all;
+        java.util.List<Tool> filtered = new ArrayList<>();
+        for (Tool t : all) {
+            if (!hasCompactor && "CompactContext".equals(t.name())) continue;
+            if (!hasArchive && "RecallContext".equals(t.name())) continue;
+            filtered.add(t);
+        }
+        return filtered;
     }
 
     private static String riskOf(Tool tool) {

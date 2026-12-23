@@ -3016,12 +3016,17 @@ public final class RescueService {
         kept.add(Message.user("[历史上下文压缩摘要]\n" + summary));
         if (handover != null && !handover.isBlank()) {
             // The model's own words, unchanged: the summary is a second-hand
-            // account, this is what the model knew it was doing. It goes before
-            // the reminder so the reminder stays the last thing read.
+            // account, this is what the model knew it was doing.
             kept.add(Message.user(HANDOVER_PREFIX + "\n" + handover.strip()));
         }
+        // 主动触发压缩的 CompactContext 调用和它的 "it runs before your next step" 返回
+        // 不能留在 tail 里——否则压缩后的模型最后读到的仍是「它将在你的下一步之前运行」，
+        // 从而误以为压缩还没执行（实测踩过坑）。
+        kept.addAll(stripCompactionTriggerCalls(tail));
+        // 「上下文已压缩完成」的 reminder 必须放在整个历史的最末尾（tail 之后），
+        // 让模型最后读到的是确定的状态事实，而不是旧的工具指令。
         kept.add(Message.user(SYSTEM_REMINDER_START
-                + "上下文已压缩：较早对话已由上面的摘要代表，摘要不是实时状态；"
+                + "上下文已压缩完成：较早对话已由上面的摘要代表，摘要不是实时状态；"
                 + (handover != null && !handover.isBlank()
                         ? "摘要后面的那段交接是压缩前你自己写的，同样不是实时状态；"
                         : "")
@@ -3030,9 +3035,41 @@ public final class RescueService {
                         ? "被压缩掉的 " + archived + " 条消息原文已归档，需要精确内容时用 RecallContext 工具"
                         + "按关键字查询或用 from/count 按顺序翻找，不要凭摘要猜测。"
                         : "")
+                + "若压缩是刚通过 CompactContext 请求触发的，它现在已经执行完毕，不要重复调用 CompactContext。"
                 + "\n</system-reminder>"));
-        kept.addAll(tail);
         return kept;
+    }
+
+    /// Removes any assistant message that calls CompactContext (together with its
+    /// paired tool results) plus stray CompactContext tool results from a kept tail.
+    static List<Message> stripCompactionTriggerCalls(List<Message> tail) {
+        List<Message> cleaned = new ArrayList<>();
+        java.util.Set<String> droppedIds = new java.util.HashSet<>();
+        for (Message m : tail) {
+            if (m.role() == Message.Role.ASSISTANT && m.toolCalls() != null) {
+                boolean isCompact = false;
+                for (ToolCall tc : m.toolCalls()) {
+                    if ("CompactContext".equals(tc.name())) isCompact = true;
+                }
+                if (isCompact) {
+                    // 若同一 assistant 里还有别的非 CompactContext 调用，保留非压缩工具配对较复杂；
+                    // 压缩通常单独一轮触发，整轮 CompactContext 工具对一起剔除最干净。
+                    for (ToolCall tc : m.toolCalls()) {
+                        if (tc.id() != null) droppedIds.add(tc.id());
+                    }
+                    continue;
+                }
+            }
+            if (m.role() == Message.Role.TOOL && m.toolCallId() != null && droppedIds.contains(m.toolCallId())) {
+                continue;
+            }
+            // 额外防御：即使 CompactContext 调用本身已被前面逻辑移除，返回文本明确含 scheduled 标记的孤儿结果也不保留
+            if (m.role() == Message.Role.TOOL && m.name() != null && "CompactContext".equals(m.name())) {
+                continue;
+            }
+            cleaned.add(m);
+        }
+        return cleaned;
     }
 
     /// The `RecallContext` view over the messages earlier compactions dropped.
