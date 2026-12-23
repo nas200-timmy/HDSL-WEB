@@ -508,6 +508,8 @@ export const api = {
   pluginFits: (id: string, specs: string[]) =>
     request<{ fits: Record<string, { fit: string; requiresDsh?: string; version?: string; reason?: string }> }>(
       `/api/plugins/fits?instance=${encodeURIComponent(id)}&specs=${encodeURIComponent(specs.join(","))}`,
+      undefined,
+      { timeoutMs: 45_000 },
     ),
 
   /// 已装插件里哪些有能在当前版本上运行的新版。

@@ -635,12 +635,19 @@ public final class InstancesApiServlet extends HttpServlet {
                 runtime.announceUpdated(installed);
                 // 版本真的动了：把不会再加载的插件停用，并留下待办。dsh 对不兼容的插件是
                 // 静默跳过，用户只看到"插件没了"；这里把它变成显式的状态加一条清单。
-                try {
-                    DshPluginMigration.apply(installed);
-                } catch (DshException e) {
-                    org.jackhuang.hmcl.util.logging.Logger.LOG.warning(
-                            "Could not record the plugin migration of " + id, e);
-                }
+                // 兼容性检查需逐个联网查 registry（单次超时 10s）。放到后台守护线程执行，
+                // 避免 registry 慢或断网时把版本安装任务的收尾拖成 N×10 秒。
+                final DshInstance targetInstance = installed;
+                Thread migrationThread = new Thread(() -> {
+                    try {
+                        DshPluginMigration.apply(targetInstance);
+                    } catch (DshException | RuntimeException e) {
+                        org.jackhuang.hmcl.util.logging.Logger.LOG.warning(
+                                "Could not record the plugin migration of " + id, e);
+                    }
+                }, "plugin-migration-" + id);
+                migrationThread.setDaemon(true);
+                migrationThread.start();
             }
             org.jackhuang.hmcl.util.logging.Logger.LOG.info("Installed DSH " + version + " for " + id);
             if (onInstalled != null) {

@@ -51,8 +51,11 @@ public final class PluginsApiServlet extends HttpServlet {
     /// The same document gzipped: thirteen megabytes of JSON compress to about one.
     private @Nullable byte[] cachedGzip;
     private long cachedAtMillis;
-    /// One background refresh at a time.
-    private boolean refreshing;
+    /// One fetch (foreground-forced or background) at a time: concurrent callers share
+    /// the in-flight future instead of starting a second 20-40s download.
+    private java.util.concurrent.@Nullable CompletableFuture<DshPluginCatalog.Catalog> inFlight;
+    /// 递增的拉取发起票据号：只有更晚发起的拉取结果才允许覆盖缓存（防止慢的旧请求后完成覆盖新结果）。
+    private long fetchTicketSeq;
 
     @Override
     protected void doGet(HttpServletRequest request, HttpServletResponse response) throws IOException {
@@ -119,14 +122,66 @@ public final class PluginsApiServlet extends HttpServlet {
             java.util.Map<String, String> core =
                     org.jackhuang.hmcl.dsh.DshPluginRequirements.coreVersions(instance);
             // A page draws tens of cards, not thousands; the cap keeps a caller from
-            // turning this into a registry crawler.
+            // turning this into a registry crawler. 冷缓存时每个 packument 都是一次
+            // 网络请求：并发 6 路查询，整批设置 12s 时间预算（未返回的按 unknown 回填，
+            // 不让个别慢包把整页卡死）。
+            java.util.List<String> batch = new java.util.ArrayList<>();
             int remaining = 40;
             for (String raw : specs.split(",")) {
                 String spec = raw.trim();
-                if (spec.isEmpty() || remaining-- <= 0) {
-                    continue;
+                if (spec.isEmpty() || remaining-- <= 0) continue;
+                batch.add(spec);
+            }
+            if (!batch.isEmpty()) {
+                java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(
+                        Math.min(6, batch.size()), r -> {
+                            Thread t = new Thread(r, "plugin-fits-check");
+                            t.setDaemon(true);
+                            return t;
+                        });
+                try {
+                    java.util.concurrent.CompletionService<java.util.Map.Entry<String, JsonObject>> cs =
+                            new java.util.concurrent.ExecutorCompletionService<>(pool);
+                    int expected = 0;
+                    for (String spec : batch) {
+                        cs.submit(() -> {
+                            try {
+                                return java.util.Map.entry(spec, fitOf(spec, instance, core));
+                            } catch (RuntimeException e) {
+                                JsonObject unknown = new JsonObject();
+                                unknown.addProperty("fit", "unknown");
+                                return java.util.Map.entry(spec, unknown);
+                            }
+                        });
+                        expected++;
+                    }
+                    long deadline = System.currentTimeMillis() + 12_000L;
+                    java.util.Map<String, JsonObject> collected = new java.util.HashMap<>();
+                    for (int i = 0; i < expected; i++) {
+                        long left = deadline - System.currentTimeMillis();
+                        java.util.concurrent.Future<java.util.Map.Entry<String, JsonObject>> f =
+                                left > 0 ? cs.poll(left, java.util.concurrent.TimeUnit.MILLISECONDS) : null;
+                        if (f == null) break;
+                        try {
+                            var entry = f.get();
+                            collected.put(entry.getKey(), entry.getValue());
+                        } catch (java.util.concurrent.ExecutionException ignored) {
+                        }
+                    }
+                    pool.shutdownNow();
+                    for (String spec : batch) {
+                        JsonObject entry = collected.get(spec);
+                        if (entry == null) {
+                            entry = new JsonObject();
+                            entry.addProperty("fit", "unknown");
+                            entry.addProperty("reason", "registry 查询超时，稍后重试");
+                        }
+                        result.add(spec, entry);
+                    }
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    pool.shutdownNow();
                 }
-                result.add(spec, fitOf(spec, instance, core));
             }
         }
         JsonObject body = new JsonObject();
@@ -182,28 +237,34 @@ public final class PluginsApiServlet extends HttpServlet {
         boolean refresh = "1".equals(request.getParameter("refresh"))
                 || "true".equals(request.getParameter("refresh"));
         try {
+            // 所有网络 fetch 都在 cacheLock 外面执行：读取缓存的标签页不会被 20-40s 的
+            // 强制刷新卡住（缓存 JSON/gzip 只在 publish 的极短临界区内原子替换）。
+            boolean hasCache;
             synchronized (cacheLock) {
-                long now = System.currentTimeMillis();
-                boolean fresh = cachedJson != null && now - cachedAtMillis < CACHE_TTL_MILLIS;
-                if (refresh) {
-                    remember(DshPluginCatalog.fetch(), now);
-                } else if (!fresh) {
-                    if (cachedJson == null) {
-                        // After a restart the kept copy is already on disk and answers in a
-                        // second or two. Draw it at once and refresh behind the page: the
-                        // document is tens of megabytes and takes tens of seconds to arrive,
-                        // which is what makes the market look broken on every expiry.
-                        DshPluginCatalog.Catalog kept = DshPluginCatalog.readCachedCopy();
-                        if (kept != null) {
-                            remember(kept, now);
-                        }
+                hasCache = cachedJson != null;
+            }
+            if (refresh) {
+                awaitFetch(startSharedFetch());
+            } else if (!hasCache) {
+                // 冷启动（无内存缓存）：先看磁盘保留副本，有就立刻返回并后台刷新；
+                // 磁盘也没有才在锁外同步拉一次。
+                DshPluginCatalog.Catalog kept = DshPluginCatalog.readCachedCopy();
+                if (kept != null) {
+                    CatalogDoc keptDoc = buildDoc(kept, System.currentTimeMillis());
+                    synchronized (cacheLock) {
+                        if (cachedJson == null) applyDoc(keptDoc);
                     }
-                    if (cachedJson != null) {
-                        refreshInBackground();
-                    } else {
-                        remember(DshPluginCatalog.fetch(), now);
-                    }
+                    startSharedFetch(); // 后台静默刷新，不阻塞请求
+                } else {
+                    awaitFetch(startSharedFetch());
                 }
+            } else {
+                boolean fresh;
+                synchronized (cacheLock) {
+                    fresh = cachedAtMillis > 0
+                            && System.currentTimeMillis() - cachedAtMillis < CACHE_TTL_MILLIS;
+                }
+                if (!fresh) startSharedFetch(); // 过期但有旧缓存：后台刷新，先秒回旧数据
             }
         } catch (DshException e) {
             Json.error(response, HttpServletResponse.SC_BAD_GATEWAY, e.getMessage());
@@ -212,8 +273,65 @@ public final class PluginsApiServlet extends HttpServlet {
         writeCatalog(request, response);
     }
 
-    /// Builds the response document once and keeps it, plain and gzipped.
-    private void remember(DshPluginCatalog.Catalog catalog, long now) {
+    private static void awaitFetch(java.util.concurrent.CompletableFuture<DshPluginCatalog.Catalog> future)
+            throws DshException {
+        try {
+            future.get(120, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (java.util.concurrent.TimeoutException e) {
+            throw new DshException("catalog refresh timed out");
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new DshException("catalog refresh interrupted");
+        } catch (java.util.concurrent.ExecutionException e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof DshException de) throw de;
+            throw new DshException(cause == null ? "catalog fetch failed" : String.valueOf(cause.getMessage()));
+        }
+    }
+
+    /// 单飞发起或复用一次在途 fetch。拉取、JSON/gzip 构建都在锁外进行；
+    /// 缓存写入放在任务体内部最后一步，保证 future.get() 返回时新缓存已生效，
+    /// 不存在回调尚未执行导致读到空缓存的时序窗口。
+    private java.util.concurrent.CompletableFuture<DshPluginCatalog.Catalog> startSharedFetch() {
+        synchronized (cacheLock) {
+            if (inFlight != null && !inFlight.isDone()) {
+                return inFlight;
+            }
+            final long ticket = ++fetchTicketSeq;
+            java.util.concurrent.CompletableFuture<DshPluginCatalog.Catalog> future =
+                    new java.util.concurrent.CompletableFuture<>();
+            inFlight = future;
+            Thread worker = new Thread(() -> {
+                try {
+                    DshPluginCatalog.Catalog fresh = DshPluginCatalog.fetch();
+                    CatalogDoc doc = buildDoc(fresh, System.currentTimeMillis());
+                    synchronized (cacheLock) {
+                        if (lastAppliedTicket < ticket) {
+                            applyDoc(doc);
+                            lastAppliedTicket = ticket;
+                        }
+                        inFlight = null;
+                    }
+                    future.complete(fresh);
+                } catch (Throwable err) {
+                    synchronized (cacheLock) {
+                        inFlight = null;
+                    }
+                    future.completeExceptionally(err);
+                }
+            }, "plugin-catalog-refresh");
+            worker.setDaemon(true);
+            worker.start();
+            return future;
+        }
+    }
+
+    private long lastAppliedTicket;
+
+    private record CatalogDoc(String json, byte[] gzip, long at) {}
+
+    /// 在 cacheLock 外构建序列化 JSON 和 gzip（纯 CPU，不持锁）。
+    private static CatalogDoc buildDoc(DshPluginCatalog.Catalog catalog, long now) {
         JsonArray plugins = new JsonArray();
         for (DshPluginCatalog.Plugin plugin : catalog.plugins()) {
             JsonObject entry = new JsonObject();
@@ -240,34 +358,15 @@ public final class PluginsApiServlet extends HttpServlet {
         JsonObject body = new JsonObject();
         body.addProperty("updated", catalog.updated());
         body.add("plugins", plugins);
-        cachedJson = Json.toJsonPreservingNulls(body);
-        cachedGzip = gzip(cachedJson);
-        cachedAtMillis = now;
+        String json = Json.toJsonPreservingNulls(body);
+        return new CatalogDoc(json, gzip(json), now);
     }
 
-    /// One fetch at a time, off the request thread.
-    private void refreshInBackground() {
-        if (refreshing) {
-            return;
-        }
-        refreshing = true;
-        Thread worker = new Thread(() -> {
-            try {
-                DshPluginCatalog.Catalog fresh = DshPluginCatalog.fetch();
-                synchronized (cacheLock) {
-                    remember(fresh, System.currentTimeMillis());
-                }
-            } catch (DshException | RuntimeException e) {
-                org.jackhuang.hmcl.util.logging.Logger.LOG.info(
-                        "Could not refresh the plugin catalogue: " + e.getMessage());
-            } finally {
-                synchronized (cacheLock) {
-                    refreshing = false;
-                }
-            }
-        }, "plugin-catalog-refresh");
-        worker.setDaemon(true);
-        worker.start();
+    /// 临界区内只做三个引用赋值，纳秒级完成（调用方持有 cacheLock）。
+    private void applyDoc(CatalogDoc doc) {
+        cachedJson = doc.json();
+        cachedGzip = doc.gzip();
+        cachedAtMillis = doc.at();
     }
 
     private void writeCatalog(HttpServletRequest request, HttpServletResponse response) throws IOException {

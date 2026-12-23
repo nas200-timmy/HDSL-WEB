@@ -97,13 +97,16 @@ public final class BackgroundTasks {
         task.process = pb.start();
         tasks.put(id, task);
         Thread reader = new Thread(() -> {
-            try (InputStream in = task.process.getInputStream()) {
-                byte[] buf = new byte[4096];
+            // 按字符流解码（InputStreamReader 内部保留跨块的半个多字节字符，
+            // 直到后续字节补齐后再解码），避免中文/emoji 跨 4096 字节块变成乱码。
+            try (java.io.Reader charsIn = new java.io.InputStreamReader(
+                    task.process.getInputStream(), StandardCharsets.UTF_8)) {
+                char[] cbuf = new char[4096];
                 int n;
-                while ((n = in.read(buf)) >= 0) {
+                while ((n = charsIn.read(cbuf)) >= 0) {
                     synchronized (task.output) {
                         if (task.output.length() < 240_000) {
-                            task.output.append(new String(buf, 0, n, StandardCharsets.UTF_8));
+                            task.output.append(cbuf, 0, n);
                         }
                     }
                 }

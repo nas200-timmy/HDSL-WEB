@@ -107,8 +107,80 @@ public final class AgentAccess {
         if (cfg != null && cfg.trim().matches("\\d+")) {
             out.add(Integer.parseInt(cfg.trim()));
         }
-        out.add(agentUid());
+        int uid = agentUid();
+        out.add(uid);
+        // 与 Privileges.agentGroups() 对齐：进程内权限模拟必须知道真实降权进程的补充组
+        // （例如 hdsl 用户在 /etc/group 里还属于 gid 105 的 hdsl-render 组），否则只靠
+        // 补充组可访问的目录/文件会被进程内工具误判为不可访问（保守误拒）。
+        String groupText = readQuietly(Path.of("/etc/group"));
+        String passwdText = readQuietly(Path.of("/etc/passwd"));
+        String procStatus = readQuietly(Path.of("/proc/self/status"));
+        String userName = userNameForUid(passwdText, uid);
+        if (userName == null) userName = "hdsl";
+        out.addAll(supplementaryGids(groupText, userName, uid, procStatus));
         return Set.copyOf(out);
+    }
+
+    static java.util.List<Integer> supplementaryGids(String groupFile, String userName,
+                                                     int primaryGid, String procStatus) {
+        // 与 Privileges.supplementaryGids 同一条规则（rescue 模块不依赖面板类，按纯函数复制）：
+        // groupFile 存在时以 groupFile 的成员关系为准；groupFile 缺失时才用进程 Groups 兜底。
+        java.util.TreeSet<Integer> gids = new java.util.TreeSet<>();
+        java.util.Set<Integer> known = new java.util.HashSet<>();
+        if (groupFile != null) {
+            for (String line : groupFile.split("\\R")) {
+                if (line.isBlank() || line.startsWith("#")) continue;
+                String[] fields = line.split(":", -1);
+                if (fields.length < 4) continue;
+                int gid;
+                try { gid = Integer.parseInt(fields[2].trim()); } catch (NumberFormatException e) { continue; }
+                if (gid <= 0) continue;
+                known.add(gid);
+                if (userName != null) {
+                    for (String member : fields[3].split(",")) {
+                        if (member.trim().equals(userName)) { gids.add(gid); break; }
+                    }
+                }
+            }
+        }
+        boolean groupFileMissing = groupFile == null || groupFile.isBlank();
+        if (procStatus != null) {
+            for (String line : procStatus.split("\\R")) {
+                if (!line.startsWith("Groups:")) continue;
+                for (String value : line.substring(7).trim().split("\\s+")) {
+                    try {
+                        int gid = Integer.parseInt(value);
+                        if (gid > 0 && gid != primaryGid && (groupFileMissing || known.contains(gid))) {
+                            gids.add(gid);
+                        }
+                    } catch (NumberFormatException ignored) { }
+                }
+            }
+        }
+        gids.remove(primaryGid);
+        gids.remove(0);
+        return java.util.List.copyOf(gids);
+    }
+
+    private static @org.jetbrains.annotations.Nullable String userNameForUid(String passwd, int uid) {
+        if (passwd == null) return null;
+        for (String line : passwd.split("\\R")) {
+            String[] parts = line.split(":", -1);
+            if (parts.length >= 3) {
+                try {
+                    if (Integer.parseInt(parts[2].trim()) == uid) return parts[0];
+                } catch (NumberFormatException ignored) { }
+            }
+        }
+        return null;
+    }
+
+    private static String readQuietly(Path path) {
+        try {
+            return Files.isReadable(path) ? Files.readString(path, StandardCharsets.UTF_8) : null;
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     /// Effective group ids of this JVM process (cached: process groups do not

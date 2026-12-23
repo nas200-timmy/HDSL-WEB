@@ -126,6 +126,8 @@ public final class PiNativeManager implements AutoCloseable {
         volatile PiRpcProcess process;
         volatile PiHostProcess host;
         volatile long lastActivity = System.currentTimeMillis();
+        /** 正在进行的 agent 回合（agent_start → agent_end/agent_settled）。进行中的 turn 不做空闲回收。 */
+        volatile boolean turnActive;
     }
 
     private final Path dataDir;
@@ -510,6 +512,12 @@ public final class PiNativeManager implements AutoCloseable {
             }
         }
         PiRpcProcess process = ensure(instanceId);
+        Managed state = managed(instanceId);
+        if (Set.of("prompt", "steer", "follow_up").contains(type)) {
+            state.turnActive = true;
+        } else if ("abort".equals(type)) {
+            state.turnActive = false;
+        }
         try {
             JsonObject response = process.command(request, timeoutOf(type));
             if (response != null && !"extension_ui_response".equals(type)) {
@@ -709,6 +717,14 @@ public final class PiNativeManager implements AutoCloseable {
                 // page that is now watching the new process.
                 started.subscribe(line -> {
                     if (owner.process == started) {
+                        // 维护回合活跃标志：浏览器断开但 agent 在跑长编译/长轮询（半小时不打字）
+                        // 时也不能被当作空闲进程停掉。
+                        if (line.contains("\"type\":\"agent_start\"")) {
+                            owner.turnActive = true;
+                        } else if (line.contains("\"type\":\"agent_end\"")
+                                || line.contains("\"type\":\"agent_settled\"")) {
+                            owner.turnActive = false;
+                        }
                         broadcast(owner, line);
                     }
                 });
@@ -880,7 +896,7 @@ public final class PiNativeManager implements AutoCloseable {
                 continue;
             }
             long last = Math.max(state.lastActivity, host != null ? host.lastActivity() : 0L);
-            if (state.clients.isEmpty() && now - last > IDLE_MILLIS) {
+            if (state.clients.isEmpty() && !state.turnActive && now - last > IDLE_MILLIS) {
                 LOG.info("Stopping the idle native Pi agent for " + entry.getKey());
                 stop(entry.getKey());
             }

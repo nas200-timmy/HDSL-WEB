@@ -91,4 +91,23 @@ class BackgroundTasksTest {
         assertEquals("task-42", tasks.startAgent(
                 "新任务", "sub-new", "coder", null, false, () -> { }).id);
     }
+
+    @Test
+    void multiByteCharactersAcrossBufferBoundariesAreNotGarbled(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue(java.nio.file.Files.isExecutable(java.nio.file.Path.of("/usr/bin/python3"))
+                || java.nio.file.Files.isExecutable(java.nio.file.Path.of("/usr/local/bin/python3")), "python3 needed");
+        BackgroundTasks tasks = new BackgroundTasks();
+        java.nio.file.Path py = dir.resolve("emit.py");
+        java.nio.file.Files.writeString(py,
+                "import sys\nsys.stdout.buffer.write(b'a'*4093 + '中'.encode('utf-8') + '尾'.encode('utf-8'))\nsys.stdout.buffer.flush()\n");
+        BackgroundTasks.Task task = tasks.start("python3 " + py.toString(), dir, 15);
+        long deadline = System.currentTimeMillis() + 10_000L;
+        while ("running".equals(task.status) && System.currentTimeMillis() < deadline) {
+            Thread.sleep(50L);
+        }
+        String out = task.output.toString();
+        assertFalse(out.contains("\uFFFD"), "output must not contain replacement chars: tail=" +
+                out.substring(Math.max(0, out.length() - 30)));
+        assertTrue(out.contains("中尾"), "expected exact tail characters, got tail: " + out.substring(out.length() - 10));
+    }
 }

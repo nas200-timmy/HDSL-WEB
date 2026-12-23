@@ -147,7 +147,11 @@ public final class PnpmProvisioner {
             if (probed != null) return probed;
             if (attempt < 3) {
                 try {
-                    Thread.sleep(150L * attempt);
+                    // 若在 ensure() 的 synchronized (LOCK) 内被调用，wait 会在睡眠期间释放
+                    // 监视器锁让其他安装/探测线程进入，醒来后再自动重新获取锁。
+                    synchronized (LOCK) {
+                        LOCK.wait(150L * attempt);
+                    }
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                     throw new DshException("pnpm version probe was interrupted", e);

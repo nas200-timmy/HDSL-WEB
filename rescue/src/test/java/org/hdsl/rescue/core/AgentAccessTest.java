@@ -1,6 +1,23 @@
 /*
  * HDSL Rescue
  * Copyright (C) 2026  HDSL-web contributors
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+/*
+ * HDSL Rescue
+ * Copyright (C) 2026  HDSL-web contributors
  */
 package org.hdsl.rescue.core;
 
@@ -63,5 +80,17 @@ class AgentAccessTest {
         Files.setPosixFilePermissions(locked, PosixFilePermissions.fromString("---------"));
         assertFalse(AgentAccess.canRead(locked));
         assertFalse(AgentAccess.canWrite(locked));
+    }
+
+    @org.junit.jupiter.api.Test
+    void simulatedAgentGroupsIncludeEtcGroupMemberships() {
+        String group = "root:x:0:\nhdsl:x:1000:\nhdsl-render:x:105:hdsl,other\nunrelated:x:106:root\n";
+        java.util.List<Integer> gids = AgentAccess.supplementaryGids(group, "hdsl", 1000,
+                "Groups:\t1000 0 105\n");
+        org.junit.jupiter.api.Assertions.assertEquals(java.util.List.of(105), gids);
+        // 没有 /etc/group 时回退用进程 Groups（去主组与 root 组）
+        java.util.List<Integer> fallback = AgentAccess.supplementaryGids(null, "hdsl", 1000,
+                "Groups:\t0 1000 105\n");
+        org.junit.jupiter.api.Assertions.assertEquals(java.util.List.of(105), fallback);
     }
 }
