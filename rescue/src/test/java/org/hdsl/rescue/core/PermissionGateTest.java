@@ -15,6 +15,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -580,5 +581,31 @@ class PermissionGateTest {
                     "Windows backslash path must be blocked: " + p);
         }
         assertNull(org.hdsl.rescue.core.PermissionGate.secretMarker("C:\\Users\\dev\\src\\main.java"));
+    }
+
+    @Test
+    void runtimeManageReadsAreFreeAndMutationsFollowScopeAndMode() {
+        Tool tool = stub("panel_runtime_manage", true);
+        JsonObject list = args("action", "list");
+        JsonObject del = args("action", "uninstall", "version", "22.0.0", "declaration", "cleanup");
+
+        // 查询动作在所有模式、无 scope 下直接放行
+        for (PermissionMode m : PermissionMode.values()) {
+            PermissionGate gate = new PermissionGate(m, Set.of(), null, 1L, workspace, false);
+            assertEquals(Decision.ALLOW, gate.decide(tool, list));
+            // 无 root:system scope 时变更一律拒绝
+            assertEquals(Decision.DENY, gate.decide(tool, del));
+        }
+
+        PermissionGate yolo = new PermissionGate(PermissionMode.YOLO, Set.of("root:system"), null, 1L, workspace, false);
+        assertEquals(Decision.ALLOW, yolo.decide(tool, del));
+
+        for (PermissionMode m : List.of(PermissionMode.ASK, PermissionMode.AUTO_EDIT)) {
+            PermissionGate askGate = new PermissionGate(m, Set.of("root:system"), null, 1L, workspace, false);
+            assertEquals(Decision.ASK, askGate.decide(tool, del), "uninstall must ask in " + m);
+            assertEquals(Decision.ASK, askGate.decide(tool, args("action", "install", "version", "24.24.0")), "install must ask in " + m);
+            assertFalse(RuntimePolicy.sessionApprovalAllowed(del), "uninstall cannot be session-approved");
+            assertTrue(RuntimePolicy.sessionApprovalAllowed(args("action", "install", "version", "24.24.0")));
+        }
     }
 }

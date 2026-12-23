@@ -882,7 +882,9 @@ public final class AgentLoop {
         // high-risk programs (python3 -c, bash, ssh …): one approval would hand
         // the session arbitrary code execution. An older surface may still send
         // SESSION; it is downgraded to a single-call answer below.
-        boolean sessionApprovable = ShellPolicy.sessionApprovalAllowed(tool.name(), args);
+        boolean sessionApprovable = ShellPolicy.sessionApprovalAllowed(tool.name(), args)
+                && (!RuntimePolicy.TOOL_NAME.equals(tool.name())
+                        || RuntimePolicy.sessionApprovalAllowed(args));
         // The allowed-key set can be shared with parallel sub-agents (and a
         // caller-provided plain HashSet in tests), so guard the read and the
         // add. Decide once and reuse: another worker may add the key while
@@ -894,7 +896,7 @@ public final class AgentLoop {
         if (decision == Decision.ASK && !preApproved) {
             Approval approval = new Approval(
                     "ap-" + UUID.randomUUID().toString().replace("-", "").substring(0, 10),
-                    call, previewOf(call), riskOf(tool), scopeOf(tool), sessionApprovable);
+                    call, previewOf(tool, call), riskOf(tool), scopeOf(tool), sessionApprovable);
             java.util.concurrent.CompletableFuture<ApprovalBroker.Answer> future =
                     approvals.await(approval.approvalId(), approval);
             events.approvalRequested(approval);
@@ -1230,8 +1232,19 @@ public final class AgentLoop {
         return out.toString();
     }
 
-    private static String previewOf(ToolCall call) {
+    private static String previewOf(Tool tool, ToolCall call) {
         String args = call.argumentsJson() == null ? "{}" : call.argumentsJson();
+        if (RuntimePolicy.TOOL_NAME.equals(call.name())) {
+            try {
+                JsonObject parsed = JsonParser.parseString(args).getAsJsonObject();
+                String friendly = tool.approvalPreview(parsed);
+                if (friendly != null && !friendly.isBlank()) {
+                    return friendly;
+                }
+            } catch (RuntimeException ignored) {
+                // Fall back to the default preview below.
+            }
+        }
         if ("pkg".equals(call.name()) || "root_file".equals(call.name())) {
             try {
                 JsonObject parsed = JsonParser.parseString(args).getAsJsonObject();
@@ -1257,7 +1270,7 @@ public final class AgentLoop {
         return switch (tool.name()) {
             case "Write", "Edit" -> "edit";
             case "panel_instance_action", "panel_mc_action", "panel_transcode_action", "build_panel",
-                 "pkg", "root_file" -> "danger";
+                 "pkg", "root_file", "panel_runtime_manage" -> "danger";
             case "Bash", "TaskStop" -> "exec";
             default -> "exec";
         };

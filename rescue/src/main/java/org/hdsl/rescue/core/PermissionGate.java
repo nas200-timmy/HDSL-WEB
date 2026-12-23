@@ -215,6 +215,14 @@ public final class PermissionGate {
         if (!isMutatingCall(tool, args)) {
             return Decision.ALLOW;
         }
+        // 3b. Managed runtimes (install/uninstall/cleanup): in YOLO (完全自动)
+        //     they run, and the model must state what it is doing; in any other
+        //     mode they wait on an explicit approval card (never covered by
+        //     the git-worktree Write/Edit exemption).
+        if (RuntimePolicy.TOOL_NAME.equals(tool.name()) && isMutatingCall(tool, args)) {
+            return RuntimePolicy.mustAsk(args, mode) ? Decision.ASK : Decision.ALLOW;
+        }
+
         return switch (mode) {
             case ASK -> gitWorkTreeWriteApproved(tool, args) ? Decision.ALLOW : Decision.ASK;
             // "Ask when needed", matching kimi code's Ask When Needed: ordinary
@@ -245,6 +253,9 @@ public final class PermissionGate {
         // when the files are caches: the user still sees the listing first.
         if ("panel_disk_cleanup".equals(name)) {
             return isMutatingCall(tool, args);
+        }
+        if (RuntimePolicy.TOOL_NAME.equals(name)) {
+            return RuntimePolicy.mustAsk(args, PermissionMode.AUTO_EDIT);
         }
         return false;
     }
@@ -353,6 +364,9 @@ public final class PermissionGate {
         if ("panel_instance_action".equals(tool.name())) {
             String action = stringArg(args, "action");
             return action == null || !"status".equalsIgnoreCase(action.trim());
+        }
+        if (RuntimePolicy.TOOL_NAME.equals(tool.name())) {
+            return RuntimePolicy.isMutating(args);
         }
         // A dry run only reads the disk; only a real deletion is a mutation.
         if ("panel_disk_cleanup".equals(tool.name())) {
@@ -750,6 +764,7 @@ public final class PermissionGate {
             case "build_panel" -> "instances:manage";
             case "panel_mc_action" -> "mc:admin";
             case "panel_transcode_action" -> "transcode";
+            case RuntimePolicy.TOOL_NAME -> RuntimePolicy.requiredScope(args);
             case "pkg", "root_file" -> RootPolicy.isMutating(tool.name(), args)
                     ? RootPolicy.ROOT_SCOPE : null;
             default -> null;
