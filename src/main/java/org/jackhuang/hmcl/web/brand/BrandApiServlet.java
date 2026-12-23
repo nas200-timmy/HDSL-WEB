@@ -1313,7 +1313,7 @@ public final class BrandApiServlet extends HttpServlet {
             return;
         }
         if (brand == Brand.OPENCODE && OpenCodeSource.isV2(instance.version())
-                && !OpenCodeSource.isSource(instance.version())) {
+                && !OpenCodeSource.hasBasePathSupport(instance.version())) {
             Json.error(response, HttpServletResponse.SC_CONFLICT,
                     "unsupported_version: OpenCode " + instance.version()
                             + " has no base-path support; install 2.4.0 or newer");

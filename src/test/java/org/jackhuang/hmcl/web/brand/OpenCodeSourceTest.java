@@ -141,6 +141,25 @@ class OpenCodeSourceTest {
                 OpenCodeSource.installArgs(true));
     }
 
+    @Test
+    void sourceBuildIsOnlyFor24And25While26UsesBundledWeb() {
+        org.junit.jupiter.api.Assertions.assertFalse(OpenCodeSource.isSource("1.0.0"));
+        org.junit.jupiter.api.Assertions.assertFalse(OpenCodeSource.isSource("2.3.9"));
+        org.junit.jupiter.api.Assertions.assertTrue(OpenCodeSource.isSource("2.4.0"));
+        org.junit.jupiter.api.Assertions.assertTrue(OpenCodeSource.isSource("2.5.1"));
+        org.junit.jupiter.api.Assertions.assertFalse(OpenCodeSource.isSource("2.6.0"));
+        org.junit.jupiter.api.Assertions.assertFalse(OpenCodeSource.isSource("2.6.6"));
+
+        org.junit.jupiter.api.Assertions.assertFalse(OpenCodeSource.hasBasePathSupport("2.3.9"));
+        org.junit.jupiter.api.Assertions.assertTrue(OpenCodeSource.hasBasePathSupport("2.4.0"));
+        org.junit.jupiter.api.Assertions.assertTrue(OpenCodeSource.hasBasePathSupport("2.6.6"));
+
+        org.junit.jupiter.api.Assertions.assertFalse(OpenCodeSource.bundledWeb("2.5.1"));
+        org.junit.jupiter.api.Assertions.assertTrue(OpenCodeSource.bundledWeb("2.6.0"));
+        org.junit.jupiter.api.Assertions.assertTrue(OpenCodeSource.bundledWeb("2.6.6"));
+        org.junit.jupiter.api.Assertions.assertTrue(OpenCodeSource.bundledWeb("3.0.0"));
+    }
+
     /// A self-signed server certificate for `127.0.0.1`.
     private static SSLContext selfSignedContext() throws Exception {
         KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");

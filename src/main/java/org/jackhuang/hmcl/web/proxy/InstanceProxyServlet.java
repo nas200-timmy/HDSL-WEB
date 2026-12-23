@@ -253,14 +253,15 @@ public final class InstanceProxyServlet extends HttpServlet {
             return;
         }
 
-        // OpenCode 2.x serves an SPA built for a base the panel substitutes at
-        // request time. Everything outside /api and /auth comes from disk; the
-        // API and its WebSocket are proxied (with Basic auth) as before.
+        // OpenCode 2.4–2.5 serves a source-built SPA from disk (only /api and
+        // /auth are proxied). OpenCode 2.6+ embeds Rune Web inside `serve` itself
+        // and resolves both relative assets and `/api` against the page mount.
         boolean openCodeSource = org.jackhuang.hmcl.web.brand.BrandPaths.isOpenCodeSource(instanceId);
         if (openCodeSource && !isApiPath(restPath)) {
             serveSourceUi(instanceId, restPath, response);
             return;
         }
+        boolean openCodeBundled = org.jackhuang.hmcl.web.brand.BrandPaths.isOpenCodeBundledWeb(instanceId);
 
         DshInstance instance = DshInstanceManager.find(instanceId);
         int port;
@@ -335,7 +336,7 @@ public final class InstanceProxyServlet extends HttpServlet {
             // 不换掉每个写请求都是 403。
             builder.setHeader("Origin", "http://127.0.0.1:" + target.getPort());
         }
-        if (openCodeSource) {
+        if (openCodeSource || openCodeBundled) {
             builder.setHeader("Authorization", "Basic " + java.util.Base64.getEncoder().encodeToString(
                     ("opencode:" + org.jackhuang.hmcl.web.brand.OpenCodeSource.password(instanceId))
                             .getBytes(java.nio.charset.StandardCharsets.UTF_8)));
@@ -407,7 +408,8 @@ public final class InstanceProxyServlet extends HttpServlet {
         // `X-Forwarded-Prefix` output a second time (`/i/<id>/i/<id>/assets/…`
         // for fonts, measured 2026-11). Its bundle gets one targeted edit
         // instead — the build-time assets base — see [patchPrefixScript].
-        boolean brandClient = brand != null && !octopClient && !prefixClient && !brand.relativeClient();
+        boolean brandClient = brand != null && !octopClient && !prefixClient && !brand.relativeClient()
+                && !openCodeBundled;
         // ZCode 与 Kimi Code 同源（共享「原生认识 /i/<id>/ 挂载」的客户端代码），
         // 它的 bundle 同样需要运行时补丁（见 patchBrandScript 的挂载检测放宽）。
         boolean zcodeClient = org.jackhuang.hmcl.web.zcode.ZcodeRuntime.known(instanceId);

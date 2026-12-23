@@ -200,7 +200,7 @@ public final class BrandAccounts {
                         ? vendorBase(account) : account.baseUrl().trim();
                 env.put("OPENCODE_CONFIG_CONTENT",
                         openCodeConfig(account, model, endpoint, catalog,
-                                version != null && OpenCodeSource.isSource(version)));
+                                version != null && OpenCodeSource.isV2(version)));
             }
             case CLAUDE_WEB -> {
                 env.put("ANTHROPIC_AUTH_TOKEN", account.apiKey());

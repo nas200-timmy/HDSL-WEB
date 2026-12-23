@@ -100,17 +100,23 @@ public final class OpenCodeSource {
         }
     }
 
-    /// Whether a version can be served under a path prefix.
+    /// Whether this version needs the panel's source-built Vite SPA from
+    /// `packages/app`.
     ///
-    /// The app only learned to build under a base path in **2.4.0**
-    /// (`packages/app/src/runtime/platform/base-path.ts`). 2.0–2.3 read the
-    /// browser path directly, so a mount makes their router throw
-    /// `Unrecognised route!`. The panel refuses to install those rather than
-    /// fall back to rewriting.
+    /// The app learned to build under a base path in **2.4.0**, and **2.6.0**
+    /// replaced the Vite SPA (`packages/app`) with Rune Web, which upstream ships
+    /// **embedded inside the `@opencode/cli` binary itself** and serves from
+    /// `opencode serve` directly. So only 2.4.x–2.5.x builds from source.
     ///
     /// @param version the instance version
-    /// @return whether the major/minor is at least 2.4
+    /// @return whether this version's web UI must be built from source
     public static boolean isSource(String version) {
+        return hasBasePathSupport(version) && !bundledWeb(version);
+    }
+
+    /// Whether a version is at least 2.4.0, the first OpenCode line usable behind
+    /// the panel's `/i/<id>/` mount.
+    public static boolean hasBasePathSupport(String version) {
         if (!isV2(version)) {
             return false;
         }
@@ -119,6 +125,22 @@ public final class OpenCodeSource {
             int major = Integer.parseInt(parts[0]);
             int minor = parts.length > 1 ? Integer.parseInt(parts[1]) : 0;
             return major > 2 || (major == 2 && minor >= 4);
+        } catch (NumberFormatException e) {
+            return false;
+        }
+    }
+
+    /// Whether this version's Web UI is bundled in `@opencode/cli` itself (Rune
+    /// Web, 2.6.0+), so the proxy talks to `serve` for both assets and API.
+    public static boolean bundledWeb(String version) {
+        if (!isV2(version)) {
+            return false;
+        }
+        String[] parts = version.trim().split("\\.");
+        try {
+            int major = Integer.parseInt(parts[0]);
+            int minor = parts.length > 1 ? Integer.parseInt(parts[1]) : 0;
+            return major > 2 || (major == 2 && minor >= 6);
         } catch (NumberFormatException e) {
             return false;
         }
@@ -182,7 +204,8 @@ public final class OpenCodeSource {
             FileUtils.deleteQuietly(work);
             Files.createDirectories(work);
             stage.accept("下载 OpenCode " + version + " 源码");
-            download("https://codeload.github.com/anomalyco/opencode/tar.gz/refs/tags/v" + version, archive);
+            String archiveBase = BrandSources.archive().url().replaceAll("/$", "");
+            download(archiveBase + "/anomalyco/opencode/tar.gz/refs/tags/v" + version, archive);
 
             stage.accept("解包源码");
             Privileges.prepareAgentDirectory(work, Privileges.AGENT_SHARED_DIRECTORY);

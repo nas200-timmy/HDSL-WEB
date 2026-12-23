@@ -73,7 +73,8 @@ public final class BrandPaths {
         return new BrandInstanceManager(Brand.OPENCODE, root.resolve("instances")).find(instanceId);
     }
 
-    /// The built source UI of one instance, when it is an OpenCode 2.x instance.
+    /// The built source UI of one instance, for OpenCode 2.4–2.5 whose Vite SPA
+    /// is built from source. OpenCode 2.6+ serves its bundled Rune Web from `serve`.
     ///
     /// @param instanceId the instance id
     /// @return the `app-dist` directory, or `null`
@@ -86,12 +87,22 @@ public final class BrandPaths {
         return OpenCodeSource.dist(root, instance.version());
     }
 
-    /// Whether the instance runs the source-built OpenCode UI.
-    ///
-    /// @param instanceId the instance id
-    /// @return whether this is a 2.x OpenCode instance
+    /// Whether the instance serves the source-built OpenCode UI from panel disk.
     public static boolean isOpenCodeSource(String instanceId) {
         BrandInstance instance = openCode(instanceId);
         return instance != null && OpenCodeSource.isSource(instance.version());
+    }
+
+    /// Whether the instance is OpenCode 2.x (`serve` with Basic auth), covering
+    /// both source-built (2.4–2.5) and bundled Rune Web (2.6+).
+    public static boolean isOpenCodeV2(String instanceId) {
+        BrandInstance instance = openCode(instanceId);
+        return instance != null && OpenCodeSource.isV2(instance.version());
+    }
+
+    /// Whether the instance serves OpenCode 2.6+'s bundled Rune Web from `serve`.
+    public static boolean isOpenCodeBundledWeb(String instanceId) {
+        BrandInstance instance = openCode(instanceId);
+        return instance != null && OpenCodeSource.bundledWeb(instance.version());
     }
 }
