@@ -508,6 +508,28 @@ class PrivilegesTest {
     }
 
     @Test
+    void bundledSetprivGetsItsOwnLibDirectoryBeforeChildStarts() {
+        // bundled setpriv 旁边有 ../lib/libcap-ng.so.0：拼入 LD_LIBRARY_PATH 最前面
+        java.util.Set<Path> existing = java.util.Set.of();
+        java.util.function.Predicate<Path> fs = p -> existing.contains(p)
+                || p.getFileName().toString().equals("libcap-ng.so.0");
+        String bundled = "/data/toolchains/runtime-musl/musl-v1/bin/setpriv";
+        String expectedLib = Path.of("/data/toolchains/runtime-musl/musl-v1/lib").toString();
+        assertEquals(expectedLib, Privileges.setprivLibraryPath(bundled, null, fs));
+        // 已有的 LD_LIBRARY_PATH 保留在后，不覆盖也不重复追加
+        assertEquals(expectedLib + java.io.File.pathSeparator + "/usr/lib",
+                Privileges.setprivLibraryPath(bundled, "/usr/lib", fs));
+        assertEquals(expectedLib, Privileges.setprivLibraryPath(bundled, expectedLib, fs));
+        // 系统 setpriv 旁边没有 libcap-ng.so.0 时不改动环境
+        assertNull(Privileges.setprivLibraryPath("/usr/bin/setpriv", null,
+                p -> p.getFileName().toString().equals("libcap-ng.so.0") && p.startsWith("/other")));
+
+        var env = new java.util.HashMap<String, String>();
+        Privileges.prepareSetprivLibraryPath(env, bundled, fs);
+        assertEquals(expectedLib, env.get("LD_LIBRARY_PATH"));
+    }
+
+    @Test
     void droppedChildWithRootHomeGetsAgentXdgDirsStoreAndTmp(@TempDir Path dataDir) {
         int otherUid = 999_999;
         var env = new java.util.HashMap<String, String>();

@@ -182,6 +182,57 @@ public final class Privileges {
         Path dataDir = resolveDataDir(environment);
         prepareDroppedChildEnvironment(environment, DROP_CHILDREN, AGENT_UID,
                 dataDir, Path.of("/home/hdsl"), DROP_CHILDREN ? agentGroups() : List.of());
+        prepareSetprivLibraryPath(environment, setpriv(), Files::isRegularFile);
+    }
+
+    /// 给 bundled `setpriv` 本身准备好 `LD_LIBRARY_PATH`。
+    ///
+    /// BootstrapEnvironment 会给降权后的子进程补 `LD_LIBRARY_PATH`，但那是给 `setpriv`
+    /// 执行完并 exec 出来的 shell/node 用的；musl 的动态链接器在加载 `setpriv` 二进制
+    /// 自身的那一刻就要读 `libcap-ng.so.0`。当系统 `/usr/lib` 没有装 `libcap-ng`（例如
+    /// 容器层重建后 apk 包丢失），`setpriv` 会在进入子进程前直接 exit 127。这里把
+    /// bundled `setpriv` 同级的 `../lib`（含 `libcap-ng.so.0`）加到传给 builder 的
+    /// `LD_LIBRARY_PATH` 前面；只在本次实际使用的 `setpriv` 对应这个 bundle 时追加，
+    /// 系统自带 `setpriv` 不受影响。
+    static void prepareSetprivLibraryPath(java.util.Map<String, String> environment,
+                                          @Nullable String setprivExecutable,
+                                          java.util.function.Predicate<Path> exists) {
+        if (environment == null || setprivExecutable == null) {
+            return;
+        }
+        String value = setprivLibraryPath(setprivExecutable,
+                environment.get("LD_LIBRARY_PATH"), exists);
+        if (value != null) {
+            environment.put("LD_LIBRARY_PATH", value);
+        }
+    }
+
+    static @Nullable String setprivLibraryPath(String setprivExecutable,
+                                               @Nullable String existingLibraryPath,
+                                               java.util.function.Predicate<Path> exists) {
+        try {
+            Path bin = Path.of(setprivExecutable);
+            Path parent = bin.getParent();
+            if (parent == null) {
+                return null;
+            }
+            Path libDir = parent.resolve("../lib").normalize();
+            if (!exists.test(libDir.resolve("libcap-ng.so.0"))) {
+                return null;
+            }
+            String lib = libDir.toString();
+            if (existingLibraryPath == null || existingLibraryPath.isBlank()) {
+                return lib;
+            }
+            for (String entry : existingLibraryPath.split(java.io.File.pathSeparator)) {
+                if (lib.equals(entry)) {
+                    return existingLibraryPath;
+                }
+            }
+            return lib + java.io.File.pathSeparator + existingLibraryPath;
+        } catch (RuntimeException e) {
+            return null;
+        }
     }
 
     static void prepareDroppedChildEnvironment(java.util.Map<String, String> environment,
