@@ -337,7 +337,7 @@ HTTPS——明文下 `POST /api/developer/password` 与 `/api/developer/elevate`
 [security.md §2.10](security.md#210-证书acme-凭据与-sni)。启用 HTTPS 后例外自动失效。
 若不需要这个便利，也可以恢复无条件提权（移除该豁免）。
 
-可执行验收（用临时面板；`<jar>` 换成 `build/libs/hdsl-web-0.7.30.jar`）：
+可执行验收（用临时面板；`<jar>` 换成 `build/libs/hdsl-web-0.7.21.jar`）：
 
 ```bash
 # 明文 + 已设开发者密码 + developer_guard=all：
@@ -625,7 +625,7 @@ docker.io/library/node:22-bookworm-slim: … dial tcp 208.77.47.172:443: connect
 ./docker-install.sh                          # 菜单：国内（推荐/备选）/ 官方
 ./docker-install.sh --no-mirror              # 官方源：npmjs / nodejs.org / Docker Hub
 ./docker-install.sh --base-registry docker.1ms.run   # 只换底座仓库，npm/Node 照旧
-./docker-install.sh --pull 0.7.30            # 不构建，直接拉已发布的镜像
+./docker-install.sh --pull 0.7.21            # 不构建，直接拉已发布的镜像
 
 # 手工构建时对应三个 ARG
 docker build --build-arg HDSL_WEB_BASE=<仓库>/library/node:22-bookworm-slim \
@@ -1344,8 +1344,8 @@ systemd 单元也写了 `Environment=HDSL_DATA=...`，第 1 条永远优先。
 Push-Location web; npm ci; Pop-Location
 Push-Location brands/pi-web; npm ci; Pop-Location
 
-.\gradlew.bat jpackageImage -PreleaseVersion=0.7.30    # build/jpackage/out/HDSL/
-.\gradlew.bat jpackageInstaller -PreleaseVersion=0.7.30 # build/jpackage/installer/HDSL-0.7.30.exe
+.\gradlew.bat jpackageImage -PreleaseVersion=0.7.21    # build/jpackage/out/HDSL/
+.\gradlew.bat jpackageInstaller -PreleaseVersion=0.7.21 # build/jpackage/installer/HDSL-0.7.21.exe
 ```
 
 CI 再把 `HDSL/` 内嵌进 Go 启动器，产出单文件 `HDSL-web-<版本>-windows-<arch>.exe`。一键脚本

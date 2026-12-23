@@ -182,7 +182,7 @@ Linux / macOS：
 (cd brands/pi-web && npm ci)   # Pi Agent Host 依赖；Gradle 会调它出 out/host 打进 jar
 ./gradlew shadowJar
 # → build/libs/hdsl-web-0.1.0-dev.jar
-# 正式版本号：./gradlew shadowJar -PreleaseVersion=0.7.30
+# 正式版本号：./gradlew shadowJar -PreleaseVersion=0.7.21
 ```
 
 Windows（PowerShell）：
