@@ -5,7 +5,7 @@
  * 复用 AssistantTimeline / ShellStep / ToolApprovalDock / ModelPicker / AccountsManager，
  * 并保留应急 Agent 独有的工作区、权限模式、计划/待办、文件/改动/任务抽屉、终端与提权。
  */
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { withBase } from "../base";
 import {
   AddIcon,
@@ -27,7 +27,7 @@ import { RescueComposer, COMPOSER_SLASH_COMMANDS, type ComposerHandle } from "./
 import { AccountsManager } from "../components/AccountsManager";
 import { SnackbarHost } from "../components/Snackbar";
 import { api } from "../api";
-import { Markdown } from "../pages/chat/Markdown";
+import { Markdown, StreamingMarkdown } from "../pages/chat/Markdown";
 import { ContextMeter } from "../pages/chat/ContextMeter";
 import { ModelPicker, type ModelGroup } from "../pages/chat/ModelPicker";
 import { ThinkingPicker, thinkingLabel } from "../pages/chat/ThinkingPicker";
@@ -2177,6 +2177,211 @@ export function RescueWorkbench() {
     }
   }, [running]);
 
+  const registerMsgNode = useCallback((key: string, node: HTMLDivElement | null) => {
+    if (node) msgNodesRef.current.set(key, node);
+    else msgNodesRef.current.delete(key);
+  }, []);
+
+  const renderChatItem = (item: ChatItem): ReactNode => {
+
+                if (item.role === "user") {
+                  return (
+                    <div key={item.key} className="chat-msg user">
+                      {/* 与写作台一致：头部行（名字 + 头像）在气泡上方整行右对齐，
+                          气泡与操作行在 body 里靠右，用户消息因此自动贴右，助手消息贴左。 */}
+                      <div className="chat-msg-user-head">
+                        <span className="chat-msg-name">你</span>
+                        <span className="studio-avatar">你</span>
+                      </div>
+                      <div className="chat-msg-body">
+                        <div className="chat-bubble">
+                          {item.attachments && item.attachments.length > 0 ? (
+                            <div className="rescue-user-attachments">
+                              {item.attachments.map((a) => (
+                                <button
+                                  key={a.id}
+                                  type="button"
+                                  className="rw-msg-attachment"
+                                  title={`${a.name}（点击预览）`}
+                                  onClick={() => openAttachmentPreview(a)}
+                                >
+                                  {a.kind === "image" ? (
+                                    <img
+                                      src={rescueApi.attachmentUrl(a.id)}
+                                      alt={a.name}
+                                      className="rw-msg-attachment-thumb"
+                                    />
+                                  ) : (
+                                    <span className="rw-msg-attachment-kind">
+                                      {a.kind === "document" ? "DOC"
+                                        : a.kind === "audio" ? "AUD"
+                                          : a.kind === "video" ? "VID" : "TXT"}
+                                    </span>
+                                  )}
+                                  <span className="rw-msg-attachment-name">{a.name}</span>
+                                </button>
+                              ))}
+                            </div>
+                          ) : (
+                            item.images && item.images.length > 0 && (
+                              <div className="rescue-user-images">
+                                {item.images.map((src, i) => (
+                                  <img
+                                    key={i}
+                                    src={src}
+                                    alt={`图片 ${i + 1}`}
+                                    onClick={() => window.open(src, "_blank", "noopener")}
+                                  />
+                                ))}
+                              </div>
+                            )
+                          )}
+                          {item.text && <UserPromptText text={item.text} />}
+                        </div>
+                        <div className="chat-msg-actions studio-user-actions">
+                          <button
+                            type="button"
+                            className="chat-msg-action"
+                            title="复制"
+                            onClick={() => void navigator.clipboard?.writeText(item.text)}
+                          >
+                            <ContentCopyIcon size={13} /> 复制
+                          </button>
+                          {item.key === lastUserKey && !running && (
+                            <button
+                              type="button"
+                              className="chat-msg-action"
+                              title="撤回这条消息并把内容放回输入框"
+                              onClick={() => void undoLastPrompt()}
+                            >
+                              撤回
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                }
+                if (item.role === "assistant") {
+                  const live = !!item.live && running;
+                  return (
+                    <div key={item.key} className="chat-msg assistant">
+                      <div className="chat-msg-avatar studio-avatar-wrap">
+                        <span className="studio-avatar"><BoltIcon size={17} /></span>
+                      </div>
+                      <div className="chat-msg-body">
+                        <div className="chat-msg-name">应急 Agent</div>
+                        {item.entries.length > 0 ? (
+                          <AssistantTimeline
+                            entries={item.entries}
+                            citations={EMPTY_CITATIONS}
+                            sources={EMPTY_SOURCES}
+                            labelOf={labelOf}
+                            live={live}
+                            agents={agentCards}
+                            onOpenAgent={onOpenAgentByCall}
+                          />
+                        ) : (
+                          <div className="chat-bubble chat-thinking">
+                            <span className="chat-dot" />
+                            <span className="chat-dot" />
+                            <span className="chat-dot" />
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                }
+                return (
+                  <div key={item.key} className={`rw-notice-row is-${item.kind}`}>
+                    <InfoIcon size={14} />
+                    <span>{item.kind === "compaction" ? `上下文已压缩：${item.text}` : item.text}</span>
+                  </div>
+                );
+              
+  };
+
+  // Windowed message list: only mount items near the viewport once the conversation
+  // exceeds 40 messages; measured heights come from ResizeObserver so content never
+  // overlaps and estimated heights only apply to off-screen unmeasured items.
+  const [winRange, setWinRange] = useState({ start: 0, end: 999999, topPad: 0, bottomPad: 0 });
+  const msgHeightsRef = useRef<Map<string, number>>(new Map());
+  const msgNodesRef = useRef<Map<string, HTMLDivElement>>(new Map());
+  const [measureVersion, setMeasureVersion] = useState(0);
+  const winRafRef = useRef<number | null>(null);
+
+  const estimateItemHeight = useCallback((it: ChatItem) => {
+    if (it.role === "user") return Math.min(600, 80 + (it.text?.length ?? 0) * 0.35);
+    if (it.role === "assistant") {
+      let chars = 0;
+      for (const e of it.entries) chars += e.kind === "tool" ? 120 : (e.text?.length ?? 0);
+      return Math.min(2400, Math.max(140, Math.round(60 + chars * 0.28)));
+    }
+    return 100;
+  }, []);
+
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (!el || chatItems.length <= 40) return;
+    const updateWindow = () => {
+      if (winRafRef.current !== null) return;
+      winRafRef.current = window.requestAnimationFrame(() => {
+        winRafRef.current = null;
+        const scroller = scrollRef.current;
+        if (!scroller || chatItems.length <= 40) return;
+        const heights = chatItems.map((it) => msgHeightsRef.current.get(it.key) ?? estimateItemHeight(it));
+        const offsets: number[] = [];
+        let acc = 0;
+        for (const h of heights) { offsets.push(acc); acc += h + 8; }
+        const total = acc;
+        const viewTop = scroller.scrollTop;
+        const viewH = scroller.clientHeight || 800;
+        const nearBottom = viewTop + viewH >= total - 1200 || followRef.current;
+        const startPx = nearBottom ? Math.max(0, total - viewH - 1800) : Math.max(0, viewTop - 1500);
+        const endPx = nearBottom ? total : viewTop + viewH + 1500;
+        let start = 0;
+        while (start < heights.length - 1 && offsets[start + 1] < startPx) start++;
+        let end = start;
+        while (end < heights.length - 1 && offsets[end + 1] < endPx) end++;
+        end = Math.min(heights.length, end + 1);
+        setWinRange({ start, end, topPad: offsets[start] ?? 0, bottomPad: Math.max(0, total - (offsets[end] ?? total)) });
+      });
+    };
+    updateWindow();
+    el.addEventListener("scroll", updateWindow, { passive: true });
+    return () => el.removeEventListener("scroll", updateWindow);
+  }, [chatItems, estimateItemHeight]);
+
+  // ResizeObserver measures real message heights once mounted.
+  useEffect(() => {
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver((entries) => {
+      let changed = false;
+      for (const entry of entries) {
+        const key = (entry.target as HTMLElement).getAttribute("data-msg-key");
+        if (!key) continue;
+        const h = (entry.target as HTMLElement).offsetHeight;
+        if (h > 0 && Math.abs((msgHeightsRef.current.get(key) ?? 0) - h) > 4) {
+          msgHeightsRef.current.set(key, h);
+          changed = true;
+        }
+      }
+      if (changed) setMeasureVersion((v) => (v + 1) % 1000);
+    });
+    for (const node of msgNodesRef.current.values()) ro.observe(node);
+    return () => ro.disconnect();
+  }, [chatItems.length, winRange.start, winRange.end, measureVersion]);
+
+  const windowActive = chatItems.length > 40;
+  // Initial frame before the first rAF window calculation: only mount the tail
+  // rather than all 500 items.
+  const initialTailOnly = windowActive && winRange.topPad === 0 && winRange.end >= chatItems.length;
+  const renderedItems = windowActive
+    ? (initialTailOnly ? chatItems.slice(Math.max(0, chatItems.length - 25)) : chatItems.slice(winRange.start, winRange.end))
+    : chatItems;
+  const spacerTop = windowActive ? winRange.topPad : 0;
+  const spacerBottom = windowActive ? winRange.bottomPad : 0;
+
   return (
     <div className="rw-root rescue-shell studio-shell rescue-theme">
       {sidebarOpen && <div className="studio-scrim" onClick={() => setSidebarOpen(false)} />}
@@ -2478,122 +2683,17 @@ export function RescueWorkbench() {
                   <div className="rescue-empty-sub">还没有消息 —— 在下方输入开始对话</div>
                 </div>
               )}
-              {chatItems.map((item) => {
-                if (item.role === "user") {
-                  return (
-                    <div key={item.key} className="chat-msg user">
-                      {/* 与写作台一致：头部行（名字 + 头像）在气泡上方整行右对齐，
-                          气泡与操作行在 body 里靠右，用户消息因此自动贴右，助手消息贴左。 */}
-                      <div className="chat-msg-user-head">
-                        <span className="chat-msg-name">你</span>
-                        <span className="studio-avatar">你</span>
-                      </div>
-                      <div className="chat-msg-body">
-                        <div className="chat-bubble">
-                          {item.attachments && item.attachments.length > 0 ? (
-                            <div className="rescue-user-attachments">
-                              {item.attachments.map((a) => (
-                                <button
-                                  key={a.id}
-                                  type="button"
-                                  className="rw-msg-attachment"
-                                  title={`${a.name}（点击预览）`}
-                                  onClick={() => openAttachmentPreview(a)}
-                                >
-                                  {a.kind === "image" ? (
-                                    <img
-                                      src={rescueApi.attachmentUrl(a.id)}
-                                      alt={a.name}
-                                      className="rw-msg-attachment-thumb"
-                                    />
-                                  ) : (
-                                    <span className="rw-msg-attachment-kind">
-                                      {a.kind === "document" ? "DOC"
-                                        : a.kind === "audio" ? "AUD"
-                                          : a.kind === "video" ? "VID" : "TXT"}
-                                    </span>
-                                  )}
-                                  <span className="rw-msg-attachment-name">{a.name}</span>
-                                </button>
-                              ))}
-                            </div>
-                          ) : (
-                            item.images && item.images.length > 0 && (
-                              <div className="rescue-user-images">
-                                {item.images.map((src, i) => (
-                                  <img
-                                    key={i}
-                                    src={src}
-                                    alt={`图片 ${i + 1}`}
-                                    onClick={() => window.open(src, "_blank", "noopener")}
-                                  />
-                                ))}
-                              </div>
-                            )
-                          )}
-                          {item.text && <span style={{ whiteSpace: "pre-wrap" }}>{item.text}</span>}
-                        </div>
-                        <div className="chat-msg-actions studio-user-actions">
-                          <button
-                            type="button"
-                            className="chat-msg-action"
-                            title="复制"
-                            onClick={() => void navigator.clipboard?.writeText(item.text)}
-                          >
-                            <ContentCopyIcon size={13} /> 复制
-                          </button>
-                          {item.key === lastUserKey && !running && (
-                            <button
-                              type="button"
-                              className="chat-msg-action"
-                              title="撤回这条消息并把内容放回输入框"
-                              onClick={() => void undoLastPrompt()}
-                            >
-                              撤回
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                  );
-                }
-                if (item.role === "assistant") {
-                  const live = !!item.live && running;
-                  return (
-                    <div key={item.key} className="chat-msg assistant">
-                      <div className="chat-msg-avatar studio-avatar-wrap">
-                        <span className="studio-avatar"><BoltIcon size={17} /></span>
-                      </div>
-                      <div className="chat-msg-body">
-                        <div className="chat-msg-name">应急 Agent</div>
-                        {item.entries.length > 0 ? (
-                          <AssistantTimeline
-                            entries={item.entries}
-                            citations={EMPTY_CITATIONS}
-                            sources={EMPTY_SOURCES}
-                            labelOf={labelOf}
-                            live={live}
-                            agents={agentCards}
-                            onOpenAgent={onOpenAgentByCall}
-                          />
-                        ) : (
-                          <div className="chat-bubble chat-thinking">
-                            <span className="chat-dot" />
-                            <span className="chat-dot" />
-                            <span className="chat-dot" />
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  );
-                }
-                return (
-                  <div key={item.key} className={`rw-notice-row is-${item.kind}`}>
-                    <InfoIcon size={14} />
-                    <span>{item.kind === "compaction" ? `上下文已压缩：${item.text}` : item.text}</span>
-                  </div>
-                );
-              })}
+              {spacerTop > 0 && <div style={{ height: spacerTop }} aria-hidden="true" />}
+              {renderedItems.map((item) => (
+                <MeasuredItem
+                  key={item.key}
+                  itemKey={item.key}
+                  registerNode={registerMsgNode}
+                >
+                  {renderChatItem(item)}
+                </MeasuredItem>
+              ))}
+              {spacerBottom > 0 && <div style={{ height: spacerBottom }} aria-hidden="true" />}
               {running && (
                 <div className="studio-timeline-live rescue-working">
                   <span className="studio-timeline-spinner" aria-hidden="true" />
@@ -2962,8 +3062,8 @@ export function RescueWorkbench() {
               {agentView.entries.length > 0 ? (
                 <AssistantTimeline
                   entries={agentView.entries}
-                  citations={{}}
-                  sources={[]}
+                  citations={EMPTY_CITATIONS}
+                  sources={EMPTY_SOURCES}
                   labelOf={labelOf}
                   live={agentView.status === "running"}
                 />
@@ -3598,6 +3698,40 @@ export function RescueWorkbench() {
     </div>
   );
 }
+
+/// 用户提示词气泡：默认渲染 Markdown（保留段落内单换行），同时提供「原文」切换查看原始空格。
+/// 消息列表窗口化的测量包装器：内联样式不参与外部 flex 对齐（外层按普通块级高度累加）。
+const MeasuredItem = memo(function MeasuredItem({
+  itemKey, registerNode, children,
+}: {
+  itemKey: string;
+  registerNode: (key: string, node: HTMLDivElement | null) => void;
+  children: ReactNode;
+}) {
+  const setRef = useCallback((node: HTMLDivElement | null) => {
+    registerNode(itemKey, node);
+  }, [itemKey, registerNode]);
+  return <div ref={setRef} data-msg-key={itemKey} className="rw-virtual-item">{children}</div>;
+});
+
+const UserPromptText = memo(function UserPromptText({ text }: { text: string }) {
+  const [raw, setRaw] = useState(false);
+  const looksRich = /(\*\*|`|^#\s|^[-*]\s|^>\s|\|.*\||\$[^\n]+\$|^\d+\.\s|```|\[.*\]\()/m.test(text);
+  return (
+    <div className="rw-user-prompt">
+      {looksRich && (
+        <div className="rw-user-prompt-switch">
+          <button type="button" onClick={() => setRaw((v) => !v)}>{raw ? "Markdown" : "原文"}</button>
+        </div>
+      )}
+      {raw ? (
+        <span style={{ whiteSpace: "pre-wrap" }}>{text}</span>
+      ) : (
+        <StreamingMarkdown content={text} breaks className="md-user-md" />
+      )}
+    </div>
+  );
+});
 
 function DiffPre({ text }: { text: string }) {
   // 与时间线里的工具行共用同一个 diff 视图（绿加红删）；这里上面已经有路径行，不再重复标题。

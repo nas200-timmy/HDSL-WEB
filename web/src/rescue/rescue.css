@@ -882,3 +882,71 @@
 .chat-msg.user .chat-bubble > span {
   white-space: pre-wrap;
 }
+
+/* Markdown 扩展：思考块与用户提示词的 Markdown 样式 */
+.md-think-body {
+  white-space: normal;
+}
+.studio-think-md .chat-markdown {
+  font-size: 12px;
+  line-height: 1.6;
+}
+.studio-think-md .chat-markdown p {
+  margin: 0.3em 0;
+}
+.studio-think-md .chat-markdown code {
+  font-size: 11px;
+}
+.md-user-md .chat-markdown,
+.md-user-md.chat-markdown {
+  color: inherit;
+}
+.md-preserve-breaks p {
+  white-space: pre-wrap;
+}
+.rw-md-diff .studio-diff {
+  margin: 0;
+  border-radius: 0;
+}
+.rw-mermaid-svg {
+  padding: 10px;
+  overflow-x: auto;
+  background: var(--monet-surface-container-lowest);
+}
+.rw-mermaid-svg svg {
+  max-width: 100%;
+  height: auto;
+  display: block;
+  margin: 0 auto;
+}
+.rw-mermaid-note,
+.rw-mermaid-loading,
+.rw-mermaid-error {
+  padding: 8px 12px;
+  font-size: 12px;
+  color: var(--monet-on-surface-variant);
+}
+.rw-mermaid-error {
+  color: var(--monet-error);
+}
+
+.rw-virtual-item {
+  display: block;
+  width: 100%;
+}
+.rw-user-prompt-switch {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 4px;
+}
+.rw-user-prompt-switch button {
+  font-size: 10px;
+  padding: 1px 7px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.06);
+  color: inherit;
+  opacity: 0.75;
+}
+.rw-user-prompt-switch button:hover {
+  opacity: 1;
+}

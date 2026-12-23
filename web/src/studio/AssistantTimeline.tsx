@@ -5,7 +5,7 @@
 // 老消息没有 timeline（后端 4bec3c87 之前落库的），调用方退回旧排法。
 
 import { memo, useEffect, useRef, useState } from "react";
-import { Markdown } from "../pages/chat/Markdown";
+import { StreamingMarkdown } from "../pages/chat/Markdown";
 import { modelDisplayName } from "../pages/chat/modelDisplay";
 import { thinkingLabel } from "../pages/chat/ThinkingPicker";
 import type { ChatSearchHit } from "../types";
@@ -175,10 +175,11 @@ export const AssistantTimeline = memo(function AssistantTimeline({
   return (
     <div className="studio-timeline">
       {blocks.map((block, index) => {
+        const isLast = index === blocks.length - 1;
         if (block.kind === "text") {
           return (
             <div className="chat-bubble studio-timeline-text" key={`t${index}`}>
-              <Markdown content={block.text} citations={citations} sources={sources} />
+              <StreamingMarkdown content={block.text} streaming={live && isLast} citations={citations} sources={sources} />
             </div>
           );
         }
@@ -189,7 +190,6 @@ export const AssistantTimeline = memo(function AssistantTimeline({
               live={live && index === blocks.length - 1} />
           );
         }
-        const isLast = index === blocks.length - 1;
         if (block.kind === "agents") {
           return (
             <AgentGroup
@@ -277,7 +277,7 @@ function ThinkingBlock({ text, live }: { text: string; live: boolean }) {
           ? <span className="studio-think-chars"><span className="studio-timeline-spinner" aria-hidden="true" />思考中…</span>
           : <span className="studio-think-chars">{text.length} 字</span>}
       </button>
-      {open && <div className="studio-think-body" ref={bodyRef}>{text}</div>}
+      {open && <div className="studio-think-body md-think-body" ref={bodyRef}><StreamingMarkdown content={text} streaming={live} className="studio-think-md" /></div>}
     </div>
   );
 }
