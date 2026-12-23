@@ -189,7 +189,7 @@ ffmpeg 获取阶梯：
 2. Linux 缺失：`apt-get install -y ffmpeg` / `dnf install -y ffmpeg` / `zypper install -y ffmpeg-7`；明确告知只对当前容器有效。
 3. 无法安装：给分发行版教程 + 「重新检测」。
 4. 用户明确选择且检测到编译链：下载源码编译到 `<data>/tools/ffmpeg/<version>`；显示耗时、磁盘占用、完整日志、可取消；这是最后手段。
-5. Windows / macOS：只下载静态二进制到 `<data>/tools/ffmpeg/<version>`，SHA256 校验、zip 解压、`ffmpeg`/`ffprobe` 绝对路径写入配置；不自动升级。
+5. Windows / macOS：只下载静态二进制到 `<data>/tools/ffmpeg/<version>`，SHA256 校验、经统一 Java 归档引擎 `FfmpegArchive`（底层 `ArchiveEngine`）解压 zip / 7z / tar 及压缩变体、`ffmpeg`/`ffprobe` 绝对路径写入配置；不自动升级。
 6. 下载源：官方/BtbN、gyan.dev、macOS 对应源、可配置镜像；**自定义 URL 放最后**，需开发者提权 + 必须填 SHA256，拦内网/本机地址；保留上一版可回滚。
 
 ### 7.1 安装卡片与默认运行时（2026-11-25 实现）
@@ -657,7 +657,7 @@ enable transcode
 预检（磁盘、权限、特性、并发）
 → 下载（流式、进度、超时、代理、重定向校验）
 → 校验 SHA-256（目录值，失败即删）
-→ 解包（Java：zip / tar.gz / tar.xz；拒绝路径穿越与越界软链）
+→ 解包（Java：统一 ArchiveEngine，支持 zip / 7z / tar / tar.gz / tar.xz / tar.bz2 等；拒绝路径穿越与越界软链）
 → 暂存目录 <version>.installing
 → 运行 ffmpeg -version / ffprobe -version、-encoders、-hwaccels
 → 检查动态库（ldd / otool -L / DLL 依赖）或确认静态
@@ -863,7 +863,7 @@ Agent：`transcode` scope 只读 runtime 状态与能力；安装/切换/删除/
 
 - 目录解析/校验：缺字段、重复 id、非法 os/arch、非法 sha256、`latest` 拒绝；
 - 选择器：硬件命中、特性覆盖、许可证、无候选、回退顺序、`why` 文案；
-- 安装：zip / tar.gz / tar.xz 解包；路径穿越、越界软链、空归档、缺 ffprobe、坏 SHA、截断下载；
+- 安装：`FfmpegArchive` → `ArchiveEngine.extract`（`ALLOW_SAFE_LINKS` 仅根内安全软链 + overwrite）解包 zip / 7z / tar / tar.gz / tar.xz / tar.bz2；路径穿越、越界软链、单条目 1 GiB / 总 8 GiB 上限、缺 ffprobe、坏 SHA、截断下载；
 - 激活：POSIX symlink 原子切换；Windows 指针回退；失败保留旧 current；回滚；GC 不删在用版本；
 - 探测：fake ffmpeg/ffprobe 脚本输出固定文本；缺库模拟（脚本退出非 0 + stderr）；
 - API：install/job/cancel/select/rollback/delete 的状态码、提权、agent 拒绝、`ffmpeg_busy`；
@@ -1027,7 +1027,8 @@ B 才是“全编码源码构建”的完整形态，已在 Linux 落地（`full
 
 关键点：
 
-- **不调用系统 tar**：继续用 `FfmpegArchive` 的 Java 解包与路径/软链检查。
+- **不调用系统 tar**：继续用 `FfmpegArchive`（内部统一委托 `org.hdsl.rescue.archive.ArchiveEngine`，不再维护独立的 zip/tar 分支实现）的 Java 解包与路径/软链/体积预算检查。
+- **Rescue 也能查/管转码**：面板内 Rescue 注册 `transcode_inspect`（只读免 scope）与 `transcode_manage`（`transcode` scope，FFmpeg 运行时安装/切换/回滚/取消安装需 `root:system`），直接进程内驱动同一个 `TranscodeModule.shared()` 队列；`/rescue` 工作台右侧「转码」标签页则直接调 `/api/transcode/*`（走浏览器会话与开发者守卫）。详见 [rescue.md](rescue.md#工具集)。
 - **构建身份**：所有 `configure` / `make` 通过 `BootstrapEnvironment.agentProcess` 以 agent uid
   运行，prefix 在 `<data>/transcode/tools` 下；面板不以 root 编译或安装。
 - **环境隔离**：显式设置 `PKG_CONFIG_PATH`、`PKG_CONFIG_LIBDIR`、`CFLAGS`、`LDFLAGS`、

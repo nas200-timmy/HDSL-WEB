@@ -99,9 +99,10 @@ flowchart LR
     **例外**：Pi 默认打开面板原生 `/pi/<id>`（pi-desktop Host 经 stdio JSON 通信、无监听端口，浏览器走
     `/ws/pi-native/<id>`，不经 `/i/` 也不启动旧 pi-web gateway；经典 RPC 模式同理，仅手选旧版 pi-web
     网页才走 `/i/<id>/`）；Studio 的界面也是面板内 `/studio/<id>` 页（内部 API 经面板转发带启动令牌）；
-  - **应急 Agent（`:rescue`）是面板 JVM 内的子系统**，不是外部品牌实例：会话与策略落 `<data>/rescue/`，
-    Bash 与文件 helper 以 agent uid 运行（容器缺 util-linux `setpriv` 时 fail-closed 拒写），root 工具另需
-    `root:system` scope 与审批门；Web Shell TUI 仍走 `/ws/terminal/{ticket}`；
+  - **应急 Agent（`:rescue`）是面板 JVM 内的子系统**，不是外部品牌实例：会话、归档集合
+    （`sessions/archived-sessions.json`）与策略落 `<data>/rescue/`，Bash 与文件 helper（9 个文件工具）
+    以 agent uid 运行（容器缺 util-linux `setpriv` 时 fail-closed 拒写），root 工具与托管运行时安装/卸载另需
+    `root:system` scope 与审批门，转码双工具进程内驱动 `TranscodeModule.shared()`；Web Shell TUI 仍走 `/ws/terminal/{ticket}`；
   - Minecraft 服务端的**游戏端口（默认 25565）与 RCON（默认 25575）对玩家开放**：`server.properties` 不写 `server-ip`，即绑所有网卡，玩家的游戏客户端直连，流量不经过面板。面板对 MC 的控制（控制台、启停、文件、备份）走 `/ws/terminal` 与 `/api/mc/*`。
 - **转码不是实例，是面板自己拉起的本地进程**：队列在服务端 JVM 里，`ffmpeg` / `ffprobe` 由它派发，浏览器只是观察窗——关网页、断网都不影响已入队的任务。ffmpeg 走**受控运行时目录**（`FfmpegCatalog` 的 7.1 / 8.1 两条版本线，来源 BtbN / gyan.dev / Jellyfin，Linux 另有全编码源码构建），装在 `<data>/transcode/tools/ffmpeg/`，系统 `PATH` 只作为可选项。媒体根独立于 `/data`：`HDSL_MEDIA_ROOT` / `transcode.media_root` 指定（容器镜像指向 `/home/hdsl/video`，也就是宿主的影音库挂载点），裸部署回退 `<data>/video`。功能默认关闭，关闭时除启用/拒绝流程外 `/api/transcode/*` 一律 404。
 - **自举不是包管理器**：极简镜像里缺的运行库、CA、Python、编译器与 uv 由面板自己下载钉扎产物、校验摘要后装进 `<data>/toolchains/`（root 拥有、agent 不可写），不改系统目录、不动发行版包。它服务于 dsh、品牌与转码源码构建，`GET /api/bootstrap` 列出缺口，`POST /api/bootstrap/install` 起任务安装。

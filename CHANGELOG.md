@@ -2,6 +2,45 @@
 
 版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)；每条记录「改了什么」与「为什么」。
 
+## v0.7.30 — 2026-12-23 · Rescue 统一归档、运行时与转码工具、权限门禁结构化与工作台体验
+
+本版本全部来自 `web-shell` 分支，先在本地完成预发布审查与全量验证；相对 v0.7.20 不改动外部 API 契约，Go 客户端 `hdsl-tui` 无新增适配项。
+
+### 统一纯 Java 归档引擎与工具（`ArchiveEngine`）
+
+- **一份引擎多处复用**：`org.hdsl.rescue.archive.ArchiveEngine`（Apache Commons Compress + tukaani xz）支持 **zip/jar、7z、tar 与 `.tar.gz`/`.tgz`/`.tar.xz`/`.tar.bz2`、ar、deb（读 control 元数据）、rpm** 容器，以及单流 **`.gz`/`.xz`/`.bz2`** 压缩/解压；替代旧的手写 zip/ustar 分支。
+- **`Archive` 工具**：动作扩为 `list | extract | create | compress | decompress`，新增 `compress`/`decompress` 单流处理、`format` 提示与 `stripTop` 目录层剥离；`list` 支持 `entries` 前缀过滤与 `offset`/`limit` 分页（上限 2000/页），并明确按只读动作处理（`ask` 免审批、uid 隔离失效仍可读、Plan 模式允许）。
+- **安全与防爆统一**：所有容器格式走同一套防 Zip Slip/绝对盘符路径、父目录符号链接越界、空链接目标拒绝与大小预算——单条目 **1 GiB**、单次总解压量默认 **8 GiB**（`Options.maxTotalBytes` 可配）、**100,000** 个文件，流式边写边计数并校验「实际字节不超过声明大小 +64 KiB」，超限立即中止；agent 默认 `SKIP_LINKS` 不落链接并报告跳过清单（ZIP 改用 `ZipFile` 读中央目录 unix mode，识别软链接并保留可执行位；此前流式读取拿不到中央目录 mode）。覆盖前预检与实际解压共用 `mapEntryName` 映射，避免绝对/`./` 路径预检错位漏掉 FileGuard 新鲜度校验。`BootstrapArchive`（新增 `.bz2` 解码）与 `FfmpegArchive.extract`（`ALLOW_SAFE_LINKS` 仅根内安全软链、覆盖安装）都统一委托该引擎，不再依赖 Kala 多分支或外部解压工具。
+
+### Rescue 新工具：托管运行时、转码双工具与更多降权文件工具
+
+- **`panel_runtime_manage`（托管 Node 运行时管理）**：`list`/`resolve` 只读免 scope；`install`（版本或 channel、镜像/官方源，走 `TaskService` 安装任务并轮询等待，会话取消同步取消任务）、`uninstall`（精确 `x.y.z`）、`cleanup`（`keepPerMajor` 默认 2）需 `root:system` scope。`yolo` 下按模型 `declaration` 声明直接执行，其余模式一律弹审批卡（`approvalPreview` 完整展示声明与实时占用使用者，不享 git 工作区免审批豁免），`uninstall`/`cleanup` 不可「本会话同意」。无 `force`：占用中、默认或 `lastGood` 版本一律拒删，目录真实路径须为 `runtimes/` 的直接子目录。
+- **转码工具 `transcode_inspect` / `transcode_manage`**：进程内直接操作服务端单例 `TranscodeModule.shared()`（与转码页同一队列/运行时）。`transcode_inspect` 只读免 scope（overview/presets/schema/files/probe/preview/queue/ffmpeg_runtimes/help）；`transcode_manage` 覆盖 enable、批量 submit、队列控制、预设保存、merge/mux/extract 与 FFmpeg 运行时安装/切换/回滚/取消安装/等待——普通动作需 `transcode` scope，FFmpeg 运行时安装/切换/回滚/取消安装需 `root:system`；`ffmpeg_wait` 按只读处理但仍需 `transcode` scope。工作台右侧新增「转码」标签页（直接调 `/api/transcode/*`，走浏览器登录态与开发者守卫，可查看队列状态、ffmpeg 版本、运行徽标、作业控制与须知开启）。独立 TUI 未挂载转码模块时明确报错。
+- **更多文件工具走 agent uid helper**：`RescueAgentExec.FILE_TOOLS` 扩到 `Read/Write/Edit/Glob/Grep/Patch/JsonEdit/Archive/CopyDir` 共 9 个（`AgentToolRunner` 白名单同步）；默认超时 120 秒，`Archive`/`CopyDir` 放宽到 600 秒避免大归档/大目录中途被杀留下半截目录。`Patch`/`JsonEdit` 纳入敏感路径与运行中 jar 硬阻断，`Archive`/`CopyDir` 按 `path`/`archive`/`dest`/`source`/`sources` 参数键检查敏感路径与 jar。
+
+### 权限门禁改为结构化命令解析与硬阻断补齐
+
+- **按实际程序与文件目标判定，不再全文子串扫**：`ShellDanger.extractCommands` 解析 shell 命令行（解包 `sudo`/`doas`/`env`/`command`/`exec`/`nohup`/`busybox`、`sh -c`/`bash -c`、`eval`、`$()`/反引号子命令与重定向），`PermissionGate.commandBlock` 对解析出的主程序和真实文件操作数、重定向目标做硬阻断；修掉 `grep shutdown f`、`grep mkfs README.md`、`grep users.json`、源码包路径 `web/auth` 等被旧子串规则误拦的问题，同时保留 `rm` 树级递归删除专用 token 检查与 fork 炸弹检查。
+- **凭据与密钥硬阻断收紧**：`auth`/`certs`/`.ssh` 顶层目录及含凭据标记文件的真实凭据目录内**读与写**均拦截（修 `isWrite` 分支为空导致写凭据目录漏拦、`subpath` 丢根目录导致深层凭据库检测错路径的问题）；凭据目录检查与软链接 `toRealPath` 目标检查统一覆盖文件工具与 Bash 参数/重定向。补齐 `/etc/passwd`（此前文件名集合漏 `passwd`）并修正非 `/etc` 同名文件提前 return 跳过软链接/jar 检查的问题；`.env.example`/`.env.sample`/`.env.template` 豁免不再跳过软链接指向真实 `.env` 的检查；`.pem` 非公钥与 `.credentials` 系文件同样拦截。
+- **grep 参数解析与 dd 边界**：`searchFileOperands` 正确处理 `--regexp=`、`--file=`、`-e`/`--regexp` 与短选项簇（`-epat`、`-rePAT`、`-fFILE` 模式文件仍算读取目标），搜索词本身不再误判成路径、附加 `--regexp=x` 时目标路径也不会被误当搜索词漏检。账户变更工具（`usermod`/`passwd` 等）只在真正作为被调用程序时阻断；`dd if=/dev/sd`、`if=/dev/nvme` 保持硬阻断，`dd of=` 写设备仍按 `ShellDanger` 危险命令在 `auto_edit` 弹审批。
+
+### Plan 模式、审批卡片与上下文压缩收口
+
+- **Plan 模式放行真正的只读子集**：除原有只读工具外，显式允许 `Archive action=list`、`panel_runtime_manage list/resolve`（修 `tool.mutates()` 恒 true 误拦只读运行时查询）与 `transcode_manage action=ffmpeg_wait`；其余解压/打包、运行时安装卸载与转码队列变更一律拒绝并给出可用替代工具说明。
+- **审批与拒绝回执细化**：硬阻断/缺 scope/uid 隔离不可用三类拒绝返回结构化 JSON（`hard_block` / `missing_scope` / `sandbox_unavailable`，附 `guidance` 明确告知模型不要重试绕过或如何请求授权）；`panel_runtime_manage` 审批卡显示 `root:system` scope 标签与友好的声明/占用预览；宿主不支持压缩器或压缩归档时由 `AgentLoop.visibleToolsForHost` 从工具 schema 中隐藏 `CompactContext`/`RecallContext`（独立 TUI 不再出现「声明了却报不可用」）。
+- **压缩顺序与触发对修复**：压缩后的历史顺序改为「摘要 → 模型交接（handover）→ 最新请求与保留尾部 → 最末尾的 `上下文已压缩完成` reminder」；`stripCompactionTriggerCalls` 从尾部剔除主动触发压缩的 `CompactContext` 调用及其配对 tool_result（连孤儿的 CompactContext 结果也清掉），修模型压缩后仍读到「将在下一步运行」而重复调用压缩的问题。
+
+### Rescue 工作台、Markdown 与模型探测体验
+
+- **会话归档与列表修复**：`POST /api/rescue/sessions/{id}/archive` + `<data>/rescue/sessions/archived-sessions.json` 独立保存归档集合（原子替换写临时文件再 move），列表带 `archived` 字段；UI 支持单会话归档/取消归档与「显示已归档 (N)」筛选，侧栏与顶栏同步状态；`listSessions` 标题取最新 rename/自动标题事件（`lastTitle`）而非建会话时的初始标题，运行中会话优先显示当前连接模型；删除运行中会话先取消当前回合并清理归档记录。
+- **手机输入卡顿与长列表渲染**：输入区拆成独立 memo 组件 `RescueComposer`（草稿 state 内聚、IME composing 保护、ref 同步 get/set/clear/focus），敲字不再重渲染整条消息时间线；消息列表按可视窗口切片渲染（进入会话先渲染尾部约 25 条），长列表滚动更稳。
+- **Markdown 渲染增强与复用**：`Markdown.tsx` 新增 `StreamingMarkdown`（顶层块切分 + 已完成块 memo + 引用定义解析 + 超长未闭合围栏轻量展示）；代码块支持 `diff`/`patch` 与形似 diff 内容走 `DiffView`（600 行上限）、`mermaid` 懒加载渲染（`securityLevel: strict`、主题自适应、流式未完成显示提示、语法错误回退源码并修复源码重复渲染问题），>120K 字符代码块跳过重高亮；`breaks` 模式保留段落单换行。Rescue 用户提示词气泡支持 Markdown（保留单换行）与「原文」切换；Studio `AssistantTimeline` 的正文末块与思考块也接入 `StreamingMarkdown`（思考块可按 Markdown 展示）。
+- **批量思考探测提速**：`ChatProbeService.BATCH_CONCURRENCY` 从 3 提到 **10**（IO 等待为主，实测可明显缩短大批量模型档位探测总耗时），前端说明文案同步改为「最多同时测试 10 个模型」。
+
+### musl 降权 `setpriv` 自举修复
+
+- **bundled `setpriv` 自身库路径**：`Privileges` 在准备子进程环境时把 bundled `setpriv` 同级 `../lib`（确认含 `libcap-ng.so.0`）前置到 `LD_LIBRARY_PATH`（已存在该目录则不重复添加）。修在 Alpine/musl 容器重建、系统 `libcap-ng` 丢失而 bundled `setpriv` 还在时，`setpriv` 进程还没 exec 子命令就因找不到 `libcap-ng.so.0` exit 127、全部降权命令失败的问题；系统自带 `setpriv` 不受影响。
+
 ## v0.7.20 — 2026-12-23 · 应急 Agent、Pi 原生工作台与插件治理
 
 ### 应急 Agent（内置 Rescue，默认关闭）

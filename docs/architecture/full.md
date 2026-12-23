@@ -41,7 +41,7 @@ flowchart LR
     boot["BootstrapRuntimeManager<br/>闭包 · CA · CPython · 构建工具链 · uv<br/>Catalog · Trace"]
     chat["ChatModule<br/>Store · TurnManager · Attachments<br/>EndpointResolver · Backup"]
     pi["PiNativeManager / PiHostProcess / PiRpcProcess<br/>原生 Host + 经典 RPC · 会话/模型/key · 账户注入"]
-    rescue["RescueService + :rescue AgentLoop<br/>权限门 · 工具集 · 子 Agent · 压缩 · 检查点"]
+    rescue["RescueService + :rescue AgentLoop<br/>权限门 · 归档/运行时/转码工具 · 子 Agent · 压缩 · 检查点"]
     pluginmig["DshPluginPatch / DshPluginMigration<br/>cordis.patch.yml 启停 · 版本锁 · 迁移回滚"]
     media["MediaLibrary / MediaPlayback<br/>媒体库 · 播放缓存"]
     comfy["ComfyManifest / ComfyPlan<br/>组件树 · 硬件探测"]
@@ -95,7 +95,7 @@ flowchart LR
     txd["transcode/<br/>feature.json · queue.json<br/>presets/ · logs/<br/>tools/ffmpeg（受控运行时 + current）"]
     tcd["toolchains/<br/>runtime · ca · python · build · uv<br/>（root 拥有，agent 不可写）"]
     chatd["chat/<br/>chat.db · files/"]
-    rescued["rescue/<br/>policy.json · sessions/*.jsonl<br/>workspaces.json · launch/audit log"]
+    rescued["rescue/<br/>policy.json · sessions/*.jsonl · archived-sessions.json<br/>workspaces.json · launch/audit log"]
     pluginstate["实例侧插件状态<br/>cordis.patch.yml · lock.json · migration.json"]
     backupd["backup/<br/>chat-backup-*/"]
     identity["instance-id<br/>会话 cookie 的实例键"]
@@ -263,7 +263,7 @@ flowchart LR
 | `/api/zcode/*` | `ZcodeApiServlet` | ZCode 实验性构建与运行 |
 | `/api/brands/*` | `BrandApiServlet` | 品牌安装、实例、日志、终端、反代入口（版本锁 `versionLocked`、Pi SDK 升级、内联设置） |
 | `/api/pi-native/*` | `PiNativeApiServlet` | 原生 Pi 工作台 REST：info/bootstrap、sessions、RPC command、启停/重启、默认模型、key/provider、工作区；配 `/ws/pi-native/{id}`（新版）与 `/api/pi-native/{id}/events`（经典） |
-| `/api/rescue/*` | `RescueApiServlet` | 应急 Agent：policy/start/stop、overview/checkpoints 与恢复、workspaces、会话 CRUD/消息/审批/问答/计划/授权、附件与 SSE `stream`、Web Shell 终端票据 |
+| `/api/rescue/*` | `RescueApiServlet` | 应急 Agent：policy/start/stop、overview/checkpoints 与恢复、workspaces、会话 CRUD/`archive` 归档/消息/审批/问答/计划/授权、附件与 SSE `stream`、Web Shell 终端票据 |
 | `/api/developer/*` | `DeveloperApiServlet` | 开发者提权、Agent 票据、E-Stop |
 | `/api/settings/*` | `TlsApiServlet`、registry / 日志保留 / 品牌源 | TLS、registry、品牌源、日志保留 |
 | `/api/settings/certificates/*` | `CertificatesApiServlet` | 按主域名管理证书：列表/创建/更新/删除、签发、切换 `active`、迁移状态 |

@@ -590,7 +590,7 @@ web/src/pages/chat/
   AttachmentPreview.tsx 右侧附件预览栏（文本分页、CSV 表格、媒体原生渲染）
   attachmentPreviewSetting.ts  附件预览开关（localStorage，默认开启）
   AssistantDialog.tsx   助手管理
-  Markdown.tsx          GFM + sanitize + highlight + CodeBlock
+  Markdown.tsx          Markdown（GFM + sanitize + highlight + KaTeX + CodeBlock）与 StreamingMarkdown（分块 memo 流式渲染）
 ```
 
 ### 12.1.1 时间线与附件预览
@@ -614,10 +614,10 @@ web/src/pages/chat/
 
 ### 12.2 Markdown
 
-- `react-markdown` + `remark-gfm` + `rehype-sanitize` + `rehype-highlight`。
-- 自定义 `CodeBlock`：语言标签、复制、下载、换行开关、长代码折叠；复制原始文本（strip ANSI）。
-- 流式：30–60ms 合并 delta；未闭合围栏临时补闭合；代码块闭合后再高亮；已完成消息 `memo`。
-- 可选 KaTeX；Mermaid 延后且延迟加载。
+- `react-markdown` + `remark-gfm` + `remark-math` + `rehype-sanitize` + `rehype-katex` + `rehype-highlight`；两套入口：`Markdown`（整段 `memo`）与 `StreamingMarkdown`（把文本切成顶层闭合块，已完成块 `memo` 缓存、每帧只解析尾部块，`resolveStreamingDefinitions` 处理跨块引用定义）。
+- 自定义 `CodeBlock`：语言标签、复制、下载、换行开关、长代码折叠；复制原始文本（strip ANSI）；超过 120K 字符跳过 AST 重高亮直接出纯文本；`diff`/`patch`（或形似 unified diff）代码块走 `DiffView`（上限 600 行）；`mermaid` 代码块走懒加载 `mermaid-renderer`（`securityLevel: strict`），流式未完成显示提示、渲染中/语法错误回退源码或提示，支持「图表/源码」切换与复制。
+- 流式：按块切分减少重复解析，未闭合长代码围栏可用轻量 `<pre>` 展示避免卡住尾部解析；可选 `breaks`（`remarkSoftBreaks` 保留段落内单换行，Rescue 用户气泡使用）。
+- 可选 KaTeX（点击公式复制 TeX 源）；Mermaid 已接入、按需动态 `import("mermaid")` 并缓存最近 64 个结果。
 - 不启用 raw HTML；链接只允许 `http/https/mailto`，加 `rel="noopener noreferrer"`。
 
 ### 12.3 Composer

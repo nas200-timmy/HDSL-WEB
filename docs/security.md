@@ -106,12 +106,20 @@ key 的价值）全是部署者的责任。
 
 ### 2.4.1 内置应急 Agent（Rescue）的高权限边界
 
-- 默认关闭，需开发者提权打开总开关并在首次启动确认须知；它能以 agent uid 跑 shell/文件工具，且
-  在面板以 root 运行时会注册 `root_file` / `pkg` 两个 root 工具。
+- 默认关闭，需开发者提权打开总开关并在首次启动确认须知；它能以 agent uid 跑 shell/文件工具
+  （可降权时 `Read`/`Write`/`Edit`/`Glob`/`Grep`/`Patch`/`JsonEdit`/`Archive`/`CopyDir` 都经 `setpriv` helper
+  JVM 以 agent uid 执行），且在面板以 root 运行时会注册 `root_file` / `pkg` 两个 root 工具。
 - root 工具的**变更**动作必须额外持有会话内 `root:system` scope（开发者密码 30 分钟窗口），且在
-  `ask` 与 `auto_edit` 模式下仍弹审批；凭据、`auth/`、`certs/`、`server.yaml`、私钥、账户口令文件、
-  面板自身 jar/PID 等在所有模式硬阻断。
-- 容器内 root 但缺 util-linux `setpriv` 时权限门 **fail-closed**：修改类与 root 工具一律拒绝。
+  `ask` 与 `auto_edit` 模式下仍弹审批；`panel_runtime_manage`（托管 Node 安装/卸载/清理）变更同样要
+  `root:system`，且除 `yolo` 外任何模式都弹审批、`uninstall`/`cleanup` 不可「本会话同意」，无 `force`
+  且被占用/默认/lastGood 运行时拒绝卸载；`transcode_manage` 需 `transcode`（FFmpeg 运行时安装/切换/
+  回滚/取消安装需 `root:system`），`transcode_inspect` 只读免 scope。
+- 凭据、`auth/`、`certs/`（含真实凭据目录内非固定命名的读写）、`server.yaml`、`.env`（模板示例豁免）、
+  私钥与 `.pem`、账户口令文件、`/etc` 口令/影子文件、面板自身 jar/PID 等在所有模式硬阻断（文件工具与
+  `Archive`/`CopyDir`/`Patch`/`JsonEdit` 参数、shell 文件操作数与重定向目标、符号链接 `toRealPath`
+  目标一并核对）。Bash 硬阻断用 `ShellDanger` 结构化命令解析按程序与文件参数判定，避免搜索词或源码包名
+  误伤；解压统一走 `ArchiveEngine`（防 Zip Slip、越界软链父目录与 1 GiB/8 GiB/10 万条预算，agent 默认跳过链接）。
+- 容器内 root 但缺 util-linux `setpriv` 时权限门 **fail-closed**：修改类与 root 工具一律拒绝（只读工具仍可用）。
   外部 agent Bearer 票据访问 `/api/rescue/*` 与 `/api/pi-native/*` 一律 `403`（与 scope 多少无关）。
 - 详细权限模型、检查点回滚授权与符号链接边界见 [`rescue.md`](rescue.md) 与
   [`pi-native.md`](pi-native.md)。

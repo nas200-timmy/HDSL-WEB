@@ -337,7 +337,7 @@ HTTPS——明文下 `POST /api/developer/password` 与 `/api/developer/elevate`
 [security.md §2.10](security.md#210-证书acme-凭据与-sni)。启用 HTTPS 后例外自动失效。
 若不需要这个便利，也可以恢复无条件提权（移除该豁免）。
 
-可执行验收（用临时面板；`<jar>` 换成 `build/libs/hdsl-web-0.7.20.jar`）：
+可执行验收（用临时面板；`<jar>` 换成 `build/libs/hdsl-web-0.7.30.jar`）：
 
 ```bash
 # 明文 + 已设开发者密码 + developer_guard=all：
@@ -625,7 +625,7 @@ docker.io/library/node:22-bookworm-slim: … dial tcp 208.77.47.172:443: connect
 ./docker-install.sh                          # 菜单：国内（推荐/备选）/ 官方
 ./docker-install.sh --no-mirror              # 官方源：npmjs / nodejs.org / Docker Hub
 ./docker-install.sh --base-registry docker.1ms.run   # 只换底座仓库，npm/Node 照旧
-./docker-install.sh --pull 0.7.20            # 不构建，直接拉已发布的镜像
+./docker-install.sh --pull 0.7.30            # 不构建，直接拉已发布的镜像
 
 # 手工构建时对应三个 ARG
 docker build --build-arg HDSL_WEB_BASE=<仓库>/library/node:22-bookworm-slim \
@@ -975,6 +975,11 @@ origin** 下，而浏览器只按 origin（协议 + 域名 + 端口）隔离 `lo
 全部固定版本 + SHA-256 校验、root 持有落盘，安装是显式点击，不在后台自动下载：
 
 - **运行时闭包 / CA / CPython / uv**：Node 依赖库与 `setpriv`、统一根证书、共享解释器与包管理器。
+  bundled `setpriv` 自身也依赖 `libcap-ng.so.0`：若系统库在容器重建后丢失而只往子进程环境注入
+  `LD_LIBRARY_PATH`，`setpriv` 二进制在启动阶段就会 exit 127。`Privileges` 现在会把 bundled
+  `setpriv` 同级 `../lib`（确认存在 `libcap-ng.so.0` 时）前置到传给 `setpriv` 的 `LD_LIBRARY_PATH`，
+  只在实际使用该 bundle 的 `setpriv` 时生效，系统自带 `setpriv` 不受影响。
+  自举包与通用解包的压缩流解码统一走归档引擎的 `ArchiveFormat.openCompressorStream`（`.xz`/`.gz`/`.bz2`）。
 - **Locales 与 terminfo**：宿主没有 UTF-8 locale 或 `xterm-256color` 时，提供预编译的
   `C.UTF-8` / `en_US.UTF-8` / `zh_CN.UTF-8` 与 terminfo（注入 `LOCPATH` / `TERMINFO_DIRS`，不覆盖宿主已有配置）。
 - **Git（双层）**：面板自身的补丁应用（Octop 源码注入）与 `ls-remote` 走进程内 JGit，不依赖外部 `git`；
@@ -1339,8 +1344,8 @@ systemd 单元也写了 `Environment=HDSL_DATA=...`，第 1 条永远优先。
 Push-Location web; npm ci; Pop-Location
 Push-Location brands/pi-web; npm ci; Pop-Location
 
-.\gradlew.bat jpackageImage -PreleaseVersion=0.7.20    # build/jpackage/out/HDSL/
-.\gradlew.bat jpackageInstaller -PreleaseVersion=0.7.20 # build/jpackage/installer/HDSL-0.7.20.exe
+.\gradlew.bat jpackageImage -PreleaseVersion=0.7.30    # build/jpackage/out/HDSL/
+.\gradlew.bat jpackageInstaller -PreleaseVersion=0.7.30 # build/jpackage/installer/HDSL-0.7.30.exe
 ```
 
 CI 再把 `HDSL/` 内嵌进 Go 启动器，产出单文件 `HDSL-web-<版本>-windows-<arch>.exe`。一键脚本
