@@ -4,7 +4,7 @@
 // 点开才展开每条；思考过程也是时间线上的一步；正在跑的那组自动展开并显示实时状态。
 // 老消息没有 timeline（后端 4bec3c87 之前落库的），调用方退回旧排法。
 
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { Markdown } from "../pages/chat/Markdown";
 import { modelDisplayName } from "../pages/chat/modelDisplay";
 import { thinkingLabel } from "../pages/chat/ThinkingPicker";
@@ -154,7 +154,7 @@ function totalMs(items: ToolEntry[]): number {
   return items.reduce((sum, item) => sum + (item.ms ?? 0), 0);
 }
 
-export function AssistantTimeline({
+export const AssistantTimeline = memo(function AssistantTimeline({
   entries, citations, sources, labelOf, live, onOpenAgent, agents,
 }: {
   entries: TimelineEntry[];
@@ -222,7 +222,7 @@ export function AssistantTimeline({
       )}
     </div>
   );
-}
+});
 
 function runningTool(entries: TimelineEntry[]): ToolEntry | null {
   for (let i = entries.length - 1; i >= 0; i--) {

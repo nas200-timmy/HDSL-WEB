@@ -24,6 +24,7 @@ export interface RescueSessionItem {
   model: string;
   createdAt: number;
   running: boolean;
+  archived?: boolean;
 }
 
 export interface RescueHistoryMessage {
@@ -365,6 +366,9 @@ export const rescueApi = {
       ...(reasoningLevel ? { reasoningLevel } : {}),
     })),
   openSession: (id: string) => request<RescueSession>(`/api/rescue/sessions/${encodeURIComponent(id)}`),
+  archiveSession: (id: string, archived: boolean) =>
+    request<{ ok: boolean; archived: boolean }>(`/api/rescue/sessions/${encodeURIComponent(id)}/archive`,
+      jsonInit("POST", { archived })),
   deleteSession: (id: string) =>
     request<{ deleted: boolean }>(`/api/rescue/sessions/${encodeURIComponent(id)}`, { method: "DELETE" }),
   sendMessage: (id: string, text: string, opts?: { images?: string[]; attachments?: string[]; delivery?: string }) =>

@@ -1087,22 +1087,87 @@ public final class RescueService {
     /// Lists every session id with its metadata, newest first.
     public JsonArray listSessions() {
         JsonArray out = new JsonArray();
+        java.util.Set<String> archivedIds = archivedSessionIds();
         for (String id : store.list()) {
             try {
                 var meta = store.meta(id);
+                RescueSession live = sessions.get(id);
+                String title = live != null && live.title != null ? live.title : null;
+                if (title == null || title.isBlank()) {
+                    // `meta.title` is the title at creation time ("新会话"); the latest
+                    // rename or auto-title is stored as a trailing `title` event.
+                    title = store.lastTitle(id);
+                }
+                if (title == null || title.isBlank()) {
+                    title = meta != null && meta.has("title")
+                            ? meta.get("title").getAsString() : "rescue";
+                }
                 JsonObject o = new JsonObject();
                 o.addProperty("id", id);
-                o.addProperty("title", meta != null && meta.has("title")
-                        ? meta.get("title").getAsString() : "rescue");
-                o.addProperty("model", meta != null && meta.has("model")
-                        ? meta.get("model").getAsString() : "");
+                o.addProperty("title", title);
+                o.addProperty("model", live != null && live.connection != null
+                        ? live.connection.model()
+                        : (meta != null && meta.has("model") ? meta.get("model").getAsString() : ""));
                 o.addProperty("createdAt", meta != null && meta.has("createdAt")
                         ? meta.get("createdAt").getAsLong() : 0);
-                o.addProperty("running", sessions.containsKey(id) && sessions.get(id).running.get());
+                o.addProperty("running", live != null && live.running.get());
+                o.addProperty("archived", archivedIds.contains(id));
                 out.add(o);
             } catch (IOException ignored) {
             }
         }
+        return out;
+    }
+
+    /// Persisted set of archived session ids (independent of the append-only
+    /// session JSONL so archiving never rewrites conversation history).
+    private Path archivedFile() {
+        return store.root().resolve("archived-sessions.json");
+    }
+
+    private synchronized java.util.Set<String> archivedSessionIds() {
+        java.util.LinkedHashSet<String> ids = new java.util.LinkedHashSet<>();
+        try {
+            Path f = archivedFile();
+            if (java.nio.file.Files.isRegularFile(f)) {
+                JsonObject obj = com.google.gson.JsonParser
+                        .parseString(java.nio.file.Files.readString(f)).getAsJsonObject();
+                if (obj.has("archived") && obj.get("archived").isJsonArray()) {
+                    for (var el : obj.getAsJsonArray("archived")) {
+                        ids.add(el.getAsString());
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return ids;
+    }
+
+    private synchronized void saveArchivedSessionIds(java.util.Set<String> ids) throws IOException {
+        JsonObject obj = new JsonObject();
+        com.google.gson.JsonArray arr = new com.google.gson.JsonArray();
+        for (String id : ids) arr.add(id);
+        obj.add("archived", arr);
+        Path f = archivedFile();
+        Path tmp = f.resolveSibling(f.getFileName() + ".tmp");
+        java.nio.file.Files.writeString(tmp, obj.toString());
+        java.nio.file.Files.move(tmp, f, java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+    }
+
+    public JsonObject setSessionArchived(String id, boolean archived) {
+        if (id == null || id.isBlank()) throw new IllegalArgumentException("missing session id");
+        java.util.Set<String> ids = archivedSessionIds();
+        if (archived) ids.add(id);
+        else ids.remove(id);
+        try {
+            saveArchivedSessionIds(ids);
+        } catch (IOException e) {
+            throw new IllegalStateException("保存归档状态失败: " + e.getMessage(), e);
+        }
+        JsonObject out = new JsonObject();
+        out.addProperty("ok", true);
+        out.addProperty("archived", archived);
         return out;
     }
 
@@ -2022,7 +2087,15 @@ public final class RescueService {
 
     /// Deletes a session.
     public boolean deleteSession(String id) {
+        RescueSession live = sessions.get(id);
+        if (live != null && live.running.get()) {
+            cancel(id);
+        }
         sessions.remove(id);
+        java.util.Set<String> ids = archivedSessionIds();
+        if (ids.remove(id)) {
+            try { saveArchivedSessionIds(ids); } catch (IOException ignored) {}
+        }
         return store.delete(id);
     }
 

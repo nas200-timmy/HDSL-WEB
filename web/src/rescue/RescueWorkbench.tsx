@@ -10,7 +10,6 @@ import { withBase } from "../base";
 import {
   AddIcon,
   ArrowBackIcon,
-  ArrowForwardIcon,
   BoltIcon,
   CloseIcon,
   ContentCopyIcon,
@@ -24,6 +23,7 @@ import {
 } from "../components/icons";
 import { TerminalWindow, type TerminalTargetInfo } from "../components/TerminalWindow";
 import { QuestionWizard } from "./QuestionWizard";
+import { RescueComposer, COMPOSER_SLASH_COMMANDS, type ComposerHandle } from "./RescueComposer";
 import { AccountsManager } from "../components/AccountsManager";
 import { SnackbarHost } from "../components/Snackbar";
 import { api } from "../api";
@@ -35,8 +35,8 @@ import { modelDisplayName } from "../pages/chat/modelDisplay";
 import { AttachmentChips } from "../pages/chat/AttachmentChips";
 import { AttachmentPreview } from "../pages/chat/AttachmentPreview";
 import { isImageFile, prepareImage } from "../pages/chat/attachmentFiles";
-import { CHAT_ATTACHMENT_ACCEPT, LONG_TEXT_ATTACH_CHARS, MAX_ATTACHMENTS } from "../pages/chat/attachmentLimits";
-import type { ChatAttachment, ChatModelCapabilities, ChatReasoningMode } from "../types";
+import { MAX_ATTACHMENTS } from "../pages/chat/attachmentLimits";
+import type { ChatAttachment, ChatModelCapabilities, ChatReasoningMode, ChatSearchHit } from "../types";
 import {
   AssistantTimeline,
   dropUnstartedTools,
@@ -103,22 +103,13 @@ type TaskRow = RescueTask;
 
 let seq = 0;
 const nk = () => `k${++seq}`;
+const EMPTY_CITATIONS: Record<string, string> = {};
+const EMPTY_SOURCES: ChatSearchHit[] = [];
 
 const MODES = [
   { id: "ask", label: "始终询问", desc: "只读自动放行（git 工作树里的文件编辑也自动）；其余操作逐一向你确认" },
   { id: "auto_edit", label: "必要时询问", desc: "自动完成常规修改和命令；只有危险命令（关机、rm -rf 非 /tmp 等）与 .git 控制路径仍会问你" },
   { id: "yolo", label: "完全自动", desc: "所有操作和判断自动完成；只有计划模式下的计划仍会等你审阅" },
-];
-
-const SLASH = [
-  { cmd: "/new", desc: "创建新会话", alias: "/clear" },
-  { cmd: "/plan", desc: "切换计划模式 开/关" },
-  { cmd: "/compact", desc: "压缩会话历史" },
-  { cmd: "/undo", desc: "撤销上一条提示词" },
-  { cmd: "/fork", desc: "分叉会话" },
-  { cmd: "/export", desc: "导出会话为 Markdown" },
-  { cmd: "/status", desc: "显示当前会话状态" },
-  { cmd: "/help", desc: "查看全部命令" },
 ];
 
 const TOOL_LABEL: Record<string, string> = {
@@ -523,7 +514,7 @@ export function RescueWorkbench() {
   const [sessions, setSessions] = useState<RescueSessionItem[]>([]);
   const [current, setCurrent] = useState<RescueSession | null>(null);
   const [chatItems, setChatItems] = useState<ChatItem[]>([]);
-  const [input, setInput] = useState("");
+  const composerRef = useRef<ComposerHandle>(null);
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [stopping, setStopping] = useState(false);
@@ -576,11 +567,11 @@ export function RescueWorkbench() {
   const [renameOpen, setRenameOpen] = useState(false);
   const [renameValue, setRenameValue] = useState("");
   const [deleteOpen, setDeleteOpen] = useState(false);
+  const [renameTarget, setRenameTarget] = useState<{ id: string; title: string } | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<{ id: string; title: string } | null>(null);
+  const [sessionMenuId, setSessionMenuId] = useState<string | null>(null);
+  const [showArchived, setShowArchived] = useState(false);
   const [diffPath, setDiffPath] = useState<string | null>(null);
-  const [slashIndex, setSlashIndex] = useState(0);
-  const [slashClosed, setSlashClosed] = useState(false);
-  const [mentionItems, setMentionItems] = useState<string[]>([]);
-  const [mentionIndex, setMentionIndex] = useState(0);
   const [todoOpen, setTodoOpen] = useState(false);
   const [draftMode, setDraftMode] = useState("ask");
   const [modeMenuOpen, setModeMenuOpen] = useState(false);
@@ -592,7 +583,6 @@ export function RescueWorkbench() {
   const [openFile, setOpenFile] = useState<{ path: string; content: string; size: number } | null>(null);
   const [previewMode, setPreviewMode] = useState(true);
   const [fileError, setFileError] = useState<string | null>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
   const [diagOpen, setDiagOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<"models" | "settings">("models");
@@ -616,7 +606,6 @@ export function RescueWorkbench() {
   const wasRunningRef = useRef(false);
   /// 回合完成时用户不在底部：浮出「查看完成结果」按钮，点了才回到底部。
   const [doneNotice, setDoneNotice] = useState(false);
-  const inputRef = useRef<HTMLTextAreaElement>(null);
   const currentRef = useRef<RescueSession | null>(null);
   currentRef.current = current;
   const bootstrapRef = useRef<RescueBootstrap | null>(null);
@@ -705,8 +694,46 @@ export function RescueWorkbench() {
     });
   }, [clearStopTimer]);
 
+  // Stream delta batching: merge per-token SSE deltas into at most one React update
+  // per animation frame so the main thread stays responsive to typing (especially IME).
+  const deltaBufRef = useRef<{ thinking: string; text: string }>({ thinking: "", text: "" });
+  const deltaRafRef = useRef<number | null>(null);
+  const flushDeltas = useCallback(() => {
+    if (deltaRafRef.current !== null) {
+      window.cancelAnimationFrame(deltaRafRef.current);
+      deltaRafRef.current = null;
+    }
+    const { thinking, text } = deltaBufRef.current;
+    if (!thinking && !text) return;
+    deltaBufRef.current = { thinking: "", text: "" };
+    setChatItems((prev) => {
+      let next = prev;
+      if (thinking) next = appendToLiveAssistant(next, (entries) => pushTimelineText(entries, "thinking", thinking));
+      if (text) next = appendToLiveAssistant(next, (entries) => pushTimelineText(entries, "text", text));
+      return next;
+    });
+    scrollBottom();
+  }, [scrollBottom]);
+  useEffect(() => () => {
+    if (deltaRafRef.current !== null) window.cancelAnimationFrame(deltaRafRef.current);
+  }, []);
+
   const handleEvent = useCallback(
     (event: RescueEvent) => {
+      if (event.type === "thinking_delta" || event.type === "assistant_delta") {
+        if (event.type === "thinking_delta") deltaBufRef.current.thinking += event.text ?? "";
+        else deltaBufRef.current.text += event.text ?? "";
+        if (deltaRafRef.current === null) {
+          deltaRafRef.current = window.requestAnimationFrame(() => {
+            deltaRafRef.current = null;
+            flushDeltas();
+          });
+        }
+        return;
+      }
+      // Preserve ordering: any non-delta event (tool call/result, turn end, snapshot...)
+      // must observe all text/thinking deltas that arrived before it.
+      flushDeltas();
       if (
         event.contextWindow != null
         || event.contextTokens != null
@@ -766,15 +793,9 @@ export function RescueWorkbench() {
           scrollBottom();
           break;
         }
+        // handled above via batched delta buffer
         case "thinking_delta":
-          setChatItems((prev) => appendToLiveAssistant(prev,
-            (entries) => pushTimelineText(entries, "thinking", event.text ?? "")));
-          scrollBottom();
-          break;
         case "assistant_delta":
-          setChatItems((prev) => appendToLiveAssistant(prev,
-            (entries) => pushTimelineText(entries, "text", event.text ?? "")));
-          scrollBottom();
           break;
         case "tool_prepare":
           if (event.name) {
@@ -1041,7 +1062,7 @@ export function RescueWorkbench() {
           break;
       }
     },
-    [beginTool, clearStopTimer, endTool, scrollBottom],
+    [beginTool, clearStopTimer, endTool, flushDeltas, scrollBottom],
   );
 
   const clearReconnectTimer = useCallback(() => {
@@ -1217,7 +1238,7 @@ export function RescueWorkbench() {
       followRef.current = true;
       setDoneNotice(false);
       if (status?.running) await ensureStream(session.id);
-      setTimeout(() => inputRef.current?.focus(), 50);
+      setTimeout(() => composerRef.current?.focus(), 50);
       return session;
     } catch (e) {
       setError(e instanceof Error ? e.message : "创建会话失败");
@@ -1281,7 +1302,7 @@ export function RescueWorkbench() {
           key: nk(),
           role: "notice",
           kind: "info",
-          text: SLASH.map((s) => `${s.cmd} ${s.desc}`).join(" · "),
+          text: COMPOSER_SLASH_COMMANDS.map((s) => `${s.cmd} ${s.desc}`).join(" · "),
         }]);
         return true;
       }
@@ -1367,10 +1388,10 @@ export function RescueWorkbench() {
       const updated = await rescueApi.undo(cur.id);
       applySession(updated);
       if (lastUser && lastUser.role === "user") {
-        setInput(lastUser.text ?? "");
+        composerRef.current?.setValue(lastUser.text ?? "");
         // 撤回后把原消息的附件放回输入区（与聊天页一致的还原方式）
         setAttachments(lastUser.attachments ?? []);
-        setTimeout(() => inputRef.current?.focus(), 30);
+        setTimeout(() => composerRef.current?.focus(), 30);
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : "撤销失败");
@@ -1393,13 +1414,13 @@ export function RescueWorkbench() {
     }
   };
 
-  const send = async (delivery: "queue" | "steer" = "queue") => {
-    const text = input.trim();
+  const send = async (delivery: "queue" | "steer" = "queue", textOverride?: string) => {
+    const text = (textOverride ?? "").trim();
     if ((!text && attachments.length === 0) || sending || !status?.running || !bootstrap) return;
     if (text.startsWith("/") && attachments.length === 0 && !current?.running) {
       try {
         if (await runCommand(text)) {
-          setInput("");
+          composerRef.current?.clear();
           return;
         }
       } catch (e) {
@@ -1417,7 +1438,7 @@ export function RescueWorkbench() {
           text,
           attachments: pendingAttachments.length > 0 ? pendingAttachments : undefined,
         }]);
-        setInput("");
+        composerRef.current?.clear();
         setAttachments([]);
         await rescueApi.sendMessage(current.id, text, { attachments: attachmentIds, delivery });
         followRef.current = true;
@@ -1456,9 +1477,9 @@ export function RescueWorkbench() {
           attachments: pendingAttachments.length > 0 ? pendingAttachments : undefined },
         { key: nk(), role: "assistant", entries: [], live: true },
       ]);
-      setInput("");
+      composerRef.current?.clear();
       setAttachments([]);
-      setSlashClosed(false);
+      
       setCurrent((c) => (c ? { ...c, running: true } : c));
       followRef.current = true;
       setDoneNotice(false);
@@ -1499,6 +1520,8 @@ export function RescueWorkbench() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // Never hijack IME composition keys (e.g. Esc closing the candidate popup).
+      if (e.isComposing || e.keyCode === 229) return;
       const modalOpen = settingsOpen || workspaceModal || renameOpen || deleteOpen
           || diagOpen;
       if (e.key === "Tab" && e.shiftKey && !modalOpen && !approval && status?.running) {
@@ -1788,33 +1811,6 @@ export function RescueWorkbench() {
     setAttachments((prev) => prev.filter((a) => a.id !== id));
   };
 
-  const mentionMatch = input.match(/(?:^|\s)@([^\s@]*)$/);
-  const mentionQuery = mentionMatch ? mentionMatch[1] : null;
-  useEffect(() => {
-    if (mentionQuery === null) {
-      setMentionItems([]);
-      return;
-    }
-    let alive = true;
-    const t = setTimeout(() => {
-      void rescueApi.searchFiles(mentionQuery, currentRef.current?.id)
-        .then((res) => {
-          if (alive) {
-            setMentionItems(res.paths.slice(0, 30));
-            setMentionIndex(0);
-          }
-        })
-        .catch(() => { if (alive) setMentionItems([]); });
-    }, 120);
-    return () => { alive = false; clearTimeout(t); };
-  }, [mentionQuery]);
-
-  const insertMention = (path: string) => {
-    setInput((prev) => prev.replace(/@([^\s@]*)$/, `@${path} `));
-    setMentionItems([]);
-    inputRef.current?.focus();
-  };
-
   const applyAuth = useCallback((auth?: RescueAuthStatus) => {
     if (!auth) return;
     setCurrent((c) => (c ? {
@@ -2039,12 +2035,66 @@ export function RescueWorkbench() {
     return null;
   })();
 
+  const refreshSessionList = () => {
+    void rescueApi.listSessions().then((r) => setSessions(r.sessions)).catch(() => {});
+  };
+  const handleForkSession = (id: string) => {
+    setSessionMenuId(null);
+    setMenuOpen(false);
+    void rescueApi.forkSession(id).then(async (f) => {
+      refreshSessionList();
+      applySession(f);
+      if (runningRef.current) await ensureStream(f.id);
+      setSidebarOpen(false);
+    }).catch((err) => setError(err instanceof Error ? err.message : "分叉失败"));
+  };
+  const handleToggleArchive = (item: { id: string; archived?: boolean }) => {
+    setSessionMenuId(null);
+    setMenuOpen(false);
+    void rescueApi.archiveSession(item.id, !item.archived)
+      .then(() => {
+        setSessions((prev) => prev.map((s) => s.id === item.id ? { ...s, archived: !item.archived } : s));
+      })
+      .catch((err) => setError(err instanceof Error ? err.message : "归档失败"));
+  };
+  const handleDeleteTarget = () => {
+    if (!deleteTarget) return;
+    const target = deleteTarget;
+    void rescueApi.deleteSession(target.id).then(() => {
+      setSessions((prev) => prev.filter((it) => it.id !== target.id));
+      if (currentRef.current?.id === target.id) {
+        stopStream();
+        setCurrent(null);
+        setChatItems([]);
+      }
+    }).catch((err) => setError(err instanceof Error ? err.message : "删除失败"));
+    setDeleteTarget(null);
+    setDeleteOpen(false);
+  };
+  const handleRenameTarget = () => {
+    if (!renameTarget || !renameTarget.title.trim()) return;
+    const nextTitle = renameTarget.title.trim();
+    void rescueApi.renameSession(renameTarget.id, nextTitle).then(() => {
+      setSessions((prev) => prev.map((it) => it.id === renameTarget.id ? { ...it, title: nextTitle } : it));
+      setCurrent((c) => (c && c.id === renameTarget.id ? { ...c, title: nextTitle } : c));
+    }).catch((err) => setError(err instanceof Error ? err.message : "重命名失败"));
+    setRenameTarget(null);
+    setRenameOpen(false);
+  };
+  const archivedCount = sessions.filter((s) => s.archived).length;
   const filteredSessions = sessions.filter((s) => (
-    !search.trim() || s.title.toLowerCase().includes(search.trim().toLowerCase())
+    (showArchived || !s.archived)
+    && (!search.trim() || s.title.toLowerCase().includes(search.trim().toLowerCase()))
   ));
   const running = !!(current?.running || sending);
   const agentView = agentViewId ? agents[agentViewId] ?? null : null;
   const agentCards = useMemo(() => agentCardsOf(agents), [agents]);
+  const agentsRef = useRef<Record<string, AgentRow>>({});
+  const onOpenAgentByCall = useCallback((callId: string) => {
+    const hit = agentsRef.current[callId];
+    if (hit) openAgentViewRef.current(hit.id);
+  }, []);
+  const openAgentViewRef = useRef<(id: string) => void>(() => {});
   /// 打开（或聚焦）一个子 Agent 标签页：右侧统一面板切到子 Agent 视图。
   const openAgentView = (id: string) => {
     setAgentTabs((prev) => (prev.includes(id) ? prev : [...prev, id]));
@@ -2052,6 +2102,8 @@ export function RescueWorkbench() {
     setRightTab("agents");
     setRightOpen(true);
   };
+  openAgentViewRef.current = openAgentView;
+  agentsRef.current = agents;
   /// 关闭一个子 Agent 标签页：只关标签，不删记录。关的是激活页就切到相邻标签；
   /// 一个标签都不剩时退回「子 Agent」列表（面板本身用右上角 × 关闭）。
   const closeAgentView = (id: string) => {
@@ -2124,11 +2176,6 @@ export function RescueWorkbench() {
       followRef.current = true;
     }
   }, [running]);
-  const slashQuery = input.startsWith("/") && !input.includes(" ") && !slashClosed ? input : null;
-  const slashItems = slashQuery
-    ? SLASH.filter((s) => s.cmd.startsWith(slashQuery) || (s.alias ?? "").startsWith(slashQuery))
-    : [];
-  useEffect(() => { setSlashIndex(0); }, [slashQuery]);
 
   return (
     <div className="rw-root rescue-shell studio-shell rescue-theme">
@@ -2200,31 +2247,80 @@ export function RescueWorkbench() {
                     </div>
                   </div>
                 </div>
-                <div className="chat-session-list scroll">
-                  {filteredSessions.length === 0 ? (
-                    <div className="chat-session-empty">暂无会话</div>
-                  ) : filteredSessions.map((s) => (
-                    <div
-                      key={s.id}
-                      className={`chat-session-item${current?.id === s.id ? " selected" : ""}`}
-                      role="button"
-                      tabIndex={0}
-                      onClick={() => void openSession(s.id)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" || e.key === " ") {
-                          e.preventDefault();
-                          void openSession(s.id);
-                        }
-                      }}
+                
+                  <div className="rw-archive-bar">
+                    <button
+                      type="button"
+                      className={`rw-archive-toggle${showArchived ? " active" : ""}`}
+                      onClick={() => setShowArchived((v) => !v)}
                     >
-                      <div className="chat-session-main">
-                        <div className="chat-session-title">{s.title || "新会话"}</div>
-                        <div className="chat-session-preview">{s.model || "—"}</div>
+                      {showArchived ? "收起已归档" : "显示已归档"} ({archivedCount})
+                    </button>
+                  </div>
+                  <div className="chat-session-list scroll" onScroll={() => setSessionMenuId(null)}>
+                    {filteredSessions.length === 0 ? (
+                      <div className="chat-session-empty">
+                        {sessions.length === 0 ? "暂无会话" : "没有匹配的会话（已归档会话可点上方按钮查看）"}
                       </div>
-                      {current?.id === s.id && current.running && <span className="rw-dot on small" />}
-                    </div>
-                  ))}
-                </div>
+                    ) : filteredSessions.map((s) => (
+                      <div
+                        key={s.id}
+                        className={`chat-session-item${current?.id === s.id ? " selected" : ""}${s.archived ? " rw-session-archived" : ""}`}
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => { setSessionMenuId(null); void openSession(s.id); }}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            void openSession(s.id);
+                          }
+                        }}
+                      >
+                        <div className="chat-session-main">
+                          <div className="chat-session-title">
+                            {s.archived ? "📦 " : ""}{s.title || "新会话"}
+                          </div>
+                          <div className="chat-session-preview">{s.model || "—"}</div>
+                        </div>
+                        {current?.id === s.id && current.running && <span className="rw-dot on small" />}
+                        <button
+                          type="button"
+                          className="rw-session-more-btn"
+                          title="会话操作：重命名 / 分叉 / 归档 / 删除"
+                          aria-label="会话操作"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setSessionMenuId((id) => (id === s.id ? null : s.id));
+                          }}
+                        >
+                          ⋯
+                        </button>
+                        {sessionMenuId === s.id && (
+                          <div
+                            className="rw-menu rw-session-row-menu"
+                            onClick={(e) => e.stopPropagation()}
+                            onMouseLeave={() => setSessionMenuId(null)}
+                          >
+                            <button onClick={() => {
+                              setRenameTarget({ id: s.id, title: s.title });
+                              setRenameValue(s.title);
+                              setRenameOpen(true);
+                              setSessionMenuId(null);
+                            }}>重命名</button>
+                            <button onClick={() => handleForkSession(s.id)}>分叉</button>
+                            <button onClick={() => handleToggleArchive(s)}>
+                              {s.archived ? "取消归档" : "归档"}
+                            </button>
+                            <button className="danger" onClick={() => {
+                              setDeleteTarget({ id: s.id, title: s.title });
+                              setDeleteOpen(true);
+                              setSessionMenuId(null);
+                            }}>删除</button>
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
                 <div className="studio-secondary-foot rescue-side-foot">
                   <button
                     className={`rw-auth-card ${status?.running ? "on" : ""}`}
@@ -2309,22 +2405,18 @@ export function RescueWorkbench() {
           </button>
           {menuOpen && current && (
             <div className="rw-menu" onMouseLeave={() => setMenuOpen(false)}>
-              <button onClick={() => { setRenameValue(current.title); setRenameOpen(true); setMenuOpen(false); }}>
+              <button onClick={() => {
+                setRenameTarget({ id: current.id, title: current.title });
+                setRenameValue(current.title);
+                setRenameOpen(true);
+                setMenuOpen(false);
+              }}>
                 重命名
               </button>
               <button onClick={() => { void undoLastPrompt(); setMenuOpen(false); }}>
                 撤回上一条并编辑
               </button>
-              <button onClick={() => {
-                void rescueApi.forkSession(current.id).then((f) => {
-                  setSessions((p) => [
-                    { id: f.id, title: f.title, model: f.model, createdAt: Date.now(), running: false },
-                    ...p,
-                  ]);
-                  applySession(f);
-                });
-                setMenuOpen(false);
-              }}>
+              <button onClick={() => handleForkSession(current.id)}>
                 分叉
               </button>
               <button onClick={() => { void runCommand("/export"); setMenuOpen(false); }}>
@@ -2333,7 +2425,17 @@ export function RescueWorkbench() {
               <button onClick={() => { void rescueApi.compact(current.id).then(applySession); setMenuOpen(false); }}>
                 压缩上下文
               </button>
-              <button className="danger" onClick={() => { setDeleteOpen(true); setMenuOpen(false); }}>
+              <button onClick={() => handleToggleArchive({
+                id: current.id,
+                archived: !!sessions.find((it) => it.id === current.id)?.archived,
+              })}>
+                {sessions.find((it) => it.id === current.id)?.archived ? "取消归档" : "归档"}
+              </button>
+              <button className="danger" onClick={() => {
+                setDeleteTarget({ id: current.id, title: current.title });
+                setDeleteOpen(true);
+                setMenuOpen(false);
+              }}>
                 删除
               </button>
             </div>
@@ -2429,7 +2531,7 @@ export function RescueWorkbench() {
                               </div>
                             )
                           )}
-                          {item.text && <span>{item.text}</span>}
+                          {item.text && <span style={{ whiteSpace: "pre-wrap" }}>{item.text}</span>}
                         </div>
                         <div className="chat-msg-actions studio-user-actions">
                           <button
@@ -2467,15 +2569,12 @@ export function RescueWorkbench() {
                         {item.entries.length > 0 ? (
                           <AssistantTimeline
                             entries={item.entries}
-                            citations={{}}
-                            sources={[]}
+                            citations={EMPTY_CITATIONS}
+                            sources={EMPTY_SOURCES}
                             labelOf={labelOf}
                             live={live}
                             agents={agentCards}
-                            onOpenAgent={(callId) => {
-                              const hit = agentCards[callId];
-                              if (hit) openAgentView(hit.id);
-                            }}
+                            onOpenAgent={onOpenAgentByCall}
                           />
                         ) : (
                           <div className="chat-bubble chat-thinking">
@@ -2605,134 +2704,41 @@ export function RescueWorkbench() {
               }}
             >
               {dragOver && <div className="chat-drop-hint">松开上传附件</div>}
-              {attachments.length > 0 && (
-                <AttachmentChips
-                  attachments={attachments}
-                  resolveUrl={(id) => rescueApi.attachmentUrl(id)}
-                  onRemove={removeAttachment}
-                  onPreview={openAttachmentPreview}
-                />
-              )}
-              {mentionItems.length > 0 && !slashQuery && (
-                <div className="rw-slash-menu rw-mention-menu">
-                  <div className="rw-slash-title">引用文件</div>
-                  {mentionItems.map((path, i) => (
-                    <button
-                      key={path}
-                      className={i === mentionIndex ? "selected" : ""}
-                      onMouseEnter={() => setMentionIndex(i)}
-                      onClick={() => insertMention(path)}
-                    >
-                      <b>@</b>
-                      <span className="rw-slash-desc rw-mono">{path}</span>
-                      <span className="rw-slash-key">{i === mentionIndex ? "↵ 引用" : ""}</span>
-                    </button>
-                  ))}
-                  <div className="rw-slash-foot">↑↓ 切换 · Enter 引用 · Esc 关闭</div>
-                </div>
-              )}
-              {slashQuery && slashItems.length > 0 && (
-                <div className="rw-slash-menu">
-                  <div className="rw-slash-title">命令</div>
-                  {slashItems.map((item, i) => (
-                    <button
-                      key={item.cmd}
-                      className={i === slashIndex ? "selected" : ""}
-                      onMouseEnter={() => setSlashIndex(i)}
-                      onClick={() => {
-                        void runCommand(item.cmd)
-                          .then(() => { setInput(""); setSlashClosed(false); })
-                          .catch((e) => setError(String(e)));
-                      }}
-                    >
-                      <b>{item.cmd.replace(/^\//, "")}</b>
-                      <span className="rw-slash-alias">{item.alias ?? ""}</span>
-                      <span className="rw-slash-desc">{item.desc}</span>
-                      <span className="rw-slash-key">{i === slashIndex ? "↵ 执行" : ""}</span>
-                    </button>
-                  ))}
-                  <div className="rw-slash-foot">↑↓ 切换 · Enter 选择 · Esc 关闭</div>
-                </div>
-              )}
-              <div className={`rescue-composer-box${dragOver ? " is-dragging" : ""}`}>
-              <textarea
-                ref={inputRef}
-                className="studio-composer-input rescue-composer-input"
-                rows={2}
-                placeholder={status?.running ? "输入 @ 引用文件，以 / 开头使用命令或技能" : "应急 Agent 未启动"}
+              <RescueComposer
+                ref={composerRef}
                 disabled={!status?.running}
-                value={input}
-                onChange={(e) => { setInput(e.target.value); setSlashClosed(false); }}
-                onPaste={(e) => {
-                  const files = Array.from(e.clipboardData.files);
-                  if (files.length > 0) {
-                    e.preventDefault();
-                    void addFiles(files);
-                    return;
-                  }
-                  // 长文本粘贴不灌满输入框：超过 1800 字转成 .txt 附件（与聊天页一致）
-                  const pasted = e.clipboardData.getData("text/plain");
-                  if (pasted.length > LONG_TEXT_ATTACH_CHARS) {
-                    e.preventDefault();
-                    void uploadLongText(pasted);
-                  }
+                running={!!current?.running}
+                sending={sending}
+                stopping={stopping}
+                sessionId={current?.id ?? null}
+                hasAttachments={attachments.length > 0}
+                placeholder={status?.running ? "输入 @ 引用文件，以 / 开头使用命令或技能" : "应急 Agent 未启动"}
+                onSubmit={(text, delivery) => void send(delivery, text)}
+                onRunCommand={(cmd) => {
+                  void runCommand(cmd)
+                    .then(() => { composerRef.current?.clear(); })
+                    .catch((err) => setError(err instanceof Error ? err.message : String(err)));
                 }}
-                onKeyDown={(e) => {
-                  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
-                    e.preventDefault();
-                    void send("steer");
-                    return;
-                  }
-                  if (mentionItems.length > 0 && !slashQuery) {
-                    if (e.key === "ArrowDown") { e.preventDefault(); setMentionIndex((i) => (i + 1) % mentionItems.length); return; }
-                    if (e.key === "ArrowUp") { e.preventDefault(); setMentionIndex((i) => (i - 1 + mentionItems.length) % mentionItems.length); return; }
-                    if (e.key === "Escape") { e.preventDefault(); setMentionItems([]); return; }
-                    if (e.key === "Enter" || e.key === "Tab") {
-                      e.preventDefault();
-                      insertMention(mentionItems[mentionIndex] ?? mentionItems[0]);
-                      return;
-                    }
-                  }
-                  if (slashItems.length > 0) {
-                    if (e.key === "ArrowDown") { e.preventDefault(); setSlashIndex((i) => (i + 1) % slashItems.length); return; }
-                    if (e.key === "ArrowUp") { e.preventDefault(); setSlashIndex((i) => (i - 1 + slashItems.length) % slashItems.length); return; }
-                    if (e.key === "Escape") { e.preventDefault(); setSlashClosed(true); return; }
-                    if (e.key === "Enter" || e.key === "Tab") {
-                      e.preventDefault();
-                      const item = slashItems[slashIndex] ?? slashItems[0];
-                      void runCommand(item.cmd)
-                        .then(() => { setInput(""); setSlashClosed(false); })
-                        .catch((err) => setError(String(err)));
-                      return;
-                    }
-                  }
-                  if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-                    e.preventDefault();
-                    void send();
-                  }
-                }}
-              />
-              <div className="studio-composer-row">
-                <div className="rescue-bar-primary">
+                onFilesSelected={(files) => void addFiles(files)}
+                onUploadLongText={(text) => void uploadLongText(text)}
+                onStop={requestStop}
+                topSlot={attachments.length > 0 ? (
+                  <AttachmentChips
+                    attachments={attachments}
+                    resolveUrl={(id) => rescueApi.attachmentUrl(id)}
+                    onRemove={removeAttachment}
+                    onPreview={openAttachmentPreview}
+                  />
+                ) : undefined}
+                leftTools={<>
                   <div className="studio-composer-tools">
-                    <input
-                      ref={fileInputRef}
-                      type="file"
-                      accept={CHAT_ATTACHMENT_ACCEPT}
-                      multiple
-                      hidden
-                      onChange={(e) => {
-                        if (e.target.files) void addFiles(e.target.files);
-                        e.target.value = "";
-                      }}
-                    />
                     <button
                       type="button"
                       className="studio-tool-btn studio-attach-btn"
                       title="添加图片 / PDF / Office / 文本"
                       aria-label="添加附件"
                       disabled={!status?.running || uploading}
-                      onClick={() => fileInputRef.current?.click()}
+                      onClick={() => document.getElementById("rescue-composer-file-input")?.click()}
                     >
                       <span aria-hidden="true">＋</span>
                       <span className="rescue-attach-label">{uploading ? "上传中…" : "附件"}</span>
@@ -2791,8 +2797,8 @@ export function RescueWorkbench() {
                     popupClassName="rescue-theme"
                     hint="当前占用是模型这一轮实际看到的 tokens（含缓存前缀；上一次服务商用量 + 之后新增内容的估算）；构成按字符估算（约 3 字符/token，图片按 1K/张），接近窗口上限前自动压缩。"
                   />
-                </div>
-                <div className="rescue-bar-secondary">
+                </>}
+                modelTools={
                   <div className="studio-field rescue-model-field">
                     <span>模型</span>
                     <ModelPicker
@@ -2805,41 +2811,8 @@ export function RescueWorkbench() {
                       onAdd={() => openSettings("models")}
                     />
                   </div>
-                  {current?.running && (
-                    <button
-                      className="btn btn-text rescue-inject-btn"
-                      disabled={stopping || (!input.trim() && attachments.length === 0)}
-                      title="注入当前运行中的回合 (Ctrl+S)"
-                      onClick={() => void send("steer")}
-                    >
-                      注入
-                    </button>
-                  )}
-                  {current?.running ? (
-                    <button
-                      className="btn btn-outline studio-stop rescue-stop-btn"
-                      disabled={stopping}
-                      aria-label={stopping ? "正在停止" : "停止当前回合"}
-                      title="停止当前回合 (Esc)"
-                      onClick={requestStop}
-                    >
-                      <span className="studio-stop-mark" aria-hidden="true" />
-                      {stopping ? "停止中…" : "停止"}
-                    </button>
-                  ) : (
-                    <button
-                      className="btn btn-raised studio-send rescue-send-btn"
-                      disabled={!status?.running || (!input.trim() && attachments.length === 0) || sending}
-                      aria-label="发送"
-                      title="发送 (Enter)"
-                      onClick={() => void send()}
-                    >
-                      <ArrowForwardIcon size={16} />
-                    </button>
-                  )}
-                </div>
-              </div>
-              </div>
+                }
+              />
               {error && (
                 <div className="rw-error">
                   <span>{error}</span>
@@ -3584,52 +3557,37 @@ export function RescueWorkbench() {
         </div>
       </RwModal>
 
-      <RwModal open={renameOpen} title="重命名会话" onClose={() => setRenameOpen(false)}>
+      <RwModal open={renameOpen} title="重命名会话" onClose={() => { setRenameOpen(false); setRenameTarget(null); }}>
         <div className="rw-form">
           <input
             className="input"
             value={renameValue}
             onChange={(e) => setRenameValue(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.nativeEvent.isComposing) handleRenameTarget();
+            }}
             autoFocus
           />
           <div className="rw-form-actions">
-            <button className="btn btn-text" onClick={() => setRenameOpen(false)}>取消</button>
+            <button className="btn btn-text" onClick={() => { setRenameOpen(false); setRenameTarget(null); }}>取消</button>
             <button
               className="btn btn-raised"
               disabled={!renameValue.trim()}
-              onClick={() => {
-                if (current) {
-                  void rescueApi.renameSession(current.id, renameValue.trim()).then((sess) => {
-                    setCurrent((c) => (c ? { ...c, title: sess.title } : c));
-                    setSessions((prev) => prev.map((it) => (it.id === sess.id ? { ...it, title: sess.title } : it)));
-                  }).catch((err) => setError(String(err)));
-                }
-                setRenameOpen(false);
-              }}
+              onClick={handleRenameTarget}
             >保存</button>
           </div>
         </div>
       </RwModal>
 
-      <RwModal open={deleteOpen} title="删除会话" onClose={() => setDeleteOpen(false)}>
+      <RwModal open={deleteOpen} title="删除会话" onClose={() => { setDeleteOpen(false); setDeleteTarget(null); }}>
         <div className="rw-form">
-          <div>确定删除会话「{current?.title}」？删除后无法恢复。</div>
+          <div>确定删除会话「{deleteTarget?.title}」？删除后无法恢复（如只想从列表收起，可选择归档）。</div>
           <div className="rw-form-actions">
-            <button className="btn btn-text" onClick={() => setDeleteOpen(false)}>取消</button>
+            <button className="btn btn-text" onClick={() => { setDeleteOpen(false); setDeleteTarget(null); }}>取消</button>
             <button
               className="btn btn-outline"
               style={{ color: "var(--monet-error)" }}
-              onClick={() => {
-                if (current) {
-                  void rescueApi.deleteSession(current.id).then(() => {
-                    setSessions((prev) => prev.filter((it) => it.id !== current.id));
-                    stopStream();
-                    setCurrent(null);
-                    setChatItems([]);
-                  });
-                }
-                setDeleteOpen(false);
-              }}
+              onClick={handleDeleteTarget}
             >删除</button>
           </div>
         </div>
