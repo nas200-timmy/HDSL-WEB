@@ -1028,7 +1028,7 @@ public final class BrandInstaller {
         if (unsupported != null) {
             throw new BrandException(unsupported);
         }
-        if (brand == Brand.OPENCODE && OpenCodeSource.isV2(version) && !OpenCodeSource.isSource(version)) {
+        if (brand == Brand.OPENCODE && OpenCodeSource.isV2(version) && !OpenCodeSource.hasBasePathSupport(version)) {
             throw new BrandException("OpenCode " + version + " predates base-path support (2.4.0);"
                     + " install 2.4.0 or newer to run it under /i/<id>/");
         }
@@ -1867,22 +1867,55 @@ public final class BrandInstaller {
         // run leaves nothing half-installed to reason about.
         List<String> npmCi = List.of("npm", "ci", "-w", "server", "-w", "web", "--include-workspace-root",
                 "--registry=" + registry,
-                "--fetch-retries=5", "--fetch-retry-maxtimeout=120000", "--fetch-timeout=600000");
-        BrandException ciFailure = null;
-        for (int attempt = 1; attempt <= 3; attempt++) {
-            if (attempt > 1) {
-                message.accept("Dependency install did not finish; retrying (attempt " + attempt + " of 3)");
-            }
+                "--fetch-retries=3", "--fetch-retry-maxtimeout=30000", "--fetch-timeout=180000");
+        // Absolute GitHub-release tarball dependencies (`claude-web-engine`) bypass
+        // the npm registry mirror. Fetch them up front with mirror candidates and
+        // verify the lockfile's sha512, then point npm ci at the local files.
+        Path tarballCache = brandRoot.resolve("cache").resolve("github-tarballs");
+        try {
+            Files.createDirectories(tarballCache);
+        } catch (IOException ignored) {
+            // Non-fatal: fetchVerified falls back to npm ci on failure.
+        }
+        java.util.List<GitHubTarballPrefetch.TarballRef> refs = GitHubTarballPrefetch.findTarballRefs(target);
+        java.util.List<GitHubTarballPrefetch.TarballRef> verified = refs.isEmpty()
+                ? java.util.List.of()
+                : GitHubTarballPrefetch.fetchVerified(refs, tarballCache,
+                        BrandSources.release(brand).url(), message::accept);
+        Runnable rewriteAction = () -> { };
+        if (!verified.isEmpty()) {
             try {
-                runChecked(npmCi, target, environment, log, message, "installing dependencies");
-                ciFailure = null;
-                break;
-            } catch (BrandException e) {
-                ciFailure = e;
+                rewriteAction = GitHubTarballPrefetch.rewriteToLocalFiles(target, verified, tarballCache);
+            } catch (IOException e) {
+                message.accept("Local tarball rewrite unavailable; npm ci uses the original URL");
             }
         }
-        if (ciFailure != null) {
-            throw ciFailure;
+        final Runnable restoreManifests = rewriteAction;
+        try {
+            BrandException ciFailure = null;
+            for (int attempt = 1; attempt <= 3; attempt++) {
+                if (attempt > 1) {
+                    message.accept("Dependency install did not finish; retrying (attempt " + attempt + " of 3)");
+                }
+                try {
+                    runChecked(npmCi, target, environment, log, message, "installing dependencies");
+                    ciFailure = null;
+                    break;
+                } catch (BrandException e) {
+                    // A cancel kills npm with SIGKILL/SIGTERM (exit 137/143). The user
+                    // asked to stop; never turn that into three more 3-minute runs.
+                    if (message.cancelled() || (e.getMessage() != null
+                            && e.getMessage().contains("Install step was cancelled"))) {
+                        throw e;
+                    }
+                    ciFailure = e;
+                }
+            }
+            if (ciFailure != null) {
+                throw ciFailure;
+            }
+        } finally {
+            restoreManifests.run();
         }
         runChecked(List.of("npm", "run", "build", "-w", "web"),
                 target, environment, log, message, "building the web app");
