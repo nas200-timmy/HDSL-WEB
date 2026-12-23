@@ -360,13 +360,12 @@ final class BootstrapArchive {
     }
 
     private static InputStream decompress(String name, InputStream stream) throws IOException {
-        if (name.endsWith(".xz")) {
-            return new XZInputStream(stream);
-        }
-        if (name.endsWith(".gz")) {
-            return new GZIPInputStream(stream);
-        }
-        return stream;
+        // 压缩流解码统一复用 rescue 归档引擎的解码器（支持 xz / gz / bz2），自举包解包与通用解压同一份压缩层。
+        String lower = name.toLowerCase(java.util.Locale.ROOT);
+        org.hdsl.rescue.archive.ArchiveFormat fmt = lower.endsWith(".xz") ? org.hdsl.rescue.archive.ArchiveFormat.XZ
+                : lower.endsWith(".gz") ? org.hdsl.rescue.archive.ArchiveFormat.GZ
+                : lower.endsWith(".bz2") ? org.hdsl.rescue.archive.ArchiveFormat.BZ2 : null;
+        return fmt != null ? org.hdsl.rescue.archive.ArchiveFormat.openCompressorStream(fmt, stream) : stream;
     }
 
     private static void extractTarStream(InputStream stream,

@@ -41,6 +41,13 @@ dependencies {
     // 纯 Java Git：绝望环境里没有系统 git 也能做 status/diff/commit/回滚。
     implementation(libs.jgit.core)
 
+    // 纯 Java 归档/压缩：7z、tar、ar、zip、bzip2、xz 全套由 Commons Compress + tukaani xz
+    // 在进程内处理（面板运行时 classpath 本就传递依赖这两者，显式声明让独立 TUI 也自带）。
+    implementation(libs.commons.compress)
+    implementation(libs.xz)
+    implementation(libs.commons.io)
+    implementation(libs.commons.lang3)
+
     testImplementation(libs.junit.jupiter)
     testRuntimeOnly(libs.junit.platform.launcher)
 }
