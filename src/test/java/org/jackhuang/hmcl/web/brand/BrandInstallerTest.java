@@ -429,4 +429,42 @@ class BrandInstallerTest {
         assertTrue(Files.isRegularFile(target.resolve("packages/octop/dashboard/index.html")));
         assertFalse(Files.exists(uploaded), "a successful install removes the upload");
     }
+
+    /// Regression: a misplaced Octop-source-build OS check at the top of the shared
+    /// `install()` method rejected every brand on FreeBSD / OpenBSD / Windows with an
+    /// Octop error message. Studio (pure Java, embedded jar) must install everywhere,
+    /// and per-brand `notInstallableReason` must stay the platform authority.
+    @Test
+    void sharedInstallEntryDoesNotRejectNonLinuxMacWithOctopError() throws Exception {
+        byte[] jar = "studio-test-jar".getBytes(StandardCharsets.UTF_8);
+        StudioSource.bindEmbeddedForTests("0.0.0-test", jar);
+        try {
+            for (OperatingSystem os : List.of(OperatingSystem.FREEBSD,
+                    OperatingSystem.OPENBSD, OperatingSystem.WINDOWS)) {
+                Path studioRoot = root.resolve("studio-" + os.name().toLowerCase(java.util.Locale.ROOT));
+                BrandInstaller.installForOs(Brand.STUDIO, "0.0.0-test", studioRoot,
+                        (message, fraction) -> { }, BrandInstaller.Mode.FULL, os);
+                Path target = studioRoot.resolve(BrandInstaller.RELEASES_DIR).resolve("0.0.0-test");
+                assertTrue(Files.isRegularFile(target.resolve(Brand.STUDIO.installMarker())),
+                        "Studio jar must be extracted on " + os);
+            }
+
+            // Pure npm brands are offered on FreeBSD by the entry gate's authority
+            // (`notInstallableReason(os)`), and must not be disabled by an OS blanket rule.
+            for (Brand brand : List.of(Brand.KIMI, Brand.QWEN, Brand.PI_WEB,
+                    Brand.MIMO, Brand.MINIMAX, Brand.INFINITE_CANVAS)) {
+                assertTrue(brand.installableOn(OperatingSystem.FREEBSD), brand.id());
+                assertNull(brand.notInstallableReason(OperatingSystem.FREEBSD), brand.id());
+            }
+
+            // Brands explicitly disabled on a platform keep their own refusal reason.
+            BrandException hermesFailure = assertThrows(BrandException.class,
+                    () -> BrandInstaller.installForOs(Brand.HERMES, "0.15.0", root.resolve("hermes-bsd"),
+                            (message, fraction) -> { }, BrandInstaller.Mode.FULL, OperatingSystem.FREEBSD));
+            assertEquals(Brand.HERMES.notInstallableReason(OperatingSystem.FREEBSD),
+                    hermesFailure.getMessage());
+        } finally {
+            StudioSource.clearEmbeddedForTests();
+        }
+    }
 }

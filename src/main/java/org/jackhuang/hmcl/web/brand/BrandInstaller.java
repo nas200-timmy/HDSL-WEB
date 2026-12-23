@@ -1008,15 +1008,23 @@ public final class BrandInstaller {
     /// @param mode [Mode#FULL] for the pair, [Mode#TERMINAL_ONLY] for the Pi SDK alone
     public static void install(Brand brand, String version, Path brandRoot, Progress progress, Mode mode)
             throws BrandException {
+        installForOs(brand, version, brandRoot, progress, mode, OperatingSystem.CURRENT_OS);
+    }
+
+    /// Entry-point platform gate of [#install(Brand, String, Path, Progress, Mode)] with the
+    /// host OS supplied, so tests can exercise FreeBSD / OpenBSD / Windows refusals without
+    /// touching the process-wide `OperatingSystem.CURRENT_OS`. Only the entry checks read
+    /// `os`; brand-specific steps keep their own platform handling.
+    static void installForOs(Brand brand, String version, Path brandRoot, Progress progress,
+                             Mode mode, OperatingSystem os) throws BrandException {
         if (mode != Mode.FULL && brand != Brand.PI_WEB) {
             throw new BrandException(brand.id() + " has no terminal-only release; only pi-web does");
         }
-        if (OperatingSystem.CURRENT_OS != OperatingSystem.LINUX
-                && OperatingSystem.CURRENT_OS != OperatingSystem.MACOS) {
-            throw new BrandException("Octop 源码构建只在 Linux / macOS 提供（venv 使用 bin/python 布局）；"
-                    + "Windows 请使用便携包安装，BSD 平台暂不支持自动安装。");
-        }
-        String unsupported = brand.notInstallableReason(OperatingSystem.CURRENT_OS);
+        // Do not put an Octop-only OS check here: installOctopSource() and
+        // installOctopSourceInto() already guard Octop source builds, and a blanket
+        // Linux/macOS check at the shared entry point blocks Studio and pure-JS brands
+        // on FreeBSD and Windows (misreporting the failure as an Octop error).
+        String unsupported = brand.notInstallableReason(os);
         if (unsupported != null) {
             throw new BrandException(unsupported);
         }
