@@ -44,11 +44,12 @@ public final class RuntimePolicy {
         return action == null ? "" : action.trim().toLowerCase(Locale.ROOT);
     }
 
-    /// Only `list` and `resolve` are read-only. Unknown actions count as mutating
-    /// so a typo never runs free through a gate that errs closed.
+    /// Only `list`, `resolve` (and an omitted action, which executes as `list`)
+    /// are read-only. Unknown actions count as mutating so a typo never runs free
+    /// through a gate that errs closed.
     public static boolean isMutating(@Nullable JsonObject args) {
         return switch (actionOf(args)) {
-            case "list", "resolve" -> false;
+            case "", "list", "resolve" -> false;
             default -> true;
         };
     }

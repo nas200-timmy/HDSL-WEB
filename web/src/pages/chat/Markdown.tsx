@@ -97,16 +97,12 @@ const MermaidDiagram = memo(function MermaidDiagram({ code, streaming }: { code:
         </button>
         <button type="button" className="chat-code-btn" onClick={() => void copyText(code)}>复制</button>
       </div>
-      {showSource || error || !svg ? (
-        error ? (
-          <div className="rw-mermaid-error">Mermaid 图表语法有误，已显示源码</div>
-        ) : null
-      ) : null}
+      {error && <div className="rw-mermaid-error">Mermaid 图表语法有误，已显示源码</div>}
       {!showSource && !error && svg && (
         <div className="rw-mermaid-svg" dangerouslySetInnerHTML={{ __html: svg }} />
       )}
-      {(showSource || (!error && !svg)) && (!showSource ? <div className="rw-mermaid-loading">正在渲染图表…</div> : sourceBody)}
-      {(error || showSource) && error && sourceBody}
+      {!showSource && !error && !svg && <div className="rw-mermaid-loading">正在渲染图表…</div>}
+      {(showSource || error) && sourceBody}
     </div>
   );
 });

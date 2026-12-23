@@ -370,8 +370,8 @@ public final class PermissionGate {
         if ("transcode_manage".equals(tool.name())) {
             String action = stringArg(args, "action");
             String a = action == null ? "" : action.trim().toLowerCase(Locale.ROOT);
-            // 所有现有 transcode_manage 动作均有副作用；保留显式判断以便扩展只读子动作。
-            return !a.isEmpty();
+            // ffmpeg_wait 只轮询安装进度（仍要求 transcode scope），其余动作均有副作用。
+            return !a.isEmpty() && !"ffmpeg_wait".equals(a);
         }
         // A dry run only reads the disk; only a real deletion is a mutation.
         if ("panel_disk_cleanup".equals(tool.name())) {
@@ -617,7 +617,7 @@ public final class PermissionGate {
                     || (cmd.hasFileOperands() && cmd.canWriteFiles() && !isReadOnlyInspection(cmd));
             if (cmd.hasFileOperands()) {
                 for (String operand : cmd.fileOperands()) {
-                    String hit = protectedFileBlock(operand, writes, cmd.isSearchTool());
+                    String hit = protectedFileBlock(operand, writes);
                     if (hit != null) return hit;
                 }
             }
@@ -686,7 +686,7 @@ public final class PermissionGate {
             ".env", "server.yaml", "developer.json", "agent.json", "users.json",
             "launcher-settings.json", "credentials.yaml", "credentials.yml",
             "id_rsa", "id_ed25519", "id_dsa", "id_ecdsa",
-            "shadow", "gshadow", "sudoers", "opasswd");
+            "shadow", "gshadow", "sudoers", "opasswd", "passwd");
 
     private static final Set<String> CREDENTIAL_DIR_NAMES = Set.of("auth", "certs", ".ssh");
 
@@ -695,10 +695,6 @@ public final class PermissionGate {
     /// `src/main/java/.../web/auth/Foo.java` therefore is NOT blocked by the
     /// mere appearance of `auth` in a package name.
     private @Nullable String protectedFileBlock(String rawOperand, boolean isWrite) {
-        return protectedFileBlock(rawOperand, isWrite, false);
-    }
-
-    private @Nullable String protectedFileBlock(String rawOperand, boolean isWrite, boolean searchTarget) {
         String cleaned = stripOptionEquals(rawOperand).trim();
         if (cleaned.isEmpty() || isDeviceOrFd(cleaned)) return null;
         if (cleaned.startsWith("http://") || cleaned.startsWith("https://") || cleaned.startsWith("ssh://")) {
@@ -715,32 +711,8 @@ public final class PermissionGate {
         // - inside the workspace source tree (a package folder named `auth` with
         //   no credential store on disk): do not block — the individual secret
         //   filenames below still protect users.json/server.yaml anywhere.
-        Path cur = norm;
-        boolean inCredDir = false;
-        for (int i = 0; i < norm.getNameCount(); i++) {
-            String seg = norm.getName(i).toString().toLowerCase(Locale.ROOT);
-            if (CREDENTIAL_DIR_NAMES.contains(seg)) {
-                Path dirPrefix = norm.subpath(0, i + 1);
-                Path absDir = dirPrefix.toAbsolutePath();
-                if (dirPrefix.isAbsolute() || absDir.getNameCount() <= 3) {
-                    // e.g. /auth, /data/auth, /certs — top-level protected roots
-                    return "command is blocked: it accesses protected directory (" + absDir + ")";
-                }
-                // Deeper dirs (e.g. /data/hdsl/instances/x/home/auth): block if the
-                // target inside it is a protected file or this dir holds users.json.
-                // Only treat a nested folder named `auth`/`certs` as a credential
-                // store when it actually holds credential files (or when a file
-                // operand explicitly names a protected filename inside it).
-                if (holdsCredentialStore(absDir)) {
-                    inCredDir = true;
-                }
-            }
-        }
-        if (inCredDir && isWrite) {
-            // Mutating a real credential directory stays blocked.
-        } else if (inCredDir) {
-            // Reading a file inside a credential store: block (that is the secret content).
-            return "command is blocked: it accesses a file inside a protected credential directory (" + cleaned + ")";
+        if (isCredentialStorePath(norm)) {
+            return "command is blocked: it accesses a protected credential directory (" + cleaned + ")";
         }
 
         String fn = norm.getFileName() == null ? "" : norm.getFileName().toString().toLowerCase(Locale.ROOT);
@@ -749,17 +721,14 @@ public final class PermissionGate {
                 || (fn.contains("launcher-settings") && fn.endsWith(".json"))
                 || fn.contains(".credentials")
                 || fn.endsWith(".credentials.yaml") || fn.endsWith(".credentials.yml")) {
-            if (fn.startsWith(".env.") && isEnvExemption(fn)) return null;
-            // `/etc/passwd` only; ordinary passwd-named notes are not in /etc
-            if ((fn.equals("shadow") || fn.equals("gshadow") || fn.equals("passwd")
-                    || fn.equals("sudoers") || fn.equals("opasswd"))) {
-                Path parent = norm.getParent();
-                String par = parent == null ? "" : parent.toString();
-                if (!par.equals("/etc") && !par.endsWith("/etc")) {
-                    return null; // e.g. docs/shadow is not /etc/shadow
-                }
+            boolean envExample = fn.startsWith(".env.") && isEnvExemption(fn);
+            boolean systemOnly = fn.equals("shadow") || fn.equals("gshadow") || fn.equals("passwd")
+                    || fn.equals("sudoers") || fn.equals("opasswd");
+            Path parent = norm.getParent();
+            String par = parent == null ? "" : parent.toString();
+            if (!envExample && (!systemOnly || par.equals("/etc") || par.endsWith("/etc"))) {
+                return "command is blocked: it accesses protected file (" + cleaned + ")";
             }
-            return "command is blocked: it accesses protected file (" + cleaned + ")";
         }
         if (fn.endsWith(".pem") && !fn.endsWith(".pub.pem")) {
             return "command is blocked: it accesses a PEM key/certificate file (" + cleaned + ")";
@@ -774,11 +743,14 @@ public final class PermissionGate {
         // secretPath also returns the panel jar (which is fine to READ via Bash).
         try {
             if (java.nio.file.Files.exists(norm)) {
-                String real = norm.toRealPath().toString();
-                if (!isSourceFileInsideWorkspace(Path.of(real))) {
-                    String realName = Path.of(real).getFileName().toString().toLowerCase(Locale.ROOT);
-                    if (PROTECTED_FILE_NAMES.contains(realName) || realName.contains(".cred" + "entials")) {
-                        return "command is blocked: it points to a protected file (" + cleaned + ")";
+                Path real = norm.toRealPath();
+                if (isCredentialStorePath(real)) {
+                    return "command is blocked: symlink points into a protected credential directory (" + cleaned + ")";
+                }
+                if (!isSourceFileInsideWorkspace(real)) {
+                    String realName = real.getFileName() == null ? "" : real.getFileName().toString().toLowerCase(Locale.ROOT);
+                    if (PROTECTED_FILE_NAMES.contains(realName) || realName.contains(".credentials")) {
+                        return "command is blocked: symlink points to a protected file (" + cleaned + ")";
                     }
                 }
             }
@@ -792,6 +764,22 @@ public final class PermissionGate {
         String fn = norm.getFileName() == null ? "" : norm.getFileName().toString().toLowerCase(Locale.ROOT);
         return fn.endsWith(".java") || fn.endsWith(".kt") || fn.endsWith(".ts") || fn.endsWith(".tsx")
                 || fn.endsWith(".py") || fn.endsWith(".md") || fn.endsWith(".js");
+    }
+
+    private static boolean isCredentialStorePath(Path norm) {
+        for (int i = 0; i < norm.getNameCount(); i++) {
+            String seg = norm.getName(i).toString().toLowerCase(Locale.ROOT);
+            if (!CREDENTIAL_DIR_NAMES.contains(seg)) continue;
+            Path prefix = norm.subpath(0, i + 1);
+            Path absDir = norm.getRoot() != null ? norm.getRoot().resolve(prefix) : prefix;
+            if (absDir.getNameCount() <= 3) {
+                return true;
+            }
+            if (holdsCredentialStore(absDir)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static boolean holdsCredentialStore(Path dir) {

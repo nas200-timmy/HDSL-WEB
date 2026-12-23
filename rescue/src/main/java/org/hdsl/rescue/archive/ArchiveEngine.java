@@ -42,7 +42,7 @@ import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
 import org.apache.commons.compress.archivers.zip.ZipArchiveEntry;
-import org.apache.commons.compress.archivers.zip.ZipArchiveInputStream;
+import org.apache.commons.compress.archivers.zip.ZipFile;
 import org.apache.commons.compress.archivers.zip.ZipArchiveOutputStream;
 import org.jetbrains.annotations.Nullable;
 
@@ -160,12 +160,20 @@ public final class ArchiveEngine {
                 return out;
             }
             if (fmt == ArchiveFormat.ZIP) {
-                try (ZipArchiveInputStream zis = new ZipArchiveInputStream(
-                        new BufferedInputStream(Files.newInputStream(archive)), StandardCharsets.UTF_8.name(), false, true)) {
-                    ZipArchiveEntry e;
-                    while ((e = zis.getNextZipEntry()) != null) {
+                try (ZipFile zip = new ZipFile(archive.toFile(), StandardCharsets.UTF_8.name())) {
+                    java.util.Enumeration<ZipArchiveEntry> entries = zip.getEntries();
+                    while (entries.hasMoreElements()) {
+                        ZipArchiveEntry e = entries.nextElement();
                         if (!matchesPrefix(e.getName(), entryPrefixes)) continue;
-                        out.add(new EntryInfo(e.getName(), e.getSize(), e.isDirectory(), null, e.getUnixMode()));
+                        int mode = e.getUnixMode();
+                        boolean link = !e.isDirectory() && (mode & 0170000) == 0120000;
+                        String target = null;
+                        if (link) {
+                            try (InputStream in = zip.getInputStream(e)) {
+                                target = readLinkTarget(in);
+                            }
+                        }
+                        out.add(new EntryInfo(e.getName(), e.getSize(), e.isDirectory(), target, mode));
                     }
                 }
                 return out;
@@ -218,16 +226,24 @@ public final class ArchiveEngine {
                     streamTarEntries(tis, entryPrefixes, realRoot, opts, st, maxBytes);
                 }
             } else if (fmt == ArchiveFormat.ZIP) {
-                try (ZipArchiveInputStream zis = new ZipArchiveInputStream(
-                        new BufferedInputStream(Files.newInputStream(archive)), StandardCharsets.UTF_8.name(), false, true)) {
-                    ZipArchiveEntry e;
-                    while ((e = zis.getNextZipEntry()) != null) {
+                try (ZipFile zip = new ZipFile(archive.toFile(), StandardCharsets.UTF_8.name())) {
+                    java.util.Enumeration<ZipArchiveEntry> entries = zip.getEntries();
+                    while (entries.hasMoreElements()) {
+                        ZipArchiveEntry e = entries.nextElement();
                         if (!matchesPrefix(e.getName(), entryPrefixes)) continue;
                         String mapped = applyStripTop(e.getName(), opts.stripTop());
                         if (mapped == null) continue;
+                        int mode = e.getUnixMode();
+                        boolean link = !e.isDirectory() && (mode & 0170000) == 0120000;
+                        String linkTarget = null;
+                        if (link) {
+                            try (InputStream in = zip.getInputStream(e)) {
+                                linkTarget = readLinkTarget(in);
+                            }
+                        }
                         st.curSizeBox[0] = e.getSize();
                         safeWriteOne(realRoot, mapped, e.isDirectory() ? -1L : e.getSize(), e.isDirectory(),
-                                null, e.getUnixMode(), opts, st, maxBytes, () -> nonClosing(zis));
+                                linkTarget, mode, opts, st, maxBytes, () -> zip.getInputStream(e));
                     }
                 }
             } else if (fmt == ArchiveFormat.SEVENZ) {
@@ -363,6 +379,9 @@ public final class ArchiveEngine {
         Path target = safeResolve(realRoot, clean);
 
         if (linkTarget != null && !dir) {
+            if (linkTarget.isBlank()) {
+                throw new ArchiveException("归档包含空目标的链接条目: " + clean);
+            }
             if (opts.symlinkPolicy() == SymlinkPolicy.SKIP_LINKS) {
                 if (st.skippedLinks.size() < 200) st.skippedLinks.add(clean + " -> " + linkTarget);
                 return;
@@ -410,7 +429,7 @@ public final class ArchiveEngine {
             throw new ArchiveException("归档单条目超过 1 GiB 上限: " + clean);
         }
         long written = 0;
-        try (InputStream in = nonClosing(opener.open()); OutputStream out = Files.newOutputStream(target)) {
+        try (InputStream in = opener.open(); OutputStream out = Files.newOutputStream(target)) {
             byte[] buf = new byte[65536];
             int n;
             while ((n = in.read(buf)) >= 0) {
@@ -474,6 +493,18 @@ public final class ArchiveEngine {
         return resolved;
     }
 
+    /// Maps an archive entry name to its relative destination path under the
+    /// extraction root, applying the same normalization and stripTop rule used
+    /// during extraction. Returns null when the entry is fully stripped away.
+    public static @Nullable String mapEntryName(String name, @Nullable String stripTop) {
+        return applyStripTop(name, stripTop);
+    }
+
+    private static String readLinkTarget(InputStream in) throws IOException {
+        byte[] data = in.readNBytes(16_384);
+        return new String(data, StandardCharsets.UTF_8).trim();
+    }
+
     private static @Nullable String applyStripTop(String name, @Nullable String stripTop) {
         if (stripTop == null || stripTop.isBlank()) return cleanEntryName(name);
         String clean = cleanEntryName(name);
@@ -503,8 +534,12 @@ public final class ArchiveEngine {
 
     private static String cleanEntryName(String raw) {
         String clean = raw.replace('\\', '/');
-        while (clean.startsWith("./")) clean = clean.substring(2);
-        while (clean.startsWith("/")) clean = clean.substring(1);
+        String prev;
+        do {
+            prev = clean;
+            while (clean.startsWith("./")) clean = clean.substring(2);
+            while (clean.startsWith("/")) clean = clean.substring(1);
+        } while (!clean.equals(prev));
         return clean.endsWith("/") ? clean.substring(0, clean.length() - 1) : clean;
     }
 

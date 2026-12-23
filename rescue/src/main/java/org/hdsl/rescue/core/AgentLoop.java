@@ -837,10 +837,30 @@ public final class AgentLoop {
                             true);
                 }
             } else if ("transcode_manage".equals(tool.name())) {
-                events.toolRejected(call.id(), call.name(), "Plan 模式下只允许只读转码查询（可用 transcode_inspect），不能提交或管理转码队列");
-                return Message.toolResult(call.id(), call.name(),
-                        "{\"error\":\"plan_mode\",\"message\":\"plan mode only allows read-only transcode inspection via transcode_inspect; write the plan and call ExitPlanMode\"}",
-                        true);
+                String a = args.has("action") && args.get("action").isJsonPrimitive()
+                        ? args.get("action").getAsString().trim().toLowerCase(java.util.Locale.ROOT) : "";
+                if (!"ffmpeg_wait".equals(a)) {
+                    events.toolRejected(call.id(), call.name(), "Plan 模式下只允许只读转码查询（可用 transcode_inspect 或 ffmpeg_wait），不能提交或管理转码队列");
+                    return Message.toolResult(call.id(), call.name(),
+                            "{\"error\":\"plan_mode\",\"message\":\"plan mode only allows read-only transcode inspection via transcode_inspect or ffmpeg_wait; write the plan and call ExitPlanMode\"}",
+                            true);
+                }
+            } else if (RuntimePolicy.TOOL_NAME.equals(tool.name())) {
+                if (RuntimePolicy.isMutating(args)) {
+                    events.toolRejected(call.id(), call.name(), "Plan 模式下只允许只读运行时查询（action=list / resolve），不能安装或卸载运行时");
+                    return Message.toolResult(call.id(), call.name(),
+                            "{\"error\":\"plan_mode\",\"message\":\"plan mode only allows read-only panel_runtime_manage (list/resolve); write the plan and call ExitPlanMode\"}",
+                            true);
+                }
+            } else if ("Archive".equals(tool.name())) {
+                String a = args.has("action") && args.get("action").isJsonPrimitive()
+                        ? args.get("action").getAsString().trim() : "";
+                if (!"list".equalsIgnoreCase(a)) {
+                    events.toolRejected(call.id(), call.name(), "Plan 模式下只允许 Archive action=list 查看归档目录，不能解压或打包修改文件");
+                    return Message.toolResult(call.id(), call.name(),
+                            "{\"error\":\"plan_mode\",\"message\":\"plan mode only allows Archive action=list; write the plan and call ExitPlanMode\"}",
+                            true);
+                }
             } else if ("http_request".equals(tool.name())) {
                 String method = args.has("method") && args.get("method").isJsonPrimitive()
                         ? args.get("method").getAsString().trim().toUpperCase(java.util.Locale.ROOT) : "";
@@ -1335,7 +1355,8 @@ public final class AgentLoop {
                 yield "transcode";
             }
             case "pkg", "root_file" -> RootPolicy.ROOT_SCOPE;
-            default -> null;
+            default -> RuntimePolicy.TOOL_NAME.equals(tool.name())
+                    ? RuntimePolicy.requiredScope(args) : null;
         };
     }
 

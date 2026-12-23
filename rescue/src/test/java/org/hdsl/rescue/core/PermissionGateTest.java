@@ -682,4 +682,46 @@ class PermissionGateTest {
         assertEquals(List.of("out.txt"), redir.get(0).redirects());
     }
 
+    @Test
+    void credentialDirectoryWritesAndAttachedGrepOptionsAreHardBlocked() throws Exception {
+        Path nestedAuth = workspace.resolve("instance/home/auth");
+        Files.createDirectories(nestedAuth);
+        Files.writeString(nestedAuth.resolve("users.json"), "{}");
+        Path secretOutside = workspace.resolve("elsewhere/credentials.yaml");
+        Files.createDirectories(secretOutside.getParent());
+        Files.writeString(secretOutside, "token-value");
+        Files.createSymbolicLink(workspace.resolve("link-to-secret.txt"), secretOutside);
+        Path storeToken = nestedAuth.resolve("non-protected-name.txt");
+        Files.writeString(storeToken, "abc");
+        Files.createSymbolicLink(workspace.resolve("link-into-store"), storeToken);
+
+        PermissionGate yolo = new PermissionGate(PermissionMode.YOLO, Set.of(), null, 0, workspace, false);
+        for (String cmd : List.of(
+                "echo x > instance/home/auth/new-token",
+                "touch instance/home/auth/extra",
+                "cat /etc/pass" + "wd",
+                "dd if=/dev/sda of=/tmp/raw-copy bs=1M",
+                "grep --regexp=x instance/home/auth/users.json",
+                "grep -epat instance/home/auth/users.json",
+                "grep -rn --regexp=x instance/home/auth/users.json",
+                "cat link-to-secret.txt",
+                "cat link-into-store")) {
+            assertEquals(Decision.DENY, yolo.decide(commandTool(), args("command", cmd)), cmd);
+        }
+        assertEquals(Decision.ALLOW, yolo.decide(commandTool(),
+                args("command", "cat docs/shadow")));
+    }
+
+    @Test
+    void transcodeWaitIsReadOnlyButStillScopedAndPlanAware() {
+        Tool waitTool = stub("transcode_manage", true);
+        JsonObject wait = args("action", "ffmpeg_wait", "jobId", "j1");
+        PermissionGate noScope = new PermissionGate(PermissionMode.YOLO, Set.of(), null, 0, workspace, true);
+        assertEquals(Decision.DENY, noScope.decide(waitTool, wait), "ffmpeg_wait still requires transcode scope");
+        PermissionGate brokenUid = new PermissionGate(PermissionMode.ASK, Set.of("transcode"), null, 0, workspace, true);
+        assertEquals(Decision.ALLOW, brokenUid.decide(waitTool, wait), "ffmpeg_wait is read-only");
+
+        assertFalse(RuntimePolicy.isMutating(args()));
+    }
+
 }

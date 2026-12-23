@@ -282,6 +282,9 @@ public final class ShellDanger {
     /// For grep-family tools: skip the search pattern (first free argument, or
     /// the value of `-e`/`--regexp`), keep only real path targets (`-f FILE`
     /// still reads a pattern file, so it stays in fileOperands).
+    private static final String GREP_LONG_VALUE_OPTS = "|--max-count|--after-context|--before-context|--context|"
+            + "--devices|--directories|--include|--exclude|--exclude-from|--color|--colour|--glob|--type|--type-add|";
+
     private static List<String> searchFileOperands(List<String> args) {
         List<String> out = new ArrayList<>();
         boolean patternSeen = false;
@@ -290,16 +293,43 @@ public final class ShellDanger {
             String a = args.get(i);
             if (!optionsEnded && "--".equals(a)) { optionsEnded = true; continue; }
             if (!optionsEnded && a.startsWith("-") && a.length() > 1) {
-                if (a.equals("-e") || a.equals("--regexp")) {
-                    patternSeen = true;
-                    i++;
-                } else if (a.equals("-f") || a.equals("--file")) {
-                    patternSeen = true;
-                    if (i + 1 < args.size()) out.add(args.get(++i));
-                } else if (a.equals("-m") || a.equals("--max-count") || a.equals("-A") || a.equals("-B")
-                        || a.equals("-C") || a.equals("-g") || a.equals("--glob") || a.equals("-t")
-                        || a.equals("--type") || a.equals("--color") || a.equals("--colour")) {
-                    i++;
+                if (a.startsWith("--")) {
+                    if (a.startsWith("--regexp=")) {
+                        patternSeen = true;
+                    } else if (a.startsWith("--file=")) {
+                        patternSeen = true;
+                        out.add(a.substring("--file=".length()));
+                    } else if (a.equals("--regexp")) {
+                        patternSeen = true;
+                        i++;
+                    } else if (a.equals("--file")) {
+                        patternSeen = true;
+                        if (i + 1 < args.size()) out.add(args.get(++i));
+                    } else if (GREP_LONG_VALUE_OPTS.contains("|" + a + "|") && !a.contains("=")) {
+                        i++;
+                    }
+                    continue;
+                }
+                // Short-option cluster (e.g. -rn, -epat, -rePAT, -rf patterns.txt):
+                // the first e/f consumes the rest of the cluster (or next arg) as its value.
+                String cluster = a.substring(1);
+                for (int c = 0; c < cluster.length(); c++) {
+                    char ch = cluster.charAt(c);
+                    if (ch == 'e' || ch == 'f') {
+                        patternSeen = true;
+                        String rest = cluster.substring(c + 1);
+                        if (ch == 'f') {
+                            if (!rest.isEmpty()) out.add(rest);
+                            else if (i + 1 < args.size()) out.add(args.get(++i));
+                        } else if (rest.isEmpty()) {
+                            i++;
+                        }
+                        break;
+                    }
+                    if ("mABCdDgtJ".indexOf(ch) >= 0) {
+                        if (cluster.substring(c + 1).isEmpty()) i++;
+                        break;
+                    }
                 }
                 continue;
             }

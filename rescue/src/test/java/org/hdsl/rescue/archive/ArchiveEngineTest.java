@@ -138,6 +138,45 @@ class ArchiveEngineTest {
     }
 
     @Test
+    void zipSymlinksAreSkippedByDefaultAndMappedNamesMatchExtraction() throws Exception {
+        Path zip = dir.resolve("with-link.zip");
+        byte[] content = "bin".getBytes(StandardCharsets.UTF_8);
+        byte[] linkBytes = "bin".getBytes(StandardCharsets.UTF_8);
+        try (org.apache.commons.compress.archivers.zip.ZipArchiveOutputStream zos =
+                     new org.apache.commons.compress.archivers.zip.ZipArchiveOutputStream(zip.toFile())) {
+            org.apache.commons.compress.archivers.zip.ZipArchiveEntry file =
+                    new org.apache.commons.compress.archivers.zip.ZipArchiveEntry("pkg/bin");
+            file.setSize(content.length);
+            file.setUnixMode(0100755);
+            zos.putArchiveEntry(file);
+            zos.write(content);
+            zos.closeArchiveEntry();
+
+            org.apache.commons.compress.archivers.zip.ZipArchiveEntry sym =
+                    new org.apache.commons.compress.archivers.zip.ZipArchiveEntry("pkg/alias");
+            sym.setSize(linkBytes.length);
+            sym.setUnixMode(0120777);
+            zos.putArchiveEntry(sym);
+            zos.write(linkBytes);
+            zos.closeArchiveEntry();
+            zos.finish();
+        }
+
+        List<ArchiveEngine.EntryInfo> listed = ArchiveEngine.list(zip, null);
+        assertTrue(listed.stream().anyMatch(e -> "pkg/alias".equals(e.name()) && e.linkTarget() != null),
+                "zip symlink must be reported as a link in list(): " + listed);
+
+        Path dest = dir.resolve("zip-skip");
+        var report = ArchiveEngine.extract(zip, dest, ArchiveEngine.Options.agentDefault(), null);
+        assertEquals(1, report.filesWritten());
+        assertFalse(Files.exists(dest.resolve("pkg/alias")), "SKIP_LINKS must not write link text as a file");
+        assertTrue(Files.isExecutable(dest.resolve("pkg/bin")));
+
+        assertEquals("a/b.txt", ArchiveEngine.mapEntryName("/./a/b.txt", null));
+        assertEquals("b.txt", ArchiveEngine.mapEntryName("./a/b.txt", "1"));
+    }
+
+    @Test
     void readsAndExtractsDebPackagesWithControlMetadata() throws Exception {
         // 用纯 Java 组装标准 Debian ar 结构：debian-binary + control.tar.gz + data.tar.xz
         Path controlTar = dir.resolve("control.tar.gz");

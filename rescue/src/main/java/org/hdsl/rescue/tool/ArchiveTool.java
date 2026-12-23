@@ -145,7 +145,7 @@ public final class ArchiveTool implements Tool {
         List<String> prefixes = splitPrefixes(ToolSupport.str(args, "entries"));
         for (ArchiveEngine.EntryInfo ei : ArchiveEngine.list(archive, prefixes)) {
             if (ei.directory() || ei.linkTarget() != null) continue;
-            String mapped = stripForCheck(ei.name(), stripTopRaw);
+            String mapped = ArchiveEngine.mapEntryName(ei.name(), stripTopRaw);
             if (mapped == null || mapped.isBlank()) continue;
             Path target = dest.resolve(mapped).normalize();
             if (!target.startsWith(dest.toAbsolutePath().normalize())) continue;
@@ -232,20 +232,6 @@ public final class ArchiveTool implements Tool {
     private static String stripExt(String name) {
         int dot = name.lastIndexOf('.');
         return dot > 0 ? name.substring(0, dot) : name + ".out";
-    }
-
-    private static @Nullable String stripForCheck(String name, @Nullable String stripTopRaw) {
-        String clean = name.replace('\\', '/').replaceAll("^\\./+|/+$", "");
-        if (stripTopRaw == null || stripTopRaw.isBlank()) return clean;
-        int skip = Integer.parseInt(stripTopRaw);
-        String[] parts = clean.split("/+");
-        if (parts.length <= skip) return null;
-        StringBuilder sb = new StringBuilder();
-        for (int i = skip; i < parts.length; i++) {
-            if (i > skip) sb.append('/');
-            sb.append(parts[i]);
-        }
-        return sb.toString();
     }
 
     private static @Nullable List<String> splitPrefixes(@Nullable String raw) {
