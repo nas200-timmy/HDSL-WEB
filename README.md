@@ -120,7 +120,7 @@ Grok Build
 | 种子地图 | MC 实例页签或独立页面 `/mc/preview`：填版本 + 种子出群系/结构/史莱姆俯视图；Java 内核（cubiomes 移植，秒级大范围）与真服务端（逐格精确）两种引擎，1.12.2 到最新版；支持历史、缩放拖动、结构搜索/过滤/测距与 agent 文本报告。精度差异见 [docs/seedmap-deviations.md](docs/seedmap-deviations.md)。见 [docs/seed-preview.md](docs/seed-preview.md) / [docs/seedmap.md](docs/seedmap.md) |
 | 媒体与转码 | 默认关闭的功能；开关同样在「设置 → 品牌实例」，需开发者密码并阅读须知。媒体根同时是播放器的来源：视频支持直接播放、H.264 remux 与 HEVC/AC3 转码缓存，音乐按文件夹建队列并在主界面保留全局播放条；服务端队列批量编码，硬件失败按 QSV → VAAPI → CPU 每次降一档（或完全自动化），参数面板对齐 3FUI；准备文件是跨页工作区，工具改成批量工作台，队列带实时遥测与持续日志，每个作业记录实际启动的 ffmpeg。媒体根是 `/home/hdsl/video`。ffmpeg 走受控运行时：内置 7.1 / 8.1 目录与镜像、BtbN / gyan.dev / Jellyfin 二进制来源、系统 PATH 与 Linux 全编码源码构建，安装/切换/回滚/GC 都在「设置 → 转码」的账本表格里。见 [docs/transcode.md](docs/transcode.md) |
 | 下载源 | 设置页可选预设镜像（npmmirror / 中科大 / 腾讯云 / 华为云 / 官方）或手填 URL；保存即生效。见 [docs/deployment.md](docs/deployment.md) |
-| 应急 Agent | 面板内置的托底排障 Agent（`:rescue` 子项目打进 jar），默认关闭，需开发者提权开启并二次确认；自带文件/Bash/双后端 Git/root 修复与实例管理工具，以 agent uid 执行写与命令，容器缺 `setpriv` 时 fail-closed。另有原生 Pi 工作台 `/pi/<id>`。见 [docs/rescue.md](docs/rescue.md)、[docs/pi-native.md](docs/pi-native.md) |
+| 应急 Agent | 面板内置的托底排障 Agent（`:rescue` 子项目打进 jar），默认关闭，需开发者提权开启并二次确认；自带文件/Bash/双后端 Git/统一纯 Java 归档与 root 修复、托管运行时和转码队列管理工具，以 agent uid 执行写与命令，容器缺 `setpriv` 时 fail-closed；工作台支持会话归档与右侧转码队列面板。另有原生 Pi 工作台 `/pi/<id>`。见 [docs/rescue.md](docs/rescue.md)、[docs/pi-native.md](docs/pi-native.md) |
 | 安全 | 威胁模型、误配自查与免责统一在 [docs/security.md](docs/security.md)；裸 HTTP 的密码/聊天信封只防被动嗅探，`/plain` + IE11 是已知明文洞（§6.1） |
 | 版本锁与迁移 | 实例可**锁定 dsh 版本**（锁定时安装接口拒绝换版本）；换版本前**预演**会失去哪些插件；换完把不兼容的插件**自动停用**并留一条待办（更新 / 保持停用 / 卸载），可整批回滚。见 [docs/plugin-management.md](docs/plugin-management.md) |
 | 从零重建 | [docs/build-from-scratch-prompt.md](docs/build-from-scratch-prompt.md) 是一份完整任务提示词，**只在新仓库用** |
@@ -182,7 +182,7 @@ Linux / macOS：
 (cd brands/pi-web && npm ci)   # Pi Agent Host 依赖；Gradle 会调它出 out/host 打进 jar
 ./gradlew shadowJar
 # → build/libs/hdsl-web-0.1.0-dev.jar
-# 正式版本号：./gradlew shadowJar -PreleaseVersion=0.7.20
+# 正式版本号：./gradlew shadowJar -PreleaseVersion=0.7.30
 ```
 
 Windows（PowerShell）：

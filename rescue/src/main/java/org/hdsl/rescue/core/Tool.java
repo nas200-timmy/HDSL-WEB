@@ -44,4 +44,13 @@ public interface Tool {
     /// @return the result text handed back to the model
     /// @throws ToolException with a model-actionable message on any failure
     String execute(JsonObject args, ToolContext ctx) throws Exception;
+
+    /// An optional human-friendly summary for the approval card of this call.
+    ///
+    /// Tools that manage shared resources (such as panel runtimes) override
+    /// this so the card can show — in full, not truncated to one raw JSON line —
+    /// which consumers currently use the runtime and what the model declared.
+    default @org.jetbrains.annotations.Nullable String approvalPreview(JsonObject args) {
+        return null;
+    }
 }

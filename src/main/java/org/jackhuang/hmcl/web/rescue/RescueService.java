@@ -1087,22 +1087,87 @@ public final class RescueService {
     /// Lists every session id with its metadata, newest first.
     public JsonArray listSessions() {
         JsonArray out = new JsonArray();
+        java.util.Set<String> archivedIds = archivedSessionIds();
         for (String id : store.list()) {
             try {
                 var meta = store.meta(id);
+                RescueSession live = sessions.get(id);
+                String title = live != null && live.title != null ? live.title : null;
+                if (title == null || title.isBlank()) {
+                    // `meta.title` is the title at creation time ("新会话"); the latest
+                    // rename or auto-title is stored as a trailing `title` event.
+                    title = store.lastTitle(id);
+                }
+                if (title == null || title.isBlank()) {
+                    title = meta != null && meta.has("title")
+                            ? meta.get("title").getAsString() : "rescue";
+                }
                 JsonObject o = new JsonObject();
                 o.addProperty("id", id);
-                o.addProperty("title", meta != null && meta.has("title")
-                        ? meta.get("title").getAsString() : "rescue");
-                o.addProperty("model", meta != null && meta.has("model")
-                        ? meta.get("model").getAsString() : "");
+                o.addProperty("title", title);
+                o.addProperty("model", live != null && live.connection != null
+                        ? live.connection.model()
+                        : (meta != null && meta.has("model") ? meta.get("model").getAsString() : ""));
                 o.addProperty("createdAt", meta != null && meta.has("createdAt")
                         ? meta.get("createdAt").getAsLong() : 0);
-                o.addProperty("running", sessions.containsKey(id) && sessions.get(id).running.get());
+                o.addProperty("running", live != null && live.running.get());
+                o.addProperty("archived", archivedIds.contains(id));
                 out.add(o);
             } catch (IOException ignored) {
             }
         }
+        return out;
+    }
+
+    /// Persisted set of archived session ids (independent of the append-only
+    /// session JSONL so archiving never rewrites conversation history).
+    private Path archivedFile() {
+        return store.root().resolve("archived-sessions.json");
+    }
+
+    private synchronized java.util.Set<String> archivedSessionIds() {
+        java.util.LinkedHashSet<String> ids = new java.util.LinkedHashSet<>();
+        try {
+            Path f = archivedFile();
+            if (java.nio.file.Files.isRegularFile(f)) {
+                JsonObject obj = com.google.gson.JsonParser
+                        .parseString(java.nio.file.Files.readString(f)).getAsJsonObject();
+                if (obj.has("archived") && obj.get("archived").isJsonArray()) {
+                    for (var el : obj.getAsJsonArray("archived")) {
+                        ids.add(el.getAsString());
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return ids;
+    }
+
+    private synchronized void saveArchivedSessionIds(java.util.Set<String> ids) throws IOException {
+        JsonObject obj = new JsonObject();
+        com.google.gson.JsonArray arr = new com.google.gson.JsonArray();
+        for (String id : ids) arr.add(id);
+        obj.add("archived", arr);
+        Path f = archivedFile();
+        Path tmp = f.resolveSibling(f.getFileName() + ".tmp");
+        java.nio.file.Files.writeString(tmp, obj.toString());
+        java.nio.file.Files.move(tmp, f, java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+    }
+
+    public JsonObject setSessionArchived(String id, boolean archived) {
+        if (id == null || id.isBlank()) throw new IllegalArgumentException("missing session id");
+        java.util.Set<String> ids = archivedSessionIds();
+        if (archived) ids.add(id);
+        else ids.remove(id);
+        try {
+            saveArchivedSessionIds(ids);
+        } catch (IOException e) {
+            throw new IllegalStateException("保存归档状态失败: " + e.getMessage(), e);
+        }
+        JsonObject out = new JsonObject();
+        out.addProperty("ok", true);
+        out.addProperty("archived", archived);
         return out;
     }
 
@@ -1526,7 +1591,8 @@ public final class RescueService {
             + "精确时间与实时路径可用 Bash 的 pwd/date 或 panel_status / panel_self_check 确认，不要猜测。\n"
             + "生命线：面板进程与运行中的 jar 不可杀、不可覆盖；auth/、certs/、server.yaml、.env、"
             + "SSH 私钥和账户文件硬阻断，任何权限模式下都不可绕过。\n"
-            + "Harness 约束：工具执行受工作区边界、降权子进程（Bash 与文件工具都按品牌实例同一 uid 运行）、硬阻断表和审批门保护；"
+            + "Harness 约束：工具执行受工作区边界、降权子进程（Bash 及文件工具 Read/Write/Edit/Patch/JsonEdit/Archive/CopyDir "
+            + "在容器具备 util-linux setpriv 时以运行时上下文「Agent 工作身份」标注的 uid 降权运行，非容器裸部署下与面板进程身份一致）、硬阻断表和审批门保护；"
             + "审批与执行都会写入 <data>/rescue/audit.jsonl；不要尝试修改或绕过这些约束。\n"
             + "工作方式:\n"
             + "- 先只读诊断（panel_status / panel_self_check / panel_logs / panel_diagnose_instance / Glob / Grep / Read），"
@@ -2021,7 +2087,15 @@ public final class RescueService {
 
     /// Deletes a session.
     public boolean deleteSession(String id) {
+        RescueSession live = sessions.get(id);
+        if (live != null && live.running.get()) {
+            cancel(id);
+        }
         sessions.remove(id);
+        java.util.Set<String> ids = archivedSessionIds();
+        if (ids.remove(id)) {
+            try { saveArchivedSessionIds(ids); } catch (IOException ignored) {}
+        }
         return store.delete(id);
     }
 
@@ -3016,12 +3090,17 @@ public final class RescueService {
         kept.add(Message.user("[历史上下文压缩摘要]\n" + summary));
         if (handover != null && !handover.isBlank()) {
             // The model's own words, unchanged: the summary is a second-hand
-            // account, this is what the model knew it was doing. It goes before
-            // the reminder so the reminder stays the last thing read.
+            // account, this is what the model knew it was doing.
             kept.add(Message.user(HANDOVER_PREFIX + "\n" + handover.strip()));
         }
+        // 主动触发压缩的 CompactContext 调用和它的 "it runs before your next step" 返回
+        // 不能留在 tail 里——否则压缩后的模型最后读到的仍是「它将在你的下一步之前运行」，
+        // 从而误以为压缩还没执行（实测踩过坑）。
+        kept.addAll(stripCompactionTriggerCalls(tail));
+        // 「上下文已压缩完成」的 reminder 必须放在整个历史的最末尾（tail 之后），
+        // 让模型最后读到的是确定的状态事实，而不是旧的工具指令。
         kept.add(Message.user(SYSTEM_REMINDER_START
-                + "上下文已压缩：较早对话已由上面的摘要代表，摘要不是实时状态；"
+                + "上下文已压缩完成：较早对话已由上面的摘要代表，摘要不是实时状态；"
                 + (handover != null && !handover.isBlank()
                         ? "摘要后面的那段交接是压缩前你自己写的，同样不是实时状态；"
                         : "")
@@ -3030,9 +3109,41 @@ public final class RescueService {
                         ? "被压缩掉的 " + archived + " 条消息原文已归档，需要精确内容时用 RecallContext 工具"
                         + "按关键字查询或用 from/count 按顺序翻找，不要凭摘要猜测。"
                         : "")
+                + "若压缩是刚通过 CompactContext 请求触发的，它现在已经执行完毕，不要重复调用 CompactContext。"
                 + "\n</system-reminder>"));
-        kept.addAll(tail);
         return kept;
+    }
+
+    /// Removes any assistant message that calls CompactContext (together with its
+    /// paired tool results) plus stray CompactContext tool results from a kept tail.
+    static List<Message> stripCompactionTriggerCalls(List<Message> tail) {
+        List<Message> cleaned = new ArrayList<>();
+        java.util.Set<String> droppedIds = new java.util.HashSet<>();
+        for (Message m : tail) {
+            if (m.role() == Message.Role.ASSISTANT && m.toolCalls() != null) {
+                boolean isCompact = false;
+                for (ToolCall tc : m.toolCalls()) {
+                    if ("CompactContext".equals(tc.name())) isCompact = true;
+                }
+                if (isCompact) {
+                    // 若同一 assistant 里还有别的非 CompactContext 调用，保留非压缩工具配对较复杂；
+                    // 压缩通常单独一轮触发，整轮 CompactContext 工具对一起剔除最干净。
+                    for (ToolCall tc : m.toolCalls()) {
+                        if (tc.id() != null) droppedIds.add(tc.id());
+                    }
+                    continue;
+                }
+            }
+            if (m.role() == Message.Role.TOOL && m.toolCallId() != null && droppedIds.contains(m.toolCallId())) {
+                continue;
+            }
+            // 额外防御：即使 CompactContext 调用本身已被前面逻辑移除，返回文本明确含 scheduled 标记的孤儿结果也不保留
+            if (m.role() == Message.Role.TOOL && m.name() != null && "CompactContext".equals(m.name())) {
+                continue;
+            }
+            cleaned.add(m);
+        }
+        return cleaned;
     }
 
     /// The `RecallContext` view over the messages earlier compactions dropped.

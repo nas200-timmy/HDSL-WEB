@@ -188,7 +188,7 @@ export function ReasoningBatchControl({
       ? batch.cancelled ? "已取消，保留已完成的结果" : "本轮探测完成"
       : batch?.cancelled
         ? "正在停止请求并保留已完成的结果…"
-        : "正在探测，最多同时测试 3 个模型";
+        : "正在探测，最多同时测试 10 个模型";
 
   return (
     <section className="reasoning-probe-card" aria-label="思考参数实测">
@@ -215,7 +215,7 @@ export function ReasoningBatchControl({
           </button>
         )}
       </div>
-      <div className="reasoning-probe-note">非聊天模型会自动跳过，最多同时测试 3 个模型；探测会产生少量 API 调用费用。</div>
+      <div className="reasoning-probe-note">非聊天模型会自动跳过，最多同时测试 10 个模型；探测会产生少量 API 调用费用。</div>
 
       {batch && (
         <div className={`reasoning-probe-status${batch.cancelled ? " cancelled" : ""}`} aria-live="polite">

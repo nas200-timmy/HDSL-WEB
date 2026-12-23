@@ -40,6 +40,7 @@ public final class RescuePanelTools {
     private final @Nullable org.jackhuang.hmcl.web.instance.InstanceRuntime dshRuntime;
     private final @Nullable org.jackhuang.hmcl.web.terminal.TerminalManager terminals;
     private final @Nullable org.jackhuang.hmcl.web.config.ServerConfig config;
+    private final @Nullable org.jackhuang.hmcl.web.task.TaskService taskService;
 
     public RescuePanelTools(Path dataDir) {
         this(dataDir, null);
@@ -50,7 +51,7 @@ public final class RescuePanelTools {
     ///                  null hides `WebSearch` (bare deployment / tests)
     public RescuePanelTools(Path dataDir,
                             @Nullable org.jackhuang.hmcl.web.chat.ChatStore chatStore) {
-        this(dataDir, chatStore, null, null, null);
+        this(dataDir, chatStore, null, null, null, null);
     }
 
     /// The full form used by the panel: `dshRuntime`, `terminals` and `config`
@@ -62,11 +63,21 @@ public final class RescuePanelTools {
                             @Nullable org.jackhuang.hmcl.web.instance.InstanceRuntime dshRuntime,
                             @Nullable org.jackhuang.hmcl.web.terminal.TerminalManager terminals,
                             @Nullable org.jackhuang.hmcl.web.config.ServerConfig config) {
+        this(dataDir, chatStore, dshRuntime, terminals, config, null);
+    }
+
+    public RescuePanelTools(Path dataDir,
+                            @Nullable org.jackhuang.hmcl.web.chat.ChatStore chatStore,
+                            @Nullable org.jackhuang.hmcl.web.instance.InstanceRuntime dshRuntime,
+                            @Nullable org.jackhuang.hmcl.web.terminal.TerminalManager terminals,
+                            @Nullable org.jackhuang.hmcl.web.config.ServerConfig config,
+                            @Nullable org.jackhuang.hmcl.web.task.TaskService taskService) {
         this.dataDir = dataDir;
         this.chatStore = chatStore;
         this.dshRuntime = dshRuntime;
         this.terminals = terminals;
         this.config = config;
+        this.taskService = taskService;
     }
 
     /// The registry of panel tools to merge into a session's tool set.
@@ -79,6 +90,9 @@ public final class RescuePanelTools {
         for (Tool tool : RescueExtraTools.registry(dataDir).all()) {
             registry.register(tool);
         }
+        registry.register(new RuntimeManageTool(dataDir, config, taskService));
+        registry.register(new TranscodeInspectTool());
+        registry.register(new TranscodeManageTool());
         for (Tool tool : RescueWebTools.registry(dataDir, chatStore).all()) {
             registry.register(tool);
         }

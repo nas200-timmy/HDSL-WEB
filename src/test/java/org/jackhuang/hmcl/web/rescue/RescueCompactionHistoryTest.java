@@ -24,7 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /// The history a compaction leaves: the summary, the model's own hand-over kept
-/// verbatim, a reminder that neither is live state, then the kept tail.
+/// verbatim, the kept tail (with the CompactContext trigger pair stripped), and the reminder last.
 class RescueCompactionHistoryTest {
 
     private static final String REMINDER = "<system-reminder>";
@@ -40,11 +40,12 @@ class RescueCompactionHistoryTest {
         assertEquals("[历史上下文压缩摘要]\n摘要正文", kept.get(0).content());
         assertEquals("[压缩前模型自己写的交接]\n" + handover, kept.get(1).content(),
                 "the hand-over must survive word for word");
-        assertTrue(kept.get(2).content().startsWith(REMINDER));
-        assertTrue(kept.get(2).content().contains("同样不是实时状态"),
+        assertEquals("最新请求", kept.get(2).content(), "latest user request sits before the closing reminder");
+        assertTrue(kept.get(3).content().startsWith(REMINDER));
+        assertTrue(kept.get(3).content().contains("同样不是实时状态"),
                 "the reminder must say the hand-over is not live state either");
-        assertTrue(kept.get(2).content().contains("RecallContext"));
-        assertEquals("最新请求", kept.get(3).content());
+        assertTrue(kept.get(3).content().contains("RecallContext"));
+        assertTrue(kept.get(3).content().contains("不要重复调用 CompactContext"));
     }
 
     /// Automatic (host-initiated) compaction has no hand-over: the history must
@@ -55,9 +56,10 @@ class RescueCompactionHistoryTest {
                 List.of(Message.user("最新请求")));
         assertEquals(3, kept.size());
         assertEquals("[历史上下文压缩摘要]\n摘要", kept.get(0).content());
-        assertTrue(kept.get(1).content().startsWith(REMINDER));
-        assertFalse(kept.get(1).content().contains("你自己写的"));
-        assertFalse(kept.get(1).content().contains("RecallContext"),
+        assertEquals("最新请求", kept.get(1).content());
+        assertTrue(kept.get(2).content().startsWith(REMINDER));
+        assertFalse(kept.get(2).content().contains("你自己写的"));
+        assertFalse(kept.get(2).content().contains("RecallContext"),
                 "nothing was archived, so there is nothing to recall");
     }
 

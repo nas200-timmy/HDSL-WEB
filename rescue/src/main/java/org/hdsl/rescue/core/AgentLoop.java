@@ -445,7 +445,7 @@ public final class AgentLoop {
                         throw new InterruptedException("cancelled");
                     }
                     try {
-                        client.streamChat(activeConnection, request, tools.all(), stream);
+                        client.streamChat(activeConnection, request, visibleToolsForHost(tools.all(), context.runtime()), stream);
                     } catch (java.io.IOException e) {
                         ioFailure = e;
                     }
@@ -836,6 +836,31 @@ public final class AgentLoop {
                                     + "write the plan to .rescue/plan.md and call ExitPlanMode\"}",
                             true);
                 }
+            } else if ("transcode_manage".equals(tool.name())) {
+                String a = args.has("action") && args.get("action").isJsonPrimitive()
+                        ? args.get("action").getAsString().trim().toLowerCase(java.util.Locale.ROOT) : "";
+                if (!"ffmpeg_wait".equals(a)) {
+                    events.toolRejected(call.id(), call.name(), "Plan 模式下只允许只读转码查询（可用 transcode_inspect 或 ffmpeg_wait），不能提交或管理转码队列");
+                    return Message.toolResult(call.id(), call.name(),
+                            "{\"error\":\"plan_mode\",\"message\":\"plan mode only allows read-only transcode inspection via transcode_inspect or ffmpeg_wait; write the plan and call ExitPlanMode\"}",
+                            true);
+                }
+            } else if (RuntimePolicy.TOOL_NAME.equals(tool.name())) {
+                if (RuntimePolicy.isMutating(args)) {
+                    events.toolRejected(call.id(), call.name(), "Plan 模式下只允许只读运行时查询（action=list / resolve），不能安装或卸载运行时");
+                    return Message.toolResult(call.id(), call.name(),
+                            "{\"error\":\"plan_mode\",\"message\":\"plan mode only allows read-only panel_runtime_manage (list/resolve); write the plan and call ExitPlanMode\"}",
+                            true);
+                }
+            } else if ("Archive".equals(tool.name())) {
+                String a = args.has("action") && args.get("action").isJsonPrimitive()
+                        ? args.get("action").getAsString().trim() : "";
+                if (!"list".equalsIgnoreCase(a)) {
+                    events.toolRejected(call.id(), call.name(), "Plan 模式下只允许 Archive action=list 查看归档目录，不能解压或打包修改文件");
+                    return Message.toolResult(call.id(), call.name(),
+                            "{\"error\":\"plan_mode\",\"message\":\"plan mode only allows Archive action=list; write the plan and call ExitPlanMode\"}",
+                            true);
+                }
             } else if ("http_request".equals(tool.name())) {
                 String method = args.has("method") && args.get("method").isJsonPrimitive()
                         ? args.get("method").getAsString().trim().toUpperCase(java.util.Locale.ROOT) : "";
@@ -873,8 +898,31 @@ public final class AgentLoop {
             String reason = gate.refusalReason(tool, args);
             String why = reason == null ? "blocked by the permission policy" : reason;
             events.toolRejected(call.id(), call.name(), why);
-            return Message.toolResult(call.id(), call.name(),
-                    "{\"error\":\"permission_denied\",\"message\":\"" + jsonEscape(why) + "\"}", true);
+            JsonObject body = new JsonObject();
+            if (gate.isHardBlocked(tool, args)) {
+                body.addProperty("error", "hard_block");
+                body.addProperty("hardBlock", true);
+                body.addProperty("message", why);
+                body.addProperty("guidance",
+                        "Hard block: cannot be unlocked by any permission mode or approval. "
+                                + "Do not retry the same command or try to bypass the restriction. "
+                                + "Only search non-sensitive source directories when investigating code.");
+            } else if (why.contains("requires the") || why.contains("developer scope")) {
+                body.addProperty("error", "missing_scope");
+                body.addProperty("hardBlock", false);
+                body.addProperty("message", why);
+                body.addProperty("guidance",
+                        "Missing developer scope: repeating the call will fail until the user elevates "
+                                + "this session for the required scope. Ask the user to authorize, or continue with ungated work.");
+            } else {
+                body.addProperty("error", "sandbox_unavailable");
+                body.addProperty("hardBlock", true);
+                body.addProperty("message", why);
+                body.addProperty("guidance",
+                        "Fail-closed: mutating tools stay disabled until uid isolation (util-linux setpriv) "
+                                + "is available. Read-only tools still work.");
+            }
+            return Message.toolResult(call.id(), call.name(), body.toString(), true);
         }
 
         String scopeKey = ShellPolicy.scopeKey(tool.name(), args);
@@ -882,7 +930,9 @@ public final class AgentLoop {
         // high-risk programs (python3 -c, bash, ssh …): one approval would hand
         // the session arbitrary code execution. An older surface may still send
         // SESSION; it is downgraded to a single-call answer below.
-        boolean sessionApprovable = ShellPolicy.sessionApprovalAllowed(tool.name(), args);
+        boolean sessionApprovable = ShellPolicy.sessionApprovalAllowed(tool.name(), args)
+                && (!RuntimePolicy.TOOL_NAME.equals(tool.name())
+                        || RuntimePolicy.sessionApprovalAllowed(args));
         // The allowed-key set can be shared with parallel sub-agents (and a
         // caller-provided plain HashSet in tests), so guard the read and the
         // add. Decide once and reuse: another worker may add the key while
@@ -894,7 +944,7 @@ public final class AgentLoop {
         if (decision == Decision.ASK && !preApproved) {
             Approval approval = new Approval(
                     "ap-" + UUID.randomUUID().toString().replace("-", "").substring(0, 10),
-                    call, previewOf(call), riskOf(tool), scopeOf(tool), sessionApprovable);
+                    call, previewOf(tool, call), riskOf(tool), scopeOf(tool, args), sessionApprovable);
             java.util.concurrent.CompletableFuture<ApprovalBroker.Answer> future =
                     approvals.await(approval.approvalId(), approval);
             events.approvalRequested(approval);
@@ -1230,8 +1280,19 @@ public final class AgentLoop {
         return out.toString();
     }
 
-    private static String previewOf(ToolCall call) {
+    private static String previewOf(Tool tool, ToolCall call) {
         String args = call.argumentsJson() == null ? "{}" : call.argumentsJson();
+        if (RuntimePolicy.TOOL_NAME.equals(call.name())) {
+            try {
+                JsonObject parsed = JsonParser.parseString(args).getAsJsonObject();
+                String friendly = tool.approvalPreview(parsed);
+                if (friendly != null && !friendly.isBlank()) {
+                    return friendly;
+                }
+            } catch (RuntimeException ignored) {
+                // Fall back to the default preview below.
+            }
+        }
         if ("pkg".equals(call.name()) || "root_file".equals(call.name())) {
             try {
                 JsonObject parsed = JsonParser.parseString(args).getAsJsonObject();
@@ -1250,6 +1311,22 @@ public final class AgentLoop {
         return call.name() + " " + oneLine;
     }
 
+    /// Only advertise host-backed tools to the model. A bare TUI without a
+    /// compactor or context archive must never show CompactContext/RecallContext
+    /// in tool schemas and then fail with "not available in this host" on call.
+    static java.util.List<Tool> visibleToolsForHost(java.util.List<Tool> all, @Nullable SessionRuntime runtime) {
+        boolean hasCompactor = runtime != null && runtime.contextCompactor() != null;
+        boolean hasArchive = runtime != null && runtime.contextArchive() != null;
+        if (hasCompactor && hasArchive) return all;
+        java.util.List<Tool> filtered = new ArrayList<>();
+        for (Tool t : all) {
+            if (!hasCompactor && "CompactContext".equals(t.name())) continue;
+            if (!hasArchive && "RecallContext".equals(t.name())) continue;
+            filtered.add(t);
+        }
+        return filtered;
+    }
+
     private static String riskOf(Tool tool) {
         if (!tool.mutates()) {
             return "read";
@@ -1257,19 +1334,29 @@ public final class AgentLoop {
         return switch (tool.name()) {
             case "Write", "Edit" -> "edit";
             case "panel_instance_action", "panel_mc_action", "panel_transcode_action", "build_panel",
-                 "pkg", "root_file" -> "danger";
+                 "pkg", "root_file", "panel_runtime_manage" -> "danger";
             case "Bash", "TaskStop" -> "exec";
             default -> "exec";
         };
     }
 
-    private static @Nullable String scopeOf(Tool tool) {
+    private static @Nullable String scopeOf(Tool tool, JsonObject args) {
         return switch (tool.name()) {
             case "panel_instance_action", "build_panel" -> "instances:manage";
             case "panel_mc_action" -> "mc:admin";
-            case "panel_transcode_action" -> "transcode";
+            case "panel_transcode_action", "transcode_manage" -> {
+                if ("transcode_manage".equals(tool.name()) && args != null) {
+                    String a = args.has("action") && args.get("action").isJsonPrimitive()
+                            ? args.get("action").getAsString().trim().toLowerCase(java.util.Locale.ROOT) : "";
+                    if (java.util.Set.of("ffmpeg_install", "ffmpeg_select", "ffmpeg_rollback", "ffmpeg_cancel_install").contains(a)) {
+                        yield RootPolicy.ROOT_SCOPE;
+                    }
+                }
+                yield "transcode";
+            }
             case "pkg", "root_file" -> RootPolicy.ROOT_SCOPE;
-            default -> null;
+            default -> RuntimePolicy.TOOL_NAME.equals(tool.name())
+                    ? RuntimePolicy.requiredScope(args) : null;
         };
     }
 

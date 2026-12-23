@@ -101,6 +101,9 @@ public final class JsonEditTool implements Tool {
         if (segments.isEmpty()) {
             throw new ToolException("set/remove 必须提供非空 key（避免误覆盖整个根文件）");
         }
+        if (!AgentAccess.canWrite(file)) {
+            throw new ToolException("当前 agent 身份无权修改此文件（需要写权限）: " + raw);
+        }
         FileGuardAndAccess.checkFresh(ctx, file, raw);
         if ("set".equals(action)) {
             String valueText = ToolSupport.str(args, "value");

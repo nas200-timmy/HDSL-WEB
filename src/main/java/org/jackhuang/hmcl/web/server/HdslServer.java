@@ -532,7 +532,7 @@ public final class HdslServer {
         org.jackhuang.hmcl.web.rescue.RescueService rescueService =
                 new org.jackhuang.hmcl.web.rescue.RescueService(config,
                         new org.jackhuang.hmcl.web.rescue.RescuePanelTools(config.dataDir,
-                                chat == null ? null : chat.store(), runtime, terminals, config).registry(),
+                                chat == null ? null : chat.store(), runtime, terminals, config, taskService).registry(),
                         chat == null ? null : chat.store(),
                         developerElevation, mainConnector::getLocalPort, tlsActive);
         ServletHolder rescueHolder = new ServletHolder(

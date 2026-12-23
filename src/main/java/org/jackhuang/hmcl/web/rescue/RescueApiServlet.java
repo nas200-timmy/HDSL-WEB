@@ -312,6 +312,8 @@ public final class RescueApiServlet extends HttpServlet {
                     case "reasoning" -> send(resp, service.setReasoningLevel(id, str(body, "level")));
                     case "workspace" -> send(resp, service.setWorkspace(id, require(body, "workspace")));
                     case "rename" -> send(resp, service.renameSession(id, require(body, "title")));
+                    case "archive" -> send(resp, service.setSessionArchived(id,
+                            body.has("archived") && body.get("archived").getAsBoolean()));
                     case "fork" -> send(resp, service.forkSession(id));
                     case "undo" -> send(resp, service.undoLastPrompt(id));
                     case "compact" -> send(resp, service.compactSession(id, str(body, "instruction")));

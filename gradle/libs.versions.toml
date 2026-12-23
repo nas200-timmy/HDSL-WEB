@@ -44,6 +44,9 @@ kala-compress-tar = { module = "org.glavo.kala:kala-compress-archivers-tar", ver
 kala-compress-ar = { module = "org.glavo.kala:kala-compress-archivers-ar", version.ref = "kala-compress" }
 kala-encoding-detector = { module = "org.glavo:kala-encoding-detector", version.ref = "kala-encoding-detector" }
 xz = { module = "org.tukaani:xz", version.ref = "xz" }
+commons-compress = { module = "org.apache.commons:commons-compress", version = "1.27.1" }
+commons-io = { module = "commons-io:commons-io", version = "2.18.0" }
+commons-lang3 = { module = "org.apache.commons:commons-lang3", version = "3.16.0" }
 weburl = { module = "org.glavo:weburl", version.ref = "weburl" }
 uuid-tools = { module = "org.glavo:uuid-tools", version.ref = "uuid-tools" }
 jetty-server = { module = "org.eclipse.jetty:jetty-server", version.ref = "jetty" }

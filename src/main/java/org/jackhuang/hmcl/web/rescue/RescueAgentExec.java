@@ -65,9 +65,10 @@ final class RescueAgentExec {
 
     private static final Logger LOG = Logger.LOG;
     private static final Gson GSON = new GsonBuilder().disableHtmlEscaping().create();
-    private static final Set<String> FILE_TOOLS = Set.of("Read", "Write", "Edit", "Glob", "Grep");
+    private static final Set<String> FILE_TOOLS = Set.of("Read", "Write", "Edit", "Glob", "Grep", "Patch", "JsonEdit", "Archive", "CopyDir");
     private static final String HELPER_MAIN = "org.hdsl.rescue.tool.AgentToolRunner";
     private static final long TIMEOUT_SECONDS = 120;
+    private static final long ARCHIVE_TIMEOUT_SECONDS = 600;
     private static final int MAX_CAPTURE = 8 * 1024 * 1024;
 
     private final @Nullable String classpath;
@@ -168,8 +169,10 @@ final class RescueAgentExec {
         Thread outReader = drain(process.getInputStream(), stdout, "rescue-agent-fs-out");
         Thread errReader = drain(process.getErrorStream(), stderr, "rescue-agent-fs-err");
         boolean done;
+        long timeoutSeconds = ("Archive".equals(toolName) || "CopyDir".equals(toolName))
+                ? ARCHIVE_TIMEOUT_SECONDS : TIMEOUT_SECONDS;
         try {
-            done = process.waitFor(TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            done = process.waitFor(timeoutSeconds, TimeUnit.SECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             ProcessTree.terminate(process, 1);
@@ -177,7 +180,7 @@ final class RescueAgentExec {
         }
         if (!done) {
             ProcessTree.terminate(process, 2);
-            throw new ToolException("降权 helper 超时（" + TIMEOUT_SECONDS + " 秒）");
+            throw new ToolException("降权 helper 超时（" + timeoutSeconds + " 秒）");
         }
         try {
             outReader.join(2000);

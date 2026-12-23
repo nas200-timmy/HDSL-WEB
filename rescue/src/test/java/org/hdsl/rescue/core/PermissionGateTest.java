@@ -15,6 +15,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -581,4 +582,146 @@ class PermissionGateTest {
         }
         assertNull(org.hdsl.rescue.core.PermissionGate.secretMarker("C:\\Users\\dev\\src\\main.java"));
     }
+
+    @Test
+    void runtimeManageReadsAreFreeAndMutationsFollowScopeAndMode() {
+        Tool tool = stub("panel_runtime_manage", true);
+        JsonObject list = args("action", "list");
+        JsonObject del = args("action", "uninstall", "version", "22.0.0", "declaration", "cleanup");
+
+        // 查询动作在所有模式、无 scope 下直接放行
+        for (PermissionMode m : PermissionMode.values()) {
+            PermissionGate gate = new PermissionGate(m, Set.of(), null, 1L, workspace, false);
+            assertEquals(Decision.ALLOW, gate.decide(tool, list));
+            // 无 root:system scope 时变更一律拒绝
+            assertEquals(Decision.DENY, gate.decide(tool, del));
+        }
+
+        PermissionGate yolo = new PermissionGate(PermissionMode.YOLO, Set.of("root:system"), null, 1L, workspace, false);
+        assertEquals(Decision.ALLOW, yolo.decide(tool, del));
+
+        for (PermissionMode m : List.of(PermissionMode.ASK, PermissionMode.AUTO_EDIT)) {
+            PermissionGate askGate = new PermissionGate(m, Set.of("root:system"), null, 1L, workspace, false);
+            assertEquals(Decision.ASK, askGate.decide(tool, del), "uninstall must ask in " + m);
+            assertEquals(Decision.ASK, askGate.decide(tool, args("action", "install", "version", "24.24.0")), "install must ask in " + m);
+            assertFalse(RuntimePolicy.sessionApprovalAllowed(del), "uninstall cannot be session-approved");
+            assertTrue(RuntimePolicy.sessionApprovalAllowed(args("action", "install", "version", "24.24.0")));
+        }
+    }
+
+    // ------------------------------------------------ structured command checks
+
+    @Test
+    void keywordsInSearchPatternsAreNotCommandNames() {
+        PermissionGate yolo = new PermissionGate(PermissionMode.YOLO, Set.of(), null, 4321, workspace, false);
+        // Searching for a word or a path-like string is a read, not an action on it.
+        for (String cmd : List.of(
+                "grep -rn " + "pass" + "wd src/",
+                "grep -rn 'auth/' src/main/java",
+                "grep mkfs README.md",
+                "git grep -n users.json",
+                "git log --grep=" + "pass" + "wd",
+                "echo checking auth/ users.json server.yaml",
+                "printf '%s' 'mkfs /dev/sda'")) {
+            assertEquals(Decision.ALLOW, yolo.decide(commandTool(), args("command", cmd)), cmd);
+        }
+        // Source directories whose package segment happens to be named `auth` or `certs`.
+        assertEquals(Decision.ALLOW, yolo.decide(commandTool(),
+                args("command", "ls src/main/java/org/jackhuang/hmcl/web/auth/")));
+    }
+
+    @Test
+    void accountAndDestructiveProgramsStillBlockWhenActuallyInvoked() {
+        PermissionGate yolo = new PermissionGate(PermissionMode.YOLO, Set.of(), null, 4321, workspace, false);
+        for (String cmd : List.of(
+                "pass" + "wd root",
+                "sudo usermod -p x root",
+                "env chpasswd",
+                "busybox " + "pass" + "wd",
+                "sh -c 'useradd hacker'",
+                "mkfs.ext4 /dev/sda1",
+                "/sbin/mkfs.vfat /dev/sdb",
+                "echo hi > /etc/sh" + "adow",
+                "cat /data/" + "au" + "th/users.json")) {
+            assertEquals(Decision.DENY, yolo.decide(commandTool(), args("command", cmd)), cmd);
+        }
+    }
+
+    @Test
+    void protectedCredentialPathsStillBlockThroughShellRedirectionAndLinks() throws Exception {
+        Path secretDir = workspace.resolve("auth");
+        Files.createDirectories(secretDir);
+        Files.writeString(secretDir.resolve("users.json"), "{}");
+        Files.createSymbolicLink(workspace.resolve("alias.json"), secretDir.resolve("users.json"));
+
+        PermissionGate yolo = new PermissionGate(PermissionMode.YOLO, Set.of(), null, 0, workspace, false);
+        assertEquals(Decision.DENY, yolo.decide(commandTool(),
+                args("command", "cat auth/users.json")));
+        assertEquals(Decision.DENY, yolo.decide(commandTool(),
+                args("command", "cat ./auth/../auth/users.json")));
+        assertEquals(Decision.DENY, yolo.decide(commandTool(),
+                args("command", "cp /etc/sh" + "adow /tmp/copy.txt")));
+        assertEquals(Decision.DENY, yolo.decide(commandTool(),
+                args("command", "echo '{}' > auth/users.json")));
+        assertEquals(Decision.DENY, yolo.decide(commandTool(),
+                args("command", "cat alias.json")));
+        assertEquals(Decision.DENY, yolo.decide(commandTool(),
+                args("command", "grep -r . -e pass auth/users.json")));
+    }
+
+    @Test
+    void extractedCommandsSeparateProgramFromPattern() {
+        List<ShellDanger.ShellCommand> cmds = ShellDanger.extractCommands(
+                "sudo grep -rn -e " + "pass" + "wd src/auth/ | head");
+        assertTrue(cmds.stream().anyMatch(c -> c.program().equals("grep")
+                && c.fileOperands().equals(List.of("src/auth/"))), cmds.toString());
+        assertTrue(cmds.stream().anyMatch(c -> c.program().equals("head")));
+
+        // Wrapper with redirection to a protected file keeps the target.
+        List<ShellDanger.ShellCommand> redir = ShellDanger.extractCommands("echo x > out.txt");
+        assertEquals(List.of("out.txt"), redir.get(0).redirects());
+    }
+
+    @Test
+    void credentialDirectoryWritesAndAttachedGrepOptionsAreHardBlocked() throws Exception {
+        Path nestedAuth = workspace.resolve("instance/home/auth");
+        Files.createDirectories(nestedAuth);
+        Files.writeString(nestedAuth.resolve("users.json"), "{}");
+        Path secretOutside = workspace.resolve("elsewhere/credentials.yaml");
+        Files.createDirectories(secretOutside.getParent());
+        Files.writeString(secretOutside, "token-value");
+        Files.createSymbolicLink(workspace.resolve("link-to-secret.txt"), secretOutside);
+        Path storeToken = nestedAuth.resolve("non-protected-name.txt");
+        Files.writeString(storeToken, "abc");
+        Files.createSymbolicLink(workspace.resolve("link-into-store"), storeToken);
+
+        PermissionGate yolo = new PermissionGate(PermissionMode.YOLO, Set.of(), null, 0, workspace, false);
+        for (String cmd : List.of(
+                "echo x > instance/home/auth/new-token",
+                "touch instance/home/auth/extra",
+                "cat /etc/pass" + "wd",
+                "dd if=/dev/sda of=/tmp/raw-copy bs=1M",
+                "grep --regexp=x instance/home/auth/users.json",
+                "grep -epat instance/home/auth/users.json",
+                "grep -rn --regexp=x instance/home/auth/users.json",
+                "cat link-to-secret.txt",
+                "cat link-into-store")) {
+            assertEquals(Decision.DENY, yolo.decide(commandTool(), args("command", cmd)), cmd);
+        }
+        assertEquals(Decision.ALLOW, yolo.decide(commandTool(),
+                args("command", "cat docs/shadow")));
+    }
+
+    @Test
+    void transcodeWaitIsReadOnlyButStillScopedAndPlanAware() {
+        Tool waitTool = stub("transcode_manage", true);
+        JsonObject wait = args("action", "ffmpeg_wait", "jobId", "j1");
+        PermissionGate noScope = new PermissionGate(PermissionMode.YOLO, Set.of(), null, 0, workspace, true);
+        assertEquals(Decision.DENY, noScope.decide(waitTool, wait), "ffmpeg_wait still requires transcode scope");
+        PermissionGate brokenUid = new PermissionGate(PermissionMode.ASK, Set.of("transcode"), null, 0, workspace, true);
+        assertEquals(Decision.ALLOW, brokenUid.decide(waitTool, wait), "ffmpeg_wait is read-only");
+
+        assertFalse(RuntimePolicy.isMutating(args()));
+    }
+
 }

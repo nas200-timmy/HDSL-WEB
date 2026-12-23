@@ -75,6 +75,9 @@ public final class CopyDirTool implements Tool {
             if (!overwrite) {
                 throw new ToolException("目标路径已存在（如需覆盖请设 overwrite=true）: " + dstRaw);
             }
+            if (Files.isRegularFile(dest, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                org.hdsl.rescue.core.FileGuard.requireFresh(ctx, dest, dstRaw);
+            }
         }
         long[] stats = {0L, 0L}; // files, bytes
         Files.walkFileTree(source, new SimpleFileVisitor<>() {
@@ -92,12 +95,22 @@ public final class CopyDirTool implements Tool {
                 if (!overwrite && Files.exists(target)) {
                     throw new java.nio.file.FileAlreadyExistsException(target.toString());
                 }
+                if (Files.exists(target)) {
+                    try {
+                        org.hdsl.rescue.core.FileGuard.requireFresh(ctx, target, target.toString());
+                    } catch (ToolException e) {
+                        throw new java.io.IOException(e.getMessage(), e);
+                    }
+                }
                 Files.copy(file, target, StandardCopyOption.REPLACE_EXISTING);
+                ctx.afterFileWritten(target);
+                org.hdsl.rescue.core.FileGuard.record(ctx, target);
                 stats[0]++;
                 stats[1] += attrs.size();
                 return FileVisitResult.CONTINUE;
             }
         });
+        ctx.afterFileWritten(dest);
         return "copied " + stats[0] + " files (" + stats[1] + " bytes) from " + source + " to " + dest
                 + "（未跟随符号链接）";
     }

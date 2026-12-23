@@ -238,7 +238,7 @@ flowchart LR
 | 聊天 | `chat` | SQLite 会话/助手/附件、turn 状态机、OpenAI/Anthropic 协议、端点解析与 probe、能力覆盖、备份与保留。只依赖 `config`/`event`/`http.Json`/`setting` 的账户记录，不碰实例运行时 |
 | 共享 / 遗留 | `setting` | `LauncherSettings`、`SettingsManager`、`GameDirectory`、`DshInstanceRepository`——HMCL 遗留，被 dsh 与品牌两侧共用 |
 | Pi 原生 | `pi` | 原生 Pi 界面（`/pi/<id>`）：`PiNativeManager` 管 `PiHostProcess`（新版 pi-desktop Host）与 `PiRpcProcess`（经典版）两类子进程，负责账户注入、key/models/settings 写入、默认工作区、SSE/WS 桥接与 SDK 链接；不监听实例端口 |
-| 应急 Agent | `web/rescue` + Gradle 子项目 `:rescue` | `web/rescue` 是 HTTP/SSE、附件、面板账户/实例工具与面板权限的适配层；`:rescue`（`org.hdsl.rescue.*`）是独立纯 Java 子项目，打包时合并进同一个 fat jar，含 `AgentLoop`、三档 `PermissionGate`、`ShellPolicy`/`ShellDanger`、纯 Java 文件/Git/归档/包管理/root 工具与 TUI。它直接依赖面板类路径里的模型协议与聊天搜索设置（通过宿主的连接/适配器），不属于 `http` 包 |
+| 应急 Agent | `web/rescue` + Gradle 子项目 `:rescue` | `web/rescue` 是 HTTP/SSE、附件、会话归档（`<data>/rescue/sessions/archived-sessions.json`）、面板账户/实例/托管运行时（`RuntimeManageTool`）/转码双工具（`TranscodeInspectTool`/`TranscodeManageTool`，进程内复用 `TranscodeModule.shared()`）与面板权限的适配层；`:rescue`（`org.hdsl.rescue.*`）是独立纯 Java 子项目，打包时合并进同一个 fat jar，含 `AgentLoop`、三档 `PermissionGate`（含 `RuntimePolicy`）、`ShellPolicy`/`ShellDanger`（结构化命令与操作数解析）、纯 Java 文件/Git/`ArchiveEngine` 归档引擎（zip/7z/tar/ar/deb/rpm 与压缩流，自举与 `FfmpegArchive` 亦复用）/包管理/root 工具与 TUI；可降权时 9 个文件工具（含 Patch/JsonEdit/Archive/CopyDir）经 `AgentToolRunner` helper 以 agent uid 运行。它直接依赖面板类路径里的模型协议与聊天搜索设置（通过宿主的连接/适配器），不属于 `http` 包 |
 | 基础设施 | `config`、`event`、`audit`、`logs`、`system`、`tls`、`ws`、`node`、`emergency`、`acp` | 配置、事件、审计、日志、指标（含 GPU）、TLS、WebSocket、Node 消费者视图、急停（`EmergencyStop` 的 `onEngage` 钩子由装配层登记各运行时清理）、ACP |
 
 几个容易看错的地方：

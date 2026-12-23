@@ -855,6 +855,10 @@ public final class ChatProbeService {
         }
     }
 
+    /// 批量思考档位探测同时测试的模型数。大规模思考参数实测（例如百炼一整页模型）
+    /// 大多是推理思考延迟，IO 等待为主，提到 10 路并发可显著缩短总耗时。
+    static final int BATCH_CONCURRENCY = 10;
+
     /// 批量探测的任务表：账户名 → 当前批次。
     private final Map<String, Batch> batches = new java.util.concurrent.ConcurrentHashMap<>();
     private final java.util.concurrent.ExecutorService batchPool =
@@ -913,9 +917,9 @@ public final class ChatProbeService {
                 batch.markFinished();
                 return;
             }
-            // 每个模型单独发 1~10 个小请求；并发 3 个模型，长列表不至于要等半小时。
+            // 每个模型单独发 1~10 个小请求；并发 10 个模型，长列表不至于要等半小时。
             java.util.concurrent.ExecutorService workers =
-                    java.util.concurrent.Executors.newFixedThreadPool(3, runnable -> {
+                    java.util.concurrent.Executors.newFixedThreadPool(BATCH_CONCURRENCY, runnable -> {
                         Thread t = new Thread(runnable, "chat-reasoning-batch-worker");
                         t.setDaemon(true);
                         return t;

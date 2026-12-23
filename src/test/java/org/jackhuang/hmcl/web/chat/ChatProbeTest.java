@@ -553,6 +553,57 @@ class ChatProbeTest {
         }
     }
 
+    /// 批量思考探测允许同时跑 10 个模型（应对百炼等多模型大规模实测），且不超过该上限。
+    @Test
+    void batchProbesUpToTenModelsConcurrently() throws Exception {
+        java.util.concurrent.atomic.AtomicInteger active = new java.util.concurrent.atomic.AtomicInteger();
+        java.util.concurrent.atomic.AtomicInteger peak = new java.util.concurrent.atomic.AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        java.util.concurrent.ExecutorService httpPool = java.util.concurrent.Executors.newFixedThreadPool(32);
+        server.setExecutor(httpPool);
+        server.createContext("/v1/chat/completions", exchange -> {
+            readJson(exchange);
+            int now = active.incrementAndGet();
+            peak.accumulateAndGet(now, Math::max);
+            try {
+                Thread.sleep(150);
+                writeSse(exchange, "{\"content\":\"3,4\"}");
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } finally {
+                active.decrementAndGet();
+            }
+        });
+        server.start();
+        Path data = Files.createTempDirectory("hdsl-reasoning-batch-concurrency");
+        ChatStore store = new ChatStore(data);
+        try {
+            ChatProbeService probes = new ChatProbeService(store, data);
+            List<String> models = new java.util.ArrayList<>();
+            for (int i = 0; i < 25; i++) models.add("chat-model-" + i);
+            ChatEndpoints.Profile profile = new ChatEndpoints.Profile(
+                    "conc-account", ChatEndpoints.OPENAI_COMPLETIONS,
+                    "http://127.0.0.1:" + server.getAddress().getPort() + "/v1",
+                    "/models", "/chat/completions", "bearer", Map.of(),
+                    models, null, null);
+
+            ChatProbeService.Batch batch = probes.startBatch(profile, models);
+            long deadline = System.currentTimeMillis() + 60_000;
+            while (!batch.finished() && System.currentTimeMillis() < deadline) {
+                Thread.sleep(50);
+            }
+            assertTrue(batch.finished(), "批量探测应在超时前完成");
+            assertEquals(models.size(), batch.done());
+            assertEquals(10, ChatProbeService.BATCH_CONCURRENCY);
+            assertTrue(peak.get() >= 5, "并发探测峰值应明显高于原来的 3，实测=" + peak.get());
+            assertTrue(peak.get() <= 10, "并发探测峰值不应超过 10，实测=" + peak.get());
+        } finally {
+            server.stop(0);
+            httpPool.shutdownNow();
+            store.close();
+        }
+    }
+
     /// 运行时健康：要求思考却 0 字连续 2 次 → stale；一次有思考就归零。
     @Test
     void reasoningHealthTracksConsecutiveMissesAndClearsOnSuccess() throws Exception {

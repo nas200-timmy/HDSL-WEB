@@ -48,6 +48,19 @@ import java.nio.file.Path;
 @NotNullByDefault
 public final class TranscodeModule {
 
+    private static volatile TranscodeModule sharedInstance;
+
+    /// The single module instance assembled with the server. Process-internal
+    /// tools use it so the agent drives the exact same queue / runtime manager
+    /// the web page sees (never a second competing queue instance).
+    public static @org.jetbrains.annotations.Nullable TranscodeModule shared() {
+        return sharedInstance;
+    }
+
+    public static void setShared(TranscodeModule module) {
+        sharedInstance = module;
+    }
+
     private final ServerConfig config;
     private final TranscodeFeatureState feature;
     private final TranscodeRuntime runtime;
@@ -100,6 +113,7 @@ public final class TranscodeModule {
         if (feature.enabled()) {
             queue.start();
         }
+        setShared(this);
     }
 
     public ServerConfig config() {
