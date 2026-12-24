@@ -12,6 +12,8 @@ package org.hdsl.rescue.core;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /// One message in the conversation, in the neutral form every model client and
 /// the session file share.
@@ -133,8 +135,26 @@ public record Message(Role role,
                                     @Nullable String thinking, @Nullable String model) {
         String reason = thinking == null || thinking.isBlank() ? null : thinking;
         String modelId = model == null || model.isBlank() ? null : model;
-        return new Message(Role.ASSISTANT, text == null ? "" : text, calls, null, null, false,
+        return new Message(Role.ASSISTANT, stripAttributionEcho(text), calls, null, null, false,
                 null, null, reason, modelId);
+    }
+
+    /// Models used to be shown an injected transcript tag when a history reply
+    /// came from another model, and some models learned to echo that tag at the
+    /// start of their own answers. Strip any such echoed tags from assistant
+    /// content so stored history and prompts stay clean.
+    private static final Pattern ATTRIBUTION_ECHO = Pattern.compile(
+            "^\\s*\\[本条历史回复由模型 [^\\]\\r\\n]+ 生成，非当前模型 [^\\]\\r\\n]+ 本人发言\\]\\s*");
+
+    public static String stripAttributionEcho(@Nullable String text) {
+        if (text == null || text.isEmpty()) return "";
+        String cleaned = text;
+        while (true) {
+            Matcher matcher = ATTRIBUTION_ECHO.matcher(cleaned);
+            if (!matcher.find() || matcher.start() != 0) break;
+            cleaned = cleaned.substring(matcher.end());
+        }
+        return cleaned;
     }
 
     public static Message toolResult(String toolCallId, String name, String content, boolean isError) {

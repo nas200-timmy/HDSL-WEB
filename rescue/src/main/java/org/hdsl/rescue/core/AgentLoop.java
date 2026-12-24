@@ -123,28 +123,8 @@ public final class AgentLoop {
         }
     }
 
-    /// Returns a view of history for one model request in which assistant
-    /// messages produced by a DIFFERENT model carry an explicit inline authorship
-    /// tag. Session history itself is left untouched (UI shows clean text), and
-    /// the tag is a pure function of `(model, content)` so once written it stays
-    /// byte-identical in later turns and keeps provider prefix caches warm.
     static int duplicateBudget(String toolName) {
         return POLLING_TOOLS.contains(toolName) ? MAX_POLL_CALLS : MAX_DUPLICATE_CALLS;
-    }
-
-    static List<Message> attributedForModel(List<Message> history, String currentModel) {
-        List<Message> out = new ArrayList<>(history.size());
-        for (Message m : history) {
-            if (m.role() == Message.Role.ASSISTANT && m.model() != null && !m.model().isBlank()
-                    && !m.model().equals(currentModel)) {
-                String tag = "[本条历史回复由模型 " + m.model() + " 生成，非当前模型 "
-                        + currentModel + " 本人发言]\n";
-                out.add(Message.assistant(tag + m.content(), m.toolCalls(), m.thinking(), m.model()));
-            } else {
-                out.add(m);
-            }
-        }
-        return out;
     }
 
     private static void commitDraft(StreamDraft draft, List<Message> history, String model) {
@@ -410,9 +390,9 @@ public final class AgentLoop {
                 if (systemPrompt != null && !systemPrompt.isBlank()) {
                     request = new ArrayList<>(history.size() + 2);
                     request.add(Message.system(systemPrompt));
-                    request.addAll(attributedForModel(history, currentModel));
+                    request.addAll(history);
                 } else {
-                    request = attributedForModel(history, currentModel);
+                    request = new ArrayList<>(history);
                 }
 
                 // One request/stream round, retried on a transient failure

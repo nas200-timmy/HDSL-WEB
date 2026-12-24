@@ -29,22 +29,20 @@ class ModelAttributionTest {
     }
 
     @Test
-    void crossModelHistoryTagsOtherModelWithoutMutatingOriginal() {
-        Message own = Message.assistant("我的回复", null, null, "k3.2-flash");
+    void assistantEchoedAttributionPrefixIsStripped() {
+        String echoed = "[本条历史回复由模型 k3.2-flash 生成，非当前模型 deepseek-flash 本人发言]\n真正的回答";
+        assertEquals("真正的回答", Message.stripAttributionEcho(echoed));
+        Message echoedMessage = Message.assistant(echoed, null, null, "deepseek-flash");
+        assertFalse(echoedMessage.content().contains("本条历史回复由模型"));
+        assertEquals("真正的回答", echoedMessage.content());
+        // Legitimate content and non-leading mentions stay untouched.
+        Message plain = Message.assistant("正文里偶尔提到「本条历史回复由模型」不算标记", null, null, "k3.2-flash");
+        assertTrue(plain.content().startsWith("正文里偶尔提到"));
+        // Cross-model history is passed through unchanged now: no inline tags are injected.
         Message other = Message.assistant("我是 DeepSeek 写的答案", null, null, "deepseek-flash");
-        Message legacy = Message.assistant("旧消息无模型标记", null, null, null);
-        List<Message> history = List.of(own, other, legacy);
-
-        List<Message> forKimi = AgentLoop.attributedForModel(history, "k3.2-flash");
-        assertFalse(forKimi.get(0).content().contains("本条历史回复由模型"));
-        assertTrue(forKimi.get(1).content().contains("由模型 deepseek-flash 生成"));
-        assertTrue(forKimi.get(1).content().contains("非当前模型 k3.2-flash"));
-        assertEquals("我是 DeepSeek 写的答案", other.content(), "original history must stay clean");
-        assertFalse(forKimi.get(2).content().contains("由模型"), "legacy unattributed messages stay untagged");
-
-        List<Message> forDeepseek = AgentLoop.attributedForModel(history, "deepseek-flash");
-        assertFalse(forDeepseek.get(1).content().contains("本条历史回复由模型"));
-        assertTrue(forDeepseek.get(0).content().contains("由模型 k3.2-flash 生成"));
+        List<Message> history = List.of(other);
+        assertEquals("我是 DeepSeek 写的答案", history.get(0).content());
+        assertEquals("deepseek-flash", history.get(0).model());
     }
 
     @Test
