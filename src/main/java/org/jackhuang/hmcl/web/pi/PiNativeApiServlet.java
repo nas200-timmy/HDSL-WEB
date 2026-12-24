@@ -60,6 +60,10 @@ public final class PiNativeApiServlet extends HttpServlet {
             }
             String instanceId = segments[0];
             String action = segments.length > 1 ? segments[1] : "";
+            if ("agegr".equals(action)) {
+                manager.proxyAgegr(instanceId, request, response);
+                return;
+            }
             String method = request.getMethod();
             if ("GET".equals(method)) {
                 switch (action) {

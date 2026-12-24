@@ -65,14 +65,73 @@ import java.util.concurrent.TimeUnit;
 final class PiHostRuntime {
 
     private static final String RESOURCE_ROOT = "/pi-web/host/";
+    private static final String AGEGR_RESOURCE_ROOT = "/pi-web/agegr-host/";
     private static final String DEFAULT_SDK_VERSION = "1.10.0";
     private static final Object SDK_INSTALL_LOCK = new Object();
 
     private PiHostRuntime() {
     }
 
+    /// Unpacks the agegr/pi-web host (`/pi-web/agegr-host/`) into a per-instance
+    /// launch directory with a complete `@earendil-works/*` module set, reusing
+    /// the shared pinned SDK cache when the release's SDK is older than agegr's.
+    static Path materializeAgegr(Path dataDir, Path home, Path packageDir) throws IOException {
+        JsonObject manifest = readManifest(AGEGR_RESOURCE_ROOT);
+        JsonArray files = manifest.getAsJsonArray("files");
+        String revision = manifest.has("revision") && manifest.get("revision").isJsonPrimitive()
+                ? manifest.get("revision").getAsString()
+                : Integer.toHexString(files.toString().hashCode());
+        String requiredSdk = manifest.has("piVersion") && manifest.get("piVersion").isJsonPrimitive()
+                ? manifest.get("piVersion").getAsString() : "1.11.0";
+
+        Path shared = dataDir.resolve("brands").resolve("pi-web").resolve("agegr-host").resolve(safe(revision));
+        if (!Files.isRegularFile(shared.resolve(".complete"))) {
+            unpack(shared, files, AGEGR_RESOURCE_ROOT);
+        }
+
+        Path launchDir = home.resolve(".hdsl-pi").resolve("agegr-host");
+        Privileges.prepareAgentDirectory(home.resolve(".hdsl-pi"), Privileges.AGENT_SHARED_DIRECTORY);
+        Privileges.prepareAgentDirectory(launchDir, Privileges.AGENT_SHARED_DIRECTORY);
+        Path revisionFile = launchDir.resolve(".revision");
+        String existingRevision = Files.isRegularFile(revisionFile)
+                ? Files.readString(revisionFile, StandardCharsets.UTF_8).trim() : "";
+        if (!revision.equals(existingRevision) || !Files.isRegularFile(launchDir.resolve("pi-agegr-host.mjs"))) {
+            for (JsonElement element : files) {
+                String name = safe(element.getAsString());
+                if (!name.endsWith(".mjs")) {
+                    continue;
+                }
+                Path dest = launchDir.resolve(name);
+                Files.deleteIfExists(dest);
+                Files.copy(shared.resolve(name), dest);
+                Privileges.handToAgent(dest, Privileges.AGENT_SHARED_FILE);
+            }
+            Files.writeString(revisionFile, revision + "\n", StandardCharsets.UTF_8);
+            Privileges.handToAgent(revisionFile, Privileges.AGENT_SHARED_FILE);
+        }
+
+        String installed = readSdkVersion(packageDir.resolve("node_modules"));
+        Path sdkRoot = packageDir;
+        if (!requiredSdk.equals(installed)) {
+            Path cache = dataDir.resolve("brands").resolve("pi-web").resolve("host-sdk").resolve(safe(requiredSdk));
+            synchronized (SDK_INSTALL_LOCK) {
+                if (!requiredSdk.equals(readSdkVersion(cache.resolve("node_modules")))) {
+                    installSharedSdk(dataDir, cache, requiredSdk);
+                }
+            }
+            sdkRoot = cache;
+        }
+        linkNodeModules(sdkRoot, launchDir, requiredSdk);
+
+        Path entry = launchDir.resolve("pi-agegr-host.mjs");
+        if (!Files.isRegularFile(entry)) {
+            throw new IOException("agegr Pi host entry is missing at " + entry);
+        }
+        return entry;
+    }
+
     static Path materialize(Path dataDir, Path home, Path packageDir) throws IOException {
-        JsonObject manifest = readManifest();
+        JsonObject manifest = readManifest(RESOURCE_ROOT);
         JsonArray files = manifest.getAsJsonArray("files");
         String revision = manifest.has("revision") && manifest.get("revision").isJsonPrimitive()
                 ? manifest.get("revision").getAsString()
@@ -83,7 +142,7 @@ final class PiHostRuntime {
 
         Path shared = dataDir.resolve("brands").resolve("pi-web").resolve("host").resolve(safe(revision));
         if (!Files.isRegularFile(shared.resolve(".complete"))) {
-            unpack(shared, files);
+            unpack(shared, files, RESOURCE_ROOT);
         }
 
         Path launchDir = home.resolve(".hdsl-pi").resolve("host");
@@ -343,8 +402,8 @@ final class PiHostRuntime {
         return null;
     }
 
-    private static JsonObject readManifest() throws IOException {
-        try (InputStream in = PiHostRuntime.class.getResourceAsStream(RESOURCE_ROOT + "manifest.json")) {
+    private static JsonObject readManifest(String resourceRoot) throws IOException {
+        try (InputStream in = PiHostRuntime.class.getResourceAsStream(resourceRoot + "manifest.json")) {
             if (in == null) {
                 throw new IOException("this panel jar does not bundle the Pi Agent Host (/pi-web/host)");
             }
@@ -356,14 +415,14 @@ final class PiHostRuntime {
         }
     }
 
-    private static void unpack(Path target, JsonArray files) throws IOException {
+    private static void unpack(Path target, JsonArray files, String resourceRoot) throws IOException {
         Path staging = target.resolveSibling(target.getFileName() + ".tmp-" + ProcessHandle.current().pid());
         try {
             for (JsonElement element : files) {
                 String name = safe(element.getAsString());
-                try (InputStream in = PiHostRuntime.class.getResourceAsStream(RESOURCE_ROOT + name)) {
+                try (InputStream in = PiHostRuntime.class.getResourceAsStream(resourceRoot + name)) {
                     if (in == null) {
-                        throw new IOException("missing jar resource " + RESOURCE_ROOT + name);
+                        throw new IOException("missing jar resource " + resourceRoot + name);
                     }
                     Path dest = staging.resolve(name);
                     Files.createDirectories(dest.getParent());

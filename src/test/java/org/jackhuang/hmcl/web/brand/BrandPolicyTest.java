@@ -36,7 +36,7 @@ class BrandPolicyTest {
     @Test
     void piFrontendDefaultsToDesktopAndPersistsLegacy(@TempDir Path dataDir) throws Exception {
         BrandPolicy policy = new BrandPolicy(dataDir);
-        assertEquals("desktop", policy.get(Brand.PI_WEB).piFrontend());
+        assertEquals("agegr", policy.get(Brand.PI_WEB).piFrontend());
 
         policy.set(Brand.PI_WEB, new BrandPolicy.Entry(false, null, false, false, null, "legacy"));
         assertEquals("legacy", policy.get(Brand.PI_WEB).piFrontend());
@@ -44,8 +44,8 @@ class BrandPolicyTest {
 
         // Other brands never carry the Pi frontend switch, and invalid values heal to desktop.
         policy.set(Brand.KIMI, new BrandPolicy.Entry(false, null, false, false, null, "legacy"));
-        assertEquals("desktop", policy.get(Brand.KIMI).piFrontend());
-        assertEquals("desktop", new BrandPolicy.Entry(false, null, false, false, null, "bogus").piFrontend());
+        assertEquals("agegr", policy.get(Brand.KIMI).piFrontend());
+        assertEquals("agegr", new BrandPolicy.Entry(false, null, false, false, null, "bogus").piFrontend());
     }
 
     @Test

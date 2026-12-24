@@ -26,6 +26,8 @@ web/dist-ssr/
 # 构建产物：pi-desktop Agent Host（brands/pi-web/out/host → jar）
 /src/main/resources/pi-web/
 /brands/pi-web/out/
+/brands/pi-agegr/out/
+
 
 # Gradle home (local cache, not source)
 .ghome/

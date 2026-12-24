@@ -73,12 +73,12 @@ public final class BrandPolicy {
         public Entry(boolean singleInstance, @Nullable String survivor,
                      boolean lockedRoute, boolean sourceBuild,
                      @Nullable String nodeRuntime) {
-            this(singleInstance, survivor, lockedRoute, sourceBuild, nodeRuntime, "desktop");
+            this(singleInstance, survivor, lockedRoute, sourceBuild, nodeRuntime, "agegr");
         }
 
         public Entry {
-            if (!"desktop".equals(piFrontend) && !"legacy".equals(piFrontend)) {
-                piFrontend = "desktop";
+            if (!"agegr".equals(piFrontend) && !"desktop".equals(piFrontend) && !"legacy".equals(piFrontend)) {
+                piFrontend = "agegr";
             }
         }
 
@@ -273,7 +273,7 @@ public final class BrandPolicy {
         boolean locked = single && entry.lockedRoute() && brand.supportsLockedRoute();
         String survivor = single ? entry.survivor() : null;
         return new Entry(single, survivor, locked, entry.sourceBuild(), entry.nodeRuntime(),
-                brand == Brand.PI_WEB ? entry.piFrontend() : "desktop");
+                brand == Brand.PI_WEB ? entry.piFrontend() : "agegr");
     }
 
     private Map<String, Entry> load() {
@@ -303,14 +303,14 @@ public final class BrandPolicy {
                 // current UI is honoured.
                 boolean legacyStudio = Brand.STUDIO.id().equals(id) && object.has("testMode");
                 String piFrontend = object.has("piFrontend") && object.get("piFrontend").isJsonPrimitive()
-                        ? object.get("piFrontend").getAsString() : "desktop";
+                        ? object.get("piFrontend").getAsString() : "agegr";
                 entries.put(id, new Entry(
                         legacyStudio || bool(object, "singleInstance"),
                         survivor == null || survivor.isBlank() ? null : survivor,
                         legacyStudio ? false : bool(object, "lockedRoute"),
                         bool(object, "sourceBuild"),
                         nodeRuntime == null || nodeRuntime.isBlank() ? null : nodeRuntime,
-                        "legacy".equals(piFrontend) ? "legacy" : "desktop"));
+                        ("agegr".equals(piFrontend) || "legacy".equals(piFrontend) || "desktop".equals(piFrontend)) ? piFrontend : "agegr"));
             }
         } catch (RuntimeException | IOException e) {
             LOG.warning("Could not read " + file + "; using default brand policy", e);

@@ -317,8 +317,36 @@ val stagePiWebRuntime by tasks.registering(Sync::class) {
     into(layout.projectDirectory.dir("src/main/resources/pi-web/host"))
 }
 
+// agegr/pi-web Host（去 Next.js，brands/pi-agegr）打成单文件 pi-agegr-host.mjs 放进 jar 的
+// /pi-web/agegr-host/，与 DLYZZT pi-desktop host 并存，供 piFrontend=agegr 使用。
+val piAgegrDir = layout.projectDirectory.dir("brands/pi-agegr")
+val buildPiAgegrHost by tasks.registering(Exec::class) {
+    onlyIf { npmAvailable && piAgegrDir.file("package.json").asFile.isFile && piAgegrDir.dir("node_modules").asFile.isDirectory }
+    group = "build"
+    description = "Builds the agegr Pi host bundle (brands/pi-agegr)."
+    workingDir(piAgegrDir)
+    commandLine("npm", "run", "build")
+    inputs.dir(piAgegrDir.dir("lib"))
+    inputs.dir(piAgegrDir.dir("app"))
+    inputs.dir(piAgegrDir.dir("src"))
+    inputs.dir(piAgegrDir.dir("shim"))
+    outputs.dir(piAgegrDir.dir("out/host"))
+}
+val checkPiAgegrHost by tasks.registering {
+    doLast {
+        if (!piAgegrDir.file("out/host/manifest.json").asFile.isFile) {
+            throw GradleException("brands/pi-agegr has no out/host/manifest.json; run npm ci && npm run build there first.")
+        }
+    }
+}
+val stagePiAgegrRuntime by tasks.registering(Sync::class) {
+    dependsOn(buildPiAgegrHost, checkPiAgegrHost)
+    from(piAgegrDir.dir("out/host"))
+    into(layout.projectDirectory.dir("src/main/resources/pi-web/agegr-host"))
+}
+
 tasks.named<ProcessResources>("processResources") {
-    dependsOn(syncWebDist, syncWebLegacySsr, syncKatexAssets, stageStudio, stagePiWebRuntime)
+    dependsOn(syncWebDist, syncWebLegacySsr, syncKatexAssets, stageStudio, stagePiWebRuntime, stagePiAgegrRuntime)
     // 发行物要自带许可证与声明：GPLv3 §4/§5 要求随二进制一并传递许可证并保留声明，
     // HMCL 的附加条款（§7(b)）要求保留其版权与修改声明。依赖的 META-INF 里只有
     // 各自的 licence，没有本项目这一份，所以从仓库根显式带进 jar。

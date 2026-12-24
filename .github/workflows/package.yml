@@ -93,6 +93,10 @@ jobs:
           npm ci --no-audit --no-fund
           npm run build
           Pop-Location
+          Push-Location brands/pi-agegr
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run build
+          Pop-Location
 
       # `--type exe` 需要 WiX Toolset 3.x。windows-latest 自带；arm64 镜像不一定，
       # 缺了就用 Chocolatey 装一份。再缺就失败——静默退化成 app-image 会让人以为

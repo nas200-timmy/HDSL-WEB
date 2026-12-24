@@ -92,6 +92,14 @@ COPY brands/pi-web/ ./
 RUN npm run build
 RUN test -f /pi-web/out/host/manifest.json && test -f /pi-web/out/host/pi-host.mjs
 
+WORKDIR /pi-agegr
+COPY brands/pi-agegr/package.json brands/pi-agegr/package-lock.json ./
+RUN --mount=type=cache,target=/root/.npm \
+    npm ci --ignore-scripts --no-audit --no-fund --registry="${NPM_REGISTRY}"
+COPY brands/pi-agegr/ ./
+RUN npm run build
+RUN test -f /pi-agegr/out/host/manifest.json && test -f /pi-agegr/out/host/pi-agegr-host.mjs
+
 
 # =============================================================================
 # Stage 2 — build: the single executable jar
@@ -145,6 +153,7 @@ COPY --from=web /web/dist ./web/dist
 # stagePiWebRuntime 原样收进 jar 的 /pi-web/host/。
 COPY --from=piweb /pi-web/out/host ./brands/pi-web/out/host
 COPY brands/pi-web/LICENSE brands/pi-web/NOTICE brands/pi-web/THIRD_PARTY_NOTICES.md ./brands/pi-web/
+COPY --from=piweb /pi-agegr/out/host ./brands/pi-agegr/out/host
 
 # repo1.maven.org measures ~18 KB/s on a China network while the Aliyun mirror
 # is ~1 MB/s (60x). The init script prepends the mirror to the repositories the

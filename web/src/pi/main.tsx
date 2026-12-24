@@ -6,7 +6,7 @@ initTheme();
 bindSystemThemeListener();
 
 interface PiPageInfo {
-  frontend: "desktop" | "legacy";
+  frontend: "agegr" | "desktop" | "legacy";
   instance: { id: string; name: string; version: string };
   wsUrl: string;
 }
@@ -43,6 +43,12 @@ async function boot(): Promise<void> {
   if (info.frontend === "legacy") {
     const { mountLegacy } = await import("./legacy/mount");
     mountLegacy(root);
+    return;
+  }
+
+  if (info.frontend === "agegr") {
+    const { mountAgegr } = await import("./agegr/mount");
+    mountAgegr(root, info.instance.id);
     return;
   }
 

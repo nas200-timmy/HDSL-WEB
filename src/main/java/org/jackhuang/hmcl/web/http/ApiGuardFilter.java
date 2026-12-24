@@ -98,6 +98,9 @@ public final class ApiGuardFilter implements Filter {
     /// （会话导入，multipart 或原始正文）曾经漏在这张名单外：multipart 自己的上限
     /// 还没轮到，大于 1 MiB 的包就先在这里被 413 了。凡是 multipart 或流式上传的
     /// 新路由，都要在这里登记，并在 ApiGuardFilterTest 里各留一条超过 1 MiB 的用例。
+    private static final java.util.regex.Pattern PI_AGEGR_PROXY =
+            java.util.regex.Pattern.compile(".*/api/pi-native/[^/]+/agegr/.*");
+
     static boolean streamed(String path) {
         return path.equals("/api/settings/tls")
                 || path.equals("/api/wallpapers")
@@ -108,6 +111,7 @@ public final class ApiGuardFilter implements Filter {
                 || path.startsWith("/api/rescue/attachments")
                 || path.equals("/api/chat/avatars")
                 || path.equals("/api/chat/import")
+                || PI_AGEGR_PROXY.matcher(path).matches()
                 || path.endsWith("/plugins/install")
                 || path.endsWith("/plugins/local")
                 || path.endsWith("/world/import")

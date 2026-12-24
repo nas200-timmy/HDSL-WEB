@@ -4,12 +4,15 @@ Pi（`@earendil-works/pi-coding-agent`）在面板里是一个普通品牌实例
 启动/停止、终端、日志、账户注入都走现有品牌管理。「打开」进入 `/pi/<instanceId>`
 这个面板原生页面，不占用额外 loopback 端口，也不启动 pi-web 的 gateway/sessiond。
 
-`/pi/<id>` 有两套可切换的前端（品牌级开关，默认 **新版**）：
+`/pi/<id>` 有三套可切换的前端（品牌级开关，新默认 **agegr**）：
 
 | 前端 | 设置值 | 技术栈 | 定位 |
 |---|---|---|---|
-| **新版（pi-desktop 内核）** | `desktop` | 收编的 `DLYZZT/pi-desktop` v0.8.0（Apache-2.0）`agent-host` + `renderer` | 默认主界面：多会话并行、文件树/预览、MCP/技能/插件管理、受管进程 |
-| **经典版（手搓 Pi）** | `legacy` | `web/src/pi/legacy/` + `pi --mode rpc` | 逃生通道：上游或新版出问题时一键切回 |
+| **新版（agegr Pi Web 内核）** | `agegr` | 收编的 `agegr/pi-web` 0.25.0（MIT，`brands/pi-agegr/` + `web/src/pi/agegr/`） | 默认主界面：子代理/MCP/技能/模型配置/文件预览等；去 Next.js、去自带密码页，由面板 Cookie 门禁接管 |
+| **pi-desktop 内核（旧新版）** | `desktop` | 收编的 `DLYZZT/pi-desktop` v0.8.0（Apache-2.0）`agent-host` + `renderer` | 第一逃生通道：完整保留原有新版界面 |
+| **经典版（手搓 Pi）** | `legacy` | `web/src/pi/legacy/` + `pi --mode rpc` | 最终逃生通道 |
+
+agegr 模式链路：浏览器访问 `/api/pi-native/<id>/agegr/api/...`（含 SSE、文件流与上传），由 `PiNativeApiServlet` 直接交给 `PiNativeManager.proxyAgegr` 流式反向代理到 Node 子进程（`pi-agegr-host.mjs`，仅监听 `127.0.0.1` 随机端口；`PiAgegrProcess` 与 `PiHostRuntime.materializeAgegr` 管理解包、SDK 链接与 30 分钟空闲回收）。登录页、`PI_WEB_PASSWORD`、`node-pty` 网页终端已禁用。
 
 两套前端读写同一个 `PI_CODING_AGENT_DIR`（`<实例 home>/.pi/agent`），会话 JSONL、
 `models.json`、`auth.json`、`settings.json` 完全共享，切换无需迁移数据。

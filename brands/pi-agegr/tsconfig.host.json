@@ -1,0 +1,35 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": [
+      "ES2024",
+      "DOM",
+      "DOM.Iterable"
+    ],
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "resolveJsonModule": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "strict": true,
+    "noEmit": true,
+    "jsx": "react-jsx",
+    "baseUrl": ".",
+    "paths": {
+      "@/*": [
+        "./*"
+      ],
+      "next/server": [
+        "./shim/next-server.ts"
+      ]
+    },
+    "allowImportingTsExtensions": true
+  },
+  "files": [
+    "src/host-server.ts"
+  ],
+  "exclude": [
+    "node_modules",
+    "out"
+  ]
+}

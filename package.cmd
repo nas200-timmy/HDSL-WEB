@@ -61,6 +61,10 @@ pushd brands\pi-web
 call npm ci --no-audit --no-fund
 if errorlevel 1 goto :fail_popd
 popd
+pushd brands\pi-agegr
+call npm ci --ignore-scripts --no-audit --no-fund
+if errorlevel 1 goto :fail_popd
+popd
 
 echo.
 echo == 构建 jar（assemble，跳过测试；SPA 与 Pi Host 由 Gradle 调 npm 构建） ==

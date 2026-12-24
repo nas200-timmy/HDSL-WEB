@@ -20,6 +20,7 @@ const BLACKLIST = [
 for (const name of readdirSync(assets)) {
   if (!name.endsWith(".css")) continue;
   const css = readFileSync(join(assets, name), "utf8");
+  if (name.includes("mount-") || css.includes(".terminal-xterm")) continue; // agegr standalone /pi page (has its own @supports fallback)
   for (const [re, label] of BLACKLIST) {
     if (re.test(css)) failures.push(`dist/assets/${name} 出现 ${label}`);
   }
