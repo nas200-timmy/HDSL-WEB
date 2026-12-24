@@ -199,9 +199,8 @@ export function fallbackTuiBrand(external: ExternalInstance[]): BrandId {
 /// 等一拍：停止态与安装进度都是「隔一秒问一次」，用 await 写比嵌套 setTimeout 直白
 /// Version options for a brand whose major lines ship different packages.
 ///
-/// OpenCode 1.x installs `opencode-ai`; 2.x installs `@opencode/cli` but serves
-/// an SPA the panel builds from source, so choosing a 2.x version changes both
-/// the install path and the run mode. Grouping the picker keeps that visible,
+/// OpenCode 1.x installs `opencode-ai` (`web`); 2.6+ installs `@opencode/cli`
+/// and serves its bundled Rune Web UI from `serve`. Grouping the picker keeps that visible,
 /// and the 2.x line comes **first**: a user opening "install new version" wants
 /// the latest line, not a screen of old 1.x/0.x releases.
 function VersionOptions({
@@ -1336,7 +1335,7 @@ function VersionCard({
                         : undefined}
                       onClick={() => toggleLine(line)}
                     >
-                      {line === "2.6+" ? "2.6+" : line === "2.0-2.5" ? "2.0–2.5" : "1.x"}
+                      {line}
                       <span className="tag plain" style={{ marginLeft: 4 }}>
                         {lineCatalog[line].length}
                       </span>
@@ -1445,7 +1444,7 @@ function VersionCard({
                 color: "var(--monet-on-surface-variant)",
               }}
             >
-              新版本组已置顶（2.6+ 内置 Web 免构建，2.0–2.5 源码构建需 Bun）；点上方版本组按钮可显示/隐藏对应组。
+              2.6+ 使用官方内置 Web UI 直接反代（免源码构建），1.x 仅列最新 30 个版本；点上方按钮可显示/隐藏对应组。
             </p>
           )}
 

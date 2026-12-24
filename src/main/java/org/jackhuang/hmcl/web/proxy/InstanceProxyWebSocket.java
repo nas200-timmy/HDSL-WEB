@@ -143,7 +143,7 @@ public final class InstanceProxyWebSocket implements Session.Listener.AutoDemand
         if (prefixLocked) {
             upgradeRequest.setHeader("X-Forwarded-Prefix", basePath + "/i/" + instanceId);
         }
-        if (org.jackhuang.hmcl.web.brand.BrandPaths.isOpenCodeV2(instanceId)) {
+        if (org.jackhuang.hmcl.web.brand.BrandPaths.isOpenCodeBundledWeb(instanceId)) {
             upgradeRequest.setHeader("Authorization", "Basic " + java.util.Base64.getEncoder().encodeToString(
                     ("opencode:" + org.jackhuang.hmcl.web.brand.OpenCodeSource.password(instanceId))
                             .getBytes(java.nio.charset.StandardCharsets.UTF_8)));

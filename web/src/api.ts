@@ -1027,7 +1027,7 @@ export const api = {
     request<{ taskId: string }>("/api/node/install", jsonInit("POST", body)),
   nodeUninstall: (version: string) =>
     request<{ ok: boolean }>("/api/node/uninstall", jsonInit("POST", { version })),
-  /** Bun 受管运行时：OpenCode 2.x 源码构建用，和 Node 一起管理。 */
+  /** Bun 受管运行时（独立托管工具链），和 Node 一起管理。 */
   bunInstall: (body: { version?: string } = {}) =>
     request<{ taskId: string }>("/api/node/bun/install", jsonInit("POST", body)),
   bunUninstall: (version: string) =>
@@ -2596,7 +2596,7 @@ export interface NodeStatus {
   runtimes: NodeRuntimeInfo[];
   /** 谁在用哪个运行时 */
   consumers: NodeConsumer[];
-  /** Bun 受管运行时（OpenCode 源码构建用），和 Node 并列但互不影响 */
+  /** Bun 受管运行时（独立托管工具链），和 Node 并列但互不影响 */
   bun?: { pinned: string; installed: { version: string; path: string }[] };
 }
 

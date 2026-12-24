@@ -1163,7 +1163,7 @@ function NodeTab() {
 
       <div className="card" style={{ display: "grid", gap: 8, padding: 12 }}>
         <div className="toolbar-row" style={{ padding: "4px 0", flexWrap: "wrap" }}>
-          <span style={{ fontWeight: 600 }}>Bun（OpenCode 源码构建）</span>
+          <span style={{ fontWeight: 600 }}>Bun 运行时（托管工具链）</span>
           <span className="tag plain">钉扎 {status?.bun?.pinned ?? "…"}</span>
           <span className="spacer" />
           <button

@@ -1028,9 +1028,9 @@ public final class BrandInstaller {
         if (unsupported != null) {
             throw new BrandException(unsupported);
         }
-        if (brand == Brand.OPENCODE && OpenCodeSource.isV2(version) && !OpenCodeSource.hasBasePathSupport(version)) {
-            throw new BrandException("OpenCode " + version + " predates base-path support (2.4.0);"
-                    + " install 2.4.0 or newer to run it under /i/<id>/");
+        if (brand == Brand.OPENCODE && !OpenCodeSource.supported(version)) {
+            throw new BrandException("OpenCode 2.0–2.5 源码构建方式已不再支持；"
+                    + "请安装 OpenCode 2.6.0 或更新版本（内置 Web UI，直接反代）。");
         }
         Sink message = new Sink(progress);
         Path releases = brandRoot.resolve(RELEASES_DIR);
@@ -1044,12 +1044,6 @@ public final class BrandInstaller {
             // manifest, or a panel jar rebuilt with the same version string,
             // is re-extracted by the install that follows.
             installed = studioReleaseCurrent(target);
-        }
-        if (installed && brand == Brand.OPENCODE && OpenCodeSource.isSource(version)
-                && OpenCodeSource.dist(brandRoot, version) == null) {
-            // A 2.x release whose UI build failed has the package marker but no
-            // app-dist; treat it as incomplete so a retry finishes the build.
-            installed = false;
         }
         if (installed && brand == Brand.OCTOP) {
             // A source-built release has the same marker; asking for the
@@ -1236,10 +1230,6 @@ public final class BrandInstaller {
             throw new BrandException(brand.npmPackage(version) + " " + version
                     + " installed without its executable (" + bin + "); the package's install scripts may have "
                     + "been skipped or failed — see " + log);
-        }
-        if (brand == Brand.OPENCODE && OpenCodeSource.isSource(version)) {
-            message.accept("Building the OpenCode " + version + " web UI from source");
-            OpenCodeSource.build(version, brandRoot, message);
         }
         ensureMuslInfiniteCanvasAddon(brand, brandRoot, target, message);
         handReleaseToAgent(target);
@@ -4621,11 +4611,6 @@ public final class BrandInstaller {
     public static @Nullable Path packageDir(Brand brand, Path brandRoot, String version) {
         Path candidate = brandRoot.resolve(RELEASES_DIR).resolve(version);
         if (!releaseUsable(brand, candidate)) {
-            return null;
-        }
-        // A 2.x release is only usable once its source-built UI exists: the
-        // package alone has no page the proxy could serve.
-        if (brand == Brand.OPENCODE && OpenCodeSource.isSource(version) && OpenCodeSource.dist(brandRoot, version) == null) {
             return null;
         }
         return candidate;
