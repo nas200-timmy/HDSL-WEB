@@ -77,7 +77,7 @@ public final class BrandPolicy {
         }
 
         public Entry {
-            if (!"agegr".equals(piFrontend) && !"desktop".equals(piFrontend) && !"legacy".equals(piFrontend)) {
+            if (!"agegr".equals(piFrontend) && !"legacy".equals(piFrontend)) {
                 piFrontend = "agegr";
             }
         }
@@ -310,7 +310,7 @@ public final class BrandPolicy {
                         legacyStudio ? false : bool(object, "lockedRoute"),
                         bool(object, "sourceBuild"),
                         nodeRuntime == null || nodeRuntime.isBlank() ? null : nodeRuntime,
-                        ("agegr".equals(piFrontend) || "legacy".equals(piFrontend) || "desktop".equals(piFrontend)) ? piFrontend : "agegr"));
+                        "legacy".equals(piFrontend) ? "legacy" : "agegr"));
             }
         } catch (RuntimeException | IOException e) {
             LOG.warning("Could not read " + file + "; using default brand policy", e);

@@ -402,7 +402,7 @@ export const api = {
       lockedRoute: boolean;
       sourceBuild: boolean;
       nodeRuntime?: string | null;
-      piFrontend?: "agegr" | "desktop" | "legacy";
+      piFrontend?: "agegr" | "legacy";
     },
   ) => request<{ ok: boolean }>(`/api/settings/brands/policy/${brand}`, jsonInit("PUT", body)),
   setBrandSources: (body: BrandSourcesBody) =>

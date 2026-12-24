@@ -46,6 +46,7 @@ class BrandPolicyTest {
         policy.set(Brand.KIMI, new BrandPolicy.Entry(false, null, false, false, null, "legacy"));
         assertEquals("agegr", policy.get(Brand.KIMI).piFrontend());
         assertEquals("agegr", new BrandPolicy.Entry(false, null, false, false, null, "bogus").piFrontend());
+        assertEquals("agegr", new BrandPolicy.Entry(false, null, false, false, null, "desktop").piFrontend());
     }
 
     @Test

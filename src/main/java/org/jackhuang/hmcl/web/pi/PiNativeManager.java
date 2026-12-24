@@ -182,7 +182,7 @@ public final class PiNativeManager implements AutoCloseable {
     /// first use.
     public PiHostProcess.Viewer attachHost(String instanceId) {
         requireNotEmergency();
-        if (!"desktop".equals(frontend())) {
+        if ("legacy".equals(frontend())) {
             throw new PiNativeException(HttpServletResponse.SC_CONFLICT,
                     "this Pi brand is switched to the legacy frontend");
         }

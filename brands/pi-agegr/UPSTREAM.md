@@ -4,7 +4,7 @@
 - Upstream version: `0.25.0` (Pi SDK `1.11.0`, MIT License)
 - Source archive: `https://codeload.github.com/agegr/pi-web/tar.gz/refs/heads/main` (0.25.0 release line)
 - License: MIT, Copyright (c) 2026 agegr — see `LICENSE.agegr` here and `web/src/pi/agegr/LICENSE`.
-- Parallel coexistence: `DLYZZT/pi-desktop` host and frontend remain untouched in `brands/pi-web/` and `web/src/pi/desktop/` (`piFrontend = "desktop"`), and the hand-written classic page remains at `piFrontend = "legacy"`. `agegr` is the default `piFrontend` value for new installations; existing users can switch at any time in **设置 → 品牌实例 → Pi 策略 → 聊天前端**.
+- Parallel coexistence: The escape hatch is the hand-written classic Pi web page (`web/src/pi/legacy/` + `pi --mode rpc`) at `piFrontend = "legacy"`; `piFrontend` only accepts `"agegr"` or `"legacy"` (legacy `"desktop"` policy values heal to `"agegr"`). `agegr` is the default `piFrontend` value for new installations; existing users can switch at any time in **设置 → 品牌实例 → Pi 策略 → 聊天前端**.
 
 ## Vendored layout
 

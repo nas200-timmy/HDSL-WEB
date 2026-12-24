@@ -206,7 +206,7 @@ class PiDesktopHostTest {
                     .build(), java.net.http.HttpResponse.BodyHandlers.ofString());
             assertEquals(200, infoResponse.statusCode(), infoResponse.body());
             JsonObject info = JsonParser.parseString(infoResponse.body()).getAsJsonObject();
-            assertEquals("desktop", info.get("frontend").getAsString());
+            assertEquals("agegr", info.get("frontend").getAsString());
 
             var page = client.send(java.net.http.HttpRequest.newBuilder(
                             java.net.URI.create(running.baseUrl() + "/pi/" + instance.id()))
