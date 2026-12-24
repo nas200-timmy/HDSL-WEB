@@ -70,7 +70,7 @@ import {
 } from "./rescueApi";
 import "./workbench.css";
 
-type AssistantItem = { key: string; role: "assistant"; entries: TimelineEntry[]; live?: boolean };
+type AssistantItem = { key: string; role: "assistant"; entries: TimelineEntry[]; live?: boolean; model?: string };
 type ChatItem =
   | { key: string; role: "user"; text: string; images?: string[]; attachments?: ChatAttachment[] }
   | AssistantItem
@@ -424,9 +424,13 @@ function historyToChatItems(session: RescueSession): ChatItem[] {
       continue;
     }
     if (m.role === "assistant") {
-      if (!assistant) {
-        assistant = { key: nk(), role: "assistant", entries: [] };
+      // A model switch mid-conversation starts a new bubble with its own model
+      // badge instead of merging two different models' outputs under one label.
+      if (!assistant || (m.model && assistant.model && m.model !== assistant.model)) {
+        assistant = { key: nk(), role: "assistant", entries: [], model: m.model };
         items.push(assistant);
+      } else if (!assistant.model && m.model) {
+        assistant.model = m.model;
       }
       // 落盘的思考过程放在这一步的最前面（与实时时间线的顺序一致：先想再答再调工具）。
       if (m.thinking) assistant.entries.push({ kind: "thinking", text: m.thinking });
@@ -471,9 +475,10 @@ function historyToChatItems(session: RescueSession): ChatItem[] {
     let live: AssistantItem;
     if (last && last.role === "assistant") {
       last.live = true;
+      if (!last.model) last.model = session.model;
       live = last;
     } else {
-      live = { key: nk(), role: "assistant", entries: [], live: true };
+      live = { key: nk(), role: "assistant", entries: [], live: true, model: session.model };
       items.push(live);
     }
     // 当前这一步正在流式输出、尚未写进 history 的思考/正文（断线重连快照会带上，
@@ -696,7 +701,7 @@ export function RescueWorkbench() {
 
   // Stream delta batching: merge per-token SSE deltas into at most one React update
   // per animation frame so the main thread stays responsive to typing (especially IME).
-  const deltaBufRef = useRef<{ thinking: string; text: string }>({ thinking: "", text: "" });
+  const deltaBufRef = useRef<{ thinking: string; text: string; model?: string }>({ thinking: "", text: "" });
   const deltaRafRef = useRef<number | null>(null);
   const flushDeltas = useCallback(() => {
     if (deltaRafRef.current !== null) {
@@ -884,6 +889,21 @@ export function RescueWorkbench() {
               .catch(() => {});
           }
           break;
+        case "model_step_started": {
+          const model = event.model;
+          if (model) {
+            setChatItems((prev) => {
+              let pos = -1;
+              for (let i = prev.length - 1; i >= 0; i--) {
+                const it = prev[i];
+                if (it.role === "assistant" && it.live) { pos = i; break; }
+              }
+              if (pos < 0) return [...prev, { key: nk(), role: "assistant", entries: [], live: true, model }];
+              return prev.map((it, i) => (i === pos && it.role === "assistant" && it.live ? { ...it, model } : it));
+            });
+          }
+          break;
+        }
         case "model_changed":
           if (event.model) setCurrent((c) => (c ? { ...c, model: event.model! } : c));
           if (event.connectionId) setCurrent((c) => (c ? { ...c, connectionId: event.connectionId } : c));
@@ -2270,7 +2290,14 @@ export function RescueWorkbench() {
                         <span className="studio-avatar"><BoltIcon size={17} /></span>
                       </div>
                       <div className="chat-msg-body">
-                        <div className="chat-msg-name">应急 Agent</div>
+                        <div className="chat-msg-name">
+                          应急 Agent
+                          {(item.model || (item.live ? current?.model : undefined)) && (
+                            <span className="rw-model-badge" title="产生这条回复的模型">
+                              {item.model || current?.model}
+                            </span>
+                          )}
+                        </div>
                         {item.entries.length > 0 ? (
                           <AssistantTimeline
                             entries={item.entries}

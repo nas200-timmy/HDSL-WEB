@@ -53,6 +53,13 @@ import java.util.function.BooleanSupplier;
 public final class AgentLoop {
 
     private static final int MAX_DUPLICATE_CALLS = 2;
+    /// Polling tools whose identical arguments are how the model checks progress
+    /// on a long background task. Refusing the 3rd poll pushes the model to abandon
+    /// its task or mutate commands pointlessly; give them a generous budget.
+    private static final int MAX_POLL_CALLS = 20;
+    private static final Set<String> POLLING_TOOLS = Set.of(
+            "TaskOutput", "TaskList", "panel_logs", "panel_status", "panel_self_check",
+            "panel_instances_list", "transcode_inspect");
     /// How many times the same file range may be re-read before the call is
     /// refused as a duplicate. More forgiving than [MAX_DUPLICATE_CALLS]:
     /// re-checking a file once or twice while working is normal; paging back
@@ -116,12 +123,36 @@ public final class AgentLoop {
         }
     }
 
-    private static void commitDraft(StreamDraft draft, List<Message> history) {
+    /// Returns a view of history for one model request in which assistant
+    /// messages produced by a DIFFERENT model carry an explicit inline authorship
+    /// tag. Session history itself is left untouched (UI shows clean text), and
+    /// the tag is a pure function of `(model, content)` so once written it stays
+    /// byte-identical in later turns and keeps provider prefix caches warm.
+    static int duplicateBudget(String toolName) {
+        return POLLING_TOOLS.contains(toolName) ? MAX_POLL_CALLS : MAX_DUPLICATE_CALLS;
+    }
+
+    static List<Message> attributedForModel(List<Message> history, String currentModel) {
+        List<Message> out = new ArrayList<>(history.size());
+        for (Message m : history) {
+            if (m.role() == Message.Role.ASSISTANT && m.model() != null && !m.model().isBlank()
+                    && !m.model().equals(currentModel)) {
+                String tag = "[本条历史回复由模型 " + m.model() + " 生成，非当前模型 "
+                        + currentModel + " 本人发言]\n";
+                out.add(Message.assistant(tag + m.content(), m.toolCalls(), m.thinking(), m.model()));
+            } else {
+                out.add(m);
+            }
+        }
+        return out;
+    }
+
+    private static void commitDraft(StreamDraft draft, List<Message> history, String model) {
         if (!draft.open) return;
         draft.open = false;
         if (!draft.text.toString().isBlank() || !draft.thinking.toString().isBlank()) {
             history.add(Message.assistant(draft.text.toString(), null,
-                    draft.thinking.length() == 0 ? null : draft.thinking.toString()));
+                    draft.thinking.length() == 0 ? null : draft.thinking.toString(), model));
         }
     }
 
@@ -226,7 +257,7 @@ public final class AgentLoop {
                 }
                 if (callsChanged) {
                     changed = true;
-                    out.add(Message.assistant(m.content(), calls, m.thinking()));
+                    out.add(Message.assistant(m.content(), calls, m.thinking(), m.model()));
                 } else {
                     out.add(m);
                 }
@@ -375,16 +406,18 @@ public final class AgentLoop {
                 /// usage 里单独报的思考 token 数（null = 服务商没报）。
                 Long[] thinkingUsage = new Long[1];
                 List<Message> request;
+                String currentModel = activeConnection.model();
                 if (systemPrompt != null && !systemPrompt.isBlank()) {
-                    request = new ArrayList<>(history.size() + 1);
+                    request = new ArrayList<>(history.size() + 2);
                     request.add(Message.system(systemPrompt));
-                    request.addAll(history);
+                    request.addAll(attributedForModel(history, currentModel));
                 } else {
-                    request = List.copyOf(history);
+                    request = attributedForModel(history, currentModel);
                 }
 
                 // One request/stream round, retried on a transient failure
                 // while nothing has been emitted yet.
+                events.modelStepStarted(currentModel);
                 int attempt = 0;
                 while (true) {
                     assistantText.setLength(0);
@@ -450,7 +483,7 @@ public final class AgentLoop {
                         ioFailure = e;
                     }
                     if (cancelled.getAsBoolean()) {
-                        commitDraft(draft, history);
+                        commitDraft(draft, history, connection.model());
                         releaseInteractions();
                         events.turnFinished(usage[0], usage[1], "cancelled");
                         return "cancelled";
@@ -508,7 +541,8 @@ public final class AgentLoop {
                 // can show it for review; model clients never send it back.
                 Message assistant = Message.assistant(assistantText.toString(),
                         calls.isEmpty() ? null : calls,
-                        assistantThinking.length() == 0 ? null : assistantThinking.toString());
+                        assistantThinking.length() == 0 ? null : assistantThinking.toString(),
+                        activeConnection.model());
                 history.add(assistant);
                 draft.open = false;
 
@@ -605,7 +639,7 @@ public final class AgentLoop {
             StreamDraft draft = draftHolder[0];
             Long input = draft.open ? draft.usage[0] : null;
             Long output = draft.open ? draft.usage[1] : null;
-            commitDraft(draft, history);
+            commitDraft(draft, history, connection.model());
             Thread.currentThread().interrupt();
             releaseInteractions();
             events.turnFinished(input, output, "cancelled");
@@ -613,7 +647,7 @@ public final class AgentLoop {
         } catch (Exception e) {
             if (cancelled.getAsBoolean()) {
                 StreamDraft draft = draftHolder[0];
-                commitDraft(draft, history);
+                commitDraft(draft, history, connection.model());
                 releaseInteractions();
                 events.turnFinished(null, null, "cancelled");
                 return "cancelled";
@@ -783,8 +817,9 @@ public final class AgentLoop {
             }
         }
         String callKey = semanticCallKey(call.name(), args, rawArgs);
+        int maxDup = duplicateBudget(call.name());
         int seen = callCounts.merge(callKey, 1, Integer::sum);
-        if (seen > MAX_DUPLICATE_CALLS && !readRangeChecked) {
+        if (seen > maxDup && !readRangeChecked) {
             guards.observe(call.name(), args, false);
             String body = "{\"error\":\"duplicate_call\",\"message\":"
                     + "\"同样的调用已重复多次，换个思路或直接问用户。\"}";

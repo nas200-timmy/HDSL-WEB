@@ -124,21 +124,73 @@ public final class PermissionGate {
     /// safe to expose to the model. Shared with the read-only tools and search
     /// so none of them can leak a credential the file tool would refuse.
     public static @Nullable String secretMarker(@Nullable String path) {
-        if (path == null) {
+        if (path == null || path.isBlank()) {
             return null;
         }
-        // Windows 路径使用反斜杠（目录分隔与末尾目录路径）：统一归一为正斜杠再匹配，
-        // 防止 ".ssh/" / "auth/" 等带正斜杠的标记在反斜杠路径下漏检。
-        String lower = path.toLowerCase(Locale.ROOT).replace('\\', '/');
-        for (String marker : SECRET_PATH_MARKERS) {
-            String m = marker.toLowerCase(Locale.ROOT);
-            if (lower.contains(m)) {
-                return marker;
+        String normalized = path.replace('\\', '/');
+        String[] rawSegs = normalized.split("/+");
+        java.util.List<String> segs = new java.util.ArrayList<>();
+        for (String seg : rawSegs) {
+            if (!seg.isEmpty()) segs.add(seg.toLowerCase(Locale.ROOT));
+        }
+        for (String seg : segs) {
+            if ("id_rsa".equals(seg) || "id_ed25519".equals(seg) || "id_dsa".equals(seg)
+                    || "id_ecdsa".equals(seg) || "chpasswd".equals(seg)) {
+                return seg;
             }
-            // 以 "/" 结尾的目录标记（如 ".ssh/"、"auth/"）：当路径恰好指到该目录本身
-            // （末尾没有子文件名）时同样应当命中。
-            if (m.endsWith("/") && lower.endsWith(m.substring(0, m.length() - 1))) {
-                return marker;
+            if (seg.equals(".env") || seg.startsWith(".env.")) {
+                if (!isEnvExemption(seg)) return seg;
+                continue;
+            }
+            if (PROTECTED_FILE_NAMES.contains(seg)) {
+                // shadow/passwd/sudoers only outside ordinary source/docs contexts when
+                // unambiguously a system or credential file (path segment check keeps
+                // `docs/shadow` and `src/.../passwd` prose/tests readable, while /etc/passwd,
+                // auth/passwd or bare passwd are still blocked).
+                boolean systemName = seg.equals("shadow") || seg.equals("gshadow")
+                        || seg.equals("sudoers") || seg.equals("opasswd");
+                if (!systemName || normalized.contains("/etc/") || segs.contains("auth")
+                        || normalized.startsWith("etc/")) {
+                    return seg;
+                }
+            }
+            if (seg.endsWith(".pem") && !seg.endsWith(".pub.pem")) {
+                return seg;
+            }
+            if (seg.contains(".credentials")) {
+                return seg;
+            }
+            if (seg.contains("launcher-settings") && seg.endsWith(".json")) {
+                return seg;
+            }
+        }
+        // Credential directory segments (`auth`, `certs`, `.ssh`): block when the
+        // directory is a shallow store (`/data/auth`, `.ssh`) or holds credential
+        // files on disk, NOT a deep Java package `.../web/auth/*.java`.
+        String lowerSlash = normalized.toLowerCase(Locale.ROOT);
+        for (int i = 0; i < segs.size(); i++) {
+            String seg = segs.get(i);
+            if (!CREDENTIAL_DIR_NAMES.contains(seg)) continue;
+            if (seg.equals(".ssh")) return seg;
+            // Build a candidate Path for isCredentialStorePath so relative paths
+            // (like `auth/`) resolve against cwd to find credential files on disk.
+            StringBuilder prefixBuilder = new StringBuilder();
+            boolean abs = lowerSlash.startsWith("/");
+            for (int j = 0; j <= i; j++) {
+                if (j > 0 || abs) prefixBuilder.append('/');
+                prefixBuilder.append(segs.get(j));
+            }
+            String pstr = prefixBuilder.toString();
+            Path p;
+            try { p = Path.of(pstr).toAbsolutePath().normalize(); }
+            catch (RuntimeException e) { p = Path.of(pstr).normalize(); }
+            // Shallow store like /data/auth, /auth, /opt/panel/data/auth (<= 4 segments)
+            // is treated as credential store; deep package `.../main/java/.../web/auth`
+            // is not, unless it holds credential files on disk.
+            if (i <= 3 || holdsCredentialStore(p)) {
+                // Depth guard: a deep package path `.../src/main/java/org/.../web/auth`
+                // has i >= 7; only treat early segments (e.g. `/data/auth`, `/opt/auth`) as store.
+                return seg + "/";
             }
         }
         return null;
@@ -511,6 +563,14 @@ public final class PermissionGate {
         String direct = secretMarker(path);
         if (direct != null) {
             return direct;
+        }
+        // Relative paths (e.g. `auth/new-token` with no `users.json` inside the
+        // workspace store): resolve against workspace and apply the same store check.
+        if (workspace != null && !Path.of(path).isAbsolute()) {
+            Path cand = workspace.resolve(path).normalize();
+            if (isCredentialStorePath(cand)) {
+                return "credential directory";
+            }
         }
         // A symlink with an innocent name can point at a secret; check the
         // resolved target too, not only what the model wrote.

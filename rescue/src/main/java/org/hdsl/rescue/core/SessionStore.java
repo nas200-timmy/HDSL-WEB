@@ -423,6 +423,9 @@ public final class SessionStore {
         if (m.thinking() != null && !m.thinking().isBlank()) {
             o.addProperty("thinking", m.thinking());
         }
+        if (m.model() != null && !m.model().isBlank()) {
+            o.addProperty("model", m.model());
+        }
         if (m.toolCalls() != null && !m.toolCalls().isEmpty()) {
             JsonArray calls = new JsonArray();
             for (ToolCall c : m.toolCalls()) {
@@ -528,7 +531,9 @@ public final class SessionStore {
                 }
                 String thinking = o.has("thinking") && o.get("thinking").isJsonPrimitive()
                         ? o.get("thinking").getAsString() : null;
-                return Message.assistant(content, calls.isEmpty() ? null : calls, thinking);
+                String model = o.has("model") && o.get("model").isJsonPrimitive()
+                        ? o.get("model").getAsString() : null;
+                return Message.assistant(content, calls.isEmpty() ? null : calls, thinking, model);
             }
             case "tool":
                 return new Message(Message.Role.TOOL, content, null,

@@ -724,4 +724,16 @@ class PermissionGateTest {
         assertFalse(RuntimePolicy.isMutating(args()));
     }
 
+
+    @Test
+    void secretMarkerAllowsSourceAuthPackageButBlocksRealStores() {
+        assertNull(PermissionGate.secretMarker("src/main/java/org/jackhuang/hmcl/web/auth/AuthService.java"));
+        assertNull(PermissionGate.secretMarker("/data/HDSL-WEB/src/main/java/org/jackhuang/hmcl/web/certs/CertUtil.java"));
+        assertNull(PermissionGate.secretMarker("src/main/resources/.env.example"));
+        assertNotNull(PermissionGate.secretMarker("/data/auth/token.txt"));
+        assertNotNull(PermissionGate.secretMarker("C:\\panel\\data\\auth\\users.json"));
+        assertNotNull(PermissionGate.secretMarker("/root/.ssh/config"));
+        assertNotNull(PermissionGate.secretMarker("/etc/server.yaml"));
+        assertNotNull(PermissionGate.secretMarker("/x/.env.local"));
+    }
 }

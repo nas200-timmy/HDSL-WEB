@@ -34,21 +34,35 @@ public final class AgentAccess {
     }
 
     public static int agentUid() {
-        int euid = HostPlatform.effectiveUid();
+        return simulatedUidFor(HostPlatform.effectiveUid(), HostPlatform.inContainer(),
+                System.getenv("HDSL_AGENT_UID"));
+    }
+
+    /// Which uid's POSIX permission bits a file tool should enforce:
+    /// - inside a container as root, children drop to `HDSL_AGENT_UID` (default
+    ///   1000), so in-process file tools emulate that agent uid;
+    /// - on bare-metal root (FreeBSD / non-container Linux), children run as
+    ///   root with NO drop — emulating uid 1000 here would deny writes to root
+    ///   files Bash happily edits, so simulate uid 0 (owner of the JVM).
+    /// - when not root at all, act as the JVM's own effective uid.
+    static int simulatedUidFor(int euid, boolean inContainer, String configuredUid) {
         if (euid > 0) {
             return euid;
         }
-        String cfg = System.getenv("HDSL_AGENT_UID");
-        if (cfg != null && !cfg.isBlank()) {
-            try {
-                int n = Integer.parseInt(cfg.trim());
-                if (n > 0 && n < 65536) {
-                    return n;
+        if (inContainer) {
+            if (configuredUid != null && !configuredUid.isBlank()) {
+                try {
+                    int n = Integer.parseInt(configuredUid.trim());
+                    if (n > 0 && n < 65536) {
+                        return n;
+                    }
+                } catch (NumberFormatException ignored) {
                 }
-            } catch (NumberFormatException ignored) {
             }
+            return 1000;
         }
-        return 1000;
+        // Bare-metal root: Bash and non-helper file tools run as root.
+        return 0;
     }
 
     public static boolean canRead(Path path) {
@@ -79,10 +93,15 @@ public final class AgentAccess {
             int uid = ((Number) Files.getAttribute(real, "unix:uid", LinkOption.NOFOLLOW_LINKS)).intValue();
             int gid = ((Number) Files.getAttribute(real, "unix:gid", LinkOption.NOFOLLOW_LINKS)).intValue();
             Set<PosixFilePermission> perms = attrs.permissions();
+            int simUid = agentUid();
+            if (HostPlatform.effectiveUid() == 0 && simUid == 0) {
+                // Real root acting as root: Linux/BSD root ignores POSIX mode bits.
+                return true;
+            }
             Set<Integer> groups = HostPlatform.effectiveUid() == 0
                     ? simulatedAgentGroups() : currentGroups();
             return matchesPermissions(uid, gid, perms, ownerBit, groupBit, otherBit,
-                    agentUid(), groups);
+                    simUid, groups);
         } catch (IOException | RuntimeException e) {
             return false;
         }

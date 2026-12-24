@@ -31,6 +31,9 @@ import java.util.List;
 /// @param thinking    the model's reasoning/thinking text for this assistant
 ///                    message, kept for review only (never sent back to the
 ///                    model: most providers reject reasoning_content in input)
+/// @param model       for assistant messages, the model id that produced it
+///                    (e.g. `deepseek-flash`, `k3.2-flash`), so a conversation
+///                    spanning model switches never confuses authorship
 public record Message(Role role,
                       String content,
                       @Nullable List<ToolCall> toolCalls,
@@ -39,7 +42,8 @@ public record Message(Role role,
                       boolean isError,
                       @Nullable java.util.List<String> images,
                       @Nullable java.util.List<Attachment> attachments,
-                      @Nullable String thinking) {
+                      @Nullable String thinking,
+                      @Nullable String model) {
 
     public enum Role {SYSTEM, USER, ASSISTANT, TOOL}
 
@@ -68,7 +72,7 @@ public record Message(Role role,
     public Message(Role role, String content, @Nullable List<ToolCall> toolCalls,
                    @Nullable String toolCallId, @Nullable String name, boolean isError,
                    @Nullable java.util.List<String> images) {
-        this(role, content, toolCalls, toolCallId, name, isError, images, null, null);
+        this(role, content, toolCalls, toolCallId, name, isError, images, null, null, null);
     }
 
     /// The eight-argument form: a message without thinking.
@@ -76,7 +80,16 @@ public record Message(Role role,
                    @Nullable String toolCallId, @Nullable String name, boolean isError,
                    @Nullable java.util.List<String> images,
                    @Nullable java.util.List<Attachment> attachments) {
-        this(role, content, toolCalls, toolCallId, name, isError, images, attachments, null);
+        this(role, content, toolCalls, toolCallId, name, isError, images, attachments, null, null);
+    }
+
+    /// Nine-argument form without model attribution (for non-assistant or legacy callers).
+    public Message(Role role, String content, @Nullable List<ToolCall> toolCalls,
+                   @Nullable String toolCallId, @Nullable String name, boolean isError,
+                   @Nullable java.util.List<String> images,
+                   @Nullable java.util.List<Attachment> attachments,
+                   @Nullable String thinking) {
+        this(role, content, toolCalls, toolCallId, name, isError, images, attachments, thinking, null);
     }
 
     /// Never null: an empty list when the message carries no attachments.
@@ -85,11 +98,11 @@ public record Message(Role role,
     }
 
     public static Message system(String text) {
-        return new Message(Role.SYSTEM, text, null, null, null, false, null, null, null);
+        return new Message(Role.SYSTEM, text, null, null, null, false, null, null, null, null);
     }
 
     public static Message user(String text) {
-        return new Message(Role.USER, text, null, null, null, false, null, null, null);
+        return new Message(Role.USER, text, null, null, null, false, null, null, null, null);
     }
 
     public static Message user(String text, @Nullable java.util.List<String> images) {
@@ -101,7 +114,7 @@ public record Message(Role role,
         return new Message(Role.USER, text, null, null, null, false,
                 images == null || images.isEmpty() ? null : java.util.List.copyOf(images),
                 attachments == null || attachments.isEmpty() ? null : java.util.List.copyOf(attachments),
-                null);
+                null, null);
     }
 
     public static Message assistant(String text, @Nullable List<ToolCall> calls) {
@@ -112,13 +125,20 @@ public record Message(Role role,
     /// is shown for review but never sent back to the model.
     public static Message assistant(String text, @Nullable List<ToolCall> calls,
                                     @Nullable String thinking) {
+        return assistant(text, calls, thinking, null);
+    }
+
+    /// An assistant message attributed to the model id that produced it.
+    public static Message assistant(String text, @Nullable List<ToolCall> calls,
+                                    @Nullable String thinking, @Nullable String model) {
         String reason = thinking == null || thinking.isBlank() ? null : thinking;
+        String modelId = model == null || model.isBlank() ? null : model;
         return new Message(Role.ASSISTANT, text == null ? "" : text, calls, null, null, false,
-                null, null, reason);
+                null, null, reason, modelId);
     }
 
     public static Message toolResult(String toolCallId, String name, String content, boolean isError) {
-        return new Message(Role.TOOL, content, null, toolCallId, name, isError, null, null, null);
+        return new Message(Role.TOOL, content, null, toolCallId, name, isError, null, null, null, null);
     }
 
     public List<ToolCall> calls() {

@@ -65,6 +65,11 @@ public interface LoopEvents {
     ///
     /// @param inputTokens  prompt tokens of this step, when reported
     /// @param outputTokens completion tokens of this step, when reported
+    /// A model request is starting with `model` (per-turn fixed model; updates on
+    /// later rounds only if the host re-enters the loop with a new connection).
+    default void modelStepStarted(String model) {
+    }
+
     default void stepUsage(@Nullable Long inputTokens, @Nullable Long outputTokens) {
     }
 
