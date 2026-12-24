@@ -26,6 +26,7 @@ import java.nio.file.Path;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class PiAgegrProxyE2ETest {
@@ -67,6 +68,25 @@ class PiAgegrProxyE2ETest {
                     HttpResponse.BodyHandlers.ofString());
             assertEquals(200, sessions.statusCode(), sessions.body());
             assertTrue(sessions.body().contains("\"sessions\""), sessions.body());
+
+            // Regression: the host runs with cwd = instance home, while its node_modules lives in
+            // <home>/.hdsl-pi/agegr-host/. SDK lookups must resolve from the host bundle location
+            // (import.meta.url), not cwd, or these two features silently disappear.
+            var providers = client.send(HttpRequest.newBuilder(
+                            URI.create(base + "/api/pi-native/" + instance.id() + "/agegr/api/auth/providers")).build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, providers.statusCode(), providers.body());
+            var providerNames = JsonParser.parseString(providers.body()).getAsJsonObject()
+                    .getAsJsonObject("providerNames");
+            assertTrue(providerNames.has("llama.cpp"), providers.body());
+
+            var mcp = client.send(HttpRequest.newBuilder(
+                            URI.create(base + "/api/pi-native/" + instance.id() + "/agegr/api/mcp")).build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, mcp.statusCode(), mcp.body());
+            var mcpBody = JsonParser.parseString(mcp.body()).getAsJsonObject().getAsJsonObject("mcp");
+            assertTrue(mcpBody.get("available").getAsBoolean(), mcp.body());
+            assertFalse(mcpBody.has("detail"), mcp.body());
 
             var disabled = client.send(HttpRequest.newBuilder(
                             URI.create(base + "/api/pi-native/" + instance.id() + "/agegr/api/terminal")).build(),
