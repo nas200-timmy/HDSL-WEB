@@ -750,6 +750,7 @@ RUN printf '%s\n' \
       'fi' \
       'auto_xms_mb=$(( heap_mb / 2 ))' \
       '[ "$auto_xms_mb" -lt 256 ] && auto_xms_mb=256' \
+      '[ "$auto_xms_mb" -gt "$heap_mb" ] && auto_xms_mb=$heap_mb' \
       'explicit_xmx=0' \
       'case " ${JAVA_OPTS:-} " in' \
       '  *" -Xmx"*|*" -XX:MaxRAMPercentage"*) explicit_xmx=1 ;;' \
