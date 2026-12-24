@@ -44,6 +44,7 @@
 ### 发版前审查补充与客户端核对
 
 - **文件/搜索工具 `secretMarker` 的 `passwd` 一致性收口**：v0.7.22 初版 `secretMarker` 把 `passwd` 留在普通文件名集合里而未纳入 `systemName` 特例，导致任意目录下叫 `passwd` 的文件被一刀切拦截，与自身注释（`src/.../passwd` 可读）及 Bash 规则不一致；将其归入 `systemName`（仅 `/etc`、凭据目录内或裸相对文件名阻断），补测试覆盖。
+- **Windows 绿色包打包修复**：`buildPiAgegrHost` 原先写死 `commandLine("npm", ...)`，在 Windows runner 上因裸 `npm` 起不来（`A problem occurred starting process 'command 'npm''`，而 `package.yml` 的 `jpackageImage` 会触发该任务）导致两个 Windows 包失败；改为复用全局 `npmExecutable`（Windows 解析为 `npm.cmd` 绝对路径，与 `buildWeb`/`buildPiWebHost` 一致）。
 - **Go 终端客户端（hdsl-tui）**：核对确认**无需适配**——品牌 id `pi-web` 不变、`nativeUrl` 仍为 `/pi/<id>`、13 类 agent scope 未变、品牌实例与终端 JSON 契约无破坏性改动；`go test ./...` 与 `go vet ./...` 通过。
 
 ## v0.7.21 — 2026-12-23 · Rescue 统一归档、运行时与转码工具、权限门禁结构化与工作台体验

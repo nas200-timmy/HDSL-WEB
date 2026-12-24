@@ -325,7 +325,7 @@ val buildPiAgegrHost by tasks.registering(Exec::class) {
     group = "build"
     description = "Builds the agegr Pi host bundle (brands/pi-agegr)."
     workingDir(piAgegrDir)
-    commandLine("npm", "run", "build")
+    commandLine(npmExecutable ?: "npm", "run", "build")
     inputs.dir(piAgegrDir.dir("lib"))
     inputs.dir(piAgegrDir.dir("app"))
     inputs.dir(piAgegrDir.dir("src"))
