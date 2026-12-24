@@ -20,7 +20,7 @@ Node/Python/git、网络受限到连不上外网时，只要面板 JVM 还活着
     种子色——整站设成红/橙色时，Rescue 的普通按钮与标签不会被误看成警告或危险操作。
   - 左侧会话栏：工作区切换、搜索、会话列表（支持**会话归档**：每条会话可「归档 / 取消归档」，顶部「显示已归档 (N)」切换是否混入归档会话；归档集合独立持久化在 `<data>/rescue/sessions/archived-sessions.json`，不改写会话 JSONL，删除会话时同步清理归档项。列表标题取最新 rename/自动标题事件，运行中的会话优先显示当前连接模型）、设置与授权、终端入口。接口为 `POST /api/rescue/sessions/{id}/archive`（body `{archived}`），`GET /sessions` 列表项带 `archived` 字段；删除运行中的会话会先取消当前回合。
   - 中间对话流：正文 / 思考过程 / 工具组交错时间线（连续命令折叠为「运行了 N 条命令」），
-    长列表按可视窗口渲染（刚进入会话先渲染尾部约 25 条再补齐窗口）。正文 Markdown 支持
+    长列表用 CSS 原生 `content-visibility: auto`（`.rw-virtual-item`）跳过屏幕外渲染并记忆真实高度，不做手动 spacer 估算卸载，避免滚轮一滚被钳到顶部。正文 Markdown 支持
     `diff`/`patch` 代码块走红绿 `DiffView`、`mermaid` 代码块懒加载图表（`securityLevel: strict`，
     流式未完成显示提示、语法错误回退源码，可切源码/复制），超长代码块（>120K 字符）跳过重高亮；
     用户提示词气泡默认用 `StreamingMarkdown` 渲染并保留段落内单换行，可一键切「原文」看原始空格。

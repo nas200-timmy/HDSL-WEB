@@ -2197,11 +2197,6 @@ export function RescueWorkbench() {
     }
   }, [running]);
 
-  const registerMsgNode = useCallback((key: string, node: HTMLDivElement | null) => {
-    if (node) msgNodesRef.current.set(key, node);
-    else msgNodesRef.current.delete(key);
-  }, []);
-
   const renderChatItem = (item: ChatItem): ReactNode => {
 
                 if (item.role === "user") {
@@ -2331,83 +2326,11 @@ export function RescueWorkbench() {
   // Windowed message list: only mount items near the viewport once the conversation
   // exceeds 40 messages; measured heights come from ResizeObserver so content never
   // overlaps and estimated heights only apply to off-screen unmeasured items.
-  const [winRange, setWinRange] = useState({ start: 0, end: 999999, topPad: 0, bottomPad: 0 });
-  const msgHeightsRef = useRef<Map<string, number>>(new Map());
-  const msgNodesRef = useRef<Map<string, HTMLDivElement>>(new Map());
-  const [measureVersion, setMeasureVersion] = useState(0);
-  const winRafRef = useRef<number | null>(null);
-
-  const estimateItemHeight = useCallback((it: ChatItem) => {
-    if (it.role === "user") return Math.min(600, 80 + (it.text?.length ?? 0) * 0.35);
-    if (it.role === "assistant") {
-      let chars = 0;
-      for (const e of it.entries) chars += e.kind === "tool" ? 120 : (e.text?.length ?? 0);
-      return Math.min(2400, Math.max(140, Math.round(60 + chars * 0.28)));
-    }
-    return 100;
-  }, []);
-
-  useLayoutEffect(() => {
-    const el = scrollRef.current;
-    if (!el || chatItems.length <= 40) return;
-    const updateWindow = () => {
-      if (winRafRef.current !== null) return;
-      winRafRef.current = window.requestAnimationFrame(() => {
-        winRafRef.current = null;
-        const scroller = scrollRef.current;
-        if (!scroller || chatItems.length <= 40) return;
-        const heights = chatItems.map((it) => msgHeightsRef.current.get(it.key) ?? estimateItemHeight(it));
-        const offsets: number[] = [];
-        let acc = 0;
-        for (const h of heights) { offsets.push(acc); acc += h + 8; }
-        const total = acc;
-        const viewTop = scroller.scrollTop;
-        const viewH = scroller.clientHeight || 800;
-        const nearBottom = viewTop + viewH >= total - 1200 || followRef.current;
-        const startPx = nearBottom ? Math.max(0, total - viewH - 1800) : Math.max(0, viewTop - 1500);
-        const endPx = nearBottom ? total : viewTop + viewH + 1500;
-        let start = 0;
-        while (start < heights.length - 1 && offsets[start + 1] < startPx) start++;
-        let end = start;
-        while (end < heights.length - 1 && offsets[end + 1] < endPx) end++;
-        end = Math.min(heights.length, end + 1);
-        setWinRange({ start, end, topPad: offsets[start] ?? 0, bottomPad: Math.max(0, total - (offsets[end] ?? total)) });
-      });
-    };
-    updateWindow();
-    el.addEventListener("scroll", updateWindow, { passive: true });
-    return () => el.removeEventListener("scroll", updateWindow);
-  }, [chatItems, estimateItemHeight]);
-
-  // ResizeObserver measures real message heights once mounted.
-  useEffect(() => {
-    if (typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver((entries) => {
-      let changed = false;
-      for (const entry of entries) {
-        const key = (entry.target as HTMLElement).getAttribute("data-msg-key");
-        if (!key) continue;
-        const h = (entry.target as HTMLElement).offsetHeight;
-        if (h > 0 && Math.abs((msgHeightsRef.current.get(key) ?? 0) - h) > 4) {
-          msgHeightsRef.current.set(key, h);
-          changed = true;
-        }
-      }
-      if (changed) setMeasureVersion((v) => (v + 1) % 1000);
-    });
-    for (const node of msgNodesRef.current.values()) ro.observe(node);
-    return () => ro.disconnect();
-  }, [chatItems.length, winRange.start, winRange.end, measureVersion]);
-
-  const windowActive = chatItems.length > 40;
-  // Initial frame before the first rAF window calculation: only mount the tail
-  // rather than all 500 items.
-  const initialTailOnly = windowActive && winRange.topPad === 0 && winRange.end >= chatItems.length;
-  const renderedItems = windowActive
-    ? (initialTailOnly ? chatItems.slice(Math.max(0, chatItems.length - 25)) : chatItems.slice(winRange.start, winRange.end))
-    : chatItems;
-  const spacerTop = windowActive ? winRange.topPad : 0;
-  const spacerBottom = windowActive ? winRange.bottomPad : 0;
+  // Off-screen rendering is skipped natively by CSS `content-visibility: auto`
+  // on `.rw-virtual-item` (see rescue.css). Unlike manual spacer + estimated
+  // heights, native containment never compresses scrollHeight or clamps
+  // scrollTop on mount, so scrolling up never jumps to the first bubble.
+  const renderedItems = chatItems;
 
   return (
     <div className="rw-root rescue-shell studio-shell rescue-theme">
@@ -2710,17 +2633,11 @@ export function RescueWorkbench() {
                   <div className="rescue-empty-sub">还没有消息 —— 在下方输入开始对话</div>
                 </div>
               )}
-              {spacerTop > 0 && <div style={{ height: spacerTop }} aria-hidden="true" />}
               {renderedItems.map((item) => (
-                <MeasuredItem
-                  key={item.key}
-                  itemKey={item.key}
-                  registerNode={registerMsgNode}
-                >
+                <div key={item.key} className="rw-virtual-item">
                   {renderChatItem(item)}
-                </MeasuredItem>
+                </div>
               ))}
-              {spacerBottom > 0 && <div style={{ height: spacerBottom }} aria-hidden="true" />}
               {running && (
                 <div className="studio-timeline-live rescue-working">
                   <span className="studio-timeline-spinner" aria-hidden="true" />
@@ -3728,19 +3645,6 @@ export function RescueWorkbench() {
 
 /// 用户提示词气泡：默认渲染 Markdown（保留段落内单换行），同时提供「原文」切换查看原始空格。
 /// 消息列表窗口化的测量包装器：内联样式不参与外部 flex 对齐（外层按普通块级高度累加）。
-const MeasuredItem = memo(function MeasuredItem({
-  itemKey, registerNode, children,
-}: {
-  itemKey: string;
-  registerNode: (key: string, node: HTMLDivElement | null) => void;
-  children: ReactNode;
-}) {
-  const setRef = useCallback((node: HTMLDivElement | null) => {
-    registerNode(itemKey, node);
-  }, [itemKey, registerNode]);
-  return <div ref={setRef} data-msg-key={itemKey} className="rw-virtual-item">{children}</div>;
-});
-
 const UserPromptText = memo(function UserPromptText({ text }: { text: string }) {
   const [raw, setRaw] = useState(false);
   const looksRich = /(\*\*|`|^#\s|^[-*]\s|^>\s|\|.*\||\$[^\n]+\$|^\d+\.\s|```|\[.*\]\()/m.test(text);
