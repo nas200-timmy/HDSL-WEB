@@ -2275,7 +2275,7 @@ function ExtensionDialog({
                     scrollMargin: 14,
                   }}
                 >
-                  <div inert>
+                  <div inert="">
                     <MarkdownBody>{stripAnsi(option)}</MarkdownBody>
                   </div>
                 </div>

@@ -248,14 +248,9 @@
   font-weight: 400;
 }
 
-.assistant:has(.heading[data-level="1"]:first-child) .assistantJump {
+.assistant .assistantJump {
   height: 32px;
   line-height: 32px;
-}
-
-.assistant:has(.heading[data-level="2"]:first-child) .assistantJump {
-  height: 28px;
-  line-height: 28px;
 }
 
 .user:focus-visible,
@@ -352,10 +347,7 @@
   line-height: normal;
 }
 
-.list[data-touch="true"] .assistant:has(.heading:first-child) .assistantJump {
-  height: 44px;
-  line-height: normal;
-}
+
 
 .list[data-touch="true"] .heading,
 .list[data-touch="true"] .paragraph {

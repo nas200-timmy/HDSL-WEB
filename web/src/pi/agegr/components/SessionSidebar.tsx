@@ -2877,7 +2877,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSid
           <div className="sidebar-sessions-views">
             {/* Kept mounted under the archive view, so going back finds it as
                 it was: inert while the archive slides in, then hidden. */}
-            <div className="sidebar-sessions-view" hidden={archiveMotion.mainHidden} inert={archiveMotion.mainInert}>
+            <div className="sidebar-sessions-view" hidden={archiveMotion.mainHidden} inert={archiveMotion.mainInert ? "" : undefined}>
               <SessionTree
                 {...treeProps}
                 rows={model.rows}
@@ -2891,7 +2891,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSid
             {archiveMotion.archiveMounted && (
               <div
                 className={`sidebar-sessions-view sidebar-archive-view${archiveMotion.archiveClass ? ` ${archiveMotion.archiveClass}` : ""}`}
-                inert={archiveMotion.archiveInert}
+                inert={archiveMotion.archiveInert ? "" : undefined}
                 onAnimationEnd={(event) => { if (event.target === event.currentTarget) endArchiveMotion(); }}
               >
                 <div className="sidebar-archive-bar">
@@ -3010,7 +3010,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onSelectSid
         {/* Everything under that header row: hidden while the section is
             folded, never unmounted. Shown from the start of an unfold, and
             until the end of a fold, inert then. */}
-        <div id="session-sidebar-files-body" className="sidebar-files-body" hidden={stacked && filesFold.bodyHidden} inert={stacked && filesFold.bodyInert}>
+        <div id="session-sidebar-files-body" className="sidebar-files-body" hidden={stacked && filesFold.bodyHidden} inert={stacked && filesFold.bodyInert ? "" : undefined}>
           {/* One head: the folder in use, then (in the files tab) what is
               done with it; below the sessions the keys are the header row's.
               The buttons are the head's, not the picker's: its group names

@@ -496,7 +496,7 @@ a.session-tree-main {
 
 .file-tree-row:hover .file-tree-action,
 .file-tree-row.is-menu-open .file-tree-more-action,
-.file-tree-row:has(:focus-visible) .file-tree-action {
+.file-tree-row:focus-within .file-tree-action {
   display: flex;
 }
 
@@ -556,19 +556,19 @@ a.session-tree-main {
 /*
  * Keyboard focus shows them too. Only :focus-visible: Chrome focuses a
  * clicked button, and :focus-within would keep a clicked row's actions up
- * (and its time hidden) after the pointer leaves. Each :has() rule stands
- * alone so a browser without :has() drops only that rule; it gets the
+ * (and its time hidden) after the pointer leaves. Each rule stands
+ * alone so a browser without support drops only that rule; it gets the
  * :focus-within fallback in the @supports block after the group rules.
  */
-.session-tree-session:has(:focus-visible) .session-tree-action {
+.session-tree-session:focus-within .session-tree-action {
   display: flex;
 }
 
-.session-tree-session:has(:focus-visible) .session-tree-meta {
+.session-tree-session:focus-within .session-tree-meta {
   display: none;
 }
 
-.session-tree-session.is-running:has(:focus-visible) .session-tree-meta {
+.session-tree-session.is-running:focus-within .session-tree-meta {
   display: flex;
 }
 
@@ -826,34 +826,15 @@ a.session-tree-main {
   display: none;
 }
 
-.session-tree-group:has(:focus-visible) .session-tree-group-actions {
+.session-tree-group:focus-within .session-tree-group-actions {
   display: flex;
 }
 
-.session-tree-group:has(:focus-visible) .session-tree-summary {
+.session-tree-group:focus-within .session-tree-summary {
   display: none;
 }
 
-@supports not selector(:has(*)) {
-  .session-tree-session:focus-within .session-tree-action,
-  .session-tree-group:focus-within .session-tree-group-actions {
-    display: flex;
-  }
 
-  .session-tree-session:focus-within .session-tree-meta,
-  .session-tree-group:focus-within .session-tree-summary {
-    display: none;
-  }
-
-  .session-tree.is-mobile .session-tree-session:focus-within .session-tree-meta,
-  .session-tree-session.is-running:focus-within .session-tree-meta {
-    display: flex;
-  }
-
-  .session-tree.is-mobile .session-tree-group:focus-within .session-tree-summary {
-    display: flex;
-  }
-}
 
 /* Sized as a session row's buttons (above); always laid out, the group's
    actions box shows or hides them. */
@@ -980,7 +961,7 @@ a.session-tree-main {
   display: flex;
 }
 
-.session-tree.is-mobile .session-tree-session:has(:focus-visible) .session-tree-meta {
+.session-tree.is-mobile .session-tree-session:focus-within .session-tree-meta {
   display: flex;
 }
 

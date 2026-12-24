@@ -284,7 +284,7 @@ function GeneralSettings({ sessionId, onSessionReloaded, quoteSelectionEnabled, 
             return (
               <label
                 key={option.id}
-                className="settings-theme-option"
+                className={`settings-theme-option${selected ? " is-checked" : ""}`}
                 data-system={option.id === "auto" || undefined}
                 data-wide={option.id === "contrast-light" || option.id === "contrast-dark" || option.id === "zenburn" || undefined}
               >
@@ -407,7 +407,7 @@ function GeneralSettings({ sessionId, onSessionReloaded, quoteSelectionEnabled, 
           <div className="settings-chat-option settings-chat-switch-option" role="radiogroup" aria-label={t("settings.enterSendMode")}>
             <span>{t("settings.enterSendMode")}</span>
             <div className="settings-send-mode-options">
-              <label className="settings-send-mode-option">
+              <label className={`settings-send-mode-option${enterSendMode === "enter" ? " is-checked" : ""}`}>
                 <input
                   type="radio"
                   name="enter-send-mode"
@@ -418,7 +418,7 @@ function GeneralSettings({ sessionId, onSessionReloaded, quoteSelectionEnabled, 
                 />
                 <span className="settings-send-mode-label">{t("settings.enterSendModeEnter")}</span>
               </label>
-              <label className="settings-send-mode-option">
+              <label className={`settings-send-mode-option${enterSendMode === "ctrlEnter" ? " is-checked" : ""}`}>
                 <input
                   type="radio"
                   name="enter-send-mode"
@@ -436,7 +436,7 @@ function GeneralSettings({ sessionId, onSessionReloaded, quoteSelectionEnabled, 
               <span>{t(heading)}</span>
               <div className="settings-send-mode-options">
                 {QUEUE_MODES.map(([mode, label]) => (
-                  <label key={mode} className="settings-send-mode-option">
+                  <label key={mode} className={`settings-send-mode-option${queueModes?.[key] === mode ? " is-checked" : ""}`}>
                     <input
                       type="radio"
                       name={key}
@@ -488,7 +488,7 @@ function GeneralSettings({ sessionId, onSessionReloaded, quoteSelectionEnabled, 
           >
             <span>{t("settings.filesPlacement")}</span>
             <div className="settings-send-mode-options">
-              <label className="settings-send-mode-option">
+              <label className={`settings-send-mode-option${filesPlacement === "below" ? " is-checked" : ""}`}>
                 <input
                   type="radio"
                   name="files-placement"
@@ -499,7 +499,7 @@ function GeneralSettings({ sessionId, onSessionReloaded, quoteSelectionEnabled, 
                 />
                 <span className="settings-send-mode-label">{t("settings.filesPlacementBelow")}</span>
               </label>
-              <label className="settings-send-mode-option">
+              <label className={`settings-send-mode-option${filesPlacement === "tab" ? " is-checked" : ""}`}>
                 <input
                   type="radio"
                   name="files-placement"
@@ -522,7 +522,7 @@ function GeneralSettings({ sessionId, onSessionReloaded, quoteSelectionEnabled, 
           <p id="settings-builtin-tools-description" className="settings-general-description">{t("settings.builtinToolsDescription")}</p>
           <div className="settings-send-mode-options settings-builtin-tools" role="group" aria-label={t("settings.builtinTools")} aria-describedby="settings-builtin-tools-description">
             {SETTINGS_BUILTIN_TOOLS.map((name) => (
-              <label key={name} className="settings-send-mode-option">
+              <label key={name} className={`settings-send-mode-option${shellSettings.builtinTools.includes(name) ? " is-checked" : ""}`}>
                 <input
                   type="checkbox"
                   checked={shellSettings.builtinTools.includes(name)}

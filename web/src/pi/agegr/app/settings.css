@@ -1893,15 +1893,15 @@
   white-space: nowrap;
 }
 
-.settings-theme-option:not(:has(input:checked)):hover {
+.settings-theme-option:not(.is-checked):hover {
   box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--border);
 }
 
-.settings-theme-option:has(input:checked) {
+.settings-theme-option.is-checked {
   box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--accent);
 }
 
-.settings-theme-option:has(input:focus-visible) {
+.settings-theme-option:focus-within {
   outline: 2px dashed var(--accent);
   outline-offset: 6px;
 }
@@ -2054,17 +2054,17 @@
   font-weight: 400;
 }
 
-.settings-send-mode-option:has(input:checked) {
+.settings-send-mode-option.is-checked {
   background: var(--bg-selected);
   color: var(--accent);
   font-weight: 600;
 }
 
-.settings-send-mode-option:not(:has(input:checked)):hover {
+.settings-send-mode-option:not(.is-checked):hover {
   background: var(--bg-hover);
 }
 
-.settings-send-mode-option:has(input:focus-visible) {
+.settings-send-mode-option:focus-within {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
