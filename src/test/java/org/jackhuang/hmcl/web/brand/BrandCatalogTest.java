@@ -142,4 +142,12 @@ class BrandCatalogTest {
         assertTrue(BrandCatalog.parseGitHubTags("").versions().isEmpty());
         assertTrue(BrandCatalog.parseGitHubTags("{\"message\":\"Not Found\"}").versions().isEmpty());
     }
+
+    @org.junit.jupiter.api.Test
+    void opencodeDisplayRulesOffer24And25And26ButNot20To23() {
+        BrandCatalog.Snapshot snap = BrandCatalog.applyDisplayRules(Brand.OPENCODE,
+                List.of("2.6.7", "2.6.0", "2.5.1", "2.4.0", "2.3.0", "2.0.1", "1.19.6"), "2.6.7");
+        assertEquals(List.of("2.6.7", "2.6.0", "2.5.1", "2.4.0", "1.19.6"), snap.versions());
+        assertEquals("2.6.7", snap.latest());
+    }
 }

@@ -38,6 +38,7 @@ import {
 import { useMobileLayout } from "../hooks";
 import {
   OPENCODE_VERSION_LINES,
+  opencodeLineLabel,
   splitOpencodeVersions,
   visibleOpencodeVersions,
   type OpencodeVersionLine,
@@ -226,19 +227,14 @@ function VersionOptions({
   const lines = splitOpencodeVersions(versions);
   return (
     <>
-      {lines["2.x"].length > 0 && (
-        <optgroup label="2.x（源码构建 · 需 Bun）">
-          {lines["2.x"].map((version) => (
-            <option key={version} value={version}>{render(version)}</option>
-          ))}
-        </optgroup>
-      )}
-      {lines["1.x"].length > 0 && (
-        <optgroup label="1.x 及更早（opencode-ai）">
-          {lines["1.x"].map((version) => (
-            <option key={version} value={version}>{render(version)}</option>
-          ))}
-        </optgroup>
+      {OPENCODE_VERSION_LINES.map((line) =>
+        lines[line].length > 0 ? (
+          <optgroup key={line} label={opencodeLineLabel(line)}>
+            {lines[line].map((version) => (
+              <option key={version} value={version}>{render(version)}</option>
+            ))}
+          </optgroup>
+        ) : null,
       )}
     </>
   );
@@ -1340,7 +1336,7 @@ function VersionCard({
                         : undefined}
                       onClick={() => toggleLine(line)}
                     >
-                      {line}
+                      {line === "2.6+" ? "2.6+" : line === "2.0-2.5" ? "2.0–2.5" : "1.x"}
                       <span className="tag plain" style={{ marginLeft: 4 }}>
                         {lineCatalog[line].length}
                       </span>
@@ -1449,7 +1445,7 @@ function VersionCard({
                 color: "var(--monet-on-surface-variant)",
               }}
             >
-              2.x（源码构建）已置顶；点 2.x / 1.x 按钮可隐藏对应版本组。
+              新版本组已置顶（2.6+ 内置 Web 免构建，2.0–2.5 源码构建需 Bun）；点上方版本组按钮可显示/隐藏对应组。
             </p>
           )}
 

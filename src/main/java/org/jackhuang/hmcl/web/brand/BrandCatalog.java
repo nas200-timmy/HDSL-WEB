@@ -428,6 +428,13 @@ public final class BrandCatalog {
             latest = versions.isEmpty() ? "" : versions.get(0);
         } else if (brand.source() == Brand.Source.NPM) {
             versions = versions.stream().filter(brand::isReleaseVersion).toList();
+            if (brand == Brand.OPENCODE) {
+                // 2.0–2.3 cannot be mounted under /i/<id>/; 2.4+ can (source build for
+                // 2.4–2.5, bundled Rune Web from serve for 2.6+).
+                versions = versions.stream()
+                        .filter(v -> !OpenCodeSource.isV2(v) || OpenCodeSource.hasBasePathSupport(v))
+                        .toList();
+            }
             latest = versions.contains(latest)
                     ? latest : (versions.isEmpty() ? "" : versions.get(0));
         }
@@ -580,12 +587,9 @@ public final class BrandCatalog {
                 Snapshot next = fetchNpmSnapshot("@opencode/cli");
                 if (next != null) {
                     java.util.List<String> merged = new ArrayList<>(snapshot.versions());
-                    // 2.0–2.3 read the browser path directly and cannot be
-                    // mounted; the picker never offers what the installer
-                    // refuses.
-                    merged.addAll(next.versions().stream()
-                            .filter(OpenCodeSource::isSource)
-                            .toList());
+                    // Store the unfiltered union; applyDisplayRules() filters
+                    // with hasBasePathSupport() on every read (including 304 cache hits).
+                    merged.addAll(next.versions());
                     merged.sort(NEWEST_FIRST);
                     snapshot = new Snapshot(java.util.List.copyOf(merged),
                             merged.isEmpty() ? "" : merged.get(0), System.currentTimeMillis());
