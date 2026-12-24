@@ -304,11 +304,13 @@ function resolveMcpClientEntry(packageDir: string): string {
   return join(manifestPath, "..", entry);
 }
 
-function resolvedSdkPackageDir(cwd: string): string {
-  // Next.js runs the server with the project as cwd, and resolves externals
-  // from its build output inside the project, so both find the same package.
-  const manifestPath = findPackageJSON(SDK_PACKAGE, pathToFileURL(join(cwd, "package.json")).href);
-  if (!manifestPath) throw new Error(`cannot resolve ${SDK_PACKAGE} from ${cwd}`);
+function resolvedSdkPackageDir(base: string = import.meta.url): string {
+  // HDSL runs the bundled host from `<home>/.hdsl-pi/agegr-host/` (where the
+  // launch `node_modules` lives) with the instance home as process.cwd(), so
+  // resolve from the host module's own location instead of cwd. Upstream
+  // Next.js could rely on cwd because the build output sat inside the project.
+  const manifestPath = findPackageJSON(SDK_PACKAGE, base);
+  if (!manifestPath) throw new Error(`cannot resolve ${SDK_PACKAGE} from ${base}`);
   return realpathSync(join(manifestPath, ".."));
 }
 
@@ -317,7 +319,7 @@ export const llamaCppExtension: InlineExtension = {
   name: "llama.cpp",
   builtin: true,
   async factory(pi) {
-    const path = join(resolvedSdkPackageDir(process.cwd()), "dist/extensions/llama/provider.js");
+    const path = join(resolvedSdkPackageDir(), "dist/extensions/llama/provider.js");
     const { createLlamaProvider } = await importFile(path) as { createLlamaProvider(): { provider: Provider } };
     pi.registerProvider(createLlamaProvider().provider);
   },
@@ -378,7 +380,7 @@ export async function importPiSdkInternals(options: {
   environment?: NodeJS.ProcessEnv;
   cwd?: string;
 } = {}): Promise<PiSdkInternalsResult> {
-  const { environment = process.env, cwd = process.cwd() } = options;
+  const { environment = process.env } = options;
   // PI_PACKAGE_DIR moves getPackageDir() away from the SDK this process
   // loaded, so file URLs would load a second copy.
   if (environment.PI_PACKAGE_DIR) {
@@ -388,7 +390,9 @@ export async function importPiSdkInternals(options: {
   let packageDir: string;
   try {
     packageDir = realpathSync(getPackageDir());
-    const resolvedDir = resolvedSdkPackageDir(cwd);
+    const resolvedDir = resolvedSdkPackageDir(options.cwd === undefined
+      ? import.meta.url
+      : pathToFileURL(join(options.cwd, "package.json")).href);
     if (!sameRealPath(packageDir, resolvedDir)) {
       return { ok: false, reason: `${SDK_PACKAGE} at ${packageDir} is not the package Pi Web resolves (${resolvedDir})` };
     }
