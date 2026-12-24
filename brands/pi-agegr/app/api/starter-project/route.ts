@@ -1,13 +1,15 @@
 import { NextResponse } from "next/server";
 import { ensureStarterProject } from "@/lib/starter-project";
+import { allowFileRoot } from "@/lib/file-access";
+import { panelHomeRoot } from "@/lib/panel-headless";
 
 // POST /api/starter-project
-// Creates ~/pi-cwd/starter with its sample files if it doesn't exist and returns
-// the path. As for /api/default-cwd, the client then selects it through
-// /api/cwd/validate like any other directory.
+// Creates the optional starter project inside the instance home and returns its path.
 export async function POST() {
   try {
-    return NextResponse.json({ cwd: ensureStarterProject() });
+    const dir = ensureStarterProject(panelHomeRoot());
+    allowFileRoot(dir);
+    return NextResponse.json({ cwd: dir });
   } catch (error) {
     return NextResponse.json({ error: String(error) }, { status: 500 });
   }

@@ -5,22 +5,24 @@ import { closeAllAgentEventStreams } from "../lib/agent-event-stream";
 import { allowFileRoot } from "../lib/allowed-roots";
 import { configureHttpDispatcherFromSettings } from "../lib/http-dispatcher";
 import { applyCodemodeWorkerDefault } from "../lib/codemode-workers";
+import { NextRequest } from "../shim/next-server";
 import { routes } from "./routes.generated";
 
-type RouteHandler = (req: Request, ctx: { params: Promise<Record<string, string>> }) => Promise<Response> | Response;
+type RouteParams = Record<string, string | string[]>;
+type RouteHandler = (req: NextRequest, ctx: { params: Promise<RouteParams> }) => Promise<Response> | Response;
 
 const MAX_BODY_BYTES = 64 * 1024 * 1024;
 const portFile = process.env.HDSL_PI_AGEGR_PORT_FILE || "";
 const homeDir = process.env.HDSL_PI_HOME_DIR || process.env.HOME || "";
+const workspaceDir = process.env.HDSL_PI_WORKSPACE_DIR || "";
 
 configureHttpDispatcherFromSettings();
 applyCodemodeWorkerDefault();
 
-if (homeDir) {
-  // Allow reading workspace files inside the instance home from the first paint,
-  // before the first session in that directory is opened.
-  allowFileRoot(homeDir);
-}
+// Allow reading files inside the instance home / legacy workspace from the first paint,
+// before the first session in that directory is opened.
+if (homeDir) allowFileRoot(homeDir);
+if (workspaceDir) allowFileRoot(workspaceDir);
 
 const server = http.createServer((req, res) => {
   void handle(req, res).catch((error) => {
@@ -57,13 +59,21 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     return;
   }
 
+  const addr = server.address();
+  const port = addr && typeof addr === "object" ? addr.port : 0;
+
   const rawBody = await readBody(req);
   const headers = new Headers();
   for (const [key, value] of Object.entries(req.headers)) {
-    if (typeof value === "string" && key.toLowerCase() !== "content-length" && key.toLowerCase() !== "host") {
-      headers.set(key, value);
-    }
+    if (typeof value !== "string") continue;
+    const lower = key.toLowerCase();
+    // Drop body length and browser-origin headers: Jetty already enforces panel
+    // auth/CSRF, and request-security.ts checks against this loopback Host/Origin.
+    if (lower === "content-length" || lower === "host" || lower === "origin"
+      || lower === "referer" || lower === "sec-fetch-site") continue;
+    headers.set(key, value);
   }
+  headers.set("host", `127.0.0.1:${port}`);
   const init: RequestInit = { method, headers };
   if (rawBody.length > 0 && method !== "GET" && method !== "HEAD") {
     init.body = new Uint8Array(rawBody);
@@ -73,20 +83,30 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   res.on("close", () => controller.abort());
   const signalInit: RequestInit = { ...init, signal: controller.signal };
 
-  const params: Record<string, string> = {};
+  const params: RouteParams = {};
+  const catchAll = new Set(matched.route.catchAll ?? []);
   for (const [key, value] of Object.entries(matched.match.groups || {})) {
-    try {
-      params[key] = decodeURIComponent(value);
-    } catch {
-      params[key] = value;
+    if (catchAll.has(key)) {
+      params[key] = value.split("/").map((segment) => {
+        try {
+          return decodeURIComponent(segment);
+        } catch {
+          return segment;
+        }
+      });
+    } else {
+      try {
+        params[key] = decodeURIComponent(value);
+      } catch {
+        params[key] = value;
+      }
     }
   }
 
-  const addr = server.address();
-  const port = addr && typeof addr === "object" ? addr.port : 0;
-  const response = await handler(new Request(`http://127.0.0.1:${port}${req.url}`, signalInit), {
-    params: Promise.resolve(params),
-  });
+  const response = await handler(
+    new NextRequest(`http://127.0.0.1:${port}${req.url}`, signalInit),
+    { params: Promise.resolve(params) },
+  );
 
   const outHeaders: Record<string, string> = {};
   response.headers.forEach((value, key) => {

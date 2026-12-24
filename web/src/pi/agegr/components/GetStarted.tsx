@@ -3,7 +3,7 @@
 
 import type { ReactNode } from "react";
 import { useI18n } from "../hooks/useI18n";
-import { DEFAULT_CWD_PARENT, STARTER_DIR, localDateStamp } from "../lib/default-cwd-name";
+import { DEFAULT_CWD_PARENT, STARTER_DIR } from "../lib/default-cwd-name";
 import type { ModelsSettingsTarget } from "../lib/settings-navigation";
 import { ModelOnboarding } from "./ModelOnboarding";
 import { CheckIcon, FolderIcon, FolderPlusIcon } from "./SidebarIcons";
@@ -103,7 +103,7 @@ function ProjectChoices({ step }: { step: Extract<GetStartedProjectStep, { kind:
   // Where each folder goes, so the user knows before a click writes anything.
   // The date is the page's: the server's "today" differs only across a time zone.
   const starterPath = `~/${DEFAULT_CWD_PARENT}/${STARTER_DIR}`;
-  const emptyPath = `~/${DEFAULT_CWD_PARENT}/${localDateStamp()}`;
+  const emptyPath = "~";
   return (
     <ul className="project-onboarding-grid" aria-labelledby="get-started-project">
       <Choice

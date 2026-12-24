@@ -1,22 +1,24 @@
 import { NextResponse } from "next/server";
 import { statSync, type Stats } from "fs";
 import { isAbsolute, resolve } from "path";
-import { runtimeHome } from "@/lib/runtime-home";
 import { isHomeRelative } from "@/lib/directory-browser";
 import { allowFileRoot } from "@/lib/file-access";
 import { errorMessage } from "@/lib/errors";
 import { cwdMissingBody } from "@/lib/missing-cwd";
 import { projectIdentityKey } from "@/lib/project-identity";
 import { resolveProject } from "@/lib/worktree";
+import { isPanelAllowedPath, panelHomeRoot } from "@/lib/panel-headless";
 
 function normalizeCwd(cwd: string): string {
-  if (cwd === "~") return runtimeHome();
-  if (isHomeRelative(cwd)) return resolve(runtimeHome(), cwd.slice(2));
-  return isAbsolute(cwd) ? cwd : resolve(cwd);
+  const home = panelHomeRoot();
+  if (cwd === "~") return home;
+  if (isHomeRelative(cwd)) return resolve(home, cwd.slice(2));
+  return isAbsolute(cwd) ? cwd : resolve(home, cwd);
 }
 
 // POST /api/cwd/validate  body: { cwd: string }
-// Validates a candidate workspace before the UI selects it.
+// Validates a candidate workspace before the UI selects it. Headless panel
+// mode: only directories inside the instance home (or its legacy workspace) are allowed.
 export async function POST(req: Request) {
   try {
     const body = await req.json() as { cwd?: unknown };
@@ -40,6 +42,12 @@ export async function POST(req: Request) {
 
     if (!stat.isDirectory()) {
       return NextResponse.json({ error: `Path is not a directory: ${cwd}` }, { status: 400 });
+    }
+    if (!isPanelAllowedPath(normalizedCwd)) {
+      return NextResponse.json(
+        { error: "工作目录仅限当前实例的隔离目录内（home / workspace）" },
+        { status: 403 },
+      );
     }
 
     allowFileRoot(normalizedCwd);

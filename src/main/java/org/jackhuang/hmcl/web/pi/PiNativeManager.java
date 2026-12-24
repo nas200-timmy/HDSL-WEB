@@ -241,8 +241,9 @@ public final class PiNativeManager implements AutoCloseable {
                 TerminalTarget target = new PiTui().target(resolved.packageDir(),
                         resolved.home(), resolved.workspace(), resolved.instance().id(), null);
                 Path hostEntry = PiHostRuntime.materializeAgegr(dataDir, resolved.home(), resolved.packageDir());
-                Path defaultCwd = Files.isRegularFile(resolved.home().resolve(WORKSPACE_FILE))
-                        ? resolved.workspace() : resolved.home();
+                // Headless panel mode: the default working directory is always the
+                // instance's isolated persistent home under <data>.
+                Path defaultCwd = resolved.home();
                 List<String> argv = new ArrayList<>();
                 argv.add(target.command().get(0));
                 argv.add(hostEntry.toString());
