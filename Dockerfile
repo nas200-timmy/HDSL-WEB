@@ -713,10 +713,16 @@ RUN printf '%s\n' \
       '    *g|*G) v=${1%[gG]} ;;' \
       '    *m|*M) v=${1%[mM]} ;;' \
       '    *k|*K) v=${1%[kK]} ;;' \
-      '    *) echo 0; return ;;' \
+      '    *b|*B) v=${1%[bB]} ;;' \
+      '    *) v=$1 ;;' \
       '  esac' \
       '  [ -n "$v" ] && [ "$v" -gt 0 ] 2>/dev/null || { echo 0; return; }' \
-      '  case "$1" in *g|*G) echo $((v * 1024)) ;; *k|*K) echo $((v / 1024)) ;; *) echo "$v" ;; esac' \
+      '  case "$1" in' \
+      '    *g|*G) echo $((v * 1024)) ;;' \
+      '    *k|*K) echo $((v / 1024)) ;;' \
+      '    *b|*B) echo $((v / 1048576)) ;;' \
+      '    *) echo "$v" ;;' \
+      '  esac' \
       '}' \
       'budget_mb() {' \
       '  limit=""' \
@@ -744,14 +750,17 @@ RUN printf '%s\n' \
       'fi' \
       'auto_xms_mb=$(( heap_mb / 2 ))' \
       '[ "$auto_xms_mb" -lt 256 ] && auto_xms_mb=256' \
+      'explicit_xmx=0' \
       'case " ${JAVA_OPTS:-} " in' \
-      '  *" -Xms"*|*" -XX:InitialRAMPercentage"*) ;;' \
-      '  *) JAVA_OPTS="-Xms${auto_xms_mb}m ${JAVA_OPTS:-}" ;;' \
+      '  *" -Xmx"*|*" -XX:MaxRAMPercentage"*) explicit_xmx=1 ;;' \
       'esac' \
-      'case " ${JAVA_OPTS:-} " in' \
-      '  *" -Xmx"*|*" -XX:MaxRAMPercentage"*) ;;' \
-      '  *) JAVA_OPTS="-Xmx${heap_mb}m ${JAVA_OPTS}" ;;' \
-      'esac' \
+      'if [ "$explicit_xmx" = 0 ]; then' \
+      '  case " ${JAVA_OPTS:-} " in' \
+      '    *" -Xms"*|*" -XX:InitialRAMPercentage"*) ;;' \
+      '    *) JAVA_OPTS="-Xms${auto_xms_mb}m ${JAVA_OPTS:-}" ;;' \
+      '  esac' \
+      '  JAVA_OPTS="-Xmx${heap_mb}m ${JAVA_OPTS}"' \
+      'fi' \
       'case " ${JAVA_OPTS:-} " in' \
       '  *" -XX:+Use"*"GC"*|*" -XX:-UseG1GC"*) ;;' \
       '  *) JAVA_OPTS="-XX:+UseG1GC ${JAVA_OPTS}" ;;' \
