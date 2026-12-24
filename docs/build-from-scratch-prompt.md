@@ -283,8 +283,9 @@ Minecraft 服务端。覆盖 1.12.2 到最新正式版，用三层差分验证�
 # 后端 + 两个插件（用 flock 串行，避免并发 Gradle 争锁）
 flock /tmp/hdsl-gradle.lock ./gradlew --no-daemon check
 
-# Pi Agent Host（内嵌进 jar 的后端资源，缺它 checkPiWebHost 失败）
+# Pi Agent Host（内嵌进 jar 的后端资源，缺它们 checkPiWebHost / checkPiAgegrHost 失败）
 (cd brands/pi-web && npm ci && npm run typecheck && npm run build)
+(cd brands/pi-agegr && npm ci --ignore-scripts && npm run typecheck && npm run build)
 
 # 前端检查与单测
 cd web && npm run typecheck && npm run build && npm run compat && npm test

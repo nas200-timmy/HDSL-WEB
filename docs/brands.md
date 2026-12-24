@@ -46,13 +46,13 @@ registry 拉包（pnpm store 跨实例去重）；git 源品牌（Claude Web）�
 
 | | Kimi Code | OpenCode | Claude Web |
 |---|---|---|---|
-| 来源 | npm 包 `@moonshot-ai/kimi-code` | npm 包 `opencode-ai` | **GitHub 仓库** [ypyik0669/claude-web](https://github.com/ypyik0669/claude-web)（MIT，社区项目；不发 npm 包） |
-| 版本列表 | npm registry（82 个干净 semver） | npm registry（944 个；1.2 万个 snapshot/ci tag 被滤） | **GitHub REST** `/repos/<slug>/tags`（剥 `v` 前缀；`engine-*`/`nightly` 等非发行 tag 被滤） |
+| 来源 | npm 包 `@moonshot-ai/kimi-code` | 1.x 为 npm 包 `opencode-ai`；2.6+ 为 npm 包 `@opencode/cli` | **GitHub 仓库** [ypyik0669/claude-web](https://github.com/ypyik0669/claude-web)（MIT，社区项目；不发 npm 包） |
+| 版本列表 | npm registry（82 个干净 semver） | npm registry 全量过滤 snapshot/ci tag 后只留 `>=2.6.0` 与最新 30 个 `1.x`（选择器分 `2.6+` / `1.x` 两组） | **GitHub REST** `/repos/<slug>/tags`（剥 `v` 前缀；`engine-*`/`nightly` 等非发行 tag 被滤） |
 | 安装 | pnpm 拉包 | pnpm 拉包 | **`codeload.github.com/<slug>/zip/refs/tags/<tag>` 下载源码 zip**（带重试）→ 解包（剥掉 `<repo>-<tag>/` 根目录）→ `npm ci -w server -w web`（**不装 desktop**，Electron 二进制不下载）→ `npm run build -w web` |
-| 网页端命令 | `kimi web` | `opencode web` | `tsx server/src/index.ts`（Node 直跑 TS 源码，无内置入口） |
+| 网页端命令 | `kimi web` | 1.x：`opencode web`；2.6+：`opencode serve`（内置 Rune Web） | `tsx server/src/index.ts`（Node 直跑 TS 源码，无内置入口） |
 | 端口 | `--port 0` 可用（内核给临时端口，就绪行播报） | **`--port 0` 不生效**（静默回落默认 4096）→ 面板预分配 | 无端口参数 → **`PORT` 环境变量**预分配（源码核实 `PORT ?? 3090`） |
-| 就绪行 | `Local: http://127.0.0.1:<port>/` | `Web interface: http://127.0.0.1:<port>/`（**带 ANSI 颜色码**，匹配前先剥除） | `listening on http://127.0.0.1:<port>` |
-| 反代鉴权 | `--dangerous-bypass-auth`（官方文档写明用于 "behind your own authenticating proxy"，面板会话门就是这个代理）+ `--allowed-host <面板域名>`（防 DNS rebinding，对应 dsh 的 `--trusted-host`） | 不设 `OPENCODE_SERVER_PASSWORD`（启动日志会打印 unsecured 告警——面板门就是门） | 无 token 配置时**信任回环**（源码 `authOk`）；WS 升级校验 Origin==Host——与面板反代「Host 透传」契约一致，实测链路通 |
+| 就绪行 | `Local: http://127.0.0.1:<port>/` | 1.x：`Web interface: http://127.0.0.1:<port>/`（**带 ANSI 颜色码**，匹配前先剥除）；2.6+：`server listening on http://127.0.0.1:<port>` | `listening on http://127.0.0.1:<port>` |
+| 反代鉴权 | `--dangerous-bypass-auth`（官方文档写明用于 "behind your own authenticating proxy"，面板会话门就是这个代理）+ `--allowed-host <面板域名>`（防 DNS rebinding，对应 dsh 的 `--trusted-host`） | 1.x：不设密码（面板会话门就是门）；2.6+：设 `OPENCODE_SERVER_PASSWORD` 为按实例派生值，HTTP 与 WebSocket 反代统一注入 Basic `Authorization` | 无 token 配置时**信任回环**（源码 `authOk`）；WS 升级校验 Origin==Host——与面板反代「Host 透传」契约一致，实测链路通 |
 | 浏览器入口 | `/i/<id>/`（客户端认子路径，与 dsh 同款改写） | `/i/<id>/` + **路由修正脚本**（见下） | `/i/<id>/` 标准 shim：前端 `base: './'` 资源全相对、单 WebSocket、无 history 路由——**零补丁** |
 | 离线安装 | ❌ postinstall 要从厂商 CDN 拉原生二进制 | ✅ 平台二进制走 registry optionalDependencies | ❌ engine tgz 从 GitHub Releases 拉；npm 依赖可走镜像 registry |
 
@@ -126,7 +126,7 @@ Claude Web 有两个内核（社区引擎 `claude-web-engine`、官方 `@anthrop
 | Qwen Code | 环境变量 | openai 协议 `OPENAI_API_KEY/BASE_URL/MODEL`；anthropic 协议 `ANTHROPIC_*` |
 | Claude Web | 环境变量 | `ANTHROPIC_AUTH_TOKEN` / `ANTHROPIC_MODEL` / `ANTHROPIC_BASE_URL`（实例端点优先） |
 | OpenCode 1.x | 环境变量 | `OPENCODE_CONFIG_CONTENT`：`provider.hdsl.{npm,options}` + 顶层 `model=hdsl/<model>` |
-| OpenCode 2.x（含源码 UI） | 环境变量 | `OPENCODE_CONFIG_CONTENT`：`providers.hdsl.{package,settings}` + 顶层 `model=hdsl/<model>` |
+| OpenCode 2.6+ | 环境变量 | `OPENCODE_CONFIG_CONTENT`：`providers.hdsl.{package,settings}` + 顶层 `model=hdsl/<model>` |
 | Grok Build | 配置文件 + 环境变量 | `~/.grok/config.toml`（实例的 `$GROK_HOME`）里一个 `[model."hdsl"]`，按端点协议写 `api_backend`、按账户目录补齐 `[model."hdsl-<n>"]`；key 走 `env_key = "XAI_API_KEY"`，不落盘；默认模型用 `GROK_CONFIG` 覆盖层（`{"models":{"default":"hdsl"}}`），避免与用户自己的 `[models]` 表冲突 |
 | PI WEB（Pi TUI 与网页） | 配置文件 + 环境变量 | `~/.pi/agent/models.json` 的 `providers.hdsl`（`baseUrl` / `api` / `apiKey=$HDSL_ACCOUNT_KEY` / `models[]`）；`settings.json` 的 `defaultProvider` / `defaultModel`；key 只在环境里 |
 
@@ -155,8 +155,7 @@ Claude Web 有两个内核（社区引擎 `claude-web-engine`、官方 `@anthrop
   ZCode 继续走自己的 `provider_config.json`（见 [zcode-experimental.md](zcode-experimental.md)）。
 - OpenCode 不写实例 home：1.x 的 `provider.<id>.{npm,options}` 与 2.x 的
   `providers.<id>.{package,settings}` 都通过 `OPENCODE_CONFIG_CONTENT` 交给进程，顶层
-  `model=hdsl/<model>`。2.4.2 已实测 `/api/config`、`/api/provider`、`/api/model/default`
-  都能看到注入的 provider；模型 id 仍必须是供应商真实提供的名字。
+  `model=hdsl/<model>`（2.6+ 同为这套 v2 schema）。模型 id 仍必须是供应商真实提供的名字。
 - Pi 写的是 Pi 自己的 agent 目录：`models.json` 保留使用者已有的 provider，只
   upsert `providers.hdsl`；`settings.json` 只在默认模型还不是本次写入的 `hdsl/*` 时
   补默认值，使用者在 TUI 里选的、仍在目录里的模型不会被下一次连接覆盖。
@@ -296,7 +295,16 @@ docker exec -u 1000 <容器> sh /tmp/verify-privilege-split.sh   # 第 5 项检�
 这条和 v0.6.45 修 pnpm 的 `config.yaml` 是同一个坑：**面板替 agent 写的文件，必须连属主带模式一起
 交过去**（`Privileges.handToAgent`，五套公共模式在 `Privileges` 里）。
 
-## 为什么 OpenCode 需要一段「路由修正脚本」
+### OpenCode 版本线：只支持 2.6+ 与 1.x
+
+- **版本选择器只分 `2.6+` 与 `1.x` 两组**：目录在后端缓存和前端展示两处裁剪，只保留全部 `>=2.6.0` 的正式版和最新 **30** 个 `1.x`（`0.x` 因排在最新 30 个之后自然落选）；前端 `opencodeVersions` 与 `web/test/opencodeVersions.test.ts` 钉住同一规则。两组都可以单独折叠/隐藏（只影响下拉展示）。
+- **2.6+ 不再源码编译网页**：上游从 `2.6.0` 起把网页界面（Rune Web）直接嵌进 `@opencode/cli` 二进制，由 `opencode serve` 伺服。面板直接反代该网页（HTTP 与 WebSocket 统一注入按实例派生的 Basic 认证，`Origin` 指向 loopback），跳过面向旧 Vite bundle 的脚本补丁和路由 shim；**不需要 Bun、不需要下载 123 MB 源码包编译**。运行参数带 `--print-logs`。
+- **2.0–2.5 已退役**：安装入口和启动入口都会明确拒绝（提示安装 `2.6.0` 或更新版本）。**已经装在磁盘上的 `2.0–2.5` 实例在升级面板后也无法启动**，请换到 `2.6+`（或 `1.x`）重装/新建。原来的 `2.4–2.5` 源码构建分支与 `serveSourceUi` / `BASE_TOKEN` 代理小灶已删除；`OpenCodeSource` 只保留版本线判断、`@opencode/cli` 包名映射和派生 Basic 密码。
+- **Bun 运行时保留但解绑 OpenCode**：托管 Bun 的安装/卸载卡片仍在设置页，但定位改为通用的「Bun 运行时（托管工具链）」，不再是 OpenCode 源码构建专用。
+
+## 为什么 OpenCode 1.x 需要一段「路由修正脚本」
+
+> 本节只针对 `1.x` 的 `opencode web`（按路径路由的 Vite 单页）；`2.6+` 内置 Rune Web 直接反代到 `serve`，不做 bundle 改写也不注入路由脚本。
 
 OpenCode 的网页客户端**按 URL 路径路由**（bundle 里直接读 `window.location.pathname` 匹配路由表，
 且整个发行包没有任何 base-path 开关）。挂在 `/i/<id>/` 下时它匹配不到任何路由，界面只剩左上角的

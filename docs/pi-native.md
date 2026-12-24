@@ -2,7 +2,8 @@
 
 Pi（`@earendil-works/pi-coding-agent`）在面板里是一个普通品牌实例：创建、版本、
 启动/停止、终端、日志、账户注入都走现有品牌管理。「打开」进入 `/pi/<instanceId>`
-这个面板原生页面，不占用额外 loopback 端口，也不启动 pi-web 的 gateway/sessiond。
+这个面板原生页面，不启动旧 pi-web 的 gateway/sessiond，也不经 `/i/<id>/` 挂载（agegr Host 子进程只在
+`127.0.0.1` 随机回环端口监听，浏览器只走面板同源 `/api/pi-native/<id>/agegr/*` 反代）。
 
 `/pi/<id>` 有两套可切换的前端（品牌级开关，新默认 **agegr**；逃生通道为手搓 Pi 网页前端）：
 
@@ -18,47 +19,40 @@ agegr Host 物化在 `<实例 home>/.hdsl-pi/agegr-host/`，启动用 `node_modu
 两套前端读写同一个 `PI_CODING_AGENT_DIR`（`<实例 home>/.pi/agent`），会话 JSONL、
 `models.json`、`auth.json`、`settings.json` 完全共享，切换无需迁移数据。
 
-## 架构（新版 desktop）
+## 架构（新版 agegr）
 
 ```text
 浏览器（/pi/<id>）
-   │  GET /api/pi-native/<id>/info         → { frontend, instance, wsUrl }
-   │  WS  /ws/pi-native/<id>（Cookie 鉴权 + E-Stop + 开发者守卫门禁，WireMessage JSON）
+   │  GET /api/pi-native/<id>/info         → { frontend: "agegr", instance, wsUrl }
+   │  fetch / EventSource / 上传下载       → /api/pi-native/<id>/agegr/api/...（含 SSE、文件流）
    ▼
 Java 后端
-   ├─ PiNativeApiServlet / PiNativeWebSocket
-   ├─ PiNativeManager（按 piFrontend 选择子进程；账户注入；30 分钟空闲回收）
-   ├─ PiHostRuntime（从 jar /pi-web/host/ 解出 Host，链接实例 node_modules）
-   └─ PiHostProcess（stdin/stdout 换行 JSON 字节泵；不解析 Pi 业务字段）
-          │  stdin / stdout：WireMessage（request / response / subscribe / unsubscribe / event）
+   ├─ PiNativeApiServlet（/agegr 子路径分发）→ PiNativeManager.proxyAgegr（流式反代，剥离上游 CSP/XFO/Set-Cookie）
+   ├─ PiNativeManager.ensureAgegr（懒启动；账户注入；30 分钟空闲回收；E-Stop 拒绝）
+   └─ PiHostRuntime.materializeAgegr（从 jar /pi-web/agegr-host/ 解包到共享缓存与实例 .hdsl-pi/agegr-host/）
+          │  HTTP（仅 127.0.0.1 随机回环端口）
           ▼
-Node 子进程：pi-host.mjs（brands/pi-web/src/web/host-stdio.ts）
-   ├─ createRpcServer() + registerHandlers() + startSessionWatcher()
-   ├─ host-services.ts：进程内 parentPort 回环 → 纯 Node ToolchainManager / ManagedProcessReaper / ui-state.json
-   └─ @earendil-works/pi-coding-agent（复用实例 release 的 node_modules）
+Node 子进程：pi-agegr-host.mjs（brands/pi-agegr/，agegr/pi-web 0.25.0 去 Next.js 版，MIT）
+   ├─ 轻量 next/server shim 跑上游 71 个 API route handler（无自带登录页、无 PI_WEB_PASSWORD、无 node-pty 网页终端）
+   └─ 链接到钉住的 @earendil-works/* SDK（见下）
 ```
 
-- **Java 只做字节泵**：上行帧校验 JSON 对象且 ≤ 16 MiB 后写入子进程 stdin；下行按行
-  广播给该实例的所有 WS 观察者，慢观察者队列（4096）满即断开，前端重连后重新拉取状态。
-- **零 Electron、零额外端口**：`brands/pi-web/` 只保留纯 Node 的 `agent-host`、
-  `contract`、`shared`、`toolchains` 与 `managed-process` 能力/回收器；飞书 SDK、
-  自动更新、原生 `WebContentsView` 浏览器在 Web 版打桩并隐藏入口。
-- **SDK 复用与 pnpm 兼容**：jar 只内嵌约 2 MB 的 `pi-host.mjs` 与 worker chunk；实例启动时
-  `PiHostRuntime` 在 `<home>/.hdsl-pi/host/` 下生成实体 `node_modules/` 目录，逐个软链
-  `@earendil-works/*`（同时扫描 `<release>/node_modules/@earendil-works`、
-  `.pnpm/node_modules/@earendil-works` 与 `.pnpm/@earendil-works+*`，兼容 pnpm 默认的
-  非提升布局；Windows 无符号链接权限时自动用目录 junction，再退化为复制）。
-- **旧实例零干预升级 + 版本限制解除**：pi-desktop v0.8.0 钉住 Pi SDK `1.10.0`。
-  - 面板 Pi 品牌的版本目录直接来自官方 `@earendil-works/pi-coding-agent`（不再被旧网页壳
-    `@chainingintention/pi-web-cn` 的 peer 范围或 `PI_WEB_PAIRS` 白名单卡住），上游发布
-    新版 TUI 后即可直接在版本下拉中安装；完整安装会附带最新的 `pi-web-cn` 作为经典网页
-    逃生通道（pnpm 安装时放宽 `strict-peer-dependencies`）。
-  - 已安装的 release 卡片如实显示磁盘上的 `installedSdk`；旧实例行内会出现「升级 SDK 到
-    x.y.z」按钮，已装版本也可随时「重装 / 修复」（重装旧标签 `2.202611.8` 会把其 SDK 升到
-    配对表钉住的 `1.10.0`）。
-  - 若不重装 release，`PiHostRuntime` 也会在该实例 SDK 低于 `1.10.0` 时自动把钉住版本的
-    SDK 安装到共享缓存 `<data>/brands/pi-web/host-sdk/1.10.0/` 并复用（日志在
-    `<data>/brands/pi-web/logs/host-sdk-install.log`）。
+- **依赖宿主 SDK 严格配套**：agegr Host 的 `manifest.json` 钉住 `piVersion`（当前为 **1.11.0**）。
+  `materializeAgegr` 比较实例 release 里实际安装的 SDK 版本与这个钉住值：完全一致时直接链接实例的
+  `@earendil-works/*`；**不一致（包括更高或更低）**时统一改用共享缓存 `<data>/brands/pi-web/host-sdk/<版本>/`
+  里的钉住 SDK（用 pnpm 安装 `@earendil-works/pi-coding-agent`、`pi-ai`、`pi-mcp` 三个包并链接）。
+  因此：若实例装的是别的 SDK 版本且本地还没有这份缓存，首次启动 Host 需要能联网跑 pnpm（下载到
+  `<data>/brands/pi-web/host-sdk/` 后离线可复用）；面板 Pi 版本选择器直接列官方
+  `@earendil-works/pi-coding-agent` 版本（不受旧 `pi-web-cn` peer 范围或 `PI_WEB_PAIRS` 限制），
+  想让实例直接复用自身 SDK 可把实例 SDK 升到与 Host 钉住值一致的版本。已装 release 卡片如实显示
+  `installedSdk`，实例行支持「升级 SDK」「重装 / 修复」。
+- **版本与旧包说明**：`piFrontend` 只保留 `agegr`（默认）与 `legacy` 两档；旧配置里的 `desktop`
+  读取时自动归一为 `agegr`，`pi-desktop` 前端不再在页面入口挂载。安装时附带的
+  `@chainingintention/pi-web-cn` 只服务「旧版独立 pi-web 网页」（双进程 wrapper，挂在品牌网页入口），
+  与原生 `/pi/<id>` 里的 `legacy`（手搓 RPC 页面）不是同一套东西；`PiHostRuntime` 的
+  `host-sdk/1.10.0` 旧兜底目录只与已弃用的 pi-desktop Host 相关。
+- **与 legacy 共享数据**：两套前端读写同一个 `PI_CODING_AGENT_DIR`（`<实例 home>/.pi/agent`），
+  `models.json`、`auth.json`、`settings.json` 与会话 JSONL 完全共享，切换无需迁移。
 - **账户与工具链**：沿用 `PiAccountConfig` 注入 `hdsl` provider（密钥仅在子进程环境
   `HDSL_ACCOUNT_KEY`），子进程环境叠加 `BootstrapEnvironment.apply(env, true)`，
   面板自举的 Git / Python / CA / 工具链对 Host 直接可见。
@@ -68,16 +62,19 @@ Node 子进程：pi-host.mjs（brands/pi-web/src/web/host-stdio.ts）
   （`WebDirectoryPicker` + `system.browseDirectories` / `system.createDirectory`），
   支持进入子目录、返回上级、新建文件夹，且严格限制在该实例 `home` 内（已有的
   `workspace/` 仅保留会话兼容，`.hdsl-pi/` 内部目录不显示、越界路径一律 `FORBIDDEN`）。
-- **经典版链路（legacy）**：保持原有 `React ⇄ HTTP/SSE ⇄ PiNativeManager ⇄ pi --mode rpc`
-  不变；`GET /bootstrap`、`/events`、`POST /command` 等仅在 `legacy` 模式下启动 RPC 子进程。
+- **经典版链路（legacy）**：`web/src/pi/legacy/` 手搓页面 ⇄ HTTP/SSE ⇄ `PiNativeManager` ⇄ `pi --mode rpc`，
+  `GET /bootstrap`、`GET /events`（SSE）、`POST /command` 仅在 `legacy` 模式下启动/驱动 RPC 子进程，
+  子进程 stdio 通信、不监听网页 HTTP 端口；`/pi/<id>/info` 返回 `frontend: "legacy"` 时入口挂载它。
 
 ## 切换前端
+## 切换前端
 
-「设置 → 品牌实例 → pi-web 策略 → 聊天前端」选择「新版（pi-desktop 内核）」或
-「经典版（手搓 Pi 页面）」，保存后重新打开 `/pi/<id>` 即可（已打开的页面刷新一次）。
-旧 SDK 实例首次打开新版时会自动补齐共享 SDK（见上）；连接失败时错误卡片会直接显示
-后端返回的原因，并可点「查看实例日志」内联读取 `logs/pi-host.log` 尾部
-（`GET /api/pi-native/<id>/host-log`）。
+「设置 → 品牌实例」页签里 pi-web 品牌策略的「聊天前端」下拉（`BrandManagementPanel`）选择
+「新版（agegr Pi Web 内核，推荐）」（`agegr`）或「经典逃生通道（手搓 Pi 网页前端）」（`legacy`），
+保存后重新打开 `/pi/<id>`（已打开的页面刷新一次）即可，新旧共用会话与配置无需迁移。
+连接失败时错误信息直接来自后端；agegr Host 的标准输出与错误日志写在实例目录的
+`<data>/brands/pi-web/instances/<id>/logs/agegr-host.log`（`GET /api/pi-native/<id>/host-log`
+目前读取的是旧 pi-desktop Host 的 `pi-host.log`，排查 agegr 启动问题请直接看 `agegr-host.log`）。
 
 ## 安全门禁
 
@@ -96,7 +93,7 @@ Node 子进程：pi-host.mjs（brands/pi-web/src/web/host-stdio.ts）
 - **紧急停机**：E-Stop 生效期间页面与写操作被守卫拦截，WS 握手在升级前直接回 `503`；
   `PiNativeManager.attachHost` / `sendHost` 也会实时检查 E-Stop（即使 Host 早已启动，也不能
   在停机期间继续附着或发帧）。触发 E-Stop 时会调用 `PiNativeManager.stopAll()` 停掉所有已运行的
-  Pi Host 与 RPC 进程；该方法不关闭内部空闲回收器，因此一小时冷却结束解除后 Pi 仍能正常再启动。
+  Pi Host、agegr Host 与 RPC 进程；该方法不关闭内部空闲回收器，因此一小时冷却结束解除后 Pi 仍能正常再启动。
 
 ## 构建与 Docker
 
@@ -115,17 +112,18 @@ Node 子进程：pi-host.mjs（brands/pi-web/src/web/host-stdio.ts）
 
 ## 代码位置
 
-- `brands/pi-web/`：收编的上游 Host 源码、许可证、`NOTICE` 与 `UPSTREAM.md`（改动清单）。
-- `web/src/pi/main.tsx`：读取 `/info` 后动态 `import()` 分流到 `desktop/` 或 `legacy/`。
-- `web/src/pi/desktop/web/bridge.ts`：浏览器版 `PiBridge`，用原生 `MessageChannel` 把
-  `/ws/pi-native/<id>` 适配成上游 `api-client.ts` 期望的 `MessagePort`。
+- `brands/pi-agegr/`：收编的 agegr/pi-web 0.25.0 Host 源码（去 Next.js）、`LICENSE.agegr` 与 `UPSTREAM.md`。
+- `brands/pi-web/`：旧 pi-desktop Host 源码、许可证与声明（仍打进 jar 供兼容内部接口，不再是默认界面）。
+- `web/src/pi/main.tsx`：读取 `/info` 后动态 `import()` 分流到 `agegr/`（`mountAgegr`）或 `legacy/`（`mountLegacy`）。
+- `web/src/pi/agegr/mount.tsx` 与 `web/src/pi/agegr-shims/`：把上游前端的 `fetch`/`EventSource`/资源路径
+  指向 `/api/pi-native/<id>/agegr` 代理基址，并提供 Next.js 浏览器 shim。
 - `src/main/java/org/jackhuang/hmcl/web/pi/`：`PiNativeManager`、`PiHostRuntime`、
   `PiHostProcess`、`PiNativeWebSocket`、`PiNativeApiServlet` 及经典版 `PiRpcProcess` 等。
 
 ## 验证
 
-1. `cd brands/pi-web && npm ci && npm run typecheck && npm run build && node scripts/smoke-host.mjs`
+1. `(cd brands/pi-agegr && npm ci --ignore-scripts && npm run typecheck && npm run build)`；旧 Host `(cd brands/pi-web && npm ci && npm run typecheck && npm run build)`
 2. `cd web && npm ci && npm run typecheck && npm run build && npm run compat && npm test`
-3. `./gradlew test --tests 'org.jackhuang.hmcl.web.pi.*' --tests 'org.jackhuang.hmcl.web.brand.BrandPolicyTest'`
+3. `./gradlew test --tests 'org.jackhuang.hmcl.web.pi.*' --tests 'org.jackhuang.hmcl.web.brand.BrandPolicyTest'`（含 `PiAgegrProxyE2ETest`：Jetty → Node agegr 子进程端到端反代测试）
 4. 打开 `/pi/<id>`：新建会话、流式回复、切换模型、文件树/预览、MCP 设置；
    切到「经典版」确认历史会话可见且可继续对话，再切回「新版」。

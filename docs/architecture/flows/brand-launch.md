@@ -3,8 +3,9 @@
 这张图覆盖 `BrandApiServlet` 的显式启动（launch）路径，以及启动成功后的 `/i/{id}/` 反代和
 `/ws/terminal/{ticket}` 终端。旧 pi-web 网页的双进程、Hermes 的 gateway、Octop 的慢启动都在
 `BrandRuntime` 里分支处理。**注意默认的 Pi 原生界面（`/pi/<id>`）与 Studio 页（`/studio/<id>`）
-打开时不走这张图**：Pi 原生页首次 WS 连接由 `PiNativeManager.ensureHost` 懒启动 Host（stdio JSON），
-不占 loopback 端口也不经 `/i/` 反代（详见 [../../pi-native.md](../../pi-native.md)）。
+打开时不走这张图**：默认 `agegr` 界面首次访问 `/api/pi-native/<id>/agegr/*` 时由 `PiNativeManager.ensureAgegr`
+  懒启动 loopback HTTP Host 并由面板同源反代（不经 `/i/` 反代）；`legacy` 界面走 `pi --mode rpc`
+  加 `/api/pi-native/<id>/command` + SSE（详见 [../../pi-native.md](../../pi-native.md)）。
 
 ```mermaid
 sequenceDiagram
@@ -80,9 +81,9 @@ sequenceDiagram
   `GET /api/health`（回环 + 启动令牌），界面已是面板页 `/studio/<id>`；ComfyUI 打印
   `To see the GUI go to …`、Infinite Canvas 打印 `打开地址：…`、MoeKoe 打印补丁自定义的就绪行，
   面板都按 stdout 确定端口，不猜。Grok 是纯 TUI 品牌，没有这一步（走 PTY）。
-- **Pi 原生界面的启动与守卫（不走本图）**：`/pi/<id>` 按品牌级开关选择新版 desktop（`PiHostProcess` 跑
-  jar 内嵌的 `pi-host.mjs`）或经典 legacy（`pi --mode rpc`）；首次 WS `/ws/pi-native/<id>` 或 legacy
-  请求时懒启动，30 分钟空闲回收。页面、`/api/pi-native/*` 与 `/ws/pi-native/*` 在开发者守卫 `proxy` 及以上
+- **Pi 原生界面的启动与守卫（不走本图）**：`/pi/<id>` 按品牌级开关选择默认 agegr（`PiAgegrProcess` 跑
+  jar 内嵌的 `pi-agegr-host.mjs`，监听 127.0.0.1 随机端口，经 `/api/pi-native/<id>/agegr/*` 反代）或经典
+  legacy（`pi --mode rpc`，走 `/api/pi-native/<id>/command` + SSE `/events`）；首次请求时懒启动，30 分钟空闲回收。页面、`/api/pi-native/*` 与 `/ws/pi-native/*` 在开发者守卫 `proxy` 及以上
   都要开发者提权；WS 握手不经过 servlet Filter，由 `WsUpgradeAuthGate` 检查 Cookie、E-Stop 与守卫。
 - **旧 pi-web 网页才是双进程（仅旧网页分支）**：wrapper 先起 `sessiond`，等 `/health` 再起 web；面板的健康探测必须走 **HTTP/1.1**，否则 Fastify 会对 JDK 默认的 `Upgrade: h2c` 回 400，实例会被误判为没起来。
 - **失败清理**：就绪失败不会只杀 wrapper，而是 `ProcessTree.terminate` 收掉整棵树；旧 pi-web 还会在下次启动前清理 `sessiond-owner.json` 指向的旧 daemon，避免 `SessiondStateOwnershipConflictError`。

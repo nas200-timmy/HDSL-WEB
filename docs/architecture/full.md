@@ -262,7 +262,7 @@ flowchart LR
 | `/api/doctor`、`/api/accounts/*`、`/api/vendors`、`/api/models/*` | 对应 Servlet | 自检、账户、供应商、模型目录 |
 | `/api/zcode/*` | `ZcodeApiServlet` | ZCode 实验性构建与运行 |
 | `/api/brands/*` | `BrandApiServlet` | 品牌安装、实例、日志、终端、反代入口（版本锁 `versionLocked`、Pi SDK 升级、内联设置） |
-| `/api/pi-native/*` | `PiNativeApiServlet` | 原生 Pi 工作台 REST：info/bootstrap、sessions、RPC command、启停/重启、默认模型、key/provider、工作区；配 `/ws/pi-native/{id}`（新版）与 `/api/pi-native/{id}/events`（经典） |
+| `/api/pi-native/*` | `PiNativeApiServlet` | 原生 Pi 工作台：info、默认 `agegr` 的流式反代子路径 `/agegr/api/*`（含 SSE/上传下载）、启停/重启、默认模型、key/provider、工作区；`legacy` 经典版用 bootstrap、`command` 与 SSE `/events`，另有兼容 `/ws/pi-native/{id}` |
 | `/api/rescue/*` | `RescueApiServlet` | 应急 Agent：policy/start/stop、overview/checkpoints 与恢复、workspaces、会话 CRUD/`archive` 归档/消息/审批/问答/计划/授权、附件与 SSE `stream`、Web Shell 终端票据 |
 | `/api/developer/*` | `DeveloperApiServlet` | 开发者提权、Agent 票据、E-Stop |
 | `/api/settings/*` | `TlsApiServlet`、registry / 日志保留 / 品牌源 | TLS、registry、品牌源、日志保留 |
@@ -283,11 +283,11 @@ flowchart LR
 |---|---|---|
 | `:3080` | 面板 | HTTP 入口（`https.enabled` 打开后变 HTTPS）；可被 nginx/Caddy 再包一层 |
 | `3081–4081` | dsh | `DshPorts` 的实例端口池 |
-| `20000–60999` | 品牌实例 | `BrandRuntime` 预分配的 loopback 端口 |
+| `20000–60999` | 品牌实例 | `BrandRuntime` 预分配的 loopback 端口（另有 agegr Host 使用系统分配的随机回环端口） |
 | `25565` / `25575` | MC | 对玩家开放的游戏端口 / RCON，每个实例可单独配置 |
 | `/i/{id}/` | 反代 | 只代理 dsh、品牌、ZCode；MC 不走这里 |
 | `/ws/terminal/{ticket}` | 终端 | 一次性 ticket 换取 PTY 连接 |
-| `/pi/{id}` + `/ws/pi-native/{id}` | 原生 Pi | 面板页路径与 Pi Host WebSocket；不监听实例 loopback 端口（经典 RPC 走 `/api/pi-native/{id}/command` + SSE `/events`） |
+| `/pi/{id}`（内部 `/api/pi-native/<id>/agegr/*`） | 原生 Pi | 面板页路径；agegr Host 只监听 127.0.0.1 随机回环端口（不经 `/i/`），legacy 走 `/api/pi-native/{id}/command` + SSE `/events` |
 | — | 转码 | 不监听端口：队列在面板 JVM 内，由它拉起 `ffmpeg` / `ffprobe` 子进程 |
 | — | 自举 / 源码构建 | 不监听端口：安装与编译都是 `TaskService` 里的任务，产物落 `/data/toolchains/` 与 `/data/transcode/tools/` |
 | — | 聊天 | 不监听端口：REST + 既有 `/ws`；SQLite 在 `<data>/chat/`，备份在 `/data/backup/` |

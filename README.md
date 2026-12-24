@@ -56,11 +56,11 @@ Grok Build
 |---|---|---|
 | DeepSeek Harness（`dsh`） | dsh 自己的网页 | `dsh tui [--resume]` |
 | Kimi Code | `kimi web` | 官方 TUI |
-| OpenCode | `opencode web` | 官方 TUI |
+| OpenCode | 1.x：`opencode web`；2.6+：`opencode serve`（官方包内置网页，无需源码编译界面） | 官方 TUI |
 | Claude Web（社区工作台） | 它自己的网页 | Claude Code CLI —— 社区引擎 / 官方二进制，**进之前自己选** |
 | Octop（自托管助手） | 它自己的网页 | 无（网页控制台） |
 | Hermes Agent（实验） | 它自己的网页 | 官方 TUI `hermes --tui`（与网页模式互斥） |
-| PI WEB（Pi） | 面板原生工作台 `/pi/<id>`（默认 pi-desktop 内核，可切经典版） | 官方 TUI `pi` |
+| PI WEB（Pi） | 面板原生工作台 `/pi/<id>`（默认 agegr Pi Web 内核，可切经典手搓版） | 官方 TUI `pi` |
 | Qwen Code（TUI 品牌） | 无（纯终端） | 官方 TUI `qwen` |
 | MiMo Code（TUI 品牌） | 无（纯终端） | 官方 TUI（原生二进制 / Node 启动器） |
 | MiniMax Code（TUI 品牌） | 无（纯终端） | 官方 TUI `mcode` |
@@ -114,7 +114,7 @@ Grok Build
 | 聊天 | 面板内的多助手聊天页：流式输出、停止、两种重新生成、跨服务模型选择（资源管理器式的来源→品牌→模型树：阿里云百炼是盘符，Qwen / DeepSeek / Kimi / GLM / 混元 / 豆包 / MiMo / StepFun 等是文件夹；来源可折叠、可隐藏并记住状态）、按轮思考/搜索时间线（普通协议与流式也走）、右侧附件预览栏（图片/音视频/PDF 原生渲染，文本分页，CSV 表格）、图片/PDF/Office 附件与长文本转附件、按助手隔离系统提示词；会话存 SQLite，可每日备份。可选联网搜索（博查 / DeepSeek / 智谱 / Tavily / Brave / Exa），输入区可按消息选搜索源，模型只会拿到只读的 `search_web` / `scrape_web`，不能触发面板操作。独立 `/chat/settings` 收成 5 组：个人资料 / 模型 / 联网搜索 / 数据与备份 / 安全与网络。内置可开关的「DeepSeek 官方」预设角色：固定 DeepSeek 官方协议，使用官方联网搜索、读链接、来源引用、按块思考/搜索时间线与自动标题，不读面板搜索 provider；默认助手兼容 DeepSeek 的 DSML 文本工具调用。支持会话分叉、单会话导出与 DeepSeek 导出包导入，Markdown 支持 KaTeX 公式。见 [docs/chat.md](docs/chat.md) |
 | 纯文本版 | 无 JavaScript 的 `/plain`：登录、会话列表、历史、发送、附件上传/下载、停止与重新生成、改标题/删会话、切模型与思考档位、提权；增强模式下会话与正文长轮询更新，Markdown 与公式由服务端渲染，发送后不用整页刷新。IE11 直接进这里（不再先落「浏览器太旧」提示页），w3m / lynx 保留纯表单路径，`/plain/old` 是确实跑不了时的说明页。会话页是头像列 + 气泡 + 卡片输入区，进入会话自动落底，向上翻阅时轮询不抢滚动。现代界面在入口检测 fetch / WebSocket / flex，缺任何一项就跳到提醒页，可一键进入纯文本版。见 [docs/plain-surface.md](docs/plain-surface.md) |
 | 创建实例 | 创建即安装；未安装的实例点「启动」会先装再启；进度与失败原因都在面板上。见 [docs/launcher-orchestration.md](docs/launcher-orchestration.md) |
-| 品牌实例 | 安装、版本共享与实验性边界见 [docs/brands.md](docs/brands.md)；已安装版本可在面板删除（使用中或 `current` 指向的版本受保护）；Pi 的原生界面（pi-desktop Agent Host / 经典 RPC，不再依赖 pi-web 网关）见 [docs/pi-native.md](docs/pi-native.md)；图文实例 ComfyUI（源码构建、可选包裁剪到 ~3 GB）见 [docs/image-instance.md](docs/image-instance.md)；第一方 HDSL Studio（面板页 `/studio/<id>`、版本化安装/升级、默认单实例）见 [docs/studio.md](docs/studio.md)；Grok Build（TUI，`~/.grok/config.toml` 注入模型）见 [docs/brands.md](docs/brands.md)；Octop 见 [docs/octop.md](docs/octop.md)；ZCode 见 [docs/zcode-experimental.md](docs/zcode-experimental.md)（版本目录、按实例的最低版本/凭据格式闸门、3.18.x credential-secret 与密钥轮换）。Qwen / MiMo / MiniMax / Grok 是纯终端品牌（无网页进程、端口与 `/i/` 挂载） |
+| 品牌实例 | 安装、版本共享与实验性边界见 [docs/brands.md](docs/brands.md)；已安装版本可在面板删除（使用中或 `current` 指向的版本受保护）；Pi 的原生界面（默认 agegr/pi-web 0.25.0 内核，可切手搓 RPC 经典版；不启动旧 pi-web 网关）见 [docs/pi-native.md](docs/pi-native.md)；图文实例 ComfyUI（源码构建、可选包裁剪到 ~3 GB）见 [docs/image-instance.md](docs/image-instance.md)；第一方 HDSL Studio（面板页 `/studio/<id>`、版本化安装/升级、默认单实例）见 [docs/studio.md](docs/studio.md)；Grok Build（TUI，`~/.grok/config.toml` 注入模型）见 [docs/brands.md](docs/brands.md)；Octop 见 [docs/octop.md](docs/octop.md)；ZCode 见 [docs/zcode-experimental.md](docs/zcode-experimental.md)（版本目录、按实例的最低版本/凭据格式闸门、3.18.x credential-secret 与密钥轮换）。Qwen / MiMo / MiniMax / Grok 是纯终端品牌（无网页进程、端口与 `/i/` 挂载） |
 | 界面插件 | 实例页的「插件」分**已安装 / 发现**两栏。已安装：**停用/启用**（只写 profile 的 `cordis.patch.yml`，文件不删，重启生效；没有加载行的插件开关置灰并写明原因）、**有新版**提示。发现：社区目录 1.5 万条，按下载量排序，分类与搜索，兼容性按实例的 dsh 版本判（目录里没有 `engines`，问的是 registry，只问当前页）；面板自带的第一方插件单独一行，离线可装。面板 jar 自带 `@hdsl/dsh-skin` 与 TUI 插件，皮肤跟随面板明暗模式、种子色与壁纸。见 [docs/plugin-management.md](docs/plugin-management.md) |
 | Minecraft | 默认关闭的第三方功能；开关在「设置 → 品牌实例」，需开发者密码并阅读 Mojang EULA 与服务条款。存档在 `/home/hdsl/mc`，容器部署必须挂出来。Java 运行时支持清华 TUNA / 华为云镜像下载，目录与 SHA-256 仍用官方值，下载前测速、校验不一致自动回官方。见 [docs/minecraft.md](docs/minecraft.md) |
 | 种子地图 | MC 实例页签或独立页面 `/mc/preview`：填版本 + 种子出群系/结构/史莱姆俯视图；Java 内核（cubiomes 移植，秒级大范围）与真服务端（逐格精确）两种引擎，1.12.2 到最新版；支持历史、缩放拖动、结构搜索/过滤/测距与 agent 文本报告。精度差异见 [docs/seedmap-deviations.md](docs/seedmap-deviations.md)。见 [docs/seed-preview.md](docs/seed-preview.md) / [docs/seedmap.md](docs/seedmap.md) |
@@ -179,10 +179,11 @@ Linux / macOS：
 
 ```bash
 (cd web && npm ci)
-(cd brands/pi-web && npm ci)   # Pi Agent Host 依赖；Gradle 会调它出 out/host 打进 jar
+(cd brands/pi-web && npm ci)   # Pi 旧版 Host 依赖（仍需打进 jar）
+(cd brands/pi-agegr && npm ci --ignore-scripts)   # Pi 默认 agegr Host 依赖
 ./gradlew shadowJar
 # → build/libs/hdsl-web-0.1.0-dev.jar
-# 正式版本号：./gradlew shadowJar -PreleaseVersion=0.7.21
+# 正式版本号：./gradlew shadowJar -PreleaseVersion=0.7.22
 ```
 
 Windows（PowerShell）：
@@ -190,11 +191,12 @@ Windows（PowerShell）：
 ```powershell
 Push-Location web; npm ci; Pop-Location
 Push-Location brands/pi-web; npm ci; Pop-Location
+Push-Location brands/pi-agegr; npm ci --ignore-scripts; Pop-Location
 .\gradlew.bat shadowJar
 # → build\libs\hdsl-web-0.1.0-dev.jar
 ```
 
-产物是自包含的 fat jar：SPA、Pi Agent Host、内嵌 Studio 与应急 Agent、第一方插件和默认配置都在里面，`java -jar` 直接跑，不依赖外置静态文件。若宿主没有 npm（例如离线容器构建阶段），需预先把 `brands/pi-web/out/host`（含 `manifest.json`）备好，否则 `checkPiWebHost` 会拒绝打包。
+产物是自包含的 fat jar：SPA、Pi Agent Host、内嵌 Studio 与应急 Agent、第一方插件和默认配置都在里面，`java -jar` 直接跑，不依赖外置静态文件。若宿主没有 npm（例如离线容器构建阶段），需预先把 `brands/pi-web/out/host` 与 `brands/pi-agegr/out/host`（都含 `manifest.json`）备好，否则 `checkPiWebHost` 或 `checkPiAgegrHost` 会拒绝打包。
 测试、前端开发服务器与容器构建见[构建与开发](#构建与开发)。
 
 ## 实例终端（Web Shell）
@@ -480,8 +482,8 @@ DNS/CA 凭据存 `auth/acme.json`（0600），不进 `server.yaml`。详见
 | `HDSL_WEB_SHELL_ENABLED` | `true` | 实例终端（Web Shell）总开关；等价于 `server.yaml` 的 `web_shell.enabled`。关掉后终端按钮隐藏、打开接口返回 403。设置页「开发者模式」也能改 |
 | `HDSL_ADMIN_PASSWORD` | 空 | 仅首次启动且数据目录里没有用户时，用它创建 `admin` 账号；已存在账号时忽略 |
 | `NPM_CONFIG_REGISTRY` | `https://registry.npmjs.org/` | 下载源的回退值；面板设置优先。面板里改完立即生效，改环境变量要重启容器 |
-| `JAVA_OPTS` | 空 | 追加到 `java` 命令行的 JVM 参数。没写 `-Xmx` 时镜像入口脚本按容器内存自动算堆（上限见 `HDSL_JAVA_HEAP_MAX`）并附加 G1 抗 Full GC 参数；写了 `-Xmx` 则完全以你写的为准 |
-| `HDSL_JAVA_HEAP_MAX` | `2g` | 容器内 JVM 堆上限封顶值，同时按比例按容器 cgroup 内存收缩。构建期也可用 `--build-arg HDSL_DEFAULT_JAVA_HEAP_MAX=…` 改镜像默认上限 |
+| `JAVA_OPTS` | 空 | 追加到 `java` 命令行的 JVM 参数。没写 `-Xmx`（或 `-XX:MaxRAMPercentage`）时镜像入口脚本按容器内存自动算堆（上限见 `HDSL_JAVA_HEAP_MAX`）并附加 G1 抗 Full GC 参数；写了 `-Xmx` 则完全以你写的为准 |
+| `HDSL_JAVA_HEAP_MAX` | `2g` | 容器内 JVM 堆上限封顶值，同时按比例按容器 cgroup 内存收缩（支持 `2g`/`512m` 后缀，无单位数字按 MB 算）。构建期也可用 `--build-arg HDSL_DEFAULT_JAVA_HEAP_MAX=…` 改镜像默认上限 |
 | `PNPM_STORE_DIR` | `/data/pnpm-store` | pnpm 共享仓库位置（入口脚本会写进 pnpm 配置）；一般不用改 |
 | `HDSL_WORKSPACE` | 空 | dsh 工作区路径。不设时用 `$HOME/workspace`（镜像内 `/home/hdsl/workspace`）；新建实例默认用它 |
 | `HDSL_PREVIEW_EXTREME_TIMEOUT_MINUTES` | `60` | 种子预览「极限」档子进程的超时（分钟，1..1440）。极限档 8192² 采样在独立 JVM 里渲染，调大它换时间；见 [docs/seed-preview.md](docs/seed-preview.md) |
@@ -622,7 +624,7 @@ docker compose up -d
 bash scripts/e2e-real.sh
 ```
 
-打包单个 jar 见上文[构建 jar 产物](#构建-jar-产物)；第一次构建前都要先装好 `web` 与 `brands/pi-web` 两处 `node_modules`（`npm ci`）。
+打包单个 jar 见上文[构建 jar 产物](#构建-jar-产物)；第一次构建前都要先装好 `web`、`brands/pi-web` 与 `brands/pi-agegr` 三处 `node_modules`（前两者 `npm ci`，后者 `npm ci --ignore-scripts`）。
 Docker 构建不需要本机依赖——`web` 与 `piweb` 两个 Node 阶段分别产出 SPA 和 Pi Host 后拷进无 npm 的 Gradle build 阶段。
 
 `scripts/e2e-real.sh` 会真的访问 npm registry、装一个 dsh 版本并启动，耗时几分钟，需要网络。

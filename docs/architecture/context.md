@@ -23,8 +23,8 @@ flowchart LR
 
   subgraph instances["被管理的实例与工作负载"]
     dsh["dsh web<br/>loopback"]
-    brands["Kimi · OpenCode · Claude Web · Octop<br/>Hermes · Pi TUI / 旧 pi-web 网页 · ComfyUI · Studio<br/>Infinite Canvas · MoeKoe · ZCode<br/>loopback（Pi 原生无 HTTP 端口）"]
-    pihost["Pi Agent Host（pi-desktop）<br/>或经典 pi --mode rpc<br/>Node 子进程（stdio JSON）"]
+    brands["Kimi · OpenCode · Claude Web · Octop<br/>Hermes · Pi TUI / 旧 pi-web 网页 · ComfyUI · Studio<br/>Infinite Canvas · MoeKoe · ZCode<br/>loopback（Pi 原生不经 /i/）"]
+    pihost["Pi agegr Host（127.0.0.1 随机端口）<br/>或经典 pi --mode rpc（stdio）<br/>Node 子进程（面板反代）"]
     rescuework["救援工具执行<br/>Bash / 文件 helper（agent uid）<br/>root 工具（root:system scope）"]
     zcode["ZCode 构建 / 运行<br/>loopback"]
     mc["Minecraft 服务端<br/>Java + RCON<br/>游戏端口对玩家开放"]
@@ -96,9 +96,9 @@ flowchart LR
 - **控制面**是面板本身：认证、实例生命周期、版本/插件/下载源、任务、审计、终端票据、转码队列。它运行在一个 JVM 里，对外只暴露 `:3080`——默认是明文 **HTTP**；`https.enabled` 打开后才是 HTTPS（证书由 `CertificateManager` 管理，自签也行）。
 - **数据面**分三类通道，不要混为一谈：
   - dsh / 网页品牌 / ZCode 只监听 loopback，浏览器经 `/i/{id}/` 反代或 `/ws/terminal/{ticket}` 终端访问它们；
-    **例外**：Pi 默认打开面板原生 `/pi/<id>`（pi-desktop Host 经 stdio JSON 通信、无监听端口，浏览器走
-    `/ws/pi-native/<id>`，不经 `/i/` 也不启动旧 pi-web gateway；经典 RPC 模式同理，仅手选旧版 pi-web
-    网页才走 `/i/<id>/`）；Studio 的界面也是面板内 `/studio/<id>` 页（内部 API 经面板转发带启动令牌）；
+    **例外**：Pi 默认打开面板原生 `/pi/<id>`（默认 `agegr` Host 监听 127.0.0.1 随机回环端口，浏览器只走
+    `/api/pi-native/<id>/agegr/*` 同源反代，不经 `/i/` 也不启动旧 pi-web gateway；切到 `legacy` 经典版则走
+    `pi --mode rpc` + `/api/pi-native/<id>/command` 与 SSE `/events`；仅手选旧版 pi-web 网页才走 `/i/<id>/`）；Studio 的界面也是面板内 `/studio/<id>` 页（内部 API 经面板转发带启动令牌）；
   - **应急 Agent（`:rescue`）是面板 JVM 内的子系统**，不是外部品牌实例：会话、归档集合
     （`sessions/archived-sessions.json`）与策略落 `<data>/rescue/`，Bash 与文件 helper（9 个文件工具）
     以 agent uid 运行（容器缺 util-linux `setpriv` 时 fail-closed 拒写），root 工具与托管运行时安装/卸载另需

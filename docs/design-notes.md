@@ -285,19 +285,20 @@ Windows 上常见一种情况：杀毒软件、企业网关或 GitHub 加速器�
 
 ## 10. 构建、兼容底线与发布
 
-- Dockerfile 是**四阶段**：`web`（npm 构建 SPA）与 `piweb`（npm 构建 `brands/pi-web` 的 Pi Agent Host）
+- Dockerfile 是**四阶段**：`web`（npm 构建 SPA）与 `piweb`（npm 构建 `brands/pi-web` 与 `brands/pi-agegr` 两个 Pi Agent Host）
   → `build`（Gradle 产 shadow jar）→ `runtime`
   （**JDK** + Node + pnpm + 一套构建工具链：go / rust / gcc / python / pkg-config / wget / busybox）。
   runtime 段的底座由 `HDSL_BASE` 决定（默认 Debian，可换 Fedora / openSUSE，包管理器按 `/etc/os-release`
   分派，见 `docs/deployment.md §4.1`）。
   runtime 阶段另外装这套工具链是有意的：容器也是人工排障、现编现修的地方，理由与逐项说明在 Dockerfile
-  的注释里。`build` 阶段故意不带 npm，SPA 由 `web` 阶段拷入、Pi Host `out/host` 由 `piweb` 阶段拷入
-  （`checkPiWebHost` 与 jar 内容断言双重把关），所以容器构建不需要本机的任何 `node_modules`。
+  的注释里。`build` 阶段故意不带 npm，SPA 由 `web` 阶段拷入、两个 Pi Host 的 `out/host` 由 `piweb` 阶段拷入
+  （`checkPiWebHost` / `checkPiAgegrHost` 与 jar 内容断言把关），所以容器构建不需要本机的任何 `node_modules`。
   同一镜像的 fat jar 还内嵌 `:rescue` 应急 Agent 子项目与树内 `studio/` 打出的 `studio.jar`。
-- 本地 `./gradlew build` / `shadowJar` 会检测 PATH 上的 npm 并执行 `web` 与 `brands/pi-web` 各自的
-  `npm run build`：第一次构建前需要分别在 `web/` 和 `brands/pi-web/` 执行 `npm ci`（只装前者会因缺
-  `brands/pi-web/out/host/manifest.json` 在 `checkPiWebHost` 失败）。若 build 环境无 npm，必须预置
-  `web/dist` 与 `brands/pi-web/out/host`（含 `manifest.json`）再交给 `stagePiWebRuntime` 收进 jar。
+- 本地 `./gradlew build` / `shadowJar` 会检测 PATH 上的 npm 并执行 `web`、`brands/pi-web` 与
+  `brands/pi-agegr` 各自的 `npm run build`：第一次构建前需在 `web/` 和 `brands/pi-web/` 执行 `npm ci`，
+  并在 `brands/pi-agegr/` 执行 `npm ci --ignore-scripts`（漏装任一处会因缺对应 `out/host/manifest.json`
+  在 `checkPiWebHost` 或 `checkPiAgegrHost` 失败）。若 build 环境无 npm，必须预置 `web/dist` 与两个
+  Pi Host 的 `out/host`（含 `manifest.json`）收进 jar。
 - jar 用 `--release 17` 编译，最低运行时 JDK 17；镜像仍内置 OpenJDK 21。
 - SPA 的兼容底线是 Firefox 115 ESR / Chrome 109 / Safari 15.6。CI 的 Compatibility gate
   用 `es-check es2020` 钉 JS 语法、用 `compat-check.mjs` 拦 CSS 黑名单；底线与规则见

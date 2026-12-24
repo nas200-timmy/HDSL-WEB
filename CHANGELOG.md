@@ -2,6 +2,50 @@
 
 版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)；每条记录「改了什么」与「为什么」。
 
+## v0.7.22 — 2026-12-25 · Pi agegr 新工作台、OpenCode 2.6+ 内置网页直反代与容器内存自适应
+
+本版本经由 `web-shell` 以 `--no-ff` 合并进 `main` 并补充发版审查修复。对升级用户最需要注意的两点行为变化：① Pi 原生页默认前端由 pi-desktop 换成 agegr/pi-web 0.25.0（可在设置里切回经典手搓页），② OpenCode **2.0–2.5 不再支持**（已安装实例也会拒绝启动并提示迁移），2.6+ 直接用官方包内置网页，无需源码编译界面。
+
+### Pi 默认前端改为 agegr/pi-web 0.25.0（MIT，可切经典手搓版）
+
+- **收编新前端与纯 Node Host**：新增 `brands/pi-agegr/`（上游 agegr/pi-web `0.25.0`，`LICENSE.agegr` 与 `UPSTREAM.md` 齐备），去 Next.js、去自带密码登录与 `PI_WEB_PASSWORD`/`web-auth`/`node-pty` 网页终端路由；用轻量 `next/server` shim 在纯 Node HTTP server（仅监听 `127.0.0.1` 随机回环端口）上跑上游 71 个 API route handler，esbuild 打成单文件 `pi-agegr-host.mjs` 与 `manifest.json`（钉住 `piVersion: "1.11.0"`）打进 jar 的 `/pi-web/agegr-host/`。浏览器组件与样式收编在 `web/src/pi/agegr/`，Vite 插件映射 `@/`、`next/navigation`/`dynamic`/`image` shim 与 `/pi-agegr` 图标前缀；`mount.tsx` 包装运行时 `fetch`/`EventSource`/资源 URL 指向 `/api/pi-native/<id>/agegr` 并处理 401 跳面板登录；作为懒加载 chunk 不进首屏静态预算（实测首屏 **4450 KB / 4600 KB**）。
+- **Java 反代与生命周期**：`PiAgegrProcess` 以 agent uid 启动子进程（stderr 写入实例 `<home>/../logs/agegr-host.log`）；`PiHostRuntime.materializeAgegr` 把 Host 解到共享缓存与实例 `.hdsl-pi/agegr-host/` 并链接 `@earendil-works/*`——实例 SDK 版本与钉住 `piVersion` **完全一致**时直接复用实例 SDK，不一致时自动用 pnpm 把钉住的三个 SDK 包（`pi-coding-agent`、`pi-ai`、`pi-mcp`）安装到共享缓存 `<data>/brands/pi-web/host-sdk/<piVersion>/` 再链接（首次且无缓存时需联网拉一次）；SDK 路径解析按 Host 模块自身 `import.meta.url` / `getPackageDir()`，不再依赖 `process.cwd()`，修默认工作目录为实例 home 时 MCP 整体被关、内置 `llama.cpp` provider 加载失败的问题。`PiNativeManager.proxyAgegr` 提供流式反代（支持 SSE、文件上传与流式下载，超时 10 分钟，剥离上游 CSP / X-Frame-Options / Set-Cookie 与 hop-by-hop 头，剥离 `Cookie`/`Authorization` 不带给子进程，`Host` 指向回环端口并已由 `HostHeaderSupport` 在启动首行放行），纳入 **30 分钟空闲回收**、E-Stop（`requireNotEmergency` 每次请求实时检查）与 `stop`/`stopAll`/`close` 清理。`ApiGuardFilter` 将 agegr 代理子路径加入流式 body 白名单，大文件上传不受全局 1 MiB JSON 上限拦截。
+- **门禁与路由修复**：`/api/pi-native/<id>/agegr/*` 位于 `/api/pi-native/*` 之下，自动继承面板会话 Cookie、`AgentScopes.forbidden`（外部 agent Bearer 票据整体 403）与开发者守卫 `proxy` 及以上档位提权检查；修 `/agent/new` 被 `[id]` 动态路由抢占导致报 `Session not found` 无法新建会话，修 agegr catch-all 路由的 `nextUrl` 解析；进程 `cwd` 固定为实例隔离 `home`（`HDSL_PI_DEFAULT_CWD` / `HDSL_PI_HOME_DIR`），无账户绑定时恢复原有 `PiAccountConfig` 配置。
+- **档位收敛与迁移**：`piFrontend` 只保留 `agegr`（默认）与 `legacy`（`web/src/pi/legacy/` 手搓页面 + `pi --mode rpc`，走 `/command` + SSE `/events`），移除设置下拉与入口里的 `pi-desktop`（`desktop/`）；`BrandPolicy` 与 `BrandSettingsApiServlet` 只接受 `agegr`/`legacy`，旧策略文件里的 `desktop` 读取时自动归一为 `agegr`。两套共用 `<实例 home>/.pi/agent` 下的 `models.json`、`auth.json`、`settings.json` 与会话 JSONL，切换零迁移。设置页「聊天前端」选项文案为「新版（agegr Pi Web 内核，推荐）」与「经典逃生通道（手搓 Pi 网页前端）」。（旧 pi-desktop Host `brands/pi-web/` 仍打进 jar 供兼容内部接口，但页面不再挂载。）
+- **兼容底线与测试**：agegr CSS 移除全部 `:has()`、React 18 下 `inert` 改为字符串序列化、`color-mix()`/`oklab()` 经 PostCSS 包进 `@supports` 并给变量兜底，纳入全量 `es-check es2020`（本次实测 374 个产物 JS 全过）与 `compat-check.mjs` 黑名单，满足 Chrome/Edge ≥109、Firefox ≥115 ESR、Safari ≥15.6。新增 `PiAgegrProxyE2ETest`（真实 Jetty → Node 子进程端到端反代测试）与 SDK 路径解析、策略归一测试。
+- **构建链同步**：Gradle 新增 `buildPiAgegrHost`/`checkPiAgegrHost`/`stagePiAgegrRuntime` 并挂进 `processResources`；`Dockerfile` `piweb` 阶段构建两个 Pi Host 并把 `out/host` 拷入 jar；CI `build.yml`（`npm ci --ignore-scripts` + `typecheck` + `build`，本次审查补上 `typecheck`）与 `package.yml`、本地 `package.sh`/`package.cmd` 均安装构建 `brands/pi-agegr`。干净环境手动跑 `./gradlew shadowJar` 前需先装齐 `web/`、`brands/pi-web/` 与 `brands/pi-agegr/` 三处依赖。
+
+### OpenCode 只保留 2.6+ 内置网页直反代与 1.x，退役 2.0–2.5 源码构建
+
+- **2.6+ 直接用官方包内置网页**：上游从 `2.6.0` 起移除 `packages/app` Vite SPA，改由 `@opencode/cli` 内置 Rune Web 并由 `opencode serve` 伺服。此前面板把所有 `>=2.4.0` 都送去下载约 123 MB 源码包编译 `packages/app`，2.6.x 直接报 `no packages/app` 且删掉现场日志。现 `OpenCodeSource` 收敛为纯版本与工具类（约 400 行减至 80 行）：`packageName` 对 2.x 映射 `@opencode/cli`、1.x 映射 `opencode-ai`；2.6+ 启动参数为 `serve --port <预分配> --hostname 127.0.0.1 --print-logs`（就绪行匹配 `server listening on http://127.0.0.1:<port>`），通过 `OPENCODE_SERVER_PASSWORD` 传入按实例 id 派生的密码，HTTP 与 WebSocket 反代统一注入 Basic `Authorization`（`Origin` 指向 loopback），`brandClient=false` 因此不再做旧 Vite bundle 改写或注入 router shim（2.6+ 自带相对资源与挂载前缀解析）。2.x 账户注入统一 v2 `providers` schema 的 `OPENCODE_CONFIG_CONTENT`。
+- **2.0–2.5 明确停用**：删除 `2.4–2.5` 专用源码下载/Bun 构建/`dist` 保存分支与代理 `serveSourceUi`/`BASE_TOKEN` 替换小灶；安装入口抛错拒绝，启动入口返回 `409 unsupported_version`（含已装在磁盘上的 2.0–2.5 实例，提示安装 2.6.0+）。版本目录在 `BrandCatalog.trimOpencodeVersions` 缓存写入与展示双重裁剪，只保留全部 `>=2.6.0` 正式版和最新 30 个非 2.x 版本（实际即最新 30 个 1.x）；前端选择器只分 `2.6+` 与 `1.x` 两组（`opencodeVersions.test.ts` 同步更新）。
+- **Bun 解绑**：`BunRuntimeManager` 与设置页安装/卸载卡片完整保留，文案改为通用的「Bun 运行时（托管工具链）」，不再是 OpenCode 源码构建专用。
+
+### 品牌安装：Claude Web 直链依赖预取与跨平台误拦截修复
+
+- **Claude Web 安装修复**：上游 `claude-web` 的 `package.json`/`package-lock.json` 把 `claude-web-engine` 等依赖写死为 GitHub Releases 的 `.tgz` 直链，绕过 npmmirror（实测直连约 44 KB/s 且易断流），`npm ci` 常卡死重试。新增 `GitHubTarballPrefetch`：扫描 lockfile 中 GitHub Releases `.tgz` 依赖并取 `sha512` `integrity`，按自定义/环境代理 → `gh-proxy.com` → 原始 GitHub 顺序带超时下载、严格校验 sha512 并缓存到品牌 cache 目录；`npm ci` 前把已验证 tarball URL 改写为本地 `file:` URI，结束后在 `finally`（含失败与中断）恢复原 `package.json`/`package-lock.json`。无 `sha512` 或所有源失败时回退原生 `npm ci`；npm 拉取超时收紧到 180 秒；exit **137/143**（取消信号）立即抛出不再进入 3 次重试循环。
+- **移除错位的 Octop 平台拦截**：`BrandInstaller.install()` 顶部混入一段未判断 `brand == OCTOP` 的 Linux/macOS 限制，导致 FreeBSD/OpenBSD/Windows 上内嵌纯 Java 的 Studio 以及 Kimi、Qwen、Pi 等纯 npm 品牌全被误拒，并统一报 Octop 源码构建不支持的误导文案。已删除该错位检查（Octop 源码构建仍由自身 `installOctopSource` 平台检查拦截），其他品牌统一按 `brand.notInstallableReason(os)` 判定，并补 Studio 在 FreeBSD/OpenBSD/Windows 解包安装与纯 JS 品牌声明的回归测试。
+
+### Rescue：权限与身份判定对齐、模型兼容容错与长列表滚动修复
+
+- **裸机 root 文件权限与 Bash 一致**：`AgentAccess` 原先不看是否在容器就把文件工具模拟成 `HDSL_AGENT_UID`（默认 1000），裸机（FreeBSD / 非容器 Linux）root 下 Bash 子进程以 root 运行能写，进程内文件工具却按 uid 1000 报「无权写」。现只有 `inContainer` 为真且 JVM 为 root 时才模拟目标 agent uid，裸机 root 按真实 uid 0（root 判位直接放行 owner 检查），非 root 仍按真实 `euid` 与附加组判定（新增 `simulatedUidFor` 纯函数单测）。
+- **凭据标记按路径段匹配**：`PermissionGate.secretMarker` 由整串 `contains` 改为路径段/文件名匹配，与 Bash 结构化检查口径一致：源码包路径（如 `.../web/auth/Foo.java`）和 `docs/shadow` 这类普通文件不再被子串误伤，真实凭据目录（浅层或含凭据标记文件的 `auth`/`certs`/`.ssh`）与保护文件名继续硬阻断。
+- **轮询判重放宽**：`TaskOutput`/`TaskList`/`panel_logs`/`panel_status` 等轮询类查询的判重预算从 3 次放宽到 **20** 次，模型等待后台任务连续查进度不会在第三次调用时被当成死循环拒绝。
+- **OpenAI 兼容容错**：`OpenAiClient` 去掉无条件 `tool_choice: "auto"`；支持 `reasoning_content` 回传（限 DeepSeek / StepFun 等需要思考回传的模型）；`stream_options` 被 400 拒绝时自动去掉该参数重试一次；解析 `finish_reason`，流式响应漏发 `tool_calls` 时自动补发一次非流式请求取回工具调用（修 StepFun 等网关只在非流式返回工具调用导致任务卡住的问题）。
+- **回复模型归属（去前缀化落地）**：`Message` 新增可空 `model` 字段，记录实际调用它的模型 id，写入会话 JSONL 并在快照/`bootstrap` 返回前端，取消草稿与历史清洗同样保留；工作台助手气泡标题显示模型徽标（含 `model_step_started` 实时事件驱动），运行时上下文只简短给出「当前执行模型」。曾短暂在发给模型的跨模型历史 assistant 正文前加 `[本条历史回复由模型 X 生成…]` 前缀，实测导致模型模仿该前缀污染每条回复，已彻底移除注入，并在 `Message.assistant` 统一工厂（load/commit）清洗已回显的旧前缀，历史被污染的会话加载后自动恢复干净（`ModelAttributionTest` 覆盖）。
+- **附件上传 413 修复**：`ApiGuardFilter` 将 `/api/rescue/attachments` 加入全局 1 MiB JSON 请求体上限白名单，按附件自身限制放行并补过滤器测试。
+- **长列表滚动跳顶修复**：移除手写 `winRange` 估算窗口化（首帧 `topPad=0` 只挂尾部 25 条导致占位缺失、`scrollHeight` 塌缩，浏览器把 `scrollTop` 钳到顶部，滚轮触发重算后跳到最上方压缩上下文气泡）；改为 CSS 原生 `content-visibility: auto` + `contain-intrinsic-size: auto 360px` 与 `flex: none`，跳过屏外渲染并记忆真实高度。
+
+### 容器 JVM 堆内存自适应与 `docker-install.sh` 参数
+
+- **镜像默认堆上限升到 2g 且按机器内存收缩**：`Dockerfile` 入口脚本新增按 cgroup v2/v1 内存限制（无限制时读 `/proc/meminfo`）计算堆大小：≤4 GiB 预算给一半、>4 GiB 给 40%，封顶 `HDSL_JAVA_HEAP_MAX`（默认 `2g`，可用构建参数 `--build-arg HDSL_DEFAULT_JAVA_HEAP_MAX=…` 改默认，支持 `g`/`m`/`k`/`b` 后缀，无单位数字按 MB 算），下限 768 MB（cap 更小时取 cap）。用户未显式给 `-Xmx`/`-XX:MaxRAMPercentage` 时自动补 `-Xmx`，并在未给 `-Xms` 时补 `-Xms`（上限一半、至少 256 MB，且**不超过最终 `heap_mb`**，防小堆下 `-Xms > -Xmx` 起不来）；用户一旦给了 `-Xmx` 则完全以用户值为准，不再自动追加 `-Xms`。默认附加 G1 GC、`MaxGCPauseMillis=150`、`ParallelRefProcEnabled` 与 `ExplicitGCInvokesConcurrent`（用户自配 GC 时不覆盖其 GC 类型）。
+- **compose 与安装脚本**：`docker-compose.yml` 去掉硬编码 `JAVA_OPTS=-Xmx1g`，改传 `HDSL_JAVA_HEAP_MAX: 2g`；`docker-install.sh` 默认不再把 `JAVA_OPTS=-Xmx1g` 写进 `.docker-install.env`（那会盖掉镜像自适应逻辑），改为注入 `HDSL_JAVA_HEAP_MAX`（默认 2g）。新增 `--heap-max <大小>`（交互向导可询问，`--yes` 默认 2g 不打断）、`--memory <大小>`（透传 `docker run --memory` 容器内存硬上限，默认 0 不限）与 `--java-opts <参数>`，持久化到 `.docker-install.state` 并校验大小格式；老用户 `.docker-install.env` 残留的 `JAVA_OPTS=-Xmx1g` 在 `--recreate` 时自动重写清除（`bash -n` 通过）。
+
+### 发版前审查补充与客户端核对
+
+- **文件/搜索工具 `secretMarker` 的 `passwd` 一致性收口**：v0.7.22 初版 `secretMarker` 把 `passwd` 留在普通文件名集合里而未纳入 `systemName` 特例，导致任意目录下叫 `passwd` 的文件被一刀切拦截，与自身注释（`src/.../passwd` 可读）及 Bash 规则不一致；将其归入 `systemName`（仅 `/etc`、凭据目录内或裸相对文件名阻断），补测试覆盖。
+- **Go 终端客户端（hdsl-tui）**：核对确认**无需适配**——品牌 id `pi-web` 不变、`nativeUrl` 仍为 `/pi/<id>`、13 类 agent scope 未变、品牌实例与终端 JSON 契约无破坏性改动；`go test ./...` 与 `go vet ./...` 通过。
+
 ## v0.7.21 — 2026-12-23 · Rescue 统一归档、运行时与转码工具、权限门禁结构化与工作台体验
 
 本版本全部来自 `web-shell` 分支，先在本地完成预发布审查与全量验证；相对 v0.7.20 不改动外部 API 契约，Go 客户端 `hdsl-tui` 无新增适配项。

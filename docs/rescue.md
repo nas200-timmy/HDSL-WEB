@@ -80,14 +80,21 @@ Node/Python/git、网络受限到连不上外网时，只要面板 JVM 还活着
 - **账户**：直接复用面板账户库（打开就能选模型，不用重填 key），并标注计费类型；面板账户为空
   或损坏时降级到 `HDSL_RESCUE_*` / `OPENAI_*` / `ANTHROPIC_*` 环境变量，或内网免密端点。
 - **引擎**：自适应模型输出（OpenAI 兼容与 Anthropic 两种协议、思考流、流式工具预备事件、
-  DSML 文本工具调用识别与流式拦截、空/错配 tool_call id 的历史修复）；不设硬轮次上限，改为
-  同一调用重复超过两次拒绝；**循环防护**在精确判重之外再加两层语义防护：`Read` 按
+  DSML 文本工具调用识别与流式拦截、空/错配 tool_call id 的历史修复）；不设硬轮次上限，普通调用
+  改为同一调用重复超过两次拒绝（**轮询类只读查询**如 `TaskOutput`/`TaskList`/`panel_logs`/`panel_status`
+  等判重预算放宽到 **20** 次，模型等后台任务时连续查进度不会在第三次被误拒）；**循环防护**在精确判重之外再加两层语义防护：`Read` 按
   「文件 + 已读行区间」判重——文件指纹未变时同一区间重复覆盖读到第 4 次以 `duplicate_read`
   拒绝（换 offset 翻页重读也逃不掉；文件被改过后重新计数，编辑后复查不受影响），`Bash`
   判重前剥掉 `echo`/`printf` 提示文案再比核心命令（只换 echo 措辞的同一查询照样算重复）；
   连续 15 次调用没有任何成功修改（含被拒的重复调用）时，在下一步边界注入一条
   `<system-reminder>` 提醒模型直接实施或说明卡点，每满 15 次提醒一次，成功修改即清零——
-  只提醒不截断，长调研任务不会被硬切；**模型可主动压缩**：`CompactContext` 工具让模型按用户要求或自行
+  只提醒不截断，长调研任务不会被硬切；**OpenAI 兼容端点容错**：不无条件发 `tool_choice: "auto"`，
+  DeepSeek / StepFun 等需要思考回传的模型回传 `reasoning_content`；`stream_options` 被端点以 400 拒绝时
+  自动去掉该参数重试一次；流式回复漏发 `tool_calls` 时自动补一次非流式请求取回工具调用（修部分网关
+  只走非流式才带工具调用导致 Agent 卡在纯文本回复的问题）。**回复模型归属**：每条 assistant 消息在
+  JSONL 与前端快照里记录实际生成它的模型 id（回合中途切模型不改归属），工作台助手气泡标题显示模型徽标；
+  不再给发给模型的跨模型历史正文注入归属前缀（避免模型模仿污染正文），加载/提交消息时还会自动清洗掉
+  历史会话里已被模型回显污染的旧归属前缀，运行时上下文只简短给出「当前执行模型」；**模型可主动压缩**：`CompactContext` 工具让模型按用户要求或自行
   判断请求压缩，并分两部分交代：`handover` 是模型自己写的交接文字（进行到哪、已定决策与原因、
   别重试的死路、精确路径/命令/取值、已验证 vs 假设、下一步动作），**原样保留**在摘要之后；
   `keep` 是要求摘要额外保留的要点（要求/约束/决定）。两者至少给一个，只写 `handover` 也接受。
@@ -185,6 +192,7 @@ Node/Python/git、网络受限到连不上外网时，只要面板 JVM 还活着
 ## 工具集
 
 **通用（自包含，绝望环境也能用）**：`Read` / `Write` / `Edit` / `Glob` / `Grep`（纯 Java，不依赖 rg/grep）/ `Bash`（POSIX 上 bash→sh→busybox，Windows 上 pwsh→powershell→cmd 自动探测；最小环境但透传 CA 证书与工具链缓存变量；前台/后台任务、超时/取消立即杀进程树；结果返回结构化命令/退出码/输出/cwd/shell。**后台超时**：前台默认 120s/上限 600s；后台任务默认不设超时（长构建/测试套件可跑数小时），显式传 `timeoutSeconds` 上限 86400，完成时自动注入通知。**脚本模式**：`script` 参数与 `command` 互斥，整段脚本落系统临时目录 `/tmp/hdsl-script-*.sh`（不落工作区）后由探测到的 shell 以 `<shell> <file>` 原样执行——引号/$/括号/heredoc 不再过 `shell -c` 转义层，从根上消灭引号地狱；前台执行完 finally 删临时文件，后台模式任务命令自带 `; rm -f` 尾随自清理（无论成功失败都删）；busybox-only 环境走 `busybox sh <file>` 同样可用。**仅 POSIX 主机可用**：Windows 的 cmd 无法运行 .sh 文件、pwsh `-Command` 会把路径重新解析，故明确拒绝并提示改用 `command`（BashPreview 预检 script 时在 Windows 同样返回不可用说明，与执行侧对齐）。权限判定/审计与 command 模式同一套（`bashCommandOf` 统一取值））/ `BashPreview`（命令预检，只读：对 `command` 或 `script` 文本跑 `ShellDanger` 危险分析与权限门 `preview()`——硬阻断原因（密钥路径/运行中 jar/破坏性片段/信号面板进程）、需要的开发者 scope、当前模式下要不要弹审批，全部不执行命令、零副作用；不确定的命令先预检再发，拒绝成本从一回合降到一次只读调用）；
+**凭据标记与裸机 root 权限对齐**：文件工具与搜索工具共用的 `PermissionGate.secretMarker` 改为按**路径段与文件名**匹配（不再整串子串包含）：源码目录里恰好叫 `auth` 的 Java 包路径（如 `.../web/auth/Foo.java`）不再误伤，真实凭据库目录（浅层目录或磁盘上含凭据标记文件）与保护文件名继续硬阻断。文件工具的权限位模拟 `AgentAccess` 现在只在**容器内 root** 才按目标 `HDSL_AGENT_UID` 模拟；**裸机（非容器）root** 直接按真实 root 权限放行（与 Bash 子进程同样以 root 运行的身份一致，修裸机 root 下 Bash 能写而文件工具报「uid 1000 无权写」的问题），非 root 进程一律按真实 `euid` 与附加组判位。
 **文件写入边界**：`Read` 成功读取会记录文件指纹（mtime + 大小 + SHA-256）；对已存在文件的 `Write`（覆盖/追加）和 `Edit` 必须先在本会话 `Read` 过，且执行时指纹仍一致，否则以 `stale_file` 拒绝并提示重新 `Read`（新建文件无需预先读取）；`Write`/`Edit` 成功后刷新指纹，因此连续编辑无需重复读取；外部修改、检查点回滚、Bash 改文件等造成的磁盘变化都会被拦截；`Edit` 还拒绝 `old_string == new_string`。`old_string` 匹配不到时会附上近似提示（最可能是把 `Read` 的行号前缀一起粘进去了；否则给出首个匹配行的行号与附近原文）。
 内置纯 Java 补充工具（不依赖 python/jq/tar/lsof 等外部命令；在 uid 降权生效时，`Patch`/`JsonEdit`/`Archive`/`CopyDir` 与 `Read`/`Write`/`Edit`/`Glob`/`Grep` 一样交给 `AgentToolRunner` helper JVM 以 agent uid 执行——`Archive`/`CopyDir` 超时上限 **600 秒**，其余文件工具 120 秒；无法降权时在面板进程内执行。优先顺序见各工具 description 的 PREFERENCE ORDER）：
 - `JsonEdit`（`path`/`action=get|set|remove`/`key` 点号路径如 `server.port` 或 `items[0].name`/`value`/`valueRaw`）：改单个 JSON 字段不用写 python/jq 一行命令；同样要求先 Read 并自动备份、原子写。
@@ -288,7 +296,7 @@ Node/Python/git、网络受限到连不上外网时，只要面板 JVM 还活着
     `grep mkfs README.md`、搜索 `passwd` 字样都不再误伤；`grep` 族解析会排除搜索词（兼容 `-e`/
     `--regexp`/`--regexp=`/`-epat` 短选项簇），只对真实路径目标查凭据，`grep --regexp=x auth/users.json`
     不会漏检；`grep` 等只读命令之外的写操作标志与重定向都会纳入「是否写文件」判定；
-  - 开发者守卫 `proxy` 及以上档位会同时锁住 `/rescue` 页面与**整个 `/api/rescue/*`**（含读与 SSE）；
+  - 开发者守卫 `proxy` 及以上档位会同时锁住 `/rescue` 页面与**整个 `/api/rescue/*`**（含读与 SSE）；附件上传接口在面板全局 1 MiB JSON 体上限过滤器（`ApiGuardFilter`）中走显式白名单（按附件自身限制放行），不再因附件稍大就被网关层以 413 `payload too large` 拒掉；
     外部 agent Bearer 票据被 `AgentScopes.forbidden` 整体拒绝访问 `/api/rescue/*`（拿满 scope 也不行）。
   - **工作区与符号链接**：文件工具的 `ctx.resolve` 对尚不存在的目标也会解析最近已存在祖先的
     `toRealPath()` 并跟踪悬挂软链接，父目录软链接指向工作区外时连新建文件也会拒绝；面板预览接口

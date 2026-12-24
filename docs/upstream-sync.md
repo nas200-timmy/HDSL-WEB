@@ -133,6 +133,7 @@ grep -rn "DshPluginRequirements\|DshPluginBundle\|DshModpacks" \
 # 4) 全量（照 CI：含 Pi Agent Host、入口兼容闸门与全部 web 单测）
 (cd web && npm ci --no-audit --no-fund && npm run typecheck && npm run build && npm run compat && npm test) \
   && (cd brands/pi-web && npm ci --no-audit --no-fund && npm run typecheck && npm run build) \
+  && (cd brands/pi-agegr && npm ci --ignore-scripts --no-audit --no-fund && npm run typecheck && npm run build) \
   && ./gradlew --no-daemon build
 ```## 2026-10-25 扫描（v0.5.81）：没有要搬的
 

@@ -338,7 +338,7 @@ HTTPS——明文下 `POST /api/developer/password` 与 `/api/developer/elevate`
 [security.md §2.10](security.md#210-证书acme-凭据与-sni)。启用 HTTPS 后例外自动失效。
 若不需要这个便利，也可以恢复无条件提权（移除该豁免）。
 
-可执行验收（用临时面板；`<jar>` 换成 `build/libs/hdsl-web-0.7.21.jar`）：
+可执行验收（用临时面板；`<jar>` 换成 `build/libs/hdsl-web-0.7.22.jar`）：
 
 ```bash
 # 明文 + 已设开发者密码 + developer_guard=all：
@@ -626,7 +626,7 @@ docker.io/library/node:22-bookworm-slim: … dial tcp 208.77.47.172:443: connect
 ./docker-install.sh                          # 菜单：国内（推荐/备选）/ 官方
 ./docker-install.sh --no-mirror              # 官方源：npmjs / nodejs.org / Docker Hub
 ./docker-install.sh --base-registry docker.1ms.run   # 只换底座仓库，npm/Node 照旧
-./docker-install.sh --pull 0.7.21            # 不构建，直接拉已发布的镜像
+./docker-install.sh --pull 0.7.22            # 不构建，直接拉已发布的镜像
 
 # 手工构建时对应三个 ARG
 docker build --build-arg HDSL_WEB_BASE=<仓库>/library/node:22-bookworm-slim \
@@ -1338,21 +1338,22 @@ systemd 单元也写了 `Environment=HDSL_DATA=...`，第 1 条永远优先。
 
 ### 13.1.1 怎么构建，以及验过什么
 
-先备好前端与 Pi Agent Host 依赖（Gradle 的 `processResources` 会把两者一起打进 jar，缺
-`brands/pi-web/out/host/manifest.json` 会被 `checkPiWebHost` 拒绝）：
+先备好前端与两套 Pi Agent Host 依赖（Gradle 的 `processResources` 会把它们一起打进 jar，缺
+`brands/pi-web/out/host/manifest.json` 或 `brands/pi-agegr/out/host/manifest.json` 会被对应检查任务拒绝）：
 
 ```powershell
 Push-Location web; npm ci; Pop-Location
 Push-Location brands/pi-web; npm ci; Pop-Location
+Push-Location brands/pi-agegr; npm ci --ignore-scripts; Pop-Location
 
-.\gradlew.bat jpackageImage -PreleaseVersion=0.7.21    # build/jpackage/out/HDSL/
-.\gradlew.bat jpackageInstaller -PreleaseVersion=0.7.21 # build/jpackage/installer/HDSL-0.7.21.exe
+.\gradlew.bat jpackageImage -PreleaseVersion=0.7.22    # build/jpackage/out/HDSL/
+.\gradlew.bat jpackageInstaller -PreleaseVersion=0.7.22 # build/jpackage/installer/HDSL-0.7.22.exe
 ```
 
 CI 再把 `HDSL/` 内嵌进 Go 启动器，产出单文件 `HDSL-web-<版本>-windows-<arch>.exe`。一键脚本
-`package.sh` / `package.cmd` 会自动安装 `web` 和 `brands/pi-web` 两处依赖后再调 Gradle。
-Linux/macOS 本地跑 `./gradlew shadowJar` 同样要先在 `web` 与 `brands/pi-web` 各执行一次 `npm ci`
-（或先在 `brands/pi-web` 执行 `npm ci && npm run build` 留下 `out/host`）。
+`package.sh` / `package.cmd` 会自动安装 `web`、`brands/pi-web` 和 `brands/pi-agegr` 三处依赖后再调 Gradle。
+Linux/macOS 本地跑 `./gradlew shadowJar` 同样要先在 `web` 与 `brands/pi-web` 执行 `npm ci`，并在
+`brands/pi-agegr` 执行 `npm ci --ignore-scripts`（或先在两个 Pi 目录各跑一次 `npm run build` 留下 `out/host`）。
 
 不带 `-PreleaseVersion` 时版本是开发版 `0.1.0`（jpackage 只收数字）；CI 从 tag 自动传。
 
