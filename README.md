@@ -479,7 +479,8 @@ DNS/CA 凭据存 `auth/acme.json`（0600），不进 `server.yaml`。详见
 | `HDSL_WEB_SHELL_ENABLED` | `true` | 实例终端（Web Shell）总开关；等价于 `server.yaml` 的 `web_shell.enabled`。关掉后终端按钮隐藏、打开接口返回 403。设置页「开发者模式」也能改 |
 | `HDSL_ADMIN_PASSWORD` | 空 | 仅首次启动且数据目录里没有用户时，用它创建 `admin` 账号；已存在账号时忽略 |
 | `NPM_CONFIG_REGISTRY` | `https://registry.npmjs.org/` | 下载源的回退值；面板设置优先。面板里改完立即生效，改环境变量要重启容器 |
-| `JAVA_OPTS` | 空 | 追加到 `java` 命令行的 JVM 参数，例如 `-Xmx2g` |
+| `JAVA_OPTS` | 空 | 追加到 `java` 命令行的 JVM 参数。没写 `-Xmx` 时镜像入口脚本按容器内存自动算堆（上限见 `HDSL_JAVA_HEAP_MAX`）并附加 G1 抗 Full GC 参数；写了 `-Xmx` 则完全以你写的为准 |
+| `HDSL_JAVA_HEAP_MAX` | `2g` | 容器内 JVM 堆上限封顶值，同时按比例按容器 cgroup 内存收缩。构建期也可用 `--build-arg HDSL_DEFAULT_JAVA_HEAP_MAX=…` 改镜像默认上限 |
 | `PNPM_STORE_DIR` | `/data/pnpm-store` | pnpm 共享仓库位置（入口脚本会写进 pnpm 配置）；一般不用改 |
 | `HDSL_WORKSPACE` | 空 | dsh 工作区路径。不设时用 `$HOME/workspace`（镜像内 `/home/hdsl/workspace`）；新建实例默认用它 |
 | `HDSL_PREVIEW_EXTREME_TIMEOUT_MINUTES` | `60` | 种子预览「极限」档子进程的超时（分钟，1..1440）。极限档 8192² 采样在独立 JVM 里渲染，调大它换时间；见 [docs/seed-preview.md](docs/seed-preview.md) |
