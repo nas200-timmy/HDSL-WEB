@@ -45,6 +45,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -125,6 +126,7 @@ public final class PiNativeManager implements AutoCloseable {
         final Set<Client> clients = ConcurrentHashMap.newKeySet();
         volatile PiRpcProcess process;
         volatile PiHostProcess host;
+        volatile PiAgegrProcess agegr;
         volatile long lastActivity = System.currentTimeMillis();
         /** 正在进行的 agent 回合（agent_start → agent_end/agent_settled）。进行中的 turn 不做空闲回收。 */
         volatile boolean turnActive;
@@ -180,7 +182,7 @@ public final class PiNativeManager implements AutoCloseable {
     /// first use.
     public PiHostProcess.Viewer attachHost(String instanceId) {
         requireNotEmergency();
-        if (!"desktop".equals(frontend())) {
+        if ("legacy".equals(frontend())) {
             throw new PiNativeException(HttpServletResponse.SC_CONFLICT,
                     "this Pi brand is switched to the legacy frontend");
         }
@@ -214,6 +216,158 @@ public final class PiNativeManager implements AutoCloseable {
         }
     }
 
+    private PiAgegrProcess ensureAgegr(String instanceId) {
+        Managed state = managed(instanceId);
+        synchronized (state.lock) {
+            PiAgegrProcess existing = state.agegr;
+            if (existing != null && existing.isAlive()) {
+                state.lastActivity = System.currentTimeMillis();
+                return existing;
+            }
+            Resolved resolved = resolve(instanceId);
+            try {
+                Privileges.prepareAgentDirectory(resolved.home(), Privileges.AGENT_SHARED_DIRECTORY);
+                Privileges.prepareAgentDirectory(resolved.workspace(), Privileges.AGENT_SHARED_DIRECTORY);
+
+                DshAccount account = BrandAccounts.find(resolved.instance().accountId());
+                Map<String, String> accountEnv = Map.of();
+                if (account != null && account.kind() != DshAccount.AccountKind.OFFLINE) {
+                    accountEnv = PiAccountConfig.prepare(resolved.instance().id(), resolved.home(),
+                            account, AccountModels.list(account.key()));
+                } else {
+                    PiAccountConfig.restoreFromHome(resolved.home());
+                }
+
+                TerminalTarget target = new PiTui().target(resolved.packageDir(),
+                        resolved.home(), resolved.workspace(), resolved.instance().id(), null);
+                Path hostEntry = PiHostRuntime.materializeAgegr(dataDir, resolved.home(), resolved.packageDir());
+                // Headless panel mode: the default working directory is always the
+                // instance's isolated persistent home under <data>.
+                Path defaultCwd = resolved.home();
+                List<String> argv = new ArrayList<>();
+                argv.add(target.command().get(0));
+                argv.add(hostEntry.toString());
+
+                Map<String, String> env = new java.util.HashMap<>(target.environment());
+                org.jackhuang.hmcl.dsh.BootstrapEnvironment.apply(env, true);
+                env.put("HDSL_PI_HOME_DIR", resolved.home().toString());
+                env.put("HDSL_PI_WORKSPACE_DIR", resolved.workspaceRoot().toString());
+                env.put("HDSL_PI_DEFAULT_CWD", defaultCwd.toString());
+                env.put("HOME", resolved.home().toString());
+                env.put("PI_CODING_AGENT_DIR",
+                        resolved.home().resolve(".pi").resolve("agent").toString());
+                env.put("NEXT_PUBLIC_APP_VERSION", "0.25.0");
+                env.put("NODE_ENV", "production");
+                env.putAll(accountEnv);
+
+                Path logDir = resolved.home().getParent().resolve("logs");
+                PiAgegrProcess started = PiAgegrProcess.start(argv, defaultCwd, env,
+                        logDir.resolve("agegr-host.log"));
+                state.agegr = started;
+                state.lastActivity = System.currentTimeMillis();
+                LOG.info("Started the agegr Pi host for " + resolved.instance().id()
+                        + " on 127.0.0.1:" + started.port());
+                return started;
+            } catch (PiNativeException e) {
+                throw e;
+            } catch (IOException | RuntimeException e) {
+                throw new PiNativeException(HttpServletResponse.SC_BAD_GATEWAY,
+                        "could not start the agegr Pi host: " + e.getMessage());
+            }
+        }
+    }
+
+    private static final Set<String> AGEGR_SKIP_REQ_HEADERS = Set.of(
+            "connection", "keep-alive", "proxy-connection", "transfer-encoding", "upgrade",
+            "te", "trailer", "host", "content-length", "cookie", "authorization", "expect");
+    private static final Set<String> AGEGR_SKIP_RES_HEADERS = Set.of(
+            "connection", "keep-alive", "proxy-connection", "transfer-encoding", "upgrade",
+            "te", "trailer", "content-length", "set-cookie", "x-frame-options",
+            "content-security-policy", "strict-transport-security");
+
+    /// Streams one agegr HTTP request (including SSE and file streams) from
+    /// `/api/pi-native/{id}/agegr/...` to the loopback agegr host child.
+    public void proxyAgegr(String instanceId, jakarta.servlet.http.HttpServletRequest req,
+                           HttpServletResponse resp) throws IOException {
+        requireNotEmergency();
+        if (!"agegr".equals(frontend())) {
+            throw new PiNativeException(HttpServletResponse.SC_CONFLICT,
+                    "this Pi brand is not switched to the agegr frontend");
+        }
+        String pi = req.getPathInfo() == null ? "" : req.getPathInfo();
+        String prefix = "/" + instanceId + "/agegr";
+        String upstreamPath = pi.startsWith(prefix) ? pi.substring(prefix.length()) : pi;
+        if (!upstreamPath.startsWith("/")) upstreamPath = "/" + upstreamPath;
+        String qs = req.getQueryString();
+        String targetUri = upstreamPath + (qs != null && !qs.isEmpty() ? "?" + qs : "");
+
+        PiAgegrProcess host = ensureAgegr(instanceId);
+        String contentLengthHeader = req.getHeader("Content-Length");
+        long contentLength = contentLengthHeader != null ? Long.parseLong(contentLengthHeader) : 0;
+        java.net.http.HttpRequest.BodyPublisher bodyPublisher = "GET".equals(req.getMethod()) || "HEAD".equals(req.getMethod())
+                ? java.net.http.HttpRequest.BodyPublishers.noBody() : null;
+        if (bodyPublisher == null) {
+            bodyPublisher = java.net.http.HttpRequest.BodyPublishers.ofInputStream(() -> {
+                try { return req.getInputStream(); } catch (IOException e) { throw new java.io.UncheckedIOException(e); }
+            });
+        }
+        java.net.http.HttpRequest.Builder builder = java.net.http.HttpRequest.newBuilder(
+                        java.net.URI.create("http://127.0.0.1:" + host.port() + targetUri))
+                .header("Host", "127.0.0.1:" + host.port())
+                .timeout(Duration.ofMinutes(10))
+                .method(req.getMethod(), bodyPublisher);
+        java.util.Enumeration<String> headerNames = req.getHeaderNames();
+        while (headerNames != null && headerNames.hasMoreElements()) {
+            String name = headerNames.nextElement();
+            if (AGEGR_SKIP_REQ_HEADERS.contains(name.toLowerCase(java.util.Locale.ROOT))) continue;
+            java.util.Enumeration<String> values = req.getHeaders(name);
+            while (values.hasMoreElements()) {
+                builder.header(name, values.nextElement());
+            }
+        }
+
+        stateTouch(instanceId);
+        try {
+            java.net.http.HttpResponse<java.io.InputStream> up = host.client().send(
+                    builder.build(), java.net.http.HttpResponse.BodyHandlers.ofInputStream());
+            stateTouch(instanceId);
+            resp.setStatus(up.statusCode());
+            resp.setCharacterEncoding("UTF-8");
+            up.headers().map().forEach((k, values) -> {
+                if (AGEGR_SKIP_RES_HEADERS.contains(k.toLowerCase(java.util.Locale.ROOT))) return;
+                for (String v : values) resp.addHeader(k, v);
+            });
+            if (up.statusCode() >= 200 && up.statusCode() < 300) {
+                resp.setHeader("Cache-Control", up.headers().firstValue("cache-control").orElse("no-cache"));
+            }
+            try (java.io.InputStream in = up.body()) {
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = in.read(buf)) != -1) {
+                    resp.getOutputStream().write(buf, 0, n);
+                    resp.getOutputStream().flush();
+                    stateTouch(instanceId);
+                }
+            } catch (IOException clientClosed) {
+                // Browser disconnected or closed the SSE stream; close upstream body.
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IOException("interrupted proxying to agegr Pi host", e);
+        } catch (java.net.http.HttpTimeoutException | java.io.UncheckedIOException e) {
+            if (!resp.isCommitted()) {
+                throw new PiNativeException(HttpServletResponse.SC_GATEWAY_TIMEOUT, "agegr host timed out");
+            }
+        } catch (IOException e) {
+            if (!resp.isCommitted()) throw e;
+        }
+    }
+
+    private void stateTouch(String instanceId) {
+        Managed state = managed.get(instanceId);
+        if (state != null) state.lastActivity = System.currentTimeMillis();
+    }
+
     /// Last 64 KiB of the desktop Agent Host's stderr log, for the error card.
     public String hostLog(String instanceId) {
         Resolved resolved = resolve(instanceId);
@@ -232,7 +386,7 @@ public final class PiNativeManager implements AutoCloseable {
 
     /// Everything the native page needs for its first paint.
     public JsonObject bootstrap(String instanceId) {
-        if ("desktop".equals(frontend())) {
+        if (!"legacy".equals(frontend())) {
             return info(instanceId);
         }
         Resolved resolved = resolve(instanceId);
@@ -585,11 +739,14 @@ public final class PiNativeManager implements AutoCloseable {
         }
         PiRpcProcess process;
         PiHostProcess host;
+        PiAgegrProcess agegr;
         synchronized (state.lock) {
             process = state.process;
             state.process = null;
             host = state.host;
             state.host = null;
+            agegr = state.agegr;
+            state.agegr = null;
         }
         if (process != null) {
             broadcast(state, "{\"type\":\"native_status\",\"status\":\"stopped\"}");
@@ -597,6 +754,9 @@ public final class PiNativeManager implements AutoCloseable {
         }
         if (host != null) {
             host.close();
+        }
+        if (agegr != null) {
+            agegr.close();
         }
     }
 
@@ -888,14 +1048,17 @@ public final class PiNativeManager implements AutoCloseable {
             Managed state = entry.getValue();
             PiRpcProcess process = state.process;
             PiHostProcess host = state.host;
-            if (process == null && host == null) {
+            PiAgegrProcess agegr = state.agegr;
+            if (process == null && host == null && agegr == null) {
                 continue;
             }
-            if ((process != null && !process.isAlive()) || (host != null && !host.isAlive())) {
+            if ((process != null && !process.isAlive()) || (host != null && !host.isAlive())
+                    || (agegr != null && !agegr.isAlive())) {
                 stop(entry.getKey());
                 continue;
             }
-            long last = Math.max(state.lastActivity, host != null ? host.lastActivity() : 0L);
+            long last = Math.max(state.lastActivity, Math.max(
+                    host != null ? host.lastActivity() : 0L, agegr != null ? agegr.lastActivity() : 0L));
             if (state.clients.isEmpty() && !state.turnActive && now - last > IDLE_MILLIS) {
                 LOG.info("Stopping the idle native Pi agent for " + entry.getKey());
                 stop(entry.getKey());

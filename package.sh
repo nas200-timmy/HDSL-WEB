@@ -69,6 +69,7 @@ say "版本 $VERSION（$OS-$ARCH）"
 say "安装前端与 Pi Agent Host 依赖（web/、brands/pi-web/）"
 (cd web && npm ci --no-audit --no-fund)
 (cd brands/pi-web && npm ci --no-audit --no-fund)
+(cd brands/pi-agegr && npm ci --ignore-scripts --no-audit --no-fund)
 
 say "构建 jar（assemble，跳过测试；SPA 与 Pi Host 由 Gradle 调 npm 构建）"
 ./gradlew --no-daemon assemble -x test -PreleaseVersion="$VERSION"

@@ -398,13 +398,13 @@ public final class BrandSettingsApiServlet extends HttpServlet {
             JsonElement element = body.get("piFrontend");
             if (!element.isJsonPrimitive() || !element.getAsJsonPrimitive().isString()) {
                 Json.error(response, HttpServletResponse.SC_BAD_REQUEST,
-                        "piFrontend must be \"desktop\" or \"legacy\"");
+                        "piFrontend must be \"agegr\" or \"legacy\"");
                 return;
             }
             piFrontend = element.getAsString().trim();
-            if (!"desktop".equals(piFrontend) && !"legacy".equals(piFrontend)) {
+            if (!"agegr".equals(piFrontend) && !"legacy".equals(piFrontend)) {
                 Json.error(response, HttpServletResponse.SC_BAD_REQUEST,
-                        "piFrontend must be \"desktop\" or \"legacy\"");
+                        "piFrontend must be \"agegr\" or \"legacy\"");
                 return;
             }
         }

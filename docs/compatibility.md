@@ -118,3 +118,20 @@ Win7 的最后一版）、Safari/iOS 15.6。基准声明在 `web/package.json` �
 - [ ] 亮/暗色切换正常
 - [ ] 登录 → 建实例 → 启动 → 停止 全链路无 console error
 - [ ] 现代浏览器（当前 FF/Chrome）无回归
+
+### Pi 新版前端（agegr/pi-web 内核，`/pi/<id>`，piFrontend=agegr）
+
+- **底线目标**：与面板完全一致（Chrome/Edge ≥ 109、Firefox ≥ 115 ESR、Safari ≥ 15.6），不做页面级豁免。
+- **JS 语法与 API**：纳入全量 `es-check es2020` 与 `compat-check.mjs` 黑名单（`compat-check.mjs` 不再对 agegr chunk 做豁免）。
+  前端可达模块图（约 350 个模块）审计结果：用到的 `Object.hasOwn`、`Array.prototype.at`、`findLast` / `findLastIndex`、
+  `structuredClone` 均在底线以内；`Promise.withResolvers`、`AbortSignal.any`、`AbortSignal.timeout`、`Object.groupBy`、
+  `toSorted` 等只存在于后端路由/`lib` 中（浏览器端 `import type` 被编译擦除，不进前端产物）。
+- **`inert`**：原生 `inert` 属性在 Chrome 102 / Firefox 112 起支持；上游按 React 19 写 `inert={boolean}`，
+  在面板 React 18 下不会序列化属性，已统一改为 `inert={cond ? "" : undefined}` / `inert=""`。
+- **CSS `:has()`（Firefox 121+）**：已从 agegr 收编样式中全部移除——设置页主题、发送方式、文件位置、内置工具等
+  选项卡改用 React 状态输出 `is-checked` class 驱动选中态，文件树/会话树的 `:has(:focus-visible)` 改用 `:focus-within`。
+  `compat-check.mjs` 的全量 `:has` 黑名单现在同样覆盖 agegr 的 CSS 产物。
+- **CSS `color-mix()` / `oklab()`（Chrome 111+）**：构建产物经 `@csstools/postcss-color-mix-function` 与
+  `postcss-oklab-function` 把增强颜色包进 `@supports` 分支，另加 `postcss.config.mjs` 中的 `colorMixVarFallback`
+  为带 `var()`/`currentColor` 的混合补外层主题变量兜底；已核对剥离所有 `@supports` 增强分支后无裸用 `color-mix()`。
+- **容器查询 `@container` / `color-mix` / `dvh`**：均在 Firefox 110/115、Chrome 105/109 支持范围内。

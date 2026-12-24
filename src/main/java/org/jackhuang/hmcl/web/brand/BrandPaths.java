@@ -73,25 +73,9 @@ public final class BrandPaths {
         return new BrandInstanceManager(Brand.OPENCODE, root.resolve("instances")).find(instanceId);
     }
 
-    /// The built source UI of one instance, when it is an OpenCode 2.x instance.
-    ///
-    /// @param instanceId the instance id
-    /// @return the `app-dist` directory, or `null`
-    public static @Nullable Path sourceDist(String instanceId) {
+    /// Whether the instance serves OpenCode 2.6+'s bundled Rune Web from `serve`.
+    public static boolean isOpenCodeBundledWeb(String instanceId) {
         BrandInstance instance = openCode(instanceId);
-        Path root = root(Brand.OPENCODE);
-        if (instance == null || root == null || !OpenCodeSource.isSource(instance.version())) {
-            return null;
-        }
-        return OpenCodeSource.dist(root, instance.version());
-    }
-
-    /// Whether the instance runs the source-built OpenCode UI.
-    ///
-    /// @param instanceId the instance id
-    /// @return whether this is a 2.x OpenCode instance
-    public static boolean isOpenCodeSource(String instanceId) {
-        BrandInstance instance = openCode(instanceId);
-        return instance != null && OpenCodeSource.isSource(instance.version());
+        return instance != null && OpenCodeSource.bundledWeb(instance.version());
     }
 }

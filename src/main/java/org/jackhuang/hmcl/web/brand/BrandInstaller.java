@@ -1008,21 +1008,29 @@ public final class BrandInstaller {
     /// @param mode [Mode#FULL] for the pair, [Mode#TERMINAL_ONLY] for the Pi SDK alone
     public static void install(Brand brand, String version, Path brandRoot, Progress progress, Mode mode)
             throws BrandException {
+        installForOs(brand, version, brandRoot, progress, mode, OperatingSystem.CURRENT_OS);
+    }
+
+    /// Entry-point platform gate of [#install(Brand, String, Path, Progress, Mode)] with the
+    /// host OS supplied, so tests can exercise FreeBSD / OpenBSD / Windows refusals without
+    /// touching the process-wide `OperatingSystem.CURRENT_OS`. Only the entry checks read
+    /// `os`; brand-specific steps keep their own platform handling.
+    static void installForOs(Brand brand, String version, Path brandRoot, Progress progress,
+                             Mode mode, OperatingSystem os) throws BrandException {
         if (mode != Mode.FULL && brand != Brand.PI_WEB) {
             throw new BrandException(brand.id() + " has no terminal-only release; only pi-web does");
         }
-        if (OperatingSystem.CURRENT_OS != OperatingSystem.LINUX
-                && OperatingSystem.CURRENT_OS != OperatingSystem.MACOS) {
-            throw new BrandException("Octop 源码构建只在 Linux / macOS 提供（venv 使用 bin/python 布局）；"
-                    + "Windows 请使用便携包安装，BSD 平台暂不支持自动安装。");
-        }
-        String unsupported = brand.notInstallableReason(OperatingSystem.CURRENT_OS);
+        // Do not put an Octop-only OS check here: installOctopSource() and
+        // installOctopSourceInto() already guard Octop source builds, and a blanket
+        // Linux/macOS check at the shared entry point blocks Studio and pure-JS brands
+        // on FreeBSD and Windows (misreporting the failure as an Octop error).
+        String unsupported = brand.notInstallableReason(os);
         if (unsupported != null) {
             throw new BrandException(unsupported);
         }
-        if (brand == Brand.OPENCODE && OpenCodeSource.isV2(version) && !OpenCodeSource.isSource(version)) {
-            throw new BrandException("OpenCode " + version + " predates base-path support (2.4.0);"
-                    + " install 2.4.0 or newer to run it under /i/<id>/");
+        if (brand == Brand.OPENCODE && !OpenCodeSource.supported(version)) {
+            throw new BrandException("OpenCode 2.0–2.5 源码构建方式已不再支持；"
+                    + "请安装 OpenCode 2.6.0 或更新版本（内置 Web UI，直接反代）。");
         }
         Sink message = new Sink(progress);
         Path releases = brandRoot.resolve(RELEASES_DIR);
@@ -1036,12 +1044,6 @@ public final class BrandInstaller {
             // manifest, or a panel jar rebuilt with the same version string,
             // is re-extracted by the install that follows.
             installed = studioReleaseCurrent(target);
-        }
-        if (installed && brand == Brand.OPENCODE && OpenCodeSource.isSource(version)
-                && OpenCodeSource.dist(brandRoot, version) == null) {
-            // A 2.x release whose UI build failed has the package marker but no
-            // app-dist; treat it as incomplete so a retry finishes the build.
-            installed = false;
         }
         if (installed && brand == Brand.OCTOP) {
             // A source-built release has the same marker; asking for the
@@ -1228,10 +1230,6 @@ public final class BrandInstaller {
             throw new BrandException(brand.npmPackage(version) + " " + version
                     + " installed without its executable (" + bin + "); the package's install scripts may have "
                     + "been skipped or failed — see " + log);
-        }
-        if (brand == Brand.OPENCODE && OpenCodeSource.isSource(version)) {
-            message.accept("Building the OpenCode " + version + " web UI from source");
-            OpenCodeSource.build(version, brandRoot, message);
         }
         ensureMuslInfiniteCanvasAddon(brand, brandRoot, target, message);
         handReleaseToAgent(target);
@@ -1859,22 +1857,55 @@ public final class BrandInstaller {
         // run leaves nothing half-installed to reason about.
         List<String> npmCi = List.of("npm", "ci", "-w", "server", "-w", "web", "--include-workspace-root",
                 "--registry=" + registry,
-                "--fetch-retries=5", "--fetch-retry-maxtimeout=120000", "--fetch-timeout=600000");
-        BrandException ciFailure = null;
-        for (int attempt = 1; attempt <= 3; attempt++) {
-            if (attempt > 1) {
-                message.accept("Dependency install did not finish; retrying (attempt " + attempt + " of 3)");
-            }
+                "--fetch-retries=3", "--fetch-retry-maxtimeout=30000", "--fetch-timeout=180000");
+        // Absolute GitHub-release tarball dependencies (`claude-web-engine`) bypass
+        // the npm registry mirror. Fetch them up front with mirror candidates and
+        // verify the lockfile's sha512, then point npm ci at the local files.
+        Path tarballCache = brandRoot.resolve("cache").resolve("github-tarballs");
+        try {
+            Files.createDirectories(tarballCache);
+        } catch (IOException ignored) {
+            // Non-fatal: fetchVerified falls back to npm ci on failure.
+        }
+        java.util.List<GitHubTarballPrefetch.TarballRef> refs = GitHubTarballPrefetch.findTarballRefs(target);
+        java.util.List<GitHubTarballPrefetch.TarballRef> verified = refs.isEmpty()
+                ? java.util.List.of()
+                : GitHubTarballPrefetch.fetchVerified(refs, tarballCache,
+                        BrandSources.release(brand).url(), message::accept);
+        Runnable rewriteAction = () -> { };
+        if (!verified.isEmpty()) {
             try {
-                runChecked(npmCi, target, environment, log, message, "installing dependencies");
-                ciFailure = null;
-                break;
-            } catch (BrandException e) {
-                ciFailure = e;
+                rewriteAction = GitHubTarballPrefetch.rewriteToLocalFiles(target, verified, tarballCache);
+            } catch (IOException e) {
+                message.accept("Local tarball rewrite unavailable; npm ci uses the original URL");
             }
         }
-        if (ciFailure != null) {
-            throw ciFailure;
+        final Runnable restoreManifests = rewriteAction;
+        try {
+            BrandException ciFailure = null;
+            for (int attempt = 1; attempt <= 3; attempt++) {
+                if (attempt > 1) {
+                    message.accept("Dependency install did not finish; retrying (attempt " + attempt + " of 3)");
+                }
+                try {
+                    runChecked(npmCi, target, environment, log, message, "installing dependencies");
+                    ciFailure = null;
+                    break;
+                } catch (BrandException e) {
+                    // A cancel kills npm with SIGKILL/SIGTERM (exit 137/143). The user
+                    // asked to stop; never turn that into three more 3-minute runs.
+                    if (message.cancelled() || (e.getMessage() != null
+                            && e.getMessage().contains("Install step was cancelled"))) {
+                        throw e;
+                    }
+                    ciFailure = e;
+                }
+            }
+            if (ciFailure != null) {
+                throw ciFailure;
+            }
+        } finally {
+            restoreManifests.run();
         }
         runChecked(List.of("npm", "run", "build", "-w", "web"),
                 target, environment, log, message, "building the web app");
@@ -4580,11 +4611,6 @@ public final class BrandInstaller {
     public static @Nullable Path packageDir(Brand brand, Path brandRoot, String version) {
         Path candidate = brandRoot.resolve(RELEASES_DIR).resolve(version);
         if (!releaseUsable(brand, candidate)) {
-            return null;
-        }
-        // A 2.x release is only usable once its source-built UI exists: the
-        // package alone has no page the proxy could serve.
-        if (brand == Brand.OPENCODE && OpenCodeSource.isSource(version) && OpenCodeSource.dist(brandRoot, version) == null) {
             return null;
         }
         return candidate;

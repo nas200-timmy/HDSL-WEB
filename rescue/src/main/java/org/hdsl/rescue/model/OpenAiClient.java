@@ -88,10 +88,12 @@ public final class OpenAiClient implements ModelClient {
         JsonObject streamOptions = new JsonObject();
         streamOptions.addProperty("include_usage", true);
         body.add("stream_options", streamOptions);
-        body.add("messages", toMessagesJson(messages));
+        body.add("messages", toMessagesJson(messages, supportsReasoningEcho(connection)));
         if (tools != null && !tools.isEmpty()) {
             body.add("tools", toToolsJson(tools));
-            body.addProperty("tool_choice", "auto");
+            // Do NOT send tool_choice:"auto" unconditionally: several OpenAI-compatible
+            // gateways (e.g. Alibaba Bailian's stepfun models) reject or mishandle it,
+            // and "auto" is the documented default when omitted.
         }
         // The thinking level picked in the model picker (same vendor rules as
         // the panel chat: reasoning_effort / thinking.type / enable_thinking).
@@ -112,28 +114,62 @@ public final class OpenAiClient implements ModelClient {
             }
         }
 
-        HttpRequest.Builder request = HttpRequest.newBuilder()
+        HttpRequest firstReq = buildRequest(connection, body);
+
+        HttpRequest first = firstReq;
+        try {
+            transport.execute(first, (response, responseBody) -> {
+                if (response.statusCode() / 100 != 2) {
+                    String detail = readBody(responseBody);
+                    throw new ModelHttpException(response.statusCode(), abbreviate(detail),
+                            ModelHttpException.parseRetryAfter(
+                                    response.headers().firstValue("Retry-After").orElse(null)));
+                }
+                StreamOutcome outcome = streamBody(responseBody, tools, UntrustedContent.sanitizing(handler));
+                // Some gateways (StepFun behind Bailian) stream content only and omit
+                // tool_calls even when the model intended a tool. Recover once via a
+                // non-streaming request and synthesize only the missing tool calls.
+                if (outcome.missingToolCalls && tools != null && !tools.isEmpty()) {
+                    tryNonStreamingToolRecovery(body, first, handler);
+                }
+            });
+        } catch (ModelHttpException e) {
+            // Older gateways reject stream_options.include_usage; retry once without it.
+            if (e.statusCode() == 400 && body.has("stream_options")) {
+                body.remove("stream_options");
+                HttpRequest retryReq = buildRequest(connection, body);
+                transport.execute(retryReq, (response, responseBody) -> {
+                    if (response.statusCode() / 100 != 2) {
+                        String detail = readBody(responseBody);
+                        throw new ModelHttpException(response.statusCode(), abbreviate(detail),
+                                ModelHttpException.parseRetryAfter(
+                                        response.headers().firstValue("Retry-After").orElse(null)));
+                    }
+                    streamBody(responseBody, tools, UntrustedContent.sanitizing(handler));
+                });
+                return;
+            }
+            throw e;
+        }
+    }
+
+    private HttpRequest buildRequest(ModelConnection connection, JsonObject body) {
+        HttpRequest.Builder b = HttpRequest.newBuilder()
                 .uri(URI.create(chatCompletionsUrl(connection.base())))
                 .timeout(readTimeout)
                 .header("Content-Type", "application/json")
                 .header("Accept", "text/event-stream")
                 .POST(HttpRequest.BodyPublishers.ofString(GSON.toJson(body)));
         if (connection.hasKey()) {
-            request.header("Authorization", "Bearer " + connection.apiKey());
+            b.header("Authorization", "Bearer " + connection.apiKey());
         }
-
-        transport.execute(request.build(), (response, responseBody) -> {
-            if (response.statusCode() / 100 != 2) {
-                String detail = readBody(responseBody);
-                throw new ModelHttpException(response.statusCode(), abbreviate(detail),
-                        ModelHttpException.parseRetryAfter(
-                                response.headers().firstValue("Retry-After").orElse(null)));
-            }
-            streamBody(responseBody, tools, UntrustedContent.sanitizing(handler));
-        });
+        return b.build();
     }
 
-    private void streamBody(InputStream in, List<Tool> tools, StreamHandler handler) throws IOException {
+    private record StreamOutcome(boolean missingToolCalls) {
+    }
+
+    private StreamOutcome streamBody(InputStream in, List<Tool> tools, StreamHandler handler) throws IOException {
         Map<Integer, StringBuilder> argBuffers = new HashMap<>();
         Map<Integer, String> callIds = new HashMap<>();
         Map<Integer, String> callNames = new HashMap<>();
@@ -143,6 +179,7 @@ public final class OpenAiClient implements ModelClient {
         }
         Long[] usage = new Long[2];
         StringBuilder held = new StringBuilder();
+        final String[] finishReason = {null};
 
         SseReader.read(in, event -> {
             String data = event.data();
@@ -183,6 +220,9 @@ public final class OpenAiClient implements ModelClient {
                 return;
             }
             JsonObject choice = choices.get(0).getAsJsonObject();
+            if (choice.has("finish_reason") && choice.get("finish_reason").isJsonPrimitive()) {
+                finishReason[0] = choice.get("finish_reason").getAsString();
+            }
             JsonObject delta = choice.has("delta") && choice.get("delta").isJsonObject()
                     ? choice.getAsJsonObject("delta") : null;
             if (delta == null) {
@@ -286,6 +326,48 @@ public final class OpenAiClient implements ModelClient {
             handler.onToolCall(call);
         }
         handler.onDone(usage[0], usage[1]);
+        boolean expectsTools = "tool_calls".equalsIgnoreCase(String.valueOf(finishReason[0]))
+                || "tool_use".equalsIgnoreCase(String.valueOf(finishReason[0]));
+        return new StreamOutcome(calls.isEmpty() && expectsTools);
+    }
+
+    private void tryNonStreamingToolRecovery(JsonObject requestBody, HttpRequest template,
+                                             StreamHandler handler) {
+        // Recovery needs a fresh HTTP request with stream=false; reuse URI/headers from template.
+        try {
+            JsonObject body = GSON.fromJson(requestBody, JsonObject.class);
+            body.addProperty("stream", false);
+            body.remove("stream_options");
+            HttpRequest.Builder b = HttpRequest.newBuilder()
+                    .uri(template.uri())
+                    .timeout(Duration.ofMinutes(2))
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(GSON.toJson(body)));
+            String auth = template.headers().firstValue("Authorization").orElse(null);
+            if (auth != null) b.header("Authorization", auth);
+            HttpClient plain = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(15)).build();
+            HttpResponse<String> resp = plain.send(b.build(), HttpResponse.BodyHandlers.ofString());
+            if (resp.statusCode() / 100 != 2) return;
+            JsonObject root = GSON.fromJson(resp.body(), JsonObject.class);
+            if (!root.has("choices") || root.getAsJsonArray("choices").isEmpty()) return;
+            JsonObject msg = root.getAsJsonArray("choices").get(0).getAsJsonObject().getAsJsonObject("message");
+            if (msg == null || !msg.has("tool_calls") || !msg.get("tool_calls").isJsonArray()) return;
+            LOG.info("Recovered missing tool calls via non-streaming fallback");
+            for (JsonElement el : msg.getAsJsonArray("tool_calls")) {
+                JsonObject tc = el.getAsJsonObject();
+                JsonObject fn = tc.has("function") && tc.get("function").isJsonObject()
+                        ? tc.getAsJsonObject("function") : null;
+                if (fn == null || !fn.has("name")) continue;
+                String id = tc.has("id") && tc.get("id").isJsonPrimitive()
+                        ? tc.get("id").getAsString() : "call_recovery_" + UUID.randomUUID();
+                String args = fn.has("arguments") && fn.get("arguments").isJsonPrimitive()
+                        ? fn.get("arguments").getAsString() : "{}";
+                handler.onToolCall(new ToolCall(id, fn.get("name").getAsString(), args));
+            }
+        } catch (Exception e) {
+            if (e instanceof InterruptedException) Thread.currentThread().interrupt();
+            LOG.warning("Non-streaming tool-call recovery failed: " + e.getMessage());
+        }
     }
 
     /// Joins a base URL with the Chat Completions path, tolerating both
@@ -305,7 +387,16 @@ public final class OpenAiClient implements ModelClient {
         return clean + "/chat/completions";
     }
 
-    private static JsonArray toMessagesJson(List<Message> messages) {
+    /// Only echo `reasoning_content` on gateways/models documented to require or
+    /// benefit from it (DeepSeek reasoner tool loops, Alibaba Bailian StepFun).
+    static boolean supportsReasoningEcho(ModelConnection connection) {
+        String m = connection.model() == null ? "" : connection.model().toLowerCase(java.util.Locale.ROOT);
+        String base = connection.base() == null ? "" : connection.base().toLowerCase(java.util.Locale.ROOT);
+        return m.startsWith("deepseek") || m.contains("stepfun") || m.startsWith("step-")
+                || m.contains("/step-") || base.contains("stepfun");
+    }
+
+    static JsonArray toMessagesJson(List<Message> messages, boolean echoReasoning) {
         JsonArray out = new JsonArray();
         for (Message m : messages) {
             JsonObject o = new JsonObject();
@@ -339,6 +430,10 @@ public final class OpenAiClient implements ModelClient {
             } else {
                 o.addProperty("content", m.role() == Message.Role.USER
                         ? m.textWithAttachments() : m.content());
+                if (m.role() == Message.Role.ASSISTANT && echoReasoning
+                        && m.thinking() != null && !m.thinking().isBlank()) {
+                    o.addProperty("reasoning_content", m.thinking());
+                }
                 if (m.role() == Message.Role.ASSISTANT && !m.calls().isEmpty()) {
                     JsonArray calls = new JsonArray();
                     for (ToolCall c : m.calls()) {

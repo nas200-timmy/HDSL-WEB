@@ -29,6 +29,7 @@ import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.Set;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -92,5 +93,30 @@ class AgentAccessTest {
         java.util.List<Integer> fallback = AgentAccess.supplementaryGids(null, "hdsl", 1000,
                 "Groups:\t0 1000 105\n");
         org.junit.jupiter.api.Assertions.assertEquals(java.util.List.of(105), fallback);
+    }
+
+    @Test
+    void bareMetalRootSimulatesRootWhileContainerRootSimulatesAgentUid() {
+        // Bare-metal root: Bash runs as root without setpriv, file tools must too.
+        assertEquals(0, AgentAccess.simulatedUidFor(0, false, null));
+        assertEquals(0, AgentAccess.simulatedUidFor(0, false, "1000"));
+        // Container root: children drop to agent uid (default 1000, or HDSL_AGENT_UID).
+        assertEquals(1000, AgentAccess.simulatedUidFor(0, true, null));
+        assertEquals(1001, AgentAccess.simulatedUidFor(0, true, "1001"));
+        // Non-root helper already dropped: uses its own euid.
+        assertEquals(1000, AgentAccess.simulatedUidFor(1000, true, null));
+    }
+
+    @Test
+    void inContainerMarkerMatchesDockerAndCgroupShapes(@org.junit.jupiter.api.io.TempDir java.nio.file.Path tmp) throws Exception {
+        java.nio.file.Path docker = tmp.resolve(".dockerenv");
+        java.nio.file.Path none = tmp.resolve("none");
+        java.nio.file.Path cg1 = tmp.resolve("cg1");
+        java.nio.file.Path cg2 = tmp.resolve("cg2");
+        java.nio.file.Files.writeString(cg1, "0::/docker/containerd/");
+        java.nio.file.Files.writeString(cg2, "0::/user.slice");
+        assertFalse(HostPlatform.inContainer(none, none, cg2, cg2));
+        java.nio.file.Files.writeString(docker, "");
+        assertTrue(HostPlatform.inContainer(docker, none, cg2, cg2));
     }
 }

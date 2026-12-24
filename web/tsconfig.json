@@ -2,7 +2,11 @@
   "compilerOptions": {
     "target": "ES2020",
     "useDefineForClassFields": true,
-    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "lib": [
+      "ES2023",
+      "DOM",
+      "DOM.Iterable"
+    ],
     "module": "ESNext",
     "moduleResolution": "bundler",
     "resolveJsonModule": true,
@@ -20,10 +24,32 @@
     "forceConsistentCasingInFileNames": true,
     "baseUrl": ".",
     "paths": {
-      "@/*": ["src/pi/desktop/*"],
-      "@contract/*": ["src/pi/contract/*"],
-      "@shared/*": ["src/pi/shared/*"]
+      "@contract/*": [
+        "src/pi/contract/*"
+      ],
+      "@shared/*": [
+        "src/pi/shared/*"
+      ],
+      "next/navigation": [
+        "src/pi/agegr-shims/navigation.ts"
+      ],
+      "next/dynamic": [
+        "src/pi/agegr-shims/dynamic.tsx"
+      ],
+      "next/image": [
+        "src/pi/agegr-shims/image.tsx"
+      ],
+      "@/*": [
+        "src/pi/desktop/*"
+      ]
     }
   },
-  "include": ["src"]
+  "include": [
+    "src",
+    "vite.config.ts"
+  ],
+  "exclude": [
+    "src/pi/agegr",
+    "src/pi/agegr-shims"
+  ]
 }

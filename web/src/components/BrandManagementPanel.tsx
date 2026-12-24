@@ -539,7 +539,7 @@ function BrandPolicyCard({
   const [lockedRoute, setLockedRoute] = useState(entry.lockedRoute);
   const [sourceBuild, setSourceBuild] = useState(entry.sourceBuild);
   const [nodeRuntime, setNodeRuntime] = useState(entry.nodeRuntime ?? "");
-  const [piFrontend, setPiFrontend] = useState<"desktop" | "legacy">(entry.piFrontend ?? "desktop");
+  const [piFrontend, setPiFrontend] = useState<"agegr" | "legacy">(entry.piFrontend ?? "agegr");
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
@@ -548,7 +548,7 @@ function BrandPolicyCard({
     setLockedRoute(entry.lockedRoute);
     setSourceBuild(entry.sourceBuild);
     setNodeRuntime(entry.nodeRuntime ?? "");
-    setPiFrontend(entry.piFrontend ?? "desktop");
+    setPiFrontend(entry.piFrontend ?? "agegr");
   }, [entry]);
 
   const capabilities = entry.capabilities ?? [];
@@ -697,10 +697,10 @@ function BrandPolicyCard({
               style={{ flex: "none", maxWidth: 320 }}
               value={piFrontend}
               disabled={!editable}
-              onChange={(e) => setPiFrontend(e.target.value === "legacy" ? "legacy" : "desktop")}
+              onChange={(e) => setPiFrontend(e.target.value === "legacy" ? "legacy" : "agegr")}
             >
-              <option value="desktop">新版（pi-desktop 内核，推荐）</option>
-              <option value="legacy">经典版（手搓 Pi 页面，逃生通道）</option>
+              <option value="agegr">新版（agegr Pi Web 内核，推荐）</option>
+              <option value="legacy">经典逃生通道（手搓 Pi 网页前端）</option>
             </select>
             <span style={{ fontSize: 12, color: "var(--monet-on-surface-variant)" }}>
               保存后重开 /pi/&lt;id&gt; 生效，新旧版本共用会话记录

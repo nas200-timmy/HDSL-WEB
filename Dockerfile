@@ -92,6 +92,14 @@ COPY brands/pi-web/ ./
 RUN npm run build
 RUN test -f /pi-web/out/host/manifest.json && test -f /pi-web/out/host/pi-host.mjs
 
+WORKDIR /pi-agegr
+COPY brands/pi-agegr/package.json brands/pi-agegr/package-lock.json ./
+RUN --mount=type=cache,target=/root/.npm \
+    npm ci --ignore-scripts --no-audit --no-fund --registry="${NPM_REGISTRY}"
+COPY brands/pi-agegr/ ./
+RUN npm run build
+RUN test -f /pi-agegr/out/host/manifest.json && test -f /pi-agegr/out/host/pi-agegr-host.mjs
+
 
 # =============================================================================
 # Stage 2 — build: the single executable jar
@@ -145,6 +153,7 @@ COPY --from=web /web/dist ./web/dist
 # stagePiWebRuntime 原样收进 jar 的 /pi-web/host/。
 COPY --from=piweb /pi-web/out/host ./brands/pi-web/out/host
 COPY brands/pi-web/LICENSE brands/pi-web/NOTICE brands/pi-web/THIRD_PARTY_NOTICES.md ./brands/pi-web/
+COPY --from=piweb /pi-agegr/out/host ./brands/pi-agegr/out/host
 
 # repo1.maven.org measures ~18 KB/s on a China network while the Aliyun mirror
 # is ~1 MB/s (60x). The init script prepends the mirror to the repositories the
@@ -524,6 +533,9 @@ RUN set -eux; \
 # here (the default a container gets even if the entrypoint is bypassed) and by
 # the entrypoint below (which can also fold in NPM_CONFIG_REGISTRY).
 ARG HDSL_AGENT_UID=1000
+# Default cap for the JVM heap in the container image (override at build time with
+# --build-arg HDSL_DEFAULT_JAVA_HEAP_MAX=4g, or at run time via HDSL_JAVA_HEAP_MAX / JAVA_OPTS).
+ARG HDSL_DEFAULT_JAVA_HEAP_MAX=2g
 RUN set -eux; \
     groupadd --gid "${HDSL_AGENT_UID}" hdsl; \
     useradd --uid "${HDSL_AGENT_UID}" --gid "${HDSL_AGENT_UID}" --create-home --home-dir /home/hdsl --shell /bin/bash hdsl; \
@@ -695,6 +707,58 @@ RUN printf '%s\n' \
       '    esac' \
       '  fi' \
       'fi' \
+      '# --- JVM heap sizing (respects cgroup budget, capped by HDSL_JAVA_HEAP_MAX) ---' \
+      'to_mb() {' \
+      '  case "$1" in' \
+      '    *g|*G) v=${1%[gG]} ;;' \
+      '    *m|*M) v=${1%[mM]} ;;' \
+      '    *k|*K) v=${1%[kK]} ;;' \
+      '    *) echo 0; return ;;' \
+      '  esac' \
+      '  [ -n "$v" ] && [ "$v" -gt 0 ] 2>/dev/null || { echo 0; return; }' \
+      '  case "$1" in *g|*G) echo $((v * 1024)) ;; *k|*K) echo $((v / 1024)) ;; *) echo "$v" ;; esac' \
+      '}' \
+      'budget_mb() {' \
+      '  limit=""' \
+      '  if [ -r /sys/fs/cgroup/memory.max ]; then' \
+      '    v=$(cat /sys/fs/cgroup/memory.max 2>/dev/null || echo max)' \
+      '    if [ "$v" != "max" ] && [ -n "$v" ]; then limit=$v; fi' \
+      '  elif [ -r /sys/fs/cgroup/memory/memory.limit_in_bytes ]; then' \
+      '    v=$(cat /sys/fs/cgroup/memory/memory.limit_in_bytes 2>/dev/null || echo "")' \
+      '    if [ -n "$v" ] && [ "$v" -lt 9223372036854771712 ] 2>/dev/null; then limit=$v; fi' \
+      '  fi' \
+      '  if [ -n "$limit" ]; then' \
+      '    echo $(( limit / 1048576 ))' \
+      '  else' \
+      '    while read k v _; do [ "$k" = "MemTotal:" ] && { echo $((v / 1024)); break; }; done < /proc/meminfo' \
+      '  fi' \
+      '}' \
+      'cap_mb=$(to_mb "${HDSL_JAVA_HEAP_MAX:-2g}")' \
+      '[ "$cap_mb" -gt 0 ] || cap_mb=2048' \
+      'avail_mb=$(budget_mb)' \
+      'heap_mb=$(( avail_mb / 2 ))' \
+      'if [ "$avail_mb" -gt 4096 ]; then heap_mb=$(( avail_mb * 2 / 5 )); fi' \
+      'if [ "$heap_mb" -gt "$cap_mb" ]; then heap_mb=$cap_mb; fi' \
+      'if [ "$heap_mb" -lt 768 ]; then' \
+      '  if [ "$cap_mb" -lt 768 ]; then heap_mb=$cap_mb; else heap_mb=768; fi' \
+      'fi' \
+      'auto_xms_mb=$(( heap_mb / 2 ))' \
+      '[ "$auto_xms_mb" -lt 256 ] && auto_xms_mb=256' \
+      'case " ${JAVA_OPTS:-} " in' \
+      '  *" -Xms"*|*" -XX:InitialRAMPercentage"*) ;;' \
+      '  *) JAVA_OPTS="-Xms${auto_xms_mb}m ${JAVA_OPTS:-}" ;;' \
+      'esac' \
+      'case " ${JAVA_OPTS:-} " in' \
+      '  *" -Xmx"*|*" -XX:MaxRAMPercentage"*) ;;' \
+      '  *) JAVA_OPTS="-Xmx${heap_mb}m ${JAVA_OPTS}" ;;' \
+      'esac' \
+      'case " ${JAVA_OPTS:-} " in' \
+      '  *" -XX:+Use"*"GC"*|*" -XX:-UseG1GC"*) ;;' \
+      '  *) JAVA_OPTS="-XX:+UseG1GC ${JAVA_OPTS}" ;;' \
+      'esac' \
+      'case " ${JAVA_OPTS:-} " in *" -XX:MaxGCPauseMillis="*) ;; *) JAVA_OPTS="${JAVA_OPTS} -XX:MaxGCPauseMillis=150" ;; esac' \
+      'case " ${JAVA_OPTS:-} " in *" -XX:+UseG1GC"*) JAVA_OPTS="${JAVA_OPTS} -XX:+ParallelRefProcEnabled" ;; esac' \
+      'JAVA_OPTS="${JAVA_OPTS} -XX:+ExplicitGCInvokesConcurrent"' \
       '# Word splitting is the point: JAVA_OPTS is a list of JVM options.' \
       'exec java ${JAVA_OPTS:-} "$@"' \
       > /usr/local/bin/hdsl-entrypoint \
@@ -719,6 +783,7 @@ ENV HDSL_DATA=/data \
     HDSL_PORT=3080 \
     NPM_CONFIG_REGISTRY=https://registry.npmjs.org/ \
     PNPM_STORE_DIR=/data/pnpm-store \
+    HDSL_JAVA_HEAP_MAX=${HDSL_DEFAULT_JAVA_HEAP_MAX} \
     HDSL_ZCODE_BUILD_BIN=/opt/node24/bin \
     LANG=C.UTF-8 \
     HOME=/home/hdsl

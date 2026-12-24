@@ -428,10 +428,36 @@ public final class BrandCatalog {
             latest = versions.isEmpty() ? "" : versions.get(0);
         } else if (brand.source() == Brand.Source.NPM) {
             versions = versions.stream().filter(brand::isReleaseVersion).toList();
+            if (brand == Brand.OPENCODE) {
+                // Only 2.6+ (bundled Web UI, proxied straight to serve) is supported
+                // on 2.x; for 1.x keep just the newest 30 so the picker stays short
+                // and never drags 900+ stale 1.x rows into a refresh.
+                versions = trimOpencodeVersions(versions);
+            }
             latest = versions.contains(latest)
                     ? latest : (versions.isEmpty() ? "" : versions.get(0));
         }
         return new Snapshot(List.copyOf(versions), latest, System.currentTimeMillis());
+    }
+
+    private static final int OPENCODE_LEGACY_KEEP = 30;
+
+    static List<String> trimOpencodeVersions(List<String> sortedVersions) {
+        List<String> out = new ArrayList<>();
+        int legacy = 0;
+        for (String v : sortedVersions) {
+            if (!brandReleaseClean(v)) continue;
+            if (OpenCodeSource.bundledWeb(v)) {
+                out.add(v);
+            } else if (!OpenCodeSource.isV2(v)) {
+                if (legacy++ < OPENCODE_LEGACY_KEEP) out.add(v);
+            }
+        }
+        return out;
+    }
+
+    private static boolean brandReleaseClean(String v) {
+        return v != null && v.matches("^\\d+\\.\\d+\\.\\d+$");
     }
 
     private static Entry refreshSafely(Brand brand, boolean force) {
@@ -493,8 +519,9 @@ public final class BrandCatalog {
                     0, 0, lastAttempt, 0, "network");
         }
         if (snapshot != null && !snapshot.versions().isEmpty()) {
+            List<String> stored = brand == Brand.OPENCODE ? trimOpencodeVersions(snapshot.versions()) : snapshot.versions();
             return new Entry(result.etag() == null ? "" : result.etag(),
-                    snapshot.versions(), snapshot.latest(), now, now,
+                    stored, stored.isEmpty() ? snapshot.latest() : stored.get(0), now, now,
                     result.limit(), result.remaining(), result.resetAt(),
                     0, 0, lastAttempt, 0, "network");
         }
@@ -580,13 +607,11 @@ public final class BrandCatalog {
                 Snapshot next = fetchNpmSnapshot("@opencode/cli");
                 if (next != null) {
                     java.util.List<String> merged = new ArrayList<>(snapshot.versions());
-                    // 2.0–2.3 read the browser path directly and cannot be
-                    // mounted; the picker never offers what the installer
-                    // refuses.
-                    merged.addAll(next.versions().stream()
-                            .filter(OpenCodeSource::isSource)
-                            .toList());
+                    // Store the unfiltered union; applyDisplayRules() filters
+                    // with hasBasePathSupport() on every read (including 304 cache hits).
+                    merged.addAll(next.versions());
                     merged.sort(NEWEST_FIRST);
+                    merged = trimOpencodeVersions(merged);
                     snapshot = new Snapshot(java.util.List.copyOf(merged),
                             merged.isEmpty() ? "" : merged.get(0), System.currentTimeMillis());
                 }

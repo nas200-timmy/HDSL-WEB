@@ -38,6 +38,7 @@ import {
 import { useMobileLayout } from "../hooks";
 import {
   OPENCODE_VERSION_LINES,
+  opencodeLineLabel,
   splitOpencodeVersions,
   visibleOpencodeVersions,
   type OpencodeVersionLine,
@@ -198,9 +199,8 @@ export function fallbackTuiBrand(external: ExternalInstance[]): BrandId {
 /// 等一拍：停止态与安装进度都是「隔一秒问一次」，用 await 写比嵌套 setTimeout 直白
 /// Version options for a brand whose major lines ship different packages.
 ///
-/// OpenCode 1.x installs `opencode-ai`; 2.x installs `@opencode/cli` but serves
-/// an SPA the panel builds from source, so choosing a 2.x version changes both
-/// the install path and the run mode. Grouping the picker keeps that visible,
+/// OpenCode 1.x installs `opencode-ai` (`web`); 2.6+ installs `@opencode/cli`
+/// and serves its bundled Rune Web UI from `serve`. Grouping the picker keeps that visible,
 /// and the 2.x line comes **first**: a user opening "install new version" wants
 /// the latest line, not a screen of old 1.x/0.x releases.
 function VersionOptions({
@@ -226,19 +226,14 @@ function VersionOptions({
   const lines = splitOpencodeVersions(versions);
   return (
     <>
-      {lines["2.x"].length > 0 && (
-        <optgroup label="2.x（源码构建 · 需 Bun）">
-          {lines["2.x"].map((version) => (
-            <option key={version} value={version}>{render(version)}</option>
-          ))}
-        </optgroup>
-      )}
-      {lines["1.x"].length > 0 && (
-        <optgroup label="1.x 及更早（opencode-ai）">
-          {lines["1.x"].map((version) => (
-            <option key={version} value={version}>{render(version)}</option>
-          ))}
-        </optgroup>
+      {OPENCODE_VERSION_LINES.map((line) =>
+        lines[line].length > 0 ? (
+          <optgroup key={line} label={opencodeLineLabel(line)}>
+            {lines[line].map((version) => (
+              <option key={version} value={version}>{render(version)}</option>
+            ))}
+          </optgroup>
+        ) : null,
       )}
     </>
   );
@@ -1449,7 +1444,7 @@ function VersionCard({
                 color: "var(--monet-on-surface-variant)",
               }}
             >
-              2.x（源码构建）已置顶；点 2.x / 1.x 按钮可隐藏对应版本组。
+              2.6+ 使用官方内置 Web UI 直接反代（免源码构建），1.x 仅列最新 30 个版本；点上方按钮可显示/隐藏对应组。
             </p>
           )}
 

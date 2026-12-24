@@ -1,6 +1,7 @@
 import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import { resolve } from "node:path";
+import { normalizePath } from "vite";
 
 // base 必须是绝对根路径：SPA 用 BrowserRouter、API/WS/静态资源也都是绝对根路径，
 // 面板只挂在根下（HdslServer 的 contextPath 就是 "/"；README 里那个「剥前缀」指的是
@@ -11,9 +12,10 @@ import { resolve } from "node:path";
 // 手机端刷新页面、把某个实例的链接加到主屏幕都会踩到，所以改成绝对路径。
 export default defineConfig({
   base: "/",
-  plugins: [react(), piEntry()],
+  plugins: [react(), piEntry(), piAgegr()],
   resolve: {
     alias: {
+      "@agegr": resolve(__dirname, "src/pi/agegr"),
       "@": resolve(__dirname, "src/pi/desktop"),
       "@contract": resolve(__dirname, "src/pi/contract"),
       "@shared": resolve(__dirname, "src/pi/shared"),
@@ -22,8 +24,8 @@ export default defineConfig({
   define: {
     "import.meta.env.VITE_APP_VERSION": JSON.stringify("0.8.0"),
     "import.meta.env.VITE_PI_VERSION": JSON.stringify("1.10.0"),
-    "process.env.NEXT_PUBLIC_APP_VERSION": JSON.stringify("0.8.0"),
-    "process.env.NEXT_PUBLIC_PI_VERSION": JSON.stringify("1.10.0"),
+    "process.env.NEXT_PUBLIC_APP_VERSION": JSON.stringify("0.25.0"),
+    "process.env.NEXT_PUBLIC_PI_VERSION": JSON.stringify("1.11.0"),
     "process.env.NODE_ENV": JSON.stringify(process.env.NODE_ENV ?? "production"),
   },
   build: {
@@ -80,6 +82,44 @@ function piEntry(): Plugin {
         }
         next();
       });
+    },
+  };
+}
+
+/// agegr/pi-web vendored frontend (`src/pi/agegr/`):
+/// - resolves its `@/` imports to `src/pi/agegr/` (desktop owns `@/`),
+///   resolved via a separate `@agegr/` alias in `resolve.alias` because Rollup
+///   applies alias before custom resolveId unless pre-plugin handles it.
+/// - maps next/navigation, next/dynamic, next/image to small browser shims;
+/// - prefixes string/template literals starting with `/api/` with the instance's
+///   runtime proxy base (`window.__PI_AGEGR_API_PREFIX__`).
+function piAgegr(): Plugin {
+  const dir = normalizePath(resolve(__dirname, "src/pi/agegr")) + "/";
+  const shims = normalizePath(resolve(__dirname, "src/pi/agegr-shims"));
+  return {
+    name: "hdsl-pi-agegr",
+    enforce: "pre",
+    resolveId(source, importer) {
+      const imp = importer ? normalizePath(importer.split("?")[0]) : "";
+      if (!imp.startsWith(dir)) return null;
+      if (source.startsWith("@/")) {
+        return resolve(__dirname, "src/pi/agegr", source.slice(2));
+      }
+      if (source === "next/navigation") return `${shims}/navigation.ts`;
+      if (source === "next/dynamic") return `${shims}/dynamic.tsx`;
+      if (source === "next/image") return `${shims}/image.tsx`;
+      return null;
+    },
+    transform(code, id) {
+      const clean = normalizePath(id.split("?")[0]);
+      if (!clean.startsWith(dir)) return null;
+      // Only rewrite icon asset prefixes; `/api/` URLs are routed by the
+      // runtime fetch/EventSource/open bridge in `src/pi/agegr/mount.tsx` so
+      // TypeScript union types like `"/api/a" | "/api/b"` stay untouched.
+      const finalCode = code
+        .replace(/(["'\`])\/icons\//g, "$1/pi-agegr/icons/")
+        .replace(/(["'\`])\/provider-icons\.svg/g, "$1/pi-agegr/provider-icons.svg");
+      return { code: finalCode, map: null };
     },
   };
 }

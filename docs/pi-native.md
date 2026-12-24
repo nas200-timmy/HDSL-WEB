@@ -4,12 +4,16 @@ Pi（`@earendil-works/pi-coding-agent`）在面板里是一个普通品牌实例
 启动/停止、终端、日志、账户注入都走现有品牌管理。「打开」进入 `/pi/<instanceId>`
 这个面板原生页面，不占用额外 loopback 端口，也不启动 pi-web 的 gateway/sessiond。
 
-`/pi/<id>` 有两套可切换的前端（品牌级开关，默认 **新版**）：
+`/pi/<id>` 有两套可切换的前端（品牌级开关，新默认 **agegr**；逃生通道为手搓 Pi 网页前端）：
 
 | 前端 | 设置值 | 技术栈 | 定位 |
 |---|---|---|---|
-| **新版（pi-desktop 内核）** | `desktop` | 收编的 `DLYZZT/pi-desktop` v0.8.0（Apache-2.0）`agent-host` + `renderer` | 默认主界面：多会话并行、文件树/预览、MCP/技能/插件管理、受管进程 |
-| **经典版（手搓 Pi）** | `legacy` | `web/src/pi/legacy/` + `pi --mode rpc` | 逃生通道：上游或新版出问题时一键切回 |
+| **新版（agegr Pi Web 内核）** | `agegr` | 收编的 `agegr/pi-web` 0.25.0（MIT，`brands/pi-agegr/` + `web/src/pi/agegr/`） | 默认主界面：子代理/MCP/技能/模型配置/文件预览等；去 Next.js、去自带密码页，由面板 Cookie 门禁接管 |
+| **逃生通道（手搓 Pi 网页前端）** | `legacy` | `web/src/pi/legacy/` + `pi --mode rpc` | 逃生通道：上游 agegr 前端出问题时一键切回手搓页面 |
+
+agegr 模式链路：浏览器访问 `/api/pi-native/<id>/agegr/api/...`（含 SSE、文件流与上传），由 `PiNativeApiServlet` 直接交给 `PiNativeManager.proxyAgegr` 流式反向代理到 Node 子进程（`pi-agegr-host.mjs`，仅监听 `127.0.0.1` 随机端口；`PiAgegrProcess` 与 `PiHostRuntime.materializeAgegr` 管理解包、SDK 链接与 30 分钟空闲回收）。登录页、`PI_WEB_PASSWORD`、`node-pty` 网页终端已禁用。旧版本若持久化了 `piFrontend=desktop`，读取时会自动归一为 `agegr`。
+
+agegr Host 物化在 `<实例 home>/.hdsl-pi/agegr-host/`，启动用 `node_modules` 就在 host 旁边；进程 `cwd` 固定为实例 home，只作为面板默认工作目录/目录浏览的基准。因此 SDK/依赖的定位以 host 模块自身位置（`import.meta.url` 或已导入 SDK 的 `getPackageDir()`）为准，不能像上游 Next.js 那样依赖 `process.cwd()`，否则默认目录为实例 home 时 MCP 会被整体关闭、内置 `llama.cpp` provider 也会加载失败。
 
 两套前端读写同一个 `PI_CODING_AGENT_DIR`（`<实例 home>/.pi/agent`），会话 JSONL、
 `models.json`、`auth.json`、`settings.json` 完全共享，切换无需迁移数据。
@@ -98,14 +102,16 @@ Node 子进程：pi-host.mjs（brands/pi-web/src/web/host-stdio.ts）
 
 - `brands/pi-web` 的 `npm run build` 会依次执行 `tsup` 与 `scripts/write-manifest.mjs`，
   生成 `out/host/manifest.json`（记录 `revision`、钉住的 `piVersion` 与文件清单）。
-- **本地打 jar 的前提**：根 `processResources` 依赖 `stagePiWebRuntime → buildPiWebHost + checkPiWebHost`。
-  干净克隆必须先执行 `(cd brands/pi-web && npm ci)`，Gradle 才会运行 `buildPiWebHost`；若只装了 `web`
-  依赖，任务因缺 `node_modules` 跳过，`checkPiWebHost` 会让构建直接失败。已预置 `out/host/manifest.json`
-  且 build 阶段无 npm（Docker）时可直接复用。CI 的 `build.yml`、`package.yml` 与本地 `package.sh`、
-  `package.cmd` 都已显式安装这两处依赖。
-- 根 `Dockerfile` 含独立的 `piweb` 阶段（`npm ci && npm run build`），`build` 阶段把
-  `out/host` 与许可证拷入，并由 `checkPiWebHost` 与 jar 内容断言把关；直接
-  `docker compose build` 即可完整构建，无需手工预编译。
+- `brands/pi-agegr` 的 `npm run build` 会执行 `scripts/generate-routes.mjs` 与 `scripts/build-host.mjs`，
+  生成 `out/host/pi-agegr-host.mjs` 与 `manifest.json`（记录 `revision`、`piVersion`、上游版本与文件清单）。
+- **本地打 jar 的前提**：根 `processResources` 依赖 `stagePiWebRuntime → buildPiWebHost + checkPiWebHost`
+  与 `stagePiAgegrRuntime → buildPiAgegrHost + checkPiAgegrHost`。干净克隆必须先执行
+  `(cd brands/pi-web && npm ci)` 与 `(cd brands/pi-agegr && npm ci --ignore-scripts)`，Gradle 才会运行
+  两个 host 构建任务；对应 `node_modules` 缺失时任务会跳过，`checkPiWebHost`/`checkPiAgegrHost` 会让
+  构建直接失败。已预置各自 `out/host/manifest.json` 且 build 阶段无 npm（Docker）时可直接复用。CI 的
+  `build.yml`、`package.yml` 与本地 `package.sh`、`package.cmd` 都已显式安装这几处依赖。
+- 根 `Dockerfile` 含独立的 `piweb` 阶段（构建 `brands/pi-web` 与 `brands/pi-agegr` 两个 host），
+  `build` 阶段把两者的 `out/host` 与许可证拷入；直接 `docker compose build` 即可完整构建，无需手工预编译。
 
 ## 代码位置
 

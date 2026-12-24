@@ -148,6 +148,29 @@ public final class HostPlatform {
         }
     }
 
+    /// Container marker check matching the panel's `Privileges.inContainer` rules
+    /// (Docker/podman marker file or a cgroup naming a container runtime). The
+    /// rescue module is standalone, so it checks the same facts directly.
+    public static boolean inContainer() {
+        return inContainer(Path.of("/.dockerenv"), Path.of("/run/.containerenv"),
+                Path.of("/proc/1/cgroup"), Path.of("/proc/self/cgroup"));
+    }
+
+    static boolean inContainer(Path dockerEnv, Path containerEnv, Path initCgroup, Path selfCgroup) {
+        if (Files.exists(dockerEnv) || Files.exists(containerEnv)) return true;
+        for (Path f : new Path[]{initCgroup, selfCgroup}) {
+            try {
+                if (!Files.isReadable(f)) continue;
+                String text = Files.readString(f, java.nio.charset.StandardCharsets.UTF_8).toLowerCase(java.util.Locale.ROOT);
+                for (String marker : new String[]{"/docker/", "/kubepods", "containerd", "docker/containerd", "lxc", "/podman/", "libpod-"}) {
+                    if (text.contains(marker)) return true;
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return false;
+    }
+
     /// 登录 shell：优先 `$SHELL`（可执行时），macOS 回退 `/bin/zsh`，其余 POSIX 回退 `/bin/sh`。
     public static List<String> defaultLoginShellArgv() {
         if (isWindows()) return List.of("cmd.exe", "/c");

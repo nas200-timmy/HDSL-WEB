@@ -142,4 +142,25 @@ class BrandCatalogTest {
         assertTrue(BrandCatalog.parseGitHubTags("").versions().isEmpty());
         assertTrue(BrandCatalog.parseGitHubTags("{\"message\":\"Not Found\"}").versions().isEmpty());
     }
+
+    @org.junit.jupiter.api.Test
+    void opencodeDisplayRulesOfferOnly26PlusAndLatest30Legacy() {
+        List<String> input = new java.util.ArrayList<>(List.of("2.6.7", "2.5.1", "2.4.0", "2.0.1"));
+        for (int i = 0; i < 45; i++) input.add("1.19." + (45 - i)); // 45 legacy 1.x versions
+        input.sort((a, b) -> {
+            String[] x = a.split("\\."), y = b.split("\\.");
+            for (int i = 0; i < 3; i++) {
+                int c = Integer.compare(Integer.parseInt(x[i]), Integer.parseInt(y[i]));
+                if (c != 0) return -c;
+            }
+            return 0;
+        });
+        BrandCatalog.Snapshot snap = BrandCatalog.applyDisplayRules(Brand.OPENCODE, input, "2.6.7");
+        assertTrue(snap.versions().contains("2.6.7"));
+        assertTrue(!snap.versions().contains("2.5.1"));
+        assertTrue(!snap.versions().contains("2.4.0"));
+        long legacyCount = snap.versions().stream().filter(v -> v.startsWith("1.")).count();
+        assertEquals(30, legacyCount, "only newest 30 of 1.x retained");
+        assertEquals("2.6.7", snap.latest());
+    }
 }

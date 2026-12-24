@@ -278,6 +278,7 @@ services:
 | 工作区只能挂到 `/home/hdsl/workspace` | 挂 `/home/hdsl` 整层会盖掉 entrypoint 每次启动重写的 pnpm 配置；不挂则重建容器时工作区里的文件会丢 |
 | MC 默认挂到 `/home/hdsl/mc`（`volume:hdsl-mc`） | 世界存档与 `server.jar` 在那儿；不挂 = 存档随容器一起没。`--mc /srv/mc` 换成宿主目录，`--mc none` 明确不挂 |
 | **MC 端口默认不发布** | 开服是暴露面。要开就在配置里填 `25565`（或 `25565-25575`），或者 `--mc-ports 25565`；宿主与容器同号，实例的 `server-port` 要跟它一致 |
+| **JVM 堆自适应 + 可配置内存上限** | 默认传 `HDSL_JAVA_HEAP_MAX=2g` 且不再硬写 `JAVA_OPTS=-Xmx1g`，由镜像入口按容器 cgroup 内存收缩堆；`--heap-max 4g` 改堆封顶，`--memory 8g` 加 `docker run --memory` 容器内存硬上限，`--java-opts "..."` 显式指定 `JAVA_OPTS`（含 `-Xmx` 时以它为准）。旧版脚本写的 `JAVA_OPTS=-Xmx1g` 在重跑 `--recreate` 时会自动清掉 |
 
 同名容器已存在时它先问「重启 / 重建容器（不重编）/ 重新构建镜像」，不会静默覆盖；
 `--yes` 加参数即可非交互执行，`--dry-run` 只打印计划。

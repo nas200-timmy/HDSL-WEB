@@ -6,7 +6,7 @@ initTheme();
 bindSystemThemeListener();
 
 interface PiPageInfo {
-  frontend: "desktop" | "legacy";
+  frontend: "agegr" | "legacy";
   instance: { id: string; name: string; version: string };
   wsUrl: string;
 }
@@ -46,22 +46,13 @@ async function boot(): Promise<void> {
     return;
   }
 
-  const { createWebPiBridge } = await import("./desktop/web/bridge");
-  const wsUrl = new URL(withBase(info.wsUrl), window.location.href);
-  wsUrl.protocol = wsUrl.protocol === "https:" ? "wss:" : "ws:";
-  window.piBridge = createWebPiBridge({
-    instanceId: info.instance.id,
-    wsUrl: wsUrl.toString(),
-    hostLogUrl: withBase(`/api/pi-native/${encodeURIComponent(info.instance.id)}/host-log`),
-    appVersion: "0.8.0",
-    onUnauthorized: () => {
-      void fetch(withBase("/api/auth/status"), { credentials: "same-origin", cache: "no-store" }).then((res) => {
-        if (res.status === 401) redirectToLogin();
-      });
-    },
-  });
-  const { mountDesktop } = await import("./desktop/web/mount");
-  mountDesktop(root);
+  if (info.frontend === "agegr") {
+    const { mountAgegr } = await import("./agegr/mount");
+    mountAgegr(root, info.instance.id);
+    return;
+  }
+
+  throw new Error("未知的 Pi 前端配置: " + (info.frontend as string));
 }
 
 void boot().catch((error) => {

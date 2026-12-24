@@ -50,8 +50,11 @@ services:
       # 下载源。npm 读这个环境变量；入口脚本会把它写进 pnpm 的全局 config.yaml，
       # 并导出给 corepack（下载 pnpm 本体用），所以国内设成 npmmirror 就能全链路加速。
       NPM_CONFIG_REGISTRY: ${NPM_REGISTRY:-https://registry.npmjs.org/}
-      # 额外 JVM 参数（例如限制堆上限）
-      JAVA_OPTS: ${JAVA_OPTS:--Xmx1g}
+      # 堆上限环境变量：默认 2g（按容器 cgroup 内存自动收缩，不超过这个上限）。
+      # 目标机器内存充裕或很紧时也可 docker build --build-arg HDSL_DEFAULT_JAVA_HEAP_MAX=…
+      HDSL_JAVA_HEAP_MAX: ${HDSL_JAVA_HEAP_MAX:-2g}
+      # 额外 JVM 参数（例如手动指定 -Xmx4g；一旦写了 -Xmx，脚本不再自动计算堆大小）。
+      # JAVA_OPTS: ${JAVA_OPTS:-}
       # 可选：pnpm 共享仓库位置（默认 /data/pnpm-store，在卷里，便于硬链接复用）
       # PNPM_STORE_DIR: /data/pnpm-store
       # 工作区：dsh 会话读写文件的地方，也是 dsh 进程的工作目录。

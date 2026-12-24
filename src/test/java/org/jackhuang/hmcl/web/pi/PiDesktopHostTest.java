@@ -57,9 +57,10 @@ class PiDesktopHostTest {
         BrandInstance instance = instance(data);
         try (PiNativeManager manager = new PiNativeManager(data)) {
             JsonObject initial = manager.info(instance.id());
-            assertEquals("desktop", initial.get("frontend").getAsString());
+            assertEquals("agegr", initial.get("frontend").getAsString());
+            assertEquals("agegr", manager.bootstrap(instance.id()).get("frontend").getAsString());
             assertEquals("/ws/pi-native/" + instance.id(), initial.get("wsUrl").getAsString());
-            assertEquals("desktop", manager.bootstrap(instance.id()).get("frontend").getAsString());
+            
 
             new BrandPolicy(data).set(Brand.PI_WEB,
                     new BrandPolicy.Entry(false, null, false, false, null, "legacy"));
@@ -191,6 +192,8 @@ class PiDesktopHostTest {
         }
         BrandInstance instance = new BrandInstanceManager(Brand.PI_WEB,
                 data.resolve("brands/pi-web/instances")).create("ws e2e", "2.202611.8");
+        new BrandPolicy(data).set(Brand.PI_WEB,
+                new BrandPolicy.Entry(false, null, false, false, null, "desktop"));
 
         try (org.jackhuang.hmcl.web.TestSupport.RunningServer running =
                      org.jackhuang.hmcl.web.TestSupport.start(data, Map.of(), config -> {
@@ -203,7 +206,7 @@ class PiDesktopHostTest {
                     .build(), java.net.http.HttpResponse.BodyHandlers.ofString());
             assertEquals(200, infoResponse.statusCode(), infoResponse.body());
             JsonObject info = JsonParser.parseString(infoResponse.body()).getAsJsonObject();
-            assertEquals("desktop", info.get("frontend").getAsString());
+            assertEquals("agegr", info.get("frontend").getAsString());
 
             var page = client.send(java.net.http.HttpRequest.newBuilder(
                             java.net.URI.create(running.baseUrl() + "/pi/" + instance.id()))
