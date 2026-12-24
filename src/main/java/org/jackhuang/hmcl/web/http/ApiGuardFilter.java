@@ -105,6 +105,7 @@ public final class ApiGuardFilter implements Filter {
                 || path.startsWith("/api/packs/")
                 || path.startsWith("/api/plugins/")
                 || path.startsWith("/api/chat/attachments")
+                || path.startsWith("/api/rescue/attachments")
                 || path.equals("/api/chat/avatars")
                 || path.equals("/api/chat/import")
                 || path.endsWith("/plugins/install")
