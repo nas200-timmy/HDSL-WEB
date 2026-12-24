@@ -287,6 +287,7 @@ docker compose up -d --build
 ./docker-install.sh --doctor # 只体检：docker/buildx/端口/磁盘，缺什么给什么命令
 ./docker-install.sh --base fedora   # 换运行时底座（debian 默认，另有 opensuse）
 ./docker-install.sh --mc-ports 25565-25575  # 顺带把 MC 游戏端口映射到宿主（默认不开）
+./docker-install.sh --heap-max 2g --memory 4g # JVM 堆上限 2g（默认 2g，按内存自适应）、容器总内存上限 4g
 ```
 
 它不依赖 compose（NAS 上常常没有），同名容器存在时会问「重启 / 重建容器 / 重新构建镜像」。

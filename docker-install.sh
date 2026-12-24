@@ -38,7 +38,7 @@ ENV_FILE="$REPO_DIR/.docker-install.env"
 DEFAULT_NAME="hdsl-web"
 DEFAULT_PORT="3080"
 DEFAULT_BIND="0.0.0.0"
-DEFAULT_JAVA_OPTS="-Xmx1g"
+DEFAULT_JAVA_HEAP_MAX="2g"
 NPM_MIRROR="https://registry.npmmirror.com/"
 NODE_MIRROR_CN="https://mirrors.cloud.tencent.com/nodejs-release"
 NODE_MIRROR_OFFICIAL="https://nodejs.org/dist"
@@ -66,6 +66,11 @@ MIRROR=""            # yes / no，空 = 交互时问
 NAME=""
 PORT=""
 BIND=""
+HEAP_MAX=""
+MEM_LIMIT=""
+HEAP_MAX_SET=0
+MEM_LIMIT_SET=0
+JAVA_OPTS_SET=0
 DATA=""
 WORKSPACE=""
 WORKSPACE_SET=0      # 交互里明确选了「不挂」时置 1，避免被状态文件里的旧值顶掉
@@ -114,6 +119,10 @@ usage() {
   --bind <地址>                   监听地址（默认 0.0.0.0；只本机用 127.0.0.1）
   --name <容器名>                 默认 hdsl-web
   --password <口令>               首启管理员口令（默认留空 = 网页初始化引导）
+  --heap-max <大小>               JVM 堆上限封顶值（默认 2g；镜像入口脚本还会按容器内存自动收缩）。
+                                  例：--heap-max 4g 配 --memory 8g；设 auto 或不写 -Xmx 即走自适应。
+  --memory <大小>                 容器内存硬上限，传给 docker run --memory（默认不限制，如 4g / 8g）。
+  --java-opts <参数>              透传给容器的 JAVA_OPTS；一旦含 -Xmx 就由它说了算（覆盖自适应堆计算）。
   --mirror | --no-mirror          镜像源：国内（npm→npmmirror、Node→腾讯、底座→docker.m.daocloud.io）
                                   或官方（npmjs / nodejs.org / Docker Hub）。
                                   不给这个参数时会弹一个上下键菜单，一次把三者都定下来。
@@ -174,6 +183,9 @@ while [ "$#" -gt 0 ]; do
         --bind) need_value "$@"; BIND="$2"; shift 2 ;;
         --name) need_value "$@"; NAME="$2"; shift 2 ;;
         --password) need_value "$@"; PASSWORD="$2"; PASSWORD_SET=1; shift 2 ;;
+        --heap-max) need_value "$@"; HEAP_MAX="$2"; HEAP_MAX_SET=1; shift 2 ;;
+        --memory) need_value "$@"; MEM_LIMIT="$2"; MEM_LIMIT_SET=1; shift 2 ;;
+        --java-opts) need_value "$@"; JAVA_OPTS="$2"; JAVA_OPTS_SET=1; shift 2 ;;
         --mirror) MIRROR=yes; shift ;;
         --no-mirror) MIRROR=no; shift ;;
         --restart) ACTION=restart; shift ;;
@@ -819,6 +831,8 @@ load_state() {
     PREV_BASE=${INSTALL_BASE:-}
     PREV_BASE_REGISTRY=${INSTALL_BASE_REGISTRY:-}
     PREV_APT_MIRROR=${INSTALL_APT_MIRROR:-}
+    PREV_HEAP_MAX=${INSTALL_HEAP_MAX:-}
+    PREV_MEM_LIMIT=${INSTALL_MEM_LIMIT:-}
 }
 
 save_state() {
@@ -841,6 +855,8 @@ save_state() {
         printf 'INSTALL_BASE_REGISTRY=%q\n' "$BASE_REGISTRY"
         # apt 源同理：国内机器上它决定了每次重建要不要再等十分钟。
         printf 'INSTALL_APT_MIRROR=%q\n' "$APT_MIRROR"
+        printf 'INSTALL_HEAP_MAX=%q\n' "$HEAP_MAX"
+        printf 'INSTALL_MEM_LIMIT=%q\n' "$MEM_LIMIT"
     } > "$STATE_FILE"
     chmod 600 "$STATE_FILE"
 }
@@ -852,7 +868,10 @@ save_env() {
             printf 'HDSL_PORT=%s\n' "$PORT"
             printf 'HDSL_MEDIA_ROOT=%s\n' "/home/hdsl/video"
             printf 'NPM_CONFIG_REGISTRY=%s\n' "$NPM_REGISTRY"
-            printf 'JAVA_OPTS=%s\n' "$JAVA_OPTS"
+            printf 'HDSL_JAVA_HEAP_MAX=%s\n' "$HEAP_MAX"
+            if [ -n "${JAVA_OPTS:-}" ]; then
+                printf 'JAVA_OPTS=%s\n' "$JAVA_OPTS"
+            fi
             if [ -n "$PASSWORD" ]; then
                 printf 'HDSL_ADMIN_PASSWORD=%s\n' "$PASSWORD"
             fi
@@ -1071,10 +1090,16 @@ run_container() {
         [ -n "$p" ] || continue
         mc_mappings+=(-p "${BIND}:${p}:${p}")
     done <<< "${MC_PORT_LIST:-}"
+    local mem_args=()
+    if [ -n "${MEM_LIMIT:-}" ] && [ "$MEM_LIMIT" != "0" ]; then
+        mem_args+=(--memory "$MEM_LIMIT")
+    fi
     local cmd=(docker run -d
         --name "$NAME"
         --restart unless-stopped
         --stop-timeout 40
+        ${mem_args[@]+"${mem_args[@]}"}
+        -e "HDSL_JAVA_HEAP_MAX=$HEAP_MAX"
         -p "${BIND}:${PORT}:${PORT}"
         ${mc_mappings[@]+"${mc_mappings[@]}"}
         --env-file "$ENV_FILE"
@@ -1329,6 +1354,9 @@ say "  格式 25565 / 25565-25575 / 25565,25566；留空 = 不对外开服（默
 MC_PORTS=$(ask "MC 游戏端口（映射到宿主）" "$MC_PORTS")
 PORT=$(ask "面板端口（容器内外同号）" "$PORT")
 BIND=$(ask "监听地址（0.0.0.0=局域网，127.0.0.1=只本机）" "$BIND")
+if [ "$ASSUME_YES" = 0 ] && [ "$HEAP_MAX_SET" = 0 ]; then
+    HEAP_MAX=$(ask "JVM 堆内存上限（按容器可用内存自适应，封顶此值；格式如 2g / 4g）" "$HEAP_MAX")
+fi
 if [ "$PASSWORD_SET" = 0 ]; then
     PASSWORD=$(ask_password)
 fi
@@ -1385,7 +1413,26 @@ if [ "$BASE_REGISTRY_SET" = 0 ]; then
     fi
 fi
 
-JAVA_OPTS="${JAVA_OPTS:-$DEFAULT_JAVA_OPTS}"
+# 堆与容器内存上限：命令行 > 上次状态文件 > 默认（2g 自适应，容器内存不设限）。
+# 环境变量里已有的 JAVA_OPTS（比如系统导出了 -Xmx）优先级高于状态，但要显式保存而非悄悄丢。
+if [ "$HEAP_MAX_SET" = 0 ]; then
+    HEAP_MAX="${PREV_HEAP_MAX:-$DEFAULT_JAVA_HEAP_MAX}"
+fi
+[ -n "$HEAP_MAX" ] || HEAP_MAX="$DEFAULT_JAVA_HEAP_MAX"
+if [ "$MEM_LIMIT_SET" = 0 ]; then
+    MEM_LIMIT="${PREV_MEM_LIMIT:-0}"
+fi
+MEM_LIMIT="${MEM_LIMIT:-0}"
+JAVA_OPTS="${JAVA_OPTS:-}"
+# 校验内存大小格式：数字 + 可选单位（b/k/m/g），"auto" 等价于默认 2g。
+valid_mem_size() { [[ "$1" =~ ^[0-9]+([bBkKmMgG])?$ ]]; }
+if [ "$HEAP_MAX" = "auto" ]; then HEAP_MAX="$DEFAULT_JAVA_HEAP_MAX"; fi
+if ! valid_mem_size "$HEAP_MAX"; then
+    die "--heap-max / HDSL_JAVA_HEAP_MAX 格式不对（收到：$HEAP_MAX），请写如 2g、4g、2048m"
+fi
+if [ "$MEM_LIMIT" != "0" ] && ! valid_mem_size "$MEM_LIMIT"; then
+    die "--memory 格式不对（收到：$MEM_LIMIT），请写如 4g、8g（或 0 表示不限制）"
+fi
 # 上次用过 --release，这次（比如 --rebuild）默认沿用：不沿用的话会静默掉回
 # 0.1.0-dev，「同一套配置重建」就变成了「换了个版本」。--no-release 显式关掉。
 # 底座：命令行 > 状态文件 > debian。空串也算"没指定"，这样 --rebuild 沿用上次的底座。
