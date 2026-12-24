@@ -43,6 +43,7 @@ jobs:
         working-directory: brands/pi-agegr
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
+          npm run typecheck
           npm run build
       # 兼容底线闸门：JS 语法钉在 es2020（es-check）+ CSS 特性黑名单
       # （scripts/compat-check.mjs）。底线定义见 docs/compatibility.md

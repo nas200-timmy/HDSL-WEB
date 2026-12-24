@@ -148,9 +148,9 @@ public final class PermissionGate {
                 // `docs/shadow` and `src/.../passwd` prose/tests readable, while /etc/passwd,
                 // auth/passwd or bare passwd are still blocked).
                 boolean systemName = seg.equals("shadow") || seg.equals("gshadow")
-                        || seg.equals("sudoers") || seg.equals("opasswd");
+                        || seg.equals("sudoers") || seg.equals("opasswd") || seg.equals("passwd");
                 if (!systemName || normalized.contains("/etc/") || segs.contains("auth")
-                        || normalized.startsWith("etc/")) {
+                        || normalized.startsWith("etc/") || segs.size() == 1) {
                     return seg;
                 }
             }

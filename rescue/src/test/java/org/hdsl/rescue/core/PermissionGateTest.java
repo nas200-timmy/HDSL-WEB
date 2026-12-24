@@ -734,6 +734,11 @@ class PermissionGateTest {
         assertNotNull(PermissionGate.secretMarker("C:\\panel\\data\\auth\\users.json"));
         assertNotNull(PermissionGate.secretMarker("/root/.ssh/config"));
         assertNotNull(PermissionGate.secretMarker("/etc/server.yaml"));
+        assertNotNull(PermissionGate.secretMarker("/etc/passwd"));
+        assertNotNull(PermissionGate.secretMarker("passwd"));
+        assertNotNull(PermissionGate.secretMarker("auth/passwd"));
+        assertNull(PermissionGate.secretMarker("docs/passwd"));
+        assertNull(PermissionGate.secretMarker("src/main/java/example/passwd"));
         assertNotNull(PermissionGate.secretMarker("/x/.env.local"));
     }
 }
