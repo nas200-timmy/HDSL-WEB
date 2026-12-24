@@ -15,7 +15,23 @@ function walk(dir) {
   return out.sort();
 }
 
-const files = walk(path.join(root, "app/api"));
+const rawFiles = walk(path.join(root, "app/api"));
+// Next.js routing priority: static segments outrank dynamic `[param]` segments
+// (e.g. `/api/agent/new` must beat `/api/agent/[id]`, and `/api/sessions/stats`
+// must beat `/api/sessions/[id]`). Sort by segment-level static-first weight.
+function routeRank(file) {
+  const dir = path.relative(path.join(root, "app/api"), path.dirname(file));
+  const segments = dir === "" ? [] : dir.split(path.sep);
+  // Static before catch-all `[...x]` before single `[x]` at the same depth.
+  const weight = segments.map((seg) => (seg.startsWith("[[...") ? "3" : seg.startsWith("[...") ? "2" : seg.startsWith("[") ? "1" : "0") + seg);
+  return [String(segments.length).padStart(3, "0") + ":" + weight.join("/"), dir].join("|");
+}
+const files = rawFiles.sort((a, b) => {
+  const ra = routeRank(a);
+  const rb = routeRank(b);
+  if (ra !== rb) return ra.localeCompare(rb);
+  return a.localeCompare(b);
+});
 const routes = files.map((file, i) => {
   const rel = "/" + path.relative(path.join(root, "app"), path.dirname(file)).split(path.sep).join("/");
   // Disabled features: pi-web's own password login and built-in terminal (node-pty).
