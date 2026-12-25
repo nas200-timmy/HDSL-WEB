@@ -147,6 +147,48 @@ class BashScriptAndPreviewTest {
         assertTrue(e.getMessage().contains("command is required"), e.getMessage());
     }
 
+    @Test
+    void commandIsNotSchemaRequiredSoScriptOnlyCallsAreNotBlocked() {
+        JsonObject schema = new RunCommandTool().parametersSchema();
+        assertFalse(schema.has("required") && schema.getAsJsonArray("required").size() > 0,
+                "Bash must not declare a required field while command/script are alternatives: " + schema);
+    }
+
+    /// Some model gateways fill missing required fields with `""` — and a
+    /// caller may still send `command: ""` alongside `script`. An empty command
+    /// is not a command, so script mode must still run instead of failing with
+    /// `command and script are mutually exclusive`.
+    @Test
+    void emptyCommandAlongsideScriptFallsBackToScriptMode() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeFalse(
+                System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).startsWith("windows"),
+                "script mode is POSIX-only");
+        JsonObject args = new JsonObject();
+        args.addProperty("command", "");
+        args.addProperty("script", "echo script-with-empty-command\n");
+        args.addProperty("timeoutSeconds", 10);
+        DefaultToolContext ctx = new DefaultToolContext(workspace, () -> false);
+        JsonObject out = com.google.gson.JsonParser.parseString(
+                new RunCommandTool().execute(args, ctx)).getAsJsonObject();
+        assertEquals(0, out.get("exitCode").getAsInt(), out.toString());
+        assertTrue(out.get("output").getAsString().contains("script-with-empty-command"), out.toString());
+
+        // BashPreview accepts the same shape.
+        BashPreviewTool preview = new BashPreviewTool();
+        JsonObject previewArgs = new JsonObject();
+        previewArgs.addProperty("command", "");
+        previewArgs.addProperty("script", "echo ok");
+        JsonObject previewOut = com.google.gson.JsonParser.parseString(
+                preview.execute(previewArgs, ctx)).getAsJsonObject();
+        assertEquals("echo ok", previewOut.get("previewed").getAsString(), previewOut.toString());
+
+        // Both blank still fails cleanly with `command is required`.
+        JsonObject blankArgs = new JsonObject();
+        blankArgs.addProperty("command", "  ");
+        ToolException e = assertThrows(ToolException.class, () -> new RunCommandTool().execute(blankArgs, ctx));
+        assertTrue(e.getMessage().contains("command is required"), e.getMessage());
+    }
+
     /// The script file must be readable by the shell that runs it. The panel
     /// writes as root while the command runs dropped to the agent uid, so a
     /// createTempFile 0600/root file fails with "Permission denied" — the bug

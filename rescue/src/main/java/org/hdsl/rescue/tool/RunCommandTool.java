@@ -89,7 +89,11 @@ public final class RunCommandTool implements Tool {
                         + "max 86400; the process tree is killed on timeout"));
         props.add("run_in_background", ToolSupport.prop("boolean", "Run as a background task and return its task id"));
         props.add("purpose", ToolSupport.prop("string", "One line describing why the command is run (shown to the approver)"));
-        return ToolSupport.objectSchema(props, "command");
+        // `command` is deliberately NOT marked required in the JSON schema:
+        // gateways enforce required fields by injecting `""` when the caller
+        // only passes `script`, which then trips the mutual-exclusion check.
+        // `execute` enforces "exactly one of command/script is non-blank".
+        return ToolSupport.objectSchema(props, (String[]) null);
     }
 
     @Override
@@ -99,8 +103,8 @@ public final class RunCommandTool implements Tool {
 
     @Override
     public String execute(JsonObject args, ToolContext ctx) throws Exception {
-        String command = ToolSupport.str(args, "command");
-        String script = ToolSupport.str(args, "script");
+        String command = blankToNull(ToolSupport.str(args, "command"));
+        String script = blankToNull(ToolSupport.str(args, "script"));
         if (command == null && script == null) {
             throw new ToolException("command is required");
         }
@@ -389,6 +393,10 @@ public final class RunCommandTool implements Tool {
 
     private static boolean isWindows() {
         return System.getProperty("os.name", "").toLowerCase(Locale.ROOT).startsWith("windows");
+    }
+
+    static @org.jetbrains.annotations.Nullable String blankToNull(@org.jetbrains.annotations.Nullable String value) {
+        return value == null || value.isBlank() ? null : value;
     }
 
     private static String defaultPath() {

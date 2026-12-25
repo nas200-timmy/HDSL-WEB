@@ -62,8 +62,8 @@ public final class BashPreviewTool implements Tool {
 
     @Override
     public String execute(JsonObject args, org.hdsl.rescue.core.ToolContext ctx) throws Exception {
-        String command = ToolSupport.str(args, "command");
-        String script = ToolSupport.str(args, "script");
+        String command = blankToNull(ToolSupport.str(args, "command"));
+        String script = blankToNull(ToolSupport.str(args, "script"));
         if (command == null && script == null) {
             throw new ToolException("command or script is required");
         }
@@ -118,5 +118,9 @@ public final class BashPreviewTool implements Tool {
     /// Local Gson holder so this class keeps a tiny dependency surface.
     private static final class ToolSupportGson {
         static final com.google.gson.Gson GSON = new com.google.gson.Gson();
+    }
+
+    private static @org.jetbrains.annotations.Nullable String blankToNull(@org.jetbrains.annotations.Nullable String value) {
+        return value == null || value.isBlank() ? null : value;
     }
 }
