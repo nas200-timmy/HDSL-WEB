@@ -42,13 +42,12 @@ import { MAX_ATTACHMENTS } from "../pages/chat/attachmentLimits";
 import type { ChatAttachment, ChatModelCapabilities, ChatReasoningMode, ChatSearchHit } from "../types";
 import {
   AssistantTimeline,
-  dropUnstartedTools,
   prepareTimelineTool,
   pushTimelineText,
-  settleTimelineTool,
-  startTimelineTool,
   type TimelineEntry,
 } from "../studio/AssistantTimeline";
+import { finishTurnEntries, settleToolForCall, startToolForCall, countRealUserPrompts } from "./toolPairing";
+import { ConfirmDialog } from "../components/Dialog";
 import {
   ToolApprovalDock,
   type ApprovalChoice,
@@ -73,9 +72,17 @@ import {
 } from "./rescueApi";
 import "./workbench.css";
 
-type AssistantItem = { key: string; role: "assistant"; entries: TimelineEntry[]; live?: boolean; model?: string };
+type AssistantItem = {
+  key: string;
+  role: "assistant";
+  entries: TimelineEntry[];
+  live?: boolean;
+  model?: string;
+  /** 触发本组回答的「第几个真实用户提问」（从 1 数起，排除压缩摘要/reminder），供撤回/分叉定位。 */
+  userTurnOrdinal?: number;
+};
 type ChatItem =
-  | { key: string; role: "user"; text: string; images?: string[]; attachments?: ChatAttachment[] }
+  | { key: string; role: "user"; text: string; images?: string[]; attachments?: ChatAttachment[]; turnOrdinal?: number }
   | AssistantItem
   | { key: string; role: "notice"; kind: "error" | "compaction" | "info"; text: string };
 
@@ -278,13 +285,21 @@ function appendToLiveAssistant(
     idx = next.length - 1;
   }
   const current = next[idx] as AssistantItem;
-  next[idx] = { ...current, entries: update(current.entries) };
+  let ord = current.userTurnOrdinal;
+  if (ord === undefined) {
+    for (let i = idx - 1; i >= 0; i--) {
+      const it = next[i];
+      if (it.role === "user" && it.turnOrdinal !== undefined) { ord = it.turnOrdinal; break; }
+    }
+  }
+  next[idx] = { ...current, entries: update(current.entries), userTurnOrdinal: ord };
   return next;
 }
 
 function settleInAssistant(
   items: ChatItem[],
   name: string,
+  callId: string | undefined,
   result: Record<string, unknown>,
   ms?: number,
 ): ChatItem[] {
@@ -293,7 +308,7 @@ function settleInAssistant(
   if (idx < 0) idx = lastIndexWhere(next, (item) => item.role === "assistant");
   if (idx < 0) return next;
   const current = next[idx] as AssistantItem;
-  next[idx] = { ...current, entries: settleTimelineTool(current.entries, name, result, ms) };
+  next[idx] = { ...current, entries: settleToolForCall(current.entries, name, callId, result, ms) };
   return next;
 }
 
@@ -308,22 +323,14 @@ function updateAgentEntry(
   return { ...prev, [id]: { ...existing, entries: update(existing.entries ?? []) } };
 }
 
-/// 子 Agent 的工具结果优先按 callId 落位，没有 id 时退回按名字匹配最后一条 pending。
+/// 子 Agent 的工具结果同样走统一 callId 优先配对。
 function settleTimelineToolForCall(
   entries: TimelineEntry[],
   name: string,
   callId: string | undefined,
   result: Record<string, unknown>,
 ): TimelineEntry[] {
-  if (callId) {
-    for (let i = entries.length - 1; i >= 0; i--) {
-      const entry = entries[i];
-      if (entry.kind === "tool" && entry.pending && entry.callId === callId) {
-        return [...entries.slice(0, i), { ...entry, result, pending: false }, ...entries.slice(i + 1)];
-      }
-    }
-  }
-  return settleTimelineTool(entries, name, result);
+  return settleToolForCall(entries, name, callId, result);
 }
 
 /// 把后端记录里的子代理转录（thinking/text/tool）转成时间线条目。
@@ -407,22 +414,30 @@ function agentCardsOf(agents: Record<string, AgentRow>): Record<string, {
 function historyToChatItems(session: RescueSession): ChatItem[] {
   const items: ChatItem[] = [];
   let assistant: AssistantItem | null = null;
-  const toolIndex = new Map<string, { item: AssistantItem; index: number }>();
+  // 队列而非单下标：重复/空 call.id 时不再覆盖已有索引，结果按顺序消费各自对应的行。
+  const toolQueues = new Map<string, Array<{ item: AssistantItem; index: number }>>();
+  let realUserOrdinal = 0;
 
-  for (const m of session.history) {
+  for (let h = 0; h < session.history.length; h++) {
+    const m = session.history[h];
     if (m.runtimeContext || m.injectedContext
         || (m.content ?? "").startsWith("<system-reminder>\n")) {
       continue;
     }
     if (m.role === "user"
         && (m.content || (m.images && m.images.length > 0) || (m.attachments && m.attachments.length > 0))) {
+      const isInternalUser = (m.content ?? "").startsWith("[历史上下文压缩摘要]")
+        || (m.content ?? "").startsWith("[压缩前模型自己写的交接]");
+      if (!isInternalUser) realUserOrdinal += 1;
       assistant = null;
+      toolQueues.clear();
       items.push({
         key: nk(),
         role: "user",
         text: m.content ?? "",
         images: m.images,
         attachments: m.attachments,
+        turnOrdinal: isInternalUser ? undefined : realUserOrdinal,
       });
       continue;
     }
@@ -430,7 +445,7 @@ function historyToChatItems(session: RescueSession): ChatItem[] {
       // A model switch mid-conversation starts a new bubble with its own model
       // badge instead of merging two different models' outputs under one label.
       if (!assistant || (m.model && assistant.model && m.model !== assistant.model)) {
-        assistant = { key: nk(), role: "assistant", entries: [], model: m.model };
+        assistant = { key: nk(), role: "assistant", entries: [], model: m.model, userTurnOrdinal: realUserOrdinal || undefined };
         items.push(assistant);
       } else if (!assistant.model && m.model) {
         assistant.model = m.model;
@@ -442,28 +457,55 @@ function historyToChatItems(session: RescueSession): ChatItem[] {
         assistant.entries.push({
           kind: "tool",
           name: call.name,
-          callId: call.id,
+          callId: call.id || undefined,
           args: safeParseObject(call.arguments),
           result: {},
           pending: true,
         });
-        toolIndex.set(call.id, { item: assistant, index: assistant.entries.length - 1 });
+        const index = assistant.entries.length - 1;
+        const q = toolQueues.get(call.id) ?? [];
+        q.push({ item: assistant, index });
+        toolQueues.set(call.id, q);
       }
       continue;
     }
     if (m.role === "tool") {
       const result = parseToolResult(m.content, !!m.isError);
-      const hit = m.toolCallId ? toolIndex.get(m.toolCallId) : undefined;
-      if (hit) {
-        const entry = hit.item.entries[hit.index];
+      const q = m.toolCallId ? toolQueues.get(m.toolCallId) : undefined;
+      let slot = q && q.length > 0 ? q.shift() : undefined;
+      if (!slot) {
+        // 同名 pending 兜底：在最后一个 assistant 分组里找最近一条同名未配对行。
+        const historyItems: ChatItem[] = items;
+        let target: AssistantItem | null = assistant;
+        if (!target) {
+          for (let k = historyItems.length - 1; k >= 0; k--) {
+            const candidate = historyItems[k];
+            if (candidate.role === "assistant") { target = candidate; break; }
+          }
+        }
+        if (target) {
+          const entriesOfTarget: TimelineEntry[] = target.entries;
+          for (let idx = entriesOfTarget.length - 1; idx >= 0; idx--) {
+            const e = entriesOfTarget[idx];
+            if (e.kind === "tool" && e.pending && (!m.name || e.name === m.name)) {
+              slot = { item: target, index: idx };
+              break;
+            }
+          }
+        }
+      }
+      if (!assistant && slot) assistant = slot.item;
+      if (slot) {
+        const entry = slot.item.entries[slot.index];
         if (entry && entry.kind === "tool") {
-          hit.item.entries[hit.index] = { ...entry, result, pending: false };
+          slot.item.entries[slot.index] = { ...entry, result, pending: false };
         }
       } else {
         if (!assistant) {
-          assistant = { key: nk(), role: "assistant", entries: [] };
+          assistant = { key: nk(), role: "assistant", entries: [], userTurnOrdinal: realUserOrdinal || undefined };
           items.push(assistant);
         }
+        // 找不到对应 tool_call 的结果作为已完成项追加（pending:false），绝不留下转圈孤儿。
         assistant.entries.push({
           kind: "tool",
           name: m.name ?? "tool",
@@ -471,6 +513,12 @@ function historyToChatItems(session: RescueSession): ChatItem[] {
           pending: false,
         });
       }
+    }
+  }
+  // 非 running 会话里落盘残留的 pending（例如上次强杀/崩溃）标记为中断，杜绝重开历史还转圈。
+  if (!session.running) {
+    for (const it of items) {
+      if (it.role === "assistant") it.entries = finishTurnEntries(it.entries);
     }
   }
   if (session.running) {
@@ -603,7 +651,7 @@ export function RescueWorkbench() {
   const reconnectAttemptRef = useRef(0);
   const applySessionRef = useRef<(session: RescueSession, opts?: { keepPanels?: boolean }) => void>(() => {});
   const openStreamRef = useRef<(sessionId: string) => Promise<void>>(async () => {});
-  const toolStartsRef = useRef<Record<string, number[]>>({});
+  const toolStartsRef = useRef<Record<string, number>>({});
   const bottomRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   /// 是否还在跟随最新内容：用户往上翻时立刻放开，滚回底部（或点“查看完成结果”）才重新接管。
@@ -643,16 +691,17 @@ export function RescueWorkbench() {
     });
   }, []);
 
-  const beginTool = useCallback((name: string) => {
-    const list = toolStartsRef.current[name] ?? (toolStartsRef.current[name] = []);
-    list.push(Date.now());
+  const beginTool = useCallback((name: string, callId?: string) => {
+    const key = callId || name;
+    toolStartsRef.current[key] = Date.now();
   }, []);
 
-  const endTool = useCallback((name: string): number | undefined => {
-    const list = toolStartsRef.current[name];
-    if (!list || list.length === 0) return undefined;
-    const started = list.pop();
-    return started == null ? undefined : Math.max(0, Date.now() - started);
+  const endTool = useCallback((name: string, callId?: string): number | undefined => {
+    const key = callId || name;
+    const started = toolStartsRef.current[key] as unknown as number | undefined;
+    if (started === undefined) return undefined;
+    delete toolStartsRef.current[key];
+    return Math.max(0, Date.now() - started);
   }, []);
 
   const clearStopTimer = useCallback(() => {
@@ -791,11 +840,13 @@ export function RescueWorkbench() {
                 return prev;
               }
             }
+            const ord = countRealUserPrompts(prev.map((it) => it.role === "user" ? it.text : undefined)) + 1;
             return [...prev, {
               key: nk(),
               role: "user",
               text,
               attachments: atts.length > 0 ? atts : undefined,
+              turnOrdinal: ord,
             }];
           });
           scrollBottom();
@@ -815,26 +866,26 @@ export function RescueWorkbench() {
           break;
         case "tool_call": {
           const name = event.name ?? "tool";
-          beginTool(name);
+          beginTool(name, event.id);
           const args = safeParseObject(event.arguments);
           setChatItems((prev) => appendToLiveAssistant(prev,
-            (entries) => startTimelineTool(entries, name, args, event.id)));
+            (entries) => startToolForCall(entries, name, args, event.id)));
           scrollBottom();
           break;
         }
         case "tool_result": {
           const name = event.name ?? "tool";
           const result = parseToolResult(event.result, !!event.isError);
-          const ms = endTool(name);
-          setChatItems((prev) => settleInAssistant(prev, name, result, ms));
+          const ms = endTool(name, event.id);
+          setChatItems((prev) => settleInAssistant(prev, name, event.id, result, ms));
           scrollBottom();
           break;
         }
         case "tool_rejected": {
           const name = event.name ?? "tool";
-          const ms = endTool(name);
+          const ms = endTool(name, event.id);
           const result = { error: "denied_by_user", message: event.reason ?? "已拒绝" };
-          setChatItems((prev) => settleInAssistant(prev, name, result, ms));
+          setChatItems((prev) => settleInAssistant(prev, name, event.id, result, ms));
           break;
         }
         case "approval_request":
@@ -981,7 +1032,7 @@ export function RescueWorkbench() {
         case "subagent_tool_request":
           if (event.id && event.name) {
             setAgents((prev) => updateAgentEntry(prev, event.id!, (entries) =>
-              startTimelineTool(entries, event.name!, safeParseObject(event.arguments),
+              startToolForCall(entries, event.name!, safeParseObject(event.arguments),
                 event.callId)));
           }
           break;
@@ -1052,8 +1103,8 @@ export function RescueWorkbench() {
           setQuestion(null);
           setCurrent((c) => (c ? { ...c, running: false } : c));
           setChatItems((prev) => prev
-            .map((item) => (item.role === "assistant" && item.live
-              ? { ...item, entries: dropUnstartedTools(item.entries), live: false }
+            .map((item) => (item.role === "assistant"
+              ? { ...item, entries: item.live ? finishTurnEntries(item.entries) : item.entries, live: false }
               : item))
             .filter((item) => !(item.role === "assistant" && item.entries.length === 0)));
           // 本轮结束，最后一块思考/工具组折起；仍停在底部。
@@ -1406,20 +1457,58 @@ export function RescueWorkbench() {
   const undoLastPrompt = useCallback(async () => {
     const cur = currentRef.current;
     if (!cur) return;
-    const lastUser = [...chatItems].reverse().find((item) => item.role === "user");
+    if (runningRef.current) {
+      toast("info", "回合还在运行，请先按停止键再撤回提示词");
+      return;
+    }
     try {
       const updated = await rescueApi.undo(cur.id);
-      applySession(updated);
-      if (lastUser && lastUser.role === "user") {
-        composerRef.current?.setValue(lastUser.text ?? "");
-        // 撤回后把原消息的附件放回输入区（与聊天页一致的还原方式）
-        setAttachments(lastUser.attachments ?? []);
-        setTimeout(() => composerRef.current?.focus(), 30);
-      }
+      applySession(updated, { keepPanels: true });
+      const prompt = typeof updated.undoPrompt === "string" ? updated.undoPrompt : "";
+      composerRef.current?.setValue(prompt);
+      setTimeout(() => composerRef.current?.focus(), 30);
+      toast("success", "已撤回最后一条提问并放回输入框（修改后重新发送即可）");
     } catch (e) {
+      toast("error", e instanceof Error ? e.message : "撤销失败");
       setError(e instanceof Error ? e.message : "撤销失败");
     }
-  }, [applySession, chatItems]);
+  }, [applySession]);
+
+  const [turnConfirm, setTurnConfirm] = useState<
+    { kind: "undo" | "fork"; ordinal: number } | null
+  >(null);
+  const [turnActionBusy, setTurnActionBusy] = useState(false);
+
+  const runConfirmedTurnAction = useCallback(async () => {
+    const action = turnConfirm;
+    if (!action) return;
+    const cur = currentRef.current;
+    if (!cur) { setTurnConfirm(null); return; }
+    setTurnActionBusy(true);
+    try {
+      if (action.kind === "fork") {
+        const fork = await rescueApi.forkSession(cur.id, action.ordinal);
+        setSessions((prev) => [
+          { id: fork.id, title: fork.title, model: fork.model, createdAt: Date.now(), running: false },
+          ...prev.filter((s) => s.id !== fork.id),
+        ]);
+        setTurnConfirm(null);
+        applySession(fork, { keepPanels: false });
+        toast("success", "已从这里分叉创建新会话");
+      } else {
+        const updated = await rescueApi.undo(cur.id, action.ordinal);
+        applySession(updated, { keepPanels: true });
+        composerRef.current?.setValue(updated.undoPrompt ?? "");
+        setTurnConfirm(null);
+        setTimeout(() => composerRef.current?.focus(), 30);
+        toast("success", "已撤回这轮提问并放回输入框；对话历史已落盘保存");
+      }
+    } catch (e) {
+      toast("error", e instanceof Error ? e.message : "操作失败");
+    } finally {
+      setTurnActionBusy(false);
+    }
+  }, [turnConfirm, applySession]);
 
   const effectiveMode = current?.permissionMode ?? draftMode;
 
@@ -1460,6 +1549,7 @@ export function RescueWorkbench() {
           role: "user",
           text,
           attachments: pendingAttachments.length > 0 ? pendingAttachments : undefined,
+          turnOrdinal: countRealUserPrompts(prev.map((it) => it.role === "user" ? it.text : undefined)) + 1,
         }]);
         composerRef.current?.clear();
         setAttachments([]);
@@ -1494,12 +1584,16 @@ export function RescueWorkbench() {
       } else {
         await ensureStream(target.id);
       }
-      setChatItems((prev) => [
-        ...prev,
-        { key: nk(), role: "user", text,
-          attachments: pendingAttachments.length > 0 ? pendingAttachments : undefined },
-        { key: nk(), role: "assistant", entries: [], live: true },
-      ]);
+      setChatItems((prev) => {
+        const ord = countRealUserPrompts(prev.map((it) => it.role === "user" ? it.text : undefined)) + 1;
+        return [
+          ...prev,
+          { key: nk(), role: "user" as const, text,
+            attachments: pendingAttachments.length > 0 ? pendingAttachments : undefined,
+            turnOrdinal: ord },
+          { key: nk(), role: "assistant" as const, entries: [], live: true, userTurnOrdinal: ord },
+        ];
+      });
       composerRef.current?.clear();
       setAttachments([]);
       
@@ -2313,7 +2407,16 @@ export function RescueWorkbench() {
                               onOpenAgent={onOpenAgentByCall}
                               textActions={(text) => <BubbleCopyActions text={text} />}
                             />
-                            <FullAnswerCopyActions entries={item.entries} labelOf={labelOf} />
+                            <FullAnswerCopyActions
+                              entries={item.entries}
+                              labelOf={labelOf}
+                              busy={turnActionBusy}
+                              canFork={!running && item.userTurnOrdinal !== undefined}
+                              canUndoTurn={!running && item.userTurnOrdinal !== undefined}
+                              onFork={() => item.userTurnOrdinal && setTurnConfirm({ kind: "fork", ordinal: item.userTurnOrdinal })}
+                              onUndoTurn={() => item.userTurnOrdinal && setTurnConfirm({ kind: "undo", ordinal: item.userTurnOrdinal })}
+                              onUndoLast={!running ? () => void undoLastPrompt() : undefined}
+                            />
                           </>
                         ) : (
                           <div className="chat-bubble chat-thinking">
@@ -3654,6 +3757,18 @@ export function RescueWorkbench() {
       </RwModal>
 
       <TerminalWindow target={terminalTarget} onClose={() => setTerminalTarget(null)} />
+      <ConfirmDialog
+        open={turnConfirm !== null}
+        title={turnConfirm?.kind === "fork" ? "从这里分叉新会话" : "撤回这一轮提问并改提示词"}
+        danger={turnConfirm?.kind === "undo"}
+        busy={turnActionBusy}
+        confirmLabel={turnConfirm?.kind === "fork" ? "创建分支会话" : "撤回并放回输入框"}
+        message={turnConfirm?.kind === "fork"
+          ? `将保留第 1～${turnConfirm?.ordinal ?? 0} 轮问答（含工具过程）复制到一个新会话并切换过去；原会话不受影响。`
+          : "将撤回这一轮用户提问及之后本轮所有回复（会保存到磁盘，刷新后也不会恢复），并把原提示词放回底部输入框供你修改后重发。\n\n注意：只回退对话上下文，本轮工具已经修改的文件、已经执行过的命令不会自动撤销。"}
+        onConfirm={() => void runConfirmedTurnAction()}
+        onCancel={() => { if (!turnActionBusy) setTurnConfirm(null); }}
+      />
       <SnackbarHost />
     </div>
   );

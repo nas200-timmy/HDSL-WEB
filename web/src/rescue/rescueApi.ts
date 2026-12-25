@@ -446,10 +446,14 @@ export const rescueApi = {
     request<{ ok: boolean }>(`/api/rescue/sessions/${encodeURIComponent(id)}/plan`, jsonInit("POST", { decision })),
   renameSession: (id: string, title: string) =>
     request<RescueSession>(`/api/rescue/sessions/${encodeURIComponent(id)}/rename`, jsonInit("POST", { title })),
-  forkSession: (id: string) =>
-    request<RescueSession>(`/api/rescue/sessions/${encodeURIComponent(id)}/fork`, jsonInit("POST", {})),
-  undo: (id: string) =>
-    request<RescueSession>(`/api/rescue/sessions/${encodeURIComponent(id)}/undo`, jsonInit("POST", {})),
+  forkSession: (id: string, afterUserTurnOrdinal?: number) =>
+    request<RescueSession>(`/api/rescue/sessions/${encodeURIComponent(id)}/fork`,
+      jsonInit("POST", afterUserTurnOrdinal != null ? { afterUserTurnOrdinal } : {})),
+  undo: (id: string, userTurnOrdinal?: number) =>
+    request<RescueSession & { undoPrompt?: string }>(
+      `/api/rescue/sessions/${encodeURIComponent(id)}/undo`,
+      jsonInit("POST", userTurnOrdinal != null ? { userTurnOrdinal } : {}),
+    ),
   compact: (id: string, instruction?: string) =>
     request<RescueSession>(`/api/rescue/sessions/${encodeURIComponent(id)}/compact`, jsonInit("POST", { instruction })),
   exportMd: (id: string) =>

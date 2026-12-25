@@ -10,7 +10,7 @@ import { PopupItem, PopupMenu, PopupSep } from "../components/PopupMenu";
 import { toast } from "../store";
 import { markdownToPlainText } from "../studio/copyText";
 import type { TimelineEntry } from "../studio/AssistantTimeline";
-import { fullAnswerText } from "./rescueCopy";
+import { bubbleTextEntries, fullAnswerText } from "./rescueCopy";
 import { tryCopyClipboardText } from "./clipboard";
 
 function useBubbleCopy() {
@@ -146,17 +146,27 @@ export function BubbleCopyActions({ text }: { text: string }) {
   );
 }
 
-/** 整条回复末尾的总入口：复制整个回答（含工具调用与思考过程）用于跨模型复盘。 */
+/** 整条回复末尾的总操作条：复制各格式、从这条后分叉新会话、撤回本轮提示词改完重跑。 */
 export function FullAnswerCopyActions({
-  entries, labelOf,
+  entries, labelOf, canFork, canUndoTurn, busy, onFork, onUndoTurn, onUndoLast,
 }: {
   entries: TimelineEntry[];
   labelOf: (name: string) => string;
+  /** 是否支持「从这条回答后分叉」（历史定位已知的会话里可用）。 */
+  canFork?: boolean;
+  /** 是否支持「撤回这一轮提问并放回输入框」（非运行中且定位到真实用户提问时可用）。 */
+  canUndoTurn?: boolean;
+  busy?: boolean;
+  onFork?: () => void;
+  onUndoTurn?: () => void;
+  /** 菜单底部的「撤回最后一条提问」，当本轮不是最后一轮时兜底。 */
+  onUndoLast?: () => void;
 }) {
   const anchorRef = useRef<HTMLButtonElement | null>(null);
   const [open, setOpen] = useState(false);
   const { copy, preview, copiedKey, manualDialog } = useBubbleCopy();
   const hasAny = entries.length > 0;
+  const bubbleMd = () => bubbleTextEntries(entries);
 
   return (
     <>
@@ -165,21 +175,21 @@ export function FullAnswerCopyActions({
           type="button"
           className="chat-msg-action"
           disabled={!hasAny}
-          title="复制这一整条回答（含正文、工具调用结果与思考过程），方便发给其他模型复盘"
-          onClick={() => copy(fullAnswerText(entries, labelOf, false), "full", "整条回答")}
+          title="复制本条回答里全部正文气泡的 Markdown（不含思考与工具调用）"
+          onClick={() => copy(bubbleMd(), "bubble-all", "正文")}
         >
-          <ContentCopyIcon size={13} /> {copiedKey === "full" ? "已复制整条" : "复制整条回复（含工具调用）"}
+          <ContentCopyIcon size={13} /> {copiedKey === "bubble-all" ? "已复制" : "复制正文"}
         </button>
         <button
           ref={anchorRef}
           type="button"
           className="chat-msg-action"
           disabled={!hasAny}
-          title="更多整条回复选项（纯文本格式或预览字数）"
+          title="更多操作：复制格式、从这条后分叉、撤回本轮提示词"
           aria-expanded={open}
           onClick={() => setOpen((v) => !v)}
         >
-          ▾
+          {busy ? "处理中…" : "更多 ▾"}
         </button>
       </div>
       <PopupMenu open={open} anchor={anchorRef.current} onClose={() => setOpen(false)}>
@@ -187,20 +197,68 @@ export function FullAnswerCopyActions({
           icon={<ContentCopyIcon size={14} />}
           onClick={() => {
             setOpen(false);
-            copy(fullAnswerText(entries, labelOf, true), "full-plain", "纯文本整条回答");
+            copy(bubbleMd(), "bubble-all", "正文 Markdown");
           }}
         >
-          复制整个回答 + 工具调用（纯文本）
+          复制正文带 Markdown（所有正文气泡）
         </PopupItem>
-        <PopupSep />
+        <PopupItem
+          icon={<ContentCopyIcon size={14} />}
+          onClick={() => {
+            setOpen(false);
+            copy(markdownToPlainText(bubbleMd()), "bubble-plain", "正文原文本");
+          }}
+        >
+          复制正文原文本（纯文本，去排版符号）
+        </PopupItem>
+        <PopupItem
+          icon={<ContentCopyIcon size={14} />}
+          onClick={() => {
+            setOpen(false);
+            copy(fullAnswerText(entries, labelOf, false), "full", "整个回答（含思考与工具）");
+          }}
+        >
+          复制整个回答（带思考和工具调用）
+        </PopupItem>
         <PopupItem
           onClick={() => {
             setOpen(false);
-            preview(fullAnswerText(entries, labelOf, false), "整条回复预览（含工具调用）");
+            preview(fullAnswerText(entries, labelOf, false), "整条回答预览");
           }}
         >
           预览整条内容 / 手动全选复制
         </PopupItem>
+        {(canFork || canUndoTurn || onUndoLast) && <PopupSep />}
+        {canFork && (
+          <PopupItem
+            onClick={() => {
+              setOpen(false);
+              onFork?.();
+            }}
+          >
+            从这条回答后分叉建立新会话
+          </PopupItem>
+        )}
+        {canUndoTurn && (
+          <PopupItem
+            onClick={() => {
+              setOpen(false);
+              onUndoTurn?.();
+            }}
+          >
+            撤回这一轮提问并放回输入框（改提示词重跑）
+          </PopupItem>
+        )}
+        {!canUndoTurn && onUndoLast && (
+          <PopupItem
+            onClick={() => {
+              setOpen(false);
+              onUndoLast();
+            }}
+          >
+            撤回最后一条提问并放回输入框
+          </PopupItem>
+        )}
       </PopupMenu>
       {manualDialog}
     </>

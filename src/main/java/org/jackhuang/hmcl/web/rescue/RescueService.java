@@ -2790,29 +2790,49 @@ public final class RescueService {
     }
 
     public JsonObject forkSession(String id) {
+        return forkSession(id, null);
+    }
+
+    public JsonObject forkSession(String id, @Nullable Integer afterUserTurnOrdinal) {
         RescueSession source = sessions.get(id);
         if (source == null) {
             openSession(id);
             source = sessions.get(id);
         }
         if (source == null) throw new IllegalArgumentException("会话不存在: " + id);
+        if (source.running.get()) throw new IllegalStateException("回合进行中，无法分叉会话（请先停止或等待完成）");
+        List<Message> snapshot;
+        synchronized (source.history) {
+            snapshot = new ArrayList<>(source.history);
+        }
+        int cut = snapshot.size();
+        if (afterUserTurnOrdinal != null) {
+            // Copy up to the (N+1)-th real user prompt (or end of history if N is the
+            // last turn). Since tool results of turn N all precede turn N+1, this
+            // boundary never splits a tool_call from its result.
+            cut = indexOfNthRealUserMessage(snapshot, afterUserTurnOrdinal + 1);
+            if (cut < 0) cut = snapshot.size();
+        }
+        List<Message> kept = new ArrayList<>(snapshot.subList(0, cut));
         try {
             java.util.Map<String, String> forkMeta = new java.util.HashMap<>();
             if (source.connectionId != null) {
                 forkMeta.put("connectionId", source.connectionId);
             }
             forkMeta.put("reasoningLevel", source.reasoningLevel);
-            String forkId = store.create(source.title + " (fork)", source.connection.model(),
+            String forkTitle = cut == snapshot.size()
+                    ? source.title + " (fork)" : source.title + " (分支)";
+            String forkId = store.create(forkTitle, source.connection.model(),
                     source.mode.id(), forkMeta);
-            List<Message> copy = new ArrayList<>(source.history);
-            for (Message m : copy) {
+            for (Message m : kept) {
                 store.appendMessage(forkId, m);
             }
-            RescueSession fork = new RescueSession(forkId, source.title + " (fork)",
+            RescueSession fork = new RescueSession(forkId, forkTitle,
                     source.connection, source.mode, Set.of(), 0);
             fork.connectionId = source.connectionId;
             fork.reasoningLevel = source.reasoningLevel;
-            fork.history.addAll(copy);
+            fork.workspace = source.workspace;
+            fork.history.addAll(kept);
             fork.runtime.setTodos(source.runtime.todos());
             fork.runtime.setPlanMode(source.runtime.planMode());
             fork.runtime.setPlanContent(source.runtime.planContent());
@@ -2823,6 +2843,18 @@ public final class RescueService {
         }
     }
 
+    private static int indexOfNthRealUserMessage(List<Message> history, int ordinal) {
+        int seen = 0;
+        for (int i = 0; i < history.size(); i++) {
+            Message m = history.get(i);
+            if (m.role() == Message.Role.USER && !isInjectedReminder(m) && !isCompactionSummary(m)) {
+                seen++;
+                if (seen == ordinal) return i;
+            }
+        }
+        return -1;
+    }
+
     public JsonObject undoLastPrompt(String id) {
         RescueSession session = sessions.get(id);
         if (session == null) {
@@ -2830,32 +2862,95 @@ public final class RescueService {
             session = sessions.get(id);
         }
         if (session == null) throw new IllegalArgumentException("会话不存在: " + id);
-        if (session.running.get()) throw new IllegalStateException("回合进行中，无法撤销");
+        int lastRealOrdinal = countRealUserMessages(session.history);
+        if (lastRealOrdinal <= 0) {
+            throw new IllegalStateException("没有可撤回的用户提问");
+        }
+        return undoTurn(id, lastRealOrdinal);
+    }
+
+    private static int countRealUserMessages(List<Message> history) {
+        int seen = 0;
+        for (Message m : history) {
+            if (m.role() == Message.Role.USER && !isInjectedReminder(m) && !isCompactionSummary(m)) seen++;
+        }
+        return seen;
+    }
+
+    /// Test-only hook (package-private): creates and persists a session with
+    /// the given messages without making a model call, returning its id.
+    String seedSessionForTests(ModelConnection connection, List<Message> messages) {
+        try {
+            String id = store.create("主会话", connection.model(), "ask");
+            RescueSession session = new RescueSession(id, "主会话", connection, PermissionMode.ASK, Set.of(), 0);
+            session.history.addAll(messages);
+            for (Message m : messages) store.appendMessage(id, m);
+            sessions.put(id, session);
+            return id;
+        } catch (java.io.IOException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /// Undoes the `userTurnOrdinal`-th real user prompt (counting from 1, ignoring
+    /// injected reminders and compaction summaries/hand-overs) and everything
+    /// after it, persisting to disk via `store.rewriteWithUsage` (previously undo
+    /// only trimmed memory, so reloading the session resurrected the undone turn).
+    /// The removed prompt text comes back as `undoPrompt` for the composer.
+    ///
+    /// Note: conversation history is rolled back, file edits / shell side effects
+    /// already performed by tools are NOT undone by this call.
+    public JsonObject undoTurn(String id, int userTurnOrdinal) {
+        RescueSession session = sessions.get(id);
+        if (session == null) {
+            openSession(id);
+            session = sessions.get(id);
+        }
+        if (session == null) throw new IllegalArgumentException("会话不存在: " + id);
+        if (session.running.get()) throw new IllegalStateException("回合进行中，无法撤销（请先按停止键）");
         List<Message> h = session.history;
-        int lastUser = -1;
-        for (int i = h.size() - 1; i >= 0; i--) {
-            Message m = h.get(i);
-            if (m.role() == Message.Role.USER && !isInjectedReminder(m) && !isCompactionSummary(m)) {
-                lastUser = i;
-                break;
-            }
+        int cutIndex = indexOfNthRealUserMessage(h, userTurnOrdinal);
+        if (cutIndex < 0) {
+            throw new IllegalArgumentException("找不到第 " + userTurnOrdinal + " 轮用户提问");
         }
-        if (lastUser >= 0) {
-            while (h.size() > lastUser) {
-                h.remove(h.size() - 1);
-            }
+        Message target = h.get(cutIndex);
+        String removedPrompt = target.content() == null ? "" : target.content();
+        List<String> removedImages = target.images();
+        while (h.size() > cutIndex) {
+            h.remove(h.size() - 1);
         }
-        // The removed tail may have carried the runtime-context reminder;
-        // forget the snapshot so the next turn re-derives it from history.
         session.runtimeContextSnapshot = null;
-        // The last provider usage measured a prompt that no longer exists
-        // after the undo: drop the sample anchor so the meter estimates from
-        // the trimmed history until the next model step reports real usage.
         session.lastInputTokens = 0;
         session.lastOutputTokens = 0;
         session.contextSampleIndex = -1;
+        try {
+            JsonObject meta = store.meta(id);
+            if (meta != null) {
+                meta.addProperty("title", session.title);
+                meta.addProperty("model", session.connection.model());
+                meta.addProperty("permissionMode", session.permissionModeId);
+                if (session.connectionId != null) meta.addProperty("connectionId", session.connectionId);
+                if (session.workspace != null) meta.addProperty("workspace", session.workspace.toString());
+                store.rewriteWithUsage(id, meta, h, usageBaseline(session, false));
+                for (JsonObject agent : session.subagents.values()) {
+                    persistSubagent(session, agent);
+                }
+            }
+        } catch (java.io.IOException e) {
+            throw new IllegalStateException("撤回已生效但保存到磁盘失败: " + e.getMessage(), e);
+        }
         broadcastState(session);
-        return sessionBootstrap(session);
+        JsonObject out = sessionBootstrap(session);
+        out.addProperty("undoPrompt", removedPrompt);
+        if (removedImages != null && !removedImages.isEmpty()) {
+            com.google.gson.JsonArray arr = new com.google.gson.JsonArray();
+            for (String img : removedImages) arr.add(img);
+            out.add("undoImages", arr);
+        }
+        JsonObject ev = event("undo", "sessionId", id);
+        ev.addProperty("userTurnOrdinal", userTurnOrdinal);
+        audit(session, "undo_turn", ev);
+        return out;
     }
 
     public JsonObject compactSession(String id, @Nullable String instruction) {
