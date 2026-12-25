@@ -107,18 +107,27 @@ public final class GitTool implements Tool {
                 + "Git(action=\"push\", backend=\"jgit\"), Git(action=\"clone\", url=\"...\", backend=\"jgit\"). "
                 + "Every result ends with the backend that served it ([backend: JGit ...] or [backend: system git ...]); "
                 + "action=which reports both. "
-                + "Read-only actions: status (branch, HEAD, staged/unstaged/untracked files), diff (staged=false "
+                + "Read-only actions: status (branch, HEAD, upstream ahead/behind when tracking is set, "
+                + "staged/unstaged/untracked files), diff (staged=false "
                 + "working tree vs index, staged=true index vs HEAD; optional path; stat=true gives per-file +/- "
                 + "line counts instead of the full diff), log (limit, path; oneline=true gives one line per commit "
                 + "instead of the full message), show (ref default HEAD: commit header + message + diff; ref=REV:path "
                 + "shows that file's content at the revision; optional path limits the diff), ls-files (tracked "
                 + "files; optional path), rev-parse (ref default HEAD -> full sha), tag (list tags), remote (list "
-                + "remotes with URLs), branch (list; pass name to create a branch at HEAD), which (show which git "
+                + "remotes with URLs), ls-remote (remote default origin: refs on the remote without fetching), "
+                + "reflog (ref default HEAD, limit default 20: local ref history), rev-list (range=A..B or a ref lists "
+                + "commits; range=A...B with left_right=true prints the left/right counts; contains=<commit> with "
+                + "ref=<tip> answers whether the tip contains that commit), merge-base (ref default HEAD and other "
+                + "required: common ancestor commit(s)), branch (list; all=true includes remote branches; "
+                + "contains=<commit> filters; pass name to create a branch at HEAD, with start_point=<rev> and "
+                + "force=true to move an existing branch; delete=true removes it, force=true for an unmerged one; "
+                + "set_upstream=<remote>/<branch> sets tracking), which (show which git "
                 + "backends are available). Mutating actions: init (create a repository), clone (url required: "
                 + "repository URL or local path; path = target directory, defaults to the repository name derived "
                 + "from the URL; branch = branch/tag to check out; depth=N for a shallow clone), add (stage changes; pass "
                 + "path or paths to limit, otherwise stages everything in the repository including deletions), "
-                + "commit (message required; add_all=true stages everything first; author_name/author_email default "
+                + "commit (message or message_file required — message_file reads the UTF-8 commit message from a "
+                + "file like git commit -F; add_all=true stages everything first; author_name/author_email default "
                 + "to the repository config), checkout (ref; create=true makes a new branch), reset (ref default "
                 + "HEAD; mode soft|mixed|hard), push (remote default origin, branch). backend=auto (default), "
                 + "system, or jgit forces one. Branch integration: fetch (remote default origin, prunes deleted "
@@ -156,7 +165,10 @@ public final class GitTool implements Tool {
         props.add("paths", ToolSupport.prop("array",
                 "add/rm: file/directory paths, relative to the workspace; add defaults to the whole repository"));
         props.add("message", ToolSupport.prop("string",
-                "commit: commit message (required); merge/stash push: optional message"));
+                "commit: commit message (or use message_file); merge/stash push: optional message"));
+        props.add("message_file", ToolSupport.prop("string",
+                "commit only: path to a UTF-8 file whose content is the commit message (like git commit -F); "
+                        + "mutually exclusive with message"));
         props.add("add_all", ToolSupport.prop("boolean",
                 "commit only: stage every change in the repository before committing (like git add -A)"));
         props.add("author_name", ToolSupport.prop("string",
@@ -167,14 +179,37 @@ public final class GitTool implements Tool {
                 "diff only: show the staged diff (index vs HEAD) instead of the working tree (default false)"));
         props.add("stat", ToolSupport.prop("boolean",
                 "diff only: summarise changed files with +/- line counts (like git diff --stat) instead of the full diff"));
-        props.add("limit", ToolSupport.prop("integer", "log only: number of commits (default 10, max 50)"));
+        props.add("limit", ToolSupport.prop("integer",
+                "log/reflog/rev-list: maximum entries (log default 10 max 50; reflog/rev-list default 20 max 100)"));
         props.add("oneline", ToolSupport.prop("boolean",
                 "log only: one line per commit (short hash, date, author, subject) instead of the full message"));
-        props.add("name", ToolSupport.prop("string", "branch only: create a branch with this name at HEAD"));
+        props.add("name", ToolSupport.prop("string",
+                "branch only: branch to create/move (with start_point/force), delete (with delete=true), "
+                        + "or configure (with set_upstream); for set_upstream defaults to the current branch"));
         props.add("ref", ToolSupport.prop("string",
-                "checkout/reset/show/rev-parse: branch name, commit-ish or REV:path (:path only for show); "
-                        + "reset/show/rev-parse default to HEAD"));
+                "checkout/reset/show/rev-parse/reflog/merge-base/rev-list: branch name, commit-ish or REV:path "
+                        + "(:path only for show); reset/show/rev-parse/reflog/merge-base default to HEAD; for "
+                        + "rev-list contains=<commit> this is the tip (default HEAD)"));
         props.add("create", ToolSupport.prop("boolean", "checkout only: create the branch before switching to it"));
+        props.add("start_point", ToolSupport.prop("string",
+                "branch only: revision the new/moved branch points at (default HEAD)"));
+        props.add("force", ToolSupport.prop("boolean",
+                "branch only: move an existing branch (create/force) or delete an unmerged branch (delete); "
+                        + "never applies to push"));
+        props.add("delete", ToolSupport.prop("boolean", "branch only: delete the branch named by name"));
+        props.add("set_upstream", ToolSupport.prop("string",
+                "branch only: <remote>/<branch> to set as the tracking branch for name (default current branch)"));
+        props.add("all", ToolSupport.prop("boolean",
+                "branch list only: include remote-tracking branches (like git branch -a)"));
+        props.add("contains", ToolSupport.prop("string",
+                "branch list: keep only branches containing this commit-ish; rev-list: commit-ish to test "
+                        + "whether ref (default HEAD) contains it"));
+        props.add("range", ToolSupport.prop("string",
+                "rev-list: revision range A...B (with left_right=true gives left/right counts), A..B, or a ref"));
+        props.add("left_right", ToolSupport.prop("boolean",
+                "rev-list only: with range=A...B return the left/right commit counts (git rev-list --left-right --count)"));
+        props.add("other", ToolSupport.prop("string",
+                "merge-base only: the second revision; ref (default HEAD) is the first"));
         props.add("mode", ToolSupport.prop("string", "reset only: soft | mixed (default) | hard"));
         props.add("remote", ToolSupport.prop("string", "push/fetch/pull: remote name or URL (default origin)"));
         props.add("branch", ToolSupport.prop("string",
@@ -301,6 +336,10 @@ public final class GitTool implements Tool {
                 case "rev-parse" -> revParse(repo, args);
                 case "tag" -> tags(repo);
                 case "remote" -> remotes(repo);
+                case "ls-remote" -> lsRemote(repo, args);
+                case "reflog" -> reflog(repo, args);
+                case "rev-list" -> revList(repo, args);
+                case "merge-base" -> mergeBase(repo, args);
                 case "branch" -> branch(repo, args);
                 case "add" -> add(repo, args, ctx);
                 case "commit" -> commit(repo, args, ctx);
@@ -479,6 +518,10 @@ public final class GitTool implements Tool {
         StringBuilder out = new StringBuilder();
         out.append("repo: ").append(repo.getWorkTree().getAbsolutePath()).append('\n');
         out.append("branch: ").append(branchLabel(repo)).append('\n');
+        String tracking = trackingLine(repo);
+        if (tracking != null) {
+            out.append(tracking).append('\n');
+        }
         out.append("HEAD: ").append(headSummary(repo)).append('\n');
         String state = inProgressState(repo);
         if (state != null) {
@@ -826,22 +869,324 @@ public final class GitTool implements Tool {
 
     private String branch(Repository repo, JsonObject args) throws Exception {
         String name = GitPolicy.textArg(args, "name");
-        if (name == null) {
-            List<Ref> refs = new Git(repo).branchList().call();
-            String current = currentBranch(repo);
-            if (refs.isEmpty()) {
-                return "no branches yet (no commits); current: " + branchLabel(repo);
+        boolean force = ToolSupport.boolOr(args, "force", false);
+        boolean delete = ToolSupport.boolOr(args, "delete", false);
+        boolean all = ToolSupport.boolOr(args, "all", false);
+        String contains = GitPolicy.textArg(args, "contains");
+        String startPoint = GitPolicy.textArg(args, "start_point");
+        String setUpstream = GitPolicy.textArg(args, "set_upstream");
+        Git git = new Git(repo);
+
+        if (delete) {
+            if (name == null) {
+                throw new ToolException("name is required with delete=true: the branch to delete");
             }
-            List<String> names = new ArrayList<>();
-            for (Ref ref : refs) {
-                String shortName = Repository.shortenRefName(ref.getName());
-                names.add(shortName.equals(current) ? "* " + shortName : "  " + shortName);
+            try {
+                git.branchDelete().setBranchNames(name).setForce(force).call();
+            } catch (org.eclipse.jgit.api.errors.CannotDeleteCurrentBranchException e) {
+                throw new ToolException("cannot delete the current branch: " + name);
+            } catch (org.eclipse.jgit.api.errors.NotMergedException e) {
+                throw new ToolException("branch " + name
+                        + " is not fully merged; pass force=true to delete it anyway");
+            } catch (GitAPIException e) {
+                throw new ToolException("could not delete branch " + name + ": " + describe(e));
             }
-            return "branches:\n" + String.join("\n", sort(names));
+            return "deleted branch " + name;
         }
-        Ref created = new Git(repo).branchCreate().setName(name).call();
-        return "created branch " + Repository.shortenRefName(created.getName())
-                + " at " + created.getObjectId().abbreviate(8).name();
+        if (setUpstream != null) {
+            String branchName = name;
+            if (branchName == null) {
+                branchName = currentBranch(repo);
+                if (branchName == null || branchName.isBlank()) {
+                    throw new ToolException("set_upstream needs name=: HEAD is detached");
+                }
+            }
+            if (repo.exactRef("refs/heads/" + branchName) == null) {
+                throw new ToolException("branch does not exist: " + branchName);
+            }
+            int slash = setUpstream.indexOf('/');
+            if (slash <= 0 || slash == setUpstream.length() - 1) {
+                throw new ToolException("set_upstream must be <remote>/<branch>, e.g. github/main; got: "
+                        + setUpstream);
+            }
+            String remote = setUpstream.substring(0, slash);
+            String remoteBranch = setUpstream.substring(slash + 1);
+            if (repo.resolve("refs/remotes/" + setUpstream) == null) {
+                throw new ToolException("remote-tracking branch not found: " + setUpstream
+                        + " (fetch the remote first, then set_upstream)");
+            }
+            org.eclipse.jgit.lib.StoredConfig config = repo.getConfig();
+            config.setString("branch", branchName, "remote", remote);
+            config.setString("branch", branchName, "merge", "refs/heads/" + remoteBranch);
+            config.save();
+            return "branch " + branchName + " now tracks " + setUpstream;
+        }
+        if (name != null) {
+            boolean existed = repo.exactRef("refs/heads/" + name) != null;
+            if (existed && !force) {
+                throw new ToolException("branch " + name + " already exists (pass force=true to move it)");
+            }
+            if (startPoint != null && repo.resolve(startPoint) == null) {
+                throw new ToolException("cannot resolve start_point " + startPoint + unresolvedHint(repo));
+            }
+            org.eclipse.jgit.api.CreateBranchCommand command = git.branchCreate()
+                    .setName(name)
+                    .setForce(force);
+            if (startPoint != null) {
+                command.setStartPoint(startPoint);
+            }
+            Ref created;
+            try {
+                created = command.call();
+            } catch (org.eclipse.jgit.api.errors.InvalidRefNameException e) {
+                throw new ToolException("not a valid branch name: " + name);
+            } catch (GitAPIException e) {
+                throw new ToolException("could not create branch " + name + ": " + describe(e));
+            }
+            String at = created.getObjectId() == null ? "?" : created.getObjectId().abbreviate(8).name();
+            return (existed ? "moved branch " : "created branch ") + Repository.shortenRefName(created.getName())
+                    + (existed ? " to " : " at ") + at;
+        }
+        org.eclipse.jgit.api.ListBranchCommand list = git.branchList();
+        if (all) {
+            list.setListMode(org.eclipse.jgit.api.ListBranchCommand.ListMode.ALL);
+        }
+        if (contains != null) {
+            if (repo.resolve(contains) == null) {
+                throw new ToolException("cannot resolve " + contains + unresolvedHint(repo));
+            }
+            list.setContains(contains);
+        }
+        List<Ref> refs = list.call();
+        String current = currentBranch(repo);
+        List<String> names = new ArrayList<>();
+        for (Ref ref : refs) {
+            String shortName = Repository.shortenRefName(ref.getName());
+            names.add(shortName.equals(current) ? "* " + shortName : "  " + shortName);
+        }
+        if (names.isEmpty()) {
+            if (contains != null) {
+                return "no branches contain " + contains;
+            }
+            return "no branches yet (no commits); current: " + branchLabel(repo);
+        }
+        return "branches:\n" + String.join("\n", sort(names));
+    }
+
+    /// Refs advertised by a remote, without fetching into the local repository.
+    private String lsRemote(Repository repo, JsonObject args) throws Exception {
+        String remote = GitPolicy.textArg(args, "remote");
+        if (remote == null) {
+            remote = "origin";
+        }
+        java.util.Collection<Ref> refs;
+        try {
+            refs = new Git(repo).lsRemote()
+                    .setRemote(remote)
+                    .setCredentialsProvider(NON_INTERACTIVE)
+                    .setTimeout(30)
+                    .call();
+        } catch (GitAPIException e) {
+            throw new ToolException("git ls-remote " + remote + " failed: " + describe(e)
+                    + jgitRemoteHint(remote));
+        }
+        return lsRemoteBody(remote, refs.stream()
+                .filter(ref -> ref.getObjectId() != null)
+                .map(ref -> "  " + ref.getObjectId().name() + " " + ref.getName())
+                .toList());
+    }
+
+    static String lsRemoteBody(String remote, List<String> lines) {
+        if (lines.isEmpty()) {
+            return "no refs advertised by " + remote;
+        }
+        return ToolSupport.bound("remote refs from " + remote + ":\n" + String.join("\n", sort(lines)),
+                MAX_STATUS_CHARS);
+    }
+
+    /// Why a JGit remote call failed, with the one limitation this build has:
+    /// the panel bundles JGit core only — no SSH transport.
+    static String jgitRemoteHint(String remote) {
+        if (remote != null && (remote.startsWith("ssh://") || remote.startsWith("git@")
+                || (remote.contains("@") && remote.contains(":") && !remote.contains("://")))) {
+            return " — JGit in this build is core-only (no SSH transport); use backend=system or backend=auto "
+                    + "with a system git";
+        }
+        return " — the tool never prompts for credentials; a local path remote or an anonymous https remote "
+                + "works, an SSH remote needs the system git backend";
+    }
+
+    /// Local reflog entries for a ref, newest first.
+    private String reflog(Repository repo, JsonObject args) throws Exception {
+        String ref = GitPolicy.textArg(args, "ref");
+        if (ref == null) {
+            ref = "HEAD";
+        }
+        int limit = Math.max(1, Math.min(100, ToolSupport.intOr(args, "limit", 20)));
+        String readerRef = ref;
+        if (repo.exactRef(readerRef) == null && repo.exactRef("refs/heads/" + ref) != null) {
+            readerRef = "refs/heads/" + ref;
+        }
+        org.eclipse.jgit.lib.ReflogReader reader = repo.getReflogReader(readerRef);
+        if (reader == null) {
+            return "no reflog for " + ref;
+        }
+        List<org.eclipse.jgit.lib.ReflogEntry> entries = reader.getReverseEntries(limit);
+        if (entries.isEmpty()) {
+            return "no reflog for " + ref;
+        }
+        List<String> lines = new ArrayList<>();
+        for (int i = 0; i < entries.size(); i++) {
+            org.eclipse.jgit.lib.ReflogEntry entry = entries.get(i);
+            String id = entry.getNewId() == null ? "00000000" : entry.getNewId().abbreviate(8).name();
+            String comment = entry.getComment() == null ? "" : entry.getComment();
+            lines.add("  " + ref + "@{" + i + "} " + id + " " + comment);
+        }
+        return ToolSupport.bound("reflog " + ref + ":\n" + String.join("\n", lines), MAX_STATUS_CHARS);
+    }
+
+    /// Commits, left/right counts over A...B, or an ancestor test with
+    /// `contains` + `ref`. JGit has no RevListCommand: the walk is done here
+    /// with the same semantics as git rev-list / git log --format.
+    private String revList(Repository repo, JsonObject args) throws Exception {
+        String contains = GitPolicy.textArg(args, "contains");
+        if (contains != null) {
+            String tipRef = GitPolicy.textArg(args, "ref");
+            if (tipRef == null) {
+                tipRef = "HEAD";
+            }
+            ObjectId ancestorId = resolveCommitish(repo, contains);
+            ObjectId tipId = resolveCommitish(repo, tipRef);
+            boolean yes;
+            try (org.eclipse.jgit.revwalk.RevWalk walk = new org.eclipse.jgit.revwalk.RevWalk(repo)) {
+                yes = walk.isMergedInto(walk.parseCommit(ancestorId), walk.parseCommit(tipId));
+            }
+            return containsAnswer(tipRef, contains, yes);
+        }
+        String range = GitPolicy.textArg(args, "range");
+        if (range == null) {
+            throw new ToolException("range is required (or contains=<commit> with ref=<tip>)");
+        }
+        if (ToolSupport.boolOr(args, "left_right", false)) {
+            int idx = range.indexOf("...");
+            if (idx <= 0 || idx + 3 >= range.length()) {
+                throw new ToolException("left_right=true needs range=A...B");
+            }
+            String leftRef = range.substring(0, idx).trim();
+            String rightRef = range.substring(idx + 3).trim();
+            if (leftRef.isEmpty() || rightRef.isEmpty()) {
+                throw new ToolException("left_right=true needs range=A...B with both sides named");
+            }
+            ObjectId leftId = resolveCommitish(repo, leftRef);
+            ObjectId rightId = resolveCommitish(repo, rightRef);
+            long left = countExclusive(repo, leftId, rightId);
+            long right = countExclusive(repo, rightId, leftId);
+            return leftRightBody(range, left, right);
+        }
+        int limit = Math.max(1, Math.min(100, ToolSupport.intOr(args, "limit", 20)));
+        String tipRef = range;
+        String excludeRef = null;
+        int dots = range.indexOf("..");
+        if (dots >= 0) {
+            if (range.startsWith("...", dots)) {
+                throw new ToolException("range A...B needs left_right=true (or use A..B to list commits)");
+            }
+            excludeRef = range.substring(0, dots).trim();
+            tipRef = range.substring(dots + 2).trim();
+            if (excludeRef.isEmpty() || tipRef.isEmpty()) {
+                throw new ToolException("range must name both sides, e.g. main..feature");
+            }
+        }
+        ObjectId tipId = resolveCommitish(repo, tipRef);
+        ObjectId excludeId = excludeRef == null ? null : resolveCommitish(repo, excludeRef);
+        List<String> lines = new ArrayList<>();
+        try (org.eclipse.jgit.revwalk.RevWalk walk = new org.eclipse.jgit.revwalk.RevWalk(repo)) {
+            walk.markStart(walk.parseCommit(tipId));
+            if (excludeId != null) {
+                walk.markUninteresting(walk.parseCommit(excludeId));
+            }
+            for (RevCommit commit : walk) {
+                if (lines.size() >= limit) {
+                    break;
+                }
+                lines.add(revListLine(commit.abbreviate(8).name(),
+                        DATE.format(commit.getAuthorIdent().getWhenAsInstant()),
+                        commit.getAuthorIdent().getName(), commit.getShortMessage()));
+            }
+        }
+        if (lines.isEmpty()) {
+            return "no commits in " + range;
+        }
+        return ToolSupport.bound("rev-list " + range + ":\n" + String.join("\n", lines), MAX_STATUS_CHARS);
+    }
+
+    /// Commits reachable from `startId` and not from `baseId`.
+    private static long countExclusive(Repository repo, ObjectId startId, ObjectId baseId) throws IOException {
+        long count = 0;
+        try (org.eclipse.jgit.revwalk.RevWalk walk = new org.eclipse.jgit.revwalk.RevWalk(repo)) {
+            walk.markStart(walk.parseCommit(startId));
+            walk.markUninteresting(walk.parseCommit(baseId));
+            for (RevCommit ignored : walk) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    static String leftRightBody(String range, long left, long right) {
+        return "rev-list " + range + ":\n  left: " + left + "\n  right: " + right;
+    }
+
+    static String containsAnswer(String tipRef, String contains, boolean yes) {
+        return "ref " + tipRef + " contains " + contains + ": " + (yes ? "yes" : "no");
+    }
+
+    static String revListLine(String shortSha, String date, String author, String subject) {
+        return shortSha + " " + date + " " + author + " " + subject;
+    }
+
+    /// Common ancestor commit(s) of two revisions.
+    private String mergeBase(Repository repo, JsonObject args) throws Exception {
+        String ref = GitPolicy.textArg(args, "ref");
+        if (ref == null) {
+            ref = "HEAD";
+        }
+        String other = ToolSupport.requireStr(args, "other",
+                new ToolException("other is required: the second revision for merge-base"));
+        ObjectId firstId = resolveCommitish(repo, ref);
+        ObjectId secondId = resolveCommitish(repo, other);
+        List<String> bases = new ArrayList<>();
+        try (org.eclipse.jgit.revwalk.RevWalk walk = new org.eclipse.jgit.revwalk.RevWalk(repo)) {
+            walk.markStart(walk.parseCommit(firstId));
+            walk.markStart(walk.parseCommit(secondId));
+            walk.setRevFilter(org.eclipse.jgit.revwalk.filter.RevFilter.MERGE_BASE);
+            for (RevCommit commit : walk) {
+                bases.add(commit.getName());
+            }
+        }
+        return mergeBaseBody(ref, other, bases);
+    }
+
+    static String mergeBaseBody(String ref, String other, List<String> bases) {
+        if (bases.isEmpty()) {
+            return "no merge-base between " + ref + " and " + other;
+        }
+        return "merge-base " + ref + " " + other + ":\n  " + String.join("\n  ", sort(bases));
+    }
+
+    /// Resolves a commit-ish to an object id, with the same actionable error
+    /// both backends return.
+    private static ObjectId resolveCommitish(Repository repo, String ref) throws ToolException {
+        ObjectId id;
+        try {
+            id = repo.resolve(ref);
+        } catch (IOException e) {
+            id = null;
+        }
+        if (id == null) {
+            throw new ToolException("cannot resolve " + ref + unresolvedHint(repo));
+        }
+        return id;
     }
 
     private String add(Repository repo, JsonObject args, ToolContext ctx) throws Exception {
@@ -884,10 +1229,42 @@ public final class GitTool implements Tool {
         return ToolSupport.bound("staged:\n  " + String.join("\n  ", sort(staged)), MAX_STATUS_CHARS);
     }
 
+    /// A commit message resolved from `message` or `message_file` (like
+    /// `git commit -F`). Shared by both backends so the rules cannot drift.
+    record CommitMessage(String text, boolean fromFile) {
+    }
+
+    static CommitMessage commitMessage(JsonObject args, ToolContext ctx) throws ToolException {
+        String message = GitPolicy.textArg(args, "message");
+        String file = GitPolicy.textArg(args, "message_file");
+        if (message != null && file != null) {
+            throw new ToolException("pass either message or message_file, not both");
+        }
+        if (file != null) {
+            Path path = ctx.resolve(file);
+            if (!Files.isRegularFile(path)) {
+                throw new ToolException("message_file is not a regular file: " + file);
+            }
+            String text;
+            try {
+                text = Files.readString(path, StandardCharsets.UTF_8);
+            } catch (IOException e) {
+                throw new ToolException("could not read message_file " + file + ": " + e.getMessage());
+            }
+            if (text.isBlank()) {
+                throw new ToolException("message_file is empty: " + file);
+            }
+            return new CommitMessage(text, true);
+        }
+        if (message == null) {
+            throw new ToolException("message or message_file is required: describe the commit");
+        }
+        return new CommitMessage(message, false);
+    }
+
     private String commit(Repository repo, JsonObject args, ToolContext ctx) throws Exception {
         requireWorkTree(repo, "commit");
-        String message = ToolSupport.requireStr(args, "message",
-                new ToolException("message is required: describe the commit"));
+        CommitMessage resolved = commitMessage(args, ctx);
         Git git = new Git(repo);
         if (ToolSupport.boolOr(args, "add_all", false)) {
             git.add().addFilepattern(".").setAll(true).call();
@@ -901,7 +1278,14 @@ public final class GitTool implements Tool {
             throw new ToolException("nothing staged to commit; call action=add first, or pass add_all=true");
         }
         PersonIdent who = identity(repo, args);
-        RevCommit commit = git.commit().setMessage(message).setAuthor(who).setCommitter(who).call();
+        var command = git.commit().setMessage(resolved.text()).setAuthor(who).setCommitter(who);
+        if (resolved.fromFile()) {
+            // `git commit -F` defaults to the `whitespace` cleanup (trailing
+            // whitespace/blank lines stripped, `#` lines kept). Spell it out in
+            // JGit so both backends commit the exact same message.
+            command.setCleanupMode(org.eclipse.jgit.lib.CommitConfig.CleanupMode.WHITESPACE);
+        }
+        RevCommit commit = command.call();
         StringBuilder out = new StringBuilder();
         out.append("commit ").append(commit.getName()).append('\n');
         out.append("branch ").append(branchLabel(repo)).append('\n');
@@ -1482,6 +1866,34 @@ public final class GitTool implements Tool {
         } catch (IOException ignored) {
         }
         return "(detached HEAD)";
+    }
+
+    /// The `upstream: …` line for `status`, or null when the current branch
+    /// tracks nothing. Reads the local remote-tracking ref only (no network).
+    static @Nullable String trackingLine(Repository repo) {
+        String branch = currentBranch(repo);
+        if (branch == null || branch.isBlank()) {
+            return null;
+        }
+        try {
+            org.eclipse.jgit.lib.BranchTrackingStatus status =
+                    org.eclipse.jgit.lib.BranchTrackingStatus.of(repo, branch);
+            if (status == null) {
+                return null;
+            }
+            String upstream = status.getRemoteTrackingBranch();
+            if (upstream != null) {
+                upstream = Repository.shortenRefName(upstream);
+            }
+            return trackingLine(upstream == null ? "(unknown)" : upstream,
+                    status.getAheadCount(), status.getBehindCount());
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
+    static String trackingLine(String upstream, int ahead, int behind) {
+        return "upstream: " + upstream + " (ahead " + ahead + ", behind " + behind + ")";
     }
 
     private static String currentBranch(Repository repo) {

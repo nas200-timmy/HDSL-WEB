@@ -869,4 +869,244 @@ class GitToolTest {
             SystemGit.clearProbeCache();
         }
     }
+
+    /// `commit` takes the message from a file like `git commit -F`, and both
+    /// backends write the same message body.
+    @Test
+    void commitMessageFileWorksOnBothBackends() throws Exception {
+        SystemGit.clearProbeCache();
+        try {
+            ToolContext ctx = ctx();
+            skipWithoutSystemGit(ctx);
+            GitTool tool = new GitTool();
+            String messageText = "feat: from file\n\nbody line\n# a comment kept\n\n\n";
+            for (String backend : new String[]{"system", "jgit"}) {
+                Path repoDir = workspace.resolve("msgfile-" + backend);
+                Files.createDirectories(repoDir);
+                ToolContext repoCtx = new DefaultToolContext(repoDir, () -> false);
+                tool.execute(args("action", "init", "backend", backend), repoCtx);
+                Files.writeString(repoDir.resolve("a.txt"), "one\n");
+                Files.writeString(repoDir.resolve("COMMIT_MSG.txt"), messageText);
+                JsonObject commit = args("action", "commit", "message_file", "COMMIT_MSG.txt",
+                        "add_all", "true", "author_name", "nas200-timmy",
+                        "author_email", "nas200-timmy@users.noreply.github.com",
+                        "backend", backend);
+                String out = tool.execute(commit, repoCtx);
+                assertTrue(out.contains("commit "), backend + ": " + out);
+                String shown = bodyOf(tool.execute(args("action", "show", "backend", backend), repoCtx));
+                assertTrue(shown.contains("feat: from file"), backend + ": " + shown);
+                assertTrue(shown.contains("body line"), backend + ": " + shown);
+                assertTrue(shown.contains("# a comment kept"),
+                        backend + ": git commit -F keeps # lines: " + shown);
+            }
+
+            // Validation: both/neither/empty are actionable errors.
+            Path repoDir = workspace.resolve("msgfile-reject");
+            Files.createDirectories(repoDir);
+            ToolContext repoCtx = new DefaultToolContext(repoDir, () -> false);
+            tool.execute(args("action", "init"), repoCtx);
+            Files.writeString(repoDir.resolve("a.txt"), "x\n");
+            Files.writeString(repoDir.resolve("empty.txt"), "   \n");
+            ToolException both = assertThrows(ToolException.class, () -> tool.execute(
+                    args("action", "commit", "message", "m", "message_file", "empty.txt", "add_all", "true"),
+                    repoCtx));
+            assertTrue(both.getMessage().contains("either message or message_file"), both.getMessage());
+            ToolException empty = assertThrows(ToolException.class, () -> tool.execute(
+                    args("action", "commit", "message_file", "empty.txt", "add_all", "true"), repoCtx));
+            assertTrue(empty.getMessage().contains("empty"), empty.getMessage());
+            ToolException missing = assertThrows(ToolException.class, () -> tool.execute(
+                    args("action", "commit", "add_all", "true"), repoCtx));
+            assertTrue(missing.getMessage().contains("message"), missing.getMessage());
+        } finally {
+            SystemGit.clearProbeCache();
+        }
+    }
+
+    /// `branch` force-move/start_point/delete/set_upstream and the status
+    /// upstream line behave the same on both backends.
+    @Test
+    void branchLifecycleWorksOnBothBackends() throws Exception {
+        SystemGit.clearProbeCache();
+        try {
+            ToolContext ctx = ctx();
+            skipWithoutSystemGit(ctx);
+            GitTool tool = new GitTool();
+            for (String backend : new String[]{"system", "jgit"}) {
+                Path repoDir = workspace.resolve("branch-" + backend);
+                Files.createDirectories(repoDir);
+                ToolContext repoCtx = new DefaultToolContext(repoDir, () -> false);
+                tool.execute(args("action", "init", "backend", backend), repoCtx);
+                try (Repository repo = new FileRepositoryBuilder()
+                        .setGitDir(repoDir.resolve(".git").toFile()).build()) {
+                    repo.getConfig().setString("user", null, "name", "nas200-timmy");
+                    repo.getConfig().setString("user", null, "email", "nas200-timmy@users.noreply.github.com");
+                    repo.getConfig().save();
+                }
+                Files.writeString(repoDir.resolve("a.txt"), "base\n");
+                tool.execute(commitArgs("base", "add_all", "true", "backend", backend), repoCtx);
+                String baseSha = bodyOf(tool.execute(
+                        args("action", "rev-parse", "backend", backend), repoCtx)).strip();
+                Files.writeString(repoDir.resolve("b.txt"), "second\n");
+                tool.execute(commitArgs("second", "add_all", "true", "backend", backend), repoCtx);
+                String secondSha = bodyOf(tool.execute(
+                        args("action", "rev-parse", "backend", backend), repoCtx)).strip();
+
+                // create at HEAD, then create at an explicit start_point
+                assertTrue(tool.execute(args("action", "branch", "name", "feature", "backend", backend),
+                        repoCtx).contains("created branch feature"));
+                String atBase = tool.execute(args("action", "branch", "name", "old",
+                        "start_point", "HEAD~1", "backend", backend), repoCtx);
+                assertTrue(atBase.contains("created branch old at " + baseSha.substring(0, 8)), atBase);
+
+                // moving an existing branch needs force=true
+                ToolException exists = assertThrows(ToolException.class, () -> tool.execute(
+                        args("action", "branch", "name", "feature", "backend", backend), repoCtx));
+                assertTrue(exists.getMessage().contains("already exists"), exists.getMessage());
+                String moved = tool.execute(args("action", "branch", "name", "feature",
+                        "start_point", "HEAD~1", "force", "true", "backend", backend), repoCtx);
+                assertTrue(moved.contains("moved branch feature to " + baseSha.substring(0, 8)), moved);
+                assertEquals(baseSha, bodyOf(tool.execute(args("action", "rev-parse", "ref", "feature",
+                        "backend", backend), repoCtx)).strip());
+
+                // deleting an unmerged branch: refused without force, allowed with it
+                tool.execute(args("action", "branch", "name", "wip", "backend", backend), repoCtx);
+                tool.execute(args("action", "checkout", "ref", "wip", "backend", backend), repoCtx);
+                Files.writeString(repoDir.resolve("wip.txt"), "wip\n");
+                tool.execute(commitArgs("wip work", "add_all", "true", "backend", backend), repoCtx);
+                tool.execute(args("action", "checkout", "ref", "main", "backend", backend), repoCtx);
+                ToolException unmerged = assertThrows(ToolException.class, () -> tool.execute(
+                        args("action", "branch", "name", "wip", "delete", "true", "backend", backend), repoCtx));
+                assertTrue(unmerged.getMessage().contains("not fully merged"), unmerged.getMessage());
+                String deleted = tool.execute(args("action", "branch", "name", "wip",
+                        "delete", "true", "force", "true", "backend", backend), repoCtx);
+                assertTrue(deleted.contains("deleted branch wip"), deleted);
+                ToolException current = assertThrows(ToolException.class, () -> tool.execute(
+                        args("action", "branch", "name", "main", "delete", "true", "backend", backend), repoCtx));
+                assertTrue(current.getMessage().contains("cannot delete the current branch"), current.getMessage());
+
+                // upstream tracking against a local bare remote
+                Path remote = Files.createTempDirectory("git-branch-remote-");
+                try (Git bare = Git.init().setBare(true).setDirectory(remote.toFile()).call()) {
+                    assertTrue(bare.getRepository().isBare());
+                }
+                tool.execute(args("action", "push", "remote", remote.toString(), "branch", "main",
+                        "backend", backend), repoCtx);
+                try (Repository repo = new FileRepositoryBuilder()
+                        .setGitDir(repoDir.resolve(".git").toFile()).build()) {
+                    repo.getConfig().setString("remote", "origin", "url", remote.toString());
+                    repo.getConfig().setString("remote", "origin", "fetch",
+                            "+refs/heads/*:refs/remotes/origin/*");
+                    repo.getConfig().save();
+                }
+                tool.execute(args("action", "fetch", "remote", "origin", "backend", backend), repoCtx);
+                String tracked = tool.execute(args("action", "branch", "set_upstream", "origin/main",
+                        "backend", backend), repoCtx);
+                assertTrue(tracked.contains("branch main now tracks origin/main"), tracked);
+                String status = bodyOf(tool.execute(args("action", "status", "backend", backend), repoCtx));
+                assertTrue(status.contains("upstream: origin/main (ahead 0, behind 0)"), status);
+                Files.writeString(repoDir.resolve("c.txt"), "third\n");
+                tool.execute(commitArgs("third", "add_all", "true", "backend", backend), repoCtx);
+                String statusAhead = bodyOf(tool.execute(args("action", "status", "backend", backend), repoCtx));
+                assertTrue(statusAhead.contains("upstream: origin/main (ahead 1, behind 0)"), statusAhead);
+
+                // list all / contains
+                String all = bodyOf(tool.execute(args("action", "branch", "all", "true", "backend", backend),
+                        repoCtx));
+                assertTrue(all.contains("* main"), all);
+                assertTrue(all.contains("origin/main"), all);
+                String contains = bodyOf(tool.execute(args("action", "branch", "contains", secondSha,
+                        "backend", backend), repoCtx));
+                assertTrue(contains.contains("* main"), contains);
+                assertFalse(contains.contains("old"), "old points at the base commit: " + contains);
+            }
+        } finally {
+            SystemGit.clearProbeCache();
+        }
+    }
+
+    /// ls-remote, reflog, rev-list and merge-base agree on both backends.
+    @Test
+    void newReadOnlyActionsAgreeOnBothBackends() throws Exception {
+        SystemGit.clearProbeCache();
+        try {
+            ToolContext ctx = ctx();
+            skipWithoutSystemGit(ctx);
+            GitTool tool = new GitTool();
+            for (String backend : new String[]{"system", "jgit"}) {
+                Path repoDir = workspace.resolve("readonly-" + backend);
+                Files.createDirectories(repoDir);
+                ToolContext repoCtx = new DefaultToolContext(repoDir, () -> false);
+                tool.execute(args("action", "init", "backend", backend), repoCtx);
+                try (Repository repo = new FileRepositoryBuilder()
+                        .setGitDir(repoDir.resolve(".git").toFile()).build()) {
+                    repo.getConfig().setString("user", null, "name", "nas200-timmy");
+                    repo.getConfig().setString("user", null, "email", "nas200-timmy@users.noreply.github.com");
+                    repo.getConfig().save();
+                }
+                Files.writeString(repoDir.resolve("a.txt"), "base\n");
+                tool.execute(commitArgs("base", "add_all", "true", "backend", backend), repoCtx);
+                String baseSha = bodyOf(tool.execute(args("action", "rev-parse", "backend", backend), repoCtx)).strip();
+                tool.execute(args("action", "branch", "name", "feature", "backend", backend), repoCtx);
+                tool.execute(args("action", "checkout", "ref", "feature", "backend", backend), repoCtx);
+                Files.writeString(repoDir.resolve("f.txt"), "feature\n");
+                tool.execute(commitArgs("feature work", "add_all", "true", "backend", backend), repoCtx);
+                tool.execute(args("action", "checkout", "ref", "main", "backend", backend), repoCtx);
+                Files.writeString(repoDir.resolve("m.txt"), "main\n");
+                tool.execute(commitArgs("main work", "add_all", "true", "backend", backend), repoCtx);
+
+                Path remote = Files.createTempDirectory("git-readonly-remote-");
+                try (Git bare = Git.init().setBare(true).setDirectory(remote.toFile()).call()) {
+                    assertTrue(bare.getRepository().isBare());
+                }
+                tool.execute(args("action", "push", "remote", remote.toString(), "branch", "main",
+                        "backend", backend), repoCtx);
+                try (Repository repo = new FileRepositoryBuilder()
+                        .setGitDir(repoDir.resolve(".git").toFile()).build()) {
+                    repo.getConfig().setString("remote", "origin", "url", remote.toString());
+                    repo.getConfig().setString("remote", "origin", "fetch",
+                            "+refs/heads/*:refs/remotes/origin/*");
+                    repo.getConfig().save();
+                }
+                tool.execute(args("action", "fetch", "remote", "origin", "backend", backend), repoCtx);
+
+                // ls-remote sees the pushed branch without another fetch
+                String lsRemote = bodyOf(tool.execute(args("action", "ls-remote", "remote", "origin",
+                        "backend", backend), repoCtx));
+                assertTrue(lsRemote.contains("remote refs from origin:"), lsRemote);
+                assertTrue(lsRemote.contains("refs/heads/main"), lsRemote);
+
+                // rev-list --left-right --count main...feature = 1 left, 1 right
+                String counts = bodyOf(tool.execute(args("action", "rev-list", "range", "main...feature",
+                        "left_right", "true", "backend", backend), repoCtx));
+                assertEquals("rev-list main...feature:\n  left: 1\n  right: 1", counts, backend + ": " + counts);
+
+                // rev-list contains
+                String containsYes = bodyOf(tool.execute(args("action", "rev-list", "contains", baseSha,
+                        "ref", "HEAD", "backend", backend), repoCtx));
+                assertTrue(containsYes.endsWith(": yes"), containsYes);
+                String containsNo = bodyOf(tool.execute(args("action", "rev-list", "contains", "feature",
+                        "ref", "main", "backend", backend), repoCtx));
+                assertTrue(containsNo.endsWith(": no"), containsNo);
+
+                // rev-list lists commits in a range
+                String listed = bodyOf(tool.execute(args("action", "rev-list", "range", "main..feature",
+                        "backend", backend), repoCtx));
+                assertTrue(listed.contains("feature work"), listed);
+                assertFalse(listed.contains("main work"), listed);
+
+                // merge-base finds the fork point
+                String base = bodyOf(tool.execute(args("action", "merge-base", "ref", "main",
+                        "other", "feature", "backend", backend), repoCtx));
+                assertTrue(base.contains(baseSha), base);
+
+                // reflog shows HEAD history, newest first
+                String reflog = bodyOf(tool.execute(args("action", "reflog", "backend", backend), repoCtx));
+                assertTrue(reflog.contains("HEAD@{0}"), reflog);
+                assertTrue(reflog.contains("main work"), reflog);
+                assertTrue(reflog.contains("base"), reflog);
+            }
+        } finally {
+            SystemGit.clearProbeCache();
+        }
+    }
 }
