@@ -2111,3 +2111,17 @@ button.rw-tag:disabled { opacity: 0.4; cursor: default; }
   .rw-root .rw-auth-scopes label.rw-auth-scope-item { padding: 9px 8px 9px 30px; }
   .rw-root .rw-auth-footer { flex-wrap: wrap; }
 }
+
+/* 回答气泡底部复制操作 */
+.rw-root .rw-assistant-actions { margin-top: 4px; }
+.rw-root .rw-assistant-actions .chat-msg-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.rw-root .rw-copy-hint {
+  font-size: 11.5px;
+  color: var(--monet-on-surface-variant);
+  opacity: 0.75;
+  margin-left: 4px;
+}

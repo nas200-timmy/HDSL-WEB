@@ -22,6 +22,7 @@ import {
   TerminalIcon,
 } from "../components/icons";
 import { TerminalWindow, type TerminalTargetInfo } from "../components/TerminalWindow";
+import { AssistantCopyActions } from "./AssistantCopyActions";
 import { QuestionWizard } from "./QuestionWizard";
 import { RescueComposer, COMPOSER_SLASH_COMMANDS, type ComposerHandle } from "./RescueComposer";
 import { AccountsManager } from "../components/AccountsManager";
@@ -2294,15 +2295,18 @@ export function RescueWorkbench() {
                           )}
                         </div>
                         {item.entries.length > 0 ? (
-                          <AssistantTimeline
-                            entries={item.entries}
-                            citations={EMPTY_CITATIONS}
-                            sources={EMPTY_SOURCES}
-                            labelOf={labelOf}
-                            live={live}
-                            agents={agentCards}
-                            onOpenAgent={onOpenAgentByCall}
-                          />
+                          <>
+                            <AssistantTimeline
+                              entries={item.entries}
+                              citations={EMPTY_CITATIONS}
+                              sources={EMPTY_SOURCES}
+                              labelOf={labelOf}
+                              live={live}
+                              agents={agentCards}
+                              onOpenAgent={onOpenAgentByCall}
+                            />
+                            <AssistantCopyActions entries={item.entries} labelOf={labelOf} live={live} />
+                          </>
                         ) : (
                           <div className="chat-bubble chat-thinking">
                             <span className="chat-dot" />
@@ -3004,13 +3008,20 @@ export function RescueWorkbench() {
                 </details>
               )}
               {agentView.entries.length > 0 ? (
-                <AssistantTimeline
-                  entries={agentView.entries}
-                  citations={EMPTY_CITATIONS}
-                  sources={EMPTY_SOURCES}
-                  labelOf={labelOf}
-                  live={agentView.status === "running"}
-                />
+                <>
+                  <AssistantTimeline
+                    entries={agentView.entries}
+                    citations={EMPTY_CITATIONS}
+                    sources={EMPTY_SOURCES}
+                    labelOf={labelOf}
+                    live={agentView.status === "running"}
+                  />
+                  <AssistantCopyActions
+                    entries={agentView.entries}
+                    labelOf={labelOf}
+                    live={agentView.status === "running"}
+                  />
+                </>
               ) : (
                 <div className="rw-empty-small">
                   {agentView.status === "running" ? "等待模型开始输出…" : "这次子 Agent 没有可展示的过程记录（旧版本会话只保存了结果）。"}
