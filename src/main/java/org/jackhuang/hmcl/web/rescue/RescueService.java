@@ -3483,16 +3483,29 @@ public final class RescueService {
             session = sessions.get(id);
         }
         if (session == null) throw new IllegalArgumentException("会话不存在: " + id);
+        List<Message> snapshot;
+        synchronized (session.history) {
+            snapshot = new ArrayList<>(session.history);
+        }
+        return exportCleanMarkdown(session.title, snapshot);
+    }
+
+    /// Clean default export for cross-model review: real user questions and
+    /// visible assistant replies only. Compaction summaries and model handovers
+    /// are stored with `USER` role for context plumbing — exporting them as
+    /// `## 用户` turns internal instructions into fake operator prompts on the
+    /// next model, so they (and system reminders, empty tool-call turns and
+    /// thinking monologues) are excluded here.
+    static String exportCleanMarkdown(String title, List<Message> history) {
         StringBuilder sb = new StringBuilder();
-        sb.append("# ").append(session.title).append("\n\n");
-        for (Message m : session.history) {
-            if (isInjectedReminder(m)) continue;
-            if (m.role() == Message.Role.USER) sb.append("## 用户\n\n").append(m.content()).append("\n\n");
-            else if (m.role() == Message.Role.ASSISTANT && m.content() != null && !m.content().isBlank()) {
-                if (m.thinking() != null && !m.thinking().isBlank()) {
-                    sb.append("### 思考过程\n\n").append(m.thinking().strip()).append("\n\n");
-                }
-                sb.append("## 助手\n\n").append(m.content()).append("\n\n");
+        sb.append("# ").append(title == null || title.isBlank() ? "应急 Agent 会话" : title).append("\n\n");
+        for (Message m : history) {
+            if (isInjectedReminder(m) || isCompactionSummary(m)) continue;
+            if (m.role() == Message.Role.USER) {
+                if (m.content() == null || m.content().isBlank()) continue;
+                sb.append("## 用户\n\n").append(m.content().strip()).append("\n\n");
+            } else if (m.role() == Message.Role.ASSISTANT && m.content() != null && !m.content().isBlank()) {
+                sb.append("## 助手\n\n").append(m.content().strip()).append("\n\n");
             }
         }
         return sb.toString();
