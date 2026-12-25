@@ -45,6 +45,10 @@ class ModelContextsTest {
         assertEquals(262144, ModelContexts.contextOf("mimo-v2-flash"));
         assertEquals(1048576, ModelContexts.contextOf("minimax-m3.1-flash"));
         assertEquals(204800, ModelContexts.contextOf("minimax-m2.7"));
+        // 腾讯混元：与 ChatModelRules 的 TokenHub 最大输入口径一致
+        assertEquals(960000, ModelContexts.contextOf("hy4-flash"));
+        assertEquals(960000, ModelContexts.contextOf("hy4"));
+        assertEquals(192000, ModelContexts.contextOf("hy3"));
     }
 
     @Test

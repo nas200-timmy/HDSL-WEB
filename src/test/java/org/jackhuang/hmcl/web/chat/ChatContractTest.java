@@ -208,7 +208,14 @@ class ChatContractTest {
         assertEquals(131_072, ChatCapabilities.knownModel("doubao-seed-2-0-pro").maxOutput());
         assertEquals(1_000_000, ChatCapabilities.knownModel("step-5").maxContext());
         assertEquals(262_144, ChatCapabilities.knownModel("step-3.7-flash").maxContext());
-        assertEquals(256_000, ChatCapabilities.knownModel("hunyuan-4").maxContext());
+        // 腾讯混元：TokenHub 官方规格（hy4 1M 窗口 / 960K 输入 / 64K 输出 + 图片理解；
+        // hy3 256K 窗口 / 192K 输入 / 128K 输出）。ctx 用最大输入口径避免压缩阈值越界。
+        assertEquals(960_000, ChatCapabilities.knownModel("hy4-flash").maxContext());
+        assertEquals(65_536, ChatCapabilities.knownModel("hy4-flash").maxOutput());
+        assertTrue(ChatCapabilities.knownModel("hy4-flash").vision());
+        assertEquals(960_000, ChatCapabilities.knownModel("hunyuan-4").maxContext());
+        assertEquals(192_000, ChatCapabilities.knownModel("hy3").maxContext());
+        assertEquals(131_072, ChatCapabilities.knownModel("hy3").maxOutput());
         assertEquals(1_000_000, ChatCapabilities.knownModel("longcat-2.0").maxContext());
     }
 

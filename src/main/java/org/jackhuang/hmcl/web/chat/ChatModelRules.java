@@ -392,7 +392,12 @@ final class ChatModelRules {
             def().tokens("mimo", "v", "2", "pro").reasoning().ctx(1_000_000).out(65_536).build(),
             def().tokens("mimo", "v", "2", "flash").reasoning().ctx(262_144).out(65_536).build(),
             def().tokens("mimo", "v", "2|3").vision().reasoning().ctx(262_144).out(32_768).build(),
-            def().tokens("hy|hunyuan", "3|4").reasoning().ctx(256_000).out(16_384).build(),
+            // 腾讯混元：TokenHub 官方规格（hy4 / hy4-flash 1M 窗口、960K 最大输入、
+            // 64K 最大输出，支持图片理解；hy3 256K 窗口、192K 输入、128K 输出）。
+            // ctx 采用最大输入口径，让按窗口计算的压缩阈值不会越过 960K 输入硬上限。
+            def().tokens("hy|hunyuan", "4").vision().reasoning().ctx(960_000).out(65_536).build(),
+            def().tokens("hy|hunyuan", "3").reasoning().ctx(192_000).out(131_072).build(),
+            def().tokens("hunyuan").reasoning().ctx(256_000).out(16_384).build(),
             def().tokens("longcat", "2", "0").reasoning().ctx(1_000_000).out(32_768).build(),
             def().tokens("muse", "spark|glimmer").vision().reasoning().ctx(1_000_000).out(131_072).build(),
 

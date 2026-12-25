@@ -454,7 +454,7 @@ record ModelCapabilities(
   models.dev 投票值：MiMo v2.6 系 1M/128K（v2.5-pro 256K、v2-flash 256K）、
   MiniMax M2 系 200K/128K 而 M3 起 1M、GLM 4.6 起 200K 而 5.2 起 1M、
   Kimi k2 系 256K 而 k2.8/k3 起 1M、豆包 2.x 输出 128K、阶跃 step-5 1M / step-3 系 256K、
-  混元 256K、LongCat 2.0 1M。`builtin-models.txt` 同步补了 xiaomi / minimax /
+  混元 hy4 系 1M 窗口 / 960K 输入 / 64K 输出且支持图片理解、hy3 256K 窗口 / 192K 输入 / 128K 输出、LongCat 2.0 1M。`builtin-models.txt` 同步补了 xiaomi / minimax /
   moonshotai-cn / zai 各厂商的兜底型号（models.dev 不可达时账户页仍有真实 id）。
   认不出来的 id 仍是 `unknown`（能力全关），
   不靠猜——猜错会直接变成 400。
