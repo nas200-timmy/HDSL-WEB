@@ -325,7 +325,8 @@ public final class HdslServer {
         new org.jackhuang.hmcl.web.brand.BrandPolicy(config.dataDir).lockedSurvivors()
                 .forEach(org.jackhuang.hmcl.web.brand.BrandRuntime::setLockedSurvivor);
         AcpSessionManager acpSessions = new AcpSessionManager(eventBus);
-        WsGateway.install(eventBus, authService, config.auth.disabled, acpSessions, chatCrypto);
+        WsGateway.install(eventBus, authService, config.auth.disabled, acpSessions, chatCrypto,
+                config, developerElevation, emergencyStop);
 
         // The web terminal (docs/web-shell.md): the agent TUI runs on a PTY
         // inside the panel; the browser is only a viewer. Tickets bridge the
