@@ -4,7 +4,7 @@
 // 点开才展开每条；思考过程也是时间线上的一步；正在跑的那组自动展开并显示实时状态。
 // 老消息没有 timeline（后端 4bec3c87 之前落库的），调用方退回旧排法。
 
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState, type ReactNode } from "react";
 import { StreamingMarkdown } from "../pages/chat/Markdown";
 import { modelDisplayName } from "../pages/chat/modelDisplay";
 import { thinkingLabel } from "../pages/chat/ThinkingPicker";
@@ -155,7 +155,7 @@ function totalMs(items: ToolEntry[]): number {
 }
 
 export const AssistantTimeline = memo(function AssistantTimeline({
-  entries, citations, sources, labelOf, live, onOpenAgent, agents,
+  entries, citations, sources, labelOf, live, onOpenAgent, agents, textActions,
 }: {
   entries: TimelineEntry[];
   citations: Record<string, string>;
@@ -167,6 +167,8 @@ export const AssistantTimeline = memo(function AssistantTimeline({
   onOpenAgent?: (callId: string) => void;
   /** 子 Agent 摘要（按工具调用 id 关联）：Agent 卡片显示运行状态、模型与思考挡位。 */
   agents?: Record<string, AgentCardInfo>;
+  /** 可选：每个正文气泡正下方渲染的操作区（不传则保持原样，Studio 调用不受影响）。 */
+  textActions?: (text: string) => ReactNode;
 }) {
   const blocks = groupEntries(entries);
   const running = live ? runningTool(entries) : null;
@@ -178,8 +180,11 @@ export const AssistantTimeline = memo(function AssistantTimeline({
         const isLast = index === blocks.length - 1;
         if (block.kind === "text") {
           return (
-            <div className="chat-bubble studio-timeline-text" key={`t${index}`}>
-              <StreamingMarkdown content={block.text} streaming={live && isLast} citations={citations} sources={sources} />
+            <div className="studio-timeline-text-item" key={`t${index}`}>
+              <div className="chat-bubble studio-timeline-text">
+                <StreamingMarkdown content={block.text} streaming={live && isLast} citations={citations} sources={sources} />
+              </div>
+              {textActions ? <div className="studio-timeline-text-actions">{textActions(block.text)}</div> : null}
             </div>
           );
         }

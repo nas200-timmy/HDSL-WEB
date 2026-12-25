@@ -2112,16 +2112,40 @@ button.rw-tag:disabled { opacity: 0.4; cursor: default; }
   .rw-root .rw-auth-footer { flex-wrap: wrap; }
 }
 
-/* 回答气泡底部复制操作 */
-.rw-root .rw-assistant-actions { margin-top: 4px; }
-.rw-root .rw-assistant-actions .chat-msg-action {
+/* 单个正文气泡下方的复制操作与整条回复总入口 */
+.rw-root .studio-timeline-text-item {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+}
+.rw-root .studio-timeline-text-actions { margin-top: -2px; }
+.rw-root .rw-bubble-actions {
+  margin-top: 2px;
+  opacity: 0.88;
+}
+.rw-root .rw-bubble-actions:hover { opacity: 1; }
+.rw-root .rw-full-actions {
+  margin-top: 6px;
+  border-top: 1px dashed var(--monet-outline-variant);
+  padding-top: 5px;
+}
+.rw-root .rw-bubble-actions .chat-msg-action,
+.rw-root .rw-full-actions .chat-msg-action {
   display: inline-flex;
   align-items: center;
   gap: 4px;
 }
-.rw-root .rw-copy-hint {
-  font-size: 11.5px;
+.rw-copy-manual-tip {
+  margin: 0 0 10px;
+  font-size: 13px;
   color: var(--monet-on-surface-variant);
-  opacity: 0.75;
-  margin-left: 4px;
+}
+.rw-copy-manual-textarea {
+  width: 100%;
+  box-sizing: border-box;
+  font-family: monospace;
+  font-size: 12.5px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  resize: vertical;
 }

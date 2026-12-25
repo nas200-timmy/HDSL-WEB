@@ -22,7 +22,9 @@ import {
   TerminalIcon,
 } from "../components/icons";
 import { TerminalWindow, type TerminalTargetInfo } from "../components/TerminalWindow";
-import { AssistantCopyActions } from "./AssistantCopyActions";
+import { BubbleCopyActions, FullAnswerCopyActions } from "./AssistantCopyActions";
+import { tryCopyClipboardText } from "./clipboard";
+import { toast } from "../store";
 import { QuestionWizard } from "./QuestionWizard";
 import { RescueComposer, COMPOSER_SLASH_COMMANDS, type ComposerHandle } from "./RescueComposer";
 import { AccountsManager } from "../components/AccountsManager";
@@ -2259,7 +2261,12 @@ export function RescueWorkbench() {
                             type="button"
                             className="chat-msg-action"
                             title="复制"
-                            onClick={() => void navigator.clipboard?.writeText(item.text)}
+                            onClick={() => {
+                              void tryCopyClipboardText(item.text).then((ok) => {
+                                if (ok) toast("success", `已复制你的消息（${item.text.length} 字）`);
+                                else toast("info", "剪贴板不可用，请长按消息文本手动复制");
+                              });
+                            }}
                           >
                             <ContentCopyIcon size={13} /> 复制
                           </button>
@@ -2304,8 +2311,9 @@ export function RescueWorkbench() {
                               live={live}
                               agents={agentCards}
                               onOpenAgent={onOpenAgentByCall}
+                              textActions={(text) => <BubbleCopyActions text={text} />}
                             />
-                            <AssistantCopyActions entries={item.entries} labelOf={labelOf} live={live} />
+                            <FullAnswerCopyActions entries={item.entries} labelOf={labelOf} />
                           </>
                         ) : (
                           <div className="chat-bubble chat-thinking">
@@ -3015,12 +3023,9 @@ export function RescueWorkbench() {
                     sources={EMPTY_SOURCES}
                     labelOf={labelOf}
                     live={agentView.status === "running"}
+                    textActions={(text) => <BubbleCopyActions text={text} />}
                   />
-                  <AssistantCopyActions
-                    entries={agentView.entries}
-                    labelOf={labelOf}
-                    live={agentView.status === "running"}
-                  />
+                  <FullAnswerCopyActions entries={agentView.entries} labelOf={labelOf} />
                 </>
               ) : (
                 <div className="rw-empty-small">
