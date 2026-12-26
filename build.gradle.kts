@@ -65,6 +65,9 @@ dependencies {
     // Panel chat (docs/chat.md): SQLite is the store; PDFBox and POI only
     // extract text out of uploaded documents. They never execute content.
     implementation(libs.sqlite.jdbc)
+    // Pure-Java H2 mirror/backup for the chat store: keeps working (with mirrored or
+    // rescued data) on CPU architectures / musl hosts where SQLite native fails.
+    implementation(libs.h2)
     implementation(libs.pdfbox)
     implementation(libs.poi.ooxml)
     implementation(libs.poi.scratchpad)

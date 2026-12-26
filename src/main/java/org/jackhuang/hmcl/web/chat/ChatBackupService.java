@@ -77,10 +77,15 @@ public final class ChatBackupService {
         Files.createDirectories(target);
         setPrivate(target);
         try {
-            Path database = target.resolve("chat.db");
+            Path database = target.resolve("sqlite".equals(store.engine()) ? "chat.db" : "chat.sql");
             synchronized (store) {
                 try (Statement statement = store.connection().createStatement()) {
-                    statement.execute("VACUUM INTO '" + database.toString().replace("'", "''") + "'");
+                    if ("sqlite".equals(store.engine())) {
+                        statement.execute("VACUUM INTO '" + database.toString().replace("'", "''") + "'");
+                    } else {
+                        // Pure-Java H2 fallback store: SCRIPT writes a portable SQL dump snapshot.
+                        statement.execute("SCRIPT TO '" + database.toString().replace("'", "''") + "'");
+                    }
                 }
             }
             Path files = target.resolve("files");

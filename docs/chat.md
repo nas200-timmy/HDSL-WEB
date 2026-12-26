@@ -31,7 +31,7 @@
 - 不做 MCP、Skills、Workspace、Phone Use、TTS/语音、PWA、多端同步。
 - 不做多用户共享会话；v1 按面板管理员单用户设计。
 - 不把聊天页塞进 `/i/<id>/`；它是面板自己的页面。
-- 不引入 MySQL/Postgres/H2；用 SQLite。
+- 聊天存储：默认使用 SQLite（保留直接查 `.db` 的便利），并自动维护纯 Java H2 镜像备库作为 native 不可用时的兜底；不引入外部 MySQL/Postgres 服务进程。
 - 不接受宏文档执行；`.docm/.pptm/.xlsm` 不解析宏。
 - 音频/视频可上传保存，v1 不送模型；等能力字段扩展后再接。
 
@@ -236,13 +236,28 @@ interface ChatProtocol {
   规则降到 `medium` 重试一次，并可通过批量「思考探测」把真实可用档位写回能力库。要求思考却收到
   0 字思考的运行时健康观测会在界面标红提示重测。
 
-## 6. SQLite 存储
+## 6. SQLite 存储（主）与纯 Java H2 镜像兜底
 
 `sqlite-jdbc` 的 native 库按平台打包在 jar 的 `org/sqlite/native/<os>/<arch>/` 下（Linux
-glibc/musl、macOS、Windows、FreeBSD），首次连接时解压到 `java.io.tmpdir` 再加载，
-`chat.db` 是首次连接时创建的，不需要外部 SQLite，也不需要预建库。如果加载失败
-（不支持的架构、只读或 noexec 的 tmpdir），面板**跳过聊天模块继续启动**，`/api/chat/*`
-按 404 处理，其它功能不受影响。
+glibc/musl、macOS、Windows、FreeBSD），首次连接时解压到 `java.io.tmpdir` 再加载。
+**H2 镜像与自动切换机制（v0.7 之后）**：正常启动时 SQLite 作为主库使用，同时打开同目录下的
+纯 Java H2 备库（文件 `<data>/chat/chat-h2-mirror.mv.db`），通过 `ChatMirror` JDBC 代理
+把业务写语句与事务同步镜像到 H2（镜像异常不会阻断主库写入）；若备库尚未包含已有会话数据，
+启动时从主库全量同步一次。
+
+**一旦当前机器因为未知 CPU 指令集（如部分信创 LoongArch 架构无预编译 native `.so`）、
+musl/glibc 不匹配或 `java.io.tmpdir` 为 `noexec` 导致 SQLite 原生库加载失败**（捕获
+`SQLException` 以及 `UnsatisfiedLinkError`/`LinkageError` 等非异常错误），`ChatStore`
+**不再跳过聊天模块，而是自动切换以 H2 为主库继续提供 `/api/chat/*`**：
+1. 优先直接接管平时同步好的 H2 镜像备库（数据热备无缝衔接）。
+2. 若备库为空但旧 `chat.db` 存在，自动调用 `SqliteReadOnlyExtractor`——一个**纯 Java 实现的
+   SQLite 文件格式只读解析器**（支持 B-Tree 内部/叶子页、大文本溢出页链、WAL 校验和验证与
+   最后一次 commit 帧回放，不依赖任何 native 库、绝不修改原 `.db`/`.db-wal` 文件），把旧库
+   数据完整抢救导入 H2。原 `chat.db` 保留不动。
+3. 底层 SQL 统一使用标准 `UPDATE`/`INSERT` upsert（两边通用），H2 以 `MODE=LEGACY;
+   DATABASE_TO_UPPER=FALSE;NON_KEYWORDS=KEY,VALUE` 运行，时间戳/大小列用 `BIGINT`。
+4. 备份在 SQLite 模式下走原 `VACUUM INTO` 生成 `chat.db`；在 H2 兜底模式下自动改用 H2 `SCRIPT`
+   生成 `chat.sql` 快照。`store.engine()` 返回 `"sqlite"` 或 `"h2"`。
 
 ### 6.1 模型
 
