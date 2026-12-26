@@ -486,7 +486,9 @@ function GitHubTokenCard({
           <input
             className="input"
             type="password"
-            autoComplete="off"
+            autoComplete="new-password"
+            data-1p-ignore="true"
+            data-lpignore="true"
             placeholder="github_pat_… / ghp_…"
             value={draft}
             disabled={!editable || busy}

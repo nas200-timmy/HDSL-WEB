@@ -2682,6 +2682,11 @@ export function RescueWorkbench() {
                   </button>
                   <label className="chat-search">
                     <input
+                      type="search"
+                      autoComplete="off"
+                      name="session-search"
+                      data-1p-ignore="true"
+                      data-lpignore="true"
                       placeholder="搜索会话"
                       value={search}
                       onChange={(e) => setSearch(e.target.value)}
@@ -3815,6 +3820,9 @@ export function RescueWorkbench() {
                   <input
                     className="input"
                     type="password"
+                    autoComplete="new-password"
+                    data-1p-ignore="true"
+                    data-lpignore="true"
                     placeholder="输入开发者密码"
                     value={elevatePassword}
                     onChange={(e) => setElevatePassword(e.target.value)}
@@ -3859,6 +3867,9 @@ export function RescueWorkbench() {
                       <input
                         className="input"
                         type="password"
+                        autoComplete="new-password"
+                        data-1p-ignore="true"
+                        data-lpignore="true"
                         placeholder="输入 agent 密码"
                         value={agentPassword}
                         onChange={(e) => setAgentPassword(e.target.value)}

@@ -390,7 +390,9 @@ function SearchPanel({
             value={key}
             placeholder={settings.searchKeyMasked ? `已保存 ${settings.searchKeyMasked}` : "填搜索服务的 key"}
             onChange={(event) => setKey(event.target.value)}
-            autoComplete="off"
+            autoComplete="new-password"
+            data-1p-ignore="true"
+            data-lpignore="true"
           />
         </label>
         <div className="chat-settings-hint">
@@ -708,7 +710,7 @@ function ProvidersPanel({
                   <input className="input" type="password"
                     placeholder={account.maskedKey ? `已保存 ${account.maskedKey}` : "sk-…"}
                     value={form.apiKey}
-                    onChange={(event) => setForm((current) => ({ ...current, apiKey: event.target.value }))} autoComplete="off" />
+                    onChange={(event) => setForm((current) => ({ ...current, apiKey: event.target.value }))} autoComplete="new-password" data-1p-ignore="true" data-lpignore="true" />
                 </label>
                 <label className="form-row">
                   <span className="form-label">协议</span>
@@ -787,7 +789,7 @@ function ProvidersPanel({
                 <span className="spacer" />
                 <label className="chat-search compact">
                   <SearchIcon size={13} />
-                  <input value={modelQuery} placeholder="搜索模型" onChange={(event) => setModelQuery(event.target.value)} />
+                  <input type="search" autoComplete="off" name="model-search" data-1p-ignore="true" data-lpignore="true" value={modelQuery} placeholder="搜索模型" onChange={(event) => setModelQuery(event.target.value)} />
                 </label>
                 <button className="btn btn-text" disabled={busy} onClick={() => void refreshModels()}>
                   <RefreshIcon size={14} />
@@ -1056,7 +1058,7 @@ function AddProviderDialog({
             </label>
             <label className="form-row">
               <span className="form-label">API Key</span>
-              <input className="input" type="password" value={form.apiKey} placeholder="sk-…" onChange={(event) => setForm((current) => ({ ...current, apiKey: event.target.value }))} autoComplete="off" />
+              <input className="input" type="password" value={form.apiKey} placeholder="sk-…" onChange={(event) => setForm((current) => ({ ...current, apiKey: event.target.value }))} autoComplete="new-password" data-1p-ignore="true" data-lpignore="true" />
             </label>
             <label className="form-row">
               <span className="form-label">默认模型（可选）</span>
