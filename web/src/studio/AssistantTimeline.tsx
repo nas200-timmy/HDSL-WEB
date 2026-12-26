@@ -151,7 +151,7 @@ function formatMs(ms: number): string {
 }
 
 export const AssistantTimeline = memo(function AssistantTimeline({
-  entries, citations, sources, labelOf, live, onOpenAgent, agents, textActions,
+  entries, citations, sources, labelOf, live, onOpenAgent, agents, textActions, toolExtra,
 }: {
   entries: TimelineEntry[];
   citations: Record<string, string>;
@@ -165,6 +165,8 @@ export const AssistantTimeline = memo(function AssistantTimeline({
   agents?: Record<string, AgentCardInfo>;
   /** 可选：每个正文气泡正下方渲染的操作区（不传则保持原样，Studio 调用不受影响）。 */
   textActions?: (text: string) => ReactNode;
+  /** 可选：每组工具行正下方渲染的附加卡片（如 Rescue 的 present 交付卡片；不传则不渲染）。 */
+  toolExtra?: (items: { name: string; result?: Record<string, unknown>; pending?: boolean }[]) => ReactNode;
 }) {
   const blocks = groupEntries(entries);
   const running = live ? runningTool(entries) : null;
@@ -204,15 +206,17 @@ export const AssistantTimeline = memo(function AssistantTimeline({
           );
         }
         return (
-          <ToolGroup
-            key={`g${index}`}
-            items={block.items}
-            labelOf={labelOf}
-            live={live && isLast}
-            turnLive={live}
-            autoOpen={live && isLast && block.items.some((item) => item.pending)}
-            onOpenAgent={onOpenAgent}
-          />
+          <div key={`g${index}`}>
+            <ToolGroup
+              items={block.items}
+              labelOf={labelOf}
+              live={live && isLast}
+              turnLive={live}
+              autoOpen={live && isLast && block.items.some((item) => item.pending)}
+              onOpenAgent={onOpenAgent}
+            />
+            {toolExtra ? toolExtra(block.items) : null}
+          </div>
         );
       })}
       {running && (

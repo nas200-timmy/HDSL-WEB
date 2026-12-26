@@ -49,6 +49,11 @@ import {
 import { finishTurnEntries, settleToolForCall, startToolForCall, countRealUserPrompts } from "./toolPairing";
 import { clearDraft } from "./draftStore";
 import { collectUndoWorkspaceImpact, type UndoToolCallView } from "./undoImpact";
+import {
+  ArtifactPreviewModal,
+  PresentedArtifactCards,
+  presentedFromToolResult,
+} from "./ArtifactDelivery";
 import { ConfirmDialog } from "../components/Dialog";
 import {
   ToolApprovalDock,
@@ -63,6 +68,7 @@ import {
   type RescueBootstrap,
   type RescueCheckpoint,
   type RescueEvent,
+  type PresentedArtifact,
   type RescueOverview,
   type RescueSession,
   type RescueSessionItem,
@@ -600,7 +606,9 @@ export function RescueWorkbench() {
   const [agentResumeDrafts, setAgentResumeDrafts] = useState<Record<string, string>>({});
   const [agentActionBusy, setAgentActionBusy] = useState<string | null>(null);
   const [rightOpen, setRightOpen] = useState(false);
-  const [rightTab, setRightTab] = useState<"files" | "changes" | "tasks" | "agents" | "preview" | "transcode">("files");
+  const [rightTab, setRightTab] = useState<"files" | "changes" | "deliverables" | "tasks" | "agents" | "preview" | "transcode">("files");
+  const [deliverables, setDeliverables] = useState<PresentedArtifact[]>([]);
+  const [artifactPreviewFile, setArtifactPreviewFile] = useState<PresentedArtifact | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [menuOpen, setMenuOpen] = useState(false);
@@ -1082,6 +1090,16 @@ export function RescueWorkbench() {
             }
           }
           break;
+        case "presented": {
+          const file = (event as RescueEvent & { file?: PresentedArtifact }).file;
+          if (file && typeof file.path === "string") {
+            setDeliverables((prev) => [
+              ...prev.filter((f) => f.path !== file.path),
+              file,
+            ]);
+          }
+          break;
+        }
         case "compaction":
           setChatItems((prev) => [...prev, {
             key: nk(),
@@ -1246,6 +1264,7 @@ export function RescueWorkbench() {
     setPlanMode(!!session.planMode);
     setTasks(session.tasks ?? []);
     setAgents(agentsFromSession(session));
+    setDeliverables(session.deliverables ?? []);
     if (!opts?.keepPanels) {
       setAgentTabs([]);
       setAgentViewId(null);
@@ -2534,6 +2553,11 @@ export function RescueWorkbench() {
                               agents={agentCards}
                               onOpenAgent={onOpenAgentByCall}
                               textActions={(text) => <BubbleCopyActions text={text} />}
+                              toolExtra={(items) => {
+                                const files = items.flatMap((it) => it.name === "present" && !it.pending ? presentedFromToolResult(it.result) : []);
+                                if (files.length === 0) return null;
+                                return <PresentedArtifactCards files={files} sessionId={current?.id} onPreview={setArtifactPreviewFile} />;
+                              }}
                             />
                             <FullAnswerCopyActions
                               entries={item.entries}
@@ -3163,6 +3187,9 @@ export function RescueWorkbench() {
           <aside className="rw-agent-pane" aria-label="工作区与子 Agent 面板">
             <div className="rw-agent-pane-tabs" role="tablist">
               <button className={rightTab === "files" ? "active" : ""} onClick={() => setRightTab("files")}>文件</button>
+              <button className={rightTab === "deliverables" ? "active" : ""} onClick={() => setRightTab("deliverables")}>
+                交付 {deliverables.length > 0 && <span className="rw-badge">{deliverables.length}</span>}
+              </button>
               <button className={rightTab === "changes" ? "active" : ""} onClick={() => setRightTab("changes")}>
                 改动 {changedFiles.length > 0 && <span className="rw-badge">{changedFiles.length}</span>}
               </button>
@@ -3408,19 +3435,40 @@ export function RescueWorkbench() {
                       <div className="rw-right-section-title">文件</div>
                       {fileEntries.length === 0 && <div className="rw-empty-small">目录为空</div>}
                       {fileEntries.map((e) => (
-                        <button
-                          key={e.path}
-                          className="rw-file-row clickable"
-                          onClick={() => (e.dir ? void loadFiles(e.path) : void openPreview(e.path))}
-                        >
-                          <span className="rw-file-icon">{e.dir ? "▸" : "·"}</span>
-                          <span className="rw-mono">{e.name}{e.dir ? "/" : ""}</span>
-                          {!e.dir && e.size != null && <span className="rw-file-size">{e.size} B</span>}
-                        </button>
+                        <div key={e.path} className="rw-file-row rw-file-row-with-dl">
+                          <button
+                            type="button"
+                            className="rw-file-open-btn"
+                            onClick={() => (e.dir ? void loadFiles(e.path) : void openPreview(e.path))}
+                          >
+                            <span className="rw-file-icon">{e.dir ? "▸" : "·"}</span>
+                            <span className="rw-mono">{e.name}{e.dir ? "/" : ""}</span>
+                            {!e.dir && e.size != null && <span className="rw-file-size">{e.size} B</span>}
+                          </button>
+                          {!e.dir && (
+                            <a
+                              className="btn btn-text btn-sm rw-file-dl-btn"
+                              href={`/api/rescue/artifact-file?sessionId=${encodeURIComponent(current?.id ?? "")}&path=${encodeURIComponent(e.path)}&download=1`}
+                              download={e.name}
+                              title="下载到本地"
+                            >下载</a>
+                          )}
+                        </div>
                       ))}
                     </>
                   )}
                 </>
+              )}
+              {rightTab === "deliverables" && (
+                deliverables.length === 0 ? (
+                  <div className="rw-empty-small">本次会话还没有通过 present 交付的文件。你也可以在「文件」页签直接下载任意文件。</div>
+                ) : (
+                  <PresentedArtifactCards
+                    files={deliverables.slice().reverse()}
+                    sessionId={current?.id}
+                    onPreview={setArtifactPreviewFile}
+                  />
+                )
               )}
               {rightTab === "changes" && (
                 changedFiles.length === 0 ? <div className="rw-empty-small">本轮还没有文件改动</div> :
@@ -3923,6 +3971,11 @@ export function RescueWorkbench() {
       </RwModal>
 
       <TerminalWindow target={terminalTarget} onClose={() => setTerminalTarget(null)} />
+      <ArtifactPreviewModal
+        file={artifactPreviewFile}
+        sessionId={current?.id}
+        onClose={() => setArtifactPreviewFile(null)}
+      />
       <ConfirmDialog
         open={turnConfirm !== null}
         title="从这里分叉新会话"

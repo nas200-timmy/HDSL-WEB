@@ -120,6 +120,17 @@ export interface RescueTask {
   detached?: boolean;
 }
 
+export interface PresentedArtifact {
+  path: string;
+  name?: string;
+  size?: number;
+  mime?: string;
+  description?: string;
+  isHtml?: boolean;
+  downloadUrl?: string;
+  rawUrl?: string;
+}
+
 export interface RescueSession {
   id: string;
   title: string;
@@ -163,6 +174,8 @@ export interface RescueSession {
   tasks?: RescueTask[];
   /** 子代理记录（含转录：思考/正文/工具调用与结果）。 */
   subagents?: RescueSubagent[];
+  /** 模型通过 present 交付的文件汇总。 */
+  deliverables?: PresentedArtifact[];
   pendingQuestion?: RescueEvent;
   pendingPlan?: RescueEvent;
 }
@@ -422,6 +435,14 @@ export const rescueApi = {
   workspaceFile: (path: string, sessionId?: string) =>
     request<{ path: string; size: number; content: string }>(
       `/api/rescue/file?path=${encodeURIComponent(path)}${sessionId ? `&sessionId=${encodeURIComponent(sessionId)}` : ""}`,
+    ),
+  artifactPreviewText: (path: string, sessionId?: string) =>
+    request<{ path: string; name: string; size: number; mime: string; content: string }>(
+      `/api/rescue/artifact-preview?path=${encodeURIComponent(path)}${sessionId ? `&sessionId=${encodeURIComponent(sessionId)}` : ""}`,
+    ),
+  deliverables: (sessionId?: string) =>
+    request<{ files: PresentedArtifact[] }>(
+      `/api/rescue/deliverables${sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : ""}`,
     ),
   addWorkspace: (path: string) =>
     request<{ workspaces: string[] }>("/api/rescue/workspaces", jsonInit("POST", { path })),

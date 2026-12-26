@@ -2280,3 +2280,121 @@ button.rw-tag:disabled { opacity: 0.4; cursor: default; }
   font-size: 12px;
   color: var(--monet-on-surface-variant);
 }
+
+/* 交付产物卡片（present 工具）与右侧交付页签 */
+.rw-presented-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+  width: 100%;
+}
+.rw-presented-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--monet-primary, #3f51b5) 30%, transparent);
+  background: color-mix(in srgb, var(--monet-primary, #3f51b5) 6%, transparent);
+}
+.rw-presented-card-main {
+  min-width: 0;
+  flex: 1;
+}
+.rw-presented-card-name {
+  font-weight: 600;
+  font-size: 13.5px;
+  color: var(--monet-on-surface);
+  word-break: break-all;
+}
+.rw-presented-card-desc {
+  font-size: 12.5px;
+  color: var(--monet-on-surface);
+  margin-top: 3px;
+  line-height: 1.45;
+}
+.rw-presented-card-meta {
+  font-size: 11.5px;
+  color: var(--monet-on-surface-variant);
+  margin-top: 4px;
+  word-break: break-all;
+}
+.rw-presented-card-actions {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.rw-presented-card-actions .btn {
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.rw-modal-body.rw-artifact-preview-body {
+  display: flex;
+  flex-direction: column;
+  min-height: min(68vh, 640px);
+  padding: 0;
+  overflow: hidden;
+}
+.rw-artifact-preview-frame {
+  width: 100%;
+  flex: 1;
+  min-height: 52vh;
+  border: 0;
+  background: #fff;
+}
+.rw-artifact-preview-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--monet-outline-variant, rgba(128, 128, 128, 0.25));
+}
+.rw-artifact-mode-switch {
+  display: flex;
+  gap: 6px;
+}
+.rw-artifact-preview-tip {
+  font-size: 11.5px;
+  color: var(--monet-on-surface-variant);
+}
+.rw-artifact-markdown {
+  padding: 12px 16px;
+  overflow: auto;
+}
+.rw-file-row-with-dl {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+.rw-file-open-btn {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: none;
+  border: 0;
+  color: inherit;
+  text-align: left;
+  padding: 4px 0;
+  cursor: pointer;
+  overflow: hidden;
+}
+.rw-file-open-btn .rw-mono {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rw-file-dl-btn {
+  flex-shrink: 0;
+  text-decoration: none;
+  font-size: 11.5px;
+  padding: 2px 6px !important;
+}

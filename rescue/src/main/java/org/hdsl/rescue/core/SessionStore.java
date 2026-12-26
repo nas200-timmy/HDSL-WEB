@@ -282,6 +282,44 @@ public final class SessionStore {
         return out;
     }
 
+    /// Replays durable `type="presented"` delivery events from a session JSONL,
+    /// newest declaration last (keyed by normalized path so re-presenting the
+    /// same file updates its description/order). Pure metadata, never loaded
+    /// into model history (`jsonToMessage` ignores lines without `role`).
+    public JsonArray presentedFiles(String sessionId, @Nullable java.nio.file.Path workspace) throws IOException {
+        java.util.LinkedHashMap<String, JsonObject> byPath = new java.util.LinkedHashMap<>();
+        for (JsonObject line : readAll(sessionId)) {
+            if (line.has("type") && "presented".equals(line.get("type").getAsString())
+                    && line.has("path") && line.get("path").isJsonPrimitive()) {
+                String p = line.get("path").getAsString();
+                byPath.remove(p);
+                JsonObject copy = new JsonObject();
+                copy.addProperty("path", p);
+                String name = java.nio.file.Path.of(p).getFileName().toString();
+                copy.addProperty("name", name);
+                if (workspace != null) {
+                    try {
+                        java.nio.file.Path f = workspace.resolve(p).normalize();
+                        if (f.startsWith(workspace.normalize()) && java.nio.file.Files.isRegularFile(f)) {
+                            copy.addProperty("size", java.nio.file.Files.size(f));
+                            String lower = name.toLowerCase(java.util.Locale.ROOT);
+                            copy.addProperty("isHtml", lower.endsWith(".html") || lower.endsWith(".htm"));
+                        }
+                    } catch (Exception ignored) {
+                    }
+                }
+                if (line.has("description") && line.get("description").isJsonPrimitive()) {
+                    copy.addProperty("description", line.get("description").getAsString());
+                }
+                if (line.has("at")) copy.add("at", line.get("at"));
+                byPath.put(p, copy);
+            }
+        }
+        JsonArray out = new JsonArray();
+        for (JsonObject item : byPath.values()) out.add(item);
+        return out;
+    }
+
     /// The most recent persisted context usage: `{input, output, at}` of the
     /// last model step (the live context size), or of the baseline's saved
     /// context after a rewrite; null when the live context was reset
