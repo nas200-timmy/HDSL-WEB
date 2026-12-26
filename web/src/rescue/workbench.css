@@ -2572,3 +2572,43 @@ button.rw-tag:disabled { opacity: 0.4; cursor: default; }
 .rw-root[data-rw-palette="paper"][data-rw-theme="dark"] .chat-bubble {
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
 }
+
+/* 思考过程独立底色块（默认也有柔和区分，铺壁纸时更清晰） */
+.rw-root .studio-think-head {
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--rw-think-bg, var(--monet-surface-container-low));
+}
+.rw-root .studio-think-body {
+  margin: 6px 0 6px 4px;
+  padding: 8px 12px;
+  border-left: 3px solid var(--monet-primary);
+  border-radius: 8px;
+  background: var(--rw-think-bg, var(--monet-surface-container-low));
+}
+
+/* 壁纸铺满整个中间对话列（含输入框区域），消除底部米黄断层 */
+.rw-root.rw-wallpaper-on .rescue-body,
+.rw-root.rw-wallpaper-on .rescue-body .studio-create {
+  background: transparent !important;
+}
+.rw-root.rw-wallpaper-on .studio-create {
+  position: relative;
+}
+.rw-root.rw-wallpaper-on .rescue-scroll-wrap {
+  position: relative;
+  z-index: 1;
+  background: transparent;
+}
+.rw-root.rw-wallpaper-on .rescue-composer {
+  position: relative;
+  z-index: 1;
+  background: transparent !important;
+  border-top-color: transparent !important;
+}
+/* 输入框卡片本身保留清晰底色，开磨砂开关时才跟随半透明 */
+.rw-root.rw-frost-on .rescue-composer-box {
+  background: var(--rw-bubble-bg) !important;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}

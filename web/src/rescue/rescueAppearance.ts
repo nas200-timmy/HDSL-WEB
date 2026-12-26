@@ -142,6 +142,7 @@ export interface ResolvedRescueStyle {
   bubbleBg?: string;
   userBubbleBg?: string;
   scrimBg?: string;
+  thinkBg?: string;
 }
 
 /** 给定已解析的调色板变量与当前模式/壁纸参数，叠加 OLED 纯黑覆盖与气泡/蒙版 rgba 色值。 */
@@ -208,11 +209,14 @@ export function decorateResolvedVars(
   const surfaceHex = vars["--monet-surface"] || (isDark ? "#121318" : "#F7F8FC");
   const bubbleBase = vars["--monet-surface-container-lowest"] || surfaceHex;
   const userBase = vars["--monet-primary-container"] || vars["--monet-primary"] || "#DCE0F5";
+  // 思考过程用与气泡略有区分、但低饱和柔和的表面高阶底色；有壁纸时提高不透明度保证可读。
+  const thinkBase = vars["--monet-surface-container-high"] || bubbleBase;
   return {
     vars,
     isDark,
     bubbleBg: hexToRgba(bubbleBase, 0.8),
     userBubbleBg: hexToRgba(userBase, 0.88),
     scrimBg: hexToRgba(surfaceHex, 1 - a.wallpaperOpacity / 100),
+    thinkBg: hexToRgba(thinkBase, a.wallpaper ? 0.94 : 0.72),
   };
 }

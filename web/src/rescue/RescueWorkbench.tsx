@@ -2634,6 +2634,7 @@ export function RescueWorkbench() {
     "--rw-bubble-bg": rwResolved.bubbleBg ?? "",
     "--rw-user-bubble-bg": rwResolved.userBubbleBg ?? "",
     "--rw-wallpaper-scrim": rwResolved.scrimBg ?? "",
+    "--rw-think-bg": rwResolved.thinkBg ?? "",
   } as CSSProperties;
 
   const rwRootClass = [
@@ -2948,13 +2949,13 @@ export function RescueWorkbench() {
 
         <main className="studio-body rescue-body">
           <div className="studio-create">
-            <div className="rescue-scroll-wrap">
             {appearance.wallpaper ? (
               <div className="rw-wallpaper-layer" aria-hidden="true">
                 <div className="rw-wallpaper-image" style={{ backgroundImage: `url(${panelWallpaperUrl})` }} />
                 <div className="rw-wallpaper-scrim" />
               </div>
             ) : null}
+            <div className="rescue-scroll-wrap">
             <div
               className="rescue-chat-scroll chat-scroll"
               ref={scrollRef}
