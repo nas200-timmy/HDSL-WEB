@@ -843,12 +843,22 @@ public final class ChatTurnManager {
                     return;
                 }
                 List<ChatProtocol.ToolCall> calls;
+                boolean dsmlRecoveredInServerToolMode = false;
                 synchronized (turn.lock) {
                     recoverXmlToolCalls(turn);
-                    recoverDsmlToolCalls(turn);
+                    dsmlRecoveredInServerToolMode = recoverDsmlToolCalls(turn);
                     recoverGenericToolCalls(turn);
                     releaseHeld(turn);
                     calls = List.copyOf(turn.pendingCalls);
+                }
+                if (dsmlRecoveredInServerToolMode && !calls.isEmpty() && !turn.cancelled) {
+                    // DeepSeek 官方服务端搜索协议下，模型偶尔不生成原生 server_tool_use，而是把
+                    // 客户端工具名 search_web 写成 DSML 文本。turn.tools 为空无法走普通客户端工具回灌
+                    // （DeepseekProtocol 不支持 role="tool" 消息），由面板代为执行搜索并以普通 user
+                    // 资料消息回灌给模型，让模型基于搜索结果继续给出正文答案，绝不把 DSML 裸露给用户。
+                    runProxiedSearchAndRefill(turn, calls, messages);
+                    system = systemWithSearch(turn);
+                    continue;
                 }
                 boolean empty = turn.content.toString().isBlank();
                 if (calls.isEmpty()) {
@@ -1014,26 +1024,40 @@ public final class ChatTurnManager {
 
     /// DeepSeek 在 OpenAI 兼容模式下偶尔把工具调用写成 DSML 文本，而不是 tool_calls JSON。
     /// 能解析就转成 ToolCall；同时把 DSML 从正文和待发缓冲里删掉，避免它被当成答案持久化。
-    private void recoverDsmlToolCalls(ActiveTurn turn) {
+    ///
+    /// @return true 表示处于「服务端工具模式（turn.tools 为空）」，但模型输出的是已识别的搜索类
+    ///         DSML 调用（search_web / scrape_web）：已转入 turn.pendingCalls 交由代理执行回灌，
+    ///         而不是当作答案正文保留。
+    private boolean recoverDsmlToolCalls(ActiveTurn turn) {
         String raw = turn.content.toString();
         if (!looksLikeDsml(raw)) {
-            return;
+            return false;
         }
         String normalized = normalizeDsml(raw);
         boolean hadCalls = !turn.pendingCalls.isEmpty();
         Matcher block = DSML_BLOCK.matcher(normalized);
         if (block.find()) {
+            if (turn.tools.isEmpty() && turn.resolved.deepseek() && turn.searchEnabled) {
+                List<ChatProtocol.ToolCall> proxied = parseProxiedSearchCalls(block.group());
+                if (!proxied.isEmpty()) {
+                    if (!hadCalls) {
+                        turn.pendingCalls = new ArrayList<>(proxied);
+                    }
+                    replaceContent(turn, raw.substring(0, block.start()) + raw.substring(block.end()));
+                    return true;
+                }
+            }
             List<ChatProtocol.ToolCall> calls = parseDsmlToolCalls(block.group(), turn.tools);
             if (calls.isEmpty()) {
                 // 解析不出声明过的工具：这是正文里举例/讨论 DSML（比如排查这个 bug 本身），
                 // 不是调用指令。删掉会把用户要看的内容吃掉，表现为回答在示例处凭空截断。
-                return;
+                return false;
             }
             if (!hadCalls) {
-                turn.pendingCalls.addAll(calls);
+                turn.pendingCalls = new ArrayList<>(calls);
             }
             replaceContent(turn, raw.substring(0, block.start()) + raw.substring(block.end()));
-            return;
+            return false;
         }
         // 流被截断时可能没有闭合标签：只有真在调用声明过的工具才截，否则同样是正文。
         Matcher start = DSML_START.matcher(normalized);
@@ -1041,6 +1065,80 @@ public final class ChatTurnManager {
                 && invokesDeclaredTool(normalized.substring(start.start()), turn.tools)) {
             replaceContent(turn, raw.substring(0, start.start()));
         }
+        return false;
+    }
+
+    /// 从 DeepSeek 官方协议吐出的 DSML 文本里提取 search_web / scrape_web 调用（忽略工具白名单，
+    /// 因为此协议的工具走服务端声明而非客户端 ToolSpec 列表）。仅识别带明确查询词/网址的搜索类调用，
+    /// 避免把正文里讨论代码或标签举例的文本误判为真实调用。
+    static List<ChatProtocol.ToolCall> parseProxiedSearchCalls(String normalizedBlock) {
+        List<ChatProtocol.ToolCall> calls = new ArrayList<>();
+        Matcher invoke = DSML_INVOKE.matcher(normalizedBlock);
+        while (invoke.find() && calls.size() < 4) {
+            String name = invoke.group(1).trim();
+            if (!"search_web".equals(name) && !"scrape_web".equals(name)) {
+                continue;
+            }
+            Matcher param = DSML_PARAM.matcher(invoke.group(2));
+            String value = null;
+            while (param.find()) {
+                if ("query".equals(param.group(1)) || "url".equals(param.group(1))) {
+                    value = param.group(3).trim();
+                    break;
+                }
+            }
+            if (value == null || value.isBlank()) {
+                continue;
+            }
+            JsonObject arguments = new JsonObject();
+            arguments.addProperty("search_web".equals(name) ? "query" : "url",
+                    value.length() > 200 ? value.substring(0, 200) : value);
+            calls.add(new ChatProtocol.ToolCall("call_dsml_proxied_" + calls.size(), name, arguments.toString()));
+        }
+        return calls;
+    }
+
+    /// 代理执行被 DeepSeek 以 DSML 文本输出的搜索调用，并把结果作为普通 user 资料消息追加给模型继续回答。
+    private void runProxiedSearchAndRefill(ActiveTurn turn, List<ChatProtocol.ToolCall> calls,
+                                           List<ChatProtocol.ChatMessage> messages) {
+        StringBuilder contextText = new StringBuilder();
+        contextText.append("[联网检索补充] 你刚才尝试调用了搜索工具。面板已替你完成以下检索，"
+                + "请直接基于下面的资料用自然语言回答用户的问题，不要再输出 DSML、XML 或任何工具调用标记：\n");
+        boolean persist = settings.persistToolTrail();
+        for (ChatProtocol.ToolCall call : calls) {
+            if ("scrape_web".equals(call.name())) {
+                contextText.append("\n【抓取网页】当前会话使用服务端工具协议，面板代理仅支持关键词检索；"
+                        + "请直接基于已知知识或服务端搜索回答，不要反复发起抓取调用。\n");
+                continue;
+            }
+            String query = queryOf(call.arguments());
+            if (query.isBlank()) {
+                continue;
+            }
+            contextText.append("\n【搜索词】").append(query).append("\n");
+            long startedAt = System.currentTimeMillis();
+            String result;
+            try {
+                ChatSearchService.Result r = searches.search(settings, turn.searchProvider, query);
+                result = ChatSearchService.toolResult(r);
+                turn.toolRounds.add(r.toJson());
+                publishTool(turn, "search", query, "done", r);
+                contextText.append(result).append('\n');
+                if (persist) {
+                    turn.parts.add(toolPart(call.id(), result, startedAt, System.currentTimeMillis()));
+                }
+            } catch (ChatException e) {
+                contextText.append("（搜索失败：").append(e.getMessage())
+                        .append("，请说明无法获取最新结果并基于已有知识回答）\n");
+            }
+        }
+        // 模型前面已经输出的文字保留在 assistant 历史里，后面接一条 user 资料消息（兼容所有协议）。
+        messages.add(new ChatProtocol.ChatMessage("assistant", turn.content.toString(), List.of(), List.of(), null));
+        messages.add(new ChatProtocol.ChatMessage("user", contextText.toString(), List.of(), List.of(), null));
+        turn.declaration = ChatSearchService.exhaustedDeclaration(
+                turn.searchProvider.isBlank() ? settings.searchProvider() : turn.searchProvider);
+        turn.reasoningStart = turn.reasoning.length();
+        turn.roundStartedAt = System.currentTimeMillis();
     }
 
     /// invoke 的开头（不要求闭合标签）：判断截断的块里是不是真在调用声明过的工具。

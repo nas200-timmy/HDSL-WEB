@@ -181,4 +181,35 @@ class ChatTurnManagerDsmlTest {
         String prose = "起始标记长这样：`<|DSML|calls>`，闭合是 `</|DSML|calls>`。";
         assertTrue(!ChatTurnManager.invokesDeclaredTool(prose, List.of(SEARCH)));
     }
+
+    @Test
+    void officialServerToolModeExtractsSearchWebDsmlForProxyExecution() {
+        // 线上 2026-12-26 实测样本（deepseek-flash 在官方 DeepseekProtocol 下输出）：
+        // 全角双竖线 + 「 calls」带空格 + 工具名 search_web。
+        // 官方协议 turn.tools 为空，旧逻辑把它当「正文举例」原样落库展示给用户。
+        String sample = "<\uFF5C\uFF5CDSML\uFF5C\uFF5C calls>\n"
+                + "<\uFF5C\uFF5CDSML\uFF5C\uFF5C invoke name=\"search_web\">\n"
+                + "<\uFF5C\uFF5CDSML\uFF5C\uFF5C parameter name=\"query\" string=\"true\">沙贝立交 广佛高速 北环 西环 三个枢纽 堵车 黑点</\uFF5C\uFF5CDSML\uFF5C\uFF5C parameter>\n"
+                + "</\uFF5C\uFF5CDSML\uFF5C\uFF5C invoke>\n"
+                + "<\uFF5C\uFF5CDSML\uFF5C\uFF5C invoke name=\"search_web\">\n"
+                + "<\uFF5C\uFF5CDSML\uFF5C\uFF5C parameter name=\"query\" string=\"true\">高速公路 互通立交 最小间距 规范 不宜小于 3km 4km</\uFF5C\uFF5CDSML\uFF5C\uFF5C parameter>\n"
+                + "</\uFF5C\uFF5CDSML\uFF5C\uFF5C invoke>\n"
+                + "</\uFF5C\uFF5CDSML\uFF5C\uFF5C calls>";
+
+        List<ChatProtocol.ToolCall> calls = ChatTurnManager.parseProxiedSearchCalls(
+                ChatTurnManager.normalizeDsml(sample));
+        assertEquals(2, calls.size());
+        assertEquals("search_web", calls.get(0).name());
+        assertEquals("沙贝立交 广佛高速 北环 西环 三个枢纽 堵车 黑点",
+                JsonParser.parseString(calls.get(0).arguments()).getAsJsonObject().get("query").getAsString());
+        assertEquals("高速公路 互通立交 最小间距 规范 不宜小于 3km 4km",
+                JsonParser.parseString(calls.get(1).arguments()).getAsJsonObject().get("query").getAsString());
+
+        // 正文里举例未知工具或无 query 参数时，绝不能误识别为代理调用
+        String prose = "<\uFF5C\uFF5CDSML\uFF5C\uFF5C calls>"
+                + "<\uFF5C\uFF5CDSML\uFF5C\uFF5C invoke name=\"bash\">"
+                + "<\uFF5C\uFF5CDSML\uFF5C\uFF5C parameter name=\"command\" string=\"true\">ls</\uFF5C\uFF5CDSML\uFF5C\uFF5C parameter>"
+                + "</\uFF5C\uFF5CDSML\uFF5C\uFF5C invoke></\uFF5C\uFF5CDSML\uFF5C\uFF5C calls>";
+        assertTrue(ChatTurnManager.parseProxiedSearchCalls(ChatTurnManager.normalizeDsml(prose)).isEmpty());
+    }
 }

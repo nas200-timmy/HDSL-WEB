@@ -1014,6 +1014,14 @@ POST   /api/chat/sessions               // body 带 assistantId
   保存成答案。工具轮次用完时先降级为「无工具、基于已有结果作答」，仍为空才报
   `tool_rounds_exhausted`。解析入口是 `ChatTurnManager.parseDsmlToolCalls` /
   `dsmlCallsFromText`，有独立单测。
+- **DeepSeek 官方服务端搜索协议下的 DSML 兼容（`deepseek-flash` 等）**：官方协议客户端
+  `turn.tools` 为空（只下发 `deepseek_web_search` 服务端工具），但模型偶尔绕过原生
+  `server_tool_use` 直接吐工具名为 `search_web` 的 DSML 文本。旧逻辑因 `turn.tools` 为空匹配不到
+  白名单，误当「正文举例」保留，导致一屏 DSML 原样落库展示。现新增 `parseProxiedSearchCalls`：
+  官方协议且开启联网搜索时，识别带明确 `query` 的 `search_web` DSML，剥离正文后由面板代理执行本地
+  搜索，并以普通 `user` 资料消息（不用 DeepseekProtocol 不支持的 `role="tool"`）回灌给模型继续生成
+  自然语言答案；代理重灌计入正常 `round` 轮次上限（不做 `round--` 死循环），仍不写搜索白名单以外的
+  未知工具，保证正文举例代码不被误删。
 - 同类伪调用还有 `<search><query>…</query></search>`：`recoverXmlToolCalls` 会解析成
   `search_web` 调用并剥离标签；没有闭合的截断块也按已出现的 `<query>` 处理。
   只有能解析出 query 才动手——正文里只是讨论 `<search>` 标签时原样保留，
