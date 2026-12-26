@@ -48,6 +48,7 @@ import {
 } from "../studio/AssistantTimeline";
 import { finishTurnEntries, settleToolForCall, startToolForCall, countRealUserPrompts } from "./toolPairing";
 import { clearDraft } from "./draftStore";
+import { collectUndoWorkspaceImpact, type UndoToolCallView } from "./undoImpact";
 import { ConfirmDialog } from "../components/Dialog";
 import {
   ToolApprovalDock,
@@ -1512,6 +1513,38 @@ export function RescueWorkbench() {
   const [undoConfirm, setUndoConfirm] = useState<UndoRequest | null>(null);
   const [undoBusy, setUndoBusy] = useState(false);
 
+  // 预估本次撤回会回退掉的轮次里动过哪些文件（服务端还会按真实成功落盘的工具结果再核一遍并通知模型）。
+  const undoImpactPreview = useMemo(() => {
+    if (!undoConfirm) return null;
+    let minOrd = undoConfirm.ordinal;
+    if (minOrd === undefined) {
+      for (let i = chatItems.length - 1; i >= 0; i--) {
+        const it = chatItems[i];
+        if (it.role === "user" && it.turnOrdinal !== undefined) {
+          minOrd = it.turnOrdinal;
+          break;
+        }
+      }
+    }
+    const calls: UndoToolCallView[] = [];
+    for (const item of chatItems) {
+      if (item.role !== "assistant") continue;
+      if (minOrd !== undefined && item.userTurnOrdinal !== undefined && item.userTurnOrdinal < minOrd) continue;
+      for (const e of item.entries) {
+        if (e.kind === "tool" && e.name) {
+          calls.push({
+            name: e.name,
+            args: e.args,
+            result: e.result as Record<string, unknown> | undefined,
+            pending: e.pending,
+            prepared: (e as { prepared?: boolean }).prepared,
+          });
+        }
+      }
+    }
+    return collectUndoWorkspaceImpact(calls);
+  }, [undoConfirm, chatItems]);
+
   // Kimi Code 语义：撤回指定真实用户轮次（不传 ordinal 则撤最后一轮），
   // 原文与附件放回输入框并写入草稿持久化。实际执行前统一经确认框。
   const executeUndo = useCallback(async (req: UndoRequest) => {
@@ -1528,7 +1561,10 @@ export function RescueWorkbench() {
       composerRef.current?.setValue(updated.undoPrompt ?? "");
       setUndoConfirm(null);
       setUndoPickerOpen(false);
-      toast("success", "已撤销，原文已放回输入框");
+      const nFiles = Array.isArray(updated.undoFiles) ? updated.undoFiles.length : 0;
+      toast("success", nFiles > 0
+        ? `已撤销，原文已放回输入框；${nFiles} 个残留改动文件已列名单通知模型`
+        : "已撤销，原文已放回输入框");
       return true;
     } catch (e) {
       toast("error", e instanceof Error ? e.message : "撤销失败");
@@ -3902,7 +3938,36 @@ export function RescueWorkbench() {
         danger
         busy={undoBusy}
         confirmLabel="撤回并放回输入框"
-        message={`${undoConfirm?.ordinal != null ? `将撤回第 ${undoConfirm.ordinal} 轮提问` : "将撤销最后一条提问"}及之后的会话内容（会保存到磁盘，刷新后不会恢复），并把原文与附件放回底部输入框供你修改后重发。\n\n注意：只回退对话上下文，已经修改的文件和执行的命令不受影响。${composerRef.current?.getValue().trim() ? "\n\n提示：当前输入框里已有草稿，撤回后会被撤回的原提示词替换。" : ""}`}
+        message={
+          <div>
+            <div>
+              {undoConfirm?.ordinal != null ? `将撤回第 ${undoConfirm.ordinal} 轮提问` : "将撤销最后一条提问"}
+              及之后的会话内容（保存到磁盘，刷新后不会恢复），并把原文与附件放回输入框供你修改后重发。
+            </div>
+            {undoImpactPreview && undoImpactPreview.files.length > 0 ? (
+              <div className="rw-undo-impact-box">
+                <div className="rw-undo-impact-title">
+                  ⚠ 被撤回轮次已修改 {undoImpactPreview.files.length} 个文件（撤回后仍留在磁盘上）：
+                </div>
+                <ul className="rw-undo-impact-list">
+                  {undoImpactPreview.files.slice(0, 12).map((f) => (
+                    <li key={f.path}><code>{f.path}</code>（{f.action}{f.times > 1 ? ` ×${f.times}` : ""}）</li>
+                  ))}
+                  {undoImpactPreview.files.length > 12 && <li>…另有 {undoImpactPreview.files.length - 12} 个文件</li>}
+                </ul>
+              </div>
+            ) : null}
+            {undoImpactPreview && undoImpactPreview.files.length === 0 && undoImpactPreview.shellRan ? (
+              <div className="rw-undo-impact-note">本轮执行过 Shell 命令，可能留有脚本/命令产生的文件改动，撤回后不会自动清理。</div>
+            ) : null}
+            <div style={{ marginTop: 8 }}>
+              撤回后系统会把这份受影响文件名单一并注入给模型，提醒它工作区存在未回滚残留、修改前先 Read 确认当前内容。
+            </div>
+            {composerRef.current?.getValue().trim() ? (
+              <div style={{ marginTop: 6 }}>提示：当前输入框里已有草稿，撤回后会被撤回的原提示词替换。</div>
+            ) : null}
+          </div>
+        }
         onConfirm={() => {
           if (!undoConfirm || undoBusy) return;
           setUndoBusy(true);

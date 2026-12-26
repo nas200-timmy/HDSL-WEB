@@ -133,4 +133,42 @@ class RescueTurnUndoForkTest {
         reloaded.setSessionPinned(id, false);
         assertEquals(false, reloaded.listSessions().get(0).getAsJsonObject().get("pinned").getAsBoolean());
     }
+
+    @Test
+    void undoInjectsPersistedFileImpactReminderForModel() throws Exception {
+        var cfg = new org.jackhuang.hmcl.web.config.ServerConfig();
+        cfg.dataDir = dataDir;
+        RescueService service = new RescueService(cfg, null);
+        ModelConnection conn = new ModelConnection("openai", "https://example.invalid/v1", "k", "test-model");
+        List<Message> history = new ArrayList<>();
+        history.add(Message.user("第一问：先做准备"));
+        history.add(Message.assistant("好", null));
+        history.add(Message.user("第二问：改文件"));
+        history.add(Message.assistant("改文件", List.of(
+                new ToolCall("w1", "Edit", "{\"path\":\"src/A.java\"}"),
+                new ToolCall("w2", "Write", "{\"path\":\"tmp/out.txt\"}"),
+                new ToolCall("w3", "Write", "{\"path\":\"failed.txt\"}"),
+                new ToolCall("w4", "Write", "{\"path\":\"unexecuted.txt\"}"))));
+        history.add(Message.toolResult("w1", "Edit", "ok", false));
+        history.add(Message.toolResult("w2", "Write", "ok", false));
+        history.add(Message.toolResult("w3", "Write", "user rejected", true));
+        history.add(Message.assistant("改完了", null));
+        String id = service.seedSessionForTests(conn, history);
+
+        JsonObject out = service.undoTurn(id, 2);
+        assertEquals("第二问：改文件", out.get("undoPrompt").getAsString());
+        assertEquals(2, out.getAsJsonArray("undoFiles").size());
+
+        List<Message> reloaded = storeOf(service).load(id);
+        Message last = reloaded.get(reloaded.size() - 1);
+        assertEquals(Message.Role.USER, last.role());
+        assertTrue(last.content().startsWith("<system-reminder>\n"), "impact note must use system-reminder prefix");
+        assertTrue(last.content().contains("src/A.java") && last.content().contains("tmp/out.txt"));
+        assertTrue(!last.content().contains("failed.txt"), "rejected write must not be listed as modified");
+        assertTrue(!last.content().contains("unexecuted.txt"), "unexecuted write must not be listed as modified");
+        assertTrue(last.content().contains("2 次文件写入调用未成功落盘"));
+
+        // Reminder is skipped by real-turn counting: turn 1 is still ordinal 1.
+        assertEquals("第一问：先做准备", service.undoTurn(id, 1).get("undoPrompt").getAsString());
+    }
 }

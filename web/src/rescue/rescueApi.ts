@@ -461,6 +461,7 @@ export const rescueApi = {
       undoPrompt?: string;
       undoImages?: string[];
       undoAttachments?: import("../types").ChatAttachment[];
+      undoFiles?: { path: string; action: string; times: number }[];
     }>(`/api/rescue/sessions/${encodeURIComponent(id)}/undo`, jsonInit("POST", body));
   },
   compact: (id: string, instruction?: string) =>

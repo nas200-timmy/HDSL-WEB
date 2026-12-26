@@ -2989,8 +2989,17 @@ public final class RescueService {
         String removedPrompt = target.content() == null ? "" : target.content();
         List<String> removedImages = target.images();
         List<Message.Attachment> removedAttachments = target.attachments();
+        List<Message> removedMessages = new ArrayList<>(h.subList(cutIndex, h.size()));
+        UndoImpact impact = collectUndoImpact(removedMessages);
         while (h.size() > cutIndex) {
             h.remove(h.size() - 1);
+        }
+        // Let the model know on its next turn what the undone turns left on disk.
+        // `<system-reminder>` prefix ensures it is not counted as a real user turn.
+        if (impact.hasAnySignal()) {
+            Message reminder = Message.user(SYSTEM_REMINDER_START
+                    + buildUndoImpactReminder(impact) + "\n</system-reminder>");
+            h.add(reminder);
         }
         session.runtimeContextSnapshot = null;
         session.lastInputTokens = 0;
@@ -3031,10 +3040,156 @@ public final class RescueService {
             }
             if (arr.size() > 0) out.add("undoAttachments", arr);
         }
+        if (!impact.files.isEmpty()) {
+            com.google.gson.JsonArray arr = new com.google.gson.JsonArray();
+            for (UndoFile f : impact.files.values()) {
+                JsonObject fo = new JsonObject();
+                fo.addProperty("path", f.path);
+                fo.addProperty("action", f.action);
+                fo.addProperty("times", f.times);
+                arr.add(fo);
+            }
+            out.add("undoFiles", arr);
+        }
         JsonObject ev = event("undo", "sessionId", id);
         ev.addProperty("userTurnOrdinal", userTurnOrdinal);
         audit(session, "undo_turn", ev);
         return out;
+    }
+
+    private record UndoFile(String path, String action, int times) {
+    }
+
+    private static final class UndoImpact {
+        final java.util.LinkedHashMap<String, UndoFile> files = new java.util.LinkedHashMap<>();
+        boolean gitMutated;
+        boolean shellRan;
+        boolean subagentRan;
+        int rejectedOrFailedCalls;
+
+        boolean hasAnySignal() {
+            return !files.isEmpty() || gitMutated || shellRan || subagentRan;
+        }
+
+        void addFile(String path, String action) {
+            UndoFile prev = files.get(path);
+            if (prev != null) {
+                files.put(path, new UndoFile(path, prev.action(), prev.times() + 1));
+            } else {
+                files.put(path, new UndoFile(path, action, 1));
+            }
+        }
+    }
+
+    /// Scans the messages about to be removed by undo and collects which files
+    /// were written/edited by tools. Only tool calls whose tool_result exists and
+    /// is NOT an error are counted as landed on disk; calls rejected by the user,
+    /// hard-blocked, errored or cancelled mid-flight are excluded from the file
+    /// list (counted in `rejectedOrFailedCalls` instead) so the model does not
+    /// blindly edit files it merely *tried* to touch.
+    private static UndoImpact collectUndoImpact(List<Message> removed) {
+        UndoImpact impact = new UndoImpact();
+        java.util.Set<String> okCallIds = new java.util.HashSet<>();
+        for (Message m : removed) {
+            if (m.role() == Message.Role.TOOL && !m.isError() && m.toolCallId() != null) {
+                okCallIds.add(m.toolCallId());
+            }
+        }
+        for (Message m : removed) {
+            if (m.role() != Message.Role.ASSISTANT || m.toolCalls() == null) continue;
+            for (ToolCall tc : m.toolCalls()) {
+                if (!okCallIds.contains(tc.id())) {
+                    if (isFileWriteToolName(tc.name())) impact.rejectedOrFailedCalls++;
+                    continue;
+                }
+                JsonObject args;
+                try {
+                    var el = com.google.gson.JsonParser.parseString(
+                            tc.argumentsJson() == null ? "{}" : tc.argumentsJson());
+                    args = el.isJsonObject() ? el.getAsJsonObject() : new JsonObject();
+                } catch (Exception e) {
+                    args = new JsonObject();
+                }
+                String name = tc.name();
+                String label = undoWriteActionLabel(name);
+                if (label != null) {
+                    String p = jsonStr(args, "path");
+                    if (("Archive".equals(name) || "CopyDir".equals(name)) && !jsonStr(args, "dest").isEmpty()) {
+                        p = jsonStr(args, "dest");
+                    }
+                    if (!p.isEmpty()) impact.addFile(p, label);
+                }
+                if ("Bash".equals(name)) {
+                    impact.shellRan = true;
+                    String cmd = jsonStr(args, "command");
+                    if (cmd.isEmpty()) cmd = jsonStr(args, "script");
+                    if (cmd.matches("(?s).*\\bgit\\b[^\\n;&|]*\\b(commit|checkout|reset|restore|switch|push|pull|merge|rebase)\\b.*")
+                            || cmd.matches("(?s).*(\\brm\\s+|\\bmv\\s+|\\bcp\\s+).*$")) {
+                        impact.gitMutated = true;
+                    }
+                }
+                if ("Git".equals(name)) {
+                    String act = jsonStr(args, "action");
+                    if (java.util.Set.of("commit", "checkout", "reset", "push", "pull", "merge",
+                            "rebase", "cherry-pick", "stash", "rm", "mv", "add").contains(act)) {
+                        impact.gitMutated = true;
+                    }
+                }
+                if ("Agent".equals(name)) impact.subagentRan = true;
+            }
+        }
+        return impact;
+    }
+
+    private static boolean isFileWriteToolName(String name) {
+        return undoWriteActionLabel(name) != null;
+    }
+
+    private static @Nullable String undoWriteActionLabel(String name) {
+        return switch (name) {
+            case "Write" -> "写入";
+            case "Edit" -> "编辑";
+            case "Patch" -> "补丁";
+            case "JsonEdit" -> "JSON 修改";
+            case "CopyDir" -> "复制/覆盖";
+            case "root_file" -> "Root 写入";
+            case "Archive" -> "解压/打包";
+            default -> null;
+        };
+    }
+
+    private static String jsonStr(JsonObject o, String key) {
+        return o.has(key) && o.get(key).isJsonPrimitive() ? o.get(key).getAsString() : "";
+    }
+
+    private static String buildUndoImpactReminder(UndoImpact impact) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("注意：用户刚刚通过 undo 撤回了一轮（或多轮）对话，对话上下文已经回退并落盘，")
+                .append("但磁盘上的文件与命令副作用没有被自动还原。工作区当前处于「部分修改残留」状态：\n");
+        if (!impact.files.isEmpty()) {
+            sb.append("被撤回轮次中模型已经写入/修改过的文件名单（这些修改仍保留在磁盘上）：\n");
+            for (UndoFile f : impact.files.values()) {
+                sb.append("- ").append(f.path).append("（").append(f.action());
+                if (f.times() > 1) sb.append("，共 ").append(f.times()).append(" 次");
+                sb.append("）\n");
+            }
+        }
+        if (impact.shellRan || impact.gitMutated || impact.subagentRan) {
+            sb.append("额外副作用提示：");
+            List<String> notes = new ArrayList<>();
+            if (impact.shellRan) notes.add("执行过 Bash/Shell 命令（可能改动过未列入上面的脚本、构建产物或配置）");
+            if (impact.gitMutated) notes.add("执行过 git 提交/分支/重置或 rm/mv/cp 等可能改变版本库或文件结构的操作");
+            if (impact.subagentRan) notes.add("启动过子 Agent（子 Agent 的工作区改动同样保留）");
+            sb.append(String.join("；", notes)).append("。\n");
+        }
+        if (impact.rejectedOrFailedCalls > 0) {
+            sb.append("另有 ").append(impact.rejectedOrFailedCalls)
+                    .append(" 次文件写入调用未成功落盘（被拒绝/报错/中断未执行），未列入上方已修改名单。\n");
+        }
+        sb.append("在你继续修改或假设代码内容之前，必须先 Read 相关文件确认当前真实内容，")
+                .append("不要凭被撤回的记忆认为这些文件还是原始状态或已按新方案改好；")
+                .append("如果用户改后的提示词要求换方案，先评估上述残留文件并告知用户是否需要清理。");
+        return sb.toString();
     }
 
     public JsonObject compactSession(String id, @Nullable String instruction) {
