@@ -437,7 +437,7 @@ final class SystemGit {
     /// the content of a file at a revision when `ref` is a `REV:path` spec.
     private static String show(Found found, JsonObject args, ToolContext ctx, Repository repo)
             throws ToolException, IOException {
-        String ref = GitPolicy.textArg(args, "ref");
+        String ref = safeTextArg(args, "ref");
         if (ref == null) {
             ref = "HEAD";
         }
@@ -521,7 +521,7 @@ final class SystemGit {
     /// Resolves a revision to its full object id (annotated tags are peeled).
     private static String revParse(Found found, JsonObject args, ToolContext ctx, Repository repo)
             throws ToolException, IOException {
-        String ref = GitPolicy.textArg(args, "ref");
+        String ref = safeTextArg(args, "ref");
         if (ref == null) {
             ref = "HEAD";
         }
@@ -599,13 +599,13 @@ final class SystemGit {
 
     private static String branch(Found found, JsonObject args, ToolContext ctx, Repository repo)
             throws ToolException, IOException {
-        String name = GitPolicy.textArg(args, "name");
+        String name = safeTextArg(args, "name");
         boolean force = ToolSupport.boolOr(args, "force", false);
         boolean delete = ToolSupport.boolOr(args, "delete", false);
         boolean all = ToolSupport.boolOr(args, "all", false);
-        String contains = GitPolicy.textArg(args, "contains");
-        String startPoint = GitPolicy.textArg(args, "start_point");
-        String setUpstream = GitPolicy.textArg(args, "set_upstream");
+        String contains = safeTextArg(args, "contains");
+        String startPoint = safeTextArg(args, "start_point");
+        String setUpstream = safeTextArg(args, "set_upstream");
         Path cwd = workDir(repo);
         Path root = repoRoot(repo);
 
@@ -729,7 +729,7 @@ final class SystemGit {
     /// Refs advertised by a remote, without fetching into the local repository.
     private static String lsRemote(Found found, JsonObject args, ToolContext ctx, Repository repo)
             throws ToolException, IOException {
-        String remote = GitPolicy.textArg(args, "remote");
+        String remote = safeTextArg(args, "remote");
         if (remote == null) {
             remote = "origin";
         }
@@ -767,7 +767,7 @@ final class SystemGit {
     /// Local reflog entries for a ref, newest first.
     private static String reflog(Found found, JsonObject args, ToolContext ctx, Repository repo)
             throws ToolException, IOException {
-        String ref = GitPolicy.textArg(args, "ref");
+        String ref = safeTextArg(args, "ref");
         if (ref == null) {
             ref = "HEAD";
         }
@@ -810,9 +810,9 @@ final class SystemGit {
             throws ToolException, IOException {
         Path cwd = workDir(repo);
         Path root = repoRoot(repo);
-        String contains = GitPolicy.textArg(args, "contains");
+        String contains = safeTextArg(args, "contains");
         if (contains != null) {
-            String tipRef = GitPolicy.textArg(args, "ref");
+            String tipRef = safeTextArg(args, "ref");
             if (tipRef == null) {
                 tipRef = "HEAD";
             }
@@ -831,7 +831,7 @@ final class SystemGit {
             }
             throw new ToolException("git rev-list contains check failed: " + firstLines(out));
         }
-        String range = GitPolicy.textArg(args, "range");
+        String range = safeTextArg(args, "range");
         if (range == null) {
             throw new ToolException("range is required (or contains=<commit> with ref=<tip>)");
         }
@@ -892,12 +892,12 @@ final class SystemGit {
     /// Common ancestor commit(s) of two revisions.
     private static String mergeBase(Found found, JsonObject args, ToolContext ctx, Repository repo)
             throws ToolException, IOException {
-        String ref = GitPolicy.textArg(args, "ref");
+        String ref = safeTextArg(args, "ref");
         if (ref == null) {
             ref = "HEAD";
         }
-        String other = ToolSupport.requireStr(args, "other",
-                new ToolException("other is required: the second revision for merge-base"));
+        String other = nonOption(ToolSupport.requireStr(args, "other",
+                new ToolException("other is required: the second revision for merge-base")), "other");
         Path cwd = workDir(repo);
         Path root = repoRoot(repo);
         Result result = run(found, ctx, cwd, root, List.of("merge-base", "--all", ref, other), 30);
@@ -927,7 +927,7 @@ final class SystemGit {
         Path cwd = workDir(repo);
         Path root = repoRoot(repo);
         List<String> patterns = new ArrayList<>();
-        String single = GitPolicy.textArg(args, "path");
+        String single = safeTextArg(args, "path");
         if (single != null) {
             patterns.add(GitTool.repoRelPath(repo, ctx, single));
         }
@@ -1013,8 +1013,8 @@ final class SystemGit {
 
     private static String checkout(Found found, JsonObject args, ToolContext ctx, Repository repo)
             throws ToolException, IOException {
-        String ref = ToolSupport.requireStr(args, "ref",
-                new ToolException("ref is required: the branch or commit to check out"));
+        String ref = nonOption(ToolSupport.requireStr(args, "ref",
+                new ToolException("ref is required: the branch or commit to check out")), "ref");
         boolean create = ToolSupport.boolOr(args, "create", false);
         Path cwd = workDir(repo);
         Path root = repoRoot(repo);
@@ -1035,7 +1035,7 @@ final class SystemGit {
         if (!mode.equals("soft") && !mode.equals("mixed") && !mode.equals("hard")) {
             throw new ToolException("mode must be soft, mixed or hard");
         }
-        String ref = GitPolicy.textArg(args, "ref");
+        String ref = safeTextArg(args, "ref");
         if (ref == null) {
             ref = "HEAD";
         }
@@ -1048,11 +1048,11 @@ final class SystemGit {
 
     private static String push(Found found, JsonObject args, ToolContext ctx, Repository repo)
             throws ToolException, IOException {
-        String remote = GitPolicy.textArg(args, "remote");
+        String remote = safeTextArg(args, "remote");
         if (remote == null) {
             remote = "origin";
         }
-        String branch = GitPolicy.textArg(args, "branch");
+        String branch = safeTextArg(args, "branch");
         Path cwd = workDir(repo);
         Path root = repoRoot(repo);
         List<String> argv = new ArrayList<>(List.of("push", "--porcelain", remote));
@@ -1073,7 +1073,7 @@ final class SystemGit {
 
     private static String fetch(Found found, JsonObject args, ToolContext ctx, Repository repo)
             throws ToolException, IOException {
-        String remote = GitPolicy.textArg(args, "remote");
+        String remote = safeTextArg(args, "remote");
         if (remote == null) {
             remote = "origin";
         }
@@ -1091,7 +1091,7 @@ final class SystemGit {
 
     private static String pull(Found found, JsonObject args, ToolContext ctx, Repository repo)
             throws ToolException, IOException {
-        String remote = GitPolicy.textArg(args, "remote");
+        String remote = safeTextArg(args, "remote");
         if (remote == null) {
             remote = "origin";
         }
@@ -1103,7 +1103,7 @@ final class SystemGit {
             argv.add("--rebase");
         }
         argv.add(remote);
-        String branch = GitPolicy.textArg(args, "branch");
+        String branch = safeTextArg(args, "branch");
         if (branch != null) {
             argv.add(branch);
         }
@@ -1123,8 +1123,8 @@ final class SystemGit {
             runOk(found, ctx, cwd, root, List.of("merge", "--abort"), "merge");
             return "merge aborted; working tree reset to HEAD";
         }
-        String ref = ToolSupport.requireStr(args, "ref",
-                new ToolException("ref is required: the branch, tag or commit to merge (or abort=true to abort)"));
+        String ref = nonOption(ToolSupport.requireStr(args, "ref",
+                new ToolException("ref is required: the branch, tag or commit to merge (or abort=true to abort)")), "ref");
         List<String> argv = new ArrayList<>(identityArgs(found, ctx, cwd, root, args));
         argv.add("merge");
         argv.add("--no-edit");
@@ -1163,8 +1163,8 @@ final class SystemGit {
             }
             argv.add("--" + normalized);
         } else {
-            String ref = ToolSupport.requireStr(args, "ref",
-                    new ToolException("ref is required: the upstream branch/commit to rebase onto (or op=continue|skip|abort)"));
+            String ref = nonOption(ToolSupport.requireStr(args, "ref",
+                    new ToolException("ref is required: the upstream branch/commit to rebase onto (or op=continue|skip|abort)")), "ref");
             argv.add(ref);
         }
         Result result = run(found, ctx, cwd, root, argv, 60);
@@ -1178,8 +1178,8 @@ final class SystemGit {
 
     private static String cherryPick(Found found, JsonObject args, ToolContext ctx, Repository repo)
             throws ToolException, IOException {
-        String ref = ToolSupport.requireStr(args, "ref",
-                new ToolException("ref is required: the commit to cherry-pick"));
+        String ref = nonOption(ToolSupport.requireStr(args, "ref",
+                new ToolException("ref is required: the commit to cherry-pick")), "ref");
         Path cwd = workDir(repo);
         Path root = repoRoot(repo);
         List<String> argv = new ArrayList<>(identityArgs(found, ctx, cwd, root, args));
@@ -1278,7 +1278,7 @@ final class SystemGit {
     private static String rm(Found found, JsonObject args, ToolContext ctx, Repository repo)
             throws ToolException, IOException {
         List<String> patterns = new ArrayList<>();
-        String single = GitPolicy.textArg(args, "path");
+        String single = safeTextArg(args, "path");
         if (single != null) {
             patterns.add(GitTool.repoRelPath(repo, ctx, single));
         }
@@ -1309,10 +1309,10 @@ final class SystemGit {
 
     private static String mv(Found found, JsonObject args, ToolContext ctx, Repository repo)
             throws ToolException, IOException {
-        String from = ToolSupport.requireStr(args, "from",
-                new ToolException("from is required: the tracked source path"));
-        String to = ToolSupport.requireStr(args, "to",
-                new ToolException("to is required: the destination path"));
+        String from = nonOption(ToolSupport.requireStr(args, "from",
+                new ToolException("from is required: the tracked source path")), "from");
+        String to = nonOption(ToolSupport.requireStr(args, "to",
+                new ToolException("to is required: the destination path")), "to");
         Path cwd = workDir(repo);
         Path root = repoRoot(repo);
         String fromRel = GitTool.repoRelPath(repo, ctx, from);
@@ -1571,5 +1571,15 @@ final class SystemGit {
 
     private static boolean isWindows() {
         return System.getProperty("os.name", "").toLowerCase(Locale.ROOT).startsWith("windows");
+    }
+    private static @Nullable String safeTextArg(JsonObject args, String key) throws ToolException {
+        String v = GitPolicy.textArg(args, key);
+        GitPolicy.requireNotOption(v, key);
+        return v;
+    }
+
+    private static String nonOption(String v, String label) throws ToolException {
+        GitPolicy.requireNotOption(v, label);
+        return v;
     }
 }

@@ -155,18 +155,14 @@ export function ArtifactPreviewModal({
     return () => { alive = false; };
   }, [file, isHtml, mode, textContent, relDir, sessionId]);
 
-  const blobUrl = useMemo(() => {
+  // 用 srcDoc 而不是父窗口创建的 blob: URL：沙箱无 allow-same-origin 时是不透明源，
+  // 加载外部 blob URL 可能被浏览器按源校验拦截；srcDoc 直接在沙箱内解析且自动重载。
+  const previewHtml = useMemo(() => {
     if (!isHtml || textContent === null) return undefined;
-    const html = mode === "static"
+    return mode === "static"
       ? buildStaticPreviewHtml(textContent)
       : buildInteractivePreviewHtml(textContent, assets);
-    const blob = new Blob([html], { type: "text/html;charset=utf-8" });
-    return URL.createObjectURL(blob);
   }, [isHtml, textContent, mode, assets]);
-
-  useEffect(() => {
-    return () => { if (blobUrl) URL.revokeObjectURL(blobUrl); };
-  }, [blobUrl]);
 
   if (!file) return null;
   const name = file.name || file.path.split("/").pop() || file.path;
@@ -207,13 +203,13 @@ export function ArtifactPreviewModal({
           )}
           {loading && <div className="rw-empty-small">正在加载文件内容…</div>}
           {error && <div className="rw-notice-row is-error">{error}</div>}
-          {!loading && !error && isHtml && blobUrl && (
+          {!loading && !error && isHtml && previewHtml !== undefined && (
             <iframe
-              key={blobUrl}
+              key={`${file.path}:${mode}`}
               ref={iframeRef}
               title={name}
               className="rw-artifact-preview-frame"
-              src={blobUrl}
+              srcDoc={previewHtml}
               sandbox={mode === "static" ? "" : "allow-scripts"}
             />
           )}

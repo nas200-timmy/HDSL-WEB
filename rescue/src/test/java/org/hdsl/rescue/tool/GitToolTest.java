@@ -1109,4 +1109,54 @@ class GitToolTest {
             SystemGit.clearProbeCache();
         }
     }
+
+    @Test
+    void optionLikeGitOperandsAndSecretMessageFilesAreRejectedOnBothBackends() throws Exception {
+        String initOut = run(args("action", "init"));
+        assertTrue(initOut != null && !initOut.isBlank(), initOut);
+        Files.writeString(workspace.resolve("a.txt"), "hello\n");
+        run(args("action", "add", "path", "a.txt"));
+        run(commitArgs("init commit"));
+
+        Path marker = workspace.resolve("must-not-exist-pwn");
+        Path outFile = workspace.resolve("must-not-write-output");
+        String markerCmd = "touch " + marker.toString();
+        for (String backend : new String[]{"system", "jgit"}) {
+            if ("system".equals(backend)) {
+                skipWithoutSystemGit(ctx());
+                SystemGit.clearProbeCache();
+            }
+            // 1. ls-remote --upload-pack=... must never spawn a local command.
+            assertThrows(ToolException.class, () -> run(args(
+                    "action", "ls-remote", "remote", "--upload-pack=" + markerCmd, "backend", backend)));
+            // 2. read-only rev-list / reflog must not accept git --output=<file>.
+            assertThrows(ToolException.class, () -> run(args(
+                    "action", "rev-list", "range", "--output=" + outFile.toString(), "backend", backend)));
+            assertThrows(ToolException.class, () -> run(args(
+                    "action", "reflog", "ref", "--output=" + outFile.toString(), "backend", backend)));
+            // 3. branch name starting with '-' must not turn into a git flag.
+            assertThrows(ToolException.class, () -> run(args(
+                    "action", "branch", "name", "-M", "backend", backend)));
+        }
+        assertFalse(Files.exists(marker), "ls-remote option injection must never execute a local command");
+        assertFalse(Files.exists(outFile), "read-only rev-list/reflog must never write --output files");
+
+        // 4. message_file secret & size guards apply even when called directly without the gate.
+        Files.writeString(workspace.resolve(".env"), "API_KEY=super-secret-value");
+        assertThrows(ToolException.class, () -> run(args("action", "commit", "message_file", ".env")));
+        Path big = workspace.resolve("huge-message.txt");
+        byte[] buf = new byte[1024 * 1024 + 16];
+        java.util.Arrays.fill(buf, (byte) 'a');
+        Files.write(big, buf);
+        assertThrows(ToolException.class, () -> run(args("action", "commit", "message_file", "huge-message.txt")));
+
+        // 5. A normal message_file commits with its file content.
+        Files.writeString(workspace.resolve("COMMIT_MSG.txt"), "from message file subject\n\nbody line\n");
+        Files.writeString(workspace.resolve("b.txt"), "b\n");
+        run(args("action", "add", "path", "b.txt"));
+        String c = run(args("action", "commit", "message_file", "COMMIT_MSG.txt", "author_name", "t", "author_email", "t@t"));
+        assertTrue(c.startsWith("commit "), c);
+        String log = run(args("action", "log", "limit", "2"));
+        assertTrue(log.contains("from message file subject"), log);
+    }
 }

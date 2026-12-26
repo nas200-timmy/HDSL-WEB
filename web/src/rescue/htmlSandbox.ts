@@ -68,18 +68,23 @@ function escapeScriptClose(text: string): string {
   return text.replace(/<\/script/gi, "<\\/script");
 }
 
-/** 把 assets 打包进一段 bootstrap HTML，由 sandbox iframe 内部转成 Blob URL 替换本地引用并执行。 */
+/**
+ * 把 assets 打包进一段 bootstrap HTML，由 sandbox iframe 内部转成 Blob URL 替换本地引用并执行。
+ * 注意 document.open() 会重建文档，因此必须把 CSP `<meta>` 注入**新文档**的 `<head>` 最前面，
+ * 否则原始 HTML 里的脚本和外部资源会在没有 CSP 约束的情况下执行。
+ */
 export function buildInteractivePreviewHtml(rawHtml: string, assets: HtmlAsset[]): string {
-  const payload = JSON.stringify({ html: rawHtml, assets });
+  const payload = JSON.stringify({ html: rawHtml, assets, csp: INTERACTIVE_PREVIEW_CSP });
   // JSON 文本放在 `<script type="application/json">` 里并由 TextContent 读取，避免字符串转义问题。
   const cspMeta = `<meta http-equiv="Content-Security-Policy" content="${INTERACTIVE_PREVIEW_CSP}">`;
   return `<!doctype html><html><head><meta charset="utf-8">${cspMeta}</head><body>`
     + `<script id="__artifact-bundle" type="application/json">${escapeScriptClose(payload)}</script>`
     + `<script>(function(){`
     + `var b=JSON.parse(document.getElementById('__artifact-bundle').textContent);`
-    + `var html=b.html;`
+    + `var parsed=new DOMParser().parseFromString(b.html,'text/html');`
+    + `var m=document.createElement('meta');m.setAttribute('http-equiv','Content-Security-Policy');m.setAttribute('content',b.csp);`
+    + `parsed.head.prepend(m);`
     + `if(b.assets.length){`
-    + `var parsed=new DOMParser().parseFromString(html,'text/html');`
     + `for(var i=0;i<b.assets.length;i++){`
     + `(function(a){`
     + `var isJs=a.kind==='script';`
@@ -88,9 +93,8 @@ export function buildInteractivePreviewHtml(rawHtml: string, assets: HtmlAsset[]
     + `for(var j=0;j<els.length;j++){if(els[j].getAttribute(isJs?'src':'href')===a.reference){els[j].setAttribute(isJs?'src':'href',url);}}`
     + `})(b.assets[i]);`
     + `}`
-    + `html='<!doctype html>'+parsed.documentElement.outerHTML;`
     + `}`
-    + `document.open();document.write(html);document.close();`
+    + `document.open();document.write('<!doctype html>'+parsed.documentElement.outerHTML);document.close();`
     + `})();</script>`
     + `</body></html>`;
 }

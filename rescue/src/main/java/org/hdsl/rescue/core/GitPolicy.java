@@ -77,6 +77,15 @@ public final class GitPolicy {
         return value.isBlank() ? null : value;
     }
 
+    /// Positional refs/ranges/remotes/branch names must never be parsed as git flags:
+    /// even "read-only" subcommands accept `--output=<file>` (writes files) or
+    /// `--upload-pack=<cmd>` (spawns a local shell command). Both backends call this.
+    public static void requireNotOption(@Nullable String value, String label) throws ToolException {
+        if (value != null && value.stripLeading().startsWith("-")) {
+            throw new ToolException(label + " must not start with '-' (option-like values are refused for git safety): " + value);
+        }
+    }
+
     /// A boolean argument, or false when missing/non-boolean.
     public static boolean boolArg(@Nullable JsonObject args, String key) {
         if (args == null || !args.has(key) || !args.get(key).isJsonPrimitive()) {

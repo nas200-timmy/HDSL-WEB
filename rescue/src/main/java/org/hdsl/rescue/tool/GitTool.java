@@ -30,7 +30,9 @@ import org.eclipse.jgit.transport.PushResult;
 import org.eclipse.jgit.transport.RefSpec;
 import org.eclipse.jgit.transport.RemoteRefUpdate;
 import org.eclipse.jgit.transport.URIish;
+import org.hdsl.rescue.core.AgentAccess;
 import org.hdsl.rescue.core.GitPolicy;
+import org.hdsl.rescue.core.PermissionGate;
 import org.hdsl.rescue.core.Tool;
 import org.hdsl.rescue.core.ToolContext;
 import org.hdsl.rescue.core.ToolException;
@@ -869,12 +871,16 @@ public final class GitTool implements Tool {
 
     private String branch(Repository repo, JsonObject args) throws Exception {
         String name = GitPolicy.textArg(args, "name");
+        GitPolicy.requireNotOption(name, "name");
         boolean force = ToolSupport.boolOr(args, "force", false);
         boolean delete = ToolSupport.boolOr(args, "delete", false);
         boolean all = ToolSupport.boolOr(args, "all", false);
         String contains = GitPolicy.textArg(args, "contains");
+        GitPolicy.requireNotOption(contains, "contains");
         String startPoint = GitPolicy.textArg(args, "start_point");
+        GitPolicy.requireNotOption(startPoint, "start_point");
         String setUpstream = GitPolicy.textArg(args, "set_upstream");
+        GitPolicy.requireNotOption(setUpstream, "set_upstream");
         Git git = new Git(repo);
 
         if (delete) {
@@ -976,6 +982,7 @@ public final class GitTool implements Tool {
     /// Refs advertised by a remote, without fetching into the local repository.
     private String lsRemote(Repository repo, JsonObject args) throws Exception {
         String remote = GitPolicy.textArg(args, "remote");
+        GitPolicy.requireNotOption(remote, "remote");
         if (remote == null) {
             remote = "origin";
         }
@@ -1019,6 +1026,7 @@ public final class GitTool implements Tool {
     /// Local reflog entries for a ref, newest first.
     private String reflog(Repository repo, JsonObject args) throws Exception {
         String ref = GitPolicy.textArg(args, "ref");
+        GitPolicy.requireNotOption(ref, "ref");
         if (ref == null) {
             ref = "HEAD";
         }
@@ -1050,8 +1058,10 @@ public final class GitTool implements Tool {
     /// with the same semantics as git rev-list / git log --format.
     private String revList(Repository repo, JsonObject args) throws Exception {
         String contains = GitPolicy.textArg(args, "contains");
+        GitPolicy.requireNotOption(contains, "contains");
         if (contains != null) {
             String tipRef = GitPolicy.textArg(args, "ref");
+            GitPolicy.requireNotOption(tipRef, "ref");
             if (tipRef == null) {
                 tipRef = "HEAD";
             }
@@ -1064,6 +1074,7 @@ public final class GitTool implements Tool {
             return containsAnswer(tipRef, contains, yes);
         }
         String range = GitPolicy.textArg(args, "range");
+        GitPolicy.requireNotOption(range, "range");
         if (range == null) {
             throw new ToolException("range is required (or contains=<commit> with ref=<tip>)");
         }
@@ -1148,11 +1159,13 @@ public final class GitTool implements Tool {
     /// Common ancestor commit(s) of two revisions.
     private String mergeBase(Repository repo, JsonObject args) throws Exception {
         String ref = GitPolicy.textArg(args, "ref");
+        GitPolicy.requireNotOption(ref, "ref");
         if (ref == null) {
             ref = "HEAD";
         }
         String other = ToolSupport.requireStr(args, "other",
                 new ToolException("other is required: the second revision for merge-base"));
+        GitPolicy.requireNotOption(other, "other");
         ObjectId firstId = resolveCommitish(repo, ref);
         ObjectId secondId = resolveCommitish(repo, other);
         List<String> bases = new ArrayList<>();
@@ -1241,12 +1254,24 @@ public final class GitTool implements Tool {
             throw new ToolException("pass either message or message_file, not both");
         }
         if (file != null) {
+            if (PermissionGate.secretMarker(file) != null) {
+                throw new ToolException("access to message_file is blocked: it names a secret or panel-private path: " + file);
+            }
             Path path = ctx.resolve(file);
+            if (PermissionGate.secretMarker(path.toString()) != null) {
+                throw new ToolException("access to message_file is blocked: it names a secret or panel-private path: " + file);
+            }
             if (!Files.isRegularFile(path)) {
                 throw new ToolException("message_file is not a regular file: " + file);
             }
+            if (!AgentAccess.canRead(path)) {
+                throw new ToolException("无权读取 message_file（当前 agent 身份不可读）: " + file);
+            }
             String text;
             try {
+                if (Files.size(path) > 1024 * 1024) {
+                    throw new ToolException("message_file is too large (max 1 MiB commit message file): " + file);
+                }
                 text = Files.readString(path, StandardCharsets.UTF_8);
             } catch (IOException e) {
                 throw new ToolException("could not read message_file " + file + ": " + e.getMessage());
