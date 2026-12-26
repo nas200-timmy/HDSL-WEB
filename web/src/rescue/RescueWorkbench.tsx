@@ -2635,6 +2635,7 @@ export function RescueWorkbench() {
     "--rw-user-bubble-bg": rwResolved.userBubbleBg ?? "",
     "--rw-wallpaper-scrim": rwResolved.scrimBg ?? "",
     "--rw-think-bg": rwResolved.thinkBg ?? "",
+    "--rw-tool-bg": rwResolved.toolBg ?? "",
   } as CSSProperties;
 
   const rwRootClass = [

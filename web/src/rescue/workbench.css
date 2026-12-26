@@ -2612,3 +2612,37 @@ button.rw-tag:disabled { opacity: 0.4; cursor: default; }
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
 }
+
+/* 工具组卡片与操作栏：壁纸上也有完整底色，不散成裸文字 */
+.rw-root .studio-toolgroup {
+  margin: 4px 0 8px;
+  padding: 6px 10px 8px;
+  border: 1px solid var(--monet-outline-variant);
+  border-radius: 10px;
+  background: var(--rw-tool-bg, var(--monet-surface-container-lowest));
+}
+.rw-root .studio-toolgroup-head {
+  padding: 3px 4px;
+}
+.rw-root .studio-toolgroup-body {
+  margin-top: 6px;
+  border-left-color: var(--monet-outline-variant);
+}
+.rw-root .studio-steps {
+  background: var(--rw-tool-bg, var(--monet-surface-container-lowest));
+}
+.rw-root .chat-msg-actions.rw-bubble-actions,
+.rw-root .chat-msg-actions.rw-full-actions,
+.rw-root .studio-timeline-text-actions .chat-msg-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--rw-tool-bg, var(--monet-surface-container-lowest));
+  border: 1px solid var(--monet-outline-variant);
+}
+/* 用户消息的操作胶囊不要右侧悬空边框太突兀，保持小巧 */
+.rw-root .chat-msg.user .chat-msg-actions {
+  border-color: transparent;
+}

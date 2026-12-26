@@ -143,6 +143,7 @@ export interface ResolvedRescueStyle {
   userBubbleBg?: string;
   scrimBg?: string;
   thinkBg?: string;
+  toolBg?: string;
 }
 
 /** 给定已解析的调色板变量与当前模式/壁纸参数，叠加 OLED 纯黑覆盖与气泡/蒙版 rgba 色值。 */
@@ -218,5 +219,6 @@ export function decorateResolvedVars(
     userBubbleBg: hexToRgba(userBase, 0.88),
     scrimBg: hexToRgba(surfaceHex, 1 - a.wallpaperOpacity / 100),
     thinkBg: hexToRgba(thinkBase, a.wallpaper ? 0.94 : 0.72),
+    toolBg: hexToRgba(bubbleBase, a.wallpaper ? 0.93 : 0.88),
   };
 }

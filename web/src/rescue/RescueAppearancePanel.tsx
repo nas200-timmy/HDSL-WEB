@@ -95,11 +95,13 @@ export function RescueAppearancePanel({ panelModeLabel }: { panelModeLabel: stri
           </div>
           <button
             type="button"
-            className={`btn ${appearance.wallpaper ? "btn-raised" : "btn-outline"}`}
+            className={`switch switch-lg${appearance.wallpaper ? " on" : ""}`}
+            role="switch"
+            aria-checked={appearance.wallpaper}
+            aria-label="在对话流背景显示壁纸"
+            style={{ border: 0, padding: 0 }}
             onClick={() => updateAppearance({ wallpaper: !appearance.wallpaper })}
-          >
-            {appearance.wallpaper ? "已开启" : "已关闭"}
-          </button>
+          />
         </div>
         {appearance.wallpaper ? (
           <>
@@ -138,11 +140,13 @@ export function RescueAppearancePanel({ panelModeLabel }: { panelModeLabel: stri
           </div>
           <button
             type="button"
-            className={`btn ${appearance.frost ? "btn-raised" : "btn-outline"}`}
+            className={`switch switch-lg${appearance.frost ? " on" : ""}`}
+            role="switch"
+            aria-checked={appearance.frost}
+            aria-label="半透明气泡与毛玻璃模糊"
+            style={{ border: 0, padding: 0 }}
             onClick={() => updateAppearance({ frost: !appearance.frost })}
-          >
-            {appearance.frost ? "已开启" : "已关闭"}
-          </button>
+          />
         </div>
       </div>
 
