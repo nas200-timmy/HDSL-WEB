@@ -1088,6 +1088,7 @@ public final class RescueService {
     public JsonArray listSessions() {
         JsonArray out = new JsonArray();
         java.util.Set<String> archivedIds = archivedSessionIds();
+        java.util.Set<String> pinnedIds = pinnedSessionIds();
         for (String id : store.list()) {
             try {
                 var meta = store.meta(id);
@@ -1112,6 +1113,7 @@ public final class RescueService {
                         ? meta.get("createdAt").getAsLong() : 0);
                 o.addProperty("running", live != null && live.running.get());
                 o.addProperty("archived", archivedIds.contains(id));
+                o.addProperty("pinned", pinnedIds.contains(id));
                 out.add(o);
             } catch (IOException ignored) {
             }
@@ -1168,6 +1170,58 @@ public final class RescueService {
         JsonObject out = new JsonObject();
         out.addProperty("ok", true);
         out.addProperty("archived", archived);
+        return out;
+    }
+
+    /// Persisted set of pinned session ids, stored beside archived-sessions.json
+    /// so toggling pin never rewrites conversation JSONL history.
+    private Path pinnedFile() {
+        return store.root().resolve("pinned-sessions.json");
+    }
+
+    private synchronized java.util.Set<String> pinnedSessionIds() {
+        java.util.LinkedHashSet<String> ids = new java.util.LinkedHashSet<>();
+        try {
+            Path f = pinnedFile();
+            if (java.nio.file.Files.isRegularFile(f)) {
+                JsonObject obj = com.google.gson.JsonParser
+                        .parseString(java.nio.file.Files.readString(f)).getAsJsonObject();
+                if (obj.has("pinned") && obj.get("pinned").isJsonArray()) {
+                    for (var el : obj.getAsJsonArray("pinned")) {
+                        ids.add(el.getAsString());
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return ids;
+    }
+
+    private synchronized void savePinnedSessionIds(java.util.Set<String> ids) throws IOException {
+        JsonObject obj = new JsonObject();
+        com.google.gson.JsonArray arr = new com.google.gson.JsonArray();
+        for (String id : ids) arr.add(id);
+        obj.add("pinned", arr);
+        Path f = pinnedFile();
+        Path tmp = f.resolveSibling(f.getFileName() + ".tmp");
+        java.nio.file.Files.writeString(tmp, obj.toString());
+        java.nio.file.Files.move(tmp, f, java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+    }
+
+    public JsonObject setSessionPinned(String id, boolean pinned) {
+        if (id == null || id.isBlank()) throw new IllegalArgumentException("missing session id");
+        java.util.Set<String> ids = pinnedSessionIds();
+        if (pinned) ids.add(id);
+        else ids.remove(id);
+        try {
+            savePinnedSessionIds(ids);
+        } catch (IOException e) {
+            throw new IllegalStateException("保存置顶状态失败: " + e.getMessage(), e);
+        }
+        JsonObject out = new JsonObject();
+        out.addProperty("ok", true);
+        out.addProperty("pinned", pinned);
         return out;
     }
 
@@ -2869,6 +2923,24 @@ public final class RescueService {
         return undoTurn(id, lastRealOrdinal);
     }
 
+    /// Undoes the most recent `count` user prompts (Kimi Code `/undo [count]`):
+    /// cuts at the (total - count + 1)-th real prompt and returns its text.
+    public JsonObject undoLastPrompts(String id, int count) {
+        if (count < 1) throw new IllegalArgumentException("撤销数量必须是正整数");
+        RescueSession session = sessions.get(id);
+        if (session == null) {
+            openSession(id);
+            session = sessions.get(id);
+        }
+        if (session == null) throw new IllegalArgumentException("会话不存在: " + id);
+        int lastRealOrdinal = countRealUserMessages(session.history);
+        if (lastRealOrdinal <= 0) throw new IllegalStateException("没有可撤回的用户提问");
+        if (count > lastRealOrdinal) {
+            throw new IllegalArgumentException("最多只能撤回 " + lastRealOrdinal + " 轮提问");
+        }
+        return undoTurn(id, lastRealOrdinal - count + 1);
+    }
+
     private static int countRealUserMessages(List<Message> history) {
         int seen = 0;
         for (Message m : history) {
@@ -2916,6 +2988,7 @@ public final class RescueService {
         Message target = h.get(cutIndex);
         String removedPrompt = target.content() == null ? "" : target.content();
         List<String> removedImages = target.images();
+        List<Message.Attachment> removedAttachments = target.attachments();
         while (h.size() > cutIndex) {
             h.remove(h.size() - 1);
         }
@@ -2946,6 +3019,17 @@ public final class RescueService {
             com.google.gson.JsonArray arr = new com.google.gson.JsonArray();
             for (String img : removedImages) arr.add(img);
             out.add("undoImages", arr);
+        }
+        if (removedAttachments != null && !removedAttachments.isEmpty()) {
+            com.google.gson.JsonArray arr = new com.google.gson.JsonArray();
+            for (Message.Attachment a : removedAttachments) {
+                try {
+                    var stored = attachments.get(a.id());
+                    if (stored != null) arr.add(attachmentJson(stored));
+                } catch (Exception ignored) {
+                }
+            }
+            if (arr.size() > 0) out.add("undoAttachments", arr);
         }
         JsonObject ev = event("undo", "sessionId", id);
         ev.addProperty("userTurnOrdinal", userTurnOrdinal);

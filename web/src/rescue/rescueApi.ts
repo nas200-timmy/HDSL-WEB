@@ -25,6 +25,7 @@ export interface RescueSessionItem {
   createdAt: number;
   running: boolean;
   archived?: boolean;
+  pinned?: boolean;
 }
 
 export interface RescueHistoryMessage {
@@ -371,6 +372,9 @@ export const rescueApi = {
   archiveSession: (id: string, archived: boolean) =>
     request<{ ok: boolean; archived: boolean }>(`/api/rescue/sessions/${encodeURIComponent(id)}/archive`,
       jsonInit("POST", { archived })),
+  pinSession: (id: string, pinned: boolean) =>
+    request<{ ok: boolean; pinned: boolean }>(`/api/rescue/sessions/${encodeURIComponent(id)}/pin`,
+      jsonInit("POST", { pinned })),
   deleteSession: (id: string) =>
     request<{ deleted: boolean }>(`/api/rescue/sessions/${encodeURIComponent(id)}`, { method: "DELETE" }),
   sendMessage: (id: string, text: string, opts?: { images?: string[]; attachments?: string[]; delivery?: string }) =>
@@ -449,11 +453,16 @@ export const rescueApi = {
   forkSession: (id: string, afterUserTurnOrdinal?: number) =>
     request<RescueSession>(`/api/rescue/sessions/${encodeURIComponent(id)}/fork`,
       jsonInit("POST", afterUserTurnOrdinal != null ? { afterUserTurnOrdinal } : {})),
-  undo: (id: string, userTurnOrdinal?: number) =>
-    request<RescueSession & { undoPrompt?: string }>(
-      `/api/rescue/sessions/${encodeURIComponent(id)}/undo`,
-      jsonInit("POST", userTurnOrdinal != null ? { userTurnOrdinal } : {}),
-    ),
+  undo: (id: string, opts?: number | { userTurnOrdinal?: number; count?: number }) => {
+    const body = typeof opts === "number"
+      ? { userTurnOrdinal: opts }
+      : (opts ?? {});
+    return request<RescueSession & {
+      undoPrompt?: string;
+      undoImages?: string[];
+      undoAttachments?: import("../types").ChatAttachment[];
+    }>(`/api/rescue/sessions/${encodeURIComponent(id)}/undo`, jsonInit("POST", body));
+  },
   compact: (id: string, instruction?: string) =>
     request<RescueSession>(`/api/rescue/sessions/${encodeURIComponent(id)}/compact`, jsonInit("POST", { instruction })),
   exportMd: (id: string) =>

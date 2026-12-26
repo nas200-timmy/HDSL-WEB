@@ -93,4 +93,44 @@ class RescueTurnUndoForkTest {
         // Original session still has turn 2 and turn 3 untouched by the fork.
         assertEquals("第一问：列出文件", service.undoTurn(id, 1).get("undoPrompt").getAsString());
     }
+
+    @Test
+    void undoLastPromptsSupportsCountAndValidatesLimit() throws Exception {
+        var cfg = new org.jackhuang.hmcl.web.config.ServerConfig();
+        cfg.dataDir = dataDir;
+        RescueService service = new RescueService(cfg, null);
+        String id = seed(service);
+
+        try {
+            service.undoLastPrompts(id, 4);
+            throw new AssertionError("expected count limit error");
+        } catch (IllegalArgumentException expected) {
+            assertTrue(expected.getMessage().contains("3"));
+        }
+
+        JsonObject out = service.undoLastPrompts(id, 2);
+        assertEquals("第二问：删掉它", out.get("undoPrompt").getAsString());
+        long realPrompts = storeOf(service).load(id).stream()
+                .filter(m -> m.role() == Message.Role.USER
+                        && !m.content().startsWith("[") && !m.content().startsWith("<"))
+                .count();
+        assertEquals(1L, realPrompts);
+    }
+
+    @Test
+    void pinStatePersistsAcrossServiceInstances() throws Exception {
+        var cfg = new org.jackhuang.hmcl.web.config.ServerConfig();
+        cfg.dataDir = dataDir;
+        RescueService service = new RescueService(cfg, null);
+        String id = seed(service);
+
+        assertEquals(false, service.listSessions().get(0).getAsJsonObject().get("pinned").getAsBoolean());
+        service.setSessionPinned(id, true);
+        assertEquals(true, service.listSessions().get(0).getAsJsonObject().get("pinned").getAsBoolean());
+
+        RescueService reloaded = new RescueService(cfg, null);
+        assertEquals(true, reloaded.listSessions().get(0).getAsJsonObject().get("pinned").getAsBoolean());
+        reloaded.setSessionPinned(id, false);
+        assertEquals(false, reloaded.listSessions().get(0).getAsJsonObject().get("pinned").getAsBoolean());
+    }
 }

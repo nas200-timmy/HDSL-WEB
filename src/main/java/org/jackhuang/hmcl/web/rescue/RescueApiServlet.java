@@ -314,6 +314,8 @@ public final class RescueApiServlet extends HttpServlet {
                     case "rename" -> send(resp, service.renameSession(id, require(body, "title")));
                     case "archive" -> send(resp, service.setSessionArchived(id,
                             body.has("archived") && body.get("archived").getAsBoolean()));
+                    case "pin" -> send(resp, service.setSessionPinned(id,
+                            body.has("pinned") && body.get("pinned").getAsBoolean()));
                     case "fork" -> {
                         Integer afterUserTurn = body.has("afterUserTurnOrdinal")
                                 && body.get("afterUserTurnOrdinal").isJsonPrimitive()
@@ -324,6 +326,8 @@ public final class RescueApiServlet extends HttpServlet {
                     case "undo" -> {
                         if (body.has("userTurnOrdinal") && body.get("userTurnOrdinal").isJsonPrimitive()) {
                             send(resp, service.undoTurn(id, body.get("userTurnOrdinal").getAsInt()));
+                        } else if (body.has("count") && body.get("count").isJsonPrimitive()) {
+                            send(resp, service.undoLastPrompts(id, body.get("count").getAsInt()));
                         } else {
                             send(resp, service.undoLastPrompt(id));
                         }

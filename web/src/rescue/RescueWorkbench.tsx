@@ -47,6 +47,7 @@ import {
   type TimelineEntry,
 } from "../studio/AssistantTimeline";
 import { finishTurnEntries, settleToolForCall, startToolForCall, countRealUserPrompts } from "./toolPairing";
+import { clearDraft } from "./draftStore";
 import { ConfirmDialog } from "../components/Dialog";
 import {
   ToolApprovalDock,
@@ -571,6 +572,10 @@ export function RescueWorkbench() {
   const [current, setCurrent] = useState<RescueSession | null>(null);
   const [chatItems, setChatItems] = useState<ChatItem[]>([]);
   const composerRef = useRef<ComposerHandle>(null);
+  // chatItems 的 ref 镜像，供 runCommand 等 useCallback 读取最新可撤回轮次。
+  const chatItemsRef = useRef(chatItems);
+  chatItemsRef.current = chatItems;
+
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [stopping, setStopping] = useState(false);
@@ -621,6 +626,7 @@ export function RescueWorkbench() {
   const [panelTokenMsg, setPanelTokenMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [revokeBusy, setRevokeBusy] = useState(false);
   const [renameOpen, setRenameOpen] = useState(false);
+  const [undoPickerOpen, setUndoPickerOpen] = useState(false);
   const [renameValue, setRenameValue] = useState("");
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [renameTarget, setRenameTarget] = useState<{ id: string; title: string } | null>(null);
@@ -1361,6 +1367,30 @@ export function RescueWorkbench() {
         await createNewSession();
         return true;
       }
+      if (cmd === "/sessions" || cmd === "/resume") {
+        void refreshSessionList();
+        setSidebarOpen(true);
+        return true;
+      }
+      if (cmd === "/title" || cmd === "/rename") {
+        if (!cur) {
+          toast("info", "当前还没有打开的会话");
+          return true;
+        }
+        if (!arg.trim()) {
+          toast("info", `当前会话标题：${cur.title}`);
+          return true;
+        }
+        try {
+          await rescueApi.renameSession(cur.id, arg.trim());
+          setSessions((prev) => prev.map((it) => it.id === cur.id ? { ...it, title: arg.trim() } : it));
+          setCurrent((c) => (c && c.id === cur.id ? { ...c, title: arg.trim() } : c));
+          toast("success", `已修改标题为「${arg.trim()}」`);
+        } catch (e) {
+          toast("error", e instanceof Error ? e.message : "修改标题失败");
+        }
+        return true;
+      }
       if (cmd === "/status") {
         setChatItems((prev) => [...prev, {
           key: nk(),
@@ -1395,9 +1425,33 @@ export function RescueWorkbench() {
       }
       if (cmd === "/undo") {
         if (!cur) return true;
-        const updated = await rescueApi.undo(cur.id);
-        applySession(updated);
-        return true;
+        if (runningRef.current) {
+          toast("info", "回合还在运行，请先按停止键再撤回");
+          return true;
+        }
+        if (!arg.trim()) {
+          // 无参数：弹出历史用户轮次选择器（对齐 Kimi Code `/undo` 选择器）。
+          const hasUndoable = chatItemsRef.current.some((it) => it.role === "user" && it.turnOrdinal);
+          if (!hasUndoable) toast("info", "没有可撤回的用户提问");
+          else setUndoPickerOpen(true);
+          return true;
+        }
+        const count = Number(arg.trim());
+        if (!/^[1-9]\d*$/.test(arg.trim()) || !Number.isSafeInteger(count)) {
+          toast("error", "用法：/undo [正整数]，例如 /undo 2 撤回最近 2 轮");
+          return true;
+        }
+        try {
+          const updated = await rescueApi.undo(cur.id, { count });
+          applySession(updated, { keepPanels: true });
+          setAttachments(updated.undoAttachments ?? []);
+          composerRef.current?.setValue(updated.undoPrompt ?? "");
+          toast("success", "已撤销，原文已放回输入框");
+          return "keep"; // 已回填输入框，保留原文供修改
+        } catch (e) {
+          toast("error", e instanceof Error ? e.message : "撤销失败");
+          return true;
+        }
       }
       if (cmd === "/fork") {
         if (!cur) return true;
@@ -1454,28 +1508,44 @@ export function RescueWorkbench() {
     }
   }, [loadBootstrap, applySession]);
 
-  const undoLastPrompt = useCallback(async () => {
+  type UndoRequest = { ordinal?: number; promptPreview?: string };
+  const [undoConfirm, setUndoConfirm] = useState<UndoRequest | null>(null);
+  const [undoBusy, setUndoBusy] = useState(false);
+
+  // Kimi Code 语义：撤回指定真实用户轮次（不传 ordinal 则撤最后一轮），
+  // 原文与附件放回输入框并写入草稿持久化。实际执行前统一经确认框。
+  const executeUndo = useCallback(async (req: UndoRequest) => {
     const cur = currentRef.current;
-    if (!cur) return;
+    if (!cur) return false;
+    if (runningRef.current) {
+      toast("info", "回合还在运行，请先按停止键再撤回提示词");
+      return false;
+    }
+    try {
+      const updated = await rescueApi.undo(cur.id, req.ordinal != null ? { userTurnOrdinal: req.ordinal } : undefined);
+      applySession(updated, { keepPanels: true });
+      setAttachments(updated.undoAttachments ?? []);
+      composerRef.current?.setValue(updated.undoPrompt ?? "");
+      setUndoConfirm(null);
+      setUndoPickerOpen(false);
+      toast("success", "已撤销，原文已放回输入框");
+      return true;
+    } catch (e) {
+      toast("error", e instanceof Error ? e.message : "撤销失败");
+      return false;
+    }
+  }, [applySession]);
+
+  const requestUndoLast = useCallback(() => {
     if (runningRef.current) {
       toast("info", "回合还在运行，请先按停止键再撤回提示词");
       return;
     }
-    try {
-      const updated = await rescueApi.undo(cur.id);
-      applySession(updated, { keepPanels: true });
-      const prompt = typeof updated.undoPrompt === "string" ? updated.undoPrompt : "";
-      composerRef.current?.setValue(prompt);
-      setTimeout(() => composerRef.current?.focus(), 30);
-      toast("success", "已撤回最后一条提问并放回输入框（修改后重新发送即可）");
-    } catch (e) {
-      toast("error", e instanceof Error ? e.message : "撤销失败");
-      setError(e instanceof Error ? e.message : "撤销失败");
-    }
-  }, [applySession]);
+    setUndoConfirm({ ordinal: undefined });
+  }, []);
 
   const [turnConfirm, setTurnConfirm] = useState<
-    { kind: "undo" | "fork"; ordinal: number } | null
+    { kind: "fork"; ordinal: number } | null
   >(null);
   const [turnActionBusy, setTurnActionBusy] = useState(false);
 
@@ -1486,23 +1556,14 @@ export function RescueWorkbench() {
     if (!cur) { setTurnConfirm(null); return; }
     setTurnActionBusy(true);
     try {
-      if (action.kind === "fork") {
-        const fork = await rescueApi.forkSession(cur.id, action.ordinal);
-        setSessions((prev) => [
-          { id: fork.id, title: fork.title, model: fork.model, createdAt: Date.now(), running: false },
-          ...prev.filter((s) => s.id !== fork.id),
-        ]);
-        setTurnConfirm(null);
-        applySession(fork, { keepPanels: false });
-        toast("success", "已从这里分叉创建新会话");
-      } else {
-        const updated = await rescueApi.undo(cur.id, action.ordinal);
-        applySession(updated, { keepPanels: true });
-        composerRef.current?.setValue(updated.undoPrompt ?? "");
-        setTurnConfirm(null);
-        setTimeout(() => composerRef.current?.focus(), 30);
-        toast("success", "已撤回这轮提问并放回输入框；对话历史已落盘保存");
-      }
+      const fork = await rescueApi.forkSession(cur.id, action.ordinal);
+      setSessions((prev) => [
+        { id: fork.id, title: fork.title, model: fork.model, createdAt: Date.now(), running: false },
+        ...prev.filter((s) => s.id !== fork.id),
+      ]);
+      setTurnConfirm(null);
+      applySession(fork, { keepPanels: false });
+      toast("success", "已从这里分叉创建新会话");
     } catch (e) {
       toast("error", e instanceof Error ? e.message : "操作失败");
     } finally {
@@ -1531,8 +1592,10 @@ export function RescueWorkbench() {
     if ((!text && attachments.length === 0) || sending || !status?.running || !bootstrap) return;
     if (text.startsWith("/") && attachments.length === 0 && !current?.running) {
       try {
-        if (await runCommand(text)) {
-          composerRef.current?.clear();
+        const handled = await runCommand(text);
+        if (handled) {
+          // runCommand 返回 "keep" 表示已回填原文到输入框，此时不 clear。
+          if (handled !== "keep") composerRef.current?.clear();
           return;
         }
       } catch (e) {
@@ -1544,6 +1607,10 @@ export function RescueWorkbench() {
     const attachmentIds = pendingAttachments.map((a) => a.id);
     if (current?.running) {
       try {
+        await rescueApi.sendMessage(current.id, text, { attachments: attachmentIds, delivery });
+        // 服务端确认接收后才清输入框与草稿（sending 期间 Composer 已拦截重复提交）。
+        composerRef.current?.clear();
+        setAttachments([]);
         setChatItems((prev) => [...prev, {
           key: nk(),
           role: "user",
@@ -1551,14 +1618,12 @@ export function RescueWorkbench() {
           attachments: pendingAttachments.length > 0 ? pendingAttachments : undefined,
           turnOrdinal: countRealUserPrompts(prev.map((it) => it.role === "user" ? it.text : undefined)) + 1,
         }]);
-        composerRef.current?.clear();
-        setAttachments([]);
-        await rescueApi.sendMessage(current.id, text, { attachments: attachmentIds, delivery });
         followRef.current = true;
         setDoneNotice(false);
         scrollBottom();
       } catch (e) {
-        setError(e instanceof Error ? e.message : "排队/注入失败");
+        composerRef.current?.setValue(text);
+        toast("error", `排队/注入失败（提示词已保留在输入框）：${e instanceof Error ? e.message : ""}`);
       }
       return;
     }
@@ -1584,6 +1649,16 @@ export function RescueWorkbench() {
       } else {
         await ensureStream(target.id);
       }
+      const res = await rescueApi.sendMessage(target.id, text, { attachments: attachmentIds });
+      if (!res.started) {
+        setCurrent((c) => (c ? { ...c, running: false } : c));
+        toast("error", "当前会话仍有上一回合在执行（提示词已保留在输入框）");
+        return;
+      }
+      // 发送成功：同时清当前会话草稿与未落库前的 __new__ 草稿，防新会话 key 晋升残留。
+      composerRef.current?.clear();
+      clearDraft(null);
+      setAttachments([]);
       setChatItems((prev) => {
         const ord = countRealUserPrompts(prev.map((it) => it.role === "user" ? it.text : undefined)) + 1;
         return [
@@ -1594,24 +1669,19 @@ export function RescueWorkbench() {
           { key: nk(), role: "assistant" as const, entries: [], live: true, userTurnOrdinal: ord },
         ];
       });
-      composerRef.current?.clear();
-      setAttachments([]);
-      
       setCurrent((c) => (c ? { ...c, running: true } : c));
       followRef.current = true;
       setDoneNotice(false);
       scrollBottom();
-      const res = await rescueApi.sendMessage(target.id, text, { attachments: attachmentIds });
-      if (!res.started) {
-        setCurrent((c) => (c ? { ...c, running: false } : c));
-        setError("当前会话仍有上一回合在执行");
-      }
     } catch (e) {
+      // 失败时显式回填原文（覆盖新建会话切 key 时的草稿恢复），并写入当前会话草稿。
+      composerRef.current?.setValue(text);
+      clearDraft(null);
       setChatItems((prev) => [...prev, {
         key: nk(),
         role: "notice",
         kind: "error",
-        text: e instanceof Error ? e.message : "发送失败",
+        text: `${e instanceof Error ? e.message : "发送失败"}（提示词已保留在输入框）`,
       }]);
       setCurrent((c) => (c ? { ...c, running: false } : c));
     } finally {
@@ -1640,7 +1710,7 @@ export function RescueWorkbench() {
       // Never hijack IME composition keys (e.g. Esc closing the candidate popup).
       if (e.isComposing || e.keyCode === 229) return;
       const modalOpen = settingsOpen || workspaceModal || renameOpen || deleteOpen
-          || diagOpen;
+          || diagOpen || undoPickerOpen || undoConfirm !== null || turnConfirm !== null;
       if (e.key === "Tab" && e.shiftKey && !modalOpen && !approval && status?.running) {
         e.preventDefault();
         const currentMode = currentRef.current?.permissionMode ?? draftMode;
@@ -1657,7 +1727,7 @@ export function RescueWorkbench() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [approval, deleteOpen, diagOpen, draftMode, renameOpen, requestStop,
-      selectMode, settingsOpen, status?.running, workspaceModal]);
+      selectMode, settingsOpen, status?.running, workspaceModal, undoPickerOpen, undoConfirm, turnConfirm]);
 
   /// 提交整组答案；空数组 = 放弃（后端给模型 dismissed note，模型自行决策）。
   const submitQuestion = async (payload: { question: string; answer: string }[]) => {
@@ -2144,14 +2214,6 @@ export function RescueWorkbench() {
     [approval, current?.workspace, status?.workspace],
   );
 
-  const lastUserKey = (() => {
-    for (let i = chatItems.length - 1; i >= 0; i--) {
-      const item = chatItems[i];
-      if (item.role === "user") return item.key;
-    }
-    return null;
-  })();
-
   const refreshSessionList = () => {
     void rescueApi.listSessions().then((r) => setSessions(r.sessions)).catch(() => {});
   };
@@ -2174,10 +2236,40 @@ export function RescueWorkbench() {
       })
       .catch((err) => setError(err instanceof Error ? err.message : "归档失败"));
   };
+  const handleTogglePin = (item: { id: string; pinned?: boolean }) => {
+    setSessionMenuId(null);
+    setMenuOpen(false);
+    void rescueApi.pinSession(item.id, !item.pinned)
+      .then((res) => {
+        setSessions((prev) => prev.map((s) => s.id === item.id ? { ...s, pinned: res.pinned } : s));
+        toast("success", res.pinned ? "已置顶会话" : "已取消置顶");
+      })
+      .catch((err) => setError(err instanceof Error ? err.message : "置顶失败"));
+  };
+  const handleExportSessionById = (id: string, fallbackTitle?: string) => {
+    setSessionMenuId(null);
+    setMenuOpen(false);
+    void rescueApi.exportMd(id).then(({ markdown }) => {
+      const blob = new Blob([markdown], { type: "text/markdown;charset=utf-8" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = `${fallbackTitle || "rescue"}.md`;
+      a.click();
+      URL.revokeObjectURL(a.href);
+      toast("success", "已导出 Markdown");
+    }).catch((err) => toast("error", err instanceof Error ? err.message : "导出失败"));
+  };
+  const handleCopySessionId = (id: string) => {
+    setSessionMenuId(null);
+    void tryCopyClipboardText(id).then((ok) => {
+      toast(ok ? "success" : "info", ok ? "已复制会话 ID" : `会话 ID：${id}`);
+    });
+  };
   const handleDeleteTarget = () => {
     if (!deleteTarget) return;
     const target = deleteTarget;
     void rescueApi.deleteSession(target.id).then(() => {
+      clearDraft(target.id);
       setSessions((prev) => prev.filter((it) => it.id !== target.id));
       if (currentRef.current?.id === target.id) {
         stopStream();
@@ -2202,7 +2294,7 @@ export function RescueWorkbench() {
   const filteredSessions = sessions.filter((s) => (
     (showArchived || !s.archived)
     && (!search.trim() || s.title.toLowerCase().includes(search.trim().toLowerCase()))
-  ));
+  )).sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || b.createdAt - a.createdAt);
   const running = !!(current?.running || sending);
   const agentView = agentViewId ? agents[agentViewId] ?? null : null;
   const agentCards = useMemo(() => agentCardsOf(agents), [agents]);
@@ -2364,12 +2456,12 @@ export function RescueWorkbench() {
                           >
                             <ContentCopyIcon size={13} /> 复制
                           </button>
-                          {item.key === lastUserKey && !running && (
+                          {item.turnOrdinal !== undefined && !running && (
                             <button
                               type="button"
                               className="chat-msg-action"
-                              title="撤回这条消息并把内容放回输入框"
-                              onClick={() => void undoLastPrompt()}
+                              title="撤回这条消息（及之后内容），把原文放回输入框"
+                              onClick={() => setUndoConfirm({ ordinal: item.turnOrdinal, promptPreview: item.text })}
                             >
                               撤回
                             </button>
@@ -2414,8 +2506,8 @@ export function RescueWorkbench() {
                               canFork={!running && item.userTurnOrdinal !== undefined}
                               canUndoTurn={!running && item.userTurnOrdinal !== undefined}
                               onFork={() => item.userTurnOrdinal && setTurnConfirm({ kind: "fork", ordinal: item.userTurnOrdinal })}
-                              onUndoTurn={() => item.userTurnOrdinal && setTurnConfirm({ kind: "undo", ordinal: item.userTurnOrdinal })}
-                              onUndoLast={!running ? () => void undoLastPrompt() : undefined}
+                              onUndoTurn={() => item.userTurnOrdinal && setUndoConfirm({ ordinal: item.userTurnOrdinal })}
+                              onUndoLast={!running ? requestUndoLast : undefined}
                             />
                           </>
                         ) : (
@@ -2548,15 +2640,35 @@ export function RescueWorkbench() {
                       >
                         <div className="chat-session-main">
                           <div className="chat-session-title">
-                            {s.archived ? "📦 " : ""}{s.title || "新会话"}
+                            {s.pinned ? "📌 " : s.archived ? "📦 " : ""}{s.title || "新会话"}
                           </div>
                           <div className="chat-session-preview">{s.model || "—"}</div>
                         </div>
                         {current?.id === s.id && current.running && <span className="rw-dot on small" />}
                         <button
                           type="button"
+                          className={`rw-session-pin-btn${s.pinned ? " is-pinned" : ""}`}
+                          title={s.pinned ? "取消置顶" : "置顶会话"}
+                          aria-label={s.pinned ? "取消置顶" : "置顶会话"}
+                          onClick={(e) => { e.stopPropagation(); handleTogglePin(s); }}
+                        >
+                          {s.pinned ? "📌" : "⇧"}
+                        </button>
+                        {!s.archived && (
+                          <button
+                            type="button"
+                            className="rw-session-pin-btn rw-session-archive-btn"
+                            title="归档会话（收起到已归档列表，不删除内容）"
+                            aria-label="归档会话"
+                            onClick={(e) => { e.stopPropagation(); handleToggleArchive(s); }}
+                          >
+                            收
+                          </button>
+                        )}
+                        <button
+                          type="button"
                           className="rw-session-more-btn"
-                          title="会话操作：重命名 / 分叉 / 归档 / 删除"
+                          title="会话操作：重命名 / 分叉 / 置顶 / 归档 / 导出 / 删除"
                           aria-label="会话操作"
                           onClick={(e) => {
                             e.stopPropagation();
@@ -2578,9 +2690,14 @@ export function RescueWorkbench() {
                               setSessionMenuId(null);
                             }}>重命名</button>
                             <button onClick={() => handleForkSession(s.id)}>分叉</button>
+                            <button onClick={() => handleTogglePin(s)}>
+                              {s.pinned ? "取消置顶" : "置顶"}
+                            </button>
                             <button onClick={() => handleToggleArchive(s)}>
                               {s.archived ? "取消归档" : "归档"}
                             </button>
+                            <button onClick={() => handleExportSessionById(s.id, s.title)}>导出 Markdown</button>
+                            <button onClick={() => handleCopySessionId(s.id)}>复制会话 ID</button>
                             <button className="danger" onClick={() => {
                               setDeleteTarget({ id: s.id, title: s.title });
                               setDeleteOpen(true);
@@ -2683,8 +2800,14 @@ export function RescueWorkbench() {
               }}>
                 重命名
               </button>
-              <button onClick={() => { void undoLastPrompt(); setMenuOpen(false); }}>
+              <button onClick={() => { requestUndoLast(); setMenuOpen(false); }}>
                 撤回上一条并编辑
+              </button>
+              <button onClick={() => { handleTogglePin({ id: current.id, pinned: !!sessions.find((it) => it.id === current.id)?.pinned }); }}>
+                {sessions.find((it) => it.id === current.id)?.pinned ? "取消置顶" : "置顶会话"}
+              </button>
+              <button onClick={() => handleCopySessionId(current.id)}>
+                复制会话 ID
               </button>
               <button onClick={() => handleForkSession(current.id)}>
                 分叉
@@ -2874,9 +2997,16 @@ export function RescueWorkbench() {
                 placeholder={status?.running ? "输入 @ 引用文件，以 / 开头使用命令或技能" : "应急 Agent 未启动"}
                 onSubmit={(text, delivery) => void send(delivery, text)}
                 onRunCommand={(cmd) => {
-                  void runCommand(cmd)
-                    .then(() => { composerRef.current?.clear(); })
-                    .catch((err) => setError(err instanceof Error ? err.message : String(err)));
+                  return runCommand(cmd)
+                    .then((handled) => handled === "keep" ? "keep" : undefined)
+                    .catch((err) => {
+                      setError(err instanceof Error ? err.message : String(err));
+                      return "keep";
+                    });
+                }}
+                onRequestUndo={(all) => {
+                  if (all) setUndoPickerOpen(true);
+                  else requestUndoLast();
                 }}
                 onFilesSelected={(files) => void addFiles(files)}
                 onUploadLongText={(text) => void uploadLongText(text)}
@@ -3759,16 +3889,56 @@ export function RescueWorkbench() {
       <TerminalWindow target={terminalTarget} onClose={() => setTerminalTarget(null)} />
       <ConfirmDialog
         open={turnConfirm !== null}
-        title={turnConfirm?.kind === "fork" ? "从这里分叉新会话" : "撤回这一轮提问并改提示词"}
-        danger={turnConfirm?.kind === "undo"}
+        title="从这里分叉新会话"
         busy={turnActionBusy}
-        confirmLabel={turnConfirm?.kind === "fork" ? "创建分支会话" : "撤回并放回输入框"}
-        message={turnConfirm?.kind === "fork"
-          ? `将保留第 1～${turnConfirm?.ordinal ?? 0} 轮问答（含工具过程）复制到一个新会话并切换过去；原会话不受影响。`
-          : "将撤回这一轮用户提问及之后本轮所有回复（会保存到磁盘，刷新后也不会恢复），并把原提示词放回底部输入框供你修改后重发。\n\n注意：只回退对话上下文，本轮工具已经修改的文件、已经执行过的命令不会自动撤销。"}
+        confirmLabel="创建分支会话"
+        message={`将保留第 1～${turnConfirm?.ordinal ?? 0} 轮问答（含工具过程）复制到一个新会话并切换过去；原会话不受影响。`}
         onConfirm={() => void runConfirmedTurnAction()}
         onCancel={() => { if (!turnActionBusy) setTurnConfirm(null); }}
       />
+      <ConfirmDialog
+        open={undoConfirm !== null}
+        title="撤回消息"
+        danger
+        busy={undoBusy}
+        confirmLabel="撤回并放回输入框"
+        message={`${undoConfirm?.ordinal != null ? `将撤回第 ${undoConfirm.ordinal} 轮提问` : "将撤销最后一条提问"}及之后的会话内容（会保存到磁盘，刷新后不会恢复），并把原文与附件放回底部输入框供你修改后重发。\n\n注意：只回退对话上下文，已经修改的文件和执行的命令不受影响。${composerRef.current?.getValue().trim() ? "\n\n提示：当前输入框里已有草稿，撤回后会被撤回的原提示词替换。" : ""}`}
+        onConfirm={() => {
+          if (!undoConfirm || undoBusy) return;
+          setUndoBusy(true);
+          void executeUndo(undoConfirm).finally(() => setUndoBusy(false));
+        }}
+        onCancel={() => { if (!undoBusy) setUndoConfirm(null); }}
+      />
+      <RwModal open={undoPickerOpen} title="选择要撤回到的轮次" onClose={() => setUndoPickerOpen(false)}>
+        <div className="rw-undo-picker">
+          <div className="rw-undo-picker-hint">点选一条历史提问：撤回这一轮及之后的所有回复，把原文放回输入框修改重发。</div>
+          <div className="rw-undo-picker-list">
+            {chatItems.filter((it): it is Extract<ChatItem, { role: "user" }> => it.role === "user" && it.turnOrdinal !== undefined)
+              .slice()
+              .reverse()
+              .map((it, idx, list) => (
+                <button
+                  key={it.key}
+                  type="button"
+                  className={`rw-undo-choice${idx === 0 ? " is-last" : ""}`}
+                  onClick={() => {
+                    setUndoPickerOpen(false);
+                    setUndoConfirm({ ordinal: it.turnOrdinal, promptPreview: it.text });
+                  }}
+                >
+                  <span className="rw-undo-choice-head">
+                    {idx === 0 ? "最近一次提问" : `第 ${it.turnOrdinal} 轮（往上撤 ${list.length - 1 - idx} 轮）`}
+                    {it.attachments?.length ? ` · 含 ${it.attachments.length} 个附件` : ""}
+                  </span>
+                  <span className="rw-undo-choice-text">
+                    {(it.text || "（仅图片/附件）").replace(/\s+/g, " ").trim().slice(0, 80) || "（空消息）"}
+                  </span>
+                </button>
+              ))}
+          </div>
+        </div>
+      </RwModal>
       <SnackbarHost />
     </div>
   );
