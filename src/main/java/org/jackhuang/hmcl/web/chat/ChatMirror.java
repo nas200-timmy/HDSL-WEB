@@ -166,8 +166,8 @@ final class ChatMirror {
         boolean targetAuto = target.getAutoCommit();
         target.setAutoCommit(false);
         try {
-            for (String table : TABLE_ORDER) {
-                clearTable(target, table);
+            for (int i = TABLE_ORDER.size() - 1; i >= 0; i--) {
+                clearTable(target, TABLE_ORDER.get(i));
             }
             for (String table : TABLE_ORDER) {
                 copyJdbcTable(source, target, table);
@@ -228,7 +228,7 @@ final class ChatMirror {
         boolean auto = target.getAutoCommit();
         target.setAutoCommit(false);
         try {
-            for (String table : TABLE_ORDER) clearTable(target, table);
+            for (int i = TABLE_ORDER.size() - 1; i >= 0; i--) clearTable(target, TABLE_ORDER.get(i));
             int total = 0;
             for (String table : TABLE_ORDER) {
                 var data = byName.get(table);
@@ -297,7 +297,10 @@ final class ChatMirror {
         private synchronized void runOnReplica(ThrowingSqlAction action, String sql) {
             if (state.broken) return;
             String trimmed = sql.trim().toUpperCase(java.util.Locale.ROOT);
-            if (trimmed.startsWith("PRAGMA") || trimmed.startsWith("SELECT") || trimmed.startsWith("WITH")) return;
+            // DDL (CREATE/ALTER/DROP) is owned by ensureH2Schema + migration; replaying it would
+            // fail with "already exists" and wrongly mark the mirror broken. Queries are skipped too.
+            if (trimmed.startsWith("PRAGMA") || trimmed.startsWith("SELECT") || trimmed.startsWith("WITH")
+                    || trimmed.startsWith("CREATE") || trimmed.startsWith("ALTER") || trimmed.startsWith("DROP")) return;
             try {
                 action.run(state.replica);
             } catch (Exception e) {

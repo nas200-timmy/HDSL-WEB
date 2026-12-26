@@ -259,6 +259,16 @@ musl/glibc 不匹配或 `java.io.tmpdir` 为 `noexec` 导致 SQLite 原生库加
 4. 备份在 SQLite 模式下走原 `VACUUM INTO` 生成 `chat.db`；在 H2 兜底模式下自动改用 H2 `SCRIPT`
    生成 `chat.sql` 快照。`store.engine()` 返回 `"sqlite"` 或 `"h2"`。
 
+**用户自主选择主库与谨慎切换（`GET`/`POST /api/chat/database-engine`）**：
+- 聊天设置「数据与备份 → 主数据库引擎」允许用户主动把主库切为纯 Java H2 或切回 SQLite，并持久化到
+  `<data>/chat/primary-engine.json`；重启面板后仍按用户选择打开主库（选 H2 时完全绕过 SQLite native 加载）。
+- 切换在当前进程内**热完成，无需重启面板**：切换前先用 `ChatMirror.resyncFromJdbc` 把当前主库全部表
+  （逆外键序清表、正外键序批量插入、单事务提交）全量同步到目标库——因此 H2 主库期间产生的新聊天也会完整并回
+  `chat.db`；随后关闭旧连接、以对应模式重开新连接（H2 主库不套自镜像，SQLite 主库重新挂 H2 热备镜像）。
+- **谨慎与冷却**：接口要求开发者提权、显式 `confirm:true`、当前无正在生成的回合；每次发生主引擎变更后进入
+  `EmergencyStop.COOLDOWN`（同款 **1 小时**）冷却，冷却时间戳一并持久化，重启不重置；冷却内再次请求切换返回
+  HTTP `409` + `code=chat_engine_switch_cooldown` + `remainingSeconds`。切换成功/被拒均写审计日志。
+
 ### 6.1 模型
 
 采用 RikkaHub 式「线性节点 + 每个节点多版本」，不做任意 parent_id 树：

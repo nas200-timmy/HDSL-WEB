@@ -25,11 +25,17 @@ public final class ChatException extends Exception {
 
     private final int status;
     private final String code;
+    private final long remainingSeconds;
 
     public ChatException(int status, String code, String message) {
+        this(status, code, message, 0L);
+    }
+
+    public ChatException(int status, String code, String message, long remainingSeconds) {
         super(message);
         this.status = status;
         this.code = code;
+        this.remainingSeconds = remainingSeconds;
     }
 
     public int status() {
@@ -38,5 +44,9 @@ public final class ChatException extends Exception {
 
     public String code() {
         return code;
+    }
+
+    public long remainingSeconds() {
+        return remainingSeconds;
     }
 }

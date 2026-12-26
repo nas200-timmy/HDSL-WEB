@@ -1889,6 +1889,26 @@ export interface ChatSettings {
   agentChatMaxInputTokens?: number;
   /** 思考托底：默认启用思考；档位被端点拒绝时降级为 medium 重试而不是静默关掉 */
   forceThinking?: boolean;
+  /** 当前实际提供读写的主数据库引擎：sqlite 或 h2 */
+  databaseEngine?: "sqlite" | "h2";
+  /** 用户选定的主数据库偏好（重启后依然生效） */
+  databasePreferred?: "auto" | "sqlite" | "h2";
+  /** 距下次可切换主数据库的剩余冷却秒数（与急停冷却一致为 1 小时） */
+  databaseCooldownSeconds?: number;
+  databaseCooldownReleasesAt?: number;
+  databaseCooldownTotalSeconds?: number;
+  databaseFallbackNotice?: string | null;
+}
+
+export interface ChatDatabaseStatus {
+  databaseEngine: "sqlite" | "h2";
+  databasePreferred: "auto" | "sqlite" | "h2";
+  databaseCooldownSeconds: number;
+  databaseCooldownReleasesAt: number;
+  databaseCooldownTotalSeconds: number;
+  databaseFallbackNotice?: string | null;
+  databaseSessions?: number;
+  databaseMessages?: number;
 }
 
 /** POST /api/chat/accounts/{name}/chat-test 的结果（会消耗少量 token）。 */

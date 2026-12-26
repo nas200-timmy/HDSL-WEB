@@ -75,6 +75,7 @@ import type {
   ChatAttachment,
   ChatAttachmentText,
   ChatSettings,
+  ChatDatabaseStatus,
   ChatBackup,
   ChatAccountProfile,
   ChatModelInfo,
@@ -101,10 +102,14 @@ import {
 
 export class ApiError extends Error {
   status: number;
-  constructor(status: number, message: string) {
+  code?: string;
+  remainingSeconds?: number;
+  constructor(status: number, message: string, extra?: { code?: string; remainingSeconds?: number }) {
     super(message);
     this.name = "ApiError";
     this.status = status;
+    if (extra?.code !== undefined) this.code = extra.code;
+    if (extra?.remainingSeconds !== undefined) this.remainingSeconds = extra.remainingSeconds;
   }
 }
 
@@ -214,7 +219,14 @@ async function request<T>(path: string, init?: RequestInit, opts?: { skipUnautho
       // 会话失效：强制回到登录页（登录接口自身的 401 由调用方处理，这里不重复触发）
       unauthorizedHandler();
     }
-    throw new ApiError(res.status, bodyError ?? `请求失败（HTTP ${res.status}）`);
+    throw new ApiError(res.status, bodyError ?? `请求失败（HTTP ${res.status}）`,
+      body && typeof body === "object"
+        ? {
+            code: typeof (body as { code?: unknown }).code === "string" ? (body as { code: string }).code : undefined,
+            remainingSeconds: typeof (body as { remainingSeconds?: unknown }).remainingSeconds === "number"
+              ? (body as { remainingSeconds: number }).remainingSeconds : undefined,
+          }
+        : undefined);
   }
   return body as T;
 }
@@ -1623,6 +1635,10 @@ export const api = {
       request<ChatSettings>("/api/chat/settings", jsonInit("PATCH", body)),
     backups: () => request<{ backups: ChatBackup[] }>("/api/chat/backups"),
     backupNow: () => request<ChatBackup>("/api/chat/backup", jsonInit("POST", {})),
+    databaseEngine: () => request<ChatDatabaseStatus>("/api/chat/database-engine"),
+    switchDatabaseEngine: (engine: "h2" | "sqlite") =>
+      request<ChatDatabaseStatus>("/api/chat/database-engine",
+        jsonInit("POST", { engine, confirm: true }), { timeoutMs: 120000 }),
 
     accounts: () => request<{ accounts: ChatAccountProfile[] }>("/api/chat/accounts"),
     models: (account: string, model?: string) =>

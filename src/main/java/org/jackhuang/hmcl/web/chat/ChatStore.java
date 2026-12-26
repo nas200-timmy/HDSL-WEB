@@ -55,11 +55,20 @@ public final class ChatStore implements AutoCloseable {
     private static final int SCHEMA_VERSION = 7;
     private static final String DEFAULT_ASSISTANT_ID = "default";
 
+    /** 冷却时长与急停（E-Stop）保持一致：1 小时。 */
+    public static final java.time.Duration SWITCH_COOLDOWN =
+            org.jackhuang.hmcl.web.emergency.EmergencyStop.COOLDOWN;
+    private static final String ENGINE_STATE_FILE = "primary-engine.json";
+    private static final String PREF_AUTO = "auto";
+
     private final Path root;
     private final Path filesDir;
+    private final Path engineStateFile;
     private Connection connection;
-    private String engine; // "sqlite" (primary + H2 mirror) or "h2" (H2 fallback after rescue)
-    private String fallbackNotice;
+    private volatile String engine; // "sqlite" (primary + H2 mirror) or "h2" (H2 primary / fallback)
+    private volatile String fallbackNotice;
+    private String preferredEngine = PREF_AUTO; // auto | sqlite | h2
+    private long lastSwitchAtMillis;
 
     public ChatStore(Path dataDir) throws SQLException, IOException {
         this(dataDir, false);
@@ -69,17 +78,26 @@ public final class ChatStore implements AutoCloseable {
     ChatStore(Path dataDir, boolean forceSqliteUnavailable) throws SQLException, IOException {
         this.root = dataDir.resolve("chat");
         this.filesDir = root.resolve("files");
+        this.engineStateFile = root.resolve(ENGINE_STATE_FILE);
         Files.createDirectories(filesDir);
         chmodPrivate(root);
         chmodPrivate(filesDir);
+        loadEngineState();
 
+        String pref = preferredEngine;
+        if ("h2".equals(pref) && !forceSqliteUnavailable) {
+            openAsH2Primary("user preference: h2 primary");
+            return;
+        }
+        openWithPreference(pref, forceSqliteUnavailable);
+    }
+
+    private void openWithPreference(String pref, boolean forceNativeUnavailable) throws SQLException, IOException {
         Path sqliteFile = root.resolve("chat.db");
         Path h2File = root.resolve("chat-h2-mirror");
         String notice = null;
-        Connection primaryConn = null;
-        String resolvedEngine = null;
 
-        if (!forceSqliteUnavailable) {
+        if (!forceNativeUnavailable) {
             Connection sqlite = null;
             Connection h2 = null;
             try {
@@ -90,25 +108,24 @@ public final class ChatStore implements AutoCloseable {
                 if (!ChatMirror.hasAnyChatData(h2) && hasExistingSqliteSessions(sqlite)) {
                     ChatMirror.resyncFromJdbc(sqlite, h2);
                 }
-                resolvedEngine = "sqlite";
-                primaryConn = ChatMirror.wrapMirroring(sqlite, h2);
-                this.connection = primaryConn;
+                this.connection = ChatMirror.wrapMirroring(sqlite, h2);
+                this.engine = "sqlite";
                 try {
                     migrateInternal(true);
                     seedDefaultAssistant();
                     seedPresetAssistant();
                     recoverStreaming();
+                    this.fallbackNotice = null;
+                    return;
                 } catch (SQLException migrateError) {
-                    closeQuietly(sqlite, h2);
+                    closeQuietly(this.connection);
                     this.connection = null;
                     throw migrateError;
                 }
-                this.engine = resolvedEngine;
-                this.fallbackNotice = null;
-                return;
             } catch (Throwable nativeFailure) {
+                closeQuietly(this.connection);
+                this.connection = null;
                 closeQuietly(sqlite, h2);
-                primaryConn = null;
                 notice = nativeFailure.getClass().getSimpleName() + ": " + nativeFailure.getMessage();
                 LOG_WARN.accept("SQLite native unavailable; switching chat store to pure-Java H2. Reason: " + notice);
             }
@@ -116,30 +133,45 @@ public final class ChatStore implements AutoCloseable {
             notice = "forced test fallback";
         }
 
-        // Fallback: H2 is now primary. First try the hot mirror; if it lacks the user's
-        // data, rescue directly from chat.db + WAL using the pure-Java file reader.
+        openAsH2Primary(notice);
+    }
+
+    private void openAsH2Primary(@Nullable String notice) throws SQLException, IOException {
+        Path sqliteFile = root.resolve("chat.db");
+        Path h2File = root.resolve("chat-h2-mirror");
+        // Fallback: H2 is now primary. First try the hot mirror; if the H2 database file
+        // itself was missing/lost (and only before openH2 creates a fresh empty file!),
+        // rescue directly from chat.db + WAL using the pure-Java file reader.
+        Path h2MvDb = Path.of(h2File.toAbsolutePath().normalize() + ".mv.db");
+        boolean h2FileExisted = Files.isRegularFile(h2MvDb);
         Connection h2Primary = openH2(h2File);
-        ChatMirror.ensureH2Schema(h2Primary, SCHEMA_VERSION);
-        Path dbFile = sqliteFile;
-        boolean needRescue = !ChatMirror.hasAnyChatData(h2Primary)
-                && (Files.isRegularFile(dbFile) && Files.size(dbFile) > 1024);
-        if (needRescue) {
-            try {
-                int imported = ChatMirror.rescueWithExtractor(h2Primary,
-                        dbFile, root.resolve("chat.db-wal"));
-                notice = (notice == null ? "" : notice + "; ") + "rescued " + imported + " rows via pure-Java extractor";
-            } catch (Exception rescueError) {
-                notice = (notice == null ? "" : notice + "; ") + "pure-Java rescue error: " + rescueError.getMessage();
+        try {
+            ChatMirror.ensureH2Schema(h2Primary, SCHEMA_VERSION);
+            // 只有当 H2 数据文件本身不存在（备库从未建立或丢失）时才从旧 chat.db 做文件级抢救；
+            // 若 H2 文件已存在（热备库或用户选定的 H2 主库），即使会话数为 0 也绝不能拿旧 chat.db 反向覆盖。
+            boolean needRescue = !h2FileExisted
+                    && (Files.isRegularFile(sqliteFile) && Files.size(sqliteFile) > 1024);
+            if (needRescue) {
+                try {
+                    int imported = ChatMirror.rescueWithExtractor(h2Primary,
+                            sqliteFile, root.resolve("chat.db-wal"));
+                    notice = (notice == null ? "" : notice + "; ") + "rescued " + imported + " rows via pure-Java extractor";
+                } catch (Exception rescueError) {
+                    notice = (notice == null ? "" : notice + "; ") + "pure-Java rescue error: " + rescueError.getMessage();
+                }
             }
+            this.engine = "h2";
+            this.fallbackNotice = notice;
+            this.connection = h2Primary;
+            migrateInternal(false);
+            seedDefaultAssistant();
+            seedPresetAssistant();
+            recoverStreaming();
+        } catch (SQLException | IOException | RuntimeException e) {
+            closeQuietly(h2Primary);
+            this.connection = null;
+            throw e;
         }
-        resolvedEngine = "h2";
-        this.engine = resolvedEngine;
-        this.fallbackNotice = notice;
-        this.connection = h2Primary;
-        migrateInternal(false);
-        seedDefaultAssistant();
-        seedPresetAssistant();
-        recoverStreaming();
     }
 
     private static final java.util.function.Consumer<String> LOG_WARN = msg ->
@@ -180,6 +212,164 @@ public final class ChatStore implements AutoCloseable {
     public String engine() { return engine; }
 
     public String fallbackNotice() { return fallbackNotice; }
+
+    public String preferredEngine() { return preferredEngine; }
+
+    public long cooldownRemainingSeconds() {
+        return cooldownRemainingSeconds(System.currentTimeMillis());
+    }
+
+    public long cooldownRemainingSeconds(long nowMillis) {
+        long remaining = (lastSwitchAtMillis + SWITCH_COOLDOWN.toMillis()) - nowMillis;
+        return remaining <= 0 || lastSwitchAtMillis <= 0 ? 0 : (remaining + 999) / 1000;
+    }
+
+    public long cooldownReleasesAtMillis() {
+        return lastSwitchAtMillis > 0 ? lastSwitchAtMillis + SWITCH_COOLDOWN.toMillis() : 0;
+    }
+
+    private void loadEngineState() {
+        try {
+            if (Files.isRegularFile(engineStateFile)) {
+                JsonObject json = com.google.gson.JsonParser.parseString(
+                        Files.readString(engineStateFile, StandardCharsets.UTF_8)).getAsJsonObject();
+                String pref = json.has("preferredEngine") && !json.get("preferredEngine").isJsonNull()
+                        ? json.get("preferredEngine").getAsString() : PREF_AUTO;
+                if ("sqlite".equals(pref) || "h2".equals(pref)) preferredEngine = pref;
+                if (json.has("lastSwitchAtMillis") && json.get("lastSwitchAtMillis").isJsonPrimitive()) {
+                    lastSwitchAtMillis = json.get("lastSwitchAtMillis").getAsLong();
+                }
+            }
+        } catch (Exception e) {
+            LOG_WARN.accept("Failed to read chat engine state, using defaults: " + e.getMessage());
+        }
+    }
+
+    private void saveEngineState() throws IOException {
+        JsonObject json = new JsonObject();
+        json.addProperty("preferredEngine", preferredEngine);
+        json.addProperty("lastSwitchAtMillis", lastSwitchAtMillis);
+        Path tmp = engineStateFile.resolveSibling(ENGINE_STATE_FILE + ".tmp");
+        Files.writeString(tmp, json.toString(), StandardCharsets.UTF_8);
+        try {
+            Files.move(tmp, engineStateFile, java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                    java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+        } catch (java.nio.file.AtomicMoveNotSupportedException e) {
+            Files.move(tmp, engineStateFile, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        }
+    }
+
+    /**
+     * 用户主动切换主数据库（H2 ↔ SQLite），或首次把当前主库固定为用户偏好。
+     *
+     * <p>谨慎规则：
+     * <ul>
+     *   <li>除「首次将当前已运行的引擎固化为偏好（未发生引擎改变）」外，任何切换都受
+     *       {@link #SWITCH_COOLDOWN}（e-stop 同款 1 小时）冷却限制，冷却锚点持久化，重启面板不重置。</li>
+     *   <li>切换前把当前主库的全部数据全量同步进目标库（双向对账），同步失败则放弃切换、原主库继续服务。</li>
+     *   <li>切换期间关闭旧连接并重建新连接（H2 主库时不包 H2 自镜像；SQLite 主库时挂 H2 热备镜像），
+     *       调用方 {@link ChatService} 持有的是本对象引用，无需重启面板。</li>
+     * </ul>
+     *
+     * @throws EngineSwitchCooldownException 冷却中且确实要改变当前运行引擎
+     */
+    public synchronized void switchPrimaryEngine(String target, long nowMillis)
+            throws SQLException, IOException, EngineSwitchCooldownException {
+        if (!"h2".equals(target) && !"sqlite".equals(target)) {
+            throw new IllegalArgumentException("unsupported engine: " + target);
+        }
+        boolean engineChanges = !target.equals(this.engine);
+        boolean firstAnchorFree = lastSwitchAtMillis <= 0 && !engineChanges;
+        if (engineChanges && !firstAnchorFree) {
+            long remaining = (lastSwitchAtMillis + SWITCH_COOLDOWN.toMillis()) - nowMillis;
+            if (remaining > 0) {
+                throw new EngineSwitchCooldownException((remaining + 999) / 1000);
+            }
+        }
+
+        String previousEngine = this.engine;
+        Connection oldConnection = this.connection;
+
+        if (engineChanges) {
+            if ("h2".equals(target)) {
+                // SQLite primary (possibly mirrored) -> H2 primary: full sync into H2 first.
+                Connection targetH2 = openH2(root.resolve("chat-h2-mirror"));
+                try {
+                    ChatMirror.ensureH2Schema(targetH2, SCHEMA_VERSION);
+                    ChatMirror.resyncFromJdbc(oldConnection, targetH2);
+                } catch (SQLException e) {
+                    closeQuietly(targetH2);
+                    throw e;
+                }
+                // Close old SQLite+mirror connection before reopening H2 as standalone primary.
+                closeQuietly(oldConnection);
+                this.connection = null;
+                openAsH2Primary("user selected H2 as primary database");
+            } else {
+                // H2 primary -> SQLite primary: full sync back into chat.db (including chats made during H2 mode).
+                Connection targetSqlite = null;
+                try {
+                    targetSqlite = openSqlite(root.resolve("chat.db"));
+                    ChatMirror.resyncFromJdbc(oldConnection, targetSqlite);
+                    targetSqlite.close();
+                    targetSqlite = null;
+                } catch (SQLException | RuntimeException e) {
+                    closeQuietly(targetSqlite);
+                    throw new SQLException("sync H2 data back to SQLite failed: " + e.getMessage(), e);
+                }
+                closeQuietly(oldConnection);
+                this.connection = null;
+                Connection sqlite = openSqlite(root.resolve("chat.db"));
+                Connection h2Mirror = openH2(root.resolve("chat-h2-mirror"));
+                try {
+                    ChatMirror.ensureH2Schema(h2Mirror, SCHEMA_VERSION);
+                    // Ensure the mirror matches SQLite from now on (no stale deletes needed if identical).
+                    this.engine = "sqlite";
+                    this.connection = ChatMirror.wrapMirroring(sqlite, h2Mirror);
+                    this.fallbackNotice = null;
+                    migrateInternal(true);
+                    seedDefaultAssistant();
+                    seedPresetAssistant();
+                    recoverStreaming();
+                } catch (SQLException | RuntimeException e) {
+                    closeQuietly(this.connection, sqlite, h2Mirror);
+                    this.connection = null;
+                    this.engine = previousEngine;
+                    // Roll back to the untouched H2 primary so the user is not stranded on a dead store.
+                    openAsH2Primary("switch back to SQLite failed; restored H2 primary: " + e.getMessage());
+                    throw e;
+                }
+            }
+        }
+
+        preferredEngine = target;
+        if (engineChanges) {
+            lastSwitchAtMillis = nowMillis;
+        }
+        try {
+            saveEngineState();
+        } catch (IOException e) {
+            // State persistence failed: report it, engine is still switched and in-memory consistent.
+            fallbackNotice = (fallbackNotice == null ? "" : fallbackNotice + "; ")
+                    + "engine switched but saving preference failed: " + e.getMessage();
+        }
+        LOG_WARN.accept("Chat primary engine switched: " + previousEngine + " -> " + engine
+                + " (preferred=" + preferredEngine + ")");
+    }
+
+    /** 冷却期内拒绝切换主引擎。 */
+    public static final class EngineSwitchCooldownException extends Exception {
+        private final long remainingSeconds;
+
+        EngineSwitchCooldownException(long remainingSeconds) {
+            super("chat_engine_switch_cooldown: primary database switch cooldown is still active");
+            this.remainingSeconds = remainingSeconds;
+        }
+
+        public long remainingSeconds() {
+            return remainingSeconds;
+        }
+    }
 
     public Path root() {
         return root;

@@ -83,6 +83,9 @@ public final class ChatApiServlet extends HttpServlet {
             JsonObject body = new JsonObject();
             body.addProperty("error", e.getMessage());
             body.addProperty("code", e.code());
+            if (e.remainingSeconds() > 0) {
+                body.addProperty("remainingSeconds", e.remainingSeconds());
+            }
             Json.write(response, e.status(), body);
         } catch (SQLException e) {
             org.jackhuang.hmcl.util.logging.Logger.LOG.warning("Chat store failed", e);
@@ -383,6 +386,40 @@ public final class ChatApiServlet extends HttpServlet {
                 return;
             }
             Json.write(response, chat.backupNow());
+            return;
+        }
+
+        if ("/database-engine".equals(route)) {
+            if (!requireElevation(request, response)) {
+                return;
+            }
+            if ("GET".equals(method)) {
+                Json.write(response, chat.databaseStatusJson());
+                return;
+            }
+            if ("POST".equals(method)) {
+                JsonObject body = readBody(request, response);
+                if (body == null) {
+                    return;
+                }
+                String target = string(body, "engine", "");
+                boolean confirmed = body.has("confirm") && !body.get("confirm").isJsonNull()
+                        && body.get("confirm").getAsBoolean();
+                try {
+                    JsonObject result = chat.switchDatabaseEngine(target, confirmed);
+                    org.jackhuang.hmcl.web.audit.AuditLog.log(
+                            org.jackhuang.hmcl.web.audit.AuditLog.Channel.WEB, "chat.database_engine_switch",
+                            chat.store().engine(), "success", keyOf(request), request.getRemoteAddr());
+                    Json.write(response, result);
+                } catch (ChatException e) {
+                    org.jackhuang.hmcl.web.audit.AuditLog.log(
+                            org.jackhuang.hmcl.web.audit.AuditLog.Channel.WEB, "chat.database_engine_switch",
+                            target, "blocked: " + e.code(), keyOf(request), request.getRemoteAddr());
+                    throw e;
+                }
+                return;
+            }
+            method(response, "GET, POST");
             return;
         }
 

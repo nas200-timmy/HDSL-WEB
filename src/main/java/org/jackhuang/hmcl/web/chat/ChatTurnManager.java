@@ -165,6 +165,10 @@ public final class ChatTurnManager {
         return bySession.containsKey(sessionId);
     }
 
+    public boolean hasActiveTurns() {
+        return !bySession.isEmpty();
+    }
+
     public @Nullable String activeTurn(String sessionId) {
         ActiveTurn turn = bySession.get(sessionId);
         return turn == null ? null : turn.id;
