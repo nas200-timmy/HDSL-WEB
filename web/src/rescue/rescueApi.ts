@@ -232,6 +232,7 @@ export interface RescueQuestionItem {
 
 export interface RescueEvent {
   type: string;
+  running?: boolean;
   text?: string;
   name?: string;
   id?: string;

@@ -171,4 +171,47 @@ class RescueTurnUndoForkTest {
         // Reminder is skipped by real-turn counting: turn 1 is still ordinal 1.
         assertEquals("第一问：先做准备", service.undoTurn(id, 1).get("undoPrompt").getAsString());
     }
+
+    @Test
+    void undoAutoStopsRunningTurnInsteadOfRefusing() throws Exception {
+        var cfg = new org.jackhuang.hmcl.web.config.ServerConfig();
+        cfg.dataDir = dataDir;
+        RescueService service = new RescueService(cfg, null);
+        ModelConnection conn = new ModelConnection("openai", "https://example.invalid/v1", "k", "test-model");
+        String id = service.seedSessionForTests(conn, List.of(
+                Message.user("第一问"), Message.assistant("第一答", null),
+                Message.user("第二问"), Message.assistant("第二答进行中", null)));
+
+        // Simulate an in-flight worker holding session.running=true.
+        Field sessionsField = RescueService.class.getDeclaredField("sessions");
+        sessionsField.setAccessible(true);
+        var sessionsMap = (java.util.Map<String, Object>) sessionsField.get(service);
+        Object sessionObj = sessionsMap.get(id);
+        Field runningField = sessionObj.getClass().getDeclaredField("running");
+        runningField.setAccessible(true);
+        var running = (java.util.concurrent.atomic.AtomicBoolean) runningField.get(sessionObj);
+        running.set(true);
+
+        Thread fakeWorker = new Thread(() -> {
+            long deadline = System.currentTimeMillis() + 3000;
+            try {
+                while (System.currentTimeMillis() < deadline) {
+                    Thread.sleep(30);
+                }
+            } catch (InterruptedException ignored) {
+            } finally {
+                running.set(false);
+            }
+        });
+        fakeWorker.start();
+        try {
+            JsonObject out = service.undoTurn(id, 2);
+            assertEquals("第二问", out.get("undoPrompt").getAsString());
+            assertEquals(false, running.get(), "undo must have stopped the running turn");
+        } finally {
+            fakeWorker.interrupt();
+            fakeWorker.join(2000);
+            running.set(false);
+        }
+    }
 }

@@ -926,6 +926,9 @@ export function RescueWorkbench() {
           scrollBottom();
           break;
         case "state":
+          if (typeof event.running === "boolean") {
+            setCurrent((c) => (c ? { ...c, running: event.running! } : c));
+          }
           if (event.todos) setTodos(event.todos);
           if (typeof event.planMode === "boolean") setPlanMode(event.planMode);
           if (event.tasks) setTasks(event.tasks);
@@ -1445,10 +1448,6 @@ export function RescueWorkbench() {
       }
       if (cmd === "/undo") {
         if (!cur) return true;
-        if (runningRef.current) {
-          toast("info", "回合还在运行，请先按停止键再撤回");
-          return true;
-        }
         if (!arg.trim()) {
           // 无参数：弹出历史用户轮次选择器（对齐 Kimi Code `/undo` 选择器）。
           const hasUndoable = chatItemsRef.current.some((it) => it.role === "user" && it.turnOrdinal);
@@ -1569,12 +1568,9 @@ export function RescueWorkbench() {
   const executeUndo = useCallback(async (req: UndoRequest) => {
     const cur = currentRef.current;
     if (!cur) return false;
-    if (runningRef.current) {
-      toast("info", "回合还在运行，请先按停止键再撤回提示词");
-      return false;
-    }
     try {
       const updated = await rescueApi.undo(cur.id, req.ordinal != null ? { userTurnOrdinal: req.ordinal } : undefined);
+      setSending(false);
       applySession(updated, { keepPanels: true });
       setAttachments(updated.undoAttachments ?? []);
       composerRef.current?.setValue(updated.undoPrompt ?? "");
@@ -1592,10 +1588,6 @@ export function RescueWorkbench() {
   }, [applySession]);
 
   const requestUndoLast = useCallback(() => {
-    if (runningRef.current) {
-      toast("info", "回合还在运行，请先按停止键再撤回提示词");
-      return;
-    }
     setUndoConfirm({ ordinal: undefined });
   }, []);
 
@@ -2511,11 +2503,11 @@ export function RescueWorkbench() {
                           >
                             <ContentCopyIcon size={13} /> 复制
                           </button>
-                          {item.turnOrdinal !== undefined && !running && (
+                          {item.turnOrdinal !== undefined && (
                             <button
                               type="button"
                               className="chat-msg-action"
-                              title="撤回这条消息（及之后内容），把原文放回输入框"
+                              title="撤回这条消息（及之后内容），把原文放回输入框；运行中会先自动停止"
                               onClick={() => setUndoConfirm({ ordinal: item.turnOrdinal, promptPreview: item.text })}
                             >
                               撤回
@@ -2564,10 +2556,10 @@ export function RescueWorkbench() {
                               labelOf={labelOf}
                               busy={turnActionBusy}
                               canFork={!running && item.userTurnOrdinal !== undefined}
-                              canUndoTurn={!running && item.userTurnOrdinal !== undefined}
+                              canUndoTurn={item.userTurnOrdinal !== undefined}
                               onFork={() => item.userTurnOrdinal && setTurnConfirm({ kind: "fork", ordinal: item.userTurnOrdinal })}
                               onUndoTurn={() => item.userTurnOrdinal && setUndoConfirm({ ordinal: item.userTurnOrdinal })}
-                              onUndoLast={!running ? requestUndoLast : undefined}
+                              onUndoLast={requestUndoLast}
                             />
                           </>
                         ) : (
@@ -3997,6 +3989,11 @@ export function RescueWorkbench() {
               {undoConfirm?.ordinal != null ? `将撤回第 ${undoConfirm.ordinal} 轮提问` : "将撤销最后一条提问"}
               及之后的会话内容（保存到磁盘，刷新后不会恢复），并把原文与附件放回输入框供你修改后重发。
             </div>
+            {current?.running ? (
+              <div style={{ marginTop: 6, fontWeight: 600, color: "var(--monet-primary, #3f51b5)" }}>
+                当前界面显示回合仍在运行：确认后系统会先自动停止本轮，再执行撤回（无需手动去按停止键）。
+              </div>
+            ) : null}
             {undoImpactPreview && undoImpactPreview.files.length > 0 ? (
               <div className="rw-undo-impact-box">
                 <div className="rw-undo-impact-title">

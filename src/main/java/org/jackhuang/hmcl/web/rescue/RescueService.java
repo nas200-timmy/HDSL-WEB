@@ -1602,6 +1602,11 @@ public final class RescueService {
             }
             control.clearThread(current);
             Thread.interrupted();
+            // The earlier `turn_end` is emitted before persistTail/auto-title and
+            // before running=false, so a client reconnecting in that window can
+            // receive a snapshot with running=true and then miss turn_end. Always
+            // broadcast a state event AFTER releasing running so UIs converge.
+            broadcastState(session);
         }
     }
 
@@ -2793,6 +2798,7 @@ public final class RescueService {
 
     private void broadcastState(RescueSession session) {
         JsonObject o = event("state", "kind", "session");
+        o.addProperty("running", session.running.get());
         o.add("todos", session.runtime.todos());
         fillContextInfo(o, session);
         o.addProperty("planMode", session.runtime.planMode());
@@ -2928,6 +2934,7 @@ public final class RescueService {
             session = sessions.get(id);
         }
         if (session == null) throw new IllegalArgumentException("会话不存在: " + id);
+        ensureNotRunningForUndo(session, id);
         int lastRealOrdinal = countRealUserMessages(session.history);
         if (lastRealOrdinal <= 0) {
             throw new IllegalStateException("没有可撤回的用户提问");
@@ -2945,6 +2952,7 @@ public final class RescueService {
             session = sessions.get(id);
         }
         if (session == null) throw new IllegalArgumentException("会话不存在: " + id);
+        ensureNotRunningForUndo(session, id);
         int lastRealOrdinal = countRealUserMessages(session.history);
         if (lastRealOrdinal <= 0) throw new IllegalStateException("没有可撤回的用户提问");
         if (count > lastRealOrdinal) {
@@ -2959,6 +2967,28 @@ public final class RescueService {
             if (m.role() == Message.Role.USER && !isInjectedReminder(m) && !isCompactionSummary(m)) seen++;
         }
         return seen;
+    }
+
+    /// Undo is expected to "just work" even if the user forgot to press Stop
+    /// (or the UI still shows running after the model finished). If a turn is
+    /// running on this session, cancel it (same path as the Stop button) and
+    /// wait briefly for the worker to release `running` before trimming history.
+    private void ensureNotRunningForUndo(RescueSession session, String id) {
+        if (!session.running.get()) return;
+        cancelSessionActivity(session, true);
+        long deadline = System.currentTimeMillis() + 8000;
+        while (session.running.get() && System.currentTimeMillis() < deadline) {
+            try {
+                Thread.sleep(50);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+        }
+        if (session.running.get()) {
+            throw new IllegalStateException("已向当前回合发送停止指令，但它尚未完全退出，请稍等一秒再试撤回");
+        }
+        audit(session, "undo_auto_stop", event("undo_stop", "sessionId", id));
     }
 
     /// Test-only hook (package-private): creates and persists a session with
@@ -2991,7 +3021,7 @@ public final class RescueService {
             session = sessions.get(id);
         }
         if (session == null) throw new IllegalArgumentException("会话不存在: " + id);
-        if (session.running.get()) throw new IllegalStateException("回合进行中，无法撤销（请先按停止键）");
+        ensureNotRunningForUndo(session, id);
         List<Message> h = session.history;
         int cutIndex = indexOfNthRealUserMessage(h, userTurnOrdinal);
         if (cutIndex < 0) {
