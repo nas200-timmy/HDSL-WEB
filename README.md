@@ -183,7 +183,7 @@ Linux / macOS：
 (cd brands/pi-agegr && npm ci --ignore-scripts)   # Pi 默认 agegr Host 依赖
 ./gradlew shadowJar
 # → build/libs/hdsl-web-0.1.0-dev.jar
-# 正式版本号：./gradlew shadowJar -PreleaseVersion=0.7.22
+# 正式版本号：./gradlew shadowJar -PreleaseVersion=0.7.23
 ```
 
 Windows（PowerShell）：

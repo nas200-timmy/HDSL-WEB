@@ -95,8 +95,8 @@ Win7 的最后一版）、Safari/iOS 15.6。基准声明在 `web/package.json` �
    出现在产物即红（这些 esbuild/Vite 不会转译）。
 3. **typecheck**：面板 `tsc --noEmit` 在 CI 显式执行；`brands/pi-web` 的 `npm run typecheck` 在
    「Build Pi Agent Host」步骤里执行；`brands/pi-agegr` 的 `npm run typecheck` 也在「Build agegr Pi Host」里执行。
-4. **首屏 JS 预算**（`web/scripts/check-first-load.mjs`，4600 KB）：`index.html` 直接拉到的
-   JS（entry + 它 modulepreload 的共享 chunk）不能超。当前实测约 **4450 KB**（预算内偏紧，
+4. **首屏 JS 预算**（`web/scripts/check-first-load.mjs`，4650 KB）：`index.html` 直接拉到的
+   JS（entry + 它 modulepreload 的共享 chunk）不能超。当前实测约 **4608 KB**（预算内偏紧，
    改动静态 import 链前先跑 `npm run compat` 看实测值）——**所有页面都是
    静态导入，没有路由级拆分**，这是刻意的：
 
