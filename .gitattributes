@@ -1,0 +1,10 @@
+# GitHub Linguist 语言统计与 diff 折叠规则（只影响 GitHub 展示，不影响构建、打包与许可证义务）。
+
+# 收编的上游 Pi 前端与 Host（agegr/pi-web 0.25.0、pi-desktop）：非一手代码，不计入语言占比
+brands/pi-agegr/** linguist-vendored
+brands/pi-web/** linguist-vendored
+web/src/pi/agegr/** linguist-vendored
+web/src/pi/desktop/** linguist-vendored
+
+# 生成文件不计入语言统计
+brands/pi-agegr/src/routes.generated.ts linguist-generated
