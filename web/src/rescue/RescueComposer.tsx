@@ -11,12 +11,15 @@ import {
 import { ArrowForwardIcon } from "../components/icons";
 import { CHAT_ATTACHMENT_ACCEPT, LONG_TEXT_ATTACH_CHARS } from "../pages/chat/attachmentLimits";
 import { rescueApi } from "./rescueApi";
+import { clearDraft, loadDraft, saveDraft } from "./draftStore";
 
 export const COMPOSER_SLASH_COMMANDS = [
   { cmd: "/new", desc: "创建新会话", alias: "/clear" },
+  { cmd: "/sessions", desc: "打开会话列表切换会话", alias: "/resume" },
+  { cmd: "/title", desc: "查看或设置会话标题（/title 新标题）", alias: "/rename" },
   { cmd: "/plan", desc: "切换计划模式 开/关" },
   { cmd: "/compact", desc: "压缩会话历史" },
-  { cmd: "/undo", desc: "撤销上一条提示词" },
+  { cmd: "/undo", desc: "选择要撤回的轮次，或 /undo N 撤最近 N 条" },
   { cmd: "/fork", desc: "分叉会话" },
   { cmd: "/export", desc: "导出会话为 Markdown" },
   { cmd: "/status", desc: "显示当前会话状态" },
@@ -25,6 +28,7 @@ export const COMPOSER_SLASH_COMMANDS = [
 
 export interface ComposerHandle {
   getValue: () => string;
+  /** 回填文本并持久化为当前会话草稿；光标移到末尾。 */
   setValue: (value: string) => void;
   clear: () => void;
   focus: () => void;
@@ -44,7 +48,10 @@ export interface ComposerProps {
   /** 底部工具栏右侧非发送部分（模型选择等）。 */
   modelTools?: React.ReactNode;
   onSubmit: (text: string, delivery: "queue" | "steer") => void;
-  onRunCommand: (command: string) => void;
+  /** 执行斜杠命令；返回 "keep" 表示命令已把文本回填到输入框，父组件不要再清空。 */
+  onRunCommand: (command: string) => string | void | Promise<string | void>;
+  /** 空闲且输入框为空时双击 Esc / Ctrl+- 请求打开撤回（Kimi Code 习惯）。 */
+  onRequestUndo?: (all: boolean) => void;
   onFilesSelected: (files: FileList) => void;
   onUploadLongText: (text: string) => void;
   onStop: () => void;
@@ -60,30 +67,72 @@ export const RescueComposer = memo(forwardRef<ComposerHandle, ComposerProps>(fun
   const {
     disabled, running, sending, stopping, sessionId, hasAttachments,
     topSlot, leftTools, modelTools,
-    onSubmit, onRunCommand, onFilesSelected, onUploadLongText, onStop, placeholder,
+    onSubmit, onRunCommand, onRequestUndo, onFilesSelected, onUploadLongText, onStop, placeholder,
   } = props;
 
-  const [draft, setDraft] = useState("");
+  const [draft, setDraft] = useState(() => loadDraft(sessionId));
+  const draftRef = useRef(draft);
+  const draftScopeRef = useRef(sessionId ?? null);
   const [slashIndex, setSlashIndex] = useState(0);
   const [slashClosed, setSlashClosed] = useState(false);
   const [mentionItems, setMentionItems] = useState<string[]>([]);
   const [mentionIndex, setMentionIndex] = useState(0);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const composingRef = useRef(false);
+  const lastEscAtRef = useRef(0);
+
+  const updateDraft = useCallback((value: string) => {
+    draftRef.current = value;
+    setDraft(value);
+    saveDraft(draftScopeRef.current, value);
+  }, []);
+
+  // 切换会话：先把当前草稿落到旧会话 key，再恢复新会话自己的草稿。
+  useEffect(() => {
+    const nextScope = sessionId ?? null;
+    if (nextScope === draftScopeRef.current) return;
+    saveDraft(draftScopeRef.current, draftRef.current);
+    draftScopeRef.current = nextScope;
+    const restored = loadDraft(nextScope);
+    draftRef.current = restored;
+    setDraft(restored);
+    setSlashClosed(false);
+    setMentionItems([]);
+  }, [sessionId]);
+
+  // 切后台标签 / 页面隐藏前兜底写一次最新草稿。
+  useEffect(() => {
+    const flush = () => saveDraft(draftScopeRef.current, draftRef.current);
+    const onVis = () => { if (document.visibilityState === "hidden") flush(); };
+    window.addEventListener("pagehide", flush);
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      window.removeEventListener("pagehide", flush);
+      document.removeEventListener("visibilitychange", onVis);
+    };
+  }, []);
 
   useImperativeHandle(ref, () => ({
-    getValue: () => textareaRef.current ? textareaRef.current.value : draft,
+    getValue: () => textareaRef.current ? textareaRef.current.value : draftRef.current,
     setValue: (value: string) => {
-      setDraft(value);
+      updateDraft(value);
       setSlashClosed(false);
+      window.setTimeout(() => {
+        const el = textareaRef.current;
+        if (!el) return;
+        el.focus();
+        const pos = value.length;
+        try { el.setSelectionRange(pos, pos); } catch { /* ignore */ }
+      }, 0);
     },
     clear: () => {
-      setDraft("");
+      updateDraft("");
+      clearDraft(draftScopeRef.current);
       setSlashClosed(false);
       setMentionItems([]);
     },
     focus: () => textareaRef.current?.focus(),
-  }), [draft]);
+  }), [updateDraft]);
 
   const mentionMatch = useMemo(() => draft.match(/(?:^|\s)@([^\s@]*)$/), [draft]);
   const mentionQuery = mentionMatch ? mentionMatch[1] : null;
@@ -118,17 +167,19 @@ export const RescueComposer = memo(forwardRef<ComposerHandle, ComposerProps>(fun
   useEffect(() => { setSlashIndex(0); }, [slashQuery]);
 
   const insertMention = useCallback((path: string) => {
-    setDraft((prev) => prev.replace(/@([^\s@]*)$/, `@${path} `));
+    updateDraft(draftRef.current.replace(/@([^\s@]*)$/, `@${path} `));
     setMentionItems([]);
     textareaRef.current?.focus();
-  }, []);
+  }, [updateDraft]);
 
   const executeSlash = useCallback((cmd: string) => {
-    setDraft("");
     setSlashClosed(false);
     setMentionItems([]);
-    onRunCommand(cmd);
-  }, [onRunCommand]);
+    void Promise.resolve(onRunCommand(cmd)).then((res) => {
+      // res === "keep" 表示命令已经把原文回填到输入框（如 /undo），保留它。
+      if (res !== "keep") updateDraft("");
+    }).catch(() => {});
+  }, [onRunCommand, updateDraft]);
 
   const submit = useCallback((delivery: "queue" | "steer" = "queue") => {
     const text = (textareaRef.current ? textareaRef.current.value : draft).trim();
@@ -189,7 +240,7 @@ export const RescueComposer = memo(forwardRef<ComposerHandle, ComposerProps>(fun
           disabled={disabled}
           value={draft}
           onChange={(e) => {
-            setDraft(e.target.value);
+            updateDraft(e.target.value);
             setSlashClosed(false);
           }}
           onCompositionStart={() => { composingRef.current = true; }}
@@ -232,6 +283,27 @@ export const RescueComposer = memo(forwardRef<ComposerHandle, ComposerProps>(fun
               if (e.key === "Enter" || e.key === "Tab") {
                 e.preventDefault();
                 executeSlash((slashItems[slashIndex] ?? slashItems[0]).cmd);
+                return;
+              }
+            }
+            if (e.key === "Escape") {
+              // 菜单打开时的 Esc 已在上方分支消费；这里处理空闲/无菜单时的双击 Esc 撤回。
+              if (!draft.trim() && !running && onRequestUndo) {
+                const now = Date.now();
+                if (now - lastEscAtRef.current <= 500) {
+                  lastEscAtRef.current = 0;
+                  e.preventDefault();
+                  onRequestUndo(true);
+                } else {
+                  lastEscAtRef.current = now;
+                }
+              }
+              return;
+            }
+            if ((e.ctrlKey || e.metaKey) && (e.key === "-" || e.key === "_")) {
+              if (!running && onRequestUndo) {
+                e.preventDefault();
+                onRequestUndo(false);
                 return;
               }
             }

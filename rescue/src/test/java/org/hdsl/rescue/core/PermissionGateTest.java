@@ -373,6 +373,9 @@ class PermissionGateTest {
         assertEquals(Decision.DENY, yolo.decide(git, args("action", "mv", "from", "server.yaml", "to", "x.yaml")));
         assertEquals(Decision.DENY, yolo.decide(git, args("action", "mv", "from", "a.txt", "to", "auth/users.json")));
         // Commit itself is not a path read.
+        assertEquals(Decision.DENY, yolo.decide(git, args("action", "commit", "message_file", ".env")));
+        assertEquals(Decision.DENY, yolo.decide(git, args("action", "commit", "message_file", "auth/users.json")));
+        assertEquals(Decision.ALLOW, yolo.decide(git, args("action", "commit", "message_file", "COMMIT_MSG.txt")));
         assertEquals(Decision.ALLOW, yolo.decide(git, args("action", "commit")));
         assertEquals(Decision.ALLOW, yolo.decide(git, args("action", "which")));
     }

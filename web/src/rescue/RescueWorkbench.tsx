@@ -5,7 +5,7 @@
  * 复用 AssistantTimeline / ShellStep / ToolApprovalDock / ModelPicker / AccountsManager，
  * 并保留应急 Agent 独有的工作区、权限模式、计划/待办、文件/改动/任务抽屉、终端与提权。
  */
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { withBase } from "../base";
 import {
   AddIcon,
@@ -22,6 +22,9 @@ import {
   TerminalIcon,
 } from "../components/icons";
 import { TerminalWindow, type TerminalTargetInfo } from "../components/TerminalWindow";
+import { BubbleCopyActions, FullAnswerCopyActions } from "./AssistantCopyActions";
+import { tryCopyClipboardText } from "./clipboard";
+import { toast } from "../store";
 import { QuestionWizard } from "./QuestionWizard";
 import { RescueComposer, COMPOSER_SLASH_COMMANDS, type ComposerHandle } from "./RescueComposer";
 import { AccountsManager } from "../components/AccountsManager";
@@ -39,13 +42,32 @@ import { MAX_ATTACHMENTS } from "../pages/chat/attachmentLimits";
 import type { ChatAttachment, ChatModelCapabilities, ChatReasoningMode, ChatSearchHit } from "../types";
 import {
   AssistantTimeline,
-  dropUnstartedTools,
   prepareTimelineTool,
   pushTimelineText,
-  settleTimelineTool,
-  startTimelineTool,
   type TimelineEntry,
 } from "../studio/AssistantTimeline";
+import { finishTurnEntries, settleToolForCall, startToolForCall, countRealUserPrompts } from "./toolPairing";
+import { clearDraft } from "./draftStore";
+import { collectUndoWorkspaceImpact, type UndoToolCallView } from "./undoImpact";
+import {
+  appendOptimisticPrompt,
+  appendServerUserPrompt,
+  rollbackOptimisticPrompt,
+} from "./optimisticPrompt";
+import {
+  ArtifactPreviewModal,
+  PresentedArtifactCards,
+  presentedFromToolResult,
+} from "./ArtifactDelivery";
+import { RescueAppearancePanel } from "./RescueAppearancePanel";
+import {
+  decorateResolvedVars,
+  presetById,
+  useRescueAppearance,
+} from "./rescueAppearance";
+import { getSeed, monetCssVars, useThemeMode, useThemeSeed } from "../theme";
+import { refreshWallpapers, useWallpaperUrl } from "../wallpaper";
+import { ConfirmDialog } from "../components/Dialog";
 import {
   ToolApprovalDock,
   type ApprovalChoice,
@@ -59,6 +81,7 @@ import {
   type RescueBootstrap,
   type RescueCheckpoint,
   type RescueEvent,
+  type PresentedArtifact,
   type RescueOverview,
   type RescueSession,
   type RescueSessionItem,
@@ -70,9 +93,17 @@ import {
 } from "./rescueApi";
 import "./workbench.css";
 
-type AssistantItem = { key: string; role: "assistant"; entries: TimelineEntry[]; live?: boolean; model?: string };
+type AssistantItem = {
+  key: string;
+  role: "assistant";
+  entries: TimelineEntry[];
+  live?: boolean;
+  model?: string;
+  /** 触发本组回答的「第几个真实用户提问」（从 1 数起，排除压缩摘要/reminder），供撤回/分叉定位。 */
+  userTurnOrdinal?: number;
+};
 type ChatItem =
-  | { key: string; role: "user"; text: string; images?: string[]; attachments?: ChatAttachment[] }
+  | { key: string; role: "user"; text: string; images?: string[]; attachments?: ChatAttachment[]; turnOrdinal?: number }
   | AssistantItem
   | { key: string; role: "notice"; kind: "error" | "compaction" | "info"; text: string };
 
@@ -275,13 +306,21 @@ function appendToLiveAssistant(
     idx = next.length - 1;
   }
   const current = next[idx] as AssistantItem;
-  next[idx] = { ...current, entries: update(current.entries) };
+  let ord = current.userTurnOrdinal;
+  if (ord === undefined) {
+    for (let i = idx - 1; i >= 0; i--) {
+      const it = next[i];
+      if (it.role === "user" && it.turnOrdinal !== undefined) { ord = it.turnOrdinal; break; }
+    }
+  }
+  next[idx] = { ...current, entries: update(current.entries), userTurnOrdinal: ord };
   return next;
 }
 
 function settleInAssistant(
   items: ChatItem[],
   name: string,
+  callId: string | undefined,
   result: Record<string, unknown>,
   ms?: number,
 ): ChatItem[] {
@@ -290,7 +329,7 @@ function settleInAssistant(
   if (idx < 0) idx = lastIndexWhere(next, (item) => item.role === "assistant");
   if (idx < 0) return next;
   const current = next[idx] as AssistantItem;
-  next[idx] = { ...current, entries: settleTimelineTool(current.entries, name, result, ms) };
+  next[idx] = { ...current, entries: settleToolForCall(current.entries, name, callId, result, ms) };
   return next;
 }
 
@@ -305,22 +344,14 @@ function updateAgentEntry(
   return { ...prev, [id]: { ...existing, entries: update(existing.entries ?? []) } };
 }
 
-/// 子 Agent 的工具结果优先按 callId 落位，没有 id 时退回按名字匹配最后一条 pending。
+/// 子 Agent 的工具结果同样走统一 callId 优先配对。
 function settleTimelineToolForCall(
   entries: TimelineEntry[],
   name: string,
   callId: string | undefined,
   result: Record<string, unknown>,
 ): TimelineEntry[] {
-  if (callId) {
-    for (let i = entries.length - 1; i >= 0; i--) {
-      const entry = entries[i];
-      if (entry.kind === "tool" && entry.pending && entry.callId === callId) {
-        return [...entries.slice(0, i), { ...entry, result, pending: false }, ...entries.slice(i + 1)];
-      }
-    }
-  }
-  return settleTimelineTool(entries, name, result);
+  return settleToolForCall(entries, name, callId, result);
 }
 
 /// 把后端记录里的子代理转录（thinking/text/tool）转成时间线条目。
@@ -404,22 +435,30 @@ function agentCardsOf(agents: Record<string, AgentRow>): Record<string, {
 function historyToChatItems(session: RescueSession): ChatItem[] {
   const items: ChatItem[] = [];
   let assistant: AssistantItem | null = null;
-  const toolIndex = new Map<string, { item: AssistantItem; index: number }>();
+  // 队列而非单下标：重复/空 call.id 时不再覆盖已有索引，结果按顺序消费各自对应的行。
+  const toolQueues = new Map<string, Array<{ item: AssistantItem; index: number }>>();
+  let realUserOrdinal = 0;
 
-  for (const m of session.history) {
+  for (let h = 0; h < session.history.length; h++) {
+    const m = session.history[h];
     if (m.runtimeContext || m.injectedContext
         || (m.content ?? "").startsWith("<system-reminder>\n")) {
       continue;
     }
     if (m.role === "user"
         && (m.content || (m.images && m.images.length > 0) || (m.attachments && m.attachments.length > 0))) {
+      const isInternalUser = (m.content ?? "").startsWith("[历史上下文压缩摘要]")
+        || (m.content ?? "").startsWith("[压缩前模型自己写的交接]");
+      if (!isInternalUser) realUserOrdinal += 1;
       assistant = null;
+      toolQueues.clear();
       items.push({
         key: nk(),
         role: "user",
         text: m.content ?? "",
         images: m.images,
         attachments: m.attachments,
+        turnOrdinal: isInternalUser ? undefined : realUserOrdinal,
       });
       continue;
     }
@@ -427,7 +466,7 @@ function historyToChatItems(session: RescueSession): ChatItem[] {
       // A model switch mid-conversation starts a new bubble with its own model
       // badge instead of merging two different models' outputs under one label.
       if (!assistant || (m.model && assistant.model && m.model !== assistant.model)) {
-        assistant = { key: nk(), role: "assistant", entries: [], model: m.model };
+        assistant = { key: nk(), role: "assistant", entries: [], model: m.model, userTurnOrdinal: realUserOrdinal || undefined };
         items.push(assistant);
       } else if (!assistant.model && m.model) {
         assistant.model = m.model;
@@ -439,28 +478,55 @@ function historyToChatItems(session: RescueSession): ChatItem[] {
         assistant.entries.push({
           kind: "tool",
           name: call.name,
-          callId: call.id,
+          callId: call.id || undefined,
           args: safeParseObject(call.arguments),
           result: {},
           pending: true,
         });
-        toolIndex.set(call.id, { item: assistant, index: assistant.entries.length - 1 });
+        const index = assistant.entries.length - 1;
+        const q = toolQueues.get(call.id) ?? [];
+        q.push({ item: assistant, index });
+        toolQueues.set(call.id, q);
       }
       continue;
     }
     if (m.role === "tool") {
       const result = parseToolResult(m.content, !!m.isError);
-      const hit = m.toolCallId ? toolIndex.get(m.toolCallId) : undefined;
-      if (hit) {
-        const entry = hit.item.entries[hit.index];
+      const q = m.toolCallId ? toolQueues.get(m.toolCallId) : undefined;
+      let slot = q && q.length > 0 ? q.shift() : undefined;
+      if (!slot) {
+        // 同名 pending 兜底：在最后一个 assistant 分组里找最近一条同名未配对行。
+        const historyItems: ChatItem[] = items;
+        let target: AssistantItem | null = assistant;
+        if (!target) {
+          for (let k = historyItems.length - 1; k >= 0; k--) {
+            const candidate = historyItems[k];
+            if (candidate.role === "assistant") { target = candidate; break; }
+          }
+        }
+        if (target) {
+          const entriesOfTarget: TimelineEntry[] = target.entries;
+          for (let idx = entriesOfTarget.length - 1; idx >= 0; idx--) {
+            const e = entriesOfTarget[idx];
+            if (e.kind === "tool" && e.pending && (!m.name || e.name === m.name)) {
+              slot = { item: target, index: idx };
+              break;
+            }
+          }
+        }
+      }
+      if (!assistant && slot) assistant = slot.item;
+      if (slot) {
+        const entry = slot.item.entries[slot.index];
         if (entry && entry.kind === "tool") {
-          hit.item.entries[hit.index] = { ...entry, result, pending: false };
+          slot.item.entries[slot.index] = { ...entry, result, pending: false };
         }
       } else {
         if (!assistant) {
-          assistant = { key: nk(), role: "assistant", entries: [] };
+          assistant = { key: nk(), role: "assistant", entries: [], userTurnOrdinal: realUserOrdinal || undefined };
           items.push(assistant);
         }
+        // 找不到对应 tool_call 的结果作为已完成项追加（pending:false），绝不留下转圈孤儿。
         assistant.entries.push({
           kind: "tool",
           name: m.name ?? "tool",
@@ -468,6 +534,12 @@ function historyToChatItems(session: RescueSession): ChatItem[] {
           pending: false,
         });
       }
+    }
+  }
+  // 非 running 会话里落盘残留的 pending（例如上次强杀/崩溃）标记为中断，杜绝重开历史还转圈。
+  if (!session.running) {
+    for (const it of items) {
+      if (it.role === "assistant") it.entries = finishTurnEntries(it.entries);
     }
   }
   if (session.running) {
@@ -520,6 +592,10 @@ export function RescueWorkbench() {
   const [current, setCurrent] = useState<RescueSession | null>(null);
   const [chatItems, setChatItems] = useState<ChatItem[]>([]);
   const composerRef = useRef<ComposerHandle>(null);
+  // chatItems 的 ref 镜像，供 runCommand 等 useCallback 读取最新可撤回轮次。
+  const chatItemsRef = useRef(chatItems);
+  chatItemsRef.current = chatItems;
+
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [stopping, setStopping] = useState(false);
@@ -543,7 +619,9 @@ export function RescueWorkbench() {
   const [agentResumeDrafts, setAgentResumeDrafts] = useState<Record<string, string>>({});
   const [agentActionBusy, setAgentActionBusy] = useState<string | null>(null);
   const [rightOpen, setRightOpen] = useState(false);
-  const [rightTab, setRightTab] = useState<"files" | "changes" | "tasks" | "agents" | "preview" | "transcode">("files");
+  const [rightTab, setRightTab] = useState<"files" | "changes" | "deliverables" | "tasks" | "agents" | "preview" | "transcode">("files");
+  const [deliverables, setDeliverables] = useState<PresentedArtifact[]>([]);
+  const [artifactPreviewFile, setArtifactPreviewFile] = useState<PresentedArtifact | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [menuOpen, setMenuOpen] = useState(false);
@@ -570,6 +648,7 @@ export function RescueWorkbench() {
   const [panelTokenMsg, setPanelTokenMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [revokeBusy, setRevokeBusy] = useState(false);
   const [renameOpen, setRenameOpen] = useState(false);
+  const [undoPickerOpen, setUndoPickerOpen] = useState(false);
   const [renameValue, setRenameValue] = useState("");
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [renameTarget, setRenameTarget] = useState<{ id: string; title: string } | null>(null);
@@ -590,7 +669,7 @@ export function RescueWorkbench() {
   const [fileError, setFileError] = useState<string | null>(null);
   const [diagOpen, setDiagOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsTab, setSettingsTab] = useState<"models" | "settings">("models");
+  const [settingsTab, setSettingsTab] = useState<"models" | "settings" | "appearance">("models");
   const [overview, setOverview] = useState<RescueOverview | null>(null);
   const [checkpoints, setCheckpoints] = useState<RescueCheckpoint[]>([]);
   const [terminalTarget, setTerminalTarget] = useState<TerminalTargetInfo | null>(null);
@@ -600,7 +679,7 @@ export function RescueWorkbench() {
   const reconnectAttemptRef = useRef(0);
   const applySessionRef = useRef<(session: RescueSession, opts?: { keepPanels?: boolean }) => void>(() => {});
   const openStreamRef = useRef<(sessionId: string) => Promise<void>>(async () => {});
-  const toolStartsRef = useRef<Record<string, number[]>>({});
+  const toolStartsRef = useRef<Record<string, number>>({});
   const bottomRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   /// 是否还在跟随最新内容：用户往上翻时立刻放开，滚回底部（或点“查看完成结果”）才重新接管。
@@ -640,16 +719,17 @@ export function RescueWorkbench() {
     });
   }, []);
 
-  const beginTool = useCallback((name: string) => {
-    const list = toolStartsRef.current[name] ?? (toolStartsRef.current[name] = []);
-    list.push(Date.now());
+  const beginTool = useCallback((name: string, callId?: string) => {
+    const key = callId || name;
+    toolStartsRef.current[key] = Date.now();
   }, []);
 
-  const endTool = useCallback((name: string): number | undefined => {
-    const list = toolStartsRef.current[name];
-    if (!list || list.length === 0) return undefined;
-    const started = list.pop();
-    return started == null ? undefined : Math.max(0, Date.now() - started);
+  const endTool = useCallback((name: string, callId?: string): number | undefined => {
+    const key = callId || name;
+    const started = toolStartsRef.current[key] as unknown as number | undefined;
+    if (started === undefined) return undefined;
+    delete toolStartsRef.current[key];
+    return Math.max(0, Date.now() - started);
   }, []);
 
   const clearStopTimer = useCallback(() => {
@@ -775,25 +855,18 @@ export function RescueWorkbench() {
           break;
         }
         case "user": {
-          // 本标签页发送时会先画一条乐观气泡；快照重放、另一个标签页或排队消息
-          // 真正开始时需要由事件补上，已有同文本的最近用户消息就不重复添加。
+          // 本标签页发送时会先画一条乐观气泡；SSE 事件到达时通过共享纯函数去重合并。
           const text = event.text ?? "";
           const atts = event.attachments ?? [];
           setChatItems((prev) => {
-            const from = Math.max(0, prev.length - 6);
-            for (let i = prev.length - 1; i >= from; i--) {
-              const it = prev[i];
-              if (it.role === "user" && it.text === text
-                  && (it.attachments?.length ?? 0) === atts.length) {
-                return prev;
-              }
-            }
-            return [...prev, {
+            const ord = countRealUserPrompts(prev.map((it) => it.role === "user" ? it.text : undefined)) + 1;
+            return appendServerUserPrompt(prev, {
               key: nk(),
               role: "user",
               text,
               attachments: atts.length > 0 ? atts : undefined,
-            }];
+              turnOrdinal: ord,
+            });
           });
           scrollBottom();
           break;
@@ -812,26 +885,26 @@ export function RescueWorkbench() {
           break;
         case "tool_call": {
           const name = event.name ?? "tool";
-          beginTool(name);
+          beginTool(name, event.id);
           const args = safeParseObject(event.arguments);
           setChatItems((prev) => appendToLiveAssistant(prev,
-            (entries) => startTimelineTool(entries, name, args, event.id)));
+            (entries) => startToolForCall(entries, name, args, event.id)));
           scrollBottom();
           break;
         }
         case "tool_result": {
           const name = event.name ?? "tool";
           const result = parseToolResult(event.result, !!event.isError);
-          const ms = endTool(name);
-          setChatItems((prev) => settleInAssistant(prev, name, result, ms));
+          const ms = endTool(name, event.id);
+          setChatItems((prev) => settleInAssistant(prev, name, event.id, result, ms));
           scrollBottom();
           break;
         }
         case "tool_rejected": {
           const name = event.name ?? "tool";
-          const ms = endTool(name);
+          const ms = endTool(name, event.id);
           const result = { error: "denied_by_user", message: event.reason ?? "已拒绝" };
-          setChatItems((prev) => settleInAssistant(prev, name, result, ms));
+          setChatItems((prev) => settleInAssistant(prev, name, event.id, result, ms));
           break;
         }
         case "approval_request":
@@ -857,6 +930,9 @@ export function RescueWorkbench() {
           scrollBottom();
           break;
         case "state":
+          if (typeof event.running === "boolean") {
+            setCurrent((c) => (c ? { ...c, running: event.running! } : c));
+          }
           if (event.todos) setTodos(event.todos);
           if (typeof event.planMode === "boolean") setPlanMode(event.planMode);
           if (event.tasks) setTasks(event.tasks);
@@ -978,7 +1054,7 @@ export function RescueWorkbench() {
         case "subagent_tool_request":
           if (event.id && event.name) {
             setAgents((prev) => updateAgentEntry(prev, event.id!, (entries) =>
-              startTimelineTool(entries, event.name!, safeParseObject(event.arguments),
+              startToolForCall(entries, event.name!, safeParseObject(event.arguments),
                 event.callId)));
           }
           break;
@@ -1021,6 +1097,16 @@ export function RescueWorkbench() {
             }
           }
           break;
+        case "presented": {
+          const file = (event as RescueEvent & { file?: PresentedArtifact }).file;
+          if (file && typeof file.path === "string") {
+            setDeliverables((prev) => [
+              ...prev.filter((f) => f.path !== file.path),
+              file,
+            ]);
+          }
+          break;
+        }
         case "compaction":
           setChatItems((prev) => [...prev, {
             key: nk(),
@@ -1049,8 +1135,8 @@ export function RescueWorkbench() {
           setQuestion(null);
           setCurrent((c) => (c ? { ...c, running: false } : c));
           setChatItems((prev) => prev
-            .map((item) => (item.role === "assistant" && item.live
-              ? { ...item, entries: dropUnstartedTools(item.entries), live: false }
+            .map((item) => (item.role === "assistant"
+              ? { ...item, entries: item.live ? finishTurnEntries(item.entries) : item.entries, live: false }
               : item))
             .filter((item) => !(item.role === "assistant" && item.entries.length === 0)));
           // 本轮结束，最后一块思考/工具组折起；仍停在底部。
@@ -1185,6 +1271,7 @@ export function RescueWorkbench() {
     setPlanMode(!!session.planMode);
     setTasks(session.tasks ?? []);
     setAgents(agentsFromSession(session));
+    setDeliverables(session.deliverables ?? []);
     if (!opts?.keepPanels) {
       setAgentTabs([]);
       setAgentViewId(null);
@@ -1307,6 +1394,30 @@ export function RescueWorkbench() {
         await createNewSession();
         return true;
       }
+      if (cmd === "/sessions" || cmd === "/resume") {
+        void refreshSessionList();
+        setSidebarOpen(true);
+        return true;
+      }
+      if (cmd === "/title" || cmd === "/rename") {
+        if (!cur) {
+          toast("info", "当前还没有打开的会话");
+          return true;
+        }
+        if (!arg.trim()) {
+          toast("info", `当前会话标题：${cur.title}`);
+          return true;
+        }
+        try {
+          await rescueApi.renameSession(cur.id, arg.trim());
+          setSessions((prev) => prev.map((it) => it.id === cur.id ? { ...it, title: arg.trim() } : it));
+          setCurrent((c) => (c && c.id === cur.id ? { ...c, title: arg.trim() } : c));
+          toast("success", `已修改标题为「${arg.trim()}」`);
+        } catch (e) {
+          toast("error", e instanceof Error ? e.message : "修改标题失败");
+        }
+        return true;
+      }
       if (cmd === "/status") {
         setChatItems((prev) => [...prev, {
           key: nk(),
@@ -1341,9 +1452,29 @@ export function RescueWorkbench() {
       }
       if (cmd === "/undo") {
         if (!cur) return true;
-        const updated = await rescueApi.undo(cur.id);
-        applySession(updated);
-        return true;
+        if (!arg.trim()) {
+          // 无参数：弹出历史用户轮次选择器（对齐 Kimi Code `/undo` 选择器）。
+          const hasUndoable = chatItemsRef.current.some((it) => it.role === "user" && it.turnOrdinal);
+          if (!hasUndoable) toast("info", "没有可撤回的用户提问");
+          else setUndoPickerOpen(true);
+          return true;
+        }
+        const count = Number(arg.trim());
+        if (!/^[1-9]\d*$/.test(arg.trim()) || !Number.isSafeInteger(count)) {
+          toast("error", "用法：/undo [正整数]，例如 /undo 2 撤回最近 2 轮");
+          return true;
+        }
+        try {
+          const updated = await rescueApi.undo(cur.id, { count });
+          applySession(updated, { keepPanels: true });
+          setAttachments(updated.undoAttachments ?? []);
+          composerRef.current?.setValue(updated.undoPrompt ?? "");
+          toast("success", "已撤销，原文已放回输入框");
+          return "keep"; // 已回填输入框，保留原文供修改
+        } catch (e) {
+          toast("error", e instanceof Error ? e.message : "撤销失败");
+          return true;
+        }
       }
       if (cmd === "/fork") {
         if (!cur) return true;
@@ -1376,7 +1507,7 @@ export function RescueWorkbench() {
     [applySession, createNewSession, ensureStream, planMode, status?.workspace],
   );
 
-  const openSettings = useCallback((tab: "models" | "settings") => {
+  const openSettings = useCallback((tab: "models" | "settings" | "appearance") => {
     setSettingsTab(tab);
     setSettingsOpen(true);
     if (tab === "settings") {
@@ -1400,23 +1531,96 @@ export function RescueWorkbench() {
     }
   }, [loadBootstrap, applySession]);
 
-  const undoLastPrompt = useCallback(async () => {
-    const cur = currentRef.current;
-    if (!cur) return;
-    const lastUser = [...chatItems].reverse().find((item) => item.role === "user");
-    try {
-      const updated = await rescueApi.undo(cur.id);
-      applySession(updated);
-      if (lastUser && lastUser.role === "user") {
-        composerRef.current?.setValue(lastUser.text ?? "");
-        // 撤回后把原消息的附件放回输入区（与聊天页一致的还原方式）
-        setAttachments(lastUser.attachments ?? []);
-        setTimeout(() => composerRef.current?.focus(), 30);
+  type UndoRequest = { ordinal?: number; promptPreview?: string };
+  const [undoConfirm, setUndoConfirm] = useState<UndoRequest | null>(null);
+  const [undoBusy, setUndoBusy] = useState(false);
+
+  // 预估本次撤回会回退掉的轮次里动过哪些文件（服务端还会按真实成功落盘的工具结果再核一遍并通知模型）。
+  const undoImpactPreview = useMemo(() => {
+    if (!undoConfirm) return null;
+    let minOrd = undoConfirm.ordinal;
+    if (minOrd === undefined) {
+      for (let i = chatItems.length - 1; i >= 0; i--) {
+        const it = chatItems[i];
+        if (it.role === "user" && it.turnOrdinal !== undefined) {
+          minOrd = it.turnOrdinal;
+          break;
+        }
       }
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "撤销失败");
     }
-  }, [applySession, chatItems]);
+    const calls: UndoToolCallView[] = [];
+    for (const item of chatItems) {
+      if (item.role !== "assistant") continue;
+      if (minOrd !== undefined && item.userTurnOrdinal !== undefined && item.userTurnOrdinal < minOrd) continue;
+      for (const e of item.entries) {
+        if (e.kind === "tool" && e.name) {
+          calls.push({
+            name: e.name,
+            args: e.args,
+            result: e.result as Record<string, unknown> | undefined,
+            pending: e.pending,
+            prepared: (e as { prepared?: boolean }).prepared,
+          });
+        }
+      }
+    }
+    return collectUndoWorkspaceImpact(calls);
+  }, [undoConfirm, chatItems]);
+
+  // Kimi Code 语义：撤回指定真实用户轮次（不传 ordinal 则撤最后一轮），
+  // 原文与附件放回输入框并写入草稿持久化。实际执行前统一经确认框。
+  const executeUndo = useCallback(async (req: UndoRequest) => {
+    const cur = currentRef.current;
+    if (!cur) return false;
+    try {
+      const updated = await rescueApi.undo(cur.id, req.ordinal != null ? { userTurnOrdinal: req.ordinal } : undefined);
+      setSending(false);
+      applySession(updated, { keepPanels: true });
+      setAttachments(updated.undoAttachments ?? []);
+      composerRef.current?.setValue(updated.undoPrompt ?? "");
+      setUndoConfirm(null);
+      setUndoPickerOpen(false);
+      const nFiles = Array.isArray(updated.undoFiles) ? updated.undoFiles.length : 0;
+      toast("success", nFiles > 0
+        ? `已撤销，原文已放回输入框；${nFiles} 个残留改动文件已列名单通知模型`
+        : "已撤销，原文已放回输入框");
+      return true;
+    } catch (e) {
+      toast("error", e instanceof Error ? e.message : "撤销失败");
+      return false;
+    }
+  }, [applySession]);
+
+  const requestUndoLast = useCallback(() => {
+    setUndoConfirm({ ordinal: undefined });
+  }, []);
+
+  const [turnConfirm, setTurnConfirm] = useState<
+    { kind: "fork"; ordinal: number } | null
+  >(null);
+  const [turnActionBusy, setTurnActionBusy] = useState(false);
+
+  const runConfirmedTurnAction = useCallback(async () => {
+    const action = turnConfirm;
+    if (!action) return;
+    const cur = currentRef.current;
+    if (!cur) { setTurnConfirm(null); return; }
+    setTurnActionBusy(true);
+    try {
+      const fork = await rescueApi.forkSession(cur.id, action.ordinal);
+      setSessions((prev) => [
+        { id: fork.id, title: fork.title, model: fork.model, createdAt: Date.now(), running: false },
+        ...prev.filter((s) => s.id !== fork.id),
+      ]);
+      setTurnConfirm(null);
+      applySession(fork, { keepPanels: false });
+      toast("success", "已从这里分叉创建新会话");
+    } catch (e) {
+      toast("error", e instanceof Error ? e.message : "操作失败");
+    } finally {
+      setTurnActionBusy(false);
+    }
+  }, [turnConfirm, applySession]);
 
   const effectiveMode = current?.permissionMode ?? draftMode;
 
@@ -1439,8 +1643,10 @@ export function RescueWorkbench() {
     if ((!text && attachments.length === 0) || sending || !status?.running || !bootstrap) return;
     if (text.startsWith("/") && attachments.length === 0 && !current?.running) {
       try {
-        if (await runCommand(text)) {
-          composerRef.current?.clear();
+        const handled = await runCommand(text);
+        if (handled) {
+          // runCommand 返回 "keep" 表示已回填原文到输入框，此时不 clear。
+          if (handled !== "keep") composerRef.current?.clear();
           return;
         }
       } catch (e) {
@@ -1451,26 +1657,31 @@ export function RescueWorkbench() {
     const pendingAttachments = attachments;
     const attachmentIds = pendingAttachments.map((a) => a.id);
     if (current?.running) {
+      const qKey = `opt-q-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       try {
-        setChatItems((prev) => [...prev, {
-          key: nk(),
-          role: "user",
-          text,
-          attachments: pendingAttachments.length > 0 ? pendingAttachments : undefined,
-        }]);
+        setChatItems((prev) => appendOptimisticPrompt(prev,
+          { key: qKey, role: "user", text,
+            attachments: pendingAttachments.length > 0 ? pendingAttachments : undefined,
+            turnOrdinal: countRealUserPrompts(prev.map((it) => it.role === "user" ? it.text : undefined)) + 1 },
+          { key: `${qKey}-a`, role: "assistant", entries: [], live: true,
+            userTurnOrdinal: countRealUserPrompts(prev.map((it) => it.role === "user" ? it.text : undefined)) + 1 }));
+        await rescueApi.sendMessage(current.id, text, { attachments: attachmentIds, delivery });
+        // 服务端确认接收后才清输入框与草稿（sending 期间 Composer 已拦截重复提交）。
         composerRef.current?.clear();
         setAttachments([]);
-        await rescueApi.sendMessage(current.id, text, { attachments: attachmentIds, delivery });
         followRef.current = true;
         setDoneNotice(false);
         scrollBottom();
       } catch (e) {
-        setError(e instanceof Error ? e.message : "排队/注入失败");
+        setChatItems((prev) => rollbackOptimisticPrompt(prev, qKey, `${qKey}-a`));
+        composerRef.current?.setValue(text);
+        toast("error", `排队/注入失败（提示词已保留在输入框）：${e instanceof Error ? e.message : ""}`);
       }
       return;
     }
     setSending(true);
     setError(null);
+    let optimisticKey = "";
     try {
       let target = current;
       if (!target) {
@@ -1491,30 +1702,48 @@ export function RescueWorkbench() {
       } else {
         await ensureStream(target.id);
       }
-      setChatItems((prev) => [
-        ...prev,
-        { key: nk(), role: "user", text,
-          attachments: pendingAttachments.length > 0 ? pendingAttachments : undefined },
-        { key: nk(), role: "assistant", entries: [], live: true },
-      ]);
-      composerRef.current?.clear();
-      setAttachments([]);
-      
+      // 乐观气泡在发 HTTP 请求前插入（SSE user 事件若先到也不会重复添加）；
+      // 若发送失败则按唯一 key 精准回滚这两个乐观元素，草稿在确认成功后才清空。
+      optimisticKey = `opt-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const oUserKey = optimisticKey;
+      const oAsstKey = `${optimisticKey}-asst`;
+      setChatItems((prev) => {
+        const ord = countRealUserPrompts(prev.map((it) => it.role === "user" ? it.text : undefined)) + 1;
+        return appendOptimisticPrompt(prev,
+          { key: oUserKey, role: "user", text,
+            attachments: pendingAttachments.length > 0 ? pendingAttachments : undefined,
+            turnOrdinal: ord },
+          { key: oAsstKey, role: "assistant", entries: [], live: true, userTurnOrdinal: ord });
+      });
       setCurrent((c) => (c ? { ...c, running: true } : c));
       followRef.current = true;
       setDoneNotice(false);
       scrollBottom();
+
       const res = await rescueApi.sendMessage(target.id, text, { attachments: attachmentIds });
       if (!res.started) {
+        setChatItems((prev) => rollbackOptimisticPrompt(prev, oUserKey, oAsstKey));
         setCurrent((c) => (c ? { ...c, running: false } : c));
-        setError("当前会话仍有上一回合在执行");
+        toast("error", "当前会话仍有上一回合在执行（提示词已保留在输入框）");
+        return;
       }
+      // 发送成功：清当前会话草稿与未落库前的 __new__ 草稿（乐观气泡已在列表中，SSE 重发也走查重）。
+      composerRef.current?.clear();
+      clearDraft(null);
+      setAttachments([]);
     } catch (e) {
+      if (optimisticKey) {
+        const oUserKey = optimisticKey;
+        setChatItems((prev) => rollbackOptimisticPrompt(prev, oUserKey, `${oUserKey}-asst`));
+      }
+      // 失败时回填原文并持久化为草稿，绝不丢字。
+      composerRef.current?.setValue(text);
+      clearDraft(null);
       setChatItems((prev) => [...prev, {
         key: nk(),
         role: "notice",
         kind: "error",
-        text: e instanceof Error ? e.message : "发送失败",
+        text: `${e instanceof Error ? e.message : "发送失败"}（提示词已保留在输入框）`,
       }]);
       setCurrent((c) => (c ? { ...c, running: false } : c));
     } finally {
@@ -1543,7 +1772,7 @@ export function RescueWorkbench() {
       // Never hijack IME composition keys (e.g. Esc closing the candidate popup).
       if (e.isComposing || e.keyCode === 229) return;
       const modalOpen = settingsOpen || workspaceModal || renameOpen || deleteOpen
-          || diagOpen;
+          || diagOpen || undoPickerOpen || undoConfirm !== null || turnConfirm !== null;
       if (e.key === "Tab" && e.shiftKey && !modalOpen && !approval && status?.running) {
         e.preventDefault();
         const currentMode = currentRef.current?.permissionMode ?? draftMode;
@@ -1560,7 +1789,7 @@ export function RescueWorkbench() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [approval, deleteOpen, diagOpen, draftMode, renameOpen, requestStop,
-      selectMode, settingsOpen, status?.running, workspaceModal]);
+      selectMode, settingsOpen, status?.running, workspaceModal, undoPickerOpen, undoConfirm, turnConfirm]);
 
   /// 提交整组答案；空数组 = 放弃（后端给模型 dismissed note，模型自行决策）。
   const submitQuestion = async (payload: { question: string; answer: string }[]) => {
@@ -2047,14 +2276,6 @@ export function RescueWorkbench() {
     [approval, current?.workspace, status?.workspace],
   );
 
-  const lastUserKey = (() => {
-    for (let i = chatItems.length - 1; i >= 0; i--) {
-      const item = chatItems[i];
-      if (item.role === "user") return item.key;
-    }
-    return null;
-  })();
-
   const refreshSessionList = () => {
     void rescueApi.listSessions().then((r) => setSessions(r.sessions)).catch(() => {});
   };
@@ -2077,10 +2298,40 @@ export function RescueWorkbench() {
       })
       .catch((err) => setError(err instanceof Error ? err.message : "归档失败"));
   };
+  const handleTogglePin = (item: { id: string; pinned?: boolean }) => {
+    setSessionMenuId(null);
+    setMenuOpen(false);
+    void rescueApi.pinSession(item.id, !item.pinned)
+      .then((res) => {
+        setSessions((prev) => prev.map((s) => s.id === item.id ? { ...s, pinned: res.pinned } : s));
+        toast("success", res.pinned ? "已置顶会话" : "已取消置顶");
+      })
+      .catch((err) => setError(err instanceof Error ? err.message : "置顶失败"));
+  };
+  const handleExportSessionById = (id: string, fallbackTitle?: string) => {
+    setSessionMenuId(null);
+    setMenuOpen(false);
+    void rescueApi.exportMd(id).then(({ markdown }) => {
+      const blob = new Blob([markdown], { type: "text/markdown;charset=utf-8" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = `${fallbackTitle || "rescue"}.md`;
+      a.click();
+      URL.revokeObjectURL(a.href);
+      toast("success", "已导出 Markdown");
+    }).catch((err) => toast("error", err instanceof Error ? err.message : "导出失败"));
+  };
+  const handleCopySessionId = (id: string) => {
+    setSessionMenuId(null);
+    void tryCopyClipboardText(id).then((ok) => {
+      toast(ok ? "success" : "info", ok ? "已复制会话 ID" : `会话 ID：${id}`);
+    });
+  };
   const handleDeleteTarget = () => {
     if (!deleteTarget) return;
     const target = deleteTarget;
     void rescueApi.deleteSession(target.id).then(() => {
+      clearDraft(target.id);
       setSessions((prev) => prev.filter((it) => it.id !== target.id));
       if (currentRef.current?.id === target.id) {
         stopStream();
@@ -2105,7 +2356,7 @@ export function RescueWorkbench() {
   const filteredSessions = sessions.filter((s) => (
     (showArchived || !s.archived)
     && (!search.trim() || s.title.toLowerCase().includes(search.trim().toLowerCase()))
-  ));
+  )).sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || b.createdAt - a.createdAt);
   const running = !!(current?.running || sending);
   const agentView = agentViewId ? agents[agentViewId] ?? null : null;
   const agentCards = useMemo(() => agentCardsOf(agents), [agents]);
@@ -2258,16 +2509,21 @@ export function RescueWorkbench() {
                             type="button"
                             className="chat-msg-action"
                             title="复制"
-                            onClick={() => void navigator.clipboard?.writeText(item.text)}
+                            onClick={() => {
+                              void tryCopyClipboardText(item.text).then((ok) => {
+                                if (ok) toast("success", `已复制你的消息（${item.text.length} 字）`);
+                                else toast("info", "剪贴板不可用，请长按消息文本手动复制");
+                              });
+                            }}
                           >
                             <ContentCopyIcon size={13} /> 复制
                           </button>
-                          {item.key === lastUserKey && !running && (
+                          {item.turnOrdinal !== undefined && (
                             <button
                               type="button"
                               className="chat-msg-action"
-                              title="撤回这条消息并把内容放回输入框"
-                              onClick={() => void undoLastPrompt()}
+                              title="撤回这条消息（及之后内容），把原文放回输入框；运行中会先自动停止"
+                              onClick={() => setUndoConfirm({ ordinal: item.turnOrdinal, promptPreview: item.text })}
                             >
                               撤回
                             </button>
@@ -2294,15 +2550,33 @@ export function RescueWorkbench() {
                           )}
                         </div>
                         {item.entries.length > 0 ? (
-                          <AssistantTimeline
-                            entries={item.entries}
-                            citations={EMPTY_CITATIONS}
-                            sources={EMPTY_SOURCES}
-                            labelOf={labelOf}
-                            live={live}
-                            agents={agentCards}
-                            onOpenAgent={onOpenAgentByCall}
-                          />
+                          <>
+                            <AssistantTimeline
+                              entries={item.entries}
+                              citations={EMPTY_CITATIONS}
+                              sources={EMPTY_SOURCES}
+                              labelOf={labelOf}
+                              live={live}
+                              agents={agentCards}
+                              onOpenAgent={onOpenAgentByCall}
+                              textActions={(text) => <BubbleCopyActions text={text} />}
+                              toolExtra={(items) => {
+                                const files = items.flatMap((it) => it.name === "present" && !it.pending ? presentedFromToolResult(it.result) : []);
+                                if (files.length === 0) return null;
+                                return <PresentedArtifactCards files={files} sessionId={current?.id} onPreview={setArtifactPreviewFile} />;
+                              }}
+                            />
+                            <FullAnswerCopyActions
+                              entries={item.entries}
+                              labelOf={labelOf}
+                              busy={turnActionBusy}
+                              canFork={!running && item.userTurnOrdinal !== undefined}
+                              canUndoTurn={item.userTurnOrdinal !== undefined}
+                              onFork={() => item.userTurnOrdinal && setTurnConfirm({ kind: "fork", ordinal: item.userTurnOrdinal })}
+                              onUndoTurn={() => item.userTurnOrdinal && setUndoConfirm({ ordinal: item.userTurnOrdinal })}
+                              onUndoLast={requestUndoLast}
+                            />
+                          </>
                         ) : (
                           <div className="chat-bubble chat-thinking">
                             <span className="chat-dot" />
@@ -2332,8 +2606,51 @@ export function RescueWorkbench() {
   // scrollTop on mount, so scrolling up never jumps to the first bubble.
   const renderedItems = chatItems;
 
+  const appearance = useRescueAppearance();
+  const panelThemeMode = useThemeMode();
+  const panelThemeSeed = useThemeSeed();
+  const panelWallpaperUrl = useWallpaperUrl();
+
+  useEffect(() => {
+    if (appearance.wallpaper) void refreshWallpapers();
+  }, [appearance.wallpaper]);
+
+  const rwResolved = useMemo(() => {
+    const resolvedDark = document.documentElement.dataset.theme === "dark";
+    const isDark = appearance.mode === "panel"
+      ? resolvedDark
+      : appearance.mode === "dark";
+    const meta = presetById(appearance.palette);
+    const seed = appearance.palette === "panel"
+      ? (getSeed() || panelThemeSeed)
+      : meta.seed;
+    const baseVars = monetCssVars(seed, isDark);
+    return decorateResolvedVars(appearance, isDark, baseVars);
+    // panelThemeMode / panelThemeSeed 触发 memo 重算（documentElement.dataset.theme 已同步更新）。
+  }, [appearance, panelThemeMode, panelThemeSeed]);
+
+  const rwRootStyle = {
+    ...rwResolved.vars,
+    "--rw-bubble-bg": rwResolved.bubbleBg ?? "",
+    "--rw-user-bubble-bg": rwResolved.userBubbleBg ?? "",
+    "--rw-wallpaper-scrim": rwResolved.scrimBg ?? "",
+    "--rw-think-bg": rwResolved.thinkBg ?? "",
+    "--rw-tool-bg": rwResolved.toolBg ?? "",
+  } as CSSProperties;
+
+  const rwRootClass = [
+    "rw-root rescue-shell studio-shell rescue-theme",
+    appearance.frost ? "rw-frost-on" : "",
+    appearance.wallpaper ? "rw-wallpaper-on" : "",
+  ].filter(Boolean).join(" ");
+
   return (
-    <div className="rw-root rescue-shell studio-shell rescue-theme">
+    <div
+      className={rwRootClass}
+      style={rwRootStyle}
+      data-rw-theme={rwResolved.isDark ? "dark" : "light"}
+      data-rw-palette={appearance.palette}
+    >
       {sidebarOpen && <div className="studio-scrim" onClick={() => setSidebarOpen(false)} />}
       <div className={`studio-left rescue-left${sidebarOpen ? " is-open" : ""}`}>
         <div className="studio-brand">
@@ -2365,6 +2682,11 @@ export function RescueWorkbench() {
                   </button>
                   <label className="chat-search">
                     <input
+                      type="search"
+                      autoComplete="off"
+                      name="session-search"
+                      data-1p-ignore="true"
+                      data-lpignore="true"
                       placeholder="搜索会话"
                       value={search}
                       onChange={(e) => setSearch(e.target.value)}
@@ -2433,15 +2755,35 @@ export function RescueWorkbench() {
                       >
                         <div className="chat-session-main">
                           <div className="chat-session-title">
-                            {s.archived ? "📦 " : ""}{s.title || "新会话"}
+                            {s.pinned ? "📌 " : s.archived ? "📦 " : ""}{s.title || "新会话"}
                           </div>
                           <div className="chat-session-preview">{s.model || "—"}</div>
                         </div>
                         {current?.id === s.id && current.running && <span className="rw-dot on small" />}
                         <button
                           type="button"
+                          className={`rw-session-pin-btn${s.pinned ? " is-pinned" : ""}`}
+                          title={s.pinned ? "取消置顶" : "置顶会话"}
+                          aria-label={s.pinned ? "取消置顶" : "置顶会话"}
+                          onClick={(e) => { e.stopPropagation(); handleTogglePin(s); }}
+                        >
+                          {s.pinned ? "📌" : "⇧"}
+                        </button>
+                        {!s.archived && (
+                          <button
+                            type="button"
+                            className="rw-session-pin-btn rw-session-archive-btn"
+                            title="归档会话（收起到已归档列表，不删除内容）"
+                            aria-label="归档会话"
+                            onClick={(e) => { e.stopPropagation(); handleToggleArchive(s); }}
+                          >
+                            收
+                          </button>
+                        )}
+                        <button
+                          type="button"
                           className="rw-session-more-btn"
-                          title="会话操作：重命名 / 分叉 / 归档 / 删除"
+                          title="会话操作：重命名 / 分叉 / 置顶 / 归档 / 导出 / 删除"
                           aria-label="会话操作"
                           onClick={(e) => {
                             e.stopPropagation();
@@ -2463,9 +2805,14 @@ export function RescueWorkbench() {
                               setSessionMenuId(null);
                             }}>重命名</button>
                             <button onClick={() => handleForkSession(s.id)}>分叉</button>
+                            <button onClick={() => handleTogglePin(s)}>
+                              {s.pinned ? "取消置顶" : "置顶"}
+                            </button>
                             <button onClick={() => handleToggleArchive(s)}>
                               {s.archived ? "取消归档" : "归档"}
                             </button>
+                            <button onClick={() => handleExportSessionById(s.id, s.title)}>导出 Markdown</button>
+                            <button onClick={() => handleCopySessionId(s.id)}>复制会话 ID</button>
                             <button className="danger" onClick={() => {
                               setDeleteTarget({ id: s.id, title: s.title });
                               setDeleteOpen(true);
@@ -2488,6 +2835,9 @@ export function RescueWorkbench() {
                       <span>{authBadge}</span>
                     </span>
                     <span className="rw-auth-card-arrow">›</span>
+                  </button>
+                  <button className="chat-foot-btn ripple-host" onClick={() => openSettings("appearance")}>
+                    外观
                   </button>
                   <button className="chat-foot-btn ripple-host" onClick={() => openSettings("settings")}>
                     <SettingsIcon size={15} /> 设置与授权
@@ -2568,8 +2918,14 @@ export function RescueWorkbench() {
               }}>
                 重命名
               </button>
-              <button onClick={() => { void undoLastPrompt(); setMenuOpen(false); }}>
+              <button onClick={() => { requestUndoLast(); setMenuOpen(false); }}>
                 撤回上一条并编辑
+              </button>
+              <button onClick={() => { handleTogglePin({ id: current.id, pinned: !!sessions.find((it) => it.id === current.id)?.pinned }); }}>
+                {sessions.find((it) => it.id === current.id)?.pinned ? "取消置顶" : "置顶会话"}
+              </button>
+              <button onClick={() => handleCopySessionId(current.id)}>
+                复制会话 ID
               </button>
               <button onClick={() => handleForkSession(current.id)}>
                 分叉
@@ -2599,6 +2955,12 @@ export function RescueWorkbench() {
 
         <main className="studio-body rescue-body">
           <div className="studio-create">
+            {appearance.wallpaper ? (
+              <div className="rw-wallpaper-layer" aria-hidden="true">
+                <div className="rw-wallpaper-image" style={{ backgroundImage: `url(${panelWallpaperUrl})` }} />
+                <div className="rw-wallpaper-scrim" />
+              </div>
+            ) : null}
             <div className="rescue-scroll-wrap">
             <div
               className="rescue-chat-scroll chat-scroll"
@@ -2759,9 +3121,16 @@ export function RescueWorkbench() {
                 placeholder={status?.running ? "输入 @ 引用文件，以 / 开头使用命令或技能" : "应急 Agent 未启动"}
                 onSubmit={(text, delivery) => void send(delivery, text)}
                 onRunCommand={(cmd) => {
-                  void runCommand(cmd)
-                    .then(() => { composerRef.current?.clear(); })
-                    .catch((err) => setError(err instanceof Error ? err.message : String(err)));
+                  return runCommand(cmd)
+                    .then((handled) => handled === "keep" ? "keep" : undefined)
+                    .catch((err) => {
+                      setError(err instanceof Error ? err.message : String(err));
+                      return "keep";
+                    });
+                }}
+                onRequestUndo={(all) => {
+                  if (all) setUndoPickerOpen(true);
+                  else requestUndoLast();
                 }}
                 onFilesSelected={(files) => void addFiles(files)}
                 onUploadLongText={(text) => void uploadLongText(text)}
@@ -2882,6 +3251,9 @@ export function RescueWorkbench() {
           <aside className="rw-agent-pane" aria-label="工作区与子 Agent 面板">
             <div className="rw-agent-pane-tabs" role="tablist">
               <button className={rightTab === "files" ? "active" : ""} onClick={() => setRightTab("files")}>文件</button>
+              <button className={rightTab === "deliverables" ? "active" : ""} onClick={() => setRightTab("deliverables")}>
+                交付 {deliverables.length > 0 && <span className="rw-badge">{deliverables.length}</span>}
+              </button>
               <button className={rightTab === "changes" ? "active" : ""} onClick={() => setRightTab("changes")}>
                 改动 {changedFiles.length > 0 && <span className="rw-badge">{changedFiles.length}</span>}
               </button>
@@ -3004,13 +3376,17 @@ export function RescueWorkbench() {
                 </details>
               )}
               {agentView.entries.length > 0 ? (
-                <AssistantTimeline
-                  entries={agentView.entries}
-                  citations={EMPTY_CITATIONS}
-                  sources={EMPTY_SOURCES}
-                  labelOf={labelOf}
-                  live={agentView.status === "running"}
-                />
+                <>
+                  <AssistantTimeline
+                    entries={agentView.entries}
+                    citations={EMPTY_CITATIONS}
+                    sources={EMPTY_SOURCES}
+                    labelOf={labelOf}
+                    live={agentView.status === "running"}
+                    textActions={(text) => <BubbleCopyActions text={text} />}
+                  />
+                  <FullAnswerCopyActions entries={agentView.entries} labelOf={labelOf} />
+                </>
               ) : (
                 <div className="rw-empty-small">
                   {agentView.status === "running" ? "等待模型开始输出…" : "这次子 Agent 没有可展示的过程记录（旧版本会话只保存了结果）。"}
@@ -3123,19 +3499,40 @@ export function RescueWorkbench() {
                       <div className="rw-right-section-title">文件</div>
                       {fileEntries.length === 0 && <div className="rw-empty-small">目录为空</div>}
                       {fileEntries.map((e) => (
-                        <button
-                          key={e.path}
-                          className="rw-file-row clickable"
-                          onClick={() => (e.dir ? void loadFiles(e.path) : void openPreview(e.path))}
-                        >
-                          <span className="rw-file-icon">{e.dir ? "▸" : "·"}</span>
-                          <span className="rw-mono">{e.name}{e.dir ? "/" : ""}</span>
-                          {!e.dir && e.size != null && <span className="rw-file-size">{e.size} B</span>}
-                        </button>
+                        <div key={e.path} className="rw-file-row rw-file-row-with-dl">
+                          <button
+                            type="button"
+                            className="rw-file-open-btn"
+                            onClick={() => (e.dir ? void loadFiles(e.path) : void openPreview(e.path))}
+                          >
+                            <span className="rw-file-icon">{e.dir ? "▸" : "·"}</span>
+                            <span className="rw-mono">{e.name}{e.dir ? "/" : ""}</span>
+                            {!e.dir && e.size != null && <span className="rw-file-size">{e.size} B</span>}
+                          </button>
+                          {!e.dir && (
+                            <a
+                              className="btn btn-text btn-sm rw-file-dl-btn"
+                              href={`/api/rescue/artifact-file?sessionId=${encodeURIComponent(current?.id ?? "")}&path=${encodeURIComponent(e.path)}&download=1`}
+                              download={e.name}
+                              title="下载到本地"
+                            >下载</a>
+                          )}
+                        </div>
                       ))}
                     </>
                   )}
                 </>
+              )}
+              {rightTab === "deliverables" && (
+                deliverables.length === 0 ? (
+                  <div className="rw-empty-small">本次会话还没有通过 present 交付的文件。你也可以在「文件」页签直接下载任意文件。</div>
+                ) : (
+                  <PresentedArtifactCards
+                    files={deliverables.slice().reverse()}
+                    sessionId={current?.id}
+                    onPreview={setArtifactPreviewFile}
+                  />
+                )
               )}
               {rightTab === "changes" && (
                 changedFiles.length === 0 ? <div className="rw-empty-small">本轮还没有文件改动</div> :
@@ -3344,7 +3741,7 @@ export function RescueWorkbench() {
 
       <RwModal
         open={settingsOpen}
-        title={settingsTab === "models" ? "设置 · 模型管理" : "设置 · 授权与权限"}
+        title={settingsTab === "models" ? "设置 · 模型管理" : settingsTab === "appearance" ? "设置 · 外观" : "设置 · 授权与权限"}
         onClose={closeSettings}
         wide
         className={settingsTab === "settings" ? "rw-modal-auth" : undefined}
@@ -3355,6 +3752,10 @@ export function RescueWorkbench() {
               className={`btn ${settingsTab === "models" ? "btn-raised" : "btn-text"}`}
               onClick={() => setSettingsTab("models")}
             >模型管理</button>
+            <button
+              className={`btn ${settingsTab === "appearance" ? "btn-raised" : "btn-text"}`}
+              onClick={() => setSettingsTab("appearance")}
+            >外观</button>
             <button
               className={`btn ${settingsTab === "settings" ? "btn-raised" : "btn-text"}`}
               onClick={() => openAuthModal()}
@@ -3374,6 +3775,8 @@ export function RescueWorkbench() {
               </p>
               <AccountsManager onClose={closeSettings} />
             </div>
+          ) : settingsTab === "appearance" ? (
+            <RescueAppearancePanel panelModeLabel={rwResolved.isDark ? "深色" : "浅色"} />
           ) : (
             <div className="rw-settings">
             <div className="rw-auth-dialog">
@@ -3417,6 +3820,9 @@ export function RescueWorkbench() {
                   <input
                     className="input"
                     type="password"
+                    autoComplete="new-password"
+                    data-1p-ignore="true"
+                    data-lpignore="true"
                     placeholder="输入开发者密码"
                     value={elevatePassword}
                     onChange={(e) => setElevatePassword(e.target.value)}
@@ -3461,6 +3867,9 @@ export function RescueWorkbench() {
                       <input
                         className="input"
                         type="password"
+                        autoComplete="new-password"
+                        data-1p-ignore="true"
+                        data-lpignore="true"
                         placeholder="输入 agent 密码"
                         value={agentPassword}
                         onChange={(e) => setAgentPassword(e.target.value)}
@@ -3638,6 +4047,97 @@ export function RescueWorkbench() {
       </RwModal>
 
       <TerminalWindow target={terminalTarget} onClose={() => setTerminalTarget(null)} />
+      <ArtifactPreviewModal
+        file={artifactPreviewFile}
+        sessionId={current?.id}
+        onClose={() => setArtifactPreviewFile(null)}
+      />
+      <ConfirmDialog
+        open={turnConfirm !== null}
+        title="从这里分叉新会话"
+        busy={turnActionBusy}
+        confirmLabel="创建分支会话"
+        message={`将保留第 1～${turnConfirm?.ordinal ?? 0} 轮问答（含工具过程）复制到一个新会话并切换过去；原会话不受影响。`}
+        onConfirm={() => void runConfirmedTurnAction()}
+        onCancel={() => { if (!turnActionBusy) setTurnConfirm(null); }}
+      />
+      <ConfirmDialog
+        open={undoConfirm !== null}
+        title="撤回消息"
+        danger
+        busy={undoBusy}
+        confirmLabel="撤回并放回输入框"
+        message={
+          <div>
+            <div>
+              {undoConfirm?.ordinal != null ? `将撤回第 ${undoConfirm.ordinal} 轮提问` : "将撤销最后一条提问"}
+              及之后的会话内容（保存到磁盘，刷新后不会恢复），并把原文与附件放回输入框供你修改后重发。
+            </div>
+            {current?.running ? (
+              <div style={{ marginTop: 6, fontWeight: 600, color: "var(--monet-primary, #3f51b5)" }}>
+                当前界面显示回合仍在运行：确认后系统会先自动停止本轮，再执行撤回（无需手动去按停止键）。
+              </div>
+            ) : null}
+            {undoImpactPreview && undoImpactPreview.files.length > 0 ? (
+              <div className="rw-undo-impact-box">
+                <div className="rw-undo-impact-title">
+                  ⚠ 被撤回轮次已修改 {undoImpactPreview.files.length} 个文件（撤回后仍留在磁盘上）：
+                </div>
+                <ul className="rw-undo-impact-list">
+                  {undoImpactPreview.files.slice(0, 12).map((f) => (
+                    <li key={f.path}><code>{f.path}</code>（{f.action}{f.times > 1 ? ` ×${f.times}` : ""}）</li>
+                  ))}
+                  {undoImpactPreview.files.length > 12 && <li>…另有 {undoImpactPreview.files.length - 12} 个文件</li>}
+                </ul>
+              </div>
+            ) : null}
+            {undoImpactPreview && undoImpactPreview.files.length === 0 && undoImpactPreview.shellRan ? (
+              <div className="rw-undo-impact-note">本轮执行过 Shell 命令，可能留有脚本/命令产生的文件改动，撤回后不会自动清理。</div>
+            ) : null}
+            <div style={{ marginTop: 8 }}>
+              撤回后系统会把这份受影响文件名单一并注入给模型，提醒它工作区存在未回滚残留、修改前先 Read 确认当前内容。
+            </div>
+            {composerRef.current?.getValue().trim() ? (
+              <div style={{ marginTop: 6 }}>提示：当前输入框里已有草稿，撤回后会被撤回的原提示词替换。</div>
+            ) : null}
+          </div>
+        }
+        onConfirm={() => {
+          if (!undoConfirm || undoBusy) return;
+          setUndoBusy(true);
+          void executeUndo(undoConfirm).finally(() => setUndoBusy(false));
+        }}
+        onCancel={() => { if (!undoBusy) setUndoConfirm(null); }}
+      />
+      <RwModal open={undoPickerOpen} title="选择要撤回到的轮次" onClose={() => setUndoPickerOpen(false)}>
+        <div className="rw-undo-picker">
+          <div className="rw-undo-picker-hint">点选一条历史提问：撤回这一轮及之后的所有回复，把原文放回输入框修改重发。</div>
+          <div className="rw-undo-picker-list">
+            {chatItems.filter((it): it is Extract<ChatItem, { role: "user" }> => it.role === "user" && it.turnOrdinal !== undefined)
+              .slice()
+              .reverse()
+              .map((it, idx, list) => (
+                <button
+                  key={it.key}
+                  type="button"
+                  className={`rw-undo-choice${idx === 0 ? " is-last" : ""}`}
+                  onClick={() => {
+                    setUndoPickerOpen(false);
+                    setUndoConfirm({ ordinal: it.turnOrdinal, promptPreview: it.text });
+                  }}
+                >
+                  <span className="rw-undo-choice-head">
+                    {idx === 0 ? "最近一次提问" : `第 ${it.turnOrdinal} 轮（往上撤 ${list.length - 1 - idx} 轮）`}
+                    {it.attachments?.length ? ` · 含 ${it.attachments.length} 个附件` : ""}
+                  </span>
+                  <span className="rw-undo-choice-text">
+                    {(it.text || "（仅图片/附件）").replace(/\s+/g, " ").trim().slice(0, 80) || "（空消息）"}
+                  </span>
+                </button>
+              ))}
+          </div>
+        </div>
+      </RwModal>
       <SnackbarHost />
     </div>
   );

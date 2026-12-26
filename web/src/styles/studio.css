@@ -2168,6 +2168,48 @@
   opacity: 1;
 }
 
+/* 失败行：借用 studio-agentcard.is-failed 的 --monet-error 视觉 token，让原因在行内可见。 */
+.studio-toolrow.is-failed .studio-toolrow-state,
+.studio-toolrow.is-failed .studio-toolrow-icon {
+  color: var(--monet-error);
+  opacity: 1;
+}
+.studio-toolrow.is-interrupted .studio-toolrow-state {
+  color: var(--monet-on-surface-variant);
+  opacity: 0.65;
+}
+.studio-toolrow-error-hint {
+  margin: 2px 0 6px;
+  padding: 6px 9px;
+  border-left: 3px solid var(--monet-error);
+  border-radius: 4px;
+  background: var(--monet-error-container, var(--monet-surface-container-low, rgba(179, 38, 30, 0.06)));
+  color: var(--monet-error);
+  font-size: 12px;
+  line-height: 1.5;
+  word-break: break-word;
+}
+.studio-toolgroup-running {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* 工具组与内部代码块不许撑破助手正文阅读边界：只在内部横向滚动。 */
+.studio-timeline,
+.studio-toolgroup,
+.studio-toolgroup-body,
+.studio-toolrow-body,
+.studio-step-result {
+  min-width: 0;
+  max-width: 100%;
+}
+.studio-step-result {
+  overflow-x: auto;
+  white-space: pre;
+  box-sizing: border-box;
+}
+
 .studio-toolrow-body {
   margin: 2px 0 6px 23px;
 }

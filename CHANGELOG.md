@@ -2,6 +2,40 @@
 
 版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)；每条记录「改了什么」与「为什么」。
 
+## v0.7.23 — 2026-12-26 · 应急 Agent 产物交付与撤回体验、外观定制、Git 工具增强与 ACP 门禁收口
+
+本版本来自 `web-shell` 分支（17 个功能/修复提交），在合并 `main` 前于 `web-shell` 本地完成安全审查、补修与全量验证。Go 客户端契约无变化，`hdsl-tui` 无需适配。
+
+### 应急 Agent 工作台：产物交付、撤回与分叉、复制与外观
+
+- **纯 Java 产物交付工具 `present` 与沙箱预览**：无桌面环境时模型产出 HTML/图片/报表/文档/zip 后调用 `present`（`files: [{path, description}]` 或单文件 `{path, description}`，单次 1~8 个）交付文件；只校验不把字节读进模型上下文。安全边界：目标 `toRealPath` 必须在当前会话工作区内、为常规文件、`PermissionGate.secretMarker` 敏感文件硬阻断、`AgentAccess.canRead` 可读。交付记录以 `{type:"presented"}` 追加会话 JSONL 并广播 SSE，重开/重启可恢复（快照与 `GET /api/rescue/deliverables`）。前端弹出交付卡片（下载/预览按钮）；`GET /api/rescue/artifact-file` 流式下载支持 `Range`、RFC 5987 中文文件名、`nosniff`，**HTML/SVG 强制 `attachment` 并带 `Content-Security-Policy: sandbox; default-src 'none'`**，绝不在面板源内联执行。预览走 `artifact-preview`（上限 4 MiB）在 `<iframe sandbox>`（无 `allow-same-origin`）内渲染：默认静态档（DOMPurify 洗白 + 零脚本断网 CSP），手动切换交互档（`allow-scripts` 仍无同源权限 + 禁网 CSP，同目录白名单相对 `.js`/`.css` 由外层预读后打包成沙箱内 Blob URL 替换引用）。
+- **撤回体验对齐 Kimi Code（并落盘持久化）**：每条真实用户消息气泡带「撤回」确认卡（列出已成功落盘的修改文件清单与动作、说明只回退对话不回滚磁盘文件、提示草稿替换）；回合仍 `running` 时自动先 `cancelSessionActivity` 停当前回合并最多等 8 秒释放，不再硬性拒绝或永久卡死；撤回经 `store.rewriteWithUsage` **持久化重写**（修以前只改内存、刷新面板后已撤回内容复活的问题）；撤回后把 `undoPrompt`/图片/附件回填输入框并返回 `undoFiles` 给用户提示，同时把「工作区可能留有未回滚修改、改前先 Read 确认」的 `<system-reminder>` 追加到历史末尾（只统计工具结果存在且非错误的已落盘写入，被拒/失败调用单列计数，前缀不计用户轮次）。支持 `/undo` 轮次选择器（含空输入双击 Esc）、`/undo N` 最近 N 轮、接口 `{userTurnOrdinal}` / `{count}`，以及 `fork` 的 `afterUserTurnOrdinal` 按指定轮次分叉（运行中拒绝分叉）。新增 `/sessions`（别名 `/resume`）与 `/title`（别名 `/rename`）命令。
+- **输入草稿持久化与乐观气泡修复**：草稿按会话存 `localStorage`（`rescue.draft.<sessionId>`，新会话 `__new__`），切会话先存旧再读新，`pagehide` 兜底；**服务端确认发送成功后才清草稿**，失败保留回填。修复乐观插入气泡与服务端确认回显叠出两个相同用户气泡、撤回后重发再出现重复气泡的问题；回合 `finally` 在 `running=false` 后补发带 `running` 字段的 `state` 事件，消除断线重连窗口里快照 `running=true` 后又错过 `turn_end` 造成的假运行中状态。
+- **会话置顶**：新增 `pinned-sessions.json` 独立持久化（不动会话 JSONL）与 `POST /api/rescue/sessions/{id}/pin`，列表项带 `pinned`，置顶排在最前；与归档互不干扰。
+- **回答操作菜单、复制与工具配对修复**：每个助手正文气泡下方有操作菜单（一键复制正文、按范围/格式复制，`clipboard.ts` 在非安全上下文或剪贴板权限拒绝时降级兜底）；`toolPairing.ts` 修正工具调用配对，修孤儿工具项一直转圈与假耗时。`/export` Markdown 导出修复把压缩摘要与模型交接段误标为「## 用户」的问题。
+- **外观设置页**：新增「外观」定制面板（偏好存 `localStorage` `rescue.appearance.v1`，一键恢复默认）：预设配色卡片网格（默认靛蓝 `#5C6BC0`、跟随面板配色、深海蓝、松林绿、琥珀暖棕、石墨暗夜、玫瑰暮光、纸质护眼（米纸 `#F4F1EA`/暖炭纸 `#24211C`）、OLED 高对比纯黑）+ 明暗模式独立（跟随面板/浅/深，容器内联变量作用）+ 对话区壁纸（只跟随面板当前壁纸，壁纸铺满对话区至输入框区域，浓度 5%~60% 可调、主题蒙版叠加，正文气泡保持清晰）+ 可选气泡磨砂（默认关）+ 思考过程独立背景色 + 工具组与操作栏统一卡片底色；外观开关改为面板统一滑块样式，工具组/开关底色与明暗搭配修复。默认仍是独立靛蓝 `RESCUE_SEED`，不被整站红/橙种子误染成警告色。
+
+### 浏览器密码管理器误填修复
+
+- 修密码管理器把面板密码自动填进「添加/编辑账户」的 API Key 密钥框、把账户名自动填进普通搜索框的问题（`c0b0cf29`）：密钥与口令输入框统一改 `autoComplete="new-password"` 并加 `data-1p-ignore` / `data-lpignore`（拦截 1Password/LastPass 等插件弹窗），覆盖账户管理、聊天设置密钥、Rescue 授权弹窗开发者/agent 密码、EAB HMAC 与删除凭证确认密码、GitHub Token 与飞书 App Secret 等输入框；搜索类输入框统一改为 `type="search" autoComplete="off" name="...-search"` 并带插件忽略属性，避开「用户名」语义；登录页保持 `autoComplete="current-password"` 不变，正常登录自动填充不受影响。
+
+### Git 工具完善与 Bash 脚本模式修复
+
+- **`Git` 工具能力补齐**：`status` 在有上游跟踪时输出 `upstream: <remote>/<branch> (ahead N, behind M)`（只读本地跟踪 ref 不联网）；新增 `commit message_file`（与 `message` 互斥、读 UTF-8 文件作提交说明、两后端统一 whitespace 清理）；`branch` 支持 `start_point` 指定起点、`force=true` 移动已有分支、`delete=true`（未合并需 `force=true`）删分支、`set_upstream=<remote>/<branch>` 设置跟踪，以及列表 `all=true`（含远端分支）和 `contains=<commit>` 过滤（`GitPolicy.isMutating` 按 `name`/`delete`/`set_upstream` 精确判修改，纯列表仍只读）；新增四个只读动作 `ls-remote`（不 fetch 列远端 refs；JGit core 无 SSH 传输时明确提示）、`reflog`（默认 HEAD、limit 默认 20 上限 100）、`rev-list`（`range` 列提交或 `range=A...B left_right=true` 给左右计数、`contains=<commit>` 配 `ref` 判祖先包含）与 `merge-base`（`ref` 与必填 `other` 求公共祖先）；均补 JGit 与系统 git 双后端测试。
+- **Bash `script` 模式误报修复**：`RunCommandTool` 的 JSON schema 不再把 `command` 标为 `required`（修部分模型网关对必填字段自动注入 `""` 后触发 `command`/`script` 互斥报错），`execute` 与 `BashPreviewTool` 统一把空白字符串当未提供，运行时强制恰好给出一个非空参数（`BashScriptAndPreviewTest` 覆盖）。
+
+### ACP 控制台 `/ws` 门禁收口与混元模型规格修正
+
+- **修 `/ws` 上 ACP 控制台绕过开发者守卫**：详情页 ACP 控制台走 `/ws` 事件流的 `acp-start`/`acp-prompt`，原先不受 `developer_guard` 限制，可在 `proxy`/`all` 档位下绕过 `/i/` 反代提权门直接拉起实例 Agent 进程。现 `WsGateway` 对 `acp-start`/`acp-prompt` 调用 `instanceChannelRefusal`：紧急停机时一律拒绝；`developer_guard.scope.coversProxy()` 时要求当前连接携带的会话 Cookie 对应会话仍存活（`auth.verify`）且会话提权键 `DeveloperElevation.key(token, ...)` 处于已提权状态（未提权回复 `developer_elevation_required`）。`acp-cancel`/`acp-stop` 与只读 topic 订阅保持开放（停机/收尾不被守卫卡死），`developer_guard=off` 时不加第二因子；`HdslServer` 装配时注入 config、elevation 与 E-Stop，`WsGatewayTest` 补回归测试。
+- **混元 hy 系列按腾讯 TokenHub 官方规格修正**：`ChatModelRules` 与 `ModelContexts` 对齐——`hy4`/`hy4-flash` 窗口 1M、最大输入 **960K**、最大输出 **64K**（65,536），支持视觉与思考，上下文阈值按 **960K 最大输入** 口径计算（防按窗口算的自动压缩阈值越过 960K 硬输入上限）；`hy3` 窗口 256K、输入口径 **192K**、最大输出 **128K**（131,072）；更早 `hunyuan` 保持 256K/16K。修 Rescue 窗口兜底误抬超过官方输入上限导致 400 的问题。
+
+### 发版前安全审查收口（合并 main 前在 web-shell 本地修复）
+
+- **P0：堵住只读 Git 动作里的命令执行与任意文件写入（git 选项注入）**：新增的 `ls-remote`、`rev-list`、`reflog` 在系统 git 后端直接把 `remote`/`range`/`ref` 拼进 `git` argv，且未拒 `-` 开头值。实测：传 `remote="--upload-pack=touch <path>"` 时 git 会在本地 shell 执行该 upload-pack 值（touch 文件真实生成），而 `ls-remote` 按只读处理——**`ask` 模式免审批、Plan 模式放行、`uidIsolationBroken` 拒写时也放行，完全绕过 Bash 硬阻断与审批**；传 `range/ref="--output=<文件>"` 时 `git log` 直接以面板身份覆写任意文件（实测文件生成）。现新增 `GitPolicy.requireNotOption`，在系统 git 与 JGit 两个后端的入口统一拒绝以 `-` 开头的用户位置参数（覆盖 `ref`/`range`/`remote`/`name`/`branch`/`other`/`contains`/`start_point`/`set_upstream`/`path`/`from`/`to`），回归测试断言攻击参数抛 `ToolException` 且标记命令未执行、目标文件未生成。同时收紧 `branch` 参数校验在各后端的提示一致性。
+- **`commit message_file` 敏感文件泄露与超大文件防护**：`PermissionGate.gitPaths` 原先只扫 `path`/`paths`/`from`/`to`，漏了 `message_file`，而 `GitTool.commitMessage` 在面板进程内直接读文件，可把 `.env`/`auth` 凭据读进提交说明交给模型。现已把 `message_file` 纳入权限门 `gitPaths` 硬阻断，并在 `GitTool.commitMessage` 增加原始参数与解析后路径双重 `secretMarker` 检查、`AgentAccess.canRead` 可读检查与 **1 MiB** 大小上限；补权限门断言与正常 `message_file` 提交回环测试。
+- **交互 HTML 预览 CSP 在 `document.open()` 后丢失与 iframe 加载方式收口**：原 `buildInteractivePreviewHtml` 只在外层文档 `<head>` 放 CSP `<meta>`，随后 bootstrap 用 `document.open();document.write(原始HTML)` 重写文档，新文档里模型 HTML 不带 CSP，断网与脚本来源限制会失效；现改为 bootstrap 先把含 CSP 的 `<meta>` `prepend` 到新文档 `<head>` 首位再序列化写入，保证新文档从头到尾在 CSP 约束下解析。预览 `<iframe>` 也从父窗口生成的 `blob:` URL 改为 `srcDoc`（避免无 `allow-same-origin` 的不透明源沙箱加载外部 blob URL 的兼容问题），`htmlSandbox.test.ts` 新增 `</script>` 逃逸转义与 CSP 注入断言。
+- **首屏预算文档同步**：本分支引入 `dompurify` 后首屏实测约 **4608 KB**，`check-first-load.mjs` 预算从 4600 KB 微调到 **4650 KB**（仍满足 es2020 语法与 CSS 黑名单闸门），`docs/compatibility.md` 同步记录当前实测与预算值。
+
 ## v0.7.22 — 2026-12-25 · Pi agegr 新工作台、OpenCode 2.6+ 内置网页直反代与容器内存自适应
 
 本版本经由 `web-shell` 以 `--no-ff` 合并进 `main` 并补充发版审查修复。对升级用户最需要注意的两点行为变化：① Pi 原生页默认前端由 pi-desktop 换成 agegr/pi-web 0.25.0（可在设置里切回经典手搓页），② OpenCode **2.0–2.5 不再支持**（已安装实例也会拒绝启动并提示迁移），2.6+ 直接用官方包内置网页，无需源码编译界面。

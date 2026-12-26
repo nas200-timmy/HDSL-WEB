@@ -101,7 +101,7 @@ key 的价值）全是部署者的责任。
 - **面板自绘的 Agent 执行面同样纳入守卫**：面板原生 Pi 工作台（`/pi/<id>` 页面、
   `/api/pi-native/*` 全部方法与 `/ws/pi-native/*` WebSocket）在守卫为 `proxy` 及以上时**全部**
   要求开发者提权——它们直接驱动能跑 shell 的编码 Agent，不能只靠面板实例 CRUD 路由挡。应急 Agent
-  的 `/rescue` 页面与整个 `/api/rescue/*` 同理。默认的 `agegr` 前端走 `/api/pi-native/<id>/agegr/*`
+  的 `/rescue` 页面与整个 `/api/rescue/*` 同理（含 Rescue `present` 产物交付的 `artifact-file` 下载与 `artifact-preview` 接口：文件必须解析在会话工作区内且过敏感文件阻断，HTML/SVG 强制 `attachment` 下载并带 `Content-Security-Policy: sandbox; default-src 'none'`，不在面板源直接执行 HTML；网页预览在 `<iframe sandbox>` 无同源权限内用 `srcDoc` + DOMPurify + 断网 CSP 渲染）。默认的 `agegr` 前端走 `/api/pi-native/<id>/agegr/*`
   流式反代（自然落在上述 Cookie、外部票据禁用与开发者守卫之下，`proxyAgegr` 每次请求还会实时检查
   E-Stop 与 `agegr` 模式）。WebSocket 握手在 Jetty 升级处理器里检查守卫与 E-Stop（升级不经过
   servlet Filter），E-Stop 期间额外拒绝 Pi Host 的 attach 与指令帧。

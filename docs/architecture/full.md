@@ -263,7 +263,7 @@ flowchart LR
 | `/api/zcode/*` | `ZcodeApiServlet` | ZCode 实验性构建与运行 |
 | `/api/brands/*` | `BrandApiServlet` | 品牌安装、实例、日志、终端、反代入口（版本锁 `versionLocked`、Pi SDK 升级、内联设置） |
 | `/api/pi-native/*` | `PiNativeApiServlet` | 原生 Pi 工作台：info、默认 `agegr` 的流式反代子路径 `/agegr/api/*`（含 SSE/上传下载）、启停/重启、默认模型、key/provider、工作区；`legacy` 经典版用 bootstrap、`command` 与 SSE `/events`，另有兼容 `/ws/pi-native/{id}` |
-| `/api/rescue/*` | `RescueApiServlet` | 应急 Agent：policy/start/stop、overview/checkpoints 与恢复、workspaces、会话 CRUD/`archive` 归档/消息/审批/问答/计划/授权、附件与 SSE `stream`、Web Shell 终端票据 |
+| `/api/rescue/*` | `RescueApiServlet` | 应急 Agent：policy/start/stop、overview/checkpoints 与恢复、workspaces、会话 CRUD/`archive` 归档/`pin` 置顶/`undo` 撤回/`fork` 分叉/消息/审批/问答/计划/授权、`present` 交付清单与 `/artifact-file` 下载、`/artifact-preview` 预览、附件与 SSE `stream`、Web Shell 终端票据 |
 | `/api/developer/*` | `DeveloperApiServlet` | 开发者提权、Agent 票据、E-Stop |
 | `/api/settings/*` | `TlsApiServlet`、registry / 日志保留 / 品牌源 | TLS、registry、品牌源、日志保留 |
 | `/api/settings/certificates/*` | `CertificatesApiServlet` | 按主域名管理证书：列表/创建/更新/删除、签发、切换 `active`、迁移状态 |

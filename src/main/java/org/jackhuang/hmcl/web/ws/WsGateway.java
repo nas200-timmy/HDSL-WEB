@@ -81,6 +81,9 @@ public final class WsGateway {
     /// arriving without it is answered with `acp-error`.
     private static volatile @Nullable AcpSessionManager acpSessions;
     private static volatile @Nullable org.jackhuang.hmcl.web.crypto.ChatCryptoService chatCrypto;
+    private static volatile @Nullable org.jackhuang.hmcl.web.config.ServerConfig serverConfig;
+    private static volatile @Nullable org.jackhuang.hmcl.web.developer.DeveloperElevation elevationRegistry;
+    private static volatile @Nullable org.jackhuang.hmcl.web.emergency.EmergencyStop emergencyStop;
 
     /// Guards every mutation of the three subscription fields; the send
     /// callbacks themselves run on publisher threads and only read.
@@ -101,6 +104,18 @@ public final class WsGateway {
     public static void install(EventBus eventBus, @Nullable AuthService auth, boolean disabledAuth,
                                @Nullable AcpSessionManager acp,
                                @Nullable org.jackhuang.hmcl.web.crypto.ChatCryptoService chatCrypto) {
+        install(eventBus, auth, disabledAuth, acp, chatCrypto, null, null, null);
+    }
+
+    public static void install(EventBus eventBus, @Nullable AuthService auth, boolean disabledAuth,
+                               @Nullable AcpSessionManager acp,
+                               @Nullable org.jackhuang.hmcl.web.crypto.ChatCryptoService chatCrypto,
+                               @Nullable org.jackhuang.hmcl.web.config.ServerConfig config,
+                               @Nullable org.jackhuang.hmcl.web.developer.DeveloperElevation elevation,
+                               @Nullable org.jackhuang.hmcl.web.emergency.EmergencyStop estop) {
+        serverConfig = config;
+        elevationRegistry = elevation;
+        emergencyStop = estop;
         bus = eventBus;
         authService = auth;
         authDisabled = disabledAuth;
@@ -159,6 +174,16 @@ public final class WsGateway {
         if (instance == null || instance.isBlank()) {
             send(session, acpError(null, "an ACP message must name an instance"));
             return;
+        }
+        // Only starting a console or sending a prompt drives work / spawns a
+        // process. Cancel/stop stay open so an already-running console can
+        // always be torn down.
+        if ("acp-start".equals(type) || "acp-prompt".equals(type)) {
+            String refusal = instanceChannelRefusal(session);
+            if (refusal != null) {
+                send(session, acpError(instance, refusal));
+                return;
+            }
         }
         AcpSessionManager manager = acpSessions;
         if (manager == null) {
@@ -258,6 +283,33 @@ public final class WsGateway {
                 sendTopic(session, topic, payload);
             }
         });
+    }
+
+    /// Guard check for ACP console messages on `/ws`.
+    ///
+    /// Only `acp-start` and `acp-prompt` are gated: they spawn a console process
+    /// or spend tokens driving an agent inside an instance — the action `proxy`
+    /// scope locks on `/i/<id>/`. Cancel/stop stay reachable (same rationale as
+    /// `/plain`'s ungated `/stop`), and `/ws` read-only topic subscriptions are
+    /// deliberately untouched: the docs promise `/ws` event flow stays open so
+    /// the UI keeps working and the guard never becomes a circuit breaker.
+    private static @Nullable String instanceChannelRefusal(Session session) {
+        org.jackhuang.hmcl.web.emergency.EmergencyStop estop = emergencyStop;
+        if (estop != null && estop.isEngaged()) {
+            return "emergency_stop: 紧急停机中，实例控制台已冻结";
+        }
+        org.jackhuang.hmcl.web.config.ServerConfig config = serverConfig;
+        org.jackhuang.hmcl.web.developer.DeveloperElevation elevation = elevationRegistry;
+        if (config == null || !config.developerGuard.scope.coversProxy() || elevation == null) {
+            return null;
+        }
+        Object tokenObj = session.getUserProperties().get("sessionToken");
+        String token = tokenObj instanceof String value && !value.isBlank() ? value : null;
+        AuthService auth = authService;
+        boolean alive = authDisabled || (token != null && auth != null && auth.verify(token).isPresent());
+        boolean elevated = elevation.isElevated(
+                org.jackhuang.hmcl.web.developer.DeveloperElevation.key(token, null), alive);
+        return elevated ? null : "developer_elevation_required: 需要开发者密码提权后才能使用实例控制台";
     }
 
     /// Removes subscriptions: `null` or an empty set drops everything; named
@@ -367,6 +419,7 @@ public final class WsGateway {
                 throw new SecurityException("unauthorized");
             }
             config.getUserProperties().put("username", session.get().username());
+            config.getUserProperties().put("sessionToken", token);
         }
 
         /// Reads the `hdsl_session` cookie out of the handshake's Cookie header.

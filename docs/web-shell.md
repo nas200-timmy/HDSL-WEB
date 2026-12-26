@@ -174,7 +174,7 @@
   | 取值 | 管什么 |
   |---|---|
   | `off` | 和没有守卫时一样，只有终端要提权 |
-  | `proxy` | `/i/<id>/*` 的 HTTP 与 WebSocket 都要提权 |
+  | `proxy` | `/i/<id>/*` 的 HTTP 与 WebSocket 都要提权；`/ws` 事件流上的 `acp-start` / `acp-prompt` 同样要求已提权（否则详情页的 ACP 控制台会绕过 `/i/` 反代门直接拉起 Agent；`acp-cancel`/`acp-stop` 与只读 topic 订阅保持开放，E-Stop 期间一律冻结） |
   | `instance` | 再加 `/api/instances/*`、`/api/brands/*`、`/api/zcode/*`、`/api/packs/*`、`/api/settings/*` 的 POST/PUT/PATCH/DELETE；GET 仍放行 |
   | `all` | 除 `/api/health`、`/api/auth/*`、`/api/developer/*`、`/api/version` 外，全部 `/api/*` 都要提权 |
 

@@ -3409,7 +3409,7 @@ function AcmeCard() {
             </div>
             <div className="form-row" style={{ flex: 1, minWidth: 220, marginBottom: 0 }}>
               <span className="form-label">EAB HMAC Key（可选）</span>
-              <input className="input" type="password" value={credHmac} onChange={(e) => setCredHmac(e.target.value)} placeholder="CA 控制台生成的 HMAC Key" autoComplete="off" disabled={busy} />
+              <input className="input" type="password" value={credHmac} onChange={(e) => setCredHmac(e.target.value)} placeholder="CA 控制台生成的 HMAC Key" autoComplete="new-password" data-1p-ignore="true" data-lpignore="true" disabled={busy} />
             </div>
           </div>
           <div className="form-hint">
@@ -3419,7 +3419,7 @@ function AcmeCard() {
           </div>
           <div className="form-row" style={{ marginBottom: 0 }}>
             <span className="form-label">面板密码（保存凭证时确认）</span>
-            <input className="input" type="password" value={credPassword} onChange={(e) => setCredPassword(e.target.value)} autoComplete="off" disabled={busy} />
+            <input className="input" type="password" value={credPassword} onChange={(e) => setCredPassword(e.target.value)} autoComplete="new-password" data-1p-ignore="true" data-lpignore="true" disabled={busy} />
           </div>
           {credError && <div className="form-error">{credError}</div>}
           <div className="dialog-actions">
@@ -3441,7 +3441,7 @@ function AcmeCard() {
           </div>
           <div className="form-row" style={{ marginBottom: 0 }}>
             <span className="form-label">面板密码（确认删除）</span>
-            <input className="input" type="password" value={deletePassword} onChange={(e) => setDeletePassword(e.target.value)} autoComplete="off" disabled={busy} />
+            <input className="input" type="password" value={deletePassword} onChange={(e) => setDeletePassword(e.target.value)} autoComplete="new-password" data-1p-ignore="true" data-lpignore="true" disabled={busy} />
           </div>
           {deleteError && <div className="form-error">{deleteError}</div>}
           <div className="dialog-actions">

@@ -149,6 +149,19 @@ function declarations(p: Palette): string {
   return lines.join("\n  ");
 }
 
+/** 生成可直接作为 React 容器内联 style 写入的 `--monet-*` 变量映射（不污染全局样式表）。 */
+export function monetCssVars(seedHex: string, isDark: boolean): Record<string, string> {
+  const p = generatePalette(seedHex, isDark);
+  const out: Record<string, string> = {};
+  for (const r of ROLES) {
+    if (p[r]) out[`--monet-${kebab(r)}`] = p[r]!;
+  }
+  for (const [name, value] of Object.entries(transparentDerivatives(p))) {
+    out[`--monet-${name}`] = value;
+  }
+  return out;
+}
+
 /// 解析后的调色板同时写进 localStorage：dsh 实例网页里的第一方皮肤与本页同源，
 /// 但读不到本页的 CSS 变量，只能读 localStorage。皮肤原样取用这份角色色值，
 /// 两边颜色由构造保证一致——之前皮肤拿种子色自己用 color-mix 近似，顶栏/按钮

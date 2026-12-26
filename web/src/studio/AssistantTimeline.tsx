@@ -4,7 +4,7 @@
 // 点开才展开每条；思考过程也是时间线上的一步；正在跑的那组自动展开并显示实时状态。
 // 老消息没有 timeline（后端 4bec3c87 之前落库的），调用方退回旧排法。
 
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState, type ReactNode } from "react";
 import { StreamingMarkdown } from "../pages/chat/Markdown";
 import { modelDisplayName } from "../pages/chat/modelDisplay";
 import { thinkingLabel } from "../pages/chat/ThinkingPicker";
@@ -150,12 +150,8 @@ function formatMs(ms: number): string {
   return seconds < 10 ? `${seconds.toFixed(1)}s` : `${Math.round(seconds)}s`;
 }
 
-function totalMs(items: ToolEntry[]): number {
-  return items.reduce((sum, item) => sum + (item.ms ?? 0), 0);
-}
-
 export const AssistantTimeline = memo(function AssistantTimeline({
-  entries, citations, sources, labelOf, live, onOpenAgent, agents,
+  entries, citations, sources, labelOf, live, onOpenAgent, agents, textActions, toolExtra,
 }: {
   entries: TimelineEntry[];
   citations: Record<string, string>;
@@ -167,6 +163,10 @@ export const AssistantTimeline = memo(function AssistantTimeline({
   onOpenAgent?: (callId: string) => void;
   /** 子 Agent 摘要（按工具调用 id 关联）：Agent 卡片显示运行状态、模型与思考挡位。 */
   agents?: Record<string, AgentCardInfo>;
+  /** 可选：每个正文气泡正下方渲染的操作区（不传则保持原样，Studio 调用不受影响）。 */
+  textActions?: (text: string) => ReactNode;
+  /** 可选：每组工具行正下方渲染的附加卡片（如 Rescue 的 present 交付卡片；不传则不渲染）。 */
+  toolExtra?: (items: { name: string; result?: Record<string, unknown>; pending?: boolean }[]) => ReactNode;
 }) {
   const blocks = groupEntries(entries);
   const running = live ? runningTool(entries) : null;
@@ -178,8 +178,11 @@ export const AssistantTimeline = memo(function AssistantTimeline({
         const isLast = index === blocks.length - 1;
         if (block.kind === "text") {
           return (
-            <div className="chat-bubble studio-timeline-text" key={`t${index}`}>
-              <StreamingMarkdown content={block.text} streaming={live && isLast} citations={citations} sources={sources} />
+            <div className="studio-timeline-text-item" key={`t${index}`}>
+              <div className="chat-bubble studio-timeline-text">
+                <StreamingMarkdown content={block.text} streaming={live && isLast} citations={citations} sources={sources} />
+              </div>
+              {textActions ? <div className="studio-timeline-text-actions">{textActions(block.text)}</div> : null}
             </div>
           );
         }
@@ -203,14 +206,17 @@ export const AssistantTimeline = memo(function AssistantTimeline({
           );
         }
         return (
-          <ToolGroup
-            key={`g${index}`}
-            items={block.items}
-            labelOf={labelOf}
-            live={live && isLast}
-            autoOpen={live && isLast && block.items.some((item) => item.pending)}
-            onOpenAgent={onOpenAgent}
-          />
+          <div key={`g${index}`}>
+            <ToolGroup
+              items={block.items}
+              labelOf={labelOf}
+              live={live && isLast}
+              turnLive={live}
+              autoOpen={live && isLast && block.items.some((item) => item.pending)}
+              onOpenAgent={onOpenAgent}
+            />
+            {toolExtra ? toolExtra(block.items) : null}
+          </div>
         );
       })}
       {running && (
@@ -283,27 +289,47 @@ function ThinkingBlock({ text, live }: { text: string; live: boolean }) {
 }
 
 function ToolGroup({
-  items, labelOf, live, autoOpen, onOpenAgent,
+  items, labelOf, live, turnLive, autoOpen, onOpenAgent,
 }: {
   items: ToolEntry[];
   labelOf: (name: string) => string;
   /** 这组是当前正在跑的最后一步：下一步开始就折起。 */
   live: boolean;
+  /** 整轮助手回答还在生成中：为 false 时残留的 pending 不再画转圈。 */
+  turnLive: boolean;
   /** 这轮还在跑且组里有 pending：自动展开。手动点过就以手动为准。 */
   autoOpen: boolean;
   onOpenAgent?: (callId: string) => void;
 }) {
   const [open, toggle] = useLiveOpen(autoOpen, live);
-  const ms = totalMs(items);
+  // 只有整轮仍在进行且项仍 pending 才算活跃运行；历史里残留的 pending 是中断孤儿。
+  const activePending = turnLive ? items.filter((item) => item.pending).length : 0;
+  const pendingCount = items.filter((item) => item.pending).length;
+  const settledMs = items.reduce((sum, item) => sum + (!item.pending ? (item.ms ?? 0) : 0), 0);
   const failed = items.filter((item) => !item.pending && isFailure(item)).length;
+  const interrupted = items.filter((item) => !item.pending && item.result?.interrupted).length;
   return (
     <div className={`studio-toolgroup${open ? " is-open" : ""}`}>
       <button type="button" className="studio-toolgroup-head" onClick={toggle}>
         <span className="studio-toolgroup-chevron" aria-hidden="true">{open ? "▾" : "▸"}</span>
         <span className="studio-toolgroup-title">{groupTitle(items, labelOf)}</span>
-        {ms > 0 && <span className="studio-toolgroup-ms">· {formatMs(ms)}</span>}
+        {activePending > 0 ? (
+          <span className="studio-toolgroup-ms studio-toolgroup-running">
+            · <span className="studio-timeline-spinner" aria-hidden="true" /> 进行中 {items.length - activePending}/{items.length}
+          </span>
+        ) : settledMs > 0 ? (
+          <span className="studio-toolgroup-ms" title="各项工具累计执行耗时（并行项不累加实际等待时间）">
+            · 累计 {formatMs(settledMs)}
+          </span>
+        ) : null}
+        {pendingCount > 0 && activePending === 0 && (
+          <span className="studio-toolgroup-ms">· {pendingCount} 项未收到结果</span>
+        )}
+        {interrupted > 0 && activePending === 0 && (
+          <span className="studio-toolgroup-ms">· {interrupted} 项中断</span>
+        )}
         {failed > 0 && (
-          <span className="studio-toolgroup-failed">· {failed} 条未成功</span>
+          <span className="studio-toolgroup-failed">· {failed} 项失败</span>
         )}
       </button>
       {open && (
@@ -314,6 +340,7 @@ function ToolGroup({
               item={item}
               labelOf={labelOf}
               live={live && index === items.length - 1}
+              turnLive={turnLive}
               onOpenAgent={onOpenAgent}
             />
           ))}
@@ -445,12 +472,14 @@ function fileLabel(item: ToolEntry, labelOf: (name: string) => string): string {
 }
 
 function ToolRow({
-  item, labelOf, live = false, onOpenAgent,
+  item, labelOf, live = false, turnLive = true, onOpenAgent,
 }: {
   item: ToolEntry;
   labelOf: (name: string) => string;
   /** 这行是当前回合最后一个工具：刚改完文件时自动展开 diff，下一步开始就折回。 */
   live?: boolean;
+  /** 整轮是否仍在运行：非 live 时 item.pending 是孤儿，不再转圈。 */
+  turnLive?: boolean;
   onOpenAgent?: (callId: string) => void;
 }) {
   // 只见到工具名、参数还没到：说「准备调用」，别拿通用标签充数（shell 会显示成
@@ -460,39 +489,44 @@ function ToolRow({
   const bashGit = bashGitSummary(item, result);
   const output = typeof result.output === "string" ? result.output : "";
   const diff = typeof result.diff === "string" ? result.diff : "";
-  // 改完文件（有 diff）且是当前这一步：自动展开给人看改了哪儿；下一步一来（或本轮结束）
-  // 自动折起。手动点过就以手动为准。没有 diff 的行（读文件、命令等）保持手动展开。
-  const [open, toggle] = useLiveOpen(diff !== "", live);
+  const running = item.pending && turnLive;
+  const orphaned = item.pending && !turnLive;
+  const interrupted = !!result.interrupted;
+  const failed = isFailure(item);
+  // 失败行默认展开给人看原因（可手动折叠）；diff 仅在当前步骤自动展开。
+  const [open, toggle] = useLiveOpen(failed || diff !== "", live && !failed);
   const plainOutput = Object.keys(result).every((key) => key === "output" || key === "truncated");
-  // 改动的增删行数：标题行里直接给 `+N -M`，一眼能看出改了哪里、改了多少。
   const stats = diff ? diffStats(diff) : null;
-  // Write 新建文件时不带 diff（整篇都是新增，回显等于重复内容），用「已创建」区分。
   const created = item.name === "Write" && !diff && output.startsWith("created ");
-  const summary = item.prepared
+  const summary = (item.prepared && turnLive)
     ? `准备调用 ${labelOf(item.name)}`
     : bashGit
       ? `Git · ${bashGit}`
       : shell
-        ? shellCommandSummary(item.pending || typeof result.command !== "string"
+        ? shellCommandSummary(running || typeof result.command !== "string"
             ? { command: item.args?.command } : result)
         : fileLabel(item, labelOf);
-  const state = item.prepared
-    ? "准备中…"
-    : item.pending
-      ? "运行中…"
-      : bashGit
-        ? (isFailure(item) ? "Git · 失败" : "Git · 完成")
-        : shell
-          ? shellStepState(result)
-          : isFailure(item) ? "失败" : created ? "已创建" : "完成";
+  const state = (item.prepared && turnLive) || running
+    ? (item.prepared ? "准备中…" : "运行中…")
+    : orphaned
+      ? "未收到结果"
+      : interrupted
+        ? "已中断"
+        : bashGit
+          ? (failed ? "Git · 失败" : "Git · 完成")
+          : shell && !failed
+            ? shellStepState(result)
+            : failed ? "失败" : created ? "已创建" : "完成";
   const agentCallId = item.name === "Agent" && item.callId && onOpenAgent ? item.callId : null;
   const head = (
     <button type="button" className="studio-toolrow-head" onClick={toggle}>
       <span className="studio-toolgroup-chevron" aria-hidden="true">{open ? "▾" : "▸"}</span>
       <span className="studio-toolrow-icon" aria-hidden="true">
-        {item.pending
+        {running
           ? <span className="studio-timeline-spinner" />
-          : isFailure(item) ? <ErrorIcon size={14} /> : bashGit ? <BranchGitIcon size={14} /> : toolIcon(item.name)}
+          : orphaned
+            ? <span style={{ opacity: 0.6 }}>○</span>
+            : failed ? <ErrorIcon size={14} /> : bashGit ? <BranchGitIcon size={14} /> : toolIcon(item.name)}
       </span>
       <span className="studio-toolrow-name">{summary}</span>
       {stats && (stats.added > 0 || stats.removed > 0) && (
@@ -508,7 +542,7 @@ function ToolRow({
     </button>
   );
   return (
-    <div className={`studio-toolrow${item.pending ? " is-running" : ""}`}>
+    <div className={`studio-toolrow${running ? " is-running" : ""}${failed ? " is-failed" : ""}${(orphaned || interrupted) ? " is-interrupted" : ""}`}>
       {agentCallId ? (
         <div className="studio-toolrow-head-row">
           {head}
@@ -524,34 +558,65 @@ function ToolRow({
       ) : head}
       {open && (
         <div className="studio-toolrow-body">
-          {item.prepared ? (
+          {failed && failureSummaryText(result) && (
+            <div className="studio-toolrow-error-hint">{failureSummaryText(result)}</div>
+          )}
+          {(item.prepared && turnLive) ? (
             <div className="studio-muted studio-toolrow-waiting">等模型把参数写完…</div>
-          ) : item.pending ? (
+          ) : running ? (
             Object.keys(item.args ?? {}).length > 0 ? (
               <pre className="studio-step-result">{JSON.stringify(item.args, null, 2)}</pre>
             ) : (
               <div className="studio-muted studio-toolrow-waiting">没有参数。</div>
             )
+          ) : orphaned ? (
+            <div className="studio-muted studio-toolrow-waiting">
+              该工具调用在执行过程中未收到结果（回合已结束或连接中断）。
+              {Object.keys(item.args ?? {}).length > 0 && (
+                <pre className="studio-step-result">{JSON.stringify(item.args, null, 2)}</pre>
+              )}
+            </div>
           ) : bashGit ? (
             <div>
               <div className="studio-muted" style={{ fontSize: 11, marginBottom: 4 }}>$ {bashGit}</div>
               {output.trim() !== ""
-                ? <pre className="studio-step-result">{output}</pre>
+                ? <pre className="studio-step-result">{formatToolOutputForDisplay(output)}</pre>
                 : <div className="studio-muted">git 命令执行完成（无输出）。</div>}
             </div>
           ) : shell ? (
-            <ShellStep result={result} />
+            <ShellStep result={{ ...result, output: formatToolOutputForDisplay(output) }} />
           ) : diff ? (
             <DiffView diff={diff} />
           ) : plainOutput && output !== "" ? (
-            <pre className="studio-step-result">{output}</pre>
+            <pre className="studio-step-result">{formatToolOutputForDisplay(output)}</pre>
           ) : (
-            <pre className="studio-step-result">{JSON.stringify(result, null, 2)}</pre>
+            <pre className="studio-step-result">{formatToolOutputForDisplay(JSON.stringify(result, null, 2))}</pre>
           )}
         </div>
       )}
     </div>
   );
+}
+
+/// 工具结果里的截断尾巴（如 "… (74 more lines: continue with offset=11)"）是给模型看的续读指令，
+/// 展示给人时换成易懂的提示；模型收到的原始 tool result 完全不变。
+function formatToolOutputForDisplay(text: string): string {
+  return text.replace(
+    /…\s*\((\d+)\s+more\s+lines:\s*continue\s+with\s+offset=\d+\)/g,
+    "…（后续已折叠 $1 行，可在右侧文件预览或下一轮查看）",
+  ).replace(/\((\d+)\s+more\s+lines:\s*continue\s+with\s+offset=\d+\)/g, "（后续已折叠 $1 行）");
+}
+
+function failureSummaryText(result: Record<string, unknown>): string {
+  const error = typeof result.error === "string" ? result.error.trim() : "";
+  const message = typeof result.message === "string" ? result.message.trim() : "";
+  if (error && message) {
+    const full = `${error}: ${message}`;
+    return full.length > 200 ? `${full.slice(0, 200)}…` : full;
+  }
+  if (error) return error.length > 200 ? `${error.slice(0, 200)}…` : error;
+  if (message) return message.length > 200 ? `${message.slice(0, 200)}…` : message;
+  return "";
 }
 
 /// 从落库的 tool_calls_json 里读回时间线；老消息没有这个字段就返回 null。

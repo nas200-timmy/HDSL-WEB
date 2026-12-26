@@ -25,6 +25,7 @@ export interface RescueSessionItem {
   createdAt: number;
   running: boolean;
   archived?: boolean;
+  pinned?: boolean;
 }
 
 export interface RescueHistoryMessage {
@@ -119,6 +120,17 @@ export interface RescueTask {
   detached?: boolean;
 }
 
+export interface PresentedArtifact {
+  path: string;
+  name?: string;
+  size?: number;
+  mime?: string;
+  description?: string;
+  isHtml?: boolean;
+  downloadUrl?: string;
+  rawUrl?: string;
+}
+
 export interface RescueSession {
   id: string;
   title: string;
@@ -162,6 +174,8 @@ export interface RescueSession {
   tasks?: RescueTask[];
   /** 子代理记录（含转录：思考/正文/工具调用与结果）。 */
   subagents?: RescueSubagent[];
+  /** 模型通过 present 交付的文件汇总。 */
+  deliverables?: PresentedArtifact[];
   pendingQuestion?: RescueEvent;
   pendingPlan?: RescueEvent;
 }
@@ -218,6 +232,7 @@ export interface RescueQuestionItem {
 
 export interface RescueEvent {
   type: string;
+  running?: boolean;
   text?: string;
   name?: string;
   id?: string;
@@ -371,6 +386,9 @@ export const rescueApi = {
   archiveSession: (id: string, archived: boolean) =>
     request<{ ok: boolean; archived: boolean }>(`/api/rescue/sessions/${encodeURIComponent(id)}/archive`,
       jsonInit("POST", { archived })),
+  pinSession: (id: string, pinned: boolean) =>
+    request<{ ok: boolean; pinned: boolean }>(`/api/rescue/sessions/${encodeURIComponent(id)}/pin`,
+      jsonInit("POST", { pinned })),
   deleteSession: (id: string) =>
     request<{ deleted: boolean }>(`/api/rescue/sessions/${encodeURIComponent(id)}`, { method: "DELETE" }),
   sendMessage: (id: string, text: string, opts?: { images?: string[]; attachments?: string[]; delivery?: string }) =>
@@ -419,6 +437,14 @@ export const rescueApi = {
     request<{ path: string; size: number; content: string }>(
       `/api/rescue/file?path=${encodeURIComponent(path)}${sessionId ? `&sessionId=${encodeURIComponent(sessionId)}` : ""}`,
     ),
+  artifactPreviewText: (path: string, sessionId?: string) =>
+    request<{ path: string; name: string; size: number; mime: string; content: string }>(
+      `/api/rescue/artifact-preview?path=${encodeURIComponent(path)}${sessionId ? `&sessionId=${encodeURIComponent(sessionId)}` : ""}`,
+    ),
+  deliverables: (sessionId?: string) =>
+    request<{ files: PresentedArtifact[] }>(
+      `/api/rescue/deliverables${sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : ""}`,
+    ),
   addWorkspace: (path: string) =>
     request<{ workspaces: string[] }>("/api/rescue/workspaces", jsonInit("POST", { path })),
   setWorkspace: (id: string, workspace: string) =>
@@ -446,10 +472,20 @@ export const rescueApi = {
     request<{ ok: boolean }>(`/api/rescue/sessions/${encodeURIComponent(id)}/plan`, jsonInit("POST", { decision })),
   renameSession: (id: string, title: string) =>
     request<RescueSession>(`/api/rescue/sessions/${encodeURIComponent(id)}/rename`, jsonInit("POST", { title })),
-  forkSession: (id: string) =>
-    request<RescueSession>(`/api/rescue/sessions/${encodeURIComponent(id)}/fork`, jsonInit("POST", {})),
-  undo: (id: string) =>
-    request<RescueSession>(`/api/rescue/sessions/${encodeURIComponent(id)}/undo`, jsonInit("POST", {})),
+  forkSession: (id: string, afterUserTurnOrdinal?: number) =>
+    request<RescueSession>(`/api/rescue/sessions/${encodeURIComponent(id)}/fork`,
+      jsonInit("POST", afterUserTurnOrdinal != null ? { afterUserTurnOrdinal } : {})),
+  undo: (id: string, opts?: number | { userTurnOrdinal?: number; count?: number }) => {
+    const body = typeof opts === "number"
+      ? { userTurnOrdinal: opts }
+      : (opts ?? {});
+    return request<RescueSession & {
+      undoPrompt?: string;
+      undoImages?: string[];
+      undoAttachments?: import("../types").ChatAttachment[];
+      undoFiles?: { path: string; action: string; times: number }[];
+    }>(`/api/rescue/sessions/${encodeURIComponent(id)}/undo`, jsonInit("POST", body));
+  },
   compact: (id: string, instruction?: string) =>
     request<RescueSession>(`/api/rescue/sessions/${encodeURIComponent(id)}/compact`, jsonInit("POST", { instruction })),
   exportMd: (id: string) =>

@@ -467,6 +467,40 @@ class WsGatewayTest {
         }
     }
 
+    @Test
+    void acpStartIsGatedWhenGuardCoversProxyWhileStopStaysOpen() throws Exception {
+        org.jackhuang.hmcl.web.developer.DeveloperAuth.open(dataDir).set(
+                "developer-password",
+                UserStore.open(dataDir, Map.of(UserStore.ENV_ADMIN_PASSWORD, PASSWORD),
+                        org.jackhuang.hmcl.util.logging.Logger.LOG));
+        try (TestSupport.RunningServer running = TestSupport.start(dataDir,
+                Map.of(UserStore.ENV_ADMIN_PASSWORD, PASSWORD),
+                config -> {
+                    config.bindHost = "127.0.0.1";
+                    config.developerGuard.scope = org.jackhuang.hmcl.web.config.DeveloperGuardScope.PROXY;
+                })) {
+            String cookie = login(running.baseUrl());
+            TestSession session = connect(running.port(), cookie);
+
+            session.session().sendText(
+                    "{\"type\":\"acp-start\",\"instance\":\"ws-gateway-no-such-instance\"}", Callback.NOOP);
+
+            JsonObject refusal = await(session, "acp-error");
+            assertNotNull(refusal);
+            assertTrue(refusal.get("error").getAsString().contains("developer_elevation_required"),
+                    refusal.toString());
+
+            // Cancel/stop stay reachable without elevation (same contract as /plain's /stop):
+            // it passes the guard gate (whatever the bridge itself answers, never the guard refusal).
+            session.session().sendText(
+                    "{\"type\":\"acp-stop\",\"instance\":\"ws-gateway-no-such-instance\"}", Callback.NOOP);
+            JsonObject stopReply = session.events().poll(500, TimeUnit.MILLISECONDS);
+            assertTrue(stopReply == null || !stopReply.has("error")
+                            || !stopReply.get("error").getAsString().contains("developer_elevation_required"),
+                    stopReply == null ? "ok" : stopReply.toString());
+        }
+    }
+
     private String createInstance(String base, String cookie, String name) throws Exception {
         HttpResponse<String> response = api(base, cookie, "POST", "/api/instances",
                 "{\"name\":\"" + name + "\",\"version\":\"0.1.7-rc.1\",\"autoInstall\":false}");

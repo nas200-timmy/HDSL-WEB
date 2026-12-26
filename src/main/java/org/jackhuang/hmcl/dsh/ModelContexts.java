@@ -390,8 +390,10 @@ public final class ModelContexts {
             new Rule("minimax", 204800),
 
             // Tencent Hunyuan, StepFun, Xiaomi MiMo
-            new Rule("hy4", 1048576),
-            new Rule("hy3", 256000),
+            // TokenHub 官方最大输入：hy4 / hy4-flash 960K，hy3 192K，老 hunyuan 256K；
+            // 与 ChatModelRules 的 ctx 口径一致，避免 Rescue 的窗口兜底抬过输入上限。
+            new Rule("hy4", 960000),
+            new Rule("hy3", 192000),
             new Rule("hunyuan", 256000),
             new Rule("step-5", 1000000),
             new Rule("step-3.5", 256000),

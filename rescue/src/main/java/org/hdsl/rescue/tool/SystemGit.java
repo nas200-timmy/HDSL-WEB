@@ -184,6 +184,10 @@ final class SystemGit {
             case "rev-parse" -> revParse(found, args, ctx, repo);
             case "tag" -> tags(found, ctx, repo);
             case "remote" -> remotes(found, ctx, repo);
+            case "ls-remote" -> lsRemote(found, args, ctx, repo);
+            case "reflog" -> reflog(found, args, ctx, repo);
+            case "rev-list" -> revList(found, args, ctx, repo);
+            case "merge-base" -> mergeBase(found, args, ctx, repo);
             case "branch" -> branch(found, args, ctx, repo);
             case "add" -> add(found, args, ctx, repo);
             case "commit" -> commit(found, args, ctx, repo);
@@ -299,6 +303,10 @@ final class SystemGit {
         StringBuilder out = new StringBuilder();
         out.append("repo: ").append(root).append('\n');
         out.append("branch: ").append(branch == null ? GitTool.branchLabel(repo) : branch).append('\n');
+        String tracking = trackingLine(found, ctx, cwd, root);
+        if (tracking != null) {
+            out.append(tracking).append('\n');
+        }
         out.append("HEAD: ").append(headSummary(found, ctx, cwd, root)).append('\n');
         String state = GitTool.inProgressState(repo);
         if (state != null) {
@@ -429,7 +437,7 @@ final class SystemGit {
     /// the content of a file at a revision when `ref` is a `REV:path` spec.
     private static String show(Found found, JsonObject args, ToolContext ctx, Repository repo)
             throws ToolException, IOException {
-        String ref = GitPolicy.textArg(args, "ref");
+        String ref = safeTextArg(args, "ref");
         if (ref == null) {
             ref = "HEAD";
         }
@@ -513,7 +521,7 @@ final class SystemGit {
     /// Resolves a revision to its full object id (annotated tags are peeled).
     private static String revParse(Found found, JsonObject args, ToolContext ctx, Repository repo)
             throws ToolException, IOException {
-        String ref = GitPolicy.textArg(args, "ref");
+        String ref = safeTextArg(args, "ref");
         if (ref == null) {
             ref = "HEAD";
         }
@@ -591,33 +599,327 @@ final class SystemGit {
 
     private static String branch(Found found, JsonObject args, ToolContext ctx, Repository repo)
             throws ToolException, IOException {
-        String name = GitPolicy.textArg(args, "name");
+        String name = safeTextArg(args, "name");
+        boolean force = ToolSupport.boolOr(args, "force", false);
+        boolean delete = ToolSupport.boolOr(args, "delete", false);
+        boolean all = ToolSupport.boolOr(args, "all", false);
+        String contains = safeTextArg(args, "contains");
+        String startPoint = safeTextArg(args, "start_point");
+        String setUpstream = safeTextArg(args, "set_upstream");
         Path cwd = workDir(repo);
         Path root = repoRoot(repo);
-        if (name == null) {
-            Result refs = runOk(found, ctx, cwd, root,
-                    List.of("for-each-ref", "--format=%(refname:short)", "refs/heads"), "branch");
-            List<String> names = new ArrayList<>();
-            for (String line : refs.output().split("\n")) {
-                String trimmed = line.strip();
-                if (!trimmed.isEmpty()) {
-                    names.add(trimmed);
+
+        if (delete) {
+            if (name == null) {
+                throw new ToolException("name is required with delete=true: the branch to delete");
+            }
+            Result result = run(found, ctx, cwd, root, List.of("branch", force ? "-D" : "-d", name), 30);
+            if (result.exit() != 0) {
+                String out = result.output();
+                if (out.contains("not fully merged")) {
+                    throw new ToolException("branch " + name
+                            + " is not fully merged; pass force=true to delete it anyway");
                 }
+                String lower = out.toLowerCase(Locale.ROOT);
+                if (lower.contains("checked out") || lower.contains("cannot delete branch")
+                        || lower.contains("used by worktree")) {
+                    throw new ToolException("cannot delete the current branch: " + name);
+                }
+                throw new ToolException("could not delete branch " + name + ": " + firstLines(out));
             }
-            String current = currentBranch(found, ctx, cwd, root);
-            if (names.isEmpty()) {
-                return "no branches yet (no commits); current: " + GitTool.branchLabel(repo);
-            }
-            List<String> labeled = new ArrayList<>();
-            for (String n : names) {
-                labeled.add(n.equals(current) ? "* " + n : "  " + n);
-            }
-            return "branches:\n" + String.join("\n", sorted(labeled));
+            return "deleted branch " + name;
         }
-        runOk(found, ctx, cwd, root, List.of("branch", name), "branch");
-        String at = runOk(found, ctx, cwd, root,
-                List.of("rev-parse", "--short=8", "refs/heads/" + name), "branch").output().strip();
-        return "created branch " + name + " at " + at;
+        if (setUpstream != null) {
+            String branchName = name == null ? currentBranch(found, ctx, cwd, root) : name;
+            if (branchName == null || branchName.isBlank()) {
+                throw new ToolException("set_upstream needs name=: HEAD is detached");
+            }
+            int slash = setUpstream.indexOf('/');
+            if (slash <= 0 || slash == setUpstream.length() - 1) {
+                throw new ToolException("set_upstream must be <remote>/<branch>, e.g. github/main; got: "
+                        + setUpstream);
+            }
+            Result exists = run(found, ctx, cwd, root,
+                    List.of("show-ref", "--verify", "--quiet", "refs/heads/" + branchName), 15);
+            if (exists.exit() != 0) {
+                throw new ToolException("branch does not exist: " + branchName);
+            }
+            Result remoteRef = run(found, ctx, cwd, root,
+                    List.of("show-ref", "--verify", "--quiet", "refs/remotes/" + setUpstream), 15);
+            if (remoteRef.exit() != 0) {
+                throw new ToolException("remote-tracking branch not found: " + setUpstream
+                        + " (fetch the remote first, then set_upstream)");
+            }
+            Result result = run(found, ctx, cwd, root,
+                    List.of("branch", "--set-upstream-to=" + setUpstream, branchName), 30);
+            if (result.exit() != 0) {
+                throw new ToolException("could not set upstream for " + branchName + ": "
+                        + firstLines(result.output()));
+            }
+            return "branch " + branchName + " now tracks " + setUpstream;
+        }
+        if (name != null) {
+            Result exists = run(found, ctx, cwd, root,
+                    List.of("show-ref", "--verify", "--quiet", "refs/heads/" + name), 15);
+            boolean existed = exists.exit() == 0;
+            if (existed && !force) {
+                throw new ToolException("branch " + name + " already exists (pass force=true to move it)");
+            }
+            List<String> argv = new ArrayList<>(List.of("branch"));
+            if (force) {
+                argv.add("-f");
+            }
+            argv.add(name);
+            if (startPoint != null) {
+                Result resolved = run(found, ctx, cwd, root,
+                        List.of("rev-parse", "--verify", "--quiet", startPoint + "^{commit}"), 15);
+                if (resolved.exit() != 0) {
+                    throw new ToolException("cannot resolve start_point " + startPoint + unresolvedHint(repo));
+                }
+                argv.add(startPoint);
+            }
+            Result result = run(found, ctx, cwd, root, argv, 30);
+            if (result.exit() != 0) {
+                String out = result.output();
+                if (out.contains("not a valid branch name")) {
+                    throw new ToolException("not a valid branch name: " + name);
+                }
+                throw new ToolException("could not create branch " + name + ": " + firstLines(out));
+            }
+            String at = runOk(found, ctx, cwd, root,
+                    List.of("rev-parse", "--short=8", "refs/heads/" + name), "branch").output().strip();
+            return (existed ? "moved branch " : "created branch ") + name
+                    + (existed ? " to " : " at ") + at;
+        }
+        List<String> argv = new ArrayList<>(List.of("for-each-ref", "--format=%(refname:short)"));
+        if (contains != null) {
+            Result resolved = run(found, ctx, cwd, root,
+                    List.of("rev-parse", "--verify", "--quiet", contains + "^{commit}"), 15);
+            if (resolved.exit() != 0) {
+                throw new ToolException("cannot resolve " + contains + unresolvedHint(repo));
+            }
+            argv.add("--contains=" + contains);
+        }
+        argv.add("refs/heads");
+        if (all) {
+            argv.add("refs/remotes");
+        }
+        Result refs = runOk(found, ctx, cwd, root, argv, "branch");
+        List<String> names = new ArrayList<>();
+        for (String line : refs.output().split("\n")) {
+            String trimmed = line.strip();
+            if (!trimmed.isEmpty()) {
+                names.add(trimmed);
+            }
+        }
+        String current = currentBranch(found, ctx, cwd, root);
+        if (names.isEmpty()) {
+            if (contains != null) {
+                return "no branches contain " + contains;
+            }
+            return "no branches yet (no commits); current: " + GitTool.branchLabel(repo);
+        }
+        List<String> labeled = new ArrayList<>();
+        for (String n : names) {
+            labeled.add(n.equals(current) ? "* " + n : "  " + n);
+        }
+        return "branches:\n" + String.join("\n", sorted(labeled));
+    }
+
+    /// Refs advertised by a remote, without fetching into the local repository.
+    private static String lsRemote(Found found, JsonObject args, ToolContext ctx, Repository repo)
+            throws ToolException, IOException {
+        String remote = safeTextArg(args, "remote");
+        if (remote == null) {
+            remote = "origin";
+        }
+        Path cwd = workDir(repo);
+        Path root = repoRoot(repo);
+        Result result = run(found, ctx, cwd, root, List.of("ls-remote", remote), 60);
+        if (result.exit() != 0) {
+            throw new ToolException("git ls-remote " + remote + " failed: " + firstLines(result.output())
+                    + "\n(a local path remote or an anonymous https remote works; the tool never prompts "
+                    + "for credentials, and SSH runs with BatchMode=yes)");
+        }
+        List<String> lines = new ArrayList<>();
+        for (String line : result.output().split("\n")) {
+            String trimmed = line.strip();
+            if (trimmed.isEmpty()) {
+                continue;
+            }
+            String[] parts = trimmed.split("\\s+", 2);
+            if (parts.length < 2) {
+                continue;
+            }
+            if (!parts[0].matches("[0-9a-f]{40,64}")) {
+                continue;
+            }
+            if (parts[1].endsWith("^{}")) {
+                // JGit reports the peeled id on the Ref itself; drop the extra
+                // line so both backends print the same advertisement.
+                continue;
+            }
+            lines.add("  " + parts[0] + " " + parts[1]);
+        }
+        return GitTool.lsRemoteBody(remote, lines);
+    }
+
+    /// Local reflog entries for a ref, newest first.
+    private static String reflog(Found found, JsonObject args, ToolContext ctx, Repository repo)
+            throws ToolException, IOException {
+        String ref = safeTextArg(args, "ref");
+        if (ref == null) {
+            ref = "HEAD";
+        }
+        int limit = Math.max(1, Math.min(100, ToolSupport.intOr(args, "limit", 20)));
+        Path cwd = workDir(repo);
+        Path root = repoRoot(repo);
+        Result result = run(found, ctx, cwd, root,
+                List.of("reflog", "show", "--abbrev=8", "--format=%h%x09%gs", "-n", String.valueOf(limit), ref), 30);
+        if (result.exit() != 0) {
+            String out = result.output();
+            if (out.contains("does not have any commits") || out.contains("unknown revision")
+                    || out.contains("ambiguous argument") || out.contains("does not exist")
+                    || out.contains("not a valid ref")) {
+                return "no reflog for " + ref;
+            }
+            throw new ToolException("git reflog failed: " + firstLines(out));
+        }
+        List<String> lines = new ArrayList<>();
+        int index = 0;
+        for (String line : result.output().split("\n")) {
+            String trimmed = line.strip();
+            if (trimmed.isEmpty()) {
+                continue;
+            }
+            String[] parts = trimmed.split("\\t", 2);
+            if (parts.length < 2) {
+                continue;
+            }
+            lines.add("  " + ref + "@{" + index + "} " + parts[0].trim() + " " + parts[1].trim());
+            index++;
+        }
+        if (lines.isEmpty()) {
+            return "no reflog for " + ref;
+        }
+        return ToolSupport.bound("reflog " + ref + ":\n" + String.join("\n", lines), 8000);
+    }
+
+    /// Commits, left/right counts over A...B, or an ancestor test.
+    private static String revList(Found found, JsonObject args, ToolContext ctx, Repository repo)
+            throws ToolException, IOException {
+        Path cwd = workDir(repo);
+        Path root = repoRoot(repo);
+        String contains = safeTextArg(args, "contains");
+        if (contains != null) {
+            String tipRef = safeTextArg(args, "ref");
+            if (tipRef == null) {
+                tipRef = "HEAD";
+            }
+            Result result = run(found, ctx, cwd, root,
+                    List.of("merge-base", "--is-ancestor", contains, tipRef), 30);
+            if (result.exit() == 0) {
+                return GitTool.containsAnswer(tipRef, contains, true);
+            }
+            if (result.exit() == 1 && result.output().isBlank()) {
+                return GitTool.containsAnswer(tipRef, contains, false);
+            }
+            String out = result.output();
+            if (out.contains("Not a valid") || out.contains("unknown revision")
+                    || out.contains("not something we can merge") || out.contains("ambiguous argument")) {
+                throw new ToolException("cannot resolve " + contains + " or " + tipRef + unresolvedHint(repo));
+            }
+            throw new ToolException("git rev-list contains check failed: " + firstLines(out));
+        }
+        String range = safeTextArg(args, "range");
+        if (range == null) {
+            throw new ToolException("range is required (or contains=<commit> with ref=<tip>)");
+        }
+        if (ToolSupport.boolOr(args, "left_right", false)) {
+            int idx = range.indexOf("...");
+            if (idx <= 0 || idx + 3 >= range.length()) {
+                throw new ToolException("left_right=true needs range=A...B");
+            }
+            Result result = run(found, ctx, cwd, root,
+                    List.of("rev-list", "--left-right", "--count", range), 30);
+            if (result.exit() != 0) {
+                throw new ToolException("git rev-list failed: " + firstLines(result.output()));
+            }
+            String[] parts = result.output().strip().split("\\s+");
+            if (parts.length < 2) {
+                throw new ToolException("git rev-list returned unexpected output: "
+                        + firstLines(result.output()));
+            }
+            long left;
+            long right;
+            try {
+                left = Long.parseLong(parts[0]);
+                right = Long.parseLong(parts[1]);
+            } catch (NumberFormatException e) {
+                throw new ToolException("git rev-list returned unexpected output: "
+                        + firstLines(result.output()));
+            }
+            return GitTool.leftRightBody(range, left, right);
+        }
+        if (range.contains("...")) {
+            throw new ToolException("range A...B needs left_right=true (or use A..B to list commits)");
+        }
+        int limit = Math.max(1, Math.min(100, ToolSupport.intOr(args, "limit", 20)));
+        Result result = run(found, ctx, cwd, root,
+                List.of("log", "--abbrev=8", "--date=format:%Y-%m-%d %H:%M",
+                        "--format=format:%h %ad %an %s", "-n", String.valueOf(limit), range), 30);
+        if (result.exit() != 0) {
+            String out = result.output();
+            if (out.contains("unknown revision") || out.contains("ambiguous argument")
+                    || out.contains("does not have any commits")) {
+                throw new ToolException("cannot resolve the range " + range + unresolvedHint(repo));
+            }
+            throw new ToolException("git rev-list failed: " + firstLines(out));
+        }
+        List<String> lines = new ArrayList<>();
+        for (String line : result.output().split("\n")) {
+            String trimmed = line.strip();
+            if (!trimmed.isEmpty()) {
+                lines.add(trimmed);
+            }
+        }
+        if (lines.isEmpty()) {
+            return "no commits in " + range;
+        }
+        return ToolSupport.bound("rev-list " + range + ":\n" + String.join("\n", lines), 8000);
+    }
+
+    /// Common ancestor commit(s) of two revisions.
+    private static String mergeBase(Found found, JsonObject args, ToolContext ctx, Repository repo)
+            throws ToolException, IOException {
+        String ref = safeTextArg(args, "ref");
+        if (ref == null) {
+            ref = "HEAD";
+        }
+        String other = nonOption(ToolSupport.requireStr(args, "other",
+                new ToolException("other is required: the second revision for merge-base")), "other");
+        Path cwd = workDir(repo);
+        Path root = repoRoot(repo);
+        Result result = run(found, ctx, cwd, root, List.of("merge-base", "--all", ref, other), 30);
+        if (result.exit() != 0) {
+            if (result.exit() == 1 && result.output().isBlank()) {
+                return GitTool.mergeBaseBody(ref, other, List.of());
+            }
+            String out = result.output();
+            if (out.contains("Not a valid object name") || out.contains("unknown revision")
+                    || out.contains("not something we can merge")) {
+                throw new ToolException("cannot resolve " + ref + " or " + other + unresolvedHint(repo));
+            }
+            throw new ToolException("git merge-base failed: " + firstLines(out));
+        }
+        List<String> bases = new ArrayList<>();
+        for (String line : result.output().split("\n")) {
+            String trimmed = line.strip();
+            if (trimmed.matches("[0-9a-f]{40,64}")) {
+                bases.add(trimmed);
+            }
+        }
+        return GitTool.mergeBaseBody(ref, other, bases);
     }
 
     private static String add(Found found, JsonObject args, ToolContext ctx, Repository repo)
@@ -625,7 +927,7 @@ final class SystemGit {
         Path cwd = workDir(repo);
         Path root = repoRoot(repo);
         List<String> patterns = new ArrayList<>();
-        String single = GitPolicy.textArg(args, "path");
+        String single = safeTextArg(args, "path");
         if (single != null) {
             patterns.add(GitTool.repoRelPath(repo, ctx, single));
         }
@@ -654,8 +956,7 @@ final class SystemGit {
             throws ToolException, IOException {
         Path cwd = workDir(repo);
         Path root = repoRoot(repo);
-        String message = ToolSupport.requireStr(args, "message",
-                new ToolException("message is required: describe the commit"));
+        GitTool.CommitMessage message = GitTool.commitMessage(args, ctx);
         if (ToolSupport.boolOr(args, "add_all", false)) {
             runOk(found, ctx, cwd, root, List.of("add", "-A"), "commit");
         }
@@ -665,8 +966,17 @@ final class SystemGit {
         }
         List<String> argv = new ArrayList<>(identityArgs(found, ctx, cwd, root, args));
         argv.add("commit");
-        argv.add("-m");
-        argv.add(message);
+        if (message.fromFile()) {
+            // Same contract as `git commit -F <file>` (default `whitespace` cleanup),
+            // spelled out so both backends write the exact same message.
+            argv.add("-F");
+            argv.add(ctx.resolve(ToolSupport.requireStr(args, "message_file",
+                    new ToolException("message_file is required"))).toString());
+            argv.add("--cleanup=whitespace");
+        } else {
+            argv.add("-m");
+            argv.add(message.text());
+        }
         Result result = run(found, ctx, cwd, root, argv, 60);
         if (result.exit() != 0) {
             throw new ToolException("git commit failed: " + firstLines(result.output()));
@@ -703,8 +1013,8 @@ final class SystemGit {
 
     private static String checkout(Found found, JsonObject args, ToolContext ctx, Repository repo)
             throws ToolException, IOException {
-        String ref = ToolSupport.requireStr(args, "ref",
-                new ToolException("ref is required: the branch or commit to check out"));
+        String ref = nonOption(ToolSupport.requireStr(args, "ref",
+                new ToolException("ref is required: the branch or commit to check out")), "ref");
         boolean create = ToolSupport.boolOr(args, "create", false);
         Path cwd = workDir(repo);
         Path root = repoRoot(repo);
@@ -725,7 +1035,7 @@ final class SystemGit {
         if (!mode.equals("soft") && !mode.equals("mixed") && !mode.equals("hard")) {
             throw new ToolException("mode must be soft, mixed or hard");
         }
-        String ref = GitPolicy.textArg(args, "ref");
+        String ref = safeTextArg(args, "ref");
         if (ref == null) {
             ref = "HEAD";
         }
@@ -738,11 +1048,11 @@ final class SystemGit {
 
     private static String push(Found found, JsonObject args, ToolContext ctx, Repository repo)
             throws ToolException, IOException {
-        String remote = GitPolicy.textArg(args, "remote");
+        String remote = safeTextArg(args, "remote");
         if (remote == null) {
             remote = "origin";
         }
-        String branch = GitPolicy.textArg(args, "branch");
+        String branch = safeTextArg(args, "branch");
         Path cwd = workDir(repo);
         Path root = repoRoot(repo);
         List<String> argv = new ArrayList<>(List.of("push", "--porcelain", remote));
@@ -763,7 +1073,7 @@ final class SystemGit {
 
     private static String fetch(Found found, JsonObject args, ToolContext ctx, Repository repo)
             throws ToolException, IOException {
-        String remote = GitPolicy.textArg(args, "remote");
+        String remote = safeTextArg(args, "remote");
         if (remote == null) {
             remote = "origin";
         }
@@ -781,7 +1091,7 @@ final class SystemGit {
 
     private static String pull(Found found, JsonObject args, ToolContext ctx, Repository repo)
             throws ToolException, IOException {
-        String remote = GitPolicy.textArg(args, "remote");
+        String remote = safeTextArg(args, "remote");
         if (remote == null) {
             remote = "origin";
         }
@@ -793,7 +1103,7 @@ final class SystemGit {
             argv.add("--rebase");
         }
         argv.add(remote);
-        String branch = GitPolicy.textArg(args, "branch");
+        String branch = safeTextArg(args, "branch");
         if (branch != null) {
             argv.add(branch);
         }
@@ -813,8 +1123,8 @@ final class SystemGit {
             runOk(found, ctx, cwd, root, List.of("merge", "--abort"), "merge");
             return "merge aborted; working tree reset to HEAD";
         }
-        String ref = ToolSupport.requireStr(args, "ref",
-                new ToolException("ref is required: the branch, tag or commit to merge (or abort=true to abort)"));
+        String ref = nonOption(ToolSupport.requireStr(args, "ref",
+                new ToolException("ref is required: the branch, tag or commit to merge (or abort=true to abort)")), "ref");
         List<String> argv = new ArrayList<>(identityArgs(found, ctx, cwd, root, args));
         argv.add("merge");
         argv.add("--no-edit");
@@ -853,8 +1163,8 @@ final class SystemGit {
             }
             argv.add("--" + normalized);
         } else {
-            String ref = ToolSupport.requireStr(args, "ref",
-                    new ToolException("ref is required: the upstream branch/commit to rebase onto (or op=continue|skip|abort)"));
+            String ref = nonOption(ToolSupport.requireStr(args, "ref",
+                    new ToolException("ref is required: the upstream branch/commit to rebase onto (or op=continue|skip|abort)")), "ref");
             argv.add(ref);
         }
         Result result = run(found, ctx, cwd, root, argv, 60);
@@ -868,8 +1178,8 @@ final class SystemGit {
 
     private static String cherryPick(Found found, JsonObject args, ToolContext ctx, Repository repo)
             throws ToolException, IOException {
-        String ref = ToolSupport.requireStr(args, "ref",
-                new ToolException("ref is required: the commit to cherry-pick"));
+        String ref = nonOption(ToolSupport.requireStr(args, "ref",
+                new ToolException("ref is required: the commit to cherry-pick")), "ref");
         Path cwd = workDir(repo);
         Path root = repoRoot(repo);
         List<String> argv = new ArrayList<>(identityArgs(found, ctx, cwd, root, args));
@@ -968,7 +1278,7 @@ final class SystemGit {
     private static String rm(Found found, JsonObject args, ToolContext ctx, Repository repo)
             throws ToolException, IOException {
         List<String> patterns = new ArrayList<>();
-        String single = GitPolicy.textArg(args, "path");
+        String single = safeTextArg(args, "path");
         if (single != null) {
             patterns.add(GitTool.repoRelPath(repo, ctx, single));
         }
@@ -999,10 +1309,10 @@ final class SystemGit {
 
     private static String mv(Found found, JsonObject args, ToolContext ctx, Repository repo)
             throws ToolException, IOException {
-        String from = ToolSupport.requireStr(args, "from",
-                new ToolException("from is required: the tracked source path"));
-        String to = ToolSupport.requireStr(args, "to",
-                new ToolException("to is required: the destination path"));
+        String from = nonOption(ToolSupport.requireStr(args, "from",
+                new ToolException("from is required: the tracked source path")), "from");
+        String to = nonOption(ToolSupport.requireStr(args, "to",
+                new ToolException("to is required: the destination path")), "to");
         Path cwd = workDir(repo);
         Path root = repoRoot(repo);
         String fromRel = GitTool.repoRelPath(repo, ctx, from);
@@ -1047,6 +1357,37 @@ final class SystemGit {
         }
         String name = result.output().strip();
         return name.isEmpty() ? null : name;
+    }
+
+    /// The `upstream: …` line for `status`, or null when the current branch
+    /// tracks nothing. Reads local remote-tracking refs only (no network).
+    private static @Nullable String trackingLine(Found found, ToolContext ctx, Path cwd, Path root)
+            throws IOException, ToolException {
+        Result up = run(found, ctx, cwd, root,
+                List.of("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"), 15);
+        if (up.exit() != 0) {
+            return null;
+        }
+        String upstream = up.output().strip();
+        if (upstream.isEmpty()) {
+            return null;
+        }
+        Result counts = run(found, ctx, cwd, root,
+                List.of("rev-list", "--left-right", "--count", "@{u}...HEAD"), 30);
+        if (counts.exit() != 0) {
+            return null;
+        }
+        String[] parts = counts.output().strip().split("\\s+");
+        if (parts.length < 2) {
+            return null;
+        }
+        try {
+            int behind = Integer.parseInt(parts[0].trim());
+            int ahead = Integer.parseInt(parts[1].trim());
+            return GitTool.trackingLine(upstream, ahead, behind);
+        } catch (NumberFormatException e) {
+            return null;
+        }
     }
 
     private static String headSummary(Found found, ToolContext ctx, Path cwd, Path root)
@@ -1230,5 +1571,15 @@ final class SystemGit {
 
     private static boolean isWindows() {
         return System.getProperty("os.name", "").toLowerCase(Locale.ROOT).startsWith("windows");
+    }
+    private static @Nullable String safeTextArg(JsonObject args, String key) throws ToolException {
+        String v = GitPolicy.textArg(args, key);
+        GitPolicy.requireNotOption(v, key);
+        return v;
+    }
+
+    private static String nonOption(String v, String label) throws ToolException {
+        GitPolicy.requireNotOption(v, label);
+        return v;
     }
 }

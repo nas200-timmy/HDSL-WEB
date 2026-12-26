@@ -1,0 +1,224 @@
+import { useSyncExternalStore } from "react";
+
+/*
+ * Rescue 工作台外观偏好（存 localStorage，仅当前浏览器设备生效，与壁纸库一致）。
+ * 默认项严格等于「当前原版外观」：RESCUE_SEED 靛蓝 + 跟随面板深浅色 + 无壁纸 + 无磨砂，
+ * 任何时候点「恢复默认外观」都能一键回到原样。
+ */
+
+export type RescuePaletteId =
+  | "default"
+  | "panel"
+  | "deep-sea"
+  | "pine"
+  | "amber"
+  | "graphite"
+  | "rose"
+  | "paper"
+  | "oled";
+
+export type RescueModePref = "panel" | "light" | "dark";
+
+export interface RescueAppearance {
+  palette: RescuePaletteId;
+  mode: RescueModePref;
+  /** 对话区显示壁纸（只跟随面板当前壁纸，不提供 Rescue 独立壁纸库）。 */
+  wallpaper: boolean;
+  /** 壁纸可见浓度 5~60（数值越小蒙版越厚、壁纸越淡），仅在 wallpaper=true 时生效。 */
+  wallpaperOpacity: number;
+  /** 气泡磨砂半透明开关（默认关）。 */
+  frost: boolean;
+}
+
+export const DEFAULT_RESCUE_APPEARANCE: RescueAppearance = {
+  palette: "default",
+  mode: "panel",
+  wallpaper: false,
+  wallpaperOpacity: 20,
+  frost: false,
+};
+
+export interface PalettePresetMeta {
+  id: RescuePaletteId;
+  name: string;
+  desc: string;
+  seed: string; // "panel" 时表示动态读取面板种子
+  swatch: [string, string, string];
+  oled?: boolean;
+}
+
+export const RESCUE_PALETTE_PRESETS: PalettePresetMeta[] = [
+  { id: "default", name: "默认靛蓝", desc: "当前原版配色", seed: "#5C6BC0", swatch: ["#5C6BC0", "#E8EAF6", "#3F51B5"] },
+  { id: "panel", name: "跟随面板", desc: "用面板主题种子色", seed: "panel", swatch: ["#5C6BC0", "#DDE2F7", "#4552A8"] },
+  { id: "deep-sea", name: "深海蓝", desc: "沉稳海蓝", seed: "#1565C0", swatch: ["#1565C0", "#D6EAFF", "#0D47A1"] },
+  { id: "pine", name: "松林绿", desc: "青绿自然", seed: "#1E7D5B", swatch: ["#1E7D5B", "#D6F2E6", "#145C43"] },
+  { id: "amber", name: "琥珀暖棕", desc: "暖色柔和", seed: "#A86414", swatch: ["#A86414", "#FBEAD3", "#7A4708"] },
+  { id: "graphite", name: "石墨暗夜", desc: "低饱和冷灰", seed: "#5A6472", swatch: ["#5A6472", "#E2E6EC", "#38404B"] },
+  { id: "rose", name: "玫瑰暮光", desc: "柔和玫红", seed: "#A64B6B", swatch: ["#A64B6B", "#F7DCE6", "#7B2F49"] },
+  { id: "paper", name: "纸质护眼", desc: "米纸暖墨·久读舒适", seed: "#8C5B3F", swatch: ["#F4F1EA", "#8C5B3F", "#2D2A26"] },
+  { id: "oled", name: "高对比纯黑", desc: "OLED 纯黑底", seed: "#6E7FF3", swatch: ["#000000", "#8C9EFF", "#FFFFFF"], oled: true },
+];
+
+const STORAGE_KEY = "rescue.appearance.v1";
+
+export function clampWallpaperOpacity(v: number): number {
+  if (!Number.isFinite(v)) return DEFAULT_RESCUE_APPEARANCE.wallpaperOpacity;
+  return Math.max(5, Math.min(60, Math.round(v)));
+}
+
+export function normalizeAppearance(raw: unknown): RescueAppearance {
+  const o = (raw && typeof raw === "object" ? raw : {}) as Partial<RescueAppearance>;
+  const presetIds = RESCUE_PALETTE_PRESETS.map((p) => p.id) as string[];
+  const palette = typeof o.palette === "string" && presetIds.includes(o.palette)
+    ? o.palette as RescuePaletteId
+    : DEFAULT_RESCUE_APPEARANCE.palette;
+  const mode = o.mode === "light" || o.mode === "dark" ? o.mode : "panel";
+  const wallpaper = typeof o.wallpaper === "boolean" ? o.wallpaper : false;
+  const frost = typeof o.frost === "boolean" ? o.frost : false;
+  const wallpaperOpacity = clampWallpaperOpacity(typeof o.wallpaperOpacity === "number"
+    ? o.wallpaperOpacity : DEFAULT_RESCUE_APPEARANCE.wallpaperOpacity);
+  return { palette, mode, wallpaper, wallpaperOpacity, frost };
+}
+
+export function loadAppearance(): RescueAppearance {
+  try {
+    const raw = globalThis.localStorage?.getItem(STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_RESCUE_APPEARANCE };
+    return normalizeAppearance(JSON.parse(raw));
+  } catch {
+    return { ...DEFAULT_RESCUE_APPEARANCE };
+  }
+}
+
+export function persistAppearance(value: RescueAppearance): void {
+  try {
+    globalThis.localStorage?.setItem(STORAGE_KEY, JSON.stringify(value));
+  } catch {
+    // 隐私模式/配额满：内存状态仍然生效，刷新后回默认即可
+  }
+}
+
+const listeners = new Set<() => void>();
+let current = loadAppearance();
+
+function emit() { for (const l of [...listeners]) l(); }
+function subscribe(l: () => void) { listeners.add(l); return () => { listeners.delete(l); }; }
+function getSnapshot() { return current; }
+
+export function updateAppearance(patch: Partial<RescueAppearance>): void {
+  current = normalizeAppearance({ ...current, ...patch });
+  persistAppearance(current);
+  emit();
+}
+
+export function resetAppearance(): void {
+  current = { ...DEFAULT_RESCUE_APPEARANCE };
+  persistAppearance(current);
+  emit();
+}
+
+export function useRescueAppearance(): RescueAppearance {
+  return useSyncExternalStore(subscribe, getSnapshot);
+}
+
+/** 纯函数：#RRGGBB + alpha → rgba(r,g,b,a)（不依赖 color-mix，Chrome 109 安全）。 */
+export function hexToRgba(hex: string, alpha: number): string {
+  const m = /^#([0-9a-f]{6})$/i.exec(hex.trim());
+  if (!m) return hex;
+  const n = parseInt(m[1], 16);
+  const r = (n >> 16) & 255;
+  const g = (n >> 8) & 255;
+  const b = n & 255;
+  return `rgba(${r},${g},${b},${Math.max(0, Math.min(1, alpha)).toFixed(3)})`;
+}
+
+export function presetById(id: RescuePaletteId): PalettePresetMeta {
+  return RESCUE_PALETTE_PRESETS.find((p) => p.id === id) ?? RESCUE_PALETTE_PRESETS[0];
+}
+
+export interface ResolvedRescueStyle {
+  vars: Record<string, string>;
+  isDark: boolean;
+  bubbleBg?: string;
+  userBubbleBg?: string;
+  scrimBg?: string;
+  thinkBg?: string;
+  toolBg?: string;
+}
+
+/** 给定已解析的调色板变量与当前模式/壁纸参数，叠加 OLED 纯黑覆盖与气泡/蒙版 rgba 色值。 */
+export function decorateResolvedVars(
+  a: RescueAppearance,
+  isDark: boolean,
+  baseVars: Record<string, string>,
+): ResolvedRescueStyle {
+  const meta = presetById(a.palette);
+  const vars: Record<string, string> = { ...baseVars };
+  if (meta.oled && isDark) {
+    // OLED 纯黑：背景层纯黑、前景纯白高对比，保留主题色 accent 不刺眼。
+    vars["--monet-surface"] = "#000000";
+    vars["--monet-background"] = "#000000";
+    vars["--monet-surface-container-lowest"] = "#050505";
+    vars["--monet-surface-container-low"] = "#0B0B10";
+    vars["--monet-surface-container"] = "#121218";
+    vars["--monet-surface-container-high"] = "#1B1B24";
+    vars["--monet-surface-container-highest"] = "#262633";
+    vars["--monet-on-surface"] = "#F5F5FA";
+    vars["--monet-outline-variant"] = "#3A3A52";
+  } else if (a.palette === "paper") {
+    // 纸质护眼：浅色米白羊皮纸+暖墨字；深色暖炭纸（夜读灯色，不走冷蓝黑）。
+    if (!isDark) {
+      Object.assign(vars, {
+        "--monet-surface": "#F4F1EA",
+        "--monet-background": "#F4F1EA",
+        "--monet-surface-container-lowest": "#FCFBF7",
+        "--monet-surface-container-low": "#F9F6F0",
+        "--monet-surface-container": "#F1EDE4",
+        "--monet-surface-container-high": "#EAE5DA",
+        "--monet-surface-container-highest": "#E2DCCD",
+        "--monet-on-surface": "#2D2A26",
+        "--monet-on-background": "#2D2A26",
+        "--monet-on-surface-variant": "#6B645A",
+        "--monet-outline-variant": "#DED7C9",
+        "--monet-outline": "#BDB3A0",
+        "--monet-primary": "#8C5B3F",
+        "--monet-on-primary": "#FFFFFF",
+        "--monet-primary-container": "#EFE3D2",
+        "--monet-on-primary-container": "#3B2A1E",
+      });
+    } else {
+      Object.assign(vars, {
+        "--monet-surface": "#24211C",
+        "--monet-background": "#24211C",
+        "--monet-surface-container-lowest": "#2C2923",
+        "--monet-surface-container-low": "#312E27",
+        "--monet-surface-container": "#38352D",
+        "--monet-surface-container-high": "#423E35",
+        "--monet-surface-container-highest": "#4D493F",
+        "--monet-on-surface": "#E8E2D6",
+        "--monet-on-background": "#E8E2D6",
+        "--monet-on-surface-variant": "#B0A797",
+        "--monet-outline-variant": "#3F3B32",
+        "--monet-outline": "#6E6658",
+        "--monet-primary": "#D4A373",
+        "--monet-on-primary": "#2B1D0E",
+        "--monet-primary-container": "#4A3A28",
+        "--monet-on-primary-container": "#F3E3CE",
+      });
+    }
+  }
+  const surfaceHex = vars["--monet-surface"] || (isDark ? "#121318" : "#F7F8FC");
+  const bubbleBase = vars["--monet-surface-container-lowest"] || surfaceHex;
+  const userBase = vars["--monet-primary-container"] || vars["--monet-primary"] || "#DCE0F5";
+  // 思考过程用与气泡略有区分、但低饱和柔和的表面高阶底色；有壁纸时提高不透明度保证可读。
+  const thinkBase = vars["--monet-surface-container-high"] || bubbleBase;
+  return {
+    vars,
+    isDark,
+    bubbleBg: hexToRgba(bubbleBase, 0.8),
+    userBubbleBg: hexToRgba(userBase, 0.88),
+    scrimBg: hexToRgba(surfaceHex, 1 - a.wallpaperOpacity / 100),
+    thinkBg: hexToRgba(thinkBase, a.wallpaper ? 0.94 : 0.72),
+    toolBg: hexToRgba(bubbleBase, a.wallpaper ? 0.93 : 0.88),
+  };
+}

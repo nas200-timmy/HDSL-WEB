@@ -141,6 +141,23 @@ public final class RescueApiServlet extends HttpServlet {
                 send(resp, workspaceFile(req.getParameter("path"), req.getParameter("sessionId")));
                 return;
             }
+            if (path.equals("/artifact-file")) {
+                RescueDeliverables.serveArtifact(req, resp, req.getParameter("sessionId"),
+                        req.getParameter("path"), service.sessionWorkspace(req.getParameter("sessionId")),
+                        "1".equals(req.getParameter("download")));
+                return;
+            }
+            if (path.equals("/artifact-preview")) {
+                send(resp, RescueDeliverables.readPreviewPayload(req.getParameter("path"),
+                        service.sessionWorkspace(req.getParameter("sessionId"))));
+                return;
+            }
+            if (path.equals("/deliverables")) {
+                JsonObject out = new JsonObject();
+                out.add("files", service.deliverables(req.getParameter("sessionId")));
+                send(resp, out);
+                return;
+            }
             if (path.startsWith("/attachments/")) {
                 String tail = path.substring("/attachments/".length());
                 if (tail.endsWith("/text")) {
@@ -314,8 +331,24 @@ public final class RescueApiServlet extends HttpServlet {
                     case "rename" -> send(resp, service.renameSession(id, require(body, "title")));
                     case "archive" -> send(resp, service.setSessionArchived(id,
                             body.has("archived") && body.get("archived").getAsBoolean()));
-                    case "fork" -> send(resp, service.forkSession(id));
-                    case "undo" -> send(resp, service.undoLastPrompt(id));
+                    case "pin" -> send(resp, service.setSessionPinned(id,
+                            body.has("pinned") && body.get("pinned").getAsBoolean()));
+                    case "fork" -> {
+                        Integer afterUserTurn = body.has("afterUserTurnOrdinal")
+                                && body.get("afterUserTurnOrdinal").isJsonPrimitive()
+                                && !body.get("afterUserTurnOrdinal").isJsonNull()
+                                ? body.get("afterUserTurnOrdinal").getAsInt() : null;
+                        send(resp, service.forkSession(id, afterUserTurn));
+                    }
+                    case "undo" -> {
+                        if (body.has("userTurnOrdinal") && body.get("userTurnOrdinal").isJsonPrimitive()) {
+                            send(resp, service.undoTurn(id, body.get("userTurnOrdinal").getAsInt()));
+                        } else if (body.has("count") && body.get("count").isJsonPrimitive()) {
+                            send(resp, service.undoLastPrompts(id, body.get("count").getAsInt()));
+                        } else {
+                            send(resp, service.undoLastPrompt(id));
+                        }
+                    }
                     case "compact" -> send(resp, service.compactSession(id, str(body, "instruction")));
                     case "export" -> {
                         JsonObject out = new JsonObject();

@@ -343,7 +343,7 @@ export function AccountsManager({ onClose }: { onClose?: () => void }) {
         <div className="chat-provider-head" style={{ padding: 0 }}>
           <label className="chat-search">
             <SearchIcon size={14} />
-            <input value={query} placeholder="搜索账户" onChange={(event) => setQuery(event.target.value)} />
+            <input type="search" autoComplete="off" name="account-search" data-1p-ignore="true" data-lpignore="true" value={query} placeholder="搜索账户" onChange={(event) => setQuery(event.target.value)} />
           </label>
           <button className="btn btn-text" onClick={openAdd}>
             <AddIcon size={16} />
@@ -428,7 +428,9 @@ export function AccountsManager({ onClose }: { onClose?: () => void }) {
                   <input
                     className="input"
                     type="password"
-                    autoComplete="off"
+                    autoComplete="new-password"
+                    data-1p-ignore="true"
+                    data-lpignore="true"
                     placeholder={account.maskedKey || "sk-…"}
                     value={form.apiKey}
                     onChange={(event) => setForm((current) => ({ ...current, apiKey: event.target.value }))}
@@ -477,6 +479,11 @@ export function AccountsManager({ onClose }: { onClose?: () => void }) {
               <label className="chat-search compact">
                 <SearchIcon size={14} />
                 <input
+                  type="search"
+                  autoComplete="off"
+                  name="model-search"
+                  data-1p-ignore="true"
+                  data-lpignore="true"
                   value={modelQuery}
                   placeholder="搜索模型"
                   onChange={(event) => setModelQuery(event.target.value)}
@@ -543,6 +550,11 @@ export function AccountsManager({ onClose }: { onClose?: () => void }) {
           <label className="chat-search compact">
             <SearchIcon size={14} />
             <input
+              type="search"
+              autoComplete="off"
+              name="provider-search"
+              data-1p-ignore="true"
+              data-lpignore="true"
               value={providerQuery}
               placeholder="搜索供应商"
               onChange={(event) => setProviderQuery(event.target.value)}
@@ -585,7 +597,9 @@ export function AccountsManager({ onClose }: { onClose?: () => void }) {
               <input
                 className="input"
                 type="password"
-                autoComplete="off"
+                autoComplete="new-password"
+                data-1p-ignore="true"
+                data-lpignore="true"
                 value={addForm.apiKey}
                 onChange={(event) => setAddForm((current) => ({ ...current, apiKey: event.target.value }))}
               />

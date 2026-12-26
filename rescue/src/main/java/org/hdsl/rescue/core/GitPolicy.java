@@ -28,6 +28,7 @@ public final class GitPolicy {
     /// Every action the `Git` tool accepts, in the order the description lists.
     public static final List<String> ACTIONS = List.of(
             "status", "diff", "log", "show", "ls-files", "rev-parse", "tag", "remote",
+            "ls-remote", "reflog", "rev-list", "merge-base",
             "branch", "init", "clone", "add", "commit", "checkout", "reset", "push",
             "fetch", "pull", "merge", "rebase", "cherry-pick", "stash", "rm", "mv", "which");
 
@@ -51,9 +52,13 @@ public final class GitPolicy {
             return false;
         }
         return switch (action) {
-            case "status", "diff", "log", "show", "ls-files", "rev-parse", "tag", "remote", "which" -> false;
-            // `branch` lists refs; naming a branch creates one.
-            case "branch" -> textArg(args, "name") != null;
+            case "status", "diff", "log", "show", "ls-files", "rev-parse", "tag", "remote",
+                    "ls-remote", "reflog", "rev-list", "merge-base", "which" -> false;
+            // `branch` lists refs; a name creates/moves one, `delete` removes one and
+            // `set_upstream` writes branch.<name>.* config.
+            case "branch" -> textArg(args, "name") != null
+                    || textArg(args, "set_upstream") != null
+                    || boolArg(args, "delete");
             // `stash list` only reads the stash stack; every other op writes.
             case "stash" -> {
                 String op = textArg(args, "op");
@@ -70,5 +75,26 @@ public final class GitPolicy {
         }
         String value = args.get(key).getAsString();
         return value.isBlank() ? null : value;
+    }
+
+    /// Positional refs/ranges/remotes/branch names must never be parsed as git flags:
+    /// even "read-only" subcommands accept `--output=<file>` (writes files) or
+    /// `--upload-pack=<cmd>` (spawns a local shell command). Both backends call this.
+    public static void requireNotOption(@Nullable String value, String label) throws ToolException {
+        if (value != null && value.stripLeading().startsWith("-")) {
+            throw new ToolException(label + " must not start with '-' (option-like values are refused for git safety): " + value);
+        }
+    }
+
+    /// A boolean argument, or false when missing/non-boolean.
+    public static boolean boolArg(@Nullable JsonObject args, String key) {
+        if (args == null || !args.has(key) || !args.get(key).isJsonPrimitive()) {
+            return false;
+        }
+        try {
+            return args.get(key).getAsBoolean();
+        } catch (RuntimeException e) {
+            return false;
+        }
     }
 }

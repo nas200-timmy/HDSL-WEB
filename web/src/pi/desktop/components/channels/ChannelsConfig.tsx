@@ -943,7 +943,9 @@ export function AccountCard({
           </select>
           <input
             type="password"
-            autoComplete="off"
+            autoComplete="new-password"
+            data-1p-ignore="true"
+            data-lpignore="true"
             style={inputStyle}
             value={feishuAppSecret}
             onChange={(event) => setFeishuAppSecret(event.target.value)}
