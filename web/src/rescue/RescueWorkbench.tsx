@@ -50,6 +50,11 @@ import { finishTurnEntries, settleToolForCall, startToolForCall, countRealUserPr
 import { clearDraft } from "./draftStore";
 import { collectUndoWorkspaceImpact, type UndoToolCallView } from "./undoImpact";
 import {
+  appendOptimisticPrompt,
+  appendServerUserPrompt,
+  rollbackOptimisticPrompt,
+} from "./optimisticPrompt";
+import {
   ArtifactPreviewModal,
   PresentedArtifactCards,
   presentedFromToolResult,
@@ -842,27 +847,18 @@ export function RescueWorkbench() {
           break;
         }
         case "user": {
-          // 本标签页发送时会先画一条乐观气泡；快照重放、另一个标签页或排队消息
-          // 真正开始时需要由事件补上，已有同文本的最近用户消息就不重复添加。
+          // 本标签页发送时会先画一条乐观气泡；SSE 事件到达时通过共享纯函数去重合并。
           const text = event.text ?? "";
           const atts = event.attachments ?? [];
           setChatItems((prev) => {
-            const from = Math.max(0, prev.length - 6);
-            for (let i = prev.length - 1; i >= from; i--) {
-              const it = prev[i];
-              if (it.role === "user" && it.text === text
-                  && (it.attachments?.length ?? 0) === atts.length) {
-                return prev;
-              }
-            }
             const ord = countRealUserPrompts(prev.map((it) => it.role === "user" ? it.text : undefined)) + 1;
-            return [...prev, {
+            return appendServerUserPrompt(prev, {
               key: nk(),
               role: "user",
               text,
               attachments: atts.length > 0 ? atts : undefined,
               turnOrdinal: ord,
-            }];
+            });
           });
           scrollBottom();
           break;
@@ -1653,22 +1649,23 @@ export function RescueWorkbench() {
     const pendingAttachments = attachments;
     const attachmentIds = pendingAttachments.map((a) => a.id);
     if (current?.running) {
+      const qKey = `opt-q-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       try {
+        setChatItems((prev) => appendOptimisticPrompt(prev,
+          { key: qKey, role: "user", text,
+            attachments: pendingAttachments.length > 0 ? pendingAttachments : undefined,
+            turnOrdinal: countRealUserPrompts(prev.map((it) => it.role === "user" ? it.text : undefined)) + 1 },
+          { key: `${qKey}-a`, role: "assistant", entries: [], live: true,
+            userTurnOrdinal: countRealUserPrompts(prev.map((it) => it.role === "user" ? it.text : undefined)) + 1 }));
         await rescueApi.sendMessage(current.id, text, { attachments: attachmentIds, delivery });
         // 服务端确认接收后才清输入框与草稿（sending 期间 Composer 已拦截重复提交）。
         composerRef.current?.clear();
         setAttachments([]);
-        setChatItems((prev) => [...prev, {
-          key: nk(),
-          role: "user",
-          text,
-          attachments: pendingAttachments.length > 0 ? pendingAttachments : undefined,
-          turnOrdinal: countRealUserPrompts(prev.map((it) => it.role === "user" ? it.text : undefined)) + 1,
-        }]);
         followRef.current = true;
         setDoneNotice(false);
         scrollBottom();
       } catch (e) {
+        setChatItems((prev) => rollbackOptimisticPrompt(prev, qKey, `${qKey}-a`));
         composerRef.current?.setValue(text);
         toast("error", `排队/注入失败（提示词已保留在输入框）：${e instanceof Error ? e.message : ""}`);
       }
@@ -1676,6 +1673,7 @@ export function RescueWorkbench() {
     }
     setSending(true);
     setError(null);
+    let optimisticKey = "";
     try {
       let target = current;
       if (!target) {
@@ -1696,32 +1694,41 @@ export function RescueWorkbench() {
       } else {
         await ensureStream(target.id);
       }
-      const res = await rescueApi.sendMessage(target.id, text, { attachments: attachmentIds });
-      if (!res.started) {
-        setCurrent((c) => (c ? { ...c, running: false } : c));
-        toast("error", "当前会话仍有上一回合在执行（提示词已保留在输入框）");
-        return;
-      }
-      // 发送成功：同时清当前会话草稿与未落库前的 __new__ 草稿，防新会话 key 晋升残留。
-      composerRef.current?.clear();
-      clearDraft(null);
-      setAttachments([]);
+      // 乐观气泡在发 HTTP 请求前插入（SSE user 事件若先到也不会重复添加）；
+      // 若发送失败则按唯一 key 精准回滚这两个乐观元素，草稿在确认成功后才清空。
+      optimisticKey = `opt-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const oUserKey = optimisticKey;
+      const oAsstKey = `${optimisticKey}-asst`;
       setChatItems((prev) => {
         const ord = countRealUserPrompts(prev.map((it) => it.role === "user" ? it.text : undefined)) + 1;
-        return [
-          ...prev,
-          { key: nk(), role: "user" as const, text,
+        return appendOptimisticPrompt(prev,
+          { key: oUserKey, role: "user", text,
             attachments: pendingAttachments.length > 0 ? pendingAttachments : undefined,
             turnOrdinal: ord },
-          { key: nk(), role: "assistant" as const, entries: [], live: true, userTurnOrdinal: ord },
-        ];
+          { key: oAsstKey, role: "assistant", entries: [], live: true, userTurnOrdinal: ord });
       });
       setCurrent((c) => (c ? { ...c, running: true } : c));
       followRef.current = true;
       setDoneNotice(false);
       scrollBottom();
+
+      const res = await rescueApi.sendMessage(target.id, text, { attachments: attachmentIds });
+      if (!res.started) {
+        setChatItems((prev) => rollbackOptimisticPrompt(prev, oUserKey, oAsstKey));
+        setCurrent((c) => (c ? { ...c, running: false } : c));
+        toast("error", "当前会话仍有上一回合在执行（提示词已保留在输入框）");
+        return;
+      }
+      // 发送成功：清当前会话草稿与未落库前的 __new__ 草稿（乐观气泡已在列表中，SSE 重发也走查重）。
+      composerRef.current?.clear();
+      clearDraft(null);
+      setAttachments([]);
     } catch (e) {
-      // 失败时显式回填原文（覆盖新建会话切 key 时的草稿恢复），并写入当前会话草稿。
+      if (optimisticKey) {
+        const oUserKey = optimisticKey;
+        setChatItems((prev) => rollbackOptimisticPrompt(prev, oUserKey, `${oUserKey}-asst`));
+      }
+      // 失败时回填原文并持久化为草稿，绝不丢字。
       composerRef.current?.setValue(text);
       clearDraft(null);
       setChatItems((prev) => [...prev, {
