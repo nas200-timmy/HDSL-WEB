@@ -82,6 +82,7 @@ public final class ChatStore implements AutoCloseable {
         Files.createDirectories(filesDir);
         chmodPrivate(root);
         chmodPrivate(filesDir);
+        ensureJdbcDriversRegistered();
         loadEngineState();
 
         String pref = preferredEngine;
@@ -92,42 +93,101 @@ public final class ChatStore implements AutoCloseable {
         openWithPreference(pref, forceSqliteUnavailable);
     }
 
+    /**
+     * 显式实例化并注册 JDBC 驱动，不依赖 fat jar 的 {@code META-INF/services/java.sql.Driver}：
+     * 该 service 文件一旦因打包合并被截断（例如 Gradle 9 默认 duplicatesStrategy=EXCLUDE
+     * 把同名 service 合并前删掉），DriverManager 会报 "No suitable driver found"，
+     * 而 {@code DriverManager.registerDriver(new org.h2.Driver())} 与类加载解耦，永远可靠。
+     */
+    private static void ensureJdbcDriversRegistered() {
+        try {
+            Class.forName("org.h2.Driver");
+            java.sql.Driver h2 = (java.sql.Driver) Class.forName("org.h2.Driver").getDeclaredConstructor().newInstance();
+            boolean already = false;
+            var it = DriverManager.getDrivers();
+            while (it.hasMoreElements()) {
+                if (it.nextElement().getClass().getName().equals("org.h2.Driver")) { already = true; break; }
+            }
+            if (!already) DriverManager.registerDriver(h2);
+        } catch (Throwable t) {
+            LOG_WARN.accept("Failed to explicitly register H2 JDBC driver: " + t);
+        }
+        try {
+            java.sql.Driver sqlite = (java.sql.Driver) Class.forName("org.sqlite.JDBC").getDeclaredConstructor().newInstance();
+            boolean already = false;
+            var it = DriverManager.getDrivers();
+            while (it.hasMoreElements()) {
+                if (it.nextElement().getClass().getName().equals("org.sqlite.JDBC")) { already = true; break; }
+            }
+            if (!already) DriverManager.registerDriver(sqlite);
+        } catch (Throwable t) {
+            // org.sqlite.JDBC 类本身通常不加载 native；真正加载失败发生在 getConnection 时，
+            // 由 openSqlite 的调用方按「主库不可用才切 H2」处理，这里只记录不阻断。
+            LOG_WARN.accept("Failed to pre-register SQLite JDBC driver class: " + t.getClass().getSimpleName() + ": " + t.getMessage());
+        }
+    }
+
     private void openWithPreference(String pref, boolean forceNativeUnavailable) throws SQLException, IOException {
         Path sqliteFile = root.resolve("chat.db");
         Path h2File = root.resolve("chat-h2-mirror");
         String notice = null;
 
         if (!forceNativeUnavailable) {
+            // 第一步：只尝试 SQLite 主库。只有 SQLite 自己打不开（native 缺失、noexec 等）才切 H2。
             Connection sqlite = null;
-            Connection h2 = null;
             try {
                 sqlite = openSqlite(sqliteFile);
-                // Keep an H2 mirror up to date alongside SQLite as a hot standby.
-                h2 = openH2(h2File);
-                ChatMirror.ensureH2Schema(h2, SCHEMA_VERSION);
-                if (!ChatMirror.hasAnyChatData(h2) && hasExistingSqliteSessions(sqlite)) {
-                    ChatMirror.resyncFromJdbc(sqlite, h2);
+            } catch (Throwable sqliteFailure) {
+                closeQuietly(sqlite);
+                notice = sqliteFailure.getClass().getSimpleName() + ": " + sqliteFailure.getMessage();
+                LOG_WARN.accept("SQLite primary unavailable; switching chat store to pure-Java H2. Reason: " + notice);
+                openAsH2Primary(notice);
+                return;
+            }
+
+            // 第二步：SQLite 主库已确认可用！迁移与恢复先行，保证聊天主库绝不被备库故障拖垮。
+            this.connection = sqlite;
+            this.engine = "sqlite";
+            try {
+                migrateInternal(true);
+                seedDefaultAssistant();
+                seedPresetAssistant();
+                recoverStreaming();
+            } catch (SQLException migrateError) {
+                closeQuietly(sqlite);
+                this.connection = null;
+                throw migrateError;
+            }
+
+            // 第三步：H2 热备镜像是可选增强——备库打不开/同步失败只降级为「无镜像 SQLite 模式」，
+            // 绝不关闭健康的 SQLite 主库、绝不把用户强切到 H2（之前因 openH2 放在同一 try 里导致
+            // H2 缺驱动时把健康的 SQLite 关掉，最终聊天 404）。
+            try {
+                Connection h2 = openH2(h2File);
+                try {
+                    ChatMirror.ensureH2Schema(h2, SCHEMA_VERSION);
+                    // 种子助手是在挂镜像前写入 SQLite 的，新库可能还没有 chat_session 但已有
+                    // chat_assistant 行；必须同时核对 chat_assistant 行数，否则 H2 缺父行导致
+                    // 后续插入 chat_session 外键失败。
+                    boolean assistantMismatch =
+                            ChatMirror.countRows(h2, "chat_assistant") != ChatMirror.countRows(sqlite, "chat_assistant");
+                    if ((assistantMismatch || !ChatMirror.hasAnyChatData(h2)) && hasExistingSqliteOrAssistants(sqlite)) {
+                        ChatMirror.resyncFromJdbc(sqlite, h2);
+                    }
+                } catch (Throwable h2SetupError) {
+                    closeQuietly(h2);
+                    throw h2SetupError;
                 }
                 this.connection = ChatMirror.wrapMirroring(sqlite, h2);
+                this.fallbackNotice = null;
+                return;
+            } catch (Throwable mirrorFailure) {
+                String mirrorMsg = mirrorFailure.getClass().getSimpleName() + ": " + mirrorFailure.getMessage();
+                LOG_WARN.accept("H2 chat mirror unavailable; continuing with SQLite primary only (no live mirror). Reason: " + mirrorMsg);
+                this.connection = sqlite;
                 this.engine = "sqlite";
-                try {
-                    migrateInternal(true);
-                    seedDefaultAssistant();
-                    seedPresetAssistant();
-                    recoverStreaming();
-                    this.fallbackNotice = null;
-                    return;
-                } catch (SQLException migrateError) {
-                    closeQuietly(this.connection);
-                    this.connection = null;
-                    throw migrateError;
-                }
-            } catch (Throwable nativeFailure) {
-                closeQuietly(this.connection);
-                this.connection = null;
-                closeQuietly(sqlite, h2);
-                notice = nativeFailure.getClass().getSimpleName() + ": " + nativeFailure.getMessage();
-                LOG_WARN.accept("SQLite native unavailable; switching chat store to pure-Java H2. Reason: " + notice);
+                this.fallbackNotice = "H2 备库暂不可用（主库 SQLite 正常读写）：" + mirrorMsg;
+                return;
             }
         } else {
             notice = "forced test fallback";
@@ -178,7 +238,21 @@ public final class ChatStore implements AutoCloseable {
             java.util.logging.Logger.getLogger(ChatStore.class.getName()).warning(msg);
 
     private static Connection openSqlite(Path sqliteFile) throws SQLException {
-        Connection c = DriverManager.getConnection("jdbc:sqlite:" + sqliteFile);
+        String url = "jdbc:sqlite:" + sqliteFile;
+        Connection c;
+        try {
+            c = DriverManager.getConnection(url);
+        } catch (SQLException driverMissing) {
+            if (driverMissing.getMessage() == null || !driverMissing.getMessage().contains("No suitable driver")) {
+                throw driverMissing;
+            }
+            try {
+                java.util.Properties props = new java.util.Properties();
+                c = new org.sqlite.JDBC().connect(url, props);
+            } catch (Throwable e) {
+                throw new SQLException("SQLite direct driver connect failed: " + e.getMessage(), e);
+            }
+        }
         try (Statement st = c.createStatement()) {
             st.execute("PRAGMA journal_mode=WAL");
             st.execute("PRAGMA synchronous=NORMAL");
@@ -192,7 +266,28 @@ public final class ChatStore implements AutoCloseable {
     }
 
     private static Connection openH2(Path h2Base) throws SQLException {
-        return DriverManager.getConnection(ChatMirror.h2Url(h2Base), "sa", "");
+        String url = ChatMirror.h2Url(h2Base);
+        try {
+            return DriverManager.getConnection(url, "sa", "");
+        } catch (SQLException driverMissing) {
+            if (driverMissing.getMessage() == null || !driverMissing.getMessage().contains("No suitable driver")) {
+                throw driverMissing;
+            }
+            // Fat-jar service file 缺失/损坏时的兜底：绕过 DriverManager 直接走 org.h2.Driver.connect。
+            try {
+                java.util.Properties props = new java.util.Properties();
+                props.setProperty("user", "sa");
+                props.setProperty("password", "");
+                return new org.h2.Driver().connect(url, props);
+            } catch (Throwable e) {
+                throw new SQLException("H2 direct driver connect failed: " + e.getMessage(), e);
+            }
+        }
+    }
+
+    private static boolean hasExistingSqliteOrAssistants(Connection sqlite) throws SQLException {
+        if (ChatMirror.countRows(sqlite, "chat_assistant") > 0) return true;
+        return hasExistingSqliteSessions(sqlite);
     }
 
     private static boolean hasExistingSqliteSessions(Connection sqlite) throws SQLException {
