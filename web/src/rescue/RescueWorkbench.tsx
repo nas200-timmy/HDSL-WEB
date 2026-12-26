@@ -5,7 +5,7 @@
  * 复用 AssistantTimeline / ShellStep / ToolApprovalDock / ModelPicker / AccountsManager，
  * 并保留应急 Agent 独有的工作区、权限模式、计划/待办、文件/改动/任务抽屉、终端与提权。
  */
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { withBase } from "../base";
 import {
   AddIcon,
@@ -59,6 +59,14 @@ import {
   PresentedArtifactCards,
   presentedFromToolResult,
 } from "./ArtifactDelivery";
+import { RescueAppearancePanel } from "./RescueAppearancePanel";
+import {
+  decorateResolvedVars,
+  presetById,
+  useRescueAppearance,
+} from "./rescueAppearance";
+import { getSeed, monetCssVars, useThemeMode, useThemeSeed } from "../theme";
+import { refreshWallpapers, useWallpaperUrl } from "../wallpaper";
 import { ConfirmDialog } from "../components/Dialog";
 import {
   ToolApprovalDock,
@@ -661,7 +669,7 @@ export function RescueWorkbench() {
   const [fileError, setFileError] = useState<string | null>(null);
   const [diagOpen, setDiagOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsTab, setSettingsTab] = useState<"models" | "settings">("models");
+  const [settingsTab, setSettingsTab] = useState<"models" | "settings" | "appearance">("models");
   const [overview, setOverview] = useState<RescueOverview | null>(null);
   const [checkpoints, setCheckpoints] = useState<RescueCheckpoint[]>([]);
   const [terminalTarget, setTerminalTarget] = useState<TerminalTargetInfo | null>(null);
@@ -1499,7 +1507,7 @@ export function RescueWorkbench() {
     [applySession, createNewSession, ensureStream, planMode, status?.workspace],
   );
 
-  const openSettings = useCallback((tab: "models" | "settings") => {
+  const openSettings = useCallback((tab: "models" | "settings" | "appearance") => {
     setSettingsTab(tab);
     setSettingsOpen(true);
     if (tab === "settings") {
@@ -2598,8 +2606,49 @@ export function RescueWorkbench() {
   // scrollTop on mount, so scrolling up never jumps to the first bubble.
   const renderedItems = chatItems;
 
+  const appearance = useRescueAppearance();
+  const panelThemeMode = useThemeMode();
+  const panelThemeSeed = useThemeSeed();
+  const panelWallpaperUrl = useWallpaperUrl();
+
+  useEffect(() => {
+    if (appearance.wallpaper) void refreshWallpapers();
+  }, [appearance.wallpaper]);
+
+  const rwResolved = useMemo(() => {
+    const resolvedDark = document.documentElement.dataset.theme === "dark";
+    const isDark = appearance.mode === "panel"
+      ? resolvedDark
+      : appearance.mode === "dark";
+    const meta = presetById(appearance.palette);
+    const seed = appearance.palette === "panel"
+      ? (getSeed() || panelThemeSeed)
+      : meta.seed;
+    const baseVars = monetCssVars(seed, isDark);
+    return decorateResolvedVars(appearance, isDark, baseVars);
+    // panelThemeMode / panelThemeSeed 触发 memo 重算（documentElement.dataset.theme 已同步更新）。
+  }, [appearance, panelThemeMode, panelThemeSeed]);
+
+  const rwRootStyle = {
+    ...rwResolved.vars,
+    "--rw-bubble-bg": rwResolved.bubbleBg ?? "",
+    "--rw-user-bubble-bg": rwResolved.userBubbleBg ?? "",
+    "--rw-wallpaper-scrim": rwResolved.scrimBg ?? "",
+  } as CSSProperties;
+
+  const rwRootClass = [
+    "rw-root rescue-shell studio-shell rescue-theme",
+    appearance.frost ? "rw-frost-on" : "",
+    appearance.wallpaper ? "rw-wallpaper-on" : "",
+  ].filter(Boolean).join(" ");
+
   return (
-    <div className="rw-root rescue-shell studio-shell rescue-theme">
+    <div
+      className={rwRootClass}
+      style={rwRootStyle}
+      data-rw-theme={rwResolved.isDark ? "dark" : "light"}
+      data-rw-palette={appearance.palette}
+    >
       {sidebarOpen && <div className="studio-scrim" onClick={() => setSidebarOpen(false)} />}
       <div className={`studio-left rescue-left${sidebarOpen ? " is-open" : ""}`}>
         <div className="studio-brand">
@@ -2780,6 +2829,9 @@ export function RescueWorkbench() {
                     </span>
                     <span className="rw-auth-card-arrow">›</span>
                   </button>
+                  <button className="chat-foot-btn ripple-host" onClick={() => openSettings("appearance")}>
+                    外观
+                  </button>
                   <button className="chat-foot-btn ripple-host" onClick={() => openSettings("settings")}>
                     <SettingsIcon size={15} /> 设置与授权
                   </button>
@@ -2897,6 +2949,12 @@ export function RescueWorkbench() {
         <main className="studio-body rescue-body">
           <div className="studio-create">
             <div className="rescue-scroll-wrap">
+            {appearance.wallpaper ? (
+              <div className="rw-wallpaper-layer" aria-hidden="true">
+                <div className="rw-wallpaper-image" style={{ backgroundImage: `url(${panelWallpaperUrl})` }} />
+                <div className="rw-wallpaper-scrim" />
+              </div>
+            ) : null}
             <div
               className="rescue-chat-scroll chat-scroll"
               ref={scrollRef}
@@ -3676,7 +3734,7 @@ export function RescueWorkbench() {
 
       <RwModal
         open={settingsOpen}
-        title={settingsTab === "models" ? "设置 · 模型管理" : "设置 · 授权与权限"}
+        title={settingsTab === "models" ? "设置 · 模型管理" : settingsTab === "appearance" ? "设置 · 外观" : "设置 · 授权与权限"}
         onClose={closeSettings}
         wide
         className={settingsTab === "settings" ? "rw-modal-auth" : undefined}
@@ -3687,6 +3745,10 @@ export function RescueWorkbench() {
               className={`btn ${settingsTab === "models" ? "btn-raised" : "btn-text"}`}
               onClick={() => setSettingsTab("models")}
             >模型管理</button>
+            <button
+              className={`btn ${settingsTab === "appearance" ? "btn-raised" : "btn-text"}`}
+              onClick={() => setSettingsTab("appearance")}
+            >外观</button>
             <button
               className={`btn ${settingsTab === "settings" ? "btn-raised" : "btn-text"}`}
               onClick={() => openAuthModal()}
@@ -3706,6 +3768,8 @@ export function RescueWorkbench() {
               </p>
               <AccountsManager onClose={closeSettings} />
             </div>
+          ) : settingsTab === "appearance" ? (
+            <RescueAppearancePanel panelModeLabel={rwResolved.isDark ? "深色" : "浅色"} />
           ) : (
             <div className="rw-settings">
             <div className="rw-auth-dialog">

@@ -2398,3 +2398,177 @@ button.rw-tag:disabled { opacity: 0.4; cursor: default; }
   font-size: 11.5px;
   padding: 2px 6px !important;
 }
+
+/* Rescue 外观设置：配色卡片网格、对话区壁纸蒙版层、可选气泡磨砂 */
+.rw-palette-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 8px 0 4px;
+}
+.rw-palette-card {
+  width: 136px;
+  border: 2px solid transparent;
+  border-radius: 10px;
+  padding: 6px;
+  background: var(--monet-surface-container-low, var(--monet-surface));
+  color: var(--monet-on-surface);
+  text-align: left;
+  cursor: pointer;
+}
+.rw-palette-card.selected {
+  border-color: var(--monet-primary);
+}
+.rw-palette-swatch-preview {
+  position: relative;
+  height: 62px;
+  border-radius: 6px;
+  overflow: hidden;
+  border: 1px solid var(--monet-outline-variant);
+}
+.rw-palette-mini-dot {
+  position: absolute;
+  right: 10px;
+  top: 10px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+}
+.rw-palette-mini-lines {
+  position: absolute;
+  left: 12px;
+  bottom: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.rw-palette-mini-lines span {
+  display: block;
+  height: 4px;
+  border-radius: 2px;
+  width: 68px;
+}
+.rw-palette-mini-lines span + span {
+  width: 48px;
+}
+.rw-palette-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.rw-palette-check { color: var(--monet-primary); font-weight: 700; }
+.rw-palette-card-desc { font-size: 11px; color: var(--monet-on-surface-variant); margin-top: 2px; }
+
+.rw-appearance-panel { font-size: 13px; }
+.rw-appearance-section-head { margin: 18px 0 8px; }
+.rw-appearance-section-head h4 { margin: 0 0 2px; font-size: 13.5px; color: var(--monet-on-surface); }
+.rw-appearance-section-head span { font-size: 11.5px; color: var(--monet-on-surface-variant); }
+.rw-appearance-btn-row { display: flex; gap: 8px; }
+.rw-appearance-card {
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--monet-outline-variant);
+  background: var(--monet-surface-container-low);
+}
+.rw-appearance-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+.rw-appearance-row strong { font-weight: 600; color: var(--monet-on-surface); }
+.rw-appearance-desc { font-size: 12px; color: var(--monet-on-surface-variant); margin-top: 3px; line-height: 1.5; }
+.rw-wallpaper-preview-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--monet-outline-variant);
+}
+.rw-wallpaper-thumb {
+  width: 96px;
+  height: 54px;
+  flex-shrink: 0;
+  border-radius: 6px;
+  background-size: cover;
+  background-position: center;
+  border: 1px solid var(--monet-outline-variant);
+}
+.rw-appearance-slider-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 10px;
+  font-size: 12px;
+}
+.rw-appearance-slider-row input[type="range"] { flex: 1; min-width: 80px; }
+.rw-appearance-slider-val { min-width: 34px; text-align: right; font-variant-numeric: tabular-nums; }
+.rw-appearance-footer { margin-top: 20px; display: flex; justify-content: flex-end; }
+
+/* 对话区壁纸层：只作用于对话滚动区，不遮挡消息点击 */
+.rw-wallpaper-layer {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 0;
+}
+.rw-wallpaper-image {
+  position: absolute;
+  inset: 0;
+  background-size: cover;
+  background-position: center bottom;
+  background-repeat: no-repeat;
+}
+.rw-wallpaper-scrim {
+  position: absolute;
+  inset: 0;
+  background: var(--rw-wallpaper-scrim, rgba(255, 255, 255, 0.85));
+}
+.rw-root.rw-wallpaper-on .rescue-body,
+.rw-root.rw-wallpaper-on .rescue-body .studio-create,
+.rw-root.rw-wallpaper-on .rescue-scroll-wrap {
+  background: transparent;
+}
+.rw-root.rw-wallpaper-on .rescue-chat-scroll {
+  position: relative;
+  z-index: 1;
+  background: transparent;
+}
+
+/* 可选气泡磨砂（默认不生效） */
+.rw-root.rw-frost-on .studio-timeline-text {
+  background: var(--rw-bubble-bg) !important;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+.rw-root.rw-frost-on .chat-msg.user .chat-bubble {
+  background: var(--rw-user-bubble-bg) !important;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+/* Rescue 独立明暗模式下的 diff 配色（随容器 data-rw-theme 走） */
+[data-rw-theme="dark"] .studio-toolrow-diffstat .add,
+[data-rw-theme="dark"] .studio-diff-count.add { color: #4ade80; }
+[data-rw-theme="dark"] .studio-toolrow-diffstat .del,
+[data-rw-theme="dark"] .studio-diff-count.del { color: #f87171; }
+[data-rw-theme="dark"] .studio-diff-line.add { background: rgb(34 197 94 / 18%); color: #86efac; }
+[data-rw-theme="dark"] .studio-diff-line.add .studio-diff-mark { color: #4ade80; }
+[data-rw-theme="dark"] .studio-diff-line.del { background: rgb(239 68 68 / 18%); color: #fca5a5; }
+[data-rw-theme="dark"] .studio-diff-line.del .studio-diff-mark { color: #f87171; }
+
+/* 纸质护眼主题：柔和纸卡阴影、低对比暖边框、输入区同纸色（Chrome 109 兼容，无 color-mix） */
+.rw-root[data-rw-palette="paper"] .studio-timeline-text,
+.rw-root[data-rw-palette="paper"] .chat-bubble {
+  border-color: var(--monet-outline-variant);
+  box-shadow: 0 1px 2px rgba(80, 62, 35, 0.06);
+}
+.rw-root[data-rw-palette="paper"][data-rw-theme="dark"] .studio-timeline-text,
+.rw-root[data-rw-palette="paper"][data-rw-theme="dark"] .chat-bubble {
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+}

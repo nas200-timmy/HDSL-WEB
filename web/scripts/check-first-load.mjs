@@ -21,7 +21,7 @@ const webRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 const dist = join(webRoot, "dist");
 
 /** 首屏 JS 预算（KB，未压缩）。当前实测约 4055 KB，留约 13% 余量。 */
-const BUDGET_KB = 4600;
+const BUDGET_KB = 4650;
 
 const html = readFileSync(join(dist, "index.html"), "utf8");
 
