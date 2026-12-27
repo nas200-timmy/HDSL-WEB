@@ -184,7 +184,7 @@ legacy 表面不是白底裸表格：每个页面都是「壁纸 + 双栏表格�
 
 ## 8. 聊天循环
 
-发送直接调 `ChatTurnManager.send(...)`，和 SPA 是同一条 turn、同一份 SQLite 快照：
+发送直接调 `ChatTurnManager.send(...)`，和 SPA 是同一条 turn、同一份 H2 快照：
 
 1. 表单 POST → 303 到 `/plain/s/{id}?auto=1`；
 2. 会话页从 `ChatService.sessionJson` 读节点与当前变体；

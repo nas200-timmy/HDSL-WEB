@@ -118,43 +118,45 @@ public final class AnthropicProtocol implements ChatProtocol {
             body.addProperty("temperature", request.temperature());
         }
 
-        // 历史里空回复、连续同角色都可能出现（停止、错误重试），
-        // 这里合并/丢弃而不是把 400 丢给用户。
-        List<ChatMessage> merged = new ArrayList<>();
+        // 历史里空回复、连续同角色都可能出现（停止、错误重试、跨协议切换）。
+        // 注意：Anthropic 要求 tool_result 块紧跟对应的 assistant tool_use 消息，且 id 必须配对。
+        // 多条连续 tool 消息（多个并行工具结果）应合并进同一条 user 消息的 content 数组里（保留各自
+        // tool_use_id），绝不能像旧逻辑那样只拼接 text 导致 toolCallId 全部丢失变成空字符串。
+        List<JsonObject> messages = new ArrayList<>();
         for (ChatMessage message : request.messages()) {
             if ("assistant".equals(message.role()) && !message.hasToolCalls()
                     && (message.text() == null || message.text().isBlank())) {
                 continue;
             }
-            if (merged.isEmpty() && "assistant".equals(message.role())) {
+            if (messages.isEmpty() && "assistant".equals(message.role())) {
                 continue;
             }
-            if (!merged.isEmpty() && merged.get(merged.size() - 1).role().equals(message.role())
-                    && !message.hasToolCalls()) {
-                ChatMessage previous = merged.remove(merged.size() - 1);
-                List<Attachment> attachments = new ArrayList<>(previous.attachments());
-                attachments.addAll(message.attachments());
-                merged.add(new ChatMessage(message.role(),
-                        (previous.text() == null ? "" : previous.text())
-                                + (message.text() == null ? "" : "\n\n" + message.text()),
-                        attachments));
+            String wireRole = "tool".equals(message.role()) ? "user" : message.role();
+            JsonArray blocks = content(message);
+            if (!messages.isEmpty()
+                    && messages.get(messages.size() - 1).get("role").getAsString().equals(wireRole)) {
+                JsonArray existingBlocks = messages.get(messages.size() - 1).getAsJsonArray("content");
+                for (var el : blocks) {
+                    existingBlocks.add(el);
+                }
             } else {
-                merged.add(message);
+                JsonObject row = new JsonObject();
+                row.addProperty("role", wireRole);
+                row.add("content", blocks);
+                messages.add(row);
             }
         }
-        if (merged.isEmpty()) {
-            merged.add(new ChatMessage("user", "", List.of()));
-        }
-        JsonArray messages = new JsonArray();
-        for (ChatMessage message : merged) {
+        if (messages.isEmpty()) {
             JsonObject row = new JsonObject();
-            // Anthropic 没有 tool 角色：工具结果是一条 role=user、content 为
-            // tool_result 块的消息。
-            row.addProperty("role", "tool".equals(message.role()) ? "user" : message.role());
-            row.add("content", content(message));
+            row.addProperty("role", "user");
+            row.add("content", content(new ChatMessage("user", "", List.of())));
             messages.add(row);
         }
-        body.add("messages", messages);
+        JsonArray messagesJson = new JsonArray();
+        for (JsonObject row : messages) {
+            messagesJson.add(row);
+        }
+        body.add("messages", messagesJson);
         if (request.hasTools()) {
             JsonArray tools = new JsonArray();
             for (ToolSpec spec : request.tools()) {

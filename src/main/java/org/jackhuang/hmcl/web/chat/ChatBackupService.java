@@ -40,7 +40,7 @@ import java.util.List;
 
 /// 聊天备份（docs/chat.md §6.4）。
 ///
-/// `VACUUM INTO` 拿一致快照，附件目录同盘优先硬链接、跨盘退回复制；一份
+/// H2 `SCRIPT TO` 拿一致快照（`chat.sql`），附件目录同盘优先硬链接、跨盘退回复制；一份
 /// `manifest.json` 记录 schema、计数与校验和。备份包含聊天内容与附件，按敏感数据处理。
 @NotNullByDefault
 public final class ChatBackupService {
@@ -77,10 +77,11 @@ public final class ChatBackupService {
         Files.createDirectories(target);
         setPrivate(target);
         try {
-            Path database = target.resolve("chat.db");
+            Path database = target.resolve("chat.sql");
             synchronized (store) {
                 try (Statement statement = store.connection().createStatement()) {
-                    statement.execute("VACUUM INTO '" + database.toString().replace("'", "''") + "'");
+                    // Pure-Java H2 store: SCRIPT writes a portable SQL dump snapshot.
+                    statement.execute("SCRIPT TO '" + database.toString().replace("'", "''") + "'");
                 }
             }
             Path files = target.resolve("files");

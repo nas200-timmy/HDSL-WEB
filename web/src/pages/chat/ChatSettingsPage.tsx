@@ -1638,6 +1638,7 @@ function DataPanel({
 
   return (
     <div className="chat-settings-stack">
+      <div className="hint">聊天数据库：纯 Java H2（自 v0.7.30 起不再使用 SQLite）</div>
       <div className="chat-settings-card">
         <div className="chat-settings-card-title">附件预览</div>
         <div className="chat-settings-toggle-row">

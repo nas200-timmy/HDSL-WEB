@@ -17,7 +17,7 @@ class SmartBoardTest {
                 "{\"q\":\"柴犬\",\"kind\":\"image\",\"favorite\":true,\"minRating\":3}",
                 sql, args);
         String s = sql.toString();
-        assertTrue(s.contains("prompt LIKE ?"));
+        assertTrue(s.contains("LOWER(prompt) LIKE LOWER(?)"));
         assertTrue(s.contains("kind = ?"));
         assertTrue(s.contains("favorite = 1"));
         assertTrue(s.contains("rating >= ?"));

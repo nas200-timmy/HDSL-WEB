@@ -85,9 +85,7 @@ public final class WebhooksServlet extends HttpServlet {
     private boolean firstSeen(String requestId, String status) throws IOException {
         try {
             db.writeLock().lock();
-            try (PreparedStatement ps = db.conn().prepareStatement(
-                    "INSERT OR IGNORE INTO webhook_event(request_id, kind, attempt, received_at)"
-                            + " VALUES(?,?,?,?)")) {
+            try {
                 int attempt = 1;
                 try (PreparedStatement q = db.conn().prepareStatement(
                         "SELECT COUNT(*) FROM webhook_event WHERE request_id = ?")) {
@@ -96,11 +94,18 @@ public final class WebhooksServlet extends HttpServlet {
                         if (rs.next()) attempt = rs.getInt(1) + 1;
                     }
                 }
-                ps.setString(1, requestId);
-                ps.setString(2, status);
-                ps.setInt(3, attempt);
-                ps.setLong(4, System.currentTimeMillis());
-                return ps.executeUpdate() == 1; // 0 = 已存在 = 重复投递
+                try (PreparedStatement ps = db.conn().prepareStatement(
+                        "INSERT INTO webhook_event(request_id, kind, attempt, received_at)"
+                                + " VALUES(?,?,?,?)")) {
+                    ps.setString(1, requestId);
+                    ps.setString(2, status);
+                    ps.setInt(3, attempt);
+                    ps.setLong(4, System.currentTimeMillis());
+                    ps.executeUpdate();
+                    return true;
+                } catch (java.sql.SQLIntegrityConstraintViolationException conflict) {
+                    return false; // 主键已存在 = 重复投递
+                }
             } finally {
                 db.writeLock().unlock();
             }

@@ -139,10 +139,9 @@ public final class HdslServer {
     /// TUI from the panel.
     private final org.jackhuang.hmcl.web.terminal.TerminalManager terminals;
     private final org.jackhuang.hmcl.web.minecraft.McRuntime mcRuntime;
-    /// 面板聊天（docs/chat.md）：SQLite 会话库、turn 管理器与备份调度。
-    /// `null` when the store could not be opened (an unsupported platform or a
-    /// missing native library). Chat is the only feature whose storage is a
-    /// native dependency; a panel that cannot chat must still boot.
+    /// 面板聊天（docs/chat.md）：纯 Java H2 会话库、turn 管理器与备份调度。
+    /// `null` when the store could not be opened (for example a read-only data
+    /// directory). A panel that cannot chat must still boot.
     private final @Nullable ChatModule chat;
     /// The panel-native Pi agent (RPC), one child per instance. No pi-web
     /// gateway or session daemon is involved.
@@ -219,7 +218,7 @@ public final class HdslServer {
         org.jackhuang.hmcl.web.brand.StudioSource.bindPanelScheme(
                 config.https.enabled ? "https" : "http");
         AuditLog.init(config.dataDir.resolve("logs"));
-        // 自带运行时的包（jlink 裁剪）漏模块只会在用到时才炸——缩略图、SQLite、TLS 各炸
+        // 自带运行时的包（jlink 裁剪）漏模块只会在用到时才炸——缩略图、数据库、TLS 各炸
         // 各的，报错位置离原因十万八千里。启动时点一遍名，缺什么直接说出来。
         java.util.List<String> missingModules =
                 org.jackhuang.hmcl.web.config.PortableInstall.missingModules();
@@ -396,13 +395,12 @@ public final class HdslServer {
             return live != null && live.tlsActive();
         };
 
-        // Panel chat (docs/chat.md): SQLite under <data>/chat, one maintenance
-        // thread, and the turn manager behind /api/chat/*. It is built after
-        // the session gate and elevation store because its servlet needs both.
+        // Panel chat (docs/chat.md): pure-Java H2 under <data>/chat, one
+        // maintenance thread, and the turn manager behind /api/chat/*. It is
+        // built after the session gate and elevation store because its servlet
+        // needs both.
         //
-        // Chat is the only feature backed by a native library (sqlite-jdbc
-        // unpacks its platform binary at runtime). When that fails — an
-        // unsupported arch, a read-only `java.io.tmpdir`, a missing libc — the
+        // If the store cannot be opened (e.g. a read-only data directory), the
         // rest of the panel must still boot: chat becomes 404 instead of
         // turning a working panel into a dead container.
         ChatModule chat;

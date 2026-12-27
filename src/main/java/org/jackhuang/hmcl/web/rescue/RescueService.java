@@ -163,6 +163,22 @@ public final class RescueService {
         return chatStore;
     }
 
+    /**
+     * 数据库只读检查工具的开发者授权判定：浏览器面板处于有效的人类开发者提权窗口内，
+     * 或当前会话持有与聊天/配置/实例管理直接相关的 scope（chat-read / config /
+     * instances:manage / instances / root:system）且未过期。仅持有 transcode、mc 等窄权限
+     * scope 不能顺带解锁整份聊天数据库快照与副本查询。
+     */
+    boolean isDeveloperAuthorizedForDb(RescueSession session) {
+        java.util.Set<String> scopes = session != null ? session.activeScopes() : java.util.Set.of();
+        if (scopes.contains("config") || scopes.contains("chat-read")
+                || scopes.contains("instances:manage") || scopes.contains("instances")
+                || scopes.contains("root:system")) {
+            return true;
+        }
+        return developerElevation != null && developerElevation.latestHumanExpiry() != null;
+    }
+
     /// The trusted workspace root for generic file/command tools.
     public Path workspace() {
         return workspace;
@@ -1514,6 +1530,8 @@ public final class RescueService {
             Path presentWs = session.workspace == null ? workspace : session.workspace;
             registry.register(RescueDeliverables.presentTool(session.id, presentWs, store,
                     ev -> broadcast(session, ev)));
+            registry.register(new InspectDatabaseTool(dataDir(), chatStore,
+                    () -> isDeveloperAuthorizedForDb(session)));
             registry = withAgentDrop(registry);
             // System prompt + tool declarations are part of every request; keep
             // their size for the context popup's break-down.

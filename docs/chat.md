@@ -21,7 +21,7 @@
 - 长文本自动转 `.txt` 附件。
 - 模型能力声明：图片、文件、思考、工具（工具仅标记，不启用）。
 - 聊天页自己的「模型与端点」设置：endpoint profile、自动拉模型、分阶段联通测试、能力覆盖；**不修改主界面账户页**（账户还供 dsh 使用）。
-- SQLite 存储 + 定时/手动备份。
+- 纯 Java H2 存储 + 定时/手动备份（自 v0.7.30 起弃用 SQLite）。
 - 无 JS 保底：`/plain` 纯文本界面（登录、会话列表、历史、发送、附件下载），
   现代界面能力不足时在入口跳转过去，见 [plain-surface.md](plain-surface.md)。
 
@@ -31,7 +31,7 @@
 - 不做 MCP、Skills、Workspace、Phone Use、TTS/语音、PWA、多端同步。
 - 不做多用户共享会话；v1 按面板管理员单用户设计。
 - 不把聊天页塞进 `/i/<id>/`；它是面板自己的页面。
-- 不引入 MySQL/Postgres/H2；用 SQLite。
+- 聊天存储：只使用纯 Java H2（嵌入进程内、无 native 库依赖，任何平台/架构/musl 环境都能运行）；不使用 SQLite，也不引入外部 MySQL/Postgres 服务进程。
 - 不接受宏文档执行；`.docm/.pptm/.xlsm` 不解析宏。
 - 音频/视频可上传保存，v1 不送模型；等能力字段扩展后再接。
 
@@ -82,7 +82,7 @@ React ChatPage
         │
 Java ChatApiServlet
   ├─ ChatService          会话/消息/turn 编排
-  ├─ ChatStore            SQLite
+  ├─ ChatStore            纯 Java H2
   ├─ ChatTurnManager      每个会话一个 active turn
   ├─ EndpointResolver     account -> EndpointProfile
   ├─ ChatProtocol         openai-completions / anthropic-messages
@@ -236,15 +236,49 @@ interface ChatProtocol {
   规则降到 `medium` 重试一次，并可通过批量「思考探测」把真实可用档位写回能力库。要求思考却收到
   0 字思考的运行时健康观测会在界面标红提示重测。
 
-## 6. SQLite 存储
+## 6. 纯 Java H2 存储（自 v0.7.30 起彻底弃用 SQLite）
 
-`sqlite-jdbc` 的 native 库按平台打包在 jar 的 `org/sqlite/native/<os>/<arch>/` 下（Linux
-glibc/musl、macOS、Windows、FreeBSD），首次连接时解压到 `java.io.tmpdir` 再加载，
-`chat.db` 是首次连接时创建的，不需要外部 SQLite，也不需要预建库。如果加载失败
-（不支持的架构、只读或 noexec 的 tmpdir），面板**跳过聊天模块继续启动**，`/api/chat/*`
-按 404 处理，其它功能不受影响。
+> **兼容性说明**：自 **v0.7.30** 起，面板聊天数据库不再使用 SQLite，运行时**完全不依赖
+> `sqlite-jdbc` 或任何 native 库**，只使用纯 Java 的 [H2 Database](https://h2database.com)
+> 嵌入式引擎。这样在未知 CPU 架构、musl/glibc 不匹配、`java.io.tmpdir` 为 `noexec`、
+> 精简容器等任何奇葩环境里，聊天功能都能正常工作，不需要为了驱动去编译/分发原生库。
 
-### 6.1 模型
+- 运行时数据库文件：`<data>/chat/chat.mv.db`（H2，`MODE=LEGACY; DATABASE_TO_UPPER=FALSE;
+  NON_KEYWORDS=KEY,VALUE`）。SQL 只用标准 `UPDATE`/`INSERT` upsert，不依赖方言或原生库。
+- 启动时自动建目录（0700）、建表/补列（幂等，不引 Flyway），并确保默认助手与预设助手存在。
+- 单连接、方法级同步：单用户面板没有连接池，H2 进程内嵌入模式不需要额外服务进程。
+
+### 6.1 旧版本数据的一次性迁移
+
+旧版本可能留下以下文件，全部保留不删，仅用于迁移/回滚备份：
+
+- `<data>/chat/chat.db`（旧 SQLite 主库，可能带 `chat.db-wal` / `chat.db-shm`）
+- `<data>/chat/chat-h2-mirror.mv.db`（未发布中间构建曾短暂产生的 H2 热备镜像；若存在作为兼容接管/回退候选）
+- `<data>/chat/primary-engine.json`（旧版主库偏好）
+
+启动顺序：
+
+1. 已存在 `chat.mv.db`：直接打开，不再读取旧文件。
+2. 旧 `primary-engine.json` 的 `preferredEngine` 为 `h2` 且存在 `chat-h2-mirror.mv.db`：
+   把它改名为 `chat.mv.db` 接管（该镜像里的数据全部保留）。
+3. 存在非空 `chat.db`：用**纯 Java 只读解析器** `SqliteReadOnlyExtractor`（支持 B-Tree
+   内部/叶子页、大文本溢出页链、WAL 校验和验证与最后 commit 帧回放，不加载任何 native 库、
+   绝不修改原文件）读出来，先导入临时 H2 文件 `chat-migrating.mv.db`，成功后再原子改名为
+   `chat.mv.db`。原 `chat.db` 留在原地作为备份，可确认无误后手动删除。
+4. 如果 `chat.db` 损坏/无法解析但存在旧 `chat-h2-mirror.mv.db`：退回接管旧 H2 文件。
+5. 以上都没有或都不可用：创建全新 H2 空库并写入默认助手（聊天功能照常可用）。
+
+迁移只在首次启动做一次；后续启动只直接打开 `chat.mv.db`。
+
+### 6.2 配置与写入策略
+
+- 依赖 `com.h2database:h2:2.3.232`（纯 Java，进 fat jar，无平台原生库）。
+- 流式内容不按 token 写库：内存缓冲，`done`/`stopped` 落最终文本；恢复时每 1s 落快照，
+  异常重启后把残留 `streaming` 消息标记为 `interrupted`。
+- 不再提供主数据库切换接口（`/api/chat/database-engine` 已移除），也没有 SQLite/H2 双持
+  冷却开关；`chat.mv.db` 是唯一主库。
+
+### 6.3 模型
 
 采用 RikkaHub 式「线性节点 + 每个节点多版本」，不做任意 parent_id 树：
 
@@ -284,31 +318,33 @@ chat_setting
 - fork = 复制会话到目标节点为新会话（Phase 4，可选）。
 - 上下文 = 从第一个节点到最后一个节点，每个节点取 active variant。
 
-### 6.2 配置与迁移
-
-- 依赖 `org.xerial:sqlite-jdbc:3.54.1.0`。
-- 文件 `<data>/chat/chat.db`；启动时建目录（0700）。
-- `PRAGMA journal_mode=WAL; synchronous=NORMAL; busy_timeout=5000; foreign_keys=ON;`
-- 迁移用 `PRAGMA user_version` + 顺序 SQL；不引 Flyway。
-- 流式内容不按 token 写库：内存缓冲，`done`/`stopped` 落最终文本；需要恢复时每 1s 落快照。
-
-### 6.3 保留策略
+### 6.4 保留策略
 
 - 设置项 `chat.retention`：`forever`（默认）/ `30d` / `90d` / `180d` / `365d` / 自定义天数。
 - 每日清理任务：删除 `updated_at` 早于阈值的会话、消息、附件文件。
 - 用户手动删除优先；删除会话同时清附件和抽取文本。
 - 备份不受保留策略影响，按备份保留策略单独清理。
 
-### 6.4 备份
+### 6.5 备份
 
 - 默认目录 `/data/backup`，命名 `chat-backup-YYYYMMDD-HHmmss/`。
 - 内容：
-  - `chat.db`：用 `VACUUM INTO` 生成一致快照；
+  - `chat.sql`：用 H2 `SCRIPT TO` 生成一致 SQL 快照；
   - `files/`：附件快照（复制或同盘硬链接）；
   - `manifest.json`：schema version、会话/消息/附件数量、校验和、创建时间。
 - 默认每天 03:17 跑一次，保留最近 7 份；可在设置里改时间/保留数/关闭。
-- 提供「立即备份」按钮和备份列表；恢复流程：停面板 → 替换 `<data>/chat` → 启动迁移。
+- 提供「立即备份」按钮和备份列表；恢复流程：停面板 → **先移走或备份现有 `chat.mv.db`**（只要目标路径 `chat.mv.db` 存在就直接打开它，旧库迁移不会执行）→ 用**完全相同的连接参数**（`jdbc:h2:/data/chat/chat;MODE=LEGACY;DATABASE_TO_UPPER=FALSE;NON_KEYWORDS=KEY,VALUE;AUTO_SERVER=FALSE`，基础路径不带 `.mv.db`）在新库上执行 `RUNSCRIPT FROM '<备份目录>/chat.sql'`（或直接用 `java -cp <jar> org.h2.tools.RunScript -url "<同上 JDBC URL>" -user sa -script <chat.sql 路径>`）生成 `chat.mv.db`，并将备份的 `files/` 覆盖回 `<data>/chat/files/` → 启动。也可参考 [deployment.md](deployment.md) 的恢复小节命令。
 - 备份目录权限 0700；备份包含聊天内容和附件，视同敏感数据。
+- **Agent 只读排查工具 `inspect_database`**（**授权条件**：浏览器面板处于有效的人类开发者提权窗口内，
+  或当前会话持有 `chat-read` / `config` / `instances:manage` / `instances` / `root:system` scope 且未过期；
+  仅持有 `transcode`、`mc` 等窄权限 scope 不能解锁）：
+  调用 `ChatStore.exportSqlSnapshot` 复用面板 `SCRIPT TO` 机制把一致快照导出到隔离目录
+  `<data>/rescue/db-inspection/snap-*`（**不写入 `/data/backup`、不占用正式备份保留配额**），
+  由面板进程导入独立副本 H2 库后提供 `schema` / `query`（强制只读连接 `ACCESS_MODE_DATA=r` + `Connection.setReadOnly(true)` +
+  单条 SELECT/WITH 白名单、禁多语句与 `INTO`/写关键字、禁 `FILE_READ`/`CSVREAD`/`CSVWRITE`/`RUNSCRIPT`/`LINK_SCHEMA` 等文件与脚本函数
+  ——双引号函数名如 `"FILE_READ"` 同样拦截、单引号字符串字面量内容不误判——以及 `FOR UPDATE`，15 秒超时、最多 200 行、单字段 1500 字符截断）。支持用
+  `snapshotId` 复用同一时间点副本多次查询（自动只保留最近 5 份临时快照），并在每次返回中附带
+  `sqlPath` 供模型用 Python 等自行分析。
 
 ## 7. Turn 状态机与重生成
 
@@ -800,10 +836,10 @@ Brave / Exa），选中一个才亮起，并在按钮上显示当前来源；未
 - Store：空库迁移、重复启动、节点/variant、两种重生成、编辑截断、附件清理。
 - Turn：停止、停止与完成竞争、重试、编辑中取消、崩溃恢复。
 - 附件：MIME 嗅探、大小限制、路径穿越、鉴权下载、PDF/Office 抽取、宏文档拒绝、zip bomb。
-- 备份：`VACUUM INTO`、附件快照、manifest、保留清理、恢复。
+- 备份：H2 `SCRIPT TO`、附件快照、manifest、保留清理、恢复。
 - 前端：发送/流式/停止/两种重生成/编辑/复制代码；markdown XSS fixture。
 - 权限：默认 `read` agent ticket 对 `GET/POST /api/chat/*` 均为 403；浏览器 session 正常；`/ws` 仍不可被 agent 使用。
-- 部署：ARM64 SQLite 冒烟；nginx/Caddy 下 `/ws` 升级；子路径 `HDSL_BASE_PATH`。
+- 部署：纯 Java H2 在 x86_64 / ARM64 / musl 下冒烟；nginx/Caddy 下 `/ws` 升级；子路径 `HDSL_BASE_PATH`。
 
 ## 16. 实施阶段
 
@@ -825,7 +861,7 @@ Brave / Exa），选中一个才亮起，并在按钮上显示当前来源；未
 6. **首批协议**：`openai-completions` + `anthropic-messages` 都做。
 7. **能力设置**：放在聊天页模型菜单，与主界面账户页隔离。
 8. **入口**：主界面侧边栏一级「聊天」。
-9. **SQLite**：接受 `<data>/chat/chat.db`；备份到 `/data/backup/chat-backup-<时间>/`。
+9. **H2**：自 v0.7.30 起聊天主库只用纯 Java H2 `<data>/chat/chat.mv.db`（弃用 SQLite，旧 `chat.db` 首次启动自动纯 Java 迁移）；备份到 `/data/backup/chat-backup-<时间>/`。
 10. **工具/控制**：v1 不做，只保留 `tools` capability 字段。
 11. **权限**：聊天用 `chat-read` / `chat-write` / `chat-search` 三个 opt-in scope 开放；设置/备份/账户/删除仍要求 developer elevation；`chat-write` 有 agent 输入上限。
 12. **实例隔离**：v1 不做。聊天是面板级功能，不绑定实例；单用户下实例隔离既不增加安全边界，又会把会话生命周期、备份和 UI 复杂化。只有以后聊天能读实例工作区/日志或按实例分权限时，再加 `scope=instance` 的独立模式。
@@ -989,10 +1025,30 @@ POST   /api/chat/sessions               // body 带 assistantId
   保存成答案。工具轮次用完时先降级为「无工具、基于已有结果作答」，仍为空才报
   `tool_rounds_exhausted`。解析入口是 `ChatTurnManager.parseDsmlToolCalls` /
   `dsmlCallsFromText`，有独立单测。
-- 同类伪调用还有 `<search><query>…</query></search>`：`recoverXmlToolCalls` 会解析成
-  `search_web` 调用并剥离标签；没有闭合的截断块也按已出现的 `<query>` 处理。
-  只有能解析出 query 才动手——正文里只是讨论 `<search>` 标签时原样保留，
-  否则会把后面的回答整段截掉。入口是 `ChatTurnManager.xmlCallsFromText`，有单测。
+- **广义伪工具调用统一治理（`PseudoToolCalls` + `recoverPseudoTools`）**：
+  - 识别范围：DSML（`calls` / `tool_calls`、全角/半角 1~2 根竖线、截断流）、`<tool_call><function=...>` /
+    `<function=...>`（含 `<parameter=q>`、JSON 参数体）、`<search><query>`，并将工具名归一为
+    搜索（`search_web` / `web_search` / `google_search` 等）或抓取（`scrape_web` / `web_fetch` 等）。
+  - **代码示例保护**：Markdown 代码围栏 ```` ``` ```` 与行内反引号内的标记不解析、不剥离，彻底杜绝误删讲解代码的回答。
+  - **分流策略**（统一在 `recoverPseudoTools`）：
+    1. 用户本轮开了搜索：若客户端 `turn.tools` 有对应工具，转成正常 `ToolCall` 执行；若未下发客户端工具
+       （如 DeepSeek 官方服务端协议、工具预算用完），代理执行搜索并以普通 `user` 资料消息回灌（兼容不支持
+       `role="tool"` 的协议），重灌独立计数上限 `pseudoRefills < 2`，避免死循环。
+    2. 用户本轮未开搜索：模型写顺手输出了搜索伪调用时，**绝不偷跑联网流量**，剥离标记并回灌提示模型基于
+       已有知识直接作答（同样最多重灌 2 次）。
+    3. 未知工具名伪块：剥掉标签保留已有自然语言正文；正文若被剥空则给出明确提示，不拿 XML 当答案。
+  - **流式扣留与精确补发**：`dsmlSafeEmitLength` 统一委托 `PseudoToolCalls.safeEmitLength`，同时扣住
+    `<tool_call`、`<function=`、`<search>` 起始片段（不在屏幕上闪过标签）；`releaseHeld` 改用清洗时精确计算的
+    `retainedHeld`（原 held 区间剔除被剥标记后的剩余文本），不再靠 `endsWith` 猜测导致漏字或重发标签。
+  - **源头提示词**：`ChatSearchService.declaration` 在未下发工具时附加 `noToolMarkupDeclaration`，
+    明确禁止模型输出 DSML / `<tool_call>` 文本标记。
+
+- **模型与账户跨供应商串台保护（`resolve`）**：当会话选定 `model` 不属于当前 `account`（例如 DeepSeek 会话里选
+  了 `k3.2-flash` 导致把 Kimi 模型发给 `api.deepseek.com` 报 400 `request Error`）时，`resolve` 先检查
+  `profile.models()`；不在当前账户模型列表内时自动在其它带 key 账户中查找包含该模型的账户并切换；若未找到
+  且属于明显跨官方厂商错配（如 `deepseek` 官方账户配 Kimi 模型、`kimi-coding` / `moonshotai-cn` 官方账户配
+  DeepSeek 模型，由 `isClearlyForeignModelFamily` 判定），直接抛出可读的 `400 model_not_on_account` 提示用户，
+  不再把注定 400 的请求发往上游；聚合中转账户（如百炼、OpenRouter）不受此限制。
 
 ### 21.5 验证
 

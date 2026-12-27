@@ -22,7 +22,7 @@ public final class SmartBoard {
             return;
         }
         if (rule.has("q") && !rule.get("q").getAsString().isBlank()) {
-            sql.append(" AND (prompt LIKE ? OR tags_json LIKE ?)");
+            sql.append(" AND (LOWER(prompt) LIKE LOWER(?) OR LOWER(tags_json) LIKE LOWER(?))");
             args.add("%" + rule.get("q").getAsString() + "%");
             args.add("%" + rule.get("q").getAsString() + "%");
         }

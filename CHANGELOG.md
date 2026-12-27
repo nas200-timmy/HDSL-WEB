@@ -2,6 +2,74 @@
 
 版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)；每条记录「改了什么」与「为什么」。
 
+## v0.7.30 — 2026-12-27 · 聊天与 Studio 全面切换纯 Java H2（彻底弃用 SQLite）、数据库排查与伪工具治理
+
+> **升级必读（数据库引擎变更，故版本号从 v0.7.23 跳到 v0.7.30 作明显标识）**：自 **v0.7.30** 起，
+> **面板聊天库与内嵌 Studio 元数据双双彻底弃用 SQLite**，全项目不再依赖 `sqlite-jdbc` 或任何数据库
+> native 库，统一使用纯 Java H2（`MODE=LEGACY`）。升级后**首次启动会自动迁移旧库**：聊天旧 `chat.db`（含 WAL）
+> → `<data>/chat/chat.mv.db`；Studio 旧 `studio.db`（含 WAL）→ 实例数据目录 `studio.mv.db`；两处原 `chat.db` /
+> `studio.db` 都保留不动作为备份。聊天备份产物从 `chat.db` 变为 **`chat.sql`**，手动恢复方式见下文与
+> `docs/chat.md §6.5` / `docs/deployment.md`（不能再拿备份里的 `chat.db` 直接替换目录）。
+
+### 聊天数据库彻底切换纯 Java H2（移除 SQLite 运行时）
+
+- **移除 `org.xerial:sqlite-jdbc` 依赖**及 native 库解压：`build.gradle.kts`、`libs.versions.toml` 与 `NOTICE` 移除 SQLite JDBC（同步补入 H2 的 MPL-2.0 许可证声明），只保留纯 Java `com.h2database:h2`（2.3.232）。这是为适配未知 CPU 架构、musl/glibc 不匹配、`java.io.tmpdir` 为 `noexec` 等极简环境做的取舍——运行时不解压、不加载任何数据库 native 库，聊天功能在这些环境下始终可用。
+- **存储层重写为只打开 H2**：`ChatStore` 使用 `<data>/chat/chat.mv.db`（连接参数 `MODE=LEGACY;DATABASE_TO_UPPER=FALSE;NON_KEYWORDS=KEY,VALUE;AUTO_SERVER=FALSE`），表结构集中在新增的 `ChatSchema`（单连接、方法级同步），UPSERT 改为标准 `UPDATE` 后 `INSERT` 不依赖方言 SQL。发布前中间构建曾短暂做过的 H2 双写镜像、手动选择 SQLite/H2 与 1 小时切换冷却**已全部撤下**（`/api/chat/database-engine` 接口、前端设置页「主数据库引擎」卡片、`primary-engine.json` 偏好与冷却逻辑删除），正式用户只经历 SQLite → H2 一步迁移。设置页保留提示「聊天数据库：纯 Java H2（自 v0.7.30 起不再使用 SQLite）」。
+- **Fat jar JDBC 驱动注册加固**：`shadowJar` 增加 `duplicatesStrategy = DuplicatesStrategy.INCLUDE` 后配合 `mergeServiceFiles()`，修 Gradle 8/9 默认 `EXCLUDE` 在合并 `META-INF/services/java.sql.Driver` 前就把重复 service 文件丢弃导致驱动条目被截断的问题；`ChatStore` 同时在启动时显式 `Class.forName("org.h2.Driver")` / 注册驱动并校验 `DriverManager` 已含 H2，打开连接遇到 `No suitable driver` 时再兜底直接 `new org.h2.Driver().connect(url, props)`——双层兜底保证 fat jar 里 H2 一定连得上。
+- **一次性旧数据迁移（保留原文件）**：首次启动若 `chat.mv.db` 尚不存在：
+  1. 旧偏好记录 `primary-engine.json` 为 `h2` 且存在未发布中间构建留下的 `chat-h2-mirror.mv.db` → 直接改名为 `chat.mv.db` 接管；
+  2. 否则存在非空旧 `chat.db`（连同 `chat.db-wal`）→ 用纯 Java 只读解析器 `SqliteReadOnlyExtractor`（自实现 SQLite B-Tree 内部/叶子页遍历、大文本 overflow 页链、record varint/serial type 解码、WAL checksum 验证与最后一个 commit 帧回放，**不加载任何 native 库也不修改原文件**）全量读出，按外键安全顺序在事务里批量导入临时 H2 文件 `chat-migrating.mv.db`，成功后原子移动为 `chat.mv.db`（不支持原子移动时退普通替换）。原 `chat.db` 留在原地作备份，确认无误后可手动删；
+  3. `chat.db` 损坏/解析失败时删除半成品临时库，回退接管旧 `chat-h2-mirror.mv.db`（若有），再不行则创建全新空库并写入默认助手，**聊天模块照常启动不卡死**。已存在 `chat.mv.db` 时直接打开，后续启动不再读旧文件。
+- **备份改为 `SCRIPT TO` SQL 快照**：`ChatBackupService` 与备份恢复改用 H2 `SCRIPT TO` 在 `synchronized(store)` 内导出 `chat.sql`（与 `files/` 附件快照、`manifest.json` 放在一起，同样受保留份数清理），不再用 SQLite `VACUUM INTO`。恢复须先移走现有 `chat.mv.db` 再按相同 JDBC 参数导入 `chat.sql`（完整命令见 `docs/deployment.md` 与 `docs/chat.md §6.5`）。
+
+### Studio 元数据同步切换纯 Java H2（内嵌 `studio.jar` 也不再带 SQLite）
+
+- **Studio 独立构建切 H2**：`studio/build.gradle.kts` 与 Studio 独立 catalog `studio/gradle/libs.versions.toml`
+  移除 `sqlite-jdbc` 改 `h2` 2.3.232（根 catalog 早已移除 `sqlite-jdbc` 项，至此全仓无 SQLite JDBC 依赖）；Studio
+  `shadowJar` 同样加 `duplicatesStrategy = INCLUDE` + `mergeServiceFiles()` 保留 `java.sql.Driver` service 合并，
+  打出的 `studio.jar` 实测只有 `org.h2.Driver` 且不含任何 SQLite 类或 `.so/.dll/.dylib` native 库。CI `build.yml`
+  在 JDK 21 腿新增 Studio `gradlew test` 步骤（Studio toolchain 固定 Java 21）。
+- **`Db` 迁移与 SQL 方言全量对齐**：运行时文件改为 `studio.mv.db`；schema 版本从 SQLite `PRAGMA user_version`
+  迁到内置表 `studio_meta.user_version`（当前 v13）；`hasColumn` 改查 `INFORMATION_SCHEMA.COLUMNS`；多语句 DDL
+  经 H2 `RunScript` 执行并移除 H2 不支持的部分索引 `WHERE`；**所有 DDL `INTEGER` 改 `BIGINT`**（修 SQLite 64 位
+  INTEGER 迁到 H2 32 位后毫秒时间戳 `Numeric value out of range`）；upsert 改为 `writeLock` 内先 `UPDATE` 后
+  `INSERT`（精确保留原 ON CONFLICT 只更新指定列语义，不覆盖 `created_at` 等）；`INSERT OR IGNORE` 改为逐行执行
+  并捕 `SQLIntegrityConstraintViolationException`（不覆盖用户改过的内置预设和模板）；`COLLATE NOCASE` 改
+  `LOWER(...) = LOWER(...)`；`asset`/`message`/`job` 增加自增列 `row_seq`（v13）替代 SQLite `rowid` 排序以保住同毫秒
+  插入顺序（批量出图顺序不乱）；`LIKE` 搜索包 `LOWER` 保留 SQLite 英文大小写不敏感行为；8 处可空整型列读取改
+  `rs.getInt` 三元避免 H2 `BIGINT` `getObject` 返回 `Long` 强转 `Integer` 报错；H2 URL 加 `TRACE_LEVEL_FILE=0`（聊天
+  `ChatSchema.h2Url` 与 `InspectDatabaseTool` 副本 URL 同步加上）不在数据/测试目录生成 `.trace.db` 文件；原未使用的
+  `Db.vacuumInto` 替换为 `Db.backupTo` H2 `SCRIPT TO` 一致快照。另修 `JobEngine` 回调去重测试避免与后台 worker
+  手写 `external_id` 竞态。
+- **Studio 旧库自动迁移**：`studio.mv.db` 不存在且旧 `studio.db` 存在时，纯 Java `SqliteLegacyReader`（与聊天同源的
+  纯 JDK SQLite 格式解析器，含已提交 WAL 帧回放与合并页 1 读 `user_version`）把行导入临时 H2（按列交集写入，
+  新增列走 H2 DEFAULT，`row_seq` 自动按原始行序生成），从旧版本号幂等升级到 v13 后原子改名为 `studio.mv.db`，
+  原 `studio.db` 保持 sha256 不变。新增真实 Python `sqlite3` 生成的「主库 + 未 checkpoint WAL」夹具测试覆盖，
+  本地 **235 个 Studio 测试全过**；相关文档（`docs/studio.md`、`studio/README.md`、`studio/docs/*`、`docs/brands.md`
+  与 `NOTICE` 的 H2 用途说明）同步更新。
+
+### 新增只读数据库排查工具 `inspect_database`（发版前审查加固）
+
+- **快照与副本隔离**：供 Rescue Agent 排查聊天数据问题而不碰生产库。调用 `ChatStore.exportSqlSnapshot` 在独立隔离目录 `<data>/rescue/db-inspection/snap-<时间>-<随机>/` 生成一致 `chat.sql` 与计数/sha256 `manifest.json`（**不写 `/data/backup`、不触发正式备份配额清理、不复制附件大文件**），再由面板导入独立的 `copy/copy` H2 副本库。支持 `snapshot`（生成并看 schema）、`schema`（列全部表结构与行数）、`query`（带 `snapshotId` 复用同一时间点副本继续查，不带则先新建快照再查）与 `cleanup`；每次操作自动只保留最近 5 份临时副本，查询连接用完即关释放文件锁。每次返回附带 `sqlPath` 供模型用 Python 等自行分析 SQL 文本。生产 `.mv.db` 与生产连接永不直接暴露给查询。
+- **发版审查发现并修复的两个安全漏洞**：
+  - **封堵 H2 文件读取函数绕过 SELECT 白名单**：原禁用关键字表有 `CSVREAD`/`CSVWRITE`/`RUNSCRIPT` 却漏了 H2 自带的 **`FILE_READ`**——实测在 `ACCESS_MODE_DATA=r` 只读连接上 `SELECT FILE_READ('/etc/hostname')` 能正常执行并返回文件内容 BLOB，且 SQL 以 `SELECT` 开头不含其它禁词就能过校验；更隐蔽的是 `SELECT "FILE_READ"('/path')`——双引号在 SQL 里是标识符，原 `stripCommentsAndStrings` 把 `"..."` 内容整个抹掉后正则完全看不到函数名，而 H2 实测 `"FILE_READ"` 同样能执行！现把 `FILE_READ`/`FILE_WRITE`/`LINK_SCHEMA`/`INTO`/`EXEC`/`EXECUTE` 加入禁用正则（H2 引擎层 `ACCESS_MODE_DATA=r` + `Connection.setReadOnly(true)` 拒写表兜底不变），双引号标识符**保留内部文本**参与正则匹配使 `"FILE_READ"` 无法藏匿；单引号字符串字面量（如 `'FILE_READ'` 文本）继续抹内容避免误伤正常查询。校验失败的 SQL 在建快照之前就拒绝。
+  - **收窄「任一非空 scope 即可查库」的授权过宽**：原 `isDeveloperAuthorizedForDb` 只看 `session.activeScopes()` 非空，意味着用户只给会话授了 `transcode`（转码）或 `mc` 这类窄权限 scope，模型就能 dump 全部私聊快照并用 SQL 查所有聊天。现要求浏览器面板处于有效的人类开发者提权窗口内（`latestHumanExpiry()` 已过滤过期与匿名 bearer 项），**或**会话持有 `chat-read` / `config` / `instances:manage` / `instances` / `root:system` 之一且未过期（`activeScopes()` 自带 `elevatedUntil` 过期判断）。
+- **其余既有防线保留**：仅允许 `SELECT`/`WITH` 开头单条语句、禁多语句分号、禁写/DDL/备份/脚本/锁行（`FOR UPDATE`）关键字、副本 H2 只读模式、`setQueryTimeout(15)`、`setMaxRows(201)`（单次最多 200 行）、单字段超 1500 字符截断；`snapshotId` 路径限定在隔离目录内以 `snap-` 前缀的目录名，拒绝 `/`、`\` 与 `..` 路径穿越。
+
+### 聊天伪工具标记统一治理与跨账户选模型 400 修复
+
+- **`PseudoToolCalls` 统一解析器治理「正文裸输出工具 XML/DSML」**（线上数据库残留样本包括 `deepseek-flash`/`v4-pro` 的 DSML 裸调用、`mimo-v2.6-pro` 混在正文里的 `<tool_call><function=...>`）：
+  - 覆盖 DSML（`calls`/`tool_calls`、全角/半角 1~2 竖线、流式截断块）、`<tool_call><function=...>` / `<function=...>`（支持 `<parameter=q>`、`<query>` 与 JSON 参数体）与 `<search><query>`；`search_web`/`web_search`/`google_search` 等搜索别名与 `scrape_web`/`web_fetch` 等抓取别名统一归类。
+  - **代码示例保护**：Markdown 代码围栏与行内反引号内的标记视为正文示例，不解析、不剥离，讲解工具格式或贴代码时不误删正文。
+- **主循环统一 `recoverPseudoTools` 接管（替换原 DSML/XML 三套割裂恢复逻辑）**：
+  - 本轮开了搜索且客户端 `turn.tools` 有对应工具 → 转成正常 `ToolCall` 进工具循环执行；
+  - 本轮开了搜索但未下发客户端 tools（如 DeepSeek 官方服务端工具协议 `turn.tools` 为空，或搜索预算耗尽）→ **面板代理执行本地搜索**并用普通 `user` 资料消息回灌结果（兼容不支持 `role="tool"` 的协议），独立 `pseudoRefills < 2` 计数防死循环——修好了 DeepSeek 官方协议下模型在正文写 `search_web` DSML 被当普通回答落库的问题；
+  - **本轮未开搜索**：模型顺手写搜索伪调用时**绝不偷跑联网请求**，剥除标记并回灌提示模型基于已有知识作答（同样最多回灌 2 次）；
+  - 未知工具名伪块：剥除标签保留已有自然语言正文，剥完为空给明确提示，不把一屏 XML 当成功答案落库。
+- **流式扣留与补发修复**：`dsmlSafeEmitLength` 委托 `PseudoToolCalls.safeEmitLength`，扣住 `<tool_call`、`<function=`、`<search>` 及半截标签片段，用户屏幕不再闪出半截标签；修 `releaseHeld` 用 `endsWith` 在代码块闭合反引号或中段标记场景漏发/重发尾部的问题，改为清洗时精确计算 `retainedHeld`（原 held 区间剔除被剥标记后的剩余文本）。`ChatSearchService.declaration` 在未下发工具时与 `exhaustedDeclaration` 附加 `noToolMarkupDeclaration` 禁令提示词。
+- **Anthropic 协议合并连续 tool 消息丢失 `tool_call_id` 修复（`172d057d`）**：多轮并行 `search_web` 历史切到 Anthropic 协议模型（如 `k3.2-flash`）时，原 `AnthropicProtocol.prepare` 把两条连续 `role="tool"` 消息合并成只拼接文本的 `ChatMessage`，丢掉第 4/5 个构造参数导致 `toolCallId` 变 `null`，转 Anthropic JSON 只产出一个 `tool_use_id=""` 的 `tool_result` 块，与前面 assistant 的两个 `tool_use` 数量与 id 都对不上，被 Kimi 等严格网关回 400。现改为先逐条转 `(wireRole, content blocks)`（`tool` → user 角色的独立 `tool_result` 块，`assistant` → text + `tool_use` 块），仅把相邻同 `wireRole` 的块**追加进同一 content 数组**，每个 `tool_result` 保留各自真实 `tool_use_id`；新增 `AnthropicProtocolTest` 钉住 role 交替与 tool_use/tool_result id 集合精确相等。
+- **跨账户选模型导致 HTTP 400 串台修复**：现象为会话旧账户是 DeepSeek（`account_name=deepseek|...`）却选了 Kimi `k3.2-flash`，请求被原样发到 `https://api.deepseek.com/chat/completions` 换回上游 400 `invalid_request_error`。`ChatTurnManager.resolve` 现在当非预设模型不在当前账户 `profile.models()` 缓存列表里时，先在其它带 key 账户的模型清单里查找包含该模型的账户并自动切换（同步落盘更新会话 `model`/`account_name`、按新账户重算 profile/协议/能力/思考参数）；找不到且属于明显官方跨家错配（`isClearlyForeignModelFamily`：DeepSeek 官方账户配 Kimi/Moonshot 模型、Kimi 官方账户配 DeepSeek 模型）时抛可读 `400 model_not_on_account` 指引用户重选，不再盲目发往错误上游；聚合中转账户不受影响。DeepSeek 官方预设助手保持固定 DeepSeek 账户逻辑不变。
+
 ## v0.7.23 — 2026-12-26 · 应急 Agent 产物交付与撤回体验、外观定制、Git 工具增强与 ACP 门禁收口
 
 本版本来自 `web-shell` 分支（17 个功能/修复提交），在合并 `main` 前于 `web-shell` 本地完成安全审查、补修与全量验证。Go 客户端契约无变化，`hdsl-tui` 无需适配。

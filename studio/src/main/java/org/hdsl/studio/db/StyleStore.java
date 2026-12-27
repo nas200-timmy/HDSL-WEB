@@ -126,7 +126,7 @@ public final class StyleStore {
         Profile byId = get(kind, key);
         if (byId != null) return byId;
         try (PreparedStatement ps = db.conn().prepareStatement(
-                "SELECT " + COLUMNS + " FROM " + table(kind) + " WHERE name = ? COLLATE NOCASE")) {
+                "SELECT " + COLUMNS + " FROM " + table(kind) + " WHERE LOWER(name) = LOWER(?)")) {
             ps.setString(1, key);
             try (ResultSet rs = ps.executeQuery()) {
                 if (rs.next()) return read(rs, kind);

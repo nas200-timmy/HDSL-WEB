@@ -111,7 +111,7 @@ Grok Build
 | 手机 | 窄屏（≤760px）或矮屏（≤520px）自动切换移动版式：主导航收成抽屉、子侧栏变顶部标签条、启动面板变成贴底操作栏；可点区域 44px；支持「加到主屏幕」。见 [docs/ui-spec.md §14](docs/ui-spec.md) |
 | 账户 | 为供应商填一次 API Key；供应商与模型来自 [models.dev](https://models.dev)（200+ 家，选中即带出端点、协议与密钥变量），也可手输。阿里云百炼 / 千问与阿里云 Token Plan 是内置一等供应商：不依赖 models.dev 也带端点、协议和模型清单；其模型列表在账户页打开时补拉、并每 6 小时自动刷新。目录优先从 models.dev 的 GitHub 源码归档解析（比 api.json 快一个数量级），归档不可用再回源 api.json；都不可达时退回内置供应商与手输。见 [docs/ui-spec.md §4](docs/ui-spec.md) |
 | HTTPS / 证书管理 | 自签、上传 PEM / PKCS#12 / JKS / JCEKS、热重载；按主域名分组管理多张证书与 SNI；内置 ACME DNS-01 自动签发与续期（Cloudflare、阿里云、腾讯云 DNSPod API 3.0、GoDaddy、DigitalOcean、Vultr），支持 staging、通配符、旧配置迁移与独立 DNS 凭据；凭据对话框给出申请入口与最小权限，保存前可「测试凭证」。DNS/CA 凭据存 `auth/acme.json`（0600），证书注册表存 `certs/registry.json`（0600），都不进 `server.yaml`。见 [docs/deployment.md §2](docs/deployment.md) |
-| 聊天 | 面板内的多助手聊天页：流式输出、停止、两种重新生成、跨服务模型选择（资源管理器式的来源→品牌→模型树：阿里云百炼是盘符，Qwen / DeepSeek / Kimi / GLM / 混元 / 豆包 / MiMo / StepFun 等是文件夹；来源可折叠、可隐藏并记住状态）、按轮思考/搜索时间线（普通协议与流式也走）、右侧附件预览栏（图片/音视频/PDF 原生渲染，文本分页，CSV 表格）、图片/PDF/Office 附件与长文本转附件、按助手隔离系统提示词；会话存 SQLite，可每日备份。可选联网搜索（博查 / DeepSeek / 智谱 / Tavily / Brave / Exa），输入区可按消息选搜索源，模型只会拿到只读的 `search_web` / `scrape_web`，不能触发面板操作。独立 `/chat/settings` 收成 5 组：个人资料 / 模型 / 联网搜索 / 数据与备份 / 安全与网络。内置可开关的「DeepSeek 官方」预设角色：固定 DeepSeek 官方协议，使用官方联网搜索、读链接、来源引用、按块思考/搜索时间线与自动标题，不读面板搜索 provider；默认助手兼容 DeepSeek 的 DSML 文本工具调用。支持会话分叉、单会话导出与 DeepSeek 导出包导入，Markdown 支持 KaTeX 公式。见 [docs/chat.md](docs/chat.md) |
+| 聊天 | 面板内的多助手聊天页：流式输出、停止、两种重新生成、跨服务模型选择（资源管理器式的来源→品牌→模型树：阿里云百炼是盘符，Qwen / DeepSeek / Kimi / GLM / 混元 / 豆包 / MiMo / StepFun 等是文件夹；来源可折叠、可隐藏并记住状态）、按轮思考/搜索时间线（普通协议与流式也走）、右侧附件预览栏（图片/音视频/PDF 原生渲染，文本分页，CSV 表格）、图片/PDF/Office 附件与长文本转附件、按助手隔离系统提示词；会话存纯 Java H2（自 v0.7.30 起弃用 SQLite，旧 chat.db 自动迁移），可每日备份。可选联网搜索（博查 / DeepSeek / 智谱 / Tavily / Brave / Exa），输入区可按消息选搜索源，模型只会拿到只读的 `search_web` / `scrape_web`，不能触发面板操作。独立 `/chat/settings` 收成 5 组：个人资料 / 模型 / 联网搜索 / 数据与备份 / 安全与网络。内置可开关的「DeepSeek 官方」预设角色：固定 DeepSeek 官方协议，使用官方联网搜索、读链接、来源引用、按块思考/搜索时间线与自动标题，不读面板搜索 provider；默认助手兼容 DeepSeek 的 DSML 文本工具调用。支持会话分叉、单会话导出与 DeepSeek 导出包导入，Markdown 支持 KaTeX 公式。见 [docs/chat.md](docs/chat.md) |
 | 纯文本版 | 无 JavaScript 的 `/plain`：登录、会话列表、历史、发送、附件上传/下载、停止与重新生成、改标题/删会话、切模型与思考档位、提权；增强模式下会话与正文长轮询更新，Markdown 与公式由服务端渲染，发送后不用整页刷新。IE11 直接进这里（不再先落「浏览器太旧」提示页），w3m / lynx 保留纯表单路径，`/plain/old` 是确实跑不了时的说明页。会话页是头像列 + 气泡 + 卡片输入区，进入会话自动落底，向上翻阅时轮询不抢滚动。现代界面在入口检测 fetch / WebSocket / flex，缺任何一项就跳到提醒页，可一键进入纯文本版。见 [docs/plain-surface.md](docs/plain-surface.md) |
 | 创建实例 | 创建即安装；未安装的实例点「启动」会先装再启；进度与失败原因都在面板上。见 [docs/launcher-orchestration.md](docs/launcher-orchestration.md) |
 | 品牌实例 | 安装、版本共享与实验性边界见 [docs/brands.md](docs/brands.md)；已安装版本可在面板删除（使用中或 `current` 指向的版本受保护）；Pi 的原生界面（默认 agegr/pi-web 0.25.0 内核，可切手搓 RPC 经典版；不启动旧 pi-web 网关）见 [docs/pi-native.md](docs/pi-native.md)；图文实例 ComfyUI（源码构建、可选包裁剪到 ~3 GB）见 [docs/image-instance.md](docs/image-instance.md)；第一方 HDSL Studio（面板页 `/studio/<id>`、版本化安装/升级、默认单实例）见 [docs/studio.md](docs/studio.md)；Grok Build（TUI，`~/.grok/config.toml` 注入模型）见 [docs/brands.md](docs/brands.md)；Octop 见 [docs/octop.md](docs/octop.md)；ZCode 见 [docs/zcode-experimental.md](docs/zcode-experimental.md)（版本目录、按实例的最低版本/凭据格式闸门、3.18.x credential-secret 与密钥轮换）。Qwen / MiMo / MiniMax / Grok 是纯终端品牌（无网页进程、端口与 `/i/` 挂载） |
@@ -183,7 +183,7 @@ Linux / macOS：
 (cd brands/pi-agegr && npm ci --ignore-scripts)   # Pi 默认 agegr Host 依赖
 ./gradlew shadowJar
 # → build/libs/hdsl-web-0.1.0-dev.jar
-# 正式版本号：./gradlew shadowJar -PreleaseVersion=0.7.23
+# 正式版本号：./gradlew shadowJar -PreleaseVersion=0.7.30
 ```
 
 Windows（PowerShell）：
@@ -390,8 +390,8 @@ Windows 上有两个目录，别混：
 | `/data/transcode/` | 转码自己的状态：`feature.json`（功能门）、`queue.json`、`presets/`、每个任务的日志、`tools/ffmpeg/`（受控 ffmpeg 运行时：版本线、`current` 指针、构建记录与回滚）；片源与产物在媒体根 | 预设是，其余可重建 |
 | `/data/toolchains/` | 自举与构建工具链（root 拥有、agent 不可写）：运行时闭包、CA bundle、CPython、Zig / w64devkit、uv、ffmpeg 构建工具链 | 否（可重装） |
 | `/data/instance-id` | 面板实例 id：会话 cookie 按「实例 + 端口」命名，删掉等于让所有登录失效 | 是 |
-| `/data/chat/` | 面板聊天：`chat.db`（SQLite，会话/助手/附件元数据）与 `files/`（按 sha256 去重的附件与抽取文本） | 是 |
-| `/data/backup/` | 聊天备份 `chat-backup-<时间>/`（db 快照、附件、manifest）；目录与保留份数可在聊天设置里改 | 是 |
+| `/data/chat/` | 面板聊天：`chat.mv.db`（纯 Java H2，会话/助手/附件元数据；v0.7.30 起弃用 SQLite，旧 `chat.db` 首次启动自动迁移）与 `files/`（按 sha256 去重的附件与抽取文本） | 是 |
+| `/data/backup/` | 聊天备份 `chat-backup-<时间>/`（`chat.sql` 快照、附件、manifest）；目录与保留份数可在聊天设置里改 | 是 |
 
 工作区是 dsh 会话的「项目根」，不是面板放实例的目录。要持久化或让 dsh 直接编辑宿主机目录，
 取消 compose 里对应那行的注释：`- /srv/dsh-workspace:/home/hdsl/workspace`（让 uid/gid 1000

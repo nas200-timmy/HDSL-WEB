@@ -450,7 +450,7 @@ OpenCode / PI WEB 走 npm registry，TTL 30 分钟。同一品牌同时只有一
 
 `singleInstance` 现在有两类使用者，语义要分开看：
 
-- **Studio（默认开启）**：正式版把 Studio 当一个工作台——一个部署一个实例，数据（`studio.db`、
+- **Studio（默认开启）**：正式版把 Studio 当一个工作台——一个部署一个实例，数据（`studio.mv.db`（旧 `studio.db` 自动迁移）、
   素材、媒体 key）都在实例目录里。再建第二个实例会被 API 以 409 `single_instance` 拒绝，
   页面把创建入口置灰并引导打开已有实例。这个开关**可以显式关闭**变成多实例模式（一个部署
   服务多个项目/租户），关闭状态会落盘，不会被默认值重新打开。

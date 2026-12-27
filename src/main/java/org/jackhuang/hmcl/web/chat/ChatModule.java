@@ -23,7 +23,7 @@ import org.jetbrains.annotations.NotNullByDefault;
 
 import java.sql.SQLException;
 
-/// 聊天模块的装配与生命周期：一个 SQLite 库、一个服务门面、一个维护线程。
+/// 聊天模块的装配与生命周期：一个纯 Java H2 库、一个服务门面、一个维护线程。
 @NotNullByDefault
 public final class ChatModule implements AutoCloseable {
 

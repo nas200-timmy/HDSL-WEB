@@ -109,7 +109,7 @@ Java 21 + Jetty 12 · 单 jar（纯 API 后端）· 虚拟线程
                      │            └─► McpClient（外部工具，P1）
                      └─► LlmProvider SPI（OpenAI 兼容，P1）
   McpServer ◄── 面板里的 agent 实例经反代驱动（P2）
-SQLite（元数据）+ 内容寻址文件库（产物/缩略图）
+纯 Java H2（元数据）+ 内容寻址文件库（产物/缩略图）
 ```
 
 ## 开发

@@ -338,7 +338,7 @@ HTTPS——明文下 `POST /api/developer/password` 与 `/api/developer/elevate`
 [security.md §2.10](security.md#210-证书acme-凭据与-sni)。启用 HTTPS 后例外自动失效。
 若不需要这个便利，也可以恢复无条件提权（移除该豁免）。
 
-可执行验收（用临时面板；`<jar>` 换成 `build/libs/hdsl-web-0.7.23.jar`）：
+可执行验收（用临时面板；`<jar>` 换成 `build/libs/hdsl-web-0.7.30.jar`）：
 
 ```bash
 # 明文 + 已设开发者密码 + developer_guard=all：
@@ -501,13 +501,26 @@ docker compose start hdsl-web
 只要 `/data` 就够了：`server.yaml`、证书、账号哈希、全部实例、pnpm store、corepack 缓存都在里面。
 `/data/pnpm-store` 与 `/data/corepack` 可以还原后重建（重新下载），嫌大的话备份时排除它们。
 
-聊天也在这条边界里：`/data/chat/` 是 `chat.db`（SQLite）与按 sha256 去重的附件，`/data/backup/`
-是面板自己做的聊天备份（`chat-backup-<时间>/`，含 db 快照、附件与 manifest）。两者都随
+聊天也在这条边界里：`/data/chat/` 是 `chat.mv.db`（纯 Java H2，v0.7.30 起弃用 SQLite）与按 sha256 去重的附件，`/data/backup/`
+是面板自己做的聊天备份（`chat-backup-<时间>/`，含 `chat.sql` SQL 快照、附件 `files/` 与 `manifest.json`）。两者都随
 `/data` 一起拷走；如果聊天设置里把备份目录改到了别处，那个目录要单独备份。
 
 > 聊天数据里有供应商 API key 与全部会话，按敏感数据对待：目录是 0700，备份产物的属主要
-> 自己确认。只想恢复聊天时，可以停面板 → 用备份里的 `chat.db` + `files/` 替换
-> `/data/chat/` → 启动（schema 版本向前迁移，不做降级）。
+> 自己确认。**只想恢复聊天时**（v0.7.30 起备份里是 `chat.sql`，不再有 `chat.db` 文件可直接替换）：
+>
+> 1. 停面板，先把现有 `/data/chat/chat.mv.db` 移走备份（否则新库不会落到干净文件上）。
+> 2. 用 fat jar 内嵌的 H2 `RunScript` 或 H2 Shell，按面板**完全相同的 JDBC 连接参数**把备份的
+>    `chat.sql` 导入生成新的 `/data/chat/chat.mv.db`（基础路径不带 `.mv.db` 后缀）：
+>
+>    ```bash
+>    java -cp <hdsl-web.jar> org.h2.tools.RunScript \
+>      -url "jdbc:h2:/data/chat/chat;MODE=LEGACY;DATABASE_TO_UPPER=FALSE;NON_KEYWORDS=KEY,VALUE;AUTO_SERVER=FALSE" \
+>      -user sa -script /data/backup/chat-backup-<时间>/chat.sql
+>    ```
+>
+>    （H2 Shell / SQL 客户端里等价执行 `RUNSCRIPT FROM '/data/backup/chat-backup-<时间>/chat.sql'`，连接 URL 同上。）
+> 3. 将备份里的 `files/` 覆盖合并回 `/data/chat/files/`（保持属主/权限可读），再启动面板。
+> 详见 [chat.md §6.5](chat.md) 与迁移规则（若目标上 `chat.mv.db` 不存在，`chat.db` 旧迁移不会自动触发，必须先放好恢复好的 `chat.mv.db`）。
 
 ### 恢复：空卷 + 解包 + 修属主
 
@@ -626,7 +639,7 @@ docker.io/library/node:22-bookworm-slim: … dial tcp 208.77.47.172:443: connect
 ./docker-install.sh                          # 菜单：国内（推荐/备选）/ 官方
 ./docker-install.sh --no-mirror              # 官方源：npmjs / nodejs.org / Docker Hub
 ./docker-install.sh --base-registry docker.1ms.run   # 只换底座仓库，npm/Node 照旧
-./docker-install.sh --pull 0.7.23            # 不构建，直接拉已发布的镜像
+./docker-install.sh --pull 0.7.30            # 不构建，直接拉已发布的镜像
 
 # 手工构建时对应三个 ARG
 docker build --build-arg HDSL_WEB_BASE=<仓库>/library/node:22-bookworm-slim \
@@ -1346,8 +1359,8 @@ Push-Location web; npm ci; Pop-Location
 Push-Location brands/pi-web; npm ci; Pop-Location
 Push-Location brands/pi-agegr; npm ci --ignore-scripts; Pop-Location
 
-.\gradlew.bat jpackageImage -PreleaseVersion=0.7.23    # build/jpackage/out/HDSL/
-.\gradlew.bat jpackageInstaller -PreleaseVersion=0.7.23 # build/jpackage/installer/HDSL-0.7.23.exe
+.\gradlew.bat jpackageImage -PreleaseVersion=0.7.30    # build/jpackage/out/HDSL/
+.\gradlew.bat jpackageInstaller -PreleaseVersion=0.7.30 # build/jpackage/installer/HDSL-0.7.30.exe
 ```
 
 CI 再把 `HDSL/` 内嵌进 Go 启动器，产出单文件 `HDSL-web-<版本>-windows-<arch>.exe`。一键脚本

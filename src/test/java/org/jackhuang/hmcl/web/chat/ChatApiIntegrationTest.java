@@ -43,7 +43,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/// 一次真正的端到端：面板重启后的 SQLite、REST、turn 线程与 OpenAI SSE 解析
+/// 一次真正的端到端：面板重启后的 H2 存储、REST、turn 线程与 OpenAI SSE 解析
 /// 全部走一遍，而不是只测零件。
 class ChatApiIntegrationTest {
 

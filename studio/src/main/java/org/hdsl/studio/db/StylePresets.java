@@ -2,6 +2,7 @@ package org.hdsl.studio.db;
 
 import java.sql.Connection;
 import java.sql.PreparedStatement;
+import java.sql.SQLIntegrityConstraintViolationException;
 import java.sql.SQLException;
 import java.util.List;
 
@@ -9,7 +10,7 @@ import java.util.List;
  * 内置二次元风格/角色卡预设（docs/studio.md §2.3/§4.3）。
  *
  * <p>预设落库时 {@code builtin = 1}：可停用、可改内容，但不可删除。id 固定，
- * 升级只补缺（{@code INSERT OR IGNORE}），用户停用过的预设不会被重新启用，
+ * 升级只补缺（仅插入缺失主键），用户停用过的预设不会被重新启用，
  * 用户改过的内容也不会被覆盖。
  *
  * <p>参考「AI 娘设定板」的做法：三视图 + 表情 + 服装 + 道具的横版设定板、
@@ -78,14 +79,14 @@ public final class StylePresets {
     /** 幂等播种：只补缺失的预设，不覆盖用户改过的内容或启用状态。 */
     static void seed(Connection conn) throws SQLException {
         String sql = """
-                INSERT OR IGNORE INTO style_profile(
+                INSERT INTO style_profile(
                     id, project_id, name, description, prompt_fragment, negative_fragment,
                     refs_json, params_override_json, aliases_json, appearance,
                     default_size, default_quality, enabled, builtin, created_at)
                 VALUES(?, NULL, ?, ?, ?, ?, '[]', '{}', '[]', '', ?, ?, 1, 1, ?)
                 """;
-        try (PreparedStatement ps = conn.prepareStatement(sql)) {
-            for (Preset preset : ALL) {
+        for (Preset preset : ALL) {
+            try (PreparedStatement ps = conn.prepareStatement(sql)) {
                 ps.setString(1, preset.id());
                 ps.setString(2, preset.name());
                 ps.setString(3, preset.description());
@@ -94,9 +95,10 @@ public final class StylePresets {
                 ps.setString(6, preset.defaultSize());
                 ps.setString(7, preset.defaultQuality());
                 ps.setLong(8, System.currentTimeMillis());
-                ps.addBatch();
+                ps.executeUpdate();
+            } catch (SQLIntegrityConstraintViolationException ignored) {
+                // 主键已存在：不覆盖用户改过的内容或停用状态
             }
-            ps.executeBatch();
         }
     }
 }

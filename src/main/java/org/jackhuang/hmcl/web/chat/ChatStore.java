@@ -41,23 +41,28 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
-/// 聊天模块的 SQLite 存储（docs/chat.md §6）。
+
+/// 聊天模块的 H2 存储（docs/chat.md §6）。
 ///
 /// 一个会话就是按 `ordinal` 排列的节点列表；用户节点一条消息，助手节点可以有多个
 /// variant，`active_variant_id` 决定当前显示与下一轮上下文。流式内容不逐 token 落库，
 /// turn 管理器每隔一秒写一次快照，完成时再写最终文本。
 ///
-/// 单用户面板，一个连接、方法级同步就够了：SQLite 的写锁本来就只有一把，连接池只会
-/// 把并发换成 `SQLITE_BUSY`。
+/// 自 v0.7.30 起聊天库只使用纯 Java H2（`<data>/chat/chat.mv.db`），不再依赖 SQLite
+/// native 库。旧版本留下的 `chat.db`（+ WAL）会在首次启动时由纯 Java 读取器一次性
+/// 迁移到 H2；迁移完成后旧文件保持不动，后续启动不再碰它们。
 @NotNullByDefault
 public final class ChatStore implements AutoCloseable {
 
-    private static final int SCHEMA_VERSION = 7;
     private static final String DEFAULT_ASSISTANT_ID = "default";
+    private static final String H2_DB_NAME = "chat";
+    private static final String LEGACY_H2_DB_NAME = "chat-h2-mirror";
+    private static final String LEGACY_SQLITE_FILE = "chat.db";
+    private static final String LEGACY_ENGINE_STATE_FILE = "primary-engine.json";
 
     private final Path root;
     private final Path filesDir;
-    private final Connection connection;
+    private Connection connection;
 
     public ChatStore(Path dataDir) throws SQLException, IOException {
         this.root = dataDir.resolve("chat");
@@ -65,17 +70,144 @@ public final class ChatStore implements AutoCloseable {
         Files.createDirectories(filesDir);
         chmodPrivate(root);
         chmodPrivate(filesDir);
-        this.connection = DriverManager.getConnection("jdbc:sqlite:" + root.resolve("chat.db"));
-        try (Statement statement = connection.createStatement()) {
-            statement.execute("PRAGMA journal_mode=WAL");
-            statement.execute("PRAGMA synchronous=NORMAL");
-            statement.execute("PRAGMA busy_timeout=5000");
-            statement.execute("PRAGMA foreign_keys=ON");
+        ensureJdbcDriverRegistered();
+        migrateLegacyStore();
+        Connection h2 = openH2(root.resolve(H2_DB_NAME));
+        try {
+            ChatSchema.ensureSchema(h2);
+            this.connection = h2;
+            seedDefaultAssistant();
+            seedPresetAssistant();
+            recoverStreaming();
+        } catch (SQLException | RuntimeException e) {
+            closeQuietly(h2);
+            this.connection = null;
+            throw e;
         }
-        migrate();
-        seedDefaultAssistant();
-        seedPresetAssistant();
-        recoverStreaming();
+    }
+
+    /// 显式实例化并注册 H2 JDBC 驱动，不依赖 fat jar 的 `META-INF/services/java.sql.Driver`。
+    private static void ensureJdbcDriverRegistered() {
+        try {
+            Class.forName("org.h2.Driver");
+            java.sql.Driver h2 = (java.sql.Driver) Class.forName("org.h2.Driver").getDeclaredConstructor().newInstance();
+            boolean already = false;
+            var it = DriverManager.getDrivers();
+            while (it.hasMoreElements()) {
+                if (it.nextElement().getClass().getName().equals("org.h2.Driver")) { already = true; break; }
+            }
+            if (!already) DriverManager.registerDriver(h2);
+        } catch (Throwable t) {
+            LOG_WARN.accept("Failed to explicitly register H2 JDBC driver: " + t);
+        }
+    }
+
+    private static final java.util.function.Consumer<String> LOG_WARN = msg ->
+            java.util.logging.Logger.getLogger(ChatStore.class.getName()).warning(msg);
+
+    // -------------------------------------------------------- legacy migration --
+
+    private void migrateLegacyStore() throws IOException {
+        Path canonical = root.resolve(H2_DB_NAME + ".mv.db");
+        if (Files.isRegularFile(canonical)) {
+            return;
+        }
+        Path legacyH2 = root.resolve(LEGACY_H2_DB_NAME + ".mv.db");
+        Path legacySqlite = root.resolve(LEGACY_SQLITE_FILE);
+        boolean hasLegacyH2 = Files.isRegularFile(legacyH2);
+        boolean hasLegacySqlite = Files.isRegularFile(legacySqlite) && Files.size(legacySqlite) > 0;
+        boolean preferH2 = "h2".equals(readLegacyPreferredEngine());
+
+        if (preferH2 && hasLegacyH2) {
+            adoptLegacyH2(legacyH2, canonical, "legacy H2 primary");
+            return;
+        }
+        if (hasLegacySqlite) {
+            if (migrateLegacySqlite(legacySqlite, root.resolve(LEGACY_SQLITE_FILE + "-wal"), canonical)) {
+                return;
+            }
+        }
+        if (hasLegacyH2) {
+            adoptLegacyH2(legacyH2, canonical, "legacy H2 mirror");
+        }
+    }
+
+    private @Nullable String readLegacyPreferredEngine() {
+        Path state = root.resolve(LEGACY_ENGINE_STATE_FILE);
+        if (!Files.isRegularFile(state)) {
+            return null;
+        }
+        try {
+            JsonObject json = com.google.gson.JsonParser.parseString(
+                    Files.readString(state, StandardCharsets.UTF_8)).getAsJsonObject();
+            return json.has("preferredEngine") && !json.get("preferredEngine").isJsonNull()
+                    ? json.get("preferredEngine").getAsString() : null;
+        } catch (Exception e) {
+            LOG_WARN.accept("Failed to read legacy chat engine state, ignoring it: " + e.getMessage());
+            return null;
+        }
+    }
+
+    private boolean migrateLegacySqlite(Path sqliteFile, Path walFile, Path canonical) {
+        Path tempBase = root.resolve("chat-migrating");
+        Path tempMv = root.resolve("chat-migrating.mv.db");
+        try {
+            Files.deleteIfExists(tempMv);
+            Files.deleteIfExists(root.resolve("chat-migrating.trace.db"));
+            int rows;
+            try (Connection target = openH2(tempBase)) {
+                ChatSchema.ensureSchema(target);
+                rows = ChatSchema.importSqliteSnapshot(target, sqliteFile, walFile);
+            }
+            try {
+                Files.move(tempMv, canonical, java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                        java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+            } catch (java.nio.file.AtomicMoveNotSupportedException e) {
+                Files.move(tempMv, canonical, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            }
+            LOG_WARN.accept("Migrated legacy SQLite chat.db to pure-Java H2 ("
+                    + rows + " rows). Legacy chat.db is kept untouched as a backup.");
+            return true;
+        } catch (Throwable e) {
+            try { Files.deleteIfExists(tempMv); } catch (IOException ignored) {}
+            LOG_WARN.accept("Legacy chat.db migration failed; continuing with an empty/legacy H2 store: " + e);
+            return false;
+        }
+    }
+
+    private void adoptLegacyH2(Path legacy, Path canonical, String source) throws IOException {
+        try {
+            Files.move(legacy, canonical, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+        } catch (java.nio.file.AtomicMoveNotSupportedException e) {
+            Files.move(legacy, canonical, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        }
+        LOG_WARN.accept("Adopted " + source + " (" + LEGACY_H2_DB_NAME + ".mv.db) as chat.mv.db");
+    }
+
+    private static Connection openH2(Path h2Base) throws SQLException {
+        String url = ChatSchema.h2Url(h2Base);
+        try {
+            return DriverManager.getConnection(url, "sa", "");
+        } catch (SQLException driverMissing) {
+            if (driverMissing.getMessage() == null || !driverMissing.getMessage().contains("No suitable driver")) {
+                throw driverMissing;
+            }
+            // Fat-jar service file 缺失/损坏时的兜底：绕过 DriverManager 直接走 org.h2.Driver.connect。
+            try {
+                java.util.Properties props = new java.util.Properties();
+                props.setProperty("user", "sa");
+                props.setProperty("password", "");
+                return new org.h2.Driver().connect(url, props);
+            } catch (Throwable e) {
+                throw new SQLException("H2 direct driver connect failed: " + e.getMessage(), e);
+            }
+        }
+    }
+
+    private static void closeQuietly(Connection... conns) {
+        for (Connection c : conns) {
+            if (c != null) try { c.close(); } catch (SQLException ignored) {}
+        }
     }
 
     public Path root() {
@@ -86,6 +218,40 @@ public final class ChatStore implements AutoCloseable {
         return filesDir;
     }
 
+    /**
+     * 使用与正式备份相同的 H2 {@code SCRIPT TO} 一致快照机制，把当前聊天数据库导出到
+     * 调用方指定的隔离目录（生成 {@code chat.sql} 与 {@code manifest.json}）。
+     *
+     * <p>供只读数据库排查工具在副本上分析使用：不写入正式备份目录，不触发正式备份的
+     * 保留配额清理（prune），也不复制附件大文件。
+     *
+     * @param targetDir 目标隔离目录（调用方负责保证为专用临时目录）
+     * @return 包含 chat.sql 路径、大小与 sha256 的 manifest JSON
+     */
+    public JsonObject exportSqlSnapshot(Path targetDir) throws SQLException, IOException {
+        Files.createDirectories(targetDir);
+        chmodPrivate(targetDir);
+        Path database = targetDir.resolve("chat.sql");
+        synchronized (this) {
+            try (Statement statement = connection.createStatement()) {
+                statement.execute("SCRIPT TO '" + database.toString().replace("'", "''") + "'");
+            }
+            String checksum = sha256(database);
+            JsonObject manifest = new JsonObject();
+            manifest.addProperty("schemaVersion", 1);
+            manifest.addProperty("createdAt", java.time.Instant.now().toString());
+            manifest.addProperty("appVersion", org.jackhuang.hmcl.Metadata.VERSION);
+            manifest.addProperty("sessions", countSessions());
+            manifest.addProperty("messages", countMessages());
+            manifest.addProperty("attachments", countAttachments());
+            manifest.addProperty("dbSha256", checksum);
+            manifest.addProperty("complete", true);
+            Files.writeString(targetDir.resolve("manifest.json"), manifest.toString(),
+                    StandardCharsets.UTF_8);
+            return manifest;
+        }
+    }
+
     private static void chmodPrivate(Path path) {
         try {
             if (Files.getFileStore(path).supportsFileAttributeView("posix")) {
@@ -94,185 +260,6 @@ public final class ChatStore implements AutoCloseable {
         } catch (IOException | UnsupportedOperationException ignored) {
             // Windows and exotic filesystems have no POSIX mode; the directory
             // is still under the panel's data dir.
-        }
-    }
-
-    // ------------------------------------------------------------- schema --
-
-    private void migrate() throws SQLException {
-        int version = userVersion();
-        if (version >= SCHEMA_VERSION) {
-            return;
-        }
-        connection.setAutoCommit(false);
-        try (Statement statement = connection.createStatement()) {
-            if (version < 1) {
-                statement.execute("""
-                        CREATE TABLE chat_assistant (
-                          id TEXT PRIMARY KEY,
-                          name TEXT NOT NULL,
-                          avatar TEXT NOT NULL DEFAULT '',
-                          description TEXT NOT NULL DEFAULT '',
-                          system_prompt TEXT NOT NULL DEFAULT '',
-                          opening_message TEXT NOT NULL DEFAULT '',
-                          account_name TEXT,
-                          model TEXT,
-                          temperature REAL,
-                          max_tokens INTEGER,
-                          reasoning_level TEXT,
-                          quick_phrases_json TEXT NOT NULL DEFAULT '[]',
-                          is_builtin INTEGER NOT NULL DEFAULT 0,
-                          created_at INTEGER NOT NULL,
-                          updated_at INTEGER NOT NULL
-                        )""");
-                statement.execute("""
-                        CREATE TABLE chat_session (
-                          id TEXT PRIMARY KEY,
-                          assistant_id TEXT NOT NULL REFERENCES chat_assistant(id),
-                          title TEXT NOT NULL,
-                          model TEXT,
-                          account_name TEXT,
-                          created_at INTEGER NOT NULL,
-                          updated_at INTEGER NOT NULL
-                        )""");
-                statement.execute("CREATE INDEX chat_session_assistant ON chat_session(assistant_id, updated_at DESC)");
-                statement.execute("""
-                        CREATE TABLE chat_node (
-                          id TEXT PRIMARY KEY,
-                          session_id TEXT NOT NULL REFERENCES chat_session(id) ON DELETE CASCADE,
-                          ordinal INTEGER NOT NULL,
-                          role TEXT NOT NULL,
-                          active_variant_id TEXT,
-                          created_at INTEGER NOT NULL
-                        )""");
-                statement.execute("CREATE INDEX chat_node_session ON chat_node(session_id, ordinal)");
-                statement.execute("""
-                        CREATE TABLE chat_message (
-                          id TEXT PRIMARY KEY,
-                          node_id TEXT NOT NULL REFERENCES chat_node(id) ON DELETE CASCADE,
-                          variant_index INTEGER NOT NULL DEFAULT 0,
-                          content TEXT NOT NULL DEFAULT '',
-                          reasoning TEXT NOT NULL DEFAULT '',
-                          status TEXT NOT NULL DEFAULT 'done',
-                          model TEXT,
-                          usage_json TEXT,
-                          created_at INTEGER NOT NULL,
-                          edited_at INTEGER
-                        )""");
-                statement.execute("CREATE INDEX chat_message_node ON chat_message(node_id, variant_index)");
-                statement.execute("""
-                        CREATE TABLE chat_attachment (
-                          id TEXT PRIMARY KEY,
-                          session_id TEXT NOT NULL REFERENCES chat_session(id) ON DELETE CASCADE,
-                          message_id TEXT,
-                          name TEXT NOT NULL,
-                          mime TEXT NOT NULL,
-                          kind TEXT NOT NULL,
-                          size INTEGER NOT NULL,
-                          sha256 TEXT NOT NULL,
-                          path TEXT NOT NULL,
-                          extracted_text_path TEXT,
-                          extract_status TEXT NOT NULL DEFAULT 'pending',
-                          extract_error TEXT,
-                          created_at INTEGER NOT NULL
-                        )""");
-                statement.execute("CREATE INDEX chat_attachment_session ON chat_attachment(session_id)");
-                statement.execute("CREATE INDEX chat_attachment_message ON chat_attachment(message_id)");
-                statement.execute("""
-                        CREATE TABLE chat_account_profile (
-                          account_name TEXT PRIMARY KEY,
-                          protocol TEXT,
-                          base_override TEXT,
-                          models_path TEXT,
-                          chat_path TEXT,
-                          auth_style TEXT,
-                          extra_headers_json TEXT NOT NULL DEFAULT '{}',
-                          models_json TEXT NOT NULL DEFAULT '[]',
-                          models_fetched_at INTEGER,
-                          last_probe_json TEXT,
-                          updated_at INTEGER NOT NULL
-                        )""");
-                statement.execute("""
-                        CREATE TABLE chat_model_capability (
-                          account_name TEXT NOT NULL,
-                          model TEXT NOT NULL,
-                          vision INTEGER NOT NULL,
-                          files INTEGER NOT NULL,
-                          reasoning INTEGER NOT NULL,
-                          tools INTEGER NOT NULL,
-                          max_context INTEGER NOT NULL,
-                          max_output INTEGER NOT NULL,
-                          source TEXT NOT NULL,
-                          updated_at INTEGER NOT NULL,
-                          PRIMARY KEY (account_name, model)
-                        )""");
-                statement.execute("""
-                        CREATE TABLE chat_setting (
-                          key TEXT PRIMARY KEY,
-                          value TEXT NOT NULL
-                        )""");
-            }
-            if (version < 2) {
-                // 会话级的思考挡位：NULL = 跟随助手默认；空串/off = 明确关掉
-                statement.execute("ALTER TABLE chat_session ADD COLUMN reasoning_level TEXT");
-            }
-            if (version < 3) {
-                // 这一轮的完整工具链路（text / tool_calls / tool）。NULL = 老消息或用户关掉了保留。
-                statement.execute("ALTER TABLE chat_message ADD COLUMN parts_json TEXT");
-            }
-            if (version < 4) {
-                // DeepSeek 官方预设：助手固定协议，会话保留自动标题状态。
-                statement.execute("ALTER TABLE chat_assistant ADD COLUMN preset TEXT");
-                statement.execute("ALTER TABLE chat_assistant ADD COLUMN protocol TEXT");
-                statement.execute("ALTER TABLE chat_session ADD COLUMN title_auto INTEGER NOT NULL DEFAULT 1");
-                // 服务端工具的原生内容块、展示用来源，以及每轮注入的时间快照。
-                statement.execute("ALTER TABLE chat_message ADD COLUMN blocks_json TEXT");
-                statement.execute("ALTER TABLE chat_message ADD COLUMN sources_json TEXT");
-                statement.execute("ALTER TABLE chat_message ADD COLUMN latest_reminder TEXT");
-                // Files API 上传结果，按附件缓存，避免每轮重传同一张图。
-                statement.execute("ALTER TABLE chat_attachment ADD COLUMN remote_file_id TEXT");
-                statement.execute("ALTER TABLE chat_attachment ADD COLUMN remote_file_purpose TEXT");
-                statement.execute("ALTER TABLE chat_attachment ADD COLUMN remote_uploaded_at INTEGER");
-            }
-            if (version < 5) {
-                // 会话配置快照：助手提示词在首个消息时冻结，之后改助手不再追溯
-                // 影响老会话；NULL = 升级前的会话，按助手现值回退。
-                statement.execute("ALTER TABLE chat_session ADD COLUMN system_prompt TEXT");
-            }
-            if (version < 6) {
-                // 思考探测/统一档位声明：实测得出的方言与档位（ReasoningMode JSON）。
-                // NULL = 还没探测过，按模型名与目录推断。
-                statement.execute("ALTER TABLE chat_model_capability ADD COLUMN reasoning_mode_json TEXT");
-            }
-            if (version < 7) {
-                // 思考运行时健康：要求了思考（档位非 off）却连续收到 0 字思考时记下来，
-                // 模型管理里标红提示重测。探测之外的第二道防线（探测可能过期）。
-                statement.execute("""
-                        CREATE TABLE chat_reasoning_health (
-                          account_name TEXT NOT NULL,
-                          model TEXT NOT NULL,
-                          level TEXT NOT NULL DEFAULT '',
-                          misses INTEGER NOT NULL DEFAULT 0,
-                          samples INTEGER NOT NULL DEFAULT 0,
-                          last_missed_at INTEGER,
-                          updated_at INTEGER NOT NULL,
-                          PRIMARY KEY (account_name, model)
-                        )""");
-            }
-            statement.execute("PRAGMA user_version=" + SCHEMA_VERSION);
-            connection.commit();
-        } catch (SQLException e) {
-            connection.rollback();
-            throw e;
-        } finally {
-            connection.setAutoCommit(true);
-        }
-    }
-
-    private int userVersion() throws SQLException {
-        try (Statement statement = connection.createStatement();
-             ResultSet rs = statement.executeQuery("PRAGMA user_version")) {
-            return rs.next() ? rs.getInt(1) : 0;
         }
     }
 
@@ -302,8 +289,15 @@ public final class ChatStore implements AutoCloseable {
     /// 继承同一对数，但不再带 builtin。
     private void seedPresetAssistant() throws SQLException {
         long now = System.currentTimeMillis();
+        try (PreparedStatement exists = connection.prepareStatement(
+                "SELECT 1 FROM chat_assistant WHERE id=?")) {
+            exists.setString(1, "deepseek-official");
+            try (var rs = exists.executeQuery()) {
+                if (rs.next()) return;
+            }
+        }
         try (PreparedStatement statement = connection.prepareStatement("""
-                INSERT OR IGNORE INTO chat_assistant
+                INSERT INTO chat_assistant
                   (id, name, avatar, description, system_prompt, opening_message, account_name, model,
                    temperature, max_tokens, reasoning_level, quick_phrases_json, is_builtin,
                    created_at, updated_at, preset, protocol)
@@ -1559,31 +1553,38 @@ public final class ChatStore implements AutoCloseable {
     }
 
     public synchronized void saveProfile(AccountProfile profile) throws SQLException {
-        try (PreparedStatement statement = connection.prepareStatement("""
-                INSERT INTO chat_account_profile
-                  (account_name, protocol, base_override, models_path, chat_path, auth_style,
-                   extra_headers_json, models_json, models_fetched_at, last_probe_json, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(account_name) DO UPDATE SET
-                  protocol=excluded.protocol, base_override=excluded.base_override,
-                  models_path=excluded.models_path, chat_path=excluded.chat_path,
-                  auth_style=excluded.auth_style, extra_headers_json=excluded.extra_headers_json,
-                  models_json=excluded.models_json, models_fetched_at=excluded.models_fetched_at,
-                  last_probe_json=excluded.last_probe_json, updated_at=excluded.updated_at""")) {
-            statement.setString(1, profile.accountName());
-            statement.setString(2, profile.protocol());
-            statement.setString(3, profile.baseOverride());
-            statement.setString(4, profile.modelsPath());
-            statement.setString(5, profile.chatPath());
-            statement.setString(6, profile.authStyle());
-            statement.setString(7, profile.extraHeadersJson());
-            statement.setString(8, profile.modelsJson());
-            if (profile.modelsFetchedAt() == null) statement.setNull(9, java.sql.Types.INTEGER);
-            else statement.setLong(9, profile.modelsFetchedAt());
-            statement.setString(10, profile.lastProbeJson());
-            statement.setLong(11, profile.updatedAt());
-            statement.executeUpdate();
+        try (PreparedStatement update = connection.prepareStatement("""
+                UPDATE chat_account_profile SET
+                  protocol=?, base_override=?, models_path=?, chat_path=?, auth_style=?,
+                  extra_headers_json=?, models_json=?, models_fetched_at=?, last_probe_json=?, updated_at=?
+                WHERE account_name=?""")) {
+            bindProfile(update, profile);
+            update.setString(11, profile.accountName());
+            if (update.executeUpdate() > 0) return;
         }
+        try (PreparedStatement insert = connection.prepareStatement("""
+                INSERT INTO chat_account_profile
+                  (protocol, base_override, models_path, chat_path, auth_style,
+                   extra_headers_json, models_json, models_fetched_at, last_probe_json, updated_at, account_name)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""")) {
+            bindProfile(insert, profile);
+            insert.setString(11, profile.accountName());
+            insert.executeUpdate();
+        }
+    }
+
+    private static void bindProfile(PreparedStatement s, AccountProfile profile) throws SQLException {
+        s.setString(1, profile.protocol());
+        s.setString(2, profile.baseOverride());
+        s.setString(3, profile.modelsPath());
+        s.setString(4, profile.chatPath());
+        s.setString(5, profile.authStyle());
+        s.setString(6, profile.extraHeadersJson());
+        s.setString(7, profile.modelsJson());
+        if (profile.modelsFetchedAt() == null) s.setNull(8, java.sql.Types.INTEGER);
+        else s.setLong(8, profile.modelsFetchedAt());
+        s.setString(9, profile.lastProbeJson());
+        s.setLong(10, profile.updatedAt());
     }
 
     public record Capability(
@@ -1620,34 +1621,39 @@ public final class ChatStore implements AutoCloseable {
     }
 
     public synchronized void saveCapability(Capability capability) throws SQLException {
-        try (PreparedStatement statement = connection.prepareStatement("""
-                INSERT INTO chat_model_capability
-                  (account_name, model, vision, files, reasoning, tools, max_context, max_output,
-                   source, updated_at, reasoning_mode_json)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(account_name, model) DO UPDATE SET
-                  vision=excluded.vision, files=excluded.files, reasoning=excluded.reasoning,
-                  tools=excluded.tools, max_context=excluded.max_context,
-                  max_output=excluded.max_output, source=excluded.source,
-                  updated_at=excluded.updated_at,
-                  reasoning_mode_json=excluded.reasoning_mode_json""")) {
-            statement.setString(1, capability.accountName());
-            statement.setString(2, capability.model());
-            statement.setInt(3, capability.vision() ? 1 : 0);
-            statement.setInt(4, capability.files() ? 1 : 0);
-            statement.setInt(5, capability.reasoning() ? 1 : 0);
-            statement.setInt(6, capability.tools() ? 1 : 0);
-            statement.setInt(7, capability.maxContext());
-            statement.setInt(8, capability.maxOutput());
-            statement.setString(9, capability.source());
-            statement.setLong(10, capability.updatedAt());
-            if (capability.reasoningModeJson() == null) {
-                statement.setNull(11, java.sql.Types.VARCHAR);
-            } else {
-                statement.setString(11, capability.reasoningModeJson());
-            }
-            statement.executeUpdate();
+        try (PreparedStatement update = connection.prepareStatement("""
+                UPDATE chat_model_capability SET
+                  vision=?, files=?, reasoning=?, tools=?, max_context=?, max_output=?,
+                  source=?, updated_at=?, reasoning_mode_json=?
+                WHERE account_name=? AND model=?""")) {
+            bindCapability(update, capability);
+            update.setString(10, capability.accountName());
+            update.setString(11, capability.model());
+            if (update.executeUpdate() > 0) return;
         }
+        try (PreparedStatement insert = connection.prepareStatement("""
+                INSERT INTO chat_model_capability
+                  (vision, files, reasoning, tools, max_context, max_output,
+                   source, updated_at, reasoning_mode_json, account_name, model)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""")) {
+            bindCapability(insert, capability);
+            insert.setString(10, capability.accountName());
+            insert.setString(11, capability.model());
+            insert.executeUpdate();
+        }
+    }
+
+    private static void bindCapability(PreparedStatement s, Capability capability) throws SQLException {
+        s.setInt(1, capability.vision() ? 1 : 0);
+        s.setInt(2, capability.files() ? 1 : 0);
+        s.setInt(3, capability.reasoning() ? 1 : 0);
+        s.setInt(4, capability.tools() ? 1 : 0);
+        s.setInt(5, capability.maxContext());
+        s.setInt(6, capability.maxOutput());
+        s.setString(7, capability.source());
+        s.setLong(8, capability.updatedAt());
+        if (capability.reasoningModeJson() == null) s.setNull(9, java.sql.Types.VARCHAR);
+        else s.setString(9, capability.reasoningModeJson());
     }
 
     public synchronized void deleteCapability(String accountName, String model) throws SQLException {
@@ -1739,29 +1745,36 @@ public final class ChatStore implements AutoCloseable {
                                                    String level, boolean thought)
             throws SQLException {
         long now = System.currentTimeMillis();
-        try (PreparedStatement statement = connection.prepareStatement("""
-                INSERT INTO chat_reasoning_health
-                  (account_name, model, level, misses, samples, last_missed_at, updated_at)
-                VALUES (?, ?, ?, ?, 1, ?, ?)
-                ON CONFLICT(account_name, model) DO UPDATE SET
-                  level=excluded.level,
+        // Standard UPDATE-then-INSERT upsert on H2 without dialect-specific SQL.
+        try (PreparedStatement update = connection.prepareStatement("""
+                UPDATE chat_reasoning_health SET
+                  level=?,
                   misses=CASE WHEN ? = 1 THEN 0 ELSE misses + 1 END,
                   samples=samples + 1,
-                  last_missed_at=CASE WHEN ? = 1 THEN last_missed_at ELSE excluded.last_missed_at END,
-                  updated_at=excluded.updated_at""")) {
-            statement.setString(1, accountName);
-            statement.setString(2, model);
-            statement.setString(3, level == null ? "" : level);
-            statement.setInt(4, thought ? 0 : 1);
-            if (thought) {
-                statement.setNull(5, java.sql.Types.INTEGER);
-            } else {
-                statement.setLong(5, now);
-            }
-            statement.setLong(6, now);
-            statement.setInt(7, thought ? 1 : 0);
-            statement.setInt(8, thought ? 1 : 0);
-            statement.executeUpdate();
+                  last_missed_at=CASE WHEN ? = 1 THEN last_missed_at ELSE ? END,
+                  updated_at=?
+                WHERE account_name=? AND model=?""")) {
+            update.setString(1, level == null ? "" : level);
+            update.setInt(2, thought ? 1 : 0);
+            update.setInt(3, thought ? 1 : 0);
+            update.setLong(4, now);
+            update.setLong(5, now);
+            update.setString(6, accountName);
+            update.setString(7, model);
+            if (update.executeUpdate() > 0) return;
+        }
+        try (PreparedStatement insert = connection.prepareStatement("""
+                INSERT INTO chat_reasoning_health
+                  (level, misses, samples, last_missed_at, updated_at, account_name, model)
+                VALUES (?, ?, 1, ?, ?, ?, ?)""")) {
+            insert.setString(1, level == null ? "" : level);
+            insert.setInt(2, thought ? 0 : 1);
+            if (thought) insert.setNull(3, java.sql.Types.INTEGER);
+            else insert.setLong(3, now);
+            insert.setLong(4, now);
+            insert.setString(5, accountName);
+            insert.setString(6, model);
+            insert.executeUpdate();
         }
     }
 
@@ -1788,12 +1801,17 @@ public final class ChatStore implements AutoCloseable {
     }
 
     public synchronized void putSetting(String key, String value) throws SQLException {
-        try (PreparedStatement statement = connection.prepareStatement("""
-                INSERT INTO chat_setting (key, value) VALUES (?, ?)
-                ON CONFLICT(key) DO UPDATE SET value=excluded.value""")) {
-            statement.setString(1, key);
-            statement.setString(2, value);
-            statement.executeUpdate();
+        try (PreparedStatement update = connection.prepareStatement(
+                "UPDATE chat_setting SET value=? WHERE key=?")) {
+            update.setString(1, value);
+            update.setString(2, key);
+            if (update.executeUpdate() > 0) return;
+        }
+        try (PreparedStatement insert = connection.prepareStatement(
+                "INSERT INTO chat_setting (value, key) VALUES (?, ?)")) {
+            insert.setString(1, value);
+            insert.setString(2, key);
+            insert.executeUpdate();
         }
     }
 

@@ -347,19 +347,36 @@ public final class LlmService {
         LlmProfile profile = LlmProfile.BUILTIN.get(profileId);
         if (profile == null) throw new LlmException("invalid_params", "未知语言模型: " + profileId);
         db.writeLock().lock();
-        try (PreparedStatement ps = db.conn().prepareStatement(
-                "INSERT INTO provider_key(id, provider, label, key_enc, key_tail, base_url,"
-                        + " priority, status, created_at) VALUES(?,?,?,?,?,?,0,'ok',?)"
-                        + " ON CONFLICT(id) DO UPDATE SET key_enc=excluded.key_enc,"
-                        + " key_tail=excluded.key_tail, base_url=excluded.base_url")) {
-            ps.setString(1, "llm:" + profileId);
-            ps.setString(2, profileId);
-            ps.setString(3, model != null && !model.isBlank() ? model : profile.defaultModel());
-            ps.setString(4, vault.seal(apiKey));
-            ps.setString(5, KeyVault.tail(apiKey));
-            ps.setString(6, baseUrl != null && !baseUrl.isBlank() ? baseUrl : profile.defaultBaseUrl());
-            ps.setLong(7, System.currentTimeMillis());
-            ps.executeUpdate();
+        String id = "llm:" + profileId;
+        String label = model != null && !model.isBlank() ? model : profile.defaultModel();
+        String keyEnc = vault.seal(apiKey);
+        String keyTail = KeyVault.tail(apiKey);
+        String url = baseUrl != null && !baseUrl.isBlank() ? baseUrl : profile.defaultBaseUrl();
+        long now = System.currentTimeMillis();
+        try {
+            int updated;
+            try (PreparedStatement ps = db.conn().prepareStatement(
+                    "UPDATE provider_key SET key_enc=?, key_tail=?, base_url=? WHERE id=?")) {
+                ps.setString(1, keyEnc);
+                ps.setString(2, keyTail);
+                ps.setString(3, url);
+                ps.setString(4, id);
+                updated = ps.executeUpdate();
+            }
+            if (updated == 0) {
+                try (PreparedStatement ps = db.conn().prepareStatement(
+                        "INSERT INTO provider_key(id, provider, label, key_enc, key_tail, base_url,"
+                                + " priority, status, created_at) VALUES(?,?,?,?,?,?,0,'ok',?)")) {
+                    ps.setString(1, id);
+                    ps.setString(2, profileId);
+                    ps.setString(3, label);
+                    ps.setString(4, keyEnc);
+                    ps.setString(5, keyTail);
+                    ps.setString(6, url);
+                    ps.setLong(7, now);
+                    ps.executeUpdate();
+                }
+            }
         } finally {
             db.writeLock().unlock();
         }
@@ -480,24 +497,36 @@ public final class LlmService {
             if (keyEnc == null) {
                 throw new LlmException("invalid_params", "新服务需要 API key");
             }
+            int updated;
             try (PreparedStatement ps = db.conn().prepareStatement(
-                    "INSERT INTO llm_service(id, label, base_url, protocol, models_path, chat_path,"
-                            + " key_enc, key_tail, default_model, created_at)"
-                            + " VALUES(?,?,?,'openai-completions',?,?,?,?,?,?)"
-                            + " ON CONFLICT(id) DO UPDATE SET label=excluded.label,"
-                            + " base_url=excluded.base_url, models_path=excluded.models_path,"
-                            + " chat_path=excluded.chat_path, key_enc=excluded.key_enc,"
-                            + " key_tail=excluded.key_tail, default_model=excluded.default_model")) {
-                ps.setString(1, serviceId);
-                ps.setString(2, label);
-                ps.setString(3, baseUrl);
-                ps.setString(4, mPath);
-                ps.setString(5, cPath);
-                ps.setString(6, keyEnc);
-                ps.setString(7, keyTail);
-                ps.setString(8, defaultModel);
-                ps.setLong(9, System.currentTimeMillis());
-                ps.executeUpdate();
+                    "UPDATE llm_service SET label=?, base_url=?, models_path=?, chat_path=?,"
+                            + " key_enc=?, key_tail=?, default_model=? WHERE id=?")) {
+                ps.setString(1, label);
+                ps.setString(2, baseUrl);
+                ps.setString(3, mPath);
+                ps.setString(4, cPath);
+                ps.setString(5, keyEnc);
+                ps.setString(6, keyTail);
+                ps.setString(7, defaultModel);
+                ps.setString(8, serviceId);
+                updated = ps.executeUpdate();
+            }
+            if (updated == 0) {
+                try (PreparedStatement ps = db.conn().prepareStatement(
+                        "INSERT INTO llm_service(id, label, base_url, protocol, models_path, chat_path,"
+                                + " key_enc, key_tail, default_model, created_at)"
+                                + " VALUES(?,?,?,'openai-completions',?,?,?,?,?,?)")) {
+                    ps.setString(1, serviceId);
+                    ps.setString(2, label);
+                    ps.setString(3, baseUrl);
+                    ps.setString(4, mPath);
+                    ps.setString(5, cPath);
+                    ps.setString(6, keyEnc);
+                    ps.setString(7, keyTail);
+                    ps.setString(8, defaultModel);
+                    ps.setLong(9, System.currentTimeMillis());
+                    ps.executeUpdate();
+                }
             }
         } finally {
             db.writeLock().unlock();

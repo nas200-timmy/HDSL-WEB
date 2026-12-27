@@ -9,6 +9,7 @@
 
 import com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar
 import groovy.json.JsonSlurper
+import org.gradle.api.file.DuplicatesStrategy
 import org.gradle.api.tasks.bundling.Compression
 import java.security.MessageDigest
 
@@ -62,9 +63,9 @@ dependencies {
     // only native bridge in this build.
     implementation(libs.jna)
 
-    // Panel chat (docs/chat.md): SQLite is the store; PDFBox and POI only
-    // extract text out of uploaded documents. They never execute content.
-    implementation(libs.sqlite.jdbc)
+    // Panel chat (docs/chat.md): pure-Java H2 is the only chat store; PDFBox and
+    // POI only extract text out of uploaded documents. They never execute content.
+    implementation(libs.h2)
     implementation(libs.pdfbox)
     implementation(libs.poi.ooxml)
     implementation(libs.poi.scratchpad)
@@ -627,6 +628,10 @@ tasks.named<Jar>("jar") {
 tasks.named<ShadowJar>("shadowJar") {
     archiveBaseName.set("hdsl-web")
     archiveClassifier.set("")
+    // Gradle 8/9 defaults DuplicatesStrategy to EXCLUDE, which silently drops duplicate
+    // META-INF/services/* entries BEFORE mergeServiceFiles() sees them. That once truncated
+    // the combined java.sql.Driver service entry, causing "No suitable driver found".
+    duplicatesStrategy = DuplicatesStrategy.INCLUDE
     mergeServiceFiles()
     // Dependency signatures do not survive merging, and a stale one makes the
     // JVM refuse to start.

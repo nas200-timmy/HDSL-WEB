@@ -165,6 +165,10 @@ public final class ChatTurnManager {
         return bySession.containsKey(sessionId);
     }
 
+    public boolean hasActiveTurns() {
+        return !bySession.isEmpty();
+    }
+
     public @Nullable String activeTurn(String sessionId) {
         ActiveTurn turn = bySession.get(sessionId);
         return turn == null ? null : turn.id;
@@ -614,6 +618,20 @@ public final class ChatTurnManager {
             throw new ChatException(400, "no_model",
                     "no model is selected; pick one in the chat composer");
         }
+        // 跨账户模型归属纠正：避免「会话旧账户是 DeepSeek，但选了 Kimi 的 k3.2-flash」被原样发给
+        // DeepSeek 换回一句 400 invalid_request_error。仅当模型不在当前账户模型列表且明显归属其它账户时
+        // 才切换；中转站同时卖多家模型但模型列表未拉全时不会误切。
+        if (!deepseek && !modelBelongsToAccount(store, dshAccount.key(), model)) {
+            String owner = findAccountOwningModel(model, account);
+            if (owner != null) {
+                dshAccount = ChatEndpoints.account(owner);
+                account = owner;
+            } else if (isClearlyForeignModelFamily(account, model)) {
+                throw new ChatException(400, "model_not_on_account",
+                        "模型「" + model + "」不属于当前账户「" + dshAccount.key() + "」，且没有找到已配置该模型的其他账户。"
+                                + "请在输入框模型选择器里重新选择该模型，或切换到正确的服务商账户。");
+            }
+        }
         ChatEndpoints.Profile profile;
         try {
             profile = deepseek ? ChatEndpoints.deepseekProfile(store, dshAccount)
@@ -645,6 +663,63 @@ public final class ChatTurnManager {
         String vendor = account.vendorId() == null ? "" : account.vendorId();
         String endpoint = account.endpoint() == null ? "" : account.endpoint();
         return "deepseek".equalsIgnoreCase(vendor) || endpoint.contains("deepseek.com");
+    }
+
+    /// 模型是否明确列在当前账户已知的模型清单里（profile.models 来自账号 models_json 缓存）。
+    private boolean modelBelongsToAccount(org.jackhuang.hmcl.web.chat.ChatStore s, String accountKey, String model) {
+        try {
+            ChatEndpoints.Profile p = ChatEndpoints.profile(s, accountKey);
+            return p != null && p.models() != null && p.models().contains(model);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private static String normalizeModelId(String id) {
+        String bare = id == null ? "" : id.trim().toLowerCase(Locale.ROOT);
+        int slash = bare.lastIndexOf('/');
+        return slash >= 0 ? bare.substring(slash + 1) : bare;
+    }
+
+    /// 在其他带 key 账户中查找已知模型清单里包含该模型的账户（先精确同名，再归一化型号后缀匹配）。
+    private @Nullable String findAccountOwningModel(String model, @Nullable String excludeAccount) {
+        String targetBare = normalizeModelId(model);
+        String exactMatch = null;
+        String bareMatch = null;
+        for (DshAccount candidate : ChatEndpoints.accounts()) {
+            if (!candidate.carriesAKey() || candidate.key().equals(excludeAccount)) continue;
+            if (isDeepseekAccount(candidate) && !model.toLowerCase(Locale.ROOT).contains("deepseek")) continue;
+            try {
+                ChatEndpoints.Profile p = ChatEndpoints.profile(store, candidate.key());
+                if (p == null || p.models() == null) continue;
+                for (String m : p.models()) {
+                    if (m.equalsIgnoreCase(model)) exactMatch = candidate.key();
+                    if (normalizeModelId(m).equals(targetBare)) bareMatch = candidate.key();
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return exactMatch != null ? exactMatch : bareMatch;
+    }
+
+    /// 明显的「甲家模型放进乙家专属官方端点」组合判定（避免误伤百炼/硅基流动等聚合中转站）。
+    static boolean isClearlyForeignModelFamily(@Nullable String accountKey, String model) {
+        if (accountKey == null || model == null) return false;
+        String acc = accountKey.toLowerCase(Locale.ROOT);
+        String m = model.toLowerCase(Locale.ROOT);
+        String bare = normalizeModelId(m);
+        boolean isDeepseekModel = bare.startsWith("deepseek");
+        boolean isKimiModel = OpenAiProtocol.vendorFamily(m).equals("kimi") || bare.startsWith("k2")
+                || bare.startsWith("k3") || m.startsWith("moonshot-");
+        boolean deepseekOfficial = acc.startsWith("deepseek");
+        boolean kimiOfficial = acc.startsWith("kimi-coding") || acc.equals("moonshotai-cn") || acc.startsWith("moonshotai-cn|");
+        if (deepseekOfficial && isKimiModel) {
+            return true; // DeepSeek 官方端点收到 Kimi 模型
+        }
+        if (kimiOfficial && isDeepseekModel) {
+            return true; // Kimi 官方端点收到 DeepSeek 模型
+        }
+        return false;
     }
 
     private static boolean isDeepseekAccount(String accountName) {
@@ -739,6 +814,7 @@ public final class ChatTurnManager {
         try {
             List<ChatProtocol.ChatMessage> messages = new ArrayList<>(messages(context, turn.resolved));
             String system = systemWithSearch(turn);
+            int pseudoRefills = 0;
             for (int round = 0; round <= MAX_TOOL_ROUNDS; round++) {
                 // 历史里可能存在半截工具轮次：assistant 带 tool_calls，但对应 tool
                 // 消息因为早期工具异常/中断/旧版本落库缺陷而缺失。严格网关会直接
@@ -839,12 +915,34 @@ public final class ChatTurnManager {
                     return;
                 }
                 List<ChatProtocol.ToolCall> calls;
+                PseudoAction pseudoAction;
+                List<ChatProtocol.ToolCall> pseudoCalls;
                 synchronized (turn.lock) {
-                    recoverXmlToolCalls(turn);
-                    recoverDsmlToolCalls(turn);
-                    recoverGenericToolCalls(turn);
+                    PseudoRecoveryResult pr = recoverPseudoTools(turn, round);
+                    turn.lastPseudoAction = pr.action();
+                    pseudoCalls = pr.calls();
                     releaseHeld(turn);
                     calls = List.copyOf(turn.pendingCalls);
+                }
+                pseudoAction = turn.lastPseudoAction;
+                if (pseudoAction == PseudoAction.PROXY_SEARCH && !pseudoCalls.isEmpty() && !turn.cancelled
+                        && pseudoRefills < 2) {
+                    // 用户开了联网搜索，但本轮未下发客户端 tools（如 DeepSeek 官方服务端协议、工具预算用完等），
+                    // 模型把 search_web 等以文本形式写出：代理执行搜索并用普通 user 资料消息回灌，绝不暴露标记。
+                    pseudoRefills++;
+                    runProxiedSearchAndRefill(turn, pseudoCalls, messages);
+                    system = systemWithSearch(turn);
+                    round--; // 代理搜索重灌不占客户端工具预算，但单独由 pseudoRefills 计数防死循环
+                    continue;
+                }
+                if (pseudoAction == PseudoAction.REFILL_NO_SEARCH && !turn.cancelled && pseudoRefills < 2) {
+                    // 用户本轮未开启联网搜索，模型却写了 DSML / <tool_call> 搜索指令：不偷跑流量、不暴露标签，
+                    // 剥离标记后提示模型基于已有知识直接作答。
+                    pseudoRefills++;
+                    refillWithoutSearch(turn, messages);
+                    system = systemWithSearch(turn);
+                    round--;
+                    continue;
                 }
                 boolean empty = turn.content.toString().isBlank();
                 if (calls.isEmpty()) {
@@ -1010,33 +1108,210 @@ public final class ChatTurnManager {
 
     /// DeepSeek 在 OpenAI 兼容模式下偶尔把工具调用写成 DSML 文本，而不是 tool_calls JSON。
     /// 能解析就转成 ToolCall；同时把 DSML 从正文和待发缓冲里删掉，避免它被当成答案持久化。
-    private void recoverDsmlToolCalls(ActiveTurn turn) {
+    ///
+    /// @return true 表示处于「服务端工具模式（turn.tools 为空）」，但模型输出的是已识别的搜索类
+    ///         DSML 调用（search_web / scrape_web）：已转入 turn.pendingCalls 交由代理执行回灌，
+    ///         而不是当作答案正文保留。
+    enum PseudoAction { NONE, CLIENT_CALLS, PROXY_SEARCH, REFILL_NO_SEARCH }
+
+    record PseudoRecoveryResult(PseudoAction action, List<ChatProtocol.ToolCall> calls) {
+        static final PseudoRecoveryResult NONE = new PseudoRecoveryResult(PseudoAction.NONE, List.of());
+    }
+
+    /**
+     * 统一处理模型把工具调用写成文本（DSML / &lt;tool_call&gt; / &lt;search&gt;）的情况：
+     * 代码块或行内反引号里的标记视为代码示例不动；其余按搜索意图、用户开关与可用工具决定
+     * 剥离、转普通调用或代理回灌。
+     */
+    private PseudoRecoveryResult recoverPseudoTools(ActiveTurn turn, int round) {
         String raw = turn.content.toString();
-        if (!looksLikeDsml(raw)) {
-            return;
+        if (raw == null || raw.isEmpty()) {
+            return PseudoRecoveryResult.NONE;
         }
-        String normalized = normalizeDsml(raw);
-        boolean hadCalls = !turn.pendingCalls.isEmpty();
-        Matcher block = DSML_BLOCK.matcher(normalized);
-        if (block.find()) {
-            List<ChatProtocol.ToolCall> calls = parseDsmlToolCalls(block.group(), turn.tools);
-            if (calls.isEmpty()) {
-                // 解析不出声明过的工具：这是正文里举例/讨论 DSML（比如排查这个 bug 本身），
-                // 不是调用指令。删掉会把用户要看的内容吃掉，表现为回答在示例处凭空截断。
-                return;
+        List<PseudoToolCalls.Parsed> items = PseudoToolCalls.parse(raw);
+        if (items.isEmpty()) {
+            return PseudoRecoveryResult.NONE;
+        }
+        // 若这一轮已经有原生客户端 tool_calls（turn.pendingCalls 非空），只把正文里的伪标记剥掉，
+        // 不再追加伪调用，避免重复执行工具。
+        if (!turn.pendingCalls.isEmpty()) {
+            applyPseudoCleaned(turn, raw, PseudoToolCalls.stripText(raw, items), items);
+            return PseudoRecoveryResult.NONE;
+        }
+
+        List<PseudoToolCalls.Parsed> actionable = items.stream()
+                .filter(p -> !"unknown".equals(p.toolKind()) && p.hasArg())
+                .limit(4)
+                .toList();
+
+        // 1. 搜索类意图 + 用户本轮开了搜索
+        if (turn.searchEnabled) {
+            // 1a. 客户端工具循环可直接执行（turn.tools 里有对应工具且未超轮次）
+            List<ChatProtocol.ToolCall> directCalls = new ArrayList<>();
+            for (PseudoToolCalls.Parsed p : actionable) {
+                String mappedName = "search".equals(p.toolKind()) ? "search_web" : "scrape_web";
+                if (turn.tools.stream().anyMatch(t -> t.name().equals(mappedName))) {
+                    directCalls.add(new ChatProtocol.ToolCall("call_pseudo_" + directCalls.size(),
+                            mappedName, PseudoToolCalls.argumentsFor(p).toString()));
+                }
             }
-            if (!hadCalls) {
-                turn.pendingCalls.addAll(calls);
+            applyPseudoCleaned(turn, raw, PseudoToolCalls.stripText(raw, items), items);
+            if (!directCalls.isEmpty() && round < MAX_TOOL_ROUNDS) {
+                turn.pendingCalls = new ArrayList<>(directCalls);
+                return new PseudoRecoveryResult(PseudoAction.CLIENT_CALLS, List.copyOf(directCalls));
             }
-            replaceContent(turn, raw.substring(0, block.start()) + raw.substring(block.end()));
-            return;
+            // 1b. 没有可用客户端工具（官方服务端协议 / 轮次用完）但识别出了搜索 query：
+            //     代理搜索回灌；若只有 scrape 代理不支持则降级走无搜索提示回灌。
+            List<ChatProtocol.ToolCall> proxyCalls = new ArrayList<>();
+            for (PseudoToolCalls.Parsed p : actionable) {
+                if (p.isSearch()) {
+                    proxyCalls.add(new ChatProtocol.ToolCall("call_pseudo_proxy_" + proxyCalls.size(),
+                            "search_web", PseudoToolCalls.argumentsFor(p).toString()));
+                }
+            }
+            if (!proxyCalls.isEmpty()) {
+                return new PseudoRecoveryResult(PseudoAction.PROXY_SEARCH, proxyCalls);
+            }
+            if (!directCalls.isEmpty()) {
+                return new PseudoRecoveryResult(PseudoAction.REFILL_NO_SEARCH, List.of());
+            }
+            return PseudoRecoveryResult.NONE;
         }
-        // 流被截断时可能没有闭合标签：只有真在调用声明过的工具才截，否则同样是正文。
-        Matcher start = DSML_START.matcher(normalized);
-        if (start.find()
-                && invokesDeclaredTool(normalized.substring(start.start()), turn.tools)) {
-            replaceContent(turn, raw.substring(0, start.start()));
+
+        // 2. 用户本轮没有开启联网搜索：凡识别出明确搜索/抓取意图的伪调用，一律不偷偷联网，
+        //    剥离标记并回灌提示模型直接基于已有知识作答（若模型正文已含完整答案也会保留正文作参考）。
+        if (!actionable.isEmpty()) {
+            applyPseudoCleaned(turn, raw, PseudoToolCalls.stripText(raw, items), items);
+            return new PseudoRecoveryResult(PseudoAction.REFILL_NO_SEARCH, List.of());
         }
+
+        // 3. 未知工具名伪块（非代码块内）：剥掉伪调用标签本身，保留已有正文；若剥完正文为空则给明确提示，
+        //    绝不把一屏 XML 当成功答案落库。
+        String stripped = PseudoToolCalls.stripText(raw, items);
+        if (stripped.length() < raw.trim().length()) {
+            String note = stripped.isBlank()
+                    ? "（模型尝试调用未支持的伪工具格式，面板未执行；请换用自然语言重述你的需求。）"
+                    : stripped;
+            applyPseudoCleaned(turn, raw, note, items);
+        }
+        return PseudoRecoveryResult.NONE;
+    }
+
+    private static void applyPseudoCleaned(ActiveTurn turn, String raw, String cleaned,
+                                           List<PseudoToolCalls.Parsed> items) {
+        // 计算 held 起点在 raw 中的位置，映射到清洗后文本中对应的位置，保留后缀里未被删除的剩余字符
+        int heldStart = turn.held.length() == 0 ? raw.length() : Math.max(0, raw.length() - turn.held.length());
+        StringBuilder kept = new StringBuilder();
+        // 用分段重建清洗后文本，同时追踪原 raw 下标
+        String normalizedItemsCheck = cleaned;
+        turn.retainedHeld = computeRetainedTail(raw, heldStart, items, normalizedItemsCheck);
+        replaceContent(turn, cleaned);
+    }
+
+    /// 给定被剥离的区间集合，把原 [heldStart, raw.length()) 区间中未被剥离覆盖的原文字符保留下来，
+    /// 再与 cleaned 对齐（若模型本段只剩标记则结果为空，绝不把已删标记补发回去）。
+    private static String computeRetainedTail(String raw, int heldStart,
+                                              List<PseudoToolCalls.Parsed> items, String cleaned) {
+        StringBuilder origTail = new StringBuilder();
+        int cursor = heldStart;
+        for (PseudoToolCalls.Parsed item : items) {
+            if (item.start() < cursor) continue;
+            origTail.append(raw, cursor, item.start());
+            cursor = Math.min(raw.length(), item.end());
+        }
+        origTail.append(raw.substring(cursor));
+        String tailStr = origTail.toString().trim();
+        if (tailStr.isEmpty() || cleaned.isBlank()) return "";
+        return cleaned.endsWith(origTail.toString()) ? origTail.toString()
+                : (cleaned.endsWith(tailStr) ? tailStr : "");
+    }
+
+    private void refillWithoutSearch(ActiveTurn turn, List<ChatProtocol.ChatMessage> messages) {
+        String text = turn.content.toString();
+        if (text != null && !text.isBlank()) {
+            messages.add(new ChatProtocol.ChatMessage("assistant", text, List.of(), List.of(), null));
+        }
+        messages.add(new ChatProtocol.ChatMessage("user",
+                "[面板能力提示] 用户本轮没有开启联网搜索，你输出的工具调用文本不会被当作搜索执行。"
+                        + "请直接基于你已有的知识用自然语言回答用户的问题（可在开头说明未联网核实），"
+                        + "严禁再次输出任何 DSML、<tool_call>、<function=...> 或 web_search 格式的工具调用标记。",
+                List.of(), List.of(), null));
+        turn.declaration = ChatSearchService.noToolMarkupDeclaration();
+        turn.reasoningStart = turn.reasoning.length();
+        turn.roundStartedAt = System.currentTimeMillis();
+    }
+
+    /// 从 DeepSeek 官方协议吐出的 DSML 文本里提取 search_web / scrape_web 调用（忽略工具白名单，
+    /// 因为此协议的工具走服务端声明而非客户端 ToolSpec 列表）。仅识别带明确查询词/网址的搜索类调用，
+    /// 避免把正文里讨论代码或标签举例的文本误判为真实调用。
+    static List<ChatProtocol.ToolCall> parseProxiedSearchCalls(String normalizedBlock) {
+        List<ChatProtocol.ToolCall> calls = new ArrayList<>();
+        Matcher invoke = DSML_INVOKE.matcher(normalizedBlock);
+        while (invoke.find() && calls.size() < 4) {
+            String name = invoke.group(1).trim();
+            if (!"search_web".equals(name) && !"scrape_web".equals(name)) {
+                continue;
+            }
+            Matcher param = DSML_PARAM.matcher(invoke.group(2));
+            String value = null;
+            while (param.find()) {
+                if ("query".equals(param.group(1)) || "url".equals(param.group(1))) {
+                    value = param.group(3).trim();
+                    break;
+                }
+            }
+            if (value == null || value.isBlank()) {
+                continue;
+            }
+            JsonObject arguments = new JsonObject();
+            arguments.addProperty("search_web".equals(name) ? "query" : "url",
+                    value.length() > 200 ? value.substring(0, 200) : value);
+            calls.add(new ChatProtocol.ToolCall("call_dsml_proxied_" + calls.size(), name, arguments.toString()));
+        }
+        return calls;
+    }
+
+    /// 代理执行被 DeepSeek 以 DSML 文本输出的搜索调用，并把结果作为普通 user 资料消息追加给模型继续回答。
+    private void runProxiedSearchAndRefill(ActiveTurn turn, List<ChatProtocol.ToolCall> calls,
+                                           List<ChatProtocol.ChatMessage> messages) {
+        StringBuilder contextText = new StringBuilder();
+        contextText.append("[联网检索补充] 你刚才尝试调用了搜索工具。面板已替你完成以下检索，"
+                + "请直接基于下面的资料用自然语言回答用户的问题，不要再输出 DSML、XML 或任何工具调用标记：\n");
+        boolean persist = settings.persistToolTrail();
+        for (ChatProtocol.ToolCall call : calls) {
+            if ("scrape_web".equals(call.name())) {
+                contextText.append("\n【抓取网页】当前会话使用服务端工具协议，面板代理仅支持关键词检索；"
+                        + "请直接基于已知知识或服务端搜索回答，不要反复发起抓取调用。\n");
+                continue;
+            }
+            String query = queryOf(call.arguments());
+            if (query.isBlank()) {
+                continue;
+            }
+            contextText.append("\n【搜索词】").append(query).append("\n");
+            long startedAt = System.currentTimeMillis();
+            String result;
+            try {
+                ChatSearchService.Result r = searches.search(settings, turn.searchProvider, query);
+                result = ChatSearchService.toolResult(r);
+                turn.toolRounds.add(r.toJson());
+                publishTool(turn, "search", query, "done", r);
+                contextText.append(result).append('\n');
+                if (persist) {
+                    turn.parts.add(toolPart(call.id(), result, startedAt, System.currentTimeMillis()));
+                }
+            } catch (ChatException e) {
+                contextText.append("（搜索失败：").append(e.getMessage())
+                        .append("，请说明无法获取最新结果并基于已有知识回答）\n");
+            }
+        }
+        // 模型前面已经输出的文字保留在 assistant 历史里，后面接一条 user 资料消息（兼容所有协议）。
+        messages.add(new ChatProtocol.ChatMessage("assistant", turn.content.toString(), List.of(), List.of(), null));
+        messages.add(new ChatProtocol.ChatMessage("user", contextText.toString(), List.of(), List.of(), null));
+        turn.declaration = ChatSearchService.exhaustedDeclaration(
+                turn.searchProvider.isBlank() ? settings.searchProvider() : turn.searchProvider);
+        turn.reasoningStart = turn.reasoning.length();
+        turn.roundStartedAt = System.currentTimeMillis();
     }
 
     /// invoke 的开头（不要求闭合标签）：判断截断的块里是不是真在调用声明过的工具。
@@ -1108,14 +1383,6 @@ public final class ChatTurnManager {
             start = fn;
         }
         return start < 0 ? cleaned : text.substring(0, start);
-    }
-
-    private void recoverGenericToolCalls(ActiveTurn turn) {
-        String raw = turn.content.toString();
-        if (raw == null || (!raw.contains("<tool_call") && !raw.contains("<function="))) {
-            return;
-        }
-        replaceContent(turn, stripGenericToolCalls(raw));
     }
 
     private static void replaceContent(ActiveTurn turn, String cleaned) {
@@ -2083,31 +2350,19 @@ public final class ChatTurnManager {
      * 拦截和轮末清洗用不同的匹配，就会出现「流式漏出 + 事后才清干净」。
      */
     static int dsmlSafeEmitLength(CharSequence buffer) {
-        String normalized = normalizeDsml(buffer.toString());
-        java.util.regex.Matcher start = DSML_START.matcher(normalized);
-        if (start.find()) {
-            return start.start();
-        }
-        for (int i = normalized.lastIndexOf('<'); i >= 0;
-             i = normalized.lastIndexOf('<', i - 1)) {
-            if (DSML_START_PREFIX.matcher(normalized.substring(i)).matches()) {
-                return i;
-            }
-        }
-        return normalized.length();
+        return PseudoToolCalls.safeEmitLength(buffer);
     }
 
     /// 轮末：扣住的尾巴要么是普通正文（补发），要么属于已被清掉的标记（丢弃）。
     private static void releaseHeld(ActiveTurn turn) {
-        if (turn.held.length() == 0) {
-            return;
-        }
-        String tail = turn.held.toString();
-        // recover* 已经按清洗后的正文重写了 content：还以它结尾就说明不是标记。
-        if (turn.content.toString().endsWith(tail)) {
+        // recoverPseudoTools 在清洗时已精确算出 held 中被保留的部分放入 retainedHeld；
+        // 若本轮没有触发清洗（例如代码块示例原样保留），则 held 全文均保留，原样补发。
+        String tail = turn.retainedHeld != null ? turn.retainedHeld : turn.held.toString();
+        turn.retainedHeld = null;
+        turn.held.setLength(0);
+        if (!tail.isEmpty()) {
             turn.pendingText.append(tail);
         }
-        turn.held.setLength(0);
     }
 
     private void reasoning(ActiveTurn turn, String delta) {
@@ -2599,6 +2854,8 @@ public final class ChatTurnManager {
         volatile String declaration = "";
         volatile List<ChatProtocol.ToolCall> pendingCalls = List.of();
         volatile boolean roundDone;
+        volatile PseudoAction lastPseudoAction = PseudoAction.NONE;
+        String retainedHeld;
         volatile int roundStart;
         /// 时间线用：本轮开始的时刻，以及本轮思考从 reasoning 的哪个下标开始。
         volatile long roundStartedAt = System.currentTimeMillis();

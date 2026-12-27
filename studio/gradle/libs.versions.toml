@@ -8,7 +8,7 @@ jetbrains-annotations = "26.1.0"
 gson = "2.14.0"
 jetty = "12.0.39"
 bouncycastle = "1.86"
-sqlite-jdbc = "3.54.1.0"
+h2 = "2.3.232"
 slf4j = "2.0.20"
 
 [libraries]
@@ -22,7 +22,7 @@ jetty-server = { module = "org.eclipse.jetty:jetty-server", version.ref = "jetty
 jetty-ee10-servlet = { module = "org.eclipse.jetty.ee10:jetty-ee10-servlet", version.ref = "jetty" }
 # Self-signed certificate generation and PEM handling (bcpkix).
 bcpkix = { module = "org.bouncycastle:bcpkix-jdk18on", version.ref = "bouncycastle" }
-sqlite-jdbc = { module = "org.xerial:sqlite-jdbc", version.ref = "sqlite-jdbc" }
+h2 = { module = "com.h2database:h2", version.ref = "h2" }
 slf4j-jdk14 = { module = "org.slf4j:slf4j-jdk14", version.ref = "slf4j" }
 
 [plugins]

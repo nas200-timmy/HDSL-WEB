@@ -4,6 +4,28 @@
 
 ## 未发布 · v0.1.0-dev
 
+### 元数据存储切换纯 Java H2（彻底弃用 SQLite）
+
+- **移除 `sqlite-jdbc` 依赖**：`studio/build.gradle.kts` 与 `studio/gradle/libs.versions.toml` 改用 H2 2.3.232，
+  `shadowJar` 加 `duplicatesStrategy = INCLUDE` 后 `mergeServiceFiles()` 保证 `META-INF/services/java.sql.Driver`
+  含 `org.h2.Driver`（并有显式 `Class.forName`/直接 `connect` 兜底），打出的 `studio.jar` 内无任何 SQLite 类或 native 库。
+- **`Db` 存储层与 SQL 方言迁移**：运行时打开 `<data>/studio.mv.db`（`MODE=LEGACY`、`DATABASE_TO_UPPER=FALSE`、
+  `NON_KEYWORDS=KEY,VALUE,USER,USAGE`、`TRACE_LEVEL_FILE=0` 不往目录写 `.trace.db`）；版本号改存 `studio_meta`
+  表 `user_version`（替代 `PRAGMA user_version`），`hasColumn` 改查 `INFORMATION_SCHEMA.COLUMNS`；
+  `SCHEMA_V1` 与迁移 DDL 改用 `RunScript` 多语句执行并去掉 H2 不支持的部分索引 `WHERE`；DDL 的 `INTEGER`
+  全部改为 `BIGINT`（修毫秒时间戳超出 32 位）；upsert 在 `writeLock` 内改为先 `UPDATE` 再 `INSERT`（替代
+  H2 不支持的 `ON CONFLICT DO UPDATE`），`INSERT OR IGNORE` 改为逐行插入并捕 `SQLIntegrityConstraintViolationException`
+  跳过（不覆盖用户改过的预设/模板），`COLLATE NOCASE` 改 `LOWER(...) = LOWER(...)`；`asset`/`message`/`job`
+  新增 v13 自增列 `row_seq` 替代 SQLite `rowid` 排序（保住同毫秒插入顺序）；搜索 `LIKE` 包 `LOWER` 保持 SQLite
+  默认大小写不敏感语义；可空整型列读取改 `getInt` 防空值/`Long` 强转异常；未用的 `vacuumInto` 替换为 `Db.backupTo`
+  H2 `SCRIPT TO` 一致快照。
+- **旧数据自动迁移**：`studio.mv.db` 不存在且存在旧 `studio.db` 时，用纯 Java `SqliteLegacyReader`（B-Tree、
+  溢出页、WAL checksum 与已提交帧回放、合并页 1 读 `user_version`）读入临时 H2 并按列交集导入（新列走 DEFAULT、
+  `row_seq` 按原始插入顺序生成），从旧版本号幂等执行迁移至 v13 后原子改名为 `studio.mv.db`；原 `studio.db` 字节不变保留。
+- **测试与 CI**：新增 `DbMigrationTest` 真实 SQLite WAL 夹具迁移测试（验证主库+WAL 数据、用户预设不被覆盖、
+  原文件 sha256 不变、重开不重复迁移）；`build.yml` JDK 21 腿新增 Studio `gradlew test` 步骤。本地 235 个
+  Studio 测试全过。Studio 元数据备份/说明文档同步到 `studio.mv.db` 与 H2。
+
 ### 移除 CLI 代打，ComfyUI 工作流交给 agent 自己拼
 
 - **删除 CLI 代打**：面板启动交接与 `/internal/studio/peers` 只再下发运行中的

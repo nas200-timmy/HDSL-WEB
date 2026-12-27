@@ -44,7 +44,7 @@ import java.util.UUID;
 /// types, size limits, MIME sniffing, image handling and text extraction as
 /// the panel chat (delegated to [ChatAttachments]), stored under
 /// `<data>/rescue/attachments` with a JSON index — rescue sessions live in
-/// JSONL files and never touch the chat SQLite store.
+/// JSONL files and never touch the chat H2 store.
 ///
 /// Files are content-addressed (`<sha256>.<ext>`), the extracted text lives
 /// beside them as `<sha256>.txt`, and the index maps a UUID (the id the API

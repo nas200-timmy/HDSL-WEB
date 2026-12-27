@@ -13,7 +13,7 @@ sequenceDiagram
   participant T as ChatTurnManager
   participant P as 上游模型（OpenAI / Anthropic）
   participant W as WsGateway / EventBus
-  participant DB as SQLite <data>/chat/chat.db
+  participant DB as H2 <data>/chat/chat.mv.db
 
   B->>A: POST /api/chat/sessions/{id}/messages
   A->>S: 校验会话/附件/requestId 幂等
@@ -65,7 +65,7 @@ flowchart LR
   api --> cap["chat_model_capability<br/>vision/files/reasoning/tools"]
   api --> account["SettingsManager 账户<br/>key / base / model"]
   api --> probe["probe / models/refresh"]
-  api --> backup["ChatBackupService<br/>VACUUM INTO + files/ + manifest"]
+  api --> backup["ChatBackupService<br/>H2 SCRIPT TO + files/ + manifest"]
   backup --> out["/data/backup/chat-backup-*/"]
 ```
 

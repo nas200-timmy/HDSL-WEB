@@ -90,7 +90,7 @@ public final class AssetViewTool implements Tool {
             }
             try (PreparedStatement ps = db.conn().prepareStatement(
                     "SELECT id FROM asset WHERE job_id = ? AND deleted_at IS NULL"
-                            + " ORDER BY created_at, rowid LIMIT 1")) {
+                            + " ORDER BY created_at, row_seq LIMIT 1")) {
                 ps.setString(1, jobId);
                 try (ResultSet rs = ps.executeQuery()) {
                     if (!rs.next()) {
@@ -119,7 +119,7 @@ public final class AssetViewTool implements Tool {
                 out.addProperty("mime", mime);
                 out.addProperty("width", rs.getInt(4));
                 out.addProperty("height", rs.getInt(5));
-                out.addProperty("durationMs", (Integer) rs.getObject(6));
+                out.addProperty("durationMs", rs.getObject(6) != null ? rs.getInt(6) : null);
                 out.addProperty("prompt", rs.getString(7));
                 out.addProperty("model", rs.getString(8));
                 out.addProperty("provider", rs.getString(9));

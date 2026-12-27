@@ -83,6 +83,9 @@ public final class ChatApiServlet extends HttpServlet {
             JsonObject body = new JsonObject();
             body.addProperty("error", e.getMessage());
             body.addProperty("code", e.code());
+            if (e.remainingSeconds() > 0) {
+                body.addProperty("remainingSeconds", e.remainingSeconds());
+            }
             Json.write(response, e.status(), body);
         } catch (SQLException e) {
             org.jackhuang.hmcl.util.logging.Logger.LOG.warning("Chat store failed", e);
