@@ -1022,18 +1022,30 @@ POST   /api/chat/sessions               // body 带 assistantId
   保存成答案。工具轮次用完时先降级为「无工具、基于已有结果作答」，仍为空才报
   `tool_rounds_exhausted`。解析入口是 `ChatTurnManager.parseDsmlToolCalls` /
   `dsmlCallsFromText`，有独立单测。
-- **DeepSeek 官方服务端搜索协议下的 DSML 兼容（`deepseek-flash` 等）**：官方协议客户端
-  `turn.tools` 为空（只下发 `deepseek_web_search` 服务端工具），但模型偶尔绕过原生
-  `server_tool_use` 直接吐工具名为 `search_web` 的 DSML 文本。旧逻辑因 `turn.tools` 为空匹配不到
-  白名单，误当「正文举例」保留，导致一屏 DSML 原样落库展示。现新增 `parseProxiedSearchCalls`：
-  官方协议且开启联网搜索时，识别带明确 `query` 的 `search_web` DSML，剥离正文后由面板代理执行本地
-  搜索，并以普通 `user` 资料消息（不用 DeepseekProtocol 不支持的 `role="tool"`）回灌给模型继续生成
-  自然语言答案；代理重灌计入正常 `round` 轮次上限（不做 `round--` 死循环），仍不写搜索白名单以外的
-  未知工具，保证正文举例代码不被误删。
-- 同类伪调用还有 `<search><query>…</query></search>`：`recoverXmlToolCalls` 会解析成
-  `search_web` 调用并剥离标签；没有闭合的截断块也按已出现的 `<query>` 处理。
-  只有能解析出 query 才动手——正文里只是讨论 `<search>` 标签时原样保留，
-  否则会把后面的回答整段截掉。入口是 `ChatTurnManager.xmlCallsFromText`，有单测。
+- **广义伪工具调用统一治理（`PseudoToolCalls` + `recoverPseudoTools`）**：
+  - 识别范围：DSML（`calls` / `tool_calls`、全角/半角 1~2 根竖线、截断流）、`<tool_call><function=...>` /
+    `<function=...>`（含 `<parameter=q>`、JSON 参数体）、`<search><query>`，并将工具名归一为
+    搜索（`search_web` / `web_search` / `google_search` 等）或抓取（`scrape_web` / `web_fetch` 等）。
+  - **代码示例保护**：Markdown 代码围栏 ```` ``` ```` 与行内反引号内的标记不解析、不剥离，彻底杜绝误删讲解代码的回答。
+  - **分流策略**（统一在 `recoverPseudoTools`）：
+    1. 用户本轮开了搜索：若客户端 `turn.tools` 有对应工具，转成正常 `ToolCall` 执行；若未下发客户端工具
+       （如 DeepSeek 官方服务端协议、工具预算用完），代理执行搜索并以普通 `user` 资料消息回灌（兼容不支持
+       `role="tool"` 的协议），重灌独立计数上限 `pseudoRefills < 2`，避免死循环。
+    2. 用户本轮未开搜索：模型写顺手输出了搜索伪调用时，**绝不偷跑联网流量**，剥离标记并回灌提示模型基于
+       已有知识直接作答（同样最多重灌 2 次）。
+    3. 未知工具名伪块：剥掉标签保留已有自然语言正文；正文若被剥空则给出明确提示，不拿 XML 当答案。
+  - **流式扣留与精确补发**：`dsmlSafeEmitLength` 统一委托 `PseudoToolCalls.safeEmitLength`，同时扣住
+    `<tool_call`、`<function=`、`<search>` 起始片段（不在屏幕上闪过标签）；`releaseHeld` 改用清洗时精确计算的
+    `retainedHeld`（原 held 区间剔除被剥标记后的剩余文本），不再靠 `endsWith` 猜测导致漏字或重发标签。
+  - **源头提示词**：`ChatSearchService.declaration` 在未下发工具时附加 `noToolMarkupDeclaration`，
+    明确禁止模型输出 DSML / `<tool_call>` 文本标记。
+
+- **模型与账户跨供应商串台保护（`resolve`）**：当会话选定 `model` 不属于当前 `account`（例如 DeepSeek 会话里选
+  了 `k3.2-flash` 导致把 Kimi 模型发给 `api.deepseek.com` 报 400 `request Error`）时，`resolve` 先检查
+  `profile.models()`；不在当前账户模型列表内时自动在其它带 key 账户中查找包含该模型的账户并切换；若未找到
+  且属于明显跨官方厂商错配（如 `deepseek` 官方账户配 Kimi 模型、`kimi-coding` / `moonshotai-cn` 官方账户配
+  DeepSeek 模型，由 `isClearlyForeignModelFamily` 判定），直接抛出可读的 `400 model_not_on_account` 提示用户，
+  不再把注定 400 的请求发往上游；聚合中转账户（如百炼、OpenRouter）不受此限制。
 
 ### 21.5 验证
 

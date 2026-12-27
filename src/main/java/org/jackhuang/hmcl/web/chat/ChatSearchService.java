@@ -265,7 +265,17 @@ public final class ChatSearchService {
             text.append("但用户本轮没有开启它；如确实需要，请提示用户点击输入框左侧的放大镜再发送，")
                     .append("不要假装查过。\n");
         }
+        if (!toolEnabled) {
+            text.append("【格式硬性要求】").append(noToolMarkupDeclaration()).append('\n');
+        }
         return text.toString();
+    }
+
+    /// 未下发客户端搜索工具时的格式禁令：模型在原生工具不可用时最容易条件反射地输出 DSML/XML 文本。
+    static String noToolMarkupDeclaration() {
+        return "本轮没有可直接调用的客户端搜索工具，严禁在回答正文里输出 DSML（如 <|DSML|calls>）、"
+                + "<tool_call>、<function=...> 或包含 web_search 调用参数的代码块——"
+                + "这些只是普通文本，面板不会把它们当成工具执行，只会原样展示给用户看。";
     }
 
     /// 工具轮次用完后的降级声明：不再下发 tools，让模型基于已返回的结果收尾。
@@ -273,7 +283,7 @@ public final class ChatSearchService {
         return "[面板能力] 本轮的联网搜索工具预算已经用完，不能再调用 search_web 或 scrape_web"
                 + (provider == null || provider.isBlank() ? "" : "（当前服务商：" + displayName(provider) + "）")
                 + "。请直接基于对话里已经返回的搜索结果写最终回答；信息不足就说明不足，"
-                + "不要编造，也不要再请求搜索。";
+                + "不要编造，也不要再请求搜索。" + noToolMarkupDeclaration();
     }
 
     public static String displayName(@Nullable String provider) {
