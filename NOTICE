@@ -221,12 +221,11 @@ it backs the PTY glue of the web terminal, and nothing else.
       MIT License.
       https://www.slf4j.org/license.html
 
-  SQLite JDBC (org.xerial:sqlite-jdbc)
-      Apache License 2.0.  The jar bundles the SQLite native libraries for
-      each supported platform (SQLite itself is in the public domain); they are
-      unpacked to a temporary directory when the driver first loads.
-      Copyright Xerial and contributors.
-      https://github.com/xerial/sqlite-jdbc
+  H2 Database Engine (com.h2database:h2)
+      Dual-licensed under MPL 2.0 / EPL 1.0; used under MPL 2.0. Pure-Java
+      embedded database backing the panel chat store (docs/chat.md).
+      Copyright H2 Group / Thomas Mueller and contributors.
+      https://h2database.com
 
   Apache PDFBox (org.apache.pdfbox:pdfbox, org.apache.pdfbox:fontbox,
   org.apache.pdfbox:pdfbox-io)

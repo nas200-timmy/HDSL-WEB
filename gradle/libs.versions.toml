@@ -24,8 +24,7 @@ slf4j = "2.0.20"
 # Dual-licensed LGPL-2.1 / Apache-2.0; this build relies on the Apache-2.0 arm,
 # which is GPL-3.0 compatible.
 jna = "5.19.1"
-# 聊天模块（docs/chat.md）：SQLite 主持久化，纯 Java H2 作为 native 不可用时的自动兜底备库；PDFBox / POI 只做附件文本抽取。
-sqlite-jdbc = "3.54.1.0"
+# 聊天模块（docs/chat.md）：纯 Java H2 是唯一的聊天数据库（v0.7.24 起弃用 SQLite）；PDFBox / POI 只做附件文本抽取。
 h2 = "2.3.232"
 pdfbox = "3.0.5"
 poi = "5.4.1"
@@ -64,7 +63,6 @@ bcpkix = { module = "org.bouncycastle:bcpkix-jdk18on", version.ref = "bouncycast
 slf4j-jdk14 = { module = "org.slf4j:slf4j-jdk14", version.ref = "slf4j" }
 # The web terminal's PTY glue (docs/web-shell.md). Apache-2.0 arm only.
 jna = { module = "net.java.dev.jna:jna", version.ref = "jna" }
-sqlite-jdbc = { module = "org.xerial:sqlite-jdbc", version.ref = "sqlite-jdbc" }
 h2 = { module = "com.h2database:h2", version.ref = "h2" }
 pdfbox = { module = "org.apache.pdfbox:pdfbox", version.ref = "pdfbox" }
 poi-ooxml = { module = "org.apache.poi:poi-ooxml", version.ref = "poi" }

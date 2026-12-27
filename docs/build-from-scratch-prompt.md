@@ -128,7 +128,7 @@ Minecraft 服务端。覆盖 1.12.2 到最新正式版，用三层差分验证�
 | 构建 | Gradle + shadow | 单 jar；插件 tarball 与前端产物打进去 |
 | HTTP | Jetty 12（ee10） | 不用 Spring；Servlet + 少量 Filter |
 | JSON | Gson | 不引 Jackson |
-| SQLite | sqlite-jdbc | 只有聊天存档用 |
+| H2 | com.h2database:h2 | 只有聊天存档用（v0.7.24 起弃用 SQLite） |
 | PTY | JNA | 仅此一处用 JNA |
 | 前端 | React 18 + react-router 6 + TypeScript(strict) + Vite 6 | 不引 UI 库、不引 CSS 框架 |
 | 终端前端 | xterm 6 | 注意打包器的压缩配置（附录 C） |

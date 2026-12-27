@@ -501,7 +501,7 @@ docker compose start hdsl-web
 只要 `/data` 就够了：`server.yaml`、证书、账号哈希、全部实例、pnpm store、corepack 缓存都在里面。
 `/data/pnpm-store` 与 `/data/corepack` 可以还原后重建（重新下载），嫌大的话备份时排除它们。
 
-聊天也在这条边界里：`/data/chat/` 是 `chat.db`（SQLite）与按 sha256 去重的附件，`/data/backup/`
+聊天也在这条边界里：`/data/chat/` 是 `chat.mv.db`（纯 Java H2，v0.7.24 起弃用 SQLite）与按 sha256 去重的附件，`/data/backup/`
 是面板自己做的聊天备份（`chat-backup-<时间>/`，含 db 快照、附件与 manifest）。两者都随
 `/data` 一起拷走；如果聊天设置里把备份目录改到了别处，那个目录要单独备份。
 

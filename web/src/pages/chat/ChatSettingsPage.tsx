@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { ApiError, api } from "../../api";
+import { api } from "../../api";
 import { ConfirmDialog, Dialog } from "../../components/Dialog";
 import {
   AddIcon, ArrowBackIcon, CheckCircleIcon, DeleteIcon, ErrorIcon, LockIcon,
@@ -9,7 +9,7 @@ import {
 import { isElevationRequired, requestDeveloperPassword } from "../../elevation";
 import { toast } from "../../store";
 import type {
-  ChatAccountProfile, ChatBackup, ChatChatTest, ChatDatabaseStatus, ChatModelInfo, ChatProbe, ChatProfile,
+  ChatAccountProfile, ChatBackup, ChatChatTest, ChatModelInfo, ChatProbe, ChatProfile,
   ChatReasoningTest, ChatSearchResult, ChatSettings, ChatVisionTest, CreateAccountBody, ModelProvider,
 } from "../../types";
 import { errMsg } from "../../utils";
@@ -1638,13 +1638,7 @@ function DataPanel({
 
   return (
     <div className="chat-settings-stack">
-      <DatabaseEngineCard
-        initialEngine={settings.databaseEngine}
-        initialCooldownSeconds={settings.databaseCooldownSeconds}
-        initialCooldownReleasesAt={settings.databaseCooldownReleasesAt}
-        initialFallbackNotice={settings.databaseFallbackNotice}
-        run={run}
-      />
+      <div className="hint">聊天数据库：纯 Java H2（自 v0.7.24 起不再使用 SQLite）</div>
       <div className="chat-settings-card">
         <div className="chat-settings-card-title">附件预览</div>
         <div className="chat-settings-toggle-row">
@@ -1750,137 +1744,6 @@ function DataPanel({
           ))}
         </div>
       </div>
-    </div>
-  );
-}
-
-function formatCooldown(seconds: number): string {
-  const total = Math.max(0, Math.floor(seconds));
-  if (total <= 0) return "0 秒";
-  const m = Math.floor(total / 60);
-  const s = total % 60;
-  return m > 0 ? `${m} 分 ${s} 秒` : `${s} 秒`;
-}
-
-function DatabaseEngineCard({
-  initialEngine, initialCooldownSeconds, initialCooldownReleasesAt, initialFallbackNotice, run,
-}: {
-  initialEngine?: "sqlite" | "h2";
-  initialCooldownSeconds?: number;
-  initialCooldownReleasesAt?: number;
-  initialFallbackNotice?: string | null;
-  run: Run;
-}) {
-  const [status, setStatus] = useState<ChatDatabaseStatus | null>(null);
-  const [target, setTarget] = useState<"sqlite" | "h2">(initialEngine ?? "sqlite");
-  const [confirmOpen, setConfirmOpen] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [, setTick] = useState(0);
-
-  useEffect(() => {
-    void run(() => api.chat.databaseEngine()).then(setStatus).catch(() => undefined);
-  }, []);
-
-  useEffect(() => {
-    const timer = window.setInterval(() => setTick((v) => v + 1), 1000);
-    return () => window.clearInterval(timer);
-  }, []);
-
-  const engine = status?.databaseEngine ?? initialEngine ?? "sqlite";
-  const releasesAt = status?.databaseCooldownReleasesAt ?? initialCooldownReleasesAt
-    ?? (initialCooldownSeconds ? Date.now() + initialCooldownSeconds * 1000 : 0);
-  const remaining = Math.max(0, Math.ceil((releasesAt - Date.now()) / 1000));
-  const cooldownTotal = status?.databaseCooldownTotalSeconds ?? 3600;
-  const cooling = remaining > 0;
-
-  const switchNow = async () => {
-    setBusy(true);
-    try {
-      const next = await run(() => api.chat.switchDatabaseEngine(target));
-      setStatus(next);
-      setConfirmOpen(false);
-      toast("success", `主数据库已切换为 ${next.databaseEngine === "h2" ? "纯 Java H2" : "SQLite"}（下次可切换冷却已开始）`);
-    } catch (error) {
-      if (error instanceof ApiError && error.code === "chat_engine_switch_cooldown") {
-        const left = error.remainingSeconds ?? 0;
-        toast("error", `主数据库切换冷却中，还需等待 ${formatCooldown(left)}`);
-        setConfirmOpen(false);
-        setStatus((prev) => prev
-          ? { ...prev, databaseCooldownSeconds: left, databaseCooldownReleasesAt: Date.now() + left * 1000 }
-          : prev);
-      } else {
-        toast("error", `切换主数据库失败：${errMsg(error)}`);
-      }
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <div className="chat-settings-card">
-      <div className="chat-settings-card-title">主数据库引擎</div>
-      <p className="chat-settings-desc">
-        聊天默认以 <strong>SQLite</strong> 为主库并实时双写一份纯 Java <strong>H2</strong> 镜像备库。
-        如果你有数据库洁癖、担心 native 原生库兼容性或希望完全纯 Java 运行，可以主动把主库切换为 H2。
-      </p>
-      <div className="chat-settings-form-grid">
-        <label className="form-row">
-          <span className="form-label">当前生效主库</span>
-          <input className="input" readOnly value={engine === "h2" ? "纯 Java H2（主库）" : "SQLite（主库 + H2 热备镜像）"} />
-        </label>
-        <label className="form-row">
-          <span className="form-label">切换为</span>
-          <select
-            className="input"
-            value={target}
-            onChange={(e) => setTarget(e.target.value as "sqlite" | "h2")}
-          >
-            <option value="sqlite">SQLite 为主（自动维护 H2 镜像）</option>
-            <option value="h2">纯 Java H2 为主（不依赖 native 库）</option>
-          </select>
-        </label>
-      </div>
-      {target === "h2" ? (
-        <div className="hint" style={{ marginTop: 8 }}>
-          切换前会把现有会话、消息、附件索引与设置<strong>全量同步进 H2</strong>，随后立即由 H2 接管读写（无需重启面板）；
-          选择会落盘保存，之后重启面板也继续用 H2 主库。
-        </div>
-      ) : null}
-      {initialFallbackNotice && engine === "h2" ? (
-        <div className="hint" style={{ marginTop: 4 }}>当前处于 H2 兜底原因：{initialFallbackNotice}</div>
-      ) : null}
-      <div className="chat-provider-actions" style={{ marginTop: 12, alignItems: "center", gap: 10 }}>
-        <button
-          className="btn btn-raised"
-          disabled={busy || target === engine || cooling}
-          onClick={() => setConfirmOpen(true)}
-        >
-          {busy ? "正在同步并切换…" : target === engine ? "已是当前主数据库" : "切换主数据库"}
-        </button>
-        {cooling ? (
-          <span className="hint">
-            切换冷却中（与紧急停机同款 {Math.round(cooldownTotal / 3600)} 小时冷却），剩余 {formatCooldown(remaining)}
-          </span>
-        ) : null}
-      </div>
-      <ConfirmDialog
-        open={confirmOpen}
-        title={target === "h2" ? "确认切换到纯 Java H2 主库？" : "确认切回 SQLite 主库？"}
-        message={
-          <div style={{ display: "grid", gap: 8 }}>
-            <div>切换前会先把当前主库数据完整同步到目标库，确保两边聊天不丢。</div>
-            <div>切换期间请确认没有正在生成的回复；切换<strong>立即生效并永久记为你的主库选择</strong>（重启面板后仍按此选择启动）。</div>
-            <div style={{ color: "var(--monet-error, #c62828)" }}>
-              谨慎操作：一旦切换，将进入与紧急停机（E-Stop）相同的 <strong>1 小时冷却期</strong>，冷却结束前无法再次切换（重启面板也不会重置冷却）。
-            </div>
-          </div>
-        }
-        confirmLabel={busy ? "同步并切换中…" : "确认切换并进入冷却"}
-        danger
-        busy={busy}
-        onConfirm={() => void switchNow()}
-        onCancel={() => setConfirmOpen(false)}
-      />
     </div>
   );
 }

@@ -69,7 +69,7 @@ import java.util.concurrent.TimeoutException;
 
 /// 附件落盘、MIME 嗅探与文本抽取（docs/chat.md §8）。
 ///
-/// 文件按 sha256 去重，元数据进 SQLite；Office/PDF 只在有界线程池里抽文本，
+/// 文件按 sha256 去重，元数据进 H2；Office/PDF 只在有界线程池里抽文本，
 /// 不执行任何嵌入对象。宏文档、SVG/HTML、可执行文件一律拒绝。
 @NotNullByDefault
 public final class ChatAttachments {
@@ -625,7 +625,7 @@ public final class ChatAttachments {
     /// Entry points for the rescue agent's own attachment store
     /// (`org.jackhuang.hmcl.web.rescue.RescueAttachments`): the same type
     /// checks, size limits and text extraction as panel chat, without the
-    /// SQLite session tables — rescue sessions live in JSONL files.
+    /// H2 session tables — rescue sessions live in JSONL files.
 
     /// The attachment kind for an extension + sniffed mime, or null when the
     /// type is not accepted.

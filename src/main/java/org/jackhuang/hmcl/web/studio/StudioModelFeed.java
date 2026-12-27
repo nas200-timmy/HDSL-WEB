@@ -38,7 +38,7 @@ import java.util.List;
 /// `/internal/studio/accounts` 里一并给出。这里就是那份数据的唯一出处。
 ///
 /// <p>聊天库（[ChatStore]）是可选的：交接发生在 Studio 启动时，面板的聊天模块
-/// 可能因为 native SQLite 加载失败而缺席。没有库时只按账户的默认模型与内置规则
+/// 可能因为数据目录不可写等原因缺席。没有库时只按账户的默认模型与内置规则
 /// 给保守能力，绝不去外网补齐。
 @NotNullByDefault
 public final class StudioModelFeed {

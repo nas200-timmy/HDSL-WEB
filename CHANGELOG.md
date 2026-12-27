@@ -2,6 +2,28 @@
 
 版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)；每条记录「改了什么」与「为什么」。
 
+## v0.7.24 — 2026-12-27 · 聊天数据库彻底弃用 SQLite，统一纯 Java H2
+
+> **兼容性说明**：自 **v0.7.24** 起，面板聊天数据库不再使用 SQLite，运行时不再依赖
+> `sqlite-jdbc` 或任何 native 库，只使用纯 Java H2（`MODE=LEGACY`）。这是为适配未知 CPU
+> 架构、musl/glibc 不匹配、`java.io.tmpdir` 为 `noexec` 等极端环境而做的取舍：聊天记录
+> 允许极端情况下少量丢失，但功能必须始终可用。
+
+- **移除 SQLite 运行时依赖**：`build.gradle.kts` / `libs.versions.toml` / `NOTICE` 移除
+  `org.xerial:sqlite-jdbc`；`ChatStore` 重写为只打开 H2（`<data>/chat/chat.mv.db`），
+  删除 SQLite 主库、H2 镜像双写、`ChatMirror` 代理、`/api/chat/database-engine` 切换接口、
+  `primary-engine.json` 偏好与 1 小时切换冷却；设置页「主数据库引擎」卡片一并移除。
+- **一次性迁移旧数据**：首次启动若没有 `chat.mv.db`：
+  1. 旧偏好为 H2 且存在 `chat-h2-mirror.mv.db` → 直接改名为 `chat.mv.db` 接管；
+  2. 否则若存在 `chat.db`（+ WAL）→ 用现有纯 Java 只读解析器 `SqliteReadOnlyExtractor`
+     全量读出，先导入临时 H2 校验成功后再原子替换为 `chat.mv.db`，原 `chat.db` 保留作备份；
+  3. `chat.db` 损坏/无法解析时回退接管旧 `chat-h2-mirror.mv.db`（若有），否则创建全新空库，
+     聊天模块照常启动。
+- **备份与文档**：聊天备份统一用 H2 `SCRIPT TO` 生成 `chat.sql`；读写/备份/权限路径全部改为
+  纯 Java H2。README、`docs/chat.md`、架构文档与部署说明均注明“自 v0.7.24 起弃用 SQLite”。
+- **测试**：移除 SQLite 引擎切换/降级测试，改用预置的旧 `chat.db` 夹具覆盖 WAL/大文本纯 Java
+  解析、旧库迁移、旧 H2 主库接管、坏旧库回退和 H2 备份；测试本身也不再依赖 sqlite-jdbc。
+
 ## v0.7.23 — 2026-12-26 · 应急 Agent 产物交付与撤回体验、外观定制、Git 工具增强与 ACP 门禁收口
 
 本版本来自 `web-shell` 分支（17 个功能/修复提交），在合并 `main` 前于 `web-shell` 本地完成安全审查、补修与全量验证。Go 客户端契约无变化，`hdsl-tui` 无需适配。

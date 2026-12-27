@@ -41,65 +41,53 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
-/// 聊天模块的 SQLite 存储（docs/chat.md §6）。
+
+/// 聊天模块的 H2 存储（docs/chat.md §6）。
 ///
 /// 一个会话就是按 `ordinal` 排列的节点列表；用户节点一条消息，助手节点可以有多个
 /// variant，`active_variant_id` 决定当前显示与下一轮上下文。流式内容不逐 token 落库，
 /// turn 管理器每隔一秒写一次快照，完成时再写最终文本。
 ///
-/// 单用户面板，一个连接、方法级同步就够了：SQLite 的写锁本来就只有一把，连接池只会
-/// 把并发换成 `SQLITE_BUSY`。
+/// 自 v0.7.24 起聊天库只使用纯 Java H2（`<data>/chat/chat.mv.db`），不再依赖 SQLite
+/// native 库。旧版本留下的 `chat.db`（+ WAL）会在首次启动时由纯 Java 读取器一次性
+/// 迁移到 H2；迁移完成后旧文件保持不动，后续启动不再碰它们。
 @NotNullByDefault
 public final class ChatStore implements AutoCloseable {
 
-    private static final int SCHEMA_VERSION = 7;
     private static final String DEFAULT_ASSISTANT_ID = "default";
-
-    /** 冷却时长与急停（E-Stop）保持一致：1 小时。 */
-    public static final java.time.Duration SWITCH_COOLDOWN =
-            org.jackhuang.hmcl.web.emergency.EmergencyStop.COOLDOWN;
-    private static final String ENGINE_STATE_FILE = "primary-engine.json";
-    private static final String PREF_AUTO = "auto";
+    private static final String H2_DB_NAME = "chat";
+    private static final String LEGACY_H2_DB_NAME = "chat-h2-mirror";
+    private static final String LEGACY_SQLITE_FILE = "chat.db";
+    private static final String LEGACY_ENGINE_STATE_FILE = "primary-engine.json";
 
     private final Path root;
     private final Path filesDir;
-    private final Path engineStateFile;
     private Connection connection;
-    private volatile String engine; // "sqlite" (primary + H2 mirror) or "h2" (H2 primary / fallback)
-    private volatile String fallbackNotice;
-    private String preferredEngine = PREF_AUTO; // auto | sqlite | h2
-    private long lastSwitchAtMillis;
 
     public ChatStore(Path dataDir) throws SQLException, IOException {
-        this(dataDir, false);
-    }
-
-    /** Package-private test entry allowing simulated native-SQLite failure to test H2 fallback + rescue. */
-    ChatStore(Path dataDir, boolean forceSqliteUnavailable) throws SQLException, IOException {
         this.root = dataDir.resolve("chat");
         this.filesDir = root.resolve("files");
-        this.engineStateFile = root.resolve(ENGINE_STATE_FILE);
         Files.createDirectories(filesDir);
         chmodPrivate(root);
         chmodPrivate(filesDir);
-        ensureJdbcDriversRegistered();
-        loadEngineState();
-
-        String pref = preferredEngine;
-        if ("h2".equals(pref) && !forceSqliteUnavailable) {
-            openAsH2Primary("user preference: h2 primary");
-            return;
+        ensureJdbcDriverRegistered();
+        migrateLegacyStore();
+        Connection h2 = openH2(root.resolve(H2_DB_NAME));
+        try {
+            ChatSchema.ensureSchema(h2);
+            this.connection = h2;
+            seedDefaultAssistant();
+            seedPresetAssistant();
+            recoverStreaming();
+        } catch (SQLException | RuntimeException e) {
+            closeQuietly(h2);
+            this.connection = null;
+            throw e;
         }
-        openWithPreference(pref, forceSqliteUnavailable);
     }
 
-    /**
-     * 显式实例化并注册 JDBC 驱动，不依赖 fat jar 的 {@code META-INF/services/java.sql.Driver}：
-     * 该 service 文件一旦因打包合并被截断（例如 Gradle 9 默认 duplicatesStrategy=EXCLUDE
-     * 把同名 service 合并前删掉），DriverManager 会报 "No suitable driver found"，
-     * 而 {@code DriverManager.registerDriver(new org.h2.Driver())} 与类加载解耦，永远可靠。
-     */
-    private static void ensureJdbcDriversRegistered() {
+    /// 显式实例化并注册 H2 JDBC 驱动，不依赖 fat jar 的 `META-INF/services/java.sql.Driver`。
+    private static void ensureJdbcDriverRegistered() {
         try {
             Class.forName("org.h2.Driver");
             java.sql.Driver h2 = (java.sql.Driver) Class.forName("org.h2.Driver").getDeclaredConstructor().newInstance();
@@ -112,161 +100,92 @@ public final class ChatStore implements AutoCloseable {
         } catch (Throwable t) {
             LOG_WARN.accept("Failed to explicitly register H2 JDBC driver: " + t);
         }
-        try {
-            java.sql.Driver sqlite = (java.sql.Driver) Class.forName("org.sqlite.JDBC").getDeclaredConstructor().newInstance();
-            boolean already = false;
-            var it = DriverManager.getDrivers();
-            while (it.hasMoreElements()) {
-                if (it.nextElement().getClass().getName().equals("org.sqlite.JDBC")) { already = true; break; }
-            }
-            if (!already) DriverManager.registerDriver(sqlite);
-        } catch (Throwable t) {
-            // org.sqlite.JDBC 类本身通常不加载 native；真正加载失败发生在 getConnection 时，
-            // 由 openSqlite 的调用方按「主库不可用才切 H2」处理，这里只记录不阻断。
-            LOG_WARN.accept("Failed to pre-register SQLite JDBC driver class: " + t.getClass().getSimpleName() + ": " + t.getMessage());
-        }
-    }
-
-    private void openWithPreference(String pref, boolean forceNativeUnavailable) throws SQLException, IOException {
-        Path sqliteFile = root.resolve("chat.db");
-        Path h2File = root.resolve("chat-h2-mirror");
-        String notice = null;
-
-        if (!forceNativeUnavailable) {
-            // 第一步：只尝试 SQLite 主库。只有 SQLite 自己打不开（native 缺失、noexec 等）才切 H2。
-            Connection sqlite = null;
-            try {
-                sqlite = openSqlite(sqliteFile);
-            } catch (Throwable sqliteFailure) {
-                closeQuietly(sqlite);
-                notice = sqliteFailure.getClass().getSimpleName() + ": " + sqliteFailure.getMessage();
-                LOG_WARN.accept("SQLite primary unavailable; switching chat store to pure-Java H2. Reason: " + notice);
-                openAsH2Primary(notice);
-                return;
-            }
-
-            // 第二步：SQLite 主库已确认可用！迁移与恢复先行，保证聊天主库绝不被备库故障拖垮。
-            this.connection = sqlite;
-            this.engine = "sqlite";
-            try {
-                migrateInternal(true);
-                seedDefaultAssistant();
-                seedPresetAssistant();
-                recoverStreaming();
-            } catch (SQLException migrateError) {
-                closeQuietly(sqlite);
-                this.connection = null;
-                throw migrateError;
-            }
-
-            // 第三步：H2 热备镜像是可选增强——备库打不开/同步失败只降级为「无镜像 SQLite 模式」，
-            // 绝不关闭健康的 SQLite 主库、绝不把用户强切到 H2（之前因 openH2 放在同一 try 里导致
-            // H2 缺驱动时把健康的 SQLite 关掉，最终聊天 404）。
-            try {
-                Connection h2 = openH2(h2File);
-                try {
-                    ChatMirror.ensureH2Schema(h2, SCHEMA_VERSION);
-                    // 种子助手是在挂镜像前写入 SQLite 的，新库可能还没有 chat_session 但已有
-                    // chat_assistant 行；必须同时核对 chat_assistant 行数，否则 H2 缺父行导致
-                    // 后续插入 chat_session 外键失败。
-                    boolean assistantMismatch =
-                            ChatMirror.countRows(h2, "chat_assistant") != ChatMirror.countRows(sqlite, "chat_assistant");
-                    if ((assistantMismatch || !ChatMirror.hasAnyChatData(h2)) && hasExistingSqliteOrAssistants(sqlite)) {
-                        ChatMirror.resyncFromJdbc(sqlite, h2);
-                    }
-                } catch (Throwable h2SetupError) {
-                    closeQuietly(h2);
-                    throw h2SetupError;
-                }
-                this.connection = ChatMirror.wrapMirroring(sqlite, h2);
-                this.fallbackNotice = null;
-                return;
-            } catch (Throwable mirrorFailure) {
-                String mirrorMsg = mirrorFailure.getClass().getSimpleName() + ": " + mirrorFailure.getMessage();
-                LOG_WARN.accept("H2 chat mirror unavailable; continuing with SQLite primary only (no live mirror). Reason: " + mirrorMsg);
-                this.connection = sqlite;
-                this.engine = "sqlite";
-                this.fallbackNotice = "H2 备库暂不可用（主库 SQLite 正常读写）：" + mirrorMsg;
-                return;
-            }
-        } else {
-            notice = "forced test fallback";
-        }
-
-        openAsH2Primary(notice);
-    }
-
-    private void openAsH2Primary(@Nullable String notice) throws SQLException, IOException {
-        Path sqliteFile = root.resolve("chat.db");
-        Path h2File = root.resolve("chat-h2-mirror");
-        // Fallback: H2 is now primary. First try the hot mirror; if the H2 database file
-        // itself was missing/lost (and only before openH2 creates a fresh empty file!),
-        // rescue directly from chat.db + WAL using the pure-Java file reader.
-        Path h2MvDb = Path.of(h2File.toAbsolutePath().normalize() + ".mv.db");
-        boolean h2FileExisted = Files.isRegularFile(h2MvDb);
-        Connection h2Primary = openH2(h2File);
-        try {
-            ChatMirror.ensureH2Schema(h2Primary, SCHEMA_VERSION);
-            // 只有当 H2 数据文件本身不存在（备库从未建立或丢失）时才从旧 chat.db 做文件级抢救；
-            // 若 H2 文件已存在（热备库或用户选定的 H2 主库），即使会话数为 0 也绝不能拿旧 chat.db 反向覆盖。
-            boolean needRescue = !h2FileExisted
-                    && (Files.isRegularFile(sqliteFile) && Files.size(sqliteFile) > 1024);
-            if (needRescue) {
-                try {
-                    int imported = ChatMirror.rescueWithExtractor(h2Primary,
-                            sqliteFile, root.resolve("chat.db-wal"));
-                    notice = (notice == null ? "" : notice + "; ") + "rescued " + imported + " rows via pure-Java extractor";
-                } catch (Exception rescueError) {
-                    notice = (notice == null ? "" : notice + "; ") + "pure-Java rescue error: " + rescueError.getMessage();
-                }
-            }
-            this.engine = "h2";
-            this.fallbackNotice = notice;
-            this.connection = h2Primary;
-            migrateInternal(false);
-            seedDefaultAssistant();
-            seedPresetAssistant();
-            recoverStreaming();
-        } catch (SQLException | IOException | RuntimeException e) {
-            closeQuietly(h2Primary);
-            this.connection = null;
-            throw e;
-        }
     }
 
     private static final java.util.function.Consumer<String> LOG_WARN = msg ->
             java.util.logging.Logger.getLogger(ChatStore.class.getName()).warning(msg);
 
-    private static Connection openSqlite(Path sqliteFile) throws SQLException {
-        String url = "jdbc:sqlite:" + sqliteFile;
-        Connection c;
+    // -------------------------------------------------------- legacy migration --
+
+    private void migrateLegacyStore() throws IOException {
+        Path canonical = root.resolve(H2_DB_NAME + ".mv.db");
+        if (Files.isRegularFile(canonical)) {
+            return;
+        }
+        Path legacyH2 = root.resolve(LEGACY_H2_DB_NAME + ".mv.db");
+        Path legacySqlite = root.resolve(LEGACY_SQLITE_FILE);
+        boolean hasLegacyH2 = Files.isRegularFile(legacyH2);
+        boolean hasLegacySqlite = Files.isRegularFile(legacySqlite) && Files.size(legacySqlite) > 0;
+        boolean preferH2 = "h2".equals(readLegacyPreferredEngine());
+
+        if (preferH2 && hasLegacyH2) {
+            adoptLegacyH2(legacyH2, canonical, "legacy H2 primary");
+            return;
+        }
+        if (hasLegacySqlite) {
+            if (migrateLegacySqlite(legacySqlite, root.resolve(LEGACY_SQLITE_FILE + "-wal"), canonical)) {
+                return;
+            }
+        }
+        if (hasLegacyH2) {
+            adoptLegacyH2(legacyH2, canonical, "legacy H2 mirror");
+        }
+    }
+
+    private @Nullable String readLegacyPreferredEngine() {
+        Path state = root.resolve(LEGACY_ENGINE_STATE_FILE);
+        if (!Files.isRegularFile(state)) {
+            return null;
+        }
         try {
-            c = DriverManager.getConnection(url);
-        } catch (SQLException driverMissing) {
-            if (driverMissing.getMessage() == null || !driverMissing.getMessage().contains("No suitable driver")) {
-                throw driverMissing;
+            JsonObject json = com.google.gson.JsonParser.parseString(
+                    Files.readString(state, StandardCharsets.UTF_8)).getAsJsonObject();
+            return json.has("preferredEngine") && !json.get("preferredEngine").isJsonNull()
+                    ? json.get("preferredEngine").getAsString() : null;
+        } catch (Exception e) {
+            LOG_WARN.accept("Failed to read legacy chat engine state, ignoring it: " + e.getMessage());
+            return null;
+        }
+    }
+
+    private boolean migrateLegacySqlite(Path sqliteFile, Path walFile, Path canonical) {
+        Path tempBase = root.resolve("chat-migrating");
+        Path tempMv = root.resolve("chat-migrating.mv.db");
+        try {
+            Files.deleteIfExists(tempMv);
+            Files.deleteIfExists(root.resolve("chat-migrating.trace.db"));
+            int rows;
+            try (Connection target = openH2(tempBase)) {
+                ChatSchema.ensureSchema(target);
+                rows = ChatSchema.importSqliteSnapshot(target, sqliteFile, walFile);
             }
             try {
-                java.util.Properties props = new java.util.Properties();
-                c = new org.sqlite.JDBC().connect(url, props);
-            } catch (Throwable e) {
-                throw new SQLException("SQLite direct driver connect failed: " + e.getMessage(), e);
+                Files.move(tempMv, canonical, java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                        java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+            } catch (java.nio.file.AtomicMoveNotSupportedException e) {
+                Files.move(tempMv, canonical, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
             }
+            LOG_WARN.accept("Migrated legacy SQLite chat.db to pure-Java H2 ("
+                    + rows + " rows). Legacy chat.db is kept untouched as a backup.");
+            return true;
+        } catch (Throwable e) {
+            try { Files.deleteIfExists(tempMv); } catch (IOException ignored) {}
+            LOG_WARN.accept("Legacy chat.db migration failed; continuing with an empty/legacy H2 store: " + e);
+            return false;
         }
-        try (Statement st = c.createStatement()) {
-            st.execute("PRAGMA journal_mode=WAL");
-            st.execute("PRAGMA synchronous=NORMAL");
-            st.execute("PRAGMA busy_timeout=5000");
-            st.execute("PRAGMA foreign_keys=ON");
-        } catch (SQLException e) {
-            c.close();
-            throw e;
+    }
+
+    private void adoptLegacyH2(Path legacy, Path canonical, String source) throws IOException {
+        try {
+            Files.move(legacy, canonical, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+        } catch (java.nio.file.AtomicMoveNotSupportedException e) {
+            Files.move(legacy, canonical, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
         }
-        return c;
+        LOG_WARN.accept("Adopted " + source + " (" + LEGACY_H2_DB_NAME + ".mv.db) as chat.mv.db");
     }
 
     private static Connection openH2(Path h2Base) throws SQLException {
-        String url = ChatMirror.h2Url(h2Base);
+        String url = ChatSchema.h2Url(h2Base);
         try {
             return DriverManager.getConnection(url, "sa", "");
         } catch (SQLException driverMissing) {
@@ -285,184 +204,9 @@ public final class ChatStore implements AutoCloseable {
         }
     }
 
-    private static boolean hasExistingSqliteOrAssistants(Connection sqlite) throws SQLException {
-        if (ChatMirror.countRows(sqlite, "chat_assistant") > 0) return true;
-        return hasExistingSqliteSessions(sqlite);
-    }
-
-    private static boolean hasExistingSqliteSessions(Connection sqlite) throws SQLException {
-        try (Statement st = sqlite.createStatement(); ResultSet rs = st.executeQuery("SELECT COUNT(*) FROM chat_session")) {
-            return rs.next() && rs.getLong(1) > 0;
-        } catch (SQLException e) {
-            return false;
-        }
-    }
-
     private static void closeQuietly(Connection... conns) {
         for (Connection c : conns) {
             if (c != null) try { c.close(); } catch (SQLException ignored) {}
-        }
-    }
-
-    public String engine() { return engine; }
-
-    public String fallbackNotice() { return fallbackNotice; }
-
-    public String preferredEngine() { return preferredEngine; }
-
-    public long cooldownRemainingSeconds() {
-        return cooldownRemainingSeconds(System.currentTimeMillis());
-    }
-
-    public long cooldownRemainingSeconds(long nowMillis) {
-        long remaining = (lastSwitchAtMillis + SWITCH_COOLDOWN.toMillis()) - nowMillis;
-        return remaining <= 0 || lastSwitchAtMillis <= 0 ? 0 : (remaining + 999) / 1000;
-    }
-
-    public long cooldownReleasesAtMillis() {
-        return lastSwitchAtMillis > 0 ? lastSwitchAtMillis + SWITCH_COOLDOWN.toMillis() : 0;
-    }
-
-    private void loadEngineState() {
-        try {
-            if (Files.isRegularFile(engineStateFile)) {
-                JsonObject json = com.google.gson.JsonParser.parseString(
-                        Files.readString(engineStateFile, StandardCharsets.UTF_8)).getAsJsonObject();
-                String pref = json.has("preferredEngine") && !json.get("preferredEngine").isJsonNull()
-                        ? json.get("preferredEngine").getAsString() : PREF_AUTO;
-                if ("sqlite".equals(pref) || "h2".equals(pref)) preferredEngine = pref;
-                if (json.has("lastSwitchAtMillis") && json.get("lastSwitchAtMillis").isJsonPrimitive()) {
-                    lastSwitchAtMillis = json.get("lastSwitchAtMillis").getAsLong();
-                }
-            }
-        } catch (Exception e) {
-            LOG_WARN.accept("Failed to read chat engine state, using defaults: " + e.getMessage());
-        }
-    }
-
-    private void saveEngineState() throws IOException {
-        JsonObject json = new JsonObject();
-        json.addProperty("preferredEngine", preferredEngine);
-        json.addProperty("lastSwitchAtMillis", lastSwitchAtMillis);
-        Path tmp = engineStateFile.resolveSibling(ENGINE_STATE_FILE + ".tmp");
-        Files.writeString(tmp, json.toString(), StandardCharsets.UTF_8);
-        try {
-            Files.move(tmp, engineStateFile, java.nio.file.StandardCopyOption.REPLACE_EXISTING,
-                    java.nio.file.StandardCopyOption.ATOMIC_MOVE);
-        } catch (java.nio.file.AtomicMoveNotSupportedException e) {
-            Files.move(tmp, engineStateFile, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-        }
-    }
-
-    /**
-     * 用户主动切换主数据库（H2 ↔ SQLite），或首次把当前主库固定为用户偏好。
-     *
-     * <p>谨慎规则：
-     * <ul>
-     *   <li>除「首次将当前已运行的引擎固化为偏好（未发生引擎改变）」外，任何切换都受
-     *       {@link #SWITCH_COOLDOWN}（e-stop 同款 1 小时）冷却限制，冷却锚点持久化，重启面板不重置。</li>
-     *   <li>切换前把当前主库的全部数据全量同步进目标库（双向对账），同步失败则放弃切换、原主库继续服务。</li>
-     *   <li>切换期间关闭旧连接并重建新连接（H2 主库时不包 H2 自镜像；SQLite 主库时挂 H2 热备镜像），
-     *       调用方 {@link ChatService} 持有的是本对象引用，无需重启面板。</li>
-     * </ul>
-     *
-     * @throws EngineSwitchCooldownException 冷却中且确实要改变当前运行引擎
-     */
-    public synchronized void switchPrimaryEngine(String target, long nowMillis)
-            throws SQLException, IOException, EngineSwitchCooldownException {
-        if (!"h2".equals(target) && !"sqlite".equals(target)) {
-            throw new IllegalArgumentException("unsupported engine: " + target);
-        }
-        boolean engineChanges = !target.equals(this.engine);
-        boolean firstAnchorFree = lastSwitchAtMillis <= 0 && !engineChanges;
-        if (engineChanges && !firstAnchorFree) {
-            long remaining = (lastSwitchAtMillis + SWITCH_COOLDOWN.toMillis()) - nowMillis;
-            if (remaining > 0) {
-                throw new EngineSwitchCooldownException((remaining + 999) / 1000);
-            }
-        }
-
-        String previousEngine = this.engine;
-        Connection oldConnection = this.connection;
-
-        if (engineChanges) {
-            if ("h2".equals(target)) {
-                // SQLite primary (possibly mirrored) -> H2 primary: full sync into H2 first.
-                Connection targetH2 = openH2(root.resolve("chat-h2-mirror"));
-                try {
-                    ChatMirror.ensureH2Schema(targetH2, SCHEMA_VERSION);
-                    ChatMirror.resyncFromJdbc(oldConnection, targetH2);
-                } catch (SQLException e) {
-                    closeQuietly(targetH2);
-                    throw e;
-                }
-                // Close old SQLite+mirror connection before reopening H2 as standalone primary.
-                closeQuietly(oldConnection);
-                this.connection = null;
-                openAsH2Primary("user selected H2 as primary database");
-            } else {
-                // H2 primary -> SQLite primary: full sync back into chat.db (including chats made during H2 mode).
-                Connection targetSqlite = null;
-                try {
-                    targetSqlite = openSqlite(root.resolve("chat.db"));
-                    ChatMirror.resyncFromJdbc(oldConnection, targetSqlite);
-                    targetSqlite.close();
-                    targetSqlite = null;
-                } catch (SQLException | RuntimeException e) {
-                    closeQuietly(targetSqlite);
-                    throw new SQLException("sync H2 data back to SQLite failed: " + e.getMessage(), e);
-                }
-                closeQuietly(oldConnection);
-                this.connection = null;
-                Connection sqlite = openSqlite(root.resolve("chat.db"));
-                Connection h2Mirror = openH2(root.resolve("chat-h2-mirror"));
-                try {
-                    ChatMirror.ensureH2Schema(h2Mirror, SCHEMA_VERSION);
-                    // Ensure the mirror matches SQLite from now on (no stale deletes needed if identical).
-                    this.engine = "sqlite";
-                    this.connection = ChatMirror.wrapMirroring(sqlite, h2Mirror);
-                    this.fallbackNotice = null;
-                    migrateInternal(true);
-                    seedDefaultAssistant();
-                    seedPresetAssistant();
-                    recoverStreaming();
-                } catch (SQLException | RuntimeException e) {
-                    closeQuietly(this.connection, sqlite, h2Mirror);
-                    this.connection = null;
-                    this.engine = previousEngine;
-                    // Roll back to the untouched H2 primary so the user is not stranded on a dead store.
-                    openAsH2Primary("switch back to SQLite failed; restored H2 primary: " + e.getMessage());
-                    throw e;
-                }
-            }
-        }
-
-        preferredEngine = target;
-        if (engineChanges) {
-            lastSwitchAtMillis = nowMillis;
-        }
-        try {
-            saveEngineState();
-        } catch (IOException e) {
-            // State persistence failed: report it, engine is still switched and in-memory consistent.
-            fallbackNotice = (fallbackNotice == null ? "" : fallbackNotice + "; ")
-                    + "engine switched but saving preference failed: " + e.getMessage();
-        }
-        LOG_WARN.accept("Chat primary engine switched: " + previousEngine + " -> " + engine
-                + " (preferred=" + preferredEngine + ")");
-    }
-
-    /** 冷却期内拒绝切换主引擎。 */
-    public static final class EngineSwitchCooldownException extends Exception {
-        private final long remainingSeconds;
-
-        EngineSwitchCooldownException(long remainingSeconds) {
-            super("chat_engine_switch_cooldown: primary database switch cooldown is still active");
-            this.remainingSeconds = remainingSeconds;
-        }
-
-        public long remainingSeconds() {
-            return remainingSeconds;
         }
     }
 
@@ -482,196 +226,6 @@ public final class ChatStore implements AutoCloseable {
         } catch (IOException | UnsupportedOperationException ignored) {
             // Windows and exotic filesystems have no POSIX mode; the directory
             // is still under the panel's data dir.
-        }
-    }
-
-    // ------------------------------------------------------------- schema --
-
-    private void migrate() throws SQLException {
-        migrateInternal(true);
-    }
-
-    private void migrateInternal(boolean runSqlitePragmas) throws SQLException {
-        int version = userVersion();
-        if (version >= SCHEMA_VERSION) {
-            return;
-        }
-        connection.setAutoCommit(false);
-        try (Statement statement = connection.createStatement()) {
-            if (version < 1) {
-                statement.execute("""
-                        CREATE TABLE chat_assistant (
-                          id TEXT PRIMARY KEY,
-                          name TEXT NOT NULL,
-                          avatar TEXT NOT NULL DEFAULT '',
-                          description TEXT NOT NULL DEFAULT '',
-                          system_prompt TEXT NOT NULL DEFAULT '',
-                          opening_message TEXT NOT NULL DEFAULT '',
-                          account_name TEXT,
-                          model TEXT,
-                          temperature REAL,
-                          max_tokens INTEGER,
-                          reasoning_level TEXT,
-                          quick_phrases_json TEXT NOT NULL DEFAULT '[]',
-                          is_builtin INTEGER NOT NULL DEFAULT 0,
-                          created_at INTEGER NOT NULL,
-                          updated_at INTEGER NOT NULL
-                        )""");
-                statement.execute("""
-                        CREATE TABLE chat_session (
-                          id TEXT PRIMARY KEY,
-                          assistant_id TEXT NOT NULL REFERENCES chat_assistant(id),
-                          title TEXT NOT NULL,
-                          model TEXT,
-                          account_name TEXT,
-                          created_at INTEGER NOT NULL,
-                          updated_at INTEGER NOT NULL
-                        )""");
-                statement.execute("CREATE INDEX chat_session_assistant ON chat_session(assistant_id, updated_at DESC)");
-                statement.execute("""
-                        CREATE TABLE chat_node (
-                          id TEXT PRIMARY KEY,
-                          session_id TEXT NOT NULL REFERENCES chat_session(id) ON DELETE CASCADE,
-                          ordinal INTEGER NOT NULL,
-                          role TEXT NOT NULL,
-                          active_variant_id TEXT,
-                          created_at INTEGER NOT NULL
-                        )""");
-                statement.execute("CREATE INDEX chat_node_session ON chat_node(session_id, ordinal)");
-                statement.execute("""
-                        CREATE TABLE chat_message (
-                          id TEXT PRIMARY KEY,
-                          node_id TEXT NOT NULL REFERENCES chat_node(id) ON DELETE CASCADE,
-                          variant_index INTEGER NOT NULL DEFAULT 0,
-                          content TEXT NOT NULL DEFAULT '',
-                          reasoning TEXT NOT NULL DEFAULT '',
-                          status TEXT NOT NULL DEFAULT 'done',
-                          model TEXT,
-                          usage_json TEXT,
-                          created_at INTEGER NOT NULL,
-                          edited_at INTEGER
-                        )""");
-                statement.execute("CREATE INDEX chat_message_node ON chat_message(node_id, variant_index)");
-                statement.execute("""
-                        CREATE TABLE chat_attachment (
-                          id TEXT PRIMARY KEY,
-                          session_id TEXT NOT NULL REFERENCES chat_session(id) ON DELETE CASCADE,
-                          message_id TEXT,
-                          name TEXT NOT NULL,
-                          mime TEXT NOT NULL,
-                          kind TEXT NOT NULL,
-                          size INTEGER NOT NULL,
-                          sha256 TEXT NOT NULL,
-                          path TEXT NOT NULL,
-                          extracted_text_path TEXT,
-                          extract_status TEXT NOT NULL DEFAULT 'pending',
-                          extract_error TEXT,
-                          created_at INTEGER NOT NULL
-                        )""");
-                statement.execute("CREATE INDEX chat_attachment_session ON chat_attachment(session_id)");
-                statement.execute("CREATE INDEX chat_attachment_message ON chat_attachment(message_id)");
-                statement.execute("""
-                        CREATE TABLE chat_account_profile (
-                          account_name TEXT PRIMARY KEY,
-                          protocol TEXT,
-                          base_override TEXT,
-                          models_path TEXT,
-                          chat_path TEXT,
-                          auth_style TEXT,
-                          extra_headers_json TEXT NOT NULL DEFAULT '{}',
-                          models_json TEXT NOT NULL DEFAULT '[]',
-                          models_fetched_at INTEGER,
-                          last_probe_json TEXT,
-                          updated_at INTEGER NOT NULL
-                        )""");
-                statement.execute("""
-                        CREATE TABLE chat_model_capability (
-                          account_name TEXT NOT NULL,
-                          model TEXT NOT NULL,
-                          vision INTEGER NOT NULL,
-                          files INTEGER NOT NULL,
-                          reasoning INTEGER NOT NULL,
-                          tools INTEGER NOT NULL,
-                          max_context INTEGER NOT NULL,
-                          max_output INTEGER NOT NULL,
-                          source TEXT NOT NULL,
-                          updated_at INTEGER NOT NULL,
-                          PRIMARY KEY (account_name, model)
-                        )""");
-                statement.execute("""
-                        CREATE TABLE chat_setting (
-                          key TEXT PRIMARY KEY,
-                          value TEXT NOT NULL
-                        )""");
-            }
-            if (version < 2) {
-                // 会话级的思考挡位：NULL = 跟随助手默认；空串/off = 明确关掉
-                statement.execute("ALTER TABLE chat_session ADD COLUMN reasoning_level TEXT");
-            }
-            if (version < 3) {
-                // 这一轮的完整工具链路（text / tool_calls / tool）。NULL = 老消息或用户关掉了保留。
-                statement.execute("ALTER TABLE chat_message ADD COLUMN parts_json TEXT");
-            }
-            if (version < 4) {
-                // DeepSeek 官方预设：助手固定协议，会话保留自动标题状态。
-                statement.execute("ALTER TABLE chat_assistant ADD COLUMN preset TEXT");
-                statement.execute("ALTER TABLE chat_assistant ADD COLUMN protocol TEXT");
-                statement.execute("ALTER TABLE chat_session ADD COLUMN title_auto INTEGER NOT NULL DEFAULT 1");
-                // 服务端工具的原生内容块、展示用来源，以及每轮注入的时间快照。
-                statement.execute("ALTER TABLE chat_message ADD COLUMN blocks_json TEXT");
-                statement.execute("ALTER TABLE chat_message ADD COLUMN sources_json TEXT");
-                statement.execute("ALTER TABLE chat_message ADD COLUMN latest_reminder TEXT");
-                // Files API 上传结果，按附件缓存，避免每轮重传同一张图。
-                statement.execute("ALTER TABLE chat_attachment ADD COLUMN remote_file_id TEXT");
-                statement.execute("ALTER TABLE chat_attachment ADD COLUMN remote_file_purpose TEXT");
-                statement.execute("ALTER TABLE chat_attachment ADD COLUMN remote_uploaded_at INTEGER");
-            }
-            if (version < 5) {
-                // 会话配置快照：助手提示词在首个消息时冻结，之后改助手不再追溯
-                // 影响老会话；NULL = 升级前的会话，按助手现值回退。
-                statement.execute("ALTER TABLE chat_session ADD COLUMN system_prompt TEXT");
-            }
-            if (version < 6) {
-                // 思考探测/统一档位声明：实测得出的方言与档位（ReasoningMode JSON）。
-                // NULL = 还没探测过，按模型名与目录推断。
-                statement.execute("ALTER TABLE chat_model_capability ADD COLUMN reasoning_mode_json TEXT");
-            }
-            if (version < 7) {
-                // 思考运行时健康：要求了思考（档位非 off）却连续收到 0 字思考时记下来，
-                // 模型管理里标红提示重测。探测之外的第二道防线（探测可能过期）。
-                statement.execute("""
-                        CREATE TABLE chat_reasoning_health (
-                          account_name TEXT NOT NULL,
-                          model TEXT NOT NULL,
-                          level TEXT NOT NULL DEFAULT '',
-                          misses INTEGER NOT NULL DEFAULT 0,
-                          samples INTEGER NOT NULL DEFAULT 0,
-                          last_missed_at INTEGER,
-                          updated_at INTEGER NOT NULL,
-                          PRIMARY KEY (account_name, model)
-                        )""");
-            }
-            statement.execute(runSqlitePragmas ? ("PRAGMA user_version=" + SCHEMA_VERSION)
-                    : "SELECT 1 WHERE 1=0");
-            connection.commit();
-        } catch (SQLException e) {
-            connection.rollback();
-            throw e;
-        } finally {
-            connection.setAutoCommit(true);
-        }
-    }
-
-    private int userVersion() throws SQLException {
-        if ("h2".equals(engine)) {
-            try (Statement statement = connection.createStatement();
-                 ResultSet rs = statement.executeQuery("SELECT COUNT(*) FROM chat_assistant")) {
-                return rs.next() ? SCHEMA_VERSION : 0;
-            }
-        }
-        try (Statement statement = connection.createStatement();
-             ResultSet rs = statement.executeQuery("PRAGMA user_version")) {
-            return rs.next() ? rs.getInt(1) : 0;
         }
     }
 
@@ -2157,7 +1711,7 @@ public final class ChatStore implements AutoCloseable {
                                                    String level, boolean thought)
             throws SQLException {
         long now = System.currentTimeMillis();
-        // Standard UPDATE-then-INSERT upsert (works identically on SQLite and H2 without dialect SQL).
+        // Standard UPDATE-then-INSERT upsert on H2 without dialect-specific SQL.
         try (PreparedStatement update = connection.prepareStatement("""
                 UPDATE chat_reasoning_health SET
                   level=?,

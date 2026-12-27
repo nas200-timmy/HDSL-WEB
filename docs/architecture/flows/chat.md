@@ -13,7 +13,7 @@ sequenceDiagram
   participant T as ChatTurnManager
   participant P as 上游模型（OpenAI / Anthropic）
   participant W as WsGateway / EventBus
-  participant DB as SQLite <data>/chat/chat.db
+  participant DB as H2 <data>/chat/chat.mv.db
 
   B->>A: POST /api/chat/sessions/{id}/messages
   A->>S: 校验会话/附件/requestId 幂等

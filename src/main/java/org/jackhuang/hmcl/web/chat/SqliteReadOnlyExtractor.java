@@ -21,9 +21,7 @@ import java.util.Map;
 
 /**
  * Pure-Java, read-only SQLite `.db` (plus `.db-wal`) file reader used ONLY for
- * emergency rescue when sqlite-jdbc's native library cannot load on this host
- * (e.g. an unknown CPU architecture) and existing chat history must be migrated
- * into the pure-Java H2 fallback store.
+ * one-time migration of legacy `chat.db` files (SQLite is no longer used at runtime).
  *
  * Implements the documented SQLite file format (public-domain specification):
  * database header, B-Tree interior (type 5) and leaf (type 13) pages, overflow

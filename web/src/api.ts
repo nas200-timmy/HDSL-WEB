@@ -75,7 +75,6 @@ import type {
   ChatAttachment,
   ChatAttachmentText,
   ChatSettings,
-  ChatDatabaseStatus,
   ChatBackup,
   ChatAccountProfile,
   ChatModelInfo,
@@ -1635,10 +1634,6 @@ export const api = {
       request<ChatSettings>("/api/chat/settings", jsonInit("PATCH", body)),
     backups: () => request<{ backups: ChatBackup[] }>("/api/chat/backups"),
     backupNow: () => request<ChatBackup>("/api/chat/backup", jsonInit("POST", {})),
-    databaseEngine: () => request<ChatDatabaseStatus>("/api/chat/database-engine"),
-    switchDatabaseEngine: (engine: "h2" | "sqlite") =>
-      request<ChatDatabaseStatus>("/api/chat/database-engine",
-        jsonInit("POST", { engine, confirm: true }), { timeoutMs: 120000 }),
 
     accounts: () => request<{ accounts: ChatAccountProfile[] }>("/api/chat/accounts"),
     models: (account: string, model?: string) =>

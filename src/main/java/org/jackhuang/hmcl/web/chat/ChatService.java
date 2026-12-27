@@ -927,53 +927,7 @@ public final class ChatService {
         }
         json.add("retentionOptions", retentionOptions);
         json.add("backups", backupsJson());
-        addDatabaseStatus(json);
         return json;
-    }
-
-    private void addDatabaseStatus(JsonObject json) {
-        json.addProperty("databaseEngine", store.engine());
-        json.addProperty("databasePreferred", store.preferredEngine());
-        json.addProperty("databaseCooldownSeconds", store.cooldownRemainingSeconds());
-        json.addProperty("databaseCooldownReleasesAt", store.cooldownReleasesAtMillis());
-        json.addProperty("databaseCooldownTotalSeconds", ChatStore.SWITCH_COOLDOWN.toSeconds());
-        addNullable(json, "databaseFallbackNotice", store.fallbackNotice());
-    }
-
-    public JsonObject databaseStatusJson() {
-        JsonObject json = new JsonObject();
-        addDatabaseStatus(json);
-        try {
-            json.addProperty("databaseSessions", store.countSessions());
-            json.addProperty("databaseMessages", store.countMessages());
-        } catch (SQLException ignored) {
-        }
-        return json;
-    }
-
-    /// 谨慎切换聊天主数据库：需开发者提权（Servlet 已校验），无进行中的回复回合时才允许切换，
-    /// 冷却时间复用急停（E-Stop）的 1 小时，由 {@link ChatStore} 持久化执行。
-    public JsonObject switchDatabaseEngine(String target, boolean confirmed)
-            throws ChatException, SQLException, IOException {
-        if (!"h2".equals(target) && !"sqlite".equals(target)) {
-            throw new ChatException(400, "invalid_database_engine", "engine must be 'h2' or 'sqlite'");
-        }
-        if (!confirmed) {
-            throw new ChatException(400, "database_switch_confirmation_required",
-                    "switching primary database requires explicit confirmation");
-        }
-        if (turns.hasActiveTurns()) {
-            throw new ChatException(409, "database_busy_turn_running",
-                    "当前有正在生成的回复回合，请等回复结束或先停止回合后再切换主数据库");
-        }
-        try {
-            store.switchPrimaryEngine(target, System.currentTimeMillis());
-        } catch (ChatStore.EngineSwitchCooldownException e) {
-            throw new ChatException(409, "chat_engine_switch_cooldown",
-                    "chat_engine_switch_cooldown: 主数据库切换处于冷却期，请稍后再试", e.remainingSeconds());
-        }
-        broadcast("chat-database-engine-changed", target);
-        return databaseStatusJson();
     }
 
     /// 搜索配置状态（不需要提权）：前端用它决定搜索按钮能不能点。
