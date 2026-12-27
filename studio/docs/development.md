@@ -27,7 +27,7 @@ src/main/java/org/hdsl/studio/
 ├── config/StudioConfig        # CLI + 环境变量
 ├── tls/SelfSigned             # 自签证书（Bouncy Castle）
 ├── auth/                      # PBKDF2 / 会话 / 限流 / 两种 Gate
-├── db/Db                      # SQLite + 版本化 migration（PRAGMA user_version）
+├── db/Db                      # 纯 Java H2 + 版本化 migration（studio_meta.user_version）；旧 studio.db 自动迁移
 ├── provider/                  # MediaProvider SPI、ModelSpec、JobHandle、注册表
 │   └── placeholder/           # 内置演示供应商
 ├── job/                       # JobEngine（幂等/审批门/重试/对账）、JobEvents（SSE pub/sub）

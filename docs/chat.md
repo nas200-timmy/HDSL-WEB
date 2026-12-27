@@ -21,7 +21,7 @@
 - 长文本自动转 `.txt` 附件。
 - 模型能力声明：图片、文件、思考、工具（工具仅标记，不启用）。
 - 聊天页自己的「模型与端点」设置：endpoint profile、自动拉模型、分阶段联通测试、能力覆盖；**不修改主界面账户页**（账户还供 dsh 使用）。
-- 纯 Java H2 存储 + 定时/手动备份（自 v0.7.24 起弃用 SQLite）。
+- 纯 Java H2 存储 + 定时/手动备份（自 v0.7.30 起弃用 SQLite）。
 - 无 JS 保底：`/plain` 纯文本界面（登录、会话列表、历史、发送、附件下载），
   现代界面能力不足时在入口跳转过去，见 [plain-surface.md](plain-surface.md)。
 
@@ -236,9 +236,9 @@ interface ChatProtocol {
   规则降到 `medium` 重试一次，并可通过批量「思考探测」把真实可用档位写回能力库。要求思考却收到
   0 字思考的运行时健康观测会在界面标红提示重测。
 
-## 6. 纯 Java H2 存储（自 v0.7.24 起彻底弃用 SQLite）
+## 6. 纯 Java H2 存储（自 v0.7.30 起彻底弃用 SQLite）
 
-> **兼容性说明**：自 **v0.7.24** 起，面板聊天数据库不再使用 SQLite，运行时**完全不依赖
+> **兼容性说明**：自 **v0.7.30** 起，面板聊天数据库不再使用 SQLite，运行时**完全不依赖
 > `sqlite-jdbc` 或任何 native 库**，只使用纯 Java 的 [H2 Database](https://h2database.com)
 > 嵌入式引擎。这样在未知 CPU 架构、musl/glibc 不匹配、`java.io.tmpdir` 为 `noexec`、
 > 精简容器等任何奇葩环境里，聊天功能都能正常工作，不需要为了驱动去编译/分发原生库。
@@ -253,14 +253,14 @@ interface ChatProtocol {
 旧版本可能留下以下文件，全部保留不删，仅用于迁移/回滚备份：
 
 - `<data>/chat/chat.db`（旧 SQLite 主库，可能带 `chat.db-wal` / `chat.db-shm`）
-- `<data>/chat/chat-h2-mirror.mv.db`（旧版 H2 热备镜像；v0.7.23 期间若用户把主库切到 H2，它也是最新库）
+- `<data>/chat/chat-h2-mirror.mv.db`（未发布中间构建曾短暂产生的 H2 热备镜像；若存在作为兼容接管/回退候选）
 - `<data>/chat/primary-engine.json`（旧版主库偏好）
 
 启动顺序：
 
 1. 已存在 `chat.mv.db`：直接打开，不再读取旧文件。
 2. 旧 `primary-engine.json` 的 `preferredEngine` 为 `h2` 且存在 `chat-h2-mirror.mv.db`：
-   把它改名为 `chat.mv.db` 接管（旧版 H2 主库期间的数据全部保留）。
+   把它改名为 `chat.mv.db` 接管（该镜像里的数据全部保留）。
 3. 存在非空 `chat.db`：用**纯 Java 只读解析器** `SqliteReadOnlyExtractor`（支持 B-Tree
    内部/叶子页、大文本溢出页链、WAL 校验和验证与最后 commit 帧回放，不加载任何 native 库、
    绝不修改原文件）读出来，先导入临时 H2 文件 `chat-migrating.mv.db`，成功后再原子改名为
@@ -333,13 +333,16 @@ chat_setting
   - `files/`：附件快照（复制或同盘硬链接）；
   - `manifest.json`：schema version、会话/消息/附件数量、校验和、创建时间。
 - 默认每天 03:17 跑一次，保留最近 7 份；可在设置里改时间/保留数/关闭。
-- 提供「立即备份」按钮和备份列表；恢复流程：停面板 → **先移走或备份现有 `chat.mv.db`**（否则存在 `chat.mv.db` 时不会走旧库迁移）→ 用同连接参数的新 H2 库执行 `RUNSCRIPT FROM '<备份目录>/chat.sql'` 生成 `chat.mv.db`，并将备份的 `files/` 覆盖回 `<data>/chat/files/` → 启动。
+- 提供「立即备份」按钮和备份列表；恢复流程：停面板 → **先移走或备份现有 `chat.mv.db`**（只要目标路径 `chat.mv.db` 存在就直接打开它，旧库迁移不会执行）→ 用**完全相同的连接参数**（`jdbc:h2:/data/chat/chat;MODE=LEGACY;DATABASE_TO_UPPER=FALSE;NON_KEYWORDS=KEY,VALUE;AUTO_SERVER=FALSE`，基础路径不带 `.mv.db`）在新库上执行 `RUNSCRIPT FROM '<备份目录>/chat.sql'`（或直接用 `java -cp <jar> org.h2.tools.RunScript -url "<同上 JDBC URL>" -user sa -script <chat.sql 路径>`）生成 `chat.mv.db`，并将备份的 `files/` 覆盖回 `<data>/chat/files/` → 启动。也可参考 [deployment.md](deployment.md) 的恢复小节命令。
 - 备份目录权限 0700；备份包含聊天内容和附件，视同敏感数据。
-- **Agent 只读排查工具 `inspect_database`**（需会话持有开发者 scope 或浏览器面板处于开发者提权窗口）：
+- **Agent 只读排查工具 `inspect_database`**（**授权条件**：浏览器面板处于有效的人类开发者提权窗口内，
+  或当前会话持有 `chat-read` / `config` / `instances:manage` / `instances` / `root:system` scope 且未过期；
+  仅持有 `transcode`、`mc` 等窄权限 scope 不能解锁）：
   调用 `ChatStore.exportSqlSnapshot` 复用面板 `SCRIPT TO` 机制把一致快照导出到隔离目录
   `<data>/rescue/db-inspection/snap-*`（**不写入 `/data/backup`、不占用正式备份保留配额**），
-  由面板进程导入独立副本 H2 库后提供 `schema` / `query`（强制只读连接 `ACCESS_MODE_DATA=r` +
-  单条 SELECT/WITH 白名单、禁多语句/文件函数/FOR UPDATE，15 秒超时、最多 200 行）。支持用
+  由面板进程导入独立副本 H2 库后提供 `schema` / `query`（强制只读连接 `ACCESS_MODE_DATA=r` + `Connection.setReadOnly(true)` +
+  单条 SELECT/WITH 白名单、禁多语句与 `INTO`/写关键字、禁 `FILE_READ`/`CSVREAD`/`CSVWRITE`/`RUNSCRIPT`/`LINK_SCHEMA` 等文件与脚本函数
+  ——双引号函数名如 `"FILE_READ"` 同样拦截、单引号字符串字面量内容不误判——以及 `FOR UPDATE`，15 秒超时、最多 200 行、单字段 1500 字符截断）。支持用
   `snapshotId` 复用同一时间点副本多次查询（自动只保留最近 5 份临时快照），并在每次返回中附带
   `sqlPath` 供模型用 Python 等自行分析。
 
@@ -858,7 +861,7 @@ Brave / Exa），选中一个才亮起，并在按钮上显示当前来源；未
 6. **首批协议**：`openai-completions` + `anthropic-messages` 都做。
 7. **能力设置**：放在聊天页模型菜单，与主界面账户页隔离。
 8. **入口**：主界面侧边栏一级「聊天」。
-9. **H2**：自 v0.7.24 起聊天主库只用纯 Java H2 `<data>/chat/chat.mv.db`（弃用 SQLite，旧 `chat.db` 首次启动自动纯 Java 迁移）；备份到 `/data/backup/chat-backup-<时间>/`。
+9. **H2**：自 v0.7.30 起聊天主库只用纯 Java H2 `<data>/chat/chat.mv.db`（弃用 SQLite，旧 `chat.db` 首次启动自动纯 Java 迁移）；备份到 `/data/backup/chat-backup-<时间>/`。
 10. **工具/控制**：v1 不做，只保留 `tools` capability 字段。
 11. **权限**：聊天用 `chat-read` / `chat-write` / `chat-search` 三个 opt-in scope 开放；设置/备份/账户/删除仍要求 developer elevation；`chat-write` 有 agent 输入上限。
 12. **实例隔离**：v1 不做。聊天是面板级功能，不绑定实例；单用户下实例隔离既不增加安全边界，又会把会话生命周期、备份和 UI 复杂化。只有以后聊天能读实例工作区/日志或按实例分权限时，再加 `scope=instance` 的独立模式。

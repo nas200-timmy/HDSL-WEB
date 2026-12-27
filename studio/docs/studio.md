@@ -72,7 +72,7 @@ ComfyUI；Studio 只把它的 loopback 地址接成供应商（§4.6），重活
 ```
 面板 /studio/<id>  ──(同源)──►  /i/<id>/api/*  ──►  studio.jar（127.0.0.1:<port>）
        │                                              │
-       └── 面板 SPA 渲染页面                            └── SQLite + 内容寻址素材库
+       └── 面板 SPA 渲染页面                            └── 纯 Java H2 + 内容寻址素材库
 ```
 
 - 用户从实例列表点「打开」→ 面板给出 `/studio/<id>`（不再给 `/i/<id>/`）。
@@ -106,7 +106,8 @@ managed 模式的两道校验（替换掉原来的本地登录）：
 ```
 <data>/brands/studio/instances/<id>/
 ├── home/data/
-│   ├── studio.db            # 会话 / 消息 / job / asset / board / usage / audit
+│   ├── studio.mv.db         # 纯 Java H2：会话 / 消息 / job / asset / board / usage / audit
+│   ├── studio.db            # 升级前的旧 SQLite 文件（首次启动自动迁移后原样保留作备份）
 │   ├── assets/              # 内容寻址的产物与缩略图
 │   ├── keys/master.key      # 媒体供应商 key 的主密钥（0600）
 │   ├── appearance/          # 页面上传的背景图（面板页读取）
@@ -237,7 +238,7 @@ Studio jar（Java 21 + Jetty 12，单进程，虚拟线程）
                      │            └─► ComfyUiWorkflowTool（ComfyUI 节点图，§4.6）
                      └─► LlmProvider（OpenAI 兼容编排层）
   McpServer ◄── 面板里的 agent 实例经反代驱动
-SQLite（元数据）+ 内容寻址文件库（产物/缩略图）
+纯 Java H2（元数据）+ 内容寻址文件库（产物/缩略图）
 ```
 
 `JobEngine` 独立于 Agent：快速生成与 agent 走同一套任务与素材逻辑。
@@ -526,7 +527,7 @@ AWAITING_APPROVAL ──┤                       │            ├─► FAILE
 | 性能 | 10 万素材：虚拟滚动 + 多级缩略图 + FTS5 | 素材一多就卡 |
 | 测试 | 供应商契约测试（录播）+ 状态机 + 前端 e2e | 供应商半夜改接口，没有安全带 |
 | 升级 | 数据库 migration 版本化；换 jar 即升级 | 老库打不开新版本 |
-| 备份 | 一个数据目录可打包（SQLite `VACUUM INTO`）；**定期演练恢复** | 备份其实是坏的 |
+| 备份 | 一个数据目录可打包（`Db.backupTo` 用 H2 `SCRIPT TO` 生成一致 SQL 快照）；**定期演练恢复** | 备份其实是坏的 |
 | 守卫 | 面板开发者守卫 `scope=all` 下，页面 API 403 会自动弹面板提权并重试 | 用户以为坏了 |
 
 ---

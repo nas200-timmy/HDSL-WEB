@@ -65,7 +65,7 @@ flowchart LR
   api --> cap["chat_model_capability<br/>vision/files/reasoning/tools"]
   api --> account["SettingsManager 账户<br/>key / base / model"]
   api --> probe["probe / models/refresh"]
-  api --> backup["ChatBackupService<br/>VACUUM INTO + files/ + manifest"]
+  api --> backup["ChatBackupService<br/>H2 SCRIPT TO + files/ + manifest"]
   backup --> out["/data/backup/chat-backup-*/"]
 ```
 

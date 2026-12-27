@@ -223,7 +223,8 @@ it backs the PTY glue of the web terminal, and nothing else.
 
   H2 Database Engine (com.h2database:h2)
       Dual-licensed under MPL 2.0 / EPL 1.0; used under MPL 2.0. Pure-Java
-      embedded database backing the panel chat store (docs/chat.md).
+      embedded database backing the panel chat store and Studio metadata store
+      (docs/chat.md, docs/studio.md).
       Copyright H2 Group / Thomas Mueller and contributors.
       https://h2database.com
 

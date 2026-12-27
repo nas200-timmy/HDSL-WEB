@@ -73,7 +73,7 @@ ComfyUI；Studio 只把它的 loopback 地址接成供应商（§4.6），重活
 ```
 面板 /studio/<id>  ──(同源)──►  /i/<id>/api/*  ──►  studio.jar（127.0.0.1:<port>）
        │                                              │
-       └── 面板 SPA 渲染页面                            └── SQLite + 内容寻址素材库
+       └── 面板 SPA 渲染页面                            └── 纯 Java H2 + 内容寻址素材库
 ```
 
 - 用户从实例列表点「打开」→ 面板给出 `/studio/<id>`（不再给 `/i/<id>/`）。
@@ -107,7 +107,8 @@ managed 模式的两道校验（替换掉原来的本地登录）：
 ```
 <data>/brands/studio/instances/<id>/
 ├── home/data/
-│   ├── studio.db            # 会话 / 消息 / job / asset / board / usage / audit
+│   ├── studio.mv.db         # 纯 Java H2：会话 / 消息 / job / asset / board / usage / audit
+│   ├── studio.db            # 升级前的旧 SQLite 文件（首次启动自动迁移后原样保留作备份）
 │   ├── assets/              # 内容寻址的产物与缩略图
 │   ├── keys/master.key      # 媒体供应商 key 的主密钥（0600）
 │   ├── catalog/             # models.dev 缓存
@@ -239,7 +240,7 @@ Studio jar（Java 21 + Jetty 12，单进程，虚拟线程）
                      │            └─► ComfyUiWorkflowTool（ComfyUI 节点图，§4.6）
                      └─► LlmProvider（OpenAI 兼容编排层）
   McpServer ◄── 面板里的 agent 实例经反代驱动
-SQLite（元数据）+ 内容寻址文件库（产物/缩略图）
+纯 Java H2（元数据）+ 内容寻址文件库（产物/缩略图）
 ```
 
 `JobEngine` 独立于 Agent：快速生成与 agent 走同一套任务与素材逻辑。
@@ -478,7 +479,8 @@ board_asset(board_id, asset_id)               -- 多对多（smart 板不落此�
 
 conversation(id, project_id, title, created_at, updated_at,
              llm_service, llm_model, media_provider, media_model, reasoning_effort)
-message(id, conversation_id, role, content, reasoning, tool_calls_json, created_at)
+message(id, conversation_id, role, content, reasoning, tool_calls_json, created_at,
+        attachments_json, tool_history_json, row_seq)
 
 job(id, project_id, owner_id, kind, provider, model, request_json,
     state, progress, queue_position,
@@ -517,6 +519,18 @@ usage(id, owner_id, provider, model, kind, units, unit_price, amount, created_at
 audit(id, owner_id, action, subject, detail_json, ip, created_at)
 webhook_event(request_id, kind, attempt, received_at)
 ```
+
+**存储引擎与迁移（v0.7.30 起）**：Studio 元数据只使用纯 Java H2 文件
+`home/data/studio.mv.db`（连接参数 `MODE=LEGACY;DATABASE_TO_UPPER=FALSE;NON_KEYWORDS=KEY,VALUE,USER,USAGE`），
+运行时不再加载 `sqlite-jdbc` 或任何数据库 native 库（无 `noexec` tmpdir、musl 或未知架构限制）。
+schema 版本号记录在内置表 `studio_meta` 的 `user_version` 行（替代原 SQLite `PRAGMA user_version`，
+当前目标版本 **13**）；时间戳与计数列一律用 **`BIGINT`**（H2 `INTEGER` 仅 32 位装不下毫秒时间戳）；
+`asset`/`message`/`job` 有自增列 `row_seq`（v13 加入）替代 SQLite `rowid` 维持插入顺序；upsert 在
+`writeLock` 内用「先 `UPDATE` 再 `INSERT`」实现，`INSERT OR IGNORE` 改为逐行插入并捕获唯一约束冲突跳过，
+`COLLATE NOCASE` 改为 `LOWER(...) = LOWER(...)`；`Db.backupTo` 用 H2 `SCRIPT TO` 生成一致备份快照。
+首次启动若 `studio.mv.db` 不存在而旧 `studio.db`（可带未 checkpoint 的 `studio.db-wal`）存在，会用纯 Java
+`SqliteLegacyReader` 读取（含 B-Tree/溢出页与 WAL 校验和已提交帧回放）导入临时 H2 再原子改名为 `studio.mv.db`，
+原 `studio.db` 保持字节不变作备份。
 
 五个关键点：
 
@@ -632,7 +646,7 @@ QUEUED / RUNNING ── cancel ──► CANCELLED（终态）
 | 性能 | 10 万素材：虚拟滚动 + 多级缩略图 + FTS5 | 素材一多就卡 |
 | 测试 | 供应商契约测试（录播）+ 状态机 + 前端 e2e | 供应商半夜改接口，没有安全带 |
 | 升级 | 数据库 migration 版本化；换 jar 即升级 | 老库打不开新版本 |
-| 备份 | 一个数据目录可打包（SQLite `VACUUM INTO`）；**定期演练恢复** | 备份其实是坏的 |
+| 备份 | 一个数据目录可打包（`Db.backupTo` 用 H2 `SCRIPT TO` 生成一致 SQL 快照）；**定期演练恢复** | 备份其实是坏的 |
 | 守卫 | 面板开发者守卫 `scope=all` 下，页面 API 403 会自动弹面板提权并重试 | 用户以为坏了 |
 
 ---
@@ -796,7 +810,7 @@ Studio 是**一种品牌实例**，加一个**面板页**。没有新机制。
 - **安装即记录版本**：`release.json` 绑定内嵌 jar 的版本 + SHA-256；面板重建但版本号没变时，
   哈希变化同样会被识别为需要重新解出。
 - **升级保留数据**：升级只换 release 目录和实例 manifest 的 `version`，`home/data` 里的
-  `studio.db`、`assets/`、`keys/master.key`（媒体供应商 key）原地不动；旧 release 保留，
+  `studio.mv.db`（升级前的旧 `studio.db` 也保留）、`assets/`、`keys/master.key`（媒体供应商 key）原地不动；旧 release 保留，
   不自动删除。升级失败会重启旧 release，实例不会停在半升级状态。
 - **旧实例迁移**：正式版之前创建的实例 pin 的是 `0.1.0-dev` 一类的开发版本。面板启动时
   若发现 Studio 实例的版本号带 `-dev`，会先确保内嵌正式 release 已安装，再把实例 manifest

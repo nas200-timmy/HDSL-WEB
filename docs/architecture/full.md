@@ -94,7 +94,7 @@ flowchart LR
     mcr["MC 存档根<br/>$HOME/mc 或 HDSL_MC_DIR / mc.dir"]
     txd["transcode/<br/>feature.json · queue.json<br/>presets/ · logs/<br/>tools/ffmpeg（受控运行时 + current）"]
     tcd["toolchains/<br/>runtime · ca · python · build · uv<br/>（root 拥有，agent 不可写）"]
-    chatd["chat/<br/>chat.db · files/"]
+    chatd["chat/<br/>chat.mv.db · files/"]
     rescued["rescue/<br/>policy.json · sessions/*.jsonl · archived-sessions.json<br/>workspaces.json · launch/audit log"]
     pluginstate["实例侧插件状态<br/>cordis.patch.yml · lock.json · migration.json"]
     backupd["backup/<br/>chat-backup-*/"]
@@ -290,7 +290,7 @@ flowchart LR
 | `/pi/{id}`（内部 `/api/pi-native/<id>/agegr/*`） | 原生 Pi | 面板页路径；agegr Host 只监听 127.0.0.1 随机回环端口（不经 `/i/`），legacy 走 `/api/pi-native/{id}/command` + SSE `/events` |
 | — | 转码 | 不监听端口：队列在面板 JVM 内，由它拉起 `ffmpeg` / `ffprobe` 子进程 |
 | — | 自举 / 源码构建 | 不监听端口：安装与编译都是 `TaskService` 里的任务，产物落 `/data/toolchains/` 与 `/data/transcode/tools/` |
-| — | 聊天 | 不监听端口：REST + 既有 `/ws`；纯 Java H2 在 `<data>/chat/`（v0.7.24 起弃用 SQLite），备份在 `/data/backup/` |
+| — | 聊天 | 不监听端口：REST + 既有 `/ws`；纯 Java H2 在 `<data>/chat/`（v0.7.30 起弃用 SQLite），备份在 `/data/backup/` |
 
 ## 数据布局
 
@@ -322,7 +322,7 @@ flowchart LR
   minecraft --> sources["sources.json"]
   minecraft --> eula["eula.json"]
   data --> tx["transcode/"]
-  data --> chatd2["chat/<br/>chat.db · files/"]
+  data --> chatd2["chat/<br/>chat.mv.db · files/"]
   data --> rescued2["rescue/<br/>policy.json · sessions/ · workspaces.json"]
   data --> backupd2["backup/<br/>chat-backup-*/"]
   tx --> txfeature["feature.json"]
@@ -353,7 +353,7 @@ flowchart LR
 - `tx` 是自成一体的模块：队列、预设、质量评测、ffmpeg 运行时目录都挂在同一个 `TranscodeModule` 下，**不依赖** `dsh` / `brand` / `minecraft` 的运行时；`ffrt` 负责目录、选择、安装、回滚与源码构建，`txrt` 负责定位与硬件探测，队列派发 `ffmpegp`。
 - `boot` 是自举层：钉扎全部在 `/bootstrap/bootstrap.json`（schema 2），`HDSL_BOOTSTRAP_CATALOG` 可整体覆盖（必须钉全，否则回落内置并记日志）；产物装进 `/data/toolchains/` 后由 `Privileges` 清组写位、封父目录，agent 不能改。它只为 dsh / 品牌 / 转码源码构建提供运行时，不接管系统包。
 - `ffmpegp` 是面板拉起的外部进程，不是受管实例：读写 `media`，日志写 `<data>/transcode/logs/`，输出先落 `.part` 再原子改名；硬件失败走 `flows/transcode.md` 里的决策与降级链。
-- `chat` 是面板自己的功能，不绑定实例：纯 Java H2 在 `<data>/chat/`（v0.7.24 起弃用 SQLite），附件按 sha256 去重；token 流走既有 `/ws` 的 `chat:<sessionId>`，命令走 REST。它只依赖账户记录里的 key/base/model，不改主界面账户页；设置/备份/probe 要求开发者提权。见 `flows/chat.md`。
+- `chat` 是面板自己的功能，不绑定实例：纯 Java H2 在 `<data>/chat/`（v0.7.30 起弃用 SQLite），附件按 sha256 去重；token 流走既有 `/ws` 的 `chat:<sessionId>`，命令走 REST。它只依赖账户记录里的 key/base/model，不改主界面账户页；设置/备份/probe 要求开发者提权。见 `flows/chat.md`。
 - `sysm` 的 GPU 数据来自 `/sys/class/drm` 与 `nvidia-smi`，读不到就返回空列表——图上的 `gpu` 是宿主驱动，不是网络依赖。
 - `/ws/terminal/{ticket}` 在 `AuthFilter` 里是一条公开路径，但它自己就是门：握手时校验一次性 ticket **且** 校验签发票据的会话 Cookie 或 Agent 授权（见 `flows/auth.md`）。
 - `/data` 是面板的持久化边界（含 `transcode/`、`toolchains/` 与 `instance-id`）；媒体根与 MC 存档根都可能不在 `/data` 下——前者看 `HDSL_MEDIA_ROOT` / `transcode.media_root`，后者看 `mc.dir` / `HDSL_MC_DIR`（后者优先）/ `$HOME/mc`。
