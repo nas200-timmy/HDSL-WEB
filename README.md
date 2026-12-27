@@ -246,6 +246,11 @@ jar 的运行前提见「方式二」（JDK 17+ 与 Node/pnpm）。Docker 部署
 
 ### 方式一：Docker / Compose（推荐）
 
+Docker 方式**不需要在本机装 JDK、Node、npm 或 pnpm**，有一个装了 Docker 的机器就能跑。
+下面分「直接拉现成镜像」和「clone 仓库原地构建」两种玩法，按需二选一。
+
+#### A. 直接拉现成镜像（最快，一两分钟）
+
 镜像发布在 GitHub Container Registry，`linux/amd64` 与 `linux/arm64` 双架构，`docker pull`
 会按机器自动选择：
 
@@ -260,21 +265,58 @@ docker run -d --name hdsl-web --restart unless-stopped \
   ghcr.io/nas200-timmy/hdsl-web:latest
 ```
 
-第二个卷是 MC 服务端的存档与服务端程序（只在开启 MC 功能后用到）。**不挂它，重建容器就等于
-删掉世界**——那里面唯一不可再生的东西就是存档。用宿主目录也行：`-v /srv/mc:/home/hdsl/mc`
-（入口会把它的属主校正到 uid 1000；宿主目录权限异常时也可手工 `chown -R 1000:1000`）。
+版本化标签与 Release 一一对应（如 `ghcr.io/nas200-timmy/hdsl-web:0.7.30`）。
 
-版本化标签与 Release 一一对应（如 `ghcr.io/nas200-timmy/hdsl-web:0.6.0`）。从源码构建：
+#### B. 原地从源码构建（clone 下来 → 跑一条命令 → 开网页）
+
+适合改了代码想立刻看效果、或不想依赖远端镜像的人。全程在容器里编译，本机不用配任何 Java/Node 环境。
+
+**Linux / macOS / Windows（PowerShell 也适用）：**
 
 ```bash
-cd HDSL-web
+# 1. 克隆并进入仓库（已经 clone 过的话，直接 cd 进去即可）
+git clone https://github.com/nas200-timmy/HDSL-WEB.git
+cd HDSL-WEB
 
-# 可选：首次启动的管理员口令（不设则首次打开网页时创建管理员账号）
-export HDSL_ADMIN_PASSWORD='换成一个强口令'
+# 2. 原地构建镜像并后台启动（首次构建约 5–15 分钟，看网络与机器性能）
 docker compose up -d --build
 ```
 
-也可以让向导问完再构建——数据目录、工作区、端口、镜像源一次问清，连 docker 没装都会提示：
+命令跑完（回到命令行提示符）后，**直接打开浏览器访问 `http://localhost:3080`**（远程服务器就把 `localhost` 换成服务器 IP，确保防火墙/安全组放行 3080）：
+
+- 默认会进入**初始化引导页**，在网页上设置管理员用户名和密码就能进面板，不需要预先设环境变量。
+- 想跳过网页建号、直接用固定口令登录：启动前设环境变量再跑构建即可
+  - Linux/macOS：`HDSL_ADMIN_PASSWORD='换成强口令' docker compose up -d --build`（账号固定为 `admin`）
+  - Windows PowerShell：`$env:HDSL_ADMIN_PASSWORD='换成强口令'; docker compose up -d --build`
+- **国内网络构建慢**：npm 默认走官方源，可在构建时换 npmmirror（推荐写进 `.env` 文件，后续 `up` 自动读取）：
+
+  ```bash
+  # 在项目根目录建 .env（已被 git 忽略，不会污染仓库）
+  printf 'NPM_REGISTRY=https://registry.npmmirror.com/\n' > .env
+  docker compose up -d --build
+  ```
+
+**不用 compose 插件的机器**（只有原生 `docker` 命令）等价写法：
+
+```bash
+docker build -t hdsl-web:local .          # 国内可加 --build-arg NPM_REGISTRY=https://registry.npmmirror.com/
+docker run -d --name hdsl-web --restart unless-stopped \
+  -p 3080:3080 -v hdsl-data:/data -v hdsl-mc:/home/hdsl/mc \
+  hdsl-web:local
+```
+
+**跑起来之后常用的几条命令：**
+
+```bash
+docker compose ps                        # 看容器状态，health 显示 healthy 即就绪
+docker compose logs -f hdsl-web          # 跟启动/运行日志（Ctrl+C 退出查看，不影响服务）
+# 改了代码后重新生效：再跑一遍同一条 docker compose up -d --build
+docker compose down                      # 停止并删掉容器（/data 里的账号、实例、配置都保留在 hdsl-data 卷里）
+```
+
+MC 存档卷说明：上面挂的第二个卷 `/home/hdsl/mc` 是 Minecraft 服务端存档与程序目录（只在开启 MC 功能后用到）。**不挂它，重建容器就等于删掉世界**——那里面唯一不可再生的东西就是存档。用宿主目录也行：`-v /srv/mc:/home/hdsl/mc`（入口会把它的属主校正到 uid 1000；宿主目录权限异常时也可手工 `chown -R 1000:1000`）。
+
+#### C. 交互式安装脚本（适合 NAS / 裸 Linux 服务器）
 
 ```bash
 ./docker-install.sh          # 交互；--yes + 参数走非交互，--dry-run 只看计划
