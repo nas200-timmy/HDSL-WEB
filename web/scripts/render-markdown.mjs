@@ -80,8 +80,8 @@ readStdin()
         React.createElement(
           ReactMarkdown,
           {
-            remarkPlugins: [remarkGfm, remarkMath],
-            rehypePlugins: [[rehypeSanitize, sanitizeSchema], [rehypeKatex, { throwOnError: false }], rehypeHighlight],
+            remarkPlugins: [remarkGfm, [remarkMath, { singleDollarTextMath: false }]],
+            rehypePlugins: [[rehypeSanitize, sanitizeSchema], [rehypeKatex, { throwOnError: false, strict: false }], [rehypeHighlight, { ignoreMissing: true, detect: false }]],
             components: {
               pre: ({ node, children }) => React.createElement(CodeBlock, { node }, children),
               a: ({ href, children }) =>

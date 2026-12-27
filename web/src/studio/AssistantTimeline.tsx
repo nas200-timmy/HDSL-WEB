@@ -151,7 +151,7 @@ function formatMs(ms: number): string {
 }
 
 export const AssistantTimeline = memo(function AssistantTimeline({
-  entries, citations, sources, labelOf, live, onOpenAgent, agents, textActions, toolExtra,
+  entries, citations, sources, labelOf, live, onOpenAgent, agents, textActions, toolExtra, variant = "bubble",
 }: {
   entries: TimelineEntry[];
   citations: Record<string, string>;
@@ -167,16 +167,32 @@ export const AssistantTimeline = memo(function AssistantTimeline({
   textActions?: (text: string) => ReactNode;
   /** 可选：每组工具行正下方渲染的附加卡片（如 Rescue 的 present 交付卡片；不传则不渲染）。 */
   toolExtra?: (items: { name: string; result?: Record<string, unknown>; pending?: boolean }[]) => ReactNode;
+  /**
+   * bubble（默认）：正文包一层独立气泡卡，思考走 Markdown 渲染（Studio 保持原样）；
+   * prose：正文直接平铺成无框段落、思考用纯文本渲染，避免多步回复散成一堆卡片。
+   */
+  variant?: "bubble" | "prose";
 }) {
   const blocks = groupEntries(entries);
   const running = live ? runningTool(entries) : null;
   const doneCount = entries.filter((entry) => entry.kind === "tool" && !entry.pending).length;
+  const prose = variant === "prose";
 
   return (
     <div className="studio-timeline">
       {blocks.map((block, index) => {
         const isLast = index === blocks.length - 1;
         if (block.kind === "text") {
+          if (prose) {
+            return (
+              <div className="studio-timeline-text-item is-prose" key={`t${index}`}>
+                <div className="studio-timeline-prose">
+                  <StreamingMarkdown content={block.text} streaming={live && isLast} citations={citations} sources={sources} breaks />
+                </div>
+                {textActions ? <div className="studio-timeline-text-actions">{textActions(block.text)}</div> : null}
+              </div>
+            );
+          }
           return (
             <div className="studio-timeline-text-item" key={`t${index}`}>
               <div className="chat-bubble studio-timeline-text">
@@ -190,7 +206,7 @@ export const AssistantTimeline = memo(function AssistantTimeline({
           // 只有最后一块思考才算「正在想」；前面的早已结束。
           return (
             <ThinkingBlock key={`k${index}`} text={block.text}
-              live={live && index === blocks.length - 1} />
+              live={live && index === blocks.length - 1} plain={prose} />
           );
         }
         if (block.kind === "agents") {
@@ -258,7 +274,7 @@ function useLiveOpen(autoOpen: boolean, live: boolean): [boolean, () => void] {
 
 /// 思考过程：是当前这一步时自动展开并滚到底；下一步开始（或本轮结束）自动折起。
 /// 手动点过就以手动为准。
-function ThinkingBlock({ text, live }: { text: string; live: boolean }) {
+function ThinkingBlock({ text, live, plain = false }: { text: string; live: boolean; plain?: boolean }) {
   const [open, toggle] = useLiveOpen(live, live);
   const bodyRef = useRef<HTMLDivElement | null>(null);
 
@@ -283,7 +299,10 @@ function ThinkingBlock({ text, live }: { text: string; live: boolean }) {
           ? <span className="studio-think-chars"><span className="studio-timeline-spinner" aria-hidden="true" />思考中…</span>
           : <span className="studio-think-chars">{text.length} 字</span>}
       </button>
-      {open && <div className="studio-think-body md-think-body" ref={bodyRef}><StreamingMarkdown content={text} streaming={live} className="studio-think-md" /></div>}
+      {open && (plain
+        ? <div className="studio-think-body studio-think-plain" ref={bodyRef}>{text}</div>
+        : <div className="studio-think-body md-think-body" ref={bodyRef}><StreamingMarkdown content={text} streaming={live} className="studio-think-md" /></div>
+      )}
     </div>
   );
 }

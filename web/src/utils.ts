@@ -257,3 +257,53 @@ export function confirmCleartextOpen(): boolean {
     "建议先用 HTTPS 或 SSH 隧道；仍要继续打开吗？",
   );
 }
+
+export interface ClipboardDeps {
+  clipboardWrite?: (text: string) => Promise<void>;
+  execCommandCopy?: (text: string) => boolean;
+}
+
+function browserExecCopy(text: string): boolean {
+  if (typeof document === "undefined") return false;
+  const area = document.createElement("textarea");
+  area.value = text;
+  area.setAttribute("readonly", "");
+  area.style.position = "fixed";
+  area.style.top = "0";
+  area.style.left = "-9999px";
+  area.style.opacity = "0";
+  document.body.appendChild(area);
+  try {
+    area.focus();
+    area.select();
+    area.setSelectionRange(0, text.length);
+    return document.execCommand("copy");
+  } catch {
+    return false;
+  } finally {
+    area.remove();
+  }
+}
+
+/** 复制到剪贴板：优先 Clipboard API，失败退回 execCommand；两级都失败返回 false（调用方负责提示，绝不假报成功）。 */
+export async function tryCopyClipboardText(text: string, deps: ClipboardDeps = {}): Promise<boolean> {
+  if (text === "") return false;
+  let write = deps.clipboardWrite;
+  if (!write && typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+    write = (value: string) => navigator.clipboard.writeText(value);
+  }
+  if (write) {
+    try {
+      await write(text);
+      return true;
+    } catch {
+      // 非安全上下文或权限被拒时走降级通道
+    }
+  }
+  const execCopy = deps.execCommandCopy ?? browserExecCopy;
+  try {
+    return execCopy(text) === true;
+  } catch {
+    return false;
+  }
+}

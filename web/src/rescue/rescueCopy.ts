@@ -1,10 +1,10 @@
-// 应急 Agent 气泡复制：把一条回答（TimelineEntry[]）整理成可粘贴的文本。
+// 应急 Agent 回复复制：把一条回答（TimelineEntry[]）整理成可粘贴的文本。
 //
-// 与聊天页（MessageItem）的复制区分「正文」和「Markdown」不同，Rescue 的回答常常
-// 夹着工具调用与思考块，所以同时支持两种范围：
-//   1. 只复制气泡正文（不含思考与工具调用）；
-//   2. 复制整个回答（含思考摘要与每次工具调用的参数、输出），方便直接发给别的模型复盘。
-// 每种范围都提供「原文（纯文本）」和「Markdown」两种格式。
+// 多步执行中会产生多段正文（过程说明 + 最终结论），用户点「复制」通常要的是最后结论：
+//   - finalAnswerText：最后一段非空正文（最终结论）；
+//   - bubbleTextEntries：全部正文块拼接（含过程说明，不含思考与工具调用）；
+//   - primaryAnswerText：有最终结论取最终结论，否则退回全部正文（复制按钮默认内容）；
+//   - fullAnswerText：整个回答（含思考与每次工具调用的参数、输出），方便发给别的模型复盘。
 
 import type { TimelineEntry } from "../studio/AssistantTimeline";
 import { markdownToPlainText } from "../studio/copyText.ts";
@@ -18,6 +18,20 @@ export function bubbleTextEntries(entries: TimelineEntry[]): string {
     .map((entry) => entry.text.trim())
     .filter((text) => text !== "")
     .join("\n\n");
+}
+
+/** 最后一段非空正文（最终结论）；纯工具/思考阶段没有正文时返回空串。 */
+export function finalAnswerText(entries: TimelineEntry[]): string {
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const entry = entries[i];
+    if (entry.kind === "text" && entry.text.trim() !== "") return entry.text.trim();
+  }
+  return "";
+}
+
+/** 「复制」主按钮默认内容：优先最终结论，没有则退回全部正文。 */
+export function primaryAnswerText(entries: TimelineEntry[]): string {
+  return finalAnswerText(entries) || bubbleTextEntries(entries);
 }
 
 function toolArgSummary(item: ToolTimelineEntry): string {

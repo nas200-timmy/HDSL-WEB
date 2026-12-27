@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { bubbleTextEntries, fullAnswerText } from "../src/rescue/rescueCopy.ts";
+import { bubbleTextEntries, finalAnswerText, fullAnswerText, primaryAnswerText } from "../src/rescue/rescueCopy.ts";
 import type { TimelineEntry } from "../src/studio/AssistantTimeline.tsx";
 
 const labelOf = (name: string) => (name === "Bash" ? "运行命令" : name);
@@ -20,6 +20,34 @@ const entries: TimelineEntry[] = [
 test("bubbleTextEntries 只取气泡正文，不含思考与工具", () => {
   assert.equal(bubbleTextEntries(entries), "第一段 **加粗** 结论。\n\n看到 `a.txt`。");
   assert.equal(bubbleTextEntries([{ kind: "thinking", text: "只有思考" }]), "");
+});
+
+test("finalAnswerText 只取最后一段非空正文作为最终结论", () => {
+  const multi: TimelineEntry[] = [
+    { kind: "text", text: "先找文件位置" },
+    { kind: "thinking", text: "想一下" },
+    { kind: "text", text: "  再分析一下结构  " },
+    { kind: "tool", name: "Bash", args: { command: "python x.py" }, result: { output: "ok" } },
+    { kind: "text", text: "最终报告如下" },
+  ];
+  assert.equal(finalAnswerText(multi), "最终报告如下");
+  assert.equal(primaryAnswerText(multi), "最终报告如下");
+  assert.equal(bubbleTextEntries(multi), "先找文件位置\n\n再分析一下结构\n\n最终报告如下");
+});
+
+test("finalAnswerText 末尾停在工具调用时取最近一段正文，纯工具回合退回空串", () => {
+  const stoppedAtTool: TimelineEntry[] = [
+    { kind: "text", text: "准备执行检查" },
+    { kind: "tool", name: "Bash", args: { command: "ls" }, result: { output: "a" } },
+  ];
+  assert.equal(finalAnswerText(stoppedAtTool), "准备执行检查");
+  assert.equal(primaryAnswerText(stoppedAtTool), "准备执行检查");
+  const toolOnly: TimelineEntry[] = [
+    { kind: "tool", name: "Bash", args: { command: "ls" }, result: { output: "a" } },
+  ];
+  assert.equal(finalAnswerText(toolOnly), "");
+  assert.equal(primaryAnswerText(toolOnly), "");
+  assert.equal(primaryAnswerText([]), "");
 });
 
 test("fullAnswerText Markdown 版包含思考、工具参数与输出", () => {

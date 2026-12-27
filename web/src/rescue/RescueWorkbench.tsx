@@ -22,7 +22,7 @@ import {
   TerminalIcon,
 } from "../components/icons";
 import { TerminalWindow, type TerminalTargetInfo } from "../components/TerminalWindow";
-import { BubbleCopyActions, FullAnswerCopyActions } from "./AssistantCopyActions";
+import { FullAnswerCopyActions } from "./AssistantCopyActions";
 import { tryCopyClipboardText } from "./clipboard";
 import { toast } from "../store";
 import { QuestionWizard } from "./QuestionWizard";
@@ -585,6 +585,13 @@ function parseApprovalRequest(approval: RescueEvent | null, fallbackWorkspace?: 
   };
 }
 
+function pinScrollToBottom(el: HTMLDivElement): void {
+  const prev = el.style.scrollBehavior;
+  el.style.scrollBehavior = "auto";
+  el.scrollTop = el.scrollHeight;
+  el.style.scrollBehavior = prev;
+}
+
 export function RescueWorkbench() {
   const [status, setStatus] = useState<RescueStatus | null>(null);
   const [bootstrap, setBootstrap] = useState<RescueBootstrap | null>(null);
@@ -680,7 +687,7 @@ export function RescueWorkbench() {
   const applySessionRef = useRef<(session: RescueSession, opts?: { keepPanels?: boolean }) => void>(() => {});
   const openStreamRef = useRef<(sessionId: string) => Promise<void>>(async () => {});
   const toolStartsRef = useRef<Record<string, number>>({});
-  const bottomRef = useRef<HTMLDivElement>(null);
+  const innerRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   /// 是否还在跟随最新内容：用户往上翻时立刻放开，滚回底部（或点“查看完成结果”）才重新接管。
   /// 跑工具/流式输出期间绝不把正在看历史结果的用户拽回底部。
@@ -702,7 +709,7 @@ export function RescueWorkbench() {
       const el = scrollRef.current;
       // 用户正在往上翻（followRef=false）时不跟滚，绝不把视口拽回底部。
       if (!el || !followRef.current) return;
-      el.scrollTop = el.scrollHeight;
+      pinScrollToBottom(el);
       expectedTopRef.current = el.scrollTop;
     });
   }, []);
@@ -714,9 +721,33 @@ export function RescueWorkbench() {
     requestAnimationFrame(() => {
       const el = scrollRef.current;
       if (!el) return;
-      el.scrollTop = el.scrollHeight;
+      pinScrollToBottom(el);
       expectedTopRef.current = el.scrollTop;
     });
+  }, []);
+
+  // 流式结束后 Markdown 代码块/公式/图片仍可能晚一帧完成排版长高；只要用户还在底部跟随，
+  // 内容盒子尺寸变化就补一次即时贴底，避免最后一行停在视口边缘只露出半截。
+  useEffect(() => {
+    const inner = innerRef.current;
+    if (!inner || typeof ResizeObserver === "undefined") return;
+    let raf = 0;
+    const observer = new ResizeObserver(() => {
+      if (!followRef.current) return;
+      if (raf) cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => {
+        raf = 0;
+        const el = scrollRef.current;
+        if (!el || !followRef.current) return;
+        pinScrollToBottom(el);
+        expectedTopRef.current = el.scrollTop;
+      });
+    });
+    observer.observe(inner);
+    return () => {
+      observer.disconnect();
+      if (raf) cancelAnimationFrame(raf);
+    };
   }, []);
 
   const beginTool = useCallback((name: string, callId?: string) => {
@@ -2540,7 +2571,7 @@ export function RescueWorkbench() {
                       <div className="chat-msg-avatar studio-avatar-wrap">
                         <span className="studio-avatar"><BoltIcon size={17} /></span>
                       </div>
-                      <div className="chat-msg-body">
+                      <div className="chat-msg-body rw-assistant-body">
                         <div className="chat-msg-name">
                           应急 Agent
                           {(item.model || (item.live ? current?.model : undefined)) && (
@@ -2559,7 +2590,7 @@ export function RescueWorkbench() {
                               live={live}
                               agents={agentCards}
                               onOpenAgent={onOpenAgentByCall}
-                              textActions={(text) => <BubbleCopyActions text={text} />}
+                              variant="prose"
                               toolExtra={(items) => {
                                 const files = items.flatMap((it) => it.name === "present" && !it.pending ? presentedFromToolResult(it.result) : []);
                                 if (files.length === 0) return null;
@@ -2995,18 +3026,19 @@ export function RescueWorkbench() {
                   <div className="rescue-empty-sub">还没有消息 —— 在下方输入开始对话</div>
                 </div>
               )}
-              {renderedItems.map((item) => (
-                <div key={item.key} className="rw-virtual-item">
-                  {renderChatItem(item)}
-                </div>
-              ))}
-              {running && (
-                <div className="studio-timeline-live rescue-working">
-                  <span className="studio-timeline-spinner" aria-hidden="true" />
-                  <span>{stopping ? "正在停止…" : "正在处理…"}</span>
-                </div>
-              )}
-              <div ref={bottomRef} />
+              <div className="rescue-chat-inner" ref={innerRef}>
+                {renderedItems.map((item) => (
+                  <div key={item.key} className="rw-virtual-item">
+                    {renderChatItem(item)}
+                  </div>
+                ))}
+                {running && (
+                  <div className="studio-timeline-live rescue-working">
+                    <span className="studio-timeline-spinner" aria-hidden="true" />
+                    <span>{stopping ? "正在停止…" : "正在处理…"}</span>
+                  </div>
+                )}
+              </div>
             </div>
             {doneNotice && (
               <button
@@ -3383,7 +3415,7 @@ export function RescueWorkbench() {
                     sources={EMPTY_SOURCES}
                     labelOf={labelOf}
                     live={agentView.status === "running"}
-                    textActions={(text) => <BubbleCopyActions text={text} />}
+                    variant="prose"
                   />
                   <FullAnswerCopyActions entries={agentView.entries} labelOf={labelOf} />
                 </>

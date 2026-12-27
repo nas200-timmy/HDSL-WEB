@@ -239,7 +239,13 @@ button.rw-tag:disabled { opacity: 0.4; cursor: default; }
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 18px 24px 14px;
+  padding: 18px 24px 26px;
+  display: flex;
+  flex-direction: column;
+}
+
+.rescue-chat-inner {
+  flex: none;
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -2112,28 +2118,19 @@ button.rw-tag:disabled { opacity: 0.4; cursor: default; }
   .rw-root .rw-auth-footer { flex-wrap: wrap; }
 }
 
-/* 单个正文气泡下方的复制操作与整条回复总入口 */
+/* 正文段落容器与整条回复末尾操作条 */
 .rw-root .studio-timeline-text-item {
   width: 100%;
+  min-width: 0;
+}
+.rw-root .chat-msg-actions.rw-full-actions {
   display: flex;
-  flex-direction: column;
-}
-.rw-root .studio-timeline-text-actions { margin-top: -2px; }
-.rw-root .rw-bubble-actions {
-  margin-top: 2px;
-  opacity: 0.88;
-}
-.rw-root .rw-bubble-actions:hover { opacity: 1; }
-.rw-root .rw-full-actions {
-  margin-top: 6px;
-  border-top: 1px dashed var(--monet-outline-variant);
-  padding-top: 5px;
-}
-.rw-root .rw-bubble-actions .chat-msg-action,
-.rw-root .rw-full-actions .chat-msg-action {
-  display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
+  margin-top: 4px;
+  padding: 0;
+  border: none;
+  background: transparent;
 }
 .rw-copy-manual-tip {
   margin: 0 0 10px;
@@ -2573,18 +2570,27 @@ button.rw-tag:disabled { opacity: 0.4; cursor: default; }
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
 }
 
-/* 思考过程独立底色块（默认也有柔和区分，铺壁纸时更清晰） */
+/* 思考过程：无边框小标题行 + 左侧竖线纯文本正文（不再单独铺白色胶囊/圆角底块） */
 .rw-root .studio-think-head {
-  padding: 3px 9px;
-  border-radius: 999px;
-  background: var(--rw-think-bg, var(--monet-surface-container-low));
+  padding: 2px 4px;
+  border-radius: 6px;
+  background: transparent;
+}
+.rw-root .studio-think-head:hover {
+  background: var(--monet-surface-container);
 }
 .rw-root .studio-think-body {
-  margin: 6px 0 6px 4px;
-  padding: 8px 12px;
-  border-left: 3px solid var(--monet-primary);
-  border-radius: 8px;
-  background: var(--rw-think-bg, var(--monet-surface-container-low));
+  margin: 2px 0 4px 16px;
+  padding: 3px 0 3px 10px;
+  border-left: 2px solid var(--monet-outline-variant);
+  border-radius: 0;
+  background: transparent;
+  font-size: 12.5px;
+  line-height: 1.65;
+  color: var(--monet-on-surface-variant);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 280px;
 }
 
 /* 壁纸铺满整个中间对话列（含输入框区域），消除底部米黄断层 */
@@ -2613,36 +2619,86 @@ button.rw-tag:disabled { opacity: 0.4; cursor: default; }
   -webkit-backdrop-filter: blur(8px);
 }
 
-/* 工具组卡片与操作栏：壁纸上也有完整底色，不散成裸文字 */
+/* 工具组与正文统一平铺在助手回合里：折叠行不占独立卡片，展开的输出块保留自身底色 */
 .rw-root .studio-toolgroup {
-  margin: 4px 0 8px;
-  padding: 6px 10px 8px;
-  border: 1px solid var(--monet-outline-variant);
-  border-radius: 10px;
-  background: var(--rw-tool-bg, var(--monet-surface-container-lowest));
+  margin: 2px 0;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
 }
 .rw-root .studio-toolgroup-head {
   padding: 3px 4px;
+  min-height: 26px;
+  border-radius: 6px;
+}
+.rw-root .studio-toolgroup-head:hover {
+  background: var(--monet-surface-container);
 }
 .rw-root .studio-toolgroup-body {
-  margin-top: 6px;
+  margin: 2px 0 4px 6px;
   border-left-color: var(--monet-outline-variant);
 }
 .rw-root .studio-steps {
   background: var(--rw-tool-bg, var(--monet-surface-container-lowest));
 }
-.rw-root .chat-msg-actions.rw-bubble-actions,
+
+/* prose 模式正文：无气泡卡片，段落直接排版 */
+.rw-root .studio-timeline-prose {
+  min-width: 0;
+  font-size: 14px;
+  line-height: 1.72;
+  color: var(--monet-on-surface);
+}
+.rw-root .studio-timeline .studio-timeline-text-item.is-prose {
+  margin: 2px 0;
+}
+.rw-root .chat-msg.assistant .chat-msg-body.rw-assistant-body {
+  max-width: 100%;
+}
+
+/* 铺壁纸时整轮助手回复共用一个柔和底卡，内部思考/工具/正文不再各自套框 */
+.rw-root.rw-wallpaper-on .chat-msg.assistant .chat-msg-body.rw-assistant-body {
+  background: var(--rw-tool-bg, var(--monet-surface-container-lowest));
+  border: 1px solid var(--monet-outline-variant);
+  border-radius: 12px;
+  padding: 10px 14px;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.06);
+}
+.rw-root.rw-wallpaper-on.rw-frost-on .chat-msg.assistant .chat-msg-body.rw-assistant-body {
+  background: var(--rw-bubble-bg, var(--monet-surface-container-lowest));
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+}
+
+/* 回复末尾与用户消息操作栏：去掉胶囊边框和底色，只留轻巧文字按钮 */
 .rw-root .chat-msg-actions.rw-full-actions,
-.rw-root .studio-timeline-text-actions .chat-msg-actions {
+.rw-root .chat-msg.user .chat-msg-actions {
+  border: none;
+  background: transparent;
+  border-radius: 0;
+  box-shadow: none;
+}
+.rw-root .rw-full-actions .chat-msg-action,
+.rw-root .chat-msg.user .chat-msg-actions .chat-msg-action {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: var(--rw-tool-bg, var(--monet-surface-container-lowest));
-  border: 1px solid var(--monet-outline-variant);
+  min-height: 28px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--monet-on-surface-variant);
+  background: transparent;
 }
-/* 用户消息的操作胶囊不要右侧悬空边框太突兀，保持小巧 */
-.rw-root .chat-msg.user .chat-msg-actions {
-  border-color: transparent;
+.rw-root .rw-full-actions .chat-msg-action:hover:not(:disabled),
+.rw-root .chat-msg.user .chat-msg-actions .chat-msg-action:hover:not(:disabled) {
+  background: var(--monet-surface-container);
+  color: var(--monet-on-surface);
+}
+@media (max-width: 768px) {
+  .rescue-chat-scroll { padding: 12px 12px 24px; }
+  .rw-root.rw-wallpaper-on .chat-msg.assistant .chat-msg-body.rw-assistant-body { padding: 8px 10px; }
+  .rw-root .rw-full-actions .chat-msg-action { min-height: 32px; padding: 3px 8px; }
+  .rw-root .studio-timeline-prose { font-size: 14px; line-height: 1.68; }
 }
