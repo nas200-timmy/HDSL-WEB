@@ -2,6 +2,11 @@
 
 版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)；每条记录「改了什么」与「为什么」。
 
+- **修复强制思考模型正文被 4K 预算截断 / 空正文 `empty_response`**：`ChatCapabilities.resolve` 此前遇到 `source="probe"` 的能力行直接整行返回，行里固化的旧 `maxOutput=4096`（早期模型未入内置表时的 unknown 兜底值）会永久盖住内置表后来补上的官方上限（如 `k3.2-flash` 的 131,072）。现在 `probe` 行只采信实测的 `vision/files/tools` 开关与 `reasoning_mode_json` 思考声明，`maxContext`/`maxOutput` 改由 vendor 预设 → 内置表 → 目录链路提供；只有三者都不认识的冷门模型才用行里的值。旧数据库里的脏行无需手工清理即自动失效，实测视觉开关仍保留生效。
+- **非手动思考模型输出下限防呆**：非 `manual` 来源且 `reasoning=true` 的能力，`maxOutput < 16,384` 时统一抬到 16,384，避免思考把预算吃光；`manual` 手动覆盖仍原样生效。
+- **内置表输出上限按各厂商官方文档校准**：DeepSeek 现行型号（`deepseek-flash` / `v4-pro`）最大输出改为官方 384K（393,216，默认发送预算仍受 128K 防呆封顶）、GLM-4.6/4.7 与 GLM-5.1 升到官方 128K、GLM-4.5 升为官方 96K、GLM-4.6V 升为 32K（4.5V 保持官方 16K）、`qwen4-max` 修正为官方思考上限 256K（非思考 128K）、`qwen3.7` 系升为 128K、补 `qwen-flash` 32K / `qwen3-max` 64K、Kimi K2.5–K2.7 升为 256K、豆包 1.8/1.6 升为 64K（1.6-flash/vision 保持 32K）、MiniMax M4 上限 256K / M3 与 M3.1-Flash 上限 512K（默认请求仍发官方推荐 128K）、阶跃 3.5/3.7-flash 升为实测 64K、Grok 4 系收敛到官方 30,000 防超上限 400、补 Claude 3.7 思考与 64K 输出、Claude Sonnet 4 64K 与 Claude 4.6+ 128K 输出。
+- **测试**：新增 `ChatCapabilityResolveTest`（真实 H2 临时库验证旧 4K probe 行被忽略、视觉开关保留、16K 思考下限与 manual 例外、官方上限断言），全量 `./gradlew build` 通过。
+
 ## v0.7.30 — 2026-12-27 · 聊天与 Studio 全面切换纯 Java H2（彻底弃用 SQLite）、数据库排查与伪工具治理
 
 > **升级必读（数据库引擎变更，故版本号从 v0.7.23 跳到 v0.7.30 作明显标识）**：自 **v0.7.30** 起，
@@ -10,6 +15,13 @@
 > → `<data>/chat/chat.mv.db`；Studio 旧 `studio.db`（含 WAL）→ 实例数据目录 `studio.mv.db`；两处原 `chat.db` /
 > `studio.db` 都保留不动作为备份。聊天备份产物从 `chat.db` 变为 **`chat.sql`**，手动恢复方式见下文与
 > `docs/chat.md §6.5` / `docs/deployment.md`（不能再拿备份里的 `chat.db` 直接替换目录）。
+
+### 聊天输出预算截断修复与内置模型输出上限校准（原地重发更新）
+
+- **修复强制思考模型正文被 4K 预算截断 / 空正文 `empty_response`**：`ChatCapabilities.resolve` 此前遇到 `source="probe"` 的能力行直接整行返回，行里固化的旧 `maxOutput=4096`（早期模型未入内置表时的 unknown 兜底值）会永久盖住内置表后来补上的官方上限（如 `k3.2-flash` 的 131,072）。现在 `probe` 行只采信实测的 `vision/files/tools` 开关与 `reasoning_mode_json` 思考声明，`maxContext`/`maxOutput` 改由 vendor 预设 → 内置表 → 目录链路提供；只有三者都不认识的冷门模型才用行里的值。旧数据库里的脏行无需手工清理即自动失效，实测视觉开关仍保留生效。
+- **非手动思考模型输出下限防呆**：非 `manual` 来源且 `reasoning=true` 的能力，`maxOutput < 16,384` 时统一抬到 16,384，避免思考把预算吃光；`manual` 手动覆盖仍原样生效。
+- **内置表输出上限按各厂商官方文档校准**：DeepSeek 现行型号（`deepseek-flash` / `v4-pro`）最大输出改为官方 384K（393,216，默认发送预算仍受 128K 防呆封顶）、GLM-4.6/4.7 与 GLM-5.1 升到官方 128K、GLM-4.5 升为官方 96K、GLM-4.6V 升为 32K（4.5V 保持官方 16K）、`qwen4-max` 修正为官方思考上限 256K（非思考 128K）、`qwen3.7` 系升为 128K、补 `qwen-flash` 32K / `qwen3-max` 64K、Kimi K2.5–K2.7 升为 256K、豆包 1.8/1.6 升为 64K（1.6-flash/vision 保持 32K）、MiniMax M4 上限 256K / M3 与 M3.1-Flash 上限 512K（默认请求仍发官方推荐 128K）、阶跃 3.5/3.7-flash 升为实测 64K、Grok 4 系收敛到官方 30,000 防超上限 400、补 Claude 3.7 思考与 64K 输出、Claude Sonnet 4 64K 与 Claude 4.6+ 128K 输出。
+- **测试**：新增 `ChatCapabilityResolveTest`（真实 H2 临时库验证旧 4K probe 行被忽略、视觉开关保留、16K 思考下限与 manual 例外、官方上限断言），全量 `./gradlew build` 通过。
 
 ### 聊天数据库彻底切换纯 Java H2（移除 SQLite 运行时）
 

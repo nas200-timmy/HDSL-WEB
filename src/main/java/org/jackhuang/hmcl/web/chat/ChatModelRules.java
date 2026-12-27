@@ -274,7 +274,7 @@ final class ChatModelRules {
             def().tokens("gpt", "5", "chat").noTools().ctx(128_000).out(8_192).build(),
             def().tokens("gpt", "5").notTokens("5", "chat").vision().reasoning()
                     .ctx(400_000).out(128_000).build(),
-            def().tokens("gpt", "oss").reasoning().ctx(128_000).out(32_768).build(),
+            def().tokens("gpt", "oss").reasoning().ctx(128_000).out(131_072).build(),
             def().tokens("o", "1|3|4").reasoning().ctx(200_000).out(100_000).build(),
 
             // Google
@@ -282,19 +282,24 @@ final class ChatModelRules {
             def().tokens("gemma").ctx(128_000).out(8_192).build(),
 
             // Anthropic
+            def().tokens("claude", "3", "7").vision().files().reasoning().ctx(200_000).out(64_000).build(),
             def().tokens("claude", "3").vision().files().ctx(200_000).out(8_192).build(),
+            def().tokens("claude", "4", "6|7|8").vision().files().reasoning().ctx(1_000_000).out(128_000).build(),
+            def().tokens("claude", "sonnet", "4").vision().files().reasoning().ctx(200_000).out(64_000).build(),
             def().tokens("claude", "5").vision().files().reasoning().ctx(1_000_000).out(64_000).build(),
             def().tokens("claude", "4", "5").vision().files().reasoning().ctx(1_000_000).out(64_000).build(),
             def().tokens("claude", "4").vision().files().reasoning().ctx(200_000).out(32_000).build(),
             def().tokens("claude").vision().files().ctx(200_000).out(8_192).build(),
 
-            // DeepSeek
+            // DeepSeek：官方模型&价格页现行型号（deepseek-flash / deepseek-v4-pro）
+            // 1M 上下文、最大输出 384K（接口上限 393,216）；旧的 V3 系按具体子版本区分。
             def().tokens("deepseek", "v", "4", "flash", "vision", "exp").vision().reasoning()
-                    .ctx(1_000_000).out(64_000).build(),
+                    .ctx(1_000_000).out(393_216).build(),
             def().tokens("deepseek", "v", "4", "1", "flash").vision().reasoning()
-                    .ctx(1_000_000).out(64_000).build(),
-            def().tokens("deepseek", "v", "4").reasoning().ctx(1_000_000).out(64_000).build(),
-            def().tokens("deepseek", "flash").vision().reasoning().ctx(1_000_000).out(64_000).build(),
+                    .ctx(1_000_000).out(393_216).build(),
+            def().tokens("deepseek", "v", "4").reasoning().ctx(1_000_000).out(393_216).build(),
+            def().tokens("deepseek", "flash").vision().reasoning().ctx(1_000_000).out(393_216).build(),
+            def().tokens("deepseek", "v", "3", "1|2").reasoning().ctx(131_072).out(65_536).build(),
             def().tokens("deepseek", "v", "3").reasoning().ctx(128_000).out(8_192).build(),
             def().tokens("deepseek").noTools().ctx(128_000).out(8_192).build(),
             def().tokens("deepseek", "r", "1|2").reasoning().ctx(128_000).out(32_768).build(),
@@ -303,8 +308,11 @@ final class ChatModelRules {
 
             // 通义千问 / 阿里百炼
             def().tokens("qwen", "mt").noTools().ctx(128_000).out(8_192).build(),
-            def().tokens("qwen", "4", "max").vision().reasoning().ctx(1_000_000).out(393_216).build(),
-            def().tokens("qwen", "4").vision().reasoning().ctx(1_000_000).out(393_216).build(),
+            // 输出上限按阿里云百炼官方模型页（help.aliyun.com/zh/model-studio/<id>）：
+            // qwen4-max 思考模式 262,144 / 非思考 131,072；qwen3.8 与 qwen3.7 系均为 131,072；
+            // qwen3.5 / 3.6 系为 65,536；qwen-flash 32,768、qwen-plus 32,768、qwen-turbo 16,384。
+            def().tokens("qwen", "4", "max").vision().reasoning().ctx(1_000_000).out(262_144).build(),
+            def().tokens("qwen", "4").vision().reasoning().ctx(1_000_000).out(131_072).build(),
             def().tokens("qwen", "3", "8", "max").vision().reasoning().ctx(1_000_000).out(131_072).build(),
             def().tokens("qwen", "3", "7", "max").reasoning().ctx(1_000_000).out(131_072).build(),
             def().tokens("qwen", "3", "6", "max").reasoning().ctx(262_144).out(65_536).build(),
@@ -313,29 +321,33 @@ final class ChatModelRules {
             def().tokens("qwen", "vl").vision().ctx(128_000).out(8_192).build(),
             def().tokens("qwen", "3", "omni").vision().reasoning().ctx(1_000_000).out(131_072).build(),
             def().tokens("qwen", "3", "8").vision().reasoning().ctx(1_000_000).out(131_072).build(),
-            def().tokens("qwen", "3", "7").vision().reasoning().ctx(1_000_000).out(65_536).build(),
+            def().tokens("qwen", "3", "7").vision().reasoning().ctx(1_000_000).out(131_072).build(),
+            def().tokens("qwen", "3", "max").reasoning().ctx(262_144).out(65_536).build(),
             def().tokens("qwen", "3", "6").vision().reasoning().ctx(1_000_000).out(65_536).build(),
             def().tokens("qwen", "3", "5").vision().reasoning().ctx(1_000_000).out(65_536).build(),
             def().tokens("qwen", "3").reasoning().ctx(128_000).out(32_768).build(),
             def().tokens("qwen", "plus").reasoning().ctx(1_000_000).out(32_768).build(),
+            def().tokens("qwen", "flash").reasoning().ctx(1_000_000).out(32_768).build(),
             def().tokens("qwen", "turbo").reasoning().ctx(1_000_000).out(16_384).build(),
             def().tokens("qwen", "max").ctx(131_072).out(8_192).build(),
             def().tokens("qwq").reasoning().ctx(128_000).out(32_768).build(),
             def().tokens("qwen").ctx(128_000).out(8_192).build(),
 
-            // 智谱 GLM：4.5 系 128K，4.6 起 200K，5.2 起 1M（models.dev 官方条目）。
+            // 智谱 GLM：窗口 4.5 系 128K，4.6 起 200K，5.2 起 1M；输出按 BigModel 对话补全官方文档：
+            // GLM-5.4/5.3/5.2/5.1/5/4.7/4.6/5.3-Flash/5V-Turbo 最大 128K，4.5 系 96K，
+            // 4.6V 系 32K，4.5V 系 16K。
             def().tokens("glm", "4", "5", "v|vl").vision().reasoning().ctx(128_000).out(16_384).build(),
-            def().tokens("glm", "4", "6", "v|vl").vision().reasoning().ctx(200_000).out(16_384).build(),
-            def().tokens("glm", "4", "7", "v|vl").vision().reasoning().ctx(200_000).out(16_384).build(),
-            def().tokens("glm", "5", "v|vl").vision().reasoning().ctx(200_000).out(128_000).build(),
+            def().tokens("glm", "4", "6", "v|vl").vision().reasoning().ctx(128_000).out(32_768).build(),
+            def().tokens("glm", "4", "7", "v|vl").vision().reasoning().ctx(200_000).out(131_072).build(),
+            def().tokens("glm", "5", "v|vl").vision().reasoning().ctx(200_000).out(131_072).build(),
             def().tokens("glm", "4", "v").vision().reasoning().ctx(128_000).out(16_384).build(),
             def().tokens("glm", "5", "3", "flash").vision().reasoning().ctx(1_000_000).out(131_072).build(),
             def().tokens("glm", "5", "2|3|4").reasoning().ctx(1_000_000).out(131_072).build(),
-            def().tokens("glm", "5", "1").reasoning().ctx(200_000).out(65_536).build(),
+            def().tokens("glm", "5", "1").reasoning().ctx(200_000).out(131_072).build(),
             def().tokens("glm", "5").reasoning().ctx(204_800).out(131_072).build(),
-            def().tokens("glm", "4", "5").reasoning().ctx(128_000).out(16_384).build(),
-            def().tokens("glm", "4", "6").reasoning().ctx(200_000).out(16_384).build(),
-            def().tokens("glm", "4", "7").reasoning().ctx(200_000).out(16_384).build(),
+            def().tokens("glm", "4", "5").reasoning().ctx(128_000).out(98_304).build(),
+            def().tokens("glm", "4", "6").reasoning().ctx(200_000).out(131_072).build(),
+            def().tokens("glm", "4", "7").reasoning().ctx(200_000).out(131_072).build(),
             def().tokens("glm").ctx(128_000).out(8_192).build(),
 
             // Kimi / Moonshot：k2 系 256K，k2.8 / k3 起 1M。
@@ -345,9 +357,9 @@ final class ChatModelRules {
             def().tokens("k", "3", "2", "flash").vision().reasoning().ctx(1_000_000).out(131_072).build(),
             def().tokens("kimi", "k", "3").vision().reasoning().ctx(1_000_000).out(131_072).build(),
             def().tokens("kimi", "k", "2", "8").vision().reasoning().ctx(1_000_000).out(131_072).build(),
-            def().tokens("kimi", "k", "2", "5").vision().reasoning().ctx(256_000).out(16_384).build(),
-            def().tokens("kimi", "k", "2", "6").vision().reasoning().ctx(256_000).out(16_384).build(),
-            def().tokens("kimi", "k", "2", "7").vision().reasoning().ctx(256_000).out(16_384).build(),
+            def().tokens("kimi", "k", "2", "5").vision().reasoning().ctx(256_000).out(262_144).build(),
+            def().tokens("kimi", "k", "2", "6").vision().reasoning().ctx(256_000).out(262_144).build(),
+            def().tokens("kimi", "k", "2", "7").vision().reasoning().ctx(256_000).out(262_144).build(),
             def().tokens("kimi", "k", "2").reasoning().ctx(256_000).out(16_384).build(),
             def().tokens("kimi|moonshot").ctx(256_000).out(16_384).build(),
             def().exact("k3").vision().reasoning().ctx(1_000_000).out(131_072).build(),
@@ -356,18 +368,22 @@ final class ChatModelRules {
             // 字节豆包：2.x 系 256K、输出上限 128K（models.dev 官方条目）。
             def().tokens("doubao", "2", "1").vision().reasoning().ctx(256_000).out(131_072).build(),
             def().tokens("doubao", "2", "0").vision().reasoning().ctx(256_000).out(131_072).build(),
-            def().tokens("doubao", "1", "8").vision().reasoning().ctx(256_000).out(16_384).build(),
-            def().tokens("doubao", "1", "6").vision().reasoning().ctx(256_000).out(16_384).build(),
+            def().tokens("doubao", "1", "8").vision().reasoning().ctx(256_000).out(64_000).build(),
+            def().tokens("doubao", "1", "6", "flash").vision().reasoning().ctx(256_000).out(32_000).build(),
+            def().tokens("doubao", "1", "6", "vision").vision().reasoning().ctx(256_000).out(32_000).build(),
+            def().tokens("doubao", "1", "6").vision().reasoning().ctx(256_000).out(64_000).build(),
             def().tokens("doubao").ctx(256_000).out(8_192).build(),
 
-            // xAI
-            def().tokens("grok", "4").vision().reasoning().ctx(256_000).out(32_768).build(),
+            // xAI：grok-4-fast / 4.1 / 4.3 系官方输出上限 30,000（原 32K 会超上限 400）
+            def().tokens("grok", "4").vision().reasoning().ctx(256_000).out(30_000).build(),
             def().tokens("grok").ctx(131_072).out(16_384).build(),
 
             // MiniMax：M2 系 200K（官方 196,608，向上取整到 204,800），M3 起 1M。
             // models.dev 的投票条目把 M3 压到 131K/262K，不可信；以官方规格为准。
-            def().tokens("minimax", "m", "4").vision().reasoning().ctx(1_000_000).out(131_072).build(),
-            def().tokens("minimax", "m", "3").vision().reasoning().ctx(1_000_000).out(131_072).build(),
+            // MiniMax 官方对话补全文档：M4 系 max_tokens 上限 256K（262,144），
+            // M3.1-Flash / M3 上限 512K（524,288），推荐值均为 131,072。
+            def().tokens("minimax", "m", "4").vision().reasoning().ctx(1_000_000).out(262_144).build(),
+            def().tokens("minimax", "m", "3").vision().reasoning().ctx(1_000_000).out(524_288).build(),
             def().tokens("minimax", "m", "2", "7").reasoning().ctx(204_800).out(131_072).build(),
             def().tokens("minimax", "m", "2", "5").reasoning().ctx(204_800).out(131_072).build(),
             def().tokens("minimax", "m", "2", "1").reasoning().ctx(204_800).out(131_072).build(),
@@ -377,10 +393,10 @@ final class ChatModelRules {
             def().tokens("minimax").reasoning().ctx(204_800).out(16_384).build(),
 
             // 阶跃 / 商汤 / 小米 / 腾讯混元 / 美团 / 其它
-            def().tokens("step", "5").vision().reasoning().ctx(1_000_000).out(32_768).build(),
-            def().tokens("step", "3", "7", "flash").vision().reasoning().ctx(262_144).out(16_384).build(),
-            def().tokens("step", "3", "7").vision().reasoning().ctx(262_144).out(16_384).build(),
-            def().tokens("step", "3", "5").vision().reasoning().ctx(262_144).out(16_384).build(),
+            def().tokens("step", "5").vision().reasoning().ctx(1_000_000).out(65_536).build(),
+            def().tokens("step", "3", "7", "flash").vision().reasoning().ctx(262_144).out(65_536).build(),
+            def().tokens("step", "3", "7").vision().reasoning().ctx(262_144).out(65_536).build(),
+            def().tokens("step", "3", "5").vision().reasoning().ctx(262_144).out(65_536).build(),
             def().tokens("step", "3").vision().reasoning().ctx(262_144).out(16_384).build(),
             def().tokens("intern", "s", "1").vision().reasoning().ctx(128_000).out(16_384).build(),
             def().tokens("internvl").vision().ctx(128_000).out(8_192).build(),

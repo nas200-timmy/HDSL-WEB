@@ -226,7 +226,7 @@ class ChatContractTest {
         // 走 Messages 协议的中转模型：窗口/输出/reasoning 来自内置表
         var m4 = ChatCapabilities.resolve(null, null, "MiniMax-M4", "anthropic-messages");
         assertEquals(1_000_000, m4.maxContext());
-        assertEquals(131_072, m4.maxOutput());
+        assertEquals(262_144, m4.maxOutput());
         assertTrue(m4.reasoning());
         assertEquals("builtin", m4.source());
 

@@ -472,7 +472,15 @@ record ModelCapabilities(
 ```
 
 - 存储：`chat_model_capability`，按 `account_name + model` 唯一。
-- 来源优先级：用户手动覆盖 > 识图实测 > vendor 预设 > 内置模型表 > models.dev 目录 > unknown。
+- 来源优先级：用户手动覆盖（`manual`）> 探测实测开关（`probe`，仅采信 vision/files/tools 布尔位与
+  `reasoning_mode_json` 思考声明，**不再用行里的 `maxContext`/`maxOutput` 覆盖上限**）> vendor 预设 >
+  内置模型表 > models.dev 目录 > unknown。
+  旧逻辑会把 `probe` 行保存那一刻的窗口/输出快照直接返回：如果探测时内置表还没收录该型号，行里就
+  固化了 unknown 兜底的 32K/4K，之后内置表补上官方上限也会被这条 4K 记录挡住（强制思考模型把 4K
+  预算全花在思考上，正文 0 字节报 `empty_response`）。现在 `probe` 行的上限始终走
+  vendor 预设 → 内置表 → 目录的正常链路，仅三者都不认识时才用行里保存的值（旧脏行零改库自动失效）。
+  此外**非 `manual` 来源**且 `reasoning=true` 的能力，输出上限低于 16,384 时统一抬到 16,384 防呆；
+  `manual` 手动指定的值始终原样尊重。
   内置表认识这个模型（知名模型）时以表为准，目录只补表里没有的新模型：models.dev 的
   上下文是多家供应商投票取最小值的外部数据，会把 1M 的模型压成 256K（例如阿里云 token plan
   下的 `deepseek-v4.1-flash-1017` 被报成 256000，内置表是 1_000_000）；判断不对时用能力弹窗手动覆盖。
@@ -490,7 +498,13 @@ record ModelCapabilities(
   models.dev 投票值：MiMo v2.6 系 1M/128K（v2.5-pro 256K、v2-flash 256K）、
   MiniMax M2 系 200K/128K 而 M3 起 1M、GLM 4.6 起 200K 而 5.2 起 1M、
   Kimi k2 系 256K 而 k2.8/k3 起 1M、豆包 2.x 输出 128K、阶跃 step-5 1M / step-3 系 256K、
-  混元 hy4 系 1M 窗口 / 960K 输入 / 64K 输出且支持图片理解、hy3 256K 窗口 / 192K 输入 / 128K 输出、LongCat 2.0 1M。`builtin-models.txt` 同步补了 xiaomi / minimax /
+  混元 hy4 系 1M 窗口 / 960K 输入 / 64K 输出且支持图片理解、hy3 256K 窗口 / 192K 输入 / 128K 输出、LongCat 2.0 1M。
+  输出上限按各厂商官方文档校准（而非 models.dev 投票最小值）：DeepSeek 现行 `deepseek-flash`/`v4-pro`
+  384K（393,216，默认发送仍受 `defaultMaxTokens` 的 128K 防呆封顶保护）、GLM-4.6/4.7/5.x 输出 128K、
+  GLM-4.5 输出 96K、GLM-4.6V 32K、GLM-4.5V 16K、`qwen4-max` 思考 256K / 非思考 128K、`qwen3.7` 系 128K、
+  Kimi K2.5–K2.7 输出 256K、MiniMax M4 上限 256K / M3 系上限 512K（默认请求发 128K 推荐档）、
+  豆包 1.6/1.8 输出 64K（1.6-flash/vision 32K）、阶跃 3.5/3.7-flash 输出 64K、Grok 4 系输出 30,000、
+  Claude 3.7 / Sonnet 4 输出 64K、Claude 4.6+ 输出 128K。`builtin-models.txt` 同步补了 xiaomi / minimax /
   moonshotai-cn / zai 各厂商的兜底型号（models.dev 不可达时账户页仍有真实 id）。
   认不出来的 id 仍是 `unknown`（能力全关），
   不靠猜——猜错会直接变成 400。

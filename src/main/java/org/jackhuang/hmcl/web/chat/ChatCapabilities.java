@@ -32,8 +32,10 @@ import java.util.Locale;
 
 /// 模型能力（docs/chat.md §9）。
 ///
-/// 优先级：用户在聊天页手动覆盖 > 识图实测 > 供应商预设 > 内置模型表（知名模型
-/// 以表为准）> models.dev 目录 > unknown。目录是外部数据：同一个 id 在不同供应商
+/// 优先级：用户在聊天页手动覆盖 > 识图/思考实测开关（仅能力布尔位与思考声明，
+/// 不含窗口/输出上限）> 供应商预设 > 内置模型表（知名模型以表为准）> models.dev 目录
+/// > unknown。探测行里的 maxContext/maxOutput 只是保存当时的解析快照，不再回盖上限，
+/// 否则早期 unknown 兜底的 4K 会被固化在库里，挡住后来补上的官方上限。目录是外部数据：同一个 id 在不同供应商
 /// 下窗口不一，投票取最小值后会把 1M 的知名模型压成 256K（阿里云 token plan 之类
 /// 的网关条目尤其不能信），所以内置表认识这个模型时以表为准；表不认识的才看目录。
 /// 手动覆盖仍然压过一切，供目录和表都不对时用户自己改。
@@ -173,28 +175,48 @@ public final class ChatCapabilities {
         if (saved != null && "manual".equals(saved.source())) {
             return withProbed(of(saved), probed);
         }
-        if (saved != null && "probe".equals(saved.source())) {
-            return withProbed(of(saved), probed);
-        }
         Capabilities preset = preset(protocol, cleaned);
+        Capabilities known = knownModel(cleaned);
+        Capabilities catalog = ChatModelCatalog.resolve(cleaned);
+        if (saved != null && "probe".equals(saved.source())) {
+            // probe 行只采信实测的 vision/files/tools 开关与思考声明（reasoningModeJson），
+            // 行里的 maxContext/maxOutput 是当时解析的快照，不能盖掉官方上限。
+            // 只有预设、内置表、目录都不认识这个模型时，才退回行里保存的窗口/输出值。
+            Capabilities base = preset != null ? preset : (known != null ? known : catalog);
+            if (base == null) {
+                return nonManual(of(saved), probed);
+            }
+            return nonManual(new Capabilities(saved.vision(), saved.files(),
+                    saved.reasoning() || base.reasoning(), saved.tools(),
+                    base.maxContext(), base.maxOutput(), "probe"), probed);
+        }
         if (preset != null) {
-            return withProbed(preset, probed);
+            return nonManual(preset, probed);
         }
         // 知名模型先查内置表：models.dev 的条目来自各家供应商的投票（取最小窗口），
         // 会把 `deepseek-v4.1-flash-1017` 这种 1M 模型报成 256K——阿里云 token plan
         // 之类的条目不能真信。内置表没命中的新模型才交给目录。
-        Capabilities known = knownModel(cleaned);
         if (known != null) {
-            return withProbed(known, probed);
+            return nonManual(known, probed);
         }
-        Capabilities catalog = ChatModelCatalog.resolve(cleaned);
         if (catalog != null) {
-            return withProbed(catalog, probed);
+            return nonManual(catalog, probed);
         }
         if (saved != null) {
-            return withProbed(of(saved), probed);
+            return nonManual(of(saved), probed);
         }
-        return new Capabilities(false, false, false, false, 32_768, 4_096, "unknown", probed);
+        return nonManual(new Capabilities(false, false, false, false, 32_768, 4_096, "unknown"), probed);
+    }
+
+    /// 非手动来源的思考模型输出预算下限：reasoning 与正文共享预算时，4K/8K 会被思考
+    /// 吃光导致正文截断或为空（empty_response）。`manual` 是用户显式指定，不强行抬高。
+    private static Capabilities nonManual(Capabilities caps, @Nullable ReasoningMode probed) {
+        Capabilities merged = withProbed(caps, probed);
+        if (merged.reasoning() && merged.maxOutput() < 16_384) {
+            return new Capabilities(merged.vision(), merged.files(), true, merged.tools(),
+                    merged.maxContext(), 16_384, merged.source(), merged.probedReasoning());
+        }
+        return merged;
     }
 
     private static Capabilities withProbed(Capabilities caps, @Nullable ReasoningMode probed) {
