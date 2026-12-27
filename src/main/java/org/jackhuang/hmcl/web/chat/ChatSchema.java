@@ -41,7 +41,7 @@ final class ChatSchema {
 
     static String h2Url(Path h2BaseFile) {
         return "jdbc:h2:" + h2BaseFile.toAbsolutePath().normalize()
-                + ";MODE=LEGACY;DATABASE_TO_UPPER=FALSE;NON_KEYWORDS=KEY,VALUE;AUTO_SERVER=FALSE";
+                + ";MODE=LEGACY;DATABASE_TO_UPPER=FALSE;NON_KEYWORDS=KEY,VALUE;AUTO_SERVER=FALSE;TRACE_LEVEL_FILE=0";
     }
 
     /// Tables in foreign-key-safe insert order.

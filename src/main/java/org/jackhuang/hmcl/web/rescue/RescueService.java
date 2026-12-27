@@ -164,11 +164,16 @@ public final class RescueService {
     }
 
     /**
-     * 数据库只读检查工具的开发者授权判定：当前会话持有任一有效开发者 scope，
-     * 或浏览器面板当前处于开发者提权窗口内，即视为已获开发者授权。
+     * 数据库只读检查工具的开发者授权判定：浏览器面板处于有效的人类开发者提权窗口内，
+     * 或当前会话持有与聊天/配置/实例管理直接相关的 scope（chat-read / config /
+     * instances:manage / instances / root:system）且未过期。仅持有 transcode、mc 等窄权限
+     * scope 不能顺带解锁整份聊天数据库快照与副本查询。
      */
     boolean isDeveloperAuthorizedForDb(RescueSession session) {
-        if (session != null && !session.activeScopes().isEmpty()) {
+        java.util.Set<String> scopes = session != null ? session.activeScopes() : java.util.Set.of();
+        if (scopes.contains("config") || scopes.contains("chat-read")
+                || scopes.contains("instances:manage") || scopes.contains("instances")
+                || scopes.contains("root:system")) {
             return true;
         }
         return developerElevation != null && developerElevation.latestHumanExpiry() != null;

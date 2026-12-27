@@ -123,12 +123,20 @@ class InspectDatabaseToolTest {
                 "SELECT * FROM chat_message FOR UPDATE",
                 "SET SESSION READ_ONLY = FALSE",
                 "BACKUP TO '/tmp/x.zip'",
-                "WITH x AS (SELECT 1) DELETE FROM chat_message"
+                "WITH x AS (SELECT 1) DELETE FROM chat_message",
+                "SELECT FILE_READ('/data/auth/users.json')",
+                "SELECT file_read('/etc/passwd')",
+                "SELECT \"FILE_READ\"('/data/server.yaml')",
+                "SELECT \"file_read\"('/data/server.yaml')",
+                "SELECT * FROM chat_message INTO stolen_backup"
         };
         for (String s : bad) {
             assertThrows(ToolException.class, () -> InspectDatabaseTool.validateReadOnlySql(s),
                     "should reject: " + s);
         }
+        // 单引号字符串字面量里提到函数名或写关键词只是数据，必须照常放行
+        assertEquals("SELECT 'FILE_READ' AS label",
+                InspectDatabaseTool.validateReadOnlySql("SELECT 'FILE_READ' AS label"));
         // Legal read-only queries with tricky strings / WITH / trailing semicolon pass
         assertEquals("SELECT 'DROP TABLE chat_message; --' AS note",
                 InspectDatabaseTool.validateReadOnlySql("SELECT 'DROP TABLE chat_message; --' AS note;"));

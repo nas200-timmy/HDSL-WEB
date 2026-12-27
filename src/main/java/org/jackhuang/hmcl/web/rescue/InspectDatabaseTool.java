@@ -57,8 +57,8 @@ public final class InspectDatabaseTool implements Tool {
 
     /// 独立目录只保留最近 5 份临时快照，与正式备份无关。
     private static final Pattern FORBIDDEN_SQL_KEYWORDS = Pattern.compile(
-            "\\b(INSERT|UPDATE|DELETE|MERGE|DROP|ALTER|TRUNCATE|CREATE|GRANT|REVOKE|CALL|"
-                    + "RUNSCRIPT|SCRIPT|BACKUP|CSVREAD|CSVWRITE|SHUTDOWN|LOCK|SET|COMMIT|ROLLBACK)\\b",
+            "\\b(INSERT|UPDATE|DELETE|MERGE|DROP|ALTER|TRUNCATE|CREATE|GRANT|REVOKE|CALL|EXEC|EXECUTE|INTO|"
+                    + "RUNSCRIPT|SCRIPT|BACKUP|FILE_READ|FILE_WRITE|CSVREAD|CSVWRITE|LINK_SCHEMA|SHUTDOWN|LOCK|SET|COMMIT|ROLLBACK)\\b",
             Pattern.CASE_INSENSITIVE);
     private static final Pattern FOR_UPDATE_CLAUSE = Pattern.compile(
             "\\bFOR\\s+UPDATE\\b", Pattern.CASE_INSENSITIVE);
@@ -84,7 +84,7 @@ public final class InspectDatabaseTool implements Tool {
     @Override
     public String description() {
         return "Read-only troubleshooting tool for the chat database (pure-Java H2). REQUIRES developer "
-                + "authorization (elevated session/developer scope). Never touches the live production database: "
+                + "authorization (human developer elevation window, or chat-read/config/instances:manage scope). Never touches the live production database: "
                 + "it first creates a consistent snapshot via the panel's own H2 backup mechanism (SCRIPT TO into "
                 + "an isolated folder, NOT consuming the normal backup quota), imports it into a separate copy H2 "
                 + "database served by the panel process, and runs read-only SQL only on that copy. "
@@ -102,7 +102,7 @@ public final class InspectDatabaseTool implements Tool {
                 "snapshot=立即备份并生成可查询副本；schema=查看副本表结构；query=在副本上执行只读 SELECT 查询；"
                         + "cleanup=删除指定临时副本目录。默认 query（给了 sql 时）"));
         props.add("sql", prop("string",
-                "只读 SQL 语句（仅限 SELECT 或 WITH ... SELECT，单条语句，禁止写操作/文件函数/FOR UPDATE）。query 动作必填"));
+                "只读 SQL 语句（仅限 SELECT 或 WITH ... SELECT，单条语句，禁止写操作/FILE_READ 等文件函数/FOR UPDATE）。query 动作必填"));
         props.add("snapshotId", prop("string",
                 "复用之前返回的快照副本 ID（保持同一个时间点数据继续查，不重新备份）；留空则新建最新备份副本"));
         JsonObject schema = new JsonObject();
@@ -124,7 +124,7 @@ public final class InspectDatabaseTool implements Tool {
         }
         if (!Boolean.TRUE.equals(developerAuthorized.get())) {
             throw new ToolException("developer_elevation_required: inspect_database 需要开发者授权。"
-                    + "请先在面板 Rescue 界面点击「开发者授权 / 提权」输入开发者密码后重试（或给会话授予开发者 scope）。");
+                    + "请先在面板 Rescue 界面完成「开发者授权 / 提权」，或给会话授予 chat-read / config / instances:manage 权限。");
         }
 
         String action = optStr(args, "action", "").trim().toLowerCase(Locale.ROOT);
@@ -229,7 +229,7 @@ public final class InspectDatabaseTool implements Tool {
     private static Connection openCopyDb(Path base, boolean readOnlySession) throws SQLException {
         ensureH2Driver();
         String url = "jdbc:h2:" + base.toAbsolutePath().normalize()
-                + ";MODE=LEGACY;DATABASE_TO_UPPER=FALSE;NON_KEYWORDS=KEY,VALUE;AUTO_SERVER=FALSE"
+                + ";MODE=LEGACY;DATABASE_TO_UPPER=FALSE;NON_KEYWORDS=KEY,VALUE;AUTO_SERVER=FALSE;TRACE_LEVEL_FILE=0"
                 + (readOnlySession ? ";ACCESS_MODE_DATA=r" : "");
         Connection c = DriverManager.getConnection(url, "sa", "");
         if (readOnlySession) {
@@ -408,8 +408,9 @@ public final class InspectDatabaseTool implements Tool {
 
     /**
      * SQL 只读静态校验：剥离注释与字符串字面量后，仅允许 SELECT / WITH 开头的单条语句，
-     * 拒绝写关键字、文件/脚本函数与 FOR UPDATE 锁查询。再配合 H2 会话级
-     * {@code SET SESSION READ_ONLY = TRUE} 构成双重只读防线。
+     * 拒绝写关键字、文件/脚本函数（含 FILE_READ / CSVREAD）与 FOR UPDATE 锁查询。
+     * 再配合 H2 副本连接级 {@code ACCESS_MODE_DATA=r} 与 {@link Connection#setReadOnly(boolean)}
+     * 构成双重只读防线。
      */
     static String validateReadOnlySql(String rawSql) throws ToolException {
         String cleaned = stripCommentsAndStrings(rawSql).trim();
@@ -443,7 +444,9 @@ public final class InspectDatabaseTool implements Tool {
         return executable;
     }
 
-    /// 去掉 `--` 行注释、`/* */` 块注释以及 `'...'`（含转义 `''`）/ `"..."` 字符串内容，避免误判字面量里的词。
+    /// 去掉 `--` 行注释、`/* */` 块注释以及 `'...'`（含转义 `''`）字符串字面量内容，避免误判字面量里的词；
+    /// 双引号 `"..."` 在 SQL 中是标识符而不是字符串，保留其内部文本——否则 `"FILE_READ"(...)` 会把函数名
+    /// 藏进双引号里绕过文件函数黑名单（已在 H2 2.3.232 只读连接上实测可执行）。
     static String stripCommentsAndStrings(String input) {
         StringBuilder sb = new StringBuilder(input.length());
         int i = 0;
@@ -459,12 +462,11 @@ public final class InspectDatabaseTool implements Tool {
                 while (i + 1 < n && !(input.charAt(i) == '*' && input.charAt(i + 1) == '/')) i++;
                 i = Math.min(n, i + 2);
                 sb.append(' ');
-            } else if (ch == '\'' || ch == '"') {
-                char quote = ch;
+            } else if (ch == '\'') {
                 i++;
                 while (i < n) {
-                    if (input.charAt(i) == quote) {
-                        if (i + 1 < n && input.charAt(i + 1) == quote) {
+                    if (input.charAt(i) == '\'') {
+                        if (i + 1 < n && input.charAt(i + 1) == '\'') {
                             i += 2;
                             continue;
                         }
@@ -473,7 +475,22 @@ public final class InspectDatabaseTool implements Tool {
                     }
                     i++;
                 }
-                sb.append(quote).append(quote);
+                sb.append("' '");
+            } else if (ch == '"') {
+                int start = i;
+                i++;
+                while (i < n) {
+                    if (input.charAt(i) == '"') {
+                        if (i + 1 < n && input.charAt(i + 1) == '"') {
+                            i += 2;
+                            continue;
+                        }
+                        i++;
+                        break;
+                    }
+                    i++;
+                }
+                sb.append(input, start, i);
             } else {
                 sb.append(ch);
                 i++;

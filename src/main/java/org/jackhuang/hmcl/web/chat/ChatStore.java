@@ -48,7 +48,7 @@ import java.util.UUID;
 /// variant，`active_variant_id` 决定当前显示与下一轮上下文。流式内容不逐 token 落库，
 /// turn 管理器每隔一秒写一次快照，完成时再写最终文本。
 ///
-/// 自 v0.7.24 起聊天库只使用纯 Java H2（`<data>/chat/chat.mv.db`），不再依赖 SQLite
+/// 自 v0.7.30 起聊天库只使用纯 Java H2（`<data>/chat/chat.mv.db`），不再依赖 SQLite
 /// native 库。旧版本留下的 `chat.db`（+ WAL）会在首次启动时由纯 Java 读取器一次性
 /// 迁移到 H2；迁移完成后旧文件保持不动，后续启动不再碰它们。
 @NotNullByDefault
