@@ -129,7 +129,7 @@ public final class JobStatusTool implements Tool {
         JsonArray out = new JsonArray();
         try (PreparedStatement ps = db.conn().prepareStatement(
                 "SELECT id, kind, mime, width, height, created_at FROM asset"
-                        + " WHERE job_id = ? AND deleted_at IS NULL ORDER BY created_at, rowid")) {
+                        + " WHERE job_id = ? AND deleted_at IS NULL ORDER BY created_at, row_seq")) {
             ps.setString(1, jobId);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
@@ -137,8 +137,8 @@ public final class JobStatusTool implements Tool {
                     o.addProperty("assetId", rs.getString(1));
                     o.addProperty("kind", rs.getString(2));
                     o.addProperty("mime", rs.getString(3));
-                    o.addProperty("width", (Integer) rs.getObject(4));
-                    o.addProperty("height", (Integer) rs.getObject(5));
+                    o.addProperty("width", rs.getObject(4) != null ? rs.getInt(4) : null);
+                    o.addProperty("height", rs.getObject(5) != null ? rs.getInt(5) : null);
                     o.addProperty("createdAt", rs.getLong(6));
                     out.add(o);
                 }

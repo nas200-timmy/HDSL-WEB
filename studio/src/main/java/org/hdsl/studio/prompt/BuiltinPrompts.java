@@ -1,13 +1,14 @@
 package org.hdsl.studio.prompt;
 
 import java.sql.PreparedStatement;
+import java.sql.SQLIntegrityConstraintViolationException;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import org.hdsl.studio.db.Db;
 
 /**
  * 内置中文场景模板（docs/studio.md §9.6）：预设尺寸 + 风格片段 + 文案提示。
- * `{需求}` 是用户输入的占位。启动时幂等写入（INSERT OR IGNORE，固定 id）。
+ * `{需求}` 是用户输入的占位。启动时幂等写入（固定 id，已存在则不覆盖）。
  */
 public final class BuiltinPrompts {
 
@@ -46,21 +47,24 @@ public final class BuiltinPrompts {
     public static void seed(Db db) throws SQLException {
         long now = System.currentTimeMillis();
         db.writeLock().lock();
-        try (PreparedStatement ps = db.conn().prepareStatement(
-                "INSERT OR IGNORE INTO prompt_template(id, scene, name, body, builtin,"
-                        + " created_at) VALUES(?,?,?,?,1,?)")) {
+        String sql = "INSERT INTO prompt_template(id, scene, name, body, builtin,"
+                + " created_at) VALUES(?,?,?,?,1,?)";
+        try {
             for (T t : TEMPLATES) {
                 String body = "{\"size\":\"" + t.size() + "\",\"hint\":\""
                         + t.hint().replace("\"", "\\\"") + "\",\"fragment\":\""
                         + t.fragment().replace("\"", "\\\"") + "\"}";
-                ps.setString(1, t.id());
-                ps.setString(2, t.scene());
-                ps.setString(3, t.name());
-                ps.setString(4, body);
-                ps.setLong(5, now);
-                ps.addBatch();
+                try (PreparedStatement ps = db.conn().prepareStatement(sql)) {
+                    ps.setString(1, t.id());
+                    ps.setString(2, t.scene());
+                    ps.setString(3, t.name());
+                    ps.setString(4, body);
+                    ps.setLong(5, now);
+                    ps.executeUpdate();
+                } catch (SQLIntegrityConstraintViolationException ignored) {
+                    // 已存在：跳过，不覆盖
+                }
             }
-            ps.executeBatch();
         } finally {
             db.writeLock().unlock();
         }

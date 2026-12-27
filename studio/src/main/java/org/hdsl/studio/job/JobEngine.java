@@ -119,7 +119,7 @@ public final class JobEngine {
     /** 批次查询：storyboard 的 client_request_id 是 batchId+"-"+镜号。 */
     public List<JobView> findByClientRequestIdPrefix(String prefix, int limit) throws SQLException {
         try (PreparedStatement ps = db.conn().prepareStatement(
-                "SELECT * FROM job WHERE client_request_id LIKE ? ORDER BY created_at, rowid"
+                "SELECT * FROM job WHERE LOWER(client_request_id) LIKE LOWER(?) ORDER BY created_at, row_seq"
                         + " LIMIT ?")) {
             ps.setString(1, prefix + "%");
             ps.setInt(2, Math.max(1, Math.min(200, limit)));
@@ -502,7 +502,7 @@ public final class JobEngine {
                 String assetId = UUID.randomUUID().toString();
                 long now = System.currentTimeMillis();
                 try (PreparedStatement ps = db.conn().prepareStatement(
-                        "INSERT OR IGNORE INTO asset(id, project_id, job_id, owner_id, kind,"
+                        "INSERT INTO asset(id, project_id, job_id, owner_id, kind,"
                                 + " sha256, path, thumb_path, mime, width, height,"
                                 + " dominant_color, phash, prompt, model, provider, seed, params_json,"
                                 + " parent_asset_id, source, marked_ai, created_at)"
@@ -529,7 +529,11 @@ public final class JobEngine {
                     ps.setString(20, parentId != null ? "derived" : "generated");
                     ps.setInt(21, 1); // AI 生成内容标识：元数据侧默认标记（§2.14）
                     ps.setLong(22, now);
-                    ps.executeUpdate();
+                    try {
+                        ps.executeUpdate();
+                    } catch (java.sql.SQLIntegrityConstraintViolationException ignored) {
+                        // id 冲突跳过
+                    }
                 }
                 assetIds.add(assetId);
             }
@@ -953,7 +957,7 @@ public final class JobEngine {
                 rs.getString("model"), rs.getString("request_json"),
                 JobState.valueOf(rs.getString("state")),
                 rs.getDouble("progress"),
-                (Integer) rs.getObject("queue_position"),
+                rs.getObject("queue_position") != null ? rs.getInt("queue_position") : null,
                 rs.getLong("cost_estimate"),
                 rs.getObject("cost_actual") != null ? rs.getLong("cost_actual") : null,
                 rs.getString("error_code"), rs.getString("error_message"),

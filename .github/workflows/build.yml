@@ -45,6 +45,13 @@ jobs:
           npm ci --ignore-scripts --no-audit --no-fund
           npm run typecheck
           npm run build
+
+      # Studio 是独立 Gradle 构建（内嵌 studio.jar），跑它自己的单测（含 H2 迁移测试）；
+      # Studio toolchain 固定 Java 21，只在 JDK 21 腿执行避免工具链缺失。
+      - name: Test Studio backend (H2 store)
+        if: matrix.java == '21'
+        working-directory: studio
+        run: ./gradlew test --no-daemon --console=plain
       # 兼容底线闸门：JS 语法钉在 es2020（es-check）+ CSS 特性黑名单
       # （scripts/compat-check.mjs）。底线定义见 docs/compatibility.md
       # （Firefox 115 ESR，Windows 7/8.1 的最后一条 ESR 线）。

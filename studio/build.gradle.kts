@@ -5,6 +5,7 @@
 // page talks to through /i/<id>/api/*.
 
 import com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar
+import org.gradle.api.file.DuplicatesStrategy
 
 plugins {
     java
@@ -48,8 +49,8 @@ dependencies {
     // Self-signed TLS for the standalone deployment form (docs/studio.md §1).
     implementation(libs.bcpkix)
 
-    // SQLite is the only metadata store.
-    implementation(libs.sqlite.jdbc)
+    // Pure-Java H2 is the only metadata store (v0.7.30 起彻底弃用 SQLite)。
+    implementation(libs.h2)
 
     // Jetty speaks slf4j; forward it to java.util.logging so there is exactly
     // one logging sink.
@@ -77,9 +78,12 @@ tasks.test {
 
 tasks.named<ShadowJar>("shadowJar") {
     archiveFileName.set("studio.jar")
+    // Keep all META-INF/services entries until mergeServiceFiles() merges them
+    // (otherwise H2's java.sql.Driver entry can be dropped by EXCLUDE default).
+    duplicatesStrategy = DuplicatesStrategy.INCLUDE
     mergeServiceFiles()
-    // Bouncy Castle and sqlite-jdbc ship signed jars; the merged jar is not the
-    // signed artifact, so the signature files must go or the JVM rejects it.
+    // Signed jars (e.g. Bouncy Castle) lose signature validity once merged; drop
+    // signature files so the JVM does not reject the merged jar.
     exclude("META-INF/*.SF", "META-INF/*.RSA", "META-INF/*.DSA")
 }
 

@@ -44,7 +44,7 @@ public final class AssetSearchTool implements Tool {
                         + " WHERE deleted_at IS NULL");
         java.util.List<Object> params = new java.util.ArrayList<>();
         if (args.has("q") && !args.get("q").getAsString().isBlank()) {
-            sql.append(" AND prompt LIKE ?");
+            sql.append(" AND LOWER(prompt) LIKE LOWER(?)");
             params.add("%" + args.get("q").getAsString() + "%");
         }
         if (args.has("kind") && !args.get("kind").getAsString().isBlank()) {

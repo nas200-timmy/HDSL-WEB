@@ -24,7 +24,7 @@ slf4j = "2.0.20"
 # Dual-licensed LGPL-2.1 / Apache-2.0; this build relies on the Apache-2.0 arm,
 # which is GPL-3.0 compatible.
 jna = "5.19.1"
-# 聊天模块（docs/chat.md）：纯 Java H2 是唯一的聊天数据库（v0.7.24 起弃用 SQLite）；PDFBox / POI 只做附件文本抽取。
+# 聊天模块（docs/chat.md）：纯 Java H2 是唯一的聊天数据库（v0.7.30 起弃用 SQLite）；PDFBox / POI 只做附件文本抽取。
 h2 = "2.3.232"
 pdfbox = "3.0.5"
 poi = "5.4.1"

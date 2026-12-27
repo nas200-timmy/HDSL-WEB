@@ -964,11 +964,11 @@ public final class ChatServlet extends HttpServlet {
         return o;
     }
 
-    /** 会话内按落库顺序（created_at, rowid）排列的消息 id。 */
+    /** 会话内按落库顺序（created_at, row_seq）排列的消息 id。 */
     private List<String> messageIds(String conversationId) throws SQLException {
         List<String> out = new ArrayList<>();
         try (PreparedStatement ps = db.conn().prepareStatement(
-                "SELECT id FROM message WHERE conversation_id = ? ORDER BY created_at, rowid")) {
+                "SELECT id FROM message WHERE conversation_id = ? ORDER BY created_at, row_seq")) {
             ps.setString(1, conversationId);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) out.add(rs.getString(1));
@@ -987,7 +987,7 @@ public final class ChatServlet extends HttpServlet {
         try (PreparedStatement ps = db.conn().prepareStatement("""
                 SELECT id, role, content, reasoning, tool_calls_json, attachments_json,
                        tool_history_json, created_at
-                FROM message WHERE conversation_id = ? ORDER BY created_at, rowid""")) {
+                FROM message WHERE conversation_id = ? ORDER BY created_at, row_seq""")) {
             ps.setString(1, conversationId);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
@@ -1005,7 +1005,7 @@ public final class ChatServlet extends HttpServlet {
         try (PreparedStatement ps = db.conn().prepareStatement("""
                 SELECT id, role, content, reasoning, tool_calls_json, created_at,
                        attachments_json
-                FROM message WHERE conversation_id = ? ORDER BY created_at, rowid""")) {
+                FROM message WHERE conversation_id = ? ORDER BY created_at, row_seq""")) {
             ps.setString(1, conversationId);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
@@ -1143,7 +1143,7 @@ public final class ChatServlet extends HttpServlet {
         try (PreparedStatement ps = db.conn().prepareStatement("""
                 SELECT id, kind, mime, width, height, prompt, created_at FROM asset
                 WHERE job_id = ? AND source != 'uploaded' AND deleted_at IS NULL
-                ORDER BY created_at, rowid""")) {
+                ORDER BY created_at, row_seq""")) {
             ps.setString(1, jobId);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
@@ -1151,8 +1151,8 @@ public final class ChatServlet extends HttpServlet {
                     o.addProperty("id", rs.getString(1));
                     o.addProperty("kind", rs.getString(2));
                     o.addProperty("mime", rs.getString(3));
-                    o.addProperty("width", (Integer) rs.getObject(4));
-                    o.addProperty("height", (Integer) rs.getObject(5));
+                    o.addProperty("width", rs.getObject(4) != null ? rs.getInt(4) : null);
+                    o.addProperty("height", rs.getObject(5) != null ? rs.getInt(5) : null);
                     o.addProperty("prompt", rs.getString(6));
                     o.addProperty("createdAt", rs.getLong(7));
                     out.add(o);
@@ -1274,7 +1274,7 @@ public final class ChatServlet extends HttpServlet {
         try (PreparedStatement ps = db.conn().prepareStatement(
                 "SELECT role, content, tool_calls_json, attachments_json, tool_history_json"
                         + " FROM message WHERE conversation_id = ?"
-                        + " AND role IN ('user','assistant') ORDER BY created_at DESC, rowid DESC LIMIT ?")) {
+                        + " AND role IN ('user','assistant') ORDER BY created_at DESC, row_seq DESC LIMIT ?")) {
             ps.setString(1, conversationId);
             ps.setInt(2, scanLimit);
             try (ResultSet rs = ps.executeQuery()) {

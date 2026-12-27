@@ -202,7 +202,7 @@ public final class AssetsServlet extends HttpServlet {
         }
         String q = req.getParameter("q");
         if (q != null && !q.isBlank()) {
-            sql.append(" AND (prompt LIKE ? OR tags_json LIKE ?)");
+            sql.append(" AND (LOWER(prompt) LIKE LOWER(?) OR LOWER(tags_json) LIKE LOWER(?))");
             args.add("%" + q + "%");
             args.add("%" + q + "%");
         }
@@ -259,7 +259,7 @@ public final class AssetsServlet extends HttpServlet {
             }
         }
         sql.append(byJob
-                ? " ORDER BY created_at ASC, rowid ASC LIMIT ? OFFSET ?"
+                ? " ORDER BY created_at ASC, row_seq ASC LIMIT ? OFFSET ?"
                 : " ORDER BY created_at DESC LIMIT ? OFFSET ?");
         args.add(Math.min(500, intParam(req, "limit", 200)));
         args.add(intParam(req, "offset", 0));
@@ -485,9 +485,9 @@ public final class AssetsServlet extends HttpServlet {
         o.addProperty("kind", rs.getString("kind"));
         o.addProperty("sha256", rs.getString("sha256"));
         o.addProperty("mime", rs.getString("mime"));
-        o.addProperty("width", (Integer) rs.getObject("width"));
-        o.addProperty("height", (Integer) rs.getObject("height"));
-        o.addProperty("durationMs", (Integer) rs.getObject("duration_ms"));
+        o.addProperty("width", rs.getObject("width") != null ? rs.getInt("width") : null);
+        o.addProperty("height", rs.getObject("height") != null ? rs.getInt("height") : null);
+        o.addProperty("durationMs", rs.getObject("duration_ms") != null ? rs.getInt("duration_ms") : null);
         o.addProperty("dominantColor", rs.getString("dominant_color"));
         o.addProperty("prompt", rs.getString("prompt"));
         o.addProperty("negativePrompt", rs.getString("negative_prompt"));

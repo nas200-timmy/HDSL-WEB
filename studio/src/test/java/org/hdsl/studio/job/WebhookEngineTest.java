@@ -42,7 +42,8 @@ class WebhookEngineTest {
         var params = new com.google.gson.JsonObject();
         params.addProperty("prompt", "x");
         params.addProperty("n", 1);
-        JobEngine.JobView job = engine.submit(null, "u1", "user", "T2I", "placeholder",
+        // 用 agent 待审批单避免后台 dispatch worker 在测试手写 external_id 后又回写真实句柄 ID 覆盖竞态
+        JobEngine.JobView job = engine.submit(null, "u1", "agent", "T2I", "placeholder",
                 "placeholder-1", params, List.of(), "wh-1");
         try (var ps = db.conn().prepareStatement(
                 "UPDATE job SET external_id = 'ext-1', state = 'RUNNING' WHERE id = ?")) {

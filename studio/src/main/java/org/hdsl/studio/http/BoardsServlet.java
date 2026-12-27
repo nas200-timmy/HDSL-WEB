@@ -159,10 +159,12 @@ public final class BoardsServlet extends HttpServlet {
                     }
                 } else {
                     try (PreparedStatement ps = db.conn().prepareStatement(
-                            "INSERT OR IGNORE INTO board_asset(board_id, asset_id) VALUES(?,?)")) {
+                            "INSERT INTO board_asset(board_id, asset_id) VALUES(?,?)")) {
                         ps.setString(1, boardId);
                         ps.setString(2, assetId);
                         ps.executeUpdate();
+                    } catch (java.sql.SQLIntegrityConstraintViolationException ignored) {
+                        // 已在画板中：忽略重复添加
                     }
                 }
             }

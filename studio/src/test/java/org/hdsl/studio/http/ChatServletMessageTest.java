@@ -821,7 +821,7 @@ class ChatServletMessageTest {
     private String toolHistoryOf(String conversationId) throws Exception {
         try (PreparedStatement ps = db.conn().prepareStatement(
                 "SELECT tool_history_json FROM message WHERE conversation_id=?"
-                        + " AND role='assistant' ORDER BY created_at, rowid LIMIT 1")) {
+                        + " AND role='assistant' ORDER BY created_at, row_seq LIMIT 1")) {
             ps.setString(1, conversationId);
             try (java.sql.ResultSet rs = ps.executeQuery()) {
                 assertTrue(rs.next());
@@ -858,7 +858,7 @@ class ChatServletMessageTest {
     private String lastAssistantContent(String conversationId) throws Exception {
         try (PreparedStatement ps = db.conn().prepareStatement(
                 "SELECT content FROM message WHERE conversation_id=? AND role='assistant'"
-                        + " ORDER BY created_at DESC, rowid DESC LIMIT 1")) {
+                        + " ORDER BY created_at DESC, row_seq DESC LIMIT 1")) {
             ps.setString(1, conversationId);
             try (java.sql.ResultSet rs = ps.executeQuery()) {
                 assertTrue(rs.next());

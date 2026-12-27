@@ -26,12 +26,22 @@ public final class SettingsStore {
 
     public void put(String key, String value) throws SQLException {
         db.writeLock().lock();
-        try (PreparedStatement ps = db.conn().prepareStatement(
-                "INSERT INTO setting(key, value) VALUES(?,?)"
-                        + " ON CONFLICT(key) DO UPDATE SET value=excluded.value")) {
-            ps.setString(1, key);
-            ps.setString(2, value);
-            ps.executeUpdate();
+        try {
+            int updated;
+            try (PreparedStatement ps = db.conn().prepareStatement(
+                    "UPDATE setting SET value = ? WHERE key = ?")) {
+                ps.setString(1, value);
+                ps.setString(2, key);
+                updated = ps.executeUpdate();
+            }
+            if (updated == 0) {
+                try (PreparedStatement ps = db.conn().prepareStatement(
+                        "INSERT INTO setting(key, value) VALUES(?,?)")) {
+                    ps.setString(1, key);
+                    ps.setString(2, value);
+                    ps.executeUpdate();
+                }
+            }
         } finally {
             db.writeLock().unlock();
         }

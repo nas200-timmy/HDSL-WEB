@@ -49,21 +49,37 @@ public final class ProviderKeys {
     public void add(String provider, String apiKey, @Nullable String baseUrl,
                     @Nullable String label) throws Exception {
         db.writeLock().lock();
-        try (PreparedStatement ps = db.conn().prepareStatement(
-                // 同一个 key 再保存一次不是错误：尾号做主键，按 id 覆盖。
-                "INSERT INTO provider_key(id, provider, label, key_enc, key_tail, base_url,"
-                        + " priority, status, created_at) VALUES(?,?,?,?,?,?,0,'ok',?)"
-                        + " ON CONFLICT(id) DO UPDATE SET key_enc=excluded.key_enc,"
-                        + " key_tail=excluded.key_tail, base_url=excluded.base_url,"
-                        + " label=excluded.label, status='ok'")) {
-            ps.setString(1, "media:" + provider + ":" + KeyVault.tail(apiKey));
-            ps.setString(2, provider);
-            ps.setString(3, label != null ? label : "");
-            ps.setString(4, vault.seal(apiKey));
-            ps.setString(5, KeyVault.tail(apiKey));
-            ps.setString(6, baseUrl);
-            ps.setLong(7, System.currentTimeMillis());
-            ps.executeUpdate();
+        String id = "media:" + provider + ":" + KeyVault.tail(apiKey);
+        String labelText = label != null ? label : "";
+        String keyEnc = vault.seal(apiKey);
+        String keyTail = KeyVault.tail(apiKey);
+        long now = System.currentTimeMillis();
+        try {
+            int updated;
+            try (PreparedStatement ps = db.conn().prepareStatement(
+                    "UPDATE provider_key SET key_enc=?, key_tail=?, base_url=?, label=?, status='ok'"
+                            + " WHERE id=?")) {
+                ps.setString(1, keyEnc);
+                ps.setString(2, keyTail);
+                ps.setString(3, baseUrl);
+                ps.setString(4, labelText);
+                ps.setString(5, id);
+                updated = ps.executeUpdate();
+            }
+            if (updated == 0) {
+                try (PreparedStatement ps = db.conn().prepareStatement(
+                        "INSERT INTO provider_key(id, provider, label, key_enc, key_tail, base_url,"
+                                + " priority, status, created_at) VALUES(?,?,?,?,?,?,0,'ok',?)")) {
+                    ps.setString(1, id);
+                    ps.setString(2, provider);
+                    ps.setString(3, labelText);
+                    ps.setString(4, keyEnc);
+                    ps.setString(5, keyTail);
+                    ps.setString(6, baseUrl);
+                    ps.setLong(7, now);
+                    ps.executeUpdate();
+                }
+            }
         } finally {
             db.writeLock().unlock();
         }
