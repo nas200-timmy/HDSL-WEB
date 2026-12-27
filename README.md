@@ -104,27 +104,24 @@ Grok Build
 
 ## 功能速览
 
-| 项目 | 说明 |
-|---|---|
-| 交付 | 一个可执行 fat jar（`java -jar hdsl-web.jar`）、一个 Debian 容器镜像，以及 Windows 绿色版（单个 exe，首次运行解压到旁边，之后直接启动；amd64 / arm64，由 CI 构建） |
-| 运行前提 | JDK 17+；Node 与 pnpm（dsh 由 pnpm 安装、由 node 运行）。Node 范围随 dsh 版本走：0.2.x 及更早是 `^22.19.0 || >=24.0.0`，0.3.0 起声明 `^24.22.3 || >=26.13.1`（Node 22 已不在声明内；实测仍能启动，面板按声明提示而不拦）。极简镜像里面板可自举：运行时闭包（libstdc++ / libgcc_s / libatomic / setpriv）、CA bundle、CPython、构建工具链（Linux 便携 Zig / Windows w64devkit）与 uv 都在「设置 → 运行环境」按需安装，缺什么、从哪来、落到哪都有记录。FreeBSD 用 `pkg install node npm` 的系统 Node（没有托管构建），交互式终端已支持，但 **dsh 实例不可用**（上游 native addon 与 flock 两层拒绝），系统指标页大部分为空；OpenBSD 同样只能用系统 Node 且 PTY 走 libc `openpty` 兜底，dsh/ZCode 等同样不可用；macOS / BSD 支持 `euid` 探测与属主交还，裸机非容器运行不降权到固定 uid。设置 → 通用 → 平台兼容性会列出当前平台的已知差异，见 [docs/deployment.md §12](docs/deployment.md) |
-| 手机 | 窄屏（≤760px）或矮屏（≤520px）自动切换移动版式：主导航收成抽屉、子侧栏变顶部标签条、启动面板变成贴底操作栏；可点区域 44px；支持「加到主屏幕」。见 [docs/ui-spec.md §14](docs/ui-spec.md) |
-| 账户 | 为供应商填一次 API Key；供应商与模型来自 [models.dev](https://models.dev)（200+ 家，选中即带出端点、协议与密钥变量），也可手输。阿里云百炼 / 千问与阿里云 Token Plan 是内置一等供应商：不依赖 models.dev 也带端点、协议和模型清单；其模型列表在账户页打开时补拉、并每 6 小时自动刷新。目录优先从 models.dev 的 GitHub 源码归档解析（比 api.json 快一个数量级），归档不可用再回源 api.json；都不可达时退回内置供应商与手输。见 [docs/ui-spec.md §4](docs/ui-spec.md) |
-| HTTPS / 证书管理 | 自签、上传 PEM / PKCS#12 / JKS / JCEKS、热重载；按主域名分组管理多张证书与 SNI；内置 ACME DNS-01 自动签发与续期（Cloudflare、阿里云、腾讯云 DNSPod API 3.0、GoDaddy、DigitalOcean、Vultr），支持 staging、通配符、旧配置迁移与独立 DNS 凭据；凭据对话框给出申请入口与最小权限，保存前可「测试凭证」。DNS/CA 凭据存 `auth/acme.json`（0600），证书注册表存 `certs/registry.json`（0600），都不进 `server.yaml`。见 [docs/deployment.md §2](docs/deployment.md) |
-| 聊天 | 面板内的多助手聊天页：流式输出、停止、两种重新生成、跨服务模型选择（资源管理器式的来源→品牌→模型树：阿里云百炼是盘符，Qwen / DeepSeek / Kimi / GLM / 混元 / 豆包 / MiMo / StepFun 等是文件夹；来源可折叠、可隐藏并记住状态）、按轮思考/搜索时间线（普通协议与流式也走）、右侧附件预览栏（图片/音视频/PDF 原生渲染，文本分页，CSV 表格）、图片/PDF/Office 附件与长文本转附件、按助手隔离系统提示词；会话存纯 Java H2（自 v0.7.30 起弃用 SQLite，旧 chat.db 自动迁移），可每日备份。可选联网搜索（博查 / DeepSeek / 智谱 / Tavily / Brave / Exa），输入区可按消息选搜索源，模型只会拿到只读的 `search_web` / `scrape_web`，不能触发面板操作。独立 `/chat/settings` 收成 5 组：个人资料 / 模型 / 联网搜索 / 数据与备份 / 安全与网络。内置可开关的「DeepSeek 官方」预设角色：固定 DeepSeek 官方协议，使用官方联网搜索、读链接、来源引用、按块思考/搜索时间线与自动标题，不读面板搜索 provider；默认助手兼容 DeepSeek 的 DSML 文本工具调用。支持会话分叉、单会话导出与 DeepSeek 导出包导入，Markdown 支持 KaTeX 公式。见 [docs/chat.md](docs/chat.md) |
-| 纯文本版 | 无 JavaScript 的 `/plain`：登录、会话列表、历史、发送、附件上传/下载、停止与重新生成、改标题/删会话、切模型与思考档位、提权；增强模式下会话与正文长轮询更新，Markdown 与公式由服务端渲染，发送后不用整页刷新。IE11 直接进这里（不再先落「浏览器太旧」提示页），w3m / lynx 保留纯表单路径，`/plain/old` 是确实跑不了时的说明页。会话页是头像列 + 气泡 + 卡片输入区，进入会话自动落底，向上翻阅时轮询不抢滚动。现代界面在入口检测 fetch / WebSocket / flex，缺任何一项就跳到提醒页，可一键进入纯文本版。见 [docs/plain-surface.md](docs/plain-surface.md) |
-| 创建实例 | 创建即安装；未安装的实例点「启动」会先装再启；进度与失败原因都在面板上。见 [docs/launcher-orchestration.md](docs/launcher-orchestration.md) |
-| 品牌实例 | 安装、版本共享与实验性边界见 [docs/brands.md](docs/brands.md)；已安装版本可在面板删除（使用中或 `current` 指向的版本受保护）；Pi 的原生界面（默认 agegr/pi-web 0.25.0 内核，可切手搓 RPC 经典版；不启动旧 pi-web 网关）见 [docs/pi-native.md](docs/pi-native.md)；图文实例 ComfyUI（源码构建、可选包裁剪到 ~3 GB）见 [docs/image-instance.md](docs/image-instance.md)；第一方 HDSL Studio（面板页 `/studio/<id>`、版本化安装/升级、默认单实例）见 [docs/studio.md](docs/studio.md)；Grok Build（TUI，`~/.grok/config.toml` 注入模型）见 [docs/brands.md](docs/brands.md)；Octop 见 [docs/octop.md](docs/octop.md)；ZCode 见 [docs/zcode-experimental.md](docs/zcode-experimental.md)（版本目录、按实例的最低版本/凭据格式闸门、3.18.x credential-secret 与密钥轮换）。Qwen / MiMo / MiniMax / Grok 是纯终端品牌（无网页进程、端口与 `/i/` 挂载） |
-| 界面插件 | 实例页的「插件」分**已安装 / 发现**两栏。已安装：**停用/启用**（只写 profile 的 `cordis.patch.yml`，文件不删，重启生效；没有加载行的插件开关置灰并写明原因）、**有新版**提示。发现：社区目录 1.5 万条，按下载量排序，分类与搜索，兼容性按实例的 dsh 版本判（目录里没有 `engines`，问的是 registry，只问当前页）；面板自带的第一方插件单独一行，离线可装。面板 jar 自带 `@hdsl/dsh-skin` 与 TUI 插件，皮肤跟随面板明暗模式、种子色与壁纸。见 [docs/plugin-management.md](docs/plugin-management.md) |
-| Minecraft | 默认关闭的第三方功能；开关在「设置 → 品牌实例」，需开发者密码并阅读 Mojang EULA 与服务条款。存档在 `/home/hdsl/mc`，容器部署必须挂出来。Java 运行时支持清华 TUNA / 华为云镜像下载，目录与 SHA-256 仍用官方值，下载前测速、校验不一致自动回官方。见 [docs/minecraft.md](docs/minecraft.md) |
-| 种子地图 | MC 实例页签或独立页面 `/mc/preview`：填版本 + 种子出群系/结构/史莱姆俯视图；Java 内核（cubiomes 移植，秒级大范围）与真服务端（逐格精确）两种引擎，1.12.2 到最新版；支持历史、缩放拖动、结构搜索/过滤/测距与 agent 文本报告。精度差异见 [docs/seedmap-deviations.md](docs/seedmap-deviations.md)。见 [docs/seed-preview.md](docs/seed-preview.md) / [docs/seedmap.md](docs/seedmap.md) |
-| 媒体与转码 | 默认关闭的功能；开关同样在「设置 → 品牌实例」，需开发者密码并阅读须知。媒体根同时是播放器的来源：视频支持直接播放、H.264 remux 与 HEVC/AC3 转码缓存，音乐按文件夹建队列并在主界面保留全局播放条；服务端队列批量编码，硬件失败按 QSV → VAAPI → CPU 每次降一档（或完全自动化），参数面板对齐 3FUI；准备文件是跨页工作区，工具改成批量工作台，队列带实时遥测与持续日志，每个作业记录实际启动的 ffmpeg。媒体根是 `/home/hdsl/video`。ffmpeg 走受控运行时：内置 7.1 / 8.1 目录与镜像、BtbN / gyan.dev / Jellyfin 二进制来源、系统 PATH 与 Linux 全编码源码构建，安装/切换/回滚/GC 都在「设置 → 转码」的账本表格里。见 [docs/transcode.md](docs/transcode.md) |
-| 下载源 | 设置页可选预设镜像（npmmirror / 中科大 / 腾讯云 / 华为云 / 官方）或手填 URL；保存即生效。见 [docs/deployment.md](docs/deployment.md) |
-| 应急 Agent | 面板内置的托底排障 Agent（`:rescue` 子项目打进 jar），默认关闭，需开发者提权开启并二次确认；自带文件/Bash/双后端 Git/统一纯 Java 归档与 root 修复、托管运行时和转码队列管理工具，以 agent uid 执行写与命令，容器缺 `setpriv` 时 fail-closed；工作台支持会话归档与右侧转码队列面板。另有原生 Pi 工作台 `/pi/<id>`。见 [docs/rescue.md](docs/rescue.md)、[docs/pi-native.md](docs/pi-native.md) |
-| 安全 | 威胁模型、误配自查与免责统一在 [docs/security.md](docs/security.md)；裸 HTTP 的密码/聊天信封只防被动嗅探，`/plain` + IE11 是已知明文洞（§6.1） |
-| 版本锁与迁移 | 实例可**锁定 dsh 版本**（锁定时安装接口拒绝换版本）；换版本前**预演**会失去哪些插件；换完把不兼容的插件**自动停用**并留一条待办（更新 / 保持停用 / 卸载），可整批回滚。见 [docs/plugin-management.md](docs/plugin-management.md) |
-| 从零重建 | [docs/build-from-scratch-prompt.md](docs/build-from-scratch-prompt.md) 是一份完整任务提示词，**只在新仓库用** |
-| 前端重建 | [docs/frontend-rebuild-prompt.md](docs/frontend-rebuild-prompt.md) 是另一份任务提示词，**只在"前端被故意删除"的能力测试里用**；仓库里有生产前端时它明确失效 |
+| 功能 | 一句话说明 | 详情 |
+|---|---|---|
+| 交付形态 | fat jar、Docker 镜像、Windows 绿色 exe（amd64 / arm64）任选 | [快速开始](#快速开始) |
+| 运行环境 | JDK 17+ 即可跑；Node / Python / 工具链可在面板一键自举 | [部署](docs/deployment.md) |
+| 多 Agent 品牌 | 十几种 Agent 与创作工具同面板管理，装一次多实例共用 | [品牌](docs/brands.md) |
+| 原地终端 | 网页与原生 TUI 共用同一份会话，刷新重连不丢进度 | [Web Shell](#实例终端web-shell) |
+| 账户与模型 | 填一次 Key 自动拉模型，一键注入到各个 Agent 实例 | [账户](docs/ui-spec.md) |
+| 手机适配 | 窄屏自动切移动版式，按钮放大、支持加到主屏幕 | [UI 规范](docs/ui-spec.md) |
+| 证书与 HTTPS | 自签 / 上传 / ACME 自动签发续期，多证书 SNI 与热重载 | [HTTPS](docs/deployment.md) |
+| 面板聊天 | 多助手流式对话、附件预览、联网搜索，纯 Java H2 存储 | [聊天](docs/chat.md) |
+| 纯文本版 | 无 JS 也能用（`/plain`），兼容 IE11 与 lynx / w3m | [纯文本版](docs/plain-surface.md) |
+| 实例与插件 | 创建即安装；1.5 万+ 社区插件市场、版本锁与一键回滚 | [插件](docs/plugin-management.md) |
+| 媒体与转码 | 视频在线看、音乐文件夹歌单全局播，GPU 加速批量转码 | [转码](docs/transcode.md) |
+| Minecraft | 一键开服（默认关），种子地图秒出群系与结构俯视图 | [MC](docs/minecraft.md) · [种子地图](docs/seedmap.md) |
+| 应急 Agent | 容器出问题时面板自带的排障 Agent（默认关） | [应急 Agent](docs/rescue.md) |
+| 安全与备份 | 双层密码 + 开发者第二因子；数据全在 `/data` 一个目录 | [安全](docs/security.md) |
+
+> 给模型测试用的施工提示词（与日常使用无关）：[从零重建](docs/build-from-scratch-prompt.md) · [前端重建](docs/frontend-rebuild-prompt.md)。
 
 ## 架构
 
