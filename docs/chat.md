@@ -333,8 +333,15 @@ chat_setting
   - `files/`：附件快照（复制或同盘硬链接）；
   - `manifest.json`：schema version、会话/消息/附件数量、校验和、创建时间。
 - 默认每天 03:17 跑一次，保留最近 7 份；可在设置里改时间/保留数/关闭。
-- 提供「立即备份」按钮和备份列表；恢复流程：停面板 → 用备份的 `chat.sql`/`files/` 恢复 `<data>/chat`（或放入旧 `chat.db` 让 v0.7.24+ 首次启动自动迁移）→ 启动。
+- 提供「立即备份」按钮和备份列表；恢复流程：停面板 → **先移走或备份现有 `chat.mv.db`**（否则存在 `chat.mv.db` 时不会走旧库迁移）→ 用同连接参数的新 H2 库执行 `RUNSCRIPT FROM '<备份目录>/chat.sql'` 生成 `chat.mv.db`，并将备份的 `files/` 覆盖回 `<data>/chat/files/` → 启动。
 - 备份目录权限 0700；备份包含聊天内容和附件，视同敏感数据。
+- **Agent 只读排查工具 `inspect_database`**（需会话持有开发者 scope 或浏览器面板处于开发者提权窗口）：
+  调用 `ChatStore.exportSqlSnapshot` 复用面板 `SCRIPT TO` 机制把一致快照导出到隔离目录
+  `<data>/rescue/db-inspection/snap-*`（**不写入 `/data/backup`、不占用正式备份保留配额**），
+  由面板进程导入独立副本 H2 库后提供 `schema` / `query`（强制只读连接 `ACCESS_MODE_DATA=r` +
+  单条 SELECT/WITH 白名单、禁多语句/文件函数/FOR UPDATE，15 秒超时、最多 200 行）。支持用
+  `snapshotId` 复用同一时间点副本多次查询（自动只保留最近 5 份临时快照），并在每次返回中附带
+  `sqlPath` 供模型用 Python 等自行分析。
 
 ## 7. Turn 状态机与重生成
 

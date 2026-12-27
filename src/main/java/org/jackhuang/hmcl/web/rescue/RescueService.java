@@ -163,6 +163,17 @@ public final class RescueService {
         return chatStore;
     }
 
+    /**
+     * 数据库只读检查工具的开发者授权判定：当前会话持有任一有效开发者 scope，
+     * 或浏览器面板当前处于开发者提权窗口内，即视为已获开发者授权。
+     */
+    boolean isDeveloperAuthorizedForDb(RescueSession session) {
+        if (session != null && !session.activeScopes().isEmpty()) {
+            return true;
+        }
+        return developerElevation != null && developerElevation.latestHumanExpiry() != null;
+    }
+
     /// The trusted workspace root for generic file/command tools.
     public Path workspace() {
         return workspace;
@@ -1514,6 +1525,8 @@ public final class RescueService {
             Path presentWs = session.workspace == null ? workspace : session.workspace;
             registry.register(RescueDeliverables.presentTool(session.id, presentWs, store,
                     ev -> broadcast(session, ev)));
+            registry.register(new InspectDatabaseTool(dataDir(), chatStore,
+                    () -> isDeveloperAuthorizedForDb(session)));
             registry = withAgentDrop(registry);
             // System prompt + tool declarations are part of every request; keep
             // their size for the context popup's break-down.

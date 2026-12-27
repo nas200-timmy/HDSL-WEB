@@ -218,6 +218,40 @@ public final class ChatStore implements AutoCloseable {
         return filesDir;
     }
 
+    /**
+     * 使用与正式备份相同的 H2 {@code SCRIPT TO} 一致快照机制，把当前聊天数据库导出到
+     * 调用方指定的隔离目录（生成 {@code chat.sql} 与 {@code manifest.json}）。
+     *
+     * <p>供只读数据库排查工具在副本上分析使用：不写入正式备份目录，不触发正式备份的
+     * 保留配额清理（prune），也不复制附件大文件。
+     *
+     * @param targetDir 目标隔离目录（调用方负责保证为专用临时目录）
+     * @return 包含 chat.sql 路径、大小与 sha256 的 manifest JSON
+     */
+    public JsonObject exportSqlSnapshot(Path targetDir) throws SQLException, IOException {
+        Files.createDirectories(targetDir);
+        chmodPrivate(targetDir);
+        Path database = targetDir.resolve("chat.sql");
+        synchronized (this) {
+            try (Statement statement = connection.createStatement()) {
+                statement.execute("SCRIPT TO '" + database.toString().replace("'", "''") + "'");
+            }
+            String checksum = sha256(database);
+            JsonObject manifest = new JsonObject();
+            manifest.addProperty("schemaVersion", 1);
+            manifest.addProperty("createdAt", java.time.Instant.now().toString());
+            manifest.addProperty("appVersion", org.jackhuang.hmcl.Metadata.VERSION);
+            manifest.addProperty("sessions", countSessions());
+            manifest.addProperty("messages", countMessages());
+            manifest.addProperty("attachments", countAttachments());
+            manifest.addProperty("dbSha256", checksum);
+            manifest.addProperty("complete", true);
+            Files.writeString(targetDir.resolve("manifest.json"), manifest.toString(),
+                    StandardCharsets.UTF_8);
+            return manifest;
+        }
+    }
+
     private static void chmodPrivate(Path path) {
         try {
             if (Files.getFileStore(path).supportsFileAttributeView("posix")) {
