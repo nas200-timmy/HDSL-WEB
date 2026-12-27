@@ -2,7 +2,7 @@
 
 - Project: `agegr/pi-web`
 - Upstream version: `0.25.0` (Pi SDK `1.11.0`, MIT License)
-- Source archive: `https://codeload.github.com/agegr/pi-web/tar.gz/refs/heads/main` (0.25.0 release line)
+- Source archive: `https://codeload.github.com/agegr/pi-web/tar.gz/refs/tags/v0.25.0` (pinned release tag `v0.25.0`)
 - License: MIT, Copyright (c) 2026 agegr — see `LICENSE.agegr` here and `web/src/pi/agegr/LICENSE`.
 - Parallel coexistence: The escape hatch is the hand-written classic Pi web page (`web/src/pi/legacy/` + `pi --mode rpc`) at `piFrontend = "legacy"`; `piFrontend` only accepts `"agegr"` or `"legacy"` (legacy `"desktop"` policy values heal to `"agegr"`). `agegr` is the default `piFrontend` value for new installations; existing users can switch at any time in **设置 → 品牌实例 → Pi 策略 → 聊天前端**.
 
@@ -21,7 +21,7 @@
 ## HDSL modifications
 
 1. **De-Next.js**: no Next.js server, no RSC, no `app/layout.tsx`, no `app/login`, no `proxy.ts`, no Service Worker registration (`PwaRegistration` is only in upstream `layout.tsx`, not mounted). Built with esbuild (host) and Vite (frontend).
-2. **Authentication / security**: `PI_WEB_PASSWORD` is never set and `web-auth` routes return 404; all browser requests go through `/api/pi-native/<id>/agegr/...` proxied by `PiNativeApiServlet` → `PiNativeManager.proxyAgegr` to the loopback Node child. Panel Cookie session auth, `AgentScopes` external-token ban, `DeveloperGuardFilter`, and E-Stop apply unchanged. Upstream `request-security` Host/Origin checks still run inside the Node child against `Host: 127.0.0.1:<port>`. Upstream CSP / X-Frame-Options / Set-Cookie headers are stripped in the proxy so the app runs inside the panel origin.
+2. **Authentication / security**: `PI_WEB_PASSWORD` is never set and `web-auth` routes return 404; all browser requests go through `/api/pi-native/<id>/agegr/...` proxied by `PiNativeApiServlet` → `PiNativeManager.proxyAgegr` to the loopback Node child. Panel Cookie session auth, `AgentScopes` external-token ban, `DeveloperGuardFilter`, and E-Stop apply unchanged. Upstream `request-security` Host/Origin checks still run inside the Node child against `Host: 127.0.0.1:<port>`. Upstream X-Frame-Options / Set-Cookie headers are stripped in the proxy, while upstream `Content-Security-Policy` is forwarded unchanged (HTML preview's `CSP: sandbox ...` keeps escaped popups in an opaque origin). The `mount.tsx` bridge prefixes `/api/` and `/pi-agegr/` URLs (via `fetch`/`EventSource`/`window.open`, `src`/`href` property setters and `setAttribute`/`setAttributeNS`) with the runtime base path so React 18 attribute assignment and `HDSL_BASE_PATH` mounts both work.
 3. **Terminal disabled**: `node-pty` is not installed at runtime (`esbuild external`, `@types` shim only) and `/api/terminal/*` routes are omitted. Users can use the panel's own terminal page for shell access.
 4. **Working directory and data**: `PI_CODING_AGENT_DIR` is `<instance home>/.pi/agent` and `HOME` is set to `<instance home>`, sharing sessions, `models.json`, `auth.json` and `settings.json` with the other Pi frontends. `allowFileRoot(home)` pre-authorizes reading files inside the instance home.
 5. **Web Push**: upstream VAPID web-push routes remain present in the host but push delivery to a service worker is inert because no service worker is registered on `/pi/<id>`.

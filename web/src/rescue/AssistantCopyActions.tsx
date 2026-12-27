@@ -143,7 +143,7 @@ export function FullAnswerCopyActions({
           aria-expanded={open}
           onClick={() => setOpen((v) => !v)}
         >
-          {busy ? "处理中…" : "▾"}
+          {busy ? "处理中…" : "更多 ▾"}
         </button>
       </div>
       <PopupMenu open={open} anchor={anchorRef.current} onClose={() => setOpen(false)}>

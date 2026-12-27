@@ -208,7 +208,9 @@ class PermissionGateTest {
         assertEquals(Decision.ASK, gate.decide(commandTool(), args("command", "rm -rf build")));
         assertEquals(Decision.ASK, gate.decide(commandTool(), args("command", "sudo rm -rf build")));
         assertEquals(Decision.ASK, gate.decide(commandTool(), args("command", "systemctl poweroff")));
-        assertEquals(Decision.ASK, gate.decide(commandTool(), args("command", "dd of=/dev/sda")));
+        assertEquals(Decision.ALLOW, gate.decide(commandTool(), args("command", "dd if=/dev/zero of=/tmp/disk.img")));
+        // Writing to a raw block device (dd of=/dev/sda) is a hard block in every mode now.
+        assertEquals(Decision.DENY, gate.decide(commandTool(), args("command", "dd of=/dev/sda")));
         // Our own life-line hard blocks still win over the guard (kimi code would ask).
         assertEquals(Decision.DENY, gate.decide(commandTool(), args("command", "shutdown -h now")));
         assertEquals(Decision.DENY, gate.decide(commandTool(), args("command", "rm -rf /data")));
@@ -743,5 +745,58 @@ class PermissionGateTest {
         assertNull(PermissionGate.secretMarker("docs/passwd"));
         assertNull(PermissionGate.secretMarker("src/main/java/example/passwd"));
         assertNotNull(PermissionGate.secretMarker("/x/.env.local"));
+    }
+
+    @Test
+    void commandSubstitutionsAndVariablesCannotHideSecretPaths() {
+        PermissionGate yolo = new PermissionGate(PermissionMode.YOLO, Set.of(), null, 7L, workspace, false);
+        assertTrue(yolo.isHardBlocked(commandTool(),
+                args("command", "cat $(echo /data/secret-store/.credentials.yaml)")));
+        assertTrue(yolo.isHardBlocked(commandTool(),
+                args("command", "f=/data/secret-store/.credentials.yaml; cat \"$f\"")));
+        assertTrue(yolo.isHardBlocked(commandTool(),
+                args("command", "f=/data/secret-store/.credentials.yaml; cat $f")));
+        assertFalse(yolo.isHardBlocked(commandTool(), args("command", "ls $HOME")));
+        assertFalse(yolo.isHardBlocked(commandTool(),
+                args("command", "f=/tmp/rescue-notes.txt; cat \"$f\"")));
+        assertFalse(yolo.isHardBlocked(commandTool(), args("command", "grep auth src/main/")));
+    }
+
+    @Test
+    void gitShowRefRevPathIsHardBlockedInEveryMode() {
+        Tool git = stub("Git", false);
+        JsonObject revSecret = args("action", "show", "ref", "HEAD:auth/users.json");
+        JsonObject revOk = args("action", "show", "ref", "HEAD:README.md");
+        for (PermissionMode mode : PermissionMode.values()) {
+            PermissionGate gate = new PermissionGate(mode, Set.of(), null, 7L, workspace, false);
+            assertTrue(gate.isHardBlocked(git, revSecret), mode + " must hard-block REV:secret path");
+            assertEquals(Decision.DENY, gate.decide(git, revSecret));
+            assertTrue(gate.preview(git, revSecret).startsWith("blocked:"));
+            assertFalse(gate.isHardBlocked(git, revOk));
+        }
+    }
+
+    @Test
+    void ddOutputDeviceAndDollarPpidAreHardBlocked() {
+        PermissionGate yolo = new PermissionGate(PermissionMode.YOLO, Set.of(), null, 7L, workspace, false);
+        assertTrue(yolo.isHardBlocked(commandTool(), args("command", "dd if=/dev/zero of=/dev/sda")));
+        assertTrue(yolo.isHardBlocked(commandTool(), args("command", "dd of=/dev/nvme0n1p1")));
+        assertTrue(yolo.isHardBlocked(commandTool(), args("command", "dd if=/dev/zero of=/dev/vda")));
+        assertFalse(yolo.isHardBlocked(commandTool(),
+                args("command", "dd if=/dev/zero of=/dev/null bs=1M count=1")));
+        assertTrue(yolo.isHardBlocked(commandTool(), args("command", "kill -9 $PPID")));
+        assertTrue(yolo.isHardBlocked(commandTool(), args("command", "kill -9 ${PPID}")));
+        assertFalse(yolo.isHardBlocked(commandTool(), args("command", "kill -9 99999")));
+    }
+
+    @Test
+    void secretBackupsAreBlockedLikeTheOriginalFile() {
+        assertNotNull(PermissionGate.secretMarker("/tmp/key.pem.bak"));
+        assertNotNull(PermissionGate.secretMarker("/tmp/server.yaml.old"));
+        assertNotNull(PermissionGate.secretMarker("/tmp/.env.bak"));
+        assertNull(PermissionGate.secretMarker("/tmp/Foo.java.bak"));
+        PermissionGate yolo = new PermissionGate(PermissionMode.YOLO, Set.of(), null, 7L, workspace, false);
+        assertTrue(yolo.isHardBlocked(commandTool(), args("command", "cat /tmp/key.pem.bak")));
+        assertTrue(yolo.isHardBlocked(commandTool(), args("command", "cat /tmp/server.yaml.old")));
     }
 }

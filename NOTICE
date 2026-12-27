@@ -325,6 +325,19 @@ it backs the PTY glue of the web terminal, and nothing else.
 
 --------------------------------------------------------------------------------
 
+PI AGEGR FRONTEND AND AGENT HOST
+
+  The optional Pi agegr chat frontend (`web/src/pi/agegr/`) and its bundled Node
+  Agent Host (`brands/pi-agegr/`, unpacked from `/pi-web/agegr-host/` inside the
+  jar) are derived from `agegr/pi-web` version 0.25.0
+  (https://github.com/agegr/pi-web/tree/v0.25.0), distributed under the MIT
+  License, Copyright (c) 2026 agegr.  The MIT licence text ships alongside the
+  host payload as `LICENSE.agegr` (`web/src/pi/agegr/LICENSE` and
+  `brands/pi-agegr/LICENSE.agegr` in this repository), and third-party license
+  comments in the bundled host bundle are preserved at the end of the file.
+
+--------------------------------------------------------------------------------
+
 CONTAINER IMAGE
 
 The published container image is a Debian GNU/Linux system carrying the jar

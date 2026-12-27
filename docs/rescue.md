@@ -262,7 +262,7 @@ Node/Python/git、网络受限到连不上外网时，只要面板 JVM 还活着
   Shell 命令自动放行；工作区是 git 工作树时，工作区内的 `Write`/`Edit` 也自动放行——kimi 的
   `git-cwd-write-approve`，git 能回退；其余写/执行逐个审批）/ `auto_edit`（必要时询问，对应 kimi 的 Ask When
   Needed：普通工具调用与常规命令直接执行，只有内置护栏仍会询问——`shutdown`/`reboot`/`mkfs`/`wipefs`/
-  `dd of=/dev/…`（安全设备除外）/`systemctl poweroff|reboot|halt|kexec`/`init 0|6`，以及 `rm -rf` 运算符不全在
+  `systemctl poweroff|reboot|halt|kexec`/`init 0|6`，以及 `rm -rf` 运算符不全在
   `/tmp`、`/temp` 下时，经 `sudo`/`doas`/`env`/`command`/`exec`/`nohup`/`builtin`/`nice`/嵌套 shell `-c`/`eval`/
   `busybox`/`$(…)`/反引号解包后仍会被识别；分析不了的命令（`$CMD`、未闭合引号）在本模式放行；任何文件工具访问
   `.git` 控制路径仍会询问）/ `yolo`（完全自动，对应 kimi 的 Never Ask：所有工具审批自动处理且不再向 `AskUserQuestion`
@@ -279,23 +279,28 @@ Node/Python/git、网络受限到连不上外网时，只要面板 JVM 还活着
   scope**（不是回合开始时的快照）：撤销授权或 30 分钟到期后，正在跑的回合下一步调用就会被拒绝；
   `撤销本会话全部授权` 还会同时取消运行中的回合与待审批请求。
 - **生命线铁律（任何模式/授权不可绕过）**：
-  - 面板自身进程不可杀（PID / `pkill java` / `hdsl-web.jar` 硬阻断）；
+  - 面板自身进程不可杀（PID / `$PPID` 父进程 / `pkill java` / `hdsl-web.jar` 硬阻断）；
   - 正在运行的面板 jar 不可删除/覆盖（文件工具与 shell 写操作都拦截）；**读它**（`stat`、
     `unzip -l/-t/-v/-p`、`sha256sum` 等只读检查，即便带 `2>&1` / `2>/dev/null`）是允许的诊断；
   - `auth/`、`certs/`、`server.yaml`、`.env`（`.env.example`/`.env.sample`/`.env.template` 豁免）、
-    SSH 私钥、`.pem` 非公钥文件、`launcher-settings*.json`、**实例凭据**（`.credentials`、
+    SSH 私钥、`.pem` 非公钥文件（含 `.pem.bak` 等备份后缀）、`server.yaml` 等保护文件名的 `.bak`/`.old`/`.orig`/`~` 备份后缀、`launcher-settings*.json`、**实例凭据**（`.credentials`、
     `credentials*.yaml/yml`）、`users.json`/`developer.json`/`agent.json`、`/etc` 下的
     `shadow`/`gshadow`/`passwd`/`sudoers`/`opasswd` 等敏感文件硬阻断；顶层或含凭据标记文件
     （`users.json`/`developer.json`/`agent.json`/`.env`）的真实 `auth`/`certs`/`.ssh` 凭据目录内，
     **读与写**都拒绝（普通源码包里恰好叫 `auth` 且无凭据标记的目录不因此误伤）。文件工具检查
-    `path`（含 `Patch`/`JsonEdit`），`Archive`/`CopyDir` 检查 `path`/`archive`/`dest`/`source`/`sources`；
-    shell 侧同时核对重定向目标与真实文件操作数、并按 `toRealPath` 拦截指向凭据目录或敏感文件的软链接
+    `path`（含 `Patch`/`JsonEdit`），`Archive`/`CopyDir` 先查 `path`/`archive`/`dest`/`source`/`sources`，
+    再对源树做**写输出前的逐文件预检**（任一子文件命中 `secretMarker` 或 `AgentAccess.canRead` 不可读即整体拒绝，
+    不留半包/半目录）；`Git` 额外检查 `ref` 中 `REV:path` 冒号后的仓库路径（`git show ref=HEAD:auth/users.json` 同样硬阻断）；
+    shell 侧核对重定向目标、真实文件操作数，并展开字面值变量赋值与 `$PPID`、对含未加引号 `$`/反引号展开片段中的
+    路径 token 做兜底扫描（拦 `cat $(echo …/.credentials.yaml)` 与 `f=…; cat "$f"`，不误伤 `grep 'auth/' src/`），
+    同时按 `toRealPath` 拦截指向凭据目录或敏感文件的软链接
     （`read_logs` / `search` / `git diff` 旁路同样受各自硬阻断保护）；
   - 递归 `rm` 只在整个树级目标上硬阻断（`/`、`/*`、`~`、`/data`、`/data/*`、`/app` 等顶层目录）；
     `/data/kimi-code` 这类子目录按普通修改走审批；
   - 破坏性程序按**解析后的实际主程序**判定而非文本子串：`mkfs`/`mkfs.*`、`shutdown`/`poweroff`/
-    `reboot`/`halt`、fork 炸弹字面量、`dd` 读写原始块设备（硬阻断 `if=/dev/sd`/`if=/dev/nvme`；`of=/dev/sda`
-    等写设备在 `ShellDanger` 中按危险命令处理，`auto_edit` 弹审批）、`usermod`/`useradd`/`userdel`/
+    `reboot`/`halt`、fork 炸弹字面量、`dd` 原始块设备读写（硬阻断 `if=/dev/sd*`/`if=/dev/nvme*`/`if=/dev/vd*` 等读设备，
+    以及所有非无害字符设备的 `of=/dev/...` 写设备（`/dev/null`/`/dev/zero`/伪终端等豁免）与带未解析展开参数的 `dd`）、
+    `usermod`/`useradd`/`userdel`/
     `groupadd`/`groupdel`/`chpasswd`/`passwd` 仅在真正作为被调用程序（含 `sudo`/`env`/`command`/`nohup`/
     `busybox` 包装、`sh -c`/`bash -c`/`eval`/`$()` 子命令解包）时硬阻断——`grep shutdown f`、
     `grep mkfs README.md`、搜索 `passwd` 字样都不再误伤；`grep` 族解析会排除搜索词（兼容 `-e`/

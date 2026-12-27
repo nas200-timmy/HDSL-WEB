@@ -1800,7 +1800,7 @@ public final class RescueService {
     private static String permissionModeText(PermissionMode mode) {
         return switch (mode) {
             case ASK -> "始终询问（只读工具与只读命令自动放行；工作区是 git 工作树时工作区内的 Write/Edit 也自动放行；其余写入/执行/面板修改会弹审批卡）";
-            case AUTO_EDIT -> "必要时询问（常规文件修改和普通命令自动执行；只有危险命令（shutdown/reboot/mkfs/wipefs/dd 写设备/systemctl poweroff|reboot|halt|kexec/init 0|6，以及 rm -rf 目标不全在 /tmp、/temp 下，含 sudo/env/bash -c/eval/busybox 包装）与文件工具访问 .git 控制路径仍会弹审批卡）";
+            case AUTO_EDIT -> "必要时询问（常规文件修改和普通命令自动执行；只有危险命令（shutdown/reboot/mkfs/wipefs/systemctl poweroff|reboot|halt|kexec/init 0|6，以及 rm -rf 目标不全在 /tmp、/temp 下，含 sudo/env/bash -c/eval/busybox 包装）与文件工具访问 .git 控制路径仍会弹审批卡；写块设备 dd of=/dev/... 与凭据文件访问属于硬阻断）";
             case YOLO -> "完全自动（用户可能不在场；常规操作直接执行，硬阻断仍不可绕过；不要调用 AskUserQuestion，需要取舍时自行决定并在最终答复说明假设）";
         };
     }

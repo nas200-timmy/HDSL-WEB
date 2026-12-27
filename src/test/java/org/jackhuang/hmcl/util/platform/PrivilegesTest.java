@@ -244,6 +244,22 @@ class PrivilegesTest {
         assertEquals(gid, ((Number) Files.getAttribute(file, "unix:gid")).intValue());
     }
 
+    @Test
+    void handToRefusesSymlinkWithoutTouchingTargetMode(@TempDir Path dir) throws Exception {
+        Path target = dir.resolve("target.txt");
+        Files.writeString(target, "secret");
+        Files.setPosixFilePermissions(target, java.nio.file.attribute.PosixFilePermissions.fromString("rw-r--r--"));
+        Path link = dir.resolve("link");
+        Files.createSymbolicLink(link, target);
+
+        int uid = Privileges.euid();
+        int gid = ((Number) Files.getAttribute(target, "unix:gid")).intValue();
+        assertFalse(Privileges.handTo(link, java.nio.file.attribute.PosixFilePermissions.fromString("rw-------"), uid, gid));
+        assertTrue(Files.isSymbolicLink(link));
+        assertEquals(java.nio.file.attribute.PosixFilePermissions.fromString("rw-r--r--"),
+                Files.getPosixFilePermissions(target));
+    }
+
     /// The group id of this process, for the test above.
     ///
     /// @return the gid, or `-1` where the platform has no such notion

@@ -33,18 +33,6 @@ import java.util.Set;
 @NotNullByDefault
 public final class PermissionGate {
 
-    /// Paths that must never be read or written by the generic file tools.
-    private static final List<String> SECRET_PATH_MARKERS = List.of(
-            "/.env", "/id_rsa", "/id_ed25519", "/id_dsa", "/id_ecdsa",
-            ".pem", "server.yaml", "developer.json", "agent.json", "users.json",
-            "auth/", "certs/", ".ssh/", "launcher-settings",
-            // Per-instance provider credentials kept by dsh/brands (`home/.credentials.yaml`,
-            // `*.credentials`): owned by the agent uid with 0600, so the kernel grants the
-            // agent access — only this hard block keeps them out of the model's context.
-            ".credentials", "credentials.yaml", "credentials.yml",
-            "/auth", "/certs", "/etc/shadow", "/etc/passwd", "/etc/sudoers",
-            "/etc/gshadow", "/etc/security/opasswd", "chpasswd");
-
     /// Programs that alter system accounts or passwords. Matched ONLY as the
     /// resolved program of a command invocation (after sudo/env/busybox/bash -c
     /// unwrapping), never against raw command text.
@@ -134,33 +122,34 @@ public final class PermissionGate {
             if (!seg.isEmpty()) segs.add(seg.toLowerCase(Locale.ROOT));
         }
         for (String seg : segs) {
-            if ("id_rsa".equals(seg) || "id_ed25519".equals(seg) || "id_dsa".equals(seg)
-                    || "id_ecdsa".equals(seg) || "chpasswd".equals(seg)) {
+            String fileSeg = stripBackupSuffix(seg);
+            if ("id_rsa".equals(fileSeg) || "id_ed25519".equals(fileSeg) || "id_dsa".equals(fileSeg)
+                    || "id_ecdsa".equals(fileSeg) || "chpasswd".equals(fileSeg)) {
                 return seg;
             }
-            if (seg.equals(".env") || seg.startsWith(".env.")) {
-                if (!isEnvExemption(seg)) return seg;
+            if (seg.equals(".env") || seg.startsWith(".env.") || fileSeg.equals(".env")) {
+                if (!isEnvExemption(seg) && !isEnvExemption(fileSeg)) return seg;
                 continue;
             }
-            if (PROTECTED_FILE_NAMES.contains(seg)) {
+            if (PROTECTED_FILE_NAMES.contains(fileSeg)) {
                 // shadow/passwd/sudoers only outside ordinary source/docs contexts when
                 // unambiguously a system or credential file (path segment check keeps
                 // `docs/shadow` and `src/.../passwd` prose/tests readable, while /etc/passwd,
                 // auth/passwd or bare passwd are still blocked).
-                boolean systemName = seg.equals("shadow") || seg.equals("gshadow")
-                        || seg.equals("sudoers") || seg.equals("opasswd") || seg.equals("passwd");
+                boolean systemName = fileSeg.equals("shadow") || fileSeg.equals("gshadow")
+                        || fileSeg.equals("sudoers") || fileSeg.equals("opasswd") || fileSeg.equals("passwd");
                 if (!systemName || normalized.contains("/etc/") || segs.contains("auth")
                         || normalized.startsWith("etc/") || segs.size() == 1) {
                     return seg;
                 }
             }
-            if (seg.endsWith(".pem") && !seg.endsWith(".pub.pem")) {
+            if (fileSeg.endsWith(".pem") && !fileSeg.endsWith(".pub.pem")) {
                 return seg;
             }
             if (seg.contains(".credentials")) {
                 return seg;
             }
-            if (seg.contains("launcher-settings") && seg.endsWith(".json")) {
+            if (fileSeg.contains("launcher-settings") && fileSeg.endsWith(".json")) {
                 return seg;
             }
         }
@@ -550,6 +539,15 @@ public final class PermissionGate {
                 out.add(value);
             }
         }
+        // `Git show ref=REV:path`（以及其它接受 REV:path 的动作）会从 blob 直接读
+        // 仓库里的文件内容，必须把冒号后的仓库路径也纳入凭据路径检查。
+        String ref = stringArg(args, "ref");
+        if (ref != null && !ref.isBlank()) {
+            int colon = ref.indexOf(':');
+            if (colon >= 0 && colon + 1 < ref.length()) {
+                out.add(ref.substring(colon + 1));
+            }
+        }
         if (args != null && args.has("paths") && args.get("paths").isJsonArray()) {
             for (com.google.gson.JsonElement el : args.getAsJsonArray("paths")) {
                 if (el.isJsonPrimitive()) {
@@ -635,6 +633,21 @@ public final class PermissionGate {
         if (command == null || command.isBlank()) {
             return null;
         }
+        String expanded = expandShellWords(command);
+        String hit = commandBlockParsed(command, command);
+        if (hit != null) return hit;
+        if (!expanded.equals(command)) {
+            hit = commandBlockParsed(expanded, expanded);
+            if (hit != null) return hit;
+        }
+        // `$(...)`、变量间接引用等展开词会被词法解析略去，再扫一遍命令文本里带 `/` 的
+        // 路径 token（含引号/赋值/子命令括号内的片段），补齐硬阻断兜底的 fail-closed。
+        hit = rawSecretPathTokenBlock(command);
+        if (hit != null) return hit;
+        return expanded.equals(command) ? null : rawSecretPathTokenBlock(expanded);
+    }
+
+    private @Nullable String commandBlockParsed(String command, String originalForRm) {
         List<ShellDanger.ShellCommand> invocations = ShellDanger.extractCommands(command);
 
         // 1. Fork bomb literal (`:(){ :|:&`) and raw disk-device writes that only
@@ -653,10 +666,19 @@ public final class PermissionGate {
             if (SHUTDOWN_PROGRAMS.contains(program)) {
                 return "command is blocked as self-destructive: " + program;
             }
-            // `dd` writing a real block device (`dd if=/dev/sda` or `dd of=/dev/sda`).
+            // `dd` 裸块设备读写：既查输入设备（if=/dev/sd* 等），也查输出目标（of=/dev/...），
+            // 但放行写往 /dev/null、/dev/zero、伪终端等无害字符设备。
             if ("dd".equals(program)) {
+                if (cmd.hasUnresolved()) {
+                    return "command is blocked as self-destructive: dd with unresolved operands";
+                }
                 for (String a : cmd.args()) {
-                    if (a.startsWith("if=/dev/sd") || a.startsWith("if=/dev/nvme")) {
+                    if (a.startsWith("if=/dev/sd") || a.startsWith("if=/dev/nvme")
+                            || a.startsWith("if=/dev/vd") || a.startsWith("if=/dev/xvd")
+                            || a.startsWith("if=/dev/mmcblk") || a.startsWith("if=/dev/dm-")) {
+                        return "command is blocked as self-destructive: raw device dd (" + a + ")";
+                    }
+                    if (a.startsWith("of=/dev/") && !isHarmlessCharacterDevice(a.substring(3))) {
                         return "command is blocked as self-destructive: raw device dd (" + a + ")";
                     }
                 }
@@ -700,17 +722,104 @@ public final class PermissionGate {
         }
 
         // Recursive rm of a whole tree keeps its dedicated token-level check.
-        String rmTarget = destructiveRmTarget(command);
+        String rmTarget = destructiveRmTarget(originalForRm);
         if (rmTarget != null) {
             return "command is blocked as self-destructive: removing " + rmTarget;
         }
         return null;
     }
 
+    private static boolean isHarmlessCharacterDevice(String path) {
+        return path.equals("/dev/null") || path.equals("/dev/zero") || path.equals("/dev/full")
+                || path.equals("/dev/random") || path.equals("/dev/urandom") || path.equals("/dev/tty")
+                || path.startsWith("/dev/pts/") || path.startsWith("/dev/fd/");
+    }
+
+    /// 轻量展开 shell 里的字面值变量赋值（`f=/x; cat "$f"`）和 `$PPID`（panel 子 shell 的父进程），
+    /// 让后续的凭据/自杀进程判定看到字面路径，而不是被略去的 `unresolved` 词。
+    private String expandShellWords(String command) {
+        String s = panelPid > 0 ? command.replaceAll("\\$\\{PPID\\}|\\$PPID(?![A-Za-z0-9_])",
+                java.util.regex.Matcher.quoteReplacement(String.valueOf(panelPid))) : command;
+        java.util.Map<String, String> vars = new java.util.HashMap<>();
+        java.util.regex.Pattern assign = java.util.regex.Pattern.compile(
+                "(?:^|[\\s;])(?:export\\s+)?([A-Za-z_][A-Za-z0-9_]*)=(?:'([^'\\n]*)'|\"([^\"$`\\n]*)\"|([^\\s;|&$`\\\\]+))");
+        java.util.regex.Matcher m = assign.matcher(s);
+        int count = 0;
+        while (m.find() && count++ < 32) {
+            String value = m.group(2) != null ? m.group(2) : (m.group(3) != null ? m.group(3) : m.group(4));
+            if (value != null && value.indexOf('$') < 0 && value.indexOf('`') < 0) {
+                vars.put(m.group(1), value);
+            }
+        }
+        for (int round = 0; round < 4 && !vars.isEmpty(); round++) {
+            String next = s;
+            for (java.util.Map.Entry<String, String> e : vars.entrySet()) {
+                next = next.replaceAll("\\$\\{" + e.getKey() + "\\}|\\$" + e.getKey()
+                        + "(?![A-Za-z0-9_])", java.util.regex.Matcher.quoteReplacement(e.getValue()));
+            }
+            if (next.equals(s) || next.length() > Math.max(8192, command.length() * 8 + 1024)) return s;
+            s = next;
+        }
+        return s;
+    }
+
+    /// 扫描含未加引号 shell 展开（`$` / 反引号）片段里的路径形 token（带 `/`），兜住
+    /// `cat $(echo /path/secret)` 这类词法器拿不到字面参数的形态。纯字面参数已由
+    /// `ShellDanger` 区分文件操作数与搜索模式精确处理，不在这里重复扫，避免误伤
+    /// `grep 'auth/' src/` 之类的搜索词或 echo 文本。
+    private @Nullable String rawSecretPathTokenBlock(String text) {
+        for (String segment : text.split("[\\n;|&]+")) {
+            String unquoted = segment.replaceAll("'[^']*'", " ");
+            if (!unquoted.contains("$") && !unquoted.contains("`")) continue;
+            String trimmed = unquoted.trim();
+            if (trimmed.startsWith("echo ") || trimmed.startsWith("printf ")) continue;
+            String[] tokens = segment.split("[\\s\"'`<>|;&(){}=]+");
+            for (String rawToken : tokens) {
+                if (rawToken.isEmpty()) continue;
+                String cleaned = stripOptionEquals(rawToken).trim();
+                if (cleaned.startsWith("file://")) cleaned = cleaned.substring(7);
+                if (cleaned.startsWith("http://") || cleaned.startsWith("https://")
+                        || cleaned.startsWith("ssh://") || cleaned.startsWith("ftp://")) continue;
+                int colon = cleaned.indexOf(':');
+                if (colon >= 2 && !cleaned.startsWith("/") && !cleaned.contains("://")) {
+                    cleaned = cleaned.substring(colon + 1);
+                }
+                cleaned = cleaned.replaceAll("[,;:]+$", "");
+                if (!cleaned.contains("/")) continue;
+                String hit = protectedFileBlock(cleaned, false);
+                if (hit != null) return hit;
+            }
+        }
+        return null;
+    }
+
+    private static String stripBackupSuffix(String name) {
+        String s = name;
+        if (s.endsWith("~") && s.length() > 1) s = s.substring(0, s.length() - 1);
+        String[] suffixes = {".bak", ".old", ".orig", ".backup", ".save", ".swp", ".swo"};
+        boolean changed = true;
+        int rounds = 0;
+        while (changed && rounds++ < 3) {
+            changed = false;
+            String lower = s.toLowerCase(Locale.ROOT);
+            for (String suf : suffixes) {
+                if (lower.length() > suf.length() + 1 && lower.endsWith(suf)) {
+                    s = s.substring(0, s.length() - suf.length());
+                    changed = true;
+                    lower = s.toLowerCase(Locale.ROOT);
+                }
+            }
+        }
+        return s;
+    }
+
     private boolean targetsPanelProcess(ShellDanger.ShellCommand cmd) {
         List<String> args = cmd.args();
         String joined = String.join(" ", args).toLowerCase(Locale.ROOT);
         if (panelPid > 0 && args.contains(String.valueOf(panelPid))) {
+            return true;
+        }
+        if (args.stream().anyMatch(a -> a.equals("$PPID") || a.equals("${PPID}"))) {
             return true;
         }
         if (joined.contains("java") || joined.contains("hdsl-web")) {
@@ -780,21 +889,22 @@ public final class PermissionGate {
         }
 
         String fn = norm.getFileName() == null ? "" : norm.getFileName().toString().toLowerCase(Locale.ROOT);
-        if (PROTECTED_FILE_NAMES.contains(fn)
-                || fn.startsWith(".env.")
-                || (fn.contains("launcher-settings") && fn.endsWith(".json"))
+        String baseFn = stripBackupSuffix(fn);
+        if (PROTECTED_FILE_NAMES.contains(baseFn)
+                || baseFn.startsWith(".env.")
+                || (baseFn.contains("launcher-settings") && baseFn.endsWith(".json"))
                 || fn.contains(".credentials")
-                || fn.endsWith(".credentials.yaml") || fn.endsWith(".credentials.yml")) {
-            boolean envExample = fn.startsWith(".env.") && isEnvExemption(fn);
-            boolean systemOnly = fn.equals("shadow") || fn.equals("gshadow") || fn.equals("passwd")
-                    || fn.equals("sudoers") || fn.equals("opasswd");
+                || baseFn.endsWith(".credentials.yaml") || baseFn.endsWith(".credentials.yml")) {
+            boolean envExample = baseFn.startsWith(".env.") && isEnvExemption(baseFn);
+            boolean systemOnly = baseFn.equals("shadow") || baseFn.equals("gshadow") || baseFn.equals("passwd")
+                    || baseFn.equals("sudoers") || baseFn.equals("opasswd");
             Path parent = norm.getParent();
             String par = parent == null ? "" : parent.toString();
             if (!envExample && (!systemOnly || par.equals("/etc") || par.endsWith("/etc"))) {
                 return "command is blocked: it accesses protected file (" + cleaned + ")";
             }
         }
-        if (fn.endsWith(".pem") && !fn.endsWith(".pub.pem")) {
+        if (baseFn.endsWith(".pem") && !baseFn.endsWith(".pub.pem")) {
             return "command is blocked: it accesses a PEM key/certificate file (" + cleaned + ")";
         }
         // Symlink resolution + panel jar write check for real filesystem targets.
@@ -813,7 +923,7 @@ public final class PermissionGate {
                 }
                 if (!isSourceFileInsideWorkspace(real)) {
                     String realName = real.getFileName() == null ? "" : real.getFileName().toString().toLowerCase(Locale.ROOT);
-                    if (PROTECTED_FILE_NAMES.contains(realName) || realName.contains(".credentials")) {
+                    if (PROTECTED_FILE_NAMES.contains(stripBackupSuffix(realName)) || realName.contains(".credentials")) {
                         return "command is blocked: symlink points to a protected file (" + cleaned + ")";
                     }
                 }

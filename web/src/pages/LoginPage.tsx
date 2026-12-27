@@ -5,13 +5,15 @@ import { AuthScaffold } from "../components/AuthScaffold";
 import { login, toast, useAppState } from "../store";
 import { errMsg } from "../utils";
 import { ErrorIcon } from "../components/icons";
+import { loginRedirectTarget } from "./loginRedirect";
 
 /** 登录页：壁纸 + 居中 HMCL 对话框式登录卡（样式见 ui-spec.md §13）。 */
 export function LoginPage() {
   const { username, setupRequired } = useAppState();
   const loc = useLocation();
   const from = (loc.state as { from?: string } | null)?.from;
-  const [target, setTarget] = useState<string>(from ?? "/");
+  const [target, setTarget] = useState<string>(() =>
+    loginRedirectTarget(window.location.search, from));
   const [name, setName] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -30,7 +32,7 @@ export function LoginPage() {
     setBusy(true);
     setError(null);
     try {
-      setTarget((loc.state as { from?: string } | null)?.from ?? "/");
+      setTarget(loginRedirectTarget(window.location.search, (loc.state as { from?: string } | null)?.from));
       await login(name.trim(), password);
     } catch (err) {
       if (err instanceof ApiError && err.status === 429) {

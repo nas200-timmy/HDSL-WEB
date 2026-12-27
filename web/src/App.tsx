@@ -75,7 +75,7 @@ function RequireAuth() {
       <Navigate
         to={s.setupRequired ? "/setup" : "/login"}
         replace
-        state={{ from: location.pathname }}
+        state={{ from: location.pathname + location.search }}
       />
     );
   }

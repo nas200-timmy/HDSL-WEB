@@ -365,6 +365,7 @@ val buildPiAgegrHost by tasks.registering(Exec::class) {
     inputs.dir(piAgegrDir.dir("app"))
     inputs.dir(piAgegrDir.dir("src"))
     inputs.dir(piAgegrDir.dir("shim"))
+    inputs.file(piAgegrDir.file("scripts/build-host.mjs"))
     outputs.dir(piAgegrDir.dir("out/host"))
 }
 val checkPiAgegrHost by tasks.registering {

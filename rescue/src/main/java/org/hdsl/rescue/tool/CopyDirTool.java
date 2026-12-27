@@ -67,6 +67,7 @@ public final class CopyDirTool implements Tool {
         Path dest = ctx.resolve(dstRaw);
         if (!Files.exists(source)) throw new ToolException("源路径不存在: " + srcRaw);
         if (!AgentAccess.canRead(source)) throw new ToolException("无权读取源路径: " + srcRaw);
+        ToolSupport.verifyArchiveOrCopySources(java.util.List.of(source));
         if (dest.startsWith(source) && !source.equals(dest)) {
             throw new ToolException("目标目录位于源目录内部，递归复制会无限嵌套（被拒绝）: " + dstRaw);
         }

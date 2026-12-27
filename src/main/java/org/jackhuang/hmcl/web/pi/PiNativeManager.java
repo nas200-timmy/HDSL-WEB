@@ -280,10 +280,13 @@ public final class PiNativeManager implements AutoCloseable {
     private static final Set<String> AGEGR_SKIP_REQ_HEADERS = Set.of(
             "connection", "keep-alive", "proxy-connection", "transfer-encoding", "upgrade",
             "te", "trailer", "host", "content-length", "cookie", "authorization", "expect");
+    // Content-Security-Policy must pass through: HTML preview relies on its
+    // `CSP: sandbox ...` response header to keep popups (allow-popups-to-escape-sandbox)
+    // in an opaque origin. X-Frame-Options stays skipped; CSP frame-ancestors governs.
     private static final Set<String> AGEGR_SKIP_RES_HEADERS = Set.of(
             "connection", "keep-alive", "proxy-connection", "transfer-encoding", "upgrade",
             "te", "trailer", "content-length", "set-cookie", "x-frame-options",
-            "content-security-policy", "strict-transport-security");
+            "strict-transport-security");
 
     /// Streams one agegr HTTP request (including SSE and file streams) from
     /// `/api/pi-native/{id}/agegr/...` to the loopback agegr host child.
@@ -371,7 +374,8 @@ public final class PiNativeManager implements AutoCloseable {
     /// Last 64 KiB of the desktop Agent Host's stderr log, for the error card.
     public String hostLog(String instanceId) {
         Resolved resolved = resolve(instanceId);
-        Path log = resolved.home().getParent().resolve("logs").resolve("pi-host.log");
+        String logName = "agegr".equals(frontend()) ? "agegr-host.log" : "pi-host.log";
+        Path log = resolved.home().getParent().resolve("logs").resolve(logName);
         if (!Files.isRegularFile(log)) {
             return "";
         }
