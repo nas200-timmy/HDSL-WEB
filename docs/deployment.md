@@ -1351,22 +1351,16 @@ systemd 单元也写了 `Environment=HDSL_DATA=...`，第 1 条永远优先。
 
 ### 13.1.1 怎么构建，以及验过什么
 
-先备好前端与两套 Pi Agent Host 依赖（Gradle 的 `processResources` 会把它们一起打进 jar，缺
-`brands/pi-web/out/host/manifest.json` 或 `brands/pi-agegr/out/host/manifest.json` 会被对应检查任务拒绝）：
+有 Node.js 20+（含 npm）时 Gradle 会自动安装前端与两套 Pi Agent Host 依赖并构建（产物随 `processResources` 打进 jar）：
 
 ```powershell
-Push-Location web; npm ci; Pop-Location
-Push-Location brands/pi-web; npm ci; Pop-Location
-Push-Location brands/pi-agegr; npm ci --ignore-scripts; Pop-Location
-
 .\gradlew.bat jpackageImage -PreleaseVersion=0.7.30    # build/jpackage/out/HDSL/
 .\gradlew.bat jpackageInstaller -PreleaseVersion=0.7.30 # build/jpackage/installer/HDSL-0.7.30.exe
 ```
 
 CI 再把 `HDSL/` 内嵌进 Go 启动器，产出单文件 `HDSL-web-<版本>-windows-<arch>.exe`。一键脚本
-`package.sh` / `package.cmd` 会自动安装 `web`、`brands/pi-web` 和 `brands/pi-agegr` 三处依赖后再调 Gradle。
-Linux/macOS 本地跑 `./gradlew shadowJar` 同样要先在 `web` 与 `brands/pi-web` 执行 `npm ci`，并在
-`brands/pi-agegr` 执行 `npm ci --ignore-scripts`（或先在两个 Pi 目录各跑一次 `npm run build` 留下 `out/host`）。
+`package.sh` / `package.cmd` 同样直接调 Gradle 自动处理这三处前端依赖。若宿主没有 npm，则需预先把
+`web/dist` 与两个 Pi Host 的 `out/host`（含 `manifest.json`）备好再打包。
 
 不带 `-PreleaseVersion` 时版本是开发版 `0.1.0`（jpackage 只收数字）；CI 从 tag 自动传。
 

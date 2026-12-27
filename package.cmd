@@ -52,22 +52,7 @@ echo == 版本 %VERSION%（windows-%ARCH%） ==
 
 rem ---------- 构建 ----------
 echo.
-echo == 安装前端与 Pi Agent Host 依赖（web\、brands\pi-web\） ==
-pushd web
-call npm ci --no-audit --no-fund
-if errorlevel 1 goto :fail_popd
-popd
-pushd brands\pi-web
-call npm ci --no-audit --no-fund
-if errorlevel 1 goto :fail_popd
-popd
-pushd brands\pi-agegr
-call npm ci --ignore-scripts --no-audit --no-fund
-if errorlevel 1 goto :fail_popd
-popd
-
-echo.
-echo == 构建 jar（assemble，跳过测试；SPA 与 Pi Host 由 Gradle 调 npm 构建） ==
+echo == 构建 jar（assemble，跳过测试；前端依赖与构建由 Gradle 自动完成） ==
 call gradlew.bat --no-daemon assemble -x test -PreleaseVersion=%VERSION%
 if errorlevel 1 goto :fail
 

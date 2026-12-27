@@ -102,11 +102,10 @@ Node 子进程：pi-agegr-host.mjs（brands/pi-agegr/，agegr/pi-web 0.25.0 去 
 - `brands/pi-agegr` 的 `npm run build` 会执行 `scripts/generate-routes.mjs` 与 `scripts/build-host.mjs`，
   生成 `out/host/pi-agegr-host.mjs` 与 `manifest.json`（记录 `revision`、`piVersion`、上游版本与文件清单）。
 - **本地打 jar 的前提**：根 `processResources` 依赖 `stagePiWebRuntime → buildPiWebHost + checkPiWebHost`
-  与 `stagePiAgegrRuntime → buildPiAgegrHost + checkPiAgegrHost`。干净克隆必须先执行
-  `(cd brands/pi-web && npm ci)` 与 `(cd brands/pi-agegr && npm ci --ignore-scripts)`，Gradle 才会运行
-  两个 host 构建任务；对应 `node_modules` 缺失时任务会跳过，`checkPiWebHost`/`checkPiAgegrHost` 会让
-  构建直接失败。已预置各自 `out/host/manifest.json` 且 build 阶段无 npm（Docker）时可直接复用。CI 的
-  `build.yml`、`package.yml` 与本地 `package.sh`、`package.cmd` 都已显式安装这几处依赖。
+  与 `stagePiAgegrRuntime → buildPiAgegrHost + checkPiAgegrHost`。有 npm 时 Gradle 会在 `node_modules`
+  缺失或落后于 `package-lock.json` 时自动跑 `npm ci`（`pi-agegr` 带 `--ignore-scripts`）再构建 Host，
+  干净克隆可直接 `./gradlew shadowJar`。已预置各自 `out/host/manifest.json` 且 build 阶段无 npm（Docker）时
+  可直接复用。CI 与本地 `package.sh`、`package.cmd` 也复用同一套 Gradle 任务。
 - 根 `Dockerfile` 含独立的 `piweb` 阶段（构建 `brands/pi-web` 与 `brands/pi-agegr` 两个 host），
   `build` 阶段把两者的 `out/host` 与许可证拷入；直接 `docker compose build` 即可完整构建，无需手工预编译。
 

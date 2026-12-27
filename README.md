@@ -161,39 +161,34 @@ OpenCode、Claude Web 与 ZCode 同理——各有自己的网页进程，用同
 
 ## 构建 jar 产物
 
-前提：JDK 17+；PATH 上有 npm（Gradle 会把 `web/` 的 SPA 打进 jar）。首次编译前先装一次前端依赖。
-
-**一键脚本**（自检 JDK 17+ / jpackage / jlink / Node 20+ / npm；版本取最近 git tag）：
-
-```bash
-./package.sh    # Linux / macOS：jar + 宿主格式的 app-image zip（本机自测用）
-package.cmd     # Windows：jar + 单文件绿色版 exe（需要 Go；没有则退回落 zip）
-# 产物：build/libs/hdsl-web-<版本>.jar
-#       build/jpackage/HDSL-web-<版本>-windows-<arch>.exe（双击解出 HDSL/ 并启动）
-```
+前提只有 JDK 17+ 和 PATH 上的 Node.js 20+（含 npm）。**一条命令出 jar**，不用先手动 `npm ci`：
 
 Linux / macOS：
 
 ```bash
-(cd web && npm ci)
-(cd brands/pi-web && npm ci)   # Pi 旧版 Host 依赖（仍需打进 jar）
-(cd brands/pi-agegr && npm ci --ignore-scripts)   # Pi 默认 agegr Host 依赖
-./gradlew shadowJar
-# → build/libs/hdsl-web-0.1.0-dev.jar
-# 正式版本号：./gradlew shadowJar -PreleaseVersion=0.7.30
+./gradlew shadowJar                          # → build/libs/hdsl-web-0.1.0-dev.jar
+./gradlew shadowJar -PreleaseVersion=0.7.30  # 指定正式版本号
 ```
 
 Windows（PowerShell）：
 
 ```powershell
-Push-Location web; npm ci; Pop-Location
-Push-Location brands/pi-web; npm ci; Pop-Location
-Push-Location brands/pi-agegr; npm ci --ignore-scripts; Pop-Location
 .\gradlew.bat shadowJar
-# → build\libs\hdsl-web-0.1.0-dev.jar
+.\gradlew.bat shadowJar -PreleaseVersion=0.7.30
 ```
 
-产物是自包含的 fat jar：SPA、Pi Agent Host、内嵌 Studio 与应急 Agent、第一方插件和默认配置都在里面，`java -jar` 直接跑，不依赖外置静态文件。若宿主没有 npm（例如离线容器构建阶段），需预先把 `brands/pi-web/out/host` 与 `brands/pi-agegr/out/host`（都含 `manifest.json`）备好，否则 `checkPiWebHost` 或 `checkPiAgegrHost` 会拒绝打包。
+首次执行会自动在 `web/`、`brands/pi-web/`、`brands/pi-agegr/` 跑 `npm ci` 并构建前端，之后已装好的依赖直接复用。
+
+**要连绿色版一起打**（jar + 本机格式安装包 / Windows 单文件 exe，需完整 JDK 的 `jpackage`/`jlink`）：
+
+```bash
+./package.sh    # Linux / macOS：版本取最近 git tag，也可 ./package.sh 0.7.30 指定
+package.cmd     # Windows：额外产出单文件绿色 exe（需 Go，没有则退回落 zip）
+# 产物：build/libs/hdsl-web-<版本>.jar
+#       build/jpackage/HDSL-web-<版本>-windows-<arch>.exe（双击解出 HDSL/ 并启动）
+```
+
+产物是自包含的 fat jar：SPA、Pi Agent Host、内嵌 Studio 与应急 Agent、第一方插件和默认配置都在里面，`java -jar` 直接跑，不依赖外置静态文件。若宿主没有 npm（例如离线容器构建阶段），需预先把 `web/dist` 与 `brands/pi-web/out/host`、`brands/pi-agegr/out/host`（含 `manifest.json`）备好，否则 `checkPiWebHost` 或 `checkPiAgegrHost` 会拒绝打包。
 测试、前端开发服务器与容器构建见[构建与开发](#构建与开发)。
 
 ## 实例终端（Web Shell）
@@ -621,7 +616,7 @@ docker compose up -d
 bash scripts/e2e-real.sh
 ```
 
-打包单个 jar 见上文[构建 jar 产物](#构建-jar-产物)；第一次构建前都要先装好 `web`、`brands/pi-web` 与 `brands/pi-agegr` 三处 `node_modules`（前两者 `npm ci`，后者 `npm ci --ignore-scripts`）。
+打包单个 jar 见上文[构建 jar 产物](#构建-jar-产物)；`web`、`brands/pi-web` 与 `brands/pi-agegr` 三处 `node_modules` 缺失时由 Gradle 自动执行 `npm ci`（`pi-agegr` 带 `--ignore-scripts`），无需手动预装。
 Docker 构建不需要本机依赖——`web` 与 `piweb` 两个 Node 阶段分别产出 SPA 和 Pi Host 后拷进无 npm 的 Gradle build 阶段。
 
 `scripts/e2e-real.sh` 会真的访问 npm registry、装一个 dsh 版本并启动，耗时几分钟，需要网络。

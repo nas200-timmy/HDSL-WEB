@@ -216,7 +216,39 @@ val npmExecutable: String? = run {
 }
 val npmAvailable = npmExecutable != null
 
+// 干净克隆直接 ./gradlew shadowJar 时自动补 npm ci：npm 安装后会在 node_modules 下写
+// 隐藏锁文件 .package-lock.json，它比 package-lock.json 旧或不存在时才重装。
+// 已装好的 node_modules（CI / Dockerfile 预装）直接跳过，不拖慢增量打包。
+// 无 npm 的构建环境（如 Docker build 阶段）由 onlyIf 放行，继续用预置产物。
+fun Project.npmCiTask(name: String, dir: org.gradle.api.file.Directory, ignoreScripts: Boolean = false) =
+    tasks.register<Exec>(name) {
+        val lockFile = dir.file("package-lock.json").asFile
+        val installedLock = dir.file("node_modules/.package-lock.json").asFile
+        onlyIf {
+            npmAvailable && lockFile.isFile &&
+                (!installedLock.isFile || lockFile.lastModified() > installedLock.lastModified())
+        }
+        group = "build"
+        description = "Runs npm ci in ${dir.asFile.relativeTo(rootDir)} when node_modules is missing or outdated."
+        workingDir(dir)
+        commandLine(
+            buildList {
+                add(npmExecutable ?: "npm")
+                add("ci")
+                if (ignoreScripts) add("--ignore-scripts")
+                add("--no-audit")
+                add("--no-fund")
+            }
+        )
+        doFirst { logger.lifecycle("Installing npm dependencies in ${dir.asFile.name} (npm ci)…") }
+    }
+
+val installWebDeps = npmCiTask("installWebDeps", webDir)
+val installPiWebDeps = npmCiTask("installPiWebDeps", layout.projectDirectory.dir("brands/pi-web"))
+val installPiAgegrDeps = npmCiTask("installPiAgegrDeps", layout.projectDirectory.dir("brands/pi-agegr"), ignoreScripts = true)
+
 val buildWeb by tasks.registering(Exec::class) {
+    dependsOn(installWebDeps)
     onlyIf { npmAvailable && webDir.file("package.json").asFile.isFile }
     group = "build"
     description = "Builds the panel SPA (npm run build in web/)."
@@ -280,7 +312,8 @@ val syncWebLegacySsr by tasks.registering(Sync::class) {
 val piWebDir = layout.projectDirectory.dir("brands/pi-web")
 
 val buildPiWebHost by tasks.registering(Exec::class) {
-    onlyIf { npmAvailable && piWebDir.file("package.json").asFile.isFile && piWebDir.dir("node_modules").asFile.isDirectory }
+    dependsOn(installPiWebDeps)
+    onlyIf { npmAvailable && piWebDir.file("package.json").asFile.isFile }
     group = "build"
     description = "Builds the pi-desktop Agent Host bundle (brands/pi-web)."
     workingDir(piWebDir)
@@ -322,7 +355,8 @@ val stagePiWebRuntime by tasks.registering(Sync::class) {
 // /pi-web/agegr-host/，与 DLYZZT pi-desktop host 并存，供 piFrontend=agegr 使用。
 val piAgegrDir = layout.projectDirectory.dir("brands/pi-agegr")
 val buildPiAgegrHost by tasks.registering(Exec::class) {
-    onlyIf { npmAvailable && piAgegrDir.file("package.json").asFile.isFile && piAgegrDir.dir("node_modules").asFile.isDirectory }
+    dependsOn(installPiAgegrDeps)
+    onlyIf { npmAvailable && piAgegrDir.file("package.json").asFile.isFile }
     group = "build"
     description = "Builds the agegr Pi host bundle (brands/pi-agegr)."
     workingDir(piAgegrDir)
