@@ -29,6 +29,8 @@ import org.hdsl.rescue.core.PermissionMode;
 import org.hdsl.rescue.core.SessionStore;
 import org.hdsl.rescue.core.SessionRuntime;
 import org.hdsl.rescue.core.SubagentRunner;
+import org.hdsl.rescue.core.Tool;
+import org.hdsl.rescue.core.ToolActivation;
 import org.hdsl.rescue.core.StreamHandler;
 import org.hdsl.rescue.model.ModelClients;
 import org.hdsl.rescue.core.ToolCall;
@@ -1533,9 +1535,19 @@ public final class RescueService {
             registry.register(new InspectDatabaseTool(dataDir(), chatStore,
                     () -> isDeveloperAuthorizedForDb(session)));
             registry = withAgentDrop(registry);
+            final ToolRegistry fullRegistry = registry;
+            Path loadedToolsFile = store.root().resolve(session.id + ".loaded-tools");
+            ToolActivation activation = new ToolActivation(
+                    ToolActivation.defaultDeferredCandidates(fullRegistry),
+                    newlyLoaded -> saveLoadedToolNames(loadedToolsFile, session.id, fullRegistry, newlyLoaded));
+            activation.markAlreadyLoaded(readLoadedToolNames(loadedToolsFile));
+            activation.attachTo(fullRegistry);
+            session.runtime.setToolActivation(activation);
             // System prompt + tool declarations are part of every request; keep
-            // their size for the context popup's break-down.
-            session.contextSystemTokens = estimateContext(SYSTEM_PROMPT, registry.all(), List.of()).system();
+            // their size for the context popup's break-down. Report the actually
+            // advertised inline schemas rather than the deferred catalog.
+            List<Tool> visibleSchemas = activation.visibleTools(fullRegistry.all());
+            session.contextSystemTokens = estimateContext(SYSTEM_PROMPT, visibleSchemas, List.of()).system();
             Path ws = session.workspace == null ? workspace : session.workspace;
             PermissionGate gate = new PermissionGate(session.mode, session::activeScopes,
                     panelJarPath, ProcessHandle.current().pid(), ws, uidIsolationBroken());
@@ -2190,7 +2202,33 @@ public final class RescueService {
         if (ids.remove(id)) {
             try { saveArchivedSessionIds(ids); } catch (IOException ignored) {}
         }
+        try { Files.deleteIfExists(store.root().resolve(id + ".loaded-tools")); } catch (IOException ignored) {}
         return store.delete(id);
+    }
+
+    private synchronized List<String> readLoadedToolNames(Path file) {
+        try {
+            if (!Files.isRegularFile(file)) return List.of();
+            return Files.readAllLines(file, java.nio.charset.StandardCharsets.UTF_8).stream()
+                    .map(String::trim).filter(s -> !s.isEmpty()).distinct().toList();
+        } catch (IOException | SecurityException e) {
+            return List.of();
+        }
+    }
+
+    private synchronized void saveLoadedToolNames(Path file, String sessionId, ToolRegistry fullRegistry,
+                                                  java.util.Collection<String> newlyLoaded) {
+        try {
+            Set<String> merged = new java.util.TreeSet<>(readLoadedToolNames(file));
+            merged.addAll(newlyLoaded);
+            Files.createDirectories(file.getParent());
+            Path tmp = file.resolveSibling(sessionId + ".loaded-tools.tmp");
+            Files.writeString(tmp, String.join("\n", merged) + "\n", java.nio.charset.StandardCharsets.UTF_8);
+            Files.move(tmp, file, java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                    java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+        } catch (Exception ignored) {
+            // Live session keeps its in-memory activation even if disk write fails.
+        }
     }
 
     // ------------------------------------------------------------- approvals

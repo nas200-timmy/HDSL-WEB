@@ -767,6 +767,15 @@ public final class AgentLoop {
             return Message.toolResult(call.id(), call.name(),
                     "{\"error\":\"unknown_tool\",\"message\":\"" + jsonEscape(reason) + "\"}", true);
         }
+        ToolActivation activation = context.runtime() == null ? null : context.runtime().toolActivation();
+        if (activation != null && activation.isDeferredUnloaded(call.name())) {
+            String msg = "Tool '" + call.name() + "' is deferred to save context and is not loaded yet. "
+                    + "Call " + ToolActivation.TOOL_NAME + " with names=[\"" + call.name() + "\"] first, "
+                    + "then call " + call.name() + " on the next step with the exact parameters.";
+            events.toolExecuted(call.id(), call.name(), msg, true);
+            return Message.toolResult(call.id(), call.name(),
+                    "{\"error\":\"tool_not_loaded\",\"message\":\"" + jsonEscape(msg) + "\"}", true);
+        }
 
         JsonObject args;
         String rawArgs = call.argumentsJson() == null ? "" : call.argumentsJson();
@@ -1332,14 +1341,14 @@ public final class AgentLoop {
     static java.util.List<Tool> visibleToolsForHost(java.util.List<Tool> all, @Nullable SessionRuntime runtime) {
         boolean hasCompactor = runtime != null && runtime.contextCompactor() != null;
         boolean hasArchive = runtime != null && runtime.contextArchive() != null;
-        if (hasCompactor && hasArchive) return all;
         java.util.List<Tool> filtered = new ArrayList<>();
         for (Tool t : all) {
             if (!hasCompactor && "CompactContext".equals(t.name())) continue;
             if (!hasArchive && "RecallContext".equals(t.name())) continue;
             filtered.add(t);
         }
-        return filtered;
+        ToolActivation activation = runtime == null ? null : runtime.toolActivation();
+        return activation != null ? activation.visibleTools(filtered) : filtered;
     }
 
     private static String riskOf(Tool tool) {

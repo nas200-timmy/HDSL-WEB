@@ -82,6 +82,7 @@ Node/Python/git、网络受限到连不上外网时，只要面板 JVM 还活着
     让占用环立刻按新值计算。
 - **账户**：直接复用面板账户库（打开就能选模型，不用重填 key），并标注计费类型；面板账户为空
   或损坏时降级到 `HDSL_RESCUE_*` / `OPENAI_*` / `ANTHROPIC_*` 环境变量，或内网免密端点。
+- **工具按需激活（`LoadTools`）**：主会话默认只向模型内联下发高频核心工具 schema（文件/搜索/`Bash`/`Git`、任务/子 Agent、网络/上下文、`present` 及常用面板只读诊断工具等约 27 个）；重型或领域专用工具（`Archive`、`CopyDir`、`Patch`、`JsonEdit`、`http_request`、`NetInfo`、`pkg`、`root_file`、`panel_instance_action`、`transcode_inspect`/`transcode_manage`、`panel_mc_*`、`panel_disk_cleanup`、`panel_runtime_manage`、`inspect_database` 等）改为在常驻的 `LoadTools` 工具描述里列出「精确名称 + 一句话用途」。模型调用 `LoadTools({names:[...]})` 后，下一轮模型请求的 `tools` 列表即加入对应完整 schema；加载结果持久化在 `<data>/rescue/sessions/<id>.loaded-tools`，跨轮次与面板重启恢复后仍然可用（删除会话时一并清理）。`LoadTools` 自身 description 在会话创建后固定不变以保护 prompt cache；模型若未加载就直接调用延迟工具，返回 `tool_not_loaded` 提示先调 `LoadTools` 而不执行底层操作。宿主自行添加、未列入默认延迟清单的自定义工具始终内联可见；子 Agent 保持原有固定工具子集，不受影响。
 - **引擎**：自适应模型输出（OpenAI 兼容与 Anthropic 两种协议、思考流、流式工具预备事件、
   DSML 文本工具调用识别与流式拦截、空/错配 tool_call id 的历史修复）；不设硬轮次上限，普通调用
   改为同一调用重复超过两次拒绝（**轮询类只读查询**如 `TaskOutput`/`TaskList`/`panel_logs`/`panel_status`

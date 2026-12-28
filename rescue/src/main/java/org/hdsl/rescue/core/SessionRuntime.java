@@ -48,6 +48,16 @@ public final class SessionRuntime {
     /// `RecallContext` tool). Set by the host that owns the session store; null
     /// when the surface keeps no archive (the tool then reports it unavailable).
     private volatile @Nullable ContextArchive contextArchive;
+    private volatile @Nullable ToolActivation toolActivation;
+
+    /// Enables on-demand tool loading for this session; null keeps all tools visible.
+    public void setToolActivation(@Nullable ToolActivation activation) {
+        this.toolActivation = activation;
+    }
+
+    public @Nullable ToolActivation toolActivation() {
+        return toolActivation;
+    }
 
     public void setEventSink(@Nullable Consumer<JsonObject> sink) {
         this.eventSink = sink;
