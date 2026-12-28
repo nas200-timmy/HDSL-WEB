@@ -40,20 +40,11 @@ import { AttachmentPreview } from "../pages/chat/AttachmentPreview";
 import { isImageFile, prepareImage } from "../pages/chat/attachmentFiles";
 import { MAX_ATTACHMENTS } from "../pages/chat/attachmentLimits";
 import type { ChatAttachment, ChatModelCapabilities, ChatReasoningMode, ChatSearchHit } from "../types";
-import {
-  AssistantTimeline,
-  prepareTimelineTool,
-  pushTimelineText,
-  type TimelineEntry,
-} from "../studio/AssistantTimeline";
-import { finishTurnEntries, settleToolForCall, startToolForCall, countRealUserPrompts } from "./toolPairing";
+import { AssistantTimeline, type TimelineEntry } from "../studio/AssistantTimeline";
+import { countRealUserPrompts } from "./toolPairing";
 import { clearDraft } from "./draftStore";
 import { collectUndoWorkspaceImpact, type UndoToolCallView } from "./undoImpact";
-import {
-  appendOptimisticPrompt,
-  appendServerUserPrompt,
-  rollbackOptimisticPrompt,
-} from "./optimisticPrompt";
+import { appendOptimisticPrompt, rollbackOptimisticPrompt } from "./optimisticPrompt";
 import {
   ArtifactPreviewModal,
   PresentedArtifactCards,
@@ -62,6 +53,12 @@ import {
 import { RescueAppearancePanel } from "./RescueAppearancePanel";
 import { PermissionRulesPanel } from "./PermissionRulesPanel";
 import { ContextArchiveDialog } from "./ContextArchiveDialog";
+import {
+  initialTimelineFoldState,
+  reduceSseEvent,
+  stateFromSnapshot,
+  type TimelineFoldState,
+} from "./timelineReducer";
 import {
   decorateResolvedVars,
   presetById,
@@ -257,13 +254,6 @@ const UNKNOWN_CAPS: ChatModelCapabilities = {
   source: "unknown",
 };
 
-function lastIndexWhere<T>(items: T[], match: (item: T) => boolean): number {
-  for (let i = items.length - 1; i >= 0; i--) {
-    if (match(items[i])) return i;
-  }
-  return -1;
-}
-
 function safeParseObject(text?: string | null): Record<string, unknown> {
   if (!text || !text.trim()) return {};
   try {
@@ -294,66 +284,6 @@ function parseToolResult(raw: string | undefined, isError: boolean): Record<stri
     return { output: text.slice(0, diffAt).trim(), diff: text.slice(diffAt) };
   }
   return { output: text };
-}
-
-function appendToLiveAssistant(
-  items: ChatItem[],
-  update: (entries: TimelineEntry[]) => TimelineEntry[],
-): ChatItem[] {
-  const next = [...items];
-  let idx = lastIndexWhere(next, (item) => item.role === "assistant" && !!item.live);
-  if (idx < 0) {
-    const fresh: AssistantItem = { key: nk(), role: "assistant", entries: [], live: true };
-    next.push(fresh);
-    idx = next.length - 1;
-  }
-  const current = next[idx] as AssistantItem;
-  let ord = current.userTurnOrdinal;
-  if (ord === undefined) {
-    for (let i = idx - 1; i >= 0; i--) {
-      const it = next[i];
-      if (it.role === "user" && it.turnOrdinal !== undefined) { ord = it.turnOrdinal; break; }
-    }
-  }
-  next[idx] = { ...current, entries: update(current.entries), userTurnOrdinal: ord };
-  return next;
-}
-
-function settleInAssistant(
-  items: ChatItem[],
-  name: string,
-  callId: string | undefined,
-  result: Record<string, unknown>,
-  ms?: number,
-): ChatItem[] {
-  const next = [...items];
-  let idx = lastIndexWhere(next, (item) => item.role === "assistant" && !!item.live);
-  if (idx < 0) idx = lastIndexWhere(next, (item) => item.role === "assistant");
-  if (idx < 0) return next;
-  const current = next[idx] as AssistantItem;
-  next[idx] = { ...current, entries: settleToolForCall(current.entries, name, callId, result, ms) };
-  return next;
-}
-
-/// 更新一个子 Agent 记录的时间线；记录不存在时忽略。
-function updateAgentEntry(
-  prev: Record<string, AgentRow>,
-  id: string,
-  update: (entries: TimelineEntry[]) => TimelineEntry[],
-): Record<string, AgentRow> {
-  const existing = prev[id];
-  if (!existing) return prev;
-  return { ...prev, [id]: { ...existing, entries: update(existing.entries ?? []) } };
-}
-
-/// 子 Agent 的工具结果同样走统一 callId 优先配对。
-function settleTimelineToolForCall(
-  entries: TimelineEntry[],
-  name: string,
-  callId: string | undefined,
-  result: Record<string, unknown>,
-): TimelineEntry[] {
-  return settleToolForCall(entries, name, callId, result);
 }
 
 /// 把后端记录里的子代理转录（thinking/text/tool）转成时间线条目。
@@ -434,139 +364,6 @@ function agentCardsOf(agents: Record<string, AgentRow>): Record<string, {
   return out;
 }
 
-function historyToChatItems(session: RescueSession): ChatItem[] {
-  const items: ChatItem[] = [];
-  let assistant: AssistantItem | null = null;
-  // 队列而非单下标：重复/空 call.id 时不再覆盖已有索引，结果按顺序消费各自对应的行。
-  const toolQueues = new Map<string, Array<{ item: AssistantItem; index: number }>>();
-  let realUserOrdinal = 0;
-
-  for (let h = 0; h < session.history.length; h++) {
-    const m = session.history[h];
-    if (m.runtimeContext || m.injectedContext
-        || (m.content ?? "").startsWith("<system-reminder>\n")) {
-      continue;
-    }
-    if (m.role === "user"
-        && (m.content || (m.images && m.images.length > 0) || (m.attachments && m.attachments.length > 0))) {
-      const isInternalUser = (m.content ?? "").startsWith("[历史上下文压缩摘要]")
-        || (m.content ?? "").startsWith("[压缩前模型自己写的交接]");
-      if (!isInternalUser) realUserOrdinal += 1;
-      assistant = null;
-      toolQueues.clear();
-      items.push({
-        key: nk(),
-        role: "user",
-        text: m.content ?? "",
-        images: m.images,
-        attachments: m.attachments,
-        turnOrdinal: isInternalUser ? undefined : realUserOrdinal,
-      });
-      continue;
-    }
-    if (m.role === "assistant") {
-      // A model switch mid-conversation starts a new bubble with its own model
-      // badge instead of merging two different models' outputs under one label.
-      if (!assistant || (m.model && assistant.model && m.model !== assistant.model)) {
-        assistant = { key: nk(), role: "assistant", entries: [], model: m.model, userTurnOrdinal: realUserOrdinal || undefined };
-        items.push(assistant);
-      } else if (!assistant.model && m.model) {
-        assistant.model = m.model;
-      }
-      // 落盘的思考过程放在这一步的最前面（与实时时间线的顺序一致：先想再答再调工具）。
-      if (m.thinking) assistant.entries.push({ kind: "thinking", text: m.thinking });
-      if (m.content) assistant.entries.push({ kind: "text", text: m.content });
-      for (const call of m.toolCalls ?? []) {
-        assistant.entries.push({
-          kind: "tool",
-          name: call.name,
-          callId: call.id || undefined,
-          args: safeParseObject(call.arguments),
-          result: {},
-          pending: true,
-        });
-        const index = assistant.entries.length - 1;
-        const q = toolQueues.get(call.id) ?? [];
-        q.push({ item: assistant, index });
-        toolQueues.set(call.id, q);
-      }
-      continue;
-    }
-    if (m.role === "tool") {
-      const result = parseToolResult(m.content, !!m.isError);
-      const q = m.toolCallId ? toolQueues.get(m.toolCallId) : undefined;
-      let slot = q && q.length > 0 ? q.shift() : undefined;
-      if (!slot) {
-        // 同名 pending 兜底：在最后一个 assistant 分组里找最近一条同名未配对行。
-        const historyItems: ChatItem[] = items;
-        let target: AssistantItem | null = assistant;
-        if (!target) {
-          for (let k = historyItems.length - 1; k >= 0; k--) {
-            const candidate = historyItems[k];
-            if (candidate.role === "assistant") { target = candidate; break; }
-          }
-        }
-        if (target) {
-          const entriesOfTarget: TimelineEntry[] = target.entries;
-          for (let idx = entriesOfTarget.length - 1; idx >= 0; idx--) {
-            const e = entriesOfTarget[idx];
-            if (e.kind === "tool" && e.pending && (!m.name || e.name === m.name)) {
-              slot = { item: target, index: idx };
-              break;
-            }
-          }
-        }
-      }
-      if (!assistant && slot) assistant = slot.item;
-      if (slot) {
-        const entry = slot.item.entries[slot.index];
-        if (entry && entry.kind === "tool") {
-          slot.item.entries[slot.index] = { ...entry, result, pending: false };
-        }
-      } else {
-        if (!assistant) {
-          assistant = { key: nk(), role: "assistant", entries: [], userTurnOrdinal: realUserOrdinal || undefined };
-          items.push(assistant);
-        }
-        // 找不到对应 tool_call 的结果作为已完成项追加（pending:false），绝不留下转圈孤儿。
-        assistant.entries.push({
-          kind: "tool",
-          name: m.name ?? "tool",
-          result,
-          pending: false,
-        });
-      }
-    }
-  }
-  // 非 running 会话里落盘残留的 pending（例如上次强杀/崩溃）标记为中断，杜绝重开历史还转圈。
-  if (!session.running) {
-    for (const it of items) {
-      if (it.role === "assistant") it.entries = finishTurnEntries(it.entries);
-    }
-  }
-  if (session.running) {
-    const last = items[items.length - 1];
-    let live: AssistantItem;
-    if (last && last.role === "assistant") {
-      last.live = true;
-      if (!last.model) last.model = session.model;
-      live = last;
-    } else {
-      live = { key: nk(), role: "assistant", entries: [], live: true, model: session.model };
-      items.push(live);
-    }
-    // 当前这一步正在流式输出、尚未写进 history 的思考/正文（断线重连快照会带上，
-    // 否则重连后只能看到上一步结束的位置）。
-    if (session.liveThinking) {
-      live.entries = pushTimelineText(live.entries, "thinking", session.liveThinking);
-    }
-    if (session.liveText) {
-      live.entries = pushTimelineText(live.entries, "text", session.liveText);
-    }
-  }
-  return items;
-}
-
 function parseApprovalRequest(approval: RescueEvent | null, fallbackWorkspace?: string): ToolApprovalRequest | null {
   if (!approval || !approval.approvalId) return null;
   const args = safeParseObject(approval.arguments);
@@ -601,6 +398,13 @@ export function RescueWorkbench() {
   const [sessions, setSessions] = useState<RescueSessionItem[]>([]);
   const [current, setCurrent] = useState<RescueSession | null>(null);
   const [chatItems, setChatItems] = useState<ChatItem[]>([]);
+  const timelineFoldRef = useRef<TimelineFoldState>(initialTimelineFoldState());
+  const commitChatItems = useCallback((action: React.SetStateAction<ChatItem[]>) => {
+    const prev = timelineFoldRef.current.items as unknown as ChatItem[];
+    const next = typeof action === "function" ? (action as (p: ChatItem[]) => ChatItem[])(prev) : action;
+    timelineFoldRef.current = { ...timelineFoldRef.current, items: next as unknown as TimelineFoldState["items"] };
+    setChatItems(next);
+  }, []);
   const composerRef = useRef<ComposerHandle>(null);
   // chatItems 的 ref 镜像，供 runCommand 等 useCallback 读取最新可撤回轮次。
   const chatItemsRef = useRef(chatItems);
@@ -622,6 +426,18 @@ export function RescueWorkbench() {
   const [planMode, setPlanMode] = useState(false);
   const [tasks, setTasks] = useState<TaskRow[]>([]);
   const [agents, setAgents] = useState<Record<string, AgentRow>>({});
+  const commitAgents = useCallback((action: React.SetStateAction<Record<string, AgentRow>>) => {
+    const prev = timelineFoldRef.current.agents as unknown as Record<string, AgentRow>;
+    const next = typeof action === "function" ? (action as (p: Record<string, AgentRow>) => Record<string, AgentRow>)(prev) : action;
+    timelineFoldRef.current = { ...timelineFoldRef.current, agents: next as unknown as TimelineFoldState["agents"] };
+    setAgents(next);
+  }, []);
+  const applyFoldEvent = useCallback((ev: Record<string, unknown> & { type?: string }) => {
+    const next = reduceSseEvent(timelineFoldRef.current, ev, nk);
+    timelineFoldRef.current = next;
+    setChatItems(next.items as unknown as ChatItem[]);
+    setAgents(next.agents as unknown as Record<string, AgentRow>);
+  }, []);
   /// 右侧统一面板里打开的子 Agent 标签页（按打开顺序）；agentViewId 是当前激活的一个。
   /// 关闭标签只移出标签列表，子 Agent 记录仍在「子 Agent」列表里，可再次打开。
   const [agentTabs, setAgentTabs] = useState<string[]>([]);
@@ -827,12 +643,12 @@ export function RescueWorkbench() {
     const { thinking, text } = deltaBufRef.current;
     if (!thinking && !text) return;
     deltaBufRef.current = { thinking: "", text: "" };
-    setChatItems((prev) => {
-      let next = prev;
-      if (thinking) next = appendToLiveAssistant(next, (entries) => pushTimelineText(entries, "thinking", thinking));
-      if (text) next = appendToLiveAssistant(next, (entries) => pushTimelineText(entries, "text", text));
-      return next;
-    });
+    const evs: { type: string; text?: string }[] = [];
+    if (thinking) evs.push({ type: "thinking_delta", text: thinking });
+    if (text) evs.push({ type: "assistant_delta", text });
+    const folded = evs.reduce((acc, ev) => reduceSseEvent(acc, ev, nk), timelineFoldRef.current);
+    timelineFoldRef.current = folded;
+    setChatItems(folded.items as unknown as ChatItem[]);
     scrollBottom();
   }, [scrollBottom]);
   useEffect(() => () => {
@@ -881,70 +697,46 @@ export function RescueWorkbench() {
       }
       switch (event.type) {
         case "snapshot": {
-          // 每次建立 SSE 连接时服务端先发一份完整会话快照（history + 待处理审批/
-          // 提问/计划 + 正在流式输出的部分文本）。断线重连后靠它无缝补上断线期间
-          // 完成的步骤，并避免重放旧事件造成重复。
           const snap = event as unknown as RescueSession;
           if (snap.id && currentRef.current && snap.id !== currentRef.current.id) break;
-          applySessionRef.current?.(snap, { keepPanels: true });
+          applyFoldEvent(event as unknown as Record<string, unknown> & { type: string });
+          setApprovalQueue(snap.pendingApprovals && snap.pendingApprovals.length > 0
+            ? snap.pendingApprovals : snap.pendingApproval ? [snap.pendingApproval] : []);
+          setQuestion(snap.pendingQuestion ?? null);
+          setPlanRequest(snap.pendingPlan ?? null);
+          if (snap.todos) setTodos(snap.todos);
+          if (snap.tasks) setTasks(snap.tasks);
           scrollBottom();
           break;
         }
         case "user": {
-          // 本标签页发送时会先画一条乐观气泡；SSE 事件到达时通过共享纯函数去重合并。
-          const text = event.text ?? "";
-          const atts = event.attachments ?? [];
-          setChatItems((prev) => {
-            const ord = countRealUserPrompts(prev.map((it) => it.role === "user" ? it.text : undefined)) + 1;
-            return appendServerUserPrompt(prev, {
-              key: nk(),
-              role: "user",
-              text,
-              attachments: atts.length > 0 ? atts : undefined,
-              turnOrdinal: ord,
-            });
-          });
+          applyFoldEvent(event as unknown as Record<string, unknown> & { type: string });
           scrollBottom();
           break;
         }
-        // handled above via batched delta buffer
         case "thinking_delta":
         case "assistant_delta":
+          // 已在 handleEvent 入口进入 RAF delta 缓冲，由 flushDeltas 折叠
           break;
         case "tool_prepare":
-          if (event.name) {
-            setChatItems((prev) => appendToLiveAssistant(prev,
-              (entries) => prepareTimelineTool(entries, event.name!)));
-            // 上一步（思考/正文）在这一帧自动折起，内容变矮；贴回底部别让视口停在半空。
-            scrollBottom();
-          }
+          applyFoldEvent(event as unknown as Record<string, unknown> & { type: string });
+          if (event.name) scrollBottom();
           break;
-        case "tool_call": {
-          const name = event.name ?? "tool";
-          beginTool(name, event.id);
-          const args = safeParseObject(event.arguments);
-          setChatItems((prev) => appendToLiveAssistant(prev,
-            (entries) => startToolForCall(entries, name, args, event.id)));
+        case "tool_call":
+          beginTool(event.name ?? "tool", event.id);
+          applyFoldEvent(event as unknown as Record<string, unknown> & { type: string });
           scrollBottom();
           break;
-        }
-        case "tool_result": {
-          const name = event.name ?? "tool";
-          const result = parseToolResult(event.result, !!event.isError);
-          const ms = endTool(name, event.id);
-          setChatItems((prev) => settleInAssistant(prev, name, event.id, result, ms));
+        case "tool_result":
+          endTool(event.name ?? "tool", event.id);
+          applyFoldEvent(event as unknown as Record<string, unknown> & { type: string });
           scrollBottom();
           break;
-        }
-        case "tool_rejected": {
-          const name = event.name ?? "tool";
-          const ms = endTool(name, event.id);
-          const result = { error: "denied_by_user", message: event.reason ?? "已拒绝" };
-          setChatItems((prev) => settleInAssistant(prev, name, event.id, result, ms));
+        case "tool_rejected":
+          endTool(event.name ?? "tool", event.id);
+          applyFoldEvent(event as unknown as Record<string, unknown> & { type: string });
           break;
-        }
         case "approval_request":
-          // 同一 approvalId 重放（断线重连、快照重放）不重复入队；新卡排到队尾。
           setApprovalQueue((prev) => (
             event.approvalId && prev.some((a) => a.approvalId === event.approvalId)
               ? prev : [...prev, event]
@@ -968,6 +760,7 @@ export function RescueWorkbench() {
         case "state":
           if (typeof event.running === "boolean") {
             setCurrent((c) => (c ? { ...c, running: event.running! } : c));
+            timelineFoldRef.current = { ...timelineFoldRef.current, running: event.running };
           }
           if (event.todos) setTodos(event.todos);
           if (typeof event.planMode === "boolean") setPlanMode(event.planMode);
@@ -989,33 +782,16 @@ export function RescueWorkbench() {
           }
           break;
         case "background_task":
-          setChatItems((prev) => [...prev, {
-            key: nk(),
-            role: "notice",
-            kind: "info",
-            text: `后台任务 ${event.id ?? ""} ${event.status ?? "结束"}${event.command ? `：${event.command}` : ""}`,
-          }]);
+          applyFoldEvent(event as unknown as Record<string, unknown> & { type: string });
           if (currentRef.current) {
             void rescueApi.openSession(currentRef.current.id)
               .then((sess) => setTasks(sess.tasks ?? []))
               .catch(() => {});
           }
           break;
-        case "model_step_started": {
-          const model = event.model;
-          if (model) {
-            setChatItems((prev) => {
-              let pos = -1;
-              for (let i = prev.length - 1; i >= 0; i--) {
-                const it = prev[i];
-                if (it.role === "assistant" && it.live) { pos = i; break; }
-              }
-              if (pos < 0) return [...prev, { key: nk(), role: "assistant", entries: [], live: true, model }];
-              return prev.map((it, i) => (i === pos && it.role === "assistant" && it.live ? { ...it, model } : it));
-            });
-          }
+        case "model_step_started":
+          applyFoldEvent(event as unknown as Record<string, unknown> & { type: string });
           break;
-        }
         case "model_changed":
           if (event.model) setCurrent((c) => (c ? { ...c, model: event.model! } : c));
           if (event.connectionId) setCurrent((c) => (c ? { ...c, connectionId: event.connectionId } : c));
@@ -1031,106 +807,16 @@ export function RescueWorkbench() {
           if (event.mode) setCurrent((c) => (c ? { ...c, permissionMode: event.mode! } : c));
           break;
         case "subagent_start":
-          if (event.id) {
-            setAgents((prev) => {
-              const existing = prev[event.id!];
-              const callIds = [...(existing?.callIds ?? [])];
-              if (event.callId && !callIds.includes(event.callId)) callIds.push(event.callId);
-              const runs = [...(existing?.runs ?? [])];
-              if (event.taskId && !runs.some((run) => run.taskId === event.taskId)) {
-                runs.push({
-                  taskId: event.taskId,
-                  callId: event.callId,
-                  prompt: event.prompt ?? "",
-                  status: "running",
-                  startedAt: event.startedAt ?? Date.now(),
-                });
-              }
-              return {
-                ...prev,
-                [event.id!]: {
-                  ...existing,
-                  id: event.id!,
-                  description: event.description ?? existing?.description ?? "subagent",
-                  type: event.subagentType ?? existing?.type ?? "coder",
-                  status: "running",
-                  callId: event.callId ?? existing?.callId,
-                  callIds,
-                  prompt: event.prompt ?? existing?.prompt,
-                  taskId: event.taskId,
-                  runInBackground: event.runInBackground,
-                  resumed: event.resumed,
-                  runCount: event.runCount,
-                  stopReason: undefined,
-                  error: undefined,
-                  result: undefined,
-                  startedAt: event.startedAt,
-                  endedAt: undefined,
-                  model: event.model ?? existing?.model,
-                  reasoningLevel: event.reasoningLevel ?? existing?.reasoningLevel,
-                  entries: existing?.entries ?? [],
-                  runs,
-                },
-              };
-            });
-          }
-          break;
         case "subagent_thinking":
-          if (event.id) {
-            setAgents((prev) => updateAgentEntry(prev, event.id!, (entries) =>
-              pushTimelineText(entries, "thinking", event.text ?? "")));
-          }
-          break;
         case "subagent_delta":
-          if (event.id) {
-            setAgents((prev) => updateAgentEntry(prev, event.id!, (entries) =>
-              pushTimelineText(entries, "text", event.text ?? "")));
-          }
-          break;
         case "subagent_tool_request":
-          if (event.id && event.name) {
-            setAgents((prev) => updateAgentEntry(prev, event.id!, (entries) =>
-              startToolForCall(entries, event.name!, safeParseObject(event.arguments),
-                event.callId)));
-          }
-          break;
         case "subagent_tool_result":
-          if (event.id && event.name) {
-            setAgents((prev) => updateAgentEntry(prev, event.id!, (entries) =>
-              settleTimelineToolForCall(entries, event.name!, event.callId,
-                parseToolResult(event.result, !!event.isError))));
-          }
-          break;
         case "subagent_end":
-          if (event.id) {
-            setAgents((prev) => {
-              const existing = prev[event.id!] ?? {
-                id: event.id!, description: "subagent", type: "coder", status: "running", entries: [],
-              };
-              const status = event.status ?? "done";
-              return {
-                ...prev,
-                [event.id!]: {
-                  ...existing,
-                  status,
-                  result: event.result,
-                  taskId: event.taskId ?? existing.taskId,
-                  stopReason: event.stopReason,
-                  error: event.error,
-                  endedAt: event.endedAt,
-                  runs: existing.runs?.map((run) => (
-                    run.taskId === (event.taskId ?? existing.taskId)
-                      ? { ...run, status, result: event.result, endedAt: event.endedAt }
-                      : run
-                  )),
-                },
-              };
-            });
-            if (currentRef.current) {
-              void rescueApi.openSession(currentRef.current.id)
-                .then((sess) => setTasks(sess.tasks ?? []))
-                .catch(() => {});
-            }
+          applyFoldEvent(event as unknown as Record<string, unknown> & { type: string });
+          if (event.type === "subagent_end" && currentRef.current) {
+            void rescueApi.openSession(currentRef.current.id)
+              .then((sess) => setTasks(sess.tasks ?? []))
+              .catch(() => {});
           }
           break;
         case "presented": {
@@ -1145,12 +831,7 @@ export function RescueWorkbench() {
         }
         case "compaction":
           if (typeof event.archiveCount === "number") setArchiveCount(event.archiveCount);
-          setChatItems((prev) => [...prev, {
-            key: nk(),
-            role: "notice",
-            kind: "compaction",
-            text: event.summary ?? "上下文已压缩",
-          }]);
+          applyFoldEvent(event as unknown as Record<string, unknown> & { type: string });
           break;
         case "cancel_requested":
           stoppingRef.current = true;
@@ -1167,45 +848,26 @@ export function RescueWorkbench() {
           toolStartsRef.current = {};
           setApprovalQueue([]);
           setPlanRequest(null);
-          // 回合结束（含取消/出错）后不可能再有待回答的问题：卡片若还在就是
-          // 取消留下的僵尸卡，清掉。正常提交路径早已自行清除。
           setQuestion(null);
           setCurrent((c) => (c ? { ...c, running: false } : c));
-          setChatItems((prev) => prev
-            .map((item) => (item.role === "assistant"
-              ? { ...item, entries: item.live ? finishTurnEntries(item.entries) : item.entries, live: false }
-              : item))
-            .filter((item) => !(item.role === "assistant" && item.entries.length === 0)));
-          // 本轮结束，最后一块思考/工具组折起；仍停在底部。
+          applyFoldEvent(event as unknown as Record<string, unknown> & { type: string });
           scrollBottom();
           break;
         case "notice":
-          if (event.message) {
-            setChatItems((prev) => [...prev, {
-              key: nk(),
-              role: "notice",
-              kind: "info",
-              text: event.message!,
-            }]);
-          }
+          if (event.message) applyFoldEvent(event as unknown as Record<string, unknown> & { type: string });
           break;
         case "error":
           clearStopTimer();
           stoppingRef.current = false;
           setStopping(false);
-          setChatItems((prev) => [...prev, {
-            key: nk(),
-            role: "notice",
-            kind: "error",
-            text: event.message ?? "发生错误",
-          }]);
           setCurrent((c) => (c ? { ...c, running: false } : c));
+          applyFoldEvent(event as unknown as Record<string, unknown> & { type: string });
           break;
         default:
           break;
       }
     },
-    [beginTool, clearStopTimer, endTool, flushDeltas, scrollBottom],
+    [applyFoldEvent, clearStopTimer, endTool, flushDeltas, scrollBottom],
   );
 
   const clearReconnectTimer = useCallback(() => {
@@ -1305,11 +967,13 @@ export function RescueWorkbench() {
     setArchiveCount(session.archiveCount ?? 0);
     setArchiveOpen(false);
     toolStartsRef.current = {};
-    setChatItems(historyToChatItems(session));
+    const folded = stateFromSnapshot(session, nk);
+    timelineFoldRef.current = folded;
+    setChatItems(folded.items as unknown as ChatItem[]);
     setTodos(session.todos ?? []);
     setPlanMode(!!session.planMode);
     setTasks(session.tasks ?? []);
-    setAgents(agentsFromSession(session));
+    commitAgents(agentsFromSession(session));
     setDeliverables(session.deliverables ?? []);
     if (!opts?.keepPanels) {
       setAgentTabs([]);
@@ -1458,7 +1122,7 @@ export function RescueWorkbench() {
         return true;
       }
       if (cmd === "/status") {
-        setChatItems((prev) => [...prev, {
+        commitChatItems((prev) => [...prev, {
           key: nk(),
           role: "notice",
           kind: "info",
@@ -1468,7 +1132,7 @@ export function RescueWorkbench() {
         return true;
       }
       if (cmd === "/help") {
-        setChatItems((prev) => [...prev, {
+        commitChatItems((prev) => [...prev, {
           key: nk(),
           role: "notice",
           kind: "info",
@@ -1698,7 +1362,7 @@ export function RescueWorkbench() {
     if (current?.running) {
       const qKey = `opt-q-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       try {
-        setChatItems((prev) => appendOptimisticPrompt(prev,
+        commitChatItems((prev) => appendOptimisticPrompt(prev,
           { key: qKey, role: "user", text,
             attachments: pendingAttachments.length > 0 ? pendingAttachments : undefined,
             turnOrdinal: countRealUserPrompts(prev.map((it) => it.role === "user" ? it.text : undefined)) + 1 },
@@ -1712,7 +1376,7 @@ export function RescueWorkbench() {
         setDoneNotice(false);
         scrollBottom();
       } catch (e) {
-        setChatItems((prev) => rollbackOptimisticPrompt(prev, qKey, `${qKey}-a`));
+        commitChatItems((prev) => rollbackOptimisticPrompt(prev, qKey, `${qKey}-a`));
         composerRef.current?.setValue(text);
         toast("error", `排队/注入失败（提示词已保留在输入框）：${e instanceof Error ? e.message : ""}`);
       }
@@ -1734,7 +1398,7 @@ export function RescueWorkbench() {
           { id: created.id, title: created.title, model: created.model, createdAt: Date.now(), running: true },
           ...prev,
         ]);
-        setChatItems([]);
+        commitChatItems([]);
         applySession(created);
         target = created;
         await ensureStream(created.id);
@@ -1746,7 +1410,7 @@ export function RescueWorkbench() {
       optimisticKey = `opt-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       const oUserKey = optimisticKey;
       const oAsstKey = `${optimisticKey}-asst`;
-      setChatItems((prev) => {
+      commitChatItems((prev) => {
         const ord = countRealUserPrompts(prev.map((it) => it.role === "user" ? it.text : undefined)) + 1;
         return appendOptimisticPrompt(prev,
           { key: oUserKey, role: "user", text,
@@ -1761,7 +1425,7 @@ export function RescueWorkbench() {
 
       const res = await rescueApi.sendMessage(target.id, text, { attachments: attachmentIds });
       if (!res.started) {
-        setChatItems((prev) => rollbackOptimisticPrompt(prev, oUserKey, oAsstKey));
+        commitChatItems((prev) => rollbackOptimisticPrompt(prev, oUserKey, oAsstKey));
         setCurrent((c) => (c ? { ...c, running: false } : c));
         toast("error", "当前会话仍有上一回合在执行（提示词已保留在输入框）");
         return;
@@ -1773,12 +1437,12 @@ export function RescueWorkbench() {
     } catch (e) {
       if (optimisticKey) {
         const oUserKey = optimisticKey;
-        setChatItems((prev) => rollbackOptimisticPrompt(prev, oUserKey, `${oUserKey}-asst`));
+        commitChatItems((prev) => rollbackOptimisticPrompt(prev, oUserKey, `${oUserKey}-asst`));
       }
       // 失败时回填原文并持久化为草稿，绝不丢字。
       composerRef.current?.setValue(text);
       clearDraft(null);
-      setChatItems((prev) => [...prev, {
+      commitChatItems((prev) => [...prev, {
         key: nk(),
         role: "notice",
         kind: "error",
@@ -2376,7 +2040,7 @@ export function RescueWorkbench() {
       if (currentRef.current?.id === target.id) {
         stopStream();
         setCurrent(null);
-        setChatItems([]);
+        commitChatItems([]);
       }
     }).catch((err) => setError(err instanceof Error ? err.message : "删除失败"));
     setDeleteTarget(null);

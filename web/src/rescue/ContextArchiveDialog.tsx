@@ -136,7 +136,7 @@ export function ContextArchiveDialog({
 
   return (
     <div className="rw-modal-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="rw-modal wide" role="dialog" aria-modal="true" aria-label="查看归档上下文" style={{ maxHeight: "88vh" }}>
+      <div className="rw-modal wide context-archive-modal" role="dialog" aria-modal="true" aria-label="查看归档上下文" style={{ maxHeight: "88vh" }}>
         <div className="rw-modal-head">
           <span>查看归档上下文{archiveCount > 0 ? `（已归档 ${archiveCount} 条）` : ""}</span>
           <button className="rw-icon-btn" onClick={onClose} title="关闭"><CloseIcon size={16} /></button>

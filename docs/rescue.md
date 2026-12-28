@@ -26,7 +26,7 @@ Node/Python/git、网络受限到连不上外网时，只要面板 JVM 还活着
     `diff`/`patch` 代码块走红绿 `DiffView`、`mermaid` 代码块懒加载图表（`securityLevel: strict`，
     流式未完成显示提示、语法错误回退源码，可切源码/复制），超长代码块（>120K 字符）跳过重高亮；
     用户提示词气泡默认用 `StreamingMarkdown` 渲染并保留段落内单换行，可一键切「原文」看原始空格。
-    每个助手正文气泡下方有操作菜单（`AssistantCopyActions`）：一键复制正文或按范围/格式复制，`clipboard.ts` 在非安全上下文或剪贴板权限拒绝时有降级复制兜底；工具配对按 `toolCallId` 校正孤儿转圈与假耗时（`toolPairing.ts`）；分叉支持 `afterUserTurnOrdinal` 截到指定用户轮次之后（运行中拒绝分叉）。
+    每个助手回复末尾只保留一条轻量操作栏（`FullAnswerCopyActions`，主按钮默认复制最终结论、菜单可选全部正文/纯文本/完整记录，及分叉、撤回，`clipboard.ts` 在非安全上下文或剪贴板权限拒绝时有降级复制兜底）；时间线实时 SSE 事件与 HTTP/SSE 快照重放统一走纯函数事件折叠器 `timelineReducer.ts`（`reduceSseEvent` / `stateFromSnapshot` 共享同一组工具配对与相邻文本合并规则，乐观气泡回滚同步写回 fold 状态，消除刷新/重连后正文块数、工具配对或模型标签漂移）；分叉支持 `afterUserTurnOrdinal` 截到指定用户轮次之后（运行中拒绝分叉）。
     Studio 侧 `AssistantTimeline` 的正文末块与思考块同样改用 `StreamingMarkdown`（流式只重解析尾部块）。
     `Bash` 以命令 + 退出码 + 输出块展示。**`Edit` / `Write` 工具行**标题带文件名与增删行数
     （`编辑文件 PermissionGate.java +1 -11`，新建文件显示「已创建」），展开后是统一的 diff
