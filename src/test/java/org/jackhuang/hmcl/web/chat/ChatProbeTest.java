@@ -700,6 +700,45 @@ class ChatProbeTest {
     /// 强制思考的 effort 模型探测：五个档位都要探到（含 xhigh，以前漏了）；
     /// 且 thinking 方言不会给非智谱模型乱加 reasoning_effort 档位。
     @Test
+    void deepSeekProbeCollapsesSilentlyMappedEffortAliases() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/chat/completions", exchange -> {
+            JsonObject body = readJson(exchange);
+            // DeepSeek official behavior: medium->high, xhigh->high all return HTTP 200 with thinking.
+            String effort = body.has("reasoning_effort") ? body.get("reasoning_effort").getAsString() : null;
+            if ("__hdsl_invalid__".equals(effort)) {
+                // 模拟官方宽松端点：连非法值都可能映射或忽略（或 400），这里返回 400 仅校验枚举提及
+                writeError(exchange, 400, "invalid reasoning_effort: must be low/high/max");
+                return;
+            }
+            if ("none".equals(effort)) {
+                writeSse(exchange, "{\"content\":\"答\"}");
+                return;
+            }
+            writeSse(exchange, "{\"reasoning_content\":\"思考过程\"}");
+        });
+        server.start();
+        Path data = Files.createTempDirectory("hdsl-ds-effort-map");
+        ChatStore store = new ChatStore(data);
+        try {
+            ChatProbeService probes = new ChatProbeService(store, data);
+            String base = "http://127.0.0.1:" + server.getAddress().getPort() + "/v1";
+            ChatEndpoints.Profile profile = new ChatEndpoints.Profile(
+                    "probe-account", ChatEndpoints.OPENAI_COMPLETIONS, base,
+                    "/models", "/chat/completions", "bearer", Map.of(),
+                    List.of("deepseek-flash"), null, null);
+            JsonObject result = probes.reasoningTest(profile, "deepseek-flash");
+            var arr = result.getAsJsonArray("efforts");
+            List<String> list = new java.util.ArrayList<>();
+            arr.forEach(e -> list.add(e.getAsString()));
+            assertEquals(List.of("low", "high", "max"), list, "DeepSeek must not expose medium/xhigh mapping aliases: " + result);
+        } finally {
+            server.stop(0);
+            store.close();
+        }
+    }
+
+    @Test
     void forcedEffortProbeCoversXhighAndThinkingDialectDoesNotAddEffort() throws Exception {
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/v1/chat/completions", exchange -> {

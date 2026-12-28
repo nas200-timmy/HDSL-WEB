@@ -520,6 +520,11 @@ public final class ChatProbeService {
             }
         }
 
+        if ("effort".equals(kind) && !efforts.isEmpty()) {
+            ChatCapabilities.ReasoningMode normalized = ChatCapabilities.normalizeVendorEffortLadder(
+                    model, new ChatCapabilities.ReasoningMode(kind, canDisable, efforts, 0, 0, "probe", dialect));
+            efforts = normalized.efforts();
+        }
         addReasoningDetails(json, dialect, kind, canDisable, efforts, trials);
 
         if (!dialect.isEmpty()) {

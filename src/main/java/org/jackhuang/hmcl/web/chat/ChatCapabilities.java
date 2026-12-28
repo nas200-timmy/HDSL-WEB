@@ -231,7 +231,44 @@ public final class ChatCapabilities {
     /// 只有模型确实声明了 `reasoning` 才返回可用挡位，否则 UI 不该出现选择器。
     public static ReasoningMode reasoningMode(Capabilities caps, String protocol,
                                               @Nullable String base, String model) {
-        return enforceAlwaysThinking(model, reasoningModeInternal(caps, protocol, base, model));
+        return normalizeVendorEffortLadder(model, enforceAlwaysThinking(model, reasoningModeInternal(caps, protocol, base, model)));
+    }
+
+    /**
+     * Vendor canonical effort ladders: several gateways (DeepSeek official, some
+     * DashScope proxies) silently MAP non-native levels (medium/xhigh -> high,
+     * minimal -> low) and return HTTP 200, which fooled the probe into recording
+     * alias levels as real, distinct choices. Collapse known alias levels down
+     * to each vendor's real ladder. Old probe rows in the DB become clean at read
+     * time too (no manual DB wipe required); probe write also calls this.
+     */
+    public static @Nullable ReasoningMode normalizeVendorEffortLadder(String model, @Nullable ReasoningMode mode) {
+        if (mode == null || mode.efforts().isEmpty()) return mode;
+        String id = model == null ? "" : model.trim().toLowerCase(Locale.ROOT);
+        String family = OpenAiProtocol.vendorFamily(model);
+        boolean dashscopeDialect = ChatCapabilities.ReasoningMode.DIALECT_DASHSCOPE.equals(mode.dialect())
+                || ChatCapabilities.ReasoningMode.DIALECT_DASHSCOPE_TOGGLE.equals(mode.dialect());
+        List<String> canonical = null;
+        if ("deepseek".equals(family) && id.contains("deepseek") && !id.contains("reasoner") && !dashscopeDialect) {
+            canonical = List.of("low", "high", "max");
+        } else if ("kimi".equals(family) && org.hdsl.rescue.model.ReasoningParams.isKimiK3(model)
+                && !org.hdsl.rescue.model.ReasoningParams.isKimiK32Flash(model) && !dashscopeDialect) {
+            // Kimi K3 native effort levels are low/high/max only (medium/xhigh are mapped by gateways).
+            canonical = List.of("low", "high", "max");
+        }
+        if (canonical == null) return mode;
+        List<String> kept = new java.util.ArrayList<>();
+        if (mode.canDisable() && mode.efforts().contains("none")) kept.add("none");
+        for (String level : canonical) {
+            if (mode.efforts().contains(level)) kept.add(level);
+        }
+        // Fallback: if filtering would strip every level (unexpected mapping), keep low/high/max filtered strictly.
+        if (kept.size() <= 1 && !mode.canDisable()) {
+            for (String level : canonical) if (!kept.contains(level)) kept.add(level);
+        }
+        if (kept.equals(mode.efforts())) return mode;
+        return new ReasoningMode(mode.kind(), mode.canDisable(), List.copyOf(kept),
+                mode.minBudget(), mode.maxBudget(), mode.source(), mode.dialect());
     }
 
     /// 官方明确「始终思考、不支持关闭」的模型（MiniMax M4/M4-Highspeed/M3.1-Flash、
