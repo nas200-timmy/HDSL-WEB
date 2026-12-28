@@ -287,16 +287,16 @@ public final class ChatCapabilities {
                         ReasoningMode.DIALECT_ADAPTIVE_THINKING);
             }
             if (org.hdsl.rescue.model.ReasoningParams.isKimiK32Flash(model)) {
-                // K3.2 Flash 官方：始终开启思考（不支持关闭），五档 effort。
-                // 不发 thinking.disabled（400），也不依赖 Kimi Code 网关的 effort=none 静默映射。
-                return new ReasoningMode("effort", false,
+                // 2026-12-22 实测 Kimi Code Anthropic 口 output_config.effort=none 可 0 思考关闭（默认给可关，
+                // 若某端点不支持，运行后探针实测会覆盖 canDisable）。
+                return new ReasoningMode("effort", true,
                         org.hdsl.rescue.model.ReasoningParams.kimiK32FlashEfforts(),
                         0, 0, "vendor", ReasoningMode.DIALECT_OUTPUT_CONFIG_EFFORT);
             }
             if ("kimi".equals(family) && org.hdsl.rescue.model.ReasoningParams.isKimiK3(model)) {
-                // 老 K3 在 Anthropic 兼容口：thinking.type=disabled 实测可关（发 disabled 而非 budget）。
+                // 老 K3 在 Anthropic 兼容口是 enabled/disabled 纯开关（不是 adaptive）。
                 return new ReasoningMode("toggle", true, List.of(), 0, 0, "vendor",
-                        ReasoningMode.DIALECT_ADAPTIVE_THINKING);
+                        ReasoningMode.DIALECT_THINKING);
             }
             return new ReasoningMode("budget", true, List.of(),
                     Math.max(1_024, min), max > 0 ? Math.min(max, 32_768) : 32_768,
@@ -324,8 +324,8 @@ public final class ChatCapabilities {
         // K3.2 Flash 五档 low/medium/high/xhigh/max 且可关（none）；K2.6/K2.7 是开关。
         if ("kimi".equals(family)) {
             if (org.hdsl.rescue.model.ReasoningParams.isKimiK32Flash(model)) {
-                // 官方 reasoning_effort 五档，默认 max，不支持关闭（off 不发字段）
-                return new ReasoningMode("effort", false,
+                // OpenAI 口 K3.2 Flash 同样实测 reasoning_effort=none 可关（off 发 none）
+                return new ReasoningMode("effort", true,
                         org.hdsl.rescue.model.ReasoningParams.kimiK32FlashEfforts(),
                         0, 0, "vendor", ReasoningMode.DIALECT_EFFORT);
             }

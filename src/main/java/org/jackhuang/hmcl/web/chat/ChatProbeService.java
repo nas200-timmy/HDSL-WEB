@@ -354,7 +354,11 @@ public final class ChatProbeService {
                         "thinking.type=disabled", thinkingBody("disabled"));
                 trials.add(thinkOff);
                 if (thinkOff.accepted() && thinkOff.silent()) {
-                    dialect = ChatCapabilities.ReasoningMode.DIALECT_ADAPTIVE_THINKING;
+                    // MiniMax 的 adaptive/disabled 才是 adaptive-thinking；Kimi 老 K3 等标准
+                    // enabled/disabled 开关标记为 thinking 方言（adaptive 标签会让「开」发 adaptive 而非 enabled）。
+                    dialect = org.hdsl.rescue.model.ReasoningParams.isMinimaxModel(model)
+                            ? ChatCapabilities.ReasoningMode.DIALECT_ADAPTIVE_THINKING
+                            : ChatCapabilities.ReasoningMode.DIALECT_THINKING;
                     kind = "toggle";
                     canDisable = true;
                 }
@@ -505,10 +509,10 @@ public final class ChatProbeService {
         }
 
         json.addProperty("defaultThinking", defaultThinking);
-        // 官方始终思考的模型（MiniMax M4/M4-Highspeed/M3.1-Flash、Kimi K3.2 Flash）：
-        // 不采用网关非标准 effort=none 的静默关闭结果，统一 canDisable=false 写库。
-        if (canDisable && (org.hdsl.rescue.model.ReasoningParams.isMinimaxForcedEffort(model)
-                || org.hdsl.rescue.model.ReasoningParams.isKimiK32Flash(model))) {
+        // 强制思考特例只保留 MiniMax（M4/M3.1-Flash 发 effort=none 会 400）；
+        // Kimi K3.2 Flash 等模型一律以探针实测为准：此前 92e7db7b 把 K3.2 一并强制改回 false，
+        // 导致探针明明测出 output_config.effort=none 能 0 思考关闭、写库却又覆盖成不可关。
+        if (canDisable && org.hdsl.rescue.model.ReasoningParams.isMinimaxForcedEffort(model)) {
             canDisable = false;
             kind = "effort";
             if (efforts.isEmpty()) {

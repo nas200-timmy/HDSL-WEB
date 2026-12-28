@@ -288,9 +288,12 @@ public final class ReasoningParams {
         // MiniMax Anthropic 兼容接口：输出深度用 output_config.effort，
         // M3 开关用 thinking.type=adaptive/disabled（不是 Claude 的 enabled+budget_tokens）。
         boolean minimax = isMinimaxModel(model);
-        if (ReasoningMode.DIALECT_OUTPUT_CONFIG_EFFORT.equals(dialect)
+        boolean explicitDialect = !dialect.isEmpty()
+                && !ReasoningMode.DIALECT_OUTPUT_CONFIG_EFFORT.equals(dialect)
+                && !ReasoningMode.DIALECT_NONE.equals(dialect);
+        if (!explicitDialect && (ReasoningMode.DIALECT_OUTPUT_CONFIG_EFFORT.equals(dialect)
                 || isKimiK32Flash(model)
-                || (minimax && isMinimaxForcedEffort(model) && dialect.isEmpty())) {
+                || (minimax && isMinimaxForcedEffort(model) && dialect.isEmpty()))) {
             // output_config.effort：MiniMax 强制思考（off 不发字段）；Kimi 若探测 canDisable 则 off 发 none。
             if (off) {
                 if (canDisable) {
@@ -309,7 +312,23 @@ public final class ReasoningParams {
             return maxTokens;
         }
         if (ReasoningMode.DIALECT_ADAPTIVE_THINKING.equals(dialect)
-                || (minimax && dialect.isEmpty() && (isMinimaxToggle(model) || !isMinimaxForcedEffort(model)))) {
+                || ReasoningMode.DIALECT_THINKING.equals(dialect)) {
+            boolean adaptive = minimax;
+            if (off) {
+                if (!canDisable) {
+                    return maxTokens;
+                }
+                JsonObject thinkingBody = new JsonObject();
+                thinkingBody.addProperty("type", "disabled");
+                body.add("thinking", thinkingBody);
+                return maxTokens;
+            }
+            JsonObject thinkingBody = new JsonObject();
+            thinkingBody.addProperty("type", adaptive ? "adaptive" : "enabled");
+            body.add("thinking", thinkingBody);
+            return maxTokens;
+        }
+        if (minimax && dialect.isEmpty() && (isMinimaxToggle(model) || !isMinimaxForcedEffort(model))) {
             if (off) {
                 if (!canDisable) {
                     return maxTokens;

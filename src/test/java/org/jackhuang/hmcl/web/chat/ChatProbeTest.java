@@ -25,6 +25,7 @@ import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.net.http.HttpRequest;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -899,6 +900,103 @@ class ChatProbeTest {
             server.stop(0);
             store.close();
         }
+    }
+
+    /// 回归测试：字面模型 id 为 `k3.2-flash` 时，探针实测 output_config.effort=none 能 0 思考关闭，
+    /// 结果与写进数据库的声明都必须保留 canDisable=true，不能被内置/硬编码再次覆盖成 false。
+    @Test
+    void kimiK32FlashAnthropicProbePersistsRealCanDisableResult() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/messages", exchange -> {
+            JsonObject body = readJson(exchange);
+            String oc = body.has("output_config")
+                    ? body.getAsJsonObject("output_config").get("effort").getAsString() : null;
+            if (body.has("thinking")
+                    && "disabled".equals(body.getAsJsonObject("thinking").get("type").getAsString())) {
+                writeError(exchange, 400, "does not support disabled thinking mode");
+                return;
+            }
+            String sse = "none".equals(oc)
+                    ? "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"4,3\"}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+                    : "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"思考\"}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
+            byte[] out = sse.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "text/event-stream");
+            exchange.sendResponseHeaders(200, out.length);
+            exchange.getResponseBody().write(out);
+            exchange.close();
+        });
+        server.start();
+        Path data = Files.createTempDirectory("hdsl-k32-persist");
+        ChatStore store = new ChatStore(data);
+        try {
+            ChatProbeService probes = new ChatProbeService(store, data);
+            String base = "http://127.0.0.1:" + server.getAddress().getPort() + "/v1";
+            ChatEndpoints.Profile profile = new ChatEndpoints.Profile(
+                    "kimi-coding", ChatEndpoints.ANTHROPIC_MESSAGES, base,
+                    "/models", "/messages", "anthropic", Map.of(),
+                    List.of("k3.2-flash"), null, null);
+            JsonObject result = probes.reasoningTest(profile, "k3.2-flash");
+            assertTrue(result.get("canDisable").getAsBoolean(), result.toString());
+            assertTrue(result.get("saved").getAsBoolean());
+
+            ChatStore.Capability saved = store.capability("kimi-coding", "k3.2-flash");
+            assertNotNull(saved);
+            ChatCapabilities.ReasoningMode mode = ChatCapabilities.ReasoningMode.fromJson(saved.reasoningModeJson());
+            assertNotNull(mode);
+            assertTrue(mode.canDisable(), "DB persisted canDisable must stay true: " + mode);
+
+            // 发送侧验证：探测结果模式在 off 时发送 output_config.effort=none，且不被模型名硬编码抢走
+            ChatProtocol.ChatRequest req = new ChatProtocol.ChatRequest("k3.2-flash", null,
+                    List.of(new ChatProtocol.ChatMessage("user", "hi", List.of())), null, 4096, "off", mode, List.of(), false, false);
+            HttpRequest httpReq = new AnthropicProtocol().prepare(profile, req);
+            String bodyStr = readPublisherBody(httpReq);
+            assertTrue(bodyStr.contains("\"effort\":\"none\""), "off must send effort=none: " + bodyStr);
+        } finally {
+            server.stop(0);
+            store.close();
+        }
+    }
+
+    /// 回归测试：Kimi 老 K3 在 Anthropic 口是 enabled/disabled 纯开关；即便旧库误存了 adaptive-thinking
+    /// 标签，发送侧对非 MiniMax 模型也要发 enabled/disabled，而不是发 adaptive。
+    @Test
+    void kimiLegacyK3ToggleSendsEnabledDisabledNotAdaptive() throws Exception {
+        String base = "http://127.0.0.1:1/v1";
+        ChatEndpoints.Profile profile = new ChatEndpoints.Profile(
+                "kimi-coding", ChatEndpoints.ANTHROPIC_MESSAGES, base,
+                "/models", "/messages", "anthropic", Map.of(), List.of("k3"), null, null);
+        for (String dialect : List.of(ChatCapabilities.ReasoningMode.DIALECT_THINKING,
+                ChatCapabilities.ReasoningMode.DIALECT_ADAPTIVE_THINKING)) {
+            ChatCapabilities.ReasoningMode mode = new ChatCapabilities.ReasoningMode(
+                    "toggle", true, List.of(), 0, 0, "probe", dialect);
+            ChatProtocol.ChatRequest onReq = new ChatProtocol.ChatRequest("k3", null,
+                    List.of(new ChatProtocol.ChatMessage("user", "hi", List.of())), null, 4096, "on", mode, List.of(), false, false);
+            String onBody = readPublisherBody(new AnthropicProtocol().prepare(profile, onReq));
+            assertTrue(onBody.contains("\"type\":\"enabled\""), "on must send thinking.type=enabled: " + onBody);
+            assertFalse(onBody.contains("adaptive"), "must not send adaptive for Kimi K3: " + onBody);
+            assertFalse(onBody.contains("budget_tokens"), "toggle must not send budget_tokens: " + onBody);
+
+            ChatProtocol.ChatRequest offReq = new ChatProtocol.ChatRequest("k3", null,
+                    List.of(new ChatProtocol.ChatMessage("user", "hi", List.of())), null, 4096, "off", mode, List.of(), false, false);
+            String offBody = readPublisherBody(new AnthropicProtocol().prepare(profile, offReq));
+            assertTrue(offBody.contains("\"type\":\"disabled\""), "off must send thinking.type=disabled: " + offBody);
+        }
+    }
+
+    private static String readPublisherBody(HttpRequest req) throws Exception {
+        var future = new java.util.concurrent.CompletableFuture<byte[]>();
+        var baos = new java.io.ByteArrayOutputStream();
+        req.bodyPublisher().orElseThrow().subscribe(new java.util.concurrent.Flow.Subscriber<java.nio.ByteBuffer>() {
+            @Override public void onSubscribe(java.util.concurrent.Flow.Subscription s) { s.request(Long.MAX_VALUE); }
+            @Override public void onNext(java.nio.ByteBuffer item) {
+                byte[] b = new byte[item.remaining()];
+                item.get(b);
+                baos.write(b, 0, b.length);
+            }
+            @Override public void onError(Throwable throwable) { future.completeExceptionally(throwable); }
+            @Override public void onComplete() { future.complete(baos.toByteArray()); }
+        });
+        return new String(future.get(5, java.util.concurrent.TimeUnit.SECONDS), StandardCharsets.UTF_8);
     }
 
     private static JsonObject readJson(HttpExchange exchange) throws IOException {
