@@ -2403,32 +2403,36 @@ button.rw-tag:disabled { opacity: 0.4; cursor: default; }
   background: var(--rw-tool-bg, var(--monet-surface-container-lowest));
 }
 
-/* prose 模式正文：无气泡卡片，段落直接排版 */
+/* prose 模式正文：轻量半透明气泡——保持分段层次，柔和透出壁纸且不压字 */
 .rw-root .studio-timeline-prose {
   min-width: 0;
   font-size: 14px;
   line-height: 1.72;
   color: var(--monet-on-surface);
+  background: var(--rw-bubble-bg, color-mix(in srgb, var(--monet-surface-container-lowest) 76%, transparent));
+  padding: 10px 14px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--monet-outline-variant) 42%, transparent);
 }
 .rw-root .studio-timeline .studio-timeline-text-item.is-prose {
-  margin: 2px 0;
+  margin: 4px 0;
+}
+.rw-root.rw-frost-on .studio-timeline-prose {
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
 }
 .rw-root .chat-msg.assistant .chat-msg-body.rw-assistant-body {
   max-width: 100%;
 }
 
-/* 铺壁纸时整轮助手回复共用一个柔和底卡，内部思考/工具/正文不再各自套框 */
+/* 铺壁纸时助手正文直接由各自的半透明 prose 气泡承载（外框透明，让壁纸透进气泡间隙），
+   思考与工具组不再额外套一层大底卡。 */
 .rw-root.rw-wallpaper-on .chat-msg.assistant .chat-msg-body.rw-assistant-body {
-  background: var(--rw-tool-bg, var(--monet-surface-container-lowest));
-  border: 1px solid var(--monet-outline-variant);
-  border-radius: 12px;
-  padding: 10px 14px;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.06);
-}
-.rw-root.rw-wallpaper-on.rw-frost-on .chat-msg.assistant .chat-msg-body.rw-assistant-body {
-  background: var(--rw-bubble-bg, var(--monet-surface-container-lowest));
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+  box-shadow: none;
 }
 
 /* 回复末尾与用户消息操作栏：去掉胶囊边框和底色，只留轻巧文字按钮 */
