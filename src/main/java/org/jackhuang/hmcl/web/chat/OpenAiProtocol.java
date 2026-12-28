@@ -252,7 +252,19 @@ public final class OpenAiProtocol implements ChatProtocol {
             }
         }
 
-        // 阿里百炼 / 通义：enable_thinking + thinking_budget（compatible-mode 的扩展字段）。
+        // 千问优先原生 reasoning_effort（官方文档：支持档位的型号不与 thinking_budget 混发）
+        if ("dashscope".equals(family) && !ChatCapabilities.ReasoningMode.DIALECT_DASHSCOPE.equals(dialect)
+                && !ChatCapabilities.ReasoningMode.DIALECT_DASHSCOPE_TOGGLE.equals(dialect)
+                && org.hdsl.rescue.model.ReasoningParams.supportsQwenEffort(model)) {
+            if (off) {
+                if (canDisable) body.addProperty("reasoning_effort", "none");
+                return;
+            }
+            String def = model != null && model.toLowerCase(java.util.Locale.ROOT).contains("qwen4-") ? "high" : "xhigh";
+            body.addProperty("reasoning_effort", on ? def : mapEffort(mode, normalized));
+            return;
+        }
+        // 阿里百炼 / 通义老款 thinking_budget（仅端点/型号不支持 reasoning_effort 时使用）
         // 不再同时发 reasoning_effort：百炼端点明确拒绝两者并存
         // （'reasoning_effort' and 'thinking_budget' cannot be set simultaneously → 400）。
         if ("dashscope".equals(family)
@@ -266,7 +278,7 @@ public final class OpenAiProtocol implements ChatProtocol {
             }
             body.addProperty("enable_thinking", true);
             if (!on) {
-                body.addProperty("thinking_budget", budgetFor(normalized, mode));
+                body.addProperty("thinking_budget", qwenBudgetFor(normalized, mode));
             }
             return;
         }
@@ -430,12 +442,21 @@ public final class OpenAiProtocol implements ChatProtocol {
             default -> 4_096;
         };
         if (mode != null) {
-            if (mode.minBudget() > 0) {
-                budget = Math.max(budget, mode.minBudget());
-            }
-            if (mode.maxBudget() > 0) {
-                budget = Math.min(budget, mode.maxBudget());
-            }
+            if (mode.minBudget() > 0) budget = Math.max(budget, mode.minBudget());
+            if (mode.maxBudget() > 0) budget = Math.min(budget, mode.maxBudget());
+        }
+        return budget;
+    }
+
+    private static int qwenBudgetFor(String normalized, @Nullable ChatCapabilities.ReasoningMode mode) {
+        int budget = switch (normalized) {
+            case "low", "minimal" -> 4_096;
+            case "medium" -> 16_384;
+            default -> 262_144;
+        };
+        if (mode != null) {
+            if (mode.minBudget() > 0) budget = Math.max(budget, mode.minBudget());
+            if (mode.maxBudget() > 0) budget = Math.min(budget, mode.maxBudget());
         }
         return budget;
     }

@@ -138,6 +138,43 @@ class ChatProbeTest {
         }
     }
 
+    @Test
+    void qwenProbePrefersReasoningEffortOverThinkingBudget() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/chat/completions", exchange -> {
+            JsonObject body = readJson(exchange);
+            // 官方新式端点：同时支持 effort 与 budget，但按用户要求应优先探测/使用 effort
+            if (body.has("thinking_budget") && body.has("reasoning_effort")) {
+                writeError(exchange, 400, "cannot set both"); return;
+            }
+            String eff = body.has("reasoning_effort") ? body.get("reasoning_effort").getAsString() : null;
+            if (eff != null && !(List.of("low", "medium", "high", "xhigh", "max", "none")).contains(eff)) {
+                writeError(exchange, 400, "invalid reasoning_effort"); return;
+            }
+            if ("none".equals(eff) || (body.has("enable_thinking") && !body.get("enable_thinking").getAsBoolean())) {
+                writeSse(exchange, "{\"content\":\"4,3\"}"); return;
+            }
+            writeSse(exchange, "{\"reasoning_content\":\"思考\"}");
+        });
+        server.start();
+        Path data = Files.createTempDirectory("hdsl-qwen-eff-pref");
+        ChatStore store = new ChatStore(data);
+        try {
+            ChatProbeService probes = new ChatProbeService(store, data);
+            String base = "http://127.0.0.1:" + server.getAddress().getPort() + "/v1";
+            ChatEndpoints.Profile profile = new ChatEndpoints.Profile(
+                    "probe-account", ChatEndpoints.OPENAI_COMPLETIONS, base,
+                    "/models", "/chat/completions", "bearer", Map.of(),
+                    List.of("qwen3.8-flash"), null, null);
+            JsonObject result = probes.reasoningTest(profile, "qwen3.8-flash");
+            assertEquals("effort", result.get("dialect").getAsString(), "reasoning_effort must be preferred over dashscope budget: " + result);
+            assertTrue(result.get("canDisable").getAsBoolean());
+        } finally {
+            server.stop(0);
+            store.close();
+        }
+    }
+
     /// 测出百炼方言：enable_thinking + thinking_budget 有效、能关思考，结论写库。
     @Test
     void reasoningProbeDiscoversDashscopeDialect() throws Exception {
@@ -224,9 +261,9 @@ class ChatProbeTest {
             ChatEndpoints.Profile profile = new ChatEndpoints.Profile(
                     "probe-account", ChatEndpoints.OPENAI_COMPLETIONS, base,
                     "/models", "/chat/completions", "bearer", Map.of(),
-                    List.of("qwen4-35b-a3b"), null, null);
+                    List.of("custom-effort-endpoint-model"), null, null);
 
-            JsonObject result = probes.reasoningTest(profile, "qwen4-35b-a3b");
+            JsonObject result = probes.reasoningTest(profile, "custom-effort-endpoint-model");
             assertEquals("probed", result.get("verdict").getAsString(), result.toString());
             assertEquals("effort", result.get("dialect").getAsString());
             assertTrue(result.get("canDisable").getAsBoolean());

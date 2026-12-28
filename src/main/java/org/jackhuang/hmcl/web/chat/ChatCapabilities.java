@@ -252,6 +252,25 @@ public final class ChatCapabilities {
         // 百炼 thinking_budget 方言的档位是预算映射标签，不走顶层 reasoning_effort 表。
         if (dashscopeDialect) return mode;
 
+        if ("dashscope".equals(family) && !dashscopeDialect) {
+            if (org.hdsl.rescue.model.ReasoningParams.supportsQwenEffort(model)
+                    && (dialect.isEmpty() || ReasoningMode.DIALECT_EFFORT.equals(dialect))) {
+                List<String> qEff = org.hdsl.rescue.model.ReasoningParams.qwenEfforts(model);
+                List<String> full = new java.util.ArrayList<>();
+                if (mode.canDisable()) full.add("none");
+                full.addAll(qEff);
+                // 若原本 mode.efforts 含 "none" 前缀或不含 "none"（probe 风格），保持一致，交由 canDisable 驱动「关」
+                List<String> clean = mode.efforts().contains("none") ? full : qEff;
+                return new ReasoningMode("effort", mode.canDisable(), List.copyOf(clean),
+                        0, 0, mode.source(), ReasoningMode.DIALECT_EFFORT);
+            } else if (!org.hdsl.rescue.model.ReasoningParams.supportsQwenEffort(model)
+                    && dialect.isEmpty() && mode.efforts().contains("high")) {
+                // 老款只支持预算档：将旧的 4 档标签归一化为官方 3 档预算区间 low/medium/xhigh
+                return new ReasoningMode("effort", mode.canDisable(), List.of("low", "medium", "xhigh"),
+                        mode.minBudget(), mode.maxBudget(), mode.source(), ReasoningMode.DIALECT_DASHSCOPE);
+            }
+        }
+
         List<String> officialEfforts = null;
         Boolean officialCanDisable = null; // null = 尊重探针/手动对「能否关闭」的实测结果
         String officialDialect = null;
@@ -340,8 +359,7 @@ public final class ChatCapabilities {
         if (mode == null || !mode.canDisable()) {
             return mode;
         }
-        boolean always = org.hdsl.rescue.model.ReasoningParams.isMinimaxForcedEffort(model)
-                || org.hdsl.rescue.model.ReasoningParams.isKimiK32Flash(model);
+        boolean always = org.hdsl.rescue.model.ReasoningParams.isMinimaxForcedEffort(model);
         if (!always) {
             return mode;
         }
@@ -422,8 +440,8 @@ public final class ChatCapabilities {
         // K3.2 Flash 五档 low/medium/high/xhigh/max 且可关（none）；K2.6/K2.7 是开关。
         if ("kimi".equals(family)) {
             if (org.hdsl.rescue.model.ReasoningParams.isKimiK32Flash(model)) {
-                // Kimi 公开 API 官方口径 K3.2 Flash 始终思考（默认不可关）；若网关（如 Kimi Code）实测支持 none，探针会写回 canDisable=true
-                return new ReasoningMode("effort", false,
+                // K3.2 Flash 五档；默认可关（Kimi Code 口 effort=none 实测 0 思考），不支持的公开 API 网关由探针实测写回 false
+                return new ReasoningMode("effort", true,
                         org.hdsl.rescue.model.ReasoningParams.kimiK32FlashEfforts(),
                         0, 0, "vendor", ReasoningMode.DIALECT_EFFORT);
             }
@@ -462,11 +480,17 @@ public final class ChatCapabilities {
             return new ReasoningMode("effort", true, List.copyOf(values),
                     0, 0, entry == null ? "vendor" : "catalog");
         }
-        // 百炼/通义用 enable_thinking + thinking_budget；对用户仍然呈现强度档
+        // 千问优先原生 reasoning_effort（qwen4-max/35b 为 low/high/xhigh；qwen3.8 与 qwen3.6-flash 为 low/medium/xhigh）；
+        // 其余老款 Qwen 才退回 thinking_budget（三档预算标签 low=4096 / medium=16384 / xhigh=262144）。
         if ("dashscope".equals(family)) {
-            List<String> values = declared.isEmpty() ? List.of("low", "medium", "high", "xhigh") : declared;
+            if (org.hdsl.rescue.model.ReasoningParams.supportsQwenEffort(model)) {
+                return new ReasoningMode("effort", true,
+                        org.hdsl.rescue.model.ReasoningParams.qwenEfforts(model), 0, 0, "vendor",
+                        ReasoningMode.DIALECT_EFFORT);
+            }
+            List<String> values = List.of("low", "medium", "xhigh");
             return new ReasoningMode("effort", true, values, 0, 0,
-                    entry == null ? "vendor" : "catalog");
+                    entry == null ? "vendor" : "catalog", ReasoningMode.DIALECT_DASHSCOPE);
         }
         // 其余 OpenAI 兼容端点：reasoning_effort。预算类声明也按强度呈现，
         // 因为我们的编码器只对 Anthropic 发 budget_tokens。

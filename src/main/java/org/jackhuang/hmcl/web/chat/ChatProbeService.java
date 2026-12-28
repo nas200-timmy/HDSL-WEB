@@ -245,25 +245,9 @@ public final class ChatProbeService {
                     efforts = probeOutputConfigEfforts(profile, protocol, model, batch, trials);
                 }
             } else {
-                // 1) 百炼 / DashScope：enable_thinking + thinking_budget
-                JsonObject dsBudget = new JsonObject();
-                dsBudget.addProperty("enable_thinking", true);
-                dsBudget.addProperty("thinking_budget", 1_024);
-                Trial dsTrial = probeCall(profile, protocol, model, batch, "enable_thinking + thinking_budget", dsBudget);
-                trials.add(dsTrial);
-                if (dsTrial.reasoned()) {
-                    dialect = ChatCapabilities.ReasoningMode.DIALECT_DASHSCOPE;
-                    kind = "effort";
-                    efforts = List.of("low", "medium", "high", "xhigh");
-                    JsonObject off = new JsonObject();
-                    off.addProperty("enable_thinking", false);
-                    Trial offTrial = probeCall(profile, protocol, model, batch, "enable_thinking=false", off);
-                    trials.add(offTrial);
-                    canDisable = offTrial.accepted() && offTrial.silent();
-                }
-
-                // 2) 通用 reasoning_effort
-                if (dialect.isEmpty()) {
+                // 1) 优先原生 reasoning_effort（用户拍板：能用 reasoning_effort 就不用 thinking_budget；
+                //    百炼官方规定两者互斥不可同发）。探测顺序也严格先 effort 后 budget。
+                {
                     List<String> accepted = new ArrayList<>();
                     for (String effort : EFFORT_LEVELS) {
                         JsonObject body = new JsonObject();
@@ -273,7 +257,7 @@ public final class ChatProbeService {
                         if (t.reasoned()) {
                             accepted.add(effort);
                         } else if (effort.equals("low") && !t.accepted()) {
-                            break; // 这个字段直接被拒，不必再试其它档位
+                            break; // reasoning_effort 字段被拒（400），退回 thinking_budget 预算探测
                         }
                     }
                     if (!accepted.isEmpty()) {
@@ -283,6 +267,25 @@ public final class ChatProbeService {
                         JsonObject off = new JsonObject();
                         off.addProperty("reasoning_effort", "none");
                         Trial offTrial = probeCall(profile, protocol, model, batch, "reasoning_effort=none", off);
+                        trials.add(offTrial);
+                        canDisable = offTrial.accepted() && offTrial.silent();
+                    }
+                }
+
+                // 2) 仅在 reasoning_effort 不可用时才退回百炼 thinking_budget 预算方言
+                if (dialect.isEmpty()) {
+                    JsonObject dsBudget = new JsonObject();
+                    dsBudget.addProperty("enable_thinking", true);
+                    dsBudget.addProperty("thinking_budget", 4_096);
+                    Trial dsTrial = probeCall(profile, protocol, model, batch, "enable_thinking + thinking_budget", dsBudget);
+                    trials.add(dsTrial);
+                    if (dsTrial.reasoned()) {
+                        dialect = ChatCapabilities.ReasoningMode.DIALECT_DASHSCOPE;
+                        kind = "effort";
+                        efforts = List.of("low", "medium", "xhigh");
+                        JsonObject off = new JsonObject();
+                        off.addProperty("enable_thinking", false);
+                        Trial offTrial = probeCall(profile, protocol, model, batch, "enable_thinking=false", off);
                         trials.add(offTrial);
                         canDisable = offTrial.accepted() && offTrial.silent();
                     }
@@ -407,10 +410,20 @@ public final class ChatProbeService {
                     enableOff = probeCall(profile, protocol, model, batch, "enable_thinking=false", off);
                     trials.add(enableOff);
                     if (enableOff.accepted() && enableOff.silent()) {
-                        dialect = ChatCapabilities.ReasoningMode.DIALECT_DASHSCOPE;
-                        kind = "effort";
                         canDisable = true;
-                        efforts = List.of("low", "medium", "high", "xhigh");
+                        // 先确认 reasoning_effort 是否被端点原生接受，能用则优先 effort 方言
+                        Trial effLow = probeCall(profile, protocol, model, batch,
+                                "reasoning_effort=low", effortBody("low"));
+                        trials.add(effLow);
+                        if (effLow.accepted()) {
+                            dialect = ChatCapabilities.ReasoningMode.DIALECT_EFFORT;
+                            kind = "effort";
+                            efforts = probeEfforts(profile, protocol, model, batch, trials);
+                        } else {
+                            dialect = ChatCapabilities.ReasoningMode.DIALECT_DASHSCOPE;
+                            kind = "effort";
+                            efforts = List.of("low", "medium", "xhigh");
+                        }
                     }
                 }
 
@@ -478,6 +491,7 @@ public final class ChatProbeService {
                         } else {
                             dialect = ChatCapabilities.ReasoningMode.DIALECT_DASHSCOPE;
                             kind = "effort";
+                            efforts = List.of("low", "medium", "xhigh");
                         }
                     }
                     canDisable = false;
