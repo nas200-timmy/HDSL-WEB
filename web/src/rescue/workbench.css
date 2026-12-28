@@ -1520,7 +1520,7 @@ button.rw-tag:disabled { opacity: 0.4; cursor: default; }
   border: 1px solid var(--monet-outline-variant);
   border-radius: 14px;
   background: var(--monet-surface-container-lowest);
-  padding: 6px 10px 7px;
+  padding: 10px 14px 10px;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.05);
   transition: border-color 0.15s, box-shadow 0.15s;
 }
@@ -1537,9 +1537,9 @@ button.rw-tag:disabled { opacity: 0.4; cursor: default; }
   display: block;
   width: 100% !important;
   box-sizing: border-box;
-  min-height: 56px;
-  max-height: 220px;
-  padding: 6px 4px 8px;
+  min-height: 96px;
+  max-height: 300px;
+  padding: 8px 6px 10px;
   border: 0 !important;
   border-radius: 0;
   background: transparent !important;
@@ -1556,7 +1556,7 @@ button.rw-tag:disabled { opacity: 0.4; cursor: default; }
   align-items: center;
   gap: 6px;
   margin: 0 -4px;
-  padding: 6px 4px 0;
+  padding: 10px 4px 0;
   border-top: 1px solid var(--monet-outline-variant);
 }
 .rw-root .rescue-composer .rescue-bar-primary,
@@ -2486,8 +2486,8 @@ button.rw-tag:disabled { opacity: 0.4; cursor: default; }
     gap: 6px;
   }
   .rw-root.rescue-theme .rescue-composer .rescue-composer-input {
-    min-height: 44px;
-    max-height: 120px;
+    min-height: 56px;
+    max-height: 140px;
     padding: 8px 10px;
     border-radius: 6px;
     font-size: 13.5px;
