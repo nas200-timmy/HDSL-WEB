@@ -114,8 +114,9 @@ public final class BootstrapApiServlet extends HttpServlet {
                 return "CA 证书已就绪";
             });
             case "python" -> tasks.submit("bootstrap-python", null, live -> {
-                live.update("下载并校验 CPython", -1);
-                PythonRuntimeManager.Installed installed = PythonRuntimeManager.ensureShared();
+                live.update("准备共享 CPython（无预编译包的平台将从官方源码编译）", -1);
+                PythonRuntimeManager.Installed installed = PythonRuntimeManager.defaultManager()
+                        .ensureDefault((message, fraction) -> live.update(message, fraction));
                 return "CPython " + installed.version() + " 已就绪";
             });
             case "toolchain" -> tasks.submit("bootstrap-toolchain", null, live -> {

@@ -17,6 +17,7 @@
  */
 package org.jackhuang.hmcl.web.brand;
 
+import org.jackhuang.hmcl.dsh.BootstrapCatalog;
 import org.jackhuang.hmcl.dsh.BootstrapRuntimeManager;
 import org.jackhuang.hmcl.dsh.BuildToolchainManager;
 import org.jackhuang.hmcl.dsh.DshNodeRuntime;
@@ -3618,9 +3619,23 @@ public final class BrandInstaller {
             throws BrandException {
         PythonRuntimeManager.Artifact artifact = PythonRuntimeManager.defaultArtifact();
         if (artifact == null) {
-            throw new BrandException("python_runtime_missing: this build pins no CPython "
-                    + PythonRuntimeManager.defaultVersion() + " for "
-                    + OperatingSystem.CURRENT_OS + "/" + Architecture.CURRENT_ARCH);
+            // No python-build-standalone archive (e.g. FreeBSD): compile the
+            // pinned official CPython source tarball with the host compiler.
+            BootstrapCatalog.PythonSource source = PythonRuntimeManager.sourcePin();
+            if (!PythonRuntimeManager.sourceFallbackAvailable() || source == null) {
+                throw new BrandException("python_runtime_missing: this build pins no CPython "
+                        + PythonRuntimeManager.defaultVersion() + " for "
+                        + OperatingSystem.CURRENT_OS + "/" + Architecture.CURRENT_ARCH);
+            }
+            message.accept("当前平台无预编译 CPython 包，使用官方源码包 " + source.version()
+                    + " 本地编译安装（PSF-2.0 许可，不内嵌 pip，交给 uv）");
+            try {
+                return PythonRuntimeManager.defaultManager().ensureDefault(
+                        (line, fraction) -> message.accept(line + " (" + Math.round(fraction * 100) + "%)"));
+            } catch (IOException e) {
+                throw new BrandException("python_runtime_missing: could not build CPython "
+                        + PythonRuntimeManager.defaultVersion() + " from source: " + e.getMessage(), e);
+            }
         }
         BrandSources.Effective mirror = BrandSources.python();
         if (!BrandSources.PYTHON_DEFAULT.equals(mirror.url())) {
