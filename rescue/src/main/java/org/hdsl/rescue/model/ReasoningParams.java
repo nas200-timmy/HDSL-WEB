@@ -168,7 +168,6 @@ public final class ReasoningParams {
         if ("kimi".equals(family)) {
             if (isKimiK32Flash(model)) {
                 if (off) {
-                    // K3.2 Flash 官方始终思考：off 不发字段（不依赖网关 none 映射）
                     return;
                 }
                 body.addProperty("reasoning_effort", on ? "max" : mapEffort(mode, normalized));
