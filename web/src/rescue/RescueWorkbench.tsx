@@ -61,6 +61,7 @@ import {
 } from "./ArtifactDelivery";
 import { RescueAppearancePanel } from "./RescueAppearancePanel";
 import { PermissionRulesPanel } from "./PermissionRulesPanel";
+import { ContextArchiveDialog } from "./ContextArchiveDialog";
 import {
   decorateResolvedVars,
   presetById,
@@ -678,6 +679,8 @@ export function RescueWorkbench() {
   const [fileError, setFileError] = useState<string | null>(null);
   const [diagOpen, setDiagOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [archiveCount, setArchiveCount] = useState(0);
+  const [archiveOpen, setArchiveOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<"models" | "settings" | "appearance">("models");
   const [overview, setOverview] = useState<RescueOverview | null>(null);
   const [checkpoints, setCheckpoints] = useState<RescueCheckpoint[]>([]);
@@ -1141,6 +1144,7 @@ export function RescueWorkbench() {
           break;
         }
         case "compaction":
+          if (typeof event.archiveCount === "number") setArchiveCount(event.archiveCount);
           setChatItems((prev) => [...prev, {
             key: nk(),
             role: "notice",
@@ -1298,6 +1302,8 @@ export function RescueWorkbench() {
 
   const applySession = useCallback((session: RescueSession, opts?: { keepPanels?: boolean }) => {
     setCurrent(session);
+    setArchiveCount(session.archiveCount ?? 0);
+    setArchiveOpen(false);
     toolStartsRef.current = {};
     setChatItems(historyToChatItems(session));
     setTodos(session.todos ?? []);
@@ -3030,6 +3036,17 @@ export function RescueWorkbench() {
                 </div>
               )}
               <div className="rescue-chat-inner" ref={innerRef}>
+                {archiveCount > 0 && current && (
+                  <button
+                    type="button"
+                    className="btn btn-text rw-view-archive-banner"
+                    style={{ alignSelf: "center", fontSize: 12, border: "1px dashed var(--monet-outline-variant)", borderRadius: 999, padding: "4px 14px", marginBottom: 4 }}
+                    title="查看历次上下文压缩时被归档的早期消息原文"
+                    onClick={() => setArchiveOpen(true)}
+                  >
+                    查看归档上下文（{archiveCount} 条早期消息）
+                  </button>
+                )}
                 {renderedItems.map((item) => (
                   <div key={item.key} className="rw-virtual-item">
                     {renderChatItem(item)}
@@ -4016,6 +4033,13 @@ export function RescueWorkbench() {
           )}
         </div>
       </RwModal>
+
+      <ContextArchiveDialog
+        sessionId={current?.id ?? null}
+        open={archiveOpen}
+        onClose={() => setArchiveOpen(false)}
+        onCountUpdate={setArchiveCount}
+      />
 
       <RwModal open={workspaceModal} title="添加工作区" onClose={() => setWorkspaceModal(false)}>
         <div className="rw-form">

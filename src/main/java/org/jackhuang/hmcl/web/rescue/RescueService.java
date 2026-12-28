@@ -1290,6 +1290,7 @@ public final class RescueService {
                 history.add(messageToJson(m));
             }
         }
+        o.addProperty("archiveCount", archiveCount(idOf(session)));
         o.add("history", history);
         o.add("todos", session.runtime.todos());
         o.addProperty("planMode", session.runtime.planMode());
@@ -3549,6 +3550,7 @@ public final class RescueService {
         session.contextSampleIndex = -1;
         LOG.info("Compacted rescue session " + session.id + ": " + snapshot.size() + " -> " + kept.size()
                 + " messages, archived " + archived + " for RecallContext");
+        ev.addProperty("archiveCount", archiveCount(idOf(session)));
         fillContextInfo(ev, session);
         broadcast(session, ev);
     }
@@ -3625,6 +3627,100 @@ public final class RescueService {
             cleaned.add(m);
         }
         return cleaned;
+    }
+
+    private final Map<String, long[]> archiveCountCache = new ConcurrentHashMap<>();
+    private final Map<String, Long> archiveCountMtime = new ConcurrentHashMap<>();
+
+    /// Number of archived (compaction-dropped) messages for a session, cached by file mtime.
+    public int archiveCount(String sessionId) {
+        try {
+            Path f = store.archiveFile(sessionId);
+            if (!Files.isRegularFile(f)) return 0;
+            long mtime = Files.getLastModifiedTime(f).toMillis();
+            Long cachedAt = archiveCountMtime.get(sessionId);
+            long[] cached = archiveCountCache.get(sessionId);
+            if (cachedAt != null && cachedAt == mtime && cached != null) return (int) cached[0];
+            List<Message> all = store.readArchive(sessionId);
+            archiveCountMtime.put(sessionId, mtime);
+            archiveCountCache.put(sessionId, new long[]{all.size()});
+            return all.size();
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    public JsonObject contextArchive(String sessionId, @Nullable String query, @Nullable String role,
+                                     int from, int count, boolean reverse) {
+        int safeFrom = Math.max(0, from);
+        int safeCount = Math.max(1, Math.min(100, count <= 0 ? 30 : count));
+        List<Message> all;
+        try {
+            all = store.readArchive(sessionId);
+        } catch (IOException e) {
+            all = List.of();
+        }
+        String needle = query == null || query.isBlank() ? null : query.trim().toLowerCase(Locale.ROOT);
+        String roleFilter = role == null || role.isBlank() || role.equals("all") ? null
+                : role.trim().toLowerCase(Locale.ROOT);
+        JsonArray page = new JsonArray();
+        int totalMatched = 0;
+        for (int n = 0; n < all.size(); n++) {
+            int index = reverse ? (all.size() - 1 - n) : n;
+            Message m = all.get(index);
+            String roleName = m.role().name().toLowerCase(Locale.ROOT);
+            if (roleFilter != null && !roleFilter.equals(roleName)) continue;
+            if (needle != null && !archiveMessageMatches(m, needle)) continue;
+            if (totalMatched >= safeFrom && page.size() < safeCount) {
+                JsonObject item = new JsonObject();
+                item.addProperty("index", index);
+                item.addProperty("role", roleName);
+                if (m.model() != null) item.addProperty("model", m.model());
+                item.addProperty("content", clipArchiveText(m.content(), 120_000));
+                if (m.thinking() != null && !m.thinking().isBlank()) {
+                    item.addProperty("thinking", clipArchiveText(m.thinking(), 40_000));
+                }
+                if (m.toolCallId() != null) item.addProperty("toolCallId", m.toolCallId());
+                if (m.name() != null) item.addProperty("name", m.name());
+                if (m.toolCalls() != null && !m.toolCalls().isEmpty()) {
+                    JsonArray calls = new JsonArray();
+                    for (ToolCall tc : m.toolCalls()) {
+                        JsonObject c = new JsonObject();
+                        c.addProperty("id", tc.id());
+                        c.addProperty("name", tc.name());
+                        c.addProperty("arguments", clipArchiveText(tc.argumentsJson(), 30_000));
+                        calls.add(c);
+                    }
+                    item.add("toolCalls", calls);
+                }
+                page.add(item);
+            }
+            totalMatched++;
+        }
+        JsonObject out = new JsonObject();
+        out.addProperty("archiveCount", all.size());
+        out.addProperty("totalMatched", totalMatched);
+        out.addProperty("from", safeFrom);
+        out.addProperty("reverse", reverse);
+        out.add("items", page);
+        return out;
+    }
+
+    private static String clipArchiveText(@Nullable String s, int max) {
+        if (s == null) return "";
+        return s.length() <= max ? s : s.substring(0, max) + "\n…(本条过长已截断展示，完整原文在磁盘归档文件中)";
+    }
+
+    private static boolean archiveMessageMatches(Message m, String needle) {
+        if (m.content() != null && m.content().toLowerCase(Locale.ROOT).contains(needle)) return true;
+        if (m.thinking() != null && m.thinking().toLowerCase(Locale.ROOT).contains(needle)) return true;
+        if (m.toolCalls() != null) {
+            for (ToolCall tc : m.toolCalls()) {
+                if (tc.name().toLowerCase(Locale.ROOT).contains(needle)) return true;
+                if (tc.argumentsJson() != null && tc.argumentsJson().toLowerCase(Locale.ROOT).contains(needle)) return true;
+            }
+        }
+        return m.name() != null && m.name().toLowerCase(Locale.ROOT).contains(needle);
     }
 
     /// The `RecallContext` view over the messages earlier compactions dropped.

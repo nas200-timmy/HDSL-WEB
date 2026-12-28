@@ -137,6 +137,7 @@ export interface RescueSession {
   model: string;
   connectionId?: string;
   workspace?: string;
+  archiveCount?: number;
   contextWindow?: number;
   contextTokens?: number;
   contextPercent?: number;
@@ -276,6 +277,7 @@ export interface RescueEvent {
   title?: string;
   workspace?: string;
   command?: string;
+  archiveCount?: number;
   contextWindow?: number;
   contextTokens?: number;
   contextPercent?: number;

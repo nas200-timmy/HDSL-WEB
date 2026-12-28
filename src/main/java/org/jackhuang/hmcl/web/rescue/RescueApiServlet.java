@@ -187,6 +187,16 @@ public final class RescueApiServlet extends HttpServlet {
             }
             if (path.startsWith("/sessions/")) {
                 String rest = path.substring("/sessions/".length());
+                if (rest.endsWith("/context-archive")) {
+                    String id = rest.substring(0, rest.length() - "/context-archive".length());
+                    String q = req.getParameter("query");
+                    String role = req.getParameter("role");
+                    int from = parseIntOr(req.getParameter("from"), 0);
+                    int count = parseIntOr(req.getParameter("count"), 30);
+                    boolean reverse = "true".equals(req.getParameter("reverse"));
+                    send(resp, service.contextArchive(id, q, role, from, count, reverse));
+                    return;
+                }
                 if (rest.endsWith("/stream")) {
                     String id = rest.substring(0, rest.length() - "/stream".length());
                     stream(id, resp);
@@ -988,5 +998,10 @@ public final class RescueApiServlet extends HttpServlet {
         JsonObject o = new JsonObject();
         o.addProperty("error", message);
         resp.getWriter().write(GSON.toJson(o));
+    }
+
+    private static int parseIntOr(String s, int fallback) {
+        try { return s == null || s.isBlank() ? fallback : Integer.parseInt(s.trim()); }
+        catch (NumberFormatException e) { return fallback; }
     }
 }
