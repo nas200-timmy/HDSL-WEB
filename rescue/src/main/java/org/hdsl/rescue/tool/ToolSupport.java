@@ -12,6 +12,7 @@ package org.hdsl.rescue.tool;
 import com.google.gson.JsonObject;
 import org.hdsl.rescue.core.AgentAccess;
 import org.hdsl.rescue.core.PermissionGate;
+import org.hdsl.rescue.core.ToolContext;
 import org.hdsl.rescue.core.ToolException;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
@@ -139,5 +140,146 @@ final class ToolSupport {
         }
         return text.substring(0, maxChars)
                 + "\n\n… (output truncated, " + text.length() + " characters total)";
+    }
+
+    private static final int HEAD_KEEP_CHARS = 4096;
+
+    /// Keeps the head (4 KiB by default, or one third of small limits) and the tail so the
+    /// model still sees the final error summary / exit diagnostics that usually
+    /// explain a failure. Fits inside `maxChars` including the omission note.
+    static String boundHeadTail(String text, int maxChars) {
+        if (text == null || text.length() <= maxChars) {
+            return text == null ? "" : text;
+        }
+        int head = Math.min(HEAD_KEEP_CHARS, maxChars / 3);
+        int tail = Math.max(1, maxChars - head - 72);
+        String marker = "\n\n… (middle omitted: "
+                + (text.length() - head - tail) + " of " + text.length() + " chars) …\n\n";
+        tail = Math.max(1, maxChars - head - marker.length());
+        return text.substring(0, head) + marker + text.substring(text.length() - tail);
+    }
+
+    record BoundedResult(String preview, @Nullable Path logFile) {
+    }
+
+    /// Bounds an already-written output log file and hands it to the model:
+    /// keeps 4 KiB head + tail preview, returns the workspace-visible path.
+    static BoundedResult boundExistingFile(Path logFile, long byteSize, int maxChars, ToolContext ctx) {
+        String preview;
+        try {
+            if (byteSize <= maxChars) {
+                return new BoundedResult(Files.readString(logFile, java.nio.charset.StandardCharsets.UTF_8), null);
+            }
+            preview = boundHeadTailBytes(logFile, maxChars);
+        } catch (Exception e) {
+            preview = bound(textFallbackNote(logFile), maxChars);
+        }
+        try {
+            Object wsOwner = Files.getOwner(ctx.workspace());
+            if (wsOwner instanceof java.nio.file.attribute.UserPrincipal owner) {
+                Files.setOwner(logFile, owner);
+            }
+            Files.setPosixFilePermissions(logFile, java.nio.file.attribute.PosixFilePermissions.fromString("rw-rw-r--"));
+        } catch (Exception ignored) {
+        }
+        ctx.afterFileWritten(logFile);
+        return new BoundedResult(preview
+                + "\n[full output saved to: " + logFile + " — use Read with offset/limit or Grep to inspect the omitted middle]",
+                logFile);
+    }
+
+    private static String textFallbackNote(Path p) {
+        return "(output saved to " + p + " but preview decoding failed)";
+    }
+
+    private static String boundHeadTailBytes(Path file, int maxChars) throws IOException {
+        long size = Files.size(file);
+        int headBytes = Math.min(HEAD_KEEP_CHARS, maxChars / 3);
+        byte[] head = new byte[headBytes];
+        byte[] tail = new byte[headBytes];
+        try (var in = Files.newInputStream(file)) {
+            int off = 0;
+            while (off < headBytes) {
+                int n = in.read(head, off, headBytes - off);
+                if (n < 0) break;
+                off += n;
+            }
+            long skip = Math.max(0, size - headBytes - tail.length);
+            long skipped = 0;
+            while (skipped < skip) {
+                long s = in.skip(skip - skipped);
+                if (s <= 0) { if (in.read() < 0) break; s = 1; }
+                skipped += s;
+            }
+            int toff = 0;
+            while (toff < tail.length) {
+                int n = in.read(tail, toff, tail.length - toff);
+                if (n < 0) break;
+                toff += n;
+            }
+        }
+        String h = new String(head, java.nio.charset.StandardCharsets.UTF_8);
+        String t = new String(tail, java.nio.charset.StandardCharsets.UTF_8);
+        return h + "\n\n… (middle omitted from " + size + " byte output) …\n\n" + t;
+    }
+
+    /// Bounds a tool output to head + tail and, when truncated, writes the full
+    /// text to `<workspace>/.rescue/tool-output/<label>.log` so the model can read
+    /// or grep the omitted middle with Read/Grep (both resolve inside workspace).
+    /// Failure to write the log degrades gracefully to head+tail truncation.
+    static BoundedResult boundWithLog(String text, int maxChars, @Nullable ToolContext ctx, String label) {
+        String safe = text == null ? "" : text;
+        if (safe.length() <= maxChars) {
+            return new BoundedResult(safe, null);
+        }
+        Path file = writeToolOutputLog(safe, ctx, label);
+        String preview = boundHeadTail(safe, maxChars);
+        if (file != null) {
+            preview += "\n[full output saved to: " + file + " — use Read with offset/limit or Grep to inspect the omitted middle]";
+        } else {
+            preview += "\n[full output could not be saved to disk; only head and tail are shown]";
+        }
+        return new BoundedResult(preview, file);
+    }
+
+    private static @Nullable Path writeToolOutputLog(String text, @Nullable ToolContext ctx, String label) {
+        try {
+            Path ws = ctx != null ? ctx.workspace() : Path.of("").toAbsolutePath().normalize();
+            Path dir = ws.resolve(".rescue").resolve("tool-output").normalize();
+            if (!dir.startsWith(ws)) return null;
+            Files.createDirectories(dir);
+            String cleanLabel = label == null ? "tool" : label.replaceAll("[^A-Za-z0-9._-]", "_");
+            if (cleanLabel.length() > 40) cleanLabel = cleanLabel.substring(0, 40);
+            String callPart = ctx != null && ctx.activeCallId() != null
+                    ? ctx.activeCallId().replaceAll("[^A-Za-z0-9._-]", "") : "";
+            if (callPart.length() > 24) callPart = callPart.substring(0, 24);
+            String name = cleanLabel + "-" + System.currentTimeMillis()
+                    + "-" + java.util.UUID.randomUUID().toString().substring(0, 8)
+                    + (callPart.isEmpty() ? "" : "-" + callPart) + ".log";
+            Path file = dir.resolve(name).normalize();
+            if (!file.startsWith(dir)) return null;
+            Files.writeString(file, text, java.nio.charset.StandardCharsets.UTF_8);
+            // Hand ownership to the workspace owner (usually uid 1000 when panel runs as
+            // root) and make it group/world readable so dropped-uid Read helpers succeed.
+            try {
+                Object wsOwner = Files.getOwner(ws);
+                if (wsOwner instanceof java.nio.file.attribute.UserPrincipal owner) {
+                    Files.setOwner(file, owner);
+                }
+                Files.setPosixFilePermissions(file, java.nio.file.attribute.PosixFilePermissions.fromString("rw-rw-r--"));
+            } catch (Exception ignored) {
+                try {
+                    Files.setPosixFilePermissions(file, java.nio.file.attribute.PosixFilePermissions.fromString("rw-r--r--"));
+                } catch (Exception ignored2) {
+                    // Non-POSIX filesystem: default permissions apply.
+                }
+            }
+            if (ctx != null) {
+                ctx.afterFileWritten(file);
+            }
+            return file.toAbsolutePath().normalize();
+        } catch (Exception e) {
+            return null;
+        }
     }
 }

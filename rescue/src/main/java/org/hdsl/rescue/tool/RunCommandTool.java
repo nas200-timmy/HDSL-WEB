@@ -223,14 +223,27 @@ public final class RunCommandTool implements Tool {
             throw new ToolException("could not start the command: " + e.getMessage(), e);
         }
 
-        final byte[][] holder = new byte[1][];
+        // Stream stdout/stderr into a system-temp scratch file: never touches
+        // the workspace for short commands, never loses bytes after 64 KiB.
+        Path scratch = null;
+        try {
+            scratch = Files.createTempFile("rescue-cmd-", ".tmp");
+        } catch (IOException ignored) {
+            scratch = null;
+        }
+        final Path scratchFile = scratch;
+        final byte[][] fallbackHolder = new byte[1][];
         final boolean[] overflow = new boolean[1];
         Thread reader = new Thread(() -> {
             try (InputStream in = process.getInputStream()) {
+                if (scratchFile != null) {
+                    Files.copy(in, scratchFile, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                    return;
+                }
                 java.io.ByteArrayOutputStream buf = new java.io.ByteArrayOutputStream();
                 byte[] chunk = new byte[8192];
                 int read;
-                int cap = MAX_OUTPUT * 4;
+                int cap = 16 * 1024 * 1024;
                 while ((read = in.read(chunk)) >= 0) {
                     if (buf.size() < cap) {
                         int room = cap - buf.size();
@@ -240,7 +253,7 @@ public final class RunCommandTool implements Tool {
                         overflow[0] = true;
                     }
                 }
-                holder[0] = buf.toByteArray();
+                fallbackHolder[0] = buf.toByteArray();
             } catch (IOException ignored) {
             }
         }, "rescue-cmd-reader");
@@ -268,12 +281,13 @@ public final class RunCommandTool implements Tool {
                 throw new ToolException("command timed out after " + timeoutSeconds
                         + " seconds and was killed");
             }
-            reader.join(2000);
+            reader.join(5000);
         } finally {
             if (!finished) {
                 destroyTree(process);
+                try { process.getInputStream().close(); } catch (IOException ignored) { }
+                try { reader.join(2000); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
             }
-            reader.interrupt();
             if (scriptFile != null) {
                 try {
                     Files.deleteIfExists(scriptFile);
@@ -281,22 +295,104 @@ public final class RunCommandTool implements Tool {
                     // The workspace tmp cleaner will catch the leftovers.
                 }
             }
+            if (!finished && scratchFile != null) {
+                try { Files.deleteIfExists(scratchFile); } catch (IOException ignored) { }
+            }
         }
         int exit = process.exitValue();
-        byte[] bytes = holder[0] == null ? new byte[0] : holder[0];
-        String text = new String(bytes, StandardCharsets.UTF_8);
-        boolean truncated = overflow[0] || text.length() > MAX_OUTPUT;
-        if (text.length() > MAX_OUTPUT) {
-            text = text.substring(0, MAX_OUTPUT);
+        String outputPreview;
+        boolean truncated;
+        String logPathToDelete = null;
+        if (scratchFile != null && Files.exists(scratchFile)) {
+            long rawSize = Files.size(scratchFile);
+            if (rawSize <= MAX_OUTPUT && !overflow[0]) {
+                outputPreview = Files.readString(scratchFile, StandardCharsets.UTF_8);
+                truncated = false;
+            } else {
+                truncated = true;
+                // Only now (output actually exceeded limit) publish the file into
+                // the workspace so the model can Read the omitted middle.
+                Path published = publishOutputLog(scratchFile, ctx);
+                if (published != null) {
+                    logPathToDelete = published.toString();
+                    outputPreview = ToolSupport.boundExistingFile(published, rawSize, MAX_OUTPUT, ctx).preview();
+                } else {
+                    outputPreview = ToolSupport.boundWithLog(
+                            readHeadTailFromFile(scratchFile, MAX_OUTPUT * 2), MAX_OUTPUT, ctx, "bash").preview();
+                }
+            }
+        } else {
+            byte[] bytes = fallbackHolder[0] == null ? new byte[0] : fallbackHolder[0];
+            truncated = overflow[0] || bytes.length > MAX_OUTPUT;
+            outputPreview = truncated
+                    ? ToolSupport.boundWithLog(new String(bytes, StandardCharsets.UTF_8), MAX_OUTPUT, ctx, "bash").preview()
+                    : new String(bytes, StandardCharsets.UTF_8);
         }
         JsonObject o = new JsonObject();
         o.addProperty("command", command);
         o.addProperty("exitCode", exit);
-        o.addProperty("output", text);
+        o.addProperty("output", outputPreview);
         o.addProperty("truncated", truncated);
         o.addProperty("cwd", ctx.workspace().toString());
         o.addProperty("shell", runtime.name());
+        if (logPathToDelete != null) {
+            o.addProperty("outputFile", logPathToDelete);
+        }
+        if (scratchFile != null) {
+            try { Files.deleteIfExists(scratchFile); } catch (IOException ignored) { }
+        }
         return ToolSupportGson.GSON.toJson(o);
+    }
+
+    private static @Nullable Path publishOutputLog(Path scratchFile, ToolContext ctx) {
+        try {
+            Path dir = ctx.workspace().resolve(".rescue").resolve("tool-output").normalize();
+            Files.createDirectories(dir);
+            Path target = dir.resolve("bash-" + System.currentTimeMillis() + "-"
+                    + java.util.UUID.randomUUID().toString().substring(0, 8) + ".log");
+            try {
+                Files.move(scratchFile, target, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+            } catch (Exception atomicUnsupported) {
+                Files.move(scratchFile, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            }
+            return target;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static String readHeadTailFromFile(Path file, int maxChars) throws IOException {
+        long size = Files.size(file);
+        if (size <= maxChars) {
+            return Files.readString(file, StandardCharsets.UTF_8);
+        }
+        int half = maxChars / 2;
+        byte[] headBytes = new byte[half];
+        byte[] tailBytes = new byte[half];
+        try (var in = Files.newInputStream(file)) {
+            int off = 0;
+            while (off < half) {
+                int n = in.read(headBytes, off, half - off);
+                if (n < 0) break;
+                off += n;
+            }
+            long skip = Math.max(0, size - half);
+            long skipped = 0;
+            while (skipped < skip) {
+                long s = in.skip(skip - skipped);
+                if (s <= 0) { if (in.read() < 0) break; s = 1; }
+                skipped += s;
+            }
+            int toff = 0;
+            while (toff < half) {
+                int n = in.read(tailBytes, toff, half - toff);
+                if (n < 0) break;
+                toff += n;
+            }
+        }
+        return new String(headBytes, StandardCharsets.UTF_8)
+                + "\n\n… (oversized file: middle omitted from read-back) …\n\n"
+                + new String(tailBytes, StandardCharsets.UTF_8);
     }
 
     private static List<String> buildArgv(Runtime runtime, String command, boolean scriptFileMode)

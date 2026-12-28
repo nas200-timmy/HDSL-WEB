@@ -1376,178 +1376,6 @@ button.rw-tag:disabled { opacity: 0.4; cursor: default; }
 .rw-form-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
 .rw-form-warn { font-size: 12px; }
 
-@media (max-width: 768px) {
-  .rw-context-detail { display: none; } /* 已无元素，保留占位防旧构建引用 */
-  .rescue-chat-scroll { padding: 14px 12px 10px; }
-  .rescue-composer { padding: 8px 10px 10px; }
-  .rescue-dock { padding: 0 10px 6px; }
-  .rescue-breadcrumb { flex: 1; min-width: 0; }
-  .rescue-crumb-ws { display: none; }
-  .rescue-crumb-sep { display: none; }
-  .rescue-crumb-title { max-width: 100%; }
-  .rescue-chat-scroll .chat-msg { gap: 8px; }
-  .rescue-chat-scroll .studio-avatar { width: 26px; height: 26px; }
-  /* 窄屏头像更小、气泡全宽，提示行缩进跟着收紧到头像 26px + 间距 8px。 */
-  .rw-notice-row,
-  .rescue-chat-scroll .rescue-working { padding-left: 34px; }
-
-  .rw-root.rescue-theme .rescue-composer {
-    padding: 7px 8px calc(8px + env(safe-area-inset-bottom));
-    gap: 6px;
-  }
-  .rw-root.rescue-theme .rescue-composer .rescue-composer-input {
-    min-height: 44px;
-    max-height: 120px;
-    padding: 8px 10px;
-    border-radius: 6px;
-    font-size: 13.5px;
-    line-height: 1.45;
-    resize: none;
-  }
-  .rw-root.rescue-theme .rescue-composer .studio-composer-row {
-    flex-direction: column;
-    flex-wrap: nowrap;
-    align-items: stretch;
-    gap: 6px;
-  }
-  .rw-root.rescue-theme .rescue-composer .rescue-bar-primary,
-  .rw-root.rescue-theme .rescue-composer .rescue-bar-secondary {
-    display: flex;
-    flex-direction: row;
-    flex-wrap: nowrap;
-    align-items: center;
-    gap: 6px;
-    width: 100%;
-    min-width: 0;
-  }
-  .rw-root.rescue-theme .rescue-composer .rescue-bar-primary > * {
-    order: 0;
-  }
-  .rw-root.rescue-theme .rescue-composer .studio-composer-tools {
-    flex: 0 0 auto;
-    width: auto;
-    gap: 0;
-  }
-  .rw-root.rescue-theme .rescue-composer .studio-attach-btn {
-    height: 32px;
-    min-height: 32px;
-    padding: 0 8px;
-    border: 1px solid var(--monet-outline-variant);
-    border-radius: 999px;
-    background: var(--monet-surface-container-low);
-    font-size: 11.5px;
-  }
-  .rw-root.rescue-theme .rescue-composer .rw-mode-wrap {
-    flex: 0 1 auto;
-    min-width: 0;
-  }
-  .rw-root.rescue-theme .rescue-composer .rw-mode-btn {
-    height: 32px;
-    max-width: 104px;
-    padding: 0 7px;
-    overflow: hidden;
-    border-radius: 999px;
-    font-size: 11.5px;
-  }
-  .rw-root.rescue-theme .rescue-composer .studio-field.rescue-thinking-field {
-    flex: 0 1 auto;
-    width: auto;
-    min-width: 0;
-    max-width: 96px;
-  }
-  .rw-root.rescue-theme .rescue-composer .chat-thinking-button {
-    height: 32px;
-    min-height: 32px;
-    padding: 2px 6px;
-    font-size: 11px;
-  }
-  .rw-root.rescue-theme .rescue-composer .studio-composer-spacer {
-    display: none;
-  }
-  .rw-root.rescue-theme .rescue-composer .context-meter {
-    flex: 0 0 auto;
-    height: 28px;
-    min-height: 28px;
-    margin-left: auto;
-    padding: 2px 5px 2px 3px;
-  }
-  .rw-root.rescue-theme .rescue-composer .context-meter-text {
-    font-size: 0;
-  }
-  .rw-root.rescue-theme .rescue-composer .context-meter-percent {
-    font-size: 10px;
-  }
-  .rw-root.rescue-theme .rescue-composer .studio-field.rescue-model-field {
-    flex: 1 1 auto;
-    width: auto;
-    min-width: 0;
-    overflow: hidden;
-  }
-  .rw-root.rescue-theme .rescue-composer .rescue-model-field > span:first-child {
-    display: none;
-  }
-  .rw-root.rescue-theme .rescue-composer .rescue-model-field .chat-model-button {
-    width: 100%;
-    max-width: none;
-    min-width: 0;
-    height: 32px;
-    min-height: 32px;
-    padding: 2px 6px;
-    border: 1px solid var(--monet-outline-variant);
-    border-radius: 6px;
-  }
-  .rw-root.rescue-theme .rescue-composer .chat-model-button-provider {
-    display: none;
-  }
-  .rw-root.rescue-theme .rescue-composer .chat-model-button-label {
-    font-size: 11.5px;
-  }
-  .rw-root.rescue-theme .rescue-composer .rescue-inject-btn {
-    flex: 0 0 auto;
-    height: 32px;
-    min-height: 32px;
-    padding: 0 6px;
-    font-size: 12px;
-  }
-  .rw-root.rescue-theme .rescue-composer .rescue-stop-btn {
-    flex: 0 0 auto;
-    width: auto;
-    height: 32px;
-    min-height: 32px;
-    padding: 0 10px;
-    justify-content: center;
-    gap: 5px;
-    border: 1px solid color-mix(in srgb, var(--monet-error) 40%, transparent);
-    border-radius: 6px;
-    background: color-mix(in srgb, var(--monet-error-container) 45%, transparent);
-    color: var(--monet-error);
-    font-size: 12px;
-  }
-  .rw-root.rescue-theme .rescue-composer .rescue-stop-btn:disabled {
-    opacity: 0.65;
-  }
-  .rw-root.rescue-theme .rescue-composer .rescue-send-btn {
-    flex: 0 0 32px;
-    width: 32px;
-    height: 32px;
-    min-height: 32px;
-    padding: 0;
-    justify-content: center;
-    border-radius: 6px;
-  }
-}
-
-@media (max-width: 380px) {
-  .rw-root.rescue-theme .rescue-composer .rescue-attach-label {
-    display: none;
-  }
-  .rw-root.rescue-theme .rescue-composer .studio-attach-btn {
-    width: 32px;
-    padding: 0;
-    justify-content: center;
-  }
-}
-
 /* ---------------------------------------------------------------- attachments */
 
 /* 用户消息里的附件：图片缩略图与文件 chip（与输入区 AttachmentChips 呼应）。 */
@@ -1776,57 +1604,6 @@ button.rw-tag:disabled { opacity: 0.4; cursor: default; }
 .rw-root .rescue-composer .rescue-send-btn,
 .rw-root .rescue-composer .rescue-stop-btn {
   border-radius: 8px;
-}
-
-@media (max-width: 768px) {
-  .rw-root.rescue-theme .rescue-composer { padding: 6px 10px calc(10px + env(safe-area-inset-bottom)); }
-  .rw-root .rescue-composer-box { padding: 5px 8px 6px; border-radius: 12px; }
-  /* 手机上保持两行：第一行工具/模式/思考 + 右侧上下文环，第二行模型 + 发送/停止 */
-  .rw-root .rescue-composer .studio-composer-row {
-    flex-direction: column;
-    flex-wrap: nowrap;
-    align-items: stretch;
-    gap: 6px;
-  }
-  .rw-root .rescue-composer .rescue-bar-primary {
-    order: 1;
-    flex: 0 1 auto;
-    width: 100%;
-    min-width: 0;
-    flex-wrap: nowrap;
-    gap: 5px;
-  }
-  .rw-root .rescue-composer .rescue-bar-secondary {
-    order: 2;
-    flex: 0 1 auto;
-    width: 100%;
-    min-width: 0;
-    flex-wrap: nowrap;
-    margin-left: 0;
-    gap: 6px;
-  }
-  /* 恢复第一行上下文环右对齐（覆盖桌面 margin-left:auto 只对该环生效的正确位置） */
-  .rw-root.rescue-theme .rescue-composer .context-meter {
-    flex: 0 0 auto;
-    margin-left: auto;
-    max-width: 84px;
-  }
-  .rw-root.rescue-theme .rescue-composer .context-meter-text { display: none; }
-  .rw-root.rescue-theme .rescue-composer .rw-mode-btn {
-    max-width: 104px;
-    font-size: 11.5px;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .rw-root .rescue-composer .rescue-thinking-field { max-width: 92px; flex: 0 1 auto; }
-  .rw-root .rescue-composer .rescue-model-field { flex: 1 1 auto; max-width: none; min-width: 0; overflow: hidden; }
-  .rw-root .rescue-composer .rescue-model-field .chat-model-button { max-width: 100%; width: 100%; }
-}
-
-@media (max-width: 380px) {
-  .rw-root.rescue-theme .rescue-composer .rw-mode-btn { max-width: 88px; padding: 0 6px; }
-  .rw-root .rescue-composer .rescue-thinking-field { max-width: 80px; }
 }
 
 /* 授权弹窗：卡片式分组 */
@@ -2094,13 +1871,6 @@ button.rw-tag:disabled { opacity: 0.4; cursor: default; }
   color: var(--monet-error);
 }
 
-@media (max-width: 600px) {
-  .rw-root .rw-auth-status-grid { grid-template-columns: 1fr; }
-  .rw-root .rw-auth-inline-row { flex-direction: column; }
-  .rw-root .rw-auth-submit { width: 100%; }
-  .rw-root .rw-auth-scopes { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-}
-
 /* 授权弹窗手机端防溢出与触控尺寸 */
 .rw-root .rw-modal.rw-modal-auth { overflow: hidden; }
 .rw-root .rw-modal.rw-modal-auth .rw-modal-body { min-width: 0; }
@@ -2108,16 +1878,6 @@ button.rw-tag:disabled { opacity: 0.4; cursor: default; }
 .rw-root .rw-auth-card-block,
 .rw-root .rw-auth-banner { min-width: 0; }
 .rw-root .rw-auth-api-base span { word-break: break-word; }
-@media (max-width: 600px) {
-  .rw-modal.rw-modal-auth { width: calc(100vw - 24px); max-height: 92vh; }
-  .rw-modal.rw-modal-auth .rw-modal-body { padding: 12px; }
-  .rw-root .rw-auth-card-block { padding: 12px; gap: 9px; }
-  .rw-root .rw-auth-inline-row .input,
-  .rw-root .rw-auth-submit { height: 42px; font-size: 14px; }
-  .rw-root .rw-auth-scopes label.rw-auth-scope-item { padding: 9px 8px 9px 30px; }
-  .rw-root .rw-auth-footer { flex-wrap: wrap; }
-}
-
 /* 正文段落容器与整条回复末尾操作条 */
 .rw-root .studio-timeline-text-item {
   width: 100%;
@@ -2696,9 +2456,244 @@ button.rw-tag:disabled { opacity: 0.4; cursor: default; }
   background: var(--monet-surface-container);
   color: var(--monet-on-surface);
 }
+
+/* ---------------------------------------------------------------- 窄屏断点归拢（768px / 600px / 380px） */
+
 @media (max-width: 768px) {
-  .rescue-chat-scroll { padding: 12px 12px 24px; }
+.rw-context-detail { display: none; } /* 已无元素，保留占位防旧构建引用 */
+  .rescue-chat-scroll { padding: 14px 12px 10px; }
+  .rescue-composer { padding: 8px 10px 10px; }
+  .rescue-dock { padding: 0 10px 6px; }
+  .rescue-breadcrumb { flex: 1; min-width: 0; }
+  .rescue-crumb-ws { display: none; }
+  .rescue-crumb-sep { display: none; }
+  .rescue-crumb-title { max-width: 100%; }
+  .rescue-chat-scroll .chat-msg { gap: 8px; }
+  .rescue-chat-scroll .studio-avatar { width: 26px; height: 26px; }
+  /* 窄屏头像更小、气泡全宽，提示行缩进跟着收紧到头像 26px + 间距 8px。 */
+  .rw-notice-row,
+  .rescue-chat-scroll .rescue-working { padding-left: 34px; }
+
+  .rw-root.rescue-theme .rescue-composer {
+    padding: 7px 8px calc(8px + env(safe-area-inset-bottom));
+    gap: 6px;
+  }
+  .rw-root.rescue-theme .rescue-composer .rescue-composer-input {
+    min-height: 44px;
+    max-height: 120px;
+    padding: 8px 10px;
+    border-radius: 6px;
+    font-size: 13.5px;
+    line-height: 1.45;
+    resize: none;
+  }
+  .rw-root.rescue-theme .rescue-composer .studio-composer-row {
+    flex-direction: column;
+    flex-wrap: nowrap;
+    align-items: stretch;
+    gap: 6px;
+  }
+  .rw-root.rescue-theme .rescue-composer .rescue-bar-primary,
+  .rw-root.rescue-theme .rescue-composer .rescue-bar-secondary {
+    display: flex;
+    flex-direction: row;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    min-width: 0;
+  }
+  .rw-root.rescue-theme .rescue-composer .rescue-bar-primary > * {
+    order: 0;
+  }
+  .rw-root.rescue-theme .rescue-composer .studio-composer-tools {
+    flex: 0 0 auto;
+    width: auto;
+    gap: 0;
+  }
+  .rw-root.rescue-theme .rescue-composer .studio-attach-btn {
+    height: 32px;
+    min-height: 32px;
+    padding: 0 8px;
+    border: 1px solid var(--monet-outline-variant);
+    border-radius: 999px;
+    background: var(--monet-surface-container-low);
+    font-size: 11.5px;
+  }
+  .rw-root.rescue-theme .rescue-composer .rw-mode-wrap {
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+  .rw-root.rescue-theme .rescue-composer .rw-mode-btn {
+    height: 32px;
+    max-width: 104px;
+    padding: 0 7px;
+    overflow: hidden;
+    border-radius: 999px;
+    font-size: 11.5px;
+  }
+  .rw-root.rescue-theme .rescue-composer .studio-field.rescue-thinking-field {
+    flex: 0 1 auto;
+    width: auto;
+    min-width: 0;
+    max-width: 96px;
+  }
+  .rw-root.rescue-theme .rescue-composer .chat-thinking-button {
+    height: 32px;
+    min-height: 32px;
+    padding: 2px 6px;
+    font-size: 11px;
+  }
+  .rw-root.rescue-theme .rescue-composer .studio-composer-spacer {
+    display: none;
+  }
+  .rw-root.rescue-theme .rescue-composer .context-meter {
+    flex: 0 0 auto;
+    height: 28px;
+    min-height: 28px;
+    margin-left: auto;
+    padding: 2px 5px 2px 3px;
+  }
+  .rw-root.rescue-theme .rescue-composer .context-meter-text {
+    font-size: 0;
+  }
+  .rw-root.rescue-theme .rescue-composer .context-meter-percent {
+    font-size: 10px;
+  }
+  .rw-root.rescue-theme .rescue-composer .studio-field.rescue-model-field {
+    flex: 1 1 auto;
+    width: auto;
+    min-width: 0;
+    overflow: hidden;
+  }
+  .rw-root.rescue-theme .rescue-composer .rescue-model-field > span:first-child {
+    display: none;
+  }
+  .rw-root.rescue-theme .rescue-composer .rescue-model-field .chat-model-button {
+    width: 100%;
+    max-width: none;
+    min-width: 0;
+    height: 32px;
+    min-height: 32px;
+    padding: 2px 6px;
+    border: 1px solid var(--monet-outline-variant);
+    border-radius: 6px;
+  }
+  .rw-root.rescue-theme .rescue-composer .chat-model-button-provider {
+    display: none;
+  }
+  .rw-root.rescue-theme .rescue-composer .chat-model-button-label {
+    font-size: 11.5px;
+  }
+  .rw-root.rescue-theme .rescue-composer .rescue-inject-btn {
+    flex: 0 0 auto;
+    height: 32px;
+    min-height: 32px;
+    padding: 0 6px;
+    font-size: 12px;
+  }
+  .rw-root.rescue-theme .rescue-composer .rescue-stop-btn {
+    flex: 0 0 auto;
+    width: auto;
+    height: 32px;
+    min-height: 32px;
+    padding: 0 10px;
+    justify-content: center;
+    gap: 5px;
+    border: 1px solid color-mix(in srgb, var(--monet-error) 40%, transparent);
+    border-radius: 6px;
+    background: color-mix(in srgb, var(--monet-error-container) 45%, transparent);
+    color: var(--monet-error);
+    font-size: 12px;
+  }
+  .rw-root.rescue-theme .rescue-composer .rescue-stop-btn:disabled {
+    opacity: 0.65;
+  }
+  .rw-root.rescue-theme .rescue-composer .rescue-send-btn {
+    flex: 0 0 32px;
+    width: 32px;
+    height: 32px;
+    min-height: 32px;
+    padding: 0;
+    justify-content: center;
+    border-radius: 6px;
+  }
+
+.rw-root.rescue-theme .rescue-composer { padding: 6px 10px calc(10px + env(safe-area-inset-bottom)); }
+  .rw-root .rescue-composer-box { padding: 5px 8px 6px; border-radius: 12px; }
+  /* 手机上保持两行：第一行工具/模式/思考 + 右侧上下文环，第二行模型 + 发送/停止 */
+  .rw-root .rescue-composer .studio-composer-row {
+    flex-direction: column;
+    flex-wrap: nowrap;
+    align-items: stretch;
+    gap: 6px;
+  }
+  .rw-root .rescue-composer .rescue-bar-primary {
+    order: 1;
+    flex: 0 1 auto;
+    width: 100%;
+    min-width: 0;
+    flex-wrap: nowrap;
+    gap: 5px;
+  }
+  .rw-root .rescue-composer .rescue-bar-secondary {
+    order: 2;
+    flex: 0 1 auto;
+    width: 100%;
+    min-width: 0;
+    flex-wrap: nowrap;
+    margin-left: 0;
+    gap: 6px;
+  }
+  /* 恢复第一行上下文环右对齐（覆盖桌面 margin-left:auto 只对该环生效的正确位置） */
+  .rw-root.rescue-theme .rescue-composer .context-meter {
+    flex: 0 0 auto;
+    margin-left: auto;
+    max-width: 84px;
+  }
+  .rw-root.rescue-theme .rescue-composer .context-meter-text { display: none; }
+  .rw-root.rescue-theme .rescue-composer .rw-mode-btn {
+    max-width: 104px;
+    font-size: 11.5px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .rw-root .rescue-composer .rescue-thinking-field { max-width: 92px; flex: 0 1 auto; }
+  .rw-root .rescue-composer .rescue-model-field { flex: 1 1 auto; max-width: none; min-width: 0; overflow: hidden; }
+  .rw-root .rescue-composer .rescue-model-field .chat-model-button { max-width: 100%; width: 100%; }
+
+.rescue-chat-scroll { padding: 12px 12px 24px; }
   .rw-root.rw-wallpaper-on .chat-msg.assistant .chat-msg-body.rw-assistant-body { padding: 8px 10px; }
   .rw-root .rw-full-actions .chat-msg-action { min-height: 32px; padding: 3px 8px; }
   .rw-root .studio-timeline-prose { font-size: 14px; line-height: 1.68; }
+}
+
+@media (max-width: 600px) {
+.rw-root .rw-auth-status-grid { grid-template-columns: 1fr; }
+  .rw-root .rw-auth-inline-row { flex-direction: column; }
+  .rw-root .rw-auth-submit { width: 100%; }
+  .rw-root .rw-auth-scopes { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+
+.rw-modal.rw-modal-auth { width: calc(100vw - 24px); max-height: 92vh; }
+  .rw-modal.rw-modal-auth .rw-modal-body { padding: 12px; }
+  .rw-root .rw-auth-card-block { padding: 12px; gap: 9px; }
+  .rw-root .rw-auth-inline-row .input,
+  .rw-root .rw-auth-submit { height: 42px; font-size: 14px; }
+  .rw-root .rw-auth-scopes label.rw-auth-scope-item { padding: 9px 8px 9px 30px; }
+  .rw-root .rw-auth-footer { flex-wrap: wrap; }
+}
+
+@media (max-width: 380px) {
+.rw-root.rescue-theme .rescue-composer .rescue-attach-label {
+    display: none;
+  }
+  .rw-root.rescue-theme .rescue-composer .studio-attach-btn {
+    width: 32px;
+    padding: 0;
+    justify-content: center;
+  }
+
+.rw-root.rescue-theme .rescue-composer .rw-mode-btn { max-width: 88px; padding: 0 6px; }
+  .rw-root .rescue-composer .rescue-thinking-field { max-width: 80px; }
 }

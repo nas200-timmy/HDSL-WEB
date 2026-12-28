@@ -546,7 +546,7 @@ public final class RuntimeTools {
             if (task.agentId != null) o.addProperty("agentId", task.agentId);
             if (task.subagentType != null) o.addProperty("subagentType", task.subagentType);
             o.addProperty("exitCode", task.exitCode);
-            o.addProperty("output", ToolSupport.bound(rt.tasks().output(id), 12000));
+            o.addProperty("output", ToolSupport.boundWithLog(rt.tasks().output(id), 12000, ctx, "task-" + id).preview());
             return o.toString();
         }
     }
