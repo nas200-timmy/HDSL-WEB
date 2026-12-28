@@ -112,6 +112,7 @@ public final class RescueService {
     // 开发者模式开关与单实例运行状态（<data>/rescue/policy.json）。
     // 面板重启后一律回到 stopped：应急 Agent 必须由人明确启动，不随面板自启。
     private final Path policyFile;
+    private final org.hdsl.rescue.core.PermissionRules permissionRules;
     private final Path launchLog;
     private final Path auditLog;
     private final Path workspacesFile;
@@ -147,6 +148,7 @@ public final class RescueService {
         this.agentExec = new RescueAgentExec(panelJarPath);
         Path rescueDir = config.dataDir.resolve("rescue");
         this.policyFile = rescueDir.resolve("policy.json");
+        this.permissionRules = new org.hdsl.rescue.core.PermissionRules(rescueDir.resolve("permission-rules.json"));
         this.launchLog = rescueDir.resolve("launch.log");
         this.auditLog = rescueDir.resolve("audit.jsonl");
         this.workspacesFile = rescueDir.resolve("workspaces.json");
@@ -1551,6 +1553,7 @@ public final class RescueService {
             Path ws = session.workspace == null ? workspace : session.workspace;
             PermissionGate gate = new PermissionGate(session.mode, session::activeScopes,
                     panelJarPath, ProcessHandle.current().pid(), ws, uidIsolationBroken());
+            gate.setPermissionRules(permissionRules);
             session.activeGate = gate;
             installTaskListener(session);
             session.runtime.setEventSink(ev -> broadcast(session, ev));
@@ -2231,7 +2234,35 @@ public final class RescueService {
         }
     }
 
+    private static boolean permissionRulesStaticAllowSafe(String pattern) {
+        return pattern != null && !pattern.isBlank() && !pattern.equals("Bash");
+    }
+
     // ------------------------------------------------------------- approvals
+
+    public JsonArray listPermissionRules() {
+        JsonArray arr = new JsonArray();
+        for (org.hdsl.rescue.core.PermissionRules.Rule r : permissionRules.list()) arr.add(r.toJson());
+        return arr;
+    }
+
+    public JsonArray addPermissionRule(String decision, String pattern, @Nullable String reason) {
+        try {
+            permissionRules.add(decision, pattern, reason);
+        } catch (IOException e) {
+            throw new IllegalStateException("保存权限规则失败: " + e.getMessage(), e);
+        }
+        return listPermissionRules();
+    }
+
+    public JsonArray removePermissionRule(String decision, String pattern) {
+        try {
+            permissionRules.remove(decision, pattern);
+        } catch (IOException e) {
+            throw new IllegalStateException("删除权限规则失败: " + e.getMessage(), e);
+        }
+        return listPermissionRules();
+    }
 
     /// Resolves a pending approval from a surface.
     public boolean resolveApproval(String sessionId, String approvalId, String choice,
@@ -2243,6 +2274,7 @@ public final class RescueService {
         Approval.Choice parsed = switch (choice == null ? "" : choice) {
             case "once" -> Approval.Choice.ONCE;
             case "session" -> Approval.Choice.SESSION;
+            case "always" -> Approval.Choice.ALWAYS;
             case "reject" -> Approval.Choice.REJECT;
             case "reject_with_reason" -> Approval.Choice.REJECT_WITH_REASON;
             default -> Approval.Choice.REJECT;
@@ -4606,6 +4638,13 @@ public final class RescueService {
         context.addProperty("sessionApprovable",
                 approval.sessionApprovable()
                         && org.hdsl.rescue.core.ShellPolicy.sessionApprovalAllowed(toolName, args));
+        Tool approvalTool = CommonTools.registry().find(toolName);
+        if (approvalTool != null) {
+            String alwaysPattern = org.hdsl.rescue.core.PermissionRules.ruleForAlwaysAllow(approvalTool, args);
+            if (alwaysPattern != null && permissionRulesStaticAllowSafe(alwaysPattern)) {
+                context.addProperty("alwaysAllowRule", alwaysPattern);
+            }
+        }
         o.add("context", context);
         return o;
     }

@@ -57,6 +57,15 @@ public final class PermissionGate {
     /// model rests on is inactive. Mutating tools and the root-only tools refuse
     /// (fail-closed) instead of pretending the sandbox still holds.
     private final boolean uidIsolationBroken;
+    private volatile @Nullable PermissionRules permissionRules;
+
+    public void setPermissionRules(@Nullable PermissionRules rules) {
+        this.permissionRules = rules;
+    }
+
+    public @Nullable PermissionRules permissionRules() {
+        return permissionRules;
+    }
 
     public PermissionGate(PermissionMode mode, Set<String> elevatedScopes,
                           @Nullable Path panelJarPath, long panelPid) {
@@ -239,6 +248,21 @@ public final class PermissionGate {
         //     matching cannot stand in for the kernel; only read-only tools run.
         if (uidIsolationBroken && (isMutatingCall(tool, args) || isRootTool(tool.name()))) {
             return Decision.DENY;
+        }
+
+        // 2c. Persistent allow/ask/deny rules: they can narrow (deny/ask) or widen
+        //     (allow) what the mode below would do, but never relax hard blocks,
+        //     developer scopes or uid-isolation fail-closed checked above.
+        PermissionRules pr = permissionRules;
+        if (pr != null) {
+            PermissionRules.Rule matched = pr.match(tool.name(), args);
+            if (matched != null) {
+                return switch (matched.decision()) {
+                    case "deny" -> Decision.DENY;
+                    case "ask" -> Decision.ASK;
+                    default -> Decision.ALLOW;
+                };
+            }
         }
 
         // 3. The git-control-path guard (kimi code's git-control-path-access-ask):
@@ -437,6 +461,14 @@ public final class PermissionGate {
             return "uid isolation is inactive (panel runs as root in a container but no util-linux "
                     + "setpriv is available), so child processes would run as root: mutating tools "
                     + "and root tools are refused until setpriv is installed";
+        }
+        PermissionRules pr = permissionRules;
+        if (pr != null) {
+            PermissionRules.Rule matched = pr.match(tool.name(), args);
+            if (matched != null && matched.decision().equals("deny")) {
+                return "denied by permission rule " + matched.pattern()
+                        + (matched.reason() != null ? " (" + matched.reason() + ")" : "");
+            }
         }
         return null;
     }

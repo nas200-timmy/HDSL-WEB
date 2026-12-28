@@ -201,6 +201,12 @@ export interface RescueAuthResult {
   auth?: RescueAuthStatus;
 }
 
+export interface PermissionRuleItem {
+  decision: "allow" | "ask" | "deny";
+  pattern: string;
+  reason?: string;
+}
+
 export interface RescueStatus {
   enabled: boolean;
   running: boolean;
@@ -255,6 +261,7 @@ export interface RescueEvent {
     outsideWorkspace?: boolean;
     /** false = 解释器/高风险程序，不提供「本会话同意」。 */
     sessionApprovable?: boolean;
+    alwaysAllowRule?: string;
     workspace?: string;
   };
   inputTokens?: number;
@@ -464,6 +471,13 @@ export const rescueApi = {
       `/api/rescue/sessions/${encodeURIComponent(id)}/approval`,
       jsonInit("POST", { approvalId, choice, reason }),
     ),
+  listPermissionRules: () => request<{ rules: PermissionRuleItem[] }>("/api/rescue/permission-rules"),
+  addPermissionRule: (decision: string, pattern: string, reason?: string) =>
+    request<{ rules: PermissionRuleItem[] }>(
+      "/api/rescue/permission-rules", jsonInit("POST", { decision, pattern, reason })),
+  removePermissionRule: (decision: string, pattern: string) =>
+    request<{ rules: PermissionRuleItem[] }>(
+      "/api/rescue/permission-rules", jsonInit("DELETE", { decision, pattern })),
   setPlanMode: (id: string, enabled: boolean) =>
     request<RescueSession>(`/api/rescue/sessions/${encodeURIComponent(id)}/plan-mode`, jsonInit("POST", { enabled })),
   answerQuestion: (id: string, questionId: string, answers: unknown[]) =>

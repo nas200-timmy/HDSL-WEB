@@ -938,6 +938,12 @@ public final class AgentLoop {
                 body.addProperty("guidance",
                         "Missing developer scope: repeating the call will fail until the user elevates "
                                 + "this session for the required scope. Ask the user to authorize, or continue with ungated work.");
+            } else if (why.startsWith("denied by permission rule")) {
+                body.addProperty("error", "permission_rule_denied");
+                body.addProperty("hardBlock", false);
+                body.addProperty("message", why);
+                body.addProperty("guidance",
+                        "Denied by a user-configured permission rule. Use an alternative tool or command that is not denied.");
             } else {
                 body.addProperty("error", "sandbox_unavailable");
                 body.addProperty("hardBlock", true);
@@ -991,6 +997,24 @@ public final class AgentLoop {
             if (answer.choice() == Approval.Choice.SESSION && sessionApprovable) {
                 synchronized (sessionAllowed) {
                     sessionAllowed.add(scopeKey);
+                }
+            } else if (answer.choice() == Approval.Choice.ALWAYS) {
+                String rulePattern = PermissionRules.ruleForAlwaysAllow(tool, args);
+                PermissionRules pr = gate.permissionRules();
+                boolean persisted = false;
+                if (rulePattern != null && pr != null) {
+                    try {
+                        pr.add("allow", rulePattern, "approved always from session " + (call.id() == null ? "" : call.id()));
+                        persisted = true;
+                    } catch (Exception ignored) {
+                        // Disk write or safety refusal: fall back to session-scoped allowance below.
+                    }
+                }
+                // Always grant for this session regardless of persistence outcome.
+                if (sessionApprovable || persisted) {
+                    synchronized (sessionAllowed) {
+                        sessionAllowed.add(scopeKey);
+                    }
                 }
             }
         }

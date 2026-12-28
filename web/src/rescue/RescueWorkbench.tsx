@@ -60,6 +60,7 @@ import {
   presentedFromToolResult,
 } from "./ArtifactDelivery";
 import { RescueAppearancePanel } from "./RescueAppearancePanel";
+import { PermissionRulesPanel } from "./PermissionRulesPanel";
 import {
   decorateResolvedVars,
   presetById,
@@ -580,6 +581,7 @@ function parseApprovalRequest(approval: RescueEvent | null, fallbackWorkspace?: 
       scopeKey: ctx.scopeKey,
       outsideWorkspace: ctx.outsideWorkspace === true,
       sessionApprovable: ctx.sessionApprovable !== false,
+      alwaysAllowRule: ctx.alwaysAllowRule ?? undefined,
       workspace: ctx.workspace ?? fallbackWorkspace,
     },
   };
@@ -1789,7 +1791,8 @@ export function RescueWorkbench() {
       if (!cur || !approvalId) return;
       const mapped = choice === 1 ? "once"
         : choice === 2 ? "session"
-          : choice === 3 ? "reject" : "reject_with_reason";
+          : choice === 3 ? "reject"
+            : choice === 5 ? "always" : "reject_with_reason";
       rescueApi
         .approve(cur.id, approvalId, mapped, choice === 4 ? reason : undefined)
         .then(() => setApprovalQueue((prev) => prev.filter((a) => a.approvalId !== approvalId)))
@@ -3976,6 +3979,7 @@ export function RescueWorkbench() {
                 </details>
               </section>
 
+              <PermissionRulesPanel />
               <div className="rw-auth-footer">
                 <button
                   className="btn btn-text rw-auth-revoke"

@@ -24,13 +24,15 @@ export interface ToolApprovalRequest {
     outsideWorkspace?: boolean;
     /** false = 解释器/高风险程序，不提供「本会话同意」（后端也会把 SESSION 降级成单次）。 */
     sessionApprovable?: boolean;
+    /** 非空表示后端允许为该调用持久化一条 allow 规则（值即规则文本，仅展示用）。 */
+    alwaysAllowRule?: string;
     workspace?: string;
   };
   timeoutMs?: number;
 }
 
-/** 1 同意 / 2 本轮同意 / 3 拒绝 / 4 拒绝并说明理由。 */
-export type ApprovalChoice = 1 | 2 | 3 | 4;
+/** 1 同意 / 2 本轮同意 / 3 拒绝 / 4 拒绝并说明理由；可选 5 始终允许（仅传了 alwaysAllowRule 时）。 */
+export type ApprovalChoice = 1 | 2 | 3 | 4 | 5;
 
 const DEFAULT_OPTIONS: { choice: ApprovalChoice; label: string; hint: string }[] = [
   { choice: 1, label: "同意", hint: "只这一次（Approve once）" },
@@ -101,10 +103,11 @@ export function ToolApprovalDock({
       }
       return;
     }
-    if (event.key === "1" || event.key === "2" || event.key === "3" || event.key === "4") {
+    if (event.key === "1" || event.key === "2" || event.key === "3" || event.key === "4" || event.key === "5") {
       event.preventDefault();
       // 解释器/高风险程序不提供「2 本会话同意」：2 键不响应，避免按错成批量放行。
       if (onceOnly && event.key === "2") return;
+      if (event.key === "5" && !persistentRule) return;
       choose(Number(event.key) as ApprovalChoice);
       return;
     }
@@ -138,7 +141,12 @@ export function ToolApprovalDock({
   const program = (request.context?.scopeKey ?? "").replace(/^Bash:/, "");
   const outside = request.context?.outsideWorkspace === true;
   const onceOnly = request.context?.sessionApprovable === false;
-  const options = outside ? SANDBOX_OPTIONS : onceOnly ? ONCE_ONLY_OPTIONS : DEFAULT_OPTIONS;
+  const persistentRule = !outside && request.context?.alwaysAllowRule
+    ? { choice: 5 as ApprovalChoice, label: "始终允许", hint: `以后所有会话都不再询问：${request.context.alwaysAllowRule}` }
+    : null;
+  const options: { choice: ApprovalChoice; label: string; hint: string }[] = outside
+    ? SANDBOX_OPTIONS : onceOnly ? [...ONCE_ONLY_OPTIONS.slice(0, 1), ...(persistentRule ? [persistentRule] : []), ...ONCE_ONLY_OPTIONS.slice(1)]
+    : [...DEFAULT_OPTIONS.slice(0, 2), ...(persistentRule ? [persistentRule] : []), ...DEFAULT_OPTIONS.slice(2)];
 
   return (
     <div
@@ -208,7 +216,7 @@ export function ToolApprovalDock({
       )}
       {!writing && (
         <div className="studio-toolapproval-hint">
-          按 1–4 选择，Enter 确认，Esc 拒绝
+          {persistentRule ? "按 1–5 选择" : "按 1–4 选择"}，Enter 确认，Esc 拒绝
           {outside
             ? "；选 2 后不再管理离开工作区的授权"
             : onceOnly

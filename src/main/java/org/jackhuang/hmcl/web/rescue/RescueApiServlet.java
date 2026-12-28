@@ -167,6 +167,12 @@ public final class RescueApiServlet extends HttpServlet {
                 attachmentDownload(req, resp, tail, "1".equals(req.getParameter("download")));
                 return;
             }
+            if (path.equals("/permission-rules")) {
+                JsonObject out = new JsonObject();
+                out.add("rules", service.listPermissionRules());
+                send(resp, out);
+                return;
+            }
             if (path.equals("/connections")) {
                 JsonObject out = new JsonObject();
                 out.add("connections", connections());
@@ -243,6 +249,13 @@ public final class RescueApiServlet extends HttpServlet {
                         && AuthFilter.elevationSatisfied(req, elevation, keyOf(req), sessionAlive(req));
                 service.restoreCheckpoint(str(body, "sessionId"), require(body, "file"), browserElevated);
                 send(resp, ok());
+                return;
+            }
+            if (path.equals("/permission-rules")) {
+                JsonObject body = body(req);
+                JsonObject out = new JsonObject();
+                out.add("rules", service.addPermissionRule(str(body, "decision"), require(body, "pattern"), str(body, "reason")));
+                send(resp, out);
                 return;
             }
             if (path.equals("/sessions")) {
@@ -473,6 +486,13 @@ public final class RescueApiServlet extends HttpServlet {
             JsonObject out = new JsonObject();
             out.addProperty("ok", true);
             out.addProperty("killed", instanceTerminal.close(TERMINAL_BRAND, TERMINAL_INSTANCE));
+            send(resp, out);
+            return;
+        }
+        if (path.equals("/permission-rules")) {
+            JsonObject body = body(req);
+            JsonObject out = new JsonObject();
+            out.add("rules", service.removePermissionRule(require(body, "decision"), require(body, "pattern")));
             send(resp, out);
             return;
         }
