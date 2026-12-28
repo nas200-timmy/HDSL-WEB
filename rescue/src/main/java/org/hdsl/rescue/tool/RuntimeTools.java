@@ -526,7 +526,7 @@ public final class RuntimeTools {
 
     public static final class TaskOutputTool implements Tool {
         @Override public String name() { return "TaskOutput"; }
-        @Override public String description() { return "Get the status and output of a background task."; }
+        @Override public String description() { return "Get the status and output of a background task. For long logs, returns head and tail plus outputFile for Read/Grep."; }
         @Override public JsonObject parametersSchema() {
             JsonObject p = new JsonObject();
             p.add("task_id", ToolSupport.prop("string", "Background task id"));
@@ -546,7 +546,37 @@ public final class RuntimeTools {
             if (task.agentId != null) o.addProperty("agentId", task.agentId);
             if (task.subagentType != null) o.addProperty("subagentType", task.subagentType);
             o.addProperty("exitCode", task.exitCode);
-            o.addProperty("output", ToolSupport.boundWithLog(rt.tasks().output(id), 12000, ctx, "task-" + id).preview());
+            String outputText;
+            boolean complete;
+            if (task.outputFile != null && java.nio.file.Files.isRegularFile(task.outputFile)
+                    && !"running".equals(task.status)) {
+                try {
+                    outputText = java.nio.file.Files.readString(task.outputFile,
+                            java.nio.charset.StandardCharsets.UTF_8);
+                    complete = true;
+                } catch (java.io.IOException e) {
+                    outputText = rt.tasks().output(id) + "\n…\n" + rt.tasks().tailOutput(id, 64_000);
+                    complete = false;
+                }
+            } else {
+                outputText = rt.tasks().output(id);
+                complete = outputText.length() < 240_000;
+            }
+            if (complete) {
+                var bounded = ToolSupport.boundWithLog(outputText, 12000, ctx, "task-" + id);
+                o.addProperty("output", bounded.preview());
+                if (bounded.logFile() != null) {
+                    o.addProperty("outputFile", bounded.logFile().toAbsolutePath().normalize().toString());
+                }
+            } else {
+                o.addProperty("output", ToolSupport.boundHeadTail(
+                        outputText.length() > 600_000 ? rt.tasks().output(id) + "\n…\n" + rt.tasks().tailOutput(id, 64_000) : outputText,
+                        12000));
+            }
+            if (task.outputFile != null) {
+                o.addProperty("outputFile", task.outputFile.toAbsolutePath().normalize().toString());
+                o.addProperty("outputFileNote", "Complete background task log (use Read with offset/limit or Grep)");
+            }
             return o.toString();
         }
     }

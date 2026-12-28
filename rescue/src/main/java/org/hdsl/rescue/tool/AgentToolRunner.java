@@ -85,6 +85,19 @@ public final class AgentToolRunner {
             response.addProperty("ok", true);
             response.addProperty("output", output);
             response.add("fileStates", statesJson(ctx.fileStates()));
+            if ("Read".equals(toolName)) {
+                for (String key : ctx.fileStates().keySet()) {
+                    Path p = Path.of(key);
+                    int[] r = ctx.lastReadRange(p);
+                    if (r != null) {
+                        JsonObject range = new JsonObject();
+                        range.addProperty("path", key);
+                        range.addProperty("from", r[0]);
+                        range.addProperty("to", r[1]);
+                        response.add("readRange", range);
+                    }
+                }
+            }
         } catch (Exception e) {
             String message = e.getMessage();
             if (message == null || message.isBlank()) {

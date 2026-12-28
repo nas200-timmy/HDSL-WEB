@@ -212,8 +212,11 @@ public final class SessionRuntime {
         return path == null ? null : fileStates.get(fileKey(path));
     }
 
+    private final Map<String, int[]> localReadRanges = new ConcurrentHashMap<>();
+
     public void clearFileStates() {
         fileStates.clear();
+        localReadRanges.clear();
     }
 
     /// A snapshot of every recorded file fingerprint, keyed by normalized

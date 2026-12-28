@@ -36,6 +36,8 @@ public final class DefaultToolContext implements ToolContext {
     private final java.util.function.Consumer<Path> fileWritten;
     private final java.util.Map<String, FileStamp> localFileStates =
             new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.Map<String, int[]> localReadRanges =
+            new java.util.concurrent.ConcurrentHashMap<>();
     private volatile @org.jetbrains.annotations.Nullable String panelApiBase;
     private volatile @org.jetbrains.annotations.Nullable java.util.function.Supplier<String> panelToken;
     private volatile @org.jetbrains.annotations.Nullable PermissionGate previewGate;
@@ -94,6 +96,25 @@ public final class DefaultToolContext implements ToolContext {
         } else if (path != null && stamp != null) {
             localFileStates.put(path.toAbsolutePath().normalize().toString(), stamp);
         }
+    }
+
+    @Override
+    public void recordReadRange(Path path, @org.jetbrains.annotations.Nullable Integer fromLine,
+                                @org.jetbrains.annotations.Nullable Integer toLineInclusive) {
+        if (path == null) return;
+        String key = path.toAbsolutePath().normalize().toString();
+        if (fromLine == null || toLineInclusive == null || fromLine > toLineInclusive) {
+            localReadRanges.remove(key);
+        } else {
+            localReadRanges.put(key, new int[]{fromLine, toLineInclusive});
+        }
+    }
+
+    @Override
+    public @org.jetbrains.annotations.Nullable int[] lastReadRange(Path path) {
+        if (path == null) return null;
+        int[] own = localReadRanges.get(path.toAbsolutePath().normalize().toString());
+        return own == null ? null : new int[]{own[0], own[1]};
     }
 
     @Override

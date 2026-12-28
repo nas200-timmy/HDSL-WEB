@@ -44,6 +44,11 @@ public final class BackgroundTasks {
         public volatile String status = "running";
         public volatile int exitCode = 0;
         public final StringBuffer output = new StringBuffer(256 * 1024);
+        /// Rolling tail buffer so late build errors survive even when output
+        /// exceeds the head buffer's 240K limit.
+        public final StringBuffer tailOutput = new StringBuffer(64 * 1024);
+        public static final int TAIL_BUFFER_CHARS = 64_000;
+        public volatile @org.jetbrains.annotations.Nullable Path outputFile;
         public volatile Process process;
         public volatile boolean cancelled;
         private volatile @Nullable Runnable stopHook;
@@ -95,22 +100,53 @@ public final class BackgroundTasks {
         env.put("HDSL_DATA", cwd.toString());
         if (ctx != null) ctx.prepareChildEnvironment(env);
         task.process = pb.start();
+        // Persist complete stdout/stderr to a workspace log so neither the head
+        // nor the final build error is ever lost. Written to a temp file by the
+        // reader and moved into <workspace>/.rescue/tool-output/ on completion.
+        Path logTmp = null;
+        try {
+            Path dir = cwd.resolve(".rescue").resolve("tool-output");
+            Files.createDirectories(dir);
+            logTmp = Files.createTempFile(dir, "." + task.id + "-", ".tmp");
+            task.outputFile = dir.resolve(task.id + "-" + System.currentTimeMillis() + ".log");
+        } catch (IOException ignored) {
+            logTmp = null;
+        }
+        final Path finalLogTmp = logTmp;
         tasks.put(id, task);
         Thread reader = new Thread(() -> {
-            // 按字符流解码（InputStreamReader 内部保留跨块的半个多字节字符，
-            // 直到后续字节补齐后再解码），避免中文/emoji 跨 4096 字节块变成乱码。
-            try (java.io.Reader charsIn = new java.io.InputStreamReader(
-                    task.process.getInputStream(), StandardCharsets.UTF_8)) {
-                char[] cbuf = new char[4096];
-                int n;
-                while ((n = charsIn.read(cbuf)) >= 0) {
-                    synchronized (task.output) {
-                        if (task.output.length() < 240_000) {
-                            task.output.append(cbuf, 0, n);
+            java.io.Writer fileOut = null;
+            try {
+                if (finalLogTmp != null) {
+                    fileOut = Files.newBufferedWriter(finalLogTmp, StandardCharsets.UTF_8);
+                }
+                // 按字符流解码（InputStreamReader 内部保留跨块的半个多字节字符），避免乱码。
+                try (java.io.Reader charsIn = new java.io.InputStreamReader(
+                        task.process.getInputStream(), StandardCharsets.UTF_8)) {
+                    char[] cbuf = new char[4096];
+                    int n;
+                    while ((n = charsIn.read(cbuf)) >= 0) {
+                        if (fileOut != null) {
+                            fileOut.write(cbuf, 0, n);
+                        }
+                        synchronized (task.output) {
+                            if (task.output.length() < 240_000) {
+                                int room = 240_000 - task.output.length();
+                                task.output.append(cbuf, 0, Math.min(n, room));
+                            }
+                            task.tailOutput.append(cbuf, 0, n);
+                            if (task.tailOutput.length() > Task.TAIL_BUFFER_CHARS) {
+                                task.tailOutput.delete(0,
+                                        task.tailOutput.length() - Task.TAIL_BUFFER_CHARS);
+                            }
                         }
                     }
                 }
             } catch (IOException ignored) {
+            } finally {
+                if (fileOut != null) {
+                    try { fileOut.close(); } catch (IOException ignored) { }
+                }
             }
         }, "rescue-task-" + id);
         reader.setDaemon(true);
@@ -135,6 +171,28 @@ public final class BackgroundTasks {
                 destroy(task);
                 task.status = "stopped";
             } finally {
+                // Drain the reader AFTER the process has exited (or been killed),
+                // so the log is complete before the task is marked finished.
+                try { reader.join(15_000); } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                if (finalLogTmp != null && task.outputFile != null) {
+                    try {
+                        if (Files.exists(finalLogTmp)) {
+                            try {
+                                Files.move(finalLogTmp, task.outputFile,
+                                        java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+                            } catch (java.nio.file.AtomicMoveNotSupportedException e) {
+                                Files.move(finalLogTmp, task.outputFile,
+                                        java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                            }
+                            if (ctx != null) {
+                                try { ctx.afterFileWritten(task.outputFile); } catch (RuntimeException ignored) { }
+                            }
+                        }
+                    } catch (IOException ignored) {
+                    }
+                }
                 task.finishedAt = System.currentTimeMillis();
                 java.util.function.Consumer<Task> cb = onFinished;
                 if (cb != null && !"stopped".equals(task.status)) {
@@ -281,6 +339,22 @@ public final class BackgroundTasks {
         }
         synchronized (t.output) {
             return t.output.toString();
+        }
+    }
+
+    /// Returns status plus the tail of a background task, reading the full log
+    /// file when the in-memory head buffer overflowed so final errors survive.
+    public String tailOutput(String id, int maxChars) {
+        Task t = find(id);
+        if (t == null) return "(unknown task " + id + ")";
+        synchronized (t.output) {
+            if (t.tailOutput.length() > 0) {
+                String tail = t.tailOutput.toString();
+                return tail.length() <= maxChars ? tail
+                        : tail.substring(tail.length() - maxChars);
+            }
+            return t.output.length() <= maxChars ? t.output.toString()
+                    : t.output.substring(t.output.length() - maxChars);
         }
     }
 

@@ -340,15 +340,20 @@ public final class AgentLoop {
                     }
                 }
                 // Idle-loop nudge from the previous tool round (see LoopGuards).
-                if (guards.reminderPending) {
-                    guards.reminderPending = false;
-                    Message reminder = Message.user(
-                            "<system-reminder>\n已连续 " + guards.readOnlyStreak
-                                    + " 次只读工具调用，没有产生任何成功修改。不要继续重复读取已看过的文件"
-                                    + "或重复同一查询——信息足够就直接用 Edit/Write/Bash 实施改动；"
-                                    + "确实卡住就说明卡点，或换用带思考流的模型继续长任务。\n</system-reminder>");
-                    history.add(reminder);
-                    events.userMessageInjected(reminder.content(), null);
+                synchronized (guards) {
+                    if (guards.reminderPending) {
+                        guards.reminderPending = false;
+                        int n = guards.reminderCountSnapshot > 0
+                                ? guards.reminderCountSnapshot : guards.idleStreak;
+                        String reminderText = "<system-reminder>\n已连续 " + n
+                                + " 次调用没有获得新信息或完成新改动。请不要重复已读过的内容和同一查询；"
+                                + "如果用户要求的是排查/审查报告，信息足够后直接整理结论交付；"
+                                + "如果任务需要落地修改，信息足够就用 Edit/Write 实施。"
+                                + "确实卡住就说明具体卡点。\n</system-reminder>";
+                        Message reminder = Message.user(reminderText);
+                        history.add(reminder);
+                        events.userMessageInjected(reminder.content(), null);
+                    }
                 }
                 if (cancelled.getAsBoolean()) {
                     approvals.cancelAll();
@@ -728,9 +733,11 @@ public final class AgentLoop {
     /// [setActiveCallId] are local to this call, so concurrent workers never
     /// clobber each other's call id (sub-agents link back to the Agent call
     /// that spawned them). Everything else is delegated to the shared context.
-    private static final class CallScopedContext implements ToolContext {
+    private final class CallScopedContext implements ToolContext {
         private final ToolContext base;
         private volatile @Nullable String activeCallId;
+        private volatile @Nullable String ownReadPath;
+        private volatile @Nullable int[] ownReadRange;
 
         CallScopedContext(ToolContext base) {
             this.base = base;
@@ -745,6 +752,20 @@ public final class AgentLoop {
         @Override public void prepareChildEnvironment(java.util.Map<String, String> environment) { base.prepareChildEnvironment(environment); }
         @Override public void afterFileWritten(Path path) { base.afterFileWritten(path); }
         @Override public void recordFileState(Path path, FileStamp stamp) { base.recordFileState(path, stamp); }
+        @Override public void recordReadRange(Path path, @org.jetbrains.annotations.Nullable Integer fromLine,
+                                             @org.jetbrains.annotations.Nullable Integer toLineInclusive) {
+            if (path == null) return;
+            ownReadPath = path.toAbsolutePath().normalize().toString();
+            ownReadRange = fromLine != null && toLineInclusive != null && fromLine <= toLineInclusive
+                    ? new int[]{fromLine, toLineInclusive} : null;
+        }
+        @Override public @org.jetbrains.annotations.Nullable int[] lastReadRange(Path path) {
+            if (path == null || ownReadRange == null || ownReadPath == null
+                    || !ownReadPath.equals(path.toAbsolutePath().normalize().toString())) {
+                return null;
+            }
+            return new int[]{ownReadRange[0], ownReadRange[1]};
+        }
         @Override public @Nullable FileStamp fileState(Path path) { return base.fileState(path); }
         @Override public java.util.Map<String, FileStamp> fileStates() { return base.fileStates(); }
         @Override public @Nullable String panelApiBase() { return base.panelApiBase(); }
@@ -833,8 +854,7 @@ public final class AgentLoop {
                             true);
                 }
             } else if ("Bash".equals(tool.name())) {
-                String command = args.has("command") && args.get("command").isJsonPrimitive()
-                        ? args.get("command").getAsString() : "";
+                String command = ShellPolicy.bashCommand(args);
                 if (!ShellPolicy.isReadOnlyCommand(command)) {
                     events.toolRejected(call.id(), call.name(), "Plan 模式下只允许只读命令");
                     return Message.toolResult(call.id(), call.name(),
@@ -1028,11 +1048,14 @@ public final class AgentLoop {
             }
             // A successful Read pins the fingerprint it actually saw: the
             // range guard compares against this, not against whatever the
-            // host happens to have recorded (or not recorded).
+            // host happens to have recorded (or not recorded). Read-range
+            // tracking itself is updated after execution in observeReadResult.
             if ("Read".equals(call.name())) {
+                guards.observeReadResult(args, callContext, output);
                 guards.pinReadStamp(args, callContext);
+            } else {
+                guards.observe(call.name(), args, true);
             }
-            guards.observe(call.name(), args, true);
             events.toolExecuted(call.id(), call.name(), abbreviate(output), false);
             return Message.toolResult(call.id(), call.name(), output, false);
         } catch (InterruptedException e) {
@@ -1121,98 +1144,149 @@ public final class AgentLoop {
     /// parallel pool workers, so every mutable member is synchronized or
     /// atomic.
     private final class LoopGuards {
-        /// file path → (fingerprint at last read, merged line ranges read).
         private final Map<String, ReadTrack> reads = new HashMap<>();
-        private final java.util.concurrent.atomic.AtomicInteger readOnlyStreak =
-                new java.util.concurrent.atomic.AtomicInteger();
+        private int idleStreak;
+        private int reminderCountSnapshot;
         volatile boolean reminderPending;
 
         private record ReadTrack(@Nullable FileStamp stamp, List<int[]> ranges) {
         }
 
-        /// Returns a refusal message when this Read re-covers ranges already
-        /// read too many times while the file is unchanged; otherwise records
-        /// the requested range and returns null. A file whose on-disk
-        /// fingerprint changed since the last read starts fresh — re-reading
-        /// after an edit is legitimate.
+        /// Pre-execution guard for exact re-reads of the same requested window.
+        /// Only records a tentative request; the post-execution Read hook replaces
+        /// tentative bookkeeping with the ACTUAL returned interval. Disjoint
+        /// paging is therefore never blocked by an oversized `limit`.
         synchronized @Nullable String readRangeDuplicate(JsonObject args) {
             String raw = stringArgOf(args, "path");
-            if (raw == null || raw.isBlank()) {
-                return null;
-            }
+            if (raw == null || raw.isBlank()) return null;
             Path file;
             try {
                 file = context.resolve(raw);
             } catch (Exception e) {
-                return null; // the tool itself will report the bad path
+                return null;
             }
             FileStamp current;
             try {
                 current = FileGuard.stamp(file);
             } catch (Exception e) {
-                return null; // unreadable/missing: the tool itself will report it
+                return null;
+            }
+            String key = file.toString();
+            ReadTrack track = reads.get(key);
+            if (track == null || !current.equals(track.stamp())) {
+                return null; // fresh file or changed file: observeReadResult records actual lines
             }
             int offset = Math.max(1, intArgOf(args, "offset", 1));
             int limit = Math.max(1, Math.min(2000, intArgOf(args, "limit", 400)));
-            int from = offset;
-            int to = offset + limit - 1;
-            ReadTrack track = reads.get(file.toString());
-            if (track == null || !current.equals(track.stamp())) {
-                List<int[]> ranges = new ArrayList<>();
-                ranges.add(new int[]{from, to});
-                reads.put(file.toString(), new ReadTrack(current, ranges));
-                return null;
-            }
-            int maxOverlap = 0;
-            for (int[] range : track.ranges()) {
-                if (range[0] <= to && from <= range[1]) {
-                    maxOverlap++;
+            // Semantic overlap guard is computed from ACTUAL recorded intervals,
+            // using an estimated bounded window for this new request.
+            int estTo = estimatedEnd(file, offset, limit);
+            int heavilyOverlapped = 0;
+            for (int[] old : track.ranges()) {
+                if (overlapRatio(old, new int[]{offset, estTo}) >= 0.8) {
+                    heavilyOverlapped++;
                 }
             }
-            if (maxOverlap >= MAX_READ_RANGE_REPEATS) {
-                return "该文件的这一区间本轮已重复读取多次（offset=" + offset + " limit=" + limit
-                        + "）。已读内容就在上文，不要翻页重读；直接基于已有信息实施改动或说明卡点。";
+            if (heavilyOverlapped >= MAX_READ_RANGE_REPEATS) {
+                return "该文件的重叠区间本轮已重复读取多次（offset=" + offset + " limit=" + limit
+                        + "）。已读内容就在上文；如在做只读审查请直接汇总结论，如要修改请先定位未读区域。";
             }
-            track.ranges().add(new int[]{from, to});
             return null;
         }
 
-        /// Pins the fingerprint of a file just read successfully, so the next
-        /// Read of the same unchanged file is compared against what the model
-        /// actually saw (independent of whether the host records file states).
-        synchronized void pinReadStamp(JsonObject args, ToolContext callContext) {
+        /// Counts a completed Read after execution, recording ONLY the lines
+        /// actually returned (EOF and character budget accounted for).
+        synchronized void observeReadResult(JsonObject args, ToolContext callContext, String output) {
             String raw = stringArgOf(args, "path");
-            if (raw == null || raw.isBlank()) {
+            if (raw == null || raw.isBlank()) return;
+            Path file;
+            try {
+                file = context.resolve(raw);
+            } catch (Exception e) {
                 return;
             }
-            try {
-                Path file = context.resolve(raw);
-                FileStamp stamp = callContext.fileState(file);
-                if (stamp == null) {
-                    stamp = FileGuard.stamp(file);
+            String key = file.toString();
+            FileStamp stamp = currentStampQuietly(key);
+            int[] range = callContext.lastReadRange(file);
+            ReadTrack track = reads.get(key);
+            boolean changed = track == null || !track.stamp().equals(stamp);
+            boolean substantiallyNew = range != null && (changed || isMostlyDisjoint(track.ranges(), range));
+            List<int[]> ranges = !changed ? new ArrayList<>(track.ranges()) : new ArrayList<>();
+            if (range != null) {
+                ranges.add(range);
+            }
+            reads.put(key, new ReadTrack(stamp, ranges));
+            if (substantiallyNew) {
+                idleStreak = 0;
+            } else {
+                idleStreak++;
+                if (idleStreak % READ_ONLY_STREAK_LIMIT == 0) {
+                    reminderPending = true;
+                    reminderCountSnapshot = idleStreak;
                 }
-                ReadTrack track = reads.get(file.toString());
-                List<int[]> ranges = track == null ? new ArrayList<>() : track.ranges();
-                reads.put(file.toString(), new ReadTrack(stamp, ranges));
-            } catch (Exception ignored) {
-                // Best effort: without a stamp the next read simply starts fresh.
             }
         }
 
-        /// Tracks progress after a call was handled: a successful mutation
-        /// resets the read-only streak; anything else (read-only calls,
-        /// failed mutations, duplicate refusals) grows it — a loop is a loop
-        /// whether or not the calls execute. Every [READ_ONLY_STREAK_LIMIT]
-        /// calls a reminder is queued for the next step boundary.
+        /// Pins the fingerprint captured by the last Read without overwriting
+        /// the recorded actual ranges.
+        synchronized void pinReadStamp(JsonObject args, ToolContext callContext) {
+            String raw = stringArgOf(args, "path");
+            if (raw == null || raw.isBlank()) return;
+            try {
+                Path file = context.resolve(raw);
+                FileStamp stamp = callContext.fileState(file);
+                ReadTrack track = reads.get(file.toString());
+                if (track != null && stamp != null) {
+                    reads.put(file.toString(), new ReadTrack(stamp, track.ranges()));
+                }
+            } catch (Exception ignored) {
+                // Best effort.
+            }
+        }
+
+        private static boolean isMostlyDisjoint(List<int[]> existing, int[] candidate) {
+            for (int[] old : existing) {
+                if (overlapRatio(old, candidate) >= 0.5) return false;
+            }
+            return true;
+        }
+
+        private static double overlapRatio(int[] a, int[] b) {
+            int overlap = Math.max(0, Math.min(a[1], b[1]) - Math.max(a[0], b[0]) + 1);
+            int len = Math.max(1, b[1] - b[0] + 1);
+            return (double) overlap / len;
+        }
+
+        private int estimatedEnd(Path file, int offset, int limit) {
+            // Cheap upper estimate from file size; exact ranges come from ReadFileTool.
+            try {
+                long size = Files.size(file);
+                int estLines = (int) Math.min(Integer.MAX_VALUE, Math.max(1, size / 40));
+                return Math.min(estLines, offset + limit - 1);
+            } catch (Exception e) {
+                return offset + limit - 1;
+            }
+        }
+
+        private @Nullable FileStamp currentStampQuietly(String path) {
+            try {
+                return FileGuard.stamp(Path.of(path));
+            } catch (Exception e) {
+                return null;
+            }
+        }
+
         void observe(String name, JsonObject args, boolean success) {
             Tool tool = tools.find(name);
             boolean mutating = tool != null && PermissionGate.isMutatingCall(tool, args);
             if (mutating && success) {
-                readOnlyStreak.set(0);
+                idleStreak = 0;
                 return;
             }
-            if (readOnlyStreak.incrementAndGet() % READ_ONLY_STREAK_LIMIT == 0) {
+            idleStreak++;
+            if (idleStreak % READ_ONLY_STREAK_LIMIT == 0) {
                 reminderPending = true;
+                reminderCountSnapshot = idleStreak;
             }
         }
     }

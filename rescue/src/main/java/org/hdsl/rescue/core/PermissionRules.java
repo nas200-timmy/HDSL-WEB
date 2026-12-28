@@ -163,23 +163,19 @@ public final class PermissionRules {
         String name = tool.name();
         if ("Bash".equals(name)) {
             if (!ShellPolicy.sessionApprovalAllowed("Bash", args)) return null;
-            String command = stringArg(args, "command");
+            if (!ShellPolicy.isValidBashArguments(args)) return null;
+            String command = ShellPolicy.bashCommand(args);
             if (command == null || command.isBlank()) return null;
-            // Persist the exact full command (and common prefix before first `&&`/`|`) so
-            // subsequent build/test invocations with same shape are covered without being
-            // overly broad. Use exact command as the safest non-wildcard persistent rule.
+            // Persist the exact command text (not a broken `./x:*` literal that
+            // cannot even match the command just approved, and never script mode).
             String trimmedCmd = command.trim();
             if (trimmedCmd.length() > 220) return null;
-            String prefix = trimmedCmd;
-            int sep = indexOfShellSeparator(trimmedCmd);
-            if (sep > 8) prefix = trimmedCmd.substring(0, sep).trim() + ":*";
-            else prefix = trimmedCmd + ":*";
             try {
-                addSafetyProbe(name, args, prefix);
+                addSafetyProbe(name, args, trimmedCmd);
             } catch (IllegalArgumentException e) {
                 return null;
             }
-            return "Bash(" + prefix + ")";
+            return "Bash(" + trimmedCmd + ")";
         }
         if ("Git".equals(name)) {
             String action = GitPolicy.actionOf(args);
@@ -201,17 +197,6 @@ public final class PermissionRules {
                 throw new IllegalArgumentException("unsafe prefix");
             }
         }
-    }
-
-    private static int indexOfShellSeparator(String s) {
-        int a = s.indexOf(" && ");
-        int b = s.indexOf(" | ");
-        int c = s.indexOf(" ; ");
-        int best = Integer.MAX_VALUE;
-        if (a >= 0) best = Math.min(best, a);
-        if (b >= 0) best = Math.min(best, b);
-        if (c >= 0) best = Math.min(best, c);
-        return best == Integer.MAX_VALUE ? -1 : best;
     }
 
     private static JsonObject commandArgs(String command) {

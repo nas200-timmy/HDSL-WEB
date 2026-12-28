@@ -87,11 +87,11 @@ Node/Python/git、网络受限到连不上外网时，只要面板 JVM 还活着
   DSML 文本工具调用识别与流式拦截、空/错配 tool_call id 的历史修复）；不设硬轮次上限，普通调用
   改为同一调用重复超过两次拒绝（**轮询类只读查询**如 `TaskOutput`/`TaskList`/`panel_logs`/`panel_status`
   等判重预算放宽到 **20** 次，模型等后台任务时连续查进度不会在第三次被误拒）；**循环防护**在精确判重之外再加两层语义防护：`Read` 按
-  「文件 + 已读行区间」判重——文件指纹未变时同一区间重复覆盖读到第 4 次以 `duplicate_read`
-  拒绝（换 offset 翻页重读也逃不掉；文件被改过后重新计数，编辑后复查不受影响），`Bash`
+  「文件 + 实际返回行区间」判重——记录 `Read` 真正返回的行区间（含文件末尾/字符预算截断），
+  文件指纹未变时同一区间重复覆盖读到第 4 次以 `duplicate_read` 拒绝（文件被改过后重新计数，编辑后复查不受影响），`Bash`
   判重前剥掉 `echo`/`printf` 提示文案再比核心命令（只换 echo 措辞的同一查询照样算重复）；
-  连续 15 次调用没有任何成功修改（含被拒的重复调用）时，在下一步边界注入一条
-  `<system-reminder>` 提醒模型直接实施或说明卡点，每满 15 次提醒一次，成功修改即清零——
+  连续 15 次调用没有新读取区间也没有成功修改（含被拒的重复调用）时，在下一步边界注入一条
+  `<system-reminder>` 中性提醒（区分只读审查汇总结论与落地修改两种目标，不再一律催促改代码），每满 15 次提醒一次，成功修改即清零——
   只提醒不截断，长调研任务不会被硬切；**OpenAI 兼容端点容错**：不无条件发 `tool_choice: "auto"`，
   DeepSeek / StepFun 等需要思考回传的模型回传 `reasoning_content`；`stream_options` 被端点以 400 拒绝时
   自动去掉该参数重试一次；流式回复漏发 `tool_calls` 时自动补一次非流式请求取回工具调用（修部分网关
@@ -195,7 +195,7 @@ Node/Python/git、网络受限到连不上外网时，只要面板 JVM 还活着
 
 ## 工具集
 
-**通用（自包含，绝望环境也能用）**：`Read` / `Write` / `Edit` / `Glob` / `Grep`（纯 Java，不依赖 rg/grep）/ `Bash`（POSIX 上 bash→sh→busybox，Windows 上 pwsh→powershell→cmd 自动探测；最小环境但透传 CA 证书与工具链缓存变量；前台/后台任务、超时/取消立即杀进程树；结果返回结构化命令/退出码/输出/cwd/shell。**后台超时**：前台默认 120s/上限 600s；后台任务默认不设超时（长构建/测试套件可跑数小时），显式传 `timeoutSeconds` 上限 86400，完成时自动注入通知。**脚本模式**：`script` 参数与 `command` 互斥，整段脚本落系统临时目录 `/tmp/hdsl-script-*.sh`（不落工作区）后由探测到的 shell 以 `<shell> <file>` 原样执行——引号/$/括号/heredoc 不再过 `shell -c` 转义层，从根上消灭引号地狱；前台执行完 finally 删临时文件，后台模式任务命令自带 `; rm -f` 尾随自清理（无论成功失败都删）；busybox-only 环境走 `busybox sh <file>` 同样可用。**仅 POSIX 主机可用**：Windows 的 cmd 无法运行 .sh 文件、pwsh `-Command` 会把路径重新解析，故明确拒绝并提示改用 `command`（BashPreview 预检 script 时在 Windows 同样返回不可用说明，与执行侧对齐）。权限判定/审计与 command 模式同一套（`bashCommandOf` 统一取值））/ `BashPreview`（命令预检，只读：对 `command` 或 `script` 文本跑 `ShellDanger` 危险分析与权限门 `preview()`——硬阻断原因（密钥路径/运行中 jar/破坏性片段/信号面板进程）、需要的开发者 scope、当前模式下要不要弹审批，全部不执行命令、零副作用；不确定的命令先预检再发，拒绝成本从一回合降到一次只读调用）；
+**通用（自包含，绝望环境也能用）**：`Read` / `Write` / `Edit` / `Glob` / `Grep`（纯 Java，不依赖 rg/grep）/ `Bash`（POSIX 上 bash→sh→busybox，Windows 上 pwsh→powershell→cmd 自动探测；最小环境但透传 CA 证书与工具链缓存变量；前台/后台任务、超时/取消立即杀进程树；结果返回结构化命令/退出码/输出/cwd/shell。**后台超时**：前台默认 120s/上限 600s；后台任务默认不设超时（长构建/测试套件可跑数小时），显式传 `timeoutSeconds` 上限 86400，完成时自动注入通知。**脚本模式**：`script` 参数与 `command` 互斥，整段脚本落系统临时目录 `/tmp/hdsl-script-*.sh`（不落工作区）后由探测到的 shell 以 `<shell> <file>` 原样执行——引号/$/括号/heredoc 不再过 `shell -c` 转义层，从根上消灭引号地狱；前台执行完 finally 删临时文件，后台模式任务命令自带 `; rm -f` 尾随自清理（无论成功失败都删）；busybox-only 环境走 `busybox sh <file>` 同样可用。**仅 POSIX 主机可用**：Windows 的 cmd 无法运行 .sh 文件、pwsh `-Command` 会把路径重新解析，故明确拒绝并提示改用 `command`（BashPreview 预检 script 时在 Windows 同样返回不可用说明，与执行侧对齐）。权限判定/审计与 command 模式同一套（`ShellPolicy.bashCommand` 统一校验两字段互斥并取实际执行文本；script 模式按脚本哈希独立计算 scopeKey、不提供「本会话同意」，子 Agent 同样继承父会话持久 allow/ask/deny 规则））/ `BashPreview`（命令预检，只读：对 `command` 或 `script` 文本跑 `ShellDanger` 危险分析与权限门 `preview()`——硬阻断原因（密钥路径/运行中 jar/破坏性片段/信号面板进程）、需要的开发者 scope、当前模式下要不要弹审批，全部不执行命令、零副作用；不确定的命令先预检再发，拒绝成本从一回合降到一次只读调用）；
 **凭据标记与裸机 root 权限对齐**：文件工具与搜索工具共用的 `PermissionGate.secretMarker` 改为按**路径段与文件名**匹配（不再整串子串包含）：源码目录里恰好叫 `auth` 的 Java 包路径（如 `.../web/auth/Foo.java`）不再误伤，真实凭据库目录（浅层目录或磁盘上含凭据标记文件）与保护文件名继续硬阻断。文件工具的权限位模拟 `AgentAccess` 现在只在**容器内 root** 才按目标 `HDSL_AGENT_UID` 模拟；**裸机（非容器）root** 直接按真实 root 权限放行（与 Bash 子进程同样以 root 运行的身份一致，修裸机 root 下 Bash 能写而文件工具报「uid 1000 无权写」的问题），非 root 进程一律按真实 `euid` 与附加组判位。
 **文件写入边界**：`Read` 成功读取会记录文件指纹（mtime + 大小 + SHA-256）；对已存在文件的 `Write`（覆盖/追加）和 `Edit` 必须先在本会话 `Read` 过，且执行时指纹仍一致，否则以 `stale_file` 拒绝并提示重新 `Read`（新建文件无需预先读取）；`Write`/`Edit` 成功后刷新指纹，因此连续编辑无需重复读取；外部修改、检查点回滚、Bash 改文件等造成的磁盘变化都会被拦截；`Edit` 还拒绝 `old_string == new_string`。`old_string` 匹配不到时会附上近似提示（最可能是把 `Read` 的行号前缀一起粘进去了；否则给出首个匹配行的行号与附近原文）。
 内置纯 Java 补充工具（不依赖 python/jq/tar/lsof 等外部命令；在 uid 降权生效时，`Patch`/`JsonEdit`/`Archive`/`CopyDir` 与 `Read`/`Write`/`Edit`/`Glob`/`Grep` 一样交给 `AgentToolRunner` helper JVM 以 agent uid 执行——`Archive`/`CopyDir` 超时上限 **600 秒**，其余文件工具 120 秒；无法降权时在面板进程内执行。优先顺序见各工具 description 的 PREFERENCE ORDER）：

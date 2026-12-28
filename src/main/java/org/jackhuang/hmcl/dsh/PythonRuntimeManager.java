@@ -887,9 +887,9 @@ public final class PythonRuntimeManager {
     }
 
     /// Optional https mirror prefix for the official CPython source tarball
-    /// (`HDSL_PYTHON_SOURCE_MIRROR`). The path after the version directory is
-    /// appended unchanged, and the digest check is unchanged: a mirror serving
-    /// different bytes fails verification.
+    /// (`HDSL_PYTHON_SOURCE_MIRROR`). Accepts either the python/ mirror root
+    /// (version directory is appended from the canonical URL) or a prefix that
+    /// already ends in the version directory. SHA-256 verification is unchanged.
     static String sourceMirrorUrl(String canonicalUrl) {
         String base = System.getenv("HDSL_PYTHON_SOURCE_MIRROR");
         if (base == null || base.isBlank()) {
@@ -907,7 +907,23 @@ public final class PythonRuntimeManager {
             return canonicalUrl;
         }
         String asset = assetName(canonicalUrl);
-        return trimmed + "/" + asset;
+        String versionName = parentDirName(canonicalUrl);
+        if (!versionName.isEmpty() && trimmed.substring(trimmed.lastIndexOf('/') + 1).equals(versionName)) {
+            return trimmed + "/" + asset;
+        }
+        return versionName.isEmpty() ? trimmed + "/" + asset : trimmed + "/" + versionName + "/" + asset;
+    }
+
+    private static String parentDirName(String url) {
+        try {
+            String path = URI.create(url).getPath();
+            int slash = path.lastIndexOf('/');
+            String parent = slash <= 0 ? "" : path.substring(0, slash);
+            int prev = parent.lastIndexOf('/');
+            return prev >= 0 ? parent.substring(prev + 1) : parent;
+        } catch (RuntimeException e) {
+            return "";
+        }
     }
 
     private static @Nullable Path sourceProjectDir(Path sourceTree) throws IOException {

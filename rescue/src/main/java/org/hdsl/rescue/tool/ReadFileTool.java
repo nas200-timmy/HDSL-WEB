@@ -96,16 +96,29 @@ public final class ReadFileTool implements Tool {
         int to = Math.min(from + limit, lines.size());
         FileGuard.record(ctx, file, bytes, mtimeAfter);
 
-        StringBuilder out = new StringBuilder();
+        StringBuilder body = new StringBuilder();
+        int returnedTo = from; // exclusive 0-based end of lines actually returned
         for (int i = from; i < to; i++) {
-            out.append(i + 1).append('\t').append(lines.get(i)).append('\n');
+            String row = (i + 1) + "\t" + lines.get(i) + "\n";
+            if (body.length() + row.length() > MAX_CHARS && i > from) {
+                break;
+            }
+            if (row.length() > MAX_CHARS) {
+                row = row.substring(0, MAX_CHARS - 1) + "\n";
+            }
+            body.append(row);
+            returnedTo = i + 1;
         }
-        String body = out.toString();
+        if (returnedTo > from) {
+            ctx.recordReadRange(file, from + 1, returnedTo);
+        } else {
+            ctx.recordReadRange(file, null, null);
+        }
         String note = "";
-        if (to < lines.size()) {
-            note = "\n… (" + (lines.size() - to) + " more lines; continue with offset=" + (to + 1) + ")";
+        if (returnedTo < lines.size()) {
+            note = "\n… (" + (lines.size() - returnedTo) + " more lines; continue with offset=" + (returnedTo + 1) + ")";
         }
-        return "path: " + file + " (lines " + (from + 1) + "-" + to + " of " + lines.size() + ")\n"
-                + ToolSupport.bound(body, MAX_CHARS) + note;
+        String rangeLabel = returnedTo > from ? (from + 1) + "-" + returnedTo : "empty (offset past EOF)";
+        return "path: " + file + " (lines " + rangeLabel + " of " + lines.size() + ")\n" + body + note;
     }
 }

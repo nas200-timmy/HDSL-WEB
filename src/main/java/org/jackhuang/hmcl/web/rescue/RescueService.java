@@ -3136,6 +3136,15 @@ public final class RescueService {
         session.lastInputTokens = 0;
         session.lastOutputTokens = 0;
         session.contextSampleIndex = -1;
+        // File fingerprints from the rolled-back turns must not be trusted as
+        // "already read in the current plan" without re-reading on disk.
+        session.runtime.clearFileStates();
+        session.runtime.clearContextCompaction();
+        if (impact.subagentRan) {
+            for (JsonObject agent : session.subagents.values()) {
+                agent.addProperty("undoneInConversation", true);
+            }
+        }
         try {
             JsonObject meta = store.meta(id);
             if (meta != null) {
@@ -3316,6 +3325,9 @@ public final class RescueService {
         if (impact.rejectedOrFailedCalls > 0) {
             sb.append("另有 ").append(impact.rejectedOrFailedCalls)
                     .append(" 次文件写入调用未成功落盘（被拒绝/报错/中断未执行），未列入上方已修改名单。\n");
+        }
+        if (impact.subagentRan) {
+            sb.append("子 Agent 的转录/任务记录仅为审计保留（标记 undoneInConversation），其历史可能包含已撤回轮次，不要直接 Agent(resume=...) 沿用旧目标继续执行。\n");
         }
         sb.append("在你继续修改或假设代码内容之前，必须先 Read 相关文件确认当前真实内容，")
                 .append("不要凭被撤回的记忆认为这些文件还是原始状态或已按新方案改好；")
@@ -4308,6 +4320,7 @@ public final class RescueService {
             rt.setQuestions(parent.runtime.questions());
             PermissionGate gate = new PermissionGate(parent.mode, parent::activeScopes,
                     panelJarPath, ProcessHandle.current().pid(), parentWs, uidIsolationBroken());
+            gate.setPermissionRules(permissionRules);
             java.util.function.BooleanSupplier cancelled = () -> stopRequested.get() || !running
                     || parent.cancelled.get();
             DefaultToolContext ctx = new DefaultToolContext(parentWs, cancelled, rt,

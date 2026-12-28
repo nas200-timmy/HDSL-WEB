@@ -388,11 +388,7 @@ public final class PermissionGate {
     /// The command text a Bash call wants to run: `command`, or `script` in
     /// script mode (which is the same text to every policy that inspects it).
     private static @Nullable String bashCommandOf(JsonObject args) {
-        String command = stringArg(args, "command");
-        if (command == null || command.isBlank()) {
-            command = stringArg(args, "script");
-        }
-        return command;
+        return ShellPolicy.bashCommand(args);
     }
 
     /// Whether this specific call mutates state. Most tools answer statically
