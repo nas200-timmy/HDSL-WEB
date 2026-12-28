@@ -511,4 +511,37 @@ class PythonRuntimeManagerTest {
                     "source build work directories must be cleaned up");
         }
     }
+
+    @Test
+    void sourceMirrorUrlHandlesBothRootAndVersionedPrefixes() {
+        String canonical = "https://www.python.org/ftp/python/3.12.16/Python-3.12.16.tar.xz";
+        assertEquals(canonical, PythonRuntimeManager.sourceMirrorUrl(canonical, null));
+        assertEquals(canonical, PythonRuntimeManager.sourceMirrorUrl(canonical, "  "));
+        // Mirror root (e.g. .../python) must get the version directory inserted.
+        assertEquals("https://mirrors.huaweicloud.com/python/3.12.16/Python-3.12.16.tar.xz",
+                PythonRuntimeManager.sourceMirrorUrl(canonical, "https://mirrors.huaweicloud.com/python"));
+        assertEquals("https://mirrors.huaweicloud.com/python/3.12.16/Python-3.12.16.tar.xz",
+                PythonRuntimeManager.sourceMirrorUrl(canonical, "https://mirrors.huaweicloud.com/python/"));
+        // Prefix already ending in version directory must NOT append it twice.
+        assertEquals("https://mirrors.huaweicloud.com/python/3.12.16/Python-3.12.16.tar.xz",
+                PythonRuntimeManager.sourceMirrorUrl(canonical, "https://mirrors.huaweicloud.com/python/3.12.16"));
+        // Non-https mirror is rejected and falls back to canonical python.org URL.
+        assertEquals(canonical, PythonRuntimeManager.sourceMirrorUrl(canonical, "http://mirror.example/python"));
+    }
+
+    @Test
+    void applyLibffiHintsUsesUsrLocalWhenPresentAndRespectsExistingFlags() {
+        java.util.Map<String, String> env = new java.util.HashMap<>();
+        java.util.Map<String, String> existing = java.util.Map.of("CPPFLAGS", "-O2", "LDFLAGS", "-L/custom/lib");
+        PythonRuntimeManager.applyLibffiHints(env, existing, name -> name.equals("/usr/local/include/ffi.h"));
+        assertEquals("-I/usr/local/include", env.get("LIBFFI_CFLAGS"));
+        assertEquals("-L/usr/local/lib -lffi", env.get("LIBFFI_LIBS"));
+        assertEquals("-I/usr/local/include -O2", env.get("CPPFLAGS"));
+        assertEquals("-L/usr/local/lib -L/custom/lib", env.get("LDFLAGS"));
+
+        // Nothing found: no flags injected.
+        java.util.Map<String, String> empty = new java.util.HashMap<>();
+        PythonRuntimeManager.applyLibffiHints(empty, java.util.Map.of(), name -> false);
+        assertTrue(empty.isEmpty());
+    }
 }

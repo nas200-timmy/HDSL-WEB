@@ -798,6 +798,7 @@ public final class PythonRuntimeManager {
 
                 Map<String, String> env = new java.util.LinkedHashMap<>();
                 env.put("CC", compiler.toString());
+                applyLibffiHints(env, System.getenv(), (name) -> Files.isRegularFile(Path.of(name)));
                 // Out-of-tree build dir keeps the unpacked source clean and makes
                 // cleanup trivial.
                 Path buildDir = work.resolve("build");
@@ -891,7 +892,12 @@ public final class PythonRuntimeManager {
     /// (version directory is appended from the canonical URL) or a prefix that
     /// already ends in the version directory. SHA-256 verification is unchanged.
     static String sourceMirrorUrl(String canonicalUrl) {
-        String base = System.getenv("HDSL_PYTHON_SOURCE_MIRROR");
+        return sourceMirrorUrl(canonicalUrl, System.getenv("HDSL_PYTHON_SOURCE_MIRROR"));
+    }
+
+    /// Pure overload used by tests so mirror resolution is testable without
+    /// mutating process environment variables.
+    static String sourceMirrorUrl(String canonicalUrl, @Nullable String base) {
         if (base == null || base.isBlank()) {
             return canonicalUrl;
         }
@@ -965,6 +971,44 @@ public final class PythonRuntimeManager {
         }
     }
 
+    /// libffi discovery hints for CPython's configure script. On FreeBSD (and
+    /// many BSD ports layouts) ffi.h is installed under /usr/local/include and
+    /// libffi under /usr/local/lib (not searched by base clang by default, and
+    /// libffi.pc lives in libdata/pkgconfig rather than standard pkgconfig).
+    /// Explicit LIBFFI_CFLAGS / LIBFFI_LIBS bypass pkg-config entirely.
+    static void applyLibffiHints(Map<String, String> env, Map<String, String> existingEnv,
+                                 java.util.function.Predicate<String> exists) {
+        for (String prefix : List.of("/usr/local", "/opt/local", "/opt")) {
+            String inc = prefix + "/include";
+            String lib = prefix + "/lib";
+            if (exists.test(inc + "/ffi.h")) {
+                if (!env.containsKey("LIBFFI_CFLAGS")) {
+                    env.put("LIBFFI_CFLAGS", "-I" + inc);
+                }
+                if (!env.containsKey("LIBFFI_LIBS")) {
+                    env.put("LIBFFI_LIBS", "-L" + lib + " -lffi");
+                }
+                mergeFlag(env, existingEnv, "CPPFLAGS", "-I" + inc);
+                mergeFlag(env, existingEnv, "LDFLAGS", "-L" + lib);
+                return;
+            }
+        }
+    }
+
+    private static void mergeFlag(Map<String, String> env, Map<String, String> existingEnv,
+                                  String key, String flag) {
+        String existing = existingEnv != null ? existingEnv.get(key) : null;
+        String value = env.getOrDefault(key, "");
+        if (!value.contains(flag)) {
+            value = value.isEmpty() ? flag : flag + " " + value;
+        }
+        StringBuilder sb = new StringBuilder(value);
+        for (String tok : (existing == null ? "" : existing).split("\\s+")) {
+            if (!tok.isEmpty() && !value.contains(tok)) sb.append(' ').append(tok);
+        }
+        env.put(key, sb.toString().trim());
+    }
+
     private static void verifyCoreModules(Path interpreter) throws IOException {
         ProcessBuilder builder = new ProcessBuilder(interpreter.toString(), "-c",
                 "import ssl, zlib, ctypes");
@@ -976,7 +1020,8 @@ public final class PythonRuntimeManager {
                 String detail = tail(new String(output, StandardCharsets.UTF_8));
                 throw new IOException("python_runtime_missing_deps: compiled Python lacks required"
                         + " modules (_ssl/zlib/_ctypes). The C compiler worked, but development headers"
-                        + " were missing (FreeBSD base normally includes them; Debian/Ubuntu: apt install"
+                        + " or libffi were missing (FreeBSD: pkg install libffi — note ffi.h lives in"
+                        + " /usr/local/include, not base /usr/include; Debian/Ubuntu: apt install"
                         + " libssl-dev zlib1g-dev libffi-dev). Detail: " + detail);
             }
         } catch (InterruptedException e) {
