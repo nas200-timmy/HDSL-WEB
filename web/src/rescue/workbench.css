@@ -2405,7 +2405,10 @@ button.rw-tag:disabled { opacity: 0.4; cursor: default; }
 
 /* prose 模式正文：轻量半透明气泡——保持分段层次，柔和透出壁纸且不压字 */
 .rw-root .studio-timeline-prose {
+  width: fit-content;
+  max-width: min(860px, 88%);
   min-width: 0;
+  box-sizing: border-box;
   font-size: 14px;
   line-height: 1.72;
   color: var(--monet-on-surface);
@@ -2668,9 +2671,9 @@ button.rw-tag:disabled { opacity: 0.4; cursor: default; }
   .rw-root .rescue-composer .rescue-model-field .chat-model-button { max-width: 100%; width: 100%; }
 
 .rescue-chat-scroll { padding: 12px 12px 24px; }
-  .rw-root.rw-wallpaper-on .chat-msg.assistant .chat-msg-body.rw-assistant-body { padding: 8px 10px; }
+  .rw-root .studio-timeline .studio-timeline-text-item.is-prose { width: 100%; }
   .rw-root .rw-full-actions .chat-msg-action { min-height: 32px; padding: 3px 8px; }
-  .rw-root .studio-timeline-prose { font-size: 14px; line-height: 1.68; }
+  .rw-root .studio-timeline-prose { width: 100%; max-width: 100%; font-size: 14px; line-height: 1.68; }
 }
 
 @media (max-width: 600px) {
