@@ -118,6 +118,23 @@ export function RescueAppearancePanel({ panelModeLabel }: { panelModeLabel: stri
           </div>
         )}
         <div className="comp-row">
+          <span className="comp-label">聊天区域底色透明度</span>
+          <div className="comp-value">
+            <input
+              type="range"
+              min={40}
+              max={100}
+              step={1}
+              value={appearance.chatBgOpacity ?? 100}
+              aria-label="聊天区域底色透明度"
+              onChange={(e) => updateAppearance({ chatBgOpacity: Number(e.target.value) })}
+              style={{ flex: "0 1 220px" }}
+            />
+            <span style={{ fontSize: 12 }}>{appearance.chatBgOpacity ?? 100}%</span>
+            <span style={{ fontSize: 12, color: "var(--monet-on-surface-variant)" }}>100% 为当前默认效果，最低 40%</span>
+          </div>
+        </div>
+        <div className="comp-row">
           <span className="comp-label">半透明毛玻璃气泡</span>
           <div className="comp-value">
             <button

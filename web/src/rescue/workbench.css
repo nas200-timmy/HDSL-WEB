@@ -3040,7 +3040,7 @@ button.rw-tag:disabled { opacity: 0.4; cursor: default; }
   min-width: 0;
   border: 1px solid color-mix(in srgb, var(--monet-outline-variant) 70%, transparent) !important;
   border-radius: 6px !important;
-  background: color-mix(in srgb, var(--monet-surface-container-low) 90%, transparent) !important;
+  background: color-mix(in srgb, var(--monet-surface-container-low) calc(var(--rw-card-fill-alpha, 0.9) * 100%), transparent) !important;
   backdrop-filter: blur(14px) saturate(1.08);
   -webkit-backdrop-filter: blur(14px) saturate(1.08);
   box-shadow: -1px 2px 14px rgba(0, 0, 0, 0.2) !important;

@@ -29,6 +29,8 @@ export interface RescueAppearance {
   wallpaper: boolean;
   /** 壁纸可见浓度 5~60（数值越小蒙版越厚、壁纸越淡），仅在 wallpaper=true 时生效。 */
   wallpaperOpacity: number;
+  /** 聊天区域大卡底色填充浓度百分比 40~100（100 严格等于当前默认填充效果，40 为当前浓度的 0.4 倍）。 */
+  chatBgOpacity: number;
   /** 气泡磨砂半透明开关（默认关）。 */
   frost: boolean;
 }
@@ -38,6 +40,7 @@ export const DEFAULT_RESCUE_APPEARANCE: RescueAppearance = {
   mode: "panel",
   wallpaper: true,
   wallpaperOpacity: 20,
+  chatBgOpacity: 100,
   frost: false,
 };
 
@@ -66,10 +69,16 @@ export function clampWallpaperOpacity(v: number): number {
   return Math.max(5, Math.min(60, Math.round(v)));
 }
 
+export function clampChatBgOpacity(v: number): number {
+  if (!Number.isFinite(v)) return DEFAULT_RESCUE_APPEARANCE.chatBgOpacity;
+  return Math.max(40, Math.min(100, Math.round(v)));
+}
+
 export function normalizeAppearance(raw: unknown): RescueAppearance {
   const o = (raw && typeof raw === "object" ? raw : {}) as Partial<RescueAppearance>;
   const presetIds = RESCUE_PALETTE_PRESETS.map((p) => p.id) as string[];
-  const palette = typeof o.palette === "string" && presetIds.includes(o.palette)
+  // "custom" 不在预设数组里（由 CustomSeedRow 单独渲染），必须显式放行，否则会被重置回 panel。
+  const palette = typeof o.palette === "string" && (o.palette === "custom" || presetIds.includes(o.palette))
     ? o.palette as RescuePaletteId
     : DEFAULT_RESCUE_APPEARANCE.palette;
   const customSeed = typeof o.customSeed === "string" && /^#[0-9A-Fa-f]{6}$/.test(o.customSeed.trim())
@@ -79,7 +88,9 @@ export function normalizeAppearance(raw: unknown): RescueAppearance {
   const frost = typeof o.frost === "boolean" ? o.frost : false;
   const wallpaperOpacity = clampWallpaperOpacity(typeof o.wallpaperOpacity === "number"
     ? o.wallpaperOpacity : DEFAULT_RESCUE_APPEARANCE.wallpaperOpacity);
-  return { palette, customSeed, mode, wallpaper, wallpaperOpacity, frost };
+  const chatBgOpacity = clampChatBgOpacity(typeof o.chatBgOpacity === "number"
+    ? o.chatBgOpacity : DEFAULT_RESCUE_APPEARANCE.chatBgOpacity);
+  return { palette, customSeed, mode, wallpaper, wallpaperOpacity, chatBgOpacity, frost };
 }
 
 export function loadAppearance(): RescueAppearance {

@@ -2235,6 +2235,8 @@ export function RescueWorkbench() {
     "--rw-wallpaper-scrim": rwResolved.scrimBg ?? "",
     "--rw-think-bg": rwResolved.thinkBg ?? "",
     "--rw-tool-bg": rwResolved.toolBg ?? "",
+    // 100 对应当前 90% 填充；最低 40 对应 36% 填充（即 0.9 * ratio）。
+    "--rw-card-fill-alpha": String(((appearance.chatBgOpacity ?? 100) / 100) * 0.9),
   } as CSSProperties;
 
   const rwRootClass = [
