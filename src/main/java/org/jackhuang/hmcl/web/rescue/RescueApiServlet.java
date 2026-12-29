@@ -611,6 +611,12 @@ public final class RescueApiServlet extends HttpServlet {
             send(resp, out);
             return;
         }
+        if (path.startsWith("/sessions/") && path.contains("/staged/")) {
+            String rest = path.substring("/sessions/".length());
+            String[] seg = rest.split("/", 2);
+            send(resp, service.cancelStagedItem(seg[0], seg.length > 1 ? seg[1] : ""));
+            return;
+        }
         if (path.startsWith("/sessions/")) {
             String id = path.substring("/sessions/".length());
             JsonObject out = new JsonObject();

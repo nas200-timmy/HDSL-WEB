@@ -470,6 +470,7 @@ export function RescueWorkbench() {
   const [rightTab, setRightTab] = useState<"files" | "changes" | "deliverables" | "tasks" | "agents" | "preview" | "transcode">("files");
   const [sshCards, setSshCards] = useState<SshCardInfo[]>([]);
   const [sshHistory, setSshHistory] = useState<import("./SshHostCards").SshHistoryItem[]>([]);
+  const [stagedQueue, setStagedQueue] = useState<import("./rescueApi").StagedQueueItem[]>([]);
   const [deliverables, setDeliverables] = useState<PresentedArtifact[]>([]);
   const [artifactPreviewFile, setArtifactPreviewFile] = useState<PresentedArtifact | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -634,6 +635,7 @@ export function RescueWorkbench() {
       stopTimerRef.current = window.setTimeout(() => {
         stopTimerRef.current = null;
         rescueApi.openSession(id).then((session) => {
+          setStagedQueue(session.stagedQueue ?? []);
           stoppingRef.current = false;
           setStopping(false);
           if (currentRef.current?.id !== id) return;
@@ -742,15 +744,26 @@ export function RescueWorkbench() {
           scrollBottom();
           break;
         }
+        case "staged_changed": {
+          if (Array.isArray(event.stagedQueue)) setStagedQueue(event.stagedQueue as import("./rescueApi").StagedQueueItem[]);
+          break;
+        }
+        case "staged_consumed":
+          // 服务端广播 staged_changed 也会更新；这里兜底按 text 清理本地残留乐观项
+          setStagedQueue((prev) => {
+            const idx = prev.findIndex((it) => it.text === event.text);
+            return idx >= 0 ? prev.filter((_, i) => i !== idx) : prev;
+          });
+          break;
         case "inject_accepted":
-          toast("info", "已收到注入消息：模型完成当前这一步生成/工具后会读取并调整后续动作");
+          
           break;
         case "queued":
-          toast("info", "已加入排队队列，当前回合结束后自动发送");
+          
           break;
         case "user_injected":
           applyFoldEvent(event as unknown as Record<string, unknown> & { type: string });
-          toast("success", "模型已读取你的注入消息，正在结合最新指令继续处理");
+          
           scrollBottom();
           break;
         case "thinking_delta":
@@ -1007,6 +1020,7 @@ export function RescueWorkbench() {
     setArchiveOpen(false);
     toolStartsRef.current = {};
     const folded = stateFromSnapshot(session, nk);
+    setStagedQueue(session.stagedQueue ?? []);
     timelineFoldRef.current = folded;
     setChatItems(folded.items as unknown as ChatItem[]);
     setTodos(session.todos ?? []);
@@ -1333,25 +1347,22 @@ export function RescueWorkbench() {
     const pendingAttachments = attachments;
     const attachmentIds = pendingAttachments.map((a) => a.id);
     if (current?.running) {
-      const qKey = `opt-q-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const submittedText = text;
       try {
-        commitChatItems((prev) => appendOptimisticPrompt(prev,
-          { key: qKey, role: "user", text,
-            attachments: pendingAttachments.length > 0 ? pendingAttachments : undefined,
-            turnOrdinal: countRealUserPrompts(prev.map((it) => it.role === "user" ? it.text : undefined)) + 1 },
-          { key: `${qKey}-a`, role: "assistant", entries: [], live: true,
-            userTurnOrdinal: countRealUserPrompts(prev.map((it) => it.role === "user" ? it.text : undefined)) + 1 }));
-        await rescueApi.sendMessage(current.id, text, { attachments: attachmentIds, delivery });
-        // 服务端确认接收后才清输入框与草稿（sending 期间 Composer 已拦截重复提交）。
+        // 不往正式对话流塞临时假气泡，只交给后端写入预备队列；服务端广播 staged_changed 后渲染队列卡片。
+        // 在返回前做一个本地乐观队列行，服务端回包/广播会立即以真实 ID 覆盖。
+        const optimisticId = "stg-local-" + Date.now();
+        setStagedQueue((prev) => [...prev, { id: optimisticId, kind: delivery === "steer" ? "steer" : "queue", text: submittedText, addedAt: Date.now() }]);
         composerRef.current?.clear();
         setAttachments([]);
-        followRef.current = true;
-        setDoneNotice(false);
-        scrollBottom();
+        await rescueApi.sendMessage(current.id, submittedText, { attachments: attachmentIds, delivery });
+        // 拉一次 openSession 确保本地乐观 ID 被服务端真实 stagedQueue 替换（避免服务端事件先到导致乐观行残留）
+        const sess = await rescueApi.openSession(current.id);
+        if (sess?.stagedQueue) setStagedQueue(sess.stagedQueue);
       } catch (e) {
-        commitChatItems((prev) => rollbackOptimisticPrompt(prev, qKey, `${qKey}-a`));
+        setStagedQueue((prev) => prev.filter((it) => it.text !== submittedText));
         composerRef.current?.setValue(text);
-        toast("error", `排队/注入失败（提示词已保留在输入框）：${e instanceof Error ? e.message : ""}`);
+        toast("error", `加入预备队列失败（提示词已保留在输入框）：${e instanceof Error ? e.message : ""}`);
       }
       return;
     }
@@ -2595,6 +2606,35 @@ export function RescueWorkbench() {
               </button>
             )}
             </div>
+
+            {stagedQueue.length > 0 && (
+              <div className="rw-staged-box" aria-label="待发送预备队列">
+                <div className="rw-staged-head">
+                  <span>预备队列（{stagedQueue.length} 条等待处理）</span>
+                  <span className="rw-staged-hint">被模型读取后自动转入正式对话，未读前可撤回</span>
+                </div>
+                {stagedQueue.map((it) => (
+                  <div key={it.id} className="rw-staged-item">
+                    <span className="rw-staged-badge">{it.kind === "steer" ? "回合注入" : "排队下轮"}</span>
+                    <span className="rw-staged-text" title={it.text}>{it.text}</span>
+                    <span className="rw-staged-status">待读取</span>
+                    <button
+                      type="button"
+                      className="btn btn-text rw-staged-cancel"
+                      onClick={() => {
+                        if (it.id.startsWith("stg-local-") || !current) {
+                          setStagedQueue((prev) => prev.filter((x) => x.id !== it.id));
+                        } else {
+                          void rescueApi.cancelStaged(current.id, it.id).then((res) => {
+                            if (res?.stagedQueue) setStagedQueue(res.stagedQueue);
+                          }).catch(() => {});
+                        }
+                      }}
+                    >撤回</button>
+                  </div>
+                ))}
+              </div>
+            )}
 
             <div className="rescue-dock">
               {tasks.some((t) => t.status === "running") && (

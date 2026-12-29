@@ -345,6 +345,25 @@ public final class RescueService {
     private record QueuedPrompt(String text, @Nullable List<String> images,
                                 @Nullable List<Message.Attachment> attachments) { }
 
+    /// Item sitting in the visible staging queue ("steer" = inject into running turn, "queue" = next turn).
+    private static final class StagedItem {
+        final String id;
+        final String kind; // "steer" or "queue"
+        final String text;
+        final long addedAt;
+        StagedItem(String id, String kind, String text, long addedAt) {
+            this.id = id; this.kind = kind; this.text = text; this.addedAt = addedAt;
+        }
+        JsonObject toJson() {
+            JsonObject o = new JsonObject();
+            o.addProperty("id", id);
+            o.addProperty("kind", kind);
+            o.addProperty("text", text);
+            o.addProperty("addedAt", addedAt);
+            return o;
+        }
+    }
+
     private static final class RescueSession {
         final String id;
         volatile String title;
@@ -411,6 +430,9 @@ public final class RescueService {
         final Set<String> sessionAllowed = ConcurrentHashMap.newKeySet();
         final java.util.concurrent.ConcurrentLinkedQueue<Message> injections = new java.util.concurrent.ConcurrentLinkedQueue<>();
         final java.util.concurrent.ConcurrentLinkedQueue<QueuedPrompt> queued = new java.util.concurrent.ConcurrentLinkedQueue<>();
+        final java.util.List<StagedItem> staged = new java.util.ArrayList<>();
+        final java.util.List<String> stagedConsumedIds = new java.util.ArrayList<>();
+        volatile java.util.function.Consumer<String> onStagedConsumedCallback;
         // Events of the current turn, replayed to a surface that attaches just
         // after the first message was sent (the create-then-send race).
         final List<JsonObject> turnEvents = new ArrayList<>();
@@ -1259,6 +1281,76 @@ public final class RescueService {
     }
 
     /// The bootstrap payload a surface needs to render a session.
+
+    private JsonArray stagedQueueJson(RescueSession session) {
+        JsonArray arr = new JsonArray();
+        synchronized (session.staged) {
+            for (StagedItem it : session.staged) arr.add(it.toJson());
+        }
+        return arr;
+    }
+
+    private void broadcastStaged(RescueSession session) {
+        JsonObject ev = new JsonObject(); ev.addProperty("type", "staged_changed");
+        ev.add("stagedQueue", stagedQueueJson(session));
+        broadcast(session, ev);
+    }
+
+    /// Marks one staged item consumed (read by loop or promoted to its own turn) and notifies UIs.
+    private void markStagedConsumedByText(RescueSession session, String kind, String text) {
+        StagedItem removed = null;
+        synchronized (session.staged) {
+            for (int i = 0; i < session.staged.size(); i++) {
+                StagedItem it = session.staged.get(i);
+                if (it.kind.equals(kind) && it.text.equals(text)) {
+                    removed = session.staged.remove(i);
+                    break;
+                }
+            }
+        }
+        if (removed != null) {
+            JsonObject ev = new JsonObject();
+            ev.addProperty("type", "staged_consumed");
+            ev.addProperty("id", removed.id);
+            ev.addProperty("kind", kind);
+            ev.addProperty("text", text);
+            broadcast(session, ev);
+            broadcastStaged(session);
+        }
+    }
+
+    public JsonObject cancelStagedItem(String sessionId, String itemId) {
+        RescueSession session = sessions.get(sessionId);
+        if (session == null) throw new IllegalArgumentException("会话不存在: " + sessionId);
+        StagedItem target = null;
+        synchronized (session.staged) {
+            for (int i = 0; i < session.staged.size(); i++) {
+                if (session.staged.get(i).id.equals(itemId)) { target = session.staged.remove(i); break; }
+            }
+        }
+        if (target != null) {
+            if ("steer".equals(target.kind)) {
+                // Remove the matching Message from the injections queue if still queued
+                java.util.Iterator<Message> it = session.injections.iterator();
+                while (it.hasNext()) {
+                    Message m = it.next();
+                    if (target.text.equals(m.content())) { session.injections.remove(m); break; }
+                }
+            } else {
+                java.util.Iterator<QueuedPrompt> it = session.queued.iterator();
+                while (it.hasNext()) {
+                    QueuedPrompt q = it.next();
+                    if (target.text.equals(q.text())) { session.queued.remove(q); break; }
+                }
+            }
+        }
+        broadcastStaged(session);
+        JsonObject out = new JsonObject();
+        out.addProperty("removed", target != null);
+        out.add("stagedQueue", stagedQueueJson(session));
+        return out;
+    }
+
     private JsonObject sessionBootstrap(RescueSession session) {
         JsonObject o = new JsonObject();
         o.addProperty("id", session.id);
@@ -1305,6 +1397,7 @@ public final class RescueService {
         }
         o.addProperty("archiveCount", archiveCount(idOf(session)));
         o.add("history", history);
+        o.add("stagedQueue", stagedQueueJson(session));
         o.add("todos", session.runtime.todos());
         o.addProperty("planMode", session.runtime.planMode());
         o.addProperty("planContent", session.runtime.planContent());
@@ -1427,19 +1520,23 @@ public final class RescueService {
         synchronized (session) {
             if (session.running.get()) {
                 if ("steer".equalsIgnoreCase(delivery)) {
+                    String sidItem = "stg-" + java.util.UUID.randomUUID().toString().substring(0, 8);
+                    synchronized (session.staged) {
+                        session.staged.add(new StagedItem(sidItem, "steer", messageText, System.currentTimeMillis()));
+                    }
                     session.injections.add(Message.user(messageText, finalImages, finalAttachments));
-                    // Immediate feedback to every subscribed UI so the user sees the steer was accepted
-                    // and understands it is read at the next step boundary (not mid-token).
-                    JsonObject acc = event("inject_accepted", "text", messageText);
-                    broadcast(session, acc);
+                    broadcastStaged(session);
                     return true;
                 }
                 if (session.queued.size() >= 20) {
                     throw new IllegalStateException("排队消息已达上限（20 条）");
                 }
+                String qidItem = "stg-" + java.util.UUID.randomUUID().toString().substring(0, 8);
+                synchronized (session.staged) {
+                    session.staged.add(new StagedItem(qidItem, "queue", messageText, System.currentTimeMillis()));
+                }
                 session.queued.add(new QueuedPrompt(messageText, finalImages, finalAttachments));
-                JsonObject q = event("queued", "text", messageText);
-                broadcast(session, q);
+                broadcastStaged(session);
                 return true;
             }
         }
@@ -1640,6 +1737,7 @@ public final class RescueService {
             if (session.running.get() || session.cancelled.get()) return;
             QueuedPrompt next = session.queued.poll();
             if (next != null) {
+                markStagedConsumedByText(session, "queue", next.text());
                 submitTurn(session, next.text(), next.images(), next.attachments());
             } else {
                 Message injected = session.injections.poll();
@@ -2208,6 +2306,8 @@ public final class RescueService {
             if (control != null) control.cancel();
             session.queued.clear();
             session.injections.clear();
+            synchronized (session.staged) { session.staged.clear(); }
+            broadcastStaged(session);
         }
         session.runtime.tasks().stopAll();
         session.approvals.cancelAll();
@@ -2637,6 +2737,8 @@ public final class RescueService {
             session.runtime.questions().cancelAll();
             session.queued.clear();
             session.injections.clear();
+            synchronized (session.staged) { session.staged.clear(); }
+            broadcastStaged(session);
             session.runtime.clearContextCompaction();
         }
         JsonObject out = new JsonObject();
@@ -2739,6 +2841,7 @@ public final class RescueService {
 
         @Override
         public void userMessageInjected(String text, @Nullable List<String> images) {
+            markStagedConsumedByText(session, "steer", text == null ? "" : text);
             JsonObject o = event("user_injected", "text", text == null ? "" : text);
             if (images != null && !images.isEmpty()) {
                 JsonArray arr = new JsonArray();

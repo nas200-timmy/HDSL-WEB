@@ -166,6 +166,7 @@ export interface RescueSession {
   auth?: RescueAuthStatus;
   panelApiBase?: string;
   history: RescueHistoryMessage[];
+  stagedQueue?: StagedQueueItem[];
   pendingApproval?: RescueEvent;
   /** 并行子代理可同时产生多张待审批卡：完整队列（旧的在前） */
   pendingApprovals?: RescueEvent[];
@@ -179,6 +180,14 @@ export interface RescueSession {
   deliverables?: PresentedArtifact[];
   pendingQuestion?: RescueEvent;
   pendingPlan?: RescueEvent;
+}
+
+export interface StagedQueueItem {
+
+  id: string;
+  kind: "steer" | "queue";
+  text: string;
+  addedAt: number;
 }
 
 export interface RescueAuthStatus {
@@ -238,6 +247,7 @@ export interface RescueQuestionItem {
 }
 
 export interface RescueEvent {
+  stagedQueue?: StagedQueueItem[];
   type: string;
   running?: boolean;
   text?: string;
@@ -391,6 +401,10 @@ export const rescueApi = {
     password?: string; keyPath?: string; passphrase?: string; keyManaged?: boolean; label?: string; backend?: string;
   }) => request<import("./SshHostCards").SshCardInfo & { error?: string; message?: string }>(
     "/api/rescue/ssh/connect", jsonInit("POST", body)),
+  cancelStaged: (sessionId: string, itemId: string) =>
+    request<{ removed: boolean; stagedQueue: import("./rescueApi").StagedQueueItem[] }>(
+      `/api/rescue/sessions/${encodeURIComponent(sessionId)}/staged/${encodeURIComponent(itemId)}`,
+      { method: "DELETE" }),
   sshStopCard: (id: string) =>
     request<import("./SshHostCards").SshCardInfo>(`/api/rescue/ssh/cards/${encodeURIComponent(id)}/stop`, jsonInit("POST", {})),
   sshBrowse: (path: string) =>
