@@ -73,7 +73,6 @@ export function SshHostCards({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [showOffline, setShowOffline] = useState(false);
   const [glowIds, setGlowIds] = useState<Set<string>>(new Set());
   const prevIdsRef = useRef<Set<string>>(new Set());
   const passInputRef = useRef<HTMLInputElement>(null);
@@ -81,7 +80,6 @@ export function SshHostCards({
   const liveCards = cards.filter((c) => c.connected && c.state === "ready");
   const offlineCards = cards.filter((c) => !(c.connected && c.state === "ready"));
 
-  // Highlight newly connected cards (Agent connect or manual connect).
   useEffect(() => {
     const fresh = new Set<string>();
     for (const c of liveCards) {
@@ -96,7 +94,7 @@ export function SshHostCards({
           fresh.forEach((id) => next.delete(id));
           return next;
         });
-      }, 2400);
+      }, 800);
       return () => window.clearTimeout(t);
     }
   }, [cards]);
@@ -121,16 +119,13 @@ export function SshHostCards({
       });
       setPassword("");
       setPassphrase("");
-      await onChanged();
-      setNotice(`已连接 ${username.trim()}@${host.trim()}:${Number(port) || 22}，可在下方管理或让 Agent 使用`);
-      setShowForm(true); // keep form available as part of the management page
-      // 若与某个断开的旧卡重复，把已断开的旧卡清掉，列表保持干净
       for (const off of offlineCards) {
         if (off.host === host.trim() && off.username === username.trim() && off.port === (Number(port) || 22)) {
           try { await rescueApi.sshDismissCard(off.id); } catch { /* ignore */ }
         }
       }
       await onChanged();
+      setNotice(`已连接 ${username.trim()}@${host.trim()}:${Number(port) || 22}`);
     } catch (e) {
       setPassword("");
       setPassphrase("");
@@ -142,12 +137,8 @@ export function SshHostCards({
   };
 
   const stopCard = async (id: string) => {
-    try {
-      await rescueApi.sshStopCard(id);
-      await onChanged();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "断开失败");
-    }
+    try { await rescueApi.sshStopCard(id); await onChanged(); }
+    catch (e) { setError(e instanceof Error ? e.message : "断开失败"); }
   };
 
   const fillReconnect = (hostV: string, portV: number, userV: string, aType: "password" | "publickey", keyP?: string, keyM?: boolean) => {
@@ -165,8 +156,12 @@ export function SshHostCards({
     window.setTimeout(() => passInputRef.current?.focus(), 50);
   };
 
-  const isOnlineInHistory = (h: SshHistoryItem) =>
-    liveCards.some((c) => c.host === h.host && c.username === h.username && c.port === (h.port || 22));
+  const findOfflineFor = (h: SshHistoryItem) =>
+    offlineCards.find((c) => c.host === h.host && c.username === h.username && c.port === (h.port || 22));
+
+  // 孤儿离线卡片（历史里没对应记录的，比如模型代连后断开的卡）
+  const orphanOffline = offlineCards.filter((c) => !history.some((h) =>
+    h.host === c.host && h.username === c.username && h.port === (c.port || 22)));
 
   const removeHistory = async (id: string) => {
     try { await rescueApi.sshDeleteHistory(id); await onChanged(); }
@@ -175,239 +170,173 @@ export function SshHostCards({
 
   const dismissOffline = async (id: string) => {
     try { await rescueApi.sshDismissCard(id); await onChanged(); }
-    catch (e) { setError(e instanceof Error ? e.message : "移除卡片失败"); }
+    catch (e) { setError(e instanceof Error ? e.message : "移除失败"); }
   };
+
+  const [expandedSftp, setExpandedSftp] = useState<string | null>(null);
 
   return (
     <div className="ssh-cards-panel ssh-mgmt-page">
-      {/* 顶部概览与操作条 */}
-      <div className="ssh-mgmt-summary">
-        <div className="ssh-mgmt-stats">
-          <span className="ssh-stat-pill online"><b>{liveCards.length}</b> 台在线</span>
-          {offlineCards.length > 0 && <span className="ssh-stat-pill muted"><b>{offlineCards.length}</b> 个已断开待清理</span>}
-          <span className="ssh-stat-pill muted"><b>{history.length}</b> 条历史记录</span>
-        </div>
-        <div className="ssh-mgmt-summary-actions">
-          <button type="button" className="btn btn-outline ssh-small-btn" onClick={() => void onChanged()}>刷新</button>
-          <button type="button" className={`btn ${showForm ? "btn-text" : "btn-primary"} ssh-small-btn`} onClick={() => setShowForm((v) => !v)}>
-            {showForm ? "收起新建表单" : "+ 新建连接"}
-          </button>
-        </div>
-      </div>
-
       {error && <div className="ssh-error-banner">{error}</div>}
       {notice && <div className="ssh-notice-banner">{notice}</div>}
 
-      {/* 第一块：新建连接表单（进入页面默认展开） */}
-      {showForm && (
-        <form
-          className="ssh-connect-form"
-          autoComplete="off"
-          onSubmit={(e) => { e.preventDefault(); void submit(); }}
-        >
-          <div className="ssh-section-head">
-            <span className="ssh-section-title-inline">新建 SSH 连接</span>
-            <span className="ssh-section-sub">口令仅本次连接使用，不写入历史或模型上下文</span>
-          </div>
-          <input type="text" name="username" autoComplete="username" style={{ position: "absolute", width: 1, height: 1, opacity: 0, pointerEvents: "none" }} tabIndex={-1} aria-hidden="true" />
-          <input type="password" name="password" autoComplete="current-password" style={{ position: "absolute", width: 1, height: 1, opacity: 0, pointerEvents: "none" }} tabIndex={-1} aria-hidden="true" />
-
-          <div className="ssh-form-row">
-            <label>主机地址（IP / 域名）
-              <input className="input" value={host} onChange={(e) => setHost(e.target.value)}
-                name="ssh-host-field" placeholder="例如 192.0.2.10" inputMode="url"
-                autoComplete="off" data-1p-ignore="true" data-lpignore="true" data-form-type="other" spellCheck={false} />
-            </label>
-            <label className="ssh-port-label">端口
-              <input className="input" value={port} onChange={(e) => setPort(e.target.value)}
-                name="ssh-port-field" placeholder="22" inputMode="numeric"
-                autoComplete="off" data-1p-ignore="true" data-lpignore="true" data-form-type="other" />
-            </label>
-          </div>
-          <div className="ssh-form-row ssh-form-row-equal">
-            <label>用户名
-              <input className="input" value={username} onChange={(e) => setUsername(e.target.value)}
-                name="ssh-login-name" placeholder="root / Administrator / timmy"
-                autoComplete="off" data-1p-ignore="true" data-lpignore="true" data-form-type="other" />
-            </label>
-            <label>备注（可选）
-              <input className="input" value={label} onChange={(e) => setLabel(e.target.value)}
-                name="ssh-remark-note" placeholder="如：测试机 / 生产机"
-                autoComplete="off" data-1p-ignore="true" data-lpignore="true" data-form-type="other" />
-            </label>
-          </div>
-          <div className="ssh-auth-tabs">
-            <button type="button" className={authType === "password" ? "active" : ""} onClick={() => setAuthType("password")}>口令登录</button>
-            <button type="button" className={authType === "publickey" ? "active" : ""} onClick={() => setAuthType("publickey")}>私钥登录</button>
-          </div>
-          {authType === "password" ? (
-            <label className="ssh-full-label">登录口令
-              <input ref={passInputRef} type="password" className="input" value={password} onChange={(e) => setPassword(e.target.value)}
-                name="ssh-session-secret" placeholder="输入登录口令后连接（不会保存）"
-                autoComplete="new-password" data-1p-ignore="true" data-lpignore="true" data-form-type="other"
-                onKeyDown={(e) => e.key === "Enter" && void submit()} />
-            </label>
-          ) : (
-            <>
-              <label className="ssh-full-label">私钥文件路径
-                <div className="ssh-keypath-row">
-                  <input className="input" value={keyPath} onChange={(e) => setKeyPath(e.target.value)}
-                    name="ssh-key-file-path" placeholder="/path/to/id_ed25519"
-                    autoComplete="off" data-1p-ignore="true" data-lpignore="true" data-form-type="other" />
-                  <FolderPickerButton currentPath={keyPath} onPick={(p) => setKeyPath(p)} />
-                </div>
-              </label>
-              <label className="ssh-full-label">私钥口令（私钥已加密时填写）
-                <input type="password" className="input" value={passphrase} onChange={(e) => setPassphrase(e.target.value)}
-                  name="ssh-key-passphrase" placeholder="未加密可留空，口令不会被记录"
-                  autoComplete="new-password" data-1p-ignore="true" data-lpignore="true" data-form-type="other" />
-              </label>
-              <label className="ssh-check-row" title="建议关闭：开启后私钥副本会长期保存在面板托管目录；关闭仅记录原文件路径">
-                <input type="checkbox" checked={keyManaged} onChange={(e) => setKeyManaged(e.target.checked)} />
-                <span>托管私钥副本到面板凭据目录（默认关闭，仅保存路径）</span>
-              </label>
-            </>
-          )}
-          <div className="ssh-submit-row">
-            <button type="submit" className="btn btn-primary"
-              disabled={busy || !host.trim() || !username.trim() || (authType === "password" && !password)}>
-              {busy ? "连接中…" : "连接主机"}
-            </button>
-          </div>
-        </form>
-      )}
-
-      {/* 第二块：当前在线连接 */}
-      <div className="ssh-mgmt-section">
-        <div className="ssh-section-head">
-          <span className="ssh-section-title-inline">当前连接（{liveCards.length}）</span>
-          <span className="ssh-section-sub">在线卡片支持远程执行、SFTP 文件传输与随时断开</span>
+      <div className="rw-set-group">
+        <div className="rw-set-group-title rw-set-group-bar">
+          <span>新建连接</span>
+          <button type="button" className="btn btn-outline ssh-small-btn" onClick={() => setShowForm((v) => !v)}>
+            {showForm ? "收起" : "展开新建"}
+          </button>
         </div>
-        {liveCards.length > 0 ? (
-          <div className="ssh-card-list">
-            {liveCards.map((c) => (
-              <SshSingleCard key={c.id} card={c} glowing={glowIds.has(c.id)} onStop={() => void stopCard(c.id)} />
-            ))}
-          </div>
-        ) : (
-          <div className="ssh-empty-hint">当前没有在线的 SSH 连接。可直接在上方填写信息连接，或从下方历史记录点「重新连接」。</div>
-        )}
-
-        {offlineCards.length > 0 && (
-          <div className="ssh-offline-collapse">
-            <div className="ssh-offline-toggle">
-              <button type="button" className="ssh-offline-toggle-label" onClick={() => setShowOffline((v) => !v)}>
-                {showOffline ? "▾" : "▸"} 已断开连接（{offlineCards.length} 个）
-              </button>
-              <button type="button" className="ssh-text-btn" onClick={async () => {
-                for (const c of offlineCards) { try { await rescueApi.sshDismissCard(c.id); } catch { /* ignore */ } }
-                await onChanged();
-              }}>全部清理</button>
+        {showForm && (
+          <form className="ssh-connect-form" autoComplete="off" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
+            <div className="ssh-form-row">
+              <label>主机地址（IP / 域名）
+                <input className="input" value={host} onChange={(e) => setHost(e.target.value)}
+                  name="ssh-host-field" placeholder="例如 192.0.2.10" inputMode="url"
+                  autoComplete="off" data-1p-ignore="true" data-lpignore="true" data-form-type="other" spellCheck={false} />
+              </label>
+              <label className="ssh-port-label">端口
+                <input className="input" value={port} onChange={(e) => setPort(e.target.value)}
+                  name="ssh-port-field" placeholder="22" inputMode="numeric"
+                  autoComplete="off" data-1p-ignore="true" data-lpignore="true" data-form-type="other" />
+              </label>
             </div>
-            {showOffline && (
-              <div className="ssh-offline-list">
-                {offlineCards.map((c) => (
-                  <div key={c.id} className="ssh-offline-item">
-                    <div className="ssh-offline-info">
-                      <span className="mono">{c.target}</span>
-                      <span className="ssh-offline-note">{c.statusNote || "连接已断开"}</span>
-                    </div>
-                    <div className="ssh-offline-btns">
-                      <button type="button" className="btn btn-outline ssh-small-btn"
-                        onClick={() => fillReconnect(c.host, c.port, c.username, c.authType, c.keyPath)}>
-                        重新连接
-                      </button>
-                      <button type="button" className="ssh-text-btn danger" onClick={() => void dismissOffline(c.id)}>移除卡片</button>
-                    </div>
+            <div className="ssh-form-row ssh-form-row-equal">
+              <label>用户名
+                <input className="input" value={username} onChange={(e) => setUsername(e.target.value)}
+                  name="ssh-login-name" placeholder="ecs-usr / admin"
+                  autoComplete="off" data-1p-ignore="true" data-lpignore="true" data-form-type="other" />
+              </label>
+              <label>备注（可选）
+                <input className="input" value={label} onChange={(e) => setLabel(e.target.value)}
+                  name="ssh-remark-note" placeholder="如：测试机"
+                  autoComplete="off" data-1p-ignore="true" data-lpignore="true" data-form-type="other" />
+              </label>
+            </div>
+            <div className="ssh-auth-tabs">
+              <button type="button" className={authType === "password" ? "active" : ""} onClick={() => setAuthType("password")}>口令登录</button>
+              <button type="button" className={authType === "publickey" ? "active" : ""} onClick={() => setAuthType("publickey")}>私钥登录</button>
+            </div>
+            {authType === "password" ? (
+              <label className="ssh-full-label">登录口令（仅本次连接使用，不保存）
+                <input ref={passInputRef} type="password" className="input" value={password} onChange={(e) => setPassword(e.target.value)}
+                  name="ssh-session-secret" placeholder="输入登录口令"
+                  autoComplete="new-password" data-1p-ignore="true" data-lpignore="true" data-form-type="other"
+                  onKeyDown={(e) => e.key === "Enter" && void submit()} />
+              </label>
+            ) : (
+              <>
+                <label className="ssh-full-label">私钥文件路径
+                  <div className="ssh-keypath-row">
+                    <input className="input" value={keyPath} onChange={(e) => setKeyPath(e.target.value)}
+                      name="ssh-key-file-path" placeholder="/path/to/id_ed25519"
+                      autoComplete="off" data-1p-ignore="true" data-lpignore="true" data-form-type="other" />
+                    <FolderPickerButton currentPath={keyPath} onPick={(p) => setKeyPath(p)} />
                   </div>
-                ))}
+                </label>
+                <label className="ssh-full-label">私钥口令（未加密可留空）
+                  <input type="password" className="input" value={passphrase} onChange={(e) => setPassphrase(e.target.value)}
+                    name="ssh-key-passphrase" placeholder="私钥口令，不会被记录"
+                    autoComplete="new-password" data-1p-ignore="true" data-lpignore="true" data-form-type="other" />
+                </label>
+                <label className="ssh-check-row">
+                  <input type="checkbox" checked={keyManaged} onChange={(e) => setKeyManaged(e.target.checked)} />
+                  <span>托管私钥副本到面板凭据目录（默认关闭，仅记录路径）</span>
+                </label>
+              </>
+            )}
+            <div className="ssh-submit-row">
+              <button type="submit" className="btn btn-raised"
+                disabled={busy || !host.trim() || !username.trim() || (authType === "password" && !password)}>
+                {busy ? "连接中…" : "连接"}
+              </button>
+            </div>
+          </form>
+        )}
+      </div>
+
+      <div className="rw-set-group">
+        <div className="rw-set-group-title rw-set-group-bar">
+          <span>连接管理（{liveCards.length} 台在线 · {history.length} 条记录）</span>
+          <button type="button" className="btn btn-outline ssh-small-btn" onClick={() => void onChanged()}>刷新</button>
+        </div>
+
+        {liveCards.map((c) => (
+          <div key={c.id} className={`ssh-conn-row-wrap${glowIds.has(c.id) ? " highlight" : ""}`}>
+            <div className="ssh-conn-row">
+              <div className="ssh-conn-main">
+                <div className="ssh-conn-line1">
+                  <span className="ssh-plain-dot on" aria-hidden="true" />
+                  <strong className="mono">{c.target}</strong>
+                  {c.label && <span className="ssh-muted-text">{c.label}</span>}
+                </div>
+                <div className="ssh-conn-line2 mono">
+                  {c.currentCommand ? `正在执行：${c.currentCommand}` : `${c.cwd || "~"} · 空闲`} · {c.authType === "publickey" ? "私钥" : "口令"}
+                </div>
               </div>
+              <div className="ssh-conn-actions">
+                <button type="button" className="btn btn-outline ssh-small-btn" onClick={() => setExpandedSftp(expandedSftp === c.id ? null : c.id)}>
+                  {expandedSftp === c.id ? "收起文件" : "SFTP 文件"}
+                </button>
+                <button type="button" className="btn btn-outline ssh-small-btn danger-btn" onClick={() => void stopCard(c.id)}>
+                  断开
+                </button>
+              </div>
+            </div>
+            {expandedSftp === c.id && (
+              <div className="ssh-conn-sftp"><SshSftpPanel cardId={c.id} initialDir={c.cwd && c.cwd !== "~" ? c.cwd : "."} /></div>
             )}
           </div>
-        )}
-      </div>
+        ))}
 
-      {/* 第三块：历史连接记录 */}
-      {history.length > 0 && (
-        <div className="ssh-mgmt-section ssh-history-section">
-          <div className="ssh-section-head">
-            <span className="ssh-section-title-inline">历史连接记录（{history.length}）</span>
-            <span className="ssh-section-sub">仅保存地址/用户名/登录方式，不记录口令</span>
-          </div>
-          <div className="ssh-history-table">
-            {history.slice().reverse().map((h) => {
-              const online = isOnlineInHistory(h);
-              return (
-                <div key={h.id} className="ssh-history-row">
-                  <div className="ssh-history-main">
-                    <span className="ssh-history-target mono">{h.username}@{h.host}:{h.port}</span>
-                    <div className="ssh-history-meta">
-                      <span>{h.authType === "publickey" ? `私钥${h.keyManaged ? "（托管）" : ""}` : "口令"}</span>
-                      {h.lastConnectedAt > 0 && <span>{new Date(h.lastConnectedAt).toLocaleString()}</span>}
-                      {online && <span className="ssh-online-mini">当前在线</span>}
-                    </div>
-                  </div>
-                  <div className="ssh-history-actions">
-                    {online ? (
-                      <span className="ssh-history-online-tag">已连接</span>
-                    ) : (
-                      <button type="button" className="btn btn-outline ssh-small-btn"
-                        onClick={() => fillReconnect(h.host, h.port, h.username, h.authType, h.keyPath, h.keyManaged)}>
-                        重新连接
-                      </button>
-                    )}
-                    <button type="button" className="ssh-icon-btn" title="删除该历史记录" aria-label="删除历史记录"
-                      onClick={() => void removeHistory(h.id)}>✕</button>
-                  </div>
+        {history.slice().reverse().map((h) => {
+          const onlineHere = liveCards.find((c) => c.host === h.host && c.username === h.username && c.port === (h.port || 22));
+          if (onlineHere) return null; // 在线的已在上方连接行展示，历史不重复占位
+          const off = findOfflineFor(h);
+          return (
+            <div key={h.id} className="ssh-conn-row">
+              <div className="ssh-conn-main">
+                <div className="ssh-conn-line1">
+                  <span className="ssh-plain-dot" aria-hidden="true" />
+                  <span className="mono">{h.username}@{h.host}:{h.port}</span>
+                  <span className="ssh-muted-text">{off ? "已断开" : "历史记录"} · {h.authType === "publickey" ? "私钥" : "口令"}</span>
                 </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
+                {h.lastConnectedAt > 0 && (
+                  <div className="ssh-conn-line2">最近连接：{new Date(h.lastConnectedAt).toLocaleString()}</div>
+                )}
+              </div>
+              <div className="ssh-conn-actions">
+                <button type="button" className="btn btn-outline ssh-small-btn"
+                  onClick={() => fillReconnect(h.host, h.port, h.username, h.authType, h.keyPath, h.keyManaged)}>
+                  连接
+                </button>
+                <button type="button" className="ssh-plain-link" onClick={() => void removeHistory(h.id)}>删除记录</button>
+              </div>
+            </div>
+          );
+        })}
 
-function SshSingleCard({ card, glowing, onStop }: { card: SshCardInfo; glowing: boolean; onStop: () => void }) {
-  const isLive = card.connected && card.state === "ready";
-  const [showSftp, setShowSftp] = useState(false);
-  return (
-    <div className={`ssh-host-card${glowing ? " ssh-card-glow" : ""}${isLive ? " online" : " offline"}`}>
-      <div className="ssh-card-head">
-        <span className={`ssh-status-dot ${isLive ? "dot-green" : "dot-gray"}`} aria-hidden="true" />
-        <span className="ssh-card-target" title={card.keyPath || card.target}>
-          {card.target}{card.label ? <small style={{ fontWeight: 400, marginLeft: 8, opacity: 0.75 }}>{card.label}</small> : null}
-        </span>
-        <span className="ssh-auth-badge">{card.authType === "publickey" ? "私钥" : "口令"}</span>
-      </div>
-      <div className="ssh-card-body">
-        <div className="ssh-card-cwd mono" title="远端当前工作目录">cwd: {card.cwd}</div>
-        <div className="ssh-card-cmd">
-          {isLive ? (
-            card.currentCommand ? (
-              <><span className="ssh-running-tag">正在执行</span><code className="mono">{card.currentCommand}</code></>
-            ) : <span className="ssh-idle-text">空闲 · 可被当前或共享对话的 Agent 使用</span>
-          ) : (
-            <span className="ssh-offline-text">{card.statusNote || "连接已断开（需人工重新连接）"}</span>
-          )}
-        </div>
-      </div>
-      <div className="ssh-card-actions">
-        <span className="ssh-card-id mono">{card.id}</span>
-        {isLive && (
-          <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
-            <button type="button" className="btn btn-outline ssh-small-btn" onClick={() => setShowSftp((v) => !v)}>
-              {showSftp ? "收起文件" : "SFTP 文件"}
-            </button>
-            <button type="button" className="ssh-stop-btn" title="立即断开 SSH 连接并终止远端前台命令（无需确认，Agent 不会自动重连）"
-              onClick={onStop}>
-              ■ 停止断开
-            </button>
+        {orphanOffline.map((c) => (
+          <div key={c.id} className="ssh-conn-row">
+            <div className="ssh-conn-main">
+              <div className="ssh-conn-line1">
+                <span className="ssh-plain-dot" aria-hidden="true" />
+                <span className="mono">{c.target}</span>
+                <span className="ssh-muted-text">已断开</span>
+              </div>
+            </div>
+            <div className="ssh-conn-actions">
+              <button type="button" className="btn btn-outline ssh-small-btn"
+                onClick={() => fillReconnect(c.host, c.port, c.username, c.authType, c.keyPath)}>连接</button>
+              <button type="button" className="ssh-plain-link" onClick={() => void dismissOffline(c.id)}>移除</button>
+            </div>
           </div>
+        ))}
+
+        {liveCards.length === 0 && history.length === 0 && (
+          <div className="ssh-plain-empty">暂无连接记录，可在上方填写信息建立连接。</div>
         )}
       </div>
-      {showSftp && isLive && <SshSftpPanel cardId={card.id} initialDir={card.cwd && card.cwd !== "~" ? card.cwd : "."} />}
     </div>
   );
 }
@@ -447,35 +376,35 @@ function SshSftpPanel({ cardId, initialDir }: { cardId: string; initialDir: stri
   };
 
   return (
-    <div className="ssh-sftp-panel" style={{ padding: "8px 12px", borderTop: "1px solid var(--border, #333)", fontSize: 12 }}>
-      <div className="ssh-browse-bar" style={{ display: "flex", gap: 6, marginBottom: 6 }}>
-        <input className="input mono" style={{ flex: 1, minWidth: 0 }} value={remoteDir}
+    <div className="ssh-sftp-panel-clean">
+      <div className="ssh-browse-bar" style={{ marginBottom: 6 }}>
+        <input className="input mono" value={remoteDir}
           onChange={(e) => setRemoteDir(e.target.value)} onKeyDown={(e) => e.key === "Enter" && void load(remoteDir)} />
-        <button type="button" className="btn btn-outline ssh-small-btn" disabled={loading} onClick={() => void load(remoteDir)}>刷新目录</button>
+        <button type="button" className="btn btn-outline ssh-small-btn" disabled={loading} onClick={() => void load(remoteDir)}>刷新</button>
       </div>
       <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap", marginBottom: 6 }}>
-        <input type="file" ref={fileRef} style={{ fontSize: 11, maxWidth: "100%" }} />
-        <button type="button" className="btn btn-primary ssh-small-btn" disabled={loading} onClick={() => void upload()}>上传到当前远端目录</button>
+        <input type="file" ref={fileRef} style={{ fontSize: 12, maxWidth: "100%" }} />
+        <button type="button" className="btn btn-raised ssh-small-btn" disabled={loading} onClick={() => void upload()}>上传</button>
       </div>
-      {msg && <div style={{ color: "#2e7d32", marginBottom: 4 }}>{msg}</div>}
+      {msg && <div style={{ color: "var(--monet-primary)", marginBottom: 4, fontSize: 12 }}>{msg}</div>}
       {err && <div className="ssh-error-banner" style={{ marginBottom: 4 }}>{err}</div>}
-      <div style={{ maxHeight: 200, overflowY: "auto", border: "1px solid var(--border, #333)", borderRadius: 4 }}>
+      <div className="rw-plain-table">
         {entries.map((it) => (
-          <div key={it.name} style={{ display: "flex", justifyContent: "space-between", padding: "4px 6px", borderBottom: "1px solid var(--border, #222)" }}>
+          <div key={it.name} className="rw-plain-row">
             {it.isDirectory ? (
               <button type="button" className="btn btn-outline ssh-small-btn" onClick={() => {
                 const next = (remoteDir.endsWith("/") || remoteDir.endsWith("\\") ? remoteDir : remoteDir + "/") + it.name;
                 void load(next);
-              }}>📁 {it.name}</button>
+              }}>{it.name}/</button>
             ) : (
               <>
-                <span className="mono" style={{ wordBreak: "break-all" }}>{it.name} <small>({it.size} B)</small></span>
+                <span className="mono">{it.name} <small className="ssh-muted-text">({it.size} B)</small></span>
                 <a className="btn btn-outline ssh-small-btn" href={rescueApi.sshSftpDownloadUrl(cardId, (remoteDir.endsWith("/") || remoteDir.endsWith("\\") ? remoteDir : remoteDir + "/") + it.name)} download>下载</a>
               </>
             )}
           </div>
         ))}
-        {!entries.length && !loading && <div style={{ padding: 8, opacity: 0.7 }}>该目录为空</div>}
+        {!entries.length && !loading && <div className="ssh-plain-empty">该目录为空</div>}
       </div>
     </div>
   );

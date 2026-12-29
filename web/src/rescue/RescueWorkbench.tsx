@@ -55,7 +55,7 @@ import {
   PresentedArtifactCards,
   presentedFromToolResult,
 } from "./ArtifactDelivery";
-import { RescueAppearancePanel } from "./RescueAppearancePanel";
+const RescueAppearancePanel = lazy(() => import("./RescueAppearancePanel").then((m) => ({ default: m.RescueAppearancePanel })));
 import { PermissionRulesPanel } from "./PermissionRulesPanel";
 import { ContextArchiveDialog } from "./ContextArchiveDialog";
 import {
@@ -2791,15 +2791,15 @@ export function RescueWorkbench() {
                 }
               />
               {sshCards.some((c) => c.connected && c.state === "ready") && (
-                <div className="ssh-live-strip" onClick={() => { openSettings("ssh"); }} title="打开 设置 → SSH 连接 管理主机卡片">
-                  {sshCards.filter((c) => c.connected && c.state === "ready").map((c) => (
-                    <span key={c.id} className={`ssh-strip-pill ${c.connected ? "online" : "offline"}`}>
-                      <span className={`ssh-status-dot ${c.connected ? "dot-green" : "dot-gray"}`} />
-                      <span>{c.username}@{c.host}</span>
-                      <span className="ssh-strip-cmd">{c.currentCommand ? c.currentCommand.slice(0, 28) : (c.connected ? "空闲" : "已断开")}</span>
+                <div className="ssh-status-bar" onClick={() => { openSettings("ssh"); }} title="打开 设置 → SSH 连接 管理连接">
+                  {sshCards.filter((c) => c.connected && c.state === "ready").map((c, i) => (
+                    <span key={c.id} className="ssh-status-bar-item">
+                      {i > 0 ? " · " : ""}
+                      <span className="ssh-plain-dot on" /> {c.username}@{c.host}
+                      {c.currentCommand ? `（执行中）` : ""}
                     </span>
                   ))}
-                  <span className="ssh-strip-open">管理 →</span>
+                  <span className="ssh-status-bar-link">管理 →</span>
                 </div>
               )}
               {error && (
@@ -3299,7 +3299,7 @@ export function RescueWorkbench() {
               />
             </Suspense>
           ) : settingsTab === "appearance" ? (
-            <RescueAppearancePanel panelModeLabel={rwResolved.isDark ? "深色" : "浅色"} />
+            <Suspense fallback={<div className="rw-loading">加载中…</div>}><RescueAppearancePanel panelModeLabel={rwResolved.isDark ? "深色" : "浅色"} /></Suspense>
           ) : (
             <div className="rw-settings">
             <div className="rw-auth-dialog">

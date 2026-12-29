@@ -2739,7 +2739,7 @@ button.rw-tag:disabled { opacity: 0.4; cursor: default; }
 .ssh-host-card { border-radius: 12px; padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--monet-on-surface) 14%, transparent); background: var(--monet-surface); display: flex; flex-direction: column; gap: 8px; }
 .ssh-host-card.online { border-color: color-mix(in srgb, #22c55e 40%, transparent); }
 .ssh-host-card.offline { opacity: 0.85; border-style: dashed; }
-.ssh-card-glow { animation: sshSuccessGlow 2.4s ease-out; }
+.ssh-card-glow { }
 @keyframes sshSuccessGlow {
   0% { box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.7); border-color: #22c55e; transform: scale(0.985); }
   40% { box-shadow: 0 0 0 6px rgba(34, 197, 94, 0.18); border-color: #22c55e; transform: scale(1); }
@@ -2747,7 +2747,7 @@ button.rw-tag:disabled { opacity: 0.4; cursor: default; }
 }
 .ssh-card-head { display: flex; align-items: center; gap: 7px; }
 .ssh-status-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
-.dot-green { background: #22c55e; box-shadow: 0 0 6px rgba(34,197,94,0.5); }
+.dot-green { background: #16a34a; }
 .dot-gray { background: #9ca3af; }
 .ssh-card-target { font-weight: 600; font-size: 13px; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ssh-auth-badge { font-size: 11px; padding: 1px 6px; border-radius: 4px; background: color-mix(in srgb, var(--monet-primary) 12%, transparent); color: var(--monet-primary); }
@@ -2911,3 +2911,250 @@ button.rw-tag:disabled { opacity: 0.4; cursor: default; }
 }
 /* 发送箭头图标 */
 .rw-root .rescue-composer .rescue-send-btn:disabled { cursor: default; }
+
+
+/* ==========================================================================
+ * 统一向主面板风格收敛（老派、清晰、整洁、4px 微圆角 + 1px 细线分割，去胶囊/发光）
+ * 只覆盖视觉变量与皮肤，不改变布局结构与交互逻辑。
+ * ========================================================================== */
+
+/* 1. 侧栏与「新建会话」：对齐主面板 chat-session-item，选中态为淡主色容器而非深蓝块 */
+.rw-root .studio-secondary-section .chat-new-btn,
+.rw-root .chat-new-btn {
+  background: var(--monet-surface-container) !important;
+  color: var(--monet-on-surface) !important;
+  border: 1px solid var(--monet-outline-variant);
+  border-radius: 4px;
+  font-weight: 500;
+}
+.rw-root .chat-new-btn:hover {
+  background: var(--monet-surface-container-high) !important;
+  filter: none;
+}
+.rw-root .studio-left .chat-session-item,
+.rw-root .chat-session-item {
+  border-radius: 4px !important;
+}
+.rw-root .studio-left .chat-session-item.selected,
+.rw-root .chat-session-item.selected {
+  background: var(--monet-secondary-container) !important;
+  color: var(--monet-on-secondary-container) !important;
+  box-shadow: none !important;
+}
+.rw-root .studio-left .chat-session-item.selected .chat-session-title,
+.rw-root .chat-session-item.selected .chat-session-title {
+  color: var(--monet-on-secondary-container) !important;
+}
+.rw-root .studio-left .chat-session-item.selected .chat-session-preview {
+  color: var(--monet-on-secondary-container);
+  opacity: 0.8;
+}
+
+/* 2. 去胶囊：标签、工具头、审批徽章、权限模式按钮、附件按钮、统计胶囊全部改为 4px 微圆角 */
+.rw-root .rw-tag,
+.rw-root .rw-cancel-hint,
+.rw-root .rw-task-chip,
+.rw-root .rescue-tool-head,
+.rw-root .rescue-approval-badge,
+.rw-root .rw-jump-bottom,
+.rw-root .studio-composer-tools .btn-outline,
+.rw-root .rescue-composer .studio-attach-btn,
+.rw-root .rescue-composer .rw-mode-btn,
+.rw-root .rescue-composer .chat-thinking-button,
+.rw-root .rescue-composer .rw-mode-wrap .btn {
+  border-radius: 4px !important;
+}
+.rw-root .rescue-tool-head {
+  border: 1px solid var(--monet-outline-variant) !important;
+  background: var(--monet-surface-container-low) !important;
+  color: var(--monet-on-surface) !important;
+}
+.rw-root .rw-tag.on { background: var(--monet-surface-container) !important; color: var(--monet-on-surface) !important; border: 1px solid var(--monet-outline-variant); }
+
+/* 去掉圆点光晕与呼吸脉冲动画的闪烁干扰 */
+.rw-root .dot-green, .rw-root .rw-dot.on, .rw-root .ssh-plain-dot.on {
+  box-shadow: none !important;
+}
+
+/* 3. 消息与工具区：采用主面板 chat.css 实色气泡 + 1px 实线细边框 */
+.rw-root:not(.rw-wallpaper-on) .chat-bubble,
+.rw-root:not(.rw-wallpaper-on) .chat-msg .chat-bubble,
+.rw-root:not(.rw-frost-on) .studio-timeline-text-item.is-prose {
+  background: var(--monet-surface-container-lowest) !important;
+  border: 1px solid var(--monet-outline-variant) !important;
+  border-radius: 4px 12px 12px 12px !important;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04) !important;
+  backdrop-filter: none !important;
+}
+.rw-root:not(.rw-wallpaper-on) .chat-msg.user .chat-bubble {
+  background: var(--monet-primary-container) !important;
+  color: var(--monet-on-primary-container) !important;
+  border-color: transparent !important;
+  border-radius: 12px 4px 12px 12px !important;
+}
+.rw-root:not(.rw-wallpaper-on):not(.rw-frost-on) .studio-timeline-prose {
+  background: var(--monet-surface-container-lowest) !important;
+  border: 1px solid var(--monet-outline-variant) !important;
+  border-radius: 4px !important;
+  backdrop-filter: none !important;
+}
+.rw-root .studio-toolrow,
+.rw-root .studio-timeline-item {
+  box-shadow: none;
+}
+
+/* 空态与虚线提示框改为朴素细实线 */
+.rw-root .ssh-empty-hint { border-style: solid !important; background: var(--monet-surface-container-low); border-radius: 4px !important; }
+.rw-root .rescue-composer.is-dragging { border-style: dashed !important; }
+
+/* 4. 输入框：主面板 .chat-composer 造型（12px 外框，内部控件 4px 小方角，圆形白箭头发送键） */
+.rw-root .rescue-composer,
+.rw-root .rescue-composer-box {
+  background: var(--monet-surface-container-lowest) !important;
+  border: 1px solid var(--monet-outline-variant) !important;
+  border-radius: 8px !important;
+  box-shadow: none !important;
+}
+.rw-root .rescue-composer-box:focus-within {
+  border-color: var(--monet-primary) !important;
+  box-shadow: none !important;
+}
+.rw-root .rescue-composer-input,
+.rw-root .rescue-composer .studio-composer-input {
+  background: transparent !important;
+  border: none !important;
+}
+
+/* 底部 SSH 在线状态行：1px 顶细线分隔的普通状态栏，无胶囊 */
+.rw-root .ssh-status-bar {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  padding: 5px 4px 6px;
+  margin: 4px auto 0; max-width: 900px;
+  font-size: 12px; color: var(--monet-on-surface-variant);
+  cursor: pointer;
+  background: none; border: none;
+}
+.rw-root .ssh-status-bar:hover { color: var(--monet-on-surface); }
+.rw-root .ssh-status-bar-link { margin-left: auto; color: var(--monet-primary); }
+.ssh-plain-dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; background: var(--monet-on-surface-variant); flex: none; }
+.ssh-plain-dot.on { background: #16a34a; }
+
+/* 5. 弹窗与页签：4px 方角，页签用朴素按钮组（1px 细线容器） */
+.rw-root .rw-modal { border-radius: 6px !important; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.2) !important; }
+.rw-root .rescue-settings-tabs {
+  border-bottom: 1px solid var(--monet-outline-variant);
+  padding-bottom: 8px;
+  margin-bottom: 12px !important;
+}
+.rw-root .rescue-settings-tabs .btn {
+  border-radius: 4px !important;
+  box-shadow: none !important;
+}
+
+/* 6. 主面板式分组列表容器（外观设置与 SSH 管理共用） */
+.rw-settings-grouped { display: flex; flex-direction: column; gap: 14px; }
+.rw-set-group {
+  border: 1px solid var(--monet-outline-variant);
+  border-radius: 4px;
+  background: var(--monet-surface-container-lowest);
+  overflow: hidden;
+}
+.rw-set-group-title {
+  padding: 8px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--monet-on-surface-variant);
+  background: var(--monet-surface-container-low);
+  border-bottom: 1px solid var(--monet-outline-variant);
+}
+.rw-set-group-title.rw-set-group-bar {
+  display: flex; justify-content: space-between; align-items: center; gap: 8px;
+}
+.rw-set-group-bar .btn { font-weight: 500; }
+.rw-set-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  width: 100%;
+  padding: 10px 12px;
+  border: none;
+  border-bottom: 1px solid var(--monet-outline-variant);
+  background: var(--monet-surface-container-lowest);
+  color: var(--monet-on-surface);
+  text-align: left;
+  border-radius: 0;
+}
+.rw-set-row:last-child { border-bottom: none; }
+.rw-set-row-btn { cursor: pointer; }
+.rw-set-row-btn:hover { background: var(--monet-surface-container-low); }
+.rw-set-row-btn.selected { background: var(--monet-secondary-container); color: var(--monet-on-secondary-container); }
+.rw-set-row-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.rw-set-row-text strong { font-size: 13px; font-weight: 500; }
+.rw-set-row-text span { font-size: 12px; color: var(--monet-on-surface-variant); line-height: 1.45; }
+.rw-set-row-right { display: flex; align-items: center; gap: 10px; flex: none; }
+.rw-seed-swatch { width: 22px; height: 22px; border-radius: 4px; border: 1px solid rgba(0,0,0,0.18); display: inline-block; }
+.rw-set-radio { font-size: 14px; color: var(--monet-on-surface-variant); width: 18px; text-align: center; }
+.rw-set-radio.on { color: var(--monet-primary); }
+.rw-set-btn-group { display: flex; gap: 6px; flex: none; flex-wrap: wrap; }
+.rw-set-btn-group .btn { height: 30px; font-size: 12px; padding: 0 10px; }
+.rw-slider-inline { display: flex; align-items: center; gap: 8px; font-size: 12px; flex: none; }
+
+/* SSH 管理页清爽列表 */
+.rw-root .ssh-cards-panel.ssh-mgmt-page { padding: 0; gap: 14px; max-width: 100%; box-sizing: border-box; }
+.rw-root .ssh-connect-form {
+  border: none; border-radius: 0; background: var(--monet-surface-container-lowest);
+  padding: 12px; gap: 10px;
+}
+.rw-root .ssh-connect-form input.input { border-radius: 4px; }
+.rw-root .ssh-auth-tabs button { border-radius: 4px !important; }
+.rw-root .ssh-auth-tabs button.active { background: var(--monet-primary); color: #fff; border-color: var(--monet-primary); }
+
+.ssh-conn-row-wrap { border-bottom: 1px solid var(--monet-outline-variant); }
+.ssh-conn-row-wrap:last-child { border-bottom: none; }
+.ssh-conn-row-wrap.highlight { background: var(--monet-secondary-container); }
+.ssh-conn-row {
+  display: flex; justify-content: space-between; align-items: center; gap: 10px;
+  padding: 10px 12px; background: var(--monet-surface-container-lowest);
+  color: var(--monet-on-surface); font-size: 12px;
+}
+.rw-set-group > .ssh-conn-row:not(.ssh-conn-row-wrap) { border-bottom: 1px solid var(--monet-outline-variant); }
+.rw-set-group > .ssh-conn-row:last-child { border-bottom: none; }
+.ssh-conn-main { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.ssh-conn-line1 { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; font-size: 13px; }
+.ssh-conn-line2 { font-size: 11.5px; color: var(--monet-on-surface-variant); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ssh-muted-text { color: var(--monet-on-surface-variant); font-size: 12px; font-weight: 400; }
+.ssh-conn-actions { display: flex; align-items: center; gap: 8px; flex: none; flex-wrap: wrap; }
+.ssh-plain-link { background: none; border: none; padding: 4px 2px; font-size: 12px; color: var(--monet-primary); cursor: pointer; border-radius: 4px; }
+.ssh-plain-link:hover { text-decoration: underline; }
+.ssh-plain-empty { padding: 14px 12px; font-size: 12px; color: var(--monet-on-surface-variant); }
+.ssh-conn-sftp { padding: 8px 12px; background: var(--monet-surface-container-low); border-top: 1px solid var(--monet-outline-variant); }
+.ssh-sftp-panel-clean { display: flex; flex-direction: column; font-size: 12px; }
+.rw-plain-table { border: 1px solid var(--monet-outline-variant); border-radius: 4px; overflow: hidden; max-height: 220px; overflow-y: auto; }
+.rw-plain-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 5px 8px; border-bottom: 1px solid var(--monet-outline-variant); background: var(--monet-surface-container-lowest); }
+.rw-plain-row:last-child { border-bottom: none; }
+
+@media (max-width: 640px) {
+  .ssh-conn-row { flex-direction: column; align-items: stretch; }
+  .ssh-conn-actions { justify-content: flex-end; }
+  .rw-set-row { flex-wrap: wrap; }
+  .rw-set-btn-group { width: 100%; }
+}
+
+/* 授权与设置弹窗统一细线卡片、4px 圆角 */
+.rw-root .rw-auth-card-block {
+  border: 1px solid var(--monet-outline-variant) !important;
+  border-radius: 4px !important;
+  box-shadow: none !important;
+  background: var(--monet-surface-container-lowest) !important;
+}
+.rw-root .rw-auth-status-pill {
+  border-radius: 4px !important;
+  border: 1px solid var(--monet-outline-variant) !important;
+  box-shadow: none !important;
+}
+.rw-root .rw-auth-step {
+  border-radius: 4px !important;
+  background: var(--monet-secondary-container) !important;
+  color: var(--monet-on-secondary-container) !important;
+}
+.rw-root .rw-auth-scopes label {
+  border-radius: 4px !important;
+}

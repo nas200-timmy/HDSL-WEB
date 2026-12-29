@@ -31,7 +31,7 @@ export interface RescueAppearance {
 }
 
 export const DEFAULT_RESCUE_APPEARANCE: RescueAppearance = {
-  palette: "default",
+  palette: "panel",
   mode: "panel",
   wallpaper: false,
   wallpaperOpacity: 20,
@@ -48,15 +48,12 @@ export interface PalettePresetMeta {
 }
 
 export const RESCUE_PALETTE_PRESETS: PalettePresetMeta[] = [
-  { id: "default", name: "默认靛蓝", desc: "当前原版配色", seed: "#5C6BC0", swatch: ["#5C6BC0", "#E8EAF6", "#3F51B5"] },
-  { id: "panel", name: "跟随面板", desc: "用面板主题种子色", seed: "panel", swatch: ["#5C6BC0", "#DDE2F7", "#4552A8"] },
-  { id: "deep-sea", name: "深海蓝", desc: "沉稳海蓝", seed: "#1565C0", swatch: ["#1565C0", "#D6EAFF", "#0D47A1"] },
-  { id: "pine", name: "松林绿", desc: "青绿自然", seed: "#1E7D5B", swatch: ["#1E7D5B", "#D6F2E6", "#145C43"] },
-  { id: "amber", name: "琥珀暖棕", desc: "暖色柔和", seed: "#A86414", swatch: ["#A86414", "#FBEAD3", "#7A4708"] },
-  { id: "graphite", name: "石墨暗夜", desc: "低饱和冷灰", seed: "#5A6472", swatch: ["#5A6472", "#E2E6EC", "#38404B"] },
-  { id: "rose", name: "玫瑰暮光", desc: "柔和玫红", seed: "#A64B6B", swatch: ["#A64B6B", "#F7DCE6", "#7B2F49"] },
-  { id: "paper", name: "纸质护眼", desc: "米纸暖墨·久读舒适", seed: "#8C5B3F", swatch: ["#F4F1EA", "#8C5B3F", "#2D2A26"] },
-  { id: "oled", name: "高对比纯黑", desc: "OLED 纯黑底", seed: "#6E7FF3", swatch: ["#000000", "#8C9EFF", "#FFFFFF"], oled: true },
+  { id: "panel", name: "跟随面板", desc: "直接使用面板当前主题种子色", seed: "panel", swatch: ["#4352A5", "#E8EAF6", "#5C6BC0"] },
+  { id: "default", name: "经典靛蓝", desc: "面板默认靛蓝种子 #5C6BC0", seed: "#5C6BC0", swatch: ["#4352A5", "#E8EAF6", "#5C6BC0"] },
+  { id: "deep-sea", name: "深海蓝", desc: "深蓝种子 #1565C0", seed: "#1565C0", swatch: ["#1565C0", "#D6EAFF", "#0D47A1"] },
+  { id: "pine", name: "松林绿", desc: "墨绿种子 #1E7D5B", seed: "#1E7D5B", swatch: ["#1E7D5B", "#D6F2E6", "#145C43"] },
+  { id: "amber", name: "暖棕琥珀", desc: "暖棕种子 #A86414", seed: "#A86414", swatch: ["#A86414", "#FBEAD3", "#7A4708"] },
+  { id: "graphite", name: "石墨灰", desc: "低饱和灰蓝种子 #5A6472", seed: "#5A6472", swatch: ["#5A6472", "#E2E6EC", "#38404B"] },
 ];
 
 const STORAGE_KEY = "rescue.appearance.v1";
@@ -255,13 +252,15 @@ export function decorateResolvedVars(
   const userBase = vars["--monet-primary-container"] || vars["--monet-primary"] || "#DCE0F5";
   // 思考过程用与气泡略有区分、但低饱和柔和的表面高阶底色；有壁纸时提高不透明度保证可读。
   const thinkBase = vars["--monet-surface-container-high"] || bubbleBase;
+  // 默认采用实色面板表面（清晰、无灰蒙蒙半透明感）；只有用户主动开启壁纸或磨砂时才叠加透明色。
+  const solidSurface = a.wallpaper || a.frost;
   return {
     vars,
     isDark,
-    bubbleBg: hexToRgba(bubbleBase, 0.8),
-    userBubbleBg: hexToRgba(userBase, 0.88),
+    bubbleBg: solidSurface ? hexToRgba(bubbleBase, a.frost ? 0.84 : 0.94) : bubbleBase,
+    userBubbleBg: solidSurface ? hexToRgba(userBase, 0.94) : userBase,
     scrimBg: hexToRgba(surfaceHex, 1 - a.wallpaperOpacity / 100),
-    thinkBg: hexToRgba(thinkBase, a.wallpaper ? 0.94 : 0.72),
-    toolBg: hexToRgba(bubbleBase, a.wallpaper ? 0.93 : 0.88),
+    thinkBg: a.wallpaper ? hexToRgba(thinkBase, 0.96) : vars["--monet-surface-container-low"] || thinkBase,
+    toolBg: a.wallpaper ? hexToRgba(bubbleBase, 0.95) : bubbleBase,
   };
 }

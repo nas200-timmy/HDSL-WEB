@@ -1,9 +1,6 @@
 import { useEffect } from "react";
 import { toast } from "../store";
-import {
-  refreshWallpapers,
-  useWallpaperUrl,
-} from "../wallpaper";
+import { refreshWallpapers, useWallpaperUrl } from "../wallpaper";
 import {
   RESCUE_PALETTE_PRESETS,
   resetAppearance,
@@ -13,9 +10,8 @@ import {
 } from "./rescueAppearance";
 
 /**
- * Rescue 设置弹窗里的「外观」页签。
- * 壁纸只提供「关闭 / 跟随面板当前壁纸」两种，不开 Rescue 独立壁纸库；
- * 底部始终保留「恢复默认外观」一键回到原版靛蓝 + 无壁纸 + 无磨砂。
+ * Rescue 设置弹窗里的「外观」页签：采用主面板设置页的分行样式（左标题说明、右控件、1px 细分隔线），
+ * 配色预设本质均为种子色，统一由主面板 Material You 引擎生成整套 --monet-* 变量。
  */
 export function RescueAppearancePanel({ panelModeLabel }: { panelModeLabel: string }) {
   const appearance = useRescueAppearance();
@@ -26,72 +22,67 @@ export function RescueAppearancePanel({ panelModeLabel }: { panelModeLabel: stri
   }, []);
 
   return (
-    <div className="rw-appearance-panel">
+    <div className="rw-appearance-panel rw-settings-grouped">
       <p className="chat-settings-hint">
-        外观偏好只保存在当前浏览器（localStorage），不影响会话内容或模型上下文。默认设置与原版外观完全一致。
+        配色与明暗偏好仅保存在当前浏览器，不影响面板全局主题或会话内容。所有配色预设均基于面板同一套种子色引擎计算，文字与按钮对比度自动保证。
       </p>
 
-      <div className="rw-appearance-section-head">
-        <h4>主题配色</h4>
-        <span>基于面板 Monet 调色板生成，按钮/卡片/文字对比度统一计算</span>
-      </div>
-      <div className="rw-palette-grid">
+      <div className="rw-set-group">
+        <div className="rw-set-group-title">主题配色种子</div>
         {RESCUE_PALETTE_PRESETS.map((p) => {
           const selected = appearance.palette === p.id;
           return (
             <button
               key={p.id}
               type="button"
-              className={`rw-palette-card${selected ? " selected" : ""}`}
+              className={`rw-set-row rw-set-row-btn${selected ? " selected" : ""}`}
               onClick={() => updateAppearance({ palette: p.id })}
             >
-              <div className="rw-palette-swatch-preview" style={{ background: p.swatch[0] === "#000000" ? "#101014" : p.swatch[1] }}>
-                <div className="rw-palette-mini-dot" style={{ background: p.swatch[0] }} />
-                <div className="rw-palette-mini-lines">
-                  <span style={{ background: p.swatch[2] }} />
-                  <span style={{ background: p.swatch[0], opacity: 0.65 }} />
-                </div>
+              <div className="rw-set-row-text">
+                <strong>{p.name}</strong>
+                <span>{p.desc}</span>
               </div>
-              <div className="rw-palette-card-foot">
-                <span>{p.name}</span>
-                {selected ? <span className="rw-palette-check">✓</span> : null}
+              <div className="rw-set-row-right">
+                <span className="rw-seed-swatch" style={{ background: p.swatch[0] }} aria-hidden="true" />
+                <span className={`rw-set-radio${selected ? " on" : ""}`} aria-hidden="true">{selected ? "●" : "○"}</span>
               </div>
-              <div className="rw-palette-card-desc">{p.desc}</div>
             </button>
           );
         })}
       </div>
 
-      <div className="rw-appearance-section-head">
-        <h4>明暗模式</h4>
-        <span>当前面板为{panelModeLabel}</span>
-      </div>
-      <div className="rw-appearance-btn-row">
-        {([
-          ["panel", "跟随面板"],
-          ["light", "浅色"],
-          ["dark", "深色"],
-        ] as [RescueModePref, string][]).map(([value, label]) => (
-          <button
-            key={value}
-            type="button"
-            className={`btn ${appearance.mode === value ? "btn-raised" : "btn-outline"}`}
-            onClick={() => updateAppearance({ mode: value })}
-          >
-            {label}
-          </button>
-        ))}
+      <div className="rw-set-group">
+        <div className="rw-set-group-title">明暗模式</div>
+        <div className="rw-set-row">
+          <div className="rw-set-row-text">
+            <strong>外观明暗</strong>
+            <span>当前面板为{panelModeLabel}，默认跟随面板主题</span>
+          </div>
+          <div className="rw-set-btn-group">
+            {([
+              ["panel", "跟随面板"],
+              ["light", "浅色"],
+              ["dark", "深色"],
+            ] as [RescueModePref, string][]).map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                className={`btn ${appearance.mode === value ? "btn-raised" : "btn-outline"}`}
+                onClick={() => updateAppearance({ mode: value })}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
       </div>
 
-      <div className="rw-appearance-section-head">
-        <h4>对话区壁纸</h4>
-        <span>同步「面板设置 → 外观 → 壁纸」，Rescue 不设独立壁纸库</span>
-      </div>
-      <div className="rw-appearance-card">
-        <div className="rw-appearance-row">
-          <div>
+      <div className="rw-set-group">
+        <div className="rw-set-group-title">背景与显示效果</div>
+        <div className="rw-set-row">
+          <div className="rw-set-row-text">
             <strong>在对话流背景显示壁纸</strong>
-            <div className="rw-appearance-desc">壁纸铺在对话区底层，上面盖半透明主题色蒙版，正文气泡保持清晰。</div>
+            <span>同步面板当前壁纸；默认关闭，保持纯实色背景最清晰</span>
           </div>
           <button
             type="button"
@@ -105,62 +96,65 @@ export function RescueAppearancePanel({ panelModeLabel }: { panelModeLabel: stri
         </div>
         {appearance.wallpaper ? (
           <>
-            <div className="rw-wallpaper-preview-row">
-              <div className="rw-wallpaper-thumb" style={{ backgroundImage: `url(${wallpaperUrl})` }} />
-              <div className="rw-appearance-desc">
-                当前同步面板的壁纸缩略图。想换图片请到「面板主页 → 设置 → 外观」里更换或上传，切换后这里自动跟随。
+            <div className="rw-set-row rw-set-row-sub">
+              <div className="rw-set-row-text" style={{ display: "flex", flexDirection: "row", alignItems: "center", gap: 12 }}>
+                <span className="rw-wallpaper-thumb" style={{ backgroundImage: `url(${wallpaperUrl})`, width: 64, height: 40, flex: "none" }} />
+                <span>同步「面板主页 → 设置 → 外观」里的壁纸，想换图请到面板设置中修改</span>
               </div>
             </div>
-            <div className="rw-appearance-slider-row">
-              <label htmlFor="rw-wp-opacity">壁纸浓度（数值越大越清晰、蒙版越薄）</label>
-              <input
-                id="rw-wp-opacity"
-                type="range"
-                min={5}
-                max={60}
-                step={1}
-                value={appearance.wallpaperOpacity}
-                onChange={(e) => updateAppearance({ wallpaperOpacity: Number(e.target.value) })}
-              />
-              <span className="rw-appearance-slider-val">{appearance.wallpaperOpacity}%</span>
+            <div className="rw-set-row">
+              <div className="rw-set-row-text">
+                <strong>壁纸浓度</strong>
+                <span>数值越大图片越清晰、遮罩越薄</span>
+              </div>
+              <div className="rw-slider-inline">
+                <input
+                  type="range"
+                  min={5}
+                  max={60}
+                  step={1}
+                  value={appearance.wallpaperOpacity}
+                  onChange={(e) => updateAppearance({ wallpaperOpacity: Number(e.target.value) })}
+                />
+                <span>{appearance.wallpaperOpacity}%</span>
+              </div>
             </div>
           </>
         ) : null}
-      </div>
-
-      <div className="rw-appearance-section-head">
-        <h4>聊天气泡磨砂效果</h4>
-        <span>默认关闭以保证文字锐利和老机器滚动流畅</span>
-      </div>
-      <div className="rw-appearance-card">
-        <div className="rw-appearance-row">
-          <div>
-            <strong>半透明气泡 + 毛玻璃模糊</strong>
-            <div className="rw-appearance-desc">开启后气泡背景变半透明并加 backdrop-filter 模糊（建议搭配壁纸开启）。</div>
+        <div className="rw-set-row">
+          <div className="rw-set-row-text">
+            <strong>半透明毛玻璃气泡</strong>
+            <span>开启后气泡加 backdrop-filter 模糊（建议仅在开壁纸时开启）</span>
           </div>
           <button
             type="button"
             className={`switch switch-lg${appearance.frost ? " on" : ""}`}
             role="switch"
             aria-checked={appearance.frost}
-            aria-label="半透明气泡与毛玻璃模糊"
+            aria-label="半透明毛玻璃气泡"
             style={{ border: 0, padding: 0 }}
             onClick={() => updateAppearance({ frost: !appearance.frost })}
           />
         </div>
       </div>
 
-      <div className="rw-appearance-footer">
-        <button
-          type="button"
-          className="btn btn-outline"
-          onClick={() => {
-            resetAppearance();
-            toast("success", "已恢复默认外观（默认靛蓝、跟随面板明暗、无壁纸、无磨砂）");
-          }}
-        >
-          恢复默认外观
-        </button>
+      <div className="rw-set-group">
+        <div className="rw-set-row">
+          <div className="rw-set-row-text">
+            <strong>恢复默认外观</strong>
+            <span>跟随面板配色与明暗，关闭壁纸与磨砂效果</span>
+          </div>
+          <button
+            type="button"
+            className="btn btn-outline"
+            onClick={() => {
+              resetAppearance();
+              toast("success", "已恢复默认外观（跟随面板配色与明暗、无壁纸、无磨砂）");
+            }}
+          >
+            恢复默认
+          </button>
+        </div>
       </div>
     </div>
   );
