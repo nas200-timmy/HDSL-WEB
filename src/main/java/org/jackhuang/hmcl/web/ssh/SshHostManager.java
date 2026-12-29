@@ -315,6 +315,45 @@ public final class SshHostManager implements SshSessionBridge {
         } catch (IOException ignored) {}
     }
 
+    /// Removes an OFFLINE card from the management list (does not touch live connections).
+    public synchronized JsonObject dismissOfflineCard(String cardId) {
+        Card c = cards.get(cardId);
+        if (c == null) return errJson("not_found", "卡片不存在");
+        if ("ready".equals(c.state) && c.shell.isAlive()) {
+            return errJson("still_connected", "连接仍在在线状态，请使用停止断开而不是移除卡片");
+        }
+        cards.remove(cardId);
+        JsonObject out = new JsonObject();
+        out.addProperty("removed", true);
+        out.addProperty("id", cardId);
+        return out;
+    }
+
+    /// Deletes one entry from the non-secret connection history list.
+    public synchronized JsonObject deleteHistoryEntry(String historyId) {
+        JsonArray existing = listHistory();
+        JsonArray next = new JsonArray();
+        boolean removed = false;
+        for (JsonElement e : existing) {
+            JsonObject o = e.getAsJsonObject();
+            if (historyId != null && historyId.equals(str(o, "id"))) { removed = true; continue; }
+            next.add(o);
+        }
+        if (removed) {
+            try {
+                Files.createDirectories(historyFile.getParent());
+                Path tmp = historyFile.resolveSibling("ssh-history.json.tmp");
+                Files.writeString(tmp, GSON.toJson(next), StandardCharsets.UTF_8);
+                Files.move(tmp, historyFile, java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                        java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+            } catch (IOException ignored) {}
+        }
+        JsonObject out = new JsonObject();
+        out.addProperty("removed", removed);
+        out.add("history", next);
+        return out;
+    }
+
     // --------------------------------------------------------- SshSessionBridge (model)
 
     @Override public String listForModel() { return listForModel(null); }

@@ -2790,9 +2790,9 @@ export function RescueWorkbench() {
                   </div>
                 }
               />
-              {sshCards.length > 0 && (
+              {sshCards.some((c) => c.connected && c.state === "ready") && (
                 <div className="ssh-live-strip" onClick={() => { openSettings("ssh"); }} title="打开 设置 → SSH 连接 管理主机卡片">
-                  {sshCards.map((c) => (
+                  {sshCards.filter((c) => c.connected && c.state === "ready").map((c) => (
                     <span key={c.id} className={`ssh-strip-pill ${c.connected ? "online" : "offline"}`}>
                       <span className={`ssh-status-dot ${c.connected ? "dot-green" : "dot-gray"}`} />
                       <span>{c.username}@{c.host}</span>
@@ -3295,7 +3295,7 @@ export function RescueWorkbench() {
                 cards={sshCards}
                 history={sshHistory}
                 onChanged={refreshSshCards}
-                showFormInitially={false}
+                showFormInitially={true}
               />
             </Suspense>
           ) : settingsTab === "appearance" ? (

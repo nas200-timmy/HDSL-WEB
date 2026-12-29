@@ -583,6 +583,20 @@ public final class RescueApiServlet extends HttpServlet {
     @Override
     protected void doDelete(HttpServletRequest req, HttpServletResponse resp) throws IOException {
         String path = path(req);
+        if (path.startsWith("/ssh/history/")) {
+            if (rejectAgent(req, resp)) return;
+            String hid = path.substring("/ssh/history/".length());
+            send(resp, service.sshHosts().deleteHistoryEntry(hid));
+            return;
+        }
+        if (path.startsWith("/ssh/cards/")) {
+            if (rejectAgent(req, resp)) return;
+            String cid = path.substring("/ssh/cards/".length());
+            JsonObject res = service.sshHosts().dismissOfflineCard(cid);
+            if (res.has("error")) resp.setStatus(HttpServletResponse.SC_CONFLICT);
+            send(resp, res);
+            return;
+        }
         if (path.equals("/terminal")) {
             JsonObject out = new JsonObject();
             out.addProperty("ok", true);

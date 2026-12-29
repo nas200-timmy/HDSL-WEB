@@ -410,6 +410,10 @@ export const rescueApi = {
   },
   sshSftpDownloadUrl: (cardId: string, remotePath: string) =>
     `/api/rescue/ssh/cards/${encodeURIComponent(cardId)}/sftp/download?remotePath=${encodeURIComponent(remotePath)}`,
+  sshDeleteHistory: (historyId: string) =>
+    request<{ removed: boolean }>(`/api/rescue/ssh/history/${encodeURIComponent(historyId)}`, { method: "DELETE" }),
+  sshDismissCard: (cardId: string) =>
+    request<{ removed?: boolean; error?: string; message?: string }>(`/api/rescue/ssh/cards/${encodeURIComponent(cardId)}`, { method: "DELETE" }),
 
   listSessions: () => request<{ sessions: RescueSessionItem[] }>("/api/rescue/sessions"),
   createSession: (title: string, connectionId: string, model: string | null, permissionMode: string, workspace?: string,
