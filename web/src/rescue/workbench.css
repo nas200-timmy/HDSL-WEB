@@ -3114,3 +3114,25 @@ button.rw-tag:disabled { opacity: 0.4; cursor: default; }
 .rw-root .chat-msg .chat-bubble {
   border-radius: 12px !important;
 }
+
+/* 工具调用、思考块与正文统一列宽对齐（消除正文长短不一/工具详情比正文宽的错位） */
+.rw-root .studio-timeline,
+.rw-root .studio-timeline > div { width: 100% !important; }
+.rw-root .studio-timeline-text-item,
+.rw-root .studio-timeline-text-item.is-prose { width: 100% !important; max-width: 100% !important; }
+.rw-root .studio-timeline-prose {
+  width: 100% !important;
+  max-width: 100% !important;
+}
+.rw-root .studio-timeline .chat-bubble.studio-timeline-text {
+  width: 100% !important;
+  max-width: 100% !important;
+}
+.rw-root .studio-toolgroup,
+.rw-root .studio-think,
+.rw-root .studio-agentgroup,
+.rw-root .studio-timeline-live { width: 100% !important; max-width: 100% !important; margin-left: 0 !important; }
+.rw-root .studio-toolgroup-head { min-height: 22px !important; padding: 1px 4px !important; border-radius: 4px !important; }
+.rw-root .studio-think-head { min-height: 22px !important; }
+.rw-root .studio-toolgroup-body { margin: 2px 0 4px 8px !important; padding-left: 8px !important; }
+.rw-root .studio-steps { border: 1px solid var(--monet-outline-variant); border-radius: 6px; overflow: hidden; background: var(--monet-surface-container-lowest) !important; }
