@@ -114,8 +114,8 @@ export function RescueAppearancePanel({ panelModeLabel }: { panelModeLabel: stri
                 onChange={(e) => updateAppearance({ wallpaperOpacity: Number(e.target.value) })}
                 style={{ flex: "0 1 220px" }}
               />
-              <span style={{ fontSize: 12 }}>{appearance.wallpaperOpacity}%</span>
-              <span style={{ fontSize: 12, color: "var(--monet-on-surface-variant)" }}>越大壁纸越鲜艳明显</span>
+              <span className="rw-slider-value-badge">{appearance.wallpaperOpacity}%</span>
+              <span style={{ fontSize: 12, color: "var(--monet-on-surface-variant)" }}>数值越大，壁纸越鲜艳明显</span>
             </div>
           </div>
           <div className="comp-row">
@@ -131,14 +131,14 @@ export function RescueAppearancePanel({ panelModeLabel }: { panelModeLabel: stri
                 onChange={(e) => updateAppearance({ wallpaperBlur: Number(e.target.value) })}
                 style={{ flex: "0 1 220px" }}
               />
-              <span style={{ fontSize: 12 }}>{appearance.wallpaperBlur ?? 0}px</span>
-              <span style={{ fontSize: 12, color: "var(--monet-on-surface-variant)" }}>0px 为原图清晰不糊</span>
+              <span className="rw-slider-value-badge">{appearance.wallpaperBlur ?? 0}px</span>
+              <span style={{ fontSize: 12, color: "var(--monet-on-surface-variant)" }}>数值为 0 时原图清晰，越大越柔和</span>
             </div>
           </div>
           </>
         )}
         <div className="comp-row">
-          <span className="comp-label">聊天区域底色透明度</span>
+          <span className="comp-label">聊天区域底色浓度</span>
           <div className="comp-value">
             <input
               type="range"
@@ -146,12 +146,12 @@ export function RescueAppearancePanel({ panelModeLabel }: { panelModeLabel: stri
               max={100}
               step={1}
               value={appearance.chatBgOpacity ?? 100}
-              aria-label="聊天区域底色透明度"
+              aria-label="聊天区域底色浓度"
               onChange={(e) => updateAppearance({ chatBgOpacity: Number(e.target.value) })}
               style={{ flex: "0 1 220px" }}
             />
-            <span style={{ fontSize: 12 }}>{appearance.chatBgOpacity ?? 100}%</span>
-            <span style={{ fontSize: 12, color: "var(--monet-on-surface-variant)" }}>100% 为当前默认效果，最低 40%</span>
+            <span className="rw-slider-value-badge">{appearance.chatBgOpacity ?? 100}%</span>
+            <span style={{ fontSize: 12, color: "var(--monet-on-surface-variant)" }}>数值越大气泡越实，默认满格</span>
           </div>
         </div>
         <div className="comp-row">
@@ -182,8 +182,8 @@ export function RescueAppearancePanel({ panelModeLabel }: { panelModeLabel: stri
               onChange={(e) => updateAppearance({ bubbleOpacity: Number(e.target.value) })}
               style={{ flex: "0 1 220px" }}
             />
-            <span style={{ fontSize: 12 }}>{appearance.bubbleOpacity ?? 92}%</span>
-            <span style={{ fontSize: 12, color: "var(--monet-on-surface-variant)" }}>只垫字底，调高字更清晰</span>
+            <span className="rw-slider-value-badge">{appearance.bubbleOpacity ?? 92}%</span>
+            <span style={{ fontSize: 12, color: "var(--monet-on-surface-variant)" }}>只垫文字下方衬底，数值越高越清晰</span>
           </div>
         </div>
         <div className="comp-row">
