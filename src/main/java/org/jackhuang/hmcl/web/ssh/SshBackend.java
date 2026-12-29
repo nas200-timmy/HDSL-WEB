@@ -49,6 +49,8 @@ public interface SshBackend {
         private volatile String lastToken;
         private volatile String cwd = "~";
         private volatile boolean windowsMode;
+        private volatile boolean posixPromptMode;
+        private String posixTag = "__HDSL_PS1__";
         private volatile boolean eof;
         private final Thread readerThread;
 
@@ -127,18 +129,94 @@ public interface SshBackend {
                 return;
             }
 
-            // Unix path: ensure interactive bash for PROMPT_COMMAND-based framing.
-            write("exec bash -i 2>/dev/null || exec /bin/bash -i\n");
-            String initLine = "stty -echo -onlcr 2>/dev/null; export PS1='' PS2=''; "
-                    + "bind 'set enable-bracketed-paste off' 2>/dev/null || true; "
-                    + "PROMPT_COMMAND='__hrc=$?; printf \"\\n%s:%s\\n\" \"$__HDSL_TOK\" \"$__hrc\"; pwd'\n";
-            write(initLine);
-            write("__HDSL_TOK=''\n");
+            // POSIX shell path: do NOT assume bash exists (Alpine/musl, embedded BusyBox ash,
+            // OpenWrt, FreeBSD/OpenBSD sh may have no bash at all). Never run `exec bash` which
+            // would kill a POSIX shell if bash is missing.
+            // Try interactive bash first ONLY as a soft probe via `bash -c true` check; if absent
+            // or if bash setup doesn't produce frames, fall back to pure POSIX sh PS1 framing.
+            write("stty -echo -onlcr 2>/dev/null; PS2=''; export PS2; bind 'set enable-bracketed-paste off' 2>/dev/null || true\n");
             synchronized (pending) { pending.setLength(0); }
-            // Event-driven probe: run `cd .` and wait for the framed result instead of fixed sleeps.
-            ExecResult probe = exec("cd .", 8000, null);
-            if (!probe.finished || probe.disconnected || !isAlive()) {
-                throw new java.io.IOException("远端 shell 初始化超时或无响应");
+
+            // Check if bash is available; only exec into bash when it really exists.
+            if (commandExistsBash()) {
+                write("exec bash -i\n");
+                String initLine = "stty -echo -onlcr 2>/dev/null; PS2=''; bind 'set enable-bracketed-paste off' 2>/dev/null || true; "
+                        + "PROMPT_COMMAND='__hrc=$?; printf \"\\n%s:%s\\n\" \"$__HDSL_TOK\" \"$__hrc\"; pwd'\n";
+                write(initLine);
+                write("__HDSL_TOK=''\n");
+                Thread.sleep(300);
+                synchronized (pending) { pending.setLength(0); }
+                ExecResult probe = exec("cd .", 6000, null);
+                if (probe.finished && probe.exitCode == 0 && !probe.disconnected && isAlive()) {
+                    return; // bash framing confirmed working
+                }
+            }
+
+            // Pure POSIX sh fallback (BusyBox ash, musl ash, dash, BSD sh, ksh):
+            // Single-quoted PS1 containing literal newline + tag + $? + $(pwd).
+            // In ash/dash/bash single quotes defer expansion of $? and $(pwd) until prompt draw,
+            // and $? is expanded BEFORE $(pwd) runs, preserving the real exit code!
+            // Also never append trailer lines to stdin, so interactive `read` still works.
+            posixPromptMode = true;
+            posixTag = "__HDSL_PS1_" + UUID.randomUUID().toString().replace("-", "").substring(0, 8) + "__";
+            String ps1Val = "\n" + posixTag + "$?__CWD_$(pwd)__END__\n";
+            write("unset PROMPT_COMMAND; stty -echo -onlcr 2>/dev/null; PS1='" + ps1Val + "'\n");
+            Thread.sleep(400);
+            synchronized (pending) { pending.setLength(0); }
+            // Verify posix framing works with a probe command.
+            ExecResult pprobe = execPosixRaw("pwd", 8000, null);
+            if (!pprobe.finished || !isAlive()) {
+                // Last-resort fallback for csh/tcsh (e.g. FreeBSD root default shell): switch to /bin/sh.
+                posixPromptMode = false;
+                if (isAlive()) {
+                    try { write("exec /bin/sh -i\n"); } catch (Exception ignored) {}
+                    Thread.sleep(800);
+                    synchronized (pending) { pending.setLength(0); }
+                    write("stty -echo -onlcr 2>/dev/null; unset PROMPT_COMMAND\n");
+                    posixPromptMode = true;
+                    ps1Val = "\n" + posixTag + "$?__CWD_$(pwd)__END__\n";
+                    write("PS2=''; PS1='" + ps1Val + "'\n");
+                    Thread.sleep(400);
+                    synchronized (pending) { pending.setLength(0); }
+                    pprobe = execPosixRaw("pwd", 8000, null);
+                }
+            }
+            if (!pprobe.finished || !isAlive()) {
+                throw new java.io.IOException("远端 shell（非 bash POSIX 环境）初始化无响应");
+            }
+            cwd = pprobe.cwd;
+        }
+
+        private boolean commandExistsBash() throws Exception {
+            // Send a sentinel line that tells us whether `bash` is runnable.
+            String tag = "__BASH_AVAIL_" + UUID.randomUUID().toString().replace("-", "").substring(0, 8) + "__";
+            write("command -v bash >/dev/null 2>&1 && echo " + tag + "_YES || echo " + tag + "_NO\n");
+            long deadline = System.currentTimeMillis() + 4000;
+            StringBuilder sb = new StringBuilder();
+            while (System.currentTimeMillis() < deadline) {
+                synchronized (pending) { sb.append(pending); pending.setLength(0); }
+                String s = stripAnsi(sb.toString());
+                if (s.contains(tag + "_YES")) return true;
+                if (s.contains(tag + "_NO")) return false;
+                if (!conn.isAlive()) return false;
+                Thread.sleep(50);
+            }
+            return false;
+        }
+
+        private ExecResult execPosixRaw(String command, long timeoutMs, @Nullable java.util.function.Supplier<Boolean> stop) throws Exception {
+            synchronized (lock) {
+                running = true;
+                runningCommand = command;
+                lastToken = posixTag;
+                try {
+                    synchronized (pending) { pending.setLength(0); }
+                    write(command + "\n");
+                } catch (Exception e) {
+                    running = false; runningCommand = null;
+                    return new ExecResult(true, -1, "error: 发送命令失败（连接已断开）", cwd, true);
+                }
+                return awaitCompletion(timeoutMs, stop);
             }
         }
 
@@ -187,12 +265,12 @@ public interface SshBackend {
                 lastToken = token;
                 String script;
                 if (windowsMode) {
-                    // Wrap in (...) so multi-command & and redirections stay grouped, and use
-                    // call echo <token> %^errorlevel% for double-expansion exit code + cd for cwd.
-                    // IMPORTANT: for `cd`/`cd /d`, avoid wrapping cd inside ()? In cmd, (cd /d X) updates
-                    // the current directory persistently (no setlocal). Verified on real Win OpenSSH.
                     String winCmd = command.replace("\r", "").replace("\n", " & ");
                     script = "(" + winCmd + ") & call echo " + token + " %^errorlevel% & cd\r\n";
+                } else if (posixPromptMode) {
+                    lastToken = posixTag;
+                    String cleanCmd = command.endsWith("\n") ? command : command + "\n";
+                    script = cleanCmd;
                 } else {
                     // Execute directly in the top-level persistent shell so `cd`/`export` persist,
                     // and send NOTHING after the command line: PROMPT_COMMAND emits the end token
@@ -278,6 +356,7 @@ public interface SshBackend {
             String token = lastToken;
             if (token == null || content.isEmpty()) return null;
             if (windowsMode) return pollWindowsToken(content, token);
+            if (posixPromptMode) return pollPosixPromptToken(content, token);
             java.util.regex.Matcher m = java.util.regex.Pattern.compile(
                     java.util.regex.Pattern.quote(token) + ":(-?\\d+)\\r?\\n").matcher(content);
             int end = -1, start = -1, code = -1;
@@ -303,6 +382,34 @@ public interface SshBackend {
             }
             if (!pwd.isEmpty()) cwd = pwd;
             return new ExecResult(true, code, body.trim(), cwd, false);
+        }
+
+        private @Nullable ExecResult pollPosixPromptToken(String content, String tag) {
+            // Frame emitted by PS1: \n<tag><rc>__CWD_<pwd>__END__\n
+            // The echoed command line contains literal `$?` and `$(pwd)`, never digits + __CWD_.
+            String clean = stripAnsi(content).replace("\r", "");
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile(
+                    java.util.regex.Pattern.quote(tag) + "(-?\\d+)__CWD_([\\s\\S]*?)__END__").matcher(clean);
+            int start = -1, end = -1, code = 0;
+            String pwd = null;
+            while (m.find()) { start = m.start(); end = m.end(); code = Integer.parseInt(m.group(1)); pwd = m.group(2).trim(); }
+            if (end < 0) return null;
+            // Require newline after __END__ or end-of-buffer already complete enough
+            String body = clean.substring(0, start).trim();
+            // If body still contains the echoed command (echo disabled via stty so usually empty), drop it:
+            String[] bLines = body.split("\n", -1);
+            StringBuilder b2 = new StringBuilder();
+            for (String ln : bLines) {
+                String t = ln.trim();
+                if (t.equals(tag + "$?__CWD_$(pwd)__END__") || t.endsWith(tag + "$?__CWD_$(pwd)__END__")) continue;
+                b2.append(ln).append('\n');
+            }
+            body = b2.toString().trim();
+            int consumed = clean.indexOf('\n', end);
+            int del = consumed >= 0 ? consumed + 1 : content.length();
+            synchronized (pending) { pending.delete(0, Math.min(del, pending.length())); }
+            if (pwd != null && !pwd.isEmpty()) cwd = pwd;
+            return new ExecResult(true, code, body, cwd, false);
         }
 
         private @Nullable ExecResult pollWindowsToken(String content, String token) {
