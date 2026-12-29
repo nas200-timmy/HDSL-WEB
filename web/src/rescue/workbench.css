@@ -3136,3 +3136,42 @@ button.rw-tag:disabled { opacity: 0.4; cursor: default; }
 .rw-root .studio-think-head { min-height: 22px !important; }
 .rw-root .studio-toolgroup-body { margin: 2px 0 4px 8px !important; padding-left: 8px !important; }
 .rw-root .studio-steps { border: 1px solid var(--monet-outline-variant); border-radius: 6px; overflow: hidden; background: var(--monet-surface-container-lowest) !important; }
+
+/* 手机 / 窄屏适应（≤768px）：大卡边距、气泡宽度、底栏换行、设置行不挤压 */
+@media (max-width: 768px) {
+  .rw-root.rescue-shell { padding: 6px !important; }
+  .rw-root .studio-main { margin: 0 !important; width: 100%; }
+  .rw-root .rescue-chat-scroll { padding: 12px 12px 10px !important; }
+  .rw-root .chat-composer-wrap--conversation { padding: 6px 10px 8px !important; }
+  .rw-root .rescue-chat-composer { max-width: 100% !important; margin: 0 !important; }
+  .rw-root .rescue-chat-composer .chat-composer-bar {
+    flex-direction: row !important;
+    flex-wrap: wrap !important;
+    align-items: center !important;
+    gap: 4px 6px !important;
+    padding: 6px 0 0 !important;
+  }
+  .rw-root .rescue-chat-composer .rescue-bar-primary {
+    flex: 1 1 100% !important;
+    width: 100% !important;
+    flex-wrap: wrap !important;
+  }
+  .rw-root .rescue-chat-composer .rescue-bar-secondary {
+    flex: 1 1 100% !important;
+    width: 100% !important;
+    justify-content: flex-end;
+  }
+  .rw-root .rescue-chat-composer .context-meter { font-size: 11px; }
+  .rw-root textarea.chat-input.rescue-composer-input { min-height: 56px !important; max-height: 160px !important; font-size: 16px !important; }
+  /* 工具展开详情与代码块在手机端不横向撑破屏幕 */
+  .rw-root .studio-toolgroup-body { margin-left: 4px !important; padding-left: 6px !important; }
+  .rw-root .studio-timeline-prose { padding: 8px 10px !important; font-size: 13.5px !important; }
+  .rw-root pre { max-width: 100% !important; overflow-x: auto !important; }
+
+  /* 设置弹窗在手机上：分组卡间距与按钮尺寸 */
+  .rw-root .rw-modal-body { padding: 10px !important; }
+  .rw-native-settings .comp-value { width: 100%; }
+  .rw-native-settings .comp-value .input { flex: 1 1 100%; }
+  .rw-native-settings .comp-value .input[style*="width: 80px"] { flex: 0 0 76px !important; }
+  .seed-hex { width: 92px !important; flex: 0 0 92px !important; font-family: var(--monet-font-mono, monospace); }
+}

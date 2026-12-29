@@ -13,6 +13,7 @@ export type RescuePaletteId =
   | "pine"
   | "amber"
   | "graphite"
+  | "custom"
   | "rose"
   | "paper"
   | "oled";
@@ -21,6 +22,8 @@ export type RescueModePref = "panel" | "light" | "dark";
 
 export interface RescueAppearance {
   palette: RescuePaletteId;
+  /** 自定义种子色（palette 为 "custom" 时生效），格式 #RRGGBB。 */
+  customSeed?: string;
   mode: RescueModePref;
   /** 对话区显示壁纸（只跟随面板当前壁纸，不提供 Rescue 独立壁纸库）。 */
   wallpaper: boolean;
@@ -69,12 +72,14 @@ export function normalizeAppearance(raw: unknown): RescueAppearance {
   const palette = typeof o.palette === "string" && presetIds.includes(o.palette)
     ? o.palette as RescuePaletteId
     : DEFAULT_RESCUE_APPEARANCE.palette;
+  const customSeed = typeof o.customSeed === "string" && /^#[0-9A-Fa-f]{6}$/.test(o.customSeed.trim())
+    ? o.customSeed.trim().toUpperCase() : "#0B57D0";
   const mode = o.mode === "light" || o.mode === "dark" ? o.mode : "panel";
   const wallpaper = typeof o.wallpaper === "boolean" ? o.wallpaper : false;
   const frost = typeof o.frost === "boolean" ? o.frost : false;
   const wallpaperOpacity = clampWallpaperOpacity(typeof o.wallpaperOpacity === "number"
     ? o.wallpaperOpacity : DEFAULT_RESCUE_APPEARANCE.wallpaperOpacity);
-  return { palette, mode, wallpaper, wallpaperOpacity, frost };
+  return { palette, customSeed, mode, wallpaper, wallpaperOpacity, frost };
 }
 
 export function loadAppearance(): RescueAppearance {
@@ -103,7 +108,8 @@ function subscribe(l: () => void) { listeners.add(l); return () => { listeners.d
 function getSnapshot() { return current; }
 
 export function updateAppearance(patch: Partial<RescueAppearance>): void {
-  current = normalizeAppearance({ ...current, ...patch });
+  // customSeed is optional in stored data; preserve if not explicitly patched
+  current = normalizeAppearance({ ...current, ...patch, customSeed: patch.customSeed !== undefined ? patch.customSeed : current.customSeed });
   persistAppearance(current);
   emit();
 }
@@ -129,7 +135,11 @@ export function hexToRgba(hex: string, alpha: number): string {
   return `rgba(${r},${g},${b},${Math.max(0, Math.min(1, alpha)).toFixed(3)})`;
 }
 
-export function presetById(id: RescuePaletteId): PalettePresetMeta {
+export function presetById(id: RescuePaletteId, customSeed?: string): PalettePresetMeta {
+  if (id === "custom") {
+    const hex = customSeed && /^#[0-9A-Fa-f]{6}$/.test(customSeed) ? customSeed : "#0B57D0";
+    return { id: "custom", name: "自定义种子色", desc: "使用你选取的自定义颜色", seed: hex, swatch: [hex, "#E8EAF6", hex] };
+  }
   return RESCUE_PALETTE_PRESETS.find((p) => p.id === id) ?? RESCUE_PALETTE_PRESETS[0];
 }
 
@@ -191,7 +201,7 @@ export function decorateResolvedVars(
   isDark: boolean,
   baseVars: Record<string, string>,
 ): ResolvedRescueStyle {
-  const meta = presetById(a.palette);
+  const meta = presetById(a.palette, a.customSeed);
   const vars: Record<string, string> = { ...baseVars };
   if (meta.oled && isDark) {
     // OLED 纯黑：背景层纯黑、前景纯白高对比，保留主题色 accent 不刺眼。

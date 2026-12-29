@@ -2169,7 +2169,7 @@ export function RescueWorkbench() {
     const isDark = appearance.mode === "panel"
       ? resolvedDark
       : appearance.mode === "dark";
-    const meta = presetById(appearance.palette);
+    const meta = presetById(appearance.palette, appearance.customSeed);
     const seed = appearance.palette === "panel"
       ? (getSeed() || panelThemeSeed)
       : meta.seed;

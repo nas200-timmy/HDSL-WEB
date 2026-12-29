@@ -8,6 +8,7 @@ import {
   useRescueAppearance,
   type RescueModePref,
 } from "./rescueAppearance";
+import { useState } from "react";
 
 /**
  * Rescue 设置弹窗里的「外观」页签：直接使用主面板原生 .section-caption + .card + .comp-row 结构，
@@ -28,6 +29,11 @@ export function RescueAppearancePanel({ panelModeLabel }: { panelModeLabel: stri
 
       <div className="section-caption">主题配色种子</div>
       <div className="card">
+        <CustomSeedRow
+          active={appearance.palette === "custom"}
+          value={appearance.customSeed || "#0B57D0"}
+          onChange={(hex) => updateAppearance({ palette: "custom", customSeed: hex })}
+        />
         {RESCUE_PALETTE_PRESETS.map((p) => {
           const selected = appearance.palette === p.id;
           return (
@@ -142,6 +148,48 @@ export function RescueAppearancePanel({ panelModeLabel }: { panelModeLabel: stri
             </button>
           </div>
         </div>
+      </div>
+    </div>
+  );
+}
+
+function CustomSeedRow({ active, value, onChange }: { active: boolean; value: string; onChange: (hex: string) => void }) {
+  const [hexText, setHexText] = useState(value);
+  useEffect(() => { setHexText(value); }, [value]);
+  return (
+    <div className="comp-row">
+      <span className="comp-label">自定义种子色</span>
+      <div className="comp-value" style={{ justifyContent: "space-between" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+          <input
+            type="color"
+            className="seed-swatch"
+            value={value.toLowerCase()}
+            aria-label="自定义种子色"
+            title="选取任意种子颜色（仅影响应急 Agent）"
+            onChange={(e) => { const v = e.target.value.toUpperCase(); setHexText(v); onChange(v); }}
+          />
+          <input
+            className="input seed-hex"
+            value={hexText}
+            spellCheck={false}
+            aria-label="自定义种子色十六进制值"
+            onChange={(e) => {
+              const v = e.target.value.trim().toUpperCase();
+              setHexText(v);
+              if (/^#[0-9A-F]{6}$/.test(v)) onChange(v);
+            }}
+            onBlur={() => setHexText(value)}
+          />
+        </div>
+        <button
+          type="button"
+          className={`btn ${active ? "btn-raised" : "btn-outline"}`}
+          style={{ height: 28, fontSize: 12, padding: "0 10px" }}
+          onClick={() => onChange(value)}
+        >
+          {active ? "当前使用" : "使用"}
+        </button>
       </div>
     </div>
   );
