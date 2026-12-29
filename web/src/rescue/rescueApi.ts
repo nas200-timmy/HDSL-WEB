@@ -346,10 +346,11 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const text = res.status === 204 ? "" : await res.text();
   const body = text ? safeJson(text) : null;
   if (!res.ok) {
-    const message =
-      body && typeof body === "object" && typeof (body as { error?: unknown }).error === "string"
-        ? (body as { error: string }).error
-        : `请求失败（HTTP ${res.status}）`;
+    const humanMsg = body && typeof body === "object" && typeof (body as { message?: unknown }).message === "string"
+      ? (body as { message: string }).message : "";
+    const errCode = body && typeof body === "object" && typeof (body as { error?: unknown }).error === "string"
+      ? (body as { error: string }).error : "";
+    const message = humanMsg || errCode || `请求失败（HTTP ${res.status}）`;
     throw new RescueApiError(res.status, message);
   }
   return body as T;

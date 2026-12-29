@@ -896,10 +896,29 @@ public final class SshHostManager implements SshSessionBridge {
 
     private static String safeError(Throwable t) {
         String m = t.getMessage();
-        if (m == null) m = t.getClass().getSimpleName();
+        if (m == null || m.isBlank()) m = t.getClass().getSimpleName();
         String low = m.toLowerCase(java.util.Locale.ROOT);
-        if (low.contains("auth fail")) return "认证失败（登录口令或私钥口令不正确）";
-        if (low.contains("timeout")) return "连接超时（目标主机不可达或端口未开放）";
+        if (low.contains("auth fail") || low.contains("auth failed") || low.contains("authentication")) {
+            return "认证失败：用户名、登录口令或私钥口令不正确（" + m + "）";
+        }
+        if (low.contains("connection refused")) {
+            return "连接被拒绝：目标主机的 SSH 端口未开放，或 sshd 服务未启动（" + m + "）";
+        }
+        if (low.contains("timeout") || low.contains("timed out")) {
+            return "连接超时：目标主机 IP 不可达、端口未放行或被防火墙拦截（" + m + "）";
+        }
+        if (low.contains("no route to host") || low.contains("network is unreachable") || low.contains("unreachable")) {
+            return "网络不可达：无法路由到目标主机，请检查 IP 地址与网络连通性（" + m + "）";
+        }
+        if (low.contains("unknownhost") || low.contains("name or service not known") || low.contains("nodename nor servname")) {
+            return "无法解析主机名：域名不存在或 DNS 解析失败（" + m + "）";
+        }
+        if (low.contains("privatekey") || low.contains("invalid key") || low.contains("passphrase") || low.contains("key is encrypted")) {
+            return "私钥读取失败：私钥格式不支持或私钥口令错误（" + m + "）";
+        }
+        if (low.contains("connection reset") || low.contains("broken pipe") || low.contains("closed")) {
+            return "连接被远端断开：请确认对方是 SSH 服务且允许当前用户登录（" + m + "）";
+        }
         return m;
     }
 

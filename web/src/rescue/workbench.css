@@ -3324,3 +3324,43 @@ button.rw-tag:disabled { opacity: 0.4; cursor: default; }
 .rw-root .ssh-foot-dot { width: 7px; height: 7px; border-radius: 50%; background: #9ca3af; flex: none; }
 .rw-root .ssh-foot-dot.on { background: #16a34a; }
 .rw-root .ssh-foot-dot.err { background: #dc2626; }
+
+/* 设置页内嵌 SSH 连接结果状态块（在表单内部紧贴按钮，一眼可见） */
+.ssh-inline-status {
+  margin: 4px 0 2px;
+  padding: 10px 12px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  font-size: 13px;
+}
+.ssh-inline-status.connecting {
+  background: color-mix(in srgb, var(--monet-primary-container) 35%, var(--monet-surface));
+  border-color: var(--monet-primary);
+  color: var(--monet-on-surface);
+}
+.ssh-inline-status.ok {
+  background: rgba(22, 163, 74, 0.14);
+  border-color: #16a34a;
+  color: #14532d;
+}
+.ssh-inline-status.fail {
+  background: var(--monet-error-container);
+  border-color: var(--monet-error);
+  color: var(--monet-on-error-container);
+}
+.rw-root[data-rw-theme="dark"] .ssh-inline-status.ok {
+  background: rgba(34, 197, 94, 0.18);
+  color: #86efac;
+}
+.ssh-inline-status-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ssh-inline-status-title { font-weight: 700; font-size: 13.5px; }
+.ssh-inline-target { font-size: 12.5px; opacity: 0.95; }
+.ssh-status-close { margin-left: auto; height: 24px; font-size: 12px; padding: 0 6px; }
+.ssh-inline-status-detail { margin-top: 5px; font-size: 12.5px; line-height: 1.55; word-break: break-word; }
+
+.ssh-mini-tag {
+  margin-left: 8px; font-size: 11.5px; font-weight: 500;
+  padding: 1px 7px; border-radius: 4px;
+}
+.ssh-mini-tag.ok { background: rgba(22, 163, 74, 0.15); color: #15803d; }
+.ssh-mini-tag.fail { background: var(--monet-error-container); color: var(--monet-error); }

@@ -71,7 +71,8 @@ export function SshHostCards({
   const [keyManaged, setKeyManaged] = useState(false);
   const [label, setLabel] = useState("");
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [statusMsg, setStatusMsg] = useState<{ kind: "connecting" | "ok" | "fail"; target: string; detail?: string; at: number } | null>(null);
+  const [rowFail, setRowFail] = useState<Record<string, string>>({});
   const passInputRef = useRef<HTMLInputElement>(null);
   const [sftpOpenId, setSftpOpenId] = useState<string | null>(null);
 
@@ -80,11 +81,15 @@ export function SshHostCards({
 
   const submit = async () => {
     if (!host.trim() || !username.trim() || busy) return;
-    if (authType === "password" && !password) { setError("请输入登录口令"); return; }
+    if (authType === "password" && !password) {
+      setStatusMsg({ kind: "fail", target: `${username.trim()}@${host.trim()}:${Number(port) || 22}`, detail: "请填写登录口令后再点击连接", at: Date.now() });
+      return;
+    }
+    const target = `${username.trim()}@${host.trim()}:${Number(port) || 22}`;
     setBusy(true);
-    setError(null);
+    setStatusMsg({ kind: "connecting", target, at: Date.now() });
     try {
-      await rescueApi.sshConnect({
+      const card = await rescueApi.sshConnect({
         host: host.trim(),
         port: Number(port) || 22,
         username: username.trim(),
@@ -103,10 +108,14 @@ export function SshHostCards({
         }
       }
       await onChanged();
+      setStatusMsg({ kind: "ok", target: card.target || target, detail: `已建立 SSH 会话（当前远端目录：${card.cwd || "~"}），下方「在线」行可直接使用`, at: Date.now() });
+      setRowFail({});
     } catch (e) {
+      const msg = e instanceof Error ? e.message : "连接失败（未收到具体原因）";
       setPassword("");
       setPassphrase("");
-      setError(e instanceof Error ? e.message : "连接失败");
+      setStatusMsg({ kind: "fail", target, detail: msg + (authType === "password" ? "；出于安全已清空口令输入框，请核对后重新输入" : ""), at: Date.now() });
+      setRowFail((prev) => ({ ...prev, [target]: msg }));
       await onChanged();
     } finally {
       setBusy(false);
@@ -123,7 +132,7 @@ export function SshHostCards({
     setPassword("");
     setPassphrase("");
     setShowForm(true);
-    setError(null);
+    setStatusMsg(null);
     window.setTimeout(() => passInputRef.current?.focus(), 50);
   };
 
@@ -134,8 +143,6 @@ export function SshHostCards({
 
   return (
     <div className="rw-native-settings ssh-native-page">
-      {error && <div className="ssh-error-banner">{error}</div>}
-
       <div className="section-caption">
         新建连接
         <button type="button" className="btn btn-text" style={{ marginLeft: "auto", height: 26, fontSize: 12 }}
@@ -221,11 +228,30 @@ export function SshHostCards({
                 </div>
               </>
             )}
-            <div className="comp-row" style={{ justifyContent: "flex-end" }}>
-              <button type="submit" className="btn btn-raised" disabled={busy || !host.trim() || !username.trim() || (authType === "password" && !password)}>
+            <div className="comp-row" style={{ borderTop: "1px solid var(--monet-outline-variant)", paddingTop: 10, justifyContent: "space-between" }}>
+              <span style={{ fontSize: 12, color: "var(--monet-on-surface-variant)" }}>
+                {busy ? "正在握手认证，请稍候…" : "点击「连接」立即测试并建立会话"}
+              </span>
+              <button type="submit" className="btn btn-raised" style={{ minWidth: 96 }} disabled={busy || !host.trim() || !username.trim()}>
                 {busy ? "连接中…" : "连接"}
               </button>
             </div>
+            {statusMsg && (
+              <div className={`ssh-inline-status ${statusMsg.kind}`} role="status">
+                <div className="ssh-inline-status-head">
+                  <span className="ssh-inline-status-title">
+                    {statusMsg.kind === "connecting" ? "⏳ 正在连接…" : statusMsg.kind === "ok" ? "✔ 连接成功" : "✖ 连接失败"}
+                  </span>
+                  <span className="mono ssh-inline-target">{statusMsg.target}</span>
+                  {statusMsg.kind !== "connecting" && (
+                    <button type="button" className="btn btn-text ssh-status-close" onClick={() => setStatusMsg(null)}>关闭</button>
+                  )}
+                </div>
+                {statusMsg.detail && (
+                  <div className="ssh-inline-status-detail">{statusMsg.detail}</div>
+                )}
+              </div>
+            )}
           </form>
         </div>
       )}
@@ -233,6 +259,8 @@ export function SshHostCards({
       <div className="section-caption">
         连接与记录
         <span style={{ marginLeft: 8, fontSize: 12, fontWeight: 400, color: "var(--monet-on-surface-variant)" }}>{liveCards.length} 台在线 · 口令不保存</span>
+        {statusMsg?.kind === "ok" && <span className="ssh-mini-tag ok">最近连接：成功</span>}
+        {statusMsg?.kind === "fail" && <span className="ssh-mini-tag fail" title={statusMsg.detail}>最近连接：失败（{statusMsg.target}）</span>}
         <button type="button" className="btn btn-text" style={{ marginLeft: "auto", height: 26, fontSize: 12 }} onClick={() => void onChanged()}>刷新</button>
       </div>
       <div className="card">
@@ -277,6 +305,11 @@ export function SshHostCards({
                   <span style={{ fontSize: 11.5, color: "var(--monet-on-surface-variant)", marginLeft: 8 }}>
                     {h.authType === "publickey" ? "私钥" : "口令"}{h.lastConnectedAt ? ` · ${new Date(h.lastConnectedAt).toLocaleString()}` : ""}
                   </span>
+                  {rowFail[`${h.username}@${h.host}:${h.port}`] && (
+                    <div style={{ fontSize: 11.5, color: "var(--monet-error)", marginTop: 3 }}>
+                      上次连接失败：{rowFail[`${h.username}@${h.host}:${h.port}`]}
+                    </div>
+                  )}
                 </div>
                 <button type="button" className="btn btn-outline" style={{ height: 28, fontSize: 12 }}
                   onClick={() => fillReconnect(h.host, h.port, h.username, h.authType, h.keyPath, h.keyManaged)}>连接</button>
