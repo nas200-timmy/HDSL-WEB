@@ -33,7 +33,7 @@ export interface RescueAppearance {
 export const DEFAULT_RESCUE_APPEARANCE: RescueAppearance = {
   palette: "panel",
   mode: "panel",
-  wallpaper: false,
+  wallpaper: true,
   wallpaperOpacity: 20,
   frost: false,
 };
@@ -56,7 +56,7 @@ export const RESCUE_PALETTE_PRESETS: PalettePresetMeta[] = [
   { id: "graphite", name: "石墨灰", desc: "低饱和灰蓝种子 #5A6472", seed: "#5A6472", swatch: ["#5A6472", "#E2E6EC", "#38404B"] },
 ];
 
-const STORAGE_KEY = "rescue.appearance.v1";
+const STORAGE_KEY = "rescue.appearance.v2";
 
 export function clampWallpaperOpacity(v: number): number {
   if (!Number.isFinite(v)) return DEFAULT_RESCUE_APPEARANCE.wallpaperOpacity;
