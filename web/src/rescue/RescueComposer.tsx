@@ -321,6 +321,7 @@ export const RescueComposer = memo(forwardRef<ComposerHandle, ComposerProps>(fun
           </div>
           <div className="rescue-bar-secondary">
             {modelTools}
+            <span className="studio-composer-spacer rw-model-spacer" />
             {running && (
               <button
                 type="button"

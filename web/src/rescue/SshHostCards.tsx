@@ -297,26 +297,28 @@ export function SshHostCards({
           if (isLive) return null;
           const off = offlineFor(h);
           return (
-            <div key={h.id} className="comp-row ssh-conn-comp-row">
-              <span className="comp-label"><span className="ssh-plain-dot" /> {off ? "已断开" : "历史"}</span>
-              <div className="comp-value" style={{ justifyContent: "space-between" }}>
-                <div style={{ minWidth: 0, flex: 1 }}>
-                  <span className="mono">{h.username}@{h.host}:{h.port}</span>
-                  <span style={{ fontSize: 11.5, color: "var(--monet-on-surface-variant)", marginLeft: 8 }}>
+            <div key={h.id} className="comp-row ssh-conn-comp-row ssh-history-row">
+              <span className="comp-label ssh-row-status"><span className="ssh-plain-dot" /> {off ? "已断开" : "历史"}</span>
+              <div className="comp-value ssh-history-value">
+                <div className="ssh-history-meta">
+                  <div className="mono ssh-history-target">{h.username}@{h.host}:{h.port}</div>
+                  <div className="ssh-history-sub">
                     {h.authType === "publickey" ? "私钥" : "口令"}{h.lastConnectedAt ? ` · ${new Date(h.lastConnectedAt).toLocaleString()}` : ""}
-                  </span>
-                  {rowFail[`${h.username}@${h.host}:${h.port}`] && (
-                    <div style={{ fontSize: 11.5, color: "var(--monet-error)", marginTop: 3 }}>
-                      上次连接失败：{rowFail[`${h.username}@${h.host}:${h.port}`]}
-                    </div>
-                  )}
+                  </div>
                 </div>
-                <button type="button" className="btn btn-outline" style={{ height: 28, fontSize: 12 }}
-                  onClick={() => fillReconnect(h.host, h.port, h.username, h.authType, h.keyPath, h.keyManaged)}>连接</button>
-                <button type="button" className="btn btn-text" style={{ height: 28, fontSize: 12 }}
-                  onClick={() => void (async () => {
-                    try { await rescueApi.sshDeleteHistory(h.id); await onChanged(); } catch { /* ignore */ }
-                  })()}>删除记录</button>
+                {rowFail[`${h.username}@${h.host}:${h.port}`] && (
+                  <div className="ssh-history-fail">
+                    上次连接失败：{rowFail[`${h.username}@${h.host}:${h.port}`]}
+                  </div>
+                )}
+                <div className="ssh-row-actions">
+                  <button type="button" className="btn btn-outline ssh-row-btn"
+                    onClick={() => fillReconnect(h.host, h.port, h.username, h.authType, h.keyPath, h.keyManaged)}>连接</button>
+                  <button type="button" className="btn btn-text ssh-row-btn"
+                    onClick={() => void (async () => {
+                      try { await rescueApi.sshDeleteHistory(h.id); await onChanged(); } catch { /* ignore */ }
+                    })()}>删除记录</button>
+                </div>
               </div>
             </div>
           );

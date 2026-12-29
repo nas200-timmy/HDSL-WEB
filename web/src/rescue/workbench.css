@@ -3425,3 +3425,196 @@ button.rw-tag:disabled { opacity: 0.4; cursor: default; }
   background: color-mix(in srgb, var(--monet-primary-container) 70%, transparent);
   flex: none;
 }
+
+/* SSH 历史行：地址与元信息分层、按钮紧凑且绝不拉伸重叠 */
+.ssh-history-row { align-items: flex-start; }
+.ssh-row-status { flex: 0 0 auto; width: auto !important; padding-top: 3px; font-size: 12px; }
+.ssh-history-value {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  min-width: 0;
+  flex: 1 1 auto;
+  flex-wrap: wrap !important;
+}
+.ssh-history-meta { flex: 1 1 160px; min-width: 0; }
+.ssh-history-target {
+  font-size: 13px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ssh-history-sub {
+  font-size: 11.5px;
+  color: var(--monet-on-surface-variant);
+  margin-top: 2px;
+}
+.ssh-history-fail { flex-basis: 100%; font-size: 11.5px; color: var(--monet-error); }
+.ssh-row-actions { display: flex; align-items: center; gap: 6px; flex: none; margin-left: auto; }
+.ssh-row-actions .btn.ssh-row-btn {
+  height: 30px !important;
+  min-height: 30px !important;
+  padding: 0 11px !important;
+  font-size: 12px !important;
+  line-height: 30px !important;
+  border-radius: 6px !important;
+  flex: none !important;
+  width: auto !important;
+  white-space: nowrap;
+}
+
+/* 手机 / 窄屏：统一并收口此前互相覆盖的输入框换行规则 */
+@media (max-width: 768px) {
+  .rw-root .rescue-chat-composer-wrap {
+    padding: 6px 8px calc(8px + env(safe-area-inset-bottom, 0px)) !important;
+  }
+  .rw-root .rescue-chat-composer {
+    padding: 8px 10px 8px !important;
+    border-radius: 12px !important;
+  }
+  .rw-root textarea.chat-input.rescue-composer-input {
+    min-height: 48px !important;
+    font-size: 16px !important;
+    line-height: 1.45 !important;
+    padding: 2px 2px !important;
+  }
+  /* 工具栏两行：第一行辅助按钮 + 右侧上下文环，第二行模型选择 + 发送/停止 */
+  .rw-root .rescue-chat-composer .chat-composer-bar {
+    display: flex !important;
+    flex-direction: column !important;
+    align-items: stretch !important;
+    gap: 6px !important;
+    margin: 4px -10px 0 !important;
+    padding: 6px 10px 0 !important;
+  }
+  .rw-root .rescue-chat-composer .rescue-bar-primary {
+    display: flex !important;
+    flex-direction: row !important;
+    align-items: center !important;
+    flex-wrap: nowrap !important;
+    width: 100% !important;
+    gap: 6px !important;
+    min-width: 0 !important;
+  }
+  .rw-root .rescue-chat-composer .rescue-bar-secondary {
+    display: flex !important;
+    flex-direction: row !important;
+    align-items: center !important;
+    flex-wrap: nowrap !important;
+    width: 100% !important;
+    gap: 6px !important;
+    min-width: 0 !important;
+  }
+  .rw-root .rescue-chat-composer .studio-composer-spacer {
+    display: block !important;
+    flex: 1 1 auto !important;
+    min-width: 4px !important;
+  }
+  .rw-root .rescue-chat-composer .context-meter {
+    flex: none !important;
+    margin: 0 !important;
+  }
+  .rw-root .rescue-chat-composer .rescue-thinking-field {
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+  .rw-root .rescue-chat-composer .rescue-model-field {
+    flex: 1 1 auto !important;
+    min-width: 0 !important;
+    max-width: calc(100% - 40px) !important;
+    width: auto !important;
+    margin: 0 !important;
+  }
+  .rw-root .rescue-chat-composer .rescue-model-field .chat-model-button,
+  .rw-root .rescue-chat-composer .rescue-model-field select,
+  .rw-root .rescue-chat-composer .rescue-model-field .studio-select {
+    height: 32px !important;
+    min-height: 32px !important;
+    max-height: 32px !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    border-radius: 8px !important;
+    font-size: 13px !important;
+    padding: 0 10px !important;
+    box-sizing: border-box !important;
+    text-align: left !important;
+  }
+  .rw-root .rescue-chat-composer .rescue-send-btn {
+    flex: none !important;
+    margin-left: auto !important;
+    width: 32px !important;
+    min-width: 32px !important;
+    height: 32px !important;
+    min-height: 32px !important;
+    border-radius: 50% !important;
+    padding: 0 !important;
+    display: inline-flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+  }
+  .rw-root .rescue-chat-composer .rescue-stop-btn {
+    flex: none !important;
+    margin-left: auto !important;
+    height: 32px !important;
+    min-height: 32px !important;
+    border-radius: 16px !important;
+    padding: 0 12px !important;
+    font-size: 12px !important;
+    display: inline-flex !important;
+    align-items: center !important;
+    gap: 4px !important;
+  }
+  .rw-root .rescue-chat-composer .rescue-inject-btn {
+    flex: none !important;
+    height: 32px !important;
+    min-height: 32px !important;
+    font-size: 12px !important;
+    padding: 0 8px !important;
+  }
+  .rw-root .rescue-chat-composer .chat-tool,
+  .rw-root .rescue-chat-composer .rw-mode-btn {
+    height: 32px !important;
+    min-height: 32px !important;
+    border-radius: 16px !important;
+    font-size: 12px !important;
+    padding: 0 10px !important;
+    display: inline-flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    box-sizing: border-box !important;
+    white-space: nowrap !important;
+  }
+  .rw-root .rescue-chat-composer .rw-mode-wrap { flex: none !important; }
+  .rw-root .rescue-chat-composer .rescue-attach-label { display: none !important; }
+
+  /* SSH 设置弹窗窄屏紧凑化 */
+  .rw-native-settings .card { padding: 4px 10px !important; }
+  .rw-native-settings .comp-row { padding: 8px 4px !important; gap: 6px !important; }
+  .ssh-native-form .comp-row .comp-label { width: auto !important; flex: none; font-size: 12.5px; }
+  .ssh-native-form .comp-value { width: 100% !important; }
+  .ssh-native-form .comp-value .input { font-size: 16px !important; height: 36px !important; min-height: 36px !important; }
+  .ssh-native-form .comp-value .btn { height: 32px !important; min-height: 32px !important; font-size: 12px !important; }
+  .ssh-native-page .comp-row .comp-label { width: auto !important; flex: none; }
+  .ssh-history-value { flex-wrap: wrap !important; }
+  .ssh-history-meta { flex: 1 1 100% !important; }
+  .ssh-row-actions { margin-left: 0 !important; }
+}
+.rw-model-spacer { flex: 0 1 0 !important; min-width: 0 !important; }
+@media (max-width: 768px) {
+  .rw-root .rescue-chat-composer .rw-model-spacer { flex: 1 1 auto !important; min-width: 4px !important; }
+  .rw-root .ssh-status-bar {
+    display: flex;
+    align-items: center;
+    flex-wrap: nowrap !important;
+    overflow-x: auto;
+    gap: 6px !important;
+    white-space: nowrap;
+    max-height: 30px;
+    font-size: 11.5px !important;
+    padding: 4px 8px !important;
+  }
+  .rw-root .ssh-status-bar-item { flex: none; }
+  .rw-root .ssh-status-bar-link { flex: none; margin-left: auto; }
+}
