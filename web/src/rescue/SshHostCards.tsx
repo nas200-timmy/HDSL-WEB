@@ -149,21 +149,37 @@ export function SshHostCards({
       {error && <div className="ssh-error-banner">{error}</div>}
 
       {showForm && (
-        <div className="ssh-connect-form">
+        <form
+          className="ssh-connect-form"
+          autoComplete="off"
+          onSubmit={(e) => { e.preventDefault(); void submit(); }}
+        >
+          {/* Absorb browser username/password heuristics into hidden decoys, never the remark field */}
+          <input type="text" name="username" autoComplete="username" style={{ position: "absolute", width: 1, height: 1, opacity: 0, pointerEvents: "none" }} tabIndex={-1} aria-hidden="true" />
+          <input type="password" name="password" autoComplete="current-password" style={{ position: "absolute", width: 1, height: 1, opacity: 0, pointerEvents: "none" }} tabIndex={-1} aria-hidden="true" />
+
           <div className="ssh-form-row">
             <label>IP 地址 / 域名
-              <input className="input" value={host} onChange={(e) => setHost(e.target.value)} placeholder="例如 8.163.94.193" />
+              <input className="input" value={host} onChange={(e) => setHost(e.target.value)}
+                name="ssh-host-field" placeholder="例如 192.0.2.10" inputMode="url"
+                autoComplete="off" data-1p-ignore="true" data-lpignore="true" data-form-type="other" spellCheck={false} />
             </label>
             <label className="ssh-port-label">端口
-              <input className="input" value={port} onChange={(e) => setPort(e.target.value)} placeholder="22" />
+              <input className="input" value={port} onChange={(e) => setPort(e.target.value)}
+                name="ssh-port-field" placeholder="22" inputMode="numeric"
+                autoComplete="off" data-1p-ignore="true" data-lpignore="true" data-form-type="other" />
             </label>
           </div>
-          <div className="ssh-form-row">
+          <div className="ssh-form-row ssh-form-row-equal">
             <label>用户名
-              <input className="input" value={username} onChange={(e) => setUsername(e.target.value)} placeholder="root" />
+              <input className="input" value={username} onChange={(e) => setUsername(e.target.value)}
+                name="ssh-login-name" placeholder="root"
+                autoComplete="off" data-1p-ignore="true" data-lpignore="true" data-form-type="other" />
             </label>
             <label>备注（可选）
-              <input className="input" value={label} onChange={(e) => setLabel(e.target.value)} placeholder="如：测试机" />
+              <input className="input" value={label} onChange={(e) => setLabel(e.target.value)}
+                name="ssh-remark-note" placeholder="如：测试机"
+                autoComplete="off" data-1p-ignore="true" data-lpignore="true" data-form-type="other" />
             </label>
           </div>
           <div className="ssh-auth-tabs">
@@ -173,23 +189,24 @@ export function SshHostCards({
           {authType === "password" ? (
             <label className="ssh-full-label">登录口令（每次连接输入，不记录）
               <input type="password" className="input" value={password} onChange={(e) => setPassword(e.target.value)}
-                placeholder="输入登录口令" autoComplete="off"
+                name="ssh-session-secret" placeholder="输入登录口令"
+                autoComplete="new-password" data-1p-ignore="true" data-lpignore="true" data-form-type="other"
                 onKeyDown={(e) => e.key === "Enter" && void submit()} />
             </label>
           ) : (
             <>
               <label className="ssh-full-label">私钥文件（可从文件夹视图选择或粘贴绝对路径）
-                <div style={{ display: "flex", gap: 6 }}>
-                  <input className="input" value={keyPath} onChange={(e) => setKeyPath(e.target.value)} placeholder="/path/to/id_ed25519" />
-                  <FolderPickerButton
-                    currentPath={keyPath}
-                    onPick={(p) => setKeyPath(p)}
-                  />
+                <div className="ssh-keypath-row">
+                  <input className="input" value={keyPath} onChange={(e) => setKeyPath(e.target.value)}
+                    name="ssh-key-file-path" placeholder="/path/to/id_ed25519"
+                    autoComplete="off" data-1p-ignore="true" data-lpignore="true" data-form-type="other" />
+                  <FolderPickerButton currentPath={keyPath} onPick={(p) => setKeyPath(p)} />
                 </div>
               </label>
               <label className="ssh-full-label">私钥口令（如私钥已加密则每次输入）
                 <input type="password" className="input" value={passphrase} onChange={(e) => setPassphrase(e.target.value)}
-                  placeholder="未加密可留空，口令不会被记录" autoComplete="off" />
+                  name="ssh-key-passphrase" placeholder="未加密可留空，口令不会被记录"
+                  autoComplete="new-password" data-1p-ignore="true" data-lpignore="true" data-form-type="other" />
               </label>
               <label className="ssh-check-row" title="建议关闭：开启后私钥副本会长期保存在面板托管目录；关闭仅记录原文件路径">
                 <input type="checkbox" checked={keyManaged} onChange={(e) => setKeyManaged(e.target.checked)} />
@@ -197,13 +214,13 @@ export function SshHostCards({
               </label>
             </>
           )}
-          <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
-            <button type="button" className="btn btn-primary" disabled={busy || !host.trim() || !username.trim() || (authType === "password" && !password)}
-              onClick={() => void submit()}>
+          <div className="ssh-submit-row">
+            <button type="submit" className="btn btn-primary"
+              disabled={busy || !host.trim() || !username.trim() || (authType === "password" && !password)}>
               {busy ? "连接中…" : "建立 SSH 连接"}
             </button>
           </div>
-        </div>
+        </form>
       )}
 
       {cards.length === 0 && !showForm && (
@@ -325,7 +342,7 @@ function FolderPickerButton({ currentPath, onPick }: { currentPath: string; onPi
             <div className="ssh-modal-title">选择私钥文件（只显示文件名，不读取文件内容）</div>
             <div className="ssh-browse-bar">
               <button type="button" className="btn btn-outline ssh-small-btn" disabled={!parent} onClick={() => void load(parent)}>上一级</button>
-              <input className="input mono" value={dirPath} onChange={(e) => setDirPath(e.target.value)}
+              <input className="input mono" value={dirPath} onChange={(e) => setDirPath(e.target.value)} autoComplete="off" data-1p-ignore="true" data-lpignore="true" data-form-type="other"
                 onKeyDown={(e) => e.key === "Enter" && void load(dirPath)} />
               <button type="button" className="btn btn-outline ssh-small-btn" onClick={() => void load(dirPath)}>跳转</button>
             </div>

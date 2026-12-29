@@ -2778,3 +2778,45 @@ button.rw-tag:disabled { opacity: 0.4; cursor: default; }
 .ssh-file-row:hover { background: color-mix(in srgb, var(--monet-primary) 8%, transparent); }
 .ssh-file-row.looks-key .mono { color: var(--monet-primary); font-weight: 600; }
 .ssh-file-size { margin-left: auto; font-size: 11px; color: var(--monet-on-surface-variant); }
+
+/* 修复 SSH 设置页签与手机端布局（防横向溢出、页签可横滑、选中按钮文字对比度） */
+.rescue-settings-tabs {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  max-width: 100%;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+.rescue-settings-tabs::-webkit-scrollbar { display: none; }
+.rescue-settings-tabs > .btn { white-space: nowrap; flex-shrink: 0; min-height: 38px; padding-left: 12px; padding-right: 12px; }
+.rescue-settings .btn.btn-raised { color: var(--monet-on-primary, #fff); }
+.rescue-settings-tabs .btn.btn-raised,
+.ssh-cards-panel .btn.btn-primary { color: var(--monet-on-primary, #ffffff); }
+.rescue-settings .btn.btn-raised:not(:disabled) { background: var(--monet-primary); border-color: var(--monet-primary); }
+
+.ssh-cards-panel { max-width: 100%; box-sizing: border-box; overflow-x: hidden; }
+.ssh-connect-form { width: 100%; max-width: 100%; box-sizing: border-box; margin: 0; position: relative; }
+.ssh-connect-form input.input { width: 100%; min-width: 0; max-width: 100%; box-sizing: border-box; }
+.ssh-connect-form .ssh-form-row { display: grid; grid-template-columns: minmax(0, 1fr) 92px; gap: 8px; min-width: 0; }
+.ssh-connect-form .ssh-form-row > label { min-width: 0; }
+.ssh-connect-form .ssh-form-row-equal { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.ssh-keypath-row { display: flex; gap: 6px; min-width: 0; width: 100%; }
+.ssh-keypath-row .input { flex: 1; min-width: 0; }
+.ssh-submit-row { display: flex; justify-content: flex-end; margin-top: 4px; }
+.ssh-submit-row .btn { min-height: 40px; padding: 0 16px; }
+.ssh-cards-toolbar { flex-wrap: wrap; }
+.ssh-cards-toolbar .ssh-small-btn { white-space: nowrap; }
+
+@media (max-width: 640px) {
+  .rescue-settings-tabs { gap: 4px; padding-bottom: 4px; }
+  .rescue-settings-tabs > .btn { font-size: 13px; padding: 0 10px; min-height: 36px; }
+  .ssh-cards-panel { padding: 6px 2px 12px; }
+  .ssh-connect-form { padding: 10px; }
+  .ssh-connect-form .ssh-form-row { grid-template-columns: minmax(0, 1fr) 84px; }
+  .ssh-connect-form .ssh-form-row-equal { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .ssh-keypath-row { flex-direction: column; }
+  .ssh-keypath-row .btn { width: 100%; }
+  .ssh-submit-row .btn { width: 100%; }
+  .ssh-check-row { font-size: 12px; line-height: 1.55; }
+  .ssh-check-row input { margin-top: 3px; flex-shrink: 0; }
+}
