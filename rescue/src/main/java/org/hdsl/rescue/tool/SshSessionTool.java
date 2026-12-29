@@ -78,6 +78,7 @@ public final class SshSessionTool implements Tool {
         props.add("backend", ToolSupport.prop("string", "Backend: auto (default, pure-Java JSch), java, or system (system OpenSSH)"));
         props.add("localPath", ToolSupport.prop("string", "Local file path on the panel host (for upload / download; must not point at credential stores or panel private secrets)"));
         props.add("remotePath", ToolSupport.prop("string", "Remote file or directory path on the SSH server (for sftp_ls / upload / download)"));
+        props.add("overwrite", ToolSupport.prop("boolean", "For upload: allow overwriting an existing remote file (default false; the call fails with remote_file_exists instead of clobbering)"));
         props.add("reason", ToolSupport.prop("string", "Why disconnect was requested (shown to the human approver)"));
         return ToolSupport.objectSchema(props, "action");
     }
@@ -110,7 +111,8 @@ public final class SshSessionTool implements Tool {
             case "connect" -> { return bridge.connectForModel(args, callerSessionId); }
             case "sftp_ls" -> { return bridge.sftpList(required(args, "sessionId"), ToolSupport.str(args, "remotePath"), callerSessionId); }
             case "upload" -> {
-                return bridge.sftpUpload(required(args, "sessionId"), required(args, "localPath"), required(args, "remotePath"), callerSessionId);
+                boolean overwrite = args.has("overwrite") && args.get("overwrite").isJsonPrimitive() && args.get("overwrite").getAsBoolean();
+                return bridge.sftpUpload(required(args, "sessionId"), required(args, "localPath"), required(args, "remotePath"), overwrite, callerSessionId);
             }
             case "download" -> {
                 return bridge.sftpDownload(required(args, "sessionId"), required(args, "remotePath"), required(args, "localPath"), callerSessionId);

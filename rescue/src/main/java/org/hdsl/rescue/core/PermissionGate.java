@@ -418,7 +418,7 @@ public final class PermissionGate {
     static boolean isMutatingCall(Tool tool, JsonObject args) {
         if ("SshSession".equals(tool.name())) {
             String a = stringArg(args, "action");
-            if ("list".equals(a) || "read".equals(a)) return false;
+            if ("list".equals(a) || "read".equals(a) || "sftp_ls".equals(a)) return false;
             if ("exec".equals(a)) {
                 String cmd = stringArg(args, "command");
                 return cmd == null || !ShellPolicy.isReadOnlyCommand(cmd);

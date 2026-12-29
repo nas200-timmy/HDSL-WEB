@@ -56,6 +56,9 @@ public interface SshSessionBridge {
     default String sftpUpload(String sessionId, String localPath, String remotePath, @Nullable String callerSessionId) {
         return "{\"error\":\"sftp_unsupported\",\"message\":\"当前桥接未实现 SFTP\"}";
     }
+    default String sftpUpload(String sessionId, String localPath, String remotePath, boolean overwrite, @Nullable String callerSessionId) {
+        return sftpUpload(sessionId, localPath, remotePath, callerSessionId);
+    }
     default String sftpDownload(String sessionId, String remotePath, String localPath, @Nullable String callerSessionId) {
         return "{\"error\":\"sftp_unsupported\",\"message\":\"当前桥接未实现 SFTP\"}";
     }

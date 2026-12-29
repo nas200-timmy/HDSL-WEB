@@ -537,6 +537,7 @@ public final class SshHostManager implements SshSessionBridge {
                 return "私钥/SSH 配置类敏感文件";
             }
             if (low.contains("/etc/passwd") || low.contains("/etc/shadow") || low.contains("/etc/sudoers")
+                    || low.startsWith("etc/passwd") || low.startsWith("etc/shadow") || low.startsWith("etc/sudoers")
                     || low.contains("/etc/gshadow") || s.equals(".netrc") || s.equals(".npmrc") || s.equals(".pgpass")) {
                 return "系统账户/密码库/凭证文件";
             }
@@ -610,14 +611,19 @@ public final class SshHostManager implements SshSessionBridge {
     private void ensureRemoteDir(com.jcraft.jsch.ChannelSftp sftp, String dir) throws Exception {
         String p = dir.replace('\\', '/');
         if (p.isEmpty() || p.equals(".") || p.equals("/")) return;
+        // A Windows/SFTP drive root like "/C:" or "C:" cannot be created and the recursion must stop there.
+        if (p.matches("/?[A-Za-z]:")) return;
         try { var st = sftp.stat(dir); if (st.isDir()) return; } catch (Exception ignored) {}
         String parent = p.contains("/") ? p.substring(0, p.lastIndexOf('/')) : "";
-        if (parent.isEmpty() && p.length() >= 2 && p.charAt(1) == ':') return; // Windows drive root
-        ensureRemoteDir(sftp, parent);
+        if (!parent.isEmpty()) ensureRemoteDir(sftp, parent);
         try { sftp.mkdir(p); } catch (Exception ignored) {}
     }
 
     public String sftpUpload(String sessionId, String localPath, String remotePath, @Nullable String callerSessionId) {
+        return sftpUpload(sessionId, localPath, remotePath, false, callerSessionId);
+    }
+
+    public String sftpUpload(String sessionId, String localPath, String remotePath, boolean overwrite, @Nullable String callerSessionId) {
         // Engine-level hard block: never exfiltrate local secrets even if called directly via API.
         String block = outboundSecretCheck(localPath);
         if (block != null) return errJson("upload_blocked_sensitive", "已拦截敏感文件上传（禁止外发凭据/系统敏感文件）：" + block).toString();
@@ -632,12 +638,33 @@ public final class SshHostManager implements SshSessionBridge {
             if (Files.size(src) > 512L * 1024 * 1024) return errJson("file_too_large", "文件超过单次 SFTP 512MB 上限").toString();
             sftp = openSftp(c);
             String dest = toSftpPath(remotePath);
-            ensureRemoteDir(sftp, dest);
-            try {
-                var attrs = sftp.stat(dest);
-                if (attrs.isDir()) dest = dest + (dest.endsWith("/") ? "" : "/") + src.getFileName().toString();
-            } catch (Exception notDir) {
-                if (dest.endsWith("/")) dest = dest + src.getFileName().toString();
+            String name = src.getFileName().toString();
+            // Decide directory vs exact file BEFORE creating anything: creating a directory named
+            // after the intended file used to turn `dir/file.bin` into `dir/file.bin/file.bin`.
+            boolean treatAsDir = dest.endsWith("/");
+            if (!treatAsDir) {
+                try { var st = sftp.stat(dest); if (st.isDir()) treatAsDir = true; } catch (Exception notExists) {
+                    // Not existing: treat as a directory unless the last segment looks like a file
+                    // name (has an extension). scp-compatible and avoids `dir/form` becoming `dir/form/form`.
+                    String last = dest.substring(dest.lastIndexOf('/') + 1);
+                    treatAsDir = !last.matches(".*\\.[A-Za-z0-9]{1,10}$");
+                }
+            }
+            if (treatAsDir) {
+                String dir = dest.endsWith("/") ? dest : dest + "/";
+                ensureRemoteDir(sftp, dir);
+                dest = dir + name;
+            } else {
+                int slash = dest.lastIndexOf('/');
+                if (slash > 0) ensureRemoteDir(sftp, dest.substring(0, slash + 1));
+            }
+            // Never silently overwrite an existing remote file (a model that meant "upload into this
+            // directory" must not clobber a same-named file by accident). Explicit overwrite opts in.
+            boolean exists;
+            try { exists = !sftp.stat(dest).isDir(); } catch (Exception notExists) { exists = false; }
+            if (exists && !overwrite) {
+                return errJson("remote_file_exists", "远端已存在同名文件：" + dest
+                        + "。如确认覆盖，请显式传 overwrite=true；否则请改用其他目标路径/文件名。").toString();
             }
             try (java.io.InputStream in = Files.newInputStream(src)) {
                 sftp.put(in, dest, com.jcraft.jsch.ChannelSftp.OVERWRITE);
@@ -649,6 +676,7 @@ public final class SshHostManager implements SshSessionBridge {
             out.addProperty("remotePath", dest);
             out.addProperty("size", remoteSize);
             out.addProperty("verifiedSizeMatch", remoteSize == Files.size(src));
+            out.addProperty("note", "remotePath 不带结尾斜杠时：不存在且末段无扩展名按目录处理；带扩展名按精确文件名处理");
             return GSON.toJson(out);
         } catch (Exception e) {
             return errJson("sftp_upload_failed", "SFTP 上传失败：" + safeError(e)).toString();
@@ -658,6 +686,9 @@ public final class SshHostManager implements SshSessionBridge {
     }
 
     public String sftpDownload(String sessionId, String remotePath, String localPath, @Nullable String callerSessionId) {
+        // Engine-level hard block: never let a download overwrite local credentials/secrets.
+        String block = outboundSecretCheck(localPath);
+        if (block != null) return errJson("download_blocked_sensitive", "已拦截写入敏感本地路径（禁止覆盖凭据/系统敏感文件）：" + block).toString();
         Card c = cards.get(sessionId);
         if (c == null) return errJson("session_not_found", "找不到该 SSH 会话").toString();
         if (!canUseCard(c, callerSessionId)) return errJson("session_not_found", "找不到该 SSH 会话").toString();

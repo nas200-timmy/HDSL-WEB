@@ -291,11 +291,13 @@ public final class RescueApiServlet extends HttpServlet {
                 try { part = req.getPart("file"); } catch (Exception e) { part = null; }
                 if (part == null) { error(resp, HttpServletResponse.SC_BAD_REQUEST, "请提供上传文件 file"); return; }
                 String originalName = part.getSubmittedFileName() == null ? "upload.bin" : Path.of(part.getSubmittedFileName().replace('\\', '/')).getFileName().toString();
-                String targetRemote = (remotePath.endsWith("/") || remotePath.endsWith("\\")) ? remotePath + originalName : remotePath;
+                // The UI sends a DIRECTORY here; always append the uploaded file name.
+                String base = remotePath.endsWith("/") || remotePath.endsWith("\\") ? remotePath : remotePath + "/";
+                String targetRemote = base + originalName;
                 Path tmp = Files.createTempFile("ssh-ul-", ".bin");
                 try {
                     Files.copy(part.getInputStream(), tmp, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-                    JsonObject out = JsonParser.parseString(service.sshHosts().sftpUpload(cid, tmp.toString(), targetRemote, null)).getAsJsonObject();
+                    JsonObject out = JsonParser.parseString(service.sshHosts().sftpUpload(cid, tmp.toString(), targetRemote, true, null)).getAsJsonObject();
                     if (out.has("error")) resp.setStatus(HttpServletResponse.SC_BAD_REQUEST);
                     send(resp, out);
                 } finally {
