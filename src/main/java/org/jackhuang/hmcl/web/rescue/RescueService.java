@@ -1428,6 +1428,10 @@ public final class RescueService {
             if (session.running.get()) {
                 if ("steer".equalsIgnoreCase(delivery)) {
                     session.injections.add(Message.user(messageText, finalImages, finalAttachments));
+                    // Immediate feedback to every subscribed UI so the user sees the steer was accepted
+                    // and understands it is read at the next step boundary (not mid-token).
+                    JsonObject acc = event("inject_accepted", "text", messageText);
+                    broadcast(session, acc);
                     return true;
                 }
                 if (session.queued.size() >= 20) {

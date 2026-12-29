@@ -372,6 +372,16 @@ export function reduceSseEvent(state: TimelineFoldState, event: Record<string, u
       const s = event as unknown as SnapshotLike;
       return stateFromSnapshot(s, mk);
     }
+    case "user_injected": {
+      // 乐观发送已插入同名 user 气泡时原位保留（避免把助手正在输出的回复顺序打乱）；
+      // 其他标签页/无乐观气泡场景下才追加该条已注入消息。
+      const text = (event.text as string) ?? "";
+      const last24 = state.items.slice(Math.max(0, state.items.length - 24));
+      const exists = last24.some((it) => it.role === "user" && it.text === text);
+      if (exists) return state;
+      const ord = realPromptCount(state.items) + 1;
+      return { ...state, items: [...state.items, { key: mk(), role: "user", text, turnOrdinal: ord }] };
+    }
     case "user": {
       const text = (event.text as string) ?? "";
       const images = event.images as string[] | undefined;

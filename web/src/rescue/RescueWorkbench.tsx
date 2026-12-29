@@ -742,6 +742,17 @@ export function RescueWorkbench() {
           scrollBottom();
           break;
         }
+        case "inject_accepted":
+          toast("info", "已收到注入消息：模型完成当前这一步生成/工具后会读取并调整后续动作");
+          break;
+        case "queued":
+          toast("info", "已加入排队队列，当前回合结束后自动发送");
+          break;
+        case "user_injected":
+          applyFoldEvent(event as unknown as Record<string, unknown> & { type: string });
+          toast("success", "模型已读取你的注入消息，正在结合最新指令继续处理");
+          scrollBottom();
+          break;
         case "thinking_delta":
         case "assistant_delta":
           // 已在 handleEvent 入口进入 RAF delta 缓冲，由 flushDeltas 折叠
