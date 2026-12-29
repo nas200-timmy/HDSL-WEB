@@ -384,6 +384,19 @@ export const rescueApi = {
       jsonInit("POST", sessionId ? { sessionId, file } : { file }),
     ),
   bootstrap: () => request<RescueBootstrap>("/api/rescue/bootstrap"),
+  sshCards: () =>
+    request<{ cards: import("./SshHostCards").SshCardInfo[]; history: import("./SshHostCards").SshHistoryItem[] }>("/api/rescue/ssh/cards"),
+  sshConnect: (body: {
+    host: string; port: number; username: string; authType: "password" | "publickey";
+    password?: string; keyPath?: string; passphrase?: string; keyManaged?: boolean; label?: string; backend?: string;
+  }) => request<import("./SshHostCards").SshCardInfo & { error?: string; message?: string }>(
+    "/api/rescue/ssh/connect", jsonInit("POST", body)),
+  sshStopCard: (id: string) =>
+    request<import("./SshHostCards").SshCardInfo>(`/api/rescue/ssh/cards/${encodeURIComponent(id)}/stop`, jsonInit("POST", {})),
+  sshBrowse: (path: string) =>
+    request<{ path: string; parent: string; entries: { name: string; path: string; isDirectory: boolean; size: number; looksLikeKey: boolean }[] }>(
+      `/api/rescue/ssh/browse?path=${encodeURIComponent(path)}`),
+
   listSessions: () => request<{ sessions: RescueSessionItem[] }>("/api/rescue/sessions"),
   createSession: (title: string, connectionId: string, model: string | null, permissionMode: string, workspace?: string,
                   reasoningLevel?: string) =>

@@ -1,0 +1,541 @@
+/*
+ * HDSL-web — SSH host card manager, history store and SshSession bridge.
+ */
+package org.jackhuang.hmcl.web.ssh;
+
+import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import org.hdsl.rescue.core.SshSessionBridge;
+import org.jetbrains.annotations.Nullable;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
+
+/// Owns persistent outbound SSH cards, the non-secret connection history table,
+/// and private-key hosting (off by default, only when the human opts in). Implements
+/// the pure-Java SshSessionBridge used by the model-facing SshSession tool.
+/// Never records passwords or key passphrases in history files or JSON snapshots.
+public final class SshHostManager implements SshSessionBridge {
+
+    private static final Gson GSON = new GsonBuilder().disableHtmlEscaping().create();
+
+    private final Path dataDir;
+    private final Path historyFile;
+    private final Path managedKeyDir;
+    private final Consumer<JsonObject> broadcast; // fan-out to subscribed UI surfaces
+
+    private final Map<String, Card> cards = new ConcurrentHashMap<>();
+    private final Map<String, SshBackend> backends = new ConcurrentHashMap<>();
+    private volatile @Nullable java.util.function.Supplier<SshBackend> testBackendSupplier;
+
+    public SshHostManager(Path dataDir, Consumer<JsonObject> broadcast) {
+        this.dataDir = dataDir.toAbsolutePath().normalize();
+        this.historyFile = this.dataDir.resolve("ssh-history.json");
+        // Managed keys live inside an `auth` credential-store directory (PermissionGate
+        // hard-blocks /data/auth* for all model Read/Bash/Archive tools). Never /data/auth itself
+        // touched by tests or non-managed paths unless hosting is explicitly opted in.
+        this.managedKeyDir = this.dataDir.resolve("auth").resolve("ssh-keys");
+        this.broadcast = broadcast;
+        // Default backends registered below.
+        // Drop stale temp dirs left by interrupted system-ssh runs after a restart.
+        try { deleteQuietly(this.dataDir.resolve("ssh").resolve("tmp")); } catch (Exception ignored) {}
+    }
+
+    private static final class Card {
+        final String id;
+        final String host;
+        final int port;
+        final String username;
+        final String authType;
+        final String backendId;
+        final String keyPathForRecord; // original or managed key path; null for password auth
+        final @Nullable String label;
+        final SshBackend.Connection conn;
+        final SshBackend.PersistentShell shell;
+        volatile String state = "ready"; // ready / closed_by_user / lost
+        volatile @Nullable String currentCommand; // command currently running (for card display)
+        volatile @Nullable String statusNote;
+        volatile long addedAt = System.currentTimeMillis();
+        volatile long lastCommandAt;
+        volatile long stopRequestedAt;
+
+        Card(String id, SshBackend.Connection conn, SshBackend.PersistentShell shell, String host, int port,
+             String username, String authType, String backendId, String keyPathForRecord, @Nullable String label) {
+            this.id = id; this.conn = conn; this.shell = shell;
+            this.host = host; this.port = port; this.username = username;
+            this.authType = authType; this.backendId = backendId;
+            this.keyPathForRecord = keyPathForRecord; this.label = label;
+        }
+
+        JsonObject toJson() {
+            JsonObject o = new JsonObject();
+            o.addProperty("id", id);
+            o.addProperty("host", host);
+            o.addProperty("port", port);
+            o.addProperty("username", username);
+            o.addProperty("target", username + "@" + host + ":" + port);
+            o.addProperty("authType", authType);
+            o.addProperty("backend", backendId);
+            if (keyPathForRecord != null) o.addProperty("keyPath", keyPathForRecord);
+            if (label != null) o.addProperty("label", label);
+            String st = state;
+            if ("ready".equals(st) && (!conn.isAlive() || shell.isRunning())) {
+                st = !conn.isAlive() ? "lost" : st;
+            }
+            o.addProperty("state", st);
+            o.addProperty("connected", "ready".equals(st) && shell.isAlive());
+            o.addProperty("busy", currentCommand != null);
+            o.addProperty("currentCommand", currentCommand == null ? "" : currentCommand);
+            o.addProperty("cwd", shell.cwd());
+            if (statusNote != null) o.addProperty("statusNote", statusNote);
+            o.addProperty("addedAt", addedAt);
+            o.addProperty("lastCommandAt", lastCommandAt);
+            return o;
+        }
+    }
+
+    /// Test-only hook so unit tests can drive PersistentShell + card lifecycle against a local shell.
+    void useBackendFactoryForTests(java.util.function.Supplier<SshBackend> factory) {
+        this.testBackendSupplier = factory;
+    }
+
+    private SshBackend backend(String pref) {
+        java.util.function.Supplier<SshBackend> factory = testBackendSupplier;
+        if (factory != null) return factory.get();
+        String key = pref == null || pref.isBlank() || "auto".equals(pref) ? "java" : pref;
+        return backends.computeIfAbsent(key, k -> k.equals("system") ? new SystemSshBackend(dataDir) : new JschSshBackend(dataDir));
+    }
+
+    // -------------------------------------------------------------- public UI API
+
+    public JsonObject snapshot() {
+        JsonArray arr = new JsonArray();
+        for (Card c : cards.values()) arr.add(c.toJson());
+        JsonObject out = new JsonObject();
+        out.add("cards", arr);
+        out.add("history", listHistory());
+        return out;
+    }
+
+    /// Lists directories/files on THIS host for the human's private-key folder picker.
+    /// Returns metadata only; never returns file contents. Follows real path safely.
+    public JsonObject browseDirectory(@Nullable String rawPath) {
+        Path target = (rawPath == null || rawPath.isBlank() ? Path.of(System.getProperty("user.home", "/")) : Path.of(rawPath));
+        try {
+            target = target.toAbsolutePath().normalize().toRealPath();
+            // Never traverse into credential stores like /data/auth or cert stores to keep boundary tight.
+            if (target.toString().contains("/auth") && target.toString().startsWith(dataDir.resolve("auth").toString())) {
+                return errJson("path_blocked", "该目录为面板凭据目录，不可浏览");
+            }
+            JsonArray entries = new JsonArray();
+            try (var stream = Files.list(target)) {
+                List<Path> list = stream.sorted((a, b) -> {
+                    boolean da = Files.isDirectory(a);
+                    boolean db = Files.isDirectory(b);
+                    if (da != db) return da ? -1 : 1;
+                    return a.getFileName().toString().compareToIgnoreCase(b.getFileName().toString());
+                }).limit(500).toList();
+                for (Path p : list) {
+                    JsonObject o = new JsonObject();
+                    o.addProperty("name", p.getFileName().toString());
+                    try { o.addProperty("path", p.toRealPath().toString()); } catch (IOException e) { o.addProperty("path", p.toAbsolutePath().normalize().toString()); }
+                    boolean dir = Files.isDirectory(p);
+                    o.addProperty("isDirectory", dir);
+                    String n = p.getFileName().toString().toLowerCase();
+                    boolean looksKey = n.startsWith("id_") || n.endsWith(".pem") || n.equals("nas200") || n.contains("key");
+                    o.addProperty("looksLikeKey", !dir && looksKey);
+                    try { o.addProperty("size", dir ? 0 : Files.size(p)); } catch (IOException ignored) {}
+                    entries.add(o);
+                }
+            }
+            JsonObject out = new JsonObject();
+            out.addProperty("path", target.toString());
+            Path parent = target.getParent();
+            out.addProperty("parent", parent == null ? "" : parent.toString());
+            out.add("entries", entries);
+            return out;
+        } catch (Exception e) {
+            return errJson("browse_failed", "无法打开该目录：" + e.getMessage());
+        }
+    }
+
+    /// Human-initiated connect from the new-connection form (password / key chosen in folder view).
+    public JsonObject connectFromUser(JsonObject body) throws Exception {
+        String host = str(body, "host");
+        String username = str(body, "username");
+        if (host == null || host.isBlank()) return errJson("missing_host", "请填写 IP 地址或域名");
+        if (username == null || username.isBlank()) return errJson("missing_username", "请填写登录用户名");
+        int port = intOr(body, "port", 22);
+        String authType = str(body, "authType");
+        if (authType == null) authType = body.has("keyPath") && body.get("keyPath").isJsonPrimitive() && !str(body, "keyPath").isBlank() ? "publickey" : "password";
+        boolean keyManaged = body.has("keyManaged") && body.get("keyManaged").isJsonPrimitive() && body.get("keyManaged").getAsBoolean();
+
+        String keyPath = str(body, "keyPath");
+        String effectiveKeyPath = keyPath;
+        if ("publickey".equals(authType)) {
+            if (keyPath == null || keyPath.isBlank()) return errJson("missing_key", "请选择私钥文件");
+            Path orig = Path.of(keyPath).toAbsolutePath().normalize();
+            if (!Files.isRegularFile(orig)) return errJson("key_missing", "找不到私钥文件：" + orig);
+            if (keyManaged) {
+                // Only explicit human opt-in writes a private key copy into panel hosting.
+                try {
+                    Path destDir = managedKeyDir;
+                    Files.createDirectories(destDir);
+                    try { Files.setPosixFilePermissions(destDir, PosixFilePermissions.fromString("rwx------")); } catch (Exception ignored) {}
+                    Path dest = destDir.resolve("key-" + UUID.randomUUID().toString().substring(0, 8));
+                    Files.copy(orig, dest, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                    try { Files.setPosixFilePermissions(dest, PosixFilePermissions.fromString("rw-------")); } catch (Exception ignored) {}
+                    effectiveKeyPath = dest.toString();
+                } catch (IOException e) {
+                    return errJson("key_hosting_failed", "托管私钥副本失败：" + e.getMessage());
+                }
+            }
+        }
+
+        SshBackend.Credentials creds = new SshBackend.Credentials(host, port, username, authType,
+                str(body, "password"), effectiveKeyPath, str(body, "passphrase"));
+        String backendPref = str(body, "backend");
+        String label = str(body, "label");
+        Card card;
+        try {
+            card = openCard(backend(backendPref), creds, backendPref, label);
+        } catch (Exception e) {
+            if (keyManaged && effectiveKeyPath != null) {
+                try { Files.deleteIfExists(Path.of(effectiveKeyPath)); } catch (Exception ignored) {}
+            }
+            return errJson("connect_failed", safeError(e));
+        }
+        // Save non-secret history entry (NEVER password/passphrase).
+        String historyKeyPath = "publickey".equals(authType) ? (keyManaged ? effectiveKeyPath : keyPath) : null;
+        saveHistoryEntry(host, port, username, authType, historyKeyPath, keyManaged);
+        JsonObject out = card.toJson();
+        out.addProperty("connected", true);
+        return out;
+    }
+
+    /// Human clicked the Stop button on a card: immediate hard disconnect, no confirmation.
+    public JsonObject stopByUser(String cardId) {
+        Card c = cards.get(cardId);
+        if (c == null) return errJson("not_found", "卡片不存在");
+        c.stopRequestedAt = System.currentTimeMillis();
+        c.state = "closed_by_user";
+        c.currentCommand = null;
+        c.statusNote = "已被用户手动断开（不会自动重连）";
+        // Close underlying socket/session immediately — do NOT send a polite `exit` that
+        // would wait on the remote command finishing.
+        c.conn.close();
+        notifyCard(c, "stopped");
+        return c.toJson();
+    }
+
+    public void closeAll() {
+        for (Card c : cards.values()) {
+            c.state = "closed_by_user";
+            c.conn.close();
+        }
+    }
+
+    public JsonArray listHistory() {
+        JsonArray arr = new JsonArray();
+        try {
+            if (Files.isRegularFile(historyFile)) {
+                JsonElement el = JsonParser.parseString(Files.readString(historyFile, StandardCharsets.UTF_8));
+                if (el.isJsonArray()) {
+                    for (JsonElement item : el.getAsJsonArray()) {
+                        if (item.isJsonObject()) arr.add(sanitizeHistoryEntry(item.getAsJsonObject()));
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
+        return arr;
+    }
+
+    private JsonObject sanitizeHistoryEntry(JsonObject o) {
+        // Whitelist non-secret fields only — password and passphrase can NEVER persist.
+        JsonObject clean = new JsonObject();
+        for (String k : new String[]{"id", "host", "port", "username", "authType", "keyPath", "keyManaged", "lastConnectedAt"}) {
+            if (o.has(k) && o.get(k) != null && !o.get(k).isJsonNull()) clean.add(k, o.get(k));
+        }
+        clean.remove("password");
+        clean.remove("passphrase");
+        return clean;
+    }
+
+    private synchronized void saveHistoryEntry(String host, int port, String username, String authType, @Nullable String keyPath, boolean keyManaged) {
+        JsonArray existing = listHistory();
+        JsonObject record = new JsonObject();
+        record.addProperty("id", "sshhist-" + UUID.randomUUID().toString().substring(0, 8));
+        record.addProperty("host", host);
+        record.addProperty("port", port);
+        record.addProperty("username", username);
+        record.addProperty("authType", authType);
+        if (keyPath != null) record.addProperty("keyPath", keyPath);
+        record.addProperty("keyManaged", keyManaged);
+        record.addProperty("lastConnectedAt", System.currentTimeMillis());
+
+        JsonArray next = new JsonArray();
+        boolean replaced = false;
+        for (JsonElement e : existing) {
+            JsonObject o = e.getAsJsonObject();
+            boolean same = host.equals(o.has("host") ? str(o, "host") : null)
+                    && port == (o.has("port") ? intOr(o, "port", 22) : 22)
+                    && username.equals(o.has("username") ? str(o, "username") : null)
+                    && authType.equals(str(o, "authType"))
+                    && java.util.Objects.equals(keyPath, str(o, "keyPath"));
+            if (!same) next.add(o);
+        }
+        next.add(record);
+        try {
+            Files.createDirectories(historyFile.getParent());
+            Path tmp = historyFile.resolveSibling("ssh-history.json.tmp");
+            Files.writeString(tmp, GSON.toJson(next), StandardCharsets.UTF_8);
+            Files.move(tmp, historyFile, java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                    java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+        } catch (IOException ignored) {}
+    }
+
+    // --------------------------------------------------------- SshSessionBridge (model)
+
+    @Override public String listForModel() {
+        JsonArray out = new JsonArray();
+        for (Card c : cards.values()) {
+            JsonObject row = new JsonObject();
+            row.addProperty("sessionId", c.id);
+            row.addProperty("server", c.username + "@" + c.host + ":" + c.port);
+            row.addProperty("state", c.state);
+            row.addProperty("connected", c.shell.isAlive() && "ready".equals(c.state));
+            row.addProperty("currentCommand", c.currentCommand == null ? "" : c.currentCommand);
+            row.addProperty("cwd", c.shell.cwd());
+            out.add(row);
+        }
+        JsonObject o = new JsonObject();
+        o.add("sessions", out);
+        if (out.size() == 0) {
+            o.addProperty("hint", "当前没有已连接的 SSH 卡片。请让用户在 SSH 卡片面板连接服务器，或在用户消息里提供密码/私钥后调用 action=connect。");
+        }
+        return GSON.toJson(o);
+    }
+
+    @Override public String connectForModel(JsonObject args) {
+        String host = str(args, "host");
+        String username = str(args, "username");
+        if (host == null || host.isBlank()) return errJson("missing_host", "connect 需要提供 host（IP 或域名）").toString();
+        if (username == null || username.isBlank()) return errJson("missing_username", "connect 需要提供 username").toString();
+        int port = intOr(args, "port", 22);
+        String authType = str(args, "authType");
+        if (authType == null) authType = str(args, "keyPath") != null ? "publickey" : "password";
+
+        String password = str(args, "password");
+        String passphrase = str(args, "passphrase");
+        // If the model passed the redacted placeholder (from a re-try of a sanitized history entry), never send dots to server.
+        if (password != null && password.matches("\u2022+")) password = null;
+        if (passphrase != null && passphrase.matches("\u2022+")) passphrase = null;
+        if ("password".equals(authType) && (password == null || password.isEmpty())) {
+            return errJson("missing_password", "缺少登录口令。密码不会从历史中保存；请让用户直接在卡片上输入口令连接，或在对话中提供。").toString();
+        }
+
+        String keyPath = str(args, "keyPath");
+        if ("publickey".equals(authType) && (keyPath == null || keyPath.isBlank())) {
+            return errJson("missing_key", "私钥登录需要提供 keyPath（本机私钥文件绝对路径）").toString();
+        }
+
+        SshBackend.Credentials creds = new SshBackend.Credentials(host, port, username, authType, password, keyPath, passphrase);
+        try {
+            Card card = openCard(backend(str(args, "backend")), creds, str(args, "backend"), "由 Agent 接入");
+            // Write ONLY non-secret host metadata to history (no password/passphrase, keyManaged=false).
+            saveHistoryEntry(host, port, username, authType, "publickey".equals(authType) ? keyPath : null, false);
+            JsonObject out = new JsonObject();
+            out.addProperty("connected", true);
+            out.addProperty("sessionId", card.id);
+            out.addProperty("cardVisible", true);
+            out.addProperty("target", username + "@" + host + ":" + port);
+            out.addProperty("authType", authType);
+            out.addProperty("credentialsPersisted", false);
+            out.addProperty("state", "ready");
+            out.addProperty("cwd", card.shell.cwd());
+            out.addProperty("reportToUser", "已在面板页面添加常驻 SSH 主机卡片（" + username + "@" + host + ":" + port + "），卡片显示连接成功并带有随时断开连接的停止按钮。你可以立即使用 exec 下发命令。密码与口令未写入历史记录。");
+            return GSON.toJson(out);
+        } catch (Exception e) {
+            JsonObject out = errJson("connect_failed", safeError(e));
+            out.addProperty("connected", false);
+            out.addProperty("guidance", "连接失败。不要连续猜测或重试密码；请提示用户核对口令/私钥口令，或在页面卡片上手动填写连接。");
+            return GSON.toJson(out);
+        }
+    }
+
+    private Card openCard(SshBackend backend, SshBackend.Credentials creds, @Nullable String backendPref, @Nullable String label) throws Exception {
+        int timeout = 15000;
+        SshBackend.Connection conn = backend.connect(creds, timeout);
+        SshBackend.PersistentShell shell = new SshBackend.PersistentShell(conn);
+        try {
+            shell.init();
+            // Prime cwd to an absolute path via a no-op marker command.
+            SshBackend.PersistentShell.ExecResult r = shell.exec("cd .", 5000, null);
+            if (!r.finished) throw new IOException("远端 shell 初始化超时");
+        } catch (Exception e) {
+            conn.close();
+            throw e;
+        }
+        String id = "sshs-" + UUID.randomUUID().toString().substring(0, 8);
+        Card card = new Card(id, conn, shell, creds.host(), creds.port() > 0 ? creds.port() : 22, creds.username(),
+                creds.authType(), backend.id(), "publickey".equals(creds.authType()) ? creds.keyPath() : null, label);
+        cards.put(id, card);
+        notifyCard(card, "connected");
+        return card;
+    }
+
+    @Override public String exec(String sessionId, String command, long timeoutMillis) {
+        Card c = cards.get(sessionId);
+        if (c == null) return errJson("session_not_found", "找不到该 SSH 会话。请先用 action=list 查看当前卡片列表。").toString();
+        if ("closed_by_user".equals(c.state)) {
+            return errJson("disconnected_by_user", "用户已手动断开此 SSH 连接（或请求断开已通过）。不要自动重连，请用户决定是否重新连接。").toString();
+        }
+        if (!c.shell.isAlive()) {
+            c.state = "lost";
+            c.statusNote = "SSH 连接已断开";
+            notifyCard(c, "lost");
+            return errJson("session_lost", "SSH 连接已断开（网络中断或远端退出）。连接只能由用户在卡片上重新建立。").toString();
+        }
+        c.currentCommand = command.length() > 200 ? command.substring(0, 200) + "…" : command;
+        c.lastCommandAt = System.currentTimeMillis();
+        notifyCard(c, "command_started");
+        try {
+            SshBackend.PersistentShell.ExecResult r = c.shell.exec(command, timeoutMillis, () -> c.stopRequestedAt > 0 && "closed_by_user".equals(c.state));
+            if (r.disconnected || "closed_by_user".equals(c.state)) {
+                return errJson("disconnected_by_user", "用户已通过卡片上的停止按钮断开了 SSH 连接。连接已关闭，不要尝试自动重连。").toString();
+            }
+            JsonObject out = new JsonObject();
+            if (r.finished) {
+                c.currentCommand = null;
+                out.addProperty("exitCode", r.exitCode);
+                out.addProperty("status", "done");
+                out.addProperty("statusText", r.output);
+                out.addProperty("output", r.output);
+            } else {
+                out.addProperty("status", "still_running");
+                out.addProperty("stillRunning", true);
+                out.addProperty("output", r.output);
+            }
+            out.addProperty("cwd", r.cwd);
+            out.addProperty("connected", c.shell.isAlive());
+            notifyCard(c, r.finished ? "command_finished" : "command_progress");
+            return GSON.toJson(out);
+        } finally {
+            // Keep currentCommand if still running remotely; clear otherwise handled above.
+            if (!c.shell.isRunning() && "ready".equals(c.state)) c.currentCommand = null;
+        }
+    }
+
+    @Override public String read(String sessionId, int maxChars) {
+        Card c = cards.get(sessionId);
+        if (c == null) return errJson("session_not_found", "找不到该 SSH 会话").toString();
+        SshBackend.PersistentShell.ExecResult r = c.shell.readDelta(maxChars);
+        if (r.finished) c.currentCommand = null;
+        if (!c.shell.isAlive()) { c.state = "lost"; c.statusNote = "连接已断开"; }
+        JsonObject out = new JsonObject();
+        out.addProperty("state", c.state);
+        out.addProperty("finished", r.finished);
+        out.addProperty("output", r.output);
+        out.addProperty("cwd", r.cwd);
+        out.addProperty("currentCommand", c.currentCommand == null ? "" : c.currentCommand);
+        notifyCard(c, "read");
+        return GSON.toJson(out);
+    }
+
+    @Override public String send(String sessionId, String input) {
+        Card c = cards.get(sessionId);
+        if (c == null) return errJson("session_not_found", "找不到该 SSH 会话").toString();
+        if (!c.shell.isAlive() || "closed_by_user".equals(c.state)) return errJson("session_lost", "连接已断开").toString();
+        try {
+            c.shell.send(input);
+            JsonObject out = new JsonObject();
+            out.addProperty("sent", true);
+            out.addProperty("cwd", c.shell.cwd());
+            return GSON.toJson(out);
+        } catch (Exception e) {
+            return errJson("send_failed", safeError(e)).toString();
+        }
+    }
+
+    @Override public String interrupt(String sessionId) {
+        Card c = cards.get(sessionId);
+        if (c == null) return errJson("session_not_found", "找不到该 SSH 会话").toString();
+        c.shell.interrupt();
+        JsonObject out = new JsonObject();
+        out.addProperty("sent", "SIGINT (Ctrl-C)");
+        out.addProperty("connected", c.shell.isAlive());
+        out.addProperty("note", "已向当前远端命令发送 Ctrl-C（连接保持不断开）。可用 read 查看命令收尾输出。");
+        notifyCard(c, "interrupt");
+        return GSON.toJson(out);
+    }
+
+    @Override public String disconnectByModel(String sessionId, @Nullable String reason) {
+        Card c = cards.get(sessionId);
+        if (c == null) return errJson("session_not_found", "找不到该 SSH 会话").toString();
+        c.state = "closed_by_user";
+        c.currentCommand = null;
+        c.statusNote = "经用户确认断开" + (reason != null && !reason.isBlank() ? "：" + reason : "");
+        c.conn.close();
+        notifyCard(c, "closed");
+        JsonObject out = new JsonObject();
+        out.addProperty("closed", true);
+        out.addProperty("confirmedByUser", true);
+        out.addProperty("sessionId", sessionId);
+        out.addProperty("note", "用户已通过审批确认断开此 SSH 连接，卡片已更新为断开状态。不要自动重连。");
+        return GSON.toJson(out);
+    }
+
+    private void notifyCard(Card c, String change) {
+        if (broadcast != null) {
+            JsonObject ev = new JsonObject();
+            ev.addProperty("type", "ssh_card_changed");
+            ev.addProperty("change", change);
+            ev.add("card", c.toJson());
+            try { broadcast.accept(ev); } catch (Exception ignored) {}
+        }
+    }
+
+    private static JsonObject errJson(String code, String msg) {
+        JsonObject o = new JsonObject();
+        o.addProperty("error", code);
+        o.addProperty("message", msg);
+        return o;
+    }
+
+    private static @Nullable String str(JsonObject o, String k) {
+        return o != null && o.has(k) && o.get(k).isJsonPrimitive() ? o.get(k).getAsString() : null;
+    }
+
+    private static int intOr(JsonObject o, String k, int def) {
+        return o != null && o.has(k) && o.get(k).isJsonPrimitive() ? o.get(k).getAsInt() : def;
+    }
+
+    private static String safeError(Throwable t) {
+        String m = t.getMessage();
+        if (m == null) m = t.getClass().getSimpleName();
+        String low = m.toLowerCase(java.util.Locale.ROOT);
+        if (low.contains("auth fail")) return "认证失败（登录口令或私钥口令不正确）";
+        if (low.contains("timeout")) return "连接超时（目标主机不可达或端口未开放）";
+        return m;
+    }
+
+    private static void deleteQuietly(Path dir) throws IOException {
+        if (!Files.exists(dir)) return;
+        try (var s = Files.walk(dir)) {
+            for (Path p : s.sorted((a, b) -> b.compareTo(a)).toList()) Files.deleteIfExists(p);
+        }
+    }
+}

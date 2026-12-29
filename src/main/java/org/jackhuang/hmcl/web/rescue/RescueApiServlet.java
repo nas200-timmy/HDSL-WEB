@@ -173,6 +173,16 @@ public final class RescueApiServlet extends HttpServlet {
                 send(resp, out);
                 return;
             }
+            if (path.equals("/ssh/cards")) {
+                if (rejectAgent(req, resp)) return;
+                send(resp, service.sshHosts().snapshot());
+                return;
+            }
+            if (path.equals("/ssh/browse")) {
+                if (rejectAgent(req, resp)) return;
+                send(resp, service.sshHosts().browseDirectory(req.getParameter("path")));
+                return;
+            }
             if (path.equals("/connections")) {
                 JsonObject out = new JsonObject();
                 out.add("connections", connections());
@@ -183,6 +193,12 @@ public final class RescueApiServlet extends HttpServlet {
                 JsonObject out = new JsonObject();
                 out.add("sessions", service.listSessions());
                 send(resp, out);
+                return;
+            }
+            if (path.startsWith("/ssh/cards/") && path.endsWith("/stop")) {
+                if (rejectAgent(req, resp)) return;
+                String cid = path.substring("/ssh/cards/".length(), path.length() - "/stop".length());
+                send(resp, service.sshHosts().stopByUser(cid));
                 return;
             }
             if (path.startsWith("/sessions/")) {
@@ -268,6 +284,15 @@ public final class RescueApiServlet extends HttpServlet {
                 send(resp, out);
                 return;
             }
+            if (path.equals("/ssh/connect")) {
+                if (rejectAgent(req, resp)) return;
+                JsonObject result = service.sshHosts().connectFromUser(body(req));
+                if (result.has("error")) {
+                    resp.setStatus(HttpServletResponse.SC_BAD_REQUEST);
+                }
+                send(resp, result);
+                return;
+            }
             if (path.equals("/sessions")) {
                 JsonObject body = body(req);
                 JsonObject session = service.createSession(
@@ -277,6 +302,12 @@ public final class RescueApiServlet extends HttpServlet {
                         str(body, "model"), str(body, "permissionMode"), str(body, "workspace"),
                         str(body, "reasoningLevel"));
                 send(resp, session);
+                return;
+            }
+            if (path.startsWith("/ssh/cards/") && path.endsWith("/stop")) {
+                if (rejectAgent(req, resp)) return;
+                String cid = path.substring("/ssh/cards/".length(), path.length() - "/stop".length());
+                send(resp, service.sshHosts().stopByUser(cid));
                 return;
             }
             if (path.startsWith("/sessions/")) {
@@ -954,6 +985,16 @@ public final class RescueApiServlet extends HttpServlet {
     private static String path(HttpServletRequest req) {
         String info = req.getPathInfo();
         return info == null || info.isEmpty() ? "/" : info;
+    }
+
+    private boolean rejectAgent(HttpServletRequest req, HttpServletResponse resp) throws IOException {
+        if (!org.jackhuang.hmcl.web.auth.AuthFilter.isAgent(req)) return false;
+        resp.setStatus(HttpServletResponse.SC_FORBIDDEN);
+        resp.setContentType("application/json;charset=utf-8");
+        JsonObject o = new JsonObject();
+        o.addProperty("error", "agent_scope_denied: SSH 卡片连接与断开只能由用户在浏览器中操作");
+        resp.getWriter().write(GSON.toJson(o));
+        return true;
     }
 
     private static JsonObject body(HttpServletRequest req) throws IOException {

@@ -89,7 +89,7 @@ public final class AgentLoop {
     /// every call looks read-only. (Read-only Bash, Read/Grep/Glob, FetchURL,
     /// WebSearch, panel queries and Agent all qualify for parallel execution.)
     private static final Set<String> SERIAL_ONLY_TOOLS = Set.of(
-            "TodoList", "AskUserQuestion", "ExitPlanMode", "CompactContext", "TaskStop");
+            "TodoList", "AskUserQuestion", "ExitPlanMode", "CompactContext", "TaskStop", "SshSession");
     /// Cap on one parallel batch: a model that asks for 20 reads at once still
     /// gets them, just in waves, so a single step cannot spawn unbounded
     /// processes or connections.
@@ -524,8 +524,19 @@ public final class AgentLoop {
                 // Record the assistant's message (thinking + text + any tool calls).
                 // The thinking text stays on the message so a reopened session
                 // can show it for review; model clients never send it back.
+                List<ToolCall> historyCalls = new ArrayList<>(calls.size());
+                for (ToolCall c : calls) {
+                    if ("SshSession".equals(c.name())) {
+                        JsonObject rawObj;
+                        try { rawObj = c.argumentsJson() == null ? new JsonObject() : JsonParser.parseString(c.argumentsJson()).getAsJsonObject(); }
+                        catch (RuntimeException e) { rawObj = new JsonObject(); }
+                        historyCalls.add(new ToolCall(c.id(), c.name(), SshSessionBridge.sanitizeArgs(rawObj).toString()));
+                    } else {
+                        historyCalls.add(c);
+                    }
+                }
                 Message assistant = Message.assistant(assistantText.toString(),
-                        calls.isEmpty() ? null : calls,
+                        calls.isEmpty() ? null : historyCalls,
                         assistantThinking.length() == 0 ? null : assistantThinking.toString(),
                         activeConnection.model());
                 history.add(assistant);
@@ -562,7 +573,7 @@ public final class AgentLoop {
                         if (end - i >= 2) {
                             List<ToolCall> batch = calls.subList(i, end);
                             for (ToolCall call : batch) {
-                                events.toolCallRequested(call);
+                                events.toolCallRequested(redactToolCall(call));
                             }
                             List<Future<Message>> futures = new ArrayList<>();
                             try {
@@ -588,7 +599,7 @@ public final class AgentLoop {
                             continue;
                         }
                         ToolCall call = calls.get(i);
-                        events.toolCallRequested(call);
+                        events.toolCallRequested(redactToolCall(call));
                         Future<Message> future = PARALLEL_POOL.submit(
                                 () -> executeCallQuiet(call, events, callCounts, guards));
                         activeTools.add(future);
@@ -980,7 +991,8 @@ public final class AgentLoop {
         // high-risk programs (python3 -c, bash, ssh …): one approval would hand
         // the session arbitrary code execution. An older surface may still send
         // SESSION; it is downgraded to a single-call answer below.
-        boolean sessionApprovable = ShellPolicy.sessionApprovalAllowed(tool.name(), args)
+        boolean sessionApprovable = !("SshSession".equals(tool.name()) && "disconnect".equals(stringArgOf(args, "action")))
+                && ShellPolicy.sessionApprovalAllowed(tool.name(), args)
                 && (!RuntimePolicy.TOOL_NAME.equals(tool.name())
                         || RuntimePolicy.sessionApprovalAllowed(args));
         // The allowed-key set can be shared with parallel sub-agents (and a
@@ -994,7 +1006,7 @@ public final class AgentLoop {
         if (decision == Decision.ASK && !preApproved) {
             Approval approval = new Approval(
                     "ap-" + UUID.randomUUID().toString().replace("-", "").substring(0, 10),
-                    call, previewOf(tool, call), riskOf(tool), scopeOf(tool, args), sessionApprovable);
+                    redactToolCall(call), previewOf(tool, redactToolCall(call)), riskOf(tool), scopeOf(tool, args), sessionApprovable);
             java.util.concurrent.CompletableFuture<ApprovalBroker.Answer> future =
                     approvals.await(approval.approvalId(), approval);
             events.approvalRequested(approval);
@@ -1291,6 +1303,16 @@ public final class AgentLoop {
         }
     }
 
+    private static ToolCall redactToolCall(ToolCall call) {
+        if (!"SshSession".equals(call.name())) return call;
+        try {
+            JsonObject o = call.argumentsJson() == null ? new JsonObject() : JsonParser.parseString(call.argumentsJson()).getAsJsonObject();
+            return new ToolCall(call.id(), call.name(), SshSessionBridge.sanitizeArgs(o).toString());
+        } catch (RuntimeException e) {
+            return new ToolCall(call.id(), call.name(), "{}");
+        }
+    }
+
     private boolean sessionKeyAllowed(String scopeKey) {
         synchronized (sessionAllowed) {
             return sessionAllowed.contains(scopeKey);
@@ -1403,6 +1425,21 @@ public final class AgentLoop {
     }
 
     private static String previewOf(Tool tool, ToolCall call) {
+        if ("SshSession".equals(tool.name())) {
+            try {
+                JsonObject o = JsonParser.parseString(call.argumentsJson() == null ? "{}" : call.argumentsJson()).getAsJsonObject();
+                String a = o.has("action") && o.get("action").isJsonPrimitive() ? o.get("action").getAsString() : "";
+                if ("disconnect".equals(a)) {
+                    String sid = o.has("sessionId") && o.get("sessionId").isJsonPrimitive() ? o.get("sessionId").getAsString() : "?";
+                    return "断开 SSH 连接 " + sid + "（将关闭连接并中断远端正在运行的命令，不会自动重连）";
+                }
+                if ("connect".equals(a)) {
+                    String h = o.has("host") && o.get("host").isJsonPrimitive() ? o.get("host").getAsString() : "?";
+                    String u = o.has("username") && o.get("username").isJsonPrimitive() ? o.get("username").getAsString() : "";
+                    return "连接 SSH 服务器 " + (u.isEmpty() ? "" : u + "@") + h + "（凭据仅本次内存使用，不保存口令）";
+                }
+            } catch (RuntimeException ignored) {}
+        }
         String args = call.argumentsJson() == null ? "{}" : call.argumentsJson();
         if (RuntimePolicy.TOOL_NAME.equals(call.name())) {
             try {

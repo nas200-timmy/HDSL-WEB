@@ -113,6 +113,7 @@ public final class RescueService {
     // 面板重启后一律回到 stopped：应急 Agent 必须由人明确启动，不随面板自启。
     private final Path policyFile;
     private final org.hdsl.rescue.core.PermissionRules permissionRules;
+    private final org.jackhuang.hmcl.web.ssh.SshHostManager sshHostManager;
     private final Path launchLog;
     private final Path auditLog;
     private final Path workspacesFile;
@@ -149,6 +150,13 @@ public final class RescueService {
         Path rescueDir = config.dataDir.resolve("rescue");
         this.policyFile = rescueDir.resolve("policy.json");
         this.permissionRules = new org.hdsl.rescue.core.PermissionRules(rescueDir.resolve("permission-rules.json"));
+        this.sshHostManager = new org.jackhuang.hmcl.web.ssh.SshHostManager(config.dataDir, ev -> {
+            // Broadcast card events to all active rescue session streams so the workbench
+            // updates live on connect, command start/finish, and stop.
+            for (RescueSession sess : sessions.values()) {
+                broadcast(sess, ev);
+            }
+        });
         this.launchLog = rescueDir.resolve("launch.log");
         this.auditLog = rescueDir.resolve("audit.jsonl");
         this.workspacesFile = rescueDir.resolve("workspaces.json");
@@ -158,6 +166,10 @@ public final class RescueService {
     /// The directory the service was created with.
     public Path dataDir() {
         return config.dataDir;
+    }
+
+    public org.jackhuang.hmcl.web.ssh.SshHostManager sshHosts() {
+        return sshHostManager;
     }
 
     /// The chat capability store (model overrides, prompts), or null in a bare
@@ -262,6 +274,7 @@ public final class RescueService {
         for (RescueSession session : sessions.values()) {
             cancelSessionActivity(session, false);
         }
+        sshHostManager.closeAll();
         boolean wasRunning = running;
         running = false;
         savePolicy();
@@ -1537,6 +1550,7 @@ public final class RescueService {
                     ev -> broadcast(session, ev)));
             registry.register(new InspectDatabaseTool(dataDir(), chatStore,
                     () -> isDeveloperAuthorizedForDb(session)));
+            registry.register(new org.hdsl.rescue.tool.SshSessionTool(sshHostManager));
             registry = withAgentDrop(registry);
             final ToolRegistry fullRegistry = registry;
             Path loadedToolsFile = store.root().resolve(session.id + ".loaded-tools");
@@ -1717,6 +1731,10 @@ public final class RescueService {
             + "http_request 只对那个回环基址自动附带 Authorization: Bearer（其他主机永不附带）。"
             + "全权限授权会自动附带全功能 token；部分授权由用户在「授权」卡片里用 agent 密码按细粒度 scope 勾选生成。"
             + "不要用 Bash 里的 curl 调面板 API（没有凭据），也不要在回复里输出或索要 token 原文。\n"
+            + "- SSH 外部连接：优先使用 SshSession 工具，不要用 Bash 跑交互式 ssh。先 list 查看用户在面板 SSH 卡片上已连接好的会话；"
+            + "若用户在对话正文里直接给了服务器 IP/域名、用户名、密码或私钥路径+口令，用 SshSession action=connect 代为接入（成功后页面会新增常驻卡片并带成功效果，"
+            + "密码和口令只在内存用于连接、绝不落盘保存到历史记录）。exec 在同一个登录 shell 里持续执行命令（保持 cd 与环境），超时返回 still_running 时连接仍在，"
+            + "用 read 看后续输出、send 输入交互内容、interrupt 发送 Ctrl-C 中断单条命令；disconnect 必须由人类审批卡同意（完全自动模式也一样），用户点卡片停止按钮会立即断开且禁止自动重连。\n"
             + "- 系统级环境修复：面板以 root 运行时提供 pkg（Linux apt/apk/dnf/yum/zypper/pacman、FreeBSD pkg、OpenBSD pkg_add；"
             + "macOS 普通用户下提供 brew）的探测、搜索、安装、卸载、更新与 verify；pkg 另支持软件源管理，root_file 提供 root 身份读取/写入系统文件，"
             + "如 /etc、/usr/local）；补装 nodejs/gcc/CA 证书等缺失软件、改软件源、检查安装结果优先用 pkg，"
@@ -4887,6 +4905,7 @@ public final class RescueService {
         } catch (IOException e) {
             LOG.warning("Could not persist rescue stopped state: " + e.getMessage());
         }
+        sshHostManager.closeAll();
         executor.shutdownNow();
         LOG.info("Rescue service shut down (" + sessions.size() + " sessions marked interrupted)");
     }

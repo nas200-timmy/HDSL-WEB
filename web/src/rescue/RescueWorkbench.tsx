@@ -5,7 +5,9 @@
  * 复用 AssistantTimeline / ShellStep / ToolApprovalDock / ModelPicker / AccountsManager，
  * 并保留应急 Agent 独有的工作区、权限模式、计划/待办、文件/改动/任务抽屉、终端与提权。
  */
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import type { SshCardInfo } from "./SshHostCards";
+const SshHostCards = lazy(() => import("./SshHostCards").then((m) => ({ default: m.SshHostCards })));
+import {lazy, Suspense,  memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { withBase } from "../base";
 import {
   AddIcon,
@@ -440,12 +442,31 @@ export function RescueWorkbench() {
   }, []);
   /// 右侧统一面板里打开的子 Agent 标签页（按打开顺序）；agentViewId 是当前激活的一个。
   /// 关闭标签只移出标签列表，子 Agent 记录仍在「子 Agent」列表里，可再次打开。
+  const refreshSshCards = useCallback(async (): Promise<import("./SshHostCards").SshSnapshot | void> => {
+    try {
+      const snap = await rescueApi.sshCards();
+      setSshCards(snap.cards);
+      setSshHistory(snap.history);
+      return snap;
+    } catch { /* ignore when rescue not ready */ }
+  }, []);
+
+  // Poll SSH cards gently as a fallback so a card connected by the Agent from another
+  // session or after a reconnect shows up immediately on this page too.
+  useEffect(() => {
+    void refreshSshCards();
+    const timer = window.setInterval(() => { void refreshSshCards(); }, 6000);
+    return () => window.clearInterval(timer);
+  }, [refreshSshCards]);
+
   const [agentTabs, setAgentTabs] = useState<string[]>([]);
   const [agentViewId, setAgentViewId] = useState<string | null>(null);
   const [agentResumeDrafts, setAgentResumeDrafts] = useState<Record<string, string>>({});
   const [agentActionBusy, setAgentActionBusy] = useState<string | null>(null);
   const [rightOpen, setRightOpen] = useState(false);
-  const [rightTab, setRightTab] = useState<"files" | "changes" | "deliverables" | "tasks" | "agents" | "preview" | "transcode">("files");
+  const [rightTab, setRightTab] = useState<"files" | "changes" | "deliverables" | "tasks" | "agents" | "preview" | "transcode" | "ssh">("files");
+  const [sshCards, setSshCards] = useState<SshCardInfo[]>([]);
+  const [sshHistory, setSshHistory] = useState<import("./SshHostCards").SshHistoryItem[]>([]);
   const [deliverables, setDeliverables] = useState<PresentedArtifact[]>([]);
   const [artifactPreviewFile, setArtifactPreviewFile] = useState<PresentedArtifact | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -657,6 +678,10 @@ export function RescueWorkbench() {
 
   const handleEvent = useCallback(
     (event: RescueEvent) => {
+      if (event.type === "ssh_card_changed") {
+        void refreshSshCards();
+        return;
+      }
       if (event.type === "thinking_delta" || event.type === "assistant_delta") {
         if (event.type === "thinking_delta") deltaBufRef.current.thinking += event.text ?? "";
         else deltaBufRef.current.text += event.text ?? "";
@@ -875,7 +900,7 @@ export function RescueWorkbench() {
       window.clearTimeout(reconnectTimerRef.current);
       reconnectTimerRef.current = null;
     }
-  }, []);
+  }, [, refreshSshCards]);
 
   const stopStream = useCallback(() => {
     clearReconnectTimer();
@@ -2942,6 +2967,18 @@ export function RescueWorkbench() {
                   </div>
                 }
               />
+              {sshCards.length > 0 && (
+                <div className="ssh-live-strip" onClick={() => { setRightOpen(true); setRightTab("ssh"); }} title="查看 SSH 主机卡片详情">
+                  {sshCards.map((c) => (
+                    <span key={c.id} className={`ssh-strip-pill ${c.connected ? "online" : "offline"}`}>
+                      <span className={`ssh-status-dot ${c.connected ? "dot-green" : "dot-gray"}`} />
+                      <span>{c.username}@{c.host}</span>
+                      <span className="ssh-strip-cmd">{c.currentCommand ? c.currentCommand.slice(0, 28) : (c.connected ? "空闲" : "已断开")}</span>
+                    </span>
+                  ))}
+                  <span className="ssh-strip-open">管理 →</span>
+                </div>
+              )}
               {error && (
                 <div className="rw-error">
                   <span>{error}</span>
@@ -2978,6 +3015,9 @@ export function RescueWorkbench() {
               </button>
               <button className={rightTab === "agents" && !agentView ? "active" : ""} onClick={() => { setAgentViewId(null); setRightTab("agents"); }}>
                 子 Agent {Object.keys(agents).length > 0 && <span className="rw-badge">{Object.keys(agents).length}</span>}
+              </button>
+              <button className={rightTab === "ssh" ? "active" : ""} onClick={() => setRightTab("ssh")} title="SSH 主机连接卡片">
+                SSH{sshCards.some((c) => c.connected) ? ` (${sshCards.filter((c) => c.connected).length})` : ""}
               </button>
               <button className={rightTab === "transcode" ? "active" : ""} onClick={() => setRightTab("transcode")} title="转码队列">
                 转码 {transcodeQueue && transcodeQueue.jobs.filter((j) => String(j.state).toLowerCase() === "running").length > 0 && (
@@ -3267,6 +3307,18 @@ export function RescueWorkbench() {
                     )}
                   </div>
                 ))
+              )}
+              {rightTab === "ssh" && (
+                <div className="rw-agent-pane-body">
+                  <Suspense fallback={<div className="rw-loading">加载中…</div>}>
+                    <SshHostCards
+                      cards={sshCards}
+                      history={sshHistory}
+                      onChanged={refreshSshCards}
+                      showFormInitially={false}
+                    />
+                  </Suspense>
+                </div>
               )}
               {rightTab === "transcode" && (
                 <div className="rw-transcode-panel">

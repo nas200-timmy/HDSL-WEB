@@ -53,6 +53,13 @@ public final class ShellPolicy {
             String programs = programSetOf(command);
             return "Bash:" + (programs.isBlank() ? "?" : programs);
         }
+        if ("SshSession".equals(name)) {
+            String sid = args != null && args.has("sessionId") && args.get("sessionId").isJsonPrimitive()
+                    ? args.get("sessionId").getAsString() : "?";
+            String act = args != null && args.has("action") && args.get("action").isJsonPrimitive()
+                    ? args.get("action").getAsString() : "?";
+            return "SshSession:" + act + ":" + sid;
+        }
         if ("Git".equals(name)) {
             // Approving `git commit` must not also approve `git push`/`reset`.
             String action = GitPolicy.actionOf(args);

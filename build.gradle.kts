@@ -76,6 +76,9 @@ dependencies {
     // In-process git (patch apply + ls-remote) so a minimal host needs no git binary.
     implementation(libs.jgit.core)
 
+    // Outbound-only SSH client (JschBackend for SshSession); pure Java, never an SSH server.
+    implementation(libs.jsch)
+
     // The built-in last-resort agent (Rescue): a pure-Java core merged into this
     // jar. Single instance, lifecycle bound to the panel.
     implementation(project(":rescue"))

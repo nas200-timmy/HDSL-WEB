@@ -250,6 +250,13 @@ public final class PermissionGate {
             return Decision.DENY;
         }
 
+        // 2b2. SshSession disconnect ALWAYS requires a fresh human approval card,
+        // even in YOLO mode and even if an allow rule matches. Deny rules and hard
+        // blocks above still win (they already refused the call).
+        if ("SshSession".equals(tool.name()) && "disconnect".equals(stringArg(args, "action"))) {
+            return Decision.ASK;
+        }
+
         // 2c. Persistent allow/ask/deny rules: they can narrow (deny/ask) or widen
         //     (allow) what the mode below would do, but never relax hard blocks,
         //     developer scopes or uid-isolation fail-closed checked above.
@@ -396,6 +403,15 @@ public final class PermissionGate {
     /// for some actions (commit, checkout), which is decided from its arguments
     /// here so `status`/`diff`/`log` need no approval while `commit` does.
     static boolean isMutatingCall(Tool tool, JsonObject args) {
+        if ("SshSession".equals(tool.name())) {
+            String a = stringArg(args, "action");
+            if ("list".equals(a) || "read".equals(a)) return false;
+            if ("exec".equals(a)) {
+                String cmd = stringArg(args, "command");
+                return cmd == null || !ShellPolicy.isReadOnlyCommand(cmd);
+            }
+            return true;
+        }
         if ("Bash".equals(tool.name())) {
             String command = bashCommandOf(args);
             if (command != null && ShellPolicy.isReadOnlyCommand(command)) {

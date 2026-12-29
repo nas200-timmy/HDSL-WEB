@@ -1,0 +1,253 @@
+/*
+ * HDSL-web — outbound SSH transport and persistent shell session.
+ */
+package org.jackhuang.hmcl.web.ssh;
+
+import org.jetbrains.annotations.Nullable;
+
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.UUID;
+
+/// Outbound-only SSH backends ("java" = JSch pure-Java client, "system" =
+/// system OpenSSH binary). Neither backend starts an SSH server or binds any
+/// listening port. Both expose the duplex stream of one long-lived remote login
+/// shell so login state, environment and working directory persist.
+public interface SshBackend {
+
+    record Credentials(String host, int port, String username,
+                       String authType, // "password" or "publickey"
+                       @Nullable String password,
+                       @Nullable String keyPath,
+                       @Nullable String passphrase) {
+        @Override public String toString() {
+            return "Credentials[" + username + "@" + host + ":" + port + " auth=" + authType + "]";
+        }
+    }
+
+    interface Connection {
+        InputStream input();
+        OutputStream output();
+        boolean isAlive();
+        void close();
+    }
+
+    String id();
+
+    Connection connect(Credentials credentials, int timeoutMillis) throws Exception;
+
+    /// One persistent interactive shell per card: tracks cwd, exit code and
+    /// running command, and supports Ctrl-C interrupt without dropping the link.
+    final class PersistentShell {
+        private final Connection conn;
+        private final StringBuilder pending = new StringBuilder();
+        private final Object lock = new Object();
+        private volatile boolean closed;
+        private volatile boolean running;
+        private volatile String runningCommand;
+        private volatile String lastToken;
+        private volatile String cwd = "~";
+        private volatile boolean eof;
+        private final Thread readerThread;
+
+        public PersistentShell(Connection conn) {
+            this.conn = conn;
+            this.readerThread = new Thread(() -> {
+                byte[] buf = new byte[8192];
+                try {
+                    InputStream in = conn.input();
+                    int n;
+                    while (!closed && (n = in.read(buf)) >= 0) {
+                        if (n == 0) continue;
+                        synchronized (pending) {
+                            pending.append(new String(buf, 0, n, StandardCharsets.UTF_8));
+                            if (pending.length() > 4_000_000) pending.delete(0, 2_000_000);
+                        }
+                    }
+                } catch (Exception ignored) {
+                } finally {
+                    eof = true;
+                }
+            }, "ssh-shell-reader");
+            readerThread.setDaemon(true);
+            readerThread.start();
+        }
+
+        public String cwd() { return cwd; }
+        public boolean isRunning() { return running; }
+        public @Nullable String runningCommand() { return runningCommand; }
+        public boolean isAlive() { return !closed && !eof && conn.isAlive(); }
+
+        /// Disables terminal echo so the model never sees its own commands echoed back.
+        public void init() throws Exception {
+            write("stty -echo -onlcr 2>/dev/null; export PS1='' PS2=''\n");
+            Thread.sleep(700);
+            // Send one newline so any trailing prompt with the new empty PS1 is emitted and flushed.
+            write("\n");
+            Thread.sleep(200);
+            synchronized (pending) { pending.setLength(0); }
+        }
+
+        public static final class ExecResult {
+            public final boolean finished;
+            public final int exitCode;
+            public final String output;
+            public final String cwd;
+            public final boolean disconnected;
+
+            ExecResult(boolean finished, int exitCode, String output, String cwd, boolean disconnected) {
+                this.finished = finished;
+                this.exitCode = exitCode;
+                this.output = output;
+                this.cwd = cwd;
+                this.disconnected = disconnected;
+            }
+        }
+
+        /// Executes one command on the persistent shell. On timeout returns finished=false
+        /// while keeping the command running on the remote shell and preserving the link.
+        public ExecResult exec(String command, long timeoutMs, @Nullable java.util.function.Supplier<Boolean> userStopRequested) {
+            synchronized (lock) {
+                if (!isAlive()) {
+                    return new ExecResult(true, -1, "session_lost: SSH 连接已断开", cwd, false);
+                }
+                if (running) {
+                    // First check if the previous timed-out command actually just finished.
+                    ExecResult poll = pollTokenInternal();
+                    if (poll != null) {
+                        running = false;
+                        runningCommand = null;
+                        return new ExecResult(false, -1, "previous_running_finished: " + poll.output, cwd, false);
+                    }
+                    return new ExecResult(false, -1, "error: 当前会话仍有一条命令在运行：" + runningCommand + "（可用 read 查看、interrupt 中断或等其结束）", cwd, false);
+                }
+                running = true;
+                runningCommand = command;
+                String token = "__HDSL_END_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16) + "__";
+                lastToken = token;
+                // Execute directly in the persistent shell so `cd` persists across calls.
+                String script = command + "\n__rc=$?; printf '\\n" + token + ":%s:\\n' \"$__rc\"\npwd\n";
+                try {
+                    write(script);
+                } catch (Exception e) {
+                    running = false; runningCommand = null;
+                    return new ExecResult(true, -1, "error: 发送命令失败（连接已断开）", cwd, true);
+                }
+                return awaitCompletion(timeoutMs, userStopRequested);
+            }
+        }
+
+        /// Continues reading a running command after a previous exec timed out (or sends input).
+        public ExecResult awaitCompletion(long timeoutMs, @Nullable java.util.function.Supplier<Boolean> userStopRequested) {
+            long deadline = System.currentTimeMillis() + timeoutMs;
+            try {
+                while (System.currentTimeMillis() < deadline) {
+                    if (userStopRequested != null && Boolean.TRUE.equals(userStopRequested.get())) {
+                        return new ExecResult(true, -1, "disconnected_by_user", cwd, true);
+                    }
+                    ExecResult done = pollTokenInternal();
+                    if (done != null) {
+                        running = false;
+                        runningCommand = null;
+                        return done;
+                    }
+                    if (!conn.isAlive()) {
+                        closed = true; running = false; runningCommand = null;
+                        return new ExecResult(true, -1, "session_lost: SSH 连接已断开（远端主机或网络中断）", cwd, false);
+                    }
+                    Thread.sleep(50);
+                }
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                return new ExecResult(false, -1, "interrupted", cwd, false);
+            }
+            return new ExecResult(false, -1, readTail(6000) + "\n[命令仍在远端运行中：可稍后再次 exec 查看，或用 interrupt 发送 Ctrl-C]", cwd, false);
+        }
+
+        /// Reads new incremental output (plus checks completion of any timed-out command).
+        public ExecResult readDelta(int maxChars) {
+            
+            synchronized (pending) {
+                ExecResult done = pollTokenInternal();
+                if (done != null) {
+                    running = false;
+                    runningCommand = null;
+                    return done;
+                }
+                String text = pending.toString();
+                String out = text.length() <= maxChars ? text : text.substring(text.length() - maxChars);
+                pending.setLength(0);
+                if (!running) return new ExecResult(true, 0, out.trim(), cwd, false);
+                return new ExecResult(false, -1, out.trim(), cwd, false);
+            }
+        }
+
+        public void interrupt() {
+            try {
+                write("\u0003");
+                // Ctrl-C in a cooked PTY discards the unexecuted printf/pwd wrapper lines,
+                // so release the slot immediately and let the next command start with a fresh token.
+                running = false;
+                runningCommand = null;
+            } catch (Exception ignored) { }
+        }
+
+        public void send(String text) throws Exception {
+            write(text.endsWith("\n") ? text : text + "\n");
+        }
+
+        private @Nullable ExecResult pollTokenInternal() {
+            String content;
+            synchronized (pending) { content = pending.toString(); }
+            String token = lastToken;
+            if (token == null || content.isEmpty()) return null;
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile(
+                    java.util.regex.Pattern.quote(token) + ":(-?\\d+):").matcher(content);
+            int end = -1, code = -1;
+            while (m.find()) { end = m.end(); code = Integer.parseInt(m.group(1)); }
+            if (end < 0) return null;
+            String after = content.substring(end).replace("\r", "").stripLeading();
+            String[] lines = after.split("\\n", -1);
+            String pwd = lines.length >= 1 ? lines[0].trim() : cwd;
+            if (pwd.isEmpty() && lines.length >= 2) pwd = lines[1].trim();
+            int consumed = end + content.substring(end).length() - after.length();
+            if (!after.isEmpty()) consumed += after.indexOf(lines[0]) + lines[0].length();
+
+            String before = content.substring(0, end);
+            int tokIdx = before.lastIndexOf(token);
+            int cleanEnd = tokIdx >= 0 ? before.lastIndexOf('\n', tokIdx) : -1;
+            String rawBody = cleanEnd >= 0 ? before.substring(0, cleanEnd) : before;
+            StringBuilder cleaned = new StringBuilder();
+            for (String ln : rawBody.replace("\r", "").split("\n")) {
+                String t = ln.trim();
+                if (t.equals("$") || t.equals("#") || t.equals(">") || t.equals("$ ")) continue;
+                cleaned.append(ln).append('\n');
+            }
+            String body = cleaned.toString().trim();
+            synchronized (pending) {
+                pending.delete(0, Math.min(consumed, pending.length()));
+            }
+            if (!pwd.isEmpty()) cwd = pwd;
+            return new ExecResult(true, code, body.trim(), cwd, false);
+        }
+
+        public String readTail(int maxChars) {
+            synchronized (pending) {
+                String s = pending.length() <= maxChars ? pending.toString() : pending.substring(pending.length() - maxChars);
+                return s.trim();
+            }
+        }
+
+        private void write(String text) throws Exception {
+            OutputStream out = conn.output();
+            out.write(text.getBytes(StandardCharsets.UTF_8));
+            out.flush();
+        }
+
+        public void close() {
+            closed = true;
+            conn.close();
+        }
+    }
+}
