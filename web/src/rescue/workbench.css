@@ -27,7 +27,6 @@
 
 .rw-root button {
   font: inherit;
-  color: inherit;
   cursor: pointer;
 }
 
@@ -2825,107 +2824,97 @@ button.rw-tag:disabled { opacity: 0.4; cursor: default; }
  * 主面板原生视觉对齐（无框套框、无自创色块、沿用 chat.css / components.css 原生类）
  * ========================================================================== */
 
-/* 1. 输入区：只在最外层 .studio-composer.rescue-composer 画一层框（与主面板 chat-composer 一致），内部盒子一律无框 */
-.rw-root .studio-composer.rescue-composer,
-.rw-root .rescue-composer {
-  border: none !important;
+/* 1. 输入区：直接复用主面板 chat.css 的 .chat-composer / .chat-input / .chat-composer-bar 结构 */
+.rw-root .rescue-chat-composer-wrap {
+  padding: 8px 28px 12px;
   background: transparent !important;
-  box-shadow: none !important;
-  border-radius: 0 !important;
+  border: none !important;
 }
-.rw-root > * .studio-composer.rescue-composer,
-.rw-root .studio-composer.rescue-composer {
-  border: 1px solid var(--monet-outline-variant) !important;
+.rw-root .rescue-chat-composer {
+  max-width: min(820px, 100%) !important;
+  width: 100% !important;
+  margin: 0 !important;
+  padding: 8px 10px 6px !important;
+  display: block !important;
+  box-sizing: border-box;
   background: var(--monet-surface-container-lowest) !important;
+  border: 1px solid var(--monet-outline-variant) !important;
   border-radius: 12px !important;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06) !important;
-  padding: 8px 12px 8px !important;
-  margin: 0 16px 8px !important;
-  max-width: calc(100% - 32px);
-  box-sizing: border-box;
 }
-.rw-root .studio-composer.rescue-composer:focus-within {
+.rw-root .rescue-chat-composer:focus-within {
   border-color: var(--monet-primary) !important;
-  box-shadow: none !important;
 }
-.rw-root .rescue-composer > .rescue-composer,
-.rw-root .rescue-composer-box,
-.rw-root .studio-composer.rescue-composer .rescue-composer-box {
-  border: none !important;
-  background: transparent !important;
-  box-shadow: none !important;
-  border-radius: 0 !important;
+.rw-root .rescue-composer,
+.rw-root .rescue-composer-box {
+  display: block !important;
+  width: 100% !important;
+  max-width: none !important;
+  margin: 0 !important;
   padding: 0 !important;
-}
-.rw-root .rescue-composer-input,
-.rw-root .rescue-composer .studio-composer-input,
-.rw-root .studio-composer.rescue-composer textarea.rescue-composer-input {
-  background: transparent !important;
-  border: none !important;
-  box-shadow: none !important;
-  outline: none !important;
-}
-.rw-root .rescue-composer .studio-composer-row {
-  border-top: 1px solid var(--monet-outline-variant);
-  padding-top: 6px;
-  margin-top: 4px;
-}
-
-/* 发送按钮：参考主面板 chat-send，纯圆形主色底白箭头，禁用态半透明 */
-.rw-root .rescue-composer .rescue-send-btn {
-  width: 32px !important;
-  height: 32px !important;
-  min-width: 32px !important;
-  min-height: 32px !important;
-  flex: none !important;
-  border-radius: 50% !important;
-  padding: 0 !important;
-  display: inline-flex !important;
-  align-items: center !important;
-  justify-content: center !important;
-  background: var(--monet-primary) !important;
-  color: #ffffff !important;
-  border: none !important;
-  box-shadow: none !important;
-}
-.rw-root .rescue-composer .rescue-send-btn svg {
-  fill: currentColor !important;
-  color: #ffffff !important;
-}
-.rw-root .rescue-composer .rescue-send-btn:disabled {
-  opacity: 0.4 !important;
-  background: var(--monet-primary) !important;
-  color: #ffffff !important;
-}
-
-/* 底部工具条按钮：参考主面板轻量文字/描边小按钮，4px 圆角、无外发光 */
-.rw-root .rescue-composer .studio-attach-btn,
-.rw-root .rescue-composer .rw-mode-btn,
-.rw-root .rescue-composer .studio-tool-btn {
-  height: 28px !important;
-  border-radius: 4px !important;
-  font-size: 12px !important;
-  padding: 0 8px !important;
-}
-.rw-root .rescue-composer .studio-attach-btn {
   border: none !important;
   background: transparent !important;
-  color: var(--monet-on-surface-variant) !important;
+  box-shadow: none !important;
 }
-.rw-root .rescue-composer .studio-attach-btn:hover {
-  background: var(--monet-on-surface-variant-transparent-38) !important;
+.rw-root textarea.chat-input.rescue-composer-input {
+  display: block !important;
+  width: 100% !important;
+  box-sizing: border-box !important;
+  min-height: 68px !important;
+  max-height: 240px !important;
+  margin: 0 !important;
+  padding: 2px 4px !important;
+  border: none !important;
+  background: transparent !important;
   color: var(--monet-on-surface) !important;
+  font-size: 14px !important;
+  line-height: 1.55 !important;
+  resize: none !important;
+  text-align: left !important;
+}
+.rw-root .chat-composer-bar.rescue-composer .chat-composer-bar, .rw-root .chat-composer-bar {
+  display: flex !important;
+  align-items: center !important;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 6px -10px 0 !important;
+  padding: 6px 10px 0 !important;
+  border-top: 1px solid var(--monet-outline-variant) !important;
+}
+.rw-root .rescue-bar-primary {
+  display: flex; align-items: center; gap: 4px; flex: 1 1 auto; min-width: 0; flex-wrap: wrap;
+  font-weight: 400 !important;
+}
+.rw-root .rescue-bar-secondary {
+  display: flex; align-items: center; gap: 8px; flex: none;
+}
+.rw-root .rescue-composer .chat-tool,
+.rw-root .rescue-composer .rw-mode-btn {
+  height: 28px; min-height: 28px; border-radius: 4px; font-size: 12px;
 }
 .rw-root .rescue-composer .rw-mode-btn {
-  border: 1px solid var(--monet-outline-variant) !important;
-  background: var(--monet-surface-container-low) !important;
-  color: var(--monet-on-surface) !important;
+  border: 1px solid var(--monet-outline-variant); background: transparent; color: var(--monet-on-surface);
 }
+.rw-root .rescue-composer .rw-mode-btn:hover { background: var(--monet-on-surface-variant-transparent-38); }
 
-/* 底部 SSH 状态行：贴近输入框下方的一条朴素小字行，无外框无胶囊 */
+/* 发送按钮：直接用主面板 chat-send 类，同时强制白箭头 */
+.rw-root .chat-send.rescue-chat-send {
+  width: 32px !important; height: 32px !important; min-width: 32px !important; min-height: 32px !important;
+  border-radius: 50% !important; padding: 0 !important; flex: none !important;
+  display: inline-flex !important; align-items: center !important; justify-content: center !important;
+  background: var(--monet-primary) !important; color: #ffffff !important; border: none !important;
+  box-shadow: none !important;
+}
+.rw-root .chat-send.rescue-chat-send svg { fill: currentColor !important; color: #ffffff !important; }
+.rw-root .chat-send.rescue-chat-send:disabled { opacity: 0.4 !important; background: var(--monet-primary) !important; }
+
+/* 模型下拉旁的“模型”文字标签隐藏 */
+.rw-root .rescue-model-field > span { display: none; }
+
+/* 底部 SSH 状态行：对齐输入框左缘 */
 .rw-root .ssh-status-bar {
   display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
-  max-width: calc(100% - 32px); margin: 0 16px; padding: 2px 4px;
+  max-width: 820px; margin: 0; padding: 4px 2px 0;
   font-size: 12px; color: var(--monet-on-surface-variant);
   cursor: pointer; background: transparent !important; border: none !important;
 }
@@ -2982,3 +2971,17 @@ button.rw-tag:disabled { opacity: 0.4; cursor: default; }
   .ssh-conn-comp-row .comp-value { justify-content: flex-start !important; }
   .rw-root .ssh-status-bar { max-width: calc(100% - 16px); margin: 0 8px; }
 }
+
+@media (max-width: 640px) {
+  .rw-root .rescue-chat-composer-wrap { padding: 6px 10px 8px !important; }
+  .rw-root .rescue-chat-composer { max-width: 100% !important; }
+  .rw-root .rescue-composer .studio-composer-row,
+  .rw-root .rescue-composer .chat-composer-bar { flex-direction: row !important; flex-wrap: wrap !important; }
+  .rw-root .rescue-composer .rescue-bar-primary,
+  .rw-root .rescue-composer .rescue-bar-secondary { width: auto !important; flex-wrap: wrap; }
+}
+/* chat-composer-bar 内左右两组工具区（替代旧 rescue-bar-primary 窄屏 column 规则） */
+.rw-root .rescue-chat-composer .chat-composer-bar { display: flex !important; flex-direction: row !important; flex-wrap: wrap !important; align-items: center !important; justify-content: space-between; gap: 8px; }
+.rw-root .rescue-chat-composer .rescue-bar-primary { display: flex; align-items: center; gap: 4px; flex: 1 1 auto; min-width: 0; flex-wrap: wrap; width: auto !important; }
+.rw-root .rescue-chat-composer .rescue-bar-secondary { display: flex; align-items: center; gap: 8px; flex: none; width: auto !important; flex-wrap: nowrap; }
+.rw-root .rescue-chat-composer .context-meter { font-size: 11px; }

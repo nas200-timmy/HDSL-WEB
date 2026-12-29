@@ -224,7 +224,7 @@ export const RescueComposer = memo(forwardRef<ComposerHandle, ComposerProps>(fun
       <div className="rescue-composer-box">
         <textarea
           ref={textareaRef}
-          className="studio-composer-input rescue-composer-input"
+          className="chat-input rescue-composer-input"
           rows={2}
           placeholder={placeholder}
           disabled={disabled}
@@ -303,7 +303,7 @@ export const RescueComposer = memo(forwardRef<ComposerHandle, ComposerProps>(fun
             }
           }}
         />
-        <div className="studio-composer-row">
+        <div className="chat-composer-bar">
           <div className="rescue-bar-primary">
             <input
               id="rescue-composer-file-input"

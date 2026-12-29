@@ -2663,8 +2663,9 @@ export function RescueWorkbench() {
               </div>
             )}
 
+            <div className="chat-composer-wrap chat-composer-wrap--conversation rescue-chat-composer-wrap">
             <div
-              className={`studio-composer rescue-composer${dragOver ? " is-dragging" : ""}`}
+              className={`chat-composer rescue-chat-composer${dragOver ? " is-dragging" : ""}`}
               onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
               onDragLeave={() => setDragOver(false)}
               onDrop={(e) => {
@@ -2790,18 +2791,6 @@ export function RescueWorkbench() {
                   </div>
                 }
               />
-              {sshCards.some((c) => c.connected && c.state === "ready") && (
-                <div className="ssh-status-bar" onClick={() => { openSettings("ssh"); }} title="打开 设置 → SSH 连接 管理连接">
-                  {sshCards.filter((c) => c.connected && c.state === "ready").map((c, i) => (
-                    <span key={c.id} className="ssh-status-bar-item">
-                      {i > 0 ? " · " : ""}
-                      <span className="ssh-plain-dot on" /> {c.username}@{c.host}
-                      {c.currentCommand ? `（执行中）` : ""}
-                    </span>
-                  ))}
-                  <span className="ssh-status-bar-link">管理 →</span>
-                </div>
-              )}
               {error && (
                 <div className="rw-error">
                   <span>{error}</span>
@@ -2818,6 +2807,19 @@ export function RescueWorkbench() {
                   </button>
                 </div>
               )}
+            </div>
+            {sshCards.some((c) => c.connected && c.state === "ready") && (
+              <div className="ssh-status-bar" onClick={() => { openSettings("ssh"); }} title="打开 设置 → SSH 连接 管理连接">
+                {sshCards.filter((c) => c.connected && c.state === "ready").map((c, i) => (
+                  <span key={c.id} className="ssh-status-bar-item">
+                    {i > 0 ? " · " : ""}
+                    <span className="ssh-plain-dot on" /> {c.username}@{c.host}
+                    {c.currentCommand ? `（执行中）` : ""}
+                  </span>
+                ))}
+                <span className="ssh-status-bar-link">SSH 管理 →</span>
+              </div>
+            )}
             </div>
           </div>
         </main>
