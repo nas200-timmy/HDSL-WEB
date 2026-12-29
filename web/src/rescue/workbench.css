@@ -3097,3 +3097,12 @@ button.rw-tag:disabled { opacity: 0.4; cursor: default; }
   .rw-root .studio-left.rescue-left { position: fixed !important; left: 6px; top: 6px; bottom: 6px; width: min(88vw, 320px); min-width: 0; z-index: 70; }
   .rw-root .studio-main { border-radius: 6px !important; }
 }
+
+/* 收紧工具行/思考行与正文气泡之间的垂直间距（不挤段落内部阅读行距） */
+.rw-root .studio-timeline { gap: 3px !important; }
+.rw-root .studio-toolgroup-head { padding: 1px 0 !important; line-height: 1.5; }
+.rw-root .studio-think-head { padding: 1px 0 !important; }
+.rw-root .studio-toolgroup-body { margin: 2px 0 2px 6px !important; }
+.rw-root .studio-timeline .studio-timeline-text-item.is-prose { margin: 1px 0 !important; }
+.rw-root .studio-timeline-prose { padding: 8px 12px !important; line-height: 1.66 !important; }
+.rw-root .studio-toolrow-head { padding: 2px 4px !important; }
