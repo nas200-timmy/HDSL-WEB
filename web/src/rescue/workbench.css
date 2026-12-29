@@ -3106,3 +3106,11 @@ button.rw-tag:disabled { opacity: 0.4; cursor: default; }
 .rw-root .studio-timeline .studio-timeline-text-item.is-prose { margin: 1px 0 !important; }
 .rw-root .studio-timeline-prose { padding: 8px 12px !important; line-height: 1.66 !important; }
 .rw-root .studio-toolrow-head { padding: 2px 4px !important; }
+
+/* 统一正文与用户气泡四角圆角一致（去掉左上角接近直角的不对称设计） */
+.rw-root .chat-bubble,
+.rw-root .chat-msg.user .chat-bubble,
+.rw-root .studio-timeline-prose,
+.rw-root .chat-msg .chat-bubble {
+  border-radius: 12px !important;
+}
