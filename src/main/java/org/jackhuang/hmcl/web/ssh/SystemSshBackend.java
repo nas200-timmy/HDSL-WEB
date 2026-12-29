@@ -34,8 +34,14 @@ public final class SystemSshBackend implements SshBackend {
         Files.createDirectories(workRoot);
         Path work = Files.createTempDirectory(workRoot, "sys-");
         List<String> argv = new ArrayList<>();
+        String passSecret = "password".equals(creds.authType()) ? creds.password() : creds.passphrase();
+        boolean useAskpass = passSecret != null && !passSecret.isEmpty();
         argv.add(ssh);
-        argv.add("-o"); argv.add("BatchMode=" + (creds.password() != null && !creds.password().isEmpty() ? "no" : "yes"));
+        // BatchMode=yes disables SSH_ASKPASS in OpenSSH. So only enable BatchMode when
+        // no secret needs to be fed through askpass (e.g. unencrypted key); otherwise
+        // OpenSSH could never unlock an encrypted private key or supply a password.
+        argv.add("-o"); argv.add("BatchMode=" + (useAskpass ? "no" : "yes"));
+        argv.add("-o"); argv.add("NumberOfPasswordPrompts=1");
         argv.add("-o"); argv.add("StrictHostKeyChecking=accept-new");
         argv.add("-o"); argv.add("UserKnownHostsFile=" + dataDir.resolve("ssh").resolve("known_hosts"));
         argv.add("-o"); argv.add("ServerAliveInterval=15");
@@ -55,8 +61,7 @@ public final class SystemSshBackend implements SshBackend {
             argv.add("-o"); argv.add("IdentitiesOnly=yes");
         }
 
-        String passSecret = "password".equals(creds.authType()) ? creds.password() : creds.passphrase();
-        if (passSecret != null && !passSecret.isEmpty()) {
+        if (useAskpass) {
             askpass = work.resolve("askpass.sh");
             Files.writeString(askpass, "#!/bin/sh\nprintf '%s\\n' '" + passSecret.replace("'", "'\\''") + "'\n");
             try { Files.setPosixFilePermissions(askpass, PosixFilePermissions.fromString("rwx------")); } catch (Exception ignored) {}
@@ -75,8 +80,6 @@ public final class SystemSshBackend implements SshBackend {
             env.put("DISPLAY", ":0");
         }
         Process process = pb.start();
-        // Delete the temp script/key bytes from disk ASAP after the process started? Keep until connect completes; cleaned on close.
-        Path finalKey = keyCopy;
         Path finalWork = work;
         return new Connection() {
             private volatile boolean closed;

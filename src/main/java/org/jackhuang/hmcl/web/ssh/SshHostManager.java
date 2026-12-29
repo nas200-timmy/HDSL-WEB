@@ -396,9 +396,12 @@ public final class SshHostManager implements SshSessionBridge {
         SshBackend.PersistentShell shell = new SshBackend.PersistentShell(conn);
         try {
             shell.init();
-            // Prime cwd to an absolute path via a no-op marker command.
+            // Prime cwd to an absolute path via a no-op marker command and verify the
+            // shell is genuinely alive (catches system-ssh exiting immediately on auth failure).
             SshBackend.PersistentShell.ExecResult r = shell.exec("cd .", 5000, null);
-            if (!r.finished) throw new IOException("远端 shell 初始化超时");
+            if (!r.finished || r.disconnected || r.exitCode != 0 || !shell.isAlive()) {
+                throw new IOException("SSH 登录或远端 shell 初始化失败（请检查口令/私钥口令是否正确）");
+            }
         } catch (Exception e) {
             conn.close();
             throw e;

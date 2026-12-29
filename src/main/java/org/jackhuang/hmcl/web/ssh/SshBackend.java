@@ -81,12 +81,22 @@ public interface SshBackend {
 
         /// Disables terminal echo so the model never sees its own commands echoed back.
         public void init() throws Exception {
-            // Disable bracketed-paste as well as echo/prompt so bash emits no \u001b[?2004h/l control frames.
-            write("stty -echo -onlcr 2>/dev/null; export PS1='' PS2=''; bind 'set enable-bracketed-paste off' 2>/dev/null || true\n");
-            Thread.sleep(700);
-            // Send one newline so any trailing prompt with the new empty PS1 is emitted and flushed.
-            write("\n");
-            Thread.sleep(200);
+            // Ensure an interactive bash is running: non-interactive shells neither print a
+            // prompt nor invoke PROMPT_COMMAND. `exec` replaces the login shell so we stay
+            // on the same channel and inherit the remote cwd and environment.
+            write("exec bash -i 2>/dev/null || exec /bin/bash -i\n");
+            Thread.sleep(600);
+            // Emit the end token, real exit code and pwd from PROMPT_COMMAND after the shell
+            // finishes a command, instead of appending trailer lines to stdin. Appending
+            // trailer lines caused interactive `read` (and any stdin-reading program) to
+            // consume the trailer `__rc=$?; printf ...` line as its own input!
+            String initLine = "stty -echo -onlcr 2>/dev/null; export PS1='' PS2=''; "
+                    + "bind 'set enable-bracketed-paste off' 2>/dev/null || true; "
+                    + "PROMPT_COMMAND='__hrc=$?; printf \"\\n%s:%s\\n\" \"$__HDSL_TOK\" \"$__hrc\"; pwd'\n";
+            write(initLine);
+            Thread.sleep(600);
+            write("__HDSL_TOK=''\n");
+            Thread.sleep(300);
             synchronized (pending) { pending.setLength(0); }
         }
 
@@ -127,9 +137,14 @@ public interface SshBackend {
                 runningCommand = command;
                 String token = "__HDSL_END_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16) + "__";
                 lastToken = token;
-                // Execute directly in the persistent shell so `cd` persists across calls.
-                String script = "printf '\\n" + token + "_B\\n'; { " + command + "\n}\n__rc=$?; printf '\\n" + token + ":%s:\\n' \"$__rc\"; pwd\n";
+                // Execute directly in the top-level persistent shell so `cd`/`export` persist,
+                // and send NOTHING after the command line: PROMPT_COMMAND emits the end token
+                // and exit code once bash returns to the prompt, leaving stdin untouched for
+                // interactive programs (`read`, password prompts, etc.).
+                String cleanCmd = command.endsWith("\n") ? command : command + "\n";
+                String script = "printf '\\n" + token + "_B\\n'; __HDSL_TOK='" + token + "'; " + cleanCmd;
                 try {
+                    synchronized (pending) { pending.setLength(0); }
                     write(script);
                 } catch (Exception e) {
                     running = false; runningCommand = null;
@@ -204,36 +219,25 @@ public interface SshBackend {
             String token = lastToken;
             if (token == null || content.isEmpty()) return null;
             java.util.regex.Matcher m = java.util.regex.Pattern.compile(
-                    java.util.regex.Pattern.quote(token) + ":(-?\\d+):").matcher(content);
+                    java.util.regex.Pattern.quote(token) + ":(-?\\d+)\\r?\\n").matcher(content);
             int end = -1, start = -1, code = -1;
             while (m.find()) { start = m.start(); end = m.end(); code = Integer.parseInt(m.group(1)); }
             if (end < 0) return null;
-            String afterRaw = content.substring(end).replace("\r", "");
-            String afterClean = stripAnsi(afterRaw);
-            // afterClean begins with \n then `pwd` output line(s) then possibly the next prompt/bracket-paste sequence.
-            String[] lines = afterClean.split("\n", -1);
-            int firstContent = 0;
-            while (firstContent < lines.length && lines[firstContent].isBlank()) firstContent++;
-            String pwd = firstContent < lines.length ? lines[firstContent].trim() : cwd;
-
-            // Find exact character length to consume in raw content: up to the end of the pwd line.
-            // Simpler: consume through the token line plus the newline-terminated pwd line in afterRaw.
-            int afterLinesNl = -1, seenNl = -1;
-            for (int i = 0; i < afterRaw.length(); i++) {
-                if (afterRaw.charAt(i) == '\n') {
-                    seenNl++;
-                    if (seenNl == 2) { afterLinesNl = i; break; }
-                }
-            }
-            int consumed = afterLinesNl >= 0 ? end + afterLinesNl + 1 : end;
+            // The text after the token:rc line is exactly one pwd line followed by its newline
+            // (or partial pwd line if still arriving — wait for its terminating newline).
+            int nl = content.indexOf('\n', end);
+            if (nl < 0) return null;
+            String afterClean = stripAnsi(content.substring(end, nl)).replace("\r", "").trim();
+            String pwd = afterClean.isEmpty() ? cwd : afterClean;
+            int consumed = nl + 1;
 
             String beforeAll = stripAnsi(content.substring(0, start));
             String beginMarker = token + "_B";
             int bIdx = beforeAll.lastIndexOf(beginMarker);
+            // Cut everything before the BEGIN marker of THIS command (so stale buffered
+            // output from a previously interrupted/timed-out command never leaks in).
             String before = bIdx >= 0 ? beforeAll.substring(bIdx + beginMarker.length()) : beforeAll;
-            int cut = before.length();
-            if (cut < 0) cut = 0;
-            String body = stripTrailingPromptLines(before.substring(0, cut));
+            String body = stripTrailingPromptLines(before);
             synchronized (pending) {
                 pending.delete(0, Math.min(consumed, pending.length()));
             }

@@ -189,6 +189,18 @@ class SshSessionToolTest {
         assertTrue(approvalMeta.get(0).endsWith("|danger|false"), approvalMeta.get(0));
     }
 
+    @Test
+    void sanitizeArgsRedactsPassphraseAndKeyPasswordToo() {
+        JsonObject args = new JsonObject();
+        args.addProperty("action", "connect");
+        args.addProperty("password", "pw-secret");
+        args.addProperty("passphrase", "dummy-passphrase-abcdef99");
+        args.addProperty("keyPassword", "kp-secret");
+        String s = org.hdsl.rescue.core.SshSessionBridge.sanitizeArgs(args).toString();
+        assertFalse(s.contains("pw-secret") || s.contains("abc125478") || s.contains("kp-secret"), s);
+        assertEquals("connect", org.hdsl.rescue.core.SshSessionBridge.sanitizeArgs(args).get("action").getAsString());
+    }
+
     private static SshSessionBridge stubBridge() {
         return new SshSessionBridge() {
             @Override public String listForModel() { return "[]"; }

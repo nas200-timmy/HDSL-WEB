@@ -88,6 +88,17 @@ class SshHostManagerTest {
         JsonObject afterInt = new com.google.gson.JsonParser().parseString(mgr.exec(sessionId, "echo AFTER_INTERRUPT_OK", 5000)).getAsJsonObject();
         assertTrue(afterInt.toString().contains("AFTER_INTERRUPT_OK"), afterInt::toString);
 
+        // Interactive read must not swallow trailer lines; send supplies the input cleanly.
+        JsonObject waiting = new com.google.gson.JsonParser().parseString(mgr.exec(sessionId, "read -p 'Prompt: ' V; echo GOT=$V", 700)).getAsJsonObject();
+        assertEquals("still_running", waiting.get("status").getAsString(), waiting::toString);
+        mgr.send(sessionId, "InteractiveOk");
+        JsonObject readRes = new com.google.gson.JsonParser().parseString(mgr.read(sessionId, 12000)).getAsJsonObject();
+        for (int i = 0; i < 30 && !readRes.get("finished").getAsBoolean(); i++) {
+            Thread.sleep(100);
+            readRes = new com.google.gson.JsonParser().parseString(mgr.read(sessionId, 12000)).getAsJsonObject();
+        }
+        assertTrue(readRes.get("finished").getAsBoolean() && readRes.get("output").getAsString().contains("GOT=InteractiveOk"), readRes::toString);
+
         mgr.closeAll();
     }
 
