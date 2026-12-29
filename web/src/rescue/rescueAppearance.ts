@@ -146,6 +146,48 @@ export interface ResolvedRescueStyle {
   toolBg?: string;
 }
 
+
+/** WCAG 相对亮度（0~1）。 */
+function relativeLuminance(hex: string): number | null {
+  const m = /^#([0-9a-f]{6})$/i.exec((hex || "").trim());
+  if (!m) return null;
+  const n = parseInt(m[1], 16);
+  const c = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((v) => {
+    const s = v / 255;
+    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+  });
+  return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+}
+
+function contrastRatio(a: string, b: string): number {
+  const la = relativeLuminance(a);
+  const lb = relativeLuminance(b);
+  if (la === null || lb === null) return 21;
+  return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+}
+
+/** 保证前景与背景对比度达标：深底强制白字、浅底强制深字，不再出现蓝底黑字/黑图标。 */
+export function ensureContrastVars(vars: Record<string, string>): void {
+  const pairs: [string, string][] = [
+    ["--monet-primary", "--monet-on-primary"],
+    ["--monet-primary-container", "--monet-on-primary-container"],
+    ["--monet-secondary", "--monet-on-secondary"],
+    ["--monet-secondary-container", "--monet-on-secondary-container"],
+    ["--monet-error", "--monet-on-error"],
+    ["--monet-surface", "--monet-on-surface"],
+  ];
+  for (const [bgKey, fgKey] of pairs) {
+    const bg = vars[bgKey];
+    const fg = vars[fgKey];
+    if (!bg) continue;
+    const bgLum = relativeLuminance(bg);
+    if (bgLum === null) continue;
+    if (contrastRatio(bg, fg || "") >= 4.5) continue;
+    // Prefer white on dark background, near-black on light background.
+    vars[fgKey] = bgLum < 0.35 ? "#FFFFFF" : "#121318";
+  }
+}
+
 /** 给定已解析的调色板变量与当前模式/壁纸参数，叠加 OLED 纯黑覆盖与气泡/蒙版 rgba 色值。 */
 export function decorateResolvedVars(
   a: RescueAppearance,
@@ -207,6 +249,7 @@ export function decorateResolvedVars(
       });
     }
   }
+  ensureContrastVars(vars);
   const surfaceHex = vars["--monet-surface"] || (isDark ? "#121318" : "#F7F8FC");
   const bubbleBase = vars["--monet-surface-container-lowest"] || surfaceHex;
   const userBase = vars["--monet-primary-container"] || vars["--monet-primary"] || "#DCE0F5";

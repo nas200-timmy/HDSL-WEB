@@ -353,7 +353,7 @@ export const RescueComposer = memo(forwardRef<ComposerHandle, ComposerProps>(fun
                 title="发送 (Enter)"
                 onClick={() => submit("queue")}
               >
-                <ArrowForwardIcon size={16} />
+                <ArrowForwardIcon size={18} />
               </button>
             )}
           </div>

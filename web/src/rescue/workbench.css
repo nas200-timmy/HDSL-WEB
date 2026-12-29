@@ -2864,3 +2864,50 @@ button.rw-tag:disabled { opacity: 0.4; cursor: default; }
   .ssh-history-row { flex-direction: column; align-items: stretch; }
   .ssh-history-actions { justify-content: flex-end; }
 }
+
+/* 修复：本项目实心按钮类名为 btn-raised，btn-primary 仅作兼容兜底，显式给出蓝底白字 */
+.ssh-cards-panel .btn.btn-primary,
+.ssh-cards-panel .btn.btn-raised {
+  background: var(--monet-primary);
+  color: var(--monet-on-primary, #ffffff);
+  border: none;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+}
+.ssh-cards-panel .btn.btn-raised:disabled {
+  opacity: 0.55;
+  background: color-mix(in srgb, var(--monet-primary) 60%, var(--monet-surface));
+  color: var(--monet-on-primary, #ffffff);
+}
+.ssh-cards-panel .btn.btn-outline {
+  background: var(--monet-surface);
+  color: var(--monet-primary);
+  border: 1px solid color-mix(in srgb, var(--monet-primary) 45%, transparent);
+}
+
+/* 发送按钮：参考主面板 chat-send 圆形主色按钮 + 白色箭头（高对比不随暗色 on-primary 偏深） */
+.rw-root .rescue-composer .rescue-send-btn {
+  width: 34px;
+  height: 34px;
+  min-width: 34px;
+  min-height: 34px;
+  flex: none;
+  border-radius: 50%;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--monet-primary) !important;
+  color: #ffffff !important;
+  border: none;
+}
+.rw-root .rescue-composer .rescue-send-btn svg {
+  fill: currentColor !important;
+  color: #ffffff !important;
+}
+.rw-root .rescue-composer .rescue-send-btn:disabled {
+  opacity: 0.4;
+  background: var(--monet-primary) !important;
+  color: #ffffff !important;
+}
+/* 发送箭头图标 */
+.rw-root .rescue-composer .rescue-send-btn:disabled { cursor: default; }
