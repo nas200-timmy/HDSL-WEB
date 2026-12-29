@@ -3215,3 +3215,31 @@ button.rw-tag:disabled { opacity: 0.4; cursor: default; }
   align-self: flex-start !important;
   width: auto !important;
 }
+
+/* 设置弹窗四个页签（模型管理 / SSH 连接 / 外观 / 授权与设置）统一宽度与高度，切换时不跳动 */
+.rw-root .rw-modal.rw-modal-settings,
+.rw-root .rw-modal.wide.rw-modal-settings,
+.rw-root .rw-modal.rw-modal-settings.rw-modal-auth {
+  width: min(94vw, 960px) !important;
+  max-width: calc(100vw - 32px) !important;
+  height: min(84vh, 760px) !important;
+  max-height: calc(100vh - 36px) !important;
+  box-sizing: border-box;
+}
+.rw-root .rw-modal.rw-modal-settings .rw-modal-body {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  overflow-x: hidden;
+  min-height: 0;
+}
+
+@media (max-width: 768px) {
+  .rw-root .rw-modal.rw-modal-settings,
+  .rw-root .rw-modal.wide.rw-modal-settings,
+  .rw-root .rw-modal.rw-modal-settings.rw-modal-auth {
+    width: calc(100vw - 16px) !important;
+    max-width: calc(100vw - 16px) !important;
+    height: 92dvh !important;
+    max-height: 92dvh !important;
+  }
+}

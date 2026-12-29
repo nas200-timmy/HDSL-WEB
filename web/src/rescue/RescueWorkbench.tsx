@@ -3268,7 +3268,7 @@ export function RescueWorkbench() {
         title={settingsTab === "models" ? "设置 · 模型管理" : settingsTab === "appearance" ? "设置 · 外观" : settingsTab === "ssh" ? "设置 · SSH 连接" : "设置 · 授权与权限"}
         onClose={closeSettings}
         wide
-        className={settingsTab === "settings" ? "rw-modal-auth" : undefined}
+        className={settingsTab === "settings" ? "rw-modal-settings rw-modal-auth" : "rw-modal-settings"}
       >
         <div className="rescue-settings">
           <div className="rescue-settings-tabs">
