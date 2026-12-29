@@ -81,7 +81,8 @@ public interface SshBackend {
 
         /// Disables terminal echo so the model never sees its own commands echoed back.
         public void init() throws Exception {
-            write("stty -echo -onlcr 2>/dev/null; export PS1='' PS2=''\n");
+            // Disable bracketed-paste as well as echo/prompt so bash emits no \u001b[?2004h/l control frames.
+            write("stty -echo -onlcr 2>/dev/null; export PS1='' PS2=''; bind 'set enable-bracketed-paste off' 2>/dev/null || true\n");
             Thread.sleep(700);
             // Send one newline so any trailing prompt with the new empty PS1 is emitted and flushed.
             write("\n");
@@ -127,7 +128,7 @@ public interface SshBackend {
                 String token = "__HDSL_END_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16) + "__";
                 lastToken = token;
                 // Execute directly in the persistent shell so `cd` persists across calls.
-                String script = command + "\n__rc=$?; printf '\\n" + token + ":%s:\\n' \"$__rc\"\npwd\n";
+                String script = "printf '\\n" + token + "_B\\n'; { " + command + "\n}\n__rc=$?; printf '\\n" + token + ":%s:\\n' \"$__rc\"; pwd\n";
                 try {
                     write(script);
                 } catch (Exception e) {
@@ -204,32 +205,58 @@ public interface SshBackend {
             if (token == null || content.isEmpty()) return null;
             java.util.regex.Matcher m = java.util.regex.Pattern.compile(
                     java.util.regex.Pattern.quote(token) + ":(-?\\d+):").matcher(content);
-            int end = -1, code = -1;
-            while (m.find()) { end = m.end(); code = Integer.parseInt(m.group(1)); }
+            int end = -1, start = -1, code = -1;
+            while (m.find()) { start = m.start(); end = m.end(); code = Integer.parseInt(m.group(1)); }
             if (end < 0) return null;
-            String after = content.substring(end).replace("\r", "").stripLeading();
-            String[] lines = after.split("\\n", -1);
-            String pwd = lines.length >= 1 ? lines[0].trim() : cwd;
-            if (pwd.isEmpty() && lines.length >= 2) pwd = lines[1].trim();
-            int consumed = end + content.substring(end).length() - after.length();
-            if (!after.isEmpty()) consumed += after.indexOf(lines[0]) + lines[0].length();
+            String afterRaw = content.substring(end).replace("\r", "");
+            String afterClean = stripAnsi(afterRaw);
+            // afterClean begins with \n then `pwd` output line(s) then possibly the next prompt/bracket-paste sequence.
+            String[] lines = afterClean.split("\n", -1);
+            int firstContent = 0;
+            while (firstContent < lines.length && lines[firstContent].isBlank()) firstContent++;
+            String pwd = firstContent < lines.length ? lines[firstContent].trim() : cwd;
 
-            String before = content.substring(0, end);
-            int tokIdx = before.lastIndexOf(token);
-            int cleanEnd = tokIdx >= 0 ? before.lastIndexOf('\n', tokIdx) : -1;
-            String rawBody = cleanEnd >= 0 ? before.substring(0, cleanEnd) : before;
-            StringBuilder cleaned = new StringBuilder();
-            for (String ln : rawBody.replace("\r", "").split("\n")) {
-                String t = ln.trim();
-                if (t.equals("$") || t.equals("#") || t.equals(">") || t.equals("$ ")) continue;
-                cleaned.append(ln).append('\n');
+            // Find exact character length to consume in raw content: up to the end of the pwd line.
+            // Simpler: consume through the token line plus the newline-terminated pwd line in afterRaw.
+            int afterLinesNl = -1, seenNl = -1;
+            for (int i = 0; i < afterRaw.length(); i++) {
+                if (afterRaw.charAt(i) == '\n') {
+                    seenNl++;
+                    if (seenNl == 2) { afterLinesNl = i; break; }
+                }
             }
-            String body = cleaned.toString().trim();
+            int consumed = afterLinesNl >= 0 ? end + afterLinesNl + 1 : end;
+
+            String beforeAll = stripAnsi(content.substring(0, start));
+            String beginMarker = token + "_B";
+            int bIdx = beforeAll.lastIndexOf(beginMarker);
+            String before = bIdx >= 0 ? beforeAll.substring(bIdx + beginMarker.length()) : beforeAll;
+            int cut = before.length();
+            if (cut < 0) cut = 0;
+            String body = stripTrailingPromptLines(before.substring(0, cut));
             synchronized (pending) {
                 pending.delete(0, Math.min(consumed, pending.length()));
             }
             if (!pwd.isEmpty()) cwd = pwd;
             return new ExecResult(true, code, body.trim(), cwd, false);
+        }
+
+        private static String stripAnsi(String s) {
+            String esc = String.valueOf((char) 27);
+            return s.replace(esc + "[?2004h", "").replace(esc + "[?2004l", "")
+                    .replaceAll(esc + "\\[[0-9;?]*[ -/]*[@-~]", "")
+                    .replaceAll(esc + "\\][^\\007]*\\007", "")
+                    .replace("", "");
+        }
+
+        private static String stripTrailingPromptLines(String s) {
+            StringBuilder sb = new StringBuilder();
+            for (String ln : s.split("\n")) {
+                String t = ln.trim();
+                if (t.equals("$") || t.equals("#") || t.equals(">")) continue;
+                sb.append(ln).append('\n');
+            }
+            return sb.toString().trim();
         }
 
         public String readTail(int maxChars) {
