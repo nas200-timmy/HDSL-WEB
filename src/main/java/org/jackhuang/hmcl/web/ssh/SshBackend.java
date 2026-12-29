@@ -48,6 +48,7 @@ public interface SshBackend {
         private volatile String runningCommand;
         private volatile String lastToken;
         private volatile String cwd = "~";
+        private volatile boolean windowsMode;
         private volatile boolean eof;
         private final Thread readerThread;
 
@@ -75,29 +76,76 @@ public interface SshBackend {
         }
 
         public String cwd() { return cwd; }
+        public boolean isWindows() { return windowsMode; }
         public boolean isRunning() { return running; }
         public @Nullable String runningCommand() { return runningCommand; }
         public boolean isAlive() { return !closed && !eof && conn.isAlive(); }
 
-        /// Disables terminal echo so the model never sees its own commands echoed back.
+        /// Event-driven init: probes the remote default shell instead of assuming Unix bash.
+        /// Supports Windows OpenSSH cmd.exe (and PowerShell which we switch to cmd.exe),
+        /// as well as Unix bash / POSIX shells. Never blindly sleeps and clears the buffer.
         public void init() throws Exception {
-            // Ensure an interactive bash is running: non-interactive shells neither print a
-            // prompt nor invoke PROMPT_COMMAND. `exec` replaces the login shell so we stay
-            // on the same channel and inherit the remote cwd and environment.
+            // First read whatever banner/prompt arrived on login (up to 2.5s).
+            StringBuilder probeOut = new StringBuilder();
+            synchronized (pending) { probeOut.append(pending); pending.setLength(0); }
+            write("echo __HDSL_PROBE_START__\n");
+            long probeDeadline = System.currentTimeMillis() + 2500;
+            while (System.currentTimeMillis() < probeDeadline) {
+                synchronized (pending) { probeOut.append(pending); pending.setLength(0); }
+                String clean = stripAnsi(probeOut.toString());
+                if (clean.contains("__HDSL_PROBE_START__") && countOccurrences(clean, "__HDSL_PROBE_START__") >= 2) break;
+                if (!conn.isAlive()) throw new java.io.IOException("SSH 会话在初始化前已断开");
+                Thread.sleep(60);
+            }
+            String cleanProbe = stripAnsi(probeOut.toString()).replace("\r", "");
+            boolean looksWindows = cleanProbe.contains("Microsoft Windows")
+                    || cleanProbe.matches("(?s).*\\b[A-Za-z]:\\\\[^\\r\\n>]*>.*")
+                    || cleanProbe.matches("(?s).*PS\\s+[A-Za-z]:\\\\[^>]*>.*");
+            if (looksWindows) {
+                windowsMode = true;
+                boolean isPowerShell = cleanProbe.matches("(?s).*PS\\s+[A-Za-z]:\\\\[^>]*>.*");
+                if (isPowerShell) {
+                    write("cmd.exe\r\n");
+                    Thread.sleep(800);
+                    synchronized (pending) { pending.setLength(0); }
+                }
+                // Switch cmd into UTF-8 & minimal prompt.
+                write("@echo off & chcp 65001>nul & set prompt=$ \r\n");
+                // Wait until ConPTY settles after prompt change (look for bare prompt `$ ` line or short silence)
+                long deadline = System.currentTimeMillis() + 5000;
+                while (System.currentTimeMillis() < deadline) {
+                    Thread.sleep(120);
+                    synchronized (pending) {
+                        String tail = stripAnsi(pending.toString()).replace("\r", "");
+                        if (tail.contains("$ ") || tail.endsWith("$")) { pending.setLength(0); break; }
+                        if (pending.length() > 0) { pending.setLength(0); }
+                    }
+                }
+                // Verify command round-trip works now (event-driven via first exec).
+                ExecResult check = exec("ver", 8000, null);
+                if (!check.finished || !isAlive()) throw new java.io.IOException("Windows SSH shell 初始化无响应");
+                return;
+            }
+
+            // Unix path: ensure interactive bash for PROMPT_COMMAND-based framing.
             write("exec bash -i 2>/dev/null || exec /bin/bash -i\n");
-            Thread.sleep(600);
-            // Emit the end token, real exit code and pwd from PROMPT_COMMAND after the shell
-            // finishes a command, instead of appending trailer lines to stdin. Appending
-            // trailer lines caused interactive `read` (and any stdin-reading program) to
-            // consume the trailer `__rc=$?; printf ...` line as its own input!
             String initLine = "stty -echo -onlcr 2>/dev/null; export PS1='' PS2=''; "
                     + "bind 'set enable-bracketed-paste off' 2>/dev/null || true; "
                     + "PROMPT_COMMAND='__hrc=$?; printf \"\\n%s:%s\\n\" \"$__HDSL_TOK\" \"$__hrc\"; pwd'\n";
             write(initLine);
-            Thread.sleep(600);
             write("__HDSL_TOK=''\n");
-            Thread.sleep(300);
             synchronized (pending) { pending.setLength(0); }
+            // Event-driven probe: run `cd .` and wait for the framed result instead of fixed sleeps.
+            ExecResult probe = exec("cd .", 8000, null);
+            if (!probe.finished || probe.disconnected || !isAlive()) {
+                throw new java.io.IOException("远端 shell 初始化超时或无响应");
+            }
+        }
+
+        private static int countOccurrences(String s, String sub) {
+            int c = 0, idx = 0;
+            while ((idx = s.indexOf(sub, idx)) >= 0) { c++; idx += sub.length(); }
+            return c;
         }
 
         public static final class ExecResult {
@@ -137,12 +185,22 @@ public interface SshBackend {
                 runningCommand = command;
                 String token = "__HDSL_END_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16) + "__";
                 lastToken = token;
-                // Execute directly in the top-level persistent shell so `cd`/`export` persist,
-                // and send NOTHING after the command line: PROMPT_COMMAND emits the end token
-                // and exit code once bash returns to the prompt, leaving stdin untouched for
-                // interactive programs (`read`, password prompts, etc.).
-                String cleanCmd = command.endsWith("\n") ? command : command + "\n";
-                String script = "printf '\\n" + token + "_B\\n'; __HDSL_TOK='" + token + "'; " + cleanCmd;
+                String script;
+                if (windowsMode) {
+                    // Wrap in (...) so multi-command & and redirections stay grouped, and use
+                    // call echo <token> %^errorlevel% for double-expansion exit code + cd for cwd.
+                    // IMPORTANT: for `cd`/`cd /d`, avoid wrapping cd inside ()? In cmd, (cd /d X) updates
+                    // the current directory persistently (no setlocal). Verified on real Win OpenSSH.
+                    String winCmd = command.replace("\r", "").replace("\n", " & ");
+                    script = "(" + winCmd + ") & call echo " + token + " %^errorlevel% & cd\r\n";
+                } else {
+                    // Execute directly in the top-level persistent shell so `cd`/`export` persist,
+                    // and send NOTHING after the command line: PROMPT_COMMAND emits the end token
+                    // and exit code once bash returns to the prompt, leaving stdin untouched for
+                    // interactive programs (`read`, password prompts, etc.).
+                    String cleanCmd = command.endsWith("\n") ? command : command + "\n";
+                    script = "printf '\\n" + token + "_B\\n'; __HDSL_TOK='" + token + "'; " + cleanCmd;
+                }
                 try {
                     synchronized (pending) { pending.setLength(0); }
                     write(script);
@@ -210,7 +268,8 @@ public interface SshBackend {
         }
 
         public void send(String text) throws Exception {
-            write(text.endsWith("\n") ? text : text + "\n");
+            String ending = windowsMode ? "\r\n" : "\n";
+            write(text.endsWith("\n") ? text : text + ending);
         }
 
         private @Nullable ExecResult pollTokenInternal() {
@@ -218,6 +277,7 @@ public interface SshBackend {
             synchronized (pending) { content = pending.toString(); }
             String token = lastToken;
             if (token == null || content.isEmpty()) return null;
+            if (windowsMode) return pollWindowsToken(content, token);
             java.util.regex.Matcher m = java.util.regex.Pattern.compile(
                     java.util.regex.Pattern.quote(token) + ":(-?\\d+)\\r?\\n").matcher(content);
             int end = -1, start = -1, code = -1;
@@ -245,6 +305,46 @@ public interface SshBackend {
             return new ExecResult(true, code, body.trim(), cwd, false);
         }
 
+        private @Nullable ExecResult pollWindowsToken(String content, String token) {
+            // ConPTY output: first line(s) echo the command (may wrap), then real command output,
+            // then a line `<token> <exitcode>`, then `cd` output (path line). Match `<token> <digits>`
+            // strictly as a standalone line so echoed command text never matches.
+            String clean = stripAnsi(content).replace("\r", "");
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile(
+                    "(?m)^" + java.util.regex.Pattern.quote(token) + " (-?\\d+)[ \\t]*$").matcher(clean);
+            if (!m.find()) return null;
+            int start = m.start();
+            int code = Integer.parseInt(m.group(1));
+            int endMeta = m.end();
+            int nlAfter = clean.indexOf('\n', endMeta);
+            if (nlAfter < 0) return null;
+            int nextNl = clean.indexOf('\n', nlAfter + 1);
+            String pwd = clean.substring(nlAfter + 1, nextNl >= 0 ? nextNl : clean.length()).trim();
+            if (pwd.isEmpty()) pwd = cwd;
+
+            int firstNl = clean.indexOf('\n');
+            String body = firstNl >= 0 ? clean.substring(firstNl + 1, start).trim() : "";
+            int rawNlCount = clean.substring(0, nlAfter).split("\n", -1).length - 1;
+            int rawConsumed = 0, seen = 0;
+            while (rawConsumed < content.length() && seen < rawNlCount) {
+                if (content.charAt(rawConsumed) == '\n') seen++;
+                rawConsumed++;
+            }
+            synchronized (pending) {
+                int next = rawConsumed < content.length() ? content.indexOf('\n', rawConsumed) : -1;
+                int del = next >= 0 ? next + 1 : rawConsumed;
+                pending.delete(0, Math.min(del, pending.length()));
+            }
+            if (!pwd.isEmpty()) cwd = pwd;
+            StringBuilder cleaned = new StringBuilder();
+            for (String ln : body.split("\n", -1)) {
+                String t = ln.replaceAll("\\s+$", "");
+                if (t.trim().equals("$") || t.trim().equals(">")) continue;
+                cleaned.append(t).append('\n');
+            }
+            return new ExecResult(true, code, cleaned.toString().trim(), cwd, false);
+        }
+
         private static String stripAnsi(String s) {
             String esc = String.valueOf((char) 27);
             return s.replace(esc + "[?2004h", "").replace(esc + "[?2004l", "")
@@ -266,7 +366,7 @@ public interface SshBackend {
         public String readTail(int maxChars) {
             synchronized (pending) {
                 String s = pending.length() <= maxChars ? pending.toString() : pending.substring(pending.length() - maxChars);
-                return s.trim();
+                return stripAnsi(s).replace("\r", "").replaceAll("[ \\t]+(?=\\n|$)", "").trim();
             }
         }
 

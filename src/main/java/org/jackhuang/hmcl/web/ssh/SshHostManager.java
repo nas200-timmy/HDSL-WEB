@@ -398,9 +398,9 @@ public final class SshHostManager implements SshSessionBridge {
             shell.init();
             // Prime cwd to an absolute path via a no-op marker command and verify the
             // shell is genuinely alive (catches system-ssh exiting immediately on auth failure).
-            SshBackend.PersistentShell.ExecResult r = shell.exec("cd .", 5000, null);
+            SshBackend.PersistentShell.ExecResult r = shell.exec("cd .", 8000, null);
             if (!r.finished || r.disconnected || r.exitCode != 0 || !shell.isAlive()) {
-                throw new IOException("SSH 登录或远端 shell 初始化失败（请检查口令/私钥口令是否正确）");
+                throw new IOException("SSH 远端 shell 初始化探测失败（远端可能无响应、非交互受限或会话已中断）");
             }
         } catch (Exception e) {
             conn.close();

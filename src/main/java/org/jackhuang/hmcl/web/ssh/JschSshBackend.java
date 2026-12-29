@@ -68,6 +68,8 @@ public final class JschSshBackend implements SshBackend {
         });
         try {
             session.connect(timeoutMillis);
+            session.setServerAliveInterval(15000);
+            session.setServerAliveCountMax(3);
             ChannelShell shell = (ChannelShell) session.openChannel("shell");
             shell.setPtyType("xterm");
             shell.setPtySize(200, 50, 0, 0);
