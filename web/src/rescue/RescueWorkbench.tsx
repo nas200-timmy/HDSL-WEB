@@ -467,7 +467,7 @@ export function RescueWorkbench() {
   const [agentResumeDrafts, setAgentResumeDrafts] = useState<Record<string, string>>({});
   const [agentActionBusy, setAgentActionBusy] = useState<string | null>(null);
   const [rightOpen, setRightOpen] = useState(false);
-  const [rightTab, setRightTab] = useState<"files" | "changes" | "deliverables" | "tasks" | "agents" | "preview" | "transcode" | "ssh">("files");
+  const [rightTab, setRightTab] = useState<"files" | "changes" | "deliverables" | "tasks" | "agents" | "preview" | "transcode">("files");
   const [sshCards, setSshCards] = useState<SshCardInfo[]>([]);
   const [sshHistory, setSshHistory] = useState<import("./SshHostCards").SshHistoryItem[]>([]);
   const [deliverables, setDeliverables] = useState<PresentedArtifact[]>([]);
@@ -521,7 +521,7 @@ export function RescueWorkbench() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [archiveCount, setArchiveCount] = useState(0);
   const [archiveOpen, setArchiveOpen] = useState(false);
-  const [settingsTab, setSettingsTab] = useState<"models" | "settings" | "appearance">("models");
+  const [settingsTab, setSettingsTab] = useState<"models" | "settings" | "appearance" | "ssh">("models");
   const [overview, setOverview] = useState<RescueOverview | null>(null);
   const [checkpoints, setCheckpoints] = useState<RescueCheckpoint[]>([]);
   const [terminalTarget, setTerminalTarget] = useState<TerminalTargetInfo | null>(null);
@@ -1172,7 +1172,7 @@ export function RescueWorkbench() {
     [applySession, createNewSession, ensureStream, planMode, status?.workspace],
   );
 
-  const openSettings = useCallback((tab: "models" | "settings" | "appearance") => {
+  const openSettings = useCallback((tab: "models" | "settings" | "appearance" | "ssh") => {
     setSettingsTab(tab);
     setSettingsOpen(true);
     if (tab === "settings") {
@@ -2385,6 +2385,9 @@ export function RescueWorkbench() {
                     </span>
                     <span className="rw-auth-card-arrow">›</span>
                   </button>
+                  <button className="chat-foot-btn ripple-host" onClick={() => openSettings("ssh")} title="管理 SSH 连接、私钥与主机卡片">
+                    SSH{sshCards.some((c) => c.connected) ? ` · ${sshCards.filter((c) => c.connected).length}` : ""}
+                  </button>
                   <button className="chat-foot-btn ripple-host" onClick={() => openSettings("appearance")}>
                     外观
                   </button>
@@ -2788,7 +2791,7 @@ export function RescueWorkbench() {
                 }
               />
               {sshCards.length > 0 && (
-                <div className="ssh-live-strip" onClick={() => { setRightOpen(true); setRightTab("ssh"); }} title="查看 SSH 主机卡片详情">
+                <div className="ssh-live-strip" onClick={() => { openSettings("ssh"); }} title="打开 设置 → SSH 连接 管理主机卡片">
                   {sshCards.map((c) => (
                     <span key={c.id} className={`ssh-strip-pill ${c.connected ? "online" : "offline"}`}>
                       <span className={`ssh-status-dot ${c.connected ? "dot-green" : "dot-gray"}`} />
@@ -2835,9 +2838,6 @@ export function RescueWorkbench() {
               </button>
               <button className={rightTab === "agents" && !agentView ? "active" : ""} onClick={() => { setAgentViewId(null); setRightTab("agents"); }}>
                 子 Agent {Object.keys(agents).length > 0 && <span className="rw-badge">{Object.keys(agents).length}</span>}
-              </button>
-              <button className={rightTab === "ssh" ? "active" : ""} onClick={() => setRightTab("ssh")} title="SSH 主机连接卡片">
-                SSH{sshCards.some((c) => c.connected) ? ` (${sshCards.filter((c) => c.connected).length})` : ""}
               </button>
               <button className={rightTab === "transcode" ? "active" : ""} onClick={() => setRightTab("transcode")} title="转码队列">
                 转码 {runningTranscodeCount(transcodeQueueController.queue) > 0 && (
@@ -3128,18 +3128,6 @@ export function RescueWorkbench() {
                   </div>
                 ))
               )}
-              {rightTab === "ssh" && (
-                <div className="rw-agent-pane-body">
-                  <Suspense fallback={<div className="rw-loading">加载中…</div>}>
-                    <SshHostCards
-                      cards={sshCards}
-                      history={sshHistory}
-                      onChanged={refreshSshCards}
-                      showFormInitially={false}
-                    />
-                  </Suspense>
-                </div>
-              )}
               {rightTab === "transcode" && <TranscodeQueuePanel controller={transcodeQueueController} />}
               {rightTab === "tasks" && (
                 tasks.length === 0 ? <div className="rw-empty-small">暂无任务</div> :
@@ -3263,7 +3251,7 @@ export function RescueWorkbench() {
 
       <RwModal
         open={settingsOpen}
-        title={settingsTab === "models" ? "设置 · 模型管理" : settingsTab === "appearance" ? "设置 · 外观" : "设置 · 授权与权限"}
+        title={settingsTab === "models" ? "设置 · 模型管理" : settingsTab === "appearance" ? "设置 · 外观" : settingsTab === "ssh" ? "设置 · SSH 连接" : "设置 · 授权与权限"}
         onClose={closeSettings}
         wide
         className={settingsTab === "settings" ? "rw-modal-auth" : undefined}
@@ -3274,6 +3262,10 @@ export function RescueWorkbench() {
               className={`btn ${settingsTab === "models" ? "btn-raised" : "btn-text"}`}
               onClick={() => setSettingsTab("models")}
             >模型管理</button>
+            <button
+              className={`btn ${settingsTab === "ssh" ? "btn-raised" : "btn-text"}`}
+              onClick={() => { setSettingsTab("ssh"); void refreshSshCards(); }}
+            >SSH 连接{sshCards.some((c) => c.connected) ? ` (${sshCards.filter((c) => c.connected).length})` : ""}</button>
             <button
               className={`btn ${settingsTab === "appearance" ? "btn-raised" : "btn-text"}`}
               onClick={() => setSettingsTab("appearance")}
@@ -3297,6 +3289,15 @@ export function RescueWorkbench() {
               </p>
               <AccountsManager onClose={closeSettings} />
             </div>
+          ) : settingsTab === "ssh" ? (
+            <Suspense fallback={<div className="rw-loading">加载中…</div>}>
+              <SshHostCards
+                cards={sshCards}
+                history={sshHistory}
+                onChanged={refreshSshCards}
+                showFormInitially={false}
+              />
+            </Suspense>
           ) : settingsTab === "appearance" ? (
             <RescueAppearancePanel panelModeLabel={rwResolved.isDark ? "深色" : "浅色"} />
           ) : (
