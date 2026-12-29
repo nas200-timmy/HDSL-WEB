@@ -99,6 +99,22 @@ class SshHostManagerTest {
         }
         assertTrue(readRes.get("finished").getAsBoolean() && readRes.get("output").getAsString().contains("GOT=InteractiveOk"), readRes::toString);
 
+        // Timeout followed by next exec when previous just finished: must NOT drop the new command.
+        mgr.exec(sessionId, "sleep 1.2 && echo PREV_OK", 250);
+        Thread.sleep(1400);
+        JsonObject nextRun = new com.google.gson.JsonParser().parseString(mgr.exec(sessionId, "echo NEXT_COMMAND_EXECUTED", 5000)).getAsJsonObject();
+        assertTrue(nextRun.get("output").getAsString().contains("NEXT_COMMAND_EXECUTED"), nextRun::toString);
+
+        // Frequent read() while command runs must not swallow partial END token chunks.
+        mgr.exec(sessionId, "echo PART_A; sleep 0.4; echo PART_B_DONE", 250);
+        boolean finishedOk = false;
+        for (int i = 0; i < 40; i++) {
+            Thread.sleep(80);
+            JsonObject rd = new com.google.gson.JsonParser().parseString(mgr.read(sessionId, 12000)).getAsJsonObject();
+            if (rd.get("finished").getAsBoolean()) { finishedOk = true; assertFalse(rd.get("output").getAsString().contains("__HDSL_END_"), rd::toString); break; }
+        }
+        assertTrue(finishedOk, "read polling must observe completion token");
+
         mgr.closeAll();
     }
 

@@ -140,7 +140,7 @@ public interface SshBackend {
             // Check if bash is available; only exec into bash when it really exists.
             if (commandExistsBash()) {
                 write("exec bash -i\n");
-                String initLine = "stty -echo -onlcr 2>/dev/null; PS2=''; bind 'set enable-bracketed-paste off' 2>/dev/null || true; "
+                String initLine = "stty -echo -onlcr 2>/dev/null; export PS1='' PS2=''; bind 'set enable-bracketed-paste off' 2>/dev/null || true; "
                         + "PROMPT_COMMAND='__hrc=$?; printf \"\\n%s:%s\\n\" \"$__HDSL_TOK\" \"$__hrc\"; pwd'\n";
                 write(initLine);
                 write("__HDSL_TOK=''\n");
@@ -249,15 +249,18 @@ public interface SshBackend {
                 if (!isAlive()) {
                     return new ExecResult(true, -1, "session_lost: SSH 连接已断开", cwd, false);
                 }
+                String prevSummary = null;
                 if (running) {
-                    // First check if the previous timed-out command actually just finished.
+                    // If the previous timed-out command just finished, release the slot AND
+                    // continue executing THIS command (never silently drop the caller's command).
                     ExecResult poll = pollTokenInternal();
                     if (poll != null) {
                         running = false;
                         runningCommand = null;
-                        return new ExecResult(false, -1, "previous_running_finished: " + poll.output, cwd, false);
+                        prevSummary = "previous_running_finished: " + poll.output;
+                    } else {
+                        return new ExecResult(false, -1, "error: 当前会话仍有一条命令在运行：" + runningCommand + "（可用 read 查看、interrupt 中断或等其结束）", cwd, false);
                     }
-                    return new ExecResult(false, -1, "error: 当前会话仍有一条命令在运行：" + runningCommand + "（可用 read 查看、interrupt 中断或等其结束）", cwd, false);
                 }
                 running = true;
                 runningCommand = command;
@@ -286,7 +289,11 @@ public interface SshBackend {
                     running = false; runningCommand = null;
                     return new ExecResult(true, -1, "error: 发送命令失败（连接已断开）", cwd, true);
                 }
-                return awaitCompletion(timeoutMs, userStopRequested);
+                ExecResult res = awaitCompletion(timeoutMs, userStopRequested);
+                if (prevSummary != null) {
+                    return new ExecResult(res.finished, res.exitCode, (prevSummary + "\n" + res.output).trim(), res.cwd, res.disconnected);
+                }
+                return res;
             }
         }
 
@@ -319,20 +326,51 @@ public interface SshBackend {
 
         /// Reads new incremental output (plus checks completion of any timed-out command).
         public ExecResult readDelta(int maxChars) {
-            
-            synchronized (pending) {
+            synchronized (lock) {
                 ExecResult done = pollTokenInternal();
                 if (done != null) {
                     running = false;
                     runningCommand = null;
                     return done;
                 }
-                String text = pending.toString();
-                String out = text.length() <= maxChars ? text : text.substring(text.length() - maxChars);
-                pending.setLength(0);
-                if (!running) return new ExecResult(true, 0, out.trim(), cwd, false);
-                return new ExecResult(false, -1, out.trim(), cwd, false);
+                String text;
+                String remaining = "";
+                synchronized (pending) {
+                    if (!running) {
+                        // Idle: only return genuinely new text, strip leftover prompts/markers
+                        text = pending.toString();
+                        pending.setLength(0);
+                    } else {
+                        // Running: NEVER discard a trailing partial line — an end-token marker may
+                        // arrive split across two TCP chunks; dropping half of it loses completion forever.
+                        int lastNl = pending.lastIndexOf("\n");
+                        if (lastNl < 0) {
+                            return new ExecResult(false, -1, "", cwd, false);
+                        }
+                        text = pending.substring(0, lastNl + 1);
+                        remaining = pending.substring(lastNl + 1);
+                        pending.setLength(0);
+                        pending.append(remaining);
+                    }
+                }
+                String cleaned = cleanIncrementalFragment(text).trim();
+                String out = cleaned.length() <= maxChars ? cleaned : cleaned.substring(cleaned.length() - maxChars);
+                if (!running) return new ExecResult(true, 0, out, cwd, false);
+                return new ExecResult(false, -1, out, cwd, false);
             }
+        }
+
+        private static String cleanIncrementalFragment(String s) {
+            String cleaned = stripAnsi(s).replace("\r", "");
+            StringBuilder sb = new StringBuilder();
+            for (String ln : cleaned.split("\n", -1)) {
+                String t = ln.trim();
+                if (t.contains("__HDSL_END_") && (t.endsWith("_B") || t.matches(".*__HDSL_END_[0-9a-f]+__:-?\\d*:*$") || t.equals("__HDSL_END_"))) continue;
+                // Filter bash default prompts like `user@host:/path$ ` with nothing after them
+                if (t.matches("^[\\w.-]+@[\\w.-]+:[^\\n]*[#$]\\s*$")) continue;
+                sb.append(ln).append('\n');
+            }
+            return sb.toString().trim();
         }
 
         public void interrupt() {
@@ -465,6 +503,7 @@ public interface SshBackend {
             for (String ln : s.split("\n")) {
                 String t = ln.trim();
                 if (t.equals("$") || t.equals("#") || t.equals(">")) continue;
+                if (t.matches("^[\\w.-]+@[\\w.-]+:[^\\n]*[#$]\\s*$")) continue;
                 sb.append(ln).append('\n');
             }
             return sb.toString().trim();
