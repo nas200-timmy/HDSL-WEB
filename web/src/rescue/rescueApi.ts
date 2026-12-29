@@ -398,11 +398,19 @@ export const rescueApi = {
   bootstrap: () => request<RescueBootstrap>("/api/rescue/bootstrap"),
   sshCards: () =>
     request<{ cards: import("./SshHostCards").SshCardInfo[]; history: import("./SshHostCards").SshHistoryItem[] }>("/api/rescue/ssh/cards"),
-  sshConnect: (body: {
+  sshConnect: async (body: {
     host: string; port: number; username: string; authType: "password" | "publickey";
     password?: string; keyPath?: string; passphrase?: string; keyManaged?: boolean; label?: string; backend?: string;
-  }) => request<import("./SshHostCards").SshCardInfo & { error?: string; message?: string }>(
-    "/api/rescue/ssh/connect", jsonInit("POST", body)),
+  }) => {
+    const card = await request<import("./SshHostCards").SshCardInfo & { error?: string; message?: string }>(
+      "/api/rescue/ssh/connect", jsonInit("POST", body));
+    // Defense in depth: never treat an error payload or non-card object as a successful connect,
+    // even if an upstream handler returned HTTP 200 by mistake.
+    if (!card || card.error || typeof card.id !== "string" || !card.id.startsWith("sshs-")) {
+      throw new Error(card?.message || card?.error || "连接未成功建立（未返回有效会话卡片）");
+    }
+    return card;
+  },
   cancelStaged: (sessionId: string, itemId: string) =>
     request<{ removed: boolean; stagedQueue: import("./rescueApi").StagedQueueItem[] }>(
       `/api/rescue/sessions/${encodeURIComponent(sessionId)}/staged/${encodeURIComponent(itemId)}`,

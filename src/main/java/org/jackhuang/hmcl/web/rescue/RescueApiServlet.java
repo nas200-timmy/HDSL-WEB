@@ -1108,7 +1108,11 @@ public final class RescueApiServlet extends HttpServlet {
     }
 
     private static void send(HttpServletResponse resp, JsonObject body) throws IOException {
-        resp.setStatus(HttpServletResponse.SC_OK);
+        // Preserve status codes explicitly set by routes (e.g. SC_BAD_REQUEST on /ssh/connect).
+        // Previously this method unconditionally set SC_OK, turning failed SSH connects into HTTP 200
+        // with an {error,message} body, which the frontend rendered as a green "connected" card.
+        int current = resp.getStatus();
+        if (current < 400) resp.setStatus(HttpServletResponse.SC_OK);
         resp.setContentType("application/json;charset=utf-8");
         resp.getWriter().write(GSON.toJson(body));
     }
