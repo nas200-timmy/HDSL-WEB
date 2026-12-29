@@ -217,6 +217,7 @@ public final class SshHostManager implements SshSessionBridge {
                 str(body, "password"), effectiveKeyPath, str(body, "passphrase"));
         String backendPref = str(body, "backend");
         String label = str(body, "label");
+        emitConnectStatus("connecting", null, username + "@" + host + ":" + port, null, "manual");
         Card card;
         try {
             card = openCard(backend(backendPref), creds, backendPref, label, null);
@@ -224,8 +225,11 @@ public final class SshHostManager implements SshSessionBridge {
             if (keyManaged && effectiveKeyPath != null) {
                 try { Files.deleteIfExists(Path.of(effectiveKeyPath)); } catch (Exception ignored) {}
             }
-            return errJson("connect_failed", safeError(e));
+            String reason = safeError(e);
+            emitConnectStatus("failed", null, username + "@" + host + ":" + port, reason, "manual");
+            return errJson("connect_failed", reason);
         }
+        emitConnectStatus("connected", card.id, card.username + "@" + card.host + ":" + card.port, null, "manual");
         // Save non-secret history entry (NEVER password/passphrase).
         String historyKeyPath = "publickey".equals(authType) ? (keyManaged ? effectiveKeyPath : keyPath) : null;
         saveHistoryEntry(host, port, username, authType, historyKeyPath, keyManaged);
@@ -405,8 +409,10 @@ public final class SshHostManager implements SshSessionBridge {
         }
 
         SshBackend.Credentials creds = new SshBackend.Credentials(host, port, username, authType, password, keyPath, passphrase);
+        emitConnectStatus("connecting", null, username + "@" + host + ":" + (port > 0 ? port : 22), null, "agent");
         try {
             Card card = openCard(backend(str(args, "backend")), creds, str(args, "backend"), "由 Agent 接入", callerSessionId);
+            emitConnectStatus("connected", card.id, card.username + "@" + card.host + ":" + card.port, null, "agent");
             // Write ONLY non-secret host metadata to history (no password/passphrase, keyManaged=false).
             saveHistoryEntry(host, port, username, authType, "publickey".equals(authType) ? keyPath : null, false);
             JsonObject out = new JsonObject();
@@ -421,7 +427,9 @@ public final class SshHostManager implements SshSessionBridge {
             out.addProperty("reportToUser", "已在面板页面添加常驻 SSH 主机卡片（" + username + "@" + host + ":" + port + "），卡片显示连接成功并带有随时断开连接的停止按钮。你可以立即使用 exec 下发命令。密码与口令未写入历史记录。");
             return GSON.toJson(out);
         } catch (Exception e) {
-            JsonObject out = errJson("connect_failed", safeError(e));
+            String reason = safeError(e);
+            emitConnectStatus("failed", null, username + "@" + host + ":" + (port > 0 ? port : 22), reason, "agent");
+            JsonObject out = errJson("connect_failed", reason);
             out.addProperty("connected", false);
             out.addProperty("guidance", "连接失败。不要连续猜测或重试密码；请提示用户核对口令/私钥口令，或在页面卡片上手动填写连接。");
             return GSON.toJson(out);
@@ -754,6 +762,20 @@ public final class SshHostManager implements SshSessionBridge {
         } finally {
             if (sftp != null) try { sftp.disconnect(); } catch (Exception ignored) {}
         }
+    }
+
+    private void emitConnectStatus(String state, @Nullable String cardId, String target, @Nullable String message, String source) {
+        if (broadcast == null) return;
+        try {
+            JsonObject ev = new JsonObject();
+            ev.addProperty("type", "ssh_connect_status");
+            ev.addProperty("state", state);
+            if (cardId != null) ev.addProperty("cardId", cardId);
+            ev.addProperty("target", target);
+            if (message != null) ev.addProperty("message", message);
+            ev.addProperty("source", source);
+            broadcast.accept(ev);
+        } catch (Exception ignored) {}
     }
 
     // -------------------------------------------------- 会话归属与跨会话联锁防护

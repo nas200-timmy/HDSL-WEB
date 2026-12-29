@@ -327,6 +327,7 @@ export interface RescueEvent {
   images?: string[];
   /** user / user_injected 事件携带的附件（与历史消息同形的 ChatAttachment） */
   attachments?: import("../types").ChatAttachment[];
+  state?: string; // ssh_connect_status: connecting/connected/failed
 }
 
 class RescueApiError extends Error {

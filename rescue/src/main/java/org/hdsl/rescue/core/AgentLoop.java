@@ -124,6 +124,10 @@ public final class AgentLoop {
     }
 
     static int duplicateBudget(String toolName) {
+        // SshSession talks to live remote machines: identical commands on a remote host can
+        // legitimately run many times (checking status, polling build progress, reading logs),
+        // and remote state changes between calls. Exempt it from the duplicate budget.
+        if ("SshSession".equals(toolName)) return 1_000_000;
         return POLLING_TOOLS.contains(toolName) ? MAX_POLL_CALLS : MAX_DUPLICATE_CALLS;
     }
 
@@ -694,6 +698,13 @@ public final class AgentLoop {
                     : JsonParser.parseString(raw).getAsJsonObject();
         } catch (RuntimeException e) {
             return false;
+        }
+        if ("SshSession".equals(call.name())) {
+            // SSH operations on DIFFERENT cards/servers are independent and run concurrently;
+            // same-card serialization is enforced in the batch scheduler and per-card locks.
+            String act = args.has("action") && args.get("action").isJsonPrimitive() ? args.get("action").getAsString() : "";
+            if (act != null && act.equals("disconnect")) return false; // keep destructive disconnect serial & gated
+            return gate.decide(tool, args) == Decision.ALLOW;
         }
         if (PermissionGate.isMutatingCall(tool, args)) {
             return false;

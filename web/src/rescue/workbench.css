@@ -3301,3 +3301,26 @@ button.rw-tag:disabled { opacity: 0.4; cursor: default; }
 @media (max-width: 768px) {
   .rw-root .rw-staged-box { width: calc(100% - 20px); margin: 4px 10px 0; }
 }
+
+/* SSH 连接状态提示条与左下角状态灯 */
+.rw-root .ssh-notice-banner-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 14px;
+  font-size: 12.5px;
+  border-bottom: 1px solid var(--monet-outline-variant);
+  flex: none;
+}
+.rw-root .ssh-notice-banner-row.connecting { background: var(--monet-surface-container); color: var(--monet-on-surface); }
+.rw-root .ssh-notice-banner-row.connected { background: rgba(22, 163, 74, 0.12); color: #15803d; }
+.rw-root .ssh-notice-banner-row.failed { background: var(--monet-error-container); color: var(--monet-on-error-container); }
+.rw-root .ssh-notice-banner-row .ssh-notice-text { flex: 1; min-width: 0; word-break: break-word; }
+.rw-root .ssh-notice-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: #16a34a; }
+.rw-root .ssh-notice-banner-row.connecting .ssh-notice-dot { background: #d97706; }
+.rw-root .ssh-notice-banner-row.failed .ssh-notice-dot { background: #dc2626; }
+.rw-root .ssh-foot-btn { display: flex; align-items: center; gap: 6px; width: 100%; text-align: left; }
+.rw-root .ssh-foot-btn.has-error { color: var(--monet-error); font-weight: 500; }
+.rw-root .ssh-foot-dot { width: 7px; height: 7px; border-radius: 50%; background: #9ca3af; flex: none; }
+.rw-root .ssh-foot-dot.on { background: #16a34a; }
+.rw-root .ssh-foot-dot.err { background: #dc2626; }

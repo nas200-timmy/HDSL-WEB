@@ -471,6 +471,16 @@ export function RescueWorkbench() {
   const [sshCards, setSshCards] = useState<SshCardInfo[]>([]);
   const [sshHistory, setSshHistory] = useState<import("./SshHostCards").SshHistoryItem[]>([]);
   const [stagedQueue, setStagedQueue] = useState<import("./rescueApi").StagedQueueItem[]>([]);
+  const [sshNotice, setSshNotice] = useState<{ kind: "connecting" | "connected" | "failed"; text: string; at: number } | null>(null);
+  const sshNoticeTimerRef = useRef<number | null>(null);
+  const pushSshNotice = useCallback((kind: "connecting" | "connected" | "failed", text: string) => {
+    setSshNotice({ kind, text, at: Date.now() });
+    if (sshNoticeTimerRef.current !== null) window.clearTimeout(sshNoticeTimerRef.current);
+    const duration = kind === "failed" ? 12000 : kind === "connected" ? 4000 : 60000;
+    sshNoticeTimerRef.current = window.setTimeout(() => {
+      setSshNotice((cur) => (cur && cur.text === text ? null : cur));
+    }, duration);
+  }, []);
   const [deliverables, setDeliverables] = useState<PresentedArtifact[]>([]);
   const [artifactPreviewFile, setArtifactPreviewFile] = useState<PresentedArtifact | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -685,6 +695,23 @@ export function RescueWorkbench() {
     (event: RescueEvent) => {
       if (event.type === "ssh_card_changed") {
         void refreshSshCards();
+        return;
+      }
+      if (event.type === "ssh_connect_status") {
+        const ev = event as unknown as { state?: string; target?: string; message?: string; source?: string };
+        const target = ev.target || "未知主机";
+        if (ev.state === "connecting") {
+          pushSshNotice("connecting", `正在连接 SSH：${target} …`);
+        } else if (ev.state === "connected") {
+          pushSshNotice("connected", `SSH 连接成功：${target}`);
+          void refreshSshCards();
+          if (ev.source === "manual") toast("success", `SSH 连接成功：${target}`);
+        } else if (ev.state === "failed") {
+          const msg = ev.message || "未知原因";
+          pushSshNotice("failed", `SSH 连接失败：${target} — ${msg}`);
+          toast("error", `SSH 连接失败（${target}）：${msg}`);
+          void refreshSshCards();
+        }
         return;
       }
       if (event.type === "thinking_delta" || event.type === "assistant_delta") {
@@ -927,7 +954,7 @@ export function RescueWorkbench() {
       window.clearTimeout(reconnectTimerRef.current);
       reconnectTimerRef.current = null;
     }
-  }, [, refreshSshCards]);
+  }, [refreshSshCards, pushSshNotice]);
 
   const stopStream = useCallback(() => {
     clearReconnectTimer();
@@ -2408,8 +2435,10 @@ export function RescueWorkbench() {
                     </span>
                     <span className="rw-auth-card-arrow">›</span>
                   </button>
-                  <button className="chat-foot-btn ripple-host" onClick={() => openSettings("ssh")} title="管理 SSH 连接、私钥与主机卡片">
-                    SSH{sshCards.some((c) => c.connected) ? ` · ${sshCards.filter((c) => c.connected).length}` : ""}
+                  <button className={`chat-foot-btn ripple-host ssh-foot-btn${sshNotice?.kind === "failed" ? " has-error" : sshCards.some((c) => c.connected) ? " has-online" : ""}`} onClick={() => openSettings("ssh")} title={sshNotice ? sshNotice.text : "管理 SSH 连接、私钥与主机卡片"}>
+                    <span className={`ssh-foot-dot ${sshNotice?.kind === "failed" ? "err" : sshCards.some((c) => c.connected && c.state === "ready") ? "on" : ""}`} />
+                    SSH{sshCards.some((c) => c.connected && c.state === "ready") ? ` · ${sshCards.filter((c) => c.connected && c.state === "ready").length}` : ""}
+                    {sshNotice?.kind === "connecting" ? " 连接中…" : sshNotice?.kind === "failed" ? " 有连接失败" : ""}
                   </button>
                   <button className="chat-foot-btn ripple-host" onClick={() => openSettings("appearance")}>
                     外观
@@ -2527,6 +2556,16 @@ export function RescueWorkbench() {
             </div>
           )}
         </header>
+        {sshNotice && (
+          <div className={`ssh-notice-banner-row ${sshNotice.kind}`} role="status">
+            <span className="ssh-notice-dot" />
+            <span className="ssh-notice-text">{sshNotice.text}</span>
+            {sshNotice.kind === "failed" && (
+              <button type="button" className="btn btn-text" style={{ height: 24, fontSize: 12, marginLeft: "auto" }} onClick={() => openSettings("ssh")}>去检查</button>
+            )}
+            <button type="button" className="btn btn-text" style={{ height: 24, fontSize: 12 }} onClick={() => setSshNotice(null)}>×</button>
+          </div>
+        )}
 
         <main className="studio-body rescue-body">
           <div className="studio-create">
@@ -2860,6 +2899,11 @@ export function RescueWorkbench() {
                 </div>
               )}
             </div>
+            {sshNotice && sshNotice.kind === "connecting" && (
+              <div className="ssh-status-bar connecting" onClick={() => { openSettings("ssh"); }}>
+                <span className="ssh-plain-dot" /> {sshNotice.text}
+              </div>
+            )}
             {sshCards.some((c) => c.connected && c.state === "ready") && (
               <div className="ssh-status-bar" onClick={() => { openSettings("ssh"); }} title="打开 设置 → SSH 连接 管理连接">
                 {sshCards.filter((c) => c.connected && c.state === "ready").map((c, i) => (
