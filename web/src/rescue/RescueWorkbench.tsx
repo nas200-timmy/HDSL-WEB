@@ -2180,6 +2180,7 @@ export function RescueWorkbench() {
 
   const rwRootStyle = {
     ...rwResolved.vars,
+    ...(appearance.wallpaper && panelWallpaperUrl ? { backgroundImage: `url(${panelWallpaperUrl})` } : {}),
     "--rw-bubble-bg": rwResolved.bubbleBg ?? "",
     "--rw-user-bubble-bg": rwResolved.userBubbleBg ?? "",
     "--rw-wallpaper-scrim": rwResolved.scrimBg ?? "",

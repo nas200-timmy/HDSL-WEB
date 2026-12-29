@@ -2985,3 +2985,115 @@ button.rw-tag:disabled { opacity: 0.4; cursor: default; }
 .rw-root .rescue-chat-composer .rescue-bar-primary { display: flex; align-items: center; gap: 4px; flex: 1 1 auto; min-width: 0; flex-wrap: wrap; width: auto !important; }
 .rw-root .rescue-chat-composer .rescue-bar-secondary { display: flex; align-items: center; gap: 8px; flex: none; width: auto !important; flex-wrap: nowrap; }
 .rw-root .rescue-chat-composer .context-meter { font-size: 11px; }
+
+/* ==========================================================================
+ * 主面板 ChatPage 大块区域分割（左栏独立块 + 右侧聊天区一整块大卡 + 独立会话顶栏）
+ * ========================================================================== */
+
+/* 外层：露出壁纸缝的 10px 内边距与间隙 */
+.rw-root.rescue-shell {
+  display: flex;
+  flex-direction: row;
+  align-items: stretch;
+  gap: 10px;
+  padding: 10px;
+  background-color: var(--monet-surface);
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+}
+
+/* 左侧会话栏：一张独立圆角卡片（沿用 .chat-sidebar 质感） */
+.rw-root .studio-left.rescue-left {
+  width: 248px;
+  min-width: 248px;
+  height: auto;
+  max-height: none;
+  margin: 0;
+  border: 1px solid color-mix(in srgb, var(--monet-outline-variant) 70%, transparent) !important;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--monet-surface-container-low) 90%, transparent) !important;
+  backdrop-filter: blur(14px) saturate(1.08);
+  -webkit-backdrop-filter: blur(14px) saturate(1.08);
+  box-shadow: -1px 2px 14px rgba(0, 0, 0, 0.2) !important;
+  overflow: hidden;
+}
+.rw-root .studio-left-body::after { display: none !important; } /* 去掉旧 2px 竖线 */
+.rw-root .studio-brand {
+  height: 48px !important;
+  min-height: 48px !important;
+  padding: 0 10px !important;
+  border-bottom: 1px solid var(--monet-outline-variant);
+}
+.rw-root .studio-brand-text { font-size: 14px; }
+.rw-root .studio-left .studio-secondary,
+.rw-root .studio-left .studio-secondary-panel {
+  background: transparent !important;
+  border: none !important;
+}
+.rw-root .studio-left .studio-secondary-head { height: 36px; padding: 0 12px; }
+
+/* 中间聊天区：一整块半透明大卡（把顶栏、消息区、输入区全部收进同一个大框） */
+.rw-root .studio-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 1px solid color-mix(in srgb, var(--monet-outline-variant) 70%, transparent) !important;
+  border-radius: 6px !important;
+  background: color-mix(in srgb, var(--monet-surface-container-low) 90%, transparent) !important;
+  backdrop-filter: blur(14px) saturate(1.08);
+  -webkit-backdrop-filter: blur(14px) saturate(1.08);
+  box-shadow: -1px 2px 14px rgba(0, 0, 0, 0.2) !important;
+  overflow: hidden;
+}
+.rw-root .rw-split {
+  background: transparent !important;
+  border: none !important;
+}
+.rw-root .rw-chat-col {
+  background: transparent !important;
+}
+
+/* 聊天大卡顶部独立的会话标题栏：贴在大卡顶部，底下一条细分割线 */
+.rw-root .studio-topbar {
+  height: 50px !important;
+  min-height: 50px !important;
+  padding: 0 14px !important;
+  border-bottom: 1px solid var(--monet-outline-variant) !important;
+  background: var(--monet-surface-container-low) !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  margin: 0 !important;
+  flex: none;
+}
+.rw-root .studio-topbar .studio-topbar-title,
+.rw-root .studio-topbar .rescue-crumb-title { font-size: 15px; font-weight: 600; }
+.rw-root .rescue-crumb-ws { font-size: 12px; color: var(--monet-on-surface-variant); font-weight: 400; }
+
+/* 大卡内部正文与壁纸层：不再单独铺壁纸，直接透出大卡底色（气泡保持面板原生实色或浅色块） */
+.rw-root.rw-wallpaper-on .rescue-body,
+.rw-root .rescue-body,
+.rw-root .rescue-body .studio-create,
+.rw-root .rescue-scroll-wrap,
+.rw-root .rescue-chat-scroll {
+  background: transparent !important;
+}
+.rw-root .rw-wallpaper-layer { display: none !important; }
+
+/* 右侧工作区/子 Agent 栏：作为独立第三块卡片（若打开） */
+.rw-root .studio-main > .rw-split > .rw-agent-pane {
+  border: none !important;
+  border-left: 1px solid var(--monet-outline-variant) !important;
+  background: var(--monet-surface-container-low) !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+}
+.rw-root .studio-main > .rw-agent-pane,
+.rw-root .rw-agent-pane {
+  border-left: 1px solid var(--monet-outline-variant) !important;
+}
+
+@media (max-width: 768px) {
+  .rw-root.rescue-shell { padding: 6px; gap: 0; }
+  .rw-root .studio-left.rescue-left { position: fixed !important; left: 6px; top: 6px; bottom: 6px; width: min(88vw, 320px); min-width: 0; z-index: 70; }
+  .rw-root .studio-main { border-radius: 6px !important; }
+}
