@@ -3175,3 +3175,43 @@ button.rw-tag:disabled { opacity: 0.4; cursor: default; }
   .rw-native-settings .comp-value .input[style*="width: 80px"] { flex: 0 0 76px !important; }
   .seed-hex { width: 92px !important; flex: 0 0 92px !important; font-family: var(--monet-font-mono, monospace); }
 }
+
+/* 思考、工具与正文严格左右边缘对齐（左缘统一 0，右缘填满同一容器，不超宽不缩进） */
+.rw-root .chat-msg.assistant .chat-msg-body.rw-assistant-body {
+  width: min(820px, 100%) !important;
+  max-width: 100% !important;
+  min-width: 0 !important;
+  flex: 0 1 auto !important;
+  box-sizing: border-box !important;
+}
+.rw-root .chat-msg.assistant .chat-msg-body.rw-assistant-body .studio-timeline,
+.rw-root .chat-msg.assistant .chat-msg-body.rw-assistant-body .studio-timeline > div,
+.rw-root .chat-msg.assistant .chat-msg-body.rw-assistant-body .studio-timeline-text-item,
+.rw-root .chat-msg.assistant .chat-msg-body.rw-assistant-body .studio-timeline-text-item.is-prose,
+.rw-root .chat-msg.assistant .chat-msg-body.rw-assistant-body .studio-timeline-prose,
+.rw-root .chat-msg.assistant .chat-msg-body.rw-assistant-body .chat-bubble,
+.rw-root .chat-msg.assistant .chat-msg-body.rw-assistant-body .studio-think,
+.rw-root .chat-msg.assistant .chat-msg-body.rw-assistant-body .studio-think-body,
+.rw-root .chat-msg.assistant .chat-msg-body.rw-assistant-body .studio-toolgroup,
+.rw-root .chat-msg.assistant .chat-msg-body.rw-assistant-body .studio-toolgroup-body,
+.rw-root .chat-msg.assistant .chat-msg-body.rw-assistant-body .studio-toolrow,
+.rw-root .chat-msg.assistant .chat-msg-body.rw-assistant-body .studio-steps,
+.rw-root .chat-msg.assistant .chat-msg-body.rw-assistant-body .studio-agentgroup,
+.rw-root .chat-msg.assistant .chat-msg-body.rw-assistant-body .studio-timeline-live {
+  width: 100% !important;
+  max-width: 100% !important;
+  min-width: 0 !important;
+  box-sizing: border-box !important;
+  margin-left: 0 !important;
+  margin-right: 0 !important;
+  align-self: stretch !important;
+}
+.rw-root .studio-think-body,
+.rw-root .studio-toolgroup-body {
+  padding-left: 10px !important;
+  overflow-wrap: anywhere !important;
+}
+.rw-root .chat-msg.assistant .chat-msg-body.rw-assistant-body .chat-msg-actions {
+  align-self: flex-start !important;
+  width: auto !important;
+}
