@@ -147,16 +147,86 @@ final class ToolSupport {
     /// Keeps the head (4 KiB by default, or one third of small limits) and the tail so the
     /// model still sees the final error summary / exit diagnostics that usually
     /// explain a failure. Fits inside `maxChars` including the omission note.
+    /// Head and tail are cut on line boundaries when newlines exist, and the
+    /// note names the omitted line range so the model can Read at the exact
+    /// offset instead of guessing where the middle starts.
     static String boundHeadTail(String text, int maxChars) {
         if (text == null || text.length() <= maxChars) {
             return text == null ? "" : text;
         }
         int head = Math.min(HEAD_KEEP_CHARS, maxChars / 3);
-        int tail = Math.max(1, maxChars - head - 72);
-        String marker = "\n\n… (middle omitted: "
-                + (text.length() - head - tail) + " of " + text.length() + " chars) …\n\n";
-        tail = Math.max(1, maxChars - head - marker.length());
-        return text.substring(0, head) + marker + text.substring(text.length() - tail);
+        int headCut = head;
+        int nl = text.lastIndexOf('\n', head - 1);
+        if (nl >= 0) {
+            headCut = nl + 1;
+        }
+        int tailBudget = Math.max(1, maxChars - headCut - 220);
+        int tailStart = Math.max(headCut, text.length() - tailBudget);
+        if (tailStart < text.length()) {
+            int nlTail = text.indexOf('\n', tailStart);
+            if (nlTail >= 0 && nlTail + 1 < text.length()) {
+                tailStart = nlTail + 1;
+            }
+        }
+        int omittedChars = Math.max(0, tailStart - headCut);
+        long nlBeforeHead = countNewlines(text, 0, headCut);
+        long nlOmitted = countNewlines(text, headCut, tailStart);
+        String marker;
+        if (nlOmitted > 0) {
+            long omittedFrom = nlBeforeHead + 1;
+            long omittedTo = nlBeforeHead + nlOmitted;
+            marker = "\n\n… (middle omitted: lines " + omittedFrom + "-" + omittedTo
+                    + ", " + omittedChars + " of " + text.length()
+                    + " chars; Read offset=" + omittedFrom + " or Grep to inspect the middle) …\n\n";
+        } else {
+            marker = "\n\n… (middle omitted: " + omittedChars + " of " + text.length() + " chars) …\n\n";
+        }
+        String result = text.substring(0, headCut) + marker + text.substring(tailStart);
+        if (result.length() > maxChars) {
+            result = result.substring(0, maxChars);
+        }
+        return result;
+    }
+
+    private static long countNewlines(CharSequence text, int from, int to) {
+        long count = 0;
+        for (int i = Math.max(0, from); i < Math.min(to, text.length()); i++) {
+            if (text.charAt(i) == '\n') {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    private static long countNewlines(Path file, long from, long to) {
+        if (to <= from) {
+            return 0;
+        }
+        long count = 0;
+        try (java.nio.channels.FileChannel channel = java.nio.channels.FileChannel.open(file)) {
+            channel.position(from);
+            java.nio.ByteBuffer buffer = java.nio.ByteBuffer.allocate(8192);
+            long remaining = to - from;
+            while (remaining > 0) {
+                buffer.clear();
+                buffer.limit((int) Math.min(buffer.capacity(), remaining));
+                int n = channel.read(buffer);
+                if (n <= 0) {
+                    break;
+                }
+                buffer.flip();
+                for (int i = 0; i < n; i++) {
+                    if (buffer.get(i) == '\n') {
+                        count++;
+                    }
+                }
+                remaining -= n;
+            }
+        } catch (IOException ignored) {
+            // Best effort: callers fall back to the char-only marker.
+            return -1;
+        }
+        return count;
     }
 
     record BoundedResult(String preview, @Nullable Path logFile) {
@@ -196,7 +266,7 @@ final class ToolSupport {
         long size = Files.size(file);
         int headBytes = Math.min(HEAD_KEEP_CHARS, maxChars / 3);
         byte[] head = new byte[headBytes];
-        byte[] tail = new byte[headBytes];
+        int headLen = 0;
         try (var in = Files.newInputStream(file)) {
             int off = 0;
             while (off < headBytes) {
@@ -204,22 +274,59 @@ final class ToolSupport {
                 if (n < 0) break;
                 off += n;
             }
-            long skip = Math.max(0, size - headBytes - tail.length);
-            long skipped = 0;
-            while (skipped < skip) {
-                long s = in.skip(skip - skipped);
-                if (s <= 0) { if (in.read() < 0) break; s = 1; }
-                skipped += s;
+            headLen = off;
+        }
+        // Cut the head at the last newline without crossing a multi-byte char.
+        int lastNl = -1;
+        for (int i = headLen - 1; i >= 0; i--) {
+            if (head[i] == '\n') { lastNl = i; break; }
+        }
+        if (lastNl >= 0) {
+            headLen = lastNl + 1;
+        }
+        int tailBudget = (int) Math.max(1, Math.min(
+                Math.max(1, size - headLen), Math.max(1, maxChars - headLen - 220)));
+        byte[] tail = new byte[tailBudget];
+        long tailStart = Math.max(headLen, size - tailBudget);
+        int tailLen = 0;
+        try (java.nio.channels.FileChannel ch = java.nio.channels.FileChannel.open(file)) {
+            ch.position(tailStart);
+            java.nio.ByteBuffer buf = java.nio.ByteBuffer.wrap(tail);
+            while (buf.hasRemaining()) {
+                if (ch.read(buf) < 0) break;
             }
-            int toff = 0;
-            while (toff < tail.length) {
-                int n = in.read(tail, toff, tail.length - toff);
-                if (n < 0) break;
-                toff += n;
+            tailLen = buf.position();
+        }
+        // Start the tail at a line boundary so the marker's line range is exact.
+        int firstNl = -1;
+        for (int i = 0; i < tailLen; i++) {
+            if (tail[i] == '\n') { firstNl = i; break; }
+        }
+        if (firstNl >= 0 && tailStart + firstNl + 1 < size) {
+            tailStart += firstNl + 1;
+            // Re-read only the new tail chunk.
+            int newLen = (int) (size - tailStart);
+            tail = new byte[newLen];
+            try (java.nio.channels.FileChannel ch = java.nio.channels.FileChannel.open(file)) {
+                ch.position(tailStart);
+                java.nio.ByteBuffer buf = java.nio.ByteBuffer.wrap(tail);
+                while (buf.hasRemaining()) {
+                    if (ch.read(buf) < 0) break;
+                }
+                tailLen = buf.position();
             }
         }
-        String h = new String(head, java.nio.charset.StandardCharsets.UTF_8);
-        String t = new String(tail, java.nio.charset.StandardCharsets.UTF_8);
+        String h = new String(head, 0, headLen, java.nio.charset.StandardCharsets.UTF_8);
+        String t = new String(tail, 0, tailLen, java.nio.charset.StandardCharsets.UTF_8);
+        long nlBeforeHead = countNewlines(file, 0, headLen);
+        long nlOmitted = countNewlines(file, headLen, tailStart);
+        if (nlBeforeHead >= 0 && nlOmitted > 0) {
+            long omittedFrom = nlBeforeHead + 1;
+            long omittedTo = nlBeforeHead + nlOmitted;
+            return h + "\n\n… (middle omitted: lines " + omittedFrom + "-" + omittedTo
+                    + ", " + (tailStart - headLen) + " of " + size
+                    + " bytes; Read offset=" + omittedFrom + " or Grep to inspect the middle) …\n\n" + t;
+        }
         return h + "\n\n… (middle omitted from " + size + " byte output) …\n\n" + t;
     }
 

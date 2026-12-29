@@ -41,7 +41,7 @@ public final class ToolActivation {
     private static final Set<String> CORE_TOOLS = Set.of(
             "Read", "Write", "Edit", "Glob", "Grep", "Bash", "Git",
             "TodoList", "AskUserQuestion", "ExitPlanMode", "Agent",
-            "TaskList", "TaskOutput", "TaskStop", "WaitFor",
+            "TaskList", "TaskOutput", "TaskStop", "TaskInput", "WaitFor", "Checkpoint",
             "FetchURL", "WebSearch", "CompactContext", "RecallContext", "present", "BashPreview",
             "panel_status", "panel_logs", "panel_diagnose_instance",
             "panel_instances_list", "panel_self_check", TOOL_NAME);

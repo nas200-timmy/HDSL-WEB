@@ -56,6 +56,8 @@ public final class EnvProfile {
         sb.append("；PATH 已有: ").append(present.isEmpty() ? "无 git/python/node/jq 等外部工具" : String.join(",", present));
         sb.append("。纯 Java 兜底：无系统 git 用 Git(JGit)；改单字段 JSON 用 JsonEdit；解压/打包用 Archive；");
         sb.append("查端口与进程用 NetInfo；打多段补丁用 Patch；备目录用 CopyDir；文件读写优先 Read/Edit/Write。");
+        sb.append("注意：面板进程以 root 运行，降权身份无法 jstack/ptrace 它（Operation not permitted）；");
+        sb.append("线程级诊断请用 panel_logs / 审计日志 / 隔离探针，不要反复尝试 jstack。");
 
         // 只读磁盘与剩余空间
         try {

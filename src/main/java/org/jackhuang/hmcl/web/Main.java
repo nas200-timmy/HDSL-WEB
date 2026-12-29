@@ -148,6 +148,9 @@ public final class Main {
             }
 
             Logger.LOG.start(config.dataDir.resolve("logs"));
+            // Route java.util.logging (OpenAiClient / ChatStore) into the panel
+            // log file; JUL's default stderr sink never reaches <data>/logs.
+            org.jackhuang.hmcl.util.logging.JulBridge.install();
 
             // A minimal image's setpriv lives in the panel's bootstrap closure.
             // Registering it here means the first agent launch can use it; a

@@ -566,7 +566,12 @@ public final class RuntimeTools {
                 }
             } else {
                 outputText = rt.tasks().output(id);
-                complete = outputText.length() < 240_000;
+                complete = !task.outputClipped && outputText.length() < 240_000;
+                if (task.outputClipped) {
+                    o.addProperty("outputMemoryTruncated", true);
+                    o.addProperty("outputMemoryTruncatedNote",
+                            "in-memory output is clipped at 240000 chars; read outputFile for the complete log");
+                }
             }
             if (complete) {
                 var bounded = ToolSupport.boundWithLog(outputText, 12000, ctx, "task-" + id);
@@ -605,6 +610,40 @@ public final class RuntimeTools {
         }
     }
 
+    public static final class TaskInputTool implements Tool {
+        @Override public String name() { return "TaskInput"; }
+        @Override public String description() {
+            return "Write stdin text to a running background task (for example answer an interactive prompt "
+                    + "or feed a watcher). A trailing newline is appended unless newline=false or the text "
+                    + "already ends with one. Returns whether the write succeeded.";
+        }
+        @Override public JsonObject parametersSchema() {
+            JsonObject p = new JsonObject();
+            p.add("task_id", ToolSupport.prop("string", "Background task id"));
+            p.add("text", ToolSupport.prop("string", "Text to send to the task's stdin"));
+            p.add("newline", ToolSupport.prop("boolean", "Append a newline (default true)"));
+            return ToolSupport.objectSchema(p, "task_id", "text");
+        }
+        @Override public boolean mutates() { return true; }
+        @Override public String execute(JsonObject args, ToolContext ctx) throws Exception {
+            String id = ToolSupport.requireStr(args, "task_id", new ToolException("task_id is required"));
+            String text = ToolSupport.requireStr(args, "text", new ToolException("text is required"));
+            boolean newline = ToolSupport.boolOr(args, "newline", true);
+            String payload = newline && !text.endsWith("\n") ? text + "\n" : text;
+            var task = runtime(ctx).tasks().find(id);
+            if (task == null) throw new ToolException("unknown task: " + id);
+            boolean ok = runtime(ctx).tasks().sendInput(id, payload);
+            JsonObject o = new JsonObject();
+            o.addProperty("task_id", id);
+            o.addProperty("sent", ok);
+            if (!ok) {
+                o.addProperty("status", task.status);
+                o.addProperty("message", "task is not running or has no stdin pipe");
+            }
+            return o.toString();
+        }
+    }
+
     public static final class WaitForTool implements Tool {
         @Override public String name() { return "WaitFor"; }
         @Override public String description() { return "Wait until a specific background task finishes (pass task_id), or timeout (seconds, max 90). Returns only that task's status and tail of output — never unrelated tasks."; }
@@ -635,12 +674,12 @@ public final class RuntimeTools {
                     for (var t : rt.tasks().all()) {
                         if ("running".equals(t.status)) {
                             anyRunning = true;
-                        } else if (System.currentTimeMillis() - t.finishedAt < 60_000 && t.finishedAt > 0) {
+                        } else if (System.currentTimeMillis() - t.finishedAt < 300_000 && t.finishedAt > 0) {
                             finished.add(t.id + "(" + t.status + ")");
                         }
                     }
                     if (!anyRunning) {
-                        return "没有正在运行的任务。最近一分钟结束的任务: "
+                        return "没有正在运行的任务。最近 5 分钟结束的任务: "
                                 + (finished.isEmpty() ? "(无)" : String.join(", ", finished))
                                 + "。用 TaskOutput(task_id) 查看具体输出。";
                     }
@@ -845,7 +884,9 @@ public final class RuntimeTools {
         public String description() {
             return "Search the older conversation that earlier compactions dropped from your active context. "
                     + "Use this when you need exact earlier wording, a file path, or command output the summary "
-                    + "lost. `query` matches case-insensitively on text and tool names/arguments. Set "
+                    + "lost. `query` matches case-insensitively on text and tool names/arguments; a query with "
+                    + "spaces is split into words and matches only messages containing ALL of them (use a single "
+                    + "keyword if a multi-word query finds nothing). Set "
                     + "`reverse=true` to search NEWEST-first (best right after a compaction when you only remember "
                     + "something from the recent exchange); set `role` to filter by speaker (user/assistant/tool); "
                     + "set `around` to an archive #index (e.g. around:120) to read the raw chronological messages "
@@ -924,6 +965,9 @@ public final class RuntimeTools {
             out.append(reverse ? "（已按从新到旧排列）" : "（按归档正序，编号 0 起）").append("。\n");
             if (page.messages().isEmpty()) {
                 out.append("没有匹配的消息（from=").append(from).append("）。");
+                if (query != null && query.contains(" ")) {
+                    out.append("查询按空格拆词并要求全部词同时出现；可改用其中单个关键词重试。");
+                }
                 return out.toString();
             }
             for (SessionRuntime.ArchivedMessage hit : page.messages()) {

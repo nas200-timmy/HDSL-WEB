@@ -83,4 +83,14 @@ class RescueCompactionHistoryTest {
         assertTrue(RescueService.isCompactionSummary(kept.get(1)));
         assertFalse(RescueService.isCompactionSummary(Message.user("真实请求")));
     }
+
+    /// Multi-word archive queries match when every token appears (case-insensitive),
+    /// rather than requiring the whole phrase as one substring (which silently
+    /// returned 0 for "TaskStop timeout").
+    @Test
+    void archiveMultiWordQueryRequiresAllTokens() {
+        assertTrue(RescueService.archiveNeedleMatches("TaskStop then timeout happened", "TaskStop timeout"));
+        assertFalse(RescueService.archiveNeedleMatches("TaskStop only", "TaskStop timeout"));
+        assertTrue(RescueService.archiveNeedleMatches("taskstop", "TaskStop"));
+    }
 }

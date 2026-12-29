@@ -88,6 +88,8 @@ public final class RunCommandTool implements Tool {
                 "Timeout in seconds. Foreground: default 120, max 600. Background: default 0 = no timeout, "
                         + "max 86400; the process tree is killed on timeout"));
         props.add("run_in_background", ToolSupport.prop("boolean", "Run as a background task and return its task id"));
+        props.add("cwd", ToolSupport.prop("string",
+                "Working directory inside the workspace (default: workspace root); avoids repeated cd X && ..."));
         props.add("purpose", ToolSupport.prop("string", "One line describing why the command is run (shown to the approver)"));
         // `command` is deliberately NOT marked required in the JSON schema:
         // gateways enforce required fields by injecting `""` when the caller
@@ -148,6 +150,14 @@ public final class RunCommandTool implements Tool {
             ctx.afterFileWritten(scriptFile);
             command = scriptFile.toString();
         }
+        Path workDir = ctx.workspace();
+        String cwdRaw = blankToNull(ToolSupport.str(args, "cwd"));
+        if (cwdRaw != null) {
+            workDir = ctx.resolve(cwdRaw);
+            if (!Files.isDirectory(workDir)) {
+                throw new ToolException("cwd is not a directory: " + cwdRaw);
+            }
+        }
         int timeoutSeconds = Math.max(1, Math.min(600,
                 ToolSupport.intOr(args, "timeoutSeconds", (int) DEFAULT_TIMEOUT_SECONDS)));
         if (ToolSupport.boolOr(args, "run_in_background", false) && ctx.runtime() != null) {
@@ -173,7 +183,7 @@ public final class RunCommandTool implements Tool {
                         + "; rm -f " + scriptFile;
                 startedCommand = inner;
             }
-            var task = ctx.runtime().tasks().start(startedCommand, ctx.workspace(), backgroundTimeout, ctx);
+            var task = ctx.runtime().tasks().start(startedCommand, workDir, backgroundTimeout, ctx);
             JsonObject started = new JsonObject();
             started.addProperty("background", true);
             started.addProperty("taskId", task.id);
@@ -188,7 +198,7 @@ public final class RunCommandTool implements Tool {
         Runtime runtime = detectRuntime();
         List<String> argv = ctx.wrapCommand(buildArgv(runtime, command, scriptFile != null));
         ProcessBuilder builder = new ProcessBuilder(argv);
-        builder.directory(ctx.workspace().toFile());
+        builder.directory(workDir.toFile());
         builder.redirectErrorStream(true);
         Map<String, String> env = builder.environment();
         env.clear();
@@ -333,7 +343,7 @@ public final class RunCommandTool implements Tool {
         o.addProperty("exitCode", exit);
         o.addProperty("output", outputPreview);
         o.addProperty("truncated", truncated);
-        o.addProperty("cwd", ctx.workspace().toString());
+        o.addProperty("cwd", workDir.toString());
         o.addProperty("shell", runtime.name());
         if (logPathToDelete != null) {
             o.addProperty("outputFile", logPathToDelete);

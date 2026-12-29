@@ -463,6 +463,11 @@ public final class PermissionGate {
             // ffmpeg_wait 只轮询安装进度（仍要求 transcode scope），其余动作均有副作用。
             return !a.isEmpty() && !"ffmpeg_wait".equals(a);
         }
+        // Checkpoint list only reads the backup directory; restore mutates.
+        if ("Checkpoint".equals(tool.name())) {
+            String action = stringArg(args, "action");
+            return action != null && !action.isBlank() && !"list".equalsIgnoreCase(action.trim());
+        }
         // A dry run only reads the disk; only a real deletion is a mutation.
         if ("panel_disk_cleanup".equals(tool.name())) {
             return args != null && args.has("dry_run") && args.get("dry_run").isJsonPrimitive()

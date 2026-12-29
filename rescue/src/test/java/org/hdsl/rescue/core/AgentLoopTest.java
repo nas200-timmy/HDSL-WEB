@@ -364,6 +364,25 @@ class AgentLoopTest {
     }
 
     @Test
+    void echoSpamWithVaryingPurposeIsStillRefused() {
+        FakeClient client = new FakeClient();
+        for (int i = 0; i < 3; i++) {
+            client.script.add(List.of(new ToolCall("c" + i, "Bash",
+                    "{\"command\":\"echo same-probe\",\"purpose\":\"第" + i + "次\"}")));
+        }
+        client.script.add(List.of());
+        List<Message> history = new ArrayList<>(List.of(Message.user("echo 三次")));
+        loop(PermissionMode.YOLO, new ApprovalBroker()).runTurn(history, conn(), new RecordingEvents(), client);
+
+        long duplicate = history.stream()
+                .filter((m) -> m.role() == Message.Role.TOOL)
+                .filter((m) -> m.content() != null && m.content().contains("duplicate_call"))
+                .count();
+        assertEquals(1, duplicate,
+                "a pure echo command whose purpose changes every call must still hit the duplicate budget");
+    }
+
+    @Test
     void aLongTurnIsNotCutAtAnArbitraryStepCount() {
         ToolRegistry registry = new ToolRegistry().register(new Tool() {
             @Override public String name() { return "Noop"; }
@@ -1138,6 +1157,38 @@ class AgentLoopTest {
         assertTrue(history2.stream().noneMatch(m -> m.role() == Message.Role.USER
                         && m.content() != null && m.content().contains("<system-reminder>")),
                 "a productive turn must not be nudged");
+    }
+
+    /// Ten consecutive tool-calling steps with neither thinking nor text inject
+    /// one narration reminder at the next step boundary.
+    @Test
+    void silentToolStepsTriggerANarrationReminder() {
+        ToolRegistry registry = new ToolRegistry().register(new Tool() {
+            @Override public String name() { return "Noop"; }
+            @Override public String description() { return "noop"; }
+            @Override public JsonObject parametersSchema() { return new JsonObject(); }
+            @Override public boolean mutates() { return true; }
+            @Override public String execute(JsonObject args, ToolContext ctx) { return "ok"; }
+        });
+        java.util.concurrent.atomic.AtomicInteger calls = new java.util.concurrent.atomic.AtomicInteger();
+        ModelClient client = (connection, messages, tools, handler) -> {
+            int n = calls.getAndIncrement();
+            if (n < 11) {
+                handler.onToolCall(new ToolCall("c" + n, "Noop", "{\"n\":" + n + "}"));
+            }
+            handler.onDone(1L, 1L);
+        };
+        List<Message> history = new ArrayList<>(List.of(Message.user("静默工作")));
+        new AgentLoop(registry, new DefaultToolContext(workspace, () -> false),
+                new PermissionGate(PermissionMode.YOLO, Set.of(), null, 0),
+                new ApprovalBroker(), () -> false)
+                .runTurn(history, conn(), new RecordingEvents(), client);
+
+        long reminders = history.stream()
+                .filter(m -> m.role() == Message.Role.USER)
+                .filter(m -> m.content() != null && m.content().contains("没有输出任何思考或文字说明"))
+                .count();
+        assertEquals(1, reminders, "one narration reminder after 10 silent tool steps");
     }
 
     /// 思考档位被端点拒绝（400）时不静默丢掉思考：降级到 medium 重试一次。

@@ -70,6 +70,9 @@ public final class AgentLoop {
     /// or explain the blocker. Repeats every N calls, so a genuinely long
     /// investigation is nudged, not cut off.
     private static final int READ_ONLY_STREAK_LIMIT = 15;
+    /// Consecutive tool-calling model steps with neither thinking nor text
+    /// before a system-reminder tells the model to narrate its reasoning.
+    private static final int SILENT_STEP_LIMIT = 10;
     private static final int MAX_DISPLAY_RESULT = 4000;
     /// How many times a transient stream failure (connect/read error, 429, 5xx)
     /// is retried before the turn ends with an error. Only failures before any
@@ -358,6 +361,17 @@ public final class AgentLoop {
                         history.add(reminder);
                         events.userMessageInjected(reminder.content(), null);
                     }
+                    if (guards.silentReminderPending) {
+                        guards.silentReminderPending = false;
+                        String reminderText = "<system-reminder>\n你已经连续 "
+                                + guards.silentReminderCountSnapshot
+                                + " 步只调用工具、没有输出任何思考或文字说明。"
+                                + "请先用一两句话说明当前判断或下一步计划，再继续调用工具，"
+                                + "让用户知道你在做什么、为什么这样做。\n</system-reminder>";
+                        Message reminder = Message.user(reminderText);
+                        history.add(reminder);
+                        events.userMessageInjected(reminder.content(), null);
+                    }
                 }
                 if (cancelled.getAsBoolean()) {
                     approvals.cancelAll();
@@ -503,6 +517,12 @@ public final class AgentLoop {
                             && !cancelled.getAsBoolean()
                             && retryableFailure(failure);
                     if (!canRetry) {
+                        // Keep whatever text/thinking was already streamed before
+                        // the failure: the user saw it on screen, and the next
+                        // turn must know what was already said instead of
+                        // dropping the whole step (half a sentence lost to one
+                        // transient 5xx is a real loss of work).
+                        commitDraft(draft, history, activeConnection.model());
                         if (ioFailure != null) {
                             throw ioFailure;
                         }
@@ -546,10 +566,20 @@ public final class AgentLoop {
                 history.add(assistant);
                 draft.open = false;
 
+                boolean hadThinking = assistantThinking.length() > 0
+                        || (thinkingUsage[0] != null && thinkingUsage[0] > 0);
+                events.modelStepFinished(activeConnection.model(), activeConnection.level(), hadThinking);
+
                 if (calls.isEmpty()) {
                     events.turnFinished(usage[0], usage[1], "stop");
                     return "stop";
                 }
+
+                // Track whether this step narrated anything (thinking/text). A
+                // model that fires tool calls without either is the "silent
+                // tool loop" pattern; LoopGuards nags after a few in a row.
+                boolean narrated = hadThinking || !assistantText.toString().isBlank();
+                guards.observeStepNarration(narrated);
 
                 // Execute each requested call through the gate: consecutive
                 // read-only calls (no approval needed) run in parallel so a
@@ -945,6 +975,15 @@ public final class AgentLoop {
                             "{\"error\":\"plan_mode\",\"message\":\"plan mode only allows Archive action=list; write the plan and call ExitPlanMode\"}",
                             true);
                 }
+            } else if ("Checkpoint".equals(tool.name())) {
+                String a = args.has("action") && args.get("action").isJsonPrimitive()
+                        ? args.get("action").getAsString().trim() : "list";
+                if (!"list".equalsIgnoreCase(a)) {
+                    events.toolRejected(call.id(), call.name(), "Plan 模式下只允许查看检查点备份");
+                    return Message.toolResult(call.id(), call.name(),
+                            "{\"error\":\"plan_mode\",\"message\":\"plan mode only allows Checkpoint action=list\"}",
+                            true);
+                }
             } else if ("http_request".equals(tool.name())) {
                 String method = args.has("method") && args.get("method").isJsonPrimitive()
                         ? args.get("method").getAsString().trim().toUpperCase(java.util.Locale.ROOT) : "";
@@ -1118,13 +1157,19 @@ public final class AgentLoop {
     }
 
     /// The duplicate-detection key of a call. Most tools key on the exact
-    /// arguments; two get a semantic key so a model cannot dodge the check by
-    /// changing cosmetic details:
+    /// arguments; three get a semantic key so a model cannot dodge the check
+    /// by changing cosmetic details:
     ///
     /// - Read: path + offset + limit only (an extra `purpose` string is noise);
     ///   overlapping re-reads are caught separately by [LoopGuards].
     /// - Bash: the command with echo/print banner segments stripped, so the
     ///   same query wrapped in a differently-worded `echo "…"` still collides.
+    ///   If stripping removes the whole command (a pure `echo`/`printf`
+    ///   probe), key on the command text itself — never on rawArgs, whose
+    ///   `purpose` field the model changes every call, which would let a
+    ///   looping echo spam evade the duplicate budget forever.
+    /// - Bash script mode (`script` instead of `command`): the script text
+    ///   only, so a varying `purpose` cannot dodge the budget there either.
     private static String semanticCallKey(String name, JsonObject args, String rawArgs) {
         if ("Read".equals(name)) {
             String path = stringArgOf(args, "path");
@@ -1137,12 +1182,20 @@ public final class AgentLoop {
             String command = stringArgOf(args, "command");
             if (command != null && !command.isBlank()) {
                 String core = stripEchoSegments(command);
-                if (!core.isBlank()) {
-                    return "Bash|" + core;
-                }
+                return "Bash|" + (core.isBlank() ? collapseWhitespace(command) : core);
+            }
+            String script = stringArgOf(args, "script");
+            if (script != null && !script.isBlank()) {
+                return "Bash-script|" + collapseWhitespace(script);
             }
         }
         return name + "|" + rawArgs.trim();
+    }
+
+    /// Collapses runs of whitespace to one space and trims the ends, so a
+    /// re-formatted copy of the same command/script still compares equal.
+    private static String collapseWhitespace(String text) {
+        return text.replaceAll("\\s+", " ").trim();
     }
 
     private static @Nullable String stringArgOf(JsonObject args, String key) {
@@ -1189,8 +1242,27 @@ public final class AgentLoop {
         private int idleStreak;
         private int reminderCountSnapshot;
         volatile boolean reminderPending;
+        private int silentStreak;
+        private int silentReminderCountSnapshot;
+        volatile boolean silentReminderPending;
 
         private record ReadTrack(@Nullable FileStamp stamp, List<int[]> ranges) {
+        }
+
+        /// Counts model steps that produced tool calls without any thinking
+        /// text or answer text. The idle-streak guard only measures whether
+        /// progress was made, not whether the model narrated anything; this
+        /// one catches a model that works silently for step after step.
+        synchronized void observeStepNarration(boolean narrated) {
+            if (narrated) {
+                silentStreak = 0;
+                return;
+            }
+            silentStreak++;
+            if (silentStreak % SILENT_STEP_LIMIT == 0) {
+                silentReminderPending = true;
+                silentReminderCountSnapshot = silentStreak;
+            }
         }
 
         /// Pre-execution guard for exact re-reads of the same requested window.
@@ -1495,8 +1567,8 @@ public final class AgentLoop {
             }
         }
         String oneLine = args.replace('\n', ' ').replaceAll("\\s+", " ").trim();
-        if (oneLine.length() > 140) {
-            oneLine = oneLine.substring(0, 140) + "…";
+        if (oneLine.length() > 500) {
+            oneLine = oneLine.substring(0, 500) + "…";
         }
         return call.name() + " " + oneLine;
     }

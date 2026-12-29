@@ -83,7 +83,9 @@ public final class ReadFileTool implements Tool {
                     .onUnmappableCharacter(CodingErrorAction.REPORT)
                     .decode(ByteBuffer.wrap(bytes)).toString();
         } catch (CharacterCodingException e) {
-            throw new ToolException("file is not valid UTF-8 text: " + raw);
+            throw new ToolException("file is not valid UTF-8 text: " + raw
+                    + " (binary or non-text). Use Bash (file / head -c / od) to inspect binary headers, "
+                    + "or Archive for compressed files; Read only returns UTF-8 text");
         }
         long mtimeAfter = Files.getLastModifiedTime(file).toMillis();
         if (mtimeAfter != mtime || Files.size(file) != bytes.length) {

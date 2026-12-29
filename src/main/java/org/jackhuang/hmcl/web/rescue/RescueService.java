@@ -1710,9 +1710,6 @@ public final class RescueService {
                         session.cancelled::get, session.sessionAllowed, SYSTEM_PROMPT, session.injections);
                 EventAdapter retryAdapter = new EventAdapter(session);
                 stopReason = retry.runTurn(historyView(session), turnConnection, retryAdapter);
-                retryAdapter.recordReasoningHealth(turnConnection);
-            } else {
-                adapter.recordReasoningHealth(turnConnection);
             }
             broadcast(session, event("turn_end", "reason", stopReason));
         } catch (Exception e) {
@@ -1818,8 +1815,9 @@ public final class RescueService {
             + "工作方式:\n"
             + "- 先只读诊断（panel_status / panel_self_check / panel_logs / panel_diagnose_instance / Glob / Grep / Read），"
             + "确认真实原因再动手；不要猜测文件内容或工具结果。\n"
-            + "- 修改配置或源码前先用 Read 读取目标；Write / Edit 会自动备份，"
-            + "可以在检查点里回滚；改动后用命令或读取验证结果。\n"
+            + "- 修改配置或源码前先用 Read 读取目标；Write / Edit / Patch / JsonEdit 会自动备份，"
+            + "需要回滚时用 Checkpoint(action=list) 查看备份、Checkpoint(action=restore, backup_name=…) 恢复；"
+            + "改动后用命令或读取验证结果。\n"
             + "- 工具优先级与环境自适应：Read/Edit/Write/JsonEdit/Patch 是纯 Java 进程内工具，改文件一律优先用它们"
             + "（不要习惯性调 python3/jq/sed 改文件）；Git 默认先用系统 git、无系统 git 时自动用内置 JGit；"
             + "Bash 在 shell 与原生命令齐全（git/lsof/tar/python3 存在）时按你的熟练习惯正常使用；"
@@ -1847,7 +1845,8 @@ public final class RescueService {
             + "不要在 Bash 里直接跑包管理器（Bash 以 uid 1000 降权运行，装不了系统包）。"
             + "两者的变更动作需要 root:system 开发者授权，写入前会自动备份，可用 root_file list_backups/restore 回滚；"
             + "容器内安装的软件在容器重建后会丢失。\n"
-            + "- 执行命令用 Bash，复杂/长时任务用 run_in_background 配合 TaskOutput/TaskList/TaskStop"
+            + "- 执行命令用 Bash（可传 cwd 指定工作目录），复杂/长时任务用 run_in_background 配合"
+            + " TaskOutput/TaskList/TaskStop/TaskInput（交互式提示用 TaskInput 写 stdin）"
             + "（后台任务默认不设超时，完成时会自动注入通知，长构建/测试套件放心后台跑）；"
             + "环境是精简容器或最小 Linux（可能是 busybox-only，没有 bash/python/node），不要假设工具存在，先探测再执行；"
             + "命令文本里的括号/$/引号容易在 shell 层碎掉——遇到复杂引号或 heredoc 嵌套时改传 script 参数"
@@ -2782,38 +2781,31 @@ public final class RescueService {
             broadcast(session, ev);
         }
         volatile String lastError;
-        /// 本回合累计收到的思考字数：用于回合结束时的运行时健康观测
-        /// （要求了思考却 0 字 → 记一次 miss，模型管理标红提示重测）。
-        private final java.util.concurrent.atomic.AtomicLong thinkingChars =
-                new java.util.concurrent.atomic.AtomicLong();
-        /// usage 里单独报的思考 token 数（有的端点把思考写进正文，
-        /// thinking_delta 恒空，只有这个数字能证明思考发生了）。
-        private final java.util.concurrent.atomic.AtomicLong thinkingTokens =
-                new java.util.concurrent.atomic.AtomicLong();
 
         EventAdapter(RescueSession session) {
             this.session = session;
         }
 
-        /// 记本回合的思考健康：`connection` 是本回合实际使用的连接（含档位）。
+        /// 按模型步记思考健康（不是按回合）：每一步要求了思考却没有任何思考
+        /// 文字或思考 token 就记一次 miss。按回合记会被「开头想一次、后面几十
+        /// 步静默」的模型骗过（整回合仍判 thought=true，掩盖大量静默步）。
         /// 只在明确要求思考（档位非空且不是 off/none）时记；只观察不改请求。
-        void recordReasoningHealth(ModelConnection connection) {
-            String level = connection.level();
+        @Override
+        public void modelStepFinished(@Nullable String model, @Nullable String level, boolean hadThinking) {
             if (level == null || level.isBlank()
                     || "off".equalsIgnoreCase(level) || "none".equalsIgnoreCase(level)) {
                 return;
             }
             String account = accountNameOf(session.connectionId);
-            if (account == null || connection.model() == null || connection.model().isBlank()) {
+            if (account == null || model == null || model.isBlank()) {
                 return;
             }
-            boolean thought = thinkingChars.get() > 0 || thinkingTokens.get() > 0;
             try {
                 if (chatStore != null) {
-                    chatStore.recordReasoningSample(account, connection.model(), level, thought);
+                    chatStore.recordReasoningSample(account, model, level, hadThinking);
                 }
             } catch (java.sql.SQLException e) {
-                LOG.warning("Could not record rescue reasoning health for " + connection.model(), e);
+                LOG.warning("Could not record rescue reasoning health for " + model, e);
             }
         }
 
@@ -2827,20 +2819,10 @@ public final class RescueService {
 
         @Override
         public void thinkingText(String delta) {
-            if (delta != null) {
-                thinkingChars.addAndGet(delta.length());
-            }
             session.appendLiveThinking(delta);
             JsonObject ev = event("thinking_delta", "text", delta);
             ev.addProperty("model", activeModel != null ? activeModel : session.connection.model());
             broadcast(session, ev);
-        }
-
-        @Override
-        public void thinkingUsage(long tokens) {
-            if (tokens > 0) {
-                thinkingTokens.addAndGet(tokens);
-            }
         }
 
         @Override
@@ -3852,16 +3834,37 @@ public final class RescueService {
         return s.length() <= max ? s : s.substring(0, max) + "\n…(本条过长已截断展示，完整原文在磁盘归档文件中)";
     }
 
-    private static boolean archiveMessageMatches(Message m, String needle) {
-        if (m.content() != null && m.content().toLowerCase(Locale.ROOT).contains(needle)) return true;
-        if (m.thinking() != null && m.thinking().toLowerCase(Locale.ROOT).contains(needle)) return true;
-        if (m.toolCalls() != null) {
-            for (ToolCall tc : m.toolCalls()) {
-                if (tc.name().toLowerCase(Locale.ROOT).contains(needle)) return true;
-                if (tc.argumentsJson() != null && tc.argumentsJson().toLowerCase(Locale.ROOT).contains(needle)) return true;
+    /// Multi-word queries match when EVERY whitespace-separated token appears
+    /// somewhere in the message text (content/thinking/name/tool calls).
+    /// A single token behaves like the old substring match. Matching whole
+    /// queries as one substring made `"TaskStop timeout"` silently return 0
+    /// even when both words occur in many archived messages.
+    static boolean archiveNeedleMatches(String haystack, String needle) {
+        String normalized = needle == null ? "" : needle.trim().toLowerCase(Locale.ROOT);
+        if (normalized.isEmpty()) {
+            return true;
+        }
+        String hay = haystack == null ? "" : haystack.toLowerCase(Locale.ROOT);
+        for (String token : normalized.split("\\s+")) {
+            if (!hay.contains(token)) {
+                return false;
             }
         }
-        return m.name() != null && m.name().toLowerCase(Locale.ROOT).contains(needle);
+        return true;
+    }
+
+    private static boolean archiveMessageMatches(Message m, String needle) {
+        StringBuilder hay = new StringBuilder();
+        if (m.content() != null) hay.append(m.content()).append('\n');
+        if (m.thinking() != null) hay.append(m.thinking()).append('\n');
+        if (m.name() != null) hay.append(m.name()).append('\n');
+        if (m.toolCalls() != null) {
+            for (ToolCall tc : m.toolCalls()) {
+                if (tc.name() != null) hay.append(tc.name()).append('\n');
+                if (tc.argumentsJson() != null) hay.append(tc.argumentsJson()).append('\n');
+            }
+        }
+        return archiveNeedleMatches(hay.toString(), needle);
     }
 
     /// The `RecallContext` view over the messages earlier compactions dropped.
@@ -3942,21 +3945,14 @@ public final class RescueService {
     }
 
     private static boolean archiveMatches(Message m, String needle) {
-        if (m.content() != null && m.content().toLowerCase(Locale.ROOT).contains(needle)) {
-            return true;
-        }
-        if (m.name() != null && m.name().toLowerCase(Locale.ROOT).contains(needle)) {
-            return true;
-        }
+        StringBuilder hay = new StringBuilder();
+        if (m.content() != null) hay.append(m.content()).append('\n');
+        if (m.name() != null) hay.append(m.name()).append('\n');
         for (ToolCall c : m.calls()) {
-            if (c.name().toLowerCase(Locale.ROOT).contains(needle)) {
-                return true;
-            }
-            if (c.argumentsJson() != null && c.argumentsJson().toLowerCase(Locale.ROOT).contains(needle)) {
-                return true;
-            }
+            if (c.name() != null) hay.append(c.name()).append('\n');
+            if (c.argumentsJson() != null) hay.append(c.argumentsJson()).append('\n');
         }
-        return false;
+        return archiveNeedleMatches(hay.toString(), needle);
     }
 
     private static String idOf(RescueSession session) {
@@ -4463,19 +4459,27 @@ public final class RescueService {
                     this::handWrittenFile);
             ctx.setPanelApi(panelApiBase(), () -> validPanelToken(parent));
             ctx.setPreviewGate(gate);
+            boolean readOnlySubagent = "explore".equals(type) || "plan".equals(type);
             String sys = "你是主 Agent 派生的 " + type + " 子 Agent。独立上下文工作，"
                     + "只完成给定子任务，最后用简洁中文汇报结果。"
                     + "需要确认当前工作目录、时间或数据目录时用 Bash 的 pwd/date 或面板工具查看，不要猜测。"
-                    + ("explore".equals(type) || "plan".equals(type)
-                    ? "你是只读子 Agent：不要修改文件或执行会改变系统的命令。"
-                    : "你的最终消息就是交给主 Agent 的全部交接内容，写清改了什么、路径、验证结果与剩余事项。");
+                    + "硬约束（任何模式都不可绕过）：面板进程与运行中的 jar 不可杀、不可覆盖；"
+                    + "auth/、certs/、server.yaml、.env、SSH 私钥和账户文件硬阻断。"
+                    + "不编造工具结果或文件内容；不确定就明确标注。"
+                    + (readOnlySubagent
+                    ? "你是只读子 Agent：不要修改文件或执行会改变系统的命令。最终消息就是你的结论，只输出一次。"
+                    : "工具优先级：改文件用 Read/Edit/Write/JsonEdit/Patch（不要在 Bash 里用 python/sed 改文件），"
+                    + "无系统 git 用 Git(JGit)，无 lsof/ss 用 NetInfo，解压/打包用 Archive，备份目录用 CopyDir。"
+                    + "你的最终消息就是交给主 Agent 的全部交接内容，写清改了什么、路径、验证结果与剩余事项。");
             AgentLoop loop = new AgentLoop(registry, ctx, gate, parent.approvals,
                     cancelled, parent.sessionAllowed, sys, null, false);
             history.add(Message.user(prompt));
             history.add(Message.user(SYSTEM_REMINDER_START
                     + "运行时上下文：工作区 " + parentWs + "；权限模式 " + permissionModeText(parent.mode)
                     + "；" + (rt.planMode()
-                    ? "计划模式开启（只读；仅可写 .rescue/plan.md，结束时调用 ExitPlanMode）。"
+                    ? (readOnlySubagent
+                    ? "只读模式（不要修改文件或执行会改变系统的命令）。"
+                    : "计划模式开启（只读；仅可写 .rescue/plan.md，结束时调用 ExitPlanMode）。")
                     : "计划模式关闭。") + "\n</system-reminder>"));
             LoopEvents events = new LoopEvents() {
                 @Override public void assistantText(String delta) {
@@ -4569,7 +4573,26 @@ public final class RescueService {
         boolean stopped = stopRequested.get() || "cancelled".equals(stopReason);
         boolean failed = !stopped && "error".equals(stopReason);
         String status = stopped ? "stopped" : failed ? "error" : "done";
-        String result = partial.length() == 0
+        // For a finished sub-agent the deliverable is its LAST assistant
+        // message. Concatenating every text entry made a sub-agent that narrated
+        // mid-run and then repeated itself in the final answer hand back the
+        // whole list twice. Partial output still shows everything for
+        // stopped/failed runs.
+        String finalReply = null;
+        if (!failed && !stopped) {
+            synchronized (history) {
+                for (int i = history.size() - 1; i >= 0; i--) {
+                    Message m = history.get(i);
+                    if (m.role() == Message.Role.ASSISTANT && m.content() != null && !m.content().isBlank()) {
+                        finalReply = m.content();
+                        break;
+                    }
+                }
+            }
+        }
+        String result = finalReply != null && !finalReply.isBlank()
+                ? finalReply
+                : partial.length() == 0
                 ? (!failed && !stopped ? "(sub-agent finished without text)" : "") : partial.toString();
         String formatted = formatSubagentResult(agentId, type, status, stopReason,
                 lastError[0], result);
@@ -4720,9 +4743,12 @@ public final class RescueService {
         ToolRegistry out = new ToolRegistry();
         java.util.Set<String> exploreTools = java.util.Set.of(
                 "Read", "Grep", "Glob", "Bash", "FetchURL", "TaskList", "TaskOutput", "RecallContext");
+        // 子 Agent 不暴露 ExitPlanMode：它提交计划会向「父会话」的 UI 等一个
+        // 只有父 runtime 才能 resolve 的 future，子 Agent 自己的 runtime 没人
+        // 应答，调用即永久阻塞。只读子 Agent 直接把计划作为最终消息返回即可。
         java.util.Set<String> planTools = java.util.Set.of(
                 "Read", "Grep", "Glob", "Bash", "FetchURL", "TodoList", "TaskList", "TaskOutput",
-                "AskUserQuestion", "ExitPlanMode", "RecallContext");
+                "AskUserQuestion", "RecallContext");
         for (var tool : CommonTools.registry().all()) {
             if ("Agent".equals(tool.name())) continue;
             if ("explore".equals(type) && !exploreTools.contains(tool.name())) continue;

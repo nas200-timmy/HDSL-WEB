@@ -48,8 +48,15 @@ public final class BackgroundTasks {
         /// exceeds the head buffer's 240K limit.
         public final StringBuffer tailOutput = new StringBuffer(64 * 1024);
         public static final int TAIL_BUFFER_CHARS = 64_000;
+        /// True once the in-memory 240K output buffer filled up (the complete
+        /// log is still in outputFile). TaskOutput surfaces this so the model
+        /// knows the head buffer is incomplete while a task is running.
+        public volatile boolean outputClipped;
         public volatile @org.jetbrains.annotations.Nullable Path outputFile;
         public volatile Process process;
+        /// The child process's stdin pipe, so TaskInput can answer an
+        /// interactive prompt / feed a long-running command.
+        public volatile @org.jetbrains.annotations.Nullable java.io.OutputStream stdin;
         public volatile boolean cancelled;
         /// Set when TaskOutput/WaitFor already delivered this task's terminal state
         /// to the model, so the asynchronous completion callback must not wake
@@ -104,6 +111,7 @@ public final class BackgroundTasks {
         env.put("HDSL_DATA", cwd.toString());
         if (ctx != null) ctx.prepareChildEnvironment(env);
         task.process = pb.start();
+        task.stdin = task.process.getOutputStream();
         // Persist complete stdout/stderr to a workspace log so neither the head
         // nor the final build error is ever lost. Written to a temp file by the
         // reader and moved into <workspace>/.rescue/tool-output/ on completion.
@@ -137,6 +145,11 @@ public final class BackgroundTasks {
                             if (task.output.length() < 240_000) {
                                 int room = 240_000 - task.output.length();
                                 task.output.append(cbuf, 0, Math.min(n, room));
+                                if (n > room) {
+                                    task.outputClipped = true;
+                                }
+                            } else {
+                                task.outputClipped = true;
                             }
                             task.tailOutput.append(cbuf, 0, n);
                             if (task.tailOutput.length() > Task.TAIL_BUFFER_CHARS) {
@@ -157,11 +170,17 @@ public final class BackgroundTasks {
         reader.start();
         Thread waiter = new Thread(() -> {
             try {
-                long wait = timeoutSeconds <= 0 ? Long.MAX_VALUE : timeoutSeconds;
-                boolean done = timeoutSeconds <= 0
-                        ? task.process.waitFor() == 0
-                        : task.process.waitFor(wait, TimeUnit.SECONDS);
-                if (!done) {
+                // `waitFor()` returns the exit code, not "is done": with no
+                // timeout a script that exits non-zero (a failed build/test) is
+                // finished, not timed out — its exit code decides done/failed.
+                boolean finished;
+                if (timeoutSeconds <= 0) {
+                    task.process.waitFor();
+                    finished = true;
+                } else {
+                    finished = task.process.waitFor(timeoutSeconds, TimeUnit.SECONDS);
+                }
+                if (!finished) {
                     destroy(task);
                     task.status = "timeout";
                 } else if (task.cancelled) {
@@ -377,6 +396,29 @@ public final class BackgroundTasks {
             destroy(t);
         }
         return true;
+    }
+
+    /// Writes raw text to a running task's stdin (answers an interactive
+    /// prompt, or feeds a watcher). Returns false when the task is not running
+    /// or has no stdin pipe. The caller decides about appending a newline.
+    public boolean sendInput(String id, String text) {
+        Task t = find(id);
+        if (t == null || !"running".equals(t.status) || text == null) {
+            return false;
+        }
+        java.io.OutputStream stdin = t.stdin;
+        if (stdin == null) {
+            return false;
+        }
+        try {
+            synchronized (stdin) {
+                stdin.write(text.getBytes(StandardCharsets.UTF_8));
+                stdin.flush();
+            }
+            return true;
+        } catch (IOException e) {
+            return false;
+        }
     }
 
     public void stopAll() {

@@ -68,6 +68,10 @@ public final class EditFileTool implements Tool {
             throw new ToolException("当前 agent 身份（uid " + org.hdsl.rescue.core.AgentAccess.agentUid()
                     + "）无权写入: " + raw);
         }
+        if (!Files.exists(file)) {
+            throw new ToolException("file does not exist: " + raw
+                    + " — use Write to create a new file (Edit only changes existing files)");
+        }
         if (!Files.isRegularFile(file)) {
             throw new ToolException("not a regular file: " + raw);
         }

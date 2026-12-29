@@ -73,6 +73,14 @@ public interface LoopEvents {
     default void stepUsage(@Nullable Long inputTokens, @Nullable Long outputTokens) {
     }
 
+    /// One model step finished streaming (before its tool calls run).
+    /// `hadThinking` is true when this step produced any thinking text or the
+    /// provider reported thinking tokens for it. Hosts sample reasoning health
+    /// per step from this, so a turn that thinks once and then runs dozens of
+    /// silent tool steps still shows up as misses.
+    default void modelStepFinished(@Nullable String model, @Nullable String level, boolean hadThinking) {
+    }
+
     /// The turn ended.
     ///
     /// @param inputTokens  prompt tokens, when reported

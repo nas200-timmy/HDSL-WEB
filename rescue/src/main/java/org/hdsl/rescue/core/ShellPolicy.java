@@ -259,7 +259,8 @@ public final class ShellPolicy {
             "free", "uptime", "hostname", "uname", "id", "whoami", "which", "readlink",
             "realpath", "basename", "dirname", "nl", "diff", "cmp", "date", "ps",
             "grep", "rg", "egrep", "fgrep", "find", "git", "sed", "sort", "cut",
-            "cd", "echo", "printf", "printenv", "unzip", "sha256sum", "md5sum");
+            "cd", "echo", "printf", "printenv", "unzip", "sha256sum", "md5sum",
+            "jq", "javap", "zipinfo", "tar");
 
     private static final java.util.Set<String> READ_ONLY_GIT = java.util.Set.of(
             "status", "diff", "log", "show", "rev-parse", "describe", "blame", "ls-files",
@@ -423,6 +424,32 @@ public final class ShellPolicy {
                         listing = true;
                     }
                     if (arg.equals("-d") || arg.equals("-o")) return false;
+                }
+                if (!listing) return false;
+            }
+            case "tar" -> {
+                // Only listing (-t/--list) is read-only; extract/create/append/update write files.
+                boolean listing = false;
+                for (String arg : args) {
+                    if (arg.startsWith("--")) {
+                        if (arg.equals("--list")) {
+                            listing = true;
+                        } else if (arg.equals("--extract") || arg.equals("--get")
+                                || arg.equals("--create") || arg.equals("--append")
+                                || arg.equals("--update") || arg.equals("--concatenate")
+                                || arg.equals("--delete") || arg.startsWith("--extract-to")) {
+                            return false;
+                        }
+                        continue;
+                    }
+                    if (arg.startsWith("-")) {
+                        String flags = arg.substring(1);
+                        if (flags.contains("x") || flags.contains("c") || flags.contains("r")
+                                || flags.contains("u") || flags.contains("A")) {
+                            return false;
+                        }
+                        if (flags.contains("t")) listing = true;
+                    }
                 }
                 if (!listing) return false;
             }
