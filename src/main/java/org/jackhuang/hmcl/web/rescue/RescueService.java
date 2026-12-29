@@ -4149,6 +4149,10 @@ public final class RescueService {
         broadcast(session, ev);
         broadcastTasks(session);
         if (!isRunning() || session.cancelled.get()) return;
+        // If the model already read this task's final state through TaskOutput or
+        // WaitFor, waking it again after the reply only produces a phantom turn
+        // where the model just repeats a summary the user has already seen.
+        if (task.reportedToModel && "done".equals(task.status)) return;
         if (session.running.get()) {
             session.injections.add(Message.user(text));
             return;

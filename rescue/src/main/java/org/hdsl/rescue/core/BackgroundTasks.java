@@ -51,6 +51,10 @@ public final class BackgroundTasks {
         public volatile @org.jetbrains.annotations.Nullable Path outputFile;
         public volatile Process process;
         public volatile boolean cancelled;
+        /// Set when TaskOutput/WaitFor already delivered this task's terminal state
+        /// to the model, so the asynchronous completion callback must not wake
+        /// the model again with the same finished result.
+        public volatile boolean reportedToModel;
         private volatile @Nullable Runnable stopHook;
 
         Task(String id, String command) {

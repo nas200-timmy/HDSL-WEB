@@ -756,6 +756,17 @@ export function RescueWorkbench() {
         case "snapshot": {
           const snap = event as unknown as RescueSession;
           if (snap.id && currentRef.current && snap.id !== currentRef.current.id) break;
+          // Reconnect snapshot is authoritative for liveness. Previously `running`
+          // was omitted here, so missing one turn_end on mobile/weak networks left
+          // "正在处理…" and the stop button stuck forever after the model finished.
+          if (typeof snap.running === "boolean") {
+            setCurrent((c) => (c ? { ...c, running: snap.running! } : c));
+            if (!snap.running) {
+              clearStopTimer();
+              stoppingRef.current = false;
+              setStopping(false);
+            }
+          }
           applyFoldEvent(event as unknown as Record<string, unknown> & { type: string });
           setApprovalQueue(snap.pendingApprovals && snap.pendingApprovals.length > 0
             ? snap.pendingApprovals : snap.pendingApproval ? [snap.pendingApproval] : []);
@@ -1071,6 +1082,22 @@ export function RescueWorkbench() {
     setPlanRequest(session.pendingPlan ?? null);
   }, []);
   applySessionRef.current = applySession;
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      const cur = currentRef.current;
+      if (!cur || !cur.running || !runningRef.current) return;
+      const h = streamRef.current;
+      if (h && Date.now() - h.lastActivity() < 20_000) return;
+      // Lightweight liveness convergence when SSE is half-open or suspended.
+      void rescueApi.openSession(cur.id).then((session) => {
+        if (currentRef.current?.id !== cur.id || !session.running) {
+          setCurrent((c) => (c && session.id === c.id ? { ...c, running: !!session.running } : c));
+        }
+      }).catch(() => {});
+    }, 10_000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   const openSession = useCallback(
     async (id: string) => {

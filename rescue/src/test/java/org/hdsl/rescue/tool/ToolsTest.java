@@ -457,6 +457,8 @@ class ToolsTest {
         });
         ToolContext c = new DefaultToolContext(workspace, () -> false, rt);
         String out = new RuntimeTools.TaskOutputTool().execute(jsonOf("task_id", rt.tasks().all().get(0).id), c);
+        org.junit.jupiter.api.Assertions.assertFalse(rt.tasks().find(rt.tasks().all().get(0).id).reportedToModel,
+                "a running task must not be marked reported");
         org.junit.jupiter.api.Assertions.assertTrue(out.contains("\"phase\":\"tool\""), out);
         org.junit.jupiter.api.Assertions.assertTrue(out.contains("正在执行工具 Read"), out);
         org.junit.jupiter.api.Assertions.assertTrue(out.contains("elapsedMs"), out);

@@ -550,6 +550,7 @@ public final class RuntimeTools {
                 JsonObject progress = rt.subagentProgress(task.agentId);
                 if (progress != null) o.add("progress", progress);
             }
+            if (!"running".equals(task.status)) task.reportedToModel = true;
             o.addProperty("exitCode", task.exitCode);
             String outputText;
             boolean complete;
@@ -625,6 +626,7 @@ public final class RuntimeTools {
                     var t = rt.tasks().find(id);
                     if (t == null) throw new ToolException("unknown task: " + id);
                     if (!"running".equals(t.status)) {
+                        t.reportedToModel = true;
                         return taskSummary(t.id, t.kind, t.status, t.exitCode, tail(rt.tasks().output(t.id), 4000));
                     }
                 } else {
